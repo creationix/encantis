@@ -639,7 +639,7 @@ func draw(width: f32, height: f32) {
     text(width - 160.0, 26.0, 18.0, false, pale, "sparks ")
     text(width - 90.0, 26.0, 18.0, false, amber, digits(world.goal))
     let ready = 1.0 - p.cool / cooldown
-    rect(width - 160.0, 32.0, 120.0 * ready, 3.0, if ready >= 1.0 { amber:u32 } else { dusk })
+    rect(width - 160.0, 32.0, 120.0 * ready, 3.0, if ready >= 1.0 { amber } else { dusk })
   }
 
   // The words across the middle shrink with a narrow canvas (a phone held

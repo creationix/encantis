@@ -152,7 +152,7 @@ func f(p: P) -> i32 => p.x
     // The pattern finds Red in B, though the name Red is A's.
     const source = `enum A { Red }
 enum B { Red, Blue }
-func f(b: B) -> u32 => if let Red = b { 1:u32 } elif let Blue = b { 2 }
+func f(b: B) -> u32 => if let Red = b { 1 } elif let Blue = b { 2 }
 func g() -> A => Red
 `
     expect(errors(source)).toEqual(["2:10 'Red' is already declared (first declared at 1:10)"])
@@ -297,7 +297,7 @@ func inv(d: Dir) -> u32 { let x = ~d
  return 0 }
 func cmp(d: Dir) { d += 1 }
 func it(d: Dir) { for i in d { } }
-func cond(d: Dir) -> u32 => if d { 1:u32 } else { 0 }
+func cond(d: Dir) -> u32 => if d { 1 } else { 0 }
 `
     expect(errors(source)).toEqual([
       "2:36 '+' cannot be applied to Dir and int(1)",
@@ -390,7 +390,7 @@ func f(a: A) -> B => a
 
 describe('if let and elif let chains on an enum', () => {
   test('every pattern form, and a chain that names every variant', () => {
-    const source = `${COLOR}func red_part(c: Color) -> u8 => if let Red = c { 255:u8 } elif let Rgb(r, _, _) = c { r } elif let Grey(b) = c { b } else { 0 }
+    const source = `${COLOR}func red_part(c: Color) -> u8 => if let Red = c { 255 } elif let Rgb(r, _, _) = c { r } elif let Grey(b) = c { b } else { 0 }
 func light(c: Color) -> u8 => if let Red = c {
   128
 } elif let Blue = c {
@@ -406,13 +406,13 @@ func light(c: Color) -> u8 => if let Red = c {
 } elif let Darker(c: inner) = c {
   light(inner.*) / 2
 }
-func any(c: Color) -> u8 => if let Rgb = c { 1:u8 } else { 2 }
+func any(c: Color) -> u8 => if let Rgb = c { 1 } else { 2 }
 `
     expect(errors(source)).toEqual([])
   })
 
   test('a chain that misses a variant needs an else for its value or its return', () => {
-    expect(errors(`${COLOR}func f(c: Color) -> u8 => if let Red = c { 1:u8 } elif let Grey(b) = c { b }\n`)).toEqual([
+    expect(errors(`${COLOR}func f(c: Color) -> u8 => if let Red = c { 1 } elif let Grey(b) = c { b }\n`)).toEqual([
       "10:27 this if has a value only where one of its branches runs, and it takes no 'Blue', 'Green', 'Rgb', 'Hsl', 'Darker': add an elif let for each, or an else",
     ])
     expect(errors(`${COLOR}func f(c: Color) -> u8 {\n  if let Red = c { return 1 } elif let Grey(b) = c { return b }\n}\n`)).toEqual([
@@ -422,9 +422,9 @@ func any(c: Color) -> u8 => if let Rgb = c { 1:u8 } else { 2 }
 
   test('a chain is complete only where each branch takes the same variable apart', () => {
     expect(errors(`enum D { A, B }
-func f(d: D, e: D) -> u32 => if let A = d { 1:u32 } elif let B = e { 2 }
-func g(d: D) -> u32 => if let A = d { 1:u32 } elif d == B { 2 }
-func h(d: D) -> u32 => if let A = d { 1:u32 } elif let A = d { 2 }
+func f(d: D, e: D) -> u32 => if let A = d { 1 } elif let B = e { 2 }
+func g(d: D) -> u32 => if let A = d { 1 } elif d == B { 2 }
+func h(d: D) -> u32 => if let A = d { 1 } elif let A = d { 2 }
 `)).toEqual([
       '2:30 cannot assign () to u32',
       '3:24 cannot assign () to u32',
@@ -468,7 +468,7 @@ func pos(c: Color2) -> u8 => if let Grey2(level: x) = c { x } else { 0 }
   })
 
   test('a part of a variant pattern is a name or _: a value there is a syntax error', () => {
-    expect(() => check(`${COLOR}func f(c: Color) -> u8 => if let Grey(0) = c { 1:u8 } else { 0 }\n`)).toThrow('Expected "_" or "a".."z"')
+    expect(() => check(`${COLOR}func f(c: Color) -> u8 => if let Grey(0) = c { 1 } else { 0 }\n`)).toThrow('Expected "_" or "a".."z"')
   })
 
   test('the names of a refused pattern are refused values in every use', () => {
@@ -487,23 +487,23 @@ func f(c: Color) -> u8 {
   })
 
   test('#51: a variant pattern on a value that is no enum is an error', () => {
-    const source = `func g(x: u32) -> u32 => if let Foo = x { 1:u32 } elif let Bar(y) = x { y } else { 2 }
+    const source = `func g(x: u32) -> u32 => if let Foo = x { 1 } elif let Bar(y) = x { y } else { 2 }
 func h(p: *Color) -> u8 => if let Grey(b) = p { b } else { 0 }
 ${COLOR}`
     expect(errors(source)).toEqual([
       '1:26 cannot take u32 apart with the variant pattern Foo: only an enum has variants',
-      '1:51 cannot take u32 apart with the variant pattern Bar: only an enum has variants',
+      '1:47 cannot take u32 apart with the variant pattern Bar: only an enum has variants',
       '2:28 cannot take *Color apart with the variant pattern Grey: take apart what it points to, p.*',
     ])
   })
 
   test('a variant pattern on a subject whose type is unknown or declared twice says nothing more', () => {
     // The unknown type is the one error, and so is the name declared twice
-    expect(errors('func f(c: Colour) -> u32 => if let Red = c { 1:u32 } elif let Blue = c { 2 } else { 0 }\nfunc g(c: Colour) -> u8 => if let Rgb(r, g, b) = c { r } elif let Hsl(h, s, l) = c { h } else { 0 }\n')).toEqual([
+    expect(errors('func f(c: Colour) -> u32 => if let Red = c { 1 } elif let Blue = c { 2 } else { 0 }\nfunc g(c: Colour) -> u8 => if let Rgb(r, g, b) = c { r } elif let Hsl(h, s, l) = c { h } else { 0 }\n')).toEqual([
       "1:11 unknown type 'Colour'",
       "2:11 unknown type 'Colour'",
     ])
-    expect(errors('type P = (x: u32)\nenum P { A, B }\nfunc f(p: P) -> u32 => if let A = p { 1:u32 } elif let B = p { 2 } else { 0 }\nfunc g(p: P) -> u32 => if let A = p { 1:u32 } else { 0 }\n')).toEqual([
+    expect(errors('type P = (x: u32)\nenum P { A, B }\nfunc f(p: P) -> u32 => if let A = p { 1 } elif let B = p { 2 } else { 0 }\nfunc g(p: P) -> u32 => if let A = p { 1 } else { 0 }\n')).toEqual([
       "2:6 'P' is already declared (first declared at 1:6)",
     ])
     expect(errors('type Vec = (a: u32)\nfunc Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32)\nfunc f(v: *Vec(u32), w: Vec) -> u32 => v.len + w.a\n')).toEqual([
@@ -574,7 +574,7 @@ func code(d: Dir) -> u32 {
   })
 
   test('a variant pattern in a generic is checked where it is declared: a type parameter has no variants', () => {
-    const source = `${COLOR}func pick(comptime T: type, x: T) -> u32 => if let Red = x { 1:u32 } else { 0 }
+    const source = `${COLOR}func pick(comptime T: type, x: T) -> u32 => if let Red = x { 1 } else { 0 }
 func a(c: Color) -> u32 => pick(c)
 func b(n: u32) -> u32 => pick(n)
 `
@@ -963,7 +963,7 @@ data xs: []Dir = [North, East]
 
 describe('if let and elif let on an enum (5.1 to 5.8)', () => {
   const SOURCE = `${COLOR}${JSON_ENUM}enum Dir { North, East, South, West }
-export func red_part(c: Color) -> u8 => if let Red = c { 255:u8 } elif let Rgb(r, _, _) = c { r } elif let Grey(b) = c { b } else { 0 }
+export func red_part(c: Color) -> u8 => if let Red = c { 255 } elif let Rgb(r, _, _) = c { r } elif let Grey(b) = c { b } else { 0 }
 func pick() -> Json => Number(2.5)
 export func as_number(j: Json) -> f64 => if let Number(x) = j { x } elif let Boolean(b) = j { if b { 1.0 } else { 0.0 } } else { 0.0 }
 export func picked() -> f64 => if let Number(x) = pick() { x } else { 0.0 }
@@ -977,7 +977,7 @@ export func dir_at(p: *mut u8) -> u32 {
 }
 export func dir_or(p: *mut u8) -> u32 {
   let d = (p as *mut Dir).*
-  return if let North = d { 1:u32 } elif let East = d { 2 } elif let South = d { 3 } elif let West = d { 4 } else { 5 }
+  return if let North = d { 1 } elif let East = d { 2 } elif let South = d { 3 } elif let West = d { 4 } else { 5 }
 }
 export func light(c: Color) -> u8 => if let Red = c {
   128
@@ -1045,8 +1045,8 @@ export memory 1
   test('the same modules as the numbers written out', async () => {
     const same = async (a: string, b: string) => expect(Buffer.from(await binary(a)).equals(Buffer.from(await binary(b)))).toBe(true)
     await same(
-      `${JSON_ENUM}func classify(j: Json) -> u32 => if let Null = j { 0:u32 } elif let Number(_) = j { 1 } else { 2 }\n`,
-      'func classify(tag: u32, a: u64, b: u32) -> u32 => if tag == 0 { 0:u32 } elif tag == 2 { 1 } else { 2 }\n',
+      `${JSON_ENUM}func classify(j: Json) -> u32 => if let Null = j { 0 } elif let Number(_) = j { 1 } else { 2 }\n`,
+      'func classify(tag: u32, a: u64, b: u32) -> u32 => if tag == 0 { 0 } elif tag == 2 { 1 } else { 2 }\n',
     )
   })
 
@@ -1083,7 +1083,7 @@ export memory 1
   // A chain of n tests of `subject` against 0 to n - 1, each giving value(k),
   // and an else
   const chain = (subject: string, n: number, value: (k: number) => string, otherwise: string) =>
-    `if ${Array.from({ length: n }, (_, k) => `${subject} == ${k} { ${value(k)}${k === 0 && /^\d+$/.test(value(k)) ? ':u32' : ''} }`).join(' elif ')} else { ${otherwise} }`
+    `if ${Array.from({ length: n }, (_, k) => `${subject} == ${k} { ${value(k)} }`).join(' elif ')} else { ${otherwise} }`
 
   // wabt, which the command line assembles with, reads nested code to a depth
   // of only about 150: a chain of more than 64 tests is one block of ifs.
@@ -1115,7 +1115,7 @@ export memory 1
     // A chain in the else of a chain in the else of another: three chains
     // of 56 tests, 168 ifs one inside another if all were nested.
     const units = (subject: string, prefix: string, base: number, rest: string) =>
-      `if ${Array.from({ length: 56 }, (_, k) => `let ${prefix}${k} = ${subject} { ${base + k}${k === 0 ? ':u32' : ''} }`).join(' elif ')} else { ${rest} }`
+      `if ${Array.from({ length: 56 }, (_, k) => `let ${prefix}${k} = ${subject} { ${base + k} }`).join(' elif ')} else { ${rest} }`
     const variants = (prefix: string) => Array.from({ length: 60 }, (_, k) => `${prefix}${k}`).join(', ')
     const source = `enum A { ${variants('V')} }\nenum B { ${variants('W')} }\nenum C { ${variants('X')} }\n`
       + `export func pick(a: A, b: B, c: C) -> u32 => ${units('a', 'V', 0, units('b', 'W', 100, units('c', 'X', 200, '999')))}\n`
@@ -1171,7 +1171,7 @@ export memory 1
     // runner, so it has a longer limit than the default 5.
     let body = '5000'
     for (let i = 119; i >= 0; i--) {
-      body = `if ${Array.from({ length: 60 }, (_, k) => `x == ${k + i} { ${i * 100 + k}${k === 0 ? ':u32' : ''} }`).join(' elif ')} else { ${body} }`
+      body = `if ${Array.from({ length: 60 }, (_, k) => `x == ${k + i} { ${i * 100 + k} }`).join(' elif ')} else { ${body} }`
     }
     const source = `export func run(x: u32) -> u32 => ${body}\n`
     const text = watOf(source, '(func $run')
@@ -1265,7 +1265,7 @@ export memory 1
 
 describe('the editor (6.7)', () => {
   const SOURCE = `enum Color { Red, Rgb(r: u8, g: u8, b: u8), Hsl(h: u8, s: u8, l: u8) }
-func light(c: Color) -> u8 => if let Red = c { 128:u8 } elif let Rgb(r, _, _) = c { r } elif let Hsl(l:) = c { l }
+func light(c: Color) -> u8 => if let Red = c { 128 } elif let Rgb(r, _, _) = c { r } elif let Hsl(l:) = c { l }
 func f() -> u8 => light(Hsl(l: 3, h: 1, s: 2))
 func g() -> Color => Red
 `

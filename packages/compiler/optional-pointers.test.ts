@@ -45,7 +45,7 @@ describe('a ?*T', () => {
       export func present(at: u32) -> u32 => if let p = (at as *Node).next { (p as u32) + 1 } else { 0 }
       export func word(at: u32) -> u32 => (at as *u32).*
       export func size() -> u32 => sizeof(Node)
-      export func pass(p: ?*u8) -> u32 => if let q = p { 1:u32 } else { 0 }
+      export func pass(p: ?*u8) -> u32 => if let q = p { 1 } else { 0 }
       export func plain(p: *u8) -> u32 => 1
     `)
     x.store(64, 0)
@@ -174,7 +174,7 @@ describe('found in review', () => {
   })
 
   test('a ?*T in the payload of an enum from the host is checked where its variant is the one given', async () => {
-    const x = await run('memory 1\nenum E { A(?*u8), B(u32, u32) }\nexport func f(e: E) -> u32 => if let A(p) = e { if p == none { 0:u32 } else { 1 } } else { 2 }')
+    const x = await run('memory 1\nenum E { A(?*u8), B(u32, u32) }\nexport func f(e: E) -> u32 => if let A(p) = e { if p == none { 0 } else { 1 } } else { 2 }')
     expect(x.f(0, 8, 0)).toBe(1)
     expect(x.f(0, 0, 0)).toBe(0)
     expect(() => x.f(0, 0x10000, 0)).toThrow()
@@ -333,7 +333,7 @@ func made(s: []u8) -> u32 {
   let p: *[3]?[]u8 = &[none, "x", none]
   let q: *[3]?[]u8 = &[none, s, none]
   let w: *[2]?[]u8 = &[none, "ab"]
-  return (if p[0] == none && p[2] == none { 1:u32 } else { 0 }) + (if q[0] == none && q[2] == none { 2:u32 } else { 0 }) + (if w[0] == none { 4:u32 } else { 0 })
+  return (if p[0] == none && p[2] == none { 1 } else { 0 }) + (if q[0] == none && q[2] == none { 2 } else { 0 }) + (if w[0] == none { 4 } else { 0 })
 }
 test "none in laid out arrays and slices" {
   assert a[0] == none && (a[0] ?? "zz").len == 2 && (a[1] ?? "").len == 2
@@ -379,7 +379,7 @@ test "none in laid out arrays and slices" {
   })
 
   test('a plain pointer among ?*Ts is one as it is, and data annotated optional is refused', async () => {
-    const x = await run('export func f(p: ?*u8, q: *u8) -> u32 {\n  let a = [p, q]\n  return (if a[0] == none { 1:u32 } else { 0 }) + (if a[1] != none { 2:u32 } else { 0 })\n}')
+    const x = await run('export func f(p: ?*u8, q: *u8) -> u32 {\n  let a = [p, q]\n  return (if a[0] == none { 1 } else { 0 }) + (if a[1] != none { 2 } else { 0 })\n}')
     expect(x.f(0, 9)).toBe(3)
     expect(errorsOf('data a = [1:u8, 2]:?*[2]u8')).toEqual(['data is never none: write `*[2]u8`'])
   })

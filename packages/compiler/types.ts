@@ -219,6 +219,8 @@ export interface VoidRT {
 export interface ComptimeIntRT {
   kind: 'comptime_int'
   value: bigint
+  // An if of constants, or an operator on one, is each of these: `value` is one
+  values?: bigint[]
 }
 
 // Compile-time float - can coerce to f32 or f64
@@ -550,10 +552,13 @@ export function comptimeInt(value: bigint): ComptimeIntRT {
 // i32 where it holds each of them, else an i64, else a u64. Where none of
 // the three does it is an i64, which then refuses them.
 export function defaultInt(constants: ComptimeIntRT[]): PrimitiveRT {
-  const holds = (t: PrimitiveRT) => constants.every((c) => comptimeIntFits(c.value, t))
+  const holds = (t: PrimitiveRT) => constants.every((c) => intValues(c).every((v) => comptimeIntFits(v, t)))
   const [i32, i64, u64] = [primitive('i32'), primitive('i64'), primitive('u64')]
   return holds(i32) ? i32 : holds(i64) || !holds(u64) ? i64 : u64
 }
+
+export const intValues = (c: ComptimeIntRT): bigint[] => c.values ?? [c.value]
+export const someInt = (values: bigint[]): ComptimeIntRT => (values.length > 1 ? { kind: 'comptime_int', value: values[0], values } : comptimeInt(values[0]))
 
 export function comptimeFloat(value: number, f32?: number): ComptimeFloatRT {
   return f32 === undefined ? { kind: 'comptime_float', value } : { kind: 'comptime_float', value, f32 }
@@ -807,7 +812,7 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
       return true
 
     case 'comptime_int':
-      return a.value === (b as ComptimeIntRT).value
+      return intValues(a).join() === intValues(b as ComptimeIntRT).join()
 
     case 'comptime_float':
       return a.value === (b as ComptimeFloatRT).value
@@ -946,7 +951,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // that holds it exactly
   // Not reinterpretable: comptime has no bytes, concrete type does
   if (s.kind === 'comptime_int' && t.kind === 'primitive') {
-    return comptimeIntFits(s.value, t) ? lossless(false) : INCOMPATIBLE
+    return intValues(s).every((v) => comptimeIntFits(v, t)) ? lossless(false) : INCOMPATIBLE
   }
 
   // Comptime float can coerce to f32 or f64, where it is a value of it: a
@@ -1399,7 +1404,7 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean; writte
       return '()'
 
     case 'comptime_int':
-      return compact ? `comptime_int(${t.value})` : `int(${t.value})`
+      return compact ? `comptime_int(${intValues(t).join(' | ')})` : `int(${intValues(t).join(' | ')})`
 
     case 'comptime_float':
       return compact ? `comptime_float(${t.value})` : `float(${t.value})`

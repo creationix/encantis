@@ -60,7 +60,7 @@ func clamp(x: i32, lo: i32, hi: i32) -> i32 {
 func fizzbuzz_type(n: u32) -> u32 {
   let fizz = n % 3 == 0
   let buzz = n % 5 == 0
-  return if fizz && buzz { 3:u32 } elif fizz { 1 } elif buzz { 2 } else { 0 }
+  return if fizz && buzz { 3 } elif fizz { 1 } elif buzz { 2 } else { 0 }
 }
 
 // === Loops ===

@@ -469,7 +469,7 @@ func keep(comptime T: type, f: (T) -> T) -> u32 => sizeof(T)
 func pick(comptime T: type, first: bool, a: T, b: T) -> T => if first { a } else { b }
 export func a(xs: []u8) -> bool => same(xs, "hello")
 export func b(xs: []u16) -> bool => same(xs, &[1, 2, 3])
-export func c(x: u64, c: bool) -> u64 => pick(c, x, if c { 1:u64 } else { 2 })`
+export func c(x: u64, c: bool) -> u64 => pick(c, x, if c { 1 } else { 2 })`
     const result = check(source)
     expect(result.errors).toEqual([])
     // Each literal is registered once, although its argument is inferred and then checked.
@@ -4863,7 +4863,7 @@ func make(at: u32, len: u32) -> *mut Vec {
 `
 
   test('an if on a field of a Vec(T), and on a field of a Pair(T, u32) built once', async () => {
-    const generic = `${VEC_AT}func kind(comptime T: type, v: *Vec(T)) -> u32 => if v.len == 0 { 10:u32 } elif v.len <= 2 { 20 } else { 30 }
+    const generic = `${VEC_AT}func kind(comptime T: type, v: *Vec(T)) -> u32 => if v.len == 0 { 10 } elif v.len <= 2 { 20 } else { 30 }
 func built(comptime T: type, x: T) -> u32 {
   let p = Pair(T, u32)(x, bump())
   return if p.second == 1 { calls } else { 0 }
@@ -4878,7 +4878,7 @@ export func f(n: u32, x: u16) -> u32 {
   return kind(v) * 10000 + built(x) * 100 + mark(v, x) as u32
 }
 `
-    const byHand = `${VEC_AT_BY_HAND}func kind(v: *Vec) -> u32 => if v.len == 0 { 10:u32 } elif v.len <= 2 { 20 } else { 30 }
+    const byHand = `${VEC_AT_BY_HAND}func kind(v: *Vec) -> u32 => if v.len == 0 { 10 } elif v.len <= 2 { 20 } else { 30 }
 func built(x: u16) -> u32 {
   let p = Pair(x, bump())
   return if p.second == 1 { calls } else { 0 }
@@ -4961,7 +4961,7 @@ export func f(v: ?*Vec(u8)) -> u32 => bad(v, 0.5)`)).toEqual(['cannot assign f64
   v.* = Vec(T)(0 as [*]mut T, 1, if c {
     v.len = 8
     v.ptr = 64 as [*]mut T
-    2:u32
+    2
   } else { 2 })
   return (v.ptr as u32) * 100 + v.len * 10 + v.cap
 }
@@ -4988,7 +4988,7 @@ export func f(c: bool) -> u32 => later(make(u16, 0, 0), c) * 1000000 + grown(mak
   v.* = Vec(0 as [*]mut u16, 1, if c {
     v.len = 8
     v.ptr = 64 as [*]mut u16
-    2:u32
+    2
   } else { 2 })
   return (v.ptr as u32) * 100 + v.len * 10 + v.cap
 }

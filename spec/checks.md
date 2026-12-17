@@ -360,7 +360,7 @@ cannot assign int(-1) to u64
 cannot assign i32 to u8
 ```
 
-Operands decide alone: a constant inline joins by its value, while a variable that holds the same constant is an `i32`, and a generic call of constants is a call, of `i32`s. `abs`, `min` and `max` of constants are constants, also in a `def` and in the method form. A shift of constants is exact and only its value has to fit: `1 << 40` is 2^40, an `i64` where nothing types it, while a count in a variable makes an `i32` shift, which wasm takes modulo 32.
+Operands decide alone: a constant inline joins by its value, while a variable that holds the same constant is an `i32`, and a generic call of constants is a call, of `i32`s. An `if` whose branches are all constants is a constant, each of their values: a type it is given has to hold every one. `abs`, `min` and `max` of constants are constants, also in a `def` and in the method form. A shift of constants is exact and only its value has to fit: `1 << 40` is 2^40, an `i64` where nothing types it, while a count in a variable makes an `i32` shift, which wasm takes modulo 32.
 
 <!-- spec:begin compile -->
 
@@ -382,7 +382,7 @@ func masked() -> i32 {
   let k = 40
   return 1 << k                                 // an i32 shift by 40, taken modulo 32
 }
-func pick(p: bool) -> u32 => if p { 1:u32 } else { 0 }
+func pick(p: bool) -> u32 => if p { 1 } else { 0 }   // a constant, 1 or 0
 func clear(x: u32) -> u32 => x & ~7:u32
 
 test "operands decide" {
@@ -409,7 +409,7 @@ func held(a: u8) -> u32 {
 }
 func minus(d: u32) -> u32 => d + (-1)           // -1 widens the join to i64
 func generic() -> u8 { return id(1) }           // a call: an i32
-func pick(p: bool) -> u32 => if p { 1 } else { 0 }
+func pick(p: bool) -> u32 => if p { 1 } else { -1 }   // -1 is no u32
 func clear(x: u32) -> u32 => x & ~7             // -8 widens the join to i64
 ```
 
@@ -417,7 +417,7 @@ func clear(x: u32) -> u32 => x & ~7             // -8 widens the join to i64
 cannot assign i32 to u32
 cannot assign i64 to u32
 cannot assign i32 to u8
-cannot assign i32 to u32
+cannot assign int(1 | -1) to u32
 cannot assign i64 to u32
 ```
 
@@ -554,7 +554,7 @@ branches have different types: u64 and i32
 cannot assign () to i32
 ```
 
-An `if` whose branches are all constants is no constant: with nothing typed among them they join at their defaults, an `i32`, or an `i64` when one of them needs one, also where the `if` is given to a narrower type. A negative branch and one past an `i64` (`18446744073709551615`) have no join.
+An `if` whose branches are all constants is a constant, each of their values: with nothing to type it, it takes the default that holds them all, an `i32`, or an `i64` when one of them needs one, and beside a typed operand it joins by them all. A negative branch and one past an `i64` (`18446744073709551615`) have no join.
 
 ```ents
 func a(c: bool) -> i64 {
@@ -584,7 +584,7 @@ func e(c: bool) -> i64 {
 cannot assign i64 to i32
 cannot assign i64 to u32
 cannot assign int(9007199254740993) to f64
-cannot assign int(18446744073709551615) to i64
+cannot assign int(-1 | 18446744073709551615) to i64
 ```
 
 Branches that are tuples agree field by field. A field that is a constant in every branch takes the default that holds each of them; one that is a value in some branch takes the type the values agree on.
@@ -923,7 +923,7 @@ func f(s: []i32) -> u32 {
 }
 ```
 
-A value that only exists at run time can't start one: assign it in a function. Nor can a float cast to an integer type it doesn't fit, which traps at run time.
+A value that only exists at run time can't start one: assign it in a function. Nor can a float constant cast to an integer type it doesn't fit, which is an error wherever it is written, as in Go.
 
 ```ents
 func one() -> i32 => 1
@@ -940,6 +940,7 @@ global initializer must be a compile-time constant
 global initializer must be a compile-time constant
 cannot assign int(300) to u8
 global initializer must be a compile-time constant
+-1.5 is out of the range of u32
 global initializer must be a compile-time constant
 ```
 
@@ -1945,7 +1946,7 @@ func f(x: u32, b: u8) {
 }
 ```
 
-The constant has to have a value of its own. An `if` of constants is no constant, so it bounds nothing; a typed mask has all its high bits set, `~15:u32` is 4294967280, so it bounds the result to that.
+The constant has to have a value of its own. An `if` of constants is a constant of no one value, so it bounds nothing; a typed mask has all its high bits set, `~15:u32` is 4294967280, so it bounds the result to that.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -1959,7 +1960,7 @@ writing to an element needs an index known to be in range
 index type u32#4294967281 may exceed *mut [16]u8 bounds
 ```
 
-A constant shift count has to be below the width of the type shifted: `x >> 32` and `x >> 60` on a `u32` are errors, and say nothing more. Two constants shift exactly, with no width of their own: the count only has to be below 64, so `65535 >> 32` and `16 >> 32` are the constant 0, an index as any other. A count known only at run time is taken modulo the width, so it bounds nothing; `x >> 28` bounds `x` to 16 values.
+A constant shift count has to be from 0 to the width of the type shifted less one: `x >> 32` and `x >> 60` on a `u32` are errors, and say nothing more, and so is `1 >> (-1)`. Two constants shift exactly, with no width of their own: the count only has to be below 64, so `65535 >> 32` and `16 >> 32` are the constant 0, an index as any other. A count known only at run time is taken modulo the width, so it bounds nothing; `x >> 28` bounds `x` to 16 values.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -2777,7 +2778,7 @@ func f(i: u32#4) -> u8 => table[max(i, 9)]
 runtime index on *[4]u8 requires 'if let' or '??'
 ```
 
-A constant operand counts by its value. An `if` is not one, and it has no range either: it can be any of its arms.
+A constant operand counts by its value. An `if` of constants has no one value, and no range either: it can be any of its arms.
 
 ```ents
 data table = [10:u8, 20, 30, 40]
@@ -2789,8 +2790,8 @@ func capped(i: u32#4) -> u8 => table[min(i, last)]
 ```ents
 data table = [10:u8, 20, 30, 40]
 
-func f(i: u32#4, far: bool) -> u8 => table[max(i, if far { 100:u32 } else { 1 })]
-func g(i: u32#4, far: bool) -> u8 => table[max(if far { 1:u32 } else { 100 }, i)]
+func f(i: u32#4, far: bool) -> u8 => table[max(i, if far { 100 } else { 1 })]
+func g(i: u32#4, far: bool) -> u8 => table[max(if far { 1 } else { 100 }, i)]
 func h(i: u32#4, j: u32#4, far: bool) -> u8 => table[max(i, if far { j } else { 9 })]
 ```
 
@@ -3667,7 +3668,7 @@ func pick(t: []u32) -> u32 => if let v = t[0] { v }
   elif let v = t[199] { v + 199 }
   else { 9999 }
 
-func twice(d: u32) -> u32 => if d == 0 { 0:u32 }
+func twice(d: u32) -> u32 => if d == 0 { 0 }
   elif d == 1 { 2 }
   elif d == 2 { 4 }
   elif d == 3 { 6 }

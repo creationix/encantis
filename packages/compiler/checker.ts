@@ -35,6 +35,8 @@ import {
   field,
   VOID,
   comptimeInt,
+  intValues,
+  someInt,
   comptimeFloat,
   comptimeList,
   named,
@@ -1214,18 +1216,9 @@ function concretizeOnce(t: ResolvedType, opts: typeof DEFAULT_OPTIONS, made: Map
 function concretizeKind(u: ResolvedType, opts: typeof DEFAULT_OPTIONS, made: Map<ResolvedType, ResolvedType>, open: Set<ResolvedType>): ResolvedType {
   switch (u.kind) {
     case 'comptime_int': {
-      // The default the checker gives a variable (CheckContext.concretize):
-      // an i32 if the value fits one, or else an i64, or else a u64.
-      const val = u.value
-      if (val >= -2147483648n && val <= 2147483647n) return primitive(opts.defaultInt)
-      if (val >= -9223372036854775808n && val <= 18446744073709551615n) return primitive(val > 9223372036854775807n ? 'u64' : 'i64')
-      // Auto-size to smallest power-of-two type that fits
-      for (const bits of [128, 256, 512]) {
-        if (val >= -(2n ** BigInt(bits - 1)) && val <= 2n ** BigInt(bits) - 1n) {
-          return primitive(val < 0n ? `i${bits}` as any : `u${bits}` as any)
-        }
-      }
-      return primitive(opts.defaultInt)
+      // The default the checker gives a variable (CheckContext.concretize)
+      const int = defaultInt([u])
+      return int.name === 'i32' ? primitive(opts.defaultInt) : int
     }
 
     case 'comptime_float':
@@ -5228,7 +5221,7 @@ class CheckContext {
           this.error(stmt.binding.span.start, `a count loop has no elements to take the address of: for ${stmt.binding.value} in n counts`)
         }
         if (iterableType.kind === 'comptime_int') {
-          const rangeMax = Number(iterableType.value)
+          const rangeMax = Number(intValues(iterableType).reduce((a, b) => (b > a ? b : a)))
           elemType = primitive('u32', rangeMax > 0 ? rangeMax : undefined)
           // The variable counts up to the count as a u32, so a constant count
           // is one, not a constant of its default type: 3000000000 is no i64
@@ -6011,32 +6004,15 @@ class CheckContext {
 
   // Find a common type that all given types can be assigned to
   unifyTypes(types: ResolvedType[]): ResolvedType {
-    if (types.length === 0) {
-      return primitive('i32')
-    }
-
-    // Check if all are comptime_int - default to i32, widen if needed
-    if (types.every((t) => t.kind === 'comptime_int')) {
-      // Default to i32 for integer literals (standard default), when it
-      // holds each; an i64, or a u64, if they don't fit
-      return defaultInt(types as ComptimeIntRT[])
-    }
-
-    // Check if all are comptime_list - recursively unify
+    if (types.length === 0) return primitive('i32')
+    // Integer constants: the default that holds each (2.10)
+    if (types.every((t) => t.kind === 'comptime_int')) return defaultInt(types as ComptimeIntRT[])
+    // Lists: an array of their elements together where of one length, else a slice
     if (types.every((t) => t.kind === 'comptime_list')) {
       const lists = types as { kind: 'comptime_list'; elements: ResolvedType[] }[]
-      // Unify all elements from all lists
-      const allElements = lists.flatMap((l) => l.elements)
-      if (allElements.length === 0) {
-        return slice(primitive('i32'))
-      }
-      const innerType = this.unifyTypes(allElements)
-      // All lists should have same length for fixed array, otherwise slice
-      const lengths = lists.map((l) => l.elements.length)
-      if (lengths.every((len) => len === lengths[0])) {
-        return array(innerType, [lengths[0]])
-      }
-      return slice(innerType)
+      const all = lists.flatMap((l) => l.elements)
+      const inner = all.length === 0 ? primitive('i32') : this.unifyTypes(all)
+      return all.length > 0 && lists.every((l) => l.elements.length === lists[0].elements.length) ? array(inner, [lists[0].elements.length]) : slice(inner)
     }
 
     // Check if all are pointers to fixed arrays with the same element type
@@ -7725,6 +7701,10 @@ class CheckContext {
           this.typeDefault(expr.expr, this.concretize(from), from)
         }
         const to = this.resolveType(expr.type)
+        // A float constant out of the integer type's range, as in Go: (-1.5) as u32
+        const v = isComptimeNumber(constant) ? this.evalComptimeExpr(expr.expr) : null
+        const whole = v?.kind === 'float' && Number.isFinite(v.value) ? comptimeInt(BigInt(Math.trunc(v.value))) : null
+        if (v?.kind === 'float' && isInteger(unwrap(to)) && !(whole && typeAssignable(to, whole))) this.error(expr.span.start, `${v.value} is out of the range of ${typeToString(to)}`)
         const problem = this.castProblemOf(expr.expr, from, to)
         // The cast & is before, `&p[k] as T`, says what was meant.
         if (problem) this.error(expr.span.start, `${problem}${this.underAddress.has(expr) ? this.castPrecedence(expr) : ''}`)
@@ -9269,8 +9249,8 @@ class CheckContext {
     const size = t.kind === 'primitive' && isInteger(t) ? byteSize(t) : null
     // a count of typed constants is known too: 1 <<< 3 is 8
     const count = size === null ? null : this.evalComptimeExpr(countExpr, true)
-    if (size === null || count?.kind !== 'int' || count.value < BigInt(size * 8)) return
-    this.error(at, `shift count ${count.value} is not below the width of ${typeToString(stripMax(type))}, ${size * 8} bits`)
+    if (size === null || count?.kind !== 'int' || (count.value >= 0n && count.value < BigInt(size * 8))) return
+    this.error(at, `shift count ${count.value} is ${count.value < 0n ? 'negative' : `not below the width of ${typeToString(stripMax(type))}, ${size * 8} bits`}`)
   }
 
   // The range of `base op constant` (or `constant op base`) for an unsigned
@@ -9317,6 +9297,7 @@ class CheckContext {
   // stands in for it.)
   private constantResult(expr: AST.BinaryExpr, left: ResolvedType, right: ResolvedType): ResolvedType {
     if (left.kind === 'comptime_int' && right.kind === 'comptime_int') {
+      if (left.values || right.values) return eachValue(expr.op, left, right) ?? left
       const value = this.evalComptimeExpr(expr)
       return value?.kind === 'int' ? comptimeInt(value.value) : left
     }
@@ -9740,6 +9721,12 @@ class CheckContext {
         }
         break
       }
+      case 'IfExpr':
+        for (const body of [expr.thenBranch, ...expr.elifs.map((elif) => elif.thenBranch), expr.else_]) {
+          const value = body && bodyValue(body)
+          if (value) again(value, true)
+        }
+        break
       case 'GroupExpr':
       case 'TupleExpr': {
         const inner = groupedExpr(expr)
@@ -9817,7 +9804,7 @@ class CheckContext {
       case '-':
         if (operand.kind === 'param') return this.paramOperand(expr, operandType, 'num')
         // A negated constant is its exact value: -128 is an i8, -(-7) is 7
-        if (operand.kind === 'comptime_int') return comptimeInt(-operand.value)
+        if (operand.kind === 'comptime_int') return someInt(intValues(operand).map((v) => -v))
         if (operand.kind === 'comptime_float') return comptimeFloat(-operand.value, operand.f32 === undefined ? undefined : -operand.f32)
         if (!isNumeric(operand)) {
           // A refused value: what it is used for says nothing more
@@ -9829,7 +9816,7 @@ class CheckContext {
       case '~':
         if (operand.kind === 'param') return this.paramOperand(expr, operandType, 'int')
         // An exact value too: ~3 is -4 (a u32 0xfffffffc is ~(3:u32))
-        if (operand.kind === 'comptime_int') return comptimeInt(~operand.value)
+        if (operand.kind === 'comptime_int') return someInt(intValues(operand).map((v) => ~v))
         if (!isInteger(operand)) {
           this.error(expr.span.start, `'~' needs an integer, not ${typeToString(operandType)}`)
           return RECOVERY
@@ -10986,11 +10973,10 @@ class CheckContext {
     if (valued.length === 0 || valued.some(b => b.type.kind === 'void')) return VOID
     let type = valued[0].type
     if (valued.every(b => isComptimeNumber(b.type))) {
-      // All constants: the if is no constant (2.10), but a value of their
-      // default type, which holds them all: -2147483648 and 2147483648 are an i64
-      type = this.defaultOf(valued.map(b => b.type))
-      for (const b of valued) if (bodyValue(b.body)) this.typeConstant(bodyValue(b.body) as AST.Expr, type, b.type)
-      return type
+      // All constants: the if is a constant too, each of their values (2.10),
+      // typed where it is used (typeConstant), its branches with it
+      const ints = valued.map((b) => b.type).filter((t): t is ComptimeIntRT => t.kind === 'comptime_int')
+      return ints.length < valued.length ? comptimeFloat(0) : someInt([...new Set(ints.flatMap(intValues))])
     }
     // `&` before an array literal lays it out as the others' type, as the
     // literal is where that type is wanted: `if c { xs } else { &[] }`.
@@ -12448,7 +12434,7 @@ class CheckContext {
       if (types.every((t) => isComptimeNumber(unwrap(t)))) {
         // (not where an argument that holds it decided nothing: count([1, 2], 5))
         if ([...typed, ...untyped.map((u) => u.param)].some((q) => ungroupedType(q.type).kind !== 'TypeRef' && mentions(q.type, [p]))) continue
-        bound.set(p, this.concretize(types.some((t) => unwrap(t).kind === 'comptime_float') ? comptimeFloat(0) : this.unifyTypes(types)))
+        bound.set(p, this.concretize(this.defaultOf(types.map(unwrap))))
         continue
       }
       const { type, odd } = this.joined(types)
@@ -16137,13 +16123,24 @@ function constantJoin(type: ResolvedType, all: ResolvedType[]): { type: Resolved
     const c = unwrap(t)
     if (c.kind !== 'comptime_int') continue
     if (typeAssignable(type, c)) continue
-    const names: PrimitiveName[] = c.value < 0n ? ['i8', 'i16', 'i32', 'i64'] : ['u8', 'u16', 'u32', 'u64']
+    const names: PrimitiveName[] = intValues(c).some((v) => v < 0n) ? ['i8', 'i16', 'i32', 'i64'] : ['u8', 'u16', 'u32', 'u64']
     const own = names.map((n) => primitive(n)).find((p) => typeAssignable(p, c))
     const next = own && joinTypes(type, own)
     if (!next) return { type, odd: t }
     type = next
   }
   return { type }
+}
+
+// Each value of l op r where one of them is an if of constants, exactly; null
+// where one has none (a quotient by 0, a count past 64)
+const EXACT: Record<string, (a: bigint, b: bigint) => bigint | null> = {
+  '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b, '&': (a, b) => a & b, '|': (a, b) => a | b, '^': (a, b) => a ^ b,
+  '/': (a, b) => (b ? a / b : null), '%': (a, b) => (b ? a % b : null), '<<': (a, b) => (b >= 0n && b < 64n ? a << b : null), '>>': (a, b) => (b >= 0n && b < 64n ? a >> b : null),
+}
+function eachValue(op: string, l: ComptimeIntRT, r: ComptimeIntRT): ComptimeIntRT | null {
+  const values = intValues(l).flatMap((a) => intValues(r).map((b) => EXACT[op]?.(a, b) ?? null))
+  return values.includes(null) ? null : someInt([...new Set(values as bigint[])])
 }
 
 // What is said of two types with no join (joinTypes): for two numbers, that

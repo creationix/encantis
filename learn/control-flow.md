@@ -27,12 +27,12 @@ test "sign" {
 }
 ```
 
-An `if` with an `else` is also a value: each branch's last expression is what it gives. That's how Encantis writes a conditional expression, so there's no `?:`. Its type comes from its branches, as an operator's comes from its operands, not from where it goes: branches that are all constants are an `i32`, so where a `u8` is wanted one branch says so, `'A':u8`, and the others join it.
+An `if` with an `else` is also a value: each branch's last expression is what it gives. That's how Encantis writes a conditional expression, so there's no `?:`. Its type comes from its branches, as an operator's comes from its operands, not from where it goes. Branches that are all constants are a constant, as a literal is: one of their values, so where a `u8` is wanted it is a `u8`.
 
 ```ents
 func larger(a: u32, b: u32) -> u32 => if a > b { a } else { b }
 
-func grade(score: u32) -> u8 => if score >= 90 { 'A':u8 } elif score >= 80 { 'B' } else { 'C' }
+func grade(score: u32) -> u8 => if score >= 90 { 'A' } elif score >= 80 { 'B' } else { 'C' }
 
 test "if as a value" {
   assert larger(3, 9) == 9
@@ -138,14 +138,14 @@ There's no `switch`: an `if` with `elif`s compares a value with each case in tur
 ```ents
 func days_in(month: u32, leap: bool) -> u32 {
   if month == 2 {
-    return if leap { 29:u32 } else { 28 }
+    return if leap { 29 } else { 28 }
   } elif month == 4 || month == 6 || month == 9 || month == 11 {
     return 30
   }
   return 31
 }
 
-func kind(c: u8) -> u8 => if c == ' ' || c == '\t' || c == '\n' { 's':u8 } elif c >= '0' && c <= '9' { 'd' } else { '?' }
+func kind(c: u8) -> u8 => if c == ' ' || c == '\t' || c == '\n' { 's' } elif c >= '0' && c <= '9' { 'd' } else { '?' }
 
 test "choosing" {
   assert days_in(2, true) == 29

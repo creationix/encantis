@@ -694,7 +694,7 @@ describe('expression codegen', () => {
           }
           return 0
         }
-        export func value(c: i32, i: u32) -> u32 => if c == 1 { 1:u32 } elif let p = &cells[i] { p.* + 20 } elif c == 2 { 2 } else { 0 }
+        export func value(c: i32, i: u32) -> u32 => if c == 1 { 1 } elif let p = &cells[i] { p.* + 20 } elif c == 2 { 2 } else { 0 }
         export func write(c: i32, i: u32, v: u32) -> u32 {
           if c == 1 { } elif let p = &cells[i] { p.* = v }
           return cells[2]
@@ -967,7 +967,7 @@ export func unknown(p: [*]u8) -> u32 => 1`)
   test('a plain slice at address 0 is only the empty one; an optional one there is none, whatever its length', async () => {
     const e = await run(`memory 1
 export func len(xs: []u8) -> u32 => xs.len
-export func first(xs: []u8) -> u32 => if let p = &xs[0] { 1:u32 } else { 0 }
+export func first(xs: []u8) -> u32 => if let p = &xs[0] { 1 } else { 0 }
 export func opt(xs: ?[]u8) -> u32 => if let s = xs { s.len } else { 9 }`)
     expect(e.len(0, 0)).toBe(0)
     expect(() => e.len(0, 1)).toThrow()
@@ -1937,9 +1937,9 @@ describe('structs in memory', () => {
         let p: *mut []u8 = &names[0]
         p.* = (bytes as [*]u8, if c {
           p.* = "zzzzzzz"
-          3:u32
+          3
         } else { 3 })
-        return p.len * 10 + (if p.ptr as u32 == bytes as u32 { 1:u32 } else { 0 })
+        return p.len * 10 + (if p.ptr as u32 == bytes as u32 { 1 } else { 0 })
       }
       export func array(c: bool) -> i32 {
         let p: *mut [2]i32 = &pairs[0]
