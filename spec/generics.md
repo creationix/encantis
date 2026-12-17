@@ -948,7 +948,7 @@ func f() -> u32 => keep((1, 2))
 cannot infer T for 'keep' from untyped literals: write keep(i32, ...) or give a literal its type
 ```
 
-An array literal is untyped even when one of its elements has a type.
+An array literal is untyped even when one of its elements has a type. The 5 given for `x` makes `T` an `i32`, so every element must fit an `i32`.
 
 ```ents
 func count(comptime T: type, xs: []T, x: T) -> u32 => xs.len
@@ -957,7 +957,7 @@ func f() -> u32 => count([3:u32, 5, 5], 5)
 ```
 
 ```errors
-cannot infer T for 'count' from untyped literals: write count(u32, ...) or give a literal its type
+cannot assign u32 to i32
 ```
 
 A function type is laid over the type of the function value given for it, part by part. Whether the value fits is the ordinary argument check, afterwards: here `T` is found in the result, and `add` is then not a `(u32) -> u32`.

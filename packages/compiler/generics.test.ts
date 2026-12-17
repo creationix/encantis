@@ -409,9 +409,15 @@ export func d(c: bool, p: Pt, q: Pt) -> Pt => pick((q: i32, r: i32), c, p, q)`
     expect(errorsOf(`${MAX}func f() -> u32 => max(1, 2)`)).toEqual(['cannot assign i32 to u32'])
   })
 
+  test('a constant decides T even when a slice also mentions T', () => {
+    const pick = 'func pick(comptime T: type, xs: []T, alt: T) -> T => alt\n'
+    expect(instancesOf(`${pick}export func f() -> i32 => pick(&[1, 2], 5)`)).toEqual(['pick<i32>'])
+    expect(instancesOf(`${pick}export func f() -> i64 => pick([], 5000000000)`)).toEqual(['pick<i64>'])
+  })
+
   test('an array literal is untyped even when an element has a type', () => {
     expect(errorsOf(`${COUNT}func f() -> u32 => count([3:u32, 5, 5], 5)`)).toEqual([
-      "cannot infer T for 'count' from untyped literals: write count(u32, ...) or give a literal its type",
+      "cannot assign u32 to i32",
     ])
     expect(instancesOf(`${COUNT}export func f() -> u32 => count(u32, &[3, 5, 5], 5)`)).toEqual(['count<u32>'])
     expect(instancesOf(`${COUNT}export func f() -> u32 => count(&[3, 5, 5]:[]u32, 5)`)).toEqual(['count<u32>'])
@@ -446,7 +452,7 @@ func keep(comptime T: type, f: (T) -> T) -> u32 => sizeof(T)
     expect(errorsOf(`${source}export func d() -> u32 => apply(inc, 3) + keep(wide)`)).toEqual(["'inc' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter", "'wide' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter"])
     // The same when a typed argument has the wrong shape for its parameter
     expect(errorsOf(`${COUNT}func d(n: u32) -> u32 => count(n, 5)`)).toEqual([
-      "cannot infer T for 'count': write the type argument, as in count(u32, ...)",
+      "argument 1: cannot assign u32 to []i32",
     ])
   })
 
@@ -983,7 +989,7 @@ func c(i: i32, h: u64) -> f64 => takes(max(h, i)) + 1.0`
     expect(errorsOf(source)).toEqual([
       "cannot infer T for 'max': its arguments are i32 and u64 (no type holds both: write a type, as in x as T)",
       "cannot infer T for 'zero': write the type argument, as in zero(u32)",
-      "cannot infer T for 'max': its arguments are u64 and i32 (no type holds both: write a type, as in x as T)",
+      "cannot infer T for 'max': its arguments are i32 and u64 (no type holds both: write a type, as in x as T)",
     ])
   })
 
@@ -4438,11 +4444,11 @@ export func f(a: i32, b: i32) -> i32 => a.pick(b, less)`)).toEqual(['pick<i32|le
     expect(errorsOf(`${make}export func f(x: u32) -> u64 => make(x)`)).toEqual(["cannot infer T for 'make': write the type argument, as in make(u32, ...)"])
     // A literal in parentheses is still the literal to give a type.
     const first = 'func first(comptime T: type, xs: []T, x: T) -> T => x\n'
-    expect(errorsOf(`${first}export func f() -> u32 => [3, 4].first(6)`)).toEqual([
-      "cannot infer T for 'first' from untyped literals: write .first(i32, ...) or give a literal its type",
+    expect(errorsOf(`${first}export func f() -> i32 => [3, 4].first(6)`)).toEqual([
+      "receiver: a literal is laid out in memory only where written so: write `(&[3, 4])` for a []i32",
     ])
-    expect(errorsOf(`${first}export func f() -> u32 => first([(3), 4], 6)`)).toEqual([
-      "cannot infer T for 'first' from untyped literals: write first(i32, ...) or give a literal its type",
+    expect(errorsOf(`${first}export func f() -> i32 => first([(3), 4], 6)`)).toEqual([
+      "argument 1: a literal is laid out in memory only where written so: write `&[(3), 4]` for a []i32",
     ])
   })
 

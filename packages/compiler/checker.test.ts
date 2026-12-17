@@ -2225,10 +2225,10 @@ describe('operand types', () => {
 
   test('types neither of which holds the other need a cast', () => {
     expect(errs(`func f(a: i32, b: u64) -> bool => a < b`)).toEqual(["mismatched operands for '<': i32 and u64 (no type holds both: write a type, as in x as T)"])
-    expect(errs(`func f(a: i64, b: f32) -> bool => a == b`)).toEqual(["mismatched operands for '==': i64 and f32 (no type holds both: write a type, as in x as T)"])
+    expect(errs(`func f(a: i64, b: f32) -> bool => a == b`)).toEqual(["mismatched operands for '==': f32 and i64 (no type holds both: write a type, as in x as T)"])
     // (an i32 and a u32 meet at an i64, an i32 and an f32 at an f64)
     expect(errs(`func f(a: i32, b: u32, x: f32) -> bool => a < b && a == x`)).toEqual([])
-    expect(errs(`func f(a: i64, b: f64) { let x = a * b }`)).toEqual(["mismatched operands for '*': i64 and f64 (no type holds both: write a type, as in x as T)"])
+    expect(errs(`func f(a: i64, b: f64) { let x = a * b }`)).toEqual(["mismatched operands for '*': f64 and i64 (no type holds both: write a type, as in x as T)"])
     expect(errs(`func f(a: i8, b: u8) { let x = a + b }`)).toEqual([])
   })
 
@@ -2314,7 +2314,7 @@ describe('operand types', () => {
     }`)).toEqual([])
     // ~3 is -4: beside a u32 it makes an i64, and beside a u64 nothing.
     expect(errs(`func f(x: u32) -> u32 => x & ~3`)).toEqual(['cannot assign i64 to u32'])
-    expect(errs(`func f(z: u64) -> u64 => z & ~0xff`)).toEqual(["mismatched operands for '&': u64 and int(-256) (no type holds both: write a type, as in x as T)"])
+    expect(errs(`func f(z: u64) -> u64 => z & ~0xff`)).toEqual(["mismatched operands for '&': int(-256) and u64 (no type holds both: write a type, as in x as T)"])
     expect(errs(`func f() { let b: u32 = ~0 }`)).toEqual(['cannot assign int(-1) to u32'])
     expect(errs(`func f() { let a: u8 = ~300 }`)).toEqual(['cannot assign int(-301) to u8'])
     expect(errs(`func f() { let a: u32 = ~0 - 1 }`)).toEqual(['cannot assign int(-2) to u32'])
@@ -2661,7 +2661,7 @@ describe('values meeting an expected type', () => {
     // With no type wanted, the branches meet at their join, or have none.
     expect(errs(`func f(p: ?*u8, a: i32, b: u32) -> i64 { let v = if let q = p { a } else { b }\n return v }`)).toEqual([])
     expect(errs(`func f(p: ?*u8, a: i32, b: u64) -> i64 { let v = if let q = p { a } else { b }\n return 0 }`))
-      .toEqual(['branches have different types: u64 and i32 (no type holds both: write a type, as in x as T)'])
+      .toEqual(['branches have different types: i32 and u64 (no type holds both: write a type, as in x as T)'])
   })
 
   test('branches that are tuples with constants in them agree field by field', () => {
@@ -2679,16 +2679,16 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f(c: bool) -> i32 { let t = if c { (-2147483648, 1) } else { (2147483648, 2) }\n return t.0 }`)).toEqual(['cannot assign i64 to i32'])
     // Tuples that aren't alike still don't agree.
     expect(errs(`func f(c: bool) { let t = if c { (1, 2) } else { (3, 4, 5) } }`))
-      .toEqual(['branches have different types: (int(3), int(4), int(5)) and (int(1), int(2)): give the value its type, as in let v: T = ..., and each branch is checked against T'])
+      .toEqual(['branches have different types: (int(1), int(2)) and (int(3), int(4), int(5)): give the value its type, as in let v: T = ..., and each branch is checked against T'])
     expect(errs(`func f(c: bool) { let t = if c { (x: 1, y: 2) } else { (y: 3, x: 4) } }`))
-      .toEqual(['branches have different types: (y: int(3), x: int(4)) and (x: int(1), y: int(2)): give the value its type, as in let v: T = ..., and each branch is checked against T'])
+      .toEqual(['branches have different types: (x: int(1), y: int(2)) and (y: int(3), x: int(4)): give the value its type, as in let v: T = ..., and each branch is checked against T'])
     expect(errs(`func f(c: bool, x: f64) { let t = if c { (x, 2) } else { (3, true) } }`))
-      .toEqual(['branches have different types: (f64, int(2)) and (f64, bool): give the value its type, as in let v: T = ..., and each branch is checked against T'])
+      .toEqual(['branches have different types: (f64, int(2)) and (int(3), bool): give the value its type, as in let v: T = ..., and each branch is checked against T'])
   })
 
   test('branches that cannot agree are an error where the value is used', () => {
     expect(errs(`func f(c: bool, a: i32, b: u64) { let v = if c { a } else { b } }`))
-      .toEqual(['branches have different types: u64 and i32 (no type holds both: write a type, as in x as T)'])
+      .toEqual(['branches have different types: i32 and u64 (no type holds both: write a type, as in x as T)'])
     expect(errs(`func f(c: bool, a: i32) -> i32 => if c { a } else { a = 2 }`))
       .toEqual(['cannot assign () to i32'])
   })
@@ -2733,9 +2733,9 @@ describe('values meeting an expected type', () => {
   })
 
   test('elements that cannot agree are an error', () => {
-    expect(errs(`func f(a: i32, b: u64) { let r = [a, b] }`)).toEqual(['elements have different types: u64 and i32 (no type holds both: write a type, as in x as T)'])
+    expect(errs(`func f(a: i32, b: u64) { let r = [a, b] }`)).toEqual(['elements have different types: i32 and u64 (no type holds both: write a type, as in x as T)'])
     expect(errs(`func f(a: i32, b: bool) { let r = [a, b] }`)).toEqual(['elements have different types: bool and i32 (cast one explicitly)'])
-    expect(errs(`func f(a: i64, x: f64) { let r = [x, a] }`)).toEqual(['elements have different types: i64 and f64 (no type holds both: write a type, as in x as T)'])
+    expect(errs(`func f(a: i64, x: f64) { let r = [x, a] }`)).toEqual(['elements have different types: f64 and i64 (no type holds both: write a type, as in x as T)'])
   })
 
   test('tuples in an untyped array literal settle on one type as branches do', () => {
@@ -2756,8 +2756,7 @@ describe('values meeting an expected type', () => {
     expect(type('wide')).toBe('[2](x: u16, y: i32)')
     expect(type('big')).toBe('[2](i32, i64)')
     expect(type('mixed')).toBe('[2](i32, i64)')
-    // Tuples that don't agree are of the first one's type, which each of
-    // the others meets as it would any struct.
+    // The first tuple gives the field order. Literals can supply them by name.
     expect(type('turned')).toBe('[2](y: i32, x: i32)')
     expect(errs(`func f() { let r = [(1, 2), (3, 4, 5)] }`)).toEqual(['cannot assign (int(3), int(4), int(5)) to (i32, i32)'])
     expect(errs(`func f() { let r = [(y: 1, x: 2), (a: 3, b: 4)] }`)).toEqual([
@@ -2807,7 +2806,7 @@ describe('values meeting an expected type', () => {
       let d: [2]i64 = [m, n]
     }`)).toEqual([])
     expect(errs(`func f(n: i32) { let a: [2]i16 = [300, n] }`)).toEqual(['cannot assign i32 to i16'])
-    expect(errs(`func f(m: u8) { let a: [3]i16 = [300, m] }`)).toEqual(['cannot assign [2]i32 to [3]i16'])
+    expect(errs(`func f(m: u8) { let a: [3]i16 = [300, m] }`)).toEqual(['cannot assign [2]u16 to [3]i16'])
   })
 
   test('a trailing expression is checked against the named result it supplies', () => {
@@ -3114,7 +3113,7 @@ describe('builtins', () => {
 
   test('operands that share no type are an error', () => {
     const none = '(no type holds both: write a type, as in x as T)'
-    expect(errs(`func f(a: u64, b: i32) -> u64 => max(a, b)`)).toEqual([`max: mismatched operands: u64 and i32 ${none}`])
+    expect(errs(`func f(a: u64, b: i32) -> u64 => max(a, b)`)).toEqual([`max: mismatched operands: i32 and u64 ${none}`])
     expect(errs(`func f(a: i32, b: u64) -> i32 => max(a, b)`)).toEqual([`max: mismatched operands: i32 and u64 ${none}`])
     expect(errs(`func f(a: f32, b: i64) -> f32 => min(a, b)`)).toEqual([`min: mismatched operands: f32 and i64 ${none}`])
     // (a u32 and an i32 meet at an i64)
@@ -4437,7 +4436,7 @@ describe('elif let', () => {
     expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000:i64 }\n return r\n}')).toEqual(['cannot assign i64 to u32'])
     expect(errs('func f(c: bool, p: ?*u32, xs: []i32) -> u32 {\n let v = if c { xs } elif let q = p { &[1] } else { &[] }\n return v.len\n}')).toEqual([])
     expect(errs('func f(c: bool, p: ?*u64, x: i32) -> u32 {\n let v = if c { 1 } elif let q = p { q.* } else { x }\n return 0\n}'))
-      .toEqual(['branches have different types: i32 and u64 (no type holds both: write a type, as in x as T)'])
+      .toEqual(['branches have different types: i32, int(1) and u64 (no type holds all: write a type, as in x as T)'])
   })
 
   test('its binding and its lets are seen in its branch only', () => {
@@ -4630,9 +4629,9 @@ describe('a refused value says nothing more where it is used', () => {
   test('a tuple that holds a refused value still meets the other branches in its other parts', () => {
     expect(placed('func f(c: bool, a: u32) -> u32 {\n  let t1 = if c { (-true, 1) } else { (a, 2, 3) }\n  let t2 = if c { (x: -true, y: 1) } else { (x: a, z: 2) }\n  let t3 = if c { (-true, 1) } else { (a, true) }\n  let t4 = if c { (-true, 1) } else { (a, 2) }\n  return t4.0\n}').map((e) => e.replace(/: give the value.*/, ''))).toEqual([
       "2:20 '-' needs a number, not bool",
-      '2:19 branches have different types: (i32, int(1)) and (u32, i32, i32)',
+      '2:19 branches have different types: (i32, int(1)) and (u32, int(2), int(3))',
       "3:23 '-' needs a number, not bool",
-      '3:19 branches have different types: (x: i32, y: int(1)) and (x: u32, z: i32)',
+      '3:19 branches have different types: (x: i32, y: int(1)) and (x: u32, z: int(2))',
       "4:20 '-' needs a number, not bool",
       '4:19 branches have different types: (i32, int(1)) and (u32, bool)',
       "5:20 '-' needs a number, not bool",
@@ -4825,7 +4824,6 @@ describe('a refused value says nothing more where it is used', () => {
       "4:14 '-' needs a number, not bool",
       "5:14 unknown identifier 'Nope'",
       "6:14 '-' needs a number, not bool",
-      '6:34 cannot assign i32 to u32',
       "7:17 unknown identifier 'Nope'",
     ])
   })
@@ -4886,6 +4884,18 @@ describe('narrowing lasts up to the first assignment (#195, #196)', () => {
   const errs = (src: string) => checkModule(`data buf = mut [0:u8; 12]\n${src}`).errors.map(e => e.message)
   const unproven = "runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)"
 
+  test('a branch keeps a let range up to its first write, in inferred and checked blocks', () => {
+    expect(errs('func f(x: u32, p: bool) -> u8 => if p { let i = x & 3\n buf[i] } else { 0 }')).toEqual([])
+    expect(errs('func f(x: u32, p: bool) -> bool => if p { let i = x & 3\n buf[i] == 1 } else { false }')).toEqual([])
+    expect(errs('func f(x: u32, p: bool) -> u8 => if p { let i = x & 3\n i = buf[i]\n buf[i] } else { 0 }')).toEqual([unproven])
+    expect(errs('func f(x: u32, p: bool) -> u8 => if p { return 0 when x >= 12\n buf[x] } else { 0 }')).toEqual([])
+  })
+
+  test('many ranged lets share one block', () => {
+    const lets = Array.from({ length: 5000 }, (_, i) => `let y${i} = x & 3`).join('\n')
+    expect(errs(`func f(x: u32) -> u8 {\n${lets}\nreturn buf[y0] + buf[y4999]\n}`)).toEqual([])
+  })
+
   test('an assignment reads a narrowed variable, and ends the narrowing', () => {
     expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  x = buf[x]\n  return buf[x]\n}')).toEqual([unproven])
     expect(errs('func f(x: u32) {\n  return when x >= 12\n  x += buf[x]\n}')).toEqual([])
@@ -4895,6 +4905,18 @@ describe('narrowing lasts up to the first assignment (#195, #196)', () => {
     expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  func get() -> u8 => buf[x]\n  return get()\n}')).toEqual([])
     expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  func get() -> u8 => buf[x]\n  x = 40\n  return get()\n}')).toEqual([unproven])
     expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  func bump() { x = 40 }\n  bump()\n  return buf[x]\n}')).toEqual([unproven])
+  })
+
+  test('a bound between nested declarations lasts up to the first remaining declaration if any writes', () => {
+    expect(errs(`func f(x: u32) -> u8 {
+  func earlier() {}
+  return 0 when x >= 12
+  let a = buf[x]
+  func read() -> u8 => buf[x]
+  let b = buf[x]
+  func bump() { x = 40 }
+  return a + b + read()
+}`)).toEqual([unproven, unproven])
   })
 
   test('after an if, what holds in every branch that ends', () => {
@@ -5184,6 +5206,9 @@ describe('a variable with no type written', () => {
     expect(of('a + (if p { 1.0e30 * 1.0e30 } else { 1.0 })')).toBe('f64')
     expect(of('max(if p { -3.5e38 } else { 0.5 }, x)')).toBe('f64')
     expect(of('a + (if p { 3.4028235677973366e38 } else { 0.5 })')).toBe('f32')
+    // Both decimals have the same f64 value. Only the first rounds to a finite f32.
+    expect(of('a + -(3.4028235677973366e38)')).toBe('f32')
+    expect(of('a + -(3.4028235677973367e38)')).toBe('f64')
     expect(of('a + (if p { 1.0 / 0.0 } elif p { 3.5e38 } else { 1.0 })')).toBe('f64')
     expect(of('a + s')).toBe('i16')
     expect(of('c + i')).toBe('i64')
@@ -5209,11 +5234,19 @@ describe('a variable with no type written', () => {
   test('types with no join are an error that says to write a type', () => {
     const none = '(no type holds both: write a type, as in x as T)'
     expect(errs('func f(a: i32, h: u64) -> bool => a + h > 0')).toEqual([`mismatched operands for '+': i32 and u64 ${none}`])
-    expect(errs('func f(a: i64, x: f64) -> f64 => a * x')).toEqual([`mismatched operands for '*': i64 and f64 ${none}`])
-    expect(errs('func f(a: i32, h: u64, p: bool) {\n let v = if p { a } else { h }\n}')).toEqual([`branches have different types: u64 and i32 ${none}`])
-    expect(errs('func f(a: i32, h: u64) {\n let v = [a, h]\n}')).toEqual([`elements have different types: u64 and i32 ${none}`])
+    expect(errs('func f(a: i64, x: f64) -> f64 => a * x')).toEqual([`mismatched operands for '*': f64 and i64 ${none}`])
+    expect(errs('func f(a: i32, h: u64, p: bool) {\n let v = if p { a } else { h }\n}')).toEqual([`branches have different types: i32 and u64 ${none}`])
+    expect(errs('func f(a: i32, h: u64) {\n let v = [a, h]\n}')).toEqual([`elements have different types: i32 and u64 ${none}`])
     expect(errs('func f(a: i32, h: u64) {\n let v = max(a, h)\n}')).toEqual([`max: mismatched operands: i32 and u64 ${none}`])
     expect(errs('func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }\nfunc f(a: i32, h: u64) {\n let v = larger(a, h)\n}')).toEqual([`cannot infer T for 'larger': its arguments are i32 and u64 ${none}`])
+  })
+
+  test('a failed join names all operands in either order, also in rows and tuple fields', () => {
+    for (const [left, right] of [['[a]', '[h]'], ['(a, 1)', '(h, 2)'], ['(x: a, y: 1)', '(y: 2, x: h)']]) {
+      const messages = (x: string, y: string) => errs(`func f(a: i32, h: u64) { let v = [${x}, ${y}] }`)
+      expect(messages(left, right)).toEqual(messages(right, left))
+      expect(messages(left, right)[0]).toMatch(/elements have different types: .*i32.*u64/)
+    }
   })
 
   test('a constant takes the type it meets: an operand joins by its value, a destination has to hold it', () => {

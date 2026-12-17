@@ -4221,6 +4221,8 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
       init.push(exprToWat(last.expr, ctx))
     } else {
       init.push(stmtToWat(last, ctx))
+      // A loop in value position never breaks. Its wasm block has no result.
+      if (last.kind === 'LoopStmt') init.push('(unreachable)')
     }
     init.push(deferredToWat(ctx, 1))
     return init.filter(Boolean).join('\n')

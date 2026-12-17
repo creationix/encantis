@@ -886,7 +886,7 @@ func blank() -> u8 => ''
 
 An array literal lists its elements, `[a, b, c]` (a trailing comma is allowed), or repeats one, `[v; n]`:
 
-- The elements take the element type wanted where the literal is used. Where none is wanted they widen to the join of their types, as operands do ([Implicit Widening](#implicit-widening)): `[1, 2.5]` is a `[2]f64` and `[1:u8, 2:i8]` a `[2]i16`. An untyped constant beside typed elements joins by its value, as a constant operand does: `[1:u8, 3]` is a `[2]u8`, and `[1:u8, 300]` a `[2]u16`. Elements with no join, an `i32` and a `u64`, are `elements have different types: u64 and i32 (no type holds both: write a type, as in x as T)`.
+- The elements take the element type wanted where the literal is used. Where none is wanted they widen to the join of their types, as operands do ([Implicit Widening](#implicit-widening)): `[1, 2.5]` is a `[2]f64` and `[1:u8, 2:i8]` a `[2]i16`. An untyped constant beside typed elements joins by its value, as a constant operand does: `[1:u8, 3]` is a `[2]u8`, and `[1:u8, 300]` a `[2]u16`. Elements with no join, an `i32` and a `u64`, are `elements have different types: i32 and u64 (no type holds both: write a type, as in x as T)`.
 - In `[v; n]` the count `n` is a compile-time integer: a literal, a `def`, a comptime value parameter, or arithmetic on these. A count known only at run time is `repeat count must be a compile-time integer`, and a negative one `repeat count cannot be negative`. `v` is evaluated once for each element: `[f(); 3]` calls `f` three times.
 - `[]` has no element to take a type from, so it needs one given: `let e: []u8 = []` is an empty slice of real memory, an address with the length 0, which is not none, also as a `?[]u8` ([Optional Types](#optional-types)), and `let x = []` is `cannot infer element type of empty array literal`. It has nothing to write, so it is the empty slice for a mutable slice too, anywhere: `let e: []mut i32 = []`. Given for a `[0]T` value it is the empty array, which takes no register and lays nothing out: in a `let`, as an argument, as a returned value and as a global's value.
 - A string is an array literal of bytes, which is always in memory: `"hi"` is `[0x68, 0x69]` laid out as a `*[2]u8`.
@@ -3982,7 +3982,7 @@ func g(x: f64) -> f64 => x % 2.0          // % and the bitwise operators need in
 ```
 
 ```errors
-mismatched operands for '+': i64 and f32 (no type holds both: write a type, as in x as T)
+mismatched operands for '+': f32 and i64 (no type holds both: write a type, as in x as T)
 mismatched operands for '+': i32 and u64 (no type holds both: write a type, as in x as T)
 mismatched operands for '<': i32 and u64 (no type holds both: write a type, as in x as T)
 cannot assign i64 to i32
@@ -4011,7 +4011,7 @@ test "a cast says which conversion is meant" {
 
 <!-- spec:end -->
 
-A message about two types names them in this order. For an operator, the left operand, then the right: `mismatched operands for '+': i32 and u64` for `x + y` with `x: i32`, `y: u64`. For the elements of an array literal and the branches of an `if`, the one that does not fit, then the type of those before it: `[x, y]` is `elements have different types: u64 and i32`, and `if c { y } else { x }` is `branches have different types: i32 and u64`.
+When a join fails, the message names all the distinct operand types in alphabetical order. For `x: i32` and `y: u64`, both `x + y` and `y + x` give `mismatched operands for '+': i32 and u64`.
 
 #### Explicit Casts
 
@@ -4054,9 +4054,9 @@ A cast converts a single value: a number, a bool or a pointer. What it gives:
 | pointer → integer, integer → pointer, pointer → pointer | the address as a `u32`, cast from or to the other type as a `u32` is | nothing between a pointer and a 32-bit integer |
 | a type → itself, or one it converts to implicitly | the implicit conversion: `p as ?*u8` | as implicit |
 
-**Float to integer traps.** The truncated value has to fit the wasm integer the target is held in: an `i32` for a signed target of 32 bits or fewer, a `u32`'s range for an unsigned one, and 64 bits for `i64` and `u64`. NaN, an infinity, or a value outside that range traps (wasm's `trunc` instructions, [11.2](#112-narrowing-instructions-explicit-cast)). So `3000000000.0 as i32` traps and `3000000000.0 as u32` is 3000000000. A target of 8 or 16 bits is truncated to 32 bits first and then keeps its low bits as an integer cast does: `300.0 as u8` is 44, `200.0 as i8` is -56, and `-1.0 as u8` traps (it is no `u32`), while `-0.5 as u8` is 0. Compare before a cast that may be out of range: `if x >= 0.0 && x < 256.0 { x as u8 }`.
+**Float to integer traps.** The truncated value has to fit the wasm integer the target is held in: an `i32` for a signed target of 32 bits or fewer, a `u32`'s range for an unsigned one, and 64 bits for `i64` and `u64`. NaN, an infinity, or a value outside that range traps (wasm's `trunc` instructions, [11.2](#112-narrowing-instructions-explicit-cast)). With `x: f64` holding 3000000000.0, `x as i32` traps and `x as u32` is 3000000000. A target of 8 or 16 bits is truncated to 32 bits first and then keeps its low bits as an integer cast does. With `x` holding 300.0, `x as u8` is 44. With `x` holding -1.0 the cast traps, while -0.5 truncates to 0. Compare before a cast that may be out of range: `if x >= 0.0 && x < 256.0 { x as u8 }`.
 
-A cast of a constant is computed when the program is compiled, with the value the run-time cast gives: `300 as u8` is the constant 44, `-1 as u32` is 4294967295. It is a constant wherever one is wanted: a global's initializer, a `def`'s value (`def four = 4 as u32`), a length (`*[4 as u32]u8`, and `*[300 as u8]u8` is a `*[44]u8`), a range bound (`u32#(4 as u32)`) and a comptime argument (`scaled(4 as u32, x)`, `Buf(8 as u32, u8)`). A float constant that would trap as an integer is no constant (`global g: i32 = 1.0e30 as i32` is `global initializer must be a compile-time constant`), and in a function it traps where it runs.
+A cast of a constant is computed when the program is compiled, with the value the run-time cast gives: `300 as u8` is the constant 44, `-1 as u32` is 4294967295. It is a constant wherever one is wanted: a global's initializer, a `def`'s value (`def four = 4 as u32`), a length (`*[4 as u32]u8`, and `*[300 as u8]u8` is a `*[44]u8`), a range bound (`u32#(4 as u32)`) and a comptime argument (`scaled(4 as u32, x)`, `Buf(8 as u32, u8)`). For a float constant the truncated value must fit the target type itself, even for an 8- or 16-bit target. This check uses the value of the operand in its own type, so `(300.5:f64) as u8` is refused wherever it occurs.
 
 <!-- spec:begin compile -->
 
@@ -4963,7 +4963,7 @@ tuple has 3 fields, but pattern has 2
 **How an expression gets its type.** An expression's type comes from its operands alone, from the bottom up: where its value goes never changes it. So the order of statements says nothing about a type, and a function means the same with every type the compiler worked out written in. There are four rules, each told in full where it belongs:
 
 - **A value is typed or a constant.** A parameter, a variable, a field and an ordinary call's result have types. A typed literal (`1:u8`) or a cast of a constant (`0.5 as u32`) has the written type and a known value, here the `u8` 1 or the `u32` 0. An untyped constant is a literal with no type, a `def` of one, or an operator, `abs`, `min` or `max` on these alone (`def k = (7).abs()` and `def k = min(3, 7)` are constants). A field of a tuple written out is that element at any depth. It folds when every element has a known value, including typed literals and casts of constants. For example, `(1, 2).0` is the constant 1, and `(x, 2).0` with `x: u8` is a `u8`. Two values are **typed as a constant, but are not one**, as their value is known only when the program runs: an `if` (or an `if let` chain) whose branches are all constants, and a constant field of a tuple whose other elements are not all constants, such as `(1, tick()).0` (the tuple still runs, its elements in order, and only the field's value is used). A destination has to hold every branch, so `if p { 1 } else { 300 }` is no `u8`. Beside a typed operand, the branches join with it at the narrowest type that holds them all. With `x: u8`, `x + (if p { 0.5 } else { 1.5 })` is an `f32` sum. **With nothing typed**, the whole choice takes the default that holds all its branches. That default is `f64` if any branch is a float. For integers it is `i32`, or `i64` or `u64` if needed. So `(if p { 0.5 } else { 1.5 }) + 1.0` is an `f64` sum. Nothing is folded through a choice made at run time, and it is never a known divisor. An `elif` chain is one `if` over all of its branches. Any other call is a call, and typed (`id(1)` of a generic `id` is an `i32`).
-- **Operands decide.** The two operands of an arithmetic, bitwise or comparison operator, the operands of `min` and `max`, the branches of an `if` that nothing gives a type, the elements of an array literal that nothing gives a type, and the arguments given for one type parameter of a generic meet at the **join** of their types, the narrowest type that holds every value of each: a `u8` and a `u16` at `u16`, a `u8` and an `i8` at `i16`, a `u32` and an `i32` at `i64`, and an integer and a float at the narrowest float that holds the integer exactly (a `u8` and an `f32` at `f32`, an `i32` and an `f32` at `f64`). Types with no join (an `i32` and a `u64`, a 64-bit integer and a float) are an error that says to write a type: `mismatched operands for '<': i32 and u64 (no type holds both: write a type, as in x as T)`. The join considers the whole set at once. It holds both ends of every integer range. With a float in the set, even a float constant, it is the narrowest float that holds every integer exactly, every typed float and each float constant rounded to that type. That type is the result's (`bool` for a comparison). A shift has the type of its left operand, a unary operator its operand's, and a float builtin of an integer is an `f64` ([2.10](#implicit-widening), [4.2](#42-bitwise-operators), [10.1](#101-numeric-builtins)).
+- **Operands decide.** The two operands of an arithmetic, bitwise or comparison operator, the operands of `min` and `max`, the elements of an array literal with no given type, and the arguments given for one type parameter of a generic meet at the **join** of their types when at least one is typed. An `if` considers only the branches that can reach its end. If any of those is typed, they join. If all are constants, the `if` is typed as a constant and takes the default when nothing types it (`if p { 1 } else { 300 }` defaults to `i32`). The join is the narrowest type that holds every value of each operand. A `u8` and a `u16` meet at `u16`, a `u8` and an `i8` at `i16`, a `u32` and an `i32` at `i64`, and an integer and a float at the narrowest float that holds the integer exactly (a `u8` and an `f32` at `f32`, an `i32` and an `f32` at `f64`). Types with no join (an `i32` and a `u64`, a 64-bit integer and a float) are an error that says to write a type: `mismatched operands for '<': i32 and u64 (no type holds both: write a type, as in x as T)`. The join considers the whole set at once. It holds both ends of every integer range. With a float in the set, even a float constant, it is the narrowest float that holds every integer exactly, every typed float and each float constant rounded to that type. That type is the result's (`bool` for a comparison). A shift has the type of its left operand, a unary operator its operand's, and a float builtin of an integer is an `f64` ([2.10](#implicit-widening), [4.2](#42-bitwise-operators), [10.1](#101-numeric-builtins)).
 - **Destinations only widen.** A `let` with a type, an assignment, an argument, a returned value and a field of a constructor widen the value they are given ([Implicit Widening](#implicit-widening)), and never change how it was computed: `func sum(a: u8, b: u8) -> u32 => a + b` adds as `u8`, and wraps, before it widens. The branches of an `if` with a typed one join as operands do: a number type given to the `if` does not reach them. An array literal given a type gives it to each element. Narrowing is a cast, and a cast converts the value its operand has: `(a / b) as f64` is an integer division.
 - **Constants are exact.** A constant expression has one value and no type until it meets one. Integer constants are computed exactly, with integer division (`7 / 2` is 3). A float constant expression is computed in `f64`, rounded once to its type. At a typed destination it is a value of that type if the type holds it, and an error if not: `let x: u8 = 100 + 50` is 150, while `let x: u8 = 200 + 100` is `cannot assign int(300) to u8`. Among operands it joins by its value: one the join of the others holds adds nothing (`a + 1` with `a: u8` is a `u8` sum), and one it does not hold widens the join to the narrowest type that holds it too (`a * 256` is a `u16` product, `a < 300` compares as `u16`s, `if p { a } else { -1 }` is an `i16`, and `min(b, -100)` with `b: u16` an `i32`). With nothing typed it takes its default: an `i32`, an `i64` or `u64` where its value needs one, or an `f64` ([Comptime Literal Promotion](#comptime-literal-promotion)). So `1 << n` with a `n` known at run time is an `i32` shift: write `1:u32 << n` for a `u32` one. There are no bit patterns: `~7` is -8, so `x & ~7` with `x: u32` is an `i64`; write `x & ~7:u32`. A constant is wrong only as a zero divisor, as a shift count that is negative or at or past the width of the type it gets (in a shift of constants, at or past 64), as a float cast to an integer type that does not hold it (`(-1.5) as u32` and `300.5 as u8`, as in Go: at run time the conversion would trap or wrap), or where its value does not fit. An operator of typed operands, typed literals too, is no exact constant: it is computed in its type and wraps, so `200:u8 + 100:u8` is 44.
 
@@ -5256,6 +5256,69 @@ shift count 64 is not below the width of i64, 64 bits
 cannot assign f64 to f32
 cannot assign float(1..1.0000000000000001e+60) to f32
 cannot assign float(-3.5e+38..1) to f32
+```
+
+<!-- spec:end -->
+
+<!-- spec:begin compile -->
+
+```ents
+func exit(x: u32) -> u32 => if x < 2 {
+  if x == 1 { return 123 } else { return 456 }
+} else { x }
+
+func read(xs: *[4]u8, x: u32, p: bool) -> u8 => if p {
+  let i = x & 3
+  xs[i]
+} else { 0 }
+
+func discard(p: bool) {
+  if p { if p { 1 } else { 3000000000 } } else { 1.0 }
+}
+
+func pick(comptime T: type, xs: []T, alt: T) -> T => alt
+def small = -128:i8 / -1
+def medium = -32768:i16 / -1
+data letters = [7:u8, 8, 9, 10]
+
+test "only completing branches contribute a value" {
+  assert exit(0) == 456 && exit(1) == 123 && exit(2) == 2
+  assert read(letters, 6, true) == 9 && read(letters, 6, false) == 0
+  let x: u32 = 7
+  let i = x & 3
+  assert letters[i] == 10
+  assert small == -128 && medium == -32768
+  discard(true)
+  discard(false)
+  let v = if x == 0 { 1 } else { 300 }
+  assert v - 301 == -1
+  assert pick(&[1, 2], 5) == 5
+  let rows = [[1, 2], [3:u8, 4]]
+  assert rows[0][0] + 255 == 0
+}
+```
+
+```ents
+def overflow32 = -2147483648:i32 / -1
+def overflow64 = -9223372036854775808:i64 / -1
+func div() -> i32 => 1 / ((-128:i8 / -1) * 2)
+func high() -> u8 => (300.5:f64) as u8
+func low() -> u32 => (-1.5:f32) as u32
+func pick(comptime T: type, xs: []T, alt: T) -> T => alt
+func bare() -> i32 => pick([1, 2], 5)
+func a(x: i32, y: u64, z: u8) { let values = [x, y, z] }
+func b(x: i32, y: u64, z: u8) { let values = [z, y, x] }
+```
+
+```errors
+def value must be a compile-time constant
+def value must be a compile-time constant
+integer '/' by zero: it always traps
+300.5 is out of the range of u8
+-1.5 is out of the range of u32
+argument 1: a literal is laid out in memory only where written so: write `&[1, 2]` for a []i32
+elements have different types: i32, u64 and u8 (no type holds all: write a type, as in x as T)
+elements have different types: i32, u64 and u8 (no type holds all: write a type, as in x as T)
 ```
 
 <!-- spec:end -->
@@ -7132,7 +7195,7 @@ integer '/' by zero: it always traps, in part(n = 0)
 
 `&`, `|` and `^` take two integers, which meet at the join of their types as the operands of arithmetic do ([4.1](#41-arithmetic-operators)), or two bools; on bools they evaluate both sides, where `&&` and `||` may skip the right one. A float is no operand (`'&' needs integer operands, not f64`). `>>` keeps the sign of a signed value (`i32.shr_s`) and shifts zeros into an unsigned one (`i32.shr_u`).
 
-`~x` of a typed value inverts its bits, in its type: `~b` with `b: u8` of 0 is 255. `~` of a constant is exact, the number `-x - 1`: `~0` is -1 and `~7` is -8, values of a signed type (`let m = ~0` is the `i32` -1) and of no unsigned one (`let m: u32 = ~0` is `cannot assign int(-1) to u32`). It is no bit pattern: beside an unsigned value it widens the join as any negative constant does, as for arithmetic, so `x & ~7` and `x & -8` with `x: u32` are both `i64` operations, and `x & ~0xff` with `x: u64` is `mismatched operands for '&': u64 and int(-256)`. A mask is the complement of a typed literal: `~7:u32` is `~(7:u32)`, the `u32` 0xfffffff8, so `x & ~7:u32` is a `u32` operation, and `~0:u8` is 255.
+`~x` of a typed value inverts its bits, in its type: `~b` with `b: u8` of 0 is 255. `~` of a constant is exact, the number `-x - 1`: `~0` is -1 and `~7` is -8, values of a signed type (`let m = ~0` is the `i32` -1) and of no unsigned one (`let m: u32 = ~0` is `cannot assign int(-1) to u32`). It is no bit pattern: beside an unsigned value it widens the join as any negative constant does, as for arithmetic, so `x & ~7` and `x & -8` with `x: u32` are both `i64` operations, and `x & ~0xff` with `x: u64` is `mismatched operands for '&': int(-256) and u64`. A mask is the complement of a typed literal: `~7:u32` is `~(7:u32)`, the `u32` 0xfffffff8, so `x & ~7:u32` is a `u32` operation, and `~0:u8` is 255.
 
 **A shift has its value's type; its count only has to be an integer**, as in C, Rust and Zig (decided by the owner on 2026-12-13, #465). The count can be any integer type: it doesn't have to match the value, and only its low bits are used: the count modulo the width the value is shifted in, which is 32 bits for a value of 32 bits or fewer and the value's own width otherwise. So with a count `n: u32` of 32, `x << n` on a `u32` is `x`, and on a `u8` too, while with an `n` of 8 it is 0 on a `u8`. A constant count is different: it has to be below the width of the type shifted, as below. Which type a shift is done in, and the type of its result:
 
@@ -7173,7 +7236,7 @@ shift count 33 is not below the width of u32, 32 bits
 
 <!-- spec:end -->
 
-A constant value shifted by a count known only at run time is no constant, and no operand gives it a type, so the shift is done in the constant's default type, whatever it is then given to: `let m = 1 << n` is an `i32` shift for any integer `n`, as `let m = 1` is an `i32`, and `5000000000 << n` is an `i64` one. `let w: u32 = 1 << n` is `cannot assign i32 to u32`, and `x | 1 << i` with `x` a `u64` is `mismatched operands for '|': u64 and i32 (no type holds both: write a type, as in x as T)`. Write the value's type: `1:u32 << n`, `x | 1:u64 << i`, `x & ((1:i64 << n) - 1)`. So it is for a count that is a typed constant: `1 << (8:u32)` is an `i32` shift. No count is part of the type, at any depth: `(1 << n) << m` is an `i32` for a `u64` `m`, and a constant count is checked against that type: `(1 << n) << 40` is `shift count 40 is not below the width of i32, 32 bits`. A shift of typed constants is a constant all the same, and bounds what it is used with as any typed constant does: `x & (1:u32 << (2:u32))` is a `u32#5`, which indexes eight elements.
+A constant value shifted by a count known only at run time is no constant, and no operand gives it a type, so the shift is done in the constant's default type, whatever it is then given to: `let m = 1 << n` is an `i32` shift for any integer `n`, as `let m = 1` is an `i32`, and `5000000000 << n` is an `i64` one. `let w: u32 = 1 << n` is `cannot assign i32 to u32`, and `x | 1 << i` with `x` a `u64` is `mismatched operands for '|': i32 and u64 (no type holds both: write a type, as in x as T)`. Write the value's type: `1:u32 << n`, `x | 1:u64 << i`, `x & ((1:i64 << n) - 1)`. So it is for a count that is a typed constant: `1 << (8:u32)` is an `i32` shift. No count is part of the type, at any depth: `(1 << n) << m` is an `i32` for a `u64` `m`, and a constant count is checked against that type: `(1 << n) << 40` is `shift count 40 is not below the width of i32, 32 bits`. A shift of typed constants is a constant all the same, and bounds what it is used with as any typed constant does: `x & (1:u32 << (2:u32))` is a `u32#5`, which indexes eight elements.
 
 A rotation is always within the value's own width, whatever the count's type: `x <<< 1` on a `u8` moves its top bit to the bottom.
 
@@ -7242,7 +7305,7 @@ cannot assign i32 to u32#4
 cannot assign i32 to u8
 cannot assign i32 to u8
 cannot assign i32 to u32
-mismatched operands for '|': u64 and i32 (no type holds both: write a type, as in x as T)
+mismatched operands for '|': i32 and u64 (no type holds both: write a type, as in x as T)
 shift count 40 is not below the width of i32, 32 bits
 ```
 
@@ -8899,7 +8962,7 @@ condition must be bool, not u32
 
 <!-- spec:end -->
 
-**As a value.** An `if` with an `else` is also an expression. Its value is the value of the branch taken: the last expression of its block. So every branch needs one, unless it always exits (`return`, `break`, `continue`): a branch that ends in a statement and goes on is `()`, and where a number is wanted that is `cannot assign () to i32`. The branches meet at the join of their types, like operands ([Implicit Widening](#implicit-widening)): a `u8` and an `i8` branch make an `i16`. The `if` is a value of that type, which then widens where it goes like any value: a number type given for the whole (a `let` with a type, an argument, a field, a function's result) does not reach the branches. With a value the wasm `if` has that type's results. Branches with no join are an error, `branches have different types: i32 and u64 (no type holds both: write a type, as in x as T)`, and a type given for the whole has to hold the join: `let v: u32 = if c { a } else { b }` with `a: u32` and `b: i32` is `cannot assign i64 to u32`. An `if` without an `else` has no value: it is of type `()`, the empty tuple, and using it as a number is an error (`cannot assign () to i32`). The one exception is a chain of `if let`s that names every variant of an enum, which always runs one of its branches ([Variant Patterns](#variant-patterns)). A function's block body is not such a value: with an unnamed result its last expression is not returned (write `return`, or an expression body), and with named results it fills them only when every branch ends in a value or exits; otherwise it is a statement, which leaves them as its branches set them ([3.4](#34-functions)).
+**As a value.** An `if` with an `else` is also an expression. Its value is the value of the branch taken: the last expression of its block. A branch that always exits contributes no value to the join. It can take any result type, even if it ends in another `if` whose branches all exit by `return`, `break` or `continue`, or in a loop that never breaks. Every other branch needs a value. For example, a branch that ends in a statement and goes on is `()`, and where a number is wanted that is `cannot assign () to i32`. The branches meet at the join of their types, like operands ([Implicit Widening](#implicit-widening)): a `u8` and an `i8` branch make an `i16`. The `if` is a value of that type, which then widens where it goes like any value: a number type given for the whole (a `let` with a type, an argument, a field, a function's result) does not reach the branches. With a value the wasm `if` has that type's results. Branches with no join are an error, `branches have different types: i32 and u64 (no type holds both: write a type, as in x as T)`, and a type given for the whole has to hold the join: `let v: u32 = if c { a } else { b }` with `a: u32` and `b: i32` is `cannot assign i64 to u32`. An `if` without an `else` has no value: it is of type `()`, the empty tuple, and using it as a number is an error (`cannot assign () to i32`). The one exception is a chain of `if let`s that names every variant of an enum, which always runs one of its branches ([Variant Patterns](#variant-patterns)). A function's block body is not such a value: with an unnamed result its last expression is not returned (write `return`, or an expression body), and with named results it fills them only when every branch ends in a value or exits; otherwise it is a statement, which leaves them as its branches set them ([3.4](#34-functions)).
 
 A branch that is a constant joins by its value, as a constant operand does and an element of an array literal ([Array Literals](#array-literals)): `if c { 200:u8 } else { 100 }` is a `u8`, `if c { 200:u8 } else { 300 }` a `u16`, and `if c { n } else { -1 }` with `n: u32` an `i64`, whatever the `if` is given to: `-> u8 => if c { 200:u8 } else { 300 }` is `cannot assign u16 to u8`, and `let v: i32 = if c { 200:u8 } else { 300 }` is fine. Branches that are all constants are typed as a constant is, though the `if` is none, as its value is known only when it runs ([Comptime Literal Promotion](#comptime-literal-promotion)): given a type, it is a value of it if the type holds every branch, so `-> u32 => if p { 1 } else { 0 }` is a `u32`, and `-> u8 => if p { 1 } else { 300 }` is `cannot assign int(1..300) to u8`; beside a typed operand it joins as the narrowest type that holds every branch, so `x + (if p { 1 } else { 300 })` with `x: u8` is a `u16` sum; and with nothing typed it is an `i32`, or an `i64` where one of them needs it, so `let n = if p { 1 } else { 0 }` is an `i32`, and so is `(if p { 1 } else { 0 }) + 1`. An `elif` chain is one `if` over all its branches, and the branches of any `if` join as one set, in any order: `i32`, `u32` and `f64` branches make an `f64`. Such an `if` is no `def`. Likewise an array literal written with `&` next to a slice or a pointer is laid out as one, so `if c { xs } else { &[] }` with `xs: []i32` is a `[]i32`, and so is `if c { xs } else { &[7, 8] }`, with or without a type written for the `let` it is given to. The same goes for `elif`. Where nothing gives the whole a type (a `let` without one), a branch that is itself an `if` whose values are array literals is not laid out so: it is checked as a value of its own first, so `let v = if a { xs } else { if b { &[1] } else { &[] } }` is refused (`branches have different types: *[0]i32 and *[1]i32: give the value its type, ...`). Where a type is given (a `let` with a type, a function's result, an argument), every literal is laid out for it, however deeply it is nested: a function `-> []i32` whose body is `if a { xs } else { if b { &[1] } else { &[] } }` is accepted. Otherwise use `elif`.
 
@@ -11061,7 +11124,7 @@ test "inferred calls" {
    | `(T, T)` | a tuple with a literal in it, `(i, 1)` with `i: u32` | `T = u32`, from its typed part |
 
    Type aliases are transparent, as everywhere.
-3. **A constant joins by its value.** `7`, `0.5` and `[1, 2, 3]` have no type of their own. Beside a typed argument for the same type parameter a number joins as a constant operand does: one the others' join holds adds nothing, and one it does not hold widens it (`larger(a, 1000)` with `a: u8` is `larger(u16, a, 1000)`). Where the only arguments for `T` are constants, `T` is their default: `larger(1, 2)` is `larger(i32, 1, 2)`, whatever its result is given to, and `larger(1, 2.5)` is `larger(f64, ...)`. A literal with a type written on it (`7:u8`) is typed. A tuple decides by the parts of it that are typed, and its literals decide nothing: with `p: (T, T)`, `keep((i, 1))` for an `i: u32` gives `T = u32`, and the `1` is then a `u32`; `keep((1, 2))` decides nothing. So does a struct literal, `(x: i, y: 1)`, and `&` of either. An array literal is untyped as a whole, even where an element has a type.
+3. **A constant joins by its value.** `7`, `0.5` and `[1, 2, 3]` have no type of their own. Beside a typed argument for the same type parameter a number joins as a constant operand does: one the others' join holds adds nothing, and one it does not hold widens it (`larger(a, 1000)` with `a: u8` is `larger(u16, a, 1000)`). Where the only arguments for `T` are constants, `T` is their default: `larger(1, 2)` is `larger(i32, 1, 2)`, whatever its result is given to, and `larger(1, 2.5)` is `larger(f64, ...)`. A literal with a type written on it (`7:u8`) is typed. A tuple decides by the parts of it that are typed, and its literals decide nothing: with `p: (T, T)`, `keep((i, 1))` for an `i: u32` gives `T = u32`, and the `1` is then a `u32`; `keep((1, 2))` decides nothing. So does a struct literal, `(x: i, y: 1)`, and `&` of either. An array literal is untyped as a whole, even where an element has a type. For parameters `xs: []T, alt: T`, the argument 5 for `alt` gives `T` its default `i32`. The array for `xs` is then checked as a `[]i32`, including the usual requirement to write `&` to lay it out in memory.
 4. **Every other argument is an ordinary argument.** Once `T` is decided, the remaining arguments are checked against the parameter types with `T` filled in, exactly as for a hand-written function: the same implicit conversions, the same errors.
 5. **Nothing is taken from where the call goes.** If no argument is given for a type parameter the call is an error and the type has to be written: a type parameter that appears only in the result (`zero()`) is not decided by the type the call is given to. An argument that has an error of its own decides nothing either, and the call adds no error to it.
 6. **`()` is never a type argument.** It has no values, so there is nothing to pass for a parameter of that type. An argument without a value, such as a call of a function that returns nothing, is an error where it stands: `argument 1 of 'id' has no value`.
@@ -12703,7 +12766,7 @@ cannot assign (int(1), int(2), int(3)) to []i32
 
 Every implicit conversion, of these and of other types, is listed in [Every Implicit Conversion](#every-implicit-conversion). `*[N]T` to `[]T` is implicit wherever a `[]T` is expected: an argument, an initializer or an assignment, a returned value or an expression body, a branch of an `if`, and a field of a struct or tuple literal. Pointers to arrays of different lengths written as the elements of one array or tuple literal that has no type written are slices of their own lengths, also where such a literal is each branch of an `if` (`if c { [three, four] } else { [four, three] }` is a `[2][]i32`): with `three: *[3]i32` and `four: *[4]i32`, `let both = [three, four]` is a `[2][]i32` (and so is `global both` or `data both` of it), as `["ab", "cde"]` is a `[2][]u8`, `[[three, three], [four, four]]` is a `[2][2][]i32` and `[(three, 1), (four, 2)]` is a `[2]([]i32, i32)`. Rows written out with no type have to be of one length: `let rows = [[1, 2], [3, 4, 5]]` is an error (`rows of different lengths: ...`), and `data rows: *[2][]i32 = [[1, 2], [3, 4, 5]]` lays them out as slices of their own lengths. A struct or tuple that is already a value is not converted as a whole, as no struct is (`cannot convert (s: *[3]u8, n: u32) to Holder implicitly: convert its fields`): build the struct from its fields, `Holder(t.s, t.n)`, and each field converts.
 
-An `if` whose branches are themselves pointers of different lengths is no such literal, and with no type given its branches have no one type: `let s = if c { "ab" } else { "abc" }` is `branches have different types: *[3]u8 and *[2]u8`, and so is `[if c { three } else { four }]`. A cast does not help (`"ab" as []u8` is `cannot cast *[2]u8 to []u8`): give the type where the value is used, `let s: []u8 = if c { "ab" } else { "abc" }`, or a function's result, as `label` below.
+An `if` whose branches are themselves pointers of different lengths is no such literal, and with no type given its branches have no one type: `let s = if c { "ab" } else { "abc" }` is `branches have different types: *[2]u8 and *[3]u8`, and so is `[if c { three } else { four }]`. A cast does not help (`"ab" as []u8` is `cannot cast *[2]u8 to []u8`): give the type where the value is used, `let s: []u8 = if c { "ab" } else { "abc" }`, or a function's result, as `label` below.
 
 <!-- spec:begin compile -->
 
@@ -12755,7 +12818,7 @@ func pick(c: bool) -> u32 {
 cannot convert (s: *[3]u8, n: u32) to Holder implicitly: convert its fields
 cannot assign []u8 to []u16
 rows of different lengths
-branches have different types: *[3]u8 and *[2]u8
+branches have different types: *[2]u8 and *[3]u8
 ```
 
 <!-- spec:end -->

@@ -902,6 +902,38 @@ test('folded operands, float builtins and nested tuple fields validate and run',
   e.idle()
 })
 
+test('a branch that never falls through takes the enclosing result type', async () => {
+  const e = await run(`
+    export func typed(x: u32) -> u32 => if x < 2 {
+      if x == 1 { return 123 } else { return 456 }
+    } else { x }
+    export func constant(x: u32) -> i64 => if x < 2 {
+      if x == 1 { return 123 } else { return 456 }
+    } else { 42 }
+    export func sum(x: u8) -> i64 => if x == 0 {
+      if x == 1 { return 123 } else { return 456 }
+    } else { x + 1 }
+    export func exits(x: u32) -> u32 {
+      loop {
+        let k: u32 = if x > 1 {
+          if x == 2 { break } else {
+            x = 1
+            continue
+          }
+        } else { 7 }
+        return k
+      }
+      return 8
+    }
+    export func forever(p: bool) -> i64 => if p { loop {} } else { 9 }
+  `)
+  expect([e.typed(0), e.typed(1), e.typed(3)]).toEqual([456, 123, 3])
+  expect([e.constant(0), e.constant(2)]).toEqual([456n, 42n])
+  expect(e.sum(255)).toBe(0n)
+  expect([e.exits(2), e.exits(3)]).toEqual([8, 7])
+  expect(e.forever(0)).toBe(9n)
+})
+
 describe('an if of constants that nothing types', () => {
   test('takes its default, every branch with it, and validates', async () => {
     const e = await run(`export func wide(p: bool) -> i32 {\n  if p { 1 } else { 3000000000 }\n  return 1\n}\nexport func real(p: bool) -> i32 {\n  if p { 1 } else { 1.5 }\n  return 2\n}`)

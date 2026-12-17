@@ -245,6 +245,8 @@ export interface ComptimeListRT {
 // Can coerce to []T, *[N]T, [N]T - more flexible than fixed arrays
 export interface ComptimeArrayRT {
   kind: 'comptime_array'
+  // Original operands for a join across literal rows, before their defaults.
+  members?: ResolvedType[]
   element: ResolvedType
   count: number
 }
@@ -1316,7 +1318,7 @@ export function typeAssignable(target: ResolvedType, source: ResolvedType): bool
 // i32 and u32 would contribute all of i64 beside a float.
 export function joinTypes(all: ResolvedType[]): ResolvedType | null {
   const typed = all.filter(t => !isComptime(t))
-  if (!typed.every(isNumeric)) return typed.find(t => typed.every(other => typeAssignable(t, other))) ?? null
+  if (!typed.every(isNumeric)) return typed.find(t => all.every(other => typeAssignable(t, other))) ?? null
   const float = all.some(t => isFloat(t) || unwrap(t).kind === 'comptime_float')
   const signed = all.some(t => {
     const u = unwrap(t)

@@ -218,7 +218,7 @@ func c(x: u64, n: u32) -> u64 => x | 1 << n
 ```errors
 cannot assign i32 to u32
 cannot assign i32 to u64
-mismatched operands for '|': u64 and i32
+mismatched operands for '|': i32 and u64
 ```
 
 ```ents
@@ -237,8 +237,8 @@ func c(x: i64, y: f64) -> f64 => x * y
 
 ```errors
 mismatched operands for '<': i32 and u64
-mismatched operands for '==': i64 and f32
-mismatched operands for '*': i64 and f64
+mismatched operands for '==': f32 and i64
+mismatched operands for '*': f64 and i64
 ```
 
 A constant is computed exactly, as one value. Given to a place with a type it has to be a value of that type. Beside a typed operand it takes the operand's type where that holds its value, and otherwise widens the join, as the narrowest type that holds its value would. A float literal beside a typed integer joins it at the narrowest float that holds the integer exactly.
@@ -312,7 +312,7 @@ func e(w: u64) -> u64 => w + -1
 cannot assign u16 to u8
 cannot assign int(300) to u8
 cannot assign int(300) to u8
-mismatched operands for '+': u64 and int(-1)
+mismatched operands for '+': int(-1) and u64
 ```
 
 A `~` of a constant is exact, a negative number: `~0` is -1 and `~7` is -8, which no unsigned type holds, and beside an unsigned value it widens the join as any negative constant does. A mask is a typed literal, whose `~` is of its type: `~7:u32` is `~(7:u32)`, 0xfffffff8, and `~0:u8` is 255. A rotation of constants is no constant: it is an `i32` rotation.
@@ -352,7 +352,7 @@ func f() -> u8 => 1 <<< 1
 ```errors
 cannot assign i64 to u32
 cannot assign i64 to u32
-mismatched operands for '&': u64 and int(-256)
+mismatched operands for '&': int(-256) and u64
 cannot assign int(-301) to u8
 cannot assign int(-1) to u64
 cannot assign i32 to u8
@@ -548,7 +548,7 @@ func b(c: bool, x: i32) -> i32 => if c { x } else { x = 2 }
 ```
 
 ```errors
-branches have different types: u64 and i32
+branches have different types: i32 and u64
 cannot assign () to i32
 ```
 
@@ -611,7 +611,7 @@ func d(c: bool) -> i32 {
 
 ```errors
 cannot assign i64 to i32
-branches have different types: (int(3), int(4), int(5)) and (int(1), int(2))
+branches have different types: (int(1), int(2)) and (int(3), int(4), int(5))
 ```
 
 An `if let` is a value too, and goes on to `elif` and `else` branches like any `if`.
@@ -641,7 +641,7 @@ func c(p: ?*u8, u: u32) -> i64 => if let q = p { 1 } else { q.* }
 ```
 
 ```errors
-branches have different types: u64 and i32
+branches have different types: i32 and u64
 unknown identifier 'q'
 ```
 
@@ -670,11 +670,11 @@ func b(n: i32) -> i16 {
 ```
 
 ```errors
-elements have different types: u64 and i32
+elements have different types: i32 and u64
 cannot assign i32 to i16
 ```
 
-Tuples among the elements agree field by field, as branches do. Tuples that agree on no type (another count of fields, other names, the same names in another order) are of the first one's type, and each of the others meets it as it would any struct: a tuple written out gives its fields by name where it has names and by position where it has none. With the array's type given, each element is checked against that.
+Tuples among the elements agree field by field, as branches do. The first tuple gives the field order. A tuple written out gives its fields by name where it has names and by position where it has none. Each field takes the join of all the corresponding values, even if the names are in a different order. With the array's type given, each element is checked against that.
 
 ```ents
 type Pt = (x: i32, y: i32)
@@ -818,8 +818,8 @@ data rows: []?[]i32 = [[1, 2], none, [3]]
 ```
 
 ```errors
-elements have different types: int(0) and []u8
-elements have different types: i32 and *u8
+elements have different types: []u8 and int(0)
+elements have different types: *u8 and i32
 ```
 
 ## Destructuring
@@ -2721,7 +2721,7 @@ func g(a: f32, b: i64) -> f32 => min(a, b)
 ```
 
 ```errors
-max: mismatched operands: u64 and i32
+max: mismatched operands: i32 and u64
 min: mismatched operands: f32 and i64
 ```
 
