@@ -706,7 +706,7 @@ elements have different types: i32 and u64
 cannot assign i32 to i16
 ```
 
-Tuples among the elements agree field by field, as branches do. The first tuple gives the field order. A tuple written out gives its fields by name where it has names and by position where it has none. The corresponding values agree on a type for each field, even if the names are in a different order. With the array's type given, each element is checked against that.
+Tuples agree field by field. A declared type or a concrete struct member supplies the field order for named literals. Otherwise the names must appear in the same order.
 
 ```ents
 type Pt = (x: i32, y: i32)
@@ -714,7 +714,7 @@ type Pt = (x: i32, y: i32)
 func a(n: i64) -> i64 {
   let wide = [(x: 1:u8, y: 2), (x: 300:u16, y: 4)]
   let mixed = [(1, n), (2, 3)]
-  let turned = [(y: 1, x: 2), (x: 3, y: 4)]
+  let turned = [(y: 1, x: 2), Pt(3, 4)]
   let typed: [2]Pt = [(y: 1, x: 2), (x: 3, y: 4)]
   return mixed[1].1 + wide[1].x + turned[1].x + typed[1].x
 }
@@ -740,10 +740,8 @@ func c(p: Pt) -> i32 {
 ```
 
 ```errors
-cannot assign (int(3), int(4), int(5)) to (i32, i32)
-field 'a' not found in (y: i32, x: i32), whose fields are y and x
-field 'b' not found in (y: i32, x: i32), whose fields are y and x
-cannot assign Pt to (y: i32, x: i32): its fields have the names of (y: i32, x: i32)'s in another order
+elements have different types: (int(1), int(2)) and (int(3), int(4), int(5))
+elements have different types: (a: int(3), b: int(4)) and (y: int(1), x: int(2))
 ```
 
 An `if` used as a statement has no value, so its branches can end in anything.
@@ -1256,8 +1254,8 @@ func e(x: u32) -> u32 => [x, x][2]
 ```
 
 ```errors
-dynamic index on an array literal — its elements are held in registers and picked by a constant index: lay it out in memory with & to index it at run time
-dynamic index on an array literal — its elements are held in registers
+dynamic index on value type [2]u32
+dynamic index on value type [3]int(10|20|30)
 index 2 out of bounds for [2]u32
 ```
 
@@ -3139,7 +3137,7 @@ func b(a: bool, b: bool, xs: []i32) -> u32 {
 ```
 
 ```errors
-branches have different types: [0]i32 and [1]i32: give the value its type, as in let v: T = ...
+branches have different types: [0]int() and [1]int(1): give the value its type, as in let v: T = ...
 branches have different types: [2]int(1|2|3|4) and []i32: give the value its type
 ```
 
@@ -3211,9 +3209,7 @@ func f(x: u32) -> u32 => [x, x + 1].len
 ```
 
 ```errors
-the length of a literal with calls is not a constant: write the count
-the length of a literal with calls is not a constant: write the count
-the length of a literal with calls is not a constant: write the count
+def value must be a compile-time constant
 ```
 
 A comptime value argument or a length that names nothing, or that calls a builtin wrongly, gets the error it would get in any code.

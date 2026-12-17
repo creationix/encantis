@@ -1639,7 +1639,7 @@ class MetaBuilder {
         break
 
       case 'ArrayExpr': {
-        // Record hint for the array literal itself (comptime_list type)
+        // Record hint for the array literal itself
         if (type) {
           const typeIndex = this.typeRegistry.register(type)
           const len = this.lineMap.spanLength(expr.span.start, expr.span.end)

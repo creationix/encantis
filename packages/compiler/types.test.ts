@@ -13,8 +13,6 @@ import {
   forwardRef,
   comptimeInt,
   comptimeFloat,
-  comptimeList,
-  comptimeArrayLiteral,
   canonicalKey,
   watSafe,
   typeEquals,
@@ -268,8 +266,8 @@ describe('types', () => {
     test('a type that is not concrete has no key', () => {
       expect(() => canonicalKey(comptimeInt(1n))).toThrow('not a concrete type')
       expect(() => canonicalKey(comptimeFloat(1.5))).toThrow('not a concrete type')
-      expect(() => canonicalKey(comptimeList([comptimeInt(1n)]))).toThrow('not a concrete type')
-      expect(() => canonicalKey(slice(comptimeArrayLiteral(u8, 3)))).toThrow('not a concrete type')
+      expect(() => canonicalKey(array(comptimeInt(1n), [1]))).toThrow('not a concrete type')
+      expect(() => canonicalKey(slice(array(comptimeInt(1n), [3])))).toThrow('not a concrete type')
     })
 
     test('watSafe keeps what is legal in a WAT name and replaces the rest', () => {

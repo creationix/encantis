@@ -936,7 +936,7 @@ func f() -> u32 {
 cannot infer T for 'zero': write the type argument, as in zero(u32)
 ```
 
-Untyped literals only, also as the parts of a tuple.
+The two literal arguments in a tuple agree on their default `i32`, which cannot widen to `u32`.
 
 ```ents
 func keep(comptime T: type, p: (T, T)) -> T => p.0
@@ -945,10 +945,10 @@ func f() -> u32 => keep((1, 2))
 ```
 
 ```errors
-cannot infer T for 'keep' from untyped literals: write keep(i32, ...) or give a literal its type
+cannot assign i32 to u32
 ```
 
-An array literal is untyped even when one of its elements has a type. The 5 given for `x` makes `T` an `i32`, so every element must fit an `i32`.
+A register array needs an address to supply a slice. A typed element also determines the type of the other elements.
 
 ```ents
 func count(comptime T: type, xs: []T, x: T) -> u32 => xs.len

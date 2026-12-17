@@ -298,7 +298,7 @@ export func f(p: *i64) -> u32 => or_zero(p)`
     expect(instancesOf(source)).toEqual(['or_zero<i64>'])
   })
 
-  test('a range the argument is only known to lie in is dropped', () => {
+  test('a range in which every argument fits is preserved', () => {
     const source = `${MAX}export func f() -> u32 {
   let total: u32 = 0
   for i in 12 {
@@ -306,10 +306,10 @@ export func f(p: *i64) -> u32 => or_zero(p)`
   }
   return total
 }`
-    expect(instancesOf(source)).toEqual(['max<u32>'])
+    expect(instancesOf(source)).toEqual(['max<u32#12>'])
   })
 
-  test('also from the values a tuple argument is made of', () => {
+  test('ranges participate in tuple argument agreement', () => {
     const source = `func fst(comptime T: type, p: (T, T)) -> T => p.0
 func keep(comptime T: type, p: (T, u8)) -> T => p.0
 func id(comptime T: type, x: T) -> T => x
@@ -320,14 +320,14 @@ export func f(x: u32) -> u32 {
   if x < 10 { total += fst((x, x)) }
   return total
 }`
-    expect(instancesOf(source)).toEqual(['fst<u32>', 'id<<u32|u32>>', 'keep<u32>'])
-    // What an error suggests writing is that type too.
+    expect(instancesOf(source)).toEqual(['fst<u32#100>', 'fst<u32#10>', 'fst<u32#12>', 'fst<u32>', 'id<<u32#12|u32#12>>', 'keep<u32#100>', 'keep<u32#12>'])
+    // The remaining literal field defaults independently.
     expect(errorsOf(`func pair(comptime T: type, comptime U: type, p: (T, U)) -> T => p.0
 export func f() -> u32 {
   let total: u32 = 0
   for i in 3 { total += pair((i, 1)) }
   return total
-}`)).toEqual(["cannot infer U for 'pair' from untyped literals: write pair(u32, i32, ...) or give a literal its type"])
+}`)).toEqual([])
   })
 
   test('a struct value decides its own type, the ranges of its fields included', () => {
@@ -345,26 +345,21 @@ export func g(n: u32) -> u32 {
   return s
 }`
     expect(errorsOf(source)).toEqual([])
-    expect(instancesOf(source)).toEqual(['size<<a:u8#2|b:u32>>', 'size<<u32#12|u32>>', 'size<<u32|u32>>'])
+    expect(instancesOf(source)).toEqual(['size<<a:u8#2|b:u32>>', 'size<<u32#12|u32>>'])
   })
 
-  test('a tuple decides by its typed parts, and its literals by themselves never do', () => {
+  test('tuple fields and direct arguments agree together', () => {
     const KEEP = 'func keep(comptime T: type, p: (T, T)) -> T => p.0\n'
     // i decides T in either place; the literal takes the type T turns out to be.
     expect(instancesOf(`${KEEP}export func f(i: u16) -> u16 => keep((i, 1)) + keep((2, i))`)).toEqual(['keep<u16>'])
-    // Also inside a nested tuple, behind a pointer, and with the loop counter's range dropped.
+    // Also inside a nested tuple, behind a pointer, and with the loop counter's range preserved.
     expect(instancesOf(`func deep(comptime T: type, p: ((T, u8), T)) -> T => p.1
 func at(comptime T: type, p: *(T, T)) -> T => p.0
 export func f(i: u64) -> u64 => deep(((1, 2), i)) + at(&(i, 1))
-export func g() -> (n: u32) { for j in 4 { n += deep(((j, 2), 3)) } }`)).toEqual(['at<u64>', 'deep<u32>', 'deep<u64>'])
-    // Only literals: nothing decides.
-    expect(errorsOf(`${KEEP}export func f() -> u32 => keep((1, 2))`)).toEqual([
-      "cannot infer T for 'keep' from untyped literals: write keep(i32, ...) or give a literal its type",
-    ])
-    // The first argument that decides decides: here the tuple, by i, and a
-    // later u64 is not widened to.
+export func g() -> (n: u32) { for j in 4 { n += deep(((j, 2), 3)) } }`)).toEqual(['at<u64>', 'deep<u32#4>', 'deep<u64>'])
+    expect(instancesOf(`${KEEP}export func f() -> i32 => keep((1, 2))`)).toEqual(['keep<i32>'])
     const KEEP2 = 'func keep2(comptime T: type, p: (T, T), q: T) -> T => q\n'
-    expect(errorsOf(`${KEEP2}export func f(i: u32, big: u64) -> u64 => keep2((i, 1), big)`)).toEqual(['argument 2: cannot assign u64 to u32'])
+    expect(instancesOf(`${KEEP2}export func f(i: u32, big: u64) -> u64 => keep2((i, 1), big)`)).toEqual(['keep2<u64>'])
     expect(instancesOf(`${KEEP2}export func f(big: u64) -> u64 => keep2((1, 2), big)`)).toEqual(['keep2<u64>'])
   })
 
@@ -415,7 +410,7 @@ export func d(c: bool, p: Pt, q: Pt) -> Pt => pick((q: i32, r: i32), c, p, q)`
     expect(instancesOf(`${pick}export func f() -> i64 => pick([], 5000000000:i64)`)).toEqual(['pick<i64>'])
   })
 
-  test('an array literal is untyped even when an element has a type', () => {
+  test('a register array needs an address to supply a slice', () => {
     expect(errorsOf(`${COUNT}func f() -> u32 => count([3:u32, 5, 5], 5)`)).toEqual([
       "argument 1: cannot assign u32 to i32",
     ])
@@ -4507,7 +4502,7 @@ ${MAX}export func f(x: u32) -> u32 => ${receiver}${'.inc().max(x)'.repeat(calls)
     expect(errorsOf(`${count}(if k { [1, 2, 3] } else { [4, 5] }).count(4)`)).toEqual(errorsOf(`${count}count(if k { [1, 2, 3] } else { [4, 5] }, 4)`))
     // Where nothing takes it, what is wrong with it is all that is said.
     expect(errorsOf(`${DOUBLE}export func f(k: bool) -> u32 => (if k { [1, 2, 3] } else { [4, 5] }).double()`)).toEqual([
-      'branches have different types: [2]i32 and [3]i32: give the value its type, as in let v: T = ..., and each branch is checked against T',
+      'branches have different types: [2]int(4|5) and [3]int(1|2|3): give the value its type, as in let v: T = ..., and each branch is checked against T',
     ])
   })
 

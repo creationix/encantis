@@ -186,3 +186,110 @@ test('array elements agree before widening, tuple fields widen independently', a
   }`)
   expect(f(7)).toEqual([7n, 1000n, 7n, 1000n])
 })
+
+const counter = `global calls = 0
+func tick() -> bool { calls += 1
+  return true }`
+
+for (const [body, args, result] of [
+  ['(a:u8) -> [1][1]i64 => [([a])]', [7], 7n],
+  ['(a:u8) -> [1]i64 => ([a],0).0', [7], 7n],
+  ['() -> u8 { let v: [2]*[1]u8 = ["a","b"]\nreturn v[1][0] }', [], 98],
+  ['() -> u8 { let v: (*[1]u8,i32) = ("a",0)\nreturn v.0[0] }', [], 97],
+  ['() -> u32 => (["abc","d"][0] ?? "x").len', [], 3],
+  ['() -> u32 => if let x = [1:u32,2][0] { x } else { 0 }', [], 1],
+  ['(p:bool) -> [0]i32 => if p {[]} else {[]}', [0], undefined],
+  ['(p:bool,q:bool) -> [1]i64 => if p {[1]} else {if q {[2]} else {[3]}}', [0,1], 2n],
+  ['(p:bool,q:bool) -> (i64,i64) => if p {(1,2)} else {if q {(3,4)} else {(5,6)}}', [0,0], [5n,6n]],
+  ['(p:bool) -> (i32,?*u8) => if p {(1:i32,none)} else {(2:i32,none)}', [0], [2,0]],
+  ['(x:u32#8,y:u32#16) -> [2]u32#16 => [x,y]', [7,14], [7,14]],
+  ['(x:u32#8) -> [2]u32#8 => [x,1]', [7], [7,1]],
+  ['(p:bool) -> f32 => if p {3.4028235677973366e38} else {0.0}', [1], 3.4028234663852886e38],
+  ['(p:bool) -> i32 => (if p {1} else {1}) >> 32', [1], 0],
+  ['(p:bool) -> i32 => 5 / (if p {return 2\n0} else {1})', [1], 2],
+] as const) {
+  test('compositional inference in f' + body, async () => {
+    const f = await run('export func f' + body)
+    expect(f(...args)).toEqual(result)
+  })
+}
+
+for (const elements of ['[(y:3,x:4),a][0]', '[a,(y:3,x:4)][1]']) {
+  test('the concrete struct supplies layout in ' + elements, async () => {
+    const f = await run('type R = (x:u8,y:u16)\nexport func f(a:R) -> u8 => ' + elements + '.x')
+    expect(f(8, 9)).toBe(4)
+  })
+}
+
+for (const fields of ['(a,b)', '(b,a)']) {
+  test('generic agreement through ' + fields, async () => {
+    const f = await run(`func g(comptime T:type, x:T, v:(T,T)) -> T => x
+      export func f(a:u8,b:u16) -> u16 => g(b,${fields})`)
+    expect(f(7, 500)).toBe(500)
+  })
+}
+
+test('agreement preserves a range behind an alias', async () => {
+  const f = await run('type R = u32#8\nexport func f(p:bool,x:R) -> R => if p {x} else {x}')
+  expect(f(1, 7)).toBe(7)
+})
+
+test('an array length evaluates the receiver', async () => {
+  const f = await run(`${counter}
+    export func f() -> i32 { let n = (if tick() {[1]} else {[2]}).len
+      return calls }`)
+  expect(f()).toBe(1)
+})
+
+for (const [source, reason] of [
+  [counter + '\nglobal n = (if tick() {[1]} else {[2]}).len', 'compile-time constant'],
+  ['func g(comptime T:float,x:T) -> T => x + (1.0 / 3.0)', 'not exactly representable'],
+  ['func f() -> i32 => 1 << 9999999999', 'fit i32'],
+  ['func f(k:u32) -> i32 => match k { 0 => 1\n_ => 2 }', 'match was removed'],
+]) {
+  test('diagnose ' + source, () => expect(() => watOfSource(source)).toThrow(reason))
+}
+
+test('exact right shifts preserve sign and evaluate both operands once', async () => {
+  const f = await run(`${counter}
+    export func f() -> (i32, i32, i32, i32) {
+      let n = (if tick() { -3 } else { 3 }) >> (if tick() { 32 } else { 1 })
+      return (1 >> 32, n, calls, 1 >> (if tick() { 0 } else { 32 }))
+    }`)
+  expect(f()).toEqual([0, -1, 2, 1])
+})
+
+test('a literal shift can use the full width of u512', async () => {
+  const f = await run('export func f() -> u512 { let x: u512 = 1 << 300\nreturn x }')
+  expect(f()).toEqual([0n, 0n, 0n, 0n, 1n << 44n, 0n, 0n, 0n])
+})
+
+test('an exact shift past 128 bits gives zero for an unsigned operand', async () => {
+  const f = await run('export func f(p: bool) -> u128 => (if p { 1 } else { 2 }) >> 128')
+  expect(f(1)).toEqual([0n, 0n])
+})
+
+test('a repeat length evaluates every element', async () => {
+  const f = await run(`${counter}
+    export func f() -> i32 { let n = [tick(); 3].len
+      return calls }`)
+  expect(f()).toBe(3)
+})
+
+test('an empty row can take its element type from a peer', async () => {
+  const f = await run('export func f(a: [0]f64) -> u32 { let rows = [[], a]\nreturn rows.len }')
+  expect(f()).toBe(2)
+})
+
+for (const [source, reason] of [
+  ['func f(a:u8) -> [2](i64,?*u8) => [(a,none),(1000,none)]', 'cannot assign int(1000) to u8'],
+  ['func f(p:bool) -> i32 => if p {return 2\n2147483648} else {1}', 'fit i32'],
+  ['func f(p:bool) -> f32 => if p {3.4028235677973366e38} else {3.4028235677973367e38}', 'to f32'],
+  ['func f() -> u128 => 1 << 128', 'to u128'],
+  ['func f() -> u512 => 1 << 600', 'integer literal outside'],
+  ['func f() -> i32 => 1 << 2147483647', 'integer literal outside'],
+  [`func f() -> u512 => ${1n << 512n} - 1`, 'integer literal outside'],
+  [`func f() -> i32 => (-${(1n << 511n) + 1n}) >> 511`, 'integer literal outside'],
+]) {
+  test('reject ' + source, () => expect(() => watOfSource(source)).toThrow(reason))
+}

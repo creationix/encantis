@@ -942,8 +942,8 @@ test('array elements, branches and generic arguments take the joined type', asyn
     export func argument() -> i64 => pick((y: 2, x: 1), Pt(3, 5000000000)).y
     export func branch(p: bool) -> i64 => (if p { (1, 2) } else { (3, 5000000000) }).1
     export func wide() -> i64 => [(1, 2), (3, 5000000000)][0].1
-    export func named() -> i32 => [(x: 1, y: 2), (y: 3, x: 4)][1].x
-    export func reordered() -> i64 => [(x: 1, y: 2), (y: 5000000000, x: 4)][1].y
+    export func named() -> i32 => [Pt(1, 2), (y: 3, x: 4)][1].x
+    export func reordered() -> i64 => [Pt(1, 2), (y: 5000000000, x: 4)][1].y
     export func repeated() -> i64 => [(1, 5000000000); 2][0].1
     export func nested() -> i64 => [[(1, 2)], [(3, 5000000000)]][0][0].1
     export func sum() -> i64 => 1 + [300; 2][0]
@@ -4288,17 +4288,17 @@ describe('a tuple literal with names gives each field by name', () => {
         return v[1].1 + (v[0].0 as i64)
       }
       export func turned() -> i32 {
-        let v = [(y: 1, x: 2), (x: 3, y: 4)]
+        let v: [2](y:i32, x:i32) = [(y: 1, x: 2), (x: 3, y: 4)]
         return v[1].x * 10 + v[1].y
       }
-      global g = [(y: 1, x: 2), (x: 5, y: 6)]
+      global g: [2](y:i32, x:i32) = [(y: 1, x: 2), (x: 5, y: 6)]
       export func global_() -> i32 => g[1].x * 10 + g[1].y
       export func strings() -> i32 {
         let v = [("a", 1), ("bc", 2), ("def", 3)]
         return v[2].0.len as i32 * 100 + v[1].0.len as i32 * 10 + v[0].0.len as i32
       }
       export func named() -> i32 {
-        let v = [(n: 1, s: "a"), (s: "bc", n: 2)]
+        let v = [(n: 1, s: "a"), (n: 2, s: "bc")]
         return v[1].n * 10 + v[1].s.len as i32
       }
       global gs = [("ab", 1), ("c", 2)]
@@ -4308,7 +4308,7 @@ describe('a tuple literal with names gives each field by name', () => {
     expect([x.strings(), x.named(), x.gstrings()]).toEqual([321, 22, 21])
     expect(x.wide()).toBe(3004)
     expect(x.big()).toBe(5000000001n)
-    // A tuple with names meets the first one's type by name.
+    // A tuple supplies the declared fields by name.
     expect(x.turned()).toBe(34)
     expect(x.global_()).toBe(56)
   })

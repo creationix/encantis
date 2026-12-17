@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
-import { typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { blockTerminates, typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
 import {
@@ -1474,6 +1474,22 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   if (operandType.kind === 'tuple' && operandType.fields.length === 1) {
     operandType = operandType.fields[0].type
   }
+  // Literal shifts are exact. Wasm masks the count, so split an
+  // oversized right shift into width - 1 and one more sign/zero fill.
+  // The left operand and the count each run once, in source order.
+  if (op === '>>' && ctx.types.has(typeKey(expr.right.span.start, 'ExactShift'))) {
+    const width = Math.max(4, byteSize(operandType) ?? 4) * 8
+    const tmp = scratchLocal(ctx, 'i32')
+    const count = `(local.get ${tmp})`
+    const extra = `(i32.ge_u ${count} (i32.const ${width}))`
+    const first = `(select (i32.const ${width - 1}) (local.tee ${tmp} ${right}) ${extra})`
+    const parts = wideIntParts(operandType)
+    const shift = (value: string, n: string) => {
+      const amount = shiftCountToWat(n, RT.primitive('i32'), operandType)
+      return parts ? wideCall(parts, wideBinaryOp(op, operandType), value, amount) : scalarBinaryToWat(op, operandType, value, amount)
+    }
+    return shift(shift(left, first), extra)
+  }
   if (SHIFT_OPS.has(op)) right = shiftCountToWat(right, valueType(expr.right, ctx), operandType)
 
   const nWide = wideIntParts(operandType)
@@ -2040,7 +2056,7 @@ function memberOf(expr: AST.Expr, ctx: CodegenContext): { object: AST.Expr; valu
     const index = evalComptimeIndex(expr.index, ctx)
     // An array literal indexed where it is written ([a, b][1]) is its
     // elements on the stack, as a value array is: no memory is read.
-    const held = (u.kind === 'array' && RT.isValueArray(u)) || u.kind === 'comptime_array'
+    const held = u.kind === 'array' && RT.isValueArray(u)
     if (!held || index === null) return null
     return { object, values: () => ({ start: index * width(u.element), count: width(u.element) }) }
   }
@@ -2307,6 +2323,12 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
     // Get the type of the object to check for indexed/pointer-to-indexed
     const objType = lookupExprType(expr.object, ctx)
 
+    const fixedLength = (type: ResolvedType, size: number) => {
+      const receiver = exprToWat(expr.object, ctx)
+      const length = `(i32.const ${size})`
+      return isDroppable(receiver) ? length : `(block (result i32) ${dropped(receiver, type)} ${length})`
+    }
+
     // Handle .ptr, .len on slice types
     if (objType?.kind === 'slice') {
       if (member.name === 'ptr' || member.name === 'len') {
@@ -2324,7 +2346,7 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
         // For fixed array, length is compile-time constant from sizes
         const size = objType.sizes?.[0]
         if (typeof size === 'number') {
-          return `(i32.const ${size})`
+          return fixedLength(objType, size)
         }
         throw new Error('Array length must be compile-time known')
       }
@@ -2353,7 +2375,7 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
         // For fixed array, length is compile-time constant
         const size = arrayType.sizes?.[0]
         if (typeof size === 'number') {
-          return `(i32.const ${size})`
+          return fixedLength(objType, size)
         }
         throw new Error('Array length must be compile-time known')
       }
@@ -4214,6 +4236,11 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     // Where nothing takes an arrow body's value, as in a loop, it is dropped.
     if (body.kind === 'ArrowBody') {
       return valueContext ? exprToWat(body.expr, ctx) : discardedExprToWat(body.expr, ctx)
+    }
+    // A terminating prefix has no tail value, even with more source
+    // statements after it. Mark that stack polymorphism for wasm as well.
+    if ((valueContext || tailLocals?.length) && body.stmts.at(-1)?.kind === 'ExpressionStmt' && blockTerminates(body.stmts, ctx.exhaustive)) {
+      return [...body.stmts.map(s => stmtToWat(s, ctx)), '(unreachable)'].join('\n')
     }
     const tail = tailLocals?.length ? body.stmts.at(-1) : undefined
     if (tailLocals && tail?.kind === 'ExpressionStmt' && exprHasValue(tail.expr, ctx)) {

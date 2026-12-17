@@ -947,7 +947,7 @@ This replaces "a plain pointer is never 0" (§9 rule 5).
 
 ### 5.21 Literal types
 
-[Reference §3.3](../encantis.md#33-variables) gives the three rules and runnable examples. A numeric literal type is a set of exact integer or f64 values. A tuple retains one type per field and an array one element type. Variables, parameters, fields, globals and generic type parameters have concrete types.
+[Reference §3.3](../encantis.md#33-variables) gives the three rules and runnable examples. A numeric literal type is a set of integers bounded by the widest integer type’s signed minimum and unsigned maximum, or a set of f64 values. A decimal leaf retains its direct f32 rounding across unions. A tuple retains one type per field and an array one element type. Variables, parameters, fields, globals and generic type parameters have concrete types.
 
 1. **A literal type takes a concrete type of its own kind.** Check every value. Integers default to `i32` and floats to `f64`. Operators, including `abs`, `min` and `max`, use the constant evaluator on all combinations of operands. Keep up to 256 distinct results. Every intermediate result must fit exactly, even when folded. A cast converts its operand after any literal types have defaulted. This is why a literal integer quotient cannot become a floating division. With `x: f64`, write `x * 2.0`. An `i32` variable can still widen to `f64`.
 2. **Concrete operands agree.** For numbers one of the actual types must accept the others by §2.10. String tables follow the separate layout rule in [§9.5](../encantis.md#95-array-type-conversions). This includes the completing branches of a choice, array elements and arguments given for one generic type parameter. A shift keeps its left operand's type and comparisons give bool.

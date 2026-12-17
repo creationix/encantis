@@ -7,7 +7,6 @@ import { parseType as parseTypeLib } from './type-lib'
 import {
   comptimeFloat,
   comptimeInt,
-  comptimeList,
   field,
   func,
   array,
@@ -277,7 +276,7 @@ describe('type inference', () => {
     })
   })
 
-  describe('comptime list behavior', () => {
+  describe('array and string layouts', () => {
     test('string literal without annotation gets concrete length', () => {
       const result = checkModule(`
         func main() {
@@ -303,7 +302,7 @@ describe('type inference', () => {
       const offset = result.symbolDefOffsets.get('arr')
       if (offset) {
         const type = result.types.get(typeKey(offset, 'IdentPattern'))
-        // Outer: comptime_array of 2 elements, inner: *[5]u8 pointer to 5-byte string
+        // Outer: array of 2 elements, inner: *[5]u8 pointer to 5-byte string
         expect(typeToString(type!)).toBe('[2]*[5]u8')
       }
     })
@@ -350,7 +349,7 @@ describe('type inference', () => {
       const offset = result.symbolDefOffsets.get('arr')
       if (offset) {
         const type = result.types.get(typeKey(offset, 'IdentPattern'))
-        // Outer: comptime_array of 2 elements, inner: *[5]u8 pointer to 5-byte string
+        // Outer: array of 2 elements, inner: *[5]u8 pointer to 5-byte string
         expect(typeToString(type!)).toBe('[2]*[5]u8')
       }
     })
@@ -759,8 +758,8 @@ describe('isConcreteType', () => {
     expect(isConcreteType(comptimeFloat(3.14))).toBe(false)
   })
 
-  test('comptime_list is not concrete', () => {
-    expect(isConcreteType(comptimeList([primitive('i32')]))).toBe(false)
+  test('an array with a literal element type is not concrete', () => {
+    expect(isConcreteType(array(comptimeInt(1n), [1]))).toBe(false)
   })
 
   test('tuple with comptime field is not concrete', () => {
@@ -2150,7 +2149,7 @@ describe('operand types', () => {
     expect(errs(`func f(x: u8) -> u8 => x >> (1 <<< 32)`)).toEqual(past(32, 'i32', 32))
     expect(errs(`func f(x: u8, p: bool) -> u8 => x >>> (if p { 8 } else { 0 })`)).toEqual(past(8, 'u8', 8))
     expect(errs(`func f(x: u8, p: bool) { x <<= if p { 0 } else { 8 } }`)).toEqual(past(8, 'u8', 8))
-    expect(errs(`func f(p: bool) -> i32 => 1 << (if p { 32 } else { 0 })`)).toEqual(past(32, 'i32', 32))
+    expect(errs(`func f(p: bool) -> i32 => 1 << (if p { 32 } else { 0 })`)).toEqual(['cannot assign int(4294967296|1) to i32: write a type'])
     expect(errs(`func f(p: bool) -> i32 => 1 <<< (if p { 0 } else { -1 })`)).toEqual(['shift count -1 is negative'])
     // An x <<= is checked as x << is
     expect(errs(`func f(x: u32) -> u32 {\n  let y = x\n  y <<= 33\n  return y\n}`)).toEqual(past(33, 'u32', 32))
@@ -2501,7 +2500,7 @@ describe('values meeting an expected type', () => {
         let wide = [(x: 1:u8, y: 2), (x: 300:u16, y: 4)]
         let big = [(1, 2), (3, 5000000000:i64)]
         let mixed = [(1, n), (2, 3)]
-        let turned = [(y: 1, x: 2), (x: 3, y: 4)]
+        let turned: [2](y: i32, x: i32) = [(y: 1, x: 2), (x: 3, y: 4)]
       }
     `
     const result = checkModule(source)
@@ -2510,19 +2509,13 @@ describe('values meeting an expected type', () => {
     expect(type('wide')).toBe('[2](x: u16, y: i32)')
     expect(type('big')).toBe('[2](i32, i64)')
     expect(type('mixed')).toBe('[2](i32, i64)')
-    // The first tuple gives the field order. Literals can supply them by name.
-    expect(type('turned')).toBe('[2](y: i32, x: i32)')
-    expect(errs(`func f() { let r = [(1, 2), (3, 4, 5)] }`)).toEqual(['cannot assign (int(3), int(4), int(5)) to (i32, i32)'])
-    expect(errs(`func f() { let r = [(y: 1, x: 2), (a: 3, b: 4)] }`)).toEqual([
-      "field 'a' not found in (y: i32, x: i32), whose fields are y and x",
-      "field 'b' not found in (y: i32, x: i32), whose fields are y and x",
-    ])
-    expect(errs(`func f() { let r = [(1, 2), (x: 3, y: 4)] }`)).toEqual([
-      "field 'x' not found in (i32, i32), whose fields have no names: give the values by position",
-      "field 'y' not found in (i32, i32), whose fields have no names: give the values by position",
-    ])
+    // Only a written or concrete layout can put mismatched field orders together.
+    expect(typeAt(result, source.indexOf('turned:'))).toBe('[2](y: i32, x: i32)')
+    for (const rows of ['(1, 2), (3, 4, 5)', '(y: 1, x: 2), (a: 3, b: 4)', '(1, 2), (x: 3, y: 4)', '(y: 1, x: 2), (x: 3, y: 4)']) {
+      expect(errs(`func f() { let r = [${rows}] }`)).toEqual([expect.stringContaining('elements have different types')])
+    }
     expect(errs(`type Pt = (x: i32, y: i32)\ntype Rv = (y: i32, x: i32)\nfunc f(p: Pt, q: Rv) { let r = [p, q] }`)).toEqual([
-      "cannot assign Rv to Pt: its fields have the names of Pt's in another order, and only a literal gives fields by name; give the value the type Pt where it is made",
+      'elements have different types: Pt and Rv (give the array its type)',
     ])
     // Strings of other lengths still go together, as they did, and are
     // slices, as they are in an array by themselves: each keeps its length
@@ -2534,7 +2527,7 @@ describe('values meeting an expected type', () => {
       data bc = mut "bc"
       func f(x: []u8) {
         let plain = [("a", 1), ("bc", 2)]
-        let named = [(n: 1, s: "a"), (s: "bc", n: 2)]
+        let named = [(n: 1, s: "a"), (n: 2, s: "bc")]
         let both = [("a", "xy"), ("bc", "z")]
         let same = [("a", 1), ("b", 2)]
         let held = [(a, 1), (bc, 2)]
@@ -2884,17 +2877,17 @@ describe('builtins', () => {
   })
 
   test('min and max keep a range only when every operand is inside it', () => {
-    expect(types('i: u32#8, j: u32#4', 'max(i, j)')).toEqual(['u32', 'u32#8'])
+    expect(types('i: u32#8, j: u32#4', 'max(i, j)')).toEqual(['u32#8', 'u32#8'])
     expect(types('i: u32#8, j: u32', 'min(i, j)')).toEqual(['u32', 'u32'])
-    expect(types('i: u32#8', 'min(3, i)')).toEqual(['u32', 'u32#8'])
-    expect(types('i: u32#8', 'max(i, 3)')).toEqual(['u32', 'u32#8'])
+    expect(types('i: u32#8', 'min(3, i)')).toEqual(['u32#8', 'u32#8'])
+    expect(types('i: u32#8', 'max(i, 3)')).toEqual(['u32#8', 'u32#8'])
     expect(types('i: u32#8', 'max(i, 100)')).toEqual(['u32', 'u32'])
     expect(types('i: u32#4, b: u8', 'max(i, b)')).toEqual(['u32', 'u32'])
   })
 
   test('a range is kept through a constant operand only', () => {
     // A def is a constant like a literal.
-    expect(types('i: u32#8', 'max(i, 2)')).toEqual(['u32', 'u32#8'])
+    expect(types('i: u32#8', 'max(i, 2)')).toEqual(['u32#8', 'u32#8'])
     // An if of literals is a constant of no one value: it bounds nothing.
     expect(types('i: u32#8, c: bool', 'max(i, if c { 1:u32 } else { 100 })')).toEqual(['u32', 'u32'])
     expect(types('i: u32#8, c: bool', 'max(if c { 1:u32 } else { 100 }, i)')).toEqual(['u32', 'u32'])
@@ -4836,7 +4829,7 @@ describe('a variable with no type written', () => {
     expect(errs('data a = [18446744073709551616; 2]')).toEqual(['cannot assign int(18446744073709551616) to i32: write a type'])
     expect(errs('data a = [[]; 2]')).toEqual(['cannot infer element type of empty array literal'])
     // an empty row beside one that is not is no array of one type
-    expect(errs('func f() {\n let a = &[[], [1]]\n}')).toEqual(['cannot infer element type of empty array literal'])
+    expect(errs('func f() {\n let a = &[[], [1]]\n}')).toEqual([expect.stringContaining('rows of different lengths')])
     // and a none laid out with nothing to type it has no type
     const none = 'none takes its type from where it is used: give it one, as in let p: ?*u8 = none'
     expect(errs('func f() {\n let a = &[none]\n}')).toEqual([none])

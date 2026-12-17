@@ -1923,7 +1923,7 @@ test "a value is copied, a reference shares" {
 
 **Indexing.** The elements are registers, which wasm cannot index by a run-time value, so an array held in registers is indexed only by a compile-time constant, checked against N when the program is compiled. A run-time index, a ranged one too, is an error: an array that is indexed at run time belongs in memory, behind a pointer or a slice. An element of an array variable can be assigned, `v[1] = 9`. An array that lies in memory as a field of a struct a pointer points to (`p.items`) has an address, and there it is indexed by any index as the `*[N]T` it is: see [Fixed Arrays in Place](#fixed-arrays-in-place). An array literal indexed where it is written is such an array: `[10:u32, 20, 30][i]` is `dynamic index on an array literal — its elements are held in registers and picked by a constant index: lay it out in memory with & to index it at run time`. Lay it out with `&`, `(&[10:u32, 20, 30])[i] ?? 0`, or name it with `data`.
 
-**Members.** `v.len` is N, a `u32` constant, as `sizeof(T)` is ([2.5](#25-pointer-types)): `let n = v.len` makes a `u32`, `i < n` with `i: u32` compares two `u32`s, and `let b: u8 = v.len` is `cannot assign u32 to u8` (cast it, `v.len as u8`). `v.ptr` is an error: an array held by value is its elements and has no address, also where it was read out of memory (`p.*`). One that lies in memory has the address of its place, `(&p.items).ptr`. The `.len` of an array literal written in place is the number of its elements, `[1, 2].len` and `[0:u8; 8].len` are 2 and 8, constants with no type of their own, as a literal is ([Comptime Literal Promotion](#comptime-literal-promotion)), also as a `def`'s value, a global's or a length. Such a length is only a constant where nothing in the literal calls a function (a constructor such as `Point(1, 2)` is no such call): `[next(), 2].len` and `[next(); 3].len` are errors (`the length of a literal with calls is not a constant: write the count`), so that no call is ever skipped.
+**Members.** `v.len` is N, a `u32` constant, as `sizeof(T)` is ([2.5](#25-pointer-types)): `let n = v.len` makes a `u32`, `i < n` with `i: u32` compares two `u32`s, and `let b: u8 = v.len` is `cannot assign u32 to u8` (cast it, `v.len as u8`). `v.ptr` is an error: an array held by value is its elements and has no address, also where it was read out of memory (`p.*`). One that lies in memory has the address of its place, `(&p.items).ptr`. The length of a fixed array is known even when evaluating its receiver takes work. The receiver still runs. For example, `[next(), 2].len` calls `next` once and gives `2:u32`. Such a call cannot appear in a constant initializer.
 
 **No address.** Since it has none, an array held in registers is not passed where a pointer or a slice is wanted: `sum(v)` with `v: [3]i32` and `sum(r: *[3]i32)` is `cannot assign [3]i32 to *[3]i32`, and `v.sum()` is `the receiver is a [3]i32, which is held in registers and has no address`; for a slice parameter both are the plain message, `receiver: cannot assign [3]u32 to []u32` for `v.total()` with `total(xs: []u32)`. An element loop needs a slice or a pointer (`cannot iterate over [3]u32`), and `==` does not compare arrays. An array literal written with `&` is laid out in memory, so `sum(&[1, 2, 3])` is fine; its elements are the pointer's elements, so `[[1, 2, 3], [4, 5, 6]]` is no `*[3]i32` (`cannot assign [3]i32 to i32`), and a string is one among them only where an element is a byte.
 
@@ -3846,7 +3846,7 @@ cannot assign int(254|256) to u8
 
 <!-- spec:end -->
 
-Integer literals have unbounded precision. `(0 - 1) >> 1` is -1. A complement `~x` is `-x - 1`, so an unsigned mask needs its type before the complement. A rotation needs a width and uses the default for a literal operand.
+Literal integer arithmetic is exact within the [literal value bounds](#33-variables). `(0 - 1) >> 1` is -1. A complement `~x` is `-x - 1`, so an unsigned mask needs its type before the complement. A rotation needs a width and uses the default for a literal operand.
 
 <!-- spec:begin compile -->
 
@@ -3854,6 +3854,7 @@ Integer literals have unbounded precision. `(0 - 1) >> 1` is -1. A complement `~
 func all_but_low(x: u32) -> u32 => x & ~1:u32      // the u32 0xFFFFFFFE
 func wider(x: u32) -> i64 => x as i64 & ~1                // -2: an i64 operation
 func low_nibble(x: u32) -> u32 => x & ~(~0:u32 << 4)   // ~(-16) is 15
+func shifted(p: bool) -> u32 => (if p { 1 } else { 2 }) >> 32
 func minus_one() -> i32 => ~0                      // exactly -1
 func turned() -> i32 => 1 <<< 1                    // an i32 rotation, no constant
 
@@ -3861,6 +3862,7 @@ test "a complement is exact, and a mask is typed" {
   assert all_but_low(0xFFFFFFFF) == 0xFFFFFFFE
   assert wider(0xFFFFFFFF) == 0xFFFFFFFE
   assert low_nibble(0x1234) == 4
+  assert shifted(true) == 0 && shifted(false) == 0
   assert minus_one() == -1
   assert turned() == 2
 }
@@ -3873,7 +3875,6 @@ func c() -> u32 => 3 << 31              // 6442450944
 func d() -> u32 => ~0 << 12             // -4096: write 0xFFFFF000
 func e() -> u8 => 1 <<< 1               // an i32
 func f(x: u32) -> u32 => x & ~7         // -8 does not fit u32
-func g(p: bool) -> u32 => (if p { 1 } else { 2 }) >> 32
 ```
 
 ```errors
@@ -3883,7 +3884,6 @@ cannot assign int(6442450944) to u32
 cannot assign int(-4096) to u32
 cannot assign i32 to u8
 cannot assign int(-8) to u32
-shift count 32 is not below the width of u32, 32 bits
 ```
 
 <!-- spec:end -->
@@ -4995,7 +4995,7 @@ tuple has 3 fields, but pattern has 2
 
 <!-- spec:end -->
 
-**How an expression gets its type.** Types are inferred from the operands up. A type is concrete (`u8`, `i32`, `f64`, a struct, a pointer, …) or a **literal type**, a set of exact values. Integers are unbounded and floats are `f64` values. The type of `1` is `1`. The type of `if p { 1 } else { 2 }` is `1|2`. With `a: u8`, the tuple `(1, a)` has type `(1, u8)`. The array `[1, 2, 300]` has type `[3](1|2|300)`.
+**How an expression gets its type.** Types are inferred from the operands up. A type is concrete (`u8`, `i32`, `f64`, a struct, a pointer, …) or a **literal type**, a set of exact values. A literal value no integer type can hold is an error. Float values use `f64` precision. Each decimal leaf keeps its own rounding information until it takes a type. The type of `1` is `1`. The type of `if p { 1 } else { 2 }` is `1|2`. With `a: u8`, the tuple `(1, a)` has type `(1, u8)`. The array `[1, 2, 300]` has type `[3](1|2|300)`.
 
 **Places are concrete.** A variable, a parameter, a field, a global and a generic's type parameter always have concrete types. A `let` fixes its type at its declaration. No later use or write changes it. A [`def`](#31-definitions-def) can name a literal.
 
@@ -5009,11 +5009,13 @@ With no concrete type to meet, a literal type defaults to `i32` for integers or 
 
 An integer must be in range. A float literal at a float type rounds once to nearest and must be in range, so `let x: f32 = 0.1` is fine. The check follows the expression through parentheses and through each component of a composite. Every operand and intermediate result of a literal operation must fit the computation type exactly. Folding changes none of these checks. Neither `(if p { 200 } else { 201 }) + 100 - 100` nor `(200 + 100) - 100` fits a `u8`, because 300 is out of range.
 
-**2. Concrete operands must agree.** In arithmetic, bitwise operations, comparisons, `min` and `max`, the operands must have the same type or one must [widen](#implicit-widening) to the other. A set works the same way. Its members are the completing branches of an `if` or a match, the elements of an array literal, or the arguments given for one type parameter. A branch that never completes contributes nothing. This includes `return`, `break`, `continue`, a loop without a break, and a conditional whose every path exits. For numbers, one concrete member's type must hold all the other concrete members. Otherwise write a cast. The compiler never invents a third numeric type. Literal members take the agreed type. With only literals the set gives their union. String tables such as `["a", "bc"]` follow the separate memory layout rule for slices in [9.5](#95-array-type-conversions).
+**2. Concrete operands must agree.** In arithmetic, bitwise operations, comparisons, `min` and `max`, the operands must have the same type or one must [widen](#implicit-widening) to the other. A set works the same way. A set consists of the completing branches of an `if`/`elif` chain (including variant patterns in `if let` and `elif let`), the elements of an array literal, or the arguments given for one type parameter. A branch contributes a value only if control reaches its end. An unconditional `return`, `break` or `continue`, a loop without a break, or a conditional whose every path exits prevents that. The checker still checks unreachable statements for errors.
+
+For numbers, one concrete member's type must hold all the other concrete members. Otherwise write a cast. The compiler never invents a third numeric type. Literal members take the agreed type. With only literals the set gives their union. Agreement applies recursively to each tuple field and array element. A written struct type or a concrete struct member fixes field order. Named literals supply those fields by name. Without such a layout, the field orders must agree. String tables such as `["a", "bc"]` follow the separate memory layout rule for slices in [9.5](#95-array-type-conversions).
 
 A unary operator keeps its operand's type. A shift or rotation keeps its left operand's type. A literal left operand with a concrete count defaults first. Float builtins such as `sqrt` require floats. Cast a concrete integer explicitly. Float literal operands meet the float operand's type or default to `f64`.
 
-**3. A destination receives the computed value and widens it** ([2.10](#implicit-widening)). A destination never changes how a concrete value is computed. A literal reaching it follows rule 1. The compiler gives the type to the parts that supply the value, including branch tails, parenthesized expressions, tuple fields, array elements and operator operands. A comparison's operands and a shift count have their own types. The compiler may emit a constant expression as one instruction. A single possible value does not make a read or call disappear or qualify an expression as a constant initializer. A tuple's other parts still run in order.
+**3. A destination receives the computed value and widens it** ([2.10](#implicit-widening)). A destination never changes how a concrete value is computed. A literal reaching it follows rule 1. The compiler follows the value through branch tails, parentheses, tuple fields and register-array indices to the elements and operator operands that produce it. A comparison's operands and a shift count have their own types. The compiler may emit a constant expression as one instruction. A single possible value does not make a read or call disappear or qualify an expression as a constant initializer. A tuple's other parts still run in order.
 
 <!-- spec:begin compile -->
 
@@ -5276,7 +5278,8 @@ test "literal products and tuple fields" {
 
 ```ents
 func wide() -> i64 => [(1, 2), (3, 5000000000)][0].1
-func named() -> i32 => [(x: 1, y: 2), (y: 3, x: 4)][1].x
+type Point = (x: i32, y: i32)
+func named() -> i32 => [Point(1, 2), (y: 3, x: 4)][1].x
 func address() -> u64 => max((1 as [*]u8) as u64, 0)
 func small(p: bool) -> u8 => (if p { -0.5 } else { 255.5 }) as u8
 
@@ -5304,6 +5307,8 @@ func cast(p: bool) -> u32 => (if p { -1.5 } else { 0.0 }) as u32
 func shift(p: bool) -> u8 => 1:u8 << (if p { 0 } else { 8 })
 func turn(p: bool) -> i32 => 1 >>> (if p { -1 } else { 0 })
 func first(a: u8) -> u8 => (a, 2147483648).0
+func huge() -> u512 => 1 << 600
+func count() -> i32 => 1 << 9999999999
 ```
 
 ```errors
@@ -5316,6 +5321,8 @@ cannot assign int(301) to u8
 shift count 8 is not below the width of u8, 8 bits
 shift count -1 is negative
 2147483648 doesn't fit i32
+integer literal outside the range -2^511 to 2^512-1
+9999999999 doesn't fit i32
 ```
 
 <!-- spec:end -->
@@ -7265,7 +7272,7 @@ integer '/' by zero: it always traps, in part(n = 0)
 
 So on a `u8`, `x << n` is a `u8` whatever the type of `n`, `v << h` with `v: u16` and `h: u64` a `u16`, and `1 << n` with a `n` known at run time is an `i32` shift, whatever it is given to: write `1:u32 << n` for a `u32` one. `x = x << n` and `x <<= n` are one shift, which keeps `x`'s type ([4.5](#45-assignment-and-compound-assignment)). A shift in a wider type widens the value first: `(b as u32) << n`. The paragraphs below give the details.
 
-Every value of a literal count must be nonnegative. A shift evaluated entirely on literals has no machine width. When a shift runs in a concrete type, every literal count must be below that type's width, including in compound assignments and rotations. A rotation requires a width, so a literal left operand defaults to `i32`. A concrete count uses the low bits described above, even if it is a typed constant.
+Every value of a literal count must be nonnegative. A shift of two literal types has no machine width, even when a branch decides the value at run time. Both `1 >> 32` and `(if p {1} else {1}) >> 32` give zero. With a concrete left operand every literal count must be below its width, including in compound assignments and rotations. A rotation requires a width, so a literal left operand defaults to `i32`. A concrete count uses the low bits described above, even if it is a typed constant.
 
 <!-- spec:begin compile -->
 
@@ -11131,7 +11138,7 @@ export func f(xs: []u64) -> u64 => head(u64, xs)
 export func g(c: bool, n: []u8, p: Pt) -> []u8 => pick((name: []u8, at: Pt), c, (name: n, at: p), (name: "-", at: p)).name
 ```
 
-In that position a name is read as a type even if a variable of the same name is in scope (`u8` there is the type, as it is in `let x: u8`). A ranged type is a type argument like any other, and the instance keeps it: with `keep(comptime T: type, x: T) -> T`, `keep(u32#8, k & 7)` is a `u32#8`, which indexes a `*[8]u32` with no check, where the inferred `keep(k & 7)` is a plain `u32` (the range is dropped, [below](#how-type-parameters-are-inferred)).
+In that position a name is read as a type even if a variable of the same name is in scope (`u8` there is the type, as it is in `let x: u8`). A ranged type is a type argument like any other, and the instance keeps it: with `keep(comptime T: type, x: T) -> T`, `keep(u32#8, k & 7)` is a `u32#8`, which indexes a `*[8]u32` with no check, as does the inferred `keep(k & 7)`.
 
 **Inferred.** All type parameters are left out, and the compiler finds them from the other arguments:
 
@@ -11180,7 +11187,7 @@ test "inferred calls" {
    | `?*T` | `*X` or `*mut X` | `T = X` |
    | `?[]T` | `[]X` or `[]mut X` | `T = X` |
    | `*T` | `[*]X` | no match: what a many-pointer points to is not a type by itself. `[*]T` matches it |
-   | `T` | a value known to lie in a range, `u32#12` | `T = u32` (the range is dropped, also from the elements of a tuple literal, `(i, n)`) |
+   | `T` | a value known to lie in a range, `u32#12` | `T = u32#12`, including when the value supplies a tuple field |
    | `T` | a struct or tuple value, `e` with `e: (a: u8#2, b: u32)` | `T` is its type exactly, ranges included: a struct value is never converted, so `size(e)` is `size((a: u8#2, b: u32), e)` |
    | `T` | `u8`, where another argument for `T` is `u32` | `T = u32` |
    | `*Vec(T)` | a pointer to a struct of `Vec`'s shape | `T` from the field that is made of it ([8.5](#85-generic-types)) |
@@ -11188,7 +11195,7 @@ test "inferred calls" {
    | `(T, T)` | a tuple with a literal in it, `(i, 1)` with `i: u32` | `T = u32`, from its typed part |
 
    Type aliases are transparent, as everywhere.
-3. **Literal arguments take the type they meet.** With `a: u8`, `larger(a, 1000)` is an error. Write `larger(a as u16, 1000)`. For arguments given directly for `T`, the types agree as in [3.3](#33-variables), field by field for tuples and element by element for array literals. The remaining literal types take their defaults. Thus `larger(1, 2)` uses `i32` and `larger(1.0, 2.5)` uses `f64`. For a parameter that contains `T`, the typed parts still determine it by matching that shape. With `p: (T, T)`, `keep((i, 1))` for `i: u32` gives `T = u32`. With `xs: []T, alt: T`, an array literal for `xs` can take the element type determined by `alt`.
+3. **Literal arguments take the type they meet.** With `a: u8`, `larger(a, 1000)` is an error. Write `larger(a as u16, 1000)`. For arguments given directly for `T`, the types agree as in [3.3](#33-variables), field by field for tuples and element by element for array literals. The remaining literal types take their defaults. Thus `larger(1, 2)` uses `i32` and `larger(1.0, 2.5)` uses `f64`. For `p: (T, T)`, both fields join the other arguments for `T`. Thus `keep((i, 1))` for `i: u32` gives `T = u32`, and `keep((1, 2))` gives `T = i32`. With `xs: []T, alt: T`, an array literal for `xs` can take the element type determined by `alt`.
 4. **Every other argument is an ordinary argument.** Once `T` is decided, the remaining arguments are checked against the parameter types with `T` filled in, exactly as for a hand-written function: the same implicit conversions, the same errors.
 5. **Nothing is taken from where the call goes.** If no argument is given for a type parameter the call is an error and the type has to be written: a type parameter that appears only in the result (`zero()`) is not decided by the type the call is given to. An argument that has an error of its own decides nothing either, and the call adds no error to it.
 6. **`()` is never a type argument.** It has no values, so there is nothing to pass for a parameter of that type. An argument without a value, such as a call of a function that returns nothing, is an error where it stands: `argument 1 of 'id' has no value`.
@@ -11197,6 +11204,8 @@ test "inferred calls" {
 func pick(comptime T: type, x: T, y: T) -> T => x
 func pair() -> (i32, i32) => pick((1, 2), (3, 4))
 func mixed(a: u8, b: u16) -> (u16, u8) => pick((b, 1), (a, a))
+func keep(comptime T: type, x: T, v: (T, T)) -> T => x
+func fields(a: u8, b: u16) -> u16 => keep(b, (a, b))
 ```
 
 ```ents
@@ -11290,6 +11299,16 @@ export func h(p: *u8, q: *u8) -> bool => same(p, q)
 **Which classes include which.** `int` and `float` include `num`, `num` includes `ord`, and `ord` includes `eq`: a `T: int` may do everything a `T: eq` may. A type parameter names one class, `comptime T: num`, and `comptime T: type` is a type parameter of no class. Since every two classes but `int` and `float` are one inside the other, one class is all a parameter needs: classes joined with `+` are an error that names the one to write (`comptime T: int + ord` is `a type parameter names one class: write \`comptime T: int\` (int includes ord)`), and `int + float` is `no type is both int and float`, which is also what a body is told that needs a `T: int` to be `float` (`sqrt needs T to be float, and T is int: no type is both int and float`). A class is no reserved word: `int` and `ord` are classes only after the colon of a type parameter. Each class promises exactly what the reference defines for every type of it, so a body checked against it works for each of them: `%` is no `float` operation, and a ranged integer or a wide one is no `num`, since arithmetic on a `u32#8` gives a `u32` and `u128` has no `/` yet ([2.2](#22-primitive-types)). The bit counts `clz`, `ctz` and `popcnt` take 32 and 64 bits only, so no class gives them.
 
 Each operator of a class takes two values of the one type parameter, or one and a constant, and gives a `T` (a `bool` for a comparison). A `T` and a `u32` are two types, as `u8` and `u32` are, and meet nowhere: convert with `as`. A shift has its value's type, as any shift does ([4.2](#42-bitwise-operators)): a `T` shifted by a count of any integer type, `x << n` with `n` a `u32` or another type parameter of `int`, is a `T`, and so is `x <<= n`. A literal count must be below the width of every type of the class, so below 8 for an `int`. A count cast to `T` is concrete.
+
+A literal operation must fit every type in the class at the declaration. For `T: float`, the result of `1.0 / 3.0` would have to be exact in both `f32` and `f64`.
+
+```ents
+func third(comptime T: float, x: T) -> T => x + (1.0 / 3.0)
+```
+
+```errors
+not exactly representable
+```
 
 ```ents
 func larger(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
@@ -12141,7 +12160,7 @@ The two forms of [8.2](#82-calling-a-generic-function) hold, with value paramete
 | `*[n]T` | a slice `[]u32`, a `[*]u32`, a `*[!]u32` | nothing: there is no length in the type, or not one of that shape |
 | `*[n]T` | a `[4]u32` held in registers | nothing: it has no address ([2.4](#24-fixed-arrays-value-type)), so it matches no pointer, as for `T`; written out, `sum(4, v)` is `argument 2: cannot assign [4]u32 to *[4]u32` |
 | `*[n * 2]u8` | `*[8]u8` | nothing: only a length that is the name alone decides (`[n * 2] does not decide n`, or, for a length in a generic type's body, `'Grid(n, T)' has no length that is n alone`) |
-| `u32#n` | a `u32#8` | nothing: a range is dropped, as it is for `T` |
+| `u32#n` | a `u32#8` | nothing, since only array lengths infer value parameters |
 | `*[n]u32` | an array literal `[1, 2, 3]` | nothing: literals never decide ([8.2](#how-type-parameters-are-inferred), rule 3) |
 
 A number found this way is checked against the parameter's type, as a written one is: with `first(comptime n: u8, p: *[n]u8)`, `first(big)` for a `big` of 300 bytes is `cannot infer n for 'first': the argument gives 300, which is not a u8`.
