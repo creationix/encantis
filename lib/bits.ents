@@ -25,10 +25,12 @@ export func clear_bit(comptime w: u32, b: *mut [w]u32, i: u32#(w * 32)) {
 export func has_bit(comptime w: u32, b: *[w]u32, i: u32#(w * 32)) -> bool => ((b[i >> 5] >> (i & 31)) & 1) == 1
 
 // How many bits are set.
-export func count_bits(comptime w: u32, b: *[w]u32) -> (n: u32) {
+export func count_bits(comptime w: u32, b: *[w]u32) -> u32 {
+  let total: u32 = 0
   for x in b {
-    n += popcnt(x)
+    total += popcnt(x)
   }
+  return total
 }
 
 test "bits set, tested and cleared" {

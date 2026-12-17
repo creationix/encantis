@@ -8,10 +8,12 @@ func clear_bit_4(b: *mut [4]u32, i: u32#128) {
   b[i >> 5] &= ~(1:u32 << (i & 31))
 }
 func has_bit_4(b: *[4]u32, i: u32#128) -> bool => ((b[i >> 5] >> (i & 31)) & 1) == 1
-func count_bits_4(b: *[4]u32) -> (n: u32) {
+func count_bits_4(b: *[4]u32) -> u32 {
+  let total: u32 = 0
   for x in b {
-    n += popcnt(x)
+    total += popcnt(x)
   }
+  return total
 }
 
 data seen = mut [0:u32; 4]

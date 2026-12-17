@@ -5,8 +5,10 @@ export memory
 
 data table = [3:u32, 1, 4, 1, 5, 9, 2, 6]
 
-export func sum() -> (t: u32) {
+export func sum() -> u32 {
+  let t: u32 = 0
   for x in table { t += x }
+  return t
 }
 
 export func at(i: u32) -> u32 => table[i] ?? 0

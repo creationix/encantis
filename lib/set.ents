@@ -87,9 +87,10 @@ export func add(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K)
 
 // hash and eq for the common key types
 
-export func hash_u32(k: u32) -> (h: u32) {
-  h = (k ^ (k >> 16)) * 0x45d9f3b
+export func hash_u32(k: u32) -> u32 {
+  let h = (k ^ (k >> 16)) * 0x45d9f3b
   h = h ^ (h >> 16)
+  return h
 }
 export func eq_u32(a: u32, b: u32) -> bool => a == b
 
@@ -103,11 +104,12 @@ export func hash_i64(k: i64) -> u32 => hash_u64(k as u64)
 export func eq_i64(a: i64, b: i64) -> bool => a == b
 
 // FNV-1a over the bytes
-export func hash_bytes(k: []u8) -> (h: u32) {
-  h = 0x811c9dc5
+export func hash_bytes(k: []u8) -> u32 {
+  let h: u32 = 0x811c9dc5
   for c in k {
     h = (h ^ (c as u32)) * 0x01000193
   }
+  return h
 }
 export func eq_bytes(a: []u8, b: []u8) -> bool {
   return false when a.len != b.len
@@ -118,11 +120,12 @@ export func eq_bytes(a: []u8, b: []u8) -> bool {
 }
 
 // FNV-1a over the words
-export func hash_words(k: []u32) -> (h: u32) {
-  h = 0x811c9dc5
+export func hash_words(k: []u32) -> u32 {
+  let h: u32 = 0x811c9dc5
   for w in k {
     h = (h ^ w) * 0x01000193
   }
+  return h
 }
 export func eq_words(a: []u32, b: []u32) -> bool {
   return false when a.len != b.len

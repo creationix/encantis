@@ -490,10 +490,10 @@ export func up(xs: []mut i32) { xs.sort(ascending) }
   // A source import writes the export's types, and a mismatch is said at the
   // import, with both (#216). Names are not compared.
   test("an import's written types are checked against the export", async () => {
-    const LIB = 'export func width() -> u32 => 7\nexport func pair(d: f64, e: f64) -> (p: u32) => 1\nexport global count: u32 = 0\n'
+    const LIB = 'export func width() -> u32 => 7\nexport func pair(d: f64, e: f64) -> u32 => 1\nexport global count: u32 = 0\n'
     const cases: [string, string[]][] = [
       ['import "./lib" "width" func width() -> u64\nexport func f() -> u32 => width()\n', ["import 'width' of './lib' writes func() -> u64, but the module exports func() -> u32"]],
-      ['import "./lib" "pair" func pair(d: f64) -> u32\nexport func f() -> u32 => pair(1.0, 2.0)\n', ["import 'pair' of './lib' writes func(d: f64) -> u32, but the module exports func(d: f64, e: f64) -> (p: u32)"]],
+      ['import "./lib" "pair" func pair(d: f64) -> u32\nexport func f() -> u32 => pair(1.0, 2.0)\n', ["import 'pair' of './lib' writes func(d: f64) -> u32, but the module exports func(d: f64, e: f64) -> u32"]],
       ['import "./lib" "count" global count: u8\nexport func f() -> u32 => count\n', ["import 'count' of './lib' writes u8, but the module exports u32"]],
       ['import "./lib" ("pair" func pair(a: f64, b: f64) -> u32  "width" func w() -> u32  "count" global n: u32)\nexport func f() -> u32 => pair(1.0, 2.0) + w() + n\n', []],
       // The same global imported again is checked again

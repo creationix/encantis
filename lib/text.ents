@@ -28,17 +28,12 @@ export func index_of(s: []u8, c: u8) -> u32 {
 // when there's no c).
 export func split_once(s: []u8, c: u8) -> (head: []u8, rest: []u8) {
   let i = index_of(s, c)
-  head = s[..i] ?? s
-  rest = s[i + 1..] ?? ""
+  return (s[..i] ?? s, s[i + 1..] ?? "")
 }
 
 // The first line of s (without its \n) and everything after it. A final line
 // with no \n counts as a line.
-export func next_line(s: []u8) -> (line: []u8, rest: []u8) {
-  let (head:, rest: after) = split_once(s, 10)
-  line = head
-  rest = after
-}
+export func next_line(s: []u8) -> (line: []u8, rest: []u8) => split_once(s, 10)
 
 // s without leading spaces.
 export func skip_spaces(s: []u8) -> []u8 {
@@ -54,18 +49,12 @@ func is_digit(c: u8) -> bool => c >= 48 && c <= 57
 // Returns the value, what follows it, and whether there were any digits.
 export func parse_u64(s: []u8) -> (value: u64, rest: []u8, ok: bool) {
   let t = skip_spaces(s)
-  value = 0
-  ok = false
-  rest = t
+  let value: u64 = 0
   for i, c in t {
-    if !is_digit(c) {
-      rest = t[i..] ?? ""
-      return
-    }
+    return (value, t[i..] ?? "", i > 0) when !is_digit(c)
     value = value * 10 + ((c - 48) as u64)
-    ok = true
-    rest = ""
   }
+  return (value, "", t.len > 0)
 }
 
 // Like parse_u64, with an optional leading - or +.
@@ -74,10 +63,9 @@ export func parse_i64(s: []u8) -> (value: i64, rest: []u8, ok: bool) {
   let neg = t.len > 0 && (t[0] ?? 0) == 45
   let plus = t.len > 0 && (t[0] ?? 0) == 43
   let digits = if neg || plus { t[1..] ?? "" } else { t }
-  let (value: v, rest: r, ok: o) = parse_u64(digits)
-  value = if neg { 0 - (v as i64) } else { v as i64 }
-  rest = r
-  ok = o
+  let (v, rest, ok) = parse_u64(digits)
+  let value = if neg { 0 - (v as i64) } else { v as i64 }
+  return (value, rest, ok)
 }
 
 test "eq and starts_with" {

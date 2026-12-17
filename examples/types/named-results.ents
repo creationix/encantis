@@ -1,55 +1,42 @@
-// Named results are returned as set, whatever statement ends the function.
+// A tuple can be returned by position and read by field name.
+export func clamp_count(n: u32, limit: u32) -> (count: u32, clipped: bool) => if n > limit { (limit, true) } else { (n, false) }
 
-// Ends in an if statement (no else): the results are the named locals. Each
-// starts at zero, so clipped is false unless the branch sets it.
-export func clamp_count(n: u32, limit: u32) -> (count: u32, clipped: bool) {
-  count = n
-  if n > limit {
-    count = limit
-    clipped = true
-  }
-}
-
-// Ends in a loop; total starts at 0.
-export func sum_to(n: u32) -> (total: u32) {
+export func sum_to(n: u32) -> u32 {
+  let total: u32 = 0
   for i in n {
     total += i
   }
+  return total
 }
 
 export func clamped(n: u32, limit: u32) -> u32 => clamp_count(n, limit).count
 export func was_clipped(n: u32, limit: u32) -> bool => clamp_count(n, limit).clipped
 
-test "a trailing if leaves the named results as set" {
+test "a tuple from either branch" {
   assert clamped(3, 5) == 3
   assert !was_clipped(3, 5)
   assert clamped(9, 5) == 5
   assert was_clipped(9, 5)
 }
 
-test "a trailing loop leaves the named result as set" {
+test "sum an empty or nonempty range" {
+  assert sum_to(0) == 0
   assert sum_to(5) == 10
 }
 
-// A bare return hands the named results back as they are set so far. (With an
-// unnamed result it is an error: there is nothing for it to return.)
-//
 // first_factor is the least factor of n from 2 up to its square root, and
 // whether there is one: there is none when n is prime or below 4. The loop
 // stops when factor > n / factor, since factor * factor wraps past 65535.
 export func first_factor(n: u32) -> (factor: u32, found: bool) {
-  factor = 2
+  let factor: u32 = 2
   loop {
-    return when factor > n / factor   // past the square root: found is false
-    if n % factor == 0 {
-      found = true
-      return
-    }
+    return (factor, false) when factor > n / factor
+    return (factor, true) when n % factor == 0
     factor += 1
   }
 }
 
-test "a bare return gives back the named results as set" {
+test "each exit returns both fields" {
   let a = first_factor(91)
   assert a.factor == 7
   assert a.found
@@ -61,21 +48,15 @@ test "a bare return gives back the named results as set" {
   assert !first_factor(4294967291).found      // the largest u32 prime
 }
 
-// A trailing value supplies the results, in order: a tuple literal (each
-// element widens to its result), or a call whose results are passed on.
-export func split(n: u32) -> (hi: u32, lo: u32) {
-  (n >> 16, n & 0xffff)
-}
+// A tuple literal or a call can supply the fields in order.
+export func split(n: u32) -> (hi: u32, lo: u32) => (n >> 16, n & 0xffff)
 
-export func widened(n: u16) -> (count: u64, half: f64) {
-  (n, n / 2)                        // a u16 division, then widened: 9 gives 4.0
-}
+// The u16 division happens before widening, so 9 gives 4.0.
+export func widened(n: u16) -> (count: u64, half: f64) => (n, n / 2)
 
-export func swapped(n: u32) -> (lo: u32, hi: u32) {
-  split(n <<< 16)
-}
+export func swapped(n: u32) -> (lo: u32, hi: u32) => split(n <<< 16)
 
-test "a trailing value fills the named results in order" {
+test "a tuple fills fields in order" {
   let a = split(0x12345678)
   assert a.hi == 0x1234
   assert a.lo == 0x5678
@@ -87,19 +68,17 @@ test "a trailing value fills the named results in order" {
   assert c.hi == 0x1234
 }
 
-// An expression body is the results too.
 export func halves(n: u16) -> (hi: u64, lo: f64) => (n >> 8, n & 0xff)
-export func wide(n: i32) -> (r: i64) => n
+export func wide(n: i32) -> i64 => n
 
-test "an expression body supplies named results" {
+test "an expression body widens each value" {
   let h = halves(0x1234)
   assert h.hi == 0x12
   assert h.lo == 52.0
   assert wide(-7) == -7
 }
 
-// As a call's results passed on: they fill the named results in order,
-// whatever the call names them, under an if too.
+// Passing on a call preserves field order, even in a branch of an if.
 func digits(n: u32) -> (u32, u32) => (n / 10, n % 10)
 
 export func tens(n: u32) -> (q: u32, r: u32) => digits(n)

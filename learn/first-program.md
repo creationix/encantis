@@ -55,10 +55,12 @@ Most Encantis code isn't a program a host runs, but functions a host calls. Save
 func is_vowel(c: u8) -> bool => c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u'
 
 // The number of vowels in text
-export func vowels(text: []u8) -> (n: u32) {
+export func vowels(text: []u8) -> u32 {
+  let n: u32 = 0
   for c in text {
     if is_vowel(c) { n += 1 }
   }
+  return n
 }
 
 test "vowels counts a, e, i, o and u" {
@@ -74,7 +76,7 @@ $ encantis test vowels.ents
 1 passed, 0 failed
 ```
 
-`vowels` takes a slice of bytes, `[]u8`, and counts the ones `is_vowel` accepts. Its result is named `n`. A named result starts at zero and is returned when the function ends, so there's no `return`. `'a'` is the number 97, so `is_vowel` is five comparisons of numbers.
+`vowels` takes a slice of bytes, `[]u8`, and counts the ones `is_vowel` accepts. The local `n` starts at zero. After the loop, `return n` gives the count to the caller. `'a'` is the number 97, so `is_vowel` is five comparisons of numbers.
 
 The `test` block lives next to the code it tests. `encantis test` compiles it with the module and runs it. A normal build leaves it out.
 

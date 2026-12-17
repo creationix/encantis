@@ -466,7 +466,7 @@ Bun.plugin({
   test('an empty range of the empty slice at address 0 is copied and filled as one at 8, in a release build too', async () => {
     const source = `export memory 1
 data buf = mut [0:u8; 16]
-func empty() -> (s: []mut u8) { }
+func empty() -> []mut u8 => (0 as [*]mut u8, 0)
 export func cpfrom(s: []u8, n: u32) -> u32 {
   let r = s[..n] ?? "x"
   buf[0..r.len] = r
@@ -514,20 +514,26 @@ export func defaults(n: u32) -> u32 => cpfrom(empty(), n) + cpfrom2(empty(), n) 
 
   test('a release build keeps what a loop does', async () => {
     const source = `
-export func count32(s: []u32) -> (n: u32) {
+export func count32(s: []u32) -> u32 {
+  let n: u32 = 0
   for x in s { n += 1 }
+  return n
 }
-export func huge(a: u32) -> (t: u32) {
+export func huge(a: u32) -> u32 {
+  let t: u32 = 0
   let p = a as *[1073741823]u32
   for x in p {
     t += 1
     break when t == 100000
   }
+  return t
 }
-export func high(n: i32) -> (t: u32) {
+export func high(n: i32) -> u32 {
+  let t: u32 = 0
   for i in n {
     t += 1
   }
+  return t
 }
 `
     const debug = await watToWasm('loops.ents', watOfSource(source))

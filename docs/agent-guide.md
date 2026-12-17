@@ -46,9 +46,9 @@ encantis rename src/sha512.ents:12:compress --json   # structured for automated 
 
 Returns every location (definition + all references) so you can do a precise rename without regex search-and-replace.
 
-Each parameter, local, loop variable and `if let` binding is its own name, found from where it is defined and from each use: two loops that both use `i`, and a parameter named like a global, are renamed apart. A parameter that is also a named result (`acc` in `func round(acc: u64, v: u64) -> (acc: u64)`) is one name with that result, and a `data` or `def` a test declares is that test's own.
+Each parameter, local, loop variable and `if let` binding is its own name, found from where it is defined and from each use: two loops that both use `i`, and a parameter named like a global, are renamed apart. A `data` or `def` a test declares is that test's own.
 
-A struct's field is renamed too, from where its struct declares it (a `type`, a generic type, a function's named results) or from any place that names it: `p.x`, `p.x = v`, `Pt(x: 1)`, a literal given for `Pt`, `let (x: a) = p`. Rename lists the declaration and the places where a value of *that* struct names the field. Another struct with the same fields is another struct: where a value of one is given to the other, renaming the field of one leaves the program unchecked, so check after renaming. A named result is a field of what its function returns, so its rename also lists the places that take the result apart (`pair(n).count`, `let (count:) = pair(n)`).
+A struct's field is renamed too, from where its struct declares it (a `type`, a generic type, a function's result type) or from any place that names it: `p.x`, `p.x = v`, `Pt(x: 1)`, a literal given for `Pt`, `let (x: a) = p`. Rename lists the declaration and the places where a value of *that* struct names the field. Another struct with the same fields is another struct: where a value of one is given to the other, renaming the field of one leaves the program unchecked, so check after renaming. A field of a returned tuple is renamed independently of a parameter with the same name.
 
 With `--json`, those places are marked `"field": true`. At such a place a shorthand `x:` (followed by `,` or `)`) stands for the field and a variable of its name: write it out as `left: x`, so that the variable keeps its name. From a shorthand itself, rename renames the variable; then write `x: left`. A field of a struct another module declares is refused: rename it in that module, and in each module that names it. On a field's name `definition` and `references` find nothing, and `hover` after a point shows the member's type.
 
@@ -135,7 +135,7 @@ import "./sha512" (
 - **Mixed-width arithmetic** — `u32 * u64` widens to u64. If you need u32 result, cast explicitly.
 - **Expecting the destination to type an expression** — an operator's type comes from its operands only: `a + b` with two `u8`s is a `u8` sum, and wraps, also in a `-> u32` function (write `a:u32 + b`). `let i = 0` is an `i32` whatever it is used with later (write `let i: u32 = 0`), and `1 << n` is an `i32` shift (write `1:u32 << n`). `~7` is the number -8, no bit pattern: `x & ~7` on a `u32` is an `i64`, so write the mask typed, `x & ~7:u32`.
 - **`def` vs `data`** — `def` is a compile-time constant with no memory (`def size = 64`). `data buf = mut [0:u8; 64]` reserves memory and names a pointer to it.
-- **Named returns** — `func foo() -> (result: u32) { result = 42 }` — `result` is a local you assign to. Bare `return` pushes it automatically.
+- **Returns** — Write `func inc(x: u32) -> u32 => x + 1` or `func inc(x: u32) -> u32 { return x + 1 }`. A block has no implicit return. Names in `-> (q: u32, r: u32)` are tuple fields. Return `(a, b)` or `(q: a, r: b)`.
 - **Lifting a helper or writing a lambda** — there are no lambdas, but a function declared in a body shares the variables of the function around it: `func closer(a: i32, b: i32) -> bool => abs(a - c) < abs(b - c)` then `xs.sort(closer)` with lib/sort. It costs what the lifted helper with extra parameters would, so no need to pass `c` by hand or move it to a global.
 
 ## Tools reference

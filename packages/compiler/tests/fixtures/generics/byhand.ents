@@ -52,17 +52,19 @@ func reset(m: u32) {
   top = at
 }
 
-func alloc(n: u32) -> (p: u32) {
+func alloc(n: u32) -> u32 {
   top = (top + 7) & 0xFFFFFFF8
   assert n <= capacity - top
-  p = (space as u32) + top
+  let p = (space as u32) + top
   top += n
+  return p
 }
 
-func extend(n: u32) -> (p: u32) {
+func extend(n: u32) -> u32 {
   assert n <= capacity - top
-  p = (space as u32) + top
+  let p = (space as u32) + top
   top += n
+  return p
 }
 
 func vec_cell(cap: u32) -> *mut CellVec {

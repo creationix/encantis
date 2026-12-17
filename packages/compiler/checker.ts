@@ -131,7 +131,6 @@ export type Symbol =
   // its body alone sees; a `let` has none
   | { kind: 'local'; type: ResolvedType; binding?: BindingKind }
   | { kind: 'param'; type: ResolvedType }
-  | { kind: 'return'; type: ResolvedType }
   // A variant of an enum: `type` is the enum, under its name; `index` its
   // tag, its place in the declaration
   | { kind: 'variant'; type: ResolvedType; index: number }
@@ -1230,12 +1229,8 @@ class CheckContext {
   // (evalComptimeArg)
   runTimeArgument = 0
   currentReturnType: ResolvedType | null = null
-  // The named results an expression body is being checked against, when
-  // there are several: its value fills them in order.
+  // Several results are filled in order, except by a literal with names.
   resultsInOrder: ResolvedType | null = null
-  // The trailing value of a block body that fills the named results by name,
-  // and those results (see checkFuncBody).
-  namedTail: { expr: AST.Expr; results: ResolvedType } | null = null
   // Loops open around the statement being checked, and the depth at the
   // innermost enclosing defer (null outside one). A deferred expression can't
   // return, or break or continue a loop outside it.
@@ -2538,36 +2533,31 @@ class CheckContext {
     }
   }
 
-  // A parameter and a named result are variables of the body, where a def's
-  // name is read as the def (3.1): neither may take one, nor may a comptime
-  // function parameter, which the body calls by its name. Said at the name,
-  // as a let is (a comptime value parameter has its own message, and a type
-  // parameter is a type's name).
-  // A name is written once among the parameters, and once among the named
-  // results (a result named like a parameter is that parameter, 3.4). The
-  // results are named all or none.
+  // Parameters cannot hide a def. Comptime value parameters have their
+  // own diagnostic. Names in the result type are fields.
   private signatureNameErrors(decl: AST.FuncDecl): { at: number; message: string }[] {
     const found: { at: number; message: string }[] = []
     if (decl.ident && /^[A-Z]/.test(decl.ident)) {
       found.push({ at: decl.identSpan?.start ?? decl.span.start, message: `a function's name starts with a lower-case letter: '${decl.ident}' is a type's name (a generic type is declared as func ${decl.ident}(comptime T: type) -> type => ...)` })
     }
-    const sides: [AST.Type, string][] = [[decl.signature.input, 'a parameter'], [decl.signature.output, 'a named result']]
+    const { input, output } = decl.signature
     // A generic's parameters are checked with its other rules (checkGenericDecl)
     const generic = isGenericDecl(decl)
-    for (const [type, what] of sides) {
+    for (const type of [input, output]) {
+      const parameter = type === input
       if (type.kind !== 'CompositeType') continue
       const seen = new Set<string>()
       for (const field of type.fields) {
         const at = field.identSpan?.start ?? field.span.start
         if (field.ident && seen.has(field.ident)) {
-          if (!generic || what !== 'a parameter') found.push({ at, message: `${what === 'a parameter' ? 'parameter' : 'result'} '${field.ident}' is declared twice` })
+          if (!generic || !parameter) found.push({ at, message: `${parameter ? 'parameter' : 'result'} '${field.ident}' is declared twice` })
           continue
         }
         if (field.ident) seen.add(field.ident)
-        const def = this.defNamedField(field)
-        if (def) found.push({ at, message: `'${field.ident}' is already declared: ${what} cannot reuse the name of a def${def.where}` })
+        const def = parameter && this.defNamedField(field)
+        if (def) found.push({ at, message: `'${field.ident}' is already declared: a parameter cannot reuse the name of a def${def.where}` })
       }
-      if (what === 'a named result' && seen.size > 0) {
+      if (!parameter && seen.size > 0) {
         const unnamed = type.fields.find((f) => !f.ident)
         if (unnamed) found.push({ at: unnamed.span.start, message: `name every result or none: this result has no name, and another has one` })
       }
@@ -2575,7 +2565,7 @@ class CheckContext {
     return found
   }
 
-  // The def whose name a parameter or a named result has, where it is seen
+  // The def whose name a parameter has, where it is seen
   // there (`sym`), and where its declaration is (`where`, as a message says it)
   private defNamedField(field: AST.Field): { sym?: Symbol; where: string } | null {
     if (!field.ident || (field.comptime && !this.namesFuncType(field.type))) return null
@@ -4484,14 +4474,12 @@ class CheckContext {
     const prevLoop = this.loopDepth
     const prevDefer = this.deferLoopDepth
     const prevResults = this.resultsInOrder
-    const prevTail = this.namedTail
     const prevIfLet = this.insideIfLetCondition
     const prevWriting = this.writingTo
     if (nested) {
       this.loopDepth = 0
       this.deferLoopDepth = null
       this.resultsInOrder = null
-      this.namedTail = null
       this.insideIfLetCondition = false
       this.writingTo = null
     }
@@ -4501,7 +4489,6 @@ class CheckContext {
       this.loopDepth = prevLoop
       this.deferLoopDepth = prevDefer
       this.resultsInOrder = prevResults
-      this.namedTail = prevTail
       this.insideIfLetCondition = prevIfLet
       this.writingTo = prevWriting
     }
@@ -4510,14 +4497,11 @@ class CheckContext {
   private checkFuncBodyIn(decl: AST.FuncDecl, inst: Instance | null, nested: boolean): void {
     const prevVariables = this.variables
     this.variables = new Map()
-    // Create function scope with params and named returns
     const funcScope: Scope = { parent: this.currentScope, symbols: new Map(), func: true }
 
-    // Add parameters and named returns to scope
     const values = inst ? genericParams(inst.of).filter(isValueParam).map((p) => p.ident as string) : []
     this.inSignature(decl.signature, () => {
-      this.bindFields(decl.signature.input, funcScope, 'param')
-      this.bindFields(decl.signature.output, funcScope, 'return')
+      this.bindParameters(decl.signature.input, funcScope)
     }, values)
     if (inst) {
       this.bindComptimeFuncs(inst, funcScope)
@@ -4528,58 +4512,15 @@ class CheckContext {
     const prevScope = this.currentScope
     const prevReturnType = this.currentReturnType
     this.currentScope = funcScope
-    // `-> (u32)` lists one result, as `-> (q: i32, r: i32)` lists two.
-    const output = decl.signature.output
-    const results = output.kind === 'CompositeType' ? tuple(this.typeToFields(output, true)) : this.resolveHeld(output)
-    // What follows `->` is a list of results only where it is written in
-    // parentheses. An instance's `-> T` is one result, also when T is bound
-    // to a tuple or a struct: it is held as the list of that one, so that
-    // its fields are not taken for the function's results below.
-    const oneTuple = decl.signature.output.kind === 'BoundType' && results.kind === 'tuple'
-    this.currentReturnType = oneTuple ? tuple([field(null, results)]) : results
+    const results = this.typeToFields(decl.signature.output, true)
+    this.currentReturnType = results.length === 1 ? results[0].type : tuple(results)
     if (decl.body.kind === 'Block') {
-      const named = output.kind === 'CompositeType' && output.fields.some(f => f.ident)
-      // With named results, a trailing expression with a value supplies them.
-      const tail = named ? decl.body.stmts.at(-1) : undefined
-      // A tuple literal with names among its elements fills the results of
-      // those names, as it gives a struct its fields, also where it is the
-      // value of a branch of an if. Such a value is checked
-      // against the results where it stands, as an expression body is, and
-      // a branch whose value is no such literal fills them in order.
-      const results = unwrap(this.returnValueType())
-      const byName = tail?.kind === 'ExpressionStmt' && givesNamedLiteral(tail.expr) && results.kind === 'tuple'
-      const prevTail = this.namedTail
-      this.namedTail = byName ? { expr: tail.expr, results: tuple(results.fields) } : null
-      this.checkBody(decl.body, named)
-      this.namedTail = prevTail
-      const completes = !blockTerminates(decl.body.stmts, this)
-      const tailType = completes && tail?.kind === 'ExpressionStmt' ? this.exprTypes.get(tail.expr) : undefined
-      if (!byName && tail?.kind === 'ExpressionStmt' && tailType && tailType.kind !== 'void' && !(tailType.kind === 'tuple' && tailType.fields.length === 0)) {
-        const filled = this.resultsFilledBy(tailType)
-        this.coerce(tail.expr, tailType, filled)
-      }
-      if (tail?.kind === 'ExpressionStmt') this.halfValued(tail.expr)
-      // A block body with unnamed results has to return on every path: there
-      // are no named locals to return when it falls off the end.
-      const resultType = this.currentReturnType
-      const hasResult = resultType.kind !== 'void' && !(resultType.kind === 'tuple' && resultType.fields.length === 0)
-      if (!named && hasResult && completes) {
-        // The name the user wrote, not max<u32>: the message is followed by
-        // the instance anyway.
-        const name = inst ? inst.of.ident : decl.ident
-        this.error(decl.span.start, `function '${name ?? 'anonymous'}' can reach its end without returning a value`)
+      this.checkBody(decl.body)
+      if (results.length && !blockTerminates(decl.body.stmts, this)) {
+        this.error(decl.span.start, "a block body returns with 'return x'; for a single expression write '=> x'")
       }
     } else {
-      // An expression body supplies the results as a trailing value does:
-      // several named ones are filled in order, whatever the value's own
-      // fields are called. checkExpr knows the value by this copy of them.
-      const results = this.returnValueType()
-      // Several results, named or not, are filled by position (#205)
-      const named = results.kind === 'tuple' && (results.fields.some(f => f.name) || results.fields.length > 1)
-      const prevResults = this.resultsInOrder
-      this.resultsInOrder = named ? tuple(results.fields) : null
-      this.checkExpr(decl.body.expr, this.resultsInOrder ?? results)
-      this.resultsInOrder = prevResults
+      this.checkReturnValue(decl.body.expr)
     }
     this.currentScope = prevScope
     this.currentReturnType = prevReturnType
@@ -4591,104 +4532,59 @@ class CheckContext {
     this.variables = prevVariables
   }
 
-  // A body with named results that ends in an if of which one
-  // branch ends in a value and another neither in a value nor in an exit
-  // would drop the value silently: refused at that branch (#211).
-  private halfValued(written: AST.Expr): void {
-    const expr = ungrouped(written)
-    const branches: AST.FuncBody[] = expr.kind === 'IfExpr' ? completeBranches(expr, this) ?? [] : []
-    if (branches.length === 0) return
-    const valued = (type: ResolvedType | undefined) => !!type && type.kind !== 'void' && !(type.kind === 'tuple' && type.fields.length === 0)
-    const kinds = branches.map((b): 'value' | 'exit' | 'none' => {
-      if (b.kind === 'ArrowBody') return valued(this.exprTypes.get(b.expr)) ? 'value' : 'none'
-      if (blockTerminates(b.stmts, this)) return 'exit'
-      const last = b.stmts.at(-1)
-      return last?.kind === 'ExpressionStmt' && valued(this.exprTypes.get(last.expr)) ? 'value' : 'none'
-    })
-    if (!kinds.includes('value')) return
-    branches.forEach((b, i) => {
-      if (kinds[i] === 'none') this.error(b.span.start, `this branch ends in no value, while another gives the results one, which would be dropped: end it in a value too, or make the last statement no value`)
-    })
+  // Arrow bodies and explicit returns check their value the same way.
+  // A test has no result.
+  private checkReturnValue(expr: AST.Expr): void {
+    const type = this.currentReturnType ?? tuple([])
+    const prev = this.resultsInOrder
+    this.resultsInOrder = type.kind === 'tuple' && type.fields.length > 1 ? tuple(type.fields) : null
+    try {
+      this.checkExpr(expr, this.resultsInOrder ?? type)
+    } finally {
+      this.resultsInOrder = prev
+    }
   }
 
-  // The type a returned value is checked against: for a single named result
-  // like (ptr: u32), the type inside.
-  private returnValueType(): ResolvedType {
-    const type = this.currentReturnType ?? VOID
-    return type.kind === 'tuple' && type.fields.length === 1 ? type.fields[0].type : type
-  }
-
-  // The type a trailing value has to have to supply the named results. It
-  // fills them in order, as `let a, b = f()` binds by position, so the names
-  // of its own fields don't matter: the expected type takes them over.
-  private resultsFilledBy(valueType: ResolvedType): ResolvedType {
-    const results = this.returnValueType()
+  // Fill several results by position, whatever the value's fields are called.
+  private resultsFilledBy(valueType: ResolvedType, results: ResolvedType): ResolvedType {
     const value = unwrap(valueType)
     if (results.kind !== 'tuple' || value.kind !== 'tuple' || value.fields.length !== results.fields.length) return results
     return tuple(results.fields.map((f, i) => ({ ...value.fields[i], type: f.type })))
   }
 
-  private bindFields(type: AST.Type, scope: Scope, kind: 'param' | 'return'): void {
+  private bindParameters(type: AST.Type, scope: Scope): void {
     // Only CompositeType can have named fields
     if (type.kind !== 'CompositeType') return
     for (const field of type.fields) {
       if (field.ident) {
         const resolvedType = this.resolveHeld(field.type)
-        const sym: Symbol = { kind, type: resolvedType }
-        const param = kind === 'return' ? scope.symbols.get(field.ident) : undefined
-        // A result named like a parameter is that parameter, so it has the
-        // parameter's type: with another one it could hold neither.
-        if (param?.kind === 'param' && !typeEquals(unwrap(param.type), unwrap(resolvedType))) {
-          this.error(field.span.start, `result '${field.ident}' is the parameter '${field.ident}', so it has its type: ${typeToString(param.type)}, not ${typeToString(resolvedType)}`)
-        }
+        const sym: Symbol = { kind: 'param', type: resolvedType }
         // Refused a def's name (signatureNameErrors), it is what the def is for a
         // later clash with the name, which is told the def's place (3.3)
-        const def = param?.kind === 'param' ? null : this.defNamedField(field)
+        const def = this.defNamedField(field)
         if (def?.sym) this.clashed(sym, def.sym, true)
         else if (def) this.firstText.set(sym, def.where)
         // A nested function's own names hide nothing it could use (N9):
         // what is looked up here is what is seen where it is declared. One
         // refused a def's name, there or in a function around it, is told
         // that once.
-        if (this.frame?.kind === 'nested' && param?.kind !== 'param' && !def) {
+        if (this.frame?.kind === 'nested' && !def) {
           const outer = this.lookup(field.ident)
           const taken = outer && this.capturableKind(outer)
-          if (taken && outer && taken !== 'a def') this.error(field.span.start, `'${field.ident}' is already declared: a ${kind === 'param' ? 'parameter' : 'result'} of a nested function cannot reuse the name of ${taken}${this.declaredFirst(field.ident, outer)}`)
+          if (taken && outer && taken !== 'a def') this.error(field.span.start, `'${field.ident}' is already declared: a parameter of a nested function cannot reuse the name of ${taken}${this.declaredFirst(field.ident, outer)}`)
         }
         scope.symbols.set(field.ident, sym)
-        this.registerVar(sym, field.ident, field.span.start, param?.kind === 'param' ? param : undefined)
+        this.registerVar(sym, field.ident, field.span.start)
         this.types.set(typeKey(field.span.start, field.kind), resolvedType)
         this.recordDefinition(field.ident, field.span.start, sym)
-        if (param?.kind !== 'param') this.noteVariable(field.span.start, field.ident, resolvedType, kind)
-        // A named result starts at its type's zero, and a plain pointer has
-        // none (type-system.md §9 rule 4): not at any depth
-        const held = kind === 'return' && param?.kind !== 'param' ? plainPointerIn(resolvedType) : null
-        if (held) {
-          this.error(field.span.start, `result '${field.ident}' has no starting value: a named result starts at zero, and ${typeToString(held)} is never zero; return the value instead (-> ${typeText(field.type)}), or make it optional`)
-        }
-        if (param?.kind === 'param') this.recordInOut(param, sym)
+        this.noteVariable(field.span.start, field.ident, resolvedType, true)
       }
     }
   }
 
-  // A result named like a parameter is that parameter, `acc` in
-  // `func round(acc: u64, v: u64) -> (acc: u64)`: one local, holding the
-  // argument and then the result. For the editor it is one name, defined
-  // where the result is (as meta shows it), and the parameter's name is a use
-  // of it: a rename from either one renames both and every use.
-  private recordInOut(param: Symbol, result: Symbol): void {
-    const at = this.localDefs.get(param)
-    const def = this.localDefs.get(result)
-    if (at === undefined || def === undefined) return
-    this.localDefs.delete(param)
-    this.references.delete(at)
-    this.references.get(def)?.push(at)
-    this.symbolRefs.set(at, def)
-  }
-
-  checkBody(body: AST.FuncBody, tailValueUsed = false): void {
+  checkBody(body: AST.FuncBody): void {
     if (body.kind === 'Block') {
-      this.checkBlock(body, tailValueUsed)
+      this.checkBlock(body, false)
     } else {
       this.inferExpr(body.expr)
     }
@@ -4709,17 +4605,8 @@ class CheckContext {
         break
       case 'ExpressionStmt':
         this.markStatement(stmt.expr, !valueUsed)
-        if (valueUsed && this.namedTail?.expr === stmt.expr) {
-          // The trailing value of a body that gives the named results by
-          // name: checked against them (see checkFuncBody).
-          const prevResults = this.resultsInOrder
-          this.resultsInOrder = this.namedTail.results
-          this.checkExpr(stmt.expr, this.namedTail.results)
-          this.resultsInOrder = prevResults
-        } else {
-          if (valueUsed) this.inferExpr(stmt.expr)
-          else this.defaultOperand(stmt.expr)
-        }
+        if (valueUsed) this.inferExpr(stmt.expr)
+        else this.defaultOperand(stmt.expr)
         break
       case 'DeferStmt': {
         const prev = this.deferLoopDepth
@@ -4751,29 +4638,10 @@ class CheckContext {
           this.error(stmt.span.start, `cannot return from inside a deferred expression`)
         }
         if (stmt.value) {
-          // A test's statements are a function's with no result (12.1)
-          const checkType = this.currentReturnType ? this.returnValueType() : tuple([])
-          if (checkType && checkType.kind !== 'void') {
-            // `return value` fills several results by position, as a
-            // trailing value does (#210)
-            const ordered = checkType.kind === 'tuple' && checkType.fields.length > 1 ? tuple(checkType.fields) : null
-            const prevResults = this.resultsInOrder
-            this.resultsInOrder = ordered
-            try {
-              this.checkExpr(stmt.value, ordered ?? checkType)
-            } finally {
-              this.resultsInOrder = prevResults
-            }
-          } else {
-            this.inferExpr(stmt.value)
-          }
+          this.checkReturnValue(stmt.value)
         } else {
-          // A bare return hands back the named results as they are set. With
-          // an unnamed result there is nothing for it to return.
           const type = this.currentReturnType
-          const named = type?.kind === 'tuple' && type.fields.some(f => f.name)
-          const hasResult = type && type.kind !== 'void' && !(type.kind === 'tuple' && type.fields.length === 0)
-          if (type && hasResult && !named) {
+          if (type && type.kind !== 'void' && !(type.kind === 'tuple' && type.fields.length === 0)) {
             this.error(stmt.span.start, `return needs a value: the function returns ${typeToString(type)}`)
           }
         }
@@ -5344,7 +5212,7 @@ class CheckContext {
 
   // Declares a variable that a `for` or an `if let` binds, in
   // `scope`, the scope its body is checked in. It never has the name of a
-  // variable the body would see without it: a parameter, a named result, a
+  // variable the body would see without it: a parameter, a
   // variable declared before it in a block around it (a `let` is seen to
   // the end of its block), the variable of a `for` or `if let` around it, or
   // a global, whose name a `let` cannot have either. Nor does it have the
@@ -5986,6 +5854,8 @@ class CheckContext {
   typeToFields(type: AST.Type, held = false, declares = true): ResolvedField[] {
     const resolve = (t: AST.Type) => (held ? this.resolveHeld(t) : this.resolveType(t))
     if (type.kind === 'CompositeType') {
+      // A single named field makes a struct, including after ->.
+      if (declares && type.fields.length === 1 && type.fields[0].ident) return [field(null, resolve(type))]
       // Empty composite = void, return no fields
       if (type.fields.length === 0) {
         return []
@@ -6018,13 +5888,12 @@ class CheckContext {
   // === The size of a function ===
 
   // The variables of the function or test being checked, by where each is
-  // defined: its named parameters and results, and what a let, a for, an
+  // defined: its named parameters, and what a let, a for, an
   // if let binds (checkSize).
-  private variables: Map<number, { name: string; type: ResolvedType; of?: 'param' | 'return' }> | null = null
+  private variables: Map<number, { name: string; type: ResolvedType; parameter: boolean }> | null = null
 
-  // `of`: the variable is a parameter or a named result
-  private noteVariable(at: number, name: string, type: ResolvedType, of?: 'param' | 'return'): void {
-    this.variables?.set(at, { name, type, of })
+  private noteVariable(at: number, name: string, type: ResolvedType, parameter = false): void {
+    this.variables?.set(at, { name, type, parameter })
   }
 
   // What a module adds to the one wasm module of its program, by the limits
@@ -6101,8 +5970,7 @@ class CheckContext {
   // values a value is laid out in: each register of its parameters and
   // variables, and each register of each value its code computes, as often as
   // the code is written out (a fill [x; N] writes x N times, a deferred
-  // expression is written at each exit, a return without a value reads the
-  // named results again). A value computes as much code as it
+  // expression is written at each exit). A value computes as much code as it
   // has registers, so this bounds the body as well; and a value an if, an if
   // let, an if or a ?? gives is a wasm block's results, at most 1000
   // (MAX_RESULT_REGISTERS). One error where the count goes over, at the value
@@ -6124,11 +5992,11 @@ class CheckContext {
     type Use = { at: number; n: number; shown: () => string | null; holdsEnum?: boolean }
     const uses: Use[] = []
     // A signature over its own limits has its error (checkSignatureSize).
-    const signature = { param: 0, return: 0 }
-    for (const [at, { name, type, of }] of this.variables ?? []) {
+    let parameters = 0
+    for (const [at, { name, type, parameter }] of this.variables ?? []) {
       const n = registers(type)
       uses.push({ at, n, shown: () => (n > 1 ? `${name}: ${typeToString(type)} is ${n}` : null), holdsEnum: enumIn(type) !== null })
-      if (of) signature[of] = Math.min(signature[of] + n, Number.MAX_SAFE_INTEGER)
+      if (parameter) parameters += n
     }
     const times = (a: number, b: number) => Math.min(a * b, Number.MAX_SAFE_INTEGER)
     const exitsKnown = new WeakMap<object, number>()
@@ -6348,14 +6216,6 @@ class CheckContext {
           case 'ReturnStmt':
             if (stmt.value) value(stmt.value, n, false)
             if (stmt.when) value(stmt.when, n, false)
-            // Without a value it gives back the named results, each of
-            // their registers read again
-            if (!stmt.value && signature.return > 0) {
-              if (stmt.span.start >= span.start && stmt.span.start < span.end) site = stmt.span.start
-              const given = signature.return
-              const own = times(given, n)
-              uses.push({ at: site, n: own, shown: () => (given > 1 || n > 1 ? `the named results a return gives back${n > 1 ? `, written out ${n} times,` : ''} are ${own}` : null) })
-            }
             return
           case 'BreakStmt':
           case 'ContinueStmt':
@@ -6384,7 +6244,7 @@ class CheckContext {
     else value(body as AST.Expr, 1, false)
 
     // Over the limit: said once, where it goes over
-    if (hasErrors() || signature.param > MAX_PARAM_REGISTERS || signature.return > MAX_RESULT_REGISTERS) return
+    if (hasErrors() || parameters > MAX_PARAM_REGISTERS) return
     uses.sort((a, b) => a.at - b.at)
     let total = 0
     for (const use of uses) {
@@ -6733,9 +6593,9 @@ class CheckContext {
 
     // For other types, check assignability; a constant takes the expected
     // type and a narrower value is marked to be widened. The value of an
-    // expression body with several named results fills them in order: its
+    // expression body with several results fills them in order: its
     // own field names give way to theirs (see checkFuncBody).
-    const filled = expected === this.resultsInOrder && !givesNamedLiteral(expr) ? this.resultsFilledBy(inferred) : expected
+    const filled = expected === this.resultsInOrder && !givesNamedLiteral(expr) ? this.resultsFilledBy(inferred, expected) : expected
     this.coerce(expr, inferred, filled, prefix)
 
     return this.exprTypes.get(expr) ?? inferred
@@ -7114,7 +6974,6 @@ class CheckContext {
     switch (sym.kind) {
       case 'local':
       case 'param':
-      case 'return':
         // A variable assigned is given a value of its own type, not of a
         // range a comparison narrowed it to
         return (this.assignedRoots.has(expr) ? undefined : this.narrowedType(expr.name, sym, expr.span.start)) ?? sym.type
@@ -7730,7 +7589,7 @@ class CheckContext {
       // A builtin is a function too, unless something of the program has
       // its name. A variable with a builtin's name hides nothing (10):
       // max.max(4) is max(max, 4), the builtin.
-      const value = sym?.kind === 'local' || sym?.kind === 'param' || sym?.kind === 'return' || sym?.kind === 'global' || sym?.kind === 'def'
+      const value = sym?.kind === 'local' || sym?.kind === 'param' || sym?.kind === 'global' || sym?.kind === 'def'
       const callable = sym?.kind === 'generic' || sym?.kind === 'func' || ((!sym || value) && BUILTIN_NAMES.has(name))
       // With nothing that could take it, what is wrong with the receiver is
       // all there is to say. A generic finds that out for itself.
@@ -8804,7 +8663,7 @@ class CheckContext {
         if (value && !bodyTerminates(body, this)) {
           const source = this.exprTypes.get(value)
           const ordered = source && this.resultsInOrder && typeEquals(type, this.resultsInOrder) && !namedLiteral(value)
-          part(value, ordered ? this.resultsFilledBy(source) : type)
+          part(value, ordered ? this.resultsFilledBy(source, type) : type)
         }
       }
     } else if (expr.kind === 'MemberExpr') {
@@ -8984,7 +8843,7 @@ class CheckContext {
         while (root.kind === 'MemberExpr' && (root.member.kind === 'field' || root.member.kind === 'index')) root = ungrouped(root.object)
         const variable = root.kind === 'IdentExpr' ? this.lookup(root.name) : undefined
         const name = root.kind === 'IdentExpr' ? root.name : ''
-        if (variable && (variable.kind === 'local' || variable.kind === 'param' || variable.kind === 'return' || variable.kind === 'global')) {
+        if (variable && (variable.kind === 'local' || variable.kind === 'param' || variable.kind === 'global')) {
           this.error(expr.span.start, root === held
             ? `'${name}' has no address: a variable is held in registers`
             : `'${exprText(held) ?? name}' has no address: it is part of '${name}', a variable held in registers`)
@@ -10542,14 +10401,10 @@ class CheckContext {
         // one of an integer type a number.
         if (!p.comptime) continue
         const problem = this.comptimeParamProblem(p, params)
-        const results = decl.signature.output.kind === 'CompositeType' ? decl.signature.output.fields : []
         if (problem) {
           reject(at, problem)
         } else if (isValueParam(p)) {
-          // In the instance the name is the number, which a result of the
-          // name would have to be too.
-          const result = results.find((r) => r.ident === p.ident)
-          if (result) reject(result.span.start, `result '${p.ident}' has the name of the comptime value parameter '${p.ident}'`)
+          continue
         } else if (params.some((other) => other !== p && other.ident === p.ident)) {
           // In the instance it is a function of that name, which the other
           // parameter of the name would hide, or be hidden by.
@@ -12377,7 +12232,7 @@ class CheckContext {
     const sym = decl.ident ? this.moduleScope.symbols.get(decl.ident) : undefined
     if (sym?.kind === 'generic' && sym.decl === decl && sym.valid && sym.owner === this) this.checkGenericBody(decl)
     this.literalSlots.set(decl, this.pendingLiterals.length)
-    // The parameters and named results of the functions nested in it take
+    // The parameters of the functions nested in it take
     // no def's name (3.4): said here, as its own are, whether or not
     // anything calls it
     for (const nested of nestedDeclsIn(decl.body)) {
@@ -12516,7 +12371,7 @@ class CheckContext {
   private narrow(types: Map<string, Narrowed>, bounds: Map<string, bigint>, at: number, next: (name: string, at: number) => number): void {
     for (const [name, bound] of bounds) {
       const sym = this.lookup(name)
-      if (!sym || (sym.kind !== 'local' && sym.kind !== 'param' && sym.kind !== 'return')) continue
+      if (!sym || (sym.kind !== 'local' && sym.kind !== 'param')) continue
       const base = unwrap(this.narrowedType(name, sym, at) ?? sym.type)
       if (base.kind !== 'primitive' || !isUnsignedName(base.name)) continue
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
@@ -12598,13 +12453,10 @@ class CheckContext {
     }
   }
 
-  // A variable of the function being checked: `same` is the variable it is
-  // (a result named like a parameter is that parameter)
-  private registerVar(sym: Symbol, name: string, at: number, same?: Symbol): void {
+  private registerVar(sym: Symbol, name: string, at: number): void {
     const frame = this.frame
-    if (!frame || (sym.kind !== 'local' && sym.kind !== 'param' && sym.kind !== 'return')) return
-    const shared = same && this.varInfo.get(same)
-    const info: VarInfo = shared ?? { v: { id: nextVarId++, name, type: sym.type }, frame, at }
+    if (!frame || (sym.kind !== 'local' && sym.kind !== 'param')) return
+    const info: VarInfo = { v: { id: nextVarId++, name, type: sym.type }, frame, at }
     this.varInfo.set(sym, info)
     this.varById.set(info.v.id, info)
     this.varAt.set(at, sym)
@@ -12814,7 +12666,7 @@ class CheckContext {
     } else if (!existing && BUILTIN_NAMES.has(name)) {
       this.warn(nameAt, `'${name}' replaces the builtin ${name} in the body of ${frame.shown}`)
     }
-    // Its parameters and named results take no def's name, as a function
+    // Its parameters take no def's name, as a function
     // of the module's do not (3.4): the defs seen where it is declared, a
     // test's own included. In a generic's body that is said once, where the
     // generic is declared (skipGenericBody), and not in each instance.
@@ -14315,7 +14167,10 @@ function matchType(
         })
       }
       side(pattern.input, u.params)
-      side(pattern.output, u.returns)
+      const output = pattern.output
+      if (output.kind === 'CompositeType' && output.fields.length === 1 && output.fields[0].ident && u.returns.length === 1) {
+        matchType(output, u.returns[0].type, typeParams, bound, expand, expanding)
+      } else side(output, u.returns)
       return
     }
     case 'TypeApply': {
@@ -14389,32 +14244,6 @@ export const blockWork = { ended: 0, walked: 0 }
 
 // The expressions through which `if let` and `??` check an index
 const CHECKED_THROUGH = new Set<string>(['IndexExpr', 'SliceExpr', 'GroupExpr', 'AnnotationExpr'])
-
-// The plain pointer a type holds by value, where its zero would have to be
-// one: itself, a field, an element of an array held in registers, or a part
-// of an enum's first variant (its zero). Null where it holds none: a ?*T
-// and a slice have a zero of their own.
-function plainPointerIn(t: ResolvedType, seen = new Set<ResolvedType>()): ResolvedType | null {
-  const u = unwrap(t)
-  if (seen.has(u)) return null
-  seen.add(u)
-  if (u.kind === 'pointer') return u.optional ? null : t
-  if (u.kind === 'tuple') {
-    for (const f of u.fields) {
-      const found = plainPointerIn(f.type, seen)
-      if (found) return found
-    }
-    return null
-  }
-  if (u.kind === 'array' && isValueArray(u)) return u.sizes?.some((n) => n === 0) ? null : plainPointerIn(u.element, seen)
-  if (u.kind === 'enum') {
-    for (const f of u.variants[0]?.fields ?? []) {
-      const found = plainPointerIn(f.type, seen)
-      if (found) return found
-    }
-  }
-  return null
-}
 
 // [] needs an element type only where agreement left the set empty.
 function emptyArrayIn(t: ResolvedType): boolean {
@@ -14565,7 +14394,7 @@ function literalText(grouped: AST.Expr): string | null {
   return null
 }
 
-// The names a function declares for itself: parameters, results and locals.
+// The names a function declares for itself: parameters and locals.
 // The editor asks this of every name it shows in a generic: it is read off
 // the declaration once.
 const declaredNames = new WeakMap<AST.FuncDecl | AST.TypeFuncDecl, Set<string>>()
@@ -14579,7 +14408,7 @@ export function localNames(decl: AST.FuncDecl): Set<string> {
 }
 
 // The generic function around `offset` that declares `name` for itself: a
-// parameter, a type parameter, a result or a local. Such a name is in no
+// parameter, a type parameter or a local. Such a name is in no
 // table of names, so looked up by name alone it would be taken for whatever
 // else is spelled the same: a global, another function's local, a builtin.
 // A generic type declares its type parameters and the fields of its body.
@@ -14728,9 +14557,11 @@ function namesIn(decl: AST.FuncDecl): { names: { name: string; offset: number; c
         }
         break
       }
-      case 'Field':
-        declares(n.ident)
+      case 'FuncSignature': {
+        const input = (node as AST.FuncSignature).input
+        if (input.kind === 'CompositeType') for (const field of input.fields) declares(field.ident)
         break
+      }
       case 'IdentPattern':
       case 'binding':
         declares(n.name)
@@ -15510,7 +15341,7 @@ function namesInBody(body: AST.FuncBody): BodyNames {
 
 // The names a function's body uses (as namesInBody counts them) that the
 // function does not declare itself where the use is, with the offsets of
-// those uses: not a parameter, a named result or a `let` of the function or
+// those uses: not a parameter or a `let` of the function or
 // of a nested function the use is in (all seen in the whole of their
 // function), nor a nested function declared in one of them, nor the
 // binding of a `for`, an `if let` or an `elif let` around the
@@ -15531,12 +15362,11 @@ function freeNamesOf(decl: AST.FuncDecl): Map<string, number[]> {
   }
   const matchedNames = (p: AST.LetPattern): string[] => patternBindings(p).map((b) => b.name)
   // The names a function declares for the whole of itself: its parameters,
-  // named results, lets, and the nested functions declared in it
+  // lets, and the nested functions declared in it
   const functionNames = (d: AST.FuncDecl): string[] => {
     const found: string[] = []
-    for (const t of [d.signature.input, d.signature.output]) {
-      if (t.kind === 'CompositeType') for (const f of t.fields) if (f.ident) found.push(f.ident)
-    }
+    const input = d.signature.input
+    if (input.kind === 'CompositeType') for (const f of input.fields) if (f.ident) found.push(f.ident)
     const lets = (node: unknown): void => {
       if (Array.isArray(node)) {
         for (const n of node) lets(n)
@@ -15633,7 +15463,7 @@ function firstOwnBefore(own: readonly OwnName[], at: number): OwnName | undefine
 }
 
 // The names a function declares itself, wherever in it, with where (N8):
-// its parameters and named results, the variables its body declares, and
+// its parameters, the variables its body declares, and
 // its nested functions with the block each is seen in. The names declared
 // in its nested functions are theirs. At the top of a test, its functions
 // are those of a block, and what else is declared there beside the
@@ -15647,8 +15477,8 @@ function ownNamesOf(
     if (list) list.push({ at, func, block, from })
     else names.set(name, [{ at, func, block, from }])
   }
-  for (const t of signature ? [signature.input, signature.output] : []) {
-    if (t.kind === 'CompositeType') for (const f of t.fields) if (f.ident && !f.comptime) add(f.ident, f.span.start, span)
+  if (signature?.input.kind === 'CompositeType') {
+    for (const f of signature.input.fields) if (f.ident && !f.comptime) add(f.ident, f.span.start, span)
   }
   const pattern = (p: AST.Pattern, block: AST.Span) => {
     if (p.kind === 'IdentPattern') add(p.name, p.span.start, block)
@@ -15751,8 +15581,6 @@ function takenName(sym: Symbol): string | null {
   switch (sym.kind) {
     case 'param':
       return 'a parameter'
-    case 'return':
-      return 'a named result'
     case 'global':
       return 'a global'
     case 'local':
@@ -15840,8 +15668,8 @@ function notAVariable(sym: Symbol): string {
 }
 
 // A name that holds a value in registers, which `=` and `set` can replace.
-function isVariable(sym: Symbol): sym is Extract<Symbol, { kind: 'local' | 'param' | 'return' | 'global' }> {
-  return sym.kind === 'local' || sym.kind === 'param' || sym.kind === 'return' || sym.kind === 'global'
+function isVariable(sym: Symbol): sym is Extract<Symbol, { kind: 'local' | 'param' | 'global' }> {
+  return sym.kind === 'local' || sym.kind === 'param' || sym.kind === 'global'
 }
 
 // `expr` without the parentheses around it, however many there are.

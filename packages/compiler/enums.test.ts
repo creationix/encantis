@@ -416,7 +416,7 @@ func any(c: Color) -> u8 => if let Rgb = c { 1 } else { 2 }
       "10:27 this if has a value only where one of its branches runs, and it takes no 'Blue', 'Green', 'Rgb', 'Hsl', 'Darker': add an elif let for each, or an else",
     ])
     expect(errors(`${COLOR}func f(c: Color) -> u8 {\n  if let Red = c { return 1 } elif let Grey(b) = c { return b }\n}\n`)).toEqual([
-      "10:1 function 'f' can reach its end without returning a value",
+      "10:1 a block body returns with 'return x'; for a single expression write '=> x'",
     ])
   })
 

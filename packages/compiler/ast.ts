@@ -110,8 +110,7 @@ export interface TypeFuncDecl extends BaseNode {
   body: Type
 }
 
-// Function signature with symmetric input/output design
-// Input and output can both be any Type (including CompositeType for tuples)
+// A signature declares its parameters and gives a result type.
 export interface FuncSignature extends BaseNode {
   kind: 'FuncSignature'
   input: Type   // The input type (tuple, single type, or void)

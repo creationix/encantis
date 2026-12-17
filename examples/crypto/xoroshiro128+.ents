@@ -22,15 +22,16 @@ def long_jump_0 = 0xd2a98b26625eee7b:u64
 def long_jump_1 = 0xdddf9b1090aa7ac1:u64
 
 // Returns the next number, and steps the state on in place
-export func next(state: *mut [2]u64) -> (result: u64) {
+export func next(state: *mut [2]u64) -> u64 {
   let s0 = state[0]
   let s1 = state[1]
 
-  result = s0 + s1
+  let result = s0 + s1
 
   s1 ^= s0
   state[0] = (s0 <<< 24) ^ s1 ^ (s1 << 16)     // a=24, b=16
   state[1] = s1 <<< 37                          // c=37
+  return result
 }
 
 // Moves state on by the jump polynomial whose bits are word0's, then

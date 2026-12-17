@@ -10,11 +10,8 @@ export func origin() -> Point => Point(0, -1)
 
 export func by_name(n: i32) -> Point => Point(y: n + 1, x: 7)
 
-// A struct-valued named result, set from a constructor with literals.
-export func moved(n: i32) -> (p: Point, steps: u32) {
-  p = Point(n, n * 2)
-  steps = 3
-}
+// A tuple field built with a constructor.
+export func moved(n: i32) -> (p: Point, steps: u32) => (Point(n, n * 2), 3)
 
 export func first_move(rope: u32) -> Move => Move(rope, -1, 2 * 3)
 
@@ -31,7 +28,7 @@ test "constructor arguments may be named, in any order" {
   assert p.y == 3
 }
 
-test "a struct-valued named result" {
+test "a tuple holding a struct" {
   let r = moved(5)
   assert r.p.y == 10
   assert r.steps == 3

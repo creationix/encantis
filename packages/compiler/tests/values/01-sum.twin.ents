@@ -1,12 +1,16 @@
-func sum_4(xs: *[4]u32) -> (total: u32) {
+func sum_4(xs: *[4]u32) -> u32 {
+  let total: u32 = 0
   for i in 4 {
     total += xs[i]
   }
+  return total
 }
-func sum_8(xs: *[8]u32) -> (total: u32) {
+func sum_8(xs: *[8]u32) -> u32 {
+  let total: u32 = 0
   for i in 8 {
     total += xs[i]
   }
+  return total
 }
 
 data primes = [2:u32, 3, 5, 7]

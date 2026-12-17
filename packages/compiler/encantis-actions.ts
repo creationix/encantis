@@ -487,7 +487,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   // FuncSignature = ParamList ("->" Type)? | BaseType ("->" Type)?
-  // Uses symmetric input/output design
+  // Only the input declares parameters. The output is an ordinary type.
   // Ohm passes optional elements separately: input, _arrow (optional iter), Type (optional iter)
   FuncSignature_params(input, _arrowOpt, outputOpt): AST.FuncSignature {
     return funcSignature(input, outputOpt, span(this))

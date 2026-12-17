@@ -243,7 +243,7 @@ describe('instances', () => {
   })
 
   test('n = 0 is a number like any other', () => {
-    expect(errorsOf('func total(comptime n: u32, xs: *[n]u32) -> (t: u32) {\n  for x in xs {\n    t += x\n  }\n}\ndata nothing: *[0]u32 = []\nexport func z() -> u32 => total(nothing)')).toEqual([])
+    expect(errorsOf('func total(comptime n: u32, xs: *[n]u32) -> u32 {\n  let t: u32 = 0\n  for x in xs {\n    t += x\n  }\n  return t\n}\ndata nothing: *[0]u32 = []\nexport func z() -> u32 => total(nothing)')).toEqual([])
     expect(errorsOf('func scratch(comptime n: u32) -> *[n]u8 => &[0:u8; n]\nexport func z() -> *[0]u8 => scratch(0)')).toEqual([])
   })
 })
@@ -350,10 +350,12 @@ export func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T) {
     r.head = (r.head + 1) % n
   }
 }
-export func total(comptime n: u32, xs: *[n]u32) -> (t: u32) {
+export func total(comptime n: u32, xs: *[n]u32) -> u32 {
+  let t: u32 = 0
   for i in n {
     t += xs[i]
   }
+  return t
 }
 `)
       await writeFile(join(dir, 'other.ents'), `import "./lib" (
@@ -400,10 +402,12 @@ export func record(x: u32) -> u32 {
 })
 
 describe('in the editor', () => {
-  const SOURCE = `func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
+  const SOURCE = `func sum(comptime n: u32, xs: *[n]u32) -> u32 {
+  let total: u32 = 0
   for i in n {
     total += xs[i]
   }
+  return total
 }
 func Ring(comptime n: u32, comptime T: type) -> type => (head: u32#n, items: *mut [n]T)
 data p = [1:u32, 2, 3, 4]

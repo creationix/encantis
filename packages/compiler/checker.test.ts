@@ -1874,14 +1874,14 @@ describe('defer', () => {
 describe('missing return', () => {
   const errs = (src: string) => checkModule(src).errors.map(e => e.message)
 
-  test('a block body with an unnamed result must return', () => {
-    expect(errs(`func f(x: i32) -> i32 { let y = x }`)).toContain("function 'f' can reach its end without returning a value")
+  test('a block body with a result must return', () => {
+    expect(errs(`func f(x: i32) -> i32 { let y = x }`)).toContain("a block body returns with 'return x'; for a single expression write '=> x'")
     expect(errs(`func f(x: i32) -> i32 {
       return 1 when x > 0
-    }`)).toContain("function 'f' can reach its end without returning a value")
+    }`)).toContain("a block body returns with 'return x'; for a single expression write '=> x'")
   })
 
-  test('a bare return needs a value when the result is unnamed', () => {
+  test('a bare return needs a value in a function with results', () => {
     expect(errs(`func sign(x: i32) -> i32 {
       if x < 0 { return }
       return 1
@@ -1892,18 +1892,12 @@ describe('missing return', () => {
     }`)).toEqual(['return needs a value: the function returns (i32, f64)'])
   })
 
-  test('a bare return is fine with no result or named results', () => {
+  test('only a function without results accepts a bare return', () => {
     expect(errs(`func f(x: i32) { return when x < 0 }`)).toEqual([])
-    expect(errs(`func f(x: i32) -> (r: i32) {
-      r = 1
-      if x < 0 { return }
-      r = 2
-    }`)).toEqual([])
     expect(errs(`func divmod(a: u32, b: u32) -> (q: u32, r: u32) {
       return when b == 0
-      q = a / b
-      r = a % b
-    }`)).toEqual([])
+      return (a / b, a % b)
+    }`)).toEqual(['return needs a value: the function returns (q: u32, r: u32)'])
   })
 
   test('returns on every path are accepted', () => {
@@ -1926,7 +1920,7 @@ describe('missing return', () => {
     expect(errs(`enum D { A, B, C }
     func f(d: D) -> i32 {
       if let A = d { return 1 } elif let B = d { return 2 }
-    }`)).toContain("function 'f' can reach its end without returning a value")
+    }`)).toContain("a block body returns with 'return x'; for a single expression write '=> x'")
   })
 
   test('a loop that can break can reach the end', () => {
@@ -1934,11 +1928,14 @@ describe('missing return', () => {
       loop {
         break when x > 10
       }
-    }`)).toContain("function 'f' can reach its end without returning a value")
+    }`)).toContain("a block body returns with 'return x'; for a single expression write '=> x'")
   })
 
-  test('named results and void functions need no return', () => {
-    expect(errs(`func f(x: i32) -> (r: i32) { r = x }`)).toEqual([])
+  test('a block returning a tuple cannot fall through', () => {
+    for (const body of ['', '(1, 2)', 'if c { (1, 2) } else { (3, 4) }']) {
+      expect(errs(`func f(c: bool) -> (x: i32, y: i32) { ${body} }`)).toEqual(["a block body returns with 'return x'; for a single expression write '=> x'"])
+    }
+    expect(errs(`func unknown() -> (x: u32, y: u32) => (x, 2)`)).toEqual(["unknown identifier 'x'"])
     expect(errs(`func f(x: i32) { let y = x }`)).toEqual([])
   })
 })
@@ -2559,34 +2556,28 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f(m: u8) { let a: [3]i16 = [300, m as u16] }`)).toEqual(['cannot assign [2]u16 to [3]i16'])
   })
 
-  test('a trailing expression is checked against the named result it supplies', () => {
-    expect(errs(`func f(n: i32) -> (r: i64) { n }`)).toEqual([])
-    expect(errs(`func f(n: i64) -> (r: i32) { n }`)).toEqual(['cannot assign i64 to i32'])
-    expect(errs(`func g() {}\nfunc f(n: i64) -> (r: i32) { r = 1\n g() }`)).toEqual([])
-  })
-
-  test('a trailing value fills several named results in order', () => {
+  test('return fills several fields in order', () => {
     const pair = 'func pair(n: u32) -> (u32, u32) => (n, n)\n'
     const named = 'func pair(n: u32) -> (x: u32, y: u32) => (n, n)\n'
-    expect(errs(`func f(n: i32) -> (r: i32, s: i32) { (n, n) }`)).toEqual([])
-    expect(errs(`func f(n: i32) -> (r: i64, s: f64) { (n, n) }`)).toEqual([])
-    expect(errs(`${pair}func f(n: u32) -> (q: u32, r: u32) { pair(n) }`)).toEqual([])
-    expect(errs(`${named}func f(n: u32) -> (q: u32, r: u32) { pair(n) }`)).toEqual([])
-    expect(errs(`${pair}func f(n: u32) -> (q: u64, r: u64) { pair(n) }`)).toEqual(['cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields'])
-    expect(errs(`${pair}func f(n: u32) -> (q: u32, r: bool) { pair(n) }`)).toEqual(['cannot assign (u32, u32) to (u32, bool)'])
-    expect(errs(`func f(n: u32) -> (q: u32, r: u32) { n }`)).toEqual(['cannot assign u32 to (q: u32, r: u32)'])
+    expect(errs(`func f(n: i32) -> (r: i32, s: i32) { return (n, n) }`)).toEqual([])
+    expect(errs(`func f(n: i32) -> (r: i64, s: f64) { return (n, n) }`)).toEqual([])
+    expect(errs(`${pair}func f(n: u32) -> (q: u32, r: u32) { return pair(n) }`)).toEqual([])
+    expect(errs(`${named}func f(n: u32) -> (q: u32, r: u32) { return pair(n) }`)).toEqual([])
+    expect(errs(`${pair}func f(n: u32) -> (q: u64, r: u64) { return pair(n) }`)).toEqual(['cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields'])
+    expect(errs(`${pair}func f(n: u32) -> (q: u32, r: bool) { return pair(n) }`)).toEqual(['cannot assign (u32, u32) to (u32, bool)'])
+    expect(errs(`func f(n: u32) -> (q: u32, r: u32) { return n }`)).toEqual(['cannot assign u32 to (q: u32, r: u32)'])
   })
 
-  test('an expression body supplies named results', () => {
-    expect(errs(`func f(n: i32) -> (r: i64) => n`)).toEqual([])
+  test('an expression body checks each value', () => {
+    expect(errs(`func f(n: i32) -> i64 => n`)).toEqual([])
     expect(errs(`func f(n: i32) -> (r: i64, s: f64) => (n, n)`)).toEqual([])
-    expect(errs(`func f(x: f64) -> (r: i64) => x`)).toEqual(['cannot assign f64 to i64'])
+    expect(errs(`func f(x: f64) -> i64 => x`)).toEqual(['cannot assign f64 to i64'])
   })
 
-  test('an expression body fills several named results in order, like a trailing value', () => {
+  test('an expression body fills several fields in order, like return', () => {
     const pair = 'func pair(n: u32) -> (u32, u32) => (n / 10, n % 10)\n'
     expect(errs(`${pair}func f(n: u32) -> (q: u32, r: u32) => pair(n)`)).toEqual([])
-    expect(errs(`${pair}func f(n: u32) -> (q: u32, r: u32) { pair(n) }`)).toEqual([])
+    expect(errs(`${pair}func f(n: u32) -> (q: u32, r: u32) { return pair(n) }`)).toEqual([])
     // Whatever the value's own fields are called.
     expect(errs(`func other(n: u32) -> (r: u32, x: u32) => (n, n)\nfunc f(n: u32) -> (q: u32, r: u32) => other(n)`)).toEqual([])
     expect(errs(`func f(t: (u32, u32)) -> (q: u32, r: u32) => t`)).toEqual([])
@@ -2617,7 +2608,7 @@ describe('values meeting an expected type', () => {
     expect(errs(`${pair}func f(n: u32) { let t: (q: u32, r: u32) = (pair(n)) }`)).toEqual(['cannot assign (u32, u32) to (q: u32, r: u32)'])
     expect(errs(`${pair}func f(n: u32) -> (u64, u64) => (pair(n))`))
       .toEqual(['cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields'])
-    expect(errs(`${pair}func f(n: u32) -> (q: u64, r: u64) { (pair(n)) }`))
+    expect(errs(`${pair}func f(n: u32) -> (q: u64, r: u64) { return (pair(n)) }`))
       .toEqual(['cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields'])
   })
 
@@ -3380,19 +3371,6 @@ describe('the size of a function', () => {
     expect(errs(src(48))).toEqual([over('[1000]u8, written out 50 times, is 50000')])
   })
 
-  test('a return without a value gives the named results back, each time', () => {
-    // 1000 registers each time (the results read again) and 3 for the condition
-    const src = (returns: number) => `func f(a: u32, p: *[1000]u8) -> (r: [1000]u8) {\n  r = p.*\n${Array.from({ length: returns }, (_, i) => `  return when a == ${i}\n`).join('')}}`
-    expect(errs(src(47))).toEqual([])
-    expect(at(src(48))).toEqual([`ret: ${over('the named results a return gives back are 1000')}`])
-    // 3000 of them built a body of 8.6 MB, which no engine takes
-    expect(errs(src(3000))).toEqual([over('the named results a return gives back are 1000')])
-    // Written out as often as the code around it is
-    const fill = (n: number) => `func f(a: u32, p: *[1000]u8, q: *mut [${n}]u8) -> (r: [1000]u8) {\n  r = p.*\n  q.* = [(if a == 0 { return } else { 1 }); ${n}]\n}`
-    expect(errs(fill(40))).toEqual([])
-    expect(errs(fill(60))).toEqual([over('the named results a return gives back, written out 60 times, are 60000')])
-  })
-
   test('the exits after a defer are counted in time linear in the function', () => {
     // Each defer counted what follows it again, the bytes of a literal among them: this took 15 s
     const src = `func k() -> u8 => 1\nfunc f() -> u8 {\n${'  defer k()\n'.repeat(2000)}  let t = "${'y'.repeat(20000)}"\n  return t[0]\n}`
@@ -3633,7 +3611,7 @@ describe('arguments by place and by name', () => {
       "cannot assign (r: i32, q: i32) to Pt: its fields have the names of Pt's in another order, and only a literal gives fields by name; give the value the type Pt where it is made",
       'cannot assign (a: i32, q: i32) to Pt',
     ])
-    // A tuple type without names, a slice and named results have the
+    // A tuple type without names, a slice and a tuple result have the
     // fields they have.
     expect(errs(`
       func f() -> (i32, i32) => (y: 1, x: 2)
@@ -3651,14 +3629,14 @@ describe('arguments by place and by name', () => {
     ])
   })
 
-  test('branches that give named results by name, in other orders, are no different types', () => {
+  test('branches can give the result fields in different orders', () => {
     expect(errs(`
       func orders(c: bool, n: u32) -> (lo: u32, hi: u32) {
         let k: u32 = n + 1
-        if c { (hi: k, lo: 3) } else { (lo: 4, hi: k) }
+        return if c { (hi: k, lo: 3) } else { (lo: 4, hi: k) }
       }
       func chained(m: u32) -> (lo: u32, hi: u32) {
-        if m == 0 { (hi: m, lo: 3:u32) } elif m == 1 { (lo: m, hi: 1:u8) } else { (lo: 2, hi: m) }
+        return if m == 0 { (hi: m, lo: 3:u32) } elif m == 1 { (lo: m, hi: 1:u8) } else { (lo: 2, hi: m) }
       }
     `)).toEqual([])
   })
@@ -3792,15 +3770,16 @@ describe('only a variable is assigned', () => {
       "cannot assign to 'k': it is not a variable",
       "cannot assign to 'f': it is not a variable",
     ])
-    // Locals, params, named results and globals are.
+    // Locals, params and globals are.
     expect(errs(`
       global g: i32 = 0
-      func a(p: i32) -> (q: i32) {
+      func a(p: i32) -> i32 {
         let v = 0
         (g, p, v) = (1, 2, 3)
-        q = g + p + v
+        let q = g + p + v
         g = 4
         p += 1
+        return q
       }
     `)).toEqual([])
   })
@@ -3834,22 +3813,18 @@ describe('a function named where a value is', () => {
 })
 
 // #38, #138: a def's name is read as the def wherever it is written, so a
-// parameter or a named result of the name was written to and never read.
-describe('a parameter or a named result cannot have a def\'s name', () => {
+// parameter of the name was written to and never read.
+describe('a parameter cannot have a def\'s name', () => {
   const errs = (src: string) => checkModule(src).errors.map(e => e.message)
   const param = (name: string) => `'${name}' is already declared: a parameter cannot reuse the name of a def`
-  const result = (name: string) => `'${name}' is already declared: a named result cannot reuse the name of a def`
 
   test('in a function, said at the name', () => {
     const src = 'def k = 3\nfunc g(x: u32, k: u32) -> u32 => k'
     const found = checkModule(src).errors
     expect(found.map(e => e.message)).toEqual([param('k')])
     expect(found[0].offset).toBe(src.indexOf('k: u32'))
-    expect(errs('def limit = 10\nfunc f() -> (limit: u32) {\n limit = 3\n return limit * 2\n}')).toEqual([result('limit')])
-    // An arrow body, an export, a result that is the parameter (both names
-    // are written), a def declared after the function.
-    expect(errs('def k = 3\nfunc f(x: u32) -> (k: u32) => x')).toEqual([result('k')])
-    expect(errs('def k = 3\nexport func f(k: u32) -> (k: u32) => k')).toEqual([param('k'), result('k')])
+    expect(errs('def k = 3\nfunc f(x: u32) -> (k: u32) => (k: x)')).toEqual([])
+    expect(errs('def k = 3\nexport func f(k: u32) -> (k: u32) => (k: k)')).toEqual([param('k')])
     expect(errs('func f(k: u32) -> u32 => k\ndef k = 3')).toEqual([param('k')])
     // A typed def, one whose value is an expression
     expect(errs('def k = 3:u8\ndef m = k + 1\nfunc f(k: u32, m: u32) -> u32 => k + m')).toEqual([param('k'), param('m')])
@@ -3857,7 +3832,7 @@ describe('a parameter or a named result cannot have a def\'s name', () => {
 
   test('in a generic, once where it is declared, called or not', () => {
     expect(errs('def k = 3\nfunc h(comptime T: type, k: T) -> T => k')).toEqual([param('k')])
-    expect(errs('def k = 3\nfunc h(comptime T: type, x: T) -> (k: T) => x\nfunc use() -> u32 => h(u32, 5) + h(u32, 6)')).toEqual([result('k')])
+    expect(errs('def k = 3\nfunc h(comptime T: type, x: T) -> (k: T) => (k: x)\nfunc use() -> u32 => h(u32, 5).k + h(u32, 6).k')).toEqual([])
     // A comptime value parameter has its own message.
     expect(errs('def n = 3\nfunc h(comptime n: u32, x: u32) -> u32 => x')).toEqual(["comptime parameter 'n' has the name of a def declared in this module"])
     // A comptime function parameter, which the body calls by its name: at
@@ -3885,7 +3860,7 @@ describe('a parameter or a named result cannot have a def\'s name', () => {
       func f() -> u32 => 1
       import "env" "log" func log(k: u32)
       def k = 3
-      func a(s: []u8, g: u32, f: u32, log: u32) -> (n: u32) => s.len + g + f + log
+      func a(s: []u8, g: u32, f: u32, log: u32) -> u32 => s.len + g + f + log
     `)).toEqual([])
   })
 })
@@ -3899,7 +3874,7 @@ describe('a name declared again says where the first declaration is', () => {
     expect(errs('func f(c: bool) -> u32 {\n  let t: u32 = 0\n  if c {\n    let t: u32 = 1\n  }\n  return t\n}'))
       .toEqual(["'t' is already declared in this scope (first declared at 2:7)"])
     expect(errs('func f(n: u32) -> u32 {\n  let n: u32 = 2\n  return n\n}')).toEqual(["'n' is already declared in this scope (first declared at 1:8)"])
-    expect(errs('func f() -> (r: u32) {\n  let r: u32 = 2\n}')).toEqual(["'r' is already declared in this scope (first declared at 1:14)"])
+    expect(errs('func f() -> (r: u32) {\n  let r: u32 = 2\n  return (r:)\n}')).toEqual([])
     // Names of the module: at the name after the keywords
     const module = 'global g: u32 = 1\ndef k = 30\ndata xs = [1:u8]\nexport func helper() -> u32 => 1\nimport "env" "log" func log(x: u32)\n'
     expect(errs(`${module}func f() {\n  let g = 1\n  let k = 2\n  let xs = 3\n  let helper = 4\n  let log = 5\n}`)).toEqual([
@@ -4016,7 +3991,7 @@ describe('the variables of a for or an if let', () => {
     // Bug 11 of the board-builder port: the loop took the variable over.
     expect(errs('func f() -> u32 {\n let c: u32 = 5\n for c in 3 { }\n return c\n}')).toEqual([loop('c', 'a variable in scope')])
     expect(errs('func f(n: u32) -> u32 {\n let t: u32 = 0\n for n in n { t += 1 }\n return t\n}')).toEqual([loop('n', 'a parameter')])
-    expect(errs('func f() -> (n: u32) {\n for n in 3 { }\n}')).toEqual([loop('n', 'a named result')])
+    expect(errs('func f() -> (n: u32) {\n for n in 3 { }\n return (n: 0)\n}')).toEqual([])
     expect(errs('func f() {\n for i in 3 {\n for i in 4 { }\n }\n}')).toEqual([loop('i', 'a loop variable in scope')])
     // A let is seen in the blocks inside its own, and not after it.
     expect(errs('func f(c: bool) -> i64 {\n let i: i64 = 5000000000\n if c {\n for i in 3 { }\n }\n return i\n}'))
@@ -4677,14 +4652,14 @@ describe('loop variables (#232, #230, #231, #105)', () => {
   })
 
   test('the index of a loop over a *[N]T is a u32#N; over a slice, a u32', () => {
-    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(xs: *[3]u8) -> (t: u8) {\n  for i, x in xs { t += ys[i] }\n}')).toEqual([])
-    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(xs: []u8) -> (t: u8) {\n  for i, x in xs { t += ys[i] }\n}')).toEqual(["runtime index on *[3]u8 requires 'if let' or '??' (no optional type for u8)"])
+    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(xs: *[3]u8) -> u8 {\n  let t: u8 = 0\n  for i, x in xs { t += ys[i] }\n  return t\n}')).toEqual([])
+    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(xs: []u8) -> u8 {\n  let t: u8 = 0\n  for i, x in xs { t += ys[i] }\n  return t\n}')).toEqual(["runtime index on *[3]u8 requires 'if let' or '??' (no optional type for u8)"])
   })
 
   test('a ranged count gives the counter the range below its largest value', () => {
-    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(n: u32#4) -> (t: u8) {\n  for i in n { t += ys[i] }\n}')).toEqual([])
-    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(n: u32#5) -> (t: u8) {\n  for i in n { t += ys[i] }\n}')).toEqual(['index type u32#4 may exceed *[3]u8 bounds (max index 3 >= 3) — narrow the index range to fit'])
-    expect(errs('data ys = [1:u8, 2, 3]\nfunc f() -> (t: u8) {\n  for i in ys.len { t += ys[i] }\n  for i in sizeof(u16) { t += ys[i] }\n}')).toEqual([])
+    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(n: u32#4) -> u8 {\n  let t: u8 = 0\n  for i in n { t += ys[i] }\n  return t\n}')).toEqual([])
+    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(n: u32#5) -> u8 {\n  let t: u8 = 0\n  for i in n { t += ys[i] }\n  return t\n}')).toEqual(['index type u32#4 may exceed *[3]u8 bounds (max index 3 >= 3) — narrow the index range to fit'])
+    expect(errs('data ys = [1:u8, 2, 3]\nfunc f() -> u8 {\n  let t: u8 = 0\n  for i in ys.len { t += ys[i] }\n  for i in sizeof(u16) { t += ys[i] }\n  return t\n}')).toEqual([])
   })
 
   test('a count loop has one variable', () => {
@@ -4772,8 +4747,8 @@ describe('values that need no else, constants and sources that may be none', () 
     expect(errs('enum E { A(x: i32), B(y: u32) }\nfunc f(e: E) -> i64 {\n  let a: i64 = 0\n  (a, _) = if let A(x) = e { (x as i64, 0) } elif let B(y) = e { (y, 0) }\n  return a\n}')).toEqual([])
   })
 
-  test('a chain that only assigns named results needs no branch for every variant', () => {
-    expect(errs('enum E { A, B }\nfunc f(e: E) -> (r: u32) {\n  if let A = e { r = 1 }\n}')).toEqual([])
+  test('a chain that only assigns a local needs no branch for every variant', () => {
+    expect(errs('enum E { A, B }\nfunc f(e: E) -> u32 {\n  let r: u32 = 0\n  if let A = e { r = 1 }\n  return r\n}')).toEqual([])
   })
 
   test('an if let in parentheses as a statement has no value to take', () => {
@@ -5009,21 +4984,12 @@ describe('integer constants stay integers', () => {
   })
 })
 
-describe('plain pointers have no default', () => {
-  const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
-  const none = (name: string, held: string, written: string) =>
-    `result '${name}' has no starting value: a named result starts at zero, and ${held} is never zero; return the value instead (-> ${written}), or make it optional`
-
-  test('a named result neither is nor holds a plain pointer', () => {
-    expect(errs('func f(p: *u8) -> (q: *u8) { q = p }')).toEqual([none('q', '*u8', '*u8')])
-    expect(errs('func f(p: [*]u8) -> (q: [*]u8, n: u32) { q = p }')).toEqual([none('q', '[*]u8', '[*]u8')])
-    expect(errs('enum E { A(p: *u8), B }\nfunc f() -> (e: E) { }')).toEqual([none('e', '*u8', 'E')])
-    expect(errs('func f(p: *u8) -> (q: [2]*u8) { }')).toEqual([none('q', '*u8', '[2]*u8')])
-  })
-
-  test('an optional, a slice and an enum whose first variant holds none have a zero', () => {
-    expect(errs('enum E { B, A(p: *u8) }\nfunc f() -> (p: ?*u8, s: []u8, e: E) { }')).toEqual([])
-  })
+test('a tuple result can hold plain pointers, including in arrays and enums', () => {
+  const code = `enum E { A(p: *u8), B }
+func f(p: *u8) -> (q: *u8, a: [2]*u8, e: E) => (p, [p, p], A(p))
+func one(p: *u8) -> (q: *u8) => (q: p)
+func use(p: *u8) -> *u8 => one(p).q`
+  expect(checkModule(code).errors).toEqual([])
 })
 
 describe('integer constants meeting a float type', () => {

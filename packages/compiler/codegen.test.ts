@@ -576,23 +576,23 @@ describe('expression codegen', () => {
       expect(funcWat('func f(x: u32, n: u64) -> u32 { x <<= n\n return x }')).toContain('(i32.shl (local.get $x) (i32.wrap_i64 (local.get $n)))')
     })
 
-    test('a trailing expression widens to the named result', () => {
-      const wat = funcWat('func f(n: i32) -> (r: i64) { n }')
-      expect(wat).toContain('(i64.extend_i32_s (local.get $n))\n(local.set $r)')
+    test('return widens the value directly', () => {
+      const wat = funcWat('func f(n: i32) -> i64 { return n }')
+      expect(wat).toContain('(i64.extend_i32_s (local.get $n)) (return)')
     })
 
-    test('a trailing tuple literal fills the named results, each element widened', () => {
-      const wat = funcWat('func f(n: i32) -> (r: i64, s: f64) { (n, n) }')
-      expect(wat).toContain('(i64.extend_i32_s (local.get $n)) (f64.convert_i32_s (local.get $n))\n(local.set $s)\n(local.set $r)')
+    test('return widens each tuple element directly', () => {
+      const wat = funcWat('func f(n: i32) -> (r: i64, s: f64) { return (n, n) }')
+      expect(wat).toContain('(i64.extend_i32_s (local.get $n)) (f64.convert_i32_s (local.get $n)) (return)')
     })
 
-    test('an expression body is the named results: nothing is returned after it', () => {
+    test('an expression body needs no result locals', () => {
       const wat = funcWat('func f(n: i32) -> (r: i64, s: f64) => (n, n)')
       expect(wat).toContain('(i64.extend_i32_s (local.get $n)) (f64.convert_i32_s (local.get $n))')
       expect(wat).not.toContain('local.get $r')
     })
 
-    test('an expression body passes a call\'s values on as the named results', () => {
+    test('an expression body passes a call\'s values on as a tuple', () => {
       const wat = funcWat(`func f(n: u32) -> (q: u32, r: u32) => pair(n)
         func pair(n: u32) -> (u32, u32) => (n / 10, n % 10)`)
       expect(wat).toContain('(result i32 i32)')
@@ -1134,7 +1134,7 @@ export func m() -> u32 => if let s = maybe() { s.len } else { 9 }`), { multi_val
     const e = await run(`memory 1
 export func or_x(s: []u8, n: u32) -> u32 => (s[..n] ?? "x").len
 export func found(s: []u8, n: u32) -> u32 => if let r = s[..n] { r.len + 1 } else { 0 }
-func empty() -> (s: []u8) { }
+func empty() -> []u8 => (0 as [*]u8, 0)
 export func default_or_x(n: u32) -> u32 => (empty()[..n] ?? "x").len
 export func default_found(n: u32) -> u32 => if let r = empty()[..n] { r.len + 1 } else { 0 }`)
     expect([e.or_x(0, 0, 0), e.found(0, 0, 0), e.default_or_x(0), e.default_found(0)]).toEqual([0, 1, 0, 1])
@@ -1313,12 +1313,14 @@ export func words(k: u32) -> u32 {
 
   test('a chain that names every variant traps on a tag none names, as a statement too', async () => {
     const e = await run(`enum E { A(x: i32), B(y: u32) }
-export func g(e: E) -> (r: u32) {
+export func g(e: E) -> u32 {
+  let r: u32 = 0
   if let A(x) = e {
     r = 1
   } elif let B(y) = e {
     r = 2
   }
+  return r
 }`)
     expect(e.g(0, 5)).toBe(1)
     expect(e.g(1, 5)).toBe(2)
@@ -1600,15 +1602,43 @@ describe('counted loops', () => {
 // instruction, and what follows from them in 5.2.
 describe('for loop lowerings', () => {
   // A loop's scratch locals are named by its offset in the source.
-  const shape = (code: string, name: string) => bodyOf(code, name).map((l) => l.replace(/__for_(ptr|end|left)_\d+/g, '__for_$1'))
+  const shape = (code: string, name: string) => {
+    const body = bodyOf(code, name)
+    expect(body.shift()).toBe('(local.set $t (i32.const 0))')
+    return body.map((l) => l.replace(/__for_(ptr|end|left)_\d+/g, '__for_$1'))
+  }
   const COUNTS = `
     func next() -> u32 => 3
-    func constant() -> (t: u32) { for i in 4 { t += i } }
-    func variable(n: u32) -> (t: u32) { for i in n { t += i } }
-    func computed(n: u32) -> (t: u32) { for i in n * 2 { t += i } }
-    func called() -> (t: u32) { for i in next() { t += i } }
-    func signed(n: i32) -> (t: u32) { for i in n { t += i } }
-    func negative() -> (t: u32) { for i in -3 { t += i } }
+    func constant() -> u32 {
+      let t: u32 = 0
+      for i in 4 { t += i }
+      return t
+    }
+    func variable(n: u32) -> u32 {
+      let t: u32 = 0
+      for i in n { t += i }
+      return t
+    }
+    func computed(n: u32) -> u32 {
+      let t: u32 = 0
+      for i in n * 2 { t += i }
+      return t
+    }
+    func called() -> u32 {
+      let t: u32 = 0
+      for i in next() { t += i }
+      return t
+    }
+    func signed(n: i32) -> u32 {
+      let t: u32 = 0
+      for i in n { t += i }
+      return t
+    }
+    func negative() -> u32 {
+      let t: u32 = 0
+      for i in -3 { t += i }
+      return t
+    }
   `
   // i = 0; an if on the guard around a loop whose body is the $continue
   // block, then the step, tested unsigned against the count.
@@ -1622,7 +1652,7 @@ describe('for loop lowerings', () => {
     `(br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) ${count}))`,
     ')',
     '))',
-    '(local.get $t)',
+    '(local.get $t) (return)', '(unreachable)',
   ]
 
   test('a count loop is an if on the count around a loop tested after each step', () => {
@@ -1637,7 +1667,7 @@ describe('for loop lowerings', () => {
       ')',
       '(br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 4)))',
       ')',
-      '(local.get $t)',
+      '(local.get $t) (return)', '(unreachable)',
     ])
     expect(shape(COUNTS, 'variable')).toEqual(countLoop('(local.get $n)', '(local.get $n)'))
     // Anything else is evaluated once, into a scratch local.
@@ -1653,20 +1683,48 @@ describe('for loop lowerings', () => {
     // too; a negative constant is a signed count.
     expect(shape(COUNTS, 'signed')).toEqual(countLoop('(i32.gt_s (local.get $n) (i32.const 0))', '(local.get $n)'))
     // A constant count of 0 or below runs no pass, and is nothing.
-    expect(shape(COUNTS, 'negative')).toEqual(['(local.get $t)'])
+    expect(shape(COUNTS, 'negative')).toEqual(['(local.get $t) (return)', '(unreachable)'])
   })
 
   const WALKS = `
     type Spot = (c: i32, di: i32, room: i32)
     data words = [1:u32, 2, 3]
     data nothing: *[0]u32 = []
-    func array() -> (t: u32) { for x in words { t += x } }
-    func array_index() -> (t: u32) { for i, x in words { t += x + i } }
-    func slice(s: []u16) -> (t: u32) { for x in s { t += x } }
-    func slice_index(s: []u16) -> (t: u32) { for i, x in s { t += x + i } }
-    func spots(s: []Spot) -> (t: i32) { for p in s { t += p.room } }
-    func empty() -> (t: u32) { for x in nothing { t += x } }
-    func empty_index() -> (t: u32) { for i, x in nothing { t += i } }
+    func array() -> u32 {
+      let t: u32 = 0
+      for x in words { t += x }
+      return t
+    }
+    func array_index() -> u32 {
+      let t: u32 = 0
+      for i, x in words { t += x + i }
+      return t
+    }
+    func slice(s: []u16) -> u32 {
+      let t: u32 = 0
+      for x in s { t += x }
+      return t
+    }
+    func slice_index(s: []u16) -> u32 {
+      let t: u32 = 0
+      for i, x in s { t += x + i }
+      return t
+    }
+    func spots(s: []Spot) -> i32 {
+      let t: i32 = 0
+      for p in s { t += p.room }
+      return t
+    }
+    func empty() -> u32 {
+      let t: u32 = 0
+      for x in nothing { t += x }
+      return t
+    }
+    func empty_index() -> u32 {
+      let t: u32 = 0
+      for i, x in nothing { t += i }
+      return t
+    }
   `
 
   test('a *[N]T walk is tested after each pass, for the pointer being at the end', () => {
@@ -1683,7 +1741,7 @@ describe('for loop lowerings', () => {
       '(br_if $next (i32.ne (local.tee $__for_ptr (i32.add (local.get $__for_ptr) (i32.const 4))) (local.get $__for_end)))',
       ')',
       ')',
-      '(local.get $t)',
+      '(local.get $t) (return)', '(unreachable)',
     ]
     const bind = '(local.set $x (i32.load (local.get $__for_ptr)))'
     expect(shape(WALKS, 'array')).toEqual(walk(bind, '(local.set $t (i32.add (local.get $t) (local.get $x)))', []))
@@ -1695,8 +1753,8 @@ describe('for loop lowerings', () => {
     ])
     // A *[0]T has no pass: the pointer is evaluated, and that is all, after
     // the index is set, as in any walk.
-    expect(shape(WALKS, 'empty')).toEqual(['(drop (i32.const 0))', '(local.get $t)'])
-    expect(shape(WALKS, 'empty_index')).toEqual(['(local.set $i (i32.const 0))', '(drop (i32.const 0))', '(local.get $t)'])
+    expect(shape(WALKS, 'empty')).toEqual(['(drop (i32.const 0))', '(local.get $t) (return)', '(unreachable)'])
+    expect(shape(WALKS, 'empty_index')).toEqual(['(local.set $i (i32.const 0))', '(drop (i32.const 0))', '(local.get $t) (return)', '(unreachable)'])
   })
 
   test('a slice walk counts the elements it has left', () => {
@@ -1717,7 +1775,7 @@ describe('for loop lowerings', () => {
       '(br $next)',
       ')',
       ')',
-      '(local.get $t)',
+      '(local.get $t) (return)', '(unreachable)',
     ]
     const bind = ['(local.set $x (i32.load16_u (local.get $__for_ptr)))']
     expect(shape(WALKS, 'slice')).toEqual(walk(bind, '(local.set $t (i32.add (local.get $t) (local.get $x)))', 2, []))
@@ -1738,27 +1796,37 @@ describe('for loop lowerings', () => {
 
   test('counts 0, 1, 3, past 2^31, and negative ones', async () => {
     const { passes, big, bigvar, negative, span } = await run(`
-      export func passes(n: u32) -> (t: u32) {
+      export func passes(n: u32) -> u32 {
+        let t: u32 = 0
         for i in n { t += 1 }
+        return t
       }
       // A count past 2^31 runs, as a u32: its first four passes
-      export func big() -> (t: u32) {
+      export func big() -> u32 {
+        let t: u32 = 0
         for i in 3000000000:u32 {
           t += 1
           break when t == 4
         }
+        return t
       }
-      export func bigvar(n: u32) -> (t: u32) {
+      export func bigvar(n: u32) -> u32 {
+        let t: u32 = 0
         for i in n {
           t += 1
           break when t == 4
         }
+        return t
       }
-      export func negative() -> (t: u32) {
+      export func negative() -> u32 {
+        let t: u32 = 0
         for i in -3 { t += 1 }
+        return t
       }
-      export func span(lo: i32, hi: i32) -> (t: i32) {
+      export func span(lo: i32, hi: i32) -> i32 {
+        let t: i32 = 0
         for k in hi - lo { t += lo + k as i32 }
+        return t
       }
     `)
     expect([passes(0), passes(1), passes(3)]).toEqual([0, 1, 3])
@@ -1771,17 +1839,21 @@ describe('for loop lowerings', () => {
       global log: u32 = 0
       data digits = [3:u8, 0, 4, 9, 5]
       func note(k: u32) { log = log * 10 + k }
-      export func skip(n: u32) -> (t: u32) {
+      export func skip(n: u32) -> u32 {
+        let t: u32 = 0
         for i in n {
           continue when i % 2 == 0
           t += i
         }
+        return t
       }
-      export func stop(n: u32) -> (t: u32) {
+      export func stop(n: u32) -> u32 {
+        let t: u32 = 0
         for i in n {
           break when i == 3
           t += 1
         }
+        return t
       }
       export func deferred(n: u32) -> u32 {
         log = 0
@@ -1793,26 +1865,31 @@ describe('for loop lowerings', () => {
         }
         return log
       }
-      func walk(s: []u8) -> (t: u32) {
+      func walk(s: []u8) -> u32 {
+        let t: u32 = 0
         for i, x in s {
           defer note(i)
           continue when x == 0
           break when x == 9
           t = t * 10 + x
         }
+        return t
       }
       export func walkDigits() -> u32 {
         log = 0
         return walk(digits)
       }
-      export func walkArray() -> (t: u32) {
+      export func walkArray() -> u32 {
+        let t: u32 = 0
         for i, x in digits {
           continue when x == 0
           break when x == 9
           t = t * 10 + x + i
         }
+        return t
       }
-      export func nested(n: u32) -> (t: u32) {
+      export func nested(n: u32) -> u32 {
+        let t: u32 = 0
         for i in n {
           for j in 3 {
             continue when j == 1
@@ -1820,6 +1897,7 @@ describe('for loop lowerings', () => {
           }
           break when i == 2
         }
+        return t
       }
       export func logged() -> u32 => log
     `)
@@ -1838,22 +1916,30 @@ describe('for loop lowerings', () => {
   // memory, here one page.
   test('a walk that leaves memory traps at the first element past it', async () => {
     const m = await run(`
-      export func count8(s: []u8) -> (n: u32) {
+      export func count8(s: []u8) -> u32 {
+        let n: u32 = 0
         for x in s { n += 1 }
+        return n
       }
-      export func count32(s: []u32) -> (n: u32) {
+      export func count32(s: []u32) -> u32 {
+        let n: u32 = 0
         for x in s { n += 1 }
+        return n
       }
-      export func arr(a: u32) -> (t: u32) {
+      export func arr(a: u32) -> u32 {
+        let t: u32 = 0
         let p = a as *[4]u32
         for x in p { t += 1 }
+        return t
       }
-      export func huge(a: u32) -> (t: u32) {
+      export func huge(a: u32) -> u32 {
+        let t: u32 = 0
         let p = a as *[1073741823]u32
         for x in p {
           t += 1
           break when t == 100000
         }
+        return t
       }
     `)
     const end = 65536
@@ -3410,7 +3496,7 @@ describe('builtin codegen', () => {
     test('scratch locals are declared wherever the call stands', () => {
       const declared = (code: string) => expect(funcWat(code + calls)).toMatch(/\(local \$__max_0_\d+ i32\)/)
       declared('func f(p: *mut [8]i32, a: i32) { p[max(g(a), 0) as u32 & 7] = 1 }')
-      declared('func f(a: i32) -> (x: i32, y: i32) { (x, y) = (max(g(a), 0), 1) }')
+      declared('func f(a: i32) -> (x: i32, y: i32) { return (max(g(a), 0), 1) }')
       declared(`func f(a: i32) -> i32 {
         if max(g(a), 0) == 0 { return 1 }
         return 2
@@ -3723,7 +3809,7 @@ describe('a call, a member or an operator wherever a value stands', () => {
   })
 
   test('a call as the value of a compound assignment', async () => {
-    const code = 'func f(x: u32) -> (n: u64) {\n  n += g(x)\n  n *= g(x) + g(x)\n}\nfunc g(x: u32) -> u32 => x'
+    const code = 'func f(x: u32) -> u64 {\n  let n: u64 = 0\n  n += g(x)\n  n *= g(x) + g(x)\n  return n\n}\nfunc g(x: u32) -> u32 => x'
     expect(body(code)).toContain('(local.set $n (i64.add (local.get $n) (i64.extend_i32_u (call $g (local.get $x)))))')
     await validates(code)
   })
@@ -3748,7 +3834,7 @@ describe('a call, a member or an operator wherever a value stands', () => {
   })
 
   test('the same where the call is written with a receiver', async () => {
-    const code = `func f(x: i64) -> (n: i64) {\n  let a: i64 = 0\n  let b: i64 = 0\n  (a, b) = x.two()\n  n += a.max(b).abs()\n}\n${pair}`
+    const code = `func f(x: i64) -> i64 {\n  let n: i64 = 0\n  let a: i64 = 0\n  let b: i64 = 0\n  (a, b) = x.two()\n  n += a.max(b).abs()\n  return n\n}\n${pair}`
     expect(body(code)).toContain('(call $two (local.get $x)) (local.set $b) (local.set $a)')
     await validates(code)
   })
@@ -4209,10 +4295,11 @@ describe('a tuple literal with names gives each field by name', () => {
     expect(body('(r: one(), q: two())')).toBe('(local.set $__tmp_0 (call $one)) (call $two) (local.get $__tmp_0)')
   })
 
-  test('and fills named results by name', async () => {
+  test('and fills return fields by name', async () => {
     const x = await run(`
-      func trailing() -> (q: i32, r: i32) {
-        (r: 1, q: 2)
+      func from_local() -> (q: i32, r: i32) {
+        let q = 2
+        return (r: 1, q:)
       }
       func arrow() -> (q: i32, r: i32) => (r: 1, q: 2)
       func returned() -> (q: i32, r: i32) {
@@ -4220,7 +4307,7 @@ describe('a tuple literal with names gives each field by name', () => {
       }
       func by_place() -> (q: i32, r: i32) => (1, 2)
       export func f() -> i32 {
-        let (q: a, r: b) = trailing()
+        let (q: a, r: b) = from_local()
         let (q: c, r: d) = arrow()
         let (q: e, r: h) = returned()
         let (q: k, r: m) = by_place()
@@ -4230,28 +4317,28 @@ describe('a tuple literal with names gives each field by name', () => {
     expect(x.f()).toBe(52221)
   })
 
-  test('also through an if or an elif chain that ends a block body, as in an expression body', async () => {
+  test('also through an if or an elif chain in a return, as in an expression body', async () => {
     const x = await run(`
       func split(n: u32) -> (hi: u32, lo: u32) => (n >> 16, n & 0xffff)
-      func trailing_if(c: bool) -> (q: i32, r: i32) {
-        if c { (r: 1, q: 2) } else { (r: 3, q: 4) }
+      func returned_if(c: bool) -> (q: i32, r: i32) {
+        return if c { (r: 1, q: 2) } else { (r: 3, q: 4) }
       }
-      func trailing_elif(k: i32) -> (q: i32, r: i32) {
-        if k == 0 { (r: 1, q: 2) } elif k == 1 { (r: 3, q: 4) } else { (r: 5, q: 6) }
+      func returned_elif(k: i32) -> (q: i32, r: i32) {
+        return if k == 0 { (r: 1, q: 2) } elif k == 1 { (r: 3, q: 4) } else { (r: 5, q: 6) }
       }
       func arrow_if(c: bool) -> (q: i32, r: i32) => if c { (r: 1, q: 2) } else { (r: 3, q: 4) }
       func mixed(c: bool, n: u32) -> (lo: u32, hi: u32) {
-        if c { split(n) } else { (hi: 1, lo: 2) }
+        return if c { split(n) } else { (hi: 1, lo: 2) }
       }
       func orders(c: bool, n: u32) -> (lo: u32, hi: u32) {
         let k: u32 = n + 1
-        if c { (hi: k, lo: 3) } else { (lo: 4, hi: k) }
+        return if c { (hi: k, lo: 3) } else { (lo: 4, hi: k) }
       }
       export func f() -> i32 {
-        let (q: a) = trailing_if(true)
-        let (q: b) = trailing_if(false)
-        let (q: c) = trailing_elif(0)
-        let (q: d) = trailing_elif(1)
+        let (q: a) = returned_if(true)
+        let (q: b) = returned_if(false)
+        let (q: c) = returned_elif(0)
+        let (q: d) = returned_elif(1)
         let (q: e) = arrow_if(false)
         return a * 10000 + b * 1000 + c * 100 + d * 10 + e
       }
