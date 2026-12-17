@@ -217,25 +217,25 @@ describe('expression codegen', () => {
 
   describe('binary operations', () => {
     test('addition', () => {
-      expect(exprWat('1 + 2')).toBe('(i32.add (i32.const 1) (i32.const 2))')
+      // (a constant expression is emitted as its value, 2.10)
+      expect(exprWat('1 + 2')).toBe('(i32.const 3)')
     })
 
     test('subtraction', () => {
-      expect(exprWat('5 - 3')).toBe('(i32.sub (i32.const 5) (i32.const 3))')
+      expect(exprWat('5 - 3')).toBe('(i32.const 2)')
     })
 
     test('multiplication', () => {
-      expect(exprWat('4 * 5')).toBe('(i32.mul (i32.const 4) (i32.const 5))')
+      expect(exprWat('4 * 5')).toBe('(i32.const 20)')
     })
 
     test('division', () => {
-      const wat = exprWat('10 / 2')
-      expect(wat).toContain('i32.div')
+      expect(exprWat('10 / 2')).toBe('(i32.const 5)')
+      expect(exprWat('7 / 2')).toBe('(i32.const 3)')
     })
 
     test('modulo', () => {
-      const wat = exprWat('10 % 3')
-      expect(wat).toContain('i32.rem')
+      expect(exprWat('10 % 3')).toBe('(i32.const 1)')
     })
 
     test('float addition', () => {
@@ -243,10 +243,10 @@ describe('expression codegen', () => {
     })
 
     test('nested operations', () => {
-      const wat = exprWat('1 + 2 * 3')
       // Should respect precedence: 1 + (2 * 3)
-      expect(wat).toContain('i32.add')
-      expect(wat).toContain('i32.mul')
+      expect(exprWat('1 + 2 * 3')).toBe('(i32.const 7)')
+      // (exact, whatever its steps: only the value has to fit)
+      expect(exprWat('(4294967295 * 2) / 4294967295')).toBe('(i32.const 2)')
     })
 
     test('comparison equals', () => {
@@ -268,19 +268,19 @@ describe('expression codegen', () => {
     })
 
     test('bitwise and', () => {
-      expect(exprWat('5 & 3')).toBe('(i32.and (i32.const 5) (i32.const 3))')
+      expect(exprWat('5 & 3')).toBe('(i32.const 1)')
     })
 
     test('bitwise or', () => {
-      expect(exprWat('5 | 3')).toBe('(i32.or (i32.const 5) (i32.const 3))')
+      expect(exprWat('5 | 3')).toBe('(i32.const 7)')
     })
 
     test('bitwise xor', () => {
-      expect(exprWat('5 ^ 3')).toBe('(i32.xor (i32.const 5) (i32.const 3))')
+      expect(exprWat('5 ^ 3')).toBe('(i32.const 6)')
     })
 
     test('left shift', () => {
-      expect(exprWat('1 << 4')).toBe('(i32.shl (i32.const 1) (i32.const 4))')
+      expect(exprWat('1 << 4')).toBe('(i32.const 16)')
     })
 
     test('logical and', () => {
@@ -498,7 +498,7 @@ describe('expression codegen', () => {
 
     test('a constant is emitted in the type it is used as', () => {
       expect(funcWat('func f() -> f32 { let x: f32 = 1.0 / 3\n return x }')).toContain('(f32.div (f32.const 1) (f32.const 3))')
-      expect(funcWat('func f(n: i64) -> i64 => n + 2 * 3')).toContain('(i64.add (local.get $n) (i64.mul (i64.const 2) (i64.const 3)))')
+      expect(funcWat('func f(n: i64) -> i64 => n + 2 * 3')).toContain('(i64.add (local.get $n) (i64.const 6))')
       expect(funcWat('func f(x: f64) -> bool => x > 0')).toContain('(f64.gt (local.get $x) (f64.const 0))')
     })
 
@@ -533,9 +533,10 @@ describe('expression codegen', () => {
       expect(wat).toContain('"\\00\\00\\80?\\00\\00\\00@\\00\\00@@"')
     })
 
-    test('a complement is computed in the type it is used as', () => {
-      expect(funcWat('func f(x: u64) -> u64 => x & ~0xff')).toContain('(i64.and (local.get $x) (i64.xor (i64.const 255) (i64.const -1)))')
-      expect(funcWat('func f(x: u8) -> bool => x == ~0')).toContain('(i32.eq (local.get $x) (i32.and (i32.xor (i32.const 0) (i32.const -1)) (i32.const 255)))')
+    test('a complement beside a value under &, | or ^ is a bit pattern of its type', () => {
+      expect(funcWat('func f(x: u64) -> u64 => x & ~0xff')).toContain('(i64.and (local.get $x) (i64.const -256))')
+      expect(funcWat('func f(x: u8) -> u8 => x ^ ~0')).toContain('(i32.xor (local.get $x) (i32.const 255))')
+      expect(funcWat('func f(x: u8) -> u8 { x &= ~1\n return x }')).toContain('(i32.and (local.get $x) (i32.const 254))')
     })
 
     test('a constant with a fixed form is converted like a value', () => {
@@ -615,8 +616,7 @@ describe('expression codegen', () => {
     })
 
     test('bitwise not', () => {
-      const wat = exprWat('~5')
-      expect(wat).toContain('i32.xor')
+      expect(exprWat('~5')).toBe('(i32.const -6)')
     })
   })
 
@@ -3459,8 +3459,8 @@ describe('module codegen', () => {
       global ratio: f32 = 1.0 / 3
       global count: i64 = table.len
       global wide: f64 = 5:i32
-      global mask: u8 = ~0 << 4
-      global ones: u64 = ~0
+      global mask: u8 = 255 & (~0 << 4)
+      global ones: u64 = ~0:u64
     `)
     expect(wat).toContain('(global $zero (mut i32) (i32.const 0))')
     expect(wat).toContain('(global $size (mut i32) (i32.const 262144))')
@@ -4978,8 +4978,8 @@ describe('values of literals laid out in memory', () => {
     const f = await run(`
       def k = 4
       data xs: *[3]i32 = [1 + 1, k * 2, -3]
-      data ys: *[4]u32 = [sizeof(u16), k + 1, 1 << 3, ~0]
-      data tt: *[2][2]u32 = [[sizeof(u64), k * 2], [~0, 3]]
+      data ys: *[4]u32 = [sizeof(u16), k + 1, 1 << 3, ~0:u32]
+      data tt: *[2][2]u32 = [[sizeof(u64), k * 2], [~0:u32, 3]]
       data fs: *[2]f32 = [1.0 / 4, k * 0.5]
       func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
       func gen(comptime T: type) -> u32 {

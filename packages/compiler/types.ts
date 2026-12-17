@@ -571,10 +571,20 @@ export function stepOutside(target: PrimitiveRT, t: ComptimeIntRT): ComptimeIntR
   return null
 }
 
-// Whether a constant integer is a value of a primitive type: a bit pattern
-// also when the number it is the complement of is, in a type with no range.
+// Whether a constant integer is a value of a primitive type: by its exact
+// value (~1 is -2, and no u8).
 function constantFits(t: PrimitiveRT, s: ComptimeIntRT): boolean {
-  return comptimeIntFits(s.value, t) || (s.bits === true && t.max === undefined && comptimeIntFits(~s.value, t))
+  return comptimeIntFits(s.value, t)
+}
+
+// Whether a constant made with ~ that is no value of an integer type is a
+// bit pattern of it: the number it is the complement of is a value of the
+// type, which has no range. The one place that honours it is an operand of
+// &, | or ^ beside a value of the type (x & ~7; the checker's bitPattern).
+export function bitPatternFits(type: ResolvedType, s: ResolvedType): boolean {
+  const t = unwrap(type)
+  return s.kind === 'comptime_int' && s.bits === true && s.values === undefined && t.kind === 'primitive' && isInteger(t) && t.max === undefined
+    && !comptimeIntFits(s.value, t) && comptimeIntFits(~s.value, t)
 }
 
 // The default type of integer constants with no type, together (2.10): an

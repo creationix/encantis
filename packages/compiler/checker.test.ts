@@ -1052,7 +1052,7 @@ describe('globals', () => {
       global ratio: f64 = 3 / 2.0
       global count: i64 = table.len
       global wide: f64 = 5:i32
-      global mask: u8 = ~0 << 4
+      global mask: u8 = 255 & (~0 << 4)
       global base: [*]u8 = table
       global name: [*]u8 = "name"
     `)

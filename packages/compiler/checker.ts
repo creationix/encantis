@@ -61,6 +61,7 @@ import {
   watSafe,
   comptimeIntFits,
   constantValue,
+  bitPatternFits,
   stepOutside,
   typeAssignable,
   joinTypes,
@@ -4250,6 +4251,12 @@ class CheckContext {
       return this.evalComptimeExpr(grouped, typed)
     }
 
+    // abs, min or max of constants alone (foldedBuiltin)
+    if (expr.kind === 'CallExpr') {
+      const folded = this.constants.get(expr)
+      if (folded?.kind === 'int' || folded?.kind === 'float') return folded
+    }
+
     // Handle unary negation
     if (expr.kind === 'UnaryExpr' && expr.op === '-') {
       const operand = this.evalComptimeExpr(expr.operand, typed)
@@ -5387,12 +5394,17 @@ class CheckContext {
       } else if (!isInteger(value)) {
         this.error(stmt.value.span.start, `'${stmt.op}' needs an integer count, not ${typeToString(valueType)}`)
         return
+      } else if (this.evalComptimeExpr(stmt.value, true)?.kind === 'int') {
+        // A constant count with a type is below the width too, as in x << n
+        const reported = this.errorsReported
+        this.checkShiftCount(stmt.span.start, stmt.value, targetType)
+        if (this.errorsReported > reported) return
       }
       this.checkResultInRange(stmt, op, targetType)
       return
     }
     const reported = this.errorsReported
-    this.checkExpr(stmt.value, targetType)
+    if (!(BITWISE_OPS.has(op) && this.bitPattern(stmt.value, this.peek(stmt.value), targetType))) this.checkExpr(stmt.value, targetType)
     // An integer division by the constant 0 always traps (#226)
     if ((op === '/' || op === '%') && !isFloat(target) && this.errorsReported === reported) {
       const divisor = this.evalComptimeExpr(stmt.value)
@@ -7698,7 +7710,11 @@ class CheckContext {
         const from = this.inferExpr(expr.expr)
         // A constant of more than one value (an if of constants) is
         // converted as a value of its default type, each branch one (#538)
-        if (isComptimeNumber(unwrap(from)) && !this.evalComptimeExpr(expr.expr)) this.typeDefault(expr.expr, this.concretize(from), from)
+        // and one no integer type holds is refused where it is written
+        const constant = unwrap(from)
+        if (isComptimeNumber(constant) && (!this.evalComptimeExpr(expr.expr) || (constant.kind === 'comptime_int' && !typeAssignable(this.concretize(from), constant)))) {
+          this.typeDefault(expr.expr, this.concretize(from), from)
+        }
         const to = this.resolveType(expr.type)
         const problem = this.castProblemOf(expr.expr, from, to)
         // The cast & is before, `&p[k] as T`, says what was meant.
@@ -8674,6 +8690,10 @@ class CheckContext {
     // value, which what the call is used for says nothing more of
     const fallback = RECOVERY
     const types = args.map((arg) => this.inferExpr(arg.value))
+    // abs, min and max of constants alone are a constant, as an operator of
+    // them is (2.10): computed exactly, with no type of its own
+    const folded = fixed ? null : this.foldedBuiltin(expr, name, args, types)
+    if (folded) return folded
     const float = concretizeType(comptimeFloat(0), this.options)
     const toFloat = (t: ResolvedType) => unwrap(t).kind === 'primitive' && isInteger(t) && typeAssignable(float, stripMax(t))
     // Inference types an `if` from all of its branches, and leaves it
@@ -8707,6 +8727,15 @@ class CheckContext {
     // beside an operator (joined); a float builtin of integers is one of the
     // default float: sqrt(n) is sqrt(n as f64)
     if (!fixed && common !== null && toFloat(common) && (kind === 'float' || (kind === 'numeric' && types.some((t) => unwrap(t).kind === 'comptime_float')))) common = float
+    // A constant that is no value of it widens it, as beside an operator
+    if (!fixed && common !== null) {
+      const widened = constantJoin(common, types)
+      if (widened.odd) {
+        this.error(args[types.indexOf(widened.odd)].value.span.start, `${name}: mismatched operands: ${noJoin(common, widened.odd)}`)
+        return common
+      }
+      common = widened.type
+    }
     if (common === null) {
       const floatLiteral = types.find((t) => t.kind === 'comptime_float')
       if (floatLiteral && kind === 'integer') {
@@ -8741,6 +8770,23 @@ class CheckContext {
       return constant?.kind === 'int' && constant.value >= 0n && constant.value < BigInt(widest)
     })
     return inRange ? primitive(common.name, widest) : common
+  }
+
+  private foldedBuiltin(expr: AST.CallExpr, name: string, args: { value: AST.Expr }[], types: ResolvedType[]): ResolvedType | null {
+    if (!['abs', 'min', 'max'].includes(name) || args.length === 0) return null
+    if (!types.every((t) => (t.kind === 'comptime_int' && !t.values) || t.kind === 'comptime_float')) return null
+    const values = args.map((arg) => this.evalComptimeExpr(arg.value))
+    if (!values.every((v): v is ComptimeValue & { kind: 'int' | 'float' } => v?.kind === 'int' || v?.kind === 'float')) return null
+    if (values.every((v) => v.kind === 'int')) {
+      const ints = values.map((v) => v.value as bigint)
+      const value = name === 'abs' ? (ints[0] < 0n ? -ints[0] : ints[0]) : ints.reduce((a, b) => ((name === 'min') === (b < a) ? b : a))
+      this.constants.set(expr, { kind: 'int', value })
+      return comptimeInt(value)
+    }
+    const floats = values.map((v) => Number(v.value))
+    const value = name === 'abs' ? Math.abs(floats[0]) : name === 'min' ? Math.min(...floats) : Math.max(...floats)
+    this.constants.set(expr, { kind: 'float', value })
+    return comptimeFloat(value)
   }
 
   // `none` literals inferred with nothing to give them a type, and those a
@@ -8975,7 +9021,9 @@ class CheckContext {
     // A shift has its left operand's type (4.2). A constant shifted by a
     // count that is none is no constant: it has the constant's default type,
     // as a `let` of it has (1 << n is an i32)
-    if (SHIFT_OPS.has(op) && isComptimeNumber(left) && !isComptimeNumber(right)) {
+    // A rotation depends on a width, so one of constants is no constant
+    // either: 1 <<< 1 is an i32 rotation
+    if (SHIFT_OPS.has(op) && isComptimeNumber(left) && (!isComptimeNumber(right) || op === '<<<' || op === '>>>')) {
       const type = this.concretize(leftType)
       this.typeDefault(expr.left, type, leftType)
       return this.inferBinaryOf(expr, type, rightType)
@@ -9131,13 +9179,17 @@ class CheckContext {
     // widened to it. A constant takes the other operand's plain type
     // (comparing a u32#8 with a literal, or x % 12, shouldn't need the
     // literal to be below the range), and has to fit it.
-    const { type, odd } = this.joined([leftType, rightType])
+    // (a bit pattern beside a value under &, | or ^ is one of its type: bitPattern)
+    const patterns = BITWISE_OPS.has(op)
+    const { type, odd } = patterns && bitPatternFits(leftType, right) ? { type: stripMax(leftType), odd: undefined }
+      : patterns && bitPatternFits(rightType, left) ? { type: stripMax(rightType), odd: undefined }
+      : this.joined([leftType, rightType])
     if (odd) {
       this.error(expr.span.start, `mismatched operands for '${op}': ${noJoin(leftType, rightType)}`)
       return comparison ? fallback : RECOVERY
     }
-    this.coerce(expr.left, leftType, type)
-    this.coerce(expr.right, rightType, type)
+    if (!(patterns && this.bitPattern(expr.left, leftType, type))) this.coerce(expr.left, leftType, type)
+    if (!(patterns && this.bitPattern(expr.right, rightType, type))) this.coerce(expr.right, rightType, type)
     if (comparison) return primitive('bool')
     if (isComptimeNumber(left) || isComptimeNumber(right)) {
       const constantOnRight = isComptimeNumber(right)
@@ -9147,17 +9199,26 @@ class CheckContext {
     return this.typedConstantRange(expr, leftType, rightType, type) ?? type
   }
 
+  // A constant made with ~ beside a value of an unsigned type, under &, | or
+  // ^, is a bit pattern of that type where its exact value is none of its
+  // values (x & ~7, with x a u32): the one exception to a constant being its
+  // exact value, kept here (and in x &= ~7) alone.
+  private bitPattern(expr: AST.Expr, actual: ResolvedType, type: ResolvedType): boolean {
+    if (!bitPatternFits(type, unwrap(actual))) return false
+    this.typeConstant(expr, stripMax(type), actual, false)
+    return true
+  }
+
   // What several operands are together (2.10): the operands of an operator,
   // of min, max and the other numeric builtins, the branches of a lone if,
   // the elements of an array literal, and a generic's arguments for one type
   // parameter. It is the join of the types of those that have one, with no
   // range; `odd` is the first that has no join with those before it.
-  // A constant among them adds no type: it takes the join, and has to fit
-  // it (said where it is converted). This is the one place that decides so:
-  // `x + 300` and `if p { x } else { -1 }` with a u8 x are errors, where
-  // widening the join to hold the constant would make them a u16 and an i16.
-  // The one exception is a float constant beside integers, which makes the
-  // operation one of the default float, where that holds them: n * 0.5.
+  // A constant that is a value of the join adds nothing (x + 1 is a u8 with
+  // a u8 x); one that is not joins as the narrowest type that holds it
+  // (constantJoin): x + 300 is a u16, if p { x } else { -1 } an i16.
+  // A float constant beside integers makes the operation one of the default
+  // float, where that holds them: n * 0.5.
   // (all constants: the first of them, for a caller that gives the default)
   private joined(all: ResolvedType[]): { type: ResolvedType; odd?: ResolvedType } {
     const typed = all.filter((t) => !isComptimeNumber(unwrap(t)))
@@ -9170,7 +9231,7 @@ class CheckContext {
     }
     const float = this.concretize(comptimeFloat(0))
     if (all.some((t) => unwrap(t).kind === 'comptime_float') && isInteger(type) && typeAssignable(float, type)) type = float
-    return { type }
+    return constantJoin(type, all)
   }
 
   // The constants refused for overflowing their type (constantFits)
@@ -9275,19 +9336,19 @@ class CheckContext {
   }
 
   // The type of a constant operator expression: its exact value when that
-  // can be computed, so that the context can check it fits, with each number
-  // computed on the way, which has to fit too (2.10): 2 - 3 is no u32, and
-  // 5000000000 - 4999999999 is an i64 subtraction.
+  // can be computed, which alone has to fit the type it meets (2.10):
+  // (127 * 7) / 127 is 7, an i8. (With an if of constants among its
+  // operands it has no one value: each number computed is then a step.)
   private constantResult(expr: AST.BinaryExpr, left: ResolvedType, right: ResolvedType): ResolvedType {
     if (left.kind === 'comptime_int' && right.kind === 'comptime_int') {
       const value = this.evalComptimeExpr(expr)
       // Bitwise operators and shifts keep a bit pattern one: ~0 << 4, ~3 | 1.
       const bits = (left.bits || right.bits) && (BITWISE_OPS.has(expr.op) || SHIFT_OPS.has(expr.op))
-      const steps = [...(left.steps ?? []), constantValue(left), ...(right.steps ?? []), constantValue(right)]
       // An operand that is an if of constants has no one value,
-      // and neither has the whole: it stands in by its operands, whose steps
-      // it keeps, and proves no count or range.
+      // and neither has the whole: it stands in by its operands, which are
+      // its steps, and proves no count or range.
       if (value?.kind !== 'int') {
+        const steps = [...(left.steps ?? []), constantValue(left), ...(right.steps ?? []), constantValue(right)]
         const results = left.values || right.values ? eachValue(expr.op, left, right) : null
         if (!results) return standIn([left, right])
         // Each value it can have is computed, and has to fit as a step does.
@@ -9295,7 +9356,7 @@ class CheckContext {
         const others = results.filter((v) => v !== stand.value).map((v) => comptimeInt(v))
         return { ...comptimeInt(stand.value, false, [...steps, ...others]), values: results }
       }
-      return comptimeInt(value.value, !!bits, steps)
+      return comptimeInt(value.value, !!bits)
     }
     const number = (t: ResolvedType) => (t.kind === 'comptime_int' || t.kind === 'comptime_float' ? Number(t.value) : 0)
     const l = number(left)
@@ -9681,6 +9742,7 @@ class CheckContext {
     // whole: where an f64 is wanted, 7 / 2 is 3, converted to 3.0.
     // (a negated literal is a literal: -1 as an f64 is the constant -1.0)
     const operation = expr.kind === 'BinaryExpr' || (expr.kind === 'UnaryExpr' && (expr.op === '~' || ungrouped(expr.operand).kind !== 'LiteralExpr'))
+      || (expr.kind === 'CallExpr' && this.constants.has(expr))
     if (operation && unwrap(actual).kind === 'comptime_int' && type.kind === 'comptime_float') return
     if (operation && unwrap(actual).kind === 'comptime_int' && isFloat(unwrap(type)) && !isComptimeNumber(unwrap(type))) {
       // Only the result meets the float type: its steps are integer ones
@@ -9692,6 +9754,19 @@ class CheckContext {
       this.exprTypes.set(expr, own)
       this.coercions.set(expr, type)
       return
+    }
+    // A constant expression is one value (2.10): computed exactly, it alone
+    // has to fit the type it takes, and it is emitted as that value, never
+    // as operators on its literals.
+    const target = unwrap(type)
+    if (operation && unwrap(actual).kind === 'comptime_int' && target.kind === 'primitive' && isInteger(target)) {
+      const value = this.evalComptimeExpr(expr)
+      // (or a bit pattern of it, where one is taken: bitPattern)
+      if (value?.kind === 'int' && (typeAssignable(type, comptimeInt(value.value)) || bitPatternFits(type, unwrap(actual)))) {
+        this.constants.set(expr, value)
+        this.exprTypes.set(expr, type)
+        return
+      }
     }
     const again = (inner: AST.Expr, check = checkLiterals) => {
       const innerType = this.exprTypes.get(inner)
@@ -10034,8 +10109,15 @@ class CheckContext {
       : member.kind === 'field' ? `use .${member.name} on`
       : member.kind === 'index' ? `use .${member.value} on`
       : `use .${typeToString(this.resolveType(member.type))} on`
-    const read = this.inferExpr(expr.object)
+    let read = this.inferExpr(expr.object)
     if (unresolved(read)) return RECOVERY
+    // A tuple literal's field is a value of its own type, no constant:
+    // (0, 1).0 is an i32
+    if (unwrap(read).kind === 'tuple' && !isConcreteType(read)) {
+      const own = this.concretize(read)
+      this.typeDefault(expr.object, own, read)
+      read = own
+    }
     const objType = this.resolvedFirst(expr.span.start, read, what)
 
     // Unwrap named types to access underlying structure
@@ -16145,11 +16227,36 @@ function unknownNames(expr: unknown, found: AST.IdentExpr[] = [], skip?: (node: 
   return found
 }
 
+// A number type widened to hold the integer constants among `all` that are
+// no values of it (2.10): each joins as the narrowest type that holds it,
+// an unsigned one, or a signed one where it is negative. This is the one
+// place that decides a constant widens what it meets (an operand, a branch,
+// an element, an argument for a type parameter); at a destination it has to
+// fit. `odd` is a constant with which there is no join (a u64 and -1).
+function constantJoin(type: ResolvedType, all: ResolvedType[]): { type: ResolvedType; odd?: ResolvedType } {
+  if (unwrap(type).kind !== 'primitive' || !isNumeric(type)) return { type }
+  for (const t of all) {
+    const c = unwrap(t)
+    if (c.kind !== 'comptime_int') continue
+    for (const value of c.values ?? [c.value]) {
+      const constant = comptimeInt(value)
+      if (typeAssignable(type, constant)) continue
+      const names: PrimitiveName[] = value < 0n ? ['i8', 'i16', 'i32', 'i64'] : ['u8', 'u16', 'u32', 'u64']
+      const own = names.map((n) => primitive(n)).find((p) => typeAssignable(p, constant))
+      const next = own && joinTypes(type, own)
+      if (!next) return { type, odd: t }
+      type = next
+    }
+  }
+  return { type }
+}
+
 // What is said of two types with no join (joinTypes): for two numbers, that
 // a type has to be written
 const noJoin = (a: ResolvedType, b: ResolvedType): string => `${typeToString(a)} and ${typeToString(b)} (${noJoinFix(a, b, 'cast one side explicitly')})`
 function noJoinFix(a: ResolvedType, b: ResolvedType, other: string): string {
-  return isNumeric(unwrap(a)) && isNumeric(unwrap(b)) ? 'no type holds both: write a type, as in x as T' : other
+  const number = (t: ResolvedType) => isNumeric(unwrap(t)) || isComptimeNumber(unwrap(t))
+  return number(a) && number(b) ? 'no type holds both: write a type, as in x as T' : other
 }
 
 // A name for a ranged integer is the range it names: without it, the type.

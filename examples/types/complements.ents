@@ -1,6 +1,7 @@
-// The complement of a constant is a bit pattern in the type it's used as:
-// ~7 is 0xfffffff8 as a u32 and 0xf8 as a u8. It fits every unsigned type
-// that holds its operand, unlike a negative number.
+// The complement of a constant is exact: ~7 is -8. Beside a value under &, |
+// or ^ it is a bit pattern in that value's type: n & ~7 clears three bits of
+// a u32, and of a u8. Anywhere else an unsigned type wants the complement of
+// a typed constant, whose bits are its type's: ~0:u32 is 4294967295.
 
 def low = 7
 def high = ~low
@@ -11,19 +12,19 @@ func with_def(n: u32) -> u32 => n & high
 func clear_byte(x: u64) -> u64 => x & ~0xff
 func low_byte(x: u64) -> u64 => x & ~(~0 << 8)
 func even(x: u8) -> u8 => x & ~1
-func is_max(x: u32) -> bool => x == ~0
-func is_max_byte(x: u8) -> bool => x == ~0
+func is_max(x: u32) -> bool => x == ~0:u32
+func is_max_byte(x: u8) -> bool => x == ~0:u8
 func flip(x: u32) -> u32 => x ^ ~0
 func wide(x: u128) -> u128 => x & ~1
 func signed(x: i32) -> i32 => x & ~3
 
 func all_ones() -> u64 {
-  let m: u64 = ~0
+  let m = ~0:u64
   return m
 }
 
 func high_nibble() -> u8 {
-  let m: u8 = ~0 << 4
+  let m = ~0x0f:u8
   return m
 }
 
@@ -44,7 +45,7 @@ test "a complement clears bits of an unsigned value" {
   assert wide(340282366920938463463374607431768211455) == 340282366920938463463374607431768211454
 }
 
-test "~0 is all ones in the type it meets" {
+test "~0 of a type is all ones in it" {
   assert is_max(4294967295)
   assert !is_max(255)
   assert is_max_byte(255)

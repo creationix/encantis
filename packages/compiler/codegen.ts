@@ -236,6 +236,14 @@ export function exprToWat(expr: AST.Expr, ctx: CodegenContext): string {
     while (bare.kind === 'CastExpr' || bare.kind === 'AnnotationExpr' || bare.kind === 'GroupExpr') bare = bare.expr
     if (isNoneLiteral(bare)) return noneOf(to)
   }
+  // A constant expression is emitted as its value (2.10), in the type it
+  // took: an operator, or abs, min or max, of constants alone
+  if (expr.kind === 'BinaryExpr' || expr.kind === 'UnaryExpr' || expr.kind === 'CallExpr') {
+    const value = ctx.constants.get(expr)
+    const type = value && (value.kind === 'int' || value.kind === 'float') ? valueType(expr, ctx) : undefined
+    const folded = value && type && RT.unwrap(type).kind === 'primitive' ? constantToWat(value, type) : null
+    if (folded) return folded
+  }
   const wat = wideningOf(expr, ctx)(exprValueToWat(expr, ctx))
   // A constant in a global's initializer has to be constant instructions.
   // Where it isn't as written (1 + 1, an integer widened to a float), the
