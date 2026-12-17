@@ -1,21 +1,20 @@
-// The complement of a constant is exact: ~7 is -8. Beside a value under &, |
-// or ^ it is a bit pattern in that value's type: n & ~7 clears three bits of
-// a u32, and of a u8. Anywhere else an unsigned type wants the complement of
-// a typed constant, whose bits are its type's: ~0:u32 is 4294967295.
+// A constant is its exact value: ~7 is -8, which no unsigned type holds.
+// The complement of a typed constant has its type's bits: ~7:u32 is
+// 0xfffffff8, and clears three bits of a u32. ~0:u32 is all ones.
 
-def low = 7
+def low = 7:u32
 def high = ~low
 
-func align_down(n: u32) -> u32 => n & ~7
-func align_up(n: u32) -> u32 => (n + 7) & ~7
+func align_down(n: u32) -> u32 => n & ~7:u32
+func align_up(n: u32) -> u32 => (n + 7) & ~7:u32
 func with_def(n: u32) -> u32 => n & high
-func clear_byte(x: u64) -> u64 => x & ~0xff
-func low_byte(x: u64) -> u64 => x & ~(~0 << 8)
-func even(x: u8) -> u8 => x & ~1
+func clear_byte(x: u64) -> u64 => x & ~0xff:u64
+func low_byte(x: u64) -> u64 => x & ~(~0:u64 << 8)
+func even(x: u8) -> u8 => x & ~1:u8
 func is_max(x: u32) -> bool => x == ~0:u32
 func is_max_byte(x: u8) -> bool => x == ~0:u8
-func flip(x: u32) -> u32 => x ^ ~0
-func wide(x: u128) -> u128 => x & ~1
+func flip(x: u32) -> u32 => x ^ ~0:u32
+func wide(x: u128) -> u128 => x & ~1:u128
 func signed(x: i32) -> i32 => x & ~3
 
 func all_ones() -> u64 {
@@ -29,8 +28,8 @@ func high_nibble() -> u8 {
 }
 
 func masked(x: u32) -> u32 {
-  x &= ~7
-  x |= ~0 << 28
+  x &= ~7:u32
+  x |= ~0:u32 << 28
   return x
 }
 

@@ -219,18 +219,6 @@ export interface VoidRT {
 export interface ComptimeIntRT {
   kind: 'comptime_int'
   value: bigint
-  // A bit pattern made with ~ (~3, ~0 << 4). In an unsigned type it stands
-  // for the low bits of its negative value, so it also fits an unsigned type
-  // that holds its complement: ~3 is a u8 (0xfc), ~300 isn't.
-  bits?: true
-  // The other numbers computed on the way to it, each exactly, when it is
-  // the value of an operator expression: its operands and their steps
-  // (2 - 3 has the steps 2 and 3). Each has to be a value of the type the
-  // expression meets, as the value does (2.10).
-  steps?: ComptimeIntRT[]
-  // The values an if of constants can have, or an operator
-  // expression with one among its operands: `value` stands in for them.
-  values?: bigint[]
 }
 
 // Compile-time float - can coerce to f32 or f64
@@ -554,45 +542,15 @@ export function func(
 
 export const VOID: VoidRT = { kind: 'void' }
 
-export function comptimeInt(value: bigint, bits = false, steps?: ComptimeIntRT[]): ComptimeIntRT {
-  const t: ComptimeIntRT = bits ? { kind: 'comptime_int', value, bits } : { kind: 'comptime_int', value }
-  if (steps) t.steps = steps
-  return t
-}
-
-// A computed constant as one of the steps of another: its number alone.
-export function constantValue(t: ComptimeIntRT): ComptimeIntRT {
-  return t.steps ? comptimeInt(t.value, t.bits === true) : t
-}
-
-// The step of a constant integer that is no value of `target`, if one is.
-export function stepOutside(target: PrimitiveRT, t: ComptimeIntRT): ComptimeIntRT | null {
-  for (const step of t.steps ?? []) if (!constantFits(target, step)) return step
-  return null
-}
-
-// Whether a constant integer is a value of a primitive type: by its exact
-// value (~1 is -2, and no u8).
-function constantFits(t: PrimitiveRT, s: ComptimeIntRT): boolean {
-  return comptimeIntFits(s.value, t)
-}
-
-// Whether a constant made with ~ that is no value of an integer type is a
-// bit pattern of it: the number it is the complement of is a value of the
-// type, which has no range. The one place that honours it is an operand of
-// &, | or ^ beside a value of the type (x & ~7; the checker's bitPattern).
-export function bitPatternFits(type: ResolvedType, s: ResolvedType): boolean {
-  const t = unwrap(type)
-  return s.kind === 'comptime_int' && s.bits === true && s.values === undefined && t.kind === 'primitive' && isInteger(t) && t.max === undefined
-    && !comptimeIntFits(s.value, t) && comptimeIntFits(~s.value, t)
+export function comptimeInt(value: bigint): ComptimeIntRT {
+  return { kind: 'comptime_int', value }
 }
 
 // The default type of integer constants with no type, together (2.10): an
-// i32 where it holds each of them and each of their steps, else an i64, else
-// a u64. Where none of the three does it is an i64, which then refuses them.
+// i32 where it holds each of them, else an i64, else a u64. Where none of
+// the three does it is an i64, which then refuses them.
 export function defaultInt(constants: ComptimeIntRT[]): PrimitiveRT {
-  // (an if of constants is each of the values it can have)
-  const holds = (t: PrimitiveRT) => constants.every((c) => constantFits(t, c) && !stepOutside(t, c) && (c.values ?? []).every((v) => comptimeIntFits(v, t)))
+  const holds = (t: PrimitiveRT) => constants.every((c) => comptimeIntFits(c.value, t))
   const [i32, i64, u64] = [primitive('i32'), primitive('i64'), primitive('u64')]
   return holds(i32) ? i32 : holds(i64) || !holds(u64) ? i64 : u64
 }
@@ -988,7 +946,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // that holds it exactly
   // Not reinterpretable: comptime has no bytes, concrete type does
   if (s.kind === 'comptime_int' && t.kind === 'primitive') {
-    return constantFits(t, s) && !stepOutside(t, s) ? lossless(false) : INCOMPATIBLE
+    return comptimeIntFits(s.value, t) ? lossless(false) : INCOMPATIBLE
   }
 
   // Comptime float can coerce to f32 or f64, where it is a value of it: a

@@ -533,10 +533,17 @@ describe('expression codegen', () => {
       expect(wat).toContain('"\\00\\00\\80?\\00\\00\\00@\\00\\00@@"')
     })
 
-    test('a complement beside a value under &, | or ^ is a bit pattern of its type', () => {
-      expect(funcWat('func f(x: u64) -> u64 => x & ~0xff')).toContain('(i64.and (local.get $x) (i64.const -256))')
-      expect(funcWat('func f(x: u8) -> u8 => x ^ ~0')).toContain('(i32.xor (local.get $x) (i32.const 255))')
-      expect(funcWat('func f(x: u8) -> u8 { x &= ~1\n return x }')).toContain('(i32.and (local.get $x) (i32.const 254))')
+    test('abs, min and max of constants are emitted as their value, as an operand too', () => {
+      expect(funcWat('func f(m: u8) -> u8 => max(m, abs(3))')).toContain('(select (local.get $m) (i32.const 3) (i32.gt_u (local.get $m) (i32.const 3)))')
+      expect(funcWat('func f(m: u32) -> u32 => min(m, max(1, 3))')).toContain('(i32.const 3)')
+      // and an operation of constants under a cast: its value in its default type
+      expect(funcWat('func f() -> u8 => (~(1 - 18446744073709551615)) as u8')).toContain('(i32.wrap_i64 (i64.const 18446744073709551613))')
+    })
+
+    test('a complement of a typed constant is computed in its type, as written', () => {
+      expect(funcWat('func f(x: u64) -> u64 => x & ~0xff:u64')).toContain('(i64.and (local.get $x) (i64.xor (i64.const 255) (i64.const -1)))')
+      // an untyped one is its exact value: ~0xff is -256, which no u64 holds
+      expect(funcWat('func f(x: i64) -> i64 => x & ~0xff')).toContain('(i64.and (local.get $x) (i64.const -256))')
     })
 
     test('a constant with a fixed form is converted like a value', () => {
@@ -687,7 +694,7 @@ describe('expression codegen', () => {
           }
           return 0
         }
-        export func value(c: i32, i: u32) -> u32 => if c == 1 { 1 } elif let p = &cells[i] { p.* + 20 } elif c == 2 { 2 } else { 0 }
+        export func value(c: i32, i: u32) -> u32 => if c == 1 { 1:u32 } elif let p = &cells[i] { p.* + 20 } elif c == 2 { 2 } else { 0 }
         export func write(c: i32, i: u32, v: u32) -> u32 {
           if c == 1 { } elif let p = &cells[i] { p.* = v }
           return cells[2]
@@ -960,7 +967,7 @@ export func unknown(p: [*]u8) -> u32 => 1`)
   test('a plain slice at address 0 is only the empty one; an optional one there is none, whatever its length', async () => {
     const e = await run(`memory 1
 export func len(xs: []u8) -> u32 => xs.len
-export func first(xs: []u8) -> u32 => if let p = &xs[0] { 1 } else { 0 }
+export func first(xs: []u8) -> u32 => if let p = &xs[0] { 1:u32 } else { 0 }
 export func opt(xs: ?[]u8) -> u32 => if let s = xs { s.len } else { 9 }`)
     expect(e.len(0, 0)).toBe(0)
     expect(() => e.len(0, 1)).toThrow()
@@ -1930,9 +1937,9 @@ describe('structs in memory', () => {
         let p: *mut []u8 = &names[0]
         p.* = (bytes as [*]u8, if c {
           p.* = "zzzzzzz"
-          3
+          3:u32
         } else { 3 })
-        return p.len * 10 + (if p.ptr as u32 == bytes as u32 { 1 } else { 0 })
+        return p.len * 10 + (if p.ptr as u32 == bytes as u32 { 1:u32 } else { 0 })
       }
       export func array(c: bool) -> i32 {
         let p: *mut [2]i32 = &pairs[0]
@@ -2425,7 +2432,7 @@ describe('globals of several wasm values', () => {
       global span: (i64, f32) = (4 * page, 1 / 4.0)
       global view: []u8 = (table, 1 + 2)
       global row: [2]i32 = [~0 << 4, page]
-      global big: u128 = 1 << 100
+      global big: u128 = 1:u128 << 100
     `)
     expect(wat).toContain('(global $size_w (mut i32) (i32.const 255))\n  (global $size_h (mut f64) (f64.const 5))')
     expect(wat).toContain('(global $span_0 (mut i64) (i64.const 262144))\n  (global $span_1 (mut f32) (f32.const 0.25))')
@@ -2536,7 +2543,7 @@ describe('globals of several wasm values', () => {
     const { f } = await run(`
       type In = (x: i32, y: f32)
       type Out = (tag: u8, pos: In, w: i64, big: u128)
-      global o: Out = Out(w: 1 << 33, tag: 1 + 1, pos: In(y: 1, x: 2 * 3), big: 1 << 100)
+      global o: Out = Out(w: 1 << 33, tag: 1 + 1, pos: In(y: 1, x: 2 * 3), big: 1:u128 << 100)
       global row: [3]f64 = [1 + 1, 5:i32, 0.5]
       export func f() -> f64 => (o.tag as f64) * 100.0 + (o.pos.x as f64) * 10.0 + o.pos.y + (o.w as f64) + (((o.big >> 98) as u64) as f64) + row[0] + row[1] + row[2]
     `)
