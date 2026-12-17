@@ -8466,7 +8466,7 @@ With a proven index, `&items[i]` is a plain `*T`. The slice indexed can be compu
 
 <!-- spec:begin compile -->
 
-`&` takes the address of something in memory: a literal (which gets a constant cell in the data section, in parentheses or not: `&(8)` is `&8`, a `*i32`; a writable cell is a `data` written `mut`, [1.5](#the-mut-keyword-on-literals)), an element of an array, slice or many-pointer, or a value that lies in memory, a field of a struct a pointer points to or a part of one (`&p.pos` is a `*mut Vec2` when `p` is a `*mut Body`, [9.6](#fixed-arrays-in-place)). The cell of a literal is one for its place in the source, kept from one evaluation to the next ([1.5](#the-mut-keyword-on-literals)). A part of the literal only known when the program runs is stored into the cell there, each time the `&` is computed, in the order the parts are written: `&(y: f(), x: n)` for a `*Point` calls `f` and then fills in both fields. An array written out where a pointer to an array or a slice is wanted is laid out as that pointer's elements: `&[1, 2]` for a `*[2]i32` is two `i32`s, for a `[]u8` two bytes. A variable is held in registers and has none, whatever type is expected of `&x`:
+`&` takes the address of something in memory: a literal (which gets a constant cell in the data section, in parentheses or not: `&(8)` is `&8`, a `*i32`; a writable cell is a `data` written `mut`, [1.5](#the-mut-keyword-on-literals)), an element of an array, slice or many-pointer, or a value that lies in memory, a field of a struct a pointer points to or a part of one (`&p.pos` is a `*mut Vec2` when `p` is a `*mut Body`, [9.6](#fixed-arrays-in-place)). A constant expression of literals (numbers and the operators on them, with no read and no call) is a literal there too, laid out as the number it is: `&(1 << 40)` is `&1099511627776`, a cell of the `u64` a `*u64` wants, and with nothing to meet it doesn't fit the `i32` it defaults to. The cell of a literal is one for its place in the source, kept from one evaluation to the next ([1.5](#the-mut-keyword-on-literals)). A part of the literal only known when the program runs is stored into the cell there, each time the `&` is computed, in the order the parts are written: `&(y: f(), x: n)` for a `*Point` calls `f` and then fills in both fields. An array written out where a pointer to an array or a slice is wanted is laid out as that pointer's elements: `&[1, 2]` for a `*[2]i32` is two `i32`s, for a `[]u8` two bytes. A variable is held in registers and has none, whatever type is expected of `&x`:
 
 ```ents
 func get(p: *i32) -> i32 => p.*
@@ -8497,6 +8497,12 @@ test "& of an element of a computed slice" {
   assert first(buf) == 1
   assert buf[0] == 1
   assert first(buf[..0]) == 0
+}
+
+func wide(p: *u64) -> u64 => p.*
+
+test "& of a constant expression of literals" {
+  assert wide(&(1 << 40)) == 1099511627776
 }
 ```
 

@@ -845,8 +845,9 @@ function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSect
   // A number written with its type, laid out by itself (`data x: f64 =
   // 0.1:f32`, a def's value): as an element is, its value as the checker
   // worked it out where it did (the f32 nearest 0.1, widened)
-  // So is a number negated (-z, for a `def z = 0:f32`, is -0).
-  if (expr.kind === 'AnnotationExpr' || expr.kind === 'UnaryExpr') return buildElementBytes(expr, elementType, framings, builder)
+  // So is a number negated (-z, for a `def z = 0:f32`, is -0), and one
+  // operators make of numbers (`&(1 << 40)`).
+  if (expr.kind === 'AnnotationExpr' || expr.kind === 'UnaryExpr' || expr.kind === 'BinaryExpr') return buildElementBytes(expr, elementType, framings, builder)
 
   // For array expressions, serialize each element then apply outer framings
   if (expr.kind === 'ArrayExpr') {

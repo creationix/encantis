@@ -8896,7 +8896,7 @@ class CheckContext {
         const literal = laid
         // A number written as a pointer, (4096:*u32) or (0:?*u32), is no
         // literal laid out in a cell: it is the address itself.
-        const numeral = litExpr.kind === 'LiteralExpr' && litExpr.value.kind !== 'string'
+        const numeral = (litExpr.kind === 'LiteralExpr' && litExpr.value.kind !== 'string') || isLiteralNumber(litExpr)
         // `&mut lit` is no spelling of its own, a string's or a typed
         // array's included (`&mut "abc"`, `&mut [1, 2]:[2]u8`).
         if (literal && writtenMut(litExpr)) this.refuseRefMut(expr, litExpr, '', operandType)
@@ -15152,7 +15152,21 @@ function completeBranches(expr: AST.IfExpr, exhaustive: Exhaustive): AST.Block[]
 }
 
 function isCellLiteral(e: AST.Expr): boolean {
-  return e.kind === 'ArrayExpr' || e.kind === 'RepeatExpr' || e.kind === 'LiteralExpr' || e.kind === 'TupleExpr'
+  return e.kind === 'ArrayExpr' || e.kind === 'RepeatExpr' || e.kind === 'LiteralExpr' || e.kind === 'TupleExpr' || isLiteralNumber(e)
+}
+
+// The operators that make a number of numbers
+const NUMBER_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '/', '%', ...SHIFT_OPS, ...BITWISE_OPS])
+
+// A number written out, or one that operators make of numbers written out
+// (`5`, `-(2 * 3)`, `1 << 40`): it reads nothing and calls nothing, and its
+// value is the one exact value of its literal type. Under & it is a literal,
+// laid out as the number it is: `&(1 << 40)` is `&1099511627776`.
+function isLiteralNumber(expr: AST.Expr): boolean {
+  const e = ungrouped(expr)
+  if (e.kind === 'LiteralExpr') return e.value.kind === 'int' || e.value.kind === 'float'
+  if (e.kind === 'UnaryExpr') return (e.op === '-' || e.op === '~') && isLiteralNumber(e.operand)
+  return e.kind === 'BinaryExpr' && NUMBER_OPS.has(e.op) && isLiteralNumber(e.left) && isLiteralNumber(e.right)
 }
 
 // The contents of a fresh address participate in agreement. An index

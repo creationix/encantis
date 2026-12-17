@@ -416,3 +416,24 @@ test('a member range that holds the others is kept', () => {
   const errors = typecheck(parse('export func f(x: u32#8) -> [2]u32#8 => [x, 8]').module!).errors.map(e => e.message)
   expect(errors).toEqual(['cannot assign u32 to u32#8'])
 })
+
+// A constant expression of literals is a literal under &: `&(1 << 40)` is
+// `&1099511627776`, its cell taking the pointee type the number would.
+for (const [body, want] of [
+  ['() -> u64 { let p: *u64 = &(1 << 40)\nreturn p.* }', 1099511627776n],
+  ['() -> u64 { let p: *u64 = &((1 << 40):u64)\nreturn p.* }', 1099511627776n],
+  ['() -> i32 { let p: *i32 = &(-(2 * 3))\nreturn p.* }', -6],
+  ['() -> u64 { let v: (*u64, i32) = (&(1 << 40), 0)\nreturn v.0.* }', 1099511627776n],
+  ['() -> i32 { let p = &(2 * 3)\nreturn p.* }', 6],
+  ['() -> i32 { let p = &(-5)\nreturn p.* }', -5],
+] as const) {
+  test(`a constant expression is laid out under &: f${body}`, async () => {
+    const f = await run('export func f' + body)
+    expect(f()).toBe(want)
+  })
+}
+
+test('a constant expression under & with nothing to meet is an i32', () => {
+  expect(() => watOfSource('func f() { let p = &(1 << 40) }')).toThrow('i32')
+  expect(() => watOfSource('func f(x: i32) { let p = &(x + 1) }')).toThrow('& requires a literal')
+})
