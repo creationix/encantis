@@ -397,14 +397,14 @@ A ranged type, \`u32#6\`, holds only 0 to 5 (reference 7.2). Where the program a
 pass such a value, nothing checks it: each side keeps its own promises.
 
 - The host keeps in its range each argument of an export, each result of an import, an
-  imported global, what it writes in an exported global, and what any of these point to in
-  memory. The program trusts them: a value out of its range gives wrong values or a trap, and
-  can make the program read or write anywhere in its memory (a memory it imports is the host's
-  too).
+  imported global, and what it writes in an exported global. The program trusts them: a value
+  out of its range gives wrong values or a trap, and can make the program read or write
+  anywhere in its memory (a memory it imports is the host's too).
 - The program keeps in its range each result of an export, each argument of an import, and
   what it writes in a global, as long as the host keeps its own: an export
-  \`f(i: u32#6) -> u32#6 => i\` given 7 returns 7. Memory that a pointer points to stays in
-  range only while neither side writes it out of range.
+  \`f(i: u32#6) -> u32#6 => i\` given 7 returns 7.
+- Both keep what lies in the memory a pointer points to, whichever side gave the pointer, since
+  either may write that memory at any time: it is in range while neither writes it out of range.
 
 Arguments are counted from 0 after the instance (\`a0\` in the FFI); one in memory is reached
 through the pointer at that argument.
@@ -441,6 +441,25 @@ export interface FfiExport {
   c: string
   result: string
   params: string[]
+  // The export's own name, where the header says it in a comment before
+  // the function (/* export: 'a-b' */): as written there and with its \XX
+  // bytes read, for the header escapes some bytes but not a backslash
+  wasm?: string[]
+}
+
+// The names a wasm2c comment `/* export: '...' */` can stand for
+function exportNames(comment: string): string[] {
+  const bytes: number[] = []
+  for (let i = 0; i < comment.length; i++) {
+    const hex = comment.slice(i + 1, i + 3)
+    if (comment[i] === '\\' && /^[0-9A-Fa-f]{2}$/.test(hex)) {
+      bytes.push(Number.parseInt(hex, 16))
+      i += 2
+    } else {
+      bytes.push(...new TextEncoder().encode(comment[i]))
+    }
+  }
+  return [...new Set([comment, new TextDecoder().decode(new Uint8Array(bytes))])]
 }
 
 // The exported functions the FFI layer can wrap, the exported memory's C
@@ -465,7 +484,9 @@ export function ffiExports(name: string, header: string): { prefix: string; expo
     }
     const params = rest ? rest.slice(2).split(', ').map((p) => p.trim()) : []
     if (FFI_TYPES[result] && params.every((p) => FFI_TYPES[p] && p !== 'void')) {
-      exports.push({ c, result, params })
+      const line = header.slice(header.lastIndexOf('\n', (m.index ?? 0) - 2) + 1, Math.max(0, (m.index ?? 0) - 1))
+      const comment = line.match(/^\/\* export: '(.*)' \*\/$/)
+      exports.push({ c, result, params, ...(comment && { wasm: exportNames(comment[1]) }) })
     } else {
       skipped.push(c)
     }
@@ -503,21 +524,30 @@ const FFI_OWN = ['new', 'delete', 'trap', 'trap_text', 'memory', 'memory_size', 
 
 // The ranges of the exports the FFI layer has, for its header: the caller
 // keeps an argument's, the program a result's (reference 7.2).
-function ffiRanges(hosts: readonly HostItem[]): string {
-  const lines = hosts.filter(inFfi).flatMap((item) =>
-    item.ranges.map((r) => {
+// Each is listed under its function's C name, with the export's own name
+// beside it where that differs. A header without the comments that name the
+// exports (an older wabt) is matched by what the FFI layer wraps (inFfi).
+function ffiRanges(n: string, hosts: readonly HostItem[], exports: readonly FfiExport[]): string {
+  const named = exports.some((e) => e.wasm)
+  const keepers = { host: 'the caller', program: 'the program', both: 'both' }
+  const lines = hosts.flatMap((item) => {
+    if (item.dir !== 'export' || item.kind !== 'func') return []
+    const e = named ? exports.find((x) => x.wasm?.includes(item.name)) : inFfi(item) ? (exports.find((x) => x.c === item.name) ?? null) : undefined
+    if (e === undefined) return []
+    const label = e && e.c === item.name ? `${n}_${e.c}` : e ? `${n}_${e.c} (export "${item.name}")` : `export "${item.name}"`
+    return item.ranges.map((r) => {
       const where = crossing(item, r, (i) => `a${i}`)
-      return ` *   ${item.name}: ${where}${where === r.path ? '' : ` (${r.path})`} in ${span(r)} (${r.type}), kept by the ${r.keeper === 'host' ? 'caller' : 'program'}`
-    }),
-  )
+      return ` *   ${label}: ${where}${where === r.path ? '' : ` (${r.path})`} in ${span(r)} (${r.type}), kept by ${keepers[r.keeper]}`
+    })
+  })
   if (lines.length === 0) return ''
   return `
  *
- * Ranges (reference 7.2): a ranged type, u32#6, holds only 0 to 5. The
- * caller keeps each argument in its range, and what it points to: the
- * program checks none, and one out of its range gives wrong values or a
- * trap. The program keeps each result in its range as long as the caller
- * kept its own.
+ * Ranges (reference 7.2): a ranged type, u32#6, holds only 0 to 5, and
+ * nothing checks it. The caller keeps each argument in its range: one out
+ * of its range gives wrong values or a trap. The program keeps each result
+ * in its range, as long as the caller kept its own. Both keep what lies in
+ * the memory a pointer points to, since either may write it.
 ${lines.join('\n')}`
 }
 
@@ -546,7 +576,7 @@ export function ffiFiles(name: string, header: string, threads = true, hosts: re
  * without running, so checking once after many calls is enough; delete the
  * instance and make a new one to go on. An instance is
  * used by one thread at a time; ${threads ? 'each thread that calls one is set up for the\n * runtime on its first call' : "this wabt's runtime is set up for the first thread that\n * calls in, and only that one may"}.${skipped.length > 0 ? `\n *\n * Left out (an argument or result that is no number, or more than one
- * result): ${skipped.join(', ')}.` : ''}${ffiRanges(hosts)}
+ * result): ${skipped.join(', ')}.` : ''}${ffiRanges(n, hosts, exports)}
  */
 #ifndef ${n.toUpperCase()}_FFI_H_
 #define ${n.toUpperCase()}_FFI_H_

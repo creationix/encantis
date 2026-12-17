@@ -385,6 +385,7 @@ export func clamp(i: u32) -> u32#6 => if i < 6 { i as u32#6 } else { 5 }
 export func split(n: u32#36) -> (u32#6, u32#6) => ((n / 6) as u32#6, (n % 6) as u32#6)
 export global level: u32#4 = 0
 export func plain(i: u32) -> u32 => i
+export "a-b" func f1(i: u32#3) -> u32 => i
 `
 
   test('the ranges are written in the README and the FFI header, with who keeps each and where it crosses', async () => {
@@ -395,14 +396,15 @@ export func plain(i: u32) -> u32 => i
       const lib = Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'demo.ents'), '-o', out])
       expect(lib.exitCode).toBe(0)
       const h = await readFile(join(out, 'demo-ffi.h'), 'utf8')
-      // The real names, not the WAT's escaped ones; each argument as the C
-      // signature has it; a result the program keeps
-      expect(h).toContain(` *   q"x: a0 (s.w) in 0..99 (u32#100), kept by the caller
- *   q"x: a1 (s.h) in 0..99 (u32#100), kept by the caller
- *   é: memory at a0 (xs[*]) in 0..5 (u32#6), kept by the caller
- *   radius: a1 (s.Circle.r) in 0..15 (u8#16), kept by the caller
- *   clamp: result in 0..5 (u32#6), kept by the program
- */`)
+      // Each export by its C function, with its own name beside it where
+      // that differs (wasm2c's C names differ by version); each argument as
+      // the C signature has it; who keeps each range
+      expect(h).toMatch(/ \* {3}demo_\w+ \(export "q"x"\): a0 \(s\.w\) in 0\.\.99 \(u32#100\), kept by the caller\n \* {3}demo_\w+ \(export "q"x"\): a1 \(s\.h\) in 0\.\.99 \(u32#100\), kept by the caller\n \* {3}demo_\w+ \(export "é"\): memory at a0 \(xs\[\*\]\) in 0\.\.5 \(u32#6\), kept by both\n/)
+      expect(h).toContain(` *   demo_radius: a1 (s.Circle.r) in 0..15 (u8#16), kept by the caller
+ *   demo_clamp: result in 0..5 (u32#6), kept by the program
+`)
+      expect(h).toMatch(/ \* {3}demo_\w+ \(export "a-b"\): a0 \(i\) in 0\.\.2 \(u32#3\), kept by the caller\n \*\/\n/)
+      expect(h).not.toContain(' *   a-b:')
       // What the FFI leaves out (more than one result, a global) has no range there
       expect(h).toContain('result): split, level.')
       expect(h).not.toContain('u32#36')
@@ -413,7 +415,7 @@ export func plain(i: u32) -> u32 => i
 |---|---|---|---|---|
 | export \`q"x\` | \`s.w\` | argument 0 | 0..99 (\`u32#100\`) | the host |
 | export \`q"x\` | \`s.h\` | argument 1 | 0..99 (\`u32#100\`) | the host |
-| export \`é\` | \`xs[*]\` | memory at argument 0 | 0..5 (\`u32#6\`) | the host |
+| export \`é\` | \`xs[*]\` | memory at argument 0 | 0..5 (\`u32#6\`) | both |
 | export \`radius\` | \`s.Circle.r\` | argument 1 | 0..15 (\`u8#16\`) | the host |
 | export \`clamp\` | \`result\` | result | 0..5 (\`u32#6\`) | the program |
 | export \`split\` | \`n\` | argument 0 | 0..35 (\`u32#36\`) | the host |

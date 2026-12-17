@@ -5721,10 +5721,11 @@ export interface HostRange {
   // Its type, `u32#6`, which holds 0 to max - 1
   type: string
   max: bigint
-  // Who keeps the value in its range: the host, in an export's parameters,
-  // an import's results and an imported global; the program, in an export's
-  // results and an import's parameters; both, in an exported global, which
-  // both may write. The program checks no promise the host keeps.
+  // Who keeps the value in its range: the side that gives the register, the
+  // host for an export's parameters, an import's results and an imported
+  // global, the program for an export's results and an import's
+  // parameters; both for an exported global and for anything in memory,
+  // which either side may write. The program checks no promise.
   keeper: 'host' | 'program' | 'both'
   // The wasm values it crosses in, by their index among the function's
   // parameters or results, or the global's wasm globals: one for each element
@@ -5789,36 +5790,42 @@ function rangesIn(type: ResolvedType, path: string, first: number, memory: numbe
       out.push({ ...r, at: total === count * per ? Array.from({ length: count }, (_, k) => r.at.map((a) => a + k * per)).flat() : Array.from({ length: total }, (_, k) => first + k) })
     }
   } else if (t.kind === 'pointer' || t.kind === 'slice' || t.kind === 'array') {
-    // What it points to, in memory, reached through it; a type that refers
-    // to itself is walked once. A many-pointer, [*]T, points to elements.
+    // What it points to, in memory, reached through it. A many-pointer,
+    // [*]T, points to elements. A type with parts is walked once in an item,
+    // its ranges listed under the first path that reaches it: types that
+    // point to each other would otherwise list every path through them.
     const to = t.kind === 'pointer' ? unwrap(t.pointee) : null
     const many = to?.kind === 'array' && to.sizes === null ? to : null
     const pointee = t.kind === 'pointer' ? (many ? many.element : t.pointee) : t.element
-    if ([...seen].some((s) => RT.typeEquals(s, pointee))) return
-    seen.add(pointee)
+    if (unwrap(pointee).kind !== 'primitive') {
+      if ([...seen].some((s) => RT.typeEquals(s, pointee))) return
+      seen.add(pointee)
+    }
     rangesIn(pointee, t.kind === 'pointer' && !many ? `${path}.*` : `${path}[*]`, first, memory ?? first, out, seen)
-    seen.delete(pointee)
   }
 }
 
-// The ranges in a function's parameters and results, or a global's value,
-// each with who keeps it (HostRange)
-function itemRanges(fields: readonly RT.ResolvedField[], into: 'params' | 'results' | 'globals', keeper: HostRange['keeper'], name: (field: RT.ResolvedField, k: number) => string): HostRange[] {
+// The ranges in a function's parameters or results, or a global's value,
+// each with who keeps it (HostRange): `keeper`, the side that gives the
+// registers, or both for what lies in memory. `seen`: the types with parts
+// the item's pointers reached so far (rangesIn).
+function itemRanges(fields: readonly RT.ResolvedField[], into: 'params' | 'results' | 'globals', keeper: HostRange['keeper'], name: (field: RT.ResolvedField, k: number) => string, seen = new Set<ResolvedType>()): HostRange[] {
   const found: Omit<HostRange, 'keeper' | 'in'>[] = []
   let i = 0
   for (const [k, f] of fields.entries()) {
-    rangesIn(f.type, name(f, k), i, null, found, new Set())
+    rangesIn(f.type, name(f, k), i, null, found, seen)
     i += flattenType(f.type).length
   }
-  return found.map((r) => ({ ...r, keeper, in: into }))
+  return found.map((r) => ({ ...r, keeper: r.memory ? 'both' : keeper, in: into }))
 }
 
 // A function's ranges as the host sees them from the side it is on
 function funcRanges(dir: HostItem['dir'], type: RT.FuncRT): HostRange[] {
   const results = type.returns
+  const seen = new Set<ResolvedType>()
   return [
-    ...itemRanges(type.params, 'params', dir === 'export' ? 'host' : 'program', (p, k) => p.name ?? `${k}`),
-    ...itemRanges(results, 'results', dir === 'export' ? 'program' : 'host', (r, k) => results.length === 1 && !r.name ? 'result' : `result.${r.name ?? k}`),
+    ...itemRanges(type.params, 'params', dir === 'export' ? 'host' : 'program', (p, k) => p.name ?? `${k}`, seen),
+    ...itemRanges(results, 'results', dir === 'export' ? 'program' : 'host', (r, k) => (results.length === 1 && !r.name ? 'result' : `result.${r.name ?? k}`), seen),
   ]
 }
 

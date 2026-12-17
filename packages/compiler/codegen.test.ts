@@ -728,15 +728,39 @@ export func radius(s: Shape) -> u32 => if let Circle(r) = s { r } else { seed }
 export global level: u32#4 = 0
 export global size: Size = (1, 2)`)
       expect(wat).toContain('(import "env" "seed" (global $seed i32)) ;; the host keeps seed: u32#9 (0..8)\n')
-      expect(wat).toMatch(/\(export "first" .*\)\) ;; the host keeps xs\[\*\]: u32#6 \(0\.\.5\)\n/)
-      expect(wat).toMatch(/\(export "at" .*\)\) ;; the host keeps p\[\*\]: u8#3 \(0\.\.2\)\n/)
+      // What lies in memory either side may write: both keep it
+      expect(wat).toMatch(/\(export "first" .*\)\) ;; the host and the program keep xs\[\*\]: u32#6 \(0\.\.5\)\n/)
+      expect(wat).toMatch(/\(export "at" .*\)\) ;; the host and the program keep p\[\*\]: u8#3 \(0\.\.2\)\n/)
       // A type that refers to itself is walked once
-      expect(wat).toMatch(/\(export "head" .*\)\) ;; the host keeps n\.\*\.v: u8#4 \(0\.\.3\)\n/)
+      expect(wat).toMatch(/\(export "head" .*\)\) ;; the host and the program keep n\.\*\.v: u8#4 \(0\.\.3\)\n/)
       expect(wat).toContain('(export "radius" (func $radius)) ;; the host keeps s.Circle.r: u8#16 (0..15), s.Box.s.w: u32#100 (0..99), s.Box.s.h: u32#100 (0..99)\n')
       expect(wat).toContain('(export "level" (global $level)) ;; the host and the program keep level: u32#4 (0..3)\n')
       // Each wasm global of a global, with the ranges it holds
       expect(wat).toContain('(export "size_w" (global $size_w)) ;; the host and the program keep size.w: u32#100 (0..99)\n')
       expect(wat).toContain('(export "size_h" (global $size_h)) ;; the host and the program keep size.h: u32#100 (0..99)\n')
+    })
+
+    test('in memory is kept by both sides, whichever gave the pointer', () => {
+      const wat = modWat(`import "env" (
+  "fill" func fill(out: *mut u32#6)
+)
+data cell = mut [0:u32#6; 1]
+export func make() -> *mut u32#6 => cell as *mut u32#6
+export func go() { fill(cell as *mut u32#6) }`)
+      expect(wat).toMatch(/\(import "env" "fill" .*\)\) ;; the host and the program keep out\.\*: u32#6 \(0\.\.5\)\n/)
+      expect(wat).toMatch(/\(export "make" .*\)\) ;; the host and the program keep result\.\*: u32#6 \(0\.\.5\)\n/)
+    })
+
+    test('walks each type with parts once in an item: types that point to each other list no path twice', () => {
+      // Nine types, each pointing to every other: every simple path through
+      // them was once listed, some 110 000 ranges
+      const k = 9
+      const types = Array.from({ length: k }, (_, i) => `type M${i} = (v: u32#6, ${Array.from({ length: k }, (_, j) => j).filter((j) => j !== i).map((j) => `p${j}: ?*M${j}`).join(', ')})`)
+      const start = performance.now()
+      const wat = modWat(`${types.join('\n')}\nexport func f(p: *M0) -> u32 => 0`)
+      expect(performance.now() - start).toBeLessThan(2000)
+      const note = wat.slice(wat.indexOf('(export "f"'))
+      expect(note.split('\n')[0].match(/u32#6/g)?.length).toBe(k)
     })
 
     test('is given as data, by the names the host knows, with where each range crosses', async () => {
@@ -780,7 +804,7 @@ export func plain() -> u32 => 1`)
           {
             dir: 'export', name: 'é', kind: 'func', params: ['i32', 'i32'], results: ['i32'], globals: [],
             ranges: [
-              { path: 'xs[*]', type: 'u32#6', max: 6n, keeper: 'host', in: 'params', at: [0], memory: true },
+              { path: 'xs[*]', type: 'u32#6', max: 6n, keeper: 'both', in: 'params', at: [0], memory: true },
               { path: 'result', type: 'u32#6', max: 6n, keeper: 'program', in: 'results', at: [0] },
             ],
           },
