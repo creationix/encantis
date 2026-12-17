@@ -1418,7 +1418,7 @@ function elementsToBytes(count: string, type: ResolvedType): string {
 function shiftCountToWat(count: string, countType: ResolvedType | undefined, type: ResolvedType): string {
   if (!countType) return count
   const parts = wideIntParts(type)
-  // A known count already fits the shifted value's width.
+  // An i32 constant can supply the low bits directly.
   if ((parts || typeToWasmSingle(type) === 'i64') && /^\(i32\.const \d+\)$/.test(count)) {
     count = count.replace('i32', 'i64')
     countType = RT.primitive('i64')
@@ -2849,6 +2849,16 @@ function holdsOptionals(expr: AST.IndexExpr, ctx: CodegenContext): boolean {
   return element !== null && RT.isOptional(unwrap(element))
 }
 
+// A register array is indexed only at a proven position. As with a
+// proven slice range, there is no bounds check to fail at run time.
+function alwaysPresent(expr: AST.Expr, ctx: CodegenContext): boolean {
+  const type = lookupExprType(expr, ctx)
+  if (!type || RT.isOptional(type)) return false
+  if (expr.kind !== 'IndexExpr') return type.kind === 'slice'
+  const object = lookupExprType(expr.object, ctx)
+  return object?.kind === 'array' && RT.isValueArray(object)
+}
+
 function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
   const elemType = ctx.types.get(typeKey(expr.span.start, 'CoalesceBinding'))
   if (!elemType) throw new Error('Missing element type for coalesce')
@@ -2859,7 +2869,7 @@ function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
 
   // A range proven in bounds is a plain slice: the fallback is never used.
   const leftType = lookupExprType(expr.expr, ctx)
-  if (leftType && unwrap(leftType).kind === 'slice' && !RT.isOptional(leftType)) return exprToWat(expr.expr, ctx)
+  if (alwaysPresent(expr.expr, ctx)) return exprToWat(expr.expr, ctx)
 
   // Check if this is a bounds-checked index expression
   if (expr.expr.kind === 'IndexExpr' && !holdsOptionals(expr.expr, ctx)) {
@@ -2966,6 +2976,11 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
     return `${loadVal}\n${sets}`
   }
 
+  const condType = lookupExprType(arm.condition, ctx)
+  if (alwaysPresent(arm.condition, ctx)) {
+    return { setup: '', test: '(i32.const 1)', body: `${makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
+  }
+
   // Index expression: bounds check
   if (arm.condition.kind === 'IndexExpr' && !holdsOptionals(arm.condition, ctx)) {
     const indexExpr = arm.condition
@@ -3015,12 +3030,6 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
       ? indexOffset(indexExpr.object, `(local.get $${ptrLocal})`, `(local.get $${idxLocal})`, ctx).offset
       : loadFromMemory(elemType, offset, ctx)
     return { setup: parts.join('\n'), test: boundsCheck, body: `${makeBind(loadVal)}\n${thenBody}` }
-  }
-
-  // A range proven in bounds is a plain slice: it always binds.
-  const condType = lookupExprType(arm.condition, ctx)
-  if (condType && unwrap(condType).kind === 'slice' && !RT.isOptional(condType)) {
-    return { setup: '', test: '(i32.const 1)', body: `${makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
   }
 
   // An optional: its value held, then tested (presentToWat)

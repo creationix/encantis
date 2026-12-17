@@ -78,7 +78,7 @@ describe('type inference', () => {
 
     test('an unannotated integer must fit i32', () => {
       const result = checkModule('func main() { let big = 9999999999 }')
-      expect(result.errors.map(e => e.message)).toEqual(['cannot assign int(9999999999) to i32: write a type'])
+      expect(result.errors.map(e => e.message)).toEqual(["9999999999 doesn't fit i32: write 9999999999:i64"])
     })
 
     test('let infers f64 for float literal', () => {
@@ -821,7 +821,7 @@ describe('globals', () => {
       global ratio: f64 = 3.0 / 2.0
       global count: i64 = table.len
       global wide: f64 = 5:i32
-      global mask: u8 = 255 & (~0 << 4)
+      global mask: u8 = 255 & (~0:u8 << 4)
       global base: [*]u8 = table
       global name: [*]u8 = "name"
     `)
@@ -906,7 +906,7 @@ describe('globals', () => {
       global down: i32 = -2.9 as i32
       global real: f64 = k as f64
       global single: f64 = (0.1 as f32) as f64
-      global nearest: f32 = 9007199791611905 as f32
+      global nearest: f32 = (9007199791611905:i64) as f32
       global flag: u8 = true as u8
       global again: i64 = (-1 as u8) as i64
     `)
@@ -942,14 +942,14 @@ describe('globals', () => {
     expect(errs(`${table}global wide: u64 = table as u64`)).toEqual([message])
   })
 
-  test('a float constant cast to an integer type it is out of is an error, as in Go', () => {
+  test('every value of a float literal type must fit after truncation', () => {
     const message = 'global initializer must be a compile-time constant'
     expect(errs(`global g: u32 = -1.5 as u32`)).toEqual(['-1.5 is out of the range of u32', message])
     expect(errs(`global g: i32 = 3000000000.0 as i32`)).toEqual(['3000000000 is out of the range of i32', message])
     expect(errs(`func f() -> u32 => 1 / ((-1.5) as u32)`)).toEqual(['-1.5 is out of the range of u32'])
     expect(errs(`func f() -> u8 => 300.5 as u8`)).toEqual(['300.5 is out of the range of u8'])
-    // and a cast of a constant is a constant: 0.5 as u32 is 0
-    expect(errs(`func f() -> u32 => 1 / ((0.5) as u32)`)).toEqual(["integer '/' by zero: it always traps"])
+    // The cast gives a concrete u32, so the division traps at run time.
+    expect(errs(`func f() -> u32 => 1 / ((0.5) as u32)`)).toEqual([])
     expect(errs(`global g: u32 = -0.5 as u32\nglobal h: u32 = 3000000000.0 as u32`)).toEqual([])
   })
 
@@ -2051,7 +2051,7 @@ describe('operand types', () => {
   test('constants take the type they are used as, each literal by its own value', () => {
     expect(errs(`func f() {
       let a: f32 = 1.0 + 42.0
-      let b: f32 = 1.0 + 16777216.0
+      let b: f32 = 1.0:f32 + 16777216.0
       let c: f64 = 1.0 + 2.0
       let d: i64 = 2 * (3 + 4)
     }`)).toEqual([])
@@ -2097,7 +2097,7 @@ describe('operand types', () => {
     expect(index('x & (if c { 3 } else { 15 })')).toEqual(unproven)
     // ~15:u32 is 4294967280, which bounds nothing below 16
     expect(index('x & ~15:u32')).toEqual(['index type u32#4294967281 may exceed *[16]u8 bounds (max index 4294967280 >= 16) — narrow the index range to fit'])
-    expect(index('x & (~0 & 7 | 16)')).toEqual(['index type u32#24 may exceed *[16]u8 bounds (max index 23 >= 16) — narrow the index range to fit'])
+    expect(index('x & (~0 & 7 | 16)')).toEqual(['cannot assign int(-1) to u32', 'index type u32#24 may exceed *[16]u8 bounds (max index 23 >= 16) — narrow the index range to fit'])
   })
 
   test('every possible float must fit the integer it is cast to', () => {
@@ -2109,10 +2109,10 @@ describe('operand types', () => {
     expect(cast('{ -0.5 } else { 255.5 }')).toEqual([])
   })
 
-  test('a constant shift count is below the width of the type shifted', () => {
+  test('a literal shift count is below the width of the type shifted', () => {
     const index = (type: string, size: number, expr: string) => errs(`data t = [0:u8; ${size}]\nfunc f(x: ${type}) -> u8 => t[${expr}]`)
     const past = (count: number, type: string, width: number) => [`shift count ${count} is not below the width of ${type}, ${width} bits`]
-    // A count at or past the width is refused, however it is written, and says nothing more.
+    // Every count in a literal type must fit.
     expect(index('u32', 16, 'x >> 32')).toEqual(past(32, 'u32', 32))
     expect(index('u32', 16, 'x >> (16 + 16)')).toEqual(past(32, 'u32', 32))
     expect(index('u32', 16, 'x >> 60')).toEqual(past(60, 'u32', 32))
@@ -2132,11 +2132,11 @@ describe('operand types', () => {
     expect(ranged('u128', 16, 124)).toEqual([])
     expect(ranged('u128', 1, 128)).toEqual(past(128, 'u128', 128))
     expect(ranged('u256', 1, 256)).toEqual(past(256, 'u256', 256))
-    // Both constants: an exact shift, whose count is below 64
+    // Literal shifts have no machine width
     expect(errs(`func f() -> u32 => 60 >> 34`)).toEqual([])
     expect(errs(`data t = mut [0:u8; 16]\nfunc f() { t[16 >> 32] = 1 }`)).toEqual([])
-    expect(errs(`func f() -> u32 => 1 >> 300`)).toEqual(past(300, 'i64', 64))
-    expect(errs(`func f() -> u128 => 1 << 100`)).toEqual(past(100, 'i64', 64))
+    expect(errs(`func f() -> u32 => 1 >> 300`)).toEqual([])
+    expect(errs(`func f() -> u128 => 1 << 100`)).toEqual([])
     expect(errs(`func f() -> u128 => 1:u128 << 100`)).toEqual([])
     // a typed one in its own width, in a def too
     expect(errs(`def top = 1:u128 << 100\nfunc f() -> u128 => top`)).toEqual([])
@@ -2144,7 +2144,7 @@ describe('operand types', () => {
     expect(errs(`func f() -> u32 => 1 >> (-1)`)).toEqual(['shift count -1 is negative'])
     expect(errs(`func f(x: i32) -> i32 => x >> (-1)`)).toEqual(['shift count -1 is negative'])
     // in abs, min, max and a def too
-    expect(errs(`def k = 1 >> 300\nfunc f() -> u32 => (1 >> 70).abs()`)).toEqual([past(300, 'i64', 64)[0], past(70, 'i64', 64)[0]])
+    expect(errs(`def k = 1 >> 300\nfunc f() -> u32 => (1 >> 70).abs()`)).toEqual([])
     // The rotation itself is a run-time count. Its own count is checked.
     expect(errs(`func f(x: u8) -> u8 => x >> (1 <<< 3)`)).toEqual([])
     expect(errs(`func f(x: u8) -> u8 => x >> (1 <<< 32)`)).toEqual(past(32, 'i32', 32))
@@ -2185,18 +2185,18 @@ describe('operand types', () => {
     expect(body('x & 15', 'let j = i')).toEqual([])
   })
 
-  test('a constant is its exact value, and only that value has to fit', () => {
+  test('every part of a constant expression must fit', () => {
     const index = (expr: string) => errs(`data t = mut [0:u8; 16]\nfunc f(x: u32) -> u8 => t[${expr}]`)
-    // 0 - 1 is -1, and the whole is 0, a u32.
+    // An index defaults to i32. The same expression as a u32 mask cannot use -1.
     expect(index('(0 - 1) / 268435455')).toEqual([])
     expect(index('(1 - 2) % 20 + 1')).toEqual([])
-    expect(index('x & ((0 - 1) / 268435455)')).toEqual([])
+    expect(index('x & ((0 - 1) / 268435455)')).toEqual(['cannot assign int(-1) to u32'])
     expect(errs(`func f() -> u32 => 2 - 3`)).toEqual(['cannot assign int(-1) to u32'])
     expect(errs(`func f() -> u8 => 100 - 200`)).toEqual(['cannot assign int(-100) to u8'])
-    expect(errs(`func f() -> u32 => 5000000000 - 4999999999`)).toEqual([])
+    expect(errs(`func f() -> u32 => 5000000000 - 4999999999`)).toEqual(['cannot assign int(5000000000) to u32', 'cannot assign int(4999999999) to u32'])
     expect(errs(`func f() -> u32 => 3 - 2`)).toEqual([])
-    expect(errs(`func f() -> i32 => -(-2147483648 / -1)`)).toEqual([])
-    expect(errs(`func f() -> u32 => ~(0 - 1)`)).toEqual([])
+    expect(errs(`func f() -> i32 => -(-2147483648 / -1)`)).toEqual(['cannot assign int(2147483648) to i32: write a type'])
+    expect(errs(`func f() -> u32 => ~(0 - 1)`)).toEqual(['cannot assign int(-1) to u32'])
     expect(errs(`func f() -> i8 => -128`)).toEqual([])
     // ~0 >> 28 is -1; a typed constant's operators are its type's: ~0:u32 >> 28 is 15.
     expect(index('~0 >> 28')).toEqual(['index -1 out of bounds for *mut [16]u8'])
@@ -2209,8 +2209,8 @@ describe('operand types', () => {
     // A signed type holds -1 as it is: -64 / 4 + 17 is 1.
     expect(errs(`data t = mut [0:u8; 16]\nfunc f(x: i32) -> i32 { let i: i32 = (0 - 64) / 4 + 17\n return i }`)).toEqual([])
     // An if of constants is no constant operand: beside constants alone it is an i32.
-    expect(errs(`func f(c: bool) -> i32 { let v = if c { 2147483647 } else { (2147483647 + 1) / 2 }\n return v }`)).toEqual([])
-    expect(errs(`func f(c: bool) -> i32 { let v = 1 + (if c { 2147483648 } else { 2147483649 })\n return v }`)).toEqual(['cannot assign int(2147483649|2147483650) to i32: write a type'])
+    expect(errs(`func f(c: bool) -> i32 { let v = if c { 2147483647 } else { (2147483647 + 1) / 2 }\n return v }`)).toEqual(['cannot assign int(2147483648) to i32: write a type'])
+    expect(errs(`func f(c: bool) -> i32 { let v = 1 + (if c { 2147483648 } else { 2147483649 })\n return v }`)).toEqual(["2147483648 doesn't fit i32: write 2147483648:i64"])
     expect(errs(`func f(c: bool) -> i32 => 2147483647 + (if c { 0 } else { 1 })`)).toEqual(['cannot assign int(2147483647|2147483648) to i32: write a type'])
     expect(errs(`func f(p: bool) -> u8 => (if p { 127 } else { 128 }) * 2 / 2`)).toEqual(['cannot assign int(254|256) to u8'])
   })
@@ -2225,8 +2225,8 @@ describe('operand types', () => {
     expect(errs(`data t = mut [0:u8; 16]\ndata s = [0:u8; 128]\nfunc f() { t[..~4294967200:u32] = s[..~4294967200:u32] }`)).toEqual(past)
     expect(errs(`data t = mut [0:u8; 16]\ndata s = [0:u8; 16]\nfunc f() { t[..~0:u32] = s[..16] }`)).toEqual(['range 0..4294967295 is out of bounds for *mut [16]u8', 'cannot copy 16 elements into a range of 4294967295'])
     expect(errs(`data t = mut [0:u8; 16]\nfunc f() { t[..~4294967279:u32] = t[..~4294967279:u32] }`)).toEqual([])
-    // With no type ~4294967200 is -4294967201, no bound.
-    expect(errs(`data t = mut [0:u8; 16]\nfunc f() { t[0..~4294967200] = 1 }`)[0]).toContain('cannot assign int(-4294967201)')
+    // The operand of the complement must itself fit the default i32.
+    expect(errs(`data t = mut [0:u8; 16]\nfunc f() { t[0..~4294967200] = 1 }`)[0]).toContain("4294967200 doesn't fit i32")
   })
 
   test('pointer arithmetic takes 32-bit integers', () => {
@@ -2337,7 +2337,9 @@ describe('values meeting an expected type', () => {
   test('unions default by kind, independently of size and branch order', () => {
     for (const pair of [['-2147483648', '2147483648'], ['2147483648', '-2147483648'], ['-1', '18446744073709551615']]) {
       const choice = `if p { ${pair[0]} } else { ${pair[1]} }`
-      expect(errs(`func f(p: bool) { let n = ${choice} }`)).toEqual([`cannot assign int(${pair.join('|')}) to i32: write a type`])
+      const error = pair.includes('2147483648') ? "2147483648 doesn't fit i32: write 2147483648:i64"
+        : `cannot assign int(${pair.join('|')}) to i32: write a type`
+      expect(errs(`func f(p: bool) { let n = ${choice} }`)).toEqual([error])
     }
     expect(errs('func f(p: bool) -> i64 => if p { -2147483648 } else { 2147483648 }')).toEqual([])
     expect(errs('func f(p: bool) -> f64 => if p { 1.0 } else { 2.0 }')).toEqual([])
@@ -2371,7 +2373,7 @@ describe('values meeting an expected type', () => {
     // A tuple field keeps its literal type even when the tuple must run.
     expect(errs(`func f(a: u8) -> u8 { let v: u8 = (1, a).0 | 1\n return v }`)).toEqual([])
     expect(errs(`func f(a: u8) -> u8 => a | (1, a).0`)).toEqual([])
-    expect(errs(`func f() -> u32 => max((60 >> 64, 0).0, 1)`)).toEqual(['shift count 64 is not below the width of i64, 64 bits'])
+    expect(errs(`func f() -> u32 => max((60 >> 64, 0).0, 1)`)).toEqual([])
     expect(errs(`func f(a: u8) -> u8 => (a, 2).0`)).toEqual([])
     expect(errs(`def k = (x: 1, y: 2).y\nfunc f(a: u8) -> u8 => a | (1, 1).1 | k`)).toEqual([])
     expect(errs(`func f(a: u8) -> u8 => (2 << 63, a).1`)).toEqual(['cannot assign int(18446744073709551616) to i32: write a type'])
@@ -2391,8 +2393,8 @@ describe('values meeting an expected type', () => {
     expect(check('u8', '10 / (' + choice + ' - 1)')).toEqual(["divisor of '/' may be zero"])
     expect(check('u8', 'max(1, (if p { 200 } else { 201 }) + 100) - 100')).toEqual(['cannot assign int(300|301) to u8'])
     expect(check('u8', 'min(1, (if p { 200 } else { 201 }) + 100)')).toEqual(['cannot assign int(300|301) to u8'])
-    expect(check('u8', '(200 + 100) - 100')).toEqual([])
-    expect(check('u8', '(if p { 300 } else { 300 }) - 100')).toEqual([])
+    expect(check('u8', '(200 + 100) - 100')).toEqual(['cannot assign int(300) to u8'])
+    expect(check('u8', '(if p { 300 } else { 300 }) - 100')).toEqual(['cannot assign int(300) to u8'])
     expect(check('u8', '(if p { 300 } else { 301 }) * 0')).toEqual(['cannot assign int(300|301) to u8'])
     expect(check('u128', choice + ' / 2')).toEqual(["operator '/' on u128 is not supported yet"])
     expect(check('f32', 'if p { 0.1 } else { 0.2 }')).toEqual([])
@@ -2556,7 +2558,10 @@ describe('values meeting an expected type', () => {
       let b: [2]f32 = [0.5, x]
       let c: [2]i64 = [5000000000, n]
       let d: [2]i64 = [m, n]
-    }`)).toEqual(['cannot assign int(300) to u8', 'cannot assign int(5000000000) to i32: write a type'])
+    }`)).toEqual([
+      'array elements must agree (widen m or give this element a type): cannot assign int(300) to u8',
+      "array elements must agree (widen n or give this element a type): 5000000000 doesn't fit i32: write 5000000000:i64",
+    ])
     expect(errs(`func f(n: i32) { let a: [2]i16 = [300, n] }`)).toEqual(['cannot assign i32 to i16'])
     expect(errs(`func f(m: u8) { let a: [3]i16 = [300, m as u16] }`)).toEqual(['cannot assign [2]u16 to [3]i16'])
   })
@@ -2816,12 +2821,12 @@ describe('builtins', () => {
     expect(types('', 'nearest(2.5)')).toEqual(['f64', 'f64'])
     expect(types('', 'copysign(5.0, -1.0)')).toEqual(['f64', 'f64'])
     // abs, min and max of constants are constants (2.10), of the default type as a let's value;
-    // folded calls need no wasm builtin instruction
-    expect(types('', 'min(3.0, 5.0)')).toEqual([undefined, 'f64'])
-    expect(types('', 'abs(-5.5)')).toEqual([undefined, 'f64'])
-    expect(types('', 'abs(-5)')).toEqual([undefined, 'i32'])
-    expect(types('', 'max(1, 2)')).toEqual([undefined, 'i32'])
-    expect(errs('func f() { let v = max(1, 5000000000) }')).toEqual(['cannot assign int(5000000000) to i32: write a type'])
+    // their operands get that type even when the call folds
+    expect(types('', 'min(3.0, 5.0)')).toEqual(['f64', 'f64'])
+    expect(types('', 'abs(-5.5)')).toEqual(['f64', 'f64'])
+    expect(types('', 'abs(-5)')).toEqual(['i32', 'i32'])
+    expect(types('', 'max(1, 2)')).toEqual(['i32', 'i32'])
+    expect(errs('func f() { let v = max(1, 5000000000) }')).toEqual(["5000000000 doesn't fit i32: write 5000000000:i64"])
   })
 
 
@@ -4703,11 +4708,11 @@ describe('typed constants give a range (#194)', () => {
     expect(errs('def mask = 7:u32\nfunc f(x: u32) -> u32 {\n  let k = x & mask\n  return sq[k]\n}')).toEqual([])
   })
 
-  test('a typed shift count at or past the width is refused, and gives no range', () => {
-    expect(errs('data one = [5:u8]\nfunc f(x: u32) -> u8 => one[x >> 32:u32]')).toEqual([
-      'shift count 32 is not below the width of u32, 32 bits',
-    ])
-    expect(errs('func f(x: u32) -> u32 => x << 40:u32')).toEqual(['shift count 40 is not below the width of u32, 32 bits'])
+  test('a typed shift count gives the range of the actual wasm shift', () => {
+    expect(errs('data one = [5:u8]\nfunc f(x: u32) -> u8 => one[x >> 32:u32]')[0]).toContain('may exceed *[1]u8 bounds')
+    expect(errs('func f(x: u32) -> u32 => x << 40:u32')).toEqual([])
+    expect(errs('func f(x: u32) -> u32#2 => x >> 63:u32')).toEqual([])
+    expect(errs('func f(x: u32) -> u32#2 => x >> (-1:i32)')).toEqual([])
   })
 
   test('an operator of typed constants is computed in their type, and wraps', () => {
@@ -4860,9 +4865,8 @@ describe('a variable with no type written', () => {
     expect(errs('func sh(comptime T: int, comptime U: int, x: T, n: U) -> T => x >>> n\nexport func e(x: u8, n: u64) -> u8 => sh(x, n)')).toEqual([])
     expect(errs('func sh(comptime T: int, x: T, n: u32) -> T {\n let y = x\n y <<= n\n return y\n}\nexport func e(x: u16, n: u32) -> u16 => sh(x, n)')).toEqual([])
     expect(errs('func sh(comptime T: int, comptime U: int, x: T, n: U) -> T {\n let y = x\n y >>= n\n return y\n}\nexport func e(x: u16, n: i8) -> u16 => sh(x, n)')).toEqual([])
-    const wide = 'shift count 8 is not below the width of every type T: int may be, which is 8 bits at least'
-    expect(errs('func t(comptime T: int, x: T) -> T => x << (8:u32)')).toEqual([wide])
-    expect(errs('func s(comptime T: int, x: T) -> T {\n let y = x\n y <<= (8:u32)\n return y\n}')).toEqual([wide])
+    expect(errs('func t(comptime T: int, x: T) -> T => x << (8:u32)')).toEqual([])
+    expect(errs('func s(comptime T: int, x: T) -> T {\n let y = x\n y <<= (8:u32)\n return y\n}')).toEqual([])
     expect(errs('func sh(comptime T: num, x: T, n: u32) -> T => x << n')).toEqual(["'<<' needs T to be int, and T is num: declare comptime T: int"])
   })
 
@@ -4961,14 +4965,14 @@ describe('a variable with no type written', () => {
     expect(errs('func f(x: u8) -> u16 => x + 300')).toEqual(['cannot assign int(300) to u8'])
     expect(errs('func f(x: u8) -> bool => x < 300')).toEqual(['cannot assign int(300) to u8'])
     expect(errs('func f(x: u8, p: bool) -> i16 => if p { x } else { -1 }')).toEqual(['cannot assign int(-1) to u8'])
-    expect(errs('func f(x: u8) -> [2]u16 => [x, 300]')).toEqual(['cannot assign int(300) to u8'])
+    expect(errs('func f(x: u8) -> [2]u16 => [x, 300]')).toEqual(['array elements must agree (widen x or give this element a type): cannot assign int(300) to u8'])
     expect(errs('func f(x: u8) -> u16 => max(x, 300)')).toEqual(['max: cannot assign int(300) to u8'])
     expect(errs('func f(x: u16) -> i32 => min(x, -100)')).toEqual(['min: cannot assign int(-100) to u16'])
     // a destination widens the value, and changes nothing of how it is computed
     expect(errs('func f(x: u8, p: bool) -> i32 {\n let v: i32 = if p { x } else { -1 }\n return v\n}')).toEqual(['cannot assign int(-1) to u8'])
     // integer constants stay integers
     expect(errs('func f() -> f64 {\n let r: f64 = (7 / 2) as f64\n assert r == 3.0 && 7 / 2 == 3\n return r\n}')).toEqual([])
-    // a constant count is below the width of the type shifted, and a constant divisor is not zero
+    // a literal count is below the width of the type shifted, and a literal divisor is not zero
     expect(errs('func f(a: u8) -> u8 => a << 8')).toEqual(['shift count 8 is not below the width of u8, 8 bits'])
     expect(errs('func f(x: u32) -> u32 => x / 0')).toEqual(["integer '/' by zero: it always traps"])
     // 1 << n is an i32 shift, whatever it is given to
@@ -4983,7 +4987,7 @@ describe('a variable with no type written', () => {
       expect(errs(`${sig} {\n let v = ${expr}\n return v\n}`)).toEqual([])
     }
     // (a constant differs by design: named, it is an i32)
-    expect(errs('func f() -> u16 => -(-7)')).toEqual([])
+    expect(errs('func f() -> u16 => -(-7)')).toEqual(['cannot assign int(-7) to u16'])
     expect(errs('func f() -> u16 {\n let v = -7\n return -v\n}')).toEqual(['cannot assign i32 to u16'])
   })
 })

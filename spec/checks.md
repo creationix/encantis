@@ -248,7 +248,7 @@ A literal meets a concrete operand of the same kind in either order. Write a flo
 func a(x: f64) -> bool => x > 0.0
 func b(n: i32) -> f64 => n as f64 * 0.5
 func c() -> f32 {
-  let x: f32 = 1.0 + 16777216.0
+  let x: f32 = 1.0:f32 + 16777216.0
   return x
 }
 ```
@@ -281,7 +281,7 @@ func pair(x: u8) -> u16 {
   return xs[1]
 }
 func same(x: u8) -> u8 => x + 1
-func seven() -> i8 => (127 * 7) / 127
+func seven() -> i16 => (127 * 7) / 127
 
 test "a cast selects the wider operand type" {
   assert scaled(255) == 65280
@@ -610,7 +610,7 @@ func e(c: bool) -> i64 {
 ```
 
 ```errors
-cannot assign int(-2147483648|2147483648) to i32
+2147483648 doesn't fit i32: write 2147483648:i64
 cannot assign int(5|-1) to u32
 integer and float literals do not mix: write 9007199254740993.0
 cannot assign int(-1|18446744073709551615) to i32
@@ -953,7 +953,7 @@ func f(s: []i32) -> u32 {
 }
 ```
 
-A value that only exists at run time can't start one: assign it in a function. Nor can a float constant cast to an integer type it doesn't fit, which is an error wherever it is written, as in Go.
+A value that only exists at run time can't start one: assign it in a function. A float literal type must fit the integer it is cast to after truncation.
 
 ```ents
 func one() -> i32 => 1
@@ -1991,7 +1991,7 @@ writing to an element needs an index known to be in range
 index type u32#4294967281 may exceed *mut [16]u8 bounds
 ```
 
-A constant shift count has to be from 0 to the width of the type shifted less one: `x >> 32` and `x >> 60` on a `u32` are errors, and say nothing more, and so is `1 >> (-1)`. Two constants shift exactly, with no width of their own: the count only has to be below 64, so `65535 >> 32` and `16 >> 32` are the constant 0, an index as any other. A count known only at run time is taken modulo the width, so it bounds nothing; `x >> 28` bounds `x` to 16 values.
+A literal shift count must be nonnegative and below the width of the shifted value when there is one. The shifts `65535 >> 32` and `16 >> 32` on literal types are exactly zero. A concrete count uses the low bits even if its value is known, so `x >> (32:u32)` leaves a `u32` unchanged and `x >> (60:u32)` bounds it to 16 values.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -2004,6 +2004,7 @@ func e() { buf[16 >> 32] = 5 }
 func f(b: u8) { buf[b >> 36] = 6 }
 func g(x: u32, n: u32) { buf[x >> n] = 7 }
 func h(x: u32) { buf[x >> 28] = 8 }
+func i(x: u32) { buf[x >> (60:u32)] = 9 }
 ```
 
 ```errors
@@ -2014,7 +2015,7 @@ shift count 36 is not below the width of u8, 8 bits
 writing to an element needs an index known to be in range
 ```
 
-A constant is its exact value, and only the value has to fit: `(0 - 1) / 268435455` is 0, an index, whatever was computed on the way.
+A literal index defaults to `i32`, which holds the intermediate -1 in `(0 - 1) / 268435455`. In a mask for a `u32`, that same -1 is out of range.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -2026,6 +2027,7 @@ func e() { buf[(0 - 1) % 16] = 5 }
 ```
 
 ```errors
+cannot assign int(-1) to u32
 index -1 out of bounds for *mut [16]u8
 ```
 
@@ -2702,7 +2704,7 @@ func not_negative(n: i64) -> i64 => max(0, n)
 func sign_of(x: f32) -> f32 => copysign(1.0, x)
 func constants() -> f64 => sqrt(2.0) + nearest(2.5) + min(3.0, 5.0) + copysign(5.0, -1.0)
 func whole() -> i32 => abs(-5) + max(1, 2)
-func small() -> u8 => abs(-2) + min(3, 7)
+func small() -> i8 => abs(-2) + min(3, 7)
 func wider(x: u8) -> u16 => max(300, x as u16)
 func lower(y: u16) -> i32 => min(y as i32, -100)
 ```
@@ -2723,7 +2725,7 @@ min: cannot assign float(1.5) to i32
 def top = max(3, 7)
 def low = abs(-2)
 
-func sum() -> u8 => top + low + min(1, 2)
+func sum() -> i8 => top + low + min(1, 2)
 
 test "abs, min and max of constants are constants" {
   assert sum() == 10

@@ -1087,14 +1087,11 @@ function buildElementBytes(
   }
   const cell = cellAddress(expr, elementType, builder)
   if (cell) return framings.length === 0 ? cell : applyFramings(cell, framings, unwrap(elementType).kind === 'slice' ? 8 : 4)
-  // Unwrap AnnotationExpr (e.g., 0:u32 in [0:u32;12]), unless the checker
-  // worked out its value: 0.1:f32 is the f32 nearest 0.1, also in an f64.
-  if (expr.kind === 'AnnotationExpr') {
-    const constant = builder.constants?.get(expr)
-    const bytes = constant && constantBytes(constant, elementType, builder)
-    if (bytes) return applyFramings(bytesOf(bytes), framings, getElementSize(unwrap(elementType)))
-    return buildElementBytes(expr.expr, elementType, framings, builder)
-  }
+  // Use the value in its computation type before widening to storage.
+  const constant = builder.constants?.get(expr)
+  const bytes = constant && constantBytes(constant, elementType, builder)
+  if (bytes) return applyFramings(bytesOf(bytes), framings, getElementSize(unwrap(elementType)))
+  if (expr.kind === 'AnnotationExpr') return buildElementBytes(expr.expr, elementType, framings, builder)
   // A name, or a reference to a type declared further down (also where a
   // type refers to itself), is laid out as the type it names.
   elementType = unwrap(elementType)
@@ -1164,11 +1161,6 @@ function buildElementBytes(
   const struct = unwrap(elementType)
   const inner = ungroup(expr)
   if (inner !== expr) return buildElementBytes(inner, elementType, framings, builder)
-
-  // A value the checker worked out: 1 + 1, sizeof(u64), ~0, a def, data
-  const constant = builder.constants?.get(expr)
-  const bytes = constant && constantBytes(constant, elementType, builder)
-  if (bytes) return applyFramings(bytesOf(bytes), framings, getElementSize(elementType))
 
   // A slice written as its two parts, (ptr, len).
   if (struct.kind === 'slice' && isSlicePair(expr)) return slicePairBytes(expr, struct, builder)
@@ -1403,7 +1395,7 @@ function literalToBytes(expr: AST.LiteralExpr, written: ResolvedType): Uint8Arra
 
   if (lit.kind === 'int') {
     if (elementType.kind === 'primitive') {
-      // An integer literal can be a float element: [1:f64, 2, 3].
+      // An integer element can widen to float storage.
       const bytes = serializeInt(lit.value, elementType.name) ?? serializeFloat(Number(lit.value), elementType.name)
       if (bytes) return bytes
     }

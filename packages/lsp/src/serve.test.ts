@@ -662,7 +662,7 @@ describe('a def where it is used', () => {
     const references = (offset: number) => (server('onReferences', offset, { context: { includeDeclaration: true } }) as unknown[]).map(start)
     const n = [source.indexOf('n + n'), source.indexOf('n == 6')]
     for (const at of [source.indexOf('n ='), ...n]) {
-      if (at !== source.indexOf('n =')) expect(value(server('onHover', at))).toBe('```encantis\ndef n: 3 = 3\n```')
+      if (at !== source.indexOf('n =')) expect(value(server('onHover', at))).toBe('```encantis\ndef n: i32 = 3\n```')
       expect(start(server('onDefinition', at))).toBe('0:4')
       expect(references(at)).toEqual(['0:4', '3:55', '3:59'])
     }
@@ -689,7 +689,7 @@ describe('a def where it is used', () => {
       return `${line}:${character}`
     }
     for (const at of [source.indexOf('-k'), source.indexOf('-k') + 1]) {
-      expect(value(server('onHover', at))).toBe('```encantis\ndef k: 5 = 5\n```')
+      expect(value(server('onHover', at))).toBe('```encantis\ndef k: i32 = 5\n```')
       expect(start(server('onDefinition', at))).toBe('0:4')
     }
     expect((server('onReferences', source.indexOf('-k') + 1, { context: { includeDeclaration: false } }) as unknown[]).map(start)).toEqual(['2:34', '2:38'])
@@ -732,7 +732,7 @@ describe('a def where it is used', () => {
       return `${line}:${character}`
     }
     for (const at of [source.indexOf('..k]') + 2, source.lastIndexOf('..k]') + 2]) {
-      expect(value(server('onHover', at))).toBe('```encantis\ndef k: u32 = 2\n```')
+      expect(value(server('onHover', at))).toBe('```encantis\ndef k: i32 = 2\n```')
       expect(start(server('onDefinition', at))).toBe('0:4')
     }
     expect((server('onReferences', 4, { context: { includeDeclaration: false } }) as unknown[]).map(start)).toEqual(['3:9', '4:25'])

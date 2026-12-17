@@ -1186,7 +1186,7 @@ func none_(comptime T: ord, x: T) -> bool => x > 0
 0 is not a value of the type parameter T: ord, which may be no number: declare comptime T: num
 ```
 
-A shift by no integer, and an integer division by the constant 0, are refused for every type of the class.
+A shift needs an integer count. Division by the literal `0` is an error for every type of the class. Casting the divisor to `T` gives a concrete operand.
 
 ```ents
 func d(comptime T: int, x: T) -> T => x << 1.5
@@ -1203,7 +1203,6 @@ func g(comptime T: int, x: T) -> T => x / (0 as T)
 shift count must be an integer, not float(1.5)
 integer '/' by zero: it always traps
 integer '%' by zero: it always traps
-integer '/' by zero: it always traps
 ```
 
 A cast is accepted where it is one for every type of the class.
@@ -1258,7 +1257,7 @@ data two: *[2]u8 = [1, 2]
 export func k() -> u8 => f2(2, two, first)
 ```
 
-A constant cast to the type parameter is checked as each type of the class converts it, in an operator and in its assignment alike.
+An annotation or cast to the type parameter gives a concrete value. Only the literal in `s7` needs to fit the class.
 
 ```ents
 func s1(comptime T: int, x: T) -> T => x << (8 as T)
@@ -1268,22 +1267,15 @@ func s3(comptime T: int, x: T) -> T {
   y <<= (8 as T)
   return y
 }
-func s4(comptime T: int, x: T) -> T => x << (0x100000000 as T)
+func s4(comptime T: int, x: T) -> T => x << ((0x100000000:i64) as T)
 func s5(comptime T: int, x: T) -> T => x / 0:T
-func s6(comptime T: int, x: T) -> T => x / (0x100000000 as T)
+func s6(comptime T: int, x: T) -> T => x / ((0x100000000:i64) as T)
 func s7(comptime T: num, x: T) -> T => x / 0
 func s8(comptime T: int) -> T => 1 / (0 as T)
 ```
 
 ```errors
-shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
-integer '/' by zero: it always traps
-shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
-shift count 4294967296 is not below the width of every type T: int may be, which is 64 bits at least
-integer '/' by zero: it always traps
-integer '/' by zero: it traps where T is i8
 0 is not a value of every type T: num may be, such as f32
-integer '/' by zero: it always traps
 ```
 
 A constant shifted by such a count is an `i32` shift, as with any typed count, whatever it is given to: the constant's type is written.

@@ -119,9 +119,9 @@ test "the branches of an if widen to one type" {
   assert chained(2, -5, 7000000000) == -1
 }
 
-// A constant expression takes its type as a whole.
+// The typed operand makes this an f32 division.
 func third() -> f32 {
-  let x: f32 = 1.0 / 3.0
+  let x: f32 = 1.0:f32 / 3.0
   return x
 }
 

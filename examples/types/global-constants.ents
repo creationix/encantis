@@ -10,7 +10,7 @@ data table = [3:u8, 5, 8]
 
 global limit: u32 = 4 * page
 global ratio: f64 = 3.0 / 2.0
-global third: f32 = 1.0 / 3.0
+global third: f32 = 1.0:f32 / 3.0
 global count: i64 = table.len
 global whole: f64 = 7.0
 global low: i8 = -100 - 28

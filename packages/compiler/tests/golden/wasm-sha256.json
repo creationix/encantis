@@ -79,7 +79,7 @@
   "examples/types/tables.ents": "bf507caf260b48e1cc19ca94ea7a3616ded67bf3de98f3c2880da11d00ff0475",
   "examples/types/test-destructuring.ents": "9d831e8fbdd140459ea0e11fd28aad33007b5b0deb915bf41a78c4484e719880",
   "examples/types/wide-casts.ents": "b5e1d86636426f7733a1e75c8905cf5bb92a0d0cc5fc896f096d4925eaa1fc50",
-  "examples/types/widening.ents": "8c1637aa812e635b60ee4f1942b9197ad00bb347d5401f73532ea0439df327f6",
+  "examples/types/widening.ents": "d8728462f8a06ffa5164a7370866623fe94be9d58b324c5ac0e3d13bc1a2ef2b",
   "examples/wasi/tee/tee.ents": "4a1dfc9084ac8d66fec575cd4ac4f8ecf9025e7c01976cc0a08e5103685d1632",
   "examples/wide-int/u128ops.ents": "38dcc953754d666b7cd2f05c6b82aa6991026d58253ac9969aef1978a07a2f02",
   "examples/wide-int/u128test.ents": "b6d1461f12d777e2ccbbcb7e301c292ac5f083acd969f00ab4ed6a0f8d60b8c2",

@@ -322,7 +322,7 @@ func bytes(p: *mut Color) -> [*]mut u8 => p as [*]mut u8
 `
     expect(errors(source)).toEqual([
       '11:28 cannot cast Color to u32: an enum is no number; take it apart with if let',
-      '12:20 cannot cast int(3) to Dir: an enum value is made by naming its variant',
+      '12:20 cannot cast i32 to Dir: an enum value is made by naming its variant',
     ])
   })
 

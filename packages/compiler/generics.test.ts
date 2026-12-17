@@ -404,7 +404,7 @@ export func d(c: bool, p: Pt, q: Pt) -> Pt => pick((q: i32, r: i32), c, p, q)`
     expect(instancesOf(`${MAX}export func f() -> i32 => max(1, 2)`)).toEqual(['max<i32>'])
     expect(instancesOf(`${MAX}export func f() -> i64 => max(1, 5000000000:i64)`)).toEqual(['max<i64>'])
     expect(instancesOf(`${MAX}export func f() -> f64 => max(1.5, 2.0) + max(1.0, 2.5)`)).toEqual(['max<f64>'])
-    expect(errorsOf(`${MAX}func f() -> i64 => max(1, 5000000000)`)).toEqual(['argument 2: cannot assign int(5000000000) to i32: write a type'])
+    expect(errorsOf(`${MAX}func f() -> i64 => max(1, 5000000000)`)).toEqual(["argument 2: 5000000000 doesn't fit i32: write 5000000000:i64"])
     expect(errorsOf(`${MAX}func f() -> f64 => max(1, 2.5)`)).toEqual(['integer and float literals do not mix: write 1.0'])
     expect(errorsOf(`${MAX}func f() -> u32 => max(1, 2)`)).toEqual(['cannot assign i32 to u32'])
   })
@@ -417,7 +417,7 @@ export func d(c: bool, p: Pt, q: Pt) -> Pt => pick((q: i32, r: i32), c, p, q)`
 
   test('an array literal is untyped even when an element has a type', () => {
     expect(errorsOf(`${COUNT}func f() -> u32 => count([3:u32, 5, 5], 5)`)).toEqual([
-      "cannot assign u32 to i32",
+      "argument 1: cannot assign u32 to i32",
     ])
     expect(instancesOf(`${COUNT}export func f() -> u32 => count(u32, &[3, 5, 5], 5)`)).toEqual(['count<u32>'])
     expect(instancesOf(`${COUNT}export func f() -> u32 => count(&[3, 5, 5]:[]u32, 5)`)).toEqual(['count<u32>'])
@@ -1008,7 +1008,6 @@ export func b() -> i32 {
 export func c(c: bool) -> i32 => pick(c)[0] * 2 + pick(c)(1)`
     expect(errorsOf(source)).toEqual([
       "'pick' expects 3 arguments, or 4 with its type argument written; got 2",
-      "cannot infer T for 'id' from untyped literals: write id((i32, i32), ...) or give a literal its type",
       "'pick' expects 3 arguments, or 4 with its type argument written; got 1",
       "'pick' expects 3 arguments, or 4 with its type argument written; got 1",
     ])
