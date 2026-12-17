@@ -476,7 +476,7 @@ describe('the grammar', () => {
   })
 
   test('a bound is a number, a name, or an expression in parentheses', () => {
-    expect(typeOf('u32#16')).toMatchObject({ kind: 'PrimitiveType', name: 'u32', max: 16 })
+    expect(typeOf('u32#16')).toMatchObject({ kind: 'PrimitiveType', name: 'u32', max: 16n })
     expect(typeOf('u32#n')).toMatchObject({ kind: 'PrimitiveType', name: 'u32', bound: { kind: 'IdentExpr', name: 'n' } })
     expect(typeOf('u32#n_1')).toMatchObject({ bound: { kind: 'IdentExpr', name: 'n_1' } })
     // A bound that subtracts is an expression, in parentheses

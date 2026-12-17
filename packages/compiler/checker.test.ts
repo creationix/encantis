@@ -2854,15 +2854,19 @@ describe('builtins', () => {
 
   test('clz, ctz and popcnt return u8', () => {
     expect(types('x: u32', 'clz(x)')).toEqual(['u32', 'u8'])
-    expect(types('x: i64', 'ctz(x)')).toEqual(['i64', 'u8'])
+    expect(types('x: u64', 'ctz(x)')).toEqual(['u64', 'u8'])
     expect(types('x: u64', 'popcnt(x)')).toEqual(['u64', 'u8'])
+    expect(types('x: u8', 'clz(x)')).toEqual(['u8', 'u8'])
+    expect(types('x: u16', 'popcnt(x)')).toEqual(['u16', 'u8'])
+    expect(types('x: u32#8', 'ctz(x)')).toEqual(['u32#8', 'u8'])
+    expect(types('x: i64', 'ctz(x)')).toEqual(['i64', 'u8'])
     expect(types('', 'clz(1)')).toEqual(['i32', 'u8'])
   })
 
-  test('clz, ctz and popcnt take 32- and 64-bit integers only', () => {
-    expect(errs(`func f(x: u8) -> u8 => clz(x)`)).toEqual(['clz requires i32, u32, i64 or u64, got u8'])
-    expect(errs(`func f(x: i16) -> u8 => ctz(x)`)).toEqual(['ctz requires i32, u32, i64 or u64, got i16'])
-    expect(errs(`func f(x: u128) -> u8 => popcnt(x)`)).toEqual(['popcnt requires i32, u32, i64 or u64, got u128'])
+  test('clz, ctz and popcnt take integers of up to 64 bits', () => {
+    expect(errs(`func f(x: i8) -> u8 => popcnt(x)`)).toEqual([])
+    expect(errs(`func f(x: i16) -> u8 => ctz(x)`)).toEqual([])
+    expect(errs(`func f(x: u128) -> u8 => popcnt(x)`)).toEqual(['popcnt requires an integer of at most 64 bits, got u128'])
     expect(errs(`func f(x: f64) -> u8 => clz(x)`)).toEqual(['clz requires an integer type, got f64'])
     expect(errs(`func f() -> u8 => popcnt(1.5)`)).toEqual(['popcnt requires an integer type, got float(1.5)'])
   })
@@ -4688,6 +4692,54 @@ describe('typed constants give a range (#194)', () => {
     expect(errs(`func f(x: u32) {\n  let k: u32#1 = x % ${big}\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
     expect(errs(`func f() {\n  for i in ${big} {\n    let k: u32#1 = i\n  }\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
     expect(errs(`func f(x: u32) {\n  if x < ${big} {\n    let k: u32#1 = x\n  }\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
+  })
+
+  test('a ranged value converts to a narrower or signed type that holds its whole range', () => {
+    // Every value of a u16#256 is a u8: at a let, an argument, a return, a field
+    expect(errs('func f(sum: u16) {\n  let c: u8 = (256 - (sum % 256)) % 256\n}')).toEqual([])
+    expect(errs('func g(b: u8) {}\nfunc f(x: u64) { g(x & 255) }')).toEqual([])
+    expect(errs('func f(x: u32) -> i8 => x & 127')).toEqual([])
+    expect(errs('type P = (b: u8)\nfunc f(x: u32) -> P => P(x >> 24)')).toEqual([])
+    expect(errs('func f(x: u32) -> u8#16 => x & 15')).toEqual([])
+    // A narrowing (a comparison, a loop's counter) is a range too
+    expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 200\n  return x\n}')).toEqual([])
+    expect(errs('func f() {\n  for i in 100 {\n    let b: i8 = i\n  }\n}')).toEqual([])
+    // In x += n, n converts to x's type, and the sum is x's
+    expect(errs('func f(a: u8, c: u16) -> u8 {\n  a += c % 200\n  return a\n}')).toEqual([])
+    // A value the range does not prove is still refused
+    expect(errs('func f(sum: u16) {\n  let c: u8 = 1 + sum % 256\n}')).toEqual(['cannot assign u16#257 to u8'])
+    expect(errs('func f(x: u16, y: u16) -> u8 => x % 256 + y')).toEqual(['cannot assign u16 to u8'])
+    expect(errs('func f(x: u32) -> i8 => x & 255')).toEqual(['cannot assign u32#256 to i8'])
+    expect(errs('func f(x: u32) -> u8#16 => x & 31')).toEqual(['cannot assign u32#32 to u8#16'])
+    expect(errs('func f(x: u32) -> u8 => x')).toEqual(['cannot assign u32 to u8'])
+    expect(errs('func f(x: u64) -> f32 => x & 255')).toEqual(['cannot assign u64#256 to f32'])
+    // Memory keeps its layout: a slice of u32#4 is no slice of u8
+    expect(errs('func f(s: []u32#4) -> []u8 => s')).toEqual(['cannot assign []u32#4 to []u8'])
+  })
+
+  test('a bound is exact however large: 2^53 + 1, 2^63 + 1, 2^64 + 1', () => {
+    expect(errs('func f(x: u64#9007199254740993) -> u64#9007199254740992 => x')).toEqual(['cannot assign u64#9007199254740993 to u64#9007199254740992'])
+    expect(errs('func f(x: u64#9007199254740992) -> u64#9007199254740993 => x')).toEqual([])
+    expect(errs('func f(x: u64#9223372036854775809) -> i64 => x')).toEqual(['cannot assign u64#9223372036854775809 to i64'])
+    expect(errs('func f(x: u64#9223372036854775808) -> i64 => x')).toEqual([])
+    expect(errs('func f(x: u128#18446744073709551617) -> u64 => x')).toEqual(['cannot assign u128#18446744073709551617 to u64'])
+    expect(errs('func f(x: u128#18446744073709551616) -> u64 => x')).toEqual([])
+    // One below the width is a range of its own, not the plain type
+    expect(errs('func f(x: u64) -> u64#18446744073709551615 => x')).toEqual(['cannot assign u64 to u64#18446744073709551615'])
+    expect(errs('func f(x: u64#18446744073709551616) -> u64 => x')).toEqual([])
+  })
+
+  test('members agree by widening: a range never makes the agreed type narrower', () => {
+    const typeOf = (params: string, value: string) => {
+      const source = `func f(${params}) {\n  let v = ${value}\n}`
+      const result = checkModule(source)
+      expect(result.errors.map(e => e.message)).toEqual([])
+      return typeAt(result, source.indexOf('let v') + 4)
+    }
+    expect(typeOf('p: bool, a: u8, c: u16', 'if p { a } else { c % 200 }')).toBe('u16')
+    expect(typeOf('p: bool, a: u8, c: u16', 'if p { c % 256 } else { a }')).toBe('u16')
+    expect(typeOf('a: u8, c: u16', '[a, c % 200]')).toBe('[2]u16')
+    expect(typeOf('a: u8, c: u16', 'a + c % 200')).toBe('u16')
   })
 
   test('a ranged operand widened to the other operand\'s type keeps its range', () => {

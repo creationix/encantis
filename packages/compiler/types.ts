@@ -154,7 +154,7 @@ export function inClass(type: ResolvedType, c: TypeClass): boolean {
 export interface PrimitiveRT {
   kind: 'primitive'
   name: PrimitiveName
-  max?: number
+  max?: bigint
 }
 
 // Pointer type: *T or *mut T
@@ -347,9 +347,13 @@ export interface FieldPlace {
 */
 
 
-export function primitive(name: PrimitiveName, max?: number): PrimitiveRT {
+// A bound is kept exact, as a bigint: a u64#9223372036854775809 is no i64,
+// though the bound would round to 2^63 as a number.
+export function primitive(name: PrimitiveName, max?: number | bigint): PrimitiveRT {
   const result: PrimitiveRT = { kind: 'primitive', name }
-  if (max !== undefined && max !== Number(INT_BOUNDS[name]?.[1]) + 1) result.max = max
+  const bound = max === undefined ? undefined : BigInt(max)
+  const all = INT_BOUNDS[name]
+  if (bound !== undefined && (all === undefined || bound !== all[1] + 1n)) result.max = bound
   return result
 }
 
@@ -788,6 +792,17 @@ function fitsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
   return bound !== null && bound <= BigInt(t.max)
 }
 
+// Whether every value of a ranged type is a value of an integer type of
+// another width or signedness (2.10): a u32#256 is a u8 and an i16, and a
+// u32#128 an i8. A ranged target holds its own range, a plain one its type's
+// nonnegative values. A float holds none: it is never one.
+export function holdsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
+  if (s.max === undefined || !isInteger(t)) return false
+  const most = INT_BOUNDS[t.name]?.[1]
+  if (most === undefined) return false
+  return BigInt(s.max) <= (t.max !== undefined ? BigInt(t.max) : most + 1n)
+}
+
 // Check if source type can be assigned to target type
 // Returns lossiness and reinterpretability
 export function typeAssignResult(target: ResolvedType, source: ResolvedType): AssignResult {
@@ -823,6 +838,12 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     if (t.max === undefined) return lossless(true)
     return fitsRange(t, s) ? lossless(true) : INCOMPATIBLE
   }
+
+  // A ranged value converts to any integer type that holds its whole range,
+  // a narrower or a signed one too: a u32#256 is a u8, a u64#100 an i8.
+  // Nothing is lost, as in a widening, but the bits in memory differ, so a
+  // slice of one is no slice of the other.
+  if (t.kind === 'primitive' && s.kind === 'primitive' && holdsRange(t, s)) return lossless(false)
 
   // Non-optional widens to optional: *T → ?*T, []T → ?[]T, less writable in
   // the same step (*mut T → ?*T). The bits are the same: a plain pointer is

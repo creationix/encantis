@@ -4791,8 +4791,8 @@ class CheckContext {
           // A typed constant count (p.len, sizeof(T), 7:u32) is a constant
           // count; a ranged one is below the count's largest value (#231).
           const known = this.rangeValue(stmt.iterable)
-          const most = known?.kind === 'int' ? known.value : iterableType.max !== undefined ? BigInt(iterableType.max - 1) : 0n
-          if (most > 0n && most <= 0xFFFFFFFFn) elemType = primitive('u32', Number(most))
+          const most = known?.kind === 'int' ? known.value : iterableType.max !== undefined ? iterableType.max - 1n : 0n
+          if (most > 0n && most <= 0xFFFFFFFFn) elemType = primitive('u32', most)
         } else if (iterableType.kind !== 'primitive') {
           // An array held in registers, in a variable or written out where it
           // is looped over; its body says nothing more of it.
@@ -5486,7 +5486,7 @@ class CheckContext {
           this.error((type.bound ?? type).span.start, problem)
           return RECOVERY
         }
-        return primitive(type.name, Number(bound))
+        return primitive(type.name, bound)
       }
 
       case 'PointerType': {
@@ -7746,9 +7746,12 @@ class CheckContext {
           return RECOVERY
         }
         const operandType = this.builtinOperandType(expr, name, args, 'integer')
-        // The count is of the operand's own bits, and wasm counts in 32 or 64.
-        if (intBitWidth(operandType) !== 32 && intBitWidth(operandType) !== 64) {
-          this.error(args[0].value.span.start, `${name} requires i32, u32, i64 or u64, got ${typeToString(operandType)}`)
+        if (operandType === RECOVERY) return primitive('u8')
+        // Wasm counts the bits of the register, in 32 or 64: a u8 or i16 is
+        // counted after the extension arithmetic gives it, in 32 (10.2).
+        const bits = intBitWidth(operandType)
+        if (bits === null || bits > 64) {
+          this.error(args[0].value.span.start, `${name} requires an integer of at most 64 bits, got ${typeToString(operandType)}`)
         }
         return primitive('u8')
       }
@@ -8322,7 +8325,7 @@ class CheckContext {
     const limit = (bound: bigint): ResolvedType => {
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
       const next = current !== null && current < bound ? current : bound
-      return next <= BigInt(Number.MAX_SAFE_INTEGER) ? primitive(base.name, Number(next)) : stripMax(base)
+      return primitive(base.name, next)
     }
     if (op === '&') return limit(operand + 1n)
     if (remainder && operand > 0n) return limit(operand)
@@ -8336,10 +8339,10 @@ class CheckContext {
     // any value of the type: a u8#200 + 100 is a u8, never a u8#300.
     const within = (bound: bigint): ResolvedType => {
       const width = unsignedLimit(base)
-      return width !== null && bound > width ? primitive(base.name) : primitive(base.name, Number(bound))
+      return width !== null && bound > width ? primitive(base.name) : primitive(base.name, bound)
     }
     if (op === '+') return within(BigInt(base.max) + operand)
-    if (op === '*' && operand > 0n) return within(BigInt(base.max - 1) * operand + 1n)
+    if (op === '*' && operand > 0n) return within((base.max - 1n) * operand + 1n)
     return stripMax(written)
   }
 
@@ -9585,7 +9588,7 @@ class CheckContext {
               // was meant to prove it, and is reported.
               const canBeOptional = !packed && (unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice')
               if (idxType?.kind === 'primitive' && idxType.max !== undefined && !canBeOptional && !this.insideIfLetCondition) {
-                this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds (max index ${idxType.max - 1} >= ${n}) — narrow the index range to fit`)
+                this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds (max index ${idxType.max - 1n} >= ${n}) — narrow the index range to fit`)
               } else {
                 return packed ? notOptional(`runtime index on ${shown}`) : unproven(elem, `runtime index on ${shown}`)
               }
@@ -9957,9 +9960,11 @@ class CheckContext {
     if (concrete.length !== types.length && !concrete.every(t => isNumeric(t) || t.kind === 'param')) return null
     // A range is a fact about a value: it stays when one member's range
     // holds every other member, literal values included, and otherwise the
-    // members agree on their base types (Ranged Integers).
+    // members agree on their base types (Ranged Integers). The base types
+    // agree by widening: a range never makes the agreed type narrower, so a
+    // u8 and a u16#200 agree on u16, as their sum does.
     const literals = types.filter(isLiteralType)
-    const holdsAll = (t: ResolvedType) => concrete.every(other => typeAssignable(t, other))
+    const holdsAll = (t: ResolvedType) => concrete.every(other => typeAssignable(t, other) && typeAssignable(stripMax(t), stripMax(other)))
     const fitsLiterals = (t: ResolvedType) => {
       const p = unwrap(t)
       return p.kind !== 'primitive' || literals.every(l => literalFits(l, p))
@@ -12390,10 +12395,9 @@ class CheckContext {
       if (base.kind !== 'primitive' || !isUnsignedName(base.name)) continue
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
       if (current !== null && current <= bound) continue
-      if (bound > BigInt(Number.MAX_SAFE_INTEGER)) continue
       const cut = next(name, at)
       if (cut <= at) continue
-      types.set(name, { sym, type: primitive(base.name, Number(bound)), cut, frame: this.frame, deferDepth: this.deferDepth })
+      types.set(name, { sym, type: primitive(base.name, bound), cut, frame: this.frame, deferDepth: this.deferDepth })
     }
   }
 

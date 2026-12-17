@@ -245,7 +245,7 @@ first(u8#16, ps)
         "type": {
           "kind": "PrimitiveType",
           "name": "u8",
-          "max": 16
+          "max": "16"
         }
       }
     },
