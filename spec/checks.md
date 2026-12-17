@@ -360,7 +360,7 @@ cannot assign int(-1) to u64
 cannot assign i32 to u8
 ```
 
-Operands decide alone: a constant inline joins by its value, while a variable that holds the same constant is an `i32`, and a generic call of constants is a call, of `i32`s. An `if` whose branches are all constants is a constant, each of their values: a type it is given has to hold every one. `abs`, `min` and `max` of constants are constants, also in a `def` and in the method form. A shift of constants is exact and only its value has to fit: `1 << 40` is 2^40, an `i64` where nothing types it, while a count in a variable makes an `i32` shift, which wasm takes modulo 32.
+Operands decide alone: a constant inline joins by its value, while a variable that holds the same constant is an `i32`, and a generic call of constants is a call, of `i32`s. An `if` whose branches are all constants takes a type it is given that holds every branch, but is no constant: its value is known only when it runs. `abs`, `min` and `max` of constants are constants, also in a `def` and in the method form. A shift of constants is exact and only its value has to fit: `1 << 40` is 2^40, an `i64` where nothing types it, while a count in a variable makes an `i32` shift, which wasm takes modulo 32.
 
 <!-- spec:begin compile -->
 
@@ -417,7 +417,7 @@ func clear(x: u32) -> u32 => x & ~7             // -8 widens the join to i64
 cannot assign i32 to u32
 cannot assign i64 to u32
 cannot assign i32 to u8
-cannot assign int(1 | -1) to u32
+cannot assign int(-1..1) to u32
 cannot assign i64 to u32
 ```
 
@@ -554,7 +554,7 @@ branches have different types: u64 and i32
 cannot assign () to i32
 ```
 
-An `if` whose branches are all constants is a constant, each of their values: with nothing to type it, it takes the default that holds them all, an `i32`, or an `i64` when one of them needs one, and beside a typed operand it joins by them all. A negative branch and one past an `i64` (`18446744073709551615`) have no join.
+An `if` whose branches are all constants takes a type it is given that holds every branch; with nothing to type it, it takes the default that holds them all, an `i32`, or an `i64` when one of them needs one, and beside a typed operand it joins as the narrowest type that holds every branch. A negative branch and one past an `i64` (`18446744073709551615`) have no join.
 
 ```ents
 func a(c: bool) -> i64 {
@@ -584,7 +584,7 @@ func e(c: bool) -> i64 {
 cannot assign i64 to i32
 cannot assign i64 to u32
 cannot assign int(9007199254740993) to f64
-cannot assign int(-1 | 18446744073709551615) to i64
+cannot assign int(-1..18446744073709551615) to i64
 ```
 
 Branches that are tuples agree field by field. A field that is a constant in every branch takes the default that holds each of them; one that is a value in some branch takes the type the values agree on.
@@ -1946,7 +1946,7 @@ func f(x: u32, b: u8) {
 }
 ```
 
-The constant has to have a value of its own. An `if` of constants is a constant of no one value, so it bounds nothing; a typed mask has all its high bits set, `~15:u32` is 4294967280, so it bounds the result to that.
+The constant has to have a value of its own. An `if` of constants is no constant, so it bounds nothing; a typed mask has all its high bits set, `~15:u32` is 4294967280, so it bounds the result to that.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -2778,7 +2778,7 @@ func f(i: u32#4) -> u8 => table[max(i, 9)]
 runtime index on *[4]u8 requires 'if let' or '??'
 ```
 
-A constant operand counts by its value. An `if` of constants has no one value, and no range either: it can be any of its arms.
+A constant operand counts by its value. An `if` of constants is none, and has no range either: it can be any of its arms.
 
 ```ents
 data table = [10:u8, 20, 30, 40]

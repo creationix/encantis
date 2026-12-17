@@ -333,7 +333,7 @@ func made(s: []u8) -> u32 {
   let p: *[3]?[]u8 = &[none, "x", none]
   let q: *[3]?[]u8 = &[none, s, none]
   let w: *[2]?[]u8 = &[none, "ab"]
-  return (if p[0] == none && p[2] == none { 1 } else { 0 }) + (if q[0] == none && q[2] == none { 2 } else { 0 }) + (if w[0] == none { 4 } else { 0 })
+  return (if p[0] == none && p[2] == none { 1:u32 } else { 0 }) + (if q[0] == none && q[2] == none { 2 } else { 0 }) + (if w[0] == none { 4 } else { 0 })
 }
 test "none in laid out arrays and slices" {
   assert a[0] == none && (a[0] ?? "zz").len == 2 && (a[1] ?? "").len == 2
@@ -379,7 +379,7 @@ test "none in laid out arrays and slices" {
   })
 
   test('a plain pointer among ?*Ts is one as it is, and data annotated optional is refused', async () => {
-    const x = await run('export func f(p: ?*u8, q: *u8) -> u32 {\n  let a = [p, q]\n  return (if a[0] == none { 1 } else { 0 }) + (if a[1] != none { 2 } else { 0 })\n}')
+    const x = await run('export func f(p: ?*u8, q: *u8) -> u32 {\n  let a = [p, q]\n  return (if a[0] == none { 1:u32 } else { 0 }) + (if a[1] != none { 2 } else { 0 })\n}')
     expect(x.f(0, 9)).toBe(3)
     expect(errorsOf('data a = [1:u8, 2]:?*[2]u8')).toEqual(['data is never none: write `*[2]u8`'])
   })

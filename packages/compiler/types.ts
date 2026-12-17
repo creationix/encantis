@@ -219,8 +219,9 @@ export interface VoidRT {
 export interface ComptimeIntRT {
   kind: 'comptime_int'
   value: bigint
-  // An if of constants, or an operator on one, is each of these: `value` is one
-  values?: bigint[]
+  // An if of constants: its branches are from `low` to `value`, and its value
+  // is known only when it runs, so it is no constant operand (5.1)
+  low?: bigint
 }
 
 // Compile-time float - can coerce to f32 or f64
@@ -557,8 +558,8 @@ export function defaultInt(constants: ComptimeIntRT[]): PrimitiveRT {
   return holds(i32) ? i32 : holds(i64) || !holds(u64) ? i64 : u64
 }
 
-export const intValues = (c: ComptimeIntRT): bigint[] => c.values ?? [c.value]
-export const someInt = (values: bigint[]): ComptimeIntRT => (values.length > 1 ? { kind: 'comptime_int', value: values[0], values } : comptimeInt(values[0]))
+export const intValues = (c: ComptimeIntRT): bigint[] => (c.low === undefined ? [c.value] : [c.low, c.value])
+export const isBranches = (t: ResolvedType): boolean => t.kind === 'comptime_int' && t.low !== undefined
 
 export function comptimeFloat(value: number, f32?: number): ComptimeFloatRT {
   return f32 === undefined ? { kind: 'comptime_float', value } : { kind: 'comptime_float', value, f32 }
@@ -1404,7 +1405,7 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean; writte
       return '()'
 
     case 'comptime_int':
-      return compact ? `comptime_int(${intValues(t).join(' | ')})` : `int(${intValues(t).join(' | ')})`
+      return `${compact ? 'comptime_int' : 'int'}(${intValues(t).join('..')})`
 
     case 'comptime_float':
       return compact ? `comptime_float(${t.value})` : `float(${t.value})`

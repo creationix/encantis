@@ -2427,11 +2427,11 @@ describe('operand types', () => {
       .toEqual(["runtime index on *[3]u32 requires 'if let' or '??' (no optional type for u32)"])
     // A signed type holds -1 as it is: -64 / 4 + 17 is 1.
     expect(errs(`data t = mut [0:u8; 16]\nfunc f(x: i32) -> i32 { let i: i32 = (0 - 64) / 4 + 17\n return i }`)).toEqual([])
-    // An if of constants is a constant: each of its values, exactly.
+    // An if of constants is no constant operand: beside constants alone it is an i32.
     expect(errs(`func f(c: bool) -> i32 { let v = if c { 2147483647 } else { (2147483647 + 1) / 2 }\n return v }`)).toEqual([])
     expect(errs(`func f(c: bool) -> i32 { let v = 1 + (if c { 2147483648 } else { 2147483649 })\n return v }`)).toEqual(['cannot assign i64 to i32'])
-    expect(errs(`func f(c: bool) -> i32 => 2147483647 + (if c { 0 } else { 1 })`)).toEqual(['cannot assign int(2147483647 | 2147483648) to i32'])
-    expect(errs(`func f(c: bool) -> i64 => 2147483647 + (if c { 0 } else { 1 })`)).toEqual([])
+    expect(errs(`func f(c: bool) -> i32 => 2147483647 + (if c { 0 } else { 1 })`)).toEqual([])
+    expect(errs(`func f(p: bool) -> u8 => (if p { 127 } else { 128 }) * 2 / 2`)).toEqual(['cannot assign i32 to u8'])
   })
 
   test('a range bound or a length is the value its constant has in its type', () => {
@@ -2565,7 +2565,7 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f(c: bool) -> i64 { let v = if c { 1 } else { 18446744073709551615 }\n return v }`))
       .toEqual(['cannot assign u64 to i64'])
     expect(errs(`func f(c: bool) -> i64 { let v = if c { 1 } else { 18446744073709551616 }\n return v }`))
-      .toEqual(['cannot assign int(1 | 18446744073709551616) to i64'])
+      .toEqual(['cannot assign int(1..18446744073709551616) to i64'])
     expect(errs(`func f() { let v = 18446744073709551616 }`)).toEqual(['cannot assign int(18446744073709551616) to i64'])
     expect(errs(`func f() { let v = -9223372036854775809 }`)).toEqual(['cannot assign int(-9223372036854775809) to i64'])
     expect(errs(`func f() { let v = 18446744073709551615 }`)).toEqual([])
@@ -2581,9 +2581,9 @@ describe('values meeting an expected type', () => {
 
   test('constant branches of both signs have to be values of the signed default', () => {
     // No type holds -1 and 18446744073709551615.
-    expect(errs(`func f(c: bool) -> i64 { let v = if c { -1 } else { 18446744073709551615 }\n return v }`)).toEqual(['cannot assign int(-1 | 18446744073709551615) to i64'])
+    expect(errs(`func f(c: bool) -> i64 { let v = if c { -1 } else { 18446744073709551615 }\n return v }`)).toEqual(['cannot assign int(-1..18446744073709551615) to i64'])
     expect(errs(`func f(c: bool) -> i64 { let v = if c { -9223372036854775808 } else { 9223372036854775808 }\n return v }`))
-      .toEqual(['cannot assign int(-9223372036854775808 | 9223372036854775808) to i64'])
+      .toEqual(['cannot assign int(-9223372036854775808..9223372036854775808) to i64'])
     expect(errs(`func f(c: bool) -> i64 { let v = if c { -9223372036854775808 } else { 9223372036854775807 }\n return v }`)).toEqual([])
     expect(errs(`func f(c: bool) -> i64 { let v = if c { 0x9E3779B97F4A7C15 } else { 0xcbf29ce484222325 }\n return v }`))
       .toEqual(['cannot assign u64 to i64'])
@@ -2597,20 +2597,25 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f(c: bool, y: u32#8, z: u32) -> u32#8 => if c { y } else { z }`)).toEqual(['cannot assign u32 to u32#8'])
   })
 
-  test('a field of a tuple written out is what is in it, and the other parts are values by themselves', () => {
+  test('a field of a tuple written out is what is in it, a constant where every part is one', () => {
     expect(errs(`func f() -> u16 => -(0, 1).0`)).toEqual([])
+    expect(errs(`func f(a: u8) -> u8 => (1, a).0`)).toEqual(['cannot assign i32 to u8'])
+    expect(errs(`func f(a: u8) -> u8 => (a, 2).0`)).toEqual([])
     expect(errs(`def k = (x: 1, y: 2).y\nfunc f(a: u8) -> u8 => a | (1, 1).1 | k`)).toEqual([])
     expect(errs(`func f(a: u8) -> u8 => (1 << 64, a).1`)).toEqual(['cannot assign int(18446744073709551616) to i64'])
   })
 
-  test('an if of constants is a constant: each of its values, typed where it is used', () => {
+  test('an if of constants takes the type it is used as where that holds each branch', () => {
     // At a destination each value has to fit; beside a typed operand it joins by them all.
     expect(errs(`func f(c: bool) -> u32 => if c { 1 } else { 0 }`)).toEqual([])
-    expect(errs(`func f(c: bool) -> u32 => if c { 1 } else { -1 }`)).toEqual(['cannot assign int(1 | -1) to u32'])
+    expect(errs(`func f(c: bool) -> u32 => if c { 1 } else { -1 }`)).toEqual(['cannot assign int(-1..1) to u32'])
     expect(errs(`func f(c: bool, x: u8) -> u16 => x + (if c { 1 } else { 300 })`)).toEqual([])
     expect(errs(`func f(c: bool, x: u8) -> u8 => x + (if c { 1 } else { 300 })`)).toEqual(['cannot assign u16 to u8'])
     expect(errs(`func f(c: bool, n: u32) -> u32 => n / (if c { -2147483648 } else { 2147483648 })`)).toEqual(['cannot assign i64 to u32'])
-    expect(errs(`func f(c: bool) -> u8 => (if c { 250 } else { 1 }) + 10`)).toEqual(['cannot assign int(260 | 11) to u8'])
+    expect(errs(`func f(c: bool) -> u8 => (if c { 250 } else { 1 }) + 10`)).toEqual(['cannot assign i32 to u8'])
+    // It is never a known divisor, and nothing is folded through it.
+    expect(errs(`func f(n: u32, p: bool) -> u32 => n / (if p { 0 } else { 2 })`)).toEqual([])
+    expect(errs(`func f(n: u32, p: bool) -> u32 => n / (if p { 2 } else { 0 })`)).toEqual([])
     // With nothing typed it is an i32, as a literal is; an elif chain is one if.
     expect(errs(`func f(c: bool) -> u32 { let n = if c { 1 } else { 0 }\n return n }`)).toEqual(['cannot assign i32 to u32'])
     expect(errs(`func f(k: i32) -> u8 => if k == 0 { 1 } elif k == 1 { 2 } else { if k < 9 { 3 } else { 4 } }`)).toEqual([])
@@ -2626,7 +2631,7 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f(p: ?*u8, a: i32, b: u32) -> i64 => if let q = p { a } else { b }`)).toEqual([])
     expect(errs(`func f(p: ?*u8, a: i32, b: u32) -> i64 { let v: i64 = if let q = p { a } else { b }\n return v }`)).toEqual([])
     expect(errs(`func f(p: ?*u8, c: bool, a: i32, b: u32) -> i64 => if let q = p { q.* } elif c { a } else { b }`)).toEqual([])
-    expect(errs(`func f(p: ?*u8) -> u8 => if let q = p { 1 } else { 300 }`)).toEqual(['cannot assign int(1 | 300) to u8'])
+    expect(errs(`func f(p: ?*u8) -> u8 => if let q = p { 1 } else { 300 }`)).toEqual(['cannot assign int(1..300) to u8'])
     expect(errs(`func f(p: ?*u8, x: f64) -> i64 => if let q = p { q.* } else { x }`)).toEqual(['cannot assign f64 to i64'])
     expect(errs(`func f(p: ?*u8, a: i32) -> i64 => if let q = p { a } else { }`)).toEqual(['cannot assign () to i64'])
     // The binding is the then branch's alone.
