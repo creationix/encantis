@@ -395,7 +395,7 @@ describe('parser', () => {
       expect(firstArg('first(?*Pt, ps)')).toMatchObject({ kind: 'TypeExpr', type: { kind: 'PointerType', optional: true } })
       expect(firstArg('first([*]u8, ps)')).toMatchObject({ kind: 'TypeExpr', type: { kind: 'IndexedType', manyPointer: true } })
       expect(firstArg('first([4]u8, ps)')).toMatchObject({ kind: 'TypeExpr', type: { kind: 'IndexedType', size: 4 } })
-      expect(firstArg('first(u8#16, ps)')).toMatchObject({ kind: 'TypeExpr', type: { kind: 'PrimitiveType', max: 16 } })
+      expect(firstArg('first(u8#16, ps)')).toMatchObject({ kind: 'TypeExpr', type: { kind: 'PrimitiveType', max: 16n } })
       expect(firstArg('apply((u32) -> u32, f)')).toMatchObject({ kind: 'TypeExpr', type: { kind: 'FuncType' } })
       expect(firstArg('apply(u32 -> u32, f)')).toMatchObject({ kind: 'TypeExpr', type: { kind: 'FuncType' } })
     })

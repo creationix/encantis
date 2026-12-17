@@ -4742,6 +4742,18 @@ describe('typed constants give a range (#194)', () => {
     expect(errs('func f(s: []u32#4) -> []u8 => s')).toEqual(['cannot assign []u32#4 to []u8'])
   })
 
+  test('a bound is exact however large: 2^53 + 1, 2^63 + 1, 2^64 + 1', () => {
+    expect(errs('func f(x: u64#9007199254740993) -> u64#9007199254740992 => x')).toEqual(['cannot assign u64#9007199254740993 to u64#9007199254740992'])
+    expect(errs('func f(x: u64#9007199254740992) -> u64#9007199254740993 => x')).toEqual([])
+    expect(errs('func f(x: u64#9223372036854775809) -> i64 => x')).toEqual(['cannot assign u64#9223372036854775809 to i64'])
+    expect(errs('func f(x: u64#9223372036854775808) -> i64 => x')).toEqual([])
+    expect(errs('func f(x: u128#18446744073709551617) -> u64 => x')).toEqual(['cannot assign u128#18446744073709551617 to u64'])
+    expect(errs('func f(x: u128#18446744073709551616) -> u64 => x')).toEqual([])
+    // One below the width is a range of its own, not the plain type
+    expect(errs('func f(x: u64) -> u64#18446744073709551615 => x')).toEqual(['cannot assign u64 to u64#18446744073709551615'])
+    expect(errs('func f(x: u64#18446744073709551616) -> u64 => x')).toEqual([])
+  })
+
   test('members agree by widening: a range never makes the agreed type narrower', () => {
     const typeOf = (params: string, value: string) => {
       const source = `func f(${params}) {\n  let v = ${value}\n}`

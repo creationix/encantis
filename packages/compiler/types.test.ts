@@ -146,6 +146,14 @@ describe('types', () => {
       // A ranged target holds its own range
       expect(typeAssignable(primitive('u8', 16), r('u32', 16))).toBe(true)
       expect(typeAssignable(primitive('u8', 16), r('u32', 17))).toBe(false)
+      // A bound is exact past 2^53: 2^63 + 1 is no i64's, 2^64 + 1 no u64's
+      expect(typeAssignable(primitive('u64', 2n ** 53n), primitive('u64', 2n ** 53n + 1n))).toBe(false)
+      expect(typeAssignable(primitive('i64'), primitive('u64', 2n ** 63n + 1n))).toBe(false)
+      expect(typeAssignable(primitive('i64'), primitive('u64', 2n ** 63n))).toBe(true)
+      expect(typeAssignable(primitive('u64'), primitive('u128', 2n ** 64n + 1n))).toBe(false)
+      expect(typeAssignable(primitive('u64'), primitive('u128', 2n ** 64n))).toBe(true)
+      expect(primitive('u64', 2n ** 64n - 1n).max).toBe(2n ** 64n - 1n)
+      expect(primitive('u64', 2n ** 64n).max).toBeUndefined()
       // No float takes part: a u64#256 is no f32, as a u64 is none
       expect(typeAssignable(primitive('f32'), r('u64', 256))).toBe(false)
       expect(typeAssignable(primitive('f64'), r('u32', 256))).toBe(true)

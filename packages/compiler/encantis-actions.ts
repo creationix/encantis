@@ -1037,7 +1037,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
   rangedUnsigned(unsignedType, _hash, bound) {
     const name = unsignedType.sourceString as AST.PrimitiveType['name']
     if (/^[0-9]/.test(bound.sourceString)) {
-      return { kind: 'PrimitiveType', name, max: parseInt(bound.sourceString, 10), span: span(this) } as AST.PrimitiveType
+      return { kind: 'PrimitiveType', name, max: BigInt(bound.sourceString), span: span(this) } as AST.PrimitiveType
     }
     return { kind: 'PrimitiveType', name, bound: identOrDef(bound.sourceString, span(bound)), span: span(this) } as AST.PrimitiveType
   },

@@ -670,7 +670,7 @@ export interface PrimitiveType extends BaseNode {
     | 'f32'
     | 'f64'
     | 'bool'
-  max?: number
+  max?: bigint
   // A bound written as a name or an expression (u32#n, u32#(n + 1)), for the
   // checker to compute; a bound written in digits is `max`.
   bound?: Expr

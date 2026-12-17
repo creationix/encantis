@@ -154,7 +154,7 @@ export function inClass(type: ResolvedType, c: TypeClass): boolean {
 export interface PrimitiveRT {
   kind: 'primitive'
   name: PrimitiveName
-  max?: number
+  max?: bigint
 }
 
 // Pointer type: *T or *mut T
@@ -347,9 +347,13 @@ export interface FieldPlace {
 */
 
 
-export function primitive(name: PrimitiveName, max?: number): PrimitiveRT {
+// A bound is kept exact, as a bigint: a u64#9223372036854775809 is no i64,
+// though the bound would round to 2^63 as a number.
+export function primitive(name: PrimitiveName, max?: number | bigint): PrimitiveRT {
   const result: PrimitiveRT = { kind: 'primitive', name }
-  if (max !== undefined && max !== Number(INT_BOUNDS[name]?.[1]) + 1) result.max = max
+  const bound = max === undefined ? undefined : BigInt(max)
+  const all = INT_BOUNDS[name]
+  if (bound !== undefined && (all === undefined || bound !== all[1] + 1n)) result.max = bound
   return result
 }
 
