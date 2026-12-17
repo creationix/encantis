@@ -1044,8 +1044,15 @@ describe('typecheck', () => {
 describe('globals', () => {
   const errs = (src: string) => checkModule(src).errors.map(e => e.message)
 
+  function initializers(source: string) {
+    const module = parse(source).module!
+    const result = typecheck(module)
+    expect(result.errors).toEqual([])
+    return module.decls.filter(d => d.kind === 'GlobalDecl').map(d => result.constants.get(d.value))
+  }
+
   test('an initializer is a constant the compiler can work out', () => {
-    const result = checkModule(`
+    const values = initializers(`
       def page = 64 * 1024
       data table = [1:u8, 2, 3]
       global size: u32 = 4 * page
@@ -1056,9 +1063,8 @@ describe('globals', () => {
       global base: [*]u8 = table
       global name: [*]u8 = "name"
     `)
-    expect(result.errors).toEqual([])
     // The values go to codegen by initializer, in the order written.
-    expect([...result.constants.values()].slice(0, 5)).toEqual([
+    expect(values.slice(0, 5)).toEqual([
       { kind: 'int', value: 262144n },
       { kind: 'float', value: 1.5 },
       { kind: 'int', value: 3n },
@@ -1069,7 +1075,7 @@ describe('globals', () => {
   })
 
   test('a constant is worked out in its type, as it would be at run time', () => {
-    const result = checkModule(`
+    const values = initializers(`
       def half = 7 / 2
       global real: f64 = 7 / 2
       global third: f32 = 1 / 3
@@ -1084,12 +1090,11 @@ describe('globals', () => {
       global single: f64 = 0.1:f32 + 0.2:f32
       global big: i64 = 1 << 40
     `)
-    expect(result.errors).toEqual([])
-    expect([...result.constants.values()]).toEqual([
+    expect(values).toEqual([
       // Integer constants stay integers: 7 / 2 is 3 where a float is wanted too.
-      { kind: 'int', value: 3n },
-      { kind: 'int', value: 0n },
-      { kind: 'int', value: 3n },
+      { kind: 'float', value: 3 },
+      { kind: 'float', value: 0 },
+      { kind: 'float', value: 3 },
       { kind: 'int', value: 3n },
       // Typed arithmetic is computed in its type (2.10).
       { kind: 'int', value: 255n },
@@ -2572,7 +2577,7 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f() { let v = -9223372036854775809 }`)).toEqual(['cannot assign int(-9223372036854775809) to i64'])
     expect(errs(`func f() { let v = 18446744073709551615 }`)).toEqual([])
     expect(errs(`func f() { let v = 9223372036854775808 }`)).toEqual([])
-    expect(errs(`func f() { let v = 1 << 64 }`)).toEqual(['cannot assign int(18446744073709551616) to i64'])
+    expect(errs(`func f() { let v = 2 << 63 }`)).toEqual(['cannot assign int(18446744073709551616) to i64'])
     expect(errs(`global g = 10000000000 * 10000000000`)).toEqual(['cannot assign int(100000000000000000000) to i64'])
     expect(errs(`func f() { let v = 18446744073709551615:u64 }`)).toEqual([])
     // As an f64, an integer branch has to be one exactly.
@@ -2609,7 +2614,13 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f() -> u32 => max((60 >> 64, 0).0, 1)`)).toEqual(['shift count 64 is not below the width of i64, 64 bits'])
     expect(errs(`func f(a: u8) -> u8 => (a, 2).0`)).toEqual([])
     expect(errs(`def k = (x: 1, y: 2).y\nfunc f(a: u8) -> u8 => a | (1, 1).1 | k`)).toEqual([])
-    expect(errs(`func f(a: u8) -> u8 => (1 << 64, a).1`)).toEqual(['cannot assign int(18446744073709551616) to i64'])
+    expect(errs(`func f(a: u8) -> u8 => (2 << 63, a).1`)).toEqual(['cannot assign int(18446744073709551616) to i64'])
+  })
+
+  test('nested tuple fields reuse the value of the selected element', () => {
+    let value = '1'
+    for (let i = 0; i < 40; i++) value = `(${value}, 1).0`
+    expect(errs(`def k = ${value}\nfunc f() -> u8 => k`)).toEqual([])
   })
 
   test('an if of constants takes the type it is used as where that holds each branch', () => {
@@ -3052,9 +3063,9 @@ describe('builtins', () => {
     expect(types('', 'nearest(2.5)')).toEqual(['f64', 'f64'])
     expect(types('', 'copysign(5.0, -1.0)')).toEqual(['f64', 'f64'])
     // abs, min and max of constants are constants (2.10), of the default type as a let's value;
-    // of floats they are computed in it, as operators of floats are
-    expect(types('', 'min(3.0, 5.0)')).toEqual(['f64', 'f64'])
-    expect(types('', 'abs(-5.5)')).toEqual(['f64', 'f64'])
+    // folded calls need no wasm builtin instruction
+    expect(types('', 'min(3.0, 5.0)')).toEqual([undefined, 'f64'])
+    expect(types('', 'abs(-5.5)')).toEqual([undefined, 'f64'])
     expect(types('', 'abs(-5)')).toEqual([undefined, 'i32'])
     expect(types('', 'max(1, 2)')).toEqual([undefined, 'i32'])
     expect(types('', 'max(1, 5000000000)')).toEqual([undefined, 'i64'])
@@ -5152,13 +5163,18 @@ describe('a variable with no type written', () => {
   test('a destination only widens: it never changes how a value is computed', () => {
     expect(errs('func f(a: u8, b: u8) -> u32 => a + b')).toEqual([])
     expect(typeOf('func f(a: u8, b: u8) -> u32 {\n let s = a + b\n return s\n}', 's')).toBe('u8')
-    expect(typeOf('func f(a: u8, b: u8) -> f64 {\n let m = (a + b) / 2.0\n return m\n}', 'm')).toBe('f64')
+    expect(typeOf('func f(a: u8, b: u8) -> f64 {\n let m = (a + b) / 2.0\n return m\n}', 'm')).toBe('f32')
     expect(errs('func f(a: u8, b: u8) -> f64 => (a / b) as f64')).toEqual([])
     expect(errs('func f(a: u32) -> u8 => a')).toEqual(['cannot assign u32 to u8'])
   })
 
   test('operands meet at the join of their types', () => {
     const of = (expr: string) => typeOf(`func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }\nfunc f(a: u8, s: i8, b: u16, c: u32, i: i32, x: f32, p: bool) {\n let v = ${expr}\n}`, 'v')
+    expect(of('[a, 300, -1]')).toBe('[3]i16')
+    expect(of('[a, -1, 300]')).toBe('[3]i16')
+    expect(of('[i, c, 1.5]')).toBe('[3]f64')
+    expect(of('copysign(i, c)')).toBe('f64')
+    expect(of('copysign(a, 0.5)')).toBe('f32')
     expect(of('a + s')).toBe('i16')
     expect(of('c + i')).toBe('i64')
     expect(of('min(a, b)')).toBe('u16')

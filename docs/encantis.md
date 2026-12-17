@@ -3689,14 +3689,14 @@ func f() -> f64 => 1.0e309
 
 <!-- spec:end -->
 
-A constant expression with a float literal anywhere in it is a float constant. Each of its float steps is done in the float type and takes the nearest value, as a float constant does, and no such step is checked. What has to be exact is each integer in it: each integer literal on its own, also inside the `def`s it uses, and each operation on integer constants alone, which is integer arithmetic (below) whose value then meets the float type. So where an `f32` is wanted, `1.0 + 16777216` is accepted although the sum rounds to 2^24, and so is `1.0 * 8388608 * 4`, whose steps are both `f32` ones, while `1.0 * (8388608 * 4)` is refused: `8388608 * 4` is the integer 33554432, which is no `f32` constant. A constant expression of integers alone is checked by the rule below, also where it meets a float type:
+A constant expression with a float literal anywhere in it is a float constant. The compiler computes it in `f64` and rounds the result once to its type. What has to be exact is each integer in it: each integer literal on its own, also inside the `def`s it uses, and each operation on integer constants alone, which is integer arithmetic (below) whose value then meets the float type. So where an `f32` is wanted, `1.0 + 16777216` is accepted although the sum rounds to 2^24, and so is `1.0 * 8388608 * 4`, whose two integer operands both fit, while `1.0 * (8388608 * 4)` is refused: `8388608 * 4` is the integer 33554432, which is no `f32` constant. A constant expression of integers alone is checked by the rule below, also where it meets a float type:
 
 <!-- spec:begin compile -->
 
 ```ents
 def big = 33554432
 
-func e() -> f32 => 1.0 * 8388608 * 4     // OK: each literal is exact, each step an f32 one
+func e() -> f32 => 1.0 * 8388608 * 4     // OK: each integer operand is exact
 func f() -> f32 => 1.0 * big             // ERROR: 33554432 is no f32 constant
 func g() -> f32 => 16777216 + 1          // ERROR: integers alone: the sum is checked
 func h() -> f32 => 1.0 * (8388608 * 4)   // ERROR: so is the integer product
@@ -3710,13 +3710,13 @@ cannot assign int(33554432) to f32
 
 <!-- spec:end -->
 
-**Integer constants stay integers.** An operator whose operands are integer constants is integer arithmetic, whatever type its result then meets: `7 / 2` is 3 everywhere, and where an `f64` is wanted it is 3 converted, 3.0. `7 % 2` there is 1.0. It is computed exactly (below), and only the result meets the float type, as a whole. A float literal makes a float operation only of the operator it is an operand of: `1.0 + 7 / 2` is 4.0, `7.0 / 2` is 3.5, and in `7 / 2 == 3.5` the integer 3 meets the float 3.5, which it is not. There is one exception to a constant taking the type of the operand beside it: a float literal beside an integer value makes the operation an `f64` one, if the integer widens to `f64`, also where an `f32` is wanted: with `k: u8`, `k * 0.5` returned as an `f32` is `cannot assign f64 to f32`, so write `k * 0.5:f32` (beside an `f32` value, `x * 0.5`, the literal is an `f32`):
+**Integer constants stay integers.** An operator whose operands are integer constants is integer arithmetic, whatever type its result then meets: `7 / 2` is 3 everywhere, and where an `f64` is wanted it is 3 converted, 3.0. `7 % 2` there is 1.0. It is computed exactly (below), and only the result meets the float type, as a whole. A float literal makes a float operation only of the operator it is an operand of: `1.0 + 7 / 2` is 4.0, `7.0 / 2` is 3.5, and in `7 / 2 == 3.5` the integer 3 meets the float 3.5, which it is not. A float literal beside a typed integer joins it at the narrowest float that holds every value of the integer type. With `k: u8`, `k * 0.5` is an `f32`. With `k: i32` it is an `f64`.
 
 <!-- spec:begin compile -->
 
 ```ents
 func third() -> f32 {
-  let x: f32 = 1.0 / 3       // an f32 division of two f32 constants
+  let x: f32 = 1.0 / 3       // rounded once to f32
   return x
 }
 
@@ -3727,7 +3727,7 @@ func big() -> i64 {
 
 func halves(n: i32) -> f64 => n * 0.5    // 0.5 is an f64, and n widens to it
 
-test "a constant is computed in the type it meets" {
+test "a constant takes the type it meets" {
   assert third() == 1.0:f32 / 3.0:f32
   assert big() == 5000000001
   assert halves(5) == 2.5
@@ -3903,7 +3903,7 @@ test "constant branches take the default that holds them all" {
 
 <!-- spec:end -->
 
-An integer constant with no type that fits neither an `i64` nor a `u64` has no default: `let d = 99999999999999999999` is `cannot assign int(99999999999999999999) to i64`, and so is a constant expression with such a value (`let e = 1 << 64`). The fix is a type: `let x: u128 = 18446744073709551616`. One from 2^63 to 2^64 − 1 is a `u64`. Nor have branches of which one is negative and another past an `i64`: `if c { -1 } else { 18446744073709551615 }` needs a type that holds both.
+An integer constant with no type that fits neither an `i64` nor a `u64` has no default: `let d = 99999999999999999999` is `cannot assign int(99999999999999999999) to i64`, and so is a constant expression with such a value (`let e = 2 << 63`). The fix is a type: `let x: u128 = 18446744073709551616`. One from 2^63 to 2^64 − 1 is a `u64`. Nor have branches of which one is negative and another past an `i64`: `if c { -1 } else { 18446744073709551615 }` needs a type that holds both.
 
 <!-- spec:begin compile -->
 
@@ -3912,7 +3912,7 @@ global g = 10000000000 * 10000000000
 
 func f() -> i64 {
   let a = 18446744073709551616
-  let b = 1 << 64
+  let b = 2 << 63
   return 0
 }
 ```
@@ -4501,7 +4501,7 @@ test "a def is its value at each use" {
 
 <!-- spec:end -->
 
-A typed `def` laid out in memory is its value in its type, then widened: `def tenth = 0.1:f32` in an `f64` of `data` is the `f32` nearest 0.1, widened, as it is in code, not the `f64` nearest 0.1. So is `-tenth`, so is a literal typed `f32` (`0.1:f32`, `(0.1:f32):f64`), so is an `f64` def whose value is one (`def wide = tenth:f64`), and so is data that is the one number (`data one: *f64 = tenth`). Each `data` of a number is a block of its own type, also where two of them are one def's value. An `f32` constant is the `f32` nearest the number written, ties to even, in code and in data alike: 1.0000000596046448 is just past halfway between 1 and the next `f32`, so it is the next, though the `f64` nearest it is that halfway point. Cast, the number is that `f64`, which the cast rounds as at run time: `1.0000000596046448 as f32` is 1, in a global and in data as in code. The integer 0 written as a float (`def z = 0:f32`, or of a type that names one) negated is the float -0, as `-t` is for a variable `t` that holds 0, also as data of its own (`data nz: *f32 = -z`). So is an untyped `def k = 0` negated where a float is wanted, `-k`, as `-(0)` is (only a literal written with its sign, `-0`, is the integer 0), and two integers divided where the quotient is a float are divided as floats: `1:f32 / 0` is infinity, and so is `def m = 1:f64 / 0`.
+A typed `def` laid out in memory is its value in its type, then widened: `def tenth = 0.1:f32` in an `f64` of `data` is the `f32` nearest 0.1, widened, as it is in code, not the `f64` nearest 0.1. So is `-tenth`, so is a literal typed `f32` (`0.1:f32`, `(0.1:f32):f64`), so is an `f64` def whose value is one (`def wide = tenth:f64`), and so is data that is the one number (`data one: *f64 = tenth`). Each `data` of a number is a block of its own type, also where two of them are one def's value. An `f32` constant is the `f32` nearest the number written, ties to even, in code and in data alike: 1.0000000596046448 is just past halfway between 1 and the next `f32`, so it is the next, though the `f64` nearest it is that halfway point. Cast, the number is that `f64`, which the cast rounds as at run time: `1.0000000596046448 as f32` is 1, in a global and in data as in code. The integer 0 written as a float (`def z = 0:f32`, or of a type that names one) negated is the float -0, as `-t` is for a variable `t` that holds 0, also as data of its own (`data nz: *f32 = -z`). With an untyped `def k = 0`, `-k` is the integer 0, which becomes positive zero where a float is wanted. A typed float operand makes division a float operation. For example, `1:f32 / 0` is infinity, and so is `def m = 1:f64 / 0`.
 
 <!-- spec:begin compile -->
 
@@ -4550,9 +4550,9 @@ test "an f32 def widens from its own type, in data as in code" {
   assert tied() == 1.0
   assert (nz as *u32).* == 0x80000000
   assert (nzs as *u32).* == 0x80000000
-  assert (nought_neg as *u64).* == 0x8000000000000000
+  assert (nought_neg as *u64).* == 0
   let back: f64 = -nought
-  assert 1.0 / back < 0.0
+  assert 1.0 / back > 0.0
   assert m > 1000000.0
   assert past[0] == passed()
   assert passed() == 1.00000011920928955078125
@@ -4564,7 +4564,7 @@ test "an f32 def widens from its own type, in data as in code" {
 
 <!-- spec:end -->
 
-An `f32` worked out from an expression, `(16777217.0 + 0.1):f32`, is computed in `f32` step by step, in code and wherever it is laid out in data: as an element, repeated or in a row of an array of arrays, never from the `f64` value of the expression rounded once:
+The constant expression `(16777217.0 + 0.1):f32` is computed in `f64` and rounded once to `f32`. Code and data use that same value, including in a repeated element or a row of an array.
 
 <!-- spec:begin compile -->
 
@@ -4575,8 +4575,8 @@ data table: *[1][2]f64 = [[(16777217.0 + 0.1):f32, 0.0]]
 
 func code() -> f64 => (16777217.0 + 0.1):f32
 
-test "an f32 expression is computed in f32, in data as in code" {
-  assert code() == 16777216.0
+test "a float constant rounds once, in data as in code" {
+  assert code() == 16777218.0
   assert flat[0] == code()
   assert rep[0] == code()
   assert table[0][0] == code()
@@ -4960,10 +4960,10 @@ tuple has 3 fields, but pattern has 2
 
 **How an expression gets its type.** An expression's type comes from its operands alone, from the bottom up: where its value goes never changes it. So the order of statements says nothing about a type, and a function means the same with every type the compiler worked out written in. There are four rules, each told in full where it belongs:
 
-- **A value is typed or a constant.** Typed are a parameter, a variable, a field, a typed literal (`1:u8`), a cast and a call's result. A constant is a literal with no type, a `def` of one, or an operator, `abs`, `min` or `max` on these alone (`def k = (7).abs()` and `def k = min(3, 7)` are constants). A cast of a constant is a constant of the cast's type, as a typed literal is (`0.5 as u32` is the `u32` 0). A field of a tuple written out is that element: `(1, 2).0` is the constant 1, and `(x, 2).0` with `x: u8` is a `u8`. Two values are **typed as a constant, but are not one**, as their value is known only when the program runs: an `if` (or an `if let` chain) whose branches are all constants, and a constant field of a tuple whose other elements are not all constants, such as `(1, tick()).0` (the tuple still runs, its elements in order, and only the field's value is used). A type such a value is given has to hold it, every branch of an `if` (`if p { 1 } else { 300 }` is no `u8`); beside a typed operand it joins as the narrowest type that holds it; and with nothing typed it takes the default a lone constant would, one that holds every branch: an `i32`, an `i64` or `u64` where a branch needs one, an `f64` where one is a float, its branches with it. So an operator on it with constants alone is an operation in that default (`(if p { 0.5 } else { 1.5 }) + 1.0` is an `f64` sum): nothing is folded through it, and it is never a known divisor. An `elif` chain is one `if` over all of its branches. Any other call is a call, and typed (`id(1)` of a generic `id` is an `i32`).
-- **Operands decide.** The two operands of an arithmetic, bitwise or comparison operator, the operands of `min` and `max`, the branches of an `if` that nothing gives a type, the elements of an array literal that nothing gives a type, and the arguments given for one type parameter of a generic meet at the **join** of their types, the narrowest type that holds every value of each: a `u8` and a `u16` at `u16`, a `u8` and an `i8` at `i16`, a `u32` and an `i32` at `i64`, and an integer and a float at the narrowest float that holds the integer exactly (a `u8` and an `f32` at `f32`, an `i32` and an `f32` at `f64`). Types with no join (an `i32` and a `u64`, a 64-bit integer and a float) are an error that says to write a type: `mismatched operands for '<': i32 and u64 (no type holds both: write a type, as in x as T)`. That type is the result's (`bool` for a comparison). A shift has the type of its left operand, a unary operator its operand's, and a float builtin of an integer is an `f64` ([2.10](#implicit-widening), [4.2](#42-bitwise-operators), [10.1](#101-numeric-builtins)).
+- **A value is typed or a constant.** A parameter, a variable, a field and an ordinary call's result have types. A typed literal (`1:u8`) or a cast of a constant (`0.5 as u32`) has the written type and a known value, here the `u8` 1 or the `u32` 0. An untyped constant is a literal with no type, a `def` of one, or an operator, `abs`, `min` or `max` on these alone (`def k = (7).abs()` and `def k = min(3, 7)` are constants). A field of a tuple written out is that element at any depth. It folds when every element has a known value, including typed literals and casts of constants. For example, `(1, 2).0` is the constant 1, and `(x, 2).0` with `x: u8` is a `u8`. Two values are **typed as a constant, but are not one**, as their value is known only when the program runs: an `if` (or an `if let` chain) whose branches are all constants, and a constant field of a tuple whose other elements are not all constants, such as `(1, tick()).0` (the tuple still runs, its elements in order, and only the field's value is used). A type such a value is given has to hold it, every branch of an `if` (`if p { 1 } else { 300 }` is no `u8`); beside a typed operand it joins as the narrowest type that holds it; and with nothing typed it takes the default a lone constant would, one that holds every branch: an `i32`, an `i64` or `u64` where a branch needs one, an `f64` where one is a float, its branches with it. So an operator on it with constants alone is an operation in that default (`(if p { 0.5 } else { 1.5 }) + 1.0` is an `f64` sum): nothing is folded through it, and it is never a known divisor. An `elif` chain is one `if` over all of its branches. Any other call is a call, and typed (`id(1)` of a generic `id` is an `i32`).
+- **Operands decide.** The two operands of an arithmetic, bitwise or comparison operator, the operands of `min` and `max`, the branches of an `if` that nothing gives a type, the elements of an array literal that nothing gives a type, and the arguments given for one type parameter of a generic meet at the **join** of their types, the narrowest type that holds every value of each: a `u8` and a `u16` at `u16`, a `u8` and an `i8` at `i16`, a `u32` and an `i32` at `i64`, and an integer and a float at the narrowest float that holds the integer exactly (a `u8` and an `f32` at `f32`, an `i32` and an `f32` at `f64`). Types with no join (an `i32` and a `u64`, a 64-bit integer and a float) are an error that says to write a type: `mismatched operands for '<': i32 and u64 (no type holds both: write a type, as in x as T)`. The join considers the whole set at once. It holds both ends of every integer range. With a float in the set, even a float constant, it is the narrowest float that holds every integer exactly and every typed float. That type is the result's (`bool` for a comparison). A shift has the type of its left operand, a unary operator its operand's, and a float builtin of an integer is an `f64` ([2.10](#implicit-widening), [4.2](#42-bitwise-operators), [10.1](#101-numeric-builtins)).
 - **Destinations only widen.** A `let` with a type, an assignment, an argument, a returned value and a field of a constructor widen the value they are given ([Implicit Widening](#implicit-widening)), and never change how it was computed: `func sum(a: u8, b: u8) -> u32 => a + b` adds as `u8`, and wraps, before it widens. The branches of an `if` with a typed one join as operands do: a number type given to the `if` does not reach them. An array literal given a type gives it to each element. Narrowing is a cast, and a cast converts the value its operand has: `(a / b) as f64` is an integer division.
-- **Constants are exact.** A constant expression is computed exactly, as one value, integer division staying integer (`7 / 2` is 3), and has no type until it meets one. At a typed destination it is a value of that type if the type holds it, and an error if not: `let x: u8 = 100 + 50` is 150, while `let x: u8 = 200 + 100` is `cannot assign int(300) to u8`. Among operands it joins by its value: one the join of the others holds adds nothing (`a + 1` with `a: u8` is a `u8` sum), and one it does not hold widens the join to the narrowest type that holds it too (`a * 256` is a `u16` product, `a < 300` compares as `u16`s, `if p { a } else { -1 }` is an `i16`, and `min(b, -100)` with `b: u16` an `i32`). With nothing typed it takes its default: an `i32`, an `i64` or `u64` where its value needs one, or an `f64` ([Comptime Literal Promotion](#comptime-literal-promotion)). So `1 << n` with a `n` known at run time is an `i32` shift: write `1:u32 << n` for a `u32` one. There are no bit patterns: `~7` is -8, so `x & ~7` with `x: u32` is an `i64`; write `x & ~7:u32`. A constant is wrong only as a zero divisor, as a shift count that is negative or at or past the width of the type it gets (in a shift of constants, at or past 64), as a float cast to an integer type that does not hold it (`(-1.5) as u32` and `300.5 as u8`, as in Go: at run time the conversion would trap or wrap), or where its value does not fit. An operator of typed operands, typed literals too, is no exact constant: it is computed in its type and wraps, so `200:u8 + 100:u8` is 44.
+- **Constants are exact.** A constant expression has one value and no type until it meets one. Integer constants are computed exactly, with integer division (`7 / 2` is 3). A float constant expression is computed in `f64`, rounded once to its type. At a typed destination it is a value of that type if the type holds it, and an error if not: `let x: u8 = 100 + 50` is 150, while `let x: u8 = 200 + 100` is `cannot assign int(300) to u8`. Among operands it joins by its value: one the join of the others holds adds nothing (`a + 1` with `a: u8` is a `u8` sum), and one it does not hold widens the join to the narrowest type that holds it too (`a * 256` is a `u16` product, `a < 300` compares as `u16`s, `if p { a } else { -1 }` is an `i16`, and `min(b, -100)` with `b: u16` an `i32`). With nothing typed it takes its default: an `i32`, an `i64` or `u64` where its value needs one, or an `f64` ([Comptime Literal Promotion](#comptime-literal-promotion)). So `1 << n` with a `n` known at run time is an `i32` shift: write `1:u32 << n` for a `u32` one. There are no bit patterns: `~7` is -8, so `x & ~7` with `x: u32` is an `i64`; write `x & ~7:u32`. A constant is wrong only as a zero divisor, as a shift count that is negative or at or past the width of the type it gets (in a shift of constants, at or past 64), as a float cast to an integer type that does not hold it (`(-1.5) as u32` and `300.5 as u8`, as in Go: at run time the conversion would trap or wrap), or where its value does not fit. An operator of typed operands, typed literals too, is no exact constant: it is computed in its type and wraps, so `200:u8 + 100:u8` is 44.
 
 The editor shows the type of each name bound with none written (a `let`'s, by position or by field, a `for`'s, an `if let`'s, an untyped `global`'s or `data`'s), as an inlay hint after the name, and hover says the same. Written in, the hints give the same program: the compiler's tests write them into every example and compare the wasm. A hint is the type as it is written where the name is bound: where a name in scope there hides a function the type is given (a parameter `hash`, for `Box(u32, hash)`) and the module has no other name for it, there is no hint, since the struct written out would be another type.
 
@@ -5125,7 +5125,7 @@ func tick() -> i32 {
 }
 func once(x: u8) -> u8 => x + (1, tick()).0          // a u8 sum: tick() runs
 func widened() -> f64 => (min(1, 1), tick()).0      // 1.0: tick() runs
-func rounded() -> f32 => abs(16777216.0 + 1.0 - 16777216.0)   // f32 steps: 0
+func rounded() -> f32 => abs(16777216.0 + 1.0 - 16777216.0)   // rounded once: 1
 def top = 1:u128 << 100                             // a u128 shift, in its width
 func idle(p: bool) -> i32 {
   if p { 1 } else { 3000000000 }                    // i64s, both: the default that holds them
@@ -5149,8 +5149,53 @@ test "a constant is exact, and takes the type it meets" {
   assert x == 150 && h == 3.0 && s == 16 && t == 7 && k == 9 && z == 0 && n == 1
   assert flag(true) == 1 && bump(255, false) == 555 && first(4) == 5
   assert once(1) == 2 && ticks == 1 && widened() == 1.0 && ticks == 2
-  assert rounded() == 0.0 && top >> 100 == 1 && idle(true) == 0
+  assert rounded() == 1.0 && top >> 100 == 1 && idle(true) == 0
   assert split(8, false) == 4 && mixed(-1, 4000000000, 0.5) == 4000000000.0
+}
+
+def magnitude = (1.0).abs()
+global same: f32 = abs(16777216.0 + 1.0 - 16777216.0)
+func direct() -> f32 => 16777216.0 + 1.0 - 16777216.0
+func wider(x: f64) -> f64 => max(x, 1 + 2)
+func sign(x: i32, y: u32) -> f64 => copysign(x, y)
+def known = ((1, 200:u32), 300 as u8).0.0
+func nested(x: u8) -> i64 => ((1, x), x).0.0
+func effect() -> i64 => ((1, tick()), tick()).0.0
+
+test "one folded value, and a tuple runs its other elements once" {
+  assert direct() == 1.0 && rounded() == direct() && same == direct()
+  assert magnitude == 1.0 && (1).max(2.0) == 2.0
+  max(1.0, 1)
+  assert wider(2.0) == 3.0 && sign(-7, 1) == 7.0
+  assert known == 1 && nested(2) == 1
+  ticks = 0
+  assert effect() == 1 && ticks == 2
+}
+
+func bounds(x: u8, p: bool, q: bool) -> i16 {
+  let a = if p { x } elif q { 300 } else { -1 }
+  let b = if p { x } elif q { -1 } else { 300 }
+  return a + b
+}
+func floating(x: i32, y: u32, p: bool, q: bool) -> f64 {
+  let v = if p { x } elif q { y } else { 1.5 }
+  return v
+}
+data entries = [1, 2]
+func proven() -> i32 => entries[(abs(16777216.0 + 1.0 - 16777216.0):f32) as u32]
+func at(p: bool) -> i32 => entries[if p { -2 } else { 1 }] ?? 0
+func passes(p: bool) -> i32 {
+  let n = 0
+  for _ in (if p { -2 } else { 1 }) { n += 1 }
+  return n
+}
+
+test "all operands join at once and both ends of a range count" {
+  assert bounds(255, true, false) == 510 && bounds(1, false, true) == 299
+  assert floating(-1, 4000000000, false, true) == 4000000000.0
+  assert floating(-1, 0, false, false) == 1.5
+  assert proven() == 2 && at(true) == 0 && at(false) == 2
+  assert passes(true) == 0 && passes(false) == 1
 }
 
 test "a constant the other operand does not hold widens the join" {
@@ -7056,9 +7101,9 @@ integer '%' by zero: it always traps
 integer '/=' by zero: it always traps
 integer '/' by zero: it always traps
 integer '%' by zero: it always traps
+integer '/' by zero: it always traps
+integer '/' by zero: it always traps
 integer '/' by zero: it always traps, in part(n = 0)
-integer '/' by zero: it always traps
-integer '/' by zero: it always traps
 ```
 
 <!-- spec:end -->

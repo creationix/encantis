@@ -239,7 +239,7 @@ describe('expression codegen', () => {
     })
 
     test('float addition', () => {
-      expect(exprWat('1.0 + 2.0')).toBe('(f64.add (f64.const 1) (f64.const 2))')
+      expect(exprWat('1.0 + 2.0')).toBe('(f64.const 3)')
     })
 
     test('nested operations', () => {
@@ -497,7 +497,7 @@ describe('expression codegen', () => {
     })
 
     test('a constant is emitted in the type it is used as', () => {
-      expect(funcWat('func f() -> f32 { let x: f32 = 1.0 / 3\n return x }')).toContain('(f32.div (f32.const 1) (f32.const 3))')
+      expect(funcWat('func f() -> f32 { let x: f32 = 1.0 / 3\n return x }')).toContain('(f32.const 0.3333333432674408)')
       expect(funcWat('func f(n: i64) -> i64 => n + 2 * 3')).toContain('(i64.add (local.get $n) (i64.const 6))')
       expect(funcWat('func f(x: f64) -> bool => x > 0')).toContain('(f64.gt (local.get $x) (f64.const 0))')
     })
@@ -537,8 +537,8 @@ describe('expression codegen', () => {
       expect(funcWat('func f(m: u8) -> u8 => max(m, abs(3))')).toContain('(select (local.get $m) (i32.const 3) (i32.gt_u (local.get $m) (i32.const 3)))')
       expect(funcWat('func f(m: u32) -> u32 => min(m, max(1, 3))')).toContain('(i32.const 3)')
       // and an operation of constants under a cast: its value in its default type
-      expect(funcWat('func f() -> u8 => (~(1 - 18446744073709551615)) as u8')).toContain('(i32.wrap_i64 (i64.const 18446744073709551613))')      // of floats, computed in the type taken, as operators of floats are
-      expect(funcWat('func f() -> f32 => abs(16777216.0 + 1.0 - 16777216.0)')).toContain('(f32.abs (f32.sub (f32.add (f32.const 16777216) (f32.const 1)) (f32.const 16777216)))')
+      expect(funcWat('func f() -> u8 => (~(1 - 18446744073709551615)) as u8')).toContain('(i32.wrap_i64 (i64.const 18446744073709551613))')
+      expect(funcWat('func f() -> f32 => abs(16777216.0 + 1.0 - 16777216.0)')).toContain('(f32.const 1)')
     })
 
     test('a field of a tuple that runs runs it, widened to the type it takes', () => {
@@ -882,6 +882,25 @@ async function run(code: string): Promise<Record<string, (...args: number[]) => 
   const { instance } = await WebAssembly.instantiate(buffer, {})
   return instance.exports as Record<string, (...args: number[]) => unknown>
 }
+
+test('folded operands, float builtins and nested tuple fields validate and run', async () => {
+  const e = await run(`
+    export func wider(x: f64) -> f64 => max(x, 1 + 2)
+    export func sign(x: i32, y: u32) -> f64 => copysign(x, y)
+    export func nested(x: u8) -> i64 => ((1, x), x).0.0
+    export func through(x: u8) -> i64 => (((1, x), x).0, x).0.0
+    export func method() -> f64 { return (1).min(2.0) }
+    export func mixed() -> f32 => 1 + (1).min(0.25)
+    export func idle() { max(1.0, 1) }
+  `)
+  expect(e.wider(2)).toBe(3)
+  expect(e.sign(-7, 0xffffffff)).toBe(7)
+  expect(e.nested(2)).toBe(1n)
+  expect(e.through(2)).toBe(1n)
+  expect(e.method()).toBe(1)
+  expect(e.mixed()).toBe(1.25)
+  e.idle()
+})
 
 describe('an if of constants that nothing types', () => {
   test('takes its default, every branch with it, and validates', async () => {
@@ -3315,8 +3334,8 @@ describe('builtin codegen', () => {
       expect(body('func f(x: i64, p: *[4]i32) -> i64 => max(x, p.len)'))
         .toBe('(select (local.get $x) (i64.extend_i32_u (i32.const 4)) (i64.gt_s (local.get $x) (i64.extend_i32_u (i32.const 4))))')
       expect(body('func f(x: f64, p: *[4]i32) -> f64 => min(p.len, x)')).toBe('(f64.min (f64.convert_i32_u (i32.const 4)) (local.get $x))')
-      // abs of a u32 is the u32 itself
-      expect(body('func f(p: *[4]i32) -> i64 => abs(p.len)')).toBe('(i64.extend_i32_u (i32.const 4))')
+      // A folded value widens as a constant.
+      expect(body('func f(p: *[4]i32) -> i64 => abs(p.len)')).toBe('(i64.const 4)')
     })
 
     test('the literal branches of an if operand take its type, and it is widened as a whole', () => {
@@ -3513,7 +3532,7 @@ describe('module codegen', () => {
     `)
     // What 0.2.1 emitted for these, when the cast left the wasm value alone.
     expect(wat).toContain('(global $same (mut i32) (i32.const 5))')
-    expect(wat).toContain('(global $bits (mut i32) (i32.const -1))')
+    expect(wat).toContain('(global $bits (mut i32) (i32.const 4294967295))')
     expect(wat).toContain('(global $real (mut f64) (f64.const 1.5))')
     expect(wat).toContain('(global $named (mut i32) (i32.const 7))')
     expect(wat).toContain('(global $size (mut i32) (i32.const 12))')

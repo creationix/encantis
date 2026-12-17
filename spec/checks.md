@@ -241,7 +241,7 @@ mismatched operands for '==': i64 and f32
 mismatched operands for '*': i64 and f64
 ```
 
-A constant is computed exactly, as one value. Given to a place with a type it has to be a value of that type. Beside a typed operand it takes the operand's type where that holds its value, and otherwise widens the join, as the narrowest type that holds its value would. A float literal beside an integer makes the operation an `f64` one.
+A constant is computed exactly, as one value. Given to a place with a type it has to be a value of that type. Beside a typed operand it takes the operand's type where that holds its value, and otherwise widens the join, as the narrowest type that holds its value would. A float literal beside a typed integer joins it at the narrowest float that holds the integer exactly.
 
 ```ents
 func a(x: f64) -> bool => x > 0
@@ -269,7 +269,7 @@ A constant the other operand's type does not hold widens the operation, and one 
 func scaled(m: u8) -> u16 => m * 256
 func below(x: u8) -> bool => x < 300
 func minus(x: u8) -> i16 => x + -1
-func signed(i: i32) -> i64 => i + 3000000000
+func signed(i: i32) -> i64 => i + 5000000000
 func or_minus(x: u8, p: bool) -> i16 {
   let v = if p { x } else { -1 }
   return v
@@ -286,7 +286,7 @@ test "a constant that does not fit widens the join" {
   assert scaled(255) == 65280
   assert below(255)
   assert minus(0) == -1
-  assert signed(-1) == 2999999999
+  assert signed(-1) == 4999999999
   assert or_minus(7, false) == -1
   assert lowest(5) == -100
   assert pair(1) == 300
@@ -305,7 +305,6 @@ func c(x: u8) -> u8 {
   x += 300
   return x
 }
-func d(i: i32) -> i64 => i + 5000000000
 func e(w: u64) -> u64 => w + -1
 ```
 
@@ -313,7 +312,6 @@ func e(w: u64) -> u64 => w + -1
 cannot assign u16 to u8
 cannot assign int(300) to u8
 cannot assign int(300) to u8
-mismatched operands for '+': i32 and int(5000000000)
 mismatched operands for '+': u64 and int(-1)
 ```
 

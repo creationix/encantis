@@ -3454,7 +3454,7 @@ describe('nested functions: names, places and the editor (ninth review)', () => 
   // unknown name in a length) is still said, by the function's body, module
   // code or a later test (12.4)
   test('a refused test function\'s own type takes no error away for good', () => {
-    expect(errorsOf(`func Box(comptime T: type) -> type => (v: T, w: [sizeof(T) - 2]u8)
+    expect(errorsOf(`func Box(comptime T: type) -> type => (v: T, w: [(sizeof(T) as i32) - 2]u8)
 global f: u32 = 0
 export func get() -> u32 => f
 test "t" {

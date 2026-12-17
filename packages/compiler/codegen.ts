@@ -35,7 +35,7 @@ export interface CodegenContext {
   // Implicit widenings from the checker: expression → the wider type its
   // value is used as
   coercions: Map<AST.Expr, ResolvedType>
-  // The checker's value for each constant in a global's initializer
+  // Folded expressions and the scalar parts of constant initializers
   constants: Map<AST.Expr, ComptimeValue>
   // Symbol table from checker
   symbols: Map<string, CheckSymbol>
@@ -236,20 +236,10 @@ export function exprToWat(expr: AST.Expr, ctx: CodegenContext): string {
     while (bare.kind === 'CastExpr' || bare.kind === 'AnnotationExpr' || bare.kind === 'GroupExpr') bare = bare.expr
     if (isNoneLiteral(bare)) return noneOf(to)
   }
-  const wat = wideningOf(expr, ctx)(exprValueToWat(expr, ctx))
-  // A constant in a global's initializer has to be constant instructions.
-  // Where it isn't as written (1 + 1, an integer widened to a float), the
-  // checker has worked out its value. Parentheses have the value of what is
-  // inside them, which gives it already where that is where it widens.
-  const constant = ctx.constants.get(expr)
-  const type = constant && !CONSTANTS.test(wat) && valueType(expr, ctx)
-  return (constant && type && constantToWat(constant, type)) || wat
+  return wideningOf(expr, ctx)(exprValueToWat(expr, ctx))
 }
 
 const CONSTANT = /^\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\)$/
-// One constant instruction, or several: the parts of a value that takes more
-// than one wasm value (a u128 is two i64)
-const CONSTANTS = /^\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\)(?:\s+\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\))*$/
 
 // Every implicit widening happens here: the checker says which expressions
 // meet a wider type (as an operand, an argument, an initializer, a branch).
@@ -262,16 +252,18 @@ function wideningOf(expr: AST.Expr, ctx: CodegenContext): (wat: string) => strin
   // A ?*[N]T made a ?[]T is two i32s as the slice is, and still converted
   const toSlice = !!to && !!from && unwrap(to).kind === 'slice' && unwrap(from).kind === 'pointer'
   if (!to || !from || (!toSlice && typeToWasm(from).join() === typeToWasm(to).join())) return (wat) => wat
-  return (wat) => emitConversion(wat, from, to, ctx)
+  // A folded widening is itself a constant, as a global initializer requires.
+  const value = ctx.constants.get(expr)
+  const widened = value && constantToWat(value, to)
+  return widened ? () => widened : (wat) => emitConversion(wat, from, to, ctx)
 }
 
 function exprValueToWat(expr: AST.Expr, ctx: CodegenContext): string {
-  // A constant expression is emitted as its value (2.10), in the type it
-  // took: an operator, or abs, min or max, of constants alone
-  if (expr.kind === 'BinaryExpr' || expr.kind === 'UnaryExpr' || expr.kind === 'CallExpr') {
-    const value = ctx.constants.get(expr)
-    const type = value && (value.kind === 'int' || value.kind === 'float') ? valueType(expr, ctx) : undefined
-    const folded = value && type && RT.unwrap(type).kind === 'primitive' ? constantToWat(value, type) : null
+  // A fold has the expression's own type. Its caller applies wideningOf.
+  const value = ctx.constants.get(expr)
+  const type = value && lookupExprType(expr, ctx)
+  if (value && type) {
+    const folded = constantToWat(value, type)
     if (folded) return folded
   }
   // A place in memory reached through its address (p.items[i], &p.pos) is
@@ -2295,15 +2287,6 @@ function slicePartToWat(expr: AST.MemberExpr, idx: 0 | 1, ctx: CodegenContext): 
 
 function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
   const member = expr.member
-  // The length of an array literal ([1, 2].len) is the constant the checker
-  // worked out: nothing of the literal is evaluated.
-  const constant = member.kind === 'field' && member.name === 'len' ? ctx.constants.get(expr) : undefined
-  const type = constant && valueType(expr, ctx)
-  if (constant && type) {
-    const wat = constantToWat(constant, type)
-    if (wat) return wat
-  }
-
   if (member.kind === 'field' || member.kind === 'index') {
     // Struct field access: flatten to local.get with field suffix
     // Supports chained access: r.origin.x → local.get $r_origin_x

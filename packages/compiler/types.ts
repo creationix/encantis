@@ -228,6 +228,8 @@ export interface ComptimeIntRT {
 export interface ComptimeFloatRT {
   kind: 'comptime_float'
   value: number
+  // The integer operand of greatest magnitude, which must fit exactly.
+  integer?: bigint
   // The f32 nearest the decimals written, where it is not the f32 nearest
   // `value` (the parser's correction, ast.ts)
   f32?: number
@@ -1308,26 +1310,28 @@ export function typeAssignable(target: ResolvedType, source: ResolvedType): bool
   return result.compatible && result.lossiness === 'lossless'
 }
 
-// The join of two types (2.10): the narrowest type that holds every value of
-// both. One of them where the other widens to it; for an unsigned and a
-// signed integer, the signed one that holds both (u8 and i8: i16, u32 and
-// i32: i64). Null where there is none: a u64 and a signed integer, or an
-// integer no float holds (an i64 and an f64).
-export function joinTypes(a: ResolvedType, b: ResolvedType): ResolvedType | null {
-  if (typeAssignable(a, b)) return a
-  if (typeAssignable(b, a)) return b
-  const [x, y] = [unwrap(a), unwrap(b)]
-  if (x.kind !== 'primitive' || y.kind !== 'primitive') return null
-  // An integer and a float: the narrowest float that holds the integer (an
-  // i32 and an f32: f64)
-  if (isFloat(x) !== isFloat(y)) {
-    const f64 = primitive('f64')
-    return isNumeric(x) && isNumeric(y) && typeAssignable(f64, isFloat(x) ? y : x) ? f64 : null
+// Test each candidate against the original operands. An intermediate join
+// loses bounds: u8 and 300 would contribute all of u16 beside -1, and
+// i32 and u32 would contribute all of i64 beside a float.
+export function joinTypes(all: ResolvedType[]): ResolvedType | null {
+  const typed = all.filter(t => !isComptime(t))
+  if (!typed.every(isNumeric)) return typed.find(t => typed.every(other => typeAssignable(t, other))) ?? null
+  const float = all.some(t => isFloat(t) || unwrap(t).kind === 'comptime_float')
+  const signed = all.some(t => {
+    const u = unwrap(t)
+    return u.kind === 'comptime_int' ? intValues(u).some(v => v < 0n) : isSigned(u)
+  })
+  for (const name of float ? FLOAT : signed ? SIGNED : UNSIGNED) {
+    const candidate = primitive(name)
+    // A float literal takes the chosen precision and is checked there.
+    if (all.every(t => {
+      const u = unwrap(t)
+      return u.kind === 'comptime_float' ? u.integer === undefined || comptimeIntFits(u.integer, candidate) : typeAssignable(candidate, t)
+    })) {
+      return typed.find(t => typeEquals(unwrap(t), candidate)) ?? candidate
+    }
   }
-  if (!isInteger(x) || !isInteger(y) || isSigned(x) === isSigned(y)) return null
-  const [u, s] = isSigned(x) ? [y, x] : [x, y]
-  const bits = Math.max(2 * (byteSize(u) ?? 8) * 8, (byteSize(s) ?? 8) * 8)
-  return bits <= 64 ? primitive(`i${bits}` as PrimitiveName) : null
+  return null
 }
 
 // === Type Formatting ===
