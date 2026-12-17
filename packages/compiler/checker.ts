@@ -8443,25 +8443,30 @@ class CheckContext {
   // The range of an unsigned value combined with a known integer, or
   // the plain type when the operation gives no bound.
   private operatorRange(op: string, written: ResolvedType, constant: AST.Expr, constantOnRight: boolean): ResolvedType {
-    const value = this.rangeValue(constant)
     // A name for a ranged integer (type Slot = u32#8) is its range
     const base = unwrap(written)
-    if (base.kind !== 'primitive' || value?.kind !== 'int') return stripMax(written)
-    const operand = op === '>>' && constantOnRight ? shiftCount(value.value, base) : value.value
+    if (base.kind !== 'primitive' || !isUnsignedName(base.name)) return stripMax(written)
+    // Only look for a constant if the other operand can supply a bound.
+    // In x + 1 + ... the plain 1 gives no reason to re-evaluate the prefix.
+    const shift = op === '>>' && constantOnRight
+    const remainder = op === '%' && constantOnRight
+    const arithmetic = (op === '+' || op === '*') && base.max !== undefined
+    if (op !== '&' && !shift && !remainder && !arithmetic) return stripMax(written)
+    const value = this.rangeValue(constant)
+    if (value?.kind !== 'int') return stripMax(written)
+    const operand = shift ? shiftCount(value.value, base) : value.value
     if (operand < 0n) return stripMax(written)
     const limit = (bound: bigint): ResolvedType => {
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
       const next = current !== null && current < bound ? current : bound
       return next <= BigInt(Number.MAX_SAFE_INTEGER) ? primitive(base.name, Number(next)) : stripMax(base)
     }
-    if (isUnsignedName(base.name)) {
-      if (op === '&') return limit(operand + 1n)
-      if (op === '%' && constantOnRight && operand > 0n) return limit(operand)
-      if (op === '>>' && constantOnRight) {
-        // The count as the shift takes it: modulo the width it's done in.
-        const max = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
-        if (max !== null) return limit(((max - 1n) >> operand) + 1n)
-      }
+    if (op === '&') return limit(operand + 1n)
+    if (remainder && operand > 0n) return limit(operand)
+    if (shift) {
+      // The count as the shift takes it: modulo the width it's done in.
+      const max = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
+      if (max !== null) return limit(((max - 1n) >> operand) + 1n)
     }
     if (base.max === undefined) return stripMax(written)
     // A sum or a product that may pass the type's width wraps, and is then
@@ -9884,7 +9889,7 @@ class CheckContext {
   private meet(expr: AST.Expr, own: ResolvedType, type: ResolvedType, prefix = '', exact = false): void {
     if (type === RECOVERY || onlyConstants(type) || (own === RECOVERY && !isNoneLiteral(expr))) return
     const to = unwrap(type)
-    if (to.kind === 'pointer' && !isConcreteType(to)) return
+    if ((to.kind === 'pointer' || to.kind === 'slice') && !isConcreteType(to)) return
     if ((wantsAddress(to) && !typeEquals(own, type)) || (to.kind === 'array' && !isValueArray(to))) {
       this.receive(expr, type, prefix ? prefix.slice(0, -2) : undefined)
     } else this.coerce(expr, own, type, prefix, exact)
@@ -10026,7 +10031,9 @@ class CheckContext {
         if (fixed.some(a => !typeEquals(a.element, fixed[0].element))) return null
         const element = fixed[0]?.element ?? agreeElements(arrays, i => rows[i] ?? [])
         if (!element || element === RECOVERY) return element
-        return slice(this.defaultType(element), shapes.every(t => t.kind === 'pointer' && !!t.mutable))
+        // The lengths determine the slice representation. Its elements
+        // can still meet a type from another argument before layout.
+        return slice(element, shapes.every(t => t.kind === 'pointer' && !!t.mutable))
       }
     }
     // Tuple literals meet field by field. A refused field contributes
@@ -14250,7 +14257,7 @@ function matchType(
   site?: AST.Expr,
 ): void {
   const u = unwrap(actual)
-  const fresh = u.kind === 'pointer' && collect && freshCells(site, collect.flow)
+  const fresh = (u.kind === 'pointer' || u.kind === 'slice') && collect && freshCells(site, collect.flow)
   switch (pattern.kind) {
     case 'TypeRef':
       if (!typeParams.includes(pattern.name) || bound.has(pattern.name) || isUnit(actual)) return
