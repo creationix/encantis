@@ -2597,9 +2597,10 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f(c: bool, y: u32#8, z: u32) -> u32#8 => if c { y } else { z }`)).toEqual(['cannot assign u32 to u32#8'])
   })
 
-  test('a field of a tuple written out is what is in it, a constant where every part is one', () => {
+  test('a field of a tuple written out is what is in it, folded where every part is a constant', () => {
     expect(errs(`func f() -> u16 => -(0, 1).0`)).toEqual([])
-    expect(errs(`func f(a: u8) -> u8 => (1, a).0`)).toEqual(['cannot assign i32 to u8'])
+    expect(errs(`func f(a: u8) -> u8 => (1, a).0`)).toEqual([])
+    expect(errs(`func f(a: u8) -> u8 => (300, a).0`)).toEqual(['cannot assign int(300) to u8'])
     expect(errs(`func f(a: u8) -> u8 => (a, 2).0`)).toEqual([])
     expect(errs(`def k = (x: 1, y: 2).y\nfunc f(a: u8) -> u8 => a | (1, 1).1 | k`)).toEqual([])
     expect(errs(`func f(a: u8) -> u8 => (1 << 64, a).1`)).toEqual(['cannot assign int(18446744073709551616) to i64'])

@@ -9735,9 +9735,14 @@ class CheckContext {
         }
         break
       case 'GroupExpr':
-      case 'TupleExpr': {
-        const inner = groupedExpr(expr)
+      case 'TupleExpr':
+      case 'MemberExpr': {
+        // (a field of a tuple written out is its part, and the tuple holds it so typed)
+        const inner = groupedExpr(expr) ?? projected(expr)
         if (inner) again(inner)
+        const tuple = expr.kind === 'MemberExpr' && inner ? ungrouped(expr.object) : null
+        const had = tuple?.kind === 'TupleExpr' ? this.exprTypes.get(tuple) : undefined
+        if (had?.kind === 'tuple') this.exprTypes.set(tuple as AST.Expr, { ...had, fields: had.fields.map((f, i) => ({ ...f, type: this.exprTypes.get((tuple as AST.TupleExpr).elements[i].value as AST.Expr) ?? f.type })) })
         break
       }
       case 'UnaryExpr':
@@ -10010,15 +10015,10 @@ class CheckContext {
       : member.kind === 'field' ? `use .${member.name} on`
       : member.kind === 'index' ? `use .${member.value} on`
       : `use .${typeToString(this.resolveType(member.type))} on`
-    let read = this.inferExpr(expr.object)
+    const read = this.inferExpr(expr.object)
     if (unresolved(read)) return RECOVERY
-    // (1, 2).0 is the 1, the rest values by themselves; (1, a).0 is the 1 of an (i32, u8)
-    const taken = this.constantField(expr)
-    if (projected(expr) && !taken) {
-      const own = this.concretize(read)
-      this.typeDefault(expr.object, own, read)
-      read = own
-    }
+    // (1, a).0 is the 1, typed as it is (typeConstant), and the other parts are values by themselves
+    const taken = projected(expr)
     for (const e of taken ? (ungrouped(expr.object) as AST.TupleExpr).elements : []) {
       const own = e.value && e.value !== taken ? this.exprTypes.get(e.value) : undefined
       if (own && isComptimeNumber(unwrap(own))) this.typeDefault(e.value as AST.Expr, this.concretize(own), own)
