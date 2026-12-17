@@ -1363,7 +1363,9 @@ function fixedParts(type: ResolvedType, expr: AST.Expr, offset: number, ctx: Cod
   if (!RT.enumIn(u)) {
     const parts = RT.memoryParts(u)
     if (!parts) return null
-    const wat = exprToWat(value, ctx)
+    // The written expression, not its ungrouped value: the conversion the
+    // checker recorded is on the outer node, `(x)` in `B((x))`.
+    const wat = exprToWat(expr, ctx)
     const values = parts.length === 1 ? [wat] : trySplitMultiValue(wat, parts.length)
     if (!values) return null
     return parts.map((p, i) => ({ offset: offset + p.offset, type: p.type, value: values[i] }))
