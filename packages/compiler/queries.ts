@@ -689,15 +689,12 @@ export interface RenameResult {
   locations: RenameLocation[]
   // Why the name cannot be renamed here, where it cannot
   refused?: string
-  // Where the name renamed is a field's (a struct's, a named result's): the
-  // offset of its declaration, which other modules may name it by too
+  // A field's declaration offset, which other modules may name it by too
   field?: number
 }
 
 export interface RenameLocation extends Location {
-  // Where the name is a field's (a struct's, or a named result's where the
-  // result is taken apart): there a shorthand `count:` keeps the variable it
-  // stands for, `total: count`.
+  // A field shorthand `count:` keeps its variable as `total: count`.
   field?: true
 }
 
@@ -720,21 +717,14 @@ export function rename(
     return { oldName: name, locations: [], refused: `'${name}' here is a variant of ${typeToString(foreign.enumType)} that this module does not declare: rename it where it is declared` }
   }
   const defOffset = definitionOf(source, module, checkResult, offset, name)
-  if (defOffset === undefined) return renameField(source, module, checkResult, wordStart(source, offset), name)
+  if (defOffset === undefined) return renameField(checkResult, wordStart(source, offset), name)
 
   const refs = new Set(checkResult.references.get(defOffset) ?? [])
   const locations: RenameLocation[] = [
     { offset: nameFrom(source, name, defOffset), length: name.length },
     ...[...refs].sort((a, b) => a - b).map(r => ({ offset: r, length: name.length })),
   ]
-  // A named result is also a field of what its function gives back, named
-  // where the result is taken apart (`pair(n).count`, `let (count:) =
-  // pair(n)`): renamed with it.
-  const named = new Set(locations.map(l => l.offset))
-  const uses = fieldUses(checkResult, defOffset)
-  locations.push(...uses.filter(at => !named.has(at)).map(at => ({ offset: at, length: name.length, field: true as const })))
-
-  return { oldName: name, locations, ...(uses.length > 0 ? { field: defOffset } : {}) }
+  return { oldName: name, locations }
 }
 
 // The places that name the field this module declares where its name is
@@ -747,11 +737,9 @@ function fieldUses(checkResult: TypeCheckResult, declared: number): number[] {
 }
 
 // Renaming the field named at `start`: where its struct declares it and
-// everywhere the module names it. The field of a named result is renamed as
-// the result is. Refused where the struct is another module's, which names it
-// in its own source, or where the name is in a generic's body and is a field
-// of a struct of each instance's own.
-function renameField(source: string, module: AST.Module, checkResult: TypeCheckResult, start: number, name: string): RenameResult | null {
+// everywhere the module names it. Refused for a foreign field, or where
+// the name in a generic body refers to different fields in each instance.
+function renameField(checkResult: TypeCheckResult, start: number, name: string): RenameResult | null {
   const fields = checkResult.fieldNames.get(start)
   if (!fields || fields.length === 0) return null
   if (fields.length > 1) {
@@ -763,9 +751,6 @@ function renameField(source: string, module: AST.Module, checkResult: TypeCheckR
     const ofEnum = [...checkResult.patternVariants.keys()].some((p) => p.kind === 'constructor' && p.elements.some((part) => part.kind !== 'positional' && part.span.start === start))
     return { oldName: name, locations: [], refused: `'${name}' is a field of ${ofEnum ? 'an enum' : 'a struct'} that ${field.file.replace(/^.*[\\/]/, '')} declares: rename it there` }
   }
-  // A named result's field is declared where the result is, a name of its
-  // function's
-  if (checkResult.references.has(field.offset)) return rename(source, module, checkResult, field.offset)
   const locations = fieldUses(checkResult, field.offset).map(at => ({ offset: at, length: name.length, field: true as const }))
   return { oldName: name, locations, field: field.offset }
 }

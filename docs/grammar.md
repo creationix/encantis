@@ -258,8 +258,7 @@ func add(a: i32, b: i32) -> i32 {
 func double(x: i32) -> i32 => x * 2               // an arrow body is the result
 
 func divmod(a: i32, b: i32) -> (quotient: i32, remainder: i32) {
-  quotient = a / b                                // named results, returned at the end
-  remainder = a % b
+  return (quotient: a / b, remainder: a % b)
 }
 
 func get_pi() -> f64 => 3.14159
@@ -268,7 +267,7 @@ func reset() { }                                  // no result
 func negate i32 -> i32 => 0                       // the plain form: an unnamed input
 ```
 
-There is no lambda: a function is declared at module level, in a test, or as a statement in a body (a nested function, reference 3.4). The result after `->` is a type; `-> (q: i32, r: i32)` lists two named results.
+There is no lambda: a function is declared at module level, in a test, or as a statement in a body (a nested function, reference 3.4). The result after `->` is a type; `-> (q: i32, r: i32)` is a tuple type with two named fields.
 
 **Compile-time parameters** (generic functions):
 
@@ -276,8 +275,10 @@ There is no lambda: a function is declared at module level, in a test, or as a s
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 func scale(comptime T: int, x: T) -> T => x * 3
 func at(xs: []T, comptime T: type, i: u32) -> T => xs.ptr[i]
-func sum(comptime n: u32, xs: *[n]u32) -> (s: u32) {
+func sum(comptime n: u32, xs: *[n]u32) -> u32 {
+  let s: u32 = 0
   for x in xs { s += x }
+  return s
 }
 func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) { }
 ```
@@ -501,7 +502,7 @@ A name after `#` is lexical, as an identifier is, so `u32#n_1` is the bound name
 (v: f64)               // a struct of one field
 ```
 
-**Grouping:** one type without a name in parentheses is that type, wherever a type is written: `(u32)` is `u32`, `((i32, i32))` is `(i32, i32)`, and `(Point)(1.0, 2.0)` constructs a `Point`. There is no tuple of one element. After `->` the parentheses list the results, so `-> ((q: i32, r: i32))` is one result that is a struct, where `-> (q: i32, r: i32)` is two named results.
+**Grouping:** one type without a name in parentheses is that type, wherever a type is written: `(u32)` is `u32`, `((i32, i32))` is `(i32, i32)`, and `(Point)(1.0, 2.0)` constructs a `Point`. There is no tuple of one element. After `->` the parentheses list the results, so `-> ((q: i32, r: i32))` is one result that is a struct, where `-> (q: i32, r: i32)` lists two result fields.
 
 ### Pointers, Slices and Many-Pointers
 
@@ -546,7 +547,7 @@ Only `[N]T` with a length is a value; every other bracket form is a pointer or a
 ```encantis
 i32 -> i32                    // one input, one result
 (i32, i32) -> i32             // two inputs
-(x: i32) -> (result: i32)     // named inputs and results
+(x: i32) -> (result: i32)     // named input and a one-field struct result
 i32 -> i32 -> i32             // i32 -> (i32 -> i32)
 (i32 -> i32) -> i32           // a function that takes a function
 () -> ()                      // nothing in, nothing out
@@ -653,7 +654,7 @@ WhenClause   = "when" Expr
 ```encantis
 return 42
 return (x, y)                 // two values
-return                        // no result, or the named results as they are
+return                        // a function with no result
 return 0 when x == 0          // only when the condition holds
 break when done
 continue when skip
@@ -996,10 +997,12 @@ func to_polar(point: Point) -> Polar {
 ### Arrays and Loops
 
 ```encantis
-func sum(arr: []i32) -> (total: i32) {
+func sum(arr: []i32) -> i32 {
+  let total: i32 = 0
   for value in arr {
     total += value
   }
+  return total
 }
 
 func find_max(arr: []f64) -> f64 {

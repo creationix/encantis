@@ -276,17 +276,16 @@ func g() -> u32 {
 }`)).toEqual(["'step' is already declared in 'g': a nested function's name is its own in the whole function that declares it (first declared at 3:7)"])
     })
 
-    test('its parameters and results hide nothing it could use', () => {
+    test('its parameters hide nothing it could use', () => {
       expect(errorsOf(`
 func f(x: u32) -> u32 {
   func g(x: u32) -> u32 => x + 1
-  func h(y: u32) -> (x: u32) { x = y }
+  func h(y: u32) -> (x: u32) => (x: y)
   func k() -> u32 => 1
   func m(k: u32) -> u32 => k
-  return g(x) + h(x) + m(k())
+  return g(x) + h(x).x + m(k())
 }`)).toEqual([
         "'x' is already declared: a parameter of a nested function cannot reuse the name of a parameter (first declared at 2:8)",
-        "'x' is already declared: a result of a nested function cannot reuse the name of a parameter (first declared at 2:8)",
         "'k' is already declared: a parameter of a nested function cannot reuse the name of a nested function in scope (first declared at 5:8)",
       ])
     })
@@ -301,13 +300,13 @@ export func f() -> u32 {
 }`)).toEqual([])
     })
 
-    test('a parameter or a named result takes no def\'s name (3.4), also at the top of a test or in a generic', () => {
+    test('a parameter takes no def\'s name (3.4), also at the top of a test or in a generic', () => {
       expect(errorsOf(`
 def k = 3
 export func f(a: u32) -> u32 {
   func g(k: u32) -> u32 => k + 1
-  func h(x: u32) -> (k: u32) { k = x }
-  return g(a) + h(a)
+  func h(x: u32) -> (k: u32) => (k: x)
+  return g(a) + h(a).k
 }
 func over(comptime T: int, x: T) -> T {
   func see(k: T) -> T => k
@@ -323,7 +322,6 @@ test "t" {
   assert top(1) + plain(1) == 3
 }`)).toEqual([
         "'k' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)",
-        "'k' is already declared: a named result cannot reuse the name of a def (first declared at 2:5)",
         // In a generic, once with the declarations, as its own parameters
         // are, not once per instance
         "'k' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)",
@@ -469,11 +467,10 @@ func f(n: u32) -> (r: u32) {
   func r() -> u32 => 4
   let a = n + 1
   n = 5
-  r = a + n
+  return (r: a + n + r())
 }`
     expect(errorsOf(source)).toEqual([
       "'n' is already declared: a nested function cannot reuse the name of a parameter (first declared at 2:8)",
-      "'r' is already declared: a nested function cannot reuse the name of a named result (first declared at 2:20)",
     ])
     expect(warningsOf(source)).toEqual(["'f' is never used"])
   })
@@ -541,7 +538,8 @@ export func tally(xs: []u32) -> u32 {
 
   test('each in the order its text declares them', () => {
     const result = check(`
-export func f(a: u32) -> (r: u32) {
+export func f(a: u32) -> u32 {
+  let r: u32 = 0
   let b: u32 = 1
   func g(c: u32) -> u32 {
     let d: u32 = c
@@ -647,6 +645,8 @@ export func area(w: u32, h: u32) -> u32 {
   test('a recursive nested function writes what it assigns of its function\'s', () => {
     const result = check(`
 export func climbs(n: u32) -> (ways: u32, calls: u32) {
+  let ways: u32 = 0
+  let calls: u32 = 0
   func walk(left: u32) {
     calls += 1
     if left == 0 {
@@ -657,6 +657,7 @@ export func climbs(n: u32) -> (ways: u32, calls: u32) {
     if left >= 2 { walk(left - 2) }
   }
   walk(n)
+  return (ways, calls)
 }`)
     expect(result.errors).toEqual([])
     expect(setsOf(result, 'climbs.walk')).toEqual({ captures: ['ways', 'calls'], writes: ['ways', 'calls'] })
@@ -971,13 +972,12 @@ test "parameter" {
   func double(x: u32) -> u32 => x * 2
   assert double(x) == 8
 }
-test "named result" {
+test "a field with the same name as a local" {
   let r: u32 = 4
-  func two() -> (r: u32) { r = 2 }
-  assert two() + r == 6
+  func two() -> (r: u32) => (r: 2)
+  assert two().r + r == 6
 }`)).toEqual([
       "'x' is already declared: a parameter of a nested function cannot reuse the name of a variable in scope (first declared at 3:7)",
-      "'r' is already declared: a result of a nested function cannot reuse the name of a variable in scope (first declared at 8:7)",
     ])
     const source = `export func one() -> u32 => 1
 test "group" {
@@ -1225,8 +1225,9 @@ export func count_over(xs: []u32, limit: u32) -> u32 {
   for x in xs { n = note(x, limit, n) }
   return n
 }
-func note(x: u32, limit: u32, n: u32) -> (n: u32) {
+func note(x: u32, limit: u32, n: u32) -> u32 {
   if x > limit { n += 1 }
+  return n
 }`)
   })
 
@@ -1245,6 +1246,8 @@ func double(x: u32) -> u32 => x * 2`)
   test('recursion with written captures (E3)', async () => {
     await sameBytes(`
 export func climbs(n: u32) -> (ways: u32, calls: u32) {
+  let ways: u32 = 0
+  let calls: u32 = 0
   func walk(left: u32) {
     calls += 1
     if left == 0 {
@@ -1255,18 +1258,23 @@ export func climbs(n: u32) -> (ways: u32, calls: u32) {
     if left >= 2 { walk(left - 2) }
   }
   walk(n)
+  return (ways, calls)
 }`, `
 export func climbs(n: u32) -> (ways: u32, calls: u32) {
+  let ways: u32 = 0
+  let calls: u32 = 0
   (ways, calls) = walk(n, ways, calls)
+  return (ways, calls)
 }
 func walk(left: u32, ways: u32, calls: u32) -> (ways: u32, calls: u32) {
   calls += 1
   if left == 0 {
     ways += 1
-    return
+    return (ways, calls)
   }
   (ways, calls) = walk(left - 1, ways, calls)
   if left >= 2 { (ways, calls) = walk(left - 2, ways, calls) }
+  return (ways, calls)
 }`)
   })
 
@@ -1352,13 +1360,15 @@ func kept() -> u32 {
   n = bump() + n
   return n
 }
-func thirds(n: u32) -> (count: u32) {
+func thirds(n: u32) -> u32 {
+  let count: u32 = 0
   let i: u32 = 0
   func skip() { i += 3 }
   while i < n {
     count += 1
     skip()
   }
+  return count
 }
 func scaled(i: u32, k: u32) -> u32 {
   if let v = cells[i] {
@@ -1409,21 +1419,21 @@ func later() -> u32 {
 func outer() -> u32 {
   let n: u32 = 0
   func five() { n = 5 }
-  func g() -> (r: u32) {
+  func g() -> u32 {
     defer five()
-    r = 1
+    return 1
   }
   return g() * 10 + n
 }
 func bare() -> u32 {
   let n: u32 = 0
   func five() { n = 5 }
-  func g() -> (r: u32) {
+  func g() {
     defer five()
-    r = 1
     return
   }
-  return g() * 10 + n
+  g()
+  return 10 + n
 }
 func arrow() -> u32 {
   let n: u32 = 2
@@ -2196,7 +2206,7 @@ test "t" {
     ])
   })
 
-  // Refused for a def's name (#38), a parameter or a named result is what
+  // Refused for a def's name (#38), a parameter is what
   // the def is for a later declaration of the name, as a refused let is
   test('a later clash with a parameter refused a def\'s name is told the def\'s place', () => {
     expect(errorsOf(`def k = 3
@@ -2208,14 +2218,13 @@ func f(k: u32) -> u32 {
 }
 func g(x: u32) -> (k: u32) {
   for k in 3 { }
-  k = 1
+  return (k: 1)
 }
 func b(x: u32) -> u32 {
   func c(k: u32) -> u32 => k
   return c(x)
 }`)).toEqual([
       "'k' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)",
-      "'k' is already declared: a named result cannot reuse the name of a def (first declared at 1:5)",
       "'k' is already declared: a nested function cannot reuse the name of a def (first declared at 1:5)",
       "'k' is already declared: a loop variable cannot reuse the name of a def (first declared at 1:5)",
       "'k' is already declared in this scope (first declared at 1:5)",
@@ -3600,11 +3609,13 @@ export func scaled(s: Shape, k: u32) -> u32 {
 // apart by a chain that needs no else.
 data shapes = [Dot, Circle(2), Rect(3, 4), Circle(9), Dot]
 
-export func big(limit: u32) -> (n: u32) {
+export func big(limit: u32) -> u32 {
+  let n: u32 = 0
   func larger(s: Shape) -> bool => if let Dot = s { false } elif let Circle(r) = s { r * 3 > limit } elif let Rect(w, h) = s { w * h > limit }
   for s in shapes {
     if larger(s) { n += 1 }
   }
+  return n
 }
 
 test "nested functions and enums" {

@@ -885,8 +885,8 @@ describe('signatureHelp', () => {
     expect(result!.params[1].name).toBe('b')
   })
 
-  test('handles named returns', () => {
-    const code = `func reserve(size: u32) -> (offset: u32) { offset = 0 }`
+  test('shows fields of the result type', () => {
+    const code = `func reserve(size: u32) -> (offset: u32, len: u32) => (0, size)`
     const { source, module, check } = setup(code)
 
     const offset = code.indexOf('reserve')
@@ -1003,10 +1003,49 @@ export func f(b: *Box(u32)) -> u32 => b.open()
 describe('renaming a field', () => {
   const places = (r: { locations: { offset: number; field?: true }[] } | null) => r?.locations.map(l => (l.field ? `${l.offset}f` : `${l.offset}`))
 
-  test('a named result is renamed with the reads of its field, which keep their variables', () => {
+  test('generic result fields hover by declaration even without a local of that name', () => {
+    const pair = 'func pair(comptime T:type, n:T) -> (out:T, b:T) => (n,n)'
+    for (const code of [
+      pair,
+      `${pair}\nexport func f() -> u32 => pair(u32, 1).out`,
+      'func pair(comptime T:type, n:T) -> ((out:T, b:T)) => (n,n)',
+    ]) {
+      const { source, module, check } = setup(code)
+      expect(check.errors).toEqual([])
+      for (const name of ['out', 'b']) {
+        const at = code.indexOf(`${name}:T`)
+        expect(hover(source, module, check, at)).toEqual({ name, type: 'T', kind: 'field' })
+        expect(check.references.has(at)).toBe(false)
+      }
+    }
+  })
+
+  test('a generic result field leaves the module name in scope in the body', () => {
+    const { source, module, check } = setup('global out: u32 = 0\nfunc pair(comptime T:type, n:T) -> (out:T, b:u32) => (n,out)')
+    expect(check.errors).toEqual([])
+    expect(hover(source, module, check, source.indexOf('out:T'))).toMatchObject({ kind: 'field', type: 'T' })
+    expect(hover(source, module, check, source.lastIndexOf('out'))).toMatchObject({ kind: 'global', type: 'u32' })
+  })
+
+  test('a result field does not hover as the comptime parameter of its name', () => {
+    const code = `func pair(comptime n: u32, x: u32) -> (n: u64, x: u32) => (n: n, x: x)
+export func f() -> u64 => pair(3, 2).n`
+    const { source, module, check } = setup(code)
+    expect(check.errors).toEqual([])
+    const field = code.indexOf('n: u64')
+    expect(hover(source, module, check, field)).toEqual({ name: 'n', type: 'u64', kind: 'field' })
+    const meta = buildMeta(module, source, { checkResult: check })
+    const hint = meta.hints[`0:${field}`]
+    expect(hint.field).toBe(true)
+    expect(hint.symbol).toBeUndefined()
+    expect(meta.types[hint.type].type).toBe('u64')
+    expect(hover(source, module, check, code.indexOf('n, x: x'))?.kind).toBe('value parameter')
+  })
+
+  test('renaming a result field preserves local bindings', () => {
     const code = `func pair(n: u32) -> (count: u32, clipped: bool) {
-  count = n
-  clipped = false
+  let count = n
+  return (count:, clipped: false)
 }
 export func f() -> u32 {
   let (count:, clipped:) = pair(1)
@@ -1015,14 +1054,14 @@ export func f() -> u32 {
 `
     const { source, module, check } = setup(code)
     const declared = code.indexOf('count: u32')
-    const expected = [`${declared}`, `${code.indexOf('count = n')}`, `${code.indexOf('count:,')}f`, `${code.indexOf('.count') + 1}f`]
+    const expected = [`${declared}f`, `${code.indexOf('count:,')}f`, `${code.lastIndexOf('count:,')}f`, `${code.indexOf('.count') + 1}f`]
     for (const at of [declared, code.indexOf('.count') + 1]) {
       const found = rename(source, module, check, at)
       expect(places(found)).toEqual(expected)
       expect(found?.field).toBe(declared)
     }
     // At the shorthand the name is the variable it binds
-    expect(places(rename(source, module, check, code.indexOf('count:,')))).toEqual([`${code.indexOf('count:,')}`, `${code.lastIndexOf('count')}`])
+    expect(places(rename(source, module, check, code.lastIndexOf('count:,')))).toEqual([`${code.lastIndexOf('count:,')}`, `${code.lastIndexOf('count')}`])
   })
 
   // A value of a type parameter has no fields (8.3): what a generic names
@@ -1055,7 +1094,7 @@ export func f(v: *Vec(u8), w: *Vec(u32), a: A) -> u32 => size(v) + size(w) + a.c
     // lib.ents names it where it declares it and where its literal gives it
     const own = load.modules.get(resolve('/q/lib.ents'))!
     const there = rename(lib, own.module, results.get(resolve('/q/lib.ents'))!, lib.indexOf('count:'))
-    expect(places(there)).toEqual([`${lib.indexOf('count:')}`, `${lib.indexOf('count: n')}f`])
+    expect(places(there)).toEqual([`${lib.indexOf('count:')}f`, `${lib.indexOf('count: n')}f`])
   })
 })
 
@@ -1166,30 +1205,21 @@ export func g(a: u32) -> u32 => a
     }
   })
 
-  // A result named like a parameter is that parameter: one local, which holds
-  // the argument and then the result. With each recorded apart, a rename from
-  // the parameter left the result and every use as they were, and one from
-  // the result left the parameter: either way the argument was lost.
-  test('a parameter that is also a result is one name with it', () => {
-    const program = `func step(acc: u64, v: u64) -> (acc: u64) {
-  acc += v
-  acc *= 3
-}
-export func f(acc: u64) -> u64 => step(acc, 1)
-`
-    const { source, module, check } = setup(program)
-    const param = program.indexOf('acc: u64, v')
-    const result = program.indexOf('acc: u64)')
-    const uses = [program.indexOf('acc +='), program.indexOf('acc *=')]
-    for (const offset of [param, result, ...uses]) {
-      expect(gotoDefinition(source, module, check, offset)?.location.offset).toBe(result)
-      expect(findReferences(source, module, check, offset)?.references.map(r => r.offset)).toEqual([param, ...uses])
-      expect(rename(source, module, check, offset)?.locations.map(l => l.offset)).toEqual([result, param, ...uses])
-      expect(hover(source, module, check, offset)).toEqual({ name: 'acc', type: 'u64', kind: 'local' })
+  test('a parameter and a result field of the same name are renamed separately', () => {
+    const code = `func step(acc: u64) -> (acc: u64, n: u32) => (acc: acc * 3, n: 1)
+export func f() -> u64 => step(1).acc`
+    const { source, module, check } = setup(code)
+    const param = code.indexOf('acc:')
+    const use = code.indexOf('acc *')
+    const field = code.indexOf('acc:', param + 1)
+    const fields = [field, code.indexOf('acc: acc'), code.lastIndexOf('acc')]
+    for (const at of [param, use]) {
+      expect(gotoDefinition(source, module, check, at)?.location.offset).toBe(param)
+      expect(rename(source, module, check, at)?.locations.map(l => l.offset)).toEqual([param, use])
     }
-    // The other function's parameter of that name is its own
-    const other = program.indexOf('acc: u64) -> u64')
-    expect(rename(source, module, check, other)?.locations.map(l => l.offset)).toEqual([other, program.indexOf('acc, 1')])
+    for (const at of fields) {
+      expect(rename(source, module, check, at)?.locations.map(l => l.offset)).toEqual(fields)
+    }
   })
 
   // Each test may declare a data or a def of a name another test declares
@@ -1295,12 +1325,24 @@ describe('a value too large to hold', () => {
 })
 
 describe('a function with a type that did not resolve, as written', () => {
-  const code = 'func u(p: Nope) -> (r: Nope) { r = p }\nfunc z(\n  a: u32,\n  b: Nope\n) -> u32 => a\nfunc G(comptime U: type) -> type => (v: U)\nfunc G(comptime U: type) -> type => (w: U)\nexport func f() -> u32 => u(1) + z(1, 2)\n'
+  for (const type of ['Nope', '[bad]u8', 'u8#300']) {
+    test(`a single result field keeps ${type} at the declaration and call`, () => {
+      const { source, module, check } = setup(`func u(x: u32) -> (r: ${type}) => (r: x)\nfunc f() { u(1) }`)
+      expect(check.errors).toHaveLength(1)
+      for (const at of [source.indexOf('u(x'), source.indexOf('u(1)')]) {
+        expect(signatureHelp(source, module, check, at)?.returnType).toBe(`(r: ${type})`)
+        expect(hover(source, module, check, at)?.type).toEndWith(`(x: u32) -> (r: ${type})`)
+      }
+      expect(documentSymbols(source, module, check).find(s => s.name === 'u')?.type).toBe(`func(x: u32) -> (r: ${type})`)
+    })
+  }
+
+  const code = 'func u(p: Nope) -> Nope => p\nfunc z(\n  a: u32,\n  b: Nope\n) -> u32 => a\nfunc G(comptime U: type) -> type => (v: U)\nfunc G(comptime U: type) -> type => (w: U)\nexport func f() -> u32 => u(1) + z(1, 2)\n'
   const result = parse(code)
   const check = typecheck(result.module!)
   test('signature help shows it at a call as at its name', () => {
-    expect(signatureHelp(code, result.module!, check, code.indexOf('u(1)'))).toEqual({ name: 'u', params: [{ name: 'p', type: 'Nope' }], returnType: 'r: Nope' })
-    expect(signatureHelp(code, result.module!, check, code.indexOf('u(p'))).toEqual({ name: 'u', params: [{ name: 'p', type: 'Nope' }], returnType: 'r: Nope' })
+    expect(signatureHelp(code, result.module!, check, code.indexOf('u(1)'))).toEqual({ name: 'u', params: [{ name: 'p', type: 'Nope' }], returnType: 'Nope' })
+    expect(signatureHelp(code, result.module!, check, code.indexOf('u(p'))).toEqual({ name: 'u', params: [{ name: 'p', type: 'Nope' }], returnType: 'Nope' })
   })
   test('signature help at a call shows the function the call means as written', () => {
     // A method call, a call of a function with a parameter of its own, an instance of a

@@ -320,7 +320,7 @@ function callInfo(check: TypeCheckResult, source: string, offset: number, name: 
 }
 
 // The types a generic writes for what it declares, by where each name
-// stands: a parameter or a result (`x: T`), a local whose let says its type
+// stands: a parameter or field (`x: T`), a local whose let says its type
 // (`let y: T = x`), a field of a generic type. Read off the declaration once.
 const writtenTypes = new WeakMap<AST.FuncDecl | AST.TypeFuncDecl, Map<number, AST.Type>>()
 
@@ -397,7 +397,7 @@ function fieldType(type: ResolvedType, path: readonly string[]): ResolvedType | 
 
 // What a name that a generic declares for itself is, at `offset` (where the
 // word starts): a type parameter, a comptime function parameter, a parameter,
-// a result or a local of a generic function, or a field of a generic type.
+// a local or a field.
 // Null where there is nothing to show.
 export function ownName(
   source: string,
@@ -433,6 +433,13 @@ export function ownName(
       return type && show(type)
     }) : undefined
     return { kind: 'field', type: written, ...listed(list) }
+  }
+
+  // A field can have the same name as a parameter. Only shorthand also
+  // uses the variable at that offset.
+  if (check.fieldNames.has(offset) && !check.symbolRefs.has(offset) && !check.references.has(offset)) {
+    const type = writtenAt(generic, offset, source)
+    return type ? { kind: 'field', type } : null
   }
 
   const views = instancesOf(check, generic)
@@ -473,7 +480,7 @@ export function ownName(
     return { kind: 'comptime parameter', type: source.slice(param.type.span.start, param.type.span.end), ...listed(list) }
   }
 
-  // A parameter, a result or a local: where it is defined or used. At a
+  // A parameter or local: where it is defined or used. At a
   // use, it is what the use is in each instance (a loop may know more of a
   // value than its declaration says).
   const definition = check.symbolRefs.get(offset) ?? offset

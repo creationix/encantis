@@ -1,12 +1,9 @@
 // Multiple values bind by position, in parentheses:
 //   let (a, b) = f()    (a, b) = f()
 
-export func pair(n: u32) -> (count: u32, clipped: bool) {
-  count = n + 1
-  clipped = n > 5
-}
+export func pair(n: u32) -> (count: u32, clipped: bool) => (n + 1, n > 5)
 
-// Unnamed results: positional is the only way to bind them.
+// A tuple without field names is taken apart by position.
 export func divmod(a: u32, b: u32) -> (u32, u32) => (a / b, a % b)
 
 export func bound(n: u32) -> u32 {
@@ -30,7 +27,7 @@ test "let (a, b) binds by position" {
   assert bound(9) == 110
 }
 
-test "positional binding works for unnamed results" {
+test "positional binding works for a tuple without field names" {
   assert unnamed(17, 5) == 32
 }
 

@@ -15,10 +15,12 @@ func find(comptime T: eq, xs: []T, x: T) -> u32 {
 
 func contains(comptime T: eq, xs: []T, x: T) -> bool => find(xs, x) < xs.len
 
-func sum(comptime T: num, xs: []T) -> (total: T) {
+func sum(comptime T: num, xs: []T) -> T {
+  let total: T = 0 as T
   for v in xs {
     total += v
   }
+  return total
 }
 
 // Sets every element of xs to x: one memory.fill for bytes, a store into each

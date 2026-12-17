@@ -8,11 +8,12 @@ global top: u32 = 0
 
 // A bump allocator: n bytes of space, at an offset rounded up to a multiple
 // of 8. Where space has no room for them it traps, and top stays as it was.
-func alloc(n: u32) -> (p: u32) {
+func alloc(n: u32) -> u32 {
   let at = (top + 7) & ~7:u32
   assert n <= space.len - at       // not at + n <= space.len, which can wrap
-  p = (space as u32) + at
+  let p = (space as u32) + at
   top = at + n
+  return p
 }
 
 // Gives back the space taken since top was mark.
@@ -87,7 +88,7 @@ data letters = "mississippi"
 // vector takes is given back on the way out. space holds the vector's
 // doublings up to 256 elements; a call that trapped for want of space would
 // run no defer and leave it taken, so a longer one traps before it takes any.
-export func sum_to(n: u32) -> (s: u32) {
+export func sum_to(n: u32) -> u32 {
   assert n <= 256
   let mark = top
   defer reset(mark)
@@ -95,9 +96,11 @@ export func sum_to(n: u32) -> (s: u32) {
   for i in n {
     v.push(i)
   }
+  let s: u32 = 0
   for x in v.items() {
     s += x
   }
+  return s
 }
 
 test "the receiver decides T" {

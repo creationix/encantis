@@ -505,7 +505,7 @@ switch (command) {
       if (jsonOutput) {
         const locs = r.locations.map(loc => {
           const p = lineMap.offsetToPosition(loc.offset)
-          // A field's name (a struct's, a named result's): a shorthand there,
+          // A field's name: a shorthand there,
           // `x:`, is written out so that its variable keeps its name
           return { file: pos.file, line: p.line + 1, col: p.col + 1, length: loc.length, ...(loc.field ? { field: true } : {}) }
         })

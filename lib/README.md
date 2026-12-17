@@ -181,16 +181,18 @@ import "../lib/vec" (
   "items" func items(comptime T: type, v: *Vec(T)) -> []T
 )
 
-export func total(n: u32) -> (s: u32) {
+export func total(n: u32) -> u32 {
   let scope = mark()
   defer reset(scope)
   let v = vec(u32, 16)
   for i in n {
     v.push(i)
   }
+  let s: u32 = 0
   for x in v.items() {
     s += x
   }
+  return s
 }
 ```
 
