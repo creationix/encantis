@@ -9998,7 +9998,20 @@ class CheckContext {
     }
     const concrete = types.filter(t => !isLiteralType(t))
     if (concrete.length !== types.length && !concrete.every(t => isNumeric(t) || t.kind === 'param')) return null
-    const common = concrete.find(t => concrete.every(other => typeAssignable(t, other)))
+    // A range is a fact about a value: it stays when one member's range
+    // holds every other member, literal values included, and otherwise the
+    // members agree on their base types (Ranged Integers).
+    const literals = types.filter(isLiteralType)
+    const holdsAll = (t: ResolvedType) => concrete.every(other => typeAssignable(t, other))
+    const fitsLiterals = (t: ResolvedType) => {
+      const p = unwrap(t)
+      return p.kind !== 'primitive' || literals.every(l => literalFits(l, p))
+    }
+    const bases = concrete.map(stripMax)
+    const common = concrete.find(t => holdsAll(t) && fitsLiterals(t))
+      ?? bases.find(t => holdsAll(t) && fitsLiterals(t))
+      ?? concrete.find(holdsAll)
+      ?? bases.find(holdsAll)
     if (!common && elements && types.every(t => isNumeric(t) || isLiteralType(t))) {
       this.error(sites[0]?.span.start ?? 0, `elements have different types: ${mismatch(types)}`)
       return RECOVERY

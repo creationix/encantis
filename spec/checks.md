@@ -2806,10 +2806,10 @@ func f(i: u32#4) -> u8 => table[max(i, 9)]
 ```
 
 ```errors
-max: cannot assign int(9) to u32#4
+runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)
 ```
 
-Every value of a literal type must fit the range, including each possible result of an `if`.
+Otherwise the result is the plain type: a range is kept only when every value of a literal type fits it, including each possible result of an `if`.
 
 ```ents
 data table = [10:u8, 20, 30, 40]
@@ -2827,9 +2827,9 @@ func h(i: u32#4, j: u32#4, far: bool) -> u8 => table[max(i, if far { j } else { 
 ```
 
 ```errors
-max: cannot assign int(100|1) to u32#4
-max: cannot assign int(1|100) to u32#4
-cannot assign int(9) to u32#4
+runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)
 ```
 
 An `if` operand meets the other operand as a whole.

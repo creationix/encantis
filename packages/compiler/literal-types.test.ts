@@ -336,8 +336,6 @@ test('a known length preserves traps in its receiver under a builtin', async () 
 for (const [source, reason] of [
   ['global x=1\nglobal n=[x].len', 'compile-time constant'],
   ['global x=[1]\nglobal n=x.len', 'compile-time constant'],
-  ['func f(a:u32#8,b:u8,p:bool)->u32=>if p {a} else {b}', 'different types'],
-  ['func f(x:u32#8)->[2]u32=>[x,8]', 'u32#8'],
   ['export func f() -> i32 => [2;(1,2147483648).0][0]', 'fit i32'],
   ['export func f()->u32=>sizeof([(-9223372036854775809 * 0)+1]u8)', 'integer literal outside'],
   ...['~a', '-a', 'a << 1'].map(op => ['func f(a:u32#8)->u32#8=>' + op, 'cannot assign u32 to u32#8']),
@@ -394,3 +392,27 @@ for (const value of ['a', '3']) {
     expect([f(8, 42), f(100, 42), f(7, 42)]).toEqual([1, 2, value === 'a' ? 42 : 3])
   })
 }
+
+// A range is a fact about a value: members keep it only when one member's
+// range holds the others, and otherwise agree on their base types.
+for (const [body, args, want] of [
+  ['(x: u8, d: u32) -> u32 => if 1 < d { x } else { d }', [200, 5], 200],
+  ['(x: u8, d: u32) -> u32 => if 1 < d { x } else { d }', [200, 1], 1],
+  ['(p: u8, d: u32) -> u32 => if p > 1 { d % 8 } else { 9 }', [0, 12], 9],
+  ['(p: u8, d: u32) -> u32 => if p > 1 { d % 8 } else { 9 }', [2, 12], 4],
+  ['(d: u32, x: u8) -> u32 => max(d % 8, x)', [15, 3], 7],
+  ['(p: bool, a: u8, d: u32) -> u32 { let v = if p { a } else { d & 1 }\nreturn v }', [0, 7, 3], 1],
+] as const) {
+  test(`ranges agree on their base types: f${body} (${args})`, async () => {
+    const f = await run('export func f' + body)
+    expect(f(...args)).toBe(want)
+  })
+}
+
+test('a member range that holds the others is kept', () => {
+  for (const body of ['(a: u32#8, b: u8, p: bool) -> u32 => if p { a } else { b }', '(x: u32#8, y: u32#16) -> [2]u32#16 => [x, y]', '(x: u32#8) -> [2]u32#8 => [x, 1]', '(x: u32#8) -> [2]u32 => [x, 8]']) {
+    expect(typecheck(parse('export func f' + body).module!).errors).toEqual([])
+  }
+  const errors = typecheck(parse('export func f(x: u32#8) -> [2]u32#8 => [x, 8]').module!).errors.map(e => e.message)
+  expect(errors).toEqual(['cannot assign u32 to u32#8'])
+})
