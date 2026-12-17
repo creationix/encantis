@@ -569,6 +569,9 @@ export interface TypeCheckResult {
   // The if let chains with no else that take every variant of an enum
   // apart: a tag none of them names traps
   exhaustive: { has(chain: AST.IfExpr): boolean }
+  // Index of the first condition that always exits, if any. The bodies
+  // before it are the only ones that can supply values or range proofs.
+  exitingCondition: { get(chain: AST.IfExpr): number | undefined }
   // The variant each value of an enum written as a variant is, by its tag:
   // a unit variant's name (Red) and a variant's constructor (Rgb(1, 2, 3)).
   // Its type in exprTypes is the enum.
@@ -838,6 +841,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     fills: ctx.fills,
     lengthChecked: ctx.lengthChecked,
     exhaustive: ctx.exhaustive,
+    exitingCondition: ctx.exitingCondition,
     variants: ctx.variants,
     payloads: ctx.payloads,
     patternVariants: ctx.patternVariants,
@@ -1498,6 +1502,7 @@ class CheckContext {
   // The if let chains with no else that this check found to take every
   // variant of an enum apart: no value falls through one (exprTerminates)
   readonly exhaustive = new WeakSet<AST.IfExpr>()
+  readonly exitingCondition = new WeakMap<AST.IfExpr, number>()
   // The module's generic types, in the order they are declared, and how deep
   // in applications of them a type is being resolved
   typeFuncs: (Symbol & { kind: 'typefunc' })[] = []
@@ -4591,7 +4596,7 @@ class CheckContext {
   // would drop the value silently: refused at that branch (#211).
   private halfValued(written: AST.Expr): void {
     const expr = ungrouped(written)
-    const branches: AST.FuncBody[] = expr.kind === 'IfExpr' ? completeBranches(expr, this.exhaustive) ?? [] : []
+    const branches: AST.FuncBody[] = expr.kind === 'IfExpr' ? completeBranches(expr, this) ?? [] : []
     if (branches.length === 0) return
     const valued = (type: ResolvedType | undefined) => !!type && type.kind !== 'void' && !(type.kind === 'tuple' && type.fields.length === 0)
     const kinds = branches.map((b): 'value' | 'exit' | 'none' => {
@@ -5103,7 +5108,9 @@ class CheckContext {
   private boundsAfterIf(expr: AST.IfExpr): Map<string, bigint> {
     const ends: Map<string, bigint>[] = []
     const seen: AST.Expr[] = []
-    for (const arm of [expr, ...expr.elifs]) {
+    const exit = this.exitingCondition.get(expr)
+    for (const [i, arm] of [expr, ...expr.elifs].entries()) {
+      if (i === exit) break
       if (!bodyTerminates(arm.thenBranch, this)) {
         if (arm.pattern) return new Map()
         const holds = this.boundsAfterAllFalse(seen)
@@ -5115,7 +5122,7 @@ class CheckContext {
       }
       if (!arm.pattern) seen.push(arm.condition)
     }
-    if (!expr.else_ || !bodyTerminates(expr.else_, this)) ends.push(this.boundsAfterAllFalse(seen))
+    if (exit === undefined && (!expr.else_ || !bodyTerminates(expr.else_, this))) ends.push(this.boundsAfterAllFalse(seen))
     const out = new Map<string, bigint>()
     if (ends.length === 0) return out
     for (const [k, v] of ends[0]) {
@@ -8134,7 +8141,7 @@ class CheckContext {
       : source.values.includes(0) || source.f32.includes(0) &&
         targets.some(t => t.kind === 'primitive' && t.name === 'f32')
     if (!zero) return true
-    this.error(expr.span.start, source.values.length === 1 && source.values[0] === 0n && !op.endsWith('=')
+    this.error(expr.span.start, source.values.length === 1 && source.values[0] === 0n
       ? `integer '${op}' by zero: it always traps` : `divisor of '${op}' may be zero`)
     return false
   }
@@ -8226,8 +8233,24 @@ class CheckContext {
       this.exprTypes.set(ungrouped(noneSide), noneType)
       return primitive('bool')
     }
-    const leftType = this.receiver(expr.left)
-    const rightType = this.receiver(expr.right)
+    const left = this.inferExpr(expr.left)
+    const right = this.inferExpr(expr.right)
+    // An address meets its peer before its contents default. Comparing
+    // addresses supplies a pointee layout, never mutability or optionality.
+    const common = COMPARISON_OPS.has(expr.op) && unwrap(left).kind === 'pointer' && unwrap(right).kind === 'pointer'
+      ? this.agree([left, right], false, [expr.left, expr.right]) : null
+    const layout = common && unwrap(this.defaultType(common))
+    const operand = (site: AST.Expr, type: ResolvedType) => {
+      if (!wantsAddress(type)) return type
+      if (layout?.kind === 'pointer' && freshCells(site, this)) {
+        const target = pointer(layout.pointee)
+        this.meet(site, type, target)
+        return target
+      }
+      return this.defaultOperand(site, type)
+    }
+    const leftType = operand(expr.left, left)
+    const rightType = operand(expr.right, right)
     if (leftType === RECOVERY || rightType === RECOVERY) {
       // The other operand of && or || is still a condition of its own.
       if (expr.op === '&&' || expr.op === '||') {
@@ -8359,11 +8382,6 @@ class CheckContext {
     this.coerce(expr.right, rightType, type)
     if (this.errorsReported === before && !this.checkDivisor(op, expr.right, rightType, type)) return RECOVERY
     if (comparison) return primitive('bool')
-    if (isLiteralType(leftType) || isLiteralType(rightType)) {
-      const constantOnRight = isLiteralType(rightType)
-      const [constant, constantExpr, otherType] = constantOnRight ? [right, expr.right, leftType] : [left, expr.left, rightType]
-      return constant.kind === 'comptime_int' && typeEquals(unwrap(type), unwrap(stripMax(otherType))) ? this.operatorRange(op, otherType, constantExpr, constantOnRight) : type
-    }
     return this.typedConstantRange(expr, leftType, rightType, type) ?? type
   }
 
@@ -8383,7 +8401,6 @@ class CheckContext {
   // typed literal, a typed def or sizeof(T), as one with no type gives (#194).
   // Null where neither operand's value is known.
   private typedConstantRange(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType, type: ResolvedType): ResolvedType | null {
-    const known = (e: AST.Expr) => this.rangeValue(e)?.kind === 'int'
     // An operand widened to the common type keeps its range: a u8#4 is a
     // u32#4 as a u32 (the widening keeps its value)
     const base = (t: ResolvedType): ResolvedType => {
@@ -8394,9 +8411,11 @@ class CheckContext {
       return keeps ? primitive(common.name, own.max) : common
     }
     const ranged = (r: ResolvedType) => (r.kind === 'primitive' && r.max !== undefined ? r : null)
-    if (known(expr.right)) return ranged(this.operatorRange(expr.op, base(leftType), expr.right, true))
-    if (known(expr.left)) return ranged(this.operatorRange(expr.op, base(rightType), expr.left, false))
-    return null
+    // Each side can supply a bound. operatorRange knows which side
+    // may be constant for an operation such as remainder.
+    const right = ranged(this.operatorRange(expr.op, base(leftType), expr.right, true))
+    const left = ranged(this.operatorRange(expr.op, base(rightType), expr.left, false))
+    return left && (!right || left.max! < right.max!) ? left : right
   }
 
   // A literal count must work for every possible width of the shifted value.
@@ -8421,25 +8440,30 @@ class CheckContext {
   // The range of an unsigned value combined with a known integer, or
   // the plain type when the operation gives no bound.
   private operatorRange(op: string, written: ResolvedType, constant: AST.Expr, constantOnRight: boolean): ResolvedType {
-    const value = this.rangeValue(constant)
     // A name for a ranged integer (type Slot = u32#8) is its range
     const base = unwrap(written)
-    if (base.kind !== 'primitive' || value?.kind !== 'int') return stripMax(written)
-    const operand = op === '>>' && constantOnRight ? shiftCount(value.value, base) : value.value
+    if (base.kind !== 'primitive' || !isUnsignedName(base.name)) return stripMax(written)
+    // Only look for a constant if the other operand can supply a bound.
+    // In x + 1 + ... the plain 1 gives no reason to re-evaluate the prefix.
+    const shift = op === '>>' && constantOnRight
+    const remainder = op === '%' && constantOnRight
+    const arithmetic = (op === '+' || op === '*') && base.max !== undefined
+    if (op !== '&' && !shift && !remainder && !arithmetic) return stripMax(written)
+    const value = this.rangeValue(constant)
+    if (value?.kind !== 'int') return stripMax(written)
+    const operand = shift ? shiftCount(value.value, base) : value.value
     if (operand < 0n) return stripMax(written)
     const limit = (bound: bigint): ResolvedType => {
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
       const next = current !== null && current < bound ? current : bound
       return next <= BigInt(Number.MAX_SAFE_INTEGER) ? primitive(base.name, Number(next)) : stripMax(base)
     }
-    if (isUnsignedName(base.name)) {
-      if (op === '&') return limit(operand + 1n)
-      if (op === '%' && constantOnRight && operand > 0n) return limit(operand)
-      if (op === '>>' && constantOnRight) {
-        // The count as the shift takes it: modulo the width it's done in.
-        const max = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
-        if (max !== null) return limit(((max - 1n) >> operand) + 1n)
-      }
+    if (op === '&') return limit(operand + 1n)
+    if (remainder && operand > 0n) return limit(operand)
+    if (shift) {
+      // The count as the shift takes it: modulo the width it's done in.
+      const max = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
+      if (max !== null) return limit(((max - 1n) >> operand) + 1n)
     }
     if (base.max === undefined) return stripMax(written)
     // A sum or a product that may pass the type's width wraps, and is then
@@ -8571,7 +8595,7 @@ class CheckContext {
       case 'LiteralExpr':
         return e.value.kind === 'int' && e.value.value === 0n
       case 'IfExpr': {
-        const bodies = completeBranches(e, this.exhaustive)
+        const bodies = completeBranches(e, this)
         return !!bodies && bodies.every((body) => bodyTerminates(body, this) || this.branchZero(body))
       }
       default:
@@ -8760,7 +8784,7 @@ class CheckContext {
       }
     }
     const targets = to.kind === 'param' ? classNumbers(to.class) ?? [] : [to]
-    if ((exact || operation) && scalar && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
+    if ((exact || operation) && own?.kind === 'comptime_float' && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
       this.error(expr.span.start, `${prefix}cannot assign ${typeToString(own)} to ${typeToString(type)}: not exactly representable`)
       return true
     }
@@ -8769,10 +8793,19 @@ class CheckContext {
       const actual = this.exprTypes.get(value)
       if (actual) this.meet(value, actual, target, prefix, precise)
     }
-    if (grouped) part(grouped)
-    else if (expr.kind === 'IfExpr') {
-      for (const body of [expr.thenBranch, ...expr.elifs.map(elif => elif.thenBranch), expr.else_]) {
-        const value = body && bodyValue(body)
+    if (grouped) {
+      // Grouping cannot turn a stored composite into a written one.
+      if (!this.emitLiteral(grouped, type, prefix, exact)) return false
+    } else if (expr.kind === 'IfExpr') {
+      // A composite choice has one literal set per field or element.
+      // Check those sets before descending into the individual tails.
+      if (own && !scalar && !isConcreteType(own)) {
+        const before = this.errorsReported
+        this.checkLiteralSets(expr, own, type, prefix)
+        if (this.errorsReported > before) return true
+      }
+      for (const body of completeBranches(expr, this) ?? []) {
+        const value = bodyValue(body)
         if (value && !bodyTerminates(body, this)) {
           const source = this.exprTypes.get(value)
           const ordered = source && this.resultsInOrder && typeEquals(type, this.resultsInOrder) && !namedLiteral(value)
@@ -8822,6 +8855,17 @@ class CheckContext {
     this.exprTypes.set(expr, type)
     if (folded) this.constants.set(expr, constantIn(folded, type))
     return true
+  }
+
+  private checkLiteralSets(expr: AST.Expr, from: ResolvedType, target: ResolvedType, prefix: string): void {
+    const to = unwrap(target)
+    if (isLiteralType(from)) {
+      if (isNumeric(to) && !typeAssignable(to, from)) this.coerce(expr, from, target, prefix)
+    } else if (from.kind === 'tuple' && to.kind === 'tuple' && from.fields.length === to.fields.length) {
+      for (const [i, f] of from.fields.entries()) this.checkLiteralSets(expr, f.type, to.fields[i].type, prefix)
+    } else if (from.kind === 'array' && to.kind === 'array' && from.sizes?.[0] === to.sizes?.[0]) {
+      this.checkLiteralSets(expr, from.element, to.element, prefix)
+    }
   }
 
   inferUnary(expr: AST.UnaryExpr, layout?: Layout): ResolvedType {
@@ -8931,11 +8975,12 @@ class CheckContext {
         const pointerLike = unwrap(operandType)
         if ((!literal || numeral) && (pointerLike.kind === 'pointer' || pointerLike.kind === 'slice')) {
           if (!unresolved(operandType) && this.errorsReported === said) this.error(expr.span.start, this.alreadyPointer(expr.operand, operandType))
-          return operandType
+          return RECOVERY
         }
         if (literal) {
+          if (this.errorsReported !== said) return RECOVERY
           const address = pointer(operandType, writtenMut(litExpr))
-          if (this.errorsReported === said) this.fresh.set(expr, address)
+          this.fresh.set(expr, address)
           return address
         }
         // A variable is held in registers (9.2), and so is a field of one.
@@ -8955,7 +9000,7 @@ class CheckContext {
           this.error(expr.span.start, `& requires a literal, a value in memory, or an element of an array, slice or many-pointer${hint}`)
           if (hint) return operandType
         }
-        return pointer(operandType, true)
+        return RECOVERY
       }
     }
   }
@@ -9841,7 +9886,7 @@ class CheckContext {
   private meet(expr: AST.Expr, own: ResolvedType, type: ResolvedType, prefix = '', exact = false): void {
     if (type === RECOVERY || onlyConstants(type) || (own === RECOVERY && !isNoneLiteral(expr))) return
     const to = unwrap(type)
-    if (to.kind === 'pointer' && !isConcreteType(to)) return
+    if ((to.kind === 'pointer' || to.kind === 'slice') && !isConcreteType(to)) return
     if ((wantsAddress(to) && !typeEquals(own, type)) || (to.kind === 'array' && !isValueArray(to))) {
       this.receive(expr, type, prefix ? prefix.slice(0, -2) : undefined)
     } else this.coerce(expr, own, type, prefix, exact)
@@ -9962,22 +10007,30 @@ class CheckContext {
     const shapes = types.map(unwrap)
     if (types.every(t => isConcreteType(t) && typeEquals(t, types[0]))) return types[0]
     if (written && written.kind !== 'projection' && wantsAddress(written) && shapes.every(t => wantsAddress(t) || t.kind === 'array')) return written
+    const agreeElements = (rows: ArrayRT[], sources: (i: number) => (AST.Expr | undefined)[]) => {
+      const parts = rows.flatMap((row, i) => sources(i).flatMap(elementSites).map(site => ({ type: row.element, site })))
+      return this.agree(parts.map(p => p.type), elements, parts.map(p => p.site), elementLayout(written))
+    }
     if (shapes.every(t => t.kind === 'array') && shapes.every(t => isValueArray(t) && t.sizes?.[0] === shapes[0].sizes?.[0])) {
-      const parts = shapes.flatMap((t, i) => {
-        const row = sites[i] && ungrouped(sites[i])
-        const cells = row?.kind === 'ArrayExpr' && row.elements.length ? row.elements : row?.kind === 'RepeatExpr' ? [row.value] : [undefined]
-        return cells.map(site => ({ type: t.element, site }))
-      })
-      const inner = this.agree(parts.map(p => p.type), elements, parts.map(p => p.site), elementLayout(written))
+      const inner = agreeElements(shapes, i => [sites[i]])
       return inner && array(inner, shapes[0].sizes)
     }
     if (elements) {
       // Pointers to arrays of different lengths become slices.
       const arrays = types.map(pointeeArray)
       const first = arrays[0]
-      if (first && arrays.every(a => a?.sizes?.length === 1 && typeof a.sizes[0] === 'number' && typeEquals(a.element, first.element))
-        && arrays.some(a => a?.sizes?.[0] !== first.sizes?.[0])) {
-        return slice(first.element, types.map(unwrap).every(t => t.kind === 'pointer' && !!t.mutable))
+      if (first && arrays.every((a): a is ArrayRT => a?.sizes?.length === 1 && typeof a.sizes[0] === 'number')
+        && arrays.some(a => a.sizes?.[0] !== first.sizes?.[0])) {
+        // Existing rows fix the layout. Fresh rows can still agree on
+        // their elements, just as rows of the same length do.
+        const rows = arrays.map((_, i) => freshCells(sites[i], this))
+        const fixed = arrays.filter((_, i) => !rows[i])
+        if (fixed.some(a => !typeEquals(a.element, fixed[0].element))) return null
+        const element = fixed[0]?.element ?? agreeElements(arrays, i => rows[i] ?? [])
+        if (!element || element === RECOVERY) return element
+        // The lengths determine the slice representation. Its elements
+        // can still meet a type from another argument before layout.
+        return slice(element, shapes.every(t => t.kind === 'pointer' && !!t.mutable))
       }
     }
     // Tuple literals meet field by field. A refused field contributes
@@ -10066,7 +10119,18 @@ class CheckContext {
     const valueUsed = !this.statementExprs.has(expr)
     const choice: Choice = { branches: [], nodes: [] }
     const { branches, nodes } = choice
-    const branch = (body: AST.Block) => {
+    const arms = [expr, ...expr.elifs]
+    this.exitingCondition.delete(expr)
+    const branch = (body: AST.Block, i?: number) => {
+      // Check the condition before asking about flow, so repeats and
+      // exhaustive matches in it are known. Still check unreachable code.
+      if (i !== undefined && !this.exitingCondition.has(expr) && exprTerminates(arms[i].condition, this)) {
+        this.exitingCondition.set(expr, i)
+      }
+      if (this.exitingCondition.has(expr)) {
+        this.checkBlock(body, false)
+        return
+      }
       const type = this.checkBlock(body, valueUsed, layout, choice)
       if (type) branches.push({ body, type })
     }
@@ -10080,15 +10144,15 @@ class CheckContext {
     // before it (N18).
     const seen: AST.Expr[] = []
     const ran: unknown[] = []
-    for (const arm of [expr, ...expr.elifs]) {
+    for (const [i, arm] of arms.entries()) {
       const region = [...ran, arm.pattern, arm.condition, arm.thenBranch]
       this.withNarrowing(this.boundsAfterAllFalse(seen), region, expr.span.start, () => {
         if (arm.pattern) {
-          bound = this.ifLetArm(arm, () => branch(arm.thenBranch)) && bound
+          bound = this.ifLetArm(arm, () => branch(arm.thenBranch, i)) && bound
           return
         }
         this.checkCondition(arm.condition)
-        this.withNarrowing(this.boundsFrom(arm.condition, true), region, expr.span.start, () => branch(arm.thenBranch))
+        this.withNarrowing(this.boundsFrom(arm.condition, true), region, expr.span.start, () => branch(arm.thenBranch, i))
       })
       if (!arm.pattern) seen.push(arm.condition)
       ran.push(arm.pattern, arm.condition)
@@ -10112,7 +10176,7 @@ class CheckContext {
     if (!valueUsed) return VOID
     // A nested tail and an elif contribute to one set. Wait until all its
     // members are known before committing any literal to a representation.
-    const complete = bound && completeBranches(expr, this.exhaustive)
+    const complete = bound && (else_ || this.exhaustive.has(expr))
     if (parent && complete && !exprTerminates(expr, this)) {
       parent.branches.push(...branches)
       parent.nodes.push(...nodes)
@@ -11328,7 +11392,16 @@ class CheckContext {
     const bound = new Map<string, ResolvedType>()
     const untyped: { param: AST.Field; arg: AST.Expr; type: ResolvedType }[] = []
     const typed: AST.Field[] = []
-    const operands = new Map<string, { type: ResolvedType, arg: AST.Expr }[]>()
+    const operands = new Map<string, { type: ResolvedType, site?: AST.Expr }[]>()
+    const collect = {
+      flow: this,
+      add(name: string, type: ResolvedType, site?: AST.Expr) {
+        if (values.has(name)) return
+        const list = operands.get(name) ?? []
+        list.push({ type, site })
+        operands.set(name, list)
+      },
+    }
     const argTypes = new Map<AST.Field, ResolvedType>()
     // A generic type in a parameter's declared type is seen through: what
     // counts is what its body does with the type parameter.
@@ -11364,12 +11437,7 @@ class CheckContext {
         return null
       }
       argTypes.set(param, type)
-      matchType(param.type, type, typeParams, bound, expand, [], (name, type) => {
-        if (values.has(name)) return
-        const list = operands.get(name) ?? []
-        list.push({ type, arg })
-        operands.set(name, list)
-      }, ungrouped(arg))
+      matchType(param.type, type, typeParams, bound, expand, [], collect, ungrouped(arg))
       if (isConcreteType(type)) typed.push(param)
       else untyped.push({ param, arg, type })
     }
@@ -11381,13 +11449,13 @@ class CheckContext {
     for (const [p, members] of operands) {
       if (bound.has(p)) continue
       const types = members.map(m => m.type)
-      const type = this.agree(types, false, members.map(m => m.arg))
+      const type = this.agree(types, false, members.map(m => m.site))
       if (type === RECOVERY) return null
       if (!type) {
         this.error(expr.span.start, `cannot infer ${p} for '${name}': its arguments are ${mismatch(types)}`)
         return null
       }
-      bound.set(p, stripMax(this.defaultType(type)))
+      if (!emptyArrayIn(type)) bound.set(p, stripMax(this.defaultType(type)))
     }
     const missing = typeParams.find((p) => !bound.has(p))
     if (!missing) return this.valuesFit(expr, name, bound, values, owner) ? bound : null
@@ -11398,7 +11466,7 @@ class CheckContext {
     // The arguments a message shows to write: a type as u32, a number as 8
     const shownArgs = (shown: (p: string) => string) => typeParams.map((p) => (values.has(p) ? '8' : shown(p)))
 
-    const literals = untyped.filter((u) => mentions(u.param.type, [missing]))
+    const literals = untyped.filter((u) => !emptyArrayIn(u.type) && mentions(u.param.type, [missing]))
     // An argument with a type of its own that mentions the parameter and did
     // not decide it: its shape did not match. What the literals would be on
     // their own is then no hint at what was meant.
@@ -14180,15 +14248,15 @@ function matchType(
   bound: Map<string, ResolvedType>,
   expand?: ExpandTypeApply,
   expanding: readonly string[] = [],
-  collect?: (name: string, type: ResolvedType) => void,
+  collect?: { flow: FlowInfo; add(name: string, type: ResolvedType, site?: AST.Expr): void },
   site?: AST.Expr,
 ): void {
   const u = unwrap(actual)
-  const fresh = u.kind === 'pointer' && freshCells(site)
+  const fresh = (u.kind === 'pointer' || u.kind === 'slice') && collect && freshCells(site, collect.flow)
   switch (pattern.kind) {
     case 'TypeRef':
       if (!typeParams.includes(pattern.name) || bound.has(pattern.name) || isUnit(actual)) return
-      if (collect) collect(pattern.name, actual)
+      if (collect) collect.add(pattern.name, actual, site)
       else if (isConcreteType(actual)) bound.set(pattern.name, actual)
       return
     case 'OptionalType':
@@ -14219,7 +14287,10 @@ function matchType(
         u.kind === 'slice' || u.kind === 'array' ? u.element
         : pointeeArray(u)?.element ?? null
       if (element && (u.kind !== 'array' || pattern.size !== null)) {
-        matchType(pattern.element, element, typeParams, bound, expand, expanding, fresh || (u.kind === 'array' && isValueArray(u)) ? collect : undefined)
+        const rows = fresh || (u.kind === 'array' && isValueArray(u) ? [site] : null)
+        if (collect && rows) {
+          for (const item of rows.flatMap(elementSites)) matchType(pattern.element, element, typeParams, bound, expand, expanding, collect, item)
+        } else matchType(pattern.element, element, typeParams, bound, expand, expanding)
       }
       return
     }
@@ -15063,7 +15134,7 @@ function evaluate(op: string, a: ComptimeValue | null, b?: ComptimeValue | null,
     case '+': return numberValue(l + r)
     case '-': return numberValue(l - r)
     case '*': return numberValue(l * r)
-    case '/': return r === 0 ? null : numberValue(l / r)
+    case '/': return numberValue(l / r)
     case 'min': return numberValue(Math.min(l, r))
     case 'max': return numberValue(Math.max(l, r))
     default: return null
@@ -15204,18 +15275,13 @@ type Branch = { body: AST.FuncBody | AST.Expr; type: ResolvedType }
 // A name a pattern binds: its type, and where it is written
 type Binding = { name: string; type: ResolvedType; at: number }
 
-// The if let chains with no else that take every variant of an enum apart:
-// no value falls through one (exprTerminates). A check keeps its own
-// (CheckContext.exhaustive).
-type Exhaustive = { has(chain: AST.IfExpr): boolean }
-
-// The branches of an if that always runs one of them: one with an else, or
-// a chain of if lets that takes every variant of an enum apart. Null for
-// any other, which may run none.
-function completeBranches(expr: AST.IfExpr, exhaustive: Exhaustive): AST.Block[] | null {
-  const branches = [expr.thenBranch, ...expr.elifs.map((elif) => elif.thenBranch)]
-  if (expr.else_) return [...branches, expr.else_]
-  return exhaustive.has(expr) ? branches : null
+// The reachable bodies of a complete chain. A test that exits cuts
+// off both its own body and the rest of the chain.
+function completeBranches(expr: AST.IfExpr, flow: FlowInfo): AST.Block[] | null {
+  if (!expr.else_ && !flow.exhaustive.has(expr)) return null
+  const branches = [expr.thenBranch, ...expr.elifs.map(arm => arm.thenBranch)]
+  if (expr.else_) branches.push(expr.else_)
+  return branches.slice(0, flow.exitingCondition.get(expr))
 }
 
 function isCellLiteral(e: AST.Expr): boolean {
@@ -15238,13 +15304,13 @@ function isLiteralNumber(expr: AST.Expr): boolean {
 
 // Follow the producers of a value through register projections and choices.
 // An existing variable or memory load ends the search.
-function producers(site: AST.Expr, flow?: FlowInfo): AST.Expr[] {
+function producers(site: AST.Expr, flow: FlowInfo): AST.Expr[] {
   const e = ungrouped(site)
   if (e.kind === 'IfExpr') {
-    const branches = completeBranches(e, flow?.exhaustive ?? new Set())
+    const branches = completeBranches(e, flow)
     if (branches) return branches.flatMap(body => {
       const tail = bodyValue(body)
-      return flow && bodyTerminates(body, flow) ? [] : tail ? producers(tail, flow) : [e]
+      return bodyTerminates(body, flow) ? [] : tail ? producers(tail, flow) : [e]
     })
   }
   if (e.kind === 'MemberExpr' || e.kind === 'IndexExpr') {
@@ -15265,8 +15331,17 @@ function producers(site: AST.Expr, flow?: FlowInfo): AST.Expr[] {
   return [e]
 }
 
+// A written row supplies the sites of its elements. A stored or empty
+// row still contributes its element type, with no expression for it.
+function elementSites(site?: AST.Expr): (AST.Expr | undefined)[] {
+  const row = site && ungrouped(site)
+  if (row?.kind === 'ArrayExpr' && row.elements.length) return row.elements.map(ungrouped)
+  if (row?.kind === 'RepeatExpr') return [ungrouped(row.value)]
+  return [undefined]
+}
+
 // An index or a dereference under & designates storage that exists already.
-function freshCells(site?: AST.Expr, flow?: FlowInfo): AST.Expr[] | undefined {
+function freshCells(site: AST.Expr | undefined, flow: FlowInfo): AST.Expr[] | undefined {
   if (!site) return
   const cells: AST.Expr[] = []
   for (const ref of producers(site, flow)) {
@@ -16231,7 +16306,7 @@ function sequence(first: number, then: number): number {
   return first & NEXT ? (first & BREAK) | then : first
 }
 
-type FlowInfo = Pick<TypeCheckResult, 'exhaustive' | 'constants'>
+type FlowInfo = Pick<TypeCheckResult, 'exhaustive' | 'constants' | 'exitingCondition'>
 
 function blockFlow(stmts: AST.Statement[], flowInfo: FlowInfo): number {
   let paths = NEXT

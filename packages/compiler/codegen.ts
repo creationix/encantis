@@ -100,7 +100,8 @@ export interface CodegenContext {
   // Range copies of lengths compared at run time (see TypeCheckResult.lengthChecked)
   lengthChecked: Set<AST.SliceExpr>
   // The if let chains that take every variant apart (TypeCheckResult.exhaustive)
-  exhaustive: { has(chain: AST.IfExpr): boolean }
+  exhaustive: TypeCheckResult['exhaustive']
+  exitingCondition: TypeCheckResult['exitingCondition']
   // The calls that pass captured variables (see TypeCheckResult.nestedCalls)
   nestedCalls: TypeCheckResult['nestedCalls']
   // The registers of the variables the function being emitted takes as
@@ -155,6 +156,7 @@ function createContext(checkResult: TypeCheckResult, literalRefs: Map<number, { 
     fills: checkResult.fills,
     lengthChecked: checkResult.lengthChecked,
     exhaustive: checkResult.exhaustive,
+    exitingCondition: checkResult.exitingCondition,
     nestedCalls: checkResult.nestedCalls,
     funcSyms: checkResult.funcSyms,
     funcAt: funcsByPlace(checkResult),
@@ -3088,14 +3090,22 @@ function ifExprToWat(expr: AST.IfExpr, ctx: CodegenContext): string {
   const resultTypes = type ? typeToWasm(type) : []
   const resultStr = resultTypes.length > 0 ? `(result ${resultTypes.join(' ')})` : ''
   const hasResult = resultTypes.length > 0
-  const first = ifArm(expr, ctx, hasResult)
-  // An if with a value and no else is a chain of if lets that takes every
-  // variant apart: a tag none of them has traps.
-  // A chain that takes every variant apart traps on a tag none of them
-  // names, whether or not it has a value
-  const otherwise = expr.else_ ? bodyToWat(expr.else_, ctx, hasResult) : hasResult || ctx.exhaustive.has(expr) ? '(unreachable)' : ''
+  const exit = ctx.exitingCondition.get(expr)
+  const first = exit === 0 ? null : ifArm(expr, ctx, hasResult)
+  let otherwise: string
+  if (exit !== undefined) {
+    // Evaluate the condition itself. An if-let may otherwise defer
+    // evaluation to the binding in a body that can never run.
+    const arm = exit === 0 ? expr : expr.elifs[exit - 1]
+    otherwise = `${discardedExprToWat(arm.condition, ctx)}\n(unreachable)`
+  } else {
+    // A chain taking every variant apart traps on any other tag.
+    otherwise = expr.else_ ? bodyToWat(expr.else_, ctx, hasResult) : hasResult || ctx.exhaustive.has(expr) ? '(unreachable)' : ''
+  }
+  if (!first) return otherwise
   const elifs: Arm[] = []
-  for (let i = expr.elifs.length - 1; i >= 0; i--) elifs.unshift(ifArm(expr.elifs[i], ctx, hasResult))
+  const count = exit === undefined ? expr.elifs.length : exit - 1
+  for (let i = count - 1; i >= 0; i--) elifs.unshift(ifArm(expr.elifs[i], ctx, hasResult))
   return testChain(
     [first, ...elifs].map((arm): ChainTest => [arm.test, arm.body, arm.setup]),
     otherwise,
