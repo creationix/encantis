@@ -3242,6 +3242,7 @@ class CheckContext {
     // (1 / 0):f64 infinity (3.1). A cast is computed in the type it has been
     // given (`122 as u32`).
     const value = laidOut ? null : this.evalComptimeExpr(decl.value) ?? this.evalComptimeExpr(decl.value, true)
+    if (value) this.constantShifts(decl.value)
     // A refused value (a type's name, a refused operator) has its error
     // already, and each use of the def is a refused value too.
     const refused = laidOut || (!value && ((inferredType === RECOVERY && !this.readsRunTime(decl.value)) || this.refusedValue(decl.value)))
@@ -4239,11 +4240,9 @@ class CheckContext {
       }
     }
 
-    // Handle group expression
-    const grouped = groupedExpr(expr)
-    if (grouped) {
-      return this.evalComptimeExpr(grouped, typed)
-    }
+    // (x) and a field of a tuple written out, (1, a).0, are what is in them
+    const grouped = groupedExpr(expr) ?? projected(expr)
+    if (grouped) return this.evalComptimeExpr(grouped, typed)
 
     // abs, min or max of constants alone (foldedBuiltin)
     if (expr.kind === 'CallExpr') {
@@ -5443,8 +5442,8 @@ class CheckContext {
         from = stmt.expr
         bounds = this.boundsAfterIf(stmt.expr)
       } else if (stmt.kind === 'LetStmt' && stmt.pattern.kind === 'IdentPattern') {
-        const value = unwrap(this.exprTypes.get(stmt.value) ?? VOID)
         from = stmt.value
+        const value = unwrap(this.exprTypes.get(from) ?? VOID)
         if (value.kind === 'primitive' && value.max !== undefined) bounds = new Map([[stmt.pattern.name, BigInt(value.max)]])
       }
       if (from && bounds && bounds.size > 0) {
@@ -5517,9 +5516,7 @@ class CheckContext {
       this.settleLiteral(stmt.value, type)
       // A constant initializer takes the variable's type, down to its literals.
       this.typeDefault(stmt.value, type, valueType)
-      // A range is no type: the variable is of the plain type, and the range
-      // holds up to its first assignment (checkStmts), as a comparison's does
-      type = stripMax(type)
+      type = stripMax(type) // a range holds up to its first assignment (checkStmts)
     }
     // The variable is held by value: said where its type is written, or else
     // at the variable
@@ -8778,8 +8775,7 @@ class CheckContext {
     return this.rangeOf(common, types, args.map((arg, i) => (branching[i] ? null : arg.value)))
   }
 
-  // The type values meet at, in the widest of their ranges where each is in
-  // one: a ranged value, or a constant inside it (null: one that is never)
+  // The type values meet at, in the widest range of theirs that each is in (null: none)
   private rangeOf(type: ResolvedType, types: ResolvedType[], values: (AST.Expr | null)[]): ResolvedType {
     const widest = Math.max(0, ...types.map((t) => (t.kind === 'primitive' ? (t.max ?? 0) : 0)))
     const inRange = (t: ResolvedType, i: number) => {
@@ -8794,6 +8790,7 @@ class CheckContext {
     if (!types.every(isComptimeNumber)) return null
     const values = args.map((arg) => this.evalComptimeExpr(arg.value))
     if (!values.every((v): v is ComptimeValue & { kind: 'int' | 'float' } => v?.kind === 'int' || v?.kind === 'float')) return null
+    for (const arg of args) this.constantShifts(arg.value)
     if (values.every((v) => v.kind === 'int')) {
       const ints = values.map((v) => v.value as bigint)
       const value = name === 'abs' ? (ints[0] < 0n ? -ints[0] : ints[0]) : ints.reduce((a, b) => ((name === 'min') === (b < a) ? b : a))
@@ -9257,15 +9254,14 @@ class CheckContext {
 
   // A constant count of a shift or rotation is below the width of the type
   // shifted (4.2): `x >> 32` on a u32 is refused, not taken as `x >> 0`.
-  // A shift of constants is exact, with no width of its own: its count is
-  // below 64, the widest a constant with no type is (1:u128 << 100 has a type)
-  private constantShifts(expr: AST.Expr, type: ResolvedType): void {
+  // A shift of constants is exact: its count is below 64, the widest untyped constant
+  private constantShifts(expr: AST.Expr): void {
     const u = ungrouped(expr)
-    if (u.kind === 'UnaryExpr') this.constantShifts(u.operand, type)
+    if (u.kind === 'UnaryExpr') this.constantShifts(u.operand)
     if (u.kind !== 'BinaryExpr') return
     if (SHIFT_OPS.has(u.op)) this.checkShiftCount(u.span.start, u.right, primitive('i64'))
-    this.constantShifts(u.left, type)
-    this.constantShifts(u.right, type)
+    this.constantShifts(u.left)
+    this.constantShifts(u.right)
   }
 
   private checkShiftCount(at: number, countExpr: AST.Expr, type: ResolvedType): void {
@@ -9698,19 +9694,15 @@ class CheckContext {
   // the comptime type of an enclosing constant expression; `actual` is the
   // comptime type the expression was inferred as.
   private typeConstant(expr: AST.Expr, type: ResolvedType, actual: ResolvedType, checkLiterals = true): void {
-    // Integer constants stay integers (2.10): an operator on integer
-    // constants is integer arithmetic, done in the default type that holds
-    // its value and each step, and the result then meets the float type
-    // whole: where an f64 is wanted, 7 / 2 is 3, converted to 3.0.
-    // (a negated literal is a literal: -1 as an f64 is the constant -1.0)
+    // Integer constants stay integers (2.10): an operator on them is exact
+    // integer arithmetic, whose result then meets the float type: where an
+    // f64 is wanted, 7 / 2 is 3.0 (a negated literal is a literal: -1.0)
     const operation = expr.kind === 'BinaryExpr' || (expr.kind === 'UnaryExpr' && (expr.op === '~' || ungrouped(expr.operand).kind !== 'LiteralExpr'))
       || (expr.kind === 'CallExpr' && this.constants.has(expr))
     if (operation && unwrap(actual).kind === 'comptime_int' && type.kind === 'comptime_float') return
     if (operation && unwrap(actual).kind === 'comptime_int' && isFloat(unwrap(type)) && !isComptimeNumber(unwrap(type))) {
       // Only the result meets the float type: its steps are integer ones
-      const value = this.evalComptimeExpr(expr)
-      const result = value?.kind === 'int' ? comptimeInt(value.value) : actual
-      if (!typeAssignable(type, result)) this.error(expr.span.start, `cannot assign ${typeToString(result)} to ${typeToString(type)}`)
+      if (!typeAssignable(type, actual)) this.error(expr.span.start, `cannot assign ${typeToString(actual)} to ${typeToString(type)}`)
       const own = this.concretize(actual)
       this.typeDefault(expr, own, actual)
       this.exprTypes.set(expr, own)
@@ -9726,7 +9718,7 @@ class CheckContext {
       if (value?.kind === 'int' && typeAssignable(type, comptimeInt(value.value))) {
         this.constants.set(expr, value)
         this.exprTypes.set(expr, type)
-        this.constantShifts(expr, type)
+        this.constantShifts(expr)
         return
       }
     }
@@ -9765,7 +9757,7 @@ class CheckContext {
         // 7 % 2 can't be computed as a float, nor 1 / 3 as a u128 yet.
         const problem = operandProblem(expr.op, type)
         if (problem) this.error(expr.span.start, problem)
-        else if (SHIFT_OPS.has(expr.op)) this.constantShifts(expr, type)
+        else if (SHIFT_OPS.has(expr.op)) this.checkShiftCount(expr.span.start, expr.right, primitive('i64'))
         again(expr.left)
         again(expr.right)
         break
@@ -10026,6 +10018,12 @@ class CheckContext {
       : `use .${typeToString(this.resolveType(member.type))} on`
     const read = this.inferExpr(expr.object)
     if (unresolved(read)) return RECOVERY
+    // (1, a).0 is the 1, and the parts not taken are values by themselves
+    const taken = projected(expr)
+    for (const e of taken ? (ungrouped(expr.object) as AST.TupleExpr).elements : []) {
+      const own = e.value && e.value !== taken ? this.exprTypes.get(e.value) : undefined
+      if (own && isComptimeNumber(unwrap(own))) this.typeDefault(e.value as AST.Expr, this.concretize(own), own)
+    }
     const objType = this.resolvedFirst(expr.span.start, read, what)
 
     // Unwrap named types to access underlying structure
@@ -10988,14 +10986,10 @@ class CheckContext {
     if (valued.length === 0 || valued.some(b => b.type.kind === 'void')) return VOID
     let type = valued[0].type
     if (valued.every(b => isComptimeNumber(b.type))) {
-      // All constants: the if is no constant (2.10), and with nothing typed
-      // among its branches it has their default type, which holds them all:
-      // -2147483648 and 2147483648 are an i64 together.
+      // All constants: the if is no constant (2.10), but a value of their
+      // default type, which holds them all: -2147483648 and 2147483648 are an i64
       type = this.defaultOf(valued.map(b => b.type))
-      for (const b of valued) {
-        const value = bodyValue(b.body)
-        if (value) this.typeConstant(value, type, b.type)
-      }
+      for (const b of valued) if (bodyValue(b.body)) this.typeConstant(bodyValue(b.body) as AST.Expr, type, b.type)
       return type
     }
     // `&` before an array literal lays it out as the others' type, as the
@@ -17260,6 +17254,14 @@ function branchTails(expr: AST.Expr): AST.Expr[] {
 }
 
 // The expression a branch takes its value from, if it ends in one.
+// The part of a tuple written out that a field of it names: (1, a).0 is the 1
+function projected(expr: AST.Expr): AST.Expr | null {
+  const tuple = expr.kind === 'MemberExpr' ? ungrouped(expr.object) : null
+  if (tuple?.kind !== 'TupleExpr' || expr.kind !== 'MemberExpr') return null
+  const m = expr.member
+  return tuple.elements.find((e, i) => (m.kind === 'field' ? e.name === m.name : m.kind === 'index' && i === m.value))?.value ?? null
+}
+
 function bodyValue(body: AST.FuncBody | AST.Expr): AST.Expr | null {
   if (body.kind === 'ArrowBody') return body.expr
   if (body.kind !== 'Block') return body

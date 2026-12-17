@@ -2360,6 +2360,8 @@ describe('operand types', () => {
     expect(errs(`func f() -> u32 => 1 >> 300`)).toEqual(past(300, 'i64', 64))
     expect(errs(`func f() -> u128 => 1 << 100`)).toEqual(past(100, 'i64', 64))
     expect(errs(`func f() -> u128 => 1:u128 << 100`)).toEqual([])
+    // in abs, min, max and a def too
+    expect(errs(`def k = 1 >> 300\nfunc f() -> u32 => (1 >> 70).abs()`)).toEqual([past(300, 'i64', 64)[0], past(70, 'i64', 64)[0]])
     // A count of typed constants is known: 1 <<< 3 is the i32 8
     expect(errs(`func f(x: u8) -> u8 => x >> (1 <<< 3)`)).toEqual(past(8, 'u8', 8))
     // An x <<= is checked as x << is
@@ -2585,6 +2587,12 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f(x: u32) -> u32#8 => if x < 8 { x } else { 7 }`)).toEqual([])
     expect(errs(`func f(x: u32) -> u32#8 => if x < 8 { x } else { 8 }`)).toEqual(['cannot assign u32 to u32#8'])
     expect(errs(`func f(c: bool, y: u32#8, z: u32) -> u32#8 => if c { y } else { z }`)).toEqual(['cannot assign u32 to u32#8'])
+  })
+
+  test('a field of a tuple written out is what is in it, and the other parts are values by themselves', () => {
+    expect(errs(`func f() -> u16 => -(0, 1).0`)).toEqual([])
+    expect(errs(`def k = (x: 1, y: 2).y\nfunc f(a: u8) -> u8 => a | (1, 1).1 | k`)).toEqual([])
+    expect(errs(`func f(a: u8) -> u8 => (1 << 64, a).1`)).toEqual(['cannot assign int(18446744073709551616) to i64'])
   })
 
   test('an if of constants is no constant: what it is used as does not type its branches', () => {
