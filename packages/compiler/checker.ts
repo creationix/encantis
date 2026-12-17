@@ -5,7 +5,7 @@ import type * as AST from './ast'
 import { argValue, negatedLiteral, partBinding, ungroupedType, walkExpr, walkFuncBody, walkStatement } from './ast'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import { posix } from 'path'
-import { f32Of } from './utils'
+import { BUILTIN_NAMES, f32Of } from './utils'
 import { holdsBrand, writer } from './written'
 import {
   flatSuffixes,
@@ -13327,14 +13327,8 @@ class CheckContext {
   }
 }
 
-// The names inferBuiltin answers to. What is asked of a name before a call
-// of it is inferred (whether x.sqrt() can be the call sqrt(x)) is asked here.
-export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
-  'sqrt', 'ceil', 'floor', 'trunc', 'nearest', 'copysign',
-  'min', 'max', 'abs',
-  'clz', 'ctz', 'popcnt',
-  'sizeof', 'mul_hi', 'nullable', 'cstr_len', 'cstr', 'view',
-])
+// The names inferBuiltin answers to (utils.ts, where the parser finds them too)
+export { BUILTIN_NAMES }
 
 // === Generics helpers ===
 
