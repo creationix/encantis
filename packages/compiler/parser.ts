@@ -5,7 +5,8 @@ import type * as ohm from 'ohm-js'
 import type { Module, Span } from './ast'
 import { LiteralError } from './encantis-actions'
 import { grammar, semantics } from './encantis-grammar'
-import { pieceAt } from './scan'
+import { pieceAt, pieces } from './scan'
+import { BUILTIN_NAMES } from './utils'
 
 // Re-export all AST types for consumers
 export * from './ast'
@@ -231,8 +232,10 @@ function extractError(
 
   // A let or global with no value, read whole so that a value was what
   // came next, is told where its declaration ends, not where the parser
-  // stopped (the next line, or the end of the file).
-  const missing = expectedText.includes('"="') ? missingValue(source, pos) : null
+  // stopped (the next line, or the end of the file). A mistake carried over
+  // from another language gets a sentence that says what to write, at the
+  // place it is about.
+  const missing = (expectedText.includes('"="') ? missingValue(source, pos) : null) ?? commonMistake(source, pos, expectedText)
   if (missing) {
     const { line, col } = lineAndColumn(source, missing.at)
     return {
@@ -364,6 +367,205 @@ function missingValue(source: string, pos: number): { sentence: string; at: numb
   if (sameLine && rest.trim() !== '') return null
   const sentence = declared[1] === 'let' ? 'a let takes a value: let x: T = v' : 'a global takes a value: global x: T = v'
   return { sentence, at: before.length }
+}
+
+// The words that are no names (the grammar's keyword rule)
+const KEYWORD_LIST = 'if|elif|else|while|for|in|loop|match|break|continue|return|when|defer|func|let|set|global|data|def|type|enum|import|export|memory|mut|extern|as|true|false|none|sizeof|comptime'
+const KEYWORDS = new RegExp(`^(${KEYWORD_LIST})(?!\\w)`)
+const KEYWORD = new RegExp(`^(${KEYWORD_LIST})$`)
+// The classes a type parameter can have, which a capitalised word after
+// `N:` may be a misspelling of (T: Ord)
+const CLASSES = /^(type|num|int|float|eq|ord)$/
+
+// The source with its comments blanked, line breaks kept, so that its
+// offsets are the source's
+function withoutComments(source: string): string {
+  let out = ''
+  let at = 0
+  for (const piece of pieces(source, source.length)) {
+    if (piece.kind !== 'comment') continue
+    out += source.slice(at, piece.start) + source.slice(piece.start, piece.end).replace(/[^\n]/g, ' ')
+    at = piece.end
+  }
+  return out + source.slice(at)
+}
+
+// The operand at `from` where it is simple and whole, so that a rewrite of
+// it is right: a name and its fields and indexes, with no space in it (p,
+// ps[i].next), followed by no other suffix, word or quote on its line;
+// null for anything else
+function simpleOperand(code: string, from: number): string | null {
+  const operand = /^([a-z_]\w*)(\.\w+|\[\w+\])*/.exec(code.slice(from))
+  if (!operand || KEYWORD.test(operand[1])) return null
+  return /^[ \t]*[.(["'\w]/.test(code.slice(from + operand[0].length)) ? null : operand[0]
+}
+
+// The sentence for stars before an operand: its rewrite where the operand is
+// simple, and the advice alone where it is not
+function dereference(stars: string, operand: string | null): string {
+  if (!operand) return `a * before a value is no dereference: write '.*' after the pointer`
+  return `'${stars}${operand}' is no dereference: write '${operand}${'.*'.repeat(stars.length)}'`
+}
+
+// The text before the ( that `before` is inside of, or null outside one
+function opener(before: string): string | null {
+  let depth = 0
+  for (let i = before.length - 1; i >= 0; i--) {
+    if (before[i] === ')') depth++
+    else if (before[i] === '(' && depth-- === 0) return before.slice(0, i).trimEnd()
+  }
+  return null
+}
+
+// What a name declared at the end of `before` would name, from what comes
+// before it: a function, a variable, a parameter, ...; null where it is no
+// declaration (an argument, a tuple).
+function declaredThing(before: string): string | null {
+  if (/(^|\W)func$/.test(before)) return 'function'
+  if (/(^|\W)(let|global|for)$/.test(before) || /(^|\W)for\s+[a-z_]\w*\s*,$/.test(before)) return 'variable'
+  if (/(^|\W)def$/.test(before)) return 'def'
+  if (/(^|\W)data$/.test(before)) return 'data block'
+  if (!/[(,]$/.test(before)) return null
+  // In parentheses: what they follow says what is declared in them
+  const open = opener(before)
+  if (open === null) return null
+  if (/(^|\W)func(\s+[A-Za-z_]\w*)?$/.test(open)) return 'parameter'
+  if (/(^|\W)let$/.test(open)) return 'variable'
+  if (/(^|\n)\s*type\s+[A-Z]\w*\s*=(\s*extern)?$/.test(open) || open.endsWith('->')) return 'field'
+  // A variant's payload: enum Shape { Circle(r: f32) }
+  if (/(^|\n)\s*enum\s+[A-Z]\w*\s*\{[^}]*[\s{,][A-Z]\w*$/.test(open)) return 'field'
+  return null
+}
+
+// A snake_case name for a capitalised one (N is n, BufLen buf_len), or null
+// where that is a keyword (Data)
+function snakeName(name: string): string | null {
+  const snake = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+  return KEYWORD.test(snake) ? null : snake
+}
+
+// Whether the ( that `before` is inside of is a call's: it follows a
+// lower-case name that is no keyword (f(, x.f(), and starts no function's
+// parameters. A type is never called with a lower-case name.
+function inCall(before: string): boolean {
+  const open = opener(before)
+  if (open === null || /(^|\W)func(\s+[A-Za-z_]\w*)?$/.test(open)) return false
+  const callee = /(^|\W)([a-z_]\w*)$/.exec(open)?.[2]
+  return callee !== undefined && !KEYWORD.test(callee)
+}
+
+// The sentence for a syntax error at `pos` that is a mistake carried over
+// from another language (let mut, a capitalised or reserved name, a C
+// dereference, a function without a body, a Rust pattern), with the offset
+// it is about; null for any other. Each looks at the tokens around `pos`
+// only, comments left out, so a program that parses never reaches one.
+function commonMistake(source: string, pos: number, expected: string): { sentence: string; at: number } | null {
+  const code = withoutComments(source)
+  const here = code.slice(pos)
+  const before = code.slice(0, pos).trimEnd()
+  // let mut x = 0, for mut i in n, let (mut a, b) = g(), func f(mut x: u32)
+  if (/^mut(?!\w)/.test(here)) {
+    if (/(^|\W)let$/.test(before)) return { sentence: `there is no 'let mut': every let can be assigned; remove 'mut'`, at: pos }
+    if (/(^|\W)for(\s+[a-z_]\w*\s*,)?$/.test(before)) {
+      return { sentence: `a loop variable is read-only and takes no 'mut': remove it, and copy the variable into a let to change it`, at: pos }
+    }
+    const thing = /^mut\s+[a-z_]/.test(here) ? declaredThing(before) : null
+    if (thing === 'variable' || thing === 'parameter') return { sentence: `there is no 'mut' before a name: every ${thing} can be assigned; remove 'mut'`, at: pos }
+  }
+  // let &a = x, if let &a = &buf[i]: the rewrite where the value is simple
+  // and ends the line (or, after if let, comes before the {)
+  const ref = /^&\s*([a-z_]\w*)\s*=(?![=>])/.exec(here)
+  if (ref && /(^|\W)let$/.test(before)) {
+    const iff = /(^|\W)(if|elif)\s+let$/.exec(before)?.[2]
+    const valueAt = pos + ref[0].length + (/^[ \t]*/.exec(code.slice(pos + ref[0].length))?.[0].length ?? 0)
+    const address = code[valueAt] === '&'
+    const operand = simpleOperand(code, valueAt + (address ? 1 : 0))
+    const after = operand === null ? '' : code.slice(valueAt + (address ? 1 : 0) + operand.length)
+    const ends = operand !== null && (/^[ \t]*(\n|$)/.test(after) || (iff !== undefined && /^[ \t]*\{/.test(after)))
+    const write = ends ? `write '${iff ? `${iff} ` : ''}let ${ref[1]} = ${address ? '&' : ''}${operand}'` : `remove the &`
+    // Only if let binds the pointer itself: a let of an address that may be
+    // out of range is an optional
+    const reads = iff && address ? `, then '${ref[1]}.*' reads or writes what it points to` : ''
+    return { sentence: `a binding takes no &: ${write}${reads}`, at: pos }
+  }
+  // A keyword as a name: let data = ..., func set(...), (data: []u8)
+  const keyword = KEYWORDS.exec(here)
+  if (keyword) {
+    const thing = declaredThing(before)
+    if (thing && /^\w+\s*[:=(,)]|^\w+\s+in(?!\w)/.test(here)) return { sentence: `'${keyword[1]}' is a keyword and can't name a ${thing}`, at: pos }
+  }
+  // A capitalised name where a name is declared: let N = 5, (N: u32), for X in xs
+  const upper = /^([A-Z]\w*)(\s*[:=,)]|\s+in(?!\w))/.exec(here)
+  const upperBefore = /(^|[(,])\s*([A-Z]\w*)(\s*:)?$/.exec(before)
+  let capital: { name: string; at: number; thing: string | null } | null = null
+  if (upper) capital = { name: upper[1], at: pos, thing: declaredThing(before) }
+  if (!capital?.thing && upperBefore && (upperBefore[3] ? !CLASSES.test(/^\w*/.exec(here)?.[0].toLowerCase() ?? '') : here.startsWith(':'))) {
+    const at = before.length - upperBefore[0].length + upperBefore[0].indexOf(upperBefore[2])
+    capital = { name: upperBefore[2], at, thing: declaredThing(code.slice(0, at).trimEnd()) }
+  }
+  if (capital?.thing) {
+    const { name, at, thing } = capital
+    const lower = snakeName(name)
+    const write = lower ? `: write '${lower}'` : ''
+    return { sentence: `'${name}' starts with an upper-case letter, so it names a type; a ${thing}'s name starts with a lower-case letter${write}`, at }
+  }
+  // *p = v at the start of a line, also after another statement, where the
+  // line break was read as a multiplication and the parser stops at the =
+  const lineStart = code.lastIndexOf('\n', pos - 1) + 1
+  const lead = /^([ \t]*)(\*+)/.exec(code.slice(lineStart))
+  if (lead) {
+    const starAt = lineStart + lead[1].length
+    const operand = simpleOperand(code, starAt + lead[2].length)
+    const end = starAt + lead[2].length + (operand?.length ?? 0)
+    const assign = /^[ \t]*(<<|>>|[-+*/%&|^])?=(?![=>])/.exec(code.slice(end))
+    if (operand && assign && pos >= starAt && pos <= end + assign[0].length) return { sentence: dereference(lead[2], operand), at: starAt }
+  }
+  // *p where an operand was wanted; a ** b is no dereference
+  if (here.startsWith('*') && expected.includes('"~"')) {
+    if (code[pos - 1] === '*') return { sentence: 'there is no ** operator', at: pos - 1 }
+    const stars = /^\*+/.exec(here)?.[0] ?? ''
+    const name = /^[a-z_]\w*/.exec(code.slice(pos + stars.length))?.[0]
+    if (name && !KEYWORD.test(name)) return { sentence: dereference(stars, simpleOperand(code, pos + stars.length)), at: pos }
+  }
+  // f(*p): in a call's arguments, where a type can be too, the parser reads
+  // *p as a pointer type and stops at p. Only a call's, and only a simple
+  // operand: anywhere else it is a type.
+  const argStars = /[(,]\s*(\*+)$/.exec(before)?.[1]
+  const argument = argStars && inCall(before) ? simpleOperand(code, pos) : null
+  if (argStars && argument && !/^([iuf]\d+|bool)$/.test(argument)) return { sentence: dereference(argStars, argument), at: before.length - argStars.length }
+  // func sqrt(x: f64) -> f64, with no body: the parser stops on the next
+  // line, at the end of the file, or at a ; after it (a C prototype)
+  const bodyWanted = expected.includes('"{"') || expected.includes('"=>"')
+  if (bodyWanted && (code.slice(before.length, pos).includes('\n') || /^[ \t\r]*(\n|$)/.test(here) || here.startsWith(';'))) {
+    const body = bodyless(before)
+    if (body?.typeResult) return { sentence: `a generic type needs a body: '=> T', the type it is`, at: before.length }
+    if (body) {
+      const builtin = !body.exported && BUILTIN_NAMES.has(body.name) ? `; '${body.name}' is a builtin, so no declaration is needed` : ''
+      return { sentence: `a function needs a body: '{ ... }' or '=> expr'${builtin}`, at: before.length }
+    }
+  }
+  return null
+}
+
+// The function whose signature `before` (comments left out) ends with, where
+// it has no body: its name ('' for none), whether it is exported, and
+// whether its result is `type` (a generic type); null where `before` ends
+// with anything else.
+function bodyless(before: string): { name: string; exported: boolean; typeResult: boolean } | null {
+  const starts = [...before.matchAll(/(^|\n)[ \t]*(export(\s+"[^"\n]*")?\s+)?func(?!\w)/g)]
+  const last = starts.at(-1)
+  if (!last) return null
+  const signature = before.slice((last.index ?? 0) + last[0].length)
+  // func name(x: T) -> R, or func name T -> R (a single unnamed parameter)
+  const name = /^\s*([A-Za-z_]\w*)?\s*(?=[(A-Za-z_*[?])/.exec(signature)
+  if (!name || /[{}=;]/.test(signature)) return null
+  let depth = 0
+  for (const c of signature) {
+    if (c === '(') depth++
+    else if (c === ')' && --depth < 0) return null
+  }
+  if (depth !== 0 || !/[\w)\]]$/.test(signature) || signature.trim() === (name[1] ?? '')) return null
+  return { name: name[1] ?? '', exported: last[2] !== undefined, typeResult: /->\s*type$/.test(signature) }
 }
 
 // The sentence for a syntax error at `pos` that is a form the language had

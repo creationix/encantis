@@ -816,3 +816,109 @@ describe('removed forms', () => {
     expect(parse(source).errors).toEqual([])
   })
 })
+
+// What a syntax error says where the source writes what another language
+// would (let mut, a capitalised or reserved name, *p, a function without a
+// body, let &a): what Encantis writes, at the place it is about.
+describe('mistakes from other languages', () => {
+  const at = (source: string) => {
+    const error = parse(source).errors[0]
+    return { said: error?.shortMessage, where: error?.message.split('\n')[0] }
+  }
+  const upper = (name: string, thing: string, lower: string) =>
+    `'${name}' starts with an upper-case letter, so it names a type; a ${thing}'s name starts with a lower-case letter: write '${lower}'`
+  const cases: [string, string, string, string][] = [
+    ['let mut', 'func f() -> u32 {\n  let mut x = 0\n  return x\n}', "there is no 'let mut': every let can be assigned; remove 'mut'", 'Line 2, col 7:'],
+    ['let mut with a type', 'func f() {\n  let mut n: u32 = 0\n}', "there is no 'let mut': every let can be assigned; remove 'mut'", 'Line 2, col 7:'],
+    ['a capitalised let', 'func f() -> u32 {\n  let N = 5\n  return N\n}', upper('N', 'variable', 'n'), 'Line 2, col 7:'],
+    ['a capitalised global', 'global MAX_LEN: u32 = 5', upper('MAX_LEN', 'variable', 'max_len'), 'Line 1, col 8:'],
+    ['a capitalised part of a pattern', 'func f() {\n  let (a, Rest) = (1, 2)\n}', upper('Rest', 'variable', 'rest'), 'Line 2, col 11:'],
+    ['a capitalised parameter', 'func f(a: u32, BufLen: u32) -> u32 => a', upper('BufLen', 'parameter', 'buf_len'), 'Line 1, col 16:'],
+    ['a capitalised field', 'type P = (X: u32, y: u32)', upper('X', 'field', 'x'), 'Line 1, col 11:'],
+    ['a keyword as a variable', 'func f() -> u32 {\n  let data = 5\n  return data\n}', "'data' is a keyword and can't name a variable", 'Line 2, col 7:'],
+    ['a keyword as a loop variable', 'func f(xs: []u8) {\n  for i, data in xs {}\n}', "'data' is a keyword and can't name a variable", 'Line 2, col 10:'],
+    ['a keyword as a parameter', 'func f(n: u32, data: []u8) -> u32 => n', "'data' is a keyword and can't name a parameter", 'Line 1, col 16:'],
+    ['a keyword as a function', 'func set(x: u32) -> u32 => x', "'set' is a keyword and can't name a function", 'Line 1, col 6:'],
+    ['*p = v', 'func f(p: *mut u32, v: u32) {\n  *p = v\n}', "'*p' is no dereference: write 'p.*'", 'Line 2, col 3:'],
+    ['x = *p', 'func f(p: *u32) -> u32 {\n  let x = *p\n  return x\n}', "'*p' is no dereference: write 'p.*'", 'Line 2, col 11:'],
+    ['*p in an argument', 'func g(x: u32) -> u32 => x\nfunc f(p: *u32) -> u32 => g(*p)', "'*p' is no dereference: write 'p.*'", 'Line 2, col 29:'],
+    ['**pp of a field', 'func f(q: *Q) -> u32 => 1 + **q.next', "'**q.next' is no dereference: write 'q.next.*.*'", 'Line 1, col 29:'],
+    ['a function without a body', 'func sqrt(x: f64) -> f64\nfunc f(x: f64) -> f64 => sqrt(x)', "a function needs a body: '{ ... }' or '=> expr'; 'sqrt' is a builtin, so no declaration is needed", 'Line 1, col 25:'],
+    ['a function without a body at the end', 'func f() -> u32 => 1\nfunc area(w: u32, h: u32) -> u32\n', "a function needs a body: '{ ... }' or '=> expr'", 'Line 2, col 33:'],
+    ['a nested function without a body', 'func f() -> u32 {\n  func g(x: u32)\n  return 1\n}', "a function needs a body: '{ ... }' or '=> expr'", 'Line 2, col 17:'],
+    ['if let &a', 'func f(buf: []mut u8, i: u32) {\n  if let &a = &buf[i] {\n    a.* = 0\n  }\n}', "a binding takes no &: write 'if let a = &buf[i]', then 'a.*' reads or writes what it points to", 'Line 2, col 10:'],
+    // Found in review (#552): each rewrite must itself be right
+    ['if let &v of an element, no address', 'func f(xs: []u8, i: u32) {\n  if let &v = xs[i] { }\n}', "a binding takes no &: write 'if let v = xs[i]'", 'Line 2, col 10:'],
+    ['let &a with a comment after', 'func f(x: *u32) {\n  let &a = x // the first\n}', "a binding takes no &: write 'let a = x'", 'Line 2, col 7:'],
+    ['*ptrs[i]', 'func f(ptrs: []*u32, i: u32) -> u32 => 1 + *ptrs[i]', "'*ptrs[i]' is no dereference: write 'ptrs[i].*'", 'Line 1, col 44:'],
+    ['*get(), a call: no rewrite', 'func f() -> u32 => *get().next', "a * before a value is no dereference: write '.*' after the pointer", 'Line 1, col 20:'],
+    ['*get(")"): no rewrite', 'func f() -> u32 => *get(")")', "a * before a value is no dereference: write '.*' after the pointer", 'Line 1, col 20:'],
+    ['*ps [0]: no rewrite', 'func f(ps: []*u32) -> u32 => *ps [0]', "a * before a value is no dereference: write '.*' after the pointer", 'Line 1, col 30:'],
+    ['**p = v after a call', 'func f(p: **u32) {\n  g()\n  **p = 5\n}', "'**p' is no dereference: write 'p.*.*'", 'Line 3, col 3:'],
+    ['*x.y[0] in an argument', 'func f(x: u32) {\n  let y = g(*x.y[0])\n}', "'*x.y[0]' is no dereference: write 'x.y[0].*'", 'Line 2, col 13:'],
+    ['mut before a loop variable', 'func f() {\n  for mut i in 10 { i += 1 }\n}', "a loop variable is read-only and takes no 'mut': remove it, and copy the variable into a let to change it", 'Line 2, col 7:'],
+    ['mut before a second loop variable', 'func f(xs: []u8) {\n  for i, mut x in xs { }\n}', "a loop variable is read-only and takes no 'mut': remove it, and copy the variable into a let to change it", 'Line 2, col 10:'],
+    ['let &p, no .* advice outside if let', 'func f(s: []mut u8, i: u32) {\n  let &p = &s[i]\n}', "a binding takes no &: write 'let p = &s[i]'", 'Line 2, col 7:'],
+    ['let &a before a }: no rewrite', 'func f(x: *u32) { let &a = x }', 'a binding takes no &: remove the &', 'Line 1, col 23:'],
+    ['let mut before a }', 'func f() { let mut x: u32 }', "there is no 'let mut': every let can be assigned; remove 'mut'", 'Line 1, col 16:'],
+    ['a C prototype', 'func sqrt(x: f64) -> f64;\nfunc g() {}', "a function needs a body: '{ ... }' or '=> expr'; 'sqrt' is a builtin, so no declaration is needed", 'Line 1, col 25:'],
+    ['*p.*, a suffix not read', 'func f(p: **u32) -> u32 => *p.*', "a * before a value is no dereference: write '.*' after the pointer", 'Line 1, col 28:'],
+    ['*p = v after a statement', 'func f(p: *mut u32) {\n  let y = 1\n  *p = 5\n}', "'*p' is no dereference: write 'p.*'", 'Line 3, col 3:'],
+    ['*p += 1 after a call', 'func f(p: *mut u32) {\n  g()\n  *p += 1\n}', "'*p' is no dereference: write 'p.*'", 'Line 3, col 3:'],
+    ['*p = v after an if', 'func f(p: *mut u32) {\n  if true { }\n  *ptrs[1] -= 1\n}', "'*ptrs[1]' is no dereference: write 'ptrs[1].*'", 'Line 3, col 3:'],
+    ['*p in an argument on the next line', 'func f(x: u32) {\n  g(x,\n    *p)\n}', "'*p' is no dereference: write 'p.*'", 'Line 3, col 5:'],
+    ['a ** b', 'func f(a: u32, b: u32) -> u32 => a ** b', 'there is no ** operator', 'Line 1, col 36:'],
+    ['a capitalised name whose lower case is a keyword', 'func f() {\n  let Data = 5\n}', "'Data' starts with an upper-case letter, so it names a type; a variable's name starts with a lower-case letter", 'Line 2, col 7:'],
+    ['a capitalised loop variable', 'func f(xs: []u8) {\n  for X in xs {}\n}', upper('X', 'variable', 'x'), 'Line 2, col 7:'],
+    ['a capitalised second loop variable', 'func f(xs: []u8) {\n  for i, X in xs {}\n}', upper('X', 'variable', 'x'), 'Line 2, col 10:'],
+    ['a capitalised parameter of a capitalised type', 'func g(N: Foo) {}', upper('N', 'parameter', 'n'), 'Line 1, col 8:'],
+    ['a capitalised field of a variant', 'enum Shape { Circle(R: f32), Square }', upper('R', 'field', 'r'), 'Line 1, col 21:'],
+    ['let mut with a type and no value', 'func f() {\n  let mut x: u32\n  let y = 1\n}', "there is no 'let mut': every let can be assigned; remove 'mut'", 'Line 2, col 7:'],
+    ['let mut with a comment', 'func f() {\n  let mut x: u32 // counter\n  x = 1\n}', "there is no 'let mut': every let can be assigned; remove 'mut'", 'Line 2, col 7:'],
+    ['let mut of a pattern', 'func f() {\n  let mut (a, b) = g()\n}', "there is no 'let mut': every let can be assigned; remove 'mut'", 'Line 2, col 7:'],
+    ['mut in a pattern', 'func f() {\n  let (mut a, b) = g()\n}', "there is no 'mut' before a name: every variable can be assigned; remove 'mut'", 'Line 2, col 8:'],
+    ['mut before a parameter', 'func f(x: u32, mut y: u32) {}', "there is no 'mut' before a name: every parameter can be assigned; remove 'mut'", 'Line 1, col 16:'],
+    ['a function without a body before a comment', 'func f() -> u32 // result.\nfunc g() {}', "a function needs a body: '{ ... }' or '=> expr'", 'Line 1, col 16:'],
+    ['a function without a body before a block comment', 'func f(x: u32) -> u32 /* a = b { */\nfunc g() {}', "a function needs a body: '{ ... }' or '=> expr'", 'Line 1, col 22:'],
+    ['a function of one unnamed parameter without a body', 'func f() -> u32 => 1\nfunc ignore i32 -> i32\nfunc g() {}', "a function needs a body: '{ ... }' or '=> expr'", 'Line 2, col 23:'],
+    ['an exported builtin name without a body', 'export "sqrt" func sqrt(x: f64) -> f64\nfunc g() {}', "a function needs a body: '{ ... }' or '=> expr'", 'Line 1, col 39:'],
+    ['a generic type without a body', 'func Vec(comptime T: type) -> type\nfunc g() {}', "a generic type needs a body: '=> T', the type it is", 'Line 1, col 35:'],
+  ]
+  for (const [name, source, message, where] of cases) {
+    test(name, () => {
+      expect(at(source)).toEqual({ said: message, where })
+      expect(parse(source).errors[0]?.message).not.toContain('Expected')
+    })
+  }
+
+  test('what is right stays right', () => {
+    const source = `type Q = (next: *u32)
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func scale(comptime n: u32, p: *[n]u32) -> u32 => p[0] * n
+func f(p: *mut u32, q: *Q, xs: []u32, data_len: u32) -> u32 {
+  let format = data_len
+  p.* = q.next.* * 2
+  let size = sizeof(*u32)
+  if let x = &xs[0] { x.* }
+  return larger(u32, format, size) + p.*
+}
+`
+    expect(parse(source).errors).toEqual([])
+  })
+
+  test('other errors keep their own message', () => {
+    expect(at('func f() {\n  set a = 1\n}').said).toContain('set was removed')
+    expect(at('func f() -> u32 => func g() -> u32 => 1').said).toContain('a function is not a value')
+    expect(parse('func f(T: Ord) {}').errors[0]?.message).toContain('Expected')
+    // A pointer type where only a type can be: not a dereference
+    expect(at('func f(*i128) {}').said).toContain('i128 was removed')
+    expect(at('func f() -> u32 => sizeof(*i128)').said).toContain('i128 was removed')
+    expect(at('func f() {\n  let t: (u32, *p) = 0\n}').said).not.toContain('dereference')
+    expect(at('func f(x: u32) {\n  let y = g(*mut x)\n}').said).not.toContain('dereference')
+    expect(at('enum Shape { Circle(*point) }').said).not.toContain('dereference')
+    expect(at('type Q = [](u32, *point)').said).not.toContain('dereference')
+    // A line that starts with * after a statement, read as a multiplication
+    expect(parse('func f(a: u32, b: u32) -> u32 {\n  let y = a\n    * b\n  return y\n}').errors).toEqual([])
+    expect(parse('import "env" (\n  "log" func log(x: u32)\n  oops\n)').errors[0]?.message).toContain('Expected')
+  })
+})
