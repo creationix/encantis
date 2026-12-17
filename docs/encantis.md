@@ -68,7 +68,7 @@ The compiler's command-line tool is `encantis`:
 
 `<file>` is the program's entry module: the files it imports are found from it ([7.1](#71-imports)). The commands `hover`, `definition`, `references`, `symbols`, `signature` and `rename` answer an editor's questions (`hover` on a nested function says where it is declared and what it captures, `func closer: func(a: i32, b: i32) -> bool — nested in by_distance; captures center, compared (writes compared)`, and `--json` gives those as `nestedIn` and `captures`; on a variable a nested function captures, used in it, `captured from by_distance`), `meta` prints what the editor is told about a file (its symbols, types, hints and warnings) as JSON, and the VS Code extension in `packages/extension` uses the same compiler for its diagnostics and hovers.
 
-A syntax error stops the program at its file. The commands report the first one only, as `file: Line L, col C:` followed by the source line, a caret under the place, and what could have stood there (`Expected "}"`). Function syntax Encantis does not have (a lambda, `fn`, `func` where an expression is wanted, `export` in a body) gets a sentence that says what to write instead ([Nested Functions](#nested-functions)). Nothing of the program is then checked, the modules that import the file included. An `errors` block shows a syntax error by that position, `Line 2, col 44`, or by the start of what it expected, `Expected "}"`.
+A syntax error stops the program at its file. The commands report the first one only, as `file: Line L, col C:` followed by the source line, a caret under the place, and what could have stood there (`Expected "}"`). Function syntax Encantis does not have (a lambda, `fn`, `func` where an expression is wanted, `export` in a body) gets a sentence that says what to write instead ([Nested Functions](#nested-functions)), and so do mistakes carried over from other languages: `let mut`, a capitalised name or a keyword where a name is declared, a C dereference `*p`, a function without a body, and `if let &a`. Nothing of the program is then checked, the modules that import the file included. An `errors` block shows a syntax error by that position, `Line 2, col 44`, or by the start of what it expected, `Expected "}"`.
 
 Besides errors, the checker gives warnings, which never stop a build: `'f' is never used` ([3](#3-declarations), also for a nested function nothing calls or gives), `'max' replaces the builtin max in the body of 'f'` (a nested function named like a builtin, [Nested Functions](#nested-functions)), `'max' replaces the builtin max in this module` ([10](#10-builtin-functions)), `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API` ([7.2](#what-the-host-sees)) and `imported generic types are resolved only when the program is checked` ([7.1](#source-modules)). The editor and `meta` show them, and `check`, `compile`, `wasm`, `lib`, `run` and `test` print them to standard error as `file:line:col: warning: message`, in the order of the source, when the program has no error. `check --json` gives them as `warnings`.
 
@@ -182,7 +182,7 @@ test "the first line is skipped" {
 
 An identifier (a name) starts with a lowercase ASCII letter `a`–`z` and goes on with ASCII letters, digits and `_`. It names a variable, a parameter, a function, a field, a `def`, a `data` block or a global: `count`, `prime32_1`, `merge_round64`, `my_var_2`, `x2`.
 
-- A name never starts with `_`, a digit or an uppercase letter: `_count`, `2x` and `Count` are not names (`Count` is a type name, [1.3](#13-type-identifiers)). `_` alone is not a name either: it is a part of a binding or variant pattern, or a loop variable, that binds nothing ([6.4](#64-let-destructuring)).
+- A name never starts with `_`, a digit or an uppercase letter: `_count`, `2x` and `Count` are not names (`Count` is a type name, [1.3](#13-type-identifiers)); where a name is declared, a capitalised one is a syntax error that says so, `let N = 5` being `'N' starts with an upper-case letter, so it names a type; a variable's name starts with a lower-case letter: write 'n'` (`a parameter's name`, `a field's name`, ...). `_` alone is not a name either: it is a part of a binding or variant pattern, or a loop variable, that binds nothing ([6.4](#64-let-destructuring)).
 - A `-` is never part of a name: `n-1` is `n` minus 1, with or without spaces, and the formatter prints every binary `-` with them.
 - Names are ASCII: another letter in a name is a syntax error where it stands (`let größe = 1`, at the `ö`). A wasm name is ASCII, and so is a name of the module's exports and imports.
 - A keyword is reserved only as a whole word: `if_x`, `memory_size`, `true_ish` and `format` are names ([1.4](#14-reserved-keywords)). The names of the primitive types (`u8`, `i32`, `f64`, `bool`, …) and of the builtins (`max`, `sqrt`, …) are not reserved, though naming a variable `u8` only confuses its reader.
@@ -230,6 +230,14 @@ func f() -> u32 {
 
 ```errors
 Line 2, col 9
+```
+
+```ents
+func area(Width: u32, h: u32) -> u32 => Width * h
+```
+
+```errors
+'Width' starts with an upper-case letter, so it names a type; a parameter's name starts with a lower-case letter: write 'width'
 ```
 
 <!-- spec:end -->
@@ -325,7 +333,7 @@ The type parameters of a generic function are type identifiers too: in `func lar
 
 ### 1.4 Reserved Keywords
 
-These words are reserved: none of them is a name, so none can name a variable, a parameter, a function or a field.
+These words are reserved: none of them is a name, so none can name a variable, a parameter, a function or a field. One written where a name is declared is a syntax error that says so: `let data = 5` is `'data' is a keyword and can't name a variable`, and `func set(x: u32)` says `function`.
 
 | Kind | Keywords |
 |------|----------|
@@ -390,6 +398,14 @@ func f() -> u32 {
 
 ```errors
 Line 2, col 7
+```
+
+```ents
+func total(data: []u8) -> u32 => data.len
+```
+
+```errors
+'data' is a keyword and can't name a parameter
 ```
 
 ```ents
@@ -1410,7 +1426,7 @@ argument 1: cannot assign (u32, u32) to u32
 | Floating point | `f32`, `f64` | `f32`, `f64` | 4, 8 |
 | Boolean | `bool` | `i32`, 0 or 1 | 1 |
 
-Integer `+`, `-`, `*`, `<<` and negation wrap: the result is reduced to its type's width, in two's complement, and never traps. Division and remainder trap on a zero divisor, and an `i32` or `i64` division of the most negative value by -1 traps too, as wasm's does ([4.1](#41-arithmetic-operators)). A type narrower than 32 bits is held in an `i32` that always holds a value of that type, so the compiler masks (unsigned) or sign-extends (signed) what an operation leaves there: with `b: u8` of 250 and `c: i8` of 127, `b + 10` is 4 and `c + 1` is -128. A constant never wraps: `250:u8 + 10` is an error ([Comptime Literal Promotion](#comptime-literal-promotion)). Whether an integer is signed is its type's affair: `i32` and `u32` are the same wasm `i32`, and the operator picks the signed or the unsigned instruction (`/`, `%`, `>>`, the comparisons, widening). The operators themselves are in chapter 4.
+Integer `+`, `-`, `*`, `<<` and negation wrap: the result is reduced to its type's width, in two's complement, and never traps. Division and remainder trap on a zero divisor, and an `i32` or `i64` division of the most negative value by -1 traps too, as wasm's does ([4.1](#41-arithmetic-operators)). A type narrower than 32 bits is held in an `i32`, and its result is reduced to its width: with `b: u8` of 250 and `c: i8` of 127, `b + 10` is 4 and `c + 1` is -128 ([9.3](#93-wasm-type-mapping) says where the compiler masks or sign-extends). A constant never wraps: `250:u8 + 10` is an error ([Comptime Literal Promotion](#comptime-literal-promotion)). Whether an integer is signed is its type's affair: `i32` and `u32` are the same wasm `i32`, and the operator picks the signed or the unsigned instruction (`/`, `%`, `>>`, the comparisons, widening). The operators themselves are in chapter 4.
 
 <!-- spec:begin compile -->
 
@@ -1498,7 +1514,7 @@ A value has a range when the compiler can see one:
 - a loop's counter or index: `for i in 6` is a `u32#6`, as `for i in n` is with `n` a constant (a `def`, a value parameter, `p.len`), `for i in n` with a ranged `n: u32#4` a `u32#3`, and the index of `for i, x in p` over a `*[N]T` a `u32#N` ([5.2](#52-loops));
 - an operator with a constant `K` whose value is known: a literal, a `def`, typed or not, a value parameter, the `.len` of a `*[N]T`, `sizeof(T)`, a typed literal (`7:u32`), or arithmetic on these (`x & (n - 1)`, `x % (2 * 4)`, `x >> (32 - 3)`), but not an `if` of constants. With a typed `def m = 7:u32`, `x & m` is a `u32#8`, and `x % sizeof(u64)` a `u32#8`. A constant with no type is its exact value ([Comptime Literal Promotion](#comptime-literal-promotion)): `x & ((0 - 1) + 16)` is a `u32#16`; a typed one is computed in its type, so `x & ~15:u32` is a `u32#4294967281`. The range uses the count the shift actually takes ([4.2](#42-bitwise-operators)). For `x: u32`, `x >> 32:u32` shifts by zero and leaves the range unchanged. A ranged operand widened to the other operand's type keeps its range: with `i: u8#4`, `i * p.len` for a `*[2]T` is a `u32#7`:
   - `x + K`, with `x` ranged (`#N`), is `#(N + K)`, and `x * K` (K above 0) is `#((N - 1) * K + 1)`: a `u32#4 * 2` is a `u32#7`. The constant may stand on either side;
-  - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too: `12:u32 & 7` is a `u32#8`. A literal count must be below the width of `x`'s type ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is an error. When `x` has a smaller range of its own, it keeps that one;
+  - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too. When both operands give bounds, the tighter one holds. Both `12:u32 & 7` and `7:u32 & max(255:u32, 5)` are `u32#8`. A literal count must be below the width of `x`'s type ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is an error. When `x` has a smaller range of its own, it keeps that one;
   - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. A ranged `u8` or `u16` whose N + K (or (N - 1) * K + 1) passes the width wraps too, and is then a plain `u8` or `u16`: with `b: u8#200`, `b + 100` and `b * 2` are `u8`s, and index a `*[256]T` with no check. A `u32` whose bound would pass 2^32 is a plain `u32` the same way;
 - `min` and `max` when every operand is ranged, or a constant inside the widest of those ranges: the result has the widest range. With `i: u32#4`, `min(i, 2)` is a `u32#4`, `min(i, 7)` is an error, and `min(i, 7:u32)` gives a plain `u32` ([10.1](#101-numeric-builtins));
 - a comparison that narrows it, and a `let` of a ranged value, up to the variable's first assignment (below);
@@ -2065,6 +2081,20 @@ test "pointers" {
   clear(cells)
   assert cells[0] == 0
 }
+```
+
+<!-- spec:end -->
+
+A pointer is read and written through with `.*` after it, never with a `*` before it as in C: `*T` is a pointer type, and a `*` before a value is a syntax error, `*p = v` and `let x = *p` being `'*p' is no dereference: write 'p.*'` (`*ptrs[i]` is `ptrs[i].*`; where the operand is more than a name with fields and indexes, `*get()`, the message gives no rewrite: `write '.*' after the pointer`). There is no `**` operator either: `a ** b` is `there is no ** operator`.
+
+<!-- spec:begin compile -->
+
+```ents
+func get(p: *u32) -> u32 => 1 + *p
+```
+
+```errors
+'*p' is no dereference: write 'p.*'
 ```
 
 <!-- spec:end -->
@@ -4054,7 +4084,7 @@ A cast converts the value of its operand, so a numeric literal type must first f
 
 | Cast | Value | Wasm |
 |------|-------|------|
-| integer → narrower integer | its low bits, read as the target type: `300 as u8` is 44, `200 as i8` is -56, `(0x100000001:i64) as u32` is 1 | `i32.wrap_i64` from 64 bits; to 8 or 16 bits `i32.and` with 255 or 65535 (unsigned) or `i32.shl` then `i32.shr_s` by 24 or 16 (signed) |
+| integer → narrower integer | its low bits, read as the target type: `300 as u8` is 44, `200 as i8` is -56, `(0x100000001:i64) as u32` is 1 | `i32.wrap_i64` from 64 bits; to 8 or 16 bits `i32.and` with 255 or 65535 (unsigned) or `i32.extend8_s` or `i32.extend16_s` (signed), where the value is read ([9.3](#93-wasm-type-mapping)) |
 | integer → integer of the same width | the same bits: `-1 as u32` is 4294967295, `(4294967295:u32) as i32` is -1 | nothing |
 | integer → wider integer | extended by the source's signedness: an `i8` of -1 as a `u64` is 18446744073709551615, a `u8` of 255 as an `i64` is 255 | `i64.extend_i32_s` / `_u` |
 | integer → float | the nearest float: `16777217 as f32` is 16777216 | `f32.convert_i32_s` / `_u`, and the `i64` ones |
@@ -4918,7 +4948,22 @@ A `let` declares a variable of a function; a `global` declares a variable of the
 | `(a, b) = v`, `(x:, y:) = v` | without `let`: assigns variables that exist, with the same patterns ([4.5](#assigning-several-variables)) |
 | `global x: T = v`, `global x = v` | a variable of the module |
 
-Every `let` and every `global` takes a value where it is declared: `let x: u32` is a syntax error, `a let takes a value: let x: T = v`, and `global x: u32` is `a global takes a value: global x: T = v`. A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.4](#64-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`), and so are fewer (`let (a, b) = (1, 2, 3)` is `tuple has 3 fields, but pattern has 2`). A named part binds a plain name, not a pattern. Several names are written in parentheses: `let a, b = v` is a syntax error, `a let takes several names in parentheses: let (a, b) = v`. A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
+Every `let` and every `global` takes a value where it is declared: `let x: u32` is a syntax error, `a let takes a value: let x: T = v`, and `global x: u32` is `a global takes a value: global x: T = v`. A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.4](#64-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`), and so are fewer (`let (a, b) = (1, 2, 3)` is `tuple has 3 fields, but pattern has 2`). A named part binds a plain name, not a pattern. Several names are written in parentheses: `let a, b = v` is a syntax error, `a let takes several names in parentheses: let (a, b) = v`. A variable a `let` declares can be assigned, and there is no `let mut`: `let mut x = 0` is a syntax error, `there is no 'let mut': every let can be assigned; remove 'mut'`, and so is `mut` before a name in a pattern or a parameter list (`there is no 'mut' before a name: every variable can be assigned; remove 'mut'`). A loop's variable is read-only, and `for mut i in n` is `a loop variable is read-only and takes no 'mut': remove it, and copy the variable into a let to change it` ([Loop Variables](#loop-variables)). A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
+
+<!-- spec:begin compile -->
+
+```ents
+func count(n: u32) -> u32 {
+  let mut total: u32 = 0
+  return total
+}
+```
+
+```errors
+there is no 'let mut': every let can be assigned; remove 'mut'
+```
+
+<!-- spec:end -->
 
 <!-- spec:begin compile -->
 
@@ -5009,13 +5054,13 @@ With no concrete type to meet, a literal type defaults to `i32` for integers or 
 
 An integer must be in range. A float literal at a float type rounds once to nearest and must be in range, so `let x: f32 = 0.1` is fine. The check follows the expression through parentheses and through each component of a composite. Every operand and intermediate result of a literal operation must fit the computation type exactly. Folding changes none of these checks. Neither `(if p { 200 } else { 201 }) + 100 - 100` nor `(200 + 100) - 100` fits a `u8`, because 300 is out of range.
 
-**2. Concrete operands must agree.** In arithmetic, bitwise operations, comparisons, `min` and `max`, the operands must have the same type or one must [widen](#implicit-widening) to the other. A set works the same way. A set consists of the completing branches of an `if`/`elif` chain (including variant patterns in `if let` and `elif let`), the elements of an array literal, or the arguments given for one type parameter. An `if` at the end of a branch, even in parentheses, contributes its branches to the same set as an `elif`. A branch contributes a value only if control reaches its end. An unconditional `return`, `break` or `continue`, a loop without a break, or a conditional whose every path exits prevents that. The checker still checks unreachable statements for errors.
+**2. Concrete operands must agree.** In arithmetic, bitwise operations, comparisons, `min` and `max`, the operands must have the same type or one must [widen](#implicit-widening) to the other. A set works the same way. A set consists of the completing branches of an `if`/`elif` chain (including variant patterns in `if let` and `elif let`), the elements of an array literal, or the arguments given for one type parameter. An `if` at the end of a branch, even in parentheses, contributes its branches to the same set as an `elif`. A branch contributes a value only if control reaches its end. If evaluating a condition always exits, neither its branch nor any later branch contributes. An unconditional `return`, `break` or `continue`, a loop without a break, or a conditional whose every path exits prevents that. The checker still checks unreachable statements for errors.
 
 For numbers, one concrete member's type must hold all the other concrete members. Otherwise write a cast. The compiler never invents a third numeric type. A range ([Ranged Integers](#ranged-integers)) is a fact about a value, not a type to compute in: the agreed type keeps a member's range when that range holds every other member, literal values included, and otherwise the members agree on their base types. Only the result of a literal operation must fit a retained range. Its operands take the base type. An inferred type argument takes the agreed type without its range, while an explicitly written type argument can keep a range ([8.2](#82-calling-a-generic-function)). With `a: u8` and `d: u32`, `if 1 < d { a } else { d }` is a `u32` though `d` is a `u32#2` in its branch, and `if p { d % 8 } else { 9 }` is a `u32`. Literal members take the agreed type. With only literals the set gives their union. Agreement applies recursively to each tuple field and array element. A written struct type or a concrete struct member fixes field order. A tuple literal supplies those fields by position or by name. Without such a layout, the field orders must agree. String tables such as `["a", "bc"]` follow the separate memory layout rule for slices in [9.5](#95-array-type-conversions).
 
 A unary operator keeps its operand's base numeric type, and a shift or rotation keeps its left operand's base numeric type. The [range rules](#ranged-integers) determine the result's range. A literal left operand with a concrete count defaults first. Float builtins such as `sqrt` require floats. Cast a concrete integer explicitly. Float literal operands meet the float operand's type or default to `f64`.
 
-**3. A destination receives the computed value and widens it** ([2.10](#implicit-widening)). A destination never changes how a concrete value is computed. A literal reaching it follows rule 1. The compiler follows the value through branch tails, parentheses, tuple fields and register-array indices to the elements and operator operands that produce it. A comparison's operands and a shift count have their own types. The compiler may emit a constant expression as one instruction. A single possible value does not make a read or call disappear or qualify an expression as a constant initializer. A tuple's other parts still run in order. A fixed `.len` still evaluates its receiver. An addressed literal takes its layout from the pointer, slice or optional it meets, even inside a composite or through a projection. Without one its contents take their default types.
+**3. A destination receives the computed value and widens it** ([2.10](#implicit-widening)). A destination never changes how a concrete value is computed. A literal reaching it follows rule 1. The compiler follows the value through branch tails, parentheses, tuple fields and register-array indices to the elements and operator operands that produce it. A comparison's operands and a shift count have their own types. The compiler may emit a constant expression as one instruction. A single possible value does not make a read or call disappear or qualify an expression as a constant initializer. A tuple's other parts still run in order. A fixed `.len` still evaluates its receiver. An addressed literal takes its layout from the pointer, slice or optional it meets, even inside a composite or through a projection. With `p: *i64`, both `p == &1` and `&1 == p` lay out an `i64`. With `def n = 5`, `&n` is `&5`. Without one its contents take their default types.
 
 <!-- spec:begin compile -->
 
@@ -5599,7 +5644,7 @@ test "an initializer is worked out as the program would" {
 
 <!-- spec:end -->
 
-A global follows the same rules. `7 / 2` starts an `i32` at 3, `(7 / 2) as f64` gives 3.0 and `7.0 / 2.0` gives 3.5. The sum in `global b: u8 = 200 + 100` exceeds the range of `u8`. With concrete operands, `200:u8 + 100:u8` wraps to 44 before the global receives it.
+A global follows the same rules. For example, `global r = 1.0 / (0.0:f64)` starts at positive infinity because the divisor is concrete. `7 / 2` starts an `i32` at 3, `(7 / 2) as f64` gives 3.0 and `7.0 / 2.0` gives 3.5. The sum in `global b: u8 = 200 + 100` exceeds the range of `u8`. With concrete operands, `200:u8 + 100:u8` wraps to 44 before the global receives it.
 
 A global or a data cell can hold a fixed address. A cast that preserves the same 32 bits needs no instruction, so an address can be written as a pointer, an `i32` or a `u32` in an initializer. Pointer arithmetic runs in a function. A value that needs a call or another global isn't a constant: assign it in a function.
 
@@ -5609,8 +5654,21 @@ A function declaration is `func`, the function's name, its parameters in parenth
 
 - **Parameters** are separated by commas: `name: Type` each. A parameter can leave its name out, `func skip(u32, n: u32)`, and then it cannot be read: it is there to match a signature, and is a wasm parameter of the function that nothing reads. With a single unnamed parameter the parentheses can go too: `func ignore i32 -> i32 => 0`. A `comptime` parameter makes the function generic ([8. Generics](#8-generics)).
 - **Results** follow `->`: none (leave out `->`, or write `-> ()`), one type (`-> u32`), several in parentheses (`-> (u32, u32)`), or several with names (`-> (q: u32, r: u32)`). One type in parentheses without a name is that type, so `-> (u32)` is one result, and `-> ((q: u32, r: u32))` is one result that is a struct. Name every result or none: a mix such as `-> (a: u32, u32)` is `name every result or none: this result has no name, and another has one`, at the one without.
-- **The body** is `=> expression` or a block of statements in braces.
+- **The body** is `=> expression` or a block of statements in braces. Every function has one: there is no declaration of a signature alone, and a function without a body, or with a `;` after its signature as in C, is a syntax error at the end of its signature, `a function needs a body: '{ ... }' or '=> expr'`. Where the name is a builtin's and the function is not exported, the message adds `; 'sqrt' is a builtin, so no declaration is needed`. A host's function is imported ([7.1](#71-imports)). A generic type without its body is `a generic type needs a body: '=> T', the type it is`.
 - `export` may stand before `func` ([7.2](#72-exports)).
+
+<!-- spec:begin compile -->
+
+```ents
+func sqrt(x: f64) -> f64
+func hypot(a: f64, b: f64) -> f64 => sqrt(a * a + b * b)
+```
+
+```errors
+a function needs a body: '{ ... }' or '=> expr'; 'sqrt' is a builtin, so no declaration is needed
+```
+
+<!-- spec:end -->
 
 <!-- spec:begin compile -->
 
@@ -6933,6 +6991,8 @@ Expected "}": the body that starts at line 1 does not end before this declaratio
 5. At the keyword `func`, where an expression was wanted: `a function is not a value`.
 6. At the keyword `export` followed by a function (`func`, with or without a quoted export name before it), where `"}"` is among what was expected (inside a body or a test): `export is written at module level`. An `export` before anything else there keeps the parser's list.
 
+Between rule 0 and rule 1, the mistakes another language makes are each said at the place they are about: a function without a body at the end of its signature, as the next line or the end of the file is where the parser stops ([3.4](#34-functions)), `let mut` ([3.3](#33-variables)), a capitalised name or a keyword where a name is declared ([1.2](#12-identifiers), [1.4](#14-reserved-keywords)), `*p` ([2.5](#25-pointer-types)) and `let &a` ([Element Addresses and Writes](#element-addresses-and-writes)).
+
 A function declared in a `test`'s block, and one at the top of a test that uses the test's variables, is a nested function of the test ([12.4](#124-declarations-in-a-test)). In a generic, each instance has its own nested functions ([8.4](#84-instances)).
 
 #### Function Types and Pointers
@@ -7235,7 +7295,7 @@ func inf() -> f64 => 1.0 / 0.0
 ```errors
 integer '/' by zero: it always traps
 integer '%' by zero: it always traps
-divisor of '/=' may be zero
+integer '/=' by zero: it always traps
 integer '/' by zero: it always traps
 integer '/' by zero: it always traps
 divisor of '/' may be zero
@@ -8458,6 +8518,24 @@ func put(s: []mut u8, i: u32, v: u8) {
 
 ```errors
 writing to an element of a slice needs its index checked: use if let on its address (&s[i])
+```
+
+<!-- spec:end -->
+
+The binding is the address, and `p.*` reads or writes the element. A binding is a name, with no `&` before it as in Rust: `if let &p = &s[i]` is a syntax error, `a binding takes no &: write 'if let p = &s[i]', then 'p.*' reads or writes what it points to` (where the value is no address, `if let &v = xs[i]`, only `write 'if let v = xs[i]'`, and where it is more than a name with fields and indexes, `remove the &`).
+
+<!-- spec:begin compile -->
+
+```ents
+func put(s: []mut u8, i: u32, v: u8) {
+  if let &p = &s[i] {
+    p.* = v
+  }
+}
+```
+
+```errors
+a binding takes no &: write 'if let p = &s[i]', then 'p.*' reads or writes what it points to
 ```
 
 <!-- spec:end -->
@@ -11202,7 +11280,7 @@ test "inferred calls" {
    | `(T, T)` | a tuple with a literal in it, `(i, 1)` with `i: u32` | `T = u32`, from its typed part |
 
    Type aliases are transparent, as everywhere.
-3. **Literal arguments take the type they meet.** With `a: u8`, `larger(a, 1000)` is an error. Write `larger(a as u16, 1000)`. For arguments given directly for `T`, the types agree as in [3.3](#33-variables), field by field for tuples and element by element for array literals. The remaining literal types take their defaults. Thus `larger(1, 2)` uses `i32` and `larger(1.0, 2.5)` uses `f64`. For `p: (T, T)`, both fields join the other arguments for `T`. Thus `keep((i, 1))` for `i: u32` gives `T = u32`, and `keep((1, 2))` gives `T = i32`. With `xs: []T, alt: T`, an array literal for `xs` can take the element type determined by `alt`.
+3. **Literal arguments take the type they meet.** With `a: u8`, `larger(a, 1000)` is an error. Write `larger(a as u16, 1000)`. For arguments given directly for `T`, the types agree as in [3.3](#33-variables), field by field for tuples and element by element for array literals. The remaining literal types take their defaults. Thus `larger(1, 2)` uses `i32` and `larger(1.0, 2.5)` uses `f64`. For `p: (T, T)`, both fields join the other arguments for `T`. Thus `keep((i, 1))` for `i: u32` gives `T = u32`, and `keep((1, 2))` gives `T = i32`. With `xs: []T, alt: T`, an array literal for `xs` can take the element type determined by `alt`. An empty array has no element to decide `T`. For `[]` given for `[0]T` or `&[]` given for `[]T`, another argument must decide `T` or the caller must write it.
 4. **Every other argument is an ordinary argument.** Once `T` is decided, the remaining arguments are checked against the parameter types with `T` filled in, exactly as for a hand-written function: the same implicit conversions, the same errors.
 5. **Nothing is taken from where the call goes.** If no argument is given for a type parameter the call is an error and the type has to be written: a type parameter that appears only in the result (`zero()`) is not decided by the type the call is given to. An argument that has an error of its own decides nothing either, and the call adds no error to it.
 6. **`()` is never a type argument.** It has no values, so there is nothing to pass for a parameter of that type. An argument without a value, such as a call of a function that returns nothing, is an error where it stands: `argument 1 of 'id' has no value`.
@@ -12790,7 +12868,7 @@ Each type is held in registers as these wasm values:
 
 A value of several wasm values is that many parameters, results, locals or globals, in that order: a parameter `p: Point` is two `f32` parameters, a `[]u8` result is two `i32` results. Their names in the WAT text are the compiler's; to the host only the order counts ([7.2](#72-exports)).
 
-An integer narrower than 32 bits is held in its `i32` as the number it is: a `u8` or a `u16` zero-extended, an `i8` or an `i16` sign-extended, and a `bool` is 0 or 1. Each operation keeps it so, by masking or sign-extending its result in its own type: `a + b` on two `u8` values is `(i32.and (i32.add a b) (i32.const 255))`, and on two `i8` values a shift left by 24 and back. So widening one of these to a wider one up to 32 bits costs nothing ([11.1](#111-widening-instructions-implicit)). A value an exported function receives is taken as the host gives it, unchecked: the host passes a value its parameter's type holds.
+An integer narrower than 32 bits lives in an `i32`, and a variable (a local, a parameter, a global, a field held in registers) holds it as the number it is: a `u8` or a `u16` zero-extended, an `i8` or an `i16` sign-extended, and a `bool` is 0 or 1. So widening one of these to a wider one up to 32 bits costs nothing ([11.1](#111-widening-instructions-implicit)). Within an expression, an intermediate value may hold stale high bits, which are normalized (masked with `i32.and`, or sign-extended with `i32.extend8_s` or `i32.extend16_s`) only where they are read; the results are the same as if every operation were normalized. The low bits of `+`, `-`, `*`, `&`, `|`, `^`, `<<`, negation, `~` and a cast to a type as narrow or narrower depend only on their operands' low bits, so these take their operands as they are: `a + b + c` on `u8` values is `(i32.and (i32.add (i32.add a b) c) (i32.const 255))`, and `a * b - c` on `i8` values is `(i32.extend8_s (i32.sub (i32.mul a b) c))`. Everything else reads a normalized value: a comparison, `/`, `%`, `>>`, a rotation, a widening or a cast to a wider type or to a float, a builtin (`min`, `max`, `abs`, `clz`, `ctz`, `popcnt`, ...), an address, index or length, and a value that is kept: given to a variable, an argument, a result, a global or a register of a struct or tuple. A shift's count is read as it is where the shift is one wasm instruction on an `i32` or `i64`, which reads only the count's low 5 or 6 bits; a shift of a wide integer, and a `>>` by a literal count of 32 or more, read the whole count, normalized (a `u512` shifted by `n + 1` with `n: u8` of 255 shifts by 0). A store to memory takes the value as it is, as `i32.store8` and `i32.store16` keep only its low bits. A comparison's result is 0 or 1, and `%`, `>>`, an unsigned `/`, and `&`, `|` or `^` of normalized values are in range already, so these are not normalized again. A value an exported function receives is taken as the host gives it, unchecked: the host passes a value its parameter's type holds.
 
 ### 9.4 Slice Construction
 
@@ -12860,7 +12938,7 @@ cannot assign (int(1), int(2), int(3)) to []i32
 | a pointer or slice of `T` | one of another element `U` | error, also where `T` widens to `U`: the elements would have to be laid out alike ([9.2](#structural-coercion)) |
 | a pointer | another pointer type, `u32` or `i32` | a cast ([2.10](#explicit-casts)) |
 
-Every implicit conversion, of these and of other types, is listed in [Every Implicit Conversion](#every-implicit-conversion). `*[N]T` to `[]T` is implicit wherever a `[]T` is expected: an argument, an initializer or an assignment, a returned value or an expression body, a branch of an `if`, and a field of a struct or tuple literal. Pointers to arrays of different lengths written as the elements of one array or tuple literal that has no type written are slices of their own lengths, also where such a literal is each branch of an `if` (`if c { [three, four] } else { [four, three] }` is a `[2][]i32`): with `three: *[3]i32` and `four: *[4]i32`, `let both = [three, four]` is a `[2][]i32` (and so is `global both` or `data both` of it), as `["ab", "cde"]` is a `[2][]u8`, `[[three, three], [four, four]]` is a `[2][2][]i32` and `[(three, 1), (four, 2)]` is a `[2]([]i32, i32)`. Rows written out with no type have to be of one length: `let rows = [[1, 2], [3, 4, 5]]` is an error (`rows of different lengths: ...`), and `data rows: *[2][]i32 = [[1, 2], [3, 4, 5]]` lays them out as slices of their own lengths. A struct or tuple that is already a value is not converted as a whole, as no struct is (`cannot convert (s: *[3]u8, n: u32) to Holder implicitly: convert its fields`): build the struct from its fields, `Holder(t.s, t.n)`, and each field converts.
+Every implicit conversion, of these and of other types, is listed in [Every Implicit Conversion](#every-implicit-conversion). `*[N]T` to `[]T` is implicit wherever a `[]T` is expected: an argument, an initializer or an assignment, a returned value or an expression body, a branch of an `if`, and a field of a struct or tuple literal. Pointers to arrays of different lengths written as the elements of one array or tuple literal that has no type written are slices of their own lengths, also where such a literal is each branch of an `if` (`if c { [three, four] } else { [four, three] }` is a `[2][]i32`): with `three: *[3]i32` and `four: *[4]i32`, `let both = [three, four]` is a `[2][]i32` (and so is `global both` or `data both` of it), as `["ab", "cde"]` is a `[2][]u8`, `[[three, three], [four, four]]` is a `[2][2][]i32` and `[(three, 1), (four, 2)]` is a `[2]([]i32, i32)`. Fresh addressed rows agree on their element type before they become slices. For example, `[&[1], &[2, 3]]` is a `[2][]i32`, and `[&[1], &[2:i64, 3]]` is a `[2][]i64`. Rows written out with no type have to be of one length: `let rows = [[1, 2], [3, 4, 5]]` is an error (`rows of different lengths: ...`), and `data rows: *[2][]i32 = [[1, 2], [3, 4, 5]]` lays them out as slices of their own lengths. A struct or tuple that is already a value is not converted as a whole, as no struct is (`cannot convert (s: *[3]u8, n: u32) to Holder implicitly: convert its fields`): build the struct from its fields, `Holder(t.s, t.n)`, and each field converts.
 
 An `if` whose branches are themselves pointers of different lengths is no such literal, and with no type given its branches have no one type: `let s = if c { "ab" } else { "abc" }` is `branches have different types: *[2]u8 and *[3]u8`, and so is `[if c { three } else { four }]`. A cast does not help (`"ab" as []u8` is `cannot cast *[2]u8 to []u8`): give the type where the value is used, `let s: []u8 = if c { "ab" } else { "abc" }`, or a function's result, as `label` below.
 
@@ -13535,7 +13613,7 @@ cannot view *[!]u8 as u32
 
 A program compiles to one wasm module, and the language promises how: what each type is held as ([9.3](#93-wasm-type-mapping)), how it lies in memory ([9.6](#96-structs-and-slices-in-memory)), and the instructions of this chapter. Nothing runs that the source does not show, but for the few functions of [11.5](#115-functions-the-compiler-adds).
 
-The compiler targets WebAssembly 2.0 engines, and writes only what a program needs of them: multi-value results, mutable globals, bulk memory (`memory.copy`, `memory.fill`) where a range is filled or copied. So one with no range fill or copy uses no bulk memory. It writes no sign-extension, saturating conversion or SIMD instruction: the conversions it writes are those of [11.1](#111-widening-instructions-implicit) and [11.2](#112-narrowing-instructions-explicit-cast), and SIMD is a future addition ([15](#15-future-additions)). Nothing newer is written (reference types, typed function references, GC, tail calls).
+The compiler targets WebAssembly 2.0 engines, and writes only what a program needs of them: multi-value results, mutable globals, bulk memory (`memory.copy`, `memory.fill`) where a range is filled or copied, and sign extension (`i32.extend8_s`, `i32.extend16_s`) where an `i8` or `i16` is normalized ([9.3](#93-wasm-type-mapping)). So one with no range fill or copy uses no bulk memory. It writes no saturating conversion or SIMD instruction: the conversions it writes are those of [11.1](#111-widening-instructions-implicit) and [11.2](#112-narrowing-instructions-explicit-cast), and SIMD is a future addition ([15](#15-future-additions)). Nothing newer is written (reference types, typed function references, GC, tail calls).
 
 ### 11.1 Widening Instructions (implicit)
 
@@ -13555,8 +13633,8 @@ Every integer of up to 32 bits lives in a wasm `i32`, already zero- or sign-exte
 | Conversion | Instruction |
 |------------|-------------|
 | `i64`, `u64` → an integer of up to 32 bits | `i32.wrap_i64`, then as below for a narrower one |
-| to `u8`, `u16` | `i32.and` with 255 or 65535 |
-| to `i8`, `i16` | `i32.shl` by 24 or 16, then `i32.shr_s` back |
+| to `u8`, `u16` | `i32.and` with 255 or 65535, where the value is read ([9.3](#93-wasm-type-mapping)) |
+| to `i8`, `i16` | `i32.extend8_s` or `i32.extend16_s`, where the value is read |
 | between signed and unsigned of one width, `i32` ↔ `u32` | none: the same bits |
 | `i32`, `u32` → `f32` | `f32.convert_i32_s` / `_u` |
 | `i64`, `u64` → `f32` | `f32.convert_i64_s` / `_u` |
@@ -13564,7 +13642,7 @@ Every integer of up to 32 bits lives in a wasm `i32`, already zero- or sign-exte
 | `f64` → `f32` | `f32.demote_f64` |
 | `f32`, `f64` → `i32`, `u32` | `i32.trunc_f32_s` / `_u`, `i32.trunc_f64_s` / `_u` |
 | `f32`, `f64` → `i64`, `u64` | `i64.trunc_f32_s` / `_u`, `i64.trunc_f64_s` / `_u` |
-| `f32`, `f64` → a narrower integer | the 32-bit truncation, then the mask or the shifts |
+| `f32`, `f64` → a narrower integer | the 32-bit truncation, then the mask or `i32.extend8_s` / `i32.extend16_s` where the value is read |
 | a wide integer → a narrower integer | its lowest limb, then as above |
 | `bool` → an integer | none: it is 0 or 1 |
 | a pointer → another pointer, `u32` or `i32` | none |
