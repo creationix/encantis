@@ -35,7 +35,7 @@ Integer arithmetic wraps at the width of its type, as it does in WebAssembly. Di
 
 ## Literals
 
-A number written in the source has no type of its own until it meets one. `let b: u8 = 250` makes `250` a `u8`, and so does passing it where a `u8` is wanted. The compiler checks that the type holds it: `let b: u8 = 300` is an error, not a silent wrap. To give a literal a type where nothing else does, write it after a colon: `250:u8`.
+A number starts with a literal type. Integers and floats are separate. Use `2.0` to multiply a float by two, as in `x * 2.0`. `let b: u8 = 250` makes `250` a `u8`, and so does passing it where a `u8` is wanted. The compiler checks that the type holds it: `let b: u8 = 300` is an error, not a silent wrap. To give a literal a type where nothing else does, write it after a colon: `250:u8`.
 
 ```ents
 def kib = 1024
@@ -55,7 +55,7 @@ test "literals" {
 }
 ```
 
-`def` names a constant. It's pasted in at each use, so it costs nothing, and it has no type of its own: at each use it takes the type of what it meets there. Hexadecimal and binary literals start with `0x` and `0b`. There are no digit separators: `1_000` is a syntax error.
+`def` names a constant. It's pasted in at each use, so it costs nothing, and an unannotated literal keeps its kind and value at each use. Hexadecimal and binary literals start with `0x` and `0b`. There are no digit separators: `1_000` is a syntax error.
 
 A character in single quotes is its number: `'a'` is 97, and `'\n'` is 10. A string in double quotes is bytes in memory, which the [memory chapter](memory.md) covers.
 
@@ -74,16 +74,16 @@ test "widening" {
 }
 ```
 
-In `total`, `small` meets `big` and widens to `u64`. In `average`, `a + b` is a `u8` (so it wraps at 256: keep that in mind when adding bytes), and it widens to `f32` to meet `2.0:f32`. A float literal that meets nothing else is an `f64`, so `(a + b) / 2.0` would be an `f64`, and returning it as an `f32` is an error: narrowing a float is a cast.
+In `total`, `small` widens to `u64`. In `average`, `a + b` wraps as a `u8` before it widens to meet `2.0:f32`. Without the `:f32`, the literal `2.0` would have to be a `u8`, which is an error.
 
-Two operands meet at the narrowest type that holds both: a `u8` and an `i8` add as `i16`s, an `i32` and a `u32` as `i64`s. That is the type of the result, whatever it is then given to: where a value goes only widens it, and never changes how it was computed. A constant takes the type of the operand beside it when it fits (`a + 1` is a `u8` sum), and widens the operation when it doesn't (`a + 300` is a `u16` sum). An `i32` and a `u64` don't mix, because no type holds all the values of both, and the error says so:
+One operand’s type must hold the other. With `a: u8`, `a + 1` is a `u8` sum. For a larger value, write `a as u16 + 300`. A choice like `if p { 1 } else { 2 }` keeps both possibilities until it meets a type, so you can add it to `a` directly. With no other type to meet, integers default to `i32` and floats to `f64`. Write `5000000000:i64` for an integer too large for the default.
 
 ```ents
 func mix(a: i32, b: u64) -> u64 => a + b
 ```
 
 ```errors
-mismatched operands for '+': i32 and u64 (no type holds both: write a type, as in x as T)
+mismatched operands for '+': i32 and u64 (write a cast, as in x as T)
 ```
 
 ## Casts

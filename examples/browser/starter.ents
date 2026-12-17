@@ -111,10 +111,11 @@ test "the dot reaches the target" {
 }
 
 test "a bad time step or stick moves nothing" {
+  let zero = 0.0:f32
   init(5)
-  frame(0.0 / 0.0, 640.0, 480.0, btn_right, 0.0, 0.0)
+  frame(0.0 / zero, 640.0, 480.0, btn_right, 0.0, 0.0)
   frame(-16.0, 640.0, 480.0, btn_right, 0.0, 0.0)
-  frame(16.0, 640.0, 480.0, 0, 5.0, 0.0 / 0.0)
+  frame(16.0, 640.0, 480.0, 0, 5.0, 0.0 / zero)
   assert game.x == 0.5 && game.y == 0.5
   frame(16.0, 640.0, 480.0, btn_right, 0.0, 0.0)
   assert game.x > 0.5

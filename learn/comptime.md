@@ -54,13 +54,13 @@ func dot(comptime n: u32, a: *[n]f32, b: *[n]f32) -> (sum: f32) {
   }
 }
 
-data x = [1:f32, 2, 3]
-data y = [4:f32, 5, 6]
-data u = [1:f32, 0, 0, 1]
+data x = [1.0:f32, 2.0, 3.0]
+data y = [4.0:f32, 5.0, 6.0]
+data u = [1.0:f32, 0.0, 0.0, 1.0]
 
 test "sizes known in advance" {
-  assert dot(x, y) == 32
-  assert dot(u, u) == 2
+  assert dot(x, y) == 32.0
+  assert dot(u, u) == 2.0
 }
 ```
 

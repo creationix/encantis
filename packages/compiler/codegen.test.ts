@@ -20,10 +20,9 @@ import { runTestsOfSource, watOfSource } from './test-utils'
  * Parse an expression, type-check it in a minimal context, and generate WAT.
  * Useful for testing tiny snippets like `1 + 2`.
  */
-function exprWat(code: string): string {
+function exprWat(code: string, resultType = 'i32'): string {
   // Wrap in a function body to parse as expression
-  // Function signature requires (params) -> return, so we use () -> i32
-  const wrappedCode = `func test() -> i32 => ${code}`
+  const wrappedCode = `func test() -> ${resultType} => ${code}`
   const parseResult = parse(wrappedCode)
 
   if (parseResult.errors.length > 0) {
@@ -62,7 +61,7 @@ function exprWat(code: string): string {
  * Parse a statement within a function body and generate WAT.
  */
 function stmtWat(code: string): string {
-  const wrappedCode = `func test() { ${code} }`
+  const wrappedCode = `func test() -> i32 { ${code} }`
   const parseResult = parse(wrappedCode)
 
   if (parseResult.errors.length > 0) {
@@ -203,7 +202,7 @@ describe('expression codegen', () => {
     })
 
     test('float literal', () => {
-      expect(exprWat('3.14')).toBe('(f64.const 3.14)')
+      expect(exprWat('3.14', 'f64')).toBe('(f64.const 3.14)')
     })
 
     test('boolean true', () => {
@@ -239,7 +238,7 @@ describe('expression codegen', () => {
     })
 
     test('float addition', () => {
-      expect(exprWat('1.0 + 2.0')).toBe('(f64.const 3)')
+      expect(exprWat('1.0 + 2.0', 'f64')).toBe('(f64.const 3)')
     })
 
     test('nested operations', () => {
@@ -449,8 +448,8 @@ describe('expression codegen', () => {
       expect(wat).toContain('(i32.lt_s (local.get $a) (local.get $b))')
     })
 
-    test('a float constant makes an integer operand a float', () => {
-      const wat = funcWat('func f(n: i32) -> f64 => n * 0.5')
+    test('an explicit cast computes a floating product', () => {
+      const wat = funcWat('func f(n: i32) -> f64 => n as f64 * 0.5')
       expect(wat).toContain('(f64.mul (f64.convert_i32_s (local.get $n)) (f64.const 0.5))')
     })
 
@@ -497,9 +496,9 @@ describe('expression codegen', () => {
     })
 
     test('a constant is emitted in the type it is used as', () => {
-      expect(funcWat('func f() -> f32 { let x: f32 = 1.0 / 3\n return x }')).toContain('(f32.const 0.3333333432674408)')
+      expect(funcWat('func f() -> f32 { let x: f32 = 1.0 / 3.0\n return x }')).toContain('(f32.const 0.3333333432674408)')
       expect(funcWat('func f(n: i64) -> i64 => n + 2 * 3')).toContain('(i64.add (local.get $n) (i64.const 6))')
-      expect(funcWat('func f(x: f64) -> bool => x > 0')).toContain('(f64.gt (local.get $x) (f64.const 0))')
+      expect(funcWat('func f(x: f64) -> bool => x > 0.0')).toContain('(f64.gt (local.get $x) (f64.const 0))')
     })
 
     test('the elements of an array literal', () => {
@@ -509,7 +508,7 @@ describe('expression codegen', () => {
         return a[0]
       }`)
       expect(wat).toContain('(local.set $a_0 (f64.convert_i32_s (local.get $n)))')
-      expect(wat).toContain('(local.set $a_1 (f64.const 2))')
+      expect(wat).toContain('(local.set $a_1 (f64.convert_i32_s (i32.const 2)))')
       expect(wat).toContain('(local.set $b_1 (i64.const 0))')
     })
 
@@ -523,10 +522,10 @@ describe('expression codegen', () => {
       expect(wat).toContain('(local.set $a_2 (i64.const 1))')
     })
 
-    test('an integer literal is float data in a float array', () => {
+    test('a float literal is float data in a float array', () => {
       const wat = modWat(`
         export memory 1
-        data halves = [1:f32, 2, 3]
+        data halves = [1.0:f32, 2.0, 3.0]
         export func f() -> f32 => halves[1]
       `)
       // 1.0, 2.0, 3.0 as little-endian f32: 0000803f 00000040 00004040
@@ -537,12 +536,12 @@ describe('expression codegen', () => {
       expect(funcWat('func f(m: u8) -> u8 => max(m, abs(3))')).toContain('(select (local.get $m) (i32.const 3) (i32.gt_u (local.get $m) (i32.const 3)))')
       expect(funcWat('func f(m: u32) -> u32 => min(m, max(1, 3))')).toContain('(i32.const 3)')
       // and an operation of constants under a cast: its value in its default type
-      expect(funcWat('func f() -> u8 => (~(1 - 18446744073709551615)) as u8')).toContain('(i32.wrap_i64 (i64.const 18446744073709551613))')
+      expect(funcWat('func f() -> u8 => (~(1 - 18446744073709551615)) as u8')).toContain('(i32.const 253)')
       expect(funcWat('func f() -> f32 => abs(16777216.0 + 1.0 - 16777216.0)')).toContain('(f32.const 1)')
     })
 
     test('a field of a tuple that runs runs it, widened to the type it takes', () => {
-      expect(funcWat('func f() -> f64 => (min(1, 1), g()).0\nfunc g() -> i32 => 1')).toContain('(block (result f64) (f64.const 1) (call $g) (drop))')
+      expect(funcWat('func f() -> f64 => (min(1.0, 1.0), g()).0\nfunc g() -> i32 => 1')).toContain('(block (result f64) (f64.const 1) (call $g) (drop))')
     })
 
     test('a complement of a typed constant is computed in its type, as written', () => {
@@ -642,7 +641,7 @@ describe('expression codegen', () => {
 
     test('constant branches are all emitted in the type that holds each of them', () => {
       const wat = funcWat(`func f(c: bool) -> i64 {
-        let v = if c { -2147483648 } else { 2147483648 }
+        let v: i64 = if c { -2147483648 } else { 2147483648 }
         return v
       }`)
       expect(wat).toContain('(local $v i64)')
@@ -671,7 +670,7 @@ describe('expression codegen', () => {
     })
 
     test('an if let widens each branch to the type its value is used as', () => {
-      const wat = funcWat('func f(p: ?*u8, a: i32, b: u32) -> i64 => if let q = p { a } else { b }')
+      const wat = funcWat('func f(p: ?*u8, a: i32, b: u32) -> i64 => if let q = p { a as i64 } else { b }')
       expect(wat).toContain('(if (result i64)')
       expect(wat).toContain('(i64.extend_i32_s (local.get $a))')
       expect(wat).toContain('(i64.extend_i32_u (local.get $b))')
@@ -883,15 +882,51 @@ async function run(code: string): Promise<Record<string, (...args: number[]) => 
   return instance.exports as Record<string, (...args: number[]) => unknown>
 }
 
+test('literal sets compute in their chosen type and preserve evaluation order', async () => {
+  const e = await run(`
+    global log: i32 = 0
+    func record(n: i32) -> bool {
+      log = log * 10 + n
+      return true
+    }
+    export func product(p: bool, q: bool) -> i64 => (if p { 1 } else { 2 }) * (if q { 1 } else { 10 })
+    export func shifted(p: bool) -> i64 => (if p { 1 } else { 2 }) << 40
+    export func method(p: bool) -> i64 => (if p { 1 } else { 2 }).max(2) + 1
+    export func choice(p: bool) -> f32 => min(1.0, abs(if p { -0.25 } else { 0.5 }))
+    export func fields(p: bool) -> i64 => (record(1), if record(2) { 3 } else { 3 }, record(3)).1 + (if p { 1 } else { 2 })
+    export func effects() -> i32 => log
+    export func tail(p: bool) -> i64 => if p { record(4)
+      5 } else { 5 }
+    export func at(p: bool) -> i64 => (if p { [1, 3] } else { [2, 4] })[1]
+  `)
+  expect([e.product(1, 1), e.product(0, 1), e.product(1, 0), e.product(0, 0)]).toEqual([1n, 2n, 10n, 20n])
+  expect([e.shifted(1), e.shifted(0)]).toEqual([1n << 40n, 2n << 40n])
+  expect([e.method(1), e.method(0)]).toEqual([3n, 3n])
+  expect([e.choice(1), e.choice(0)]).toEqual([0.25, 0.5])
+  expect(e.fields(0)).toBe(5n)
+  expect(e.effects()).toBe(123)
+  expect(e.tail(1)).toBe(5n)
+  expect(e.effects()).toBe(1234)
+  expect([e.at(1), e.at(0)]).toEqual([3n, 4n])
+})
+
+test('a pure singleton emits one const even when several paths produce it', () => {
+  const wat = funcWat('func f(p: bool) -> i64 => (if p { 1 } else { 2 }) * 0')
+  expect(wat).toContain('(i64.const 0)')
+  expect(wat).not.toContain('(if ')
+  expect(wat).not.toContain('i64.mul')
+  expect(funcWat('func f(p: bool) -> i32 => (if p { 0 } else { 1 }) / 2')).not.toContain('i32.div')
+})
+
 test('folded operands, float builtins and nested tuple fields validate and run', async () => {
   const e = await run(`
-    export func wider(x: f64) -> f64 => max(x, 1 + 2)
-    export func sign(x: i32, y: u32) -> f64 => copysign(x, y)
+    export func wider(x: f64) -> f64 => max(x, 1.0 + 2.0)
+    export func sign(x: i32, y: u32) -> f64 => copysign(x as f64, y as f64)
     export func nested(x: u8) -> i64 => ((1, x), x).0.0
     export func through(x: u8) -> i64 => (((1, x), x).0, x).0.0
-    export func method() -> f64 { return (1).min(2.0) }
-    export func mixed() -> f32 => 1 + (1).min(0.25)
-    export func idle() { max(1.0, 1) }
+    export func method() -> f64 { return (1.0).min(2.0) }
+    export func mixed() -> f32 => 1.0 + (1.0).min(0.25)
+    export func idle() { max(1.0, 1.0) }
   `)
   expect(e.wider(2)).toBe(3)
   expect(e.sign(-7, 0xffffffff)).toBe(7)
@@ -929,10 +964,10 @@ test('array elements, branches and generic arguments take the joined type', asyn
 
 test('numeric casts are evaluated before widening and pointer casts run in wasm', async () => {
   const e = await run(`
-    data values: *[2]f64 = [-1 as u32, (4294967295:u32) as i32]
+    data values: *[2]f64 = [(-1 as u32) as f64, (4294967295:u32) as i32]
     export func unsigned() -> f64 => values[0]
     export func signed() -> f64 => values[1]
-    export func address() -> u64 => max((4294967297 as [*]u8) as u64, 0)
+    export func address() -> u64 => max(((4294967297:i64) as [*]u8) as u64, 0)
   `)
   expect(e.unsigned()).toBe(4294967295)
   expect(e.signed()).toBe(-1)
@@ -973,7 +1008,7 @@ test('a branch that never falls through takes the enclosing result type', async 
 
 describe('an if of constants that nothing types', () => {
   test('takes its default, every branch with it, and validates', async () => {
-    const e = await run(`export func wide(p: bool) -> i32 {\n  if p { 1 } else { 3000000000 }\n  return 1\n}\nexport func real(p: bool) -> i32 {\n  if p { 1 } else { 1.5 }\n  return 2\n}`)
+    const e = await run(`export func wide(p: bool) -> i32 {\n  if p { 1 } else { 3000000000:i64 }\n  return 1\n}\nexport func real(p: bool) -> i32 {\n  if p { 1.0 } else { 1.5 }\n  return 2\n}`)
     expect(e.wide(1)).toBe(1)
     expect(e.real(0)).toBe(2)
   })
@@ -2530,7 +2565,7 @@ describe('globals of several wasm values', () => {
       def page = 64 * 1024
       data table = [1:u8, 2, 3]
       global size: Size = Size(200 + 55, 5:i32)
-      global span: (i64, f32) = (4 * page, 1 / 4.0)
+      global span: (i64, f32) = (4 * page, 1.0 / 4.0)
       global view: []u8 = (table, 1 + 2)
       global row: [2]i32 = [~0 << 4, page]
       global big: u128 = 1:u128 << 100
@@ -2644,8 +2679,8 @@ describe('globals of several wasm values', () => {
     const { f } = await run(`
       type In = (x: i32, y: f32)
       type Out = (tag: u8, pos: In, w: i64, big: u128)
-      global o: Out = Out(w: 1 << 33, tag: 1 + 1, pos: In(y: 1, x: 2 * 3), big: 1:u128 << 100)
-      global row: [3]f64 = [1 + 1, 5:i32, 0.5]
+      global o: Out = Out(w: 1 << 33, tag: 1 + 1, pos: In(y: 1.0, x: 2 * 3), big: 1:u128 << 100)
+      global row: [3]f64 = [1.0 + 1.0, 5.0:f64, 0.5]
       export func f() -> f64 => (o.tag as f64) * 100.0 + (o.pos.x as f64) * 10.0 + o.pos.y + (o.w as f64) + (((o.big >> 98) as u64) as f64) + row[0] + row[1] + row[2]
     `)
     expect(f()).toBe(200 + 60 + 1 + 2 ** 33 + 4 + 7.5)
@@ -3564,7 +3599,7 @@ describe('module codegen', () => {
       data table = [1:u8, 2, 3]
       global zero: i32 = 0
       global size: u32 = 4 * page
-      global ratio: f32 = 1.0 / 3
+      global ratio: f32 = 1.0 / 3.0
       global count: i64 = table.len
       global wide: f64 = 5:i32
       global mask: u8 = 255 & (~0 << 4)
@@ -3619,8 +3654,8 @@ describe('module codegen', () => {
 
   test('a global starts as the exact value of its expression', () => {
     const wat = modWat(`
-      global real: f64 = 7 / 2
-      global third: f32 = 1 / 3
+      global real: f64 = (7 / 2) as f64
+      global third: f32 = (1 / 3) as f32
       global byte: i32 = 200:u8 + 55:u8
       global word: u64 = 0xFFFFFFFE:u32 + 1
       global count: u32 = 1:u32 << 8
@@ -3757,20 +3792,20 @@ describe('members named like a primitive type', () => {
 })
 
 describe('declarations take the types they are checked as', () => {
-  test('a constant past an i32 with no type is an i64, alone or in a tuple, local or global', async () => {
+  test('large integers in globals and tuples take written types', async () => {
     const x = await run(`
-      global big = 2147483648
+      global big: i64 = 2147483648
       global count = 0
       export func pair() -> i64 {
-        let t = (3000000000, 1)
+        let t = (3000000000:i64, 1)
         return t.0 + (t.1 as i64)
       }
       export func parts() -> i64 {
-        let (p, q) = (3000000000, 2147483648)
+        let (p, q) = (3000000000:i64, 2147483648:i64)
         return p - q
       }
       export func named() -> i64 {
-        let t = (x: 3000000000, y: 1)
+        let t = (x: 3000000000:i64, y: 1)
         return t.x
       }
       export func wide() -> i64 => big + 1
@@ -3833,12 +3868,12 @@ describe('set takes the types of the variables it sets', () => {
         return a * 10 + b
       }
       export func mixed() -> f64 {
-        let a: f32 = 0
+        let a: f32 = 0.0
         let b: u64 = 0
-        let c: f64 = 0
+        let c: f64 = 0.0
         let x: i32 = 5
-        (a, b, c) = (1, 2, x)
-        return (a as f64) * 100 + (b as f64) * 10 + c
+        (a, b, c) = (1.0, 2, x)
+        return (a as f64) * 100.0 + (b as f64) * 10.0 + c
       }
       export func branches(c: bool) -> i64 {
         let a: i64 = 0
@@ -3848,8 +3883,8 @@ describe('set takes the types of the variables it sets', () => {
       }
       export func named() -> i64 {
         let a: i64 = 0
-        let b: f64 = 0
-        (x: a, y: b) = (y: 2, x: 1)
+        let b: f64 = 0.0
+        (x: a, y: b) = (y: 2.0, x: 1)
         return a * 10 + (b as i64)
       }
     `)
@@ -3864,12 +3899,12 @@ describe('set takes the types of the variables it sets', () => {
     const x = await run(`
       type Pt = (x: i32, y: i32)
       global g1: i64 = 0
-      global g2: f32 = 0
+      global g2: f32 = 0.0
       global gp: Pt = Pt(0, 0)
       global gs: []u8 = "ab"
       data four = [1:u8, 2, 3, 4]
       export func globals() -> i64 {
-        (g1, g2) = (4, 5)
+        (g1, g2) = (4, 5.0)
         gp = Pt(6, 7)
         gs = four
         return g1 * 1000 + (g2 as i64) * 100 + (gp.y as i64) * 10 + (gs.len as i64)
@@ -3923,8 +3958,8 @@ describe('arguments by place and by name', () => {
       }
       export func short(q: i32, r: i32) -> i32 => Pt(r:, q:).q * 10 + Pt(r:, q:).r
       export func wide() -> f64 {
-        let w = Wide(c: 3, a: 1, b: 2)
-        return (w.a as f64) * 100 + w.b * 10 + (w.c as f64)
+        let w = Wide(c: 3, a: 1, b: 2.0)
+        return (w.a as f64) * 100.0 + w.b * 10.0 + (w.c as f64)
       }
       export func glob() -> i32 => gp.q * 10 + gp.r
       export func dat() -> i32 => dp[0].q * 1000 + dp[0].r * 100 + dp[1].q * 10 + dp[1].r
@@ -4251,7 +4286,7 @@ describe('a tuple literal with names gives each field by name', () => {
         return v[1].x * 10 + v[1].y
       }
       export func big() -> i64 {
-        let v = [(1, 2), (3, 5000000000)]
+        let v = [(1, 2), (3, 5000000000:i64)]
         return v[1].1 + (v[0].0 as i64)
       }
       export func turned() -> i32 {
@@ -4797,7 +4832,7 @@ describe('the wasm names of variables', () => {
       data wides = [1.5, 2.5]
       data names = ["ab", "cde"]
       export func size(i: u32) -> f64 {
-        let n: f64 = 0
+        let n: f64 = 0.0
         if let v = cells[i] {
           n += v as f64
         }
@@ -4811,7 +4846,7 @@ describe('the wasm names of variables', () => {
         return n + (v as f64)
       }
       func sum(p: ?*u32, q: ?*f64) -> f64 {
-        let n: f64 = 0
+        let n: f64 = 0.0
         if let v = p {
           n += v.* as f64
         }
@@ -4834,7 +4869,7 @@ describe('the wasm names of variables', () => {
       data wides = [1.5, 2.5]
       func scale() -> u32 => 10
       export func two_loops() -> f64 {
-        let s: f64 = 0
+        let s: f64 = 0.0
         for v in bytes {
           s += v as f64
         }
@@ -4852,7 +4887,7 @@ describe('the wasm names of variables', () => {
         return c + (t as i64)
       }
       export func in_branch(k: bool) -> f64 {
-        let s: f64 = 0
+        let s: f64 = 0.0
         if k {
           for c in wides {
             s += c
@@ -4890,14 +4925,14 @@ describe('literals', () => {
       def z = -0.0
       global g: f64 = -0.0
       data d: *[1]f64 = [-0.0]
-      export func lit() -> f64 => 1.0 / -0.0
-      export func single() -> f32 => 1.0:f32 / -0.0:f32
-      export func viaDef() -> f64 => 1.0 / z
-      export func inGlobal() -> f64 => 1.0 / g
-      export func inData() -> f64 => 1.0 / d[0]
+      export func lit() -> f64 => -0.0
+      export func single() -> f32 => -0.0:f32
+      export func viaDef() -> f64 => z
+      export func inGlobal() -> f64 => g
+      export func inData() -> f64 => d[0]
       export func pattern(x: f64) -> i32 => if x == -0.0 { 1 } else { 0 }
     `)
-    expect([lit(), single(), viaDef(), inGlobal(), inData()]).toEqual(Array(5).fill(-Infinity))
+    expect([lit(), single(), viaDef(), inGlobal(), inData()]).toEqual(Array(5).fill(-0))
     expect(pattern(0)).toBe(1)
   })
 })
@@ -5088,7 +5123,7 @@ describe('values of literals laid out in memory', () => {
       data xs: *[3]i32 = [1 + 1, k * 2, -3]
       data ys: *[4]u32 = [sizeof(u16), k + 1, 1 << 3, ~0:u32]
       data tt: *[2][2]u32 = [[sizeof(u64), k * 2], [~0:u32, 3]]
-      data fs: *[2]f32 = [1.0 / 4, k * 0.5]
+      data fs: *[2]f32 = [1.0 / 4.0, (k as f32) * 0.5]
       func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
       func gen(comptime T: type) -> u32 {
         let m: *[2][2]u32 = &[[sizeof(T), 1], [2, sizeof(Pair(T, T))]]
@@ -5300,7 +5335,7 @@ describe('the functions and exports of tests', () => {
 
   test('an integer constant negated is an integer: -(1 / 2) as an f64 is +0.0', async () => {
     expect(await runTests(`
-func negz() -> f64 => -(1 / 2)
+func negz() -> f64 => (-(1 / 2)) as f64
 test "plus zero" { assert 1.0 / negz() > 0.0 }
 `)).toEqual({ ran: ['plus zero'], failed: [] })
   })
@@ -5326,14 +5361,14 @@ func named(a: u8, b: u8) -> u32 {
   let s = a + b
   return s
 }
-func signs(a: u8, s: i8) -> i32 => a + s
-func wide(a: u32, b: i32) -> i64 => a + b
+func signs(a: u8, s: i8) -> i32 => a as i16 + s
+func wide(a: u32, b: i32) -> i64 => a as i64 + b
 func ratio(a: u8, b: u8) -> f64 => (a / b) as f64
-func mean(a: u8, b: u8) -> f64 => (a + b) / 2.0
+func mean(a: u8, b: u8) -> f64 => (a + b) / 2.0:f32
 func half(a: u8, x: f32) -> f32 => a + x
 func bit(n: u32) -> i64 => 1 << n
 func bit64(n: u32) -> i64 => 1:i64 << n
-func root(a: u8) -> f64 => sqrt(a)
+func root(a: u8) -> f64 => sqrt(a as f64)
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 func pick(a: u8, c: u32) -> u32 => larger(a, c)
 func scaled() -> f64 => (2 * 100) as f64
@@ -5471,8 +5506,8 @@ test "wide" { assert f(200) == 146 }
   // Two tests that import two modules' generics under one name call each
   // their own, also a generic type's
   test('two tests import two modules\' generics under one name', async () => {
-    const a = 'export func pick(comptime T: num, x: T) -> T => x + 1\nexport func Pair(comptime T: type) -> type => (a: T, b: T)\n'
-    const b = 'export func pick(comptime T: num, x: T) -> T => x + 2\nexport func Pair(comptime T: type) -> type => (a: T, b: T, c: T)\n'
+    const a = 'export func pick(comptime T: num, x: T) -> T => x + (1 as T)\nexport func Pair(comptime T: type) -> type => (a: T, b: T)\n'
+    const b = 'export func pick(comptime T: num, x: T) -> T => x + (2 as T)\nexport func Pair(comptime T: type) -> type => (a: T, b: T, c: T)\n'
     expect(await runTests(`
       export func m() -> u32 => 0
       test "a" {

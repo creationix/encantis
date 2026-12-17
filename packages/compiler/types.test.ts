@@ -77,13 +77,13 @@ describe('types', () => {
     test('comptimeInt creates comptime int type', () => {
       const type = comptimeInt(42n)
       expect(type.kind).toBe('comptime_int')
-      expect(type.value).toBe(42n)
+      expect(type.values[0]).toBe(42n)
     })
 
     test('comptimeFloat creates comptime float type', () => {
       const type = comptimeFloat(3.14)
       expect(type.kind).toBe('comptime_float')
-      expect(type.value).toBe(3.14)
+      expect(type.values[0]).toBe(3.14)
     })
 
 

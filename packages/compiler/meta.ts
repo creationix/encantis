@@ -5,7 +5,7 @@ import type * as AST from './ast'
 import { argValue, partBinding } from './ast'
 import { typecheck, typeKey, instanceNodes, forNames, namedPartAt, genericDeclaring, isGenericDecl, readAsModuleName, isRefusedType, foreignVariantAt, type TypeCheckResult } from './checker'
 import { ownName, callOf, memberIn, instancesListed, applicationsListed, genericAround, type GenericInfo } from './instances'
-import { type ResolvedType, typeToString, byteSize, func, manyPointer, pointer, array, primitive, slice, VOID, unwrap, enumText, variantSignature } from './types'
+import { type ResolvedType, typeToString, isLiteralType, byteSize, func, manyPointer, pointer, array, primitive, slice, VOID, unwrap, enumText, variantSignature } from './types'
 import { LineMap } from './position'
 import { extractComments, findDocComment, type Comment } from './comments'
 import { pieces } from './scan'
@@ -1429,7 +1429,9 @@ class MetaBuilder {
     // own, at the def's declaration.
     const def = this.defUsedAt(expr)
     if (def !== undefined) {
-      this.addHint(def.at, this.symbols[def.index].name.length, type ? this.typeRegistry.register(type) : this.symbols[def.index].type, def.index)
+      const symbol = this.symbols[def.index]
+      const shown = type && !isLiteralType(type) ? this.typeRegistry.register(type) : symbol.type
+      this.addHint(def.at, symbol.name.length, shown, def.index)
       return
     }
 

@@ -7,7 +7,7 @@
 | Core (§4) | ~~**B:** bidirectional checking with local type variables, solved per function~~ Superseded for numbers by §5.21: types are worked out bottom-up, with nothing solved |
 | Widening (§5.2, §5.14) | ~~**W2, narrowed:** bounds solved for numbers only~~; everything else unifies exactly or takes one coercion at a typed site. ~~**A variable takes the widest type its typed uses accept,** and **an operator's operands meet at one of their own types,** never a third~~ Superseded by §5.21 |
 | Struct widening (§5.2) | **A field declared with a concrete type never widens.** Abstract types stay through generic types (`Pair(T)`, inferred from uses) and through literals with no declared type, whose fields are decided by their uses (L2) |
-| Literals (§5.1) | ~~**L2:** a literal is typed by its uses~~ Superseded by §5.21: constants are exact, join as the narrowest type that holds their value, and have a default where nothing is typed |
+| Literals (§5.1) | Superseded by §5.21. Each literal type keeps a set of exact values of one kind. |
 | Overloading (§5.3) | **O2:** none. Operations reach a generic as comptime function parameters, and a generic type can take them, `Set(K, hash, eq)`, so its operations find them through the type (done in #376) |
 | Generics (§5.5) | **R2:** checked once. The only requirements are built-in classes (`num`, `int`, `float`, `eq`, `ord`, combined with `+`; `storable` was dropped, §5.19); a literal in a generic must fit every type of its class |
 | `if comptime` (§5.6) | **C3:** removed |
@@ -29,7 +29,7 @@
 | Addresses and memory (§5.18) | **Every address is usable,** 0 to the last byte; addresses `u32`, boundaries 64-bit; one object at most 4 GiB − 1 bytes. `?*T` is 5 bytes in memory; `?[]T` is none when both words are all ones; host may pass 0; `data x @ addr`; compiler data starts above 0; counted arrays point at their elements; slices compare by address and length (2026-12-08) |
 | Gaps from Monkey Fist (§5.19) | `if let` and `??` on an index test the index, then an optional element; no `storable`; casts on number-class type parameters; a `none` literal, so `0` is always a number; less writable and optional in one conversion; empty slice default `(0, 0)`; a `let` or `global` without a value is written before it's read: per function, or per export for globals (2026-12-09) |
 | Effects (§5.11) | ~~**E1:** inferred effects with no syntax~~ Removed (§5.20) until a rule needs them |
-| Inference (§5.21) | **Operands decide a type; destinations only widen** (2026-12-16). An expression's type comes from its operands alone, which meet at the join of their types (`u8` and `i8` at `i16`); a destination widens and never changes how a value was computed; constants are exact, as Go's, join by their value, and have a default where nothing is typed; a `let` has its value's type, fixed where it is declared; a generic's arguments for a type parameter join. Replaces the uses-flow-back solver (#437, #495) and the attempt in #497 |
+| Inference (§5.21) | **Literal types.** Concrete operands agree, every literal value must fit and destinations only widen. |
 | Simplification pass (§5.20) | **Address 0 is null:** `?*T` is 4 bytes with 0 for none, and `!*T`, `nullable` and the tagged `?*T` are gone. **No counted arrays** (`*[#]T`). **An unproven index traps** unless proven (still an error under `--checks none`). **Globals always take a value.** **Linear types deferred** past the Rust rewrite. **No effects** (2026-12-10) |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
@@ -172,7 +172,7 @@ Each subsection shows the feature today, the options and a recommendation. The c
 
 ### 5.1 Untyped literals and constants
 
-**Today:** a constant with no type is exact until it meets a type, and then it must fit that type exactly. Where nothing gives it a type, it defaults at once: `i32`, `i64` if it doesn't fit, or `f64`. A constant expression takes the type it meets "all the way down to its literals" (`7 / 2` is 3.5 where an `f64` is wanted).
+**Current rule (§5.21).** Literal types keep exact values until they meet a concrete type or default to `i32` or `f64`. The options below record the earlier discussion.
 
 **Options:**
 - **L1, today's rule:** the default is applied at the literal.
@@ -187,7 +187,7 @@ Each subsection shows the feature today, the options and a recommendation. The c
 | Defaults that surprise | At the literal, often | Only for values nothing constrains |
 | Cost to implement cleanly | Many sites decide early (pattern 3) | One rule in the solver |
 
-**Superseded by §5.21:** a literal is no type variable. A constant expression is exact and joins the operands it meets by its value; `let total = 0` is an `i32`, and both rows of the table that L2 changed are errors again, by choice. "Integer constants stay integers", below, stands.
+**Superseded by §5.21.** A literal takes a concrete type of the same kind or defaults. The variable in `let total = 0` has type `i32`.
 
 **Recommendation: L2.** It also shrinks the 146 lets typed only to type a number, and many of the 563 typed literals.
 
@@ -200,7 +200,7 @@ func half() -> f64 {
 }
 ```
 
-So the rule is dropped. Arithmetic on integer constants is integer arithmetic, done exactly, and its result is an `{int}` that then meets its type: `7 / 2` is 3 everywhere, and the `f64` gets 3.0. A float literal anywhere in a constant expression makes the expression a float one, as today. This is a small breaking change for code that relies on `7 / 2` being 3.5, and it's simpler to explain.
+Integer operations give integer results. Under §5.21, `7 / 2` gives the literal type `3`. A float destination requires a cast such as `(7 / 2) as f64` or a float division such as `7.0 / 2.0`.
 
 ### 5.2 Widening: subtyping, coercion sites or bounds
 
@@ -230,7 +230,7 @@ Widening is a partial order: `u8 ≤ u16 ≤ u32 ≤ u64`, `u32 ≤ i64`, `i32 �
 
 **Recommendation: W2.** It's what Encantis already promises (branches join to the widest type, values widen where they flow), stated once as a solver. The lattice table in the reference becomes the solver's definition, which helps the reference too.
 
-**Superseded by §5.21** for numbers: no variable has bounds, nothing is solved, and operands meet at their join, which may be a third type. What follows on structures, pointers and single coercions at typed sites stands.
+**Superseded by §5.21** for numbers. One operand type must hold the others. The decisions on structures, pointers and single coercions at typed sites stand.
 
 **Narrowed after Codex's review (decided).** The conversion table is not a lattice:
 - It isn't transitive: `*[1]u32` converts to `[*]u32`, and `[*]u32` to `*u32`, but `*[1]u32` doesn't convert to `*u32`.
@@ -705,7 +705,7 @@ Its only lower bound is `u8`, so under "least upper bound of the lower bounds" `
 - **Upper bounds come only from typed sites:** arguments, returns, typed `let`s, and stores into a typed place. An operator's result doesn't flow back into its operands. So in `mean` (§6) `total` stays `u32`, and the division is an integer division.
 - **What this rule leaves open:** a variable that flows into no typed site still takes the least type, so bytes summed and only compared with other `u8`s stay a `u8` and can wrap silently. The owner chose this rule knowing it. Where such a variable meets a constant that doesn't fit, as in `total > 1000`, that's an error, which catches the common case.
 
-**2. Operands meet at one of their own types, never a third** (superseded by §5.21: operands meet at their join, so `u32 + i32` is an `i64` sum)**.** §5.2 refuses to join an integer and a float, yet §6 suggests writing `total as f64 / xs.len`, which has an `f64` and a `u32` operand. **The rule:** an operator's operands meet at the type of one of them, where the other converts to it in one exact step: `u32` to `f64`, `u8` to `u32`, `i32` to `f64`. The solver never invents a common type. `u32 + i32` is an error, since it would need an `i64`. `total as f64 / xs.len` is an `f64` division, and so is the widening example's `r * n` for `r: f64` and `n: i32`.
+**2. Operands meet at one of their own types.** See §5.21. `u32 + i32` requires a cast.
 
 **3. A proof never changes a type.** Today a proven `names[i]` is a `[]u8` and an unproven one is a `?[]u8` (reference §4.7), so the range analysis would decide a type after inference had finished, and hover couldn't say what `p` is. **Decided:** `xs[i]` always has the element type. An index that isn't proven is an error, unless it is the operand of `if let` or `??`, which ask for the checked form. Inference finishes first, and the range pass (N2) only reports indexes it can't prove.
 
@@ -945,45 +945,18 @@ This replaces "a plain pointer is never 0" (§9 rule 5).
 - **Linear types are deferred** past the Rust rewrite, as brands are (§5.9, §5.13). The flow pass shared with definite assignment tracks only whether a `let` holds a value.
 - **Effects are removed** (§5.11) until a rule needs one.
 
-### 5.21 Operands decide; destinations only widen
+### 5.21 Literal types
 
-**Decided by the owner on 2026-12-16.** Operand-driven inference replaces the uses-flow-back solver of #437 and #495 and the attempt to rebuild it in #497 (two passes, then three, over one graph per body). Where an entry above conflicts with this one, this one wins.
+[Reference §3.3](../encantis.md#33-variables) gives the three rules and runnable examples. A numeric literal type is a set of exact integer or f64 values. A tuple retains one type per field and an array one element type. Variables, parameters, fields, globals and generic type parameters have concrete types.
 
-**The rules:**
+1. **A literal type takes a concrete type of its own kind.** Check every value. Integers default to `i32` and floats to `f64`. Operators, including `abs`, `min` and `max`, use the constant evaluator on all combinations of operands. Keep up to 256 distinct results. At run time, every intermediate result must fit exactly. This is why a literal integer quotient cannot become a floating division. With `x: f64`, write `x * 2.0`. An `i32` variable can still widen to `f64`.
+2. **Concrete operands agree.** One of the actual types must accept the others by §2.10. This includes the completing branches of a choice, array elements and arguments given for one generic type parameter. A shift keeps its left operand's type and comparisons give bool.
+3. **Destinations only widen.** A sum of two bytes wraps before a u32 receives it. Write a cast on an operand to change the computation.
 
-- **A value is typed or a constant.** Typed: a parameter, a variable, a field, a typed literal, a cast, a call's result. A constant: literals and `def`s under operators, and `abs`, `min` and `max` of constants.
-- **Operands decide.** The operands of an operator, of `min` and `max`, the branches of an `if` and the elements of an array literal that nothing gives a type, and the arguments given for one type parameter meet at the join of their types, the narrowest type that holds each: `u8` and `u16` at `u16`, `u8` and `i8` at `i16`, `u32` and `i32` at `i64`, an integer and a float at the narrowest float that holds the integer exactly. Types with no join (`i32` and `u64`, a 64-bit integer and a float) are an error that says to write a type. A shift has its left operand's type, a unary operator its operand's, and a float builtin of an integer is an `f64`. The join is unique because an integer is preferred to a float: `i32` and `u32` meet at `i64`, never `f64` (the objection of §5.2).
-- **Destinations only widen.** An assignment, an argument, a return and a field widen what they are given and never change how it was computed: `func f(a: u8, b: u8) -> u32 => a + b` adds as `u8`. A cast converts the value its operand has.
-- **Constants are exact, as Go's.** A constant expression is evaluated exactly, as one value, integer division staying integer, and only that value has to fit. Among operands it joins as the narrowest type that holds its value: one that fits the others adds nothing (`x + 1` with a `u8` is a `u8`), and one that does not widens the join (`x < 300` compares as `u16`s, `if p { x } else { -1 }` is an `i16`). At a destination it has to fit: `let x: u8 = 300` is an error. With nothing typed it is an `i32` (an `i64` or `u64` where needed) or an `f64`. `let n = 1` is an `i32` variable, fixed where it is declared; `def` is the name for a constant with no type.
-- **A generic's type parameter** is the join of the arguments given for it, and the default where they are all constants.
+A `let` fixes its type where it is declared. A `def` can keep a literal type. A range proof such as the one from `x & 3` can justify an index until the variable's first write. It never changes the variable's type.
 
-**Settled with the implementation (2026-12-16):**
+The solver and alternatives below are historical. §5.21 replaces their inference rules.
 
-- **Widen the join.** A constant that the typed operand does not hold widens the join rather than being an error as in Go (`m_u8 * 256` is a `u16`, `x_u8 < 300` a `u16` comparison, `min(x_u16, -100)` an `i32`): on 10,000 fuzzed programs Go's error refused 869 that the join accepts, at about the same rate of surprising results.
-- **`abs`, `min` and `max` of constants fold,** the method form too: `def k = (7).abs()` and `def k = min(3, 7)` are constants. A generic call of constants (`id(1)`) stays a call, an `i32`.
-- **No bit patterns.** `~7` is exactly -8, so `x_u32 & ~7` joins at `i64`; a mask is a typed literal, `~7:u32` (`~(7:u32)`, 0xfffffff8), and `~0:u8` is 255. `x_u64 & ~0xff` has no join. A constant's steps are never checked, only its value; no "complement beside an unsigned value" rule remains.
-- **A cast of a constant is a constant** of its type, as a typed literal is: `1 / ((0.5) as u32)` divides by zero, and a float cast to an integer type that does not hold it, `(-1.5) as u32`, is an error, as in Go.
-- **A shift in a constant** is exact, and with no width of its own: each count in it has to be from 0 to 63, the widest a constant with no type is. `60 >> 34` is 0 whatever it is given to, `1 << 40` in a `let` is the `i64` 2^40, and `1 >> 300` and `1 >> (-1)` are errors. A constant zero divisor is an error.
-- **Typed operands wrap, typed literals too.** `200:u8 + 100:u8` is 44 and `255:u8 + 1` is 0; only an untyped constant is exact.
-- **An `if` of constants is typed as a constant, but is none:** a type it is given has to hold each branch (`-> u32 => if p { 1 } else { 0 }` is a `u32`), beside a typed operand it joins by every branch (`x_u8 + (if p { 1 } else { 300 })` is a `u16`), and with nothing typed it is an `i32` (`let n = if p { 1 } else { 0 }`, `(if p { 127 } else { 128 }) * 2`). Nothing is folded through it, and it is never a known divisor.
-- **A field of a tuple written out is its element,** typed by the element's own rule: `(1, a).0` is the constant 1. It folds only where every element is a constant (`(1, 2).0`); otherwise the tuple runs, in order, and only the field's value is used.
-- **An n-ary join** (array elements, the branches of an `if`, a generic's arguments for `T`) is taken over the whole set, in any order: `[a_i32, b_u32, c_f64]` is `f64`s. A chain of binary operators is joined pair by pair, as it nests. With a typed branch, a number type given to an `if` is not pushed into its branches (a non-numeric one still is: `none`, an array or string literal laid out for a slice); a branch with no value where a number is wanted is `cannot assign () to i32`.
-- **A `let` of a ranged value** (`let i = x & 15`) is a variable of the plain type, `u32`, and the range holds as a narrowing from the `let` up to the variable's first assignment, as a comparison's does; a typed `let` narrows the same way. A variable declared with a ranged type keeps it.
-- A comptime value parameter stays an untyped constant in its instance.
-
-**Why:**
-
-- **A program means the same with its types written in.** The solver's own aim (§5.19, "solved as if written") needed a second check of each body with the solved types written, and still had cases where a written type changed a neighbour's.
-- **Statement order cannot matter,** and neither can a later line: a type is a function of what is below the expression, so adding a use never changes arithmetic above it (the hazard §5.15 stated and accepted).
-- **Named and inline forms agree for typed values:** `let s = a + b; return s` and `return a + b` are the same sum.
-- **It is easy to explain,** in four rules, and it is what C, Go, Rust and Zig programmers expect of `a + b`. The first-row hazard, a `u8` sum that wraps before it widens to a `u32` result, is the one most languages have, and an annotation or a cast on an operand is the fix.
-- **It is small:** no graph, no bounds, no rounds, no second check; the solver and the constant-shift machinery are deleted.
-
-**Cost:**
-
-- **Counters and accumulators need a written type:** `let i: u32 = 0`, `let total: u64 = 0`. `let i = 0` is an `i32`, and `i < n` with `n: u32` then compares as `i64`s.
-- **`1 << n` needs a typed 1:** `1:u32 << n`, `x | 1:u64 << i`.
-- **A named constant is a `def`,** not a `let`: `let lim = 200` is an `i32` variable.
 
 ## 6. The chosen design, worked through
 
@@ -1032,7 +1005,7 @@ With no overloading (O2), every call names one function, so there is no search.
 9. **Plain pointers have no default,** and pointer-bearing values loaded from memory are checked (§5.12, §9).
 10. **Struct, pointer and slice types unify exactly.** Only numbers widen through the solver; the other conversions are single steps at typed sites (§5.2).
 11. **A proof never changes a type.** An index that isn't proven is an error outside `if let` and `??`, so `let e = names[i]`, binding an optional element for later, becomes `if let` or `??` (§5.14).
-12. ~~**Operands meet at one of their own types.** `u32 + i32` stays an error, and `u32 / f64` works without a cast (§5.14).~~ Superseded by §5.21: operands meet at their join.
+12. **Operands meet at one of their own types.** `u32 + i32` needs a cast and `u32 / f64` works directly (§5.21).
 13. **A literal in a generic must fit every type of its class** (§5.14).
 14. **Removed by the audit** ([audit.md](audit.md)), as far as types go: host types; integer constants as plain pointers (only `as` makes an address); `[NxM]T`, `[_]T` and `.wid`; `i128`, `i256` and `i512`; declarations with no value. `*[!]T` and `*[#]T` came back in smaller forms (§5.16).
 

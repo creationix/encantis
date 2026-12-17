@@ -70,7 +70,7 @@ function instancesOf(source: string, options?: TypecheckOptions): string[] {
 
 const MAX = 'func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }\n'
 const HEAD = 'func head(comptime T: type, xs: []T) -> T => xs.ptr[0]\n'
-const ZERO = 'func zero(comptime T: num) -> T => 0\n'
+const ZERO = 'func zero(comptime T: num) -> T => 0 as T\n'
 const COUNT = `func count(comptime T: eq, xs: []T, x: T) -> u32 {
   let n: u32 = 0
   for v in xs {
@@ -234,14 +234,13 @@ describe('inferring type parameters', () => {
     expect(instancesOf(`${MAX}export func f(a: u32, b: u8) -> u32 => max(a, b)`)).toEqual(['max<u32>'])
   })
 
-  test('the arguments given for a type parameter meet at the join of their types', () => {
+  test('the arguments given for a type parameter agree before the result meets its destination', () => {
     expect(instancesOf(`${MAX}export func f(a: u8, b: u32) -> u32 => max(a, b)`)).toEqual(['max<u32>'])
-    expect(instancesOf(`${MAX}export func f(a: u8, b: i8) -> i16 => max(a, b)`)).toEqual(['max<i16>'])
+    expect(instancesOf(`${MAX}export func f(a: u8, b: i8) -> i16 => max(a as i16, b)`)).toEqual(['max<i16>'])
     expect(instancesOf(`${MAX}export func f(a: u8) -> u8 => max(7, a)`)).toEqual(['max<u8>'])
-    expect(errorsOf(`${MAX}func f(a: i32, b: u64) -> u64 => max(a, b)`)).toEqual(["cannot infer T for 'max': its arguments are i32 and u64 (no type holds both: write a type, as in x as T)"])
-    // a constant joins by its value: max(a, 300) is max<u16>
-    expect(errorsOf(`${MAX}func f(a: u8) -> u8 => max(a, 300)`)).toEqual(['cannot assign u16 to u8'])
-    expect(instancesOf(`${MAX}export func f(a: u8) -> u16 => max(a, 300)`)).toEqual(['max<u16>'])
+    expect(errorsOf(`${MAX}func f(a: i32, b: u64) -> u64 => max(a, b)`)).toEqual(["cannot infer T for 'max': its arguments are i32 and u64 (write a cast, as in x as T)"])
+    expect(errorsOf(`${MAX}func f(a: u8) -> u8 => max(a, 300)`)).toEqual(['argument 2: cannot assign int(300) to u8'])
+    expect(instancesOf(`${MAX}export func f(a: u8) -> u16 => max(a as u16, 300)`)).toEqual(['max<u16>'])
   })
 
   test('T against a pointer, a slice and a tuple gives what is inside', () => {
@@ -403,16 +402,17 @@ export func d(c: bool, p: Pt, q: Pt) -> Pt => pick((q: i32, r: i32), c, p, q)`
 
   test('constants alone give a type parameter their default', () => {
     expect(instancesOf(`${MAX}export func f() -> i32 => max(1, 2)`)).toEqual(['max<i32>'])
-    expect(instancesOf(`${MAX}export func f() -> i64 => max(1, 5000000000)`)).toEqual(['max<i64>'])
-    expect(instancesOf(`${MAX}export func f() -> f64 => max(1.5, 2.0) + max(1, 2.5)`)).toEqual(['max<f64>'])
-    // (the result is of that type, whatever it is given to)
+    expect(instancesOf(`${MAX}export func f() -> i64 => max(1, 5000000000:i64)`)).toEqual(['max<i64>'])
+    expect(instancesOf(`${MAX}export func f() -> f64 => max(1.5, 2.0) + max(1.0, 2.5)`)).toEqual(['max<f64>'])
+    expect(errorsOf(`${MAX}func f() -> i64 => max(1, 5000000000)`)).toEqual(['argument 2: cannot assign int(5000000000) to i32: write a type'])
+    expect(errorsOf(`${MAX}func f() -> f64 => max(1, 2.5)`)).toEqual(['integer and float literals do not mix: write 1.0'])
     expect(errorsOf(`${MAX}func f() -> u32 => max(1, 2)`)).toEqual(['cannot assign i32 to u32'])
   })
 
   test('a constant decides T even when a slice also mentions T', () => {
     const pick = 'func pick(comptime T: type, xs: []T, alt: T) -> T => alt\n'
     expect(instancesOf(`${pick}export func f() -> i32 => pick(&[1, 2], 5)`)).toEqual(['pick<i32>'])
-    expect(instancesOf(`${pick}export func f() -> i64 => pick([], 5000000000)`)).toEqual(['pick<i64>'])
+    expect(instancesOf(`${pick}export func f() -> i64 => pick([], 5000000000:i64)`)).toEqual(['pick<i64>'])
   })
 
   test('an array literal is untyped even when an element has a type', () => {
@@ -573,7 +573,7 @@ export func b(k: u32, x: u64) -> u64 => max(if k == 0 { x } elif k == 1 { 3 } el
     expect(errorsOf(`${WIDE}export func f(n: i32) -> u8 => wide(u8, n)`)).toEqual([])
     // An i32 is no T, whatever T is: said where the generic is declared.
     expect(errorsOf(`${WIDE.replace('n as T', 'n')}export func f(n: i32) -> u8 => wide(u8, n)`)).toEqual(['cannot assign i32 to T'])
-    const LAST = 'func last(comptime T: num, s: []T) -> T => s[1] ?? 9\n'
+    const LAST = 'func last(comptime T: num, s: []T) -> T => s[1] ?? 9 as T\n'
     expect(errorsOf(`${LAST}export func f(n: i32) -> i64 => last(i64, &[n; 2])`)).toEqual([])
     expect(errorsOf(`${LAST}export func f(n: i32) -> u8 => last(u8, [n; 2])`)).toEqual(['cannot assign i32 to u8'])
   })
@@ -687,9 +687,9 @@ test "wide" {
   })
 
   test('a generic may call itself and other generics', () => {
-    const source = `func fact(comptime T: num, n: T) -> T => if n <= 1 { 1 } else { n * fact(T, n - 1) }
-func even(comptime T: num, n: T) -> bool => if n == 0 { true } else { odd(n - 1) }
-func odd(comptime T: num, n: T) -> bool => if n == 0 { false } else { even(T, n - 1) }
+    const source = `func fact(comptime T: int, n: T) -> T => if n <= 1 { 1 } else { n * fact(T, n - 1) }
+func even(comptime T: int, n: T) -> bool => if n == 0 { true } else { odd(n - 1) }
+func odd(comptime T: int, n: T) -> bool => if n == 0 { false } else { even(T, n - 1) }
 ${MAX}func min(comptime T: ord, a: T, b: T) -> T => if a < b { a } else { b }
 func clamp(comptime T: ord, x: T, lo: T, hi: T) -> T => min(max(x, lo), hi)
 export func a() -> u64 => fact(u64, 20)
@@ -987,9 +987,9 @@ func b() -> f64 {
 }
 func c(i: i32, h: u64) -> f64 => takes(max(h, i)) + 1.0`
     expect(errorsOf(source)).toEqual([
-      "cannot infer T for 'max': its arguments are i32 and u64 (no type holds both: write a type, as in x as T)",
+      "cannot infer T for 'max': its arguments are i32 and u64 (write a cast, as in x as T)",
       "cannot infer T for 'zero': write the type argument, as in zero(u32)",
-      "cannot infer T for 'max': its arguments are i32 and u64 (no type holds both: write a type, as in x as T)",
+      "cannot infer T for 'max': its arguments are i32 and u64 (write a cast, as in x as T)",
     ])
   })
 
@@ -1222,7 +1222,7 @@ export func f(a: u32) -> u32 => max(a, 1, 2)`
     expect(result.instances.map((i) => i.name)).toEqual(['max<u32>', 'max<f64>'])
     expect(() => watOfSource(source)).toThrow('a module that imports a generic function is compiled as part of its program')
     expect(errorsOf('import "./lib" "max" func max(comptime T: type, a: T, b: T) -> T\nfunc f(a: i32, b: u64) -> u64 => max(a, b)')).toEqual([
-      "cannot infer T for 'max': its arguments are i32 and u64 (no type holds both: write a type, as in x as T)",
+      "cannot infer T for 'max': its arguments are i32 and u64 (write a cast, as in x as T)",
     ])
   })
 
@@ -1392,7 +1392,7 @@ describe('what an instance leaves in the tables the editor reads', () => {
   const source = `${COUNT}
 func twice(x: u32) -> u32 => x * 2
 func sum(comptime T: num, xs: []T) -> (total: T) {
-  total = 0
+  total = 0 as T
   for v in xs {
     total += v
   }
@@ -1564,7 +1564,7 @@ func swap(comptime T: type, a: *mut T, b: *mut T) {
 }
 
 func sum(comptime T: num, xs: []T) -> (total: T) {
-  total = 0
+  total = 0 as T
   for v in xs {
     total += v
   }
@@ -1632,7 +1632,7 @@ describe('zero cost', () => {
 
   test('data literals in a generic body are laid out as in the functions written by hand', async () => {
     const generic = `data first = "first"
-func greet(comptime T: num, x: T) -> []u8 => if x > 0 { "hello" } else { "bye" }
+func greet(comptime T: int, x: T) -> []u8 => if x > 0 { "hello" } else { "bye" }
 func name(comptime T: type) -> []u8 => "name"
 export func a() -> []u8 => greet(u32, 1)
 export func b() -> []u8 => "world!"
@@ -1667,11 +1667,11 @@ func store(comptime T: type, at: u32, x: T) -> *mut T {
   return p
 }
 func load(comptime T: type, at: u32) -> T => (room as [*]T)[at]
-func widen(comptime T: num, n: u8) -> T => (n as T) + 1:T
+func widen(comptime T: num, n: u8) -> T => (n as T) + (1 as T)
 func window(comptime T: type, n: u32) -> []mut T => (room as [*]mut T)[0..n]
 func total(comptime T: num, n: u32) -> (sum: T) {
   let xs: []T = window(T, n)
-  sum = 0
+  sum = 0 as T
   for x in xs {
     sum += x
   }
@@ -1723,7 +1723,7 @@ export func d(n: u32) -> u32 => total_u32(n) + window_u8(n).len
   })
 
   test('a mutable literal in a generic body is refused: only data declares a cell (5.16)', () => {
-    const generic = `func cell(comptime T: num, x: T) -> *mut T {
+    const generic = `func cell(comptime T: int, x: T) -> *mut T {
   let p: *mut T = mut 0
   p.* = x
   return p
@@ -2139,7 +2139,7 @@ data space = mut [0:u8; 64]
 global saved: Spot = Spot(0, 0, 0)
 global calls: u32 = 0
 
-func bucket(comptime T: num, x: T, y: T) -> i32 {
+func bucket(comptime T: int, x: T, y: T) -> i32 {
   let h = (x + y) / 2
   return if h == 0 { 0 } elif h == 1 { 10 } else { -1 }
 }
@@ -2298,7 +2298,7 @@ func bump(comptime T: num, p: *mut T, by: u8) -> T {
   p.* *= by as T
   return p.*
 }
-func kind(comptime T: num, x: T, y: T) -> i32 {
+func kind(comptime T: int, x: T, y: T) -> i32 {
   let s = x + y
   return if s == 0 { 0 } elif s == 7 { 1 } else { 2 }
 }
@@ -2391,9 +2391,9 @@ def half = 0.5
 type Flag = (on: bool, n: u16, w: u64)
 data space = mut [0:u8; 128]
 data before = "before"
-func clamp(comptime T: num, x: T) -> T => if x > limit { limit } else { x }
+func clamp(comptime T: int, x: T) -> T => if x > limit { limit } else { x }
 func stretch(comptime T: num, x: T) -> u64 => wide + (x as u64) * cells
-func name(comptime T: num, x: T) -> []u8 {
+func name(comptime T: int, x: T) -> []u8 {
   let tag: []u8 = "tag"
   if x > limit { return "large" }
   return tag
@@ -2404,7 +2404,7 @@ func flip(comptime T: type, p: *mut T, f: Flag) -> Flag {
   q.* = (on: !f.on, n: f.n + limit, w: wide)
   return old
 }
-func scaled(comptime T: num, x: T) -> f64 => (x as f64) * half + limit
+func scaled(comptime T: num, x: T) -> f64 => (x as f64) * half + (limit as f64)
 data after = "after"
 export func a(x: u8, y: u64, z: i32) -> u64 => clamp(x) + clamp(y) + (clamp(z) as u64)
 export func b(x: u8, y: u32) -> u64 => stretch(x) + stretch(y)
@@ -2450,8 +2450,8 @@ func flip_u64(p: *mut u64, f: Flag) -> Flag {
   q.* = (on: !f.on, n: f.n + limit, w: wide)
   return old
 }
-func scaled_f32(x: f32) -> f64 => (x as f64) * half + limit
-func scaled_u16(x: u16) -> f64 => (x as f64) * half + limit
+func scaled_f32(x: f32) -> f64 => (x as f64) * half + (limit as f64)
+func scaled_u16(x: u16) -> f64 => (x as f64) * half + (limit as f64)
 data after = "after"
 export func a(x: u8, y: u64, z: i32) -> u64 => clamp_u8(x) + clamp_u64(y) + (clamp_i32(z) as u64)
 export func b(x: u8, y: u32) -> u64 => stretch_u8(x) + stretch_u32(y)
@@ -2517,7 +2517,7 @@ export func f(a: u32) -> u32 => max(a, 1)
 
   test('sizeof and recursion follow the type argument', async () => {
     const source = `func bytes(comptime T: type, n: u32) -> u32 => n * sizeof(T)
-func fact(comptime T: num, n: T) -> T => if n <= 1 { 1 } else { n * fact(T, n - 1) }
+func fact(comptime T: int, n: T) -> T => if n <= 1 { 1 } else { n * fact(T, n - 1) }
 export func a() -> u32 => bytes(u64, 3) + bytes((u32, u16), 2)
 export func b() -> u64 => fact(u64, 20)
 export func c() -> u32 => fact(u32, 5)
@@ -2549,7 +2549,7 @@ func fill(comptime T: type, xs: []mut T, x: T) {
   }
 }
 func sum(comptime T: num, xs: []T) -> (total: T) {
-  total = 0
+  total = 0 as T
   for v in xs {
     total += v
   }
@@ -2660,14 +2660,14 @@ export func f(a: u32) -> u32 => largest(a, 2, max(a, 3))
 func first_or(comptime T: type, xs: []T, otherwise: T) -> T => xs[0] ?? otherwise
 func second(comptime T: num, xs: []T) -> T {
   if let v = xs[1] { return v }
-  return 0
+  return 0 as T
 }
 func longer(comptime T: type, a: []T, b: []T) -> u32 => (if a.len > b.len { a } else { b }).len
 func rest(comptime T: type, xs: []T) -> []T => xs.ptr[1..xs.len]
-func clear(comptime T: num, xs: []mut T) { xs[0..] = 0 }
+func clear(comptime T: num, xs: []mut T) { xs[0..] = 0 as T }
 func target(comptime T: num, p: ?*T) -> T {
   if let q = p { return q.* }
-  return 0
+  return 0 as T
 }
 `
     const uses = (first: string, then: string) => `${generics}
@@ -2879,7 +2879,7 @@ func Tree(comptime T: type) -> type => (kids: []Tree(T), v: T)
 func Even(comptime T: type) -> type => (odd: ?*Odd(T), v: T)
 func Odd(comptime T: type) -> type => (even: ?*Even(T), v: T)
 func sum(comptime T: num, h: ?*Node(T)) -> T {
-  let total: T = 0
+  let total: T = 0 as T
   let p = h
   while true {
     if let n = p {
@@ -3152,8 +3152,8 @@ export func f(p: u32, c: u32) -> u32 {
   test('a generic type applied, or a tuple of types, constructs in an instance, by position or by name', async () => {
     const source = `${VEC}type Pt = (q: i32, r: i32)
 func Two(comptime T: type) -> type => (q: T, r: T)
-func make(comptime T: num, x: T) -> Two(T) => Two(T)(x, x + 1)
-func named(comptime T: num, x: T) -> Two(T) => Two(T)(r: x, q: x + 1)
+func make(comptime T: num, x: T) -> Two(T) => Two(T)(x, x + (1 as T))
+func named(comptime T: num, x: T) -> Two(T) => Two(T)(r: x, q: x + (1 as T))
 func empty(comptime T: type) -> Vec(T) => Vec(T)(ptr: 0 as [*]mut T, cap: 4, len: 0)
 func three(comptime T: type, x: T) -> (T, T, T) => (T, T, T)(x, x, x)
 export func a() -> i32 => make(10:i32).r * 100 + make(20:i32).q
@@ -3266,7 +3266,7 @@ export func d(xs: []mut f64) { sort(xs, longer) }`
 func inc(x: u32) -> u32 => x + 1
 func half(x: f64) -> f64 => x / 2.0
 export func a() -> u32 => twice(inc, 5) + twice(u32, inc, 0)
-export func b() -> f64 => twice(half, 10)`
+export func b() -> f64 => twice(half, 10.0)`
     expect(instancesOf(source)).toEqual(['twice<f64|half>', 'twice<u32|inc>'])
     const { a, b } = await run(source)
     expect(a()).toBe(7 + 2)
@@ -3440,7 +3440,7 @@ export func a() -> u32 => f(1:u32, inc) + f(u32, 2, inc)`
   })
 
   test('a loop variable in an instance cannot have the name of a parameter or a variable', () => {
-    const source = `func each(comptime T: num, xs: []T, comptime g: (T) -> T) -> T {
+    const source = `func each(comptime T: int, xs: []T, comptime g: (T) -> T) -> T {
   let t: T = 0
   for g in xs { t += g }
   for t in xs { }
@@ -3456,17 +3456,17 @@ export func a(xs: []u32) -> u32 => each(xs, inc)`
 
   test('the loops of an instance leave their names free after them', async () => {
     const source = `func twice(comptime T: num, xs: []T) -> T {
-  let t: T = 0
+  let t: T = 0 as T
   for x in xs { t += x }
   for x in xs { t += x }
-  let x: T = 1
+  let x: T = 1 as T
   return t + x
 }
 data a = [1:u32, 2, 3]
 data b = [0.5, 1.5]
 test "both instances" {
   assert twice(u32, a) == 13
-  assert twice(f64, b) == 5
+  assert twice(f64, b) == 5.0
 }`
     expect(errorsOf(source)).toEqual([])
     expect(await runTestsOfSource(source)).toEqual({ ran: ['both instances'], failed: [] })
@@ -4514,7 +4514,7 @@ ${MAX}export func f(x: u32) -> u32 => ${receiver}${'.inc().max(x)'.repeat(calls)
 
   test('a literal receiver is data where the function takes a pointer, as the same literal is as an argument', async () => {
     const first = 'func first(a: *[2]f64) -> f64 => a[0]\n'
-    await expectSameWasm(`${first}export func f() -> f64 => (&[1, 2.5]).first()`, `${first}export func f() -> f64 => first(&[1, 2.5])`)
+    await expectSameWasm(`${first}export func f() -> f64 => (&[1.0, 2.5]).first()`, `${first}export func f() -> f64 => first(&[1.0, 2.5])`)
     const len = 'func len3(a: *[3]u8) -> u32 => a.len\n'
     await expectSameWasm(`${len}export func f() -> u32 => "abc".len3() + (&[1:u8, 2, 3]).len3()`, `${len}export func f() -> u32 => len3("abc") + len3(&[1:u8, 2, 3])`)
     // With the type argument of a generic written, the pointer type is known.
@@ -4534,7 +4534,7 @@ ${MAX}export func f(x: u32) -> u32 => ${receiver}${'.inc().max(x)'.repeat(calls)
     expect(result.symbolRefs.get(source.indexOf('push(x'))).toBe(source.indexOf('func push'))
     // What the editor shows there: the function as this call uses it.
     const callee = [...result.exprTypes].find(([e]) => e.kind === 'IdentExpr' && e.span.start === source.indexOf('push(x'))
-    expect(callee && typeToString(callee[1])).toStartWith('func(v: *mut (ptr: [*]mut u32, ')
+    expect(callee && typeToString(callee[1])).toStartWith('func(v: *mut Vec(u32), ')
   })
 
   test('the method is used where its receiver is wrong, as the function is in f(x)', () => {
@@ -4914,7 +4914,7 @@ ${VEC_AT}func head(comptime T: type, v: ?*Vec(T), zero: T) -> Pair(T, u32) {
   return p
 }
 func count(comptime T: type, v: ?*Vec(T), small: i8, big: u32) -> i64 {
-  let n: i64 = if let w = v { w.len } elif big == 0 { small } else { big }
+  let n: i64 = if let w = v { w.len } elif big == 0 { small as i64 } else { big }
   return n
 }
 func stamp(comptime T: type, v: ?*Vec(T)) -> u8 {
@@ -4935,7 +4935,7 @@ ${VEC_AT_BY_HAND}func head(v: ?*Vec, zero: u16) -> Pair {
   return p
 }
 func count(v: ?*Vec, small: i8, big: u32) -> i64 {
-  let n: i64 = if let w = v { w.len } elif big == 0 { small } else { big }
+  let n: i64 = if let w = v { w.len } elif big == 0 { small as i64 } else { big }
   return n
 }
 func stamp(v: ?*Vec) -> u8 {
@@ -5167,7 +5167,7 @@ export func c(i: u32#2, j: u32#3, v: i32) -> i32 {
     const generic = `data grid: *[2]Row(i32) = [[1, 2, 3], [4, 5, 6]]
 data lines: []Row(u16) = [[7, 8, 9], [1, 1, 1], [2, 0, 2]]
 func Row(comptime T: type) -> type => [3]T
-func pick(comptime T: num, s: []Row(T), i: u32, j: u32#3) -> T => if let r = &s[i] { r[j] } else { 0 }
+func pick(comptime T: num, s: []Row(T), i: u32, j: u32#3) -> T => if let r = &s[i] { r[j] } else { 0 as T }
 func back(comptime T: type, m: *[2]Row(T), i: u32) -> *[3]T => (&m[i]) ?? &m[1]
 func tail(comptime T: type, m: *[2]Row(T)) -> []Row(T) => m[1..2]
 export func a(i: u32, j: u32#3) -> u16 => pick(lines, i, j)

@@ -418,7 +418,7 @@ export function ownName(
       const declared = generic.params[param].type
       const number = (a: Application) => {
         const arg = a.args[param]
-        return arg?.kind === 'comptime_int' ? String(arg.value) : undefined
+        return arg?.kind === 'comptime_int' ? String(arg.values[0]) : undefined
       }
       return { kind: 'value parameter', type: source.slice(declared.span.start, declared.span.end), ...listed(listing(applied, shownApp, number)) }
     }

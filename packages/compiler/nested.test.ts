@@ -309,7 +309,7 @@ export func f(a: u32) -> u32 {
   func h(x: u32) -> (k: u32) { k = x }
   return g(a) + h(a)
 }
-func over(comptime T: num, x: T) -> T {
+func over(comptime T: int, x: T) -> T {
   func see(k: T) -> T => k
   return see(x)
 }
@@ -335,7 +335,7 @@ test "t" {
     test('in a generic nothing calls, a nested function\'s parameter with a def\'s name is reported all the same', () => {
       expect(errorsOf(`
 def k = 3
-func over(comptime T: num, x: T) -> T {
+func over(comptime T: int, x: T) -> T {
   if x > 0 {
     func deeper(k: T) -> T => k
     func see(y: T) -> T => deeper(y)
@@ -3312,7 +3312,7 @@ export func agree(n: u32) -> u32 => gapply(modf, 2) + gapply(bf, 3)
     const result = typecheck(parsed.module!, { source })
     expect(hover(source, parsed.module!, result, source.indexOf('gh('))).toEqual({
       name: 'gh',
-      type: 'func(y: u32, z: u32) -> u32',
+      type: 'func(y: Num, z: Num) -> Num',
       kind: 'func',
       nestedIn: 'gapply',
       capturesIn: [{ in: ['gapply(f = modf)', 'gapply(f = bf)'], type: 'v' }],

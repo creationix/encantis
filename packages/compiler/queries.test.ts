@@ -155,7 +155,7 @@ export func f(v: *Vec(u32), xs: []mut i32) -> u32 {
       ['last', 'func', 'generic func(comptime T: type, v: *Vec(T)) -> T'],
       ['sort', 'func', 'generic func(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool)'],
       ['ascending', 'func', 'func(a: i32, b: i32) -> bool'],
-      ['f', 'func', 'func(v: *(ptr: [*]mut u32, len: u32, cap: u32), xs: []mut i32) -> u32'],
+      ['f', 'func', 'func(v: *Vec(u32), xs: []mut i32) -> u32'],
     ])
     expect(gotoDefinition(source, module, check, code.indexOf('Vec(u32)'))?.location.offset).toBe(0)
     const references = findReferences(source, module, check, code.indexOf('Vec'))
@@ -657,7 +657,7 @@ export func f(p: Pt, x: i32) -> i32 => twice(p).q + twice(x)
 `
     const { source, module, check } = setup(program)
     expect(hover(source, module, check, program.indexOf('b = a'))).toEqual({
-      name: 'b', type: 'T', kind: 'local', instances: [{ in: ['twice(T = Pt)'], type: '(q: i32, r: i32) (2 slots)' }, { in: ['twice(T = i32)'], type: 'i32' }],
+      name: 'b', type: 'T', kind: 'local', instances: [{ in: ['twice(T = Pt)'], type: 'Pt (2 slots)' }, { in: ['twice(T = i32)'], type: 'i32' }],
     })
   })
 
@@ -820,7 +820,7 @@ describe('findReferences', () => {
     const { source, module, check } = setup(code)
     const negated = code.indexOf('-k') + 1
     expect(gotoDefinition(source, module, check, negated)).toEqual({ name: 'k', location: { offset: 0, length: 1 } })
-    expect(hover(source, module, check, negated)).toEqual({ name: 'k', type: 'i32', kind: 'def', value: '5' })
+    expect(hover(source, module, check, negated)).toEqual({ name: 'k', type: 'int(5)', kind: 'def', value: '5' })
     expect(findReferences(source, module, check, code.indexOf('k ='))?.references.map(r => r.offset)).toEqual([negated, code.lastIndexOf('k')])
   })
 

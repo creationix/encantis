@@ -579,8 +579,9 @@ function identToWat(expr: AST.IdentExpr, ctx: CodegenContext): string {
       if (val.kind === 'data_ptr') {
         const ref = ctx.literalRefs.get(val.id)
         if (ref) {
-          if (sym.type.kind === 'slice') {
-            return literalSliceToWat(ref, sym.type)
+          const type = unwrap(sym.type)
+          if (type.kind === 'slice') {
+            return literalSliceToWat(ref, type)
           }
           return `(i32.const ${ref.ptr})`
         }
@@ -1316,7 +1317,8 @@ const STATEMENT = /^\((?:local\.set|global\.set|drop|nop|br|br_if|return|unreach
 
 // The type the checker recorded for an expression.
 function lookupExprType(expr: AST.Expr, ctx: CodegenContext): ResolvedType | undefined {
-  return ctx.exprTypes.get(expr)
+  const type = ctx.exprTypes.get(expr)
+  return type && unwrap(type)
 }
 
 function widenToWide(wat: string, fromType: ResolvedType | undefined, toParts: number): string {
@@ -1416,6 +1418,11 @@ function elementsToBytes(count: string, type: ResolvedType): string {
 function shiftCountToWat(count: string, countType: ResolvedType | undefined, type: ResolvedType): string {
   if (!countType) return count
   const parts = wideIntParts(type)
+  // A known count already fits the shifted value's width.
+  if ((parts || typeToWasmSingle(type) === 'i64') && /^\(i32\.const \d+\)$/.test(count)) {
+    count = count.replace('i32', 'i64')
+    countType = RT.primitive('i64')
+  }
   const countParts = wideIntParts(countType)
   if (parts > 0) return countParts > parts ? emitConversion(count, countType, type) : widenToWide(count, countType, parts)
   const wt = typeToWasmSingle(type)
@@ -3535,7 +3542,7 @@ function sizeofToWat(expr: AST.SizeofExpr, ctx: CodegenContext): string {
   const type = lookupExprType(expr, ctx)
   if (type && type.kind === 'comptime_int') {
     // The checker already computed the size and stored it as comptime_int
-    return `(i32.const ${type.value})`
+    return `(i32.const ${type.values[0]})`
   }
   // The operand as the checker resolved it: only the checker knows what a type
   // parameter was bound to.

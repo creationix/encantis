@@ -279,7 +279,7 @@ func f(a: *[1]A) -> u32 => tag(a)`)).toHaveLength(1)
     const exports = await program({
       'main.ents': `type E = extern (x: u32)
 import "host" "take" func take(s: []E) -> u32
-export func last() -> u32 => take((0xffffffff as [*]E, 1))
+export func last() -> u32 => take(((0xffffffff:u32) as [*]E, 1))
 export func empty() -> u32 => take((3 as [*]E, 0))`,
     }, { take: () => 7 })
     expect(() => (exports.last as () => number)()).toThrow()
@@ -356,7 +356,7 @@ export func f(rows: Rows) -> u32 => rows.len`)).toEqual([expect.stringContaining
     const exports = await program({
       'main.ents': `type E = extern (x: u32)
 import "host" "take" func take(s: []E) -> u32
-export func f() -> u32 => take((0xffffffff as [*]E, 0xffffffff))`,
+export func f() -> u32 => take(((0xffffffff:u32) as [*]E, 0xffffffff))`,
     }, { take: () => 77 })
     expect(() => (exports.f as () => number)()).toThrow()
   })

@@ -72,7 +72,7 @@ func scale(x: f32, k: i64) -> f32 => x * k
 ```
 
 ```errors
-mismatched operands for '*': f32 and i64 (no type holds both: write a type, as in x as T)
+mismatched operands for '*': f32 and i64 (write a cast, as in x as T)
 ```
 
 ## Formatting

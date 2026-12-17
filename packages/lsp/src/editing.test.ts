@@ -1115,9 +1115,9 @@ describe('completion', () => {
       ['x', 'i32'],
       ['y', 'i32'],
       // Functions called as methods, p.len2() being len2(p)
-      ['len2', '(p: (x: i32, y: i32)) -> i32'],
-      ['shift', '(p: *mut (x: i32, y: i32), by: i32)'],
-      ['area', '(p: (x: i32, y: i32), k: i32) -> i32'],
+      ['len2', '(p: Point) -> i32'],
+      ['shift', '(p: *mut Point, by: i32)'],
+      ['area', '(p: Point, k: i32) -> i32'],
     ])
     // Through a pointer, of a local written on a line not yet checked, and
     // of a global
@@ -1216,7 +1216,7 @@ export func f(n: u32, t: (i32, i32), q: *mut A) -> u32 {
 
   test('signature help: the parameter of the argument written, past a receiver', async () => {
     const call = await complete(SHAPES.replace('  return w * h', '  shift(&mut origin, |\n  return w * h'))
-    expect(call.signature?.signatures[0].label).toBe('shift(p: *mut (x: i32, y: i32), by: i32)')
+    expect(call.signature?.signatures[0].label).toBe('shift(p: *mut Point, by: i32)')
     expect(call.signature?.activeParameter).toBe(1)
     const method = await complete(SHAPES.replace('  return w * h', '  let z = p.area(|\n  return w * h'))
     expect(method.signature?.activeParameter).toBe(1)

@@ -215,25 +215,17 @@ export interface VoidRT {
   kind: 'void'
 }
 
-// For either kind of number, low marks a value chosen at run time (5.1).
-// Its possible values range from low to value, inclusive.
+// Each literal type is a nonempty set of one kind.
+export type LiteralValue = bigint | number
+export type LiteralType = ComptimeIntRT | ComptimeFloatRT
 export interface ComptimeIntRT {
   kind: 'comptime_int'
-  value: bigint
-  low?: bigint
+  values: bigint[]
 }
-
-// Compile-time float - can coerce to f32 or f64
 export interface ComptimeFloatRT {
   kind: 'comptime_float'
-  value: number
-  // The integer operand of greatest magnitude, which must fit exactly.
-  integer?: bigint
-  low?: number
-  nan?: boolean // an unordered branch, outside the numeric bounds
-  // Check each branch before taking bounds. A decimal can round differently
-  // from its f64, and infinity can hide a finite value that overflows f32.
-  fitsF32: boolean
+  values: number[]
+  f32?: number // the nearest f32 to a decimal leaf, before rounding to f64
 }
 
 // Compile-time list - array literal that infers element type from context
@@ -246,8 +238,6 @@ export interface ComptimeListRT {
 // Can coerce to []T, *[N]T, [N]T - more flexible than fixed arrays
 export interface ComptimeArrayRT {
   kind: 'comptime_array'
-  // Original operands for a join across literal rows, before their defaults.
-  members?: ResolvedType[]
   element: ResolvedType
   count: number
 }
@@ -551,26 +541,34 @@ export function func(
 export const VOID: VoidRT = { kind: 'void' }
 
 export function comptimeInt(value: bigint): ComptimeIntRT {
-  return { kind: 'comptime_int', value }
+  return { kind: 'comptime_int', values: [value] }
 }
 
-// The default type of integer constants with no type, together (2.10): an
-// i32 where it holds each of them, else an i64, else a u64. Where none of
-// the three does it is an i64, which then refuses them.
-export function defaultInt(constants: ComptimeIntRT[]): PrimitiveRT {
-  const holds = (t: PrimitiveRT) => constants.every((c) => constantValues(c).every((v) => comptimeIntFits(v, t)))
-  const [i32, i64, u64] = [primitive('i32'), primitive('i64'), primitive('u64')]
-  return holds(i32) ? i32 : holds(i64) || !holds(u64) ? i64 : u64
+export function comptimeFloat(value: number, f32?: number): ComptimeFloatRT {
+  return { kind: 'comptime_float', values: [value], f32 }
 }
 
-export function constantValues<T extends ComptimeIntRT | ComptimeFloatRT>(c: T): T['value'][] {
-  return c.low === undefined || c.low === c.value ? [c.value] : [c.low, c.value]
+// Set uses SameValueZero, but wasm distinguishes -0 from +0.
+export function literalType(values: Iterable<LiteralValue>): LiteralType | null {
+  const unique = new Set<LiteralValue | '-0'>()
+  for (const v of values) {
+    unique.add(Object.is(v, -0) ? '-0' : v)
+    if (unique.size > 256) return null
+  }
+  const all = Array.from(unique, v => v === '-0' ? -0 : v)
+  if (all.every(v => typeof v === 'bigint')) return { kind: 'comptime_int', values: all }
+  if (all.every(v => typeof v === 'number')) return { kind: 'comptime_float', values: all }
+  throw new Error('mixed literal kinds')
 }
 
-export const isBranches = (t: ResolvedType): boolean => (t.kind === 'comptime_int' || t.kind === 'comptime_float') && t.low !== undefined
-
-export function comptimeFloat(value: number, f32 = Math.fround(value)): ComptimeFloatRT {
-  return { kind: 'comptime_float', value, fitsF32: !Number.isFinite(value) || Number.isFinite(f32) }
+export function literalFits(source: LiteralType, target: PrimitiveRT, exact = false): boolean {
+  if (source.kind === 'comptime_int') return source.values.every(v => comptimeIntFits(v, target))
+  if (!isFloat(target)) return false
+  if (target.name === 'f64') return true
+  return source.values.every(v => {
+    const rounded = source.f32 ?? Math.fround(v)
+    return exact ? Object.is(rounded, v) : !Number.isFinite(v) || Number.isFinite(rounded)
+  })
 }
 
 export function comptimeList(elements: ResolvedType[]): ComptimeListRT {
@@ -655,92 +653,6 @@ export function field(
   return { name, type }
 }
 
-// Create the default concrete type for a comptime list or array
-// Comptime arrays default to *[_]T (pointer to inferred-size array)
-export function defaultArrayType(t: ResolvedType): PointerRT | null {
-  // Handle comptime_list: find innermost element and count depth
-  if (t.kind === 'comptime_list') {
-    // Find common element type and max depth
-    let depth = 1
-    let elemType: ResolvedType | null = null
-
-    for (const elem of t.elements) {
-      const { element, nesting } = findInnermostElement(elem)
-      if (elemType === null) {
-        elemType = element
-        depth = Math.max(depth, nesting + 1)
-      } else if (!typeEquals(elemType, element)) {
-        // Heterogeneous list - can't create default type
-        return null
-      } else {
-        depth = Math.max(depth, nesting + 1)
-      }
-    }
-
-    // Empty list defaults to *[_]u8
-    if (elemType === null) {
-      elemType = primitive('u8')
-    }
-
-    // Apply defaults to the innermost element type
-    const resolvedElem = defaultizeElement(elemType)
-    if (resolvedElem === null) return null
-
-    // Build sizes: one '_' per nesting level (comptime/inferred)
-    const sizes: ArraySize[] = Array(depth).fill('_')
-    return pointer(array(resolvedElem, sizes))
-  }
-
-  // Handle comptime array type ([_]T)
-  if (t.kind === 'array' && t.sizes?.includes('_')) {
-    let depth = 1
-    let elem = t.element
-    while (elem.kind === 'array' && elem.sizes?.includes('_')) {
-      depth++
-      elem = elem.element
-    }
-
-    const resolvedElem = defaultizeElement(elem)
-    if (resolvedElem === null) return null
-
-    const sizes: ArraySize[] = Array(depth).fill('_')
-    return pointer(array(resolvedElem, sizes))
-  }
-
-  return null
-}
-
-// Find the innermost non-comptime-list element and count nesting depth
-function findInnermostElement(t: ResolvedType): { element: ResolvedType; nesting: number } {
-  if (t.kind === 'comptime_list') {
-    if (t.elements.length === 0) {
-      return { element: primitive('u8'), nesting: 1 }
-    }
-    const inner = findInnermostElement(t.elements[0])
-    return { element: inner.element, nesting: inner.nesting + 1 }
-  }
-  if (t.kind === 'array' && t.sizes?.includes('_')) {
-    const inner = findInnermostElement(t.element)
-    return { element: inner.element, nesting: inner.nesting + 1 }
-  }
-  return { element: t, nesting: 0 }
-}
-
-// Apply default rules to element types (comptime_int → i32, comptime_float → f64)
-function defaultizeElement(t: ResolvedType): ResolvedType | null {
-  if (t.kind === 'comptime_int') {
-    return primitive('i32')
-  }
-  if (t.kind === 'comptime_float') {
-    return primitive('f64')
-  }
-  if (t.kind === 'primitive') {
-    return t
-  }
-  // For other types (tuples, pointers, etc.), can't auto-default
-  return null
-}
-
 // === Type Equality ===
 
 // Compare array sizes (handles multi-dimensional arrays)
@@ -823,7 +735,7 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
     case 'comptime_int':
     case 'comptime_float': {
       const other = b as typeof a
-      return a.value === other.value && (a.low ?? a.value) === (other.low ?? other.value)
+      return a.values.length === other.values.length && a.values.every(v => other.values.some(w => Object.is(v, w)))
     }
 
     case 'comptime_list': {
@@ -956,18 +868,8 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     return numbers.every((n) => typeAssignResult(n, s).compatible) ? lossless(false) : INCOMPATIBLE
   }
 
-  // Comptime int can coerce to any integer type that fits, and to a float
-  // that holds it exactly
-  // Not reinterpretable: comptime has no bytes, concrete type does
-  if (s.kind === 'comptime_int' && t.kind === 'primitive') {
-    return constantValues(s).every((v) => comptimeIntFits(v, t)) ? lossless(false) : INCOMPATIBLE
-  }
-
-  // Comptime float can coerce to f32 or f64, where it is a value of it: a
-  // finite one that rounds past the largest finite f32 is none (2.10)
-  if (s.kind === 'comptime_float' && t.kind === 'primitive') {
-    if (!isFloat(t) || (t.name === 'f32' && !s.fitsF32)) return INCOMPATIBLE
-    return s.integer === undefined || comptimeIntFits(s.integer, t) ? lossless(false) : INCOMPATIBLE
+  if ((s.kind === 'comptime_int' || s.kind === 'comptime_float') && t.kind === 'primitive') {
+    return literalFits(s, t) ? lossless(false) : INCOMPATIBLE
   }
 
   // Comptime list can coerce to slice
@@ -1314,26 +1216,6 @@ export function typeAssignable(target: ResolvedType, source: ResolvedType): bool
   return result.compatible && result.lossiness === 'lossless'
 }
 
-// Test each candidate against the original operands. An intermediate join
-// loses bounds: u8 and 300 would contribute all of u16 beside -1, and
-// i32 and u32 would contribute all of i64 beside a float.
-export function joinTypes(all: ResolvedType[]): ResolvedType | null {
-  const typed = all.filter(t => !isComptime(t))
-  if (!typed.every(isNumeric)) return typed.find(t => all.every(other => typeAssignable(t, other))) ?? null
-  const float = all.some(t => isFloat(t) || unwrap(t).kind === 'comptime_float')
-  const signed = all.some(t => {
-    const u = unwrap(t)
-    return u.kind === 'comptime_int' ? constantValues(u).some(v => v < 0n) : isSigned(u)
-  })
-  for (const name of float ? FLOAT : signed ? SIGNED : UNSIGNED) {
-    const candidate = primitive(name)
-    if (all.every(t => typeAssignable(candidate, t))) {
-      return typed.find(t => typeEquals(unwrap(t), candidate)) ?? candidate
-    }
-  }
-  return null
-}
-
 // === Type Formatting ===
 
 // Format array sizes for display
@@ -1411,10 +1293,10 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean; writte
       return '()'
 
     case 'comptime_int':
-      return `${compact ? 'comptime_int' : 'int'}(${constantValues(t).join('..')})`
+      return compact ? t.values.join('|') : `int(${t.values.join('|')})`
 
     case 'comptime_float':
-      return `${compact ? 'comptime_float' : 'float'}(${constantValues(t).join('..')})`
+      return compact ? t.values.map(v => Number.isInteger(v) && Math.abs(v) < 1e21 ? `${Object.is(v, -0) ? '-0' : v}.0` : String(v)).join('|') : `float(${t.values.join('|')})`
 
     case 'comptime_list':
       return `[${t.elements.map((e) => typeToString(e, opts)).join(sep)}]`
@@ -1524,9 +1406,8 @@ export function isBool(t: ResolvedType): boolean {
   return u.kind === 'primitive' && u.name === 'bool'
 }
 
-export function isComptime(t: ResolvedType): boolean {
-  const u = unwrap(t)
-  return u.kind === 'comptime_int' || u.kind === 'comptime_float'
+export function isLiteralType(t: ResolvedType): t is LiteralType {
+  return t.kind === 'comptime_int' || t.kind === 'comptime_float'
 }
 
 // Get bit width of integer type
@@ -1832,11 +1713,7 @@ export function variantStruct(e: EnumRT, k: number): TupleRT {
   return tuple([{ name: null, type: tag }, ...(e.variants[k].fields ?? [])])
 }
 
-// Check if comptime int value fits in a given integer type, or is exact in a
-// given float type
-export function comptimeIntFits(value: bigint, target: PrimitiveRT): boolean {
-  const mantissa = MANTISSA_BITS[target.name]
-  if (mantissa !== undefined) return value >= -(1n << mantissa) && value <= 1n << mantissa
+function comptimeIntFits(value: bigint, target: PrimitiveRT): boolean {
   const bounds = INT_BOUNDS[target.name]
   if (!bounds) return false
   if (value < bounds[0] || value > bounds[1]) return false

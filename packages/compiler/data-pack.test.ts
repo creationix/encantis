@@ -292,7 +292,7 @@ describe('layoutLiterals', () => {
 
 describe('buildDataSection', () => {
   // A module the checker rejects: the second literal has a float for an i32.
-  const check = typecheck(parse('data ok = [1, 2]\ndata bad: *[2]i32 = [1, 2.5]').module!)
+  const check = typecheck(parse('data ok = [1, 2]\ndata bad: *[2]i32 = [1:i32, 2.5]').module!)
 
   test('a literal that cannot be laid out stops the build', () => {
     expect(check.errors.map(e => e.message)).toEqual(['cannot assign float(2.5) to i32'])

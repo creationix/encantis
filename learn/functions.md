@@ -14,13 +14,13 @@ func area(w: f32, h: f32) -> f32 {
   return w * h
 }
 
-func perimeter(w: f32, h: f32) -> f32 => 2 * (w + h)
+func perimeter(w: f32, h: f32) -> f32 => 2.0 * (w + h)
 
 func fact(n: u64) -> u64 => if n <= 1 { 1 } else { n * fact(n - 1) }
 
 test "functions" {
-  assert area(3, 4) == 12
-  assert perimeter(3, 4) == 14
+  assert area(3.0, 4.0) == 12.0
+  assert perimeter(3.0, 4.0) == 14.0
   assert fact(10) == 3628800
 }
 ```

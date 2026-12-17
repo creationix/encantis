@@ -493,7 +493,7 @@ export func a(xs: []u16) -> u16 => at(xs, 2)
 export func b(xs: []u8) -> u8 => at(xs, u8, 2)
 ```
 
-The arguments given for one type parameter decide it together, at the join of their types, in whatever order they stand; constants add no type, and alone they give their default. Where the call goes decides nothing: `twice(a)` returned as a `u32` is `twice(u8, a)`.
+Arguments for one type parameter agree in either order. Literals alone give their default. A return type has no say.
 
 ```ents
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
@@ -501,15 +501,15 @@ func twice(comptime T: num, a: T) -> T => a + a
 func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
 
 export func mixed(a: u8, b: u32) -> u32 => larger(a, b)
-export func signed(a: u8, b: i8) -> i16 => larger(b, a)
+export func signed(a: u8, b: i8) -> i16 => larger(b as i16, a)
 export func real(a: u8, y: f32) -> f32 => larger(a, y)
 export func method(a: u8, b: u32) -> u32 => a.larger(b)
 export func plain() -> i32 => larger(1, 2)
-export func float() -> f64 => larger(1, 2.5)
+export func float() -> f64 => larger(1.0, 2.5)
 export func wraps(a: u8) -> u32 => twice(a)
 export func held(xs: []u64, a: u8) -> bool => has(xs, a)
 
-test "the arguments for a type parameter join" {
+test "the arguments for a type parameter agree" {
   assert mixed(200, 100000) == 100000 && method(200, 100000) == 100000
   assert signed(200, -1) == 200
   assert real(3, 2.5) == 3.0
@@ -524,11 +524,11 @@ func twice(comptime T: num, a: T) -> T => a + a
 func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
 
 export func mixed(a: u8, b: u32) -> u32 => larger(u32, a, b)
-export func signed(a: u8, b: i8) -> i16 => larger(i16, b, a)
+export func signed(a: u8, b: i8) -> i16 => larger(i16, b as i16, a)
 export func real(a: u8, y: f32) -> f32 => larger(f32, a, y)
 export func method(a: u8, b: u32) -> u32 => larger(u32, a, b)
 export func plain() -> i32 => larger(i32, 1, 2)
-export func float() -> f64 => larger(f64, 1, 2.5)
+export func float() -> f64 => larger(f64, 1.0, 2.5)
 export func wraps(a: u8) -> u32 => twice(u8, a)
 export func held(xs: []u64, a: u8) -> bool => has(u64, xs, a)
 ```
@@ -684,9 +684,9 @@ So does a slice of rows: `[][2]T` with `T = i32` is a `[][2]i32`, whose elements
 ```ents
 data rows: [][2]i32 = [[7, 1], [3, 4], [5, 6]]
 
-func at(comptime T: num, s: [][2]T, i: u32, j: u32#2) -> T => if let r = &s[i] { r[j] } else { 0 }
+func at(comptime T: num, s: [][2]T, i: u32, j: u32#2) -> T => if let r = &s[i] { r[j] } else { 0 as T }
 func sum(comptime T: num, s: [][2]T) -> T {
-  let t: T = 0
+  let t: T = 0 as T
   for r in s {
     t += r[0] * r[1]
   }
@@ -924,7 +924,7 @@ func f(a: u32) -> u32 => max(a: a, b: 1)
 A type parameter that no argument mentions. The type the call is used as does not decide it.
 
 ```ents
-func zero(comptime T: num) -> T => 0
+func zero(comptime T: num) -> T => 0 as T
 
 func f() -> u32 {
   let x: u32 = zero()
@@ -1035,7 +1035,7 @@ export func f(u: Unit) { id(Unit, u) }
 type argument T of 'id' cannot be (): it has no values
 ```
 
-A constant among the arguments for a type parameter that the join of the others does not hold widens it, as among operands: `max(a, 1000)` with a `u8` is `max(u16, a, 1000)`. A call of constants alone is an `i32` one, and no constant.
+An argument must fit the type parameter. With literal arguments alone it defaults.
 
 ```ents
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
@@ -1045,7 +1045,7 @@ func g() -> u8 => max(1, 2)
 ```
 
 ```errors
-cannot assign u16 to u8
+argument 2: cannot assign int(1000) to u8
 cannot assign i32 to u8
 ```
 
@@ -1061,7 +1061,7 @@ func f(xs: []u8, n: u32) -> bool => has(xs, n)
 argument 2: cannot assign u32 to u8
 ```
 
-Arguments for one type parameter whose types have no join.
+Concrete arguments for one type parameter must agree.
 
 ```ents
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
@@ -1282,7 +1282,7 @@ shift count 8 is not below the width of every type T: int may be, which is 8 bit
 shift count 4294967296 is not below the width of every type T: int may be, which is 64 bits at least
 integer '/' by zero: it always traps
 integer '/' by zero: it traps where T is i8
-integer '/' by zero: it traps where T is i8
+0 is not a value of every type T: num may be, such as f32
 integer '/' by zero: it always traps
 ```
 
@@ -1409,7 +1409,7 @@ A type argument that is not of the classes its parameter declares, written or in
 ```ents
 type Pt = (q: i32, r: i32)
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
-func twice(comptime T: num, x: T) -> T => x * 2
+func twice(comptime T: num, x: T) -> T => x + x
 func same(comptime T: eq, a: T, b: T) -> bool => a == b
 
 export func f(a: Pt, b: Pt) -> Pt => max(a, b)
@@ -2022,7 +2022,7 @@ func swap(comptime T: type, a: Ref(T), b: Ref(T)) {
   a.* = b.*
   b.* = t
 }
-func last(comptime T: num, s: Sl(T)) -> T => s[s.len - 1] ?? 0
+func last(comptime T: num, s: Sl(T)) -> T => s[s.len - 1] ?? 0 as T
 export func f(a: Ref(u32), b: Ref(u32), s: Sl(i16), x: Four(u8), o: Maybe(u64)) -> u64 {
   swap(a, b)
   return a.* as u64 + last(s) as u64 + x[3] as u64 + (if let q = o { q.* } else { 0 })
@@ -2065,8 +2065,8 @@ A type that is called constructs a value: by position, by name in any order, and
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 func Pair(comptime T: type) -> type => (q: T, r: T)
 
-func make(comptime T: num, x: T) -> Pair(T) => Pair(T)(x, x + 1)
-func named(comptime T: num, x: T) -> Pair(T) => Pair(T)(r: x, q: x + 1)
+func make(comptime T: num, x: T) -> Pair(T) => Pair(T)(x, x + (1 as T))
+func named(comptime T: num, x: T) -> Pair(T) => Pair(T)(r: x, q: x + (1 as T))
 func empty(comptime T: type) -> Vec(T) => Vec(T)(cap: 4, ptr: 0 as [*]mut T, len: 0)
 func three(comptime T: type, x: T) -> (T, T, T) => (T, T, T)(x, x, x)
 
@@ -2947,7 +2947,7 @@ func push(comptime T: type, v: *mut Vec(T), x: T) {
 func get(comptime T: type, v: *Vec(T), i: u32) -> T => v.ptr[i]
 func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[0..v.len]
 func total(comptime T: num, xs: []T) -> (sum: T) {
-  sum = 0
+  sum = 0 as T
   for x in xs {
     sum += x
   }
@@ -3161,7 +3161,7 @@ The other errors of `x.f(a)` are those of `f(x, a)`, said of the call as it was 
 
 ```ents
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
-func zero(comptime T: num) -> T => 0
+func zero(comptime T: num) -> T => 0 as T
 func double(n: u32) -> u32 => n * 2
 func nothing() -> u32 => 0
 
