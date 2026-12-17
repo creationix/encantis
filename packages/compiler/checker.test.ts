@@ -778,9 +778,13 @@ describe('concretizeType', () => {
 
     test('past an i32 is an i64, as a variable of it is', () => {
       // A literal left with no type of its own is emitted in this type, and
-      // the variable it starts in the checker's default (i64), not a u32.
-      for (const value of [2147483648n, 3000000000n, 4294967295n, 9223372036854775808n, 18446744073709551615n]) {
+      // the variable it starts in the checker's default (i64), not a u32;
+      // past an i64 it is a u64.
+      for (const value of [2147483648n, 3000000000n, 4294967295n]) {
         expect(concretizeType(comptimeInt(value))).toEqual(primitive('i64'))
+      }
+      for (const value of [9223372036854775808n, 18446744073709551615n]) {
+        expect(concretizeType(comptimeInt(value))).toEqual(primitive('u64'))
       }
       expect(concretizeType(comptimeInt(-2147483649n))).toEqual(primitive('i64'))
     })
@@ -2210,10 +2214,12 @@ describe('operand types', () => {
   })
 
   test('types neither of which holds the other need a cast', () => {
-    expect(errs(`func f(a: i32, b: u32) -> bool => a < b`)).toEqual(["mismatched operands for '<': i32 and u32 (cast one side explicitly)"])
-    expect(errs(`func f(a: i32, b: f32) -> bool => a == b`)).toEqual(["mismatched operands for '==': i32 and f32 (cast one side explicitly)"])
-    expect(errs(`func f(a: i64, b: f64) { let x = a * b }`)).toEqual(["mismatched operands for '*': i64 and f64 (cast one side explicitly)"])
-    expect(errs(`func f(a: i8, b: u8) { let x = a + b }`)).toEqual(["mismatched operands for '+': i8 and u8 (cast one side explicitly)"])
+    expect(errs(`func f(a: i32, b: u64) -> bool => a < b`)).toEqual(["mismatched operands for '<': i32 and u64 (no type holds both: write a type, as in x as T)"])
+    expect(errs(`func f(a: i64, b: f32) -> bool => a == b`)).toEqual(["mismatched operands for '==': i64 and f32 (no type holds both: write a type, as in x as T)"])
+    // (an i32 and a u32 meet at an i64, an i32 and an f32 at an f64)
+    expect(errs(`func f(a: i32, b: u32, x: f32) -> bool => a < b && a == x`)).toEqual([])
+    expect(errs(`func f(a: i64, b: f64) { let x = a * b }`)).toEqual(["mismatched operands for '*': i64 and f64 (no type holds both: write a type, as in x as T)"])
+    expect(errs(`func f(a: i8, b: u8) { let x = a + b }`)).toEqual([])
   })
 
   test('bool is not a number', () => {
@@ -2254,10 +2260,11 @@ describe('operand types', () => {
     expect(typeAt(result, source.indexOf('y ='))).toBe('i32')
     // (a constant shifted is a constant: its default, or the type it is used as)
     expect(typeAt(result, source.indexOf('z ='))).toBe('i32')
-    expect(errs('func f(w: u64) -> u64 => 1 << w')).toEqual([])
+    expect(errs('func f(w: u64) -> u64 => 1 << w')).toEqual(['cannot assign i32 to u64'])
+    expect(errs('func f(w: u64) -> u64 => 1:u64 << w')).toEqual([])
     expect(errs('func f(v: u16, h: u64) -> u16 => v << h')).toEqual([])
     expect(errs('func f(a: u8, b: u64) -> u8 {\n let w: u8 = a\n w = w << b\n return w\n}')).toEqual([])
-    expect(errs('func f(i: u32) -> u32 => ~(1 << (i & 31))')).toEqual([])
+    expect(errs('func f(i: u32) -> u32 => ~(1:u32 << (i & 31))')).toEqual([])
   })
 
   test('a rotation stays in the value\'s type, whatever the count\'s', () => {
@@ -2546,15 +2553,15 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f(k: i32) -> i32 { let v = if k == 0 { -2147483648 } elif k == 1 { 5 } else { 2147483648 }\n return v }`)).toEqual(narrowed)
     expect(errs(`func f(c: bool, d: bool) -> i32 { let v = if c { -2147483648 } else { if d { 1 } else { 1073741824 * 2 } }\n return v }`)).toEqual(narrowed)
     expect(errs(`func f(c: bool) -> i32 { let v = if c { -2147483648 } else { 2147483647 }\n return v }`)).toEqual([])
-    // A constant no i64 holds has no default, 2^63 to 2^64 - 1 too: it would be another number.
+    // A constant from 2^63 to 2^64 - 1 is a u64; one no u64 holds has no default.
     expect(errs(`func f(c: bool) -> i64 { let v = if c { 1 } else { 18446744073709551615 }\n return v }`))
-      .toEqual(['cannot assign int(18446744073709551615) to i64'])
+      .toEqual(['cannot assign u64 to i64'])
     expect(errs(`func f(c: bool) -> i64 { let v = if c { 1 } else { 18446744073709551616 }\n return v }`))
       .toEqual(['cannot assign int(18446744073709551616) to i64'])
     expect(errs(`func f() { let v = 18446744073709551616 }`)).toEqual(['cannot assign int(18446744073709551616) to i64'])
     expect(errs(`func f() { let v = -9223372036854775809 }`)).toEqual(['cannot assign int(-9223372036854775809) to i64'])
-    expect(errs(`func f() { let v = 18446744073709551615 }`)).toEqual(['cannot assign int(18446744073709551615) to i64'])
-    expect(errs(`func f() { let v = 9223372036854775808 }`)).toEqual(['cannot assign int(9223372036854775808) to i64'])
+    expect(errs(`func f() { let v = 18446744073709551615 }`)).toEqual([])
+    expect(errs(`func f() { let v = 9223372036854775808 }`)).toEqual([])
     expect(errs(`func f() { let v = 1 << 64 }`)).toEqual(['cannot assign int(18446744073709551616) to i64'])
     expect(errs(`global g = 10000000000 * 10000000000`)).toEqual(['cannot assign int(100000000000000000000) to i64'])
     expect(errs(`func f() { let v = 18446744073709551615:u64 }`)).toEqual([])
@@ -2580,7 +2587,7 @@ describe('values meeting an expected type', () => {
     // constant past it is no i64 with nothing to type it, a 64-bit pattern too.
     expect(errs(`func f(c: bool) -> i64 { let v = if c { -9223372036854775808 } else { 9223372036854775807 }\n return v }`)).toEqual([])
     expect(errs(`func f(c: bool) -> i64 { let v = if c { 0x9E3779B97F4A7C15 } else { 0xcbf29ce484222325 }\n return v }`))
-      .toEqual(['cannot assign int(11400714819323198485) to i64', 'cannot assign int(14695981039346656037) to i64'])
+      .toEqual(['cannot assign u64 to i64'])
     expect(errs(`func f(c: bool) -> u64 { let v: u64 = if c { 0x9E3779B97F4A7C15 } else { 0xcbf29ce484222325 }\n return v }`)).toEqual([])
     expect(errs(`func f(c: bool) -> i64 { let v = if c { -1 } else { ~0 }\n return v }`)).toEqual([])
     expect(errs(`func f(c: bool) -> i64 { let v = if c { ~0 } else { 0x8000000000000000 }\n return v }`))
@@ -2613,9 +2620,10 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f(p: ?*u8, a: i32) -> i64 => if let q = p { a } else { }`)).toEqual(['this branch has no value: expected i64'])
     // The binding is the then branch's alone.
     expect(errs(`func f(p: ?*u8, b: u32) -> i64 => if let q = p { 1 } else { q.* }`)[0]).toContain("unknown identifier 'q'")
-    // With no type wanted, the branches still have to agree between them.
-    expect(errs(`func f(p: ?*u8, a: i32, b: u32) -> i64 { let v = if let q = p { a } else { b }\n return v }`))
-      .toEqual(['branches have different types: u32 and i32 (cast one explicitly)'])
+    // With no type wanted, the branches meet at their join, or have none.
+    expect(errs(`func f(p: ?*u8, a: i32, b: u32) -> i64 { let v = if let q = p { a } else { b }\n return v }`)).toEqual([])
+    expect(errs(`func f(p: ?*u8, a: i32, b: u64) -> i64 { let v = if let q = p { a } else { b }\n return 0 }`))
+      .toEqual(['branches have different types: u64 and i32 (no type holds both: write a type, as in x as T)'])
   })
 
   test('branches that are tuples with constants in them agree field by field', () => {
@@ -2641,8 +2649,8 @@ describe('values meeting an expected type', () => {
   })
 
   test('branches that cannot agree are an error where the value is used', () => {
-    expect(errs(`func f(c: bool, a: i32, b: u32) { let v = if c { a } else { b } }`))
-      .toEqual(['branches have different types: u32 and i32 (cast one explicitly)'])
+    expect(errs(`func f(c: bool, a: i32, b: u64) { let v = if c { a } else { b } }`))
+      .toEqual(['branches have different types: u64 and i32 (no type holds both: write a type, as in x as T)'])
     expect(errs(`func f(c: bool, a: i32) -> i32 => if c { a } else { a = 2 }`))
       .toEqual(['this branch has no value: expected i32'])
   })
@@ -2666,7 +2674,7 @@ describe('values meeting an expected type', () => {
         let consts = [1, c, -2]
         let floats = [b, x, 2]
         let halves = [b, 0.5]
-        let wide = [a, 300]
+        let wide = [a, 300:u16]
         let big = [1, 5000000000]
         let mixed = [1, 2.5]
         let ranged = [i, 9]
@@ -2679,7 +2687,7 @@ describe('values meeting an expected type', () => {
     expect(type('consts')).toBe('[3]i64')
     expect(type('floats')).toBe('[3]f64')
     expect(type('halves')).toBe('[2]f64')
-    expect(type('wide')).toBe('[2]i32')
+    expect(type('wide')).toBe('[2]u16')
     expect(type('big')).toBe('[2]i64')
     expect(type('mixed')).toBe('[2]f64')
     // One element's range says nothing about the others.
@@ -2687,9 +2695,9 @@ describe('values meeting an expected type', () => {
   })
 
   test('elements that cannot agree are an error', () => {
-    expect(errs(`func f(a: i32, b: u32) { let r = [a, b] }`)).toEqual(['elements have different types: u32 and i32 (cast one explicitly)'])
+    expect(errs(`func f(a: i32, b: u64) { let r = [a, b] }`)).toEqual(['elements have different types: u64 and i32 (no type holds both: write a type, as in x as T)'])
     expect(errs(`func f(a: i32, b: bool) { let r = [a, b] }`)).toEqual(['elements have different types: bool and i32 (cast one explicitly)'])
-    expect(errs(`func f(a: i64, x: f64) { let r = [x, a] }`)).toEqual(['elements have different types: i64 and f64 (cast one explicitly)'])
+    expect(errs(`func f(a: i64, x: f64) { let r = [x, a] }`)).toEqual(['elements have different types: i64 and f64 (no type holds both: write a type, as in x as T)'])
   })
 
   test('tuples in an untyped array literal settle on one type as branches do', () => {
@@ -2698,7 +2706,7 @@ describe('values meeting an expected type', () => {
     // after a (y:, x:) had an x of 4, and 300 sat in a u8.
     const source = `
       func f(n: i64) {
-        let wide = [(x: 1:u8, y: 2), (x: 300, y: 4)]
+        let wide = [(x: 1:u8, y: 2), (x: 300:u16, y: 4)]
         let big = [(1, 2), (3, 5000000000)]
         let mixed = [(1, n), (2, 3)]
         let turned = [(y: 1, x: 2), (x: 3, y: 4)]
@@ -2707,7 +2715,7 @@ describe('values meeting an expected type', () => {
     const result = checkModule(source)
     expect(result.errors).toEqual([])
     const type = (name: string) => typeAt(result, source.indexOf(`let ${name} =`) + 4)
-    expect(type('wide')).toBe('[2](x: i32, y: i32)')
+    expect(type('wide')).toBe('[2](x: u16, y: i32)')
     expect(type('big')).toBe('[2](i32, i64)')
     expect(type('mixed')).toBe('[2](i32, i64)')
     // Tuples that don't agree are of the first one's type, which each of
@@ -3008,7 +3016,8 @@ describe('builtins', () => {
   test('a literal that does not fit the other operand is an error in either position', () => {
     expect(errs(`func f(x: u8) -> u8 => max(x, 300)`)).toEqual(['max: cannot assign int(300) to u8'])
     expect(errs(`func f(x: u8) -> u8 => max(300, x)`)).toEqual(['max: cannot assign int(300) to u8'])
-    expect(errs(`func f(x: i32) -> i32 => min(1.5, x)`)).toEqual(['min: cannot assign float(1.5) to i32'])
+    // (a float constant beside an integer makes the operation an f64 one)
+    expect(errs(`func f(x: i32) -> i32 => min(1.5, x)`)).toEqual(['cannot assign f64 to i32'])
   })
 
   test('with only literals the operands take their default type', () => {
@@ -3065,14 +3074,19 @@ describe('builtins', () => {
   })
 
   test('operands that share no type are an error', () => {
-    expect(errs(`func f(a: u32, b: i32) -> u32 => max(a, b)`)).toEqual(['max: cannot assign i32 to u32'])
-    expect(errs(`func f(a: i32, b: u32) -> i32 => max(a, b)`)).toEqual(['max: cannot assign u32 to i32'])
-    expect(errs(`func f(a: f32, b: i64) -> f32 => min(a, b)`)).toEqual(['min: cannot assign i64 to f32'])
+    const none = '(no type holds both: write a type, as in x as T)'
+    expect(errs(`func f(a: u64, b: i32) -> u64 => max(a, b)`)).toEqual([`max: mismatched operands: u64 and i32 ${none}`])
+    expect(errs(`func f(a: i32, b: u64) -> i32 => max(a, b)`)).toEqual([`max: mismatched operands: i32 and u64 ${none}`])
+    expect(errs(`func f(a: f32, b: i64) -> f32 => min(a, b)`)).toEqual([`min: mismatched operands: f32 and i64 ${none}`])
+    // (a u32 and an i32 meet at an i64)
+    expect(errs(`func f(a: u32, b: i32) -> i64 => max(a, b)`)).toEqual([])
   })
 
   test('each builtin takes only its own kind of operand', () => {
-    expect(errs(`func f(x: i32) -> f64 => sqrt(x)`)).toContain('sqrt requires a float type, got i32')
-    expect(errs(`func f(x: f64, n: i32) -> f64 => copysign(x, n)`)).toContain('copysign requires a float type, got i32')
+    // (an integer f64 holds is an f64 there)
+    expect(errs(`func f(x: i32) -> f64 => sqrt(x)`)).toEqual([])
+    expect(errs(`func f(x: i64) -> f64 => sqrt(x)`)).toContain('sqrt requires a float type, got i64')
+    expect(errs(`func f(x: f64, n: i64) -> f64 => copysign(x, n)`)).toContain('copysign requires a float type, got i64')
     expect(errs(`func f(x: bool) -> bool => max(x, x)`)).toContain('max requires a numeric type, got bool')
     expect(errs(`func f(p: *u8) -> *u8 => abs(p)`)).toContain('abs requires a numeric type, got *u8')
   })
@@ -3520,7 +3534,7 @@ describe('types too large to write out', () => {
     expect(errs(`func f(p: *${big}) -> u8 {\n  let x: ${big} = p.*\n  return 0\n}`)).toEqual([large(big)])
     expect(errs(`func f(p: *${big}) -> u8 {\n  let x = p.*\n  return 0\n}`)).toEqual([large(big)])
     // A pattern of it is one error, whatever names it binds
-    expect(errs(`func f(p: *${big}) -> u8 {\n  let (a, b) = (p.*, 1)\n  return b\n}`)).toEqual([large(`(${big}, u8)`)])
+    expect(errs(`func f(p: *${big}) -> u8 {\n  let (a, b) = (p.*, 1)\n  return b\n}`)).toEqual([large(`(${big}, i32)`)])
     // and its names are declared as a let's are: seen to the end of the
     // block, and never taking the name of a variable already declared
     const named = large(`(a: ${big}, b: i32)`)
@@ -4381,11 +4395,11 @@ describe('elif let', () => {
     expect(errs('func f(c: bool, p: ?*u8, a: i32, b: u32) -> i64 => if c { a } elif let q = p { q.* } else { b }')).toEqual([])
     expect(errs('func f(c: bool, p: ?*u8) -> u8 => if c { 1 } elif let q = p { q.* } else { 300 }')).toEqual(['cannot assign int(300) to u8'])
     // With no type given, the branches settle on one type together, as an elif's do.
-    expect(errs('func f(c: bool, p: ?*u32) -> i64 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000 }\n return r\n}')).toEqual([])
-    expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000 }\n return r\n}')).toEqual(['cannot assign i64 to u32'])
+    expect(errs('func f(c: bool, p: ?*u32) -> i64 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000:i64 }\n return r\n}')).toEqual([])
+    expect(errs('func f(c: bool, p: ?*u32) -> u32 {\n let r = if c { 1:u8 } elif let v = p { v.* } else { 5000000000:i64 }\n return r\n}')).toEqual(['cannot assign i64 to u32'])
     expect(errs('func f(c: bool, p: ?*u32, xs: []i32) -> u32 {\n let v = if c { xs } elif let q = p { &[1] } else { &[] }\n return v.len\n}')).toEqual([])
-    expect(errs('func f(c: bool, p: ?*u32, x: i32) -> u32 {\n let v = if c { 1 } elif let q = p { q.* } else { x }\n return 0\n}'))
-      .toEqual(['branches have different types: i32 and u32 (cast one explicitly)'])
+    expect(errs('func f(c: bool, p: ?*u64, x: i32) -> u32 {\n let v = if c { 1 } elif let q = p { q.* } else { x }\n return 0\n}'))
+      .toEqual(['branches have different types: i32 and u64 (no type holds both: write a type, as in x as T)'])
   })
 
   test('its binding and its lets are seen in its branch only', () => {
@@ -4769,16 +4783,12 @@ describe('a refused value says nothing more where it is used', () => {
     const at = (offset: number) => { const before = source.slice(0, offset).split('\n'); return `${before.length}:${before[before.length - 1].length + 1}` }
     expect(checkModule(source).errors.map((e) => `${at(e.offset)} ${e.message}`)).toEqual([
       "2:19 '-' needs a number, not bool",
-      '2:56 branches have different types: (i32, int(3)) and (u32, i32): give the value its type, as in let v: T = ..., and each branch is checked against T',
       "3:35 '-' needs a number, not bool",
       "4:14 '-' needs a number, not bool",
-      '4:34 cannot assign i32 to u32',
       "5:14 unknown identifier 'Nope'",
-      '5:33 cannot assign i32 to u32',
       "6:14 '-' needs a number, not bool",
       '6:34 cannot assign i32 to u32',
       "7:17 unknown identifier 'Nope'",
-      '7:48 cannot assign i32 to u32',
     ])
   })
   test('a pointer to a type that did not resolve is checked as a pointer all the same', () => {
@@ -4998,76 +5008,10 @@ describe('values that need no else, constants and sources that may be none', () 
 
 // The type of a `let` with no type that holds a number is settled by the
 // whole body (type-system.md §5.2, §5.14, §5.15)
-describe('inferred variables', () => {
+describe('a variable with no type written', () => {
   const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
   const typeOf = (src: string, name: string) => typeAt(checkModule(src), src.indexOf(`let ${name}`) + 4)
   const fns = 'func f8(x: u8) -> u8 => x\nfunc wide(x: u64) -> u64 => x\n'
-
-  // Every variable has one type, solved from what the program says of it,
-  // and the program means what it would with that type written (3.3,
-  // type-system.md §5.19; packages/lsp/src/as-written.test.ts writes the
-  // editor's hints in and compares the wasm)
-  test('types are solved as if written', () => {
-    const solved = (src: string, name: string) => {
-      expect(errs(src)).toEqual([])
-      return typeOf(src, name)
-    }
-    // a counter meets its bound
-    expect(solved('func f(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}', 'i')).toBe('u32')
-    // what flows in, joined
-    expect(solved('func f(a: u8, b: u16, p: bool) -> bool {\n let m = a\n if p { m = b }\n return m > 0\n}', 'm')).toBe('u16')
-    // a constant only asks that its value fit
-    expect(solved('func f(x: u8) -> bool {\n let lim = 200\n return x < lim\n}', 'lim')).toBe('u8')
-    expect(solved('func f(x: u8) -> bool {\n let lim = 300\n return x < lim\n}', 'lim')).toBe('i32')
-    // nothing else decides it: i32
-    expect(solved('func f() -> bool {\n let n = 5\n return n > 0\n}', 'n')).toBe('i32')
-    // a builtin's operands meet as an operator's do
-    expect(solved('func f(xs: []u32) -> u32 {\n let best = 0\n for x in xs { best = max(best, x) }\n return best\n}', 'best')).toBe('u32')
-    // an inferred u8 counter is a u8, which wraps as a written one does
-    expect(solved('func f(x: u8) -> bool {\n let c = 0\n for i in 300 { c += 1 }\n return c > x\n}', 'c')).toBe('u8')
-    // a cycle of variables takes the type that flows into it (#459)
-    const search = 'func search(n: u32) -> u32 {\n let lo = 0\n let hi = n\n while lo < hi {\n  let mid = lo + (hi - lo) / 2\n  if mid < 5 { lo = mid + 1 } else { hi = mid }\n }\n return lo\n}'
-    expect([solved(search, 'lo'), typeOf(search, 'mid')]).toEqual(['u32', 'u32'])
-  })
-
-  test('the order of the lets says nothing of the types', () => {
-    const both = (a: string, b: string, names: string[]) => {
-      expect([errs(a), errs(b)]).toEqual([[], []])
-      return [names.map((n) => typeOf(a, n)), names.map((n) => typeOf(b, n))]
-    }
-    const [sa, sb] = both('func s(n: u8) -> i32 {\n let step = 2\n let i = n\n i += step\n return i as i32\n}', 'func s(n: u8) -> i32 {\n let i = n\n let step = 2\n i += step\n return i as i32\n}', ['step', 'i'])
-    expect(sa).toEqual(sb)
-    // a float among the constants of copies makes them all f64s, met first or last
-    const copies = (first: string, second: string) => `func f() -> f64 {\n ${first}\n ${second}\n let d = 0\n a = b\n d = b\n b = a + d\n return d\n}`
-    const [floatA, floatB] = both(copies('let a = 3.5', 'let b = 0'), copies('let b = 0', 'let a = 3.5'), ['a', 'b', 'd'])
-    expect([floatA, floatB]).toEqual([['f64', 'f64', 'f64'], ['f64', 'f64', 'f64']])
-    // a value of variables and typed operands, b = a + x, gives the
-    // variables as copies and x's type, never what a was guessed to be
-    // An integer type and a float that reach one variable are refused
-    // (§5.2), decided from every bound at once: in either order, the same
-    // error, which asks for a cast (#470); an operator's operands meet at a
-    // float that holds the integer, a + x at an f32, as written: a variable
-    // a float flows into is a float from the start
-    const noMeet = (name: string, int: string) => `'${name}' takes float(3.5) and ${int}: an integer and a float meet at no type, convert one with 'as'`
-    const mixed = (first: string, second: string) => `func f(x: u8) {\n ${first}\n ${second}\n b = a\n b = a + x\n a = b\n a = b + x\n}`
-    expect(both(mixed('let a = 1', 'let b = 3.5'), mixed('let b = 3.5', 'let a = 1'), ['a', 'b'])).toEqual([['f32', 'f32'], ['f32', 'f32']])
-    // (an operator's operands meet at a float that holds them, b + y with
-    // y: u16 at an f32)
-    const looped = (first: string, second: string) => `func f(y: u16, z: f32) {\n ${first}\n ${second}\n b = c + 1\n c = b + y\n b = z\n}`
-    expect(both(looped('let b = 0', 'let c = 3.5'), looped('let c = 3.5', 'let b = 0'), ['b', 'c'])).toEqual([['f32', 'f32'], ['f32', 'f32']])
-    const copied = (first: string, second: string) => `func f(x: u8) {\n ${first}\n ${second}\n b = a\n}`
-    expect([errs(copied('let a = x', 'let b = 3.5')), errs(copied('let b = 3.5', 'let a = x'))]).toEqual([[noMeet('b', 'a u8')], [noMeet('b', 'a u8')]])
-    // (an integer constant is no integer type: it fits the float)
-    const constant = (first: string, second: string) => `func f() -> f64 {\n ${first}\n ${second}\n b = a\n return b\n}`
-    expect(both(constant('let a = 1', 'let b = 3.5'), constant('let b = 3.5', 'let a = 1'), ['a', 'b'])).toEqual([['f64', 'f64'], ['f64', 'f64']])
-    const [fa, fb] = both('func f(x: u8) -> i32 {\n let a = 100\n let b = 200\n if a < b { return (x + b) as i32 }\n return 0\n}', 'func f(x: u8) -> i32 {\n let b = 200\n let a = 100\n if a < b { return (x + b) as i32 }\n return 0\n}', ['a', 'b'])
-    expect(fa).toEqual(fb)
-    const [ca, cb] = both('func c(n: u16) -> u16 {\n let one = 1\n let i = n\n i -= one\n return i\n}', 'func c(n: u16) -> u16 {\n let i = n\n let one = 1\n i -= one\n return i\n}', ['one', 'i'])
-    expect([ca, cb]).toEqual([['u16', 'u16'], ['u16', 'u16']])
-    // (a default is chosen only once no type would undo it)
-    const [da, db] = both('func f(x: u8, y: u16) -> i32 {\n let b = 300\n let c = y\n c += b\n if b < x {}\n return c as i32\n}', 'func f(x: u8, y: u16) -> i32 {\n let c = y\n let b = 300\n c += b\n if b < x {}\n return c as i32\n}', ['b', 'c'])
-    expect([da, db]).toEqual([['u16', 'u16'], ['u16', 'u16']])
-  })
 
   test('the address of an empty literal has no type to infer', () => {
     expect(errs('func f() -> u8 {\n let a = &[]\n return 0\n}')).toEqual(['cannot infer element type of empty array literal'])
@@ -5086,11 +5030,13 @@ describe('inferred variables', () => {
     expect(errs('func f() {\n let (a, b) = (&[], 1)\n}')).toEqual(['cannot infer element type of empty array literal'])
     expect(errs('data b = ([], 1)')).toEqual(['cannot infer element type of empty array literal'])
     // a data's value is of its default type, which has to hold it
-    expect(errs('data a = 9223372036854775808')).toEqual(['cannot assign int(9223372036854775808) to i64'])
+    expect(errs('data a = 18446744073709551616')).toEqual(['cannot assign int(18446744073709551616) to i64'])
+    // (one past an i64 that a u64 holds is a u64)
+    expect(errs('data a = 9223372036854775808')).toEqual([])
     // and a constant repeated is checked against the element type it is given
-    expect(errs('func f() -> i64 {\n let a = [9223372036854775808; 2]\n return a[0]\n}')).toEqual(['cannot assign int(9223372036854775808) to i64'])
+    expect(errs('func f() -> i64 {\n let a = [18446744073709551616; 2]\n return a[0]\n}')).toEqual(['cannot assign int(18446744073709551616) to i64'])
     // also in a data's value, and there an empty one has no type either
-    expect(errs('data a = [9223372036854775808; 2]')).toEqual(['cannot assign int(9223372036854775808) to i64'])
+    expect(errs('data a = [18446744073709551616; 2]')).toEqual(['cannot assign int(18446744073709551616) to i64'])
     expect(errs('data a = [[]; 2]')).toEqual(['cannot infer element type of empty array literal'])
     // an empty row beside one that is not is no array of one type
     expect(errs('func f() {\n let a = &[[], [1]]\n}')).toEqual(['cannot infer element type of empty array literal'])
@@ -5101,108 +5047,12 @@ describe('inferred variables', () => {
     expect(errs('func f() {\n let a = [(none, 1)]\n}')).toEqual([none])
     expect(errs('global a = [(none, 1)]')).toEqual([none])
     // a constant laid out is of its default type, which has to hold it
-    expect(errs('func f() -> i64 {\n let a = &9223372036854775808\n return a.*\n}')).toEqual(['cannot assign int(9223372036854775808) to i64'])
-    expect(errs('func f() -> i64 {\n let a = &(9223372036854775808, 1)\n return a.1\n}')).toEqual(['cannot assign int(9223372036854775808) to i64'])
-  })
-
-  test('a variable is the widest type its typed uses accept', () => {
-    expect(typeOf(`${fns}func f(x: u8) -> i32 {\n let total = 0\n total += x\n return total\n}`, 'total')).toBe('i32')
-    expect(typeOf(`${fns}func f() {\n let v = 0\n f8(v)\n wide(v)\n}`, 'v')).toBe('u8')
-  })
-
-  test('with no typed use it is the least type that holds what flows in', () => {
-    expect(typeOf(`func f(xs: []u32) -> f64 {\n let total = 0\n for x in xs { total += x }\n return total / xs.len\n}`, 'total')).toBe('u32')
-    expect(typeOf(`func f(x: u8) {\n let t = 0\n t += x\n}`, 't')).toBe('u8')
-    expect(typeOf('func f() {\n let t = 0\n}', 't')).toBe('i32')
-    expect(typeOf('func f() {\n let t = 5000000000\n}', 't')).toBe('i64')
-  })
-
-  test('upper bounds flow back through copies, and solutions forward', () => {
-    const src = `${fns}func f() -> u64 {\n let a = 0\n let b = a\n f8(a)\n return wide(b)\n}`
-    expect(typeOf(src, 'a')).toBe('u8')
-    expect(typeOf(src, 'b')).toBe('u64')
-    expect(typeOf(`func f(x: u8) -> i32 {\n let t = 0\n t += x\n let r = t\n return r\n}`, 't')).toBe('i32')
-  })
-
-  test('the order uses are written in does not matter', () => {
-    expect(typeOf(`${fns}func f(a: u8, b: u16) -> u64 {\n let v = a\n v = b\n return wide(v)\n}`, 'v')).toBe('u64')
-    expect(typeOf(`${fns}func f(a: u8, b: u16) -> u64 {\n let v = b\n v = a\n return wide(v)\n}`, 'v')).toBe('u64')
+    expect(errs('func f() -> i64 {\n let a = &18446744073709551616\n return a.*\n}')).toEqual(['cannot assign int(18446744073709551616) to i64'])
+    expect(errs('func f() -> i64 {\n let a = &(18446744073709551616, 1)\n return a.1\n}')).toEqual(['cannot assign int(18446744073709551616) to i64'])
   })
 
   test('an operator result never flows back into its operands', () => {
     expect(typeOf(`${fns}func f() -> u64 {\n let v = 0\n return wide(v + 1)\n}`, 'v')).toBe('i32')
-  })
-
-  test('a use too narrow for what flows in is refused there, as if the type were written', () => {
-    expect(errs(`${fns}func f(a: u8, b: u16) -> u8 {\n let v = a\n v = b\n return f8(v)\n}`)).toEqual(['argument 1: cannot assign u16 to u8'])
-    expect(errs('func f() -> u8 {\n let t = 300\n return t\n}')).toEqual(['cannot assign i32 to u8'])
-  })
-
-  test('a variable is the least type that holds what flows in: an i8 and a u8 give an i16', () => {
-    expect(typeOf('func f(a: i8, b: u8) -> i16 {\n let v = a\n v = b\n return v\n}', 'v')).toBe('i16')
-    expect(typeOf('func f(a: u32, b: i32) {\n let v = a\n v = b\n}', 'v')).toBe('i64')
-    expect(errs('func f(a: i8, b: u8) -> i8 {\n let v = a\n v = b\n return v\n}')).toEqual(['cannot assign i16 to i8'])
-  })
-
-  test('an integer and a float, or a u64 and a signed type, meet at no type', () => {
-    expect(errs('func f(a: u64, b: i8) {\n let v = a\n v = b\n}')).toEqual(["'v' takes a u64 and an i8: they meet at no type, write its type"])
-    expect(errs('func f(a: u32, b: f64) {\n let v = a\n v = b\n}')).toEqual(["'v' takes a u32 and an f64: an integer and a float meet at no type, convert one with 'as'"])
-  })
-
-  test('what has no one type is said once, where it starts, in either order of the lets', () => {
-    const noType = (name: string, a: string, b: string) => `'${name}' takes ${a} and ${b}: they meet at no type, write its type`
-    // (a variable refused for its own inputs is said, never compiled as some type)
-    expect(errs('func f(h: u64, c: i32) -> u64 {\n let v = h\n v += c\n return v\n}')).toEqual([noType('v', 'a u64', 'an i32')])
-    // (a cycle of no type says so once, at its first variable by name, in
-    // either order)
-    const swap = (first: string, second: string) => `func f(s: i8, b: u16) -> u8 {\n ${first}\n ${second}\n v1 = v0:u64\n (v1, v0) = (v0, v1)\n return v1\n}`
-    expect([errs(swap('let v0 = s', 'let v1 = b')), errs(swap('let v1 = b', 'let v0 = s'))]).toEqual([[noType('v0', 'an i8', 'a u64')], [noType('v0', 'an i8', 'a u64')]])
-    // (of no type for the site of the variable it is copied to: said at it,
-    // and the copy says nothing more)
-    expect(errs('func f(e: i64) -> u64 {\n let v = e\n let w = v\n return w\n}')).toEqual(["'v' takes an i64, but goes to a u64: they meet at no type, write its type"])
-    // (a receiver too)
-    const size = 'func size(comptime T: type, v: T) -> u32 => sizeof(T)\n'
-    expect(errs(`${size}func f(e: i64, h: u64) -> i64 {\n let v = e\n let n = v.size()\n v -= h\n return v / 2\n}`)).toEqual(['cannot assign u64 to i64'])
-    expect(typeOf(`${size}func f(a: u8) -> f64 {\n let v = 3.5\n v = max(v, a)\n let n = v.size()\n return v\n}`, 'v')).toBe('f32')
-    // (one of constants, copied, compared and given to a u64: the same in either order)
-    const meets = (first: string, second: string) => `func f(e: i64, h: u64) -> u32 {\n let hits: u32 = 0\n ${first}\n ${second}\n v2 += e\n let c5 = v1\n let cc5 = c5\n if cc5 >= h { hits += 1 }\n v2 = min(v2, v1)\n return hits\n}`
-    const once = ["'c5' meets an i64 and a u64: they meet at no type, write its type"]
-    expect([errs(meets('let v1 = 255', 'let v2 = 70000')), errs(meets('let v2 = 70000', 'let v1 = 255'))]).toEqual([once, once])
-    const sites = (first: string, second: string) => `func to_u64(v: u64) -> u64 => v\nfunc f() -> i32 {\n ${first}\n ${second}\n let _ = to_u64(v2)\n if v1 <= v2 { return 0 }\n return v1\n}`
-    const goes = ["'v1' goes to a u64 and an i32: they meet at no type, write its type"]
-    expect([errs(sites('let v1 = 100000', 'let v2 = 200')).sort(), errs(sites('let v2 = 200', 'let v1 = 100000')).sort()]).toEqual([goes, goes])
-    // (an operator meets an integer type and a float at the float, as written)
-    const floats = (first: string, second: string) => `func f(x: f32, a: u8) -> f64 {\n ${first}\n ${second}\n v0 = v1\n v0 += a\n v0 += 2.0\n return v0 / 3.0\n}`
-    expect([typeOf(floats('let v0 = 1', 'let v1 = x'), 'v0'), typeOf(floats('let v1 = x', 'let v0 = 1'), 'v0')]).toEqual(['f32', 'f32'])
-    // (the least type that holds both, through a cycle of copies too)
-    expect(typeOf('func f(s: i8, b: u8) -> bool {\n let v = s\n let w = b\n v = w\n w = v\n return w > 0\n}', 'w')).toBe('i16')
-    expect(typeOf('func f(a: u32, b: i32) -> bool {\n let v = a\n v += b\n return v > 0\n}', 'v')).toBe('i64')
-    // (one that has no type through another is silent: the error is v2's)
-    const h6 = errs('func f(d: u32, e: i64) -> u32 {\n let v3 = d\n let v1 = d\n let v2 = e\n let t0: f32 = v2\n v3 = v1 + v2\n let v4 = e\n v1 = v4\n v4 = v3 + 2.0\n return 0\n}')
-    expect(h6).toEqual(["'v2' takes an i64, but goes to an f32: an integer and a float meet at no type, convert one with 'as'"])
-    // (a generic's result through a method is a copy of its receiver: the
-    // cycle of no type it is in says so)
-    const id = 'func id(comptime T: type, v: T) -> T => v\n'
-    const loops = errs(`${id}export func f(d: u32, h: u64) -> u32 {\n let hits: u32 = 0\n let v0 = 5000000000\n let v1 = d\n let v3 = v1\n let v4 = h\n let r3 = v3.id()\n if r3 > v0 { hits += 1 }\n let t4: i32 = v1\n loop {\n v1 += v4\n if v3 > v1 { break }\n }\n loop {\n v1 += v0\n if v3 > v1 { break }\n }\n return hits\n}`)
-    expect(loops).toEqual(["'v0' takes a u64, but goes to an i32: they meet at no type, write its type"])
-  })
-
-  test('the body is checked last with each variable of its solved type, as if written: that check is its verdict', () => {
-    const id = 'func id(comptime T: type, v: T) -> T => v\n'
-    // (rounds that go round, here two generics' inference against a copy,
-    // stop where they come back, whatever other variables there are; one
-    // of no type only for a refused value is of its value's type in the
-    // last check, which says the refusal)
-    const two = 'func two(comptime T: type, v: T, w: T) -> T => v\n'
-    const going = (extra: string) => errs(`${id}${two}func f(a: u8, b: u16) -> u64 {\n let v2 = b\n let g3 = id(two(a, v2))\n v2 = g3\n${extra} return 0\n}`)
-    const said = ['argument 2: cannot assign u16 to u8']
-    expect([going(''), going(' let z = 1\n'), going(' let z = 1\n let y = z\n')]).toEqual([said, said, said])
-    expect(errs(`${id}func f(h: u64, s: i32) -> u32 {\n let v2 = h\n let g3 = id(s + v2)\n v2 = g3\n return 0\n}`)).toEqual(["mismatched operands for '+': i32 and u64 (cast one side explicitly)"])
-    // (what flows into a receiver's fixed type is checked as written: a
-    // shift has its value's type, which an i32 holds)
-    expect(errs(`${id}func f(b: u16, d: u32) -> i32 {\n let v1 = b\n let v2 = -32769\n let r0 = v2.id()\n v2 = v1 << d\n return v2\n}`)).toEqual([])
-    expect(errs(`${id}func f(b: u16, d: u64) -> i32 {\n let v2 = -32769\n let r0 = v2.id()\n v2 = b << d\n return v2\n}`)).toEqual([])
-    expect(errs(`${id}func f(b: u32, d: u8) -> i32 {\n let v2 = -32769\n let r0 = v2.id()\n v2 = b << d\n return v2\n}`)).toEqual(['cannot assign u32 to i32'])
   })
 
   test('a constant of a type of its own is a typed value in a branch, in either order', () => {
@@ -5211,63 +5061,6 @@ describe('inferred variables', () => {
     expect(typeOf(branch('1:u64', 'a'), 'b')).toBe('u64')
     expect(typeOf(branch('a', '(300 as u16)'), 'b')).toBe('u16')
     expect(typeOf(branch('a', '1'), 'b')).toBe('u8')
-  })
-
-  test('a constant shifted is a constant until its place types it, and so is what is computed of it and constants', () => {
-    const ok = [
-      'func f(x: u32, n: u32) -> u32 => x & ((1 << n) - 1)',
-      'func f(n: u32) -> u32 => (1 << n) - 1',
-      'func f(a: u32, b: u32) -> u32 => (1 << a) | (1 << b)',
-      'func f(n: u32) -> u32 => (1) << n',
-      'func f(n: u32) -> u32 => (2 - 1) << n',
-      'func f(n: u32) -> u32 => ~0 << n',
-      'func f(x: u32, n: u32) -> u32 => x & ~(~0 << n)',
-      'def three = 1 + 2\nfunc f(n: u32) -> u32 => three << n',
-      'def wide = 1 << 40\nfunc f(n: u32) -> u64 => wide << n',
-      'func f(n: u32) -> u64 => (1 << 5) << n',
-      'func f(a: u32, b: u32) -> u64 => (1 << a) << b',
-      'func f(p: bool, n: u32, x: u64) -> u64 {\n let v = if p { 1 << n } else { x }\n return v\n}',
-      'func f(x: i64, n: u32) -> i64 => x & ((1 << n) - 1)',
-    ]
-    for (const source of ok) expect([source, errs(source)]).toEqual([source, []])
-    expect(typeOf('func f(n: u32) -> i32 {\n let m = (1 << n) - 1\n return m\n}', 'm')).toBe('i32')
-    // (a variable of it is one of constants, as let bit = 1 is: its type
-    // is not given back through bit - 1)
-    const through = (value: string) => errs(`func f(x: u32, a: u32) -> u32 {\n let bit = ${value}\n let mask = bit - 1\n return x & mask\n}`)
-    expect(through('1 << a')).toEqual(through('1'))
-  })
-
-  test('a constant shift is as wide as its value, whatever its counts, and each of its steps is checked at that width', () => {
-    expect(errs('func f(n: u8) -> u8 => (1 << n) << 40')).toEqual(['shift count 40 is not below the width of u8, 8 bits'])
-    expect(errs('func f() -> u8 => (1 << 1:u8) + 255')).toEqual(['cannot assign int(257) to u8'])
-    expect(errs('func f() -> u8 => -(1 << 1:u8)')).toEqual(['cannot assign int(-2) to u8'])
-    expect(errs('func f(comptime T: int, x: T, n: u32) -> T => x << (256 << n)')).toEqual([])
-    expect(errs('func g(comptime T: int, n: T) -> u64 => (1 << n) << n\nexport func h(n: u8) -> u64 => g(n)')).toEqual([])
-  })
-
-  test('an if of constants and constant shifts, and min and max of them, is a constant shift', () => {
-    const ok = [
-      'export func f(n: u32, p: bool) -> i32 {\n let v = if p { 1 << n } else { 0 }\n return v\n}',
-      'export func g(n: u32, p: bool, x: i64) -> i64 {\n let v = x\n v = if p { 1 << n } else { 1 }\n return v\n}',
-      'export func h(n: u32, p: bool, x: i64) -> bool => (if p { 1 << n } else { 0 }) == x',
-      'export func k(n: u32, p: bool, x: i64) -> i64 => x + if p { 1 << n } else { 2 << n }',
-      'export func m(n: u32, p: bool) -> u64 {\n let v = if p { 1 << n } else { 2 << n }\n return v\n}',
-      'export func f(n: u32, z: u64) -> u64 => max(z, 1 << n)',
-      'export func f(a: u32, b: u32) -> u64 => max(1 << a, 1 << b)',
-    ]
-    for (const source of ok) expect([source, errs(source)]).toEqual([source, []])
-    expect(typeOf('export func m(n: u32, p: bool) -> u64 {\n let v = if p { 1 << n } else { 2 << n }\n return v\n}', 'v')).toBe('u64')
-  })
-
-  test('a variable of a type and constants holds the constants by their values', () => {
-    expect(typeOf('func f(x: u8) -> u32 {\n let v = 300\n v = x\n return v\n}', 'v')).toBe('u32')
-    expect(typeOf('func f(x: u8) {\n let v = 300\n v = x\n}', 'v')).toBe('u16')
-    expect(typeOf('func f(x: u8) {\n let v = -1\n v = x\n}', 'v')).toBe('i16')
-    expect(typeOf('func f(x: i8) {\n let v = 200\n v = x\n}', 'v')).toBe('i16')
-    // (after what flows in, as a default: whatever order it comes in, 2^32
-    // beside a u8 and an i64 is an i64)
-    const order = (one: string, two: string) => typeOf(`func f(a: u8, e: i64) {\n let v = 4294967296\n ${one}\n ${two}\n}`, 'v')
-    expect([order('v = a', 'v = e'), order('v = e', 'v = a')]).toEqual(['i64', 'i64'])
   })
 
   test('a value of a type parameter is shifted by a count of any integer type, and keeps its type', () => {
@@ -5281,142 +5074,14 @@ describe('inferred variables', () => {
     expect(errs('func sh(comptime T: num, x: T, n: u32) -> T => x << n')).toEqual(["'<<' needs T to be int, and T is num: declare comptime T: int"])
   })
 
-  test('a complemented constant shift has the width of what it is used with', () => {
-    expect(errs('func f(x: u64, n: u32) -> u64 => x | ~(1 << n)')).toEqual([])
-    expect(errs('func f(x: u64, n: u32) -> u64 => x & -(1 << n)')).toEqual([])
-  })
-
-  test('assignments of the same type are compared as one input, however many', () => {
-    const many = (extra: string) => `func f(x: u8, y: i64${extra}) -> u8 {\n let v = x\n${' v = x\n'.repeat(2000)} return v\n}`
-    const t0 = performance.now()
-    expect(errs(many(''))).toEqual([])
-    expect(errs(`func f(x: u64, y: i8) -> u64 {\n let v = x\n${' v = x\n'.repeat(1000)} v = y\n${' v = x\n'.repeat(1000)} return 0\n}`)).toEqual([
-      "'v' takes a u64 and an i8: they meet at no type, write its type",
-    ])
-    expect(performance.now() - t0).toBeLessThan(5000)
-  })
-
-  test('a chain of copies is solved in a time of its length, typed, of constants, or of no type', () => {
-    const chain = (first: string) => {
-      const lets = Array.from({ length: 4999 }, (_, i) => ` let v${i + 1} = v${i}\n`).join('')
-      return parse(`func f(x: i32, y: f32) -> i32 {\n let v0 = ${first}\n${lets} return v4999\n}`).module as Parameters<typeof typecheck>[0]
-    }
-    const [typed, constants, none] = [chain('x'), chain('1'), chain('x\n v0 = y')]
-    const t0 = performance.now()
-    expect(typecheck(typed).errors).toEqual([])
-    expect(performance.now() - t0).toBeLessThan(1500)
-    expect(typecheck(constants).errors).toEqual([])
-    expect(typecheck(none).errors.map((e) => e.message)).toEqual(["'v0' takes an i32 and an f32: an integer and a float meet at no type, convert one with 'as'"])
-    expect(performance.now() - t0).toBeLessThan(4500)
-    // (a constant on every link: each is solved from its own and those
-    // before it, and the walks before are kept once, not again for each)
-    const lets = Array.from({ length: 1999 }, (_, i) => ` let v${i + 1} = v${i}\n v${i + 1} = ${i + 1}\n`).join('')
-    const each = parse(`func f() -> i32 {\n let v0 = 0\n${lets} return v1999\n}`).module as Parameters<typeof typecheck>[0]
-    const t1 = performance.now()
-    expect(typecheck(each).errors).toEqual([])
-    expect(performance.now() - t1).toBeLessThan(1500)
-  }, 30_000)
-
-  test('a long path through a flow is followed without a call for each step', () => {
-    // (each variable takes from the next, declared after it: a path as long
-    // as the body, which a walk by calls would follow by as many calls)
-    const n = 9000
-    const lets = Array.from({ length: n }, (_, i) => ` let v${i} = x\n`).join('')
-    const steps = Array.from({ length: n - 1 }, (_, i) => ` v${i} = v${i + 1} + x\n`).join('')
-    expect(errs(`func f(x: f32) -> f32 {\n${lets}${steps} return v0\n}`)).toEqual([])
-  }, 30_000)
-
-  test('what a value is made of flows in, never a guess at its type, and no variable of no type is unsaid', () => {
-    const noType = (name: string, a: string, b: string) => `'${name}' takes ${a} and ${b}: they meet at no type, write its type`
-    const id = 'func id(comptime T: type, v: T) -> T => v\n'
-    const solved = (src: string, name: string) => {
-      expect(errs(src)).toEqual([])
-      return typeOf(src, name)
-    }
-    // (a constant shifted by a variable is of its type; an element of a tuple
-    // literal is that element; a generic's result of its argument's type is
-    // a copy of it, also as a method)
-    expect(solved('func f(h: u64) -> u64 {\n let v = 1\n v = 1 << v\n v = h\n return v\n}', 'v')).toBe('u64')
-    expect(solved('func f(a: u8, h: u64) -> u64 {\n let v = 1\n v = (v, a).0\n v = h\n return v\n}', 'v')).toBe('u64')
-    // (a receiver is fixed where its call stands: what flows in after it is
-    // checked against that type, as if it were written)
-    expect(errs(`${id}func f(b: u16, h: u64) -> u32 {\n let v0 = 200\n let v2 = v0 * b\n let v3 = v2.id()\n v0 = v3 - h\n return 0\n}`)).toEqual(['cannot assign u64 to u16'])
-    expect(errs(`${id}func f(b: u16, h: u64) -> u64 {\n let v1 = b\n let v2 = v1\n let v3 = v2.id()\n v1 = h\n return v3\n}`)).toEqual(['cannot assign u64 to u16'])
-    const size = 'func size(comptime T: type, v: T) -> u32 => sizeof(T)\n'
-    expect(errs(`${size}func f(h: u64) -> u32 {\n let v0 = 70000\n let n1 = v0.size()\n v0 += h\n return n1\n}`)).toEqual(['cannot assign u64 to i32'])
-    // (what the flow does not follow is said, never compiled: here the
-    // refused shift, at its value's type)
-    expect(errs('func f(c: i32) -> u32 {\n let v = 1.5\n v = c << v\n return 0\n}')).toEqual(["'<<' needs integer operands, not f64"])
-    expect(typeOf('func f(s: i8, d: u32) -> u32 {\n let v1 = s\n v1 = d << v1\n return 0\n}', 'v1')).toBe('i64')
-    // (an operator meets at the least float that holds its integers, through
-    // a variable as written; one that holds none is said at the operator)
-    expect(solved('func f(b: u16, x: f32) -> bool {\n let v = b\n let w = v + x\n return w > 0.0\n}', 'w')).toBe('f32')
-    expect(solved('func f(b: u16, x: f32) -> bool {\n let w = b + x\n return w > 0.0\n}', 'w')).toBe('f32')
-    expect(solved('func f(x: u8) -> f32 {\n let total = 0.0\n total = total + x\n return total\n}', 'total')).toBe('f32')
-    expect(errs('func f(d: u32, x: f32) -> bool {\n let v = d\n let w = v + x\n return w > 0.0\n}')).toEqual(["mismatched operands for '+': u32 and f32 (cast one side explicitly)"])
-    // (a cycle says so once, in either order of the lets)
-    const cycle = (lets: string[]) => errs(`func f(h: u64, c: i32, p: bool) -> bool {\n ${lets.join('\n ')}\n if p { a = b + h }\n if p { b = d + c }\n if p { d = a }\n return a > 0\n}`)
-    // (a generic's result is a copy of the arguments given for parameters of
-    // its type, no others)
-    expect(solved('func first(comptime T: type, x: T, ignore: i64) -> T => x\nfunc f(a: u8, r: i64) -> u8 {\n let v = a\n let b = first(v, r)\n return b\n}', 'b')).toBe('u8')
-    // (a ranged value flows in as its type)
-    expect(solved('func f(q: u32#8) -> bool {\n let a = 0\n a = q\n return a > 1\n}', 'a')).toBe('u32')
-    // (a hint names no function a name of the body hides there)
-    const hidden = 'func Ptr(comptime T: type, comptime h: (u32) -> u32) -> type => (p: *T, n: u32)\nfunc hash(k: u32) -> u32 => k\nfunc f(p: Ptr(u32, hash), hash: u32) -> u32 {\n let a = p\n return a.n + hash\n}'
-    expect(checkModule(hidden).written(hidden.indexOf('let a') + 4)).toBeNull()
-    // (a chain of shifts is followed once, each part once)
-    const chain = `func f(x: u32) -> u32 {\n let v = x\n let w = v${' << 1'.repeat(30)}\n return w\n}`
-    const start = performance.now()
-    expect(solved(chain, 'w')).toBe('u32')
-    expect(performance.now() - start).toBeLessThan(1000)
-    const once = [noType('a', 'a u64', 'an i32')]
-    expect([cycle(['let a = 0', 'let b = 0', 'let d = 0']), cycle(['let d = 0', 'let b = 0', 'let a = 0'])]).toEqual([once, once])
-  })
-
-  test('a variable declared in a branch flows on from it', () => {
-    expect(typeOf('func f(x: u8, c: bool) -> i32 {\n let r = if c {\n  let t = x\n  t += x\n  t\n } else { x }\n return r\n}', 't')).toBe('i32')
-  })
-
-  test('an element of an array literal at a typed site goes to the element type', () => {
-    expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let a: [1]i32 = [t]\n return a[0]\n}', 't')).toBe('i32')
-  })
-
-  test('the narrowest type of its uses need not be written: an i64 and a u64 meet at u32', () => {
-    expect(typeOf('func s(x: i64) {}\nfunc f(x: u8) -> u64 {\n let t = x\n t += x\n s(t)\n return t\n}', 't')).toBe('u32')
-  })
-
   test('a compound assignment carries no bound back to what is added', () => {
     expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let r = 0\n r += t\n return r\n}', 't')).toBe('u8')
-  })
-
-  test('a variable given to a generic is its whole-function type; a receiver is fixed where the call stands', () => {
-    const size = 'func size(comptime T: type, x: T) -> u32 => sizeof(T)\n'
-    expect(typeOf(`${size}func f(a: u8, b: u16) -> u32 {\n let v = a\n let n = size(v)\n v = b\n return n\n}`, 'v')).toBe('u16')
-    expect(errs(`${size}func f(a: u8, b: u16) -> u32 {\n let v = a\n let n = v.size()\n v = b\n return n\n}`)).toEqual(['cannot assign u16 to u8'])
-    expect(typeOf(`${size}func f(x: u8) -> u32 {\n let t = x\n let y: i32 = t\n return t.size()\n}`, 't')).toBe('i32')
   })
 
   test('a receiver goes to the sites it is given to as any variable does', () => {
     const fns = 'func narrow(x: u8) -> u8 => x\nfunc size(comptime T: type, x: T) -> u32 => sizeof(T)\n'
     expect(errs(`${fns}func f(a: u16) -> u8 {\n let v = a\n return v.narrow()\n}`)).toEqual(['receiver: cannot assign u16 to u8'])
     expect(errs(`${fns}func f(a: u16) -> u8 {\n let v = a\n let n = v.size()\n return narrow(v)\n}`)).toEqual(['argument 1: cannot assign u16 to u8'])
-  })
-
-  test('a variable of constants takes the type of the typed operands it meets', () => {
-    expect(typeOf('func f(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}', 'i')).toBe('u32')
-    expect(typeOf('func f(n: u32) -> u32 {\n let total: u32 = 0\n let i = 0\n total += i\n return total\n}', 'i')).toBe('u32')
-    expect(typeOf('func f(n: u64) {\n let i = -1\n let b = i < n\n}', 'i')).toBe('i32')
-    // (the least type that holds them; with none, it asks for its type)
-    expect(typeOf('func f(n: u32, m: i32) -> bool {\n let i = 0\n return i < n && i < m\n}', 'i')).toBe('i64')
-    expect(errs('func f(n: u64, m: i32) -> bool {\n let i = 0\n return i < n && i < m\n}')).toEqual(["'i' meets a u64 and an i32: they meet at no type, write its type"])
-  })
-
-  test('a variable a body with named results ends in goes to them', () => {
-    expect(typeOf('func f(x: u8) -> (n: i32) {\n let t = x\n t += x\n t\n}', 't')).toBe('i32')
-  })
-
-  test('the value of a repeat literal at a typed site goes to the element type', () => {
-    expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let a: [2]i32 = [t; 2]\n return a[1]\n}', 't')).toBe('i32')
   })
 
   test('the names a tuple value gives are its fields\' types, as if written', () => {
@@ -5428,58 +5093,14 @@ describe('inferred variables', () => {
     expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n t += x\n let r: i32 = 0\n r += t\n return r\n}', 't')).toBe('u8')
   })
 
-  test('a tuple a named-result body ends in gives each variable its result', () => {
-    expect(typeOf('func f(x: u8) -> (n: i32, m: i32) {\n let t = x\n t += x\n (t, t)\n}', 't')).toBe('i32')
-  })
-
-  test('a parameter of a generic whose type is no type parameter is a typed site', () => {
-    expect(typeOf('func g(comptime n: u32, x: i32) -> i32 => x\nfunc f(x: u8) -> i32 {\n let t = x\n t += x\n return g(1, t)\n}', 't')).toBe('i32')
-  })
-
   test('a struct value set through a pattern is not widened', () => {
     expect(errs('type A = (x: u8, y: u8)\ntype B = (x: u32, y: u32)\nfunc f(a: (A, u32), b: B) -> B {\n let t: B = b\n (t, _) = a\n return t\n}')).toEqual([
       "cannot assign to 't' (B) from a field of type A",
     ])
   })
 
-  test('a variable copied into a tuple let gets no bound from it', () => {
-    expect(typeOf('func f(x: u8) -> i32 {\n let t = x\n let (r, _) = (t, 2)\n t += x\n return t\n}', 't')).toBe('i32')
-  })
-
   test('a tuple literal with names taken apart by position', () => {
     expect(errs('func f(x: u8) -> i32 {\n let (t, _) = (n: x, m: 1)\n t += x\n return t\n}')).toEqual([])
-  })
-
-  test('a name by field in a nested pattern is not widened either', () => {
-    expect(errs('func f(x: u8) -> i32 {\n let ((t:, s:), _) = ((t: x, s: x), x)\n t += x\n return t\n}')).toEqual(["'t' is a u8, the field it is taken from, but its uses want an i32: a name in a nested pattern is not widened, write its type"])
-  })
-
-  test('a cycle of copies takes the type that flows in, not a default', () => {
-    expect(typeOf('func f(x: u8) -> i32 {\n let a = 0\n let b = a\n a = b\n b = x\n b += x\n return b as i32\n}', 'b')).toBe('u8')
-  })
-
-  test('a pattern assignment that says nothing of a variable keeps its other errors', () => {
-    expect(errs('func f(a: f64, b: u32, c: bool) {\n let v = a\n v = b\n (v, _) = if c { (a, 1) } else { (a, 2) }\n}')).toHaveLength(1)
-  })
-
-  test('a name of a nested pattern its uses would widen is an error, not a wrap', () => {
-    expect(errs('func f(x: u8) -> i32 {\n let ((t, _), _) = ((x, x), x)\n t += x\n return t\n}')).toEqual([
-      "'t' is a u8, the field it is taken from, but its uses want an i32: a name in a nested pattern is not widened, write its type",
-    ])
-    expect(errs('func f(x: u8) -> u8 {\n let ((t, _), _) = ((x, x), x)\n t += x\n return t\n}')).toEqual([])
-  })
-
-  test('wide integers are number types the uses can settle on', () => {
-    expect(typeOf('func f(x: u64) -> u128 {\n let t = x\n t += x\n return t\n}', 't')).toBe('u128')
-  })
-
-  test('the names of a tuple let are inferred variables', () => {
-    const src = 'func f(x: u8) -> i32 {\n let (t, b) = (x, x)\n t += x\n return t\n}'
-    expect(typeAt(checkModule(src), src.indexOf('(t, b)') + 1)).toBe('i32')
-  })
-
-  test('a function in a test settles its variables', () => {
-    expect(typeOf('test "t" {\n func twice(x: u8) -> i32 {\n  let t = x\n  t += x\n  return t\n }\n assert twice(200) == 400\n}', 't')).toBe('i32')
   })
 
   test('a long chain of variables settles', () => {
@@ -5487,33 +5108,93 @@ describe('inferred variables', () => {
     expect(errs(`func f(x: u8) -> i32 {\n let v0 = x\n v0 += x\n${lets}\n let z: i32 = v0\n return v10\n}`)).toEqual([])
   })
 
-  test('a variable a branch ends in takes the bound of what the if is given to', () => {
-    expect(typeOf('func f(x: u8, c: bool) -> i32 {\n let t = x\n t += x\n let r = if c { t } else { x }\n return r\n}', 't')).toBe('i32')
+  // Operands decide (2.10, 3.3): a let with no type is the type of its
+  // value, a constant's its default, and nothing later changes it
+  test('a let is the type of its value, fixed where it is declared', () => {
+    const n = 'func f8(x: u8) -> u8 => x\nfunc f(big: u64) -> u8 {\n let n = 1\n return f8(n)\n}'
+    expect([typeOf(n, 'n'), errs(n)]).toEqual(['i32', ['argument 1: cannot assign i32 to u8']])
+    expect(errs('func f(big: u64) -> i32 {\n let n = 1\n n = big\n return n\n}')).toEqual(['cannot assign u64 to i32'])
+    expect(errs(`${fns}func f() -> u8 {\n let n: u8 = 1\n let x: u8 = 100 + 50\n return f8(n) + x\n}`)).toEqual([])
+    // what is assigned later widens into it, or is refused
+    expect(errs('func f(a: u8, b: u16) -> u16 {\n let v = b\n v = a\n return v\n}')).toEqual([])
+    expect(errs('func f(a: u8, b: u16) -> u16 {\n let v = a\n v = b\n return v\n}')).toEqual(['cannot assign u16 to u8'])
+    // a counter of a u32 bound has its type written
+    expect(errs('func f(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}')).toEqual(['cannot assign i32 to u32'])
+    expect(errs('func f(n: u32) -> u32 {\n let i: u32 = 0\n while i < n { i += 1 }\n return i\n}')).toEqual([])
+    // a constant past an i32 is an i64, past an i64 a u64
+    expect(typeOf('func f() {\n let x = 1 << 40\n}', 'x')).toBe('i64')
+    expect(typeOf('func f() {\n let x = 18446744073709551615\n}', 'x')).toBe('u64')
   })
 
-  test('a call inside the argument of a generic is a typed site', () => {
-    const src = 'func id(comptime T: type, v: T) -> T => v\nfunc wide(v: i32) -> i32 => v\nfunc f(x: u8) -> u32 {\n let a = x\n a += x\n return id(u32, wide(a) as u32)\n}'
-    expect(typeOf(src, 'a')).toBe('i32')
+  test('a destination only widens: it never changes how a value is computed', () => {
+    expect(errs('func f(a: u8, b: u8) -> u32 => a + b')).toEqual([])
+    expect(typeOf('func f(a: u8, b: u8) -> u32 {\n let s = a + b\n return s\n}', 's')).toBe('u8')
+    expect(typeOf('func f(a: u8, b: u8) -> f64 {\n let m = (a + b) / 2.0\n return m\n}', 'm')).toBe('f64')
+    expect(errs('func f(a: u8, b: u8) -> f64 => (a / b) as f64')).toEqual([])
+    expect(errs('func f(a: u32) -> u8 => a')).toEqual(['cannot assign u32 to u8'])
   })
 
-  test('an integer and a float that flow into one variable are an error', () => {
-    expect(errs('func f(a: f64, b: u32) {\n let v = a\n v = b\n}')).toEqual([
-      "'v' takes an f64 and a u32: an integer and a float meet at no type, convert one with 'as'",
-    ])
+  test('operands meet at the join of their types', () => {
+    const of = (expr: string) => typeOf(`func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }\nfunc f(a: u8, s: i8, b: u16, c: u32, i: i32, x: f32, p: bool) {\n let v = ${expr}\n}`, 'v')
+    expect(of('a + s')).toBe('i16')
+    expect(of('c + i')).toBe('i64')
+    expect(of('min(a, b)')).toBe('u16')
+    expect(of('if p { a } else { s }')).toBe('i16')
+    expect(of('[a, b, c]')).toBe('[3]u32')
+    expect(of('larger(a, c)')).toBe('u32')
+    expect(of('larger(c, a)')).toBe('u32')
+    expect(of('larger(1, 2)')).toBe('i32')
+    expect(of('7.max(a)')).toBe('u8')
+    expect(of('max(7, a)')).toBe('u8')
+    // an integer and a float: the narrowest float that holds the integer
+    expect(of('a + x')).toBe('f32')
+    expect(of('i + x')).toBe('f64')
+    expect(of('c + 1.5')).toBe('f64')
+    expect(of('sqrt(a)')).toBe('f64')
+    // a shift has its left operand's type; a constant's default there
+    expect(of('a << 3')).toBe('u8')
+    expect(of('1 << c')).toBe('i32')
+    expect(of('1:u64 << a')).toBe('u64')
   })
 
-  test('a body checked again says its errors again', () => {
-    expect(errs('func f() -> u8 {\n let x = 1\n let q = none\n return x\n}')).toEqual(['none takes its type from where it is used: give it one, as in let p: ?*u8 = none'])
-    expect(errs('func f() -> u8 {\n let x = 1\n let q: *mut u8 = &1\n q.* = 7\n return x\n}')).toHaveLength(1)
+  test('types with no join are an error that says to write a type', () => {
+    const none = '(no type holds both: write a type, as in x as T)'
+    expect(errs('func f(a: i32, h: u64) -> bool => a + h > 0')).toEqual([`mismatched operands for '+': i32 and u64 ${none}`])
+    expect(errs('func f(a: i64, x: f64) -> f64 => a * x')).toEqual([`mismatched operands for '*': i64 and f64 ${none}`])
+    expect(errs('func f(a: i32, h: u64, p: bool) {\n let v = if p { a } else { h }\n}')).toEqual([`branches have different types: u64 and i32 ${none}`])
+    expect(errs('func f(a: i32, h: u64) {\n let v = [a, h]\n}')).toEqual([`elements have different types: u64 and i32 ${none}`])
+    expect(errs('func f(a: i32, h: u64) {\n let v = max(a, h)\n}')).toEqual([`max: mismatched operands: i32 and u64 ${none}`])
+    expect(errs('func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }\nfunc f(a: i32, h: u64) {\n let v = larger(a, h)\n}')).toEqual([`cannot infer T for 'larger': its arguments are i32 and u64 ${none}`])
   })
 
-  test('what a pattern assignment gives a variable flows into it', () => {
-    expect(typeOf('func f(x: u8, y: u16) {\n let a = x\n let b = 0\n (a, b) = (y, 1)\n}', 'a')).toBe('u16')
-    expect(typeOf('func p() -> (u32, u32) => (5, 6)\nfunc f(x: u8) {\n let a = x\n let b = 0\n (a, b) = p()\n}', 'a')).toBe('u32')
+  test('a constant takes the type it meets, and has to fit it', () => {
+    expect(errs('func f() -> u8 {\n let x: u8 = 200 + 100\n return x\n}')).toEqual(['cannot assign int(300) to u8'])
+    expect(errs('func f(x: u8) -> u8 => x + 300')).toEqual(['cannot assign int(300) to u8'])
+    expect(errs('func f(x: u8) -> bool => x < 300')).toEqual(['cannot assign int(300) to u8'])
+    expect(errs('func f(x: u8, p: bool) {\n let v = if p { x } else { -1 }\n}')).toEqual(['cannot assign int(-1) to u8'])
+    expect(errs('func f(x: u8) {\n let v = [x, 300]\n}')).toEqual(['cannot assign int(300) to u8'])
+    expect(errs('func f(x: u8) {\n let v = max(x, 300)\n}')).toEqual(['max: cannot assign int(300) to u8'])
+    // a typed destination is what each branch and element meets
+    expect(errs('func f(x: u8, p: bool) -> i32 {\n let v: i32 = if p { x } else { -1 }\n return v\n}')).toEqual([])
+    // integer constants stay integers
+    expect(errs('func f() -> f64 {\n let r: f64 = 7 / 2\n assert r == 3.0 && 7 / 2 == 3\n return r\n}')).toEqual([])
+    // a constant count is below the width of the type shifted, and a constant divisor is not zero
+    expect(errs('func f(a: u8) -> u8 => a << 8')).toEqual(['shift count 8 is not below the width of u8, 8 bits'])
+    expect(errs('func f(x: u32) -> u32 => x / 0')).toEqual(["integer '/' by zero: it always traps"])
+    // 1 << n is an i32 shift, whatever it is given to
+    expect(errs('func f(n: u8) -> u32 {\n let w: u32 = 1 << n\n return w\n}')).toEqual(['cannot assign i32 to u32'])
+    expect(errs('func f(n: u8) -> u32 {\n let w: u32 = 1:u32 << n\n return w\n}')).toEqual([])
   })
 
-  test('a test body settles its variables too', () => {
-    expect(errs(`${fns}test "t" {\n let v = 0\n assert f8(v) == 0\n}`)).toEqual([])
+  test('a named value and the same expression in its place agree', () => {
+    for (const [type, expr] of [['i16', 'a + s'], ['u8', 'a + a'], ['i64', 'c + i'], ['u16', 'min(a, b)'], ['f64', 'sqrt(a)'], ['i32', '1 << c']]) {
+      const sig = `func f(a: u8, s: i8, b: u16, c: u32, i: i32) -> ${type}`
+      expect(errs(`${sig} => ${expr}`)).toEqual([])
+      expect(errs(`${sig} {\n let v = ${expr}\n return v\n}`)).toEqual([])
+    }
+    // (a constant differs by design: named, it is an i32)
+    expect(errs('func f() -> u16 => -(-7)')).toEqual([])
+    expect(errs('func f() -> u16 {\n let v = -7\n return -v\n}')).toEqual(['cannot assign i32 to u16'])
   })
 })
 
