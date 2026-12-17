@@ -51,8 +51,12 @@ function span(node: ohm.Node): Span {
 // A name read as a value: a def declared before it is its value, put in at
 // the name's place; anything else is the name, for the checker.
 function identOrDef(name: string, at: Span): AST.Expr {
+  return inlineDef(name, at) ?? { kind: 'IdentExpr', name, span: at }
+}
+
+function inlineDef(name: string, at: Span): AST.Expr | null {
   const def = currentDefs.get(name) ?? (bodyDepth > 0 ? moduleDefs.get(name) : undefined)
-  if (!def) return { kind: 'IdentExpr', name, span: at } as AST.IdentExpr
+  if (!def) return null
   // Inline the def value, retargeting the span to the identifier's span, and
   // record the place as a use of the def (Module.defUses)
   const clonedValue = cloneExprWithSpan(def.value, at)
@@ -487,7 +491,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   // FuncSignature = ParamList ("->" Type)? | BaseType ("->" Type)?
-  // Uses symmetric input/output design
+  // Only the input declares parameters. The output is an ordinary type.
   // Ohm passes optional elements separately: input, _arrow (optional iter), Type (optional iter)
   FuncSignature_params(input, _arrowOpt, outputOpt): AST.FuncSignature {
     return funcSignature(input, outputOpt, span(this))
@@ -1037,7 +1041,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
   rangedUnsigned(unsignedType, _hash, bound) {
     const name = unsignedType.sourceString as AST.PrimitiveType['name']
     if (/^[0-9]/.test(bound.sourceString)) {
-      return { kind: 'PrimitiveType', name, max: parseInt(bound.sourceString, 10), span: span(this) } as AST.PrimitiveType
+      return { kind: 'PrimitiveType', name, max: BigInt(bound.sourceString), span: span(this) } as AST.PrimitiveType
     }
     return { kind: 'PrimitiveType', name, bound: identOrDef(bound.sourceString, span(bound)), span: span(this) } as AST.PrimitiveType
   },
@@ -1832,7 +1836,8 @@ export const semanticsActions: Record<string, SemanticAction> = {
     return {
       kind: 'Arg',
       name: name.sourceString,
-      value: null,
+      // The value of (n:) is read exactly as the second n in (n: n).
+      value: inlineDef(name.sourceString, span(name)),
       span: span(this),
     } as AST.Arg
   },

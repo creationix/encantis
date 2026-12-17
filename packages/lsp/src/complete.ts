@@ -28,7 +28,7 @@ export interface Source {
 }
 
 const MODULE_KINDS: MetaSymbol['kind'][] = ['func', 'type', 'unique', 'global', 'data', 'def', 'variant'];
-const OWN_KINDS: MetaSymbol['kind'][] = ['param', 'local', 'return', 'typeparam', 'comptime'];
+const OWN_KINDS: MetaSymbol['kind'][] = ['param', 'local', 'typeparam', 'comptime'];
 
 const ITEM_KIND: Record<MetaSymbol['kind'], CompletionItemKind> = {
   func: CompletionItemKind.Function,
@@ -37,7 +37,6 @@ const ITEM_KIND: Record<MetaSymbol['kind'], CompletionItemKind> = {
   global: CompletionItemKind.Variable,
   local: CompletionItemKind.Variable,
   param: CompletionItemKind.Variable,
-  return: CompletionItemKind.Variable,
   data: CompletionItemKind.Constant,
   def: CompletionItemKind.Constant,
   typeparam: CompletionItemKind.TypeParameter,

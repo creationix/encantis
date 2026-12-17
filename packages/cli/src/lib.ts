@@ -178,6 +178,22 @@ export interface LibOptions {
   // The wasm module translated: the release build (the default), binaryen's
   // -Oz (-O), or the unoptimized module (--debug)
   build?: 'release' | 'optimize' | 'debug'
+  // The ranges of each export that has some, by its name: `x: u32#256
+  // (0..255)` (exportRanges)
+  ranges?: ReadonlyMap<string, string>
+}
+
+// The ranges the WAT shows beside each export that has some (reference 7.2),
+// by the export's name: a range in a parameter is a promise the caller keeps.
+export function exportRanges(wat: string): Map<string, string> {
+  const ranges = new Map<string, string>()
+  for (const m of wat.matchAll(/^ {2}\(export "((?:[^"\\]|\\.)*)" \(func [^)]*\)\) ;; (.*)$/gm)) ranges.set(m[1], m[2])
+  return ranges
+}
+
+// The ranges as a list for a comment or the README, one line an export.
+function rangeLines(ranges: ReadonlyMap<string, string> | undefined, prefix: string): string {
+  return [...(ranges ?? [])].map(([name, note]) => `${prefix}${name}: ${note}`).join('\n')
 }
 
 // The command that wrote the library, as the user would type it.
@@ -249,7 +265,7 @@ export function writeLib(wasm: Uint8Array, o: LibOptions): string[] {
   const rt = o.wasm2c.runtime.get('wasm-rt.h')
   const rtText = rt === undefined ? '' : readFileSync(rt, 'utf8')
   const threads = rtText.includes('wasm_rt_init_thread') && rtText.includes('wasm_rt_free_thread')
-  const ffi = ffiFiles(o.name, readFileSync(join(o.outDir, `${o.name}.h`), 'utf8'), threads)
+  const ffi = ffiFiles(o.name, readFileSync(join(o.outDir, `${o.name}.h`), 'utf8'), threads, o.ranges)
   if (!ffi) {
     // A module that had one when written here before, and now takes imports
     for (const ext of ['h', 'c']) rmSync(join(o.outDir, `${o.name}-ffi.${ext}`), { force: true })
@@ -323,6 +339,14 @@ shared library, for example:
 - Android (NDK, each ABI): \`$CC -O2 -shared -fPIC -fvisibility=hidden -o lib${n}.so ${files.join(' ')} -lm\`
 - iOS: compile the same files into the app or a static framework (\`--checks bounds\`)
 - Windows (MSVC): \`cl /O2 /LD /D${n.toUpperCase()}_FFI_DLL ${files.join(' ')} /Fe${n}.dll\` (\`--checks bounds\`)
+` : ''}${o.ranges && o.ranges.size > 0 ? `
+## Ranges
+
+A parameter of a ranged type, \`u32#256\`, takes only the values 0 to 255: the program trusts
+it and checks nothing, so a value outside gives wrong values or a trap (reference 7.2). A
+ranged result is always in its range.
+
+${rangeLines(o.ranges, '- ')}
 ` : ''}
 ## From C
 
@@ -443,7 +467,7 @@ const FFI_OWN = ['new', 'delete', 'trap', 'trap_text', 'memory', 'memory_size', 
 
 // threads: whether the runtime sets up a thread of its own (wasm_rt_init_thread,
 // wabt 1.0.35 and later); an older one is set up on the first thread only.
-export function ffiFiles(name: string, header: string, threads = true): { h: string; c: string } | null {
+export function ffiFiles(name: string, header: string, threads = true, ranges?: ReadonlyMap<string, string>): { h: string; c: string } | null {
   const { prefix: w, exports, memory, imports, skipped, held } = ffiExports(name, header)
   if (imports) return null
   const n = name
@@ -466,7 +490,8 @@ export function ffiFiles(name: string, header: string, threads = true): { h: str
  * without running, so checking once after many calls is enough; delete the
  * instance and make a new one to go on. An instance is
  * used by one thread at a time; ${threads ? 'each thread that calls one is set up for the\n * runtime on its first call' : "this wabt's runtime is set up for the first thread that\n * calls in, and only that one may"}.${skipped.length > 0 ? `\n *\n * Left out (an argument or result that is no number, or more than one
- * result): ${skipped.join(', ')}.` : ''}
+ * result): ${skipped.join(', ')}.` : ''}${ranges && ranges.size > 0 ? `\n *\n * Ranges: an argument outside its range breaks the export's promise, and
+ * the program then gives wrong values or traps (reference 7.2).\n${rangeLines(ranges, ' *   ')}` : ''}
  */
 #ifndef ${n.toUpperCase()}_FFI_H_
 #define ${n.toUpperCase()}_FFI_H_

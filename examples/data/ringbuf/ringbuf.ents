@@ -23,11 +23,12 @@ export func push(value: u8) -> bool {
 }
 
 // Takes the byte at the head, or 0 when the buffer is empty.
-export func pop() -> (value: u8) {
+export func pop() -> u8 {
   return 0 when count == 0
-  value = buf[head]
+  let value = buf[head]
   head = (head + 1) % capacity
   count -= 1
+  return value
 }
 
 // The byte at the head, left in place, or 0 when the buffer is empty.

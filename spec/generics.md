@@ -245,7 +245,7 @@ first(u8#16, ps)
         "type": {
           "kind": "PrimitiveType",
           "name": "u8",
-          "max": 16
+          "max": "16"
         }
       }
     },
@@ -2105,10 +2105,11 @@ A fixed array for `T` makes `[*]mut T` a table (reference 2.5), whose elements a
 data space = mut [0:u8; 4096]
 global top: u32 = 0
 
-func alloc(n: u32) -> (p: u32) {
+func alloc(n: u32) -> u32 {
   top = (top + 7) & 0xFFFFFFF8
-  p = (space as u32) + top
+  let p = (space as u32) + top
   top += n
+  return p
 }
 
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
@@ -2155,10 +2156,11 @@ test "rows packed in place" {
 data space = mut [0:u8; 4096]
 global top: u32 = 0
 
-func alloc(n: u32) -> (p: u32) {
+func alloc(n: u32) -> u32 {
   top = (top + 7) & 0xFFFFFFF8
-  p = (space as u32) + top
+  let p = (space as u32) + top
   top += n
+  return p
 }
 
 type Cells = (cells: [3]i32)
@@ -2200,10 +2202,11 @@ For the rows' addresses, the element is a pointer: `Vec(*[3]i32)` holds pointers
 data space = mut [0:u8; 4096]
 global top: u32 = 0
 
-func alloc(n: u32) -> (p: u32) {
+func alloc(n: u32) -> u32 {
   top = (top + 7) & 0xFFFFFFF8
-  p = (space as u32) + top
+  let p = (space as u32) + top
   top += n
+  return p
 }
 
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
@@ -2938,11 +2941,12 @@ func push(comptime T: type, v: *mut Vec(T), x: T) {
 }
 func get(comptime T: type, v: *Vec(T), i: u32) -> T => v.ptr[i]
 func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[0..v.len]
-func total(comptime T: num, xs: []T) -> (sum: T) {
-  sum = 0 as T
+func total(comptime T: num, xs: []T) -> T {
+  let sum: T = 0 as T
   for x in xs {
     sum += x
   }
+  return sum
 }
 func double(n: u64) -> u64 => n * 2
 
@@ -3319,10 +3323,12 @@ A comptime parameter of an integer type, `comptime n: u32`, is given a number. E
 The number written, inferred from a length, or written as a constant expression: three calls, two instances.
 
 ```ents
-func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
+func sum(comptime n: u32, xs: *[n]u32) -> u32 {
+  let total: u32 = 0
   for i in n {
     total += xs[i]
   }
+  return total
 }
 
 data primes = [2:u32, 3, 5, 7]
@@ -3334,15 +3340,19 @@ export func c() -> u32 => sum(2 + 2, primes)
 ```
 
 ```ents same-wasm
-func sum_4(xs: *[4]u32) -> (total: u32) {
+func sum_4(xs: *[4]u32) -> u32 {
+  let total: u32 = 0
   for i in 4 {
     total += xs[i]
   }
+  return total
 }
-func sum_8(xs: *[8]u32) -> (total: u32) {
+func sum_8(xs: *[8]u32) -> u32 {
+  let total: u32 = 0
   for i in 8 {
     total += xs[i]
   }
+  return total
 }
 
 data primes = [2:u32, 3, 5, 7]
@@ -3613,10 +3623,12 @@ export func a(x: i32) -> i32 => f_3(x)
 `n = 0` is a number like any other: a loop over the elements needs no proof.
 
 ```ents
-func total(comptime n: u32, xs: *[n]u32) -> (t: u32) {
+func total(comptime n: u32, xs: *[n]u32) -> u32 {
+  let t: u32 = 0
   for x in xs {
     t += x
   }
+  return t
 }
 
 data nothing: *[0]u32 = []
@@ -3674,16 +3686,15 @@ func f(comptime n: u32) -> u32 => 0
 comptime parameter 'n' has the name of a def declared in this module
 ```
 
-The name of another parameter, or of a result.
+Two parameters cannot share a name. A field in the returned tuple can have a parameter’s name.
 
 ```ents
 func f(comptime n: u32, n: u32) -> u32 => 0
-func g(comptime n: u32, x: u32) -> (n: u32) { }
+func g(comptime n: u32, x: u32) -> (n: u32, x: u32) => (n:, x:)
 ```
 
 ```errors
 parameter 'n' is declared twice
-result 'n' has the name of the comptime value parameter 'n'
 ```
 
 A run-time parameter as a length.
@@ -3946,10 +3957,12 @@ cannot assign to 'n': it is a comptime value parameter
 `n = 0` where the body needs an index proven: the error of the same function written by hand for 0.
 
 ```ents
-func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
+func sum(comptime n: u32, xs: *[n]u32) -> u32 {
+  let total: u32 = 0
   for i in n {
     total += xs[i]
   }
+  return total
 }
 
 data nothing: *[0]u32 = []
@@ -3964,10 +3977,12 @@ runtime index on *[0]u32 requires 'if let' or '??' (no optional type for u32), i
 A value array held in registers is indexed by constants only.
 
 ```ents
-func total(comptime n: u32, v: [n]u32) -> (s: u32) {
+func total(comptime n: u32, v: [n]u32) -> u32 {
+  let s: u32 = 0
   for i in n {
     s += v[i]
   }
+  return s
 }
 
 export func g(v: [4]u32) -> u32 => total(v)

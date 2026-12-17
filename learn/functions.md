@@ -35,12 +35,13 @@ WebAssembly functions can return several values, and so can Encantis functions. 
 func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
 
 func minmax(xs: []i32) -> (lo: i32, hi: i32) {
-  lo = xs[0] ?? 0
-  hi = lo
+  let lo = xs[0] ?? 0
+  let hi = lo
   for x in xs {
     lo = min(lo, x)
     hi = max(hi, x)
   }
+  return (lo, hi)
 }
 
 test "several results" {
@@ -53,20 +54,21 @@ test "several results" {
 
 No memory is involved. `divmod` returns two `i32`s on the WebAssembly stack, and the caller pops them into two locals.
 
-## Named results
+The names in `-> (q: u32, r: u32)` belong to the tuple. A caller can use `divmod(17, 5).q`. Inside `minmax`, the two `let` statements declare the variables the loop updates.
 
-When the results have names, they're variables of the function. Each starts at zero, and whatever they hold when the function ends is returned. `minmax` above works that way: it sets `lo` and `hi`, and has no `return`. A `return` with no value returns them as they are, and a `return` with a value returns that instead.
+## Early returns
+
+In a block, use `return` wherever the answer is ready. A final expression on its own would be discarded. Here the loop returns the index as soon as it finds a zero byte.
 
 ```ents
-// The index of the first zero byte, or the length when there is none.
-func strlen(s: []u8) -> (n: u32) {
-  for b in s {
-    return when b == 0
-    n += 1
+func strlen(s: []u8) -> u32 {
+  for i, b in s {
+    return i when b == 0
   }
+  return s.len
 }
 
-test "named results" {
+test "early returns" {
   assert strlen("abc") == 3
   assert strlen(&[104, 105, 0, 33]) == 2
 }

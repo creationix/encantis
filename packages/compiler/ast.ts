@@ -110,8 +110,7 @@ export interface TypeFuncDecl extends BaseNode {
   body: Type
 }
 
-// Function signature with symmetric input/output design
-// Input and output can both be any Type (including CompositeType for tuples)
+// A signature declares its parameters and gives a result type.
 export interface FuncSignature extends BaseNode {
   kind: 'FuncSignature'
   input: Type   // The input type (tuple, single type, or void)
@@ -670,7 +669,7 @@ export interface PrimitiveType extends BaseNode {
     | 'f32'
     | 'f64'
     | 'bool'
-  max?: number
+  max?: bigint
   // A bound written as a name or an expression (u32#n, u32#(n + 1)), for the
   // checker to compute; a bound written in digits is `max`.
   bound?: Expr

@@ -4,7 +4,7 @@ Programs the checker accepts or rejects. An `ents` block with no rule is a whole
 
 ## Returns
 
-A block body with an unnamed result has to return on every path.
+A block body with a result has to return on every path.
 
 ```ents
 func sign(x: i32) -> i32 {
@@ -13,7 +13,7 @@ func sign(x: i32) -> i32 {
 ```
 
 ```errors
-function 'sign' can reach its end without returning a value
+a block body returns with 'return x'; for a single expression write '=> x'
 ```
 
 An `if` whose every branch returns, or a loop with no `break`, counts as returning.
@@ -32,16 +32,13 @@ func first_over(limit: i32) -> i32 {
 }
 ```
 
-Named results are returned as they're set, so falling off the end is fine.
+The names in a tuple result are fields.
 
 ```ents
-func divmod(a: u32, b: u32) -> (q: u32, r: u32) {
-  q = a / b
-  r = a % b
-}
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
 ```
 
-A bare `return` hands back named results as they are set. With an unnamed result it has nothing to return.
+Only a function without a result can use a bare `return`.
 
 ```ents
 func sign(x: i32) -> i32 {
@@ -57,10 +54,9 @@ return needs a value: the function returns i32
 ```
 
 ```ents
-func clamp(x: i32) -> (r: i32) {
-  r = x
-  return when x >= 0
-  r = 0
+func clamp(x: i32) -> i32 {
+  return x when x >= 0
+  return 0
 }
 
 func log(x: i32) {
@@ -68,15 +64,15 @@ func log(x: i32) {
 }
 ```
 
-A trailing value supplies the named results in order, whatever its own fields are called, and so does an expression body. Each has to fit the result it fills: a literal's elements widen, but the fields of a value that already exists do not.
+A returned value supplies the fields in order, whatever its own fields are called, and so does an expression body. Each has to fit the result it fills: a literal's elements widen, but the fields of a value that already exists do not.
 
 ```ents
 func pair(n: u32) -> (u32, u32) => (n, n + 1)
 
-func a(n: u32) -> (lo: u32, hi: u32) { pair(n) }
-func b(n: u16) -> (lo: u64, hi: f64) { (n, n) }
+func a(n: u32) -> (lo: u32, hi: u32) { return pair(n) }
+func b(n: u16) -> (lo: u64, hi: f64) { return (n, n) }
 func c(n: u16) -> (lo: u64, hi: f64) => (n, n)
-func d(n: i32) -> (r: i64) => n
+func d(n: i32) -> i64 => n
 func e(n: u32) -> (lo: u32, hi: u32) => pair(n)
 func f(n: u32) -> (hi: u32, lo: u32) => e(n)
 func g(n: u32, c: bool) -> (lo: u32, hi: u32) => if c { pair(n) } else { (0, 0) }
@@ -85,9 +81,9 @@ func g(n: u32, c: bool) -> (lo: u32, hi: u32) => if c { pair(n) } else { (0, 0) 
 ```ents
 func pair(n: u32) -> (u32, u32) => (n, n + 1)
 
-func a(n: u32) -> (lo: u64, hi: u64) { pair(n) }
-func b(n: u32) -> (lo: u32, hi: u32) { n }
-func c(x: f64) -> (r: i64) => x
+func a(n: u32) -> (lo: u64, hi: u64) { return pair(n) }
+func b(n: u32) -> (lo: u32, hi: u32) { return n }
+func c(x: f64) -> i64 => x
 func d(n: u32) -> (lo: u64, hi: u64) => pair(n)
 func e(n: u32) -> (lo: u32, hi: u32, top: u32) => pair(n)
 ```
@@ -993,7 +989,7 @@ defer takes a call: defer f(x)
 
 ## Variables of a loop and an if let
 
-A variable that a `for` or an `if let` binds is seen in its body only, and never has the name of a variable seen where it is written: it neither hides a variable nor changes one. That is a parameter, a named result, a `let` before it in its block or a block around it, a variable of a loop or `if let` around it, a global, or a `def` or `data` block, whose name stands for a value wherever it is written.
+A variable that a `for` or an `if let` binds is seen in its body only, and never has the name of a variable seen where it is written: it neither hides a variable nor changes one. That is a parameter, a `let` before it in its block or a block around it, a variable of a loop or `if let` around it, a global, or a `def` or `data` block, whose name stands for a value wherever it is written.
 
 ```ents
 global g: u32 = 1
@@ -1013,7 +1009,7 @@ func count(n: u32) -> u32 {
 }
 
 func filled() -> (n: u32) {
-  for n in 3 { }
+  return (n: 0)
 }
 
 func nested() {
@@ -1062,7 +1058,6 @@ func other(p: ?*u32) -> f64 {
 ```errors
 'c' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 6:7)
 'n' is already declared: a loop variable cannot reuse the name of a parameter (first declared at 11:12)
-'n' is already declared: a loop variable cannot reuse the name of a named result (first declared at 17:19)
 'i' is already declared: a loop variable cannot reuse the name of a loop variable in scope (first declared at 22:7)
 'i' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 28:7)
 'v' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 36:7)
@@ -2202,10 +2197,12 @@ data grid: *Grid = [[1, 2, 3], [4, 5, 6]]
 data spare = mut [0:i32, 0, 0]
 
 func at(g: *Grid, i: u32, j: u32) -> i32 => if let r = &g[i] { r[j] ?? -1 } else { -2 }
-func total(g: *Grid) -> (n: i32) {
+func total(g: *Grid) -> i32 {
+  let n: i32 = 0
   for row in g {
     n += row[0] + row[1] + row[2]
   }
+  return n
 }
 func second(g: *Grid) -> i32 => (&g[1]).*[0]
 func last(r: *Row) -> i32 => r[r.len - 1]
@@ -2232,10 +2229,12 @@ data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
 data spare = mut [0:i32, 0, 0]
 
 func at(g: *[2][3]i32, i: u32, j: u32) -> i32 => if let r = &g[i] { r[j] ?? -1 } else { -2 }
-func total(g: *[2][3]i32) -> (n: i32) {
+func total(g: *[2][3]i32) -> i32 {
+  let n: i32 = 0
   for row in g {
     n += row[0] + row[1] + row[2]
   }
+  return n
 }
 func second(g: *[2][3]i32) -> i32 => (&g[1]).*[0]
 func last(r: *[3]i32) -> i32 => r[r.len - 1]
@@ -2770,23 +2769,23 @@ sqrt requires a float type, got i64
 max requires a numeric type, got bool
 ```
 
-`clz`, `ctz` and `popcnt` take an `i32`, `u32`, `i64` or `u64` and return a `u8`, which widens to any integer type.
+`clz`, `ctz` and `popcnt` take an integer of up to 64 bits, signed or not, and return a `u8`, which widens to any integer type. A `u8`, `u16`, `i8` or `i16` is counted in 32 bits, extended as arithmetic extends it.
 
 ```ents
 func leading(x: u32) -> u8 => clz(x)
 func ones(x: u64) -> u32 => popcnt(x)
 func strip(x: u64) -> u64 => x >> ctz(x)
+func byte(x: u8) -> u8 => clz(x) - 24
+func signed(x: i16) -> u8 => popcnt(x)
 ```
 
 ```ents
-func f(x: u8) -> u8 => clz(x)
 func g(x: u128) -> u8 => popcnt(x)
 func h(x: f64) -> u8 => ctz(x)
 ```
 
 ```errors
-clz requires i32, u32, i64 or u64, got u8
-popcnt requires i32, u32, i64 or u64, got u128
+popcnt requires an integer of at most 64 bits, got u128
 ctz requires an integer type, got f64
 ```
 

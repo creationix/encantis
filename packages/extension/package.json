@@ -185,9 +185,6 @@
           "parameter.input": [
             "variable.parameter.input.encantis"
           ],
-          "parameter.output": [
-            "variable.parameter.output.encantis"
-          ],
           "variable": [
             "variable.other.local.encantis"
           ],

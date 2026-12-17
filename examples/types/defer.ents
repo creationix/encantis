@@ -1,5 +1,4 @@
-// Edge cases for defer: a call's arguments, a break in a loop, and named
-// results set by a trailing value.
+// Deferred calls run after the return value is computed.
 
 global g: i32 = 0
 
@@ -24,10 +23,10 @@ export func loop_break() -> i32 {
   return g
 }
 
-export func named() -> (r: i32) {
+export func named() -> i32 {
   g = 0
   defer cleanup()
-  42
+  return 42
 }
 
 test "a deferred call reads its arguments when it runs" {
@@ -40,7 +39,7 @@ test "break in a loop leaves only the loop" {
   assert g == 1
 }
 
-test "a trailing value sets named results before defers run" {
+test "a return preserves its value across cleanup" {
   assert named() == 42
   assert g == 1
 }

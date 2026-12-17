@@ -132,6 +132,27 @@ const specFiles = (await readdir(dir)).filter(f => f.endsWith('.md') && f !== 'R
 // reference's, so that what they show stays what the compiler does.
 const pages = async (folder: string) =>
   (await readdir(join(dir, '..', folder))).filter(f => f.endsWith('.md')).sort().map(f => `${folder}/${f}`)
+// Exercise the published examples themselves, including the generic instance
+// and the README's imports from the library.
+for (const [file, declaration, assertion] of [
+  ['docs/grammar.md', 'func sum(comptime', 'sum(&[2:u32, 3, 4]) == 9'],
+  ['docs/grammar.md', 'func sum(arr:', 'sum(&[2:i32, -3, 4]) == 3'],
+  ['lib/README.md', 'export func total(', 'total(0) == 0 && total(5) == 10'],
+]) {
+  test(`${file} runs the example with ${declaration}`, async () => {
+    const sections = readSpec(await readText(join(dir, '..', file)), false)
+    const block = sections.flatMap(s => s.blocks).find(b => b.content.includes(declaration))
+    if (!block) throw new Error(`Missing example with ${declaration}`)
+    const source = block.content.replaceAll('../lib/', './')
+    const library = file === 'lib/README.md' ? {
+      'vec.ents': await readText(join(dir, '../lib/vec.ents')),
+      'stack.ents': await readText(join(dir, '../lib/stack.ents')),
+    } : undefined
+    const result = await runTestsOfSource(`${source}\ntest "sum" { assert ${assertion} }`, library)
+    expect(result.failed).toEqual([])
+  })
+}
+
 const specs = [
   ...specFiles.map(file => ({ name: file, path: join(dir, file), regionsOnly: false })),
   { name: 'docs/encantis.md', path: join(dir, '../docs/encantis.md'), regionsOnly: true },

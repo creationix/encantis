@@ -51,8 +51,6 @@ export interface CodegenContext {
   nameMap: Map<string, string>
   // Track whether __mul_hi helper is needed
   needsMulHi?: boolean
-  // Named return locals for early return statements
-  namedReturnLocals: string[]
   // Total data section size in bytes (for sizeof(data))
   dataSectionSize?: number
   // When true, asserts call $__assert_fail with source offset
@@ -145,7 +143,6 @@ function createContext(checkResult: TypeCheckResult, literalRefs: Map<number, { 
     literalRefs,
     indent: 0,
     nameMap: nameMap ?? new Map(),
-    namedReturnLocals: [],
     dataSectionSize,
     calls: checkResult.calls,
     fieldOrder: checkResult.fieldOrder,
@@ -738,13 +735,18 @@ function narrowConversion(inner: Narrow, from: ResolvedType, to: ResolvedType): 
   if (isFloat(from)) {
     return { wat: `(i32.trunc_${typeToWasmSingle(from)}_${isSigned(to) ? 's' : 'u'} ${inner.wat})`, clean: false }
   }
+  // A ranged value the target holds whole is one of its values already, in
+  // the low bits it keeps: nothing to mask (2.10). A u64#256 wraps to a u8.
+  const f = unwrap(from)
+  const t = unwrap(to)
+  const held = f.kind === 'primitive' && t.kind === 'primitive' && RT.holdsRange(t, f)
   const fromWide = wideIntParts(from)
   if (fromWide > 0) {
     // Narrowing keeps the low limb: drop the others off the top of the stack.
-    return { wat: `${inner.wat} ${Array(fromWide - 1).fill('(drop)').join(' ')} (i32.wrap_i64)`, clean: false }
+    return { wat: `${inner.wat} ${Array(fromWide - 1).fill('(drop)').join(' ')} (i32.wrap_i64)`, clean: held }
   }
-  if (typeToWasmSingle(from) === 'i64') return { wat: `(i32.wrap_i64 ${inner.wat})`, clean: false }
-  return { wat: inner.wat, clean: inner.clean && fitsNarrow(from, name) }
+  if (typeToWasmSingle(from) === 'i64') return { wat: `(i32.wrap_i64 ${inner.wat})`, clean: held }
+  return { wat: inner.wat, clean: inner.clean && (held || fitsNarrow(from, name)) }
 }
 
 
@@ -3790,12 +3792,6 @@ export function stmtToWat(stmt: AST.Statement, ctx: CodegenContext): string {
   }
 }
 
-// Whether an expression leaves at least one value on the stack.
-function exprHasValue(expr: AST.Expr, ctx: CodegenContext): boolean {
-  const t = lookupExprType(expr, ctx)
-  return !!t && t.kind !== 'void' && typeToWasm(t).length > 0
-}
-
 // An expression evaluated for its effect, dropping any result.
 function discardedExprToWat(expr: AST.Expr, ctx: CodegenContext): string {
   // A call that assigns captured variables back, as a statement: no block
@@ -4055,25 +4051,10 @@ function returnToWat(stmt: AST.ReturnStmt, ctx: CodegenContext): string {
   // deferred expressions have run (N25, N27).
   const writesBack = ctx.writesBack ? `${ctx.writesBack} ` : ''
   const run = `${deferred ? `${deferred} ` : ''}${writesBack}`
-  // Named results are read after the deferred expressions have run, at
-  // every exit (5.3): a bare return reads them as the end of the body does,
-  // and `return value` stores its value in them by position first. With no
-  // deferred expression to see them, the value is returned as it is.
-  const named = ctx.namedReturnLocals?.length > 0 ? `${ctx.namedReturnLocals.join(' ')} ` : ''
-  const bare = `${deferred ? `${deferred} ` : ''}${named}${writesBack}(return)`
-  const valued = (): string => {
-    const value = exprToWat(stmt.value as AST.Expr, ctx)
-    if (!named || !deferred) return `${value} ${run}(return)`
-    const stores = [...ctx.namedReturnLocals].reverse().map((get) => get.replace('(local.get ', '(local.set ')).join(' ')
-    return `${value} ${stores} ${bare}`
-  }
-
-  if (stmt.when) {
-    const cond = exprToWat(stmt.when, ctx)
-    return `(if ${cond} (then ${stmt.value ? valued() : bare}))`
-  }
-
-  return stmt.value ? valued() : bare
+  const cond = stmt.when && exprToWat(stmt.when, ctx)
+  const value = stmt.value ? `${exprToWat(stmt.value, ctx)} ` : ''
+  const exit = `${value}${run}(return)`
+  return cond ? `(if ${cond} (then ${exit}))` : exit
 }
 
 // Emits code that runs more than once where it stands, outside a loop's
@@ -4384,10 +4365,7 @@ function continueToWat(stmt: AST.ContinueStmt, ctx: CodegenContext): string {
 
 // === Body/Block Codegen ===
 
-// tailLocals: for a function body with named results, a trailing expression
-// with a value is stored into these locals (before the defers run) instead of
-// being dropped.
-function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false, loop = false, tailLocals?: string[]): string {
+function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false, loop = false): string {
   // Each block collects its own deferred expressions and runs them, newest
   // first, when control falls off its end (after a value, which stays on the stack).
   // An arrow body has no defers of its own but still marks a loop body, so
@@ -4408,16 +4386,8 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     }
     // A terminating prefix has no tail value, even with more source
     // statements after it. Mark that stack polymorphism for wasm as well.
-    if ((valueContext || tailLocals?.length) && blockTerminates(body.stmts, ctx)) {
+    if (valueContext && blockTerminates(body.stmts, ctx)) {
       return [...body.stmts.map(s => stmtToWat(s, ctx)), '(unreachable)'].join('\n')
-    }
-    const tail = tailLocals?.length ? body.stmts.at(-1) : undefined
-    if (tailLocals && tail?.kind === 'ExpressionStmt' && exprHasValue(tail.expr, ctx)) {
-      const out = body.stmts.slice(0, -1).map((s) => stmtToWat(s, ctx))
-      out.push(exprToWat(tail.expr, ctx))
-      for (let i = tailLocals.length - 1; i >= 0; i--) out.push(`(local.set $${tailLocals[i]})`)
-      out.push(deferredToWat(ctx, 1))
-      return out.filter(Boolean).join('\n')
     }
     if (!valueContext || body.stmts.length === 0) {
       const out = body.stmts.map((s) => stmtToWat(s, ctx))
@@ -4520,7 +4490,7 @@ function funcToWatOnce(
   // variable's locals are. The body names it as the variable it is; one that
   // reaches it through an instance's comptime parameter has no name there.
   // Each is its own owner (the variable's identity, N30): a variable of the
-  // same name in the body (a generic's parameter, named result, let or loop
+  // same name in the body (a generic's parameter, let or loop
   // variable, or another function's capture) never shares its register, and
   // the later claim takes a prefixed name (`$_1_n`).
   ctx.captureRegs = new Map()
@@ -4532,7 +4502,7 @@ function funcToWatOnce(
     ctx.params.set(v.name, names)
   }
 
-  // Flatten returns and add named returns as locals. The variables written
+  // Flatten returns. The variables written
   // are results after its own.
   const ownReturnTypes = funcType.type.returns.flatMap((r) => typeToWasm(r.type))
   const writes = captured?.writes ?? []
@@ -4543,23 +4513,6 @@ function funcToWatOnce(
   // Collect locals from body
   const locals = collectLocals(decl.body, ctx, checkResult)
 
-  // Add named returns as locals (they can be assigned in the body)
-  const namedReturns: { name: string; types: string[] }[] = []
-  for (const ret of funcType.type.returns) {
-    if (ret.name) {
-      // Its parts are named the way params and lets are flattened (tuple
-      // field names, ptr/len for slices), so member access finds them.
-      ctx.locals.set(ret.name, claimLocals(ctx, ret.name, ret.type, locals, true))
-      namedReturns.push({ name: ret.name, types: typeToWasm(ret.type) })
-    }
-  }
-  // A named result starts at zero, none for an optional (reference 3.4)
-  // Make named return locals available for early return statements
-  ctx.namedReturnLocals = namedReturns.flatMap(r => {
-    const localNames = ctx.locals.get(r.name)
-    return localNames ? localNames.map(n => `(local.get $${n})`) : []
-  })
-
   // Deduplicate: skip locals that collide with params or earlier locals
   const seen = new Set<string>()
   for (const [, names] of ctx.params) for (const n of names) seen.add(n)
@@ -4568,35 +4521,14 @@ function funcToWatOnce(
     seen.add(l.name)
     return true
   })
-  // Generate body. With named results, a trailing expression with a value
-  // supplies them; a trailing if, loop or void call leaves the named locals as
-  // set.
-  const tailLocals = namedReturns.flatMap(r => ctx.locals.get(r.name) ?? [])
-  // An expression body is the function's result.
-  const body = decl.body.kind === 'ArrowBody' ? bodyToWat(decl.body, ctx, true) : bodyToWat(decl.body, ctx, false, false, tailLocals)
-
-  // Generate epilogue: push named returns onto stack. An expression body's
-  // value is the result already.
-  let epilogue = ''
-  if (namedReturns.length > 0 && decl.body.kind !== 'ArrowBody') {
-    const returnGets = namedReturns.flatMap((r) => {
-      const localNames = ctx.locals.get(r.name)
-      if (localNames) {
-        return localNames.map((n) => `(local.get $${n})`)
-      }
-      return []
-    })
-    epilogue = returnGets.join('\n  ')
-  }
-
-  // A block body with unnamed results returns on every path (the checker
-  // ensures it), so its end is unreachable; say so for the wasm validator,
-  // which can't tell that a loop with no break never falls through.
-  if (decl.body.kind === 'Block' && namedReturns.length === 0 && ownReturnTypes.length > 0) {
-    epilogue = '(unreachable)'
-  } else if (ctx.writesBack) {
-    // The variables written, after its own results (N25)
-    epilogue = epilogue ? `${epilogue}\n  ${ctx.writesBack}` : ctx.writesBack
+  const body = bodyToWat(decl.body, ctx, decl.body.kind === 'ArrowBody')
+  // A block returning a value cannot fall through. Tell the wasm validator,
+  // which cannot tell that a loop without a break never falls through.
+  // A nested block with only captured writes can fall through. Lower that
+  // exit like an explicit return of those variables in a lifted function.
+  let epilogue = ctx.writesBack
+  if (decl.body.kind === 'Block' && returnTypes.length > 0) {
+    epilogue = ownReturnTypes.length ? '(unreachable)' : `${ctx.writesBack} (return)\n  (unreachable)`
   }
 
   // What a host passes is checked where it comes in, in the function it
@@ -4728,14 +4660,14 @@ function nestedToWat(
 // for one name: a struct `a` with a field `x` and a variable `a_x`, or two
 // `if let` bindings of one name and different types. A name goes to the
 // first variable that asks for it in the function (params, then the body in
-// order, then named results), and is shared only by another variable of the
+// order), and is shared only by another variable of the
 // same name whose part there has the same wasm type, as the variables of two
 // loops of `i` are. Any other variable gets all its names with a prefix,
 // `_1_`, `_2_`, ...: no identifier starts with `_`, and the compiler's own
 // locals start with `__`. So the names depend on the function alone.
 // `locals` gets a declaration for each name that is new. With `plainIfOne`,
 // a value of one wasm value is the variable's own name even where it is a
-// part (a struct of one field), as a `let`, an `if let` and a named result
+// part (a struct of one field), as a `let` and an `if let`
 // have always named it.
 //
 // An `if let` binding shares a name only with another `if let` binding
@@ -5705,7 +5637,8 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
     const funcName = watName ?? ctx.nameMap.get(name) ?? name
     const wrapper = wrappers && !isSourceImport(moduleName) && sym?.kind === 'func' ? hostWrapper(funcName, sym.type.params.map((p) => p.type), sym.type.returns.map((r) => r.type)) : null
     if (wrapper) wrappers?.push(wrapper.wat)
-    return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${wrapper?.inner ?? funcName} ${paramsStr} ${resultsStr}))`
+    const note = !isSourceImport(moduleName) && sym?.kind === 'func' ? rangesNote(sym.type.params, sym.type.returns) : ''
+    return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${wrapper?.inner ?? funcName} ${paramsStr} ${resultsStr}))${note}`
   }
 
   if (imp.kind === 'ImportGlobal') {
@@ -5770,6 +5703,25 @@ function constantToWat(value: ComptimeValue, type: ResolvedType, ctx: CodegenCon
   return `(${wt}.const ${isSigned(type) ? BigInt.asIntN(bits, value.value) : BigInt.asUintN(bits, value.value)})`
 }
 
+// The ranges among what crosses to or from the host, for the WAT to show
+// beside an export or an import (7.2): ` ;; x: u32#256 (0..255), result:
+// u32#16 (0..15)`, or '' where nothing is ranged. A range in an export's
+// parameter or an import's result is a promise the host keeps; one in an
+// export's result, a promise Encantis keeps.
+export function rangesNote(params: readonly RT.ResolvedField[], returns: readonly RT.ResolvedField[]): string {
+  const notes: string[] = []
+  const walk = (type: ResolvedType, path: string): void => {
+    const t = unwrap(type)
+    if (t.kind === 'primitive' && t.max !== undefined) notes.push(`${path}: ${RT.typeToString(t)} (0..${t.max - 1n})`)
+    else if (t.kind === 'tuple') {
+      for (const [i, f] of t.fields.entries()) walk(f.type, `${path}.${f.name ?? i}`)
+    } else if (t.kind === 'array' && RT.isValueArray(t)) walk(t.element, `${path}[*]`)
+  }
+  for (const [i, p] of params.entries()) walk(p.type, p.name ?? `${i}`)
+  for (const [i, r] of returns.entries()) walk(r.type, r.name ?? (returns.length === 1 ? 'result' : `result.${i}`))
+  return notes.length > 0 ? ` ;; ${notes.join(', ')}` : ''
+}
+
 function exportToWat(decl: AST.ExportDecl, ctx: CodegenContext): string {
   const name = decl.name
   const item = decl.item
@@ -5780,7 +5732,8 @@ function exportToWat(decl: AST.ExportDecl, ctx: CodegenContext): string {
     // Through the function that checks what the host passes, where there is one
     const sym = ctx.funcSyms?.get(item) ?? ctx.symbols.get(funcName)
     const checked = sym?.kind === 'func' && entryWrapper(watName, sym.type.params.map((p) => p.type), []) !== null
-    return `  (export ${watString(name)} (func $${watName}${checked ? '%entry' : ''}))`
+    const note = sym?.kind === 'func' ? rangesNote(sym.type.params, sym.type.returns) : ''
+    return `  (export ${watString(name)} (func $${watName}${checked ? '%entry' : ''}))${note}`
   }
 
   if (item.kind === 'GlobalDecl') {

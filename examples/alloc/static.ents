@@ -13,10 +13,11 @@ global cursor: u32 = 0
 
 // Reserves size bytes: their offset into buf, or no_room. cursor is never
 // past buf.len, so buf.len - cursor does not wrap, where cursor + size can.
-export func reserve(size: u32) -> (offset: u32) {
+export func reserve(size: u32) -> u32 {
   return no_room when size > buf.len - cursor
-  offset = cursor
+  let offset = cursor
   cursor += size
+  return offset
 }
 
 // Frees every reservation.

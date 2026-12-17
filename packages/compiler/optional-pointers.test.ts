@@ -88,7 +88,7 @@ describe('a ?[]T', () => {
       memory 1
       export func none_words() -> ?[]u8 => none
       export func is_none(s: ?[]u8) -> bool => s == none
-      export func named() -> (s: ?[]u8, t: []u8) { }
+      export func named() -> (s: ?[]u8, t: []u8) => (none, (0 as [*]u8, 0))
       export func same(a: ?[]u8, b: ?[]u8) -> bool => a == b
     `)
     expect(x.none_words()).toEqual([0, 0])
@@ -258,8 +258,8 @@ describe('found in review', () => {
     expect(errorsOf('func f(p: ?*u8) -> u32 => p as u32')).toEqual(["cannot cast ?*u8 to u32: it may be none — resolve it with 'if let' or '??' first"])
   })
 
-  test('a named ?[]T result that is a parameter starts as the parameter, a cast none in a struct global is constant, and a u128 is aligned to 16', async () => {
-    const x = await run('export func f(s: ?[]u8) -> (s: ?[]u8) { }\nglobal g: (p: ?*u8, x: u8) = (none as ?*u8, 1)\nexport func h() -> bool => g.p == none && g.x == 1')
+  test('an optional slice passes through unchanged, a cast none in a struct global is constant, and a u128 is aligned to 16', async () => {
+    const x = await run('export func f(s: ?[]u8) -> ?[]u8 => s\nglobal g: (p: ?*u8, x: u8) = (none as ?*u8, 1)\nexport func h() -> bool => g.p == none && g.x == 1')
     expect(x.f(8, 2)).toEqual([8, 2])
     expect(x.h()).toBe(1)
     expect(errorsOf('data a @ 8 = 0:u128')).toEqual(['cannot place a at 8: a u128 is aligned to 16 bytes'])

@@ -58,9 +58,9 @@ export const BUILTIN_DOCS: Record<string, string> = {
   min: 'Minimum of two values (all numeric types).',
   max: 'Maximum of two values (all numeric types).',
   copysign: 'Copy sign of y to x (f32/f64).',
-  clz: 'Count leading zeros (i32/i64/u32/u64).',
-  ctz: 'Count trailing zeros (i32/i64/u32/u64).',
-  popcnt: 'Population count - number of 1 bits (i32/i64/u32/u64).',
+  clz: 'Count leading zeros, in 32 or 64 bits (an integer of up to 64 bits; u8/i16 are counted in 32).',
+  ctz: 'Count trailing zeros, in 32 or 64 bits (an integer of up to 64 bits; u8/i16 are counted in 32).',
+  popcnt: 'Population count - number of 1 bits, in 32 or 64 bits (an integer of up to 64 bits; i8/i16 sign-extended).',
   mul_hi: 'High 64 bits of the 128-bit product of two u64.',
 };
 

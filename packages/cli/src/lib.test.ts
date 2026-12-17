@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test'
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CHECKS, type Checks, checksDefines, ffiExports, ffiFiles, findWasm2c, LibError, libName, sources, uncheckMemory } from './lib'
+import { CHECKS, type Checks, checksDefines, exportRanges, ffiExports, ffiFiles, findWasm2c, LibError, libName, sources, uncheckMemory } from './lib'
 
 const CLI = join(import.meta.dir, 'cli.ts')
 
@@ -160,8 +160,10 @@ const DEMO = `export memory
 
 data table = [3:u32, 1, 4, 1, 5, 9, 2, 6]
 
-export func sum() -> (t: u32) {
+export func sum() -> u32 {
+  let t: u32 = 0
   for x in table { t += x }
+  return t
 }
 
 export func at(i: u32) -> u32 => table[i] ?? 0
@@ -270,6 +272,13 @@ u32 w2c_demo_long0x2Dname(w2c_demo*, u64);
     expect(files?.h).toContain('DEMO_FFI_API double demo_scale(demo_ffi* p, double a0, uint32_t a1);')
     expect(files?.h).toContain('result): canvas, draw.')
     expect(files?.c).toContain('if (p->trap == WASM_RT_TRAP_NONE) r = w2c_demo_scale(&p->m, a0, a1);')
+  })
+
+  test('the ranges the WAT shows are written in the FFI header, for each export that has some', () => {
+    const ranges = exportRanges('  (export "scale" (func $scale)) ;; n: u32#8 (0..7)\n  (export "sum" (func $sum))\n')
+    expect([...ranges]).toEqual([['scale', 'n: u32#8 (0..7)']])
+    expect(ffiFiles('demo', HEADER, true, ranges)?.h).toContain(' * Ranges: an argument outside its range breaks the export\'s promise, and\n * the program then gives wrong values or traps (reference 7.2).\n *   scale: n: u32#8 (0..7)\n */')
+    expect(ffiFiles('demo', HEADER)?.h).not.toContain('Ranges')
   })
 
   test("a wabt without wasm_rt_init_thread is set up on the first thread only", () => {

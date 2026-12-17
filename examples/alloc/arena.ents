@@ -28,10 +28,11 @@ export func arena_init(size: u32) {
 // size bytes of the arena: their offset into the heap, or no_room when they do
 // not fit in what is left of the chunk. cursor is never past chunk_size, so
 // chunk_size - cursor does not wrap, where cursor + size can.
-export func arena_alloc(size: u32) -> (ptr: u32) {
+export func arena_alloc(size: u32) -> u32 {
   return no_room when size > chunk_size - cursor
-  ptr = chunk_ptr + cursor
+  let ptr = chunk_ptr + cursor
   cursor += size
+  return ptr
 }
 
 // Frees every allocation; the arena keeps its chunk.

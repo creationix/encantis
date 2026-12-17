@@ -21,7 +21,7 @@ export interface RenamePlan {
   // func add`): there the name it is exported by is written, so that the
   // module's exports stay as they are (`export "add" func plus`).
   exports: number[];
-  // Where the name is a field's (a struct's, a named result's), where the
+  // Where the name is a field's, where the
   // module declares it: other modules may name it too
   field: number | null;
 }

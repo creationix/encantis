@@ -80,17 +80,21 @@ A parameter is a variable like any other: `gcd` changes `a` and `b`, and `digits
 `for i in n` runs its body `n` times, with `i` going from 0 to `n - 1`. There's no range form like `2..10`: count from zero and add the start.
 
 ```ents
-func squares(n: u32) -> (sum: u32) {
+func squares(n: u32) -> u32 {
+  let sum: u32 = 0
   for i in n {
     sum += i * i
   }
+  return sum
 }
 
 // The sum of the numbers from lo up to hi, hi left out.
-func span(lo: i32, hi: i32) -> (t: i32) {
+func span(lo: i32, hi: i32) -> i32 {
+  let t: i32 = 0
   for k in hi - lo {
     t += lo + k as i32
   }
+  return t
 }
 
 test "counting" {

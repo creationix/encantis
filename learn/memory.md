@@ -75,8 +75,10 @@ test "through a pointer" {
 A slice, `[]T`, is a pointer and a length, held in two registers. `.len` is its length, and a pointer to an array is accepted wherever a slice is wanted. A slice is how a function takes "some bytes" or "some numbers" without caring where they came from.
 
 ```ents
-func sum(xs: []u32) -> (total: u32) {
+func sum(xs: []u32) -> u32 {
+  let total: u32 = 0
   for x in xs { total += x }
+  return total
 }
 
 data weights = [3:u32, 1, 4, 1, 5]
