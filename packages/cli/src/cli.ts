@@ -4,7 +4,7 @@ import { parse } from '@encantis/compiler/parser'
 import { typecheck, typecheckProgram, type ProgramCheckResult, type TypeCheckResult } from '@encantis/compiler/checker'
 import type { Module } from '@encantis/compiler/ast'
 import { buildMeta } from '@encantis/compiler/meta'
-import { BuildError, moduleToWat, programToWat, programToWatWithTests } from '@encantis/compiler/codegen'
+import { BuildError, type HostItem, moduleToWat, programToWat, programToWatWithTests } from '@encantis/compiler/codegen'
 import { getSourceImports, loadModule } from '@encantis/compiler/loader'
 import { bigintReplacer } from '@encantis/compiler/utils'
 import { formatEncantis } from '@encantis/compiler/formatter'
@@ -15,7 +15,7 @@ import { wholeName } from '@encantis/compiler/scan'
 import { createTestHost } from '@encantis/compiler/test-host'
 import { basename, join, resolve } from 'node:path'
 import wabt from 'wabt'
-import { CHECKS, type Checks, exportRanges, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
+import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
 import { BINARYEN_VERSION, brotliSize, gzipSize, OptimizeError, type OptimizeMode, optimizeWasm, watToWasm } from './wasm'
 
 type WabtModule = ReturnType<Awaited<ReturnType<typeof wabt>>['parseWat']>
@@ -361,7 +361,9 @@ switch (command) {
       process.exit(1)
     }
 
-    const wat = orBuildError(() => programToWat(load.modules, check.results, entryPath), load.modules, entryPath)
+    // The exports and imports with ranges in them, for lib's README and FFI header
+    const hosts: HostItem[] = []
+    const wat = orBuildError(() => programToWat(load.modules, check.results, entryPath, { hosts }), load.modules, entryPath)
     if (wat === null) process.exit(1)
 
     if (command === 'wasm' || command === 'lib') {
@@ -398,7 +400,7 @@ switch (command) {
         try {
           // (-O that could not optimize translated the unoptimized module)
           const build: LibOptions['build'] = optimized && optimizeMode ? optimizeMode : 'debug'
-          const lib = { name, outDir, checks, wasm2c, encantisVersion: version, build, ranges: exportRanges(wat) }
+          const lib = { name, outDir, checks, wasm2c, encantisVersion: version, build, hosts }
           const files = writeLib(buffer, lib)
           console.error(`Wrote ${files.length} files to ${outDir} (C name ${name}, checks ${checks}): ${files.map((f) => basename(f)).join(', ')}`)
           console.error(`Compile ${sourcesWritten(lib).join(' ')} with the program; ${join(outDir, 'README.md')} says how to call it`)

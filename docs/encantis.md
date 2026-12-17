@@ -1906,7 +1906,7 @@ test "a number counted from 1 is moved to 0, then compared" {
 
 <!-- spec:end -->
 
-**At the host's edge.** A ranged parameter of an export, or a ranged result of a host import, is a promise the host keeps, which nothing checks ([What the host sees](#what-the-host-sees)): to take a value the host can't vouch for, take the plain type and narrow it.
+**At the host's edge.** A range in what the host gives, an export's parameter, a host import's result, an imported global or a value the host writes in an exported global, is a promise the host keeps, and one in memory behind a pointer is a promise both sides keep; nothing checks either ([What the host sees](#what-the-host-sees)): to take a value the host can't vouch for, take the plain type and narrow it.
 
 **A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see, as `lib/fixedvec.ents` does after `assert v.len > 0` with `(v.len - 1) as u32#n`. A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. Where the fact is not certain, compare instead, and let narrowing give the range.
 
@@ -3821,7 +3821,7 @@ integer literal at f32: write 16777217.0
 
 <!-- spec:end -->
 
-**Integer literals stay integers.** `7 / 2` gives 3. To convert the quotient, write `(7 / 2) as f64`. To divide as floats, write `7.0 / 2.0`. With `k: i32`, write `k as f64 * 0.5` for a floating-point product.
+**Integer literals stay integers.** `7 / 2` gives 3. To convert the quotient, write `(7 / 2) as f64`. To divide as floats, write `7.0 / 2.0`. Where a float is wanted, `7 / 2` is an error that names both: `integer literal at f64: write 3.0, or 7.0 / 2.0 to divide as floats`. A division or remainder of decimal literals gets the second suggestion; any other constant expression gets its value. With `k: i32`, write `k as f64 * 0.5` for a floating-point product.
 
 <!-- spec:begin compile -->
 
@@ -11043,7 +11043,7 @@ Called from JavaScript, `last(0, 0x2000)` takes the whole 64 KiB memory, and `la
 
 The host is trusted to pass values of the declared types otherwise. Nothing else is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function. An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
 
-**A range in what the host gives is a promise the host keeps.** A ranged type in an export's parameters, or in a host import's results, anywhere in the value (a field of a struct, an element of a `[N]T`), is part of the function's contract with the host ([Ranged Integers](#ranged-integers)). The compiler trusts it and emits no check: `cell` below indexes its table with no bounds check, and a `u32#256` becomes a `u8` with no mask. A host that breaks the promise, passing 7 for a `u32#6`, gets unspecified results: the function may compute wrong values, read or write other data in the module's own memory, or trap where an access falls past the end of that memory. It cannot touch anything outside the module's memory, since every load and store is a wasm access that the engine bounds, as are the `guard` and `bounds` checks of a C library from `encantis lib`; a library built with `--checks none` checks no access, and loses that last guarantee too ([Tools](#tools)). A range in an export's result, or in an import's parameter, is a promise Encantis keeps. Each range is written where the host reads the interface: beside the export or import in the WAT, `(export "cell" (func $cell)) ;; i: u32#6 (0..5)`, in the types `encantis meta` gives (hover and signature help show them too), and in the README and FFI header `encantis lib` writes.
+**A range at the host's edge is a promise.** A ranged type anywhere in what crosses between the program and the host is part of the module's contract with the host ([Ranged Integers](#ranged-integers)): in a parameter, a result or a global, in a field of a struct, an element of a `[N]T` or a field of a variant's payload, and in the memory a pointer, slice or many-pointer there points to. One rule says who keeps each: a range in a register is kept by the side that gives it, and a range in memory, behind a pointer, by both, since either side may write that memory at any time, whichever gave the pointer and whatever its `mut`. So the host keeps the ranges in an export's parameters, a host import's results, an imported global and what it writes in an exported global. The compiler trusts every range, the host's and those in memory alike, and emits no check: `cell` below indexes its table with no bounds check, and a `u32#256` becomes a `u8` with no mask. A host that breaks the promise, passing 7 for a `u32#6`, gets unspecified results: the function may compute wrong values, read or write other data in the module's memory, or trap where an access falls past the end of that memory. A memory the module imports is the host's too, and anything else the host lets use it sees what was written there. Nothing outside that memory is touched, since every load and store is a wasm access that the engine bounds, as are the `guard` and `bounds` checks of a C library from `encantis lib`; a library built with `--checks none` checks no access, and loses that last guarantee too ([Tools](#tools)). The program keeps the ranges in an export's results, an import's parameters and what it writes in a global, only as long as the host has kept its own: `export func f(i: u32#6) -> u32#6 => i` returns 7 when it is given 7. An exported global, which both sides write, and memory are in range while neither side writes a value out of range. Each range is written where the host reads the interface, with the side that keeps it: beside the export or import in the WAT, `(export "cell" (func $cell)) ;; the host keeps i: u32#6 (0..5)` (`the program keeps result: ...` for a result, `the host and the program keep` for an exported global and for memory, `p.*: u32#6`), in the types `encantis meta` gives (hover and signature help show them too), and in the README and FFI header `encantis lib` writes, which say where each one crosses: an argument, a result, a global, or the memory at an argument.
 
 <!-- spec:begin compile -->
 
@@ -11055,6 +11055,9 @@ export func cell(i: u32#6) -> u8 => table[i]
 
 // A host that can't promise it passes a u32, and the function narrows it
 export func cell_or_0(i: u32) -> u8 => if i < table.len { table[i] } else { 0 }
+
+// The host may write an exported global too: both keep it from 0 to 3
+export global level: u32#4 = 0
 
 test "a ranged parameter is a promise the caller keeps" {
   assert cell(5) == 13

@@ -17,6 +17,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
+import type { HostItem, HostRange } from '@encantis/compiler/codegen'
 
 // How the library checks the module's memory accesses (each load and store).
 // auto:   wasm2c's own choice: guard pages where they work (64-bit, mmap,
@@ -178,23 +179,26 @@ export interface LibOptions {
   // The wasm module translated: the release build (the default), binaryen's
   // -Oz (-O), or the unoptimized module (--debug)
   build?: 'release' | 'optimize' | 'debug'
-  // The ranges of each export that has some, by its name: `x: u32#256
-  // (0..255)` (exportRanges)
-  ranges?: ReadonlyMap<string, string>
+  // The exports and host imports with ranges in them (programToWat's hosts)
+  hosts?: readonly HostItem[]
 }
 
-// The ranges the WAT shows beside each export that has some (reference 7.2),
-// by the export's name: a range in a parameter is a promise the caller keeps.
-export function exportRanges(wat: string): Map<string, string> {
-  const ranges = new Map<string, string>()
-  for (const m of wat.matchAll(/^ {2}\(export "((?:[^"\\]|\\.)*)" \(func [^)]*\)\) ;; (.*)$/gm)) ranges.set(m[1], m[2])
-  return ranges
+const WASM_NUMBERS = new Set(['i32', 'i64', 'f32', 'f64'])
+
+// Whether the FFI layer has a function for an export: one that takes and
+// gives numbers, at most one (ffiExports)
+export function inFfi(item: HostItem): boolean {
+  return item.dir === 'export' && item.kind === 'func' && item.results.length <= 1 && [...item.params, ...item.results].every((t) => WASM_NUMBERS.has(t))
 }
 
-// The ranges as a list for a comment or the README, one line an export.
-function rangeLines(ranges: ReadonlyMap<string, string> | undefined, prefix: string): string {
-  return [...(ranges ?? [])].map(([name, note]) => `${prefix}${name}: ${note}`).join('\n')
+// Where a range crosses, for the README and the FFI header: `argument 0`
+// (\`a0\` in the FFI), `memory at argument 0`, `result`, `global g_x`.
+function crossing(item: HostItem, r: HostRange, a: (i: number) => string): string {
+  const where = r.at.map((i) => (r.in === 'params' ? a(i) : r.in === 'globals' ? `global ${item.globals[i]}` : item.results.length === 1 ? 'result' : `result ${i}`))
+  return `${r.memory ? 'memory at ' : ''}${where.join(', ')}`
 }
+
+const span = (r: HostRange) => `0..${r.max - 1n}`
 
 // The command that wrote the library, as the user would type it.
 function libCommand(o: LibOptions): string {
@@ -265,7 +269,7 @@ export function writeLib(wasm: Uint8Array, o: LibOptions): string[] {
   const rt = o.wasm2c.runtime.get('wasm-rt.h')
   const rtText = rt === undefined ? '' : readFileSync(rt, 'utf8')
   const threads = rtText.includes('wasm_rt_init_thread') && rtText.includes('wasm_rt_free_thread')
-  const ffi = ffiFiles(o.name, readFileSync(join(o.outDir, `${o.name}.h`), 'utf8'), threads, o.ranges)
+  const ffi = ffiFiles(o.name, readFileSync(join(o.outDir, `${o.name}.h`), 'utf8'), threads, o.hosts)
   if (!ffi) {
     // A module that had one when written here before, and now takes imports
     for (const ext of ['h', 'c']) rmSync(join(o.outDir, `${o.name}-ffi.${ext}`), { force: true })
@@ -339,15 +343,7 @@ shared library, for example:
 - Android (NDK, each ABI): \`$CC -O2 -shared -fPIC -fvisibility=hidden -o lib${n}.so ${files.join(' ')} -lm\`
 - iOS: compile the same files into the app or a static framework (\`--checks bounds\`)
 - Windows (MSVC): \`cl /O2 /LD /D${n.toUpperCase()}_FFI_DLL ${files.join(' ')} /Fe${n}.dll\` (\`--checks bounds\`)
-` : ''}${o.ranges && o.ranges.size > 0 ? `
-## Ranges
-
-A parameter of a ranged type, \`u32#256\`, takes only the values 0 to 255: the program trusts
-it and checks nothing, so a value outside gives wrong values or a trap (reference 7.2). A
-ranged result is always in its range.
-
-${rangeLines(o.ranges, '- ')}
-` : ''}
+` : ''}${readmeRanges(o.hosts ?? [])}
 ## From C
 
 \`\`\`c
@@ -387,6 +383,46 @@ a build that goes to more than one platform.
 `
 }
 
+// The README's section on the ranges of the exports and imports
+function readmeRanges(hosts: readonly HostItem[]): string {
+  if (hosts.length === 0) return ''
+  const keeper = { host: 'the host', program: 'the program', both: 'both' }
+  const rows = hosts.flatMap((item) =>
+    item.ranges.map((r) => `| ${item.dir} ${item.kind === 'global' ? 'global ' : ''}${code(item.name)}${item.module === undefined ? '' : ` from ${code(item.module)}`} | ${code(r.path)} | ${crossing(item, r, (i) => `argument ${i}`)} | ${span(r)} (${code(r.type)}) | ${keeper[r.keeper]} |`),
+  )
+  return `
+## Ranges
+
+A ranged type, \`u32#6\`, holds only 0 to 5 (reference 7.2). Where the program and the host
+pass such a value, nothing checks it: each side keeps its own promises.
+
+- The host keeps in its range each argument of an export, each result of an import, an
+  imported global, and what it writes in an exported global. The program trusts them: a value
+  out of its range gives wrong values or a trap, and can make the program read or write
+  anywhere in its memory (a memory it imports is the host's too).
+- The program keeps in its range each result of an export, each argument of an import, and
+  what it writes in a global, as long as the host keeps its own: an export
+  \`f(i: u32#6) -> u32#6 => i\` given 7 returns 7.
+- Both keep what lies in the memory a pointer points to, whichever side gave the pointer, since
+  either may write that memory at any time: it is in range while neither writes it out of range.
+
+Arguments are counted from 0 after the instance (\`a0\` in the FFI); one in memory is reached
+through the pointer at that argument.
+
+| Export or import | Value | Where | Range | Kept by |
+|---|---|---|---|---|
+${rows.join('\n')}
+`
+}
+
+// A Markdown code span around any text
+function code(text: string): string {
+  const ticks = '`'.repeat(Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length)) + 1)
+  // (a | in a table's cell is escaped, in a code span too)
+  const cell = text.replaceAll('|', '\\|')
+  return text.includes('`') ? `${ticks} ${cell} ${ticks}` : `\`${cell}\``
+}
+
 // --- The FFI layer ---
 //
 // wasm2c's own interface needs C to call: a trap is caught with
@@ -405,6 +441,25 @@ export interface FfiExport {
   c: string
   result: string
   params: string[]
+  // The export's own name, where the header says it in a comment before
+  // the function (/* export: 'a-b' */): as written there and with its \XX
+  // bytes read, for the header escapes some bytes but not a backslash
+  wasm?: string[]
+}
+
+// The names a wasm2c comment `/* export: '...' */` can stand for
+function exportNames(comment: string): string[] {
+  const bytes: number[] = []
+  for (let i = 0; i < comment.length; i++) {
+    const hex = comment.slice(i + 1, i + 3)
+    if (comment[i] === '\\' && /^[0-9A-Fa-f]{2}$/.test(hex)) {
+      bytes.push(Number.parseInt(hex, 16))
+      i += 2
+    } else {
+      bytes.push(...new TextEncoder().encode(comment[i]))
+    }
+  }
+  return [...new Set([comment, new TextDecoder().decode(new Uint8Array(bytes))])]
 }
 
 // The exported functions the FFI layer can wrap, the exported memory's C
@@ -429,7 +484,9 @@ export function ffiExports(name: string, header: string): { prefix: string; expo
     }
     const params = rest ? rest.slice(2).split(', ').map((p) => p.trim()) : []
     if (FFI_TYPES[result] && params.every((p) => FFI_TYPES[p] && p !== 'void')) {
-      exports.push({ c, result, params })
+      const line = header.slice(header.lastIndexOf('\n', (m.index ?? 0) - 2) + 1, Math.max(0, (m.index ?? 0) - 1))
+      const comment = line.match(/^\/\* export: '(.*)' \*\/$/)
+      exports.push({ c, result, params, ...(comment && { wasm: exportNames(comment[1]) }) })
     } else {
       skipped.push(c)
     }
@@ -465,9 +522,38 @@ function heldFields(prefix: string, header: string): HeldField[] {
 // The FFI layer's lifecycle functions: <name>_ffi_<one of these>
 const FFI_OWN = ['new', 'delete', 'trap', 'trap_text', 'memory', 'memory_size', 'thread_end']
 
+// The ranges of the exports the FFI layer has, for its header: the caller
+// keeps an argument's, the program a result's (reference 7.2).
+// Each is listed under its function's C name, with the export's own name
+// beside it where that differs. A header without the comments that name the
+// exports (an older wabt) is matched by what the FFI layer wraps (inFfi).
+function ffiRanges(n: string, hosts: readonly HostItem[], exports: readonly FfiExport[]): string {
+  const named = exports.some((e) => e.wasm)
+  const keepers = { host: 'the caller', program: 'the program', both: 'both' }
+  const lines = hosts.flatMap((item) => {
+    if (item.dir !== 'export' || item.kind !== 'func') return []
+    const e = named ? exports.find((x) => x.wasm?.includes(item.name)) : inFfi(item) ? (exports.find((x) => x.c === item.name) ?? null) : undefined
+    if (e === undefined) return []
+    const label = e && e.c === item.name ? `${n}_${e.c}` : e ? `${n}_${e.c} (export "${item.name}")` : `export "${item.name}"`
+    return item.ranges.map((r) => {
+      const where = crossing(item, r, (i) => `a${i}`)
+      return ` *   ${label}: ${where}${where === r.path ? '' : ` (${r.path})`} in ${span(r)} (${r.type}), kept by ${keepers[r.keeper]}`
+    })
+  })
+  if (lines.length === 0) return ''
+  return `
+ *
+ * Ranges (reference 7.2): a ranged type, u32#6, holds only 0 to 5, and
+ * nothing checks it. The caller keeps each argument in its range: one out
+ * of its range gives wrong values or a trap. The program keeps each result
+ * in its range, as long as the caller kept its own. Both keep what lies in
+ * the memory a pointer points to, since either may write it.
+${lines.join('\n')}`
+}
+
 // threads: whether the runtime sets up a thread of its own (wasm_rt_init_thread,
 // wabt 1.0.35 and later); an older one is set up on the first thread only.
-export function ffiFiles(name: string, header: string, threads = true, ranges?: ReadonlyMap<string, string>): { h: string; c: string } | null {
+export function ffiFiles(name: string, header: string, threads = true, hosts: readonly HostItem[] = []): { h: string; c: string } | null {
   const { prefix: w, exports, memory, imports, skipped, held } = ffiExports(name, header)
   if (imports) return null
   const n = name
@@ -490,8 +576,7 @@ export function ffiFiles(name: string, header: string, threads = true, ranges?: 
  * without running, so checking once after many calls is enough; delete the
  * instance and make a new one to go on. An instance is
  * used by one thread at a time; ${threads ? 'each thread that calls one is set up for the\n * runtime on its first call' : "this wabt's runtime is set up for the first thread that\n * calls in, and only that one may"}.${skipped.length > 0 ? `\n *\n * Left out (an argument or result that is no number, or more than one
- * result): ${skipped.join(', ')}.` : ''}${ranges && ranges.size > 0 ? `\n *\n * Ranges: an argument outside its range breaks the export's promise, and
- * the program then gives wrong values or traps (reference 7.2).\n${rangeLines(ranges, ' *   ')}` : ''}
+ * result): ${skipped.join(', ')}.` : ''}${ffiRanges(n, hosts, exports)}
  */
 #ifndef ${n.toUpperCase()}_FFI_H_
 #define ${n.toUpperCase()}_FFI_H_

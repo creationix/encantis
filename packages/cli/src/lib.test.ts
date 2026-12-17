@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test'
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CHECKS, type Checks, checksDefines, exportRanges, ffiExports, ffiFiles, findWasm2c, LibError, libName, sources, uncheckMemory } from './lib'
+import { CHECKS, type Checks, checksDefines, ffiExports, ffiFiles, findWasm2c, LibError, libName, sources, uncheckMemory } from './lib'
 
 const CLI = join(import.meta.dir, 'cli.ts')
 
@@ -274,13 +274,6 @@ u32 w2c_demo_long0x2Dname(w2c_demo*, u64);
     expect(files?.c).toContain('if (p->trap == WASM_RT_TRAP_NONE) r = w2c_demo_scale(&p->m, a0, a1);')
   })
 
-  test('the ranges the WAT shows are written in the FFI header, for each export that has some', () => {
-    const ranges = exportRanges('  (export "scale" (func $scale)) ;; n: u32#8 (0..7)\n  (export "sum" (func $sum))\n')
-    expect([...ranges]).toEqual([['scale', 'n: u32#8 (0..7)']])
-    expect(ffiFiles('demo', HEADER, true, ranges)?.h).toContain(' * Ranges: an argument outside its range breaks the export\'s promise, and\n * the program then gives wrong values or traps (reference 7.2).\n *   scale: n: u32#8 (0..7)\n */')
-    expect(ffiFiles('demo', HEADER)?.h).not.toContain('Ranges')
-  })
-
   test("a wabt without wasm_rt_init_thread is set up on the first thread only", () => {
     const files = ffiFiles('demo', HEADER, false)
     expect(files?.c).not.toContain('wasm_rt_init_thread')
@@ -381,6 +374,97 @@ int main(void) {
 `
 
 describe.skipIf(!WASM2C)('the FFI layer with wasm2c', () => {
+  // What the host and the program keep in range, as lib writes it for a
+  // compiled program (reference 7.2)
+  const RANGED = `type Size = (w: u32#100, h: u32#100)
+enum Shape { Dot, Circle(r: u8#16) }
+export "q\\"x" func area(s: Size) -> u32 => s.w * s.h
+export "é" func first(xs: []u32#6) -> u32 => xs[0] ?? 0
+export func radius(s: Shape) -> u32 => if let Circle(r) = s { r } else { 0 }
+export func clamp(i: u32) -> u32#6 => if i < 6 { i as u32#6 } else { 5 }
+export func split(n: u32#36) -> (u32#6, u32#6) => ((n / 6) as u32#6, (n % 6) as u32#6)
+export global level: u32#4 = 0
+export func plain(i: u32) -> u32 => i
+export "a-b" func f1(i: u32#3) -> u32 => i
+`
+
+  test('the ranges are written in the README and the FFI header, with who keeps each and where it crosses', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-lib-'))
+    try {
+      const out = join(dir, 'out')
+      await writeFile(join(dir, 'demo.ents'), RANGED)
+      const lib = Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'demo.ents'), '-o', out])
+      expect(lib.exitCode).toBe(0)
+      const h = await readFile(join(out, 'demo-ffi.h'), 'utf8')
+      // Each export by its C function, with its own name beside it where
+      // that differs (wasm2c's C names differ by version); each argument as
+      // the C signature has it; who keeps each range
+      expect(h).toMatch(/ \* {3}demo_\w+ \(export "q"x"\): a0 \(s\.w\) in 0\.\.99 \(u32#100\), kept by the caller\n \* {3}demo_\w+ \(export "q"x"\): a1 \(s\.h\) in 0\.\.99 \(u32#100\), kept by the caller\n \* {3}demo_\w+ \(export "é"\): memory at a0 \(xs\[\*\]\) in 0\.\.5 \(u32#6\), kept by both\n/)
+      expect(h).toContain(` *   demo_radius: a1 (s.Circle.r) in 0..15 (u8#16), kept by the caller
+ *   demo_clamp: result in 0..5 (u32#6), kept by the program
+`)
+      expect(h).toMatch(/ \* {3}demo_\w+ \(export "a-b"\): a0 \(i\) in 0\.\.2 \(u32#3\), kept by the caller\n \*\/\n/)
+      expect(h).not.toContain(' *   a-b:')
+      // What the FFI leaves out (more than one result, a global) has no range there
+      expect(h).toContain('result): split, level.')
+      expect(h).not.toContain('u32#36')
+      expect(h).not.toContain('u32#4')
+      expect(h).not.toContain('plain:')
+      const readme = await readFile(join(out, 'README.md'), 'utf8')
+      expect(readme).toContain(`| Export or import | Value | Where | Range | Kept by |
+|---|---|---|---|---|
+| export \`q"x\` | \`s.w\` | argument 0 | 0..99 (\`u32#100\`) | the host |
+| export \`q"x\` | \`s.h\` | argument 1 | 0..99 (\`u32#100\`) | the host |
+| export \`é\` | \`xs[*]\` | memory at argument 0 | 0..5 (\`u32#6\`) | both |
+| export \`radius\` | \`s.Circle.r\` | argument 1 | 0..15 (\`u8#16\`) | the host |
+| export \`clamp\` | \`result\` | result | 0..5 (\`u32#6\`) | the program |
+| export \`split\` | \`n\` | argument 0 | 0..35 (\`u32#36\`) | the host |
+| export \`split\` | \`result.0\` | result 0 | 0..5 (\`u32#6\`) | the program |
+| export \`split\` | \`result.1\` | result 1 | 0..5 (\`u32#6\`) | the program |
+| export global \`level\` | \`level\` | global level | 0..3 (\`u32#4\`) | both |
+`)
+      expect(readme).toContain('given 7 returns 7')
+      expect(readme).not.toContain('always in its range')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  test('a module with imports, which has no FFI layer, lists their ranges in the README', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-lib-'))
+    try {
+      const out = join(dir, 'out')
+      await writeFile(join(dir, 'demo.ents'), `import "env" (
+  "roll" func roll(sides: u32#7) -> u32#6
+  "seed" global seed: u32#9
+)
+export func go() -> u32 => roll(6) + seed
+`)
+      const lib = Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'demo.ents'), '-o', out])
+      expect(lib.exitCode).toBe(0)
+      expect(await Bun.file(join(out, 'demo-ffi.h')).exists()).toBe(false)
+      expect(await readFile(join(out, 'README.md'), 'utf8')).toContain(`| import \`roll\` from \`env\` | \`sides\` | argument 0 | 0..6 (\`u32#7\`) | the program |
+| import \`roll\` from \`env\` | \`result\` | result | 0..5 (\`u32#6\`) | the host |
+| import global \`seed\` from \`env\` | \`seed\` | global seed | 0..8 (\`u32#9\`) | the host |
+`)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  test('a program with no ranges has no section on them', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-lib-'))
+    try {
+      const out = join(dir, 'out')
+      await writeFile(join(dir, 'demo.ents'), DEMO)
+      expect(Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'demo.ents'), '-o', out]).exitCode).toBe(0)
+      expect(await readFile(join(out, 'README.md'), 'utf8')).not.toContain('## Ranges')
+      expect(await readFile(join(out, 'demo-ffi.h'), 'utf8')).not.toContain('Ranges')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
   test('written again for a module that now takes imports, the old FFI files are removed', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'encantis-lib-'))
     try {
