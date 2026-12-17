@@ -544,6 +544,26 @@ test('an exiting branch contributes no storage to a generic argument', async () 
   expect([f(1), f(0)]).toEqual([1n, 2n])
 })
 
+for (const value of ['1', '5000000000']) {
+  test('fresh slice rows wait for the other argument to decide T with ' + value, async () => {
+    const f = await run(`func g(comptime T: type, x: [2][]T, y: T) -> T => x[1][0] ?? y
+      export func f() -> i64 => g([&[1], &[${value}, 1]], 5:i64)`)
+    expect(f()).toBe(BigInt(value))
+  })
+}
+
+test('fresh slice rows still decide T when given alone', async () => {
+  const f = await run(`func g(comptime T: type, x: [2][]T) -> u32 => sizeof(T)
+    export func f() -> u32 => g([&[1], &[2, 3]])`)
+  expect(f()).toBe(4)
+})
+
+test('an always-present if let still evaluates its exiting condition', async () => {
+  const f = await run(`export func f(p: bool) -> i32 =>
+    if let x = [(1:i32, if p { return 2 } else { return 3 }).0][0] { x } else { 0 }`)
+  expect([f(1), f(0)]).toEqual([2, 3])
+})
+
 for (const tail of ['{ 300 } else { 4 }', '{ 1.0 } elif p { 4:i64 } else { false }']) {
   test('an exiting elif condition cuts off ' + tail, async () => {
     const f = await run(`export func f(p: bool) -> u8 =>
@@ -566,6 +586,22 @@ for (const expr of ['7:u32 & max(255:u32, 5)', 'max(255:u32, 5) & 7:u32']) {
     expect(f()).toBe(7)
   })
 }
+
+test('range checks do not revisit the start of a chain of 3500 additions', () => {
+  const module = parse('func f(x: u32) -> u32 => x' + ' + 1'.repeat(3500)).module!
+  const fn = module.decls[0]
+  if (fn.kind !== 'FuncDecl' || fn.body.kind !== 'ArrowBody') throw new Error('expected an expression body')
+  let first = fn.body.expr
+  while (first.kind === 'BinaryExpr') first = first.left
+  // Count visits to x instead of timing the checker. Re-evaluating each
+  // prefix would reach it thousands of times, even on a fast machine.
+  const kind = first.kind
+  let reads = 0
+  Object.defineProperty(first, 'kind', { get() { reads++; return kind } })
+  expect(typecheck(module).errors).toEqual([])
+  expect(reads).toBeGreaterThan(0)
+  expect(reads).toBeLessThan(200)
+})
 
 for (const [type, arg] of [['[0]T', '[]'], ['[]T', '&[]']]) {
   test(arg + ' needs another argument to decide T', async () => {

@@ -3091,10 +3091,10 @@ function ifExprToWat(expr: AST.IfExpr, ctx: CodegenContext): string {
   const first = exit === 0 ? null : ifArm(expr, ctx, hasResult)
   let otherwise: string
   if (exit !== undefined) {
-    // The test itself exits. Neither outcome supplies a result to wasm.
+    // Evaluate the condition itself. An if-let may otherwise defer
+    // evaluation to the binding in a body that can never run.
     const arm = exit === 0 ? expr : expr.elifs[exit - 1]
-    const { setup, test } = ifArm(arm, ctx, false)
-    otherwise = `${setup} (drop ${test}) (unreachable)`
+    otherwise = `${discardedExprToWat(arm.condition, ctx)}\n(unreachable)`
   } else {
     // A chain taking every variant apart traps on any other tag.
     otherwise = expr.else_ ? bodyToWat(expr.else_, ctx, hasResult) : hasResult || ctx.exhaustive.has(expr) ? '(unreachable)' : ''
