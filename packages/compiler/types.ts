@@ -577,6 +577,15 @@ function constantFits(t: PrimitiveRT, s: ComptimeIntRT): boolean {
   return comptimeIntFits(s.value, t) || (s.bits === true && t.max === undefined && comptimeIntFits(~s.value, t))
 }
 
+// The default type of integer constants with no type, together (2.10): an
+// i32 where it holds each of them and each of their steps, else an i64, else
+// a u64. Where none of the three does it is an i64, which then refuses them.
+export function defaultInt(constants: ComptimeIntRT[]): PrimitiveRT {
+  const holds = (t: PrimitiveRT) => constants.every((c) => constantFits(t, c) && !stepOutside(t, c))
+  const [i32, i64, u64] = [primitive('i32'), primitive('i64'), primitive('u64')]
+  return holds(i32) ? i32 : holds(i64) || !holds(u64) ? i64 : u64
+}
+
 export function comptimeFloat(value: number, f32?: number): ComptimeFloatRT {
   return f32 === undefined ? { kind: 'comptime_float', value } : { kind: 'comptime_float', value, f32 }
 }
@@ -1320,6 +1329,21 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
 export function typeAssignable(target: ResolvedType, source: ResolvedType): boolean {
   const result = typeAssignResult(target, source)
   return result.compatible && result.lossiness === 'lossless'
+}
+
+// The join of two types (2.10): the narrowest type that holds every value of
+// both. One of them where the other widens to it; for an unsigned and a
+// signed integer, the signed one that holds both (u8 and i8: i16, u32 and
+// i32: i64). Null where there is none: a u64 and a signed integer, or an
+// integer and a float that does not hold it (an i32 and an f32).
+export function joinTypes(a: ResolvedType, b: ResolvedType): ResolvedType | null {
+  if (typeAssignable(a, b)) return a
+  if (typeAssignable(b, a)) return b
+  const [x, y] = [unwrap(a), unwrap(b)]
+  if (x.kind !== 'primitive' || y.kind !== 'primitive' || !isInteger(x) || !isInteger(y) || isSigned(x) === isSigned(y)) return null
+  const [u, s] = isSigned(x) ? [y, x] : [x, y]
+  const bits = Math.max(2 * (byteSize(u) ?? 8) * 8, (byteSize(s) ?? 8) * 8)
+  return bits <= 64 ? primitive(`i${bits}` as PrimitiveName) : null
 }
 
 // === Type Formatting ===

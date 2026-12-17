@@ -63,6 +63,8 @@ import {
   constantValue,
   stepOutside,
   typeAssignable,
+  joinTypes,
+  defaultInt,
   unwrap,
   unwrapToCut,
   pointeeArray,
@@ -1219,7 +1221,7 @@ function concretizeKind(u: ResolvedType, opts: typeof DEFAULT_OPTIONS, made: Map
       // bits of a 64-bit pattern past it (18446744073709551615 is its -1).
       const val = u.value
       if (val >= -2147483648n && val <= 2147483647n) return primitive(opts.defaultInt)
-      if (val >= -9223372036854775808n && val <= 18446744073709551615n) return primitive('i64')
+      if (val >= -9223372036854775808n && val <= 18446744073709551615n) return primitive(val > 9223372036854775807n && !u.bits ? 'u64' : 'i64')
       // Auto-size to smallest power-of-two type that fits
       for (const bits of [128, 256, 512]) {
         if (val >= -(2n ** BigInt(bits - 1)) && val <= 2n ** BigInt(bits) - 1n) {
@@ -5925,14 +5927,10 @@ class CheckContext {
   // Convert comptime types to concrete defaults for storage
   concretize(type: ResolvedType): ResolvedType {
     switch (type.kind) {
-      case 'comptime_int': {
-        // Default: i32 if it fits, with each of its steps, otherwise i64
-        const i32Type = primitive('i32')
-        if (comptimeIntFits(type.value, i32Type) && !stepOutside(i32Type, type)) {
-          return i32Type
-        }
-        return primitive('i64')
-      }
+      case 'comptime_int':
+        // Default: i32 if it fits, with each of its steps, otherwise i64,
+        // or a u64 for one past that
+        return defaultInt([type])
       case 'comptime_float':
         // Default: f64
         return primitive('f64')
@@ -5997,13 +5995,8 @@ class CheckContext {
     // Check if all are comptime_int - default to i32, widen if needed
     if (types.every((t) => t.kind === 'comptime_int')) {
       // Default to i32 for integer literals (standard default), when each
-      // holds its value and its steps
-      const i32Type = primitive('i32')
-      if (types.every((t) => t.kind === 'comptime_int' && comptimeIntFits(t.value, i32Type) && !stepOutside(i32Type, t))) {
-        return i32Type
-      }
-      // Widen to i64 if values don't fit in i32
-      return primitive('i64')
+      // holds its value and its steps; an i64, or a u64, if they don't fit
+      return defaultInt(types as ComptimeIntRT[])
     }
 
     // Check if all are comptime_list - recursively unify
@@ -7700,6 +7693,9 @@ class CheckContext {
           return this.meetNone(named, to, '') === RECOVERY ? RECOVERY : to
         }
         const from = this.inferExpr(expr.expr)
+        // A constant of more than one value (an if of constants) is
+        // converted as a value of its default type, each branch one (#538)
+        if (isComptimeNumber(unwrap(from)) && !this.evalComptimeExpr(expr.expr)) this.typeDefault(expr.expr, this.concretize(from), from)
         const to = this.resolveType(expr.type)
         const problem = this.castProblemOf(expr.expr, from, to)
         // The cast & is before, `&p[k] as T`, says what was meant.
@@ -8675,6 +8671,8 @@ class CheckContext {
     // value, which what the call is used for says nothing more of
     const fallback = RECOVERY
     const types = args.map((arg) => this.inferExpr(arg.value))
+    const float = concretizeType(comptimeFloat(0), this.options)
+    const toFloat = (t: ResolvedType) => unwrap(t).kind === 'primitive' && isInteger(t) && typeAssignable(float, stripMax(t))
     // Inference types an `if` from all of its branches, and leaves it
     // without a type when one of them has no value. Checking it against the
     // type of the other operands is what says which branch that is.
@@ -8687,19 +8685,25 @@ class CheckContext {
     let common = fixed
     for (const [i, type] of types.entries()) {
       if (fromOthers[i]) continue
-      if (!accepts(type)) {
+      // (a float builtin takes an integer too, as the default float: below)
+      if (!accepts(type) && !(kind === 'float' && toFloat(type))) {
         const param = unwrap(type)
         this.error(args[i].value.span.start, param.kind === 'param' ? classNeeded(name, param, cls) : `${name} requires ${wanted}, got ${typeToString(type)}`)
         return fallback
       }
       const plain = stripMax(type)
-      if (common === null || (!fixed && !typeAssignable(common, plain) && typeAssignable(plain, common))) {
-        common = plain
-      } else if (!typeAssignable(common, plain)) {
-        this.error(args[i].value.span.start, `${name}: cannot assign ${typeToString(type)} to ${typeToString(common)}`)
-        return common
+      // The operands meet at the join of their types, as an operator's do
+      const joined: ResolvedType | null = common === null ? plain : fixed ? (typeAssignable(common, plain) ? common : null) : joinTypes(common, plain)
+      if (joined === null) {
+        this.error(args[i].value.span.start, fixed ? `${name}: cannot assign ${typeToString(type)} to ${typeToString(common as ResolvedType)}` : `${name}: mismatched operands: ${noJoin(common as ResolvedType, type)}`)
+        return common as ResolvedType
       }
+      common = joined
     }
+    // A float constant beside integers makes them the default float, as
+    // beside an operator (joined); a float builtin of integers is one of the
+    // default float: sqrt(n) is sqrt(n as f64)
+    if (!fixed && common !== null && toFloat(common) && (kind === 'float' || (kind === 'numeric' && types.some((t) => unwrap(t).kind === 'comptime_float')))) common = float
     if (common === null) {
       const floatLiteral = types.find((t) => t.kind === 'comptime_float')
       if (floatLiteral && kind === 'integer') {
@@ -9120,43 +9124,50 @@ class CheckContext {
       return stripMax(leftType)
     }
 
-    // A constant takes the other operand's plain type: comparing a u32#8 with
-    // a literal, or x % 12, shouldn't need the literal to be below the range.
-    if (isComptimeNumber(left) || isComptimeNumber(right)) {
-      const constantOnRight = isComptimeNumber(right)
-      const constant = constantOnRight ? right : left
-      const [constantExpr, otherExpr] = constantOnRight ? [expr.right, expr.left] : [expr.left, expr.right]
-      const otherType = constantOnRight ? leftType : rightType
-      // A float constant next to an integer is a float operation, when the
-      // integer widens to the default float: n * 1.5 with an i32 n is an f64.
-      const float = this.concretize(comptimeFloat(0))
-      if (constant.kind === 'comptime_float' && isInteger(otherType) && typeAssignable(float, stripMax(otherType))) {
-        this.coerce(constantExpr, constant, float)
-        this.coerce(otherExpr, otherType, float)
-        return comparison ? primitive('bool') : float
-      }
-      this.coerce(constantExpr, constant, stripMax(otherType))
-      if (comparison) return primitive('bool')
-      return constant.kind === 'comptime_int' ? computeRange(otherType, constantExpr, constantOnRight) : stripMax(otherType)
-    }
-
-    // Two values: the narrower one widens to the other's type. Types neither
-    // of which holds the other (i32 and u32, i32 and f32) need a cast.
-    const plainLeft = stripMax(leftType)
-    const plainRight = stripMax(rightType)
-    let type: ResolvedType
-    if (typeEquals(unwrap(plainLeft), unwrap(plainRight)) || typeAssignable(plainLeft, plainRight)) {
-      type = plainLeft
-    } else if (typeAssignable(plainRight, plainLeft)) {
-      type = plainRight
-    } else {
-      this.error(expr.span.start, `mismatched operands for '${op}': ${typeToString(leftType)} and ${typeToString(rightType)} (cast one side explicitly)`)
+    // Operands decide (2.10): the two meet at the join of their types, each
+    // widened to it. A constant takes the other operand's plain type
+    // (comparing a u32#8 with a literal, or x % 12, shouldn't need the
+    // literal to be below the range), and has to fit it.
+    const { type, odd } = this.joined([leftType, rightType])
+    if (odd) {
+      this.error(expr.span.start, `mismatched operands for '${op}': ${noJoin(leftType, rightType)}`)
       return fallback
     }
     this.coerce(expr.left, leftType, type)
     this.coerce(expr.right, rightType, type)
     if (comparison) return primitive('bool')
+    if (isComptimeNumber(left) || isComptimeNumber(right)) {
+      const constantOnRight = isComptimeNumber(right)
+      const [constant, constantExpr, otherType] = constantOnRight ? [right, expr.right, leftType] : [left, expr.left, rightType]
+      return constant.kind === 'comptime_int' && typeEquals(unwrap(type), unwrap(stripMax(otherType))) ? computeRange(otherType, constantExpr, constantOnRight) : type
+    }
     return this.typedConstantRange(expr, leftType, rightType, type) ?? type
+  }
+
+  // What several operands are together (2.10): the operands of an operator,
+  // of min, max and the other numeric builtins, the branches of a lone if,
+  // the elements of an array literal, and a generic's arguments for one type
+  // parameter. It is the join of the types of those that have one, with no
+  // range; `odd` is the first that has no join with those before it.
+  // A constant among them adds no type: it takes the join, and has to fit
+  // it (said where it is converted). This is the one place that decides so:
+  // `x + 300` and `if p { x } else { -1 }` with a u8 x are errors, where
+  // widening the join to hold the constant would make them a u16 and an i16.
+  // The one exception is a float constant beside integers, which makes the
+  // operation one of the default float, where that holds them: n * 0.5.
+  // (all constants: the first of them, for a caller that gives the default)
+  private joined(all: ResolvedType[]): { type: ResolvedType; odd?: ResolvedType } {
+    const typed = all.filter((t) => !isComptimeNumber(unwrap(t)))
+    if (typed.length === 0) return { type: all[0] }
+    let type = stripMax(typed[0])
+    for (const t of typed.slice(1)) {
+      const next = joinTypes(type, stripMax(t))
+      if (!next) return { type, odd: t }
+      type = next
+    }
+    const float = this.concretize(comptimeFloat(0))
+    if (all.some((t) => unwrap(t).kind === 'comptime_float') && isInteger(type) && typeAssignable(float, type)) type = float
+    return { type }
   }
 
   // The constants refused for overflowing their type (constantFits)
@@ -10910,7 +10921,7 @@ class CheckContext {
     const { type, odd } = this.commonType(types)
     if (odd) {
       const at = elements[types.indexOf(odd)]
-      this.error(at.span.start, `elements have different types: ${typeToString(odd)} and ${typeToString(type)} (cast one explicitly)`)
+      this.error(at.span.start, `elements have different types: ${typeToString(odd)} and ${typeToString(type)} (${noJoinFix(odd, type, 'cast one explicitly')})`)
       return type
     }
     for (const [i, element] of elements.entries()) if (!unresolved(types[i])) this.coerce(element, types[i], type)
@@ -11020,7 +11031,7 @@ class CheckContext {
       const uncast = (t: ResolvedType) => kinds.includes(unwrap(t).kind) || (t.kind === 'pointer' && ['comptime_array', 'comptime_list'].includes(unwrap(t.pointee).kind))
       const fix = uncast(odd.type) || uncast(type)
         ? ': give the value its type, as in let v: T = ..., and each branch is checked against T'
-        : ' (cast one explicitly)'
+        : ` (${noJoinFix(odd.type, type, 'cast one explicitly')})`
       // An `&` array is shown as the array it lays out: `&[]` beside `&[1]`
       // is a *mut [0]i32, not a pointer to a literal not yet typed.
       const elementOf = (t: ResolvedType): ResolvedType | null => {
@@ -11057,8 +11068,8 @@ class CheckContext {
   }
 
   // The one type several values, not all of them constants, widen to: the
-  // widest of them. `odd` is one that doesn't widen to it, when they have no
-  // such type.
+  // join of their types (joined). `odd` is one that has no join with the
+  // others.
   private commonType(all: ResolvedType[]): { type: ResolvedType; odd?: ResolvedType } {
     // A refused value fits wherever it is used: the others say what the
     // type is, and it is never the odd one. Constants alone say nothing of
@@ -11096,20 +11107,11 @@ class CheckContext {
       const { type, odd } = this.commonType(whole)
       return { type, odd: odd ?? types.find((t) => !fits(type, t)) }
     }
-    let type = types[0]
-    for (const t of types) {
-      const constant = isComptimeNumber(unwrap(t))
-      if (isComptimeNumber(unwrap(type)) || (!constant && typeAssignable(t, type))) type = t
-    }
-    // One value's range says nothing about the others'.
-    type = stripMax(type)
-    // A constant too big for that type widens it, if its own default type
-    // holds the rest: n and 5000000000 are an i64.
-    for (const t of types) {
-      const own = this.concretize(t)
-      if (isComptimeNumber(t) && !typeAssignable(type, t) && typeAssignable(own, type)) type = own
-    }
-    return { type, odd: types.find(t => !typeAssignable(type, t)) }
+    // Their join, with no range: one value's range says nothing about the
+    // others'. A constant among them takes it, and is refused where it is
+    // converted if it does not fit (joined).
+    const { type, odd } = this.joined(types)
+    return { type, odd: odd ?? types.find((t) => !isComptimeNumber(unwrap(t)) && !typeAssignable(type, t)) }
   }
 
   // An if, its elif branches and its else: the branches are tried in order,
@@ -12377,10 +12379,12 @@ class CheckContext {
   }
 
   // The type parameters of an inferred call, found from its arguments; null,
-  // with the error reported, when they cannot be. The first argument that can
-  // decide a type parameter decides it, by its typed parts where some of it is
-  // untyped. An untyped literal never does: it takes the type the parameter
-  // turns out to have.
+  // with the error reported, when they cannot be. A type parameter is the
+  // join of the types of the arguments given for it alone (`a: T`); where the
+  // type of another argument holds it (`xs: []T`), the first such argument
+  // decides it, by its typed parts where some of it is untyped. A literal in
+  // a tuple or an array never does: it takes the type the parameter turns
+  // out to have.
   private inferTypeArgs(
     expr: AST.CallExpr,
     name: string,
@@ -12393,6 +12397,7 @@ class CheckContext {
     const bound = new Map<string, ResolvedType>()
     const untyped: { param: AST.Field; arg: AST.Expr; type: ResolvedType }[] = []
     const typed: AST.Field[] = []
+    const operands = new Map<string, { type: ResolvedType; arg: AST.Expr }[]>()
     const argTypes = new Map<AST.Field, ResolvedType>()
     // A generic type in a parameter's declared type is seen through: what
     // counts is what its body does with the type parameter.
@@ -12429,6 +12434,15 @@ class CheckContext {
       }
       argTypes.set(param, type)
       const argument = asTypeArgument(arg, type)
+      // The arguments given for parameters whose type is a type parameter
+      // alone are its operands: it is the join of their types (below)
+      const direct = ungroupedType(param.type)
+      if (direct.kind === 'TypeRef' && typeParams.includes(direct.name) && !values.has(direct.name) && (hasOwnType(type) || isComptimeNumber(unwrap(type)))) {
+        operands.set(direct.name, [...(operands.get(direct.name) ?? []), { type: argument, arg }])
+        if (hasOwnType(type)) typed.push(param)
+        else untyped.push({ param, arg, type })
+        continue
+      }
       if (hasOwnType(type)) {
         match(param.type, argument, bound)
         typed.push(param)
@@ -12439,6 +12453,25 @@ class CheckContext {
         match(param.type, argument, bound)
         untyped.push({ param, arg, type })
       }
+    }
+    // Operands decide (2.10): a type parameter that the type of no other
+    // argument decided exactly ([]T, *T) is the join of the types of the
+    // arguments given for it, each of which then widens to it, as the
+    // operands of an operator do. A constant among them takes that type;
+    // constants alone have their default.
+    for (const [p, given] of operands) {
+      if (bound.has(p)) continue
+      const types = given.map((g) => g.type)
+      if (types.every((t) => isComptimeNumber(unwrap(t)))) {
+        bound.set(p, this.concretize(types.some((t) => unwrap(t).kind === 'comptime_float') ? comptimeFloat(0) : this.unifyTypes(types)))
+        continue
+      }
+      const { type, odd } = this.joined(types)
+      if (odd) {
+        this.error((given.find((g) => g.type === odd) ?? given[0]).arg.span.start, `cannot infer ${p} for '${name}': its arguments are ${noJoin(type, odd)}`)
+        return null
+      }
+      bound.set(p, type)
     }
     const missing = typeParams.find((p) => !bound.has(p))
     if (!missing) return this.valuesFit(expr, name, bound, values, owner) ? bound : null
@@ -16104,6 +16137,13 @@ function unknownNames(expr: unknown, found: AST.IdentExpr[] = [], skip?: (node: 
     for (const [key, value] of Object.entries(n)) if (key !== 'span' && key !== 'member') unknownNames(value, found, skip)
   }
   return found
+}
+
+// What is said of two types with no join (joinTypes): for two numbers, that
+// a type has to be written
+const noJoin = (a: ResolvedType, b: ResolvedType): string => `${typeToString(a)} and ${typeToString(b)} (${noJoinFix(a, b, 'cast one side explicitly')})`
+function noJoinFix(a: ResolvedType, b: ResolvedType, other: string): string {
+  return isNumeric(unwrap(a)) && isNumeric(unwrap(b)) ? 'no type holds both: write a type, as in x as T' : other
 }
 
 // A name for a ranged integer is the range it names: without it, the type.
