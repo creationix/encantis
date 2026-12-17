@@ -55,7 +55,7 @@ test "literals" {
 }
 ```
 
-`def` names a constant. It's pasted in at each use, so it costs nothing and takes the type of whatever it's used as. Hexadecimal and binary literals start with `0x` and `0b`. There are no digit separators: `1_000` is a syntax error.
+`def` names a constant. It's pasted in at each use, so it costs nothing, and it has no type of its own: at each use it takes the type of what it meets there. Hexadecimal and binary literals start with `0x` and `0b`. There are no digit separators: `1_000` is a syntax error.
 
 A character in single quotes is its number: `'a'` is 97, and `'\n'` is 10. A string in double quotes is bytes in memory, which the [memory chapter](memory.md) covers.
 
@@ -76,7 +76,7 @@ test "widening" {
 
 In `total`, `small` meets `big` and widens to `u64`. In `average`, `a + b` is a `u8` (so it wraps at 256: keep that in mind when adding bytes), and it widens to `f32` to meet `2.0:f32`. A float literal that meets nothing else is an `f64`, so `(a + b) / 2.0` would be an `f64`, and returning it as an `f32` is an error: narrowing a float is a cast.
 
-Two operands meet at the narrowest type that holds both: a `u8` and an `i8` add as `i16`s, an `i32` and a `u32` as `i64`s. An `i32` and a `u64` don't mix, because no type holds all the values of both, and the error says so:
+Two operands meet at the narrowest type that holds both: a `u8` and an `i8` add as `i16`s, an `i32` and a `u32` as `i64`s. That is the type of the result, whatever it is then given to: where a value goes only widens it, and never changes how it was computed. A constant takes the type of the operand beside it when it fits (`a + 1` is a `u8` sum), and widens the operation when it doesn't (`a + 300` is a `u16` sum). An `i32` and a `u64` don't mix, because no type holds all the values of both, and the error says so:
 
 ```ents
 func mix(a: i32, b: u64) -> u64 => a + b

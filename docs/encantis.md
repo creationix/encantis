@@ -3863,7 +3863,7 @@ test "constant branches take the default that holds them all" {
 
 <!-- spec:end -->
 
-An integer constant with no type that fits neither an `i64` nor a `u64` has no default: `let d = 99999999999999999999` is `cannot assign int(99999999999999999999) to i64`, and so is a constant expression with such a value or step (`let e = 1 << 64`). The fix is a type: `let x: u128 = 18446744073709551616`. One from 2^63 to 2^64 − 1 is a `u64`. Nor have branches of which one is negative and another past an `i64`: `if c { -1 } else { 18446744073709551615 }` needs a type that holds both.
+An integer constant with no type that fits neither an `i64` nor a `u64` has no default: `let d = 99999999999999999999` is `cannot assign int(99999999999999999999) to i64`, and so is a constant expression with such a value (`let e = 1 << 64`). The fix is a type: `let x: u128 = 18446744073709551616`. One from 2^63 to 2^64 − 1 is a `u64`. Nor have branches of which one is negative and another past an `i64`: `if c { -1 } else { 18446744073709551615 }` needs a type that holds both.
 
 <!-- spec:begin compile -->
 

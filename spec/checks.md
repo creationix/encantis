@@ -481,7 +481,7 @@ branches have different types: u64 and i32
 this branch has no value: expected i32
 ```
 
-Branches that are all constants are a constant, typed by where it's used. With no type from there it takes the default that holds every branch: `i32`, or `i64` when any of them needs one. Each branch has to be a value of the type by itself. A 64-bit pattern past an `i64` (`18446744073709551615`) is one only where no branch is negative.
+Branches that are all constants are a constant, typed by the place it is given to. With no type from there it takes the default that holds every branch: `i32`, or `i64` when any of them needs one. Each branch has to be a value of the type by itself. A 64-bit pattern past an `i64` (`18446744073709551615`) is one only where no branch is negative.
 
 ```ents
 func a(c: bool) -> i64 {
