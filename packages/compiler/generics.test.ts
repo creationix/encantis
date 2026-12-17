@@ -335,10 +335,7 @@ export func f() -> u32 {
     // with T written: size(E, e), not size((a: u8, b: u32), e)
     const source = `type E = (a: u8#2, b: u32)
 func size(comptime T: type, x: T) -> u32 => sizeof(T)
-export func f(p: *E) -> u32 {
-  let e = p.*
-  return size(E(1, 2)) + size(e) + size(E, e)
-}
+export func f(e: E) -> u32 => size(E(1, 2)) + size(e) + size(E, e)
 export func g(n: u32) -> u32 {
   let s: u32 = 0
   for i in 12 {
@@ -5109,14 +5106,12 @@ func total(comptime T: num, b: Board(T)) -> (t: T) {
     t += r[0] + r[1] + r[2]
   }
 }
-export func a(i: u32, j: u32, v: u8) -> u32 {
-  return 0 when i >= 2 || j >= 3
+export func a(i: u32#2, j: u32#3, v: u8) -> u32 {
   let b = board(cells8)
   put(b, i, j, v)
   return (b.cells[i][j] as u32) * 1000 + total(b) as u32
 }
-export func c(i: u32, j: u32, v: i32) -> i32 {
-  return 0 when i >= 2 || j >= 3
+export func c(i: u32#2, j: u32#3, v: i32) -> i32 {
   let b = board(cells32)
   put(b, i, j, v)
   return total(b) * 1000 + b.n as i32
@@ -5144,14 +5139,12 @@ func total8(b: B8) -> (t: u8) {
     t += r[0] + r[1] + r[2]
   }
 }
-export func a(i: u32, j: u32, v: u8) -> u32 {
-  return 0 when i >= 2 || j >= 3
+export func a(i: u32#2, j: u32#3, v: u8) -> u32 {
   let b = board8(cells8)
   put8(b, i, j, v)
   return (b.cells[i][j] as u32) * 1000 + total8(b) as u32
 }
-export func c(i: u32, j: u32, v: i32) -> i32 {
-  return 0 when i >= 2 || j >= 3
+export func c(i: u32#2, j: u32#3, v: i32) -> i32 {
   let b = board32(cells32)
   put32(b, i, j, v)
   return total32(b) * 1000 + b.n as i32
@@ -5171,16 +5164,16 @@ func Row(comptime T: type) -> type => [3]T
 func pick(comptime T: num, s: []Row(T), i: u32, j: u32#3) -> T => if let r = &s[i] { r[j] } else { 0 as T }
 func back(comptime T: type, m: *[2]Row(T), i: u32) -> *[3]T => (&m[i]) ?? &m[1]
 func tail(comptime T: type, m: *[2]Row(T)) -> []Row(T) => m[1..2]
-export func a(i: u32, j: u32) -> u16 => pick(lines, i, j as u32#3)
-export func b(i: u32, j: u32) -> i32 => back(grid, i)[j as u32#3] * 10 + tail(grid).len as i32 + sizeof(Row(i32)) as i32 * 100
+export func a(i: u32, j: u32#3) -> u16 => pick(lines, i, j)
+export func b(i: u32, j: u32#3) -> i32 => back(grid, i)[j] * 10 + tail(grid).len as i32 + sizeof(Row(i32)) as i32 * 100
 `
     const byHand = `data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
 data lines: [][3]u16 = [[7, 8, 9], [1, 1, 1], [2, 0, 2]]
 func pick(s: [][3]u16, i: u32, j: u32#3) -> u16 => if let r = &s[i] { r[j] } else { 0 }
 func back(m: *[2][3]i32, i: u32) -> *[3]i32 => (&m[i]) ?? &m[1]
 func tail(m: *[2][3]i32) -> [][3]i32 => m[1..2]
-export func a(i: u32, j: u32) -> u16 => pick(lines, i, j as u32#3)
-export func b(i: u32, j: u32) -> i32 => back(grid, i)[j as u32#3] * 10 + tail(grid).len as i32 + sizeof([3]i32) as i32 * 100
+export func a(i: u32, j: u32#3) -> u16 => pick(lines, i, j)
+export func b(i: u32, j: u32#3) -> i32 => back(grid, i)[j] * 10 + tail(grid).len as i32 + sizeof([3]i32) as i32 * 100
 `
     await expectSameWasm(generic, byHand)
     const { a, b } = await run(generic)
@@ -5194,14 +5187,12 @@ data grid = mut [[1:i32, 2, 3], [4, 5, 6], [7, 8, 9]]
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 func at(comptime T: type, v: *Vec(T), i: u32) -> T => v.ptr[i]
 func width(comptime T: type, v: *Vec(T)) -> u32 => (((&v.ptr[1]) as u32) - ((&v.ptr[0]) as u32)) * 100 + sizeof(T)
-export func a(i: u32, j: u32) -> i32 {
-  return 0 when j >= 3
+export func a(i: u32, j: u32#3) -> i32 {
   let v = space as *mut Vec([3]i32)
   v.* = Vec([3]i32)(grid as [*]mut [3]i32, 3, 3)
   return (&v.ptr[i]).*[j] * 10000 + width(v) as i32
 }
-export func b(j: u32) -> i32 {
-  return 0 when j >= 3
+export func b(j: u32#3) -> i32 {
   let v = ((space as u32) + 16) as *mut Vec(*[3]i32)
   v.* = Vec(*[3]i32)(((space as u32) + 32) as [*]mut *[3]i32, 0, 3)
   for i in grid.len {

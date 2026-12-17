@@ -1892,8 +1892,6 @@ test "a number counted from 1 is moved to 0, then compared" {
 
 <!-- spec:end -->
 
-**At the host's edge.** A value the host gives, an export's parameter or an import's result, can't be ranged: the host doesn't keep the range ([What the host sees](#what-the-host-sees)). Take a plain one, and narrow it.
-
 **A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see, as `lib/fixedvec.ents` does after `assert v.len > 0` with `(v.len - 1) as u32#n`. A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. Where the fact is not certain, compare instead, and let narrowing give the range.
 
 ### 2.3 Value vs Reference Types
@@ -11042,46 +11040,7 @@ test "a slice that lies in memory" {
 
 Called from JavaScript, `last(0, 0x2000)` takes the whole 64 KiB memory, and `last(8, 0x2000)` traps at entry: its last element would lie past the end. Without the check, `last(0, 0x20000001)` would read `xs[0x20000000]` at address 2³² + 0, which is 0 in 32 bits.
 
-The host is trusted to pass values of the declared types otherwise. Nothing else is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function. An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
-
-**A value the host gives, an export's parameter or an import's result, can't be ranged** ([Ranged Integers](#ranged-integers)): the host doesn't keep the range, and a `u32#6` it gave 7 would index past an array with no check. This holds for a range anywhere in the value's registers, a field of a struct or an element of a `[N]T` too, but not behind a pointer, since the host writes the memory as it likes anyway. Take the plain type and narrow it, as a comparison does. An export's result and an import's parameter may be ranged: Encantis gives them. A function that isn't exported, and a generic, which the host never sees, keep their ranges.
-
-<!-- spec:begin compile -->
-
-```ents
-import "env" (
-  "level" func level() -> u32#4
-)
-
-export func cell(i: u32#6) -> u8 => i
-```
-
-```errors
-an import's result can't be ranged: the host doesn't keep the range of u32#4; take a u32 and narrow it
-an export's parameter can't be ranged: the host doesn't keep the range of u32#6; take a u32 and narrow it
-```
-
-```ents
-import "env" (
-  "level" func level() -> u32
-  "show" func show(slot: u32#6)              // OK: Encantis gives it
-)
-
-data cells = mut [0:u8; 6]
-
-export func cell(i: u32) -> u8 {
-  return 0 when i >= cells.len
-  return cells[i]                            // i is a u32#6 here
-}
-export func bucket(i: u32) -> u32#6 => i % 6 // OK: a result Encantis gives
-export func refresh() {
-  let l = level()
-  return when l >= 4
-  show(l)                                    // l is a u32#4, which a u32#6 holds
-}
-```
-
-<!-- spec:end -->
+The host is trusted to pass values of the declared types otherwise. Nothing else is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function, and a `u32#6` parameter given 7 is 7, though the checker took it to be below 6 ([Ranged Integers](#ranged-integers)). An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
 
 An exported global is a mutable wasm global, which the host can read and write; one of several values is one wasm global per value, named `name_part` as a parameter is (`size_w`, `order_ptr` and `order_len` for a slice, `pos_0` and `pos_1` for a tuple exported as `"pos"`, `g_tag`, `g_0`, ... for an enum). A part's name is an export name like any other: `export global size: (w: u32, h: u32)` beside an `export func size_w()` is `export name 'size_w' is used twice`, as above. A global imported from the host is an immutable wasm global.
 
@@ -11637,7 +11596,7 @@ func twice(comptime T: num, x: T) -> T => x + x
 
 export func f(a: Pt, b: Pt) -> Pt => larger(a, b)
 export func g(a: bool) -> bool => twice(a)
-func h(a: u32#8) -> u32#8 => twice(u32#8, a)
+export func h(a: u32#8) -> u32#8 => twice(u32#8, a)
 ```
 
 ```errors
@@ -13332,14 +13291,14 @@ An index costs what it does on the `*[N]T` written out by hand:
 type Cell = (x: i32, live: bool)
 type Pool = (n: u32, cells: [8]Cell)
 
-export func x_of(p: *Pool, k: u32) -> i32 => p.cells[k & 7].x
+export func x_of(p: *Pool, k: u32#8) -> i32 => p.cells[k].x
 ```
 
 ```ents same-wasm
 type Cell = (x: i32, live: bool)
 type Pool = (n: u32, cells: [8]Cell)
 
-export func x_of(p: *Pool, k: u32) -> i32 => (((p as u32) + 4) as *[8]Cell)[k & 7].x
+export func x_of(p: *Pool, k: u32#8) -> i32 => (((p as u32) + 4) as *[8]Cell)[k].x
 ```
 
 The array's place decides, not its type:

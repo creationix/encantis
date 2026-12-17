@@ -2724,12 +2724,12 @@ describe('arrays of arrays', () => {
 
   test('a cell is read in place, with constant or run-time indexes', async () => {
     const { at, k00, k12, deep, slice, many2 } = await run(`${NESTED}
-      export func at(i: u32, j: u32) -> i32 => grid[i as u32#2][j as u32#3]
+      export func at(i: u32#2, j: u32#3) -> i32 => grid[i][j]
       export func k00() -> i32 => grid[0][0]
       export func k12() -> i32 => grid[1][2]
-      export func deep(i: u32, j: u32, k: u32) -> i32 => cube[i as u32#2][j as u32#2][k as u32#2]
-      export func slice(i: u32, j: u32) -> i32 => if let r = &rows[i] { r[j as u32#2] } else { -1 }
-      export func many2(i: u32, j: u32) -> i32 => many[i][j as u32#2]
+      export func deep(i: u32#2, j: u32#2, k: u32#2) -> i32 => cube[i][j][k]
+      export func slice(i: u32, j: u32#2) -> i32 => if let r = &rows[i] { r[j] } else { -1 }
+      export func many2(i: u32, j: u32#2) -> i32 => many[i][j]
     `)
     expect(cells(at, 2, 3)).toEqual([7, 1, 2, 3, 4, 5])
     expect([k00(), k12()]).toEqual([7, 5])
@@ -2747,7 +2747,7 @@ describe('arrays of arrays', () => {
     expect([row(0), row(1), row(2), row(-1)]).toEqual([72, 35, -1, -1])
     expect([slice(0), slice(2), slice(3)]).toEqual([1, 6, 8])
     expect(gap()).toBe(12)
-    expect(modWat(`${NESTED}\nexport func f(i: u32) -> u32 => (&grid[i as u32#2]) as u32`)).toMatch(/\(i32\.mul \(local\.get \$i\) \(i32\.const 12\)\)/)
+    expect(modWat(`${NESTED}\nexport func f(i: u32#2) -> u32 => (&grid[i]) as u32`)).toMatch(/\(i32\.mul \(local\.get \$i\) \(i32\.const 12\)\)/)
   })
 
   test('writes go in place, and a row is copied in', async () => {
@@ -2755,8 +2755,7 @@ describe('arrays of arrays', () => {
       data board = mut [[0:i32; 3]; 2]
       data spare = mut [40:i32, 41, 42]
       data t = mut [spare, mut [0:i32; 3]]
-      export func write(i: u32, j: u32, v: i32) -> i32 {
-        return 0 when i >= 2 || j >= 3
+      export func write(i: u32#2, j: u32#3, v: i32) -> i32 {
         board[i][j] = v
         board[i][j] += 1
         return board[i][j]
@@ -2794,13 +2793,11 @@ describe('arrays of arrays', () => {
         for s in rows { t += s[0] * 100 }
         return t
       }
-      export func pass(i: u32) -> i32 {
-        return 0 when i >= 2
+      export func pass(i: u32#2) -> i32 {
         let r = grid[i]
         return (r[0] + r[1] + r[2]) * 100 + total(&grid[i]) + sum(&grid[i]) * 0
       }
-      export func addr(i: u32) -> i32 {
-        return 0 when i >= 2
+      export func addr(i: u32#2) -> i32 {
         let p = &grid[i]
         return p.*[1]
       }
@@ -2887,16 +2884,12 @@ describe('indexes not known to be in range', () => {
       data numbers: *[2]i32 = [7, 8]
       data cells: *mut [2]*i32 = mut [0 as *i32, 0 as *i32]
       data bytes: *[2]u8 = [5, 6]
-      export func cell(j: u32) -> i32 {
-        return 0 when j >= 3
+      export func cell(j: u32#3) -> i32 {
         cells[0] = numbers.ptr as *i32
         cells[1] = (numbers.ptr + 1) as *i32
         return if let q = cells[j] { q.* } else { -1 }
       }
-      export func byte(raw: u32) -> u32 {
-        let j = raw as u32#3
-        return (bytes[j] ?? 9) as u32 * 10 + (if let b = bytes[j] { b as u32 } else { 9 })
-      }
+      export func byte(j: u32#3) -> u32 => (bytes[j] ?? 9) as u32 * 10 + (if let b = bytes[j] { b as u32 } else { 9 })
     `)
     expect([cell(0), cell(1), cell(2)]).toEqual([7, 8, -1])
     expect([byte(0), byte(1), byte(2)]).toEqual([55, 66, 99])
@@ -3070,8 +3063,7 @@ describe('structs in data arrays', () => {
     const code = `
       type Named = (name: []u8, at: (x: i8, y: i8), dims: [3]u16, last: u8)
       data people: *[2]Named = [("ab", (1, -2), [3:u16, 4, 5], 6), Named("cde", (7, 8), [9:u16, 10, 11], 12)]
-      export func f(i: u32) -> u32 {
-        return 0 when i >= 2
+      export func f(i: u32#2) -> u32 {
         let p = people[i]
         return p.name.len + (p.name.ptr[1] as u32) * 10 + (p.dims[2] as u32) * 10000 + (p.last as u32) * 1000000
       }
@@ -3089,8 +3081,7 @@ describe('structs in data arrays', () => {
     const { f } = await run(`
       type Entry = (key: *[!]u8, raw: [*]u8, fixed: *[3]u8, code: u8)
       data entries: *[2]Entry = [("ab", "cd", "efg", 1), Entry("hij", "kl", [1:u8, 2, 3], 2)]
-      export func f(i: u32) -> u32 {
-        return 0 when i >= 2
+      export func f(i: u32#2) -> u32 {
         let e = entries[i]
         let key = e.key as [*]u8
         let n: u32 = 0
@@ -5034,7 +5025,7 @@ describe('an escape in a string', () => {
   test('\\xHH is that byte', async () => {
     const { at } = await run(`
       data s = "\\xE9\\xc3\\x41"
-      export func at(i: u32) -> u8 => s[i as u32#3]
+      export func at(i: u32#3) -> u8 => s[i]
     `)
     expect([0, 1, 2].map((i) => at(i))).toEqual([0xe9, 0xc3, 0x41])
   })
@@ -5729,7 +5720,7 @@ export func get(p: *Point) -> f32 => p.y
 export func put(p: *mut Point, v: f32) { p.y = v }
 export func bump(p: *mut Point, v: f32) { p.y += v }
 export func corner(r: *Rect) -> Point => r.b
-export func at(xs: *[4]Point, i: u32) -> f32 => xs[i as u32#4].y`)
+export func at(xs: *[4]Point, i: u32#4) -> f32 => xs[i].y`)
   expect(wat).toContain('(f32.load offset=4 (local.get $p))')
   expect(wat).toContain('(f32.store offset=4 (local.get $p) (local.get $v))')
   expect(wat).toContain('(f32.load offset=8 (local.get $r)) (f32.load offset=12 (local.get $r))')

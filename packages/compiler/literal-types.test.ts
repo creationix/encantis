@@ -17,9 +17,9 @@ for (const body of [
   '() { defer max(1, 2) }',
   '() { defer abs(-1) }',
   '(p: bool) { for i in (if p { -1 } else { 2 }) + 1 { break } }',
-  '(p: bool, a: u32) -> u32#8 => if p { a as u32#8 } else { if p { 1 } else { 2 } }',
-  '(a: u32) -> [2]u32#8 => [a as u32#8, a as u32#8]',
-  '(a: u32) -> [2]u32#8 => [a as u32#8; 2]',
+  '(p: bool, x: u32#8) -> u32#8 => if p { x } else { if p { 1 } else { 2 } }',
+  '(x: u32#8) -> [2]u32#8 => [x, x]',
+  '(x: u32#8) -> [2]u32#8 => [x; 2]',
   '() -> u128 => 1 << 70',
   '(p: bool) -> u128 => (if p { 1 } else { 2 }) << 70',
 ]) {
@@ -204,8 +204,8 @@ for (const [body, args, result] of [
   ['(p:bool,q:bool) -> [1]i64 => if p {[1]} else {if q {[2]} else {[3]}}', [0,1], 2n],
   ['(p:bool,q:bool) -> (i64,i64) => if p {(1,2)} else {if q {(3,4)} else {(5,6)}}', [0,0], [5n,6n]],
   ['(p:bool) -> (i32,?*u8) => if p {(1:i32,none)} else {(2:i32,none)}', [0], [2,0]],
-  ['(a:u32,b:u32) -> [2]u32#16 => [a as u32#8,b as u32#16]', [7,14], [7,14]],
-  ['(a:u32) -> [2]u32#8 => [a as u32#8,1]', [7], [7,1]],
+  ['(x:u32#8,y:u32#16) -> [2]u32#16 => [x,y]', [7,14], [7,14]],
+  ['(x:u32#8) -> [2]u32#8 => [x,1]', [7], [7,1]],
   ['(p:bool) -> f32 => if p {3.4028235677973366e38} else {0.0}', [1], 3.4028234663852886e38],
   ['(p:bool) -> i32 => (if p {1} else {1}) >> 32', [1], 0],
   ['(p:bool) -> i32 => 5 / (if p {return 2\n0} else {1})', [1], 2],
@@ -232,7 +232,7 @@ for (const fields of ['(a,b)', '(b,a)']) {
 }
 
 test('agreement preserves a range behind an alias', async () => {
-  const f = await run('type R = u32#8\nfunc g(p:bool,x:R) -> R => if p {x} else {x}\nexport func f(p:bool,x:u32) -> R => g(p, x as R)')
+  const f = await run('type R = u32#8\nexport func f(p:bool,x:R) -> R => if p {x} else {x}')
   expect(f(1, 7)).toBe(7)
 })
 
@@ -411,9 +411,9 @@ for (const [body, args, want] of [
 
 test('a member range that holds the others is kept', () => {
   for (const body of ['(a: u32#8, b: u8, p: bool) -> u32 => if p { a } else { b }', '(x: u32#8, y: u32#16) -> [2]u32#16 => [x, y]', '(x: u32#8) -> [2]u32#8 => [x, 1]', '(x: u32#8) -> [2]u32 => [x, 8]']) {
-    expect(typecheck(parse('func f' + body).module!).errors).toEqual([])
+    expect(typecheck(parse('export func f' + body).module!).errors).toEqual([])
   }
-  const errors = typecheck(parse('func f(x: u32#8) -> [2]u32#8 => [x, 8]').module!).errors.map(e => e.message)
+  const errors = typecheck(parse('export func f(x: u32#8) -> [2]u32#8 => [x, 8]').module!).errors.map(e => e.message)
   expect(errors).toEqual(['cannot assign u32 to u32#8'])
 })
 

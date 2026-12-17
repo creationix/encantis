@@ -16,12 +16,12 @@ import "../sha512/sha512" (
 )
 
 import "./point" (
-  "pt_set_base" func pt_set_base(buf: *mut [slots]Point, i: u32)
-  "scalar_mult" func scalar_mult(buf: *mut [slots]Point, out: u32, base: u32, scalar: *[32]u8)
-  "point_encode" func point_encode(out: *mut [32]u8, buf: *[slots]Point, i: u32)
-  "point_eq" func point_eq(buf: *[slots]Point, p: u32, q: u32) -> bool
-  "point_decode" func point_decode(buf: *mut [slots]Point, i: u32, encoded: *[32]u8) -> bool
-  "point_add" func point_add(buf: *mut [slots]Point, out: u32, p: u32, q: u32)
+  "pt_set_base" func pt_set_base(buf: *mut [slots]Point, i: u32#slots)
+  "scalar_mult" func scalar_mult(buf: *mut [slots]Point, out: u32#slots, base: u32#slots, scalar: *[32]u8)
+  "point_encode" func point_encode(out: *mut [32]u8, buf: *[slots]Point, i: u32#slots)
+  "point_eq" func point_eq(buf: *[slots]Point, p: u32#slots, q: u32#slots) -> bool
+  "point_decode" func point_decode(buf: *mut [slots]Point, i: u32#slots, encoded: *[32]u8) -> bool
+  "point_add" func point_add(buf: *mut [slots]Point, out: u32#slots, p: u32#slots, q: u32#slots)
 )
 
 import "./scalar" (

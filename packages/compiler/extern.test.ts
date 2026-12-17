@@ -117,8 +117,7 @@ export func f() -> u32 {
   test('padding is zero in data, and stores leave it', async () => {
     const { exports } = await compileAndInstantiate(`type T = extern (a: u8, b: u64)
 data t: *mut [2]T = mut [(1, 2), (3, 4)]
-export func f(i: u32) -> u32 {
-  return 0 when i >= 2
+export func f(i: u32#2) -> u32 {
   t[i].a = 0xFF
   let bytes = t as [*]u8
   return (bytes[16] as u32) + (bytes[17] as u32) * 256 + (bytes[24] as u32) * 65536
