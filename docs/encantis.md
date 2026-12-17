@@ -1426,7 +1426,7 @@ argument 1: cannot assign (u32, u32) to u32
 | Floating point | `f32`, `f64` | `f32`, `f64` | 4, 8 |
 | Boolean | `bool` | `i32`, 0 or 1 | 1 |
 
-Integer `+`, `-`, `*`, `<<` and negation wrap: the result is reduced to its type's width, in two's complement, and never traps. Division and remainder trap on a zero divisor, and an `i32` or `i64` division of the most negative value by -1 traps too, as wasm's does ([4.1](#41-arithmetic-operators)). A type narrower than 32 bits is held in an `i32` that always holds a value of that type, so the compiler masks (unsigned) or sign-extends (signed) what an operation leaves there: with `b: u8` of 250 and `c: i8` of 127, `b + 10` is 4 and `c + 1` is -128. A constant never wraps: `250:u8 + 10` is an error ([Comptime Literal Promotion](#comptime-literal-promotion)). Whether an integer is signed is its type's affair: `i32` and `u32` are the same wasm `i32`, and the operator picks the signed or the unsigned instruction (`/`, `%`, `>>`, the comparisons, widening). The operators themselves are in chapter 4.
+Integer `+`, `-`, `*`, `<<` and negation wrap: the result is reduced to its type's width, in two's complement, and never traps. Division and remainder trap on a zero divisor, and an `i32` or `i64` division of the most negative value by -1 traps too, as wasm's does ([4.1](#41-arithmetic-operators)). A type narrower than 32 bits is held in an `i32`, and its result is reduced to its width: with `b: u8` of 250 and `c: i8` of 127, `b + 10` is 4 and `c + 1` is -128 ([9.3](#93-wasm-type-mapping) says where the compiler masks or sign-extends). A constant never wraps: `250:u8 + 10` is an error ([Comptime Literal Promotion](#comptime-literal-promotion)). Whether an integer is signed is its type's affair: `i32` and `u32` are the same wasm `i32`, and the operator picks the signed or the unsigned instruction (`/`, `%`, `>>`, the comparisons, widening). The operators themselves are in chapter 4.
 
 <!-- spec:begin compile -->
 
@@ -4134,7 +4134,7 @@ A cast converts the value of its operand, so a numeric literal type must first f
 
 | Cast | Value | Wasm |
 |------|-------|------|
-| integer → narrower integer | its low bits, read as the target type: `300 as u8` is 44, `200 as i8` is -56, `(0x100000001:i64) as u32` is 1 | `i32.wrap_i64` from 64 bits; to 8 or 16 bits `i32.and` with 255 or 65535 (unsigned) or `i32.shl` then `i32.shr_s` by 24 or 16 (signed) |
+| integer → narrower integer | its low bits, read as the target type: `300 as u8` is 44, `200 as i8` is -56, `(0x100000001:i64) as u32` is 1 | `i32.wrap_i64` from 64 bits; to 8 or 16 bits `i32.and` with 255 or 65535 (unsigned) or `i32.extend8_s` or `i32.extend16_s` (signed), where the value is read ([9.3](#93-wasm-type-mapping)) |
 | integer → integer of the same width | the same bits: `-1 as u32` is 4294967295, `(4294967295:u32) as i32` is -1 | nothing |
 | integer → wider integer | extended by the source's signedness: an `i8` of -1 as a `u64` is 18446744073709551615, a `u8` of 255 as an `i64` is 255 | `i64.extend_i32_s` / `_u` |
 | integer → float | the nearest float: `16777217 as f32` is 16777216 | `f32.convert_i32_s` / `_u`, and the `i64` ones |
@@ -12940,7 +12940,7 @@ Each type is held in registers as these wasm values:
 
 A value of several wasm values is that many parameters, results, locals or globals, in that order: a parameter `p: Point` is two `f32` parameters, a `[]u8` result is two `i32` results. Their names in the WAT text are the compiler's; to the host only the order counts ([7.2](#72-exports)).
 
-An integer narrower than 32 bits is held in its `i32` as the number it is: a `u8` or a `u16` zero-extended, an `i8` or an `i16` sign-extended, and a `bool` is 0 or 1. Each operation keeps it so, by masking or sign-extending its result in its own type: `a + b` on two `u8` values is `(i32.and (i32.add a b) (i32.const 255))`, and on two `i8` values a shift left by 24 and back. So widening one of these to a wider one up to 32 bits costs nothing ([11.1](#111-widening-instructions-implicit)). A value an exported function receives is taken as the host gives it, unchecked: the host passes a value its parameter's type holds.
+An integer narrower than 32 bits lives in an `i32`, and a variable (a local, a parameter, a global, a field held in registers) holds it as the number it is: a `u8` or a `u16` zero-extended, an `i8` or an `i16` sign-extended, and a `bool` is 0 or 1. So widening one of these to a wider one up to 32 bits costs nothing ([11.1](#111-widening-instructions-implicit)). Within an expression, an intermediate value may hold stale high bits, which are normalized (masked with `i32.and`, or sign-extended with `i32.extend8_s` or `i32.extend16_s`) only where they are read; the results are the same as if every operation were normalized. The low bits of `+`, `-`, `*`, `&`, `|`, `^`, `<<`, negation, `~` and a cast to a type as narrow or narrower depend only on their operands' low bits, so these take their operands as they are: `a + b + c` on `u8` values is `(i32.and (i32.add (i32.add a b) c) (i32.const 255))`, and `a * b - c` on `i8` values is `(i32.extend8_s (i32.sub (i32.mul a b) c))`. Everything else reads a normalized value: a comparison, `/`, `%`, `>>`, a rotation, a widening or a cast to a wider type or to a float, a builtin (`min`, `max`, `abs`, `clz`, `ctz`, `popcnt`, ...), an address, index or length, and a value that is kept: given to a variable, an argument, a result, a global or a register of a struct or tuple. A shift's count is read as it is where the shift is one wasm instruction on an `i32` or `i64`, which reads only the count's low 5 or 6 bits; a shift of a wide integer, and a `>>` by a literal count of 32 or more, read the whole count, normalized (a `u512` shifted by `n + 1` with `n: u8` of 255 shifts by 0). A store to memory takes the value as it is, as `i32.store8` and `i32.store16` keep only its low bits. A comparison's result is 0 or 1, and `%`, `>>`, an unsigned `/`, and `&`, `|` or `^` of normalized values are in range already, so these are not normalized again. A value an exported function receives is taken as the host gives it, unchecked: the host passes a value its parameter's type holds.
 
 ### 9.4 Slice Construction
 
@@ -13695,7 +13695,7 @@ cannot view *[!]u8 as u32
 
 A program compiles to one wasm module, and the language promises how: what each type is held as ([9.3](#93-wasm-type-mapping)), how it lies in memory ([9.6](#96-structs-and-slices-in-memory)), and the instructions of this chapter. Nothing runs that the source does not show, but for the few functions of [11.5](#115-functions-the-compiler-adds).
 
-The compiler targets WebAssembly 2.0 engines, and writes only what a program needs of them: multi-value results, mutable globals, bulk memory (`memory.copy`, `memory.fill`) where a range is filled or copied. So one with no range fill or copy uses no bulk memory. It writes no sign-extension, saturating conversion or SIMD instruction: the conversions it writes are those of [11.1](#111-widening-instructions-implicit) and [11.2](#112-narrowing-instructions-explicit-cast), and SIMD is a future addition ([15](#15-future-additions)). Nothing newer is written (reference types, typed function references, GC, tail calls).
+The compiler targets WebAssembly 2.0 engines, and writes only what a program needs of them: multi-value results, mutable globals, bulk memory (`memory.copy`, `memory.fill`) where a range is filled or copied, and sign extension (`i32.extend8_s`, `i32.extend16_s`) where an `i8` or `i16` is normalized ([9.3](#93-wasm-type-mapping)). So one with no range fill or copy uses no bulk memory. It writes no saturating conversion or SIMD instruction: the conversions it writes are those of [11.1](#111-widening-instructions-implicit) and [11.2](#112-narrowing-instructions-explicit-cast), and SIMD is a future addition ([15](#15-future-additions)). Nothing newer is written (reference types, typed function references, GC, tail calls).
 
 ### 11.1 Widening Instructions (implicit)
 
@@ -13716,8 +13716,8 @@ Every integer of up to 32 bits lives in a wasm `i32`, already zero- or sign-exte
 | Conversion | Instruction |
 |------------|-------------|
 | `i64`, `u64` → an integer of up to 32 bits | `i32.wrap_i64`, then as below for a narrower one |
-| to `u8`, `u16` | `i32.and` with 255 or 65535 |
-| to `i8`, `i16` | `i32.shl` by 24 or 16, then `i32.shr_s` back |
+| to `u8`, `u16` | `i32.and` with 255 or 65535, where the value is read ([9.3](#93-wasm-type-mapping)) |
+| to `i8`, `i16` | `i32.extend8_s` or `i32.extend16_s`, where the value is read |
 | between signed and unsigned of one width, `i32` ↔ `u32` | none: the same bits |
 | `i32`, `u32` → `f32` | `f32.convert_i32_s` / `_u` |
 | `i64`, `u64` → `f32` | `f32.convert_i64_s` / `_u` |
@@ -13725,7 +13725,7 @@ Every integer of up to 32 bits lives in a wasm `i32`, already zero- or sign-exte
 | `f64` → `f32` | `f32.demote_f64` |
 | `f32`, `f64` → `i32`, `u32` | `i32.trunc_f32_s` / `_u`, `i32.trunc_f64_s` / `_u` |
 | `f32`, `f64` → `i64`, `u64` | `i64.trunc_f32_s` / `_u`, `i64.trunc_f64_s` / `_u` |
-| `f32`, `f64` → a narrower integer | the 32-bit truncation, then the mask or the shifts |
+| `f32`, `f64` → a narrower integer | the 32-bit truncation, then the mask or `i32.extend8_s` / `i32.extend16_s` where the value is read |
 | a wide integer → a narrower integer | its lowest limb, then as above |
 | `bool` → an integer | none: it is 0 or 1 |
 | a pointer → another pointer, `u32` or `i32` | none |

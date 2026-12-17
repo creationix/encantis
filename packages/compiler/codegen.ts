@@ -597,14 +597,159 @@ function identToWat(expr: AST.IdentExpr, ctx: CodegenContext): string {
   throw new Error(`Unknown identifier '${name}' at offset ${expr.span.start}`)
 }
 
+// === Narrow integers ===
+//
+// A u8, i8, u16 or i16 lives in a wasm i32. A variable always holds it
+// normalized: zero-extended (unsigned) or sign-extended (signed), so it can
+// be compared, widened or used as an address as it is. Inside an expression
+// an operation whose result's low bits depend only on its operands' low bits
+// (LOW_BITS_OPS, unary - and ~, a cast that narrows) takes its operands as
+// they are and leaves its result as it is, with stale high bits; the value is
+// normalized once, where the expression's value is used (exprToWat), or not
+// at all where it is stored to memory by store8 or store16.
+
+// A narrow value's code, and whether its i32 is normalized
+interface Narrow {
+  wat: string
+  clean: boolean
+}
+
+const NARROW_RANGE: Readonly<Record<string, readonly [number, number]>> = {
+  u8: [0, 255], i8: [-128, 127], u16: [0, 65535], i16: [-32768, 32767],
+}
+
+const narrowBits = (name: string): number => (name.endsWith('8') ? 8 : 16)
+
+// The narrow integer type a type is, or null
+function narrowName(type: ResolvedType | undefined): string | null {
+  const u = type && unwrap(type)
+  return u?.kind === 'primitive' && u.name in NARROW_RANGE ? u.name : null
+}
+
+// Whether every value of `from` (a narrow type or a bool) is one of the
+// narrow type `to`, so a normalized `from` is a normalized `to`. A bool is
+// taken to be any byte, as a load8_u of a byte that is no 0 or 1 gives one.
+function fitsNarrow(from: ResolvedType, to: string): boolean {
+  const u = unwrap(from)
+  const range = u.kind === 'primitive' ? (u.name === 'bool' ? [0, 255] : NARROW_RANGE[u.name]) : undefined
+  return !!range && range[0] >= NARROW_RANGE[to][0] && range[1] <= NARROW_RANGE[to][1]
+}
+
+// The low bits of these operators' results depend only on the low bits of
+// their operands (of the left one for <<).
+const LOW_BITS_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '&', '|', '^', '<<'])
+
+// Normalizes an i32 to the narrow type it holds: a mask for an unsigned one,
+// a sign extension for a signed one. Any other type is left as it is.
 function truncateSubWord(wat: string, type: ResolvedType): string {
-  const u = unwrap(type)
-  if (u.kind !== 'primitive') return wat
-  if (u.name === 'u8') return `(i32.and ${wat} (i32.const 255))`
-  if (u.name === 'i8') return `(i32.shr_s (i32.shl ${wat} (i32.const 24)) (i32.const 24))`
-  if (u.name === 'u16') return `(i32.and ${wat} (i32.const 65535))`
-  if (u.name === 'i16') return `(i32.shr_s (i32.shl ${wat} (i32.const 16)) (i32.const 16))`
-  return wat
+  switch (narrowName(type)) {
+    case 'u8': return `(i32.and ${wat} (i32.const 255))`
+    case 'i8': return `(i32.extend8_s ${wat})`
+    case 'u16': return `(i32.and ${wat} (i32.const 65535))`
+    case 'i16': return `(i32.extend16_s ${wat})`
+    default: return wat
+  }
+}
+
+const settle = (value: Narrow, type: ResolvedType): string => (value.clean ? value.wat : truncateSubWord(value.wat, type))
+
+// An expression's value in the narrow type `type`, whose high bits may be
+// stale: for an operation whose low bits need only its operands' (and a
+// cast that narrows), the operation alone. Anything else is its value,
+// normalized.
+function narrowOf(expr: AST.Expr, type: ResolvedType, ctx: CodegenContext): Narrow {
+  const name = narrowName(type)
+  // A widening, a folded constant or a place met by its address is the
+  // value exprToWat gives.
+  const plain = !name || ctx.coercions.has(expr) || ctx.constants.has(expr) || !!ctx.cells?.has(expr) || ctx.addressed.has(expr)
+  // Parentheses: (a + b) is a tuple of one value.
+  const inner = expr.kind === 'GroupExpr' ? expr.expr
+    : expr.kind === 'TupleExpr' && expr.elements.length === 1 && !expr.elements[0].name ? expr.elements[0].value : null
+  if (!plain && inner) return narrowOf(inner, type, ctx)
+  const raw = plain || narrowName(lookupExprType(expr, ctx)) !== name ? null
+    : expr.kind === 'BinaryExpr' ? lowBitsBinary(expr, ctx)
+    : expr.kind === 'UnaryExpr' ? lowBitsUnary(expr, type, ctx)
+    : expr.kind === 'CastExpr' ? narrowCast(expr, type, ctx)
+    : null
+  return raw ?? { wat: exprToWat(expr, ctx), clean: true }
+}
+
+// -x and ~x of a narrow integer, the operand as it is and the result too;
+// null for any other operator
+function lowBitsUnary(expr: AST.UnaryExpr, type: ResolvedType, ctx: CodegenContext): Narrow | null {
+  if ((expr.op !== '-' && expr.op !== '~') || !narrowName(type)) return null
+  const operand = narrowOf(expr.operand, type, ctx)
+  if (expr.op === '-') return { wat: `(i32.sub (i32.const 0) ${operand.wat})`, clean: false }
+  // The complement of a sign-extended value is sign-extended.
+  return { wat: `(i32.xor ${operand.wat} (i32.const -1))`, clean: operand.clean && isSigned(type) }
+}
+
+// A cast to the narrow integer `type`; null where the operand's type is not known
+function narrowCast(expr: AST.CastExpr, type: ResolvedType, ctx: CodegenContext): Narrow | null {
+  const from = lookupExprType(expr.expr, ctx)
+  const name = narrowName(type)
+  if (!from || !name) return null
+  const fromName = narrowName(from)
+  // A cast to a type as wide or narrower keeps low bits alone; one that
+  // widens reads the high bits too.
+  const inner = fromName && narrowBits(fromName) >= narrowBits(name)
+    ? narrowOf(expr.expr, from, ctx)
+    : { wat: exprToWat(expr.expr, ctx), clean: true }
+  return narrowConversion(inner, from, type)
+}
+
+// `left op right` for an operator of LOW_BITS_OPS whose result is a narrow
+// integer, its operands as they are and its result too; null for any other.
+function lowBitsBinary(expr: AST.BinaryExpr, ctx: CodegenContext): Narrow | null {
+  const type = lookupExprType(expr, ctx)
+  if (!LOW_BITS_OPS.has(expr.op) || !type || !narrowName(type)) return null
+  const left = narrowOf(expr.left, type, ctx)
+  if (expr.op === '<<') {
+    const count = shiftCountToWat(countToWat(expr.right, type, false, ctx), valueType(expr.right, ctx), type)
+    return { wat: `(i32.shl ${left.wat} ${count})`, clean: false }
+  }
+  const right = narrowOf(expr.right, type, ctx)
+  return { wat: `(${binaryInstruction(expr.op, type)} ${left.wat} ${right.wat})`, clean: bitwiseClean(expr.op, type, left, right) }
+}
+
+// A shift's count, before shiftCountToWat. An i32 or i64 shift reads only
+// its count's low 5 or 6 bits, which a narrow count holds as they are; a wide
+// shift, and an exact one (which compares the count with the width), read
+// them all.
+function countToWat(count: AST.Expr, type: ResolvedType, exact: boolean, ctx: CodegenContext): string {
+  const countType = valueType(count, ctx)
+  if (exact || !countType || wideIntParts(type) > 0 || !['i32', 'i64'].includes(typeToWasm(type).join())) return exprToWat(count, ctx)
+  return narrowOf(count, countType, ctx).wat
+}
+
+// Whether a bitwise operation on these operands leaves its result normalized:
+// on two normalized operands, as an and with one normalized unsigned operand
+function bitwiseClean(op: string, type: ResolvedType, left: Narrow, right: Narrow): boolean {
+  if (op === '&' && !isSigned(type)) return left.clean || right.clean
+  return (op === '&' || op === '|' || op === '^') && left.clean && right.clean
+}
+
+// A conversion to a narrow integer, of a value whose high bits may be stale
+// where `from` is a narrow type at least as wide; null where `to` is no
+// narrow integer.
+function narrowConversion(inner: Narrow, from: ResolvedType, to: ResolvedType): Narrow | null {
+  const name = narrowName(to)
+  if (!name) return null
+  if (isFloat(from)) {
+    return { wat: `(i32.trunc_${typeToWasmSingle(from)}_${isSigned(to) ? 's' : 'u'} ${inner.wat})`, clean: false }
+  }
+  // A ranged value the target holds whole is one of its values already, in
+  // the low bits it keeps: nothing to mask (2.10). A u64#256 wraps to a u8.
+  const f = unwrap(from)
+  const t = unwrap(to)
+  const held = f.kind === 'primitive' && t.kind === 'primitive' && RT.holdsRange(t, f)
+  const fromWide = wideIntParts(from)
+  if (fromWide > 0) {
+    // Narrowing keeps the low limb: drop the others off the top of the stack.
+    return { wat: `${inner.wat} ${Array(fromWide - 1).fill('(drop)').join(' ')} (i32.wrap_i64)`, clean: held }
+  }
+  if (typeToWasmSingle(from) === 'i64') return { wat: `(i32.wrap_i64 ${inner.wat})`, clean: held }
+  return { wat: inner.wat, clean: inner.clean && (held || fitsNarrow(from, name)) }
 }
 
 
@@ -1223,7 +1368,9 @@ function fixedParts(type: ResolvedType, expr: AST.Expr, offset: number, ctx: Cod
   if (!RT.enumIn(u)) {
     const parts = RT.memoryParts(u)
     if (!parts) return null
-    const wat = exprToWat(value, ctx)
+    // The written expression, not its ungrouped value: the conversion the
+    // checker recorded is on the outer node, `(x)` in `B((x))`.
+    const wat = exprToWat(expr, ctx)
     const values = parts.length === 1 ? [wat] : trySplitMultiValue(wat, parts.length)
     if (!values) return null
     return parts.map((p, i) => ({ offset: offset + p.offset, type: p.type, value: values[i] }))
@@ -1388,9 +1535,16 @@ function binaryInstruction(op: string, type: ResolvedType): string {
   }
 }
 
-// `left op right` on operands of one type that is a single wasm value. The
-// result of an 8- or 16-bit operation is cut back to its width.
+// `left op right` on operands of one type that is a single wasm value, each
+// normalized. An 8- or 16-bit result is normalized where it may not be: a
+// comparison's is 0 or 1, and a quotient, a remainder or a right shift of
+// normalized operands is in the type's range, but for the quotient of the
+// most negative value by -1.
 function scalarBinaryToWat(op: string, type: ResolvedType, left: string, right: string): string {
+  return settle(scalarBinary(op, type, left, right), type)
+}
+
+function scalarBinary(op: string, type: ResolvedType, left: string, right: string, rightClean = true): Narrow {
   // A many-pointer moves by elements (4.6): p + n is n elements on
   if ((op === '+' || op === '-') && unwrap(type).kind === 'pointer') right = elementsToBytes(right, type)
   const bits = (primitiveByteSize(type) ?? 4) * 8
@@ -1400,7 +1554,9 @@ function scalarBinaryToWat(op: string, type: ResolvedType, left: string, right: 
     const value = isSigned(type) ? `(i32.and ${left} (i32.const ${bits === 8 ? 255 : 65535}))` : left
     left = `(i32.mul ${value} (i32.const ${bits === 8 ? 0x01010101 : 0x00010001}))`
   }
-  return truncateSubWord(`(${binaryInstruction(op, type)} ${left} ${right})`, type)
+  const inRange = COMPARISON_OPS.has(op) || op === '%' || op === '>>' || (op === '/' && !isSigned(type)) ||
+    bitwiseClean(op, type, { wat: left, clean: true }, { wat: right, clean: rightClean })
+  return { wat: `(${binaryInstruction(op, type)} ${left} ${right})`, clean: inRange }
 }
 
 // The bytes a count of elements of a many-pointer spans: n * sizeof(T),
@@ -1433,9 +1589,15 @@ function shiftCountToWat(count: string, countType: ResolvedType | undefined, typ
 }
 
 function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
+  // Arithmetic on narrow integers is normalized once, at the end.
+  const low = lowBitsBinary(expr, ctx)
+  if (low) return settle(low, lookupExprType(expr, ctx)!)
   const left = exprToWat(expr.left, ctx)
-  let right = exprToWat(expr.right, ctx)
   const op = expr.op
+  const shifted = SHIFT_OPS.has(op) ? lookupExprType(expr, ctx) : undefined
+  let right = shifted
+    ? countToWat(expr.right, shifted, op === '>>' && ctx.types.has(typeKey(expr.right.span.start, 'ExactShift')), ctx)
+    : exprToWat(expr.right, ctx)
 
   // Logical (short-circuit)
   if (op === '&&') return `(if (result i32) ${left} (then ${right}) (else (i32.const 0)))`
@@ -1531,7 +1693,9 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
       }
       const nw = wideIntParts(type)
       if (nw > 1) return wideCall(nw, 'neg', operand())
-      return truncateSubWord(`(${wt}.sub (${wt}.const 0) ${operand()})`, type)
+      const low = lowBitsUnary(expr, type, ctx)
+      if (low) return settle(low, type)
+      return `(${wt}.sub (${wt}.const 0) ${operand()})`
     }
 
     case '~': {
@@ -1541,7 +1705,9 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
         const parts = trySplitMultiValue(operand(), nw)
         return parts ? parts.map(p => `(i64.xor ${p} (i64.const -1))`).join(' ') : wideCall(nw, 'not', operand())
       }
-      return truncateSubWord(`(${wt}.xor ${operand()} (${wt}.const -1))`, type)
+      const low = lowBitsUnary(expr, type, ctx)
+      if (low) return settle(low, type)
+      return `(${wt}.xor ${operand()} (${wt}.const -1))`
     }
 
     case '!':
@@ -3237,14 +3403,11 @@ function emitConversion(inner: string, fromType: ResolvedType, toType: ResolvedT
     const len = RT.arrayLength(fromType)
     return len === null ? inner : `${inner} (i32.const ${len})`
   }
+  // An 8- or 16-bit result is normalized, as every value exprToWat gives is.
+  const narrow = narrowConversion({ wat: inner, clean: true }, fromType, toType)
+  if (narrow) return settle(narrow, toType)
   const fromWasm = typeToWasmSingle(fromType)
   const toWasm = typeToWasmSingle(toType)
-  // A ranged value the target holds whole is already one of the target's
-  // values in its register: no mask and no shifts (2.10).
-  const from = unwrap(fromType)
-  const to = unwrap(toType)
-  const held = from.kind === 'primitive' && to.kind === 'primitive' && RT.holdsRange(to, from)
-  const cut = (wat: string) => held ? wat : truncateSubWord(wat, toType)
 
   // Wide integers (128 bits and up) are several i64 values, least significant
   // first. Their first wasm type is i64, so handle them before the same-type
@@ -3265,31 +3428,19 @@ function emitConversion(inner: string, fromType: ResolvedType, toType: ResolvedT
         ? wideCall(fromParts, `sext_${toParts}`, wat)
         : `${wat} ${Array(toParts - fromParts).fill('(i64.const 0)').join(' ')}`
     }
-    if (toWasm === 'i32' && toParts === 1) wat = cut(`${wat} (i32.wrap_i64)`)
+    if (toWasm === 'i32' && toParts === 1) wat = `${wat} (i32.wrap_i64)`
     return wat
   }
 
-  if (fromWasm === toWasm) {
-    const toU = unwrap(toType)
-    if (toU.kind === 'primitive' && !held) {
-      if (toU.name === 'u8') return `(i32.and ${inner} (i32.const 255))`
-      if (toU.name === 'i8') return `(i32.shr_s (i32.shl ${inner} (i32.const 24)) (i32.const 24))`
-      if (toU.name === 'u16') return `(i32.and ${inner} (i32.const 65535))`
-      if (toU.name === 'i16') return `(i32.shr_s (i32.shl ${inner} (i32.const 16)) (i32.const 16))`
-    }
-    return inner
-  }
+  if (fromWasm === toWasm) return inner
 
   const fromIsFloat = isFloat(fromType)
   const toIsFloat = isFloat(toType)
   const fromSigned = isSigned(fromType)
   const toSigned = isSigned(toType)
 
-  // An 8- or 16-bit result is cut to its width, as it is when it comes from
-  // an i32: every such value fills its i32 the same way (zero- or
-  // sign-extended), which comparisons and widening rely on.
   if (fromIsFloat && !toIsFloat) {
-    return truncateSubWord(`(${toWasm}.trunc_${fromWasm}_${toSigned ? 's' : 'u'} ${inner})`, toType)
+    return `(${toWasm}.trunc_${fromWasm}_${toSigned ? 's' : 'u'} ${inner})`
   }
   if (!fromIsFloat && toIsFloat) {
     return `(${toWasm}.convert_${fromWasm}_${fromSigned ? 's' : 'u'} ${inner})`
@@ -3306,13 +3457,16 @@ function emitConversion(inner: string, fromType: ResolvedType, toType: ResolvedT
     return extendToI64(inner, fromSigned)
   }
   if (fromWasm === 'i64' && toWasm === 'i32') {
-    return cut(`(i32.wrap_i64 ${inner})`)
+    return `(i32.wrap_i64 ${inner})`
   }
 
   return inner
 }
 
 function castToWat(expr: AST.CastExpr, ctx: CodegenContext): string {
+  const type = lookupExprType(expr, ctx)
+  const narrow = type && narrowCast(expr, type, ctx)
+  if (narrow) return settle(narrow, type)
   const inner = exprToWat(expr.expr, ctx)
   const fromType = lookupExprType(expr.expr, ctx)
   const toType = lookupExprType(expr, ctx)
@@ -3829,9 +3983,15 @@ function coerceWasmType(wat: string, fromWt: string, toWt: string, signed: boole
 
 function assignToWat(stmt: AST.AssignmentStmt, ctx: CodegenContext): string {
   if (stmt.target.kind === 'SliceExpr') return rangeAssignToWat(stmt.target, stmt.value, ctx)
-  const value = exprToWat(stmt.value, ctx)
   const isPlace = stmt.target.kind === 'IdentExpr' || stmt.target.kind === 'MemberExpr' || stmt.target.kind === 'IndexExpr'
   const placeType = isPlace ? lookupExprType(stmt.target as AST.Expr, ctx) : undefined
+  const op = stmt.op.slice(0, -1)
+  // A narrow integer stored to memory (by store8 or store16) keeps its low
+  // bits alone, and so does the operand of a compound assignment that needs
+  // only their low bits: neither is normalized.
+  const stored = !!placeType && !!narrowName(placeType) && !registersOf(stmt.target as AST.Expr, ctx) && !!memoryPlace(stmt.target as AST.Expr, ctx)
+  const lowValue = placeType && (stmt.op === '=' ? stored : LOW_BITS_OPS.has(op) && op !== '<<') ? narrowOf(stmt.value, placeType, ctx) : null
+  const value = lowValue?.wat ?? (placeType && SHIFT_OPS.has(op) ? countToWat(stmt.value, placeType, false, ctx) : exprToWat(stmt.value, ctx))
 
   // Handle compound assignment operators
   if (stmt.op !== '=') {
@@ -3851,13 +4011,11 @@ function assignToWat(stmt: AST.AssignmentStmt, ctx: CodegenContext): string {
     if (!type) {
       throw new Error(`Missing type for assignment at offset ${stmt.target.span.start}`)
     }
-    const op = stmt.op.slice(0, -1)
     const rhs = SHIFT_OPS.has(op) ? shiftCountToWat(value, valueType(stmt.value, ctx), type) : value
     const nv = wideIntParts(type)
-    const result = nv > 1
-      ? wideCall(nv, wideBinaryOp(op, type), current, rhs)
-      : scalarBinaryToWat(op, type, current, rhs)
-    return assign(result)
+    if (nv > 1) return assign(wideCall(nv, wideBinaryOp(op, type), current, rhs))
+    const result = scalarBinary(op, type, current, rhs, lowValue?.clean ?? true)
+    return assign(stored ? result.wat : settle(result, type))
   }
 
   return assignLvalue(stmt.target, value, ctx, stmt.value)

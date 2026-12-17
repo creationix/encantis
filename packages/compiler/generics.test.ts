@@ -2367,8 +2367,8 @@ export func e(x: u64, y: u8) -> i32 => kind_u64(x, y) + kind_u8(y, y) + kind_i64
     const wat = watOfSource(generic)
     expect(funcWat(wat, 'accum<u64>')).toContain('(local.set $total (i64.extend_i32_u (local.get $seed)))')
     expect(funcWat(wat, 'accum<f64>')).toContain('(local.set $total (f64.convert_i32_u (local.get $seed)))')
-    // (a u8 cast to a u8 is masked again, as it is written by hand)
-    expect(funcWat(wat, 'accum<u8>')).toContain('(local.set $total (i32.and (local.get $seed) (i32.const 255)))')
+    // (a u8 cast to a u8 is the value it was, as it is written by hand)
+    expect(funcWat(wat, 'accum<u8>')).toContain('(local.set $total (local.get $seed))')
     const sum = (name: string) => funcWat(wat, name).match(/\(local \$s (i32|i64)\)/)?.[1]
     expect([sum('kind<u8>'), sum('kind<u64>'), sum('kind<i64>')]).toEqual(['i32', 'i64', 'i64'])
   })
@@ -4676,7 +4676,7 @@ export func f(xs: []u32, a: u32, b: u32) -> u32 => xs.ptr[1..3].total() + (a + 1
   })
 
   test('each instance calling the functions given for its key type is the module written by hand', async () => {
-    expect(await expectSameWasm(KEYS_GENERIC, KEYS_BY_HAND)).toHaveLength(424)
+    expect(await expectSameWasm(KEYS_GENERIC, KEYS_BY_HAND)).toHaveLength(420)
     expect(funcs(watOfSource(KEYS_GENERIC))).toEqual([
       'hash_u32', 'hash_bytes', 'eq_u32', 'eq_bytes', "bucket<''u8|hash_bytes>", 'bucket<u32|hash_u32>', "same<''u8|hash_bytes|eq_bytes>", 'same<u32|hash_u32|eq_u32>', 'f', 'g',
     ])
