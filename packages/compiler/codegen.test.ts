@@ -697,11 +697,104 @@ describe('expression codegen', () => {
 export func e(x: u32#256, t: (a: u32, b: u8#4), v: [2]u32#8) -> u8 => x
 export func r(x: u32) -> u32#16 => x & 15
 export func plain(x: u32) { put(get()) }`)
-      expect(wat).toContain('(export "e" (func $e)) ;; x: u32#256 (0..255), t.b: u8#4 (0..3), v[*]: u32#8 (0..7)\n')
-      expect(wat).toContain('(export "r" (func $r)) ;; result: u32#16 (0..15)\n')
+      expect(wat).toContain('(export "e" (func $e)) ;; the host keeps x: u32#256 (0..255), t.b: u8#4 (0..3), v[*]: u32#8 (0..7)\n')
+      expect(wat).toContain('(export "r" (func $r)) ;; the program keeps result: u32#16 (0..15)\n')
       expect(wat).toContain('(export "plain" (func $plain))\n')
-      expect(wat).toMatch(/\(import "env" "get" \(func \$get +\(result i32\)\)\) ;; result: u32#4 \(0\.\.3\)\n/)
+      expect(wat).toMatch(/\(import "env" "get" \(func \$get +\(result i32\)\)\) ;; the host keeps result: u32#4 \(0\.\.3\)\n/)
       expect(wat).toMatch(/\(import "env" "put" \(func \$put \(param \$x i32\) \)\)\n/)
+    })
+
+    test('labels who keeps each range: an import\'s parameter and an export\'s result are the program\'s', () => {
+      const wat = modWat(`import "env" (
+  "roll" func roll(sides: u32#7) -> u32#6
+)
+export func split(n: u32#36) -> (u32#6, u32#6) => ((n / 6) as u32#6, (n % 6) as u32#6)
+export func go() -> u32 => roll(6)`)
+      expect(wat).toMatch(/\(import "env" "roll" .*\)\) ;; the host keeps result: u32#6 \(0\.\.5\); the program keeps sides: u32#7 \(0\.\.6\)\n/)
+      expect(wat).toContain('(export "split" (func $split)) ;; the host keeps n: u32#36 (0..35); the program keeps result.0: u32#6 (0..5), result.1: u32#6 (0..5)\n')
+    })
+
+    test('covers globals, what a pointer, slice or many-pointer points to, and variants\' payloads', () => {
+      const wat = modWat(`import "env" (
+  "seed" global seed: u32#9
+)
+type Size = (w: u32#100, h: u32#100)
+type Node = (v: u8#4, next: ?*Node)
+enum Shape { Dot, Circle(r: u8#16), Box(s: Size) }
+export func first(xs: []u32#6) -> u32 => xs[0] ?? 0
+export func at(p: [*]u8#3) -> u8 => p[0]
+export func head(n: *Node) -> u32 => n.*.v
+export func radius(s: Shape) -> u32 => if let Circle(r) = s { r } else { seed }
+export global level: u32#4 = 0
+export global size: Size = (1, 2)`)
+      expect(wat).toContain('(import "env" "seed" (global $seed i32)) ;; the host keeps seed: u32#9 (0..8)\n')
+      expect(wat).toMatch(/\(export "first" .*\)\) ;; the host keeps xs\[\*\]: u32#6 \(0\.\.5\)\n/)
+      expect(wat).toMatch(/\(export "at" .*\)\) ;; the host keeps p\[\*\]: u8#3 \(0\.\.2\)\n/)
+      // A type that refers to itself is walked once
+      expect(wat).toMatch(/\(export "head" .*\)\) ;; the host keeps n\.\*\.v: u8#4 \(0\.\.3\)\n/)
+      expect(wat).toContain('(export "radius" (func $radius)) ;; the host keeps s.Circle.r: u8#16 (0..15), s.Box.s.w: u32#100 (0..99), s.Box.s.h: u32#100 (0..99)\n')
+      expect(wat).toContain('(export "level" (global $level)) ;; the host and the program keep level: u32#4 (0..3)\n')
+      // Each wasm global of a global, with the ranges it holds
+      expect(wat).toContain('(export "size_w" (global $size_w)) ;; the host and the program keep size.w: u32#100 (0..99)\n')
+      expect(wat).toContain('(export "size_h" (global $size_h)) ;; the host and the program keep size.h: u32#100 (0..99)\n')
+    })
+
+    test('is given as data, by the names the host knows, with where each range crosses', async () => {
+      const { mkdtemp, writeFile, rm } = await import('fs/promises')
+      const { tmpdir } = await import('os')
+      const { join } = await import('path')
+      const { loadModule } = await import('./loader')
+      const { typecheckProgram } = await import('./checker')
+      const { programToWat } = await import('./codegen')
+      const dir = await mkdtemp(join(tmpdir(), 'ents-'))
+      try {
+        const file = join(dir, 'host.ents')
+        await writeFile(file, `import "env" (
+  "roll" func roll(sides: u32#7) -> u32#6
+)
+type Size = (w: u32#100, h: u32#100)
+export "q\\"x" func area(s: Size, k: [2]u8#3) -> u32 => s.w * s.h + k[1]
+export "é" func first(xs: []u32#6) -> u32#6 => xs[0] ?? roll(6)
+export "g" global size: Size = (1, 2)
+export func plain() -> u32 => 1`)
+        const load = await loadModule(file)
+        const check = typecheckProgram(load.modules, file, { includeTests: false })
+        const hosts: import('./codegen').HostItem[] = []
+        programToWat(load.modules, check.results, file, { hosts })
+        expect(hosts).toEqual([
+          {
+            dir: 'import', module: 'env', name: 'roll', kind: 'func', params: ['i32'], results: ['i32'], globals: [],
+            ranges: [
+              { path: 'sides', type: 'u32#7', max: 7n, keeper: 'program', in: 'params', at: [0] },
+              { path: 'result', type: 'u32#6', max: 6n, keeper: 'host', in: 'results', at: [0] },
+            ],
+          },
+          {
+            dir: 'export', name: 'q"x', kind: 'func', params: ['i32', 'i32', 'i32', 'i32'], results: ['i32'], globals: [],
+            ranges: [
+              { path: 's.w', type: 'u32#100', max: 100n, keeper: 'host', in: 'params', at: [0] },
+              { path: 's.h', type: 'u32#100', max: 100n, keeper: 'host', in: 'params', at: [1] },
+              { path: 'k[*]', type: 'u8#3', max: 3n, keeper: 'host', in: 'params', at: [2, 3] },
+            ],
+          },
+          {
+            dir: 'export', name: 'é', kind: 'func', params: ['i32', 'i32'], results: ['i32'], globals: [],
+            ranges: [
+              { path: 'xs[*]', type: 'u32#6', max: 6n, keeper: 'host', in: 'params', at: [0], memory: true },
+              { path: 'result', type: 'u32#6', max: 6n, keeper: 'program', in: 'results', at: [0] },
+            ],
+          },
+          {
+            dir: 'export', name: 'g', kind: 'global', params: [], results: [], globals: ['g_w', 'g_h'],
+            ranges: [
+              { path: 'g.w', type: 'u32#100', max: 100n, keeper: 'both', in: 'globals', at: [0] },
+              { path: 'g.h', type: 'u32#100', max: 100n, keeper: 'both', in: 'globals', at: [1] },
+            ],
+          },
+        ])
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
     })
   })
 

@@ -5570,7 +5570,8 @@ function getMemoryDecl(module: AST.Module): { exportName: string | null; min: nu
 
 // `watName`: the name in the WAT, where it is not the name the module knows
 // the import by (an import a test declares).
-function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenContext, watName?: string, wrappers?: string[]): string {
+// hosts: the host imports with ranges in them, where they are wanted (HostItem)
+function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenContext, watName?: string, wrappers?: string[], hosts?: HostItem[]): string {
   const imp = item.item
 
   if (imp.kind === 'ImportFunc') {
@@ -5637,8 +5638,9 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
     const funcName = watName ?? ctx.nameMap.get(name) ?? name
     const wrapper = wrappers && !isSourceImport(moduleName) && sym?.kind === 'func' ? hostWrapper(funcName, sym.type.params.map((p) => p.type), sym.type.returns.map((r) => r.type)) : null
     if (wrapper) wrappers?.push(wrapper.wat)
-    const note = !isSourceImport(moduleName) && sym?.kind === 'func' ? rangesNote(sym.type.params, sym.type.returns) : ''
-    return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${wrapper?.inner ?? funcName} ${paramsStr} ${resultsStr}))${note}`
+    const ranges = !isSourceImport(moduleName) && sym?.kind === 'func' ? funcRanges('import', sym.type) : []
+    if (sym?.kind === 'func' && ranges.length > 0) hosts?.push({ dir: 'import', module: moduleName, name: item.name, kind: 'func', ...wasmSignature(sym.type), globals: [], ranges })
+    return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${wrapper?.inner ?? funcName} ${paramsStr} ${resultsStr}))${rangesNote(ranges)}`
   }
 
   if (imp.kind === 'ImportGlobal') {
@@ -5647,8 +5649,12 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
     const type = sym?.kind === 'global' ? sym.type : resolveAstType(imp.type)
     const wasmTypes = typeToWasm(type)
     const names = globalNames(imp.ident, type, ctx, watName)
-    return flatSuffixes(type)
-      .map((suffix, i) => `  (import ${watString(moduleName)} ${watString(`${item.name}${suffix}`)} (global $${names[i]} ${wasmTypes[i]}))`)
+    const suffixes = flatSuffixes(type)
+    const ranges = itemRanges([{ name: null, type }], 'globals', 'host', () => item.name)
+    if (ranges.length > 0) hosts?.push({ dir: 'import', module: moduleName, name: item.name, kind: 'global', params: [], results: [], globals: suffixes.map((suffix) => `${item.name}${suffix}`), ranges })
+    const notes = globalNotes(ranges, suffixes.length)
+    return suffixes
+      .map((suffix, i) => `  (import ${watString(moduleName)} ${watString(`${item.name}${suffix}`)} (global $${names[i]} ${wasmTypes[i]}))${notes[i]}`)
       .join('\n')
   }
 
@@ -5703,26 +5709,145 @@ function constantToWat(value: ComptimeValue, type: ResolvedType, ctx: CodegenCon
   return `(${wt}.const ${isSigned(type) ? BigInt.asIntN(bits, value.value) : BigInt.asUintN(bits, value.value)})`
 }
 
-// The ranges among what crosses to or from the host, for the WAT to show
-// beside an export or an import (7.2): ` ;; x: u32#256 (0..255), result:
-// u32#16 (0..15)`, or '' where nothing is ranged. A range in an export's
-// parameter or an import's result is a promise the host keeps; one in an
-// export's result, a promise Encantis keeps.
-export function rangesNote(params: readonly RT.ResolvedField[], returns: readonly RT.ResolvedField[]): string {
-  const notes: string[] = []
-  const walk = (type: ResolvedType, path: string): void => {
-    const t = unwrap(type)
-    if (t.kind === 'primitive' && t.max !== undefined) notes.push(`${path}: ${RT.typeToString(t)} (0..${t.max - 1n})`)
-    else if (t.kind === 'tuple') {
-      for (const [i, f] of t.fields.entries()) walk(f.type, `${path}.${f.name ?? i}`)
-    } else if (t.kind === 'array' && RT.isValueArray(t)) walk(t.element, `${path}[*]`)
-  }
-  for (const [i, p] of params.entries()) walk(p.type, p.name ?? `${i}`)
-  for (const [i, r] of returns.entries()) walk(r.type, r.name ?? (returns.length === 1 ? 'result' : `result.${i}`))
-  return notes.length > 0 ? ` ;; ${notes.join(', ')}` : ''
+// A range in what crosses between the program and the host (reference
+// 7.2): a ranged integer in a function's parameter or result, in a global,
+// or in the memory a pointer there points to.
+export interface HostRange {
+  // Where it is, as the source names it: `i`, `p.x` (a field), `v[*]` (each
+  // element of a `[N]T`, or of what a slice or many-pointer points to), `p.*`
+  // (what a pointer points to), `s.Circle.r` (a field of a variant's payload),
+  // and `result`, `result.1` or `result.n` for a result.
+  path: string
+  // Its type, `u32#6`, which holds 0 to max - 1
+  type: string
+  max: bigint
+  // Who keeps the value in its range: the host, in an export's parameters,
+  // an import's results and an imported global; the program, in an export's
+  // results and an import's parameters; both, in an exported global, which
+  // both may write. The program checks no promise the host keeps.
+  keeper: 'host' | 'program' | 'both'
+  // The wasm values it crosses in, by their index among the function's
+  // parameters or results, or the global's wasm globals: one for each element
+  // of a `[N]T`, and for one in memory the pointer that points to it.
+  in: 'params' | 'results' | 'globals'
+  at: number[]
+  // In the memory the pointer at `at` points to
+  memory?: true
 }
 
-function exportToWat(decl: AST.ExportDecl, ctx: CodegenContext): string {
+// An export or a host import with ranges in it, by the name the host knows
+// it by (not the WAT's escaped one), with its wasm parameter and result types
+// (a function's), or its wasm globals' names (a global's: `g_x`, `g_y`)
+export interface HostItem {
+  dir: 'export' | 'import'
+  module?: string
+  name: string
+  kind: 'func' | 'global'
+  params: string[]
+  results: string[]
+  globals: string[]
+  ranges: HostRange[]
+}
+
+// The ranges in a value of `type` that crosses at wasm value `first` (or,
+// lying in memory, at the pointer `memory`), into `out`
+function rangesIn(type: ResolvedType, path: string, first: number, memory: number | null, out: Omit<HostRange, 'keeper' | 'in'>[], seen: Set<ResolvedType>): void {
+  const t = unwrap(type)
+  // How many wasm values a part takes, where they are counted: in memory
+  // everything is at its pointer, and a type there may be too large to
+  // count out (an array of 2^30 elements)
+  const width = (part: ResolvedType) => (memory === null ? flattenType(part).length : 0)
+  if (t.kind === 'primitive') {
+    if (t.max !== undefined) out.push({ path, type: RT.typeToString(t), max: t.max, at: [memory ?? first], ...(memory !== null && { memory: true as const }) })
+  } else if (t.kind === 'tuple') {
+    let i = first
+    for (const [k, f] of t.fields.entries()) {
+      rangesIn(f.type, `${path}.${f.name ?? k}`, i, memory, out, seen)
+      i += width(f.type)
+    }
+  } else if (t.kind === 'enum') {
+    // Its tag, then the slots its payloads share (enumSlots)
+    for (const v of t.variants) {
+      let i = first + 1
+      for (const [k, f] of (v.fields ?? []).entries()) {
+        rangesIn(f.type, `${path}.${v.name}.${f.name ?? k}`, i, memory, out, seen)
+        i += width(f.type)
+      }
+    }
+  } else if (t.kind === 'array' && RT.isValueArray(t)) {
+    // Each element: the same ranges, at each element's values
+    const elements: typeof out = []
+    rangesIn(t.element, `${path}[*]`, first, memory, elements, seen)
+    if (memory !== null || elements.length === 0) {
+      out.push(...elements)
+      return
+    }
+    const count = (t.sizes as number[]).reduce((n, s) => n * s, 1)
+    const per = width(t.element)
+    const total = width(t)
+    for (const r of elements) {
+      out.push({ ...r, at: total === count * per ? Array.from({ length: count }, (_, k) => r.at.map((a) => a + k * per)).flat() : Array.from({ length: total }, (_, k) => first + k) })
+    }
+  } else if (t.kind === 'pointer' || t.kind === 'slice' || t.kind === 'array') {
+    // What it points to, in memory, reached through it; a type that refers
+    // to itself is walked once. A many-pointer, [*]T, points to elements.
+    const to = t.kind === 'pointer' ? unwrap(t.pointee) : null
+    const many = to?.kind === 'array' && to.sizes === null ? to : null
+    const pointee = t.kind === 'pointer' ? (many ? many.element : t.pointee) : t.element
+    if ([...seen].some((s) => RT.typeEquals(s, pointee))) return
+    seen.add(pointee)
+    rangesIn(pointee, t.kind === 'pointer' && !many ? `${path}.*` : `${path}[*]`, first, memory ?? first, out, seen)
+    seen.delete(pointee)
+  }
+}
+
+// The ranges in a function's parameters and results, or a global's value,
+// each with who keeps it (HostRange)
+function itemRanges(fields: readonly RT.ResolvedField[], into: 'params' | 'results' | 'globals', keeper: HostRange['keeper'], name: (field: RT.ResolvedField, k: number) => string): HostRange[] {
+  const found: Omit<HostRange, 'keeper' | 'in'>[] = []
+  let i = 0
+  for (const [k, f] of fields.entries()) {
+    rangesIn(f.type, name(f, k), i, null, found, new Set())
+    i += flattenType(f.type).length
+  }
+  return found.map((r) => ({ ...r, keeper, in: into }))
+}
+
+// A function's ranges as the host sees them from the side it is on
+function funcRanges(dir: HostItem['dir'], type: RT.FuncRT): HostRange[] {
+  const results = type.returns
+  return [
+    ...itemRanges(type.params, 'params', dir === 'export' ? 'host' : 'program', (p, k) => p.name ?? `${k}`),
+    ...itemRanges(results, 'results', dir === 'export' ? 'program' : 'host', (r, k) => results.length === 1 && !r.name ? 'result' : `result.${r.name ?? k}`),
+  ]
+}
+
+const KEEPERS: Record<HostRange['keeper'], string> = { host: 'the host keeps', program: 'the program keeps', both: 'the host and the program keep' }
+
+// A function's wasm parameter and result types
+function wasmSignature(type: RT.FuncRT): { params: string[]; results: string[] } {
+  const wasm = (fields: readonly RT.ResolvedField[]) => fields.flatMap((f) => flattenType(f.type).map((v) => v.wasmType))
+  return { params: wasm(type.params), results: wasm(type.returns) }
+}
+
+// The ranges as the WAT shows them beside an export or an import:
+// ` ;; the host keeps i: u32#6 (0..5); the program keeps result: u8#4
+// (0..3)`, or '' for none
+export function rangesNote(ranges: readonly HostRange[]): string {
+  const groups = (['host', 'program', 'both'] as const)
+    .map((keeper) => ranges.filter((r) => r.keeper === keeper))
+    .filter((group) => group.length > 0)
+    .map((group) => `${KEEPERS[group[0].keeper]} ${group.map((r) => `${r.path}: ${r.type} (0..${r.max - 1n})`).join(', ')}`)
+  return groups.length > 0 ? ` ;; ${groups.join('; ')}` : ''
+}
+
+// Each wasm global of a global, with the note of the ranges it holds
+function globalNotes(ranges: readonly HostRange[], count: number): string[] {
+  return Array.from({ length: count }, (_, i) => rangesNote(ranges.filter((r) => r.at.includes(i))))
+}
+
+// hosts: the exports with ranges in them, where they are wanted (HostItem)
+function exportToWat(decl: AST.ExportDecl, ctx: CodegenContext, hosts?: HostItem[]): string {
   const name = decl.name
   const item = decl.item
 
@@ -5732,8 +5857,9 @@ function exportToWat(decl: AST.ExportDecl, ctx: CodegenContext): string {
     // Through the function that checks what the host passes, where there is one
     const sym = ctx.funcSyms?.get(item) ?? ctx.symbols.get(funcName)
     const checked = sym?.kind === 'func' && entryWrapper(watName, sym.type.params.map((p) => p.type), []) !== null
-    const note = sym?.kind === 'func' ? rangesNote(sym.type.params, sym.type.returns) : ''
-    return `  (export ${watString(name)} (func $${watName}${checked ? '%entry' : ''}))${note}`
+    const ranges = sym?.kind === 'func' ? funcRanges('export', sym.type) : []
+    if (sym?.kind === 'func' && ranges.length > 0) hosts?.push({ dir: 'export', name, kind: 'func', ...wasmSignature(sym.type), globals: [], ranges })
+    return `  (export ${watString(name)} (func $${watName}${checked ? '%entry' : ''}))${rangesNote(ranges)}`
   }
 
   if (item.kind === 'GlobalDecl') {
@@ -5744,7 +5870,11 @@ function exportToWat(decl: AST.ExportDecl, ctx: CodegenContext): string {
     const suffixes = type ? flatSuffixes(type) : ['']
     const watName = ctx.nameMap.get(globalName) ?? globalName
     const names = type ? globalNames(globalName, type, ctx) : [watName]
-    return suffixes.map((suffix, i) => `  (export ${watString(`${name}${suffix}`)} (global $${names[i]}))`).join('\n')
+    // A mutable global: the host may write it too
+    const ranges = type ? itemRanges([{ name: null, type }], 'globals', 'both', () => name) : []
+    if (ranges.length > 0) hosts?.push({ dir: 'export', name, kind: 'global', params: [], results: [], globals: suffixes.map((suffix) => `${name}${suffix}`), ranges })
+    const notes = globalNotes(ranges, suffixes.length)
+    return suffixes.map((suffix, i) => `  (export ${watString(`${name}${suffix}`)} (global $${names[i]}))${notes[i]}`).join('\n')
   }
 
   if (item.kind === 'MemoryDecl') {
@@ -5871,7 +6001,9 @@ export function programToWat(
   loadedModules: Map<string, LoadedModule>,
   checkedModules: Map<string, TypeCheckResult>,
   entryPath: string,
-  options?: { includeTests?: boolean; testFiles?: string[] },
+  // hosts: filled with the exports and host imports that have ranges in
+  // them, for what describes the interface (encantis lib)
+  options?: { includeTests?: boolean; testFiles?: string[]; hosts?: HostItem[] },
 ): string {
   // The modules whose tests are built: only their test blocks' imports are
   // part of the program.
@@ -6094,7 +6226,7 @@ export function programToWat(
     for (const decl of loaded.module.decls) {
       if (decl.kind === 'ImportDecl' && !isSourceImport(decl.module)) {
         for (const item of decl.items) {
-          parts.push(importItemToWat(decl.module, item, ctx, unnamedImportName(item, result.funcNames, prefixes.get(path) ?? ''), hostWrappers))
+          parts.push(importItemToWat(decl.module, item, ctx, unnamedImportName(item, result.funcNames, prefixes.get(path) ?? ''), hostWrappers, options?.hosts))
         }
       }
     }
@@ -6103,7 +6235,7 @@ export function programToWat(
       for (const item of items) {
         if (item.kind === 'TestDecl') testImports(item.children)
         if (item.kind !== 'ImportDecl' || isSourceImport(item.module)) continue
-        for (const imported of item.items) parts.push(importItemToWat(item.module, imported, ctx, testNames.imports.get(imported), hostWrappers))
+        for (const imported of item.items) parts.push(importItemToWat(item.module, imported, ctx, testNames.imports.get(imported), hostWrappers, options?.hosts))
       }
     }
     for (const decl of loaded.module.decls) if (decl.kind === 'TestDecl') testImports(decl.children)
@@ -6173,7 +6305,7 @@ export function programToWat(
     const ctx = createContext(entryResult, refsOf(entryPath), entryNameMap, dataSection.totalSize)
     for (const decl of entryModule.module.decls) {
       if (decl.kind === 'ExportDecl' && decl.item.kind !== 'MemoryDecl' && !isGenericExport(decl)) {
-        parts.push(exportToWat(decl, ctx))
+        parts.push(exportToWat(decl, ctx, options?.hosts))
       }
     }
   }
