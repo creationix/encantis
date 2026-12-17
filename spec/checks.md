@@ -886,7 +886,7 @@ global over: u8 = 200 + 100
 cannot assign int(300) to u8
 ```
 
-A cast of a constant is a constant: the value the cast gives at run time. An address stays one as another pointer type or as a 32-bit integer.
+A numeric cast of a constant gives the value the cast gives at run time. A global can also start with an address held as another pointer type or as a 32-bit integer.
 
 ```ents
 def page = 64 * 1024

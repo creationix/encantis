@@ -902,6 +902,43 @@ test('folded operands, float builtins and nested tuple fields validate and run',
   e.idle()
 })
 
+test('array elements, branches and generic arguments take the joined type', async () => {
+  const e = await run(`
+    type Pt = (x: i32, y: i64)
+    func pick(comptime T: type, a: T, b: T) -> T => a
+    export func argument() -> i64 => pick((y: 2, x: 1), Pt(3, 5000000000)).y
+    export func branch(p: bool) -> i64 => (if p { (1, 2) } else { (3, 5000000000) }).1
+    export func wide() -> i64 => [(1, 2), (3, 5000000000)][0].1
+    export func named() -> i32 => [(x: 1, y: 2), (y: 3, x: 4)][1].x
+    export func reordered() -> i64 => [(x: 1, y: 2), (y: 5000000000, x: 4)][1].y
+    export func repeated() -> i64 => [(1, 5000000000); 2][0].1
+    export func nested() -> i64 => [[(1, 2)], [(3, 5000000000)]][0][0].1
+    export func sum() -> i64 => 1 + [300; 2][0]
+    export func neg() -> i64 => -[300; 2][0]
+    export func builtin() -> i64 => max([300; 2][0], 1)
+  `)
+  expect(e.argument()).toBe(2n)
+  expect([e.branch(1), e.branch(0)]).toEqual([2n, 5000000000n])
+  expect(e.wide()).toBe(2n)
+  expect(e.named()).toBe(4)
+  expect(e.reordered()).toBe(5000000000n)
+  expect(e.repeated()).toBe(5000000000n)
+  expect(e.nested()).toBe(2n)
+  expect([e.sum(), e.neg(), e.builtin()]).toEqual([301n, -300n, 300n])
+})
+
+test('numeric casts are evaluated before widening and pointer casts run in wasm', async () => {
+  const e = await run(`
+    data values: *[2]f64 = [-1 as u32, (4294967295:u32) as i32]
+    export func unsigned() -> f64 => values[0]
+    export func signed() -> f64 => values[1]
+    export func address() -> u64 => max((4294967297 as [*]u8) as u64, 0)
+  `)
+  expect(e.unsigned()).toBe(4294967295)
+  expect(e.signed()).toBe(-1)
+  expect(e.address()).toBe(1n)
+})
+
 test('a branch that never falls through takes the enclosing result type', async () => {
   const e = await run(`
     export func typed(x: u32) -> u32 => if x < 2 {

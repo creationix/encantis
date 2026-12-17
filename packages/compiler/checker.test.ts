@@ -2340,6 +2340,15 @@ describe('operand types', () => {
     expect(index('x & (~0 & 7 | 16)')).toEqual(['index type u32#24 may exceed *[16]u8 bounds (max index 23 >= 16) — narrow the index range to fit'])
   })
 
+  test('every possible float must fit the integer it is cast to', () => {
+    const cast = (branches: string) => errs(`func f(p: bool) -> u8 => (if p ${branches}) as u8`)
+    expect(cast('{ -1.5 } else { 1.0 }')).toEqual(['-1.5 is out of the range of u8'])
+    expect(cast('{ 1.0 } else { -1.5 }')).toEqual(['-1.5 is out of the range of u8'])
+    expect(cast('{ 1.0 } else { 256.5 }')).toEqual(['256.5 is out of the range of u8'])
+    expect(cast('{ 1.0 } else { if p { 0.0 / 0.0 } else { 2.0 } }')).toEqual(['NaN is out of the range of u8'])
+    expect(cast('{ -0.5 } else { 255.5 }')).toEqual([])
+  })
+
   test('a constant shift count is below the width of the type shifted', () => {
     const index = (type: string, size: number, expr: string) => errs(`data t = [0:u8; ${size}]\nfunc f(x: ${type}) -> u8 => t[${expr}]`)
     const past = (count: number, type: string, width: number) => [`shift count ${count} is not below the width of ${type}, ${width} bits`]
@@ -2376,8 +2385,13 @@ describe('operand types', () => {
     expect(errs(`func f(x: i32) -> i32 => x >> (-1)`)).toEqual(['shift count -1 is negative'])
     // in abs, min, max and a def too
     expect(errs(`def k = 1 >> 300\nfunc f() -> u32 => (1 >> 70).abs()`)).toEqual([past(300, 'i64', 64)[0], past(70, 'i64', 64)[0]])
-    // A count of typed constants is known: 1 <<< 3 is the i32 8
-    expect(errs(`func f(x: u8) -> u8 => x >> (1 <<< 3)`)).toEqual(past(8, 'u8', 8))
+    // The rotation itself is a run-time count. Its own count is checked.
+    expect(errs(`func f(x: u8) -> u8 => x >> (1 <<< 3)`)).toEqual([])
+    expect(errs(`func f(x: u8) -> u8 => x >> (1 <<< 32)`)).toEqual(past(32, 'i32', 32))
+    expect(errs(`func f(x: u8, p: bool) -> u8 => x >>> (if p { 8 } else { 0 })`)).toEqual(past(8, 'u8', 8))
+    expect(errs(`func f(x: u8, p: bool) { x <<= if p { 0 } else { 8 } }`)).toEqual(past(8, 'u8', 8))
+    expect(errs(`func f(p: bool) -> i32 => 1 << (if p { 32 } else { 0 })`)).toEqual(past(32, 'i32', 32))
+    expect(errs(`func f(p: bool) -> i32 => 1 <<< (if p { 0 } else { -1 })`)).toEqual(['shift count -1 is negative'])
     // An x <<= is checked as x << is
     expect(errs(`func f(x: u32) -> u32 {\n  let y = x\n  y <<= 33\n  return y\n}`)).toEqual(past(33, 'u32', 32))
     // A count known only at run time is taken modulo the width.
@@ -4972,7 +4986,6 @@ describe('typed constants give a range (#194)', () => {
   test('a typed shift count at or past the width is refused, and gives no range', () => {
     expect(errs('data one = [5:u8]\nfunc f(x: u32) -> u8 => one[x >> 32:u32]')).toEqual([
       'shift count 32 is not below the width of u32, 32 bits',
-      "runtime index on *[1]u8 requires 'if let' or '??' (no optional type for u8)",
     ])
     expect(errs('func f(x: u32) -> u32 => x << 40:u32')).toEqual(['shift count 40 is not below the width of u32, 32 bits'])
   })

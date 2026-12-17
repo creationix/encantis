@@ -411,9 +411,17 @@ test "none in laid out arrays and slices" {
 
 // Found in review of the pointer model (#394, PR 4)
 describe('the pointer model, found in review', () => {
-  test('placed nested arrays take all their rows, and a moved constant pointer moves by elements', async () => {
+  test('placed nested arrays take all their rows, and a pointer moves by elements at run time', async () => {
     expect(errorsOf('data s: *[2][2]u64 @ 32 = [[1, 2], [3, 4]]\ndata t @ 40 = [9:u32]')).toEqual(['cannot place t at 40: it overlaps s, at 32 to 64'])
-    const x = await run('global p: [*]u32 = (8 as [*]u32) + 1\nglobal q: [*]u64 = (64 as [*]u64) - 2\nexport func f() -> u32 => (p as u32) * 1000 + q as u32')
+    const fixed = await run(`data addresses = [(8 as [*]u32) as [*]u8]
+      export func address() -> u32 => addresses[0] as u32`)
+    expect(fixed.address()).toBe(8)
+    expect(errorsOf('global p: [*]u32 = (8 as [*]u32) + 1')).toEqual(['global initializer must be a compile-time constant'])
+    const x = await run(`export func f() -> u32 {
+      let p = (8 as [*]u32) + 1
+      let q = (64 as [*]u64) - 2
+      return (p as u32) * 1000 + q as u32
+    }`)
     expect(x.f()).toBe(12048)
     // A constant count is multiplied in 32 bits, as the instruction does
     expect(modWat('export func f(p: [*][16777217]u8) -> u32 => (p + 1073741825) as u32')).toContain('(i32.const 1090519041)')

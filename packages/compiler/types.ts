@@ -230,6 +230,7 @@ export interface ComptimeFloatRT {
   // The integer operand of greatest magnitude, which must fit exactly.
   integer?: bigint
   low?: number
+  nan?: boolean // an unordered branch, outside the numeric bounds
   // Check each branch before taking bounds. A decimal can round differently
   // from its f64, and infinity can hide a finite value that overflows f32.
   fitsF32: boolean
