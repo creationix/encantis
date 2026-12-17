@@ -3239,6 +3239,12 @@ function emitConversion(inner: string, fromType: ResolvedType, toType: ResolvedT
   }
   const fromWasm = typeToWasmSingle(fromType)
   const toWasm = typeToWasmSingle(toType)
+  // A ranged value the target holds whole is already one of the target's
+  // values in its register: no mask and no shifts (2.10).
+  const from = unwrap(fromType)
+  const to = unwrap(toType)
+  const held = from.kind === 'primitive' && to.kind === 'primitive' && RT.holdsRange(to, from)
+  const cut = (wat: string) => held ? wat : truncateSubWord(wat, toType)
 
   // Wide integers (128 bits and up) are several i64 values, least significant
   // first. Their first wasm type is i64, so handle them before the same-type
@@ -3259,13 +3265,13 @@ function emitConversion(inner: string, fromType: ResolvedType, toType: ResolvedT
         ? wideCall(fromParts, `sext_${toParts}`, wat)
         : `${wat} ${Array(toParts - fromParts).fill('(i64.const 0)').join(' ')}`
     }
-    if (toWasm === 'i32' && toParts === 1) wat = truncateSubWord(`${wat} (i32.wrap_i64)`, toType)
+    if (toWasm === 'i32' && toParts === 1) wat = cut(`${wat} (i32.wrap_i64)`)
     return wat
   }
 
   if (fromWasm === toWasm) {
     const toU = unwrap(toType)
-    if (toU.kind === 'primitive') {
+    if (toU.kind === 'primitive' && !held) {
       if (toU.name === 'u8') return `(i32.and ${inner} (i32.const 255))`
       if (toU.name === 'i8') return `(i32.shr_s (i32.shl ${inner} (i32.const 24)) (i32.const 24))`
       if (toU.name === 'u16') return `(i32.and ${inner} (i32.const 65535))`
@@ -3300,7 +3306,7 @@ function emitConversion(inner: string, fromType: ResolvedType, toType: ResolvedT
     return extendToI64(inner, fromSigned)
   }
   if (fromWasm === 'i64' && toWasm === 'i32') {
-    return truncateSubWord(`(i32.wrap_i64 ${inner})`, toType)
+    return cut(`(i32.wrap_i64 ${inner})`)
   }
 
   return inner

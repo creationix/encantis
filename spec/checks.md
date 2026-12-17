@@ -2770,23 +2770,23 @@ sqrt requires a float type, got i64
 max requires a numeric type, got bool
 ```
 
-`clz`, `ctz` and `popcnt` take an `i32`, `u32`, `i64` or `u64` and return a `u8`, which widens to any integer type.
+`clz`, `ctz` and `popcnt` take an integer of up to 64 bits, signed or not, and return a `u8`, which widens to any integer type. A `u8`, `u16`, `i8` or `i16` is counted in 32 bits, extended as arithmetic extends it.
 
 ```ents
 func leading(x: u32) -> u8 => clz(x)
 func ones(x: u64) -> u32 => popcnt(x)
 func strip(x: u64) -> u64 => x >> ctz(x)
+func byte(x: u8) -> u8 => clz(x) - 24
+func signed(x: i16) -> u8 => popcnt(x)
 ```
 
 ```ents
-func f(x: u8) -> u8 => clz(x)
 func g(x: u128) -> u8 => popcnt(x)
 func h(x: f64) -> u8 => ctz(x)
 ```
 
 ```errors
-clz requires i32, u32, i64 or u64, got u8
-popcnt requires i32, u32, i64 or u64, got u128
+popcnt requires an integer of at most 64 bits, got u128
 ctz requires an integer type, got f64
 ```
 

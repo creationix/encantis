@@ -622,6 +622,27 @@ describe('expression codegen', () => {
       expect(funcWat('func f(x: i64) -> u32 => x as u32')).toContain('  (i32.wrap_i64 (local.get $x))\n')
       expect(funcWat('func f(x: f64) -> i32 => x as i32')).toContain('  (i32.trunc_f64_s (local.get $x))\n')
     })
+
+    test('a ranged value the target type holds whole is cut to no width', () => {
+      expect(funcWat('func f(x: u64) -> u8 => (x & 255) as u8')).toContain('  (i32.wrap_i64 (i64.and (local.get $x) (i64.const 255)))\n')
+      expect(funcWat('func f(x: u32) -> u8 => (x >> 24) as u8')).toContain('  (i32.shr_u (local.get $x) (i32.const 24))\n')
+    })
+  })
+
+  describe('a ranged value to a narrower type', () => {
+    test('is nothing between two i32s', () => {
+      expect(funcWat('func f(x: u32) -> u8 => x >> 24')).toContain('  (i32.shr_u (local.get $x) (i32.const 24))\n')
+      expect(funcWat('func f(x: u32) -> i8 => x & 127')).toContain('  (i32.and (local.get $x) (i32.const 127))\n')
+      expect(funcWat('func f(sum: u16) -> u8 => (256 - sum % 256) % 256')).not.toContain('(i32.const 255)')
+    })
+
+    test('is a wrap from an i64, and a drop of the high parts from a wide integer', () => {
+      expect(funcWat('func f(x: u64) -> u8 => x & 255')).toContain('  (i32.wrap_i64 (i64.and (local.get $x) (i64.const 255)))\n')
+      expect(funcWat('func f(x: u64) -> u32 => x >> 32')).toContain('  (i32.wrap_i64 (i64.shr_u (local.get $x) (i64.const 32)))\n')
+      const wide = funcWat('func f(x: u128) -> u16 => x & 0xFFFF')
+      expect(wide).toContain('(drop) (i32.wrap_i64)')
+      expect(wide).not.toContain('(i32.const 65535)')
+    })
   })
 
   describe('unary operations', () => {
@@ -3533,6 +3554,12 @@ describe('builtin codegen', () => {
       expect(body('func f(a: u32) -> u8 => clz(a)')).toBe('(i32.clz (local.get $a))')
       expect(body('func f(a: u64) -> u8 => ctz(a)')).toBe('(i32.wrap_i64 (i64.ctz (local.get $a)))')
       expect(body('func f(a: u64) -> u32 => popcnt(a)')).toBe('(i32.wrap_i64 (i64.popcnt (local.get $a)))')
+    })
+
+    test('clz, ctz and popcnt count an 8- or 16-bit operand in its i32, as it is extended', () => {
+      expect(body('func f(a: u8) -> u8 => clz(a)')).toBe('(i32.clz (local.get $a))')
+      expect(body('func f(a: i16) -> u8 => popcnt(a)')).toBe('(i32.popcnt (local.get $a))')
+      expect(body('func f(a: i8) -> u8 => ctz(a)')).toBe('(i32.ctz (local.get $a))')
     })
 
     test('a 64-bit count used in 64-bit arithmetic is not narrowed and widened again', () => {

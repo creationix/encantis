@@ -132,6 +132,28 @@ describe('types', () => {
       expect(typeAssignable(pointer(slot()), pointer(primitive('u32')))).toBe(false)
     })
 
+    test('a ranged value converts to an integer type that holds its whole range', () => {
+      const r = (name: 'u16' | 'u32' | 'u64' | 'u128', max: number) => primitive(name, max)
+      expect(typeAssignable(primitive('u8'), r('u16', 256))).toBe(true)
+      expect(typeAssignable(primitive('u8'), r('u64', 256))).toBe(true)
+      expect(typeAssignable(primitive('u8'), r('u128', 256))).toBe(true)
+      expect(typeAssignable(primitive('u8'), r('u16', 257))).toBe(false)
+      // A signed type holds its nonnegative values: an i8 0 through 127
+      expect(typeAssignable(primitive('i8'), r('u32', 128))).toBe(true)
+      expect(typeAssignable(primitive('i8'), r('u32', 129))).toBe(false)
+      expect(typeAssignable(primitive('i32'), r('u32', 8))).toBe(true)
+      expect(typeAssignable(primitive('i32'), primitive('u32'))).toBe(false)
+      // A ranged target holds its own range
+      expect(typeAssignable(primitive('u8', 16), r('u32', 16))).toBe(true)
+      expect(typeAssignable(primitive('u8', 16), r('u32', 17))).toBe(false)
+      // No float takes part: a u64#256 is no f32, as a u64 is none
+      expect(typeAssignable(primitive('f32'), r('u64', 256))).toBe(false)
+      expect(typeAssignable(primitive('f64'), r('u32', 256))).toBe(true)
+      // In memory the bits differ: a slice of one is no slice of the other
+      expect(typeAssignable(slice(primitive('u8')), slice(r('u32', 256)))).toBe(false)
+      expect(typeAssignable(pointer(primitive('u8')), pointer(r('u32', 256)))).toBe(false)
+    })
+
   })
 
   describe('type predicates', () => {

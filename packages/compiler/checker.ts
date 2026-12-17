@@ -7880,9 +7880,12 @@ class CheckContext {
           return RECOVERY
         }
         const operandType = this.builtinOperandType(expr, name, args, 'integer')
-        // The count is of the operand's own bits, and wasm counts in 32 or 64.
-        if (intBitWidth(operandType) !== 32 && intBitWidth(operandType) !== 64) {
-          this.error(args[0].value.span.start, `${name} requires i32, u32, i64 or u64, got ${typeToString(operandType)}`)
+        if (operandType === RECOVERY) return primitive('u8')
+        // Wasm counts the bits of the register, in 32 or 64: a u8 or i16 is
+        // counted after the extension arithmetic gives it, in 32 (10.2).
+        const bits = intBitWidth(operandType)
+        if (bits === null || bits > 64) {
+          this.error(args[0].value.span.start, `${name} requires an integer of at most 64 bits, got ${typeToString(operandType)}`)
         }
         return primitive('u8')
       }
@@ -10084,9 +10087,11 @@ class CheckContext {
     if (concrete.length !== types.length && !concrete.every(t => isNumeric(t) || t.kind === 'param')) return null
     // A range is a fact about a value: it stays when one member's range
     // holds every other member, literal values included, and otherwise the
-    // members agree on their base types (Ranged Integers).
+    // members agree on their base types (Ranged Integers). The base types
+    // agree by widening: a range never makes the agreed type narrower, so a
+    // u8 and a u16#200 agree on u16, as their sum does.
     const literals = types.filter(isLiteralType)
-    const holdsAll = (t: ResolvedType) => concrete.every(other => typeAssignable(t, other))
+    const holdsAll = (t: ResolvedType) => concrete.every(other => typeAssignable(t, other) && typeAssignable(stripMax(t), stripMax(other)))
     const fitsLiterals = (t: ResolvedType) => {
       const p = unwrap(t)
       return p.kind !== 'primitive' || literals.every(l => literalFits(l, p))
