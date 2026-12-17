@@ -9004,8 +9004,8 @@ class CheckContext {
     // A type parameter has the operators of its classes (8.3)
     if (left.kind === 'param' || right.kind === 'param') return this.paramOperands(expr, leftType, rightType)
     // An integer division by the constant 0 always traps (#226)
-    // (of an integer type: two constants divide as floats where a float is
-    // wanted, so theirs is told once their type is settled, refuseZeroDivisors)
+    // (two constants' is told at the end, refuseZeroDivisors: where they are
+    // a comptime argument or a length, that says it instead)
     if ((op === '/' || op === '%') && (isInteger(left) || left.kind === 'comptime_int') && (isInteger(right) || right.kind === 'comptime_int')) {
       const divisor = right.kind === 'comptime_int' ? right.value : this.evalComptimeExpr(expr.right)
       const zero = typeof divisor === 'bigint' ? divisor === 0n : divisor?.kind === 'int' && divisor.value === 0n
