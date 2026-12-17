@@ -804,7 +804,7 @@ export func f(n: u32) -> i32 {
 global start = 7
 data table = [1:u64, 2]
 export func f(s: Shape, x: u8) -> u32 {
-  let (t:, s: v) = (t: x, s: 1)
+  let (t:, s: v) = (t: x, s: 1:u16)
   if let Box(w:, h: tall) = s { return w + tall + t + v }
   elif let Pair(l, r) = s { return (l + r) as u32 }
   return start as u32 + table[0] as u32
@@ -813,7 +813,7 @@ export func f(s: Shape, x: u8) -> u32 {
     expect(await hinted(source)).toEqual([
       'global start⟨: i32⟩ = 7',
       'data table⟨: *[2]u64⟩ = [1:u64, 2]',
-      'let (t:⟨u8⟩, s: v⟨: u16⟩) = (t: x, s: 1)',
+      'let (t:⟨u8⟩, s: v⟨: u16⟩) = (t: x, s: 1:u16)',
       'if let Box(w:⟨u16⟩, h: tall⟨: u16⟩) = s { return w + tall + t + v }',
       'elif let Pair(l⟨: u8⟩, r⟨: u8⟩) = s { return (l + r) as u32 }',
     ])
