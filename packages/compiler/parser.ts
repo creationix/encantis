@@ -6,6 +6,7 @@ import type { Module, Span } from './ast'
 import { LiteralError } from './encantis-actions'
 import { grammar, semantics } from './encantis-grammar'
 import { pieceAt } from './scan'
+import { BUILTIN_NAMES } from './utils'
 
 // Re-export all AST types for consumers
 export * from './ast'
@@ -231,8 +232,10 @@ function extractError(
 
   // A let or global with no value, read whole so that a value was what
   // came next, is told where its declaration ends, not where the parser
-  // stopped (the next line, or the end of the file).
-  const missing = expectedText.includes('"="') ? missingValue(source, pos) : null
+  // stopped (the next line, or the end of the file). A mistake carried over
+  // from another language gets a sentence that says what to write, at the
+  // place it is about.
+  const missing = (expectedText.includes('"="') ? missingValue(source, pos) : null) ?? commonMistake(source, pos, expectedText)
   if (missing) {
     const { line, col } = lineAndColumn(source, missing.at)
     return {
@@ -364,6 +367,116 @@ function missingValue(source: string, pos: number): { sentence: string; at: numb
   if (sameLine && rest.trim() !== '') return null
   const sentence = declared[1] === 'let' ? 'a let takes a value: let x: T = v' : 'a global takes a value: global x: T = v'
   return { sentence, at: before.length }
+}
+
+// The words that are no names (the grammar's keyword rule)
+const KEYWORDS = /^(if|elif|else|while|for|in|loop|match|break|continue|return|when|defer|func|let|set|global|data|def|type|enum|import|export|memory|mut|extern|as|true|false|none|sizeof|comptime)(?!\w)/
+// A name and the fields it is followed by: p, p.next.value
+const PLACE = /^[a-z_]\w*(\.[a-z_]\w*)*/
+
+// What a name declared at the end of `before` would name, from what comes
+// before it: a function, a variable, a parameter, ...; null where it is no
+// declaration (an argument, a tuple).
+function declaredThing(before: string): string | null {
+  if (/(^|\W)func$/.test(before)) return 'function'
+  if (/(^|\W)(let|global|for)$/.test(before) || /(^|\W)for\s+[a-z_]\w*\s*,$/.test(before)) return 'variable'
+  if (/(^|\W)def$/.test(before)) return 'def'
+  if (/(^|\W)data$/.test(before)) return 'data block'
+  if (!/[(,]$/.test(before)) return null
+  // In parentheses: what they follow says what is declared in them
+  let depth = 0
+  let i = before.length - 1
+  for (; i >= 0; i--) {
+    if (before[i] === ')') depth++
+    else if (before[i] === '(' && depth-- === 0) break
+  }
+  const opener = before.slice(0, i).trimEnd()
+  if (/(^|\W)func(\s+[A-Za-z_]\w*)?$/.test(opener)) return 'parameter'
+  if (/(^|\W)let$/.test(opener)) return 'variable'
+  if (/(^|\n)\s*type\s+[A-Z]\w*\s*=(\s*extern)?$/.test(opener) || opener.endsWith('->')) return 'field'
+  return null
+}
+
+// A snake_case name for a capitalised one: N is n, BufLen buf_len
+function snakeName(name: string): string {
+  return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+}
+
+// The sentence for a syntax error at `pos` that is a mistake carried over
+// from another language (let mut, a capitalised or reserved name, a C
+// dereference, a function without a body, a Rust pattern), with the offset
+// it is about; null for any other. Each looks at the tokens around `pos`
+// only, so a program that parses never reaches one.
+function commonMistake(source: string, pos: number, expected: string): { sentence: string; at: number } | null {
+  const here = source.slice(pos)
+  const before = source.slice(0, pos).trimEnd()
+  // let mut x = 0
+  const mut = /^mut\s+([a-z_]\w*)(\s*:[^=]*)?/.exec(here)
+  if (mut && /(^|\W)let$/.test(before)) {
+    return { sentence: `there is no 'let mut': every let can be assigned; write 'let ${mut[1]}${mut[2]?.trimEnd() ?? ''} = ...'`, at: pos }
+  }
+  // let &a = &buf[i]
+  const ref = /^&\s*([a-z_]\w*)\s*=\s*([^{\n]*)/.exec(here)
+  if (ref && /(^|\W)let$/.test(before)) {
+    const written = `${/(^|\W)(if|elif)\s+let$/.exec(before)?.[2].concat(' ') ?? ''}let ${ref[1]} = ${ref[2].trim()}`
+    return { sentence: `a binding takes no &: write '${written}', then '${ref[1]}.*' reads or writes what it points to`, at: pos }
+  }
+  // A keyword as a name: let data = ..., func set(...), (data: []u8)
+  const keyword = KEYWORDS.exec(here)
+  if (keyword) {
+    const thing = declaredThing(before)
+    if (thing && /^\w+\s*[:=(,)]|^\w+\s+in(?!\w)/.test(here)) return { sentence: `'${keyword[1]}' is a keyword and can't name a ${thing}`, at: pos }
+  }
+  // A capitalised name where a name is declared: let N = 5, (N: u32)
+  const upper = /^([A-Z]\w*)\s*[:=,)]/.exec(here)
+  const upperBefore = /(^|[(,])\s*([A-Z]\w*)(\s*:)?$/.exec(before)
+  let capital: { name: string; at: number; thing: string | null } | null = null
+  if (upper) capital = { name: upper[1], at: pos, thing: declaredThing(before) }
+  else if (upperBefore && (upperBefore[3] ? !/^[A-Z]/.test(here) : here.startsWith(':'))) {
+    const at = before.length - upperBefore[0].length + upperBefore[0].indexOf(upperBefore[2])
+    capital = { name: upperBefore[2], at, thing: declaredThing(source.slice(0, at).trimEnd()) }
+  }
+  if (capital?.thing) {
+    const { name, at, thing } = capital
+    return { sentence: `'${name}' starts with an upper-case letter, so it names a type; a ${thing}'s name starts with a lower-case letter: write '${snakeName(name)}'`, at }
+  }
+  // *p, a C dereference: at the *, where an operand was wanted, or after it
+  // in a call's arguments, where a type can be too (f(*p))
+  const stars = /^\*+/.exec(here)?.[0] ?? (/[(,]\s*\*+$/.test(before) && PLACE.test(here) ? /\*+$/.exec(before)?.[0] : undefined)
+  if (stars && (here.startsWith('*') ? expected.includes('"~"') : expected.includes('"*"'))) {
+    const at = here.startsWith('*') ? pos : before.length - stars.length
+    const place = PLACE.exec(source.slice(at + stars.length).trimStart())?.[0]
+    if (place) return { sentence: `'${stars}${place}' is no dereference: write '${place}${'.*'.repeat(stars.length)}'`, at }
+  }
+  // func sqrt(x: f64) -> f64, with no body: the parser stops on the next line
+  const bodyWanted = expected.includes('"{"') || expected.includes('"=>"')
+  if (bodyWanted && (source.slice(before.length, pos).includes('\n') || here.trim() === '')) {
+    const body = bodyless(before)
+    if (body !== null) {
+      const builtin = BUILTIN_NAMES.has(body) ? `; '${body}' is a builtin, so no declaration is needed` : ''
+      return { sentence: `a function needs a body: '{ ... }' or '=> expr'${builtin}`, at: before.length }
+    }
+  }
+  return null
+}
+
+// The name of the function whose signature `before` ends with, where it has
+// no body ('' for a function without a name); null where it ends with
+// anything else.
+function bodyless(before: string): string | null {
+  const starts = [...before.matchAll(/(^|\n)[ \t]*(export(\s+"[^"\n]*")?\s+)?func(?!\w)/g)]
+  const last = starts.at(-1)
+  if (!last) return null
+  const signature = before.slice((last.index ?? 0) + last[0].length)
+  const name = /^\s*([a-z_]\w*)?\s*\(/.exec(signature)
+  if (!name || /[{}=;]/.test(signature)) return null
+  let depth = 0
+  for (const c of signature) {
+    if (c === '(') depth++
+    else if (c === ')' && --depth < 0) return null
+  }
+  if (depth !== 0 || !/[\w)\]]$/.test(signature)) return null
+  return name[1] ?? ''
 }
 
 // The sentence for a syntax error at `pos` that is a form the language had

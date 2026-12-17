@@ -816,3 +816,64 @@ describe('removed forms', () => {
     expect(parse(source).errors).toEqual([])
   })
 })
+
+// What a syntax error says where the source writes what another language
+// would (let mut, a capitalised or reserved name, *p, a function without a
+// body, let &a): what Encantis writes, at the place it is about.
+describe('mistakes from other languages', () => {
+  const at = (source: string) => {
+    const error = parse(source).errors[0]
+    return { said: error?.shortMessage, where: error?.message.split('\n')[0] }
+  }
+  const upper = (name: string, thing: string, lower: string) =>
+    `'${name}' starts with an upper-case letter, so it names a type; a ${thing}'s name starts with a lower-case letter: write '${lower}'`
+  const cases: [string, string, string, string][] = [
+    ['let mut', 'func f() -> u32 {\n  let mut x = 0\n  return x\n}', "there is no 'let mut': every let can be assigned; write 'let x = ...'", 'Line 2, col 7:'],
+    ['let mut with a type', 'func f() {\n  let mut n: u32 = 0\n}', "there is no 'let mut': every let can be assigned; write 'let n: u32 = ...'", 'Line 2, col 7:'],
+    ['a capitalised let', 'func f() -> u32 {\n  let N = 5\n  return N\n}', upper('N', 'variable', 'n'), 'Line 2, col 7:'],
+    ['a capitalised global', 'global MAX_LEN: u32 = 5', upper('MAX_LEN', 'variable', 'max_len'), 'Line 1, col 8:'],
+    ['a capitalised part of a pattern', 'func f() {\n  let (a, Rest) = (1, 2)\n}', upper('Rest', 'variable', 'rest'), 'Line 2, col 11:'],
+    ['a capitalised parameter', 'func f(a: u32, BufLen: u32) -> u32 => a', upper('BufLen', 'parameter', 'buf_len'), 'Line 1, col 16:'],
+    ['a capitalised field', 'type P = (X: u32, y: u32)', upper('X', 'field', 'x'), 'Line 1, col 11:'],
+    ['a keyword as a variable', 'func f() -> u32 {\n  let data = 5\n  return data\n}', "'data' is a keyword and can't name a variable", 'Line 2, col 7:'],
+    ['a keyword as a loop variable', 'func f(xs: []u8) {\n  for i, data in xs {}\n}', "'data' is a keyword and can't name a variable", 'Line 2, col 10:'],
+    ['a keyword as a parameter', 'func f(n: u32, data: []u8) -> u32 => n', "'data' is a keyword and can't name a parameter", 'Line 1, col 16:'],
+    ['a keyword as a function', 'func set(x: u32) -> u32 => x', "'set' is a keyword and can't name a function", 'Line 1, col 6:'],
+    ['*p = v', 'func f(p: *mut u32, v: u32) {\n  *p = v\n}', "'*p' is no dereference: write 'p.*'", 'Line 2, col 3:'],
+    ['x = *p', 'func f(p: *u32) -> u32 {\n  let x = *p\n  return x\n}', "'*p' is no dereference: write 'p.*'", 'Line 2, col 11:'],
+    ['*p in an argument', 'func g(x: u32) -> u32 => x\nfunc f(p: *u32) -> u32 => g(*p)', "'*p' is no dereference: write 'p.*'", 'Line 2, col 29:'],
+    ['**pp of a field', 'func f(q: *Q) -> u32 => 1 + **q.next', "'**q.next' is no dereference: write 'q.next.*.*'", 'Line 1, col 29:'],
+    ['a function without a body', 'func sqrt(x: f64) -> f64\nfunc f(x: f64) -> f64 => sqrt(x)', "a function needs a body: '{ ... }' or '=> expr'; 'sqrt' is a builtin, so no declaration is needed", 'Line 1, col 25:'],
+    ['a function without a body at the end', 'func f() -> u32 => 1\nfunc area(w: u32, h: u32) -> u32\n', "a function needs a body: '{ ... }' or '=> expr'", 'Line 2, col 33:'],
+    ['a nested function without a body', 'func f() -> u32 {\n  func g(x: u32)\n  return 1\n}', "a function needs a body: '{ ... }' or '=> expr'", 'Line 2, col 17:'],
+    ['if let &a', 'func f(buf: []mut u8, i: u32) {\n  if let &a = &buf[i] {\n    a.* = 0\n  }\n}', "a binding takes no &: write 'if let a = &buf[i]', then 'a.*' reads or writes what it points to", 'Line 2, col 10:'],
+  ]
+  for (const [name, source, message, where] of cases) {
+    test(name, () => {
+      expect(at(source)).toEqual({ said: message, where })
+      expect(parse(source).errors[0]?.message).not.toContain('Expected')
+    })
+  }
+
+  test('what is right stays right', () => {
+    const source = `type Q = (next: *u32)
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func scale(comptime n: u32, p: *[n]u32) -> u32 => p[0] * n
+func f(p: *mut u32, q: *Q, xs: []u32, data_len: u32) -> u32 {
+  let format = data_len
+  p.* = q.next.* * 2
+  let size = sizeof(*u32)
+  if let x = &xs[0] { x.* }
+  return larger(u32, format, size) + p.*
+}
+`
+    expect(parse(source).errors).toEqual([])
+  })
+
+  test('other errors keep their own message', () => {
+    expect(at('func f() {\n  set a = 1\n}').said).toContain('set was removed')
+    expect(at('func f() -> u32 => func g() -> u32 => 1').said).toContain('a function is not a value')
+    expect(parse('func f(T: Ord) {}').errors[0]?.message).toContain('Expected')
+    expect(parse('import "env" (\n  "log" func log(x: u32)\n  oops\n)').errors[0]?.message).toContain('Expected')
+  })
+})
