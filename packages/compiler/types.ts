@@ -215,12 +215,11 @@ export interface VoidRT {
   kind: 'void'
 }
 
-// Compile-time integer - can coerce to any integer type that fits the value
+// For either kind of number, low marks a value chosen at run time (5.1).
+// Its possible values range from low to value, inclusive.
 export interface ComptimeIntRT {
   kind: 'comptime_int'
   value: bigint
-  // An if of constants: its branches are from `low` to `value`, and its value
-  // is known only when it runs, so it is no constant operand (5.1)
   low?: bigint
 }
 
@@ -230,11 +229,10 @@ export interface ComptimeFloatRT {
   value: number
   // The integer operand of greatest magnitude, which must fit exactly.
   integer?: bigint
-  // The f32 nearest the decimals written, where it is not the f32 nearest
-  // `value` (the parser's correction, ast.ts)
-  f32?: number
-  // An if of constants, or a field of a tuple that runs: no constant (5.1)
-  runs?: true
+  low?: number
+  // Check each branch before taking bounds. A decimal can round differently
+  // from its f64, and infinity can hide a finite value that overflows f32.
+  fitsF32: boolean
 }
 
 // Compile-time list - array literal that infers element type from context
@@ -557,16 +555,19 @@ export function comptimeInt(value: bigint): ComptimeIntRT {
 // i32 where it holds each of them, else an i64, else a u64. Where none of
 // the three does it is an i64, which then refuses them.
 export function defaultInt(constants: ComptimeIntRT[]): PrimitiveRT {
-  const holds = (t: PrimitiveRT) => constants.every((c) => intValues(c).every((v) => comptimeIntFits(v, t)))
+  const holds = (t: PrimitiveRT) => constants.every((c) => constantValues(c).every((v) => comptimeIntFits(v, t)))
   const [i32, i64, u64] = [primitive('i32'), primitive('i64'), primitive('u64')]
   return holds(i32) ? i32 : holds(i64) || !holds(u64) ? i64 : u64
 }
 
-export const intValues = (c: ComptimeIntRT): bigint[] => (c.low === undefined || c.low === c.value ? [c.value] : [c.low, c.value])
-export const isBranches = (t: ResolvedType): boolean => (t.kind === 'comptime_int' && t.low !== undefined) || (t.kind === 'comptime_float' && !!t.runs)
+export function constantValues<T extends ComptimeIntRT | ComptimeFloatRT>(c: T): T['value'][] {
+  return c.low === undefined || c.low === c.value ? [c.value] : [c.low, c.value]
+}
 
-export function comptimeFloat(value: number, f32?: number): ComptimeFloatRT {
-  return f32 === undefined ? { kind: 'comptime_float', value } : { kind: 'comptime_float', value, f32 }
+export const isBranches = (t: ResolvedType): boolean => (t.kind === 'comptime_int' || t.kind === 'comptime_float') && t.low !== undefined
+
+export function comptimeFloat(value: number, f32 = Math.fround(value)): ComptimeFloatRT {
+  return { kind: 'comptime_float', value, fitsF32: !Number.isFinite(value) || Number.isFinite(f32) }
 }
 
 export function comptimeList(elements: ResolvedType[]): ComptimeListRT {
@@ -817,10 +818,10 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
       return true
 
     case 'comptime_int':
-      return intValues(a).join() === intValues(b as ComptimeIntRT).join()
-
-    case 'comptime_float':
-      return a.value === (b as ComptimeFloatRT).value
+    case 'comptime_float': {
+      const other = b as typeof a
+      return a.value === other.value && (a.low ?? a.value) === (other.low ?? other.value)
+    }
 
     case 'comptime_list': {
       const bList = b as ComptimeListRT
@@ -956,14 +957,14 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // that holds it exactly
   // Not reinterpretable: comptime has no bytes, concrete type does
   if (s.kind === 'comptime_int' && t.kind === 'primitive') {
-    return intValues(s).every((v) => comptimeIntFits(v, t)) ? lossless(false) : INCOMPATIBLE
+    return constantValues(s).every((v) => comptimeIntFits(v, t)) ? lossless(false) : INCOMPATIBLE
   }
 
   // Comptime float can coerce to f32 or f64, where it is a value of it: a
   // finite one that rounds past the largest finite f32 is none (2.10)
   if (s.kind === 'comptime_float' && t.kind === 'primitive') {
-    if (t.name === 'f32' && Number.isFinite(s.value) && !Number.isFinite(s.f32 ?? Math.fround(s.value))) return INCOMPATIBLE
-    return (t.name === 'f32' || t.name === 'f64') ? lossless(false) : INCOMPATIBLE
+    if (!isFloat(t) || (t.name === 'f32' && !s.fitsF32)) return INCOMPATIBLE
+    return s.integer === undefined || comptimeIntFits(s.integer, t) ? lossless(false) : INCOMPATIBLE
   }
 
   // Comptime list can coerce to slice
@@ -1319,15 +1320,11 @@ export function joinTypes(all: ResolvedType[]): ResolvedType | null {
   const float = all.some(t => isFloat(t) || unwrap(t).kind === 'comptime_float')
   const signed = all.some(t => {
     const u = unwrap(t)
-    return u.kind === 'comptime_int' ? intValues(u).some(v => v < 0n) : isSigned(u)
+    return u.kind === 'comptime_int' ? constantValues(u).some(v => v < 0n) : isSigned(u)
   })
   for (const name of float ? FLOAT : signed ? SIGNED : UNSIGNED) {
     const candidate = primitive(name)
-    // A float literal takes the chosen precision and is checked there.
-    if (all.every(t => {
-      const u = unwrap(t)
-      return u.kind === 'comptime_float' ? u.integer === undefined || comptimeIntFits(u.integer, candidate) : typeAssignable(candidate, t)
-    })) {
+    if (all.every(t => typeAssignable(candidate, t))) {
       return typed.find(t => typeEquals(unwrap(t), candidate)) ?? candidate
     }
   }
@@ -1411,10 +1408,10 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean; writte
       return '()'
 
     case 'comptime_int':
-      return `${compact ? 'comptime_int' : 'int'}(${intValues(t).join('..')})`
+      return `${compact ? 'comptime_int' : 'int'}(${constantValues(t).join('..')})`
 
     case 'comptime_float':
-      return compact ? `comptime_float(${t.value})` : `float(${t.value})`
+      return `${compact ? 'comptime_float' : 'float'}(${constantValues(t).join('..')})`
 
     case 'comptime_list':
       return `[${t.elements.map((e) => typeToString(e, opts)).join(sep)}]`
