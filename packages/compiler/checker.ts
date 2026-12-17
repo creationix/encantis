@@ -2957,6 +2957,9 @@ class CheckContext {
     const known = made.get(t)
     if (known) return known
     const result = this.resolveForwardRefsOnce(t, made)
+    // Rebuilding a composite must keep the spelling of unresolved parts.
+    const written = writtenAs.get(t)
+    if (written !== undefined) writtenAs.set(result, written)
     made.set(t, result)
     return result
   }
@@ -5461,7 +5464,10 @@ class CheckContext {
     }
     // One that holds a type's name that did not resolve is shown as it is
     // written, *[4]Nope
-    if (resolved !== RECOVERY && unresolved(resolved) && typeUses(type).length > 0) writtenAs.set(resolved, typeText(type))
+    // A single result field is inside its tuple, so keep the entire
+    // written type, including the field name, for signature help and hover.
+    const missing = resolved.kind === 'tuple' ? resolved.fields.some(f => unresolved(f.type)) : unresolved(resolved)
+    if (resolved !== RECOVERY && missing && typeUses(type).length > 0) writtenAs.set(resolved, typeText(type))
     return resolved
   }
 

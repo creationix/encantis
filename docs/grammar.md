@@ -275,8 +275,10 @@ There is no lambda: a function is declared at module level, in a test, or as a s
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 func scale(comptime T: int, x: T) -> T => x * 3
 func at(xs: []T, comptime T: type, i: u32) -> T => xs.ptr[i]
-func sum(comptime n: u32, xs: *[n]u32) -> (s: u32) {
+func sum(comptime n: u32, xs: *[n]u32) -> u32 {
+  let s: u32 = 0
   for x in xs { s += x }
+  return s
 }
 func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) { }
 ```
@@ -995,10 +997,12 @@ func to_polar(point: Point) -> Polar {
 ### Arrays and Loops
 
 ```encantis
-func sum(arr: []i32) -> (total: i32) {
+func sum(arr: []i32) -> i32 {
+  let total: i32 = 0
   for value in arr {
     total += value
   }
+  return total
 }
 
 func find_max(arr: []f64) -> f64 {

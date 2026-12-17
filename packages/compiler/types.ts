@@ -1150,8 +1150,10 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean; writte
       // (one result that is a tuple written out is in parentheses of its
       // own: () -> ((u32, u32)) is no () -> (u32, u32), of two results)
       const one = t.returns.length === 1 && t.returns[0].name === null ? t.returns[0].type : null
+      // A single named field already denotes one struct in a result list.
+      const group = one?.kind === 'tuple' && !one.extern && !(one.fields.length === 1 && one.fields[0].name)
       const returns =
-        one && !(one.kind === 'tuple' && !one.extern)
+        one && !group
           ? typeToString(one, opts)
           : `(${t.returns.map((f) => fieldToString(f, opts)).join(sep)})`
       return compact ? `${params}${arrow}${returns}` : `${func}${params}${arrow}${returns}`

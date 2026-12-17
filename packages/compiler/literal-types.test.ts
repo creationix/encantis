@@ -657,6 +657,13 @@ test('a literal outside a narrowed range agrees on the base element type', async
   expect([f(4), f(1)]).toEqual([4, 127])
 })
 
+test('a numeric def in a shorthand result field takes the field type', async () => {
+  const f = await run('def n = 3\nexport func f() -> (n: u32) => (n:)')
+  expect(f()).toBe(3)
+  const source = 'def n = 1 << 40\ndef x = 1.5\nexport func f() -> (n: u64, x: f32) => '
+  expect(watOfSource(source + '(x:, n:)')).toBe(watOfSource(source + '(x: x, n: n)'))
+})
+
 test('a def is substituted under &', async () => {
   const f = await run('def n = 5\nexport func f() -> u64 { let q: *u64 = &n\nreturn q.* }')
   expect(f()).toBe(5n)

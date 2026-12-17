@@ -1038,6 +1038,16 @@ describe('refused values, clashes and left-out declarations in the editor', () =
     expect(field.changes?.[file]?.map((e) => e.newText)).toEqual(['w', 'w: x'])
   })
 
+  test('a single result field with an unknown type in hover and signature help', async () => {
+    const file = 'file:///ws/result.ents'
+    const text = 'func u(p: u32) -> (r: Nope) => (r: p)\nfunc f() { u(1) }'
+    const s = server()
+    await s.open(file, text)
+    const call = text.indexOf('u(1)')
+    expect(hoverAt(s, file, text, call)).toBe('func u(p: u32) -> (r: Nope)')
+    expect(s.at<SignatureHelp>('onSignatureHelp', file, text, call + 2).signatures[0].label).toBe('u(p: u32) -> (r: Nope)')
+  })
+
   test('a function with a type that did not resolve hovers as written at a call too', async () => {
     const file = 'file:///ws/sc.ents'
     const text = 'func u(p: Nope) -> Nope => p\nexport func f() -> u32 {\n  let r1 = u(1)\n  return 0\n}\n'

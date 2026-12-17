@@ -1301,6 +1301,15 @@ describe('a value too large to hold', () => {
 })
 
 describe('a function with a type that did not resolve, as written', () => {
+  test('a single result field keeps its written type at the declaration and call', () => {
+    const { source, module, check } = setup('func u(p: u32) -> (r: Nope) => (r: p)\nfunc f() { u(1) }')
+    for (const at of [source.indexOf('u(p'), source.indexOf('u(1)')]) {
+      expect(signatureHelp(source, module, check, at)?.returnType).toBe('(r: Nope)')
+      expect(hover(source, module, check, at)?.type).toEndWith('(p: u32) -> (r: Nope)')
+    }
+    expect(documentSymbols(source, module, check).find(s => s.name === 'u')?.type).toBe('func(p: u32) -> (r: Nope)')
+  })
+
   const code = 'func u(p: Nope) -> Nope => p\nfunc z(\n  a: u32,\n  b: Nope\n) -> u32 => a\nfunc G(comptime U: type) -> type => (v: U)\nfunc G(comptime U: type) -> type => (w: U)\nexport func f() -> u32 => u(1) + z(1, 2)\n'
   const result = parse(code)
   const check = typecheck(result.module!)
