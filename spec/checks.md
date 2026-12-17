@@ -102,7 +102,7 @@ cannot assign (u32, u32) to (lo: u32, hi: u32, top: u32)
 
 ## Operands
 
-The two operands of an arithmetic, bitwise or comparison operator end up in one type: the narrower one widens to the other's. An integer widens to a wider integer that holds all its values, `f32` to `f64`, and an integer to a float whose mantissa holds it.
+One concrete operand type must accept the other by implicit widening. A literal type takes the concrete type it meets. Every value must fit.
 
 ```ents
 func a(r: f64, n: i32) -> f64 => r * n
@@ -113,63 +113,311 @@ func e(x: u32, y: i64) -> bool => x == y
 func f(x: f32, n: u16) -> f32 => x - n
 ```
 
-Types neither of which holds the other need a cast: signed with unsigned of the same width, or an integer too wide for the float.
+When neither operand widens to the other, write a cast.
 
 ```ents
-func a(x: i32, y: u32) -> bool => x < y
-func b(x: i32, y: f32) -> bool => x == y
-func c(x: i64, y: f64) -> f64 => x * y
+func a(x: u8, y: i8) -> i16 => x as i16 + y
+func b(x: u32, y: i32) -> i64 => x as i64 * y
+func c(x: u32, y: i32) -> bool => x as i64 < y
+func d(x: i32, y: f32) -> f64 => x as f64 + y
+func e(x: u8, y: i8) -> i16 => x as i16 & y
+func f(x: u8, y: i8) -> i16 => max(x as i16, y)
+```
+
+```ents
+func a(x: u8, y: i8) -> u8 => x + y
+func b(x: u32, y: i32) -> u32 => x * y
+func d(x: i32, y: f32) -> f32 => x + y
+func f(x: u8, y: i8) -> i8 => min(x, y)
+```
+
+```errors
+mismatched operands for '+': i8 and u8
+mismatched operands for '*': i32 and u32
+mismatched operands for '+': f32 and i32
+min: mismatched operands: i8 and u8
+```
+
+Where a value goes says nothing of how it is computed: a destination only widens. A sum of two `u8`s is a `u8` sum also where a `u32` is returned, a cast converts what its operand is, and a shift is of its left operand's type.
+
+```ents
+func sum(a: u8, b: u8) -> u32 => a + b
+func wide(a: u8, b: u8) -> u32 => a:u32 + b
+func ratio(a: u8, b: u8) -> f64 => (a / b) as f64
+func high(a: u8) -> u16 => a << 4
+
+test "an operator is computed in its operands' type" {
+  assert sum(200, 100) == 44
+  assert wide(200, 100) == 300
+  assert ratio(7, 2) == 3.0
+  assert high(0xff) == 0xf0
+}
+```
+
+A variable with no type written has the type of its value, a constant's being its default, fixed where it is declared: no later use or assignment changes it.
+
+```ents
+func narrow(x: u8) -> u8 => x
+
+func a(n: u32) -> u32 {
+  let i = 0
+  while i < n { i += 1 }
+  return i
+}
+
+func b(big: u64) -> u64 {
+  let v = 1
+  v = big
+  return 0
+}
+
+func c() -> u8 {
+  let n = 1
+  return narrow(n)
+}
+
+func d(x: u8, y: u16) -> u8 {
+  let v = x
+  v = y
+  return v
+}
 ```
 
 ```errors
 mismatched operands for '<': i32 and u32
-mismatched operands for '==': i32 and f32
-mismatched operands for '*': i64 and f64
+cannot assign i32 to u32
+cannot assign u64 to i32
+argument 1: cannot assign i32 to u8
+cannot assign u16 to u8
 ```
 
-A constant takes the type it's used as, and each literal has to fit by its own value. A float literal beside an integer makes the operation an `f64` one.
+```ents
+def one = 1
+
+func narrow(x: u8) -> u8 => x
+
+func a(n: u32) -> u32 {
+  let i: u32 = 0
+  while i < n { i += one }
+  return i
+}
+
+func c() -> u8 => narrow(one)
+```
+
+A constant shifted by a count known only at run time is a shift in the constant's default type, an `i32` for `1 << n`.
 
 ```ents
-func a(x: f64) -> bool => x > 0
-func b(n: i32) -> f64 => n * 0.5
+func a(n: u32) -> u32 => 1 << n
+func b(n: u32) -> u64 {
+  let w: u64 = 1 << n
+  return w
+}
+func c(x: u64, n: u32) -> u64 => x | 1 << n
+```
+
+```errors
+cannot assign i32 to u32
+cannot assign i32 to u64
+mismatched operands for '|': i32 and u64
+```
+
+```ents
+func a(n: u32) -> u32 => 1:u32 << n
+func c(x: u64, n: u32) -> u64 => x | 1:u64 << n
+func d(n: u8) -> i32 => 1 << n
+```
+
+Operands that disagree need a cast.
+
+```ents
+func a(x: i32, y: u64) -> bool => x < y
+func b(x: i64, y: f32) -> bool => x == y
+func c(x: i64, y: f64) -> f64 => x * y
+```
+
+```errors
+mismatched operands for '<': i32 and u64
+mismatched operands for '==': f32 and i64
+mismatched operands for '*': f64 and i64
+```
+
+A literal meets a concrete operand of the same kind in either order. Write a float literal for a float operand.
+
+```ents
+func a(x: f64) -> bool => x > 0.0
+func b(n: i32) -> f64 => n as f64 * 0.5
 func c() -> f32 {
-  let x: f32 = 1.0 + 16777216
+  let x: f32 = 1.0:f32 + 16777216.0
   return x
 }
 ```
 
 ```ents
 func c() -> f32 {
-  let x: f32 = 1.0 + 16777217
+  let x: f32 = 16777217
   return x
 }
 ```
 
 ```errors
-cannot assign int(16777217) to f32
+integer literal at f32: write 16777217.0
 ```
 
-A `~` of a constant is a bit pattern, not a negative number: it fits the unsigned types its operand fits.
+Write the type on an operand to change the computation.
 
 ```ents
-func align(n: u32) -> u32 => (n + 7) & ~7
-func ones() -> u64 {
-  let m: u64 = ~0
+func scaled(m: u8) -> u16 => m as u16 * 256
+func below(x: u8) -> bool => x as u16 < 300
+func minus(x: u8) -> i16 => x as i16 + -1
+func signed(i: i32) -> i64 => i as i64 + 5000000000
+func or_minus(x: u8, p: bool) -> i16 {
+  let v = if p { x as i16 } else { -1 }
+  return v
+}
+func lowest(y: u16) -> i32 => min(y as i32, -100)
+func pair(x: u8) -> u16 {
+  let xs = [x as u16, 300]
+  return xs[1]
+}
+func same(x: u8) -> u8 => x + 1
+func seven() -> i16 => (127 * 7) / 127
+
+test "a cast selects the wider operand type" {
+  assert scaled(255) == 65280
+  assert below(255)
+  assert minus(0) == -1
+  assert signed(-1) == 4999999999
+  assert or_minus(7, false) == -1
+  assert lowest(5) == -100
+  assert pair(1) == 300
+  assert same(255) == 0
+  assert seven() == 7
+}
+```
+
+```ents
+func a(m: u8) -> u8 => m * 256
+func b(x: u8) -> u8 {
+  let v: u8 = 300
+  return v
+}
+func c(x: u8) -> u8 {
+  x += 300
+  return x
+}
+func e(w: u64) -> u64 => w + -1
+```
+
+```errors
+cannot assign int(256) to u8
+cannot assign int(300) to u8
+cannot assign int(300) to u8
+cannot assign int(-1) to u64
+```
+
+An untyped complement is exact. For an unsigned mask, give its operand an unsigned type first. A rotation uses a width and defaults a literal left operand to `i32`.
+
+```ents
+func align(n: u32) -> u32 => (n + 7) & ~7:u32
+func minus_one() -> i8 {
+  let m: i8 = ~0
   return m
+}
+func all(x: u8) -> u8 => x | ~0:u8
+func turned() -> i32 => 1 <<< 1
+
+test "a mask is typed" {
+  assert align(9) == 16
+  assert minus_one() == -1
+  assert all(3) == 255
+  assert turned() == 2
 }
 ```
 
 ```ents
 func a(x: u32) -> u32 => x & -8
-func b() -> u8 {
+func b(x: u32) -> u32 => x & ~7
+func c(x: u64) -> u64 => x & ~0xff
+func d() -> u8 {
   let m: u8 = ~300
   return m
 }
+func e() -> u64 {
+  let m: u64 = ~0
+  return m
+}
+func f() -> u8 => 1 <<< 1
 ```
 
 ```errors
 cannot assign int(-8) to u32
+cannot assign int(-8) to u32
+cannot assign int(-256) to u64
 cannot assign int(-301) to u8
+cannot assign int(-1) to u64
+cannot assign i32 to u8
+```
+
+A literal type can reach an operand or destination. A variable and a generic call have a concrete type. A literal shift with a concrete count defaults its left operand first.
+
+<!-- spec:begin compile -->
+
+```ents
+def k1 = (7).abs()
+def k2 = min(3, 7)
+
+func id(comptime T: type, x: T) -> T => x
+
+func wraps(a: u8) -> u32 => a as u16 * 300             // a u16 product: 255 * 300 wraps to 10964
+func inline(a: u8) -> u32 => a as u16 * 300
+func less(d: u32) -> u32 => d - 1               // a u32: 1 adds nothing
+func one() -> u8 { return abs(1) }              // a constant: 1 fits a u8
+func big() -> i64 {
+  let k: i64 = 1 << 40                               // the exact constant 2^40, an i64
+  return k
+}
+func masked() -> i32 {
+  let k = 40
+  return 1 << k                                 // an i32 shift by 40, taken modulo 32
+}
+func pick(p: bool) -> u32 => if p { 1 } else { 0 }   // a constant, 1 or 0
+func clear(x: u32) -> u32 => x & ~7:u32
+
+test "operands decide" {
+  assert wraps(255) == 10964
+  assert inline(255) == 10964
+  assert less(5) == 4
+  assert one() == 1
+  assert big() == 1099511627776
+  assert masked() == 256
+  assert k1 == 7 && k2 == 3
+  assert pick(true) == 1 && pick(false) == 0
+  assert clear(15) == 8
+}
+```
+
+<!-- spec:end -->
+
+```ents
+func id(comptime T: type, x: T) -> T => x
+
+func held(a: u8) -> u32 {
+  let n = 300                                   // an i32
+  return a * n
+}
+func minus(d: u32) -> u32 => d + (-1)           // -1 does not fit u32
+func generic() -> u8 { return id(1) }           // a call: an i32
+func pick(p: bool) -> u32 => if p { 1 } else { -1 }   // -1 is no u32
+func clear(x: u32) -> u32 => x & ~7             // -8 does not fit u32
+```
+
+```errors
+cannot assign i32 to u32
+cannot assign int(-1) to u32
+cannot assign i32 to u8
+cannot assign int(1|-1) to u32
+cannot assign int(-8) to u32
 ```
 
 `%`, the bitwise operators and the shifts are for integers. A bool isn't a number, and a number isn't a bool: conditions and the operands of `&&`, `||` and `!` are bools.
@@ -241,6 +489,36 @@ func a(x: i64, n: u8) -> i64 => x >> n
 func b(x: i32, n: u32) -> i32 => x << n
 ```
 
+## Literal types
+
+A literal type has one kind. Concrete integers can still widen to floats under §2.10.
+
+```ents
+func scale(x: f64, n: i32) -> f64 => x * n
+func product(p: bool, q: bool) -> u8 => (if p { 1 } else { 2 }) * (if q { 1 } else { 10 })
+func fraction(p: bool) -> f32 => (if p { 0.25 } else { 0.5 }) + 0.5
+```
+
+Every combination contributes a result. At run time even an intermediate value must fit exactly.
+
+```ents
+func scale(x: f64) -> f64 => x * 2
+func mixed(p: bool) -> f64 => if p { 1 } else { 1.5 }
+func root() -> f64 => sqrt(2)
+func divisor(p: bool) -> i32 => 1 / (if p { 1 } else { 0 })
+func byte(p: bool) -> u8 => (if p { 200 } else { 201 }) + 100 - 100
+func fraction(p: bool) -> f32 => (if p { 0.1 } else { 0.2 }) + 0.0
+```
+
+```errors
+integer literal at f64: write 2.0
+integer and float literals do not mix: write 1.0
+sqrt: integer literal at f64: write 2.0
+divisor of '/' may be zero
+cannot assign int(300|301) to u8
+cannot assign float(0.1|0.2) to f32: not exactly representable
+```
+
 ## Widening
 
 A value widens wherever it meets a declared type that holds all its values: a `let` with a type, an assignment, an argument, a constructor field, a result.
@@ -278,7 +556,7 @@ cannot assign i32 to f32
 cannot assign i64 to f64
 ```
 
-The branches of an `if` used as a value widen to one type: the declared one, or the widest branch. A branch that always exits needs no value.
+The completing branches of an `if` agree before the result meets a destination.
 
 ```ents
 func a(c: bool, n: i32, x: f64) -> f64 => if c { n } else { x }
@@ -292,7 +570,7 @@ func c(k: i32, n: i32, big: i64) -> i64 => if k == 0 { n } else { big }
 ```
 
 ```ents
-func a(c: bool, x: i32, y: u32) -> i64 {
+func a(c: bool, x: i32, y: u64) -> i64 {
   let v = if c { x } else { y }
   return v
 }
@@ -301,15 +579,15 @@ func b(c: bool, x: i32) -> i32 => if c { x } else { x = 2 }
 ```
 
 ```errors
-branches have different types: u32 and i32
-this branch has no value: expected i32
+branches have different types: i32 and u64
+cannot assign () to i32
 ```
 
-Branches that are all constants are a constant, typed by where it's used. With no type from there it takes the default that holds every branch: `i32`, or `i64` when any of them needs one. Each branch has to be a value of the type by itself. A 64-bit pattern past an `i64` (`18446744073709551615`) is one only where no branch is negative.
+A choice of literals keeps their union. Integer literals alone default to `i32`.
 
 ```ents
 func a(c: bool) -> i64 {
-  let v = if c { -2147483648 } else { 2147483648 }
+  let v: i64 = if c { -2147483648 } else { 2147483648 }
   return v
 }
 
@@ -332,13 +610,13 @@ func e(c: bool) -> i64 {
 ```
 
 ```errors
-cannot assign i64 to i32
-cannot assign int(-1) to u32
-cannot assign int(9007199254740993) to f64
-cannot assign int(18446744073709551615) to i64
+2147483648 doesn't fit i32: write 2147483648:i64
+cannot assign int(5|-1) to u32
+integer and float literals do not mix: write 9007199254740993.0
+cannot assign int(-1|18446744073709551615) to i32
 ```
 
-Branches that are tuples agree field by field. A field that is a constant in every branch takes the default that holds each of them; one that is a value in some branch takes the type the values agree on.
+Tuples agree field by field. Each literal field defaults independently.
 
 ```ents
 func a(d: i32) -> i32 {
@@ -352,7 +630,7 @@ func b(c: bool, x: i64) -> i64 {
 }
 
 func c(c: bool) -> i32 {
-  let t = if c { (-2147483648, 1) } else { (2147483648, 2) }
+  let t: (i64, i32) = if c { (-2147483648, 1) } else { (2147483648, 2) }
   return t.0
 }
 
@@ -364,7 +642,7 @@ func d(c: bool) -> i32 {
 
 ```errors
 cannot assign i64 to i32
-branches have different types: (int(3), int(4), int(5)) and (int(1), int(2))
+branches have different types: (int(1), int(2)) and (int(3), int(4), int(5))
 ```
 
 An `if let` is a value too, and goes on to `elif` and `else` branches like any `if`.
@@ -380,12 +658,12 @@ func a(i: u32) -> i32 {
 func b(s: []u8, i: u32, wide: i64) -> i64 => if let x = s[i] { x } elif i == 0 { 0 } else { wide }
 ```
 
-Its branches meet a declared type like any other `if`'s: each widens to it, even where they have no type between them. The binding stays the first branch's.
+An `if let` needs the same agreement among its branches.
 
 ```ents
 func a(p: ?*u8, n: i32, u: u32) -> i64 => if let q = p { n } else { u }
 
-func b(p: ?*u8, n: i32, u: u32) -> i64 {
+func b(p: ?*u8, n: i32, u: u64) -> i64 {
   let v = if let q = p { n } else { u }
   return v
 }
@@ -394,24 +672,25 @@ func c(p: ?*u8, u: u32) -> i64 => if let q = p { 1 } else { q.* }
 ```
 
 ```errors
-branches have different types: u32 and i32
+branches have different types: i32 and u32
+branches have different types: i32 and u64
 unknown identifier 'q'
 ```
 
-The elements of an array literal settle on a type the same way: each widens to the declared element type, or, without one, to the widest of them.
+Array elements agree with each other before reaching the declared element type.
 
 ```ents
 func a(m: u8, n: i32, big: i64, x: f32) -> i64 {
   let ints = [m, n, big]
-  let halves = [n, 0.5]
-  let small: [2]i16 = [300, m]
+  let halves = [n as f64, 0.5]
+  let small: [2]i16 = [300, m as i16]
   let floats: [2]f32 = [0.5, x]
   return ints[0]
 }
 ```
 
 ```ents
-func a(n: i32, u: u32) -> i32 {
+func a(n: i32, u: u64) -> i32 {
   let r = [n, u]
   return r[0]
 }
@@ -423,19 +702,19 @@ func b(n: i32) -> i16 {
 ```
 
 ```errors
-elements have different types: u32 and i32
+elements have different types: i32 and u64
 cannot assign i32 to i16
 ```
 
-Tuples among the elements agree field by field, as branches do. Tuples that agree on no type (another count of fields, other names, the same names in another order) are of the first one's type, and each of the others meets it as it would any struct: a tuple written out gives its fields by name where it has names and by position where it has none. With the array's type given, each element is checked against that.
+Tuples agree field by field. A declared type or a concrete struct member supplies the field order for named literals. Otherwise the names must appear in the same order.
 
 ```ents
 type Pt = (x: i32, y: i32)
 
 func a(n: i64) -> i64 {
-  let wide = [(x: 1:u8, y: 2), (x: 300, y: 4)]
+  let wide = [(x: 1:u8, y: 2), (x: 300:u16, y: 4)]
   let mixed = [(1, n), (2, 3)]
-  let turned = [(y: 1, x: 2), (x: 3, y: 4)]
+  let turned = [(y: 1, x: 2), Pt(3, 4)]
   let typed: [2]Pt = [(y: 1, x: 2), (x: 3, y: 4)]
   return mixed[1].1 + wide[1].x + turned[1].x + typed[1].x
 }
@@ -461,10 +740,8 @@ func c(p: Pt) -> i32 {
 ```
 
 ```errors
-cannot assign (int(3), int(4), int(5)) to (i32, i32)
-field 'a' not found in (y: i32, x: i32), whose fields are y and x
-field 'b' not found in (y: i32, x: i32), whose fields are y and x
-cannot assign Pt to (y: i32, x: i32): its fields have the names of (y: i32, x: i32)'s in another order
+elements have different types: (int(1), int(2)) and (int(3), int(4), int(5))
+elements have different types: (a: int(3), b: int(4)) and (y: int(1), x: int(2))
 ```
 
 An `if` used as a statement has no value, so its branches can end in anything.
@@ -571,8 +848,8 @@ data rows: []?[]i32 = [[1, 2], none, [3]]
 ```
 
 ```errors
-elements have different types: int(0) and []u8
-elements have different types: i32 and *u8
+elements have different types: []u8 and int(0)
+elements have different types: *u8 and i32
 ```
 
 ## Destructuring
@@ -599,36 +876,47 @@ field 'nope' not found in Spot
 
 ## Globals
 
-A global starts as a constant: a literal, a constant expression, or the address of data. An integer constant can start a float or a wider global.
+A global starts as a constant: a literal, a constant expression, or the address of data. An integer literal can start an integer global. Write a float literal or a cast for a float global.
 
 ```ents
 def page = 64 * 1024
 data table = [1:u8, 2, 3]
 
 global size: u32 = 4 * page
-global ratio: f64 = 3 / 2.0
+global ratio: f64 = 3.0 / 2.0
 global count: i64 = table.len
-global mask: u8 = ~0 << 4
+global mask: u8 = 0xF << 4
 global base: [*]u8 = table
 ```
 
-The value is the one the expression has in the types its parts have: `7 / 2` is the integer 3, 3.0 as an `f64` and 3 as an `i32`. A constant never overflows, so `200:u8 + 100:u8` is an error (300 is no `u8`), where the same sum of two `u8` variables would wrap.
+Integer division gives an integer. An explicit cast converts the result to a float. A sum of concrete bytes wraps before reaching its destination.
+
+<!-- spec:begin compile -->
 
 ```ents
-global halves: f64 = 7 / 2
+global halves: f64 = (7 / 2) as f64
 global pairs: i32 = 7 / 2
 global bytes: i32 = 200:u8 + 55:u8
+global wrapped: i32 = 200:u8 + 100:u8
+global zero: u8 = 255:u8 + 1
+
+test "typed operands wrap" {
+  assert halves == 3.0 && pairs == 3 && bytes == 255
+  assert wrapped == 44 && zero == 0
+}
 ```
 
+<!-- spec:end -->
+
 ```ents
-global wrapped: i32 = 200:u8 + 100:u8
+global over: u8 = 200 + 100
 ```
 
 ```errors
 cannot assign int(300) to u8
 ```
 
-A cast of a constant is a constant: the value the cast gives at run time. An address stays one as another pointer type or as a 32-bit integer.
+A numeric cast of a constant gives the value the cast gives at run time. A global can also start with an address held as another pointer type or as a 32-bit integer.
 
 ```ents
 def page = 64 * 1024
@@ -651,19 +939,19 @@ data table = [1:i32, 2, 3]
 
 global order: []i32 = (0 as [*]i32, 0)
 global view: []i32 = (table as [*]i32, 2:u32)
-global size: Size = Size(3, 2 + 2)
-global row: [2]i64 = [1 << 40, 5:i32]
-global total: u128 = 1 << 100
+global size: Size = Size(3, 2.0 + 2.0)
+global row: [2]i64 = [1 << 40, 5:i64]
+global total: u128 = 1:u128 << 100
 
 func f(s: []i32) -> u32 {
   order = s
-  size.h += 1
+  size.h += 1.0
   total += 1
   return order.len
 }
 ```
 
-A value that only exists at run time can't start one: assign it in a function. Nor can a float cast to an integer type it doesn't fit, which traps at run time.
+A value that only exists at run time can't start one: assign it in a function. A float literal type must fit the integer it is cast to after truncation.
 
 ```ents
 func one() -> i32 => 1
@@ -680,6 +968,7 @@ global initializer must be a compile-time constant
 global initializer must be a compile-time constant
 cannot assign int(300) to u8
 global initializer must be a compile-time constant
+-1.5 is out of the range of u32
 global initializer must be a compile-time constant
 ```
 
@@ -794,7 +1083,7 @@ data cells = [7:u32, 8, 9]
 func scale() -> f64 => 2.0
 
 func total(p: ?*f64) -> f64 {
-  let s: f64 = 0
+  let s: f64 = 0.0
   for i in 3 { s += i as f64 }
   for i in 4 { s += i as f64 }
   for v in bytes {
@@ -965,8 +1254,8 @@ func e(x: u32) -> u32 => [x, x][2]
 ```
 
 ```errors
-dynamic index on an array literal — its elements are held in registers and picked by a constant index: lay it out in memory with & to index it at run time
-dynamic index on an array literal — its elements are held in registers
+dynamic index on value type [2]u32
+dynamic index on value type [3]int(10|20|30)
 index 2 out of bounds for [2]u32
 ```
 
@@ -1025,12 +1314,13 @@ func f(n: u8) -> u64 {
 ```ents
 type Mixed = (a: u64, b: u8, name: []u8)
 
-data table: *[2]Mixed = [(1.5, 2, "x"), (1, 300, "y")]
+data table: *[2]Mixed = [(1.5, 2, "x"), (1.0, 300, "y")]
 ```
 
 ```errors
 cannot assign float(1.5) to u64
-300
+cannot assign float(1) to u64
+cannot assign int(300) to u8
 ```
 
 So is an element that is an array, in an array held in registers (`[2][3]u16`): a literal row is checked element by element against the row's element type, wherever the array meets its type, a `let`, an argument or a field.
@@ -1211,7 +1501,7 @@ def k = 4
 type Ref = (p: *[3]i32, n: u32)
 
 data ones: *[3]i32 = [1, 1, 1]
-data xs: *[4]u32 = [1 + 1, k * 2, sizeof(u64), ~0]
+data xs: *[4]u32 = [1 + 1, k * 2, sizeof(u64), 0xFFFFFFFF]
 data refs: *[2]Ref = [(ones, 3), Ref(ones, k)]
 data names: [][]i32 = [ones, [k, 1]]
 
@@ -1685,13 +1975,13 @@ func f(x: u32, b: u8) {
 }
 ```
 
-The constant has to have a value of its own. An `if` or `match` of constants is typed like one but can be any of them, so it bounds nothing; a complement has all its high bits set, `~15` as a `u32` is 4294967280, so it bounds the result to that.
+The constant has to have a value of its own. An `if` of constants is no constant, so it bounds nothing; a typed mask has all its high bits set, `~15:u32` is 4294967280, so it bounds the result to that.
 
 ```ents
 data buf = mut [0:u8; 16]
 
 func a(x: u32, wide: bool) { buf[x >> (if wide { 1 } else { 28 })] = 1 }
-func b(x: u32) { buf[x & ~15] = 2 }
+func b(x: u32) { buf[x & ~15:u32] = 2 }
 ```
 
 ```errors
@@ -1699,7 +1989,7 @@ writing to an element needs an index known to be in range
 index type u32#4294967281 may exceed *mut [16]u8 bounds
 ```
 
-A constant shift count has to be below the width of the type shifted: `x >> 32` and `x >> 60` on a `u32` are errors, also with constants on both sides (`16 >> 32`), and say nothing more. A count known only at run time is taken modulo the width, so it bounds nothing; `x >> 28` bounds `x` to 16 values.
+A literal shift count must be nonnegative and below the width of the shifted value when there is one. The shifts `65535 >> 32` and `16 >> 32` on literal types are exactly zero. A concrete count uses the low bits even if its value is known, so `x >> (32:u32)` leaves a `u32` unchanged and `x >> (60:u32)` bounds it to 16 values.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -1712,19 +2002,18 @@ func e() { buf[16 >> 32] = 5 }
 func f(b: u8) { buf[b >> 36] = 6 }
 func g(x: u32, n: u32) { buf[x >> n] = 7 }
 func h(x: u32) { buf[x >> 28] = 8 }
+func i(x: u32) { buf[x >> (60:u32)] = 9 }
 ```
 
 ```errors
 shift count 60 is not below the width of u32, 32 bits
 shift count 32 is not below the width of u32, 32 bits
 shift count 32 is not below the width of u32, 32 bits
-shift count 32 is not below the width of u32, 32 bits
-shift count 32 is not below the width of u32, 32 bits
 shift count 36 is not below the width of u8, 8 bits
 writing to an element needs an index known to be in range
 ```
 
-A constant is its exact value, and every step of it has to fit the type it takes: as a `u32`, `0 - 1` is an error wherever it is a step, also of a constant whose value fits. A bit pattern is all ones in its type: `~0 >> 28` is 15.
+A literal index defaults to `i32`, which holds the intermediate -1 in `(0 - 1) / 268435455`. In a mask for a `u32`, that same -1 is out of range.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -1732,28 +2021,12 @@ data buf = mut [0:u8; 16]
 func a() { buf[(0 - 1) / 268435455] = 1 }
 func b(x: u32) { buf[x & ((0 - 1) / 268435455)] = 2 }
 func c() { buf[(1 - 2) % 20 + 1] = 3 }
-func d(x: u32) { buf[x & (~0 >> 28)] = 4 }
 func e() { buf[(0 - 1) % 16] = 5 }
 ```
 
 ```errors
-cannot assign int(0) to u32: one of its steps is int(-1)
-cannot assign int(0) to u32: one of its steps is int(-1)
-cannot assign int(0) to u32: one of its steps is int(-1)
+cannot assign int(-1) to u32
 index -1 out of bounds for *mut [16]u8
-```
-
-A range bound is a bit pattern's value in their type too: `~4294967200` is 95 as a `u32`, not a negative number that would fit anywhere.
-
-```ents
-data buf = mut [0:u8; 16]
-
-func a() { buf[~4294967295..~4294967200] = 1 }
-func c() { buf[~4294967295..~4294967279] = 1 }
-```
-
-```errors
-range 0..95 is out of bounds for *mut [16]u8
 ```
 
 A comparison with a constant narrows the variable where it holds: inside the branch, in later branches of the same `if`, and after an exit that the comparison guards.
@@ -2086,7 +2359,6 @@ func before(a: i32, b: i32) -> i32 {
   let s = p[a..b]
   return (s[0] ?? 0) * 100 + s.len as i32
 }
-func pattern() -> i32 => xs[~4294967293] + xs[~4294967294..].len as i32
 
 test "a negative bound is out of range, as a negative index is" {
   assert at(-1) == -1
@@ -2097,7 +2369,6 @@ test "a negative bound is out of range, as a negative index is" {
   assert rest(xs, 1) == 3
   assert rest(xs, -1) == 99
   assert before(-2, 0) == 102
-  assert pattern() == 6
 }
 ```
 
@@ -2422,7 +2693,7 @@ cannot copy []u8 into a range of []i32
 
 ## Builtins
 
-The operands of a numeric builtin are typed together, as the operands of a binary operator are. A literal takes the type of the other operand, whichever of them comes first; with only literals, they take their default type.
+A literal must fit the concrete operand. With only literals, `abs`, `min` and `max` give literal types, and float builtins take `f64`.
 
 ```ents
 func at_least_one(x: f64) -> f64 => max(1.0, x)
@@ -2431,6 +2702,9 @@ func not_negative(n: i64) -> i64 => max(0, n)
 func sign_of(x: f32) -> f32 => copysign(1.0, x)
 func constants() -> f64 => sqrt(2.0) + nearest(2.5) + min(3.0, 5.0) + copysign(5.0, -1.0)
 func whole() -> i32 => abs(-5) + max(1, 2)
+func small() -> i8 => abs(-2) + min(3, 7)
+func wider(x: u8) -> u16 => max(300, x as u16)
+func lower(y: u16) -> i32 => min(y as i32, -100)
 ```
 
 ```ents
@@ -2443,7 +2717,30 @@ max: cannot assign int(300) to u8
 min: cannot assign float(1.5) to i32
 ```
 
-Typed operands meet at the wider of their types. Types that neither widen to the other don't mix.
+`abs`, `min` and `max` of constants alone are constants, as operators on constants are: a `def` takes one, and it fits a type by its value. Any other call is no constant.
+
+```ents
+def top = max(3, 7)
+def low = abs(-2)
+
+func sum() -> i8 => top + low + min(1, 2)
+
+test "abs, min and max of constants are constants" {
+  assert sum() == 10
+}
+```
+
+```ents
+func id(comptime T: type, x: T) -> T => x
+
+func f() -> u8 => id(1)
+```
+
+```errors
+cannot assign i32 to u8
+```
+
+One concrete type must accept all the operands.
 
 ```ents
 func widest(a: i32, b: i64) -> i64 => max(a, b)
@@ -2452,24 +2749,24 @@ func with_sign(x: f32, y: f64) -> f64 => copysign(x, y)
 ```
 
 ```ents
-func f(a: u32, b: i32) -> u32 => max(a, b)
+func f(a: u64, b: i32) -> u64 => max(a, b)
 func g(a: f32, b: i64) -> f32 => min(a, b)
 ```
 
 ```errors
-max: cannot assign i32 to u32
-min: cannot assign i64 to f32
+max: mismatched operands: i32 and u64
+min: mismatched operands: f32 and i64
 ```
 
 `sqrt`, `ceil`, `floor`, `trunc`, `nearest` and `copysign` take floats; `min`, `max` and `abs` take any numeric type.
 
 ```ents
-func f(n: i32) -> f64 => sqrt(n)
+func f(n: i64) -> f64 => sqrt(n)
 func g(b: bool) -> bool => max(b, b)
 ```
 
 ```errors
-sqrt requires a float type, got i32
+sqrt requires a float type, got i64
 max requires a numeric type, got bool
 ```
 
@@ -2509,10 +2806,10 @@ func f(i: u32#4) -> u8 => table[max(i, 9)]
 ```
 
 ```errors
-runtime index on *[4]u8 requires 'if let' or '??'
+runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)
 ```
 
-A constant operand counts by its value. An `if` is not one, and it has no range either: it can be any of its arms.
+Otherwise the result is the plain type: a range is kept only when every value of a literal type fits it, including each possible result of an `if`.
 
 ```ents
 data table = [10:u8, 20, 30, 40]
@@ -2530,12 +2827,12 @@ func h(i: u32#4, j: u32#4, far: bool) -> u8 => table[max(i, if far { j } else { 
 ```
 
 ```errors
-runtime index on *[4]u8 requires 'if let' or '??'
-runtime index on *[4]u8 requires 'if let' or '??'
-runtime index on *[4]u8 requires 'if let' or '??'
+runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)
 ```
 
-An `if` operand has the type its branches widen to, like any `if`, and then widens to the other operand's as a whole. One of constants alone takes the other operand's type, branch by branch.
+An `if` operand meets the other operand as a whole.
 
 ```ents
 func mirror(x: i64, flip: bool) -> i64 => max(x, if flip { 0 - x } else { x })
@@ -2543,7 +2840,7 @@ func stepped(x: i64, k: i32) -> i64 => max(x, if k == 0 { x + 1 } else { 5 })
 func widened(x: i64, a: i32, small: bool) -> i64 => max(x, if small { a } else { 5 })
 ```
 
-A branch can have statements before its value. A `let` among them is declared once, also where the operand is checked a second time to give its constants the other operand's type.
+A branch can have statements before its value, and a `let` among them is declared once.
 
 ```ents
 func floored(x: i64, strict: bool) -> i64 => max(x, if strict {
@@ -2812,7 +3109,7 @@ func d() {
   let i: u32 = 0
   let j: u32 = 0
   let k: u32 = 0
-  let r: f32 = 0
+  let r: f32 = 0.0
   (i, j, k) = (1, 2)
   (sum, r) = (1, 2.0)
 }
@@ -2822,7 +3119,7 @@ func d() {
 cannot destructure non-tuple type: []u8
 field 'z' not found in Point
 tuple has 2 fields, but pattern has 4
-cannot assign (int(1), int(2)) to (u32, u32, u32)
+tuple has 2 fields, but pattern has 3
 cannot assign to 'sum': not defined
 ```
 
@@ -2840,8 +3137,8 @@ func b(a: bool, b: bool, xs: []i32) -> u32 {
 ```
 
 ```errors
-branches have different types: [0]i32 and [1]i32: give the value its type, as in let v: T = ...
-cannot convert [2]i32 to []i32 implicitly: an array held in registers has no address for a slice
+branches have different types: [0]int(), [1]int(1) and []i32: give the value its type
+branches have different types: [2]int(1|2), [2]int(3|4) and []i32: give the value its type
 ```
 
 A tuple with a primitive type's name among its parts is refused with it: `(x:i64)` was likely meant as the annotation `x:i64`, and what the tuple is given to says nothing more.
@@ -2912,9 +3209,7 @@ func f(x: u32) -> u32 => [x, x + 1].len
 ```
 
 ```errors
-the length of a literal with calls is not a constant: write the count
-the length of a literal with calls is not a constant: write the count
-the length of a literal with calls is not a constant: write the count
+def value must be a compile-time constant
 ```
 
 A comptime value argument or a length that names nothing, or that calls a builtin wrongly, gets the error it would get in any code.

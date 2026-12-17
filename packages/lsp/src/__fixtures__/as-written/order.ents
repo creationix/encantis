@@ -1,13 +1,13 @@
-// The same function with its two lets swapped: a different type for i, and one refused
+// The same function with its two lets swapped: each let has its value's type in either order
 func sa(n: u8) -> i32 {
-  let step = 2
+  let step = n / 127
   let i = n
   i += step
   return i as i32
 }
 func sb(n: u8) -> i32 {
   let i = n
-  let step = 2
+  let step = n / 127
   i += step
   return i as i32
 }
@@ -26,14 +26,14 @@ func g(x: u8) -> i32 {
 test "a == b" { assert sa(255) == sb(255) }
 test "f == g" { assert f(100) == g(100) }
 func c(n: u16) -> u16 {
-  let one = 1
+  let one = n & 1
   let i = n
   i -= one
   return i
 }
 func c2(n: u16) -> u16 {
   let i = n
-  let one = 1
+  let one = n & 1
   i -= one
   return i
 }

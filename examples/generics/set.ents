@@ -25,7 +25,7 @@ func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> boo
 // keys at most: a slot that stays empty is what ends a search in slot.
 func hashset(comptime K: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Set(K, hash, eq) {
   let s = alloc(sizeof(Set(K, hash, eq))) as *mut Set(K, hash, eq)
-  let size: u32 = 1 << bits
+  let size = 1:u32 << bits
   let bytes = size * sizeof(Slot(K))
   let p = alloc(bytes)
   let raw = p as [*]mut u8

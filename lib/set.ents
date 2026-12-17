@@ -46,7 +46,7 @@ func table(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> b
 export func hashset(comptime K: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Set(K, hash, eq) {
   assert bits < 32
   let s = alloc(sizeof(Set(K, hash, eq))) as *mut Set(K, hash, eq)
-  s.table(1 << bits)
+  s.table(1:u32 << bits)
   return s
 }
 

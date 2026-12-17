@@ -13,14 +13,14 @@ A struct type is a list of named fields. `type` gives it a name, and the name ca
 type Point = (x: f32, y: f32)
 
 func midpoint(a: Point, b: Point) -> Point =>
-  Point((a.x + b.x) / 2, (a.y + b.y) / 2)
+  Point((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
 
 func length2(p: Point) -> f32 => p.x * p.x + p.y * p.y
 
 test "structs" {
-  let m = midpoint(Point(0, 0), Point(4, 2))
-  assert m.x == 2 && m.y == 1
-  assert length2(Point(3, 4)) == 25
+  let m = midpoint(Point(0.0, 0.0), Point(4.0, 2.0))
+  assert m.x == 2.0 && m.y == 1.0
+  assert length2(Point(3.0, 4.0)) == 25.0
 }
 ```
 
@@ -34,7 +34,7 @@ A tuple is a struct whose fields have no names: `(u32, u32)`, built as `(1, 2)`.
 type Point = (x: f32, y: f32)
 
 func bounds(xs: []f32) -> (lo: f32, hi: f32) {
-  lo = xs[0] ?? 0
+  lo = xs[0] ?? 0.0
   hi = lo
   for x in xs {
     lo = min(lo, x)
@@ -43,10 +43,10 @@ func bounds(xs: []f32) -> (lo: f32, hi: f32) {
 }
 
 test "taking values apart" {
-  let (lo, hi) = bounds(&[2, 7, -1])
-  assert lo == -1 && hi == 7
-  let (x:, y: up) = Point(3, 5)
-  assert x == 3 && up == 5
+  let (lo, hi) = bounds(&[2.0, 7.0, -1.0])
+  assert lo == -1.0 && hi == 7.0
+  let (x:, y: up) = Point(3.0, 5.0)
+  assert x == 3.0 && up == 5.0
 }
 ```
 
@@ -106,19 +106,19 @@ func area(s: Shape) -> f32 => if let Circle(r) = s {
 } elif let Rect(w, h) = s {
   w * h
 } elif let Empty = s {
-  0
+  0.0
 }
 
 func is_round(s: Shape) -> bool {
-  if let Circle(r) = s { return r > 0 }
+  if let Circle(r) = s { return r > 0.0 }
   return false
 }
 
 test "enums" {
-  assert area(Rect(2, 3)) == 6
-  assert area(Empty) == 0
-  assert is_round(Circle(1))
-  assert !is_round(Rect(1, 1))
+  assert area(Rect(2.0, 3.0)) == 6.0
+  assert area(Empty) == 0.0
+  assert is_round(Circle(1.0))
+  assert !is_round(Rect(1.0, 1.0))
 }
 ```
 
@@ -136,9 +136,9 @@ func scale(v: Vec2, k: f32) -> Vec2 => Vec2(v.x * k, v.y * k)
 func dot(a: Vec2, b: Vec2) -> f32 => a.x * b.x + a.y * b.y
 
 test "methods are calls" {
-  let v = Vec2(1, 2).add(Vec2(3, 4)).scale(2)
-  assert v.x == 8 && v.y == 12
-  assert v.dot(Vec2(1, 0)) == 8
+  let v = Vec2(1.0, 2.0).add(Vec2(3.0, 4.0)).scale(2.0)
+  assert v.x == 8.0 && v.y == 12.0
+  assert v.dot(Vec2(1.0, 0.0)) == 8.0
 }
 ```
 

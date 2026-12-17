@@ -15,11 +15,11 @@
 // is a fine index for a *mut [4]u32.
 
 export func set_bit(comptime w: u32, b: *mut [w]u32, i: u32#(w * 32)) {
-  b[i >> 5] |= 1 << (i & 31)
+  b[i >> 5] |= 1:u32 << (i & 31)
 }
 
 export func clear_bit(comptime w: u32, b: *mut [w]u32, i: u32#(w * 32)) {
-  b[i >> 5] &= ~(1 << (i & 31))
+  b[i >> 5] &= ~(1:u32 << (i & 31))
 }
 
 export func has_bit(comptime w: u32, b: *[w]u32, i: u32#(w * 32)) -> bool => ((b[i >> 5] >> (i & 31)) & 1) == 1

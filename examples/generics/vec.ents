@@ -9,7 +9,7 @@ global top: u32 = 0
 // A bump allocator: n bytes of space, at an offset rounded up to a multiple
 // of 8. Where space has no room for them it traps, and top stays as it was.
 func alloc(n: u32) -> (p: u32) {
-  let at = (top + 7) & ~7
+  let at = (top + 7) & ~7:u32
   assert n <= space.len - at       // not at + n <= space.len, which can wrap
   p = (space as u32) + at
   top = at + n

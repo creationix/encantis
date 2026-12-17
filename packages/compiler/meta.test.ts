@@ -239,11 +239,10 @@ test "find" {
   })
 
   test('a def\'s value has its own hints, not those of a use it is pasted at', () => {
-    // examples/types/complements.ents: `~low` is a u32 where with_def uses
-    // high, and an i32 in the def itself.
-    const program = 'def low = 7\ndef high = ~low\nexport func f(n: u32) -> u32 => n & high\n'
+    // The use of low in a def keeps its literal type.
+    const program = 'def low = 7\ndef high = low + 1\nexport func f(n: u32) -> u32 => n & high\n'
     const built = buildMeta(parse(program).module!, program)
-    expect(built.types[built.hints['1:12'].type].type).toBe('i32')
+    expect(built.types[built.hints['1:11'].type].type).toBe('7')
   })
 
   test('a use of a def in a function is the module\'s def, though a test after it declares one of the name', () => {

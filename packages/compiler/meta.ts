@@ -5,7 +5,7 @@ import type * as AST from './ast'
 import { argValue, partBinding } from './ast'
 import { typecheck, typeKey, instanceNodes, forNames, namedPartAt, genericDeclaring, isGenericDecl, readAsModuleName, isRefusedType, foreignVariantAt, type TypeCheckResult } from './checker'
 import { ownName, callOf, memberIn, instancesListed, applicationsListed, genericAround, type GenericInfo } from './instances'
-import { type ResolvedType, typeToString, byteSize, func, manyPointer, pointer, array, primitive, slice, VOID, unwrap, enumText, variantSignature } from './types'
+import { type ResolvedType, typeToString, isLiteralType, byteSize, func, manyPointer, pointer, array, primitive, slice, VOID, unwrap, enumText, variantSignature } from './types'
 import { LineMap } from './position'
 import { extractComments, findDocComment, type Comment } from './comments'
 import { pieces } from './scan'
@@ -516,7 +516,7 @@ class MetaBuilder {
         // what they are in each (see annotateInstances). A generic nothing
         // has called yet has none, and only its written types to show (see
         // addGenericNames).
-        const first = this.checkResult.instances.find((inst) => inst.of === decl && !inst.retracted)
+        const first = this.checkResult.instances.find((inst) => inst.of === decl)
         if (sym.decl !== decl || !first) return
         this.copies = instanceNodes(decl, first.decl)
         this.shift = first.decl.span.start - decl.span.start
@@ -1039,7 +1039,7 @@ class MetaBuilder {
         }
         continue
       }
-      if (this.checkResult.instances.some((inst) => inst.of === decl && !inst.retracted)) continue
+      if (this.checkResult.instances.some((inst) => inst.of === decl)) continue
       const output = decl.signature.output.kind === 'CompositeType' ? decl.signature.output.fields : []
       const results = new Set(output.flatMap((f) => (f.ident ? [f.ident] : [])))
       for (const field of [...output, ...own.filter((f) => !f.comptime)]) {
@@ -1429,7 +1429,9 @@ class MetaBuilder {
     // own, at the def's declaration.
     const def = this.defUsedAt(expr)
     if (def !== undefined) {
-      this.addHint(def.at, this.symbols[def.index].name.length, type ? this.typeRegistry.register(type) : this.symbols[def.index].type, def.index)
+      const symbol = this.symbols[def.index]
+      const shown = type && !isLiteralType(type) ? this.typeRegistry.register(type) : symbol.type
+      this.addHint(def.at, symbol.name.length, shown, def.index)
       return
     }
 
@@ -1637,7 +1639,7 @@ class MetaBuilder {
         break
 
       case 'ArrayExpr': {
-        // Record hint for the array literal itself (comptime_list type)
+        // Record hint for the array literal itself
         if (type) {
           const typeIndex = this.typeRegistry.register(type)
           const len = this.lineMap.spanLength(expr.span.start, expr.span.end)

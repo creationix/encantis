@@ -8,11 +8,11 @@ type Sample = (count: i64, mean: f64)
 
 // Operands of arithmetic and comparisons.
 func scale(r: f64, n: i32) -> f64 => r * n
-func ratio(n: i32, d: u32) -> f64 => 1.0 * n / d
+func ratio(n: i32, d: u32) -> f64 => n as f64 / d
 func total(a: u8, b: i16, c: i32, d: i64) -> i64 => a + b + c + d
 func above(covered: i32, goal: f64) -> bool => covered >= goal
 func below(goal: f64, covered: i32) -> bool => goal < covered
-func halves(n: i32) -> f64 => n * 0.5
+func halves(n: i32) -> f64 => n as f64 * 0.5
 func promoted(x: f32, y: f64) -> f64 => x + y
 func small(x: f32, n: i16) -> f32 => x * n
 
@@ -59,7 +59,7 @@ func accumulated(n: i32, f: f32) -> f64 {
   let x: f64 = 1.0
   x += n
   x *= f
-  x -= 2
+  x -= 2.0
   x /= n
   return x
 }
@@ -119,20 +119,20 @@ test "the branches of an if widen to one type" {
   assert chained(2, -5, 7000000000) == -1
 }
 
-// A constant takes the type it's used as, all the way down.
+// The typed operand makes this an f32 division.
 func third() -> f32 {
-  let x: f32 = 1.0 / 3
+  let x: f32 = 1.0:f32 / 3.0
   return x
 }
 
 func big() -> i64 {
-  let x = 5000000000 + 1
+  let x: i64 = 5000000000 + 1
   return x
 }
 
 func plus_four(n: i64) -> i64 => n + (3 - 1) * 2
 
-test "a constant expression is computed in the type it's used as" {
+test "a constant expression takes the type it meets" {
   assert third() == 1.0:f32 / 3.0:f32
   assert big() == 5000000001
   assert plus_four(10) == 14
@@ -154,11 +154,11 @@ test "a shift takes a count of any integer type" {
 
 // The elements of an array literal widen to the element type, in registers
 // and in the data section.
-data weights = [1:f64, 2, 3.5]
+data weights = [1.0:f64, 2.0, 3.5]
 data wide: *[3]i64 = [1, -2, 5000000000]
 
 func in_registers(n: i32) -> f64 {
-  let a: [3]f64 = [n, 2, 0.5]
+  let a: [3]f64 = [n as f64, 2.0, 0.5]
   return a[0] + a[1] + a[2]
 }
 
@@ -179,7 +179,7 @@ test "array literal elements widen to the element type" {
 
 // A trailing expression that supplies a named result widens to it.
 func named_result(c: bool, n: i32) -> (r: i64) {
-  if c { n } else { 5000000000 }
+  if c { n } else { 5000000000:i64 }
 }
 
 test "a trailing expression widens to the named result" {

@@ -206,7 +206,7 @@ global top: u32 = 0
 
 func alloc(n: u32) -> [*]mut u8 {
   let p = (space as [*]mut u8) + top
-  top += (n + 7) & ~7
+  top += (n + 7) & ~7:u32    // round up to 8: ~7:u32 is the u32 mask 0xfffffff8
   return p
 }
 

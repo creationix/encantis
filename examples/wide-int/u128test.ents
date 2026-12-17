@@ -44,7 +44,7 @@ test "operands and results go through memory" {
   test_or()
   assert load(result_at) == 0xFFFFFFFFFFFFFFFF
   test_not()
-  assert load(result_at) == ~0xFFFFFFFFFFFFFFFF
+  assert load(result_at) == ~0xFFFFFFFFFFFFFFFF:u128
   assert !test_eq()
   test_widen(7)
   assert load(result_at) == 7

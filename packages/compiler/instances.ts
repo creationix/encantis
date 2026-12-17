@@ -138,7 +138,7 @@ export function instancesOf(check: TypeCheckResult, generic: AST.FuncDecl): Inst
   const known = views.get(generic)
   if (known) return known
   const comptime = comptimeParams(generic)
-  const made = check.instances.filter((inst) => inst.of === generic && !inst.retracted).map((info) => ({
+  const made = check.instances.filter((inst) => inst.of === generic).map((info) => ({
     info,
     shift: info.decl.span.start - generic.span.start,
     bound: new Map(comptime.map((p, i) => [p.ident as string, info.args[i]])),
@@ -418,7 +418,7 @@ export function ownName(
       const declared = generic.params[param].type
       const number = (a: Application) => {
         const arg = a.args[param]
-        return arg?.kind === 'comptime_int' ? String(arg.value) : undefined
+        return arg?.kind === 'comptime_int' ? String(arg.values[0]) : undefined
       }
       return { kind: 'value parameter', type: source.slice(declared.span.start, declared.span.end), ...listed(listing(applied, shownApp, number)) }
     }

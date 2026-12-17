@@ -27,7 +27,7 @@ test "sign" {
 }
 ```
 
-An `if` with an `else` is also a value: each branch's last expression is what it gives. That's how Encantis writes a conditional expression, so there's no `?:`.
+An `if` with an `else` is also a value: each branch's last expression is what it gives. That's how Encantis writes a conditional expression, so there's no `?:`. Its type comes from its branches, as an operator's comes from its operands, not from where it goes. Branches that are all constants take the type wanted, as a literal does, where it holds each of them: where a `u8` is wanted they are a `u8`.
 
 ```ents
 func larger(a: u32, b: u32) -> u32 => if a > b { a } else { b }

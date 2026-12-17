@@ -493,6 +493,46 @@ export func a(xs: []u16) -> u16 => at(xs, 2)
 export func b(xs: []u8) -> u8 => at(xs, u8, 2)
 ```
 
+Arguments for one type parameter agree in either order. Literals alone give their default. A return type has no say.
+
+```ents
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func twice(comptime T: num, a: T) -> T => a + a
+func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
+
+export func mixed(a: u8, b: u32) -> u32 => larger(a, b)
+export func signed(a: u8, b: i8) -> i16 => larger(b as i16, a)
+export func real(a: u8, y: f32) -> f32 => larger(a, y)
+export func method(a: u8, b: u32) -> u32 => a.larger(b)
+export func plain() -> i32 => larger(1, 2)
+export func float() -> f64 => larger(1.0, 2.5)
+export func wraps(a: u8) -> u32 => twice(a)
+export func held(xs: []u64, a: u8) -> bool => has(xs, a)
+
+test "the arguments for a type parameter agree" {
+  assert mixed(200, 100000) == 100000 && method(200, 100000) == 100000
+  assert signed(200, -1) == 200
+  assert real(3, 2.5) == 3.0
+  assert plain() == 2 && float() == 2.5
+  assert wraps(200) == 144
+}
+```
+
+```ents same-wasm
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func twice(comptime T: num, a: T) -> T => a + a
+func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
+
+export func mixed(a: u8, b: u32) -> u32 => larger(u32, a, b)
+export func signed(a: u8, b: i8) -> i16 => larger(i16, b as i16, a)
+export func real(a: u8, y: f32) -> f32 => larger(f32, a, y)
+export func method(a: u8, b: u32) -> u32 => larger(u32, a, b)
+export func plain() -> i32 => larger(i32, 1, 2)
+export func float() -> f64 => larger(f64, 1.0, 2.5)
+export func wraps(a: u8) -> u32 => twice(u8, a)
+export func held(xs: []u64, a: u8) -> bool => has(u64, xs, a)
+```
+
 A tuple decides by its typed parts: here `i` decides `T` wherever it stands, also in a tuple inside the tuple, and the literals take the type `T` turns out to be. The literals by themselves decide nothing (see the errors below).
 
 ```ents
@@ -644,9 +684,9 @@ So does a slice of rows: `[][2]T` with `T = i32` is a `[][2]i32`, whose elements
 ```ents
 data rows: [][2]i32 = [[7, 1], [3, 4], [5, 6]]
 
-func at(comptime T: num, s: [][2]T, i: u32, j: u32#2) -> T => if let r = &s[i] { r[j] } else { 0 }
+func at(comptime T: num, s: [][2]T, i: u32, j: u32#2) -> T => if let r = &s[i] { r[j] } else { 0 as T }
 func sum(comptime T: num, s: [][2]T) -> T {
-  let t: T = 0
+  let t: T = 0 as T
   for r in s {
     t += r[0] * r[1]
   }
@@ -884,7 +924,7 @@ func f(a: u32) -> u32 => max(a: a, b: 1)
 A type parameter that no argument mentions. The type the call is used as does not decide it.
 
 ```ents
-func zero(comptime T: num) -> T => 0
+func zero(comptime T: num) -> T => 0 as T
 
 func f() -> u32 {
   let x: u32 = zero()
@@ -896,7 +936,7 @@ func f() -> u32 {
 cannot infer T for 'zero': write the type argument, as in zero(u32)
 ```
 
-Untyped literals only, also as the parts of a tuple.
+The two literal arguments in a tuple agree on their default `i32`, which cannot widen to `u32`.
 
 ```ents
 func keep(comptime T: type, p: (T, T)) -> T => p.0
@@ -905,10 +945,10 @@ func f() -> u32 => keep((1, 2))
 ```
 
 ```errors
-cannot infer T for 'keep' from untyped literals: write keep(i32, ...) or give a literal its type
+cannot assign i32 to u32
 ```
 
-An array literal is untyped even when one of its elements has a type.
+A register array needs an address to supply a slice. A typed element also determines the type of the other elements.
 
 ```ents
 func count(comptime T: type, xs: []T, x: T) -> u32 => xs.len
@@ -917,7 +957,7 @@ func f() -> u32 => count([3:u32, 5, 5], 5)
 ```
 
 ```errors
-cannot infer T for 'count' from untyped literals: write count(u32, ...) or give a literal its type
+cannot assign u32 to i32
 ```
 
 A function type is laid over the type of the function value given for it, part by part. Whether the value fits is the ordinary argument check, afterwards: here `T` is found in the result, and `add` is then not a `(u32) -> u32`.
@@ -995,16 +1035,42 @@ export func f(u: Unit) { id(Unit, u) }
 type argument T of 'id' cannot be (): it has no values
 ```
 
-A later argument that does not fit the type the first one decided.
+An argument must fit the type parameter. With literal arguments alone it defaults.
 
 ```ents
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
-func f(a: u8, b: u32) -> u32 => max(a, b)
+func f(a: u8) -> u8 => max(a, 1000)
+func g() -> u8 => max(1, 2)
+```
+
+```errors
+argument 2: cannot assign int(1000) to u8
+cannot assign i32 to u8
+```
+
+A parameter that holds `T` in a shape decides it exactly: memory is not widened, so a wider argument for `T` itself is refused.
+
+```ents
+func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
+
+func f(xs: []u8, n: u32) -> bool => has(xs, n)
 ```
 
 ```errors
 argument 2: cannot assign u32 to u8
+```
+
+Concrete arguments for one type parameter must agree.
+
+```ents
+func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+
+func f(a: i32, b: u64) -> u64 => max(a, b)
+```
+
+```errors
+cannot infer T for 'max': its arguments are i32 and u64
 ```
 
 A generic function used as a value.
@@ -1027,7 +1093,6 @@ type Pt = (q: i32, r: i32)
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 func takes(x: f64) -> f64 => x
 
-func f() -> f64 => takes(max(1, 2))
 func g(a: Pt) -> i32 {
   let p = max(a)
   return p.q + p.r
@@ -1035,7 +1100,6 @@ func g(a: Pt) -> i32 {
 ```
 
 ```errors
-cannot infer T for 'max' from untyped literals: write max(i32, ...) or give a literal its type (1:i32)
 'max' expects 2 arguments, or 3 with its type argument written; got 1
 ```
 
@@ -1122,7 +1186,7 @@ func none_(comptime T: ord, x: T) -> bool => x > 0
 0 is not a value of the type parameter T: ord, which may be no number: declare comptime T: num
 ```
 
-A shift by no integer, and an integer division by the constant 0, are refused for every type of the class.
+A shift needs an integer count. Division by the literal `0` is an error for every type of the class. Casting the divisor to `T` gives a concrete operand.
 
 ```ents
 func d(comptime T: int, x: T) -> T => x << 1.5
@@ -1139,7 +1203,6 @@ func g(comptime T: int, x: T) -> T => x / (0 as T)
 shift count must be an integer, not float(1.5)
 integer '/' by zero: it always traps
 integer '%' by zero: it always traps
-integer '/' by zero: it always traps
 ```
 
 A cast is accepted where it is one for every type of the class.
@@ -1194,7 +1257,7 @@ data two: *[2]u8 = [1, 2]
 export func k() -> u8 => f2(2, two, first)
 ```
 
-A constant cast to the type parameter is checked as each type of the class converts it, in an operator and in its assignment alike.
+An annotation or cast to the type parameter gives a concrete value. Only the literal in `s7` needs to fit the class.
 
 ```ents
 func s1(comptime T: int, x: T) -> T => x << (8 as T)
@@ -1204,24 +1267,37 @@ func s3(comptime T: int, x: T) -> T {
   y <<= (8 as T)
   return y
 }
-func s4(comptime T: int, x: T) -> T => x << (18446744073709551616 as T)
+func s4(comptime T: int, x: T) -> T => x << ((0x100000000:i64) as T)
 func s5(comptime T: int, x: T) -> T => x / 0:T
-func s6(comptime T: int, x: T) -> T => x / (18446744073709551616 as T)
+func s6(comptime T: int, x: T) -> T => x / ((0x100000000:i64) as T)
 func s7(comptime T: num, x: T) -> T => x / 0
 func s8(comptime T: int) -> T => 1 / (0 as T)
 ```
 
 ```errors
-shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
-integer '/' by zero: it always traps
-shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
-integer '/' by zero: it always traps
-integer '/' by zero: it always traps
-integer '/' by zero: it traps where T is i8
-integer '/' by zero: it always traps
+0 is not a value of every type T: num may be, such as f32
 ```
 
-A constant shifted by such a count has its count checked at the width its place gives it, in each instance: `1 << (16 as T)` is a `u32` where it is one.
+A constant shifted by such a count is an `i32` shift, as with any typed count, whatever it is given to: the constant's type is written.
+
+```ents
+func bit(comptime T: int, n: T) -> u32 => 1 << n
+```
+
+```errors
+cannot assign i32 to u32
+```
+
+```ents
+func bit(comptime T: int, n: T) -> u32 => 1:u32 << n
+func own(comptime T: int, n: T) -> T => (1 as T) << n
+
+export func a(n: u8) -> u32 => bit(n) + own(n)
+
+test "a constant shifted by a count of a type parameter" {
+  assert a(4) == 32
+}
+```
 
 An instance of a body refused for a number says it no more.
 
@@ -1325,7 +1401,7 @@ A type argument that is not of the classes its parameter declares, written or in
 ```ents
 type Pt = (q: i32, r: i32)
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
-func twice(comptime T: num, x: T) -> T => x * 2
+func twice(comptime T: num, x: T) -> T => x + x
 func same(comptime T: eq, a: T, b: T) -> bool => a == b
 
 export func f(a: Pt, b: Pt) -> Pt => max(a, b)
@@ -1368,11 +1444,11 @@ type Later = bool
 A shift by a count of a type parameter has its value's type, as a shift by any integer count does: a constant shifted takes the type its place gives it, and a value keeps its own; and a terminated array may hold a type parameter.
 
 ```ents
-func h(comptime T: int, n: T) -> u32 => 1 << n
-func b(comptime T: int, n: T) -> T => (1 << n) + n
+func h(comptime T: int, n: T) -> u32 => 1:u32 << n
+func b(comptime T: int, n: T) -> T => ((1 as T) << n) + n
 func w(comptime T: int, x: u64, n: T) -> u64 => (x << n) + (x << (8 as T))
 func z(comptime T: int, p: *[!]T) -> u32 => cstr_len(p)
-func o(comptime T: int, n: T, x: u32) -> u32 => x | (1 << n)
+func o(comptime T: int, n: T, x: u32) -> u32 => x | (1:u32 << n)
 
 export func e(n: u8, x: u64) -> u64 => (h(n) as u64) + (b(n) as u64) + w(x, n) + (o(n, 1) as u64)
 ```
@@ -1938,7 +2014,7 @@ func swap(comptime T: type, a: Ref(T), b: Ref(T)) {
   a.* = b.*
   b.* = t
 }
-func last(comptime T: num, s: Sl(T)) -> T => s[s.len - 1] ?? 0
+func last(comptime T: num, s: Sl(T)) -> T => s[s.len - 1] ?? 0 as T
 export func f(a: Ref(u32), b: Ref(u32), s: Sl(i16), x: Four(u8), o: Maybe(u64)) -> u64 {
   swap(a, b)
   return a.* as u64 + last(s) as u64 + x[3] as u64 + (if let q = o { q.* } else { 0 })
@@ -1981,8 +2057,8 @@ A type that is called constructs a value: by position, by name in any order, and
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 func Pair(comptime T: type) -> type => (q: T, r: T)
 
-func make(comptime T: num, x: T) -> Pair(T) => Pair(T)(x, x + 1)
-func named(comptime T: num, x: T) -> Pair(T) => Pair(T)(r: x, q: x + 1)
+func make(comptime T: num, x: T) -> Pair(T) => Pair(T)(x, x + (1 as T))
+func named(comptime T: num, x: T) -> Pair(T) => Pair(T)(r: x, q: x + (1 as T))
 func empty(comptime T: type) -> Vec(T) => Vec(T)(cap: 4, ptr: 0 as [*]mut T, len: 0)
 func three(comptime T: type, x: T) -> (T, T, T) => (T, T, T)(x, x, x)
 
@@ -2852,7 +2928,7 @@ p.u32 - 1
 
 ### Accepted
 
-The receiver is the first argument that is not a comptime one. It decides the type parameters, type arguments are written after it, and calls chain from left to right.
+The receiver is the first argument that is not a comptime one. It decides the type parameters as an argument does, with the others given for them, type arguments are written after it, and calls chain from left to right.
 
 ```ents
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
@@ -2863,7 +2939,7 @@ func push(comptime T: type, v: *mut Vec(T), x: T) {
 func get(comptime T: type, v: *Vec(T), i: u32) -> T => v.ptr[i]
 func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[0..v.len]
 func total(comptime T: num, xs: []T) -> (sum: T) {
-  sum = 0
+  sum = 0 as T
   for x in xs {
     sum += x
   }
@@ -3077,7 +3153,7 @@ The other errors of `x.f(a)` are those of `f(x, a)`, said of the call as it was 
 
 ```ents
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
-func zero(comptime T: num) -> T => 0
+func zero(comptime T: num) -> T => 0 as T
 func double(n: u32) -> u32 => n * 2
 func nothing() -> u32 => 0
 
@@ -3107,12 +3183,10 @@ func make(comptime T: num, n: u32) -> T => n as T
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 func a(x: u32) -> u64 => x.make()
-func b() -> u32 => (3).max(6)
 ```
 
 ```errors
 cannot infer T for 'make': write the type argument, as in x.make(u32)
-cannot infer T for 'max' from untyped literals: write .max(i32, ...) or give a literal its type (3:i32)
 ```
 
 ## Calls in a generic body
@@ -3341,7 +3415,7 @@ func mask(comptime m: u8, x: u8) -> u8 => x & m
 func big(comptime n: u64, x: u64) -> u64 => x + n
 
 export func s(x: i32) -> i32 => shift(0 - 3, x) + shift(3, x)
-export func m(x: u8) -> u8 => mask(~0, x) & mask(15, x)
+export func m(x: u8) -> u8 => mask(0xFF, x) & mask(15, x)
 export func b(x: u64) -> u64 => big(5000000000, x)
 
 test "numbers of three types" {
@@ -4057,11 +4131,11 @@ A call of an imported generic is checked as a call of a generic declared in the 
 ```ents
 import "./containers" "max" func max(comptime T: type, a: T, b: T) -> T
 
-func f(a: u8, b: u32) -> u32 => max(a, b)
+func f(a: i32, b: u64) -> u64 => max(a, b)
 ```
 
 ```errors
-argument 2: cannot assign u32 to u8
+cannot infer T for 'max': its arguments are i32 and u64
 ```
 
 ```ents

@@ -11,7 +11,7 @@ export func divmod(a: u32, b: u32) -> (u32, u32) => (a / b, a % b)
 
 export func bound(n: u32) -> u32 {
   let (a, b) = pair(n)
-  return a + if b { 100 } else { 0 }
+  return if b { a + 100 } else { a }
 }
 
 export func unnamed(a: u32, b: u32) -> u32 {
@@ -22,7 +22,7 @@ export func unnamed(a: u32, b: u32) -> u32 {
 export func reassigned(n: u32) -> u32 {
   let (a, b) = pair(n)
   (a, b) = pair(n + 10)
-  return a + if b { 100 } else { 0 }
+  return if b { a + 100 } else { a }
 }
 
 test "let (a, b) binds by position" {

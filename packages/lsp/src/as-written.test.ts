@@ -1,5 +1,5 @@
-// Types are solved as if written (reference 3.3): a program means what it
-// would with every inferred type spelled out. The editor's inlay hints are
+// A name's type is its value's, as if written (reference 3.3): a program
+// means what it would with every inferred type spelled out. The editor's inlay hints are
 // the types it shows for the names bound with none written, so the program
 // with each hint written in as text has to compile to the same bytes. A hint
 // that is missing, or that says another type than the one the program was
@@ -234,13 +234,14 @@ const ROOT = resolve(import.meta.dir, '../../..')
 
 describe('types are solved as if written: each program, with its inlay hints written in, compiles to the same wasm', () => {
   const programs: Record<string, string> = {
-    counter: 'export func count(n: u32) -> u32 {\n  let i = 0\n  while i < n { i += 1 }\n  return i\n}\n',
-    joined: 'export func pick(a: u8, b: u16, p: bool) -> bool {\n  let m = a\n  if p { m = b }\n  return m > 0\n}\n',
+    counter: 'export func count(n: u32) -> u32 {\n  let i = 0:u32\n  while i < n { i += 1 }\n  return i\n}\n',
+    joined: 'export func pick(a: u8, b: u16, s: i8, p: bool) -> bool {\n  let m = if p { a } else { b }\n  let v = a as i16 + s\n  m = a\n  return m > 0 && v > 0\n}\n',
     limit: 'export func below(x: u8) -> bool {\n  let lim = 200\n  return x < lim\n}\nexport func over(x: u8) -> bool {\n  let lim = 300\n  return x < lim\n}\n',
-    unused: 'export func five() -> bool {\n  let n = 5\n  return n > 0\n}\n',
-    best: "export func biggest(xs: []u32) -> u32 {\n  let best = 0\n  for x in xs { best = max(best, x) }\n  return best\n}\n",
-    wraps: 'export func wraps(x: u8) -> bool {\n  let c = 0\n  for i in 300 { c += 1 }\n  return c > x\n}\ntest "wraps" { assert !wraps(50) }\n',
-    search: 'export func search(n: u32) -> u32 {\n  let lo = 0\n  let hi = n\n  while lo < hi {\n    let mid = lo + (hi - lo) / 2\n    if mid < 5 { lo = mid + 1 } else { hi = mid }\n  }\n  return lo\n}\n',
+    unused: 'export func five() -> bool {\n  let n = 5\n  let big = 1:i64 << 40\n  let huge = 18446744073709551615:u64\n  let half = 0.5\n  return n > 0 && big > 0 && huge > 0 && half > 0.0\n}\n',
+    best: "export func biggest(xs: []u32) -> u32 {\n  let best = xs.len * 0\n  for x in xs { best = max(best, x) }\n  return best\n}\n",
+    wraps: 'export func wraps(x: u8) -> bool {\n  let c = x - x\n  for i in 300 { c += 1 }\n  return c > x\n}\ntest "wraps" { assert !wraps(50) }\n',
+    search: 'export func search(n: u32) -> u32 {\n  let lo = 0:u32\n  let hi = n\n  while lo < hi {\n    let mid = lo + (hi - lo) / 2\n    if mid < 5 { lo = mid + 1 } else { hi = mid }\n  }\n  return lo\n}\n',
+    operands: 'func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }\nexport func mixed(a: u8, s: i8, c: u32, i: i32, x: f32) -> f64 {\n  let j = a as i16 + s\n  let w = c as i64 + i\n  let f = a + x\n  let g = i as f64 + x\n  let r = sqrt(a as f64)\n  let m = min(a, c)\n  let l = larger(a, c)\n  let k = larger(1, 2)\n  let e = [a, c]\n  let sh = 1 << c\n  return (j + w) as f64 + f + g + r + m + l + k + e[0] + sh\n}\n',
     order: readFileSync(join(import.meta.dir, '__fixtures__/as-written/order.ents'), 'utf8'),
     patterns: readFileSync(join(import.meta.dir, '__fixtures__/as-written/patterns.ents'), 'utf8'),
     review: readFileSync(join(import.meta.dir, '__fixtures__/as-written/review.ents'), 'utf8'),

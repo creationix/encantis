@@ -37,7 +37,7 @@ type Program = { lets: string[]; body: string[]; result: string }
 function program(next: () => number): Program {
   const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(next() * xs.length)]
   const vars = Array.from({ length: 2 + Math.floor(next() * 3) }, (_, i) => `v${i}`)
-  // (one in four has floats: most of the others compile)
+  // (one in four has floats: some of the others compile)
   const floats = next() < 0.25
   const params = floats ? PARAMS : PARAMS.slice(0, 7)
   const types = floats ? TYPES : TYPES.slice(0, 7)
@@ -112,7 +112,7 @@ function solved(text: string) {
 
 describe('the order of the statements says nothing of the types (3.3)', () => {
   const next = random(437)
-  const programs = Array.from({ length: 250 }, () => program(next))
+  const programs = Array.from({ length: 400 }, () => program(next))
 
   test('in any order, the same types and errors', () => {
     const wrong: string[] = []
@@ -157,6 +157,6 @@ describe('the order of the statements says nothing of the types (3.3)', () => {
     }
     expect(wrong.slice(0, 3)).toEqual([])
     // (enough of them compile to say something)
-    expect(compiled).toBeGreaterThan(40)
+    expect(compiled).toBeGreaterThan(25)
   }, 60_000)
 })

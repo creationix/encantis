@@ -30,7 +30,7 @@ test "a carry crosses into the high half" {
 
 test "bitwise operations take both halves" {
   let a: u128 = 0xFF00FF00FF00FF00FF00FF00FF00FF00
-  assert xor128(a, not128(a)) == ~0
+  assert xor128(a, not128(a)) == ~0:u128
   assert and128(a, not128(a)) == 0
   assert or128(a, 0xFF) == a + 0xFF
   assert eq128(a, a) && !eq128(a, a >> 64)

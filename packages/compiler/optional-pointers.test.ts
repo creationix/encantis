@@ -333,7 +333,7 @@ func made(s: []u8) -> u32 {
   let p: *[3]?[]u8 = &[none, "x", none]
   let q: *[3]?[]u8 = &[none, s, none]
   let w: *[2]?[]u8 = &[none, "ab"]
-  return (if p[0] == none && p[2] == none { 1 } else { 0 }) + (if q[0] == none && q[2] == none { 2 } else { 0 }) + (if w[0] == none { 4 } else { 0 })
+  return (if p[0] == none && p[2] == none { 1:u32 } else { 0 }) + (if q[0] == none && q[2] == none { 2 } else { 0 }) + (if w[0] == none { 4 } else { 0 })
 }
 test "none in laid out arrays and slices" {
   assert a[0] == none && (a[0] ?? "zz").len == 2 && (a[1] ?? "").len == 2
@@ -379,7 +379,7 @@ test "none in laid out arrays and slices" {
   })
 
   test('a plain pointer among ?*Ts is one as it is, and data annotated optional is refused', async () => {
-    const x = await run('export func f(p: ?*u8, q: *u8) -> u32 {\n  let a = [p, q]\n  return (if a[0] == none { 1 } else { 0 }) + (if a[1] != none { 2 } else { 0 })\n}')
+    const x = await run('export func f(p: ?*u8, q: *u8) -> u32 {\n  let a = [p, q]\n  return (if a[0] == none { 1:u32 } else { 0 }) + (if a[1] != none { 2 } else { 0 })\n}')
     expect(x.f(0, 9)).toBe(3)
     expect(errorsOf('data a = [1:u8, 2]:?*[2]u8')).toEqual(['data is never none: write `*[2]u8`'])
   })
@@ -411,9 +411,17 @@ test "none in laid out arrays and slices" {
 
 // Found in review of the pointer model (#394, PR 4)
 describe('the pointer model, found in review', () => {
-  test('placed nested arrays take all their rows, and a moved constant pointer moves by elements', async () => {
+  test('placed nested arrays take all their rows, and a pointer moves by elements at run time', async () => {
     expect(errorsOf('data s: *[2][2]u64 @ 32 = [[1, 2], [3, 4]]\ndata t @ 40 = [9:u32]')).toEqual(['cannot place t at 40: it overlaps s, at 32 to 64'])
-    const x = await run('global p: [*]u32 = (8 as [*]u32) + 1\nglobal q: [*]u64 = (64 as [*]u64) - 2\nexport func f() -> u32 => (p as u32) * 1000 + q as u32')
+    const fixed = await run(`data addresses = [(8 as [*]u32) as [*]u8]
+      export func address() -> u32 => addresses[0] as u32`)
+    expect(fixed.address()).toBe(8)
+    expect(errorsOf('global p: [*]u32 = (8 as [*]u32) + 1')).toEqual(['global initializer must be a compile-time constant'])
+    const x = await run(`export func f() -> u32 {
+      let p = (8 as [*]u32) + 1
+      let q = (64 as [*]u64) - 2
+      return (p as u32) * 1000 + q as u32
+    }`)
     expect(x.f()).toBe(12048)
     // A constant count is multiplied in 32 bits, as the instruction does
     expect(modWat('export func f(p: [*][16777217]u8) -> u32 => (p + 1073741825) as u32')).toContain('(i32.const 1090519041)')
@@ -690,7 +698,7 @@ describe('a count', () => {
     const x = await run('export func f(x: i32) -> i64 {\n  let s: []i64 = &[[1, x], 3]\n  return s[1] ?? 0\n}\nexport func g(x: u8) -> i64 {\n  let s: []i64 = &[[2:i32, x], 3]\n  return s[1] ?? 0\n}')
     expect([x.f(-5), x.g(200)]).toEqual([-5n, 200n])
     // and is not narrowed, as among the elements of the literal itself
-    expect(errorsOf('export func f(x: f64) -> u32 {\n  let s: []u8 = &[[1, x], 3]\n  return s.len\n}')).toEqual(['cannot assign f64 to u8'])
+    expect(errorsOf('export func f(x: f64) -> u32 {\n  let s: []u8 = &[[1:u8, x], 3]\n  return s.len\n}')).toEqual(['cannot assign f64 to u8'])
   })
 
   test('a repeat of a constant array among bytes stores nothing, however long', () => {
