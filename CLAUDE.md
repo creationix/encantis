@@ -90,6 +90,8 @@ bun test                 # Run tests
 
 **Little magic, zero cost:** Encantis should have little magic in the wasm translation: what a construct compiles to should be plain from the source. New features should be zero-cost where possible.
 
+**A better wat:** Encantis is a better wat, not a different semantic runtime: registers are wasm's registers, narrow types matter only where an operation reads the high bits, and where semantics could go either way, the one that needs less wasm wins.
+
 **Value types are register-flattened:** Structs, tuples, and `[N]T` fixed arrays compile to multiple wasm locals/params — no memory, no pointers. `point.x` → `(local.get $point_x)`. Nested access works: `rect.origin.x` → `(local.get $rect_origin_x)`.
 
 **Fixed arrays in memory are reached through their address:** a `[N]T` that lies in memory (a field of a struct a pointer points to, or a part of one) is, wherever it is indexed at run time, ranged, looped over or given to `&`, the `*[N]T` it is there (`*[NxM]T`, packed, for an array of arrays), as mutable as the place. The checker puts such a node in `TypeCheckResult.addressed` with that pointer as its type, sticky across re-inference (`placeAddress`, `reachInPlace`), and codegen emits its address (`memoryPlace`) instead of loading it. A constant index keeps picking the element where it is. A struct in registers has no address, and neither has any part of it.
