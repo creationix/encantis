@@ -1,5 +1,16 @@
 // Shared utility functions
 
+// The names of the builtin functions, which the checker's inferBuiltin
+// answers to. What is asked of a name before a call of it is inferred
+// (whether x.sqrt() can be the call sqrt(x)) is asked here; the parser names
+// them where a function is declared without a body.
+export const BUILTIN_NAMES: ReadonlySet<string> = new Set([
+  'sqrt', 'ceil', 'floor', 'trunc', 'nearest', 'copysign',
+  'min', 'max', 'abs',
+  'clz', 'ctz', 'popcnt',
+  'sizeof', 'mul_hi', 'nullable', 'cstr_len', 'cstr', 'view',
+])
+
 // === Hex encoding/decoding ===
 
 // Lookup table: char code → nibble (0-15, or 255 for invalid)

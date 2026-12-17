@@ -607,15 +607,74 @@ describe('expression codegen', () => {
     })
   })
 
+  describe('narrow integers are normalized where their high bits are read', () => {
+    test('a chain of arithmetic is normalized once, at its end', () => {
+      expect(funcWat('func f(a: u8, b: u8, c: u8) -> u8 => a + b + c'))
+        .toContain('(i32.and (i32.add (i32.add (local.get $a) (local.get $b)) (local.get $c)) (i32.const 255))')
+      expect(funcWat('func f(a: i8, b: i8, c: i8) -> i8 => a * b - c'))
+        .toContain('(i32.extend8_s (i32.sub (i32.mul (local.get $a) (local.get $b)) (local.get $c)))')
+      expect(funcWat('func f(a: i16, b: i16) -> i16 => -(a + b) ^ ~b'))
+        .toContain('(i32.extend16_s (i32.xor (i32.sub (i32.const 0) (i32.add (local.get $a) (local.get $b))) (i32.xor (local.get $b) (i32.const -1))))')
+    })
+
+    test('a comparison reads a normalized operand, and its result is not masked (#553)', () => {
+      expect(funcWat('func f(a: u8, b: u8) -> bool => a + b < 10'))
+        .toContain('(i32.lt_u (i32.and (i32.add (local.get $a) (local.get $b)) (i32.const 255)) (i32.const 10))\n')
+    })
+
+    test('division and right shift read normalized operands, and leave a value in range', () => {
+      expect(funcWat('func f(a: u8, b: u8) -> u8 => (a + b) / b'))
+        .toContain('(i32.div_u (i32.and (i32.add (local.get $a) (local.get $b)) (i32.const 255)) (local.get $b))\n')
+      expect(funcWat('func f(a: i8, b: u8) -> i8 => (a + a) >> b'))
+        .toContain('(i32.shr_s (i32.extend8_s (i32.add (local.get $a) (local.get $a))) (local.get $b))\n')
+      // but for the most negative value divided by -1
+      expect(funcWat('func f(a: i8, b: i8) -> i8 => a / b')).toContain('(i32.extend8_s (i32.div_s (local.get $a) (local.get $b)))')
+    })
+
+    test('a cast that narrows keeps the low bits, and one that widens reads them all', () => {
+      expect(funcWat('func f(x: u32, y: u8) -> u8 => (x as u8) + y'))
+        .toContain('(i32.and (i32.add (local.get $x) (local.get $y)) (i32.const 255))')
+      expect(funcWat('func f(x: u8, y: u8) -> u16 => (x + y) as u16'))
+        .toContain('(i32.and (i32.add (local.get $x) (local.get $y)) (i32.const 255))\n')
+      expect(funcWat('func f(x: u8) -> u8 => x as u8')).toContain('  (local.get $x)\n')
+    })
+
+    test('a store8 or store16 takes the value as it is', () => {
+      expect(funcWat('func f(p: *mut [4]u8, a: u8, b: u8) { p[1] = a + b }'))
+        .toContain('(i32.store8 (i32.add (local.get $p) (i32.const 1)) (i32.add (local.get $a) (local.get $b)))')
+      const step = funcWat('func f(p: *mut [4]i16, a: i16) { p[1] *= a + 1 }')
+      expect(step).toContain('(i32.store16 ')
+      expect(step).toContain(' (i32.add (local.get $a) (i32.const 1))))\n')
+      expect(step).not.toContain('extend16_s')
+    })
+
+    test('a variable is always normalized', () => {
+      const wat = funcWat('func f(a: u8, b: u8) -> u8 {\n  let x = a + b\n  return x\n}')
+      expect(wat).toContain('(local.set $x (i32.and (i32.add (local.get $a) (local.get $b)) (i32.const 255)))')
+      expect(funcWat('func f(a: u8, b: u8) -> u8 {\n  let x = a\n  x += b * 2\n  return x\n}'))
+        .toContain('(local.set $x (i32.and (i32.add (local.get $x) (i32.mul (local.get $b) (i32.const 2))) (i32.const 255)))')
+    })
+
+    test('an and with a normalized unsigned operand is normalized', () => {
+      expect(funcWat('func f(a: u8, b: u8) -> u8 => a & b')).toContain('  (i32.and (local.get $a) (local.get $b))\n')
+      expect(funcWat('func f(a: u8, b: u8) -> u8 => (a + b) & a')).toContain('  (i32.and (i32.add (local.get $a) (local.get $b)) (local.get $a))\n')
+    })
+
+    test('a shift reads only its count\'s low bits', () => {
+      expect(funcWat('func f(x: u32, n: u8) -> u32 => x << (n + 1)'))
+        .toContain('(i32.shl (local.get $x) (i32.add (local.get $n) (i32.const 1)))')
+    })
+  })
+
   describe('narrowing casts', () => {
     test('an i64 cast to an 8- or 16-bit type is cut to its width', () => {
       expect(funcWat('func f(x: i64) -> u8 => x as u8')).toContain('(i32.and (i32.wrap_i64 (local.get $x)) (i32.const 255))')
-      expect(funcWat('func f(x: u64) -> i16 => x as i16')).toContain('(i32.shr_s (i32.shl (i32.wrap_i64 (local.get $x)) (i32.const 16)) (i32.const 16))')
+      expect(funcWat('func f(x: u64) -> i16 => x as i16')).toContain('(i32.extend16_s (i32.wrap_i64 (local.get $x)))')
     })
 
     test('a float cast to an 8- or 16-bit type is cut to its width', () => {
       expect(funcWat('func f(x: f64) -> u8 => x as u8')).toContain('(i32.and (i32.trunc_f64_u (local.get $x)) (i32.const 255))')
-      expect(funcWat('func f(x: f32) -> i8 => x as i8')).toContain('(i32.shr_s (i32.shl (i32.trunc_f32_s (local.get $x)) (i32.const 24)) (i32.const 24))')
+      expect(funcWat('func f(x: f32) -> i8 => x as i8')).toContain('(i32.extend8_s (i32.trunc_f32_s (local.get $x)))')
     })
 
     test('a cast to a 32-bit type needs no cut', () => {
@@ -3611,7 +3670,7 @@ describe('builtin codegen', () => {
 
     test('abs of a small integer stays in its type', () => {
       expect(body('func f(a: i8) -> i8 => abs(a)'))
-        .toBe('(select (local.get $a) (i32.shr_s (i32.shl (i32.sub (i32.const 0) (local.get $a)) (i32.const 24)) (i32.const 24)) (i32.ge_s (local.get $a) (i32.const 0)))')
+        .toBe('(select (local.get $a) (i32.extend8_s (i32.sub (i32.const 0) (local.get $a))) (i32.ge_s (local.get $a) (i32.const 0)))')
       expect(body('func f(a: u16) -> u16 => abs(a + 1)')).toBe('(i32.and (i32.add (local.get $a) (i32.const 1)) (i32.const 65535))')
     })
 

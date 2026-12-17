@@ -1377,3 +1377,29 @@ func f(c: Color) -> u8 => if let Rgb(r, b:) = c { r } else { 0 }
     }
   })
 })
+
+describe('a payload written in parentheses keeps its conversion', () => {
+  // The conversion of `x` is recorded on `(x)`, the node written: storing
+  // `B((x))` must widen it as `B(x)` does.
+  const SOURCE = `enum E { A, B(y: u64) }
+enum F { N, V(z: f64) }
+data a: *mut [2]E = mut [A, A]
+data b: *mut [2]F = mut [N, N]
+export func one(x: u8) { a[0] = B((x)) }
+export func all(x: u8) { a[..] = B(((x))) }
+export func float(x: f32) { b[1] = V((x)) }
+export func y(i: u32#2) -> u64 => if let B(y) = a[i] { y } else { 0 }
+export func z() -> f64 => if let V(z) = b[1] { z } else { 0.0 }`
+
+  test('one element, a fill and a float payload are valid and widen', async () => {
+    const e = await instance(SOURCE)
+    const run = (name: string, ...args: unknown[]) => (e[name] as (...a: unknown[]) => unknown)(...args)
+    run('one', 200)
+    expect(run('y', 0)).toBe(200n)
+    run('all', 7)
+    expect(run('y', 0)).toBe(7n)
+    expect(run('y', 1)).toBe(7n)
+    run('float', 1.5)
+    expect(run('z')).toBe(1.5)
+  })
+})

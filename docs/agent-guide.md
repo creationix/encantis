@@ -138,6 +138,19 @@ import "./sha512" (
 - **Returns** — Write `func inc(x: u32) -> u32 => x + 1` or `func inc(x: u32) -> u32 { return x + 1 }`. A block has no implicit return. Names in `-> (q: u32, r: u32)` are tuple fields. Return `(a, b)` or `(q: a, r: b)`.
 - **Lifting a helper or writing a lambda** — there are no lambdas, but a function declared in a body shares the variables of the function around it: `func closer(a: i32, b: i32) -> bool => abs(a - c) < abs(b - c)` then `xs.sort(closer)` with lib/sort. It costs what the lifted helper with extra parameters would, so no need to pass `c` by hand or move it to a global.
 
+### Syntax from other languages
+
+Each of these is a syntax error whose message says what to write:
+
+| Wrong | Right |
+|-------|-------|
+| `let mut x = 0` | `let x = 0`: every `let` can be assigned |
+| `let N = 5`, `func f(N: u32)` | `let n = 5`, `func f(n: u32)`: a capitalised name is a type's |
+| `let data = ...`, `func f(in: u32)`, `func set(...)` | another name: `data`, `in`, `set`, `type`, `memory`, ... are keywords |
+| `*p = v`, `let x = *p` | `p.* = v`, `let x = p.*` |
+| `func sqrt(x: f64) -> f64` with no body | a body, `{ ... }` or `=> expr`; builtins (`sqrt`, `abs`, `min`, `max`, `popcnt`, ...) need no declaration, and a host's function is imported |
+| `if let &a = &buf[i]` | `if let a = &buf[i]`, then `a.*` reads or writes the element |
+
 ## Tools reference
 
 | Command | Purpose |
