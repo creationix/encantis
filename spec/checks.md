@@ -241,7 +241,7 @@ mismatched operands for '==': i64 and f32
 mismatched operands for '*': i64 and f64
 ```
 
-A constant is computed exactly and takes the type of the operand beside it or of the place it is given to, where that type holds its value; it adds no type of its own. Each literal has to fit by its own value. A float literal beside an integer makes the operation an `f64` one.
+A constant is computed exactly, as one value. Given to a place with a type it has to be a value of that type. Beside a typed operand it takes the operand's type where that holds its value, and otherwise widens the join, as the narrowest type that holds its value would. A float literal beside an integer makes the operation an `f64` one.
 
 ```ents
 func a(x: f64) -> bool => x > 0
@@ -263,14 +263,69 @@ func c() -> f32 {
 cannot assign int(16777217) to f32
 ```
 
-A `~` of a constant is a bit pattern, not a negative number: it fits the unsigned types its operand fits.
+A constant the other operand's type does not hold widens the operation, and one it holds adds nothing. At a destination a constant has to fit.
+
+```ents
+func scaled(m: u8) -> u16 => m * 256
+func below(x: u8) -> bool => x < 300
+func minus(x: u8) -> i16 => x + -1
+func signed(i: i32) -> i64 => i + 3000000000
+func or_minus(x: u8, p: bool) -> i16 {
+  let v = if p { x } else { -1 }
+  return v
+}
+func lowest(y: u16) -> i32 => min(y, -100)
+func pair(x: u8) -> u16 {
+  let xs = [x, 300]
+  return xs[1]
+}
+func same(x: u8) -> u8 => x + 1
+func seven() -> i8 => (127 * 7) / 127
+
+test "a constant that does not fit widens the join" {
+  assert scaled(255) == 65280
+  assert below(255)
+  assert minus(0) == -1
+  assert signed(-1) == 2999999999
+  assert or_minus(7, false) == -1
+  assert lowest(5) == -100
+  assert pair(1) == 300
+  assert same(255) == 0
+  assert seven() == 7
+}
+```
+
+```ents
+func a(m: u8) -> u8 => m * 256
+func b(x: u8) -> u8 {
+  let v: u8 = 300
+  return v
+}
+func c(x: u8) -> u8 {
+  x += 300
+  return x
+}
+func d(i: i32) -> i64 => i + 5000000000
+func e(w: u64) -> u64 => w + -1
+```
+
+```errors
+cannot assign u16 to u8
+cannot assign int(300) to u8
+cannot assign int(300) to u8
+mismatched operands for '+': i32 and int(5000000000)
+mismatched operands for '+': u64 and int(-1)
+```
+
+A `~` of a constant is exact, a negative number: `~0` is -1, which no unsigned type holds. Beside an unsigned value under `&`, `|` or `^` it is that type's bit pattern. A rotation of constants is no constant: it is an `i32` rotation.
 
 ```ents
 func align(n: u32) -> u32 => (n + 7) & ~7
-func ones() -> u64 {
-  let m: u64 = ~0
+func minus_one() -> i8 {
+  let m: i8 = ~0
   return m
 }
+func turned() -> i32 => 1 <<< 1
 ```
 
 ```ents
@@ -279,11 +334,18 @@ func b() -> u8 {
   let m: u8 = ~300
   return m
 }
+func c() -> u64 {
+  let m: u64 = ~0
+  return m
+}
+func d() -> u8 => 1 <<< 1
 ```
 
 ```errors
-cannot assign int(-8) to u32
+cannot assign i64 to u32
 cannot assign int(-301) to u8
+cannot assign int(-1) to u64
+cannot assign i32 to u8
 ```
 
 `%`, the bitwise operators and the shifts are for integers. A bool isn't a number, and a number isn't a bool: conditions and the operands of `&&`, `||` and `!` are bools.
@@ -392,7 +454,7 @@ cannot assign i32 to f32
 cannot assign i64 to f64
 ```
 
-The branches of an `if` used as a value widen to one type: the declared one, or the join of their types, which a constant branch adds nothing to and has to fit. A branch that always exits needs no value.
+The branches of an `if` used as a value widen to one type: the declared one, or the join of their types, which a constant branch joins by its value. A branch that always exits needs no value.
 
 ```ents
 func a(c: bool, n: i32, x: f64) -> f64 => if c { n } else { x }
@@ -447,7 +509,7 @@ func e(c: bool) -> i64 {
 
 ```errors
 cannot assign i64 to i32
-cannot assign int(-1) to u32
+cannot assign i64 to u32
 cannot assign int(9007199254740993) to f64
 cannot assign int(18446744073709551615) to i64
 ```
@@ -722,7 +784,7 @@ data table = [1:u8, 2, 3]
 global size: u32 = 4 * page
 global ratio: f64 = 3 / 2.0
 global count: i64 = table.len
-global mask: u8 = ~0 << 4
+global mask: u8 = 0xF << 4
 global base: [*]u8 = table
 ```
 
@@ -1325,7 +1387,7 @@ def k = 4
 type Ref = (p: *[3]i32, n: u32)
 
 data ones: *[3]i32 = [1, 1, 1]
-data xs: *[4]u32 = [1 + 1, k * 2, sizeof(u64), ~0]
+data xs: *[4]u32 = [1 + 1, k * 2, sizeof(u64), 0xFFFFFFFF]
 data refs: *[2]Ref = [(ones, 3), Ref(ones, k)]
 data names: [][]i32 = [ones, [k, 1]]
 
@@ -1813,7 +1875,7 @@ writing to an element needs an index known to be in range
 index type u32#4294967281 may exceed *mut [16]u8 bounds
 ```
 
-A constant shift count has to be below the width of the type shifted: `x >> 32` and `x >> 60` on a `u32` are errors, also with constants on both sides (`16 >> 32`), and say nothing more. A count known only at run time is taken modulo the width, so it bounds nothing; `x >> 28` bounds `x` to 16 values.
+A constant shift count has to be below the width of the type shifted: `x >> 32` and `x >> 60` on a `u32` are errors, and say nothing more. Two constants shift exactly, with no width in it: `16 >> 32` is 0. A count known only at run time is taken modulo the width, so it bounds nothing; `x >> 28` bounds `x` to 16 values.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -1832,13 +1894,11 @@ func h(x: u32) { buf[x >> 28] = 8 }
 shift count 60 is not below the width of u32, 32 bits
 shift count 32 is not below the width of u32, 32 bits
 shift count 32 is not below the width of u32, 32 bits
-shift count 32 is not below the width of u32, 32 bits
-shift count 32 is not below the width of u32, 32 bits
 shift count 36 is not below the width of u8, 8 bits
 writing to an element needs an index known to be in range
 ```
 
-A constant is its exact value, and every step of it has to fit the type it takes: as a `u32`, `0 - 1` is an error wherever it is a step, also of a constant whose value fits. A bit pattern is all ones in its type: `~0 >> 28` is 15.
+A constant is its exact value, and only the value has to fit: `(0 - 1) / 268435455` is 0, an index, whatever was computed on the way.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -1846,28 +1906,11 @@ data buf = mut [0:u8; 16]
 func a() { buf[(0 - 1) / 268435455] = 1 }
 func b(x: u32) { buf[x & ((0 - 1) / 268435455)] = 2 }
 func c() { buf[(1 - 2) % 20 + 1] = 3 }
-func d(x: u32) { buf[x & (~0 >> 28)] = 4 }
 func e() { buf[(0 - 1) % 16] = 5 }
 ```
 
 ```errors
-cannot assign int(0) to u32: one of its steps is int(-1)
-cannot assign int(0) to u32: one of its steps is int(-1)
-cannot assign int(0) to u32: one of its steps is int(-1)
 index -1 out of bounds for *mut [16]u8
-```
-
-A range bound is a bit pattern's value in their type too: `~4294967200` is 95 as a `u32`, not a negative number that would fit anywhere.
-
-```ents
-data buf = mut [0:u8; 16]
-
-func a() { buf[~4294967295..~4294967200] = 1 }
-func c() { buf[~4294967295..~4294967279] = 1 }
-```
-
-```errors
-range 0..95 is out of bounds for *mut [16]u8
 ```
 
 A comparison with a constant narrows the variable where it holds: inside the branch, in later branches of the same `if`, and after an exit that the comparison guards.
@@ -2200,7 +2243,6 @@ func before(a: i32, b: i32) -> i32 {
   let s = p[a..b]
   return (s[0] ?? 0) * 100 + s.len as i32
 }
-func pattern() -> i32 => xs[~4294967293] + xs[~4294967294..].len as i32
 
 test "a negative bound is out of range, as a negative index is" {
   assert at(-1) == -1
@@ -2211,7 +2253,6 @@ test "a negative bound is out of range, as a negative index is" {
   assert rest(xs, 1) == 3
   assert rest(xs, -1) == 99
   assert before(-2, 0) == 102
-  assert pattern() == 6
 }
 ```
 
@@ -2536,7 +2577,7 @@ cannot copy []u8 into a range of []i32
 
 ## Builtins
 
-The operands of a numeric builtin are typed together, as the operands of a binary operator are. A literal takes the type of the other operand, whichever of them comes first; with only literals, they take their default type.
+The operands of a numeric builtin are typed together, as the operands of a binary operator are. A literal joins by its value, whichever of them comes first: it takes the other operand's type where that holds it, and widens the join where not. With only literals, `abs`, `min` and `max` are constants, and the float builtins take their default type.
 
 ```ents
 func at_least_one(x: f64) -> f64 => max(1.0, x)
@@ -2545,6 +2586,9 @@ func not_negative(n: i64) -> i64 => max(0, n)
 func sign_of(x: f32) -> f32 => copysign(1.0, x)
 func constants() -> f64 => sqrt(2.0) + nearest(2.5) + min(3.0, 5.0) + copysign(5.0, -1.0)
 func whole() -> i32 => abs(-5) + max(1, 2)
+func small() -> u8 => abs(-2) + min(3, 7)
+func wider(x: u8) -> u16 => max(300, x)
+func lower(y: u16) -> i32 => min(y, -100)
 ```
 
 ```ents
@@ -2553,8 +2597,31 @@ func g(x: i32) -> i32 => min(x, 1.5)
 ```
 
 ```errors
-max: cannot assign int(300) to u8
+cannot assign u16 to u8
 cannot assign f64 to i32
+```
+
+`abs`, `min` and `max` of constants alone are constants, as operators on constants are: a `def` takes one, and it fits a type by its value. Any other call is no constant.
+
+```ents
+def top = max(3, 7)
+def low = abs(-2)
+
+func sum() -> u8 => top + low + min(1, 2)
+
+test "abs, min and max of constants are constants" {
+  assert sum() == 10
+}
+```
+
+```ents
+func id(comptime T: type, x: T) -> T => x
+
+func f() -> u8 => id(1)
+```
+
+```errors
+cannot assign i32 to u8
 ```
 
 Typed operands meet at the join of their types. Types with no join don't mix.

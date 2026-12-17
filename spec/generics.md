@@ -1035,7 +1035,7 @@ export func f(u: Unit) { id(Unit, u) }
 type argument T of 'id' cannot be (): it has no values
 ```
 
-A constant among the arguments for a type parameter that the join of the others does not hold, and a call of constants alone, an `i32` one, given to a `u8`.
+A constant among the arguments for a type parameter that the join of the others does not hold widens it, as among operands: `max(a, 1000)` with a `u8` is `max(u16, a, 1000)`. A call of constants alone is an `i32` one, and no constant.
 
 ```ents
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
@@ -1045,7 +1045,7 @@ func g() -> u8 => max(1, 2)
 ```
 
 ```errors
-argument 2: cannot assign int(1000) to u8
+cannot assign u16 to u8
 cannot assign i32 to u8
 ```
 
@@ -3422,7 +3422,7 @@ func mask(comptime m: u8, x: u8) -> u8 => x & m
 func big(comptime n: u64, x: u64) -> u64 => x + n
 
 export func s(x: i32) -> i32 => shift(0 - 3, x) + shift(3, x)
-export func m(x: u8) -> u8 => mask(~0, x) & mask(15, x)
+export func m(x: u8) -> u8 => mask(0xFF, x) & mask(15, x)
 export func b(x: u64) -> u64 => big(5000000000, x)
 
 test "numbers of three types" {
