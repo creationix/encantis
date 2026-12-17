@@ -5,10 +5,7 @@
 // call argument, a store and its load, a compound assignment, an index), and
 // compared with the same computed in BigInt, normalized after every step.
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, writeFile } from 'fs/promises'
-import { tmpdir } from 'os'
-import { join } from 'path'
-import { instantiate } from './test-utils'
+import { wasmOfSource } from './test-utils'
 
 type Ty = 'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'i32' | 'u64' | 'i64'
 const NARROW: Ty[] = ['u8', 'i8', 'u16', 'i16']
@@ -163,10 +160,8 @@ for (const t of NARROW) {
     const random = rng(BITS[t] * 31 + (signed(t) ? 7 : 0))
     const gen = generator(random)
     const exprs = Array.from({ length: COUNT }, () => gen(t, 4, t))
-    const dir = await mkdtemp(join(tmpdir(), 'ents-narrow-'))
-    const file = join(dir, `${t}.ents`)
-    await writeFile(file, moduleOf(t, exprs))
-    const { exports } = await instantiate(file)
+    const { instance } = await WebAssembly.instantiate(await wasmOfSource(moduleOf(t, exprs)))
+    const { exports } = instance
     const bytes = new Uint8Array((exports.mem as WebAssembly.Memory).buffer)
     // Anything an index reads past the table differs from what it holds
     bytes.fill(0xee)
