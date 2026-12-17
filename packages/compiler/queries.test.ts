@@ -1003,6 +1003,30 @@ export func f(b: *Box(u32)) -> u32 => b.open()
 describe('renaming a field', () => {
   const places = (r: { locations: { offset: number; field?: true }[] } | null) => r?.locations.map(l => (l.field ? `${l.offset}f` : `${l.offset}`))
 
+  test('generic result fields hover by declaration even without a local of that name', () => {
+    const pair = 'func pair(comptime T:type, n:T) -> (out:T, b:T) => (n,n)'
+    for (const code of [
+      pair,
+      `${pair}\nexport func f() -> u32 => pair(u32, 1).out`,
+      'func pair(comptime T:type, n:T) -> ((out:T, b:T)) => (n,n)',
+    ]) {
+      const { source, module, check } = setup(code)
+      expect(check.errors).toEqual([])
+      for (const name of ['out', 'b']) {
+        const at = code.indexOf(`${name}:T`)
+        expect(hover(source, module, check, at)).toEqual({ name, type: 'T', kind: 'field' })
+        expect(check.references.has(at)).toBe(false)
+      }
+    }
+  })
+
+  test('a generic result field leaves the module name in scope in the body', () => {
+    const { source, module, check } = setup('global out: u32 = 0\nfunc pair(comptime T:type, n:T) -> (out:T, b:u32) => (n,out)')
+    expect(check.errors).toEqual([])
+    expect(hover(source, module, check, source.indexOf('out:T'))).toMatchObject({ kind: 'field', type: 'T' })
+    expect(hover(source, module, check, source.lastIndexOf('out'))).toMatchObject({ kind: 'global', type: 'u32' })
+  })
+
   test('a result field does not hover as the comptime parameter of its name', () => {
     const code = `func pair(comptime n: u32, x: u32) -> (n: u64, x: u32) => (n: n, x: x)
 export func f() -> u64 => pair(3, 2).n`
@@ -1301,14 +1325,17 @@ describe('a value too large to hold', () => {
 })
 
 describe('a function with a type that did not resolve, as written', () => {
-  test('a single result field keeps its written type at the declaration and call', () => {
-    const { source, module, check } = setup('func u(p: u32) -> (r: Nope) => (r: p)\nfunc f() { u(1) }')
-    for (const at of [source.indexOf('u(p'), source.indexOf('u(1)')]) {
-      expect(signatureHelp(source, module, check, at)?.returnType).toBe('(r: Nope)')
-      expect(hover(source, module, check, at)?.type).toEndWith('(p: u32) -> (r: Nope)')
-    }
-    expect(documentSymbols(source, module, check).find(s => s.name === 'u')?.type).toBe('func(p: u32) -> (r: Nope)')
-  })
+  for (const type of ['Nope', '[bad]u8', 'u8#300']) {
+    test(`a single result field keeps ${type} at the declaration and call`, () => {
+      const { source, module, check } = setup(`func u(x: u32) -> (r: ${type}) => (r: x)\nfunc f() { u(1) }`)
+      expect(check.errors).toHaveLength(1)
+      for (const at of [source.indexOf('u(x'), source.indexOf('u(1)')]) {
+        expect(signatureHelp(source, module, check, at)?.returnType).toBe(`(r: ${type})`)
+        expect(hover(source, module, check, at)?.type).toEndWith(`(x: u32) -> (r: ${type})`)
+      }
+      expect(documentSymbols(source, module, check).find(s => s.name === 'u')?.type).toBe(`func(x: u32) -> (r: ${type})`)
+    })
+  }
 
   const code = 'func u(p: Nope) -> Nope => p\nfunc z(\n  a: u32,\n  b: Nope\n) -> u32 => a\nfunc G(comptime U: type) -> type => (v: U)\nfunc G(comptime U: type) -> type => (w: U)\nexport func f() -> u32 => u(1) + z(1, 2)\n'
   const result = parse(code)

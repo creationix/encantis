@@ -5462,12 +5462,13 @@ class CheckContext {
       this.error(type.span.start, tooLarge(typeText(type)))
       return RECOVERY
     }
-    // One that holds a type's name that did not resolve is shown as it is
-    // written, *[4]Nope
-    // A single result field is inside its tuple, so keep the entire
-    // written type, including the field name, for signature help and hover.
-    const missing = resolved.kind === 'tuple' ? resolved.fields.some(f => unresolved(f.type)) : unresolved(resolved)
-    if (resolved !== RECOVERY && missing && typeUses(type).length > 0) writtenAs.set(resolved, typeText(type))
+    // A tuple field can fail on a length or bound without naming a type.
+    // Keep the whole tuple for display, including a single result field.
+    if (resolved.kind === 'tuple') {
+      if (resolved.fields.some(f => unresolved(f.type))) writtenAs.set(resolved, typeText(type))
+    } else if (resolved !== RECOVERY && unresolved(resolved) && typeUses(type).length > 0) {
+      writtenAs.set(resolved, typeText(type))
+    }
     return resolved
   }
 
@@ -14421,7 +14422,7 @@ export function localNames(decl: AST.FuncDecl): Set<string> {
 }
 
 // The generic function around `offset` that declares `name` for itself: a
-// parameter, a type parameter or a local. Such a name is in no
+// parameter, a type parameter, a local or a result field. Such a name is in no
 // table of names, so looked up by name alone it would be taken for whatever
 // else is spelled the same: a global, another function's local, a builtin.
 // A generic type declares its type parameters and the fields of its body.
@@ -14429,7 +14430,13 @@ export function genericDeclaring(module: AST.Module, offset: number, name: strin
   for (const decl of module.decls) {
     const item = decl.kind === 'ExportDecl' ? decl.item : decl
     if (offset < item.span.start || offset >= item.span.end) continue
-    if (item.kind === 'FuncDecl' && isGenericDecl(item)) return localNames(item).has(name) ? item : null
+    if (item.kind === 'FuncDecl' && isGenericDecl(item)) {
+      // Match a field by its place in the result type, even inside a
+      // nested tuple. Its spelling in the body can name a module symbol.
+      const { start, end } = item.signature.output.span
+      if (start <= offset && offset < end && fieldNamedAt(module, offset)) return item
+      return localNames(item).has(name) ? item : null
+    }
     if (item.kind === 'TypeFuncDecl') {
       let names = declaredNames.get(item)
       if (!names) {
