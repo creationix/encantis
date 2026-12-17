@@ -15,7 +15,7 @@ import { wholeName } from '@encantis/compiler/scan'
 import { createTestHost } from '@encantis/compiler/test-host'
 import { basename, join, resolve } from 'node:path'
 import wabt from 'wabt'
-import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
+import { CHECKS, type Checks, exportRanges, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
 import { BINARYEN_VERSION, brotliSize, gzipSize, OptimizeError, type OptimizeMode, optimizeWasm, watToWasm } from './wasm'
 
 type WabtModule = ReturnType<Awaited<ReturnType<typeof wabt>>['parseWat']>
@@ -398,7 +398,7 @@ switch (command) {
         try {
           // (-O that could not optimize translated the unoptimized module)
           const build: LibOptions['build'] = optimized && optimizeMode ? optimizeMode : 'debug'
-          const lib = { name, outDir, checks, wasm2c, encantisVersion: version, build }
+          const lib = { name, outDir, checks, wasm2c, encantisVersion: version, build, ranges: exportRanges(wat) }
           const files = writeLib(buffer, lib)
           console.error(`Wrote ${files.length} files to ${outDir} (C name ${name}, checks ${checks}): ${files.map((f) => basename(f)).join(', ')}`)
           console.error(`Compile ${sourcesWritten(lib).join(' ')} with the program; ${join(outDir, 'README.md')} says how to call it`)

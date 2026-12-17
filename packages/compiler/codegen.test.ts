@@ -629,6 +629,23 @@ describe('expression codegen', () => {
     })
   })
 
+  describe('a range at the host\'s edge', () => {
+    test('is shown beside each export and host import that has one', () => {
+      const wat = modWat(`import "env" (
+  "get" func get() -> u32#4
+  "put" func put(x: u32)
+)
+export func e(x: u32#256, t: (a: u32, b: u8#4), v: [2]u32#8) -> u8 => x
+export func r(x: u32) -> u32#16 => x & 15
+export func plain(x: u32) { put(get()) }`)
+      expect(wat).toContain('(export "e" (func $e)) ;; x: u32#256 (0..255), t.b: u8#4 (0..3), v[*]: u32#8 (0..7)\n')
+      expect(wat).toContain('(export "r" (func $r)) ;; result: u32#16 (0..15)\n')
+      expect(wat).toContain('(export "plain" (func $plain))\n')
+      expect(wat).toMatch(/\(import "env" "get" \(func \$get +\(result i32\)\)\) ;; result: u32#4 \(0\.\.3\)\n/)
+      expect(wat).toMatch(/\(import "env" "put" \(func \$put \(param \$x i32\) \)\)\n/)
+    })
+  })
+
   describe('a ranged value to a narrower type', () => {
     test('is nothing between two i32s', () => {
       expect(funcWat('func f(x: u32) -> u8 => x >> 24')).toContain('  (i32.shr_u (local.get $x) (i32.const 24))\n')

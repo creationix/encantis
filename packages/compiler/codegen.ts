@@ -5552,7 +5552,8 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
     const funcName = watName ?? ctx.nameMap.get(name) ?? name
     const wrapper = wrappers && !isSourceImport(moduleName) && sym?.kind === 'func' ? hostWrapper(funcName, sym.type.params.map((p) => p.type), sym.type.returns.map((r) => r.type)) : null
     if (wrapper) wrappers?.push(wrapper.wat)
-    return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${wrapper?.inner ?? funcName} ${paramsStr} ${resultsStr}))`
+    const note = !isSourceImport(moduleName) && sym?.kind === 'func' ? rangesNote(sym.type.params, sym.type.returns) : ''
+    return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${wrapper?.inner ?? funcName} ${paramsStr} ${resultsStr}))${note}`
   }
 
   if (imp.kind === 'ImportGlobal') {
@@ -5617,6 +5618,25 @@ function constantToWat(value: ComptimeValue, type: ResolvedType, ctx: CodegenCon
   return `(${wt}.const ${isSigned(type) ? BigInt.asIntN(bits, value.value) : BigInt.asUintN(bits, value.value)})`
 }
 
+// The ranges among what crosses to or from the host, for the WAT to show
+// beside an export or an import (7.2): ` ;; x: u32#256 (0..255), result:
+// u32#16 (0..15)`, or '' where nothing is ranged. A range in an export's
+// parameter or an import's result is a promise the host keeps; one in an
+// export's result, a promise Encantis keeps.
+export function rangesNote(params: readonly RT.ResolvedField[], returns: readonly RT.ResolvedField[]): string {
+  const notes: string[] = []
+  const walk = (type: ResolvedType, path: string): void => {
+    const t = unwrap(type)
+    if (t.kind === 'primitive' && t.max !== undefined) notes.push(`${path}: ${RT.typeToString(t)} (0..${t.max - 1n})`)
+    else if (t.kind === 'tuple') {
+      for (const [i, f] of t.fields.entries()) walk(f.type, `${path}.${f.name ?? i}`)
+    } else if (t.kind === 'array' && RT.isValueArray(t)) walk(t.element, `${path}[*]`)
+  }
+  for (const [i, p] of params.entries()) walk(p.type, p.name ?? `${i}`)
+  for (const [i, r] of returns.entries()) walk(r.type, r.name ?? (returns.length === 1 ? 'result' : `result.${i}`))
+  return notes.length > 0 ? ` ;; ${notes.join(', ')}` : ''
+}
+
 function exportToWat(decl: AST.ExportDecl, ctx: CodegenContext): string {
   const name = decl.name
   const item = decl.item
@@ -5627,7 +5647,8 @@ function exportToWat(decl: AST.ExportDecl, ctx: CodegenContext): string {
     // Through the function that checks what the host passes, where there is one
     const sym = ctx.funcSyms?.get(item) ?? ctx.symbols.get(funcName)
     const checked = sym?.kind === 'func' && entryWrapper(watName, sym.type.params.map((p) => p.type), []) !== null
-    return `  (export ${watString(name)} (func $${watName}${checked ? '%entry' : ''}))`
+    const note = sym?.kind === 'func' ? rangesNote(sym.type.params, sym.type.returns) : ''
+    return `  (export ${watString(name)} (func $${watName}${checked ? '%entry' : ''}))${note}`
   }
 
   if (item.kind === 'GlobalDecl') {
