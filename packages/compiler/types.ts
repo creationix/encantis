@@ -231,6 +231,8 @@ export interface ComptimeFloatRT {
   // The f32 nearest the decimals written, where it is not the f32 nearest
   // `value` (the parser's correction, ast.ts)
   f32?: number
+  // An if of constants, or a field of a tuple that runs: no constant (5.1)
+  runs?: true
 }
 
 // Compile-time list - array literal that infers element type from context
@@ -558,8 +560,8 @@ export function defaultInt(constants: ComptimeIntRT[]): PrimitiveRT {
   return holds(i32) ? i32 : holds(i64) || !holds(u64) ? i64 : u64
 }
 
-export const intValues = (c: ComptimeIntRT): bigint[] => (c.low === undefined ? [c.value] : [c.low, c.value])
-export const isBranches = (t: ResolvedType): boolean => t.kind === 'comptime_int' && t.low !== undefined
+export const intValues = (c: ComptimeIntRT): bigint[] => (c.low === undefined || c.low === c.value ? [c.value] : [c.low, c.value])
+export const isBranches = (t: ResolvedType): boolean => (t.kind === 'comptime_int' && t.low !== undefined) || (t.kind === 'comptime_float' && !!t.runs)
 
 export function comptimeFloat(value: number, f32?: number): ComptimeFloatRT {
   return f32 === undefined ? { kind: 'comptime_float', value } : { kind: 'comptime_float', value, f32 }

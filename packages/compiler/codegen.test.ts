@@ -537,7 +537,12 @@ describe('expression codegen', () => {
       expect(funcWat('func f(m: u8) -> u8 => max(m, abs(3))')).toContain('(select (local.get $m) (i32.const 3) (i32.gt_u (local.get $m) (i32.const 3)))')
       expect(funcWat('func f(m: u32) -> u32 => min(m, max(1, 3))')).toContain('(i32.const 3)')
       // and an operation of constants under a cast: its value in its default type
-      expect(funcWat('func f() -> u8 => (~(1 - 18446744073709551615)) as u8')).toContain('(i32.wrap_i64 (i64.const 18446744073709551613))')
+      expect(funcWat('func f() -> u8 => (~(1 - 18446744073709551615)) as u8')).toContain('(i32.wrap_i64 (i64.const 18446744073709551613))')      // of floats, computed in the type taken, as operators of floats are
+      expect(funcWat('func f() -> f32 => abs(16777216.0 + 1.0 - 16777216.0)')).toContain('(f32.abs (f32.sub (f32.add (f32.const 16777216) (f32.const 1)) (f32.const 16777216)))')
+    })
+
+    test('a field of a tuple that runs runs it, widened to the type it takes', () => {
+      expect(funcWat('func f() -> f64 => (min(1, 1), g()).0\nfunc g() -> i32 => 1')).toContain('(block (result f64) (f64.const 1) (call $g) (drop))')
     })
 
     test('a complement of a typed constant is computed in its type, as written', () => {
@@ -877,6 +882,14 @@ async function run(code: string): Promise<Record<string, (...args: number[]) => 
   const { instance } = await WebAssembly.instantiate(buffer, {})
   return instance.exports as Record<string, (...args: number[]) => unknown>
 }
+
+describe('an if of constants that nothing types', () => {
+  test('takes its default, every branch with it, and validates', async () => {
+    const e = await run(`export func wide(p: bool) -> i32 {\n  if p { 1 } else { 3000000000 }\n  return 1\n}\nexport func real(p: bool) -> i32 {\n  if p { 1 } else { 1.5 }\n  return 2\n}`)
+    expect(e.wide(1)).toBe(1)
+    expect(e.real(0)).toBe(2)
+  })
+})
 
 describe('a type view keeps its extent when it runs', () => {
   test("a slice's view converts its length, and a pointer's view indexes its own elements", async () => {

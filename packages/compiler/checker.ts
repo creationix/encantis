@@ -793,6 +793,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     concretized.add(made)
     return made
   }
+  ctx.settleUntyped()
   // Concretize all comptime types to concrete types (single source of truth)
   for (const [key, type] of ctx.types) {
     ctx.types.set(key, concrete(type))
@@ -1214,68 +1215,31 @@ function concretizeOnce(t: ResolvedType, opts: typeof DEFAULT_OPTIONS, made: Map
 }
 
 function concretizeKind(u: ResolvedType, opts: typeof DEFAULT_OPTIONS, made: Map<ResolvedType, ResolvedType>, open: Set<ResolvedType>): ResolvedType {
+  const parts = (t: ResolvedType) => concretizeParts(t, opts, made, open)
+  const fields = <F extends { type: ResolvedType }>(fs: F[]): F[] => fs.map((f) => ({ ...f, type: parts(f.type) }))
   switch (u.kind) {
     case 'comptime_int': {
       // The default the checker gives a variable (CheckContext.concretize)
       const int = defaultInt([u])
       return int.name === 'i32' ? primitive(opts.defaultInt) : int
     }
-
     case 'comptime_float':
       return primitive(opts.defaultFloat)
-
-    case 'comptime_list': {
-      // Comptime lists become *[_]T with concretized element type (pointer to inferred-size array)
-      const elemType = u.elements.length > 0
-        ? concretizeParts(u.elements[0], opts, made, open)
-        : primitive(opts.defaultInt)
-      return pointer(array(elemType, ['_']))
-    }
-
+    case 'comptime_list':
+      // a pointer to an array of the length inferred
+      return pointer(array(u.elements.length > 0 ? parts(u.elements[0]) : primitive(opts.defaultInt), ['_']))
     case 'tuple':
-      return {
-        ...u,
-        fields: u.fields.map((f) => ({
-          ...f,
-          type: concretizeParts(f.type, opts, made, open),
-        })),
-      }
-
+      return { ...u, fields: fields(u.fields) }
     case 'slice':
-      return behindPointer(u.element) ? u : slice(concretizeParts(u.element, opts, made, open), u.mutable, u.optional)
-
-    case 'array': {
-      // Concretize element type
-      const elemType = concretizeParts(u.element, opts, made, open)
-      // Comptime arrays [_]T stay as [_]T after concretization
-      return array(elemType, u.sizes)
-    }
-
+      return behindPointer(u.element) ? u : slice(parts(u.element), u.mutable, u.optional)
+    case 'array':
+      return array(parts(u.element), u.sizes)
     case 'pointer':
-      return behindPointer(u.pointee) ? u : {
-        ...u,
-        pointee: concretizeParts(u.pointee, opts, made, open),
-      }
-
+      return behindPointer(u.pointee) ? u : { ...u, pointee: parts(u.pointee) }
     case 'func':
-      return {
-        ...u,
-        params: u.params.map((p) => ({
-          ...p,
-          type: concretizeParts(p.type, opts, made, open),
-        })),
-        returns: u.returns.map((r) => ({
-          ...r,
-          type: concretizeParts(r.type, opts, made, open),
-        })),
-      }
-
+      return { ...u, params: fields(u.params), returns: fields(u.returns) }
     case 'named':
-      return {
-        ...u,
-        type: concretizeParts(u.type, opts, made, open),
-      }
-
+      return { ...u, type: parts(u.type) }
     default:
       return u
   }
@@ -1546,6 +1510,12 @@ class CheckContext {
   // Divisions of two constants by 0, told where their type is an integer
   readonly constantZeroDivisions = new Set<AST.BinaryExpr>()
   private readonly zeroDivisionsTold = new Set<AST.BinaryExpr>()
+  // An if of constants, or a field of a tuple that runs, that nothing typed
+  // takes its default, its branches with it: `if p { 1 } else { 3000000000 }` is i64s
+  settleUntyped(): void {
+    for (const [expr, type] of this.exprTypes) if (isBranches(unwrap(type))) this.byDefault(expr, type)
+  }
+
   refuseZeroDivisors(): void {
     for (const expr of this.constantZeroDivisions) {
       // (the type it is computed in: an integer one where it is then given
@@ -4239,7 +4209,7 @@ class CheckContext {
 
     // abs, min or max of constants alone (foldedBuiltin)
     if (expr.kind === 'CallExpr') {
-      const folded = this.constants.get(expr)
+      const folded = this.constants.get(expr) ?? (this.floatBuiltins.has(expr) ? { kind: 'float', value: this.floatBuiltins.get(expr)?.value ?? 0 } : undefined)
       if (folded?.kind === 'int' || folded?.kind === 'float') return folded
     }
 
@@ -7632,8 +7602,12 @@ class CheckContext {
       case 'UnaryExpr':
         return this.inferUnary(expr)
 
-      case 'MemberExpr':
-        return this.inferMember(expr)
+      case 'MemberExpr': {
+        // A field of a tuple that runs is typed as a constant, but is none, as an if of constants is
+        const type = this.inferMember(expr)
+        if (!projected(expr) || this.constantField(expr)) return type
+        return type.kind === 'comptime_int' ? { ...type, low: type.low ?? type.value } : type.kind === 'comptime_float' ? { ...type, runs: true } : type
+      }
 
       case 'IndexExpr':
         return this.inferIndex(expr)
@@ -8750,6 +8724,7 @@ class CheckContext {
     return type.kind === 'primitive' && widest > 0 && types.every(inRange) ? primitive(type.name, widest) : type
   }
 
+  private floatBuiltins = new Map<AST.Expr, { args: AST.Expr[]; value: number }>()
   private foldedBuiltin(expr: AST.CallExpr, name: string, args: { value: AST.Expr }[], types: ResolvedType[]): ResolvedType | null {
     if (!['abs', 'min', 'max'].includes(name) || args.length === 0) return null
     if (!types.every(isComptimeNumber)) return null
@@ -8762,9 +8737,11 @@ class CheckContext {
       this.constants.set(expr, { kind: 'int', value })
       return comptimeInt(value)
     }
+    // Of floats, a constant computed in the type it takes, as operators of them are (typeConstant)
     const floats = values.map((v) => Number(v.value))
     const value = name === 'abs' ? Math.abs(floats[0]) : name === 'min' ? Math.min(...floats) : Math.max(...floats)
-    this.constants.set(expr, { kind: 'float', value })
+    this.floatBuiltins.set(expr, { args: args.map((arg) => arg.value), value })
+    this.types.set(typeKey(expr.span.start, 'BuiltinCall'), this.concretize(comptimeFloat(0)))
     return comptimeFloat(value)
   }
 
@@ -9245,9 +9222,12 @@ class CheckContext {
   // A shift of constants is exact: its count is below 64, the widest untyped constant
   private constantShifts(expr: AST.Expr): void {
     const u = ungrouped(expr)
-    if (u.kind === 'UnaryExpr') this.constantShifts(u.operand)
+    const part = u.kind === 'UnaryExpr' ? u.operand : projected(u)
+    if (part) this.constantShifts(part)
     if (u.kind !== 'BinaryExpr') return
-    if (SHIFT_OPS.has(u.op)) this.checkShiftCount(u.span.start, u.right, primitive('i64'))
+    // (a typed one is checked in its own width: 1:u128 << 100)
+    const left = this.exprTypes.get(u.left)
+    if (SHIFT_OPS.has(u.op) && (!left || isComptimeNumber(unwrap(left)))) this.checkShiftCount(u.span.start, u.right, primitive('i64'))
     this.constantShifts(u.left)
     this.constantShifts(u.right)
   }
@@ -9715,6 +9695,13 @@ class CheckContext {
       if (innerType && isComptimeNumber(unwrap(innerType))) this.typeConstant(inner, type, innerType, check)
       else if (innerType && !isComptimeNumber(unwrap(type))) this.coerce(inner, innerType, type)
     }
+    const builtin = this.floatBuiltins.get(expr)
+    if (builtin) {
+      for (const arg of builtin.args) again(arg, true)
+      if (!isComptimeNumber(unwrap(type))) this.types.set(typeKey(expr.span.start, 'BuiltinCall'), type)
+      this.exprTypes.set(expr, type)
+      return
+    }
     switch (expr.kind) {
       case 'LiteralExpr': {
         // Each literal has to fit by its own value: 1.0 + 16777217 isn't an f32.
@@ -9742,7 +9729,10 @@ class CheckContext {
         if (inner) again(inner)
         const tuple = expr.kind === 'MemberExpr' && inner ? ungrouped(expr.object) : null
         const had = tuple?.kind === 'TupleExpr' ? this.exprTypes.get(tuple) : undefined
-        if (had?.kind === 'tuple') this.exprTypes.set(tuple as AST.Expr, { ...had, fields: had.fields.map((f, i) => ({ ...f, type: this.exprTypes.get((tuple as AST.TupleExpr).elements[i].value as AST.Expr) ?? f.type })) })
+        if (had?.kind === 'tuple') this.exprTypes.set(tuple as AST.Expr, { ...had, fields: had.fields.map((f, i) => {
+          const e = (tuple as AST.TupleExpr).elements[i].value as AST.Expr
+          return { ...f, type: this.coercions.get(e) ?? this.exprTypes.get(e) ?? f.type }
+        }) })
         break
       }
       case 'UnaryExpr':
@@ -10989,7 +10979,7 @@ class CheckContext {
       // each branch (typeConstant), its branches with it, and is no constant
       const ints = valued.map((b) => b.type).filter((t): t is ComptimeIntRT => t.kind === 'comptime_int')
       const all = ints.flatMap(intValues).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-      return ints.length < valued.length ? comptimeFloat(0) : { kind: 'comptime_int', value: all[all.length - 1], low: all[0] }
+      return ints.length < valued.length ? { ...comptimeFloat(0), runs: true } : { kind: 'comptime_int', value: all[all.length - 1], low: all[0] }
     }
     // `&` before an array literal lays it out as the others' type, as the
     // literal is where that type is wanted: `if c { xs } else { &[] }`.

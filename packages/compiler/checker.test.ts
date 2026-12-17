@@ -2364,6 +2364,8 @@ describe('operand types', () => {
     expect(errs(`func f() -> u32 => 1 >> 300`)).toEqual(past(300, 'i64', 64))
     expect(errs(`func f() -> u128 => 1 << 100`)).toEqual(past(100, 'i64', 64))
     expect(errs(`func f() -> u128 => 1:u128 << 100`)).toEqual([])
+    // a typed one in its own width, in a def too
+    expect(errs(`def top = 1:u128 << 100\nfunc f() -> u128 => top`)).toEqual([])
     // and is 0 to the width less one: no negative count
     expect(errs(`func f() -> u32 => 1 >> (-1)`)).toEqual(['shift count -1 is negative'])
     expect(errs(`func f(x: i32) -> i32 => x >> (-1)`)).toEqual(['shift count -1 is negative'])
@@ -2601,6 +2603,10 @@ describe('values meeting an expected type', () => {
     expect(errs(`func f() -> u16 => -(0, 1).0`)).toEqual([])
     expect(errs(`func f(a: u8) -> u8 => (1, a).0`)).toEqual([])
     expect(errs(`func f(a: u8) -> u8 => (300, a).0`)).toEqual(['cannot assign int(300) to u8'])
+    // A field whose tuple runs is typed as a constant, but is none: beside constants alone it is an i32
+    expect(errs(`func f(a: u8) -> u8 { let v: u8 = (1, a).0 | 1\n return v }`)).toEqual(['cannot assign i32 to u8'])
+    expect(errs(`func f(a: u8) -> u8 => a | (1, a).0`)).toEqual([])
+    expect(errs(`func f() -> u32 => max((60 >> 64, 0).0, 1)`)).toEqual(['shift count 64 is not below the width of i64, 64 bits'])
     expect(errs(`func f(a: u8) -> u8 => (a, 2).0`)).toEqual([])
     expect(errs(`def k = (x: 1, y: 2).y\nfunc f(a: u8) -> u8 => a | (1, 1).1 | k`)).toEqual([])
     expect(errs(`func f(a: u8) -> u8 => (1 << 64, a).1`)).toEqual(['cannot assign int(18446744073709551616) to i64'])
@@ -3045,9 +3051,10 @@ describe('builtins', () => {
     expect(types('', 'sqrt(2.0)')).toEqual(['f64', 'f64'])
     expect(types('', 'nearest(2.5)')).toEqual(['f64', 'f64'])
     expect(types('', 'copysign(5.0, -1.0)')).toEqual(['f64', 'f64'])
-    // abs, min and max of constants are constants (2.10), of the default type as a let's value
-    expect(types('', 'min(3.0, 5.0)')).toEqual([undefined, 'f64'])
-    expect(types('', 'abs(-5.5)')).toEqual([undefined, 'f64'])
+    // abs, min and max of constants are constants (2.10), of the default type as a let's value;
+    // of floats they are computed in it, as operators of floats are
+    expect(types('', 'min(3.0, 5.0)')).toEqual(['f64', 'f64'])
+    expect(types('', 'abs(-5.5)')).toEqual(['f64', 'f64'])
     expect(types('', 'abs(-5)')).toEqual([undefined, 'i32'])
     expect(types('', 'max(1, 2)')).toEqual([undefined, 'i32'])
     expect(types('', 'max(1, 5000000000)')).toEqual([undefined, 'i64'])
