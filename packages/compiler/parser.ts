@@ -390,36 +390,18 @@ function withoutComments(source: string): string {
   return out + source.slice(at)
 }
 
-// The postfix operand that starts at `from`, on one line: a name and its
-// fields, indexes and calls (p, ptrs[i].next, get()); null where no name
-// starts there, or where a suffix not read here follows it (p.*)
-function operandAt(code: string, from: number): string | null {
-  const name = /^[a-z_]\w*/.exec(code.slice(from))
-  if (!name || KEYWORD.test(name[0])) return null
-  let i = from + name[0].length
-  for (;;) {
-    const field = /^\.\w+/.exec(code.slice(i))
-    if (field) {
-      i += field[0].length
-    } else if (code[i] === '[' || code[i] === '(') {
-      const close = code[i] === '[' ? ']' : ')'
-      let depth = 0
-      let j = i
-      for (; j < code.length && code[j] !== '\n'; j++) {
-        if (code[j] === '[' || code[j] === '(') depth++
-        else if ((code[j] === ']' || code[j] === ')') && --depth === 0) break
-      }
-      if (code[j] !== close) return null
-      i = j + 1
-    } else {
-      break
-    }
-  }
-  return code[i] === '.' ? null : code.slice(from, i)
+// The operand at `from` where it is simple and whole, so that a rewrite of
+// it is right: a name and its fields and indexes, with no space in it (p,
+// ps[i].next), followed by no other suffix, word or quote on its line;
+// null for anything else
+function simpleOperand(code: string, from: number): string | null {
+  const operand = /^([a-z_]\w*)(\.\w+|\[\w+\])*/.exec(code.slice(from))
+  if (!operand || KEYWORD.test(operand[1])) return null
+  return /^[ \t]*[.(["'\w]/.test(code.slice(from + operand[0].length)) ? null : operand[0]
 }
 
-// The sentence for stars before an operand: what is written in its place,
-// or no rewrite where the operand is not read here
+// The sentence for stars before an operand: its rewrite where the operand is
+// simple, and the advice alone where it is not
 function dereference(stars: string, operand: string | null): string {
   if (!operand) return `a * before a value is no dereference: write '.*' after the pointer`
   return `'${stars}${operand}' is no dereference: write '${operand}${'.*'.repeat(stars.length)}'`
@@ -462,13 +444,13 @@ function snakeName(name: string): string | null {
   return KEYWORD.test(snake) ? null : snake
 }
 
-// Whether the operand of a ( that `before` is inside of is a call's: the
-// ( follows a name that is no keyword, or a ) or ], and does not start a
-// function's parameters
+// Whether the ( that `before` is inside of is a call's: it follows a
+// lower-case name that is no keyword (f(, x.f(), and starts no function's
+// parameters. A type is never called with a lower-case name.
 function inCall(before: string): boolean {
   const open = opener(before)
   if (open === null || /(^|\W)func(\s+[A-Za-z_]\w*)?$/.test(open)) return false
-  const callee = /([a-z_]\w*|[)\]])$/.exec(open)?.[1]
+  const callee = /(^|\W)([a-z_]\w*)$/.exec(open)?.[2]
   return callee !== undefined && !KEYWORD.test(callee)
 }
 
@@ -481,25 +463,30 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
   const code = withoutComments(source)
   const here = code.slice(pos)
   const before = code.slice(0, pos).trimEnd()
-  // let mut x = 0, let mut (a, b) = g()
-  if (/^mut(?!\w)/.test(here) && /(^|\W)let$/.test(before)) {
-    const binding = code.slice(pos + 3).split('\n')[0].split(/=(?![=>])/)[0].trim()
-    const write = binding ? `; write 'let ${binding} = ...'` : ''
-    return { sentence: `there is no 'let mut': every let can be assigned${write}`, at: pos }
+  // let mut x = 0, for mut i in n, let (mut a, b) = g(), func f(mut x: u32)
+  if (/^mut(?!\w)/.test(here)) {
+    if (/(^|\W)let$/.test(before)) return { sentence: `there is no 'let mut': every let can be assigned; remove 'mut'`, at: pos }
+    if (/(^|\W)for(\s+[a-z_]\w*\s*,)?$/.test(before)) {
+      return { sentence: `a loop variable is read-only and takes no 'mut': remove it, and copy the variable into a let to change it`, at: pos }
+    }
+    const thing = /^mut\s+[a-z_]/.test(here) ? declaredThing(before) : null
+    if (thing === 'variable' || thing === 'parameter') return { sentence: `there is no 'mut' before a name: every ${thing} can be assigned; remove 'mut'`, at: pos }
   }
-  // let (mut a, b) = g(), func f(mut x: u32)
-  const mutName = /^mut\s+([a-z_]\w*)/.exec(here)
-  const mutThing = mutName && declaredThing(before)
-  if (mutName && (mutThing === 'variable' || mutThing === 'parameter')) {
-    return { sentence: `there is no 'mut' before a name: every ${mutThing} can be assigned; write '${mutName[1]}'`, at: pos }
-  }
-  // let &a = &buf[i]
-  const ref = /^&\s*([a-z_]\w*)\s*=\s*([^{\n]*)/.exec(here)
+  // let &a = x, if let &a = &buf[i]: the rewrite where the value is simple
+  // and ends the line (or, after if let, comes before the {)
+  const ref = /^&\s*([a-z_]\w*)\s*=(?![=>])/.exec(here)
   if (ref && /(^|\W)let$/.test(before)) {
-    const value = ref[2].trim()
-    const written = `${/(^|\W)(if|elif)\s+let$/.exec(before)?.[2].concat(' ') ?? ''}let ${ref[1]} = ${value}`
-    const reads = value.startsWith('&') ? `, then '${ref[1]}.*' reads or writes what it points to` : ''
-    return { sentence: `a binding takes no &: write '${written}'${reads}`, at: pos }
+    const iff = /(^|\W)(if|elif)\s+let$/.exec(before)?.[2]
+    const valueAt = pos + ref[0].length + (/^[ \t]*/.exec(code.slice(pos + ref[0].length))?.[0].length ?? 0)
+    const address = code[valueAt] === '&'
+    const operand = simpleOperand(code, valueAt + (address ? 1 : 0))
+    const after = operand === null ? '' : code.slice(valueAt + (address ? 1 : 0) + operand.length)
+    const ends = operand !== null && (/^[ \t]*(\n|$)/.test(after) || (iff !== undefined && /^[ \t]*\{/.test(after)))
+    const write = ends ? `write '${iff ? `${iff} ` : ''}let ${ref[1]} = ${address ? '&' : ''}${operand}'` : `remove the &`
+    // Only if let binds the pointer itself: a let of an address that may be
+    // out of range is an optional
+    const reads = iff && address ? `, then '${ref[1]}.*' reads or writes what it points to` : ''
+    return { sentence: `a binding takes no &: ${write}${reads}`, at: pos }
   }
   // A keyword as a name: let data = ..., func set(...), (data: []u8)
   const keyword = KEYWORDS.exec(here)
@@ -522,38 +509,34 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     const write = lower ? `: write '${lower}'` : ''
     return { sentence: `'${name}' starts with an upper-case letter, so it names a type; a ${thing}'s name starts with a lower-case letter${write}`, at }
   }
-  // *p, a C dereference, where an operand was wanted
+  // *p = v at the start of a line, also after another statement, where the
+  // line break was read as a multiplication and the parser stops at the =
+  const lineStart = code.lastIndexOf('\n', pos - 1) + 1
+  const lead = /^([ \t]*)(\*+)/.exec(code.slice(lineStart))
+  if (lead) {
+    const starAt = lineStart + lead[1].length
+    const operand = simpleOperand(code, starAt + lead[2].length)
+    const end = starAt + lead[2].length + (operand?.length ?? 0)
+    const assign = /^[ \t]*(<<|>>|[-+*/%&|^])?=(?![=>])/.exec(code.slice(end))
+    if (operand && assign && pos >= starAt && pos <= end + assign[0].length) return { sentence: dereference(lead[2], operand), at: starAt }
+  }
+  // *p where an operand was wanted; a ** b is no dereference
   if (here.startsWith('*') && expected.includes('"~"')) {
-    // a ** b: the second * where an operand was wanted
     if (code[pos - 1] === '*') return { sentence: 'there is no ** operator', at: pos - 1 }
     const stars = /^\*+/.exec(here)?.[0] ?? ''
-    const start = pos + stars.length + (/^\s*/.exec(code.slice(pos + stars.length))?.[0].length ?? 0)
-    const operand = operandAt(code, start)
-    const name = /^[a-z_]\w*/.exec(code.slice(start))?.[0]
-    if (operand || code[start] === '(' || (name && !KEYWORD.test(name))) return { sentence: dereference(stars, operand), at: pos }
-  }
-  // *p = v after another statement, where the line break was read as a
-  // multiplication: the parser stops at the =
-  const lineStart = code.lastIndexOf('\n', pos - 1) + 1
-  const leading = /^\s*(\*+)\s*/.exec(code.slice(lineStart, pos))
-  if (lineStart > 0 && leading && /^(=(?![=>])|(<<|>>|[-+*/%&|^])=)/.test(here)) {
-    const start = lineStart + leading[0].length
-    const operand = operandAt(code, start)
-    if (operand && /^\s*(<<|>>|[-+*/%&|^])?\s*$/.test(code.slice(start + operand.length, pos))) {
-      return { sentence: dereference(leading[1], operand), at: lineStart + leading[0].indexOf('*') }
-    }
+    const name = /^[a-z_]\w*/.exec(code.slice(pos + stars.length))?.[0]
+    if (name && !KEYWORD.test(name)) return { sentence: dereference(stars, simpleOperand(code, pos + stars.length)), at: pos }
   }
   // f(*p): in a call's arguments, where a type can be too, the parser reads
-  // *p as a pointer type and stops at p
+  // *p as a pointer type and stops at p. Only a call's, and only a simple
+  // operand: anywhere else it is a type.
   const argStars = /[(,]\s*(\*+)$/.exec(before)?.[1]
-  if (argStars && expected.includes('"*"') && inCall(before)) {
-    const operand = operandAt(code, pos)
-    if (operand && !/^([iuf]\d+|bool)$/.test(operand)) return { sentence: dereference(argStars, operand), at: before.length - argStars.length }
-  }
+  const argument = argStars && inCall(before) ? simpleOperand(code, pos) : null
+  if (argStars && argument && !/^([iuf]\d+|bool)$/.test(argument)) return { sentence: dereference(argStars, argument), at: before.length - argStars.length }
   // func sqrt(x: f64) -> f64, with no body: the parser stops on the next
-  // line, or at the end of the file
+  // line, at the end of the file, or at a ; after it (a C prototype)
   const bodyWanted = expected.includes('"{"') || expected.includes('"=>"')
-  if (bodyWanted && (code.slice(before.length, pos).includes('\n') || /^[ \t\r]*(\n|$)/.test(here))) {
+  if (bodyWanted && (code.slice(before.length, pos).includes('\n') || /^[ \t\r]*(\n|$)/.test(here) || here.startsWith(';'))) {
     const body = bodyless(before)
     if (body?.typeResult) return { sentence: `a generic type needs a body: '=> T', the type it is`, at: before.length }
     if (body) {

@@ -2085,7 +2085,7 @@ test "pointers" {
 
 <!-- spec:end -->
 
-A pointer is read and written through with `.*` after it, never with a `*` before it as in C: `*T` is a pointer type, and a `*` before a value is a syntax error, `*p = v` and `let x = *p` being `'*p' is no dereference: write 'p.*'` (`*ptrs[i]` is `ptrs[i].*`). There is no `**` operator either: `a ** b` is `there is no ** operator`.
+A pointer is read and written through with `.*` after it, never with a `*` before it as in C: `*T` is a pointer type, and a `*` before a value is a syntax error, `*p = v` and `let x = *p` being `'*p' is no dereference: write 'p.*'` (`*ptrs[i]` is `ptrs[i].*`; where the operand is more than a name with fields and indexes, `*get()`, the message gives no rewrite: `write '.*' after the pointer`). There is no `**` operator either: `a ** b` is `there is no ** operator`.
 
 <!-- spec:begin compile -->
 
@@ -4948,7 +4948,7 @@ A `let` declares a variable of a function; a `global` declares a variable of the
 | `(a, b) = v`, `(x:, y:) = v` | without `let`: assigns variables that exist, with the same patterns ([4.5](#assigning-several-variables)) |
 | `global x: T = v`, `global x = v` | a variable of the module |
 
-Every `let` and every `global` takes a value where it is declared: `let x: u32` is a syntax error, `a let takes a value: let x: T = v`, and `global x: u32` is `a global takes a value: global x: T = v`. A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.4](#64-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`), and so are fewer (`let (a, b) = (1, 2, 3)` is `tuple has 3 fields, but pattern has 2`). A named part binds a plain name, not a pattern. Several names are written in parentheses: `let a, b = v` is a syntax error, `a let takes several names in parentheses: let (a, b) = v`. A variable a `let` declares can be assigned, and there is no `let mut`: `let mut x = 0` is a syntax error, `there is no 'let mut': every let can be assigned; write 'let x = ...'`, and so is `mut` before a name in a pattern or a parameter list (`there is no 'mut' before a name: every variable can be assigned; write 'a'`). A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
+Every `let` and every `global` takes a value where it is declared: `let x: u32` is a syntax error, `a let takes a value: let x: T = v`, and `global x: u32` is `a global takes a value: global x: T = v`. A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.4](#64-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`), and so are fewer (`let (a, b) = (1, 2, 3)` is `tuple has 3 fields, but pattern has 2`). A named part binds a plain name, not a pattern. Several names are written in parentheses: `let a, b = v` is a syntax error, `a let takes several names in parentheses: let (a, b) = v`. A variable a `let` declares can be assigned, and there is no `let mut`: `let mut x = 0` is a syntax error, `there is no 'let mut': every let can be assigned; remove 'mut'`, and so is `mut` before a name in a pattern or a parameter list (`there is no 'mut' before a name: every variable can be assigned; remove 'mut'`). A loop's variable is read-only, and `for mut i in n` is `a loop variable is read-only and takes no 'mut': remove it, and copy the variable into a let to change it` ([Loop Variables](#loop-variables)). A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
 
 <!-- spec:begin compile -->
 
@@ -4960,7 +4960,7 @@ func count(n: u32) -> u32 {
 ```
 
 ```errors
-there is no 'let mut': every let can be assigned; write 'let total: u32 = ...'
+there is no 'let mut': every let can be assigned; remove 'mut'
 ```
 
 <!-- spec:end -->
@@ -5654,7 +5654,7 @@ A function declaration is `func`, the function's name, its parameters in parenth
 
 - **Parameters** are separated by commas: `name: Type` each. A parameter can leave its name out, `func skip(u32, n: u32)`, and then it cannot be read: it is there to match a signature, and is a wasm parameter of the function that nothing reads. With a single unnamed parameter the parentheses can go too: `func ignore i32 -> i32 => 0`. A `comptime` parameter makes the function generic ([8. Generics](#8-generics)).
 - **Results** follow `->`: none (leave out `->`, or write `-> ()`), one type (`-> u32`), several in parentheses (`-> (u32, u32)`), or several with names (`-> (q: u32, r: u32)`). One type in parentheses without a name is that type, so `-> (u32)` is one result, and `-> ((q: u32, r: u32))` is one result that is a struct. Name every result or none: a mix such as `-> (a: u32, u32)` is `name every result or none: this result has no name, and another has one`, at the one without.
-- **The body** is `=> expression` or a block of statements in braces. Every function has one: there is no declaration of a signature alone, and a function without a body is a syntax error at the end of its signature, `a function needs a body: '{ ... }' or '=> expr'`. Where the name is a builtin's and the function is not exported, the message adds `; 'sqrt' is a builtin, so no declaration is needed`. A host's function is imported ([7.1](#71-imports)). A generic type without its body is `a generic type needs a body: '=> T', the type it is`.
+- **The body** is `=> expression` or a block of statements in braces. Every function has one: there is no declaration of a signature alone, and a function without a body, or with a `;` after its signature as in C, is a syntax error at the end of its signature, `a function needs a body: '{ ... }' or '=> expr'`. Where the name is a builtin's and the function is not exported, the message adds `; 'sqrt' is a builtin, so no declaration is needed`. A host's function is imported ([7.1](#71-imports)). A generic type without its body is `a generic type needs a body: '=> T', the type it is`.
 - `export` may stand before `func` ([7.2](#72-exports)).
 
 <!-- spec:begin compile -->
@@ -8522,7 +8522,7 @@ writing to an element of a slice needs its index checked: use if let on its addr
 
 <!-- spec:end -->
 
-The binding is the address, and `p.*` reads or writes the element. A binding is a name, with no `&` before it as in Rust: `if let &p = &s[i]` is a syntax error, `a binding takes no &: write 'if let p = &s[i]', then 'p.*' reads or writes what it points to` (where the value is no address, `if let &v = xs[i]`, only `write 'if let v = xs[i]'`).
+The binding is the address, and `p.*` reads or writes the element. A binding is a name, with no `&` before it as in Rust: `if let &p = &s[i]` is a syntax error, `a binding takes no &: write 'if let p = &s[i]', then 'p.*' reads or writes what it points to` (where the value is no address, `if let &v = xs[i]`, only `write 'if let v = xs[i]'`, and where it is more than a name with fields and indexes, `remove the &`).
 
 <!-- spec:begin compile -->
 
