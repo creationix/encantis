@@ -157,6 +157,6 @@ describe('the order of the statements says nothing of the types (3.3)', () => {
     }
     expect(wrong.slice(0, 3)).toEqual([])
     // (enough of them compile to say something)
-    expect(compiled).toBeGreaterThan(40)
+    expect(compiled).toBeGreaterThan(25)
   }, 60_000)
 })

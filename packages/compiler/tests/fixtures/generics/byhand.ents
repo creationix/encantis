@@ -132,7 +132,7 @@ func table_cell(s: *mut CellSet, size: u32) {
 
 func hashset_cell(bits: u32) -> *mut CellSet {
   let s = alloc(sizeof(CellSet)) as *mut CellSet
-  table_cell(s, 1 << bits)
+  table_cell(s, 1:u32 << bits)
   return s
 }
 

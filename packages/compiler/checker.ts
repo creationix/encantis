@@ -9134,7 +9134,7 @@ class CheckContext {
     const { type, odd } = this.joined([leftType, rightType])
     if (odd) {
       this.error(expr.span.start, `mismatched operands for '${op}': ${noJoin(leftType, rightType)}`)
-      return fallback
+      return comparison ? fallback : RECOVERY
     }
     this.coerce(expr.left, leftType, type)
     this.coerce(expr.right, rightType, type)
@@ -12467,8 +12467,8 @@ class CheckContext {
       if (bound.has(p)) continue
       const types = given.map((g) => g.type)
       if (types.every((t) => isComptimeNumber(unwrap(t)))) {
-        // (not where a literal that holds it is given too: count([1, 2], 5))
-        if (untyped.some((u) => ungroupedType(u.param.type).kind !== 'TypeRef' && mentions(u.param.type, [p]))) continue
+        // (not where an argument that holds it decided nothing: count([1, 2], 5))
+        if ([...typed, ...untyped.map((u) => u.param)].some((q) => ungroupedType(q.type).kind !== 'TypeRef' && mentions(q.type, [p]))) continue
         bound.set(p, this.concretize(types.some((t) => unwrap(t).kind === 'comptime_float') ? comptimeFloat(0) : this.unifyTypes(types)))
         continue
       }

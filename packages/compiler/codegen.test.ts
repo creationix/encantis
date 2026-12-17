@@ -4139,7 +4139,7 @@ describe('a tuple literal with names gives each field by name', () => {
     // came: 300 sat in a u8 (188 below) and 5000000000 in an i32.
     const x = await run(`
       export func wide() -> i32 {
-        let v = [(x: 1:u8, y: 2), (x: 300, y: 4)]
+        let v = [(x: 1:u8, y: 2), (x: 300:u16, y: 4)]
         return v[1].x * 10 + v[1].y
       }
       export func big() -> i64 {
@@ -5209,291 +5209,42 @@ test "wide" { assert f((1 as u128) << 127) == 0 }
 `)).toEqual({ ran: ['wide'], failed: [] })
   })
 
-  test('a tuple literal with names taken apart by position gives inferred variables', async () => {
+  // Operands decide (2.10, 3.3): each operation is computed in the join of
+  // its operands' types, whatever its value is then given to
+  test('a value is computed in its operands\' type, and widened where it is given', async () => {
     expect(await runTests(`
-func f(x: u8) -> i32 {
-  let (t, _) = (n: x, m: 1)
-  t += x
-  return t
+func sum(a: u8, b: u8) -> u32 => a + b
+func named(a: u8, b: u8) -> u32 {
+  let s = a + b
+  return s
 }
-test "named" { assert f(200) == 400 }
-`)).toEqual({ ran: ['named'], failed: [] })
-  })
-
-  test('inferred variables through explicit type arguments, mixed patterns, if elements and copies', async () => {
-    expect(await runTests(`
-func id(comptime T: type, v: T) -> T => v
-func explicit(x: u8) -> i32 {
-  let t = x
-  t += x
-  return id(i32, t)
+func signs(a: u8, s: i8) -> i32 => a + s
+func wide(a: u32, b: i32) -> i64 => a + b
+func ratio(a: u8, b: u8) -> f64 => (a / b) as f64
+func mean(a: u8, b: u8) -> f64 => (a + b) / 2.0
+func half(a: u8, x: f32) -> f32 => a + x
+func bit(n: u32) -> i64 => 1 << n
+func bit64(n: u32) -> i64 => 1:i64 << n
+func root(a: u8) -> f64 => sqrt(a)
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+func pick(a: u8, c: u32) -> u32 => larger(a, c)
+func scaled() -> f64 => (2 * 100) as f64
+test "operands decide" {
+  assert sum(200, 100) == 44
+  assert named(200, 100) == 44
+  assert signs(200, -100) == 100
+  assert wide(4000000000, -1) == 3999999999
+  assert ratio(7, 2) == 3.0
+  assert mean(200, 100) == 22.0
+  assert half(3, 0.5) == 3.5
+  assert bit(40) == 256
+  assert bit64(40) == 1099511627776
+  assert root(16) == 4.0
+  assert pick(7, 4000000000) == 4000000000
+  assert scaled() == 200.0
+  assert 7 / 2 == 3
 }
-func parts(p: (n: u8, k: u8)) -> i32 {
-  let (n:, k) = p
-  n += k
-  return n
-}
-func element(x: u8) -> i32 {
-  let a = x
-  a += x
-  let xs: [1]i32 = [if x > 0 { a } else { x }]
-  return xs[0]
-}
-func narrow(v: u8) -> u8 => v
-func copy() -> i32 {
-  let a = 200
-  narrow(a)
-  let b = a
-  b += a
-  return b as i32
-}
-test "explicit" { assert explicit(200) == 400 }
-test "parts" { assert parts((200, 200)) == 144 }
-test "element" { assert element(200) == 400 }
-test "copy" { assert copy() == 144 }
-`)).toEqual({ ran: ['explicit', 'parts', 'element', 'copy'], failed: [] })
-  })
-
-  test('a tuple literal with names taken apart by name, and a copy in a pattern assignment', async () => {
-    expect(await runTests(`
-func named(x: u8) -> i32 {
-  let (t:, y:) = (t: x, y: 1)
-  t += x
-  return t
-}
-func copied(x: u8) -> i32 {
-  let a = 1
-  let b = x
-  (a, _) = (b, 0)
-  b += x
-  return b as i32
-}
-test "named" { assert named(200) == 400 }
-test "copied" { assert copied(200) == 144 }
-`)).toEqual({ ran: ['named', 'copied'], failed: [] })
-  })
-
-  test('typed and untyped targets of a tuple, operands through an if, and a typed constant in parentheses', async () => {
-    expect(await runTests(`
-func typed(x: u8) -> i32 {
-  let t = x
-  t += x
-  let n: i32 = 0
-  (n, _) = (t, 0)
-  return n
-}
-func operand(x: u8) -> i32 {
-  let t = x
-  t += x
-  let v: i32 = 0
-  v += if x == 0 { t } else { t }
-  return v
-}
-func paren() -> u32 {
-  let (t, _) = ((200 as u8), 0)
-  t += 100
-  return t as u32
-}
-func empty() -> (xs: [0]*u8) {}
-test "typed" { assert typed(200) == 400 }
-test "operand" { assert operand(200) == 144 }
-test "paren" { assert paren() == 44 }
-`)).toEqual({ ran: ['typed', 'operand', 'paren'], failed: [] })
-  })
-
-  // As if written (3.3): an inferred u8 counter is a u8, and wraps as
-  // `let c: u8 = 0` does; a cycle of variables a u32 flows into is a u32
-  test('an inferred variable computes in the type it is solved to', async () => {
-    expect(await runTests(`
-func counted(x: u8) -> bool {
-  let c = 0
-  for i in 300 { c += 1 }
-  return c > x
-}
-func written(x: u8) -> bool {
-  let c: u8 = 0
-  for i in 300 { c += 1 }
-  return c > x
-}
-func search(n: u32) -> u32 {
-  let lo = 0
-  let hi = n
-  while lo < hi {
-    let mid = lo + (hi - lo) / 2
-    if mid < 5 { lo = mid + 1 } else { hi = mid }
-  }
-  return lo
-}
-test "wraps" {
-  assert !counted(50)
-  assert counted(43)
-  assert counted(50) == written(50)
-}
-test "search" { assert search(4000000000) == 5 }
-`)).toEqual({ ran: ['wraps', 'search'], failed: [] })
-  })
-
-  test('a value that holds the variable itself is no bound on it', async () => {
-    expect(await runTests(`
-func m64(x: u64) -> u64 => x
-func a(c: bool) -> f64 {
-  let v = 7
-  v = if c { v } else { 1 }
-  v /= 2
-  return v
-}
-func b() -> f64 {
-  let v = 7
-  v += v * 0
-  v /= 2
-  return v
-}
-func n() -> f64 {
-  let v = 7
-  v = -v
-  v /= 2
-  return v
-}
-func d() -> u64 {
-  let v = 200
-  v += v * v
-  return v
-}
-func e(c: bool) -> u64 {
-  let v = 7
-  v = if c { 7 } else { v }
-  return v
-}
-func f(p: u32) -> u64 {
-  let v = 200
-  v += v + p
-  return m64(v)
-}
-test "self" {
-  assert a(true) == 3.5
-  assert a(false) == 0.5
-  assert b() == 3.5
-  assert n() == -3.5
-  assert d() == 40200
-  assert e(false) == 7
-  assert f(1) == 401
-}
-`)).toEqual({ ran: ['self'], failed: [] })
-  })
-
-  test('a typed constant in a tuple let or pattern assignment keeps its own type', async () => {
-    expect(await runTests(`
-type P = (a: u64, b: u64)
-func size(comptime T: type, x: T) -> u32 => sizeof(T)
-func a(x: u8) -> u32 {
-  let (n, m) = (sizeof(P), x)
-  return size(n)
-}
-func b(x: u8) -> u32 {
-  let (n:, m:) = (n: sizeof(P) + 1, m: x)
-  return size(n)
-}
-func c(arr: *[4]u8, x: u8) -> u32 {
-  let (n, m) = (arr.len, x)
-  return size(n)
-}
-func d(x: u8) -> u32 {
-  let n = 0
-  let m = x
-  (n, m) = (sizeof(P), x)
-  return size(n)
-}
-func e(x: u8) -> u32 {
-  let i = 0
-  i = i + sizeof(P)
-  return size(i)
-}
-func f(x: u8) -> u64 {
-  let n = 0
-  let m = x
-  (n, m) = (5, x)
-  return n
-}
-test "typed constants" {
-  assert a(1) == 4
-  assert b(1) == 4
-  assert d(1) == 4
-  assert e(1) == 4
-  assert f(1) == 5
-}
-`)).toEqual({ ran: ['typed constants'], failed: [] })
-  })
-
-  test('receivers fixed with solved types, tuple lets widened to i64 and f64, operands, i = i + 1', async () => {
-    expect(await runTests(`
-func size(comptime T: type, x: T) -> u32 => sizeof(T)
-func receiver(a: u16) -> u32 {
-  let w = 0
-  w += a
-  let v = w + 1
-  return v.size()
-}
-func t1(x: u8) -> i64 {
-  let (t, u) = (x, x)
-  return t
-}
-func t2(x: u8) -> f64 {
-  let (t, u) = (7 / 2, x)
-  return t
-}
-func t3(x: f32) -> f64 {
-  let (t:, u:) = (t: x, u: 1)
-  return t
-}
-func t4(x: u8) -> i64 {
-  let t = x
-  let u = x
-  (t, u) = (x, x)
-  return t
-}
-func t5(x: u8) -> i64 {
-  let (p, w) = ((x, x), x)
-  return w
-}
-func ord1(n: u32) -> u32 {
-  let total = 0
-  let i = 0
-  while true {
-    total += i
-    if i >= n { break }
-    i += 1
-  }
-  return total
-}
-func ord2(n: u32) -> u32 {
-  let total = 0
-  let i = 0
-  while true {
-    if i >= n { break }
-    total += i
-    i += 1
-  }
-  return total
-}
-func inc(n: u64) -> u64 {
-  let i = 0
-  while i < n { i = i + 1 }
-  return i
-}
-test "receiver" { assert receiver(1) == 2 }
-test "tuples" {
-  assert t1(200) == 200
-  assert t2(5) == 3.0
-  assert t3(1.5) == 1.5
-  assert t4(7) == 7
-  assert t5(9) == 9
-}
-test "operands" {
-  assert ord1(3) == 6
-  assert ord2(3) == 3
-  assert inc(5) == 5
-}
-`)).toEqual({ ran: ['receiver', 'tuples', 'operands'], failed: [] })
+`)).toEqual({ ran: ['operands decide'], failed: [] })
   })
 
   test('a part by name of a tuple value is its field\'s type', async () => {

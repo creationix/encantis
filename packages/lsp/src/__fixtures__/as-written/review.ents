@@ -3,7 +3,7 @@
 // A default is never chosen before a type that would undo it: the same
 // types in either order of the lets
 export func f(x: u8, y: u16) -> i32 {
-  let b = 300
+  let b = 300:u16
   let c = y
   c += b
   if b < x {}
@@ -11,7 +11,7 @@ export func f(x: u8, y: u16) -> i32 {
 }
 export func g(x: u8, y: u16) -> i32 {
   let c = y
-  let b = 300
+  let b = 300:u16
   c += b
   if b < x {}
   return c as i32
@@ -20,17 +20,17 @@ export func g(x: u8, y: u16) -> i32 {
 // Only the instance of the type v settles on is made
 func size(comptime T: type, x: T) -> u32 => sizeof(T)
 export func sized(a: u8, b: u16) -> u32 {
-  let v = a
+  let v = b
   let n = size(v)
-  v = b
+  v = a
   return n
 }
 
 // ... also where another function asks for the same instance again
 export func sizedAgain(a: u8, b: u16) -> u32 {
-  let v = a
+  let v = b
   let n = size(v)
-  v = b
+  v = a
   return n
 }
 
@@ -98,7 +98,7 @@ export func named(x: u8) -> i32 {
 // What is added to an inferred variable is checked against its type, as
 // for a written one: the if gives a u64 from each branch
 export func added(x: u8, flag: bool) -> u64 {
-  let a = 0
+  let a = 0:u64
   a += if flag { x } else { 1 }
   return a
 }
