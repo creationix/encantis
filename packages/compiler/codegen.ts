@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
-import { typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { blockTerminates, relocated, typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
 import {
@@ -35,7 +35,7 @@ export interface CodegenContext {
   // Implicit widenings from the checker: expression → the wider type its
   // value is used as
   coercions: Map<AST.Expr, ResolvedType>
-  // The checker's value for each constant in a global's initializer
+  // Folded expressions and the scalar parts of constant initializers
   constants: Map<AST.Expr, ComptimeValue>
   // Symbol table from checker
   symbols: Map<string, CheckSymbol>
@@ -236,20 +236,10 @@ export function exprToWat(expr: AST.Expr, ctx: CodegenContext): string {
     while (bare.kind === 'CastExpr' || bare.kind === 'AnnotationExpr' || bare.kind === 'GroupExpr') bare = bare.expr
     if (isNoneLiteral(bare)) return noneOf(to)
   }
-  const wat = wideningOf(expr, ctx)(exprValueToWat(expr, ctx))
-  // A constant in a global's initializer has to be constant instructions.
-  // Where it isn't as written (1 + 1, an integer widened to a float), the
-  // checker has worked out its value. Parentheses have the value of what is
-  // inside them, which gives it already where that is where it widens.
-  const constant = ctx.constants.get(expr)
-  const type = constant && !CONSTANTS.test(wat) && valueType(expr, ctx)
-  return (constant && type && constantToWat(constant, type)) || wat
+  return wideningOf(expr, ctx)(exprValueToWat(expr, ctx))
 }
 
 const CONSTANT = /^\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\)$/
-// One constant instruction, or several: the parts of a value that takes more
-// than one wasm value (a u128 is two i64)
-const CONSTANTS = /^\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\)(?:\s+\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\))*$/
 
 // Every implicit widening happens here: the checker says which expressions
 // meet a wider type (as an operand, an argument, an initializer, a branch).
@@ -262,10 +252,20 @@ function wideningOf(expr: AST.Expr, ctx: CodegenContext): (wat: string) => strin
   // A ?*[N]T made a ?[]T is two i32s as the slice is, and still converted
   const toSlice = !!to && !!from && unwrap(to).kind === 'slice' && unwrap(from).kind === 'pointer'
   if (!to || !from || (!toSlice && typeToWasm(from).join() === typeToWasm(to).join())) return (wat) => wat
-  return (wat) => emitConversion(wat, from, to, ctx)
+  // A folded widening is itself a constant, as a global initializer requires.
+  const value = ctx.constants.get(expr)
+  const widened = value && constantToWat(value, to, ctx)
+  return widened ? () => widened : (wat) => emitConversion(wat, from, to, ctx)
 }
 
 function exprValueToWat(expr: AST.Expr, ctx: CodegenContext): string {
+  // A fold has the expression's own type. Its caller applies wideningOf.
+  const value = ctx.constants.get(expr)
+  const type = value && lookupExprType(expr, ctx)
+  if (value && type) {
+    const folded = constantToWat(value, type, ctx)
+    if (folded) return folded
+  }
   // A place in memory reached through its address (p.items[i], &p.pos) is
   // that address: nothing is loaded.
   if (ctx.addressed.has(expr)) {
@@ -579,8 +579,9 @@ function identToWat(expr: AST.IdentExpr, ctx: CodegenContext): string {
       if (val.kind === 'data_ptr') {
         const ref = ctx.literalRefs.get(val.id)
         if (ref) {
-          if (sym.type.kind === 'slice') {
-            return literalSliceToWat(ref, sym.type)
+          const type = unwrap(sym.type)
+          if (type.kind === 'slice') {
+            return literalSliceToWat(ref, type)
           }
           return `(i32.const ${ref.ptr})`
         }
@@ -1316,7 +1317,8 @@ const STATEMENT = /^\((?:local\.set|global\.set|drop|nop|br|br_if|return|unreach
 
 // The type the checker recorded for an expression.
 function lookupExprType(expr: AST.Expr, ctx: CodegenContext): ResolvedType | undefined {
-  return ctx.exprTypes.get(expr)
+  const type = ctx.exprTypes.get(expr)
+  return type && unwrap(type)
 }
 
 function widenToWide(wat: string, fromType: ResolvedType | undefined, toParts: number): string {
@@ -1416,6 +1418,11 @@ function elementsToBytes(count: string, type: ResolvedType): string {
 function shiftCountToWat(count: string, countType: ResolvedType | undefined, type: ResolvedType): string {
   if (!countType) return count
   const parts = wideIntParts(type)
+  // An i32 constant can supply the low bits directly.
+  if ((parts || typeToWasmSingle(type) === 'i64') && /^\(i32\.const \d+\)$/.test(count)) {
+    count = count.replace('i32', 'i64')
+    countType = RT.primitive('i64')
+  }
   const countParts = wideIntParts(countType)
   if (parts > 0) return countParts > parts ? emitConversion(count, countType, type) : widenToWide(count, countType, parts)
   const wt = typeToWasmSingle(type)
@@ -1466,6 +1473,22 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   // Unwrap 1-element tuple from parenthesized expressions
   if (operandType.kind === 'tuple' && operandType.fields.length === 1) {
     operandType = operandType.fields[0].type
+  }
+  // Literal shifts are exact. Wasm masks the count, so split an
+  // oversized right shift into width - 1 and one more sign/zero fill.
+  // The left operand and the count each run once, in source order.
+  if (op === '>>' && ctx.types.has(typeKey(expr.right.span.start, 'ExactShift'))) {
+    const width = Math.max(4, byteSize(operandType) ?? 4) * 8
+    const tmp = scratchLocal(ctx, 'i32')
+    const count = `(local.get ${tmp})`
+    const extra = `(i32.ge_u ${count} (i32.const ${width}))`
+    const first = `(select (i32.const ${width - 1}) (local.tee ${tmp} ${right}) ${extra})`
+    const parts = wideIntParts(operandType)
+    const shift = (value: string, n: string) => {
+      const amount = shiftCountToWat(n, RT.primitive('i32'), operandType)
+      return parts ? wideCall(parts, wideBinaryOp(op, operandType), value, amount) : scalarBinaryToWat(op, operandType, value, amount)
+    }
+    return shift(shift(left, first), extra)
   }
   if (SHIFT_OPS.has(op)) right = shiftCountToWat(right, valueType(expr.right, ctx), operandType)
 
@@ -2033,7 +2056,7 @@ function memberOf(expr: AST.Expr, ctx: CodegenContext): { object: AST.Expr; valu
     const index = evalComptimeIndex(expr.index, ctx)
     // An array literal indexed where it is written ([a, b][1]) is its
     // elements on the stack, as a value array is: no memory is read.
-    const held = (u.kind === 'array' && RT.isValueArray(u)) || u.kind === 'comptime_array'
+    const held = u.kind === 'array' && RT.isValueArray(u)
     if (!held || index === null) return null
     return { object, values: () => ({ start: index * width(u.element), count: width(u.element) }) }
   }
@@ -2287,15 +2310,6 @@ function slicePartToWat(expr: AST.MemberExpr, idx: 0 | 1, ctx: CodegenContext): 
 
 function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
   const member = expr.member
-  // The length of an array literal ([1, 2].len) is the constant the checker
-  // worked out: nothing of the literal is evaluated.
-  const constant = member.kind === 'field' && member.name === 'len' ? ctx.constants.get(expr) : undefined
-  const type = constant && valueType(expr, ctx)
-  if (constant && type) {
-    const wat = constantToWat(constant, type)
-    if (wat) return wat
-  }
-
   if (member.kind === 'field' || member.kind === 'index') {
     // Struct field access: flatten to local.get with field suffix
     // Supports chained access: r.origin.x → local.get $r_origin_x
@@ -2308,6 +2322,12 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
   if (member.kind === 'field') {
     // Get the type of the object to check for indexed/pointer-to-indexed
     const objType = lookupExprType(expr.object, ctx)
+
+    const fixedLength = (type: ResolvedType, size: number) => {
+      const receiver = exprToWat(expr.object, ctx)
+      const length = `(i32.const ${size})`
+      return isDroppable(receiver) ? length : `(block (result i32) ${dropped(receiver, type)} ${length})`
+    }
 
     // Handle .ptr, .len on slice types
     if (objType?.kind === 'slice') {
@@ -2326,7 +2346,7 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
         // For fixed array, length is compile-time constant from sizes
         const size = objType.sizes?.[0]
         if (typeof size === 'number') {
-          return `(i32.const ${size})`
+          return fixedLength(objType, size)
         }
         throw new Error('Array length must be compile-time known')
       }
@@ -2355,7 +2375,7 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
         // For fixed array, length is compile-time constant
         const size = arrayType.sizes?.[0]
         if (typeof size === 'number') {
-          return `(i32.const ${size})`
+          return fixedLength(objType, size)
         }
         throw new Error('Array length must be compile-time known')
       }
@@ -2851,6 +2871,16 @@ function holdsOptionals(expr: AST.IndexExpr, ctx: CodegenContext): boolean {
   return element !== null && RT.isOptional(unwrap(element))
 }
 
+// A register array is indexed only at a proven position. As with a
+// proven slice range, there is no bounds check to fail at run time.
+function alwaysPresent(expr: AST.Expr, ctx: CodegenContext): boolean {
+  const type = lookupExprType(expr, ctx)
+  if (!type || RT.isOptional(type)) return false
+  if (expr.kind !== 'IndexExpr') return type.kind === 'slice'
+  const object = lookupExprType(expr.object, ctx)
+  return object?.kind === 'array' && RT.isValueArray(object)
+}
+
 function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
   const elemType = ctx.types.get(typeKey(expr.span.start, 'CoalesceBinding'))
   if (!elemType) throw new Error('Missing element type for coalesce')
@@ -2861,7 +2891,7 @@ function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
 
   // A range proven in bounds is a plain slice: the fallback is never used.
   const leftType = lookupExprType(expr.expr, ctx)
-  if (leftType && unwrap(leftType).kind === 'slice' && !RT.isOptional(leftType)) return exprToWat(expr.expr, ctx)
+  if (alwaysPresent(expr.expr, ctx)) return exprToWat(expr.expr, ctx)
 
   // Check if this is a bounds-checked index expression
   if (expr.expr.kind === 'IndexExpr' && !holdsOptionals(expr.expr, ctx)) {
@@ -2968,6 +2998,11 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
     return `${loadVal}\n${sets}`
   }
 
+  const condType = lookupExprType(arm.condition, ctx)
+  if (alwaysPresent(arm.condition, ctx)) {
+    return { setup: '', test: '(i32.const 1)', body: `${makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
+  }
+
   // Index expression: bounds check
   if (arm.condition.kind === 'IndexExpr' && !holdsOptionals(arm.condition, ctx)) {
     const indexExpr = arm.condition
@@ -3017,12 +3052,6 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
       ? indexOffset(indexExpr.object, `(local.get $${ptrLocal})`, `(local.get $${idxLocal})`, ctx).offset
       : loadFromMemory(elemType, offset, ctx)
     return { setup: parts.join('\n'), test: boundsCheck, body: `${makeBind(loadVal)}\n${thenBody}` }
-  }
-
-  // A range proven in bounds is a plain slice: it always binds.
-  const condType = lookupExprType(arm.condition, ctx)
-  if (condType && unwrap(condType).kind === 'slice' && !RT.isOptional(condType)) {
-    return { setup: '', test: '(i32.const 1)', body: `${makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
   }
 
   // An optional: its value held, then tested (presentToWat)
@@ -3544,7 +3573,7 @@ function sizeofToWat(expr: AST.SizeofExpr, ctx: CodegenContext): string {
   const type = lookupExprType(expr, ctx)
   if (type && type.kind === 'comptime_int') {
     // The checker already computed the size and stored it as comptime_int
-    return `(i32.const ${type.value})`
+    return `(i32.const ${type.values[0]})`
   }
   // The operand as the checker resolved it: only the checker knows what a type
   // parameter was bound to.
@@ -4208,6 +4237,11 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     if (body.kind === 'ArrowBody') {
       return valueContext ? exprToWat(body.expr, ctx) : discardedExprToWat(body.expr, ctx)
     }
+    // A terminating prefix has no tail value, even with more source
+    // statements after it. Mark that stack polymorphism for wasm as well.
+    if ((valueContext || tailLocals?.length) && blockTerminates(body.stmts, ctx)) {
+      return [...body.stmts.map(s => stmtToWat(s, ctx)), '(unreachable)'].join('\n')
+    }
     const tail = tailLocals?.length ? body.stmts.at(-1) : undefined
     if (tailLocals && tail?.kind === 'ExpressionStmt' && exprHasValue(tail.expr, ctx)) {
       const out = body.stmts.slice(0, -1).map((s) => stmtToWat(s, ctx))
@@ -4230,6 +4264,8 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
       init.push(exprToWat(last.expr, ctx))
     } else {
       init.push(stmtToWat(last, ctx))
+      // A loop in value position never breaks. Its wasm block has no result.
+      if (last.kind === 'LoopStmt') init.push('(unreachable)')
     }
     init.push(deferredToWat(ctx, 1))
     return init.filter(Boolean).join('\n')
@@ -5067,7 +5103,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
 function funcsInOrder(decls: AST.Declaration[], checkResult: TypeCheckResult, left: ReadonlySet<string> = new Set()): AST.FuncDecl[] {
   const instancesOf = new Map<AST.FuncDecl, AST.FuncDecl[]>()
   for (const inst of checkResult.instances) {
-    if (left.has(inst.name) || inst.retracted) continue
+    if (left.has(inst.name)) continue
     instancesOf.set(inst.of, [...(instancesOf.get(inst.of) ?? []), inst.decl])
   }
   const funcs: AST.FuncDecl[] = []
@@ -5103,7 +5139,6 @@ function untestedInstances(checkResults: ReadonlyMap<string, TypeCheckResult>, t
   }
   for (const result of checkResults.values()) {
     for (const inst of result.instances) {
-      if (inst.retracted) continue
       if ((withoutTests ? inst.askedBy.program : inst.askedBy.module) || [...inst.askedBy.tests].some((path) => tested.has(path))) keep(inst)
     }
   }
@@ -5541,7 +5576,12 @@ function globalToWat(decl: AST.GlobalDecl, ctx: CodegenContext): string {
 
 // A constant's value as an instruction of a type held in one wasm value, or
 // as the i64 parts of a wide integer, least significant first.
-function constantToWat(value: ComptimeValue, type: ResolvedType): string | null {
+function constantToWat(value: ComptimeValue, type: ResolvedType, ctx: CodegenContext): string | null {
+  if (value.kind === 'data_ptr') {
+    const ref = ctx.literalRefs.get(value.id)
+    if (!ref) return null
+    value = { kind: 'int', value: relocated(value, ref.ptr) }
+  }
   const wide = wideIntParts(type)
   if (wide > 0 && value.kind === 'int') {
     return Array.from({ length: wide }, (_, i) => `(i64.const ${BigInt.asIntN(64, value.value >> BigInt(i * 64))})`).join(' ')
@@ -5549,7 +5589,7 @@ function constantToWat(value: ComptimeValue, type: ResolvedType): string | null 
   if (typeToWasm(type).length !== 1) return null
   const wt = typeToWasmSingle(type)
   if (value.kind === 'bool') return `(i32.const ${value.value ? 1 : 0})`
-  if (value.kind === 'data_ptr' || value.kind === 'type' || value.kind === 'func') return null
+  if (value.kind === 'type' || value.kind === 'func') return null
   if (wt === 'f32' || wt === 'f64') {
     const v = wt === 'f32' ? (value.kind === 'float' ? f32Of(value) : Math.fround(Number(value.value))) : Number(value.value)
     const text = Number.isNaN(v) ? 'nan' : !Number.isFinite(v) ? (v > 0 ? 'inf' : '-inf') : Object.is(v, -0) ? '-0' : `${v}`

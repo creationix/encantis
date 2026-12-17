@@ -124,7 +124,7 @@ describe('zero cost: each instance is the function written by hand for its numbe
       '"set_bit" func set_bit(comptime w: u32, b: *mut [w]u32, i: u32#(w * 32))\n  "has_bit" func has_bit(comptime w: u32, b: *[w]u32, i: u32#(w * 32)) -> bool',
       'data mine = mut [0:u32; 2]\nexport func a(k: u32) -> bool {\n  mine.set_bit(k & 63)\n  return mine.has_bit(k & 63)\n}\n',
       ['"set_bit_2" func set_bit_2(b: *mut [2]u32, i: u32#64)\n  "has_bit_2" func has_bit_2(b: *[2]u32, i: u32#64) -> bool',
-        'export func set_bit_2(b: *mut [2]u32, i: u32#64) {\n  b[i >> 5] |= 1 << (i & 31)\n}\nexport func has_bit_2(b: *[2]u32, i: u32#64) -> bool => ((b[i >> 5] >> (i & 31)) & 1) == 1\n',
+        'export func set_bit_2(b: *mut [2]u32, i: u32#64) {\n  b[i >> 5] |= 1:u32 << (i & 31)\n}\nexport func has_bit_2(b: *[2]u32, i: u32#64) -> bool => ((b[i >> 5] >> (i & 31)) & 1) == 1\n',
         'data mine = mut [0:u32; 2]\nexport func a(k: u32) -> bool {\n  set_bit_2(mine, k & 63)\n  return has_bit_2(mine, k & 63)\n}\n'],
     ],
     [
@@ -190,9 +190,10 @@ export func f(v: *mut FixedVec(4, u64), x: u64) -> bool => v.push(x)
   )`)
   })
 
-  test('a constant is not folded that the hand-written function would not fold', () => {
+  test('a constant is folded as the hand-written function folds it', () => {
+    // by hand, x >> (32 - 7) is x >> 25: an expression of constants is its value
     const wat = watOfSource('func rotl(comptime k: u32, x: u32) -> u32 => (x << k) | (x >> (32 - k))\nexport func f(x: u32) -> u32 => rotl(7, x)\n')
-    expect(wat).toContain('(i32.sub (i32.const 32) (i32.const 7))')
+    expect(wat).toContain('(i32.shr_u (local.get $x) (i32.const 25))')
   })
 })
 
@@ -210,7 +211,7 @@ describe('instances', () => {
   })
 
   test('a number is held as its parameter\'s type holds it', () => {
-    expect(instancesOf('func mask(comptime m: u8, x: u8) -> u8 => x & m\nexport func f(x: u8) -> u8 => mask(~0, x) & mask(255, x)')).toEqual(['mask<255>'])
+    expect(instancesOf('func mask(comptime m: u8, x: u8) -> u8 => x & m\nexport func f(x: u8) -> u8 => mask(~0:u8, x) & mask(255, x)')).toEqual(['mask<255>'])
     expect(instancesOf('func big(comptime n: u64, x: u64) -> u64 => x + n\nexport func f(x: u64) -> u64 => big(1 << 40, x)')).toEqual(['big<1099511627776>'])
   })
 
@@ -303,7 +304,7 @@ describe('generic types with value parameters', () => {
       "argument 1 of 'Small': cannot assign u32 to u8",
       "argument 1 of 'Small': cannot assign int(300) to u8",
     ])
-    expect(errorsOf(`${SMALL}export func f(s: Small(~0)) -> Small(255) => s\nexport func g(s: Small(4:u8)) -> Small(4) => s`)).toEqual([])
+    expect(errorsOf(`${SMALL}export func f(s: Small(~0:u8)) -> Small(255) => s\nexport func g(s: Small(4:u8)) -> Small(4) => s`)).toEqual([])
   })
 
   test('cannot infer: the arithmetic of a generic type\'s body is that generic type\'s', () => {

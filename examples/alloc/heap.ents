@@ -37,7 +37,7 @@ export func malloc(size: u32) -> u32 {
     if block.free != 0 && block.size >= size {
       // Block sizes are multiples of 8, so this one holds size rounded up,
       // and size is small enough here that rounding it does not wrap.
-      let need = (size + 7) & ~7
+      let need = (size + 7) & ~7:u32
       if block.size >= need + sizeof(Header) + 8 {
         let rest = header(at + sizeof(Header) + need)
         rest.* = Header(block.size - need - sizeof(Header), 1)

@@ -785,7 +785,7 @@ function constantBytes(value: ComptimeValue, type: ResolvedType, builder: DataSe
     const ref = builder.dataRef?.(value.id)
     if (!ref) return null
     if (t.kind === 'slice') return concatBytes([serializeI32(ref.ptr), serializeI32(literalLength(ref, t.element))])
-    return serializeI32(ref.ptr)
+    value = { kind: 'int', value: relocated(value, ref.ptr) }
   }
   if (value.kind === 'bool') return new Uint8Array([value.value ? 1 : 0])
   if (value.kind === 'int' && t.kind === 'primitive') return serializeInt(value.value, t.name) ?? serializeFloat(Number(value.value), t.name)
@@ -845,8 +845,9 @@ function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSect
   // A number written with its type, laid out by itself (`data x: f64 =
   // 0.1:f32`, a def's value): as an element is, its value as the checker
   // worked it out where it did (the f32 nearest 0.1, widened)
-  // So is a number negated (-z, for a `def z = 0:f32`, is -0).
-  if (expr.kind === 'AnnotationExpr' || expr.kind === 'UnaryExpr') return buildElementBytes(expr, elementType, framings, builder)
+  // So is a number negated (-z, for a `def z = 0:f32`, is -0), and one
+  // operators make of numbers (`&(1 << 40)`).
+  if (expr.kind === 'AnnotationExpr' || expr.kind === 'UnaryExpr' || expr.kind === 'BinaryExpr') return buildElementBytes(expr, elementType, framings, builder)
 
   // For array expressions, serialize each element then apply outer framings
   if (expr.kind === 'ArrayExpr') {
@@ -1087,14 +1088,11 @@ function buildElementBytes(
   }
   const cell = cellAddress(expr, elementType, builder)
   if (cell) return framings.length === 0 ? cell : applyFramings(cell, framings, unwrap(elementType).kind === 'slice' ? 8 : 4)
-  // Unwrap AnnotationExpr (e.g., 0:u32 in [0:u32;12]), unless the checker
-  // worked out its value: 0.1:f32 is the f32 nearest 0.1, also in an f64.
-  if (expr.kind === 'AnnotationExpr') {
-    const constant = builder.constants?.get(expr)
-    const bytes = constant && constantBytes(constant, elementType, builder)
-    if (bytes) return applyFramings(bytesOf(bytes), framings, getElementSize(unwrap(elementType)))
-    return buildElementBytes(expr.expr, elementType, framings, builder)
-  }
+  // Use the value in its computation type before widening to storage.
+  const constant = builder.constants?.get(expr)
+  const bytes = constant && constantBytes(constant, elementType, builder)
+  if (bytes) return applyFramings(bytesOf(bytes), framings, getElementSize(unwrap(elementType)))
+  if (expr.kind === 'AnnotationExpr') return buildElementBytes(expr.expr, elementType, framings, builder)
   // A name, or a reference to a type declared further down (also where a
   // type refers to itself), is laid out as the type it names.
   elementType = unwrap(elementType)
@@ -1164,11 +1162,6 @@ function buildElementBytes(
   const struct = unwrap(elementType)
   const inner = ungroup(expr)
   if (inner !== expr) return buildElementBytes(inner, elementType, framings, builder)
-
-  // A value the checker worked out: 1 + 1, sizeof(u64), ~0, a def, data
-  const constant = builder.constants?.get(expr)
-  const bytes = constant && constantBytes(constant, elementType, builder)
-  if (bytes) return applyFramings(bytesOf(bytes), framings, getElementSize(elementType))
 
   // A slice written as its two parts, (ptr, len).
   if (struct.kind === 'slice' && isSlicePair(expr)) return slicePairBytes(expr, struct, builder)
@@ -1403,7 +1396,7 @@ function literalToBytes(expr: AST.LiteralExpr, written: ResolvedType): Uint8Arra
 
   if (lit.kind === 'int') {
     if (elementType.kind === 'primitive') {
-      // An integer literal can be a float element: [1:f64, 2, 3].
+      // An integer element can widen to float storage.
       const bytes = serializeInt(lit.value, elementType.name) ?? serializeFloat(Number(lit.value), elementType.name)
       if (bytes) return bytes
     }
@@ -1687,7 +1680,7 @@ export function layoutLiterals(literals: QualifiedLiteral[]): DataLayout {
 // === Data Section Building from Checker Literals ===
 
 import type { ComptimeValue, PendingLiteral } from './checker'
-import { typeKey } from './checker'
+import { relocated, typeKey } from './checker'
 
 // Result of building the data section
 export interface DataSectionResult {

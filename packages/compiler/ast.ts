@@ -986,7 +986,7 @@ export function walkStatement(stmt: Statement, visitor: ASTVisitor): void {
   }
 }
 
-function walkExpr(expr: Expr, visitor: ASTVisitor): void {
+export function walkExpr(expr: Expr, visitor: ASTVisitor): void {
   switch (expr.kind) {
     case 'BinaryExpr':
       if (visitor.visitBinaryExpr?.(expr) !== false) {

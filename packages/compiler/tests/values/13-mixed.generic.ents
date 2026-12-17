@@ -41,7 +41,7 @@ export func f() { fill(bytes, 1) }
 export func g() { fill(8, bytes, 2) }
 export func h() { half(4, bytes) }
 export func s(x: i32) -> i32 => shift(0 - 3, x) + shift(3, x)
-export func m(x: u8) -> u8 => mask(~0, x) & mask(15, x)
+export func m(x: u8) -> u8 => mask(255, x) & mask(15, x)
 export func b(x: u64) -> u64 => big(5000000000, x)
 export func w() -> u32 => seen.words()
 

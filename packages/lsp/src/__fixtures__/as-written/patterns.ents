@@ -10,9 +10,9 @@ func pair(x: u8) -> (u8, u32) => (x, 1)
 func point() -> P => (x: 1, y: 2, z: 3)
 
 export func lets(x: u8, n: u32) -> u32 {
-  let (a, b) = (x, 0)
+  let (a, b) = (x, 0:u32)
   b += n
-  let (t:, s: v) = (t: x, s: 1)
+  let (t:, s: v) = (t: x, s: 1:u32)
   v += n
   let (c, d) = pair(x)
   let (x: px, z:) = point()

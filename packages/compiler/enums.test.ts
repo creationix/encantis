@@ -322,7 +322,7 @@ func bytes(p: *mut Color) -> [*]mut u8 => p as [*]mut u8
 `
     expect(errors(source)).toEqual([
       '11:28 cannot cast Color to u32: an enum is no number; take it apart with if let',
-      '12:20 cannot cast int(3) to Dir: an enum value is made by naming its variant',
+      '12:20 cannot cast i32 to Dir: an enum value is made by naming its variant',
     ])
   })
 
@@ -755,7 +755,7 @@ def k = 7
 export global c: Color = Grey(3 + 4)
 export global a: M = A(k * -1000)
 export global f: M = B(1.5 * 2.0)
-export global w: M = L(1 << 100)
+export global w: M = L(1:u128 << 100)
 export global s: M = U(sizeof(u32))
 export global px: Px = Px(Grey(1 + 1), 2)
 export global p: Paint = Solid(Grey(k + 1))
@@ -769,7 +769,7 @@ export global pa: M = L((5:u32))
 export global plain: u64 = (sizeof(u32))
 export global wide: u128 = ((k32))
 export global sum: u64 = (sizeof(u32) + 116)
-export global sums: [2]i64 = [(0 - 1), (sizeof(u32) + 116)]
+export global sums: [2]i64 = [(0 - 1), (sizeof(u32) + 116) as i64]
 export global ps2: M = L((sizeof(u32) + 1))
 `
     const globals = wat(source).split('\n').filter((l) => l.trim().startsWith('(global'))
@@ -1169,7 +1169,7 @@ export memory 1
     // ifs deep; each a block of its own, 120 blocks deep. Checking, writing
     // twice and assembling it takes about 3 seconds, and up to 5 on a macOS
     // runner, so it has a longer limit than the default 5.
-    let body = '5000'
+    let body = '5000:u32'
     for (let i = 119; i >= 0; i--) {
       body = `if ${Array.from({ length: 60 }, (_, k) => `x == ${k + i} { ${i * 100 + k} }`).join(' elif ')} else { ${body} }`
     }
@@ -1325,7 +1325,7 @@ func g() -> Color => Red
     expect(gotoDefinition(source, p.module!, checked, label)?.location.offset).toBe(source.indexOf('b: u8'))
     expect(rename(source, p.module!, checked, label)?.locations.map((l) => l.offset)).toEqual([source.indexOf('b: u8'), label])
     const shorthand = source.indexOf('r:,')
-    expect(hoverText(hover(source, p.module!, checked, shorthand)!)).toBe('def r: i32 = 5')
+    expect(hoverText(hover(source, p.module!, checked, shorthand)!)).toBe('def r: int(5) = 5')
     expect(gotoDefinition(source, p.module!, checked, shorthand)?.location.offset).toBe(source.indexOf('def r'))
   })
 

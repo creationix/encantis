@@ -583,7 +583,7 @@ export func s() -> []u8 => "abc"
   // into it) was left out alone, and that declaration was answered for as
   // the part before the line: def k as 1, where the text says 1 + 2 and more.
   test('a declaration that goes on into a line that does not parse is not answered for', () => {
-    const before = 'def k = 1\n  + 2.5\nexport func f() -> f64 => k\nexport func g(x: u32) -> u32 => x\n'
+    const before = 'def k = 1.0\n  + 2.5\nexport func f() -> f64 => k\nexport func g(x: u32) -> u32 => x\n'
     const server = editedServer(before)
     expect(shown(server.at('onHover', before.lastIndexOf('k')))).toBe('```encantis\ndef k: f64 = 3.5\n```')
     const broken = before.replace('2.5', '2.5 x')
@@ -641,7 +641,7 @@ describe('a def of a single-quoted literal', () => {
     // literal written in the body is no use of it.
     expect((server('onReferences', use, { context: { includeDeclaration: true } }) as unknown[]).map(start)).toEqual([{ line: 0, character: 4 }, { line: 1, character: 37 }])
     // The literal itself is still its codepoint, in the def and in the body.
-    expect(value(server('onHover', source.indexOf("'\\n'")))).toContain("'\\n':i32 = 10")
+    expect(value(server('onHover', source.indexOf("'\\n'")))).toContain("'\\n':10 = 10")
     expect(value(server('onHover', source.lastIndexOf("'\\n'")))).toContain("'\\n':u8 = 10")
   })
 })
@@ -674,7 +674,7 @@ describe('a def where it is used', () => {
     expect(value(server('onHover', lf))).toBe('```encantis\ndef lf: u8 = 10\n```')
     expect(references(lf)).toEqual(['2:4', '3:49'])
     // What the value holds is shown where the def is declared.
-    expect(value(server('onHover', source.indexOf("'a'")))).toContain("'a':i32 = 97")
+    expect(value(server('onHover', source.indexOf("'a'")))).toContain("'a':97 = 97")
   })
 
   // A minus before a def's value is taken into it (-k is the literal -5),
@@ -710,7 +710,8 @@ describe('a def where it is used', () => {
       return `${line}:${character}`
     }
     for (const at of [source.indexOf('; k') + 2, source.indexOf('(k') + 1]) {
-      expect(value(server('onHover', at))).toBe('```encantis\ndef k: i32 = 4\n```')
+      const type = at === source.indexOf('; k') + 2 ? '4' : 'i32'
+      expect(value(server('onHover', at))).toBe(`\`\`\`encantis\ndef k: ${type} = 4\n\`\`\``)
       expect(start(server('onDefinition', at))).toBe('0:4')
     }
     expect((server('onReferences', 4, { context: { includeDeclaration: false } }) as unknown[]).map(start)).toEqual(['1:22', '5:13'])
@@ -731,7 +732,7 @@ describe('a def where it is used', () => {
       return `${line}:${character}`
     }
     for (const at of [source.indexOf('..k]') + 2, source.lastIndexOf('..k]') + 2]) {
-      expect(value(server('onHover', at))).toBe('```encantis\ndef k: u32 = 2\n```')
+      expect(value(server('onHover', at))).toBe('```encantis\ndef k: i32 = 2\n```')
       expect(start(server('onDefinition', at))).toBe('0:4')
     }
     expect((server('onReferences', 4, { context: { includeDeclaration: false } }) as unknown[]).map(start)).toEqual(['3:9', '4:25'])

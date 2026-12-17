@@ -1,5 +1,5 @@
 func set_bit(comptime n: u32, b: *mut [(n + 31) / 32]u32, i: u32#n) {
-  b[i >> 5] |= 1 << (i & 31)
+  b[i >> 5] |= 1:u32 << (i & 31)
 }
 func has_bit(comptime n: u32, b: *[(n + 31) / 32]u32, i: u32#n) -> bool => ((b[i >> 5] >> (i & 31)) & 1) == 1
 

@@ -272,7 +272,7 @@ func rand01() -> f32 => (rand() >> 8) as f32 * (1.0 / 16777216.0)
 // Whether a point stops the lantern and the wisps: a wall, or off the map.
 func solid(x: f32, y: f32) -> bool {
   // Also true for NaN: no comparison with it holds.
-  return true when !(x >= 0.0 && y >= 0.0 && x < map_w && y < map_h)
+  return true when !(x >= 0.0 && y >= 0.0 && x < (map_w as f32) && y < (map_h as f32))
   let tx = x as u32
   let ty = y as u32
   if tx < map_w && ty < map_h { return world.map.rows[ty][tx] == '#' }
@@ -566,15 +566,15 @@ func draw(width: f32, height: f32) {
   let m = world.map
   let w = max(width, 64.0)
   let h = max(height - hud, 64.0)
-  let ts = max(min(w / map_w, h / map_h), 4.0)
+  let ts = max(min(w / (map_w as f32), h / (map_h as f32)), 4.0)
   let shake = world.shake * ts * 0.3
-  let ox = (w - ts * map_w) * 0.5 + (rand01() - 0.5) * shake
-  let oy = hud + (h - ts * map_h) * 0.5 + (rand01() - 0.5) * shake
+  let ox = (w - ts * (map_w as f32)) * 0.5 + (rand01() - 0.5) * shake
+  let oy = hud + (h - ts * (map_h as f32)) * 0.5 + (rand01() - 0.5) * shake
   let p: *Player = &world.player
   let light = if world.mode == mode_dead { max(light_radius - world.clock * 6.0, 0.0) } else { light_radius }
 
   // The floor, and the walls as far as the lantern lights them.
-  rect(ox, oy, ts * map_w, ts * map_h, shadow)
+  rect(ox, oy, ts * (map_w as f32), ts * (map_h as f32), shadow)
   for y in map_h {
     for x in map_w {
       if m.rows[y][x] == '#' {
@@ -737,26 +737,28 @@ test "the room never shows more sparks than are left to collect" {
 }
 
 test "nothing goes wrong on a hostile frame" {
+  let zero = 0.0:f32
   init(1)
-  frame(-1.0, 0.0, 0.0, 0xffffffff, 1.0 / 0.0, 0.0 / 0.0)
+  frame(-1.0, 0.0, 0.0, 0xffffffff, 1.0 / zero, 0.0 / zero)
   frame(1000000.0, 100000.0, 1.0, 0, -5.0, 5.0)
   assert cmds.count <= max_cmds
 }
 
 test "a bad time step counts as none, a long one as 50 ms, and a stick out of range as 0" {
+  let zero = 0.0:f32
   init(1)
   frame(16.0, 800.0, 600.0, btn_start, 0.0, 0.0)
   let clock = world.clock
   let x = world.player.x
-  frame(0.0 / 0.0, 800.0, 600.0, 0, 0.0, 0.0)
+  frame(0.0 / zero, 800.0, 600.0, 0, 0.0, 0.0)
   frame(-16.0, 800.0, 600.0, 0, 0.0, 0.0)
   assert world.clock == clock
-  frame(16.0, 800.0, 600.0, 0, 5.0, 0.0 / 0.0)
+  frame(16.0, 800.0, 600.0, 0, 5.0, 0.0 / zero)
   assert world.player.x == x
   frame(16.0, 800.0, 600.0, 0, 1.0, 0.0)
   assert world.player.x > x
   let before = world.clock
-  frame(1.0 / 0.0, 800.0, 600.0, 0, 0.0, 0.0)   // past 50 ms counts as 50
+  frame(1.0 / zero, 800.0, 600.0, 0, 0.0, 0.0)   // past 50 ms counts as 50
   assert abs(world.clock - before - 0.05) < 0.0001
 }
 
@@ -781,12 +783,13 @@ test "a dash is as fast on a diagonal, or with the stick part way, as straight" 
 }
 
 test "walls, the space off the map and NaN are solid" {
+  let zero = 0.0:f32
   init(1)                                  // the first room
   assert solid(0.5, 0.5)                   // the corner wall
   assert !solid(1.5, 1.5)
   assert solid(7.5, 3.5)                   // a pillar
   assert solid(-0.1, 1.5) && solid(1.5, 14.0) && solid(24.0, 1.5)
-  assert solid(0.0 / 0.0, 1.5)
+  assert solid(0.0 / zero, 1.5)
 }
 
 test "fade scales the alpha, kept within [0, 1]" {
