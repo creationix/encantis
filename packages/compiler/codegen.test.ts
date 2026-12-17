@@ -49,6 +49,8 @@ function exprWat(code: string, resultType = 'i32'): string {
     constants: checkResult.constants,
     symbols: checkResult.symbols,
     addressed: checkResult.addressed,
+    exhaustive: checkResult.exhaustive,
+    exitingCondition: checkResult.exitingCondition,
     locals: new Map<string, string[]>(),
     params: new Map<string, string[]>(),
     indent: 0,
@@ -88,6 +90,8 @@ function stmtWat(code: string): string {
     constants: checkResult.constants,
     symbols: checkResult.symbols,
     addressed: checkResult.addressed,
+    exhaustive: checkResult.exhaustive,
+    exitingCondition: checkResult.exitingCondition,
     locals: new Map<string, string[]>(),
     params: new Map<string, string[]>(),
     indent: 0,
@@ -4587,7 +4591,7 @@ describe('the address of an element, where a pointer is expected', () => {
       func use1(p: *i32) -> *i32 => g(*i32, p)
       func use2(p: *(v: *i32)) -> **i32 => h(*i32, p)
     `).module as AST.Module).errors.map((e) => e.message)
-    expect(errs).toEqual(["'x' has no address: a variable is held in registers", 'cannot assign *mut T to T'])
+    expect(errs).toEqual(["'x' has no address: a variable is held in registers"])
   })
 
   // A cast binds tighter than &: `&x as T` is `&(x as T)`. What was meant

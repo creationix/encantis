@@ -498,3 +498,130 @@ test('each inferred binding retains its own proof until its first write', () => 
     expect(() => watOfSource(body + 'i=a\nreturn i}')).toThrow('cannot assign u32 to u32#8')
   }
 })
+
+test('a concrete float divisor follows IEEE 754 in a global initializer', async () => {
+  const f = await run('global r = 1.0 / (0.0:f64)\nexport func f() -> f64 => r')
+  expect(f()).toBe(Infinity)
+})
+
+for (const rows of ['[&[1], &[2, 3]]', '[&[1], &[1, 1]]', '[&[1], &[2:i64, 3]]', '[&[&1], &[&2, &3]]']) {
+  test('agree on the element layout of ' + rows, async () => {
+    const f = await run(`export func f() -> u32 {
+      let a = ${rows}
+      return a[1].len
+    }`)
+    expect(f()).toBe(2)
+  })
+}
+
+for (const value of ['v', '(v)', '((v))']) {
+  test('assign the fields of ' + value + ' to wider registers', async () => {
+    const f = await run(`export func f(v: (u8, u8)) -> u16 {
+      let a: u16 = 0
+      let b: u16 = 0
+      (a, b) = ${value}
+      return a
+    }`)
+    expect(f(7, 8)).toBe(7)
+  })
+}
+
+test('a generic agrees on fresh cells inside a tuple argument', async () => {
+  const f = await run(`func g(comptime T: type, p: (T, T)) -> T => p.0
+    export func f() -> i64 => g((&1, &(2:i64))).*`)
+  expect(f()).toBe(1n)
+})
+
+test('a generic agrees on fresh cells inside an array argument', async () => {
+  const f = await run(`func g(comptime T: type, x: [1]T, y: T) -> T => x[0]
+    export func f() -> i64 => g([&1], &(2:i64)).*`)
+  expect(f()).toBe(1n)
+})
+
+test('an exiting branch contributes no storage to a generic argument', async () => {
+  const f = await run(`func g(comptime T: type, x: T, y: []T) -> T => y[0] ?? x
+    export func f(p: bool) -> i64 => g(2:i64, if p { &[1:u8] } else { return 2 })`)
+  expect([f(1), f(0)]).toEqual([1n, 2n])
+})
+
+for (const tail of ['{ 300 } else { 4 }', '{ 1.0 } elif p { 4:i64 } else { false }']) {
+  test('an exiting elif condition cuts off ' + tail, async () => {
+    const f = await run(`export func f(p: bool) -> u8 =>
+      if p { 1 } elif (false, if p { return 2 } else { return 3 }).0 ${tail}`)
+    expect([f(1), f(0)]).toEqual([1, 3])
+  })
+}
+
+test('only reachable branches supply bounds after the chain', async () => {
+  const f = await run(`export func f(x: u32, p: bool) -> u32#8 {
+    if x < 8 {} elif (false, if p { return 2 } else { return 3 }).0 {} else {}
+    return x
+  }`)
+  expect([f(7, 1), f(8, 0)]).toEqual([7, 3])
+})
+
+for (const expr of ['7:u32 & max(255:u32, 5)', 'max(255:u32, 5) & 7:u32']) {
+  test('the tighter bound of ' + expr, async () => {
+    const f = await run('export func f() -> u32#8 => ' + expr)
+    expect(f()).toBe(7)
+  })
+}
+
+for (const [type, arg] of [['[0]T', '[]'], ['[]T', '&[]']]) {
+  test(arg + ' needs another argument to decide T', async () => {
+    const g = `func g(comptime T: type, x: ${type}) -> u32 => sizeof(T)\n`
+    expect(() => watOfSource(g + `export func f() -> u32 => g(${arg})`)).toThrow("cannot infer T for 'g'")
+    const f = await run(`func g(comptime T: type, x: ${type}, y: T) -> u32 => sizeof(T)
+      export func f() -> u32 => g(${arg}, 2:i64)`)
+    expect(f()).toBe(8)
+  })
+}
+
+for (const expr of ['p == &1', '&1 == p', 'p != &1']) {
+  test('the peer supplies the layout in ' + expr, async () => {
+    const f = await run('export func f(p: *i64) -> bool => ' + expr)
+    expect(f(4096)).toBe(expr.includes('!=') ? 1 : 0)
+  })
+}
+
+function messages(source: string) {
+  return typecheck(parse(source).module!).errors.map(e => e.message)
+}
+
+test('a definite integer zero always traps in compound assignments too', () => {
+  for (const op of ['/=', '%=']) {
+    expect(messages(`func f(x: u8) { x ${op} 0 }`)).toEqual([`integer '${op}' by zero: it always traps`])
+  }
+})
+
+test('a literal set that does not fit is reported once, including inside a tuple', () => {
+  for (const body of ['u8 => if p { 1 } else { 300 }', '(u8, u8) => if p { (1, 2) } else { (300, 3) }']) {
+    expect(messages('func f(p: bool) -> ' + body)).toEqual(['cannot assign int(1|300) to u8'])
+  }
+  expect(messages('func f(p: bool) -> u8 => (if p { 200 } else { 201 }) + 100 - 100')).toEqual(['cannot assign int(300|301) to u8'])
+})
+
+for (const value of ['*u64 = &(x + 1)', '*(u8, u8) = &(if s < 0 { (1, a) } else { (2, 3) })']) {
+  test('no follow-on assignment error for ' + value, () => {
+    expect(messages(`func f(x: u8, s: i32, a: u8) { let q: ${value} }`)).toEqual([
+      '& requires a literal, a value in memory, or an element of an array, slice or many-pointer',
+    ])
+  })
+}
+
+test('a refused address of a pointer has no type to assign', () => {
+  expect(messages('func f(x: *i32) -> *u8 => &x')).toEqual(["'x' is already a pointer (*i32): drop the &"])
+})
+
+test('a literal outside a narrowed range agrees on the base element type', async () => {
+  const f = await run(`export func f(a: u8) -> u8 {
+    let v0: *[2]u8 = if 1 < a { &[a, a] } else { &[127, a] }
+    return v0[0]
+  }`)
+  expect([f(4), f(1)]).toEqual([4, 127])
+})
+
+test('a def is substituted under &', async () => {
+  const f = await run('def n = 5\nexport func f() -> u64 { let q: *u64 = &n\nreturn q.* }')
+  expect(f()).toBe(5n)
+})
