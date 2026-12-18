@@ -422,7 +422,7 @@ wasm's control flow is structured, and so is Encantis's, so each statement is on
 | `if let x = s[i]`, `??` | an `if` on the check |
 | `assert c` | `(if (i32.eqz c) (then (unreachable)))` |
 
-An `if` chain is never a `br_table`, and an `if` as a value is never a `select`: the branch not taken doesn't run.
+An `if` chain is never a `br_table`, and an `if` as a value is never a `select`: the branch not taken doesn't run. (`--release` may turn one whose branches are plain values into a `select`.)
 
 ```ents
 export func sign(x: i32) -> i32 => if x < 0 { -1 } elif x > 0 { 1 } else { 0 }

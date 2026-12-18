@@ -146,7 +146,7 @@ test "methods are calls" {
 
 ## What it compiles to
 
-A struct, a tuple and an enum in registers have no wasm form of their own: they are their fields, one wasm value each, named `$p_x`, `$p_y`. A struct parameter is a parameter per field, a struct result a result per field, and building one puts its fields on the stack. Through a pointer, a field is one load at its offset. An enum is an `i32` tag and a slot for each value of its largest variant, and `if let` is an `i32.eq` on the tag. A method call is a `call` with the receiver's fields first.
+A struct, a tuple and an enum in registers have no wasm form of their own: they are their fields, one wasm value each, named `$p_x`, `$p_y`. A struct parameter is a parameter per wasm value of its fields, a struct result a result per value, and building one puts them on the stack: an `Item`, a slice and a `u16`, is three `i32`s, `$item_name_ptr`, `$item_name_len` and `$item_price`. Through a pointer, a field is one load at its offset. An enum is an `i32` tag, the number of its variant in the order they're declared (`Circle` 0, `Rect` 1, `Empty` 2), and a slot for each value of its largest variant: a `Shape` is the three parameters `$s_tag`, `$s_0` and `$s_1`. `if let` is an `i32.eq` on the tag. A method call is a `call` with the receiver's fields first.
 
 ```ents
 type Point = (x: f32, y: f32)
@@ -196,7 +196,9 @@ func add(a: Point, b: Point) -> Point => Point(a.x + b.x, a.y + b.y)
   (call $add (local.get $p_x) (local.get $p_y) (local.get $p_x) (local.get $p_y)))
 ```
 
-The last `else` of `area` can't run: the chain names every variant. It's there because wasm wants every `if` that gives a value to have an `else`.
+The last `else` of `area` can't run: the chain names every variant. It's there because wasm wants every `if` that gives a value to have an `else`. It can be reached from outside, though: the host passes `area` the tag as a plain `i32`, unchecked, and a tag of 3 or more traps there.
+
+Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
 
 | Write | It compiles to | Cost |
 |---|---|---|
@@ -206,10 +208,10 @@ The last `else` of `area` can't run: the chain names every variant. It's there b
 | `let (lo, hi) = f()`, `(a, b) = (b, a)` | `local.set`s from the stack | free |
 | `item.price` through a `*Item` | `i32.load16_u offset=8`: one load of the field only | one |
 | `type T = extern (...)` | the same loads, at C's aligned offsets | free |
-| an enum value | an `i32` tag and a slot per value of the largest variant ([more](wasm.md#enums)) | free |
-| `if let Circle(r) = s` | `i32.eq` on the tag, an `if`, and `local.set`s for the fields | one |
+| an enum value | an `i32` tag and a slot per value of the largest variant ([more](wasm.md#enums)) | several |
+| `if let Circle(r) = s` | `i32.eq` on the tag, an `if`, and `local.set`s for the fields | several |
 | an `if let` chain naming every variant, as a value | the same, ending in `(else (unreachable))` | check |
-| `a.add(b).scale(2.0)` | `call $add`, then `call $scale` on its results: no struct in memory ([more](wasm.md#functions)) | one |
+| `a.add(b).scale(2.0)` | two calls, `call $add`, then `call $scale` on its results: no struct in memory ([more](wasm.md#functions)) | free |
 
 Next: [comptime](comptime.md).
 

@@ -236,7 +236,7 @@ That's a complete allocator: a bump of a pointer to allocate, and a `defer` to f
 
 ## What it compiles to
 
-A pointer is an `i32` address, and a slice two `i32`s, `_ptr` and `_len`. Reading through one is a wasm `load` and writing a `store`, with the element's size and the field's offset in the instruction. An index is the address plus the index times the size. A proven index is just that; a checked one is an `i32.lt_u` against the length and an `if`, whose `else` is what `??` gives. A range assigned is one `memory.fill` or `memory.copy`, and a copy between two slices first checks that their lengths are equal. `data` is a data segment at its address.
+A pointer is an `i32` address, and a slice two `i32`s, `_ptr` and `_len`. Reading through one is a wasm `load` and writing a `store`, with the element's size and the field's offset in the instruction. An index is the address plus the index times the size. A proven index is just that; a checked one is an `i32.lt_u` against the length and an `if`, whose `else` is what `??` gives. A range assigned is one `memory.copy`, after a check, between slices, that the lengths are equal, or one `memory.fill` where every byte of the value is the same (0 on any type, `0xffffffff` on `u32`s). Any other fill, such as 1 on a `[]mut u32`, is a loop of stores the compiler writes. `data` is a data segment at its address.
 
 ```ents
 data palette = [0x1d1b18:u32, 0x4a37a6, 0x9c6f12, 0xfbfaf6]
@@ -295,6 +295,8 @@ export func copy(d: []mut u8, s: []u8) {
 
 The data segment leaves out the last byte, a zero, as fresh memory is zero already. Because `bump`, `at`, `clear` and `copy` are exported and take pointers, each also gets an `%entry` function that checks, once, that what the host gave is in memory ([more](wasm.md#the-module)).
 
+Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
+
 | Write | It compiles to | Cost |
 |---|---|---|
 | `data primes = [2:u32, 3, 5]` | `(data (i32.const 8) "...")`, and `primes` is the constant 8 | free |
@@ -303,8 +305,10 @@ The data segment leaves out the last byte, a zero, as fresh memory is zero alrea
 | `palette[i % 4]`, `counts[b]` with `b: u8` | the address arithmetic and a load: the range proves the index ([more](wasm.md#indexes-proven-or-checked)) | one |
 | `xs[i] ?? 0`, `if let x = xs[i]` | an `i32.lt_u` against the length and an `if` | check |
 | `xs[a..b]` | the pointer plus `a`, and `b - a`, after checking `a <= b <= len` ([more](wasm.md#ranges)) | check |
-| `xs[..]`, `xs[..n]` with a proven `n` | the same two values, no check | free |
+| `xs[..]`, and `p[..n]` of a `*[N]T` with `n: u32#(N+1)` | the address and the length as they are, no check | free |
+| `xs[..n]` on a slice | a `?[]T`, checked: even after `if n <= xs.len` | check |
 | `b[..] = 0` | `memory.fill` ([more](wasm.md#copying-and-filling)) | one |
+| `w[..] = 1` on a `[]mut u32` | a store loop: the bytes of 1 aren't all the same | several |
 | `d[..] = s` | a check that the lengths are equal, then `memory.copy` | check |
 | `for &item in menu` | a pointer that steps by the element's size, no copy | several |
 | `?*T` | the same `i32`, 0 for none: `if let` is an `if` on it | free |

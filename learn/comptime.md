@@ -141,15 +141,17 @@ export func two(a: i32) -> i32 => apply(a, inc)
 
 `a[n - 1]` in `$first<3>` is an index of 2, known to be in the array: no check. An unoptimized build leaves the `i32.mul` of two constants; a release build folds it.
 
+Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
+
 | Write | It compiles to | Cost |
 |---|---|---|
 | `func larger(comptime T: ord, ...)`, called with `u32` and `f64` | `$larger<u32>` and `$larger<f64>`, each with its own `gt` ([more](wasm.md#generics-are-one-function-per-instance)) | free |
-| `larger(a, b)` | `call $larger<u32>` | one |
+| `larger(a, b)` | `call $larger<u32>` | free |
 | a generic nothing calls | nothing in the module | free |
 | `comptime n: u32`, `a: *[n]f32` | `n` as an `i32.const`, and indexes below `n` with no check | free |
-| `comptime f: (T) -> T`, `f(a)` | `call $inc`: no table, no `call_indirect` ([more](wasm.md#functions-given-at-compile-time-are-direct-calls)) | one |
+| `comptime f: (T) -> T`, `f(a)` | `call $inc`: no table, no `call_indirect` ([more](wasm.md#functions-given-at-compile-time-are-direct-calls)) | free |
 | `Pair(f32, u8)`, `Vec(T)` | the struct's fields, as any struct of those types | free |
-| `x to T` in a generic | the conversion `T` needs in each copy, or nothing | one |
+| `x to T` in a generic, with `T: int` or `T: float` | the conversion each copy's type needs, or nothing | one |
 
 Next: [modules and the host](modules.md).
 

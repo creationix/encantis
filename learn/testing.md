@@ -132,12 +132,14 @@ test "clamp" {
 
 `min` and `max` of integers are each a comparison and a `select`, with no branch.
 
+Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
+
 | Write | It compiles to | Cost |
 |---|---|---|
 | `test "name" { ... }` | nothing in a normal build; `$__test1`, exported, in a test build | free |
 | `assert c` in a test | `(if (i32.eqz c) (then (call $__assert_fail (i32.const offset)) (unreachable)))` | check |
 | `assert c` in ordinary code | `(if (i32.eqz c) (then (unreachable)))` ([more](wasm.md#what-adds-a-check)) | check |
-| `min(a, b)`, `max(a, b)` of integers | a comparison and a `select` ([more](wasm.md#builtins)) | one |
+| `min(a, b)`, `max(a, b)` of integers | a comparison and a `select` ([more](wasm.md#builtins)) | several |
 | `-O`, `--release` | binaryen's passes: unused functions, and spare locals and blocks, removed | free |
 
 That's the language. From here, [the reference](../docs/encantis.md) has every detail, the [examples](../examples/) show it at work, and the [devlog](../devlog/) says where it's going.

@@ -143,12 +143,14 @@ export "elapsed" func since(start: f64) -> f64 => now() - start
 
 `"hi\n"` is three bytes at address 8, so the slice given to `log` is the two constants 8 and 3.
 
+Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
+
 | Write | It compiles to | Cost |
 |---|---|---|
 | `import "env" "log" func log(msg: []u8)` | `(import "env" "log" (func $log (param i32 i32)))` ([more](wasm.md#the-module)) | free |
 | `import "./util" (...)` | nothing: `util`'s functions are in the same module | free |
 | `export func f`, `export "name" func f` | `(export "f" (func $f))`, `(export "name" (func $f))` | free |
-| an export that takes a pointer or a slice | an `%entry` function that checks it once, then calls `f` | check |
+| an export that takes a pointer or a slice | an `%entry` function that checks it once, then calls `f`; none for a `?[*]T` or `?*[!]T`, which has nothing to check | check |
 | an import that returns a pointer or a slice | a function around it that checks the result | check |
 | `export memory` | `(memory (export "memory") 1)` | free |
 | `global ticks: u32 = 0` | `(global $ticks (mut i32) (i32.const 0))`, read with `global.get` | free |

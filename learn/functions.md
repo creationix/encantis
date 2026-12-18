@@ -197,15 +197,18 @@ export func sum(xs: []u32) -> u32 {
 }
 ```
 
+Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
+
 | Write | It compiles to | Cost |
 |---|---|---|
 | `func f(p: Point, s: []u8)` | `(param $p_x f32) (param $p_y f32) (param $s_ptr i32) (param $s_len i32)` ([more](wasm.md#types-are-wasm-values)) | free |
 | `-> (q: u32, r: u32)` | `(result i32 i32)`: two values on the stack, no memory | free |
 | `-> (total: u32)`, assigned, then the end of the body | a local and a `local.get` at the end, as `return total` | free |
-| `f(x)`, `x.f()` | `call $f` ([more](wasm.md#functions)) | one |
+| `f(x)`, `x.f()` | `call $f`, as written by hand ([more](wasm.md#functions)) | free |
 | a nested function that changes `n` | `call` with `n` as a parameter, then `local.set $n` from its result | several |
 | `return x when c` | `(if c (then x (return)))` | one |
-| `export func f` | `(export "f" (func $f))`, through an `%entry` check where `f` takes a pointer or slice ([more](wasm.md#the-module)) | free |
+| `export func f` | `(export "f" (func $f))` | free |
+| an export that takes a pointer or a slice | an `%entry` function that checks it once, then calls `f`; none for a `?[*]T` or `?*[!]T`, which has nothing to check ([more](wasm.md#the-module)) | check |
 | a function nothing calls | still in the module, until `-O` or `--release` removes it | free |
 
 Next: [memory, pointers and slices](memory.md).

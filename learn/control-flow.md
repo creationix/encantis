@@ -236,10 +236,12 @@ export func squares(n: u32) -> u32 {
 
 The swap in `gcd` puts both new values on wasm's stack and then sets the two locals: no temporary. An unoptimized build tests `b != 0` with an `i32.ne` and an `i32.eqz`, and ends each function in an `unreachable` that never runs; a release build trims both.
 
+Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
+
 | Write | It compiles to | Cost |
 |---|---|---|
 | `if c { } elif d { } else { }` | `(if c (then ...) (else (if d ...)))` | one |
-| `if c { a } else { b }` as a value | `(if (result i32) ...)`: never a `select`, so only one branch runs | one |
+| `if c { a } else { b }` as a value | `(if (result i32) ...)`, so only one branch runs; `--release` may make it a `select` where both branches are plain values | several |
 | `while c { }` | `(block $break (loop $continue (br_if $break (i32.eqz c)) ... (br $continue)))` ([more](wasm.md#control-flow)) | several |
 | `for i in n { }` | a test of `n`, then a `loop` that steps `i` and branches back while `i < n` ([more](wasm.md#loops)) | several |
 | `for x in xs { }` | a `loop` that loads each element through a pointer and counts down the elements left | several |

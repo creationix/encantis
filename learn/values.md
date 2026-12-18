@@ -165,7 +165,7 @@ A variable lives in a WebAssembly local, never in memory. `global` declares one 
 
 ## What it compiles to
 
-Each number type is a wasm value: every integer up to 32 bits and `bool` an `i32`, `u64` and `i64` an `i64`, the floats `f32` and `f64`. A variable is a wasm local (`local.get`, `local.set`), and its type picks each instruction: `+` on two `u16`s widened to `u64` is an `i64.extend_i32_u` and an `i64.add`, and `to f32` of a `u8` is `f32.convert_i32_u`. A `let` with no value is a local with no store: wasm locals start at 0, and the compiler has already proven that `digit` is assigned before it's read.
+Each number type is a wasm value: every integer up to 32 bits and `bool` an `i32`, `u64` and `i64` an `i64`, the floats `f32` and `f64`. A variable is a wasm local (`local.get`, `local.set`), and its operands' types pick each instruction: `small + big`, a `u16` and a `u64`, widens `small` with `i64.extend_i32_u` and adds with `i64.add`, and `to f32` of a `u8` is `f32.convert_i32_u`. Two `u16`s add as `u16`s, in an `i32`, even where a `u64` is wanted: `65535 + 1` is 0. Widen an operand first, `a as u64 + b`, to get 65536. A `let` with no value is a local with no store: wasm locals start at 0, and the compiler has already proven that `digit` is assigned before it's read.
 
 ```ents
 export func average(a: u8, b: u8) -> f32 => (a to f32 + b to f32) / 2.0
@@ -208,6 +208,8 @@ export func leading_digit(n: u32) -> u32 {
   (unreachable))
 ```
 
+Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
+
 | Write | It compiles to | Cost |
 |---|---|---|
 | `let total: u32 = 0` | a `(local $total i32)` and a `local.set` | one |
@@ -215,7 +217,8 @@ export func leading_digit(n: u32) -> u32 {
 | `a + b` on two `u8`s | `i32.add`, then `i32.and 255` where the sum is read ([more](wasm.md#narrow-integers-are-normalized-where-theyre-read)) | several |
 | `a / b` on `i32`, on `u32` | `i32.div_s`, `i32.div_u`: the type picks the sign ([more](wasm.md#operators-pick-the-instruction)) | one |
 | `small + big`, a `u16` widened to `u64` | `i64.extend_i32_u`, then `i64.add` | one |
-| `x as u8`, `x as i32` | a view: the mask where read, or nothing ([more](wasm.md#conversions)) | free |
+| `x as i32` on a `u32` | nothing: the same bits ([more](wasm.md#conversions)) | free |
+| `x as u8` on a `u32` | the low byte: `i32.and 255` where it's read | several |
 | `n to f32`, `big to u32`, `d to f32` | `f32.convert_i32_u`, `i32.wrap_i64`, `f32.demote_f64` | one |
 | `f to i32` | `i32.trunc_f64_s`, which traps on NaN or out of range | check |
 | `f within i32`, `f asbits u64` | `i32.trunc_sat_f64_s`, `i64.reinterpret_f64` | one |
