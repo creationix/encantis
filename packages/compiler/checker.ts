@@ -4861,8 +4861,8 @@ class CheckContext {
     const target = unwrap(this.resolvedFirst(stmt.span.start, targetType, `use '${stmt.op}' on`))
     // A variable of a type parameter: as its operator does (paramOperands)
     if (target.kind === 'param') {
-      const needed: TypeClass = ['+', '-', '*', '/'].includes(op) ? 'num' : 'int'
-      if (!inClass(target, needed)) {
+      const needed = operatorRequirement(op)
+      if (!meetsRequirement(target, needed)) {
         this.error(stmt.span.start, classNeeded(`'${stmt.op}'`, target, needed))
         this.inferExpr(stmt.value)
         return
@@ -7877,16 +7877,15 @@ class CheckContext {
     fixed: ResolvedType | null = null,
   ): ResolvedType {
     // A type parameter is accepted where its classes are what is wanted (8.3)
-    const cls: TypeClass = kind === 'float' ? 'float' : kind === 'integer' ? 'int' : 'num'
+    const cls = kind === 'float' ? 'float' : kind === 'integer' ? 'int' : 'int or float'
     const plainAccepts = kind === 'float' ? isFloat : kind === 'integer' ? isInteger : isNumeric
-    const accepts = (t: ResolvedType) => (unwrap(t).kind === 'param' ? inClass(t, cls) : plainAccepts(t))
     const wanted = kind === 'float' ? 'a float type' : kind === 'integer' ? 'an integer type' : 'a numeric type'
     const types = args.map((arg) => this.inferExpr(arg.value))
     if (kind === 'numeric' && types.every(isLiteralType)) return this.lift(expr, name, types)
     for (const [i, type] of types.entries()) {
       const param = unwrap(type)
       const valid = isLiteralType(type) ? kind !== 'integer' || param.kind === 'comptime_int'
-        : accepts(type)
+        : param.kind === 'param' ? meetsRequirement(param, cls) : plainAccepts(type)
       if (!valid) {
         this.error(args[i].value.span.start, param.kind === 'param' ? classNeeded(name, param, cls) : `${name} requires ${wanted}, got ${typeToString(type)}${kind === 'float' && isInteger(type) ? ': write a cast' : ''}`)
         return RECOVERY
@@ -8029,7 +8028,7 @@ class CheckContext {
     const otherExpr = onLeft ? expr.right : expr.left
     const param = unwrap(paramSide) as ParamRT
     const other = unwrap(otherSide)
-    const needed: TypeClass = op === '==' || op === '!=' ? 'eq' : comparison ? 'ord' : ['+', '-', '*', '/'].includes(op) ? 'num' : 'int'
+    const needed = operatorRequirement(op)
     const result = comparison ? primitive('bool') : paramSide
     if (SHIFT_OPS.has(op) && onLeft && (other.kind === 'param' ? inClass(other, 'int') : isLiteralType(other) || isInteger(other))) {
       if (!inClass(param, 'int')) {
@@ -8043,7 +8042,7 @@ class CheckContext {
       return this.checkShiftCount(expr.span.start, otherExpr, other, param) ? paramSide : RECOVERY
     }
     // What the class gives first: x + n is no + of a T that may be no number
-    if (!inClass(param, needed) && (other.kind === 'param' || isLiteralType(other))) {
+    if (!meetsRequirement(param, needed) && (other.kind === 'param' || isLiteralType(other))) {
       this.error(expr.span.start, classNeeded(`'${op}'`, param, needed))
       return comparison ? result : RECOVERY
     }
@@ -8063,17 +8062,13 @@ class CheckContext {
       this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: a value of the type parameter ${param.name} meets one of ${param.name} or a constant`)
       return comparison ? result : RECOVERY
     }
-    if (!inClass(param, needed)) {
-      this.error(expr.span.start, classNeeded(`'${op}'`, param, needed))
-      return comparison ? result : RECOVERY
-    }
     return this.checkDivisor(op, expr.right, rightType, param) ? result : RECOVERY
   }
 
-  // A unary operator on a value of a type parameter: `-` needs num, `~` int
-  private paramOperand(expr: AST.UnaryExpr, operandType: ResolvedType, needed: TypeClass): ResolvedType {
+  private paramOperand(expr: AST.UnaryExpr, operandType: ResolvedType): ResolvedType {
     const param = unwrap(operandType) as ParamRT
-    if (inClass(param, needed)) return operandType
+    const needed = operatorRequirement(expr.op)
+    if (meetsRequirement(param, needed)) return operandType
     this.error(expr.span.start, classNeeded(`'${expr.op}'`, param, needed))
     return RECOVERY
   }
@@ -8784,7 +8779,7 @@ class CheckContext {
         this.requireBool(expr.operand, operandType, `operand of '!'`)
         return primitive('bool')
       case '-':
-        if (operand.kind === 'param') return this.paramOperand(expr, operandType, 'num')
+        if (operand.kind === 'param') return this.paramOperand(expr, operandType)
         // A negated constant is its exact value: -128 is an i8, -(-7) is 7
         if (isLiteralType(operand)) return this.lift(expr, expr.op, [operand])
         if (!isNumeric(operand)) {
@@ -8795,7 +8790,7 @@ class CheckContext {
         // The operand's range doesn't survive: -x of a u32#8 isn't below 8.
         return stripMax(operandType)
       case '~':
-        if (operand.kind === 'param') return this.paramOperand(expr, operandType, 'int')
+        if (operand.kind === 'param') return this.paramOperand(expr, operandType)
         // An exact value too: ~3 is -4 (a u32 0xfffffffc is ~(3:u32))
         if (operand.kind === 'comptime_int') return this.lift(expr, expr.op, [operand])
         if (!isInteger(operand)) {
@@ -13248,7 +13243,7 @@ const NUMBERS_ERRORS = [
 const NO_NUMBERS_ERRORS = [
   /^unknown (identifier|type|function)/,
   /^no (function|field) '/,
-  / needs \w+ to be (num|int|float|eq|ord)\b/,
+  / needs \w+ to be (int|float|eq|ord)\b/,
   /^'[^']+' needs \w+: /,
   /comptime (value|function) parameter/,
   /is already declared/,
@@ -13406,9 +13401,27 @@ function holdsParam(type: ResolvedType): boolean {
   return heldIn(type, (t): t is ParamRT => t.kind === 'param') !== null
 }
 
+// An operation may accept either arithmetic class (reference 8.3).
+type ClassRequirement = TypeClass | 'int or float'
+
+function operatorRequirement(op: string): ClassRequirement {
+  if (op === '==' || op === '!=') return 'eq'
+  if (COMPARISON_OPS.has(op)) return 'ord'
+  return ['+', '-', '*', '/'].includes(op) ? 'int or float' : 'int'
+}
+
+function meetsRequirement(param: ParamRT, needed: ClassRequirement): boolean {
+  return needed === 'int or float' ? param.class === 'int' || param.class === 'float' : inClass(param, needed)
+}
+
+function arithmeticHint(name: string): string {
+  return `declare comptime ${name}: int or comptime ${name}: float`
+}
+
 // What a type parameter is told where it lacks the class an operation needs
-function classNeeded(what: string, param: ParamRT, needed: TypeClass): string {
+function classNeeded(what: string, param: ParamRT, needed: ClassRequirement): string {
   const is = param.class ? `, and ${param.name} is ${param.class}` : ''
+  if (needed === 'int or float') return `${what} needs ${param.name} to be ${needed}${is}: ${arithmeticHint(param.name)}`
   const both = including([param.class, needed])
   const fix = both ? `declare comptime ${param.name}: ${both}` : `no type is both ${param.class} and ${needed}`
   return `${what} needs ${param.name} to be ${needed}${is}: ${fix}`
@@ -13416,10 +13429,10 @@ function classNeeded(what: string, param: ParamRT, needed: TypeClass): string {
 
 // What a constant is told where it is no value of some type a type
 // parameter may be: the first such type
-function constantNotOfParam(constant: ResolvedType, param: ParamRT): string {
+function constantNotOfParam(constant: LiteralType, param: ParamRT): string {
   const numbers = classNumbers(param.class)
-  const shown = isLiteralType(constant) ? constant.values.join('|') : typeToString(constant)
-  if (!numbers) return `${shown} is not a value of the type parameter ${param.name}${param.class ? `: ${param.class}` : ''}, which may be no number: declare comptime ${param.name}: ${including([param.class, 'num'])}`
+  const shown = constant.values.join('|')
+  if (!numbers) return `${shown} is not a value of the type parameter ${param.name}${param.class ? `: ${param.class}` : ''}, which may be no number: declare comptime ${param.name}: ${constant.kind === 'comptime_int' ? 'int' : 'float'}`
   const outside = numbers.find((n) => !typeAssignable(n, constant))
   return `${shown} is not a value of every type ${param.name}: ${param.class} may be${outside ? `, such as ${typeToString(outside)}` : ''}`
 }
@@ -14911,7 +14924,7 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
       return null
     }
     const param = (f.kind === 'param' ? f : t) as ParamRT
-    return `${cannot}: a type parameter casts to and from a number where it is num, int or float${classNumbers(param.class) === null ? `: declare comptime ${param.name}: ${including([param.class, 'num'])}` : ''}`
+    return `${cannot}: a type parameter casts to and from a number where it is int or float${classNumbers(param.class) === null ? `: ${arithmeticHint(param.name)}` : ''}`
   }
   // An enum is cast to its own type alone: it is no number, and no number
   // is one of its values.

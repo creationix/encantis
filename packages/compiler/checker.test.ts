@@ -4886,7 +4886,7 @@ describe('a variable with no type written', () => {
     expect(errs('func sh(comptime T: int, comptime U: int, x: T, n: U) -> T {\n let y = x\n y >>= n\n return y\n}\nexport func e(x: u16, n: i8) -> u16 => sh(x, n)')).toEqual([])
     expect(errs('func t(comptime T: int, x: T) -> T => x << (8:u32)')).toEqual([])
     expect(errs('func s(comptime T: int, x: T) -> T {\n let y = x\n y <<= (8:u32)\n return y\n}')).toEqual([])
-    expect(errs('func sh(comptime T: num, x: T, n: u32) -> T => x << n')).toEqual(["'<<' needs T to be int, and T is num: declare comptime T: int"])
+    expect(errs('func sh(comptime T: ord, x: T, n: u32) -> T => x << n')).toEqual(["'<<' needs T to be int, and T is ord: declare comptime T: int"])
   })
 
   test('a compound assignment carries no bound back to what is added', () => {

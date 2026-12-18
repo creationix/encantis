@@ -110,7 +110,7 @@ Encantis {
               | NonemptyListOf<typeClass, "+">    -- classes
 
   // The classes of a type parameter: names only here, not reserved words
-  typeClass = ("num" | "int" | "float" | "eq" | "ord") ~identChar
+  typeClass = ("int" | "float" | "eq" | "ord") ~identChar
 
   FieldList = NonemptyListOf<Field, ",">
 

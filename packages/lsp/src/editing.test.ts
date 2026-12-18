@@ -1096,6 +1096,18 @@ describe('completion', () => {
     return { labels: items.map((i) => i.label), items, signature }
   }
 
+  test('num is an ordinary parameter and the type parameter shows its class', async () => {
+    const s = server()
+    const text = 'func twice(comptime T: float, num: T) -> T => num + num\nexport func f() -> f32 => twice(f32, 1.0)\n'
+    await s.open(uri, text)
+    const at = text.lastIndexOf('num')
+    const items = s.at<CompletionItem[]>('onCompletion', uri, text, at)
+    expect(items.filter(i => i.label === 'num').map(i => i.kind)).toEqual([CompletionItemKind.Variable])
+    const hover = (offset: number) => s.at<{ contents: { value: string } }>('onHover', uri, text, offset).contents.value
+    expect(hover(at)).toContain('num: T')
+    expect(hover(text.indexOf('T:'))).toContain('comptime T: float')
+  })
+
   test('names in a function being written: its own first, then the module, builtins, types and keywords', async () => {
     const { items } = await complete(SHAPES.replace('  return w * h', '  let z = |\n  return w * h'))
     const sorted = [...items].sort((a, b) => (a.sortText ?? '').localeCompare(b.sortText ?? '')).map((i) => i.label)

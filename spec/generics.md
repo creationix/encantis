@@ -484,6 +484,30 @@ f([4], x)
 
 ## Accepted
 
+Both arithmetic classes include `ord` and allow `+`, `-`, `*`, `/`, unary `-`, `abs`, `min` and `max`. Here `num` is an ordinary name.
+
+```ents
+func bounded(comptime T: ord, x: T, limit: T) -> T => if x < limit { x } else { limit }
+func capped_sum(comptime T: int, x: T, y: T) -> T {
+  let limit: T = 127
+  return bounded(x + y, limit)
+}
+func clamp(comptime T: float, x: T, limit: T) -> T => max(-limit, min(x, limit))
+func mean_error(comptime T: float, x: T, y: T) -> T {
+  let num: T = 0.0
+  num += abs(x)
+  num += abs(y)
+  return num / 2.0
+}
+
+test "arithmetic in each class" {
+  assert capped_sum(i8, 3, 5) == 8
+  assert capped_sum(u64, 200, 2) == 127
+  assert clamp(f32, -3.0, 2.0) == -2.0
+  assert bounded(mean_error(f64, -2.0, 6.0), 5.0) == 4.0
+}
+```
+
 A type parameter may stand anywhere in the parameter list. Written out, its argument stands in the same place.
 
 ```ents
@@ -497,7 +521,7 @@ Arguments for one type parameter agree in either order. Literals alone give thei
 
 ```ents
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
-func twice(comptime T: num, a: T) -> T => a + a
+func twice(comptime T: int, a: T) -> T => a + a
 func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
 
 export func mixed(a: u8, b: u32) -> u32 => larger(a, b)
@@ -520,7 +544,7 @@ test "the arguments for a type parameter agree" {
 
 ```ents same-wasm
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
-func twice(comptime T: num, a: T) -> T => a + a
+func twice(comptime T: int, a: T) -> T => a + a
 func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
 
 export func mixed(a: u8, b: u32) -> u32 => larger(u32, a, b)
@@ -684,9 +708,9 @@ So does a slice of rows: `[][2]T` with `T = i32` is a `[][2]i32`, whose elements
 ```ents
 data rows: [][2]i32 = [[7, 1], [3, 4], [5, 6]]
 
-func at(comptime T: num, s: [][2]T, i: u32, j: u32#2) -> T => if let r = &s[i] { r[j] } else { 0 as T }
-func sum(comptime T: num, s: [][2]T) -> T {
-  let t: T = 0 as T
+func at(comptime T: int, s: [][2]T, i: u32, j: u32#2) -> T => if let r = &s[i] { r[j] } else { 0 }
+func sum(comptime T: int, s: [][2]T) -> T {
+  let t: T = 0
   for r in s {
     t += r[0] * r[1]
   }
@@ -924,7 +948,7 @@ func f(a: u32) -> u32 => max(a: a, b: 1)
 A type parameter that no argument mentions. The type the call is used as does not decide it.
 
 ```ents
-func zero(comptime T: num) -> T => 0 as T
+func zero(comptime T: int) -> T => 0
 
 func f() -> u32 {
   let x: u32 = zero()
@@ -1119,6 +1143,22 @@ unknown identifier 'nope'
 
 A generic's body is checked once, where it is declared, for every type its type parameters could be given: a type parameter has what its classes allow, and nothing else.
 
+The comparisons of `ord` do not give arithmetic or numeric builtins.
+
+```ents
+func add(comptime T: ord, x: T) -> T => x + x
+func magnitude(comptime T: ord, x: T) -> T => abs(x)
+func low(comptime T: ord, x: T) -> T => min(x, x)
+func high(comptime T: ord, x: T) -> T => max(x, x)
+```
+
+```errors
+'+' needs T to be int or float, and T is ord: declare comptime T: int or comptime T: float
+abs needs T to be int or float, and T is ord: declare comptime T: int or comptime T: float
+min needs T to be int or float, and T is ord: declare comptime T: int or comptime T: float
+max needs T to be int or float, and T is ord: declare comptime T: int or comptime T: float
+```
+
 An operator the class does not give.
 
 ```ents
@@ -1135,7 +1175,7 @@ A unary operator or a compound assignment the class does not give.
 
 ```ents
 func neg(comptime T: ord, a: T) -> T => -a
-func inv(comptime T: num, a: T) -> T => ~a
+func inv(comptime T: ord, a: T) -> T => ~a
 func not(comptime T: type, a: T) -> bool => !a
 func twice(comptime T: eq, a: T) -> T {
   let b = a
@@ -1150,10 +1190,10 @@ func shift(comptime T: int, a: T) -> T {
 ```
 
 ```errors
-'-' needs T to be num, and T is ord: declare comptime T: num
-'~' needs T to be int, and T is num: declare comptime T: int
+'-' needs T to be int or float, and T is ord: declare comptime T: int or comptime T: float
+'~' needs T to be int, and T is ord: declare comptime T: int
 operand of '!' must be bool, not T
-'+=' needs T to be num, and T is eq: declare comptime T: num
+'+=' needs T to be int or float, and T is eq: declare comptime T: int or comptime T: float
 shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
 ```
 
@@ -1175,15 +1215,19 @@ sqrt needs T to be float, and T is int: no type is both int and float
 A constant that is not a value of every type of the class.
 
 ```ents
-func over(comptime T: num, x: T) -> bool => x > 300
+func over(comptime T: int, x: T) -> bool => x > 128
+func big(comptime T: float) -> T => 3.5e38
+func fraction(comptime T: type) -> T => 0.5
 func half(comptime T: int, x: T) -> T => x * 0.5
 func none_(comptime T: ord, x: T) -> bool => x > 0
 ```
 
 ```errors
-300 is not a value of every type T: num may be, such as i8
+128 is not a value of every type T: int may be, such as i8
+3.5e+38 is not a value of every type T: float may be, such as f32
+0.5 is not a value of the type parameter T, which may be no number: declare comptime T: float
 0.5 is not a value of every type T: int may be, such as i8
-0 is not a value of the type parameter T: ord, which may be no number: declare comptime T: num
+0 is not a value of the type parameter T: ord, which may be no number: declare comptime T: int
 ```
 
 A shift needs an integer count. Division by the literal `0` is an error for every type of the class. Casting the divisor to `T` gives a concrete operand.
@@ -1241,7 +1285,7 @@ export func k(x: u32) -> u32 => d1(5, 3, x) + d2(2048, x) + d3(x) + sh(1, 2, x)
 ```errors
 unknown identifier 'nope'
 mismatched operands for '+': T and U
-'+' needs T to be num: declare comptime T: num
+'+' needs T to be int or float: declare comptime T: int or comptime T: float
 operand of '!' must be bool, not T
 cannot assign T to u32
 ```
@@ -1270,12 +1314,12 @@ func s3(comptime T: int, x: T) -> T {
 func s4(comptime T: int, x: T) -> T => x << ((0x100000000:i64) as T)
 func s5(comptime T: int, x: T) -> T => x / 0:T
 func s6(comptime T: int, x: T) -> T => x / ((0x100000000:i64) as T)
-func s7(comptime T: num, x: T) -> T => x / 0
+func s7(comptime T: float, x: T) -> T => x / 0
 func s8(comptime T: int) -> T => 1 / (0 as T)
 ```
 
 ```errors
-0 is not a value of every type T: num may be, such as f32
+0 is not a value of every type T: float may be, such as f32
 ```
 
 A constant shifted by such a count is an `i32` shift, as with any typed count, whatever it is given to: the constant's type is written.
@@ -1317,7 +1361,7 @@ What the numbers decide is the instance's where a value parameter or a type para
 func a(comptime n: u32, p: *[12 / (n / 3)]u8) -> u32 => p.len
 func b(comptime T: type, p: *[sizeof(T)]u8) -> u32 => p.len
 func c(comptime T: int, p: [*]T) -> [*]T => p + 1
-func g(comptime T: num, comptime n: u32, x: T, p: *[n]u8) -> u8 {
+func g(comptime T: int, comptime n: u32, x: T, p: *[n]u8) -> u8 {
   let z = x + x
   return p[3]
 }
@@ -1357,7 +1401,7 @@ func bits(comptime T: eq, x: T) -> u32 => x as u32
 ```
 
 ```errors
-cannot cast T to u32: a type parameter casts to and from a number where it is num, int or float: declare comptime T: num
+cannot cast T to u32: a type parameter casts to and from a number where it is int or float: declare comptime T: int or comptime T: float
 ```
 
 A name that only the caller has. A generic body sees its own module.
@@ -1382,26 +1426,26 @@ A type parameter names one class. The classes nest, so classes joined with `+` a
 
 ```ents
 func a(comptime T: int + eq, x: T, y: T) -> bool => x % 2 == y
-func b(comptime T: ord + num, x: T) -> T => x
+func b(comptime T: ord + float, x: T) -> T => x
 func c(comptime T: int + int, x: T) -> T => x
 func d(comptime T: int + float, x: T) -> T => x
 ```
 
 ```errors
 a type parameter names one class: write `comptime T: int` (int includes eq)
-a type parameter names one class: write `comptime T: num` (num includes ord)
+a type parameter names one class: write `comptime T: float` (float includes ord)
 a type parameter names one class: write `comptime T: int`
 no type is both int and float
 ```
 
 ## Rejected at the call, by class
 
-A type argument that is not of the classes its parameter declares, written or inferred. A ranged integer and a wide one are no `num`.
+A type argument that is not of the classes its parameter declares, written or inferred. The `int` class excludes ranged and wide integers.
 
 ```ents
 type Pt = (q: i32, r: i32)
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
-func twice(comptime T: num, x: T) -> T => x + x
+func twice(comptime T: int, x: T) -> T => x + x
 func same(comptime T: eq, a: T, b: T) -> bool => a == b
 
 export func f(a: Pt, b: Pt) -> Pt => max(a, b)
@@ -1413,8 +1457,8 @@ export func m(a: (u32, u32)) -> bool => same(a, a)
 
 ```errors
 'max' needs T: ord, and Pt is not ord
-'twice' needs T: num, and u32#8 is not num
-'twice' needs T: num, and u128 is not num
+'twice' needs T: int, and u32#8 is not int
+'twice' needs T: int, and u128 is not int
 'max' needs T: ord, and bool is not ord
 'same' needs T: eq, and (u32, u32) is not eq
 ```
@@ -1432,13 +1476,13 @@ export func e(b: B) -> u32 => b.v
 It is checked once it is declared.
 
 ```ents
-func Box(comptime T: num) -> type => (x: T)
+func Box(comptime T: int) -> type => (x: T)
 type B = Box(Later)
 type Later = bool
 ```
 
 ```errors
-'Box' needs T: num, and Later is not num
+'Box' needs T: int, and Later is not int
 ```
 
 A shift by a count of a type parameter has its value's type, as a shift by any integer count does: a constant shifted takes the type its place gives it, and a value keeps its own; and a terminated array may hold a type parameter.
@@ -2014,7 +2058,7 @@ func swap(comptime T: type, a: Ref(T), b: Ref(T)) {
   a.* = b.*
   b.* = t
 }
-func last(comptime T: num, s: Sl(T)) -> T => s[s.len - 1] ?? 0 as T
+func last(comptime T: int, s: Sl(T)) -> T => s[s.len - 1] ?? 0
 export func f(a: Ref(u32), b: Ref(u32), s: Sl(i16), x: Four(u8), o: Maybe(u64)) -> u64 {
   swap(a, b)
   return a.* as u64 + last(s) as u64 + x[3] as u64 + (if let q = o { q.* } else { 0 })
@@ -2057,8 +2101,8 @@ A type that is called constructs a value: by position, by name in any order, and
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 func Pair(comptime T: type) -> type => (q: T, r: T)
 
-func make(comptime T: num, x: T) -> Pair(T) => Pair(T)(x, x + (1 as T))
-func named(comptime T: num, x: T) -> Pair(T) => Pair(T)(r: x, q: x + (1 as T))
+func make(comptime T: int, x: T) -> Pair(T) => Pair(T)(x, x + 1)
+func named(comptime T: int, x: T) -> Pair(T) => Pair(T)(r: x, q: x + 1)
 func empty(comptime T: type) -> Vec(T) => Vec(T)(cap: 4, ptr: 0 as [*]mut T, len: 0)
 func three(comptime T: type, x: T) -> (T, T, T) => (T, T, T)(x, x, x)
 
@@ -2638,7 +2682,7 @@ Passed on to another generic, by its parameter's name.
 
 ```ents
 func each(comptime T: type, xs: []T, comptime f: (T) -> T) -> T => f(xs.ptr[0])
-func both(comptime T: num, xs: []T, comptime g: (T) -> T) -> T => each(xs, g) + each(T, xs, g)
+func both(comptime T: int, xs: []T, comptime g: (T) -> T) -> T => each(xs, g) + each(T, xs, g)
 func inc(x: u32) -> u32 => x + 1
 
 data nums = [10:u32, 20]
@@ -2941,8 +2985,8 @@ func push(comptime T: type, v: *mut Vec(T), x: T) {
 }
 func get(comptime T: type, v: *Vec(T), i: u32) -> T => v.ptr[i]
 func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[0..v.len]
-func total(comptime T: num, xs: []T) -> T {
-  let sum: T = 0 as T
+func total(comptime T: int, xs: []T) -> T {
+  let sum: T = 0
   for x in xs {
     sum += x
   }
@@ -3157,7 +3201,7 @@ The other errors of `x.f(a)` are those of `f(x, a)`, said of the call as it was 
 
 ```ents
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
-func zero(comptime T: num) -> T => 0 as T
+func zero(comptime T: int) -> T => 0
 func double(n: u32) -> u32 => n * 2
 func nothing() -> u32 => 0
 
@@ -3183,7 +3227,7 @@ argument 2: cannot assign float(1.5) to u32
 What a message suggests writing is in the form the call has.
 
 ```ents
-func make(comptime T: num, n: u32) -> T => n as T
+func make(comptime T: int, n: u32) -> T => n as T
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 func a(x: u32) -> u64 => x.make()
@@ -4174,11 +4218,11 @@ a parameter of type 'type' must be comptime: write 'comptime T: type'
 ```
 
 ```ents
-import "./containers" "clamp" func clamp(comptime T: ord + num, x: T) -> T
+import "./containers" "clamp" func clamp(comptime T: ord + float, x: T) -> T
 ```
 
 ```errors
-a type parameter names one class: write `comptime T: num` (num includes ord)
+a type parameter names one class: write `comptime T: float` (float includes ord)
 ```
 An imported generic's name is unique in its module.
 

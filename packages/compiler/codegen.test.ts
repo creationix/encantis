@@ -5815,17 +5815,17 @@ test "wide" { assert f(200) == 146 }
   // Two tests that import two modules' generics under one name call each
   // their own, also a generic type's
   test('two tests import two modules\' generics under one name', async () => {
-    const a = 'export func pick(comptime T: num, x: T) -> T => x + (1 as T)\nexport func Pair(comptime T: type) -> type => (a: T, b: T)\n'
-    const b = 'export func pick(comptime T: num, x: T) -> T => x + (2 as T)\nexport func Pair(comptime T: type) -> type => (a: T, b: T, c: T)\n'
+    const a = 'export func pick(comptime T: int, x: T) -> T => x + 1\nexport func Pair(comptime T: type) -> type => (a: T, b: T)\n'
+    const b = 'export func pick(comptime T: int, x: T) -> T => x + 2\nexport func Pair(comptime T: type) -> type => (a: T, b: T, c: T)\n'
     expect(await runTests(`
       export func m() -> u32 => 0
       test "a" {
-        import "./a" ( "pick" func f(comptime T: num, x: T) -> T "Pair" func P(comptime T: type) -> type )
+        import "./a" ( "pick" func f(comptime T: int, x: T) -> T "Pair" func P(comptime T: type) -> type )
         let p: P(u32) = (1, 2)
         assert f(u32, p.b) == 3
       }
       test "b" {
-        import "./b" ( "pick" func f(comptime T: num, x: T) -> T "Pair" func P(comptime T: type) -> type )
+        import "./b" ( "pick" func f(comptime T: int, x: T) -> T "Pair" func P(comptime T: type) -> type )
         let p: P(u32) = (1, 2, 3)
         assert f(u32, p.c) == 5
       }

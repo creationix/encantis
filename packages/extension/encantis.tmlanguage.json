@@ -132,7 +132,7 @@
         },
         {
           "comment": "The class of a type parameter, comptime T: int: names only there",
-          "match": "\\b(comptime)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*:\\s*(num|int|float|eq|ord)(?![a-zA-Z0-9_])",
+          "match": "\\b(comptime)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*:\\s*(int|float|eq|ord)(?![a-zA-Z0-9_])",
           "captures": {
             "1": { "name": "storage.type.encantis" },
             "2": { "name": "entity.name.type.encantis" },
