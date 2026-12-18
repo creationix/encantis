@@ -455,8 +455,15 @@ export "a-b" func f1(i: u32#3) -> u32 => i
 | export \`é\` | \`xs[*]\` | memory at argument 0 | 0..5 (\`u32#6\`) | both |
 `)
       expect(readme).toContain('| export global \`level\` | \`level\` | global level | 0..3 (\`u32#4\`) | both |\n')
+      expect(readme).toContain('given 7 traps where 7 comes in')
+      expect(readme).not.toContain('given 7 returns 7')
       const c = await readFile(join(out, 'wasm-rt.h'), 'utf8')
       expect(c).toContain('`encantis lib --checks auto --check-host`')
+      // With no range in the program, the header still says the flag
+      const plain = join(dir, 'plain')
+      await writeFile(join(dir, 'u8.ents'), 'export func f(x: u8) -> u8 => x\n')
+      expect(Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'u8.ents'), '-o', plain, '--check-host']).exitCode).toBe(0)
+      expect(await readFile(join(plain, 'u8-ffi.h'), 'utf8')).toContain('Written by encantis lib --check-host:')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

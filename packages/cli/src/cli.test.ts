@@ -426,6 +426,21 @@ export func clear() {
     }
   }, 60_000)
 
+  // A flag where -o's file name should be is no file name: -o --help writes
+  // no file named --help
+  test('-o takes no flag as its file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+    try {
+      await writeFile(join(dir, 'program.ents'), PROGRAM)
+      const run = Bun.spawnSync([process.execPath, CLI, 'wasm', 'program.ents', '-o', '--help'], { cwd: dir })
+      expect(run.exitCode).toBe(1)
+      expect(run.stderr.toString()).toContain('Error: -o requires an output file')
+      expect(existsSync(join(dir, '--help'))).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
   // binaryen as a preloaded script gives it to the command: not there,
   // refusing the module (it does not validate without multi-value and bulk
   // memory), or throwing (binaryen aborts on memory.fill when asked for bulk
@@ -457,6 +472,19 @@ Bun.plugin({
     expect(optimize.exitCode).toBe(0)
     expect(optimize.stderr).toContain(`Warning: ${missing}; writing the unoptimized module (--strict-opt makes this an error)\n`)
     expect(JSON.parse(optimize.stdout)).toMatchObject({ unoptimized: optimize.written?.length, optimized: null })
+
+    // --size without -o writes nothing, and says it measures
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+    try {
+      await writeFile(join(dir, 'preload.ts'), preload)
+      await writeFile(join(dir, 'program.ents'), PROGRAM)
+      const run = Bun.spawnSync([process.execPath, '--preload', join(dir, 'preload.ts'), CLI, 'wasm', 'program.ents', '-O', '--size'], { cwd: dir })
+      expect(run.exitCode).toBe(0)
+      expect(run.stderr.toString()).toContain('; measuring the unoptimized module')
+      expect(existsSync(join(dir, 'program.wasm'))).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true })
+    }
 
     for (const flags of [['-O', '--strict-opt'], ['--release']]) {
       const strict = await wasm(flags, { preload })

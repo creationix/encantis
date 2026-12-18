@@ -117,13 +117,14 @@ for (let i = 1; i < args.length; i++) {
   if (command === 'run' && inputFile) break
   if (args[i] === '-o') {
     outputFile = args[++i]
-    if (!outputFile) {
+    // (a flag after -o is a missing file name, not the file: -o --help)
+    if (!outputFile || outputFile.startsWith('--')) {
       console.error('Error: -o requires an output file')
       process.exit(1)
     }
   } else if (args[i] === '-s' || args[i] === '--start') {
     startRule = args[++i]
-    if (!startRule) {
+    if (!startRule || startRule.startsWith('-')) {
       console.error('Error: -s/--start requires a rule name')
       process.exit(1)
     }
@@ -405,7 +406,9 @@ switch (command) {
             console.error(`Nothing written: ${optimizeMode === 'release' ? '--release' : '--strict-opt'} does not fall back to the unoptimized module`)
             process.exit(1)
           }
-          console.error(`Warning: ${e.message}; writing the unoptimized module (--strict-opt makes this an error)`)
+          // (--size without -o writes nothing, and only measures it)
+          const measured = command === 'wasm' && sizeReport && !outputFile
+          console.error(`Warning: ${e.message}; ${measured ? 'measuring' : 'writing'} the unoptimized module (--strict-opt makes this an error)`)
         }
       }
 

@@ -415,7 +415,7 @@ pass such a value, ${checkHost ? 'only what the host gives in an argument or a r
   imported global, and what it writes in an exported global. ${trust}
 - The program keeps in its range each result of an export, each argument of an import, and
   what it writes in a global, as long as the host keeps its own: an export
-  \`f(i: u32#6) -> u32#6 => i\` given 7 returns 7.
+  \`f(i: u32#6) -> u32#6 => i\` given 7 ${checkHost ? 'traps where 7 comes in (`--check-host`)' : 'returns 7'}.
 - Both keep what lies in the memory a pointer points to, whichever side gave the pointer, since
   either may write that memory at any time: it is in range while neither writes it out of range.
 
@@ -581,7 +581,10 @@ export function ffiFiles(name: string, header: string, threads = true, hosts: re
     }
   }
   const h = `/* ${n}-ffi.h: the program's exports as plain C functions, for an FFI
- * (dart:ffi, JNI, Swift, ctypes) or C. Written by encantis lib.
+ * (dart:ffi, JNI, Swift, ctypes) or C. Written by encantis lib${checkHost ? ` --check-host:
+ * each value an export is given is checked to be of its type (a u8 at
+ * most 255, a bool 0 or 1, a u32#6 below 6), and a call given one that is
+ * not traps` : ''}.
  *
  * ${n}_ffi_new() makes an instance (NULL if that fails); each export is a
  * function of the instance and the export's own arguments. A call that traps
