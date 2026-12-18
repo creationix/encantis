@@ -261,7 +261,9 @@ func f() -> u32 => light(Hsl(l: 3, h: 1, s: 2)) + pick(Red)
     expect(await refused(def, def.indexOf('scale ='), 'k')).toContain("'k' is already declared: a parameter cannot reuse the name of a def")
     // Two locals of a name in one scope
     expect(await refused(SHAPES, SHAPES.indexOf('w * h'), 'h')).toContain("'h' is already declared")
-    expect(await refused(SHAPES, SHAPES.indexOf('w * h'), 'loop')).toBe("'loop' is a keyword")
+    for (const word of ['loop', 'to', 'within', 'asbits']) {
+      expect(await refused(SHAPES, SHAPES.indexOf('w * h'), word)).toBe(`'${word}' is a keyword: choose another name`)
+    }
     expect(await refused(SHAPES, SHAPES.indexOf('w * h'), 'min')).toBe("'min' is a builtin")
     expect(await refused(SHAPES, SHAPES.indexOf('w * h'), 'u32')).toBe("'u32' is a type")
     expect(await refused(SHAPES, SHAPES.indexOf('Point ='), 'point')).toContain("is not a type's name")
@@ -805,7 +807,7 @@ export func f(s: Shape, x: u8) -> u32 {
   let (t:, s: v) = (t: x, s: 1:u16)
   if let Box(w:, h: tall) = s { return w + tall + t + v }
   elif let Pair(l, r) = s { return (l + r) as u32 }
-  return start as u32 + table[0] as u32
+  return start as u32 + table[0] to u32
 }
 `
     expect(await hinted(source)).toEqual([
@@ -989,7 +991,7 @@ describe('refused values, clashes and left-out declarations in the editor', () =
     const lib = 'file:///ws/lib.ents'
     const use = 'file:///ws/use.ents'
     const libText = 'type Text = u32\nenum Json { None, Number(f64), Text(s: []u8) }\nexport func num(x: f64) -> Json => Number(x)\n'
-    const useText = 'import "./lib.ents" "num" func num(x: f64) -> Json\nexport func val(x: f64) -> u32 => if let None = num(x) { 0 } elif let Number(n) = num(x) { n as u32 } elif let Text(s:) = num(x) { s.len } else { 0 }\n'
+    const useText = 'import "./lib.ents" "num" func num(x: f64) -> Json\nexport func val(x: f64) -> u32 => if let None = num(x) { 0 } elif let Number(n) = num(x) { n to u32 } elif let Text(s:) = num(x) { s.len } else { 0 }\n'
     const files = new Map([[pathOf(lib) as string, libText], [pathOf(use) as string, useText]])
     const s = server({ findFiles: async () => [lib, use], readFile: async (path) => files.get(path) ?? null })
     await s.open(lib, libText)
@@ -1095,6 +1097,15 @@ describe('completion', () => {
     const signature = s.at<SignatureHelp | null>('onSignatureHelp', uri, text, at)
     return { labels: items.map((i) => i.label), items, signature }
   }
+
+  test('conversion keywords are offered everywhere and documented after an operand', async () => {
+    const { items } = await complete(SHAPES.replace('  return w * h', '  return w |'))
+    for (const label of ['as', 'to', 'asbits', 'within']) {
+      expect(items.find(item => item.label === label)?.documentation).toBeTruthy()
+    }
+    const { labels } = await complete(SHAPES.replace('  return w * h', '  return |'))
+    for (const label of ['as', 'to', 'asbits', 'within']) expect(labels).toContain(label)
+  })
 
   test('names in a function being written: its own first, then the module, builtins, types and keywords', async () => {
     const { items } = await complete(SHAPES.replace('  return w * h', '  let z = |\n  return w * h'))

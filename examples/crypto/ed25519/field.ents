@@ -71,17 +71,17 @@ export func fe_mul(f: Fe, g: Fe) -> Fe {
   let t4 = f0:u128 * g4 + f1:u128 * g3 + f2:u128 * g2 + f3:u128 * g1 + f4:u128 * g0
 
   // Carry as fe_carry does, each carry a u64
-  t1 += (t0 >> 51) as u64
-  t2 += (t1 >> 51) as u64
-  t3 += (t2 >> 51) as u64
-  t4 += (t3 >> 51) as u64
-  let h0 = (t0 as u64 & mask51) + (t4 >> 51) as u64 * 19
+  t1 += (t0 >> 51) to u64
+  t2 += (t1 >> 51) to u64
+  t3 += (t2 >> 51) to u64
+  t4 += (t3 >> 51) to u64
+  let h0 = (t0 to u64 & mask51) + (t4 >> 51) to u64 * 19
   return (
     h0 & mask51,
-    (t1 as u64 & mask51) + (h0 >> 51),
-    t2 as u64 & mask51,
-    t3 as u64 & mask51,
-    t4 as u64 & mask51
+    (t1 to u64 & mask51) + (h0 >> 51),
+    t2 to u64 & mask51,
+    t3 to u64 & mask51,
+    t4 to u64 & mask51
   )
 }
 

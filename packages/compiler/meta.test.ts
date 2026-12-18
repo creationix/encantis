@@ -338,7 +338,7 @@ export func f(a: Box(u32), b: Box([]u8)) -> u32 => slot(a, 4, hash_u32) + b.slot
     const program = `func apply(comptime T: type, comptime f: (T) -> T, x: T) -> T => f(x)
 func inc(x: u32) -> u32 => x + 1
 func neg(x: f64) -> f64 => -x
-export func g(a: u32, b: f64) -> f64 => (apply(inc, a) as f64) + apply(neg, b)`
+export func g(a: u32, b: f64) -> f64 => (apply(inc, a) to f64) + apply(neg, b)`
     const built = buildMeta(parse(program).module!, program)
     const at = '0:38'
     const symbol = built.symbols[built.hints[at].symbol ?? -1]

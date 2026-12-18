@@ -27,7 +27,7 @@ export func lets_of(s: Shape, xs: []u16, k: u32) -> u32 {
   if let Box(w:, h: tall) = s { total += w + tall }
   elif let Pair(l, r) = s { total += (l + r) as u16 }
   if let p = &buf[k] { p.* = 3 }
-  return total as u32 + start as u32 + origin + table[0] as u32
+  return total as u32 + start as u32 + origin + table[0] to u32
 }
 
 test "patterns" {

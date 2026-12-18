@@ -99,7 +99,7 @@ type Mixed = (a: u64, b: u8, c: f32)
 
 func widths(x: u8) -> f32 {
   let ms: *[2]Mixed = &[(5, x, 1.5), Mixed(7, 2, 2.5)]
-  return ms[0].a as f32 + ms[0].b + ms[0].c + ms[1].c + ms[1].a as f32   // a u8 widens to f32
+  return ms[0].a to f32 + ms[0].b to f32 + ms[0].c + ms[1].c + ms[1].a to f32
 }
 
 test "its literal fields take the types of the struct's fields" {

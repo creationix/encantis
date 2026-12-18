@@ -58,7 +58,7 @@ These hold today and are not up for change here. They are the constraints any de
 
 1. **Every function signature is written.** Exports become wasm signatures, so a function's parameter and result types are part of its ABI, and today every function declares them. Inference is needed *inside* function bodies.
 2. **Zero cost, little magic** (CLAUDE.md). A type exists only at compile time. Generics are monomorphized: each instance is the function written by hand, byte for byte. No type information exists at run time, and there are no vtables or boxing.
-3. **Widening without casts.** A `u8` is used as a `u32`, an `i32` as an `f64`, a `*mut T` as a `*T`, a `*T` as a `?*T`, and a `*[4]u8` as a `[]u8`. Anything that loses information needs `as`.
+3. **Widening without casts.** A `u8` is used as a `u32`, an `f32` as an `f64`, a `*mut T` as a `*T`, a `*T` as a `?*T`, and a `*[4]u8` as a `[]u8`. Anything that loses information needs an explicit conversion.
 4. **Untyped constants are exact.** `255` is a `u8` and `256` is not. `16777217` is not an `f32`, and untyped constants never overflow (an operator of typed literals is computed in their type and wraps, §5.21).
 5. **Compile-time parameters**, `comptime T: type`, `comptime n: u32` and `comptime f: (T, T) -> bool`, put values into types: `[n]T`, `u32#n`, `*[a + b]u8`.
 6. **Ranged integers**, such as `u32#8`, prove indexes in bounds with no run-time check.
@@ -200,11 +200,11 @@ func half() -> f64 {
 }
 ```
 
-Integer operations give integer results. Under §5.21, `7 / 2` gives the literal type `3`. A float destination requires a cast such as `(7 / 2) as f64` or a float division such as `7.0 / 2.0`.
+Integer operations give integer results. Under §5.21, `7 / 2` gives the literal type `3`. A float destination requires a cast such as `(7 / 2) to f64` or a float division such as `7.0 / 2.0`.
 
 ### 5.2 Widening: subtyping, coercion sites or bounds
 
-Widening is a partial order: `u8 ≤ u16 ≤ u32 ≤ u64`, `u32 ≤ i64`, `i32 ≤ f64`, `*mut T ≤ *T`, `*T ≤ ?*T`, and so on (reference §2.10, "Every Implicit Conversion"). Inference has to say what an unknown type is when values of several types flow into it.
+Widening is a partial order: `u8 ≤ u16 ≤ u32 ≤ u64`, `u32 ≤ i64`, `f32 ≤ f64`, `*mut T ≤ *T`, `*T ≤ ?*T`, and so on (reference §2.10, "Every Implicit Conversion"). Inference has to say what an unknown type is when values of several types flow into it.
 
 **Options:**
 - **W1, coercion only at sites where both types are known.** An unknown target is *unified* with the first type that reaches it (Rust). Simple, but order-dependent: `let v = a_u8; v = b_u16` is refused, while the reverse order is accepted.
@@ -234,11 +234,11 @@ Widening is a partial order: `u8 ≤ u16 ≤ u32 ≤ u64`, `u32 ≤ i64`, `i32 �
 
 **Narrowed after Codex's review (decided).** The conversion table is not a lattice:
 - It isn't transitive: `*[1]u32` converts to `[*]u32`, and `[*]u32` to `*u32`, but `*[1]u32` doesn't convert to `*u32`.
-- Joins aren't unique: `i32` and `u32` both reach `i64` and `f64`, and neither of those is below the other.
+- When integers could widen to floats, `i32` and `u32` both reached `i64` and `f64`. Today only the integer join remains.
 
 So W2 is narrowed to what it's needed for:
 - **Numbers only, in the solver.** A variable's bounds are solved over the integer chains and `f32 ≤ f64`. A join exists only when it is unique, and joining a signed and an unsigned type of one width, or an integer and a float, is an error asking for a cast, as mixed `i32`/`u32` arithmetic is today. A result context never chooses an operand type: an operator works in the type its operands meet at.
-- **Operands meet at one of their own types (§5.14).** The other operand converts to it in one exact step (`u8` to `u32`, `u32` or `i32` to `f64`), so `total as f64 / xs.len` is an `f64` division. The solver never invents a third type: `u32 + i32` is an error, since it would need an `i64`. Integer-to-float conversion happens only there and as a single coercion at a typed site, never as a join of a variable's bounds.
+- **Operands meet at one of their own types (§5.14).** The other operand converts to it in one exact step (`u8` to `u32`, `f32` to `f64`), so `total to f64 / xs.len to f64` is an `f64` division. The solver never invents a third type: `u32 + i32` is an error, since it would need an `i64`. Integer-to-float conversion is explicit.
 - **Upper bounds come only from typed sites:** arguments, returns, typed `let`s and stores into a typed place. An operator's result doesn't flow back into its operands.
 - **Everything else unifies exactly:** structures, pointers and their targets, slices, optionals and function types.
 - **The other conversions** (mutable to const, plain to optional, array to slice, pointer and length to slice) are **single coercions at typed sites**: where a value of a known type meets a known type (an argument, a return, a typed `let`, an assignment, a field), one step of the table applies, never a chain.
@@ -894,7 +894,7 @@ This replaces "a plain pointer is never 0" (§9 rule 5).
 **Decided by the owner on 2026-12-09** ([gaps review](../../review/gaps.md), with ChatGPT's review), after reading all of Monkey Fist against the decisions:
 - **`if let` and `??` on an index with optional elements test the index and then the element** (`iflet-index` B), whether the index is proven or not: `if let p = paths[i]` binds a `[]Pt` from a `[]?[]Pt`, and `paths[i] ?? d` is the element if `i` is in range and it is present. Neither changes meaning with what the prover knows.
 - **No `storable` class** (`storable` A): every type argument can be stored, since linear types are never type arguments.
-- **A type parameter of class `int` or `float` can be cast with `as` to any number type** (`class-cast` A), checked per instance as any cast. The reference says which classes include which.
+- **A conversion of a type parameter of class `int` or `float` must work for every type in its class** (reference §2.10). The reference says which classes include which.
 - **A type parameter names one class; there is no `+`** (2026-12-09, the owner, after PR #424). The classes nest (`int` and `float` inside `ord`, `ord` inside `eq`), so `int + ord` only ever meant `int`. `+` comes back if a class that doesn't nest is added.
 - ~~**A variable that holds only constants takes the type of a typed operand it meets**~~ (2026-12-09, the owner, on PR #437; withdrawn on 2026-12-10 by "types are solved as if written", below, which keeps the operand bound as operands meeting at one type). In `let i = 0; while i < n { i += 1 }` with `n: u32`, `i` is a `u32`, so a loop counter needs no annotation. This is a bound on the variable from an operand, not a flow back from an operator's result, which still never happens.
 - ~~**A variable that holds only constants takes an operand's type only if its values fit it**~~ (withdrawn on 2026-12-10 by "types are solved as if written", below: an inferred type means what the written one would, so no values-fit check) (2026-12-09, the owner, refining the entry above after Fable's review of PR #437). Every constant that flows into it, and every operation on it, must fit the operand's type: negation rules out unsigned types, and `c = c + 1` up to 300 rules out `u8`. Otherwise it takes the default `i32`, and an operand it can't meet is an error that asks for its type. So `let v = 1; v = -v; v < n_u64` and a counter to 300 compared with a `u8` are errors, not silent wraps.
@@ -985,7 +985,7 @@ func mean(xs: []u32) -> f64 {
 - The program means what today's reference says an operator means ("an operator works in the type its own operands meet at"), and needs no annotation.
 - Today it is three errors.
 
-If the author meant a float mean, they write `total as f64 / xs.len`: the operands meet at `f64`, one of their own types (§5.14). Inference doesn't guess that.
+If the author meant a float mean, they write `total to f64 / xs.len to f64`: the operands meet at `f64`, one of their own types (§5.14). Inference doesn't guess that.
 
 By contrast, `twice` in §5.14 returns its accumulator, so the return is an upper bound, and `total` is the `i32` the return accepts.
 
@@ -1005,7 +1005,7 @@ With no overloading (O2), every call names one function, so there is no search.
 9. **Plain pointers have no default,** and pointer-bearing values loaded from memory are checked (§5.12, §9).
 10. **Struct, pointer and slice types unify exactly.** Only numbers widen through the solver; the other conversions are single steps at typed sites (§5.2).
 11. **A proof never changes a type.** An index that isn't proven is an error outside `if let` and `??`, so `let e = names[i]`, binding an optional element for later, becomes `if let` or `??` (§5.14).
-12. **Operands meet at one of their own types.** `u32 + i32` needs a cast and `u32 / f64` works directly (§5.21).
+12. **Operands meet at one of their own types.** `u32 + i32` needs a cast and `u32 / f64` needs an explicit conversion (§5.21).
 13. **A literal in a generic must fit every type of its class** (§5.14).
 14. **Removed by the audit** ([audit.md](audit.md)), as far as types go: host types; integer constants as plain pointers (only `as` makes an address); `[NxM]T`, `[_]T` and `.wid`; `i128`, `i256` and `i512`; declarations with no value. `*[!]T` and `*[#]T` came back in smaller forms (§5.16).
 

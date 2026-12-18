@@ -407,9 +407,12 @@ export interface UnaryExpr extends BaseNode {
 
 export type UnaryOp = '-' | '~' | '!' | '&'
 
-// expr as type (runtime cast)
+export type Conversion = 'as' | 'to' | 'asbits' | 'within'
+
 export interface CastExpr extends BaseNode {
   kind: 'CastExpr'
+  op: Conversion
+  opSpan: Span
   expr: Expr
   type: Type
 }

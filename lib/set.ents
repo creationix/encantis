@@ -92,7 +92,7 @@ export func hash_u32(k: u32) -> u32 {
 }
 export func eq_u32(a: u32, b: u32) -> bool => a == b
 
-export func hash_u64(k: u64) -> u32 => hash_u32(((k >> 32) as u32) * 0x01000193 ^ (k as u32))
+export func hash_u64(k: u64) -> u32 => hash_u32(((k >> 32) as u32) * 0x01000193 ^ (k to u32))
 export func eq_u64(a: u64, b: u64) -> bool => a == b
 
 export func hash_i32(k: i32) -> u32 => hash_u32(k as u32)

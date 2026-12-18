@@ -91,7 +91,7 @@ export func sha1(input: []u8, output: *mut [20]u8) {
   }
   let bits = input.len:u64 * 8
   store_be32(pad_block, block_size - 8, (bits >> 32) as u32)
-  store_be32(pad_block, block_size - 4, bits as u32)
+  store_be32(pad_block, block_size - 4, bits to u32)
   compress(pad_block)
 
   for i in state.len {
