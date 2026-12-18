@@ -1614,6 +1614,78 @@ func g(d: [*]mut u32) { d[..1073741823] = 0 }`)
     expect(wat).not.toContain('unreachable')
   })
 
+  // #620: a count its range or an array's length bounds can't pass 32 bits
+  const LORDS = `type Lord = (a: i32, b: i32)
+type Header = (players: u32#8, turn: u32)
+data arena = mut [0:i32; 64]
+data words = mut [0:u32; 16]
+func lords() -> [*]mut Lord => view(Lord, (arena as [*]mut i32) + 8)
+`
+  test('a count its range or an array bounds tests no bytes', () => {
+    const wat = modWat(`${LORDS}
+func ranged(n: u32#8) {
+  let all = lords()
+  all[..n] = (0, 0)
+}
+func masked(n: u32) {
+  let all = lords()
+  all[..n & 7] = (0, 0)
+}
+func field(h: *Header) {
+  let all = lords()
+  all[..h.players] = (0, 0)
+}
+func looped() {
+  let all = lords()
+  for i in 8 { all[..i] = (0, 0) }
+}
+func copied(n: u32#8, s: [*]Lord) {
+  let all = lords()
+  all[..n] = s[..n]
+}
+func array(n: u32) { words[..n] = 0 }
+func largest(d: [*]mut Lord, n: u32#536870912) { d[..n] = (0, 0) }`)
+    expect(wat).not.toMatch(/i32\.le_u \(local\.get \$[\w]+\) \(i32\.const (536870911|1073741823)\)/)
+  })
+
+  test('a count nothing bounds below the limit still tests its bytes', () => {
+    const limit = /i32\.le_u \(local\.get \$[\w]+\) \(i32\.const 536870911\)/
+    const tested = (code: string) => expect(modWat(`${LORDS}\n${code}`)).toMatch(limit)
+    tested('func plain(d: [*]mut Lord, n: u32) { d[..n] = (0, 0) }')
+    tested('func past(d: [*]mut Lord, n: u32#536870913) { d[..n] = (0, 0) }')
+    // A start can pass the end of a many-pointer's range, and the count wrap
+    tested('func started(d: [*]mut Lord, i: u32, n: u32#8) { d[i..n] = (0, 0) }')
+    tested('func whole(d: []mut Lord) { d[..] = (0, 0) }')
+  })
+
+  test('a fill or copy of a ranged count writes its elements', async () => {
+    const e = await run(`${LORDS}
+export func clear(n: u32#8) {
+  let all = lords()
+  all[..n] = (0, 0)
+}
+export func mark(n: u32) {
+  let all = lords()
+  all[..n & 7] = (-1, -1)
+}
+export func copy(n: u32#8) {
+  let all = lords()
+  all[..n] = (arena as [*]Lord)[..n]
+}
+export func words_to(n: u32) { words[..n] = 0xffffffff }
+export func word(i: u32#16) -> u32 => words[i]
+export func at(i: u32#64) -> i32 => arena[i]`)
+    e.mark(15)                                      // 7 lords: arena[8..22]
+    expect([e.at(7), e.at(8), e.at(21), e.at(22)]).toEqual([0, -1, -1, 0])
+    e.copy(2)                                       // arena[0..4], zeros, to arena[8..12]
+    expect([e.at(11), e.at(12)]).toEqual([0, -1])
+    e.clear(3)                                      // 3 lords: arena[8..14]
+    expect([e.at(13), e.at(14), e.at(21)]).toEqual([0, -1, -1])
+    e.words_to(5)
+    expect([e.word(4), e.word(5)]).toEqual([-1, 0])
+    expect(() => e.words_to(17)).toThrow()
+  })
+
   test('a constant range inside a range the checker does not count is still tested', async () => {
     const e = await run(`func copy_into(d: [*]mut u32, s: []u32) { d[..1073741824][..] = s }
 export func copy(s: []u32) { copy_into(64 as [*]mut u32, s) }`)
