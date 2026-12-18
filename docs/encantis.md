@@ -5130,7 +5130,7 @@ A `let` declares a variable of a function; a `global` declares a variable of the
 | `(a, b) = v`, `(x:, y:) = v` | without `let`: assigns variables that exist, with the same patterns ([4.5](#assigning-several-variables)) |
 | `global x: T = v`, `global x = v` | a variable of the module |
 
-**Every local has a type at its declaration and a value before its first read.** Write the type, give a value from which the compiler can infer it, or do both. With just the type, each path that reaches a read must first assign the variable. This is checked at compile time. There is no default value, run-time flag or extra storage. A global still needs an initializer.
+**Every local has a type at its declaration and a value before its first read.** Write the type, give a value from which the compiler can infer it, or do both. With just the type, each path that reaches a read must first assign the variable. This is checked at compile time, and a variable that may be unassigned is said once, at its first such read: the later reads are the same mistake. A declaration without a value declares one name: `let (p, q): (u32, u32)` is `a declaration without a value needs one variable name`; declare each, `let p: u32` and `let q: u32`. There is no default value, run-time flag or extra storage. A global still needs an initializer.
 
 A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.4](#64-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`), and so are fewer (`let (a, b) = (1, 2, 3)` is `tuple has 3 fields, but pattern has 2`). A named part binds a plain name, not a pattern. Several names are written in parentheses: `let a, b = v` is a syntax error, `a let takes several names in parentheses: let (a, b) = v`. A variable a `let` declares can be assigned, and there is no `let mut`: `let mut x = 0` is a syntax error, `there is no 'let mut': every let can be assigned; remove 'mut'`, and so is `mut` before a name in a pattern or a parameter list (`there is no 'mut' before a name: every variable can be assigned; remove 'mut'`). A loop's variable is read-only, and `for mut i in n` is `a loop variable is read-only and takes no 'mut': remove it, and copy the variable into a let to change it` ([Loop Variables](#loop-variables)). A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
 
@@ -5189,6 +5189,16 @@ func f() -> u32 {
 
 ```errors
 'y' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func pair() {
+  let (p, q): (u32, u32)
+}
+```
+
+```errors
+a declaration without a value needs one variable name
 ```
 
 ```ents
@@ -5682,7 +5692,7 @@ func address() {
 
 <!-- spec:end -->
 
-After an `if` chain, a variable is assigned if it is assigned on every path that continues. Without an `else` there is a path past all the branches, unless the `if let` chain covers every variant. A path that returns, traps (`unreachable` or `assert false`), or loops forever never reaches the next statement. A `while` or `for` body may run zero times. A `loop` can end only at a `break` that leaves it, so every such break counts. A `continue` starts the next pass. A `do` ends at its end and at each `break` that leaves it, unnamed or by its name from inside loops and dos in it: a variable is assigned after a `do` where it is assigned on every path that reaches the `do`'s end, by falling off its body or by one of those breaks ([`do` and Labels](#do-and-labels)). A named `break` out of a loop is a path out of that loop too, and does not reach the statement after it.
+After an `if` chain, a variable is assigned if it is assigned on every path that continues. Without an `else` there is a path past all the branches, unless the `if let` chain covers every variant. A path that returns, traps, or loops forever never reaches the next statement. It traps at `unreachable`, at `assert false`, and at an operation the compiler knows always traps: an integer `/`, `%`, `/=` or `%=` by a constant zero of a type (`n / 0:u32`; an untyped `0` there is an error), and a `to` of a constant float to an integer that cannot hold it (`(5.0e9:f64) to u32`). A `while` or `for` body may run zero times. A `loop` can end only at a `break` that leaves it, so every such break counts. A `continue` starts the next pass. A `do` ends at its end and at each `break` that leaves it, unnamed or by its name from inside loops and dos in it: a variable is assigned after a `do` where it is assigned on every path that reaches the `do`'s end, by falling off its body or by one of those breaks ([`do` and Labels](#do-and-labels)). A named `break` out of a loop is a path out of that loop too, and does not reach the statement after it.
 
 <!-- spec:begin compile -->
 
@@ -5702,6 +5712,8 @@ func choose(n: u32) -> u32 {
   elif n == 1 { x = 8 }
   elif n == 2 { assert false }
   elif n == 4 { unreachable }
+  elif n == 5 { n / 0:u32 }      // always traps
+  elif n == 6 { let t = (5.0e9:f64) to u32 }
   else { x = 9 }
   return x
 }
@@ -5768,6 +5780,21 @@ func incomplete(c: bool) {
     r = 1
   }
   assert r == 1
+  assert x + r == 2              // x and r are said once each
+}
+
+func captured() -> u32 {
+  let x: u32
+  func put() { x = 5 }           // put takes x where it is declared
+  put()
+  return x
+}
+
+func named(n: u32) -> u32 {
+  let x: u32
+  let unreachable = 5            // a name now, which ends no path
+  if n == 0 { unreachable } else { x = 1 }
+  return x
 }
 ```
 
@@ -5777,6 +5804,8 @@ func incomplete(c: bool) {
 'z' may be unassigned here
 'last' may be unassigned here
 'r' may be unassigned here
+'x' may be unassigned here: a nested function captures it where the function is declared, so assign it before that
+'x' may be unassigned here: assign it on every path before reading it
 ```
 
 <!-- spec:end -->
@@ -5997,6 +6026,9 @@ func g(comptime T: type, x: T) -> u32 {
   let x = 1
   return 0
 }
+func divide(n: u32, d: u32) -> (q: u32) {
+  let q = n / d                  // q is a result: assign it
+}
 ```
 
 ```errors
@@ -6007,6 +6039,7 @@ func g(comptime T: type, x: T) -> u32 {
 'count' is already declared in this scope (first declared at 8:8)
 'helper' is already declared in test "t": a nested function's name is its own in the whole test that declares it (first declared at 19:8)
 'x' is already declared in this scope (first declared at 22:26)
+'q' is already declared in this scope (first declared at 26:33): 'q' is a named result; assign it, q = …
 ```
 
 <!-- spec:end -->
@@ -14087,7 +14120,7 @@ writing to an element needs an index known to be in range
 
 ### 9.7 Traps
 
-A trap stops the program where it is. The statement `unreachable` traps immediately and compiles to the WebAssembly instruction of that name. An existing declaration of the name takes precedence. The call that the host made into the module ends at once with an error (a `WebAssembly.RuntimeError` in JavaScript); nothing more of the module runs for it, not even a deferred call ([5.3](#53-control-statements)), and nothing in the language catches it. What the call wrote to memory and to globals before the trap stays written, so a host that calls the module again after a trap finds it as the trap left it.
+A trap stops the program where it is. The statement `unreachable` traps immediately and compiles to the WebAssembly instruction of that name. An existing declaration of the name takes precedence: after `let unreachable = 5`, `unreachable` is that variable, which neither traps nor ends a path for definite assignment ([3.3](#33-variables)). The call that the host made into the module ends at once with an error (a `WebAssembly.RuntimeError` in JavaScript); nothing more of the module runs for it, not even a deferred call ([5.3](#53-control-statements)), and nothing in the language catches it. What the call wrote to memory and to globals before the trap stays written, so a host that calls the module again after a trap finds it as the trap left it.
 
 These trap:
 

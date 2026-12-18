@@ -4704,7 +4704,8 @@ function funcToWatOnce(
   // exit like an explicit return of those variables in a lifted function.
   let epilogue = ctx.writesBack
   if (decl.body.kind === 'Block' && returnTypes.length > 0) {
-    epilogue = ownReturnTypes.length && !implicit ? '(unreachable)' : `${ctx.writesBack} (return)\n  (unreachable)`
+    // The named results the body ends with fall through, with no return (#605)
+    epilogue = ownReturnTypes.length && !implicit ? '(unreachable)' : implicit ? ctx.writesBack : `${ctx.writesBack} (return)\n  (unreachable)`
   }
 
   // What a host passes is checked where it comes in, in the function it

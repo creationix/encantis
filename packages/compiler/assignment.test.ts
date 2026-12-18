@@ -15,11 +15,38 @@ test('report a read at the name and a missing result at the exit', () => {
     const source = `func f() { let x: u32\n ${read}\n x = 2 }`
     expect(errors(source)).toEqual([{
       offset: source.indexOf(read) + read.lastIndexOf('x'),
-      message: "'x' may be unassigned here: assign it on every path before reading it",
+      message: read.startsWith('func') ? "'x' may be unassigned here: a nested function captures it where the function is declared, so assign it before that"
+        : "'x' may be unassigned here: assign it on every path before reading it",
     }])
   }
+  // Once for each variable: the end of the block reads b again (#605)
   const source = 'func f(c: bool) -> (a: u32, b: u32) { a = 1\n return when c\n }'
-  expect(errors(source).map(e => e.offset)).toEqual([source.indexOf('return'), source.indexOf('}')])
+  expect(errors(source).map(e => e.offset)).toEqual([source.indexOf('return')])
+})
+
+test('a variable that may be unassigned is said once, and a refused declaration adds nothing (#605)', () => {
+  const messages = (source: string) => errors(source).map(e => e.message)
+  const read = (x: string) => `'${x}' may be unassigned here: assign it on every path before reading it`
+  expect(messages('func f(k: bool) -> u32 {\n let x: u32\n if k { x = 1 }\n let y = x + x\n return x\n}')).toEqual([read('x')])
+  expect(messages('func f() -> u32 {\n let arr: [2]u32\n arr[0] = 1\n return arr[0]\n}')).toEqual(["'arr' may be unassigned here: assign the whole variable before writing a part"])
+  // Declared again, it is said again
+  expect(messages('func f(k: bool) {\n if k { let x: u32\n let a = x }\n else { let x: u32\n let b = x }\n}')).toEqual([read('x'), read('x')])
+  // A let of a result's name is refused: the result is not said to be unassigned
+  expect(messages('func f(n: u32, d: u32) -> (q: u32) {\n let q = n / d\n}')).toEqual(["'q' is already declared in this scope (first declared at 1:28): 'q' is a named result; assign it, q = …"])
+  // nor is a result refused a parameter's name
+  expect(messages('func f(n: u32) -> (n: u32, m: u32) {\n m = n\n}')).toEqual(["result 'n' is already a parameter"])
+})
+
+test('a capture by a nested function says where it is taken (#605)', () => {
+  expect(errors('func f() -> u32 {\n let x: u32\n func put() { x = 5 }\n put()\n return x\n}').map(e => e.message)).toEqual([
+    "'x' may be unassigned here: a nested function captures it where the function is declared, so assign it before that",
+  ])
+})
+
+test('a name unreachable ends no path (#605)', () => {
+  expect(errors('func f(n: u32) -> u32 {\n let x: u32\n if n == 0 { unreachable } else { x = 1 }\n return x\n}')).toEqual([])
+  expect(errors('func f(n: u32) -> u32 {\n let unreachable = 5\n let x: u32\n if n == 0 { unreachable } else { x = 1 }\n return x\n}').map(e => e.message))
+    .toEqual(["'x' may be unassigned here: assign it on every path before reading it"])
 })
 
 test('read on each exit of the block owning the defer, excluding traps', () => {
@@ -66,7 +93,9 @@ test('a named result and a late let need only the registers of an ordinary local
   const named = 'export func f(n: u32) -> (x: u32) { x = n + 1 }'
   const ordinary = 'export func f(n: u32) -> u32 { let x = n + 1\n return x }'
   const bytes = await wasmOfSource(ordinary)
-  for (const source of [late, named]) expect(await wasmOfSource(source)).toEqual(bytes)
+  expect(await wasmOfSource(late)).toEqual(bytes)
+  // and a named result falls through where return x returns: return and unreachable fewer (#605)
+  expect((await wasmOfSource(named)).length).toBe(bytes.length - 2)
   expect(watOfSource('func f() -> (x: u32) { return 3 }')).not.toContain('(local $x')
 })
 
@@ -111,4 +140,16 @@ test('a known trap leaves the Wasm of a value branch unchanged', async () => {
         (then (if (i32.eqz (i32.const 0)) (then (unreachable))) (i32.const 1))
         (else (i32.const 2)))))`)
   expect(wasm).toEqual(original)
+})
+
+test('named results at the end of a block body fall through, with no return (#605)', async () => {
+  const source = 'export func two(n: u32) -> (a: u32, b: u32) {\n a = n\n b = n + 1\n}\nexport func early(n: u32) -> (a: u32) {\n a = 1\n return when n == 0\n a = 2\n}'
+  const wat = watOfSource(source)
+  expect(wat).toContain('(local.get $a) (local.get $b)\n  )')
+  expect(wat.match(/\(return\)/g)?.length).toBe(1)
+  expect(wat).not.toContain('(unreachable)')
+  const { instance } = await WebAssembly.instantiate(await wasmOfWat(wat), {})
+  expect((instance.exports.two as (n: number) => number[])(3)).toEqual([3, 4])
+  expect((instance.exports.early as (n: number) => number)(0)).toBe(1)
+  expect((instance.exports.early as (n: number) => number)(1)).toBe(2)
 })

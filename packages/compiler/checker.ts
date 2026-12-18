@@ -4551,7 +4551,10 @@ class CheckContext {
     if (decl.body.kind === 'Block') {
       this.checkBody(decl.body)
       if (!this.frame?.sampledRepeat) {
-        const flow = this.assignmentFlow()
+        // A result refused a parameter's name is the parameter (#605)
+        const input = decl.signature.input
+        const params = new Set(input.kind === 'CompositeType' ? input.fields.flatMap((f) => (f.ident ? [f.ident] : [])) : [])
+        const flow = this.assignmentFlow(this.namedResults.filter((name) => !params.has(name)))
         flow.block(decl.body.stmts, decl.body.span.end - 1)
         if (results.length && !this.namedResults.length && flow.reachable) {
           this.error(decl.span.start, "a block body returns with 'return x'; for a single expression write '=> x'")
@@ -4592,8 +4595,8 @@ class CheckContext {
     return tuple(results.fields.map((f, i) => ({ ...value.fields[i], type: f.type })))
   }
 
-  private assignmentFlow(): Flow {
-    return new Flow(this, 'assignment', this.namedResults, (at, message) => this.error(at, message))
+  private assignmentFlow(results = this.namedResults): Flow {
+    return new Flow(this, 'assignment', results, (at, message) => this.error(at, message))
   }
 
   private bindFields(type: AST.Type, scope: Scope, kind: 'param' | 'local'): void {
@@ -5368,6 +5371,11 @@ class CheckContext {
     this.noteVariable(defAt, name, type)
   }
 
+  // A let of a named result's name: the result is assigned, not declared
+  private resultClash(name: string, existing: Symbol | undefined): string {
+    return existing?.kind === 'local' && this.namedResults.includes(name) ? `: '${name}' is a named result; assign it, ${name} = …` : ''
+  }
+
   private bindPattern(pattern: AST.Pattern, type: ResolvedType, binding: (name: string, field: ResolvedType) => ResolvedType): void {
     switch (pattern.kind) {
       case 'IdentPattern': {
@@ -5383,7 +5391,7 @@ class CheckContext {
         if (nestedFirst && this.frame) {
           if (!this.declared.has(pattern)) this.error(pattern.span.start, this.ownNameError(pattern.name, this.frame, nestedFirst))
         } else if (refused) {
-          this.error(pattern.span.start, `'${pattern.name}' is already declared in this scope${this.declaredFirst(pattern.name, existing)}`)
+          this.error(pattern.span.start, `'${pattern.name}' is already declared in this scope${this.declaredFirst(pattern.name, existing)}${this.resultClash(pattern.name, existing)}`)
         }
         this.declare(pattern)
         const sym: Symbol = { kind: 'local', type }
@@ -5493,7 +5501,7 @@ class CheckContext {
     if (nestedFirst && this.frame) {
       if (!this.declared.has(element)) this.error(pattern.span.start, this.ownNameError(varName, this.frame, nestedFirst))
     } else if (refused) {
-      this.error(pattern.span.start, `'${varName}' is already declared in this scope${this.declaredFirst(varName, existing)}`)
+      this.error(pattern.span.start, `'${varName}' is already declared in this scope${this.declaredFirst(varName, existing)}${this.resultClash(varName, existing)}`)
     }
     this.declare(element)
     const sym: Symbol = { kind: 'local', type }
@@ -16564,6 +16572,9 @@ class Flow {
   private targets: FlowTarget[] = []
   private defers: AST.Expr[] = []
   private reported = new Set<number>()
+  // The variables said to be unassigned: one error for each (#605). A
+  // declaration of the name again starts it afresh.
+  private reportedNames = new Set<string>()
 
   constructor(
     private info: FlowInfo,
@@ -16582,15 +16593,21 @@ class Flow {
     return this.pending && new Set(this.pending)
   }
 
-  private read(name: string, at: number, partial = false): void {
-    if (!this.pending?.has(name) || this.reported.has(at)) return
+  private read(name: string, at: number, how: 'read' | 'part' | 'capture' = 'read'): void {
+    if (!this.pending?.has(name) || this.reported.has(at) || this.reportedNames.has(name)) return
     this.reported.add(at)
-    this.error?.(at, `'${name}' may be unassigned here: ${partial ? 'assign the whole variable before writing a part' : 'assign it on every path before reading it'}`)
+    this.reportedNames.add(name)
+    const fix = how === 'part' ? 'assign the whole variable before writing a part'
+      : how === 'capture' ? 'a nested function captures it where the function is declared, so assign it before that'
+      : 'assign it on every path before reading it'
+    this.error?.(at, `'${name}' may be unassigned here: ${fix}`)
   }
 
   private returnResults(at: number): void {
     for (const name of this.results) {
-      if (this.pending?.has(name)) this.error?.(at, `'${name}' may be unassigned here: assign it on every path before returning`)
+      if (!this.pending?.has(name) || this.reportedNames.has(name)) continue
+      this.reportedNames.add(name)
+      this.error?.(at, `'${name}' may be unassigned here: assign it on every path before returning`)
     }
   }
 
@@ -16703,9 +16720,14 @@ class Flow {
           if (this.mode === 'assignment') this.defers.push(stmt.expr)
           break
         case 'LetStmt':
-          if (stmt.value) this.expr(stmt.value)
-          else if (this.error && stmt.type && stmt.pattern.kind === 'IdentPattern') {
+          if (stmt.value) {
+            this.expr(stmt.value)
+            // A let of a result's name is refused (already declared): what
+            // it meant was to assign the result, and nothing more is said
+            if (this.pending?.size) for (const { name } of setPatternNames(stmt.pattern)) if (this.results.includes(name)) this.pending.delete(name)
+          } else if (this.error && stmt.type && stmt.pattern.kind === 'IdentPattern') {
             this.pending.add(stmt.pattern.name)
+            this.reportedNames.delete(stmt.pattern.name)
             locals.push(stmt.pattern.name)
           }
           break
@@ -16720,7 +16742,7 @@ class Flow {
             this.pending?.delete(target.name)
           } else {
             const root = targetRoot(target)
-            if (root && target !== root && stmt.op === '=') this.read(root.name, root.span.start, true)
+            if (root && target !== root && stmt.op === '=') this.read(root.name, root.span.start, 'part')
             if (target.kind !== 'IdentPattern' && target.kind !== 'TuplePattern') this.expr(target)
             this.expr(stmt.value)
           }
@@ -16731,7 +16753,7 @@ class Flow {
           // A lifted function takes its captures by value. Even one it
           // writes must be available when the function is declared.
           if (this.pending.size) {
-            for (const [name, uses] of freeNamesOf(stmt)) if (uses.length) this.read(name, uses[0])
+            for (const [name, uses] of freeNamesOf(stmt)) if (uses.length) this.read(name, uses[0], 'capture')
           }
           break
       }
