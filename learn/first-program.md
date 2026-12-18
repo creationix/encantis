@@ -96,16 +96,15 @@ encantis compile vowels.ents
   (local.get $text_ptr) (local.get $text_len)
   (local.set $__for_left_181)
   (local.set $__for_ptr_181)
-  (block $break
-    (loop $__next
-      (br_if $break (i32.eqz (local.get $__for_left_181)))
-      (local.set $c (i32.load8_u (local.get $__for_ptr_181)))
-      (block $continue
-        (if (call $is_vowel (local.get $c))
-          (then (local.set $n (i32.add (local.get $n) (i32.const 1))))))
-      (local.set $__for_ptr_181 (i32.add (local.get $__for_ptr_181) (i32.const 1)))
-      (local.set $__for_left_181 (i32.sub (local.get $__for_left_181) (i32.const 1)))
-      (br $__next)))
+  (if $break (local.get $__for_left_181)
+    (then
+      (loop $__next
+        (local.set $c (i32.load8_u (local.get $__for_ptr_181)))
+        (block $continue
+          (if (call $is_vowel (local.get $c))
+            (then (local.set $n (i32.add (local.get $n) (i32.const 1))))))
+        (local.set $__for_ptr_181 (i32.add (local.get $__for_ptr_181) (i32.const 1)))
+        (br_if $__next (local.tee $__for_left_181 (i32.sub (local.get $__for_left_181) (i32.const 1)))))))
   (local.get $n))
 (func $vowels%entry (param i32) (param i32) (result i32)
   (if (i32.or

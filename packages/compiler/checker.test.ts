@@ -2805,7 +2805,7 @@ describe('builtins', () => {
     expect(types('x: f64', 'max(x, 1.0)')).toEqual(['f64', 'f64'])
     expect(types('x: f32', 'min(0.5, x)')).toEqual(['f32', 'f32'])
     expect(types('x: i64', 'max(0, x)')).toEqual(['i64', 'i64'])
-    expect(types('x: u8', 'min(200, x)')).toEqual(['u8', 'u8'])
+    expect(types('x: u8', 'min(200, x)')).toEqual(['u8', 'u8#201'])
     expect(types('x: f32', 'copysign(1.0, x)')).toEqual(['f32', 'f32'])
   })
 
@@ -2887,10 +2887,15 @@ describe('builtins', () => {
     expect(errs(`func f() -> u8 => popcnt(1.5)`)).toEqual(['popcnt requires an integer type, got float(1.5)'])
   })
 
-  test('min and max keep a range only when every operand is inside it', () => {
+  test('min has the smallest range of its operands; max keeps a range only when every operand is inside it', () => {
     expect(types('i: u32#8, j: u32#4', 'max(i, j)')).toEqual(['u32#8', 'u32#8'])
-    expect(types('i: u32#8, j: u32', 'min(i, j)')).toEqual(['u32', 'u32'])
-    expect(types('i: u32#8', 'min(3, i)')).toEqual(['u32#8', 'u32#8'])
+    expect(types('i: u32#8, j: u32', 'min(i, j)')).toEqual(['u32', 'u32#8'])
+    expect(types('i: u32#8, j: u32#4', 'min(i, j)')).toEqual(['u32#8', 'u32#4'])
+    expect(types('i: u32#8', 'min(3, i)')).toEqual(['u32#8', 'u32#4'])
+    expect(types('n: u32', 'min(n, 8)')).toEqual(['u32', 'u32#9'])
+    expect(types('n: i32', 'min(n, 8)')).toEqual(['i32', 'i32'])
+    // A constant is #(K + 1) even where its type has a wider range
+    expect(types('n: u32', 'min(n, 2:u32#8)')).toEqual(['u32', 'u32#3'])
     expect(types('i: u32#8', 'max(i, 3)')).toEqual(['u32#8', 'u32#8'])
     expect(types('i: u32#8', 'max(i, 100)')).toEqual(['u32', 'u32'])
     expect(types('i: u32#4, b: u8', 'max(i, b)')).toEqual(['u32', 'u32'])

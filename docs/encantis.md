@@ -1541,13 +1541,15 @@ A value has a range when the compiler can see one:
 - a loop's counter or index: `for i in 6` is a `u32#6`, as `for i in n` is with `n` a constant (a `def`, a value parameter, `p.len`), `for i in n` with a ranged `n: u32#4` a `u32#3`, and the index of `for i, x in p` over a `*[N]T` a `u32#N` ([5.2](#52-loops));
 - an operator with a constant `K` whose value is known: a literal, a `def`, typed or not, a value parameter, the `.len` of a `*[N]T`, `sizeof(T)`, a typed literal (`7:u32`), or arithmetic on these (`x & (n - 1)`, `x % (2 * 4)`, `x >> (32 - 3)`), but not an `if` of constants. With a typed `def m = 7:u32`, `x & m` is a `u32#8`, and `x % sizeof(u64)` a `u32#8`. A constant with no type is its exact value ([Comptime Literal Promotion](#comptime-literal-promotion)): `x & ((0 - 1) + 16)` is a `u32#16`; a typed one is computed in its type, so `x & ~15:u32` is a `u32#4294967281`. The range uses the count the shift actually takes ([4.2](#42-bitwise-operators)). For `x: u32`, `x >> 32:u32` shifts by zero and leaves the range unchanged. A ranged operand widened to the other operand's type keeps its range: with `i: u8#4`, `i * p.len` for a `*[2]T` is a `u32#7`:
   - `x + K`, with `x` ranged (`#N`), is `#(N + K)`, and `x * K` (K above 0) is `#((N - 1) * K + 1)`: a `u32#4 * 2` is a `u32#7`. The constant may stand on either side;
+  - `K - x`, with `x` ranged (`#N`) and `K` at least `N - 1`, is `#(K + 1)`: with `i: u32#32`, `31 - i` is a `u32#32`, so a reverse walk `s[31 - i]` needs no check. Where `K` is below `N - 1` the difference can wrap, and it is a plain `u32`;
   - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too. When both operands give bounds, the tighter one holds. Both `12:u32 & 7` and `7:u32 & max(255:u32, 5)` are `u32#8`. A literal count must be below the width of `x`'s type ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is an error. When `x` has a smaller range of its own, it keeps that one;
   - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. A ranged `u8` or `u16` whose N + K (or (N - 1) * K + 1) passes the width wraps too, and is then a plain `u8` or `u16`: with `b: u8#200`, `b + 100` and `b * 2` are `u8`s, and index a `*[256]T` with no check. A `u32` whose bound would pass 2^32 is a plain `u32` the same way;
-- `min` and `max` when every operand is ranged, or a constant inside the widest of those ranges: the result has the widest range. With `i: u32#4`, `min(i, 2)` is a `u32#4`, `min(i, 7)` is an error, and `min(i, 7:u32)` gives a plain `u32` ([10.1](#101-numeric-builtins));
+- `min` of an unsigned type when any operand is ranged or a constant: it is at most each operand, so it has the smallest of their ranges, a constant `K`'s being `#(K + 1)` whatever range its type has (`min(n, 2:u32#8)` is a `u32#3`). With `n: u32`, `min(n, 8)` is a `u32#9`, and with `i: u32#4`, `min(i, 2)` is a `u32#3` and `min(i, 7)` a `u32#4`;
+- `max` when every operand is ranged, or a constant inside the widest of those ranges: the result has the widest range. With `i: u32#4`, `max(i, 2)` is a `u32#4`, and `max(i, 7)` a plain `u32` ([10.1](#101-numeric-builtins));
 - a comparison that narrows it, and a `let` of a ranged value, up to the variable's first assignment (below);
 - a cast, `x as u32#N`, which is not checked (below).
 
-Nothing else gives a range: `x - K`, `x / K`, `x | K`, `x << K` and arithmetic on two variables are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`. A range bounds a value from above only, so `(K1 + x) - K2` drops the range `K1 + x` has; the constant part written first, `(K1 - K2) + x`, keeps it, and the error says so where that would fit: with `x = u % 36`, `0x41 + x - 10` given for a `u8` is `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x`.
+Nothing else gives a range: `x - K` (the constant on the right), `x / K`, `x | K`, `x << K` and arithmetic on two variables are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`. A range bounds a value from above only, so `(K1 + x) - K2` drops the range `K1 + x` has; the constant part written first, `(K1 - K2) + x`, keeps it, and the error says so where that would fit: with `x = u % 36`, `0x41 + x - 10` given for a `u8` is `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x`.
 
 <!-- spec:begin compile -->
 
@@ -1568,6 +1570,7 @@ func evens() -> u32 {
 }
 func last(i: u32#(size - 1)) -> u32 => squares[i + 1]
 func nibble(x: u32#(0x10)) -> u32 => squares[x >> 1]
+func reverse(i: u32#size) -> u32 => squares[7 - i]
 func after(i: u32#size) -> u32 => squares[i + 1] ?? 0    // i + 1 may pass the end
 def mask = 7:u32
 func typed(x: u32) -> u32 => squares[x & mask] + squares[x % sizeof(u64)] + squares[x >> 29:u32]
@@ -1582,6 +1585,7 @@ test "a ranged index needs no check" {
   assert last(6) == 49
   assert nibble(15) == 49
   assert after(6) == 49 && after(7) == 0
+  assert reverse(0) == 49 && reverse(7) == 0
   assert typed(9) == 1 + 1 + 0
 }
 ```
@@ -1595,6 +1599,7 @@ func a(h: u32#256) -> u32 => squares[h / 32]
 func b(i: u32#8) -> u32 => squares[i - 1]
 func c(i: u32#8) -> u32 => squares[i + 1]
 func d(i: u32#4, j: u32#4) -> u32 => squares[i + j]
+func e(i: u32#9) -> u32 => squares[7 - i]                // 7 - 8 wraps
 func letter(u: u32) -> u8 {
   let x = u % 36
   return 0x41 + x - 10
@@ -1605,6 +1610,7 @@ func letter(u: u32) -> u8 {
 runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
 runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
 index type u32#9 may exceed *[8]u32 bounds
+runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
 runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
 cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x
 ```
@@ -3445,7 +3451,7 @@ Grey:   [5][b][__][__][__]      Object:  [5][ptr ptr ptr ptr][len len len len]
 Darker: [6][ptr ptr ptr ptr]
 ```
 
-**Loads.** An enum is loaded by reading its tag, then the fields of the variant the tag names into their slots, the other slots 0: the tag's load, then one `if` for each payload variant, each in the `else` of the one before (with more than 64 payload variants, or where they would nest too deep, these are flat, [11.3](#113-control-flow-instructions)). The address is evaluated once. A tag no variant has is not checked by a load; an `if let` chain that names every variant traps on it ([Variant Patterns](#variant-patterns)). Every read of an enum in memory as a value is this load: `let c = p.*`, `for c in xs`, an argument, an `if let` on a place in memory.
+**Loads.** An enum is loaded by reading its tag, then the fields of the variant the tag names into their slots, the other slots 0: the tag's load, then one `if` for each payload variant, each in the `else` of the one before (with more than 64 payload variants, or where they would nest too deep, these are flat, [11.3](#113-control-flow-instructions)). The address is evaluated once. A tag no variant has is not checked by a load; an `if let` chain that names every variant traps on it, but for an enum of two variants, whose tag is a bool, and to which it is the second variant ([Variant Patterns](#variant-patterns)). Every read of an enum in memory as a value is this load: `let c = p.*`, `for c in xs`, an argument, an `if let` on a place in memory.
 
 **Stores.** A variant written there (`p.* = Grey(k)`) is stored as the struct of its tag and its fields; any other value (a variable, a call, a load) is computed whole, then its tag is stored, then one `if` for each payload variant stores that variant's fields from its slots (flat for more than 64, or where they would nest too deep, [11.3](#113-control-flow-instructions)). **The padding is never written**: not by a store, not by a range fill (which for elements that hold an enum is the fill loop, never one `memory.fill`, [Filling and Copying](#filling-and-copying)), not by the store of a struct that holds an enum. Only a fill of bytes and a range copy move it, as bytes. A tag is stored in its width: a tag no variant has that comes from a host is stored truncated to its low 8 or 16 bits, and where those are a variant's tag the place then holds that variant, with whatever bytes its fields held before ([What the host sees](#what-the-host-sees)).
 
@@ -9433,7 +9439,7 @@ Ranges follow the same bounds rules as indexing. A bound is an integer as an ind
 
 A range of a `*mut [N]T` or `[]mut T` is a `[]mut T`.
 
-An empty range at the end of something that ends at the last byte of memory would start at 2³², which no `u32` holds: its address is `0xFFFFFFFF` instead, so each range of a slice starts where its elements are and lies inside the 4 GiB. A checked range, a `?[]T`, that would start at address 0, an empty range of the empty slice `(0, 0)`, starts at address 8 instead, the end of the null page ([9.0](#90-data-layout)), which lies in memory: a range that fits is never none, `(s[..n] ?? "x").len` is 0 for an empty `s` and `n` 0, and a copy or fill of it, of no bytes, is valid. Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`), and so is a literal laid out in memory whose elements have none, whose type is inferred (`data a = [(), ()]`, `&[(), ()]`), where an array held by value is not (`let v = [(), ()]`).
+An empty range at the end of something that ends at the last byte of memory would start at 2³², which no `u32` holds: its address is `0xFFFFFFFF` instead, so each range of a slice or a `*[N]T` starts where its elements are and lies inside the 4 GiB. A many-pointer has no end, and a range of it starts where its start computes, wrapping, as the pointer arithmetic `p + a` does. So with `a` and `n` of 32 bits, `w[a..a + n]` is `(w + a)[..n]`: the same slice, and in a release build the same code ([4.6](#46-pointer-operations)); a debug build may hold `w + a` in a local for one and not the other. With narrower ones, `a, n: u8`, they differ: `a + n` wraps at 256 first, and the end can then be before the start. A checked range, a `?[]T`, that would start at address 0, an empty range of the empty slice `(0, 0)`, starts at address 8 instead, the end of the null page ([9.0](#90-data-layout)), which lies in memory: a range that fits is never none, `(s[..n] ?? "x").len` is 0 for an empty `s` and `n` 0, and a copy or fill of it, of no bytes, is valid. So `r ?? d`, with `r` a range tested where it is read, is one test, the one `if let` makes, and then `r` or `d`. Where a range is only walked by a `for`, nothing reads where an empty one starts, and it starts where its elements would, with neither address chosen; a fill or copy is at the range's own address, so an empty one at `0xFFFFFFFF` traps, as `memory.fill` and `memory.copy` do past the end of memory. Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`), and so is a literal laid out in memory whose elements have none, whose type is inferred (`data a = [(), ()]`, `&[(), ()]`), where an array held by value is not (`let v = [(), ()]`).
 
 <!-- spec:begin compile -->
 
@@ -9482,7 +9488,7 @@ What is assigned says which. A value that can be assigned to one element is a fi
 
 A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, and so does any fill of elements that hold an enum or an `extern` struct with padding, whose padding is never written ([Memory Representation](#memory-representation), [C Layout](#c-layout-extern)). A copy is one `memory.copy`, or the stores of an array held in registers.
 
-The bounds of a range that is assigned to, or copied from, can be known only at run time. Where they are not proven as for a range that is read (constant or ranged bounds on a `*[N]T`, the whole of a slice `s[..]`, any range of a many-pointer), the range is not an optional: it is checked when the assignment runs, `start <= end <= len`, and a range that does not fit traps (`unreachable`) before anything is written. A copy's two lengths must be equal: where both are known when the program is compiled, a difference is an error (`cannot copy 3 elements into a range of 4`); otherwise they are compared when it runs, and a difference traps, before anything is written. An array has at most 4294967295 bytes ([2.4](#24-fixed-arrays-value-type)), and a fill or copy moves the bytes its count of elements takes: a range of a constant length that is more, destination or source, is an error (`d[..1073741824] = 0` on a `[*]mut u32` is `a range of 1073741824 u32 is 4294967296 bytes, more than memory holds`), and a count known only at run time, of elements wider than a byte, is tested when it runs, and traps before anything is written where its bytes would not fit in 32 bits (above 2^32 / size - 1 elements), unless something bounds it below that. Two things do: the length of the `*[N]T` it is a range of, and the range of its end ([Ranged Integers](#ranged-integers)) where the start is 0 or the range is checked to fit, so the start can't pass the end. A ranged parameter `n: u32#8`, `k & 7`, a field `players: u32#8` read through a pointer and a loop's `i` all bound it, and so does a `u16` end's width, and the fill or copy is then the one `memory.fill` or `memory.copy`, with no test. A range is a fact the compiler trusts, here as where it proves an index: a value outside its range reaches a ranged place only through a cast, or from the host, which is where the program takes it on trust ([Ranged Integers](#ranged-integers)). Nothing else bounds a count: a slice's length is what was given to it, so `d[..] = 0` on a `[]mut u32` tests it, and a length of 2^30 traps rather than fill no bytes; and the end does not bound `d[i..n]` on a many-pointer, whose start can pass its end. So `d[..] = s` copies a slice into a slice of the same length, and `buf[i..i + n] = s[j..j + n]` copies `n` elements between any two places that hold them.
+The bounds of a range that is assigned to, or copied from, can be known only at run time. Where they are not proven as for a range that is read (constant or ranged bounds on a `*[N]T`, the whole of a slice `s[..]`, any range of a many-pointer), the range is not an optional: it is checked when the assignment runs, `start <= end <= len`, and a range that does not fit traps (`unreachable`) before anything is written. A copy's two lengths must be equal: where both are known when the program is compiled, a difference is an error (`cannot copy 3 elements into a range of 4`); otherwise they are compared when it runs, and a difference traps, before anything is written. Lengths that are one variable are equal, and so are the length of a range whose end is its start plus a count (`d[at..at + n]`, `n` elements in wrapping arithmetic) and that count: `d[at..at + s.len] = s` compares nothing. An array has at most 4294967295 bytes ([2.4](#24-fixed-arrays-value-type)), and a fill or copy moves the bytes its count of elements takes: a range of a constant length that is more, destination or source, is an error (`d[..1073741824] = 0` on a `[*]mut u32` is `a range of 1073741824 u32 is 4294967296 bytes, more than memory holds`), and a count known only at run time, of elements wider than a byte, is tested when it runs, and traps before anything is written where its bytes would not fit in 32 bits (above 2^32 / size - 1 elements), unless something bounds it below that. Two things do: the length of the `*[N]T` it is a range of, and the range of its end ([Ranged Integers](#ranged-integers)) where the start is 0 or the range is checked to fit, so the start can't pass the end. A ranged parameter `n: u32#8`, `k & 7`, a field `players: u32#8` read through a pointer and a loop's `i` all bound it, and so does a `u16` end's width, and the fill or copy is then the one `memory.fill` or `memory.copy`, with no test. A count that a fill or copy before it in the same block has tested, a variable nothing has assigned since, is not tested again: `a[..n] = 0` and then `b[..n] = 0` test `n` once. A range is a fact the compiler trusts, here as where it proves an index: a value outside its range reaches a ranged place only through a cast, or from the host, which is where the program takes it on trust ([Ranged Integers](#ranged-integers)). Nothing else bounds a count: a slice's length is what was given to it, so `d[..] = 0` on a `[]mut u32` tests it, and a length of 2^30 traps rather than fill no bytes; and the end does not bound `d[i..n]` on a many-pointer, whose start can pass its end. So `d[..] = s` copies a slice into a slice of the same length, and `buf[i..i + n] = s[j..j + n]` copies `n` elements between any two places that hold them.
 
 Both sides are evaluated, the destination's address and bounds first, before any check runs. A length of zero writes nothing. The source and the destination may overlap, in one array or two views of the same memory: the copy is `memory.copy`, which gives the destination what the source held before the copy, as `memmove` does. The source has to be there: a value whose type is optional, such as a `?[]u8` or `?*[2]u8` variable, is `the source may be none: resolve it with ?? or if let first`. And it says how much it holds: a many-pointer `s` by itself is `[*]u8 has no length to copy: copy a range of it, s[..n]`. Parentheses around the source change none of this.
 
@@ -9564,6 +9570,29 @@ func wipe(all: [*]mut Lord, n: u32) { all[..n] = (0, 0) }               // teste
 (func $wipe (param $all i32) (param $n i32)
   (if (i32.eqz (i32.le_u (local.get $n) (i32.const 536870911))) (then (unreachable)))
   (memory.fill (local.get $all) (i32.const 0) (i32.mul (local.get $n) (i32.const 8))))
+```
+
+A count tested once is not tested again while it is the same, and a range of its start plus a source's length has that length:
+
+```ents
+func twice(a: [*]mut u32, b: [*]mut u32, n: u32) {
+  a[..n] = 0                    // tested
+  b[..n] = 0                    // n, unchanged since, is not tested again
+}
+func put(p: [*]mut u32, at: u32, s: []u32) {
+  p[at..at + s.len] = s         // one length: nothing compared
+}
+```
+
+```wat
+(func $twice (param $a i32) (param $b i32) (param $n i32)
+  (if (i32.eqz (i32.le_u (local.get $n) (i32.const 1073741823))) (then (unreachable)))
+  (memory.fill (local.get $a) (i32.const 0) (i32.mul (local.get $n) (i32.const 4)))
+  (memory.fill (local.get $b) (i32.const 0) (i32.mul (local.get $n) (i32.const 4))))
+(func $put (param $p i32) (param $at i32) (param $s_ptr i32) (param $s_len i32)
+  (if (i32.eqz (i32.le_u (local.get $s_len) (i32.const 1073741823))) (then (unreachable)))
+  (memory.copy (i32.add (local.get $p) (i32.mul (local.get $at) (i32.const 4))) (local.get $s_ptr)
+               (i32.mul (local.get $s_len) (i32.const 4))))
 ```
 
 ```ents
@@ -9975,7 +10004,7 @@ Used as a statement, an `if` has no value to agree on: its branches can end in a
 
 A `loop` may have a name, a label, `loop name body`, which a `break` or `continue` names to go to it from inside another loop ([`do` and Labels](#do-and-labels)); a `while` or `for` has none. `do body`, which runs its body once and is left by `break`, is no loop ([`do` and Labels](#do-and-labels)).
 
-`break` leaves the innermost loop (or a `do` inside it), and `continue` ends the pass: a `while` tests its condition again, a `for` goes on to its next number or element, and a `loop` runs its body again ([5.3](#53-control-statements)). A loop is a statement and has no value. Each compiles to a wasm `loop` inside a `block`, or for a count loop inside an `if` on the count (and a `for` over a `*[0]T` to no loop at all): the end of a pass branches back to the `loop`, and `break` branches out of the `block` or the `if`. A `while` tests its condition at the top of each pass. A count loop tests its count once, before its first pass, and then whether to go on after each pass; a slice walk tests at the top of each pass whether elements are left; and a walk over a `*[N]T` with `N` above 0, which always has a first pass, is tested only after each pass. [11.3](#113-control-flow-instructions) gives each instruction by instruction. A `loop` that no `break` leaves ends only by `return` (or a trap), so a function body that ends in one returns on every path ([3.4](#34-functions)).
+`break` leaves the innermost loop (or a `do` inside it), and `continue` ends the pass: a `while` tests its condition again, a `for` goes on to its next number or element, and a `loop` runs its body again ([5.3](#53-control-statements)). A loop is a statement and has no value. Each compiles to a wasm `loop` inside a `block`, or for a count loop inside an `if` on the count (and a `for` over a `*[0]T` to no loop at all): the end of a pass branches back to the `loop`, and `break` branches out of the `block` or the `if`. A `while` tests its condition at the top of each pass. A count loop tests its count once, before its first pass, and then whether to go on after each pass; so does a slice walk, which tests its length once and then whether elements are left; and a walk over a `*[N]T` with `N` above 0, which always has a first pass, is tested only after each pass. [11.3](#113-control-flow-instructions) gives each instruction by instruction. A `loop` that no `break` leaves ends only by `return` (or a trap), so a function body that ends in one returns on every path ([3.4](#34-functions)).
 
 <!-- spec:begin compile -->
 
@@ -10126,7 +10155,7 @@ cannot assign to 'i': a loop variable is read-only: copy it into a let to change
 - a pointer to a fixed array, `*[N]T` or `*mut [N]T`: a `data` block, a string literal, or a fixed array that lies in memory, such as the field `p.cells` of the struct a pointer `p` points to;
 - a pointer to an array of arrays, `*[N][M]T`, whose elements are its rows, each a `[M]T` value loaded whole ([Nesting](#nesting)); to walk the elements of each row, take each row's address, `for &row in m { for x in row { ... } }` ([Element Addresses](#element-addresses)). An array of pointers to rows, `*[N]*[M]T` or `*[N]*[!]T`, is a pointer to a fixed array too, each element a row pointer.
 
-The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. A loop whose element is `_` loads nothing, so it runs its passes without that trap. (In a memory of 65536 pages, which every 32-bit address is in, the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register. The variable is a copy, and read-only: to change it, copy it into a `let`.
+The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). With an index, `for i, x`, the index is what counts the passes, as in `for i in N` or `for i in xs.len`, and each element is read at the first one's address plus `i` times its size, the same address the pointer would be at: the loop is the index loop written by hand, and keeps no pointer. A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. A loop whose element is `_` loads nothing, so it runs its passes without that trap. (In a memory of 65536 pages, which every 32-bit address is in, the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register. The variable is a copy, and read-only: to change it, copy it into a `let`.
 
 <!-- spec:begin compile -->
 
@@ -10692,18 +10721,17 @@ test "break and continue go to the do or loop they name" {
       (local.get $xs_ptr) (local.get $xs_len)
       (local.set $__for_left_413)
       (local.set $__for_ptr_413)
-      (block $break
-        (loop $__next
-          (br_if $break (i32.eqz (local.get $__for_left_413)))
-          (local.set $x (i32.load (local.get $__for_ptr_413)))
-          (block $continue
-            (if (i32.eq (i32.rem_u (local.get $n) (local.get $x)) (i32.const 0))
-              (then
-                (local.set $n (i32.add (local.get $n) (i32.const 1)))
-                (br $trial))))      ;; continue trial
-          (local.set $__for_ptr_413 (i32.add (local.get $__for_ptr_413) (i32.const 4)))
-          (local.set $__for_left_413 (i32.sub (local.get $__for_left_413) (i32.const 1)))
-          (br $__next)))
+      (if $break (local.get $__for_left_413)
+        (then
+          (loop $__next
+            (local.set $x (i32.load (local.get $__for_ptr_413)))
+            (block $continue
+              (if (i32.eq (i32.rem_u (local.get $n) (local.get $x)) (i32.const 0))
+                (then
+                  (local.set $n (i32.add (local.get $n) (i32.const 1)))
+                  (br $trial))))      ;; continue trial
+            (local.set $__for_ptr_413 (i32.add (local.get $__for_ptr_413) (i32.const 4)))
+            (br_if $__next (local.tee $__for_left_413 (i32.sub (local.get $__for_left_413) (i32.const 1)))))))
       (local.get $n)
       (return)
       (br $trial)))
@@ -11306,7 +11334,7 @@ runtime index on []Color requires 'if let' or '??'
 
 A chain that leaves a variant out, or that tests another value in one of its branches (`h.c` is a field, not a variable, so it is no such chain), or that has a condition of another kind among its branches, is an ordinary `if` without an `else`: it has no value (`this if has a value only where one of its branches runs, and it takes no 'Rgb': add an elif let for it, or an else` where only variants are missing, else `cannot assign () to u8`), and a function that ends with it can reach its end (`a block body returns with 'return x'; for a single expression write '=> x'`). Add the missing variant, or an `else` for the rest. A variant named by two branches runs the first, and the later one gets the warning `'Red' is taken by an earlier branch: this one never runs`. Several missing variants are listed together: `... it takes no 'Blue', 'Green': add an elif let for each, or an else`.
 
-Every variant is tested, the last one too: a tag no variant has (one a host gave, or bytes written as bytes, [Memory Representation](#memory-representation)) runs no branch. Where the branches of a chain with no `else` name every variant, that traps (`unreachable`), whether the chain is used as a value or as a statement; a chain that leaves out a variant goes on after it. An `else` takes every value the branches before it did not, such a tag too.
+Every variant is tested, the last one too: a tag no variant has (one a host gave, or bytes written as bytes, [Memory Representation](#memory-representation)) runs no branch. The exception is an enum of two variants, whose tag is tested as a bool, as `bool` and `?*T` are, with no compare: 0 is the first variant and any other tag the second, so `if let At(i) = f()` on an `enum Found { Missing, At(i: u32) }` is one `if` on the tag, as on the `bool` of a `(bool, u32)`; a tag no variant has is then the second variant. Where the branches of a chain with no `else` name every variant, that traps (`unreachable`), whether the chain is used as a value or as a statement; a chain that leaves out a variant goes on after it. An `else` takes every value the branches before it did not, such a tag too.
 
 <!-- spec:begin compile -->
 
@@ -11370,6 +11398,21 @@ test "an else takes a tag no variant has" {
 ```
 
 ```ents
+enum Found { Missing, At(i: u8) }
+
+data bytes = mut [0:u8, 0, 1, 7, 9, 7]
+
+func pos(f: Found) -> u32 => if let At(i) = f { i } else { 99 }
+
+test "an enum of two variants tests its tag as a bool" {
+  assert pos(Missing) == 99 && pos(At(3)) == 3
+  assert pos(((&bytes[0]) as *Found).*) == 99
+  assert pos(((&bytes[2]) as *Found).*) == 7
+  assert pos(((&bytes[4]) as *Found).*) == 7      // tag 9: the second variant
+}
+```
+
+```ents
 enum Color { Red, Blue, Rgb(r: u8, g: u8, b: u8) }
 type Held = (c: Color)
 
@@ -11390,7 +11433,7 @@ a block body returns with 'return x'; for a single expression write '=> x'
 
 <!-- spec:end -->
 
-The chain compiles to nested wasm `if`s, the first branch outermost, each testing the tag; the `then` of a branch starts by setting its names from their slots; with no `else`, the innermost `else` of a chain that names every variant is `unreachable`. A chain longer than 64 branches, or one that would nest too deep, is written flat instead ([11.3](#113-control-flow-instructions)):
+The chain compiles to nested wasm `if`s, the first branch outermost, each testing the tag; the `then` of a branch starts by setting its names from their slots; with no `else`, the innermost `else` of a chain that names every variant is `unreachable`, but for an enum of two variants, where the last branch is that `else`, with no test. A chain longer than 64 branches, or one that would nest too deep, is written flat instead ([11.3](#113-control-flow-instructions)):
 
 <!-- spec:begin compile -->
 
@@ -11936,7 +11979,7 @@ test "a slice that lies in memory" {
 
 Called from JavaScript, `last(0, 0x2000)` takes the whole 64 KiB memory, and `last(8, 0x2000)` traps at entry: its last element would lie past the end. Without the check, `last(0, 0x20000001)` would read `xs[0x20000000]` at address 2³² + 0, which is 0 in 32 bits.
 
-The host is trusted to pass values of the declared types otherwise, unless the module is built with `--check-host` (below). Nothing else is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function. An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
+The host is trusted to pass values of the declared types otherwise, unless the module is built with `--check-host` (below). Nothing else is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function. An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps, and an enum of two variants takes it for its second ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
 
 **A range at the host's edge is a promise.** A ranged type anywhere in what crosses between the program and the host is part of the module's contract with the host ([Ranged Integers](#ranged-integers)): in a parameter, a result or a global, in a field of a struct, an element of a `[N]T` or a field of a variant's payload, and in the memory a pointer, slice or many-pointer there points to. One rule says who keeps each: a range in a register is kept by the side that gives it, and a range in memory, behind a pointer, by both, since either side may write that memory at any time, whichever gave the pointer and whatever its `mut`. So the host keeps the ranges in an export's parameters, a host import's results, an imported global and what it writes in an exported global. The compiler trusts every range, the host's and those in memory alike, and emits no check (but where `--check-host` asks it to, below): `cell` below indexes its table with no bounds check, and a `u32#256` becomes a `u8` with no mask. A host that breaks the promise, passing 7 for a `u32#6`, gets unspecified results: the function may compute wrong values, read or write other data in the module's memory, or trap where an access falls past the end of that memory. A memory the module imports is the host's too, and anything else the host lets use it sees what was written there. Nothing outside that memory is touched, since every load and store is a wasm access that the engine bounds, as are the `guard` and `bounds` checks of a C library from `encantis lib`; a library built with `--checks none` checks no access, and loses that last guarantee too ([Tools](#tools)). The program keeps the ranges in an export's results, an import's parameters and what it writes in a global, only as long as the host has kept its own: `export func f(i: u32#6) -> u32#6 => i` returns 7 when it is given 7. An exported global, which both sides write, and memory are in range while neither side writes a value out of range. Each range is written where the host reads the interface, with the side that keeps it: beside the export or import in the WAT, `(export "cell" (func $cell)) ;; the host keeps i: u32#6 (0..5)` (`the program keeps result: ...` for a result, `the host and the program keep` for an exported global and for memory, `p.*: u32#6`), in the types `encantis meta` gives (hover and signature help show them too), and in the README and FFI header `encantis lib` writes, which say where each one crosses: an argument, a result, a global, or the memory at an argument.
 
@@ -14462,7 +14505,7 @@ These trap:
 | a float cast to an integer that cannot hold it | `x to i32` with `x` NaN, infinite or out of the range of the 32- or 64-bit integer it is truncated to: `(1.0e30:f64) to i32`, `(-1.0:f32) to u8` (a narrower type is truncated to 32 bits first, then masked, so `(300.0:f32) to u8` is 44) |
 | a load or a store past the end of memory | a many-pointer indexed far past its data, a pointer cast from a number, a `*[!]T` length scan that finds no terminator before the end, an element loop over a slice or `*[N]T` that reaches past the end, at the first element past it (one whose element is `_` loads none) ([Elements](#elements)) |
 | a range fill or a range copy that does not fit | a range assigned to or copied from whose bounds are not `start <= end <= len`, or a copy whose two lengths differ, checked before anything is written; through a many-pointer, past the end of memory ([Filling and Copying](#filling-and-copying)) |
-| an `if let` chain with no `else` that names every variant, whose value has a tag no variant has | [Variant Patterns](#variant-patterns) |
+| an `if let` chain with no `else` that names every variant of an enum of more than two, whose value has a tag no variant has (an enum of two tests its tag as a bool: any tag but 0 is its second variant) | [Variant Patterns](#variant-patterns) |
 | a plain pointer from the host that is 0, or a pointer or slice from the host that points past the end of memory | where it comes in, an exported function's parameter or an imported function's result: a `*T`, `*[N]T`, `*[!]T` or `[*]T` that is 0, a `*T` or `*[N]T` whose value or values, a `[]T` whose elements (more than 4 GiB − 1 bytes of them too); a `?*T` or `?[]T` is checked so where it is not none ([What the host sees](#what-the-host-sees)) |
 | a value from the host that is not of its type, in a module built with `--check-host` | where it comes in, as a pointer is checked: a `u8` or `u16` above its largest value, an `i8` or `i16` that is not its own sign extension, a `bool` that is not 0 or 1, a ranged integer at or above its bound, an enum's tag no variant has, and these in a struct, an array or the payload of the variant held ([What the host sees](#what-the-host-sees)) |
 | an `assert` whose condition is false | outside `encantis test` as well |
@@ -14535,14 +14578,16 @@ A call with another number of operands is an error that says how many it takes (
 
 The [operand rules](#33-variables) apply to `min`, `max` and `abs`. A call on literals gives a literal type. The float builtins need floats. Give a concrete integer a cast, as in `sqrt(n to f32)`. Float literals meet the other float operand’s type or default to `f64`. Thus `sqrt(2.0)` is an `f64`, `sqrt(2.0:f32)` is an `f32` and `sqrt(2)` is an error.
 
-On integers, `min` and `max` compare signed or unsigned as the operands' type says, and `abs` of an unsigned value is the value itself. `abs` of the most negative value of a type wraps back to it, as negating it does: `abs(-128:i8)` is `-128`. `min`, `max` and `abs` also take the wide integers, `u128` to `u512`, through functions the compiler adds ([11.5](#115-functions-the-compiler-adds)). `min` and `max` return one of their operands, so when every operand is in a range ([Ranged Integers](#ranged-integers)), or is a constant inside the widest of those ranges, the result has the widest range: with `i: u32#4`, `min(i, 2)` is still a `u32#4`, and indexes a `*[4]T` with no check, while `min(i, 7)` is a plain `u32`, because 7 is outside that range. On floats they are the wasm instructions: NaN if either operand is NaN, and `-0.0` below `0.0`.
+On integers, `min` and `max` compare signed or unsigned as the operands' type says, and `abs` of an unsigned value is the value itself. `abs` of the most negative value of a type wraps back to it, as negating it does: `abs(-128:i8)` is `-128`. `min`, `max` and `abs` also take the wide integers, `u128` to `u512`, through functions the compiler adds ([11.5](#115-functions-the-compiler-adds)). `min` and `max` return one of their operands. So `min` of an unsigned type is at most each operand, and has the smallest of their ranges ([Ranged Integers](#ranged-integers)), a constant `K`'s being `#(K + 1)`: with `n: u32`, `min(n, 4)` is a `u32#5`, and with `i: u32#4`, `min(i, 2)` is a `u32#3`, each indexing a table of that many elements with no check. `max`, when every operand is in a range, or is a constant inside the widest of those ranges, has the widest range: with `i: u32#4`, `max(i, 2)` is a `u32#4`, while `max(i, 7)` is a plain `u32`, because 7 is outside that range. On floats they are the wasm instructions: NaN if either operand is NaN, and `-0.0` below `0.0`.
 
 <!-- spec:begin compile -->
 
 ```ents
 data table = [10:u8, 20, 30, 40]
 
-func clamped(i: u32#4) -> u8 => table[min(i, 2)]   // still a u32#4: no check
+func clamped(i: u32#4) -> u8 => table[min(i, 2)]   // a u32#3: no check
+func capped(n: u32) -> u8 => table[min(n, 3)]       // a u32#4: no check
+func raised(i: u32#4) -> u8 => table[max(i, 1)]     // a u32#4: no check
 func side(area: f64) -> f64 => area.sqrt()
 
 test "numeric builtins" {
@@ -14556,6 +14601,8 @@ test "numeric builtins" {
   assert x.abs() == 3.7
   assert side(9.0) == 3.0
   assert clamped(3) == 30
+  assert capped(9) == 40 && capped(1) == 20
+  assert raised(0) == 20 && raised(3) == 40
 }
 
 test "operands are typed together" {
@@ -14893,9 +14940,9 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 | `loop name { ... }` | `(block $name.break (loop $name ... (br $name)))` |
 | `do { ... }`, `do name { ... }` | `(block $do ...)`, `(block $name ...)` |
 | `for i in n { ... }` | `(local.set $i (i32.const 0)) (if $break G (then (loop $__next (block $continue ...) (br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) n)))))`. The guard `G` is `n` for an unsigned count, and `(i32.gt_s n (i32.const 0))` for a signed one. A constant count has no guard: above 0 it is `(local.set $i (i32.const 0))` and the `loop` alone, in a `(block $break ...)` where the body breaks, and 0 or a negative one is nothing at all. `n` is read where it is written when it is a number (a literal, a `def` of one, the `.len` of a fixed array, `*[N]T` or `[N]T`), or a variable or a field of one, held in a local or a global, that the body does not change (a global only when the body calls nothing); anything else is evaluated once, into a local of its own, before `$i` is set |
-| `for x in s { ... }`, `s` a slice | `s` (its address and length) `(local.set $left) (local.set $p) (block $break (loop $__next (br_if $break (i32.eqz (local.get $left))) X (block $continue ...) (local.set $p (i32.add (local.get $p) (i32.const W))) (local.set $left (i32.sub (local.get $left) (i32.const 1))) (br $__next)))`, where `W` is the element's size and `X` loads the element at `$p` into `x` ([11.4](#114-memory-access)) |
+| `for x in s { ... }`, `s` a slice | `s` (its address and length) `(local.set $left) (local.set $p) (if $break (local.get $left) (then (loop $__next X (block $continue ...) (local.set $p (i32.add (local.get $p) (i32.const W))) (br_if $__next (local.tee $left (i32.sub (local.get $left) (i32.const 1)))))))`, where `W` is the element's size and `X` loads the element at `$p` into `x` ([11.4](#114-memory-access)) |
 | `for x in p { ... }`, `p` a `*[N]T` | `(local.set $p p) (local.set $end (i32.add (local.get $p) (i32.const N*W))) (block $break (loop $__next X (block $continue ...) (br_if $__next (i32.ne (local.tee $p (i32.add (local.get $p) (i32.const W))) (local.get $end)))))`; for `N` = 0, `(drop p)` and no loop |
-| `for i, x in ...` | as without `i`, after `(local.set $i (i32.const 0))`, which comes before the slice or pointer is evaluated (for a `*[0]T` too, before its `(drop p)`), and with `(local.set $i (i32.add (local.get $i) (i32.const 1)))` after the step of `$left` in a slice walk and before the `br_if` in a `*[N]T` walk |
+| `for i, x in ...` | `(local.set $i (i32.const 0))`, which comes before the slice or pointer is evaluated, and then the count loop `for i in n` over the length `n` (`N`, or the slice's length), whose pass sets `x` from the element at `(i32.add P (i32.mul (local.get $i) (i32.const W)))`, `P` the address: the slice's or pointer's parts are read where they are when each is a constant or a variable the body doesn't change, and else set to `$p` and `$left` first. A `*[0]T` is `(drop p)` after `$i` is set, and a `*[!]T` and a packed `*[NxM]T` of rows of no bytes are walked as without `i`, with `(local.set $i (i32.add (local.get $i) (i32.const 1)))` after each pass |
 | `break`, `break when c` | `br` and `br_if` to the end of the innermost loop or `do`: `$break`, `$do` |
 | `break name`, `break name when c` | `br $name`, `br_if $name c` for a `do`; `$name.break` for a `loop` |
 | `continue`, `continue when c` | `br` and `br_if` to the loop's head, or in a `for` to its step |
@@ -14908,7 +14955,7 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 
 An `if` chain is never a `br_table`: its conditions are tested one after another. A `return` that ends a function's body, and the end of a body with named results, leave the value where the body ends, which is the function's result: no `return` instruction. A body that can't reach its end (a `loop` that only `return` leaves, `if` branches that each return) ends in an `unreachable` that never runs, for the validator: every path through a function with results returns a value, as the checker requires.
 
-Every count loop has the one form above, whatever its count, but for the guard a constant count does without. It tests the count once, before its first pass, and then the stepped `$i` at the bottom, in the `br_if` that branches back, which reads `$i` from the step's `local.tee`. In a release build this is smaller than a loop tested at its top for a constant count and for a computed one, and it can be a few bytes larger for a variable count (a signed one most) and for some bodies, such as one that starts with a `break when`. Past its guard a signed count is above 0, so the bottom test is unsigned for it too, and `$i` is compared as the `u32` it is, whatever the body assigns it ([Loop Variables](#loop-variables)). An element walk never compares the pointer with an address past the elements by size: a `*[N]T` with `N` above 0 has a first pass, so its walk is tested after each pass, for the pointer being at the end address, `i32.ne` and not `i32.lt_u`, and a slice walk counts the elements it has left. Each runs one pass per element from any address, also when the address after the last element wraps past 2^32, and `len * W` is never computed ([Elements](#elements)). The labels are those of the other loops: `break` branches to `$break`, which is the `if` of a count loop (the `block` around the `loop` of a constant count), and `continue` to the end of the `$continue` block, which is followed by the step.
+Every count loop has the one form above, whatever its count, but for the guard a constant count does without. It tests the count once, before its first pass, and then the stepped `$i` at the bottom, in the `br_if` that branches back, which reads `$i` from the step's `local.tee`. In a release build this is smaller than a loop tested at its top for a constant count and for a computed one, and it can be a few bytes larger for a variable count (a signed one most) and for some bodies, such as one that starts with a `break when`. Past its guard a signed count is above 0, so the bottom test is unsigned for it too, and `$i` is compared as the `u32` it is, whatever the body assigns it ([Loop Variables](#loop-variables)). An element walk never compares the pointer with an address past the elements by size: a `*[N]T` with `N` above 0 has a first pass, so its walk is tested after each pass, for the pointer being at the end address, `i32.ne` and not `i32.lt_u`, and a slice walk tests its length once and then counts the elements it has left, at the bottom of each pass. A walk with an index is the count loop over it, which needs no pointer: the element's address is computed from the index, which the body can't assign ([Loop Variables](#loop-variables)). Each runs one pass per element from any address, also when the address after the last element wraps past 2^32, and `len * W` is never computed ([Elements](#elements)). The labels are those of the other loops: `break` branches to `$break`, which is the `if` of a count loop (the `block` around the `loop` of a constant count), and `continue` to the end of the `$continue` block, which is followed by the step.
 
 ### 11.4 Memory Access
 
