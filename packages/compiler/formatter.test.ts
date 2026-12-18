@@ -512,3 +512,30 @@ test('a name after an index can start a statement on the same line', () => {
   const source = 'func f() { let n = x[i] process(n) }\n'
   expect(formatEncantis(source)).toBe(source)
 })
+
+describe('do blocks and labels', () => {
+  const formatted = `export func f(n: u32) -> u32 {
+  let t: u32 = 0
+  loop outer {
+    for i in n {
+      do skip {
+        break skip when i == 0
+        continue outer when t > 9
+        t += i
+      }
+      do {
+        break
+      }
+    }
+    break outer
+  }
+  return t
+}
+`
+  test('are formatted as written, and a label keeps its line', () => {
+    expect(formatEncantis(formatted)).toBe(formatted)
+    const loose = formatted.replace('do skip {', 'do   skip{').replace('break skip when i == 0', 'break    skip   when i==0').replace('break outer', 'break  outer')
+    expect(formatEncantis(loose)).toBe(formatted)
+    expect(parse(formatEncantis(loose)).errors).toEqual([])
+  })
+})
