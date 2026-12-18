@@ -8585,9 +8585,10 @@ class CheckContext {
     if (from.kind === 'comptime_int' && isFloat(to)) {
       // A division of integers gives another value than the same division
       // of floats, so the message names both: the integer quotient, and the
-      // literals written as floats for the float one.
+      // literals written as floats for the float one. With a `%`, which
+      // floats don't take, only the value is suggested.
       const text = this.source?.slice(expr.span.start, expr.span.end) ?? ''
-      const asFloats = /^[\d\s+\-*/%()]+$/.test(text) && /[/%]/.test(text) ? text.replace(/\d+/g, '$&.0') : undefined
+      const asFloats = /^[\d\s+\-*/()]+$/.test(text) && text.includes('/') ? text.replace(/\d+/g, '$&.0') : undefined
       const value = from.values.length === 1 ? `${from.values[0]}.0` : 'float literals'
       const suggestion = asFloats ? `${value}, or ${asFloats} to divide as floats` : value
       this.error(expr.span.start, `${prefix}integer literal at ${typeToString(expected)}: write ${suggestion}`)

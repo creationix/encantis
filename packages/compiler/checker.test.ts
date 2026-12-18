@@ -5030,7 +5030,7 @@ describe('integer constants stay integers', () => {
 
   test('an integer operation needs a cast to a float', () => {
     expect(typecheck(parse('func f() -> f64 => 7 / 2').module!, { source: 'func f() -> f64 => 7 / 2' }).errors.map((e) => e.message)).toEqual(['integer literal at f64: write 3.0, or 7.0 / 2.0 to divide as floats'])
-    expect(typecheck(parse('func f() -> f64 => (7 % 4) / 2').module!, { source: 'func f() -> f64 => (7 % 4) / 2' }).errors.map((e) => e.message)).toEqual(['integer literal at f64: write 1.0, or (7.0 % 4.0) / 2.0 to divide as floats'])
+    expect(typecheck(parse('func f() -> f64 => (7 % 4) / 2').module!, { source: 'func f() -> f64 => (7 % 4) / 2' }).errors.map((e) => e.message)).toEqual(['integer literal at f64: write 1.0'])
     expect(typecheck(parse('func f() -> f64 => 0x10 / 2').module!, { source: 'func f() -> f64 => 0x10 / 2' }).errors.map((e) => e.message)).toEqual(['integer literal at f64: write 8.0'])
     expect(errs('func f() -> f32 => 16777216 + 1')).toEqual(['integer literal at f32: write 16777217.0'])
     expect(errs('func f() -> f32 => 1.0 * (8388608 * 4)')).toEqual(['integer and float literals do not mix: write 33554432.0'])
