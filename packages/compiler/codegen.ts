@@ -4683,6 +4683,9 @@ function hostChecks(type: ResolvedType, names: string[], kinds: string[] = typeT
       const slots = RT.enumSlots(u)
       const rest = names.slice(at + 1, at + 1 + slots.length)
       const restKinds = kinds.slice(at + 1, at + 1 + slots.length)
+      // With --check-host its tag is one a variant has, and the payload of
+      // that variant is checked as any value is
+      if (checkHost) out.push(trap(u.variants.length === 1 ? get(at) : `(i32.ge_u ${get(at)} (i32.const ${u.variants.length}))`))
       u.variants.forEach((v, k) => {
         const inner = hostChecks(RT.tuple((v.fields ?? []).map((f) => ({ ...f }))), rest, restKinds)
         if (inner.length > 0) out.push(`(if (i32.eq ${get(at)} (i32.const ${k})) (then ${inner.join(' ')}))`)
@@ -4719,10 +4722,46 @@ function hostChecks(type: ResolvedType, names: string[], kinds: string[] = typeT
       if (u.optional && past) out.push(`(if ${get(at)} (then ${trap(past)}))`)
       if (!u.optional) out.push(trap(past ? `(i32.or (i32.eqz ${get(at)}) ${past})` : `(i32.eqz ${get(at)})`))
     }
+    if (checkHost && u.kind === 'primitive') {
+      const test = outOfType(u, (i) => (typeToWasm(u)[i] === 'i64' ? `(local.get ${names[at + i]})` : get(at + i)))
+      if (test) out.push(trap(test))
+    }
     at += typeToWasm(u).length
   }
   walk(type)
   return out
+}
+
+// Whether a value from the host is checked to be of its type (--check-host,
+// type-system 5.20): set anew for each module or program compiled
+let checkHost = false
+
+// The test that a number or bool held in registers, each read by `get`, is
+// not a value of its type, or null where every bit pattern is one: a u8 or
+// u16 above its largest value, an i8 or i16 that is not its own sign
+// extension, a bool that is neither 0 nor 1, and a ranged integer at or
+// above its bound, a wide one compared word by word from the most
+// significant.
+function outOfType(u: RT.PrimitiveRT, get: (i: number) => string): string | null {
+  if (u.name === 'i8' || u.name === 'i16') return `(i32.ne ${get(0)} (i32.extend${u.name.slice(1)}_s ${get(0)}))`
+  const bits = u.name === 'bool' ? 1 : RT.isUnsigned(u) ? Number(u.name.slice(1)) : 0
+  if (bits === 0) return null
+  const largest = (u.max ?? 1n << BigInt(bits)) - 1n
+  if (bits <= 32) return largest < 0xFFFFFFFFn ? `(i32.gt_u ${get(0)} (i32.const ${largest}))` : null
+  const words = bits / 64
+  const word = (j: number): bigint => (largest >> BigInt(64 * j)) & 0xFFFFFFFFFFFFFFFFn
+  // Whether words j down to 0 are above the largest value's
+  const above = (j: number): string | null => {
+    const m = word(j)
+    const v = get(j)
+    if (j === 0) return m === 0xFFFFFFFFFFFFFFFFn ? null : `(i64.gt_u ${v} (i64.const ${m}))`
+    const rest = above(j - 1)
+    if (m === 0n) return rest ? `(i32.or (i64.ne ${v} (i64.const 0)) ${rest})` : `(i64.ne ${v} (i64.const 0))`
+    if (m === 0xFFFFFFFFFFFFFFFFn) return rest ? `(i32.and (i64.eq ${v} (i64.const ${m})) ${rest})` : null
+    const over = `(i64.gt_u ${v} (i64.const ${m}))`
+    return rest ? `(i32.or ${over} (i32.and (i64.eq ${v} (i64.const ${m})) ${rest}))` : over
+  }
+  return above(words - 1)
 }
 
 // The nested functions a function or a test declares, in the order they are
@@ -5214,7 +5253,8 @@ function memoryHolds(size: number): void {
   }
 }
 
-export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): string {
+// checkHost: check that every value from the host is of its type (--check-host)
+export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, options?: { checkHost?: boolean }): string {
   // What such a module's types are is known only in its program.
   if (checkResult.partial) {
     throw new Error('a module that imports a generic type is compiled as part of its program: compile the program from its entry module')
@@ -5225,6 +5265,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult): s
     throw new Error('a module that imports a generic function is compiled as part of its program: compile the program from its entry module')
   }
   hostEntered = new WeakSet()
+  checkHost = !!options?.checkHost
   for (const decl of module.decls) if (decl.kind === 'ExportDecl' && decl.item.kind === 'FuncDecl') hostEntered.add(decl.item)
   // Build data section from collected literals
   const { dataBuilder, literalRefs } = buildDataSection(checkResult.literals, checkResult.types, {
@@ -6119,8 +6160,9 @@ export function programToWat(
   checkedModules: Map<string, TypeCheckResult>,
   entryPath: string,
   // hosts: filled with the exports and host imports that have ranges in
-  // them, for what describes the interface (encantis lib)
-  options?: { includeTests?: boolean; testFiles?: string[]; hosts?: HostItem[] },
+  // them, for what describes the interface (encantis lib); checkHost: check
+  // that every value from the host is of its type (--check-host)
+  options?: { includeTests?: boolean; testFiles?: string[]; hosts?: HostItem[]; checkHost?: boolean },
 ): string {
   // The modules whose tests are built: only their test blocks' imports are
   // part of the program.
@@ -6197,6 +6239,7 @@ export function programToWat(
   // which is what an importer names: not always the name of the function.
   const perModuleExports = new Map<string, Map<string, string>>()
   hostEntered = new WeakSet()
+  checkHost = !!options?.checkHost
   // Each module's prefix, empty for the entry's
   const prefixes = new Map<string, string>()
   for (const [path, loaded] of modules) {
@@ -6467,6 +6510,7 @@ export function programToWatWithTests(
   checkResults: Map<string, TypeCheckResult>,
   entryPath: string,
   testFiles?: string[],
+  options?: { checkHost?: boolean },
 ): { wat: string; testExports: string[]; testTitles: string[] } {
   // testExports are the names the tests are exported under (test:<name>), in
   // the order to run them; testTitles are the names as written, nested ones
@@ -6478,6 +6522,6 @@ export function programToWatWithTests(
     testExports.push(exportName)
     testTitles.push(title)
   }
-  const wat = programToWat(modules, checkResults, entryPath, { includeTests: true, testFiles: filesToTest })
+  const wat = programToWat(modules, checkResults, entryPath, { includeTests: true, testFiles: filesToTest, checkHost: options?.checkHost })
   return { wat, testExports, testTitles }
 }

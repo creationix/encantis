@@ -1,0 +1,196 @@
+// --check-host: every value the host gives, an exported function's parameter
+// or an imported function's result, is checked to be of its type where it
+// comes in, and a value that is not traps. Without the flag the host is
+// trusted, and nothing but its pointers and slices is checked.
+
+import { describe, expect, test } from 'bun:test'
+import { watOfSource, wasmOfSource } from './test-utils'
+
+const ON = { checkHost: true }
+
+// The text of the function `name` in the WAT, from `(func $name ` to its end
+function funcOf(wat: string, name: string): string | null {
+  const start = wat.indexOf(`(func $${name} `)
+  if (start < 0) return null
+  return wat.slice(start, wat.indexOf('\n  )', start) + 4)
+}
+
+// The checks of `f%entry`, one line each, in the module with and without the flag
+function entryChecks(source: string): { on: string[]; off: string | null; export: string } {
+  const on = watOfSource(source, ON)
+  const off = watOfSource(source)
+  const entry = funcOf(on, 'f%entry')
+  if (!entry) throw new Error(`no f%entry in\n${on}`)
+  const lines = entry.split('\n').slice(1, -1).map((l) => l.trim())
+  return { on: lines, off: funcOf(off, 'f%entry'), export: on.match(/\(export "f" \(func \$(\S+)\)\)/)?.[1] ?? '' }
+}
+
+describe('the values --check-host checks', () => {
+  const cases: [string, string, string[]][] = [
+    ['u8', 'export func f(x: u8) -> u32 => x', ['(if (i32.gt_u (local.get 0) (i32.const 255)) (then (unreachable)))']],
+    ['u16', 'export func f(x: u16) -> u32 => x', ['(if (i32.gt_u (local.get 0) (i32.const 65535)) (then (unreachable)))']],
+    ['i8', 'export func f(x: i8) -> i32 => x', ['(if (i32.ne (local.get 0) (i32.extend8_s (local.get 0))) (then (unreachable)))']],
+    ['i16', 'export func f(x: i16) -> i32 => x', ['(if (i32.ne (local.get 0) (i32.extend16_s (local.get 0))) (then (unreachable)))']],
+    ['bool', 'export func f(x: bool) -> u32 => if x { 1 } else { 0 }', ['(if (i32.gt_u (local.get 0) (i32.const 1)) (then (unreachable)))']],
+    ['u32#6', 'export func f(x: u32#6) -> u32 => x', ['(if (i32.gt_u (local.get 0) (i32.const 5)) (then (unreachable)))']],
+    ['u8#16', 'export func f(x: u8#16) -> u32 => x', ['(if (i32.gt_u (local.get 0) (i32.const 15)) (then (unreachable)))']],
+    ['u64#10', 'export func f(x: u64#10) -> u64 => x', ['(if (i64.gt_u (local.get 0) (i64.const 9)) (then (unreachable)))']],
+    ['u128#5', 'export func f(x: u128#5) -> u32 => 0', [
+      '(if (i32.or (i64.ne (local.get 1) (i64.const 0)) (i64.gt_u (local.get 0) (i64.const 4))) (then (unreachable)))',
+    ]],
+    ['u128#(1 << 64), whose low word is any', 'export func f(x: u128#(1 << 64)) -> u32 => 0', [
+      '(if (i64.ne (local.get 1) (i64.const 0)) (then (unreachable)))',
+    ]],
+    ['u128#((1 << 64) + 3), whose high word may be 1', 'export func f(x: u128#((1 << 64) + 3)) -> u32 => 0', [
+      '(if (i32.or (i64.gt_u (local.get 1) (i64.const 1)) (i32.and (i64.eq (local.get 1) (i64.const 1)) (i64.gt_u (local.get 0) (i64.const 2)))) (then (unreachable)))',
+    ]],
+    ['a struct, a fixed array in it', 'export func f(p: (a: u8, b: [2]i8)) -> u32 => p.a', [
+      '(if (i32.gt_u (local.get 0) (i32.const 255)) (then (unreachable)))',
+      '(if (i32.ne (local.get 1) (i32.extend8_s (local.get 1))) (then (unreachable)))',
+      '(if (i32.ne (local.get 2) (i32.extend8_s (local.get 2))) (then (unreachable)))',
+    ]],
+    ['a tuple', 'export func f(p: (bool, u16)) -> u32 => p.1', [
+      '(if (i32.gt_u (local.get 0) (i32.const 1)) (then (unreachable)))',
+      '(if (i32.gt_u (local.get 1) (i32.const 65535)) (then (unreachable)))',
+    ]],
+    ['an enum of unit variants', 'enum Dir { N, E, S, W }\nexport func f(d: Dir) -> u32 => if d == N { 1 } else { 0 }', [
+      '(if (i32.ge_u (local.get 0) (i32.const 4)) (then (unreachable)))',
+    ]],
+    ['an enum of one variant', 'enum One { Only(n: u32) }\nexport func f(o: One) -> u32 => if let Only(n:) = o { n } else { 0 }', [
+      '(if (local.get 0) (then (unreachable)))',
+    ]],
+    ['an enum: its tag, then the payload of the variant it holds', 'enum E { A(x: u8), B(y: i16, z: bool), C }\nexport func f(e: E) -> u32 => if let A(x:) = e { x } else { 0 }', [
+      '(if (i32.ge_u (local.get 0) (i32.const 3)) (then (unreachable)))',
+      '(if (i32.eq (local.get 0) (i32.const 0)) (then (if (i32.gt_u (local.get 1) (i32.const 255)) (then (unreachable)))))',
+      '(if (i32.eq (local.get 0) (i32.const 1)) (then (if (i32.ne (local.get 1) (i32.extend16_s (local.get 1))) (then (unreachable))) (if (i32.gt_u (local.get 2) (i32.const 1)) (then (unreachable)))))',
+    ]],
+    ['a u8 in a 64-bit slot, wrapped as the body reads it', 'enum E { A(x: u8), B(y: u64) }\nexport func f(e: E) -> u32 => if let A(x:) = e { x } else { 0 }', [
+      '(if (i32.ge_u (local.get 0) (i32.const 2)) (then (unreachable)))',
+      '(if (i32.eq (local.get 0) (i32.const 0)) (then (if (i32.gt_u (i32.wrap_i64 (local.get 1)) (i32.const 255)) (then (unreachable)))))',
+    ]],
+    ['a nested enum', 'enum In { P, Q(b: bool) }\nenum Out { X(i: In), Y }\nexport func f(o: Out) -> u32 => if let Y = o { 1 } else { 0 }', [
+      '(if (i32.ge_u (local.get 0) (i32.const 2)) (then (unreachable)))',
+      '(if (i32.eq (local.get 0) (i32.const 0)) (then (if (i32.ge_u (local.get 1) (i32.const 2)) (then (unreachable))) (if (i32.eq (local.get 1) (i32.const 1)) (then (if (i32.gt_u (local.get 2) (i32.const 1)) (then (unreachable)))))))',
+    ]],
+  ]
+  for (const [name, source, checks] of cases) {
+    test(name, () => {
+      const { on, off, export: exported } = entryChecks(`memory 1\n${source}`)
+      expect(on).toEqual([...checks, expect.stringMatching(/^\(call \$f /)])
+      expect(exported).toBe('f%entry')
+      // Without the flag the host is trusted: nothing to check, no %entry
+      expect(off).toBeNull()
+    })
+  }
+
+  test('a pointer and a value: the pointer is checked with or without the flag', () => {
+    const source = 'memory 1\nexport func f(p: *u32, b: u8) -> u32 => p.* + b'
+    const off = funcOf(watOfSource(source), 'f%entry') ?? ''
+    const on = funcOf(watOfSource(source, ON), 'f%entry') ?? ''
+    expect(off).toContain('(i32.eqz (local.get 0))')
+    expect(off).not.toContain('255')
+    expect(on).toContain('(i32.eqz (local.get 0))')
+    expect(on).toContain('(if (i32.gt_u (local.get 1) (i32.const 255)) (then (unreachable)))')
+  })
+
+  test('nothing to check: the function is exported as it is', () => {
+    const wat = watOfSource('export func f(x: u32, y: i64, z: f64, w: u128) -> u32 => x', ON)
+    expect(wat).not.toContain('%entry')
+    expect(wat).toContain('(export "f" (func $f))')
+  })
+
+  test("an imported function's result, called through a function that checks it", () => {
+    const source = 'import "env" "get" func get() -> (a: u8, b: bool)\nexport func f() -> u8 => get().a'
+    const off = watOfSource(source)
+    expect(off).toContain('(import "env" "get" (func $get  (result i32 i32)))')
+    expect(off).not.toContain('%host')
+    const on = watOfSource(source, ON)
+    expect(on).toContain('(import "env" "get" (func $get%host  (result i32 i32)))')
+    expect(funcOf(on, 'get')).toBe([
+      '(func $get  (result i32 i32) (local i32 i32)',
+      '    (call $get%host )',
+      '    (local.set 1) (local.set 0)',
+      '    (if (i32.gt_u (local.get 0) (i32.const 255)) (then (unreachable)))',
+      '    (if (i32.gt_u (local.get 1) (i32.const 1)) (then (unreachable)))',
+      '    (local.get 0) (local.get 1)',
+      '  )',
+    ].join('\n'))
+    // An export's result, and an import's parameter, the program gives
+    expect(watOfSource('import "env" "put" func put(b: u8)\nexport func f() -> u8 { put(1)\n return 7 }', ON)).not.toMatch(/%host|%entry/)
+  })
+
+  test('an imported global is not checked, as a pointer in one is not (#508)', () => {
+    const wat = watOfSource('import "env" "g" global g: u8\nexport func f() -> u8 => g', ON)
+    expect(wat).not.toMatch(/%host|%entry|unreachable/)
+  })
+})
+
+describe('a module built with --check-host, called from JavaScript', () => {
+  const SOURCE = `memory 1
+data table = mut [0:u32; 256]
+data six = [1:u32, 2, 3, 4, 5, 6]
+enum Shape { Dot, Circle(r: u8), Box(w: i16, h: bool) }
+import "env" "level" func level() -> u32#4
+
+export func by_byte(b: u8) -> u32 => table[b]
+export func by_range(i: u32#6) -> u32 => six[i]
+export func signed(x: i8, y: i16) -> i32 => x + y
+export func flag(b: bool) -> u32 => if b { 1 } else { 2 }
+export func shape(s: Shape) -> u32 {
+  if let Circle(r:) = s { return r }
+  if let Box(w:, h:) = s { return if h { w as u32 } else { 0 } }
+  return 9
+}
+export func big(x: u64#10) -> u64 => x
+export func lvl() -> u32 => level()
+export func inside() -> u32 => by_range(5)
+`
+  type Exports = Record<string, (...args: (number | bigint)[]) => number | bigint>
+  async function instance(checkHost: boolean, level: number): Promise<Exports> {
+    const bytes = await wasmOfSource(SOURCE, { checkHost })
+    const { instance } = await WebAssembly.instantiate(bytes, { env: { level: () => level } })
+    return instance.exports as Exports
+  }
+
+  test('good values pass, bad ones trap where they come in', async () => {
+    const e = await instance(true, 3)
+    expect(e.by_byte(255)).toBe(0)
+    expect(() => e.by_byte(300)).toThrow('unreachable')
+    expect(() => e.by_byte(-1)).toThrow('unreachable')
+    expect(e.by_range(5)).toBe(6)
+    expect(() => e.by_range(6)).toThrow('unreachable')
+    expect(() => e.by_range(7)).toThrow('unreachable')
+    expect(e.signed(-128, -2)).toBe(-130)
+    expect(() => e.signed(128, 0)).toThrow('unreachable')
+    expect(() => e.signed(0, 0x8000)).toThrow('unreachable')
+    expect(e.flag(1)).toBe(1)
+    expect(e.flag(0)).toBe(2)
+    expect(() => e.flag(2)).toThrow('unreachable')
+    expect(e.shape(0, 0, 0)).toBe(9)
+    expect(e.shape(1, 200, 0)).toBe(200)
+    expect(e.shape(0, 300, 5)).toBe(9) // what a unit variant's slots hold is not looked at
+    expect(() => e.shape(3, 0, 0)).toThrow('unreachable')
+    expect(() => e.shape(1, 256, 0)).toThrow('unreachable')
+    expect(e.shape(2, 7, 1)).toBe(7)
+    expect(() => e.shape(2, 7, 2)).toThrow('unreachable')
+    expect(() => e.shape(2, 0x8000, 1)).toThrow('unreachable')
+    expect(e.big(9n)).toBe(9n)
+    expect(() => e.big(10n)).toThrow('unreachable')
+    expect(() => e.big(-1n)).toThrow('unreachable')
+    expect(e.lvl()).toBe(3)
+    expect(e.inside()).toBe(6) // a call from inside checks nothing, and needs nothing checked
+  })
+
+  test("an imported function's result out of its range traps", async () => {
+    const e = await instance(true, 4)
+    expect(() => e.lvl()).toThrow('unreachable')
+  })
+
+  test('without the flag the host is trusted: nothing traps, and a bad value is used as it is', async () => {
+    const e = await instance(false, 4)
+    expect(e.flag(2)).toBe(1)
+    expect(e.lvl()).toBe(4)
+    expect(e.by_range(6)).toBe(0) // past six, in whatever lies there
+    expect(e.signed(128, 0)).toBe(128)
+  })
+})
