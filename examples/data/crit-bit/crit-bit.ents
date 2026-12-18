@@ -73,7 +73,8 @@
 //
 // A reference is held in a slot, a u32 in memory: a child of a Branch, or
 // `root`, which is a cell for that reason. Insert and delete keep the slot
-// they came through, and write the new reference there.
+// they came through, and write the new reference there, the root's too: only
+// the first key in and the last key out are cases of their own.
 //
 // The tree stores keys by reference: they must outlive it. Freed nodes are not
 // reused; `clear` empties the tree and the pool.
@@ -199,9 +200,10 @@ export func delete(key: []u8) -> bool {
   let parent_slot = root
   let p = root.*
   while !is_leaf(p) {
+    let b = branch(p)
     parent_slot = slot
-    parent = branch(p)
-    slot = child_slot(branch(p), key)
+    parent = b
+    slot = child_slot(b, key)
     p = slot.*
   }
   return false when !same(key_of(p), key)
@@ -211,7 +213,7 @@ export func delete(key: []u8) -> bool {
     // Replace the parent with p's sibling.
     parent_slot.* = if slot == &b.child[0] { b.child[1] } else { b.child[0] }
   } else {
-    root.* = 0
+    root.* = 0                           // p was the only key
   }
   return true
 }
@@ -336,4 +338,81 @@ test "many keys, half deleted" {
   assert !contains("delta")
   let k = first()
   assert k.len == 3
+}
+
+test "a key already there takes nothing from the pool" {
+  clear()
+  assert insert("a")
+  let one = used
+  assert !insert("a")
+  assert used == one
+  assert insert("b")
+  let two = used
+  assert !insert("a") && !insert("b")
+  assert used == two
+}
+
+test "a new Branch above the root, and the keys under the root deleted" {
+  clear()
+  assert insert("aa")
+  assert insert("ab")                // the root tests byte 1
+  assert insert("b")                 // differs at byte 0: a Branch above it
+  assert first().len == 2
+  assert delete("b")                 // its parent was the root
+  assert contains("aa") && contains("ab") && !contains("b")
+  assert delete("aa")                // and again: "ab" is the root
+  assert contains("ab") && !contains("aa")
+  assert delete("ab")
+  assert root.* == 0 && size() == 0
+  assert !contains("ab")
+}
+
+test "random inserts and deletes agree with a model" {
+  // The 40 keys of at most three symbols from {0, 'a', 'b'}: key k, spelled
+  // in bijective base 3, is the first lengths[k] bytes of spelled[k].
+  data symbols = [0:u8, 'a', 'b']
+  data spelled = mut [[0:u8; 3]; 40]
+  data lengths = mut [0:u32; 40]
+  data present = mut [false; 40]
+  for k in spelled.len {
+    let m = k
+    let len: u32 = 0
+    loop {
+      break when m == 0 || len >= 3
+      m -= 1
+      spelled[k][len] = symbols[m % 3]
+      m /= 3
+      len += 1
+    }
+    lengths[k] = len
+  }
+  func key(k: u32#40) -> []u8 => (&spelled[k])[..lengths[k]] ?? ""
+
+  clear()
+  let x: u32 = 2463534242            // xorshift32
+  let held: u32 = 0
+  for _ in 300 {
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    let k = x % 40
+    if (x >> 8) & 3 != 0 {           // three inserts to a delete
+      assert insert(key(k)) != present[k]   // new where it was not there
+      if !present[k] { held += 1 }
+      present[k] = true
+    } else {
+      assert delete(key(k)) == present[k]
+      if present[k] { held -= 1 }
+      present[k] = false
+    }
+    assert size() == held
+    for j in present.len {
+      assert contains(key(j)) == present[j]
+    }
+  }
+  assert held > 0
+  for k in present.len {
+    if present[k] { assert delete(key(k)) }
+  }
+  assert root.* == 0 && size() == 0
 }

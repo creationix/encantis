@@ -69,11 +69,11 @@ export func last(comptime T: type, v: *Vec(T)) -> T {
 }
 
 // The elements, in the order they were pushed. Valid until the next push.
-export func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[0..v.len]
+export func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[..v.len]
 
 // The elements, to change in place (to sort them, say). Valid until the
 // next push.
-export func items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T => v.ptr[0..v.len]
+export func items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T => v.ptr[..v.len]
 
 // Empties the Vec and keeps its storage.
 export func clear(comptime T: type, v: *mut Vec(T)) {

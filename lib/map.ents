@@ -105,9 +105,9 @@ test "a map from slices to numbers" {
     assert m.insert(keys[i..i + 2] ?? keys[..], (i as i32) - 4)
   }
   assert m.count == 9
-  assert m.get_or(keys[0..2], 99) == -4
+  assert m.get_or(keys[..2], 99) == -4
   assert m.get_or(keys[8..10], 99) == 4
-  assert m.get_or(keys[0..3], 99) == 99
+  assert m.get_or(keys[..3], 99) == 99
   assert !m.insert(keys[3..5], 50)
   assert m.get_or(keys[3..5], 99) == 50
   if let p = m.lookup(keys[3..5]) {

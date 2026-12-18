@@ -438,7 +438,9 @@ key may be a prefix of another that goes on with zero bytes:
 - **Slots.** A reference lives in a slot, a `u32` in memory: a child of a
   `Branch`, or `root`, which is a `data` cell for that reason. Insert and
   delete keep the address of the slot they came through and write the new
-  reference there, so the root needs no case of its own.
+  reference there: a new `Branch` above the root, and a sibling that takes
+  its parent's place, replace the root with no case of their own. Only the
+  first key in and the last key out are cases of their own.
 - **Insert** finds the first symbol where the key differs from its best match,
   keeps the highest differing bit (`0x80000000:u32 >> clz(diff)`), and walks
   down again from the root to the first node that tests a later byte, or a

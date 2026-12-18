@@ -172,7 +172,7 @@ test "slices are compared by their elements" {
   assert names.has("abc")
   assert !names.has("b")
   let rows = hashset([]u32, 2, hash_words, eq_words)
-  assert rows.add(words[0..2])
+  assert rows.add(words[..2])
   assert !rows.add(words[3..5])
   assert rows.add(words[3..6])
   assert rows.count == 2
