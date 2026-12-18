@@ -16631,7 +16631,7 @@ class Flow {
             // A constant count of 0 or below runs no pass.
             const count = this.info.constants.get(stmt.iterable)
             const literal = ungrouped(stmt.iterable)
-            if (count?.kind === 'int' ? count.value <= 0n : literal.kind === 'LiteralExpr' && literal.value.kind === 'int' && /^0+$/.test(literal.value.value)) passes = false
+            if (count?.kind === 'int' ? count.value <= 0n : literal.kind === 'LiteralExpr' && literal.value.kind === 'int' && literal.value.value === 0n) passes = false
           }
           // Each later iteration has at least the assignments of the
           // first one. A let inside starts afresh on every pass. Where
