@@ -63,7 +63,8 @@ Options:
                   gives (an export's parameter, an import's result) is of its type, and
                   trap where it isn't: a u8 above 255, a bool not 0 or 1, a u32#N at N or
                   above, an enum's tag no variant has. Off, the host is trusted
-  --size          With wasm: print unoptimized, optimized, gzip and brotli sizes
+  --size          With wasm: print unoptimized, optimized, gzip and brotli sizes;
+                  without -o, only measure and write no file
   --json          Output as JSON (for query commands and --size)
   --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
                   on 64-bit, else bounds checks; none checks no load or store)
@@ -82,21 +83,6 @@ if (args[0] === '--version' || args[0] === 'version') {
   process.exit(0)
 }
 
-if (args.length === 0 || args.includes('--help')) {
-  usage()
-  process.exit(0)
-}
-
-// The language server, for an editor or an agent that starts it as a command.
-// It takes no file, and the process is its until it ends it: when the client
-// says exit, or closes stdin. (--stdio, which clients often pass, is what it
-// does anyway.)
-if (args[0] === 'lsp') {
-  const { serveStdio } = await import('@encantis/lsp/src/stdio')
-  serveStdio()
-  await new Promise(() => {})
-}
-
 const command = args[0]
 
 // Parse remaining arguments
@@ -113,6 +99,7 @@ let libNameGiven: string | undefined
 let wasm2cGiven: string | undefined
 let wasm2cRuntimeGiven: string | undefined
 let checkHost = false
+let help = false
 // Where the file is among the arguments: for run, those after it are the program's
 let inputIndex = -1
 
@@ -130,13 +117,14 @@ for (let i = 1; i < args.length; i++) {
   if (command === 'run' && inputFile) break
   if (args[i] === '-o') {
     outputFile = args[++i]
-    if (!outputFile) {
+    // (a flag after -o is a missing file name, not the file: -o --help)
+    if (!outputFile || outputFile.startsWith('--')) {
       console.error('Error: -o requires an output file')
       process.exit(1)
     }
   } else if (args[i] === '-s' || args[i] === '--start') {
     startRule = args[++i]
-    if (!startRule) {
+    if (!startRule || startRule.startsWith('-')) {
       console.error('Error: -s/--start requires a rule name')
       process.exit(1)
     }
@@ -154,6 +142,8 @@ for (let i = 1; i < args.length; i++) {
     sizeReport = true
   } else if (args[i] === '--check-host') {
     checkHost = true
+  } else if (args[i] === '--help') {
+    help = true
   } else if (args[i] === '--checks') {
     const mode = flagValue('--checks', ++i)
     if (!(CHECKS as readonly string[]).includes(mode)) {
@@ -171,6 +161,22 @@ for (let i = 1; i < args.length; i++) {
     inputFile = args[i]
     inputIndex = i
   }
+}
+
+// For run, a --help after the file is the program's, as all that follows it is
+if (args.length === 0 || command === '--help' || help) {
+  usage()
+  process.exit(0)
+}
+
+// The language server, for an editor or an agent that starts it as a command.
+// It takes no file, and the process is its until it ends it: when the client
+// says exit, or closes stdin. (--stdio, which clients often pass, is what it
+// does anyway.)
+if (command === 'lsp') {
+  const { serveStdio } = await import('@encantis/lsp/src/stdio')
+  serveStdio()
+  await new Promise(() => {})
 }
 
 // --strict-opt is a request to optimize; a release build is always strict.
@@ -400,7 +406,9 @@ switch (command) {
             console.error(`Nothing written: ${optimizeMode === 'release' ? '--release' : '--strict-opt'} does not fall back to the unoptimized module`)
             process.exit(1)
           }
-          console.error(`Warning: ${e.message}; writing the unoptimized module (--strict-opt makes this an error)`)
+          // (--size without -o writes nothing, and only measures it)
+          const measured = command === 'wasm' && sizeReport && !outputFile
+          console.error(`Warning: ${e.message}; ${measured ? 'measuring' : 'writing'} the unoptimized module (--strict-opt makes this an error)`)
         }
       }
 
@@ -411,7 +419,7 @@ switch (command) {
         try {
           // (-O that could not optimize translated the unoptimized module)
           const build: LibOptions['build'] = optimized && optimizeMode ? optimizeMode : 'debug'
-          const lib = { name, outDir, checks, wasm2c, encantisVersion: version, build, hosts }
+          const lib = { name, outDir, checks, wasm2c, encantisVersion: version, build, hosts, checkHost }
           const files = writeLib(buffer, lib)
           console.error(`Wrote ${files.length} files to ${outDir} (C name ${name}, checks ${checks}): ${files.map((f) => basename(f)).join(', ')}`)
           console.error(`Compile ${sourcesWritten(lib).join(' ')} with the program; ${join(outDir, 'README.md')} says how to call it`)
@@ -423,9 +431,12 @@ switch (command) {
         break
       }
 
-      const outPath = outputFile ?? inputFile.replace(/\.ents$/, '.wasm')
-      await Bun.write(outPath, buffer)
-      console.error(`Wrote ${buffer.length} bytes to ${outPath}`)
+      // --size without -o only measures: it writes nothing
+      const outPath = outputFile ?? (sizeReport ? null : inputFile.replace(/\.ents$/, '.wasm'))
+      if (outPath) {
+        await Bun.write(outPath, buffer)
+        console.error(`Wrote ${buffer.length} bytes to ${outPath}`)
+      }
 
       if (sizeReport) {
         const sizes = {
@@ -435,7 +446,7 @@ switch (command) {
           brotli: brotliSize(buffer),
         }
         if (jsonOutput) {
-          console.log(JSON.stringify({ file: outPath, ...sizes }))
+          console.log(JSON.stringify({ file: outPath ?? undefined, ...sizes }))
         } else {
           console.log(`unoptimized  ${sizes.unoptimized}`)
           if (sizes.optimized !== null) console.log(`optimized    ${sizes.optimized}  ${change(sizes.unoptimized, sizes.optimized)}`)

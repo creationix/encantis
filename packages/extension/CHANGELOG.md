@@ -9,6 +9,10 @@
 - Breaking: `inline` is a reserved word again. Rename a variable, parameter, function or field named `inline`.
 - A range fill or copy of elements wider than a byte tests that its bytes fit in 32 bits only where nothing bounds its count: a ranged end (`all[..n]` with `n: u32#8`, `n & 7`, a ranged field read through a pointer, a loop's index) or the length of the `*[N]T` it is a range of now does, so the fill is one `memory.fill` (#620). A `memory.fill` or `memory.copy` also reads a local count and address where they are, with no copies (part of #615).
 - `encantis compile --check-host` (and `wasm`, `lib`, `run`, `test`) checks that each value the host gives, an export's parameter or an import's result, is of its type, and traps where it isn't. Without it nothing changes.
+- `encantis run file.ents --help` gives `--help` to the program, as every argument after the file is, instead of printing the compiler's help (#617).
+- `encantis lib --check-host` says in the README and the FFI header which ranges the library checks, and records the flag in the command it was written by (#617).
+- `--check-host` checks are shorter: a `u32#1` is its own test, an enum of one variant checks its payload with no compare of its tag, and a `u128#N` or wider ORs the words that must be 0 and compares them once (#617). An imported function's one result that is checked where it comes in (a pointer, or any value with `--check-host`) is kept by a `local.tee`, two bytes fewer before binaryen.
+- `encantis wasm --size` without `-o` only measures, and no longer writes a `.wasm` beside the source (#622).
 
 ## 0.8.0
 

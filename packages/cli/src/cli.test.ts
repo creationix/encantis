@@ -407,6 +407,40 @@ export func clear() {
     expect(optimized.stdout).toMatch(/^unoptimized {2}\d+\noptimized {4}\d+ {2}[-+]?\d+\.\d%\ngzip {9}\d+\nbrotli {7}\d+\n$/)
   }, 60_000)
 
+  // --size without -o only measures: it writes no file beside the source,
+  // and --json names none (#622)
+  test('--size without -o writes nothing', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+    try {
+      await writeFile(join(dir, 'program.ents'), PROGRAM)
+      for (const flags of [['--size'], ['--size', '--json']]) {
+        const run = Bun.spawnSync([process.execPath, CLI, 'wasm', 'program.ents', ...flags], { cwd: dir })
+        expect(run.exitCode).toBe(0)
+        expect(run.stderr.toString()).not.toContain('Wrote')
+        expect(existsSync(join(dir, 'program.wasm'))).toBe(false)
+        if (flags.includes('--json')) expect(Object.keys(JSON.parse(run.stdout.toString()))).toEqual(['unoptimized', 'optimized', 'gzip', 'brotli'])
+        else expect(run.stdout.toString()).toMatch(/^unoptimized {2}\d+\n/)
+      }
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  }, 60_000)
+
+  // A flag where -o's file name should be is no file name: -o --help writes
+  // no file named --help
+  test('-o takes no flag as its file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+    try {
+      await writeFile(join(dir, 'program.ents'), PROGRAM)
+      const run = Bun.spawnSync([process.execPath, CLI, 'wasm', 'program.ents', '-o', '--help'], { cwd: dir })
+      expect(run.exitCode).toBe(1)
+      expect(run.stderr.toString()).toContain('Error: -o requires an output file')
+      expect(existsSync(join(dir, '--help'))).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
   // binaryen as a preloaded script gives it to the command: not there,
   // refusing the module (it does not validate without multi-value and bulk
   // memory), or throwing (binaryen aborts on memory.fill when asked for bulk
@@ -438,6 +472,19 @@ Bun.plugin({
     expect(optimize.exitCode).toBe(0)
     expect(optimize.stderr).toContain(`Warning: ${missing}; writing the unoptimized module (--strict-opt makes this an error)\n`)
     expect(JSON.parse(optimize.stdout)).toMatchObject({ unoptimized: optimize.written?.length, optimized: null })
+
+    // --size without -o writes nothing, and says it measures
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+    try {
+      await writeFile(join(dir, 'preload.ts'), preload)
+      await writeFile(join(dir, 'program.ents'), PROGRAM)
+      const run = Bun.spawnSync([process.execPath, '--preload', join(dir, 'preload.ts'), CLI, 'wasm', 'program.ents', '-O', '--size'], { cwd: dir })
+      expect(run.exitCode).toBe(0)
+      expect(run.stderr.toString()).toContain('; measuring the unoptimized module')
+      expect(existsSync(join(dir, 'program.wasm'))).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true })
+    }
 
     for (const flags of [['-O', '--strict-opt'], ['--release']]) {
       const strict = await wasm(flags, { preload })
@@ -921,4 +968,26 @@ test('--check-host in compile, wasm, test and run', async () => {
   // run: the flag before the file is the compiler's; what follows the file is the program's
   const ran = await inDir({ 'h.ents': source }, 'run', '--check-host', 'h.ents', '--check-host')
   expect(ran.exitCode).toBe(0)
+})
+
+// run: a --help after the file is the program's, as every argument after it
+// is; the program here exits with its argument count (#617)
+test('run gives a --help after the file to the program', async () => {
+  const source = `import "wasi_snapshot_preview1" (
+  "args_sizes_get" func args_sizes_get(count: *mut u32, size: *mut u32) -> u32
+  "proc_exit" func proc_exit(code: u32)
+)
+export memory
+data cells = mut [0:u32; 2]
+export "_start" func main() {
+  let _ = args_sizes_get(&cells[0], &cells[1])
+  proc_exit(cells[0])
+}
+`
+  const ran = await inDir({ 'a.ents': source }, 'run', 'a.ents', 'x', '--help')
+  expect(ran.stdout).not.toContain('Usage:')
+  expect(ran.exitCode).toBe(3)
+  const help = await inDir({ 'a.ents': source }, 'run', '--help', 'a.ents')
+  expect(help.stdout).toContain('Usage:')
+  expect(help.exitCode).toBe(0)
 })

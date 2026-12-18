@@ -34,9 +34,16 @@ describe('the values --check-host checks', () => {
     ['bool', 'export func f(x: bool) -> u32 => if x { 1 } else { 0 }', ['(if (i32.gt_u (local.get 0) (i32.const 1)) (then (unreachable)))']],
     ['u32#6', 'export func f(x: u32#6) -> u32 => x', ['(if (i32.gt_u (local.get 0) (i32.const 5)) (then (unreachable)))']],
     ['u8#16', 'export func f(x: u8#16) -> u32 => x', ['(if (i32.gt_u (local.get 0) (i32.const 15)) (then (unreachable)))']],
+    ['u32#1, whose one value is 0: the value is the test', 'export func f(x: u32#1) -> u32 => x', ['(if (local.get 0) (then (unreachable)))']],
     ['u64#10', 'export func f(x: u64#10) -> u64 => x', ['(if (i64.gt_u (local.get 0) (i64.const 9)) (then (unreachable)))']],
     ['u128#5', 'export func f(x: u128#5) -> u32 => 0', [
       '(if (i32.or (i64.ne (local.get 1) (i64.const 0)) (i64.gt_u (local.get 0) (i64.const 4))) (then (unreachable)))',
+    ]],
+    ['u128#1: its words OR-ed, one compare', 'export func f(x: u128#1) -> u32 => 0', [
+      '(if (i64.ne (i64.or (local.get 1) (local.get 0)) (i64.const 0)) (then (unreachable)))',
+    ]],
+    ['u512#5: its high words OR-ed, one compare, then the low word', 'export func f(x: u512#5) -> u32 => 0', [
+      '(if (i32.or (i64.ne (i64.or (local.get 7) (i64.or (local.get 6) (i64.or (local.get 5) (i64.or (local.get 4) (i64.or (local.get 3) (i64.or (local.get 2) (local.get 1))))))) (i64.const 0)) (i64.gt_u (local.get 0) (i64.const 4))) (then (unreachable)))',
     ]],
     ['u128#(1 << 64), whose low word is any', 'export func f(x: u128#(1 << 64)) -> u32 => 0', [
       '(if (i64.ne (local.get 1) (i64.const 0)) (then (unreachable)))',
@@ -58,6 +65,10 @@ describe('the values --check-host checks', () => {
     ]],
     ['an enum of one variant', 'enum One { Only(n: u32) }\nexport func f(o: One) -> u32 => if let Only(n:) = o { n } else { 0 }', [
       '(if (local.get 0) (then (unreachable)))',
+    ]],
+    ['an enum of one variant: its payload, with no compare of the tag once checked', 'enum One { Only(n: u8) }\nexport func f(o: One) -> u32 => if let Only(n:) = o { n } else { 0 }', [
+      '(if (local.get 0) (then (unreachable)))',
+      '(if (i32.gt_u (local.get 1) (i32.const 255)) (then (unreachable)))',
     ]],
     ['an enum: its tag, then the payload of the variant it holds', 'enum E { A(x: u8), B(y: i16, z: bool), C }\nexport func f(e: E) -> u32 => if let A(x:) = e { x } else { 0 }', [
       '(if (i32.ge_u (local.get 0) (i32.const 3)) (then (unreachable)))',
@@ -115,6 +126,14 @@ describe('the values --check-host checks', () => {
       '    (local.get 0) (local.get 1)',
       '  )',
     ].join('\n'))
+    // One result is kept by the check that reads it first (local.tee)
+    const one = watOfSource('import "env" "get" func get() -> u8\nexport func f() -> u8 => get()', ON)
+    expect(funcOf(one, 'get')).toBe([
+      '(func $get  (result i32) (local i32)',
+      '    (if (i32.gt_u (local.tee 0 (call $get%host )) (i32.const 255)) (then (unreachable)))',
+      '    (local.get 0)',
+      '  )',
+    ].join('\n'))
     // An export's result, and an import's parameter, the program gives
     expect(watOfSource('import "env" "put" func put(b: u8)\nexport func f() -> u8 { put(1)\n return 7 }', ON)).not.toMatch(/%host|%entry/)
   })
@@ -142,6 +161,10 @@ export func shape(s: Shape) -> u32 {
   return 9
 }
 export func big(x: u64#10) -> u64 => x
+export func one(x: u32#1) -> u32 => x
+enum Single { Only(n: u8) }
+export func single(s: Single) -> u32 => if let Only(n:) = s { n } else { 9 }
+export func wide(x: u512#5) -> u32 => 1
 export func lvl() -> u32 => level()
 export func inside() -> u32 => by_range(5)
 `
@@ -177,6 +200,16 @@ export func inside() -> u32 => by_range(5)
     expect(e.big(9n)).toBe(9n)
     expect(() => e.big(10n)).toThrow('unreachable')
     expect(() => e.big(-1n)).toThrow('unreachable')
+    expect(e.one(0)).toBe(0)
+    expect(() => e.one(1)).toThrow('unreachable')
+    expect(() => e.one(-1)).toThrow('unreachable')
+    expect(e.single(0, 255)).toBe(255)
+    expect(() => e.single(1, 0)).toThrow('unreachable')
+    expect(() => e.single(0, 256)).toThrow('unreachable')
+    const words = (low: bigint, high: number, at = 7) => [low, ...Array.from({ length: 7 }, (_, i) => (i + 1 === at ? BigInt(high) : 0n))]
+    expect(e.wide(...words(4n, 0))).toBe(1)
+    expect(() => e.wide(...words(5n, 0))).toThrow('unreachable')
+    for (let at = 1; at <= 7; at++) expect(() => e.wide(...words(0n, 1, at))).toThrow('unreachable')
     expect(e.lvl()).toBe(3)
     expect(e.inside()).toBe(6) // a call from inside checks nothing, and needs nothing checked
   })
