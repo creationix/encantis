@@ -144,6 +144,73 @@ test "methods are calls" {
 }
 ```
 
+## What it compiles to
+
+A struct, a tuple and an enum in registers have no wasm form of their own: they are their fields, one wasm value each, named `$p_x`, `$p_y`. A struct parameter is a parameter per field, a struct result a result per field, and building one puts its fields on the stack. Through a pointer, a field is one load at its offset. An enum is an `i32` tag and a slot for each value of its largest variant, and `if let` is an `i32.eq` on the tag. A method call is a `call` with the receiver's fields first.
+
+```ents
+type Point = (x: f32, y: f32)
+type Item = (name: []u8, price: u16)
+
+enum Shape {
+  Circle(r: f32)
+  Rect(w: f32, h: f32)
+  Empty
+}
+
+export func midpoint(a: Point, b: Point) -> Point =>
+  Point((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+
+export func price(item: *Item) -> u16 => item.price
+
+export func area(s: Shape) -> f32 => if let Circle(r) = s {
+  3.14159 * r * r
+} elif let Rect(w, h) = s {
+  w * h
+} elif let Empty = s {
+  0.0
+}
+
+export func twice(p: Point) -> Point => p.add(p)
+func add(a: Point, b: Point) -> Point => Point(a.x + b.x, a.y + b.y)
+```
+
+```wat
+(func $midpoint (param $a_x f32) (param $a_y f32) (param $b_x f32) (param $b_y f32) (result f32 f32)
+  (f32.div (f32.add (local.get $a_x) (local.get $b_x)) (f32.const 2))
+  (f32.div (f32.add (local.get $a_y) (local.get $b_y)) (f32.const 2)))
+(func $price (param $item i32) (result i32)
+  (i32.load16_u offset=8 (local.get $item)))
+(func $area (param $s_tag i32) (param $s_0 f32) (param $s_1 f32) (result f32)
+  (local $r f32)
+  (local $w f32)
+  (local $h f32)
+  (if (result f32) (i32.eq (local.get $s_tag) (i32.const 0))
+    (then (local.set $r (local.get $s_0)) (f32.mul (f32.mul (f32.const 3.141590118408203) (local.get $r)) (local.get $r)))
+    (else (if (result f32) (i32.eq (local.get $s_tag) (i32.const 1))
+      (then (local.set $w (local.get $s_0)) (local.set $h (local.get $s_1)) (f32.mul (local.get $w) (local.get $h)))
+      (else (if (result f32) (i32.eq (local.get $s_tag) (i32.const 2))
+        (then (f32.const 0))
+        (else (unreachable))))))))
+(func $twice (param $p_x f32) (param $p_y f32) (result f32 f32)
+  (call $add (local.get $p_x) (local.get $p_y) (local.get $p_x) (local.get $p_y)))
+```
+
+The last `else` of `area` can't run: the chain names every variant. It's there because wasm wants every `if` that gives a value to have an `else`.
+
+| Write | It compiles to | Cost |
+|---|---|---|
+| `p: Point` as a parameter, a result, a `let` | a wasm value per field: `$p_x`, `$p_y` ([more](wasm.md#structs-tuples-and-fixed-arrays)) | free |
+| `p.x` on a value | `local.get $p_x` | free |
+| `Point(a, b)`, `(lo, hi)` | the fields on the stack | free |
+| `let (lo, hi) = f()`, `(a, b) = (b, a)` | `local.set`s from the stack | free |
+| `item.price` through a `*Item` | `i32.load16_u offset=8`: one load of the field only | one |
+| `type T = extern (...)` | the same loads, at C's aligned offsets | free |
+| an enum value | an `i32` tag and a slot per value of the largest variant ([more](wasm.md#enums)) | free |
+| `if let Circle(r) = s` | `i32.eq` on the tag, an `if`, and `local.set`s for the fields | one |
+| an `if let` chain naming every variant, as a value | the same, ending in `(else (unreachable))` | check |
+| `a.add(b).scale(2.0)` | `call $add`, then `call $scale` on its results: no struct in memory ([more](wasm.md#functions)) | one |
+
 Next: [comptime](comptime.md).
 
 <!-- spec:end -->
