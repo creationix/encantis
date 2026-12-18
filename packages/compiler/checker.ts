@@ -7748,8 +7748,9 @@ class CheckContext {
         const operandType = this.builtinOperandType(expr, name, args, 'integer')
         if (operandType === RECOVERY) return primitive('u8')
         // Wasm counts the bits of the register, in 32 or 64: a u8 or i16 is
-        // counted after the extension arithmetic gives it, in 32 (10.2).
-        const bits = intBitWidth(operandType)
+        // counted after the extension arithmetic gives it, in 32 (10.2). A
+        // type parameter of class int is one of the integers up to 64 bits.
+        const bits = unwrap(operandType).kind === 'param' ? 32 : intBitWidth(operandType)
         if (bits === null || bits > 64) {
           this.error(args[0].value.span.start, `${name} requires an integer of at most 64 bits, got ${typeToString(operandType)}`)
         }
