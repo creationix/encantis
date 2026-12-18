@@ -49,7 +49,7 @@ func is_digit(c: u8) -> bool => c >= 48 && c <= 57
 // Returns the value, what follows it, and whether there were any digits.
 export func parse_u64(s: []u8) -> (value: u64, rest: []u8, ok: bool) {
   let t = skip_spaces(s)
-  let value: u64 = 0
+  value = 0
   for i, c in t {
     return (value, t[i..] ?? "", i > 0) when !is_digit(c)
     value = value * 10 + ((c - 48) as u64)
@@ -63,9 +63,9 @@ export func parse_i64(s: []u8) -> (value: i64, rest: []u8, ok: bool) {
   let neg = t.len > 0 && (t[0] ?? 0) == 45
   let plus = t.len > 0 && (t[0] ?? 0) == 43
   let digits = if neg || plus { t[1..] ?? "" } else { t }
-  let (v, rest, ok) = parse_u64(digits)
-  let value = if neg { 0 - (v as i64) } else { v as i64 }
-  return (value, rest, ok)
+  let v: u64
+  (v, rest, ok) = parse_u64(digits)
+  value = if neg { 0 - (v as i64) } else { v as i64 }
 }
 
 test "eq and starts_with" {

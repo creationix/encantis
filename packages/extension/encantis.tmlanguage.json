@@ -124,7 +124,7 @@
         },
         {
           "name": "keyword.control.flow.encantis",
-          "match": "\\b(return|break|continue|defer)(?![a-zA-Z0-9_])"
+          "match": "\\b(return|break|continue|defer|unreachable)(?![a-zA-Z0-9_])"
         },
         {
           "name": "keyword.control.flow.encantis",

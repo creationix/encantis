@@ -696,6 +696,8 @@ export interface RenameResult {
 export interface RenameLocation extends Location {
   // A field shorthand `count:` keeps its variable as `total: count`.
   field?: true
+  // A named result used as both the field and the value keeps its shorthand.
+  both?: true
 }
 
 export function rename(
@@ -717,14 +719,22 @@ export function rename(
     return { oldName: name, locations: [], refused: `'${name}' here is a variant of ${typeToString(foreign.enumType)} that this module does not declare: rename it where it is declared` }
   }
   const defOffset = definitionOf(source, module, checkResult, offset, name)
-  if (defOffset === undefined) return renameField(checkResult, wordStart(source, offset), name)
+  if (defOffset === undefined) return renameField(source, module, checkResult, wordStart(source, offset), name)
 
   const refs = new Set(checkResult.references.get(defOffset) ?? [])
   const locations: RenameLocation[] = [
     { offset: nameFrom(source, name, defOffset), length: name.length },
     ...[...refs].sort((a, b) => a - b).map(r => ({ offset: r, length: name.length })),
   ]
-  return { oldName: name, locations }
+  // A result can be named both as a local and as a field at the call.
+  const uses = fieldUses(checkResult, defOffset)
+  const named = new Map(locations.map(l => [l.offset, l]))
+  for (const offset of uses) {
+    const local = named.get(offset)
+    if (!local) locations.push({ offset, length: name.length, field: true })
+    else if (offset !== defOffset) local.both = true
+  }
+  return { oldName: name, locations, ...(uses.length ? { field: defOffset } : {}) }
 }
 
 // The places that name the field this module declares where its name is
@@ -739,7 +749,7 @@ function fieldUses(checkResult: TypeCheckResult, declared: number): number[] {
 // Renaming the field named at `start`: where its struct declares it and
 // everywhere the module names it. Refused for a foreign field, or where
 // the name in a generic body refers to different fields in each instance.
-function renameField(checkResult: TypeCheckResult, start: number, name: string): RenameResult | null {
+function renameField(source: string, module: AST.Module, checkResult: TypeCheckResult, start: number, name: string): RenameResult | null {
   const fields = checkResult.fieldNames.get(start)
   if (!fields || fields.length === 0) return null
   if (fields.length > 1) {
@@ -751,6 +761,7 @@ function renameField(checkResult: TypeCheckResult, start: number, name: string):
     const ofEnum = [...checkResult.patternVariants.keys()].some((p) => p.kind === 'constructor' && p.elements.some((part) => part.kind !== 'positional' && part.span.start === start))
     return { oldName: name, locations: [], refused: `'${name}' is a field of ${ofEnum ? 'an enum' : 'a struct'} that ${field.file.replace(/^.*[\\/]/, '')} declares: rename it there` }
   }
+  if (checkResult.references.has(field.offset) && field.offset !== start) return rename(source, module, checkResult, field.offset)
   const locations = fieldUses(checkResult, field.offset).map(at => ({ offset: at, length: name.length, field: true as const }))
   return { oldName: name, locations, field: field.offset }
 }
@@ -988,6 +999,8 @@ export function signatureHelp(
     })),
     returnType: ft.returns.length === 0
       ? '()'
+      : ft.returns.length === 1 && ft.returns[0].name
+      ? `(${ft.returns[0].name}: ${writtenResult(source, decl, 0, ft.returns[0].type)})`
       : ft.returns.map((r, i) => r.name ? `${r.name}: ${writtenResult(source, decl, i, r.type)}` : writtenResult(source, decl, i, r.type)).join(', '),
   }
 }

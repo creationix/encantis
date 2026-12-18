@@ -246,12 +246,12 @@ export interface AssertStmt extends BaseNode {
   expr: Expr
 }
 
-// let pattern: type = expr
+// let pattern: type [= expr]
 export interface LetStmt extends BaseNode {
   kind: 'LetStmt'
   pattern: Pattern
   type: Type | null
-  value: Expr
+  value: Expr | null
 }
 
 // (a, b) = expr: assigns variables that exist through a tuple pattern
@@ -927,7 +927,7 @@ export function walkStatement(stmt: Statement, visitor: ASTVisitor): void {
       visitor.visitTypeFuncDecl?.(stmt)
       break
     case 'LetStmt':
-      if (visitor.visitLetStmt?.(stmt) !== false) {
+      if (visitor.visitLetStmt?.(stmt) !== false && stmt.value) {
         walkExpr(stmt.value, visitor)
       }
       break

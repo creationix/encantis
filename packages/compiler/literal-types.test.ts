@@ -121,11 +121,19 @@ for (const [source, reason] of [
   ['global p = true\nglobal q = if p { 1 } else { 1 }', 'compile-time constant'],
   ['func f() { for i in 3000000000 { break } }', 'i32'],
   ['func f(p: [*]u8) -> [*]u8 => p + 3000000000', 'i32'],
-  ["func f(p: bool) -> i32 => if p { unreachable } else { 1 }", "unknown identifier 'unreachable'"],
+  ["func f(p: bool) -> i32 => if p { missing } else { 1 }", "unknown identifier 'missing'"],
   ['func f(p: bool) -> i32 => if p { "a" } else { "bc" }', 'branches have different types'],
 ]) {
   test('reject ' + source, () => expect(() => watOfSource(source)).toThrow(reason))
 }
+
+test('unreachable traps unless bound as a name', async () => {
+  const f = await run('export func f(p: bool) -> i32 => if p { unreachable } else { 1 }')
+  expect(f(0)).toBe(1)
+  expect(() => f(1)).toThrow(WebAssembly.RuntimeError)
+  const g = await run('export func f(unreachable: u32) -> u32 { unreachable\n return unreachable }')
+  expect(g(5)).toBe(5)
+})
 
 test('string table layout still infers slices', async () => {
   const f = await run('export func f() -> u32 { let xs = ["a", "bc"]\nreturn xs[1].len }')
@@ -658,7 +666,7 @@ test('a literal outside a narrowed range agrees on the base element type', async
 })
 
 test('a numeric def in a shorthand result field takes the field type', async () => {
-  const f = await run('def n = 3\nexport func f() -> (n: u32) => (n:)')
+  const f = await run('def n = 3\nexport func f() -> (n: u32) => n')
   expect(f()).toBe(3)
   const source = 'def n = 1 << 40\ndef x = 1.5\nexport func f() -> (n: u64, x: f32) => '
   expect(watOfSource(source + '(x:, n:)')).toBe(watOfSource(source + '(x: x, n: n)'))

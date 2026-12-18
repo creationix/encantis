@@ -1121,7 +1121,7 @@ func count(n: u32) -> u32 {
 }
 
 func filled() -> (n: u32) {
-  return (n: 0)
+  n = 0
 }
 
 func nested() {

@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
-import { blockTerminates, relocated, typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { blockTerminates, relocated, typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, setPatternNames, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
 import {
@@ -99,6 +99,7 @@ export interface CodegenContext {
   lengthChecked: Set<AST.SliceExpr>
   // The if let chains that take every variant apart (TypeCheckResult.exhaustive)
   exhaustive: TypeCheckResult['exhaustive']
+  traps: TypeCheckResult['traps']
   exitingCondition: TypeCheckResult['exitingCondition']
   // The calls that pass captured variables (see TypeCheckResult.nestedCalls)
   nestedCalls: TypeCheckResult['nestedCalls']
@@ -109,6 +110,8 @@ export interface CodegenContext {
   // What each exit of the function being emitted gives back after its own
   // results: the registers of the variables it writes (N25)
   writesBack?: string
+  // Reads at a bare return, before running any defers.
+  resultGets?: string
   // What each function declaration or import is (TypeCheckResult.funcSyms),
   // and the function a call outside an instance calls, by where the checker
   // recorded the callee's definition: by name, the last function a test
@@ -153,6 +156,7 @@ function createContext(checkResult: TypeCheckResult, literalRefs: Map<number, { 
     fills: checkResult.fills,
     lengthChecked: checkResult.lengthChecked,
     exhaustive: checkResult.exhaustive,
+    traps: checkResult.traps,
     exitingCondition: checkResult.exitingCondition,
     nestedCalls: checkResult.nestedCalls,
     funcSyms: checkResult.funcSyms,
@@ -3776,7 +3780,7 @@ export function stmtToWat(stmt: AST.Statement, ctx: CodegenContext): string {
     case 'ReturnStmt':
       return returnToWat(stmt, ctx)
     case 'ExpressionStmt':
-      return discardedExprToWat(stmt.expr, ctx)
+      return ctx.traps.has(stmt) ? '(unreachable)' : discardedExprToWat(stmt.expr, ctx)
     case 'DeferStmt':
       // Emitted where control leaves the block; see deferredToWat.
       ctx.deferFrames?.at(-1)?.defers.push(stmt.expr)
@@ -3912,6 +3916,10 @@ function dropped(value: string, type: ResolvedType | undefined): string {
 }
 
 function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
+  if (!stmt.value) {
+    enterDeclared(stmt, ctx)
+    return ''
+  }
   // The value is computed before the variable is there.
   const valueWat = exprToWat(stmt.value, ctx)
   enterDeclared(stmt, ctx)
@@ -4061,14 +4069,13 @@ function returnToWat(stmt: AST.ReturnStmt, ctx: CodegenContext): string {
   const writesBack = ctx.writesBack ? `${ctx.writesBack} ` : ''
   const run = `${deferred ? `${deferred} ` : ''}${writesBack}`
   const cond = stmt.when && exprToWat(stmt.when, ctx)
-  const value = stmt.value ? `${exprToWat(stmt.value, ctx)} ` : ''
+  const value = stmt.value ? `${exprToWat(stmt.value, ctx)} ` : ctx.resultGets ? `${ctx.resultGets} ` : ''
   const exit = `${value}${run}(return)`
   return cond ? `(if ${cond} (then ${exit}))` : exit
 }
 
 // Emits code that runs more than once where it stands, outside a loop's
-// body: a loop's condition, a repeated value. A let without a value in it is
-// zero each time (letToWat).
+// body: a loop's condition, a repeated value.
 function repeatedly<T>(ctx: CodegenContext, emit: () => T): T {
   ctx.repeated = (ctx.repeated ?? 0) + 1
   try {
@@ -4374,7 +4381,7 @@ function continueToWat(stmt: AST.ContinueStmt, ctx: CodegenContext): string {
 
 // === Body/Block Codegen ===
 
-function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false, loop = false): string {
+function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false, loop = false, fallthrough = ''): string {
   // Each block collects its own deferred expressions and runs them, newest
   // first, when control falls off its end (after a value, which stays on the stack).
   // An arrow body has no defers of its own but still marks a loop body, so
@@ -4403,7 +4410,7 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
       // A block that ends in an unconditional exit already ran its defers there.
       const last = body.stmts.at(-1)
       const exits = (last?.kind === 'ReturnStmt' || last?.kind === 'BreakStmt' || last?.kind === 'ContinueStmt') && !last.when
-      if (!exits) out.push(deferredToWat(ctx, 1))
+      if (!exits) out.push(fallthrough, deferredToWat(ctx, 1))
       return out.filter(Boolean).join('\n')
     }
     const init = body.stmts.slice(0, -1).map((s) => stmtToWat(s, ctx))
@@ -4519,8 +4526,9 @@ function funcToWatOnce(
   const resultStr = returnTypes.length > 0 ? `(result ${returnTypes.join(' ')})` : ''
   ctx.writesBack = writes.flatMap((v) => ctx.captureRegs?.get(v.id) ?? []).map((n) => `(local.get $${n})`).join(' ')
 
-  // Collect locals from body
-  const locals = collectLocals(decl.body, ctx, checkResult)
+  const results = decl.body.kind === 'Block' ? funcType.type.returns.filter(r => r.name) : []
+  const locals = collectLocals(decl.body, ctx, checkResult, results)
+  ctx.resultGets = results.flatMap(r => ctx.locals.get(r.name as string) ?? []).map(n => `(local.get $${n})`).join(' ')
 
   // Deduplicate: skip locals that collide with params or earlier locals
   const seen = new Set<string>()
@@ -4530,14 +4538,15 @@ function funcToWatOnce(
     seen.add(l.name)
     return true
   })
-  const body = bodyToWat(decl.body, ctx, decl.body.kind === 'ArrowBody')
-  // A block returning a value cannot fall through. Tell the wasm validator,
+  const implicit = results.length && decl.body.kind === 'Block' && !blockTerminates(decl.body.stmts, ctx)
+  const body = bodyToWat(decl.body, ctx, decl.body.kind === 'ArrowBody', false, implicit ? ctx.resultGets : '')
+  // A block with explicit returns cannot fall through. Tell the wasm validator,
   // which cannot tell that a loop without a break never falls through.
   // A nested block with only captured writes can fall through. Lower that
   // exit like an explicit return of those variables in a lifted function.
   let epilogue = ctx.writesBack
   if (decl.body.kind === 'Block' && returnTypes.length > 0) {
-    epilogue = ownReturnTypes.length ? '(unreachable)' : `${ctx.writesBack} (return)\n  (unreachable)`
+    epilogue = ownReturnTypes.length && !implicit ? '(unreachable)' : `${ctx.writesBack} (return)\n  (unreachable)`
   }
 
   // What a host passes is checked where it comes in, in the function it
@@ -4778,12 +4787,13 @@ function withBinding<T>(ctx: CodegenContext, name: string, names: string[] | und
 function declareUsedLocals(locals: LocalDecl[], code: string, sep: string): string {
   const used = new Set(code.match(/\$[\w.+-]+/g) ?? [])
   return locals
-    .filter(l => !l.name.startsWith('__') || used.has(`$${l.name}`))
+    .filter(l => (!l.result && !l.name.startsWith('__')) || used.has(`$${l.name}`))
     .map(l => `(local $${l.name} ${l.type})`)
     .join(sep)
 }
 
 interface LocalDecl {
+  result?: boolean
   name: string
   type: string
 }
@@ -4792,8 +4802,20 @@ function collectLocals(
   body: AST.FuncBody,
   ctx: CodegenContext,
   checkResult: TypeCheckResult,
+  results: ResolvedField[] = [],
 ): LocalDecl[] {
   const locals: LocalDecl[] = []
+  // Claim a result at its first assignment, in the same order as a let.
+  // A function using only explicit returns needs no result registers.
+  const unclaimed = new Map(results.map(r => [r.name as string, r.type]))
+  function claimResult(name: string) {
+    const type = unclaimed.get(name)
+    if (!type) return
+    unclaimed.delete(name)
+    const start = locals.length
+    ctx.locals.set(name, claimLocals(ctx, name, type, locals, true))
+    for (let i = start; i < locals.length; i++) locals[i].result = true
+  }
 
   // A variable `stmt` declares: its locals, which its name stands for from
   // `stmt` on when the code is emitted (enterDeclared). A `let` is seen to
@@ -4882,6 +4904,7 @@ function collectLocals(
     }
     // Handle assignment statements that may have if expressions on the right side
     if (stmt.kind === 'AssignmentStmt') {
+      if (stmt.target.kind === 'IdentExpr') claimResult(stmt.target.name)
       visitExpr(stmt.value)
       if (stmt.target.kind === 'SliceExpr') {
         // Range assignment: the range's own scratch locals, plus the
@@ -4897,8 +4920,11 @@ function collectLocals(
         visitExpr(stmt.target)
       }
     }
+    if (stmt.kind === 'PatternAssign' && unclaimed.size) {
+      for (const { name } of setPatternNames(stmt.pattern)) claimResult(name)
+    }
     // Handle let and set statements that may have coalesce/if expressions in value
-    if (stmt.kind === 'LetStmt' || stmt.kind === 'PatternAssign') {
+    if ((stmt.kind === 'LetStmt' || stmt.kind === 'PatternAssign') && stmt.value) {
       visitExpr(stmt.value)
     }
     if (stmt.kind === 'ReturnStmt' && stmt.value) {
@@ -5068,6 +5094,7 @@ function collectLocals(
   }
 
   visitBody(body)
+  for (const name of unclaimed.keys()) claimResult(name)
   return locals
 }
 

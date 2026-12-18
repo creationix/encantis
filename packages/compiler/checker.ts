@@ -568,6 +568,8 @@ export interface TypeCheckResult {
   // The if let chains with no else that take every variant of an enum
   // apart: a tag none of them names traps
   exhaustive: { has(chain: AST.IfExpr): boolean }
+  // Operations known to trap once their operands have been evaluated.
+  traps: { has(node: AST.Statement | AST.Expr): boolean }
   // Index of the first condition that always exits, if any. The bodies
   // before it are the only ones that can supply values or range proofs.
   exitingCondition: { get(chain: AST.IfExpr): number | undefined }
@@ -841,6 +843,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     fills: ctx.fills,
     lengthChecked: ctx.lengthChecked,
     exhaustive: ctx.exhaustive,
+    traps: ctx.traps,
     exitingCondition: ctx.exitingCondition,
     variants: ctx.variants,
     payloads: ctx.payloads,
@@ -1230,6 +1233,7 @@ class CheckContext {
   // (evalComptimeArg)
   runTimeArgument = 0
   currentReturnType: ResolvedType | null = null
+  private namedResults: string[] = []
   // Several results are filled in order, except by a literal with names.
   resultsInOrder: ResolvedType | null = null
   // Loops open around the statement being checked, and the depth at the
@@ -1498,6 +1502,7 @@ class CheckContext {
   // The if let chains with no else that this check found to take every
   // variant of an enum apart: no value falls through one (exprTerminates)
   readonly exhaustive = new WeakSet<AST.IfExpr>()
+  readonly traps = new WeakSet<AST.Statement | AST.Expr>()
   readonly exitingCondition = new WeakMap<AST.IfExpr, number>()
   // The module's generic types, in the order they are declared, and how deep
   // in applications of them a type is being resolved
@@ -2547,7 +2552,7 @@ class CheckContext {
   }
 
   // Parameters cannot hide a def. Comptime value parameters have their
-  // own diagnostic. Names in the result type are fields.
+  // own diagnostic. Named results are locals in a block body.
   private signatureNameErrors(decl: AST.FuncDecl): { at: number; message: string }[] {
     const found: { at: number; message: string }[] = []
     if (decl.ident && /^[A-Z]/.test(decl.ident)) {
@@ -2567,8 +2572,12 @@ class CheckContext {
           continue
         }
         if (field.ident) seen.add(field.ident)
-        const def = parameter && this.defNamedField(field)
-        if (def) found.push({ at, message: `'${field.ident}' is already declared: a parameter cannot reuse the name of a def${def.where}` })
+        if (!parameter && decl.body.kind !== 'Block') continue
+        if (!parameter && field.ident && input.kind === 'CompositeType' && input.fields.some(p => p.ident === field.ident)) {
+          found.push({ at, message: `result '${field.ident}' is already a parameter` })
+        }
+        const def = this.defNamedField(field)
+        if (def) found.push({ at, message: `'${field.ident}' is already declared: a ${parameter ? 'parameter' : 'named result'} cannot reuse the name of a def${def.where}` })
       }
       if (!parameter && seen.size > 0) {
         const unnamed = type.fields.find((f) => !f.ident)
@@ -4371,7 +4380,8 @@ class CheckContext {
     this.settleLiterals()
     // A test of statements is a function of its own (nested tests and the
     // functions it declares are theirs).
-    const stmts = decl.children.filter((item): item is AST.Statement => STATEMENT_KINDS.has(item.kind))
+    const stmts = decl.children.filter((item): item is AST.Statement => STATEMENT_KINDS.has(item.kind) || item.kind === 'FuncDecl')
+    this.assignmentFlow().block(stmts)
     this.checkSize(`test "${decl.name}"`, decl.span, stmts)
     this.variables = prevVariables
   }
@@ -4516,7 +4526,8 @@ class CheckContext {
 
     const values = inst ? genericParams(inst.of).filter(isValueParam).map((p) => p.ident as string) : []
     this.inSignature(decl.signature, () => {
-      this.bindParameters(decl.signature.input, funcScope)
+      this.bindFields(decl.signature.input, funcScope, 'param')
+      if (decl.body.kind === 'Block') this.bindFields(decl.signature.output, funcScope, 'local')
     }, values)
     if (inst) {
       this.bindComptimeFuncs(inst, funcScope)
@@ -4528,15 +4539,21 @@ class CheckContext {
     const prevReturnType = this.currentReturnType
     this.currentScope = funcScope
     const results = this.typeToFields(decl.signature.output, true)
+    const prevNames = this.namedResults
+    this.namedResults = decl.body.kind === 'Block' ? results.flatMap(r => r.name ? [r.name] : []) : []
     this.currentReturnType = results.length === 1 ? results[0].type : tuple(results)
     if (decl.body.kind === 'Block') {
       this.checkBody(decl.body)
-      if (results.length && !blockTerminates(decl.body.stmts, this)) {
+      const flow = this.assignmentFlow()
+      flow.block(decl.body.stmts, decl.body.span.end - 1)
+      if (results.length && !this.namedResults.length && flow.reachable) {
         this.error(decl.span.start, "a block body returns with 'return x'; for a single expression write '=> x'")
       }
     } else {
       this.checkReturnValue(decl.body.expr)
+      this.assignmentFlow().expr(decl.body.expr)
     }
+    this.namedResults = prevNames
     this.currentScope = prevScope
     this.currentReturnType = prevReturnType
     // The literals of a nested function are the outermost function's to
@@ -4567,13 +4584,17 @@ class CheckContext {
     return tuple(results.fields.map((f, i) => ({ ...value.fields[i], type: f.type })))
   }
 
-  private bindParameters(type: AST.Type, scope: Scope): void {
+  private assignmentFlow(): Flow {
+    return new Flow(this, this.namedResults, (at, message) => this.error(at, message))
+  }
+
+  private bindFields(type: AST.Type, scope: Scope, kind: 'param' | 'local'): void {
     // Only CompositeType can have named fields
     if (type.kind !== 'CompositeType') return
     for (const field of type.fields) {
       if (field.ident) {
         const resolvedType = this.resolveHeld(field.type)
-        const sym: Symbol = { kind: 'param', type: resolvedType }
+        const sym: Symbol = { kind, type: resolvedType }
         // Refused a def's name (signatureNameErrors), it is what the def is for a
         // later clash with the name, which is told the def's place (3.3)
         const def = this.defNamedField(field)
@@ -4586,13 +4607,13 @@ class CheckContext {
         if (this.frame?.kind === 'nested' && !def) {
           const outer = this.lookup(field.ident)
           const taken = outer && this.capturableKind(outer)
-          if (taken && outer && taken !== 'a def') this.error(field.span.start, `'${field.ident}' is already declared: a parameter of a nested function cannot reuse the name of ${taken}${this.declaredFirst(field.ident, outer)}`)
+          if (taken && outer && taken !== 'a def') this.error(field.span.start, `'${field.ident}' is already declared: a ${kind === 'param' ? 'parameter' : 'result'} of a nested function cannot reuse the name of ${taken}${this.declaredFirst(field.ident, outer)}`)
         }
         scope.symbols.set(field.ident, sym)
         this.registerVar(sym, field.ident, field.span.start)
         this.types.set(typeKey(field.span.start, field.kind), resolvedType)
         this.recordDefinition(field.ident, field.span.start, sym)
-        this.noteVariable(field.span.start, field.ident, resolvedType, true)
+        this.noteVariable(field.span.start, field.ident, resolvedType, kind === 'param')
       }
     }
   }
@@ -4603,6 +4624,11 @@ class CheckContext {
     } else {
       this.inferExpr(body.expr)
     }
+  }
+
+  // Keep existing declarations of this name working, as for builtins.
+  private isUnreachable(stmt: AST.ExpressionStmt): boolean {
+    return stmt.expr.kind === 'IdentExpr' && stmt.expr.name === 'unreachable' && !this.lookup('unreachable')
   }
 
   // valueUsed: the statement is the last of a block whose value something takes.
@@ -4619,6 +4645,10 @@ class CheckContext {
         this.checkPatternAssign(stmt)
         break
       case 'ExpressionStmt':
+        if (this.isUnreachable(stmt)) {
+          this.traps.add(stmt)
+          break
+        }
         this.markStatement(stmt.expr, !valueUsed)
         if (valueUsed) this.inferExpr(stmt.expr)
         else this.defaultOperand(stmt.expr)
@@ -4656,7 +4686,7 @@ class CheckContext {
           this.checkReturnValue(stmt.value)
         } else {
           const type = this.currentReturnType
-          if (type && type.kind !== 'void' && !(type.kind === 'tuple' && type.fields.length === 0)) {
+          if (!this.namedResults.length && type && type.kind !== 'void' && !(type.kind === 'tuple' && type.fields.length === 0)) {
             this.error(stmt.span.start, `return needs a value: the function returns ${typeToString(type)}`)
           }
         }
@@ -4848,9 +4878,12 @@ class CheckContext {
         }
         break
       }
-      case 'AssertStmt':
+      case 'AssertStmt': {
         this.checkCondition(stmt.expr)
+        const value = this.evalComptimeExpr(stmt.expr)
+        if (value?.kind === 'bool' && !value.value) this.traps.add(stmt)
         break
+      }
       case 'BreakStmt':
       case 'ContinueStmt': {
         const what = stmt.kind === 'BreakStmt' ? 'break' : 'continue'
@@ -4884,7 +4917,7 @@ class CheckContext {
       if (!SHIFT_OPS.has(op)) {
         const value = this.inferExpr(stmt.value)
         this.coerce(stmt.value, value, targetType)
-        this.checkDivisor(op, stmt.value, value, target)
+        this.checkDivisor(op, stmt, value, target)
         return
       }
       const valueType = this.inferExpr(stmt.value)
@@ -4938,7 +4971,7 @@ class CheckContext {
     if (op === '/' || op === '%') {
       const type = this.inferExpr(stmt.value)
       this.coerce(stmt.value, type, targetType)
-      if (this.errorsReported === reported) this.checkDivisor(stmt.op, stmt.value, type, targetType)
+      if (this.errorsReported === reported) this.checkDivisor(stmt.op, stmt, type, targetType)
     } else this.checkExpr(stmt.value, targetType)
     if (this.errorsReported === reported) this.checkResultInRange(stmt, op, targetType)
   }
@@ -4979,7 +5012,7 @@ class CheckContext {
           after(stmt.expr, this.boundsAfterIf(stmt.expr))
         } else if (stmt.kind === 'LetStmt') {
           const bounds = this.letBounds.get(stmt)
-          if (bounds) after(stmt.value, bounds)
+          if (bounds && stmt.value) after(stmt.value, bounds)
         }
       }
     } finally {
@@ -5037,7 +5070,13 @@ class CheckContext {
       type = this.resolveType(stmt.type)
       // The annotation stands,
       // even where the value does not fit it.
-      this.checkExpr(stmt.value, type)
+      if (stmt.value) this.checkExpr(stmt.value, type)
+      else if (stmt.pattern.kind !== 'IdentPattern' || stmt.pattern.name === '_') {
+        this.error(stmt.pattern.span.start, 'a declaration without a value needs one variable name')
+      }
+    } else if (!stmt.value) {
+      this.error(stmt.pattern.span.start, 'a declaration needs a type or a value')
+      type = RECOVERY
     } else {
       // A variable with no type is of its value's type (a constant's is its
       // default), and nothing later changes it
@@ -5060,7 +5099,7 @@ class CheckContext {
     this.letBounds.delete(stmt)
     this.bindPattern(stmt.pattern, type, (name, field) => {
       // Only the binding loses its inferred range, never a stored aggregate's fields.
-      const initial = unwrap(stmt.pattern.kind === 'IdentPattern' ? this.exprTypes.get(stmt.value) ?? field : field)
+      const initial = unwrap(stmt.value && stmt.pattern.kind === 'IdentPattern' ? this.exprTypes.get(stmt.value) ?? field : field)
       if (initial.kind === 'primitive' && initial.max !== undefined) {
         const bounds = this.letBounds.get(stmt) ?? new Map<string, bigint>()
         bounds.set(name, BigInt(initial.max))
@@ -5891,8 +5930,6 @@ class CheckContext {
   typeToFields(type: AST.Type, held = false, declares = true): ResolvedField[] {
     const resolve = (t: AST.Type) => (held ? this.resolveHeld(t) : this.resolveType(t))
     if (type.kind === 'CompositeType') {
-      // A single named field makes a struct, including after ->.
-      if (declares && type.fields.length === 1 && type.fields[0].ident) return [field(null, resolve(type))]
       // Empty composite = void, return no fields
       if (type.fields.length === 0) {
         return []
@@ -6950,6 +6987,9 @@ class CheckContext {
           const value = this.evalComptimeExpr(expr.expr)
           const converted = value && castConstant(value, to, expr.op)
           if (converted) this.constants.set(expr, converted)
+        } else if (expr.op === 'to' && isFloat(from) && isInteger(to)) {
+          const value = this.evalComptimeExpr(expr.expr)
+          if (value?.kind === 'float' && !castConstant(value, to, expr.op)) this.traps.add(expr)
         }
         return to
       }
@@ -8051,9 +8091,17 @@ class CheckContext {
   }
 
   // Test the values the division actually uses, including rounding to f32.
-  private checkDivisor(op: string, expr: AST.Expr, source: ResolvedType, target: ResolvedType): boolean {
+  private checkDivisor(op: string, site: AST.BinaryExpr | AST.AssignmentStmt, source: ResolvedType, target: ResolvedType): boolean {
     if (op !== '/' && op !== '%' && op !== '/=' && op !== '%=') return true
-    if (!isLiteralType(source) || this.runTimeArgument) return true
+    if (this.runTimeArgument) return true
+    const expr = site.kind === 'AssignmentStmt' ? site.value : site.right
+    if (!isLiteralType(source)) {
+      if (isInteger(target)) {
+        const value = this.evalComptimeExpr(expr)
+        if (value?.kind === 'int' && value.value === 0n) this.traps.add(site)
+      }
+      return true
+    }
     const to = unwrap(target)
     const targets = to.kind === 'param' ? classNumbers(to.class) ?? [] : [to]
     const zero = source.kind === 'comptime_int' ? source.values.includes(0n)
@@ -8113,7 +8161,7 @@ class CheckContext {
       this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: a value of the type parameter ${param.name} meets one of ${param.name} or a constant`)
       return comparison ? result : RECOVERY
     }
-    return this.checkDivisor(op, expr.right, rightType, param) ? result : RECOVERY
+    return this.checkDivisor(op, expr, rightType, param) ? result : RECOVERY
   }
 
   private paramOperand(expr: AST.UnaryExpr, operandType: ResolvedType): ResolvedType {
@@ -8278,7 +8326,7 @@ class CheckContext {
 
     if (!comparison && isLiteralType(left) && isLiteralType(right)) {
       if (this.mixedLiterals([left, right], [expr.left, expr.right])) return RECOVERY
-      if (!this.checkDivisor(op, expr.right, right, right)) return RECOVERY
+      if (!this.checkDivisor(op, expr, right, right)) return RECOVERY
       if (op === '>>' && right.values.some(n => n >= 32n)) this.types.set(typeKey(expr.right.span.start, 'ExactShift'), right)
       return this.lift(expr, op, [left, right])
     }
@@ -8297,7 +8345,7 @@ class CheckContext {
     const before = this.errorsReported
     this.coerce(expr.left, leftType, type)
     this.coerce(expr.right, rightType, type)
-    if (this.errorsReported === before && !this.checkDivisor(op, expr.right, rightType, type)) return RECOVERY
+    if (this.errorsReported === before && !this.checkDivisor(op, expr, rightType, type)) return RECOVERY
     if (comparison) return primitive('bool')
     return this.typedConstantRange(expr, leftType, rightType, type) ?? type
   }
@@ -10343,7 +10391,7 @@ class CheckContext {
       let result: ResolvedType | null = VOID
       this.walkStatements(body.stmts, (stmt, last) => {
         const used = last && valueUsed && !blockTerminates(body.stmts.slice(0, -1), this)
-        if (!used || stmt.kind !== 'ExpressionStmt') return this.checkStmt(stmt, used)
+        if (!used || stmt.kind !== 'ExpressionStmt' || this.isUnreachable(stmt)) return this.checkStmt(stmt, used)
         const tail = stmt.expr
         const nested = ungrouped(tail)
         if (choice && nested.kind === 'IfExpr') {
@@ -14339,10 +14387,7 @@ function matchType(
         })
       }
       side(pattern.input, u.params)
-      const output = pattern.output
-      if (output.kind === 'CompositeType' && output.fields.length === 1 && output.fields[0].ident && u.returns.length === 1) {
-        matchType(output, u.returns[0].type, typeParams, bound, expand, expanding)
-      } else side(output, u.returns)
+      side(pattern.output, u.returns)
       return
     }
     case 'TypeApply': {
@@ -14699,6 +14744,12 @@ function fieldNames(node: unknown, found = new Set<string>()): Set<string> {
   return found
 }
 
+// Only a block body binds its result names. An arrow supplies the value directly.
+function functionBindings({ signature: { input, output }, body }: Pick<AST.FuncDecl, 'signature' | 'body'>): AST.Field[] {
+  const params = input.kind === 'CompositeType' ? input.fields : []
+  return body.kind === 'Block' && output.kind === 'CompositeType' ? [...params, ...output.fields] : params
+}
+
 // The names a declaration refers to, with where, and the names it declares.
 // `called`: the name is what a call is of, f in f(a) or in x.f(a), which in a
 // generic's body can be one function in one instance and another in the next.
@@ -14735,9 +14786,9 @@ function namesIn(decl: AST.FuncDecl): { names: { name: string; offset: number; c
         }
         break
       }
-      case 'FuncSignature': {
-        const input = (node as AST.FuncSignature).input
-        if (input.kind === 'CompositeType') for (const field of input.fields) declares(field.ident)
+      case 'FuncDecl': {
+        const d = node as AST.FuncDecl
+        for (const field of functionBindings(d)) declares(field.ident)
         break
       }
       case 'IdentPattern':
@@ -14754,8 +14805,7 @@ function namesIn(decl: AST.FuncDecl): { names: { name: string; offset: number; c
     }
     for (const [key, value] of Object.entries(n)) if (key !== 'span') visit(value)
   }
-  visit(decl.signature)
-  visit(decl.body)
+  visit(decl)
   return { names, locals }
 }
 
@@ -15523,7 +15573,7 @@ function assignsItsRoot(target: AST.LValue, rootType: ResolvedType): boolean {
 }
 
 // The names a set pattern assigns, with where each stands
-function setPatternNames(pattern: AST.Pattern, found: { name: string; at: number }[] = []): { name: string; at: number }[] {
+export function setPatternNames(pattern: AST.Pattern, found: { name: string; at: number }[] = []): { name: string; at: number }[] {
   if (pattern.kind === 'IdentPattern') found.push({ name: pattern.name, at: pattern.span.start })
   else {
     for (const e of pattern.elements) {
@@ -15631,8 +15681,7 @@ function freeNamesOf(decl: AST.FuncDecl): Map<string, number[]> {
   // lets, and the nested functions declared in it
   const functionNames = (d: AST.FuncDecl): string[] => {
     const found: string[] = []
-    const input = d.signature.input
-    if (input.kind === 'CompositeType') for (const f of input.fields) if (f.ident) found.push(f.ident)
+    for (const f of functionBindings(d)) if (f.ident) found.push(f.ident)
     const lets = (node: unknown): void => {
       if (Array.isArray(node)) {
         for (const n of node) lets(n)
@@ -15743,8 +15792,8 @@ function ownNamesOf(
     if (list) list.push({ at, func, block, from })
     else names.set(name, [{ at, func, block, from }])
   }
-  if (signature?.input.kind === 'CompositeType') {
-    for (const f of signature.input.fields) if (f.ident && !f.comptime) add(f.ident, f.span.start, span)
+  if (signature && !Array.isArray(body)) {
+    for (const f of functionBindings({ signature, body: body as AST.FuncBody })) if (f.ident && !f.comptime) add(f.ident, f.span.start, span)
   }
   const pattern = (p: AST.Pattern, block: AST.Span) => {
     if (p.kind === 'IdentPattern') add(p.name, p.span.start, block)
@@ -16388,89 +16437,221 @@ function writtenMut(expr: AST.Expr): boolean {
   return false
 }
 
-// === Control-flow termination ===
+// === Control flow and definite assignment ===
 
-// The paths out of a statement or expression that can reach the next
-// statement or break the innermost loop. Return and continue do neither.
-const NEXT = 1
-const BREAK = 2
+type FlowInfo = Pick<TypeCheckResult, 'exhaustive' | 'constants' | 'exitingCondition' | 'traps'>
 
-function sequence(first: number, then: number): number {
-  return first & NEXT ? (first & BREAK) | then : first
+// null means no path continues. Otherwise keep the variables that still
+// need a value on at least one path. Union is intersection of the assigned
+// variables. A termination query needs only the distinction from null.
+type Pending = Set<string> | null
+
+function joinPaths(a: Pending, b: Pending): Pending {
+  if (!a) return b
+  if (b) for (const name of b) a.add(name)
+  return a
 }
 
-type FlowInfo = Pick<TypeCheckResult, 'exhaustive' | 'constants' | 'exitingCondition'>
+class Flow {
+  private pending: Pending
+  private loop?: { breaks: Pending; depth: number; entry: Set<string> }
+  private defers: AST.Expr[] = []
+  private reported = new Set<number>()
 
-function blockFlow(stmts: AST.Statement[], flowInfo: FlowInfo): number {
-  let paths = NEXT
-  const flow = (expr: AST.Expr | null) => expr ? expressionFlow(expr, flowInfo) : NEXT
-  for (const stmt of stmts) {
-    if (!(paths & NEXT)) break
-    let step = NEXT
-    switch (stmt.kind) {
-      case 'BreakStmt':
-      case 'ContinueStmt':
-      case 'ReturnStmt': {
-        const exit = stmt.kind === 'BreakStmt' ? BREAK : stmt.kind === 'ReturnStmt' ? flow(stmt.value) & BREAK : 0
-        step = stmt.when ? sequence(flow(stmt.when), NEXT | exit) : exit
-        break
-      }
-      case 'LoopStmt':
-        step = blockFlow(stmt.body.stmts, flowInfo) & BREAK ? NEXT : 0
-        break
-      case 'WhileStmt': step = flow(stmt.condition); break
-      case 'ForStmt': step = flow(stmt.iterable); break
-      case 'ExpressionStmt':
-      case 'AssertStmt':
-      case 'DeferStmt': step = flow(stmt.expr); break
-      case 'LetStmt':
-      case 'PatternAssign': step = flow(stmt.value); break
-      case 'AssignmentStmt':
-        step = flow(stmt.value)
-        if (stmt.target.kind !== 'IdentPattern' && stmt.target.kind !== 'TuplePattern') step = sequence(flow(stmt.target), step)
-        break
+  constructor(
+    private info: FlowInfo,
+    private results: string[] = [],
+    private error?: (at: number, message: string) => void,
+  ) {
+    this.pending = new Set(results)
+  }
+
+  get reachable(): boolean {
+    return this.pending !== null
+  }
+
+  private fork(): Pending {
+    return this.pending && new Set(this.pending)
+  }
+
+  private read(name: string, at: number, partial = false): void {
+    if (!this.pending?.has(name) || this.reported.has(at)) return
+    this.reported.add(at)
+    this.error?.(at, `'${name}' may be unassigned here: ${partial ? 'assign the whole variable before writing a part' : 'assign it on every path before reading it'}`)
+  }
+
+  private returnResults(at: number): void {
+    for (const name of this.results) {
+      if (this.pending?.has(name)) this.error?.(at, `'${name}' may be unassigned here: assign it on every path before returning`)
     }
-    paths = sequence(paths, step)
   }
-  return paths
-}
 
-function expressionFlow(expr: AST.Expr, flowInfo: FlowInfo): number {
-  let paths = NEXT
-  const optional = (left: AST.Expr, right: AST.Expr) => {
-    const step = sequence(expressionFlow(left, flowInfo), NEXT | expressionFlow(right, flowInfo))
-    paths = sequence(paths, step)
+  // A deferred call, including its arguments, runs at each exit, newest
+  // first. Remove it while walking it, even in a malformed defer with an exit.
+  private unwind(depth: number): void {
+    const leaving = this.defers.splice(depth)
+    for (let i = leaving.length - 1; this.pending && i >= 0; i--) this.expr(leaving[i])
+    this.defers.push(...leaving)
   }
-  walkExpr(expr, {
-    visitRepeatExpr(e) {
-      const count = flowInfo.constants.get(e.count)
-      if (count?.kind === 'int' && count.value > 0n) paths = sequence(paths, expressionFlow(e.value, flowInfo))
-      return false
-    },
-    visitBinaryExpr(e) {
-      if (e.op !== '&&' && e.op !== '||') return
-      optional(e.left, e.right)
-      return false
-    },
-    visitCoalesceExpr(e) {
-      optional(e.expr, e.fallback)
-      return false
-    },
-    visitIfExpr(e) {
-      let rest = e.else_ ? blockFlow(e.else_.stmts, flowInfo) : flowInfo.exhaustive.has(e) ? 0 : NEXT
-      for (const arm of [e, ...e.elifs].reverse()) {
-        rest |= blockFlow(arm.thenBranch.stmts, flowInfo)
-        rest = sequence(expressionFlow(arm.condition, flowInfo), rest)
+
+  block(stmts: AST.Statement[], end?: number): void {
+    const depth = this.defers.length
+    const locals: string[] = []
+    for (const stmt of stmts) {
+      if (!this.pending) break
+      switch (stmt.kind) {
+        case 'BreakStmt':
+        case 'ContinueStmt':
+        case 'ReturnStmt': {
+          this.expr(stmt.when)
+          const skipped = stmt.when ? this.fork() : null
+          if (stmt.kind === 'ReturnStmt') {
+            if (stmt.value) this.expr(stmt.value)
+            else this.returnResults(stmt.span.start)
+            if (this.error) this.unwind(0)
+          } else if (this.loop) {
+            this.unwind(this.loop.depth)
+            if (stmt.kind === 'BreakStmt' && this.pending) {
+              // Names declared inside the loop end here.
+              for (const name of this.pending) if (!this.loop.entry.has(name)) this.pending.delete(name)
+              this.loop.breaks = joinPaths(this.loop.breaks, this.pending)
+            }
+          }
+          this.pending = skipped
+          break
+        }
+        case 'LoopStmt':
+        case 'WhileStmt':
+        case 'ForStmt': {
+          if (stmt.kind === 'WhileStmt') this.expr(stmt.condition)
+          if (stmt.kind === 'ForStmt') this.expr(stmt.iterable)
+          if (!this.pending || (!this.error && stmt.kind !== 'LoopStmt')) break
+          // Each later iteration has at least the assignments of the
+          // first one. A let inside starts afresh on every pass.
+          const outer = this.loop
+          const entry = new Set(this.pending)
+          this.loop = { entry, depth: this.defers.length, breaks: stmt.kind === 'LoopStmt' ? null : entry }
+          this.block(stmt.body.stmts)
+          this.pending = this.loop.breaks
+          this.loop = outer
+          break
+        }
+        case 'ExpressionStmt':
+          if (this.info.traps.has(stmt)) this.pending = null
+          else this.expr(stmt.expr)
+          break
+        case 'AssertStmt':
+          this.expr(stmt.expr)
+          if (this.info.traps.has(stmt)) this.pending = null
+          break
+        case 'DeferStmt': this.defers.push(stmt.expr); break
+        case 'LetStmt':
+          if (stmt.value) this.expr(stmt.value)
+          else if (this.error && stmt.type && stmt.pattern.kind === 'IdentPattern') {
+            this.pending.add(stmt.pattern.name)
+            locals.push(stmt.pattern.name)
+          }
+          break
+        case 'PatternAssign':
+          this.expr(stmt.value)
+          if (this.pending?.size) for (const { name } of setPatternNames(stmt.pattern)) this.pending.delete(name)
+          break
+        case 'AssignmentStmt': {
+          const target = stmt.target
+          if (target.kind === 'IdentExpr' && stmt.op === '=') {
+            this.expr(stmt.value)
+            this.pending?.delete(target.name)
+          } else {
+            const root = targetRoot(target)
+            if (root && target !== root && stmt.op === '=') this.read(root.name, root.span.start, true)
+            if (target.kind !== 'IdentPattern' && target.kind !== 'TuplePattern') this.expr(target)
+            this.expr(stmt.value)
+          }
+          if (this.info.traps.has(stmt)) this.pending = null
+          break
+        }
+        case 'FuncDecl':
+          // A lifted function takes its captures by value. Even one it
+          // writes must be available when the function is declared.
+          if (this.pending.size) {
+            for (const [name, uses] of freeNamesOf(stmt)) if (uses.length) this.read(name, uses[0])
+          }
+          break
       }
-      paths = sequence(paths, rest)
-      return false
-    },
-  })
-  return paths
+    }
+    if (end !== undefined) this.returnResults(end)
+    if (this.defers.length > depth) {
+      this.unwind(depth)
+      this.defers.length = depth
+    }
+    for (const name of locals) this.pending?.delete(name)
+  }
+
+  expr(expr: AST.Expr | null): void {
+    if (!expr || !this.pending) return
+    const optional = (left: AST.Expr, right: AST.Expr) => {
+      this.expr(left)
+      const skipped = this.fork()
+      this.expr(right)
+      this.pending = joinPaths(skipped, this.pending)
+      return false as const
+    }
+    const args = (items: AST.Arg[]) => {
+      for (const item of items) this.expr(argValue(item))
+      return false as const
+    }
+    walkExpr(expr, {
+      visitIdentExpr: e => this.read(e.name, e.span.start),
+      visitCallExpr: e => {
+        this.expr(e.callee)
+        return args(e.args)
+      },
+      visitTupleExpr: e => args(e.elements),
+      visitRepeatExpr: e => {
+        const count = this.info.constants.get(e.count)
+        if (count?.kind === 'int' && count.value > 0n) this.expr(e.value)
+        return false
+      },
+      visitBinaryExpr: e => {
+        if (e.op === '&&' || e.op === '||') return optional(e.left, e.right)
+        if (this.info.traps.has(e)) {
+          this.expr(e.left)
+          this.expr(e.right)
+          this.pending = null
+          return false
+        }
+      },
+      visitCastExpr: e => {
+        if (this.info.traps.has(e)) {
+          this.expr(e.expr)
+          this.pending = null
+          return false
+        }
+      },
+      visitCoalesceExpr: e => optional(e.expr, e.fallback),
+      visitIfExpr: e => {
+        let ends: Pending = null
+        for (const arm of [e, ...e.elifs]) {
+          this.expr(arm.condition)
+          if (!this.pending) break
+          const rest = this.fork()
+          this.block(arm.thenBranch.stmts)
+          ends = joinPaths(ends, this.pending)
+          this.pending = rest
+        }
+        if (e.else_) this.block(e.else_.stmts)
+        else if (this.info.exhaustive.has(e)) this.pending = null
+        this.pending = joinPaths(ends, this.pending)
+        return false
+      },
+    })
+  }
 }
 
 export function blockTerminates(stmts: AST.Statement[], flowInfo: FlowInfo): boolean {
-  return !(blockFlow(stmts, flowInfo) & NEXT)
+  const flow = new Flow(flowInfo)
+  flow.block(stmts)
+  return !flow.reachable
 }
 
 function bodyTerminates(body: AST.FuncBody | AST.Expr, flowInfo: FlowInfo): boolean {
@@ -16479,7 +16660,9 @@ function bodyTerminates(body: AST.FuncBody | AST.Expr, flowInfo: FlowInfo): bool
 }
 
 function exprTerminates(expr: AST.Expr, flowInfo: FlowInfo): boolean {
-  return !(expressionFlow(expr, flowInfo) & NEXT)
+  const flow = new Flow(flowInfo)
+  flow.expr(expr)
+  return !flow.reachable
 }
 
 // A literal as the packer lays it out: through parentheses and the types
