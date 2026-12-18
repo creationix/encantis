@@ -64,6 +64,8 @@ The compiler's command-line tool is `encantis`:
 
 `lib --checks` chooses how the library checks each load and store. `guard` reserves address space around the module's memory, so an access outside it faults and traps, at no cost per access (64-bit only). `bounds` checks each access and traps, on any platform, a little slower. `none` checks no load or store and does not count the call depth: an access out of bounds reads or writes the host program's own memory, and very deep recursion crashes it. `auto`, the default, is guard pages on 64-bit and bounds checks elsewhere. Every other trap stays (`unreachable`, a failed `assert`, division by zero), and a trap returns to the host's `wasm_rt_impl_try()`. `lib` translates the release build, the program a web page runs: if binaryen cannot optimize the module, it exits with an error and writes nothing. `-O` translates binaryen's `-Oz` build instead, and `--debug` the unoptimized module.
 
+`--check-host`, with `compile`, `wasm`, `lib`, `run` (before the file) and `test`, builds a module that checks every value the host gives where it comes in, an exported function's parameter or an imported function's result, and traps where one is not of its type: a `u8` above 255, a `bool` that is not 0 or 1, a `u32#6` that is 6 or more, an enum's tag no variant has ([What the host sees](#what-the-host-sees)). Without it the host is trusted, and the module is the same, byte for byte.
+
 `wasm --size` prints the module's size before and after optimizing, compressed too, `-O --strict-opt` fails rather than write an unoptimized module, and `encantis --version` prints the compiler's version. `run` refuses a module that exports no `_start` function (`a.ents exports no _start function to run: write export "_start" func main()`) or does not export its memory as `memory` (`b.ents does not export its memory as "memory", which WASI reads: write export memory`); a trap is printed as `c.ents trapped: RuntimeError: Division by zero`, and each exits with 1, as does `proc_exit` with its own status.
 
 `<file>` is the program's entry module: the files it imports are found from it ([7.1](#71-imports)). The commands `hover`, `definition`, `references`, `symbols`, `signature` and `rename` answer an editor's questions (`hover` on a nested function says where it is declared and what it captures, `func closer: func(a: i32, b: i32) -> bool — nested in by_distance; captures center, compared (writes compared)`, and `--json` gives those as `nestedIn` and `captures`; on a variable a nested function captures, used in it, `captured from by_distance`), `meta` prints what the editor is told about a file (its symbols, types, hints and warnings) as JSON, and the VS Code extension in `packages/extension` uses the same compiler for its diagnostics and hovers.
@@ -1907,7 +1909,7 @@ test "a number counted from 1 is moved to 0, then compared" {
 
 <!-- spec:end -->
 
-**At the host's edge.** A range in what the host gives, an export's parameter, a host import's result, an imported global or a value the host writes in an exported global, is a promise the host keeps, and one in memory behind a pointer is a promise both sides keep; nothing checks either ([What the host sees](#what-the-host-sees)): to take a value the host can't vouch for, take the plain type and narrow it.
+**At the host's edge.** A range in what the host gives, an export's parameter, a host import's result, an imported global or a value the host writes in an exported global, is a promise the host keeps, and one in memory behind a pointer is a promise both sides keep; nothing checks either ([What the host sees](#what-the-host-sees)): to take a value the host can't vouch for, take the plain type and narrow it. A module built with `--check-host` checks the range of an export's parameter and of a host import's result where it comes in, and traps where the host broke it.
 
 **A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see, as `lib/fixedvec.ents` does after `assert v.len > 0` with `(v.len - 1) as u32#n`. A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. Where the fact is not certain, compare instead, and let narrowing give the range.
 
@@ -11116,7 +11118,7 @@ export func row(i: u32) -> u32 => i / columns
 
 A generic cannot be imported from the host: `a host import cannot have comptime parameters`.
 
-A value that comes in from the host, as an imported function's result or an imported global's value, is taken as its wasm value: nothing checks that a `u8` is below 256 or a `bool` is 0 or 1. The host has to give values of the declared types. A pointer or slice an imported function returns is the exception: what it points at is checked to lie in memory, as an exported function's parameter is ([What the host sees](#what-the-host-sees)).
+A value that comes in from the host, as an imported function's result or an imported global's value, is taken as its wasm value: nothing checks that a `u8` is below 256 or a `bool` is 0 or 1. The host has to give values of the declared types. A pointer or slice an imported function returns is the exception: what it points at is checked to lie in memory, as an exported function's parameter is ([What the host sees](#what-the-host-sees)). A module built with `--check-host` checks an imported function's result to be of its type as well, though not an imported global's value.
 
 A global imported from the host is the host's, given once when the module starts, so it is read-only: assigning it, a field or an element of it, with `=`, a compound assignment or a pattern, is an error. What it points to is not the global: a `*mut` global imported from the host can be written through. A global of several wasm values is imported as one wasm global per value, named as [7.2](#72-exports) says: `size` below is the host's `size_w` and `size_h`.
 
@@ -11434,9 +11436,9 @@ test "a slice that lies in memory" {
 
 Called from JavaScript, `last(0, 0x2000)` takes the whole 64 KiB memory, and `last(8, 0x2000)` traps at entry: its last element would lie past the end. Without the check, `last(0, 0x20000001)` would read `xs[0x20000000]` at address 2³² + 0, which is 0 in 32 bits.
 
-The host is trusted to pass values of the declared types otherwise. Nothing else is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function. An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
+The host is trusted to pass values of the declared types otherwise, unless the module is built with `--check-host` (below). Nothing else is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function. An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
 
-**A range at the host's edge is a promise.** A ranged type anywhere in what crosses between the program and the host is part of the module's contract with the host ([Ranged Integers](#ranged-integers)): in a parameter, a result or a global, in a field of a struct, an element of a `[N]T` or a field of a variant's payload, and in the memory a pointer, slice or many-pointer there points to. One rule says who keeps each: a range in a register is kept by the side that gives it, and a range in memory, behind a pointer, by both, since either side may write that memory at any time, whichever gave the pointer and whatever its `mut`. So the host keeps the ranges in an export's parameters, a host import's results, an imported global and what it writes in an exported global. The compiler trusts every range, the host's and those in memory alike, and emits no check: `cell` below indexes its table with no bounds check, and a `u32#256` becomes a `u8` with no mask. A host that breaks the promise, passing 7 for a `u32#6`, gets unspecified results: the function may compute wrong values, read or write other data in the module's memory, or trap where an access falls past the end of that memory. A memory the module imports is the host's too, and anything else the host lets use it sees what was written there. Nothing outside that memory is touched, since every load and store is a wasm access that the engine bounds, as are the `guard` and `bounds` checks of a C library from `encantis lib`; a library built with `--checks none` checks no access, and loses that last guarantee too ([Tools](#tools)). The program keeps the ranges in an export's results, an import's parameters and what it writes in a global, only as long as the host has kept its own: `export func f(i: u32#6) -> u32#6 => i` returns 7 when it is given 7. An exported global, which both sides write, and memory are in range while neither side writes a value out of range. Each range is written where the host reads the interface, with the side that keeps it: beside the export or import in the WAT, `(export "cell" (func $cell)) ;; the host keeps i: u32#6 (0..5)` (`the program keeps result: ...` for a result, `the host and the program keep` for an exported global and for memory, `p.*: u32#6`), in the types `encantis meta` gives (hover and signature help show them too), and in the README and FFI header `encantis lib` writes, which say where each one crosses: an argument, a result, a global, or the memory at an argument.
+**A range at the host's edge is a promise.** A ranged type anywhere in what crosses between the program and the host is part of the module's contract with the host ([Ranged Integers](#ranged-integers)): in a parameter, a result or a global, in a field of a struct, an element of a `[N]T` or a field of a variant's payload, and in the memory a pointer, slice or many-pointer there points to. One rule says who keeps each: a range in a register is kept by the side that gives it, and a range in memory, behind a pointer, by both, since either side may write that memory at any time, whichever gave the pointer and whatever its `mut`. So the host keeps the ranges in an export's parameters, a host import's results, an imported global and what it writes in an exported global. The compiler trusts every range, the host's and those in memory alike, and emits no check (but where `--check-host` asks it to, below): `cell` below indexes its table with no bounds check, and a `u32#256` becomes a `u8` with no mask. A host that breaks the promise, passing 7 for a `u32#6`, gets unspecified results: the function may compute wrong values, read or write other data in the module's memory, or trap where an access falls past the end of that memory. A memory the module imports is the host's too, and anything else the host lets use it sees what was written there. Nothing outside that memory is touched, since every load and store is a wasm access that the engine bounds, as are the `guard` and `bounds` checks of a C library from `encantis lib`; a library built with `--checks none` checks no access, and loses that last guarantee too ([Tools](#tools)). The program keeps the ranges in an export's results, an import's parameters and what it writes in a global, only as long as the host has kept its own: `export func f(i: u32#6) -> u32#6 => i` returns 7 when it is given 7. An exported global, which both sides write, and memory are in range while neither side writes a value out of range. Each range is written where the host reads the interface, with the side that keeps it: beside the export or import in the WAT, `(export "cell" (func $cell)) ;; the host keeps i: u32#6 (0..5)` (`the program keeps result: ...` for a result, `the host and the program keep` for an exported global and for memory, `p.*: u32#6`), in the types `encantis meta` gives (hover and signature help show them too), and in the README and FFI header `encantis lib` writes, which say where each one crosses: an argument, a result, a global, or the memory at an argument.
 
 <!-- spec:begin compile -->
 
@@ -11457,6 +11459,58 @@ test "a ranged parameter is a promise the caller keeps" {
   assert cell_or_0(5) == 13
   assert cell_or_0(6) == 0
 }
+```
+
+<!-- spec:end -->
+
+**`--check-host` checks the values too.** A module built with `--check-host` ([Tools](#tools)) does not trust the host for the values it gives: where a pointer or slice is checked, an exported function's parameter and an imported function's result, each value is also checked to be of its type, and the call traps where one is not ([9.7](#97-traps)). A `u8` or a `u16` is at most 255 or 65535; an `i8` or an `i16` is its own sign extension, which `i32.extend8_s` or `i32.extend16_s` gives back; a `bool` is 0 or 1; a ranged integer `T#N` is below N, compared unsigned, a `u64#N` in its `i64` and a `u128#N` or wider word by word from the most significant; and an enum's tag is one its variants have, then the payload of the variant it holds is checked as any value is. A value is checked wherever it lies in the parameters or results, in a struct, a tuple, a fixed array or a payload, at any depth. Each is one compare and a trap, in the `%entry` function that checks pointers, or in the function around an import, so a call from inside the module still checks nothing. Every other type takes every bit pattern of its registers (`u32`, `i32`, `u64`, `i64`, a `u128` and wider with no range, `f32`, `f64`), and adds nothing. An optional is a `?*T` or a `?[]T`, whose none is a valid address, so it adds nothing either; its pointer or slice is checked as it always is. A function with nothing to check is exported as it is. An imported global is not checked, as a pointer in one is not yet ([#508](https://github.com/creationix/encantis/issues/508)), and neither is what the host writes in an exported global or in memory. The ranges the WAT notes beside an export or an import are still the host's to keep: the flag makes a broken one trap where it comes in, in place of giving unspecified results. Without the flag nothing of this is emitted, and the module is the same, byte for byte.
+
+Built with `--check-host`, `by_byte(300)`, `by_range(7)` and `step(3, 0)` trap at entry, and `picked()` traps when `pick` gives 6; built without it, the first two read past `table` and `six`, and the last reads past `six` too:
+
+<!-- spec:begin compile -->
+
+```ents check-host
+data table = mut [0:u32; 256]
+data six = [1:u32, 2, 3, 4, 5, 6]
+
+enum Op { Push(v: u8), Pop, Jump(at: u32#6) }
+
+import "env" "pick" func pick() -> u32#6
+
+export func by_byte(b: u8) -> u32 => table[b]
+export func by_range(i: u32#6) -> u32 => six[i]
+export func step(op: Op) -> u32 {
+  if let Jump(at:) = op { return six[at] }
+  return 0
+}
+export func picked() -> u32 => six[pick()]
+
+test "a call from inside checks nothing" {
+  assert by_range(5) == 6
+  assert step(Jump(2)) == 3
+}
+```
+
+```wat
+(import "env" "pick" (func $pick%host (result i32)))
+(func $pick (result i32) (local i32)
+  (call $pick%host)
+  (local.set 0)
+  (if (i32.gt_u (local.get 0) (i32.const 5)) (then (unreachable)))
+  (local.get 0))
+(func $by_byte%entry (param i32) (result i32)
+  (if (i32.gt_u (local.get 0) (i32.const 255)) (then (unreachable)))
+  (call $by_byte (local.get 0)))
+(func $step%entry (param i32) (param i32) (result i32)
+  (if (i32.ge_u (local.get 0) (i32.const 3)) (then (unreachable)))
+  (if (i32.eq (local.get 0) (i32.const 0))
+    (then (if (i32.gt_u (local.get 1) (i32.const 255)) (then (unreachable)))))
+  (if (i32.eq (local.get 0) (i32.const 2))
+    (then (if (i32.gt_u (local.get 1) (i32.const 5)) (then (unreachable)))))
+  (call $step (local.get 0) (local.get 1)))
+(export "by_byte" (func $by_byte%entry))
+(export "by_range" (func $by_range%entry))
+(export "picked" (func $picked))
 ```
 
 <!-- spec:end -->
@@ -13811,6 +13865,7 @@ These trap:
 | a range fill or a range copy that does not fit | a range assigned to or copied from whose bounds are not `start <= end <= len`, or a copy whose two lengths differ, checked before anything is written; through a many-pointer, past the end of memory ([Filling and Copying](#filling-and-copying)) |
 | an `if let` chain with no `else` that names every variant, whose value has a tag no variant has | [Variant Patterns](#variant-patterns) |
 | a plain pointer from the host that is 0, or a pointer or slice from the host that points past the end of memory | where it comes in, an exported function's parameter or an imported function's result: a `*T`, `*[N]T`, `*[!]T` or `[*]T` that is 0, a `*T` or `*[N]T` whose value or values, a `[]T` whose elements (more than 4 GiB − 1 bytes of them too); a `?*T` or `?[]T` is checked so where it is not none ([What the host sees](#what-the-host-sees)) |
+| a value from the host that is not of its type, in a module built with `--check-host` | where it comes in, as a pointer is checked: a `u8` or `u16` above its largest value, an `i8` or `i16` that is not its own sign extension, a `bool` that is not 0 or 1, a ranged integer at or above its bound, an enum's tag no variant has, and these in a struct, an array or the payload of the variant held ([What the host sees](#what-the-host-sees)) |
 | an `assert` whose condition is false | outside `encantis test` as well |
 | a call deeper than the engine's call stack | unbounded recursion |
 

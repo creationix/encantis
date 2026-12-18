@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `encantis compile --check-host` (and `wasm`, `lib`, `run`, `test`) checks that each value the host gives, an export's parameter or an import's result, is of its type, and traps where it isn't. Without it nothing changes.
+
 ## 0.8.0
 
 0.8 names each conversion by the wasm instruction it emits (`as`, `to`, `asbits`, `within`), lets a typed local wait for its value, and brings named results back. [The 0.8 devlog post](https://encantis.revision.site/devlog/0.8.md) lists every change, with a breaking changes list to migrate by.
