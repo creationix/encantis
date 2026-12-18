@@ -211,7 +211,7 @@ function namedLabel(name: string, kind: 'do' | 'loop'): { standIn: string; finis
     standIn,
     finish: (code) => {
       const own = new RegExp(`\\((?:block|loop|if) \\$${name}(?=[\\s)])`).test(code)
-      return code.split(standIn).join(own ? `$${name}.${kind}` : `$${name}`)
+      return code.split(`${standIn}.break`).join(`$${name}.break`).split(standIn).join(own ? `$${name}.${kind}` : `$${name}`)
     },
   }
 }
