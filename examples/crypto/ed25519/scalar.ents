@@ -83,9 +83,8 @@ export func sc_muladd(out: *mut [32]u8, a: *[32]u8, b: *[32]u8, c: *[32]u8) {
 // Whether s is below L, as RFC 8032 asks of the S of a signature
 export func sc_is_canonical(s: *[32]u8) -> bool {
   for n in s.len {
-    // The bytes from the top down: n is below 32, so the & changes nothing,
-    // and it gives the index the range that s[...] needs.
-    let i = (31 - n) & 31
+    // The bytes from the top down: n is below 32, so 31 - n is too.
+    let i = 31 - n
     return s[i] < l_bytes[i] when s[i] != l_bytes[i]
   }
   return false // s is L

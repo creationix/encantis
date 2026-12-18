@@ -396,14 +396,12 @@ test "within saturates" {
   (i64.trunc_sat_f32_u (local.get $g)))
 (func $byte (param $x f64) (result i32)
   (local $__min_0_196 i32)
-  (i32.and
-    (select (local.tee $__min_0_196 (i32.trunc_sat_f64_u (local.get $x)))
-            (i32.const 255)
-            (i32.lt_u (local.get $__min_0_196) (i32.const 255)))
-    (i32.const 255)))
+  (select (local.tee $__min_0_196 (i32.trunc_sat_f64_u (local.get $x)))
+          (i32.const 255)
+          (i32.lt_u (local.get $__min_0_196) (i32.const 255))))
 ```
 
-The result of `byte` is masked once more where it's returned, as any narrow value is, though the `select` already keeps it below 256.
+The `min` of an unsigned value and 255 is a `u32#256`, which a `u8` holds whole, so the `as u8` costs nothing ([Ranged Integers](../docs/encantis.md#ranged-integers)).
 
 ## Control flow
 
@@ -460,21 +458,29 @@ export func either(a: bool, b: bool) -> bool => a || b
   (if (result i32) (local.get $a) (then (i32.const 1)) (else (local.get $b))))
 ```
 
-An `if let` chain that names every variant of an enum needs no `else`. wasm still needs one for an `if` with a result, and it's an `unreachable`, for a tag no variant has ([Variant Patterns](../docs/encantis.md#variant-patterns)):
+An `if let` chain that names every variant of an enum needs no `else`. wasm still needs one for an `if` with a result, and it's an `unreachable`, for a tag no variant has ([Variant Patterns](../docs/encantis.md#variant-patterns)). The tag of an enum of two variants is tested as a bool, as a `bool` is, so the last branch of a chain that names both is the `else`:
 
 ```ents
 enum Dir { Left, Right }
+enum Turn { Back, Port, Starboard }
 
 export func step(d: Dir) -> i32 => if let Left = d { -1 } elif let Right = d { 1 }
+export func turn(t: Turn) -> i32 => if let Back = t { 2 } elif let Port = t { -1 } elif let Starboard = t { 1 }
 ```
 
 ```wat
 (func $step (param $d i32) (result i32)
-  (if (result i32) (i32.eq (local.get $d) (i32.const 0))
+  (if (result i32) (i32.eqz (local.get $d))
     (then (i32.const -1))
-    (else (if (result i32) (i32.eq (local.get $d) (i32.const 1))
-      (then (i32.const 1))
-      (else (unreachable))))))
+    (else (i32.const 1))))
+(func $turn (param $t i32) (result i32)
+  (if (result i32) (i32.eq (local.get $t) (i32.const 0))
+    (then (i32.const 2))
+    (else (if (result i32) (i32.eq (local.get $t) (i32.const 1))
+      (then (i32.const -1))
+      (else (if (result i32) (i32.eq (local.get $t) (i32.const 2))
+        (then (i32.const 1))
+        (else (unreachable))))))))
 ```
 
 A function body that ends in `return` is followed by an `unreachable` that never runs. A release build removes it.
@@ -528,7 +534,7 @@ export func collatz(n: u32) -> u32 {
   (unreachable))
 ```
 
-A `for` over a slice walks a pointer along it. `continue when` and `break when` are each one `br_if`, and `return ... when` is an `if` around a `return`:
+A `for` over a slice walks a pointer along it, counting the elements left; with an index, `for i, x`, it counts the index instead, and reads each element at the slice's address plus the index times its size. Either tests the length once, before the first pass, and then at the bottom of each. `continue when` and `break when` are each one `br_if`, and `return ... when` is an `if` around a `return`:
 
 ```ents
 func total(s: []u16) -> u32 {
@@ -562,38 +568,29 @@ test "loops over slices" {
   (local.get $s_ptr) (local.get $s_len)
   (local.set $__for_left_51)
   (local.set $__for_ptr_51)
-  (block $break
-    (loop $__next
-      (br_if $break (i32.eqz (local.get $__for_left_51)))
-      (local.set $x (i32.load16_u (local.get $__for_ptr_51)))
-      (block $continue
-        (br_if $continue (i32.eq (local.get $x) (i32.const 0)))
-        (br_if $break (i32.eq (local.get $x) (i32.const 65535)))
-        (local.set $sum (i32.add (local.get $sum) (local.get $x))))
-      (local.set $__for_ptr_51 (i32.add (local.get $__for_ptr_51) (i32.const 2)))
-      (local.set $__for_left_51 (i32.sub (local.get $__for_left_51) (i32.const 1)))
-      (br $__next)))
+  (if $break (local.get $__for_left_51)
+    (then
+      (loop $__next
+        (local.set $x (i32.load16_u (local.get $__for_ptr_51)))
+        (block $continue
+          (br_if $continue (i32.eq (local.get $x) (i32.const 0)))
+          (br_if $break (i32.eq (local.get $x) (i32.const 65535)))
+          (local.set $sum (i32.add (local.get $sum) (local.get $x))))
+        (local.set $__for_ptr_51 (i32.add (local.get $__for_ptr_51) (i32.const 2)))
+        (br_if $__next (local.tee $__for_left_51 (i32.sub (local.get $__for_left_51) (i32.const 1)))))))
   (local.get $sum) (return)
   (unreachable))
 (func $find (param $s_ptr i32) (param $s_len i32) (param $b i32) (result i32)
   (local $x i32)
   (local $i i32)
-  (local $__for_ptr_186 i32)
-  (local $__for_left_186 i32)
   (local.set $i (i32.const 0))
-  (local.get $s_ptr) (local.get $s_len)
-  (local.set $__for_left_186)
-  (local.set $__for_ptr_186)
-  (block $break
-    (loop $__next
-      (br_if $break (i32.eqz (local.get $__for_left_186)))
-      (local.set $x (i32.load8_u (local.get $__for_ptr_186)))
-      (block $continue
-        (if (i32.eq (local.get $x) (local.get $b)) (then (local.get $i) (return))))
-      (local.set $__for_ptr_186 (i32.add (local.get $__for_ptr_186) (i32.const 1)))
-      (local.set $__for_left_186 (i32.sub (local.get $__for_left_186) (i32.const 1)))
-      (local.set $i (i32.add (local.get $i) (i32.const 1)))
-      (br $__next)))
+  (if $break (local.get $s_len)
+    (then
+      (loop $__next
+        (local.set $x (i32.load8_u (i32.add (local.get $s_ptr) (local.get $i))))
+        (block $continue
+          (if (i32.eq (local.get $x) (local.get $b)) (then (local.get $i) (return))))
+        (br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $s_len))))))
   (local.get $s_len) (return)
   (unreachable))
 ```
@@ -714,15 +711,8 @@ func put(s: []mut u32, i: u32, v: u32) {
 
 ```wat
 (func $at (param $s_ptr i32) (param $s_len i32) (param $i i32) (result i32)
-  (local $__coal_idx_36 i32)
-  (local $__coal_ptr_36 i32)
-  (local $__coal_len_36 i32)
-  (local.set $__coal_idx_36 (local.get $i))
-  (local.get $s_ptr) (local.get $s_len)
-  (local.set $__coal_len_36)
-  (local.set $__coal_ptr_36)
-  (if (result i32) (i32.lt_u (local.get $__coal_idx_36) (local.get $__coal_len_36))
-    (then (i32.load (i32.add (local.get $__coal_ptr_36) (i32.mul (local.get $__coal_idx_36) (i32.const 4)))))
+  (if (result i32) (i32.lt_u (local.get $i) (local.get $s_len))
+    (then (i32.load (i32.add (local.get $s_ptr) (i32.mul (local.get $i) (i32.const 4)))))
     (else (i32.const 0))))
 (func $put (param $s_ptr i32) (param $s_len i32) (param $i i32) (param $v i32)
   (local $p i32)
@@ -761,27 +751,15 @@ func middle(s: []u8, a: u32, b: u32) -> []u8 => s[a..b] ?? s
                    (i32.and (i32.eq (local.get $a) (i32.const 8)) (i32.ne (local.get $a) (i32.const 0)))))
   (i32.sub (i32.const 8) (local.get $a)))
 (func $middle (param $s_ptr i32) (param $s_len i32) (param $a i32) (param $b i32) (result i32 i32)
-  (local $__coal_ptr_76 i32)
-  (local $__coal_len_76 i32)
   (if (result i32 i32)
-      (i32.and (i32.le_u (local.get $a) (local.get $b)) (i32.le_u (local.get $b) (local.get $s_len)))
+      (select (i32.or (i32.add (local.get $s_ptr) (local.get $a)) (i32.eqz (i32.sub (local.get $b) (local.get $a))))
+              (i32.const 0)
+              (i32.and (i32.le_u (local.get $a) (local.get $b)) (i32.le_u (local.get $b) (local.get $s_len))))
     (then
-      (select (i32.const 8)
-              (select (i32.const -1)
-                      (i32.add (local.get $s_ptr) (local.get $a))
-                      (i32.and (i32.eqz (i32.add (local.get $s_ptr) (local.get $a)))
-                               (i32.and (i32.eq (local.get $a) (local.get $b)) (i32.ne (local.get $a) (i32.const 0)))))
-              (i32.eqz (i32.or (select (i32.const -1)
-                                       (i32.add (local.get $s_ptr) (local.get $a))
-                                       (i32.and (i32.eqz (i32.add (local.get $s_ptr) (local.get $a)))
-                                                (i32.and (i32.eq (local.get $a) (local.get $b)) (i32.ne (local.get $a) (i32.const 0)))))
-                               (i32.sub (local.get $b) (local.get $a)))))
+      (select (select (i32.const -1) (i32.const 8) (local.get $a))
+              (i32.add (local.get $s_ptr) (local.get $a))
+              (i32.eqz (i32.add (local.get $s_ptr) (local.get $a))))
       (i32.sub (local.get $b) (local.get $a)))
-    (else (i32.const 0) (i32.const 0)))
-  (local.set $__coal_len_76)
-  (local.set $__coal_ptr_76)
-  (if (result i32 i32) (local.get $__coal_ptr_76)
-    (then (local.get $__coal_ptr_76) (local.get $__coal_len_76))
     (else (local.get $s_ptr) (local.get $s_len))))
 ```
 
@@ -799,7 +777,7 @@ func first(p: *[4]u32, n: u32#5) -> []u32 => p[..n]
   (local.get $p) (local.get $n))
 ```
 
-In `tail` and `middle`, the `select`s are about address 0, which is none: an empty range that ends exactly at the top of memory would start at address 0 after wrapping, so it gets -1 instead, and a range of a slice that is present but empty at 0 gets 8. Most of the time neither fires, and a release build folds what it can.
+In `tail` and `middle`, the `select`s are about address 0, which is none: an empty range that ends exactly at the top of memory would start at address 0 after wrapping, so it gets -1 instead, and a range of a slice that is present but empty at 0 gets 8. Most of the time neither fires, and a release build folds what it can. In `middle` the `??` is the range's own test, the one `if let` makes (it fits, and it isn't a range of elements at address 0), with nothing held in locals. A range of a many-pointer needs neither `select`: `w[a..a + n]` starts where `w + a` is, as `(w + a)[..n]` does, and a range that is only walked by a `for` needs none either, as nothing reads the address of an empty one.
 
 ### Copying and filling
 
@@ -812,11 +790,8 @@ func clear(p: [*]mut u32, n: u32) { p[..n] = 0 }
 
 ```wat
 (func $copy (param $dst_ptr i32) (param $dst_len i32) (param $src_ptr i32) (param $src_len i32)
-  (local $__tmp_0 i32)
-  (local $__tmp_1 i32)
-  (local.set $__tmp_0 (local.get $src_ptr)) (local.set $__tmp_1 (local.get $src_len))
-  (if (i32.eqz (i32.eq (local.get $dst_len) (local.get $__tmp_1))) (then (unreachable)))
-  (memory.copy (local.get $dst_ptr) (local.get $__tmp_0) (local.get $dst_len)))
+  (if (i32.eqz (i32.eq (local.get $dst_len) (local.get $src_len))) (then (unreachable)))
+  (memory.copy (local.get $dst_ptr) (local.get $src_ptr) (local.get $dst_len)))
 (func $clear (param $p i32) (param $n i32)
   (if (i32.eqz (i32.le_u (local.get $n) (i32.const 1073741823))) (then (unreachable)))
   (memory.fill (local.get $p) (i32.const 0) (i32.mul (local.get $n) (i32.const 4))))

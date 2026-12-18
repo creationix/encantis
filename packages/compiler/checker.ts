@@ -8114,6 +8114,24 @@ class CheckContext {
       if (value) this.constants.set(expr, constantIn(value, common))
     }
     this.types.set(typeKey(expr.span.start, 'BuiltinCall'), common)
+    // min is at most each operand: of an unsigned type, it has the smallest
+    // range among them, a constant K's being #(K + 1)
+    const plain = unwrap(common)
+    if (name === 'min' && plain.kind === 'primitive' && isUnsignedName(plain.name)) {
+      // An operand's bound: its range, or a constant's own #(K + 1), the
+      // tighter where it has both (`2:u32#8` is at most 2)
+      const bounds = args.flatMap((arg, i) => {
+        const own = unwrap(types[i])
+        const value = this.rangeValue(arg.value)
+        return [
+          own.kind === 'primitive' && own.max !== undefined ? BigInt(own.max) : null,
+          value?.kind === 'int' && value.value >= 0n ? value.value + 1n : null,
+        ].filter((b): b is bigint => b !== null)
+      })
+      const least = bounds.length === 0 ? null : bounds.reduce((m, b) => (b < m ? b : m))
+      const width = unsignedLimit(plain)
+      if (least !== null && (width === null || least <= width)) return primitive(plain.name, least)
+    }
 
     return common
   }
@@ -8546,7 +8564,9 @@ class CheckContext {
     const shift = op === '>>' && constantOnRight
     const remainder = op === '%' && constantOnRight
     const arithmetic = (op === '+' || op === '*') && base.max !== undefined
-    if (op !== '&' && !shift && !remainder && !arithmetic) return stripMax(written)
+    // K - x, with x below N: from K - (N - 1) up to K, where that can't wrap
+    const reversed = op === '-' && !constantOnRight && base.max !== undefined
+    if (op !== '&' && !shift && !remainder && !arithmetic && !reversed) return stripMax(written)
     const value = this.rangeValue(constant)
     if (value?.kind !== 'int') return stripMax(written)
     const operand = shift ? shiftCount(value.value, base) : value.value
@@ -8570,6 +8590,7 @@ class CheckContext {
       const width = unsignedLimit(base)
       return width !== null && bound > width ? primitive(base.name) : primitive(base.name, bound)
     }
+    if (reversed) return operand >= BigInt(base.max) - 1n ? within(operand + 1n) : stripMax(written)
     if (op === '+') return within(BigInt(base.max) + operand)
     if (op === '*' && operand > 0n) return within((base.max - 1n) * operand + 1n)
     return stripMax(written)

@@ -608,9 +608,15 @@ describe('expression codegen', () => {
     })
 
     test('an if let chain over every variant ends with no else: a tag it has no branch for traps', () => {
-      const wat = funcWat(`func f(e: E) -> i32 => if let A(n) = e { n } elif let B = e { 0 }
-        enum E { A(i32), B }`)
+      const wat = funcWat(`func f(e: E) -> i32 => if let A(n) = e { n } elif let B = e { 0 } elif let C = e { 1 }
+        enum E { A(i32), B, C }`)
       expect(wat).toContain('(else (unreachable))')
+      // An enum of two: its tag is a bool, and the last branch is the else
+      const two = funcWat(`func f(e: E) -> i32 => if let A(n) = e { n } elif let B = e { 0 }
+        enum E { A(i32), B }`)
+      expect(two).toContain('(if (result i32) (i32.eqz (local.get $e_tag))')
+      expect(two).toContain('(else (i32.const 0))')
+      expect(two).not.toContain('unreachable')
     })
   })
 
@@ -1562,19 +1568,35 @@ export func words(k: u32) -> u32 {
   })
 
   test('a chain that names every variant traps on a tag none names, as a statement too', async () => {
-    const e = await run(`enum E { A(x: i32), B(y: u32) }
+    const e = await run(`enum E { A(x: i32), B(y: u32), C }
+enum Two { P(x: i32), Q(y: u32) }
 export func g(e: E) -> u32 {
   let r: u32 = 0
   if let A(x) = e {
     r = 1
   } elif let B(y) = e {
     r = 2
+  } elif let C = e {
+    r = 3
+  }
+  return r
+}
+export func two(e: Two) -> u32 {
+  let r: u32 = 0
+  if let P(x) = e {
+    r = 1
+  } elif let Q(y) = e {
+    r = 2
   }
   return r
 }`)
     expect(e.g(0, 5)).toBe(1)
     expect(e.g(1, 5)).toBe(2)
+    expect(e.g(2, 5)).toBe(3)
     expect(() => e.g(7, 5)).toThrow()
+    // The tag of an enum of two variants is a bool: any but 0 is the second
+    expect(e.two(0, 5)).toBe(1)
+    expect(e.two(7, 5)).toBe(2)
   })
 
   test('a copy of wide elements whose bytes pass 32 bits traps', async () => {
@@ -1691,7 +1713,7 @@ export func at(i: u32#64) -> i32 => arena[i]`)
 func copy(d: [*]mut u8, s: [*]u8, n: u32) { d[..n] = s[..n] }`)
     expect(wat).not.toContain('__bulk')
     expect(wat).toContain('(memory.fill (local.get $p) (i32.const 0) (i32.mul (local.get $n) (i32.const 4)))')
-    expect(wat).toContain('(memory.copy (local.get $d) (local.get $__tmp_0) (local.get $n))')
+    expect(wat).toContain('(memory.copy (local.get $d) (local.get $s) (local.get $n))')
   })
 
   test('a constant range inside a range the checker does not count is still tested', async () => {
@@ -2075,11 +2097,19 @@ describe('for loop lowerings', () => {
     ]
     const bind = '(local.set $x (i32.load (local.get $__for_ptr)))'
     expect(shape(WALKS, 'array')).toEqual(walk(bind, '(local.set $t (i32.add (local.get $t) (local.get $x)))', []))
+    // With an index, which the body cannot assign, the walk is the count
+    // loop over it: each element is at the address plus the index times its
+    // size, and no pointer is stepped.
     expect(shape(WALKS, 'array_index')).toEqual([
       '(local.set $i (i32.const 0))',
-      ...walk(bind, '(local.set $t (i32.add (local.get $t) (i32.add (local.get $x) (local.get $i))))', [
-        '(local.set $i (i32.add (local.get $i) (i32.const 1)))',
-      ]),
+      '(loop $__next',
+      '(local.set $x (i32.load (i32.add (i32.const 0) (i32.mul (local.get $i) (i32.const 4)))))',
+      '(block $continue',
+      '(local.set $t (i32.add (local.get $t) (i32.add (local.get $x) (local.get $i))))',
+      ')',
+      '(br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 3)))',
+      ')',
+      '(local.get $t) (return)', '(unreachable)',
     ])
     // A *[0]T has no pass: the pointer is evaluated, and that is all, after
     // the index is set, as in any walk.
@@ -2087,33 +2117,39 @@ describe('for loop lowerings', () => {
     expect(shape(WALKS, 'empty_index')).toEqual(['(local.set $i (i32.const 0))', '(drop (i32.const 0))', '(local.get $t) (return)', '(unreachable)'])
   })
 
-  test('a slice walk counts the elements it has left', () => {
-    const walk = (bind: string[], body: string, stride: number, step: string[]) => [
+  test('a slice walk tests its length once, and then the elements it has left after each pass', () => {
+    const walk = (bind: string[], body: string, stride: number) => [
       '(local.get $s_ptr) (local.get $s_len)',
       '(local.set $__for_left)',
       '(local.set $__for_ptr)',
-      '(block $break',
+      '(if $break (local.get $__for_left) (then',
       '(loop $__next',
-      '(br_if $break (i32.eqz (local.get $__for_left)))',
       ...bind,
       '(block $continue',
       body,
       ')',
       `(local.set $__for_ptr (i32.add (local.get $__for_ptr) (i32.const ${stride})))`,
-      '(local.set $__for_left (i32.sub (local.get $__for_left) (i32.const 1)))',
-      ...step,
-      '(br $__next)',
+      '(br_if $__next (local.tee $__for_left (i32.sub (local.get $__for_left) (i32.const 1))))',
       ')',
-      ')',
+      '))',
       '(local.get $t) (return)', '(unreachable)',
     ]
     const bind = ['(local.set $x (i32.load16_u (local.get $__for_ptr)))']
-    expect(shape(WALKS, 'slice')).toEqual(walk(bind, '(local.set $t (i32.add (local.get $t) (local.get $x)))', 2, []))
+    expect(shape(WALKS, 'slice')).toEqual(walk(bind, '(local.set $t (i32.add (local.get $t) (local.get $x)))', 2))
+    // With an index, the count loop over the slice's length, the slice read
+    // where it is, as the body leaves it alone
     expect(shape(WALKS, 'slice_index')).toEqual([
       '(local.set $i (i32.const 0))',
-      ...walk(bind, '(local.set $t (i32.add (local.get $t) (i32.add (local.get $x) (local.get $i))))', 2, [
-        '(local.set $i (i32.add (local.get $i) (i32.const 1)))',
-      ]),
+      '(if $break (local.get $s_len) (then',
+      '(loop $__next',
+      '(local.set $x (i32.load16_u (i32.add (local.get $s_ptr) (i32.mul (local.get $i) (i32.const 2)))))',
+      '(block $continue',
+      '(local.set $t (i32.add (local.get $t) (i32.add (local.get $x) (local.get $i))))',
+      ')',
+      '(br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $s_len)))',
+      ')',
+      '))',
+      '(local.get $t) (return)', '(unreachable)',
     ])
     // A struct element is loaded whole, each part at its offset.
     expect(shape(WALKS, 'spots')).toEqual(walk([
@@ -2121,7 +2157,7 @@ describe('for loop lowerings', () => {
       '(local.set $p_room)',
       '(local.set $p_di)',
       '(local.set $p_c)',
-    ], '(local.set $t (i32.add (local.get $t) (local.get $p_room)))', 12, []))
+    ], '(local.set $t (i32.add (local.get $t) (local.get $p_room)))', 12))
   })
 
   test('counts 0, 1, 3, past 2^31, and negative ones', async () => {
@@ -6267,3 +6303,250 @@ test "five passes" { assert f() == 5 }`
     expect(await runTestsOfSource(source)).toEqual({ ran: ['five passes'], failed: [] })
   })
 })
+
+// Idioms that compile to no more than the code written by hand (#615, #625,
+// #576, #584, #589, #572, #604)
+describe('idioms that cost no more than the loop', () => {
+  test('a count tested by a fill is not tested again while nothing sets it', async () => {
+    const wat = modWat(`func clear(a: [*]mut u32, b: [*]mut u32, n: u32) {
+  a[..n] = 0
+  b[..n] = 0
+}
+func reset(a: [*]mut u32, n: u32) {
+  a[..n] = 0
+  n += 1
+  a[..n] = 0
+}
+func nested(a: [*]mut u32, n: u32, k: u32) {
+  a[..n] = 0
+  for i in k {
+    a[..n] = 0
+    n = 0
+  }
+}`)
+    const guards = (name: string) => (funcBody(wat, name).match(/i32\.const 1073741823/g) ?? []).length
+    expect(guards('clear')).toBe(1)
+    // n assigned between the two: each is tested
+    expect(guards('reset')).toBe(2)
+    // a loop's body knows nothing of the statements around the loop
+    expect(guards('nested')).toBe(2)
+    const e = await run(`data a: [*]mut u32 = mut [0:u32; 4]
+data b: [*]mut u32 = mut [0:u32; 4]
+export func clear(n: u32) {
+  a[..n] = 0
+  b[..n] = 0
+}`)
+    expect(() => e.clear(2 ** 30)).toThrow()
+    e.clear(2)
+  })
+
+  test('an offset copy of a source\'s length compares nothing, and a filled range picks no address', async () => {
+    const wat = modWat(`func put(p: [*]mut i32, at: u32, s: []i32) { p[at..at + s.len] = s }
+func held(d: [*]mut i32, s: []i32) {
+  let n = s.len
+  d[0..n] = s
+}
+func same(d: []mut u32, n: u32) { d[..n] = d[..n] }
+data cells: [*]mut u8 = mut [0:u8; 64]
+func mark(a: u32, n: u32) { cells[a..a + n] = 7 }`)
+    expect(funcBody(wat, 'put')).not.toContain('i32.eq ')
+    expect(funcBody(wat, 'put')).not.toContain('select')
+    expect(funcBody(wat, 'held')).not.toContain('i32.eq ')
+    // n against itself, and 0 <= n, are not tested
+    expect(funcBody(wat, 'same')).not.toContain('i32.eq ')
+    expect(funcBody(wat, 'same')).not.toContain('(i32.le_u (i32.const 0)')
+    expect(funcBody(wat, 'mark')).not.toContain('select')
+    const e = await run(`data buf: [*]mut i32 = mut [0:i32; 8]
+data src: [*]i32 = [5:i32, 6, 7]
+export func put(at: u32, n: u32) -> i32 {
+  let s: []i32 = (src, n)
+  buf[at..at + s.len] = s
+  return buf[0] + buf[1] * 10 + buf[2] * 100 + buf[3] * 1000
+}`)
+    expect(e.put(1, 3)).toBe(7650)
+    expect(e.put(0, 0)).toBe(7650)
+  })
+
+  test('?? on a checked index reads the slice where it is, and on a range is its test', async () => {
+    const wat = modWat(`func at(s: []i32, k: u32) -> i32 => s[k] ?? -1
+func tail(xs: []u32) -> []u32 => xs[1..] ?? xs`)
+    expect(funcBody(wat, 'at')).not.toContain('__coal')
+    expect(funcBody(wat, 'tail')).not.toContain('__coal')
+    const e = await run(`data xs = [3:i32, 4, 5]
+global calls: u32 = 0
+func next() -> u32 {
+  calls += 1
+  return calls
+}
+export func at(k: u32) -> i32 => (xs as []i32)[k] ?? -1
+export func once() -> i32 => (xs as []i32)[next()] ?? -1
+func from(s: []i32, a: u32, d: []i32) -> []i32 => s[a..] ?? d
+export func tail(a: u32) -> u32 {
+  let s = from(xs, a, (xs as [*]i32 + 2, 1:u32))
+  return s.len * 100 + (s.ptr as u32 - xs as u32)
+}`)
+    expect([e.at(0), e.at(2), e.at(3)]).toEqual([3, 5, -1])
+    expect([e.once(), e.once(), e.once()]).toEqual([4, 5, -1])
+    expect([e.tail(0), e.tail(1), e.tail(3), e.tail(4)]).toEqual([300, 204, 12, 108])
+  })
+
+  test('a walk with an index is the count loop over it, and runs as the walk does', async () => {
+    const e = await run(`data words = [1:u32, 2, 3, 4]
+export func array() -> u32 {
+  let t: u32 = 0
+  for i, x in words {
+    continue when i == 1
+    break when x == 4
+    t = t * 10 + x + i
+  }
+  return t
+}
+export func slice(n: u32) -> u32 {
+  let t: u32 = 0
+  for i, &x in (words as [*]u32)[..n] { t = t * 10 + x.* * i }
+  return t
+}
+export func plain(n: u32) -> u32 {
+  let t: u32 = 0
+  for x in (words as [*]u32)[1..n] { t = t * 10 + x }
+  return t
+}`)
+    expect(e.array()).toBe(15)
+    expect([e.slice(0), e.slice(1), e.slice(4)]).toEqual([0, 0, 2 * 10 * 10 + 6 * 10 + 12])
+    expect([e.plain(1), e.plain(2), e.plain(4)]).toEqual([0, 2, 234])
+  })
+
+  test('an i64 is stored and loaded narrow with no wrap, and masked once', () => {
+    const wat = modWat(`type P = (a: u8, b: i16, c: u32)
+type Q = (a: u64, b: u8)
+func put(q: *mut P, v: u64) { q.* = P(v to u8, v to i16, v to u32) }
+func shift(p: *Q, v: u64) -> u64 => v << p.b
+func low(y: i64) -> u64 => (y & 255) to u8`)
+    expect(funcBody(wat, 'put')).toContain('(i64.store8 (local.get $q) (local.get $v))')
+    expect(funcBody(wat, 'put')).toContain('(i64.store16 offset=1 (local.get $q) (local.get $v))')
+    expect(funcBody(wat, 'put')).toContain('(i64.store32 offset=3 (local.get $q) (local.get $v))')
+    expect(funcBody(wat, 'shift')).toContain('(i64.load8_u offset=8 (local.get $p))')
+    expect(funcBody(wat, 'low')).toContain('(i64.and (local.get $y) (i64.const 255))')
+    expect(funcBody(wat, 'low')).not.toContain('(i64.and (i64.and')
+  })
+
+  test('a narrow load widened to 64 bits keeps the number it is', async () => {
+    const e = await run(`type B = (s: i8, u: u8, h: i16)
+data b: *B = B(-1, 255, -2)
+export func signed() -> i64 => b.s
+export func unsigned() -> i64 => b.u
+export func bits() -> u64 => (b.s as u32) to u64
+export func half() -> u64 => (b.h as u16) to u64`)
+    expect([e.signed(), e.unsigned(), e.bits(), e.half()]).toEqual([-1n, 255n, 0xFFFFFFFFn, 0xFFFEn])
+  })
+})
+
+describe('ranges at the null address, after review of #633', () => {
+  test('an empty range of a slice that wraps past 2^32 still starts at 0xFFFFFFFF, and a fill there traps', async () => {
+    const e = await run(`export func fill(p: u32, n: u32, a: u32) -> u32 {
+  let s: []mut u8 = (p as [*]mut u8, n)
+  s[a..a] = 7
+  return 1
+}
+export func copy(p: u32, n: u32, a: u32) -> u32 {
+  let s: []u8 = (p as [*]u8, n)
+  let d: []mut u8 = (64 as [*]mut u8, 0:u32)
+  d[..] = s[a..a]
+  return 1
+}`)
+    expect(e.fill(64, 4, 2)).toBe(1)
+    expect(() => e.fill(4294967295, 1, 1)).toThrow()
+    expect(e.copy(64, 4, 2)).toBe(1)
+    expect(() => e.copy(4294967295, 1, 1)).toThrow()
+  })
+
+  test('a range of a many-pointer starts where it computes, in either spelling', async () => {
+    const wat = modWat(`func span(w: [*]u8, a: u32, n: u32) -> []u8 => w[a..a + n]
+func moved(w: [*]u8, a: u32, n: u32) -> []u8 => (w + a)[..n]`)
+    expect(funcBody(wat, 'span')).not.toContain('select')
+    const e = await run(`export func span(p: u32, a: u32, n: u32) -> u32 {
+  let s = (p as [*]u8)[a..a + n]
+  return s.ptr as u32 + s.len
+}
+export func moved(p: u32, a: u32, n: u32) -> u32 {
+  let s = ((p as [*]u8) + a)[..n]
+  return s.ptr as u32 + s.len
+}
+export func fill(p: u32, a: u32, n: u32) -> u32 {
+  let b = p as [*]mut u8
+  b[a..a + n] = 7
+  return 1
+}
+export func fill_moved(p: u32, a: u32, n: u32) -> u32 {
+  let b = (p as [*]mut u8) + a
+  b[..n] = 7
+  return 1
+}`)
+    for (const [p, a, n] of [[64, 2, 3], [1, 4294967295, 0], [4294967295, 1, 0], [64, 0, 0]]) {
+      expect(e.span(p, a, n)).toBe(e.moved(p, a, n))
+      expect(e.fill(p, a, n)).toBe(e.fill_moved(p, a, n))
+    }
+  })
+
+  test('?? and if let agree on a range at address 0', async () => {
+    const e = await run(`data ys: [*]u8 = [30:u8, 40]
+export func both(p: u32, n: u32, a: u32) -> u32 {
+  let s: []u8 = (p as [*]u8, n)
+  let d: []u8 = (ys, 2:u32)
+  let r = s[a..n] ?? d
+  let fell = if r.ptr as u32 == ys as u32 { 1:u32 } else { 0 }
+  let empty = if let z = s[a..n] { 0:u32 } else { 1 }
+  return fell * 10 + empty
+}`)
+    // s[1..3] of 3 bytes at 0xFFFFFFFF has its elements at address 0: none
+    expect(e.both(4294967295, 3, 1)).toBe(11)
+    expect(e.both(64, 3, 1)).toBe(0)
+    expect(e.both(64, 3, 4)).toBe(11)
+  })
+
+  test('an enum of two variants tests its tag as a bool', () => {
+    const wat = modWat(`enum Found { Missing, At(i: u32) }
+func pos(f: Found) -> u32 => if let At(i) = f { i } else { 99 }
+func gone(f: Found) -> u32 => if let Missing = f { 1 } else { 0 }`)
+    expect(funcBody(wat, 'pos')).toContain('(if (result i32) (local.get $f_tag)')
+    expect(funcBody(wat, 'gone')).toContain('(i32.eqz (local.get $f_tag))')
+  })
+})
+
+describe('facts and constant folds, after the second review of #633', () => {
+  test('a copy compares its lengths where the source sets a local the fact is of', async () => {
+    const e = await run(`data src = [7:u8, 8, 9]
+data dst = mut [0:u8; 3]
+export func f(n: u32) -> u8 {
+  let k = n
+  dst[..k] = (if n == 3 {
+    n = 1
+    src
+  } else { src })[..n]
+  return dst[2]
+}
+export func g(n: u32) -> u8 {
+  let k = n
+  dst[..k] = src[..n]
+  return dst[2]
+}`)
+    expect(() => e.f(3)).toThrow()
+    expect(e.f(2)).toBe(0)
+    expect(e.g(3)).toBe(9)
+  })
+
+  test('a constant start of wide elements wraps in 32 bits, every bit kept', async () => {
+    const e = await run(`def a = 4294967295:u32
+export func f(w: [*][4194305]u8) -> u32 => w[a..a].ptr as u32`)
+    // 4294967295 * 4194305 is -4194305 in 32 bits
+    expect(e.f(4194369)).toBe(64)
+  })
+})
+
+// The text of one function of a module.
+function funcBody(wat: string, name: string): string {
+  const start = wat.indexOf(`(func $${name} `)
+  if (start < 0) throw new Error(`no function ${name} in\n${wat}`)
+  const end = wat.indexOf('\n  (func ', start + 1)
+  return wat.slice(start, end < 0 ? undefined : end)
+}

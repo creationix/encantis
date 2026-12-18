@@ -103,9 +103,8 @@ export func base_point() -> Point => (base_x(), base_y(), one(), base_x().mul(ba
 export func scalar_mult(base: Point, scalar: *[32]u8) -> Point {
   let acc = identity()
   for n in scalar.len {
-    // The bytes from the last down: n is below 32, so the & changes nothing,
-    // and it gives the index the range that scalar[...] needs.
-    let byte = scalar[(31 - n) & 31]
+    // The bytes from the last down: n is below 32, so 31 - n is too.
+    let byte = scalar[31 - n]
     for j in 8 {
       acc = acc.point_double()
       if (byte >> (7 - j)) & 1 == 1 {

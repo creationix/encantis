@@ -1631,7 +1631,7 @@ describe('zero cost', () => {
   })
 
   test('a larger program is the module written by hand, byte for byte', async () => {
-    expect(await expectSameWasm(Z1_GENERIC, Z1_BY_HAND)).toHaveLength(685)
+    expect(await expectSameWasm(Z1_GENERIC, Z1_BY_HAND)).toHaveLength(679)
   })
 
   test('data literals in a generic body are laid out as in the functions written by hand', async () => {
@@ -2251,7 +2251,8 @@ export func e(v: u64) -> u64 {
     const scratch = (name: string) => [...funcWat(wat, name).matchAll(/\(local (\$__[\w]+)/g)].map(m => m[1])
     expect(scratch('spread<i32>').length).toBeGreaterThan(0)
     expect(scratch('spread<i64>')).toEqual(scratch('spread<i32>'))
-    expect(scratch('pick<u32>').length).toBeGreaterThan(0)
+    // An element read with a fallback holds no part that is a local already
+    expect(scratch('pick<u32>')).toEqual([])
   })
 
   // The argument that decides T is looked at once and then checked: what the
@@ -4713,7 +4714,7 @@ export func f(xs: []u32, a: u32, b: u32) -> u32 => xs.ptr[1..3].total() + (a + 1
   })
 
   test('each instance calling the functions given for its key type is the module written by hand', async () => {
-    expect(await expectSameWasm(KEYS_GENERIC, KEYS_BY_HAND)).toHaveLength(422)
+    expect(await expectSameWasm(KEYS_GENERIC, KEYS_BY_HAND)).toHaveLength(419)
     expect(funcs(watOfSource(KEYS_GENERIC))).toEqual([
       'hash_u32', 'hash_bytes', 'eq_u32', 'eq_bytes', "bucket<''u8|hash_bytes>", 'bucket<u32|hash_u32>', "same<''u8|hash_bytes|eq_bytes>", 'same<u32|hash_u32|eq_u32>', 'f', 'g',
     ])
