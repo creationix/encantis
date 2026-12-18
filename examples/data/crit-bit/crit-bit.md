@@ -431,11 +431,16 @@ key may be a prefix of another that goes on with zero bytes:
   and `otherbits`, a 9-bit mask with every bit set but the critical one. The
   direction of a symbol c is (1 + (otherbits | c)) >> 9: 1 where c has the
   critical bit, 0 where it does not, with no branch.
-- **Nodes** are 32-bit words of one data block, `pool`: an internal node takes
-  four (byte, otherbits, child 0, child 1), an external node two (the key's
-  address and length). A node reference is its word index shifted left one
-  bit, with the low bit set for an external node, the tagging above; 0 is the
-  empty tree.
+- **Nodes** are structs in one data block of 32-bit words, `pool`: a `Branch`
+  of four words (byte, otherbits, and its two children), a `Leaf` of two (the
+  key, a slice). A node reference is the node's address, with the low bit set
+  for a `Leaf`, the tagging above; 0 is the empty tree.
+- **Slots.** A reference lives in a slot, a `u32` in memory: a child of a
+  `Branch`, or `root`, which is a `data` cell for that reason. Insert and
+  delete keep the address of the slot they came through and write the new
+  reference there: a new `Branch` above the root, and a sibling that takes
+  its parent's place, replace the root with no case of their own. Only the
+  first key in and the last key out are cases of their own.
 - **Insert** finds the first symbol where the key differs from its best match,
   keeps the highest differing bit (`0x80000000:u32 >> clz(diff)`), and walks
   down again from the root to the first node that tests a later byte, or a

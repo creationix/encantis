@@ -1,7 +1,7 @@
 // A hash set of any key type, on the bump stack of ./stack: open addressing
 // with linear probing, doubled when it is half full.
 //
-//   let seen = hashset(u32, 6)  // *mut Set(u32), 64 slots
+//   let seen = hashset(u32, 6, hash_u32, eq_u32)  // 64 slots
 //   if seen.add(x) { ... }                        // true where x is new
 //   seen.has(x)
 //   seen.count
@@ -69,14 +69,12 @@ export func add(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K)
   let i = s.slot(h, k)
   return false when s.slots[i].used
   if (s.count + 1) * 2 > s.mask + 1 {
-    let old = s.slots
-    let size = s.mask + 1
-    s.table(size * 2)
-    for j in size {
-      if old[j].used {
-        s.slots[s.slot(old[j].hash, old[j].key)] = old[j]
-        s.count += 1
-      }
+    let old = s.slots[..s.mask + 1]
+    s.table(old.len * 2)
+    for kept in old {
+      continue when !kept.used
+      s.slots[s.slot(kept.hash, kept.key)] = kept
+      s.count += 1
     }
     i = s.slot(h, k)
   }
@@ -89,7 +87,7 @@ export func add(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K)
 
 export func hash_u32(k: u32) -> u32 {
   let h = (k ^ (k >> 16)) * 0x45d9f3b
-  h = h ^ (h >> 16)
+  h ^= h >> 16
   return h
 }
 export func eq_u32(a: u32, b: u32) -> bool => a == b
@@ -174,7 +172,7 @@ test "slices are compared by their elements" {
   assert names.has("abc")
   assert !names.has("b")
   let rows = hashset([]u32, 2, hash_words, eq_words)
-  assert rows.add(words[0..2])
+  assert rows.add(words[..2])
   assert !rows.add(words[3..5])
   assert rows.add(words[3..6])
   assert rows.count == 2

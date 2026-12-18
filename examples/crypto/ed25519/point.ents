@@ -3,93 +3,77 @@
 //
 // A point is held in extended coordinates (X, Y, Z, T), with x = X/Z,
 // y = Y/Z and x y = T/Z, in which points add and double without an inversion.
-// The operations work on a buffer of six points that the caller owns, and
-// name each point by its slot. They read only the fields they use. An
-// addition, a doubling or a negation reads its operands before it writes the
-// result, so the result may go to an operand's slot.
+// A point is a value of twenty registers, four elements of five limbs: each
+// operation takes points and gives a new one, and nothing is in memory.
 
 import "./field" (
-  "fe_add" func fe_add(f: Fe, g: Fe) -> Fe
-  "fe_sub" func fe_sub(f: Fe, g: Fe) -> Fe
-  "fe_mul" func fe_mul(f: Fe, g: Fe) -> Fe
-  "fe_sq" func fe_sq(f: Fe) -> Fe
-  "fe_carry" func fe_carry(h: Fe) -> Fe
-  "fe_reduce" func fe_reduce(f: Fe) -> Fe
-  "fe_inv" func fe_inv(z: Fe) -> Fe
-  "fe_eq" func fe_eq(f: Fe, g: Fe) -> bool
-  "fe_d" func fe_d() -> Fe
-  "fe_pow252m2" func fe_pow252m2(z: Fe) -> Fe
-  "fe_sqrtm1" func fe_sqrtm1() -> Fe
+  "zero" func zero() -> Fe
+  "one" func one() -> Fe
+  "add" func add(f: Fe, g: Fe) -> Fe
+  "sub" func sub(f: Fe, g: Fe) -> Fe
+  "negate" func negate(f: Fe) -> Fe
+  "mul" func mul(f: Fe, g: Fe) -> Fe
+  "square" func square(f: Fe) -> Fe
+  "carry" func carry(h: Fe) -> Fe
+  "reduce" func reduce(f: Fe) -> Fe
+  "invert" func invert(z: Fe) -> Fe
+  "equals" func equals(f: Fe, g: Fe) -> bool
+  "curve_d" func curve_d() -> Fe
+  "pow252m2" func pow252m2(z: Fe) -> Fe
+  "sqrt_m1" func sqrt_m1() -> Fe
 )
 
 type Fe = (u64, u64, u64, u64, u64)
-
-// 160 bytes in memory: four elements of five u64 limbs each
 type Point = (x: Fe, y: Fe, z: Fe, t: Fe)
 
-def slots = 6
+// What point_decode gives: the point an encoding names, or that it names none
+enum Decoded { Invalid, Valid(Point) }
 
 def mask51 = 0x7FFFFFFFFFFFF:u64 // 2^51 - 1
 
-func fe_zero() -> Fe => (0, 0, 0, 0, 0)
-func fe_one() -> Fe => (1, 0, 0, 0, 0)
-
 // The neutral point: x = 0, y = 1
-func identity() -> Point => (fe_zero(), fe_one(), fe_one(), fe_zero())
+export func identity() -> Point => (zero(), one(), one(), zero())
+
+// The point operations are named point_ because a name is one function, and
+// field.ents already has add and equals.
 
 // === Doubling and addition (Hisil, Wong, Carter and Dawson 2008, for a = -1) ===
 
-export func point_double(buf: *mut [slots]Point, out: u32#slots, p: u32#slots) {
-  // Field by field: `let (x:, y:, z:) = buf[p]` would load t as well, since a
-  // pattern takes the whole value apart (reference 6.5)
-  let x = buf[p].x
-  let y = buf[p].y
-  let z = buf[p].z
-  let a = fe_sq(x)
-  let b = fe_sq(y)
-  let zz = fe_sq(z)
-  let c = fe_carry(fe_add(zz, zz))
-  let d = fe_sub(fe_zero(), a)
-  let e = fe_carry(fe_sub(fe_sq(fe_carry(fe_add(x, y))), fe_carry(fe_add(a, b))))
-  let g = fe_carry(fe_add(d, b))
-  let f = fe_carry(fe_sub(g, c))
-  let h = fe_carry(fe_sub(d, b))
-  buf[out] = (fe_mul(e, f), fe_mul(g, h), fe_mul(f, g), fe_mul(e, h))
+export func point_double(p: Point) -> Point {
+  let (x:, y:, z:) = p
+  let a = x.square()
+  let b = y.square()
+  let zz = z.square()
+  let c = zz.add(zz).carry()
+  let d = a.negate()
+  let e = x.add(y).carry().square().sub(a.add(b).carry()).carry()
+  let g = d.add(b).carry()
+  let f = g.sub(c).carry()
+  let h = d.sub(b).carry()
+  return (e.mul(f), g.mul(h), f.mul(g), e.mul(h))
 }
 
-export func point_add(buf: *mut [slots]Point, out: u32#slots, p: u32#slots, q: u32#slots) {
-  let (x: x1, y: y1, z: z1, t: t1) = buf[p]
-  let (x: x2, y: y2, z: z2, t: t2) = buf[q]
-  let a = fe_mul(x1, x2)
-  let b = fe_mul(y1, y2)
-  let c = fe_mul(fe_mul(t1, t2), fe_d())
-  let d = fe_mul(z1, z2)
-  let e = fe_carry(fe_sub(
-    fe_mul(fe_carry(fe_add(x1, y1)), fe_carry(fe_add(x2, y2))),
-    fe_carry(fe_add(a, b))
-  ))
-  let f = fe_carry(fe_sub(d, c))
-  let g = fe_carry(fe_add(d, c))
-  let h = fe_carry(fe_add(b, a))
-  buf[out] = (fe_mul(e, f), fe_mul(g, h), fe_mul(f, g), fe_mul(e, h))
+export func point_add(p: Point, q: Point) -> Point {
+  let (x: x1, y: y1, z: z1, t: t1) = p
+  let (x: x2, y: y2, z: z2, t: t2) = q
+  let a = x1.mul(x2)
+  let b = y1.mul(y2)
+  let c = t1.mul(t2).mul(curve_d())
+  let d = z1.mul(z2)
+  let e = x1.add(y1).carry().mul(x2.add(y2).carry()).sub(a.add(b).carry()).carry()
+  let f = d.sub(c).carry()
+  let g = d.add(c).carry()
+  let h = b.add(a).carry()
+  return (e.mul(f), g.mul(h), f.mul(g), e.mul(h))
 }
 
-export func point_neg(buf: *mut [slots]Point, out: u32#slots, p: u32#slots) {
-  let (x:, y:, z:, t:) = buf[p]
-  buf[out] = (fe_sub(fe_zero(), x), y, z, fe_sub(fe_zero(), t))
-}
+export func point_neg(p: Point) -> Point => (p.x.negate(), p.y, p.z, p.t.negate())
 
 // x1/z1 == x2/z2 and y1/z1 == y2/z2, multiplied out
-export func point_eq(buf: *[slots]Point, p: u32#slots, q: u32#slots) -> bool {
-  let x1 = buf[p].x
-  let y1 = buf[p].y
-  let z1 = buf[p].z
-  let x2 = buf[q].x
-  let y2 = buf[q].y
-  let z2 = buf[q].z
-  let xeq = fe_eq(fe_carry(fe_mul(x1, z2)), fe_carry(fe_mul(x2, z1)))
-  let yeq = fe_eq(fe_carry(fe_mul(y1, z2)), fe_carry(fe_mul(y2, z1)))
-  return xeq && yeq
+export func point_eq(p: Point, q: Point) -> bool {
+  let (x: x1, y: y1, z: z1) = p
+  let (x: x2, y: y2, z: z2) = q
+  return x1.mul(z2).carry().equals(x2.mul(z1).carry()) && y1.mul(z2).carry().equals(y2.mul(z1).carry())
 }
 
 // === The base point B (RFC 8032 5.1): y = 4/5, and x the even root ===
@@ -110,35 +94,34 @@ func base_y() -> Fe => (
   0x6666666666666
 )
 
-export func pt_set_base(buf: *mut [slots]Point, i: u32#slots) {
-  buf[i] = (base_x(), base_y(), fe_one(), fe_carry(fe_mul(base_x(), base_y())))
-}
+export func base_point() -> Point => (base_x(), base_y(), one(), base_x().mul(base_y()).carry())
 
 // === Scalar multiplication ===
 
-// out = scalar times the point in slot base, by doubling and adding from the
-// top bit down. scalar is 32 bytes, little-endian. out is any slot but base.
-export func scalar_mult(buf: *mut [slots]Point, out: u32#slots, base: u32#slots, scalar: *[32]u8) {
-  buf[out] = identity()
-  for i in scalar.len {
-    // The bytes from the last down: i is below 32, so the & changes nothing,
+// scalar times the point, by doubling and adding from the top bit down.
+// scalar is 32 bytes, little-endian.
+export func scalar_mult(base: Point, scalar: *[32]u8) -> Point {
+  let acc = identity()
+  for n in scalar.len {
+    // The bytes from the last down: n is below 32, so the & changes nothing,
     // and it gives the index the range that scalar[...] needs.
-    let byte = scalar[(31 - i) & 31]
+    let byte = scalar[(31 - n) & 31]
     for j in 8 {
-      point_double(buf, out, out)
+      acc = acc.point_double()
       if (byte >> (7 - j)) & 1 == 1 {
-        point_add(buf, out, out, base)
+        acc = acc.point_add(base)
       }
     }
   }
+  return acc
 }
 
 // === Encoding (RFC 8032 5.1.2 and 5.1.3) ===
 
 // f as 32 bytes, little-endian, after reducing it below p: the five 51-bit
 // limbs packed into four u64 words
-export func fe_tobytes(out: *mut [32]u8, f: Fe) {
-  let (h0, h1, h2, h3, h4) = fe_reduce(fe_carry(f))
+export func to_bytes(f: Fe, out: *mut [32]u8) {
+  let (h0, h1, h2, h3, h4) = f.carry().reduce()
   out.u64[0] = h0 | h1 << 51
   out.u64[1] = h1 >> 13 | h2 << 38
   out.u64[2] = h2 >> 26 | h3 << 25
@@ -146,7 +129,7 @@ export func fe_tobytes(out: *mut [32]u8, f: Fe) {
 }
 
 // The 32 bytes of an encoding as an element, leaving out bit 255
-export func fe_frombytes(s: *[32]u8) -> Fe => (
+export func from_bytes(s: *[32]u8) -> Fe => (
   s.u64[0] & mask51,
   (s.u64[0] >> 51 | s.u64[1] << 13) & mask51,
   (s.u64[1] >> 38 | s.u64[2] << 26) & mask51,
@@ -155,222 +138,181 @@ export func fe_frombytes(s: *[32]u8) -> Fe => (
 )
 
 // A point is encoded as its y, with the low bit of x in bit 255
-export func point_encode(out: *mut [32]u8, buf: *[slots]Point, i: u32#slots) {
-  let x = buf[i].x
-  let y = buf[i].y
-  let zinv = fe_inv(buf[i].z)
-  let ax = fe_reduce(fe_carry(fe_mul(x, zinv)))
-  fe_tobytes(out, fe_reduce(fe_carry(fe_mul(y, zinv))))
+export func point_encode(p: Point, out: *mut [32]u8) {
+  let zinv = p.z.invert()
+  let ax = p.x.mul(zinv).carry().reduce()
+  p.y.mul(zinv).carry().reduce().to_bytes(out)
   out[31] |= ((ax.0 & 1) as u8) << 7
 }
 
-// The point an encoding names, into slot i, or false when it names none:
-// x is a square root of (y^2 - 1) / (d y^2 + 1), and bit 255 says which.
-// Each point has one encoding, and decode refuses the others, as RFC 8032
-// 5.1.3 does. That is stricter than OpenSSL, which accepts some
-// non-canonical encodings of a public key (a y from p up): a signature such
-// a key checks there is refused here.
-export func point_decode(buf: *mut [slots]Point, i: u32#slots, encoded: *[32]u8) -> bool {
+// The point an encoding names, or Invalid when it names none: x is a square
+// root of (y^2 - 1) / (d y^2 + 1), and bit 255 says which. Each point has
+// one encoding, and decode refuses the others, as RFC 8032 5.1.3 does. That
+// is stricter than OpenSSL, which accepts some non-canonical encodings of a
+// public key (a y from p up): a signature such a key checks there is
+// refused here.
+export func point_decode(encoded: *[32]u8) -> Decoded {
   let x_sign = encoded[31] >> 7
-  let y = fe_frombytes(encoded)
+  let y = encoded.from_bytes()
   // y is below p, whose limbs are 2^51 - 19 and then four of 2^51 - 1: the 19
   // values from p up would name 0 to 18 a second time
-  return false when y.0 >= mask51 - 18 && y.1 & y.2 & y.3 & y.4 == mask51
-  let y2 = fe_carry(fe_sq(y))
-  let u = fe_carry(fe_sub(y2, fe_one()))
-  let v = fe_carry(fe_add(fe_carry(fe_mul(fe_d(), y2)), fe_one()))
-  let ratio = fe_carry(fe_mul(u, fe_inv(v)))
+  return Invalid when y.0 >= mask51 - 18 && y.1 & y.2 & y.3 & y.4 == mask51
+  let y2 = y.square().carry()
+  let u = y2.sub(one()).carry()
+  let v = curve_d().mul(y2).carry().add(one()).carry()
+  let ratio = u.mul(v.invert()).carry()
 
   // Where ratio has a root, ratio^((p + 3) / 8) squares to ratio or to
   // -ratio, and in the second case times sqrt(-1) it squares to ratio.
   // Where neither squares to ratio, ratio has no root.
-  let x = fe_carry(fe_pow252m2(ratio))
-  if !fe_eq(fe_carry(fe_sq(x)), ratio) {
-    x = fe_carry(fe_mul(x, fe_sqrtm1()))
-    return false when !fe_eq(fe_carry(fe_sq(x)), ratio)
+  let x = ratio.pow252m2().carry()
+  if !x.square().carry().equals(ratio) {
+    x = x.mul(sqrt_m1()).carry()
+    return Invalid when !x.square().carry().equals(ratio)
   }
 
   // Of x and -x, the one whose low bit is the sign. x = 0 is its own
   // negative, and its only sign is 0.
-  let low = fe_reduce(fe_carry(x))
-  return false when x_sign == 1 && low.0 | low.1 | low.2 | low.3 | low.4 == 0
+  let low = x.carry().reduce()
+  return Invalid when x_sign == 1 && low.0 | low.1 | low.2 | low.3 | low.4 == 0
   if low.0 & 1 != x_sign {
-    x = fe_sub(fe_zero(), x)
+    x = x.negate()
   }
-  buf[i] = (x, y, fe_one(), fe_carry(fe_mul(x, y)))
-  return true
+  return Valid((x, y, one(), x.mul(y).carry()))
 }
 
 // === Tests ===
 
 test "point operations" {
-  // The tests share these slots, and each sets the slots it reads.
-  data b: *mut [slots]Point = mut [
-    ((0, 0, 0, 0, 0), (0, 0, 0, 0, 0), (0, 0, 0, 0, 0), (0, 0, 0, 0, 0)); slots
-  ]
   data s = mut [0:u8; 32]
   data enc = mut [0:u8; 32]
   data enc2 = mut [0:u8; 32]
 
   // The scalar n, little-endian, in s
-  func set_scalar(n: u64) {
+  func scalar(n: u64) -> *[32]u8 {
     s[..] = 0
     s.u64[0] = n
+    return s
   }
+
+  // The point d decodes to; a test fails on Invalid
+  func valid(d: Decoded) -> Point {
+    if let Valid(p) = d { return p }
+    assert false
+    return identity()
+  }
+
+  func is_valid(d: Decoded) -> bool => if let Valid = d { true } else { false }
 
   // An encoding is compared whole, as one u256 (32 bytes, little-endian).
 
-  test "the identity reads back from its slot" {
-    b[0] = identity()
-    let (x:, y:, z:, t:) = b[0]
-    assert fe_eq(fe_carry(x), fe_zero())
-    assert fe_eq(fe_carry(y), fe_one())
-    assert fe_eq(fe_carry(z), fe_one())
-    assert fe_eq(fe_carry(t), fe_zero())
+  test "the identity has x = 0, y = 1, z = 1 and t = 0" {
+    let (x:, y:, z:, t:) = identity()
+    assert x.carry().equals(zero())
+    assert y.carry().equals(one())
+    assert z.carry().equals(one())
+    assert t.carry().equals(zero())
   }
 
   test "the double of the identity is the identity" {
-    b[0] = identity()
-    point_double(b, 1, 0)
-    assert point_eq(b, 1, 0)
+    assert identity().point_double().point_eq(identity())
   }
 
   test "the identity plus itself is the identity" {
-    b[0] = identity()
-    point_add(b, 1, 0, 0)
-    assert point_eq(b, 1, 0)
+    assert identity().point_add(identity()).point_eq(identity())
   }
 
   test "the negation of the identity is the identity" {
-    b[0] = identity()
-    point_neg(b, 1, 0)
-    assert point_eq(b, 1, 0)
+    assert identity().point_neg().point_eq(identity())
   }
 
   test "the identity plus its negation is the identity" {
-    b[0] = identity()
-    point_neg(b, 1, 0)
-    point_add(b, 2, 0, 1)
-    assert point_eq(b, 2, 0)
+    let i = identity()
+    assert i.point_add(i.point_neg()).point_eq(i)
   }
 
   test "G, the base point, is on the curve" {
     // -x^2 + y^2 == 1 + d x^2 y^2
-    let x2 = fe_carry(fe_sq(base_x()))
-    let y2 = fe_carry(fe_sq(base_y()))
-    let lhs = fe_carry(fe_sub(y2, x2))
-    let rhs = fe_carry(fe_add(fe_one(), fe_carry(fe_mul(fe_d(), fe_carry(fe_mul(x2, y2))))))
-    assert fe_eq(lhs, rhs)
+    let x2 = base_x().square().carry()
+    let y2 = base_y().square().carry()
+    let lhs = y2.sub(x2).carry()
+    let rhs = one().add(curve_d().mul(x2.mul(y2).carry()).carry()).carry()
+    assert lhs.equals(rhs)
   }
 
   test "G plus G is the double of G, and the two encode alike" {
-    pt_set_base(b, 0)
-    pt_set_base(b, 3)
-    point_double(b, 1, 0)
-    point_add(b, 2, 0, 3)
-    assert point_eq(b, 1, 2)
-    point_encode(enc, b, 1)
-    point_encode(enc2, b, 2)
+    let g = base_point()
+    let doubled = g.point_double()
+    let added = g.point_add(g)
+    assert doubled.point_eq(added)
+    doubled.point_encode(enc)
+    added.point_encode(enc2)
     assert enc.u256[0] == enc2.u256[0]
   }
 
   test "G plus its negation is the identity" {
-    pt_set_base(b, 0)
-    point_neg(b, 1, 0)
-    point_add(b, 2, 0, 1)
-    b[3] = identity()
-    assert point_eq(b, 2, 3)
+    let g = base_point()
+    assert g.point_add(g.point_neg()).point_eq(identity())
   }
 
   test "G encodes as y = 4/5 with an even x" {
-    pt_set_base(b, 0)
-    point_encode(enc, b, 0)
+    base_point().point_encode(enc)
     assert enc.u256[0] == x"5866666666666666 6666666666666666 6666666666666666 6666666666666666".u256[0]
   }
 
   test "1 times G is G" {
-    set_scalar(1)
-    pt_set_base(b, 0)
-    scalar_mult(b, 1, 0, s)
-    assert point_eq(b, 1, 0)
+    assert base_point().scalar_mult(scalar(1)).point_eq(base_point())
   }
 
   test "the double of G encodes as 2G" {
-    pt_set_base(b, 0)
-    point_double(b, 2, 0)
-    point_encode(enc, b, 2)
+    base_point().point_double().point_encode(enc)
     assert enc.u256[0] == x"c9a3f86aae465f0e 56513864510f3997 561fa2c9e85ea21d c2292309f3cd6022".u256[0]
   }
 
   test "2 times G is the double of G" {
-    set_scalar(2)
-    pt_set_base(b, 0)
-    scalar_mult(b, 1, 0, s)
-    point_double(b, 2, 0)
-    assert point_eq(b, 1, 2)
+    let g = base_point()
+    assert g.scalar_mult(scalar(2)).point_eq(g.point_double())
   }
 
   test "2 times G encodes as 2G" {
-    set_scalar(2)
-    pt_set_base(b, 0)
-    scalar_mult(b, 1, 0, s)
-    point_encode(enc, b, 1)
+    base_point().scalar_mult(scalar(2)).point_encode(enc)
     assert enc.u256[0] == x"c9a3f86aae465f0e 56513864510f3997 561fa2c9e85ea21d c2292309f3cd6022".u256[0]
   }
 
   test "3 times G encodes as 3G" {
-    set_scalar(3)
-    pt_set_base(b, 0)
-    scalar_mult(b, 1, 0, s)
-    point_encode(enc, b, 1)
+    base_point().scalar_mult(scalar(3)).point_encode(enc)
     assert enc.u256[0] == x"d4b4f5784868c302 0403246717ec169f f79e26608ea126a1 ab69ee77d1b16712".u256[0]
   }
 
   test "4 times G encodes as 4G" {
-    set_scalar(4)
-    pt_set_base(b, 0)
-    scalar_mult(b, 1, 0, s)
-    point_encode(enc, b, 1)
+    base_point().scalar_mult(scalar(4)).point_encode(enc)
     assert enc.u256[0] == x"2f1132ca61ab38df f00f2fea3228f24c 6c71d58085b80e47 e19515cb27e8d047".u256[0]
   }
 
   test "8 times G encodes as 8G" {
-    set_scalar(8)
-    pt_set_base(b, 0)
-    scalar_mult(b, 1, 0, s)
-    point_encode(enc, b, 1)
+    base_point().scalar_mult(scalar(8)).point_encode(enc)
     assert enc.u256[0] == x"b4b937fca95b2f1e 93e41e62fc3c7881 8ff38a66096fad6e 7973e5c90006d321".u256[0]
   }
 
   test "255 times G encodes as 255G" {
-    set_scalar(255)
-    pt_set_base(b, 0)
-    scalar_mult(b, 1, 0, s)
-    point_encode(enc, b, 1)
+    base_point().scalar_mult(scalar(255)).point_encode(enc)
     assert enc.u256[0] == x"cc613540cd8c99fa 4647e6e83e969761 b17515dbe1896fd0 a3e4358ebca65c31".u256[0]
   }
 
   test "256 times G encodes as 256G" {
-    set_scalar(256)
-    pt_set_base(b, 0)
-    scalar_mult(b, 1, 0, s)
-    point_encode(enc, b, 1)
+    base_point().scalar_mult(scalar(256)).point_encode(enc)
     assert enc.u256[0] == x"c7f66c563120140e a8d927c19a3d1b7d 0e26d381aaebf56b 7902f1515c75550f".u256[0]
   }
 
   test "a 57-bit scalar times G encodes as expected" {
-    set_scalar(0x0102030405060708)
-    pt_set_base(b, 0)
-    scalar_mult(b, 1, 0, s)
-    point_encode(enc, b, 1)
+    base_point().scalar_mult(scalar(0x0102030405060708)).point_encode(enc)
     assert enc.u256[0] == x"f8d56452348bbe1a 35c7b4313474aa27 49db88981d05da46 a2bd5ec592cdd59b".u256[0]
   }
 
   test "y read from an encoding writes back the same bytes, less the sign" {
-    pt_set_base(b, 0)
-    point_encode(enc, b, 0)
+    base_point().point_encode(enc)
     // y read back from the encoding, and written out again
-    fe_tobytes(enc2, fe_frombytes(enc))
+    enc.from_bytes().to_bytes(enc2)
     // The low 31 bytes match; byte 31 matches with the sign bit left out
     for i in 31 {
       assert enc2[i] == enc[i]
@@ -379,34 +321,27 @@ test "point operations" {
   }
 
   test "G decodes from its encoding" {
-    pt_set_base(b, 0)
-    point_encode(enc, b, 0)
-    assert point_decode(b, 1, enc)
-    assert point_eq(b, 0, 1)
+    base_point().point_encode(enc)
+    assert valid(point_decode(enc)).point_eq(base_point())
   }
 
   test "2G decodes from its encoding" {
-    pt_set_base(b, 0)
-    point_double(b, 1, 0)
-    point_encode(enc, b, 1)
-    assert point_decode(b, 2, enc)
-    assert point_eq(b, 1, 2)
+    let g2 = base_point().point_double()
+    g2.point_encode(enc)
+    assert valid(point_decode(enc)).point_eq(g2)
   }
 
   test "3G decodes from its encoding" {
-    set_scalar(3)
-    pt_set_base(b, 0)
-    scalar_mult(b, 1, 0, s)
-    point_encode(enc, b, 1)
-    assert point_decode(b, 2, enc)
-    assert point_eq(b, 1, 2)
+    let g3 = base_point().scalar_mult(scalar(3))
+    g3.point_encode(enc)
+    assert valid(point_decode(enc)).point_eq(g3)
   }
 
   test "point-decode refuses a y with no x" {
     // y = 2: (y^2 - 1) / (d y^2 + 1) has no square root
     enc[..] = 0
     enc[0] = 2
-    assert !point_decode(b, 1, enc)
+    assert !is_valid(point_decode(enc))
   }
 
   test "point-decode takes y up to p - 1, not p" {
@@ -414,17 +349,17 @@ test "point operations" {
     enc[..] = 0xFF
     enc[0] = 0xEC
     enc[31] = 0x7F
-    assert point_decode(b, 1, enc)
+    assert is_valid(point_decode(enc))
     enc[0] = 0xED
-    assert !point_decode(b, 1, enc)
+    assert !is_valid(point_decode(enc))
   }
 
   test "point-decode refuses x = 0 with the sign bit" {
     // The identity, y = 1, is encoded with the sign 0 only
     enc[..] = 0
     enc[0] = 1
-    assert point_decode(b, 1, enc)
+    assert is_valid(point_decode(enc))
     enc[31] = 0x80
-    assert !point_decode(b, 1, enc)
+    assert !is_valid(point_decode(enc))
   }
 }

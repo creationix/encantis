@@ -14146,7 +14146,7 @@ cannot view *[!]u8 as u32
 
 A program compiles to one wasm module, and the language promises how: what each type is held as ([9.3](#93-wasm-type-mapping)), how it lies in memory ([9.6](#96-structs-and-slices-in-memory)), and the instructions of this chapter. Nothing runs that the source does not show, but for the few functions of [11.5](#115-functions-the-compiler-adds).
 
-The compiler targets WebAssembly 2.0 engines, and writes only what a program needs of them: multi-value results, mutable globals, bulk memory (`memory.copy`, `memory.fill`) where a range is filled or copied, and sign extension (`i32.extend8_s`, `i32.extend16_s`) where an `i8` or `i16` is normalized ([9.3](#93-wasm-type-mapping)). So one with no range fill or copy uses no bulk memory. Only `within` needs a saturating conversion. [11.1](#111-widening-instructions-implicit) and [11.2](#112-explicit-cast-instructions) list the conversion instructions. SIMD is a future addition ([15](#15-future-additions)). Nothing newer is written (reference types, typed function references, GC, tail calls).
+The compiler targets WebAssembly 2.0 engines, and writes only what a program needs of them: multi-value results, mutable globals, bulk memory (`memory.copy`, `memory.fill`) where a range is filled or copied, and sign extension where a narrow signed integer is normalized ([9.3](#93-wasm-type-mapping)). So one with no range fill or copy uses no bulk memory. Only `within` needs a saturating conversion. [11.1](#111-widening-instructions-implicit) and [11.2](#112-explicit-cast-instructions) list the conversion instructions. SIMD is a future addition ([15](#15-future-additions)). Nothing newer is written (reference types, typed function references, GC, tail calls).
 
 ### 11.1 Widening Instructions (implicit)
 
@@ -14158,12 +14158,56 @@ The compiler targets WebAssembly 2.0 engines, and writes only what a program nee
 | an integer → a wide integer (`u128` ...) | the value in the lowest limb; the others 0 for an unsigned value, its sign for a signed one |
 | a ranged integer → a narrower type that holds its range | none between two `i32`s; `i32.wrap_i64` from an `i64`; the lowest limb of a wide integer, then the wrap. No mask: the value already fits |
 
-Every integer of up to 32 bits lives in a wasm `i32`, already zero- or sign-extended ([9.3](#93-wasm-type-mapping)), so widening among them emits nothing. `_s` or `_u` follows the signedness of the type widened: a `u32` becomes the `i64` of the same number.
+In a wasm `i32`, an integer of up to 32 bits is already zero- or sign-extended ([9.3](#93-wasm-type-mapping)), so widening among them emits nothing. `_s` or `_u` follows the signedness of the type widened: a `u32` becomes the `i64` of the same number.
+
+A narrow value loaded, stored or converted straight to or from a 64-bit register uses the 64-bit instruction.
+
+<!-- spec:begin compile -->
+
+```ents
+memory 1
+type Pair = (a: u8, b: u8)
+func read(p: *Pair) -> u64 => p.b
+```
+
+```wat same-wasm
+(module
+  (memory 1)
+  (func $read (param $p i32) (result i64)
+    (i64.load8_u offset=1 (local.get $p))))
+```
+
+```ents
+memory 1
+func write(p: *mut u16, v: u64) { p.* = v to u16 }
+```
+
+```wat same-wasm
+(module
+  (memory 1)
+  (func $write (param $p i32) (param $v i64)
+    (i64.store16 (local.get $p) (local.get $v))))
+```
+
+```ents
+func low(v: i64) -> i64 => v to i8
+```
+
+```wat same-wasm
+(module
+  (func $low (param $v i64) (result i64)
+    (i64.extend8_s (local.get $v))))
+```
+
+<!-- spec:end -->
 
 ### 11.2 Explicit Cast Instructions
 
 | Conversion | Instruction |
 |------------|-------------|
+| `i64`, `u64` → `i8`, `i16`, `i32` → `i64` | `i64.extend8_s`, `i64.extend16_s`, `i64.extend32_s` |
+| `i64`, `u64` → `u8`, `u16` → `i64` or `u64` | `i64.and` with 255 or 65535 |
+| `i64`, `u64` → `u32` → `i64` or `u64` | `i32.wrap_i64` then `i64.extend_i32_u` (two bytes, shorter than a mask) |
 | `i64`, `u64` → an integer of up to 32 bits | `i32.wrap_i64`, then as below for a narrower one |
 | to `u8`, `u16` | `i32.and` with 255 or 65535, where the value is read ([9.3](#93-wasm-type-mapping)) |
 | to `i8`, `i16` | `i32.extend8_s` or `i32.extend16_s`, where the value is read |
@@ -14219,6 +14263,9 @@ A value in memory is read and written one wasm value at a time, at its offset ([
 | `i16` | `i32.load16_s` | `i32.store16` |
 | `u16` | `i32.load16_u` | `i32.store16` |
 | `i32`, `u32`, a pointer | `i32.load` | `i32.store` |
+| `i8`, `u8` to or from a 64-bit register | `i64.load8_s`, `i64.load8_u` | `i64.store8` |
+| `i16`, `u16` to or from a 64-bit register | `i64.load16_s`, `i64.load16_u` | `i64.store16` |
+| `i32`, `u32` to or from a 64-bit register | `i64.load32_s`, `i64.load32_u` | `i64.store32` |
 | `i64`, `u64` | `i64.load` | `i64.store` |
 | `f32`, `f64` | `f32.load`, `f64.load` | `f32.store`, `f64.store` |
 | a wide integer | one `i64.load` per limb, from the lowest | one `i64.store` per limb |
