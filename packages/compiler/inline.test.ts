@@ -449,6 +449,32 @@ export func live() -> u32 => 1
     expect(with_used).not.toContain('"dead"')
   })
 
+  test('an instance only the body of an inline function nothing puts in asks for is not in the build', async () => {
+    const source = `
+func make(comptime T: type) -> []u8 => "dead"
+func deep(comptime T: type) -> []u8 => "deeper"
+func other(comptime T: type) -> []u8 => "live"
+func both(comptime T: type) -> []u8 => "both"
+inline func through(comptime T: type) -> []u8 => deep(T)
+inline func dead() -> []u8 => make(u32)
+inline func dead2() -> u32 => through(u32).len + both(u32).len
+inline func used() -> u32 => other(u32).len + both(u32).len
+export func run() -> u32 => used()
+`
+    const wat = watOfSource(source)
+    expect(funcs(wat)).toEqual(['other<u32>', 'both<u32>', 'run'])
+    expect(wat).not.toContain('dead')
+    expect(wat).not.toContain('deeper')
+    expect((await exportsOf(source)).run()).toBe(8)
+    // in a program of modules too, where the inline function is another module's
+    const program = await programWat({
+      'lib.ents': 'func make(comptime T: type) -> []u8 => "dead"\nfunc other(comptime T: type) -> []u8 => "live"\nexport inline func dead() -> []u8 => make(u32)\nexport inline func used() -> []u8 => other(u32)\n',
+      'main.ents': 'import "./lib" ( "used" func used() -> []u8  "dead" func dead() -> []u8 )\nexport func run() -> u32 => used().len\n',
+    })
+    expect(funcs(program)).toEqual(['run', 'lib$other<u32>'])
+    expect(program).not.toContain('dead')
+  })
+
   test("an inline function a test imports is put in the test, with its data and the functions its body declares", async () => {
     for (const inline of ['inline ', '']) {
       const lib = `

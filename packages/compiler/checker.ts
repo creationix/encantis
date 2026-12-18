@@ -187,7 +187,9 @@ export interface Instance {
   // with the instances that one asks for (see untestedInstances). `program`:
   // the code of a module the build without tests has, which is not one that
   // only tests import (see modulesWithoutTests), asked for it.
-  askedBy: { module: boolean; program: boolean; tests: Set<string> }
+  // `inline`: the inline functions whose bodies asked for it, which is asked
+  // for where one of them is put in (3.5)
+  askedBy: { module: boolean; program: boolean; tests: Set<string>; inline: Set<AST.FuncDecl> }
   // A look at a generic nothing instantiates (probeGenerics): in no list,
   // asking for no instance, its errors taken back
   probe?: true
@@ -652,7 +654,7 @@ export interface InstanceInfo {
   args: ComptimeValue[]
   // Who asked for it outside an instance's body, and the instances its body
   // asks for, of this module or another (see Instance)
-  askedBy: { readonly module: boolean; readonly program: boolean; readonly tests: ReadonlySet<string> }
+  askedBy: { readonly module: boolean; readonly program: boolean; readonly tests: ReadonlySet<string>; readonly inline: ReadonlySet<AST.FuncDecl> }
   readonly requests: readonly InstanceInfo[]
 }
 
@@ -12044,7 +12046,7 @@ class CheckContext {
       chain,
       owner,
       requests: [],
-      askedBy: { module: false, program: false, tests: new Set() },
+      askedBy: { module: false, program: false, tests: new Set(), inline: new Set() },
     }
     requester?.requests.push(inst)
     if (!requester) {
@@ -12140,9 +12142,13 @@ class CheckContext {
   }
 
   // An instance asked for by this module's code, outside an instance's
-  // body: by a test of it, or by the module's own code
+  // body: by a test of it, by the body of an inline function, which is code
+  // only where it is put in, or by the module's own code
   private askedFor(inst: Instance): void {
+    let outer = this.frame
+    while (outer?.parent) outer = outer.parent
     if (this.openTests.length > 0) inst.askedBy.tests.add(this.filePath ?? '')
+    else if (outer?.owner.kind === 'FuncDecl' && outer.owner.inline) inst.askedBy.inline.add(outer.owner)
     else {
       inst.askedBy.module = true
       if (this.inProgram) inst.askedBy.program = true
@@ -12367,7 +12373,7 @@ class CheckContext {
       chain: { size: 1, keySize: 0, stopped: false },
       owner: this,
       requests: [],
-      askedBy: { module: false, program: false, tests: new Set() },
+      askedBy: { module: false, program: false, tests: new Set(), inline: new Set() },
       probe: true,
     }
     const prev = this.currentInstance

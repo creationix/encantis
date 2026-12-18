@@ -2233,11 +2233,33 @@ function splicedInline(roots: readonly InlineRoot[], targets: ReadonlyMap<string
   return spliced
 }
 
+// The inline functions a build puts in and the instances it leaves out,
+// which decide each other: an instance only the bodies of inline functions
+// ask for is in the build where one of them is put in, and what an instance
+// calls is put in where the instance is in the build. From nothing put in,
+// each round adds what the last one's instances call, until none is added.
+function inlineBuild(
+  roots: (left: Map<string, Set<string>>) => InlineRoot[],
+  targets: ReadonlyMap<string, InlineTarget>,
+  leftOf: (spliced: ReadonlySet<AST.FuncDecl>) => Map<string, Set<string>>,
+): { spliced: Set<AST.FuncDecl>; left: Map<string, Set<string>> } {
+  let spliced = new Set<AST.FuncDecl>()
+  for (;;) {
+    const left = leftOf(spliced)
+    const next = splicedInline(roots(left), targets)
+    if (next.size === spliced.size) return { spliced, left }
+    spliced = next
+  }
+}
+
+
 // Whether an offset of a module's source is in an inline function, or an
 // instance of an inline generic, that a build does not put in anywhere (or
-// in an inline generic, which is put in only as its instances are)
-function unsplicedIn(checkResult: TypeCheckResult, spliced: ReadonlySet<AST.FuncDecl>): (offset: number) => boolean {
+// in an inline generic, which is put in only as its instances are), or in
+// an instance the build leaves out (`left`)
+function unsplicedIn(checkResult: TypeCheckResult, spliced: ReadonlySet<AST.FuncDecl>, left?: ReadonlySet<string>): (offset: number) => boolean {
   const spans: AST.Span[] = []
+  for (const inst of checkResult.instances) if (left?.has(inst.name)) spans.push(inst.decl.span)
   for (const fn of checkResult.funcSyms?.keys() ?? []) {
     if (fn.kind === 'FuncDecl' && fn.inline && (isGenericDecl(fn) || !spliced.has(fn))) spans.push(fn.span)
   }
@@ -5683,9 +5705,13 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, op
   for (const decl of module.decls) if (decl.kind === 'ExportDecl' && decl.item.kind === 'FuncDecl') hostEntered.add(decl.item)
   // The inline functions this build puts in somewhere: the others are
   // nothing, and lay out no data (3.5)
-  const emitted = funcsInOrder(module.decls, checkResult, untestedInstances(new Map([['', checkResult]]), new Set()).get(''))
-  const spliced = splicedInline(emitted.map((node) => ({ node, checkResult, nameMap: undefined })), inlineTargets(checkResult, new Map(), undefined, undefined))
-  const unspliced = unsplicedIn(checkResult, spliced)
+  const { spliced, left } = inlineBuild(
+    (left) => funcsInOrder(module.decls, checkResult, left.get('')).map((node) => ({ node, checkResult, nameMap: undefined })),
+    inlineTargets(checkResult, new Map(), undefined, undefined),
+    (spliced) => untestedInstances(new Map([['', checkResult]]), new Set(), spliced),
+  )
+  const emitted = funcsInOrder(module.decls, checkResult, left.get(''))
+  const unspliced = unsplicedIn(checkResult, spliced, left.get(''))
   // Build data section from collected literals
   const { dataBuilder, literalRefs } = buildDataSection(checkResult.literals.filter((lit) => !unspliced(lit.id)), checkResult.types, {
     calls: checkResult.calls,
@@ -5819,7 +5845,9 @@ function inlineOwners(decls: AST.Declaration[], checkResult: TypeCheckResult, sp
 // checked with the program's and not built (12.4, 12.5). `withoutTests`: the
 // build without tests, which has no module only tests import, and so none
 // of the instances only those modules' code asks for (askedBy.program).
-function untestedInstances(checkResults: ReadonlyMap<string, TypeCheckResult>, tested: ReadonlySet<string>, withoutTests = false): Map<string, Set<string>> {
+// `spliced`: the inline functions the build puts in somewhere, whose bodies
+// ask for instances as the code they are put in does (inlineBuild).
+function untestedInstances(checkResults: ReadonlyMap<string, TypeCheckResult>, tested: ReadonlySet<string>, spliced: ReadonlySet<AST.FuncDecl>, withoutTests = false): Map<string, Set<string>> {
   const kept = new Set<InstanceInfo>()
   const queue: InstanceInfo[] = []
   const keep = (inst: InstanceInfo) => {
@@ -5829,7 +5857,8 @@ function untestedInstances(checkResults: ReadonlyMap<string, TypeCheckResult>, t
   }
   for (const result of checkResults.values()) {
     for (const inst of result.instances) {
-      if ((withoutTests ? inst.askedBy.program : inst.askedBy.module) || [...inst.askedBy.tests].some((path) => tested.has(path))) keep(inst)
+      const asked = (withoutTests ? inst.askedBy.program : inst.askedBy.module) || [...inst.askedBy.tests].some((path) => tested.has(path))
+      if (asked || [...inst.askedBy.inline].some((fn) => spliced.has(fn))) keep(inst)
     }
   }
   for (let inst = queue.pop(); inst; inst = queue.pop()) for (const next of inst.requests) keep(next)
@@ -5849,11 +5878,10 @@ function literalFates(
   left: ReadonlySet<string> | undefined,
   tested: boolean,
   testBuild: boolean,
-  checkResults: ReadonlyMap<string, TypeCheckResult>,
+  // The instances a build without tests leaves out
+  withoutTests: ReadonlySet<string>,
 ): (id: number) => 'program' | 'late' | 'none' {
   if (!testBuild) return () => 'program'
-  // The instances a build without tests has
-  const withoutTests = untestedInstanceSet(checkResults, result)
   const tests = (module?.decls ?? []).flatMap((decl) => (decl.kind === 'TestDecl' ? [decl.span] : []))
   return (id) => {
     if (id >= INSTANCE_STRIDE) {
@@ -5865,19 +5893,6 @@ function literalFates(
     if (!tests.some((span) => id >= span.start && id < span.end)) return 'program'
     return tested ? 'late' : 'none'
   }
-}
-
-// The instances of a module that a build without tests leaves out: those
-// only tests, and modules only tests import, ask for
-const withoutTestsCache = new WeakMap<ReadonlyMap<string, TypeCheckResult>, Map<TypeCheckResult, Set<string>>>()
-function untestedInstanceSet(checkResults: ReadonlyMap<string, TypeCheckResult>, result: TypeCheckResult): Set<string> {
-  let found = withoutTestsCache.get(checkResults)
-  if (!found) {
-    const left = untestedInstances(checkResults, new Set(), true)
-    found = new Map([...checkResults].map(([path, r]) => [r, left.get(path) ?? new Set<string>()]))
-    withoutTestsCache.set(checkResults, found)
-  }
-  return found.get(result) ?? new Set()
 }
 
 // A generic is never exported to the host: there is no one function to
@@ -6792,19 +6807,17 @@ export function programToWat(
     const at = (path: string) => rankOf.get(path) ?? programOrder.length
     sources.sort((a, b) => at(a.path) - at(b.path))
   }
-  // The instances each module leaves out of the build (see untestedInstances)
-  const left = untestedInstances(checkResults, tested)
-  // The inline functions the build puts in somewhere, and those the build
-  // without tests does: one only tests put in lays its data out after the
-  // program's, and one nothing puts in none (3.5).
+  // The inline functions the build puts in somewhere and the instances each
+  // module leaves out of it (see untestedInstances), and those of the build
+  // without tests: an inline function only tests put in lays its data out
+  // after the program's, and one nothing puts in none (3.5).
   const allInline = new Map<string, InlineTarget>()
   for (const [path, result] of checkResults) inlineTargets(result, new Map(), buildFullNameMap(path), undefined, path, allInline)
-  const rootsOf = (withTests: boolean): InlineRoot[] => [...checkResults].flatMap(([path, result]) => {
+  const rootsOf = (withTests: boolean, omitted: Map<string, Set<string>>): InlineRoot[] => [...checkResults].flatMap(([path, result]) => {
     const decls = modules.get(path)?.module.decls ?? []
     if (!withTests && programOrder && !rankOf.has(path)) return []
-    const omitted = withTests ? left.get(path) : untestedInstanceSet(checkResults, result)
     const nameMap = buildFullNameMap(path)
-    const funcs: InlineRoot[] = funcsInOrder(decls, result, omitted, path === entryPath).map((node) => ({ node, checkResult: result, nameMap }))
+    const funcs: InlineRoot[] = funcsInOrder(decls, result, omitted.get(path), path === entryPath).map((node) => ({ node, checkResult: result, nameMap }))
     if (!withTests || !tested.has(path)) return funcs
     // Each test by the names it calls things by: the module's, and what it
     // and the tests around it import (emitTestDecl)
@@ -6815,11 +6828,14 @@ export function programToWat(
     }
     return [...funcs, ...decls.flatMap((node) => (node.kind === 'TestDecl' ? testRoots(node, nameMap) : []))]
   })
-  const spliced = splicedInline(rootsOf(true), allInline)
-  const splicedWithoutTests = options?.includeTests ? splicedInline(rootsOf(false), allInline) : spliced
-  const unsplicedOf = new Map([...checkResults].map(([path, result]) => [path, unsplicedIn(result, spliced)]))
+  const { spliced, left } = inlineBuild((left) => rootsOf(true, left), allInline, (spliced) => untestedInstances(checkResults, tested, spliced))
+  const withoutTests = options?.includeTests
+    ? inlineBuild((left) => rootsOf(false, left), allInline, (spliced) => untestedInstances(checkResults, new Set(), spliced, true))
+    : { spliced, left }
+  const splicedWithoutTests = withoutTests.spliced
+  const unsplicedOf = new Map([...checkResults].map(([path, result]) => [path, unsplicedIn(result, spliced, left.get(path))]))
   const fates = sources.map(({ path, result }) => {
-    const fate = literalFates(modules.get(path)?.module, result, left.get(path), tested.has(path), !!options?.includeTests, checkResults)
+    const fate = literalFates(modules.get(path)?.module, result, left.get(path), tested.has(path), !!options?.includeTests, withoutTests.left.get(path) ?? new Set())
     const unspliced = unsplicedOf.get(path) as (offset: number) => boolean
     const onlyTests = splicedWithoutTests === spliced ? () => false : unsplicedIn(result, splicedWithoutTests)
     const inline = (id: number) => (unspliced(id) ? 'none' : onlyTests(id) && fate(id) !== 'none' ? 'late' : fate(id))
