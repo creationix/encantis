@@ -3,7 +3,19 @@ image: /site/share.png
 ---
 # Learn Encantis
 
-Encantis is a small language for writing WebAssembly modules. You write functions, types and data. The compiler checks them and turns them into a module that does exactly what the source says and nothing more: no runtime, no garbage collector, no allocation you didn't write.
+Encantis is a better wasm: a small language for writing WebAssembly modules, designed from wasm's instructions up. You write functions, types and data. The compiler checks them and turns them into a module that does exactly what the source says and nothing more: no runtime, no garbage collector, no allocation you didn't write. Each construct is the instruction you'd write by hand:
+
+| Encantis | wasm |
+|---|---|
+| `a + b`, `a / b` on `u32` | `i32.add`, `i32.div_u` (`i32.div_s` on `i32`) |
+| `s: []u8` | two `i32` parameters: the address and the length |
+| `p.y`, with `p: *Point` | `f32.load offset=4` |
+| `s[i] ?? 0` | `i32.lt_u` against the length, then an `if` |
+| `break when c` | `br_if $break` |
+| `x.f(a)`, `max(a, b)` of a generic | a plain `call` |
+| `big to u32`, `f within i32` | `i32.wrap_i64`, `i32.trunc_sat_f64_s` |
+
+Each chapter ends with what its constructs compile to, and [Encantis and wasm](wasm.md) has the whole map, both ways.
 
 It's for the code where size and speed matter and where you'd otherwise reach for C, Rust or hand-written WebAssembly text. That includes a game's inner loop, a hash or a cipher, a parser, or the compute core of an app that runs in the browser and natively. A host calls what the module exports, in JavaScript or through WASI.
 

@@ -1,6 +1,18 @@
 # Encantis
 
-Encantis is a systems programming language that compiles to WebAssembly. It gives you direct control of memory and explicit types, and it compiles to small wasm modules with no runtime.
+Encantis is a better wasm: a systems programming language designed from WebAssembly's instructions up. Each type is a few wasm values, each operator is the instruction its types pick, and each statement is a structured block, so what a line costs is plain from the line. It gives you direct control of memory and explicit types, and compiles to small wasm modules with no runtime.
+
+| Encantis | wasm |
+|---|---|
+| `a + b`, `a / b` on `u32` | `i32.add`, `i32.div_u` (`i32.div_s` on `i32`) |
+| `s: []u8` | two `i32` parameters: the address and the length |
+| `p.y`, with `p: *Point` | `f32.load offset=4` |
+| `s[i] ?? 0` | `i32.lt_u` against the length, then an `if` |
+| `break when c` | `br_if $break` |
+| `x.f(a)`, `max(a, b)` of a generic | a plain `call` |
+| `big to u32`, `f within i32` | `i32.wrap_i64`, `i32.trunc_sat_f64_s` |
+
+[Encantis and wasm](learn/wasm.md) maps every construct to its instructions, and every wasm instruction back.
 
 ```ents
 // Greatest common divisor, exported for the host to call.
