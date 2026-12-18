@@ -78,7 +78,8 @@ async function play(wasm: Uint8Array): Promise<number[]> {
 describe('an inline function in place of a copy by hand', () => {
   test('the loop calls no function', () => {
     const wat = watOf(inline(EARLY))
-    expect(wat).not.toContain('(call ')
+    // (the one call is the export's, which checks the host's pointer)
+    expect(wat.match(/\(call \$[^\s()]+/g)).toEqual(['(call $scan'])
     expect(wat).not.toContain('(func $slide_to')
   })
 
