@@ -1336,7 +1336,7 @@ function loadEnumAt(e: RT.EnumRT, addr: () => string, offset: number, ctx: Codeg
     for (const slot of slots.slice(at)) values.push(zeroOf(slot))
     branches.push([k, values.join(' ')])
   })
-  const tests = branches.map(([k, values]): [string, string] => [`(i32.eq (local.get ${tag}) (i32.const ${k}))`, values])
+  const tests = branches.map(([k, values]): [string, string] => [tagIs(`(local.get ${tag})`, k, e.variants.length), values])
   const chain = testChain(tests, slots.map(zeroOf).join(' '), result, (test, then, rest) => `(if ${result} ${test}\n(then ${then})\n(else ${rest}))`, ctx)
   return `(local.tee ${tag} ${tagLoad})\n${chain}`
 }
@@ -1407,7 +1407,7 @@ function storeRegsAt(type: ResolvedType, base: string, offset: number, regs: str
       }
       branches.push([k, stores.filter((x) => x !== '').join(' ')])
     })
-    const tests = branches.map(([k, stores]): [string, string] => [`(i32.eq ${tag} (i32.const ${k}))`, stores])
+    const tests = branches.map(([k, stores]): [string, string] => [tagIs(tag, k, u.variants.length), stores])
     const chain = testChain(tests, '', '', (test, then, rest) => `(if ${test}\n(then ${then})${rest ? `\n(else ${rest})` : ''})`, ctx)
     if (chain) out.push(chain)
     return out.join('\n')
@@ -2163,7 +2163,7 @@ function hostAddressChecks(type: ResolvedType, at: (i: number) => Slot, from = 0
     }
     return u.variants.flatMap((v, k) => {
       if (!v.fields || v.fields.length === 0) return []
-      return hostAddressChecks(RT.tuple(v.fields), slot).map((c) => ({ ...c, when: [`(i32.eq ${word(from)} (i32.const ${k}))`, ...c.when] }))
+      return hostAddressChecks(RT.tuple(v.fields), slot).map((c) => ({ ...c, when: [tagIs(word(from), k, u.variants.length), ...c.when] }))
     })
   }
   return []
@@ -2789,7 +2789,7 @@ function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
 // where both bounds are constants); the test that start <= end <=
 // length, null for a many-pointer, which has no length; and the most
 // elements it can have where it fits, where something bounds that.
-function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = [], bulk = false): { setup: string[]; first: string; count: string; known: number | null; fits: string | null; most: bigint | null; present: string } {
+function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = [], bulk = false): { setup: string[]; first: string; count: string; known: number | null; fits: string | null; most: bigint | null; present: string; some: string; kept: string } {
   const resultType = lookupExprType(expr, ctx)
   const objType = lookupExprType(expr.object, ctx)
   if (resultType?.kind !== 'slice' || !objType) throw new Error(`Missing types for range at offset ${expr.span.start}`)
@@ -2852,11 +2852,12 @@ function finishRange(expr: AST.SliceExpr, ctx: CodegenContext, parts: { setup: s
   const empty = isSimple(count) ? `(i32.eqz ${count})` : `(i32.eq ${start} ${end})`
   // The empty range at the end of an object that ends at the last byte of
   // memory would start at 2^32: it starts at 0xFFFFFFFF instead (9.4),
-  // which only that range can compute as 0 with a start that isn't. Where
-  // the range is only filled or copied (`bulk`), no address of an empty one
-  // is seen, and none is chosen.
+  // which only that range can compute as 0 with a start that isn't. A range
+  // of a many-pointer, which has no length, starts where it computes, as
+  // (w + a)[..n] does; and where the range is only walked (`bulk`), no
+  // address of an empty one is seen, and none is chosen.
   const first = start === '(i32.const 0)' ? ptr
-    : bulk ? moved
+    : len === null || bulk ? moved
     : `(select (i32.const -1) ${moved} (i32.and (i32.eqz ${moved}) ${a !== undefined ? empty : `(i32.and ${empty} (i32.ne ${start} (i32.const 0)))`}))`
   // start <= end <= length, with no test of what holds for any value: a
   // start of 0, an end that is the length
@@ -2884,7 +2885,12 @@ function finishRange(expr: AST.SliceExpr, ctx: CodegenContext, parts: { setup: s
   const nowhere = start === '(i32.const 0)' ? '(i32.const 8)' : a !== undefined ? '(i32.const -1)' : `(select (i32.const -1) (i32.const 8) ${start})`
   const at = start === '(i32.const 0)' ? ptr : moved
   const present = `(select ${nowhere} ${at} (i32.eqz (i32.or ${at} ${count})))`
-  return { setup, first, count, known, fits, most, present }
+  // Whether it has a value, as `if let` tests it: it fits, and its address
+  // is not 0 (which only a range of elements at address 0 has)
+  const some = `(select (i32.or ${at} (i32.eqz ${count})) (i32.const 0) ${fits ?? '(i32.const 1)'})`
+  // The range where it has one: an address of 0 is then an empty range's
+  const kept = `(select ${nowhere} ${at} (i32.eqz ${at}))`
+  return { setup, first, count, known, fits, most, present, some, kept }
 }
 
 // dst[a..b] = v (fill) or dst[a..b] = src (copy), as memory.fill/memory.copy.
@@ -2910,9 +2916,9 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // apart, to be tested where it is not proven to fit.
   const from = ungroup(value)
   const fromType = lookupExprType(from, ctx)
-  const srcRange = copy && from.kind === 'SliceExpr' && (lengthChecked || (fromType?.kind === 'slice' && fromType.optional)) ? rangeParts(from, ctx, [], true) : null
+  const srcRange = copy && from.kind === 'SliceExpr' && (lengthChecked || (fromType?.kind === 'slice' && fromType.optional)) ? rangeParts(from, ctx) : null
   const src = copy && !srcRange ? exprToWat(value, ctx) : ''
-  const dst = rangeParts(target, ctx, srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : copy ? [src] : [], true)
+  const dst = rangeParts(target, ctx, srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : copy ? [src] : [])
   const checks: string[] = []
   const fitTest = (fits: string | null) => fits !== null && fits !== '(i32.const 1)'
   if (dstType.optional && fitTest(dst.fits)) checks.push(dst.fits!)
@@ -3244,14 +3250,14 @@ function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
     return coalesceIndexToWat(expr.expr, elemType, fallbackVal, resultStr, scratchId(expr.span.start), ctx)
   }
 
-  // A range tested where it is read is the range where it fits, which is
-  // then never none, and else the fallback: the test is the one of ??.
+  // A range tested where it is read is the range where it has a value, as
+  // `if let` tests it, and else the fallback: one test, with nothing held.
   const range = ungroup(expr.expr)
   if (range.kind === 'SliceExpr') {
     const rangeType = lookupExprType(range, ctx)
     const parts = rangeType?.kind === 'slice' && rangeType.optional ? rangeParts(range, ctx) : null
     if (parts?.fits) {
-      const value = `(if ${resultStr} ${parts.fits} (then ${parts.present} ${parts.count}) (else ${fallbackVal}))`
+      const value = `(if ${resultStr} ${parts.some} (then ${parts.kept} ${parts.count}) (else ${fallbackVal}))`
       return parts.setup.length === 0 ? value : `${parts.setup.join('\n')}\n${value}`
     }
   }
@@ -3349,7 +3355,7 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
     const [setup, regs] = enumRegisters(arm.condition, e, ctx)
     const sets = patternBindingsToWat(pattern, e, regs, ctx)
     const thenBody = withPatternBindings(pattern, ctx, () => bodyToWat(arm.thenBranch, ctx, hasResult))
-    return { setup, test: variantTest(pattern, regs[0], ctx), body: [...sets, thenBody].join(' ') }
+    return { setup, test: variantTest(pattern, regs[0], e, ctx), body: [...sets, thenBody].join(' ') }
   }
   if (!pattern || pattern.kind !== 'binding') {
     throw new Error('Invalid if-let expression')
@@ -3475,7 +3481,18 @@ function ifExprToWat(expr: AST.IfExpr, ctx: CodegenContext): string {
   }
   if (!first) return otherwise
   const elifs: Arm[] = []
-  const count = exit === undefined ? expr.elifs.length : exit - 1
+  let count = exit === undefined ? expr.elifs.length : exit - 1
+  // A chain that takes both variants of an enum of two apart: its tag is a
+  // bool, so where the branches before the last have not run, the last
+  // one's has, and it is the else, with no test and no trap.
+  const last = count > 0 ? expr.elifs[count - 1] : null
+  if (exit === undefined && !expr.else_ && ctx.exhaustive.has(expr) && last?.pattern
+    && (last.pattern.kind === 'variant' || last.pattern.kind === 'constructor')
+    && enumOf(lookupExprType(last.condition, ctx)).variants.length === 2) {
+    const arm = ifArm(last, ctx, hasResult)
+    otherwise = arm.setup ? `${arm.setup}\n${arm.body}` : arm.body
+    count -= 1
+  }
   for (let i = count - 1; i >= 0; i--) elifs.unshift(ifArm(expr.elifs[i], ctx, hasResult))
   return testChain(
     [first, ...elifs].map((arm): ChainTest => [arm.test, arm.body, arm.setup]),
@@ -3956,9 +3973,17 @@ function enumRegisters(value: AST.Expr, e: RT.EnumRT, ctx: CodegenContext): [str
 }
 
 // The test that a value is the variant a pattern names
-function variantTest(pattern: AST.LetPattern, tag: string, ctx: CodegenContext): string {
+function variantTest(pattern: AST.LetPattern, tag: string, e: RT.EnumRT, ctx: CodegenContext): string {
   const k = ctx.patternVariants?.get(pattern)
   if (k === undefined) throw new Error('a variant pattern the checker did not resolve')
+  return tagIs(tag, k, e.variants.length)
+}
+
+// The test that a tag is variant k's. The tag of an enum of two variants is
+// tested as a bool: any tag but 0 is the second variant's (a host's tag is
+// trusted, and --check-host refuses one no variant has where it comes in).
+function tagIs(tag: string, k: number, variants: number): string {
+  if (variants === 2) return k === 0 ? `(i32.eqz ${tag})` : tag
   return `(i32.eq ${tag} (i32.const ${k}))`
 }
 
@@ -4983,7 +5008,7 @@ function hostChecks(type: ResolvedType, names: string[], kinds: string[] = typeT
         const inner = hostChecks(RT.tuple((v.fields ?? []).map((f) => ({ ...f }))), rest, restKinds)
         if (inner.length === 0) return
         if (checkHost && u.variants.length === 1) out.push(...inner)
-        else out.push(`(if (i32.eq ${get(at)} (i32.const ${k})) (then ${inner.join(' ')}))`)
+        else out.push(`(if ${tagIs(get(at), k, u.variants.length)} (then ${inner.join(' ')}))`)
       })
       at += 1 + slots.length
       return

@@ -265,11 +265,19 @@ describe('found in review', () => {
     expect(errorsOf('data a @ 8 = 0:u128')).toEqual(['cannot place a at 8: a u128 is aligned to 16 bytes'])
   })
 
-  test('an annotated none alone is data, and only an empty range at 2^32 starts at 0xFFFFFFFF', async () => {
-    const x = await run('data s: *?[]u8 = none:?[]u8\nexport func g() -> bool => s.* == none\nexport func r(p: [*]u8, a: u32, b: u32) -> []u8 => p[a..b]')
+  test('an annotated none alone is data, and only an empty range of a slice at 2^32 starts at 0xFFFFFFFF', async () => {
+    const x = await run(`data s: *?[]u8 = none:?[]u8
+export func g() -> bool => s.* == none
+export func r(p: [*]u8, a: u32, b: u32) -> []u8 => p[a..b]
+func range(s: []u8, a: u32) -> []u8 => s[a..a + 0] ?? s
+export func q(p: [*]u8, n: u32, a: u32) -> []u8 => range((p, n), a)`)
     expect(x.r(-1, 1, 2)).toEqual([0, 1])
-    expect(x.r(-1, 1, 1)).toEqual([-1, 0])
+    // A many-pointer's range starts where its start computes, as (p + a)[..] does
+    expect(x.r(-1, 1, 1)).toEqual([0, 0])
     expect(x.r(8, 0, 0)).toEqual([8, 0])
+    // A slice's ends inside the 4 GiB: the empty one at its end, at 2^32
+    expect(x.q(-1, 1, 1)).toEqual([-1, 0])
+    expect(x.q(8, 2, 1)).toEqual([9, 0])
   })
 
   test('a string given for a ?*u8 in a table is laid out apart, and a placed literal is sized with what it spreads', async () => {

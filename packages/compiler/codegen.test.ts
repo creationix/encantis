@@ -608,9 +608,15 @@ describe('expression codegen', () => {
     })
 
     test('an if let chain over every variant ends with no else: a tag it has no branch for traps', () => {
-      const wat = funcWat(`func f(e: E) -> i32 => if let A(n) = e { n } elif let B = e { 0 }
-        enum E { A(i32), B }`)
+      const wat = funcWat(`func f(e: E) -> i32 => if let A(n) = e { n } elif let B = e { 0 } elif let C = e { 1 }
+        enum E { A(i32), B, C }`)
       expect(wat).toContain('(else (unreachable))')
+      // An enum of two: its tag is a bool, and the last branch is the else
+      const two = funcWat(`func f(e: E) -> i32 => if let A(n) = e { n } elif let B = e { 0 }
+        enum E { A(i32), B }`)
+      expect(two).toContain('(if (result i32) (i32.eqz (local.get $e_tag))')
+      expect(two).toContain('(else (i32.const 0))')
+      expect(two).not.toContain('unreachable')
     })
   })
 
@@ -1562,19 +1568,35 @@ export func words(k: u32) -> u32 {
   })
 
   test('a chain that names every variant traps on a tag none names, as a statement too', async () => {
-    const e = await run(`enum E { A(x: i32), B(y: u32) }
+    const e = await run(`enum E { A(x: i32), B(y: u32), C }
+enum Two { P(x: i32), Q(y: u32) }
 export func g(e: E) -> u32 {
   let r: u32 = 0
   if let A(x) = e {
     r = 1
   } elif let B(y) = e {
     r = 2
+  } elif let C = e {
+    r = 3
+  }
+  return r
+}
+export func two(e: Two) -> u32 {
+  let r: u32 = 0
+  if let P(x) = e {
+    r = 1
+  } elif let Q(y) = e {
+    r = 2
   }
   return r
 }`)
     expect(e.g(0, 5)).toBe(1)
     expect(e.g(1, 5)).toBe(2)
+    expect(e.g(2, 5)).toBe(3)
     expect(() => e.g(7, 5)).toThrow()
+    // The tag of an enum of two variants is a bool: any but 0 is the second
+    expect(e.two(0, 5)).toBe(1)
+    expect(e.two(7, 5)).toBe(2)
   })
 
   test('a copy of wide elements whose bytes pass 32 bits traps', async () => {
@@ -6416,6 +6438,78 @@ export func unsigned() -> i64 => b.u
 export func bits() -> u64 => (b.s as u32) to u64
 export func half() -> u64 => (b.h as u16) to u64`)
     expect([e.signed(), e.unsigned(), e.bits(), e.half()]).toEqual([-1n, 255n, 0xFFFFFFFFn, 0xFFFEn])
+  })
+})
+
+describe('ranges at the null address, after review of #633', () => {
+  test('an empty range of a slice that wraps past 2^32 still starts at 0xFFFFFFFF, and a fill there traps', async () => {
+    const e = await run(`export func fill(p: u32, n: u32, a: u32) -> u32 {
+  let s: []mut u8 = (p as [*]mut u8, n)
+  s[a..a] = 7
+  return 1
+}
+export func copy(p: u32, n: u32, a: u32) -> u32 {
+  let s: []u8 = (p as [*]u8, n)
+  let d: []mut u8 = (64 as [*]mut u8, 0:u32)
+  d[..] = s[a..a]
+  return 1
+}`)
+    expect(e.fill(64, 4, 2)).toBe(1)
+    expect(() => e.fill(4294967295, 1, 1)).toThrow()
+    expect(e.copy(64, 4, 2)).toBe(1)
+    expect(() => e.copy(4294967295, 1, 1)).toThrow()
+  })
+
+  test('a range of a many-pointer starts where it computes, in either spelling', async () => {
+    const wat = modWat(`func span(w: [*]u8, a: u32, n: u32) -> []u8 => w[a..a + n]
+func moved(w: [*]u8, a: u32, n: u32) -> []u8 => (w + a)[..n]`)
+    expect(funcBody(wat, 'span')).not.toContain('select')
+    const e = await run(`export func span(p: u32, a: u32, n: u32) -> u32 {
+  let s = (p as [*]u8)[a..a + n]
+  return s.ptr as u32 + s.len
+}
+export func moved(p: u32, a: u32, n: u32) -> u32 {
+  let s = ((p as [*]u8) + a)[..n]
+  return s.ptr as u32 + s.len
+}
+export func fill(p: u32, a: u32, n: u32) -> u32 {
+  let b = p as [*]mut u8
+  b[a..a + n] = 7
+  return 1
+}
+export func fill_moved(p: u32, a: u32, n: u32) -> u32 {
+  let b = (p as [*]mut u8) + a
+  b[..n] = 7
+  return 1
+}`)
+    for (const [p, a, n] of [[64, 2, 3], [1, 4294967295, 0], [4294967295, 1, 0], [64, 0, 0]]) {
+      expect(e.span(p, a, n)).toBe(e.moved(p, a, n))
+      expect(e.fill(p, a, n)).toBe(e.fill_moved(p, a, n))
+    }
+  })
+
+  test('?? and if let agree on a range at address 0', async () => {
+    const e = await run(`data ys: [*]u8 = [30:u8, 40]
+export func both(p: u32, n: u32, a: u32) -> u32 {
+  let s: []u8 = (p as [*]u8, n)
+  let d: []u8 = (ys, 2:u32)
+  let r = s[a..n] ?? d
+  let fell = if r.ptr as u32 == ys as u32 { 1:u32 } else { 0 }
+  let empty = if let z = s[a..n] { 0:u32 } else { 1 }
+  return fell * 10 + empty
+}`)
+    // s[1..3] of 3 bytes at 0xFFFFFFFF has its elements at address 0: none
+    expect(e.both(4294967295, 3, 1)).toBe(11)
+    expect(e.both(64, 3, 1)).toBe(0)
+    expect(e.both(64, 3, 4)).toBe(11)
+  })
+
+  test('an enum of two variants tests its tag as a bool', () => {
+    const wat = modWat(`enum Found { Missing, At(i: u32) }
+func pos(f: Found) -> u32 => if let At(i) = f { i } else { 99 }
+func gone(f: Found) -> u32 => if let Missing = f { 1 } else { 0 }`)
+    expect(funcBody(wat, 'pos')).toContain('(if (result i32) (local.get $f_tag)')
+    expect(funcBody(wat, 'gone')).toContain('(i32.eqz (local.get $f_tag))')
   })
 })
 

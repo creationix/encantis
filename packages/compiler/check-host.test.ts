@@ -77,11 +77,11 @@ describe('the values --check-host checks', () => {
     ]],
     ['a u8 in a 64-bit slot, wrapped as the body reads it', 'enum E { A(x: u8), B(y: u64) }\nexport func f(e: E) -> u32 => if let A(x:) = e { x } else { 0 }', [
       '(if (i32.ge_u (local.get 0) (i32.const 2)) (then (unreachable)))',
-      '(if (i32.eq (local.get 0) (i32.const 0)) (then (if (i32.gt_u (i32.wrap_i64 (local.get 1)) (i32.const 255)) (then (unreachable)))))',
+      '(if (i32.eqz (local.get 0)) (then (if (i32.gt_u (i32.wrap_i64 (local.get 1)) (i32.const 255)) (then (unreachable)))))',
     ]],
     ['a nested enum', 'enum In { P, Q(b: bool) }\nenum Out { X(i: In), Y }\nexport func f(o: Out) -> u32 => if let Y = o { 1 } else { 0 }', [
       '(if (i32.ge_u (local.get 0) (i32.const 2)) (then (unreachable)))',
-      '(if (i32.eq (local.get 0) (i32.const 0)) (then (if (i32.ge_u (local.get 1) (i32.const 2)) (then (unreachable))) (if (i32.eq (local.get 1) (i32.const 1)) (then (if (i32.gt_u (local.get 2) (i32.const 1)) (then (unreachable)))))))',
+      '(if (i32.eqz (local.get 0)) (then (if (i32.ge_u (local.get 1) (i32.const 2)) (then (unreachable))) (if (local.get 1) (then (if (i32.gt_u (local.get 2) (i32.const 1)) (then (unreachable)))))))',
     ]],
   ]
   for (const [name, source, checks] of cases) {
