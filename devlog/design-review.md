@@ -98,6 +98,8 @@ Git was the shared memory. The survey was the shared decision record.
 
 ## Case study: giving zero back to the programmer
 
+*Built, then taken back before the release: in 0.7 address 0 is null after all, and `!*T` and the tagged `?*T` are gone. [The 0.7 post](0.7.md) says why.*
+
 The address-zero debate exposed a real mathematical problem. A 32-bit pointer has exactly enough states to represent the addresses of a 4 GiB memory. There isn't a spare state for absence.
 
 ```text
@@ -222,6 +224,8 @@ Encantis now has a design that can be explained through a handful of rules rathe
 | `*[!]T` | A zero terminator |
 | `[*]T` | An unknown extent |
 
+*0.7 dropped `*[#]T` in a later simplification: a stored sequence is a `[]T`.*
+
 **Addresses are not boundaries. Optionality is not an address. Extent is not identity.** Slices compare their address and length; comparing their contents is an explicit library operation.
 
 **Registers are trusted; memory is checked when read.** A value is checked once, where it is born or loaded, and is then valid for as long as it lives in registers.
@@ -230,7 +234,7 @@ Encantis now has a design that can be explained through a handful of rules rathe
 
 **Linear values track obligations. Regions track lifetimes. Confinement tracks extents.** They are independent responsibilities, not one large ownership feature.
 
-**Track what you can statically; pay at run time only for what you can't.** A declaration may leave out its value, `let best: u32` or `global gen: *mut Rng`, and the compiler checks that it is written before it is read: inside a function for a `let`, through each export's calls for a global. That replaced both a fake initial address and an optional that is never really absent. With a `none` literal, `0` is always a number again. Four properties, independent of each other:
+**Track what you can statically; pay at run time only for what you can't.** A declaration may leave out its value, `let best: u32` or `global gen: *mut Rng`, and the compiler checks that it is written before it is read: inside a function for a `let`, through each export's calls for a global. That replaced both a fake initial address and an optional that is never really absent. *(Not in 0.7, where every `let` and `global` still takes a value.)* With a `none` literal, `0` is always a number again. Four properties, independent of each other:
 
 | Feature | Expresses | Costs at run time |
 |---|---|---|

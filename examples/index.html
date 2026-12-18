@@ -129,12 +129,12 @@ data levels:*[level_count]Level = [
     <header><h2>Comptime and generics</h2><p>A function or type with <code>comptime</code> parameters is compiled once for each distinct argument, to the same bytes you would have written by hand.</p></header>
     <div class="grid">
       <article class="ex"><h3><a href="view?f=generics/pick.ents">The smallest generic</a></h3><p>One type parameter, in parameters and result.</p></article>
-      <article class="ex"><h3><a href="view?f=generics/minmax.ents">max, min, clamp, swap</a></h3><p>Operators on <code>T</code>, checked for each type it is used with.</p></article>
+      <article class="ex"><h3><a href="view?f=generics/minmax.ents">max, min, clamp, swap</a></h3><p>Operators on <code>T</code>, allowed by its class, <code>ord</code>, and checked where the generic is written.</p></article>
       <article class="ex"><h3><a href="view?f=generics/slices.ents">Over slices</a></h3><p><code>T</code> found inside the type of a parameter.</p></article>
       <article class="ex"><h3><a href="view?f=generics/sort.ents">A stable sort</a></h3><p>The comparator is a comptime function: a direct call, never an indirect one.</p></article>
       <article class="ex"><h3><a href="view?f=generics/vec.ents">A growable vector</a></h3><p>A generic type, <code>Vec(T)</code>, written with plain calls…</p></article>
       <article class="ex"><h3><a href="view?f=generics/methods.ents">…and with methods</a></h3><p><code>v.push(x)</code> is <code>push(v, x)</code> when <code>v</code> has no field <code>push</code>.</p></article>
-      <article class="ex"><h3><a href="view?f=generics/set.ents">A hash set by overloads</a></h3><p><code>Set(K)</code> calls the <code>hash</code> and <code>eq</code> for its <code>K</code>.</p></article>
+      <article class="ex"><h3><a href="view?f=generics/set.ents">A hash set</a></h3><p><code>Set(K, hash, eq)</code> is made with its key's <code>hash</code> and <code>eq</code>, which are part of its type.</p></article>
       <article class="ex"><h3><a href="view?f=generics/lengths.ents">Comptime values</a></h3><p>A number given at compile time sizes arrays and proves indexes in range.</p></article>
     </div>
   </section>

@@ -27,7 +27,7 @@ test "data" {
 
 `primes` is a `*[6]u32`, a pointer to six `u32`s, and `greeting` is a `*[5]u8`. Data is read-only unless it says `mut`. `[0:u8; 256]` is 256 zero bytes, and `mut` lets the program write to them. Only `data` says `mut` on a literal: memory a function writes is declared like this, at the top of the file or a test, or allocated (see `defer` below).
 
-The compiler places everything for you: data starts at address 8, each value aligned for its type, so `0` is never a valid address. A string written anywhere in a program, as an argument for example, is laid out the same way.
+The compiler places everything for you: data starts at address 8, each value aligned for its type. Address 0 is null: nothing is ever there, and no pointer is 0. A string written anywhere in a program, as an argument for example, is laid out the same way.
 
 ## Pointers
 
@@ -40,6 +40,7 @@ A pointer type says what it points to and whether it may be written through.
 | `*[N]T` | the address of `N` `T`s in a row |
 | `[*]T` | the address of a run of `T`s of unknown length |
 | `[]T` | a slice: an address and a length |
+| `?*T`, `?[]T` | a pointer or a slice that may be `none` |
 
 Pointers are read-only unless they say `mut`. Writing through a `*T` is an error, so a function that takes one promises not to change what it points to. A `*mut T` is accepted wherever a `*T` is wanted.
 
@@ -138,7 +139,7 @@ test "proven indexes" {
 }
 ```
 
-When the compiler can't prove an index is in range, like any index into a slice, whose length is only known at run time, the index gives an optional value. `??` says what to use when it misses, and `if let` runs code only when it hits.
+When the compiler can't prove an index is in range, like any index into a slice, whose length is only known at run time, the code says what happens when it misses. `??` gives the value to use then, and `if let` runs code only when it hits.
 
 ```ents
 func at(xs: []u32, i: u32) -> u32 => xs[i] ?? 0
@@ -167,9 +168,39 @@ runtime index on []u32 requires 'if let' or '??' (no optional type for u32)
 
 So every index into an array or a slice is one of two kinds: proven, and free, or checked, with the fallback written where you can see it. The one exception is in the type: a many-pointer, `[*]T`, has no length, so indexing it checks nothing, like a pointer in C.
 
+## None
+
+A pointer that may point at nothing is an optional, `?*T`, and nothing is written `none`. Since no pointer is 0, a `?*T` is one `i32`, 0 for none, as in C, but it can't be used as a pointer until it's checked. A `*T` is accepted wherever a `?*T` is wanted, and `if let` and `??` take one apart, as they do a checked index.
+
+```ents
+type Item = (name: []u8, price: u16)
+
+data menu = [Item("tea", 300), Item("cake", 425)]
+
+func find(price: u16) -> ?*Item {
+  for &item in menu {
+    if item.price == price { return item }
+  }
+  return none
+}
+
+func name_of(price: u16) -> []u8 {
+  if let item = find(price) { return item.name }
+  return "?"
+}
+
+test "none" {
+  assert find(999) == none
+  assert name_of(425).len == 4
+  assert (find(1) ?? &menu[0]).price == 300
+}
+```
+
+`for &item in menu` gives each element's address, a `*Item`, rather than a copy of it. Reading through a `?*T` without checking it is an error, so a null pointer is never followed by accident.
+
 ## defer
 
-`defer` runs an expression when the block it's in ends, however it ends: at its last line, by `return`, or by `break`. With several, the newest runs first. It's how Encantis gives back memory: take a mark, defer going back to it, and every way out of the function frees what it used. What's deferred is an expression, such as a call: `defer top = mark` is a syntax error.
+`defer` runs an expression when the block it's in ends, however it ends: at its last line, by `return`, or by `break`. With several, the newest runs first. It's how Encantis gives back memory: take a mark, defer going back to it, and every way out of the function frees what it used. What's deferred is a call: `defer top = mark` is a syntax error, which is why `release` is a function.
 
 ```ents
 data space = mut [0:u8; 4096]

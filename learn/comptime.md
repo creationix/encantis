@@ -5,7 +5,7 @@ image: /site/share.png
 
 <!-- spec:begin compile -->
 
-A parameter marked `comptime` is given when the program is compiled, not when it runs. The function is compiled once for each distinct value it's given: each copy is a plain function with that value written in, exactly as if you had written it by hand. That one idea gives Encantis generic functions, generic types, sizes known in advance, callbacks with no indirect calls, and code chosen while compiling.
+A parameter marked `comptime` is given when the program is compiled, not when it runs. The function is compiled once for each distinct value it's given: each copy is a plain function with that value written in, exactly as if you had written it by hand. That one idea gives Encantis generic functions, generic types, sizes known in advance, and callbacks with no indirect calls.
 
 ## Types as parameters
 
@@ -40,7 +40,7 @@ test "generic types" {
 }
 ```
 
-A `Pair(f32, u8)` is an `f32` and a `u8` in registers, like any struct of those fields. The library's `Vec(T)`, `Set(K)` and `Map(K, V)` are written this way.
+A `Pair(f32, u8)` is an `f32` and a `u8` in registers, like any struct of those fields. The library's `Vec(T)` is written this way, and so are `Set(K, hash, eq)` and `Map(K, V, hash, eq)`, which also take the key's hash and equality as functions (below): a set is made with them, `hashset(u32, 4, hash_u32, eq_u32)`, and its operations find them in its type.
 
 ## Numbers as parameters
 

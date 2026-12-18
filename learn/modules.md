@@ -39,7 +39,7 @@ test "square_sum" {
 
 `encantis compile main.ents` finds `util.ents` from the import. In the module, `add` and `mul` are ordinary functions, called directly. Only the entry file's exports reach the host: `util.ents` exports `add` so that `main.ents` can import it, and the host sees only `square_sum`.
 
-Write the import's types as the other file exports them: they're what a reader of this file sees, and what an editor knows of the function when it checks this file alone. The compiler itself goes by the other file: a call is checked against the signature that file really exports, whatever the import says.
+Write the import's types as the other file exports them: they're what a reader of this file sees, and what an editor knows of the function when it checks this file alone. The compiler checks them against what the other file really exports, and a difference is an error at the import.
 
 ## The library
 
@@ -71,7 +71,7 @@ const { instance } = await WebAssembly.instantiateStreaming(fetch("hello.wasm"),
 instance.exports.main()
 ```
 
-Every value crosses the boundary as WebAssembly numbers, in the order the types list them: a struct as its fields, a slice as its address and its length. What the host sees is in the signature, and nothing is converted behind your back.
+Every value crosses the boundary as WebAssembly numbers, in the order the types list them: a struct as its fields, a slice as its address and its length. What the host sees is in the signature, and nothing is converted behind your back. A pointer or a slice the host passes in is checked once, where it comes in: it must lie in memory, and a plain pointer can't be 0, or the call traps. Calls from inside the module skip the check.
 
 ## WASI
 
