@@ -9,11 +9,12 @@ Encantis is a better wasm: a small language for writing WebAssembly modules, des
 |---|---|
 | `a + b`, `a / b` on `u32` | `i32.add`, `i32.div_u` (`i32.div_s` on `i32`) |
 | `s: []u8` | two `i32` parameters: the address and the length |
-| `p.y`, with `p: *Point` | `f32.load offset=4` |
-| `s[i] ?? 0` | `i32.lt_u` against the length, then an `if` |
-| `break when c` | `br_if $break` |
-| `x.f(a)`, `max(a, b)` of a generic | a plain `call` |
-| `big to u32`, `f within i32` | `i32.wrap_i64`, `i32.trunc_sat_f64_s` |
+| `p.y`, with `p: *Point` and `Point = (x: f32, y: f32)` | `f32.load offset=4` |
+| `s[i] ?? 0`, with `s: []u32` | `i32.lt_u` against the length, then an `if` and an `i32.load` |
+| `break when c`, with `c: bool` | `br_if $break` |
+| `x.f(a)`, `larger(a, b)` of a [generic](comptime.md) `larger` | a plain `call` |
+| `max(a, b)` on `i32` | `i32.gt_s` and a `select` |
+| `big to u32`, `f within i32`, with `big: u64`, `f: f64` | `i32.wrap_i64`, `i32.trunc_sat_f64_s` |
 
 Each chapter ends with what its constructs compile to, and [Encantis and wasm](wasm.md) has the whole map, both ways.
 
