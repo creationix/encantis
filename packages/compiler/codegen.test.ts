@@ -6513,6 +6513,36 @@ func gone(f: Found) -> u32 => if let Missing = f { 1 } else { 0 }`)
   })
 })
 
+describe('facts and constant folds, after the second review of #633', () => {
+  test('a copy compares its lengths where the source sets a local the fact is of', async () => {
+    const e = await run(`data src = [7:u8, 8, 9]
+data dst = mut [0:u8; 3]
+export func f(n: u32) -> u8 {
+  let k = n
+  dst[..k] = (if n == 3 {
+    n = 1
+    src
+  } else { src })[..n]
+  return dst[2]
+}
+export func g(n: u32) -> u8 {
+  let k = n
+  dst[..k] = src[..n]
+  return dst[2]
+}`)
+    expect(() => e.f(3)).toThrow()
+    expect(e.f(2)).toBe(0)
+    expect(e.g(3)).toBe(9)
+  })
+
+  test('a constant start of wide elements wraps in 32 bits, every bit kept', async () => {
+    const e = await run(`def a = 4294967295:u32
+export func f(w: [*][4194305]u8) -> u32 => w[a..a].ptr as u32`)
+    // 4294967295 * 4194305 is -4194305 in 32 bits
+    expect(e.f(4194369)).toBe(64)
+  })
+})
+
 // The text of one function of a module.
 function funcBody(wat: string, name: string): string {
   const start = wat.indexOf(`(func $${name} `)

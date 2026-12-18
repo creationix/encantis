@@ -2847,7 +2847,8 @@ function finishRange(expr: AST.SliceExpr, ctx: CodegenContext, parts: { setup: s
   const { setup, ptr, len, start, end, count, stride, bulk } = parts
   const constant = (wat: string) => /^\(i32\.const (\d+)\)$/.exec(wat)?.[1]
   const [a, b] = [constant(start), constant(end)]
-  const offset = a !== undefined ? `(i32.const ${(Number(a) * stride) >>> 0})` : stride === 1 ? start : `(i32.mul ${start} (i32.const ${stride}))`
+  // A constant offset wraps as the i32.mul would: in 32 bits, every bit kept
+  const offset = a !== undefined ? `(i32.const ${(BigInt(a) * BigInt(stride)) & 0xFFFFFFFFn})` : stride === 1 ? start : `(i32.mul ${start} (i32.const ${stride}))`
   const moved = `(i32.add ${ptr} ${offset})`
   const empty = isSimple(count) ? `(i32.eqz ${count})` : `(i32.eq ${start} ${end})`
   // The empty range at the end of an object that ends at the last byte of
@@ -2962,16 +2963,20 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const mine = ctx.facts?.stmt.kind === 'AssignmentStmt' && ctx.facts.stmt.target === target ? ctx.facts : null
   const facts = mine?.bounded ?? null
   const before = new Map(facts ?? [])
+  // What this statement evaluates before its tests: the range, and the
+  // source of a copy. A fact of the statements before holds of a local
+  // that none of it sets.
+  const evaluated = () => [setDst(), ...(srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : [src])].join('\n')
   // Whether two reads of locals are of one value: a local a statement before
-  // this one set to the other, neither set since, nor by this one's range
+  // this one set to the other, neither set since, nor by this one
   const oneValue = (x: string, y: string) => {
     const [a, b] = [x, y].map((w) => /^\(local\.get (\$[\w-]+)\)$/.exec(w)?.[1])
-    return !!a && !!b && (mine?.same.get(a) === b || mine?.same.get(b) === a) && !setsLocalOf(setDst(), x) && !setsLocalOf(setDst(), y)
+    return !!a && !!b && (mine?.same.get(a) === b || mine?.same.get(b) === a) && !setsLocalOf(evaluated(), x) && !setsLocalOf(evaluated(), y)
   }
   const local = () => /^\(local\.get (\$[\w-]+)\)$/.exec(count)?.[1]
   const bounded = () => {
     const name = local()
-    return !!name && (before.get(name) ?? Infinity) <= limit && !setsLocalOf(setDst(), count)
+    return !!name && (before.get(name) ?? Infinity) <= limit && !setsLocalOf(evaluated(), count)
   }
   const tests = () => {
     const tested = wide && !bounded()

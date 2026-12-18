@@ -8048,12 +8048,16 @@ class CheckContext {
     // range among them, a constant K's being #(K + 1)
     const plain = unwrap(common)
     if (name === 'min' && plain.kind === 'primitive' && isUnsignedName(plain.name)) {
-      const bounds = args.map((arg, i) => {
+      // An operand's bound: its range, or a constant's own #(K + 1), the
+      // tighter where it has both (`2:u32#8` is at most 2)
+      const bounds = args.flatMap((arg, i) => {
         const own = unwrap(types[i])
-        if (own.kind === 'primitive' && own.max !== undefined) return BigInt(own.max)
         const value = this.rangeValue(arg.value)
-        return value?.kind === 'int' && value.value >= 0n ? value.value + 1n : null
-      }).filter((b): b is bigint => b !== null)
+        return [
+          own.kind === 'primitive' && own.max !== undefined ? BigInt(own.max) : null,
+          value?.kind === 'int' && value.value >= 0n ? value.value + 1n : null,
+        ].filter((b): b is bigint => b !== null)
+      })
       const least = bounds.length === 0 ? null : bounds.reduce((m, b) => (b < m ? b : m))
       const width = unsignedLimit(plain)
       if (least !== null && (width === null || least <= width)) return primitive(plain.name, least)

@@ -2894,6 +2894,8 @@ describe('builtins', () => {
     expect(types('i: u32#8', 'min(3, i)')).toEqual(['u32#8', 'u32#4'])
     expect(types('n: u32', 'min(n, 8)')).toEqual(['u32', 'u32#9'])
     expect(types('n: i32', 'min(n, 8)')).toEqual(['i32', 'i32'])
+    // A constant is #(K + 1) even where its type has a wider range
+    expect(types('n: u32', 'min(n, 2:u32#8)')).toEqual(['u32', 'u32#3'])
     expect(types('i: u32#8', 'max(i, 3)')).toEqual(['u32#8', 'u32#8'])
     expect(types('i: u32#8', 'max(i, 100)')).toEqual(['u32', 'u32'])
     expect(types('i: u32#4, b: u8', 'max(i, b)')).toEqual(['u32', 'u32'])
