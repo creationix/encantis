@@ -16891,8 +16891,8 @@ const ownInlineOf = new WeakMap<CheckContext, Map<string, AST.FuncDecl>>()
 const NO_CALLS: InlineCalls = { calls: [], params: new Set() }
 
 function inlineCalls(decl: AST.FuncDecl, owner: CheckContext): InlineCalls {
-  let worked = inlineCallsOf.get(owner)
-  if (!worked) inlineCallsOf.set(owner, (worked = new Map()))
+  const worked = inlineCallsOf.get(owner) ?? new Map<AST.FuncDecl, InlineCalls>()
+  inlineCallsOf.set(owner, worked)
   const known = worked.get(decl)
   if (known) return known
   // One asked for while its own are worked out is on a cycle, which the
@@ -16904,7 +16904,10 @@ function inlineCalls(decl: AST.FuncDecl, owner: CheckContext): InlineCalls {
   // The functions the body declares, which are functions of their own
   const nested = new Set<string>()
   const findNested = (node: unknown): void => {
-    if (Array.isArray(node)) return node.forEach(findNested)
+    if (Array.isArray(node)) {
+      for (const n of node) findNested(n)
+      return
+    }
     if (!node || typeof node !== 'object') return
     if ((node as { kind?: unknown }).kind === 'FuncDecl' && (node as AST.FuncDecl).ident) nested.add((node as AST.FuncDecl).ident as string)
     for (const [key, value] of Object.entries(node)) if (key !== 'span' && typeof value === 'object') findNested(value)
@@ -16932,7 +16935,10 @@ function inlineCalls(decl: AST.FuncDecl, owner: CheckContext): InlineCalls {
   const calls: InlineCall[] = []
   const params = new Set<string>()
   const walk = (node: unknown): void => {
-    if (Array.isArray(node)) return node.forEach(walk)
+    if (Array.isArray(node)) {
+      for (const n of node) walk(n)
+      return
+    }
     if (!node || typeof node !== 'object') return
     const kind = (node as { kind?: unknown }).kind
     if (kind === 'FuncDecl' || kind === 'TypeFuncDecl') return
