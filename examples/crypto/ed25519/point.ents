@@ -34,6 +34,9 @@ def mask51 = 0x7FFFFFFFFFFFF:u64 // 2^51 - 1
 // The neutral point: x = 0, y = 1
 export func identity() -> Point => (zero(), one(), one(), zero())
 
+// The point operations are named point_ because a name is one function, and
+// field.ents already has add and equals.
+
 // === Doubling and addition (Hisil, Wong, Carter and Dawson 2008, for a = -1) ===
 
 export func point_double(p: Point) -> Point {
@@ -117,7 +120,7 @@ export func scalar_mult(base: Point, scalar: *[32]u8) -> Point {
 
 // f as 32 bytes, little-endian, after reducing it below p: the five 51-bit
 // limbs packed into four u64 words
-export func fe_tobytes(out: *mut [32]u8, f: Fe) {
+export func to_bytes(f: Fe, out: *mut [32]u8) {
   let (h0, h1, h2, h3, h4) = f.carry().reduce()
   out.u64[0] = h0 | h1 << 51
   out.u64[1] = h1 >> 13 | h2 << 38
@@ -126,7 +129,7 @@ export func fe_tobytes(out: *mut [32]u8, f: Fe) {
 }
 
 // The 32 bytes of an encoding as an element, leaving out bit 255
-export func fe_frombytes(s: *[32]u8) -> Fe => (
+export func from_bytes(s: *[32]u8) -> Fe => (
   s.u64[0] & mask51,
   (s.u64[0] >> 51 | s.u64[1] << 13) & mask51,
   (s.u64[1] >> 38 | s.u64[2] << 26) & mask51,
@@ -138,7 +141,7 @@ export func fe_frombytes(s: *[32]u8) -> Fe => (
 export func point_encode(p: Point, out: *mut [32]u8) {
   let zinv = p.z.invert()
   let ax = p.x.mul(zinv).carry().reduce()
-  fe_tobytes(out, p.y.mul(zinv).carry().reduce())
+  p.y.mul(zinv).carry().reduce().to_bytes(out)
   out[31] |= ((ax.0 & 1) as u8) << 7
 }
 
@@ -150,7 +153,7 @@ export func point_encode(p: Point, out: *mut [32]u8) {
 // refused here.
 export func point_decode(encoded: *[32]u8) -> Decoded {
   let x_sign = encoded[31] >> 7
-  let y = fe_frombytes(encoded)
+  let y = encoded.from_bytes()
   // y is below p, whose limbs are 2^51 - 19 and then four of 2^51 - 1: the 19
   // values from p up would name 0 to 18 a second time
   return Invalid when y.0 >= mask51 - 18 && y.1 & y.2 & y.3 & y.4 == mask51
@@ -199,7 +202,7 @@ test "point operations" {
     return identity()
   }
 
-  func is_valid(d: Decoded) -> bool => if let Valid(_) = d { true } else { false }
+  func is_valid(d: Decoded) -> bool => if let Valid = d { true } else { false }
 
   // An encoding is compared whole, as one u256 (32 bytes, little-endian).
 
@@ -309,7 +312,7 @@ test "point operations" {
   test "y read from an encoding writes back the same bytes, less the sign" {
     base_point().point_encode(enc)
     // y read back from the encoding, and written out again
-    fe_tobytes(enc2, fe_frombytes(enc))
+    enc.from_bytes().to_bytes(enc2)
     // The low 31 bytes match; byte 31 matches with the sign bit left out
     for i in 31 {
       assert enc2[i] == enc[i]
