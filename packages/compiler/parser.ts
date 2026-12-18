@@ -478,6 +478,19 @@ function placeBase(target: string): { base: string; accesses: string } {
   return { base: target.slice(0, end).trimEnd(), accesses: target.slice(end).trim() }
 }
 
+// A maker of names that no name the source writes has, nor one made before:
+// a let of one would declare it again or hide it
+function freshNames(...texts: string[]): (base: string) => string {
+  const written = new Set(texts.join(' ').match(/[A-Za-z_]\w*/g) ?? [])
+  return (base) => {
+    let name = /^\d/.test(base) || KEYWORD.test(base) ? `v_${base}` : base
+    const first = name
+    for (let n = 2; written.has(name); n++) name = `${first}${n}`
+    written.add(name)
+    return name
+  }
+}
+
 // Why a target that does not start with a name is no place, and what to
 // write: a pattern of places assigns variables only; a place reached
 // through a value is reached through a binding of it; a value alone is none.
@@ -490,25 +503,59 @@ function placeProblem(target: string, op: string, value: string, code = ''): str
       const each = values?.length === parts.length ? `: ${and(parts.map((part, i) => `'${part} ${op}= ${values[i]}'`))}` : ''
       return `a tuple pattern takes only '=', and assigns variables only: apply '${op}=' to each place separately${each}`
     }
-    // A binding for each part, named by its path and apart from every name
-    // the source writes, which a let of it would declare again or hide
-    const written = new Set(`${code} ${target} ${value}`.match(/[A-Za-z_]\w*/g) ?? [])
-    const names: string[] = []
-    for (const part of parts) {
-      let name = part.replace(/\W+/g, '_').replace(/^_+|_+$/g, '').toLowerCase() || 'v'
-      if (/^\d/.test(name) || KEYWORD.test(name)) name = `v_${name}`
-      const base = name
-      for (let n = 2; names.includes(name) || written.has(name); n++) name = `${base}${n}`
-      names.push(name)
+    const fresh = freshNames(code, target, value)
+    const nameOf = (part: string) => fresh(part.replace(/\W+/g, '_').replace(/^_+|_+$/g, '').toLowerCase() || 'v')
+    // Where the value is a list of the parts, each part goes to its place:
+    // directly where its value reads nothing the assignment may change (a
+    // literal, a variable not assigned), through a binding where it does
+    const flat = (place: string, val: string | null): [string, string][] | null => {
+      const places = listParts(place)
+      if (!places || places.length < 2) return [[place, val ?? '']]
+      const vals = val === null ? null : listParts(val)
+      if (!vals || vals.length !== places.length) return null
+      const out: [string, string][] = []
+      for (const [i, p] of places.entries()) {
+        const sub = flat(p, vals[i])
+        if (!sub) return null
+        out.push(...sub)
+      }
+      return out
     }
-    return `a pattern assigns variables only, not fields or elements: write 'let (${names.join(', ')}) = ${value}', then ${and(parts.map((part, i) => `'${part} = ${names[i]}'`))}`
+    const pairs = value === '…' ? null : flat(target, value)
+    if (pairs) {
+      const assigned = new Set(target.match(/[A-Za-z_]\w*/g) ?? [])
+      const reads = (v: string) => {
+        const bare = v.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b\d(?:[eE][+-]|[\w.])*/g, '')
+        return /[.[(]/.test(bare) || (bare.match(/[A-Za-z_]\w*/g) ?? []).some((n) => assigned.has(n))
+      }
+      const bound = pairs.filter(([, v]) => reads(v)).map(([p, v]) => [p, v, nameOf(p)])
+      const binding = bound.length === 0 ? ''
+        : bound.length === 1 ? `'let ${bound[0][2]} = ${bound[0][1]}', then `
+        : `'let (${bound.map((b) => b[2]).join(', ')}) = (${bound.map((b) => b[1]).join(', ')})', then `
+      const sets = pairs.map(([p, v]) => `'${p} = ${bound.find((b) => b[0] === p)?.[2] ?? v}'`)
+      return `a pattern assigns variables only, not fields or elements: write ${binding}${and(sets)}`
+    }
+    // Otherwise a binding of the same shape, a name for each place
+    const sets: string[] = []
+    const shape = (place: string): string => {
+      const places = listParts(place)
+      if (places && places.length > 1) return `(${places.map(shape).join(', ')})`
+      const name = nameOf(place)
+      sets.push(`'${place} = ${name}'`)
+      return name
+    }
+    const pattern = shape(target)
+    return `a pattern assigns variables only, not fields or elements: write 'let ${pattern} = ${value}', then ${and(sets)}`
   }
   const { base, accesses } = placeBase(target)
   if (!accesses) return `${target.length <= 40 ? `'${target}'` : 'this'} is a value, not a place: a place is a variable, or a field, element or .* reached from one`
   const inner = listParts(base)?.length === 1 ? base.slice(1, -1).trim() : base
   const call = /^([a-z_]\w*)\s*\(/.exec(inner)
   const shown = inner.length <= 40 ? inner : call ? `${call[1]}(…)` : '…'
-  const fix = `'let v = ${shown}', then 'v${accesses} ${op}= ${value}'`
+  const v = freshNames(code, target, value)('v')
+  // A cast to a const address reaches memory nothing is written through
+  const bound = shown.replace(/\b(as|to)\s+(\[\*\]|\*|\[\])(?!\s*mut\b)/, '$1 $2mut ')
+  const fix = `'let ${v} = ${bound}', then '${v}${accesses} ${op}= ${value}'`
   // A view, a cast to an address or a .* reaches memory; a call's result
   // may be a struct of its own, which no assignment changes
   const pointer = /^view\s*\(/.test(inner) || /\b(as|to)\s+(\[\*\]|\*|\[\])/.test(inner) || accesses.startsWith('.*')

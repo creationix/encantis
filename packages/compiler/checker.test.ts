@@ -5454,8 +5454,20 @@ describe('suggestions compile', () => {
     ['func f(p: ?*u8) -> bool => p as bool', 'compare it with none', 'p != none', 'func f(p: ?*u8) -> bool => p != none'],
     ['func f(a: u32, b: u32) -> bool => (a & b) as bool', 'compare it instead', '(a & b) != 0', 'func f(a: u32, b: u32) -> bool => (a & b) != 0'],
     ['func f(x: u32#6) -> u8 => x + 200 - 10', 'write the constant part first', '190 + x', 'func f(x: u32#6) -> u8 => 190 + x'],
-    ['type P = (x: i32, y: i32)\nfunc f(a: *mut P, a_x: i32) {\n  (a.x, a.y) = (a_x, 3)\n}', 'a pattern assigns variables only',
-      "'let (a_x2, a_y) = (a_x, 3)', then 'a.x = a_x2' and 'a.y = a_y'", 'type P = (x: i32, y: i32)\nfunc f(a: *mut P, a_x: i32) {\n  let (a_x2, a_y) = (a_x, 3)\n  a.x = a_x2\n  a.y = a_y\n}'],
+    ['type P = (x: i32, y: i32)\nfunc f(a: *mut P, a_x: i32) {\n  (a.x, a.y) = (a_y, 3)\n}', 'a pattern assigns variables only',
+      "'a.x = a_y' and 'a.y = 3'", 'type P = (x: i32, y: i32)\nfunc f(a: *mut P, a_y: i32) {\n  a.x = a_y\n  a.y = 3\n}'],
+    ['type P = (x: u32, y: u32)\nfunc f(a: *mut P, a_x: u32) {\n  (a.x, a.y) = (a.y, a_x)\n}', 'a pattern assigns variables only',
+      "'let a_x2 = a.y', then 'a.x = a_x2' and 'a.y = a_x'", 'type P = (x: u32, y: u32)\nfunc f(a: *mut P, a_x: u32) {\n  let a_x2 = a.y\n  a.x = a_x2\n  a.y = a_x\n}'],
+    ['type P = (x: u32, y: u32)\nfunc f(p: *mut P) {\n  (p.x, p.y) = (1, 2)\n}', 'a pattern assigns variables only',
+      "'p.x = 1' and 'p.y = 2'", 'type P = (x: u32, y: u32)\nfunc f(p: *mut P) {\n  p.x = 1\n  p.y = 2\n}'],
+    ['type P = (x: u32, y: u32)\nfunc f(p: *mut P, c: u32) -> u32 {\n  ((p.x, p.y), c) = ((1, 2), 3)\n  return c\n}', 'a pattern assigns variables only',
+      "'p.x = 1', 'p.y = 2' and 'c = 3'", 'type P = (x: u32, y: u32)\nfunc f(p: *mut P, c: u32) -> u32 {\n  p.x = 1\n  p.y = 2\n  c = 3\n  return c\n}'],
+    ['type P = (x: u32, y: u32)\nfunc g() -> ((u32, u32), u32) => ((1, 2), 3)\nfunc f(a: *mut P, c: u32) -> u32 {\n  ((a.x, a.y), c) = g()\n  return c\n}', 'a pattern assigns variables only',
+      "'let ((a_x, a_y), c2) = g()', then 'a.x = a_x', 'a.y = a_y' and 'c = c2'", 'type P = (x: u32, y: u32)\nfunc g() -> ((u32, u32), u32) => ((1, 2), 3)\nfunc f(a: *mut P, c: u32) -> u32 {\n  let ((a_x, a_y), c2) = g()\n  a.x = a_x\n  a.y = a_y\n  c = c2\n  return c\n}'],
+    ['type P = (x: u32, y: u32)\nfunc g(v: u32) -> *mut P => (v * 8) as *mut P\nfunc f(v: u32) {\n  g(v).x = 1\n}', 'bind it first',
+      "'let v2 = g(v)', then 'v2.x = 1'", 'type P = (x: u32, y: u32)\nfunc g(v: u32) -> *mut P => (v * 8) as *mut P\nfunc f(v: u32) {\n  let v2 = g(v)\n  v2.x = 1\n}'],
+    ['export memory\nfunc zero(p: u32, n: u32) {\n  (p as [*]u8)[..n] = 0\n}', 'bind what it is reached through first',
+      "'let v = p as [*]mut u8', then 'v[..n] = 0'", 'export memory\nfunc zero(p: u32, n: u32) {\n  let v = p as [*]mut u8\n  v[..n] = 0\n}'],
   ]
   for (const [src, says, suggestion, fixed] of cases) {
     test(suggestion, () => {
