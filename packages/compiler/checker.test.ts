@@ -1183,9 +1183,8 @@ describe('arrays of arrays', () => {
     expect(errs('let n: u32#1 = x % grid.len', 'x: u32')).toEqual([
       'cannot assign u32#2 to u32#1',
     ])
-    expect(errs('let n = grid.len\nlet i: u32 = 0\nlet b = i < n\nlet s: i8 = grid.len', 's8: []u16')).toEqual([
-      'cannot assign u32 to i8',
-    ])
+    // A u32 constant's range is its value: 2 fits an i8
+    expect(errs('let n = grid.len\nlet i: u32 = 0\nlet b = i < n\nlet s: i8 = grid.len', 's8: []u16')).toEqual([])
   })
 
   test('each element of a loop is a row', () => {

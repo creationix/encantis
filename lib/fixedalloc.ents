@@ -38,7 +38,7 @@ export func fixedvec(comptime n: u32, comptime T: type) -> *mut FixedVec(n, T) {
 
 // An empty Ring(n, T) of ring.ents. Traps when the header and the elements
 // are more bytes than a u32 counts.
-export func ring(comptime n: u32#2147483649, comptime T: type) -> *mut Ring(n, T) {
+export func ring(comptime n: u32, comptime T: type) -> *mut Ring(n, T) {
   let head = after(sizeof(Ring(n, T)))
   assert n <= (0xFFFFFFFF - head) / max(1, sizeof(T))
   let at = alloc(head + n * sizeof(T))
@@ -81,9 +81,9 @@ test "a FixedVec: its elements lie right after its 8-byte header" {
 
 test "a Ring" {
   import "./ring" (
-    "push" func ring_push(comptime n: u32#2147483649, comptime T: type, r: *mut Ring(n, T), x: T)
-    "oldest" func oldest(comptime n: u32#2147483649, comptime T: type, r: *Ring(n, T), i: u32#n) -> T
-    "newest" func newest(comptime n: u32#2147483649, comptime T: type, r: *Ring(n, T)) -> T
+    "push" func ring_push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)
+    "oldest" func oldest(comptime n: u32, comptime T: type, r: *Ring(n, T), i: u32#n) -> T
+    "newest" func newest(comptime n: u32, comptime T: type, r: *Ring(n, T)) -> T
   )
   let scope = mark()
   defer reset(scope)

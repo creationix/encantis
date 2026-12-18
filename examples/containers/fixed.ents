@@ -26,8 +26,8 @@ import "../../lib/fixedvec" (
 
 import "../../lib/ring" (
   "Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -> type
-  "push" func record(comptime n: u32#2147483649, comptime T: type, r: *mut Ring(n, T), x: T)
-  "oldest" func oldest(comptime n: u32#2147483649, comptime T: type, r: *Ring(n, T), i: u32#n) -> T
+  "push" func record(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)
+  "oldest" func oldest(comptime n: u32, comptime T: type, r: *Ring(n, T), i: u32#n) -> T
 )
 
 import "../../lib/bits" (

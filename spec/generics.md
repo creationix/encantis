@@ -3929,7 +3929,7 @@ argument 1: cannot assign int(4294967296) to u32
 argument 1: cannot assign bool to u32
 ```
 
-So for a generic type's value parameter: a typed constant by its type, an untyped one by its value.
+So for a generic type's value parameter: an untyped constant by its value, and a typed unsigned one by its type, whose range is its value: `4:u32` is a `u32#5`, which a `u8` holds. A typed signed one has its type's rules.
 
 ```ents
 func Small(comptime n: u8) -> type => (items: *[n]u8)
@@ -3937,12 +3937,14 @@ func Small(comptime n: u8) -> type => (items: *[n]u8)
 func a(s: Small(4:u32)) -> u32 => 0
 func b(s: Small(sizeof(u64))) -> u32 => 0
 func c(s: Small(300)) -> u32 => 0
+func d(s: Small(300:u32)) -> u32 => 0
+func e(s: Small(4:i32)) -> u32 => 0
 ```
 
 ```errors
-argument 1 of 'Small': cannot assign u32 to u8
-argument 1 of 'Small': cannot assign u32 to u8
 argument 1 of 'Small': cannot assign int(300) to u8
+argument 1 of 'Small': cannot assign u32 to u8: 300 does not fit
+argument 1 of 'Small': cannot assign i32 to u8
 ```
 
 Another count of arguments, and named arguments.
@@ -4153,19 +4155,19 @@ too many nested instantiations (64) while instantiating 'pow', in pow(e = 429496
 too many nested instantiations (64) while instantiating 'count', in count(n = 63)
 ```
 
-The number used where it does not fit.
+The number put where it does not fit: `n` is `300:u32`, whose range is its value, and no `u8` holds it.
 
 ```ents
 func f(comptime n: u32) -> u8 {
-  let a: [2]u8 = [1, 2]
-  return a[n]
+  let b: u8 = n
+  return b
 }
 
 export func g() -> u8 => f(300)
 ```
 
 ```errors
-index 300 out of bounds for [2]u8, in f(n = 300)
+cannot assign u32 to u8: 300 does not fit, in f(n = 300)
 ```
 
 An error a number makes in the body of a generic type is the application's, reported once for each, with the use it was required from: `Ring(0, u32)` and `Ring(0, u8)` are two. What is made of it says nothing more. A body that applies its type to numbers that grow is stopped at once: by the parameter's type here, or at 1000 levels.

@@ -130,7 +130,7 @@ describe('zero cost: each instance is the function written by hand for its numbe
     ],
     [
       'ring',
-      '"Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -> type\n  "push" func push(comptime n: u32#2147483649, comptime T: type, r: *mut Ring(n, T), x: T)',
+      '"Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -> type\n  "push" func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)',
       'data mine = mut [0:u32; 4]\ndata r: *mut Ring(4, u32) = mut (0, 0, mine)\nexport func a(x: u32) { r.push(x) }\n',
       ['"push_4" func push_4(r: *mut R4, x: u32)',
         'type R4 = (head: u32#4, count: u32, items: *mut [4]u32)\nexport func push_4(r: *mut R4, x: u32) {\n  r.items[(r.head + r.count) % 4] = x\n  if r.count < 4 {\n    r.count += 1\n  } else {\n    r.head = (r.head + 1) % 4\n  }\n}\n',
@@ -216,8 +216,8 @@ describe('instances', () => {
   })
 
   test('the label of an error names the number', () => {
-    expect(errorsOf('func f(comptime n: u32, comptime T: type, x: T) -> u8 {\n  let a: [2]u8 = [1, 2]\n  return a[n]\n}\nexport func g() -> u8 => f(300, u8, 1)')).toEqual([
-      'index 300 out of bounds for [2]u8, in f(n = 300, T = u8)',
+    expect(errorsOf('func f(comptime n: u32, comptime T: type, x: T) -> u8 {\n  let b: u8 = n\n  return b\n}\nexport func g() -> u8 => f(300, u8, 1)')).toEqual([
+      'cannot assign u32 to u8: 300 does not fit, in f(n = 300, T = u8)',
     ])
   })
 
@@ -296,13 +296,13 @@ describe('generic types with value parameters', () => {
     expect(errorsOf('func T(comptime n: u32) -> type => (a: *T((n + 1) % 4), b: *T((n + 2) % 4), c: B)\ntype A = *T(1)\ntype B = u32\nexport func f(t: A) -> u32 => t.a.b.a.c')).toEqual([])
   })
 
-  test('a value argument is a constant like any other: a def declared further down, a typed one by its type', () => {
+  test('a value argument is a constant like any other: a def declared further down, a typed unsigned one by its range, its value', () => {
     expect(errorsOf(`${RING}data cells = mut [0:u32; 8]\ndata log: *mut Ring(cap, u32) = mut (0, 0, cells)\ntype R = Ring(cap, u32)\nexport func f(r: *R) -> *Ring(8, u32) => r\ndef cap = 8`)).toEqual([])
     const SMALL = 'func Small(comptime n: u8) -> type => (items: *[n]u8)\n'
-    expect(errorsOf(`${SMALL}export func b(s: Small(4:u32)) -> u32 => 0\nexport func d(s: Small(sizeof(u64))) -> u32 => 0\nexport func e(s: Small(300)) -> u32 => 0`)).toEqual([
-      "argument 1 of 'Small': cannot assign u32 to u8",
-      "argument 1 of 'Small': cannot assign u32 to u8",
+    expect(errorsOf(`${SMALL}export func b(s: Small(4:u32)) -> u32 => 0\nexport func d(s: Small(sizeof(u64))) -> u32 => 0\nexport func e(s: Small(300)) -> u32 => 0\nexport func g(s: Small(300:u32)) -> u32 => 0\nexport func h(s: Small(4:i32)) -> u32 => 0`)).toEqual([
       "argument 1 of 'Small': cannot assign int(300) to u8",
+      "argument 1 of 'Small': cannot assign u32 to u8: 300 does not fit",
+      "argument 1 of 'Small': cannot assign i32 to u8",
     ])
     expect(errorsOf(`${SMALL}export func f(s: Small(~0:u8)) -> Small(255) => s\nexport func g(s: Small(4:u8)) -> Small(4) => s`)).toEqual([])
   })
@@ -609,8 +609,18 @@ describe('a value parameter is its typed literal, written by hand', () => {
     ['', 'u64', 'n as u64'],
     ['', 'i8', 'n as i8'],
     ['', 'f64', 'n to f64'],
+    // A typed unsigned constant's range is its value: it fits a u8, a range
+    // and a ranged field that hold it; a signed one has its type's rules
     ['', 'u8', 'n'],
     ['', 'u64', 'n'],
+    ['', 'u32#256', 'n'],
+    ['', '(head: u32#2147483649, count: u32)', '(head: n, count: 0)'],
+    // Conversions of a constant fold to the constant the instruction makes
+    ['', 'f32', 'n to f32'],
+    ['', 'f64', '-(n to f64)'],
+    ['', 'f32', 'n asbits f32'],
+    ['', 'f64', 'n asbits f64'],
+    ['', 'u8', 'n to u8'],
     ['', 'u32', '{\n  let t: u32 = 0\n  for i in n { t += 1 }\n  return t\n}'],
     ['p: [*]u8', '[*]u8', 'p + n'],
     ['s: []u8', 'u8', 's[n] ?? 0'],

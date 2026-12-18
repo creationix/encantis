@@ -1515,9 +1515,10 @@ class CheckContext {
       // A typed literal is a constant too, so that one widened is the wider
       // constant: 8:u32 where a u64 is wanted is (i64.const 8)
       const literal = expr.kind === 'AnnotationExpr' && ungrouped(expr.expr).kind === 'LiteralExpr'
-      if ((expr.kind !== 'BinaryExpr' && expr.kind !== 'UnaryExpr' && !literal) || this.constants.has(expr) || none.has(expr)) continue
+      const operation = expr.kind === 'BinaryExpr' || expr.kind === 'UnaryExpr' || expr.kind === 'CastExpr' || !!groupedExpr(expr)
+      if ((!operation && !literal) || this.constants.has(expr) || none.has(expr)) continue
       const t = unwrap(type)
-      if (t.kind === 'primitive' && isInteger(t) && (byteSize(t) ?? 16) <= 8) this.foldOperation(expr, none)
+      if (t.kind === 'primitive' && isNumeric(t) && (byteSize(t) ?? 16) <= 8) this.foldOperation(expr, none)
     }
   }
 
@@ -1530,7 +1531,21 @@ class CheckContext {
     if (none.has(expr)) return false
     switch (expr.kind) {
       case 'LiteralExpr':
-        return expr.value.kind === 'int'
+        return expr.value.kind === 'int' || expr.value.kind === 'float'
+      case 'CastExpr': {
+        // A conversion of a constant is the constant it makes, as wasm's
+        // instruction makes it: (3:i32) to f64 is 3.0, an i64 rounded to
+        // nearest as f64.convert_i64_s rounds it. One that traps is not one.
+        const to = unwrap(this.exprTypes.get(expr) ?? VOID)
+        const operand = this.foldOperation(expr.expr, none) ? this.evalComptimeExpr(expr.expr) : null
+        const value = operand && to.kind === 'primitive' && isNumeric(to) ? castConstant(operand, to, expr.op) : null
+        if (!value || (value.kind !== 'int' && value.kind !== 'float')) {
+          none.add(expr)
+          return false
+        }
+        this.constants.set(expr, value)
+        return true
+      }
       case 'AnnotationExpr': {
         if (!this.foldOperation(expr.expr, none)) return false
         const t = unwrap(this.exprTypes.get(expr) ?? VOID)
@@ -1542,8 +1557,11 @@ class CheckContext {
       case 'BinaryExpr': {
         const parts = expr.kind === 'UnaryExpr' ? [expr.operand] : [expr.left, expr.right]
         const t = unwrap(this.exprTypes.get(expr) ?? VOID)
-        const value = t.kind === 'primitive' && isInteger(t) && parts.every((p) => this.foldOperation(p, none)) ? this.evalComptimeExpr(expr) : null
-        if (value?.kind !== 'int') {
+        // A float negation is exact; other float arithmetic is left to run
+        const negation = expr.kind === 'UnaryExpr' && expr.op === '-' && isFloat(t)
+        const folds = t.kind === 'primitive' && (isInteger(t) || negation)
+        const value = folds && parts.every((p) => this.foldOperation(p, none)) ? this.evalComptimeExpr(expr) : null
+        if (value?.kind !== 'int' && value?.kind !== 'float') {
           none.add(expr)
           return false
         }
@@ -1551,8 +1569,12 @@ class CheckContext {
         return true
       }
       default: {
+        // A group is its constant, which a conversion around it then takes
         const inner = groupedExpr(expr)
-        return !!inner && this.foldOperation(inner, none)
+        if (!inner || !this.foldOperation(inner, none)) return false
+        const value = this.constants.get(inner)
+        if (value) this.constants.set(expr, value)
+        return true
       }
     }
   }
@@ -8905,6 +8927,18 @@ class CheckContext {
     return null
   }
 
+  // A typed unsigned constant's range is its value, as an unsigned value's
+  // range is what it is known to be below: 5:u32 is a u32#6, which fits a u8
+  // and a u32#8, and so does a typed def or a value parameter of 5 (2.10).
+  // A signed one has its type's rules: (-1):i8 is no u8, as no i8 is.
+  private constantFits(expr: AST.Expr, from: ResolvedType, expected: ResolvedType): boolean {
+    const to = unwrap(expected)
+    if (from.kind !== 'primitive' || !isUnsignedName(from.name) || to.kind !== 'primitive' || !isInteger(to)) return false
+    const value = this.evalComptimeExpr(expr)
+    if (value?.kind !== 'int' || value.value < 0n) return false
+    return typeAssignable(expected, primitive(from.name, value.value + 1n))
+  }
+
   private shiftHint(expr: AST.Expr, from: ResolvedType, to: ResolvedType): string | null {
     // A shift of two constants is still a constant. Only a run-time
     // count makes the untyped left operand take its default type.
@@ -8976,7 +9010,7 @@ class CheckContext {
       this.error(expr.span.start, `${prefix}integer literal at ${typeToString(expected)}: write ${suggestion}`)
       return
     }
-    if (!typeAssignable(expected, fitting)) {
+    if (!typeAssignable(expected, fitting) && !this.constantFits(expr, from, expected)) {
       const constant = to.kind === 'pointer' && isInteger(from) ? this.evalComptimeExpr(expr) : null
       const zero = to.kind === 'pointer' && !isOptional(to) && (from.kind === 'comptime_int'
         ? from.values.every(value => value === 0n)
@@ -9000,7 +9034,9 @@ class CheckContext {
         } else this.error(expr.span.start, `${prefix}cannot assign ${shownActual} to ${shownExpected}: write a type`)
         return
       }
-      const message = `${prefix}cannot assign ${shownActual} to ${shownExpected}${why}`
+      // A typed unsigned constant too large for it says its value
+      const known = !why && from.kind === 'primitive' && isUnsignedName(from.name) && to.kind === 'primitive' && isInteger(to) ? this.evalComptimeExpr(expr) : null
+      const message = `${prefix}cannot assign ${shownActual} to ${shownExpected}${known?.kind === 'int' ? `: ${known.value} does not fit` : why}`
       if (from.kind === 'primitive' && from.max === undefined && to.kind === 'primitive' && to.max !== undefined) this.rangeError(expr, message, to.max)
       else this.error(expr.span.start, message)
       return

@@ -6,7 +6,7 @@ func f_3(x:i32) -> i32 => x * -3
 func g_5(x:i32) -> i32 => x - 5
 func c_7(x:i32) -> i32 => x + -7:i32
 func h_5e9(x:i64) -> i64 => x * -5000000000
-func d_3(x:f64) -> f64 => x * -((3:i32) to f64)
+func d_3(x:f64) -> f64 => x * -3.0
 func b_128() -> u8 {
   let y:u8 = 128
   return y
