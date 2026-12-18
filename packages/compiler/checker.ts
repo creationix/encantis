@@ -9509,6 +9509,13 @@ class CheckContext {
     }
     const cell = dst.element
     const fill = (): void => {
+      // 0 for a struct whose fields are numbers: the fix is its zero (#618)
+      const zero = this.writtenZero(value) ? zeroLiteral(cell) : null
+      if (zero && unwrap(cell).kind === 'tuple') {
+        const shown = typeToString(cell)
+        this.error(value.span.start, `fill value: cannot assign ${typeToString(this.inferExpr(value))} to ${shown}: a fill takes ${article(shown)} ${shown}, such as ${zero}`)
+        return
+      }
       this.receive(value, cell, 'fill value')
       this.fills.add(target)
     }
@@ -15015,6 +15022,19 @@ function editDistance(a: string, b: string): number {
 }
 
 const COMPARISON_OPS: ReadonlySet<string> = new Set(['==', '!=', '<', '>', '<=', '>='])
+// The literal of a value of the type whose every number is zero, where its
+// leaves are all numbers: (0, 0) for (x: i32, y: i32), 0.0 for an f64.
+function zeroLiteral(type: ResolvedType): string | null {
+  const t = unwrap(type)
+  if (t.kind === 'primitive') return isFloat(t) ? '0.0' : isInteger(t) ? '0' : null
+  if (t.kind !== 'tuple' || !t.fields.length) return null
+  const parts = t.fields.map((f) => zeroLiteral(f.type))
+  if (parts.some((p) => p === null)) return null
+  // (0) is a 0 in parentheses: a struct of one field names it
+  if (parts.length === 1) return t.fields[0].name ? `(${t.fields[0].name}: ${parts[0]})` : null
+  return `(${parts.join(', ')})`
+}
+
 // The article before a type's name, as it is read: an i32, a u32, an F
 function article(name: string): string {
   return /^[AEFHILMNORSX]\d*$|^[AEIOaeio]|^[if]\d/.test(name) ? 'an' : 'a'

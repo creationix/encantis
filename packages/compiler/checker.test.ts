@@ -3054,6 +3054,24 @@ describe('builtins', () => {
     expect(errs(src('s: []u8'))).toEqual([])
     expect(errs(src('s: i32'))).toEqual(['fill value: cannot assign i32 to u8'])
   })
+
+  test('a fill of structs with 0 says the struct zero to write (#618)', () => {
+    const src = (types: string, fill: string) => `export memory
+${types}
+data cells = mut [0:u8; 64]
+export func clear(n: u32) {
+  let a = cells as [*]mut P
+  a[..n] = ${fill}
+}`
+    expect(errs(src('type P = (x: i32, y: i32)', '0'))).toEqual(['fill value: cannot assign int(0) to P: a fill takes a P, such as (0, 0)'])
+    expect(errs(src('type P = (x: i32, y: i32)', '(0, 0)'))).toEqual([])
+    expect(errs(src('type Q = (x: i32, y: i32)\ntype P = (q: Q, w: f64)', '0'))).toEqual(['fill value: cannot assign int(0) to P: a fill takes a P, such as ((0, 0), 0.0)'])
+    expect(errs(src('type Q = (x: i32, y: i32)\ntype P = (q: Q, w: f64)', '((0, 0), 0.0)'))).toEqual([])
+    expect(errs(src('type P = (n: u8)', '0'))).toEqual(['fill value: cannot assign int(0) to P: a fill takes a P, such as (n: 0)'])
+    expect(errs(src('type P = (n: u8)', '(n: 0)'))).toEqual([])
+    // A struct with a pointer has no zero literal
+    expect(errs(src('type P = (p: *u8, n: u32)', '0'))).toEqual(['fill value: cannot assign int(0) to P'])
+  })
 })
 
 describe('one function per name', () => {

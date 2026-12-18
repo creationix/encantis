@@ -2820,7 +2820,7 @@ func b(xs: []u8) {
 ```
 
 ```errors
-fill value: cannot assign int(0) to Pt
+fill value: cannot assign int(0) to Pt: a fill takes a Pt, such as (0, 0)
 cannot copy []u8 into a range of []i32
 ```
 
