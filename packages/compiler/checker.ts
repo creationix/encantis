@@ -8741,6 +8741,14 @@ class CheckContext {
     this.rangeHints.length = 0
   }
 
+  // The type written for a value parameter of the instance an offset is in
+  private valueParamType(at: number, name: string): string | null {
+    const inst = at >= INSTANCE_STRIDE ? this.instances[Math.floor(at / INSTANCE_STRIDE) - 1] : undefined
+    const input = inst?.of.signature.input
+    const field = input?.kind === 'CompositeType' ? input.fields.find((f) => f.ident === name && f.comptime) : undefined
+    return field ? typeText(field.type) : null
+  }
+
   // (K1 + x) - K2 that would fit as (K1 - K2) + x: a range bounds a value
   // from above only, so the subtraction drops it, and the constant part
   // written first keeps it (#624).
@@ -8857,7 +8865,10 @@ class CheckContext {
         } })
         if (large?.value.kind === 'int' && literalFits(from, primitive('i64'))) {
           const n = large.value.value
-          this.error(large.span.start, `${prefix}${n} doesn't fit i32: write ${n}:i64`)
+          // A value parameter's number is no literal to type: its name is (#600)
+          // ((n) in parentheses: (n:u32) would be a struct literal)
+          const typed = large.param ? `give ${large.param} its type, (${large.param}):${this.valueParamType(large.span.start, large.param) ?? 'i64'}` : `write ${n}:i64`
+          this.error(large.span.start, `${prefix}${n} doesn't fit i32: ${typed}`)
         } else this.error(expr.span.start, `${prefix}cannot assign ${shownActual} to ${shownExpected}: write a type`)
         return
       }
@@ -15217,7 +15228,9 @@ function valueConversion(from: ResolvedType, to: ResolvedType): boolean {
 
 // `written` is the operand's text, or '' where it is not shown: a fix is
 // then said in words, and an example stands for it with x.
-function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, written: string, writtenTarget = typeToString(to)): string | null {
+// `forClass`: the types are those of a type parameter's class, and a fix
+// is one that holds for each of them.
+function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, written: string, writtenTarget = typeToString(to), forClass = false): string | null {
   const x = written || 'x'
   const f = unwrap(from)
   const t = unwrap(to)
@@ -15232,11 +15245,15 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
   if (f.kind === 'param' || t.kind === 'param') {
     if (typeEquals(f, t) && (op === 'as' || op === 'to')) return null
     const numbered = (x: ResolvedType) => (x.kind === 'param' ? classNumbers(x.class) !== null : x.kind === 'primitive' && !isBool(x))
-    if ((numbered(f) || isBool(f) || f.kind === 'pointer') && (numbered(t) || t.kind === 'pointer')) {
+    // A number of the class is no bool: what test is meant is the program's
+    if (f.kind === 'param' && numbered(f) && isBool(t)) return `${cannot}: compare it instead (${x} != ${f.class === 'float' ? '0.0' : '0'})`
+    // A function type's value is an i32, as an address is
+    const address = (x: ResolvedType) => x.kind === 'pointer' || x.kind === 'func'
+    if ((numbered(f) || isBool(f) || address(f)) && (numbered(t) || address(t))) {
       const each = (x: ResolvedType): ResolvedType[] => (x.kind === 'param' ? (classNumbers(x.class) ?? []) : [x])
       for (const a of each(f)) {
         for (const b of each(t)) {
-          const problem = castProblem(a, b, op, written, writtenTarget)
+          const problem = castProblem(a, b, op, written, writtenTarget, true)
           if (!problem) continue
           const why = problem.includes(':') ? problem.slice(problem.indexOf(':')) : ''
           return `${cannot} where ${f.kind === 'param' ? f.name : (t as ParamRT).name} is ${typeToString(f.kind === 'param' ? a : b)}${why}`
@@ -15279,7 +15296,8 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
   }
   // No number is an optional: none is written none (reference 2.5)
   if (isOptional(t) && f.kind !== 'pointer' && f.kind !== 'slice') {
-    const cast = valueConversion(f, t) ? 'to' : 'as'
+    // (to makes an address of every integer: of a class's, of each)
+    const cast = forClass || valueConversion(f, t) ? 'to' : 'as'
     return `${cannot}: none is written none${t.kind === 'pointer' && isInteger(f) ? `, and an address is made a plain pointer, ${x} ${cast} ${typeToString(unwrapOptional(t))}` : ''}`
   }
   // A ?*T is no number: whether it is none is part of it
@@ -15291,14 +15309,17 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
   const wide = (x: ResolvedType) => x.kind === 'primitive' && (byteSize(x) ?? 0) >= 16
   if ((wide(f) && isFloat(t)) || (isFloat(f) && wide(t))) return `${cannot}: not supported yet`
   // An address is no float (#200), and an optional pointer may be none (#199)
-  if (f.kind === 'pointer' && isFloat(t)) return `${cannot}: an address is no float — cast through u32, (x as u32) to ${target}`
-  if (isFloat(f) && t.kind === 'pointer') return `${cannot}: an address is no float — cast through u32, (x to u32) as ${target}`
+  if (f.kind === 'pointer' && isFloat(t)) return `${cannot}: an address is no float — cast through u32, (${x} as u32) to ${writtenTarget}`
+  if (isFloat(f) && t.kind === 'pointer') return `${cannot}: an address is no float — cast through u32, (${x} to u32) as ${writtenTarget}`
+  // A function type's value is an i32 as an address is: no float either
+  if (f.kind === 'func' && isFloat(t)) return `${cannot}: a function type's value is no float — cast through u32, (${x} as u32) to ${writtenTarget}`
+  if (isFloat(f) && t.kind === 'func') return `${cannot}: a function type's value is no float — cast through u32, (${x} to u32) as ${writtenTarget}`
   if (f.kind === 'pointer' && isOptional(f) && t.kind === 'pointer' && !isOptional(t)) {
     return `${cannot}: it may be none — resolve it with 'if let' or '??' first`
   }
   // A bool is 0 or 1. Cutting a number down to its low bits doesn't make one
   // (256 isn't false), and which test is meant is for the program to say.
-  if (isBool(t) && !isBool(f)) return `${cannot}: compare it instead (x != ${isFloat(f) ? '0.0' : '0'})`
+  if (isBool(t) && !isBool(f)) return `${cannot}: compare it instead (${x} != ${isFloat(f) ? '0.0' : '0'})`
   if (op === 'as' && valueConversion(f, t)) {
     // A function type occupies an i32, but cannot itself follow to.
     const fix = !written ? `write 'to' instead of 'as'${t.kind === 'func' ? ', to u32, then as the function type' : ''}`

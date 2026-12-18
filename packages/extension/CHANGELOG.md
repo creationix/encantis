@@ -12,6 +12,10 @@
 - Writing `none` to an unchecked element of a `[]mut ?[]T` says only that the index needs checking, with no second, wrong error about the element type (#624).
 - A range copy takes a source whose elements pass for the range's with the same bytes: `p[0..n] = ropes` copies `[]Pt`s into a range of `?[]Pt`s, one `memory.copy` (#624).
 - `0x41 + x - 10` that no longer fits a `u8` says to write the constant part first, `0x37 + x`, which keeps `x`'s range (#624).
+- A function type's value converts as an address does: to and from integers, also a type parameter of `int` (`f as T`), and never to or from a float (`f to f32` was accepted and is now `… a function type's value is no float — cast through u32, (f as u32) to f32`) (#600).
+- A conversion of a type parameter says a fix that holds for its class: `x as bool` says to compare, `x to ?*u8` says `x to *u8`, and `p to T` names `p` and `T` (#600).
+- `copy(to: x)` and `import "env" (func to(x: u32))` say `'to' is a keyword`; an import in a group without its name says to write it; `x to u32 as u8` says to put the first conversion in parentheses (#600).
+- A value parameter too large for an `i32` in an instance says to give it its type, `(n):u32`, which a generic can write (#600).
 - The formatter keeps the operands that go on inside a bracket at one level (`(x +` then `x +` then `x)`), not one more each line (#608).
 - `do name { }` is wasm's `block`, and `loop name { }` a loop with a name: `break name` and `continue name` (with or without `when`) go to the `do` or loop of that name around them from any depth, as one `br` or `br_if`. An unnamed `do { }` is left by a plain `break`, which leaves the nearest `do` or loop; `continue` always goes to a loop. In the editor, a `break` or `continue` highlights the `do` or loop it goes to (and a `do` or loop its branches), its hover says where it goes, and a label goes to its definition, renames and completes. In the WAT, the compiler's own loop label `$next` is now `$__next`, so that no label of yours is hidden.
 - Breaking: `do` is a reserved word. Rename a variable, parameter, function or field named `do`.

@@ -337,7 +337,7 @@ The type parameters of a generic function are type identifiers too: in `func lar
 
 ### 1.4 Reserved Keywords
 
-A reserved word cannot name a variable, parameter, function or field. For example, `let to = 5` gives the error `'to' is a keyword: choose another name`.
+A reserved word cannot name a variable, parameter, function or field. For example, `let to = 5` gives the error `'to' is a keyword: choose another name`, and so do a named argument, `copy(to: x)`, and an import, `import "env" (func to(x: u32))`.
 
 | Kind | Keywords |
 |------|----------|
@@ -410,6 +410,23 @@ func total(data: []u8) -> u32 => data.len
 
 ```errors
 'data' is a keyword: choose another name
+```
+
+```ents
+func copy(at: u32) -> u32 => at
+func f(x: u32) -> u32 => copy(to: x)
+```
+
+```errors
+'to' is a keyword: choose another name
+```
+
+```ents
+import "env" (func to(x: u32))
+```
+
+```errors
+'to' is a keyword: choose another name
 ```
 
 ```ents
@@ -4175,6 +4192,7 @@ Use `to` to convert a value to a number or an integer to a pointer. It does what
 | Integer of at most 32 bits → narrower integer | `x as u8` or `x to u8` | Low bits, normalized where read with `i32.and`, `i32.extend8_s` or `i32.extend16_s` |
 | `bool` → integer | `b as u32` or `b to u32` | 0 or 1, extended if needed |
 | Pointer → integer or pointer, integer of at most 32 bits → pointer | `p as u32`, `n as *u8`, `p as *u32` | The address is a `u32`, extended for wider integers |
+| A function type's value → integer, integer of at most 32 bits → function type | `f as u32`, `f to u64`, `n as F`, `(big to u32) as F` | The value is an `i32`, as an address is, extended for wider integers |
 | Integer wider than 32 bits → pointer | `big to *u8` | `i32.wrap_i64` after dropping any higher limbs |
 | 64-bit integer → integer of at most 32 bits | `big to u32`, `big to u8` | `i32.wrap_i64`, then the narrow view if needed |
 | Wide integer → fewer limbs | `big to u64` | `drop` high limbs, then wrap if needed |
@@ -4183,6 +4201,8 @@ Use `to` to convert a value to a number or an integer to a pointer. It does what
 | Float → integer of at most 64 bits | `f to i32`, `f to u8` | `i32.trunc_f64_s` and variants, then the narrow view if needed |
 | Float ↔ integer of equal width (32 or 64 bits) | `f asbits u64`, `u asbits f32` | `i64.reinterpret_f64`, `f32.reinterpret_i32` and their other widths |
 | Float → 32- or 64-bit integer | `f within i32` | `i32.trunc_sat_f64_s` and variants |
+
+A pointer and a function type's value are no float, and convert to or from one through `u32`: `p to f32` is `cannot cast *u8 to f32: an address is no float — cast through u32, (p as u32) to f32`, and `f to f32` with `f: (u32) -> u32` is `… a function type's value is no float — cast through u32, (f as u32) to f32`. A function type converts implicitly to nothing but itself.
 
 Where a range already fits, the implicit row applies first. A view adds no conversion instruction beyond what an implicit conversion would do. A narrower integer may still need normalization where its bits are read ([9.3](#93-wasm-type-mapping)). There is no saturating instruction for 8 or 16 bits. To keep the low byte after saturating to 32 bits, write `(f within u32) as u8`.
 
@@ -7608,7 +7628,7 @@ From the loosest binding to the tightest:
 | `+` `-` | left to right | |
 | `*` `/` `%` | left to right | |
 | `-` `~` `&` `mut` (prefix) | right to left: `-~x` is `-(~x)` | |
-| `x as T`, `x to T`, `x asbits T`, `x within T`, `x: T` | one per operand | an operand takes one cast or one annotation: `1 as u8 as u16`, `0.1:f32 as f64` and `x as u16:u32` are syntax errors; write `(1 as u8) as u16`, `(0.1:f32) as f64` |
+| `x as T`, `x to T`, `x asbits T`, `x within T`, `x: T` | one per operand | an operand takes one cast or one annotation: `1 as u8 as u16`, `0.1:f32 as f64` and `x as u16:u32` are syntax errors (`a value takes one conversion: write the first in parentheses, (1 as u8) as u16`); write `(1 as u8) as u16`, `(0.1:f32) as f64` |
 | `.f` `.0` `.*` `.u32` `[i]` `[a..b]` `(args)` (postfix) | left to right | |
 
 Where this differs from C:
@@ -11366,7 +11386,7 @@ Item = func local(parameters) -> results        a function; local and -> results
 - The first string is the module. A string that starts with `./`, `../` or `/` names a source file (below); any other string is a module of the host, `"env"` or `"wasi_snapshot_preview1"` for instance, and is passed to the host as it is written.
 - The second string is the name the other side exports. `local` is the name the thing has in this module. The two may differ, so an import renames. Without a local name (`"now" func() -> f64`) the local name is the import's; one that is not an identifier, such as `"console.log"`, then cannot be called, so give it a local name. In WAT such an import is named with a `%` before its name, each character a WAT name cannot hold written as `%XX` (`$%console.log`, `$%two%20words`), a name no declaration has: a nested function `log` of a function `console` is `$console.log`.
 - The declaration is written as one in the module would be, without a body: a function's parameters and results as in [3.4](#34-functions) (a host function's parameters may be types without names, `func(i32, i32)`), a global's type after a colon, with no value.
-- The grouped form takes one or more items, one after another, with no commas between them. An import, like a declaration, can span lines.
+- The grouped form takes one or more items, one after another, with no commas between them, each with its name: `import "env" (func now() -> f64)` is `an import names what it imports: write '"now" func now(…)'`. An import, like a declaration, can span lines.
 - An import stands at module level, anywhere in the file, and its names are module-level names like those the module declares: they can be used above the import, and a `let` cannot take one (`'log' is already declared in this scope`). An import inside a `test` block is part of the program only when the tests are built, and only for the files whose tests are run ([Tests](#12-tests)).
 
 A local name is one function, as a name the module declares is ([One Function per Name](#one-function-per-name)): two imports under one local name are an error (`'log' is already declared`), unless they import the same function of another source module again. The same import can be taken twice under two local names.
@@ -12216,7 +12236,7 @@ no field 'q' on type T
 cannot make T optional: only a pointer or a slice has a none
 ```
 
-A [conversion](#explicit-casts) in a generic must be valid for every type the class admits. Each instance of `x to T` uses just the instructions its type pair needs. With `x: u64` and `T: int`, the `u32` instance wraps and the `u64` instance needs no instruction. Writing `x as T` promises that every instance is free of such a wrap. The width and kind requirements of `asbits` and `within` also apply to every instance.
+A [conversion](#explicit-casts) in a generic must be valid for every type the class admits, and its error names a type of the class it fails for and a fix for every one: `x to ?*u8` with `T: int` is `… none is written none, and an address is made a plain pointer, x to *u8`, `x as bool` is `cannot cast T to bool: compare it instead (x != 0)` (`0.0` for `float`), and a function type's value converts to and from a `T` of `int` as it does to and from each integer (`f as T`). Each instance of `x to T` uses just the instructions its type pair needs. With `x: u64` and `T: int`, the `u32` instance wraps and the `u64` instance needs no instruction. Writing `x as T` promises that every instance is free of such a wrap. The width and kind requirements of `asbits` and `within` also apply to every instance.
 
 ```ents
 func low(comptime T: int, x: u64) -> T => x to T
@@ -12238,6 +12258,23 @@ func real(comptime T: float, x: f64) -> T => x as T
 ```errors
 cannot cast u64 to T where T is i8: write x to T
 cannot cast f64 to T where T is f32: write x to T
+```
+
+```ents
+type F = (u32) -> u32
+
+func index(comptime T: int, f: F) -> T => f as T
+func test_of(comptime T: int, x: T) -> bool => x as bool
+func address(comptime T: int, x: T) -> ?*u8 => x to ?*u8
+func scale(comptime T: float, p: *u8) -> T => p to T
+func real(f: F) -> f32 => f to f32
+```
+
+```errors
+cannot cast T to bool: compare it instead (x != 0)
+cannot cast T to ?*u8 where T is i8: none is written none, and an address is made a plain pointer, x to *u8
+cannot cast *u8 to T where T is f32: an address is no float — cast through u32, (p as u32) to T
+cannot cast F to f32: a function type's value is no float — cast through u32, (f as u32) to f32
 ```
 
 ```ents
@@ -13048,7 +13085,7 @@ Rules:
 
 In an instance, the number the call gave replaces the name `n` without changing how the expression groups. For example, `-n to f32` means `-(n to f32)`, which gives negative zero when `n` is 0. In `-0 to f32` the integer literal is zero, so the conversion gives positive zero.
 
-- **In an expression** it has the literal type of that number. `x < n`, `let y: u8 = n`, `return n` and `f(n)` are what they are with `8` written there (and the shorthand `P(n:, x:)` is `P(n: 8, x: x)`), and `-n` is the number `-8`, as it is where `def n = 8` puts 8; with `n = -3`, `-n` is `3`. `let k = n` gives `k` the type `let k = 8` gives (`i32`, with an error if the number is out of range): write `let k: u32 = n` for a variable that has one type in every instance.
+- **In an expression** it has the literal type of that number. `x < n`, `let y: u8 = n`, `return n` and `f(n)` are what they are with `8` written there (and the shorthand `P(n:, x:)` is `P(n: 8, x: x)`), and `-n` is the number `-8`, as it is where `def n = 8` puts 8; with `n = -3`, `-n` is `3`. `let k = n` gives `k` the type `let k = 8` gives (`i32`, with an error if the number is out of range): write `let k: u32 = n` for a variable that has one type in every instance. So does an operand that takes no type from where it stands: `n as u64` with `n = 4294967295` is `4294967295 doesn't fit i32: give n its type, (n):u32, in c(n = 4294967295)`, and `((n):u32) as u64` converts the `u32` it is in every instance (the name in parentheses, as `(n:u32)` is a struct with a field `n`).
 - **Arithmetic on it is arithmetic on constants**: computed exactly, then held to the type its place gives, as with the number written there. `func dbl(comptime n: u32, x: u32) -> u32 => x + n * 2` called with `n = 3000000000` is `cannot assign int(6000000000) to u32, in dbl(n = 3000000000)`, the error `x + 3000000000 * 2` gives; nothing wraps.
 - **It is not a variable.** `n = 3`, `n += 1` and `(n, x) = ...` are errors (`cannot assign to 'n': it is a comptime value parameter`, `cannot assign to 'n': it is a comptime value parameter`), and so is a binding that reuses its name; each is reported once, where the generic is declared, as any mistake in a body is ([8.3](#83-requirements)).
 - **In a type** it is a length or a bound: `[n]T`, `*[n]T`, `*mut [n]T`, `[n][m]T`, `*[n][m]T` ([Nesting](#nesting)), `u32#n`, and an argument of a generic type, `Ring(n, T)`. Any constant expression may stand there: `[n * 2]T`, `[(n + 31) / 32]u32`, `[n * sizeof(T)]u8`, `u32#(n + 1)`. A length is written between the brackets; a bound follows `#` directly when it is a name or a number, and in parentheses otherwise.

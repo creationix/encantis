@@ -601,12 +601,27 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     const reads = iff && address ? `, then '${ref[1]}.*' reads or writes what it points to` : ''
     return { sentence: `a binding takes no &: ${write}${reads}`, at: pos }
   }
+  // A conversion after a conversion or an annotation, x to u32 as u8: each
+  // operand takes one, and the first goes in parentheses
+  const second = /^(as|to|asbits|within)\s+([^\s)\],;}]+)/.exec(here)
+  const first = second && /((?:[A-Za-z_]\w*|\d[\w.]*)(?:\.\w+|\[[^\]\n]*\])*(?:\s+(?:as|to|asbits|within)\s+[^\s(),;]+|:[^\s(),;]+))$/.exec(before)
+  if (second && first) return { sentence: `a value takes one conversion: write the first in parentheses, (${first[1]}) ${second[1]} ${second[2]}`, at: pos }
+  if (second && /(\s(as|to|asbits|within)\s+[^\s(),;]+|:[^\s(),;]+)$/.test(before)) return { sentence: `a value takes one conversion: write the first in parentheses, (x to u32) as u8`, at: pos }
+  // An import in a group names what it imports, "name" func name(...)
+  const opened = opener(before)
+  const unnamed = /^(func|global)\s+([A-Za-z_]\w*)/.exec(here)
+  if (unnamed && opened !== null && /(^|\W)import\s+"[^"\n]*"$/.test(opened) && /[(\n]$/.test(code.slice(0, pos).replace(/[ \t]+$/, ''))) {
+    if (KEYWORD.test(unnamed[2])) return { sentence: `'${unnamed[2]}' is a keyword: choose another name`, at: pos + here.indexOf(unnamed[2], unnamed[1].length) }
+    return { sentence: `an import names what it imports: write '"${unnamed[2]}" ${unnamed[1]} ${unnamed[2]}${unnamed[1] === 'func' ? '(…)' : ': …'}'`, at: pos }
+  }
   // A keyword used as a name, including a field or a comptime parameter.
   // In a declaration, "func set()" names a function even though the
   // statement "set ..." has its own diagnostic.
   const keyword = KEYWORDS.exec(here)?.[1]
   if (keyword && /^\w+\s*(?:[:=(,).\[\]}]|in\b|$)/.test(here)) {
-    const name = declaredThing(before) || before.endsWith('.') || /\bcomptime$/.test(before)
+    // (and a named argument: copy(to: x))
+    const argument = /^\w+\s*:/.test(here) && /[(,]$/.test(before) && inCall(before)
+    const name = declaredThing(before) || before.endsWith('.') || /\bcomptime$/.test(before) || argument
     if (name || (expected.includes('not a keyword') && !removedForm(source, pos) && !unsupportedFunctionSyntax(source, pos, expected))) {
       return { sentence: `'${keyword}' is a keyword: choose another name`, at: pos }
     }

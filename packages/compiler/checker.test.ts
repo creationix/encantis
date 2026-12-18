@@ -5318,3 +5318,31 @@ describe('from the Monkey Fist 0.8 idiom pass (#624)', () => {
     expect(copy('[]Pt', '?[]Pt')).toEqual(['cannot copy []?[]Pt into a range of []Pt'])
   })
 })
+
+describe('conversions left from the review of #598 (#600)', () => {
+  const errs = (src: string) => typecheck(parse(src).module!, { source: src }).errors.map(e => e.message)
+
+  test('a function type\'s value converts as an address does: to and from integers, never a float', () => {
+    const f = (body: string, result = 'u32') => errs(`type F = (u32) -> u32\nfunc g(comptime T: int, comptime U: float, f: F, x: T, y: U, n: u32) -> ${result} => ${body}`)
+    expect(f('f to f32', 'f32')).toEqual(["cannot cast F to f32: a function type's value is no float — cast through u32, (f as u32) to f32"])
+    expect(f('(y as f64) to F', 'F')).toEqual(["the target of 'to' must be a number or pointer type, got F"])
+    expect(f('f as u32')).toEqual([])
+    expect(f('f as T', 'T')).toEqual([])
+    expect(f('f to U', 'U')).toEqual(["cannot cast F to U where U is f32: a function type's value is no float — cast through u32, (f as u32) to U"])
+  })
+
+  test('a value parameter too large for an i32 is given its type by name', () => {
+    expect(errs('func c(comptime n: u32) -> u64 => n as u64\nexport func f() -> u64 => c(0xffffffff)')).toEqual(["4294967295 doesn't fit i32: give n its type, (n):u32, in c(n = 4294967295)"])
+    expect(errs('func c(comptime n: u32) -> u64 => ((n):u32) as u64\nexport func f() -> u64 => c(0xffffffff)')).toEqual([])
+    expect(errs('export func f() -> u64 => 4294967295 as u64')).toEqual(["4294967295 doesn't fit i32: write 4294967295:i64"])
+  })
+
+  test('a hint for a type parameter holds for each type of its class', () => {
+    const f = (decl: string) => errs(`export memory\n${decl}`)
+    expect(f('func g(comptime T: int, x: T) -> bool => x as bool')).toEqual(['cannot cast T to bool: compare it instead (x != 0)'])
+    expect(f('func g(comptime T: float, x: T) -> bool => x as bool')).toEqual(['cannot cast T to bool: compare it instead (x != 0.0)'])
+    expect(f('func g(comptime T: int, x: T) -> ?*u8 => x to ?*u8')).toEqual(['cannot cast T to ?*u8 where T is i8: none is written none, and an address is made a plain pointer, x to *u8'])
+    expect(f('func g(comptime T: float, p: *u8) -> T => p to T')).toEqual(['cannot cast *u8 to T where T is f32: an address is no float — cast through u32, (p as u32) to T'])
+    expect(f('func g(p: *u8) -> f32 => p to f32')).toEqual(['cannot cast *u8 to f32: an address is no float — cast through u32, (p as u32) to f32'])
+  })
+})
