@@ -24,7 +24,7 @@ data mutable_buf = mut [0:u8; 64]
 // A slice: the address and the length, 12
 data as_slice: []u8 = "hello, world"
 
-// Null-terminated: appends \0, .len scans for null at runtime
+// Null-terminated: appends \0; cstr_len scans for it at run time
 data as_cstr: *[!]u8 = "hello, world"
 
 // Many-pointer: raw pointer, no length info
@@ -36,7 +36,7 @@ data as_fixed: *[12]u8 = "hello, world"
 // === Arrays of arrays: *[N][M]T, rows in place (see tables.ents) ===
 
 // 3x3 matrix: three rows of three i32 values, one after another
-// Indexing peels one dimension: matrix[row] -> [3]i32, &matrix[row] -> *[3]i32
+// Indexing peels one dimension: matrix[row] is a [3]i32, &matrix[row] a *[3]i32
 data matrix: *[3][3]i32 = [
   [1, 2, 3],
   [4, 5, 6],
@@ -100,7 +100,7 @@ test "a many-pointer and a fixed-size pointer" {
 }
 
 test "multi-dimensional" {
-  // matrix[1] gives pointer to second row: *[3]i32
+  // matrix[1] is the second row, a [3]i32
   assert matrix[0][0] == 1
   assert matrix[1][2] == 6
   assert matrix[2][2] == 9

@@ -5,14 +5,8 @@ export memory
 
 // === Scalar operations ===
 
-func add_u8(a: u8, b: u8) -> u8 => a + b
-func add_i8(a: i8, b: i8) -> i8 => a + b
-func add_u16(a: u16, b: u16) -> u16 => a + b
-func add_i16(a: i16, b: i16) -> i16 => a + b
-func add_u32(a: u32, b: u32) -> u32 => a + b
-func add_i32(a: i32, b: i32) -> i32 => a + b
-func add_u64(a: u64, b: u64) -> u64 => a + b
-func add_i64(a: i64, b: i64) -> i64 => a + b
+// One sum for every integer type: add(u8, a, b) adds two u8s, and wraps at 256.
+func add(comptime T: int, a: T, b: T) -> T => a + b
 
 // === Widening and narrowing ===
 
@@ -29,21 +23,11 @@ data buf_u32 = mut [0:u32; 4]
 data buf_u64 = mut [0:u64; 2]
 data buf_u128 = mut [0:u128; 1]
 
-// Each index is ranged by its buffer's length, so it needs no bounds check.
-func store_u8(i: u32#(buf_u8.len), v: u8) { buf_u8[i] = v }
-func load_u8(i: u32#(buf_u8.len)) -> u8 => buf_u8[i]
-
-func store_u16(i: u32#(buf_u16.len), v: u16) { buf_u16[i] = v }
-func load_u16(i: u32#(buf_u16.len)) -> u16 => buf_u16[i]
-
-func store_u32(i: u32#(buf_u32.len), v: u32) { buf_u32[i] = v }
-func load_u32(i: u32#(buf_u32.len)) -> u32 => buf_u32[i]
-
-func store_u64(i: u32#(buf_u64.len), v: u64) { buf_u64[i] = v }
-func load_u64(i: u32#(buf_u64.len)) -> u64 => buf_u64[i]
-
-func store_u128(i: u32#(buf_u128.len), v: u128) { buf_u128[i] = v }
-func load_u128(i: u32#(buf_u128.len)) -> u128 => buf_u128[i]
+// One store and one load for every buffer: the index is ranged by the
+// buffer's length, so it needs no bounds check. buf_u8.store(0, 42) is
+// store(16, u8, buf_u8, 0, 42).
+func store(comptime n: u32, comptime T: type, buf: *mut [n]T, i: u32#n, v: T) { buf[i] = v }
+func load(comptime n: u32, comptime T: type, buf: *[n]T, i: u32#n) -> T => buf[i]
 
 // === Type punning ===
 
@@ -65,7 +49,7 @@ func shr_u64(x: u64, n: u64) -> u64 => x >> n
 // === Passing between functions ===
 
 func identity_u64(x: u64) -> u64 => x
-func chain_u32(x: u32) -> u32 => add_u32(add_u32(x, 1), 2)
+func chain_u32(x: u32) -> u32 => x.add(1).add(2)
 
 // === Tests ===
 
@@ -105,19 +89,19 @@ test "integers" {
   }
 
   test "u8 addition wraps at 256" {
-    assert add_u8(100, 50) == 150
+    assert add(u8, 100, 50) == 150
     assert 100:u8 + 50:u8 == 150:u8
-    assert add_u8(200, 50) == 250
+    assert add(u8, 200, 50) == 250
     assert 200:u8 + 50:u8 == 250:u8
     // Overflow wraps at 256 for values; a constant never overflows, so
     // 255:u8 + 1:u8 is an error (256 is no u8)
-    assert add_u8(255, 1) == 0
-    assert add_u8(200, 100) == 44  // 300 & 0xFF
+    assert add(u8, 255, 1) == 0
+    assert add(u8, 200, 100) == 44  // 300 & 0xFF
   }
 
   test "i8 addition wraps from 127 to -128" {
-    assert add_i8(100, 27) == 127
-    assert add_i8(127, 1) == -128  // signed overflow wraps
+    assert add(i8, 100, 27) == 127
+    assert add(i8, 127, 1) == -128  // signed overflow wraps
     assert 100:i8 + 27:i8 == 127:i8   // 127:i8 + 1:i8 would be an error
     let expected: i8 = -128
     let a: i8 = 127
@@ -137,21 +121,21 @@ test "integers" {
   }
 
   test "u16 addition wraps at 65536" {
-    assert add_u16(1000, 2000) == 3000
-    assert add_u16(30000, 30000) == 60000
+    assert add(u16, 1000, 2000) == 3000
+    assert add(u16, 30000, 30000) == 60000
     // Overflow wraps at 65536
-    assert add_u16(65535, 1) == 0
-    assert add_u16(60000, 10000) == 4464  // 70000 & 0xFFFF
+    assert add(u16, 65535, 1) == 0
+    assert add(u16, 60000, 10000) == 4464  // 70000 & 0xFFFF
   }
 
   test "u32 addition wraps at 2^32" {
-    assert add_u32(0xFFFFFFFF, 1) == 0  // wraps
-    assert add_u32(100, 200) == 300
+    assert add(u32, 0xFFFFFFFF, 1) == 0  // wraps
+    assert add(u32, 100, 200) == 300
   }
 
   test "u64 addition wraps at 2^64" {
-    assert add_u64(0xFFFFFFFFFFFFFFFF, 1) == 0  // wraps
-    assert add_u64(100, 200) == 300
+    assert add(u64, 0xFFFFFFFFFFFFFFFF, 1) == 0  // wraps
+    assert add(u64, 100, 200) == 300
   }
 
   test "widening keeps the value" {
@@ -168,43 +152,43 @@ test "integers" {
   }
 
   test "a u8 stored in memory loads back" {
-    store_u8(0, 42)
-    store_u8(1, 99)
-    assert load_u8(0) == 42
-    assert load_u8(1) == 99
+    buf_u8.store(0, 42)
+    buf_u8.store(1, 99)
+    assert buf_u8.load(0) == 42
+    assert buf_u8.load(1) == 99
   }
 
   test "a u16 stored in memory loads back" {
-    store_u16(0, 0x1234)
-    assert load_u16(0) == 0x1234
+    buf_u16.store(0, 0x1234)
+    assert buf_u16.load(0) == 0x1234
   }
 
   test "a u32 stored in memory loads back" {
-    store_u32(0, 0xDEADBEEF)
-    assert load_u32(0) == 0xDEADBEEF
+    buf_u32.store(0, 0xDEADBEEF)
+    assert buf_u32.load(0) == 0xDEADBEEF
   }
 
   test "a u64 stored in memory loads back" {
-    store_u64(0, 0xCAFEBABE12345678)
-    assert load_u64(0) == 0xCAFEBABE12345678
+    buf_u64.store(0, 0xCAFEBABE12345678)
+    assert buf_u64.load(0) == 0xCAFEBABE12345678
   }
 
   test "a u128 stored in memory loads back, its low limb first" {
-    store_u128(0, 0x0123456789ABCDEFFEDCBA9876543210)
-    assert load_u128(0) == 0x0123456789ABCDEFFEDCBA9876543210
+    buf_u128.store(0, 0x0123456789ABCDEFFEDCBA9876543210)
+    assert buf_u128.load(0) == 0x0123456789ABCDEFFEDCBA9876543210
     // In memory a u128 is two u64 limbs, the low one first
     assert buf_u128.u64[0] == 0xFEDCBA9876543210
     assert buf_u128.u64[1] == 0x0123456789ABCDEF
   }
 
   test "a type view reads the bytes little-endian" {
-    store_u8(0, 0x78)
-    store_u8(1, 0x56)
-    store_u8(2, 0x34)
-    store_u8(3, 0x12)
+    buf_u8.store(0, 0x78)
+    buf_u8.store(1, 0x56)
+    buf_u8.store(2, 0x34)
+    buf_u8.store(3, 0x12)
     assert pun_u8_as_u32(0) == 0x12345678
 
-    store_u32(0, 0xAABBCCDD)
+    buf_u32.store(0, 0xAABBCCDD)
     assert pun_u32_as_u8(0) == 0xDD  // little-endian: first byte is lowest
     assert pun_u32_as_u8(3) == 0xAA
   }
@@ -227,18 +211,18 @@ test "integers" {
   // === Signed types ===
 
   test "i16 addition takes negative operands" {
-    assert add_i16(100, 200) == 300
-    assert add_i16(-50, 50) == 0
+    assert add(i16, 100, 200) == 300
+    assert add(i16, -50, 50) == 0
   }
 
   test "i32 addition takes negative operands" {
-    assert add_i32(-100, 100) == 0
-    assert add_i32(1000000, 2000000) == 3000000
+    assert add(i32, -100, 100) == 0
+    assert add(i32, 1000000, 2000000) == 3000000
   }
 
   test "i64 addition takes negative operands and the largest i64" {
-    assert add_i64(-1, 1) == 0
-    assert add_i64(0x7FFFFFFFFFFFFFFF, 0) == 0x7FFFFFFFFFFFFFFF
+    assert add(i64, -1, 1) == 0
+    assert add(i64, 0x7FFFFFFFFFFFFFFF, 0) == 0x7FFFFFFFFFFFFFFF
   }
 
   // === Wide unsigned integer types (two, four or eight i64s) ===

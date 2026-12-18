@@ -35,11 +35,11 @@ global scaled: (u8, f64) = (300 as u8, 7 as f64)
 
 func count() -> u32 => list.len
 
-func words() -> []i32 => (buf as [*]i32, 3)
+func words() -> []i32 => buf.i32[..3]
 
 test "a slice global" {
   assert count() == 0
-  list = (buf as [*]i32, 2)
+  list = buf.i32[..2]
   assert count() == 2
   assert list.len == 2
   list = words()
@@ -94,9 +94,8 @@ test "a struct global rebuilt from its own fields" {
 }
 
 test "nested fields of struct globals" {
-  let w = buf as [*]mut i32
-  w[0] = 5
-  lane = Lane((w, 1), 2)
+  buf.i32[0] = 5
+  lane = Lane(buf.i32[..1], 2)
   lane.free += 1
   assert lane.free == 3
   assert lane.cells.len == 1
@@ -113,11 +112,10 @@ test "nested fields of struct globals" {
 test "globals that are slices of structs and of slices" {
   assert lanes.len == 0
   assert rows.len == 0
-  let w = buf as [*]mut i32
-  w[0] = 5
+  buf.i32[0] = 5
   let store = (buf as [*]mut Lane) + 1                     // one Lane, 12 bytes, on
-  store[0] = Lane((w, 1), 2)
-  store[1] = Lane((w, 3), 4)
+  store[0] = Lane(buf.i32[..1], 2)
+  store[1] = Lane(buf.i32[..3], 4)
   lanes = (store, 2)
   let t: u32 = 0
   for entry in lanes { t += entry.cells.len * 10 + entry.free as u32 }

@@ -7,16 +7,10 @@ data words = mut [0:u32; 8]
 data src = [1:u8, 2, 3, 4, 5, 6, 7, 8]
 data wsrc = [9:u32, 8, 7]
 
-func sum8(s: []u8) -> u32 {
-  let t: u32 = 0
-  for c in s {
-    t += c
-  }
-  return t
-}
-
-func sum32(s: []u32) -> u32 {
-  let t: u32 = 0
+// The sum of the elements, in their own type: the sums of bytes below stay
+// under 256.
+func sum(comptime T: int, s: []T) -> T {
+  let t: T = 0
   for x in s {
     t += x
   }
@@ -25,34 +19,34 @@ func sum32(s: []u32) -> u32 {
 
 test "fill bytes" {
   buf[..] = 7
-  assert sum8(buf) == 7 * buf.len
+  assert buf.sum() == 7 * buf.len
   buf[4..8] = 0
-  assert sum8(buf) == 7 * (buf.len - 4)
+  assert buf.sum() == 7 * (buf.len - 4)
 }
 
 test "fill with a runtime length that is proven to fit" {
   buf[..] = 0
   let n: u32#(buf.len + 1) = 5
   buf[..n] = 1
-  assert sum8(buf) == 5
+  assert buf.sum() == 5
 }
 
 test "fill wider elements" {
   words[..] = 3
-  assert sum32(words) == 3 * words.len
+  assert words.sum() == 3 * words.len
   words[2..5] = 0
-  assert sum32(words) == 3 * (words.len - 3)
+  assert words.sum() == 3 * (words.len - 3)
 }
 
 test "copy" {
   buf[..] = 0
   buf[8..16] = src
-  assert sum8(buf) == 36
+  assert buf.sum() == 36
   buf[0..4] = src[4..8]
   assert buf[0] == 5
   assert buf[3] == 8
   words[..] = 0
   words[5..8] = wsrc
-  assert sum32(words) == 24
+  assert words.sum() == 24
   assert words[5] == 9
 }

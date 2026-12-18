@@ -42,7 +42,10 @@ test "comparisons widen their operands the same way" {
 func halve(x: f64) -> f64 => x / 2.0
 func widen(n: i32) -> i64 => n
 func widen_unsigned(n: u32) -> i64 => n
-func to_float(n: u32) -> f64 { return n }
+// A return statement widens as an expression body does.
+func to_float(n: u32) -> f64 {
+  return n
+}
 
 func declared(n: i32) -> f64 {
   let x: f64 = n

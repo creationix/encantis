@@ -12,7 +12,7 @@ func with_constant(a: i64) -> i64 {
 }
 
 func with_float(n: i32, x: f64) -> f64 {
-  let r = [n, x, 2.0]                      // n and 2 are f64
+  let r = [n, x, 2.0]                    // n widens to f64
   return r[0] + r[1] + r[2]
 }
 
