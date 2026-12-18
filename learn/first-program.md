@@ -80,9 +80,7 @@ $ encantis test vowels.ents
 
 The `test` block lives next to the code it tests. `encantis test` compiles it with the module and runs it. A normal build leaves it out.
 
-## What it became
-
-`encantis compile` prints the module as WebAssembly text:
+**What it became.** `encantis compile` prints the module as WebAssembly text:
 
 ```sh
 encantis compile vowels.ents
@@ -90,23 +88,26 @@ encantis compile vowels.ents
 
 ```wat
 (func $vowels (param $text_ptr i32) (param $text_len i32) (result i32)
-  (local $c i32)
-  (local $__for_ptr_169 i32)
-  (local $__for_left_169 i32)
   (local $n i32)
+  (local $c i32)
+  (local $__for_ptr_181 i32)
+  (local $__for_left_181 i32)
+  (local.set $n (i32.const 0))
   (local.get $text_ptr) (local.get $text_len)
-  (local.set $__for_left_169)
-  (local.set $__for_ptr_169)
+  (local.set $__for_left_181)
+  (local.set $__for_ptr_181)
   (block $break
     (loop $next
-      (br_if $break (i32.eqz (local.get $__for_left_169)))
-      (local.set $c (i32.load8_u (local.get $__for_ptr_169)))
-      (if (call $is_vowel (local.get $c))
-        (then (local.set $n (i32.add (local.get $n) (i32.const 1)))))
-      (local.set $__for_ptr_169 (i32.add (local.get $__for_ptr_169) (i32.const 1)))
-      (local.set $__for_left_169 (i32.sub (local.get $__for_left_169) (i32.const 1)))
+      (br_if $break (i32.eqz (local.get $__for_left_181)))
+      (local.set $c (i32.load8_u (local.get $__for_ptr_181)))
+      (block $continue
+        (if (call $is_vowel (local.get $c))
+          (then (local.set $n (i32.add (local.get $n) (i32.const 1))))))
+      (local.set $__for_ptr_181 (i32.add (local.get $__for_ptr_181) (i32.const 1)))
+      (local.set $__for_left_181 (i32.sub (local.get $__for_left_181) (i32.const 1)))
       (br $next)))
-  (local.get $n))
+  (local.get $n) (return)
+  (unreachable))
 (func $vowels%entry (param i32) (param i32) (result i32)
   (if (i32.or
         (i32.and (i32.eqz (local.get 0)) (i32.ne (local.get 1) (i32.const 0)))
@@ -119,6 +120,6 @@ encantis compile vowels.ents
 
 The slice became two parameters, its address and its length, and the `for` walks a pointer along the bytes until none are left. `n` is a local, returned at the end. `is_vowel` is a plain call, and the test isn't in the module at all. The host calls `vowels` through `vowels%entry`, which checks once that the slice it was given lies in memory, and isn't at address 0 with bytes in it, before the loop trusts it. There's no allocator, runtime or startup code, because the program didn't ask for any. For the binary, use `encantis wasm vowels.ents -o vowels.wasm`, and add `--release` to optimize it for size.
 
-That's the idea of Encantis: you can read the cost of each line from the line itself. The rest of this guide is the language that makes that comfortable.
+That's the idea of Encantis: you can read the cost of each line from the line itself. The rest of this guide is the language that makes that comfortable, and [Encantis and wasm](wasm.md) maps every construct to the instructions it becomes.
 
 <!-- spec:end -->

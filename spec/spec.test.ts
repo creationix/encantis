@@ -56,6 +56,8 @@ function readSpec(md: string, regionsOnly: boolean): Section[] {
         open = null
       }
     } else if (fence) {
+      // ``` wat, with a space, would be a block of no language, which no case reads
+      if (!fence[1] && fence[2].trim()) throw new Error(`line ${i + 1}: write the language right after the fence: \`\`\`${fence[2].trim().split(/\s+/)[0]}`)
       // `known-bug=#N` is a word of its own among the fence's, taken out of
       // the rest, which names the rule.
       const words = fence[2].trim().split(/\s+/).filter(Boolean)
@@ -86,12 +88,24 @@ function readSpec(md: string, regionsOnly: boolean): Section[] {
     offset = lineEnd
   })
   if (region) throw new Error(`line ${region.line}: spec:begin without a spec:end`)
+  // An expectation says what the source before it, under its heading, does:
+  // one with no source there would be checked against nothing.
+  for (const section of sections) {
+    const orphan = section.blocks.find((b, i) => isExpectation(b) && !section.blocks.slice(0, i).some(isSource))
+    if (orphan) throw new Error(`line ${orphan.line}: a ${orphan.lang} block with no example before it under its heading`)
+  }
   return sections.filter(s => s.blocks.length > 0)
 }
 
 // An `ents` block is a source, unless it says what the source before it must
 // compile to.
-const isSource = (block: Block) => block.lang === 'ents' && block.meta !== 'same-wasm'
+function isSource(block: Block): boolean {
+  return block.lang === 'ents' && block.meta !== 'same-wasm'
+}
+function isExpectation(block: Block): boolean {
+  return block.lang === 'errors' || block.lang === 'wat' || (block.lang === 'json' && block.meta.toLowerCase() === 'ast') ||
+    (block.lang === 'ents' && block.meta === 'same-wasm')
+}
 
 // The AST without source positions, so expectations survive edits elsewhere.
 // Byte strings show as text when they're valid UTF-8, and as hex otherwise.
@@ -171,6 +185,8 @@ type Rewrite = { start: number; end: number; text: string }
 // implementation runs it as any example.
 async function runCase(file: string, block: Block, expectations: Block[], rewrites: Rewrite[]): Promise<Uint8Array | null> {
   if (!block.knownBug) return runExample(file, block, expectations, rewrites)
+  // The WAT of an example that fails says nothing: a stale block would pass.
+  if (expectations.some(e => e.lang === 'wat' && e.meta !== 'same-wasm')) throw new Error(`${file}:${block.line}: a known bug's example has no wat block`)
   try {
     await runExample(file, block, expectations, [])
   } catch {
@@ -213,10 +229,13 @@ async function runExample(file: string, block: Block, expectations: Block[], rew
   // In a compile region, a module that checks must also be valid wasm, and
   // its `test` blocks must pass: valid is not yet right.
   const twin = expectations.find(e => (e.lang === 'ents' || e.lang === 'wat') && e.meta === 'same-wasm')
+  // A plain wat block shows part of the module; a wat same-wasm block is all of it
+  const shown = expectations.filter(e => e.lang === 'wat' && e.meta !== 'same-wasm')
   const compiles = rule === 'Module' && !errorBlock && !hasSourceImport(parsed.module as AST.Module)
-  if (!twin && !(block.compile && compiles)) return null
+  if (!twin && shown.length === 0 && !(block.compile && compiles)) return null
   const wat = watOfSource(block.content)
   const wasm = await wasmOfWat(wat, `${file}:${block.line}`)
+  for (const exp of shown) expectWat(wat, exp.content, `${file}:${exp.line}`)
   if (block.compile && (parsed.module as AST.Module).decls.some(d => d.kind === 'TestDecl')) {
     const { ran, failed } = await runTestsOfSource(block.content)
     expect(ran).not.toEqual([])
@@ -232,6 +251,131 @@ async function runExample(file: string, block: Block, expectations: Block[], rew
     }
   }
   return wasm
+}
+
+// A `wat` block after a source shows part of what it compiles to: some of
+// the module's top-level forms, each of which must be one of the compiled
+// module's. A `(func $name ...)` is compared with the compiled function of
+// that name, whole, token for token: strings, names and numbers exactly.
+// Whitespace and comments (`;; ...` and `(; ... ;)`, nested) don't count,
+// nor does the source offset in the name of a compiler's local or label
+// (`$__for_ptr_169`), which an edit above the example moves: those are
+// compared by the order their offsets first appear in. The WAT is this
+// compiler's text, unoptimized: another implementation can skip it.
+type Form = { tokens: string[]; text: string }
+
+// The tokens of WAT text: `(`, `)`, a string as written, and every other
+// word (a keyword, a name, a number). Tokens are separated by whitespace,
+// a comment or a parenthesis, as the text format requires.
+function watTokens(wat: string): { token: string; at: number }[] {
+  const tokens: { token: string; at: number }[] = []
+  const line = (at: number) => wat.slice(0, at).split('\n').length
+  let i = 0
+  let joined = false // the last token was a word or a string, which needs a separator before the next
+  while (i < wat.length) {
+    const c = wat[i]
+    if (/\s/.test(c)) {
+      i++
+      joined = false
+    } else if (wat.startsWith(';;', i)) {
+      const end = wat.indexOf('\n', i)
+      i = end < 0 ? wat.length : end
+      joined = false
+    } else if (wat.startsWith('(;', i)) {
+      let depth = 0
+      const start = i
+      do {
+        if (wat.startsWith('(;', i)) {
+          depth++
+          i += 2
+        } else if (wat.startsWith(';)', i)) {
+          depth--
+          i += 2
+        } else if (i >= wat.length) {
+          throw new Error(`line ${line(start)}: a (; comment that never ends`)
+        } else i++
+      } while (depth > 0)
+      joined = false
+    } else if (c === '(' || c === ')') {
+      tokens.push({ token: c, at: i++ })
+      joined = false
+    } else {
+      if (joined) throw new Error(`line ${line(i)}: ${tokens[tokens.length - 1].token} and what follows it need a space between them`)
+      const start = i
+      if (c === '"') {
+        i++
+        while (i < wat.length && wat[i] !== '"') i += wat[i] === '\\' ? 2 : 1
+        if (i >= wat.length) throw new Error(`line ${line(start)}: a string that never ends`)
+        i++
+      } else {
+        while (i < wat.length && !/[\s()";]/.test(wat[i])) i++
+        if (i === start) throw new Error(`line ${line(i)}: ${c} starts no token`)
+      }
+      tokens.push({ token: wat.slice(start, i), at: start })
+      joined = true
+    }
+  }
+  return tokens
+}
+
+// The forms at a depth: the module's (1) or a block's own (0).
+function watForms(wat: string, depth: number): Form[] {
+  const forms: Form[] = []
+  let level = 0
+  let current: string[] = []
+  let start = 0
+  for (const { token, at } of watTokens(wat)) {
+    if (token === '(' && level++ === depth) {
+      current = []
+      start = at
+    }
+    if (level > depth) current.push(token)
+    else if (level === 0 && token !== ')') throw new Error(`${token} stands outside any form: write the WAT folded, as (i32.add a b)`)
+    if (token === ')' && --level === depth) forms.push({ tokens: current, text: wat.slice(start, at + 1) })
+    if (level < 0) throw new Error(`unbalanced parentheses in:\n${wat}`)
+  }
+  if (level !== 0) throw new Error(`unbalanced parentheses in:\n${wat}`)
+  return forms
+}
+
+// A form's tokens, the offsets in the compiler's names numbered by the order
+// they first appear in. The number follows a space, which no name holds, so
+// a name written with that number is not taken for one.
+function normalWat(tokens: string[]): string[] {
+  const offsets = new Map<string, number>()
+  return tokens.map(t => {
+    const name = /^(\$__.*_)(\d+)$/.exec(t)
+    if (!name) return t
+    if (!offsets.has(name[2])) offsets.set(name[2], offsets.size)
+    return `${name[1]} ${offsets.get(name[2])}`
+  })
+}
+
+const sameForm = (a: Form, b: Form) => Bun.deepEquals(normalWat(a.tokens), normalWat(b.tokens))
+const funcName = (form: Form) => (form.tokens[1] === 'func' ? form.tokens[2] : undefined)
+
+function expectWat(compiled: string, shown: string, where: string) {
+  const forms = watForms(compiled, 1)
+  let wanted: Form[]
+  try {
+    wanted = watForms(shown, 0)
+  } catch (error) {
+    throw new Error(`${where}: ${(error as Error).message}`)
+  }
+  if (wanted.length === 0) throw new Error(`${where}: the wat block shows no form`)
+  const names = wanted.map(funcName).filter(Boolean)
+  const twice = names.find((n, i) => names.indexOf(n) !== i)
+  if (twice) throw new Error(`${where}: the wat block shows func ${twice} twice`)
+  for (const form of wanted) {
+    const name = funcName(form)
+    const actual = name ? forms.find(f => funcName(f) === name) : forms.find(f => sameForm(f, form))
+    if (!actual) {
+      throw new Error(`${where}: the compiled module has no ${name ? `func ${name}` : 'form'} like\n${form.text}\nIt is:\n${compiled}`)
+    }
+    if (!sameForm(actual, form)) {
+      throw new Error(`${where}: func ${name} is not what the compiler writes, which is:\n${actual.text}`)
+    }
+  }
 }
 
 // The source blocks of a section, each with the expectation blocks that
@@ -351,6 +495,73 @@ describe('the spec runner', () => {
     expect((await pair(ONE, ONE))[0]).not.toBeNull()
     // Two modules of the same length that differ in one byte
     await expect(pair(ONE, TWO)).rejects.toThrow('compile to different modules')
+  })
+
+  test('a wat block must be what the source compiles to, whatever its layout and local names', async () => {
+    const shown = (source: string, wat: string) =>
+      run(doc('<!-- spec:begin -->', module(source), `${fence}wat\n${wat}\n${fence}`, '<!-- spec:end -->'))
+    const source = 'export func f(a: u32, b: u32) -> u32 => a / b'
+    // Laid out otherwise, and with a comment
+    expect((await shown(source, '(func $f (param $a i32)\n  (param $b i32) (result i32) ;; a / b\n  (i32.div_u\n    (local.get $a) (local.get $b)))'))[0]).not.toBeNull()
+    expect((await shown(source, '(export "f" (func $f))'))[0]).not.toBeNull()
+    // The offset in a compiler's local may be another, but a name of the program's is as written
+    const loop = 'func f(s: []u8) -> u32 {\n  let n: u32 = 0\n  for x in s { n += x }\n  return n\n}'
+    const compiled = watOfSource(loop)
+    const func = compiled.slice(compiled.indexOf('(func $f'), compiled.lastIndexOf('\n)'))
+    expect(func).toContain('$__for_left_')
+    expect((await shown(loop, func.replace(/(__for_\w+_)\d+/g, '$1' + '7')))[0]).not.toBeNull()
+    await expect(shown(loop, func.replaceAll('$n', '$m'))).rejects.toThrow('func $f is not what the compiler writes')
+    await expect(shown(loop, func.replaceAll('__for_left', '__for_right'))).rejects.toThrow('func $f is not what the compiler writes')
+    // A block that shows nothing, or instructions outside a form, checks nothing
+    await expect(shown(source, ';; nothing')).rejects.toThrow('the wat block shows no form')
+    await expect(shown(source, 'local.get $a\nlocal.get $b\ni32.div_u')).rejects.toThrow('stands outside any form')
+    // Another instruction, the parameters renamed or swapped, a function or a form it does not have
+    await expect(shown(source, '(func $f (param $x i32) (param $y i32) (result i32) (i32.div_u (local.get $x) (local.get $y)))')).rejects.toThrow('func $f is not what the compiler writes')
+    await expect(shown(source, '(func $f (param $a i32) (param $b i32) (result i32) (i32.div_s (local.get $a) (local.get $b)))')).rejects.toThrow('func $f is not what the compiler writes')
+    await expect(shown(source, '(func $f (param $a i32) (param $b i32) (result i32) (i32.div_u (local.get $b) (local.get $a)))')).rejects.toThrow('func $f is not what the compiler writes')
+    await expect(shown(source, '(func $g (result i32) (i32.const 0))')).rejects.toThrow('has no func $g')
+    await expect(shown(source, '(export "g" (func $f))')).rejects.toThrow('has no form')
+  })
+
+  test('a wat block is read as the text format reads it: comments, strings and separators', async () => {
+    const shown = (source: string, wat: string) =>
+      run(doc('<!-- spec:begin -->', module(source), `${fence}wat\n${wat}\n${fence}`, '<!-- spec:end -->'))
+    const one = 'export func f() -> i32 => 1'
+    // A block comment, nested, is a comment; a line comment inside it ends nothing
+    expect((await shown(one, '(func $f (result i32) (; a (; nested ;) note ;) (i32.const 1))'))[0]).not.toBeNull()
+    await expect(shown(one, '(func $f (result i32) (;; note\n  i32.const 1 ;;) (i32.const 2\n))')).rejects.toThrow('func $f is not what the compiler writes')
+    await expect(shown(one, '(func $f (result i32) (; open (i32.const 1))')).rejects.toThrow('a (; comment that never ends')
+    // A string is compared byte for byte, spaces too, and so is a name in it
+    const data = 'data d = "a ( b"\nexport func f() -> u32 => d.len'
+    expect((await shown(data, '(data (i32.const 8) "a ( b")'))[0]).not.toBeNull()
+    await expect(shown(data, '(data (i32.const 8) "a (b")')).rejects.toThrow('has no form')
+    await expect(shown(one, '(export "F" (func $f))')).rejects.toThrow('has no form')
+    // Tokens need a separator; a function is shown once; a name the compiler numbers is not written
+    await expect(shown(one, '(func $f (result i32) (i32.const;1))')).rejects.toThrow('need a space between them')
+    await expect(shown(one, '(func $f (result i32) (i32.const 1))\n(func $f (result i32) (i32.const 1))')).rejects.toThrow('shows func $f twice')
+    const loop = 'func f(s: []u8) -> u32 {\n  let n: u32 = 0\n  for x in s { n += x }\n  return n\n}'
+    const compiled = watOfSource(loop)
+    const func = compiled.slice(compiled.indexOf('(func $f'), compiled.lastIndexOf('\n)'))
+    const offset = /\$__for_ptr_(\d+)/.exec(func)?.[1]
+    await expect(shown(loop, func.replaceAll(`$__for_ptr_${offset}`, '$__for_ptr_#0'))).rejects.toThrow('func $f is not what the compiler writes')
+  })
+
+  test('a fence with a space before its language is an error, not a block no case reads', () => {
+    expect(() => readSpec(doc('<!-- spec:begin -->', module(ONE), `${fence} wat\n(func $f)\n${fence}`, '<!-- spec:end -->'), true)).toThrow('write the language right after the fence: ```wat')
+  })
+
+  test('an expectation with no example before it under its heading is an error', () => {
+    for (const lang of ['wat', 'errors', 'json ast', 'ents same-wasm']) {
+      const md = doc('<!-- spec:begin -->', module(ONE), '## Next', `${fence}${lang}\nx\n${fence}`, '<!-- spec:end -->')
+      expect(() => readSpec(md, true)).toThrow(`a ${lang.split(' ')[0]} block with no example before it under its heading`)
+    }
+    // A block of prose, such as a shell command, needs no example
+    expect(() => readSpec(doc('<!-- spec:begin -->', `${fence}sh\nls\n${fence}`, module(ONE), '<!-- spec:end -->'), true)).not.toThrow()
+  })
+
+  test('a known bug has no wat block, which its failing example would leave unchecked', async () => {
+    const md = doc('<!-- spec:begin -->', module(ONE, 'known-bug=#7'), `${fence}wat\n(func $f (result i32) (i32.const 2))\n${fence}`, '<!-- spec:end -->')
+    await expect(run(md)).rejects.toThrow("a known bug's example has no wat block")
   })
 
   test('same-wasm also checks a module written in WAT', async () => {
