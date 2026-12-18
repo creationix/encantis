@@ -46,6 +46,8 @@ Most constructs are one instruction. The rest fall into three kinds, marked in t
 | `+` `-` `*` `/` `<<` `==` `<` ... on 32 or 64 bits or floats | one instruction | one |
 | widening to 64 bits, `f32` → `f64` | `i64.extend_i32_s`/`_u`, `f64.promote_f32` | one |
 | `p.x` through a pointer | a load with `offset=` | one |
+| `x to T`: wrap, convert or demote | `i32.wrap_i64`, `f64.convert_i32_s`, `f32.demote_f64` ..., or nothing | one |
+| `x asbits T`, `x within T` | `iNN.reinterpret_fNN` ..., `iNN.trunc_sat_fNN_s` ... | one |
 | `sqrt` `floor` `clz` `popcnt` ..., float `min` `max` `abs` | one instruction | one |
 | arithmetic on `u8` `i8` `u16` `i16`, and `as` to one (`a as u8` from an `i8`) | the instruction, then `i32.and` or `i32.extend8_s` where read | several |
 | integer `min` `max` `abs` | a `select` on a comparison | several |
@@ -59,7 +61,7 @@ Most constructs are one instruction. The rest fall into three kinds, marked in t
 | an `if let` chain with no `else` that names every variant | `(else (unreachable))` at its end | check |
 | `d[..] = s`, `d[a..b] = v` | a bounds check, then `memory.copy` or `memory.fill` | check |
 | integer `/` and `%` | `div`/`rem`, which trap on 0 | check |
-| `f to i32` | `i32.trunc_f64_s`, which traps on NaN or out of range | check |
+| `f to i32`, a float to an integer | `i32.trunc_f64_s`, which traps on NaN or out of range | check |
 | `assert c` | `(if (i32.eqz c) (then (unreachable)))` | check |
 | an export that takes a pointer or slice | an `%entry` function that checks it once | check |
 | an import that returns a pointer or slice | a function around the import that checks what it gives | check |
@@ -284,10 +286,23 @@ One mask for two additions. In `below` the sum is masked before the comparison r
 
 ## Conversions
 
-A widening that loses nothing is implicit, and costs at most one instruction: nothing between integers that both fit in 32 bits, `i64.extend_i32_s` or `_u` to 64 bits, `f64.promote_f32` from `f32`.
+Encantis has four conversion keywords, all reserved, and each names a family of wasm instructions ([Explicit Casts](../docs/encantis.md#explicit-casts), [11.2](../docs/encantis.md#112-explicit-cast-instructions)):
+
+| Form | wasm | What it does |
+|---|---|---|
+| implicit, or `x as T` | nothing, `i64.extend_i32_s`/`_u`, `f64.promote_f32`; or `i32.and`/`i32.extend8_s` where a narrow view is read | free: a conversion that loses nothing, or a view of the same register (`i32` ↔ `u32`, `u32` → `u8`, a pointer ↔ `u32`, `bool` → an integer) |
+| `x to T` | whatever the pair needs: `i32.wrap_i64`, `fNN.convert_iNN_s`/`_u`, `iNN.trunc_fNN_s`/`_u`, `f32.demote_f64`, or nothing | the value conversion: it may drop high bits, round, or trap |
+| `x asbits T` | `iNN.reinterpret_fNN`, `fNN.reinterpret_iNN` | the same bits as the other kind of number of the same width |
+| `x within T` | `iNN.trunc_sat_fNN_s`/`_u` | a float to a 32- or 64-bit integer, toward zero, saturating at the limits, NaN to 0 |
+
+### Implicit and `as`: free
+
+A widening that loses nothing is implicit: nothing between integers that both fit in 32 bits, `i64.extend_i32_s` or `_u` to 64 bits, `f64.promote_f32` from `f32`. `as` promises the same, or a view of the same register. A view to a narrow type is normalized where it's read, as any narrow value is. Writing `as` can also steer an operation: `a as u64 * b` multiplies in 64 bits.
 
 ```ents
 export func widen(a: u8, b: u32, c: i32, d: f32) -> (u32, u64, i64, f64) => (a, b, c, d)
+export func views(a: i32, b: u32, c: i8, ok: bool) -> (u32, u8, u8, u32) => (a as u32, b as u8, c as u8, ok as u32)
+export func product(a: u32, b: u32) -> u64 => a as u64 * b
 ```
 
 ```wat
@@ -296,41 +311,92 @@ export func widen(a: u8, b: u32, c: i32, d: f32) -> (u32, u64, i64, f64) => (a, 
   (i64.extend_i32_u (local.get $b))
   (i64.extend_i32_s (local.get $c))
   (f64.promote_f32 (local.get $d)))
+(func $views (param $a i32) (param $b i32) (param $c i32) (param $ok i32) (result i32 i32 i32 i32)
+  (local.get $a)
+  (i32.and (local.get $b) (i32.const 255))
+  (i32.and (local.get $c) (i32.const 255))
+  (local.get $ok))
+(func $product (param $a i32) (param $b i32) (result i64)
+  (i64.mul (i64.extend_i32_u (local.get $a)) (i64.extend_i32_u (local.get $b))))
 ```
 
-<!-- spec:end -->
+`as` never changes what kind of number a value is and never drops bits between registers. Where it would, the error names the word: `x as f64` on an `i32` is `changes the kind of number: write x to f64`, and `x as u32` on a `u64` is `drops its high 32 bits: write x to u32`.
 
-<!-- verify after #594 -->
+### `to`: the value conversion
 
-Every other conversion is written, and the word says which family of wasm instructions it may be ([#594](https://github.com/creationix/encantis/issues/594)):
-
-| Form | wasm | What it does |
-|---|---|---|
-| implicit | nothing, `i64.extend_i32_s`/`_u`, `f64.promote_f32` | the target holds every value of the source, of the same kind |
-| `x as T` | the same as implicit, or nothing | anything implicit does, plus a view of the same register: `i32` ↔ `u32`, `i64` ↔ `u64`, `u32` → `u8` (normalized where read), a pointer ↔ `u32`, `bool` → an integer |
-| `x to T` | whatever the pair needs: `i32.wrap_i64`, `f32`/`f64.convert_i32`/`i64_s`/`_u`, `i32`/`i64.trunc_f32`/`f64_s`/`_u`, `f32.demote_f64`, or nothing | the value conversion: may drop high bits, round, or trap |
-| `x bits T` | `i32`/`i64.reinterpret_f32`/`f64`, `f32`/`f64.reinterpret_i32`/`i64` | the same bits as another kind of the same width |
-| `x clamp T` | `i32`/`i64.trunc_sat_f32`/`f64_s`/`_u` | float to `i32`, `u32`, `i64` or `u64`, toward zero, saturating, NaN to 0 |
+`to` wraps, converts, truncates or demotes, as the type pair needs. A float to an integer truncates toward zero and traps on NaN or a value out of range ([9.7](../docs/encantis.md#97-traps)). To a narrow integer it is the 32-bit instruction, then the narrow view.
 
 ```ents
-func examples(big: u64, n: i32, f: f64, d: f64, u: u64) {
-  let low = big to u32       // i32.wrap_i64
-  let x = n to f64           // f64.convert_i32_s
-  let i = f to i32           // i32.trunc_f64_s: traps on NaN or out of range
-  let s = d to f32           // f32.demote_f64
-  let raw = f bits u64       // i64.reinterpret_f64
-  let back = u bits f64      // f64.reinterpret_i64
-  let c = f clamp i32        // i32.trunc_sat_f64_s: never traps
-  let b = n as u32           // nothing: the same bits
-  let w = n to i64           // i64.extend_i32_s: to does what as would, too
+export func wrap(big: u64) -> (u32, u8) => (big to u32, big to u8)
+export func convert(n: i32, m: u64) -> (f64, f32) => (n to f64, m to f32)
+export func truncate(f: f64, g: f32) -> (i32, u64, u8) => (f to i32, g to u64, f to u8)
+export func demote(d: f64) -> f32 => d to f32
+```
+
+```wat
+(func $wrap (param $big i64) (result i32 i32)
+  (i32.wrap_i64 (local.get $big))
+  (i32.and (i32.wrap_i64 (local.get $big)) (i32.const 255)))
+(func $convert (param $n i32) (param $m i64) (result f64 f32)
+  (f64.convert_i32_s (local.get $n))
+  (f32.convert_i64_u (local.get $m)))
+(func $truncate (param $f f64) (param $g f32) (result i32 i64 i32)
+  (i32.trunc_f64_s (local.get $f))
+  (i64.trunc_f32_u (local.get $g))
+  (i32.and (i32.trunc_f64_u (local.get $f)) (i32.const 255)))
+(func $demote (param $d f64) (result f32)
+  (f32.demote_f64 (local.get $d)))
+```
+
+`to` means "may cost an instruction", not "must". Where the pair needs nothing, or only what `as` would do, `to` does that, so a generic stays valid across its class: here the `u32` instance wraps and the `u64` instance is nothing.
+
+```ents
+func narrow(comptime T: int, x: u64) -> T => x to T
+
+export func to32(x: u64) -> u32 => narrow(u32, x)
+export func to64(x: u64) -> u64 => narrow(u64, x)
+```
+
+```wat
+(func $narrow<u32> (param $x i64) (result i32)
+  (i32.wrap_i64 (local.get $x)))
+(func $narrow<u64> (param $x i64) (result i64)
+  (local.get $x))
+```
+
+### `asbits` and `within`
+
+`asbits` reads a float's bits as an integer of the same width, or back: one `reinterpret`. `within` truncates a float to a 32- or 64-bit integer and saturates instead of trapping: one `trunc_sat`. wasm has no saturating conversion to 8 or 16 bits, so `x within u8` is an error. Saturate to 32 bits, then clamp with `min`, and the `as` after it is a free view:
+
+```ents
+export func bits(f: f64, u: u32) -> (u64, f32) => (f asbits u64, u asbits f32)
+export func saturate(f: f64, g: f32) -> (i32, u64) => (f within i32, g within u64)
+export func byte(x: f64) -> u8 => min(x within u32, 255) as u8
+
+test "within saturates" {
+  assert byte(300.0) == 255
+  assert byte(-5.0) == 0
+  assert saturate(1.0e30, -1.0:f32).0 == 2147483647
 }
 ```
 
-The rule: implicit and `as` never change what kind of number a value is and never lose bits between registers, so `as` is always free or one safe extend. Everything that may do more (drop bits, round, trap, saturate, reinterpret) has a word. So `n as f64` is an error that says `write n to f64`, and `x as u32` from a `u64` says `write x to u32`.
+```wat
+(func $bits (param $f f64) (param $u i32) (result i64 f32)
+  (i64.reinterpret_f64 (local.get $f))
+  (f32.reinterpret_i32 (local.get $u)))
+(func $saturate (param $f f64) (param $g f32) (result i32 i64)
+  (i32.trunc_sat_f64_s (local.get $f))
+  (i64.trunc_sat_f32_u (local.get $g)))
+(func $byte (param $x f64) (result i32)
+  (local $__min_0_196 i32)
+  (i32.and
+    (select (local.tee $__min_0_196 (i32.trunc_sat_f64_u (local.get $x)))
+            (i32.const 255)
+            (i32.lt_u (local.get $__min_0_196) (i32.const 255)))
+    (i32.const 255)))
+```
 
-`to` means "may cost an instruction", not "must": where the pair needs none, or only what `as` would do, `to` does that. This keeps a generic valid across its class. In `func narrow(comptime T: int, x: u64) -> T => x to T`, the `u32` instance wraps and the `u64` instance is nothing. A generic's `x as T` is accepted only where it's free for every type of the class. `clamp` to an 8- or 16-bit type is refused: wasm has no instruction for it.
-
-<!-- spec:begin compile -->
+The result of `byte` is masked once more where it's returned, as any narrow value is, though the `select` already keeps it below 256.
 
 ## Control flow
 
@@ -968,7 +1034,7 @@ func digit(v: u32) -> u8 => '0' + v % 10
 
 <!-- spec:end -->
 
-The idiom passes over the examples and the library ([#573](https://github.com/creationix/encantis/pull/573), [#587](https://github.com/creationix/encantis/pull/587), [#588](https://github.com/creationix/encantis/pull/588), not merged yet; their casts will become `to` with #594) found more of these. Some cost the same, and some are smaller or faster because the higher-level form says more:
+The idiom passes over the examples and the library ([#573](https://github.com/creationix/encantis/pull/573), [#587](https://github.com/creationix/encantis/pull/587), [#588](https://github.com/creationix/encantis/pull/588), not merged yet; written before the conversion keywords, so a cast there that converts is a `to` now) found more of these. Some cost the same, and some are smaller or faster because the higher-level form says more:
 
 | Before | After | What changes |
 |---|---|---|
@@ -1005,14 +1071,14 @@ The other direction: every instruction family of WebAssembly 2.0, and how to wri
 |---|---|
 | `i64.extend_i32_s` `_u` | implicit widening to 64 bits |
 | `f64.promote_f32` | implicit widening of `f32` |
-| `i32.wrap_i64` | `x to u32` (`x as u32` before [#594](https://github.com/creationix/encantis/issues/594)); also `clz`, `ctz` and `popcnt` of a 64-bit integer, whose `u8` count is wrapped |
-| `fNN.convert_iNN_s` `_u` | `n to f64` (`n as f64` before #594) |
-| `iNN.trunc_fNN_s` `_u` | `f to i32` (`f as i32` before #594) |
-| `f32.demote_f64` | `d to f32` (`d as f32` before #594) |
-| `iNN.reinterpret_fNN`, `fNN.reinterpret_iNN` | `f bits u64` once #594 is in; until then only inside an enum's slots |
-| `iNN.trunc_sat_fNN_s` `_u` | `f clamp i32` once #594 is in; **not reachable** until then |
+| `i32.wrap_i64` | `x to u32` ([Conversions](#conversions)); also `clz`, `ctz` and `popcnt` of a 64-bit integer, whose `u8` count is wrapped |
+| `fNN.convert_iNN_s` `_u` | `n to f64` |
+| `iNN.trunc_fNN_s` `_u` | `f to i32` |
+| `f32.demote_f64` | `d to f32` |
+| `iNN.reinterpret_fNN`, `fNN.reinterpret_iNN` | `f asbits u64`, `u asbits f32`; also an enum's slots |
+| `iNN.trunc_sat_fNN_s` `_u` | `f within i32`, to 32- or 64-bit integers only |
 | `i32.extend8_s` `i32.extend16_s` | normalizing an `i8` or `i16`, where it's read |
-| `i64.extend8_s` `extend16_s` `extend32_s` | **not reachable**: an `i8` widens to `i64` as `i32.extend8_s`, then `i64.extend_i32_s` |
+| `i64.extend8_s` `extend16_s` `extend32_s` | **not reachable yet**: an `i8` widens to `i64` as `i32.extend8_s`, then `i64.extend_i32_s`. Fused forms are decided and coming ([#597](https://github.com/creationix/encantis/issues/597)) |
 
 ### Memory
 
@@ -1020,7 +1086,7 @@ The other direction: every instruction family of WebAssembly 2.0, and how to wri
 |---|---|
 | `i32.load` `i64.load` `f32.load` `f64.load` and their stores | `p.*`, `p.x`, `p[i]`, and assignments to them |
 | `i32.load8_s` `_u`, `i32.load16_s` `_u`, `i32.store8` `store16` | an `i8`, `u8`, `bool`, `i16` or `u16` in memory |
-| `i64.load8_s` ... `i64.load32_u`, `i64.store8` `store16` `store32` | **not reachable**: a byte read into a `u64` is `i32.load8_u` then `i64.extend_i32_u` |
+| `i64.load8_s` ... `i64.load32_u`, `i64.store8` `store16` `store32` | **not reachable yet**: a byte read into a `u64` is `i32.load8_u` then `i64.extend_i32_u`. Fused forms are decided and coming ([#597](https://github.com/creationix/encantis/issues/597)) |
 | `offset=` | a field's offset, and a constant one inside an element |
 | `align=` | always the natural alignment, which is only a hint |
 | `memory.copy` | `d[a..b] = s[c..e]`, `d[..] = s` |
