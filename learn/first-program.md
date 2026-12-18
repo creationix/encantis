@@ -80,9 +80,7 @@ $ encantis test vowels.ents
 
 The `test` block lives next to the code it tests. `encantis test` compiles it with the module and runs it. A normal build leaves it out.
 
-## What it became
-
-`encantis compile` prints the module as WebAssembly text:
+**What it became.** `encantis compile` prints the module as WebAssembly text:
 
 ```sh
 encantis compile vowels.ents
@@ -90,23 +88,26 @@ encantis compile vowels.ents
 
 ```wat
 (func $vowels (param $text_ptr i32) (param $text_len i32) (result i32)
-  (local $c i32)
-  (local $__for_ptr_169 i32)
-  (local $__for_left_169 i32)
   (local $n i32)
+  (local $c i32)
+  (local $__for_ptr_181 i32)
+  (local $__for_left_181 i32)
+  (local.set $n (i32.const 0))
   (local.get $text_ptr) (local.get $text_len)
-  (local.set $__for_left_169)
-  (local.set $__for_ptr_169)
+  (local.set $__for_left_181)
+  (local.set $__for_ptr_181)
   (block $break
     (loop $next
-      (br_if $break (i32.eqz (local.get $__for_left_169)))
-      (local.set $c (i32.load8_u (local.get $__for_ptr_169)))
-      (if (call $is_vowel (local.get $c))
-        (then (local.set $n (i32.add (local.get $n) (i32.const 1)))))
-      (local.set $__for_ptr_169 (i32.add (local.get $__for_ptr_169) (i32.const 1)))
-      (local.set $__for_left_169 (i32.sub (local.get $__for_left_169) (i32.const 1)))
+      (br_if $break (i32.eqz (local.get $__for_left_181)))
+      (local.set $c (i32.load8_u (local.get $__for_ptr_181)))
+      (block $continue
+        (if (call $is_vowel (local.get $c))
+          (then (local.set $n (i32.add (local.get $n) (i32.const 1))))))
+      (local.set $__for_ptr_181 (i32.add (local.get $__for_ptr_181) (i32.const 1)))
+      (local.set $__for_left_181 (i32.sub (local.get $__for_left_181) (i32.const 1)))
       (br $next)))
-  (local.get $n))
+  (local.get $n) (return)
+  (unreachable))
 (func $vowels%entry (param i32) (param i32) (result i32)
   (if (i32.or
         (i32.and (i32.eqz (local.get 0)) (i32.ne (local.get 1) (i32.const 0)))

@@ -86,12 +86,24 @@ function readSpec(md: string, regionsOnly: boolean): Section[] {
     offset = lineEnd
   })
   if (region) throw new Error(`line ${region.line}: spec:begin without a spec:end`)
+  // An expectation says what the source before it, under its heading, does:
+  // one with no source there would be checked against nothing.
+  for (const section of sections) {
+    const orphan = section.blocks.find((b, i) => isExpectation(b) && !section.blocks.slice(0, i).some(isSource))
+    if (orphan) throw new Error(`line ${orphan.line}: a ${orphan.lang} block with no example before it under its heading`)
+  }
   return sections.filter(s => s.blocks.length > 0)
 }
 
 // An `ents` block is a source, unless it says what the source before it must
 // compile to.
-const isSource = (block: Block) => block.lang === 'ents' && block.meta !== 'same-wasm'
+function isSource(block: Block): boolean {
+  return block.lang === 'ents' && block.meta !== 'same-wasm'
+}
+function isExpectation(block: Block): boolean {
+  return block.lang === 'errors' || block.lang === 'wat' || (block.lang === 'json' && block.meta.toLowerCase() === 'ast') ||
+    (block.lang === 'ents' && block.meta === 'same-wasm')
+}
 
 // The AST without source positions, so expectations survive edits elsewhere.
 // Byte strings show as text when they're valid UTF-8, and as hex otherwise.
@@ -171,6 +183,8 @@ type Rewrite = { start: number; end: number; text: string }
 // implementation runs it as any example.
 async function runCase(file: string, block: Block, expectations: Block[], rewrites: Rewrite[]): Promise<Uint8Array | null> {
   if (!block.knownBug) return runExample(file, block, expectations, rewrites)
+  // The WAT of an example that fails says nothing: a stale block would pass.
+  if (expectations.some(e => e.lang === 'wat')) throw new Error(`${file}:${block.line}: a known bug's example has no wat block`)
   try {
     await runExample(file, block, expectations, [])
   } catch {
@@ -239,10 +253,11 @@ async function runExample(file: string, block: Block, expectations: Block[], rew
 // A `wat` block after a source shows part of what it compiles to: some of
 // the module's top-level forms, each of which must be one of the compiled
 // module's. A `(func $name ...)` is compared with the compiled function of
-// that name, whole. Whitespace and `;;` comments don't count, nor do the
-// names of parameters and locals, which are compared by their place in the
-// function (`$__for_ptr_169` is named after a source offset). The WAT is
-// this compiler's text, unoptimized: another implementation can skip it.
+// that name, whole. Whitespace and `;;` comments don't count, nor does the
+// source offset in the name of a compiler's local or label
+// (`$__for_ptr_169`), which an edit above the example moves: those are
+// compared by the order their offsets first appear in. The WAT is this
+// compiler's text, unoptimized: another implementation can skip it.
 type Form = { tokens: string[]; text: string }
 
 function watForms(wat: string, depth: number): Form[] {
@@ -258,23 +273,23 @@ function watForms(wat: string, depth: number): Form[] {
       start = m.index
     }
     if (level > depth) current.push(token)
+    else if (level === 0 && token !== ')') throw new Error(`${token} stands outside any form: write the WAT folded, as (i32.add a b)`)
     if (token === ')' && --level === depth) forms.push({ tokens: current, text: wat.slice(start, m.index + 1) })
   }
   if (level !== 0) throw new Error(`unbalanced parentheses in:\n${wat}`)
   return forms
 }
 
-// A form's tokens as one line, a function's parameters and locals renamed by
-// their place.
+// A form's tokens as one line, the offsets in the compiler's names
+// numbered by the order they first appear in.
 function normalWat(tokens: string[]): string {
-  const names = new Map<string, string>()
-  tokens.forEach((t, i) => {
-    if (t.startsWith('$') && (tokens[i - 1] === 'param' || tokens[i - 1] === 'local') && tokens[i - 2] === '(') {
-      names.set(t, `$${names.size}`)
-    }
+  const offsets = new Map<string, number>()
+  const renamed = tokens.map(t => {
+    const name = /^(\$__.*_)(\d+)$/.exec(t)
+    if (!name) return t
+    if (!offsets.has(name[2])) offsets.set(name[2], offsets.size)
+    return `${name[1]}#${offsets.get(name[2])}`
   })
-  const renamed = tokens.map((t, i) =>
-    names.has(t) && /^(param|local|local\.(get|set|tee))$/.test(tokens[i - 1]) ? names.get(t) : t)
   return renamed.join(' ').replace(/\( /g, '(').replace(/ \)/g, ')')
 }
 
@@ -282,7 +297,14 @@ const funcName = (form: Form) => (form.tokens[1] === 'func' ? form.tokens[2] : u
 
 function expectWat(compiled: string, shown: string, where: string) {
   const forms = watForms(compiled, 1)
-  for (const form of watForms(shown, 0)) {
+  let wanted: Form[]
+  try {
+    wanted = watForms(shown, 0)
+  } catch (error) {
+    throw new Error(`${where}: ${(error as Error).message}`)
+  }
+  if (wanted.length === 0) throw new Error(`${where}: the wat block shows no form`)
+  for (const form of wanted) {
     const name = funcName(form)
     const actual = name ? forms.find(f => funcName(f) === name) : forms.find(f => normalWat(f.tokens) === normalWat(form.tokens))
     if (!actual) {
@@ -417,14 +439,40 @@ describe('the spec runner', () => {
     const shown = (source: string, wat: string) =>
       run(doc('<!-- spec:begin -->', module(source), `${fence}wat\n${wat}\n${fence}`, '<!-- spec:end -->'))
     const source = 'export func f(a: u32, b: u32) -> u32 => a / b'
-    // Laid out otherwise, with a comment, and its parameters named otherwise
-    expect((await shown(source, '(func $f (param $x i32)\n  (param $y i32) (result i32) ;; a / b\n  (i32.div_u\n    (local.get $x) (local.get $y)))'))[0]).not.toBeNull()
+    // Laid out otherwise, and with a comment
+    expect((await shown(source, '(func $f (param $a i32)\n  (param $b i32) (result i32) ;; a / b\n  (i32.div_u\n    (local.get $a) (local.get $b)))'))[0]).not.toBeNull()
     expect((await shown(source, '(export "f" (func $f))'))[0]).not.toBeNull()
-    // Another instruction, the parameters swapped, a function or a form it does not have
+    // The offset in a compiler's local may be another, but a name of the program's is as written
+    const loop = 'func f(s: []u8) -> u32 {\n  let n: u32 = 0\n  for x in s { n += x }\n  return n\n}'
+    const compiled = watOfSource(loop)
+    const func = compiled.slice(compiled.indexOf('(func $f'), compiled.lastIndexOf('\n)'))
+    expect(func).toContain('$__for_left_')
+    expect((await shown(loop, func.replace(/(__for_\w+_)\d+/g, '$1' + '7')))[0]).not.toBeNull()
+    await expect(shown(loop, func.replaceAll('$n', '$m'))).rejects.toThrow('func $f is not what the compiler writes')
+    await expect(shown(loop, func.replaceAll('__for_left', '__for_right'))).rejects.toThrow('func $f is not what the compiler writes')
+    // A block that shows nothing, or instructions outside a form, checks nothing
+    await expect(shown(source, ';; nothing')).rejects.toThrow('the wat block shows no form')
+    await expect(shown(source, 'local.get $a\nlocal.get $b\ni32.div_u')).rejects.toThrow('stands outside any form')
+    // Another instruction, the parameters renamed or swapped, a function or a form it does not have
+    await expect(shown(source, '(func $f (param $x i32) (param $y i32) (result i32) (i32.div_u (local.get $x) (local.get $y)))')).rejects.toThrow('func $f is not what the compiler writes')
     await expect(shown(source, '(func $f (param $a i32) (param $b i32) (result i32) (i32.div_s (local.get $a) (local.get $b)))')).rejects.toThrow('func $f is not what the compiler writes')
     await expect(shown(source, '(func $f (param $a i32) (param $b i32) (result i32) (i32.div_u (local.get $b) (local.get $a)))')).rejects.toThrow('func $f is not what the compiler writes')
     await expect(shown(source, '(func $g (result i32) (i32.const 0))')).rejects.toThrow('has no func $g')
     await expect(shown(source, '(export "g" (func $f))')).rejects.toThrow('has no form')
+  })
+
+  test('an expectation with no example before it under its heading is an error', () => {
+    for (const lang of ['wat', 'errors', 'json ast', 'ents same-wasm']) {
+      const md = doc('<!-- spec:begin -->', module(ONE), '## Next', `${fence}${lang}\nx\n${fence}`, '<!-- spec:end -->')
+      expect(() => readSpec(md, true)).toThrow(`a ${lang.split(' ')[0]} block with no example before it under its heading`)
+    }
+    // A block of prose, such as a shell command, needs no example
+    expect(() => readSpec(doc('<!-- spec:begin -->', `${fence}sh\nls\n${fence}`, module(ONE), '<!-- spec:end -->'), true)).not.toThrow()
+  })
+
+  test('a known bug has no wat block, which its failing example would leave unchecked', async () => {
+    const md = doc('<!-- spec:begin -->', module(ONE, 'known-bug=#7'), `${fence}wat\n(func $f (result i32) (i32.const 2))\n${fence}`, '<!-- spec:end -->')
+    await expect(run(md)).rejects.toThrow("a known bug's example has no wat block")
   })
 
   test('the reference has its Generics chapter in a compile region', async () => {

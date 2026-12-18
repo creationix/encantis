@@ -7,7 +7,7 @@ image: /site/share.png
 
 Encantis is designed from WebAssembly up. Each type is a few wasm values, each operator is one instruction or a short fixed sequence, and each statement is a structured block. This page maps one to the other, both ways. If you know wasm, it shows what each construct costs. If you don't, it's a tour of wasm through a language that writes it for you.
 
-Each example is a module, followed by the WebAssembly text (WAT) that `encantis compile` prints for it: unoptimized, trimmed to the functions that matter, and re-indented. The site compiles every example and checks that its WAT is what the compiler writes, so they stay true. A release build (`encantis wasm --release`) optimizes further. Names that start with `$__` are the compiler's own locals, numbered by where they are in the source.
+Each example is a module, followed by the WebAssembly text (WAT) that `encantis compile` prints for it: unoptimized, trimmed to the functions that matter, and re-indented. The spec tests (`bun test spec`) compile every example and check that its WAT is what the compiler writes, so the page stays true. A release build (`encantis wasm --release`) optimizes further. Names that start with `$__` are the compiler's own locals, numbered by where they are in the source.
 
 ## Two ways in
 
@@ -36,7 +36,8 @@ Most constructs are one instruction. The rest fall into three kinds, marked in t
 |---|---|---|
 | a struct, tuple or `[N]T` in a variable, `p.x` of one | one local per field, `local.get` | free |
 | widening an integer of up to 32 bits to another | nothing | free |
-| `x as T`: a sign change, a pointer ↔ `u32`, a `bool` → integer | nothing | free |
+| `x as T`: a sign change at 32 or 64 bits (`i32` ↔ `u32`), a pointer ↔ `u32`, a `bool` → integer | nothing | free |
+| a range of `data` with constant bounds, `digits[0..5]` | two constants | free |
 | `def`, `sizeof(T)` | a constant | free |
 | a type view `p.u32`, `view(T, p)` | nothing: the same address | free |
 | `x.f(a)` | `call $f`, as `f(x, a)` | free |
@@ -46,19 +47,22 @@ Most constructs are one instruction. The rest fall into three kinds, marked in t
 | widening to 64 bits, `f32` → `f64` | `i64.extend_i32_s`/`_u`, `f64.promote_f32` | one |
 | `p.x` through a pointer | a load with `offset=` | one |
 | `sqrt` `floor` `clz` `popcnt` ..., float `min` `max` `abs` | one instruction | one |
-| arithmetic on `u8` `i8` `u16` `i16` | the instruction, then `i32.and` or `i32.extend8_s` where read | several |
+| arithmetic on `u8` `i8` `u16` `i16`, and `as` to one (`a as u8` from an `i8`) | the instruction, then `i32.and` or `i32.extend8_s` where read | several |
 | integer `min` `max` `abs` | a `select` on a comparison | several |
 | `&&` `\|\|`, an `if` that gives a value | `(if (result ...))` | several |
 | `u128` `u256` `u512` arithmetic | a call of a `$__w…` helper the compiler adds | several |
 | an enum value, `if let` on a variant | a tag and its slots; a tag comparison | several |
-| a range of a slice, `s[a..b]` | the new address and length, with the bounds | several |
+| a range of a `*[N]T` whose bounds are proven | the address, with a `select` that keeps an empty one from being 0, and the length | several |
 | `for x in s` | a loop that walks a pointer and counts down | several |
 | `s[i] ?? v`, `if let x = s[i]`, `&s[i]` | an `i32.lt_u` against the length and an `if` | check |
+| a range of a slice, `s[a..b] ?? t` | a `?[]T`: `a <= b` and `b <= len`, and an `if` | check |
+| an `if let` chain with no `else` that names every variant | `(else (unreachable))` at its end | check |
 | `d[..] = s`, `d[a..b] = v` | a bounds check, then `memory.copy` or `memory.fill` | check |
 | integer `/` and `%` | `div`/`rem`, which trap on 0 | check |
 | `f to i32` | `i32.trunc_f64_s`, which traps on NaN or out of range | check |
 | `assert c` | `(if (i32.eqz c) (then (unreachable)))` | check |
 | an export that takes a pointer or slice | an `%entry` function that checks it once | check |
+| an import that returns a pointer or slice | a function around the import that checks what it gives | check |
 
 ### What disappears
 
@@ -66,11 +70,11 @@ A struct in a variable has no memory and no pointer: its fields are locals, and 
 
 ### What takes several instructions
 
-wasm has no 8-bit add, no 128-bit numbers and no tagged unions, so Encantis writes them out. A `u8` sum is an `i32.add` and an `i32.and`, but only once for a whole expression. A `u128` is two `i64`s, added with a carry. An enum is a tag and slots, and matching a variant compares the tag. A range of a slice computes a new address and length. A `for` over a slice walks a pointer. None of these allocates or calls anything you didn't write, apart from the wide-integer helpers.
+wasm has no 8-bit add, no 128-bit numbers and no tagged unions, so Encantis writes them out. A `u8` sum is an `i32.add` and an `i32.and`, but only once for a whole expression. A `u128` is two `i64`s, added with a carry. An enum is a tag and slots, and matching a variant compares the tag. A range of a `*[N]T` whose bounds are proven computes an address and a length, and a `select` keeps the address of an empty range from being 0, which would read as none. A `for` over a slice walks a pointer. None of these allocates or calls anything you didn't write, apart from the wide-integer helpers.
 
 ### What adds a check
 
-A check is in the source as something you can see. An index the compiler can't prove gives an optional (`s[i] ?? 0`, `if let`), so the `i32.lt_u` is where you wrote `??`. A range copy or fill checks its bounds before it writes. Integer division and a float-to-integer `to` trap on bad input, because wasm's instructions do. An exported function checks pointers from the host once, where they come in.
+A check is in the source as something you can see. An index or a range the compiler can't prove gives an optional (`s[i] ?? 0`, `s[a..b] ?? s`, `if let`), so the test is where you wrote `??`. A range copy or fill checks its bounds before it writes. Integer division and a float-to-integer `to` trap on bad input, because wasm's instructions do. An `if let` chain that names every variant and has no `else` ends in `unreachable`, for a tag no variant has. Pointers and slices from the host are checked once, where they come in: an export's parameters, and an import's result.
 
 ## Types are wasm values
 
@@ -358,6 +362,7 @@ export func at_least(x: u32, lo: u32) -> u32 {
 }
 
 export func both(a: bool, b: bool) -> bool => a && b
+export func either(a: bool, b: bool) -> bool => a || b
 ```
 
 ```wat
@@ -374,6 +379,25 @@ export func both(a: bool, b: bool) -> bool => a && b
   (unreachable))
 (func $both (param $a i32) (param $b i32) (result i32)
   (if (result i32) (local.get $a) (then (local.get $b)) (else (i32.const 0))))
+(func $either (param $a i32) (param $b i32) (result i32)
+  (if (result i32) (local.get $a) (then (i32.const 1)) (else (local.get $b))))
+```
+
+An `if let` chain that names every variant of an enum needs no `else`. wasm still needs one for an `if` with a result, and it's an `unreachable`, for a tag no variant has ([Variant Patterns](../docs/encantis.md#variant-patterns)):
+
+```ents
+enum Dir { Left, Right }
+
+export func step(d: Dir) -> i32 => if let Left = d { -1 } elif let Right = d { 1 }
+```
+
+```wat
+(func $step (param $d i32) (result i32)
+  (if (result i32) (i32.eq (local.get $d) (i32.const 0))
+    (then (i32.const -1))
+    (else (if (result i32) (i32.eq (local.get $d) (i32.const 1))
+      (then (i32.const 1))
+      (else (unreachable))))))
 ```
 
 A function body that ends in `return` is followed by an `unreachable` that never runs. A release build removes it.
@@ -597,6 +621,54 @@ func put(s: []mut u32, i: u32, v: u32) {
 
 A many-pointer `[*]T` has no length, and its index checks nothing: it's the raw `i32.add` and load.
 
+### Ranges
+
+A range is a new slice: the address of its first element and its length ([4.8](../docs/encantis.md#48-slicerange-syntax)). Of `data` with constant bounds, both are constants. Of a `*[N]T` with bounds the compiler proves, it is computed, with no check. Of a slice, the bounds are checked, and the range is a `?[]T` that `??` resolves:
+
+```ents
+data digits = "0123456789"
+
+func low() -> []u8 => digits[0..5]
+func tail(p: *[8]u8, a: u32#8) -> []u8 => p[a..8]
+func middle(s: []u8, a: u32, b: u32) -> []u8 => s[a..b] ?? s
+```
+
+```wat
+(func $low (result i32 i32)
+  (i32.const 8) (i32.const 5))
+(func $tail (param $p i32) (param $a i32) (result i32 i32)
+  (select (i32.const -1)
+          (i32.add (local.get $p) (local.get $a))
+          (i32.and (i32.eqz (i32.add (local.get $p) (local.get $a)))
+                   (i32.and (i32.eq (local.get $a) (i32.const 8)) (i32.ne (local.get $a) (i32.const 0)))))
+  (i32.sub (i32.const 8) (local.get $a)))
+(func $middle (param $s_ptr i32) (param $s_len i32) (param $a i32) (param $b i32) (result i32 i32)
+  (local $__coal_ptr_76 i32)
+  (local $__coal_len_76 i32)
+  (if (result i32 i32)
+      (i32.and (i32.le_u (local.get $a) (local.get $b)) (i32.le_u (local.get $b) (local.get $s_len)))
+    (then
+      (select (i32.const 8)
+              (select (i32.const -1)
+                      (i32.add (local.get $s_ptr) (local.get $a))
+                      (i32.and (i32.eqz (i32.add (local.get $s_ptr) (local.get $a)))
+                               (i32.and (i32.eq (local.get $a) (local.get $b)) (i32.ne (local.get $a) (i32.const 0)))))
+              (i32.eqz (i32.or (select (i32.const -1)
+                                       (i32.add (local.get $s_ptr) (local.get $a))
+                                       (i32.and (i32.eqz (i32.add (local.get $s_ptr) (local.get $a)))
+                                                (i32.and (i32.eq (local.get $a) (local.get $b)) (i32.ne (local.get $a) (i32.const 0)))))
+                               (i32.sub (local.get $b) (local.get $a)))))
+      (i32.sub (local.get $b) (local.get $a)))
+    (else (i32.const 0) (i32.const 0)))
+  (local.set $__coal_len_76)
+  (local.set $__coal_ptr_76)
+  (if (result i32 i32) (local.get $__coal_ptr_76)
+    (then (local.get $__coal_ptr_76) (local.get $__coal_len_76))
+    (else (local.get $s_ptr) (local.get $s_len))))
+```
+
+The `select`s are about address 0, which is none: an empty range that ends exactly at the top of memory would start at address 0 after wrapping, so it gets -1 instead, and a range of a slice that is present but empty at 0 gets 8. Most of the time neither fires, and a release build folds what it can.
+
 ### Copying and filling
 
 There's no `memcpy`: a range assignment is one. Copying a range is `memory.copy`, and filling one with a value is `memory.fill` (for bytes, or zeros of any type) or a loop. The bounds are checked first, and a range that doesn't fit traps before anything is written ([Filling and Copying](../docs/encantis.md#filling-and-copying)).
@@ -627,6 +699,31 @@ func clear(p: [*]mut u32, n: u32) { p[..n] = 0 }
 ```
 
 `copy` traps unless the two slices have the same length. `clear` counts `u32`s, so it fills `4 * n` bytes, and traps if that would pass 4 GiB.
+
+`memory.fill` writes one byte value, so filling `u32`s with anything but 0 is a loop that stores each one:
+
+```ents
+data words = mut [1:u32, 2, 3, 4]
+
+func fill(v: u32) { words[..] = v }
+```
+
+```wat
+(func $fill (param $v i32)
+  (local $__bulk_p_55 i32)
+  (local $__bulk_n_55 i32)
+  (local $__bulk_v_55 i32)
+  (local.set $__bulk_p_55 (i32.const 8))
+  (local.set $__bulk_n_55 (i32.const 4))
+  (local.set $__bulk_v_55 (local.get $v))
+  (block $__fill_55
+    (loop $__fill_next_55
+      (br_if $__fill_55 (i32.eqz (local.get $__bulk_n_55)))
+      (i32.store (local.get $__bulk_p_55) (local.get $__bulk_v_55))
+      (local.set $__bulk_p_55 (i32.add (local.get $__bulk_p_55) (i32.const 4)))
+      (local.set $__bulk_n_55 (i32.sub (local.get $__bulk_n_55) (i32.const 1)))
+      (br $__fill_next_55))))
+```
 
 ### Type views
 
@@ -764,20 +861,30 @@ The counts are `u8`s, so the `i64.ctz` is wrapped to the `i32` a `u8` lives in. 
 
 ## The module
 
-A program is one wasm module. Here's one with an import, a memory, two globals and two exports:
+A program is one wasm module. Here's one with three imports, a memory, three globals and three exports:
 
 ```ents
 import "env" "now" func now() -> f64
+import "env" "alloc" func alloc(n: u32) -> *mut u32
+import "env" "base" global base: u32
 
 export memory 2
 
 global calls: u32 = 0
+global sum: u128 = 0
 export global last: f64 = 0.0
 
 export func tick() -> u32 {
   calls += 1
+  sum += base
   last = now()
   return calls
+}
+
+export func cell() -> u32 {
+  let p = alloc(4)
+  p.* = base
+  return p.*
 }
 
 export func head(s: []u8) -> u8 => s[0] ?? 0
@@ -785,9 +892,22 @@ export func head(s: []u8) -> u8 => s[0] ?? 0
 
 ```wat
 (import "env" "now" (func $now (result f64)))
+(import "env" "alloc" (func $alloc%host (param $n i32) (result i32)))
+(import "env" "base" (global $base i32))
+(func $alloc (param i32) (result i32) (local i32)
+  (call $alloc%host (local.get 0))
+  (local.set 1)
+  (if (i32.or (i32.eqz (local.get 1))
+              (i64.gt_u (i64.add (i64.extend_i32_u (local.get 1)) (i64.const 4))
+                        (i64.shl (i64.extend_i32_u (memory.size)) (i64.const 16))))
+    (then (unreachable)))
+  (local.get 1))
 (memory (export "memory") 2)
 (func $tick (result i32)
   (global.set $calls (i32.add (global.get $calls) (i32.const 1)))
+  (call $__w2_add (global.get $sum_0) (global.get $sum_1) (i64.extend_i32_u (global.get $base)) (i64.const 0))
+  (global.set $sum_1)
+  (global.set $sum_0)
   (global.set $last (call $now))
   (global.get $calls) (return)
   (unreachable))
@@ -799,6 +919,8 @@ export func head(s: []u8) -> u8 => s[0] ?? 0
     (then (unreachable)))
   (call $head (local.get 0) (local.get 1)))
 (global $calls (mut i32) (i32.const 0))
+(global $sum_0 (mut i64) (i64.const 0))
+(global $sum_1 (mut i64) (i64.const 0))
 (global $last (mut f64) (f64.const 0))
 (export "last" (global $last))
 (export "tick" (func $tick))
@@ -808,14 +930,15 @@ export func head(s: []u8) -> u8 => s[0] ?? 0
 | Encantis | wasm |
 |---|---|
 | `import "env" "now" func now() -> f64` | `(import "env" "now" (func ...))` |
-| `import "env" "base" global base: i32` | `(import "env" "base" (global ...))` |
+| `import "env" "alloc" func alloc(n: u32) -> *mut u32` | the import as `$alloc%host`, and a function `$alloc` that checks its result |
+| `import "env" "base" global base: u32` | `(import "env" "base" (global ...))` |
 | `memory`, `export memory 2` | `(memory N)`, `(memory (export "memory") 2)` ([7.3](../docs/encantis.md#73-memory-declarations)) |
-| `global g: T = v` | one `(global (mut ...))` per register of `T` |
+| `global g: T = v` | one `(global (mut ...))` per register of `T`: `sum` is `$sum_0` and `$sum_1` |
 | `export func`, `export global` | `(export ...)` |
 | `data` | an active `(data (i32.const addr) ...)` segment |
 | `test "..." { }` | nothing: tests are only in the build of `encantis test` |
 
-An exported function that takes a pointer or a slice from the host is reached through an `%entry` function, which checks once that what the host gave lies in memory, and traps if not ([What the host sees](../docs/encantis.md#what-the-host-sees)). The function itself, and every call inside the module, skips that check. That's the only place the compiler uses `memory.size`.
+A pointer or slice that comes from the host is checked once, where it comes in ([What the host sees](../docs/encantis.md#what-the-host-sees)). An exported function that takes one is reached through an `%entry` function, which traps unless what the host gave lies in memory (and a plain pointer isn't 0). An imported function that returns one is imported as `$…%host`, and the module calls a `$alloc` around it that checks the result the same way. The function itself, and every call inside the module, skips the check. These checks are the only places the compiler uses `memory.size`.
 
 There's no `start` function. A module runs nothing until the host calls it: globals start with constants, and data segments fill memory when it's instantiated. `encantis test` compiles each `test` block as a function and imports `__assert_fail` from a `test` module, to report where an `assert` failed. `encantis compile` and `encantis wasm` leave both out.
 
@@ -857,7 +980,7 @@ The idiom passes over the examples and the library ([#573](https://github.com/cr
 
 ## From wasm to Encantis
 
-The other direction: every instruction family of WebAssembly 2.0, and how to write it. What Encantis can't reach is listed too: those gaps are where the language could still grow.
+The other direction: every instruction family of WebAssembly 2.0, and how to write it. What Encantis can't reach is listed too: those gaps are where the language could still grow. The examples are in the sections above: [operators](#operators-pick-the-instruction), [conversions](#conversions), [control flow](#control-flow), [memory](#memory), [functions](#functions), [builtins](#builtins) and [the module](#the-module).
 
 ### Numbers
 
@@ -882,7 +1005,7 @@ The other direction: every instruction family of WebAssembly 2.0, and how to wri
 |---|---|
 | `i64.extend_i32_s` `_u` | implicit widening to 64 bits |
 | `f64.promote_f32` | implicit widening of `f32` |
-| `i32.wrap_i64` | `x to u32` (`x as u32` before [#594](https://github.com/creationix/encantis/issues/594)) |
+| `i32.wrap_i64` | `x to u32` (`x as u32` before [#594](https://github.com/creationix/encantis/issues/594)); also `clz`, `ctz` and `popcnt` of a 64-bit integer, whose `u8` count is wrapped |
 | `fNN.convert_iNN_s` `_u` | `n to f64` (`n as f64` before #594) |
 | `iNN.trunc_fNN_s` `_u` | `f to i32` (`f as i32` before #594) |
 | `f32.demote_f64` | `d to f32` (`d as f32` before #594) |
@@ -902,7 +1025,7 @@ The other direction: every instruction family of WebAssembly 2.0, and how to wri
 | `align=` | always the natural alignment, which is only a hint |
 | `memory.copy` | `d[a..b] = s[c..e]`, `d[..] = s` |
 | `memory.fill` | `d[a..b] = v` |
-| `memory.size` | **not reachable**: only the compiler's checks at an export use it |
+| `memory.size` | **not reachable**: only the compiler's checks of pointers from the host use it ([The module](#the-module)) |
 | `memory.grow` | **not reachable**: a builtin for it is planned ([10.3](../docs/encantis.md#103-memory-builtins)) |
 | `memory.init` `data.drop` | **not reachable**: every data segment is active |
 
@@ -921,9 +1044,10 @@ The other direction: every instruction family of WebAssembly 2.0, and how to wri
 | `unreachable` | `assert`, and the compiler's checks |
 | `nop` | **not reachable** |
 | `drop` | a call whose result isn't used |
-| `select` | integer `min`, `max`, `abs` |
+| `select` | integer `min`, `max`, `abs` ([Builtins](#builtins)); also the compiler's own, for a range's address ([Ranges](#ranges)) and a `>>` by a literal count past the width |
 | `select` with a type | **not reachable** |
-| `local.get` `set` `tee` | variables and parameters |
+| `local.get` `set` | variables and parameters |
+| `local.tee` | **not written directly**: the compiler's own, in loops and checks |
 | `global.get` `set` | `global`s |
 
 ### The module and the rest
