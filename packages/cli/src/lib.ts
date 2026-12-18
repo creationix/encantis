@@ -181,6 +181,8 @@ export interface LibOptions {
   build?: 'release' | 'optimize' | 'debug'
   // The exports and host imports with ranges in them (programToWat's hosts)
   hosts?: readonly HostItem[]
+  // Built with --check-host: the module checks the values the host gives
+  checkHost?: boolean
 }
 
 const WASM_NUMBERS = new Set(['i32', 'i64', 'f32', 'f64'])
@@ -200,10 +202,15 @@ function crossing(item: HostItem, r: HostRange, a: (i: number) => string): strin
 
 const span = (r: HostRange) => `0..${r.max - 1n}`
 
+// Whether --check-host checks a range where it comes in: one the host keeps
+// in a register, an export's argument or an import's result (not a global,
+// not memory)
+const checked = (item: HostItem, r: HostRange, checkHost?: boolean) => !!checkHost && item.kind === 'func' && r.keeper === 'host' && !r.memory
+
 // The command that wrote the library, as the user would type it.
 function libCommand(o: LibOptions): string {
   const flag = { release: '', optimize: ' -O', debug: ' --debug' }[o.build ?? 'release']
-  return `encantis lib --checks ${o.checks}${flag}`
+  return `encantis lib --checks ${o.checks}${flag}${o.checkHost ? ' --check-host' : ''}`
 }
 
 // The module translated, in words.
@@ -269,7 +276,7 @@ export function writeLib(wasm: Uint8Array, o: LibOptions): string[] {
   const rt = o.wasm2c.runtime.get('wasm-rt.h')
   const rtText = rt === undefined ? '' : readFileSync(rt, 'utf8')
   const threads = rtText.includes('wasm_rt_init_thread') && rtText.includes('wasm_rt_free_thread')
-  const ffi = ffiFiles(o.name, readFileSync(join(o.outDir, `${o.name}.h`), 'utf8'), threads, o.hosts)
+  const ffi = ffiFiles(o.name, readFileSync(join(o.outDir, `${o.name}.h`), 'utf8'), threads, o.hosts, o.checkHost)
   if (!ffi) {
     // A module that had one when written here before, and now takes imports
     for (const ext of ['h', 'c']) rmSync(join(o.outDir, `${o.name}-ffi.${ext}`), { force: true })
@@ -343,7 +350,7 @@ shared library, for example:
 - Android (NDK, each ABI): \`$CC -O2 -shared -fPIC -fvisibility=hidden -o lib${n}.so ${files.join(' ')} -lm\`
 - iOS: compile the same files into the app or a static framework (\`--checks bounds\`)
 - Windows (MSVC): \`cl /O2 /LD /D${n.toUpperCase()}_FFI_DLL ${files.join(' ')} /Fe${n}.dll\` (\`--checks bounds\`)
-` : ''}${readmeRanges(o.hosts ?? [])}
+` : ''}${readmeRanges(o.hosts ?? [], o.checkHost)}
 ## From C
 
 \`\`\`c
@@ -384,22 +391,28 @@ a build that goes to more than one platform.
 }
 
 // The README's section on the ranges of the exports and imports
-function readmeRanges(hosts: readonly HostItem[]): string {
+function readmeRanges(hosts: readonly HostItem[], checkHost?: boolean): string {
   if (hosts.length === 0) return ''
   const keeper = { host: 'the host', program: 'the program', both: 'both' }
   const rows = hosts.flatMap((item) =>
-    item.ranges.map((r) => `| ${item.dir} ${item.kind === 'global' ? 'global ' : ''}${code(item.name)}${item.module === undefined ? '' : ` from ${code(item.module)}`} | ${code(r.path)} | ${crossing(item, r, (i) => `argument ${i}`)} | ${span(r)} (${code(r.type)}) | ${keeper[r.keeper]} |`),
+    item.ranges.map((r) => `| ${item.dir} ${item.kind === 'global' ? 'global ' : ''}${code(item.name)}${item.module === undefined ? '' : ` from ${code(item.module)}`} | ${code(r.path)} | ${crossing(item, r, (i) => `argument ${i}`)} | ${span(r)} (${code(r.type)}) | ${keeper[r.keeper]}${checked(item, r, checkHost) ? ', checked' : ''} |`),
   )
+  const trust = checkHost
+    ? `Built with \`--check-host\`, the program checks each argument of an export and each
+  result of an import where it comes in, and traps on a value out of its range (\`checked\`
+  below). It trusts the rest: a value out of its range gives wrong values or a trap, and can
+  make the program read or write anywhere in its memory (a memory it imports is the host's too).`
+    : `The program trusts them: a value
+  out of its range gives wrong values or a trap, and can make the program read or write
+  anywhere in its memory (a memory it imports is the host's too).`
   return `
 ## Ranges
 
 A ranged type, \`u32#6\`, holds only 0 to 5 (reference 7.2). Where the program and the host
-pass such a value, nothing checks it: each side keeps its own promises.
+pass such a value, ${checkHost ? 'only what the host gives in an argument or a result is checked (`--check-host`)' : 'nothing checks it'}: each side keeps its own promises.
 
 - The host keeps in its range each argument of an export, each result of an import, an
-  imported global, and what it writes in an exported global. The program trusts them: a value
-  out of its range gives wrong values or a trap, and can make the program read or write
-  anywhere in its memory (a memory it imports is the host's too).
+  imported global, and what it writes in an exported global. ${trust}
 - The program keeps in its range each result of an export, each argument of an import, and
   what it writes in a global, as long as the host keeps its own: an export
   \`f(i: u32#6) -> u32#6 => i\` given 7 returns 7.
@@ -527,7 +540,7 @@ const FFI_OWN = ['new', 'delete', 'trap', 'trap_text', 'memory', 'memory_size', 
 // Each is listed under its function's C name, with the export's own name
 // beside it where that differs. A header without the comments that name the
 // exports (an older wabt) is matched by what the FFI layer wraps (inFfi).
-function ffiRanges(n: string, hosts: readonly HostItem[], exports: readonly FfiExport[]): string {
+function ffiRanges(n: string, hosts: readonly HostItem[], exports: readonly FfiExport[], checkHost?: boolean): string {
   const named = exports.some((e) => e.wasm)
   const keepers = { host: 'the caller', program: 'the program', both: 'both' }
   const lines = hosts.flatMap((item) => {
@@ -537,15 +550,16 @@ function ffiRanges(n: string, hosts: readonly HostItem[], exports: readonly FfiE
     const label = e && e.c === item.name ? `${n}_${e.c}` : e ? `${n}_${e.c} (export "${item.name}")` : `export "${item.name}"`
     return item.ranges.map((r) => {
       const where = crossing(item, r, (i) => `a${i}`)
-      return ` *   ${label}: ${where}${where === r.path ? '' : ` (${r.path})`} in ${span(r)} (${r.type}), kept by ${keepers[r.keeper]}`
+      return ` *   ${label}: ${where}${where === r.path ? '' : ` (${r.path})`} in ${span(r)} (${r.type}), kept by ${keepers[r.keeper]}${checked(item, r, checkHost) ? ', checked' : ''}`
     })
   })
   if (lines.length === 0) return ''
   return `
  *
  * Ranges (reference 7.2): a ranged type, u32#6, holds only 0 to 5, and
- * nothing checks it. The caller keeps each argument in its range: one out
- * of its range gives wrong values or a trap. The program keeps each result
+${checkHost ? ` * the program checks each argument (built with --check-host): one out of
+ * its range traps (checked below).` : ` * nothing checks it. The caller keeps each argument in its range: one out
+ * of its range gives wrong values or a trap.`} The program keeps each result
  * in its range, as long as the caller kept its own. Both keep what lies in
  * the memory a pointer points to, since either may write it.
 ${lines.join('\n')}`
@@ -553,7 +567,7 @@ ${lines.join('\n')}`
 
 // threads: whether the runtime sets up a thread of its own (wasm_rt_init_thread,
 // wabt 1.0.35 and later); an older one is set up on the first thread only.
-export function ffiFiles(name: string, header: string, threads = true, hosts: readonly HostItem[] = []): { h: string; c: string } | null {
+export function ffiFiles(name: string, header: string, threads = true, hosts: readonly HostItem[] = [], checkHost = false): { h: string; c: string } | null {
   const { prefix: w, exports, memory, imports, skipped, held } = ffiExports(name, header)
   if (imports) return null
   const n = name
@@ -576,7 +590,7 @@ export function ffiFiles(name: string, header: string, threads = true, hosts: re
  * without running, so checking once after many calls is enough; delete the
  * instance and make a new one to go on. An instance is
  * used by one thread at a time; ${threads ? 'each thread that calls one is set up for the\n * runtime on its first call' : "this wabt's runtime is set up for the first thread that\n * calls in, and only that one may"}.${skipped.length > 0 ? `\n *\n * Left out (an argument or result that is no number, or more than one
- * result): ${skipped.join(', ')}.` : ''}${ffiRanges(n, hosts, exports)}
+ * result): ${skipped.join(', ')}.` : ''}${ffiRanges(n, hosts, exports, checkHost)}
  */
 #ifndef ${n.toUpperCase()}_FFI_H_
 #define ${n.toUpperCase()}_FFI_H_

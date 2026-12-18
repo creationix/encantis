@@ -430,6 +430,38 @@ export "a-b" func f1(i: u32#3) -> u32 => i
     }
   }, 60_000)
 
+  // Built with --check-host, the README and the header say which ranges the
+  // program checks: the host's in an argument or a result, not a global's
+  // or memory's; and the command recorded has the flag
+  test('lib --check-host says what it checks', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-lib-'))
+    try {
+      const out = join(dir, 'out')
+      await writeFile(join(dir, 'demo.ents'), RANGED)
+      const lib = Bun.spawnSync([process.execPath, CLI, 'lib', join(dir, 'demo.ents'), '-o', out, '--check-host'])
+      expect(lib.exitCode).toBe(0)
+      const h = await readFile(join(out, 'demo-ffi.h'), 'utf8')
+      expect(h).toContain('the program checks each argument (built with --check-host)')
+      expect(h).not.toContain('nothing checks it')
+      expect(h).toContain(` *   demo_radius: a1 (s.Circle.r) in 0..15 (u8#16), kept by the caller, checked
+ *   demo_clamp: result in 0..5 (u32#6), kept by the program
+`)
+      expect(h).toMatch(/memory at a0 \(xs\[\*\]\) in 0\.\.5 \(u32#6\), kept by both\n/)
+      const readme = await readFile(join(out, 'README.md'), 'utf8')
+      expect(readme).toContain('Written by `encantis lib --checks auto --check-host`')
+      expect(readme).not.toContain('nothing checks it')
+      expect(readme).toContain(`| export \`q"x\` | \`s.w\` | argument 0 | 0..99 (\`u32#100\`) | the host, checked |
+| export \`q"x\` | \`s.h\` | argument 1 | 0..99 (\`u32#100\`) | the host, checked |
+| export \`é\` | \`xs[*]\` | memory at argument 0 | 0..5 (\`u32#6\`) | both |
+`)
+      expect(readme).toContain('| export global \`level\` | \`level\` | global level | 0..3 (\`u32#4\`) | both |\n')
+      const c = await readFile(join(out, 'wasm-rt.h'), 'utf8')
+      expect(c).toContain('`encantis lib --checks auto --check-host`')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
   test('a module with imports, which has no FFI layer, lists their ranges in the README', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'encantis-lib-'))
     try {

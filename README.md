@@ -93,7 +93,7 @@ The optimizer is [binaryen](https://github.com/WebAssembly/binaryen), built into
 
 A release build is strict: if binaryen can't load, rejects the module, or fails, `encantis` exits with status 1 and writes nothing. `-O` runs `-Oz` once, and on failure it warns and writes the unoptimized module instead. Add `--strict-opt` to make that an error too.
 
-`--size` prints the module's size before and after optimizing, and compressed with gzip -9 and brotli. Add `--json` to get one JSON object.
+`--size` prints the module's size before and after optimizing, and compressed with gzip -9 and brotli. Add `--json` to get one JSON object. Without `-o` it only measures, and writes no file.
 
 ```
 unoptimized  3376

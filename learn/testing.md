@@ -93,7 +93,7 @@ The VS Code extension, in each release, shows errors as you type, the type of an
 | `encantis wasm file.ents -o file.wasm` | the binary module |
 | `encantis wasm file.ents -O` | optimized with binaryen |
 | `encantis wasm file.ents --release` | optimized harder, for size |
-| `encantis wasm file.ents --release --size` | and prints its size before and after, compressed too |
+| `encantis wasm file.ents --release --size` | prints its size before and after, compressed too, and writes no file (add `-o` to write it) |
 | `encantis lib file.ents -o dir` | the release build as a C library, for native apps (`--debug`: unoptimized) |
 | `encantis run file.ents` | runs a WASI program |
 

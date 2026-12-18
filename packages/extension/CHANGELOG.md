@@ -7,6 +7,9 @@
 - Breaking: a name that ends a `break` or `continue` statement is its label. `loop { break x }` and `for i in 3 { continue i }`, a branch and then a name as a statement of its own, were accepted and are now `'x' names no do block or loop around this break`.
 - A range fill or copy of elements wider than a byte tests that its bytes fit in 32 bits only where nothing bounds its count: a ranged end (`all[..n]` with `n: u32#8`, `n & 7`, a ranged field read through a pointer, a loop's index) or the length of the `*[N]T` it is a range of now does, so the fill is one `memory.fill` (#620). A `memory.fill` or `memory.copy` also reads a local count and address where they are, with no copies (part of #615).
 - `encantis compile --check-host` (and `wasm`, `lib`, `run`, `test`) checks that each value the host gives, an export's parameter or an import's result, is of its type, and traps where it isn't. Without it nothing changes.
+- `encantis run file.ents --help` gives `--help` to the program, as every argument after the file is, instead of printing the compiler's help (#617).
+- `encantis lib --check-host` says in the README and the FFI header which ranges the library checks, and records the flag in the command it was written by (#617).
+- `encantis wasm --size` without `-o` only measures, and no longer writes a `.wasm` beside the source (#622).
 
 ## 0.8.0
 
