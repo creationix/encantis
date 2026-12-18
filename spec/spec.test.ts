@@ -47,6 +47,12 @@ function readSpec(md: string, regionsOnly: boolean): Section[] {
   lines.forEach((line, i) => {
     const lineEnd = offset + line.length + 1
     const fence = /^```(\S*)\s*(.*)$/.exec(line)
+    // Where blocks are read, a fence is three backticks at the start of the
+    // line: an indented one, a longer one or one of tildes is a fence to
+    // Markdown, and would be a block this reads as prose, unchecked.
+    if (!open && (region || !regionsOnly) && /^ {0,3}(`{3,}|~{3,})/.test(line) && !/^```(?!`)/.test(line)) {
+      throw new Error(`line ${i + 1}: write the fence as three backticks at the start of the line`)
+    }
     if (open) {
       if (line.startsWith('```')) {
         const end = Math.max(open.start, offset - 1)
@@ -274,7 +280,9 @@ function watTokens(wat: string): { token: string; at: number }[] {
   let joined = false // the last token was a word or a string, which needs a separator before the next
   while (i < wat.length) {
     const c = wat[i]
-    if (/\s/.test(c)) {
+    if (/\s/.test(c) && !/[ \t\n\r]/.test(c)) {
+      throw new Error(`line ${line(i)}: U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')} is no WAT whitespace: write a space`)
+    } else if (/\s/.test(c)) {
       i++
       joined = false
     } else if (wat.startsWith(';;', i)) {
@@ -338,14 +346,21 @@ function watForms(wat: string, depth: number): Form[] {
   return forms
 }
 
-// A form's tokens, the offsets in the compiler's names numbered by the order
-// they first appear in. The number follows a space, which no name holds, so
-// a name written with that number is not taken for one.
+// A form's tokens, with the source offset that ends a local or a label the
+// compiler makes (`$__for_ptr_181`, `$__min_0_47`) numbered by the order it
+// first appears in, each family of names (`$__for_ptr_`) on its own, so an
+// example moved in its page still matches. A function's name, and `$__tmp_<n>`,
+// whose number is a function's own scratch index and no offset, are as
+// written. The number follows a space, which no name holds, so a name written
+// with that number is not taken for one.
 function normalWat(tokens: string[]): string[] {
-  const offsets = new Map<string, number>()
+  const declared = new Set(tokens.filter((t, i) => tokens[i - 2] === '(' && /^(param|local|block|loop|if)$/.test(tokens[i - 1])))
+  const families = new Map<string, Map<string, number>>()
   return tokens.map(t => {
     const name = /^(\$__.*_)(\d+)$/.exec(t)
-    if (!name) return t
+    if (!name || !declared.has(t) || name[1] === '$__tmp_') return t
+    const offsets = families.get(name[1]) ?? new Map<string, number>()
+    families.set(name[1], offsets)
     if (!offsets.has(name[2])) offsets.set(name[2], offsets.size)
     return `${name[1]} ${offsets.get(name[2])}`
   })
@@ -366,6 +381,8 @@ function expectWat(compiled: string, shown: string, where: string) {
   const names = wanted.map(funcName).filter(Boolean)
   const twice = names.find((n, i) => names.indexOf(n) !== i)
   if (twice) throw new Error(`${where}: the wat block shows func ${twice} twice`)
+  const again = wanted.find((f, i) => !funcName(f) && wanted.slice(0, i).some(g => sameForm(f, g)))
+  if (again) throw new Error(`${where}: the wat block shows ${again.text} twice`)
   for (const form of wanted) {
     const name = funcName(form)
     const actual = name ? forms.find(f => funcName(f) === name) : forms.find(f => sameForm(f, form))
@@ -548,6 +565,35 @@ describe('the spec runner', () => {
 
   test('a fence with a space before its language is an error, not a block no case reads', () => {
     expect(() => readSpec(doc('<!-- spec:begin -->', module(ONE), `${fence} wat\n(func $f)\n${fence}`, '<!-- spec:end -->'), true)).toThrow('write the language right after the fence: ```wat')
+    for (const [open, close] of [[` ${fence}`, ` ${fence}`], [`${fence}\``, `${fence}\``], ['~~~', '~~~']]) {
+      expect(() => readSpec(doc('<!-- spec:begin -->', module(ONE), `${open}wat\n(func $f)\n${close}`, '<!-- spec:end -->'), true)).toThrow('write the fence as three backticks at the start of the line')
+      // Outside a region it is prose, as any block there
+      expect(() => readSpec(doc(`${open}sh\nls\n${close}`, '<!-- spec:begin -->', module(ONE), '<!-- spec:end -->'), true)).not.toThrow()
+    }
+  })
+
+  test('a wat block renumbers only the locals and labels it declares, and shows each form once, with plain spaces', async () => {
+    const shown = (source: string, wat: string) =>
+      run(doc('<!-- spec:begin -->', module(source), `${fence}wat\n${wat}\n${fence}`, '<!-- spec:end -->'))
+    const wide = 'export func f(a: i8) -> u128 => a to u128'
+    const compiled = watOfSource(wide)
+    const func = compiled.slice(compiled.indexOf('(func $f'), compiled.indexOf('\n  )', compiled.indexOf('(func $f')) + 4)
+    const callee = /call (\$__\w+?_)(\d+)/.exec(func)
+    expect((await shown(wide, func))[0]).not.toBeNull()
+    expect(callee).not.toBeNull()
+    await expect(shown(wide, func.replace((callee as RegExpExecArray)[0], `call ${(callee as RegExpExecArray)[1]}9`))).rejects.toThrow('func $f is not what the compiler writes')
+    // A scratch index is as written, and an offset equal to one is no matter
+    const scratch = 'export func v(buf: []u8) -> ?[]i32 => buf.i32[..3]'
+    const viewed = watOfSource(scratch)
+    const v = viewed.slice(viewed.indexOf('(func $v'), viewed.indexOf('\n  )', viewed.indexOf('(func $v')) + 4)
+    expect(v).toContain('$__tmp_0')
+    expect((await shown(scratch, v))[0]).not.toBeNull()
+    await expect(shown(scratch, v.replaceAll('$__tmp_0', '$__tmp_9'))).rejects.toThrow('func $v is not what the compiler writes')
+    const offset = /\$__sl_p_(\d+)/.exec(v)?.[1] as string
+    expect((await shown(scratch, v.replaceAll(`_${offset}`, '_0')))[0]).not.toBeNull()
+    const one = 'export func f() -> i32 => 1'
+    await expect(shown(one, '(export "f" (func $f))\n(export "f" (func $f))')).rejects.toThrow('twice')
+    await expect(shown(one, '(func $f (result i32)\u00a0(i32.const 1))')).rejects.toThrow('is no WAT whitespace')
   })
 
   test('an expectation with no example before it under its heading is an error', () => {

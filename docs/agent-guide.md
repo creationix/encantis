@@ -129,6 +129,25 @@ import "./sha512" (
 6. **Compile to WAT** to inspect the generated code when debugging.
 7. **Write tests early.** The test harness compiles .ents → .wasm → runs it. Fast feedback.
 
+## Best practices: the idiomatic form is the cheap one
+
+From the idiom passes over the examples and the library (#573, #587, #588) and definite assignment (#603). Each line names what to write and what it compiles to; [Encantis and wasm](../learn/wasm.md) has the examples and their WAT. Measure with `encantis wasm --release` when in doubt: a few idioms cost bytes in some places (#572, #580, #584).
+
+- **`as` where nothing is lost, `to` for a value conversion.** `as` is a widening or a view: nothing, or one `i64.extend_i32_*`/`f64.promote_f32`; to a narrow type within one register it keeps the low bits, an `i32.and 255` (or `extend8_s`) where the value is read; and `u64#16 as u32` is one `i32.wrap_i64` that drops only zero bits. `to` is the conversion the pair needs: `i32.wrap_i64`, `convert`, `trunc`, `demote`, or nothing, and `u64 to u8` is a wrap and a mask. In a generic, `x to T` needs `T: int` or `T: float` ([8.3](encantis.md#83-requirements)): each instance gets its own instructions, and with `T: ord`, `eq` or `type` it's an error.
+- **`within` to saturate, `asbits` to reinterpret.** One `trunc_sat` or one `reinterpret`. For a narrow target, `min(x within u32, 255) as u8`.
+- **Type views, not pointer casts.** `buf.u32`, `buf.i32`, `view([64]u8, input)` keep the address: no instruction on a pointer to an array, one `div_u` or `mul` of a slice's length. A range or an index of a view is checked as any is: on a `*[16]u8` buffer `buf.i32[..3]` is proven when compiled (two constants), on a `[]u8` it is a `?[]i32`, checked when the program runs, so write `?? &[]` or `if let`. `(buf as [*]i32)[..3]` is never checked: a many-pointer has no length.
+- **Walk blocks with a view.** `for &block in view([64]u8, input) { compress(block) }`, not `ptr += 64`: a pointer walk with no arithmetic written.
+- **Range copies and fills, not loops.** `a[..n] = from[..n]` is one `memory.copy`, after a check, on slices, that `n` is within both lengths and the lengths agree: a miss traps. On `*[N]T`s with a ranged `n` the bounds are proven, and only the comparison of `n` with itself is left, for `--release` to drop. `memory.copy` moves overlapping bytes as `memmove` does, which a forward loop doesn't. `d[..] = 0` is one `memory.fill` (on elements wider than a byte, after a check that the byte count fits in 32 bits), and so is a fill whose bytes are all one value (`0xffffffff` on `u32`s); any other value, such as 1 on a `[]mut u32`, is a store loop the compiler writes.
+- **`&s[i]` for a checked slot.** On a slice, `if let p = &s[i] { p.* = v }` is one `i32.lt_u` against the length, then the address: one check for a read and a write. A field's address is the slot's plus its offset, so on a slice write `if let entry = &m.slots[i] { return &entry.value }`; `&m.slots[i].value` alone is an error there, as the index may miss. On a `*[N]T` with a proven index, and on a `[*]T` (lib's map, which checks its own indexes), `&m.slots[i].value` is the address with no check, in place of `(entry as u32) + sizeof(...)`.
+- **Values in registers, and method chains.** `acc = acc.point_double()` and `x.add(y).carry()`: a struct is its locals and each method call is a `call` (a chain of two is two), where out-pointers into memory cost loads and stores (ed25519 got 13–19% faster).
+- **Generics, not a copy per type.** `func add(comptime T: int, a: T, b: T) -> T` is one function per type used, each with its own instructions, checked once where it's declared. Keep a separate function where the element type would change the result (a sum of bytes wraps at 256).
+- **Comptime function parameters, not function values.** `sort(xs, ascending)` makes an instance that calls `ascending` directly: no table, no `call_indirect`.
+- **Named results, or `return`, as reads best.** `-> (total: u32)` with `total` assigned and the body's end returning it compiles to the same function as `let total: u32 = 0 ... return total`. `let x: T` with no value stores nothing until assigned on every path.
+- **Ranged indexes and literals.** A `u32#N` index into a `*[N]T` is a plain load with no check, and so is one after `if i < N` or `i % N`. With `v: u32`, `'0' + v % 10` is a `u32` whose range fits a `u8`, so it goes into a `u8` destination with no cast: the same `i32.add` and `i32.rem_u` as `(48 + v % 10) as u8`, written as what it means. Its type is still `u32` where nothing asks for a `u8` (a generic given it is the `u32` instance).
+- **An enum with a payload, not codes or out-parameters.** `enum Decoded { Invalid, Valid(Point) }` and `if let Valid(p) = ...`: a tag and slots in registers, a tag comparison.
+- **Swap with a pattern.** `(a, b) = (b, a)` is locals only: both values on the stack, then two `local.set`s.
+- **`continue when`, `break when`, `return x when c`.** Each is one `br_if`, or an `if` around a `return`.
+
 ## Common mistakes
 
 - **Forgetting `export memory`** — if your wasm needs host-accessible memory, export it.

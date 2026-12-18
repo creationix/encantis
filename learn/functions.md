@@ -135,6 +135,82 @@ test "a nested function" {
 
 A nested function is seen from its declaration to the end of its block: it can call itself and the nested functions declared before it, but it can't declare a function of its own. It can only be called: it can't be stored, returned or given to a compile-time parameter, so it never outlives the call it's in. That's why it costs nothing: it compiles to a plain WebAssembly function, with no closure object, table or indirect call. The variables it uses are passed to it as parameters, and the ones it changes come back as results: `note(x)` above is `(call $count_over.note (local.get $x) (local.get $limit) (local.get $n)) (local.set $n)`.
 
+## What it compiles to
+
+A function is a wasm `func`, a parameter is a wasm `param` (a struct one per field, a slice two), and the results are its wasm results, several at once where there are several. A call by name, a method call `p.dist2(q)` and a nested function are each a plain `call`. A nested function takes the variables it uses as extra parameters, and gives back the ones it changes as extra results.
+
+```ents
+type Point = (x: f32, y: f32)
+
+export func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
+
+export func dist2(a: Point, b: Point) -> f32 {
+  let d = Point(a.x - b.x, a.y - b.y)
+  return d.x * d.x + d.y * d.y
+}
+export func near(p: Point) -> bool => p.dist2(Point(0.0, 0.0)) < 1.0
+
+export func count_over(xs: []u32, limit: u32) -> u32 {
+  let n: u32 = 0
+  func note(x: u32) {
+    if x > limit { n += 1 }
+  }
+  for x in xs { note(x) }
+  return n
+}
+```
+
+```wat
+(func $divmod (param $a i32) (param $b i32) (result i32 i32)
+  (i32.div_u (local.get $a) (local.get $b))
+  (i32.rem_u (local.get $a) (local.get $b)))
+(func $dist2 (param $a_x f32) (param $a_y f32) (param $b_x f32) (param $b_y f32) (result f32)
+  (local $d_x f32)
+  (local $d_y f32)
+  (local.set $d_x (f32.sub (local.get $a_x) (local.get $b_x)))
+  (local.set $d_y (f32.sub (local.get $a_y) (local.get $b_y)))
+  (f32.add (f32.mul (local.get $d_x) (local.get $d_x)) (f32.mul (local.get $d_y) (local.get $d_y))) (return)
+  (unreachable))
+(func $near (param $p_x f32) (param $p_y f32) (result i32)
+  (f32.lt (call $dist2 (local.get $p_x) (local.get $p_y) (f32.const 0) (f32.const 0)) (f32.const 1)))
+(func $count_over.note (param $x i32) (param $limit i32) (param $n i32) (result i32)
+  (if (i32.gt_u (local.get $x) (local.get $limit))
+    (then (local.set $n (i32.add (local.get $n) (i32.const 1)))))
+  (local.get $n) (return)
+  (unreachable))
+```
+
+A named result is a local, and the end of the body returns it, so `sum` above is the same function as one with a `let` and a `return`, to the byte:
+
+```ents
+export func sum(xs: []u32) -> (total: u32) {
+  total = 0
+  for x in xs { total += x }
+}
+```
+
+```ents same-wasm
+export func sum(xs: []u32) -> u32 {
+  let total: u32 = 0
+  for x in xs { total += x }
+  return total
+}
+```
+
+Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
+
+| Write | It compiles to | Cost |
+|---|---|---|
+| `func f(p: Point, s: []u8)` | `(param $p_x f32) (param $p_y f32) (param $s_ptr i32) (param $s_len i32)` ([more](wasm.md#types-are-wasm-values)) | free |
+| `-> (q: u32, r: u32)` | `(result i32 i32)`: two values on the stack, no memory | free |
+| `-> (total: u32)`, assigned, then the end of the body | a local and a `local.get` at the end, as `return total` | free |
+| `f(x)`, `x.f()` | `call $f`, as written by hand ([more](wasm.md#functions)) | free |
+| a nested function that changes `n` | `call` with `n` as a parameter, then `local.set $n` from its result | several |
+| `return x when c` | `(if c (then x (return)))` | one |
+| `export func f` | `(export "f" (func $f))` | free |
+| an export that takes a pointer or a slice | an `%entry` function that checks it once, then calls `f`; none for a `?[*]T` or `?*[!]T`, which has nothing to check ([more](wasm.md#the-module)) | check |
+| a function nothing calls | still in the module, until `-O` or `--release` removes it | free |
+
 Next: [memory, pointers and slices](memory.md).
 
 <!-- spec:end -->

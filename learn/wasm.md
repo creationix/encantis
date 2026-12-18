@@ -46,7 +46,7 @@ Most constructs are one instruction. The rest fall into three kinds, marked in t
 | a proven index: a constant, or a `u32#N` into a `*[N]T` | a plain load | free |
 | `+` `-` `*` `/` `<<` `==` `<` ... on 32 or 64 bits or floats | one instruction | one |
 | widening to 64 bits (a `bool` too, `b as u64`), `f32` → `f64` | `i64.extend_i32_s`/`_u`, `f64.promote_f32` | one |
-| a type view of a slice, `s.u32`, `view(u8, s)` | the same address, and the length divided or multiplied | one |
+| a type view of a slice, `s.u32`, `view(u8, s)` | the same address, and the length divided or multiplied (nothing for elements of the same size, `s.i32` on a `[]u32`; four instructions for sizes that don't divide, `[][3]u8` as `[]u32`) | one |
 | `p.x` through a pointer | a load with `offset=` | one |
 | a narrow value loaded into, stored from, or converted within a 64-bit register: `p.a` as a `u64`, `p.a = v to u8`, `v to i8` as an `i64` | `i64.load8_u`, `i64.store8`, `i64.extend8_s`, `i64.and` ... | one |
 | `x to T`: wrap, convert or demote | `i32.wrap_i64`, `f64.convert_i32_s`, `f32.demote_f64` ..., or nothing | one |
@@ -65,7 +65,7 @@ Most constructs are one instruction. The rest fall into three kinds, marked in t
 | a range of a slice, `s[a..b] ?? t` | a `?[]T`: `a <= b` and `b <= len`, and an `if` | check |
 | an `if let` chain with no `else` that names every variant | `(else (unreachable))` at its end | check |
 | `d[..] = s`, `d[a..b] = v`, where a length or a bound is known only at run time | a bounds check, then `memory.copy`, `memory.fill` or the loop | check |
-| integer `/` and `%` | `div`/`rem`, which trap on 0 | check |
+| integer `/` and `%` | `div`/`rem`, which trap on 0 (and a 32- or 64-bit signed `/` of the most negative value by -1) | check |
 | `f to i32`, a float to an integer | `i32.trunc_f64_s`, which traps on NaN or out of range | check |
 | `assert c` | `(if (i32.eqz c) (then (unreachable)))` | check |
 | an export that takes a pointer or slice | an `%entry` function that checks it once: see [The module](#the-module) for what each kind gets | check |
@@ -266,7 +266,7 @@ export func logic(a: bool, b: bool) -> (bool, bool, bool) => (!a, a & b, a != b)
   (i32.ne (local.get $a) (local.get $b)))
 ```
 
-Integer arithmetic wraps, as wasm's does. Integer `/` and `%` by zero trap, and so does the signed `/` of the most negative value by -1 ([9.7](../docs/encantis.md#97-traps)). Floats follow IEEE 754.
+Integer arithmetic wraps, as wasm's does. Integer `/` and `%` by zero trap, and so does the signed `/` of the most negative value by -1 at 32 and 64 bits ([9.7](../docs/encantis.md#97-traps)). An `i8` or `i16` divides in its `i32`, where `-128 / -1` is 128, which normalizes back to -128: it wraps and doesn't trap (`(i32.extend8_s (i32.div_s a b))`). Floats follow IEEE 754.
 
 ### Narrow integers are normalized where they're read
 
@@ -325,7 +325,7 @@ export func product(a: u32, b: u32) -> u64 => a as u64 * b
   (i64.mul (i64.extend_i32_u (local.get $a)) (i64.extend_i32_u (local.get $b))))
 ```
 
-`as` never changes what kind of number a value is, and never drops a bit that could be 1. A ranged `u64#16` narrowed with `as u32` is an `i32.wrap_i64`, which drops only high bits its range keeps at 0. Where `as` would lose a value, the error names the word: `x as f64` on an `i32` is `changes the kind of number: write x to f64`, and `x as u32` on a `u64` is `drops its high 32 bits: write x to u32`.
+`as` never changes what kind of number a value is. Within one register it is a view: `x as u8` keeps the low 8 bits, so 256 becomes 0. Across registers, from 64 bits to 32, it takes only a ranged value that fits: `u64#16` with `as u32` is an `i32.wrap_i64`, which drops only bits that are 0. Where `as` would drop bits across registers or change the kind, the error names the word: `x as f64` on an `i32` is `changes the kind of number: write x to f64`, and `x as u32` on a `u64` is `drops its high 32 bits: write x to u32`.
 
 ### `to`: the value conversion
 
@@ -422,7 +422,7 @@ wasm's control flow is structured, and so is Encantis's, so each statement is on
 | `if let x = s[i]`, `??` | an `if` on the check |
 | `assert c` | `(if (i32.eqz c) (then (unreachable)))` |
 
-An `if` chain is never a `br_table`, and an `if` as a value is never a `select`: the branch not taken doesn't run.
+An `if` chain is never a `br_table`, and an `if` as a value is never a `select`: the branch not taken doesn't run. (`--release` may turn one whose branches are plain values into a `select`.)
 
 ```ents
 export func sign(x: i32) -> i32 => if x < 0 { -1 } elif x > 0 { 1 } else { 0 }
@@ -656,7 +656,7 @@ func nth_y(ps: *[4]Point, i: u32#4) -> f32 => ps[i].y
 
 ### Narrow values and 64-bit registers
 
-A narrow value loaded, stored or converted straight to or from a 64-bit register uses the 64-bit instruction ([11.1](../docs/encantis.md#111-widening-instructions-implicit)). So a byte read into a `u64` is one `i64.load8_u`, not a load and an extend, and `v to i8` kept in an `i64` is one `i64.extend8_s`. The exception is an unsigned `to u32` widened back to 64 bits: `i32.wrap_i64` and `i64.extend_i32_u` are two bytes, shorter than a mask with its constant. A narrow variable is already normalized in its `i32`, so widening one to 64 bits is just `i64.extend_i32_s` or `_u`.
+A narrow value loaded, stored or converted straight to or from a 64-bit register uses the 64-bit instruction ([11.1](../docs/encantis.md#111-widening-instructions-implicit)). So a byte read into a `u64` is one `i64.load8_u`, not a load and an extend, and `v to i8` kept in an `i64` is one `i64.extend8_s`. The exception is an unsigned `to u32` widened back to 64 bits: `i32.wrap_i64` and `i64.extend_i32_u` are two bytes, shorter than a mask with its constant. A narrow variable is already normalized in its `i32`, so widening one to 64 bits is just `i64.extend_i32_s` or `_u`. A ranged 64-bit value needs nothing: `x to u8` of a `u64#16`, kept in a `u64`, is `x` itself.
 
 ```ents
 type Rec = (a: u8, b: i16, c: u32, d: i32)
@@ -1120,7 +1120,8 @@ A pointer or slice that comes from the host is checked once, where it comes in (
 | `[]T` | its elements lie in memory, and it isn't at address 0 with a length |
 | `[*]T`, `*[!]T` | not 0 only: it has no extent to check, so `[*]u8` at 70000 in a one-page memory passes |
 | `?*T`, `?[]T` | none (0) passes; anything else as the plain type |
-| `?[*]T` | nothing: none and every other address pass |
+| `?[*]T`, `?*[!]T` | nothing, and no `%entry`: none and every other address pass |
+| a pointer in an imported global | nothing: a `*u32` global at 70000 in a one-page memory is taken as it is ([#508](https://github.com/creationix/encantis/issues/508)) |
 
 The function itself, and every call inside the module, skips the check. These checks are the only places the compiler uses `memory.size`.
 

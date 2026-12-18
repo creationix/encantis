@@ -71,7 +71,7 @@ test "while and loop" {
 }
 ```
 
-`(a, b) = (b, a % b)` assigns both at once, so the swap needs no temporary. `return count when n == 0` is a `return` with a condition. `break when` and `continue when` work the same way, and they keep a loop's exits on one line each.
+`(a, b) = (b, a % b)` assigns both at once, so the swap needs no temporary: both values go on wasm's stack, then into the two locals. `return count when n == 0` is a `return` with a condition: an `if` around a wasm `return`. `break when` and `continue when` work the same way, and they keep a loop's exits on one line each.
 
 A parameter is a variable like any other: `gcd` changes `a` and `b`, and `digits` changes `n`.
 
@@ -161,6 +161,96 @@ test "choosing" {
 ```
 
 An enum is taken apart with `if let` and `elif let`, which the [structs chapter](structs.md) covers.
+
+## What it compiles to
+
+wasm has no `goto`: its control flow is `block`, `loop` and `if`, and `br` leaves a block or goes back to the top of a loop. Encantis's statements are those, one for one. A `while` is a `loop` inside a `block`, with a `br_if` that leaves when the condition fails. A `return ... when` is an `if` around a `return`. A count loop tests its count once, then steps `i` and tests it at the bottom.
+
+```ents
+export func larger(a: u32, b: u32) -> u32 => if a > b { a } else { b }
+
+export func gcd(a: u32, b: u32) -> u32 {
+  while b != 0 {
+    (a, b) = (b, a % b)
+  }
+  return a
+}
+
+export func digits(n: u32) -> u32 {
+  let count: u32 = 0
+  loop {
+    count += 1
+    n /= 10
+    return count when n == 0
+  }
+}
+
+export func squares(n: u32) -> u32 {
+  let sum: u32 = 0
+  for i in n {
+    sum += i * i
+  }
+  return sum
+}
+```
+
+```wat
+(func $larger (param $a i32) (param $b i32) (result i32)
+  (if (result i32) (i32.gt_u (local.get $a) (local.get $b))
+    (then (local.get $a))
+    (else (local.get $b))))
+(func $gcd (param $a i32) (param $b i32) (result i32)
+  (block $break
+    (loop $continue
+      (br_if $break (i32.eqz (i32.ne (local.get $b) (i32.const 0))))
+      (local.get $b) (i32.rem_u (local.get $a) (local.get $b))   ;; both values on the stack
+      (local.set $b)
+      (local.set $a)
+      (br $continue)))
+  (local.get $a) (return)
+  (unreachable))
+(func $digits (param $n i32) (result i32)
+  (local $count i32)
+  (local.set $count (i32.const 0))
+  (block $break
+    (loop $continue
+      (local.set $count (i32.add (local.get $count) (i32.const 1)))
+      (local.set $n (i32.div_u (local.get $n) (i32.const 10)))
+      (if (i32.eq (local.get $n) (i32.const 0)) (then (local.get $count) (return)))
+      (br $continue)))
+  (unreachable))
+(func $squares (param $n i32) (result i32)
+  (local $sum i32)
+  (local $i i32)
+  (local.set $sum (i32.const 0))
+  (local.set $i (i32.const 0))
+  (if $break (local.get $n)
+    (then
+      (loop $next
+        (block $continue
+          (local.set $sum (i32.add (local.get $sum) (i32.mul (local.get $i) (local.get $i)))))
+        (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))))
+  (local.get $sum) (return)
+  (unreachable))
+```
+
+The swap in `gcd` puts both new values on wasm's stack and then sets the two locals: no temporary. An unoptimized build tests `b != 0` with an `i32.ne` and an `i32.eqz`, and ends each function in an `unreachable` that never runs; a release build trims both.
+
+Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
+
+| Write | It compiles to | Cost |
+|---|---|---|
+| `if c { } elif d { } else { }` | `(if c (then ...) (else (if d ...)))` | one |
+| `if c { a } else { b }` as a value | `(if (result i32) ...)`, so only one branch runs; `--release` may make it a `select` where both branches are plain values | several |
+| `while c { }` | `(block $break (loop $continue (br_if $break (i32.eqz c)) ... (br $continue)))` ([more](wasm.md#control-flow)) | several |
+| `for i in n { }` | a test of `n`, then a `loop` that steps `i` and branches back while `i < n` ([more](wasm.md#loops)) | several |
+| `for x in xs { }` | a `loop` that loads each element through a pointer and counts down the elements left | several |
+| `break`, `break when c` | `br $break`, `br_if $break c` | one |
+| `continue when c` | `br_if $continue c` | one |
+| `return x when c` | `(if c (then x (return)))` | one |
+| `(a, b) = (b, a % b)` | both values on the stack, then two `local.set`s | free |
+| `xs[0] ?? 0` | an `i32.lt_u` against the length, and an `if` ([more](wasm.md#indexes-proven-or-checked)) | check |
+| an `if`/`elif` chain on a value | one comparison after another: never a `br_table` | several |
 
 Next: [functions](functions.md).
 
