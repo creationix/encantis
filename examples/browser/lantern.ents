@@ -409,6 +409,25 @@ func update_player(dt: f32, buttons: u32, ix: f32, iy: f32) {
   if hy { p.vy = 0.0 }
 }
 
+// A wisp the lantern dashes through scatters, for two points.
+func scatter(w: *mut Wisp) {
+  w.alive = false
+  world.score += 2
+  world.shake = 0.15
+  burst(w.x, w.y, 14, 4.0, violet)
+  sound(900.0, 200.0, 0.2, 0.18, 2)
+}
+
+// A wisp touched any other way ends the game.
+func darkness_takes(p: *Player) {
+  world.mode = mode_dead
+  world.clock = 0.0
+  world.shake = 0.4
+  world.best = max(world.best, world.score)
+  burst(p.x, p.y, 40, 5.0, amber)
+  sound(220.0, 40.0, 0.7, 0.25, 3)
+}
+
 func update_wisps(dt: f32) {
   let p: *Player = &world.player
   let pace = 1.4 + world.round to f32 * 0.3 + world.level to f32 * 0.12
@@ -431,19 +450,10 @@ func update_wisps(dt: f32) {
     if hy { w.vy = -w.vy }
     if w.age >= forming && d < 0.55 {
       if p.dash > 0.0 {
-        w.alive = false
-        world.score += 2
-        world.shake = 0.15
-        burst(w.x, w.y, 14, 4.0, violet)
-        sound(900.0, 200.0, 0.2, 0.18, 2)
+        scatter(w)
         continue
       }
-      world.mode = mode_dead
-      world.clock = 0.0
-      world.shake = 0.4
-      world.best = max(world.best, world.score)
-      burst(p.x, p.y, 40, 5.0, amber)
-      sound(220.0, 40.0, 0.7, 0.25, 3)
+      darkness_takes(p)
       return
     }
     alive += 1
@@ -451,8 +461,7 @@ func update_wisps(dt: f32) {
   world.spawn -= dt
   let cap = min(3 + world.level + world.round * 2, max_wisps)
   if world.spawn <= 0.0 && alive < cap {
-    for i in max_wisps {
-      let slot = &world.wisps[i]
+    for &slot in world.wisps {
       if !slot.alive {
         let (x, y) = open_tile(6.0)
         slot.* = Wisp(x, y, 0.0, 0.0, 0.0, true)
@@ -468,8 +477,8 @@ func update_wisps(dt: f32) {
 func update_sparks(dt: f32) {
   let p: *Player = &world.player
   let shown: u32 = 0
-  for i in max_sparks {
-    if world.sparks[i].alive { shown += 1 }
+  for &s in world.sparks {
+    if s.alive { shown += 1 }
   }
   for &s in world.sparks {
     if !s.alive {
@@ -629,7 +638,12 @@ func draw(width: f32, height: f32) {
     circle(lx, ly, ts * 0.16, pale)
   }
 
-  // What the player needs to know, along the top.
+  draw_hud(width)
+  draw_banner(width, height)
+}
+
+// What the player needs to know, along the top.
+func draw_hud(width: f32) {
   text(16.0, 26.0, 18.0, false, pale, "score ")
   text(76.0, 26.0, 18.0, false, amber, digits(world.score))
   text(130.0, 26.0, 18.0, false, pale, "best ")
@@ -637,12 +651,14 @@ func draw(width: f32, height: f32) {
   if world.mode != mode_title {
     text(width - 160.0, 26.0, 18.0, false, pale, "sparks ")
     text(width - 90.0, 26.0, 18.0, false, amber, digits(world.goal))
-    let ready = 1.0 - p.cool / cooldown
+    let ready = 1.0 - world.player.cool / cooldown
     rect(width - 160.0, 32.0, 120.0 * ready, 3.0, if ready >= 1.0 { amber } else { dusk })
   }
+}
 
-  // The words across the middle shrink with a narrow canvas (a phone held
-  // upright), so that the longest line, about 460 pixels, still fits.
+// The words across the middle. They shrink with a narrow canvas (a phone
+// held upright), so that the longest line, about 460 pixels, still fits.
+func draw_banner(width: f32, height: f32) {
   let k = max(min((width - 24.0) / 460.0, 1.0), 0.5)
   let cx = width * 0.5
   let cy = height * 0.5
