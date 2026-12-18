@@ -6244,7 +6244,9 @@ test "each is 1" {
     linear((n) => `${Array.from({ length: n }, (_, k) => `if c { let v${k}: u32 = ${k}`).join('\n')}\n${'}'.repeat(n)}`, 20)
     // Nested, declaring nothing but the innermost (#370)
     linear((n) => `${'if c { '.repeat(n)}let v: u32 = 1${' }'.repeat(n)}`, 20)
-  })
+    // (it counts work, not time; compiling the 2,000 blocks takes over 5 s
+    // on a slow macOS runner, #607)
+  }, 30_000)
 
   // A let starts again each time it is reached: in a loop's condition too,
   // which runs on every pass.

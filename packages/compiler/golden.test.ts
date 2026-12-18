@@ -41,7 +41,8 @@ if (process.env.UPDATE_GOLDEN) {
     const golden: Record<string, string> = {}
     for (const file of files) golden[file] = await hashOf(file)
     await writeFile(goldenPath, `${JSON.stringify(golden, null, 2)}\n`)
-  })
+    // (it compiles every file, which takes longer than bun's default 5 s)
+  }, 120_000)
 } else {
   const golden: Record<string, string> = JSON.parse(await readFile(goldenPath, 'utf8'))
 
