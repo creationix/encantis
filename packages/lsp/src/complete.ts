@@ -218,7 +218,7 @@ export function complete(text: string, offset: number, current: Source | null, p
     });
   }
   for (const name of [...PRIMITIVE_NAMES]) add({ label: name, kind: CompletionItemKind.Keyword, detail: TYPE_DOCS[name] ?? 'type', sortText: `3${name}` });
-  for (const name of KEYWORDS) if (!REMOVED.has(name)) add({ label: name, kind: CompletionItemKind.Keyword, sortText: `4${name}` });
+  for (const name of [...KEYWORDS, 'unreachable']) if (!REMOVED.has(name)) add({ label: name, kind: CompletionItemKind.Keyword, sortText: `4${name}` });
   return items;
 }
 
@@ -426,7 +426,8 @@ function genericResult(decl: FuncDecl, args: string[], check: TypeCheckResult): 
       if (param.comptime && param.ident && args[i] !== undefined) given.set(param.ident, args[i]);
     });
   }
-  return writtenAsType(decl.signature.output, given, check);
+  const output = decl.signature.output;
+  return writtenAsType(output.kind === 'CompositeType' && output.fields.length === 1 ? output.fields[0].type : output, given, check);
 }
 
 function writtenAsType(type: Type, given: Map<string, string>, check: TypeCheckResult): ResolvedType | null {
@@ -579,6 +580,7 @@ export function signatureHelp(text: string, offset: number, current: Source | nu
   } else if (symbol?.kind === 'func') {
     params = symbol.type.params.map((p) => (p.name ? `${p.name}: ${typeToString(p.type)}` : typeToString(p.type)));
     returns = symbol.type.returns.map((r) => (r.name ? `${r.name}: ${typeToString(r.type)}` : typeToString(r.type))).join(', ');
+    if (symbol.type.returns.length === 1 && symbol.type.returns[0].name) returns = `(${returns})`;
   } else if (symbol?.kind === 'generic') {
     params = runtimeParams(symbol.decl).map((p) => `${p.ident ? `${p.ident}: ` : ''}${typeText(p.type)}`);
     returns = outputText(symbol.decl);

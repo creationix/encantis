@@ -1044,7 +1044,7 @@ export func f() -> u64 => pair(3, 2).n`
 
   test('renaming a result field preserves local bindings', () => {
     const code = `func pair(n: u32) -> (count: u32, clipped: bool) {
-  let count = n
+  count = n
   return (count:, clipped: false)
 }
 export func f() -> u32 {
@@ -1054,7 +1054,7 @@ export func f() -> u32 {
 `
     const { source, module, check } = setup(code)
     const declared = code.indexOf('count: u32')
-    const expected = [`${declared}f`, `${code.indexOf('count:,')}f`, `${code.lastIndexOf('count:,')}f`, `${code.indexOf('.count') + 1}f`]
+    const expected = [`${declared}`, `${code.indexOf('count =')}`, `${code.indexOf('count:,')}`, `${code.lastIndexOf('count:,')}f`, `${code.indexOf('.count') + 1}f`]
     for (const at of [declared, code.indexOf('.count') + 1]) {
       const found = rename(source, module, check, at)
       expect(places(found)).toEqual(expected)
@@ -1327,7 +1327,7 @@ describe('a value too large to hold', () => {
 describe('a function with a type that did not resolve, as written', () => {
   for (const type of ['Nope', '[bad]u8', 'u8#300']) {
     test(`a single result field keeps ${type} at the declaration and call`, () => {
-      const { source, module, check } = setup(`func u(x: u32) -> (r: ${type}) => (r: x)\nfunc f() { u(1) }`)
+      const { source, module, check } = setup(`func u(x: u32) -> (r: ${type}) => x\nfunc f() { u(1) }`)
       expect(check.errors).toHaveLength(1)
       for (const at of [source.indexOf('u(x'), source.indexOf('u(1)')]) {
         expect(signatureHelp(source, module, check, at)?.returnType).toBe(`(r: ${type})`)

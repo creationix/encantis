@@ -1,12 +1,11 @@
 // A tuple can be returned by position and read by field name.
 export func clamp_count(n: u32, limit: u32) -> (count: u32, clipped: bool) => if n > limit { (limit, true) } else { (n, false) }
 
-export func sum_to(n: u32) -> u32 {
-  let total: u32 = 0
+export func sum_to(n: u32) -> (total: u32) {
+  total = 0
   for i in n {
     total += i
   }
-  return total
 }
 
 export func clamped(n: u32, limit: u32) -> u32 => clamp_count(n, limit).count
@@ -28,7 +27,7 @@ test "sum an empty or nonempty range" {
 // whether there is one: there is none when n is prime or below 4. The loop
 // stops when factor > n / factor, since factor * factor wraps past 65535.
 export func first_factor(n: u32) -> (factor: u32, found: bool) {
-  let factor: u32 = 2
+  factor = 2
   loop {
     return (factor, false) when factor > n / factor
     return (factor, true) when n % factor == 0

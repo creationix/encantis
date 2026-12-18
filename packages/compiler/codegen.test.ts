@@ -50,6 +50,7 @@ function exprWat(code: string, resultType = 'i32'): string {
     symbols: checkResult.symbols,
     addressed: checkResult.addressed,
     exhaustive: checkResult.exhaustive,
+    traps: checkResult.traps,
     exitingCondition: checkResult.exitingCondition,
     locals: new Map<string, string[]>(),
     params: new Map<string, string[]>(),
@@ -91,6 +92,7 @@ function stmtWat(code: string): string {
     symbols: checkResult.symbols,
     addressed: checkResult.addressed,
     exhaustive: checkResult.exhaustive,
+    traps: checkResult.traps,
     exitingCondition: checkResult.exitingCondition,
     locals: new Map<string, string[]>(),
     params: new Map<string, string[]>(),
@@ -4552,7 +4554,7 @@ describe('a tuple literal with names gives each field by name', () => {
   test('and fills return fields by name', async () => {
     const x = await run(`
       func from_local() -> (q: i32, r: i32) {
-        let q = 2
+        q = 2
         return (r: 1, q:)
       }
       func arrow() -> (q: i32, r: i32) => (r: 1, q: 2)

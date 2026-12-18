@@ -269,9 +269,34 @@ func f() -> u32 => light(Hsl(l: 3, h: 1, s: 2)) + pick(Red)
     expect(await refused(SHAPES, SHAPES.indexOf('Point ='), 'point')).toContain("is not a type's name")
   })
 
+  test('unreachable is a name where declared and a trap otherwise', async () => {
+    const text = 'func f(unreachable: u32) -> u32 => unreachable'
+    const other = text.replaceAll('unreachable', 'n')
+    for (const at of [text.indexOf('unreachable'), text.lastIndexOf('unreachable')]) {
+      expect(await renamed(text, at, 'n')).toBe(other)
+    }
+    expect(await renamed(other, other.lastIndexOf('n'), 'unreachable')).toBe(text)
+    const trap = 'func f() { unreachable }'
+    const s = server()
+    await s.open(uri, trap)
+    expect(s.at('onPrepareRename', uri, trap, trap.indexOf('unreachable'))).toBeNull()
+  })
+
+  test('a named result is renamed at its declaration and its reads and writes', async () => {
+    const text = 'func f() -> (total: u32) {\n  total = 1\n  total += 2\n}\n'
+    for (const at of [text.indexOf('total'), text.lastIndexOf('total')]) {
+      expect(await renamed(text, at, 'sum')).toBe(text.replaceAll('total', 'sum'))
+    }
+  })
+
+  test('a named result used as both field and value keeps its shorthand', async () => {
+    const text = 'func f() -> (count: u32, ok: bool) { count = 1\n return (count:, ok: true) }\nfunc g() -> u32 => f().count'
+    expect(await renamed(text, text.lastIndexOf('count'), 'total')).toBe(text.replaceAll('count', 'total'))
+  })
+
   test('a local bound by a field of its name keeps the field, and the field renamed keeps the local', async () => {
     const text = `export func pair(n: u32) -> (count: u32, clipped: bool) {
-  let count = n + 1
+  count = n + 1
   return (count: count, clipped: n > 5)
 }
 export func f(n: u32) -> u32 {
@@ -283,11 +308,11 @@ export func g(n: u32) -> u32 => pair(n).count
     const out = await renamed(text, text.indexOf('return if clipped') + 10, 'cut')
     expect(out).toContain('let (count:, clipped: cut) = pair(n)')
     expect(out).toContain('return if cut { 0 } else { count }')
-    // Renaming the field leaves both locals alone.
+    // Renaming the result leaves the caller's local alone.
     for (const at of [text.indexOf('count: u32'), text.indexOf('count: count'), text.indexOf('.count') + 1]) {
       expect(await renamed(text, at, 'total')).toBe(`export func pair(n: u32) -> (total: u32, clipped: bool) {
-  let count = n + 1
-  return (total: count, clipped: n > 5)
+  total = n + 1
+  return (total: total, clipped: n > 5)
 }
 export func f(n: u32) -> u32 {
   let (total: count, clipped:) = pair(n)
@@ -1042,7 +1067,7 @@ describe('refused values, clashes and left-out declarations in the editor', () =
 
   test('a single result field with an unknown type in hover and signature help', async () => {
     const file = 'file:///ws/result.ents'
-    const text = 'func u(p: u32) -> (r: Nope) => (r: p)\nfunc f() { u(1) }'
+    const text = 'func u(p: u32) -> (r: Nope) => p\nfunc f() { u(1) }'
     const s = server()
     await s.open(file, text)
     const call = text.indexOf('u(1)')
@@ -1097,6 +1122,12 @@ describe('completion', () => {
     const signature = s.at<SignatureHelp | null>('onSignatureHelp', uri, text, at)
     return { labels: items.map((i) => i.label), items, signature }
   }
+
+  test('a result and a late let are offered inside their block', async () => {
+    const { labels } = await complete('func f() -> (total: u32) {\n  let n: u32\n  |total = 2\n}')
+    expect(labels).toContain('total')
+    expect(labels).toContain('n')
+  })
 
   test('conversion keywords are offered everywhere and documented after an operand', async () => {
     const { items } = await complete(SHAPES.replace('  return w * h', '  return w |'))
@@ -1392,9 +1423,18 @@ describe('the program as it is', () => {
     }
   })
 
+  test('hover shows a result at its declaration and its assignment', async () => {
+    const text = 'func f() -> (total: u32) { total = 42 }'
+    const s = server()
+    await s.open(uri, text)
+    for (const at of [text.indexOf('total'), text.lastIndexOf('total')]) {
+      expect(await hovered(s, uri, text, at)).toContain('total: u32')
+    }
+  })
+
   test('a parameter and a result field hover with their own types', async () => {
     const uri = 'file:///ws/io.ents'
-    const text = 'type Feet = u32\ntype Meters = u32\nexport func f(x: Feet) -> (x: Meters) => (x: x)\n'
+    const text = 'type Feet = u32\ntype Meters = u32\nexport func f(x: Feet) -> (x: Meters) => x\n'
     const s = server()
     await s.open(uri, text)
     expect(await hovered(s, uri, text, text.indexOf('x: Feet'))).toContain('x: Feet')

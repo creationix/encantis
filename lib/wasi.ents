@@ -24,7 +24,7 @@ data count = mut 0:u32
 // Reads from fd into buf: how many bytes were read, 0 at the end of the
 // input, and the error code.
 export func read(fd: u32, buf: []mut u8) -> (n: u32, err: u16) {
-  let err = fd_read(fd, &[Iovec(buf.ptr, buf.len)], count)
+  err = fd_read(fd, &[Iovec(buf.ptr, buf.len)], count)
   return (0, err) when err != 0
   return (count.*, 0)
 }
@@ -32,7 +32,7 @@ export func read(fd: u32, buf: []mut u8) -> (n: u32, err: u16) {
 // Writes bytes to fd: how many of them were written, which may be fewer,
 // and the error code.
 export func write(fd: u32, bytes: []u8) -> (n: u32, err: u16) {
-  let err = fd_write(fd, &[Ciovec(bytes.ptr, bytes.len)], count)
+  err = fd_write(fd, &[Ciovec(bytes.ptr, bytes.len)], count)
   return (0, err) when err != 0
   return (count.*, 0)
 }

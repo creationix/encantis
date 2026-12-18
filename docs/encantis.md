@@ -2268,7 +2268,7 @@ A pointer and a slice can be **optional**: it then holds a value or none. Addres
 
 - `x == none` and `x != none` ask whether it is none. Two optionals of one type compare with `==` and `!=` only: two `?*T`s are equal where they are the one address (none is 0), two `?[]T`s where both are none, whatever their lengths, or both are the same slice (its address and length, [2.6](#26-slices)). An optional compares with nothing else, and has no arithmetic.
 - A plain value widens to an optional implicitly, as an argument or a result too, and keeps its bits: a `*T` passes for a `?*T`, a `[]T` for a `?[]T`. One conversion may also make it less writable: a `*mut T` passes for a `?*T`, a `[]mut T` for a `?[]T`.
-- A function can return `none` for an optional result. A `let` and a `global` take a value, as any does ([3.3](#33-variables)): `let p: ?*u8 = none`, `global last: ?[]u8 = none`.
+- A function can return `none` for an optional result. Write `none` explicitly to start with no pointer or slice ([3.3](#33-variables)): `let p: ?*u8 = none`, `global last: ?[]u8 = none`.
 - In memory, storing `none` writes zeros: a `?*T` is 4 bytes, `sizeof(?*u8) == 4`, and a `?[]T` 8. Memory that is all zeros holds nones.
 - At the host boundary a `?*T` is one `i32`, 0 for none, and a `?[]T` its two; an imported global of one is read as it is. One that comes in (an exported function's parameter, an imported function's result) is checked where it is not none, as its plain form is ([9.7](#97-traps)).
 
@@ -2641,7 +2641,7 @@ A tuple is values of any types, by position: `(i32, i32)` is a pair of `i32`s, `
 - `(x)` is grouping, not a tuple — the type is just `x`.
 - `(x, y, ...)` is a tuple, of two or more parts.
 
-Grouping holds wherever a type is written: after a colon, in a `type` declaration, in a cast, as a type argument, and as the type a constructor call names, so `x: (u32)` takes a `u32` and `(Point)(1.0, 2.0)` is `Point(1.0, 2.0)`. A field with a name makes a struct of one field: `(v: f64)`, and so does a literal, `(v: 41)`, while `(41)` is the number 41. After `->` the parentheses list the results: `-> (u32)` is one `u32`, `-> (q: i32, r: i32)` two fields of a struct, and `-> ((q: i32, r: i32))` one result that is a struct.
+Grouping holds wherever a type is written: after a colon, in a `type` declaration, in a cast, as a type argument, and as the type a constructor call names, so `x: (u32)` takes a `u32` and `(Point)(1.0, 2.0)` is `Point(1.0, 2.0)`. A field with a name makes a struct of one field: `(v: f64)`, and so does a literal, `(v: 41)`, while `(41)` is the number 41. After `->` the parentheses list the results: `-> (u32)` and `-> (n: u32)` each give one `u32`, `-> (q: i32, r: i32)` two fields of a struct, and `-> ((q: i32, r: i32))` one result that is a struct.
 
 A tuple is held as its parts, each in registers of its own: no memory, no pointer. A tuple of tuples is all their parts, and a function's results are a tuple returned as several wasm results. `t.0`, `t.1`, ... reach the parts, and chain, `t.0.1`; a position past the last is `invalid tuple index`. A tuple literal is written the same way, `(a, b)`, and its parts take their types from where it is used, or their defaults ([3.3](#33-variables)). Two tuple types are one type when their parts are, in order.
 
@@ -5111,6 +5111,7 @@ A `let` declares a variable of a function; a `global` declares a variable of the
 
 | Form | Declares |
 |---|---|
+| `let x: T` | `x` of type `T`, still awaiting a value |
 | `let x: T = v` | `x` of type `T`, set to `v` |
 | `let x = v` | `x` of the type of `v`, a constant's being its default (below) |
 | `let (a, b) = v` | one variable for each element of a tuple or a function's results, by position |
@@ -5120,7 +5121,9 @@ A `let` declares a variable of a function; a `global` declares a variable of the
 | `(a, b) = v`, `(x:, y:) = v` | without `let`: assigns variables that exist, with the same patterns ([4.5](#assigning-several-variables)) |
 | `global x: T = v`, `global x = v` | a variable of the module |
 
-Every `let` and every `global` takes a value where it is declared: `let x: u32` is a syntax error, `a let takes a value: let x: T = v`, and `global x: u32` is `a global takes a value: global x: T = v`. A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.4](#64-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`), and so are fewer (`let (a, b) = (1, 2, 3)` is `tuple has 3 fields, but pattern has 2`). A named part binds a plain name, not a pattern. Several names are written in parentheses: `let a, b = v` is a syntax error, `a let takes several names in parentheses: let (a, b) = v`. A variable a `let` declares can be assigned, and there is no `let mut`: `let mut x = 0` is a syntax error, `there is no 'let mut': every let can be assigned; remove 'mut'`, and so is `mut` before a name in a pattern or a parameter list (`there is no 'mut' before a name: every variable can be assigned; remove 'mut'`). A loop's variable is read-only, and `for mut i in n` is `a loop variable is read-only and takes no 'mut': remove it, and copy the variable into a let to change it` ([Loop Variables](#loop-variables)). A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
+**Every local has a type at its declaration and a value before its first read.** Write the type, give a value from which the compiler can infer it, or do both. With just the type, each path that reaches a read must first assign the variable. This is checked at compile time. There is no default value, run-time flag or extra storage. A global still needs an initializer.
+
+A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.4](#64-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`), and so are fewer (`let (a, b) = (1, 2, 3)` is `tuple has 3 fields, but pattern has 2`). A named part binds a plain name, not a pattern. Several names are written in parentheses: `let a, b = v` is a syntax error, `a let takes several names in parentheses: let (a, b) = v`. A variable a `let` declares can be assigned, and there is no `let mut`: `let mut x = 0` is a syntax error, `there is no 'let mut': every let can be assigned; remove 'mut'`, and so is `mut` before a name in a pattern or a parameter list (`there is no 'mut' before a name: every variable can be assigned; remove 'mut'`). A loop's variable is read-only, and `for mut i in n` is `a loop variable is read-only and takes no 'mut': remove it, and copy the variable into a let to change it` ([Loop Variables](#loop-variables)). A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
 
 <!-- spec:begin compile -->
 
@@ -5176,7 +5179,15 @@ func f() -> u32 {
 ```
 
 ```errors
-a let takes a value: let x: T = v
+'y' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func missing_type() { let x }
+```
+
+```errors
+a declaration needs a type or a value
 ```
 
 ```ents
@@ -5606,7 +5617,234 @@ elements have different types: i32, u64 and u8 (write a cast, as in x as T)
 
 A value of a struct, tuple or array type is never widened ([2.10](#implicit-widening)).
 
-**A value where it is declared.** A `let` sets its variable each time control reaches it, so one in a loop's body starts each pass at its value; a value carried from one pass to the next is declared before the loop, as `total` is below. Every `let` has a value written, so no variable is ever read before it is given one.
+**Definite assignment.** A simple assignment or an assignment through a pattern gives each target a value after evaluating the right side. Reading a field, taking an address and using the shorthand `x:` all use the variable. A compound assignment reads the old value first. Even a load or store of zero bytes evaluates its address. A repeat `[v; n]` with zero elements never evaluates `v`. Where a generic supplies the count, the compiler checks assignment with the count of each instance. The compiler tracks whole variables. Assign a whole struct before writing one of its fields.
+
+<!-- spec:begin compile -->
+
+```ents
+type Point = (x: f32, y: f32)
+
+func distance_squared(p: Point) -> f32 {
+  let x: f32
+  let y: f32
+  (x:, y:) = p
+  x *= x
+  return x + y * y
+}
+
+test "one assignment gives both names a value" {
+  assert distance_squared(Point(3.0, 4.0)) == 25.0
+}
+```
+
+```ents
+type Point = (x: f32, y: f32)
+func bad() {
+  let count: u32
+  count += 1
+  let x: u32
+  x = x + 1
+  let a: u32
+  let b: u32
+  (a, b) = (1, a)
+  let p: Point
+  p.x = 1.0
+}
+```
+
+```errors
+'count' may be unassigned here
+'x' may be unassigned here
+'a' may be unassigned here
+'p' may be unassigned here: assign the whole variable before writing a part
+```
+
+```ents
+func address() {
+  let x: u32
+  let p = &x
+}
+```
+
+```errors
+'x' has no address: a variable is held in registers
+'x' may be unassigned here
+```
+
+<!-- spec:end -->
+
+After an `if` chain, a variable is assigned if it is assigned on every path that continues. Without an `else` there is a path past all the branches, unless the `if let` chain covers every variant. A path that returns, traps (`unreachable` or `assert false`), or loops forever never reaches the next statement. A `while` or `for` body may run zero times. A `loop` can end only at a `break` that leaves it, so every such break counts. A `continue` starts the next pass.
+
+<!-- spec:begin compile -->
+
+```ents
+enum Side { Left, Right }
+
+func direction(s: Side) -> i32 {
+  let step: i32
+  if let Left = s { step = -1 }
+  elif let Right = s { step = 1 }
+  return step
+}
+
+func choose(n: u32) -> u32 {
+  let x: u32
+  if n == 0 { return 7 }
+  elif n == 1 { x = 8 }
+  elif n == 2 { assert false }
+  elif n == 4 { unreachable }
+  else { x = 9 }
+  return x
+}
+
+func next(n: u32) -> u32 {
+  let x: u32
+  loop {
+    if n == 0 {
+      x = 1
+      break
+    }
+    n -= 1
+    continue when n > 1
+    x = n
+    break
+  }
+  return x
+}
+
+test "only paths that reach the read count" {
+  assert direction(Left) == -1 && direction(Right) == 1
+  assert choose(0) == 7 && choose(1) == 8 && choose(3) == 9
+  assert next(0) == 1 && next(1) == 0 && next(4) == 1
+}
+```
+
+```ents
+func incomplete(c: bool) {
+  let x: u32
+  if c { x = 1 }
+  assert x == 1
+  let y: u32
+  while c { y = 2 }
+  assert y == 2
+  let z: u32
+  for i in 3 { z = i }
+  assert z == 2
+  let last: u32
+  loop {
+    break when c
+    last = 4
+    break
+  }
+  assert last == 4
+}
+```
+
+```errors
+'x' may be unassigned here
+'y' may be unassigned here
+'z' may be unassigned here
+'last' may be unassigned here
+```
+
+<!-- spec:end -->
+
+On the true path of `a && b`, both operands ran. The same holds on the false path of `a || b`. An assignment in `b` counts on those paths. On the other path, `a` alone may have decided the condition.
+
+<!-- spec:begin compile -->
+
+```ents
+func choose(c: bool, d: bool) -> u32 {
+  let x: u32
+  if c && if d { x = 1 true } else { x = 2 true } {
+    return x
+  }
+  let y: u32
+  if c || if d { y = 3 false } else { y = 4 false } { return 0 }
+  return y
+}
+
+test "the condition had to evaluate its right side" {
+  assert choose(true, true) == 1 && choose(true, false) == 2
+  assert choose(false, true) == 3 && choose(false, false) == 4
+}
+```
+
+```ents
+func skipped(c: bool) {
+  let x: u32
+  if c || if c { x = 1 true } else { x = 2 false } { assert x > 0 }
+  let y: u32
+  if c && if c { y = 1 true } else { y = 2 false } {} else { assert y > 0 }
+}
+```
+
+```errors
+'x' may be unassigned here
+'y' may be unassigned here
+```
+
+<!-- spec:end -->
+
+A [nested function](#nested-functions) takes its captures as arguments. Each capture must already have a value where the function is declared, even if its first call comes later. A [deferred call](#defer) reads its arguments at each exit from its block, including an early return, break or continue. A trap runs no defers.
+
+<!-- spec:begin compile -->
+
+```ents
+global seen: u32 = 0
+func note(n: u32) { seen = n }
+
+func record() {
+  let x: u32
+  defer note(x)
+  x = 4
+  func double() { x *= 2 }
+  double()
+}
+
+test "the deferred argument is read at exit" {
+  record()
+  assert seen == 8
+}
+```
+
+```ents
+func note(n: u32) {}
+func too_soon(c: bool) {
+  let x: u32
+  func read() -> u32 => x
+  let y: u32
+  defer note(y)
+  return when c
+  x = 1
+  y = read()
+}
+```
+
+```errors
+'x' may be unassigned here
+'y' may be unassigned here
+```
+
+```ents
+func note(n: u32) {}
+func passes() {
+  for i in 3 {
+    let x: u32
+    defer note(x)
+    continue when i == 1
+    x = i
+  }
+}
+```
+
+```errors
+'x' may be unassigned here
+```
+
+<!-- spec:end -->
+
+Each pass through a `let` starts fresh. A declaration without an initializer starts unassigned again. To carry a value across iterations, declare it before the loop, as with `total` below.
 
 <!-- spec:begin compile -->
 
@@ -5827,8 +6065,8 @@ A global or a data cell can hold a fixed address. A cast that preserves the same
 A function declaration gives the name after `func`, then the parameters, an optional result type and the body.
 
 - **Parameters** are separated by commas: `name: Type` each. A parameter can leave its name out, `func skip(u32, n: u32)`, and then it cannot be read: it is there to match a signature, and is a wasm parameter of the function that nothing reads. With a single unnamed parameter the parentheses can go too: `func ignore i32 -> i32 => 0`. A `comptime` parameter makes the function generic ([8. Generics](#8-generics)).
-- **The result type** follows `->`. Omit it or write `-> ()` for no result. A function can return a scalar (`-> u32`), a tuple (`-> (u32, u32)`) or a tuple with named fields (`-> (q: u32, r: u32)`, a struct). As elsewhere, `(u32)` groups a type and `(q: u32)` is a struct with one field. Name every field or none. A mix such as `-> (a: u32, u32)` is `name every result or none: this result has no name, and another has one`.
-- **The body** returns a value in one of two ways. An expression body `=> x` gives the value of `x`. A block body uses `return x`. Its last expression on its own is a statement whose value is dropped. Every function has a body: there is no declaration of a signature alone, and a function without a body, or with a `;` after its signature as in C, is a syntax error at the end of its signature, `a function needs a body: '{ ... }' or '=> expr'`. Where the name is a builtin's and the function is not exported, the message adds `; 'sqrt' is a builtin, so no declaration is needed`. A host's function is imported ([7.1](#71-imports)). A generic type without its body is `a generic type needs a body: '=> T', the type it is`.
+- **Results** follow `->`. Omit it or write `-> ()` for no result. Write results like parameters. Both `-> u32` and `-> (total: u32)` give the caller one `u32`. Two or more give a tuple, by position (`-> (u32, u32)`) or with fields (`-> (q: u32, r: u32)`). The signature alone decides. To return a one-field struct use its type name or write `-> ((x: u32))`. Name every result or none. A mix such as `-> (a: u32, u32)` is `name every result or none: this result has no name, and another has one`.
+- **The body** can be a single expression `=> x`, which supplies the result directly. A block can use `return x` or assign its named results. A final expression on its own is evaluated and dropped. Every function has a body: there is no declaration of a signature alone, and a function without a body, or with a `;` after its signature as in C, is a syntax error at the end of its signature, `a function needs a body: '{ ... }' or '=> expr'`. Where the name is a builtin's and the function is not exported, the message adds `; 'sqrt' is a builtin, so no declaration is needed`. A host's function is imported ([7.1](#71-imports)). A generic type without its body is `a generic type needs a body: '=> T', the type it is`.
 - `export` may stand before `func` ([7.2](#72-exports)).
 
 <!-- spec:begin compile -->
@@ -5928,9 +6166,9 @@ Parameter names must be unique within the parameter list, and field names within
 def limit = 10
 def k = 3
 
-func f() -> (limit: u32, twice: u32) {
-  let twice: u32 = limit * 2
-  return (limit:, twice:)
+func f() -> (base: u32, twice: u32) {
+  base = limit
+  twice = limit * 2
 }
 func g(k: u32) -> u32 => k
 func h(comptime T: type, k: T) -> T => k
@@ -5958,16 +6196,9 @@ func use() -> u32 => pick(lt, 1, 2)
 
 <!-- spec:end -->
 
-**Returning.** An expression body is the function's result, so a function with no result has a block body, or an expression body that gives nothing (`=> ()`; a call of a function with no result, `=> bump()`; or an `if` that gives none, `=> if c { n += 1 }`, `=> if c { bump() } else { n = 0 }`): `func f() => id(3)` is `cannot assign u32 to ()`. `return` takes such a value too: `return bump()` calls `bump` and returns. A block body with a result must return a value on every path that leaves the function. The compiler decides this by the block's last statement, which must be:
+**Returning.** An expression body gives the value of its expression. A function with no result can use a bare `return`, return a call that gives nothing, or let its block end. Giving it a value is an error (`cannot assign int(1) to ()`).
 
-- a `return` (not `return ... when ...`),
-- a `loop` with no `break` out of it (a `break` in a loop nested inside it leaves only that loop, [`break` and `continue`](#break-and-continue), and does not count),
-- an `if` with an `else`, whose every branch ends in one of these, or
-- an `if let` chain that names every variant of an enum ([Variant Patterns](#variant-patterns)), whose every branch ends in one of these.
-
-Anything else is `a block body returns with 'return x'; for a single expression write '=> x'`: any `while` loop, `while true` too, a statement after the last `return`, and a trailing value. Only that last statement is looked at: code after a statement that always returns, anywhere but at the end of the body, is accepted and never runs (`if c { return 1 } else { return 2 }` followed by `return 3` checks).
-
-A bare `return` is for a function with no result. In a function returning a `u32`, it is `return needs a value: the function returns u32`. A value returned from a function with no result is `cannot assign int(1) to ()`. An expression written as a statement is evaluated and its value dropped, even at the end of the body.
+A block with unnamed results must return a value on every path that leaves the function. A bare `return` is then an error. A path that traps or loops forever needs no return. A conditional return leaves a path past it. A complete `if` chain whose branches all return leaves none. The [same rules](#33-variables) determine which paths reach a read.
 
 <!-- spec:begin compile -->
 
@@ -6044,9 +6275,77 @@ return needs a value: the function returns u32
 
 <!-- spec:end -->
 
-**Returning tuples.** The names in `-> (q: u32, r: u32)` are fields of the value a caller gets. They introduce no variables in the body. Nothing is initialized for them. A field can have the name of a parameter, a local, a `def` or a comptime parameter. A function that builds a value over several statements declares a local and returns it.
+**Named results.** In a block each named result is a local, unassigned at entry. It needs a name of its own, distinct from the parameters, other locals and any `def`. A bare `return` and the closing brace each read all the results in signature order. The compiler checks every reachable read, including these implicit ones. A `return value` supplies the answer directly and leaves the result locals alone. An expression body introduces no result locals.
 
-Both `return (a, b)` and `return (q: a, r: b)` give the two fields. A literal with names supplies fields by name ([2.8](#struct-constructors)), including in a branch of an `if`. Otherwise several results are filled by position, whatever the value's own fields are called. The same rules apply to an expression body. In `swapped` below, `split`'s first field goes to `lo` and its second to `hi`.
+At either kind of return the compiler puts the values on the WebAssembly stack, runs the deferred calls, then returns those values. A defer cannot supply a missing result or change the captured answer. Named results use ordinary locals and `local.get` instructions. Even a plain pointer or a generic `T` can be a result because it needs no default.
+
+<!-- spec:begin compile -->
+
+```ents
+func sum(xs: []u32) -> (total: u32) {
+  total = 0
+  for x in xs { total += x }
+}
+
+func identity(comptime T: type, value: T) -> (answer: T) {
+  answer = value
+}
+
+func select(a: *u8, b: *u8, first: bool) -> (p: *u8) {
+  return a when first
+  p = b
+}
+
+func divide(n: u32, d: u32) -> (q: u32, r: u32) {
+  return (0, n) when d == 0
+  (q, r) = (n / d, n % d)
+}
+
+global seen: u32 = 0
+func snapshot(early: bool) -> (answer: u32) {
+  answer = 3
+  func change() {
+    answer += 1
+    seen = answer
+  }
+  defer change()
+  return when early
+  answer = 5
+}
+
+test "the signature decides what the caller receives" {
+  assert sum(&[1, 2, 3]) == 6
+  let p = "ok".ptr
+  assert identity(select(p, p, false)).* == 'o'
+  assert divide(17, 5).r == 2 && divide(17, 0).r == 17
+  assert snapshot(true) == 3 && seen == 4
+  assert snapshot(false) == 5 && seen == 6
+}
+```
+
+```ents
+func missing(c: bool) -> (total: u32) {
+  if c { total = 1 }
+}
+
+func bare(c: bool) -> (q: u32, r: u32) {
+  q = 1
+  return when c
+  r = 2
+}
+
+func trailing() -> (x: u32) { 42 }
+```
+
+```errors
+'total' may be unassigned here: assign it on every path before returning
+'r' may be unassigned here: assign it on every path before returning
+'x' may be unassigned here: assign it on every path before returning
+```
+
+<!-- spec:end -->
+
+**Returning tuples.** Both `return (a, b)` and `return (q: a, r: b)` give the two fields. A literal with names supplies fields by name ([2.8](#struct-constructors)), including in a branch of an `if`. Otherwise several results are filled by position, whatever the value's own fields are called. The same rules apply to an expression body. In `swapped` below, `split`'s first field goes to `lo` and its second to `hi`.
 
 <!-- spec:begin compile -->
 
@@ -6066,7 +6365,7 @@ func total(xs: []u32) -> u32 {
 }
 
 func pair(comptime n: u32, p: *u8) -> (p: *u8, n: u32) => (p:, n:)
-func wrap(x: u32) -> (x: u64) => (x: x)
+func wrap(x: u32) -> (x: u64) => x
 func maybe(p: *u8, c: bool) -> ?*u8 => if c { p } else { none }
 
 test "returning a tuple" {
@@ -6082,20 +6381,16 @@ test "returning a tuple" {
   let bytes = "hi"
   let r = pair(2, bytes.ptr)
   assert r.p.* == 104 && r.n == 2
-  assert wrap(3).x == 3
+  assert wrap(3) == 3
   assert maybe(bytes.ptr, false) == none
 }
 ```
 
 ```ents
-func missing() -> (x: u32, y: u32) { (1, 2) }
-func bare() -> (x: u32, y: u32) { return }
 func unknown() -> (x: u32, y: u32) => (x, 2)
 ```
 
 ```errors
-a block body returns with 'return x'; for a single expression write '=> x'
-return needs a value: the function returns (x: u32, y: u32)
 unknown identifier 'x'
 ```
 
@@ -6490,8 +6785,8 @@ def k = 3
 
 func f(a: u32) -> u32 {
   func g(k: u32) -> u32 => k + 1
-  func h(x: u32) -> (k: u32) => (k: x)
-  return g(a) + h(a).k
+  func h(x: u32) -> (k: u32) => x
+  return g(a) + h(a)
 }
 
 test "a def of the test" {
@@ -6896,8 +7191,8 @@ test "a loop's count is read once" {
 ```ents
 // The number of ways to climb n steps one or two at a time, and how many calls finding them took
 export func climbs(n: u32) -> (ways: u32, calls: u32) {
-  let ways: u32 = 0
-  let calls: u32 = 0
+  ways = 0
+  calls = 0
   func walk(left: u32) {
     calls += 1
     if left == 0 {
@@ -6921,13 +7216,13 @@ test "a recursive nested function" {
 ```ents same-wasm
 // The number of ways to climb n steps one or two at a time, and how many calls finding them took
 export func climbs(n: u32) -> (ways: u32, calls: u32) {
-  let ways: u32 = 0
-  let calls: u32 = 0
+  ways = 0
+  calls = 0
   (ways, calls) = walk(n, ways, calls)
   return (ways, calls)
 }
 
-func walk(left: u32, ways: u32, calls: u32) -> (ways: u32, calls: u32) {
+func walk(left: u32, ways: u32, calls: u32) -> (u32, u32) {
   calls += 1
   if left == 0 {
     ways += 1
@@ -7829,8 +8124,8 @@ func fib(n: u32) -> u64 {
 
 // The highest point of ps, or (0, 0) when none is above it.
 func highest(ps: []Point) -> (x: f64, y: f64) {
-  let x: f64 = 0.0
-  let y: f64 = 0.0
+  x = 0.0
+  y = 0.0
   for p in ps {
     if p.y > y {
       (x:, y:) = p                 // x = p.x, y = p.y
@@ -9795,7 +10090,7 @@ func pick(i: u32) -> u32 {
 
 func res() -> (t: u32) {
   for t in 3 { }
-  return (t: 0)
+  return 0
 }
 ```
 
@@ -9806,6 +10101,7 @@ func res() -> (t: u32) {
 'total' is already declared: a loop variable cannot reuse the name of a global (first declared at 26:8)
 'bytes' is already declared: a loop variable cannot reuse the name of a data block (first declared at 27:6)
 'v' is already declared: a loop variable cannot reuse the name of an if let binding in scope (first declared at 44:10)
+'t' is already declared: a loop variable cannot reuse the name of a variable in scope
 ```
 
 After the loop its names are free again. A later loop can use them, for elements of another type, and a `let` after the loop declares a variable of its own. A function of the module has no value: a loop variable of its name hides it in the body.
@@ -9899,11 +10195,11 @@ test "a copy of a loop variable is a variable" {
 
 #### `return`
 
-`return value` ends the function with that value as its result, checked against the result type as a `let` of that type checks its value. A bare `return` is for a function with no result. In a function with a result, `return` needs a value (`return needs a value: the function returns i32`). `return` takes the expression after it, on its line or the next ([1.6](#16-statements-and-line-breaks)), so a bare `return` is written last in its block or with its `when`: a bare `return` on its own line followed by `assert c` takes `assert` as its value, a name (`unknown identifier 'assert'`), as it takes any line that starts with a name. Before the function ends, `return` runs the deferred calls of every block it is in ([Defer](#defer)). A function with a block body and a result cannot reach the end of the block (`a block body returns with 'return x'; for a single expression write '=> x'`). The compiler decides this by the body's last statement, which must be a `return` without `when`, a `loop` with no `break` out of it, an `if` with an `else`, or an `if let` chain that names every variant, whose every branch ends so; a trailing value does not count ([3.4](#34-functions)). In a nested function, `return` leaves the nested function only, and runs only its deferred calls ([Nested Functions](#nested-functions)).
+`return value` ends the function with that value as its result, checked against the result type as a `let` of that type checks its value. A bare `return` gives back the named results, or ends a function that has no result. An unnamed result needs a value (`return needs a value: the function returns i32`). `return` takes the expression after it, on its line or the next ([1.6](#16-statements-and-line-breaks)), so a bare `return` is written last in its block or with its `when`: a bare `return` on its own line followed by `assert c` takes `assert` as its value, a name (`unknown identifier 'assert'`), as it takes any line that starts with a name. Before the function ends, `return` runs the deferred calls of every block it is in ([Defer](#defer)). Reaching the end of a block body acts like a bare return and reads the named results before the deferred calls run ([3.4](#34-functions)). In a nested function, `return` leaves the nested function only, and runs only its deferred calls ([Nested Functions](#nested-functions)).
 
 #### `break` and `continue`
 
-`break` leaves the innermost loop around it, and `continue` ends that loop's pass ([5.2](#52-loops)). Written in the branch of an `if` inside a loop, they act on that loop. Neither takes a value, and neither names a loop: to leave several loops at once, `return` from a function that holds them, or set a variable that the outer loop tests (`break when found`). Both are written inside a loop: one outside every loop is `cannot break outside a loop` (`cannot continue outside a loop`), also after a loop has ended. Neither leaves a nested function: in one, they act on its own loops, and one outside them is `cannot break out of a nested function` (`cannot continue out of a nested function`), even where the function around it is in a loop ([Nested Functions](#nested-functions)). Each runs the deferred calls of the blocks it leaves, up to and including the loop's body.
+`break` leaves the innermost loop around it, and `continue` ends that loop's pass ([5.2](#52-loops)). The loop includes its `while` condition or `for` iterable. A `break` there skips the loop and a `continue` evaluates the condition or iterable again. Neither takes a value, and neither names a loop: to leave several loops at once, `return` from a function that holds them, or set a variable that the outer loop tests (`break when found`). Both are written inside a loop: one outside every loop is `cannot break outside a loop` (`cannot continue outside a loop`), also after a loop has ended. Neither leaves a nested function: in one, they act on its own loops, and one outside them is `cannot break out of a nested function` (`cannot continue out of a nested function`), even where the function around it is in a loop ([Nested Functions](#nested-functions)). Each runs the deferred calls of the blocks it leaves inside that loop.
 
 <!-- spec:begin compile -->
 
@@ -11094,8 +11390,8 @@ export memory
 
 // The point of `points` nearest to `target`, and its squared distance
 export func nearest(points: []Point, target: Point) -> (index: u32, dist: f32) {
-  let index: u32 = 0
-  let dist: f32 = 3.4e38
+  index = 0
+  dist = 3.4e38
   for i, p in points {
     let dx = p.x - target.x
     let dy = p.y - target.y
@@ -13502,7 +13798,7 @@ writing to an element needs an index known to be in range
 
 ### 9.7 Traps
 
-A trap stops the program where it is. The call that the host made into the module ends at once with an error (a `WebAssembly.RuntimeError` in JavaScript); nothing more of the module runs for it, not even a deferred call ([5.3](#53-control-statements)), and nothing in the language catches it. What the call wrote to memory and to globals before the trap stays written, so a host that calls the module again after a trap finds it as the trap left it.
+A trap stops the program where it is. The statement `unreachable` traps immediately and compiles to the WebAssembly instruction of that name. An existing declaration of the name takes precedence. The call that the host made into the module ends at once with an error (a `WebAssembly.RuntimeError` in JavaScript); nothing more of the module runs for it, not even a deferred call ([5.3](#53-control-statements)), and nothing in the language catches it. What the call wrote to memory and to globals before the trap stays written, so a host that calls the module again after a trap finds it as the trap left it.
 
 These trap:
 

@@ -158,6 +158,7 @@ export func histogram(bytes: []u8, counts: *mut [256]u32) {
 
 // i counts below n, so its type is u32#n: no check either.
 func dot(comptime n: u32, a: *[n]f32, b: *[n]f32) -> (sum: f32) {
+  sum = 0.0
   for i in n { sum += a[i] * b[i] }
 }</code></pre>
         <div class="out">

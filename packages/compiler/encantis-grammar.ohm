@@ -261,8 +261,7 @@ Encantis {
 
   assert = "assert" ~identChar
 
-  // Every let takes a value.
-  LetStmt = let PatternWithType Assign
+  LetStmt = let PatternWithType Assign?
 
   // (a, b) = v assigns variables that exist through a pattern, as let
   // declares new ones. "=" is not the start of "==".

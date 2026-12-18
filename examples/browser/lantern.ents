@@ -286,13 +286,12 @@ func blocked(x: f32, y: f32, r: f32) -> bool {
 
 // Moves a circle by (dx, dy), one axis at a time, stopping at walls.
 func slide(x: f32, y: f32, dx: f32, dy: f32, r: f32) -> (nx: f32, ny: f32, hit_x: bool, hit_y: bool) {
-  let nx = x + dx
-  let hit_x = blocked(nx, y, r)
+  nx = x + dx
+  hit_x = blocked(nx, y, r)
   if hit_x { nx = x }
-  let ny = y + dy
-  let hit_y = blocked(nx, ny, r)
+  ny = y + dy
+  hit_y = blocked(nx, ny, r)
   if hit_y { ny = y }
-  return (nx, ny, hit_x, hit_y)
 }
 
 // A random floor tile at least `away` tiles from the lantern, as the centre
@@ -300,11 +299,11 @@ func slide(x: f32, y: f32, dx: f32, dy: f32, r: f32) -> (nx: f32, ny: f32, hit_x
 func open_tile(away: f32) -> (x: f32, y: f32) {
   let p: *Player = &world.player
   for _ in 64 {
-    let x = (rand() % map_w) to f32 + 0.5
-    let y = (rand() % map_h) to f32 + 0.5
+    x = (rand() % map_w) to f32 + 0.5
+    y = (rand() % map_h) to f32 + 0.5
     let dx = x - p.x
     let dy = y - p.y
-    return (x, y) when !solid(x, y) && dx * dx + dy * dy >= away * away
+    return when !solid(x, y) && dx * dx + dy * dy >= away * away
   }
   return (p.x, p.y)
 }

@@ -19,6 +19,13 @@ describe('parser', () => {
       expect(result.module?.decls[0]?.kind).toBe('FuncDecl')
     })
 
+    test('a typed local can wait for its first assignment', () => {
+      const result = parse('func f() { let x: u32\n x = 1 }')
+      expect(result.errors).toEqual([])
+      const body = (result.module?.decls[0] as FuncDecl).body
+      expect(body.kind === 'Block' && body.stmts[0]).toMatchObject({ kind: 'LetStmt', type: { name: 'u32' }, value: null })
+    })
+
     test('parses type declaration', () => {
       const source = `type Point = (x: f64, y: f64)`
       const result = parse(source)
@@ -818,7 +825,6 @@ describe('removed forms', () => {
     ['match', 'func f(a: u32) -> u32 => match a { 1 => 2, _ => 3 }', 'match was removed: write if, elif and else, and take an enum apart with if let and elif let'],
     ['a match statement', 'func f(a: u32) {\n  match a {\n    _ => {}\n  }\n}', 'match was removed'],
     ['let a, b', 'func f() {\n  let a, b = (1, 2)\n}', 'a let takes several names in parentheses: let (a, b) = v'],
-    ['a let without a value', 'func f() {\n  let a: u32\n}', 'a let takes a value: let x: T = v'],
     ['a global without a value', 'global g: u32\nfunc f() {}', 'a global takes a value: global x: T = v'],
   ]
   for (const [name, source, message] of cases) {

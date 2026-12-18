@@ -353,7 +353,7 @@ function excerpt(source: string, at: number): string {
 }
 
 // The sentence for a let or a global that ends where its value would start:
-// every let and global takes a value. Null for any other syntax error.
+// a global still requires an initializer. Null for any other syntax error.
 function missingValue(source: string, pos: number): { sentence: string; at: number } | null {
   const before = source.slice(0, pos).trimEnd()
   const line = before.slice(before.lastIndexOf('\n') + 1)
@@ -365,7 +365,7 @@ function missingValue(source: string, pos: number): { sentence: string; at: numb
   const rest = source.slice(pos).split('\n')[0]
   const sameLine = !source.slice(before.length, pos).includes('\n')
   if (sameLine && rest.trim() !== '') return null
-  const sentence = declared[1] === 'let' ? 'a let takes a value: let x: T = v' : 'a global takes a value: global x: T = v'
+  const sentence = declared[1] === 'let' ? 'a declaration needs a type or a value' : 'a global takes a value: global x: T = v'
   return { sentence, at: before.length }
 }
 
