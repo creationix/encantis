@@ -16,6 +16,7 @@ import type * as AST from '@encantis/compiler/ast'
 // compile: the block is in a region whose accepted modules are also compiled.
 // knownBug: the issue of a known bug of this compiler that the example, which
 // states the right behaviour, does not meet yet (` ```ents known-bug=#123 `).
+// checkHost: the example is built with --check-host (` ```ents check-host `).
 type Block = {
   lang: string
   meta: string
@@ -25,6 +26,7 @@ type Block = {
   line: number
   compile: boolean
   knownBug?: string
+  checkHost?: boolean
 }
 type Section = { title: string; blocks: Block[] }
 
@@ -64,18 +66,20 @@ function readSpec(md: string, regionsOnly: boolean): Section[] {
     } else if (fence) {
       // ``` wat, with a space, would be a block of no language, which no case reads
       if (!fence[1] && fence[2].trim()) throw new Error(`line ${i + 1}: write the language right after the fence: \`\`\`${fence[2].trim().split(/\s+/)[0]}`)
-      // `known-bug=#N` is a word of its own among the fence's, taken out of
-      // the rest, which names the rule.
+      // `known-bug=#N` and `check-host` are words of their own among the
+      // fence's, taken out of the rest, which names the rule.
       const words = fence[2].trim().split(/\s+/).filter(Boolean)
       const bug = words.find(w => w.startsWith('known-bug'))
       if (bug && !/^known-bug=#\d+$/.test(bug)) throw new Error(`line ${i + 1}: not a known-bug marker: ${bug}, write known-bug=#123`)
+      const checkHost = fence[1] === 'ents' && words.includes('check-host')
       open = {
         lang: fence[1],
-        meta: words.filter(w => w !== bug).join(' '),
+        meta: words.filter(w => w !== bug && !(checkHost && w === 'check-host')).join(' '),
         start: lineEnd,
         line: i + 1,
         compile: region?.compile ?? false,
         ...(bug && { knownBug: bug.slice('known-bug='.length) }),
+        ...(checkHost && { checkHost }),
       }
     } else {
       const marker = /^<!--\s*spec:(begin|end)\s*(compile)?\s*-->$/.exec(line.trim())
@@ -239,16 +243,17 @@ async function runExample(file: string, block: Block, expectations: Block[], rew
   const shown = expectations.filter(e => e.lang === 'wat' && e.meta !== 'same-wasm')
   const compiles = rule === 'Module' && !errorBlock && !hasSourceImport(parsed.module as AST.Module)
   if (!twin && shown.length === 0 && !(block.compile && compiles)) return null
-  const wat = watOfSource(block.content)
+  const options = { checkHost: !!block.checkHost }
+  const wat = watOfSource(block.content, options)
   const wasm = await wasmOfWat(wat, `${file}:${block.line}`)
   for (const exp of shown) expectWat(wat, exp.content, `${file}:${exp.line}`)
   if (block.compile && (parsed.module as AST.Module).decls.some(d => d.kind === 'TestDecl')) {
-    const { ran, failed } = await runTestsOfSource(block.content)
+    const { ran, failed } = await runTestsOfSource(block.content, {}, options)
     expect(ran).not.toEqual([])
     expect(failed).toEqual([])
   }
   if (twin) {
-    const twinWat = twin.lang === 'wat' ? twin.content : watOfSource(twin.content)
+    const twinWat = twin.lang === 'wat' ? twin.content : watOfSource(twin.content, { checkHost: !!twin.checkHost })
     const twinWasm = await wasmOfWat(twinWat, `${file}:${twin.line}`)
     if (!Buffer.from(wasm).equals(Buffer.from(twinWasm))) {
       throw new Error(
