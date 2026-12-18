@@ -469,10 +469,18 @@ A float literal must fit after truncation, even where the same value in a variab
 
 ```ents
 func byte() -> u8 => (-1.0) to u8
+func negative() -> u8 => -1.5 to u8
+global l = -1.5 to u8
+data d = -1.5 to u8
 ```
 
 ```errors
+-1.5 is out of the range of u8
+global initializer must be a compile-time constant
+-1.5 is out of the range of u8
+data 'd' is laid out at compile time
 -1 is out of the range of u8
+-1.5 is out of the range of u8
 ```
 
 The sign operations change only the sign bit, including on a signalling NaN.

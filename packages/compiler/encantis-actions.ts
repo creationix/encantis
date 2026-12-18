@@ -1510,12 +1510,12 @@ export const semanticsActions: Record<string, SemanticAction> = {
   UnaryExpr_neg(_op, operand) {
     const inner = operand.toAST()
     const s = span(this)
-    // A conversion binds before the minus. In particular, negating the
-    // operand instead would change a reinterpretation or a saturation.
-    const lit = inner.kind === 'AnnotationExpr' ? inner.expr : inner
+    // Only a written number takes the sign before a cast or annotation.
+    // An inlined def can also look like a literal here, but -name negates
+    // the result, just as -(expr) does.
+    const wrapped = inner.kind === 'AnnotationExpr' || inner.kind === 'CastExpr'
+    const lit = wrapped && /^[0-9]/.test(operand.sourceString) ? inner.expr : inner
     if (lit.kind === 'LiteralExpr' && (lit.value.kind === 'int' || lit.value.kind === 'float')) {
-      // A new value, not a change to this one: every use of a def shares the
-      // value of the def's literal.
       lit.value = negatedLiteral(lit.value)
       lit.span = { start: s.start, end: lit.span.end }
       inner.span = s

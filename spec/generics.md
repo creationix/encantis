@@ -1319,6 +1319,28 @@ func f(comptime T: int, comptime n: u32, x: T) -> u32 => (x + 1) as u32
 cannot cast T to u32 where T is i64: write (x + 1) to u32
 ```
 
+An unused generic still reports an invalid conversion. Widths, limits, literals in the operand and a written bound are the same in every sample.
+
+```ents
+func f1(comptime n: u32, x: f64) -> bool => x as bool
+func f2(comptime n: u32, x: f64) -> i8 => x within i8
+func f3(comptime n: u32, x: u64) -> u8 => (x + 1) as u8
+func f4(comptime n: u32, x: u64) -> u32 => x as u32
+func f5(comptime n: u32, comptime T: int, x: f64) -> T => x within T
+func f6(comptime n: u32, x: u64) -> u32 => x as u32#16
+func f7(comptime n: u32, x: u64) -> u32 => x as u32#(n + 1)
+```
+
+```errors
+cannot cast f64 to bool: compare it instead (x != 0.0)
+x within i8 on an f64 has no wasm instruction: saturate to 32 bits
+(x + 1) as u8 on a u64 drops its high 32 bits: write (x + 1) to u8
+x as u32 on a u64 drops its high 32 bits: write x to u32
+cannot cast f64 to T where T is i8: saturate to 32 bits
+x as u32#16 on a u64 drops its high 32 bits: write x to u32#16
+x as u32#(n + 1) on a u64 drops its high 32 bits: write x to u32#(n + 1)
+```
+
 Where a value parameter or a type parameter's size is among the numbers, the declaration says only what no number decides (a name, a class, what a parameter may be), and the rest is the instance's, also where no number could make it right.
 
 ```ents
@@ -3729,11 +3751,15 @@ Substitution keeps a prefix minus outside the conversion. The conversion decides
 func neg(comptime n: i32) -> f32 => -n asbits f32
 func negative_zero(comptime n: i32) -> f32 => -n to f32
 func widen(comptime n: i32) -> i64 => -n as i64
+func annotated(comptime n: i32) -> u8 => -n:u8
+func literal(comptime n: i32) -> u32 => -1.5 within u32
 
 test "negate after converting" {
   assert neg(1065353216) == -1.0
   assert negative_zero(0) asbits u32 == 0x80000000
   assert widen(-2147483648) == 2147483648
+  assert annotated(5) == 251
+  assert literal(1) == 0
 }
 ```
 

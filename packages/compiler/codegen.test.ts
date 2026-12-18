@@ -427,6 +427,11 @@ describe('expression codegen', () => {
   // The checker marks each value that meets a wider type; codegen converts it
   // there, and only where the wasm type changes.
   describe('widening and explicit casts', () => {
+    test('a minus on a number belongs to the literal before conversion', () => {
+      expect(exprWat('-1 as u64', 'u64')).toBe('(i64.const 18446744073709551615)')
+      expect(exprWat('-300 as u8', 'u8')).toBe('(i32.const 212)')
+    })
+
     test('an integer operand of a float operation', () => {
       const wat = funcWat('func f(r: f64, n: i32) -> f64 => r * n to f64')
       expect(wat).toContain('(f64.mul (local.get $r) (f64.convert_i32_s (local.get $n)))')

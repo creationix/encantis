@@ -440,7 +440,7 @@ A number starts with a [literal type](#33-variables). Its operands and the place
 | Array | `[1, 2, 3]`, `[0:u8; 64]` | `[N]T`, a value in registers ([2.4](#24-fixed-arrays-value-type)) |
 | Tuple, struct | `(1, 2.0)`, `(x: 1, y: 2)` | a tuple ([2.7](#27-tuple-types)); given for a struct type, that struct ([2.8](#28-struct-types)) |
 
-`:T` after a literal gives it a type: `42:i64`, `255:u8`, `2.5:f32`, `[0:u8; 64]`. The value has to be one of that type, which is never a conversion: `300:u8` is `cannot assign int(300) to u8`, and `1.5:i32` is `cannot assign float(1.5) to i32`. An integer literal needs a cast to become a float, as in `1 to f64`, or write `1.0`. The same `:T` after any operand is a type annotation: `x:i64` widens an `i32` variable, and nothing narrows ([2.10](#210-type-conversions)). It binds as tightly as `as`, tighter than a prefix operator: `-x:i64` is `-(x:i64)`. A `-` before a number is part of the number, though ([Integer Literals](#integer-literals)), so `-5:u8` is the constant -5 given the type `u8`, an error.
+`:T` after a literal gives it a type: `42:i64`, `255:u8`, `2.5:f32`, `[0:u8; 64]`. The value has to be one of that type, which is never a conversion: `300:u8` is `cannot assign int(300) to u8`, and `1.5:i32` is `cannot assign float(1.5) to i32`. An integer literal needs a cast to become a float, as in `1 to f64`, or write `1.0`. The same `:T` after any operand is a type annotation: `x:i64` widens an `i32` variable, and nothing narrows ([2.10](#210-type-conversions)). It binds as tightly as `as`, tighter than a prefix operator: `-x:i64` is `-(x:i64)`. The same literal `-5` occurs in `-5:u8` and `-5 as u8` ([Integer Literals](#integer-literals)). The annotation fails because -5 does not fit `u8`. The cast keeps the low byte and gives 251.
 
 Directly after `(`, or after a `,` of a call's arguments or of a tuple or struct literal, a name followed by `:` names a field ([Struct Constructors](#struct-constructors)), and is no annotation: `clz(b:u32)` is read as an argument named `b`, which a call does not take (`'clz' takes positional arguments`), and `(b:u32, 1)` is a tuple whose field `b` would be the type `u32` (`'u32' is a type; a type can only be passed for a comptime parameter`). So is `(a:u16 + b)`, a struct of one field, not a sum widened to `u16`. There, put the name in parentheses, `clz((b):u32)`, `((a):u16 + b) * 2`, or cast it, `clz(b as u32)`, `(a as u16 + b) * 2`. Anything but a bare name takes the annotation directly, also right after `(` or `,`: `f(5:i64)`, `t.0:u32`, `ctz(x):u32 * 8`, and `(c.r:u32 * 299 + c.g:u32 * 587) / 1000`, where `c.r` is a member, not a name. So does a name that does not follow `(` or `,`: `a:u16 + b` is the widened sum.
 
@@ -484,7 +484,8 @@ An integer literal is decimal, or has a prefix that names its radix:
 - Leading zeros change nothing: `007` is the decimal 7.
 - There are no digit separators: `1_000` is `1_000 is no number: a number is digits, and a name cannot start with one`.
 - Each digit is one of its radix: `0b102` is `0b102 is no number: a binary literal is 0b and digits 0 and 1`, and `0x1g` is `0x1g is no number: a hex literal is 0x and digits 0 to 9 and a to f`. A number never ends early: where a letter, a digit or `_` follows what would be one, all of it is one malformed number (`12a` too), never a number followed by a name.
-- Where an operand starts (at the start of an expression, or after an operator, `(`, `[`, `,` or `=>`), a `-` before a literal is part of the literal, with or without a space: `-0x10` is the constant -16, `n * -1` multiplies by the constant -1, and `-2147483648` and `- 2147483648` are `i32` constants, not the negation of a number too large for one. After an operand, `-` is subtraction, also with no space before the number: `n -1` is `n - 1`, and `n - -1` subtracts the constant -1. Directly after a name it is subtraction too, since a name has no `-` ([1.2](#12-identifiers)): `n-1` is `n - 1`.
+- Where an operand starts (at the start of an expression, or after an operator, `(`, `[`, `,` or `=>`), a `-` directly before a number literal is part of the literal, with or without a space. For example, `-0x10` is the constant -16, `n * -1` multiplies by the constant -1, and `-2147483648` and `- 2147483648` are `i32` constants, not the negation of a number too large for one. After an operand, `-` is subtraction, also with no space before the number: `n -1` is `n - 1`, and `n - -1` subtracts the constant -1. Directly after a name it is subtraction too, since a name has no `-` ([1.2](#12-identifiers)): `n-1` is `n - 1`.
+- A following annotation or conversion takes the signed literal. For example, `-1 as u32` converts -1 to 4294967295. Before a name or parentheses, `-` negates the result of the conversion ([Explicit Casts](#explicit-casts)).
 - A literal is a number, not a bit pattern: `0xFFFFFFFF` is 4294967295, which a `u32` holds and an `i32` does not (for the `i32` with those bits, write `-1`, or `(0xFFFFFFFF:u32) as i32`).
 
 An integer literal must fit the concrete type it meets ([3.3](#33-variables)). Where nothing gives it one, the default is `i32`. Write a type for a larger integer, as in `2147483648:i64` or `let x: u128 = 18446744073709551616`. An integer becomes an `i32.const` or `i64.const` in WebAssembly, or several `i64` values for the wide types of [2.2](#22-primitive-types).
@@ -4173,7 +4174,9 @@ Where a range already fits, the implicit row applies first. A view adds no conve
 
 A primitive type, an alias for one and a type parameter have no constructor. Write `x to u32` for an `i64`, or `x as u32` for an `i32`. A capitalised name with arguments can be a [struct constructor](#struct-constructors).
 
-All four [reserved keywords](#14-reserved-keywords) follow a postfix expression and take a type. A second conversion, a postfix operator or an annotation needs parentheses, as in `(x to f32) asbits u32`, `(x as u32).double()` and `(0.1:f32) as f64`. A prefix operator applies to the result, so `-x to i32` means `-(x to i32)`. Every binary operator binds more loosely, so `n to f64 * y` means `(n to f64) * y`.
+All four [reserved keywords](#14-reserved-keywords) follow a postfix expression and take a type. A second conversion, a postfix operator or an annotation needs parentheses, as in `(x to f32) asbits u32`, `(x as u32).double()` and `(0.1:f32) as f64`. Every binary operator binds more loosely, so `n to f64 * y` means `(n to f64) * y`.
+
+A prefix operator applies to the result. Before a name or a parenthesized expression, `-x to i32` means `-(x to i32)` and `-(x + 1) to f32` means `-((x + 1) to f32)`. This holds even when `x` is a comptime parameter. Directly before a number literal, the minus belongs to the literal. Thus `-1.5 to u8` converts `-1.5`, just like `(-1.5) to u8`, and both are errors.
 
 <!-- spec:begin compile -->
 
@@ -4274,6 +4277,9 @@ test "the operand is computed before the cast" {
   assert quotient(false) == 3.0
   assert (-1 as u32) == 4294967295
   assert (300 as u8) == 44
+  assert (-5 as u8) == 251
+  assert (-1.5 within u32) == 0
+  assert (-(1.5) within u32) == 4294967295
   assert (1.5 to i32) == 1
 }
 ```
@@ -7244,9 +7250,9 @@ Where this differs from C:
 
 - The bitwise operators bind tighter than the comparisons: `x & 1 == 0` is `(x & 1) == 0`.
 - `!` binds looser than a comparison and than `&`, `|` and `^`, and takes a bool: `!a == b` is `!(a == b)`, and `!a & b` is `!(a & b)`; write `(!a) & b` for the other. It binds tighter than `&&` and `||`: `!a && b` is `(!a) && b`.
-- A cast binds tighter than every prefix operator: `-x as i32` is `-(x as i32)`, and `&p[1] as [*]u8` is `&(p[1] as [*]u8)`; write `(&p[1]) as [*]u8` for the address cast.
+- A cast binds tighter than every prefix operator. For a name or a parenthesized expression, `-x as i32` is `-(x as i32)` and `-(x + 1) as i32` is `-((x + 1) as i32)`. Likewise `&p[1] as [*]u8` is `&(p[1] as [*]u8)`. Write `(&p[1]) as [*]u8` for the address cast.
 - `??` binds loosest of all: `xs[i] ?? 0 == 0` is `xs[i] ?? (0 == 0)`; write `(xs[i] ?? 0) == 0`.
-- `-` written before a number where an operand starts is part of the number ([Integer Literals](#integer-literals)): `-128:i8` is one constant, and `-1 as u32` is the constant 4294967295.
+- A minus directly before a number literal where an operand starts is part of the number ([Integer Literals](#integer-literals)). Both `-128:i8` and `-1 as u32` give one constant, -128 and 4294967295 respectively.
 
 A braced `if` is one operand, ended by its closing brace, so an operator after it applies to its value: `x + if c { 1 } else { 10 } * 2` is `x + (if c { 1 } else { 10 }) * 2`.
 
@@ -7637,7 +7643,7 @@ The prefix operators:
 
 | Operator | Meaning | Operand | See |
 |----------|---------|---------|-----|
-| `-x` | negation | a number; before a number literal it is part of the literal | [4.1](#41-arithmetic-operators) |
+| `-x` | negation | a number. Before a name or parentheses, `-` negates the [converted value](#explicit-casts). Directly before a number literal it is part of the literal. | [4.1](#41-arithmetic-operators) |
 | `~x` | bitwise NOT | an integer | [4.2](#42-bitwise-operators) |
 | `!x` | logical NOT, binding looser than comparisons | a bool | [4.3](#43-comparison-operators) |
 | `&x` | the address of a literal, an element or a value in memory | | [Element Addresses and Writes](#element-addresses-and-writes) |
@@ -12405,7 +12411,7 @@ Rules:
 
 #### Inside the function
 
-In an instance, `n` is the number the call gave, written in place of the name, exactly as `def n = 8` would put it there.
+In an instance, the number the call gave replaces the name `n` without changing how the expression groups. For example, `-n to f32` means `-(n to f32)`, which gives negative zero when `n` is 0. In `-0 to f32` the integer literal is zero, so the conversion gives positive zero.
 
 - **In an expression** it has the literal type of that number. `x < n`, `let y: u8 = n`, `return n` and `f(n)` are what they are with `8` written there (and the shorthand `P(n:, x:)` is `P(n: 8, x: x)`), and `-n` is the number `-8`, as it is where `def n = 8` puts 8; with `n = -3`, `-n` is `3`. `let k = n` gives `k` the type `let k = 8` gives (`i32`, with an error if the number is out of range): write `let k: u32 = n` for a variable that has one type in every instance.
 - **Arithmetic on it is arithmetic on constants**: computed exactly, then held to the type its place gives, as with the number written there. `func dbl(comptime n: u32, x: u32) -> u32 => x + n * 2` called with `n = 3000000000` is `cannot assign int(6000000000) to u32, in dbl(n = 3000000000)`, the error `x + 3000000000 * 2` gives; nothing wraps.

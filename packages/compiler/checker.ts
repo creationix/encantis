@@ -2,7 +2,7 @@
 // Produces a TypeCheckResult with concrete types attached to all AST nodes
 
 import type * as AST from './ast'
-import { argValue, negatedLiteral, partBinding, ungroupedType, walkExpr, walkFuncBody, walkStatement } from './ast'
+import { argValue, partBinding, ungroupedType, walkExpr, walkFuncBody, walkStatement } from './ast'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import { posix } from 'path'
 import { BUILTIN_NAMES, f32Of, nanBitsAt } from './utils'
@@ -3295,10 +3295,9 @@ class CheckContext {
     const declaredShape = declaredType && unwrap(declaredType)
     const type = declaredShape?.kind === 'pointer' ? declaredShape.pointee : declaredType ?? this.defaultType(inferredType)
     const expr = value.kind === 'AnnotationExpr' ? ungrouped(value.expr) : value
-    // A numeric literal with an explicit conversion is still one cell.
-    // A prefix minus applies to the result of the conversion.
+    // A converted number or a negated typed def is still one cell.
     const number = expr.kind === 'UnaryExpr' && expr.op === '-' ? expr.operand : expr
-    const cast = number.kind === 'CastExpr' && isNumberLiteral(number.expr) && isNumeric(inferredType)
+    const cast = (number.kind === 'CastExpr' || number.kind === 'AnnotationExpr') && isNumberLiteral(number.expr) && isNumeric(inferredType)
     if (expr.kind === 'LiteralExpr' || expr.kind === 'TupleExpr' || cast || this.isConstructor(expr)) {
       // A number written with its type (0.1:f32, or a def's value put in
       // where its name is written) is laid out as that value: the f32
@@ -5511,7 +5510,12 @@ class CheckContext {
           this.error((type.bound ?? type).span.start, problem)
           return RECOVERY
         }
-        return primitive(type.name, bound)
+        const result = primitive(type.name, bound)
+        // Keep the computed bound for checking, but show the declaration's
+        // expression in diagnostics. A sample must never supply a number
+        // in a suggested edit, even when the bound is a calculation.
+        if (sampledLook && type.bound) writtenAs.set(result, typeText(type))
+        return result
       }
 
       case 'PointerType': {
@@ -5590,6 +5594,7 @@ class CheckContext {
 
         // If only specifiers and no size, that's valid: [!]T
         const result = array(element, sizes.length > 0 ? sizes : null)
+        if (sampledLook && type.length) writtenAs.set(result, typeText(type))
         // An array has at most 4294967295 bytes, wherever it is: its size is
         // a u32 (sizeof), and so is the byte offset of every element a proven
         // index reaches. An array of arrays is nested, its rows in place.
@@ -8801,8 +8806,11 @@ class CheckContext {
     } else if (expr.kind === 'BinaryExpr') {
       part(expr.left, base, true)
       if (!SHIFT_OPS.has(expr.op)) part(expr.right, base, true)
-    } else if (expr.kind === 'UnaryExpr') part(expr.operand, base, true)
-    else if (scalar && expr.kind === 'CallExpr') {
+    } else if (expr.kind === 'UnaryExpr') {
+      // A substituted number has no separate representation in a folded
+      // negation. With n = 128, -n fits i8 even though n alone would not.
+      if (!(folded && expr.op === '-' && expr.operand.kind === 'LiteralExpr' && expr.operand.param !== undefined)) part(expr.operand, base, true)
+    } else if (scalar && expr.kind === 'CallExpr') {
       const call = this.calls.get(expr)
       if (call) part(call, base)
       else {
@@ -8893,11 +8901,11 @@ class CheckContext {
           this.error(expr.span.start, `'-' needs a number, not ${typeToString(operandType)}`)
           return RECOVERY
         }
-        // A folded conversion already has its result bits. Negate those
-        // so -3 to f64 still emits one constant and -0 to f64 keeps its sign.
-        if (isFloat(operand) && this.constants.has(expr.operand)) {
+        // Negate a constant after its conversion or annotation, in the
+        // resulting type. In particular, -n to f32 with n = 0 gives -0.0.
+        if (this.constants.has(expr.operand) || (expr.operand.kind === 'AnnotationExpr' && expr.operand.expr.kind === 'LiteralExpr')) {
           const value = this.comptimeValue(expr)
-          if (value) this.constants.set(expr, value)
+          if (value) this.constants.set(expr, constantIn(value, operand))
         }
         // The operand's range doesn't survive: -x of a u32#8 isn't below 8.
         return stripMax(operandType)
@@ -12336,17 +12344,11 @@ class CheckContext {
     // (a length, a range, an index proven by a length, comptime arithmetic)
     // is the instance's.
     const sampled = valued || this.sampledSize
-    // ... so the declaration says only what no number decides: a name, a
-    // class, what a parameter may be
-    // (and in which no length or constant a sample may have made is shown)
-    // An error that shows no number at all is no number's either.
-    if (sampled) errors = errors.filter(({ message }) => {
-      // A suggested edit can quote digits from the source, e.g. (x + 1).
-      // Classify the problem alone, then compare the full messages below.
-      const problem = message.split(': write ', 1)[0]
-      if (numbersError(problem) || /\[\d|\bint\(|\bfloat\(/.test(problem)) return false
-      return NO_NUMBERS_ERRORS.some(r => r.test(problem)) || !/(?<![\w.])\d/.test(problem.replace(/^(argument \d+|receiver): /, ''))
-    })
+    // Exclude checks of values themselves, even when all samples happen
+    // to fail (e.g. a length n / 1024). For everything else compare the
+    // entire diagnostic at its source offset. Digits in a type, a quoted
+    // expression, a machine limit or a suggested edit are ordinary text.
+    if (sampled) errors = errors.filter(({ message }) => !numbersError(message))
     for (const value of SAMPLES) {
       if (!sampled || errors.length === 0) break
       const again = errorsOf(value)
@@ -13381,6 +13383,11 @@ const NUMBERS_ERRORS = [
   /^array length /,
   /^array \[/,
   /^repeat count /,
+  /^range bound /,
+  /^shift count -?\d/,
+  / is not a value of every type /,
+  / is out of the range of /,
+  /^(?:argument \d+: |receiver: )?(?:cannot assign |no function .* accepts ).*(?:\[[^\]*!]|#)/,
   /^a range of \d+ /,
   /^runtime index /,
   /^index .* requires 'if let' or '\?\?'/,
@@ -13388,26 +13395,6 @@ const NUMBERS_ERRORS = [
   /divides by zero$/,
   /^type .* is too large: \d+ bytes/,
   /^(argument \d+: |receiver: )?cannot assign (int|float)\(/,
-]
-// What the declaration check of a generic with a value parameter, or that
-// takes a type parameter's size, says: what no number decides
-const NO_NUMBERS_ERRORS = [
-  /^unknown (identifier|type|function)/,
-  /^no (function|field) '/,
-  / needs \w+ to be (int|float|eq|ord)\b/,
-  /^'[^']+' needs \w+: /,
-  /comptime (value|function) parameter/,
-  /is already declared/,
-  /expecte(d|s) \d+ arguments?/,
-  /is not a struct or tuple type: it has no constructor/,
-  /^cannot make \w+ optional/,
-  /a value of the type parameter/,
-  /^operand of '.' must be bool, not \w+$/,
-  /^(argument \d+: |receiver: )?cannot assign /,
-  /^shift count must be an integer/,
-  /a type parameter casts to and from a number/,
-  /^a type parameter names one class/,
-  /^no type is both/,
 ]
 
 function numbersError(message: string): boolean {
@@ -13750,6 +13737,7 @@ function exprText(expr: AST.Expr): string | null {
     case 'IdentExpr':
       return expr.name
     case 'LiteralExpr':
+      if (sampledLook && expr.param) return expr.param
       return expr.value.kind === 'int' && expr.value.radix === 10 ? String(expr.value.value) : null
     case 'GroupExpr':
     case 'TupleExpr': {
@@ -13782,6 +13770,7 @@ type ApplyOf = (call: AST.CallExpr) => AST.Type | null | undefined
 function lengthText(expr: AST.Expr): string {
   switch (expr.kind) {
     case 'LiteralExpr':
+      if (sampledLook && expr.param) return expr.param
       return expr.value.kind === 'int' ? String(expr.value.value) : exprText(expr) ?? '...'
     case 'BinaryExpr':
       return `${lengthText(expr.left)} ${expr.op} ${lengthText(expr.right)}`
@@ -14814,20 +14803,9 @@ function cloneAst(node: unknown, delta: number, subst: Subst, put?: Set<object>)
     const to = subst(n.name)
     if (to && !isTypeNode(to)) out.value = { ...(cloneAst(to, 0, NO_SUBST) as AST.Expr), span: shift(n.span) }
   }
-  // Match UnaryExpr_neg: fold through an annotation, but leave a cast
-  // inside the negation. It can change the value or even its kind.
-  if (n.kind === 'UnaryExpr' && n.op === '-') return negatedNumber(out as unknown as AST.UnaryExpr) ?? out
+  // Keep the parsed operators around a substituted value. In -n asbits f32
+  // the minus negates the float, even when n has become an integer literal.
   return out
-}
-
-// A negation of a number a value parameter was given, as one literal
-function negatedNumber(expr: AST.UnaryExpr): AST.Expr | null {
-  const inner = expr.operand
-  const lit = inner.kind === 'AnnotationExpr' ? inner.expr : inner
-  if (lit.kind !== 'LiteralExpr' || lit.param === undefined || (lit.value.kind !== 'int' && lit.value.kind !== 'float')) return null
-  const negated: AST.LiteralExpr = { ...lit, value: negatedLiteral(lit.value), span: { start: expr.span.start, end: lit.span.end } }
-  if (inner === lit) return { ...negated, span: expr.span }
-  return { ...inner, expr: negated, span: expr.span } as AST.Expr
 }
 
 // What cloneAst puts in place of a comptime parameter's name: a type for a
