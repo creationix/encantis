@@ -15095,7 +15095,15 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, x
     if (isFloat(f) && isInteger(t)) {
       const size = byteSize(t)
       if (size === 4 || size === 8) return null
-      if (size && size < 4) return `${what} has no wasm instruction: saturate to 32 bits and narrow, (${x} within ${isSigned(t) ? 'i32' : 'u32'}) as ${target}`
+      if (size && size < 4) {
+        // Saturate to 32 bits, then to the narrow type's range: a narrowing of
+        // the 32-bit result alone would wrap.
+        const bits = size * 8
+        const saturated = isSigned(t)
+          ? `max(min(${x} within i32, ${2 ** (bits - 1) - 1}), ${-(2 ** (bits - 1))})`
+          : `min(${x} within u32, ${2 ** bits - 1})`
+        return `${what} has no wasm instruction: saturate to 32 bits, then to ${target}'s range, ${saturated} as ${target}`
+      }
     }
     return `${what} is invalid: within takes a float to i32, u32, i64 or u64`
   }

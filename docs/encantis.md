@@ -4219,7 +4219,23 @@ x as i32 on an f32 changes the kind of number: write x to i32
 x as f32 on an f64 rounds to f32: write x to f32
 x as *u8 on a u64 drops its high 32 bits: write x to *u8
 cannot cast f64 to u32 with asbits: asbits needs a float and an integer of the same width
-x within i8 on an f64 has no wasm instruction: saturate to 32 bits and narrow, (x within i32) as i8
+x within i8 on an f64 has no wasm instruction: saturate to 32 bits, then to i8's range, max(min(x within i32, 127), -128) as i8
+```
+
+Saturating to a narrow type is two steps: `within` to 32 bits, then `min` and `max` to the type's range, after which `as` is a free view. Narrowing the 32-bit result alone would wrap, as `to` does:
+
+```ents
+func byte(x: f64) -> u8 => min(x within u32, 255) as u8
+func small(x: f64) -> i8 => max(min(x within i32, 127), -128) as i8
+func wrapped(x: f64) -> u8 => x to u8
+
+test "saturating to a narrow type" {
+  assert byte(300.0) == 255
+  assert byte(-5.0) == 0
+  assert wrapped(300.0) == 44     // to truncates, then wraps
+  assert small(-300.0) == -128
+  assert small(-5.5) == -5
+}
 ```
 
 ```ents
