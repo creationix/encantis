@@ -70,7 +70,7 @@
   "examples/types/optional.ents": "232162077518f17d010f9ccba6cf9569a4adddfc59615470222df2f16d5459b9",
   "examples/types/pointer-globals.ents": "04a7d33d0ca68cd6dfa964ee51d8a769253f6e6828c2efa03f191b09fcb5f6bc",
   "examples/types/positional-destructuring.ents": "0b9e7a2f074ddd881a145f37f4ef2d6ce14b1ab0afe14fd0d55a9c76b46a4cea",
-  "examples/types/range-assign.ents": "fc9dcc7369f789d6617919b96effd2c31b99f439739e6eca4b62a2c6649b45ad",
+  "examples/types/range-assign.ents": "03dd8af3a56d49b3d226d7041c56bad57eb10c0ed30f54b37024a2c69196f9c2",
   "examples/types/ranged-writes.ents": "e51ac2b7a1121035ca067b88f7a14a00783f1fb090e3ab107b1b96b197a34fa7",
   "examples/types/ranges.ents": "e70e0459c65571db47f6ac72b6d874e1e95605119dc1d1b2598ec067c70e94e4",
   "examples/types/rotations.ents": "0959d974480f2b240ada3ec8a47ea59ba975be464f21b6b1aa6ab4baa3776c28",
