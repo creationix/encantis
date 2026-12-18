@@ -8460,7 +8460,9 @@ class CheckContext {
     const shift = op === '>>' && constantOnRight
     const remainder = op === '%' && constantOnRight
     const arithmetic = (op === '+' || op === '*') && base.max !== undefined
-    if (op !== '&' && !shift && !remainder && !arithmetic) return stripMax(written)
+    // K - x, with x below N: from K - (N - 1) up to K, where that can't wrap
+    const reversed = op === '-' && !constantOnRight && base.max !== undefined
+    if (op !== '&' && !shift && !remainder && !arithmetic && !reversed) return stripMax(written)
     const value = this.rangeValue(constant)
     if (value?.kind !== 'int') return stripMax(written)
     const operand = shift ? shiftCount(value.value, base) : value.value
@@ -8484,6 +8486,7 @@ class CheckContext {
       const width = unsignedLimit(base)
       return width !== null && bound > width ? primitive(base.name) : primitive(base.name, bound)
     }
+    if (reversed) return operand >= BigInt(base.max) - 1n ? within(operand + 1n) : stripMax(written)
     if (op === '+') return within(BigInt(base.max) + operand)
     if (op === '*' && operand > 0n) return within((base.max - 1n) * operand + 1n)
     return stripMax(written)
