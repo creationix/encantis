@@ -2264,8 +2264,8 @@ describe('operand types', () => {
   })
 
   test('a number is not cast to a bool', () => {
-    expect(errs(`func f(a: i32) -> bool => a as bool`)).toEqual(['cannot cast i32 to bool: compare it instead (x != 0)'])
-    expect(errs(`func f(p: *u8) -> bool => p as bool`)).toEqual(['cannot cast *u8 to bool: compare it instead (x != 0)'])
+    expect(errs(`func f(a: i32) -> bool => a as bool`)).toEqual(['cannot cast i32 to bool: compare it instead (a != 0)'])
+    expect(errs(`func f(p: *u8) -> bool => p as bool`)).toEqual(['cannot cast *u8 to bool: compare its address instead ((p as u32) != 0)'])
     expect(errs(`func f(a: bool) -> bool => (a as bool) == (a as u8 != 0)`)).toEqual([])
   })
 })
@@ -3054,6 +3054,24 @@ describe('builtins', () => {
     expect(errs(src('s: []u8'))).toEqual([])
     expect(errs(src('s: i32'))).toEqual(['fill value: cannot assign i32 to u8'])
   })
+
+  test('a fill of structs with 0 says the struct zero to write (#618)', () => {
+    const src = (types: string, fill: string) => `export memory
+${types}
+data cells = mut [0:u8; 64]
+export func clear(n: u32) {
+  let a = cells as [*]mut P
+  a[..n] = ${fill}
+}`
+    expect(errs(src('type P = (x: i32, y: i32)', '0'))).toEqual(['fill value: cannot assign int(0) to P: a fill takes a P, such as (0, 0)'])
+    expect(errs(src('type P = (x: i32, y: i32)', '(0, 0)'))).toEqual([])
+    expect(errs(src('type Q = (x: i32, y: i32)\ntype P = (q: Q, w: f64)', '0'))).toEqual(['fill value: cannot assign int(0) to P: a fill takes a P, such as ((0, 0), 0.0)'])
+    expect(errs(src('type Q = (x: i32, y: i32)\ntype P = (q: Q, w: f64)', '((0, 0), 0.0)'))).toEqual([])
+    expect(errs(src('type P = (n: u8)', '0'))).toEqual(['fill value: cannot assign int(0) to P: a fill takes a P, such as (n: 0)'])
+    expect(errs(src('type P = (n: u8)', '(n: 0)'))).toEqual([])
+    // A struct with a pointer has no zero literal
+    expect(errs(src('type P = (p: *u8, n: u32)', '0'))).toEqual(['fill value: cannot assign int(0) to P'])
+  })
 })
 
 describe('one function per name', () => {
@@ -3083,7 +3101,7 @@ func f() {
     ])
   })
 
-  test('each importer reports a mismatch once and checks calls against its written signature', () => {
+  test('each import reports a mismatch and checks calls against its written signature (#595)', () => {
     const files = [
       ['lib', 'export func alloc(n: u32) -> (p: u64) => n'],
       ['a', 'import "./lib" "alloc" func alloc(n: u32) -> u32\nexport func a() -> u32 => alloc(1) + alloc(2)'],
@@ -3102,6 +3120,7 @@ func f() -> i32 => alloc(-1)`],
     expect(program.results.get(path('a'))!.errors).toEqual([mismatch])
     expect(program.results.get(path('b'))!.errors).toEqual([
       mismatch,
+      { offset: files[2][1].lastIndexOf('"alloc"'), message: "import 'alloc' of './lib' writes func(size: u32) -> u32, but the module exports func(n: u32) -> (p: u64)" },
       { offset: files[2][1].indexOf('alloc(1, 2, 3)'), message: "'alloc' expected 1 argument, got 3" },
     ])
     expect(program.results.get(path('main'))!.errors).toEqual([
@@ -3935,7 +3954,7 @@ describe('a name declared again says where the first declaration is', () => {
     expect(errs('func f(c: bool) -> u32 {\n  let t: u32 = 0\n  if c {\n    let t: u32 = 1\n  }\n  return t\n}'))
       .toEqual(["'t' is already declared in this scope (first declared at 2:7)"])
     expect(errs('func f(n: u32) -> u32 {\n  let n: u32 = 2\n  return n\n}')).toEqual(["'n' is already declared in this scope (first declared at 1:8)"])
-    expect(errs('func f() -> (r: u32) {\n  let r: u32 = 2\n  return 2\n}')).toEqual(["'r' is already declared in this scope (first declared at 1:14)"])
+    expect(errs('func f() -> (r: u32) {\n  let r: u32 = 2\n  return 2\n}')).toEqual(["'r' is already declared in this scope (first declared at 1:14): 'r' is a named result; assign it, r = …"])
     // Names of the module: at the name after the keywords
     const module = 'global g: u32 = 1\ndef k = 30\ndata xs = [1:u8]\nexport func helper() -> u32 => 1\nimport "env" "log" func log(x: u32)\n'
     expect(errs(`${module}func f() {\n  let g = 1\n  let k = 2\n  let xs = 3\n  let helper = 4\n  let log = 5\n}`)).toEqual([
@@ -5187,6 +5206,20 @@ describe('changing between integers and floats takes a cast', () => {
     expect(errors('func f(x: i32) -> f64 => (x +\n 1) * 0.2')).toEqual(['float literal 0.2 meets i32: write a cast, as in x to f64'])
   })
 
+  test('a refused mix says nothing more where it is used, and names every integer of a sum (#608)', () => {
+    expect(errors('func f(x: f64, n: i32) -> i32 => floor(x * n) to i32')).toEqual(['an integer never becomes a float implicitly: write n to f64'])
+    expect(errors('func f(x: f64, n: i32) -> f64 => floor(x * n)')).toEqual(['an integer never becomes a float implicitly: write n to f64'])
+    expect(errors('func f(a: f64, b: i32, c: i32) -> f64 => a + b + c')).toEqual(['b', 'c'].map(x => message.replace('x to', `${x} to`)))
+    expect(errors('func f(a: f64, b: i32, c: i32) -> f64 => a * b - c * 2')).toEqual([message.replace('x to', 'b to'), message.replace('x to', '(c * 2) to')])
+    expect(errors('func f(a: f64, b: i32, c: i32) -> bool => a + b < c')).toEqual(['b', 'c'].map(x => message.replace('x to', `${x} to`)))
+    expect(errors('func f(a: f64, b: i32, c: f64) -> f64 => (a + b) * c')).toEqual([message.replace('x to', 'b to')])
+  })
+
+  test('a conversion hint names no operand it does not show (#608)', () => {
+    expect(errors('func f(y: f64) -> i32 => floor(\n  y\n) as i32')).toEqual(["'as i32' on an f64 changes the kind of number: write 'to' instead of 'as'"])
+    expect(errors('func f(y: f64) -> i32 => y as i32')).toEqual(['y as i32 on an f64 changes the kind of number: write y to i32'])
+  })
+
   test('a destination cannot change the kind, even for a small range', () => {
     for (const body of ['let z: f64 = x', 'y = x', 'y += x', 'return x', 'return x:f64']) {
       expect(errors(`func f(x: u32#4, y: f64) -> f64 { ${body}\n return y }`)).toEqual([message])
@@ -5250,6 +5283,208 @@ describe('if let and ?? check the index they are given', () => {
   test('not an index in a call inside it', () => {
     expect(errs('func opt(p: ?*u8) -> ?*u8 => p\nfunc f(xs: []*u8, i: u32) -> u8 {\n if let p = opt(xs[i]) { return p.* }\n return 0\n}')).toEqual([
       "runtime index on []*u8 requires 'if let' or '??'",
+    ])
+  })
+})
+
+describe('from the Monkey Fist 0.8 idiom pass (#624)', () => {
+  // With the module's text, as the command line and the editor check it
+  const errs = (src: string) => typecheck(parse(src).module!, { source: src }).errors.map(e => e.message)
+  const unchecked = 'writing to an element of a slice needs its index checked: use if let on its address (&s[i])'
+
+  test('a write to an unchecked element of optionals says only that', () => {
+    expect(errs('export func f(s: []mut ?[]u8, i: u32) { s[i] = none }')).toEqual([unchecked])
+    expect(errs('export func f(s: []mut ?*u8, i: u32) { s[i] = none }')).toEqual([unchecked])
+    expect(errs('export func f(s: []mut ?[]u8, i: u32) { if let p = &s[i] { p.* = none } }')).toEqual([])
+  })
+
+  test('a subtraction that drops a range says to write the constant part first', () => {
+    const f = (body: string) => errs(`export func f(u: u32) -> u8 {\n  let x = u % 36\n  return ${body}\n}`)
+    const hint = (fix: string) => `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, ${fix}`
+    expect(f('0x41 + x - 10')).toEqual([hint('0x37 + x')])
+    expect(f('(x + 65) - 10')).toEqual([hint('55 + x')])
+    expect(f('0x37 + x')).toEqual([])
+    // Where the constant part first would not fit either, nothing is said of it
+    expect(f('250 + x - 10')).toEqual(['cannot assign u32 to u8'])
+    expect(f('5 + x - 10')).toEqual(['cannot assign u32 to u8'])
+  })
+
+  test('a copy takes elements whose bytes pass for the range\'s as they are', () => {
+    const copy = (range: string, source: string) => errs(`export memory\ntype Pt = (x: i32, y: i32)\nexport func f(p: [*]mut ${range}, s: []${source}) { p[0..s.len] = s }`)
+    expect(copy('?[]Pt', '[]Pt')).toEqual([])
+    expect(copy('?*Pt', '*Pt')).toEqual([])
+    expect(copy('*Pt', '*mut Pt')).toEqual([])
+    expect(copy('u8', 'u8#4')).toEqual([])
+    expect(copy('u32', 'u8')).toEqual(['cannot copy []u8 into a range of u32'])
+    expect(copy('[]Pt', '?[]Pt')).toEqual(['cannot copy []?[]Pt into a range of []Pt'])
+    // the same size is not enough: each part lies where it does in the other
+    expect(copy('(u8, u32#256)', '(u32#256, u8)')).toEqual(['cannot copy [](u32#256, u8) into a range of (u8, u32#256)'])
+    expect(copy('(i8, u8)', '(u8, u8)')).toEqual(['cannot copy [](u8, u8) into a range of (i8, u8)'])
+    expect(copy('(x: u32, y: [2]u8)', '(x: u32#9, y: [2]u8)')).toEqual([])
+  })
+})
+
+describe('conversions left from the review of #598 (#600)', () => {
+  const errs = (src: string) => typecheck(parse(src).module!, { source: src }).errors.map(e => e.message)
+
+  test('a function type\'s value converts as an address does: to and from integers, never a float', () => {
+    const f = (body: string, result = 'u32') => errs(`type F = (u32) -> u32\nfunc g(comptime T: int, comptime U: float, f: F, x: T, y: U, n: u32) -> ${result} => ${body}`)
+    expect(f('f to f32', 'f32')).toEqual(["cannot cast F to f32: a function type's value is no float — cast through u32, (f as u32) to f32"])
+    expect(f('(y as f64) to F', 'F')).toEqual(["the target of 'to' must be a number or pointer type, got F"])
+    expect(f('f as u32')).toEqual([])
+    expect(f('f as T', 'T')).toEqual([])
+    expect(f('f to U', 'U')).toEqual(["cannot cast F to U where U is f32: a function type's value is no float — cast through u32, (f as u32) to U"])
+  })
+
+  test('a value parameter too large for an i32 is given its type by name', () => {
+    expect(errs('func c(comptime n: u32) -> u64 => n as u64\nexport func f() -> u64 => c(0xffffffff)')).toEqual(["4294967295 doesn't fit i32: give n its type, (n):u32, in c(n = 4294967295)"])
+    expect(errs('func c(comptime n: u32) -> u64 => ((n):u32) as u64\nexport func f() -> u64 => c(0xffffffff)')).toEqual([])
+    expect(errs('export func f() -> u64 => 4294967295 as u64')).toEqual(["4294967295 doesn't fit i32: write 4294967295:i64"])
+  })
+
+  test('a hint for a type parameter holds for each type of its class', () => {
+    const f = (decl: string) => errs(`export memory\n${decl}`)
+    expect(f('func g(comptime T: int, x: T) -> bool => x as bool')).toEqual(['cannot cast T to bool: compare it instead (x != 0)'])
+    expect(f('func g(comptime T: float, x: T) -> bool => x as bool')).toEqual(['cannot cast T to bool: compare it instead (x != 0.0)'])
+    expect(f('func g(comptime T: int, x: T) -> ?*u8 => x to ?*u8')).toEqual(['cannot cast T to ?*u8 where T is i8: none is written none, and an address is made a plain pointer, x to *u8'])
+    expect(f('func g(comptime T: float, p: *u8) -> T => p to T')).toEqual(['cannot cast *u8 to T where T is f32: an address is no float — cast through u32, (p as u32) to T'])
+    expect(f('func g(p: *u8) -> f32 => p to f32')).toEqual(['cannot cast *u8 to f32: an address is no float — cast through u32, (p as u32) to f32'])
+  })
+})
+
+describe('assert narrows as if !c { trap } does (#581)', () => {
+  const errs = (src: string) => typecheck(parse(src).module!, { source: src }).errors.map(e => e.message)
+  const module = (body: string) => `export memory\ndata xs = mut [0:u32; 6]\n${body}`
+
+  test('a range after it', () => {
+    expect(errs(module('func f(k: u32) -> u32#6 {\n  assert k < 6\n  return k\n}'))).toEqual([])
+    expect(errs(module('func f(i: u32) {\n  assert i < 6\n  xs[i] = 1\n}'))).toEqual([])
+    expect(errs(module('func f(i: u32, j: u32) -> u32 {\n  assert i < 6 && j < 2\n  return xs[i]\n}'))).toEqual([])
+    expect(errs(module('func f(i: u32) -> u32 {\n  assert !(i >= 6)\n  return xs[i]\n}'))).toEqual([])
+  })
+
+  test('only what holds, up to an assignment', () => {
+    const index = "runtime index on *mut [6]u32 requires 'if let' or '??' (no optional type for u32)"
+    expect(errs(module('func f(i: u32, c: bool) -> u32 {\n  assert i < 6 || c\n  return xs[i]\n}'))).toEqual([index])
+    expect(errs(module('func f(i: u32) -> u32 {\n  assert i < 6\n  i += 1\n  return xs[i]\n}'))).toEqual([index])
+    expect(errs(module('func f(i: u32) -> u32 {\n  assert i < 7\n  return xs[i]\n}'))).toEqual(['index type u32#7 may exceed *mut [6]u32 bounds (max index 6 >= 6) — narrow the index range to fit'])
+  })
+
+  test('a write that runs before the read ends the range (when, repeats)', () => {
+    for (const guard of ['assert i < 6', 'if i >= 6 { unreachable }']) {
+      expect(errs(`export func f(i: u32) -> u32#6 {\n  func g() -> bool { i = 9  return true }\n  ${guard}\n  return i when g()\n  return 0\n}`)).toEqual(['cannot assign u32 to u32#6'])
+      expect(errs(`export func f(i: u32) -> u32#6 {\n  func g(x: u32#6) -> u32#6 { i = 9  return x }\n  ${guard}\n  return [g(i); 2][1]\n}`)).toEqual(['argument 1: cannot assign u32 to u32#6'])
+      expect(errs(`export func f(i: u32) -> u32#6 {\n  ${guard}\n  return i when i > 2\n  return [i; 2][1]\n}`)).toEqual([])
+    }
+    // c false after return 0 when c: what c wrote still ends it
+    expect(errs('export func f(i: u32) -> u32#6 {\n  func g() -> bool { i = 9  return false }\n  return 0 when i >= 6 || g()\n  return i\n}')).toEqual(['cannot assign u32 to u32#6'])
+  })
+
+  test('assert false ends a path', () => {
+    expect(errs(module('func f(k: u32) -> u32#6 {\n  if k >= 6 { assert false }\n  return k\n}'))).toEqual([])
+    expect(errs(module('func f(n: u32) -> *u8 {\n  assert false\n}'))).toEqual([])
+    expect(errs(module('func f(c: bool) -> u32 {\n  let x: u32\n  if c { x = 1 } else { assert false }\n  return x\n}'))).toEqual([])
+  })
+})
+
+describe('names drop (#624)', () => {
+  const errs = (src: string) => typecheck(parse(src).module!, { source: src }).errors.map(e => e.message)
+  const types = 'type Step = (dx: i32, dy: i32)\ntype Edge = (a: i32, b: i32)\nfunc step() -> Step => Step(1, 2)\nfunc pair() -> (i32, i32) => (3, 4)\n'
+
+  test('a struct passes for the unnamed tuple of its parts', () => {
+    expect(errs(`${types}func f() -> (i32, i32) => step()`)).toEqual([])
+    expect(errs(`${types}func f() -> i32 {\n  let t: (i32, i32) = step()\n  return t.0\n}`)).toEqual([])
+    expect(errs(`${types}func f() -> i32 => (step() as (i32, i32)).1`)).toEqual([])
+    expect(errs(`${types}func g(t: (i32, i32)) -> i32 => t.0\nfunc f() -> i32 => g(step())`)).toEqual([])
+  })
+
+  test('branches meet as the unnamed tuple', () => {
+    expect(errs(`${types}func f(c: bool) -> (i32, i32) => if c { step() } else { pair() }`)).toEqual([])
+    expect(errs(`${types}func f(c: bool) -> i32 {\n  let v = if c { step() } else { pair() }\n  return v.0\n}`)).toEqual([])
+    expect(errs(`${types}func f(c: bool) -> i32 {\n  let v = if c { step() } else { pair() }\n  return v.dx\n}`)).toEqual(['no field \'dx\' on type (i32, i32)'])
+  })
+
+  test('a part that drops its name is not converted', () => {
+    expect(errs('func f(p: (x: i8, y: i8)) -> (i32, i32) => p as (i32, i32)')).toEqual(['cannot cast (x: i8, y: i8) to (i32, i32)'])
+    expect(errs('func f(p: (x: i8, y: i8)) -> (i8, i8) => p as (i8, i8)')).toEqual([])
+  })
+
+  test('a tuple literal at a join takes the struct\'s names by position', () => {
+    const mk = 'type Pt = (x: i32, y: i32)\nfunc mk(a: i32) -> Pt => Pt(a, 2)\nfunc first(comptime T: type, a: T, b: T) -> T => a\n'
+    expect(errs(`${mk}export func f(a: i32) -> i32 {\n  let p = if a == 3 { mk(a) } else { (a, a) }\n  return p.x\n}`)).toEqual([])
+    expect(errs(`${mk}export func f(a: i32) -> i32 {\n  let p = if a == 3 { (5:i32, 6:i32) } else { mk(a) }\n  return p.x\n}`)).toEqual([])
+    expect(errs(`${mk}export func f(a: i32) -> i32 => first(mk(a), (a, a)).x`)).toEqual([])
+  })
+
+  test('names never drop through a pointer, a slice or a many-pointer', () => {
+    const pt = 'export memory\ntype Pt = (x: i32, y: i32)\ntype R = (a: u32#6, b: u32)\n'
+    expect(errs(`${pt}func n(t: [](i32, i32)) -> u32 => t.len\nexport func f(s: []Pt) -> u32 => n(s)`)).toEqual(['argument 1: cannot assign []Pt to [](i32, i32)'])
+    expect(errs(`${pt}func n(t: ?[](i32, i32)) -> u32 => 0\nexport func f(s: []Pt) -> u32 => n(s)`)).toEqual(['argument 1: cannot assign []Pt to ?[](i32, i32)'])
+    expect(errs(`${pt}func n(t: [](u32, u32)) -> u32 => t.len\nexport func f(s: []R) -> u32 => n(s)`)).toEqual(['argument 1: cannot assign []R to [](u32, u32)'])
+    expect(errs(`${pt}func n(t: [*](i32, i32)) -> i32 => 0\nexport func f(s: [*]Pt) -> i32 => n(s)`)).toEqual(['argument 1: cannot assign [*]Pt to [*](i32, i32)'])
+    expect(errs(`${pt}func n(t: *(i32, i32)) -> i32 => t.0\nexport func f(s: *Pt) -> i32 => n(s)`)).toEqual(['argument 1: cannot assign *Pt to *(i32, i32)'])
+    expect(errs(`${pt}export func f(p: [*]mut (i32, i32), s: []Pt) { p[0..s.len] = s }`)).toEqual(['cannot copy []Pt into a range of (i32, i32)'])
+  })
+
+  test('names drop in a pattern assignment too', () => {
+    expect(errs('func f(r: ((x: i32, y: i32), i32), t: (i32, i32), i: i32) -> i32 {\n  (t, i) = r\n  return t.0\n}')).toEqual([])
+    expect(errs('func f(r: ((x: i8, y: i8), i32), t: (i32, i32), i: i32) -> i32 {\n  (t, i) = r\n  return t.0\n}')).toEqual(["cannot assign to 't' ((i32, i32)) from a field of type (x: i8, y: i8)"])
+  })
+
+  test('names are never added, and two structs stay apart', () => {
+    expect(errs(`${types}func f() -> Step => pair()`)).toEqual(['cannot assign (i32, i32) to Step'])
+    expect(errs(`${types}func f(e: Edge) -> Step => e`)).toEqual(['cannot assign Edge to Step'])
+    expect(errs(`${types}func f(c: bool, e: Edge) -> Step => if c { step() } else { e }`)).toEqual(['cannot assign Edge to (dx: i32, dy: i32)'])
+  })
+})
+
+// Each fix a message gives, written in, compiles
+describe('suggestions compile', () => {
+  const messages = (src: string) => {
+    const parsed = parse(src)
+    if (parsed.errors.length || !parsed.module) return parsed.errors.map(e => e.message)
+    return typecheck(parsed.module, { source: src }).errors.map(e => e.message)
+  }
+  const cases: [string, string, string, string][] = [
+    // source, what the message says, the suggestion, the source with it in
+    ['func f(x: u32) -> u8 => x:u32 as u8', 'a value takes one conversion', '((x):u32) as u8', 'func f(x: u32) -> u8 => ((x):u32) as u8'],
+    ['export memory\nfunc f(x: u64) -> [*]u8 => x to u32 as [*]u8', 'a value takes one conversion', '(x to u32) as [*]u8', 'export memory\nfunc f(x: u64) -> [*]u8 => (x to u32) as [*]u8'],
+    ['func f() -> u32 => 5.0e-2:f64 to u32', 'a value takes one conversion', '(5.0e-2:f64) to u32', 'func f() -> u32 => (5.0e-2:f64) to u32'],
+    ['func f(p: *u8) -> bool => p as bool', 'compare its address', '(p as u32) != 0', 'func f(p: *u8) -> bool => (p as u32) != 0'],
+    ['func f(p: ?*u8) -> bool => p as bool', 'compare it with none', 'p != none', 'func f(p: ?*u8) -> bool => p != none'],
+    ['func f(a: u32, b: u32) -> bool => (a & b) as bool', 'compare it instead', '(a & b) != 0', 'func f(a: u32, b: u32) -> bool => (a & b) != 0'],
+    ['func f(x: u32#6) -> u8 => x + 200 - 10', 'write the constant part first', '190 + x', 'func f(x: u32#6) -> u8 => 190 + x'],
+    ['type P = (x: i32, y: i32)\nfunc f(a: *mut P, a_x: i32) {\n  (a.x, a.y) = (a_y, 3)\n}', 'a pattern assigns variables only',
+      "'a.x = a_y' and 'a.y = 3'", 'type P = (x: i32, y: i32)\nfunc f(a: *mut P, a_y: i32) {\n  a.x = a_y\n  a.y = 3\n}'],
+    ['type P = (x: u32, y: u32)\nfunc f(a: *mut P, a_x: u32) {\n  (a.x, a.y) = (a.y, a_x)\n}', 'a pattern assigns variables only',
+      "'let a_x2 = a.y', then 'a.x = a_x2' and 'a.y = a_x'", 'type P = (x: u32, y: u32)\nfunc f(a: *mut P, a_x: u32) {\n  let a_x2 = a.y\n  a.x = a_x2\n  a.y = a_x\n}'],
+    ['type P = (x: u32, y: u32)\nfunc f(p: *mut P) {\n  (p.x, p.y) = (1, 2)\n}', 'a pattern assigns variables only',
+      "'p.x = 1' and 'p.y = 2'", 'type P = (x: u32, y: u32)\nfunc f(p: *mut P) {\n  p.x = 1\n  p.y = 2\n}'],
+    ['type P = (x: u32, y: u32)\nfunc f(p: *mut P, c: u32) -> u32 {\n  ((p.x, p.y), c) = ((1, 2), 3)\n  return c\n}', 'a pattern assigns variables only',
+      "'p.x = 1', 'p.y = 2' and 'c = 3'", 'type P = (x: u32, y: u32)\nfunc f(p: *mut P, c: u32) -> u32 {\n  p.x = 1\n  p.y = 2\n  c = 3\n  return c\n}'],
+    ['type P = (x: u32, y: u32)\nfunc g() -> ((u32, u32), u32) => ((1, 2), 3)\nfunc f(a: *mut P, c: u32) -> u32 {\n  ((a.x, a.y), c) = g()\n  return c\n}', 'a pattern assigns variables only',
+      "'let ((a_x, a_y), c2) = g()', then 'a.x = a_x', 'a.y = a_y' and 'c = c2'", 'type P = (x: u32, y: u32)\nfunc g() -> ((u32, u32), u32) => ((1, 2), 3)\nfunc f(a: *mut P, c: u32) -> u32 {\n  let ((a_x, a_y), c2) = g()\n  a.x = a_x\n  a.y = a_y\n  c = c2\n  return c\n}'],
+    ['type P = (x: u32, y: u32)\nfunc g(v: u32) -> *mut P => (v * 8) as *mut P\nfunc f(v: u32) {\n  g(v).x = 1\n}', 'bind it first',
+      "'let v2 = g(v)', then 'v2.x = 1'", 'type P = (x: u32, y: u32)\nfunc g(v: u32) -> *mut P => (v * 8) as *mut P\nfunc f(v: u32) {\n  let v2 = g(v)\n  v2.x = 1\n}'],
+    ['export memory\nfunc zero(p: u32, n: u32) {\n  (p as [*]u8)[..n] = 0\n}', 'bind what it is reached through first',
+      "'let v = p as [*]mut u8', then 'v[..n] = 0'", 'export memory\nfunc zero(p: u32, n: u32) {\n  let v = p as [*]mut u8\n  v[..n] = 0\n}'],
+  ]
+  for (const [src, says, suggestion, fixed] of cases) {
+    test(suggestion, () => {
+      const got = messages(src)
+      expect(got.some(m => m.includes(says) && m.includes(suggestion))).toBe(true)
+      expect(messages(fixed)).toEqual([])
+    })
+  }
+
+  test('a constant part first that would not fit is not suggested', () => {
+    expect(messages('func f(x: u32#6) -> u8#10 => x + 200 - 10')).toEqual(['cannot assign u32 to u8#10'])
+  })
+
+  test('every operand of a mixed sum that has to change is named', () => {
+    expect(messages('func f(a: f64, b: i32, c: i32) -> f64 => a + b + a + c')).toEqual([
+      'an integer never becomes a float implicitly: write b to f64',
+      'an integer never becomes a float implicitly: write c to f64',
     ])
   })
 })

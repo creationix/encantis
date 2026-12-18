@@ -949,7 +949,7 @@ func zero(p: u32, n: u32) {
 ```
 
 ```errors
-a place being assigned starts with a name: bind the value first
+a place being assigned starts with a name: bind what it is reached through first, 'let v = p as [*]mut u8', then 'v[..n] = 0'
 ```
 
 ```ents
@@ -2820,7 +2820,7 @@ func b(xs: []u8) {
 ```
 
 ```errors
-fill value: cannot assign int(0) to Pt
+fill value: cannot assign int(0) to Pt: a fill takes a Pt, such as (0, 0)
 cannot copy []u8 into a range of []i32
 ```
 

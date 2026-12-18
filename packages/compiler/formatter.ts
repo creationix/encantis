@@ -629,6 +629,14 @@ export function formatEncantis(source: string): string {
   // inside a bracket opened on a continued line keeps them (an arrow body
   // that is an if on several lines), and so does an elif or else after it.
   const extraLevels = new Int32Array(lines.length)
+  // The lines that go on with the expression of the line before. One that
+  // does in a bracket opened on that line is in already, by the bracket: the
+  // operands after it, at its depth, are where it is (#608).
+  const continued = new Uint8Array(lines.length)
+  // Each line as it is written out, for the lines after it to read: what a
+  // line ends with is its formatted text's, so that formatting the output
+  // again changes nothing ((x+ is (x + then)
+  const shaped: (string | undefined)[] = []
   const indentOf = (lineIdx: number, trimmed: string) => {
     let prev = lineIdx - 1
     while (prev >= 0 && codeOf(lines[prev]) === '') prev--
@@ -636,10 +644,17 @@ export function formatEncantis(source: string): string {
     let extra = enclosing >= 0 ? extraLevels[enclosing] : 0
     if (!/^[\])}]/.test(trimmed)) {
       // (p.* is a dereference, not a product)
-      const before = prev >= 0 ? codeOf(lines[prev]) : ''
+      const before = prev >= 0 ? codeOf(shaped[prev] ?? lines[prev]) : ''
       const sameDepth = prev >= 0 && lineDepths[prev] === lineDepths[lineIdx]
+      const endsOpen = ENDS_OPEN.test(before) && !/\.\s*\*$/.test(before)
       if (sameDepth && /^(elif|else)\b/.test(trimmed)) extra = Math.max(extra, extraLevels[prev])
-      else if ((sameDepth && ENDS_OPEN.test(before) && !/\.\s*\*$/.test(before)) || CONTINUES.test(trimmed)) extra++
+      else if (sameDepth && endsOpen && continued[prev] && !CONTINUES.test(trimmed)) {
+        extra = Math.max(extra, extraLevels[prev])
+        continued[lineIdx] = 1
+      } else if ((sameDepth && endsOpen) || CONTINUES.test(trimmed)) {
+        extra++
+        continued[lineIdx] = 1
+      } else if (prev >= 0 && endsOpen && lineDepths[lineIdx] > lineDepths[prev]) continued[lineIdx] = 1
     }
     extraLevels[lineIdx] = extra
     return '  '.repeat(lineDepths[lineIdx] + extra)
@@ -667,7 +682,8 @@ export function formatEncantis(source: string): string {
     if (literal !== undefined) {
       const start = offset + raw.length - trimmed.length
       const formatted = inBlockComment[start] ? undefined : formatLineTokens(trimmed, start)
-      const line = formatted === undefined ? raw : indentOf(lineIdx, trimmed) + formatted
+      shaped[lineIdx] = formatted
+      const line = formatted === undefined ? raw : indentOf(lineIdx, formatted) + formatted
       out.push(line.endsWith(source.slice(literal, offset + raw.length)) ? line : raw)
       prevBlank = false
       offset += raw.length + 1
@@ -690,7 +706,9 @@ export function formatEncantis(source: string): string {
     } else if (trimmed.startsWith('#!')) {
       out.push(trimmed)
     } else {
-      out.push(indentOf(lineIdx, trimmed) + formatLineTokens(trimmed, firstCharOffset))
+      const formatted = formatLineTokens(trimmed, firstCharOffset)
+      shaped[lineIdx] = formatted
+      out.push(indentOf(lineIdx, formatted ?? trimmed) + formatted)
     }
     offset += raw.length + 1
   }

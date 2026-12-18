@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { readdir, readFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { formatEncantis } from './formatter'
 import { parse } from './parser'
 
@@ -485,6 +487,12 @@ ${'  foo()\n'.repeat(300)}  return if n == 1 { 0 } else { n } + (assert -n)
     expect(formatEncantis(after)).toBe(after)
   })
 
+  test('operands that go on in a bracket opened on a line share its level (#608)', () => {
+    const source = 'func f(x: f64) -> f64 {\n  return 1.0 + (x +\n    x +\n    x) * x\n}\nfunc g(x: f64) -> f64 {\n  let y =\n    x +\n    x\n  return y +\n    x +\n    x\n}\n'
+    expect(formatEncantis(source)).toBe(source)
+    expect(formatEncantis(source.replace(/\n +/g, '\n'))).toBe(source)
+  })
+
   test('each line of a wrapped list in parentheses is one level in (#326)', () => {
     const source = 'type Wide = (a: i32, b: i32,\n  c: i32, d: i32,\n  e: i32, f: i32)\nfunc f() -> i32 => g(1,\n  2,\n  3) + 1\n'
     expect(formatEncantis(source)).toBe(source)
@@ -537,5 +545,28 @@ describe('do blocks and labels', () => {
     const loose = formatted.replace('do skip {', 'do   skip{').replace('break skip when i == 0', 'break    skip   when i==0').replace('break outer', 'break  outer')
     expect(formatEncantis(loose)).toBe(formatted)
     expect(parse(formatEncantis(loose)).errors).toEqual([])
+  })
+})
+
+// What the formatter writes it leaves as it is: a second pass changes nothing
+describe('formatting twice', () => {
+  test('a line ending in an operator written without its space', () => {
+    const once = formatEncantis('func f(x:i32)->i32 => (x+\nx +\nx)\n')
+    expect(once).toBe('func f(x: i32) -> i32 => (x +\n  x +\n  x)\n')
+    expect(formatEncantis(once)).toBe(once)
+  })
+
+  test('every example and library file', async () => {
+    const repo = resolve(import.meta.dir, '../..')
+    const changed: string[] = []
+    for (const dir of ['examples', 'lib']) {
+      for (const entry of await readdir(join(repo, dir), { withFileTypes: true, recursive: true })) {
+        if (!entry.name.endsWith('.ents')) continue
+        const file = join(entry.parentPath, entry.name)
+        const once = formatEncantis(await readFile(file, 'utf8'))
+        if (formatEncantis(once) !== once) changed.push(file)
+      }
+    }
+    expect(changed).toEqual([])
   })
 })

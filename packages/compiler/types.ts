@@ -796,6 +796,18 @@ export function holdsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
 
 // Check if source type can be assigned to target type
 // Returns lossiness and reinterpretability
+// How deep the check is in what a pointer, a slice or a many-pointer points
+// to: memory is read as it lies, so there names never drop (#624)
+let inMemory = 0
+function throughMemory(target: ResolvedType, source: ResolvedType): AssignResult {
+  inMemory++
+  try {
+    return typeAssignResult(target, source)
+  } finally {
+    inMemory--
+  }
+}
+
 export function typeAssignResult(target: ResolvedType, source: ResolvedType): AssignResult {
   if (!throughRef(target) && !throughRef(source)) return assignResult(target, source)
   if (assigning.some(([t, s]) => t === target && s === source)) return lossless(true)
@@ -856,7 +868,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // Comptime array [_]T can coerce to pointer-to-array *[N]T, *[!]T, etc.
   if (s.kind === 'array' && s.sizes?.includes('_') && t.kind === 'pointer' && t.pointee.kind === 'array') {
     // Check element types are compatible
-    const elemResult = typeAssignResult(t.pointee.element, s.element)
+    const elemResult = throughMemory(t.pointee.element, s.element)
     if (!elemResult.compatible || elemResult.lossiness !== 'lossless') return INCOMPATIBLE
     return lossless(false)
   }
@@ -867,7 +879,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // Fixed array coerces to pointer-to-array: [N]T → *[N]T
   if (s.kind === 'array' && !isValueArray(s) && t.kind === 'pointer' && t.pointee.kind === 'array') {
     if (!s.sizes?.includes('_')) {
-      const elemResult = typeAssignResult(t.pointee.element, s.element)
+      const elemResult = throughMemory(t.pointee.element, s.element)
       if (elemResult.compatible && elemResult.lossiness === 'lossless') {
         if (sizesCompatible(t.pointee.sizes, s.sizes)) return lossless(false)
       }
@@ -880,7 +892,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
 
   // Fixed array coerces to many-pointer: [N]T → [*]T
   if (s.kind === 'array' && !isValueArray(s) && t.kind === 'pointer' && t.pointee.kind === 'array' && t.pointee.sizes === null) {
-    const elemResult = typeAssignResult(t.pointee.element, s.element)
+    const elemResult = throughMemory(t.pointee.element, s.element)
     if (elemResult.compatible && elemResult.lossiness === 'lossless') return lossless(false)
   }
 
@@ -894,14 +906,20 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // Tuple field-by-field coercion (only lossless field conversions allowed)
   if (t.kind === 'tuple' && s.kind === 'tuple') {
     if (t.fields.length !== s.fields.length) return INCOMPATIBLE
+    // Names drop: a struct passes for the unnamed tuple of the same parts,
+    // as a pattern by position takes it apart. Names are never added, and
+    // a part that drops its name is not converted (#624).
+    const unnamed = inMemory === 0 && t.fields.every((f) => f.name === null)
+    const dropped = s.fields.some((f) => f.name !== null)
     let allReinterpret = true
     for (let i = 0; i < t.fields.length; i++) {
       const tf = t.fields[i]
       const sf = s.fields[i]
-      if (tf.name !== sf.name) return INCOMPATIBLE
+      if (tf.name !== sf.name && !unnamed) return INCOMPATIBLE
       const fieldResult = typeAssignResult(tf.type, sf.type)
       // Tuple coercion only allows lossless field conversions
       if (!fieldResult.compatible || fieldResult.lossiness !== 'lossless') return INCOMPATIBLE
+      if (unnamed && dropped && (!fieldResult.reinterpret || byteSize(tf.type) !== byteSize(sf.type))) return INCOMPATIBLE
       // A field held alike in registers may lie apart in memory (a *[N]T
       // is one word, the []T it passes for two): then so do the structs
       if (!fieldResult.reinterpret || byteSize(tf.type) !== byteSize(sf.type)) allReinterpret = false
@@ -943,7 +961,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     // u8 is a u16. What is written through a mutable one must be a value of
     // its element type: a []mut u32#4 is no []mut u32.
     if (t.mutable && !typeEquals(t.element, s.element)) return INCOMPATIBLE
-    const elemResult = typeAssignResult(t.element, s.element)
+    const elemResult = throughMemory(t.element, s.element)
     if (!elemResult.compatible || elemResult.lossiness !== 'lossless' || !elemResult.reinterpret) return INCOMPATIBLE
     return lossless(true)
   }
@@ -963,7 +981,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     }
     // Also handle *mut [N]T -> *[N]T where pointees match structurally
     if (t.pointee.kind === s.pointee.kind) {
-      const innerResult = typeAssignResult(pointer(t.pointee), pointer(s.pointee))
+      const innerResult = throughMemory(pointer(t.pointee), pointer(s.pointee))
       if (innerResult.compatible && innerResult.lossiness === 'lossless') {
         return lossless(true)
       }
@@ -977,7 +995,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     const tp = unwrap(t.pointee)
     const sp = unwrap(s.pointee)
     if ((tp.kind === 'pointer' && sp.kind === 'pointer') || (tp.kind === 'primitive' && sp.kind === 'primitive')) {
-      const inner = typeAssignResult(t.pointee, s.pointee)
+      const inner = throughMemory(t.pointee, s.pointee)
       if (inner.compatible && inner.lossiness === 'lossless' && inner.reinterpret) return lossless(true)
     }
   }
@@ -992,7 +1010,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     if (isOptional(s) && !t.optional) return INCOMPATIBLE
     if (!mutCompatible(t.mutable, s.mutable)) return INCOMPATIBLE
     if (t.mutable && !typeEquals(t.element, sPointee.element)) return INCOMPATIBLE
-    const elemResult = typeAssignResult(t.element, sPointee.element)
+    const elemResult = throughMemory(t.element, sPointee.element)
     if (elemResult.compatible && elemResult.lossiness === 'lossless' && elemResult.reinterpret) {
       // A slice is the pointer and a length it adds: not the same bits, so
       // a sequence of *[N]T in memory is no sequence of []T
@@ -1003,7 +1021,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // Pointer-to-array can coerce to framed array: *[N]T -> [!]T
   if (t.kind === 'array' && t.sizes?.some(s => s === '!') &&
       sPointee?.kind === 'array') {
-    const elemResult = typeAssignResult(t.element, sPointee.element)
+    const elemResult = throughMemory(t.element, sPointee.element)
     if (elemResult.compatible && elemResult.lossiness === 'lossless' && elemResult.reinterpret) {
       return lossless(true)
     }
@@ -1014,7 +1032,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
       s.kind === 'pointer' && sPointee?.kind === 'array' && sPointee.sizes !== null) {
     if (!mutCompatible(t.mutable, s.mutable)) return INCOMPATIBLE
     if (t.mutable && !typeEquals(t.pointee.element, sPointee.element)) return INCOMPATIBLE
-    const elemResult = typeAssignResult(t.pointee.element, sPointee.element)
+    const elemResult = throughMemory(t.pointee.element, sPointee.element)
     if (elemResult.compatible && elemResult.lossiness === 'lossless' && elemResult.reinterpret) {
       return lossless(true)
     }
@@ -1023,7 +1041,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // Comptime array can coerce to slice: [_]T -> []T
   // Array literals are always placed in data section, so implicit &array is taken
   if (t.kind === 'slice' && s.kind === 'array' && s.sizes?.includes('_')) {
-    const elemResult = typeAssignResult(t.element, s.element)
+    const elemResult = throughMemory(t.element, s.element)
     if (elemResult.compatible && elemResult.lossiness === 'lossless') {
       return lossless(false)  // Not reinterpretable - creates fat pointer from array
     }

@@ -394,10 +394,173 @@ function withoutComments(source: string): string {
 // it is right: a name and its fields and indexes, with no space in it (p,
 // ps[i].next), followed by no other suffix, word or quote on its line;
 // null for anything else
+// The type written at the start of text, brackets and prefixes and all:
+// [*]u8, *[4]mut u8, ?[]Pt, u32#8, (u8, u8); null where none is
+function typeText(text: string): string | null {
+  let i = 0
+  for (;;) {
+    const prefix = /^(\?|\*|\[[^\]\n]*\]|mut\s+)/.exec(text.slice(i))
+    if (!prefix) break
+    i += prefix[0].length
+  }
+  if (text[i] === '(') {
+    let depth = 0
+    for (let j = i; j < text.length && text[j] !== '\n'; j++) {
+      if (text[j] === '(') depth++
+      else if (text[j] === ')' && --depth === 0) return text.slice(0, j + 1)
+    }
+    return null
+  }
+  const name = /^[A-Za-z_]\w*(#\w+|#\([^)\n]*\))?/.exec(text.slice(i))
+  return name ? text.slice(0, i + name[0].length) : null
+}
+
 function simpleOperand(code: string, from: number): string | null {
   const operand = /^([a-z_]\w*)(\.\w+|\[\w+\])*/.exec(code.slice(from))
   if (!operand || KEYWORD.test(operand[1])) return null
   return /^[ \t]*[.(["'\w]/.test(code.slice(from + operand[0].length)) ? null : operand[0]
+}
+
+// The value of an assignment, from the text after its operator: the rest of
+// the line where that is an expression (or is one and the } of its block),
+// and '…' where it is not.
+function assignedValue(rest: string): string {
+  const line = rest.split('\n')[0].trim()
+  for (const text of [line, line.replace(/\s*\}+$/, '')]) {
+    if (text && text.length <= 40 && grammar.match(text, 'Expr').succeeded()) return text
+  }
+  return '…'
+}
+
+// The parts of a parenthesized list, at its top level; null where the text
+// is no list in parentheses.
+function listParts(text: string): string[] | null {
+  if (!text.startsWith('(') || !text.endsWith(')')) return null
+  const parts: string[] = []
+  let depth = 0
+  let start = 1
+  for (let i = 1; i < text.length - 1; i++) {
+    const c = text[i]
+    if ('([{'.includes(c)) depth++
+    else if (')]}'.includes(c) && --depth < 0) return null
+    else if (c === ',' && depth === 0) {
+      parts.push(text.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  parts.push(text.slice(start, text.length - 1).trim())
+  return depth === 0 ? parts : null
+}
+
+// What reaches the place a target names, and the accesses after it:
+// view(F, p)[..n] is view(F, p) and [..n]. The accesses are empty where the
+// target is a value of its own (5, f(), a + b).
+function placeBase(target: string): { base: string; accesses: string } {
+  let end = target.length
+  for (;;) {
+    const rest = target.slice(0, end)
+    const member = /\.\s*(\*|\w+)$/.exec(rest)
+    if (member) {
+      end -= member[0].length
+      continue
+    }
+    if (!rest.endsWith(']')) break
+    let depth = 0
+    let i = end - 1
+    for (; i >= 0; i--) {
+      if (target[i] === ']') depth++
+      else if (target[i] === '[' && --depth === 0) break
+    }
+    // [..] after a ] or a name is an access; a [ that starts the target is an array
+    if (i <= 0) break
+    end = i
+  }
+  return { base: target.slice(0, end).trimEnd(), accesses: target.slice(end).trim() }
+}
+
+// A maker of names that no name the source writes has, nor one made before:
+// a let of one would declare it again or hide it
+function freshNames(...texts: string[]): (base: string) => string {
+  const written = new Set(texts.join(' ').match(/[A-Za-z_]\w*/g) ?? [])
+  return (base) => {
+    let name = /^\d/.test(base) || KEYWORD.test(base) ? `v_${base}` : base
+    const first = name
+    for (let n = 2; written.has(name); n++) name = `${first}${n}`
+    written.add(name)
+    return name
+  }
+}
+
+// Why a target that does not start with a name is no place, and what to
+// write: a pattern of places assigns variables only; a place reached
+// through a value is reached through a binding of it; a value alone is none.
+function placeProblem(target: string, op: string, value: string, code = ''): string {
+  const parts = listParts(target)
+  if (parts && parts.length > 1) {
+    const and = (texts: string[]) => texts.length < 3 ? texts.join(' and ') : `${texts.slice(0, -1).join(', ')} and ${texts.at(-1)}`
+    const values = value.startsWith('(') ? listParts(value) : null
+    if (op) {
+      const each = values?.length === parts.length ? `: ${and(parts.map((part, i) => `'${part} ${op}= ${values[i]}'`))}` : ''
+      return `a tuple pattern takes only '=', and assigns variables only: apply '${op}=' to each place separately${each}`
+    }
+    const fresh = freshNames(code, target, value)
+    const nameOf = (part: string) => fresh(part.replace(/\W+/g, '_').replace(/^_+|_+$/g, '').toLowerCase() || 'v')
+    // Where the value is a list of the parts, each part goes to its place:
+    // directly where its value reads nothing the assignment may change (a
+    // literal, a variable not assigned), through a binding where it does
+    const flat = (place: string, val: string | null): [string, string][] | null => {
+      const places = listParts(place)
+      if (!places || places.length < 2) return [[place, val ?? '']]
+      const vals = val === null ? null : listParts(val)
+      if (!vals || vals.length !== places.length) return null
+      const out: [string, string][] = []
+      for (const [i, p] of places.entries()) {
+        const sub = flat(p, vals[i])
+        if (!sub) return null
+        out.push(...sub)
+      }
+      return out
+    }
+    const pairs = value === '…' ? null : flat(target, value)
+    if (pairs) {
+      const assigned = new Set(target.match(/[A-Za-z_]\w*/g) ?? [])
+      const reads = (v: string) => {
+        const bare = v.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b\d(?:[eE][+-]|[\w.])*/g, '')
+        return /[.[(]/.test(bare) || (bare.match(/[A-Za-z_]\w*/g) ?? []).some((n) => assigned.has(n))
+      }
+      const bound = pairs.filter(([, v]) => reads(v)).map(([p, v]) => [p, v, nameOf(p)])
+      const binding = bound.length === 0 ? ''
+        : bound.length === 1 ? `'let ${bound[0][2]} = ${bound[0][1]}', then `
+        : `'let (${bound.map((b) => b[2]).join(', ')}) = (${bound.map((b) => b[1]).join(', ')})', then `
+      const sets = pairs.map(([p, v]) => `'${p} = ${bound.find((b) => b[0] === p)?.[2] ?? v}'`)
+      return `a pattern assigns variables only, not fields or elements: write ${binding}${and(sets)}`
+    }
+    // Otherwise a binding of the same shape, a name for each place
+    const sets: string[] = []
+    const shape = (place: string): string => {
+      const places = listParts(place)
+      if (places && places.length > 1) return `(${places.map(shape).join(', ')})`
+      const name = nameOf(place)
+      sets.push(`'${place} = ${name}'`)
+      return name
+    }
+    const pattern = shape(target)
+    return `a pattern assigns variables only, not fields or elements: write 'let ${pattern} = ${value}', then ${and(sets)}`
+  }
+  const { base, accesses } = placeBase(target)
+  if (!accesses) return `${target.length <= 40 ? `'${target}'` : 'this'} is a value, not a place: a place is a variable, or a field, element or .* reached from one`
+  const inner = listParts(base)?.length === 1 ? base.slice(1, -1).trim() : base
+  const call = /^([a-z_]\w*)\s*\(/.exec(inner)
+  const shown = inner.length <= 40 ? inner : call ? `${call[1]}(…)` : '…'
+  const v = freshNames(code, target, value)('v')
+  // A cast to a const address reaches memory nothing is written through
+  const bound = shown.replace(/\b(as|to)\s+(\[\*\]|\*|\[\])(?!\s*mut\b)/, '$1 $2mut ')
+  const fix = `'let ${v} = ${bound}', then '${v}${accesses} ${op}= ${value}'`
+  // A view, a cast to an address or a .* reaches memory; a call's result
+  // may be a struct of its own, which no assignment changes
+  const pointer = /^view\s*\(/.test(inner) || /\b(as|to)\s+(\[\*\]|\*|\[\])/.test(inner) || accesses.startsWith('.*')
+  return pointer ? `a place being assigned starts with a name: bind what it is reached through first, ${fix}`
+    : `a place being assigned starts with a name: where ${shown} gives a pointer, bind it first, ${fix}`
 }
 
 // The sentence for stars before an operand: its rewrite where the operand is
@@ -507,12 +670,33 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     const reads = iff && address ? `, then '${ref[1]}.*' reads or writes what it points to` : ''
     return { sentence: `a binding takes no &: ${write}${reads}`, at: pos }
   }
+  // A conversion after a conversion or an annotation, x to u32 as u8: each
+  // operand takes one, and the first goes in parentheses
+  const second = /^(as|to|asbits|within)\s+/.exec(here)
+  const target = second && typeText(here.slice(second[0].length))
+  const first = second && /((?:[A-Za-z_]\w*|\d(?:[eE][+-]|[\w.])*)(?:\.\w+|\[[^\]\n]*\])*)(\s+(?:as|to|asbits|within)\s+[^\s(),;]+|\s*:\s*[^\s(),;]+)$/.exec(before)
+  if (second && target && first) {
+    // An annotated name in parentheses is a struct of a field of that
+    // name, (x:u32): the name goes in parentheses of its own, ((x):u32)
+    const value = /^[A-Za-z_]\w*$/.test(first[1]) && first[2].trimStart().startsWith(':') ? `(${first[1]})` : first[1]
+    return { sentence: `a value takes one conversion: write the first in parentheses, (${value}${first[2]}) ${second[1]} ${target}`, at: pos }
+  }
+  if (second && /(\s(as|to|asbits|within)\s+[^\s(),;]+|:[^\s(),;]+)$/.test(before)) return { sentence: `a value takes one conversion: write the first in parentheses, (x to u32) as u8`, at: pos }
+  // An import in a group names what it imports, "name" func name(...)
+  const opened = opener(before)
+  const unnamed = /^(func|global)\s+([A-Za-z_]\w*)/.exec(here)
+  if (unnamed && opened !== null && /(^|\W)import\s+"[^"\n]*"$/.test(opened) && /[(\n]$/.test(code.slice(0, pos).replace(/[ \t]+$/, ''))) {
+    if (KEYWORD.test(unnamed[2])) return { sentence: `'${unnamed[2]}' is a keyword: choose another name`, at: pos + here.indexOf(unnamed[2], unnamed[1].length) }
+    return { sentence: `an import names what it imports: write '"${unnamed[2]}" ${unnamed[1]} ${unnamed[2]}${unnamed[1] === 'func' ? '(…)' : ': …'}'`, at: pos }
+  }
   // A keyword used as a name, including a field or a comptime parameter.
   // In a declaration, "func set()" names a function even though the
   // statement "set ..." has its own diagnostic.
   const keyword = KEYWORDS.exec(here)?.[1]
   if (keyword && /^\w+\s*(?:[:=(,).\[\]}]|in\b|$)/.test(here)) {
-    const name = declaredThing(before) || before.endsWith('.') || /\bcomptime$/.test(before)
+    // (and a named argument: copy(to: x))
+    const argument = /^\w+\s*:/.test(here) && /[(,]$/.test(before) && inCall(before)
+    const name = declaredThing(before) || before.endsWith('.') || /\bcomptime$/.test(before) || argument
     if (name || (expected.includes('not a keyword') && !removedForm(source, pos) && !unsupportedFunctionSyntax(source, pos, expected))) {
       return { sentence: `'${keyword}' is a keyword: choose another name`, at: pos }
     }
@@ -552,11 +736,16 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     const op = /(?<!\.)(<<<|>>>|<<|>>|[-+*/%&|^])$/.exec(line)?.[0] ?? ''
     const target = line.slice(0, line.length - op.length).trimEnd()
     if (target && startsStatement(code, at)) {
-      if ((op || assign[1]) && target.startsWith('(') && grammar.match(target, 'Pattern').succeeded()) {
-        return { sentence: `a tuple pattern takes only '=': apply '${op || assign[1]}=' to each variable separately`, at }
+      const compound = op || assign[1] || ''
+      const value = assignedValue(code.slice(pos + assign[0].length))
+      if (compound && target.startsWith('(') && grammar.match(target, 'Pattern').succeeded()) {
+        // (b) += 1: a name in parentheses is a pattern of one
+        const lone = /^\(\s*([a-z_]\w*)\s*\)$/.exec(target)?.[1]
+        if (lone) return { sentence: `a name in parentheses is a pattern, which takes only '=': write '${lone} ${compound}= ${value}'`, at }
+        return { sentence: `a tuple pattern takes only '=': apply '${compound}=' to each variable separately`, at }
       }
       if (grammar.match(target, 'PostfixExpr').succeeded() && grammar.match(target, 'LValue').failed()) {
-        return { sentence: 'a place being assigned starts with a name: bind the value first', at }
+        return { sentence: placeProblem(target, compound, value, code), at }
       }
     }
   }
