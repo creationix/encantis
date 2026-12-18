@@ -426,14 +426,14 @@ describe('expression codegen', () => {
 
   // The checker marks each value that meets a wider type; codegen converts it
   // there, and only where the wasm type changes.
-  describe('implicit widening', () => {
+  describe('widening and explicit casts', () => {
     test('an integer operand of a float operation', () => {
-      const wat = funcWat('func f(r: f64, n: i32) -> f64 => r * n')
+      const wat = funcWat('func f(r: f64, n: i32) -> f64 => r * n as f64')
       expect(wat).toContain('(f64.mul (local.get $r) (f64.convert_i32_s (local.get $n)))')
     })
 
     test('an unsigned operand converts unsigned', () => {
-      const wat = funcWat('func f(r: f64, n: u32) -> bool => n >= r')
+      const wat = funcWat('func f(r: f64, n: u32) -> bool => n as f64 >= r')
       expect(wat).toContain('(f64.ge (f64.convert_i32_u (local.get $n)) (local.get $r))')
     })
 
@@ -459,9 +459,9 @@ describe('expression codegen', () => {
 
     test('let, assignment and compound assignment', () => {
       const wat = funcWat(`func f(n: i32, x: f32) -> f64 {
-        let a: f64 = n
+        let a: f64 = n as f64
         a = x
-        a += n
+        a += n as f64
         a /= x
         return a
       }`)
@@ -480,7 +480,7 @@ describe('expression codegen', () => {
       const wat = modWat(`
         type Pair = (a: i64, b: f64)
         func take(x: i64, y: f64) -> f64 => y
-        func f(n: i32) -> f64 => take(n, n)
+        func f(n: i32) -> f64 => take(n, n as f64)
         func g(a: i32, b: f32) -> Pair => Pair(a:, b:)
       `)
       expect(wat).toContain('(call $take (i64.extend_i32_s (local.get $n)) (f64.convert_i32_s (local.get $n)))')
@@ -488,7 +488,7 @@ describe('expression codegen', () => {
     })
 
     test('if and elif branches', () => {
-      const wat = funcWat('func f(c: bool, n: i32, x: f64) -> f64 => if c { n } else { x }')
+      const wat = funcWat('func f(c: bool, n: i32, x: f64) -> f64 => if c { n as f64 } else { x }')
       expect(wat).toContain('(if (result f64) (local.get $c) (then (f64.convert_i32_s (local.get $n))) (else (local.get $x)))')
       const inferred = funcWat(`func f(c: bool, n: i32, big: i64) -> i64 {
         let v = if c { n } else { big }
@@ -507,12 +507,12 @@ describe('expression codegen', () => {
 
     test('the elements of an array literal', () => {
       const wat = funcWat(`func f(n: i32) -> f64 {
-        let a: [2]f64 = [n, 2]
+        let a: [2]f64 = [n as f64, 2.0]
         let b: [2]i64 = [0; 2]
         return a[0]
       }`)
       expect(wat).toContain('(local.set $a_0 (f64.convert_i32_s (local.get $n)))')
-      expect(wat).toContain('(local.set $a_1 (f64.convert_i32_s (i32.const 2)))')
+      expect(wat).toContain('(local.set $a_1 (f64.const 2))')
       expect(wat).toContain('(local.set $b_1 (i64.const 0))')
     })
 
@@ -568,7 +568,7 @@ describe('expression codegen', () => {
 
     test('a shift count is fitted to the value, which keeps its sign', () => {
       // (a constant shift at a float place is an i32 one, converted)
-      expect(funcWat('func g(c: i32) -> f64 {\n let s: f64 = 1 << c\n return s\n}')).toContain('(f64.convert_i32_s (i32.shl (i32.const 1) (local.get $c)))')
+      expect(funcWat('func g(c: i32) -> f64 {\n let s: f64 = (1 << c) as f64\n return s\n}')).toContain('(f64.convert_i32_s (i32.shl (i32.const 1) (local.get $c)))')
       // (a constant shifted twice, the outer count a u64: 32-bit shifts)
       expect(funcWat('func a(n: u32, m: u64) -> bool => ((1 << n) << m) == 0')).toContain('(i32.shl (i32.shl (i32.const 1) (local.get $n)) (i32.wrap_i64 (local.get $m)))')
       expect(funcWat('func f(x: i64, n: u8) -> i64 => x >> n')).toContain('(i64.shr_s (local.get $x) (i64.extend_i32_u (local.get $n)))')
@@ -581,13 +581,13 @@ describe('expression codegen', () => {
       expect(wat).toContain('(i64.extend_i32_s (local.get $n)) (return)')
     })
 
-    test('return widens each tuple element directly', () => {
-      const wat = funcWat('func f(n: i32) -> (r: i64, s: f64) { return (n, n) }')
+    test('return converts each tuple element directly', () => {
+      const wat = funcWat('func f(n: i32) -> (r: i64, s: f64) { return (n, n as f64) }')
       expect(wat).toContain('(i64.extend_i32_s (local.get $n)) (f64.convert_i32_s (local.get $n)) (return)')
     })
 
     test('an expression body needs no result locals', () => {
-      const wat = funcWat('func f(n: i32) -> (r: i64, s: f64) => (n, n)')
+      const wat = funcWat('func f(n: i32) -> (r: i64, s: f64) => (n, n as f64)')
       expect(wat).toContain('(i64.extend_i32_s (local.get $n)) (f64.convert_i32_s (local.get $n))')
       expect(wat).not.toContain('local.get $r')
     })
@@ -1178,9 +1178,9 @@ test('array elements, branches and generic arguments take the joined type', asyn
   expect([e.sum(), e.neg(), e.builtin()]).toEqual([301n, -300n, 300n])
 })
 
-test('numeric casts are evaluated before widening and pointer casts run in wasm', async () => {
+test('numeric casts are evaluated in order and pointer casts run in wasm', async () => {
   const e = await run(`
-    data values: *[2]f64 = [(-1 as u32) as f64, (4294967295:u32) as i32]
+    data values: *[2]f64 = [(-1 as u32) as f64, ((4294967295:u32) as i32) as f64]
     export func unsigned() -> f64 => values[0]
     export func signed() -> f64 => values[1]
     export func address() -> u64 => max(((4294967297:i64) as [*]u8) as u64, 0)
@@ -2866,7 +2866,7 @@ describe('globals of several wasm values', () => {
       type Size = (w: u8, h: f64)
       def page = 64 * 1024
       data table = [1:u8, 2, 3]
-      global size: Size = Size(200 + 55, 5:i32)
+      global size: Size = Size(200 + 55, 5 as f64)
       global span: (i64, f32) = (4 * page, 1.0 / 4.0)
       global view: []u8 = (table, 1 + 2)
       global row: [2]i32 = [~0 << 4, page]
@@ -3474,7 +3474,7 @@ describe('structs in data arrays', () => {
         return d[0] + d[2]
       }
       export func real(n: i32) -> f64 {
-        let d: *[2]f64 = &[n; 2]
+        let d: *[2]f64 = &[n as f64; 2]
         return d[1]
       }
       export func field(n: i32) -> i64 {
@@ -3739,7 +3739,7 @@ describe('builtin codegen', () => {
     test('a length, a u32 constant, is widened once', () => {
       expect(body('func f(x: i64, p: *[4]i32) -> i64 => max(x, p.len)'))
         .toBe('(select (local.get $x) (i64.extend_i32_u (i32.const 4)) (i64.gt_s (local.get $x) (i64.extend_i32_u (i32.const 4))))')
-      expect(body('func f(x: f64, p: *[4]i32) -> f64 => min(p.len, x)')).toBe('(f64.min (f64.convert_i32_u (i32.const 4)) (local.get $x))')
+      expect(body('func f(x: f64, p: *[4]i32) -> f64 => min(p.len as f64, x)')).toBe('(f64.min (f64.convert_i32_u (i32.const 4)) (local.get $x))')
       // A folded value widens as a constant.
       expect(body('func f(p: *[4]i32) -> i64 => abs(p.len)')).toBe('(i64.const 4)')
     })
@@ -3909,7 +3909,7 @@ describe('module codegen', () => {
       global size: u32 = 4 * page
       global ratio: f32 = 1.0 / 4.0
       global count: i64 = table.len
-      global wide: f64 = 5:i32
+      global wide: f64 = 5.0:f32
       global mask: u8 = 255 & (~0:u8 << 4)
       global ones: u64 = ~0:u64
     `)
@@ -4180,7 +4180,7 @@ describe('set takes the types of the variables it sets', () => {
         let b: u64 = 0
         let c: f64 = 0.0
         let x: i32 = 5
-        (a, b, c) = (1.0, 2, x)
+        (a, b, c) = (1.0, 2, x as f64)
         return (a as f64) * 100.0 + (b as f64) * 10.0 + c
       }
       export func branches(c: bool) -> i64 {
@@ -5673,8 +5673,8 @@ func named(a: u8, b: u8) -> u32 {
 func signs(a: u8, s: i8) -> i32 => a as i16 + s
 func wide(a: u32, b: i32) -> i64 => a as i64 + b
 func ratio(a: u8, b: u8) -> f64 => (a / b) as f64
-func mean(a: u8, b: u8) -> f64 => (a + b) / 2.0:f32
-func half(a: u8, x: f32) -> f32 => a + x
+func mean(a: u8, b: u8) -> f64 => (a + b) as f32 / 2.0
+func half(a: u8, x: f32) -> f32 => a as f32 + x
 func bit(n: u32) -> i64 => 1 << n
 func bit64(n: u32) -> i64 => 1:i64 << n
 func root(a: u8) -> f64 => sqrt(a as f64)

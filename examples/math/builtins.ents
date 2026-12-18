@@ -210,9 +210,9 @@ test "a narrower operand is widened, by its own signedness" {
 }
 
 // A length is a u32 constant, as sizeof(T) is (reference 2.5): it widens to
-// the other operand's type. A bit count is a u8 that widens (reference 10).
+// i64 and needs a cast to f64. A bit count is a u8 that widens (reference 10).
 func at_least_a_row(x: i64, row: *[4]u32) -> i64 => max(x, row.len)
-func rows_or_fewer(x: f64, row: *[4]u32) -> f64 => min(row.len, x)
+func rows_or_fewer(x: f64, row: *[4]u32) -> f64 => min(row.len as f64, x)
 func bits_or(x: u64, n: u64) -> u64 => max(popcnt(x), n)
 
 test "a length and a bit count widen to the other operand's type" {

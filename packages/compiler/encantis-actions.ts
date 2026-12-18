@@ -1514,18 +1514,12 @@ export const semanticsActions: Record<string, SemanticAction> = {
     const lit = inner.kind === 'AnnotationExpr' ? inner.expr
               : inner.kind === 'CastExpr' ? inner.expr
               : inner
-    // The integer 0 written as a float (`def z: f32 = 0`, whose use is
-    // (0:f32)) is no negative integer: negated, it is the float -0, as -t
-    // is for a variable t that holds 0, so it is negated as a float is. So
-    // may it be where the type is a name (`def zf: F = 0` for `type F =
-    // f32`), which the checker sees through.
-    const typed = inner.kind === 'AnnotationExpr' || inner.kind === 'CastExpr' ? inner.type : null
+    // In -0 as f64, negate after the cast to preserve the float's minus
+    // zero. A named cast target may also be a float.
+    const typed = inner.kind === 'CastExpr' ? inner.type : null
     const mayBeFloat = typed?.kind === 'TypeRef' || (typed?.kind === 'PrimitiveType' && (typed.name === 'f32' || typed.name === 'f64'))
     const intZero = lit.kind === 'LiteralExpr' && lit.value.kind === 'int' && BigInt(lit.value.value) === 0n
-    // So is an untyped def of 0 (`def k = 0`, whose use is its literal, put
-    // in at the name): -k is -(0), the float -0 where a float is wanted.
-    const fromDef = intZero && !/^[0-9]/.test(operand.sourceString)
-    const floatZero = intZero && (mayBeFloat || fromDef)
+    const floatZero = intZero && mayBeFloat
     if (!floatZero && lit.kind === 'LiteralExpr' && (lit.value.kind === 'int' || lit.value.kind === 'float')) {
       // A new value, not a change to this one: every use of a def shares the
       // value of the def's literal.

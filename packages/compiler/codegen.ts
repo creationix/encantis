@@ -5699,7 +5699,8 @@ function constantToWat(value: ComptimeValue, type: ResolvedType, ctx: CodegenCon
   if (value.kind === 'bool') return `(i32.const ${value.value ? 1 : 0})`
   if (value.kind === 'type' || value.kind === 'func') return null
   if (wt === 'f32' || wt === 'f64') {
-    const v = wt === 'f32' ? (value.kind === 'float' ? f32Of(value) : Math.fround(Number(value.value))) : Number(value.value)
+    if (value.kind !== 'float') return null
+    const v = wt === 'f32' ? f32Of(value) : value.value
     const text = Number.isNaN(v) ? 'nan' : !Number.isFinite(v) ? (v > 0 ? 'inf' : '-inf') : Object.is(v, -0) ? '-0' : `${v}`
     return `(${wt}.const ${text})`
   }

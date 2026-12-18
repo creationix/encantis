@@ -61,22 +61,23 @@ A character in single quotes is its number: `'a'` is 97, and `'\n'` is 10. A str
 
 ## Widening
 
-A value converts by itself wherever nothing can be lost. A narrower integer widens to a wider one of the same sign, or to a wider signed one: `u8` to `u32`, `u32` to `i64`, `i16` to `i64`. Small integers widen to floats that hold all their values: anything up to 16 bits to `f32`, and anything up to 32 bits to `f64`. And `f32` widens to `f64`.
+A narrower integer widens to a wider one of the same sign, or to a wider signed one: `u8` to `u32`, `u32` to `i64`, `i16` to `i64`. An `f32` widens to `f64`. To go from an integer to a float or back, always write `as`.
 
 ```ents
-func average(a: u8, b: u8) -> f32 => (a + b) / 2.0:f32
+func average(a: u8, b: u8) -> f32 => (a as f32 + b as f32) / 2.0
 
 func total(small: u16, big: u64) -> u64 => small + big
 
 test "widening" {
   assert average(3, 4) == 3.5
+  assert average(200, 100) == 150.0
   assert total(1, 2) == 3
 }
 ```
 
-In `total`, `small` widens to `u64`. In `average`, `a + b` wraps as a `u8` before it widens to meet `2.0:f32`. Without the `:f32`, the literal `2.0` would have to be a `u8`, which is an error.
+In `total`, `small` widens to `u64`. In `average`, both operands are cast before the addition so the sum is computed in `f32`. With `(a + b) as f32`, the `u8` sum of 200 and 100 would wrap to 44 before the cast.
 
-One operand’s type must hold the other. With `a: u8`, `a + 1` is a `u8` sum. For a larger value, write `a as u16 + 300`. A choice like `if p { 1 } else { 2 }` keeps both possibilities until it meets a type, so you can add it to `a` directly. With no other type to meet, integers default to `i32` and floats to `f64`. Write `5000000000:i64` for an integer too large for the default.
+Within one kind, one operand’s type must hold the other. With `a: u8`, `a + 1` is a `u8` sum. For a larger value, write `a as u16 + 300`. A choice like `if p { 1 } else { 2 }` keeps both possibilities until it meets a type, so you can add it to `a` directly. With no other type to meet, integers default to `i32` and floats to `f64`. Write `5000000000:i64` for an integer too large for the default.
 
 ```ents
 func mix(a: i32, b: u64) -> u64 => a + b

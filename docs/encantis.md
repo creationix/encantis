@@ -18,7 +18,7 @@ This reference describes the whole language: its syntax as it is written, what e
 - [8. Generics](#8-generics): [8.1 Compile-Time Parameters](#81-compile-time-parameters) · [8.2 Calling a Generic Function](#82-calling-a-generic-function) · [8.3 Requirements](#83-requirements) · [8.4 Instances](#84-instances) · [8.5 Generic Types](#85-generic-types) · [8.6 Comptime Function Parameters](#86-comptime-function-parameters) · [8.7 Comptime Value Parameters](#87-comptime-value-parameters) · [8.8 Generics Across Modules](#88-generics-across-modules) · [8.9 Not Implemented](#89-not-implemented) · [8.10 How This Is Compile-Time Evaluation](#810-how-this-is-compile-time-evaluation)
 - [9. Memory Model](#9-memory-model): [9.0 Data Layout](#90-data-layout) · [9.1 Registers and Memory](#91-registers-and-memory) · [9.2 By-Value vs By-Reference Passing](#92-by-value-vs-by-reference-passing) · [9.3 WASM Type Mapping](#93-wasm-type-mapping) · [9.4 Slice Construction](#94-slice-construction) · [9.5 Array Type Conversions](#95-array-type-conversions) · [9.6 Structs and Slices in Memory](#96-structs-and-slices-in-memory) · [9.7 Traps](#97-traps)
 - [10. Builtin Functions](#10-builtin-functions): [10.1 Numeric Builtins](#101-numeric-builtins) · [10.2 Integer Builtins](#102-integer-builtins) · [10.3 Memory Builtins](#103-memory-builtins) · [10.4 Sizes](#104-sizes) · [10.5 Memory Views](#105-memory-views)
-- [11. WebAssembly Reference](#11-webassembly-reference): [11.1 Widening Instructions (implicit)](#111-widening-instructions-implicit) · [11.2 Narrowing Instructions (explicit cast)](#112-narrowing-instructions-explicit-cast) · [11.3 Control Flow Instructions](#113-control-flow-instructions) · [11.4 Memory Access](#114-memory-access) · [11.5 Functions the Compiler Adds](#115-functions-the-compiler-adds)
+- [11. WebAssembly Reference](#11-webassembly-reference): [11.1 Widening Instructions (implicit)](#111-widening-instructions-implicit) · [11.2 Explicit Cast Instructions](#112-explicit-cast-instructions) · [11.3 Control Flow Instructions](#113-control-flow-instructions) · [11.4 Memory Access](#114-memory-access) · [11.5 Functions the Compiler Adds](#115-functions-the-compiler-adds)
 - [12. Tests](#12-tests): [12.1 Writing a Test](#121-writing-a-test) · [12.2 `assert`](#122-assert) · [12.3 Groups](#123-groups) · [12.4 Declarations in a Test](#124-declarations-in-a-test) · [12.5 Running Tests](#125-running-tests) · [12.6 The Test Host](#126-the-test-host)
 - [13. The Library](#13-the-library): [13.1 Importing a Library Module](#131-importing-a-library-module) · [13.2 `io`: Input and Output over WASI](#132-io-input-and-output-over-wasi) · [13.3 `text`: Parsing Bytes](#133-text-parsing-bytes) · [13.4 `stack`: A Bump Allocator](#134-stack-a-bump-allocator) · [13.5 `vec`: A Growable Array](#135-vec-a-growable-array) · [13.6 `fixedvec`, `ring`, `bits` and `fixedalloc`: Fixed Capacity](#136-fixedvec-ring-bits-and-fixedalloc-fixed-capacity) · [13.7 `set` and `map`: Hashing](#137-set-and-map-hashing) · [13.8 `sort`: Sorting](#138-sort-sorting)
 - [14. Examples](#14-examples): [14.1 Hello, World](#141-hello-world) · [14.2 Fibonacci](#142-fibonacci) · [14.3 Sum of a Slice](#143-sum-of-a-slice) · [14.4 Hex Digits](#144-hex-digits) · [14.5 Looking Up a Record](#145-looking-up-a-record) · [14.6 Month Names](#146-month-names) · [14.7 A Generic Function](#147-a-generic-function) · [14.8 Complete Programs](#148-complete-programs)
@@ -3450,17 +3450,46 @@ data value must be a literal (array, string, tuple, or scalar)
 
 ### 2.10 Type Conversions
 
+**An integer never becomes a float, and a float never becomes an integer, without `as`.** Floats are approximations. Even though an `f64` can represent every `i32` exactly, the two are different kinds of number. This applies wherever operands meet and wherever a value is given a type, including at a builtin.
+
+<!-- spec:begin compile -->
+
+```ents
+func scale(x: i32, y: f64) -> f64 => x as f64 * y
+func real(n: i32) -> f64 { return n as f64 }
+
+test "a cast changes the kind of number" {
+  assert scale(5, 0.5) == 2.5
+  assert real(-3) == -3.0
+  assert real(3) as i32 == 3
+}
+```
+
+```ents
+func scale(x: i32, y: f64) -> f64 => x * y
+func real(n: i32) -> f64 { return n }
+func fifth(x: i32) -> f64 => x * 0.2
+```
+
+```errors
+an integer never becomes a float implicitly: write x as f64
+an integer never becomes a float implicitly: write n as f64
+float literal 0.2 meets i32: write x as f64
+```
+
+<!-- spec:end -->
+
 A value changes type in three ways:
 
-- **Implicitly**, where nothing is lost: a narrower number widens to a type that holds all its values, a ranged integer converts to any integer type that holds its whole range, a mutable pointer is used as a const one, a pointer to an array is used as a slice, and the others listed in [Every Implicit Conversion](#every-implicit-conversion).
+- **Implicitly**, where nothing is lost: a number widens within its kind to a type that holds all its values, a ranged integer converts to any integer type that holds its whole range, a mutable pointer is used as a const one, a pointer to an array is used as a slice, and the others listed in [Every Implicit Conversion](#every-implicit-conversion).
 - **By taking the type it meets.** Every value of a literal type must fit the concrete type it meets ([3.3](#33-variables)).
-- **By a cast**, `x as T`, for everything that may lose or reinterpret a value: narrowing, a change of signedness, float to integer, a bool to a number, a number to a pointer ([Explicit Casts](#explicit-casts)). No cast takes or gives an enum value ([2.9](#29-enum-types-algebraic-data-types)).
+- **By a cast**, `x as T`, to change between integers and floats or where a conversion may lose or reinterpret a value, as in narrowing, a change of signedness, a bool to a number, a number to a pointer ([Explicit Casts](#explicit-casts)). No cast takes or gives an enum value ([2.9](#29-enum-types-algebraic-data-types)).
 
-Nothing else converts. Every other mismatch is a compile error, and the error names both types.
+Nothing else converts. Every other mismatch is a compile error.
 
 #### Implicit Widening
 
-A number widens implicitly to a type that holds every value of its own:
+A number widens implicitly to a type of the same kind that holds every value of its own.
 
 ```
 i8 → i16 → i32 → i64
@@ -3470,16 +3499,7 @@ f32 → f64
 
 An unsigned integer also widens to a wider signed one, which holds all its values: `u8` → `i16`, `u32` → `i64`. A signed integer never widens to an unsigned one (an `i8` is no `u64`), the wide ones among them (a signed integer becomes a `u128` by a cast, `x as u128`, [2.2](#22-primitive-types)), and two types of one width but other signedness, `i32` and `u32`, are neither of them the other.
 
-Widening a concrete integer to a float is implicit only when the float's mantissa holds every value of the integer type:
-
-| Float | Integer types that widen to it | Mantissa bits |
-|-------|-------------------------------|---------------|
-| f32 | i8, u8, i16, u16 | 24 |
-| f64 | i8, u8, i16, u16, i32, u32 | 53 |
-
-So an `i32` or `u32` widens to `f64` but not to `f32`, and an `i64` or `u64` to neither.
-
-A ranged integer ([Ranged Integers](#ranged-integers)) widens as the type it ranges over does, and to a wider range of its own type: a `u32#8` is a `u32#16`, a `u32`, an `i64` or an `f64`.
+A ranged integer ([Ranged Integers](#ranged-integers)) widens as the type it ranges over does, and to a wider range of its own type: a `u32#8` is a `u32#16`, a `u32` or an `i64`.
 
 **A ranged integer converts to any integer type that holds its whole range**, narrower or signed: a `uN#K` holds 0 through K - 1, and goes where every one of those values is a value, as a widening does. A `u32#256` is a `u8` and an `i16`, a `u32#128` an `i8`, a `u64#16` a `u8#16`; a `u32#257` is no `u8`, a `u32#256` no `i8`. The range is the one the compiler proved ([Ranged Integers](#ranged-integers)), so `let c: u8 = (256 - (sum % 256)) % 256` takes a `u16` sum's checksum with no cast, and `let c: u8 = 1 + sum % 256`, a `u16#257`, is refused. A float takes no part: a `u64#256` is no `f32`, as a `u64` is none. The value is the same number, so the instruction is at most a wrap: nothing from a `u32#256` to a `u8`, both an `i32`, and `i32.wrap_i64` from a `u64#256`, with no mask, since the value already fits ([11.1](#111-widening-instructions-implicit)). In memory the bits differ, so a `[]u32#4` is no `[]u8`.
 
@@ -3492,7 +3512,7 @@ A destination can widen a value at a declaration, assignment, call, field, retur
 ```ents
 type Sample = (count: i64, mean: f64)
 
-func scale(r: f64, n: i32) -> f64 => r * n        // n widens to f64
+func scale(r: f64, n: f32) -> f64 => r * n        // n widens to f64
 
 func total(a: u8, b: i32, c: i64) -> i64 {
   let sum: i64 = a                                 // u8 to i64
@@ -3502,7 +3522,7 @@ func total(a: u8, b: i32, c: i64) -> i64 {
 
 func sample(n: i32, mean: f32) -> Sample => Sample(n, mean)
 
-func pick(c: bool, n: i32, x: f64) -> f64 {
+func pick(c: bool, n: f32, x: f64) -> f64 {
   let v = if c { n } else { x }                    // an f64: n widens
   return v
 }
@@ -3510,10 +3530,10 @@ func pick(c: bool, n: i32, x: f64) -> f64 {
 func either(c: bool, a: u8, b: i8) -> i16 => if c { a as i16 } else { b }   // both to the i16
 
 test "a narrower value widens where it meets a wider type" {
-  assert scale(1.5, 4) == 6.0
+  assert scale(1.5, 4.0) == 6.0
   assert total(200, -300, 5000000000) == 4999999900
   assert sample(3, 0.5).mean == 0.5
-  assert pick(true, -2, 0.5) == -2.0
+  assert pick(true, -2.0, 0.5) == -2.0
   assert either(true, 200, -5) == 200
   assert either(false, 200, -5) == -5
 }
@@ -3521,7 +3541,7 @@ test "a narrower value widens where it meets a wider type" {
 
 <!-- spec:end -->
 
-The conversion is an instruction only when the WebAssembly type changes ([11.1](#111-widening-instructions-implicit)): `u8` → `i64` is `i64.extend_i32_u`, `i32` → `f64` is `f64.convert_i32_s`, and `u8` → `u32` is nothing, since every integer of 32 bits or fewer is a wasm `i32`. An operator works in the type its own operands meet at, whatever type its result is then given: a value is widened before an operation only by the other operand. With `a: u8`, `a + 1` is a `u8` sum that wraps at 256, and `a + n` with `n: u32` adds in 32 bits. `let z: u16 = a * 3`, or a `-> u16` body `a * 3`, is a `u8` product widened afterwards: 44 for an `a` of 100. For a `u16` product, widen an operand first, `a:u16 * 3`. Directly after `(` a name and `:` name a field instead ([1.5](#15-literals)), so a sum in parentheses is widened as `((a):u16 + b) / 2` or `(a as u16 + b) / 2`:
+The conversion is an instruction only when the WebAssembly type changes ([11.1](#111-widening-instructions-implicit)): `u8` → `i64` is `i64.extend_i32_u`, `f32` → `f64` is `f64.promote_f32`, and `u8` → `u32` is nothing, since every integer of 32 bits or fewer is a wasm `i32`. An operator works in the type its own operands meet at, whatever type its result is then given: a value is widened before an operation only by the other operand. With `a: u8`, `a + 1` is a `u8` sum that wraps at 256, and `a + n` with `n: u32` adds in 32 bits. `let z: u16 = a * 3`, or a `-> u16` body `a * 3`, is a `u8` product widened afterwards: 44 for an `a` of 100. For a `u16` product, widen an operand first, `a:u16 * 3`. Directly after `(` a name and `:` name a field instead ([1.5](#15-literals)), so a sum in parentheses is widened as `((a):u16 + b) / 2` or `(a as u16 + b) / 2`:
 
 <!-- spec:begin compile -->
 
@@ -3574,7 +3594,7 @@ func view(s: []u32#4) -> []u8 => s             // memory keeps its layout
 ```errors
 cannot assign u16#257 to u8
 cannot assign u32#256 to i8
-cannot assign u64#256 to f32
+an integer never becomes a float implicitly: write (x & 255) as f32
 cannot assign []u32#4 to []u8
 ```
 
@@ -3634,7 +3654,7 @@ This is the whole list. Each conversion applies wherever a value meets a declare
 
 | From | To | Notes |
 |------|----|-------|
-| a narrower number | a wider number that holds all its values | [Implicit Widening](#implicit-widening) |
+| a narrower number | a wider number of the same kind that holds all its values | [Implicit Widening](#implicit-widening) |
 | `u32#N` | `u32#M` with M ≥ N, and what `u32` widens to | the same for each unsigned type; a plain unsigned type is bounded by its width, so a `u8` is a `u32#256`, and a ranged value of a narrower unsigned type is a wider one whose bound is at least its own: a `u8#8` is a `u32#8` |
 | `u32#N` | any integer type that holds 0 through N - 1 | narrower or signed: a `u32#256` is a `u8`, a `u32#128` an `i8`, a `u64#16` a `u8#16`; the same for each unsigned type, and never a float ([Implicit Widening](#implicit-widening)) |
 | a numeric literal type | a concrete type of the same kind that fits every value | [Comptime Literal Promotion](#comptime-literal-promotion) |
@@ -3739,7 +3759,7 @@ cannot assign [*]u8 to []u8
 cannot assign *[!]u8 to []u8
 cannot assign *[8]u8 to *[4]u8
 cannot assign i32 to u32
-cannot assign i64 to f64
+an integer never becomes a float implicitly: write x as f64
 cannot assign ?*u8 to *u8: it may be none — resolve it with 'if let' or '??' first
 ```
 
@@ -4087,7 +4107,7 @@ Each of these is an error, with the fix it names:
 <!-- spec:begin compile -->
 
 ```ents
-func a(x: i64, y: f32) -> f32 => x + y    // no float holds every i64
+func a(x: i64, y: f32) -> f32 => x + y    // an integer and a float
 func b(x: i32, y: u64) -> u64 => x + y    // no integer type holds both
 func c(x: i32, y: u64) -> bool => x < y   // the same goes for comparisons
 func d(x: i64) -> i32 => x                // narrowing
@@ -4096,7 +4116,7 @@ func g(x: f64) -> f64 => x % 2.0          // % and the bitwise operators need in
 ```
 
 ```errors
-mismatched operands for '+': f32 and i64 (write a cast, as in x as T)
+an integer never becomes a float implicitly: write x as f32
 mismatched operands for '+': i32 and u64 (write a cast, as in x as T)
 mismatched operands for '<': i32 and u64 (write a cast, as in x as T)
 cannot assign i64 to i32
@@ -4168,7 +4188,7 @@ A cast converts the value of its operand, so a numeric literal type must first f
 | pointer → integer, integer → pointer, pointer → pointer | the address as a `u32`, cast from or to the other type as a `u32` is | nothing between a pointer and a 32-bit integer |
 | a type → itself, or one it converts to implicitly | the implicit conversion: `p as ?*u8` | as implicit |
 
-**Float to integer traps.** The truncated value has to fit the wasm integer the target is held in: an `i32` for a signed target of 32 bits or fewer, a `u32`'s range for an unsigned one, and 64 bits for `i64` and `u64`. NaN, an infinity, or a value outside that range traps (wasm's `trunc` instructions, [11.2](#112-narrowing-instructions-explicit-cast)). With `x: f64` holding 3000000000.0, `x as i32` traps and `x as u32` is 3000000000. A target of 8 or 16 bits is truncated to 32 bits first and then keeps its low bits as an integer cast does. With `x` holding 300.0, `x as u8` is 44. With `x` holding -1.0 the cast traps, while -0.5 truncates to 0. Compare before a cast that may be out of range: `if x >= 0.0 && x < 256.0 { x as u8 }`.
+**Float to integer traps.** The truncated value has to fit the wasm integer the target is held in: an `i32` for a signed target of 32 bits or fewer, a `u32`'s range for an unsigned one, and 64 bits for `i64` and `u64`. NaN, an infinity, or a value outside that range traps (wasm's `trunc` instructions, [11.2](#112-explicit-cast-instructions)). With `x: f64` holding 3000000000.0, `x as i32` traps and `x as u32` is 3000000000. A target of 8 or 16 bits is truncated to 32 bits first and then keeps its low bits as an integer cast does. With `x` holding 300.0, `x as u8` is 44. With `x` holding -1.0 the cast traps, while -0.5 truncates to 0. Compare before a cast that may be out of range: `if x >= 0.0 && x < 256.0 { x as u8 }`.
 
 A numeric cast of a constant is computed when the program is compiled, with the value the run-time cast gives: `300 as u8` is the constant 44, `-1 as u32` is 4294967295. It is a constant wherever one is wanted: a global's initializer, a `def`'s value (`def four = 4 as u32`), a length (`*[4 as u32]u8`, and `*[300 as u8]u8` is a `*[44]u8`), a range bound (`u32#(4 as u32)`) and a comptime argument (`scaled(4 as u32, x)`, `Buf(8 as u32, u8)`). For a float literal type every truncated value must fit the target type. Thus `(-1.5) as u8` is an error. A concrete float follows the run-time conversion above, even when its value is known. Both `((300) as f32) as u8` and `(300.5:f64) as u8` give 44, and `floor(-1.5) as u8` traps at run time.
 
@@ -4251,14 +4271,14 @@ test "a cast of a constant is a constant wherever one is wanted" {
 
 <!-- spec:end -->
 
-A cast is required for:
+The following conversions require a cast.
 
-- narrowing, larger to smaller;
-- a change of signedness, also in an operation that mixes them (`x + y as i32`);
-- integer to float where the float may not hold every value (`i32` → `f32`, `i64` → `f64`), and float to integer;
-- `f64` to `f32`;
-- a bool to a number;
-- an integer to a pointer, a constant one too (`0x100 as *u8`), and a pointer to an integer;
+- narrowing, larger to smaller
+- a change of signedness where neither type widens to the other (`x + y as i32`)
+- a change between integers and floats, as in `x as f64` or `y as i32`
+- `f64` to `f32`
+- a bool to a number
+- an integer to a pointer, a constant one too (`0x100 as *u8`), and a pointer to an integer
 - a pointer to a pointer of another target type (`p as *u32`, `p as [*]u16`, `buf as *[4]u8`): the same address, read as the new type. The type views `p.u32` and `p.u8` read the same address too, and keep the extent of what `p` points at ([Type Views](#type-views)).
 
 What a cast refuses:
@@ -4613,7 +4633,7 @@ unknown identifier 'step'
 
 The value is one scalar: an integer, a float, `true` or `false`, a codepoint (`'a'`), or an expression of these and of other defs with `+ - * / %`, `& | ^`, the shifts `<<` and `>>`, unary `-` and `~`, `abs`, `min` and `max` of these (`def top = max(3, 7)`), `sizeof(T)`, and the `.len` of a `data` array. A rotate, a comparison, `&&`, `||`, `!`, an `if`, any other call (of a builtin too), an integer division by zero, a global and a variable are not constants (`def value must be a compile-time constant`). An enum's variant is no scalar: `def c = Red` is `def value must be a number or a bool: Red is a value of the enum Color; use a global` ([2.9](#29-enum-types-algebraic-data-types)). A literal divisor that can be zero is an error. A `def` is a name and a value, and no type is written on the name: `def buf: [4096]u8` is a syntax error. A type is given on the value, `def mask = 0xff:u32`.
 
-With no type written, a `def` is the constant its value is. It is untyped when its value is (literals, operators on these): each use takes the type that use wants, as the literal itself would, and where nothing says, the literal's default type ([Integer Literals](#integer-literals)). Each use is checked on its own, so a `def page = 64 * 1024` is a `u64` in one place and an `f64` in another, and used as a `u16` it is `cannot assign int(65536) to u16`. With a typed value, `def mask = 0xff:u32`, `def s = sizeof(Pt)` or `def n = buf.len` (each a `u32`, [10.4](#104-sizes)), it is of that type at every use, and widens from there as any `u32` does: `s` used as a `u8` is `cannot assign u32 to u8`.
+With no type written, a `def` is the constant its value is. It is untyped when its value is (literals, operators on these): each use takes the type that use wants, as the literal itself would, and where nothing says, the literal's default type ([Integer Literals](#integer-literals)). Each use is checked on its own, so a `def page = 64 * 1024` can be a `u64` in one place and an `i32` in another, and used as a `u16` it is `cannot assign int(65536) to u16`. With a typed value, `def mask = 0xff:u32`, `def s = sizeof(Pt)` or `def n = buf.len` (each a `u32`, [10.4](#104-sizes)), it is of that type at every use, and widens from there as any `u32` does: `s` used as a `u8` is `cannot assign u32 to u8`.
 
 <!-- spec:begin compile -->
 
@@ -4794,12 +4814,23 @@ Each place the name is written is a use of the def, also where its value is an e
 | a string, `"hello"`, `x"9d61b19d"` | `*[5]u8`, `*[4]u8` |
 | an array of tuples, `[(0, 0), (4, 3)]` | `*[2](i32, i32)` |
 | a tuple, `(0.0, 0.0)` | `*(f64, f64)` |
-| a number, `5` or `5:u8` | `*i32`, `*u8` |
+| a number, `5`, `5:u8` or `5 as f64` | `*i32`, `*u8`, `*f64` |
 | any of these written `mut` | the same pointer, `*mut` |
 
 An untyped number takes its default type, as in a `let` ([Integer Literals](#integer-literals)). The array pointer `*[N]T` keeps the length in its type, so `.len` is a constant, and it converts to `[]T` or `[*]T` wherever one of those is wanted ([9.5](#95-array-type-conversions)): the form without a type is the usual one.
 
 <!-- spec:begin compile -->
+
+```ents
+def count = 7:i32
+data converted: *f64 = count as f64
+data whole = 3.5 as i32
+
+test "a cast of a number is laid out in its new type" {
+  assert converted.* == 7.0
+  assert whole.* == 3
+}
+```
 
 ```ents
 data zeros = [0:u8; 1024]           // *[1024]u8
@@ -5119,7 +5150,7 @@ tuple has 3 fields, but pattern has 2
 
 **Places are concrete.** A variable, a parameter, a field, a global and a generic's type parameter always have concrete types. A `let` fixes its type at its declaration. No later use or write changes it. A [`def`](#31-definitions-def) can name a literal.
 
-**1. A literal type takes the concrete type it meets, of its own kind.** Every value must fit. Integer literal types take only integer types and float literal types take only float types. Mixing the two is an error. With `x: f64`, write `x * 2.0` and `x < 1.0`. The widening of concrete integers in [2.10](#implicit-widening) still applies to `x * n` with `n: i32`. A literal type meets the type of the other operand, a concrete member of a set in rule 2, or a written type. A written type includes a `let` or global's declared type, an assignment target, a parameter, a field, the result type for a `return` or expression body, and the type of `x` in `x op= e`.
+**1. A literal type takes the concrete type it meets, of its own kind.** Every value must fit. Integer literal types take only integer types and float literal types take only float types. Mixing the two is an error. With `x: f64`, write `x * 2.0` and `x < 1.0`. With `n: i32`, write `x * n as f64` or `n as f64 * 0.2` ([2.10](#210-type-conversions)). A literal type meets the type of the other operand, a concrete member of a set in rule 2, or a written type. A written type includes a `let` or global's declared type, an assignment target, a parameter, a field, the result type for a `return` or expression body, and the type of `x` in `x op= e`.
 
 An operator on literal types gives the literal type of every possible result. The compiler evaluates every combination and drops duplicates. Thus `(1|2) + 3` gives `4|5`, `(1|2) * (1|10)` gives `1|2|10|20`, `2 * 3` gives `6`, and `7 / 2` gives `3`. Unary operators, `abs`, `min` and `max` work the same way. The resource limit is 256 distinct values per literal type (`too many values: write a type`). Comparisons give concrete `bool`. Rotations default their literal operands first. A [cast](#explicit-casts) converts the value to its written type, so a literal operand first takes its default and must fit.
 
@@ -5131,11 +5162,11 @@ An integer must be in range. A float literal at a float type rounds once to near
 
 **2. Concrete operands must agree.** In arithmetic, bitwise operations, comparisons, `min` and `max`, the operands must have the same type or one must [widen](#implicit-widening) to the other. A set works the same way. A set consists of the completing branches of an `if`/`elif` chain (including variant patterns in `if let` and `elif let`), the elements of an array literal, or the arguments given for one type parameter. An `if` at the end of a branch, even in parentheses, contributes its branches to the same set as an `elif`. A branch contributes a value only if control reaches its end. If evaluating a condition always exits, neither its branch nor any later branch contributes. An unconditional `return`, `break` or `continue`, a loop without a break, or a conditional whose every path exits prevents that. The checker still checks unreachable statements for errors.
 
-For numbers, one concrete member's type must hold all the other concrete members, by widening. Otherwise write a cast. The compiler never invents a third numeric type. A range never makes the agreed type narrower: a `u8` and a `u16#200` agree on `u16`, though every value of the `u16#200` is a `u8`, since the agreed type is the one an operator computes in, and a sum at `u8` would wrap where one at `u16` does not. A range ([Ranged Integers](#ranged-integers)) is a fact about a value, not a type to compute in: the agreed type keeps a member's range when that range holds every other member, literal values included, and otherwise the members agree on their base types. Only the result of a literal operation must fit a retained range. Its operands take the base type. An inferred type argument takes the agreed type without its range, while an explicitly written type argument can keep a range ([8.2](#82-calling-a-generic-function)). With `a: u8` and `d: u32`, `if 1 < d { a } else { d }` is a `u32` though `d` is a `u32#2` in its branch, and `if p { d % 8 } else { 9 }` is a `u32`. Literal members take the agreed type. With only literals the set gives their union. Agreement applies recursively to each tuple field and array element. A written struct type or a concrete struct member fixes field order. A tuple literal supplies those fields by position or by name. Without such a layout, the field orders must agree. String tables such as `["a", "bc"]` follow the separate memory layout rule for slices in [9.5](#95-array-type-conversions).
+For numbers, the concrete members must be of the same kind and one of their types must accept all the others by widening. Otherwise write a cast. The compiler never invents a third numeric type. A range never makes the agreed type narrower: a `u8` and a `u16#200` agree on `u16`, though every value of the `u16#200` is a `u8`, since the agreed type is the one an operator computes in, and a sum at `u8` would wrap where one at `u16` does not. A range ([Ranged Integers](#ranged-integers)) is a fact about a value, not a type to compute in: the agreed type keeps a member's range when that range holds every other member, literal values included, and otherwise the members agree on their base types. Only the result of a literal operation must fit a retained range. Its operands take the base type. An inferred type argument takes the agreed type without its range, while an explicitly written type argument can keep a range ([8.2](#82-calling-a-generic-function)). With `a: u8` and `d: u32`, `if 1 < d { a } else { d }` is a `u32` though `d` is a `u32#2` in its branch, and `if p { d % 8 } else { 9 }` is a `u32`. Literal members take the agreed type. With only literals the set gives their union. Agreement applies recursively to each tuple field and array element. A written struct type or a concrete struct member fixes field order. A tuple literal supplies those fields by position or by name. Without such a layout, the field orders must agree. String tables such as `["a", "bc"]` follow the separate memory layout rule for slices in [9.5](#95-array-type-conversions).
 
 A unary operator keeps its operand's base numeric type, and a shift or rotation keeps its left operand's base numeric type. The [range rules](#ranged-integers) determine the result's range. A literal left operand with a concrete count defaults first. Float builtins such as `sqrt` require floats. Cast a concrete integer explicitly. Float literal operands meet the float operand's type or default to `f64`.
 
-**3. A destination receives the computed value and widens it** ([2.10](#implicit-widening)). A destination never changes how a concrete value is computed. A literal reaching it follows rule 1. The compiler follows the value through branch tails, parentheses, tuple fields and register-array indices to the elements and operator operands that produce it. A comparison's operands and a shift count have their own types. The compiler may emit a constant expression as one instruction. A single possible value does not make a read or call disappear or qualify an expression as a constant initializer. A tuple's other parts still run in order. A fixed `.len` still evaluates its receiver. An addressed literal takes its layout from the pointer, slice or optional it meets, even inside a composite or through a projection. With `p: *i64`, both `p == &1` and `&1 == p` lay out an `i64`. With `def n = 5`, `&n` is `&5`. Without one its contents take their default types.
+**3. A destination receives the computed value and can widen it within its kind** ([2.10](#implicit-widening)). A destination never changes how a concrete value is computed. A literal reaching it follows rule 1. The compiler follows the value through branch tails, parentheses, tuple fields and register-array indices to the elements and operator operands that produce it. A comparison's operands and a shift count have their own types. The compiler may emit a constant expression as one instruction. A single possible value does not make a read or call disappear or qualify an expression as a constant initializer. A tuple's other parts still run in order. A fixed `.len` still evaluates its receiver. An addressed literal takes its layout from the pointer, slice or optional it meets, even inside a composite or through a projection. With `p: *i64`, both `p == &1` and `&1 == p` lay out an `i64`. With `def n = 5`, `&n` is `&5`. Without one its contents take their default types.
 
 <!-- spec:begin compile -->
 
@@ -5225,7 +5256,7 @@ func bad(p: bool) {
 ```errors
 mismatched operands for '+': i8 and u8 (write a cast, as in x as T)
 cannot assign int(256) to u8
-cannot assign float(0.5) to u8
+float literal 0.5 meets u8: write a as f64
 cannot assign int(-8) to u32
 cannot assign int(1|300) to u8
 5000000000 doesn't fit i32: write 5000000000:i64
@@ -5251,13 +5282,13 @@ export func twice(x: u8) -> i32 {
 func mean(xs: []u32) -> f64 {
   let total: u32 = 0           // a u32 has to be written: `let total = 0` is an i32
   for x in xs { total += x }
-  return total / xs.len        // a u32 division, converted to f64 by the return
+  return (total / xs.len) as f64       // a u32 division, then a cast
 }
 
 func fmean(xs: []u32) -> f64 {
   let total: u32 = 0
   for x in xs { total += x }
-  return total as f64 / xs.len // an f64 division
+  return total as f64 / xs.len as f64  // an f64 division
 }
 
 func count(n: u32) -> u32 {
@@ -5355,9 +5386,9 @@ Where a value goes says nothing of how it is computed, and a constant is the num
 func sum(a: u8, b: u8) -> u32 => a + b              // a u8 sum, widened where it is returned
 func wide(a: u8, b: u8) -> u32 => a:u32 + b         // a u32 sum: b meets a u32
 func ratio(a: u8, b: u8) -> f64 => (a / b) as f64   // an integer division, then converted
-func exact(a: u8, b: u8) -> f64 => a as f64 / b     // an f64 division
+func exact(a: u8, b: u8) -> f64 => a as f64 / b as f64  // an f64 division
 func signed(a: u8, b: i8) -> i16 => a as i16 + b
-func real(n: i32, y: f32) -> f64 => n as f64 * y           // an f64 product: no f32 holds every i32
+func real(n: i32, y: f32) -> f64 => n as f64 * y           // y widens to f64
 func bit(n: u32) -> u32 => 1:u32 << n               // a u32 shift, as its left operand is
 
 func later(a: u8) -> u32 {
@@ -5701,7 +5732,7 @@ global pairs: i32 = 7 / 2        // 3
 global size: u32 = table.len * sizeof(u16)   // 6
 data buf: *mut [8]u8 = mut [0; 8]
 global at: [*]mut u8 = buf       // buf's address
-global wide: (u64, f64) = (table.len, table.len)     // widened, still a constant
+global wide: (u64, f64) = (table.len, table.len as f64)   // both constant
 
 test "an initializer is worked out as the program would" {
   assert limit == 262144
@@ -5955,7 +5986,7 @@ Both `return (a, b)` and `return (q: a, r: b)` give the two fields. A literal wi
 
 ```ents
 func split(n: u32) -> (hi: u32, lo: u32) => (n >> 16, n & 0xffff)
-func halves(n: u16) -> (hi: u64, lo: f64) => (n >> 8, n & 0xff)
+func halves(n: u16) -> (hi: u64, lo: f64) => (n >> 8, (n & 0xff) as f64)
 func swapped(n: u32) -> (lo: u32, hi: u32) => split(n <<< 16)
 func plain(n: u32) -> (u32, u32) => split(n)
 func picked(c: bool, n: u32) -> (lo: u32, hi: u32) {
@@ -7607,7 +7638,7 @@ mut goes before a literal (an array, a string or a tuple), not before x
 
 A name alone has to be a variable: a `def`, a `data` block and a function are not (`cannot assign to 'buf': it is not a variable`), and neither is a global imported from the host, which is read-only. With a suffix the name can be anything that leads to a place, so `buf[0] = 1` writes into a `data` block. Writing through a pointer needs a `*mut` one ([Mutability](#mutability)): `cannot write through const pointer — use *mut for mutable access`. Anything else is not a target, and is a syntax error: the result of a call (`get()[1] = 5`), and an expression in parentheses (`(p.*).x = 5`, `(p as *mut u32).* = 5`: a statement that starts with `(` is an assignment through a pattern, below). Name a call's result, or a cast, first: `let p = get()`, then `p[1] = 5`.
 
-The value is checked against the target's type, as a `let` with that type checks it: a constant takes the type, and a narrower number widens to it.
+The value is checked against the target's type, as a `let` with that type checks it: a literal takes a type of its own kind, and a narrower number can widen within its kind.
 
 <!-- spec:begin compile -->
 
@@ -7762,7 +7793,7 @@ func parts(n: i32) -> f64 {
   let ratio: f32 = 0.0
   let mean: f64 = 0.0
   let (low, high) = (0, 0)
-  (wide, ratio, mean) = (5000000000, 1.0, n)       // an i64, an f32 and n widened to an f64
+  (wide, ratio, mean) = (5000000000, 1.0, n as f64)   // an i64, an f32 and an f64
   (low, (high, wide)) = (1, (2, 3))
   return mean + ((low + high) as f64)
 }
@@ -11401,7 +11432,7 @@ func twice(comptime T: int, a: T) -> T => a + a
 
 func mixed(a: u8, b: u32) -> u32 => larger(a, b)     // larger(u32, a, b)
 func signed(a: u8, b: i8) -> i16 => larger(b as i16, a)     // larger(i16, b, a)
-func real(a: u8, y: f32) -> f32 => larger(a, y)      // larger(f32, a, y)
+func real(a: u8, y: f32) -> f32 => larger(a as f32, y)   // larger(f32, a as f32, y)
 func wraps(a: u8) -> u32 => twice(a)                 // twice(u8, a), widened where it is returned
 func wide(a: u8) -> u32 => twice(u32, a)
 func method(a: u8) -> u32 => a.twice()               // a method call is the same call: twice(u8, a)
@@ -12800,7 +12831,7 @@ func demo() -> f32 {
   let p = Point(1.0, 2.0)               // two f32 locals
   let ptr: *mut [64]u8 = buffer         // one i32 local, the address of buffer
   ptr[0] = 9                            // a store into memory
-  return p.x + ptr[0]                   // a local read, and a load
+  return p.x + ptr[0] as f32            // a local read, and a load
 }
 
 test "registers and memory" {
@@ -13454,7 +13485,7 @@ A call with another number of operands is an error that says how many it takes (
 
 | Function | Input | Returns | Description | WASM |
 |----------|-------|---------|-------------|------|
-| `sqrt(x)` | `f32`/`f64`; an integer as an `f64` (below) | same | Square root; NaN for a negative `x` | `f32.sqrt`/`f64.sqrt` |
+| `sqrt(x)` | `f32`/`f64` | same | Square root; NaN for a negative `x` | `f32.sqrt`/`f64.sqrt` |
 | `ceil(x)` | `f32`/`f64` | same | Round up | `f32.ceil`/`f64.ceil` |
 | `floor(x)` | `f32`/`f64` | same | Round down | `f32.floor`/`f64.floor` |
 | `trunc(x)` | `f32`/`f64` | same | Round toward zero | `f32.trunc`/`f64.trunc` |
@@ -13731,7 +13762,7 @@ cannot view *[!]u8 as u32
 
 A program compiles to one wasm module, and the language promises how: what each type is held as ([9.3](#93-wasm-type-mapping)), how it lies in memory ([9.6](#96-structs-and-slices-in-memory)), and the instructions of this chapter. Nothing runs that the source does not show, but for the few functions of [11.5](#115-functions-the-compiler-adds).
 
-The compiler targets WebAssembly 2.0 engines, and writes only what a program needs of them: multi-value results, mutable globals, bulk memory (`memory.copy`, `memory.fill`) where a range is filled or copied, and sign extension (`i32.extend8_s`, `i32.extend16_s`) where an `i8` or `i16` is normalized ([9.3](#93-wasm-type-mapping)). So one with no range fill or copy uses no bulk memory. It writes no saturating conversion or SIMD instruction: the conversions it writes are those of [11.1](#111-widening-instructions-implicit) and [11.2](#112-narrowing-instructions-explicit-cast), and SIMD is a future addition ([15](#15-future-additions)). Nothing newer is written (reference types, typed function references, GC, tail calls).
+The compiler targets WebAssembly 2.0 engines, and writes only what a program needs of them: multi-value results, mutable globals, bulk memory (`memory.copy`, `memory.fill`) where a range is filled or copied, and sign extension (`i32.extend8_s`, `i32.extend16_s`) where an `i8` or `i16` is normalized ([9.3](#93-wasm-type-mapping)). So one with no range fill or copy uses no bulk memory. It writes no saturating conversion or SIMD instruction: the conversions it writes are those of [11.1](#111-widening-instructions-implicit) and [11.2](#112-explicit-cast-instructions), and SIMD is a future addition ([15](#15-future-additions)). Nothing newer is written (reference types, typed function references, GC, tail calls).
 
 ### 11.1 Widening Instructions (implicit)
 
@@ -13739,15 +13770,13 @@ The compiler targets WebAssembly 2.0 engines, and writes only what a program nee
 |------------|-------------|
 | an integer of up to 32 bits to a wider one of up to 32 bits | none |
 | an integer of up to 32 bits to `i64` or `u64` | `i64.extend_i32_s` / `_u` |
-| `i8`, `u8`, `i16`, `u16` → `f32` | `f32.convert_i32_s` / `_u` |
-| an integer of up to 32 bits → `f64` | `f64.convert_i32_s` / `_u` |
 | `f32` → `f64` | `f64.promote_f32` |
 | an integer → a wide integer (`u128` ...) | the value in the lowest limb; the others 0 for an unsigned value, its sign for a signed one |
 | a ranged integer → a narrower type that holds its range | none between two `i32`s; `i32.wrap_i64` from an `i64`; the lowest limb of a wide integer, then the wrap. No mask: the value already fits |
 
 Every integer of up to 32 bits lives in a wasm `i32`, already zero- or sign-extended ([9.3](#93-wasm-type-mapping)), so widening among them emits nothing. `_s` or `_u` follows the signedness of the type widened: a `u32` becomes the `i64` of the same number.
 
-### 11.2 Narrowing Instructions (explicit cast)
+### 11.2 Explicit Cast Instructions
 
 | Conversion | Instruction |
 |------------|-------------|
@@ -13755,7 +13784,8 @@ Every integer of up to 32 bits lives in a wasm `i32`, already zero- or sign-exte
 | to `u8`, `u16` | `i32.and` with 255 or 65535, where the value is read ([9.3](#93-wasm-type-mapping)) |
 | to `i8`, `i16` | `i32.extend8_s` or `i32.extend16_s`, where the value is read |
 | between signed and unsigned of one width, `i32` ↔ `u32` | none: the same bits |
-| `i32`, `u32` → `f32` | `f32.convert_i32_s` / `_u` |
+| an integer of up to 32 bits → `f32` | `f32.convert_i32_s` / `_u` |
+| an integer of up to 32 bits → `f64` | `f64.convert_i32_s` / `_u` |
 | `i64`, `u64` → `f32` | `f32.convert_i64_s` / `_u` |
 | `i64`, `u64` → `f64` | `f64.convert_i64_s` / `_u` |
 | `f64` → `f32` | `f32.demote_f64` |

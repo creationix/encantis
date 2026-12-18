@@ -788,7 +788,7 @@ function constantBytes(value: ComptimeValue, type: ResolvedType, builder: DataSe
     value = { kind: 'int', value: relocated(value, ref.ptr) }
   }
   if (value.kind === 'bool') return new Uint8Array([value.value ? 1 : 0])
-  if (value.kind === 'int' && t.kind === 'primitive') return serializeInt(value.value, t.name) ?? serializeFloat(Number(value.value), t.name)
+  if (value.kind === 'int' && t.kind === 'primitive') return serializeInt(value.value, t.name)
   if (value.kind === 'int' && t.kind === 'pointer') return serializeInt(value.value, 'u32')
   if (value.kind === 'float' && t.kind === 'primitive') return serializeFloat(t.name === 'f32' ? f32Of(value) : value.value, t.name)
   return null
@@ -842,12 +842,9 @@ function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSect
     return applyFramings(rawBytes, framings, getElementSize(elementType))
   }
 
-  // A number written with its type, laid out by itself (`data x: f64 =
-  // 0.1:f32`, a def's value): as an element is, its value as the checker
-  // worked it out where it did (the f32 nearest 0.1, widened)
-  // So is a number negated (-z, for a `def z = 0:f32`, is -0), and one
-  // operators make of numbers (`&(1 << 40)`).
-  if (expr.kind === 'AnnotationExpr' || expr.kind === 'UnaryExpr' || expr.kind === 'BinaryExpr') return buildElementBytes(expr, elementType, framings, builder)
+  // A number laid out by itself uses the same checked value as an element,
+  // including a cast or a widening (`data x: *f64 = 0.1:f32`).
+  if (expr.kind === 'AnnotationExpr' || expr.kind === 'CastExpr' || expr.kind === 'UnaryExpr' || expr.kind === 'BinaryExpr') return buildElementBytes(expr, elementType, framings, builder)
 
   // For array expressions, serialize each element then apply outer framings
   if (expr.kind === 'ArrayExpr') {
@@ -1396,8 +1393,7 @@ function literalToBytes(expr: AST.LiteralExpr, written: ResolvedType): Uint8Arra
 
   if (lit.kind === 'int') {
     if (elementType.kind === 'primitive') {
-      // An integer element can widen to float storage.
-      const bytes = serializeInt(lit.value, elementType.name) ?? serializeFloat(Number(lit.value), elementType.name)
+      const bytes = serializeInt(lit.value, elementType.name)
       if (bytes) return bytes
     }
     // Default comptime_int to i32

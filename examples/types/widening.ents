@@ -1,22 +1,20 @@
-// Implicit widening: a narrower number is converted wherever it meets a wider
-// type that holds all its values. Integers widen to wider integers of the same
-// signedness (and unsigned ones to wider signed ones), f32 to f64, and
-// integers to a float whose mantissa holds them: up to 16 bits for f32, up to
-// 32 bits for f64.
+// Integers widen to wider integers of the same signedness, and unsigned
+// integers to wider signed ones. An f32 widens to f64. Changing between
+// integers and floats always takes a cast.
 
 type Sample = (count: i64, mean: f64)
 
 // Operands of arithmetic and comparisons.
-func scale(r: f64, n: i32) -> f64 => r * n
-func ratio(n: i32, d: u32) -> f64 => n as f64 / d
+func scale(r: f64, n: i32) -> f64 => r * n as f64
+func ratio(n: i32, d: u32) -> f64 => n as f64 / d as f64
 func total(a: u8, b: i16, c: i32, d: i64) -> i64 => a + b + c + d
-func above(covered: i32, goal: f64) -> bool => covered >= goal
-func below(goal: f64, covered: i32) -> bool => goal < covered
+func above(covered: i32, goal: f64) -> bool => covered as f64 >= goal
+func below(goal: f64, covered: i32) -> bool => goal < covered as f64
 func halves(n: i32) -> f64 => n as f64 * 0.5
 func promoted(x: f32, y: f64) -> f64 => x + y
-func small(x: f32, n: i16) -> f32 => x * n
+func small(x: f32, n: i16) -> f32 => x * n as f32
 
-test "an integer operand widens to the float beside it" {
+test "an integer operand is cast to the float beside it" {
   assert scale(1.5, 4) == 6.0
   assert scale(0.5, -3) == -1.5
   assert ratio(1, 4) == 0.25
@@ -30,7 +28,7 @@ test "each operator widens its narrower operand, keeping its sign" {
   assert total(255, 32767, 0, 0) == -32514
 }
 
-test "comparisons widen their operands the same way" {
+test "comparisons use the same conversions as arithmetic" {
   assert above(72, 71.5)
   assert !above(71, 71.5)
   assert below(71.5, 72)
@@ -42,10 +40,10 @@ test "comparisons widen their operands the same way" {
 func halve(x: f64) -> f64 => x / 2.0
 func widen(n: i32) -> i64 => n
 func widen_unsigned(n: u32) -> i64 => n
-func to_float(n: u32) -> f64 { return n }
+func to_float(n: u32) -> f64 { return n as f64 }
 
 func declared(n: i32) -> f64 {
-  let x: f64 = n
+  let x = n as f64
   return x
 }
 
@@ -57,17 +55,17 @@ func assigned(n: i16) -> i64 {
 
 func accumulated(n: i32, f: f32) -> f64 {
   let x: f64 = 1.0
-  x += n
+  x += n as f64
   x *= f
   x -= 2.0
-  x /= n
+  x /= n as f64
   return x
 }
 
-func argument(n: i32) -> f64 => halve(n)
-func sample(n: i32, sum: i32) -> Sample => Sample(n, sum)
+func argument(n: i32) -> f64 => halve(n as f64)
+func sample(n: i32, sum: i32) -> Sample => Sample(n, sum as f64)
 func named(count: i32, mean: f32) -> Sample => Sample(count:, mean:)
-func pair(n: i32) -> (i64, f64) => (n, n)
+func pair(n: i32) -> (i64, f64) => (n, n as f64)
 
 test "a value widens to the type it's declared, assigned or returned as" {
   assert widen(-7) == -7
@@ -93,7 +91,7 @@ test "arguments, constructor fields and tuple elements widen" {
 
 // The branches of an if widen to one type, with or without a
 // declared one.
-func chosen(c: bool, n: i32, x: f64) -> f64 => if c { n } else { x }
+func chosen(c: bool, n: i32, x: f64) -> f64 => if c { n as f64 } else { x }
 
 func inferred(c: bool, n: i32, big: i64) -> i64 {
   let v = if c { n } else { big }

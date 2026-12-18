@@ -35,13 +35,15 @@ for (const expr of ['[1, 2][0] ?? 1', 'if let x = [1, 2][0] { x } else { 0 }']) 
   })
 }
 
-for (const t of ['i64', 'f64']) {
-  test('widened constant address as ' + t, async () => {
-    const f = await run(`global p: ${t} = (8 as *u8) as u32
-      export func f() -> ${t} => p`)
-    expect(f()).toBe(t === 'i64' ? 8n : 8)
-  })
-}
+test('a constant address widens to i64', async () => {
+  const f = await run(`global p: i64 = (8 as *u8) as u32
+    export func f() -> i64 => p`)
+  expect(f()).toBe(8n)
+})
+
+test('a constant address needs a cast to f64', () => {
+  expect(() => watOfSource('global p: f64 = (8 as *u8) as u32')).toThrow('an integer never becomes a float implicitly')
+})
 
 for (const expr of ['1.0000000596046448', '(1.0000000596046448)', 'if p { 1.0000000596046448 } else { 1.0000000596046447 }']) {
   test('round once for ' + expr, async () => {
@@ -59,7 +61,7 @@ for (const expr of ['(1, cstr_len(z)).0', 'if cstr_len(z) > 0 { 1 } else { 1 }']
 }
 
 for (const declaration of ['global xs: [2]f64', 'data xs: *[2]f64']) {
-  for (const values of ['[0:u8, 1]', '[1.0:f32, 0.1]']) {
+  for (const values of ['[(0:u8) as f64, 1.0]', '[1.0:f32, 0.1]']) {
     test(declaration + ' = ' + values, async () => {
       const f = await run(`${declaration} = ${values}
         export func f() -> f64 => xs[1]`)
@@ -299,8 +301,8 @@ for (const [source, reason] of [
 for (const [source, args, expected] of [
   ['data a=[1]\ndata x:*[2]i64=[a as u32,123]\nexport func f()->i64=>x[1]', [], 123n],
   ['data a @ 128 = [1]\nglobal x:i64=(a,0).0 as u32\nexport func f()->i64=>x', [], 128n],
-  ['data a=[1]\ndata x:*[2]f64=[a as u32,123]\nexport func f()->f64=>x[1]', [], 123],
-  ['data a @ 128 = [1]\nglobal x:f64=(a,0).0 as u32\nexport func f()->f64=>x', [], 128],
+  ['data a=[1]\ndata x:*[2]u32=[a as u32,123]\nexport func f()->f64=>x[1] as f64', [], 123],
+  ['data a @ 128 = [1]\nglobal x:u32=(a,0).0 as u32\nexport func f()->f64=>x as f64', [], 128],
   ['export func f()->i32=>(&[1])[0]', [], 1],
   ['export func f(p:bool)->i32 {let x=if p {&[1]} else {&[2]}\nreturn x[0]}', [0], 2],
   ['export func f(p:bool)->i64 {let v:(*i64,i32)=(&3000000000,0)\nlet w=if p {v.0} else {&3000000001}\nreturn w.*}', [0], 3000000001n],

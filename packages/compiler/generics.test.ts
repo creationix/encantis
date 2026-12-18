@@ -4989,7 +4989,7 @@ export func f(some: bool, x: u16, big: u32) -> i64 {
   let n: u32 = if let w = v { w.len } else { f }
   return n
 }
-export func f(v: ?*Vec(u8)) -> u32 => bad(v, 0.5)`)).toEqual(['cannot assign f64 to u32'])
+export func f(v: ?*Vec(u8)) -> u32 => bad(v, 0.5)`)).toEqual(['an integer never becomes a float implicitly: write w.len as f64'])
   })
 
   test('a Vec(T) stored through its pointer is computed whole, and goes where the target pointed', async () => {

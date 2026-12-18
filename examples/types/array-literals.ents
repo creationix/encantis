@@ -12,7 +12,7 @@ func with_constant(a: i64) -> i64 {
 }
 
 func with_float(n: i32, x: f64) -> f64 {
-  let r = [n, x, 2.0]                      // n and 2 are f64
+  let r = [n as f64, x, 2.0]               // [3]f64
   return r[0] + r[1] + r[2]
 }
 
@@ -59,7 +59,7 @@ test "constant elements take one default type" {
 func declared(m: u8, x: f32) -> f32 {
   let a = [300, m as i16]
   let b: [2]f32 = [0.5, x]
-  return a[0] + a[1] + b[0] + b[1]
+  return (a[0] + a[1]) as f32 + b[0] + b[1]
 }
 
 func first(a: [2]f32) -> f32 => a[0]

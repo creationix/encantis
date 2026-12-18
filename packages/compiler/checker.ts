@@ -3282,16 +3282,16 @@ class CheckContext {
     const declaredShape = declaredType && unwrap(declaredType)
     const type = declaredShape?.kind === 'pointer' ? declaredShape.pointee : declaredType ?? this.defaultType(inferredType)
     const expr = value.kind === 'AnnotationExpr' ? ungrouped(value.expr) : value
-    // A number negated is one number too: -z for a `def z: f32 = 0` is -0,
-    // which the parser leaves to the checker to work out (3.2).
-    // So is -k for an untyped `def k = 0`, which the parser leaves negated.
-    const negated = expr.kind === 'UnaryExpr' && expr.op === '-' && (expr.operand.kind === 'AnnotationExpr' || expr.operand.kind === 'LiteralExpr') && isNumberLiteral(expr.operand)
-    if (expr.kind === 'LiteralExpr' || expr.kind === 'TupleExpr' || negated || this.isConstructor(expr)) {
+    // A numeric literal with an explicit conversion is still one cell.
+    // The parser keeps the minus of -0 as f64 outside the cast.
+    const number = expr.kind === 'UnaryExpr' && expr.op === '-' ? expr.operand : expr
+    const cast = number.kind === 'CastExpr' && isNumberLiteral(number.expr) && isNumeric(inferredType)
+    if (expr.kind === 'LiteralExpr' || expr.kind === 'TupleExpr' || cast || this.isConstructor(expr)) {
       // A number written with its type (0.1:f32, or a def's value put in
       // where its name is written) is laid out as that value: the f32
       // nearest it, widened in an f64. It is the block of this data: one
       // def's value used for two is two blocks, each of its own type.
-      const laidOut = value.kind === 'AnnotationExpr' && (expr.kind === 'LiteralExpr' || negated) ? value : expr
+      const laidOut = value.kind === 'AnnotationExpr' && (expr.kind === 'LiteralExpr' || cast) ? value : expr
       const dataId = laidOut.span.start
       if (laidOut.kind === 'LiteralExpr') {
         (laidOut as AST.LiteralExpr).dataId = dataId
@@ -7892,7 +7892,8 @@ class CheckContext {
         return RECOVERY
       }
     }
-    const common = fixed ?? (types.every(isLiteralType) ? primitive(kind === 'float' ? 'f64' : 'i32') : this.agree(types))
+    const common = fixed ?? (types.every(isLiteralType) ? primitive(kind === 'float' ? 'f64' : 'i32') : this.agree(types, false, args.map(a => a.value)))
+    if (common === RECOVERY) return RECOVERY
     if (!common) {
       this.error(expr.span.start, `${name}: mismatched operands: ${mismatch(types)}`)
       return RECOVERY
@@ -8236,7 +8237,8 @@ class CheckContext {
     const operands = [leftType, rightType]
     const literals = operands.every(isLiteralType)
     if (literals && this.mixedLiterals(operands, [expr.left, expr.right])) return RECOVERY
-    const agreed = literals ? operands[0] : this.agree(operands.map(stripMax))
+    const agreed = literals ? operands[0] : this.agree(operands.map(stripMax), false, [expr.left, expr.right])
+    if (agreed === RECOVERY) return comparison ? fallback : RECOVERY
     const type = agreed && this.defaultType(agreed)
     if (!type) {
       this.error(expr.span.start, `mismatched operands for '${op}': ${mismatch(operands)}`)
@@ -8576,6 +8578,10 @@ class CheckContext {
     // A constant for a type parameter is a value of each type it may be
     if (to.kind === 'param' && (from.kind === 'comptime_int' || from.kind === 'comptime_float') && !typeAssignable(expected, from)) {
       this.error(expr.span.start, `${prefix}${constantNotOfParam(from, to)}`)
+      return
+    }
+    if (isInteger(from) && isFloat(to)) {
+      this.integerAtFloat(expr, actual, to, prefix)
       return
     }
     if (from.kind === 'comptime_int' && isFloat(to)) {
@@ -9848,6 +9854,27 @@ class CheckContext {
     return this.errorsReported > before ? RECOVERY : type
   }
 
+  // Suggest a cast of the integer operand, whichever side it was written on.
+  private integerAtFloat(expr: AST.Expr, integer: ResolvedType, float: ResolvedType, prefix = ''): void {
+    const literal = float.kind === 'comptime_float'
+    const target = literal ? 'f64' : typeToString(float)
+    const problem = literal
+      ? `float literal ${typeToString(float, { compact: true })} meets ${typeToString(integer)}`
+      : 'an integer never becomes a float implicitly'
+    // A cast binds tighter than a prefix operator. In parentheses a bare
+    // name followed by ':' would name a field instead of annotating it.
+    let operand = this.textOf(expr)
+    if (!operand || operand.length > 40 || operand.includes('\n')) {
+      operand = 'a cast, as in x'
+    } else if (expr.kind === 'AnnotationExpr') {
+      operand = `(${operand.replace(/^([a-z_]\w*)(\s*:)/, '($1)$2')})`
+    } else if (['BinaryExpr', 'UnaryExpr', 'CastExpr', 'IfExpr'].includes(expr.kind)) {
+      operand = `(${operand})`
+    }
+    const fix = (byteSize(integer) ?? 0) > 8 ? 'cast through u64 if the value fits' : `write ${operand} as ${target}`
+    this.error(expr.span.start, `${prefix}${problem}: ${fix}`)
+  }
+
   // Concrete operands agree on one of their types. A literal array can lay its rows out
   // together. Elsewhere the values have their own shapes already.
   private agree(all: ResolvedType[], elements = false, sites: (AST.Expr | undefined)[] = [], written?: Layout): ResolvedType | null {
@@ -9961,6 +9988,16 @@ class CheckContext {
     }
     const concrete = types.filter(t => !isLiteralType(t))
     if (concrete.length !== types.length && !concrete.every(t => isNumeric(t) || t.kind === 'param')) return null
+    const integer = types.findIndex(isInteger)
+    const site = sites[integer]
+    if (site) {
+      // Memory literals check each leaf against its storage type separately.
+      const float = shapes.find(isFloat) ?? (elements && this.layingOut ? undefined : types.find(t => t.kind === 'comptime_float'))
+      if (float) {
+        this.integerAtFloat(site, types[integer], float)
+        return RECOVERY
+      }
+    }
     // A range is a fact about a value: it stays when one member's range
     // holds every other member, literal values included, and otherwise the
     // members agree on their base types (Ranged Integers). The base types
@@ -15018,8 +15055,8 @@ function constantIn(value: ComptimeValue, type: ResolvedType): ComptimeValue {
   }
   if (t.kind !== 'primitive' || isBool(t) || (value.kind !== 'int' && value.kind !== 'float')) return value
   if (isFloat(t)) {
-    if (t.name === 'f64') return { kind: 'float', value: Number(value.value) }
-    return { kind: 'float', value: value.kind === 'int' ? nearestF32(value.value) : f32Of(value) }
+    if (value.kind !== 'float') return value
+    return { kind: 'float', value: t.name === 'f32' ? f32Of(value) : value.value }
   }
   if (value.kind === 'float') return value
   const bits = (byteSize(t) ?? 4) * 8
@@ -15049,6 +15086,9 @@ function castConstant(value: ComptimeValue, to: ResolvedType): ComptimeValue | n
   // the one nearest its decimals (decimalF32). One typed f32 is already
   // that f32.
   const number: ComptimeValue = value.kind === 'bool' ? { kind: 'int', value: value.value ? 1n : 0n } : value.kind === 'float' ? { kind: 'float', value: value.value } : value
+  if (number.kind === 'int' && t.kind === 'primitive' && isFloat(t)) {
+    return { kind: 'float', value: t.name === 'f32' ? nearestF32(number.value) : Number(number.value) }
+  }
   if (number.kind === 'float' && !isFloat(t)) {
     // Toward zero, into the i32 or i64 the type is held in, then cut to the type.
     const whole = Math.trunc(number.value)

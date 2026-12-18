@@ -526,7 +526,7 @@ func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
 
 export func mixed(a: u8, b: u32) -> u32 => larger(a, b)
 export func signed(a: u8, b: i8) -> i16 => larger(b as i16, a)
-export func real(a: u8, y: f32) -> f32 => larger(a, y)
+export func real(a: u8, y: f32) -> f32 => larger(a as f32, y)
 export func method(a: u8, b: u32) -> u32 => a.larger(b)
 export func plain() -> i32 => larger(1, 2)
 export func float() -> f64 => larger(1.0, 2.5)
@@ -549,7 +549,7 @@ func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
 
 export func mixed(a: u8, b: u32) -> u32 => larger(u32, a, b)
 export func signed(a: u8, b: i8) -> i16 => larger(i16, b as i16, a)
-export func real(a: u8, y: f32) -> f32 => larger(f32, a, y)
+export func real(a: u8, y: f32) -> f32 => larger(f32, a as f32, y)
 export func method(a: u8, b: u32) -> u32 => larger(u32, a, b)
 export func plain() -> i32 => larger(i32, 1, 2)
 export func float() -> f64 => larger(f64, 1.0, 2.5)

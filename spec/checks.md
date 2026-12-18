@@ -70,8 +70,8 @@ A returned value supplies the fields in order, whatever its own fields are calle
 func pair(n: u32) -> (u32, u32) => (n, n + 1)
 
 func a(n: u32) -> (lo: u32, hi: u32) { return pair(n) }
-func b(n: u16) -> (lo: u64, hi: f64) { return (n, n) }
-func c(n: u16) -> (lo: u64, hi: f64) => (n, n)
+func b(n: u16) -> (lo: u64, hi: f64) { return (n, n as f64) }
+func c(n: u16) -> (lo: u64, hi: f64) => (n, n as f64)
 func d(n: i32) -> i64 => n
 func e(n: u32) -> (lo: u32, hi: u32) => pair(n)
 func f(n: u32) -> (hi: u32, lo: u32) => e(n)
@@ -101,12 +101,12 @@ cannot assign (u32, u32) to (lo: u32, hi: u32, top: u32)
 One concrete operand type must accept the other by implicit widening. A literal type takes the concrete type it meets. Every value must fit.
 
 ```ents
-func a(r: f64, n: i32) -> f64 => r * n
-func b(n: i32, r: f64) -> bool => n < r
+func a(r: f64, n: i32) -> f64 => r * n as f64
+func b(n: i32, r: f64) -> bool => n as f64 < r
 func c(x: u8, y: i16, z: i64) -> i64 => x + y + z
 func d(x: f32, y: f64) -> f64 => x / y
 func e(x: u32, y: i64) -> bool => x == y
-func f(x: f32, n: u16) -> f32 => x - n
+func f(x: f32, n: u16) -> f32 => x - n as f32
 ```
 
 When neither operand widens to the other, write a cast.
@@ -130,7 +130,7 @@ func f(x: u8, y: i8) -> i8 => min(x, y)
 ```errors
 mismatched operands for '+': i8 and u8
 mismatched operands for '*': i32 and u32
-mismatched operands for '+': f32 and i32
+an integer never becomes a float implicitly: write x as f32
 min: mismatched operands: i8 and u8
 ```
 
@@ -234,8 +234,8 @@ func c(x: i64, y: f64) -> f64 => x * y
 
 ```errors
 mismatched operands for '<': i32 and u64
-mismatched operands for '==': f32 and i64
-mismatched operands for '*': f64 and i64
+an integer never becomes a float implicitly: write x as f32
+an integer never becomes a float implicitly: write x as f64
 ```
 
 A literal meets a concrete operand of the same kind in either order. Write a float literal for a float operand.
@@ -487,10 +487,10 @@ func b(x: i32, n: u32) -> i32 => x << n
 
 ## Literal types
 
-A literal type has one kind. Concrete integers can still widen to floats under §2.10.
+A literal type has one kind. Changing kinds takes a cast (§2.10).
 
 ```ents
-func scale(x: f64, n: i32) -> f64 => x * n
+func scale(x: f64, n: i32) -> f64 => x * n as f64
 func product(p: bool, q: bool) -> u8 => (if p { 1 } else { 2 }) * (if q { 1 } else { 10 })
 func fraction(p: bool) -> f32 => (if p { 0.25 } else { 0.5 }) + 0.5
 ```
@@ -517,7 +517,7 @@ cannot assign float(0.1|0.2) to f32: not exactly representable
 
 ## Widening
 
-A value widens wherever it meets a declared type that holds all its values: a `let` with a type, an assignment, an argument, a constructor field, a result.
+A number widens wherever it meets a declared type of the same kind that holds all its values, including at a `let` with a type, an assignment, an argument, a constructor field, a result.
 
 ```ents
 type Sample = (count: i64, mean: f64)
@@ -528,15 +528,15 @@ func f(n: i32, x: f32) -> f64 {
   let a: i64 = n
   let b: f64 = x
   a = n
-  b += n
+  b += x
   (a, b) = (n, x)
   let s = Sample(n, x)
-  let t: (i64, f64) = (n, n)
-  return take(n, n)
+  let t: (i64, f64) = (n, x)
+  return take(n, x)
 }
 ```
 
-Narrowing, and an integer the float can't hold, need a cast.
+Narrowing and changing between integers and floats need a cast.
 
 ```ents
 func a(x: i64) -> i32 => x
@@ -548,14 +548,14 @@ func c(x: i64) {
 
 ```errors
 cannot assign i64 to i32
-cannot assign i32 to f32
-cannot assign i64 to f64
+an integer never becomes a float implicitly: write x as f32
+an integer never becomes a float implicitly: write x as f64
 ```
 
 The completing branches of an `if` agree before the result meets a destination.
 
 ```ents
-func a(c: bool, n: i32, x: f64) -> f64 => if c { n } else { x }
+func a(c: bool, n: i32, x: f64) -> f64 => if c { n as f64 } else { x }
 
 func b(c: bool, n: i32, big: i64) -> i64 {
   let v = if c { n } elif n > 0 { big } else { return 0 }
@@ -2713,7 +2713,7 @@ func g(x: i32) -> i32 => min(x, 1.5)
 
 ```errors
 max: cannot assign int(300) to u8
-min: cannot assign float(1.5) to i32
+float literal 1.5 meets i32: write x as f64
 ```
 
 `abs`, `min` and `max` of constants alone are constants, as operators on constants are: a `def` takes one, and it fits a type by its value. Any other call is no constant.
@@ -2754,7 +2754,7 @@ func g(a: f32, b: i64) -> f32 => min(a, b)
 
 ```errors
 max: mismatched operands: i32 and u64
-min: mismatched operands: f32 and i64
+an integer never becomes a float implicitly: write b as f32
 ```
 
 `sqrt`, `ceil`, `floor`, `trunc`, `nearest` and `copysign` take floats; `min`, `max` and `abs` take any numeric type.
