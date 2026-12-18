@@ -3062,21 +3062,28 @@ describe('one function per name', () => {
     expect(errs('func hash(k: u32) -> u32 => k\nfunc hash(k: u32) -> u32 => 1')).toEqual(["'hash' is already declared"])
   })
 
-  test('a duplicate function does not give each generic that calls it a requirement', () => {
-    const src = `func eq(x: u32, y: u32) -> bool => x == y
-func eq(x: u64, y: u64) -> bool => x == y
-func same(comptime K: type, x: K) -> bool => eq(x, x)
-func other(comptime K: type, x: K) -> bool => x.eq(x)
-func use() -> bool => same(1:u64) && other(2:u32)`
-    expect(errs(src)).toEqual(["'eq' is already declared"])
-    expect(errs(`${src}\nfunc f() -> bool => eq(unknown, 1)`)[1]).toContain("unknown identifier 'unknown'")
+  test('calls still check against the first declaration after a duplicate', () => {
+    expect(errs(`func hash(x: u32) -> u32 => x
+func hash(x: u32) -> u32 => 1
+func f() {
+  hash(1, 2)
+  let b: bool = hash(1)
+  hash()
+}`)).toEqual([
+      "'hash' is already declared",
+      "'hash' expected 1 argument, got 2",
+      'cannot assign u32 to bool',
+      "'hash' expected 1 argument, got 0",
+    ])
   })
 
-  test('a wrong signature is reported once per export across importers, without call errors', () => {
+  test('each importer reports a mismatch once and checks calls against its written signature', () => {
     const files = [
       ['lib', 'export func alloc(n: u32) -> (p: u32) => (p: n)'],
       ['a', 'import "./lib" "alloc" func alloc(n: u32) -> u32\nexport func a() -> u32 => alloc(1) + alloc(2)'],
-      ['b', 'import "./lib" "alloc" func take(size: u32) -> u32\nexport func b() -> u32 => take(3)'],
+      ['b', `import "./lib" "alloc" func alloc(n: u32) -> u32
+import "./lib" "alloc" func take(size: u32) -> u32
+export func b() -> u32 => take(3) + alloc(1, 2, 3)`],
       ['main', `import "./a" "a" func a() -> u32
 import "./b" "b" func b() -> u32
 import "./lib" "alloc" func alloc(n: i32) -> i32
@@ -3085,11 +3092,15 @@ func f() -> i32 => alloc(-1)`],
     const path = (name: string) => resolve(`/p/${name}.ents`)
     const modules = new Map(files.map(([name, source]) => [path(name), { module: parse(source).module!, source }]))
     const program = typecheckProgram(modules, path('main'))
-    expect(program.errors).toEqual([
-      { offset: files[1][1].indexOf('"alloc"'), message: "import 'alloc' of './lib' writes func(n: u32) -> u32, but the module exports func(n: u32) -> (p: u32)" },
+    const mismatch = { offset: files[1][1].indexOf('"alloc"'), message: "import 'alloc' of './lib' writes func(n: u32) -> u32, but the module exports func(n: u32) -> (p: u32)" }
+    expect(program.results.get(path('a'))!.errors).toEqual([mismatch])
+    expect(program.results.get(path('b'))!.errors).toEqual([
+      mismatch,
+      { offset: files[2][1].indexOf('alloc(1, 2, 3)'), message: "'alloc' expected 1 argument, got 3" },
+    ])
+    expect(program.results.get(path('main'))!.errors).toEqual([
       { offset: files[3][1].indexOf('"alloc"'), message: "import 'alloc' of './lib' writes func(n: i32) -> i32, but the module exports func(n: u32) -> (p: u32)" },
     ])
-    expect(program.results.get(path('b'))!.errors).toEqual([])
   })
 
   test('one function of another source module imported twice is that function, not a second one', () => {
@@ -4637,9 +4648,7 @@ describe('narrowing lasts up to the first assignment (#195, #196)', () => {
   test('a branch keeps a let range up to its first write, in inferred and checked blocks', () => {
     expect(errs('func f(x: u32, p: bool) -> u8 => if p { let i = x & 3\n buf[i] } else { 0 }')).toEqual([])
     expect(errs('func f(x: u32, p: bool) -> bool => if p { let i = x & 3\n buf[i] == 1 } else { false }')).toEqual([])
-    expect(errs('func f(x: u32, p: bool) -> u8 => if p { let i = x & 3\n i = buf[i]\n buf[i] } else { 0 }')).toEqual([
-      `${unproven}: assigning 'i' ends its initial range: write let i: u32#4 = ... to keep it`,
-    ])
+    expect(errs('func f(x: u32, p: bool) -> u8 => if p { let i = x & 3\n i = buf[i]\n buf[i] } else { 0 }')).toEqual([unproven])
     expect(errs('func f(x: u32, p: bool) -> u8 => if p { return 0 when x >= 12\n buf[x] } else { 0 }')).toEqual([])
   })
 
@@ -4661,7 +4670,27 @@ func f(a: *[6]u32, d0: u32) {
       `argument 1: cannot assign u32 to u32#6${hint}`,
     ])
     expect(errs(source.replace('let d =', 'let d: u32#6 ='))).toEqual([])
+    const step = source.replace('d = dir(x)', 'd = (d + 1) % 6')
+    expect(errs(step)).toEqual(errs(source))
+    expect(errs(step.replace('let d =', 'let d: u32#6 ='))).toEqual([])
+    for (const write of ['d = d + 1', 'd = dir(x)\n d = x', 'd += 1', '(d, _) = (x, x)']) {
+      expect(errs(source.replace('d = dir(x)', write))).toEqual([
+        "runtime index on *[6]u32 requires 'if let' or '??' (no optional type for u32)",
+        'argument 1: cannot assign u32 to u32#6',
+      ])
+    }
     expect(errs('func f(x: u32) -> u32#3 { let i = x % 6\n i = x\n return i }')).toEqual(['cannot assign u32 to u32#3'])
+  })
+
+  test('a write that widens a range rules out the annotation even before the next read', () => {
+    const source = `func dir(x: u32) -> u32#6 => x % 6
+func f(x: u32) -> u32#6 {
+  let d = dir(x)
+  d = d + 1
+  return d
+}`
+    expect(errs(source)).toEqual(['cannot assign u32 to u32#6'])
+    expect(errs(source.replace('let d =', 'let d: u32#6 ='))).toEqual(['cannot assign u32#7 to u32#6'])
   })
 
   test('many ranged lets share one block', () => {
@@ -4834,6 +4863,12 @@ describe('an address from a number', () => {
       'cannot assign int(0) to [*]mut i32: a plain pointer is never 0: use ?[*]mut i32 with none, or a real address such as a data cell',
       'cannot assign int(0) to *mut Rng: a plain pointer is never 0: use ?*mut Rng with none, or a real address such as a data cell',
     ])
+  })
+
+  test('a constant zero never suggests casting it to a plain pointer', () => {
+    const hint = 'a plain pointer is never 0: use ?*mut u8 with none, or a real address such as a data cell'
+    expect(errs('global w: *mut u8 = 1 - 1')).toEqual([`cannot assign int(0) to *mut u8: ${hint}`])
+    expect(errs('global w: *mut u8 = 1:u32 - 1')).toEqual([`cannot assign u32 to *mut u8: ${hint}`])
   })
 
   test('is made with as, which a message writes around the whole constant', () => {

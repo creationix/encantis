@@ -893,7 +893,7 @@ func zero(p: u32, n: u32) {
 ```
 
 ```errors
-a place being assigned starts with a name: bind the expression first
+a place being assigned starts with a name: bind the value first
 ```
 
 ```ents
@@ -903,17 +903,29 @@ func zero(p: u32, n: u32) {
 }
 ```
 
+A tuple pattern takes only a plain assignment.
+
+```ents
+func f(a: u32, b: u32) { (a, b) += (1, 2) }
+```
+
+```errors
+a tuple pattern takes only '=': apply '+=' to each variable separately
+```
+
 ## Globals
 
 A plain pointer is never zero. A global that starts without an address needs an optional pointer.
 
 ```ents
 global w: [*]mut i32 = 0
+global p: *mut u8 = 1 - 1
 global pending: ?[*]mut i32 = none
 ```
 
 ```errors
 a plain pointer is never 0: use ?[*]mut i32 with none
+a plain pointer is never 0: use ?*mut u8 with none
 ```
 
 A global starts as a constant: a literal, a constant expression, or the address of data. An integer literal can start an integer global. Write a float literal or a cast for a float global.
@@ -2088,7 +2100,7 @@ func g(x: u32) -> u8 {
 }
 ```
 
-An assignment anywhere in a loop ends a variable's initial narrowing at the start of the loop. A range written on the variable holds on every pass.
+An assignment to a variable declared before a loop ends its initial narrowing at the start of the loop. A range written on the variable must hold on every pass.
 
 ```ents
 func step(d: u32#6) -> u32#6 => (d + 1) % 6
@@ -2098,6 +2110,7 @@ func walk(start: u32#6) {
   loop {
     d = step(d)
     e = step(e)
+    d = (d + 1) % 6
   }
 }
 ```
@@ -2966,12 +2979,13 @@ func hash(k: u32) -> u32 => k
 func hash(k: u64) -> u32 => 1
 import "env" "log" func log(x: u32)
 func log(s: []u8) { }
-func bucket(comptime K: type, k: K) -> u32 => hash(k)
+func use() -> bool => hash(1)
 ```
 
 ```errors
 'hash' is already declared (first declared at 1:6)
 'log' is already declared (first declared at 3:25)
+cannot assign u32 to bool
 ```
 
 ```ents
