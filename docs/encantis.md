@@ -337,12 +337,12 @@ The type parameters of a generic function are type identifiers too: in `func lar
 
 ### 1.4 Reserved Keywords
 
-A reserved word cannot name a variable, parameter, function or field. For example, `let to = 5` gives the error `'to' is a keyword: choose another name`.
+A reserved word cannot name a variable, parameter, function or field. For example, `let to = 5` gives the error `'to' is a keyword: choose another name`, and so do a named argument, `copy(to: x)`, and an import, `import "env" (func to(x: u32))`.
 
 | Kind | Keywords |
 |------|----------|
 | Control flow | `if` `elif` `else` `while` `for` `in` `loop` `do` `break` `continue` `return` `when` `defer` |
-| Declarations | `func` `let` `global` `def` `data` `type` `enum` `extern` `import` `export` `memory` `comptime` |
+| Declarations | `func` `inline` `let` `global` `def` `data` `type` `enum` `extern` `import` `export` `memory` `comptime` |
 | Removed, still reserved | `match` `set` |
 | Values and operators | `true` `false` `mut` `as` `to` `asbits` `within` `sizeof` |
 
@@ -410,6 +410,23 @@ func total(data: []u8) -> u32 => data.len
 
 ```errors
 'data' is a keyword: choose another name
+```
+
+```ents
+func copy(at: u32) -> u32 => at
+func f(x: u32) -> u32 => copy(to: x)
+```
+
+```errors
+'to' is a keyword: choose another name
+```
+
+```ents
+import "env" (func to(x: u32))
+```
+
+```errors
+'to' is a keyword: choose another name
 ```
 
 ```ents
@@ -674,7 +691,7 @@ func f(n: i32) -> bool {
 ```errors
 condition must be bool, not i32
 cannot assign int(1) to bool
-cannot cast i32 to bool: compare it instead (x != 0)
+cannot cast i32 to bool: compare it instead (n != 0)
 ```
 
 <!-- spec:end -->
@@ -1392,7 +1409,7 @@ test "taken apart by position or by name" {
 
 The four kinds are related, but no one of them is another:
 
-- A struct's fields have positions as a tuple's do (`p.0` is `p.x`), but a struct value is not a tuple value without names, nor the other way round: `cannot assign Point to (f32, f32)`. A tuple literal without names gives a struct its fields by position ([2.8](#struct-constructors)), and a function's several results are filled by position from any value ([Returning tuples](#34-functions)).
+- A struct's fields have positions as a tuple's do (`p.0` is `p.x`), and a struct value passes for the tuple of its parts without names, `let t: (f32, f32) = p`, but not the other way round: `cannot assign (f32, f32) to Point` ([Structural Coercion](#structural-coercion)). A tuple literal without names gives a struct its fields by position ([2.8](#struct-constructors)), and a function's several results are filled by position from any value ([Returning tuples](#34-functions)).
 - A fixed array and a tuple of the same element type are different types: a tuple literal is no array (`cannot assign (int(1), int(2)) to [2]u16`), and an array has no `.0`.
 - A slice is made from a tuple of a pointer and a length, `(p, n)` or `(ptr: p, len: n)`, wherever a slice is wanted ([2.6](#26-slices)), but it is not a struct: a pattern does not take it apart (`cannot destructure non-tuple type: []u8`), and it does not convert to or from a struct of the same layout. Read its `.ptr` and `.len`.
 - A tuple is one value: given to a function of two parameters it is one argument, not two.
@@ -1405,10 +1422,7 @@ type Span = (ptr: [*]u8, len: u32)
 func divmod(a: u32, b: u32) -> (u32, u32) => (a / b, a % b)
 func scale(q: u32, r: u32) -> u32 => q * 10 + r
 
-func a(p: Point) -> f32 {
-  let t: (f32, f32) = p
-  return t.0
-}
+func a(t: (f32, f32)) -> Point => t
 func b(s: []u8) -> u32 {
   let (p, n) = s
   return 0
@@ -1419,7 +1433,7 @@ func e(p: Point, q: Point) -> bool => p == q
 ```
 
 ```errors
-cannot assign Point to (f32, f32)
+cannot assign (f32, f32) to Point
 cannot destructure non-tuple type: []u8
 cannot assign []u8 to Span
 'scale' expected 2 arguments, got 1
@@ -1535,7 +1549,7 @@ A value has a range when the compiler can see one:
 - a comparison that narrows it, and a `let` of a ranged value, up to the variable's first assignment (below);
 - a cast, `x as u32#N`, which is not checked (below).
 
-Nothing else gives a range: `x - K` (the constant on the right), `x / K`, `x | K`, `x << K` and arithmetic on two variables are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`.
+Nothing else gives a range: `x - K` (the constant on the right), `x / K`, `x | K`, `x << K` and arithmetic on two variables are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`. A range bounds a value from above only, so `(K1 + x) - K2` drops the range `K1 + x` has; the constant part written first, `(K1 - K2) + x`, keeps it, and the error says so where that would fit: with `x = u % 36`, `0x41 + x - 10` given for a `u8` is `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x`.
 
 <!-- spec:begin compile -->
 
@@ -1586,6 +1600,10 @@ func b(i: u32#8) -> u32 => squares[i - 1]
 func c(i: u32#8) -> u32 => squares[i + 1]
 func d(i: u32#4, j: u32#4) -> u32 => squares[i + j]
 func e(i: u32#9) -> u32 => squares[7 - i]                // 7 - 8 wraps
+func letter(u: u32) -> u8 {
+  let x = u % 36
+  return 0x41 + x - 10
+}
 ```
 
 ```errors
@@ -1594,6 +1612,7 @@ runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
 index type u32#9 may exceed *[8]u32 bounds
 runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
 runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
+cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x
 ```
 
 <!-- spec:end -->
@@ -1660,8 +1679,8 @@ cannot assign u32#257 to u8
 **Narrowing.** A `let` of a ranged value narrows the variable it declares to that range (**Assigning**, above), and comparing an unsigned variable (a parameter, a `let`, a loop's variable or an `if let` binding) with a constant — a literal, a `def` (typed or not), a value parameter, `sizeof(T)`, the `.len` of a `*[N]T`, or arithmetic on these — narrows its range wherever the comparison is known to hold. Any of the six comparisons narrows, with the constant on either side: where they hold, `x < 12`, `x <= 11`, `12 > x` and `11 >= x` each make `x` a `u32#12`, and `x == 3` makes it a `u32#4`; `x >= 12`, `x > 11` and `x != 3` narrow where they are false. A condition is known to hold, or to be false, in these places and in the blocks nested in them, loop bodies too:
 
 - inside an `if` or `elif` branch (it holds), and in the later `elif` and `else` branches (the earlier conditions are false), also in an `if` with `if let` or `elif let` branches, whose values are no conditions and narrow nothing;
-- in the rest of a block after `return ... when c`, `break when c` or `continue when c` (`c` is false);
-- in the rest of a block after an `if`, where it holds in every branch of the `if` that can reach its end. A branch that always exits (its last statement is a `return`, `break` or `continue` with no `when`) reaches no end. One that does knows its own condition and the earlier ones' being false, and an `if` with no `else` also ends where all its conditions are false. So `c` is false after `if c { return 0 }`, `x` is a `u32#12` after `if x < 12 { ... } else { return 0 }`, and after `if x < 4 { ... } elif x < 8 { ... } else { return 0 }` it is a `u32#8`, the wider of the two that end. A branch of an `if let` or `elif let` that can reach the end narrows nothing after the `if`;
+- in the rest of a block after `return ... when c`, `break when c` or `continue when c` (`c` is false), and after `assert c` (`c` holds): an `assert` is `if !c { unreachable }`, so `assert i < 6` makes `i` a `u32#6` for what follows, with the same wasm;
+- in the rest of a block after an `if`, where it holds in every branch of the `if` that can reach its end. A branch that always exits (its last statement is a `return`, `break` or `continue` with no `when`, or a trap: `unreachable` or `assert false`) reaches no end. One that does knows its own condition and the earlier ones' being false, and an `if` with no `else` also ends where all its conditions are false. So `c` is false after `if c { return 0 }`, `x` is a `u32#12` after `if x < 12 { ... } else { return 0 }`, and after `if x < 4 { ... } elif x < 8 { ... } else { return 0 }` it is a `u32#8`, the wider of the two that end. A branch of an `if let` or `elif let` that can reach the end narrows nothing after the `if`;
 
 `!` turns a whole condition around, a comparison or an `&&` or `||` of comparisons: inside `if !(x >= 12 || y >= 12)` both are below 12, and so they are after `if !(x < 12 && y < 12) { return 0 }`. `&&` combines bounds, each side narrowing its own variable whatever the other side is (`x < 8 && y < n` narrows `x` though `n` is a variable). `||` narrows only where it is false: inside `if x < 4 || y < 4` neither is narrowed. The comparison written is the bounds check, so nothing else runs.
 
@@ -1706,6 +1725,14 @@ func bump(x: u32) -> u8 {
   i += 1                         // assigned: a plain u32 from here on
   return buf[i % buf.len]
 }
+func checked(x: u32) -> u8 {
+  assert x < 12                  // traps where it is false, so x is a u32#12 after it
+  return buf[x]
+}
+func dir(k: u32) -> u32#6 {
+  if k >= 6 { assert false }     // a branch that traps reaches no end
+  return k
+}
 
 test "a comparison with a constant narrows" {
   put(3, 7)
@@ -1718,6 +1745,7 @@ test "a comparison with a constant narrows" {
   assert third(3) == 8 && third(5) == 1 && third(4) == 0
   assert flipped(3) == 8
   assert bump(14) == buf[3] && buf[2] == 1
+  assert checked(3) == buf[3] && dir(5) == 5
 }
 ```
 
@@ -1749,15 +1777,16 @@ test "an if let among the branches narrows nothing" {
 
 Compare with the array's own `.len`, or with the `def` that sizes it, rather than writing its length again.
 
-Nothing else narrows: a signed variable, a field (`c.at < 12`), a comparison with a variable, a `while` condition, and an `assert` (`assert x < 12` traps when it is false, but the code after it still sees a plain `u32`: write `return ... when x >= 12`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
+Nothing else narrows: a signed variable, a field (`c.at < 12`), a comparison with a variable, and a `while` condition. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
-**How long it lasts.** A narrowing lasts from the comparison, or the `let`, up to the variable's first assignment after it, in the order the code is written. A variable is assigned where it is the root of an assignment's target that assigns it (`x = v`, `x += v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in, and in the branches written after it. Three places end it earlier:
+**How long it lasts.** A narrowing lasts from the comparison, or the `let`, up to the variable's first assignment after it, in the order the code runs, which is the order it is written but for `return v when c`, whose `c` runs before `v`. A variable is assigned where it is the root of an assignment's target that assigns it (`x = v`, `x += v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in, and in the branches written after it. Four places end it earlier:
 
-- a loop that assigns the variable anywhere in it ends the narrowing where the loop starts, since a later pass reads what an earlier one wrote: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused;
+- a loop that assigns the variable anywhere in it ends the narrowing where the loop starts, since a later pass reads what an earlier one wrote: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused. A repeat `[v; N]` computes `v` N times, and is a loop of its own;
+- `return v when c` whose `c` assigns the variable ends the narrowing where the statement starts, since `v` is read after `c` runs: with `g` a nested function that writes `x`, `return x when g()` reads a plain `x`;
 - a block's nested functions, where one of them writes the variable, end it at the first nested function of the block, even one declared before the one that writes it;
 - code that may run later than it is written, the body of a nested function declared where the variable is narrowed and a deferred call ([Defer](#defer)), is narrowed only where nothing the comparison narrows assigns the variable at all.
 
-What the comparison narrows starts with the conditions the bounds come from, since code later in a condition runs after the comparison: for a branch, its own condition and the conditions before it in the chain; for the rest of a block, the guard's condition or the whole `if`. An assignment before the comparison does not count, even one earlier in the same loop body, since the comparison runs again on each pass: in `loop { m += k  break when m >= 12  buf[m] = 1 }`, `m` is narrowed at `buf[m]`. So the loop that tests, indexes and then steps, `loop { break when i >= buf.len  buf[i] = 1  i += 1 }`, is proven, and so is a step known only at run time, `m += k`, after the index. Where the program's own logic keeps an index in range, say so this way, or by a cast after an `assert` (**A cast is a promise**, below), rather than with an `if let` that has no `else`, which skips the write silently.
+What the comparison narrows starts with the conditions the bounds come from, since code later in a condition runs after the comparison: for a branch, its own condition and the conditions before it in the chain; for the rest of a block, the guard's condition or the whole `if`. An assignment before the comparison does not count, even one earlier in the same loop body, since the comparison runs again on each pass: in `loop { m += k  break when m >= 12  buf[m] = 1 }`, `m` is narrowed at `buf[m]`. So the loop that tests, indexes and then steps, `loop { break when i >= buf.len  buf[i] = 1  i += 1 }`, is proven, and so is a step known only at run time, `m += k`, after the index. Where the program's own logic keeps an index in range, say so this way, or with an `assert`, which traps where it does not, rather than with an `if let` that has no `else`, which skips the write silently.
 
 ```ents
 data buf = mut [0:u8; 12]
@@ -1777,7 +1806,8 @@ func c(x: u32, n: u32) -> u8 {
 }
 func d(x: u32) -> u8 {
   assert x < 12
-  return buf[x]
+  x += 1
+  return buf[x]                  // assigned since the assert
 }
 func e(x: u32) -> u8 {
   return 0 when x >= 12
@@ -1808,6 +1838,23 @@ func k(x: u32, m: u32) -> u8 {
   i = m
   return buf[i]                  // after the assignment: a plain u32
 }
+func m(x: u32) -> u8 {
+  func move() -> bool {
+    x = 50
+    return true
+  }
+  assert x < 12
+  return buf[x] when move()      // move() runs first
+  return 0
+}
+func n(x: u32) -> u8 {
+  func at(y: u32#12) -> u8 {
+    x = 50
+    return buf[y]
+  }
+  assert x < 12
+  return [at(x); 2][1]           // the second at(x) reads x after the first
+}
 ```
 
 ```errors
@@ -1820,6 +1867,8 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
 writing to an element needs an index known to be in range
 runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
 runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+argument 1: cannot assign u32 to u32#12
 ```
 
 An assignment in a later operand of the condition, in an earlier condition of the chain, or through a pattern counts as well:
@@ -2653,7 +2702,7 @@ A tuple is values of any types, by position: `(i32, i32)` is a pair of `i32`s, `
 
 Grouping holds wherever a type is written: after a colon, in a `type` declaration, in a cast, as a type argument, and as the type a constructor call names, so `x: (u32)` takes a `u32` and `(Point)(1.0, 2.0)` is `Point(1.0, 2.0)`. A field with a name makes a struct of one field: `(v: f64)`, and so does a literal, `(v: 41)`, while `(41)` is the number 41. After `->` the parentheses list the results: `-> (u32)` and `-> (n: u32)` each give one `u32`, `-> (q: i32, r: i32)` two fields of a struct, and `-> ((q: i32, r: i32))` one result that is a struct.
 
-A tuple is held as its parts, each in registers of its own: no memory, no pointer. A tuple of tuples is all their parts, and a function's results are a tuple returned as several wasm results. `t.0`, `t.1`, ... reach the parts, and chain, `t.0.1`; a position past the last is `invalid tuple index`. A tuple literal is written the same way, `(a, b)`, and its parts take their types from where it is used, or their defaults ([3.3](#33-variables)). Two tuple types are one type when their parts are, in order.
+A tuple is held as its parts, each in registers of its own: no memory, no pointer. A tuple of tuples is all their parts, and a function's results are a tuple returned as several wasm results. `t.0`, `t.1`, ... reach the parts, and chain, `t.0.1`; a position past the last is `invalid tuple index`. A tuple literal is written the same way, `(a, b)`, and its parts take their types from where it is used, or their defaults ([3.3](#33-variables)). Two tuple types are one type when their parts are, in order. A struct passes for the unnamed tuple of its parts: its names drop ([Structural Coercion](#structural-coercion)).
 
 <!-- spec:begin compile -->
 
@@ -2692,7 +2741,7 @@ type Color = (r: u8, g: u8, b: u8, a: u8)
 
 <!-- spec:end -->
 
-A struct is held as its fields, in registers, in the order they are declared ([9.3](#93-wasm-type-mapping)); in memory they lie one after another, with no padding ([9.6](#96-structs-and-slices-in-memory)), unless it is declared `extern`, which lays it out as C does ([C Layout](#c-layout-extern)). Its fields keep their positions, so `p.0` is `p.x`. Struct types are structural: two struct types with the same field names and types in the same order are one type, whatever they are called ([2.11](#211-type-names)), and a value of one is never converted to another (`(x: i8, y: i8)` is no `(x: i32, y: i32)`, [9.2](#structural-coercion)): build the other from the fields. A struct is not compared with `==` ([2.1](#21-unified-value-model)).
+A struct is held as its fields, in registers, in the order they are declared ([9.3](#93-wasm-type-mapping)); in memory they lie one after another, with no padding ([9.6](#96-structs-and-slices-in-memory)), unless it is declared `extern`, which lays it out as C does ([C Layout](#c-layout-extern)). Its fields keep their positions, so `p.0` is `p.x`. Struct types are structural: two struct types with the same field names and types in the same order are one type, whatever they are called ([2.11](#211-type-names)), and a value of one is never converted to another (`(x: i8, y: i8)` is no `(x: i32, y: i32)`, [9.2](#structural-coercion)): build the other from the fields. A struct is the unnamed tuple of its fields wherever one is wanted: names drop, and are never added ([Structural Coercion](#structural-coercion)). A struct is not compared with `==` ([2.1](#21-unified-value-model)).
 
 #### Struct Constructors
 
@@ -3461,7 +3510,7 @@ data value must be a literal (array, string, tuple, or scalar)
 
 ### 2.10 Type Conversions
 
-**An integer never becomes a float implicitly, and a float never becomes an integer implicitly.** Even an `i32` that fits exactly in an `f64` changes kind. Write `n to f64` to convert its value. This applies wherever operands meet and wherever a value is given a type, including at a builtin.
+**An integer never becomes a float implicitly, and a float never becomes an integer implicitly.** Even an `i32` that fits exactly in an `f64` changes kind. Write `n to f64` to convert its value. This applies wherever operands meet and wherever a value is given a type, including at a builtin. A sum, product or comparison that mixes them names each integer operand at once (`a + b + c` with `a: f64` names `b` and `c`), and what the refused value is used for (`floor(x * n)`) says nothing more.
 
 <!-- spec:begin compile -->
 
@@ -3480,12 +3529,17 @@ test "a cast changes the kind of number" {
 func scale(x: i32, y: f64) -> f64 => x * y
 func real(n: i32) -> f64 { return n }
 func fifth(x: i32) -> f64 => x * 0.2
+func total(a: f64, b: i32, c: i32) -> f64 => a + b + c
+func roll(x: f64, n: i32) -> i32 => floor(x * n) to i32
 ```
 
 ```errors
 an integer never becomes a float implicitly: write x to f64
 an integer never becomes a float implicitly: write n to f64
 float literal 0.2 meets i32: write x to f64
+an integer never becomes a float implicitly: write b to f64
+an integer never becomes a float implicitly: write c to f64
+an integer never becomes a float implicitly: write n to f64
 ```
 
 <!-- spec:end -->
@@ -4171,6 +4225,7 @@ Use `to` to convert a value to a number or an integer to a pointer. It does what
 | Integer of at most 32 bits → narrower integer | `x as u8` or `x to u8` | Low bits, normalized where read with `i32.and`, `i32.extend8_s` or `i32.extend16_s` |
 | `bool` → integer | `b as u32` or `b to u32` | 0 or 1, extended if needed |
 | Pointer → integer or pointer, integer of at most 32 bits → pointer | `p as u32`, `n as *u8`, `p as *u32` | The address is a `u32`, extended for wider integers |
+| A function type's value → integer, integer of at most 32 bits → function type | `f as u32`, `f to u64`, `n as F`, `(big to u32) as F` | The value is an `i32`, as an address is, extended for wider integers |
 | Integer wider than 32 bits → pointer | `big to *u8` | `i32.wrap_i64` after dropping any higher limbs |
 | 64-bit integer → integer of at most 32 bits | `big to u32`, `big to u8` | `i32.wrap_i64`, then the narrow view if needed |
 | Wide integer → fewer limbs | `big to u64` | `drop` high limbs, then wrap if needed |
@@ -4179,6 +4234,8 @@ Use `to` to convert a value to a number or an integer to a pointer. It does what
 | Float → integer of at most 64 bits | `f to i32`, `f to u8` | `i32.trunc_f64_s` and variants, then the narrow view if needed |
 | Float ↔ integer of equal width (32 or 64 bits) | `f asbits u64`, `u asbits f32` | `i64.reinterpret_f64`, `f32.reinterpret_i32` and their other widths |
 | Float → 32- or 64-bit integer | `f within i32` | `i32.trunc_sat_f64_s` and variants |
+
+A pointer and a function type's value are no float, and convert to or from one through `u32`: `p to f32` is `cannot cast *u8 to f32: an address is no float — cast through u32, (p as u32) to f32`, and `f to f32` with `f: (u32) -> u32` is `… a function type's value is no float — cast through u32, (f as u32) to f32`. A function type converts implicitly to nothing but itself.
 
 Where a range already fits, the implicit row applies first. A view adds no conversion instruction beyond what an implicit conversion would do. A narrower integer may still need normalization where its bits are read ([9.3](#93-wasm-type-mapping)). There is no saturating instruction for 8 or 16 bits. To keep the low byte after saturating to 32 bits, write `(f within u32) as u8`.
 
@@ -4359,10 +4416,10 @@ test "a cast of a constant is a constant wherever one is wanted" {
 
 What a cast refuses:
 
-- **To `bool`.** A bool is 0 or 1, and cutting a number down to a bit doesn't make one: write the comparison (`x != 0`). A bool casts to a number, and to itself.
+- **To `bool`.** A bool is 0 or 1, and cutting a number down to a bit doesn't make one: write the comparison (`x != 0`). A pointer compares as its address, `(p as u32) != 0`, and an optional one with none, `p != none`. A bool casts to a number, and to itself.
 - **Several values to or from one.** A pointer to a fixed array can supply the length of a slice with `as`, just as it can implicitly. A slice, a struct, a tuple and a fixed array held by value are several values. They are cast only to a type they convert to implicitly and are held the same way as (`s as []u8` for a `[]mut u8`); otherwise use `.ptr`, `.len` or the fields (`cannot cast []u8 to [*]u8`, `cannot cast P to Q`).
 - **An optional slice or pointer to its plain form.** It may be none: `cannot cast ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first`. An optional pointer may be none too, so it casts to no plain pointer: `p as *u32` with `p: ?*u32` is `cannot cast ?*u32 to *u32: it may be none — resolve it with 'if let' or '??' first`. It casts to another optional pointer of its kind, and to no number and from none: whether it is none is part of it ([Optional Types](#optional-types)), so `p as u32` is `cannot cast ?*u32 to u32: it may be none`, and a number casts to a plain pointer only, `x as *u32`, which then widens. An optional slice casts to no number (`cannot cast ?[]u8 to u32`).
-- **Between a pointer and a float.** An address is no float: `p as f32` is `cannot cast *u8 to f32: an address is no float — cast through u32, (x as u32) to f32`, and the same for a float to a pointer.
+- **Between a pointer and a float.** An address is no float: `p as f32` is `cannot cast *u8 to f32: an address is no float — cast through u32, (p as u32) to f32`, and the same for a float to a pointer.
 - **A function's name** to a number or an address: a function has no run-time value ([Function Types and Pointers](#function-types-and-pointers)).
 - **Between a wide integer and a float**: `cannot cast u128 to f64: not supported yet`. *Not implemented.* Cast through `u64` or `i64` where the value fits one.
 
@@ -4382,6 +4439,8 @@ func e(x: u64) -> u32 => u32(x)
 func g(p: ?*u32) -> *u32 => p as *u32
 func i(p: *u8) -> f32 => p as f32
 func j(x: f64) -> *u8 => x as *u8
+func k(p: *u8) -> bool => p as bool
+func m(p: ?*u8) -> bool => p as bool
 ```
 
 ```errors
@@ -4393,6 +4452,8 @@ u32 is a primitive type, which has no constructor: to convert a value write x to
 cannot cast ?*u32 to *u32: it may be none
 cannot cast *u8 to f32: an address is no float
 cannot cast f64 to *u8: an address is no float
+cannot cast *u8 to bool: compare its address instead ((p as u32) != 0)
+cannot cast ?*u8 to bool: compare it with none instead (p != none)
 ```
 
 A function named after a primitive type is refused where it is declared, a nested one too:
@@ -4416,7 +4477,7 @@ func f(x: u16) -> u32 => x as u8 as u32
 ```
 
 ```errors
-Expected
+a value takes one conversion: write the first in parentheses, (x as u8) as u32
 ```
 
 <!-- spec:end -->
@@ -5131,7 +5192,7 @@ A `let` declares a variable of a function; a `global` declares a variable of the
 | `(a, b) = v`, `(x:, y:) = v` | without `let`: assigns variables that exist, with the same patterns ([4.5](#assigning-several-variables)) |
 | `global x: T = v`, `global x = v` | a variable of the module |
 
-**Every local has a type at its declaration and a value before its first read.** Write the type, give a value from which the compiler can infer it, or do both. With just the type, each path that reaches a read must first assign the variable. This is checked at compile time. There is no default value, run-time flag or extra storage. A global still needs an initializer.
+**Every local has a type at its declaration and a value before its first read.** Write the type, give a value from which the compiler can infer it, or do both. With just the type, each path that reaches a read must first assign the variable. This is checked at compile time, and a variable that may be unassigned is said once, at its first such read: the later reads are the same mistake. A declaration without a value declares one name: `let (p, q): (u32, u32)` is `a declaration without a value needs one variable name`; declare each, `let p: u32` and `let q: u32`. There is no default value, run-time flag or extra storage. A global still needs an initializer.
 
 A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.4](#64-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`), and so are fewer (`let (a, b) = (1, 2, 3)` is `tuple has 3 fields, but pattern has 2`). A named part binds a plain name, not a pattern. Several names are written in parentheses: `let a, b = v` is a syntax error, `a let takes several names in parentheses: let (a, b) = v`. A variable a `let` declares can be assigned, and there is no `let mut`: `let mut x = 0` is a syntax error, `there is no 'let mut': every let can be assigned; remove 'mut'`, and so is `mut` before a name in a pattern or a parameter list (`there is no 'mut' before a name: every variable can be assigned; remove 'mut'`). A loop's variable is read-only, and `for mut i in n` is `a loop variable is read-only and takes no 'mut': remove it, and copy the variable into a let to change it` ([Loop Variables](#loop-variables)). A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
 
@@ -5190,6 +5251,16 @@ func f() -> u32 {
 
 ```errors
 'y' may be unassigned here: assign it on every path before reading it
+```
+
+```ents
+func pair() {
+  let (p, q): (u32, u32)
+}
+```
+
+```errors
+a declaration without a value needs one variable name
 ```
 
 ```ents
@@ -5683,7 +5754,7 @@ func address() {
 
 <!-- spec:end -->
 
-After an `if` chain, a variable is assigned if it is assigned on every path that continues. Without an `else` there is a path past all the branches, unless the `if let` chain covers every variant. A path that returns, traps (`unreachable` or `assert false`), or loops forever never reaches the next statement. A `while` or `for` body may run zero times. A `loop` can end only at a `break` that leaves it, so every such break counts. A `continue` starts the next pass. A `do` ends at its end and at each `break` that leaves it, unnamed or by its name from inside loops and dos in it: a variable is assigned after a `do` where it is assigned on every path that reaches the `do`'s end, by falling off its body or by one of those breaks ([`do` and Labels](#do-and-labels)). A named `break` out of a loop is a path out of that loop too, and does not reach the statement after it.
+After an `if` chain, a variable is assigned if it is assigned on every path that continues. Without an `else` there is a path past all the branches, unless the `if let` chain covers every variant. A path that returns, traps, or loops forever never reaches the next statement. It traps at `unreachable`, at `assert false`, and at an operation the compiler knows always traps: an integer `/`, `%`, `/=` or `%=` by a constant zero of a type (`n / 0:u32`; an untyped `0` there is an error), and a `to` of a constant float to an integer that cannot hold it (`(5.0e9:f64) to u32`). A `while` or `for` body may run zero times. A `loop` can end only at a `break` that leaves it, so every such break counts. A `continue` starts the next pass. A `do` ends at its end and at each `break` that leaves it, unnamed or by its name from inside loops and dos in it: a variable is assigned after a `do` where it is assigned on every path that reaches the `do`'s end, by falling off its body or by one of those breaks ([`do` and Labels](#do-and-labels)). A named `break` out of a loop is a path out of that loop too, and does not reach the statement after it.
 
 <!-- spec:begin compile -->
 
@@ -5703,6 +5774,8 @@ func choose(n: u32) -> u32 {
   elif n == 1 { x = 8 }
   elif n == 2 { assert false }
   elif n == 4 { unreachable }
+  elif n == 5 { n / 0:u32 }      // always traps
+  elif n == 6 { let t = (5.0e9:f64) to u32 }
   else { x = 9 }
   return x
 }
@@ -5769,6 +5842,21 @@ func incomplete(c: bool) {
     r = 1
   }
   assert r == 1
+  assert x + r == 2              // x and r are said once each
+}
+
+func captured() -> u32 {
+  let x: u32
+  func put() { x = 5 }           // put takes x where it is declared
+  put()
+  return x
+}
+
+func named(n: u32) -> u32 {
+  let x: u32
+  let unreachable = 5            // a name now, which ends no path
+  if n == 0 { unreachable } else { x = 1 }
+  return x
 }
 ```
 
@@ -5778,6 +5866,8 @@ func incomplete(c: bool) {
 'z' may be unassigned here
 'last' may be unassigned here
 'r' may be unassigned here
+'x' may be unassigned here: a nested function captures it where the function is declared, so assign it before that
+'x' may be unassigned here: assign it on every path before reading it
 ```
 
 <!-- spec:end -->
@@ -5998,6 +6088,9 @@ func g(comptime T: type, x: T) -> u32 {
   let x = 1
   return 0
 }
+func divide(n: u32, d: u32) -> (q: u32) {
+  let q = n / d                  // q is a result: assign it
+}
 ```
 
 ```errors
@@ -6008,6 +6101,7 @@ func g(comptime T: type, x: T) -> u32 {
 'count' is already declared in this scope (first declared at 8:8)
 'helper' is already declared in test "t": a nested function's name is its own in the whole test that declares it (first declared at 19:8)
 'x' is already declared in this scope (first declared at 22:26)
+'q' is already declared in this scope (first declared at 26:33): 'q' is a named result; assign it, q = …
 ```
 
 <!-- spec:end -->
@@ -6148,7 +6242,7 @@ test "expression and block bodies" {
 
 <!-- spec:end -->
 
-Each function is one wasm function. A parameter is one wasm parameter for each wasm value of its type (a struct one for each field, a slice its pointer and its length), the results are the function's wasm results (several where there are several). A call by name is a wasm `call`. Every function of the module is in the output, whether anything calls it or not; a generic function is there as its instances ([8.4](#84-instances)). `divmod` above is:
+Each function is one wasm function. A parameter is one wasm parameter for each wasm value of its type (a struct one for each field, a slice its pointer and its length), the results are the function's wasm results (several where there are several). A call by name is a wasm `call`. Every function of the module is in the output, whether anything calls it or not; a generic function is there as its instances ([8.4](#84-instances)), and an inline function as its body at each call ([3.5](#35-inlining)). `divmod` above is:
 
 ```wat
 (func $divmod (param $a i32) (param $b i32) (result i32 i32)
@@ -6518,7 +6612,7 @@ A function or a global of another source module imported twice under one name is
 
 #### Calling Conventions
 
-A call names the function and gives its arguments in parentheses, by position: the first argument goes to the first parameter, and so on. Each argument is evaluated once, left to right, before the call. A call of a function with several results is one value. For `divmod` that is the struct `(q: u32, r: u32)`, distinct from the tuple `(u32, u32)` ([2.1](#21-unified-value-model)). A call is used in one of these ways: bind its parts (`let (q, r) = divmod(17, 5)`, or by name `let (q:, r:) = ...`), keep it whole (`let d = divmod(9, 4)`, then `d.q`), or take one part (`divmod(7, 2).r`). It is not spread over the parameters of another call. Passed whole, it is one argument: a function returning `(lo: Pt, hi: Pt)` passes its call where a `Box = (lo: Pt, hi: Pt)` is wanted, `area(bounds(pts))`.
+A call names the function and gives its arguments in parentheses, by position: the first argument goes to the first parameter, and so on. Each argument is evaluated once, left to right, before the call. A call of a function with several results is one value. For `divmod` that is the struct `(q: u32, r: u32)`, which passes for the tuple `(u32, u32)`, its names dropped, though the tuple is no such struct ([2.1](#21-unified-value-model)). A call is used in one of these ways: bind its parts (`let (q, r) = divmod(17, 5)`, or by name `let (q:, r:) = ...`), keep it whole (`let d = divmod(9, 4)`, then `d.q`), or take one part (`divmod(7, 2).r`). It is not spread over the parameters of another call. Passed whole, it is one argument: a function returning `(lo: Pt, hi: Pt)` passes its call where a `Box = (lo: Pt, hi: Pt)` is wanted, `area(bounds(pts))`.
 
 <!-- spec:begin compile -->
 
@@ -6579,19 +6673,21 @@ func count(s: []u8, c: u8) -> u32 {
   }
   return n
 }
-func sum2(t: (u32, u32)) -> u32 => t.0 + t.1
+func half(t: (u32, u32)) -> u32 {
+  let d: (q: u32, r: u32) = t
+  return d.q
+}
 func one() -> ((q: u32, r: u32)) {
   q = 1
   return (1, 2)
 }
 
-func f() -> u32 => sum2(divmod(7, 2))
 func g(s: []u8) -> bool => count(s, 'a').n > 0
 ```
 
 ```errors
+cannot assign (u32, u32) to (q: u32, r: u32)
 unknown identifier 'q'
-argument 1: cannot assign (q: u32, r: u32) to (u32, u32)
 no field 'n' on type u32
 ```
 
@@ -7512,31 +7608,163 @@ cannot take sizeof of Handler: it holds a func(i32) -> i32, and a function has n
 
 ### 3.5 Inlining
 
-A function is compiled once, and each call of it is a wasm `call`: the compiler puts no function's body in at its calls. There is no `inline` keyword, so `inline` before `func` is a syntax error, and `inline` is a name like any other.
+`inline func` declares an inline function: each call of it compiles to its body, put in where the call is, with no `call`. It is for a hot path that would otherwise copy a function's body by hand. The cost is the body's bytes at every call, where an ordinary function has them once.
+
+- **A call, compiled in place.** An inline function is checked once, where it is declared, as any function is: an error in its body is said there, whatever calls it, and each call of it is checked as a call. Compiled, a call is the body with no `call`, and nothing else differs.
+- **Arguments.** Each argument is evaluated once, in order, into the local of its parameter, as for a call: an argument is never evaluated twice or not at all, and the body sees only its parameters and the module's names, never the caller's variables.
+- **Results.** A `return` ends the body put in, with its value. The body's last statement, and an `=>` body, give their value where they stand. Any other `return` leaves a `block` around the body, with the function's results: `(block $__inline_f_N (result …) …)` and a `br` to it.
+- **One expression.** A call put in is one expression of its results, as a call is: the arguments set, the body's statements and its values. Where nothing branches out of it, that grouping is no instruction: the output has the instructions side by side, as the same code written by hand has, and no `block`. A `block` is there only for a `return` before the end.
+- **Control flow.** Named results, `defer`, `do` and `break`, and loops work in the body as in any function. A `break` or `continue` in the body goes to a loop or `do` of the body: the caller's are not seen there, as from any function. One thing can differ from a call: in an assignment of several parts, `(a, b) = (x, f())`, where a later part traps or leaves (a `return` or a `break` in a value), whether the parts before it are already assigned is not fixed ([4.5](#45-assignment-and-compound-assignment)), and putting `f` in can change which of them are, since the compiler then sees that `f` reads none of them and assigns each part as it is computed.
+- **Generics, methods, functions given.** An inline generic is checked once, as generics are ([8.3](#83-requirements)), and a call of one is the body of its instance put in ([8.4](#84-instances)): whether its type arguments are written or inferred, and with value parameters and comptime function parameters. A method call `x.f(a)` of an inline `f`, and a call in an instance of an inline function given for a comptime function parameter, are put in the same way. An inline function or generic another module exports is put in at the calls of the module that imports it ([8.8](#88-generics-across-modules)).
+- **No recursion.** An inline function that calls itself, directly or through other inline functions, of its module or another, is refused where it is declared: `inline 'f' calls itself through 'g'`. This is decided from the calls as they are compiled: a call of a generic is a call of its instance, and a call of a comptime function parameter is a call of the function that instance was given, the one of the module that declares it, however it was given (written, or carried by an argument's type). So an inline function given to an inline function that calls that parameter calls it, and one given to a parameter nothing calls does not. A generic is also refused for the inline functions it names, so one nothing instantiates is refused too. An inline function may call ordinary functions, and they may call it.
+- **What is emitted.** An inline function emits no function: its calls hold its body, and an instance that is only put in emits nothing either. `export inline func` exports a function, since the host calls one, and calls inside the module are still put in. An inline function nothing calls emits nothing at all: no function, no function declared in its body, none of its literals in the data, and no instance of a generic that only its body calls.
+- **Where.** An inline function is declared at module level. `inline` on a function in a body is `an inline function is declared at module level, not inside a function`, and on one in a test `…, not inside a test`.
+
+In the output, the parameters and variables of the body are locals of the caller, named after the function, the variable and the call (`$__clamp_x_175`, with the call's place in the source), so that two calls never share one. They are declared with the caller's own, where a `let` written at the call would be, so that the locals of a type lie together as they would by hand. The release build ([Tools](#tools)) optimizes the caller with the body in it, as it optimizes any code there; binaryen takes no body back out into a function of its own.
 
 <!-- spec:begin compile -->
 
 ```ents
-inline func round32(acc: u32, lane: u32) -> u32 => acc + lane
+// x, kept between lo and hi
+inline func clamp(x: i32, lo: i32, hi: i32) -> i32 {
+  return lo when x < lo
+  return hi when x > hi
+  return x
+}
+
+func level(raw: i32) -> i32 => clamp(raw / 4, 0, 255)
+
+test "a call of an inline function is its body" {
+  assert level(-8) == 0
+  assert level(400) == 100
+  assert level(2000) == 255
+}
 ```
 
-```errors
-Expected end of input
+```wat
+(func $level (param $raw i32) (result i32)
+  (local $__clamp_x_175 i32)
+  (local $__clamp_lo_175 i32)
+  (local $__clamp_hi_175 i32)
+  ;; the call put in, a block that a return before the last leaves
+  (block $__inline_clamp_175 (result i32)
+    ;; each argument into its parameter's local
+    (local.set $__clamp_x_175 (i32.div_s (local.get $raw) (i32.const 4)))
+    (local.set $__clamp_lo_175 (i32.const 0))
+    (local.set $__clamp_hi_175 (i32.const 255))
+    (if (i32.lt_s (local.get $__clamp_x_175) (local.get $__clamp_lo_175))
+      (then (local.get $__clamp_lo_175) (br $__inline_clamp_175)))
+    (if (i32.gt_s (local.get $__clamp_x_175) (local.get $__clamp_hi_175))
+      (then (local.get $__clamp_hi_175) (br $__inline_clamp_175)))
+    (local.get $__clamp_x_175)
+  )
+)
 ```
 
 <!-- spec:end -->
 
-What is put in at each use is a `def`, which differs from a function in what it is:
+A call of an inline function, a generic one included, compiles to the wasm of its body written out where the call is, each parameter a `let` of its argument:
 
-| | `def` | `func` |
-|---|---|---|
-| What it is | a constant: one value | a function: parameters and a body |
-| Checked | at each use, in the type the use wants | once, as any function |
-| Arguments | none | each evaluated once |
-| Locals and control flow | no | yes |
-| In the output | its value, at each use | a function, called with `call` |
+<!-- spec:begin compile -->
 
-A value known when the program is compiled is a `def`; anything that computes from arguments is a function.
+```ents
+global total: u32 = 0
+
+inline func square(x: i32) -> i32 => x * x
+inline func add(n: u32) { total += n }
+inline func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+inline func twice(comptime f: (u32) -> u32, x: u32) -> u32 => f(f(x))
+inline func inc(n: u32) -> u32 => n + 1
+inline func times(comptime k: u32, x: u32) -> u32 => x * k
+
+export func f(a: i32) -> i32 {
+  return square(a + 1)
+}
+export func g(a: u32, b: u32) {
+  add(a)
+  add(b * 2)
+}
+export func h(x: u32, y: u32) -> u32 {
+  return larger(x, y)
+}
+export func k(x: f64) -> f64 {
+  return larger(f64, x, 0.0)
+}
+export func m(y: u32) -> u32 {
+  return twice(inc, y)
+}
+export func t(y: u32) -> u32 {
+  return y.times(3)
+}
+```
+
+```ents same-wasm
+global total: u32 = 0
+
+export func f(a: i32) -> i32 {
+  let x = a + 1
+  return x * x
+}
+export func g(a: u32, b: u32) {
+  let n = a
+  total += n
+  let n2 = b * 2
+  total += n2
+}
+export func h(x: u32, y: u32) -> u32 {
+  let a = x
+  let b = y
+  return if a > b { a } else { b }
+}
+export func k(x: f64) -> f64 {
+  let a = x
+  let b = 0.0
+  return if a > b { a } else { b }
+}
+export func m(y: u32) -> u32 {
+  let x = y
+  let n = x
+  let n2 = n + 1
+  return n2 + 1
+}
+export func t(y: u32) -> u32 {
+  let x = y
+  return x * 3
+}
+```
+
+An inline function that calls itself would be put in without end, and is refused; one in a body is too:
+
+```ents
+inline func countdown(n: u32) -> u32 => if n == 0 { 0 } else { countdown(n - 1) }
+inline func even(n: u32) -> bool => if n == 0 { true } else { odd(n - 1) }
+inline func odd(n: u32) -> bool => if n == 0 { false } else { even(n - 1) }
+
+func outer(x: u32) -> u32 {
+  inline func helper(y: u32) -> u32 => y + 1
+  return helper(x)
+}
+```
+
+```errors
+an inline function is declared at module level, not inside a function
+inline 'countdown' calls itself
+inline 'even' calls itself through 'odd'
+```
+
+<!-- spec:end -->
+
+An inline function differs from a `def`, which is a constant, and from an ordinary function, which is called:
+
+| | `def` | `func` | `inline func` |
+|---|---|---|---|
+| What it is | a constant: one value | a function: parameters and a body | a function: parameters and a body |
+| Checked | at each use, in the type the use wants | once, as any function | once, as any function |
+| Arguments | none | each evaluated once | each evaluated once |
+| Locals and control flow | no | yes | yes |
+| In the output | its value, at each use | a function, called with `call` | its body, at each call |
+
+A value known when the program is compiled is a `def`; anything that computes from arguments is a function, and an inline one where a call costs more than the bytes of its body at each call.
 
 ---
 
@@ -7571,7 +7799,7 @@ From the loosest binding to the tightest:
 | `+` `-` | left to right | |
 | `*` `/` `%` | left to right | |
 | `-` `~` `&` `mut` (prefix) | right to left: `-~x` is `-(~x)` | |
-| `x as T`, `x to T`, `x asbits T`, `x within T`, `x: T` | one per operand | an operand takes one cast or one annotation: `1 as u8 as u16`, `0.1:f32 as f64` and `x as u16:u32` are syntax errors; write `(1 as u8) as u16`, `(0.1:f32) as f64` |
+| `x as T`, `x to T`, `x asbits T`, `x within T`, `x: T` | one per operand | an operand takes one cast or one annotation: `1 as u8 as u16`, `0.1:f32 as f64` and `x as u16:u32` are syntax errors (`a value takes one conversion: write the first in parentheses, (1 as u8) as u16`); write `(1 as u8) as u16`, `(0.1:f32) as f64` |
 | `.f` `.0` `.*` `.u32` `[i]` `[a..b]` `(args)` (postfix) | left to right | |
 
 Where this differs from C:
@@ -8030,7 +8258,7 @@ mut goes before a literal (an array, a string or a tuple), not before x
 | `xs[a..b]` | every element of a range: a fill or a copy ([Filling and Copying](#filling-and-copying)) |
 | `p.u32[i]` | an element of a type view ([Type Views](#type-views)) |
 
-A name alone has to be a variable: a `def`, a `data` block and a function are not (`cannot assign to 'buf': it is not a variable`), and neither is a global imported from the host, which is read-only. With a suffix the name can be anything that leads to a place, so `buf[0] = 1` writes into a `data` block. Writing through a pointer needs a `*mut` one ([Mutability](#mutability)): `cannot write through const pointer — use *mut for mutable access`. Anything else is not a target, and is a syntax error: the result of a call (`get()[1] = 5`), and an expression in parentheses (`(p.*).x = 5`, `(p as *mut u32).* = 5`: a statement that starts with `(` is an assignment through a pattern, below). Name a call's result, or a cast, first: `let p = get()`, then `p[1] = 5`.
+A name alone has to be a variable: a `def`, a `data` block and a function are not (`cannot assign to 'buf': it is not a variable`), and neither is a global imported from the host, which is read-only. With a suffix the name can be anything that leads to a place, so `buf[0] = 1` writes into a `data` block. Writing through a pointer needs a `*mut` one ([Mutability](#mutability)): `cannot write through const pointer — use *mut for mutable access`. Anything else is not a target, and is a syntax error: the result of a call (`get()[1] = 5`), and an expression in parentheses (`(p.*).x = 5`, `(p as *mut u32).* = 5`: a statement that starts with `(` is an assignment through a pattern, below). Name a call's result, or a cast, first: `let p = get()`, then `p[1] = 5`; the message shows that rewrite, and where the value is reached through a call it says it holds where the call gives a pointer, as a struct a call returns is a copy no assignment changes. A value with nothing after it is no place at all: `5 = x` and `get() = p` are `'get()' is a value, not a place: a place is a variable, or a field, element or .* reached from one`.
 
 The value is checked against the target's type, as a `let` with that type checks it: a literal takes a type of its own kind, and a narrower number can widen within its kind.
 
@@ -8068,7 +8296,19 @@ func f() { cell()[1] = 5 }
 ```
 
 ```errors
-a place being assigned starts with a name: bind the value first
+a place being assigned starts with a name: where cell() gives a pointer, bind it first, 'let v = cell()', then 'v[1] = 5'
+```
+
+```ents
+type F = (x: [4]i32)
+
+func clear(w: u32, n: u32) {
+  view(F, w as [*]mut u8)[..n] = 0
+}
+```
+
+```errors
+a place being assigned starts with a name: bind what it is reached through first, 'let v = view(F, w as [*]mut u8)', then 'v[..n] = 0'
 ```
 
 ```ents
@@ -8106,26 +8346,38 @@ func flip(p: Point, q: *mut Point) -> Point {
   return p
 }
 
+// A part that leaves is not assigned, nor are those after it; the
+// parts before it may be
+func partly(c: bool) -> i32 {
+  let p = Point(1, 2)
+  loop {
+    p = Point(3, if c { break } else { 4 })
+    break
+  }
+  return p.y
+}
+
 test "the value is read before it is written" {
   let p = flip(Point(3, 4), &spot[0])
   assert p.x == 4 && p.y == 3
   assert spot[0].x == 2 && spot[0].y == 1
+  assert partly(false) == 4 && partly(true) == 2
 }
 ```
 
 <!-- spec:end -->
 
-The same holds for a struct, tuple or slice copied over a place that partly overlaps the one it is read from, and for a value that writes on its way: after `q.* = Point(1, if c { q.x = 9 ... })`, `q.x` is 1. A wide integer (`u128` and up) is one scalar, stored limb by limb from the lowest, so it must not partly overlap its source.
+The same holds for a struct, tuple or slice copied over a place that partly overlaps the one it is read from, and for a value that writes on its way: after `q.* = Point(1, if c { q.x = 9 ... })`, `q.x` is 1. Where a part of the value leaves the statement, a `break`, `continue` or `return` in it, this holds no longer: a value of several registers (a struct, a tuple, a slice) may be assigned part by part, left to right, or computed whole first, as the compiler finds cheaper, so the parts before the one that leaves may be assigned or not, and a program does not count on either. The part that leaves and those after it are not assigned. After `p = (3, if c { break } else { 4 })`, where `c` is true, `p.b` is what it was, and `p.a` is 3 or what it was. A wide integer (`u128` and up) is one scalar, stored limb by limb from the lowest, so it must not partly overlap its source.
 
 The target's address is evaluated once, and before the value, also for a compound assignment: `xs[next()] += 1` calls `next` one time, and `p.* = if c { p = q ... }` writes where `p` pointed before.
 
 #### Assigning Several Variables
 
-A pattern without `let` assigns to variables that exist, as `let` declares new ones ([3.3](#33-variables)): `(q, r) = divmod(17, 5)`. The parts of the pattern are positional, `(q, r) = v`, or by field name, `(x: a, y: b) = p`, with `(x:, y:) = p` short for `(x: x, y: y) = p`; a part can be a pattern itself, `(low, (high, wide)) = ...`, or `_` for a part it leaves. Each part is the name of a variable or a nested pattern of them: a field, an element or a pointer's target is no part (`(p.x, xs[0]) = v` is a syntax error), so assign those one by one. One variable is assigned without parentheses, `x = v`. A tuple, a struct and the several results of a call can be taken apart; a slice cannot (`cannot take apart a value of a type that is no tuple or struct: []u8`: read its `.ptr` and `.len`), and neither can a pointer (take apart `p.*`).
+A pattern without `let` assigns to variables that exist, as `let` declares new ones ([3.3](#33-variables)): `(q, r) = divmod(17, 5)`. The parts of the pattern are positional, `(q, r) = v`, or by field name, `(x: a, y: b) = p`, with `(x:, y:) = p` short for `(x: x, y: y) = p`; a part can be a pattern itself, `(low, (high, wide)) = ...`, or `_` for a part it leaves. Each part is the name of a variable or a nested pattern of them: a field, an element or a pointer's target is no part (`(p.x, xs[0]) = v` is a syntax error, which shows the rewrite: bind the values with `let`, then assign each place), so assign those one by one. A compound assignment takes no pattern: `(a, b) += (1, 2)` is `a += 1` and `b += 2`, and `(b) += 1`, a name in parentheses, is `b += 1`. One variable is assigned without parentheses, `x = v`. A tuple, a struct and the several results of a call can be taken apart; a slice cannot (`cannot take apart a value of a type that is no tuple or struct: []u8`: read its `.ptr` and `.len`), and neither can a pointer (take apart `p.*`).
 
 The statement starts with `(`, so it starts a line of its own, or follows `{`: a `(` at the start of a line never continues the line before ([1.6](#16-statements-and-line-breaks)). `set` was the keyword of this statement before, and is now refused, `set was removed: assign through a pattern, (a, b) = v, or to one variable, x = v` ([1.4](#14-reserved-keywords)).
 
-The whole value is computed before any variable is assigned, so `(a, b) = (b, a)` swaps two variables.
+The whole value is computed before any variable is assigned where no part of it leaves the statement (above), so `(a, b) = (b, a)` swaps two variables. Where a part leaves, a `break` in it, the variables of the parts before it may be assigned or not, as for any assignment of several registers.
 
 <!-- spec:begin compile -->
 
@@ -8221,6 +8473,18 @@ func f(p: Point) {
 cannot assign to 'wide' (i64) from a field of type i32
 field 'z' not found in Point
 cannot assign to 'sum': not defined
+```
+
+```ents
+type Land = (owner: u32, food: u32)
+
+export func swap(a: *mut Land, b: *mut Land) {
+  (a.owner, b.owner) = (b.owner, a.owner)
+}
+```
+
+```errors
+a pattern assigns variables only, not fields or elements: write 'let (a_owner, b_owner) = (b.owner, a.owner)', then 'a.owner = a_owner' and 'b.owner = b_owner'
 ```
 
 <!-- spec:end -->
@@ -9224,7 +9488,7 @@ a range on a many-pointer needs an end: it has no length
 
 Assigning to a range fills it or copies into it: `buffer[..] = 0` gives every element the value, and `cv[0..8] = hs[0..8]` copies 8 elements. A range takes `=` only: `buf[0..4] += 1` is `a range can only be assigned with =`.
 
-What is assigned says which. A value that can be assigned to one element is a fill, whatever the element is, and even where it is an array of elements as well (a `Node` of `type Node = *[2]Node`): a number, a struct (`points[0..n] = origin`), a slice (`names[0..3] = "?"` makes each of three `[]u8` the same one-byte string), a pointer, and in an array of arrays a row, copied into each row of the range. A number fills no pointers: where the elements are plain pointers, a number is refused as their fill, as it is in an assignment of one ([An address from a number](#25-pointer-types)). On an array of arrays it is the rows' elements that were meant, so `board[..] = 0` on a `*mut [2][3]i32` is `a fill of board's rows takes a row, [3]i32, not a number: to fill each row, write for i in board.len { board[i][..] = 0 }`; on another array of pointers it is `a fill of pointers takes a pointer, not a number: for an address, write 0 as *[4]u8`, and the cast is the way to write one. An optional pointer takes `0` as its none. Anything else is the elements to copy: a slice or a pointer to an array of the element type, an array literal (`buf[0..2] = [1, 2]`, laid out as the range's elements are), or an array held in registers, which is stored element by element. An array of arrays copies its rows' elements: `board[..] = grid` with both `*[2][3]i32` copies six. A value that is neither is refused as the one it was meant as: a value of the element type as written as a fill (`fill value: cannot assign int(0) to Pt`), anything else as a copy (`cannot copy []u8 into a range of []i32`).
+What is assigned says which. A value that can be assigned to one element is a fill, whatever the element is, and even where it is an array of elements as well (a `Node` of `type Node = *[2]Node`): a number, a struct (`points[0..n] = origin`), a slice (`names[0..3] = "?"` makes each of three `[]u8` the same one-byte string), a pointer, and in an array of arrays a row, copied into each row of the range. A number fills no pointers: where the elements are plain pointers, a number is refused as their fill, as it is in an assignment of one ([An address from a number](#25-pointer-types)). On an array of arrays it is the rows' elements that were meant, so `board[..] = 0` on a `*mut [2][3]i32` is `a fill of board's rows takes a row, [3]i32, not a number: to fill each row, write for i in board.len { board[i][..] = 0 }`; on another array of pointers it is `a fill of pointers takes a pointer, not a number: for an address, write 0 as *[4]u8`, and the cast is the way to write one. An optional pointer takes `0` as its none. Anything else is the elements to copy: a slice or a pointer to an array of the element type, or of a type whose values pass for it with their bytes as they are (a `[]T` copied into a range of `?[]T`s, a `*mut T` into `*T`s, a `u8#4` into `u8`s: still one `memory.copy`; a `u8` into `u32`s widens each, and is refused; each part has to lie where it does in the other, of the same type, so a `(u32#256, u8)` is not copied into `(u8, u32#256)`s, though each passes for the other and both are five bytes), an array literal (`buf[0..2] = [1, 2]`, laid out as the range's elements are), or an array held in registers, which is stored element by element. An array of arrays copies its rows' elements: `board[..] = grid` with both `*[2][3]i32` copies six. A value that is neither is refused as the one it was meant as: a value of the element type as written as a fill (`fill value: cannot assign int(0) to Pt: a fill takes a Pt, such as (0, 0)`: a struct's zero is the literal of its zeros, which is one `memory.fill` all the same), anything else as a copy (`cannot copy []u8 into a range of []i32`).
 
 A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, and so does any fill of elements that hold an enum or an `extern` struct with padding, whose padding is never written ([Memory Representation](#memory-representation), [C Layout](#c-layout-extern)). A copy is one `memory.copy`, or the stores of an array held in registers.
 
@@ -9249,7 +9513,19 @@ func mark(n: u32#17) {
   cv[..n] = 7                   // a fill of a run-time length
 }
 
+type Pt = (x: i32, y: i32)
+
+data pts = [Pt(1, 2), Pt(3, 4)]
+data lines = mut [none:?[]Pt; 4]
+
+func keep(ropes: [][]Pt) {
+  lines[0..ropes.len] = ropes   // each []Pt is a ?[]Pt with the same bytes
+}
+
 test "a range assignment fills or copies" {
+  keep(&[pts[..], pts[1..]])
+  assert lines[2] == none
+  if let line = lines[1] { assert line.len == 1 } else { assert false }
   load()
   assert cv[0] == 1 && cv[7] == 8 && cv[8] == 9 && cv[15] == 16
   mark(2)
@@ -11354,7 +11630,7 @@ Item = func local(parameters) -> results        a function; local and -> results
 - The first string is the module. A string that starts with `./`, `../` or `/` names a source file (below); any other string is a module of the host, `"env"` or `"wasi_snapshot_preview1"` for instance, and is passed to the host as it is written.
 - The second string is the name the other side exports. `local` is the name the thing has in this module. The two may differ, so an import renames. Without a local name (`"now" func() -> f64`) the local name is the import's; one that is not an identifier, such as `"console.log"`, then cannot be called, so give it a local name. In WAT such an import is named with a `%` before its name, each character a WAT name cannot hold written as `%XX` (`$%console.log`, `$%two%20words`), a name no declaration has: a nested function `log` of a function `console` is `$console.log`.
 - The declaration is written as one in the module would be, without a body: a function's parameters and results as in [3.4](#34-functions) (a host function's parameters may be types without names, `func(i32, i32)`), a global's type after a colon, with no value.
-- The grouped form takes one or more items, one after another, with no commas between them. An import, like a declaration, can span lines.
+- The grouped form takes one or more items, one after another, with no commas between them, each with its name: `import "env" (func now() -> f64)` is `an import names what it imports: write '"now" func now(…)'`. An import, like a declaration, can span lines.
 - An import stands at module level, anywhere in the file, and its names are module-level names like those the module declares: they can be used above the import, and a `let` cannot take one (`'log' is already declared in this scope`). An import inside a `test` block is part of the program only when the tests are built, and only for the files whose tests are run ([Tests](#12-tests)).
 
 A local name is one function, as a name the module declares is ([One Function per Name](#one-function-per-name)): two imports under one local name are an error (`'log' is already declared`), unless they import the same function of another source module again. The same import can be taken twice under two local names.
@@ -11469,7 +11745,7 @@ test "lines" {
 
 <!-- spec:end -->
 
-The declaration an import writes is what a reader of the importing file sees, and what an editor knows of the function when it checks that file without the other (below), so it is written as the export is. When the program is checked, the types a function's import writes (of its parameters and results) and those a global's import writes are checked against the export's, and a difference is an error at the import that shows both: an import that writes `"tally" func tally(x: u32) -> u64` for an export `tally() -> u32` is `import 'tally' of './util' writes func(x: u32) -> u64, but the module exports func() -> u32`. Parameter names are not compared. An import can write `(a: u32)` for the parameter `(x: u32)`. What is imported is the export, with its own signature. If a function's signatures disagree, the checker reports that mismatch once per importing file and checks that file's calls against the signature it wrote. The signature of a generic, and the parameters of a generic type, are not compared, but for the classes of a generic function's type parameters ([8.3](#83-requirements)), which a file checked alone holds its calls to: an import that writes `comptime T: type` for an export's `comptime T: ord` is `import 'larger' of './lib' writes comptime T: type, but the module declares comptime T: ord`, and one that leaves a type parameter out, or writes no comptime parameter at all, is an error too. Otherwise one that writes `"Bag" func Bag(comptime T: type, comptime U: type) -> type` for an export with one parameter is applied as the export is, `Bag(u32)`. The kind must match, and the name must be exported:
+The declaration an import writes is what a reader of the importing file sees, and what an editor knows of the function when it checks that file without the other (below), so it is written as the export is. When the program is checked, the types a function's import writes (of its parameters and results) and those a global's import writes are checked against the export's, and a difference is an error at the import that shows both: an import that writes `"tally" func tally(x: u32) -> u64` for an export `tally() -> u32` is `import 'tally' of './util' writes func(x: u32) -> u64, but the module exports func() -> u32`. Parameter names are not compared. An import can write `(a: u32)` for the parameter `(x: u32)`. What is imported is the export, with its own signature. If a function's signatures disagree, the checker reports the mismatch at each import that writes it, a second import of the same function in a file or a test block included, and checks the calls of each against the signature it wrote. The signature of a generic, and the parameters of a generic type, are not compared, but for the classes of a generic function's type parameters ([8.3](#83-requirements)), which a file checked alone holds its calls to: an import that writes `comptime T: type` for an export's `comptime T: ord` is `import 'larger' of './lib' writes comptime T: type, but the module declares comptime T: ord`, and one that leaves a type parameter out, or writes no comptime parameter at all, is an error too. Otherwise one that writes `"Bag" func Bag(comptime T: type, comptime U: type) -> type` for an export with one parameter is applied as the export is, `Bag(u32)`. The kind must match, and the name must be exported:
 
 | Mistake | Error |
 |---|---|
@@ -12202,7 +12478,7 @@ no field 'q' on type T
 cannot make T optional: only a pointer or a slice has a none
 ```
 
-A [conversion](#explicit-casts) in a generic must be valid for every type the class admits. Each instance of `x to T` uses just the instructions its type pair needs. With `x: u64` and `T: int`, the `u32` instance wraps and the `u64` instance needs no instruction. Writing `x as T` promises that every instance is free of such a wrap. The width and kind requirements of `asbits` and `within` also apply to every instance.
+A [conversion](#explicit-casts) in a generic must be valid for every type the class admits, and its error names a type of the class it fails for and a fix for every one: `x to ?*u8` with `T: int` is `… none is written none, and an address is made a plain pointer, x to *u8`, `x as bool` is `cannot cast T to bool: compare it instead (x != 0)` (`0.0` for `float`), and a function type's value converts to and from a `T` of `int` as it does to and from each integer (`f as T`). Each instance of `x to T` uses just the instructions its type pair needs. With `x: u64` and `T: int`, the `u32` instance wraps and the `u64` instance needs no instruction. Writing `x as T` promises that every instance is free of such a wrap. The width and kind requirements of `asbits` and `within` also apply to every instance.
 
 ```ents
 func low(comptime T: int, x: u64) -> T => x to T
@@ -12224,6 +12500,23 @@ func real(comptime T: float, x: f64) -> T => x as T
 ```errors
 cannot cast u64 to T where T is i8: write x to T
 cannot cast f64 to T where T is f32: write x to T
+```
+
+```ents
+type F = (u32) -> u32
+
+func index(comptime T: int, f: F) -> T => f as T
+func test_of(comptime T: int, x: T) -> bool => x as bool
+func address(comptime T: int, x: T) -> ?*u8 => x to ?*u8
+func scale(comptime T: float, p: *u8) -> T => p to T
+func real(f: F) -> f32 => f to f32
+```
+
+```errors
+cannot cast T to bool: compare it instead (x != 0)
+cannot cast T to ?*u8 where T is i8: none is written none, and an address is made a plain pointer, x to *u8
+cannot cast *u8 to T where T is f32: an address is no float — cast through u32, (p as u32) to T
+cannot cast F to f32: a function type's value is no float — cast through u32, (f as u32) to f32
 ```
 
 ```ents
@@ -12471,7 +12764,7 @@ type arguments grow without end while instantiating 'nest'
 
 Instances that agree are listed together, and past twelve instances the rest are counted. A generic nothing instantiates has no instance to go by: a call in its body counts as a use of the function of its name, only what is written there (a parameter's type, in terms of the type parameters) is shown, and its type parameters and comptime function parameters are found where they are used. A type parameter shows its class, `T: int`, wherever it is shown.
 
-What "zero cost" does not promise: no inlining (a generic `larger` is a call where the builtin `max` is an inline `select`), and no merging of instances that happen to compile to the same bytes (`swap` for `u32` and for `i32` are two functions, as two hand-written functions would be).
+What "zero cost" does not promise: no inlining unless asked for (a generic `larger` is a call where the builtin `max` is an inline `select`; `inline func larger` puts its body in at each call, [3.5](#35-inlining)), and no merging of instances that happen to compile to the same bytes (`swap` for `u32` and for `i32` are two functions, as two hand-written functions would be).
 
 **Exporting.** `export func larger(comptime T: ord, ...)` is accepted and emits nothing: there is no single function to give the host. It makes the generic importable by other source modules ([8.8](#88-generics-across-modules)). To export an instance, export a function that calls it:
 
@@ -13034,7 +13327,7 @@ Rules:
 
 In an instance, the number the call gave replaces the name `n` without changing how the expression groups. For example, `-n to f32` means `-(n to f32)`, which gives negative zero when `n` is 0. In `-0 to f32` the integer literal is zero, so the conversion gives positive zero.
 
-- **In an expression** it has the literal type of that number. `x < n`, `let y: u8 = n`, `return n` and `f(n)` are what they are with `8` written there (and the shorthand `P(n:, x:)` is `P(n: 8, x: x)`), and `-n` is the number `-8`, as it is where `def n = 8` puts 8; with `n = -3`, `-n` is `3`. `let k = n` gives `k` the type `let k = 8` gives (`i32`, with an error if the number is out of range): write `let k: u32 = n` for a variable that has one type in every instance.
+- **In an expression** it has the literal type of that number. `x < n`, `let y: u8 = n`, `return n` and `f(n)` are what they are with `8` written there (and the shorthand `P(n:, x:)` is `P(n: 8, x: x)`), and `-n` is the number `-8`, as it is where `def n = 8` puts 8; with `n = -3`, `-n` is `3`. `let k = n` gives `k` the type `let k = 8` gives (`i32`, with an error if the number is out of range): write `let k: u32 = n` for a variable that has one type in every instance. So does an operand that takes no type from where it stands: `n as u64` with `n = 4294967295` is `4294967295 doesn't fit i32: give n its type, (n):u32, in c(n = 4294967295)`, and `((n):u32) as u64` converts the `u32` it is in every instance (the name in parentheses, as `(n:u32)` is a struct with a field `n`).
 - **Arithmetic on it is arithmetic on constants**: computed exactly, then held to the type its place gives, as with the number written there. `func dbl(comptime n: u32, x: u32) -> u32 => x + n * 2` called with `n = 3000000000` is `cannot assign int(6000000000) to u32, in dbl(n = 3000000000)`, the error `x + 3000000000 * 2` gives; nothing wraps.
 - **It is not a variable.** `n = 3`, `n += 1` and `(n, x) = ...` are errors (`cannot assign to 'n': it is a comptime value parameter`, `cannot assign to 'n': it is a comptime value parameter`), and so is a binding that reuses its name; each is reported once, where the generic is declared, as any mistake in a body is ([8.3](#83-requirements)).
 - **In a type** it is a length or a bound: `[n]T`, `*[n]T`, `*mut [n]T`, `[n][m]T`, `*[n][m]T` ([Nesting](#nesting)), `u32#n`, and an argument of a generic type, `Ring(n, T)`. Any constant expression may stand there: `[n * 2]T`, `[(n + 31) / 32]u32`, `[n * sizeof(T)]u8`, `u32#(n + 1)`. A length is written between the brackets; a bound follows `#` directly when it is a name or a number, and in parentheses otherwise.
@@ -13632,6 +13925,47 @@ A struct, tuple or fixed array value that already exists is never converted (typ
 
 A literal is different: its elements convert one by one, as any value meets a declared type, by name where it names them. So `(x: n, y: n)` with `n: i32` is a `Wide`, and `(y: 2, x: 1)` is a `BigPoint` with an `x` of 1.
 
+Names drop: a struct is the unnamed tuple of the same parts wherever one is wanted, as a pattern by position takes it apart. A `(dx: i32, dy: i32)` is a `(i32, i32)` as a variable's value, an argument, a returned value, a part of a pattern being assigned and an operand of `as`, and where it meets a `(i32, i32)` as the other branch of an `if`, the two meet as the unnamed tuple. Its parts stay as they are: `p as (i32, i32)` with `p: (x: i8, y: i8)` is refused, as converting the parts is no dropping of names (write `(p.x, p.y)`). Names drop for values only, never in memory: through a pointer, a slice or a many-pointer nothing converts (above), so a `[]Pt` is no `[](i32, i32)`, a `*Pt` no `*(i32, i32)`, and a range of `(i32, i32)`s copies no `[]Pt`. A tuple literal is no value of an unnamed tuple type either: it takes a struct's fields by position, so `if c { mk(a) } else { (a, a) }` is a `Pt`, also with typed parts, `(5:i32, 6:i32)`. Names are never added: a `(i32, i32)` is no `(dx: i32, dy: i32)`, and two structs of other names stay apart (`(a: i32, b: i32)` is no `(dx: i32, dy: i32)`). The registers are the same, so nothing is emitted.
+
+<!-- spec:begin compile -->
+
+```ents
+type Step = (dx: i32, dy: i32)
+
+func step(k: u32) -> Step => if k == 0 { Step(1, 0) } else { Step(0, 1) }
+func pair(c: bool) -> (i32, i32) => if c { step(0) } else { (5, 6) }
+func joined(c: bool) -> i32 => (if c { step(1) } else { (5:i32, 6:i32) }).dy   // a literal takes Step's names
+func sum(t: (i32, i32)) -> i32 => t.0 + t.1
+
+test "a struct passes for the unnamed tuple of its parts" {
+  let t: (i32, i32) = step(1)
+  assert t.1 == 1
+  assert sum(step(0)) == 1
+  assert (step(0) as (i32, i32)).0 == 1
+  assert pair(true).0 == 1 && pair(false).1 == 6
+  assert joined(true) == 1 && joined(false) == 6
+}
+```
+
+```ents
+type Step = (dx: i32, dy: i32)
+type Edge = (a: i32, b: i32)
+
+func f(t: (i32, i32)) -> Step => t
+func g(e: Edge) -> Step => e
+func h(p: (x: i8, y: i8)) -> (i32, i32) => p as (i32, i32)
+func k(s: []Step) -> [](i32, i32) => s
+```
+
+```errors
+cannot assign (i32, i32) to Step
+cannot assign Edge to Step
+cannot cast (x: i8, y: i8) to (i32, i32)
+cannot assign []Step to [](i32, i32)
+```
+
+<!-- spec:end -->
+
 Through a pointer nothing converts: memory is read as the type the pointer gives it, so a pointer converts only to a pointer to the same type (names, field types and order; or the const form of a `*mut`), and a `*(x: i8, y: i8)`, 2 bytes, is no `*BigPoint`, 8 bytes.
 
 <!-- spec:begin compile -->
@@ -14123,7 +14457,7 @@ writing to an element needs an index known to be in range
 
 ### 9.7 Traps
 
-A trap stops the program where it is. The statement `unreachable` traps immediately and compiles to the WebAssembly instruction of that name. An existing declaration of the name takes precedence. The call that the host made into the module ends at once with an error (a `WebAssembly.RuntimeError` in JavaScript); nothing more of the module runs for it, not even a deferred call ([5.3](#53-control-statements)), and nothing in the language catches it. What the call wrote to memory and to globals before the trap stays written, so a host that calls the module again after a trap finds it as the trap left it.
+A trap stops the program where it is. The statement `unreachable` traps immediately and compiles to the WebAssembly instruction of that name. An existing declaration of the name takes precedence: after `let unreachable = 5`, `unreachable` is that variable, which neither traps nor ends a path for definite assignment ([3.3](#33-variables)). The call that the host made into the module ends at once with an error (a `WebAssembly.RuntimeError` in JavaScript); nothing more of the module runs for it, not even a deferred call ([5.3](#53-control-statements)), and nothing in the language catches it. What the call wrote to memory and to globals before the trap stays written, so a host that calls the module again after a trap finds it as the trap left it.
 
 These trap:
 

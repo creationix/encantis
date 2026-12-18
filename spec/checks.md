@@ -366,7 +366,7 @@ def k2 = min(3, 7)
 func id(comptime T: type, x: T) -> T => x
 
 func wraps(a: u8) -> u32 => a as u16 * 300             // a u16 product: 255 * 300 wraps to 10964
-func inline(a: u8) -> u32 => a as u16 * 300
+func again(a: u8) -> u32 => a as u16 * 300
 func less(d: u32) -> u32 => d - 1               // a u32: 1 adds nothing
 func one() -> u8 { return abs(1) }              // a constant: 1 fits a u8
 func big() -> i64 {
@@ -382,7 +382,7 @@ func clear(x: u32) -> u32 => x & ~7:u32
 
 test "operands decide" {
   assert wraps(255) == 10964
-  assert inline(255) == 10964
+  assert again(255) == 10964
   assert less(5) == 4
   assert one() == 1
   assert big() == 1099511627776
@@ -949,7 +949,7 @@ func zero(p: u32, n: u32) {
 ```
 
 ```errors
-a place being assigned starts with a name: bind the value first
+a place being assigned starts with a name: bind what it is reached through first, 'let v = p as [*]mut u8', then 'v[..n] = 0'
 ```
 
 ```ents
@@ -2820,7 +2820,7 @@ func b(xs: []u8) {
 ```
 
 ```errors
-fill value: cannot assign int(0) to Pt
+fill value: cannot assign int(0) to Pt: a fill takes a Pt, such as (0, 0)
 cannot copy []u8 into a range of []i32
 ```
 

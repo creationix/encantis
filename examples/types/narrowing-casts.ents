@@ -2,6 +2,8 @@
 // result compares and widens as a value of its type. A float truncates to
 // u32 or i32 first. That step traps in float_byte(-1.0). Writing the cast
 // directly on the literal, (-1.0) to u8, is a compile error (reference 2.10).
+// Where a float out of range should give the nearest value instead, within
+// saturates, and never traps.
 
 func low_byte(x: i64) -> u8 => x to u8
 func low_word(x: u64) -> u16 => x to u16
@@ -9,6 +11,7 @@ func signed_byte(x: i64) -> i8 => x to i8
 func signed_word(x: i64) -> i16 => x to i16
 func float_byte(x: f64) -> u8 => x to u8
 func float_signed(x: f32) -> i8 => x to i8
+func float_saturated(x: f64) -> u8 => min(x within u32, 255) as u8
 
 func is_ff(x: i64) -> bool => x to u8 == 255
 func byte_plus(x: i64, n: i32) -> i32 => x to u8 + n   // the u8 widens to the i32 sum
@@ -37,4 +40,10 @@ test "a float cast to u8 or i8 is cut the same way" {
   assert float_byte(300.0) == 44
   assert float_signed(-3.5) == -3
   assert float_signed(200.0) == -56
+}
+
+test "within saturates where to would trap" {
+  assert float_saturated(-1.0) == 0
+  assert float_saturated(300.0) == 255
+  assert float_saturated(65.9) == 65
 }

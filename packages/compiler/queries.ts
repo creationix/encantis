@@ -205,7 +205,7 @@ function identAtOffset(source: string, offset: number): string | null {
 }
 
 // The keywords a declaration starts with (grammar `keyword`)
-const DECLARATION_KEYWORDS: ReadonlySet<string> = new Set(['func', 'export', 'data', 'def', 'global', 'memory', 'import', 'type', 'enum'])
+const DECLARATION_KEYWORDS: ReadonlySet<string> = new Set(['func', 'inline', 'export', 'data', 'def', 'global', 'memory', 'import', 'type', 'enum'])
 
 // The offset at which the identifier around `offset` begins. A name starts
 // with a letter: a minus before it negates it (-k).
@@ -815,7 +815,7 @@ function nestedSymbols(source: string, checkResult: TypeCheckResult, decl: AST.F
       const inner = node as AST.FuncDecl
       if (!inner.ident) return
       const nested = typed.get(inner.span.start)
-      const keyword = inner.identSpan ? null : /^func\s+/.exec(source.slice(inner.span.start, inner.span.start + 200))
+      const keyword = inner.identSpan ? null : /^(?:inline\s+)?func\s+/.exec(source.slice(inner.span.start, inner.span.start + 200))
       const at = inner.identSpan?.start ?? (keyword ? inner.span.start + keyword[0].length : inner.span.start)
       const name = `${within}.${inner.ident}`
       found.push({ name, kind: 'func', type: nested ? typeToString(nested.type) : '', offset: at, length: inner.ident.length, exported: false })

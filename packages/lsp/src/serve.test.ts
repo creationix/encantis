@@ -51,6 +51,14 @@ describe('hover', () => {
     expect(hover(source.indexOf('c = x'))).toContain('let c: u32')
   })
 
+  test('an inline function says so where it is declared and where it is called', () => {
+    const source = 'inline func sq(x: i32) -> i32 => x * x\nexport func f(a: i32) -> i32 => sq(a)\n'
+    const hover = hoverIn(source)
+    expect(hover(source.indexOf('sq'))).toContain('inline func sq(x: i32) -> i32')
+    expect(hover(source.indexOf('sq(a)'))).toContain('inline func sq(x: i32) -> i32')
+    expect(hover(source.indexOf('f('))).not.toContain('inline')
+  })
+
   test('a name of the module is shown where it is declared and where it is used', () => {
     const source = 'global x: u32 = 0\nexport func f(n: u32) -> u32 => n + x\n'
     const hover = hoverIn(source)

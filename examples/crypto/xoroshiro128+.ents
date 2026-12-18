@@ -32,6 +32,14 @@ export func next(state: *mut [2]u64) -> u64 {
   return result
 }
 
+// The next number as a double in [0, 1), from its upper 52 bits, as the
+// reference suggests: under the exponent of 1.0 they are a double in [1, 2),
+// read from the bits as they are, from which 1 is taken.
+export func next_double(state: *mut [2]u64) -> f64 {
+  let bits = 0x3ff0000000000000:u64 | (next(state) >> 12)
+  return (bits asbits f64) - 1.0
+}
+
 // Moves state on by the jump polynomial poly, its words in order and each
 // word's bits from the lowest: at each set bit the state is XORed into the
 // sum, and at every bit the state steps as next steps it. The state is held
@@ -101,6 +109,14 @@ test "xoroshiro128+" {
     next(tv_state)
     assert tv_state[0] == 0x410000030d036d01
     assert tv_state[1] == 0x4001806400204060
+  }
+
+  test "a double is the upper 52 bits under the exponent of 1.0, less 1" {
+    seed(1, 2)
+    assert next_double(tv_state) == 0.0
+    next(tv_state)
+    let d = next_double(tv_state)
+    assert d > 0.1279451109 && d < 0.1279451110
   }
 
   test "jump moves the state as the reference's does" {
