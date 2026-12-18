@@ -1,48 +1,64 @@
 # Changelog
 
-## Unreleased
+## 0.8.1
 
-- A sum or comparison that mixes floats and integers names each integer operand at once (`a + b + c` names `b` and `c`), and `floor(x * n)` no longer adds a second error after the product's (#608).
-- A conversion hint whose operand is too long to show says "write 'to' instead of 'as'" rather than naming an `x` that isn't there (#608).
+0.8.1 adds wasm's labelled blocks and branches (`do`, `break name`, `continue name`), inline functions and `--check-host`, and makes the idiomatic forms compile to no more bytes than the loops they stand for. [The 0.8.1 devlog post](https://encantis.revision.site/devlog/0.8.1.md) lists the changes, with a breaking changes list to migrate by.
+
+### Features
+
+- `do name { }` is wasm's `block`, and `loop name { }` a loop with a name: `break name` and `continue name` (with or without `when`) go to the `do` or loop of that name around them from any depth, as one `br` or `br_if`. An unnamed `do { }` is left by a plain `break`, which leaves the nearest `do` or loop; `continue` always goes to a loop. In the editor, a `break` or `continue` highlights the `do` or loop it goes to (and a `do` or loop its branches), its hover says where it goes, and a label goes to its definition, renames and completes. In the WAT, the compiler's own loop label `$next` is now `$__next`, so that no label of yours is hidden.
+- `inline func` is back, with a meaning: each call of an inline function compiles to its body, put in at the call, with each argument evaluated once into a local, and no `call` (reference 3.5). It is checked once where it's declared, works as a generic, a method and a comptime function argument, and across modules, and emits no function unless the module exports it for the host. An inline function that calls itself, directly or through other inline functions, is an error. Hover says `inline func`, and the outline marks it inline.
+- `encantis compile --check-host` (and `wasm`, `lib`, `run`, `test`) checks that each value the host gives, an export's parameter or an import's result, is of its type, and traps where it isn't. Without it nothing changes.
+- `encantis lib --check-host` says in the README and the FFI header which ranges the library checks, and records the flag in the command it was written by (#617).
+- `assert c` narrows as `if !c { unreachable }` does: after `assert i < 6`, `i` is a `u32#6` and indexes a `*[6]T` with no check, with the same wasm (#581).
+- Names drop: a struct passes for the unnamed tuple of the same parts, `(dx: i32, dy: i32)` for `(i32, i32)`, in an assignment, a pattern assignment, an argument, a result, `as`, and where branches meet; its parts are not converted on the way (`(x: i8, y: i8) as (i32, i32)` is refused), names are never added, and two structs stay apart (#624).
+- `min` of an unsigned type has the smallest range among its operands, a constant `K`'s being `#(K + 1)` (`min(n, 2:u32#8)` is a `u32#3`): `min(n, 8)` is a `u32#9`, so `a[..min(n, 8)] = 0` is one `memory.fill`, and `min(i, 2)` with `i: u32#4` is now a `u32#3` (#615).
+- `K - x`, with `x` ranged below `N` and `K` at least `N - 1`, is a `#(K + 1)`: `s[31 - i]` in `for i in 32` needs no check (#590).
+- A range copy takes a source whose elements pass for the range's with the same bytes: `p[0..n] = ropes` copies `[]Pt`s into a range of `?[]Pt`s, one `memory.copy` (#624). Each part has to lie alike, at the same offset and of the same type: `(u32#256, u8)` is no `(u8, u32#256)`.
+
+### Smaller code
+
+- A range fill or copy of elements wider than a byte tests that its bytes fit in 32 bits only where nothing bounds its count: a ranged end (`all[..n]` with `n: u32#8`, `n & 7`, a ranged field read through a pointer, a loop's index) or the length of the `*[N]T` it is a range of now does, so the fill is one `memory.fill` (#620). A `memory.fill` or `memory.copy` also reads a local count and address where they are, with no copies (part of #615).
+- Two fills or copies of one count that nothing assigns between them test its bytes once: `a[..n] = 0` and then `b[..n] = 0` is one test (#615).
+- A copy into a range whose end is its start plus the source's length, `p[at..at + s.len] = s`, compares no lengths, and neither does one of a `let` that holds the length (#625).
+- A range of a many-pointer starts where its start computes: with 32-bit `a` and `n`, `w[a..a + n]` is `(w + a)[..n]`, the same slice and, in a release build, the same code, with no `select` for the null address. An empty fill of one that wraps to address 0 no longer traps, as `let q = w + a` then `q[..0] = v` didn't. A `for` over a range picks no address for an empty one (#576, #584, #625).
+- `s[k] ?? d` reads the slice and the index where they are, with no copies, and `s[a..b] ?? d` is the test `if let` makes, then the range or `d` (#625, #584).
+- `for i, x in xs` over a slice or a `*[N]T` is the count loop over `i`, each element read at the address plus `i` times its size, with no pointer stepped: it is the index loop written by hand. A slice walk without an index tests its length once and then at the bottom of each pass (#572, #589).
+- A narrow field of a struct written whole from an `i64` (`P(v to u8, …)`) is stored with `i64.store8` and its kin, a narrow load widened to 64 bits is one `i64.load8_u` and its kin, and an `i64` masked already is not masked again by `to u8` (#604).
+- `--check-host` checks are shorter: a `u32#1` is its own test, an enum of one variant checks its payload with no compare of its tag, and a `u128#N` or wider ORs the words that must be 0 and compares them once (#617). An imported function's one result that is checked where it comes in (a pointer, or any value with `--check-host`) is kept by a `local.tee`, two bytes fewer before binaryen.
+
+### Breaking
+
+- `do` is a reserved word. Rename a variable, parameter, function or field named `do`.
+- `inline` is a reserved word again. Rename a variable, parameter, function or field named `inline`.
+- A name that ends a `break` or `continue` statement is its label. `loop { break x }` and `for i in 3 { continue i }`, a branch and then a name as a statement of its own, were accepted and are now `'x' names no do block or loop around this break`.
+- The tag of an enum of two variants is tested as a bool: `if let At(i) = f()` costs what the `bool` of a `(bool, u32)` does. A tag no variant has, which only a host or bytes written as bytes can give, is the second variant; `--check-host` refuses one where it comes in (#625).
+- A function type's value converts as an address does: to and from integers, also a type parameter of `int` (`f as T`), and never to or from a float (`f to f32` was accepted and is now `… a function type's value is no float — cast through u32, (f as u32) to f32`) (#600).
+
+### Fixes
+
+- A range a comparison or an `assert` proves held where a write ran first: in `return v when c` (`c` runs before `v`) and in a repeat `[v; N]` (`v` runs N times), a write by a nested function in them now ends the range, as in a loop.
+- The reference says what an assignment of several registers leaves where a part of the value leaves (`p = (3, if c { break } else { 4 })`): that part and those after it are not assigned, and those before it may be or not (#627).
+- The formatter keeps the operands that go on inside a bracket at one level (`(x +` then `x +` then `x)`), not one more each line (#608).
+- Formatting is idempotent where a line ends in an operator written without its space (`(x+`): a second pass changes nothing.
+- `encantis run file.ents --help` gives `--help` to the program, as every argument after the file is, instead of printing the compiler's help (#617).
+- `encantis wasm --size` without `-o` only measures, and no longer writes a `.wasm` beside the source (#622).
+
+### Messages
+
 - An assignment to a pattern of fields, `(a.owner, b.owner) = (b.owner, a.owner)`, says a pattern assigns variables only and shows the rewrite with `let` (#616, #595).
 - An assignment through a view, a cast or a call's result shows the `let` to bind it with (`let v = view(F, p)`, then `v[..n] = 0`); `5 = x` and `f() = 1` say they are values, not places; and `(b) += 1` says to write `b += 1` (#616, #595).
 - An import whose signature differs from the export's is reported at each import that writes it, also a second import of the same function in one file (#595).
 - A fill of structs with `0` says the struct's zero to write: `fill value: cannot assign int(0) to P: a fill takes a P, such as (0, 0)` (#618).
 - A variable that may be unassigned is said once, at its first read, and a `let` of a named result's name, or a result named like a parameter, no longer adds `may be unassigned` (the `let` clash now says to assign the result, `q = …`). A nested function's capture says it is taken where the function is declared (#605).
 - Writing `none` to an unchecked element of a `[]mut ?[]T` says only that the index needs checking, with no second, wrong error about the element type (#624).
-- A range copy takes a source whose elements pass for the range's with the same bytes: `p[0..n] = ropes` copies `[]Pt`s into a range of `?[]Pt`s, one `memory.copy` (#624). Each part has to lie alike, at the same offset and of the same type: `(u32#256, u8)` is no `(u8, u32#256)`.
+- A sum or comparison that mixes floats and integers names each integer operand at once (`a + b + c` names `b` and `c`), and `floor(x * n)` no longer adds a second error after the product's (#608).
+- A conversion hint whose operand is too long to show says "write 'to' instead of 'as'" rather than naming an `x` that isn't there (#608).
 - `0x41 + x - 10` that no longer fits a `u8` says to write the constant part first, `0x37 + x`, which keeps `x`'s range (#624).
-- A function type's value converts as an address does: to and from integers, also a type parameter of `int` (`f as T`), and never to or from a float (`f to f32` was accepted and is now `… a function type's value is no float — cast through u32, (f as u32) to f32`) (#600).
 - A conversion of a type parameter says a fix that holds for its class: `x as bool` says to compare, `x to ?*u8` says `x to *u8`, and `p to T` names `p` and `T` (#600).
 - `copy(to: x)` and `import "env" (func to(x: u32))` say `'to' is a keyword`; an import in a group without its name says to write it; `x to u32 as u8` says to put the first conversion in parentheses (#600).
 - A value parameter too large for an `i32` in an instance says to give it its type, `(n):u32`, which a generic can write (#600).
-- The reference says what an assignment of several registers leaves where a part of the value leaves (`p = (3, if c { break } else { 4 })`): that part and those after it are not assigned, and those before it may be or not (#627).
-- `assert c` narrows as `if !c { unreachable }` does: after `assert i < 6`, `i` is a `u32#6` and indexes a `*[6]T` with no check, with the same wasm (#581).
-- Names drop: a struct passes for the unnamed tuple of the same parts, `(dx: i32, dy: i32)` for `(i32, i32)`, in an assignment, a pattern assignment, an argument, a result, `as`, and where branches meet; its parts are not converted on the way (`(x: i8, y: i8) as (i32, i32)` is refused), names are never added, and two structs stay apart (#624).
-- The formatter keeps the operands that go on inside a bracket at one level (`(x +` then `x +` then `x)`), not one more each line (#608).
-- Formatting is idempotent where a line ends in an operator written without its space (`(x+`): a second pass changes nothing.
-- Fixed: a range a comparison or an `assert` proves held where a write ran first: in `return v when c` (`c` runs before `v`) and in a repeat `[v; N]` (`v` runs N times), a write by a nested function in them now ends the range, as in a loop.
 - The fixes messages suggest compile: `((x):u32) as u8` for an annotated name, a whole target type (`[*]u8`) and literal (`5.0e-2`), `(p as u32) != 0` for an address to bool and `p != none` for an optional one, a constant part first only where it fits the range, binding names that no name of the source has, and every operand of `a + b + a + c` that has to change; a pattern of fields suggests plain assignments where its values read nothing it assigns (`p.x = 1` and `p.y = 2`), binds only the values that do, and flattens nested patterns; a binding of a const cast is suggested as `as [*]mut u8`.
-- `do name { }` is wasm's `block`, and `loop name { }` a loop with a name: `break name` and `continue name` (with or without `when`) go to the `do` or loop of that name around them from any depth, as one `br` or `br_if`. An unnamed `do { }` is left by a plain `break`, which leaves the nearest `do` or loop; `continue` always goes to a loop. In the editor, a `break` or `continue` highlights the `do` or loop it goes to (and a `do` or loop its branches), its hover says where it goes, and a label goes to its definition, renames and completes. In the WAT, the compiler's own loop label `$next` is now `$__next`, so that no label of yours is hidden.
-- Breaking: `do` is a reserved word. Rename a variable, parameter, function or field named `do`.
-- Breaking: a name that ends a `break` or `continue` statement is its label. `loop { break x }` and `for i in 3 { continue i }`, a branch and then a name as a statement of its own, were accepted and are now `'x' names no do block or loop around this break`.
-- `inline func` is back, with a meaning: each call of an inline function compiles to its body, put in at the call, with each argument evaluated once into a local, and no `call` (reference 3.5). It is checked once where it's declared, works as a generic, a method and a comptime function argument, and across modules, and emits no function unless the module exports it for the host. An inline function that calls itself, directly or through other inline functions, is an error. Hover says `inline func`, and the outline marks it inline.
-- Breaking: `inline` is a reserved word again. Rename a variable, parameter, function or field named `inline`.
-- A range fill or copy of elements wider than a byte tests that its bytes fit in 32 bits only where nothing bounds its count: a ranged end (`all[..n]` with `n: u32#8`, `n & 7`, a ranged field read through a pointer, a loop's index) or the length of the `*[N]T` it is a range of now does, so the fill is one `memory.fill` (#620). A `memory.fill` or `memory.copy` also reads a local count and address where they are, with no copies (part of #615).
-- Two fills or copies of one count that nothing assigns between them test its bytes once: `a[..n] = 0` and then `b[..n] = 0` is one test (#615).
-- A copy into a range whose end is its start plus the source's length, `p[at..at + s.len] = s`, compares no lengths, and neither does one of a `let` that holds the length (#625).
-- A range of a many-pointer starts where its start computes: with 32-bit `a` and `n`, `w[a..a + n]` is `(w + a)[..n]`, the same slice and, in a release build, the same code, with no `select` for the null address. An empty fill of one that wraps to address 0 no longer traps, as `let q = w + a` then `q[..0] = v` didn't. A `for` over a range picks no address for an empty one (#576, #584, #625).
-- `s[k] ?? d` reads the slice and the index where they are, with no copies, and `s[a..b] ?? d` is the test `if let` makes, then the range or `d` (#625, #584).
-- The tag of an enum of two variants is tested as a bool: `if let At(i) = f()` costs what the `bool` of a `(bool, u32)` does. A tag no variant has, which only a host or bytes written as bytes can give, is the second variant; `--check-host` refuses one where it comes in (#625).
-- `min` of an unsigned type has the smallest range among its operands, a constant `K`'s being `#(K + 1)` (`min(n, 2:u32#8)` is a `u32#3`): `min(n, 8)` is a `u32#9`, so `a[..min(n, 8)] = 0` is one `memory.fill`, and `min(i, 2)` with `i: u32#4` is now a `u32#3` (#615).
-- `for i, x in xs` over a slice or a `*[N]T` is the count loop over `i`, each element read at the address plus `i` times its size, with no pointer stepped: it is the index loop written by hand. A slice walk without an index tests its length once and then at the bottom of each pass (#572, #589).
-- `K - x`, with `x` ranged below `N` and `K` at least `N - 1`, is a `#(K + 1)`: `s[31 - i]` in `for i in 32` needs no check (#590).
-- A narrow field of a struct written whole from an `i64` (`P(v to u8, …)`) is stored with `i64.store8` and its kin, a narrow load widened to 64 bits is one `i64.load8_u` and its kin, and an `i64` masked already is not masked again by `to u8` (#604).
-- `encantis compile --check-host` (and `wasm`, `lib`, `run`, `test`) checks that each value the host gives, an export's parameter or an import's result, is of its type, and traps where it isn't. Without it nothing changes.
-- `encantis run file.ents --help` gives `--help` to the program, as every argument after the file is, instead of printing the compiler's help (#617).
-- `encantis lib --check-host` says in the README and the FFI header which ranges the library checks, and records the flag in the command it was written by (#617).
-- `--check-host` checks are shorter: a `u32#1` is its own test, an enum of one variant checks its payload with no compare of its tag, and a `u128#N` or wider ORs the words that must be 0 and compares them once (#617). An imported function's one result that is checked where it comes in (a pointer, or any value with `--check-host`) is kept by a `local.tee`, two bytes fewer before binaryen.
-- `encantis wasm --size` without `-o` only measures, and no longer writes a `.wasm` beside the source (#622).
 
 ## 0.8.0
 
