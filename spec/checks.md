@@ -515,6 +515,20 @@ cannot assign int(300|301) to u8
 cannot assign float(0.1|0.2) to f32: not exactly representable
 ```
 
+A literal shifted by a run-time count defaults to `i32`. Type the literal to shift a `u32`.
+
+```ents
+func table(n: u32) {}
+func size(bits: u32) {
+  table(1 << bits)
+  table((1:u32) << bits)
+}
+```
+
+```errors
+argument 1: cannot assign i32 to u32: type the literal, (1:u32) << bits
+```
+
 ## Widening
 
 A number widens wherever it meets a declared type of the same kind that holds all its values, including at a `let` with a type, an assignment, an argument, a constructor field, a result.
@@ -870,7 +884,49 @@ field 'q' not found in Spot
 field 'nope' not found in Spot
 ```
 
+An assignment to a place starts with a name. Bind a computed pointer before writing through it.
+
+```ents
+func zero(p: u32, n: u32) {
+  (p as [*]mut u8)[..n] = 0
+}
+```
+
+```errors
+a place being assigned starts with a name: bind the value first
+```
+
+```ents
+func zero(p: u32, n: u32) {
+  let bytes = p as [*]mut u8
+  bytes[..n] = 0
+}
+```
+
+A tuple pattern takes only a plain assignment.
+
+```ents
+func f(a: u32, b: u32) { (a, b) += (1, 2) }
+```
+
+```errors
+a tuple pattern takes only '=': apply '+=' to each variable separately
+```
+
 ## Globals
+
+A plain pointer is never zero. A global that starts without an address needs an optional pointer.
+
+```ents
+global w: [*]mut i32 = 0
+global p: *mut u8 = 1 - 1
+global pending: ?[*]mut i32 = none
+```
+
+```errors
+a plain pointer is never 0: use ?[*]mut i32 with none
+a plain pointer is never 0: use ?*mut u8 with none
+```
 
 A global starts as a constant: a literal, a constant expression, or the address of data. An integer literal can start an integer global. Write a float literal or a cast for a float global.
 
@@ -1232,11 +1288,14 @@ func a(x: i32, y: i32) -> u32 {
 }
 func b(p: *Row) -> u32 => p.cells.ptr as u32
 func c(p: *Row) -> u32 => (&p.cells).ptr as u32
+func d(p: *Row) -> [*]i32 => p.cells as [*]i32
+func e(p: *Row) -> [*]i32 => (&p.cells) as [*]i32
 ```
 
 ```errors
 cannot take .ptr of [2]i32: a fixed array held by value has no address
 cannot take .ptr of [2]i32: a fixed array held by value has no address (where it lies in memory, (&p.cells).ptr is its address)
+cannot cast [2]i32 to [*]i32: take the array's address first, (&p.cells) as [*]i32
 ```
 
 An array literal indexed where it is written is its elements, held in registers: a constant index picks one, and any other is an error, as for a fixed array in a variable:
@@ -2039,6 +2098,25 @@ func g(x: u32) -> u8 {
   if x >= 12 { return 0 }
   return buf[x]
 }
+```
+
+An assignment to a variable declared before a loop ends its initial narrowing at the start of the loop. A range written on the variable must hold on every pass.
+
+```ents
+func step(d: u32#6) -> u32#6 => (d + 1) % 6
+func walk(start: u32#6) {
+  let d = start
+  let e: u32#6 = start
+  loop {
+    d = step(d)
+    e = step(e)
+    d = (d + 1) % 6
+  }
+}
+```
+
+```errors
+argument 1: cannot assign u32 to u32#6: assigning 'd' ends its initial range: write let d: u32#6 = ... to keep it
 ```
 
 A bound that's too loose, a variable assigned in the narrowed region, a signed index, or an `||` that doesn't guarantee the bound, all leave the index unproven.
@@ -2901,11 +2979,13 @@ func hash(k: u32) -> u32 => k
 func hash(k: u64) -> u32 => 1
 import "env" "log" func log(x: u32)
 func log(s: []u8) { }
+func use() -> bool => hash(1)
 ```
 
 ```errors
 'hash' is already declared (first declared at 1:6)
 'log' is already declared (first declared at 3:25)
+cannot assign u32 to bool
 ```
 
 ```ents

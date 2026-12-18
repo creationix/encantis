@@ -454,6 +454,25 @@ function inCall(before: string): boolean {
   return callee !== undefined && !KEYWORD.test(callee)
 }
 
+// A new line can continue an expression, including a call's argument list.
+// Only offer statement advice inside a body, outside any open ( or [ in it.
+function startsStatement(code: string, at: number): boolean {
+  const before = code.slice(0, at).trimEnd()
+  if (!before || before.endsWith('{')) return true
+  if (!/[\w)\]}"']$/.test(before) || /\b(return|when|if|while|defer|in)$/.test(before)) return false
+  const stack: string[] = []
+  const quoted = pieces(before, before.length)
+  let next = quoted.next().value
+  for (let i = 0; i < before.length; i++) {
+    if (next && i === next.start) {
+      i = next.end - 1
+      next = quoted.next().value
+    } else if ('([{'.includes(before[i])) stack.push(before[i])
+    else if (')]}'.includes(before[i])) stack.pop()
+  }
+  return stack.at(-1) === '{'
+}
+
 // The sentence for a syntax error at `pos` that is a mistake carried over
 // from another language (let mut, a capitalised or reserved name, a C
 // dereference, a function without a body, a Rust pattern), with the offset
@@ -519,6 +538,23 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     const end = starAt + lead[2].length + (operand?.length ?? 0)
     const assign = /^[ \t]*(<<|>>|[-+*/%&|^])?=(?![=>])/.exec(code.slice(end))
     if (operand && assign && pos >= starAt && pos <= end + assign[0].length) return { sentence: dereference(lead[2], operand), at: starAt }
+  }
+  // A compound operator may have been read up to its final =.
+  const assign = /^(<<<|>>>|<<|>>|[-+*/%&|^])?=(?![=>])/.exec(here)
+  if (assign) {
+    const start = Math.max(lineStart, before.lastIndexOf('{') + 1)
+    const line = code.slice(start, pos).trimStart()
+    const at = pos - line.length
+    const op = /(?<!\.)(<<<|>>>|<<|>>|[-+*/%&|^])$/.exec(line)?.[0] ?? ''
+    const target = line.slice(0, line.length - op.length).trimEnd()
+    if (target && startsStatement(code, at)) {
+      if ((op || assign[1]) && target.startsWith('(') && grammar.match(target, 'Pattern').succeeded()) {
+        return { sentence: `a tuple pattern takes only '=': apply '${op || assign[1]}=' to each variable separately`, at }
+      }
+      if (grammar.match(target, 'PostfixExpr').succeeded() && grammar.match(target, 'LValue').failed()) {
+        return { sentence: 'a place being assigned starts with a name: bind the value first', at }
+      }
+    }
   }
   // *p where an operand was wanted; a ** b is no dereference
   if (here.startsWith('*') && expected.includes('"~"')) {
