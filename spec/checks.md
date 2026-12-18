@@ -949,7 +949,7 @@ func zero(p: u32, n: u32) {
 ```
 
 ```errors
-a place being assigned starts with a name: bind the value first
+a place being assigned starts with a name: bind what it is reached through first, 'let v = p as [*]mut u8', then 'v[..n] = 0'
 ```
 
 ```ents

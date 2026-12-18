@@ -8029,7 +8029,7 @@ mut goes before a literal (an array, a string or a tuple), not before x
 | `xs[a..b]` | every element of a range: a fill or a copy ([Filling and Copying](#filling-and-copying)) |
 | `p.u32[i]` | an element of a type view ([Type Views](#type-views)) |
 
-A name alone has to be a variable: a `def`, a `data` block and a function are not (`cannot assign to 'buf': it is not a variable`), and neither is a global imported from the host, which is read-only. With a suffix the name can be anything that leads to a place, so `buf[0] = 1` writes into a `data` block. Writing through a pointer needs a `*mut` one ([Mutability](#mutability)): `cannot write through const pointer — use *mut for mutable access`. Anything else is not a target, and is a syntax error: the result of a call (`get()[1] = 5`), and an expression in parentheses (`(p.*).x = 5`, `(p as *mut u32).* = 5`: a statement that starts with `(` is an assignment through a pattern, below). Name a call's result, or a cast, first: `let p = get()`, then `p[1] = 5`.
+A name alone has to be a variable: a `def`, a `data` block and a function are not (`cannot assign to 'buf': it is not a variable`), and neither is a global imported from the host, which is read-only. With a suffix the name can be anything that leads to a place, so `buf[0] = 1` writes into a `data` block. Writing through a pointer needs a `*mut` one ([Mutability](#mutability)): `cannot write through const pointer — use *mut for mutable access`. Anything else is not a target, and is a syntax error: the result of a call (`get()[1] = 5`), and an expression in parentheses (`(p.*).x = 5`, `(p as *mut u32).* = 5`: a statement that starts with `(` is an assignment through a pattern, below). Name a call's result, or a cast, first: `let p = get()`, then `p[1] = 5`; the message shows that rewrite, and where the value is reached through a call it says it holds where the call gives a pointer, as a struct a call returns is a copy no assignment changes. A value with nothing after it is no place at all: `5 = x` and `get() = p` are `'get()' is a value, not a place: a place is a variable, or a field, element or .* reached from one`.
 
 The value is checked against the target's type, as a `let` with that type checks it: a literal takes a type of its own kind, and a narrower number can widen within its kind.
 
@@ -8067,7 +8067,19 @@ func f() { cell()[1] = 5 }
 ```
 
 ```errors
-a place being assigned starts with a name: bind the value first
+a place being assigned starts with a name: where cell() gives a pointer, bind it first, 'let v = cell()', then 'v[1] = 5'
+```
+
+```ents
+type F = (x: [4]i32)
+
+func clear(w: u32, n: u32) {
+  view(F, w as [*]mut u8)[..n] = 0
+}
+```
+
+```errors
+a place being assigned starts with a name: bind what it is reached through first, 'let v = view(F, w as [*]mut u8)', then 'v[..n] = 0'
 ```
 
 ```ents
@@ -8120,7 +8132,7 @@ The target's address is evaluated once, and before the value, also for a compoun
 
 #### Assigning Several Variables
 
-A pattern without `let` assigns to variables that exist, as `let` declares new ones ([3.3](#33-variables)): `(q, r) = divmod(17, 5)`. The parts of the pattern are positional, `(q, r) = v`, or by field name, `(x: a, y: b) = p`, with `(x:, y:) = p` short for `(x: x, y: y) = p`; a part can be a pattern itself, `(low, (high, wide)) = ...`, or `_` for a part it leaves. Each part is the name of a variable or a nested pattern of them: a field, an element or a pointer's target is no part (`(p.x, xs[0]) = v` is a syntax error), so assign those one by one. One variable is assigned without parentheses, `x = v`. A tuple, a struct and the several results of a call can be taken apart; a slice cannot (`cannot take apart a value of a type that is no tuple or struct: []u8`: read its `.ptr` and `.len`), and neither can a pointer (take apart `p.*`).
+A pattern without `let` assigns to variables that exist, as `let` declares new ones ([3.3](#33-variables)): `(q, r) = divmod(17, 5)`. The parts of the pattern are positional, `(q, r) = v`, or by field name, `(x: a, y: b) = p`, with `(x:, y:) = p` short for `(x: x, y: y) = p`; a part can be a pattern itself, `(low, (high, wide)) = ...`, or `_` for a part it leaves. Each part is the name of a variable or a nested pattern of them: a field, an element or a pointer's target is no part (`(p.x, xs[0]) = v` is a syntax error, which shows the rewrite: bind the values with `let`, then assign each place), so assign those one by one. A compound assignment takes no pattern: `(a, b) += (1, 2)` is `a += 1` and `b += 2`, and `(b) += 1`, a name in parentheses, is `b += 1`. One variable is assigned without parentheses, `x = v`. A tuple, a struct and the several results of a call can be taken apart; a slice cannot (`cannot take apart a value of a type that is no tuple or struct: []u8`: read its `.ptr` and `.len`), and neither can a pointer (take apart `p.*`).
 
 The statement starts with `(`, so it starts a line of its own, or follows `{`: a `(` at the start of a line never continues the line before ([1.6](#16-statements-and-line-breaks)). `set` was the keyword of this statement before, and is now refused, `set was removed: assign through a pattern, (a, b) = v, or to one variable, x = v` ([1.4](#14-reserved-keywords)).
 
@@ -8220,6 +8232,18 @@ func f(p: Point) {
 cannot assign to 'wide' (i64) from a field of type i32
 field 'z' not found in Point
 cannot assign to 'sum': not defined
+```
+
+```ents
+type Land = (owner: u32, food: u32)
+
+export func swap(a: *mut Land, b: *mut Land) {
+  (a.owner, b.owner) = (b.owner, a.owner)
+}
+```
+
+```errors
+a pattern assigns variables only, not fields or elements: write 'let (a_owner, b_owner) = (b.owner, a.owner)', then 'a.owner = a_owner' and 'b.owner = b_owner'
 ```
 
 <!-- spec:end -->

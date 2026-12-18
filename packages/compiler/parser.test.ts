@@ -855,7 +855,9 @@ describe('mistakes from other languages', () => {
   }
   const upper = (name: string, thing: string, lower: string) =>
     `'${name}' starts with an upper-case letter, so it names a type; a ${thing}'s name starts with a lower-case letter: write '${lower}'`
-  const place = 'a place being assigned starts with a name: bind the value first'
+  const place = (base: string, rest: string) => `a place being assigned starts with a name: where ${base} gives a pointer, bind it first, 'let v = ${base}', then 'v${rest}'`
+  const reached = (base: string, rest: string) => `a place being assigned starts with a name: bind what it is reached through first, 'let v = ${base}', then 'v${rest}'`
+  const value = (text: string) => `'${text}' is a value, not a place: a place is a variable, or a field, element or .* reached from one`
   test('a continuation of an expression is no assignment statement', () => {
     for (const prefix of ['take(', 'take(1,', 'take(x +', 'let n =', 'let n = xs[']) {
       const error = parse(`func f() {\n  ${prefix}\n    g(a).y = 1\n  )\n}`).errors[0]
@@ -863,13 +865,21 @@ describe('mistakes from other languages', () => {
     }
   })
   const cases: [string, string, string, string][] = [
-    ['a call as a place', 'func f() { land(t).boats -= 1 }', place, 'Line 1, col 12:'],
-    ['a field of a returned value', 'type Land = (y: u32)\nfunc land(t: u32) -> Land => Land(t)\nfunc f() { land(1).y -= 1 }', place, 'Line 3, col 12:'],
-    ['a computed pointer', 'func f() { (q + 3)[..n] = 0 }', place, 'Line 1, col 12:'],
-    ['fields in a pattern', 'func f() { (a.owner, b.owner) = (b.owner, a.owner) }', place, 'Line 1, col 12:'],
+    ['a call as a place', 'func f() { land(t).boats -= 1 }', place('land(t)', '.boats -= 1'), 'Line 1, col 12:'],
+    ['a field of a returned value', 'type Land = (y: u32)\nfunc land(t: u32) -> Land => Land(t)\nfunc f() { land(1).y -= 1 }', place('land(1)', '.y -= 1'), 'Line 3, col 12:'],
+    ['a computed pointer', 'func f() { (q + 3)[..n] = 0 }', place('q + 3', '[..n] = 0'), 'Line 1, col 12:'],
+    ['what a call points to', 'func f() { f().* = 1 }', reached('f()', '.* = 1'), 'Line 1, col 12:'],
+    ['a view (#616)', 'func clear(w: u32, n: u32) { view(F, w as [*]mut u8)[..n] = 0 }', reached('view(F, w as [*]mut u8)', '[..n] = 0'), 'Line 1, col 30:'],
+    ['a cast of an address (#616)', 'func f() { ((&f.x) as [*]mut i32)[i] += 1 }', reached('(&f.x) as [*]mut i32', '[i] += 1'), 'Line 1, col 12:'],
+    ['a number (#595)', 'func f() { 5 = x }', value('5'), 'Line 1, col 12:'],
+    ['a call (#595)', 'func f() { f() = 1 }', value('f()'), 'Line 1, col 12:'],
+    ['fields in a pattern (#595, #616)', 'func f() { (a.owner, b.owner) = (b.owner, a.owner) }', "a pattern assigns variables only, not fields or elements: write 'let (a_owner, b_owner) = (b.owner, a.owner)', then 'a.owner = a_owner' and 'b.owner = b_owner'", 'Line 1, col 12:'],
+    ['fields and a variable in a pattern', 'func f() {\n  (p.x, b, xs[i]) = (b, p.x, 0)\n}', "a pattern assigns variables only, not fields or elements: write 'let (p_x, b2, xs_i) = (b, p.x, 0)', then 'p.x = p_x', 'b = b2' and 'xs[i] = xs_i'", 'Line 2, col 3:'],
     ['compound assignment to a pattern', 'func f() { (a, b) += (1, 2) }', "a tuple pattern takes only '=': apply '+=' to each variable separately", 'Line 1, col 12:'],
-    ['a fill through a cast', 'func zero(p: u32, n: u32) {\n  (p as [*]mut u8)[..n] = 0\n}', place, 'Line 2, col 3:'],
-    ['a fill through a const cast', 'func zero(p: u32, n: u32) {\n  (p as [*]u8)[..n] = 0\n}', place, 'Line 2, col 3:'],
+    ['compound assignment to a pattern of places (#595)', 'func f() { (a.x, b) += (1, 2) }', "a tuple pattern takes only '=', and assigns variables only: apply '+=' to each place separately: 'a.x += 1' and 'b += 2'", 'Line 1, col 12:'],
+    ['compound assignment to a name in parentheses (#595)', 'func f() { (b) += 1 }', "a name in parentheses is a pattern, which takes only '=': write 'b += 1'", 'Line 1, col 12:'],
+    ['a fill through a cast', 'func zero(p: u32, n: u32) {\n  (p as [*]mut u8)[..n] = 0\n}', reached('p as [*]mut u8', '[..n] = 0'), 'Line 2, col 3:'],
+    ['a fill through a const cast', 'func zero(p: u32, n: u32) {\n  (p as [*]u8)[..n] = 0\n}', reached('p as [*]u8', '[..n] = 0'), 'Line 2, col 3:'],
     ['let mut', 'func f() -> u32 {\n  let mut x = 0\n  return x\n}', "there is no 'let mut': every let can be assigned; remove 'mut'", 'Line 2, col 7:'],
     ['let mut with a type', 'func f() {\n  let mut n: u32 = 0\n}', "there is no 'let mut': every let can be assigned; remove 'mut'", 'Line 2, col 7:'],
     ['a capitalised let', 'func f() -> u32 {\n  let N = 5\n  return N\n}', upper('N', 'variable', 'n'), 'Line 2, col 7:'],

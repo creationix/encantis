@@ -400,6 +400,100 @@ function simpleOperand(code: string, from: number): string | null {
   return /^[ \t]*[.(["'\w]/.test(code.slice(from + operand[0].length)) ? null : operand[0]
 }
 
+// The value of an assignment, from the text after its operator: the rest of
+// the line where that is an expression (or is one and the } of its block),
+// and '…' where it is not.
+function assignedValue(rest: string): string {
+  const line = rest.split('\n')[0].trim()
+  for (const text of [line, line.replace(/\s*\}+$/, '')]) {
+    if (text && text.length <= 40 && grammar.match(text, 'Expr').succeeded()) return text
+  }
+  return '…'
+}
+
+// The parts of a parenthesized list, at its top level; null where the text
+// is no list in parentheses.
+function listParts(text: string): string[] | null {
+  if (!text.startsWith('(') || !text.endsWith(')')) return null
+  const parts: string[] = []
+  let depth = 0
+  let start = 1
+  for (let i = 1; i < text.length - 1; i++) {
+    const c = text[i]
+    if ('([{'.includes(c)) depth++
+    else if (')]}'.includes(c) && --depth < 0) return null
+    else if (c === ',' && depth === 0) {
+      parts.push(text.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  parts.push(text.slice(start, text.length - 1).trim())
+  return depth === 0 ? parts : null
+}
+
+// What reaches the place a target names, and the accesses after it:
+// view(F, p)[..n] is view(F, p) and [..n]. The accesses are empty where the
+// target is a value of its own (5, f(), a + b).
+function placeBase(target: string): { base: string; accesses: string } {
+  let end = target.length
+  for (;;) {
+    const rest = target.slice(0, end)
+    const member = /\.\s*(\*|\w+)$/.exec(rest)
+    if (member) {
+      end -= member[0].length
+      continue
+    }
+    if (!rest.endsWith(']')) break
+    let depth = 0
+    let i = end - 1
+    for (; i >= 0; i--) {
+      if (target[i] === ']') depth++
+      else if (target[i] === '[' && --depth === 0) break
+    }
+    // [..] after a ] or a name is an access; a [ that starts the target is an array
+    if (i <= 0) break
+    end = i
+  }
+  return { base: target.slice(0, end).trimEnd(), accesses: target.slice(end).trim() }
+}
+
+// Why a target that does not start with a name is no place, and what to
+// write: a pattern of places assigns variables only; a place reached
+// through a value is reached through a binding of it; a value alone is none.
+function placeProblem(target: string, op: string, value: string): string {
+  const parts = listParts(target)
+  if (parts && parts.length > 1) {
+    const and = (texts: string[]) => texts.length < 3 ? texts.join(' and ') : `${texts.slice(0, -1).join(', ')} and ${texts.at(-1)}`
+    const values = value.startsWith('(') ? listParts(value) : null
+    if (op) {
+      const each = values?.length === parts.length ? `: ${and(parts.map((part, i) => `'${part} ${op}= ${values[i]}'`))}` : ''
+      return `a tuple pattern takes only '=', and assigns variables only: apply '${op}=' to each place separately${each}`
+    }
+    // A binding for each part, named by its path and apart from every name written
+    const written = new Set(`${target} ${value}`.match(/[a-z_]\w*/g) ?? [])
+    const names: string[] = []
+    for (const part of parts) {
+      let name = part.replace(/\W+/g, '_').replace(/^_+|_+$/g, '').toLowerCase() || 'v'
+      if (/^\d/.test(name) || KEYWORD.test(name)) name = `v_${name}`
+      const base = name
+      for (let n = 2; names.includes(name) || written.has(name) && name === part; n++) name = `${base}${n}`
+      names.push(name)
+    }
+    return `a pattern assigns variables only, not fields or elements: write 'let (${names.join(', ')}) = ${value}', then ${and(parts.map((part, i) => `'${part} = ${names[i]}'`))}`
+  }
+  const { base, accesses } = placeBase(target)
+  if (!accesses) return `${target.length <= 40 ? `'${target}'` : 'this'} is a value, not a place: a place is a variable, or a field, element or .* reached from one`
+  const inner = listParts(base)?.length === 1 ? base.slice(1, -1).trim() : base
+  const call = /^([a-z_]\w*)\s*\(/.exec(inner)
+  const shown = inner.length <= 40 ? inner : call ? `${call[1]}(…)` : '…'
+  const fix = `'let v = ${shown}', then 'v${accesses} ${op}= ${value}'`
+  // A view, a cast to an address or a .* reaches memory; a call's result
+  // may be a struct of its own, which no assignment changes
+  const pointer = /^view\s*\(/.test(inner) || /\b(as|to)\s+(\[\*\]|\*|\[\])/.test(inner) || accesses.startsWith('.*')
+  return pointer ? `a place being assigned starts with a name: bind what it is reached through first, ${fix}`
+    : `a place being assigned starts with a name: where ${shown} gives a pointer, bind it first, ${fix}`
+}
+
 // The sentence for stars before an operand: its rewrite where the operand is
 // simple, and the advice alone where it is not
 function dereference(stars: string, operand: string | null): string {
@@ -552,11 +646,16 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     const op = /(?<!\.)(<<<|>>>|<<|>>|[-+*/%&|^])$/.exec(line)?.[0] ?? ''
     const target = line.slice(0, line.length - op.length).trimEnd()
     if (target && startsStatement(code, at)) {
-      if ((op || assign[1]) && target.startsWith('(') && grammar.match(target, 'Pattern').succeeded()) {
-        return { sentence: `a tuple pattern takes only '=': apply '${op || assign[1]}=' to each variable separately`, at }
+      const compound = op || assign[1] || ''
+      const value = assignedValue(code.slice(pos + assign[0].length))
+      if (compound && target.startsWith('(') && grammar.match(target, 'Pattern').succeeded()) {
+        // (b) += 1: a name in parentheses is a pattern of one
+        const lone = /^\(\s*([a-z_]\w*)\s*\)$/.exec(target)?.[1]
+        if (lone) return { sentence: `a name in parentheses is a pattern, which takes only '=': write '${lone} ${compound}= ${value}'`, at }
+        return { sentence: `a tuple pattern takes only '=': apply '${compound}=' to each variable separately`, at }
       }
       if (grammar.match(target, 'PostfixExpr').succeeded() && grammar.match(target, 'LValue').failed()) {
-        return { sentence: 'a place being assigned starts with a name: bind the value first', at }
+        return { sentence: placeProblem(target, compound, value), at }
       }
     }
   }
