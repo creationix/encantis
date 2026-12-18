@@ -8204,27 +8204,28 @@ func flip(p: Point, q: *mut Point) -> Point {
   return p
 }
 
-// A part that leaves leaves the parts before it assigned
+// A part that leaves is not assigned, nor are those after it; the
+// parts before it may be
 func partly(c: bool) -> i32 {
   let p = Point(1, 2)
   loop {
     p = Point(3, if c { break } else { 4 })
     break
   }
-  return p.x * 10 + p.y
+  return p.y
 }
 
 test "the value is read before it is written" {
   let p = flip(Point(3, 4), &spot[0])
   assert p.x == 4 && p.y == 3
   assert spot[0].x == 2 && spot[0].y == 1
-  assert partly(false) == 34 && partly(true) == 32
+  assert partly(false) == 4 && partly(true) == 2
 }
 ```
 
 <!-- spec:end -->
 
-The same holds for a struct, tuple or slice copied over a place that partly overlaps the one it is read from, and for a value that writes on its way: after `q.* = Point(1, if c { q.x = 9 ... })`, `q.x` is 1. Where a part of the value leaves the statement, a `break`, `continue` or `return` in it, this holds no longer: a value of several registers (a struct, a tuple, a slice) is assigned in parts, left to right, each as soon as no later part reads it, so the parts before the one that leaves may already be assigned. After `p = (3, if c { break } else { 4 })`, where `c` is true, `p.a` is 3 and `p.b` what it was. A wide integer (`u128` and up) is one scalar, stored limb by limb from the lowest, so it must not partly overlap its source.
+The same holds for a struct, tuple or slice copied over a place that partly overlaps the one it is read from, and for a value that writes on its way: after `q.* = Point(1, if c { q.x = 9 ... })`, `q.x` is 1. Where a part of the value leaves the statement, a `break`, `continue` or `return` in it, this holds no longer: a value of several registers (a struct, a tuple, a slice) may be assigned part by part, left to right, or computed whole first, as the compiler finds cheaper, so the parts before the one that leaves may be assigned or not, and a program does not count on either. The part that leaves and those after it are not assigned. After `p = (3, if c { break } else { 4 })`, where `c` is true, `p.b` is what it was, and `p.a` is 3 or what it was. A wide integer (`u128` and up) is one scalar, stored limb by limb from the lowest, so it must not partly overlap its source.
 
 The target's address is evaluated once, and before the value, also for a compound assignment: `xs[next()] += 1` calls `next` one time, and `p.* = if c { p = q ... }` writes where `p` pointed before.
 
@@ -8234,7 +8235,7 @@ A pattern without `let` assigns to variables that exist, as `let` declares new o
 
 The statement starts with `(`, so it starts a line of its own, or follows `{`: a `(` at the start of a line never continues the line before ([1.6](#16-statements-and-line-breaks)). `set` was the keyword of this statement before, and is now refused, `set was removed: assign through a pattern, (a, b) = v, or to one variable, x = v` ([1.4](#14-reserved-keywords)).
 
-The whole value is computed before any variable is assigned where no part of it leaves the statement (above), so `(a, b) = (b, a)` swaps two variables. Where a part leaves, a `break` in it, the variables of the parts before it may already be assigned, as for any assignment of several registers.
+The whole value is computed before any variable is assigned where no part of it leaves the statement (above), so `(a, b) = (b, a)` swaps two variables. Where a part leaves, a `break` in it, the variables of the parts before it may be assigned or not, as for any assignment of several registers.
 
 <!-- spec:begin compile -->
 

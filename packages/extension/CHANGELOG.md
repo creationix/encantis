@@ -16,7 +16,7 @@
 - A conversion of a type parameter says a fix that holds for its class: `x as bool` says to compare, `x to ?*u8` says `x to *u8`, and `p to T` names `p` and `T` (#600).
 - `copy(to: x)` and `import "env" (func to(x: u32))` say `'to' is a keyword`; an import in a group without its name says to write it; `x to u32 as u8` says to put the first conversion in parentheses (#600).
 - A value parameter too large for an `i32` in an instance says to give it its type, `(n):u32`, which a generic can write (#600).
-- The reference says how an assignment of several registers is made where a part of the value leaves (`p = (3, if c { break } else { 4 })`): in parts, left to right, so the parts before it may already be assigned (#627).
+- The reference says what an assignment of several registers leaves where a part of the value leaves (`p = (3, if c { break } else { 4 })`): that part and those after it are not assigned, and those before it may be or not (#627).
 - `assert c` narrows as `if !c { unreachable }` does: after `assert i < 6`, `i` is a `u32#6` and indexes a `*[6]T` with no check, with the same wasm (#581).
 - Names drop: a struct passes for the unnamed tuple of its parts, `(dx: i32, dy: i32)` for `(i32, i32)`, in an assignment, an argument, a result, `as`, and where branches meet; names are never added, and two structs stay apart (#624).
 - The formatter keeps the operands that go on inside a bracket at one level (`(x +` then `x +` then `x)`), not one more each line (#608).
