@@ -1507,6 +1507,12 @@ function storeParts(parts: StoredPart[], ptr: string, ctx: CodegenContext): stri
   return [...parts.map((p, i) => `${at(i)} ${p.value}`), ...parts.map((_, i) => store(i, '')).reverse()].join('\n')
 }
 
+// The values of a multi-value expression's text, one to a part, where its
+// parts are its values: every top-level part is one instruction that leaves
+// exactly one value (oneValue). Otherwise this throws, and the caller takes
+// the values from the stack, which is right for any text of n values. The
+// count of parts alone says nothing: a call that gives two values beside a
+// call that gives none is two parts and two values, the wrong ones.
 function splitMultiValue(wat: string, n: number): string[] {
   if (n === 1) return [wat]
   const parts: string[] = []
@@ -1524,15 +1530,35 @@ function splitMultiValue(wat: string, n: number): string[] {
       }
     }
   }
-  // The right count of parts is only the values if none is a statement: x ?? y
-  // sets its scratch locals first, then yields its whole value from an `if`.
-  if (parts.length === n && !parts.some((part) => STATEMENT.test(part))) return parts
-  throw new Error(`Expected ${n} v128 components, got ${parts.length}: ${wat.slice(0, 80)}...`)
+  if (parts.length === n && parts.every(oneValue)) return parts
+  throw new Error(`Expected ${n} values, one to a part, got ${parts.length} parts: ${wat.slice(0, 80)}...`)
 }
 
-// An instruction that leaves nothing on the stack. The one call among them is
-// the wide-integer store helper, which an array literal uses for its slots.
-const STATEMENT = /^\((?:local\.set|global\.set|drop|nop|br|br_if|return|unreachable|memory\.(?:copy|fill)|[if](?:32|64)\.store(?:8|16|32)?|call \$__w\d+_store|(?:block|loop|if)(?!\s+\(result))\b/
+// How many values each function called gives, by its wasm name: set where a
+// call is written (callWat), so the text of a call says what it leaves.
+const callResults = new Map<string, number>()
+
+function callWat(name: string, operands: string, results: number | undefined): string {
+  if (results === undefined) callResults.delete(name)
+  else callResults.set(name, results)
+  return `(call $${name}${operands ? ` ${operands}` : ''})`
+}
+
+// Whether a folded instruction leaves exactly one value, taking nothing from
+// the stack but its operands: a constant or a read; an operator on its
+// operands; a block, loop or if of one result; a call of a function that
+// gives one value. Anything else (a statement, a call that gives no value or
+// several, a block of several results, an instruction this does not know)
+// is not known to, and is never taken for a value.
+const LEAF_VALUE = /^\((?:(?:[if](?:32|64)\.const|local\.get|global\.get|ref\.func)\s+[^\s()]+|memory\.size)\)$/
+const OPERATOR = /^\((?:local\.tee\s+[^\s()]+|select|memory\.grow|[if](?:32|64)\.(?!store|const)[a-z0-9_]+(?:\s+(?:offset|align)=\d+)*)\s*\(/
+const ONE_RESULT = /^\((?:block|loop|if)(?:\s+\$[^\s()]+)?\s+\(result\s+[a-z0-9]+\s*\)/
+const CALL = /^\(call\s+\$([^\s()]+)/
+function oneValue(part: string): boolean {
+  if (LEAF_VALUE.test(part) || OPERATOR.test(part) || ONE_RESULT.test(part)) return true
+  const call = CALL.exec(part)
+  return call !== null && callResults.get(call[1]) === 1
+}
 
 // The type the checker recorded for an expression.
 function lookupExprType(expr: AST.Expr, ctx: CodegenContext): ResolvedType | undefined {
@@ -2040,7 +2066,7 @@ function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): st
       const a = exprToWat(args[0].value, ctx)
       const b = exprToWat(args[1].value, ctx)
       ctx.needsMulHi = true
-      return `(call $__mul_hi ${a} ${b})`
+      return callWat('__mul_hi', `${a} ${b}`, 1)
     }
 
     default:
@@ -2102,7 +2128,8 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
   // its parameter's type where the checker says (a pointer to an array to a
   // slice, a widening)
   const args = expr.args.map((arg) => (arg.value ? exprToWat(arg.value, ctx) : '')).filter(Boolean).join(' ')
-  return `(call $${watName}${args ? ' ' + args : ''})`
+  const callee = ctx.symbols.get(funcName)
+  return callWat(watName, args, callee?.kind === 'func' ? callee.type.returns.flatMap((r) => typeToWasm(r.type)).length : undefined)
 }
 
 // === Inline Functions ===
@@ -2293,15 +2320,13 @@ function inlineCallToWat(expr: AST.CallExpr, target: InlineTarget, ctx: CodegenC
   })
   const code = [...sets, rename(body)].filter(Boolean).join('\n')
   const result = resultTypes.length > 0 ? ` (result ${resultTypes.join(' ')})` : ''
-  // A call put in is one expression of its results, as a call is: a block
-  // wherever it is more than its values (arguments set, statements, a
-  // deferred call, a return before the end). So no one reads a call that
-  // gives nothing as one of its values (splitMultiValue). A return before
-  // the end leaves the block; any other block is no instruction of the
-  // function's, and is taken out when the function is written (unsplice).
-  if (exit.used) return `(block ${exit.label}${result}\n${code}\n)`
-  const valuesOnly = sets.every((set) => set === '') && (decl.body.kind === 'ArrowBody' || (decl.body.stmts.length === 1 && tail !== null))
-  return valuesOnly ? code : `(block ${SPLICE}${result}\n${code}\n)`
+  // A call put in is one expression of its results, as a call is: always a
+  // block of the function's results, whatever the body is. What reads the
+  // text reads the block's results (oneValue), never the parts in it. A
+  // return before the end leaves the block; any other block is no
+  // instruction of the function's, and is taken out when the function is
+  // written (unsplice).
+  return `(block ${exit.used ? exit.label : SPLICE}${result}\n${code}\n)`
 }
 
 // The label of the block an inline function's body put in at a call is, as
@@ -2467,11 +2492,11 @@ function nestedCallToWat(expr: AST.CallExpr, info: NestedCall, ctx: CodegenConte
   const gets = info.captures.flatMap((v) => captureRegsOf(v, ctx).map((n) => `(local.get $${n})`))
   const watName = ctx.nameMap.get(info.callee) ?? info.callee
   const operands = [...args, ...gets]
-  const call = `(call $${watName}${operands.length ? ` ${operands.join(' ')}` : ''})`
+  const own = info.returns.flatMap((t) => typeToWasm(t))
+  const call = callWat(watName, operands.join(' '), own.length + info.writes.flatMap((v) => captureRegsOf(v, ctx)).length)
   if (info.writes.length === 0) return call
   const sets = info.writes.flatMap((v) => captureRegsOf(v, ctx)).reverse().map((n) => `(local.set $${n})`).join(' ')
   if (statement) return `${call} ${sets}`
-  const own = info.returns.flatMap((t) => typeToWasm(t))
   return `(block${own.length ? ` (result ${own.join(' ')})` : ''} ${call} ${sets})`
 }
 

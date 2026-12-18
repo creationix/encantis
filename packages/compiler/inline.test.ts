@@ -278,6 +278,49 @@ export func e() -> i32 {
     expect(got[2]).toEqual([5005505n, 0n])
   })
 
+  // Text is split into values only where each part is one value: a call
+  // that gives nothing beside one that gives two is two parts, and not the
+  // two values. In a body put in, and written in a tuple with no inline.
+  test('a part that gives nothing beside one of several values is not taken for a value', async () => {
+    const program = (inline: string) => `
+global log: u32 = 0
+func noop() { log += 1 }
+func pair() -> (i32, i32) => (1, 2)
+${inline}func f() -> ((), i32) => (noop(), 3)
+${inline}func g() -> ((), i32) {
+  return (noop(), 4)
+}
+${inline}func h() -> ((), i32, ()) => (noop(), 5, noop())
+export func run() -> i32 {
+  let r = (pair(), f())
+  return r.0.0 * 100 + r.0.1 * 10 + r.1.1
+}
+export func back() -> i32 {
+  let r = (g(), pair())
+  return r.0.1 * 100 + r.1.0 * 10 + r.1.1
+}
+export func both() -> i32 {
+  let r = (pair(), h(), pair(), g())
+  return r.0.0 * 10000 + r.1.1 * 1000 + r.2.0 * 100 + r.2.1 * 10 + r.3.1
+}
+export func written() -> i32 {
+  let r = (pair(), (noop(), 3))
+  let (a, b) = ((noop(), 7), pair())
+  return r.0.0 * 10000 + r.0.1 * 1000 + r.1.1 * 100 + a.1 * 10 + b.1
+}
+export func counted() -> u32 {
+  let r = (f(), pair(), h())
+  return log * 10 + r.1.0 as u32
+}
+`
+    const names = ['run', 'back', 'both', 'written', 'counted']
+    const inline = await exportsOf(program('inline '))
+    const called = await exportsOf(program(''))
+    const got = names.map((name) => inline[name]())
+    expect(got).toEqual(names.map((name) => called[name]()))
+    expect(got).toEqual([123, 412, 15124, 12372, 101])
+  })
+
   test('a call put in that is more than its values is no block in the output, where nothing branches out of it', () => {
     const wat = watOfSource(`
 global cur: u32 = 0
