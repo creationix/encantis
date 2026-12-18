@@ -1211,6 +1211,9 @@ class CheckContext {
   // (see TypeCheckResult.unproven). One a look marks is taken out when it
   // ends, as a declaration is (`lookUnproven`).
   unproven = new Set<AST.IndexExpr>()
+  // The element type of an unproven index of pointers or slices, which is
+  // read as its optional: an element that is an optional already is that (#624)
+  private unprovenElement = new WeakMap<AST.IndexExpr, ResolvedType>()
   lookUnproven: AST.IndexExpr[] = []
   // Places in memory reached through their address (see
   // TypeCheckResult.addressed). Whether one is depends only on its own
@@ -4831,7 +4834,7 @@ class CheckContext {
         // store to. Its address is the element written through a check.
         if (stmt.target.kind === 'IndexExpr' && this.unproven.has(stmt.target)) {
           this.unprovenWrite(stmt.target)
-          if (targetType) targetType = unwrapOptional(unwrap(targetType))
+          if (targetType) targetType = this.unprovenElement.get(stmt.target) ?? unwrapOptional(unwrap(targetType))
         }
         // (checkMutability looks at the target again: still the write.)
         this.checkMutability(stmt.target, stmt.span.start)
@@ -9591,7 +9594,7 @@ class CheckContext {
     const source = pointeeArray(valueType)
     if (source && freshCells(value, this)) {
       this.meet(value, valueType, pointer(array(cell, source.sizes)))
-    } else if (!unresolved(srcElem) && !typeEquals(unwrap(srcElem), unwrap(cell))) {
+    } else if (!unresolved(srcElem) && !typeEquals(unwrap(srcElem), unwrap(cell)) && !sameBytes(srcElem, cell)) {
       this.error(value.span.start, `cannot copy ${typeToString(valueType)} into a range of ${typeToString(cell)}`)
       return
     }
@@ -9754,6 +9757,7 @@ class CheckContext {
       if ((unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice') && (this.insideIfLetCondition || this.writingTo === expr)) {
         if (this.looking && !this.unproven.has(expr)) this.lookUnproven.push(expr)
         this.unproven.add(expr)
+        this.unprovenElement.set(expr, elem)
         return optionalOf(elem)
       }
       if (unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice') {
@@ -15486,6 +15490,14 @@ function representation(t: ResolvedType & { kind: 'primitive' }): string {
 export function isNoneLiteral(expr: AST.Expr): boolean {
   const e = ungrouped(expr)
   return e.kind === 'LiteralExpr' && e.value.kind === 'none'
+}
+
+// Whether a value of one type passes for the other with its bytes in memory
+// as they are: a []T for a ?[]T, a *mut T for a *T, a u8#4 for a u8. A copy
+// of elements is then the bytes (#624).
+function sameBytes(from: ResolvedType, to: ResolvedType): boolean {
+  const size = byteSize(from)
+  return size !== null && size === byteSize(to) && typeAssignable(to, from) && sameRepresentation(from, to)
 }
 
 function sameRepresentation(from: ResolvedType, to: ResolvedType): boolean {

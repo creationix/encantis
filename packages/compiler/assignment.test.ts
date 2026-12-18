@@ -93,9 +93,7 @@ test('a named result and a late let need only the registers of an ordinary local
   const named = 'export func f(n: u32) -> (x: u32) { x = n + 1 }'
   const ordinary = 'export func f(n: u32) -> u32 { let x = n + 1\n return x }'
   const bytes = await wasmOfSource(ordinary)
-  expect(await wasmOfSource(late)).toEqual(bytes)
-  // and a named result falls through where return x returns: return and unreachable fewer (#605)
-  expect((await wasmOfSource(named)).length).toBe(bytes.length - 2)
+  for (const source of [late, named]) expect(await wasmOfSource(source)).toEqual(bytes)
   expect(watOfSource('func f() -> (x: u32) { return 3 }')).not.toContain('(local $x')
 })
 

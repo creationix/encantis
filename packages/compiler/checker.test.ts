@@ -3954,7 +3954,7 @@ describe('a name declared again says where the first declaration is', () => {
     expect(errs('func f(c: bool) -> u32 {\n  let t: u32 = 0\n  if c {\n    let t: u32 = 1\n  }\n  return t\n}'))
       .toEqual(["'t' is already declared in this scope (first declared at 2:7)"])
     expect(errs('func f(n: u32) -> u32 {\n  let n: u32 = 2\n  return n\n}')).toEqual(["'n' is already declared in this scope (first declared at 1:8)"])
-    expect(errs('func f() -> (r: u32) {\n  let r: u32 = 2\n  return 2\n}')).toEqual(["'r' is already declared in this scope (first declared at 1:14)"])
+    expect(errs('func f() -> (r: u32) {\n  let r: u32 = 2\n  return 2\n}')).toEqual(["'r' is already declared in this scope (first declared at 1:14): 'r' is a named result; assign it, r = …"])
     // Names of the module: at the name after the keywords
     const module = 'global g: u32 = 1\ndef k = 30\ndata xs = [1:u8]\nexport func helper() -> u32 => 1\nimport "env" "log" func log(x: u32)\n'
     expect(errs(`${module}func f() {\n  let g = 1\n  let k = 2\n  let xs = 3\n  let helper = 4\n  let log = 5\n}`)).toEqual([
@@ -5283,5 +5283,26 @@ describe('if let and ?? check the index they are given', () => {
     expect(errs('func opt(p: ?*u8) -> ?*u8 => p\nfunc f(xs: []*u8, i: u32) -> u8 {\n if let p = opt(xs[i]) { return p.* }\n return 0\n}')).toEqual([
       "runtime index on []*u8 requires 'if let' or '??'",
     ])
+  })
+})
+
+describe('from the Monkey Fist 0.8 idiom pass (#624)', () => {
+  const errs = (src: string) => checkModule(src).errors.map(e => e.message)
+  const unchecked = 'writing to an element of a slice needs its index checked: use if let on its address (&s[i])'
+
+  test('a write to an unchecked element of optionals says only that', () => {
+    expect(errs('export func f(s: []mut ?[]u8, i: u32) { s[i] = none }')).toEqual([unchecked])
+    expect(errs('export func f(s: []mut ?*u8, i: u32) { s[i] = none }')).toEqual([unchecked])
+    expect(errs('export func f(s: []mut ?[]u8, i: u32) { if let p = &s[i] { p.* = none } }')).toEqual([])
+  })
+
+  test('a copy takes elements whose bytes pass for the range\'s as they are', () => {
+    const copy = (range: string, source: string) => errs(`export memory\ntype Pt = (x: i32, y: i32)\nexport func f(p: [*]mut ${range}, s: []${source}) { p[0..s.len] = s }`)
+    expect(copy('?[]Pt', '[]Pt')).toEqual([])
+    expect(copy('?*Pt', '*Pt')).toEqual([])
+    expect(copy('*Pt', '*mut Pt')).toEqual([])
+    expect(copy('u8', 'u8#4')).toEqual([])
+    expect(copy('u32', 'u8')).toEqual(['cannot copy []u8 into a range of u32'])
+    expect(copy('[]Pt', '?[]Pt')).toEqual(['cannot copy []?[]Pt into a range of []Pt'])
   })
 })
