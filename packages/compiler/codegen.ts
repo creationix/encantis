@@ -2128,8 +2128,12 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
   // its parameter's type where the checker says (a pointer to an array to a
   // slice, a widening)
   const args = expr.args.map((arg) => (arg.value ? exprToWat(arg.value, ctx) : '')).filter(Boolean).join(' ')
+  // What the call leaves: the values of its type, as the checker typed this
+  // call, or of the results of the function a call the checker built names
+  const type = ctx.exprTypes.get(expr)
   const callee = ctx.symbols.get(funcName)
-  return callWat(watName, args, callee?.kind === 'func' ? callee.type.returns.flatMap((r) => typeToWasm(r.type)).length : undefined)
+  const results = type ? typeToWasm(type).length : callee?.kind === 'func' ? callee.type.returns.flatMap((r) => typeToWasm(r.type)).length : undefined
+  return callWat(watName, args, results)
 }
 
 // === Inline Functions ===

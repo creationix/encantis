@@ -1456,14 +1456,14 @@ class CheckContext {
   refuseInlineCycles(module: AST.Module): void {
     const bodies = new Map<CheckContext, Map<string, InlineBody>>()
     const bodiesOf = (ctx: CheckContext) => {
-      let known = bodies.get(ctx)
-      if (!known) bodies.set(ctx, (known = inlineBodies(ctx)))
+      const known = bodies.get(ctx) ?? inlineBodies(ctx)
+      bodies.set(ctx, known)
       return known
     }
     const calls = new Map<AST.FuncDecl, InlineCall[]>()
     const callsOf = (body: InlineBody) => {
-      let known = calls.get(body.decl)
-      if (!known) calls.set(body.decl, (known = inlineCallsOf(body, bodiesOf)))
+      const known = calls.get(body.decl) ?? inlineCallsOf(body, bodiesOf)
+      calls.set(body.decl, known)
       return known
     }
     for (const d of module.decls) {
