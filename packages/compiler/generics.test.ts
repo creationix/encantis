@@ -3088,7 +3088,8 @@ export func last(g: *G0(u8)) -> u8 => g.t`
       { offset: chain(1001).lastIndexOf('G0(u8)'), message: "generic types are nested more than 1000 deep in 'G0(u8)'" },
       { offset: chain(1001).indexOf('G0(u8)'), message: "generic types are nested more than 1000 deep in 'G0(u8)'" },
     ])
-  })
+    // (a long source: a slow runner needs more than the default 5 s, #607)
+  }, 30_000)
 
   test('a type that did not resolve says nothing more where it is pointed to, indexed or assigned', () => {
     const source = `${VEC}func a(v: *Vec(Vec)) -> u32 => v.len

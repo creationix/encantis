@@ -2203,7 +2203,10 @@ function crossing(name: string, callee: string, params: ResolvedType[], returns:
   const after = checked ? hostChecks(results, locals) : []
   if (before.length === 0 && after.length === 0) return null
   const call = `(call $${callee} ${flat.map((_, i) => `(local.get ${i})`).join(' ')})`
-  const out = after.length === 0 ? [call] : [
+  // One result is kept by the first check that reads it (local.tee), which
+  // is the first read of it in the check's folded text
+  const tee = wasm.length === 1 && after.length > 0 ? after[0].replace(`(local.get ${locals[0]})`, () => `(local.tee ${locals[0]} ${call})`) : null
+  const out = after.length === 0 ? [call] : tee && tee !== after[0] ? [tee, ...after.slice(1), `(local.get ${locals[0]})`] : [
     call,
     [...locals].reverse().map((l) => `(local.set ${l})`).join(' '),
     ...after,
@@ -4973,11 +4976,14 @@ function hostChecks(type: ResolvedType, names: string[], kinds: string[] = typeT
       const rest = names.slice(at + 1, at + 1 + slots.length)
       const restKinds = kinds.slice(at + 1, at + 1 + slots.length)
       // With --check-host its tag is one a variant has, and the payload of
-      // that variant is checked as any value is
+      // that variant is checked as any value is: the one variant's of an
+      // enum of one, with no compare, its tag being 0 once checked
       if (checkHost) out.push(trap(u.variants.length === 1 ? get(at) : `(i32.ge_u ${get(at)} (i32.const ${u.variants.length}))`))
       u.variants.forEach((v, k) => {
         const inner = hostChecks(RT.tuple((v.fields ?? []).map((f) => ({ ...f }))), rest, restKinds)
-        if (inner.length > 0) out.push(`(if (i32.eq ${get(at)} (i32.const ${k})) (then ${inner.join(' ')}))`)
+        if (inner.length === 0) return
+        if (checkHost && u.variants.length === 1) out.push(...inner)
+        else out.push(`(if (i32.eq ${get(at)} (i32.const ${k})) (then ${inner.join(' ')}))`)
       })
       at += 1 + slots.length
       return
@@ -5030,22 +5036,33 @@ let checkHost = false
 // u16 above its largest value, an i8 or i16 that is not its own sign
 // extension, a bool that is neither 0 nor 1, and a ranged integer at or
 // above its bound, a wide one compared word by word from the most
-// significant.
+// significant. Where the largest value is 0 (a u32#1) the value is the
+// test; the words of a wide one that must be 0 together are OR-ed and
+// compared once.
 function outOfType(u: RT.PrimitiveRT, get: (i: number) => string): string | null {
   if (u.name === 'i8' || u.name === 'i16') return `(i32.ne ${get(0)} (i32.extend${u.name.slice(1)}_s ${get(0)}))`
   const bits = u.name === 'bool' ? 1 : RT.isUnsigned(u) ? Number(u.name.slice(1)) : 0
   if (bits === 0) return null
   const largest = (u.max ?? 1n << BigInt(bits)) - 1n
-  if (bits <= 32) return largest < 0xFFFFFFFFn ? `(i32.gt_u ${get(0)} (i32.const ${largest}))` : null
+  if (bits <= 32) return largest === 0n ? get(0) : largest < 0xFFFFFFFFn ? `(i32.gt_u ${get(0)} (i32.const ${largest}))` : null
   const words = bits / 64
   const word = (j: number): bigint => (largest >> BigInt(64 * j)) & 0xFFFFFFFFFFFFFFFFn
   // Whether words j down to 0 are above the largest value's
   const above = (j: number): string | null => {
     const m = word(j)
     const v = get(j)
+    if (m === 0n) {
+      // Words j down to k are 0 in the largest value: any of them that is
+      // not is above it
+      let k = j
+      while (k > 0 && word(k - 1) === 0n) k--
+      const ored = Array.from({ length: j - k }, (_, i) => get(j - i)).reduceRight((acc, w) => `(i64.or ${w} ${acc})`, get(k))
+      const nonzero = `(i64.ne ${ored} (i64.const 0))`
+      const rest = k === 0 ? null : above(k - 1)
+      return rest ? `(i32.or ${nonzero} ${rest})` : nonzero
+    }
     if (j === 0) return m === 0xFFFFFFFFFFFFFFFFn ? null : `(i64.gt_u ${v} (i64.const ${m}))`
     const rest = above(j - 1)
-    if (m === 0n) return rest ? `(i32.or (i64.ne ${v} (i64.const 0)) ${rest})` : `(i64.ne ${v} (i64.const 0))`
     if (m === 0xFFFFFFFFFFFFFFFFn) return rest ? `(i32.and (i64.eq ${v} (i64.const ${m})) ${rest})` : null
     const over = `(i64.gt_u ${v} (i64.const ${m}))`
     return rest ? `(i32.or ${over} (i32.and (i64.eq ${v} (i64.const ${m})) ${rest}))` : over

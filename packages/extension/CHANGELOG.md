@@ -13,6 +13,10 @@
 - `K - x`, with `x` ranged below `N` and `K` at least `N - 1`, is a `#(K + 1)`: `s[31 - i]` in `for i in 32` needs no check (#590).
 - A narrow field of a struct written whole from an `i64` (`P(v to u8, …)`) is stored with `i64.store8` and its kin, a narrow load widened to 64 bits is one `i64.load8_u` and its kin, and an `i64` masked already is not masked again by `to u8` (#604).
 - `encantis compile --check-host` (and `wasm`, `lib`, `run`, `test`) checks that each value the host gives, an export's parameter or an import's result, is of its type, and traps where it isn't. Without it nothing changes.
+- `encantis run file.ents --help` gives `--help` to the program, as every argument after the file is, instead of printing the compiler's help (#617).
+- `encantis lib --check-host` says in the README and the FFI header which ranges the library checks, and records the flag in the command it was written by (#617).
+- `--check-host` checks are shorter: a `u32#1` is its own test, an enum of one variant checks its payload with no compare of its tag, and a `u128#N` or wider ORs the words that must be 0 and compares them once (#617). An imported function's one result that is checked where it comes in (a pointer, or any value with `--check-host`) is kept by a `local.tee`, two bytes fewer before binaryen.
+- `encantis wasm --size` without `-o` only measures, and no longer writes a `.wasm` beside the source (#622).
 
 ## 0.8.0
 
