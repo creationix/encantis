@@ -130,7 +130,7 @@ describe('zero cost: each instance is the function written by hand for its numbe
     ],
     [
       'ring',
-      '"Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -> type\n  "push" func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)',
+      '"Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -> type\n  "push" func push(comptime n: u32#2147483649, comptime T: type, r: *mut Ring(n, T), x: T)',
       'data mine = mut [0:u32; 4]\ndata r: *mut Ring(4, u32) = mut (0, 0, mine)\nexport func a(x: u32) { r.push(x) }\n',
       ['"push_4" func push_4(r: *mut R4, x: u32)',
         'type R4 = (head: u32#4, count: u32, items: *mut [4]u32)\nexport func push_4(r: *mut R4, x: u32) {\n  r.items[(r.head + r.count) % 4] = x\n  if r.count < 4 {\n    r.count += 1\n  } else {\n    r.head = (r.head + 1) % 4\n  }\n}\n',
@@ -216,8 +216,8 @@ describe('instances', () => {
   })
 
   test('the label of an error names the number', () => {
-    expect(errorsOf('func f(comptime n: u32, comptime T: type, x: T) -> u8 {\n  let b: u8 = n\n  return b\n}\nexport func g() -> u8 => f(300, u8, 1)')).toEqual([
-      'cannot assign int(300) to u8, in f(n = 300, T = u8)',
+    expect(errorsOf('func f(comptime n: u32, comptime T: type, x: T) -> u8 {\n  let a: [2]u8 = [1, 2]\n  return a[n]\n}\nexport func g() -> u8 => f(300, u8, 1)')).toEqual([
+      'index 300 out of bounds for [2]u8, in f(n = 300, T = u8)',
     ])
   })
 
@@ -568,4 +568,92 @@ describe('lengths and bounds in hand-written code', () => {
   test('[0x10]u8 is sixteen bytes', () => {
     expect(watOfSource('export func f(p: *[0x10]u8) -> u32 => p.len')).toContain('(i32.const 16)')
   })
+})
+
+// In an instance a value parameter is the typed literal of its number:
+// c(comptime n: T) given V is the function written with ((V):T) in place of n,
+// byte for byte, and refused where that one is (8.7).
+describe('a value parameter is its typed literal, written by hand', () => {
+  const TYPES: [string, bigint[]][] = [
+    ['u8', [0n, 1n, 255n]],
+    ['i8', [0n, 1n, 127n, -1n, -128n]],
+    ['u32', [0n, 1n, 4294967295n]],
+    ['i32', [0n, 1n, 2147483647n, -1n, -2147483648n]],
+    ['u64', [0n, 1n, 18446744073709551615n]],
+    ['i64', [0n, 1n, 9223372036854775807n, -1n, -9223372036854775808n]],
+  ]
+  // Each case: its other parameters, its result, and its body, with n
+  const CASES: [string, string, string][] = [
+    ...['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '<<<', '>>>'].flatMap((op): [string, string, string][] => [
+      ['x: T', 'T', `x ${op} n`],
+      ['x: T', 'T', `n ${op} x`],
+    ]),
+    ...['<<', '>>'].flatMap((op): [string, string, string][] => [
+      ['x: u32', 'u32', `x ${op} n`],
+      ['x: u8', 'T', `n ${op} x`],
+    ]),
+    ...['<', '<=', '>', '>=', '==', '!='].flatMap((op): [string, string, string][] => [
+      ['x: T', 'bool', `x ${op} n`],
+      ['x: T', 'bool', `n ${op} x`],
+      ['x: u64', 'bool', `x ${op} n`],
+      ['x: u64', 'bool', `n ${op} x`],
+    ]),
+    ['', 'T', 'n + 1'],
+    ['', 'T', 'n * 2 - 1'],
+    ['', 'T', '-n'],
+    ['', 'T', '~n'],
+    ['', 'T', 'clz(n)'],
+    ['', 'T', 'ctz(n)'],
+    ['', 'T', 'popcnt(n)'],
+    ['', 'T', '{\n  let k = n\n  return k\n}'],
+    ['', 'u64', 'n as u64'],
+    ['', 'i8', 'n as i8'],
+    ['', 'f64', 'n to f64'],
+    ['', 'u8', 'n'],
+    ['', 'u64', 'n'],
+    ['', 'u32', '{\n  let t: u32 = 0\n  for i in n { t += 1 }\n  return t\n}'],
+    ['p: [*]u8', '[*]u8', 'p + n'],
+    ['s: []u8', 'u8', 's[n] ?? 0'],
+  ]
+  const fn = (name: string, params: string, result: string, body: string) =>
+    `func ${name}(${params}) -> ${result} ${body.startsWith('{') ? body : `=> ${body}`}`
+  const call = (params: string) => params.split(',').map((p) => p.trim().split(':')[0]).filter(Boolean)
+  const refused = (source: string) => {
+    const parsed = parse(source)
+    return parsed.errors.length > 0 || typecheck(parsed.module as AST.Module).errors.length > 0
+  }
+
+  for (const [T, values] of TYPES) {
+    for (const V of values) {
+      test(`${T} = ${V}`, async () => {
+        const literal = `((${V}):${T})`
+        const generic: string[] = []
+        const byHand: string[] = []
+        const exports: string[] = []
+        const byHandExports: string[] = []
+        for (const [i, [params, result, body]] of CASES.entries()) {
+          const ps = params.replaceAll('T', T)
+          const r = result.replaceAll('T', T)
+          const args = call(ps)
+          const g = fn(`c${i}`, ['comptime n: ' + T, ps].filter(Boolean).join(', '), r, body)
+          const h = fn(`h${i}`, ps, r, body.replace(/\bn\b/g, literal))
+          const ex = `export func f${i}(${ps}) -> ${r} => c${i}(${[String(V), ...args].join(', ')})`
+          const exH = `export func f${i}(${ps}) -> ${r} => h${i}(${args.join(', ')})`
+          // Refused written by hand: refused as an instance too
+          if (refused(`export memory\n${h}\n${exH}`)) {
+            expect([g, refused(`export memory\n${g}\n${ex}`)]).toEqual([g, true])
+            continue
+          }
+          generic.push(g)
+          byHand.push(h)
+          exports.push(ex)
+          byHandExports.push(exH)
+        }
+        const [watG, watH] = [watOfSource(['export memory', ...generic, ...exports].join('\n')), watOfSource(['export memory', ...byHand, ...byHandExports].join('\n'))]
+        const [wasmG, wasmH] = [await wasmOfWat(watG), await wasmOfWat(watH)]
+        // Where they differ, the text says how, with the instances' names as the hand-written ones
+        if (!Buffer.from(wasmG).equals(Buffer.from(wasmH))) expect(watG.replace(/\$c(\d+)<[^>]*>/g, '$h$1')).toEqual(watH)
+      })
+    }
+  }
 })

@@ -531,9 +531,6 @@ export interface LiteralExpr extends BaseNode {
   // In an instance of a generic, the number a comptime value parameter of
   // this name was given, put where the name was read.
   param?: string
-  // The type that parameter is declared with: the number is a constant of
-  // that type, as `8:u32` is (8.7)
-  paramType?: Type
   mut?: boolean  // mutable data, skip deduplication in data section
   dataId?: number  // ID for data section lookup (survives def substitution cloning)
 }

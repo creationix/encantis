@@ -556,14 +556,14 @@ describe('expression codegen', () => {
     })
 
     test('a complement of a typed constant is computed in its type, as written', () => {
-      expect(funcWat('func f(x: u64) -> u64 => x & ~0xff:u64')).toContain('(i64.and (local.get $x) (i64.xor (i64.const 255) (i64.const -1)))')
+      expect(funcWat('func f(x: u64) -> u64 => x & ~0xff:u64')).toContain('(i64.and (local.get $x) (i64.const 18446744073709551360))')
       // an untyped one is its exact value: ~0xff is -256, which no u64 holds
       expect(funcWat('func f(x: i64) -> i64 => x & ~0xff')).toContain('(i64.and (local.get $x) (i64.const -256))')
     })
 
-    test('a constant with a fixed form is converted like a value', () => {
+    test('a constant with a fixed form is converted like a value, to the wider constant', () => {
       const wat = funcWat('func f(p: *[4]i32) -> i64 { let n: i64 = p.len\n return n }')
-      expect(wat).toContain('(local.set $n (i64.extend_i32_u (i32.const 4)))')
+      expect(wat).toContain('(local.set $n (i64.const 4))')
     })
   })
 
@@ -3909,7 +3909,7 @@ describe('builtin codegen', () => {
 
     test('a length, a u32 constant, is widened once', () => {
       expect(body('func f(x: i64, p: *[4]i32) -> i64 => max(x, p.len)'))
-        .toBe('(select (local.get $x) (i64.extend_i32_u (i32.const 4)) (i64.gt_s (local.get $x) (i64.extend_i32_u (i32.const 4))))')
+        .toBe('(select (local.get $x) (i64.const 4) (i64.gt_s (local.get $x) (i64.const 4)))')
       expect(body('func f(x: f64, p: *[4]i32) -> f64 => min(p.len to f64, x)')).toBe('(f64.min (f64.convert_i32_u (i32.const 4)) (local.get $x))')
       // A folded value widens as a constant.
       expect(body('func f(p: *[4]i32) -> i64 => abs(p.len)')).toBe('(i64.const 4)')

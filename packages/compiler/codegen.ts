@@ -3906,6 +3906,12 @@ function narrowToI64(expr: AST.Expr, type: ResolvedType, ctx: CodegenContext): s
 // in 64 bits and wrapped to its u8 result: widening it again is the count
 // itself, so `x >> ctz(x)` on a u64 stays two instructions.
 function extendToI64(wat: string, signed: boolean): string {
+  // A constant widened is the wider constant: 8:u32 where a u64 is wanted
+  const constant = /^\(i32\.const (-?\d+)\)$/.exec(wat)
+  if (constant) {
+    const n = BigInt(constant[1])
+    return `(i64.const ${signed ? BigInt.asIntN(32, n) : BigInt.asUintN(32, n)})`
+  }
   const count = /^\(i32\.wrap_i64 (\(i64\.(?:clz|ctz|popcnt) [\s\S]*\))\)$/.exec(wat)
   if (count && isSingleExpr(count[1])) return count[1]
   // A load is widened as it loads: an unsigned narrow one, which is not

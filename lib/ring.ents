@@ -26,7 +26,7 @@ export func Ring(comptime n: u32#2147483649, comptime T: type) -> type => (head:
 
 // Adds x after the newest element; when the ring is full, x takes the
 // oldest one's place.
-export func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T) {
+export func push(comptime n: u32#2147483649, comptime T: type, r: *mut Ring(n, T), x: T) {
   r.items[(r.head + r.count) % n] = x
   if r.count < n {
     r.count += 1
@@ -37,16 +37,16 @@ export func push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T) {
 
 // The i-th oldest element. An i at or past count is an element that was
 // pushed and has been replaced, or none at all (a zero of the allocation).
-export func oldest(comptime n: u32, comptime T: type, r: *Ring(n, T), i: u32#n) -> T => r.items[(r.head + i) % n]
+export func oldest(comptime n: u32#2147483649, comptime T: type, r: *Ring(n, T), i: u32#n) -> T => r.items[(r.head + i) % n]
 
 // The newest element. Traps when there is none.
-export func newest(comptime n: u32, comptime T: type, r: *Ring(n, T)) -> T {
+export func newest(comptime n: u32#2147483649, comptime T: type, r: *Ring(n, T)) -> T {
   assert r.count > 0
   return r.items[(r.head + r.count - 1) % n]
 }
 
 // Empties it.
-export func clear(comptime n: u32, comptime T: type, r: *mut Ring(n, T)) {
+export func clear(comptime n: u32#2147483649, comptime T: type, r: *mut Ring(n, T)) {
   r.head = 0
   r.count = 0
 }

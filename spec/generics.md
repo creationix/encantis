@@ -1366,10 +1366,13 @@ export func k(x: u32) -> u32 => d1(5, 3, x) + d2(2048, x) + d3(x) + sh(1, 2, x)
 ```errors
 unknown identifier 'nope'
 mismatched operands for '+': T and U
-'+' needs T to be int or float: declare comptime T: int or comptime T: float
+'+' cannot be applied to T and u32: a value of the type parameter T meets one of T or a constant
+'+' cannot be applied to T and i32: a value of the type parameter T meets one of T or a constant
 operand of '!' must be bool, not T
 cannot assign T to u32
 ```
+
+`n` is a `u32` constant in each instance ([8.7](../docs/encantis.md#inside-the-function)), so `x + n` adds a `u32` to a `T`, and `128 >> (n / 1024)` shifts an untyped `128` by a typed count, which makes it the `i32` it defaults to: neither depends on the number.
 
 A value parameter is a number also in a function parameter's type.
 
@@ -3751,7 +3754,7 @@ Substitution keeps a prefix minus outside the conversion. The conversion decides
 func neg(comptime n: i32) -> f32 => -n asbits f32
 func negative_zero(comptime n: i32) -> f32 => -n to f32
 func widen(comptime n: i32) -> i64 => -n as i64
-func annotated(comptime n: i32) -> u8 => -n:u8
+func annotated(comptime n: u8) -> u8 => -n:u8
 func literal(comptime n: i32) -> u32 => -1.5 within u32
 
 test "negate after converting" {
@@ -4135,7 +4138,7 @@ export func g(v: [4]u32) -> u32 => total(v)
 dynamic index on value type [4]u32 — use a pointer or slice for dynamic access, in total(n = 4)
 ```
 
-Recursion on a value that changes: with no compile-time `if`, each instance asks for the next, until a value its type refuses or the limit of nested instantiations.
+Recursion on a value that changes: with no compile-time `if`, each instance asks for the next, until the limit of nested instantiations. `e - 1` is `u32` arithmetic on the constant `0:u32` in `pow(e = 0)`, and wraps, as it does written by hand.
 
 ```ents
 func pow(comptime e: u32, x: u64) -> u64 => if e == 0 { 1 } else { x * pow(e - 1, x) }
@@ -4146,23 +4149,23 @@ export func g(x: u32) -> u32 => count(0, x)
 ```
 
 ```errors
-argument 1: cannot assign int(-1) to u32, in pow(e = 0)
+too many nested instantiations (64) while instantiating 'pow', in pow(e = 4294967236)
 too many nested instantiations (64) while instantiating 'count', in count(n = 63)
 ```
 
-The number put where it does not fit.
+The number used where it does not fit.
 
 ```ents
 func f(comptime n: u32) -> u8 {
-  let b: u8 = n
-  return b
+  let a: [2]u8 = [1, 2]
+  return a[n]
 }
 
 export func g() -> u8 => f(300)
 ```
 
 ```errors
-cannot assign int(300) to u8, in f(n = 300)
+index 300 out of bounds for [2]u8, in f(n = 300)
 ```
 
 An error a number makes in the body of a generic type is the application's, reported once for each, with the use it was required from: `Ring(0, u32)` and `Ring(0, u8)` are two. What is made of it says nothing more. A body that applies its type to numbers that grow is stopped at once: by the parameter's type here, or at 1000 levels.
