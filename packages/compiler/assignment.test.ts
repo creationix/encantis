@@ -139,15 +139,3 @@ test('a known trap leaves the Wasm of a value branch unchanged', async () => {
         (else (i32.const 2)))))`)
   expect(wasm).toEqual(original)
 })
-
-test('named results at the end of a block body fall through, with no return (#605)', async () => {
-  const source = 'export func two(n: u32) -> (a: u32, b: u32) {\n a = n\n b = n + 1\n}\nexport func early(n: u32) -> (a: u32) {\n a = 1\n return when n == 0\n a = 2\n}'
-  const wat = watOfSource(source)
-  expect(wat).toContain('(local.get $a) (local.get $b)\n  )')
-  expect(wat.match(/\(return\)/g)?.length).toBe(1)
-  expect(wat).not.toContain('(unreachable)')
-  const { instance } = await WebAssembly.instantiate(await wasmOfWat(wat), {})
-  expect((instance.exports.two as (n: number) => number[])(3)).toEqual([3, 4])
-  expect((instance.exports.early as (n: number) => number)(0)).toBe(1)
-  expect((instance.exports.early as (n: number) => number)(1)).toBe(2)
-})

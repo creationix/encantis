@@ -110,9 +110,6 @@ export interface CodegenContext {
   // What each exit of the function being emitted gives back after its own
   // results: the registers of the variables it writes (N25)
   writesBack?: string
-  // The return a block body ends with, unconditional: it falls off the end
-  // of the function with its values, with no return instruction (#605)
-  finalReturn?: AST.ReturnStmt
   // Reads at a bare return, before running any defers.
   resultGets?: string
   // What each function declaration or import is (TypeCheckResult.funcSyms),
@@ -4230,7 +4227,6 @@ function returnToWat(stmt: AST.ReturnStmt, ctx: CodegenContext): string {
   const run = `${deferred ? `${deferred} ` : ''}${writesBack}`
   const cond = stmt.when && exprToWat(stmt.when, ctx)
   const value = stmt.value ? `${exprToWat(stmt.value, ctx)} ` : ctx.resultGets ? `${ctx.resultGets} ` : ''
-  if (stmt === ctx.finalReturn) return `${value}${run}`.trimEnd()
   const exit = `${value}${run}(return)`
   return cond ? `(if ${cond} (then ${exit}))` : exit
 }
@@ -4701,21 +4697,14 @@ function funcToWatOnce(
     return true
   })
   const implicit = results.length && decl.body.kind === 'Block' && !blockTerminates(decl.body.stmts, ctx, 'assignment')
-  const last = decl.body.kind === 'Block' ? decl.body.stmts.at(-1) : undefined
-  ctx.finalReturn = last?.kind === 'ReturnStmt' && !last.when ? last : undefined
   const body = bodyToWat(decl.body, ctx, decl.body.kind === 'ArrowBody', implicit ? ctx.resultGets : '')
-  const fallsOff = !!ctx.finalReturn
-  ctx.finalReturn = undefined
   // A block with explicit returns cannot fall through. Tell the wasm validator,
   // which cannot tell that a loop without a break never falls through.
-  // A nested block with only captured writes can fall through, giving
-  // those variables at its end as a lifted function's return does.
+  // A nested block with only captured writes can fall through. Lower that
+  // exit like an explicit return of those variables in a lifted function.
   let epilogue = ctx.writesBack
   if (decl.body.kind === 'Block' && returnTypes.length > 0) {
-    // A body that ends with its values, a final return's or the named
-    // results', falls off the end with them, with no return (#605)
-    // (A function of only captured writes gives them at its end too.)
-    epilogue = fallsOff ? '' : implicit || !ownReturnTypes.length ? ctx.writesBack : '(unreachable)'
+    epilogue = ownReturnTypes.length && !implicit ? '(unreachable)' : `${ctx.writesBack} (return)\n  (unreachable)`
   }
 
   // What a host passes is checked where it comes in, in the function it

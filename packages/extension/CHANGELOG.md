@@ -9,7 +9,6 @@
 - An import whose signature differs from the export's is reported at each import that writes it, also a second import of the same function in one file (#595).
 - A fill of structs with `0` says the struct's zero to write: `fill value: cannot assign int(0) to P: a fill takes a P, such as (0, 0)` (#618).
 - A variable that may be unassigned is said once, at its first read, and a `let` of a named result's name, or a result named like a parameter, no longer adds `may be unassigned` (the `let` clash now says to assign the result, `q = …`). A nested function's capture says it is taken where the function is declared (#605).
-- Named results at the end of a block body fall through, two bytes fewer than `(return) (unreachable)` in an unoptimized build (#605).
 - Writing `none` to an unchecked element of a `[]mut ?[]T` says only that the index needs checking, with no second, wrong error about the element type (#624).
 - A range copy takes a source whose elements pass for the range's with the same bytes: `p[0..n] = ropes` copies `[]Pt`s into a range of `?[]Pt`s, one `memory.copy` (#624).
 - `0x41 + x - 10` that no longer fits a `u8` says to write the constant part first, `0x37 + x`, which keeps `x`'s range (#624).
