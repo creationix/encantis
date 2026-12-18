@@ -8281,9 +8281,9 @@ class CheckContext {
       const float = this.refusedAtFloat.get(ungrouped(refused))
       if (!float || otherType === RECOVERY || !MIXING_OPS.has(expr.op)) continue
       if (!(isLiteralType(otherType) || isNumeric(otherType))) continue
-      const before = this.errorsReported
+      // (and what it makes is the float, for the operands after it)
       this.coerce(other, otherType, float)
-      if (this.errorsReported > before && !COMPARISON_OPS.has(expr.op)) this.refusedAtFloat.set(expr, float)
+      if (!COMPARISON_OPS.has(expr.op)) this.refusedAtFloat.set(expr, float)
       return COMPARISON_OPS.has(expr.op) ? primitive('bool') : RECOVERY
     }
     if (leftType === RECOVERY || rightType === RECOVERY) {
@@ -8767,13 +8767,15 @@ class CheckContext {
       const type = this.exprTypes.get(operand)
       const ranged = type && unwrap(type)
       if (k1?.kind !== 'int' || k1.value < k2.value || ranged?.kind !== 'primitive' || ranged.max === undefined) continue
-      const limit = unsignedLimit(to)
+      // (the sum written has to fit what it is for, its range too)
+      const limit = to.max !== undefined ? BigInt(to.max) : unsignedLimit(to)
       const k = k1.value - k2.value
       if (limit !== null && k + BigInt(ranged.max) - 1n >= limit) return null
       const text = this.textOf(operand)
       const hex = /^0x/i.test(this.textOf(constant) ?? '')
       const shown = hex ? `0x${k.toString(16)}` : String(k)
-      return `: a range bounds a value from above only, so '-' drops it; write the constant part first, ${shown} + ${text && text.length <= 40 ? text : 'x'}`
+      const rest = text && text.length <= 40 && !text.includes('\n') ? asOperand(text) : null
+      return `: a range bounds a value from above only, so '-' drops it; write the constant part first, ${rest ? `${shown} + ${rest}` : `${shown} + the rest`}`
     }
     return null
   }
@@ -15109,6 +15111,21 @@ function namesDropped(type: ResolvedType, to: ResolvedType): ResolvedType {
   return { ...t, fields: t.fields.map((f, i) => ({ ...f, name: unnamed ? null : f.name, type: namesDropped(f.type, u.fields[i].type) })) }
 }
 
+// Written text as an operand of a binary operator: in parentheses unless a
+// name, a field or one group already
+function asOperand(text: string): string {
+  if (/^[\w.]+$/.test(text)) return text
+  if (text.startsWith('(') && text.endsWith(')')) {
+    let depth = 0
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === '(') depth++
+      else if (text[i] === ')' && --depth === 0 && i < text.length - 1) return `(${text})`
+    }
+    return text
+  }
+  return `(${text})`
+}
+
 // The article before a type's name, as it is read: an i32, a u32, an F
 function article(name: string): string {
   return /^[AEFHILMNORSX]\d*$|^[AEIOaeio]|^[if]\d/.test(name) ? 'an' : 'a'
@@ -15272,7 +15289,7 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
     if (typeEquals(f, t) && (op === 'as' || op === 'to')) return null
     const numbered = (x: ResolvedType) => (x.kind === 'param' ? classNumbers(x.class) !== null : x.kind === 'primitive' && !isBool(x))
     // A number of the class is no bool: what test is meant is the program's
-    if (f.kind === 'param' && numbered(f) && isBool(t)) return `${cannot}: compare it instead (${x} != ${f.class === 'float' ? '0.0' : '0'})`
+    if (f.kind === 'param' && numbered(f) && isBool(t)) return `${cannot}: compare it instead (${asOperand(x)} != ${f.class === 'float' ? '0.0' : '0'})`
     // A function type's value is an i32, as an address is
     const address = (x: ResolvedType) => x.kind === 'pointer' || x.kind === 'func'
     if ((numbered(f) || isBool(f) || address(f)) && (numbered(t) || address(t))) {
@@ -15327,6 +15344,7 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
     return `${cannot}: none is written none${t.kind === 'pointer' && isInteger(f) ? `, and an address is made a plain pointer, ${x} ${cast} ${typeToString(unwrapOptional(t))}` : ''}`
   }
   // A ?*T is no number: whether it is none is part of it
+  if (f.kind === 'pointer' && isOptional(f) && isBool(t)) return `${cannot}: compare it with none instead (${x} != none)`
   if (f.kind === 'pointer' && isOptional(f) && t.kind !== 'pointer') return `${cannot}: it may be none — resolve it with 'if let' or '??' first`
   if (!single(f) || !single(t)) {
     const same = !single(f) && !single(t) && typeAssignable(to, from) && sameRepresentation(f, t)
@@ -15345,7 +15363,10 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
   }
   // A bool is 0 or 1. Cutting a number down to its low bits doesn't make one
   // (256 isn't false), and which test is meant is for the program to say.
-  if (isBool(t) && !isBool(f)) return `${cannot}: compare it instead (${x} != ${isFloat(f) ? '0.0' : '0'})`
+  // (an address compares with 0 as the number it is)
+  const operand = asOperand(x)
+  if (isBool(t) && (f.kind === 'pointer' || f.kind === 'func')) return `${cannot}: compare its address instead ((${x} as u32) != 0)`
+  if (isBool(t) && !isBool(f)) return `${cannot}: compare it instead (${operand} != ${isFloat(f) ? '0.0' : '0'})`
   if (op === 'as' && valueConversion(f, t)) {
     // A function type occupies an i32, but cannot itself follow to.
     const fix = !written ? `write 'to' instead of 'as'${t.kind === 'func' ? ', to u32, then as the function type' : ''}`

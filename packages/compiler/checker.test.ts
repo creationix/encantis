@@ -5420,3 +5420,42 @@ describe('names drop (#624)', () => {
     expect(errs(`${types}func f(c: bool, e: Edge) -> Step => if c { step() } else { e }`)).toEqual(['cannot assign Edge to (dx: i32, dy: i32)'])
   })
 })
+
+// Each fix a message gives, written in, compiles
+describe('suggestions compile', () => {
+  const messages = (src: string) => {
+    const parsed = parse(src)
+    if (parsed.errors.length || !parsed.module) return parsed.errors.map(e => e.message)
+    return typecheck(parsed.module, { source: src }).errors.map(e => e.message)
+  }
+  const cases: [string, string, string, string][] = [
+    // source, what the message says, the suggestion, the source with it in
+    ['func f(x: u32) -> u8 => x:u32 as u8', 'a value takes one conversion', '((x):u32) as u8', 'func f(x: u32) -> u8 => ((x):u32) as u8'],
+    ['export memory\nfunc f(x: u64) -> [*]u8 => x to u32 as [*]u8', 'a value takes one conversion', '(x to u32) as [*]u8', 'export memory\nfunc f(x: u64) -> [*]u8 => (x to u32) as [*]u8'],
+    ['func f() -> u32 => 5.0e-2:f64 to u32', 'a value takes one conversion', '(5.0e-2:f64) to u32', 'func f() -> u32 => (5.0e-2:f64) to u32'],
+    ['func f(p: *u8) -> bool => p as bool', 'compare its address', '(p as u32) != 0', 'func f(p: *u8) -> bool => (p as u32) != 0'],
+    ['func f(p: ?*u8) -> bool => p as bool', 'compare it with none', 'p != none', 'func f(p: ?*u8) -> bool => p != none'],
+    ['func f(a: u32, b: u32) -> bool => (a & b) as bool', 'compare it instead', '(a & b) != 0', 'func f(a: u32, b: u32) -> bool => (a & b) != 0'],
+    ['func f(x: u32#6) -> u8 => x + 200 - 10', 'write the constant part first', '190 + x', 'func f(x: u32#6) -> u8 => 190 + x'],
+    ['type P = (x: i32, y: i32)\nfunc f(a: *mut P, a_x: i32) {\n  (a.x, a.y) = (a_x, 3)\n}', 'a pattern assigns variables only',
+      "'let (a_x2, a_y) = (a_x, 3)', then 'a.x = a_x2' and 'a.y = a_y'", 'type P = (x: i32, y: i32)\nfunc f(a: *mut P, a_x: i32) {\n  let (a_x2, a_y) = (a_x, 3)\n  a.x = a_x2\n  a.y = a_y\n}'],
+  ]
+  for (const [src, says, suggestion, fixed] of cases) {
+    test(suggestion, () => {
+      const got = messages(src)
+      expect(got.some(m => m.includes(says) && m.includes(suggestion))).toBe(true)
+      expect(messages(fixed)).toEqual([])
+    })
+  }
+
+  test('a constant part first that would not fit is not suggested', () => {
+    expect(messages('func f(x: u32#6) -> u8#10 => x + 200 - 10')).toEqual(['cannot assign u32 to u8#10'])
+  })
+
+  test('every operand of a mixed sum that has to change is named', () => {
+    expect(messages('func f(a: f64, b: i32, c: i32) -> f64 => a + b + a + c')).toEqual([
+      'an integer never becomes a float implicitly: write b to f64',
+      'an integer never becomes a float implicitly: write c to f64',
+    ])
+  })
+})

@@ -394,6 +394,27 @@ function withoutComments(source: string): string {
 // it is right: a name and its fields and indexes, with no space in it (p,
 // ps[i].next), followed by no other suffix, word or quote on its line;
 // null for anything else
+// The type written at the start of text, brackets and prefixes and all:
+// [*]u8, *[4]mut u8, ?[]Pt, u32#8, (u8, u8); null where none is
+function typeText(text: string): string | null {
+  let i = 0
+  for (;;) {
+    const prefix = /^(\?|\*|\[[^\]\n]*\]|mut\s+)/.exec(text.slice(i))
+    if (!prefix) break
+    i += prefix[0].length
+  }
+  if (text[i] === '(') {
+    let depth = 0
+    for (let j = i; j < text.length && text[j] !== '\n'; j++) {
+      if (text[j] === '(') depth++
+      else if (text[j] === ')' && --depth === 0) return text.slice(0, j + 1)
+    }
+    return null
+  }
+  const name = /^[A-Za-z_]\w*(#\w+|#\([^)\n]*\))?/.exec(text.slice(i))
+  return name ? text.slice(0, i + name[0].length) : null
+}
+
 function simpleOperand(code: string, from: number): string | null {
   const operand = /^([a-z_]\w*)(\.\w+|\[\w+\])*/.exec(code.slice(from))
   if (!operand || KEYWORD.test(operand[1])) return null
@@ -460,7 +481,7 @@ function placeBase(target: string): { base: string; accesses: string } {
 // Why a target that does not start with a name is no place, and what to
 // write: a pattern of places assigns variables only; a place reached
 // through a value is reached through a binding of it; a value alone is none.
-function placeProblem(target: string, op: string, value: string): string {
+function placeProblem(target: string, op: string, value: string, code = ''): string {
   const parts = listParts(target)
   if (parts && parts.length > 1) {
     const and = (texts: string[]) => texts.length < 3 ? texts.join(' and ') : `${texts.slice(0, -1).join(', ')} and ${texts.at(-1)}`
@@ -469,14 +490,15 @@ function placeProblem(target: string, op: string, value: string): string {
       const each = values?.length === parts.length ? `: ${and(parts.map((part, i) => `'${part} ${op}= ${values[i]}'`))}` : ''
       return `a tuple pattern takes only '=', and assigns variables only: apply '${op}=' to each place separately${each}`
     }
-    // A binding for each part, named by its path and apart from every name written
-    const written = new Set(`${target} ${value}`.match(/[a-z_]\w*/g) ?? [])
+    // A binding for each part, named by its path and apart from every name
+    // the source writes, which a let of it would declare again or hide
+    const written = new Set(`${code} ${target} ${value}`.match(/[A-Za-z_]\w*/g) ?? [])
     const names: string[] = []
     for (const part of parts) {
       let name = part.replace(/\W+/g, '_').replace(/^_+|_+$/g, '').toLowerCase() || 'v'
       if (/^\d/.test(name) || KEYWORD.test(name)) name = `v_${name}`
       const base = name
-      for (let n = 2; names.includes(name) || written.has(name) && name === part; n++) name = `${base}${n}`
+      for (let n = 2; names.includes(name) || written.has(name); n++) name = `${base}${n}`
       names.push(name)
     }
     return `a pattern assigns variables only, not fields or elements: write 'let (${names.join(', ')}) = ${value}', then ${and(parts.map((part, i) => `'${part} = ${names[i]}'`))}`
@@ -603,9 +625,15 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
   }
   // A conversion after a conversion or an annotation, x to u32 as u8: each
   // operand takes one, and the first goes in parentheses
-  const second = /^(as|to|asbits|within)\s+([^\s)\],;}]+)/.exec(here)
-  const first = second && /((?:[A-Za-z_]\w*|\d[\w.]*)(?:\.\w+|\[[^\]\n]*\])*(?:\s+(?:as|to|asbits|within)\s+[^\s(),;]+|:[^\s(),;]+))$/.exec(before)
-  if (second && first) return { sentence: `a value takes one conversion: write the first in parentheses, (${first[1]}) ${second[1]} ${second[2]}`, at: pos }
+  const second = /^(as|to|asbits|within)\s+/.exec(here)
+  const target = second && typeText(here.slice(second[0].length))
+  const first = second && /((?:[A-Za-z_]\w*|\d(?:[eE][+-]|[\w.])*)(?:\.\w+|\[[^\]\n]*\])*)(\s+(?:as|to|asbits|within)\s+[^\s(),;]+|\s*:\s*[^\s(),;]+)$/.exec(before)
+  if (second && target && first) {
+    // An annotated name in parentheses is a struct of a field of that
+    // name, (x:u32): the name goes in parentheses of its own, ((x):u32)
+    const value = /^[A-Za-z_]\w*$/.test(first[1]) && first[2].trimStart().startsWith(':') ? `(${first[1]})` : first[1]
+    return { sentence: `a value takes one conversion: write the first in parentheses, (${value}${first[2]}) ${second[1]} ${target}`, at: pos }
+  }
   if (second && /(\s(as|to|asbits|within)\s+[^\s(),;]+|:[^\s(),;]+)$/.test(before)) return { sentence: `a value takes one conversion: write the first in parentheses, (x to u32) as u8`, at: pos }
   // An import in a group names what it imports, "name" func name(...)
   const opened = opener(before)
@@ -670,7 +698,7 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
         return { sentence: `a tuple pattern takes only '=': apply '${compound}=' to each variable separately`, at }
       }
       if (grammar.match(target, 'PostfixExpr').succeeded() && grammar.match(target, 'LValue').failed()) {
-        return { sentence: placeProblem(target, compound, value), at }
+        return { sentence: placeProblem(target, compound, value, code), at }
       }
     }
   }
