@@ -16,6 +16,7 @@ export const GUIDE = [
   ['/learn/comptime.md', 'Comptime'],
   ['/learn/modules.md', 'Modules and the host'],
   ['/learn/testing.md', 'Testing and tools'],
+  ['/learn/wasm.md', 'Appendix: Encantis and wasm'],
 ]
 
 const article = document.querySelector('.doc > article')

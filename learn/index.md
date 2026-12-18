@@ -21,6 +21,8 @@ Each chapter builds on the last, and each example is a whole program you can pas
 8. [Modules and the host](modules.md): programs of several files, imports, exports, WASI and JavaScript.
 9. [Testing and tools](testing.md): tests, the formatter, the editor, and building for release.
 
+Appendix: [Encantis and wasm](wasm.md) maps each type, operator and statement to the WebAssembly instructions it compiles to, and each wasm instruction back to how you write it. Read it beside any chapter, or first if you already know wasm.
+
 The guide teaches. [The reference](../docs/encantis.md) is the complete, precise description of the language: every rule, with what's accepted, what's refused and what each construct compiles to. When the guide simplifies, the reference is right.
 
 Encantis is pre-1.0. The language still changes between releases, and the [devlog](../devlog/) says what changed and why.
