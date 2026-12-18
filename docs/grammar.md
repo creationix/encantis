@@ -41,7 +41,7 @@ Block comments do not nest. A line break is whitespace like any other, and a sta
 ### Identifiers
 
 ```ebnf
-ident      = ~keyword ~contextualConversion lowerStart identChar*
+ident      = ~keyword lowerStart identChar*
 typeIdent  = upperStart identChar*
 lowerStart = "a".."z"
 upperStart = "A".."Z"
@@ -69,7 +69,7 @@ keyword = ( "if" | "elif" | "else" | "while" | "for" | "in" | "loop" | "match"
           | "break" | "continue" | "return" | "when" | "defer"
           | "func" | "let" | "set" | "global" | "data" | "def" | "type" | "enum"
           | "import" | "export" | "memory" | "mut" | "extern"
-          | "as" | "asbits" | "true" | "false" | "none" | "sizeof" | "comptime" ) ~identChar
+          | "as" | "to" | "asbits" | "within" | "true" | "false" | "none" | "sizeof" | "comptime" ) ~identChar
 ```
 
 A keyword is not an identifier, though a longer name that starts with one is (`format`, `iffy`, `types`). `match` and `set` were removed from the language and stay reserved: a statement that starts with either is a syntax error that says what to write instead (reference 1.4). `comptime` is a keyword: it marks the compile-time parameters of a generic function or a generic type and cannot name a function, a variable or a parameter. `test` and `assert` are not reserved: each is a keyword only where it starts a test or an `assert` statement, and anywhere else it is a name.
@@ -761,8 +761,7 @@ UnaryExpr    = "-" UnaryExpr                  -- neg
              | "&" UnaryExpr                  -- ref
              | "mut" UnaryExpr                -- mut
              | CastExpr
-contextualConversion = ("to" | "within") &(space+ (upperStart | numberName ~identChar))
-conversion   = "as" | "asbits" | contextualConversion
+conversion   = "as" | "to" | "asbits" | "within"
 CastExpr     = PostfixExpr conversion Type   -- cast
              | PostfixExpr TypeAnnotation     -- annotation
              | PostfixExpr
@@ -780,7 +779,7 @@ Binary operators group from the left: `a - b - c` is `(a - b) - c`. Some consequ
 - `comptime` begins no expression.
 - The left side of `??` is a postfix expression (an index, a call, a member, a name, a parenthesized expression), and its right side is anything of level 2 or tighter: `xs[i] ?? 0 + 1` is `xs[i] ?? (0 + 1)`. `??` does not chain: `a ?? b ?? c` is a syntax error, so write `a ?? (b ?? c)`.
 - `!` binds more loosely than a comparison: `!a == b` is `!(a == b)`.
-- `as` and `asbits` are reserved. `to` and `within` are conversion keywords exactly when the next token is a numeric type name or a capitalised name. They are ordinary names in `to[i]` and `within(x)`. All four conversions take a type and cannot chain without parentheses, as in `(x to f32) asbits u32`.
+- Each conversion keyword takes a type. Chaining conversions requires parentheses, as in `(x to f32) asbits u32`.
 - A cast binds more tightly than a prefix operator: `-x as u32` is `-(x as u32)`, and `&p[1] as [*]u8` is `&(p[1] as [*]u8)`; write `(&p[1]) as [*]u8` for the address cast.
 - `x:u32.f()` reads `u32.f()` as the type, which is a syntax error: write `(x:u32).f()`.
 

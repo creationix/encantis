@@ -329,21 +329,21 @@ export function formatEncantis(source: string): string {
   }
 
   type TokKind = 'word' | 'num' | 'str' | 'op' | 'open' | 'close' | 'comma' | 'colon' | 'semi' | 'dot' | 'comment'
-  // gap: for a comment after code, the spaces written before it
-  interface Tok { kind: TokKind; text: string; gap?: number; conversion?: boolean; assertPosition?: number; operatorIndex?: number }
+  // gap: spaces before a comment, or whether a ( was separated from a name
+  interface Tok { kind: TokKind; text: string; gap?: number; assertPosition?: number; operatorIndex?: number }
 
   // Words a declared name follows; input, output and variant start the editor's labels
   const DECLARES = new Set(['let', 'def', 'data', 'global', 'comptime', 'input', 'output', 'variant'])
 
+  const CONVERSIONS = new Set(['as', 'to', 'asbits', 'within'])
   const KEYWORDS = new Set([
     'if', 'elif', 'else', 'while', 'for', 'in', 'loop', 'match',
     'break', 'continue', 'return', 'when',
     'func', 'let', 'set', 'global', 'data', 'def', 'type', 'enum', 'extern',
     'import', 'export', 'memory', 'mut',
-    'as', 'asbits', 'true', 'false', 'none', 'int', 'float', 'sizeof', 'comptime',
+    ...CONVERSIONS, 'true', 'false', 'none', 'int', 'float', 'sizeof', 'comptime',
   ])
 
-  const conversion = /\b(to|within)\b(?=\s+(?:[A-Z]|[iuf](?:8|16|32|64|128|256|512)\b))/y
   const FOUR_OPS = new Set(['<<<=', '>>>='])
   const THREE_OPS = new Set(['<<<', '>>>', '<<=', '>>='])
   const TWO_OPS = new Set(['==', '!=', '<=', '>=', '+=', '-=', '*=', '/=', '%=', '^=', '|=', '&=', '<<', '>>', '->', '=>', '??', '||', '&&', '.*'])
@@ -384,7 +384,7 @@ export function formatEncantis(source: string): string {
         tokens.push({ kind: 'str', text: line.slice(start, j) }); continue
       }
       if (line[j] === '(') {
-        tokens.push({ kind: 'open', text: '(' }); j++; continue
+        tokens.push({ kind: 'open', text: '(', gap: /\s/.test(line[j - 1] ?? '') ? 1 : 0 }); j++; continue
       }
       if (line[j] === '[') {
         const rest = line.slice(j + 1)
@@ -423,8 +423,7 @@ export function formatEncantis(source: string): string {
           else if (line[j] !== '(') while (j < line.length && /[a-zA-Z0-9_]/.test(line[j])) j++
         }
         const text = line.slice(start, j)
-        conversion.lastIndex = lineStart + start
-        tokens.push({ kind: 'word', text, conversion: conversion.test(source), assertPosition: text === 'assert' ? lineStart + start : undefined })
+        tokens.push({ kind: 'word', text, assertPosition: text === 'assert' ? lineStart + start : undefined })
         continue
       }
       // A number is a run of letters and digits: 0x1F, 0b101, 0o17, 0d1B, 42,
@@ -541,7 +540,7 @@ export function formatEncantis(source: string): string {
       // []mut u8), but a keyword after an index is spaced (a[i] as u8, p[..i] when)
       if (L.kind === 'close' && L.text === ']' && (R.kind === 'word' || (R.kind === 'open' && R.text === '['))) {
         // A name can also start a new statement after an index.
-        if (R.kind === 'word' && (R.conversion || (KEYWORDS.has(R.text) && R.text !== 'mut') || !closesTypeBrackets(tokens, k - 1))) {
+        if (R.kind === 'word' && ((KEYWORDS.has(R.text) && R.text !== 'mut') || !closesTypeBrackets(tokens, k - 1))) {
           result += ' ' + R.text
           continue
         }
@@ -560,9 +559,9 @@ export function formatEncantis(source: string): string {
 
       // word( — no space for function calls, space for keywords
       if (R.kind === 'open' && R.text === '(' && L.kind === 'word') {
-        // The name after to or within ends the conversion. A following
-        // parenthesis starts another statement, such as a tuple assignment.
-        if (previousCodeToken(tokens, k - 2)?.conversion) { result += ' ' + R.text; continue }
+        // A space separates the next statement from a cast to a named
+        // type. Without it, Count(a, b) is a generic type application.
+        if (R.gap && CONVERSIONS.has(previousCodeToken(tokens, k - 2)?.text ?? '')) { result += ' ' + R.text; continue }
         // sizeof(T) is written as a call
         if (KEYWORDS.has(L.text) && L.text !== 'sizeof') { result += ' ' + R.text; continue }
         result += R.text; continue

@@ -487,24 +487,23 @@ ${'  foo()\n'.repeat(300)}  return if n == 1 { 0 } else { n } + (assert -n)
   })
 })
 
-test('a conversion after an index is spaced, a function or local with its name is unchanged', () => {
-  const source = `func clamp(to: u32) -> u32 => to
-func f(bits: [3]f64) -> u32 => clamp(bits[0] to u32 + bits[1] within u32 + ((bits[2] asbits u64) to u32))
+test('conversions after an index are spaced, including a pointer target', () => {
+  const source = `func f(xs: [3]f64) -> u32 => xs[0] to u32 + xs[1] within u32 + ((xs[2] asbits u64) to u32)
+func address(xs: [3]u64) -> *u8 => xs[0] to *u8
 `
-  expect(formatEncantis(source.replaceAll('] ', ']'))).toBe(source)
+  expect(formatEncantis(source.replaceAll('] ', ']').replace('to *u8', 'to* u8'))).toBe(source)
 })
 
-test('a tuple assignment after a conversion starts a new statement', () => {
-  for (const cast of ['to Count', 'within Count', 'to T', 'within u32']) {
+test('a tuple assignment after a conversion stays separate from the type', () => {
+  for (const cast of ['as Count', 'to Count', 'within Count', 'asbits T', 'within u32']) {
     const source = `func f() { let n = x ${cast} (a, b) = (b, a) }\n`
     expect(formatEncantis(source)).toBe(source)
   }
+  const generic = 'func f() { let n = x to Count(u32) }\n'
+  expect(formatEncantis(generic)).toBe(generic)
 })
 
 test('a name after an index can start a statement on the same line', () => {
-  for (const next of ['to = next(to)', 'to[i] = x', 'bits(A)', 'within(x)', 'clamp(x, 0, 9)']) {
-    const source = `func f() { let n = x[i] ${next} }\n`
-    expect(formatEncantis(source)).toBe(source)
-  }
-  expect(formatEncantis('func f(){(from,to)=(to,from)}')).toBe('func f() { (from, to) = (to, from) }\n')
+  const source = 'func f() { let n = x[i] process(n) }\n'
+  expect(formatEncantis(source)).toBe(source)
 })

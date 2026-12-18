@@ -107,14 +107,14 @@ function synth() {
   addEventListener('keydown', wake)
   addEventListener('pointerdown', wake)
   addEventListener('pointerup', wake)
-  return (from, to, secs, volume, wave) => {
+  return (startHz, endHz, secs, volume, wave) => {
     if (!audio || audio.state !== 'running' || secs <= 0) return
     const t = audio.currentTime
     const osc = audio.createOscillator()
     const gain = audio.createGain()
     osc.type = wave
-    osc.frequency.setValueAtTime(Math.max(from, 1), t)
-    osc.frequency.exponentialRampToValueAtTime(Math.max(to, 1), t + secs)
+    osc.frequency.setValueAtTime(Math.max(startHz, 1), t)
+    osc.frequency.exponentialRampToValueAtTime(Math.max(endHz, 1), t + secs)
     gain.gain.setValueAtTime(Math.min(Math.max(volume, 0), 1), t)
     gain.gain.exponentialRampToValueAtTime(0.0001, t + secs)
     osc.connect(gain).connect(audio.destination)

@@ -1512,8 +1512,8 @@ func get(comptime T: type, a: Q, b: R, c: Ptr, d: Ptr2, e: *R, f: Box(u8), t: T)
   })
   test('edits a field reached through .*, parentheses or a field of a field', () => {
     const program = `type P = (n: u32, x: u32)
-type Q = (at: P, to: *P)
-func get(comptime T: type, p: *P, q: *Q, t: T) -> u32 => p.n + p.*.n + (p).n + (p.*).n + q.at.n + q.to.n + q.*.to.*.n
+type Q = (at: P, ptr: *P)
+func get(comptime T: type, p: *P, q: *Q, t: T) -> u32 => p.n + p.*.n + (p).n + (p.*).n + q.at.n + q.ptr.n + q.*.ptr.*.n
 `
     const { source, module, check } = setup(program)
     const field = program.indexOf('n: u32')

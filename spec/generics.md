@@ -101,7 +101,7 @@ func comptime(a: i32) -> i32 => a
 ```
 
 ```errors
-'comptime' is a keyword and can't name a function
+'comptime' is a keyword: choose another name
 ```
 
 ## Type arguments

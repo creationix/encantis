@@ -335,16 +335,14 @@ The type parameters of a generic function are type identifiers too: in `func lar
 
 ### 1.4 Reserved Keywords
 
-These words are reserved: none of them is a name, so none can name a variable, a parameter, a function or a field. One written where a name is declared is a syntax error that says so: `let data = 5` is `'data' is a keyword and can't name a variable`, and `func set(x: u32)` says `function`.
+A reserved word cannot name a variable, parameter, function or field. For example, `let to = 5` gives the error `'to' is a keyword: choose another name`.
 
 | Kind | Keywords |
 |------|----------|
 | Control flow | `if` `elif` `else` `while` `for` `in` `loop` `break` `continue` `return` `when` `defer` |
 | Declarations | `func` `let` `global` `def` `data` `type` `enum` `extern` `import` `export` `memory` `comptime` |
 | Removed, still reserved | `match` `set` |
-| Values and operators | `true` `false` `mut` `as` `asbits` `sizeof` |
-
-The [conversion](#explicit-casts) words `to` and `within` are keywords exactly when the next token is a numeric type name or a capitalised name, so they remain ordinary names in `to = next(to)`, `to[i]`, `within(x)` and `(from, to) = (to, from)`. `bits` and `clamp` are always ordinary names, as in `bits(x)` and `clamp(x, 0, 9)`.
+| Values and operators | `true` `false` `mut` `as` `to` `asbits` `within` `sizeof` |
 
 A keyword is a whole word: followed by a letter, a digit or `_` it is part of a longer name (`iffy`, `format`, `memory_size`). A name holds no `-`: `memory-size` is the keyword `memory`, a minus and `size`, a syntax error. `enum` declares an enum type ([2.9](#29-enum-types-algebraic-data-types)), and `extern` gives a struct C's layout in memory ([C Layout](#c-layout-extern)).
 
@@ -409,7 +407,7 @@ func total(data: []u8) -> u32 => data.len
 ```
 
 ```errors
-'data' is a keyword and can't name a parameter
+'data' is a keyword: choose another name
 ```
 
 ```ents
@@ -4162,7 +4160,7 @@ Use `to` to convert a value to a number or an integer to a pointer. It does what
 | Integer of at most 32 bits → narrower integer | `x as u8` or `x to u8` | Low bits, normalized where read with `i32.and`, `i32.extend8_s` or `i32.extend16_s` |
 | `bool` → integer | `b as u32` or `b to u32` | 0 or 1, extended if needed |
 | Pointer → integer or pointer, integer of at most 32 bits → pointer | `p as u32`, `n as *u8`, `p as *u32` | The address is a `u32`, extended for wider integers |
-| Integer wider than 32 bits → pointer | `big to Ptr` for `type Ptr = *u8`, or `(big to u32) as *u8` | `i32.wrap_i64` after dropping any higher limbs |
+| Integer wider than 32 bits → pointer | `big to *u8` | `i32.wrap_i64` after dropping any higher limbs |
 | 64-bit integer → integer of at most 32 bits | `big to u32`, `big to u8` | `i32.wrap_i64`, then the narrow view if needed |
 | Wide integer → fewer limbs | `big to u64` | `drop` high limbs, then wrap if needed |
 | Integer of at most 64 bits or `bool` → float | `n to f64` | `f32.convert_i32_s`, `f64.convert_i64_u` and their other widths and signs, rounded to nearest |
@@ -4175,24 +4173,21 @@ Where a range already fits, the implicit row applies first. A view adds no conve
 
 A primitive type, an alias for one and a type parameter have no constructor. Write `x to u32` for an `i64`, or `x as u32` for an `i32`. A capitalised name with arguments can be a [struct constructor](#struct-constructors).
 
-All four keywords apply to a postfix expression. `as` and `asbits` are reserved ([1.4](#14-reserved-keywords)). A second conversion, a postfix operator or an annotation needs parentheses, as in `(x to f32) asbits u32`, `(x as u32).double()` and `(0.1:f32) as f64`. A prefix operator applies to the result, so `-x to i32` means `-(x to i32)`. Every binary operator binds more loosely, so `n to f64 * y` means `(n to f64) * y`.
+All four [reserved keywords](#14-reserved-keywords) follow a postfix expression and take a type. A second conversion, a postfix operator or an annotation needs parentheses, as in `(x to f32) asbits u32`, `(x as u32).double()` and `(0.1:f32) as f64`. A prefix operator applies to the result, so `-x to i32` means `-(x to i32)`. Every binary operator binds more loosely, so `n to f64 * y` means `(n to f64) * y`.
 
 <!-- spec:begin compile -->
 
 ```ents
-func clamp(from: i32, to: i32) -> i32 => min(from, to)
 func wide(x: u8) -> u32 => x to u32
 func sign(x: i32) -> u32 => x to u32
-type Ptr = *u8
-func address(x: u64) -> Ptr => x to Ptr
-func word(bits: f32) -> u32 => bits asbits u32
+func address(x: u64) -> *u8 => x to *u8
+func word(x: f32) -> u32 => x asbits u32
 func signed(x: f64) -> i32 => x within i32
 func byte(big: u64) -> u8 => big to u8
 func low(n: u32) -> u8 => n as u8
 func product(a: u32, b: u32) -> u64 => a as u64 * b
 
 test "the four conversions" {
-  assert clamp(5, 3) == 3
   assert wide(255) == 255
   assert sign(-1) == 0xffffffff
   assert address(0x100000001) as u32 == 1
@@ -4222,7 +4217,7 @@ x as u32 on a u64 drops its high 32 bits: write x to u32
 x as f64 on an i32 changes the kind of number: write x to f64
 x as i32 on an f32 changes the kind of number: write x to i32
 x as f32 on an f64 rounds to f32: write x to f32
-x as *u8 on a u64 drops its high 32 bits: write (x to u32) as *u8
+x as *u8 on a u64 drops its high 32 bits: write x to *u8
 cannot cast f64 to u32 with asbits: asbits needs a float and an integer of the same width
 x within i8 on an f64 has no wasm instruction: saturate to 32 bits and narrow, (x within i32) as i8
 ```
@@ -4251,7 +4246,7 @@ A cast converts the value of its operand, so a numeric literal type must first f
 
 A numeric cast of a constant is computed when the program is compiled, with the value the run-time cast gives: `300 as u8` is the constant 44, `-1 as u32` is 4294967295. It is a constant wherever one is wanted: a global's initializer, a `def`'s value (`def four = 4 as u32`), a length (`*[4 as u32]u8`, and `*[300 as u8]u8` is a `*[44]u8`), a range bound (`u32#(4 as u32)`) and a comptime argument (`scaled(4 as u32, x)`, `Buf(8 as u32, u8)`). For a float literal type every truncated value must fit the target type. Thus `(-1.5) to u8` is an error. A concrete float follows the run-time conversion above, even when its value is known. Both `(300 to f32) to u8` and `(300.5:f64) to u8` give 44, and `floor(-1.5) to u8` traps at run time.
 
-A cast to a pointer yields an address. It ends constant evaluation, even when the address is cast back to a number. A wasm32 address has 32 bits. With `type Bytes = [*]u8`, `((4294967297:i64) to Bytes) as u64` is 1. Since `to` takes a type name, write `(x to u32) as [*]u8` when spelling out the pointer type.
+A cast to a pointer yields an address. It ends constant evaluation, even when the address is cast back to a number. A wasm32 address has 32 bits. For example, `((4294967297:i64) to [*]u8) as u64` is 1.
 
 <!-- spec:begin compile -->
 
@@ -10611,13 +10606,13 @@ export func red_part(c: Color) -> u8 => if let Red = c { 255 } elif let Rgb(r, _
 
 ```ents
 type Point = (x: f64, y: f64)
-type Segment = (from: Point, to: Point)
+type Segment = (a: Point, b: Point)
 
 func divmod(a: u32, b: u32) -> (q: u32, r: u32) => (a / b, a % b)
 
 func length2(s: Segment) -> f64 {
-  let (from:, to: end) = s           // by name: from, and to bound as end
-  let (x0, y0) = from                // by position
+  let (a:, b: end) = s               // by name: a, and b bound as end
+  let (x0, y0) = a                   // by position
   let (x:, y:) = end
   return (x - x0) * (x - x0) + (y - y0) * (y - y0)
 }
@@ -11075,13 +11070,13 @@ type Point = (x: f32, y: f32)
 
 export memory
 
-// The point of `points` nearest to `to`, and its squared distance
-export func nearest(points: []Point, to: Point) -> (index: u32, dist: f32) {
+// The point of `points` nearest to `target`, and its squared distance
+export func nearest(points: []Point, target: Point) -> (index: u32, dist: f32) {
   let index: u32 = 0
   let dist: f32 = 3.4e38
   for i, p in points {
-    let dx = p.x - to.x
-    let dy = p.y - to.y
+    let dx = p.x - target.x
+    let dy = p.y - target.y
     let d = dx * dx + dy * dy
     if d < dist {
       index = i

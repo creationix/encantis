@@ -67,8 +67,8 @@ func text(x: f32, y: f32, size: f32, centre: bool, color: u32, s: []u8) {
 }
 
 // Waves: 0 sine, 1 square, 2 triangle, 3 sawtooth.
-func sound(from: f32, to: f32, secs: f32, volume: f32, wave: u32) {
-  emit(op_sound, from, to, secs, volume, 0, wave, 0)
+func sound(start_hz: f32, end_hz: f32, secs: f32, volume: f32, wave: u32) {
+  emit(op_sound, start_hz, end_hz, secs, volume, 0, wave, 0)
 }
 
 // The decimal digits of n, in the frame's text arena, or an empty slice

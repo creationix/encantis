@@ -169,12 +169,12 @@ test "an if operand is typed branch by branch" {
 
 def limit = 5
 
-func within(x: i64) -> i64 => max(-limit, min(x, limit))
+func clamp(x: i64) -> i64 => max(-limit, min(x, limit))
 
 test "a negated constant operand leaves the constant as it is" {
-  assert within(100) == 5
-  assert within(-100) == -5
-  assert within(3) == 3
+  assert clamp(100) == 5
+  assert clamp(-100) == -5
+  assert clamp(3) == 3
   assert limit == 5
 }
 

@@ -65,7 +65,7 @@ import { complete, signatureHelp } from './complete';
 import { bindingShown, inlayHints } from './hints';
 import { applyRename, planRename, type RenamePlan, refusedName } from './rename';
 import { payloadFieldNamed, rename, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
-import { literalAt, nameAfter, pieces } from './scan';
+import { literalAt, nameAfter, pieceAt, pieces } from './scan';
 import { typeToString } from '@encantis/compiler/types';
 
 
@@ -927,12 +927,8 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       const wordStartPos = offsetToPosition(text, wordInfo.start);
       const key = `${wordStartPos.line}:${wordStartPos.character}`;
       const conversion = CONVERSIONS.get(word);
-      if (conversion) {
-        let operator = false;
-        walkModule(cached.module, { visitCastExpr: expr => {
-          if (expr.opSpan.start === wordInfo.start) operator = true;
-        } });
-        if (operator) return { contents: { kind: MarkupKind.Markdown, value: conversion }, range: makeHoverRange(wordStartPos, word.length) };
+      if (conversion && !pieceAt(text, wordInfo.start)) {
+        return { contents: { kind: MarkupKind.Markdown, value: conversion }, range: makeHoverRange(wordStartPos, word.length) };
       }
       const hint = meta.hints[key];
 

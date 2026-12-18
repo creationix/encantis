@@ -370,7 +370,7 @@ function missingValue(source: string, pos: number): { sentence: string; at: numb
 }
 
 // The words that are no names (the grammar's keyword rule)
-const KEYWORD_LIST = 'if|elif|else|while|for|in|loop|match|break|continue|return|when|defer|func|let|set|global|data|def|type|enum|import|export|memory|mut|extern|as|asbits|true|false|none|sizeof|comptime'
+const KEYWORD_LIST = 'if|elif|else|while|for|in|loop|match|break|continue|return|when|defer|func|let|set|global|data|def|type|enum|import|export|memory|mut|extern|as|to|asbits|within|true|false|none|sizeof|comptime'
 const KEYWORDS = new RegExp(`^(${KEYWORD_LIST})(?!\\w)`)
 const KEYWORD = new RegExp(`^(${KEYWORD_LIST})$`)
 // The classes a type parameter can have, which a capitalised word after
@@ -507,11 +507,15 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     const reads = iff && address ? `, then '${ref[1]}.*' reads or writes what it points to` : ''
     return { sentence: `a binding takes no &: ${write}${reads}`, at: pos }
   }
-  // A keyword as a name: let data = ..., func set(...), (data: []u8)
-  const keyword = KEYWORDS.exec(here)
-  if (keyword) {
-    const thing = declaredThing(before)
-    if (thing && /^\w+\s*[:=(,)]|^\w+\s+in(?!\w)/.test(here)) return { sentence: `'${keyword[1]}' is a keyword and can't name a ${thing}`, at: pos }
+  // A keyword used as a name, including a field or a comptime parameter.
+  // In a declaration, "func set()" names a function even though the
+  // statement "set ..." has its own diagnostic.
+  const keyword = KEYWORDS.exec(here)?.[1]
+  if (keyword && /^\w+\s*(?:[:=(,).\[\]}]|in\b|$)/.test(here)) {
+    const name = declaredThing(before) || before.endsWith('.') || /\bcomptime$/.test(before)
+    if (name || (expected.includes('not a keyword') && !removedForm(source, pos) && !unsupportedFunctionSyntax(source, pos, expected))) {
+      return { sentence: `'${keyword}' is a keyword: choose another name`, at: pos }
+    }
   }
   // A capitalised name where a name is declared: let N = 5, (N: u32), for X in xs
   const upper = /^([A-Z]\w*)(\s*[:=,)]|\s+in(?!\w))/.exec(here)

@@ -502,35 +502,24 @@ describe('parser', () => {
   })
 
   describe('conversion keywords', () => {
-    test('asbits is reserved, bits is an ordinary name', () => {
-      expect(parse('x asbits u64', { startRule: 'Expr' }).module).toMatchObject({ kind: 'CastExpr', op: 'asbits' })
-      expect(parse('func asbits() {}').errors[0]?.message).toContain("'asbits' is a keyword")
-      expect(parse('func bits(asbits_x: u32) -> u32 => asbits_x').errors).toEqual([])
-      expect(parse('x bits u64', { startRule: 'Expr' }).errors).not.toHaveLength(0)
-    })
-
-    test('a numeric type or a capitalised name makes the preceding word a conversion', () => {
-      for (const op of ['to', 'within']) {
-        for (const target of ['i8', 'u16', 'i32', 'u64', 'u128', 'u256', 'u512', 'f32', 'f64', 'Count', 'T', 'u32#8']) {
+    test('all four are reserved and take a type', () => {
+      for (const op of ['as', 'to', 'asbits', 'within']) {
+        for (const source of [`func ${op}() {}`, `func f() { let ${op} = 1 }`, `type P = (${op}: u32)`, `func f() { p.${op} }`]) {
+          expect(parse(source).errors[0]?.shortMessage).toBe(`'${op}' is a keyword: choose another name`)
+        }
+        for (const target of ['i8', 'u64', 'f32', 'Count', 'T', 'u32#8', 'bool', '*u8', '[*]mut u8', '[]u32', '(T)']) {
           const result = parse(`x ${op} ${target}`, { startRule: 'Expr' })
           expect(result.errors).toEqual([])
           expect(result.module).toMatchObject({ kind: 'CastExpr', op })
         }
-        for (const target of ['bool', 'u32s', 'f32_x', '(T)', '*u8', '[]u32']) {
-          expect(parse(`x ${op} ${target}`, { startRule: 'Expr' }).errors).not.toHaveLength(0)
-        }
       }
-      expect(parse('x clamp i32', { startRule: 'Expr' }).errors).not.toHaveLength(0)
     })
 
-    test('ordinary names can begin the next statement on the same line', () => {
-      for (const statement of ['to = next(to)', 'to[i] = x', 'bits(x)', 'bits(A)', 'within(i32)', 'clamp(x, 0, 9)']) {
-        const result = parse(`func f() { let n = x ${statement} }`)
-        expect(result.errors).toEqual([])
-        const body = (result.module?.decls[0] as FuncDecl).body
-        expect(body.kind === 'Block' && body.stmts.length).toBe(2)
+    test('bits and clamp are ordinary names', () => {
+      expect(parse('func clamp(bits: u32) -> u32 => bits').errors).toEqual([])
+      for (const name of ['bits', 'clamp']) {
+        expect(parse(`x ${name} u32`, { startRule: 'Expr' }).errors).not.toHaveLength(0)
       }
-      expect(parse('func f() { (from, to) = (to, from) }').errors).toEqual([])
     })
   })
 
@@ -882,10 +871,10 @@ describe('mistakes from other languages', () => {
     ['a capitalised part of a pattern', 'func f() {\n  let (a, Rest) = (1, 2)\n}', upper('Rest', 'variable', 'rest'), 'Line 2, col 11:'],
     ['a capitalised parameter', 'func f(a: u32, BufLen: u32) -> u32 => a', upper('BufLen', 'parameter', 'buf_len'), 'Line 1, col 16:'],
     ['a capitalised field', 'type P = (X: u32, y: u32)', upper('X', 'field', 'x'), 'Line 1, col 11:'],
-    ['a keyword as a variable', 'func f() -> u32 {\n  let data = 5\n  return data\n}', "'data' is a keyword and can't name a variable", 'Line 2, col 7:'],
-    ['a keyword as a loop variable', 'func f(xs: []u8) {\n  for i, data in xs {}\n}', "'data' is a keyword and can't name a variable", 'Line 2, col 10:'],
-    ['a keyword as a parameter', 'func f(n: u32, data: []u8) -> u32 => n', "'data' is a keyword and can't name a parameter", 'Line 1, col 16:'],
-    ['a keyword as a function', 'func set(x: u32) -> u32 => x', "'set' is a keyword and can't name a function", 'Line 1, col 6:'],
+    ['a keyword as a variable', 'func f() -> u32 {\n  let data = 5\n  return data\n}', "'data' is a keyword: choose another name", 'Line 2, col 7:'],
+    ['a keyword as a loop variable', 'func f(xs: []u8) {\n  for i, data in xs {}\n}', "'data' is a keyword: choose another name", 'Line 2, col 10:'],
+    ['a keyword as a parameter', 'func f(n: u32, data: []u8) -> u32 => n', "'data' is a keyword: choose another name", 'Line 1, col 16:'],
+    ['a keyword as a function', 'func set(x: u32) -> u32 => x', "'set' is a keyword: choose another name", 'Line 1, col 6:'],
     ['*p = v', 'func f(p: *mut u32, v: u32) {\n  *p = v\n}', "'*p' is no dereference: write 'p.*'", 'Line 2, col 3:'],
     ['x = *p', 'func f(p: *u32) -> u32 {\n  let x = *p\n  return x\n}', "'*p' is no dereference: write 'p.*'", 'Line 2, col 11:'],
     ['*p in an argument', 'func g(x: u32) -> u32 => x\nfunc f(p: *u32) -> u32 => g(*p)', "'*p' is no dereference: write 'p.*'", 'Line 2, col 29:'],

@@ -199,8 +199,7 @@ export function complete(text: string, offset: number, current: Source | null, p
     seen.add(entry.label);
     items.push(entry);
   };
-  // Here a name cannot follow the previous operand. Prefer the keyword
-  // even when a local or function of the same name is in scope.
+  // Prioritize conversion keywords after an operand.
   const previous = /([\w]+|[)\]}'"]|\.\*)\s+$/.exec(text.slice(0, start))?.[1];
   if (previous && (!KEYWORDS.has(previous) || ['true', 'false', 'none'].includes(previous))) {
     for (const [label, documentation] of CONVERSIONS) add({ label, kind: CompletionItemKind.Keyword, documentation, sortText: `0${label}` });

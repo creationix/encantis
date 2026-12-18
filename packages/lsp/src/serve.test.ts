@@ -1211,13 +1211,11 @@ test "u" {
   })
 })
 
-test('hover distinguishes conversions from names in the same function', () => {
-  const source = 'func f(bits: u32, within: f32) -> f64 => (bits asbits f32) as f64 + (within within u32) to f64'
+test('hover explains all four conversion keywords', () => {
+  const source = 'func f(raw: u32, x: f32) -> f64 => (raw asbits f32) as f64 + (x within u32) to f64'
   const hover = hoverIn(source)
-  expect(hover(source.indexOf('bits asbits'))).toContain('bits: u32')
   expect(hover(source.indexOf('asbits f32'))).toContain('Reinterpret')
   expect(hover(source.indexOf('as f64'))).toContain('Widen')
-  expect(hover(source.indexOf('within within'))).toContain('within: f32')
   expect(hover(source.indexOf('within u32'))).toContain('saturate')
   expect(hover(source.indexOf('to f64'))).toContain('Convert')
 })

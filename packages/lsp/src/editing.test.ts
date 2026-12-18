@@ -261,7 +261,9 @@ func f() -> u32 => light(Hsl(l: 3, h: 1, s: 2)) + pick(Red)
     expect(await refused(def, def.indexOf('scale ='), 'k')).toContain("'k' is already declared: a parameter cannot reuse the name of a def")
     // Two locals of a name in one scope
     expect(await refused(SHAPES, SHAPES.indexOf('w * h'), 'h')).toContain("'h' is already declared")
-    expect(await refused(SHAPES, SHAPES.indexOf('w * h'), 'loop')).toBe("'loop' is a keyword")
+    for (const word of ['loop', 'to', 'within', 'asbits']) {
+      expect(await refused(SHAPES, SHAPES.indexOf('w * h'), word)).toBe(`'${word}' is a keyword: choose another name`)
+    }
     expect(await refused(SHAPES, SHAPES.indexOf('w * h'), 'min')).toBe("'min' is a builtin")
     expect(await refused(SHAPES, SHAPES.indexOf('w * h'), 'u32')).toBe("'u32' is a type")
     expect(await refused(SHAPES, SHAPES.indexOf('Point ='), 'point')).toContain("is not a type's name")
@@ -1096,14 +1098,13 @@ describe('completion', () => {
     return { labels: items.map((i) => i.label), items, signature }
   }
 
-  test('conversion keywords are offered after an operand and contextual names remain available', async () => {
+  test('conversion keywords are offered everywhere and documented after an operand', async () => {
     const { items } = await complete(SHAPES.replace('  return w * h', '  return w |'))
     for (const label of ['as', 'to', 'asbits', 'within']) {
       expect(items.find(item => item.label === label)?.documentation).toBeTruthy()
     }
     const { labels } = await complete(SHAPES.replace('  return w * h', '  return |'))
-    expect(labels).toContain('asbits')
-    for (const name of ['to', 'bits', 'within']) expect(labels).not.toContain(name)
+    for (const label of ['as', 'to', 'asbits', 'within']) expect(labels).toContain(label)
   })
 
   test('names in a function being written: its own first, then the module, builtins, types and keywords', async () => {

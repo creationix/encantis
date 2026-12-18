@@ -15064,7 +15064,6 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, x
   const source = typeToString(from)
   const target = typeToString(to)
   const cannot = `cannot cast ${source} to ${target}`
-  // A capitalised name after to can also name a pointer.
   if (op === 'to' && !isNumeric(t) && t.kind !== 'pointer' && !(t.kind === 'param' && classNumbers(t.class))) {
     return `the target of 'to' must be a number or pointer type, got ${target}`
   }
@@ -15111,8 +15110,8 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, x
   }
   // No number is an optional: none is written none (reference 2.5)
   if (isOptional(t) && f.kind !== 'pointer' && f.kind !== 'slice') {
-    const address = valueConversion(f, t) ? `(${x} to u32)` : x
-    return `${cannot}: none is written none${t.kind === 'pointer' ? `, and an address is made a plain pointer, ${address} as ${typeToString(unwrapOptional(t))}` : ''}`
+    const cast = valueConversion(f, t) ? 'to' : 'as'
+    return `${cannot}: none is written none${t.kind === 'pointer' && isInteger(f) ? `, and an address is made a plain pointer, ${x} ${cast} ${typeToString(unwrapOptional(t))}` : ''}`
   }
   // A ?*T is no number: whether it is none is part of it
   if (f.kind === 'pointer' && isOptional(f) && t.kind !== 'pointer') return `${cannot}: it may be none — resolve it with 'if let' or '??' first`
@@ -15133,7 +15132,7 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, x
   if (isBool(t) && !isBool(f)) return `${cannot}: compare it instead (x != ${isFloat(f) ? '0.0' : '0'})`
   if (op === 'as' && valueConversion(f, t)) {
     // A function type occupies an i32, but cannot itself follow to.
-    const fix = t.kind === 'func' || (t.kind === 'pointer' && !/^[A-Z]/.test(writtenTarget))
+    const fix = t.kind === 'func'
       ? `(${x} to u32) as ${writtenTarget}`
       : `${x} to ${writtenTarget}`
     const why = isInteger(f) && !isFloat(t)

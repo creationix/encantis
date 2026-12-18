@@ -402,9 +402,7 @@ Encantis {
             | CastExpr
 
   // Cast and Annotation
-  // The next token alone distinguishes a conversion from an ordinary name.
-  contextualConversion = ("to" | "within") &(space+ (upperStart | numberName ~identChar))
-  conversion = as | asbits | contextualConversion
+  conversion = as | to | asbits | within
   CastExpr = PostfixExpr conversion Type   -- cast
            | PostfixExpr TypeAnnotation  -- annotation
            | PostfixExpr
@@ -581,7 +579,7 @@ Encantis {
   // ============================================================================
 
   // Identifiers
-  ident = ~keyword ~contextualConversion lowerStart identChar*
+  ident = ~keyword lowerStart identChar*
 
   // Type identifiers: must start with uppercase (e.g., Foo, Point, Color)
   typeIdent = upperStart identChar*
@@ -603,7 +601,7 @@ Encantis {
            | break | continue | return | when | defer
            | func | let | set | global | data | def | type | enum
            | import | export | memory | mut | extern
-           | as | asbits | true | false | none | sizeof | comptime) ~identChar
+           | conversion | true | false | none | sizeof | comptime) ~identChar
 
   if = "if" ~identChar
   elif = "elif" ~identChar
@@ -632,7 +630,9 @@ Encantis {
   mut = "mut" ~identChar
   extern = "extern" ~identChar
   as = "as" ~identChar
+  to = "to" ~identChar
   asbits = "asbits" ~identChar
+  within = "within" ~identChar
   true = "true" ~identChar
   false = "false" ~identChar
   none = "none" ~identChar

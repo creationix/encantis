@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Breaking: conversions are four keywords by what they compile to: `as` (free: widening, sign changes, narrowing within 32 bits, pointer views), `to` (value conversion, including a free one, wrap to an integer or pointer, int ↔ float, trapping float → int or f64 → f32), `asbits` (reinterpret) and `within` (saturating float → int).
+- Breaking: `to`, `within` and `asbits` are new reserved words. The four conversion keywords are `as` (free: widening, sign changes, narrowing within 32 bits, pointer views), `to` (value conversion, including a free one, wrap to an integer or pointer, int ↔ float, trapping float → int or f64 → f32), `asbits` (reinterpret) and `within` (saturating float → int).
 - Breaking: integers never become floats implicitly. Write a float literal (`0.0`) or convert the integer explicitly (`n to f32` or `n to f64`).
 - Breaking: the `num` class is removed. A type parameter that is added or divided is `comptime T: int` or `comptime T: float`, and takes that kind's literals without a cast (`let s: T = 0` for `int`, `let s: T = 0.0` for `float`). `num` is an ordinary name. `v0.7.0` still has it.
 - `clz`, `ctz` and `popcnt` take a value of a type parameter of class `int`.
