@@ -217,6 +217,12 @@ function partPattern(name: ohm.Node): AST.PartPattern {
   return name.sourceString === '_' ? { kind: 'wildcard' } : { kind: 'binding', name: name.sourceString, span: span(name) }
 }
 
+// The label an optional name gives, or null
+function labelOf(name: ohm.IterationNode): AST.Label | null {
+  const node = name.children[0]
+  return node ? { name: node.sourceString, span: span(node) } : null
+}
+
 // Helper to get first child if present
 function first<T>(iter: ohm.IterationNode): T | null {
   return iter.children[0]?.toAST() ?? null
@@ -1176,12 +1182,22 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.ForBinding
   },
 
-  LoopStmt(_loop, body) {
+  LoopStmt(_loop, name, body) {
     return {
       kind: 'LoopStmt',
+      label: labelOf(name),
       body: body.toAST(),
       span: span(this),
     } as AST.LoopStmt
+  },
+
+  DoStmt(_do, name, body) {
+    return {
+      kind: 'DoStmt',
+      label: labelOf(name),
+      body: body.toAST(),
+      span: span(this),
+    } as AST.DoStmt
   },
 
   ReturnStmt(_return, exprOpt, whenOpt) {
@@ -1201,17 +1217,19 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.DeferStmt
   },
 
-  BreakStmt(_break, whenOpt) {
+  BreakStmt(_break, name, whenOpt) {
     return {
       kind: 'BreakStmt',
+      label: labelOf(name),
       when: first(whenOpt),
       span: span(this),
     } as AST.BreakStmt
   },
 
-  ContinueStmt(_continue, whenOpt) {
+  ContinueStmt(_continue, name, whenOpt) {
     return {
       kind: 'ContinueStmt',
+      label: labelOf(name),
       when: first(whenOpt),
       span: span(this),
     } as AST.ContinueStmt

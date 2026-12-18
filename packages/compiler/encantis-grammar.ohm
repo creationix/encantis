@@ -248,6 +248,7 @@ Encantis {
             | WhileStmt
             | ForStmt
             | LoopStmt
+            | DoStmt
             | ReturnStmt
             | BreakStmt
             | ContinueStmt
@@ -279,13 +280,19 @@ Encantis {
   ForBinding = bindingName "," "&"? bindingName  -- withIndex
              | "&"? bindingName                  -- valueOnly
 
-  LoopStmt = loop Block
+  // A label names a loop or a do for break and continue (reference 5.2)
+  LoopStmt = loop ident? Block
+
+  // do name { } is wasm's (block $name): break leaves it
+  DoStmt = do ident? Block
 
   ReturnStmt = return Expr? WhenClause?
 
-  BreakStmt = break WhenClause?
+  // The label of a break or continue is on its line: a name on the next one
+  // starts the next statement.
+  BreakStmt = break (~#(nameOnNextLine) ident)? WhenClause?
 
-  ContinueStmt = continue WhenClause?
+  ContinueStmt = continue (~#(nameOnNextLine) ident)? WhenClause?
 
   // defer f(x): runs the call when the enclosing block exits, newest first,
   // on every path out (falling off the end, break, continue, return). What
@@ -596,7 +603,7 @@ Encantis {
   binaryDigit = "0" | "1"
 
   // Keywords
-  keyword = (if | elif | else | while | for | in | loop | match
+  keyword = (if | elif | else | while | for | in | loop | do | match
            | break | continue | return | when | defer
            | func | let | set | global | data | def | type | enum
            | import | export | memory | mut | extern
@@ -609,6 +616,7 @@ Encantis {
   for = "for" ~identChar
   in = "in" ~identChar
   loop = "loop" ~identChar
+  do = "do" ~identChar
   match = "match" ~identChar
   break = "break" ~identChar
   continue = "continue" ~identChar
@@ -641,6 +649,8 @@ Encantis {
   // Spaces and comments that hold a line break, and then a (: a line break
   // of its own, or one in a block comment
   parenOnNextLine = (" " | "\t" | lineComment | oneLineComment)* ("\n" | "\r" | blockComment) space* "("
+  // A name that starts the next line, after spaces and comments
+  nameOnNextLine = (" " | "\t" | lineComment | oneLineComment)* ("\n" | "\r" | blockComment) space* identChar
   oneLineComment = "/*" (~"*/" ~"\n" ~"\r" any)* "*/"
 
   // Comments

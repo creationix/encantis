@@ -55,9 +55,9 @@ export interface CodegenContext {
   dataSectionSize?: number
   // When true, asserts call $__assert_fail with source offset
   testMode?: boolean
-  // The nearest loop starts before its header, outside all blocks it owns.
   deferFrames?: { defers: AST.Expr[] }[]
-  loop?: { depth: number; iterable?: { breaks: boolean; continues: boolean } }
+  // The loops and dos open around the code being emitted, innermost last
+  targets?: BranchTarget[]
   // Calls the checker resolved to something else: the written call → what
   // to compile in its place (see TypeCheckResult.calls)
   calls: Map<AST.CallExpr, AST.CallExpr | AST.TupleExpr>
@@ -186,6 +186,35 @@ function funcsByPlace(checkResult: TypeCheckResult): Map<number, CheckSymbol> {
 // before it: the text of a function must not change with unrelated code.
 // Within one function the two are equally unique.
 const scratchId = (offset: number): number => offset % INSTANCE_STRIDE
+
+// A loop or do that a break or continue can go to: the labels a branch to
+// its end and to its head go to, and the defer frames open where it starts.
+// A loop starts before its header, outside all blocks it owns.
+interface BranchTarget {
+  kind: 'loop' | 'do'
+  name: string | null
+  breakTo: string
+  continueTo: string | null
+  depth: number
+  iterable?: { breaks: boolean; continues: boolean }
+}
+
+// A label the user names is $name, the name it has, and its loop's end
+// $name.break: a dot is in no name, so neither is any other label. Its code
+// is emitted with a stand-in for it, which is then replaced by $name, or by
+// $name.do or $name.loop where that code has a label $name of its own (the
+// $next of a for), which would hide the user's.
+let labelStandIns = 0
+function namedLabel(name: string, kind: 'do' | 'loop'): { standIn: string; finish: (code: string) => string } {
+  const standIn = `\u0001${labelStandIns++}\u0001`
+  return {
+    standIn,
+    finish: (code) => {
+      const own = new RegExp(`\\((?:block|loop|if) \\$${name}(?=[\\s)])`).test(code)
+      return code.split(standIn).join(own ? `$${name}.${kind}` : `$${name}`)
+    },
+  }
+}
 
 // === Type Mapping ===
 
@@ -3849,22 +3878,40 @@ export function stmtToWat(stmt: AST.Statement, ctx: CodegenContext): string {
       return ''
     case 'WhileStmt':
     case 'LoopStmt':
-    case 'ForStmt': {
-      const outer = ctx.loop
-      ctx.loop = { depth: ctx.deferFrames?.length ?? 0 }
+    case 'ForStmt':
+    case 'DoStmt': {
+      // A do is wasm's block; break leaves it. Unnamed, its label is $do,
+      // as an unnamed loop's are $break and $continue: an unnamed break goes
+      // to the innermost of them, which hides any of the same name outside.
+      const label = stmt.kind === 'LoopStmt' || stmt.kind === 'DoStmt' ? stmt.label : null
+      const kind = stmt.kind === 'DoStmt' ? 'do' : 'loop'
+      const named = label ? namedLabel(label.name, kind) : null
+      const target: BranchTarget = {
+        kind,
+        name: label?.name ?? null,
+        breakTo: named ? (kind === 'do' ? named.standIn : `${named.standIn}.break`) : kind === 'do' ? '$do' : '$break',
+        continueTo: kind === 'do' ? null : named ? named.standIn : '$continue',
+        depth: ctx.deferFrames?.length ?? 0,
+      }
+      ctx.targets ??= []
+      ctx.targets.push(target)
       try {
-        if (stmt.kind === 'WhileStmt') return whileToWat(stmt, ctx)
-        if (stmt.kind === 'LoopStmt') return loopToWat(stmt, ctx)
-        const code = forToWat(stmt, ctx)
-        return ctx.loop.iterable?.breaks ? `(block $break ${code})` : code
+        let code: string
+        if (stmt.kind === 'WhileStmt') code = whileToWat(stmt, ctx)
+        else if (stmt.kind === 'LoopStmt') code = loopToWat(stmt, target, ctx)
+        else if (stmt.kind === 'DoStmt') code = `(block ${target.breakTo}\n  ${bodyToWat(stmt.body, ctx)}\n)`
+        else {
+          code = forToWat(stmt, ctx)
+          if (target.iterable?.breaks) code = `(block $break ${code})`
+        }
+        return named ? named.finish(code) : code
       } finally {
-        ctx.loop = outer
+        ctx.targets.pop()
       }
     }
     case 'BreakStmt':
-      return breakToWat(stmt, ctx)
     case 'ContinueStmt':
-      return continueToWat(stmt, ctx)
+      return branchToWat(stmt, ctx)
     case 'AssertStmt':
       if (ctx.testMode) {
         return `(if (i32.eqz ${exprToWat(stmt.expr, ctx)}) (then (call $__assert_fail (i32.const ${stmt.span.start})) (unreachable)))`
@@ -3903,11 +3950,16 @@ function deferredToWat(ctx: CodegenContext, count: number): string {
   return out.join('\n')
 }
 
-// A break or continue unwinds only blocks opened inside its loop.
-function framesToLoop(ctx: CodegenContext, branch: 'breaks' | 'continues'): number {
-  if (!ctx.loop) throw new Error('branch outside a loop')
-  if (ctx.loop.iterable) ctx.loop.iterable[branch] = true
-  return (ctx.deferFrames?.length ?? 0) - ctx.loop.depth
+// The loop or do a break or continue goes to (as the checker's checkBranch
+// finds it). It unwinds only blocks opened inside that loop or do.
+function branchTarget(stmt: AST.BreakStmt | AST.ContinueStmt, ctx: CodegenContext): { label: string; frames: number } {
+  const name = stmt.label?.name
+  const breaks = stmt.kind === 'BreakStmt'
+  const target = ctx.targets?.findLast((t) => (name ? t.name === name : breaks || t.kind === 'loop'))
+  const label = target && (breaks ? target.breakTo : target.continueTo)
+  if (!target || !label) throw new Error('branch outside a loop')
+  if (target.iterable) target.iterable[breaks ? 'breaks' : 'continues'] = true
+  return { label, frames: (ctx.deferFrames?.length ?? 0) - target.depth }
 }
 
 // The local.set / drop sequence that unpacks a tuple value on the stack into a
@@ -4168,13 +4220,13 @@ function whileToWat(stmt: AST.WhileStmt, ctx: CodegenContext): string {
   )`
 }
 
-function loopToWat(stmt: AST.LoopStmt, ctx: CodegenContext): string {
+function loopToWat(stmt: AST.LoopStmt, target: BranchTarget, ctx: CodegenContext): string {
   const body = bodyToWat(stmt.body, ctx)
 
-  return `(block $break
-    (loop $continue
+  return `(block ${target.breakTo}
+    (loop ${target.continueTo}
       ${body}
-      (br $continue)
+      (br ${target.continueTo})
     )
   )`
 }
@@ -4270,7 +4322,7 @@ function forToWat(stmt: AST.ForStmt, ctx: CodegenContext): string {
   // A branch in the iterable leaves this for or retries its evaluation.
   // Ordinary iterables need neither extra label. Nested loops record
   // their branches in their own scope.
-  const scope = ctx.loop
+  const scope = ctx.targets?.at(-1)
   if (!scope || !iterType) throw new Error('for loop without scope or iterable type')
   scope.iterable = { breaks: false, continues: false }
   const value = exprToWat(stmt.iterable, ctx)
@@ -4437,22 +4489,14 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
 )`
 }
 
-function breakToWat(stmt: AST.BreakStmt, ctx: CodegenContext): string {
-  const deferred = deferredToWat(ctx, framesToLoop(ctx, 'breaks'))
+function branchToWat(stmt: AST.BreakStmt | AST.ContinueStmt, ctx: CodegenContext): string {
+  const { label, frames } = branchTarget(stmt, ctx)
+  const deferred = deferredToWat(ctx, frames)
   if (stmt.when) {
     const cond = exprToWat(stmt.when, ctx)
-    return deferred ? `(if ${cond} (then ${deferred} (br $break)))` : `(br_if $break ${cond})`
+    return deferred ? `(if ${cond} (then ${deferred} (br ${label})))` : `(br_if ${label} ${cond})`
   }
-  return deferred ? `${deferred} (br $break)` : '(br $break)'
-}
-
-function continueToWat(stmt: AST.ContinueStmt, ctx: CodegenContext): string {
-  const deferred = deferredToWat(ctx, framesToLoop(ctx, 'continues'))
-  if (stmt.when) {
-    const cond = exprToWat(stmt.when, ctx)
-    return deferred ? `(if ${cond} (then ${deferred} (br $continue)))` : `(br_if $continue ${cond})`
-  }
-  return deferred ? `${deferred} (br $continue)` : '(br $continue)'
+  return deferred ? `${deferred} (br ${label})` : `(br ${label})`
 }
 
 // === Body/Block Codegen ===
@@ -4994,7 +5038,7 @@ function collectLocals(
       visitExpr(stmt.condition)
       visitBody(stmt.body)
     }
-    if (stmt.kind === 'LoopStmt') {
+    if (stmt.kind === 'LoopStmt' || stmt.kind === 'DoStmt') {
       visitBody(stmt.body)
     }
     if (stmt.kind === 'ForStmt') {

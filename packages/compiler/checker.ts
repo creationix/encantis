@@ -2,7 +2,7 @@
 // Produces a TypeCheckResult with concrete types attached to all AST nodes
 
 import type * as AST from './ast'
-import { argValue, partBinding, ungroupedType, walkExpr } from './ast'
+import { argValue, partBinding, ungroupedType, walkExpr, walkFuncBody } from './ast'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import { posix } from 'path'
 import { BUILTIN_NAMES, f32Of, nanBitsAt } from './utils'
@@ -381,6 +381,12 @@ export interface NestedCall extends CaptureSets {
 
 // A function being checked: a function of the module, an instance, a test's
 // function, a function of a test, or a nested function
+// A loop or do around a statement, which a break or continue can go to
+interface BranchTarget {
+  kind: 'loop' | 'do'
+  label: AST.Label | null
+}
+
 interface FuncFrame {
   kind: 'func' | 'test' | 'nested'
   // As messages name it: 'f' or test "name"
@@ -1238,11 +1244,14 @@ class CheckContext {
   private namedResults: string[] = []
   // Several results are filled in order, except by a literal with names.
   resultsInOrder: ResolvedType | null = null
-  // Loops open around the statement being checked, and the depth at the
-  // innermost enclosing defer (null outside one). A deferred expression can't
-  // return, or break or continue a loop outside it.
-  loopDepth = 0
-  deferLoopDepth: number | null = null
+  // The loops and dos open around the statement being checked, innermost
+  // last, and how many were open at the innermost enclosing defer (null
+  // outside one). A deferred expression can't return, or break or continue
+  // a loop or do outside it. A nested function starts with none open: the
+  // labels of the functions around it are only named in a message.
+  targets: BranchTarget[] = []
+  deferTargets: number | null = null
+  outerLabels: string[] = []
 
   // Cache for resolved type aliases
   typeCache = new Map<string, ResolvedType>()
@@ -4498,14 +4507,16 @@ class CheckContext {
     }
     // A nested function is a function of its own: what is open around it
     // is not open in it (N25, N26). The narrowings stay (N18).
-    const prevLoop = this.loopDepth
-    const prevDefer = this.deferLoopDepth
+    const prevTargets = this.targets
+    const prevOuterLabels = this.outerLabels
+    const prevDefer = this.deferTargets
     const prevResults = this.resultsInOrder
     const prevIfLet = this.insideIfLetCondition
     const prevWriting = this.writingTo
     if (nested) {
-      this.loopDepth = 0
-      this.deferLoopDepth = null
+      this.outerLabels = [...prevOuterLabels, ...prevTargets.flatMap((t) => (t.label ? [t.label.name] : []))]
+      this.targets = []
+      this.deferTargets = null
       this.resultsInOrder = null
       this.insideIfLetCondition = false
       this.writingTo = null
@@ -4513,8 +4524,9 @@ class CheckContext {
     try {
       this.inFrame(frame, nested !== null, () => this.checkFuncBodyIn(decl, inst, nested !== null))
     } finally {
-      this.loopDepth = prevLoop
-      this.deferLoopDepth = prevDefer
+      this.targets = prevTargets
+      this.outerLabels = prevOuterLabels
+      this.deferTargets = prevDefer
       this.resultsInOrder = prevResults
       this.insideIfLetCondition = prevIfLet
       this.writingTo = prevWriting
@@ -4638,11 +4650,48 @@ class CheckContext {
   // valueUsed: the statement is the last of a block whose value something takes.
   checkStmt(stmt: AST.Statement, valueUsed = false): void {
     const loop = stmt.kind === 'WhileStmt' || stmt.kind === 'LoopStmt' || stmt.kind === 'ForStmt'
-    if (loop) this.loopDepth++
+    const target = loop || stmt.kind === 'DoStmt'
+    if (target) {
+      const label = stmt.kind === 'LoopStmt' || stmt.kind === 'DoStmt' ? stmt.label : null
+      // Labels are a namespace of their own: one names one of the loops and
+      // dos around a branch, so two around it are never named alike.
+      if (label && this.targets.some((t) => t.label?.name === label.name)) {
+        this.error(label.span.start, `'${label.name}' already names a do or loop around this one: give this one another name`)
+      }
+      this.targets.push({ kind: loop ? 'loop' : 'do', label })
+    }
     try {
       this.checkStatement(stmt, valueUsed)
     } finally {
-      if (loop) this.loopDepth--
+      if (target) this.targets.pop()
+    }
+  }
+
+  // The loop or do a break or continue goes to, with any error it has: a
+  // named one goes to the loop or do of that name, an unnamed break leaves
+  // the innermost loop or do, and an unnamed continue goes to the head of the
+  // innermost loop, past any do, which has no head.
+  private checkBranch(stmt: AST.BreakStmt | AST.ContinueStmt): void {
+    const what = stmt.kind === 'BreakStmt' ? 'break' : 'continue'
+    const label = stmt.label
+    const at = this.targets.findLastIndex((t) =>
+      label ? t.label?.name === label.name : what === 'break' || t.kind === 'loop')
+    if (at < 0) {
+      if (label && !this.outerLabels.includes(label.name)) {
+        this.error(label.span.start, `'${label.name}' names no do block or loop around this ${what}`)
+      } else if (this.frame?.kind === 'nested') {
+        // A nested function's loops and dos are its own (N26).
+        this.error(stmt.span.start, `cannot ${what} out of a nested function`)
+      } else if (what === 'break') {
+        this.error(stmt.span.start, `cannot break outside a loop or do`)
+      } else {
+        const hint = this.targets.length ? `: a do has no head to continue to, and break leaves it` : ''
+        this.error(stmt.span.start, `cannot continue outside a loop${hint}`)
+      }
+    } else if (what === 'continue' && this.targets[at].kind === 'do') {
+      this.error(label!.span.start, `'${label!.name}' is a do, which has no head to continue to: break ${label!.name} leaves it, and continue goes to the head of a loop`)
+    } else if (this.deferTargets !== null && at < this.deferTargets) {
+      this.error(stmt.span.start, `cannot ${what} out of a deferred expression`)
     }
   }
 
@@ -4668,8 +4717,8 @@ class CheckContext {
         else this.defaultOperand(stmt.expr)
         break
       case 'DeferStmt': {
-        const prev = this.deferLoopDepth
-        this.deferLoopDepth = this.loopDepth
+        const prev = this.deferTargets
+        this.deferTargets = this.targets.length
         this.deferDepth++
         try {
           // What is deferred is a call: an expression that only computes a
@@ -4687,13 +4736,13 @@ class CheckContext {
             this.error(stmt.expr.span.start, `defer takes a call of a function: ${exprText(deferred.callee) ?? 'this'}(...) makes a value, which nothing would take`)
           }
         } finally {
-          this.deferLoopDepth = prev
+          this.deferTargets = prev
           this.deferDepth--
         }
         break
       }
       case 'ReturnStmt':
-        if (this.deferLoopDepth !== null) {
+        if (this.deferTargets !== null) {
           this.error(stmt.span.start, `cannot return from inside a deferred expression`)
         }
         if (stmt.value) {
@@ -4808,6 +4857,7 @@ class CheckContext {
         this.checkBody(stmt.body)
         break
       case 'LoopStmt':
+      case 'DoStmt':
         this.checkBody(stmt.body)
         break
       case 'ForStmt': {
@@ -4899,19 +4949,10 @@ class CheckContext {
         break
       }
       case 'BreakStmt':
-      case 'ContinueStmt': {
-        const what = stmt.kind === 'BreakStmt' ? 'break' : 'continue'
-        // A nested function's loops are its own (N26).
-        if (this.loopDepth === 0 && this.frame?.kind === 'nested') {
-          this.error(stmt.span.start, `cannot ${what} out of a nested function`)
-        } else if (this.loopDepth === 0) {
-          this.error(stmt.span.start, `cannot ${what} outside a loop`)
-        } else if (this.deferLoopDepth !== null && this.loopDepth <= this.deferLoopDepth) {
-          this.error(stmt.span.start, `cannot ${what} out of a deferred expression`)
-        }
+      case 'ContinueStmt':
+        this.checkBranch(stmt)
         if (stmt.when) this.checkCondition(stmt.when)
         break
-      }
     }
   }
 
@@ -6309,6 +6350,7 @@ class CheckContext {
             block(stmt.body, n)
             return
           case 'LoopStmt':
+          case 'DoStmt':
             block(stmt.body, n)
             return
           case 'DeferStmt':
@@ -15862,7 +15904,7 @@ function ownNamesOf(
 
 // The kinds of statement, which a test's body holds among its declarations
 const STATEMENT_KINDS: ReadonlySet<string> = new Set<AST.Statement['kind']>([
-  'LetStmt', 'PatternAssign', 'WhileStmt', 'ForStmt', 'LoopStmt', 'ReturnStmt', 'BreakStmt',
+  'LetStmt', 'PatternAssign', 'WhileStmt', 'ForStmt', 'LoopStmt', 'DoStmt', 'ReturnStmt', 'BreakStmt',
   'DeferStmt', 'ContinueStmt', 'AssertStmt', 'AssignmentStmt', 'ExpressionStmt',
 ])
 
@@ -16461,9 +16503,19 @@ function joinPaths(a: Pending, b: Pending): Pending {
   return a
 }
 
+// A loop or do the walk is in: the paths its breaks leave it on, the defers
+// open where it starts, and what still needed a value there
+interface FlowTarget {
+  kind: 'loop' | 'do'
+  label: string | null
+  breaks: Pending
+  depth: number
+  entry: Set<string>
+}
+
 class Flow {
   private pending: Pending
-  private loop?: { breaks: Pending; depth: number; entry: Set<string> }
+  private targets: FlowTarget[] = []
   private defers: AST.Expr[] = []
   private reported = new Set<number>()
 
@@ -16544,12 +16596,17 @@ class Flow {
             if (stmt.value) this.expr(stmt.value)
             else this.returnResults(stmt.span.start)
             if (this.mode === 'assignment') this.unwind(0)
-          } else if (this.loop) {
-            this.unwind(this.loop.depth)
-            if (stmt.kind === 'BreakStmt' && this.pending) {
-              // Names declared inside the loop end here.
-              for (const name of this.pending) if (!this.loop.entry.has(name)) this.pending.delete(name)
-              this.loop.breaks = joinPaths(this.loop.breaks, this.pending)
+          } else {
+            const target = this.targetOf(stmt)
+            if (target) {
+              this.unwind(target.depth)
+              // A break goes on after the loop or do it leaves, a
+              // continue to the loop's head, which the first pass covers.
+              if (stmt.kind === 'BreakStmt' && this.pending) {
+                // Names declared inside the loop or do end here.
+                for (const name of this.pending) if (!target.entry.has(name)) this.pending.delete(name)
+                target.breaks = joinPaths(target.breaks, this.pending)
+              }
             }
           }
           this.pending = skipped
@@ -16557,11 +16614,14 @@ class Flow {
         }
         case 'LoopStmt':
         case 'WhileStmt':
-        case 'ForStmt': {
+        case 'ForStmt':
+        case 'DoStmt': {
           // The loop owns its header too. Only a false condition or a
           // completed iterable can skip the body. A break can leave either.
-          const outer = this.loop
-          this.loop = { entry: new Set(this.pending), depth: this.defers.length, breaks: null }
+          // A do is left at its end and by its breaks.
+          const label = stmt.kind === 'LoopStmt' || stmt.kind === 'DoStmt' ? stmt.label?.name ?? null : null
+          const target: FlowTarget = { kind: stmt.kind === 'DoStmt' ? 'do' : 'loop', label, entry: new Set(this.pending), depth: this.defers.length, breaks: null }
+          this.targets.push(target)
           let skipped: Pending = null
           if (stmt.kind === 'WhileStmt') skipped = this.condition(stmt.condition)
           if (stmt.kind === 'ForStmt') {
@@ -16569,10 +16629,14 @@ class Flow {
             skipped = this.fork()
           }
           // Each later iteration has at least the assignments of the
-          // first one. A let inside starts afresh on every pass.
-          if (this.pending && (this.mode === 'assignment' || stmt.kind === 'LoopStmt')) this.block(stmt.body.stmts)
-          this.pending = joinPaths(skipped, this.loop.breaks)
-          this.loop = outer
+          // first one. A let inside starts afresh on every pass. Where
+          // only termination is asked, a while or for is ended by its
+          // condition or iterable, so its body is walked for the breaks it
+          // has to a loop or do outside it.
+          if (this.pending && (this.mode === 'assignment' || stmt.kind === 'LoopStmt' || stmt.kind === 'DoStmt' || branchesOut(stmt.body))) this.block(stmt.body.stmts)
+          if (stmt.kind === 'DoStmt') skipped = this.pending
+          this.pending = joinPaths(skipped, target.breaks)
+          this.targets.pop()
           break
         }
         case 'ExpressionStmt':
@@ -16627,6 +16691,16 @@ class Flow {
       this.defers.length = depth
     }
     for (const name of locals) this.pending?.delete(name)
+  }
+
+  // The loop or do a break or continue goes to (see checkBranch)
+  private targetOf(stmt: AST.BreakStmt | AST.ContinueStmt): FlowTarget | undefined {
+    const label = stmt.label?.name
+    for (let i = this.targets.length - 1; i >= 0; i--) {
+      const t = this.targets[i]
+      if (label ? t.label === label : stmt.kind === 'BreakStmt' || t.kind === 'loop') return t
+    }
+    return undefined
   }
 
   expr(expr: AST.Expr | null): void {
@@ -16690,6 +16764,18 @@ class Flow {
       },
     })
   }
+}
+
+// Whether a body has a named break or continue, which can go to a loop or do
+// outside it
+function branchesOut(body: AST.Block): boolean {
+  let found = false
+  walkFuncBody(body, {
+    visitBreakStmt: (s) => { if (s.label) found = true },
+    visitContinueStmt: (s) => { if (s.label) found = true },
+    visitFuncDecl: () => false,
+  })
+  return found
 }
 
 // A value block needs a tail on every structural fallthrough. An operation
