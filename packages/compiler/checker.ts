@@ -772,6 +772,7 @@ function contextFor(options?: TypecheckOptions): CheckContext {
 // tables is done again to the same effect, and the warnings are worked out
 // afresh each time.
 function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
+  ctx.finishRangeHints()
   ctx.refuseMutCells(module)
   ctx.refuseIdleMut()
   // Warn on unused symbols (dead code)
@@ -1540,6 +1541,8 @@ class CheckContext {
   // with: an import with no local name that is no identifier (%name, see
   // callableName)
   funcNames = new Map<AST.FuncDecl | AST.ImportFunc, string>()
+  // Report each wrong signature of an export once in this file.
+  private mismatches = new WeakMap<FuncRT, Set<string>>()
   // The declarations refused for repeating a function of their name
   repeated = new Set<AST.FuncDecl | AST.ImportFunc>()
   // Where a function imported from another source module comes from, by the
@@ -2081,7 +2084,6 @@ class CheckContext {
             // what a reader, and the editor checking this file alone, sees
             // of it: its types are those of the export (7.1).
             const signature = item.item.signature
-            if (exported.kind === 'func') this.writtenAsExported(item, decl.module, exported.type, () => this.resolveSignature(signature))
             if (exported.kind === 'generic') {
               this.classesAsExported(item, decl.module, exported.decl)
               this.importGeneric(name, exported, item.span.start, inTest)
@@ -2093,7 +2095,8 @@ class CheckContext {
               this.errors.push({ offset: item.span.start, message: `'${item.name}' in '${decl.module}' is not a function` })
               break
             }
-            this.declareFunc(item.item, name, { kind: 'func', type: exported.type }, inTest, `${from}:${item.name}`)
+            const type = this.writtenAsExported(item, decl.module, exported.type, () => this.resolveSignature(signature))
+            this.declareFunc(item.item, name, { kind: 'func', type }, inTest, `${from}:${item.name}`)
           } else {
             const sig = this.resolveSignature(item.item.signature)
             const sym: Symbol = isSource ? { kind: 'func', type: sig } : { kind: 'func', type: sig, host: true }
@@ -2164,16 +2167,26 @@ class CheckContext {
   // a global's that differs is refused at the import, with both. Names are
   // not compared. A written type that does not resolve has its own error,
   // as when the file is checked alone, and is compared with nothing.
-  private writtenAsExported(item: AST.ImportItem, module: string, exported: ResolvedType, resolve: () => ResolvedType): void {
+  // Where a function's signature disagrees, check calls against the one
+  // this file writes, just as when this file is checked alone.
+  private writtenAsExported<T extends ResolvedType>(item: AST.ImportItem, module: string, exported: T, resolve: () => T): T {
     const before = this.errors.length
     const written = resolve()
-    if (this.errors.length !== before) return
+    if (this.errors.length !== before) return exported
     const unnamed = (t: ResolvedType): ResolvedType => {
       const f = unwrap(t)
       return f.kind === 'func' ? func(f.params.map((p) => ({ ...p, name: null })), f.returns.map((r) => ({ ...r, name: null }))) : t
     }
-    if (typeEquals(unnamed(written), unnamed(exported))) return
+    if (typeEquals(unnamed(written), unnamed(exported))) return exported
+    if (exported.kind === 'func') {
+      const seen = this.mismatches.get(exported) ?? new Set<string>()
+      const key = canonicalKey(written)
+      if (seen.has(key)) return written
+      seen.add(key)
+      this.mismatches.set(exported, seen)
+    }
     this.error(item.span.start, `import '${item.name}' of '${module}' writes ${typeToString(written)}, but the module exports ${typeToString(exported)}`)
+    return written
   }
 
   // A source import of a generic writes the classes of its type parameters
@@ -4737,8 +4750,10 @@ class CheckContext {
         this.checkMutability(stmt.target, stmt.span.start)
         this.writingTo = null
         if (targetType && stmt.op === '=') {
-          this.checkExpr(stmt.value, targetType)
+          this.checkExpr(stmt.value, targetType, undefined, named)
         } else if (targetType) {
+          // The right operand alone cannot prove what a compound assignment stores.
+          if (named) this.initialRanges.delete(named)
           this.checkCompoundAssignment(stmt, targetType)
         } else {
           this.inferExpr(stmt.value)
@@ -5054,6 +5069,10 @@ class CheckContext {
       }
       return stmt.type ? field : stripMax(field)
     })
+    if (!stmt.type && stmt.pattern.kind === 'IdentPattern' && this.letBounds.has(stmt)) {
+      const sym = this.lookup(stmt.pattern.name)
+      if (sym) this.initialRanges.set(sym, unwrap(type))
+    }
   }
 
   // The global imported from the host that an assignment's target is, or a
@@ -5085,6 +5104,10 @@ class CheckContext {
   }
 
   checkPatternAssign(stmt: AST.PatternAssign): void {
+    for (const { name } of setPatternNames(stmt.pattern)) {
+      const sym = this.lookup(name)
+      if (sym) this.initialRanges.delete(sym)
+    }
     const before = this.errorsReported
     const own = this.inferExpr(stmt.value)
     const shape = unwrap(own)
@@ -5210,6 +5233,8 @@ class CheckContext {
 
   // The initial bounds of the variables a let binds, up to their first writes.
   private letBounds = new WeakMap<AST.LetStmt, Map<string, bigint>>()
+  // The range a simple unannotated let started with, for messages after a write.
+  private initialRanges = new WeakMap<Symbol, ResolvedType>()
   // Where each variable a let declares is declared
   private letAt = new WeakMap<Symbol, number>()
 
@@ -6354,10 +6379,14 @@ class CheckContext {
 
   // Check a destination. Addressed literals need a memory layout. Numbers
   // are inferred bottom up and meet the destination in coerce.
-  checkExpr(expr: AST.Expr, expected: ResolvedType, errorContext?: string): ResolvedType {
+  checkExpr(expr: AST.Expr, expected: ResolvedType, errorContext?: string, assigned?: Symbol): ResolvedType {
     const shape = unwrap(expected)
     if (expr.kind === 'CoalesceExpr') this.coalesceTargets.set(expr, expected)
-    this.inferExpr(expr, shape)
+    const inferred = this.inferExpr(expr, shape)
+    // Before a literal takes the variable's plain type, check whether it
+    // would also fit the annotation we might suggest.
+    const initial = assigned && this.initialRanges.get(assigned)
+    if (assigned && initial && !typeAssignable(initial, inferred)) this.initialRanges.delete(assigned)
     return this.receive(expr, expected, errorContext)
   }
 
@@ -8492,6 +8521,11 @@ class CheckContext {
     const found = castProblem(filled, fillRefused(to, filled))
     // Said of the types as they are
     const problem = found && (castProblem(from, to) ?? found)
+    if (problem && unwrap(from).kind === 'array' && this.isManyPointer(unwrap(to))) {
+      const address = this.placeAddress(operand, from)
+      const text = this.textOf(operand)
+      if (address && text && !castProblem(address, to)) return `${problem}: take the array's address first, (&${text}) as ${typeToString(to)}`
+    }
     const none = problem && !problem.includes(': ') ? unresolvedOptional(from, to) : null
     return none ? `${problem}: ${none}` : problem
   }
@@ -8533,6 +8567,44 @@ class CheckContext {
     // Only data declares a writable cell
     if (to.mutable && !this.inDataValue(expr.span.start)) return `: a writable cell is ${constantLiteral(literal, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) ? `declared, \`data name = mut ${bare}\`, and used by its name` : 'a `data` cell the values are stored into, used by its name'}`
     return `: write \`${to.mutable ? 'mut ' : '&'}${bare}\` to lay it out in memory`
+  }
+
+  // A use in a loop can precede the assignment that ends its narrowing.
+  // Wait for all writes before suggesting an annotation at that use.
+  private rangeHints: { error: TypeError; sym: Symbol; name: string }[] = []
+
+  private rangeError(expr: AST.Expr, message: string, bound?: bigint): void {
+    const before = this.errors.length
+    this.error(expr.span.start, message)
+    const error = this.errors[before]
+    const e = ungrouped(expr)
+    if (!error || bound === undefined || e.kind !== 'IdentExpr') return
+    const sym = this.readAs.get(e)
+    const initial = sym && this.initialRanges.get(sym)
+    if (sym && initial?.kind === 'primitive' && initial.max !== undefined && initial.max <= bound) {
+      this.rangeHints.push({ error, sym, name: e.name })
+    }
+  }
+
+  finishRangeHints(): void {
+    for (const { error, sym, name } of this.rangeHints) {
+      const initial = this.initialRanges.get(sym)
+      if (initial) error.message += `: assigning '${name}' ends its initial range: write let ${name}: ${typeToString(initial)} = ... to keep it`
+    }
+    this.rangeHints.length = 0
+  }
+
+  private shiftHint(expr: AST.Expr, from: ResolvedType, to: ResolvedType): string | null {
+    // A shift of two constants is still a constant. Only a run-time
+    // count makes the untyped left operand take its default type.
+    if (from.kind !== 'primitive' || to.kind !== 'primitive' || to.max !== undefined || !isInteger(to)) return null
+    const e = ungrouped(expr)
+    if (e.kind !== 'BinaryExpr' || (e.op !== '<<' && e.op !== '>>')) return null
+    const left = ungrouped(e.left)
+    if (left.kind !== 'LiteralExpr' || left.value.kind !== 'int' || !literalFits(comptimeInt(left.value.value), to)) return null
+    const right = this.textOf(e.right)
+    const value = this.textOf(left) ?? String(left.value.value)
+    return right && /^-?[0-9]/.test(value) ? `: type the literal, (${value}:${to.name}) ${e.op} ${right}` : null
   }
 
   private coerce(expr: AST.Expr, actual: ResolvedType, expected: ResolvedType, prefix = '', exact = false): void {
@@ -8591,9 +8663,14 @@ class CheckContext {
       return
     }
     if (!typeAssignable(expected, fitting)) {
-      const why = from.kind === 'comptime_int' && to.kind === 'pointer' ? `: only 'as' makes an address of a number (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
+      const constant = to.kind === 'pointer' && isInteger(from) ? this.evalComptimeExpr(expr) : null
+      const zero = to.kind === 'pointer' && !isOptional(to) && (from.kind === 'comptime_int'
+        ? from.values.every(value => value === 0n)
+        : constant?.kind === 'int' && constant.value === 0n)
+      const why = zero ? `: a plain pointer is never 0: use ${typeToString(optionalOf(expected))} with none, or a real address such as a data cell`
+        : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: only 'as' makes an address of a number (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
         : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}`
-        : this.layoutHint(expr, actual, to) ?? reordered(from, to, typeToString(expected))
+        : this.shiftHint(expr, from, to) ?? this.layoutHint(expr, actual, to) ?? reordered(from, to, typeToString(expected))
       const [shownActual, shownExpected] = shownApart(actual, expected)
       if (from.kind === 'comptime_int' && to.kind === 'primitive' && to.name === 'i32') {
         // Point at the literal to annotate, even if the failing result
@@ -8609,7 +8686,9 @@ class CheckContext {
         } else this.error(expr.span.start, `${prefix}cannot assign ${shownActual} to ${shownExpected}: write a type`)
         return
       }
-      this.error(expr.span.start, `${prefix}cannot assign ${shownActual} to ${shownExpected}${why}`)
+      const message = `${prefix}cannot assign ${shownActual} to ${shownExpected}${why}`
+      if (from.kind === 'primitive' && from.max === undefined && to.kind === 'primitive' && to.max !== undefined) this.rangeError(expr, message, to.max)
+      else this.error(expr.span.start, message)
       return
     }
     if (isLiteralType(from)) {
@@ -9499,7 +9578,7 @@ class CheckContext {
     // An index that isn't known to be in range: the element is an optional
     // when it can be one, checked when it is read; otherwise if let or ??
     // has to resolve the index where it is taken.
-    const unproven = (elem: ResolvedType, problem: string, why = ''): ResolvedType => {
+    const unproven = (elem: ResolvedType, problem: string, why = '', bound?: bigint): ResolvedType => {
       // An element whose own type did not resolve may be one that has an
       // optional (a pointer): read, it is refused, and says nothing more. A
       // pointer or a slice to such a type is one, whatever that type is.
@@ -9513,12 +9592,12 @@ class CheckContext {
         return optionalOf(elem)
       }
       if (unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice') {
-        if (this.runTimeArgument === 0 && !unresolved(elem)) this.error(expr.index.span.start, `${problem} requires 'if let' or '??'${why}`)
+        if (this.runTimeArgument === 0 && !unresolved(elem)) this.rangeError(expr.index, `${problem} requires 'if let' or '??'${why}`, bound)
         return elem
       }
       if (this.writingTo === expr) this.unprovenWrite(expr)
       else if (!this.insideIfLetCondition && this.runTimeArgument === 0) {
-        this.error(expr.index.span.start, `${problem} requires 'if let' or '??'${why} (${noOptional(elem)})`)
+        this.rangeError(expr.index, `${problem} requires 'if let' or '??'${why} (${noOptional(elem)})`, bound)
       }
       return elem
     }
@@ -9593,7 +9672,8 @@ class CheckContext {
               if (idxType?.kind === 'primitive' && idxType.max !== undefined && !canBeOptional && !this.insideIfLetCondition) {
                 this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds (max index ${idxType.max - 1n} >= ${n}) — narrow the index range to fit`)
               } else {
-                return packed ? notOptional(`runtime index on ${shown}`) : unproven(elem, `runtime index on ${shown}`)
+                const bound = idxType?.kind === 'primitive' && idxType.max === undefined ? BigInt(n) : undefined
+                return packed ? notOptional(`runtime index on ${shown}`) : unproven(elem, `runtime index on ${shown}`, '', bound)
               }
             }
           } else if (idx.value < 0n || idx.value >= BigInt(n)) {
