@@ -129,6 +129,25 @@ import "./sha512" (
 6. **Compile to WAT** to inspect the generated code when debugging.
 7. **Write tests early.** The test harness compiles .ents → .wasm → runs it. Fast feedback.
 
+## Best practices: the idiomatic form is the cheap one
+
+From the idiom passes over the examples and the library (#573, #587, #588) and definite assignment (#603). Each line names what to write and what it compiles to; [Encantis and wasm](../learn/wasm.md) has the examples and their WAT. Measure with `encantis wasm --release` when in doubt: a few idioms cost bytes in some places (#572, #580, #584).
+
+- **`as` for what's free, `to` for what converts.** `as` is an implicit widening or a view of the same register: nothing, or one `i64.extend_i32_*`/`f64.promote_f32`. `to` is the conversion the pair needs: `i32.wrap_i64`, `convert`, `trunc`, `demote`, or nothing. Write `to` in a generic (`x to T`): it stays valid across the class.
+- **`within` to saturate, `asbits` to reinterpret.** One `trunc_sat` or one `reinterpret`. For a narrow target, `min(x within u32, 255) as u8`.
+- **Type views, not pointer casts.** `buf.u32[i]`, `buf.i32[..3]`, `view([64]u8, input)`: the same address, no instruction for a pointer, one `div_u`/`mul` for a slice's length. `(buf as [*]i32)[..3]` compiles to the same wasm and checks less.
+- **Walk blocks with a view.** `for &block in view([64]u8, input) { compress(block) }`, not `ptr += 64`: a pointer walk with no arithmetic written.
+- **Range copies and fills, not loops.** `a[..n] = from[..n]` is one `memory.copy`, and `d[..] = 0` one `memory.fill`. `memory.copy` moves overlapping bytes as `memmove` does, which a forward loop doesn't.
+- **`&s[i]` for a checked slot.** `if let p = &s[i] { p.* = v }` is one `i32.lt_u` and an `if`; `&m.slots[i].value` is the field's address with its offset folded, not `(entry as u32) + sizeof(...)`.
+- **Values in registers, and method chains.** `acc = acc.point_double()` and `x.add(y).carry()`: a struct is its locals and a method call is a `call`, where out-pointers into memory cost loads and stores (ed25519 got 13–19% faster).
+- **Generics, not a copy per type.** `func add(comptime T: int, a: T, b: T) -> T` is one function per type used, each with its own instructions, checked once where it's declared. Keep a separate function where the element type would change the result (a sum of bytes wraps at 256).
+- **Comptime function parameters, not function values.** `sort(xs, ascending)` makes an instance that calls `ascending` directly: no table, no `call_indirect`.
+- **Named results, or `return`, as reads best.** `-> (total: u32)` with `total` assigned and the body's end returning it compiles to the same function as `let total: u32 = 0 ... return total`. `let x: T` with no value stores nothing until assigned on every path.
+- **Ranged indexes and literals.** A `u32#N` index into a `*[N]T` is a plain load with no check; `min(i, N - 1)` keeps the range. `'0' + v % 10` is a `u8` with no mask, where `(48 + v % 10) as u8` is the same wasm written less plainly.
+- **An enum with a payload, not codes or out-parameters.** `enum Decoded { Invalid, Valid(Point) }` and `if let Valid(p) = ...`: a tag and slots in registers, a tag comparison.
+- **Swap with a pattern.** `(from, to) = (to, from)` is locals only.
+- **`continue when`, `break when`, `return x when c`.** Each is one `br_if`, or an `if` around a `return`.
+
 ## Common mistakes
 
 - **Forgetting `export memory`** — if your wasm needs host-accessible memory, export it.
