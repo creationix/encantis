@@ -5317,6 +5317,10 @@ describe('from the Monkey Fist 0.8 idiom pass (#624)', () => {
     expect(copy('u8', 'u8#4')).toEqual([])
     expect(copy('u32', 'u8')).toEqual(['cannot copy []u8 into a range of u32'])
     expect(copy('[]Pt', '?[]Pt')).toEqual(['cannot copy []?[]Pt into a range of []Pt'])
+    // the same size is not enough: each part lies where it does in the other
+    expect(copy('(u8, u32#256)', '(u32#256, u8)')).toEqual(['cannot copy [](u32#256, u8) into a range of (u8, u32#256)'])
+    expect(copy('(i8, u8)', '(u8, u8)')).toEqual(['cannot copy [](u8, u8) into a range of (i8, u8)'])
+    expect(copy('(x: u32, y: [2]u8)', '(x: u32#9, y: [2]u8)')).toEqual([])
   })
 })
 
@@ -5366,6 +5370,16 @@ describe('assert narrows as if !c { trap } does (#581)', () => {
     expect(errs(module('func f(i: u32) -> u32 {\n  assert i < 7\n  return xs[i]\n}'))).toEqual(['index type u32#7 may exceed *mut [6]u32 bounds (max index 6 >= 6) — narrow the index range to fit'])
   })
 
+  test('a write that runs before the read ends the range (when, repeats)', () => {
+    for (const guard of ['assert i < 6', 'if i >= 6 { unreachable }']) {
+      expect(errs(`export func f(i: u32) -> u32#6 {\n  func g() -> bool { i = 9  return true }\n  ${guard}\n  return i when g()\n  return 0\n}`)).toEqual(['cannot assign u32 to u32#6'])
+      expect(errs(`export func f(i: u32) -> u32#6 {\n  func g(x: u32#6) -> u32#6 { i = 9  return x }\n  ${guard}\n  return [g(i); 2][1]\n}`)).toEqual(['argument 1: cannot assign u32 to u32#6'])
+      expect(errs(`export func f(i: u32) -> u32#6 {\n  ${guard}\n  return i when i > 2\n  return [i; 2][1]\n}`)).toEqual([])
+    }
+    // c false after return 0 when c: what c wrote still ends it
+    expect(errs('export func f(i: u32) -> u32#6 {\n  func g() -> bool { i = 9  return false }\n  return 0 when i >= 6 || g()\n  return i\n}')).toEqual(['cannot assign u32 to u32#6'])
+  })
+
   test('assert false ends a path', () => {
     expect(errs(module('func f(k: u32) -> u32#6 {\n  if k >= 6 { assert false }\n  return k\n}'))).toEqual([])
     expect(errs(module('func f(n: u32) -> *u8 {\n  assert false\n}'))).toEqual([])
@@ -5388,6 +5402,16 @@ describe('names drop (#624)', () => {
     expect(errs(`${types}func f(c: bool) -> (i32, i32) => if c { step() } else { pair() }`)).toEqual([])
     expect(errs(`${types}func f(c: bool) -> i32 {\n  let v = if c { step() } else { pair() }\n  return v.0\n}`)).toEqual([])
     expect(errs(`${types}func f(c: bool) -> i32 {\n  let v = if c { step() } else { pair() }\n  return v.dx\n}`)).toEqual(['no field \'dx\' on type (i32, i32)'])
+  })
+
+  test('a part that drops its name is not converted', () => {
+    expect(errs('func f(p: (x: i8, y: i8)) -> (i32, i32) => p as (i32, i32)')).toEqual(['cannot cast (x: i8, y: i8) to (i32, i32)'])
+    expect(errs('func f(p: (x: i8, y: i8)) -> (i8, i8) => p as (i8, i8)')).toEqual([])
+  })
+
+  test('names drop in a pattern assignment too', () => {
+    expect(errs('func f(r: ((x: i32, y: i32), i32), t: (i32, i32), i: i32) -> i32 {\n  (t, i) = r\n  return t.0\n}')).toEqual([])
+    expect(errs('func f(r: ((x: i8, y: i8), i32), t: (i32, i32), i: i32) -> i32 {\n  (t, i) = r\n  return t.0\n}')).toEqual(["cannot assign to 't' ((i32, i32)) from a field of type (x: i8, y: i8)"])
   })
 
   test('names are never added, and two structs stay apart', () => {

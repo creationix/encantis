@@ -5263,7 +5263,8 @@ class CheckContext {
           const [to, from] = [unwrap(sym.type), unwrap(fieldType)]
           const aggregate = (t: ResolvedType) => t.kind === 'tuple' || (t.kind === 'array' && isValueArray(t))
           // (a struct, tuple or array value is not widened: its fields match)
-          const widened = aggregate(to) && aggregate(from) && !typeEquals(to, from)
+          // (names drop, #624)
+          const widened = aggregate(to) && aggregate(from) && !typeEquals(to, namesDropped(from, to))
           if (widened || !typeAssignable(sym.type, fieldType) || !sameRepresentation(fieldType, sym.type)) {
             this.error(pattern.span.start, `cannot assign to '${varName}' (${typeToString(sym.type)}) from a field of type ${typeToString(fieldType)}`)
           }
@@ -13139,9 +13140,11 @@ class CheckContext {
     return keeper
   }
 
-  // Index writes in source order (N18). Reads in an assignment or call
-  // precede the write. A loop can repeat, and any nested function can run
-  // after a later write, so these end ranges at their entry instead.
+  // Index writes in the order they run (N18), which is the source's but for
+  // return v when c, where c runs first. Reads in an assignment or call
+  // precede the write. A loop or a repeat [v; N] can run its code again,
+  // and any nested function can run after a later write, so these end
+  // ranges at their entry instead.
   private writes(region: unknown): (name: string, at: number) => number {
     const offsets = new Map<string, number[]>()
     const declarations: number[] = []
@@ -13179,8 +13182,13 @@ class CheckContext {
         return
       }
       const n = node as AST.TestItem | AST.Expr
-      const loop = n.kind === 'LoopStmt' || n.kind === 'WhileStmt' || n.kind === 'ForStmt'
+      // What runs more than once is a loop: [v; N] evaluates v N times
+      const loop = n.kind === 'LoopStmt' || n.kind === 'WhileStmt' || n.kind === 'ForStmt' || n.kind === 'RepeatExpr'
       const inside: Write = loop ? name => write(name, n.span.start) : write
+      // return v when c runs c before v, which is written first: what c
+      // writes is written where the statement starts, and again where it
+      // is, for what its being false narrows after it
+      if (n.kind === 'ReturnStmt' && n.when && n.value) walk(n.when, name => inside(name, n.span.start))
       for (const child of codeEntries(node)) walk(child, inside)
       // Only unsigned scalars narrow, so a write of a field or through
       // a pointer cannot write a narrowed variable.
@@ -15095,8 +15103,10 @@ function zeroLiteral(type: ResolvedType): string | null {
 // names drop, and are never added (#624)
 function namesDropped(type: ResolvedType, to: ResolvedType): ResolvedType {
   const t = unwrap(type)
-  if (t.kind !== 'tuple' || to.kind !== 'tuple' || !to.fields.every((f) => f.name === null)) return type
-  return { ...t, fields: t.fields.map((f) => ({ ...f, name: null })) }
+  const u = unwrap(to)
+  if (t.kind !== 'tuple' || u.kind !== 'tuple' || t.fields.length !== u.fields.length) return type
+  const unnamed = u.fields.every((f) => f.name === null)
+  return { ...t, fields: t.fields.map((f, i) => ({ ...f, name: unnamed ? null : f.name, type: namesDropped(f.type, u.fields[i].type) })) }
 }
 
 // The article before a type's name, as it is read: an i32, a u32, an F
@@ -15558,8 +15568,24 @@ export function isNoneLiteral(expr: AST.Expr): boolean {
 // as they are: a []T for a ?[]T, a *mut T for a *T, a u8#4 for a u8. A copy
 // of elements is then the bytes (#624).
 function sameBytes(from: ResolvedType, to: ResolvedType): boolean {
-  const size = byteSize(from)
-  return size !== null && size === byteSize(to) && typeAssignable(to, from) && sameRepresentation(from, to)
+  return typeAssignable(to, from) && sameLayout(from, to)
+}
+
+// Whether two types lie alike in memory, part by part: each part at the same
+// offset, of the same size, and a number of the same type, so the bytes of
+// one read as the other give the same values
+function sameLayout(from: ResolvedType, to: ResolvedType): boolean {
+  const a = unwrap(from)
+  const b = unwrap(to)
+  const size = byteSize(a)
+  if (size === null || size !== byteSize(b)) return false
+  if (a.kind === 'primitive' || b.kind === 'primitive') return a.kind === b.kind && a.name === (b as typeof a).name
+  if (a.kind === 'tuple' || b.kind === 'tuple') {
+    return a.kind === b.kind && !!a.extern === !!(b as typeof a).extern && a.fields.length === (b as typeof a).fields.length
+      && a.fields.every((f, i) => sameLayout(f.type, (b as typeof a).fields[i].type))
+  }
+  if (a.kind === 'array' || b.kind === 'array') return a.kind === b.kind && sameLayout(a.element, (b as typeof a).element)
+  return sameRepresentation(a, b)
 }
 
 function sameRepresentation(from: ResolvedType, to: ResolvedType): boolean {

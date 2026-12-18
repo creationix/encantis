@@ -894,9 +894,11 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // Tuple field-by-field coercion (only lossless field conversions allowed)
   if (t.kind === 'tuple' && s.kind === 'tuple') {
     if (t.fields.length !== s.fields.length) return INCOMPATIBLE
-    // Names drop: a struct passes for the unnamed tuple of its parts, as a
-    // pattern by position takes it apart. Names are never added (#624).
+    // Names drop: a struct passes for the unnamed tuple of the same parts,
+    // as a pattern by position takes it apart. Names are never added, and
+    // a part that drops its name is not converted (#624).
     const unnamed = t.fields.every((f) => f.name === null)
+    const dropped = s.fields.some((f) => f.name !== null)
     let allReinterpret = true
     for (let i = 0; i < t.fields.length; i++) {
       const tf = t.fields[i]
@@ -905,6 +907,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
       const fieldResult = typeAssignResult(tf.type, sf.type)
       // Tuple coercion only allows lossless field conversions
       if (!fieldResult.compatible || fieldResult.lossiness !== 'lossless') return INCOMPATIBLE
+      if (unnamed && dropped && (!fieldResult.reinterpret || byteSize(tf.type) !== byteSize(sf.type))) return INCOMPATIBLE
       // A field held alike in registers may lie apart in memory (a *[N]T
       // is one word, the []T it passes for two): then so do the structs
       if (!fieldResult.reinterpret || byteSize(tf.type) !== byteSize(sf.type)) allReinterpret = false

@@ -1773,9 +1773,10 @@ Compare with the array's own `.len`, or with the `def` that sizes it, rather tha
 
 Nothing else narrows: a signed variable, a field (`c.at < 12`), a comparison with a variable, and a `while` condition. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
-**How long it lasts.** A narrowing lasts from the comparison, or the `let`, up to the variable's first assignment after it, in the order the code is written. A variable is assigned where it is the root of an assignment's target that assigns it (`x = v`, `x += v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in, and in the branches written after it. Three places end it earlier:
+**How long it lasts.** A narrowing lasts from the comparison, or the `let`, up to the variable's first assignment after it, in the order the code runs, which is the order it is written but for `return v when c`, whose `c` runs before `v`. A variable is assigned where it is the root of an assignment's target that assigns it (`x = v`, `x += v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in, and in the branches written after it. Four places end it earlier:
 
-- a loop that assigns the variable anywhere in it ends the narrowing where the loop starts, since a later pass reads what an earlier one wrote: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused;
+- a loop that assigns the variable anywhere in it ends the narrowing where the loop starts, since a later pass reads what an earlier one wrote: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused. A repeat `[v; N]` computes `v` N times, and is a loop of its own;
+- `return v when c` whose `c` assigns the variable ends the narrowing where the statement starts, since `v` is read after `c` runs: with `g` a nested function that writes `x`, `return x when g()` reads a plain `x`;
 - a block's nested functions, where one of them writes the variable, end it at the first nested function of the block, even one declared before the one that writes it;
 - code that may run later than it is written, the body of a nested function declared where the variable is narrowed and a deferred call ([Defer](#defer)), is narrowed only where nothing the comparison narrows assigns the variable at all.
 
@@ -1831,6 +1832,23 @@ func k(x: u32, m: u32) -> u8 {
   i = m
   return buf[i]                  // after the assignment: a plain u32
 }
+func m(x: u32) -> u8 {
+  func move() -> bool {
+    x = 50
+    return true
+  }
+  assert x < 12
+  return buf[x] when move()      // move() runs first
+  return 0
+}
+func n(x: u32) -> u8 {
+  func at(y: u32#12) -> u8 {
+    x = 50
+    return buf[y]
+  }
+  assert x < 12
+  return [at(x); 2][1]           // the second at(x) reads x after the first
+}
 ```
 
 ```errors
@@ -1843,6 +1861,8 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
 writing to an element needs an index known to be in range
 runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
 runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+argument 1: cannot assign u32 to u32#12
 ```
 
 An assignment in a later operand of the condition, in an earlier condition of the chain, or through a pattern counts as well:
@@ -13725,7 +13745,7 @@ A struct, tuple or fixed array value that already exists is never converted (typ
 
 A literal is different: its elements convert one by one, as any value meets a declared type, by name where it names them. So `(x: n, y: n)` with `n: i32` is a `Wide`, and `(y: 2, x: 1)` is a `BigPoint` with an `x` of 1.
 
-Names drop: a struct is the unnamed tuple of its fields wherever one is wanted, as a pattern by position takes it apart. A `(dx: i32, dy: i32)` is a `(i32, i32)` as a variable's value, an argument, a returned value and an operand of `as`, and where it meets a `(i32, i32)` as the other branch of an `if`, the two meet as the unnamed tuple. Names are never added: a `(i32, i32)` is no `(dx: i32, dy: i32)`, and two structs of other names stay apart (`(a: i32, b: i32)` is no `(dx: i32, dy: i32)`). The registers are the same, so nothing is emitted.
+Names drop: a struct is the unnamed tuple of the same parts wherever one is wanted, as a pattern by position takes it apart. A `(dx: i32, dy: i32)` is a `(i32, i32)` as a variable's value, an argument, a returned value, a part of a pattern being assigned and an operand of `as`, and where it meets a `(i32, i32)` as the other branch of an `if`, the two meet as the unnamed tuple. Its parts stay as they are: `p as (i32, i32)` with `p: (x: i8, y: i8)` is refused, as converting the parts is no dropping of names (write `(p.x, p.y)`). Names are never added: a `(i32, i32)` is no `(dx: i32, dy: i32)`, and two structs of other names stay apart (`(a: i32, b: i32)` is no `(dx: i32, dy: i32)`). The registers are the same, so nothing is emitted.
 
 <!-- spec:begin compile -->
 
@@ -13751,11 +13771,13 @@ type Edge = (a: i32, b: i32)
 
 func f(t: (i32, i32)) -> Step => t
 func g(e: Edge) -> Step => e
+func h(p: (x: i8, y: i8)) -> (i32, i32) => p as (i32, i32)
 ```
 
 ```errors
 cannot assign (i32, i32) to Step
 cannot assign Edge to Step
+cannot cast (x: i8, y: i8) to (i32, i32)
 ```
 
 <!-- spec:end -->
