@@ -72,7 +72,7 @@ func scale(x: f32, k: i64) -> f32 => x * k
 ```
 
 ```errors
-an integer never becomes a float implicitly: write k as f32
+an integer never becomes a float implicitly: write k to f32
 ```
 
 ## Formatting

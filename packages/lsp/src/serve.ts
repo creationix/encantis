@@ -60,7 +60,7 @@ import { formatEncantis, formatLine } from '@encantis/compiler/formatter';
 import * as nodePath from 'path';
 import { namesIn, recoverParse, untrusted } from './recover';
 import { leftOutSymbols, outline } from './outline';
-import { BUILTIN_DOCS, BUILTIN_SIGNATURES, TYPE_DOCS } from './words';
+import { BUILTIN_DOCS, BUILTIN_SIGNATURES, CONVERSIONS, TYPE_DOCS } from './words';
 import { complete, signatureHelp } from './complete';
 import { bindingShown, inlayHints } from './hints';
 import { applyRename, planRename, type RenamePlan, refusedName } from './rename';
@@ -926,6 +926,14 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       // Meta uses "line:col" keys (0-indexed) - use word start position, not hover position
       const wordStartPos = offsetToPosition(text, wordInfo.start);
       const key = `${wordStartPos.line}:${wordStartPos.character}`;
+      const conversion = CONVERSIONS.get(word);
+      if (conversion) {
+        let operator = false;
+        walkModule(cached.module, { visitCastExpr: expr => {
+          if (expr.opSpan.start === wordInfo.start) operator = true;
+        } });
+        if (operator) return { contents: { kind: MarkupKind.Markdown, value: conversion }, range: makeHoverRange(wordStartPos, word.length) };
+      }
       const hint = meta.hints[key];
 
       if (hint) {

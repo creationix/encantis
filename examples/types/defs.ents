@@ -25,7 +25,7 @@ test "negating a def leaves its other uses alone" {
 // Each use takes the type it meets.
 func as_byte() -> u8 => step
 func as_wide(x: i64) -> i64 => x * step
-func as_float(x: f32) -> f32 => x / (step as f32)
+func as_float(x: f32) -> f32 => x / (step to f32)
 
 test "a def takes the type of each use" {
   assert as_byte() == 5

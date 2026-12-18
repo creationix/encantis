@@ -8,7 +8,7 @@ This document gives the syntax of Encantis: every form the parser accepts, as a 
 - `"x"` is the text `x`. `a b` is `a` then `b`. `a | b` tries `a` first and `b` only where `a` does not match: alternatives are ordered, and the first that matches is taken. `a?` is optional, `a*` repeats zero or more times, `a+` one or more times, and `( )` groups.
 - `~a` matches nothing and only where `a` does not follow; `&a` matches nothing and only where `a` follows.
 - `ListOf<X, ",">` is zero or more `X` separated by commas, and `NonemptyListOf<X, ",">` one or more.
-- A keyword in quotes, such as `"let"`, matches only as a whole word: the Ohm grammar has a rule for each (`let = "let" ~identChar`), so `letter` is a name and not `let` followed by `ter`. A few small lexical rules of the Ohm grammar (`binaryDigit`, `hexByte`, `UnsignedType`, ...) are written out in place here.
+- A keyword in quotes, such as `"let"`, matches only as a whole word: the Ohm grammar has a rule for each (`let = "let" ~identChar`), so `letter` is a name and not `let` followed by `ter`. A few small lexical rules of the Ohm grammar (`binaryDigit`, `hexByte`, `unsignedName`, ...) are written out in place here.
 - `-- text` is a comment. An Ohm case name (`-- named`) is shown where it is the name a message uses.
 
 ---
@@ -41,7 +41,7 @@ Block comments do not nest. A line break is whitespace like any other, and a sta
 ### Identifiers
 
 ```ebnf
-ident      = ~keyword lowerStart identChar*
+ident      = ~keyword ~contextualConversion lowerStart identChar*
 typeIdent  = upperStart identChar*
 lowerStart = "a".."z"
 upperStart = "A".."Z"
@@ -69,7 +69,7 @@ keyword = ( "if" | "elif" | "else" | "while" | "for" | "in" | "loop" | "match"
           | "break" | "continue" | "return" | "when" | "defer"
           | "func" | "let" | "set" | "global" | "data" | "def" | "type" | "enum"
           | "import" | "export" | "memory" | "mut" | "extern"
-          | "as" | "true" | "false" | "none" | "sizeof" | "comptime" ) ~identChar
+          | "as" | "asbits" | "true" | "false" | "none" | "sizeof" | "comptime" ) ~identChar
 ```
 
 A keyword is not an identifier, though a longer name that starts with one is (`format`, `iffy`, `types`). `match` and `set` were removed from the language and stay reserved: a statement that starts with either is a syntax error that says what to write instead (reference 1.4). `comptime` is a keyword: it marks the compile-time parameters of a generic function or a generic type and cannot name a function, a variable or a parameter. `test` and `assert` are not reserved: each is a keyword only where it starts a test or an `assert` statement, and anywhere else it is a name.
@@ -460,9 +460,8 @@ arrayFraming   = ~("0" ("x" | "b")) digit+               -- explicit
 typeApplyHead  = typeIdent "("
 TypeArg        = Type &("," | ")")                       -- type
                | Expr                                    -- value
-PrimitiveType  = "i64" | "i32" | "i16" | "i8"
-               | "u512" | "u256" | "u128" | "u64" | "u32" | "u16" | "u8"
-               | "f32" | "f64" | "bool"
+numberName     = "i64" | "i32" | "i16" | "i8" | unsignedName | "f32" | "f64"
+PrimitiveType  = numberName | "bool"
 rangedUnsigned = unsignedName "#" (digit+ | ident)
 rangedHead     = unsignedName "#("
 unsignedName   = "u512" | "u256" | "u128" | "u64" | "u32" | "u16" | "u8"
@@ -726,7 +725,7 @@ From the loosest binding to the tightest:
 | 10 | `+` `-` `+\|` `-\|` | `AddExpr` |
 | 11 | `*` `/` `%` `*\|` | `MulExpr` |
 | 12 | `-` `~` `&` `mut` (prefix) | `UnaryExpr` |
-| 13 | `as`, `:` | `CastExpr` |
+| 13 | `as`, `asbits`, `to`, `within`, `:` | `CastExpr` |
 | 14 | `.`, `[ ]`, `( )` (suffix) | `PostfixExpr` |
 
 ```ebnf
@@ -762,7 +761,9 @@ UnaryExpr    = "-" UnaryExpr                  -- neg
              | "&" UnaryExpr                  -- ref
              | "mut" UnaryExpr                -- mut
              | CastExpr
-CastExpr     = PostfixExpr "as" Type          -- cast
+contextualConversion = ("to" | "within") &(space+ (upperStart | numberName ~identChar))
+conversion   = "as" | "asbits" | contextualConversion
+CastExpr     = PostfixExpr conversion Type   -- cast
              | PostfixExpr TypeAnnotation     -- annotation
              | PostfixExpr
 PostfixExpr  = PrimaryExpr (~parenOnNextLine PostfixOp)*
@@ -779,6 +780,7 @@ Binary operators group from the left: `a - b - c` is `(a - b) - c`. Some consequ
 - `comptime` begins no expression.
 - The left side of `??` is a postfix expression (an index, a call, a member, a name, a parenthesized expression), and its right side is anything of level 2 or tighter: `xs[i] ?? 0 + 1` is `xs[i] ?? (0 + 1)`. `??` does not chain: `a ?? b ?? c` is a syntax error, so write `a ?? (b ?? c)`.
 - `!` binds more loosely than a comparison: `!a == b` is `!(a == b)`.
+- `as` and `asbits` are reserved. `to` and `within` are conversion keywords exactly when the next token is a numeric type name or a capitalised name. They are ordinary names in `to[i]` and `within(x)`. All four conversions take a type and cannot chain without parentheses, as in `(x to f32) asbits u32`.
 - A cast binds more tightly than a prefix operator: `-x as u32` is `-(x as u32)`, and `&p[1] as [*]u8` is `&(p[1] as [*]u8)`; write `(&p[1]) as [*]u8` for the address cast.
 - `x:u32.f()` reads `u32.f()` as the type, which is a syntax error: write `(x:u32).f()`.
 
@@ -801,7 +803,10 @@ xs[i] ?? 0                                            // the element, or 0 when 
 
 ```encantis
 42:i32                        // a constant given its type
-value as u32                  // a conversion
+value as u32                  // a view or widening
+value to f64                  // a value conversion
+value asbits f32              // reinterpret the same bits
+value within i32              // truncate and saturate
 ptr as *u8                    // a pointer cast
 ```
 

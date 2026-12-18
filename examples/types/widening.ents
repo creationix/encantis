@@ -5,14 +5,14 @@
 type Sample = (count: i64, mean: f64)
 
 // Operands of arithmetic and comparisons.
-func scale(r: f64, n: i32) -> f64 => r * n as f64
-func ratio(n: i32, d: u32) -> f64 => n as f64 / d as f64
+func scale(r: f64, n: i32) -> f64 => r * n to f64
+func ratio(n: i32, d: u32) -> f64 => n to f64 / d to f64
 func total(a: u8, b: i16, c: i32, d: i64) -> i64 => a + b + c + d
-func above(covered: i32, goal: f64) -> bool => covered as f64 >= goal
-func below(goal: f64, covered: i32) -> bool => goal < covered as f64
-func halves(n: i32) -> f64 => n as f64 * 0.5
+func above(covered: i32, goal: f64) -> bool => covered to f64 >= goal
+func below(goal: f64, covered: i32) -> bool => goal < covered to f64
+func halves(n: i32) -> f64 => n to f64 * 0.5
 func promoted(x: f32, y: f64) -> f64 => x + y
-func small(x: f32, n: i16) -> f32 => x * n as f32
+func small(x: f32, n: i16) -> f32 => x * n to f32
 
 test "an integer operand is cast to the float beside it" {
   assert scale(1.5, 4) == 6.0
@@ -40,10 +40,10 @@ test "comparisons use the same conversions as arithmetic" {
 func halve(x: f64) -> f64 => x / 2.0
 func widen(n: i32) -> i64 => n
 func widen_unsigned(n: u32) -> i64 => n
-func to_float(n: u32) -> f64 { return n as f64 }
+func to_float(n: u32) -> f64 { return n to f64 }
 
 func declared(n: i32) -> f64 {
-  let x = n as f64
+  let x = n to f64
   return x
 }
 
@@ -55,17 +55,17 @@ func assigned(n: i16) -> i64 {
 
 func accumulated(n: i32, f: f32) -> f64 {
   let x: f64 = 1.0
-  x += n as f64
+  x += n to f64
   x *= f
   x -= 2.0
-  x /= n as f64
+  x /= n to f64
   return x
 }
 
-func argument(n: i32) -> f64 => halve(n as f64)
-func sample(n: i32, sum: i32) -> Sample => Sample(n, sum as f64)
+func argument(n: i32) -> f64 => halve(n to f64)
+func sample(n: i32, sum: i32) -> Sample => Sample(n, sum to f64)
 func named(count: i32, mean: f32) -> Sample => Sample(count:, mean:)
-func pair(n: i32) -> (i64, f64) => (n, n as f64)
+func pair(n: i32) -> (i64, f64) => (n, n to f64)
 
 test "a value widens to the type it's declared, assigned or returned as" {
   assert widen(-7) == -7
@@ -91,7 +91,7 @@ test "arguments, constructor fields and tuple elements widen" {
 
 // The branches of an if widen to one type, with or without a
 // declared one.
-func chosen(c: bool, n: i32, x: f64) -> f64 => if c { n as f64 } else { x }
+func chosen(c: bool, n: i32, x: f64) -> f64 => if c { n to f64 } else { x }
 
 func inferred(c: bool, n: i32, big: i64) -> i64 {
   let v = if c { n } else { big }
@@ -156,7 +156,7 @@ data weights = [1.0:f64, 2.0, 3.5]
 data wide: *[3]i64 = [1, -2, 5000000000]
 
 func in_registers(n: i32) -> f64 {
-  let a: [3]f64 = [n as f64, 2.0, 0.5]
+  let a: [3]f64 = [n to f64, 2.0, 0.5]
   return a[0] + a[1] + a[2]
 }
 

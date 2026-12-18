@@ -102,7 +102,7 @@ export type ComptimeValue =
   | { kind: 'int'; value: bigint }
   // f32: a literal's own f32, where it is not the f32 nearest `value`
   // (AST.LiteralValue)
-  | { kind: 'float'; value: number; f32?: number }
+  | { kind: 'float'; value: number; f32?: number; nanBits?: bigint }
   | { kind: 'bool'; value: boolean }
   | { kind: 'data_ptr'; id: number; signed?: boolean }  // pointer to data section literal (id is AST offset for literalRefs lookup)
   | { kind: 'type'; type: ResolvedType }  // the argument of `comptime T: type`
@@ -3283,7 +3283,7 @@ class CheckContext {
     const type = declaredShape?.kind === 'pointer' ? declaredShape.pointee : declaredType ?? this.defaultType(inferredType)
     const expr = value.kind === 'AnnotationExpr' ? ungrouped(value.expr) : value
     // A numeric literal with an explicit conversion is still one cell.
-    // The parser keeps the minus of -0 as f64 outside the cast.
+    // A prefix minus applies to the result of the conversion.
     const number = expr.kind === 'UnaryExpr' && expr.op === '-' ? expr.operand : expr
     const cast = number.kind === 'CastExpr' && isNumberLiteral(number.expr) && isNumeric(inferredType)
     if (expr.kind === 'LiteralExpr' || expr.kind === 'TupleExpr' || cast || this.isConstructor(expr)) {
@@ -4092,7 +4092,7 @@ class CheckContext {
     if (expr.kind === 'CastExpr') {
       const to = this.exprTypes.get(expr)
       const value = this.evalComptimeExpr(expr.expr)
-      return value && to ? castConstant(value, to) : null
+      return value && to ? castConstant(value, to, expr.op) : null
     }
 
     return null
@@ -6886,12 +6886,21 @@ class CheckContext {
         // none as ?*T: the cast gives the none its type
         if (isNoneLiteral(expr.expr)) {
           const to = this.resolveType(expr.type)
+          if (expr.op !== 'as') {
+            this.error(expr.span.start, `none has no numeric value for '${expr.op}'`)
+            return RECOVERY
+          }
           return this.meetNone(named, to, '') === RECOVERY ? RECOVERY : to
         }
         const inferred = this.inferExpr(expr.expr)
         const from = this.defaultOperand(expr.expr, inferred)
         const to = this.resolveType(expr.type)
-        if (inferred.kind === 'comptime_float') {
+        const problem = this.castProblemOf(expr, from, to)
+        if (problem) {
+          this.error(expr.span.start, `${problem}${this.underAddress.has(expr) ? this.castPrecedence(expr) : ''}`)
+          return to
+        }
+        if (expr.op === 'to' && inferred.kind === 'comptime_float') {
           const target = unwrap(to)
           for (const integer of target.kind === 'param' ? classNumbers(target.class) ?? [] : [to]) {
             if (!isInteger(integer)) continue
@@ -6905,12 +6914,9 @@ class CheckContext {
         // Folding a literal cast only saves the conversion instruction.
         if (isLiteralType(inferred) && isNumeric(to)) {
           const value = this.evalComptimeExpr(expr.expr)
-          const converted = value && castConstant(value, to)
+          const converted = value && castConstant(value, to, expr.op)
           if (converted) this.constants.set(expr, converted)
         }
-        const problem = this.castProblemOf(expr.expr, from, to)
-        // The cast & is before, `&p[k] as T`, says what was meant.
-        if (problem) this.error(expr.span.start, `${problem}${this.underAddress.has(expr) ? this.castPrecedence(expr) : ''}`)
         return to
       }
 
@@ -7055,6 +7061,16 @@ class CheckContext {
     }
   }
 
+  // A primitive or its alias was called as a constructor. Check its
+  // arguments and name the conversion for the single argument, if given.
+  private constructorConversion(expr: AST.CallExpr, target: ResolvedType): 'as' | 'to' {
+    let from: ResolvedType | undefined
+    for (const arg of expr.args) {
+      if (arg.value && !this.typeApplied(arg.value)) from = this.defaultType(this.inferExpr(arg.value))
+    }
+    return expr.args.length === 1 && from && valueConversion(from, target) ? 'to' : 'as'
+  }
+
   // A call is looked at before it is checked, by the call it is an argument
   // or the receiver of, and that one by the next: without a memory each level
   // of a chain would walk all the levels below it again. So a look at a call
@@ -7146,13 +7162,11 @@ class CheckContext {
       const builtinResult = declared ? null : this.inferBuiltin(expr, expr.callee.name)
       if (builtinResult !== null) return builtinResult
 
-      // A primitive type has no constructor: u32(x) is no cast, x as u32 is.
+      // A primitive type has no constructor.
       if (PRIMITIVE_NAMES.has(expr.callee.name)) {
         const name = expr.callee.name
-        this.error(expr.span.start, `${name} is a primitive type, which has no constructor: to convert a value write x as ${name}`)
-        for (const arg of expr.args) {
-          if (arg.value && !this.typeApplied(arg.value)) this.inferExpr(arg.value)
-        }
+        const op = this.constructorConversion(expr, primitive(name as PrimitiveName))
+        this.error(expr.span.start, `${name} is a primitive type, which has no constructor: to convert a value write x ${op} ${name}`)
         return RECOVERY
       }
     }
@@ -7236,10 +7250,8 @@ class CheckContext {
     // converts to it.
     if (namesType && struct.kind === 'primitive' && calleeType !== RECOVERY) {
       const name = (expr.callee as AST.IdentExpr).name
-      this.error(expr.span.start, `${name} is ${typeToString(struct)}, which has no constructor: to convert a number write x as ${name}`)
-      for (const arg of expr.args) {
-        if (arg.value && !this.typeApplied(arg.value)) this.inferExpr(arg.value)
-      }
+      const op = this.constructorConversion(expr, struct)
+      this.error(expr.span.start, `${name} is ${typeToString(struct)}, which has no constructor: to convert a number write x ${op} ${name}`)
       return RECOVERY
     }
 
@@ -8477,7 +8489,8 @@ class CheckContext {
 
   // What is wrong with a cast, if anything. A function's name cast to a
   // number or an address (f as u32) has no value to cast.
-  private castProblemOf(operand: AST.Expr, from: ResolvedType, to: ResolvedType): string | null {
+  private castProblemOf(expr: AST.CastExpr, from: ResolvedType, to: ResolvedType): string | null {
+    const operand = expr.expr
     // A refused value, or a type that did not resolve, has its error.
     if (from === RECOVERY || to === RECOVERY) return null
     // Not even as its own type: a function is no value to convert
@@ -8491,9 +8504,11 @@ class CheckContext {
     // depends on what it holds is not. Its refused parts are taken to be what
     // the other side has there (fillRefused).
     const filled = fillRefused(from, to)
-    const found = castProblem(filled, fillRefused(to, filled))
+    const text = this.textOf(operand)
+    const name = text && text.length <= 40 && !text.includes('\n') ? text : 'x'
+    const found = castProblem(filled, fillRefused(to, filled), expr.op, name)
     // Said of the types as they are
-    const problem = found && (castProblem(from, to) ?? found)
+    const problem = found && (castProblem(from, to, expr.op, name) ?? found)
     const none = problem && !problem.includes(': ') ? unresolvedOptional(from, to) : null
     return none ? `${problem}: ${none}` : problem
   }
@@ -8566,11 +8581,10 @@ class CheckContext {
     const fields = from.kind === 'tuple' && to.kind === 'tuple' && (from.fields.length === to.fields.length || namedLiteral(expr))
     const address = wantsAddress(to) && (expr.kind === 'IfExpr' || expr.kind === 'MemberExpr' || expr.kind === 'IndexExpr')
     if ((rows || fields || address) && this.emitLiteral(expr, expected, prefix, exact)) return
-    // No number is an optional: its none is written `none`, and only `as`
-    // makes an address of a number.
+    // No number is an optional. An address needs an explicit cast.
     if (isOptional(to) && from.kind === 'comptime_int') {
       const why = this.writtenZero(expr) ? `: none is written none, and 0 is a number`
-        : to.kind === 'pointer' ? `: only 'as' makes an address of a number (${addressCast(expr, from.values[0], this.source)} as ${typeToString(unwrapOptional(to))})`
+        : to.kind === 'pointer' ? `: an address needs an explicit cast (${addressCast(expr, from.values[0], this.source)} as ${typeToString(unwrapOptional(to))})`
         : ''
       this.error(expr.span.start, `${prefix}cannot assign ${typeToString(actual)} to ${typeToString(expected)}${why}`)
       return
@@ -8597,7 +8611,7 @@ class CheckContext {
       return
     }
     if (!typeAssignable(expected, fitting)) {
-      const why = from.kind === 'comptime_int' && to.kind === 'pointer' ? `: only 'as' makes an address of a number (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
+      const why = from.kind === 'comptime_int' && to.kind === 'pointer' ? `: an address needs an explicit cast (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
         : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}`
         : this.layoutHint(expr, actual, to) ?? reordered(from, to, typeToString(expected))
       const [shownActual, shownExpected] = shownApart(actual, expected)
@@ -9138,7 +9152,7 @@ class CheckContext {
           const view = typeToString(punType)
           const text = exprText(expr.object) ?? 'it'
           const held = unwrappedType.kind === 'array' ? 'held by value' : 'held in a register'
-          const convert = isNumeric(unwrappedType) ? ` (write ${text} as ${view} to convert it)` : ''
+          const convert = isNumeric(unwrappedType) ? ` (write ${text} ${valueConversion(unwrappedType, punType) ? 'to' : 'as'} ${view} to convert it)` : ''
           this.error(expr.span.start, `.${view} views memory through a pointer: '${text}' is a ${typeToString(objType)} ${held}${convert}`)
         }
         return RECOVERY
@@ -9871,7 +9885,7 @@ class CheckContext {
     } else if (['BinaryExpr', 'UnaryExpr', 'CastExpr', 'IfExpr'].includes(expr.kind)) {
       operand = `(${operand})`
     }
-    const fix = (byteSize(integer) ?? 0) > 8 ? 'cast through u64 if the value fits' : `write ${operand} as ${target}`
+    const fix = (byteSize(integer) ?? 0) > 8 ? 'cast through u64 if the value fits' : `write ${operand} to ${target}`
     this.error(expr.span.start, `${prefix}${problem}: ${fix}`)
   }
 
@@ -13628,7 +13642,7 @@ function castText(e: AST.Expr): string | null {
   }
   if (e.kind !== 'CastExpr') return exprText(e)
   const inner = exprText(e.expr)
-  return inner === null ? null : `${inner} as ${typeText(e.type)}`
+  return inner === null ? null : `${inner} ${e.op} ${typeText(e.type)}`
 }
 
 function exprText(expr: AST.Expr): string | null {
@@ -14935,25 +14949,34 @@ function operandProblem(op: string, type: ResolvedType): string | null {
   return null
 }
 
-// Why a value of one type can't be cast to another, or null when it can. A
-// cast converts between numbers, bools and addresses: single values. Anything
-// else (a slice, a struct) can only be cast to a type it's already held as.
-function castProblem(from: ResolvedType, to: ResolvedType): string | null {
+// An implicit conversion can always be written with as, even where
+// a range proof lets it discard a register. Otherwise only a change
+// of kind, a demotion or dropping high words needs a value conversion.
+function valueConversion(from: ResolvedType, to: ResolvedType): boolean {
+  if (isFloat(from) || isFloat(to)) return isFloat(from) !== isFloat(to) || (byteSize(from) ?? 0) > (byteSize(to) ?? 0)
+  return isInteger(from) && (isInteger(to) || unwrap(to).kind === 'pointer') && (byteSize(from) ?? 0) > Math.max(4, byteSize(to) ?? 0) && !typeAssignable(to, from)
+}
+
+function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, x: string, writtenTarget = typeToString(to)): string | null {
   const f = unwrap(from)
   const t = unwrap(to)
   const single = (x: ResolvedType) => x.kind === 'primitive' || x.kind === 'pointer' || x.kind === 'func'
-  const cannot = `cannot cast ${typeToString(from)} to ${typeToString(to)}`
-  // A type parameter of a number class casts to and from any number type
-  // (8.3), which each instance checks as the cast it is
+  const source = typeToString(from)
+  const target = typeToString(to)
+  const cannot = `cannot cast ${source} to ${target}`
+  // A capitalised name after to can also name a pointer.
+  if (op === 'to' && !isNumeric(t) && t.kind !== 'pointer' && !(t.kind === 'param' && classNumbers(t.class))) {
+    return `the target of 'to' must be a number or pointer type, got ${target}`
+  }
+  // One keyword must work for the entire class (8.3).
   if (f.kind === 'param' || t.kind === 'param') {
-    if (typeEquals(f, t)) return null
+    if (typeEquals(f, t) && (op === 'as' || op === 'to')) return null
     const numbered = (x: ResolvedType) => (x.kind === 'param' ? classNumbers(x.class) !== null : x.kind === 'primitive' && !isBool(x))
-    if (numbered(f) && numbered(t)) {
-      // ... where it is that cast for every type of the class
+    if ((numbered(f) || isBool(f)) && (numbered(t) || t.kind === 'pointer')) {
       const each = (x: ResolvedType): ResolvedType[] => (x.kind === 'param' ? (classNumbers(x.class) ?? []) : [x])
       for (const a of each(f)) {
         for (const b of each(t)) {
-          const problem = castProblem(a, b)
+          const problem = castProblem(a, b, op, x, writtenTarget)
           if (!problem) continue
           const why = problem.includes(':') ? problem.slice(problem.indexOf(':')) : ''
           return `${cannot} where ${f.kind === 'param' ? f.name : (t as ParamRT).name} is ${typeToString(f.kind === 'param' ? a : b)}${why}`
@@ -14964,6 +14987,22 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
     const param = (f.kind === 'param' ? f : t) as ParamRT
     return `${cannot}: a type parameter casts to and from a number where it is int or float${classNumbers(param.class) === null ? `: ${arithmeticHint(param.name)}` : ''}`
   }
+  const what = `${x} ${op} ${target} on ${/^[ifAEIO]/.test(source) ? 'an' : 'a'} ${source}`
+  if (op === 'asbits') {
+    if (((isFloat(f) && isInteger(t)) || (isInteger(f) && isFloat(t))) && byteSize(f) === byteSize(t)) return null
+    return `${cannot} with asbits: asbits needs a float and an integer of the same width`
+  }
+  if (op === 'within') {
+    if (isFloat(f) && isInteger(t)) {
+      const size = byteSize(t)
+      if (size === 4 || size === 8) return null
+      if (size && size < 4) return `${what} has no wasm instruction: saturate to 32 bits and narrow, (${x} within ${isSigned(t) ? 'i32' : 'u32'}) as ${target}`
+    }
+    return `${what} is invalid: within takes a float to i32, u32, i64 or u64`
+  }
+  // A pointer to a fixed array supplies the length of a slice just as
+  // it does implicitly. Other aggregates must already have the same shape.
+  if (f.kind === 'pointer' && t.kind === 'slice' && typeAssignable(to, from)) return null
   // An enum is cast to its own type alone: it is no number, and no number
   // is one of its values.
   if (f.kind === 'enum' || t.kind === 'enum') {
@@ -14972,7 +15011,8 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
   }
   // No number is an optional: none is written none (reference 2.5)
   if (isOptional(t) && f.kind !== 'pointer' && f.kind !== 'slice') {
-    return `${cannot}: none is written none${t.kind === 'pointer' ? `, and an address is made a plain pointer, x as ${typeToString(unwrapOptional(t))}` : ''}`
+    const address = valueConversion(f, t) ? `(${x} to u32)` : x
+    return `${cannot}: none is written none${t.kind === 'pointer' ? `, and an address is made a plain pointer, ${address} as ${typeToString(unwrapOptional(t))}` : ''}`
   }
   // A ?*T is no number: whether it is none is part of it
   if (f.kind === 'pointer' && isOptional(f) && t.kind !== 'pointer') return `${cannot}: it may be none — resolve it with 'if let' or '??' first`
@@ -14983,13 +15023,24 @@ function castProblem(from: ResolvedType, to: ResolvedType): string | null {
   const wide = (x: ResolvedType) => x.kind === 'primitive' && (byteSize(x) ?? 0) >= 16
   if ((wide(f) && isFloat(t)) || (isFloat(f) && wide(t))) return `${cannot}: not supported yet`
   // An address is no float (#200), and an optional pointer may be none (#199)
-  if ((f.kind === 'pointer' && isFloat(t)) || (isFloat(f) && t.kind === 'pointer')) return `${cannot}: an address is no float — cast through u32, (x as u32) as ${typeToString(to)}`
+  if (f.kind === 'pointer' && isFloat(t)) return `${cannot}: an address is no float — cast through u32, (x as u32) to ${target}`
+  if (isFloat(f) && t.kind === 'pointer') return `${cannot}: an address is no float — cast through u32, (x to u32) as ${target}`
   if (f.kind === 'pointer' && isOptional(f) && t.kind === 'pointer' && !isOptional(t)) {
     return `${cannot}: it may be none — resolve it with 'if let' or '??' first`
   }
   // A bool is 0 or 1. Cutting a number down to its low bits doesn't make one
   // (256 isn't false), and which test is meant is for the program to say.
   if (isBool(t) && !isBool(f)) return `${cannot}: compare it instead (x != 0)`
+  if (op === 'as' && valueConversion(f, t)) {
+    // Only a type name can follow to. Spell the wrap separately for *T and [*]T.
+    const fix = t.kind === 'pointer' && !/^[A-Z]/.test(writtenTarget)
+      ? `(${x} to u32) as ${writtenTarget}`
+      : `${x} to ${writtenTarget}`
+    const why = isInteger(f) && (isInteger(t) || t.kind === 'pointer')
+      ? `drops its high ${8 * ((byteSize(f) ?? 0) - Math.max(4, byteSize(t) ?? 0))} bits`
+      : isFloat(f) && isFloat(t) ? 'rounds to f32' : 'changes the kind of number'
+    return `${what} ${why}: write ${fix}`
+  }
   return null
 }
 
@@ -15002,6 +15053,10 @@ function numberValue(value: LiteralValue): NumericValue {
 function evaluate(op: string, a: ComptimeValue | null, b?: ComptimeValue | null, type?: ResolvedType): NumericValue | null {
   if (!a || (a.kind !== 'int' && a.kind !== 'float')) return null
   if (b === undefined) {
+    if (op === '-' && a.kind === 'float' && a.nanBits !== undefined) {
+      const sign = a.nanBits <= 0xffffffffn ? 31n : 63n
+      return { kind: 'float', value: -a.value, nanBits: a.nanBits ^ (1n << sign) }
+    }
     if (op === '-') return a.kind === 'int' ? numberValue(-a.value) : { kind: 'float', value: -a.value, f32: -f32Of(a) }
     if (op === '~' && a.kind === 'int') return numberValue(~a.value)
     if (op === 'abs') return numberValue(a.kind === 'int' ? (a.value < 0n ? -a.value : a.value) : Math.abs(a.value))
@@ -15056,6 +15111,7 @@ function constantIn(value: ComptimeValue, type: ResolvedType): ComptimeValue {
   if (t.kind !== 'primitive' || isBool(t) || (value.kind !== 'int' && value.kind !== 'float')) return value
   if (isFloat(t)) {
     if (value.kind !== 'float') return value
+    if (value.nanBits !== undefined && (value.nanBits <= 0xffffffffn) === (t.name === 'f32')) return value
     return { kind: 'float', value: t.name === 'f32' ? f32Of(value) : value.value }
   }
   if (value.kind === 'float') return value
@@ -15074,13 +15130,43 @@ function nearestF32(n: bigint): number {
   return n < 0n ? -nearest : nearest
 }
 
+// JS may quiet a signalling NaN or discard its payload. Keep the original
+// bits for a subsequent reinterpretation, a data cell or a wasm constant.
+function reinterpret(value: NumericValue, to: ResolvedType): ComptimeValue {
+  const view = new DataView(new ArrayBuffer(8))
+  const single = byteSize(to) === 4
+  if (value.kind === 'int') {
+    const bits = BigInt.asUintN(single ? 32 : 64, value.value)
+    if (single) view.setUint32(0, Number(bits))
+    else view.setBigUint64(0, bits)
+    const n = single ? view.getFloat32(0) : view.getFloat64(0)
+    return Number.isNaN(n) ? { kind: 'float', value: n, nanBits: bits } : numberValue(n)
+  }
+  if (single) view.setFloat32(0, value.value)
+  else view.setFloat64(0, value.value)
+  return constantIn(numberValue(value.nanBits ?? (single ? BigInt(view.getUint32(0)) : view.getBigUint64(0))), to)
+}
+
+// Truncate into the wasm register before taking a narrower view. The
+// exclusive upper bound is exact even for u64, whose maximum isn't an f64.
+function truncated(n: number, to: ResolvedType, saturate: boolean): ComptimeValue | null {
+  const whole = Math.trunc(n)
+  const bits = (byteSize(to) ?? 4) > 4 ? 64 : 32
+  const [low, high] = isSigned(to) ? [-(2 ** (bits - 1)), 2 ** (bits - 1)] : [0, 2 ** bits]
+  if (whole >= low && whole < high) return constantIn(numberValue(BigInt(whole)), to)
+  if (!saturate) return null
+  return numberValue(Number.isNaN(whole) ? 0n : whole < low ? BigInt(low) : BigInt(high) - 1n)
+}
+
 // What a cast makes of a constant: the value its conversion gives at run
 // time (10.2). Null where there isn't one to give: a float outside the
 // integer type traps. Addresses are never numeric constants.
-function castConstant(value: ComptimeValue, to: ResolvedType): ComptimeValue | null {
+function castConstant(value: ComptimeValue, to: ResolvedType, op: AST.Conversion): ComptimeValue | null {
   const t = unwrap(to)
   if (t.kind === 'pointer' || value.kind === 'data_ptr') return null
   if (isBool(t)) return value.kind === 'bool' ? value : null
+  if (op === 'asbits' && (value.kind === 'int' || value.kind === 'float')) return reinterpret(value, to)
+  if (isFloat(t) && value.kind === 'float' && value.nanBits !== undefined) return constantIn(value, to)
   // A float operand of no type of its own (a literal, an untyped def) is an
   // f64 at run time, which the cast rounds: its f32 is that of the f64, not
   // the one nearest its decimals (decimalF32). One typed f32 is already
@@ -15090,12 +15176,7 @@ function castConstant(value: ComptimeValue, to: ResolvedType): ComptimeValue | n
     return { kind: 'float', value: t.name === 'f32' ? nearestF32(number.value) : Number(number.value) }
   }
   if (number.kind === 'float' && !isFloat(t)) {
-    // Toward zero, into the i32 or i64 the type is held in, then cut to the type.
-    const whole = Math.trunc(number.value)
-    const bits = (byteSize(t) ?? 4) > 4 ? 64 : 32
-    const [low, high] = isSigned(t) ? [-(2 ** (bits - 1)), 2 ** (bits - 1)] : [0, 2 ** bits]
-    if (!(whole >= low && whole < high)) return null
-    return constantIn({ kind: 'int', value: BigInt(whole) }, to)
+    return truncated(number.value, to, op === 'within')
   }
   return constantIn(number, to)
 }

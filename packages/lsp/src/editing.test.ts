@@ -805,7 +805,7 @@ export func f(s: Shape, x: u8) -> u32 {
   let (t:, s: v) = (t: x, s: 1:u16)
   if let Box(w:, h: tall) = s { return w + tall + t + v }
   elif let Pair(l, r) = s { return (l + r) as u32 }
-  return start as u32 + table[0] as u32
+  return start as u32 + table[0] to u32
 }
 `
     expect(await hinted(source)).toEqual([
@@ -989,7 +989,7 @@ describe('refused values, clashes and left-out declarations in the editor', () =
     const lib = 'file:///ws/lib.ents'
     const use = 'file:///ws/use.ents'
     const libText = 'type Text = u32\nenum Json { None, Number(f64), Text(s: []u8) }\nexport func num(x: f64) -> Json => Number(x)\n'
-    const useText = 'import "./lib.ents" "num" func num(x: f64) -> Json\nexport func val(x: f64) -> u32 => if let None = num(x) { 0 } elif let Number(n) = num(x) { n as u32 } elif let Text(s:) = num(x) { s.len } else { 0 }\n'
+    const useText = 'import "./lib.ents" "num" func num(x: f64) -> Json\nexport func val(x: f64) -> u32 => if let None = num(x) { 0 } elif let Number(n) = num(x) { n to u32 } elif let Text(s:) = num(x) { s.len } else { 0 }\n'
     const files = new Map([[pathOf(lib) as string, libText], [pathOf(use) as string, useText]])
     const s = server({ findFiles: async () => [lib, use], readFile: async (path) => files.get(path) ?? null })
     await s.open(lib, libText)
@@ -1095,6 +1095,16 @@ describe('completion', () => {
     const signature = s.at<SignatureHelp | null>('onSignatureHelp', uri, text, at)
     return { labels: items.map((i) => i.label), items, signature }
   }
+
+  test('conversion keywords are offered after an operand and contextual names remain available', async () => {
+    const { items } = await complete(SHAPES.replace('  return w * h', '  return w |'))
+    for (const label of ['as', 'to', 'asbits', 'within']) {
+      expect(items.find(item => item.label === label)?.documentation).toBeTruthy()
+    }
+    const { labels } = await complete(SHAPES.replace('  return w * h', '  return |'))
+    expect(labels).toContain('asbits')
+    for (const name of ['to', 'bits', 'within']) expect(labels).not.toContain(name)
+  })
 
   test('names in a function being written: its own first, then the module, builtins, types and keywords', async () => {
     const { items } = await complete(SHAPES.replace('  return w * h', '  let z = |\n  return w * h'))

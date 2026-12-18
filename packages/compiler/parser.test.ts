@@ -501,6 +501,39 @@ describe('parser', () => {
     })
   })
 
+  describe('conversion keywords', () => {
+    test('asbits is reserved, bits is an ordinary name', () => {
+      expect(parse('x asbits u64', { startRule: 'Expr' }).module).toMatchObject({ kind: 'CastExpr', op: 'asbits' })
+      expect(parse('func asbits() {}').errors[0]?.message).toContain("'asbits' is a keyword")
+      expect(parse('func bits(asbits_x: u32) -> u32 => asbits_x').errors).toEqual([])
+      expect(parse('x bits u64', { startRule: 'Expr' }).errors).not.toHaveLength(0)
+    })
+
+    test('a numeric type or a capitalised name makes the preceding word a conversion', () => {
+      for (const op of ['to', 'within']) {
+        for (const target of ['i8', 'u16', 'i32', 'u64', 'u128', 'u256', 'u512', 'f32', 'f64', 'Count', 'T', 'u32#8']) {
+          const result = parse(`x ${op} ${target}`, { startRule: 'Expr' })
+          expect(result.errors).toEqual([])
+          expect(result.module).toMatchObject({ kind: 'CastExpr', op })
+        }
+        for (const target of ['bool', 'u32s', 'f32_x', '(T)', '*u8', '[]u32']) {
+          expect(parse(`x ${op} ${target}`, { startRule: 'Expr' }).errors).not.toHaveLength(0)
+        }
+      }
+      expect(parse('x clamp i32', { startRule: 'Expr' }).errors).not.toHaveLength(0)
+    })
+
+    test('ordinary names can begin the next statement on the same line', () => {
+      for (const statement of ['to = next(to)', 'to[i] = x', 'bits(x)', 'bits(A)', 'within(i32)', 'clamp(x, 0, 9)']) {
+        const result = parse(`func f() { let n = x ${statement} }`)
+        expect(result.errors).toEqual([])
+        const body = (result.module?.decls[0] as FuncDecl).body
+        expect(body.kind === 'Block' && body.stmts.length).toBe(2)
+      }
+      expect(parse('func f() { (from, to) = (to, from) }').errors).toEqual([])
+    })
+  })
+
   describe('members named like a primitive type', () => {
     const expr = (source: string): Expr => {
       const result = parse(source, { startRule: 'Expr' })

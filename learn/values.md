@@ -61,10 +61,10 @@ A character in single quotes is its number: `'a'` is 97, and `'\n'` is 10. A str
 
 ## Widening
 
-A narrower integer widens to a wider one of the same sign, or to a wider signed one: `u8` to `u32`, `u32` to `i64`, `i16` to `i64`. An `f32` widens to `f64`. To go from an integer to a float or back, always write `as`.
+A narrower integer widens to a wider one of the same sign, or to a wider signed one: `u8` to `u32`, `u32` to `i64`, `i16` to `i64`. An `f32` widens to `f64`. To go from an integer to a float or back, write `to` for a numeric conversion.
 
 ```ents
-func average(a: u8, b: u8) -> f32 => (a as f32 + b as f32) / 2.0
+func average(a: u8, b: u8) -> f32 => (a to f32 + b to f32) / 2.0
 
 func total(small: u16, big: u64) -> u64 => small + big
 
@@ -75,7 +75,7 @@ test "widening" {
 }
 ```
 
-In `total`, `small` widens to `u64`. In `average`, both operands are cast before the addition so the sum is computed in `f32`. With `(a + b) as f32`, the `u8` sum of 200 and 100 would wrap to 44 before the cast.
+In `total`, `small` widens to `u64`. In `average`, both operands are cast before the addition so the sum is computed in `f32`. With `(a + b) to f32`, the `u8` sum of 200 and 100 would wrap to 44 before the cast.
 
 Within one kind, one operand’s type must hold the other. With `a: u8`, `a + 1` is a `u8` sum. For a larger value, write `a as u16 + 300`. A choice like `if p { 1 } else { 2 }` keeps both possibilities until it meets a type, so you can add it to `a` directly. With no other type to meet, integers default to `i32` and floats to `f64`. Write `5000000000:i64` for an integer too large for the default.
 
@@ -89,14 +89,14 @@ mismatched operands for '+': i32 and u64 (write a cast, as in x as T)
 
 ## Casts
 
-Everything that can lose a value or reinterpret it is a cast, `x as T`: narrowing, changing sign, float to integer and back.
+Use `as` for widening or viewing the same register, including a change of sign or keeping the low byte of a `u32`. `to` works for every numeric conversion, even one that needs no instruction. Use it to wrap a `u64` to a `u32`, round an `f64` to an `f32`, or convert between integers and floats.
 
 ```ents
 func low_byte(x: u32) -> u8 => x as u8
 
 func to_signed(x: u32) -> i32 => x as i32
 
-func truncate(x: f64) -> i32 => x as i32
+func truncate(x: f64) -> i32 => x to i32
 
 test "casts" {
   assert low_byte(0x1234) == 0x34
@@ -106,7 +106,7 @@ test "casts" {
 }
 ```
 
-A cast is always visible in the source. When you read a line of Encantis with no `as` in it, no value in it was cut short.
+For a float, `x to i32` traps if the result is out of range. Use `x within i32` to stop at the nearest limit instead, with NaN giving zero. To examine the bits of an `f64`, write `x asbits u64`. The result is the bit pattern, including the sign of zero.
 
 ## Booleans
 

@@ -73,7 +73,7 @@ test('meta names its file', async () => {
 // once the other module asks for it, after the library was checked. It stops
 // the build, and the call that asked is said where it is, in the other file.
 describe('check errors across modules', () => {
-  const LIB = `export func bucket(comptime K: int, k: K, n: u32) -> u32 => k as u32 % n
+  const LIB = `export func bucket(comptime K: int, k: K, n: u32) -> u32 => k to u32 % n
 export func third(comptime n: u32, xs: *[n]u32) -> u32 => xs[2]
 `
   const MAIN = `import "./lib" "bucket" func bucket(comptime K: int, k: K, n: u32) -> u32

@@ -8,7 +8,15 @@
 export const KEYWORDS: ReadonlySet<string> = new Set([
   'if', 'elif', 'else', 'while', 'for', 'in', 'loop', 'match', 'break', 'continue', 'return', 'when', 'defer',
   'func', 'let', 'set', 'global', 'data', 'def', 'type', 'enum', 'extern', 'import', 'export', 'memory', 'mut',
-  'as', 'true', 'false', 'none', 'sizeof', 'comptime', 'assert', 'test',
+  'as', 'asbits', 'true', 'false', 'none', 'sizeof', 'comptime', 'assert', 'test',
+]);
+
+// Only to and within can also be ordinary names.
+export const CONVERSIONS = new Map([
+  ['as', 'Widen or view the same register, including a sign change or narrowing within 32 bits.'],
+  ['to', 'Convert a value to a number or pointer type using only the instructions needed, possibly none. Float-to-integer overflow traps.'],
+  ['asbits', 'Reinterpret a float and an integer of the same width without changing the bits.'],
+  ['within', 'Truncate a float toward zero and saturate to i32, u32, i64 or u64. NaN gives zero.'],
 ]);
 
 // Reserved words of removed forms, which the parser points at with what to

@@ -116,7 +116,7 @@ function shape(source: string): unknown {
   const parsed = parse(source)
   expect(parsed.errors.map(e => e.message)).toEqual([])
   return JSON.parse(
-    JSON.stringify(parsed.module, (key, value) => (key === 'span' || key === 'identSpan' ? undefined : typeof value === 'bigint' ? `${value}n` : value)),
+    JSON.stringify(parsed.module, (key, value) => (key === 'span' || key === 'identSpan' || key === 'opSpan' ? undefined : typeof value === 'bigint' ? `${value}n` : value)),
   )
 }
 
@@ -485,4 +485,19 @@ ${'  foo()\n'.repeat(300)}  return if n == 1 { 0 } else { n } + (assert -n)
     expect(formatEncantis(source)).toBe(source)
     expect(formatEncantis(source.replace(/\n +/g, '\n             '))).toBe(source)
   })
+})
+
+test('a conversion after an index is spaced, a function or local with its name is unchanged', () => {
+  const source = `func clamp(to: u32) -> u32 => to
+func f(bits: [3]f64) -> u32 => clamp(bits[0] to u32 + bits[1] within u32 + ((bits[2] asbits u64) to u32))
+`
+  expect(formatEncantis(source.replaceAll('] ', ']'))).toBe(source)
+})
+
+test('a name after an index can start a statement on the same line', () => {
+  for (const next of ['to = next(to)', 'to[i] = x', 'bits(A)', 'within(x)', 'clamp(x, 0, 9)']) {
+    const source = `func f() { let n = x[i] ${next} }\n`
+    expect(formatEncantis(source)).toBe(source)
+  }
+  expect(formatEncantis('func f(){(from,to)=(to,from)}')).toBe('func f() { (from, to) = (to, from) }\n')
 })

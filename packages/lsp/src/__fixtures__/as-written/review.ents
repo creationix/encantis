@@ -40,19 +40,19 @@ export func cycleA() -> f64 {
   let a = 1
   let b = 2
   let d = 3.5
-  d = b as f64
+  d = b to f64
   b = a
   a = b
-  return (a / 2) as f64
+  return (a / 2) to f64
 }
 export func cycleB() -> f64 {
   let b = 2
   let a = 1
   let d = 3.5
-  d = b as f64
+  d = b to f64
   b = a
   a = b
-  return (a / 2) as f64
+  return (a / 2) to f64
 }
 
 // A copy of a variable to itself says nothing of its type
@@ -115,16 +115,16 @@ export func halfA(y: u16) -> f64 {
   let a = 3.5
   let b = 1
   b = b
-  a = b as f64
-  if a < y as f64 { return (b / 2) as f64 }
+  a = b to f64
+  if a < y to f64 { return (b / 2) to f64 }
   return 0.0
 }
 export func halfB(y: u16) -> f64 {
   let b = 1
   let a = 3.5
   b = b
-  a = b as f64
-  if a < y as f64 { return (b / 2) as f64 }
+  a = b to f64
+  if a < y to f64 { return (b / 2) to f64 }
   return 0.0
 }
 

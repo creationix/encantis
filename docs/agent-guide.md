@@ -132,8 +132,8 @@ import "./sha512" (
 ## Common mistakes
 
 - **Forgetting `export memory`** — if your wasm needs host-accessible memory, export it.
-- **Integers and floats** always need `as` to change kinds. With `n: i32` and `x: f64`, write `n as f64 * x`.
-- **Mixed-width arithmetic** — `u32 * u64` widens to u64. If you need u32 result, cast explicitly.
+- **Conversions** use `as` for views and widening, `to` for numeric conversions (including ones that cost nothing) and wrapping a wide address to 32 bits, `asbits` for an equal-width integer/float reinterpretation and `within` for saturating float-to-integer truncation (32 or 64 bits). With `n: i32` and `x: f64`, write `n to f64 * x`.
+- **Mixed-width arithmetic** — `u32 * u64` widens to u64. For a `u32` result write `(a * b) to u32`.
 - **Expecting the destination to type an expression** — an operator's type comes from its operands only: `a + b` with two `u8`s is a `u8` sum, and wraps, also in a `-> u32` function (write `a:u32 + b`). `let i = 0` is an `i32` whatever it is used with later (write `let i: u32 = 0`), and `1 << n` is an `i32` shift (write `1:u32 << n`). `~7` is the number -8, no bit pattern: `x & ~7` on a `u32` is an `i64`, so write the mask typed, `x & ~7:u32`.
 - **`def` vs `data`** — `def` is a compile-time constant with no memory (`def size = 64`). `data buf = mut [0:u8; 64]` reserves memory and names a pointer to it.
 - **Returns** — Write `func inc(x: u32) -> u32 => x + 1` or `func inc(x: u32) -> u32 { return x + 1 }`. A block has no implicit return. Names in `-> (q: u32, r: u32)` are tuple fields. Return `(a, b)` or `(q: a, r: b)`.

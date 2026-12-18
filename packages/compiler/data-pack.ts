@@ -790,7 +790,12 @@ function constantBytes(value: ComptimeValue, type: ResolvedType, builder: DataSe
   if (value.kind === 'bool') return new Uint8Array([value.value ? 1 : 0])
   if (value.kind === 'int' && t.kind === 'primitive') return serializeInt(value.value, t.name)
   if (value.kind === 'int' && t.kind === 'pointer') return serializeInt(value.value, 'u32')
-  if (value.kind === 'float' && t.kind === 'primitive') return serializeFloat(t.name === 'f32' ? f32Of(value) : value.value, t.name)
+  if (value.kind === 'float' && t.kind === 'primitive') {
+    if (value.nanBits !== undefined && (value.nanBits <= 0xffffffffn) === (t.name === 'f32')) {
+      return serializeInt(value.nanBits, t.name === 'f32' ? 'u32' : 'u64')
+    }
+    return serializeFloat(t.name === 'f32' ? f32Of(value) : value.value, t.name)
+  }
   return null
 }
 

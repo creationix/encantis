@@ -578,7 +578,7 @@ export func f() -> u32 {
   test("a generic type's body is written out where its names are, three modules deep", async () => {
     const files = {
       'c.ents': 'func Inner(comptime T: type) -> type => (x: T)\nexport func Pair(comptime T: type) -> type => (a: Inner(T), b: u32)\n',
-      'lib.ents': 'import "./c" "Pair" func Pair(comptime T: type) -> type\nexport func Set(comptime K: type) -> type => (p: Pair(K), n: u32)\nexport func size(comptime K: int, s: *Set(K)) -> u32 => s.n + s.p.b + (s.p.a.x as u32)\n',
+      'lib.ents': 'import "./c" "Pair" func Pair(comptime T: type) -> type\nexport func Set(comptime K: type) -> type => (p: Pair(K), n: u32)\nexport func size(comptime K: int, s: *Set(K)) -> u32 => s.n + s.p.b + (s.p.a.x to u32)\n',
       'main.ents': `import "./lib" (
   "Set" func Set(comptime K: type) -> type
   "size" func size(comptime K: int, s: *Set(K)) -> u32

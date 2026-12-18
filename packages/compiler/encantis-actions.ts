@@ -1510,17 +1510,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
   UnaryExpr_neg(_op, operand) {
     const inner = operand.toAST()
     const s = span(this)
-    // Fold negation into numeric literals, including through annotation/cast wrappers
-    const lit = inner.kind === 'AnnotationExpr' ? inner.expr
-              : inner.kind === 'CastExpr' ? inner.expr
-              : inner
-    // In -0 as f64, negate after the cast to preserve the float's minus
-    // zero. A named cast target may also be a float.
-    const typed = inner.kind === 'CastExpr' ? inner.type : null
-    const mayBeFloat = typed?.kind === 'TypeRef' || (typed?.kind === 'PrimitiveType' && (typed.name === 'f32' || typed.name === 'f64'))
-    const intZero = lit.kind === 'LiteralExpr' && lit.value.kind === 'int' && BigInt(lit.value.value) === 0n
-    const floatZero = intZero && mayBeFloat
-    if (!floatZero && lit.kind === 'LiteralExpr' && (lit.value.kind === 'int' || lit.value.kind === 'float')) {
+    // A conversion binds before the minus. In particular, negating the
+    // operand instead would change a reinterpretation or a saturation.
+    const lit = inner.kind === 'AnnotationExpr' ? inner.expr : inner
+    if (lit.kind === 'LiteralExpr' && (lit.value.kind === 'int' || lit.value.kind === 'float')) {
       // A new value, not a change to this one: every use of a def shares the
       // value of the def's literal.
       lit.value = negatedLiteral(lit.value)
@@ -1600,9 +1593,11 @@ export const semanticsActions: Record<string, SemanticAction> = {
     return expr.toAST()
   },
 
-  CastExpr_cast(expr, _as, type) {
+  CastExpr_cast(expr, op, type) {
     return {
       kind: 'CastExpr',
+      op: op.sourceString,
+      opSpan: span(op),
       expr: expr.toAST(),
       type: type.toAST(),
       span: span(this),

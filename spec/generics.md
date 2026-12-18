@@ -526,7 +526,7 @@ func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
 
 export func mixed(a: u8, b: u32) -> u32 => larger(a, b)
 export func signed(a: u8, b: i8) -> i16 => larger(b as i16, a)
-export func real(a: u8, y: f32) -> f32 => larger(a as f32, y)
+export func real(a: u8, y: f32) -> f32 => larger(a to f32, y)
 export func method(a: u8, b: u32) -> u32 => a.larger(b)
 export func plain() -> i32 => larger(1, 2)
 export func float() -> f64 => larger(1.0, 2.5)
@@ -549,7 +549,7 @@ func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
 
 export func mixed(a: u8, b: u32) -> u32 => larger(u32, a, b)
 export func signed(a: u8, b: i8) -> i16 => larger(i16, b as i16, a)
-export func real(a: u8, y: f32) -> f32 => larger(f32, a as f32, y)
+export func real(a: u8, y: f32) -> f32 => larger(f32, a to f32, y)
 export func method(a: u8, b: u32) -> u32 => larger(u32, a, b)
 export func plain() -> i32 => larger(i32, 1, 2)
 export func float() -> f64 => larger(f64, 1.0, 2.5)
@@ -1327,15 +1327,15 @@ An annotation or cast to the type parameter gives a concrete value. Only the lit
 
 ```ents
 func s1(comptime T: int, x: T) -> T => x << (8 as T)
-func s2(comptime T: int, x: T) -> T => x / (0.5 as T)
+func s2(comptime T: int, x: T) -> T => x / (0.5 to T)
 func s3(comptime T: int, x: T) -> T {
   let y = x
   y <<= (8 as T)
   return y
 }
-func s4(comptime T: int, x: T) -> T => x << ((0x100000000:i64) as T)
+func s4(comptime T: int, x: T) -> T => x << ((0x100000000:i64) to T)
 func s5(comptime T: int, x: T) -> T => x / 0:T
-func s6(comptime T: int, x: T) -> T => x / ((0x100000000:i64) as T)
+func s6(comptime T: int, x: T) -> T => x / ((0x100000000:i64) to T)
 func s7(comptime T: float, x: T) -> T => x / 0
 func s8(comptime T: int) -> T => 1 / (0 as T)
 ```

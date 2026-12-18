@@ -330,7 +330,7 @@ export function formatEncantis(source: string): string {
 
   type TokKind = 'word' | 'num' | 'str' | 'op' | 'open' | 'close' | 'comma' | 'colon' | 'semi' | 'dot' | 'comment'
   // gap: for a comment after code, the spaces written before it
-  interface Tok { kind: TokKind; text: string; gap?: number; assertPosition?: number; operatorIndex?: number }
+  interface Tok { kind: TokKind; text: string; gap?: number; conversion?: boolean; assertPosition?: number; operatorIndex?: number }
 
   // Words a declared name follows; input, output and variant start the editor's labels
   const DECLARES = new Set(['let', 'def', 'data', 'global', 'comptime', 'input', 'output', 'variant'])
@@ -340,9 +340,10 @@ export function formatEncantis(source: string): string {
     'break', 'continue', 'return', 'when',
     'func', 'let', 'set', 'global', 'data', 'def', 'type', 'enum', 'extern',
     'import', 'export', 'memory', 'mut',
-    'as', 'true', 'false', 'none', 'int', 'float', 'sizeof', 'comptime',
+    'as', 'asbits', 'true', 'false', 'none', 'int', 'float', 'sizeof', 'comptime',
   ])
 
+  const conversion = /\b(to|within)\b(?=\s+(?:[A-Z]|[iuf](?:8|16|32|64|128|256|512)\b))/y
   const FOUR_OPS = new Set(['<<<=', '>>>='])
   const THREE_OPS = new Set(['<<<', '>>>', '<<=', '>>='])
   const TWO_OPS = new Set(['==', '!=', '<=', '>=', '+=', '-=', '*=', '/=', '%=', '^=', '|=', '&=', '<<', '>>', '->', '=>', '??', '||', '&&', '.*'])
@@ -422,7 +423,8 @@ export function formatEncantis(source: string): string {
           else if (line[j] !== '(') while (j < line.length && /[a-zA-Z0-9_]/.test(line[j])) j++
         }
         const text = line.slice(start, j)
-        tokens.push({ kind: 'word', text, assertPosition: text === 'assert' ? lineStart + start : undefined })
+        conversion.lastIndex = lineStart + start
+        tokens.push({ kind: 'word', text, conversion: conversion.test(source), assertPosition: text === 'assert' ? lineStart + start : undefined })
         continue
       }
       // A number is a run of letters and digits: 0x1F, 0b101, 0o17, 0d1B, 42,
@@ -538,7 +540,11 @@ export function formatEncantis(source: string): string {
       // ] followed by word/[/* — no space (type prefix: []u8, [][]u8, [*]u8,
       // []mut u8), but a keyword after an index is spaced (a[i] as u8, p[..i] when)
       if (L.kind === 'close' && L.text === ']' && (R.kind === 'word' || (R.kind === 'open' && R.text === '['))) {
-        if (R.kind === 'word' && KEYWORDS.has(R.text) && R.text !== 'mut') { result += ' ' + R.text; continue }
+        // A name can also start a new statement after an index.
+        if (R.kind === 'word' && (R.conversion || (KEYWORDS.has(R.text) && R.text !== 'mut') || !closesTypeBrackets(tokens, k - 1))) {
+          result += ' ' + R.text
+          continue
+        }
         result += R.text; continue
       }
 
