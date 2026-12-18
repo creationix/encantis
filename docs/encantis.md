@@ -1530,7 +1530,8 @@ A value has a range when the compiler can see one:
   - `K - x`, with `x` ranged (`#N`) and `K` at least `N - 1`, is `#(K + 1)`: with `i: u32#32`, `31 - i` is a `u32#32`, so a reverse walk `s[31 - i]` needs no check. Where `K` is below `N - 1` the difference can wrap, and it is a plain `u32`;
   - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too. When both operands give bounds, the tighter one holds. Both `12:u32 & 7` and `7:u32 & max(255:u32, 5)` are `u32#8`. A literal count must be below the width of `x`'s type ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is an error. When `x` has a smaller range of its own, it keeps that one;
   - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. A ranged `u8` or `u16` whose N + K (or (N - 1) * K + 1) passes the width wraps too, and is then a plain `u8` or `u16`: with `b: u8#200`, `b + 100` and `b * 2` are `u8`s, and index a `*[256]T` with no check. A `u32` whose bound would pass 2^32 is a plain `u32` the same way;
-- `min` and `max` when every operand is ranged, or a constant inside the widest of those ranges: the result has the widest range. With `i: u32#4`, `min(i, 2)` is a `u32#4`, `min(i, 7)` is an error, and `min(i, 7:u32)` gives a plain `u32` ([10.1](#101-numeric-builtins));
+- `min` of an unsigned type when any operand is ranged or a constant: it is at most each operand, so it has the smallest of their ranges, a constant `K`'s being `#(K + 1)`. With `n: u32`, `min(n, 8)` is a `u32#9`, and with `i: u32#4`, `min(i, 2)` is a `u32#3` and `min(i, 7)` a `u32#4`;
+- `max` when every operand is ranged, or a constant inside the widest of those ranges: the result has the widest range. With `i: u32#4`, `max(i, 2)` is a `u32#4`, and `max(i, 7)` a plain `u32` ([10.1](#101-numeric-builtins));
 - a comparison that narrows it, and a `let` of a ranged value, up to the variable's first assignment (below);
 - a cast, `x as u32#N`, which is not checked (below).
 
@@ -9178,7 +9179,7 @@ Ranges follow the same bounds rules as indexing. A bound is an integer as an ind
 
 A range of a `*mut [N]T` or `[]mut T` is a `[]mut T`.
 
-An empty range at the end of something that ends at the last byte of memory would start at 2³², which no `u32` holds: its address is `0xFFFFFFFF` instead, so each range of a slice starts where its elements are and lies inside the 4 GiB. A checked range, a `?[]T`, that would start at address 0, an empty range of the empty slice `(0, 0)`, starts at address 8 instead, the end of the null page ([9.0](#90-data-layout)), which lies in memory: a range that fits is never none, `(s[..n] ?? "x").len` is 0 for an empty `s` and `n` 0, and a copy or fill of it, of no bytes, is valid. So `r ?? d`, with `r` a range tested where it is read, is the test that `r` fits, and then `r` or `d`. Where a range is only filled, copied or walked by a `for`, nothing reads where an empty one starts, and it starts where its elements would, with neither address chosen. Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`), and so is a literal laid out in memory whose elements have none, whose type is inferred (`data a = [(), ()]`, `&[(), ()]`), where an array held by value is not (`let v = [(), ()]`).
+An empty range at the end of something that ends at the last byte of memory would start at 2³², which no `u32` holds: its address is `0xFFFFFFFF` instead, so each range of a slice or a `*[N]T` starts where its elements are and lies inside the 4 GiB. A many-pointer has no end, and a range of it starts where its start computes, wrapping, as the pointer arithmetic `p + a` does: `w[a..a + n]` is `(w + a)[..n]`, the same slice and the same code ([4.6](#46-pointer-operations)). A checked range, a `?[]T`, that would start at address 0, an empty range of the empty slice `(0, 0)`, starts at address 8 instead, the end of the null page ([9.0](#90-data-layout)), which lies in memory: a range that fits is never none, `(s[..n] ?? "x").len` is 0 for an empty `s` and `n` 0, and a copy or fill of it, of no bytes, is valid. So `r ?? d`, with `r` a range tested where it is read, is one test, the one `if let` makes, and then `r` or `d`. Where a range is only walked by a `for`, nothing reads where an empty one starts, and it starts where its elements would, with neither address chosen; a fill or copy is at the range's own address, so an empty one at `0xFFFFFFFF` traps, as `memory.fill` and `memory.copy` do past the end of memory. Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`), and so is a literal laid out in memory whose elements have none, whose type is inferred (`data a = [(), ()]`, `&[(), ()]`), where an array held by value is not (`let v = [(), ()]`).
 
 <!-- spec:begin compile -->
 
@@ -11063,7 +11064,7 @@ runtime index on []Color requires 'if let' or '??'
 
 A chain that leaves a variant out, or that tests another value in one of its branches (`h.c` is a field, not a variable, so it is no such chain), or that has a condition of another kind among its branches, is an ordinary `if` without an `else`: it has no value (`this if has a value only where one of its branches runs, and it takes no 'Rgb': add an elif let for it, or an else` where only variants are missing, else `cannot assign () to u8`), and a function that ends with it can reach its end (`a block body returns with 'return x'; for a single expression write '=> x'`). Add the missing variant, or an `else` for the rest. A variant named by two branches runs the first, and the later one gets the warning `'Red' is taken by an earlier branch: this one never runs`. Several missing variants are listed together: `... it takes no 'Blue', 'Green': add an elif let for each, or an else`.
 
-Every variant is tested, the last one too: a tag no variant has (one a host gave, or bytes written as bytes, [Memory Representation](#memory-representation)) runs no branch. Where the branches of a chain with no `else` name every variant, that traps (`unreachable`), whether the chain is used as a value or as a statement; a chain that leaves out a variant goes on after it. An `else` takes every value the branches before it did not, such a tag too.
+Every variant is tested, the last one too: a tag no variant has (one a host gave, or bytes written as bytes, [Memory Representation](#memory-representation)) runs no branch. The exception is an enum of two variants, whose tag is tested as a bool, as `bool` and `?*T` are, with no compare: 0 is the first variant and any other tag the second, so `if let At(i) = f()` on an `enum Found { Missing, At(i: u32) }` is one `if` on the tag, as on the `bool` of a `(bool, u32)`; a tag no variant has is then the second variant. Where the branches of a chain with no `else` name every variant, that traps (`unreachable`), whether the chain is used as a value or as a statement; a chain that leaves out a variant goes on after it. An `else` takes every value the branches before it did not, such a tag too.
 
 <!-- spec:begin compile -->
 
@@ -11127,6 +11128,21 @@ test "an else takes a tag no variant has" {
 ```
 
 ```ents
+enum Found { Missing, At(i: u8) }
+
+data bytes = mut [0:u8, 0, 1, 7, 9, 7]
+
+func pos(f: Found) -> u32 => if let At(i) = f { i } else { 99 }
+
+test "an enum of two variants tests its tag as a bool" {
+  assert pos(Missing) == 99 && pos(At(3)) == 3
+  assert pos(((&bytes[0]) as *Found).*) == 99
+  assert pos(((&bytes[2]) as *Found).*) == 7
+  assert pos(((&bytes[4]) as *Found).*) == 7      // tag 9: the second variant
+}
+```
+
+```ents
 enum Color { Red, Blue, Rgb(r: u8, g: u8, b: u8) }
 type Held = (c: Color)
 
@@ -11147,7 +11163,7 @@ a block body returns with 'return x'; for a single expression write '=> x'
 
 <!-- spec:end -->
 
-The chain compiles to nested wasm `if`s, the first branch outermost, each testing the tag; the `then` of a branch starts by setting its names from their slots; with no `else`, the innermost `else` of a chain that names every variant is `unreachable`. A chain longer than 64 branches, or one that would nest too deep, is written flat instead ([11.3](#113-control-flow-instructions)):
+The chain compiles to nested wasm `if`s, the first branch outermost, each testing the tag; the `then` of a branch starts by setting its names from their slots; with no `else`, the innermost `else` of a chain that names every variant is `unreachable`, but for an enum of two variants, where the last branch is that `else`, with no test. A chain longer than 64 branches, or one that would nest too deep, is written flat instead ([11.3](#113-control-flow-instructions)):
 
 <!-- spec:begin compile -->
 
@@ -11693,7 +11709,7 @@ test "a slice that lies in memory" {
 
 Called from JavaScript, `last(0, 0x2000)` takes the whole 64 KiB memory, and `last(8, 0x2000)` traps at entry: its last element would lie past the end. Without the check, `last(0, 0x20000001)` would read `xs[0x20000000]` at address 2³² + 0, which is 0 in 32 bits.
 
-The host is trusted to pass values of the declared types otherwise, unless the module is built with `--check-host` (below). Nothing else is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function. An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
+The host is trusted to pass values of the declared types otherwise, unless the module is built with `--check-host` (below). Nothing else is checked or masked where a value comes in: a `u8` parameter given 300 is 300 in the function. An enum's tag is not checked either: given a tag no variant has, an `if let` chain with no `else` that names every variant traps, and an enum of two variants takes it for its second ([Variant Patterns](#variant-patterns)), and stored in memory the tag is truncated to its width ([Memory Representation](#memory-representation)). An exported function that takes a many-pointer (`[*]T`) is warned of, `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API`: the host can pass any address and no length, where a slice carries its length.
 
 **A range at the host's edge is a promise.** A ranged type anywhere in what crosses between the program and the host is part of the module's contract with the host ([Ranged Integers](#ranged-integers)): in a parameter, a result or a global, in a field of a struct, an element of a `[N]T` or a field of a variant's payload, and in the memory a pointer, slice or many-pointer there points to. One rule says who keeps each: a range in a register is kept by the side that gives it, and a range in memory, behind a pointer, by both, since either side may write that memory at any time, whichever gave the pointer and whatever its `mut`. So the host keeps the ranges in an export's parameters, a host import's results, an imported global and what it writes in an exported global. The compiler trusts every range, the host's and those in memory alike, and emits no check (but where `--check-host` asks it to, below): `cell` below indexes its table with no bounds check, and a `u32#256` becomes a `u8` with no mask. A host that breaks the promise, passing 7 for a `u32#6`, gets unspecified results: the function may compute wrong values, read or write other data in the module's memory, or trap where an access falls past the end of that memory. A memory the module imports is the host's too, and anything else the host lets use it sees what was written there. Nothing outside that memory is touched, since every load and store is a wasm access that the engine bounds, as are the `guard` and `bounds` checks of a C library from `encantis lib`; a library built with `--checks none` checks no access, and loses that last guarantee too ([Tools](#tools)). The program keeps the ranges in an export's results, an import's parameters and what it writes in a global, only as long as the host has kept its own: `export func f(i: u32#6) -> u32#6 => i` returns 7 when it is given 7. An exported global, which both sides write, and memory are in range while neither side writes a value out of range. Each range is written where the host reads the interface, with the side that keeps it: beside the export or import in the WAT, `(export "cell" (func $cell)) ;; the host keeps i: u32#6 (0..5)` (`the program keeps result: ...` for a result, `the host and the program keep` for an exported global and for memory, `p.*: u32#6`), in the types `encantis meta` gives (hover and signature help show them too), and in the README and FFI header `encantis lib` writes, which say where each one crosses: an argument, a result, a global, or the memory at an argument.
 
@@ -14191,14 +14207,16 @@ A call with another number of operands is an error that says how many it takes (
 
 The [operand rules](#33-variables) apply to `min`, `max` and `abs`. A call on literals gives a literal type. The float builtins need floats. Give a concrete integer a cast, as in `sqrt(n to f32)`. Float literals meet the other float operand’s type or default to `f64`. Thus `sqrt(2.0)` is an `f64`, `sqrt(2.0:f32)` is an `f32` and `sqrt(2)` is an error.
 
-On integers, `min` and `max` compare signed or unsigned as the operands' type says, and `abs` of an unsigned value is the value itself. `abs` of the most negative value of a type wraps back to it, as negating it does: `abs(-128:i8)` is `-128`. `min`, `max` and `abs` also take the wide integers, `u128` to `u512`, through functions the compiler adds ([11.5](#115-functions-the-compiler-adds)). `min` and `max` return one of their operands, so when every operand is in a range ([Ranged Integers](#ranged-integers)), or is a constant inside the widest of those ranges, the result has the widest range: with `i: u32#4`, `min(i, 2)` is still a `u32#4`, and indexes a `*[4]T` with no check, while `min(i, 7)` is a plain `u32`, because 7 is outside that range. On floats they are the wasm instructions: NaN if either operand is NaN, and `-0.0` below `0.0`.
+On integers, `min` and `max` compare signed or unsigned as the operands' type says, and `abs` of an unsigned value is the value itself. `abs` of the most negative value of a type wraps back to it, as negating it does: `abs(-128:i8)` is `-128`. `min`, `max` and `abs` also take the wide integers, `u128` to `u512`, through functions the compiler adds ([11.5](#115-functions-the-compiler-adds)). `min` and `max` return one of their operands. So `min` of an unsigned type is at most each operand, and has the smallest of their ranges ([Ranged Integers](#ranged-integers)), a constant `K`'s being `#(K + 1)`: with `n: u32`, `min(n, 4)` is a `u32#5`, and with `i: u32#4`, `min(i, 2)` is a `u32#3`, each indexing a table of that many elements with no check. `max`, when every operand is in a range, or is a constant inside the widest of those ranges, has the widest range: with `i: u32#4`, `max(i, 2)` is a `u32#4`, while `max(i, 7)` is a plain `u32`, because 7 is outside that range. On floats they are the wasm instructions: NaN if either operand is NaN, and `-0.0` below `0.0`.
 
 <!-- spec:begin compile -->
 
 ```ents
 data table = [10:u8, 20, 30, 40]
 
-func clamped(i: u32#4) -> u8 => table[min(i, 2)]   // still a u32#4: no check
+func clamped(i: u32#4) -> u8 => table[min(i, 2)]   // a u32#3: no check
+func capped(n: u32) -> u8 => table[min(n, 3)]       // a u32#4: no check
+func raised(i: u32#4) -> u8 => table[max(i, 1)]     // a u32#4: no check
 func side(area: f64) -> f64 => area.sqrt()
 
 test "numeric builtins" {
@@ -14212,6 +14230,8 @@ test "numeric builtins" {
   assert x.abs() == 3.7
   assert side(9.0) == 3.0
   assert clamped(3) == 30
+  assert capped(9) == 40 && capped(1) == 20
+  assert raised(0) == 20 && raised(3) == 40
 }
 
 test "operands are typed together" {
