@@ -1,5 +1,5 @@
-// A tour of the basic constructs: struct types, tuple results, globals,
-// control flow, loops, floats, a table in data and sizeof.
+// A tour of the basic constructs: struct types, tuple results, method calls,
+// globals, control flow, an enum, loops, floats, a table in data and sizeof.
 
 export memory
 
@@ -49,12 +49,14 @@ func clamp(x: i32, lo: i32, hi: i32) -> i32 {
   return x
 }
 
-// 0 for a plain number, 1 for fizz (a multiple of 3), 2 for buzz (of 5),
-// 3 for both
-func fizzbuzz_type(n: u32) -> u32 {
+// What fizzbuzz says for a number: the number itself, Fizz for a multiple of
+// 3, Buzz for one of 5, FizzBuzz for both
+enum Say { Number, Fizz, Buzz, FizzBuzz }
+
+func fizzbuzz(n: u32) -> Say {
   let fizz = n % 3 == 0
   let buzz = n % 5 == 0
-  return if fizz && buzz { 3 } elif fizz { 1 } elif buzz { 2 } else { 0 }
+  return if fizz && buzz { FizzBuzz } elif fizz { Fizz } elif buzz { Buzz } else { Number }
 }
 
 // === Loops ===
@@ -68,8 +70,7 @@ func sum_range(n: u32) -> u32 {
 }
 
 func fibonacci(n: u32) -> u32 {
-  let a: u32 = 0
-  let b: u32 = 1
+  let (a, b) = (0:u32, 1:u32)
   for _ in n {
     (a, b) = (b, a + b)  // both are computed before either is set
   }
@@ -128,7 +129,7 @@ test "language features" {
   test "a point is built from its fields and read back" {
     let p = make_point(3, -4)
     assert p.x == 3 && p.y == -4
-    assert manhattan(p) == 7
+    assert p.manhattan() == 7          // a method call: manhattan(p)
   }
 
   test "an expression body is the function's result" {
@@ -152,11 +153,11 @@ test "language features" {
     assert clamp(15, 0, 10) == 10
   }
 
-  test "fizzbuzz_type tells multiples of 3, of 5 and of both" {
-    assert fizzbuzz_type(1) == 0
-    assert fizzbuzz_type(3) == 1
-    assert fizzbuzz_type(5) == 2
-    assert fizzbuzz_type(15) == 3
+  test "fizzbuzz tells multiples of 3, of 5 and of both" {
+    assert fizzbuzz(1) == Number
+    assert fizzbuzz(3) == Fizz
+    assert fizzbuzz(5) == Buzz
+    assert fizzbuzz(15) == FizzBuzz
   }
 
   test "sum_range(n) is 0 + 1 + ... + (n - 1)" {

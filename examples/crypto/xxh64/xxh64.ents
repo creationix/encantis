@@ -106,6 +106,13 @@ test "xxh64" {
     assert xxh64("Nobody inspects the spammish repetition", 42) == 0x44582824ca1018b5
   }
 
+  // 48 bytes: one whole stripe, then two whole words and nothing after them
+  test "a stripe and two words hash to their known values" {
+    let m = "abcdefghijklmnopqrstuvwxyz012345ABCDEFGHIJKLMNOP"
+    assert xxh64(m, 0) == 0x44c557008eb77394
+    assert xxh64(m, 42) == 0x9cd9833d3a2e7cff
+  }
+
   // 64 bytes: exactly two stripes, and nothing after them
   test "exactly two stripes hash to their known values" {
     let m = "abcdefghijklmnopqrstuvwxyz012345ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"

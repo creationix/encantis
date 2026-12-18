@@ -8,7 +8,9 @@
 
 export memory
 
-type Header = (size: u32, free: u32)    // free is 1 for a free block, 0 in use
+// free is 1 for a free block, 0 in use: a u32, so that the header is 8 bytes
+// and the blocks after it stay at multiples of 8.
+type Header = (size: u32, free: u32)
 
 data heap = mut [0:u8; 65536]
 
