@@ -321,6 +321,56 @@ export func counted() -> u32 {
     expect(got).toEqual([123, 412, 15124, 12372, 101])
   })
 
+  // What needs a value's parts and cannot have them takes the values from
+  // the stack: a wide count, a wide operand, a slice repeated in an array
+  test('a call put in is an operand of wide arithmetic and a repeated element, as a call is', async () => {
+    const program = (inline: string) => `
+global n: u32 = 0
+func tick() { n += 1 }
+${inline}func count() -> u128 => 3
+${inline}func big() -> u256 {
+  tick()
+  return 0x10000000000000000000000005
+}
+${inline}func mid(x: u64) -> u128 => x as u128 * 0x100000001
+${inline}func word() -> []u8 => "hello"
+${inline}func s() -> []u8 {
+  tick()
+  return "ab"
+}
+func low(v: u256) -> u64 => (v & 0xffffffff) as u64 + ((v >> 128) & 0xffff) as u64 * 1000000
+export func shl() -> u64 => low(1:u256 << count()) + low(big() << count()) + low(big() << (if n > 0 { count() } else { 1:u128 }))
+export func shr(c: i32) -> u64 => low(big() >> count()) + low((if c > 0 { big() } else { 7:u256 }) >>> mid(1))
+export func cmp(c: u64) -> u32 {
+  let a: u32 = if big() > mid(c) as u256 { 1 } else { 0 }
+  let b: u32 = if mid(c) == mid(c + 1) { 10 } else { 0 }
+  let d: u32 = if count() < mid(c) { 100 } else { 0 }
+  let e: u32 = if big() != big() { 1000 } else { 0 }
+  return a + b + d + e
+}
+export func arith(c: u64) -> u64 => low(big() + mid(c) as u256) + low(big() * mid(c) as u256) + low(~big() & mid(c) as u256) + low(-mid(c) as u256 ^ big() | count() as u256)
+export func stored(c: u64) -> u64 {
+  let cell: *mut (a: u128, b: u256) = 64 as *mut (a: u128, b: u256)
+  cell.a = mid(c)
+  cell.b = big() << count()
+  return low(cell.a as u256) + low(cell.b)
+}
+export func rep() -> u32 {
+  let a: [][]u8 = &[s(); 2]
+  let b = &[word(); 3]
+  return a.len * 1000 + b.len * 100 + (a[1] ?? "").len * 10 + (b[2] ?? "").len + n * 10000
+}
+`
+    const calls: [string, unknown[]][] = [['shl', []], ['shr', [1]], ['shr', [0]], ['cmp', [0n]], ['cmp', [5n]], ['arith', [3n]], ['stored', [9n]], ['rep', []]]
+    const run = async (source: string) => {
+      const exports = (await exportsOf(source)) as Record<string, (...args: unknown[]) => unknown>
+      return calls.map(([name, args]) => String(exports[name](...args)))
+    }
+    const got = await run(program('inline '))
+    expect(got).toEqual(await run(program('')))
+    expect(got.at(-1)).toBe('' + (2325 + 10000 * Number(BigInt(got.at(-1) as string) / 10000n)))
+  })
+
   test('a call put in that is more than its values is no block in the output, where nothing branches out of it', () => {
     const wat = watOfSource(`
 global cur: u32 = 0

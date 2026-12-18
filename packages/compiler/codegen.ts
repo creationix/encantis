@@ -1575,9 +1575,8 @@ function widenToWide(wat: string, fromType: ResolvedType | undefined, toParts: n
     const zeros = Array(toParts - 1).fill('(i64.const 0)').join(' ')
     return `${first} ${zeros}`
   }
-  const parts = splitMultiValue(wat, fromParts)
-  while (parts.length < toParts) parts.push('(i64.const 0)')
-  return parts.join(' ')
+  // The value's limbs, as they are, then the limbs above them
+  return [wat, ...Array(toParts - fromParts).fill('(i64.const 0)')].join(' ')
 }
 
 // The type of the value exprToWat leaves on the stack: the expression's own,
@@ -5590,6 +5589,12 @@ function collectLocals(
     // A repeated value is compiled once per copy, with whatever scratch locals
     // it needs.
     if (expr.kind === 'RepeatExpr') {
+      // (a slice that is not its two parts goes through the scratch local,
+      // as an array's element does)
+      if (isRuntimeExpr(expr.value, ctx)) {
+        locals.push({ name: '__slot_len', type: 'i32' })
+        ctx.locals.set('__slot_len', ['__slot_len'])
+      }
       visitExpr(expr.value)
     }
     if (expr.kind === 'GroupExpr') {
