@@ -488,9 +488,11 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.FuncDecl
   },
 
-  FuncDecl_func(_func, identOpt, sig, body): AST.FuncDecl {
+  FuncDecl_func(inlineOpt, _func, identOpt, sig, body): AST.FuncDecl {
     return {
       kind: 'FuncDecl',
+      // Written only where it is one (`inline func`), as `identSpan` is
+      ...(inlineOpt.sourceString !== '' ? { inline: true as const } : {}),
       ident: first(identOpt),
       ...(identOpt.children[0] ? { identSpan: span(identOpt.children[0]) } : {}),
       signature: sig.toAST(),

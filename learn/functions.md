@@ -135,9 +135,31 @@ test "a nested function" {
 
 A nested function is seen from its declaration to the end of its block: it can call itself and the nested functions declared before it, but it can't declare a function of its own. It can only be called: it can't be stored, returned or given to a compile-time parameter, so it never outlives the call it's in. That's why it costs nothing: it compiles to a plain WebAssembly function, with no closure object, table or indirect call. The variables it uses are passed to it as parameters, and the ones it changes come back as results: `note(x)` above is `(call $count_over.note (local.get $x) (local.get $limit) (local.get $n)) (local.set $n)`.
 
+## Inline functions
+
+`inline func` makes each call of a function its body, put in where the call is, with no call at all. The function is still checked once, as any function is, and each argument is still evaluated once, into its parameter. Use it for a small function on a hot path, such as a step of an inner loop, where you would otherwise copy its body in by hand: its bytes are then at every call, where an ordinary function has them once.
+
+```ents
+inline func clamp(x: i32, lo: i32, hi: i32) -> i32 {
+  return lo when x < lo
+  return hi when x > hi
+  return x
+}
+
+func level(raw: i32) -> i32 => clamp(raw / 4, 0, 255)
+
+test "an inline function" {
+  assert level(-8) == 0
+  assert level(2000) == 255
+  assert level(400) == 100
+}
+```
+
+An inline function can be generic, a method (`raw.clamp(0, 255)`), or given for a compile-time parameter, and each of those calls is put in too. It can't call itself, directly or through other inline functions, since that would never end; it can call ordinary functions. One that nothing calls compiles to nothing.
+
 ## What it compiles to
 
-A function is a wasm `func`, a parameter is a wasm `param` (a struct one per field, a slice two), and the results are its wasm results, several at once where there are several. A call by name, a method call `p.dist2(q)` and a nested function are each a plain `call`. A nested function takes the variables it uses as extra parameters, and gives back the ones it changes as extra results.
+A function is a wasm `func`, a parameter is a wasm `param` (a struct one per field, a slice two), and the results are its wasm results, several at once where there are several. A call by name, a method call `p.dist2(q)` and a nested function are each a plain `call`. A nested function takes the variables it uses as extra parameters, and gives back the ones it changes as extra results. A call of an inline function is no call: its arguments go into locals of the caller, and its body follows, in a `block` only where a `return` before its last statement leaves it.
 
 ```ents
 type Point = (x: f32, y: f32)
@@ -194,6 +216,24 @@ export func sum(xs: []u32) -> u32 {
   let total: u32 = 0
   for x in xs { total += x }
   return total
+}
+```
+
+A call of an inline function is its body written out, with a `let` for each parameter, to the byte:
+
+```ents
+inline func dist2(x: i32, y: i32) -> i32 => x * x + y * y
+
+export func near(x0: i32, y0: i32) -> bool {
+  return dist2(x0 - 3, y0) < 25
+}
+```
+
+```ents same-wasm
+export func near(x0: i32, y0: i32) -> bool {
+  let x = x0 - 3
+  let y = y0
+  return x * x + y * y < 25
 }
 ```
 

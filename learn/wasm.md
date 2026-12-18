@@ -43,6 +43,7 @@ Most constructs are one instruction. The rest fall into three kinds, marked in t
 | `s[..]`, and `p[..n]` of a `*[N]T` with `n` proven | the address and the length as they are | free |
 | `x.f(a)` | `call $f`, as `f(x, a)` | free |
 | a generic, a comptime function parameter | one function per instance, a direct `call` | free |
+| a call of an `inline func` | its body: each argument set into a local, no `call`; a `block` only where a `return` before its last statement leaves it. Its bytes are at every call | free |
 | a proven index: a constant, or a `u32#N` into a `*[N]T` | a plain load | free |
 | `+` `-` `*` `/` `<<` `==` `<` ... on 32 or 64 bits or floats | one instruction | one |
 | widening to 64 bits (a `bool` too, `b as u64`), `f32` → `f64` | `i64.extend_i32_s`/`_u`, `f64.promote_f32` | one |
@@ -74,7 +75,7 @@ Most constructs are one instruction. The rest fall into three kinds, marked in t
 
 ### What disappears
 
-A struct in a variable has no memory and no pointer: its fields are locals, and passing it passes them. A method call is a plain call, a generic is a function written for each type it's used with, and a function given at compile time is called directly. A `def` is its value, put where its name is. A widening between integers of up to 32 bits is nothing, because each of them already sits in an `i32` as the number it is. A view of a pointer as other types, `p.u32`, is the same address. `s[..]` is the slice as it is. A ranged index (`u32#4`) is proven in range, so the check it would need is gone. Each of these has its own example below.
+A struct in a variable has no memory and no pointer: its fields are locals, and passing it passes them. A method call is a plain call, a generic is a function written for each type it's used with, and a function given at compile time is called directly. A call of an `inline func` is its body, as if copied in by hand. A `def` is its value, put where its name is. A widening between integers of up to 32 bits is nothing, because each of them already sits in an `i32` as the number it is. A view of a pointer as other types, `p.u32`, is the same address. `s[..]` is the slice as it is. A ranged index (`u32#4`) is proven in range, so the check it would need is gone. Each of these has its own example below.
 
 ### What takes several instructions
 
@@ -952,6 +953,29 @@ export func plus2(x: u32) -> u32 => twice(inc, x)
   (call $twice<inc> (local.get $x)))
 ```
 
+### Inline functions are their bodies
+
+A call of an `inline func` is its body put in at the call ([3.5](../docs/encantis.md#35-inlining)): each argument goes into a local of the caller, named after the function, the parameter and the call, and there is no `call`. A `return` before the body's last statement leaves a `block` around it. The body's bytes are at every call, so it's for a hot path.
+
+```ents
+inline func dist2(x: i32, y: i32) -> i32 => x * x + y * y
+
+export func near(x: i32, y: i32, r: i32) -> bool => dist2(x, y) <= r * r
+```
+
+```wat
+(func $near (param $x i32) (param $y i32) (param $r i32) (result i32)
+  (local $__dist2_x_111 i32)
+  (local $__dist2_y_111 i32)
+  (i32.le_s
+    (local.set $__dist2_x_111 (local.get $x))
+    (local.set $__dist2_y_111 (local.get $y))
+    (i32.add
+      (i32.mul (local.get $__dist2_x_111) (local.get $__dist2_x_111))
+      (i32.mul (local.get $__dist2_y_111) (local.get $__dist2_y_111)))
+    (i32.mul (local.get $r) (local.get $r))))
+```
+
 ### Defer
 
 `defer` writes its call out at each exit of its block, after the value being returned is computed ([Defer](../docs/encantis.md#defer)):
@@ -1227,7 +1251,7 @@ The other direction: every instruction family of WebAssembly 2.0, and how to wri
 
 | wasm | Encantis |
 |---|---|
-| `block` | `do { }`, `do name { }`: `(block $do ...)`, `(block $name ...)`; also around a `while`, `loop` or `for` |
+| `block` | `do { }`, `do name { }`: `(block $do ...)`, `(block $name ...)`; also around a `while`, `loop` or `for`, and around the body of an `inline func` put in at a call where a `return` leaves it early |
 | `loop` | `loop name { }`: `(block $name.break (loop $name ...))`, as `loop { }` is with `$break` and `$continue`; `while`, `for` |
 | `if` | `if`, `&&`, `\|\|`, `if let`, `??` |
 | `block` or `if` with several results | an `if` that gives a struct or tuple |
@@ -1235,14 +1259,14 @@ The other direction: every instruction family of WebAssembly 2.0, and how to wri
 | `br` `br_if` | `break name`, with or without `when`, to the end of any `do` or named `loop` around it, from any depth; `continue name` to the head of a named `loop` (never a `do`: it has no head); `break` to the nearest `do` or loop, `continue` to the nearest loop |
 | `br_table` | **not reachable**: an `if` chain tests its conditions in order |
 | `return` | `return`, `return x when c` |
-| `call` | a call, a method call, an instance, a comptime function parameter |
+| `call` | a call, a method call, an instance, a comptime function parameter; never a call of an `inline func`, which is its body |
 | `call_indirect` | **not reachable**: no function values at run time ([#167](https://github.com/creationix/encantis/issues/167)) |
 | `unreachable` | `assert`, the end of an `if let` chain that names every variant, and the compiler's checks |
 | `nop` | **not reachable** |
 | `drop` | a call whose result isn't used |
 | `select` | integer `min`, `max`, `abs` ([Builtins](#builtins)); also the compiler's own, for a range's address ([Ranges](#ranges)) and a `>>` by a literal count past the width |
 | `select` with a type | **not reachable** |
-| `local.get` `set` | variables and parameters |
+| `local.get` `set` | variables and parameters, and the parameters and variables of an `inline func` put in at a call |
 | `local.tee` | **not written directly**: the compiler's own, in loops and checks |
 | `global.get` `set` | `global`s |
 
