@@ -186,7 +186,7 @@ type Rewrite = { start: number; end: number; text: string }
 async function runCase(file: string, block: Block, expectations: Block[], rewrites: Rewrite[]): Promise<Uint8Array | null> {
   if (!block.knownBug) return runExample(file, block, expectations, rewrites)
   // The WAT of an example that fails says nothing: a stale block would pass.
-  if (expectations.some(e => e.lang === 'wat')) throw new Error(`${file}:${block.line}: a known bug's example has no wat block`)
+  if (expectations.some(e => e.lang === 'wat' && e.meta !== 'same-wasm')) throw new Error(`${file}:${block.line}: a known bug's example has no wat block`)
   try {
     await runExample(file, block, expectations, [])
   } catch {
@@ -228,8 +228,9 @@ async function runExample(file: string, block: Block, expectations: Block[], rew
 
   // In a compile region, a module that checks must also be valid wasm, and
   // its `test` blocks must pass: valid is not yet right.
-  const twin = expectations.find(e => e.lang === 'ents' && e.meta === 'same-wasm')
-  const shown = expectations.filter(e => e.lang === 'wat')
+  const twin = expectations.find(e => (e.lang === 'ents' || e.lang === 'wat') && e.meta === 'same-wasm')
+  // A plain wat block shows part of the module; a wat same-wasm block is all of it
+  const shown = expectations.filter(e => e.lang === 'wat' && e.meta !== 'same-wasm')
   const compiles = rule === 'Module' && !errorBlock && !hasSourceImport(parsed.module as AST.Module)
   if (!twin && shown.length === 0 && !(block.compile && compiles)) return null
   const wat = watOfSource(block.content)
@@ -241,7 +242,7 @@ async function runExample(file: string, block: Block, expectations: Block[], rew
     expect(failed).toEqual([])
   }
   if (twin) {
-    const twinWat = watOfSource(twin.content)
+    const twinWat = twin.lang === 'wat' ? twin.content : watOfSource(twin.content)
     const twinWasm = await wasmOfWat(twinWat, `${file}:${twin.line}`)
     if (!Buffer.from(wasm).equals(Buffer.from(twinWasm))) {
       throw new Error(
@@ -561,6 +562,12 @@ describe('the spec runner', () => {
   test('a known bug has no wat block, which its failing example would leave unchecked', async () => {
     const md = doc('<!-- spec:begin -->', module(ONE, 'known-bug=#7'), `${fence}wat\n(func $f (result i32) (i32.const 2))\n${fence}`, '<!-- spec:end -->')
     await expect(run(md)).rejects.toThrow("a known bug's example has no wat block")
+  })
+
+  test('same-wasm also checks a module written in WAT', async () => {
+    const pair = (source: string) => run(doc('<!-- spec:begin -->', module(source), `${fence}wat same-wasm\n${watOfSource(ONE)}\n${fence}`, '<!-- spec:end -->'))
+    expect((await pair(ONE))[0]).not.toBeNull()
+    await expect(pair(TWO)).rejects.toThrow('compile to different modules')
   })
 
   test('the reference has its Generics chapter in a compile region', async () => {

@@ -29,7 +29,7 @@ export func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 // An empty Vec with room for cap elements (at least one). Traps when their
 // bytes are more than a u32 counts.
 export func vec(comptime T: type, cap: u32) -> *mut Vec(T) {
-  let room = if cap == 0 { 1 } else { cap }
+  let room = max(cap, 1)
   assert room <= 0xFFFFFFFF / max(1, sizeof(T))
   let v = alloc(sizeof(Vec(T))) as *mut Vec(T)
   v.* = Vec(T)(alloc(room * sizeof(T)) as [*]mut T, 0, room)
@@ -46,9 +46,7 @@ export func push(comptime T: type, v: *mut Vec(T), x: T) {
       extend(bytes)
     } else {
       let moved = alloc(bytes * 2) as [*]mut T
-      for i in v.len {
-        moved[i] = v.ptr[i]
-      }
+      moved[..v.len] = v.ptr[..v.len]
       v.ptr = moved
     }
     v.cap *= 2
@@ -71,11 +69,11 @@ export func last(comptime T: type, v: *Vec(T)) -> T {
 }
 
 // The elements, in the order they were pushed. Valid until the next push.
-export func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[0..v.len]
+export func items(comptime T: type, v: *Vec(T)) -> []T => v.ptr[..v.len]
 
 // The elements, to change in place (to sort them, say). Valid until the
 // next push.
-export func items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T => v.ptr[0..v.len]
+export func items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T => v.ptr[..v.len]
 
 // Empties the Vec and keeps its storage.
 export func clear(comptime T: type, v: *mut Vec(T)) {

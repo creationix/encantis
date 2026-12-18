@@ -40,7 +40,11 @@ test "comparisons use the same conversions as arithmetic" {
 func halve(x: f64) -> f64 => x / 2.0
 func widen(n: i32) -> i64 => n
 func widen_unsigned(n: u32) -> i64 => n
-func to_float(n: u32) -> f64 { return n to f64 }
+
+// Returning an integer as a float requires an explicit conversion.
+func to_float(n: u32) -> f64 {
+  return n to f64
+}
 
 func declared(n: i32) -> f64 {
   let x = n to f64

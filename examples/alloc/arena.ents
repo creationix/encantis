@@ -42,7 +42,7 @@ export func arena_reset() {
 
 // Gives the chunk back to the heap.
 export func arena_free() {
-  if chunk_ptr != 0 { free(chunk_ptr) }
+  free(chunk_ptr)                  // free(0) does nothing
   chunk_ptr = 0
   chunk_size = 0
   cursor = 0

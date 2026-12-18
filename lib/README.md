@@ -60,7 +60,7 @@ Only `data` declares a writable cell: memory a function needs afresh on each cal
 | `v.items() -> []T`, `v.items_mut() -> []mut T` | The elements, until the next push |
 | `v.clear()` | Empties it |
 
-An element that is a fixed array is a table of rows (reference 2.5): `Vec([3]i32)` holds row pointers, and a push of a `[3]i32` is refused. A struct with an array field lies in place: `Vec((cells: [3]i32))` holds packed rows.
+An element that is a fixed array lies in place (reference 2.5): `Vec([3]i32)` holds rows of three, 12 bytes each, and pushes a `[3]i32`; so does a struct with an array field, `Vec((cells: [3]i32))`. For pointers to rows that lie elsewhere, say so: `Vec(*[3]i32)`.
 
 ## fixedvec.ents
 
@@ -74,7 +74,7 @@ An element that is a fixed array is a table of rows (reference 2.5): `Vec([3]i32
 | `v.items() -> []T`, `v.items_mut() -> []mut T` | The elements |
 | `v.clear()`, `v.full() -> bool` | Empties it; whether it is full |
 
-The names are `vec.ents`' own. A module's generics have names of their own, so a module that imports both renames one on import: `"push" func fixed_push(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T), x: T) -> bool`, called as `v.fixed_push(x)` ([`examples/containers/fixed.ents`](../examples/containers/fixed.ents)). The elements are in `buf`, not `items`: a field wins over a function of its name. As for a Vec, an element that is a fixed array makes `buf` a table; a struct with an array field lies in place.
+The names are `vec.ents`' own. A module's generics have names of their own, so a module that imports both renames one on import: `"push" func fixed_push(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T), x: T) -> bool`, called as `v.fixed_push(x)` ([`examples/containers/fixed.ents`](../examples/containers/fixed.ents)). The elements are in `buf`, not `items`: a field wins over a function of its name. As for a Vec, an element that is a fixed array, or a struct with an array field, lies in place in `buf`.
 
 ## ring.ents
 

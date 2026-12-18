@@ -16,12 +16,12 @@ import "../sha512/sha512" (
 )
 
 import "./point" (
-  "pt_set_base" func pt_set_base(buf: *mut [slots]Point, i: u32#slots)
-  "scalar_mult" func scalar_mult(buf: *mut [slots]Point, out: u32#slots, base: u32#slots, scalar: *[32]u8)
-  "point_encode" func point_encode(out: *mut [32]u8, buf: *[slots]Point, i: u32#slots)
-  "point_eq" func point_eq(buf: *[slots]Point, p: u32#slots, q: u32#slots) -> bool
-  "point_decode" func point_decode(buf: *mut [slots]Point, i: u32#slots, encoded: *[32]u8) -> bool
-  "point_add" func point_add(buf: *mut [slots]Point, out: u32#slots, p: u32#slots, q: u32#slots)
+  "base_point" func base_point() -> Point
+  "scalar_mult" func scalar_mult(base: Point, scalar: *[32]u8) -> Point
+  "point_add" func point_add(p: Point, q: Point) -> Point
+  "point_eq" func point_eq(p: Point, q: Point) -> bool
+  "point_encode" func point_encode(p: Point, out: *mut [32]u8)
+  "point_decode" func point_decode(encoded: *[32]u8) -> Decoded
 )
 
 import "./scalar" (
@@ -32,8 +32,7 @@ import "./scalar" (
 
 type Fe = (u64, u64, u64, u64, u64)
 type Point = (x: Fe, y: Fe, z: Fe, t: Fe)
-
-def slots = 6
+enum Decoded { Invalid, Valid(Point) }
 
 // The 64 bytes of a signature
 type Signature = (r: [32]u8, s: [32]u8)
@@ -55,10 +54,6 @@ data expanded = mut [0:u8; 64]
 data r = mut [0:u8; 64]
 data k = mut [0:u8; 64]
 
-data points: *mut [slots]Point = mut [
-  ((0, 0, 0, 0, 0), (0, 0, 0, 0, 0), (0, 0, 0, 0, 0), (0, 0, 0, 0, 0)); slots
-]
-
 // Hashes the private key into expanded and clamps a: a multiple of 8 (the
 // curve's cofactor), below 2^255, with bit 254 set
 func expand(privkey: *[32]u8) {
@@ -77,9 +72,7 @@ func hash_mod_l(out: *mut [64]u8, from: u32, n: u32) {
 
 // out = A = a B encoded, for the a that expand has made
 func encode_public_key(out: *mut [32]u8) {
-  pt_set_base(points, 0)
-  scalar_mult(points, 1, 0, expanded as *[32]u8)
-  point_encode(out, points, 1)
+  base_point().scalar_mult(expanded as *[32]u8).point_encode(out)
 }
 
 // === Key derivation ===
@@ -110,9 +103,7 @@ export func sign(sig: *mut [64]u8, msg: []u8, privkey: *[32]u8, pubkey: *[32]u8)
   }
 
   // R = r B
-  pt_set_base(points, 0)
-  scalar_mult(points, 1, 0, r as *[32]u8)
-  point_encode(&transcript.r, points, 1)
+  base_point().scalar_mult(r as *[32]u8).point_encode(&transcript.r)
 
   // k = SHA-512(R || A || msg) mod L
   hash_mod_l(k, 0, msg.len)
@@ -125,11 +116,10 @@ export func sign(sig: *mut [64]u8, msg: []u8, privkey: *[32]u8, pubkey: *[32]u8)
 
 // === Verification (RFC 8032 5.1.7) ===
 
-// The point slots: 0 A, 1 R, 2 B, 3 S B, 4 k A, 5 R + k A
 export func verify(sig: *[64]u8, msg: []u8, pubkey: *[32]u8) -> bool {
   let signature = sig as *Signature
-  return false when !point_decode(points, 0, pubkey)
-  return false when !point_decode(points, 1, &signature.r)
+  let a = if let Valid(p) = point_decode(pubkey) { p } else { return false }
+  let r_point = if let Valid(p) = point_decode(&signature.r) { p } else { return false }
   return false when !sc_is_canonical(&signature.s)
 
   // k = SHA-512(R || A || msg) mod L
@@ -140,11 +130,8 @@ export func verify(sig: *[64]u8, msg: []u8, pubkey: *[32]u8) -> bool {
   hash_mod_l(k, 0, msg.len)
 
   // S B == R + k A, the check without the cofactor 8 that RFC 8032 allows
-  pt_set_base(points, 2)
-  scalar_mult(points, 3, 2, &signature.s)
-  scalar_mult(points, 4, 0, k as *[32]u8)
-  point_add(points, 5, 1, 4)
-  return point_eq(points, 3, 5)
+  let sb = base_point().scalar_mult(&signature.s)
+  return sb.point_eq(r_point.point_add(a.scalar_mult(k as *[32]u8)))
 }
 
 // === Tests ===

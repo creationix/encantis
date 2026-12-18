@@ -48,11 +48,12 @@ Most constructs are one instruction. The rest fall into three kinds, marked in t
 | widening to 64 bits (a `bool` too, `b as u64`), `f32` → `f64` | `i64.extend_i32_s`/`_u`, `f64.promote_f32` | one |
 | a type view of a slice, `s.u32`, `view(u8, s)` | the same address, and the length divided or multiplied | one |
 | `p.x` through a pointer | a load with `offset=` | one |
+| a narrow value loaded into, stored from, or converted within a 64-bit register: `p.a` as a `u64`, `p.a = v to u8`, `v to i8` as an `i64` | `i64.load8_u`, `i64.store8`, `i64.extend8_s`, `i64.and` ... | one |
 | `x to T`: wrap, convert or demote | `i32.wrap_i64`, `f64.convert_i32_s`, `f32.demote_f64` ..., or nothing | one |
 | `x asbits T`, `x within T` | `iNN.reinterpret_fNN` ..., `iNN.trunc_sat_fNN_s` ... | one |
 | `sqrt` `floor` `clz` `popcnt` ..., float `min` `max` `abs` | one instruction, and for `clz`, `ctz` or `popcnt` of a 64-bit value an `i32.wrap_i64` of the count | one |
 | arithmetic on `u8` `i8` `u16` `i16`, and `as` to one (`a as u8` from an `i8`) | the instruction, then `i32.and` or `i32.extend8_s` where read | several |
-| `to` a narrow integer from 64 bits or a float, `big to u8` | the wrap or the truncation, then the mask where read | several |
+| `to` a narrow integer kept in an `i32`, from 64 bits or a float: `big to u8` as a `u8` | the wrap or the truncation, then the mask where read | several |
 | integer `min` `max`, `abs` of a signed integer | a `select` on a comparison (`abs` of an unsigned one is nothing) | several |
 | `&&` `\|\|`, an `if` that gives a value | `(if (result ...))` | several |
 | `u128` `u256` `u512` arithmetic | a call of a `$__w…` helper the compiler adds | several |
@@ -631,6 +632,7 @@ A load or store moves one wasm value, with the instruction for its type ([11.4](
 | `i32` `u32`, a pointer | `i32.load` | `i32.store` |
 | `i64` `u64` | `i64.load` | `i64.store` |
 | `f32` `f64` | `f32.load` `f64.load` | `f32.store` `f64.store` |
+| `u8` `i8` `u16` `i16` `u32` `i32` read into or written from a 64-bit register | `i64.load8_u` `i64.load8_s` ... `i64.load32_s` | `i64.store8` `i64.store16` `i64.store32` |
 | a slice, struct, array or wide integer | one per part, each at its offset | the same |
 
 A field's offset is the instruction's `offset=` immediate, so `p.y` costs one instruction:
@@ -650,6 +652,46 @@ func nth_y(ps: *[4]Point, i: u32#4) -> f32 => ps[i].y
   (f32.store offset=4 (local.get $p) (f32.add (f32.load offset=4 (local.get $p)) (local.get $dy))))
 (func $nth_y (param $ps i32) (param $i i32) (result f32)
   (f32.load offset=4 (i32.add (local.get $ps) (i32.mul (local.get $i) (i32.const 8)))))
+```
+
+### Narrow values and 64-bit registers
+
+A narrow value loaded, stored or converted straight to or from a 64-bit register uses the 64-bit instruction ([11.1](../docs/encantis.md#111-widening-instructions-implicit)). So a byte read into a `u64` is one `i64.load8_u`, not a load and an extend, and `v to i8` kept in an `i64` is one `i64.extend8_s`. The exception is an unsigned `to u32` widened back to 64 bits: `i32.wrap_i64` and `i64.extend_i32_u` are two bytes, shorter than a mask with its constant. A narrow variable is already normalized in its `i32`, so widening one to 64 bits is just `i64.extend_i32_s` or `_u`.
+
+```ents
+type Rec = (a: u8, b: i16, c: u32, d: i32)
+
+func loads(p: *Rec) -> (u64, i64, u64, i64) => (p.a, p.b, p.c, p.d)
+func stores(p: *mut Rec, v: u64) {
+  p.a = v to u8
+  p.b = v to i16
+  p.c = v to u32
+}
+func signs(v: i64) -> (i64, i64, i64) => (v to i8, v to i16, v to i32)
+func masks(v: u64) -> (u64, u64, u64) => (v to u8, v to u16, v to u32)
+func param(b: i8) -> i64 => b
+```
+
+```wat
+(func $loads (param $p i32) (result i64 i64 i64 i64)
+  (i64.load8_u (local.get $p))
+  (i64.load16_s offset=1 (local.get $p))
+  (i64.load32_u offset=3 (local.get $p))
+  (i64.load32_s offset=7 (local.get $p)))
+(func $stores (param $p i32) (param $v i64)
+  (i64.store8 (local.get $p) (local.get $v))
+  (i64.store16 offset=1 (local.get $p) (local.get $v))
+  (i64.store32 offset=3 (local.get $p) (local.get $v)))
+(func $signs (param $v i64) (result i64 i64 i64)
+  (i64.extend8_s (local.get $v))
+  (i64.extend16_s (local.get $v))
+  (i64.extend32_s (local.get $v)))
+(func $masks (param $v i64) (result i64 i64 i64)
+  (i64.and (local.get $v) (i64.const 255))
+  (i64.and (local.get $v) (i64.const 65535))
+  (i64.extend_i32_u (i32.wrap_i64 (local.get $v))))
+(func $param (param $b i32) (result i64)
+  (i64.extend_i32_s (local.get $b)))
 ```
 
 ### Indexes: proven or checked
@@ -1110,15 +1152,15 @@ func digit(v: u32) -> u8 => '0' + v % 10
 
 <!-- spec:end -->
 
-The idiom passes over the examples and the library ([#573](https://github.com/creationix/encantis/pull/573), [#587](https://github.com/creationix/encantis/pull/587), [#588](https://github.com/creationix/encantis/pull/588), not merged yet; written before the conversion keywords, so a cast there that converts is a `to` now) found more of these. Some cost the same, and some are smaller or faster because the higher-level form says more:
+The idiom passes over the examples and the library ([#573](https://github.com/creationix/encantis/pull/573), [#587](https://github.com/creationix/encantis/pull/587), [#588](https://github.com/creationix/encantis/pull/588)) found more of these. Some cost the same, and some are smaller or faster because the higher-level form says more:
 
 | Before | After | What changes |
 |---|---|---|
-| `for i in n { a[i] = from[i] }` | `a[..n] = from[..n]` | a loop of loads and stores becomes one `memory.copy`. The same result where `a` and `from` don't overlap, or `a` starts below `from`; copying `[1, 2, 3, 4]` one element up over itself gives `[1, 1, 1, 1]` with the loop and `[1, 1, 2, 3]` with `memory.copy` |
-| `(entry as u32) + sizeof(Entry(K, V)) - sizeof(V)` | `&m.slots[i].value` | the address of a field, worked out from the types instead of by hand |
-| `let ptr = input.ptr; for _ in input.len / 64 { compress(ptr as *[64]u8); ptr += 64 }` | `for &block in view([64]u8, input) { compress(block) }` | a walk over 64-byte blocks, with no pointer arithmetic in the source |
-| `point_double(buf, out, out)`, with points in memory | `acc = acc.point_double()`, with points in registers | loads and stores become locals: ed25519 signs and verifies 13–19% faster |
-| `add_u8` ... `add_i64`, one per type | `func add(comptime T: int, a: T, b: T) -> T` | the same functions, one for each type used |
+| `for i in n { a[i] = from[i] }` | `a[..n] = from[..n]` ([lib/sort.ents](../lib/sort.ents)) | a loop of loads and stores becomes one `memory.copy`. The same result where `a` and `from` don't overlap, or `a` starts below `from`; copying `[1, 2, 3, 4]` one element up over itself gives `[1, 1, 1, 1]` with the loop and `[1, 1, 2, 3]` with `memory.copy` |
+| `(entry as u32) + sizeof(Entry(K, V)) - sizeof(V)` | `&m.slots[i].value` ([lib/map.ents](../lib/map.ents)) | the address of a field, worked out from the types instead of by hand |
+| `let ptr = input.ptr; for _ in input.len / 64 { compress(ptr as *[64]u8); ptr += 64 }` | `for &block in view([64]u8, input) { compress(block) }` ([sha256.ents](../examples/crypto/sha256/sha256.ents)) | a walk over 64-byte blocks, with no pointer arithmetic in the source |
+| `point_double(buf, out, out)`, with points in memory | `acc = acc.point_double()`, with points in registers ([point.ents](../examples/crypto/ed25519/point.ents)) | loads and stores become locals: ed25519 signs and verifies 13–19% faster |
+| `add_u8` ... `add_i64`, one per type | `func add(comptime T: int, a: T, b: T) -> T` ([integers.ents](../examples/types/integers.ents)) | the same functions, one for each type used |
 
 ## From wasm to Encantis
 
@@ -1160,7 +1202,8 @@ The other direction: every instruction family of WebAssembly 2.0, and how to wri
 | `i32.trunc_sat_f32_s` `_u`, `i32.trunc_sat_f64_s` `_u` | `f within i32`, `f within u32` |
 | `i64.trunc_sat_f32_s` `_u`, `i64.trunc_sat_f64_s` `_u` | `f within i64`, `f within u64`; there is none to 8 or 16 bits |
 | `i32.extend8_s` `i32.extend16_s` | normalizing an `i8` or `i16`, where it's read |
-| `i64.extend8_s` `extend16_s` `extend32_s` | **not reachable yet**: an `i8` variable is already sign-extended in its `i32`, so widening it to `i64` is one `i64.extend_i32_s`; a computed one is normalized first (`i32.extend8_s`). Fused forms are decided and coming ([#597](https://github.com/creationix/encantis/issues/597)) |
+| `i64.extend8_s` `extend16_s` `extend32_s` | `v to i8`, `v to i16`, `v to i32` with a 64-bit `v`, kept in a 64-bit register ([Narrow values and 64-bit registers](#narrow-values-and-64-bit-registers)). An `i8` variable widened to `i64` is `i64.extend_i32_s`: it's already sign-extended in its `i32` |
+| `i64.and` with 255 or 65535 | `v to u8`, `v to u16` kept in a 64-bit register; `v to u32` there is `i32.wrap_i64` then `i64.extend_i32_u`, shorter than a mask |
 
 ### Memory
 
@@ -1168,7 +1211,7 @@ The other direction: every instruction family of WebAssembly 2.0, and how to wri
 |---|---|
 | `i32.load` `i64.load` `f32.load` `f64.load` and their stores | `p.*`, `p.x`, `p[i]`, and assignments to them |
 | `i32.load8_s` `_u`, `i32.load16_s` `_u`, `i32.store8` `store16` | an `i8`, `u8`, `bool`, `i16` or `u16` in memory |
-| `i64.load8_s` ... `i64.load32_u`, `i64.store8` `store16` `store32` | **not reachable yet**: a byte read into a `u64` is `i32.load8_u` then `i64.extend_i32_u`. Fused forms are decided and coming ([#597](https://github.com/creationix/encantis/issues/597)) |
+| `i64.load8_s` ... `i64.load32_u`, `i64.store8` `store16` `store32` | a narrow field or element read into a 64-bit register (`p.a` as a `u64`), or written from one (`p.a = v to u8`) ([Narrow values and 64-bit registers](#narrow-values-and-64-bit-registers)) |
 | `offset=` | a field's offset, and a constant one inside an element |
 | `align=` | always the natural alignment, which is only a hint |
 | `memory.copy` | `d[a..b] = s[c..e]`, `d[..] = s`, with both in memory |

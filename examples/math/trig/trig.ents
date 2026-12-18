@@ -31,8 +31,8 @@ export func to_polar(c: CartesianPoint) -> PolarPoint => (d: sqrt(c.x * c.x + c.
 export func from_polar(p: PolarPoint) -> CartesianPoint => (x: cos(p.a) * p.d, y: sin(p.a) * p.d)
 
 export func main() {
-  let x: f64 = 3.1
-  let y: f64 = 4.2
+  let x = 3.1
+  let y = 4.2
 
   // The two numbers of a line are written into two buffers, so that one
   // text does not overwrite the other before the line is printed.

@@ -5,7 +5,7 @@
 // call argument, a store and its load, a compound assignment, an index), and
 // compared with the same computed in BigInt, normalized after every step.
 import { describe, expect, test } from 'bun:test'
-import { wasmOfSource } from './test-utils'
+import { wasmOfSource, wasmOfWat, watOfSource } from './test-utils'
 
 type Ty = 'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'i32' | 'u64' | 'i64'
 const NARROW: Ty[] = ['u8', 'i8', 'u16', 'i16']
@@ -201,3 +201,93 @@ for (const t of NARROW) {
     })
   })
 }
+
+// The second function in each pair keeps a narrow local between the two
+// operations, so that the original i32 instructions run as a reference.
+for (const t of [...NARROW, 'i32', 'u32'] as const) {
+  describe(`${t} straight to or from a 64-bit register`, async () => {
+    const wat = watOfSource(`
+      export "mem" memory 1
+      type Cell = (tag: u8, n: ${t})
+      export func read(p: *Cell) -> i64 => p.n
+      export func read_local(p: *Cell) -> i64 {
+        let n = p.n
+        return n
+      }
+      export func write(p: *mut Cell, x: u64) { p.n = x to ${t} }
+      export func write_local(p: *mut Cell, x: u64) {
+        let n = x to ${t}
+        p.n = n
+      }
+      export func convert(x: i64) -> i64 => x to ${t}
+      export func convert_local(x: i64) -> i64 {
+        let n = x to ${t}
+        return n
+      }
+    `)
+    const { instance } = await WebAssembly.instantiate(await wasmOfWat(wat))
+    const { read, read_local, write, write_local, convert, convert_local } = instance.exports as Record<string, Function>
+    const memory = new DataView((instance.exports.mem as WebAssembly.Memory).buffer)
+    const bits = BITS[t]
+    const sign = 1n << BigInt(bits - 1)
+    const edges = [0n, 1n, -1n, sign - 1n, sign, -sign, -sign - 1n, 2n * sign - 1n, 2n * sign,
+      0x1234567887654321n, -(1n << 63n), (1n << 63n) - 1n, (1n << 64n) - 1n]
+
+    test('a packed field loads with its own sign, even into i64', () => {
+      expect(wat).toContain(`(i64.load${bits}_${signed(t) ? 's' : 'u'} offset=1 (local.get $p))`)
+      for (const x of edges) {
+        memory.setBigUint64(65, x, true)
+        expect(read(64)).toBe(read_local(64))
+        expect(read(64)).toBe(norm(x, t))
+      }
+    })
+
+    test('a store changes only the field bytes', () => {
+      expect(wat).toContain(`(i64.store${bits} offset=1 (local.get $p) (local.get $x))`)
+      for (const x of edges) {
+        memory.setBigUint64(64, 0xaaaaaaaaaaaaaaaan)
+        memory.setBigUint64(80, 0xaaaaaaaaaaaaaaaan)
+        write(64, x)
+        write_local(80, x)
+        expect(memory.getBigUint64(64)).toBe(memory.getBigUint64(80))
+      }
+    })
+
+    test('a conversion keeps the low bits and extends them', () => {
+      const instruction = signed(t) ? `(i64.extend${bits}_s (local.get $x))`
+        : bits === 32 ? '(i64.extend_i32_u (i32.wrap_i64 (local.get $x)))'
+        : `(i64.and (local.get $x) (i64.const ${2 ** bits - 1}))`
+      expect(wat).toContain(instruction)
+      for (const x of edges) {
+        expect(convert(x)).toBe(convert_local(x))
+        expect(convert(x)).toBe(norm(x, t))
+      }
+    })
+  })
+}
+
+test('a dereference, an index and a slice element keep their addresses', () => {
+  const wat = watOfSource(`
+    memory 1
+    func deref(p: *i32) -> i64 => p.*
+    func at(xs: *[4]i16, i: u32#4) -> i64 => xs[i]
+    func element(s: []u8, i: u32) -> u64 => s.ptr[i] as u64
+    func put(s: []mut u8, i: u32, v: i64) { s.ptr[i] = v to u8 }
+  `)
+  expect(wat).toContain('(i64.load32_s (local.get $p))')
+  expect(wat).toContain('(i64.load16_s (i32.add (local.get $xs) (i32.mul (local.get $i) (i32.const 2))))')
+  expect(wat).toContain('(i64.load8_u (i32.add (local.get $s_ptr) (local.get $i)))')
+  expect(wat).toContain('(i64.store8 (i32.add (local.get $s_ptr) (local.get $i)) (local.get $v))')
+})
+
+test('arithmetic and a wider store still see the narrow value', () => {
+  const wat = watOfSource(`
+    memory 1
+    func add(p: *u8) -> u64 => p.* + 1
+    func change(x: i64) -> i64 => (x to i8) + 1
+    func keep(p: *mut u16, x: u64) { p.* = x to u8 }
+  `)
+  expect(wat).toContain('(i32.add (i32.load8_u (local.get $p))')
+  expect(wat).toContain('(i32.extend8_s (i32.add (i32.wrap_i64 (local.get $x))')
+  expect(wat).toContain('(i32.store16 (local.get $p) (i32.and (i32.wrap_i64 (local.get $x)) (i32.const 255)))')
+})

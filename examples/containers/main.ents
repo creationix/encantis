@@ -27,7 +27,6 @@ import "../../lib/map" (
   "map" func map(comptime K: type, comptime V: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Map(K, V, hash, eq)
   "insert" func insert(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, m: *mut Map(K, V, hash, eq), k: K, v: V) -> bool
   "lookup" func lookup(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, m: *Map(K, V, hash, eq), k: K) -> ?*mut V
-  "get_or" func get_or(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, m: *Map(K, V, hash, eq), k: K, fallback: V) -> V
 )
 
 import "../../lib/sort" (
@@ -69,12 +68,14 @@ export func busiest(n: u32) -> u32 {
   let most: u32 = 0
   for i in n {
     let c = step(i)
-    if let count = visits.lookup(c) {
-      count.* += 1
+    let count = if let seen = visits.lookup(c) {
+      seen.* += 1
+      seen.*
     } else {
       visits.insert(c, 1)
+      1
     }
-    most = max(most, visits.get_or(c, 0))
+    most = max(most, count)
   }
   return most
 }
