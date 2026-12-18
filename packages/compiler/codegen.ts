@@ -2778,9 +2778,10 @@ function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
 // more than a plain read or a part after it (or `later`, code that runs
 // after the range) sets a local it reads, through a named scratch local;
 // the address of its first element and how many it has (and that number,
-// where both bounds are constants); and the test that start <= end <=
-// length, null for a many-pointer, which has no length.
-function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = []): { setup: string[]; first: string; count: string; known: number | null; fits: string | null } {
+// where both bounds are constants); the test that start <= end <=
+// length, null for a many-pointer, which has no length; and the most
+// elements it can have where it fits, where something bounds that.
+function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = []): { setup: string[]; first: string; count: string; known: number | null; fits: string | null; most: bigint | null } {
   const resultType = lookupExprType(expr, ctx)
   const objType = lookupExprType(expr.object, ctx)
   if (resultType?.kind !== 'slice' || !objType) throw new Error(`Missing types for range at offset ${expr.span.start}`)
@@ -2834,7 +2835,19 @@ function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = 
   const constant = (wat: string) => /^\(i32\.const (\d+)\)$/.exec(wat)?.[1]
   const [a, b] = [constant(start), constant(end)]
   const known = a !== undefined && b !== undefined && Number(b) >= Number(a) ? Number(b) - Number(a) : null
-  return { setup, first, count, known, fits }
+  // The most elements it can have where it fits (proven, or tested where it
+  // is written): no more than an array's length, nor than the end's largest
+  // value (its range, Ranged Integers) where the start can't pass the end.
+  const endType = expr.end ? lookupExprType(expr.end, ctx) : undefined
+  const endMost = endType?.kind === 'primitive' && !isSigned(endType)
+    ? (endType.max !== undefined ? endType.max - 1n : RT.integerBounds(endType)?.max ?? null) : null
+  const lengths = [
+    known === null ? null : BigInt(known),
+    len !== null && constant(len) !== undefined ? BigInt(constant(len)!) : null,
+    start === '(i32.const 0)' || len !== null ? endMost : null,
+  ].filter((m): m is bigint => m !== null)
+  const most = lengths.length === 0 ? null : lengths.reduce((m, x) => (x < m ? x : m))
+  return { setup, first, count, known, fits, most }
 }
 
 // dst[a..b] = v (fill) or dst[a..b] = src (copy), as memory.fill/memory.copy.
@@ -2851,7 +2864,6 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const uid = scratchId(target.span.start)
   const p = `$__bulk_p_${uid}`
   const n = `$__bulk_n_${uid}`
-  const bytes = stride === 1 ? `(local.get ${n})` : `(i32.mul (local.get ${n}) (i32.const ${stride}))`
   const valueType = lookupExprType(value, ctx)
   const vu = valueType ? unwrap(valueType) : null
   const copy = !ctx.fills.has(target)
@@ -2866,58 +2878,82 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const dst = rangeParts(target, ctx, srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : copy ? [src] : [])
   const checks: string[] = []
   if (dstType.optional && dst.fits) checks.push(dst.fits)
-  const setDst = [...dst.setup, `(local.set ${p} ${dst.first})`, `(local.set ${n} ${dst.count})`].join('\n')
+  // The address and the count, where the range is written: the range's
+  // own, each a local or a constant that nothing evaluated after the range
+  // sets (`later`), or else copies, which the fill loop steps.
+  let at = `(local.get ${p})`
+  let count = `(local.get ${n})`
+  const direct = (later: string[]) => {
+    const kept = (wat: string) => isSimple(wat) && !later.some((w) => setsLocalOf(w, wat))
+    if (kept(dst.first)) at = dst.first
+    if (kept(dst.count)) count = dst.count
+  }
+  const bytes = () => {
+    // A constant count is a constant number of bytes, where that fits (a
+    // count that doesn't is tested, and traps first)
+    const known = /^\(i32\.const (\d+)\)$/.exec(count)?.[1]
+    if (known !== undefined && Number(known) * stride <= 0xffffffff) return `(i32.const ${Number(known) * stride})`
+    return stride === 1 ? count : `(i32.mul ${count} (i32.const ${stride}))`
+  }
+  const setDst = () => [
+    ...dst.setup,
+    ...(at === dst.first ? [] : [`(local.set ${p} ${dst.first})`]),
+    ...(count === dst.count ? [] : [`(local.set ${n} ${dst.count})`]),
+  ].join('\n')
   // What is tested when it runs: the bytes of a count of wider elements
-  // too, which must not pass 32 bits (§5.18), unless the count is a
-  // constant, which the checker has seen fit. A count read from a slice is
-  // tested as well: its length is what a host gave it.
-  let wide = stride > 1 && (dst.known === null || dst.known > Math.floor(0xffffffff / stride))
-  const tests = () => (wide ? [...checks, `(i32.le_u (local.get ${n}) (i32.const ${Math.floor(0xffffffff / stride)}))`] : checks)
+  // too, which must not pass 32 bits (§5.18), unless the count can't be
+  // that many: a constant, which the checker has seen fit, or one bounded
+  // by an array's length or by the range of its end (Ranged Integers). A
+  // count read from a slice is tested: its length is what a host gave it.
+  const limit = Math.floor(0xffffffff / stride)
+  let wide = stride > 1 && (dst.most === null || dst.most > BigInt(limit))
+  const tests = () => (wide ? [...checks, `(i32.le_u ${count} (i32.const ${limit}))`] : checks)
   const all = () => tests().reduce((a, c) => `(i32.and ${a} ${c})`)
   const trap = () => (tests().length === 0 ? '' : `\n(if (i32.eqz ${all()}) (then (unreachable)))`)
 
   if (copy) {
+    direct(srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : [src])
     // An array held in registers is stored, element by element, from where
     // it is held once the tests have passed.
     if (vu?.kind === 'array') {
       // Stored element by element, as many as the array has: no bytes
       // counted.
       wide = false
-      if (lengthChecked) checks.push(`(i32.eq (local.get ${n}) (i32.const ${vu.sizes?.[0] ?? 0}))`)
-      if (tests().length === 0) return `${setDst}\n${storeToMemory(vu, `(local.get ${p})`, src, ctx)}`
+      if (lengthChecked) checks.push(`(i32.eq ${count} (i32.const ${vu.sizes?.[0] ?? 0}))`)
+      if (tests().length === 0) return `${setDst()}\n${storeToMemory(vu, `${at}`, src, ctx)}`
       const temps = typeToWasm(vu).map((type) => scratchLocal(ctx, type))
-      return `${setDst}\n${setLocals(temps, src)}${trap()}\n${storeToMemory(vu, `(local.get ${p})`, temps.map((t) => `(local.get ${t})`).join(' '), ctx)}`
+      return `${setDst()}\n${setLocals(temps, src)}${trap()}\n${storeToMemory(vu, `${at}`, temps.map((t) => `(local.get ${t})`).join(' '), ctx)}`
     }
     if (srcRange) {
       const sp = scratchLocal(ctx, 'i32')
       const sn = scratchLocal(ctx, 'i32')
       if (fromType?.kind === 'slice' && fromType.optional && srcRange.fits) checks.push(srcRange.fits)
-      if (lengthChecked) checks.push(`(i32.eq (local.get ${n}) (local.get ${sn}))`)
+      if (lengthChecked) checks.push(`(i32.eq ${count} (local.get ${sn}))`)
       const setSrc = [...srcRange.setup, `(local.set ${sp} ${srcRange.first})`, `(local.set ${sn} ${srcRange.count})`].join('\n')
-      return `${setDst}\n${setSrc}${trap()}\n(memory.copy (local.get ${p}) (local.get ${sp}) ${bytes})`
+      return `${setDst()}\n${setSrc}${trap()}\n(memory.copy ${at} (local.get ${sp}) ${bytes()})`
     }
     // A slice's pointer, or a pointer to an array (of the range's length,
     // or of one compared with it)
     if (vu?.kind === 'slice' && lengthChecked) {
       const sp = scratchLocal(ctx, 'i32')
       const sn = scratchLocal(ctx, 'i32')
-      checks.push(`(i32.eq (local.get ${n}) (local.get ${sn}))`)
-      return `${setDst}\n${setLocals([sp, sn], src)}${trap()}\n(memory.copy (local.get ${p}) (local.get ${sp}) ${bytes})`
+      checks.push(`(i32.eq ${count} (local.get ${sn}))`)
+      return `${setDst()}\n${setLocals([sp, sn], src)}${trap()}\n(memory.copy ${at} (local.get ${sp}) ${bytes()})`
     }
     const srcPtr = vu?.kind === 'slice' ? slicePointer(src) : src
-    if (lengthChecked) checks.push(`(i32.eq (local.get ${n}) (i32.const ${(vu && RT.arrayLength(vu)) ?? 0}))`)
-    if (tests().length === 0) return `${setDst}\n(memory.copy (local.get ${p}) ${srcPtr} ${bytes})`
+    if (lengthChecked) checks.push(`(i32.eq ${count} (i32.const ${(vu && RT.arrayLength(vu)) ?? 0}))`)
+    if (tests().length === 0) return `${setDst()}\n(memory.copy ${at} ${srcPtr} ${bytes()})`
     const sp = scratchLocal(ctx, 'i32')
-    return `${setDst}\n(local.set ${sp} ${srcPtr})${trap()}\n(memory.copy (local.get ${p}) (local.get ${sp}) ${bytes})`
+    return `${setDst()}\n(local.set ${sp} ${srcPtr})${trap()}\n(memory.copy ${at} (local.get ${sp}) ${bytes()})`
   }
 
   // A fill: the range, then the value, computed once, both before the
   // range is tested. Whether it fits is computed with the range, before the
   // value can change what its bounds read, and trapped on after.
   const tested = (set: string) => {
-    if (tests().length === 0) return `${setDst}\n${set}`
+    if (tests().length === 0) return `${setDst()}\n${set}`
     const ok = scratchLocal(ctx, 'i32')
-    return `${setDst}\n(local.set ${ok} ${all()})\n${set}\n(if (i32.eqz (local.get ${ok})) (then (unreachable)))`
+    return `${setDst()}\n(local.set ${ok} ${all()})\n${set}\n(if (i32.eqz (local.get ${ok})) (then (unreachable)))`
   }
   const fill = (set: string, store: string) => `${tested(set)}
 (block $__fill_${uid}
@@ -2969,9 +3005,10 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   if ((wasm.length === 1 && stride === 1) || (dense && (isZero || isOnes))) {
     // Bytes, or zeros or ones of any width: one memory.fill. A value
     // computed is held while the range is tested.
-    if (tests().length === 0 || isZero || isOnes || CONSTANT.test(v)) return `${setDst}${trap()}\n(memory.fill (local.get ${p}) ${isZero ? '(i32.const 0)' : isOnes ? '(i32.const 255)' : v} ${bytes})`
+    direct([v])
+    if (tests().length === 0 || isZero || isOnes || CONSTANT.test(v)) return `${setDst()}${trap()}\n(memory.fill ${at} ${isZero ? '(i32.const 0)' : isOnes ? '(i32.const 255)' : v} ${bytes()})`
     const t = scratchLocal(ctx, 'i32')
-    return `${tested(`(local.set ${t} ${v})`)}\n(memory.fill (local.get ${p}) (local.get ${t}) ${bytes})`
+    return `${tested(`(local.set ${t} ${v})`)}\n(memory.fill ${at} (local.get ${t}) ${bytes()})`
   }
   // Wider elements, and elements of several values (a struct, a slice, a
   // wide integer): the value is computed once, and stored into each one.
