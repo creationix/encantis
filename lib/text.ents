@@ -62,9 +62,8 @@ export func parse_i64(s: []u8) -> (value: i64, rest: []u8, ok: bool) {
   let t = skip_spaces(s)
   let sign = t[0] ?? 0
   let neg = sign == '-'
-  let v: u64
-  (v, rest, ok) = parse_u64(if neg || sign == '+' { t[1..] ?? "" } else { t })
-  value = if neg { -(v as i64) } else { v as i64 }
+  let (v, after, any) = parse_u64(if neg || sign == '+' { t[1..] ?? "" } else { t })
+  return (if neg { -(v as i64) } else { v as i64 }, after, any)
 }
 
 test "eq and starts_with" {
