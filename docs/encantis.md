@@ -3821,7 +3821,7 @@ integer literal at f32: write 16777217.0
 
 <!-- spec:end -->
 
-**Integer literals stay integers.** `7 / 2` gives 3. To convert the quotient, write `(7 / 2) as f64`. To divide as floats, write `7.0 / 2.0`. Where a float is wanted, `7 / 2` is an error that names both: `integer literal at f64: write 3.0, or 7.0 / 2.0 to divide as floats`. A division or remainder of decimal literals gets the second suggestion; any other constant expression gets its value. With `k: i32`, write `k as f64 * 0.5` for a floating-point product.
+**Integer literals stay integers.** `7 / 2` gives 3. To convert the quotient, write `(7 / 2) as f64`. To divide as floats, write `7.0 / 2.0`. Where a float is wanted, `7 / 2` is an error that names both: `integer literal at f64: write 3.0, or 7.0 / 2.0 to divide as floats`. A division of decimal literals gets the second suggestion, unless it holds a `%`, which floats don't take; any other constant expression gets its value. With `k: i32`, write `k as f64 * 0.5` for a floating-point product.
 
 <!-- spec:begin compile -->
 
