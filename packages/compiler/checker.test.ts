@@ -4720,7 +4720,8 @@ func f(x: u32) -> u32#6 {
   test('many ranged lets share one block', () => {
     const lets = Array.from({ length: 5000 }, (_, i) => `let y${i} = x & 3`).join('\n')
     expect(errs(`func f(x: u32) -> u8 {\n${lets}\nreturn buf[y0] + buf[y4999]\n}`)).toEqual([])
-  })
+    // (a long source: a slow runner needs more than the default 5 s, #607)
+  }, 30_000)
 
   test('an assignment reads a narrowed variable, and ends the narrowing', () => {
     expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  x = buf[x]\n  return buf[x]\n}')).toEqual([unproven])

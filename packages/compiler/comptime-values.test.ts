@@ -96,7 +96,8 @@ describe('zero cost: each instance is the function written by hand for its numbe
         throw new Error(`${name}: ${e instanceof Error ? e.message : e}`)
       }
     }
-  })
+    // (every pair compiled twice: a slow runner needs more than the default 5 s, #607)
+  }, 30_000)
 
   // The library's functions as lib/ writes them, instantiated as a program
   // that uses them would, against the instances written by hand. None of

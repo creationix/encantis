@@ -66,7 +66,7 @@ The compiler's command-line tool is `encantis`:
 
 `--check-host`, with `compile`, `wasm`, `lib`, `run` (before the file) and `test`, builds a module that checks every value the host gives where it comes in, an exported function's parameter or an imported function's result, and traps where one is not of its type: a `u8` above 255, a `bool` that is not 0 or 1, a `u32#6` that is 6 or more, an enum's tag no variant has ([What the host sees](#what-the-host-sees)). Without it the host is trusted, and the module is the same, byte for byte.
 
-`wasm --size` prints the module's size before and after optimizing, compressed too, `-O --strict-opt` fails rather than write an unoptimized module, and `encantis --version` prints the compiler's version. `run` refuses a module that exports no `_start` function (`a.ents exports no _start function to run: write export "_start" func main()`) or does not export its memory as `memory` (`b.ents does not export its memory as "memory", which WASI reads: write export memory`); a trap is printed as `c.ents trapped: RuntimeError: Division by zero`, and each exits with 1, as does `proc_exit` with its own status.
+`wasm --size` prints the module's size before and after optimizing, compressed too (without `-o` it only measures, and writes no file), `-O --strict-opt` fails rather than write an unoptimized module, and `encantis --version` prints the compiler's version. `run` refuses a module that exports no `_start` function (`a.ents exports no _start function to run: write export "_start" func main()`) or does not export its memory as `memory` (`b.ents does not export its memory as "memory", which WASI reads: write export memory`); a trap is printed as `c.ents trapped: RuntimeError: Division by zero`, and each exits with 1, as does `proc_exit` with its own status.
 
 `<file>` is the program's entry module: the files it imports are found from it ([7.1](#71-imports)). The commands `hover`, `definition`, `references`, `symbols`, `signature` and `rename` answer an editor's questions (`hover` on a nested function says where it is declared and what it captures, `func closer: func(a: i32, b: i32) -> bool — nested in by_distance; captures center, compared (writes compared)`, and `--json` gives those as `nestedIn` and `captures`; on a variable a nested function captures, used in it, `captured from by_distance`), `meta` prints what the editor is told about a file (its symbols, types, hints and warnings) as JSON, and the VS Code extension in `packages/extension` uses the same compiler for its diagnostics and hovers.
 
@@ -9089,7 +9089,31 @@ a binding takes no &: write 'if let p = &s[i]', then 'p.*' reads or writes what 
 
 <!-- spec:end -->
 
-With a proven index, `&items[i]` is a plain `*T`. The slice indexed can be computed, by a call or a `??`: `&pick(s)[0]` evaluates `pick(s)` once, then the index. A many-pointer (`[*]T`) has no length, so indexing it is never checked; casting to one is the explicit way to opt out. `if let` and `??` have nothing to check on its index, and are errors there (`if let has nothing to check here: [*]i32 has no length, so its index is never checked — index it directly`), unless its elements are optionals themselves. On a many-pointer `&p[i]` is a plain `*T` too, the address `i` elements on, also where a pointer is expected. A many-pointer to rows (`[*][M]T`) is a table, whose elements are its row pointers ([Nesting](#nesting)), so there `&p[i]` is a `**[M]T`.
+With a proven index, `&items[i]` is a plain `*T`. The slice indexed can be computed, by a call or a `??`: `&pick(s)[0]` evaluates `pick(s)` once, then the index. A many-pointer (`[*]T`) has no length, so indexing it is never checked; casting to one is the explicit way to opt out. `if let` and `??` have nothing to check on its index, and are errors there (`if let has nothing to check here: [*]i32 has no length, so its index is never checked — index it directly`), unless its elements are optionals themselves. On a many-pointer `&p[i]` is a plain `*T` too, the address `i` elements on, also where a pointer is expected. A many-pointer to rows (`[*][M]T`) steps a row at a time, its rows laid out in place one after another ([Nesting](#nesting)), so there `&p[i]` is a `*[M]T`, the address `i * sizeof([M]T)` bytes on, and never a `**[M]T`:
+
+<!-- spec:begin compile -->
+
+```ents
+data grid = [[1:i32, 2, 3], [4, 5, 6]]
+
+func row(p: [*][3]i32, i: u32) -> *[3]i32 => &p[i]    // p + i * 12: the rows lie in place
+
+test "a many-pointer to rows steps a row at a time" {
+  let p = grid as [*][3]i32
+  assert row(p, 1)[0] == 4
+  assert (row(p, 1) as u32) - (p as u32) == 12
+}
+```
+
+```ents
+func table(p: [*][3]i32) -> **[3]i32 => &p[1]
+```
+
+```errors
+cannot assign *[3]i32 to **[3]i32
+```
+
+<!-- spec:end -->
 
 <!-- spec:begin compile -->
 
@@ -11788,7 +11812,7 @@ test "a ranged parameter is a promise the caller keeps" {
 
 <!-- spec:end -->
 
-**`--check-host` checks the values too.** A module built with `--check-host` ([Tools](#tools)) does not trust the host for the values it gives: where a pointer or slice is checked, an exported function's parameter and an imported function's result, each value is also checked to be of its type, and the call traps where one is not ([9.7](#97-traps)). A `u8` or a `u16` is at most 255 or 65535; an `i8` or an `i16` is its own sign extension, which `i32.extend8_s` or `i32.extend16_s` gives back; a `bool` is 0 or 1; a ranged integer `T#N` is below N, compared unsigned, a `u64#N` in its `i64` and a `u128#N` or wider word by word from the most significant; and an enum's tag is one its variants have, then the payload of the variant it holds is checked as any value is. A value is checked wherever it lies in the parameters or results, in a struct, a tuple, a fixed array or a payload, at any depth. Each is one compare and a trap, in the `%entry` function that checks pointers, or in the function around an import, so a call from inside the module still checks nothing. Every other type takes every bit pattern of its registers (`u32`, `i32`, `u64`, `i64`, a `u128` and wider with no range, `f32`, `f64`), and adds nothing. An optional is a `?*T` or a `?[]T`, whose none is a valid address, so it adds nothing either; its pointer or slice is checked as it always is. A function with nothing to check is exported as it is. An imported global is not checked, as a pointer in one is not yet ([#508](https://github.com/creationix/encantis/issues/508)), and neither is what the host writes in an exported global or in memory. The ranges the WAT notes beside an export or an import are still the host's to keep: the flag makes a broken one trap where it comes in, in place of giving unspecified results. Without the flag nothing of this is emitted, and the module is the same, byte for byte.
+**`--check-host` checks the values too.** A module built with `--check-host` ([Tools](#tools)) does not trust the host for the values it gives: where a pointer or slice is checked, an exported function's parameter and an imported function's result, each value is also checked to be of its type, and the call traps where one is not ([9.7](#97-traps)). A `u8` or a `u16` is at most 255 or 65535; an `i8` or an `i16` is its own sign extension, which `i32.extend8_s` or `i32.extend16_s` gives back; a `bool` is 0 or 1; a ranged integer `T#N` is below N, compared unsigned, a `u64#N` in its `i64` and a `u128#N` or wider word by word from the most significant, the words that must be 0 OR-ed and compared once; and an enum's tag is one its variants have, then the payload of the variant it holds is checked as any value is (an enum of one variant's with no compare of its tag, which is 0 once checked). A value is checked wherever it lies in the parameters or results, in a struct, a tuple, a fixed array or a payload, at any depth. Each is one compare and a trap (a `u32#1`, whose one value is 0, is its own test: `(if (local.get 0) (then (unreachable)))`; a ranged `u128` or wider takes more: one compare for the words that must be 0, OR-ed, and up to two for each other word (none for a low word that may be anything), so `u512#5` is two, `(i64.ne (i64.or w7 … w1) 0)` and `(i64.gt_u w0 4)`, and `u128#((1 << 64) + 3)` three), in the `%entry` function that checks pointers, or in the function around an import, so a call from inside the module still checks nothing. Every other type takes every bit pattern of its registers (`u32`, `i32`, `u64`, `i64`, a `u128` and wider with no range, `f32`, `f64`), and adds nothing. An optional is a `?*T` or a `?[]T`, whose none is a valid address, so it adds nothing either; its pointer or slice is checked as it always is. A function with nothing to check is exported as it is. An imported global is not checked, as a pointer in one is not yet ([#508](https://github.com/creationix/encantis/issues/508)), and neither is what the host writes in an exported global or in memory. The ranges the WAT notes beside an export or an import are still the host's to keep: the flag makes a broken one trap where it comes in, in place of giving unspecified results. Without the flag nothing of this is emitted, and the module is the same, byte for byte.
 
 Built with `--check-host`, `by_byte(300)`, `by_range(7)` and `step(3, 0)` trap at entry, and `picked()` traps when `pick` gives 6; built without it, the first two read past `table` and `six`, and the last reads past `six` too:
 
@@ -11819,9 +11843,7 @@ test "a call from inside checks nothing" {
 ```wat
 (import "env" "pick" (func $pick%host (result i32)))
 (func $pick (result i32) (local i32)
-  (call $pick%host)
-  (local.set 0)
-  (if (i32.gt_u (local.get 0) (i32.const 5)) (then (unreachable)))
+  (if (i32.gt_u (local.tee 0 (call $pick%host)) (i32.const 5)) (then (unreachable)))
   (local.get 0))
 (func $by_byte%entry (param i32) (result i32)
   (if (i32.gt_u (local.get 0) (i32.const 255)) (then (unreachable)))
@@ -13964,7 +13986,7 @@ Any value type can be an element of an array or the target of a pointer. In memo
 | an enum | its tag (1, 2 or 4 bytes by its number of variants), then the largest payload, packed; a smaller one is followed by padding ([Memory Representation](#memory-representation)) |
 | `()` | 0 |
 
-`sizeof(T)` is this size ([10.4](#104-sizes)), and it is the stride of `[*]T`, `*[N]T` and `[]T`: element `i` is at `i * sizeof(T)` bytes from the start. A struct inside a struct, or a slice or fixed array inside one, lies in place at its field's offset. The one exception is a fixed array that is the element of a pointer or slice (`*[N][M]T`, `[][M]T`, `[*][M]T`): there each element is a 4-byte pointer to its row, which lies apart ([Nesting](#nesting)).
+`sizeof(T)` is this size ([10.4](#104-sizes)), and it is the stride of `[*]T`, `*[N]T` and `[]T`: element `i` is at `i * sizeof(T)` bytes from the start. A struct inside a struct, or a slice or fixed array inside one, lies in place at its field's offset, and so does a fixed array that is the element of a pointer or slice (`*[N][M]T`, `[][M]T`, `[*][M]T`): each row lies in place, `sizeof([M]T)` bytes after the one before ([Nesting](#nesting)). A table of rows that lie apart is an array of pointers, `*[N]*[M]T`, whose elements are 4 bytes each.
 
 <!-- spec:begin compile -->
 
