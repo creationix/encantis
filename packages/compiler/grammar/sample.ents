@@ -54,9 +54,9 @@ export "data-mem" memory 2
 // Functions
 // ============================================================================
 
-// Inline function example
-inline func clamp(value: i32, min: i32, max: i32):i32 {
-  if (value < min) => min
-  elif (value > max) => max
-  else => value
+// Inline function example: each call is the body, put in at the call
+inline func clamp(value: i32, lo: i32, hi: i32) -> i32 {
+  return lo when value < lo
+  return hi when value > hi
+  return value
 }

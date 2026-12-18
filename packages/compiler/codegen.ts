@@ -2216,10 +2216,9 @@ function inlineCallToWat(expr: AST.CallExpr, target: InlineTarget, ctx: CodegenC
     const arg = args[i] ?? ''
     return names ? setLocals(names.map((name) => `$${renamed.get(name)}`), arg) : dropped(arg, param.type)
   })
-  const code = [...sets, rename(body)].filter(Boolean).join('\n')
-  if (!exit.used) return code
-  const result = resultTypes.length > 0 ? ` (result ${resultTypes.join(' ')})` : ''
-  return `(block ${exit.label}${result}\n${code}\n)`
+  let code = rename(body)
+  if (exit.used) code = `(block ${exit.label}${resultTypes.length > 0 ? ` (result ${resultTypes.join(' ')})` : ''}\n${code}\n)`
+  return [...sets, code].filter(Boolean).join('\n')
 }
 
 // The alignment an address given to the host promises (type-system 5.17):

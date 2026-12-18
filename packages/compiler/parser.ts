@@ -370,7 +370,7 @@ function missingValue(source: string, pos: number): { sentence: string; at: numb
 }
 
 // The words that are no names (the grammar's keyword rule)
-const KEYWORD_LIST = 'if|elif|else|while|for|in|loop|do|match|break|continue|return|when|defer|func|let|set|global|data|def|type|enum|import|export|memory|mut|extern|as|to|asbits|within|true|false|none|sizeof|comptime'
+const KEYWORD_LIST = 'if|elif|else|while|for|in|loop|do|match|break|continue|return|when|defer|func|let|set|global|data|def|type|enum|import|export|memory|inline|mut|extern|as|to|asbits|within|true|false|none|sizeof|comptime'
 const KEYWORDS = new RegExp(`^(${KEYWORD_LIST})(?!\\w)`)
 const KEYWORD = new RegExp(`^(${KEYWORD_LIST})$`)
 // The classes a type parameter can have, which a capitalised word after

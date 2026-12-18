@@ -68,7 +68,7 @@ A `-` is never part of a name: `n-1` is `n` minus 1. The letters are ASCII.
 keyword = ( "if" | "elif" | "else" | "while" | "for" | "in" | "loop" | "do" | "match"
           | "break" | "continue" | "return" | "when" | "defer"
           | "func" | "let" | "set" | "global" | "data" | "def" | "type" | "enum"
-          | "import" | "export" | "memory" | "mut" | "extern"
+          | "import" | "export" | "memory" | "inline" | "mut" | "extern"
           | "as" | "to" | "asbits" | "within" | "true" | "false" | "none" | "sizeof" | "comptime" ) ~identChar
 ```
 
@@ -228,7 +228,7 @@ An export without a string takes the declaration's name. A function without a na
 ```ebnf
 FuncDecl      = "func" typeIdent ParamList "->" "type" "=>" Type   -- typeFunc: a generic type
               | "func" typeIdent ParamList ("->" Type)? Body       -- upperName: a near miss
-              | "func" ident? FuncSignature Body                  -- func
+              | "inline"? "func" ident? FuncSignature Body        -- func
 FuncSignature = ParamList ("->" Type)?                             -- params
               | BaseType ("->" Type)?                              -- plain: an unnamed input
 ParamList     = "(" ListOf<Param, ","> ")"
@@ -265,9 +265,13 @@ func get_pi() -> f64 => 3.14159
 func reset() { }                                  // no result
 
 func negate i32 -> i32 => 0                       // the plain form: an unnamed input
+
+inline func square(x: f32) -> f32 => x * x        // each call is the body, put in at the call
 ```
 
 There is no lambda: a function is declared at module level, in a test, or as a statement in a body (a nested function, reference 3.4). The result after `->` is a type; `-> (q: i32, r: i32)` is a tuple type with two named fields.
+
+`inline` before `func` makes a function inline: each call of it compiles to its body, put in where the call is (reference 3.5). The checker takes `inline` only on a function at module level.
 
 **Compile-time parameters** (generic functions):
 
@@ -562,7 +566,7 @@ Statement = FuncDecl | LetStmt | WhileStmt | ForStmt | LoopStmt | DoStmt
           | PatternAssignStmt | AssignmentStmt | ExpressionStmt
 ```
 
-A `func` in a body declares a nested function (reference 3.4); it has the module rule's forms, and the checker refuses the generic ones there. `func` is a keyword, so no other statement starts with it.
+A `func` in a body declares a nested function (reference 3.4); it has the module rule's forms, and the checker refuses the generic ones there, and `inline`. `func` and `inline` are keywords, so no other statement starts with them.
 
 Function syntax Encantis does not have gets a syntax error that says what to write instead, in place of the list of what was expected: a lambda (`|x| x > n`, `|| true`, `(x) => x + 1`, `x => x + 1`, `(x: u32) -> u32 => ...`), `fn` where a declaration or an argument starts (`fn twice(x: u32) ...`, `fn(x) { ... }`), `func` where an expression is wanted, and `export` inside a body or a test. Reference 3.4 lists the rules; every other syntax error keeps the list.
 

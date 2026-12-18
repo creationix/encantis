@@ -114,6 +114,13 @@ describe('the outline', () => {
     expect(symbols.find((x) => x.name === 'Point')?.children?.map((f) => f.detail)).toEqual(['i32', 'i32'])
   })
 
+  test('marks an inline function', async () => {
+    const s = server()
+    await s.open(uri, 'inline func sq(x: i32) -> i32 => x * x\nexport inline func cube(x: i32) -> i32 => x * sq(x)\n')
+    const symbols = s.ask<DocumentSymbol[]>('onDocumentSymbol', { textDocument: { uri } })
+    expect(symbols.map((x) => x.detail)).toEqual(['inline (x: i32) -> i32', 'export inline (x: i32) -> i32'])
+  })
+
   test('lists the functions declared in a body inside the function', async () => {
     const s = server()
     const text = `export func f(n: u32) -> u32 {

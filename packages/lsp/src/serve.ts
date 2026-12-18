@@ -140,10 +140,10 @@ function formatSymbolDisplay(symbol: MetaSymbol, typeStr: string): string {
         const returns = typeStr.slice(arrowIdx + 2);
         // Show "-> returns" only if not void "()"
         const returnPart = returns === '()' ? '' : ` -> ${returns}`;
-        return `func ${symbol.name}${params}${returnPart}`;
+        return `${symbol.inline ? 'inline func' : 'func'} ${symbol.name}${params}${returnPart}`;
       }
       // Fallback if no arrow (shouldn't happen for functions)
-      return `func ${symbol.name}: ${typeStr}`;
+      return `${symbol.inline ? 'inline func' : 'func'} ${symbol.name}: ${typeStr}`;
     }
     case 'type':
       return `type ${symbol.name} = ${typeStr}`;
