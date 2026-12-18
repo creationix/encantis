@@ -23,7 +23,7 @@ import {
 import * as RT from './types'
 import { dataToWat, buildDataSection, buildProgramDataSection, literalLength, type DataRef, type DataSectionBuilder } from './data-pack'
 import { wideCall, wideHelperName, wideHelpersFor, type WideBinaryOp } from './wide-int'
-import { f32Of } from './utils'
+import { f32Of, nanBitsAt } from './utils'
 
 // === Context ===
 
@@ -375,11 +375,6 @@ function literalToWat(expr: AST.LiteralExpr, ctx: CodegenContext): string {
   }
 }
 
-// A number as WAT writes it. -0 is a float of its own: `${-0}` is "0".
-function numberText(value: number | bigint): string {
-  return Object.is(value, -0) ? '-0' : `${value}`
-}
-
 // A float constant of a wasm type as WAT writes it. An f32 is the f32 the
 // compiler holds, as data lays it out (the f32 nearest the decimals written,
 // ties to even), in text that reads back as exactly that f32: an f64's
@@ -387,8 +382,14 @@ function numberText(value: number | bigint): string {
 // wabt would round it to the other (1.000000059604644775390625, halfway
 // between 1 and the next f32, is 1, and the f64's text 1.0000000596046448
 // would be the next).
-function floatConstText(wt: string, value: { value: number; f32?: number }): string {
-  return numberText(wt === 'f32' ? f32Of(value) : value.value)
+function floatConstText(wt: string, value: { value: number; f32?: number; nanBits?: bigint }): string {
+  if (value.nanBits !== undefined) {
+    const bits = nanBitsAt(value.nanBits, wt === 'f32')
+    const sign = bits >> (wt === 'f32' ? 31n : 63n)
+    const payload = BigInt.asUintN(wt === 'f32' ? 23 : 52, bits)
+    return `${sign ? '-' : ''}nan:0x${payload.toString(16)}`
+  }
+  return floatText(wt === 'f32' ? f32Of(value) : value.value)
 }
 
 // A literal that lies in the data section, as the slice over all of it.
@@ -426,7 +427,11 @@ function foldConversion(wat: string, ops: string[]): string | null {
   let type = m[1]
   let bits: bigint
   if (type === 'i32' || type === 'i64') bits = BigInt.asUintN(type === 'i32' ? 32 : 64, BigInt(m[2]))
-  else {
+  else if (m[2].includes('nan:')) {
+    const sign = m[2].startsWith('-') ? 1n : 0n
+    const payload = BigInt(m[2].split(':')[1])
+    bits = type === 'f32' ? (sign << 31n) | 0x7f800000n | payload : (sign << 63n) | 0x7ff0000000000000n | payload
+  } else {
     const text = m[2]
     const v = text === 'nan' ? Number.NaN : text === 'inf' ? Infinity : text === '-inf' ? -Infinity : Number(text)
     if (type === 'f32') {
@@ -462,10 +467,12 @@ function foldConversion(wat: string, ops: string[]): string | null {
   if (type === 'i64') return `(i64.const ${BigInt.asIntN(64, bits)})`
   if (type === 'f32') {
     view.setUint32(0, Number(bits), true)
-    return `(f32.const ${floatText(view.getFloat32(0, true))})`
+    const value = view.getFloat32(0, true)
+    return `(f32.const ${floatConstText(type, { value, nanBits: Number.isNaN(value) ? bits : undefined })})`
   }
   view.setBigUint64(0, bits, true)
-  return `(f64.const ${floatText(view.getFloat64(0, true))})`
+  const value = view.getFloat64(0, true)
+  return `(f64.const ${floatConstText(type, { value, nanBits: Number.isNaN(value) ? bits : undefined })})`
 }
 
 const floatText = (v: number) => (Number.isNaN(v) ? 'nan' : !Number.isFinite(v) ? (v > 0 ? 'inf' : '-inf') : Object.is(v, -0) ? '-0' : `${v}`)
@@ -3468,6 +3475,8 @@ function castToWat(expr: AST.CastExpr, ctx: CodegenContext): string {
   const fromType = lookupExprType(expr.expr, ctx)
   const toType = lookupExprType(expr, ctx)
   if (!fromType || !toType) return inner
+  if (expr.op === 'asbits') return `(${typeToWasmSingle(toType)}.reinterpret_${typeToWasmSingle(fromType)} ${inner})`
+  if (expr.op === 'within') return `(${typeToWasmSingle(toType)}.trunc_sat_${typeToWasmSingle(fromType)}_${isSigned(toType) ? 's' : 'u'} ${inner})`
   return emitConversion(inner, fromType, toType, ctx)
 }
 
@@ -5699,9 +5708,8 @@ function constantToWat(value: ComptimeValue, type: ResolvedType, ctx: CodegenCon
   if (value.kind === 'bool') return `(i32.const ${value.value ? 1 : 0})`
   if (value.kind === 'type' || value.kind === 'func') return null
   if (wt === 'f32' || wt === 'f64') {
-    const v = wt === 'f32' ? (value.kind === 'float' ? f32Of(value) : Math.fround(Number(value.value))) : Number(value.value)
-    const text = Number.isNaN(v) ? 'nan' : !Number.isFinite(v) ? (v > 0 ? 'inf' : '-inf') : Object.is(v, -0) ? '-0' : `${v}`
-    return `(${wt}.const ${text})`
+    if (value.kind !== 'float') return null
+    return `(${wt}.const ${floatConstText(wt, value)})`
   }
   if (value.kind === 'float') return null
   // A complement or a sub-word value: the bits it has in this type.

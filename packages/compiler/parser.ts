@@ -370,7 +370,7 @@ function missingValue(source: string, pos: number): { sentence: string; at: numb
 }
 
 // The words that are no names (the grammar's keyword rule)
-const KEYWORD_LIST = 'if|elif|else|while|for|in|loop|match|break|continue|return|when|defer|func|let|set|global|data|def|type|enum|import|export|memory|mut|extern|as|true|false|none|sizeof|comptime'
+const KEYWORD_LIST = 'if|elif|else|while|for|in|loop|match|break|continue|return|when|defer|func|let|set|global|data|def|type|enum|import|export|memory|mut|extern|as|to|asbits|within|true|false|none|sizeof|comptime'
 const KEYWORDS = new RegExp(`^(${KEYWORD_LIST})(?!\\w)`)
 const KEYWORD = new RegExp(`^(${KEYWORD_LIST})$`)
 // The classes a type parameter can have, which a capitalised word after
@@ -454,6 +454,25 @@ function inCall(before: string): boolean {
   return callee !== undefined && !KEYWORD.test(callee)
 }
 
+// A new line can continue an expression, including a call's argument list.
+// Only offer statement advice inside a body, outside any open ( or [ in it.
+function startsStatement(code: string, at: number): boolean {
+  const before = code.slice(0, at).trimEnd()
+  if (!before || before.endsWith('{')) return true
+  if (!/[\w)\]}"']$/.test(before) || /\b(return|when|if|while|defer|in)$/.test(before)) return false
+  const stack: string[] = []
+  const quoted = pieces(before, before.length)
+  let next = quoted.next().value
+  for (let i = 0; i < before.length; i++) {
+    if (next && i === next.start) {
+      i = next.end - 1
+      next = quoted.next().value
+    } else if ('([{'.includes(before[i])) stack.push(before[i])
+    else if (')]}'.includes(before[i])) stack.pop()
+  }
+  return stack.at(-1) === '{'
+}
+
 // The sentence for a syntax error at `pos` that is a mistake carried over
 // from another language (let mut, a capitalised or reserved name, a C
 // dereference, a function without a body, a Rust pattern), with the offset
@@ -488,11 +507,15 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     const reads = iff && address ? `, then '${ref[1]}.*' reads or writes what it points to` : ''
     return { sentence: `a binding takes no &: ${write}${reads}`, at: pos }
   }
-  // A keyword as a name: let data = ..., func set(...), (data: []u8)
-  const keyword = KEYWORDS.exec(here)
-  if (keyword) {
-    const thing = declaredThing(before)
-    if (thing && /^\w+\s*[:=(,)]|^\w+\s+in(?!\w)/.test(here)) return { sentence: `'${keyword[1]}' is a keyword and can't name a ${thing}`, at: pos }
+  // A keyword used as a name, including a field or a comptime parameter.
+  // In a declaration, "func set()" names a function even though the
+  // statement "set ..." has its own diagnostic.
+  const keyword = KEYWORDS.exec(here)?.[1]
+  if (keyword && /^\w+\s*(?:[:=(,).\[\]}]|in\b|$)/.test(here)) {
+    const name = declaredThing(before) || before.endsWith('.') || /\bcomptime$/.test(before)
+    if (name || (expected.includes('not a keyword') && !removedForm(source, pos) && !unsupportedFunctionSyntax(source, pos, expected))) {
+      return { sentence: `'${keyword}' is a keyword: choose another name`, at: pos }
+    }
   }
   // A capitalised name where a name is declared: let N = 5, (N: u32), for X in xs
   const upper = /^([A-Z]\w*)(\s*[:=,)]|\s+in(?!\w))/.exec(here)
@@ -519,6 +542,23 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     const end = starAt + lead[2].length + (operand?.length ?? 0)
     const assign = /^[ \t]*(<<|>>|[-+*/%&|^])?=(?![=>])/.exec(code.slice(end))
     if (operand && assign && pos >= starAt && pos <= end + assign[0].length) return { sentence: dereference(lead[2], operand), at: starAt }
+  }
+  // A compound operator may have been read up to its final =.
+  const assign = /^(<<<|>>>|<<|>>|[-+*/%&|^])?=(?![=>])/.exec(here)
+  if (assign) {
+    const start = Math.max(lineStart, before.lastIndexOf('{') + 1)
+    const line = code.slice(start, pos).trimStart()
+    const at = pos - line.length
+    const op = /(?<!\.)(<<<|>>>|<<|>>|[-+*/%&|^])$/.exec(line)?.[0] ?? ''
+    const target = line.slice(0, line.length - op.length).trimEnd()
+    if (target && startsStatement(code, at)) {
+      if ((op || assign[1]) && target.startsWith('(') && grammar.match(target, 'Pattern').succeeded()) {
+        return { sentence: `a tuple pattern takes only '=': apply '${op || assign[1]}=' to each variable separately`, at }
+      }
+      if (grammar.match(target, 'PostfixExpr').succeeded() && grammar.match(target, 'LValue').failed()) {
+        return { sentence: 'a place being assigned starts with a name: bind the value first', at }
+      }
+    }
   }
   // *p where an operand was wanted; a ** b is no dereference
   if (here.startsWith('*') && expected.includes('"~"')) {

@@ -61,13 +61,13 @@ func load_be64(p: *[8]u8) -> u64 {
 // Stores value big-endian in the 8 bytes at p
 func store_be64(p: *mut [8]u8, value: u64) {
   p[0] = (value >> 56) as u8
-  p[1] = (value >> 48) as u8
-  p[2] = (value >> 40) as u8
-  p[3] = (value >> 32) as u8
-  p[4] = (value >> 24) as u8
-  p[5] = (value >> 16) as u8
-  p[6] = (value >> 8) as u8
-  p[7] = value as u8
+  p[1] = (value >> 48) to u8
+  p[2] = (value >> 40) to u8
+  p[3] = (value >> 32) to u8
+  p[4] = (value >> 24) to u8
+  p[5] = (value >> 16) to u8
+  p[6] = (value >> 8) to u8
+  p[7] = value to u8
 }
 
 // Mixes one block of the message into the state

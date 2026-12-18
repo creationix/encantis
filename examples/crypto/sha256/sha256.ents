@@ -113,7 +113,7 @@ export func sha256(input: []u8, output: *mut [32]u8) {
   let bits = input.len:u64 * 8
   let words = view([4]u8, pad_block)
   store_be32(&words[14], bits >> 32)
-  store_be32(&words[15], bits as u32)
+  store_be32(&words[15], bits to u32)
   compress(pad_block)
 
   let out = view([4]u8, output)

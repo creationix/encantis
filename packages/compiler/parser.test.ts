@@ -501,6 +501,28 @@ describe('parser', () => {
     })
   })
 
+  describe('conversion keywords', () => {
+    test('all four are reserved and take a type', () => {
+      for (const op of ['as', 'to', 'asbits', 'within']) {
+        for (const source of [`func ${op}() {}`, `func f() { let ${op} = 1 }`, `type P = (${op}: u32)`, `func f() { p.${op} }`]) {
+          expect(parse(source).errors[0]?.shortMessage).toBe(`'${op}' is a keyword: choose another name`)
+        }
+        for (const target of ['i8', 'u64', 'f32', 'Count', 'T', 'u32#8', 'bool', '*u8', '[*]mut u8', '[]u32', '(T)']) {
+          const result = parse(`x ${op} ${target}`, { startRule: 'Expr' })
+          expect(result.errors).toEqual([])
+          expect(result.module).toMatchObject({ kind: 'CastExpr', op })
+        }
+      }
+    })
+
+    test('bits and clamp are ordinary names', () => {
+      expect(parse('func clamp(bits: u32) -> u32 => bits').errors).toEqual([])
+      for (const name of ['bits', 'clamp']) {
+        expect(parse(`x ${name} u32`, { startRule: 'Expr' }).errors).not.toHaveLength(0)
+      }
+    })
+  })
+
   describe('members named like a primitive type', () => {
     const expr = (source: string): Expr => {
       const result = parse(source, { startRule: 'Expr' })
@@ -827,7 +849,21 @@ describe('mistakes from other languages', () => {
   }
   const upper = (name: string, thing: string, lower: string) =>
     `'${name}' starts with an upper-case letter, so it names a type; a ${thing}'s name starts with a lower-case letter: write '${lower}'`
+  const place = 'a place being assigned starts with a name: bind the value first'
+  test('a continuation of an expression is no assignment statement', () => {
+    for (const prefix of ['take(', 'take(1,', 'take(x +', 'let n =', 'let n = xs[']) {
+      const error = parse(`func f() {\n  ${prefix}\n    g(a).y = 1\n  )\n}`).errors[0]
+      expect(error.shortMessage).not.toContain('a place being assigned')
+    }
+  })
   const cases: [string, string, string, string][] = [
+    ['a call as a place', 'func f() { land(t).boats -= 1 }', place, 'Line 1, col 12:'],
+    ['a field of a returned value', 'type Land = (y: u32)\nfunc land(t: u32) -> Land => Land(t)\nfunc f() { land(1).y -= 1 }', place, 'Line 3, col 12:'],
+    ['a computed pointer', 'func f() { (q + 3)[..n] = 0 }', place, 'Line 1, col 12:'],
+    ['fields in a pattern', 'func f() { (a.owner, b.owner) = (b.owner, a.owner) }', place, 'Line 1, col 12:'],
+    ['compound assignment to a pattern', 'func f() { (a, b) += (1, 2) }', "a tuple pattern takes only '=': apply '+=' to each variable separately", 'Line 1, col 12:'],
+    ['a fill through a cast', 'func zero(p: u32, n: u32) {\n  (p as [*]mut u8)[..n] = 0\n}', place, 'Line 2, col 3:'],
+    ['a fill through a const cast', 'func zero(p: u32, n: u32) {\n  (p as [*]u8)[..n] = 0\n}', place, 'Line 2, col 3:'],
     ['let mut', 'func f() -> u32 {\n  let mut x = 0\n  return x\n}', "there is no 'let mut': every let can be assigned; remove 'mut'", 'Line 2, col 7:'],
     ['let mut with a type', 'func f() {\n  let mut n: u32 = 0\n}', "there is no 'let mut': every let can be assigned; remove 'mut'", 'Line 2, col 7:'],
     ['a capitalised let', 'func f() -> u32 {\n  let N = 5\n  return N\n}', upper('N', 'variable', 'n'), 'Line 2, col 7:'],
@@ -835,10 +871,10 @@ describe('mistakes from other languages', () => {
     ['a capitalised part of a pattern', 'func f() {\n  let (a, Rest) = (1, 2)\n}', upper('Rest', 'variable', 'rest'), 'Line 2, col 11:'],
     ['a capitalised parameter', 'func f(a: u32, BufLen: u32) -> u32 => a', upper('BufLen', 'parameter', 'buf_len'), 'Line 1, col 16:'],
     ['a capitalised field', 'type P = (X: u32, y: u32)', upper('X', 'field', 'x'), 'Line 1, col 11:'],
-    ['a keyword as a variable', 'func f() -> u32 {\n  let data = 5\n  return data\n}', "'data' is a keyword and can't name a variable", 'Line 2, col 7:'],
-    ['a keyword as a loop variable', 'func f(xs: []u8) {\n  for i, data in xs {}\n}', "'data' is a keyword and can't name a variable", 'Line 2, col 10:'],
-    ['a keyword as a parameter', 'func f(n: u32, data: []u8) -> u32 => n', "'data' is a keyword and can't name a parameter", 'Line 1, col 16:'],
-    ['a keyword as a function', 'func set(x: u32) -> u32 => x', "'set' is a keyword and can't name a function", 'Line 1, col 6:'],
+    ['a keyword as a variable', 'func f() -> u32 {\n  let data = 5\n  return data\n}', "'data' is a keyword: choose another name", 'Line 2, col 7:'],
+    ['a keyword as a loop variable', 'func f(xs: []u8) {\n  for i, data in xs {}\n}', "'data' is a keyword: choose another name", 'Line 2, col 10:'],
+    ['a keyword as a parameter', 'func f(n: u32, data: []u8) -> u32 => n', "'data' is a keyword: choose another name", 'Line 1, col 16:'],
+    ['a keyword as a function', 'func set(x: u32) -> u32 => x', "'set' is a keyword: choose another name", 'Line 1, col 6:'],
     ['*p = v', 'func f(p: *mut u32, v: u32) {\n  *p = v\n}', "'*p' is no dereference: write 'p.*'", 'Line 2, col 3:'],
     ['x = *p', 'func f(p: *u32) -> u32 {\n  let x = *p\n  return x\n}', "'*p' is no dereference: write 'p.*'", 'Line 2, col 11:'],
     ['*p in an argument', 'func g(x: u32) -> u32 => x\nfunc f(p: *u32) -> u32 => g(*p)', "'*p' is no dereference: write 'p.*'", 'Line 2, col 29:'],

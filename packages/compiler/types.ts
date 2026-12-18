@@ -1339,22 +1339,12 @@ export function primitiveByteSize(t: ResolvedType): number | null {
   }
 }
 
-// Bits of integer a float holds exactly: every integer up to 2^bits in magnitude.
-const MANTISSA_BITS: Partial<Record<PrimitiveName, bigint>> = { f32: 24n, f64: 53n }
-
-// Check if converting from one primitive to another is a safe widening conversion
-// Widening: smaller type to larger type where all values are preserved
+// Only numbers of the same kind widen implicitly (2.10).
 export function isWideningConversion(from: PrimitiveName, to: PrimitiveName): boolean {
   if (from === to) return false
   if (from === 'f32' && to === 'f64') return true
   const fromBounds = INT_BOUNDS[from]
   if (!fromBounds) return false
-  // Integer to float: the mantissa must hold every value of the integer type.
-  const mantissa = MANTISSA_BITS[to]
-  if (mantissa !== undefined) {
-    const limit = 1n << mantissa
-    return fromBounds[0] >= -limit && fromBounds[1] <= limit
-  }
   const toBounds = INT_BOUNDS[to]
   if (!toBounds) return false
   return fromBounds[0] >= toBounds[0] && fromBounds[1] <= toBounds[1]

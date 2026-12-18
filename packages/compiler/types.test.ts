@@ -156,7 +156,7 @@ describe('types', () => {
       expect(primitive('u64', 2n ** 64n).max).toBeUndefined()
       // No float takes part: a u64#256 is no f32, as a u64 is none
       expect(typeAssignable(primitive('f32'), r('u64', 256))).toBe(false)
-      expect(typeAssignable(primitive('f64'), r('u32', 256))).toBe(true)
+      expect(typeAssignable(primitive('f64'), r('u32', 256))).toBe(false)
       // In memory the bits differ: a slice of one is no slice of the other
       expect(typeAssignable(slice(primitive('u8')), slice(r('u32', 256)))).toBe(false)
       expect(typeAssignable(pointer(primitive('u8')), pointer(r('u32', 256)))).toBe(false)

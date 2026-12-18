@@ -27,7 +27,7 @@ export func walk_trie(trie: []u64, key: u64) -> i64 {
     return -1 when bits & bit == 0
     let entry = if let w = trie[at + 1 + popcnt(bits & (bit - 1))] { w } else { return -2 }
     return entry as i64 when entry & 1 == 0
-    at = (entry >> 1) as u32
+    at = (entry >> 1) to u32
   }
   return -2
 }

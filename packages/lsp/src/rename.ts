@@ -68,7 +68,7 @@ export function refusedName(old: string, name: string): string | null {
       ? `'${name}' is not a type's name: it starts with an upper case letter, followed by letters, digits, _ and -`
       : `'${name}' is not a name: it starts with a lower case letter, followed by letters, digits, _ and -`;
   }
-  if (KEYWORDS.has(name)) return `'${name}' is a keyword`;
+  if (KEYWORDS.has(name)) return `'${name}' is a keyword: choose another name`;
   if (PRIMITIVE_NAMES.has(name)) return `'${name}' is a type`;
   if (BUILTIN_NAMES.has(name)) return `'${name}' is a builtin`;
   return null;

@@ -21,13 +21,13 @@ global first: [*]u8 = table
 global bits: u32 = -1 as u32
 global byte: u8 = 300 as u8
 global small: i8 = 200 as i8
-global truncated: i32 = 2.9 as i32
+global truncated: i32 = 2.9 to i32
 global wide: i64 = page as i64
-global single: f64 = (0.1 as f32) as f64
+global single: f64 = (0.1 to f32) as f64
 global start: u32 = table as u32
 global second: [*]u16 = table as [*]u16
 
-global halves: f64 = (7 / 2) as f64       // 3.0: integer constants stay integers
+global halves: f64 = (7 / 2) to f64       // 3.0: integer constants stay integers
 global real: f64 = 7.0 / 2.0       // 3.5
 global pairs: i32 = 7 / 2
 // A constant never overflows: 200:u8 + 100:u8 is an error (300 is no u8),
@@ -38,8 +38,8 @@ global shifted: u32 = 1:u32 << 31
 // The same casts and operations, done at run time.
 func cut(n: i32) -> u8 => n as u8
 func signed(n: i32) -> i8 => n as i8
-func truncate(x: f64) -> i32 => x as i32
-func rounded(x: f64) -> f64 => (x as f32) as f64
+func truncate(x: f64) -> i32 => x to i32
+func rounded(x: f64) -> f64 => (x to f32) as f64
 func sum(a: u8, b: u8) -> i32 => a + b
 func shift(n: u32, by: u32) -> u32 => n << by
 

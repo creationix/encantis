@@ -5,7 +5,7 @@ func f(comptime k: i32, x: i32) -> i32 => x * -k
 func g(comptime k: i32, x: i32) -> i32 => x - --k
 func c(comptime k: i32, x: i32) -> i32 => x + -k:i32
 func h(comptime k: u64, x: i64) -> i64 => x * -k
-func d(comptime k: u32, x: f64) -> f64 => x * (-k as f64)
+func d(comptime k: u32, x: f64) -> f64 => x * (-k to f64)
 func b(comptime k: u32) -> i8 {
   let y: i8 = -k
   return y

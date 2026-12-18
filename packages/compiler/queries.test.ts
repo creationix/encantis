@@ -382,7 +382,7 @@ export func index_of(xs: []u32, x: u32) -> u32 => find(u32, xs, x)`
   // function's parameter, and a rename from it would edit that function.
   const helper = 'func helper(x: []u8) -> u32 => x.len\n'
   const id = 'func id(comptime T: type, x: T) -> T => x\n'
-  const user = 'export func f(a: f64, s: []u8) -> f64 => id(a) + (helper(s) as f64)\n'
+  const user = 'export func f(a: f64, s: []u8) -> f64 => id(a) + (helper(s) to f64)\n'
   for (const shared of [helper + id + user, id + helper + user]) {
     test(`a name in a generic's body is the generic's own (${shared.startsWith(id) ? 'generic first' : 'generic last'})`, () => {
       const { source, module, check } = setup(shared)
@@ -550,7 +550,7 @@ export func has_byte(xs: []u8, x: u8) -> bool => find(xs, x) < xs.len`
 func total(comptime T: type, xs: []T) -> f64 {
   let s: f64 = scale()
   for scale in 2 {
-    s += scale as f64
+    s += scale to f64
   }
   return s * scale()
 }
@@ -562,7 +562,7 @@ export func f(a: []u32, b: []f64) -> f64 => total(a) + total(b)
       expect(hover(source, module, check, call)).toEqual(func)
       expect(gotoDefinition(source, module, check, call)?.location.offset).toBe(program.indexOf('func scale'))
     }
-    expect(hover(source, module, check, program.indexOf('scale as'))).toMatchObject({ name: 'scale', kind: 'local', type: 'u32#2' })
+    expect(hover(source, module, check, program.indexOf('scale to'))).toMatchObject({ name: 'scale', kind: 'local', type: 'u32#2' })
     const built = buildMeta(module, source)
     const lines = program.slice(0, program.indexOf('scale()', program.indexOf('return'))).split('\n')
     const hint = built.hints[`${lines.length - 1}:${lines.at(-1)!.length}`]
@@ -1512,8 +1512,8 @@ func get(comptime T: type, a: Q, b: R, c: Ptr, d: Ptr2, e: *R, f: Box(u8), t: T)
   })
   test('edits a field reached through .*, parentheses or a field of a field', () => {
     const program = `type P = (n: u32, x: u32)
-type Q = (at: P, to: *P)
-func get(comptime T: type, p: *P, q: *Q, t: T) -> u32 => p.n + p.*.n + (p).n + (p.*).n + q.at.n + q.to.n + q.*.to.*.n
+type Q = (at: P, ptr: *P)
+func get(comptime T: type, p: *P, q: *Q, t: T) -> u32 => p.n + p.*.n + (p).n + (p.*).n + q.at.n + q.ptr.n + q.*.ptr.*.n
 `
     const { source, module, check } = setup(program)
     const field = program.indexOf('n: u32')
