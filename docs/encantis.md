@@ -13750,7 +13750,7 @@ A struct, tuple or fixed array value that already exists is never converted (typ
 
 A literal is different: its elements convert one by one, as any value meets a declared type, by name where it names them. So `(x: n, y: n)` with `n: i32` is a `Wide`, and `(y: 2, x: 1)` is a `BigPoint` with an `x` of 1.
 
-Names drop: a struct is the unnamed tuple of the same parts wherever one is wanted, as a pattern by position takes it apart. A `(dx: i32, dy: i32)` is a `(i32, i32)` as a variable's value, an argument, a returned value, a part of a pattern being assigned and an operand of `as`, and where it meets a `(i32, i32)` as the other branch of an `if`, the two meet as the unnamed tuple. Its parts stay as they are: `p as (i32, i32)` with `p: (x: i8, y: i8)` is refused, as converting the parts is no dropping of names (write `(p.x, p.y)`). Names are never added: a `(i32, i32)` is no `(dx: i32, dy: i32)`, and two structs of other names stay apart (`(a: i32, b: i32)` is no `(dx: i32, dy: i32)`). The registers are the same, so nothing is emitted.
+Names drop: a struct is the unnamed tuple of the same parts wherever one is wanted, as a pattern by position takes it apart. A `(dx: i32, dy: i32)` is a `(i32, i32)` as a variable's value, an argument, a returned value, a part of a pattern being assigned and an operand of `as`, and where it meets a `(i32, i32)` as the other branch of an `if`, the two meet as the unnamed tuple. Its parts stay as they are: `p as (i32, i32)` with `p: (x: i8, y: i8)` is refused, as converting the parts is no dropping of names (write `(p.x, p.y)`). Names drop for values only, never in memory: through a pointer, a slice or a many-pointer nothing converts (above), so a `[]Pt` is no `[](i32, i32)`, a `*Pt` no `*(i32, i32)`, and a range of `(i32, i32)`s copies no `[]Pt`. A tuple literal is no value of an unnamed tuple type either: it takes a struct's fields by position, so `if c { mk(a) } else { (a, a) }` is a `Pt`, also with typed parts, `(5:i32, 6:i32)`. Names are never added: a `(i32, i32)` is no `(dx: i32, dy: i32)`, and two structs of other names stay apart (`(a: i32, b: i32)` is no `(dx: i32, dy: i32)`). The registers are the same, so nothing is emitted.
 
 <!-- spec:begin compile -->
 
@@ -13759,6 +13759,7 @@ type Step = (dx: i32, dy: i32)
 
 func step(k: u32) -> Step => if k == 0 { Step(1, 0) } else { Step(0, 1) }
 func pair(c: bool) -> (i32, i32) => if c { step(0) } else { (5, 6) }
+func joined(c: bool) -> i32 => (if c { step(1) } else { (5:i32, 6:i32) }).dy   // a literal takes Step's names
 func sum(t: (i32, i32)) -> i32 => t.0 + t.1
 
 test "a struct passes for the unnamed tuple of its parts" {
@@ -13767,6 +13768,7 @@ test "a struct passes for the unnamed tuple of its parts" {
   assert sum(step(0)) == 1
   assert (step(0) as (i32, i32)).0 == 1
   assert pair(true).0 == 1 && pair(false).1 == 6
+  assert joined(true) == 1 && joined(false) == 6
 }
 ```
 
@@ -13777,12 +13779,14 @@ type Edge = (a: i32, b: i32)
 func f(t: (i32, i32)) -> Step => t
 func g(e: Edge) -> Step => e
 func h(p: (x: i8, y: i8)) -> (i32, i32) => p as (i32, i32)
+func k(s: []Step) -> [](i32, i32) => s
 ```
 
 ```errors
 cannot assign (i32, i32) to Step
 cannot assign Edge to Step
 cannot cast (x: i8, y: i8) to (i32, i32)
+cannot assign []Step to [](i32, i32)
 ```
 
 <!-- spec:end -->

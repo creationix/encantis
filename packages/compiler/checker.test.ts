@@ -5409,6 +5409,23 @@ describe('names drop (#624)', () => {
     expect(errs('func f(p: (x: i8, y: i8)) -> (i8, i8) => p as (i8, i8)')).toEqual([])
   })
 
+  test('a tuple literal at a join takes the struct\'s names by position', () => {
+    const mk = 'type Pt = (x: i32, y: i32)\nfunc mk(a: i32) -> Pt => Pt(a, 2)\nfunc first(comptime T: type, a: T, b: T) -> T => a\n'
+    expect(errs(`${mk}export func f(a: i32) -> i32 {\n  let p = if a == 3 { mk(a) } else { (a, a) }\n  return p.x\n}`)).toEqual([])
+    expect(errs(`${mk}export func f(a: i32) -> i32 {\n  let p = if a == 3 { (5:i32, 6:i32) } else { mk(a) }\n  return p.x\n}`)).toEqual([])
+    expect(errs(`${mk}export func f(a: i32) -> i32 => first(mk(a), (a, a)).x`)).toEqual([])
+  })
+
+  test('names never drop through a pointer, a slice or a many-pointer', () => {
+    const pt = 'export memory\ntype Pt = (x: i32, y: i32)\ntype R = (a: u32#6, b: u32)\n'
+    expect(errs(`${pt}func n(t: [](i32, i32)) -> u32 => t.len\nexport func f(s: []Pt) -> u32 => n(s)`)).toEqual(['argument 1: cannot assign []Pt to [](i32, i32)'])
+    expect(errs(`${pt}func n(t: ?[](i32, i32)) -> u32 => 0\nexport func f(s: []Pt) -> u32 => n(s)`)).toEqual(['argument 1: cannot assign []Pt to ?[](i32, i32)'])
+    expect(errs(`${pt}func n(t: [](u32, u32)) -> u32 => t.len\nexport func f(s: []R) -> u32 => n(s)`)).toEqual(['argument 1: cannot assign []R to [](u32, u32)'])
+    expect(errs(`${pt}func n(t: [*](i32, i32)) -> i32 => 0\nexport func f(s: [*]Pt) -> i32 => n(s)`)).toEqual(['argument 1: cannot assign [*]Pt to [*](i32, i32)'])
+    expect(errs(`${pt}func n(t: *(i32, i32)) -> i32 => t.0\nexport func f(s: *Pt) -> i32 => n(s)`)).toEqual(['argument 1: cannot assign *Pt to *(i32, i32)'])
+    expect(errs(`${pt}export func f(p: [*]mut (i32, i32), s: []Pt) { p[0..s.len] = s }`)).toEqual(['cannot copy []Pt into a range of (i32, i32)'])
+  })
+
   test('names drop in a pattern assignment too', () => {
     expect(errs('func f(r: ((x: i32, y: i32), i32), t: (i32, i32), i: i32) -> i32 {\n  (t, i) = r\n  return t.0\n}')).toEqual([])
     expect(errs('func f(r: ((x: i8, y: i8), i32), t: (i32, i32), i: i32) -> i32 {\n  (t, i) = r\n  return t.0\n}')).toEqual(["cannot assign to 't' ((i32, i32)) from a field of type (x: i8, y: i8)"])

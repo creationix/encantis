@@ -10228,9 +10228,12 @@ class CheckContext {
     // Tuple literals meet field by field. A refused field contributes
     // nothing to its own column and leaves the other fields in place.
     if (shapes.every(t => t.kind === 'tuple')) {
-      // Names drop where a struct meets an unnamed tuple of its parts (#624)
+      // Names drop where a struct meets a value of an unnamed tuple type of
+      // its parts (#624). A tuple literal is no such value: it takes the
+      // struct's fields by position.
       if (!(written?.kind === 'tuple' && written.fields.some(f => f.name))
-        && shapes.some(t => isConcreteType(t) && t.fields.length && t.fields.every(f => f.name === null))) {
+        && shapes.some((t, i) => isConcreteType(t) && t.fields.length && t.fields.every(f => f.name === null)
+          && !(sites[i] && ungrouped(sites[i]).kind === 'TupleExpr'))) {
         for (const [i, t] of shapes.entries()) shapes[i] = { ...t, fields: t.fields.map(f => ({ ...f, name: null })) }
       }
       // A written layout or a concrete struct supplies field order.
@@ -15593,8 +15596,8 @@ function sameBytes(from: ResolvedType, to: ResolvedType): boolean {
 }
 
 // Whether two types lie alike in memory, part by part: each part at the same
-// offset, of the same size, and a number of the same type, so the bytes of
-// one read as the other give the same values
+// offset, of the same size and name, and a number of the same type, so the
+// bytes of one read as the other give the same values
 function sameLayout(from: ResolvedType, to: ResolvedType): boolean {
   const a = unwrap(from)
   const b = unwrap(to)
@@ -15603,7 +15606,8 @@ function sameLayout(from: ResolvedType, to: ResolvedType): boolean {
   if (a.kind === 'primitive' || b.kind === 'primitive') return a.kind === 'primitive' && b.kind === 'primitive' && a.name === b.name
   if (a.kind === 'tuple' || b.kind === 'tuple') {
     if (a.kind !== 'tuple' || b.kind !== 'tuple' || !!a.extern !== !!b.extern || a.fields.length !== b.fields.length) return false
-    return a.fields.every((f, i) => sameLayout(f.type, b.fields[i].type))
+    // (names never drop in memory)
+    return a.fields.every((f, i) => f.name === b.fields[i].name && sameLayout(f.type, b.fields[i].type))
   }
   if (a.kind === 'array' || b.kind === 'array') return a.kind === 'array' && b.kind === 'array' && sameLayout(a.element, b.element)
   return sameRepresentation(a, b)
