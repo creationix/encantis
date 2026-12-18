@@ -64,7 +64,7 @@ Most constructs are one instruction. The rest fall into three kinds, marked in t
 | `s[i] ?? v`, `if let x = s[i]`, `&s[i]` | an `i32.lt_u` against the length and an `if` | check |
 | a range of a slice, `s[a..b] ?? t` | a `?[]T`: `a <= b` and `b <= len`, and an `if` | check |
 | an `if let` chain with no `else` that names every variant | `(else (unreachable))` at its end | check |
-| `d[..] = s`, `d[a..b] = v`, where a length or a bound is known only at run time | a bounds check, then `memory.copy`, `memory.fill` or the loop | check |
+| `d[..] = s`, `d[a..b] = v`, where a length or a bound is known only at run time | a bounds check, then `memory.copy`, `memory.fill` or the loop; for elements wider than a byte, a test that the bytes fit in 32 bits, unless the count's range or an array's length bounds it (`d[..n]` with `n: u32#8`) | check |
 | integer `/` and `%` | `div`/`rem`, which trap on 0 (and a 32- or 64-bit signed `/` of the most negative value by -1) | check |
 | `f to i32`, a float to an integer | `i32.trunc_f64_s`, which traps on NaN or out of range | check |
 | `assert c` | `(if (i32.eqz c) (then (unreachable)))` | check |
@@ -821,7 +821,7 @@ func clear(p: [*]mut u32, n: u32) { p[..n] = 0 }
   (memory.fill (local.get $p) (i32.const 0) (i32.mul (local.get $n) (i32.const 4))))
 ```
 
-`copy` traps unless the two slices have the same length. `clear` counts `u32`s, so it fills `4 * n` bytes, and traps if that would pass 4 GiB.
+`copy` traps unless the two slices have the same length. `clear` counts `u32`s, so it fills `4 * n` bytes, and traps if that would pass 4 GiB. With a ranged count, `n: u32#64`, or `n & 63`, the bytes can't pass it, and `clear` is the `memory.fill` alone.
 
 Where the bounds are constants, as for a whole `data` array, there's no check. `memory.fill` writes one byte value, so it fills an array whose value has the same byte throughout (`7` in bytes, `0xffffffff` in `u32`s). An array of values held in registers is stored element by element:
 

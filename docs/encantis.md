@@ -1913,6 +1913,8 @@ test "a number counted from 1 is moved to 0, then compared" {
 
 **A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see, as `lib/fixedvec.ents` does after `assert v.len > 0` with `(v.len - 1) as u32#n`. A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. Where the fact is not certain, compare instead, and let narrowing give the range.
 
+**Memory is typed, so a range in it holds.** A `*mut u32#8` takes only `u32#8` values (a `*mut u32#4` is no `*mut u32`, [Every Implicit Conversion](#every-implicit-conversion)), so a ranged field read through a pointer (`h.players`, with `players: u32#8`) has its range, and proves an index or bounds a fill as any ranged value does, with no check where it is loaded. What can put another value there is a pointer cast (`arena as *Header` over memory written as plain `u32`s, or an address made from a number) or the host: the cast is where the program takes the memory on trust, as `x as u32#N` takes a value, and the host keeps the ranges in what it shares ([What the host sees](#what-the-host-sees)).
+
 ### 2.3 Value vs Reference Types
 
 Encantis has a simple rule: **`*` means pointer, `[]` means slice — both are references. Everything else is a value**.
@@ -9196,7 +9198,7 @@ What is assigned says which. A value that can be assigned to one element is a fi
 
 A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, and so does any fill of elements that hold an enum or an `extern` struct with padding, whose padding is never written ([Memory Representation](#memory-representation), [C Layout](#c-layout-extern)). A copy is one `memory.copy`, or the stores of an array held in registers.
 
-The bounds of a range that is assigned to, or copied from, can be known only at run time. Where they are not proven as for a range that is read (constant or ranged bounds on a `*[N]T`, the whole of a slice `s[..]`, any range of a many-pointer), the range is not an optional: it is checked when the assignment runs, `start <= end <= len`, and a range that does not fit traps (`unreachable`) before anything is written. A copy's two lengths must be equal: where both are known when the program is compiled, a difference is an error (`cannot copy 3 elements into a range of 4`); otherwise they are compared when it runs, and a difference traps, before anything is written. An array has at most 4294967295 bytes ([2.4](#24-fixed-arrays-value-type)), and a fill or copy moves the bytes its count of elements takes: a range of a constant length that is more, destination or source, is an error (`d[..1073741824] = 0` on a `[*]mut u32` is `a range of 1073741824 u32 is 4294967296 bytes, more than memory holds`), and a count known only at run time, of elements wider than a byte, is tested when it runs, whatever else is proven, and traps before anything is written where its bytes would not fit in 32 bits: a slice's length is what was given to it, so `d[..] = 0` on a `[]mut u32` tests it, and a length of 2^30 traps rather than fill no bytes. So `d[..] = s` copies a slice into a slice of the same length, and `buf[i..i + n] = s[j..j + n]` copies `n` elements between any two places that hold them.
+The bounds of a range that is assigned to, or copied from, can be known only at run time. Where they are not proven as for a range that is read (constant or ranged bounds on a `*[N]T`, the whole of a slice `s[..]`, any range of a many-pointer), the range is not an optional: it is checked when the assignment runs, `start <= end <= len`, and a range that does not fit traps (`unreachable`) before anything is written. A copy's two lengths must be equal: where both are known when the program is compiled, a difference is an error (`cannot copy 3 elements into a range of 4`); otherwise they are compared when it runs, and a difference traps, before anything is written. An array has at most 4294967295 bytes ([2.4](#24-fixed-arrays-value-type)), and a fill or copy moves the bytes its count of elements takes: a range of a constant length that is more, destination or source, is an error (`d[..1073741824] = 0` on a `[*]mut u32` is `a range of 1073741824 u32 is 4294967296 bytes, more than memory holds`), and a count known only at run time, of elements wider than a byte, is tested when it runs, and traps before anything is written where its bytes would not fit in 32 bits (above 2^32 / size - 1 elements), unless something bounds it below that. Two things do: the length of the `*[N]T` it is a range of, and the range of its end ([Ranged Integers](#ranged-integers)) where the start is 0 or the range is checked to fit, so the start can't pass the end. A ranged parameter `n: u32#8`, `k & 7`, a field `players: u32#8` read through a pointer and a loop's `i` all bound it, and so does a `u16` end's width, and the fill or copy is then the one `memory.fill` or `memory.copy`, with no test. A range is a fact the compiler trusts, here as where it proves an index: a value outside its range reaches a ranged place only through a cast, or from the host, which is where the program takes it on trust ([Ranged Integers](#ranged-integers)). Nothing else bounds a count: a slice's length is what was given to it, so `d[..] = 0` on a `[]mut u32` tests it, and a length of 2^30 traps rather than fill no bytes; and the end does not bound `d[i..n]` on a many-pointer, whose start can pass its end. So `d[..] = s` copies a slice into a slice of the same length, and `buf[i..i + n] = s[j..j + n]` copies `n` elements between any two places that hold them.
 
 Both sides are evaluated, the destination's address and bounds first, before any check runs. A length of zero writes nothing. The source and the destination may overlap, in one array or two views of the same memory: the copy is `memory.copy`, which gives the destination what the source held before the copy, as `memmove` does. The source has to be there: a value whose type is optional, such as a `?[]u8` or `?*[2]u8` variable, is `the source may be none: resolve it with ?? or if let first`. And it says how much it holds: a many-pointer `s` by itself is `[*]u8 has no length to copy: copy a range of it, s[..n]`. Parentheses around the source change none of this.
 
@@ -9243,6 +9245,29 @@ test "run-time bounds are checked where the range is written" {
   clear(buf, 0)                                                 // a zero length writes nothing
   assert buf[0] == '5'
 }
+```
+
+A count bounded below the limit is not tested. Each `Lord` is 8 bytes, so a count above 536870911 would pass 32 bits:
+
+```ents
+type Lord = (a: i32, b: i32)
+type Header = (players: u32#8, turn: u32)
+
+func clear(all: [*]mut Lord, n: u32#8) { all[..n] = (0, 0) }           // at most 7 * 8 bytes
+func reset(all: [*]mut Lord, h: *Header) { all[..h.players] = (0, 0) }  // the field's range
+func wipe(all: [*]mut Lord, n: u32) { all[..n] = (0, 0) }               // tested
+```
+
+```wat
+(func $clear (param $all i32) (param $n i32)
+  (memory.fill (local.get $all) (i32.const 0) (i32.mul (local.get $n) (i32.const 8))))
+(func $reset (param $all i32) (param $h i32)
+  (local $__sl_b_209 i32)
+  (local.set $__sl_b_209 (i32.load (local.get $h)))
+  (memory.fill (local.get $all) (i32.const 0) (i32.mul (local.get $__sl_b_209) (i32.const 8))))
+(func $wipe (param $all i32) (param $n i32)
+  (if (i32.eqz (i32.le_u (local.get $n) (i32.const 536870911))) (then (unreachable)))
+  (memory.fill (local.get $all) (i32.const 0) (i32.mul (local.get $n) (i32.const 8))))
 ```
 
 ```ents
