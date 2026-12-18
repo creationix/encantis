@@ -492,8 +492,8 @@ export func up(xs: []mut i32) { xs.sort(ascending) }
   test("an import's written types are checked against the export", async () => {
     const LIB = 'export func width() -> u32 => 7\nexport func pair(d: f64, e: f64) -> u32 => 1\nexport global count: u32 = 0\n'
     const cases: [string, string[]][] = [
-      ['import "./lib" "width" func width() -> u64\nexport func f() -> u32 => width()\n', ["import 'width' of './lib' writes func() -> u64, but the module exports func() -> u32"]],
-      ['import "./lib" "pair" func pair(d: f64) -> u32\nexport func f() -> u32 => pair(1.0, 2.0)\n', ["import 'pair' of './lib' writes func(d: f64) -> u32, but the module exports func(d: f64, e: f64) -> u32"]],
+      ['import "./lib" "width" func width() -> u64\nexport func f() -> u32 => width()\n', ["import 'width' of './lib' writes func() -> u64, but the module exports func() -> u32", "cannot assign u64 to u32"]],
+      ['import "./lib" "pair" func pair(d: f64) -> u32\nexport func f() -> u32 => pair(1.0, 2.0)\n', ["import 'pair' of './lib' writes func(d: f64) -> u32, but the module exports func(d: f64, e: f64) -> u32", "'pair' expected 1 argument, got 2"]],
       ['import "./lib" "count" global count: u8\nexport func f() -> u32 => count\n', ["import 'count' of './lib' writes u8, but the module exports u32"]],
       ['import "./lib" ("pair" func pair(a: f64, b: f64) -> u32  "width" func w() -> u32  "count" global n: u32)\nexport func f() -> u32 => pair(1.0, 2.0) + w() + n\n', []],
       // The same global imported again is checked again
@@ -578,7 +578,7 @@ export func f() -> u32 {
   test("a generic type's body is written out where its names are, three modules deep", async () => {
     const files = {
       'c.ents': 'func Inner(comptime T: type) -> type => (x: T)\nexport func Pair(comptime T: type) -> type => (a: Inner(T), b: u32)\n',
-      'lib.ents': 'import "./c" "Pair" func Pair(comptime T: type) -> type\nexport func Set(comptime K: type) -> type => (p: Pair(K), n: u32)\nexport func size(comptime K: int, s: *Set(K)) -> u32 => s.n + s.p.b + (s.p.a.x as u32)\n',
+      'lib.ents': 'import "./c" "Pair" func Pair(comptime T: type) -> type\nexport func Set(comptime K: type) -> type => (p: Pair(K), n: u32)\nexport func size(comptime K: int, s: *Set(K)) -> u32 => s.n + s.p.b + (s.p.a.x to u32)\n',
       'main.ents': `import "./lib" (
   "Set" func Set(comptime K: type) -> type
   "size" func size(comptime K: int, s: *Set(K)) -> u32

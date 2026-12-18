@@ -17,7 +17,7 @@ import { signatureHelp as calledSignature } from '@encantis/compiler/queries';
 import { isValueArray, primitive, PRIMITIVE_NAMES, type ResolvedType, typeToString, unwrap, viewable, viewOf } from '@encantis/compiler/types';
 import { type CompletionItem, CompletionItemKind, MarkupKind, type SignatureHelp } from 'vscode-languageserver/lib/common/api';
 import { pieceAt } from './scan';
-import { BUILTIN_DOCS, BUILTIN_SIGNATURES, KEYWORDS, REMOVED, TYPE_DOCS } from './words';
+import { BUILTIN_DOCS, BUILTIN_SIGNATURES, CONVERSIONS, KEYWORDS, REMOVED, TYPE_DOCS } from './words';
 
 // An analysis to look names up in: its text, module, checker result and meta
 export interface Source {
@@ -199,6 +199,11 @@ export function complete(text: string, offset: number, current: Source | null, p
     seen.add(entry.label);
     items.push(entry);
   };
+  // Prioritize conversion keywords after an operand.
+  const previous = /([\w]+|[)\]}'"]|\.\*)\s+$/.exec(text.slice(0, start))?.[1];
+  if (previous && (!KEYWORDS.has(previous) || ['true', 'false', 'none'].includes(previous))) {
+    for (const [label, documentation] of CONVERSIONS) add({ label, kind: CompletionItemKind.Keyword, documentation, sortText: `0${label}` });
+  }
   if (found) {
     for (const { symbol } of ownNames(found.source, found.func, start, found.slack).values()) add(item(symbol, found.source, '0'));
   }

@@ -18,7 +18,7 @@ func add_i64(a: i64, b: i64) -> i64 => a + b
 
 func widen_u8_u32(x: u8) -> u32 => x
 func widen_u32_u64(x: u32) -> u64 => x
-func narrow_u64_u32(x: u64) -> u32 => x as u32
+func narrow_u64_u32(x: u64) -> u32 => x to u32
 func narrow_u32_u8(x: u32) -> u8 => x as u8
 
 // === Loads and stores in memory ===

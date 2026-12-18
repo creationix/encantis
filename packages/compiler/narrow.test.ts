@@ -40,12 +40,13 @@ function generator(random: (n: number) => number) {
     const v = norm(pick(choices), t)
     return { src: `(${v}:${t})`, ev: () => v }
   }
+  const conversion = (from: Ty, to: Ty) => BITS[from] === 64 && BITS[to] < 64 ? 'to' : 'as'
   const leaf = (t: Ty, home: Ty): Expr => {
     if (random(4) === 0) return constant(t)
     const i = random(3)
     const name = 'abc'[i]
     // A parameter of another type is cast to this one
-    return t === home ? { src: name, ev: (env) => env[i] } : { src: `(${name} as ${t})`, ev: (env) => norm(env[i], t) }
+    return t === home ? { src: name, ev: (env) => env[i] } : { src: `(${name} ${conversion(home, t)} ${t})`, ev: (env) => norm(env[i], t) }
   }
   const gen = (t: Ty, depth: number, home: Ty): Expr => {
     if (depth === 0 || random(5) === 0) return leaf(t, home)
@@ -71,7 +72,7 @@ function generator(random: (n: number) => number) {
         // low bits, a wider one reads them all.
         const via = pick([...NARROW, ...WIDER].filter((u) => u !== t))
         const inner = gen(via, depth - 1, home)
-        return { src: `(${inner.src} as ${t})`, ev: (env) => norm(inner.ev(env), t) }
+        return { src: `(${inner.src} ${conversion(via, t)} ${t})`, ev: (env) => norm(inner.ev(env), t) }
       }
       case 7: {
         const op = pick(['==', '<', '!=', '>='] as const)

@@ -65,14 +65,14 @@ An `assert` can also go in ordinary code. There it traps when it fails, which is
 
 ## Checking
 
-`encantis check` checks a program, its tests included, without building it, and prints each error as `file:line:col: message`. The messages name both sides of a mismatch and, where there's an obvious fix, say what to write:
+`encantis check` checks a program, its tests included, without building it, and prints each error as `file:line:col: message`. Where the fix is clear, the message says what to write.
 
 ```ents
 func scale(x: f32, k: i64) -> f32 => x * k
 ```
 
 ```errors
-mismatched operands for '*': f32 and i64 (write a cast, as in x as T)
+an integer never becomes a float implicitly: write k to f32
 ```
 
 ## Formatting

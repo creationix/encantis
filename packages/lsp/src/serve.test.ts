@@ -287,7 +287,7 @@ test "t" {
 describe('a document with source imports', () => {
   // third is given an array of two: an error of its instance, which only
   // the library's body can tell
-  const LIB = 'export func bucket(comptime K: int, k: K, n: u32) -> u32 => hash(k as u32) % n\nfunc hash(k: u32) -> u32 => k * 0x45d9f3b\nexport func third(comptime n: u32, xs: *[n]u32) -> u32 => xs[2]\n'
+  const LIB = 'export func bucket(comptime K: int, k: K, n: u32) -> u32 => hash(k to u32) % n\nfunc hash(k: u32) -> u32 => k * 0x45d9f3b\nexport func third(comptime n: u32, xs: *[n]u32) -> u32 => xs[2]\n'
   const MAIN = 'import "./lib" "bucket" func bucket(comptime K: int, k: K, n: u32) -> u32\nexport func f(x: u16) -> u32 => bucket(x, 16)\nexport func g(x: u32) -> u32 => bucket(x, 16)\nimport "./lib" "third" func third(comptime n: u32, xs: *[n]u32) -> u32\ndata two = [1:u32, 2]\nexport func h() -> u32 => third(two)\n'
   const libUri = 'file:///project/lib.ents'
   const mainUri = 'file:///project/main.ents'
@@ -681,7 +681,7 @@ describe('a def where it is used', () => {
   // which starts at the minus: the use, from the minus on, was that literal,
   // and the name with its minus was no name.
   test('is the def where it is negated', () => {
-    const source = 'def k = 5\ndef h = 0.5:f64\nexport func f(x: i32) -> f64 => (-k + k - -x) as f64 + -h\n'
+    const source = 'def k = 5\ndef h = 0.5:f64\nexport func f(x: i32) -> f64 => (-k + k - -x) to f64 + -h\n'
     const server = serverFor(source)
     const value = (hover: unknown) => ((hover as Hover).contents as MarkupContent).value
     const start = (location: unknown) => {
@@ -1034,7 +1034,7 @@ export func below() -> u32 => buf[0] as u32 + k
 }
 func modf(x: u32) -> u32 => x + 1
 func bf(x: u64) -> u64 => x
-export func m() -> u32 => gapply(u32, modf, 2) + gapply(u64, bf, 3) as u32
+export func m() -> u32 => gapply(u32, modf, 2) + gapply(u64, bf, 3) to u32
 `
     const shown = hoverIn(typed)(typed.indexOf('gh(y'))
     expect(shown).toContain('func gh(y: u32) -> u32')
@@ -1209,4 +1209,13 @@ test "u" {
     const def = ask('onDefinition', source.indexOf('two(x')) as Location | null
     expect(def?.range.start).toEqual({ line: 5, character: 25 })
   })
+})
+
+test('hover explains all four conversion keywords', () => {
+  const source = 'func f(raw: u32, x: f32) -> f64 => (raw asbits f32) as f64 + (x within u32) to f64'
+  const hover = hoverIn(source)
+  expect(hover(source.indexOf('asbits f32'))).toContain('Reinterpret')
+  expect(hover(source.indexOf('as f64'))).toContain('Widen')
+  expect(hover(source.indexOf('within u32'))).toContain('saturate')
+  expect(hover(source.indexOf('to f64'))).toContain('Convert')
 })
