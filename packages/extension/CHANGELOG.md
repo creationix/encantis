@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
+
+0.8 names each conversion by the wasm instruction it emits (`as`, `to`, `asbits`, `within`), lets a typed local wait for its value, and brings named results back. [The 0.8 devlog post](https://encantis.revision.site/devlog/0.8.md) lists every change, with a breaking changes list to migrate by.
 
 - Typed locals can wait for a value. Named results return at a bare `return` or the end of a block. Both must be assigned on every path to a read.
 - Breaking: `-> (x: T)` returns a `T`. Write `f()` where you used `f().x`, or use `-> ((x: T))` to keep the struct.
@@ -12,7 +14,7 @@
 
 ## 0.7.0
 
-0.7 changes the language a great deal: forms removed, null pointers, nested arrays, type parameter classes and how types are inferred. [The 0.7 devlog post](https://encantis.revision.site/devlog/0.7.md) lists every change, with a breaking changes list to migrate by. In the editor:
+0.7 changes the language a great deal: forms removed, null pointers, nested arrays, type parameter classes and how types are inferred. [The 0.7 devlog post](https://encantis.revision.site/devlog/0.7.md) lists every change, with a breaking changes list to migrate by.
 
 - Inlay hints show every type the compiler works out: a `let`'s, and now also a name a pattern takes by field, the names of `if let` and `elif let`, and an untyped `global` or `data`. Each is the type you could write there, and the program means the same with it written. Hover shows the same type, by the names its module gives it (`let p: Point`, `*mut Vec(Pt)`).
 - Hover, Go to Definition, references and rename work inside a generic that nothing calls, and Go to Definition works on struct fields and on an import's path.
