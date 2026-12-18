@@ -5186,6 +5186,20 @@ describe('changing between integers and floats takes a cast', () => {
     expect(errors('func f(x: i32) -> f64 => (x +\n 1) * 0.2')).toEqual(['float literal 0.2 meets i32: write a cast, as in x to f64'])
   })
 
+  test('a refused mix says nothing more where it is used, and names every integer of a sum (#608)', () => {
+    expect(errors('func f(x: f64, n: i32) -> i32 => floor(x * n) to i32')).toEqual(['an integer never becomes a float implicitly: write n to f64'])
+    expect(errors('func f(x: f64, n: i32) -> f64 => floor(x * n)')).toEqual(['an integer never becomes a float implicitly: write n to f64'])
+    expect(errors('func f(a: f64, b: i32, c: i32) -> f64 => a + b + c')).toEqual(['b', 'c'].map(x => message.replace('x to', `${x} to`)))
+    expect(errors('func f(a: f64, b: i32, c: i32) -> f64 => a * b - c * 2')).toEqual([message.replace('x to', 'b to'), message.replace('x to', '(c * 2) to')])
+    expect(errors('func f(a: f64, b: i32, c: i32) -> bool => a + b < c')).toEqual(['b', 'c'].map(x => message.replace('x to', `${x} to`)))
+    expect(errors('func f(a: f64, b: i32, c: f64) -> f64 => (a + b) * c')).toEqual([message.replace('x to', 'b to')])
+  })
+
+  test('a conversion hint names no operand it does not show (#608)', () => {
+    expect(errors('func f(y: f64) -> i32 => floor(\n  y\n) as i32')).toEqual(["'as i32' on an f64 changes the kind of number: write 'to' instead of 'as'"])
+    expect(errors('func f(y: f64) -> i32 => y as i32')).toEqual(['y as i32 on an f64 changes the kind of number: write y to i32'])
+  })
+
   test('a destination cannot change the kind, even for a small range', () => {
     for (const body of ['let z: f64 = x', 'y = x', 'y += x', 'return x', 'return x:f64']) {
       expect(errors(`func f(x: u32#4, y: f64) -> f64 { ${body}\n return y }`)).toEqual([message])

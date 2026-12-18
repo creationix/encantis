@@ -485,6 +485,12 @@ ${'  foo()\n'.repeat(300)}  return if n == 1 { 0 } else { n } + (assert -n)
     expect(formatEncantis(after)).toBe(after)
   })
 
+  test('operands that go on in a bracket opened on a line share its level (#608)', () => {
+    const source = 'func f(x: f64) -> f64 {\n  return 1.0 + (x +\n    x +\n    x) * x\n}\nfunc g(x: f64) -> f64 {\n  let y =\n    x +\n    x\n  return y +\n    x +\n    x\n}\n'
+    expect(formatEncantis(source)).toBe(source)
+    expect(formatEncantis(source.replace(/\n +/g, '\n'))).toBe(source)
+  })
+
   test('each line of a wrapped list in parentheses is one level in (#326)', () => {
     const source = 'type Wide = (a: i32, b: i32,\n  c: i32, d: i32,\n  e: i32, f: i32)\nfunc f() -> i32 => g(1,\n  2,\n  3) + 1\n'
     expect(formatEncantis(source)).toBe(source)

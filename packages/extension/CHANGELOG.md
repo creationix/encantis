@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A sum or comparison that mixes floats and integers names each integer operand at once (`a + b + c` names `b` and `c`), and `floor(x * n)` no longer adds a second error after the product's (#608).
+- A conversion hint whose operand is too long to show says "write 'to' instead of 'as'" rather than naming an `x` that isn't there (#608).
+- The formatter keeps the operands that go on inside a bracket at one level (`(x +` then `x +` then `x)`), not one more each line (#608).
 - `do name { }` is wasm's `block`, and `loop name { }` a loop with a name: `break name` and `continue name` (with or without `when`) go to the `do` or loop of that name around them from any depth, as one `br` or `br_if`. An unnamed `do { }` is left by a plain `break`, which leaves the nearest `do` or loop; `continue` always goes to a loop. In the editor, a `break` or `continue` highlights the `do` or loop it goes to (and a `do` or loop its branches), its hover says where it goes, and a label goes to its definition, renames and completes. In the WAT, the compiler's own loop label `$next` is now `$__next`, so that no label of yours is hidden.
 - Breaking: `do` is a reserved word. Rename a variable, parameter, function or field named `do`.
 - Breaking: a name that ends a `break` or `continue` statement is its label. `loop { break x }` and `for i in 3 { continue i }`, a branch and then a name as a statement of its own, were accepted and are now `'x' names no do block or loop around this break`.

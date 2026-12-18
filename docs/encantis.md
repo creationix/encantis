@@ -3455,7 +3455,7 @@ data value must be a literal (array, string, tuple, or scalar)
 
 ### 2.10 Type Conversions
 
-**An integer never becomes a float implicitly, and a float never becomes an integer implicitly.** Even an `i32` that fits exactly in an `f64` changes kind. Write `n to f64` to convert its value. This applies wherever operands meet and wherever a value is given a type, including at a builtin.
+**An integer never becomes a float implicitly, and a float never becomes an integer implicitly.** Even an `i32` that fits exactly in an `f64` changes kind. Write `n to f64` to convert its value. This applies wherever operands meet and wherever a value is given a type, including at a builtin. A sum, product or comparison that mixes them names each integer operand at once (`a + b + c` with `a: f64` names `b` and `c`), and what the refused value is used for (`floor(x * n)`) says nothing more.
 
 <!-- spec:begin compile -->
 
@@ -3474,12 +3474,17 @@ test "a cast changes the kind of number" {
 func scale(x: i32, y: f64) -> f64 => x * y
 func real(n: i32) -> f64 { return n }
 func fifth(x: i32) -> f64 => x * 0.2
+func total(a: f64, b: i32, c: i32) -> f64 => a + b + c
+func roll(x: f64, n: i32) -> i32 => floor(x * n) to i32
 ```
 
 ```errors
 an integer never becomes a float implicitly: write x to f64
 an integer never becomes a float implicitly: write n to f64
 float literal 0.2 meets i32: write x to f64
+an integer never becomes a float implicitly: write b to f64
+an integer never becomes a float implicitly: write c to f64
+an integer never becomes a float implicitly: write n to f64
 ```
 
 <!-- spec:end -->

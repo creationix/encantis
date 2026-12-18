@@ -7081,6 +7081,10 @@ class CheckContext {
   // are used for: the operand of a cast or of an operator
   private worded = new WeakSet<AST.IdentExpr>()
 
+  // An arithmetic refused for an integer operand meeting a float, and the
+  // float: the other operands of the sum it is part of meet that float too.
+  private refusedAtFloat = new WeakMap<AST.Expr, ResolvedType>()
+
   inferIdent(expr: AST.IdentExpr): ResolvedType {
     const sym = this.lookup(expr.name)
     if (!sym) {
@@ -8018,6 +8022,8 @@ class CheckContext {
     const wanted = kind === 'float' ? 'a float type' : kind === 'integer' ? 'an integer type' : 'a numeric type'
     const hint = floatDestination(layout)
     const types = args.map((arg) => this.inferExpr(arg.value, hint))
+    // A refused operand has its error: what the builtin makes of it says nothing more.
+    if (types.some(t => t === RECOVERY)) return RECOVERY
     if (kind === 'numeric' && types.every(isLiteralType)) return this.lift(expr, name, types)
     for (const [i, type] of types.entries()) {
       const param = unwrap(type)
@@ -8262,6 +8268,17 @@ class CheckContext {
     }
     const leftType = operand(expr.left, left)
     const rightType = operand(expr.right, right)
+    // An operand refused for an integer meeting a float is that float to
+    // the other operand, so a + b + c names b and c at once (#608).
+    for (const [refused, other, otherType] of [[expr.left, expr.right, rightType], [expr.right, expr.left, leftType]] as const) {
+      const float = this.refusedAtFloat.get(ungrouped(refused))
+      if (!float || otherType === RECOVERY || !MIXING_OPS.has(expr.op)) continue
+      if (!(isLiteralType(otherType) || isNumeric(otherType))) continue
+      const before = this.errorsReported
+      this.coerce(other, otherType, float)
+      if (this.errorsReported > before && !COMPARISON_OPS.has(expr.op)) this.refusedAtFloat.set(expr, float)
+      return COMPARISON_OPS.has(expr.op) ? primitive('bool') : RECOVERY
+    }
     if (leftType === RECOVERY || rightType === RECOVERY) {
       // The other operand of && or || is still a condition of its own.
       if (expr.op === '&&' || expr.op === '||') {
@@ -8383,7 +8400,12 @@ class CheckContext {
     const literals = operands.every(isLiteralType)
     if (literals && this.mixedLiterals(operands, [expr.left, expr.right])) return RECOVERY
     const agreed = literals ? operands[0] : this.agree(operands.map(stripMax), false, [expr.left, expr.right], destination)
-    if (agreed === RECOVERY) return comparison ? fallback : RECOVERY
+    if (agreed === RECOVERY) {
+      // Refused for an integer at a float: the float, to what the result meets
+      const float = !comparison && operands.some(isInteger) ? operands.map(unwrap).find(isFloat) : undefined
+      if (float && MIXING_OPS.has(op)) this.refusedAtFloat.set(expr, float)
+      return comparison ? fallback : RECOVERY
+    }
     const type = agreed && this.defaultType(agreed)
     if (!type) {
       this.error(expr.span.start, `mismatched operands for '${op}': ${mismatch(operands)}`)
@@ -8638,7 +8660,8 @@ class CheckContext {
     // the other side has there (fillRefused).
     const filled = fillRefused(from, to)
     const text = this.textOf(operand)
-    const name = text && text.length <= 40 && !text.includes('\n') ? text : 'x'
+    // An operand too long to show is not named (#608)
+    const name = text && text.length <= 40 && !text.includes('\n') ? text : ''
     const found = castProblem(filled, fillRefused(to, filled), expr.op, name)
     // Said of the types as they are
     const problem = found && (castProblem(from, to, expr.op, name) ?? found)
@@ -15000,6 +15023,13 @@ function editDistance(a: string, b: string): number {
 }
 
 const COMPARISON_OPS: ReadonlySet<string> = new Set(['==', '!=', '<', '>', '<=', '>='])
+// The article before a type's name, as it is read: an i32, a u32, an F
+function article(name: string): string {
+  return /^[AEFHILMNORSX]\d*$|^[AEIOaeio]|^[if]\d/.test(name) ? 'an' : 'a'
+}
+
+// The operators whose operands meet at one number type, a float's included
+const MIXING_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '/', ...COMPARISON_OPS])
 const SHIFT_OPS: ReadonlySet<string> = new Set(['<<', '>>', '<<<', '>>>'])
 const BITWISE_OPS: ReadonlySet<string> = new Set(['&', '|', '^'])
 
@@ -15136,7 +15166,10 @@ function valueConversion(from: ResolvedType, to: ResolvedType): boolean {
   return (byteSize(from) ?? 0) > Math.max(4, byteSize(to) ?? 0) && !typeAssignable(to, from)
 }
 
-function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, x: string, writtenTarget = typeToString(to)): string | null {
+// `written` is the operand's text, or '' where it is not shown: a fix is
+// then said in words, and an example stands for it with x.
+function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, written: string, writtenTarget = typeToString(to)): string | null {
+  const x = written || 'x'
   const f = unwrap(from)
   const t = unwrap(to)
   const single = (x: ResolvedType) => x.kind === 'primitive' || x.kind === 'pointer' || x.kind === 'func'
@@ -15154,7 +15187,7 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, x
       const each = (x: ResolvedType): ResolvedType[] => (x.kind === 'param' ? (classNumbers(x.class) ?? []) : [x])
       for (const a of each(f)) {
         for (const b of each(t)) {
-          const problem = castProblem(a, b, op, x, writtenTarget)
+          const problem = castProblem(a, b, op, written, writtenTarget)
           if (!problem) continue
           const why = problem.includes(':') ? problem.slice(problem.indexOf(':')) : ''
           return `${cannot} where ${f.kind === 'param' ? f.name : (t as ParamRT).name} is ${typeToString(f.kind === 'param' ? a : b)}${why}`
@@ -15165,7 +15198,7 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, x
     const param = (f.kind === 'param' ? f : t) as ParamRT
     return `${cannot}: a type parameter casts to and from a number where it is int or float${classNumbers(param.class) === null ? `: ${arithmeticHint(param.name)}` : ''}`
   }
-  const what = `${x} ${op} ${target} on ${/^[ifAEIO]/.test(source) ? 'an' : 'a'} ${source}`
+  const what = `${written ? `${written} ${op} ${target}` : `'${op} ${target}'`} on ${article(source)} ${source}`
   if (op === 'asbits') {
     if (((isFloat(f) && isInteger(t)) || (isInteger(f) && isFloat(t))) && byteSize(f) === byteSize(t)) return null
     return `${cannot} with asbits: asbits needs a float and an integer of the same width`
@@ -15219,13 +15252,14 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, x
   if (isBool(t) && !isBool(f)) return `${cannot}: compare it instead (x != ${isFloat(f) ? '0.0' : '0'})`
   if (op === 'as' && valueConversion(f, t)) {
     // A function type occupies an i32, but cannot itself follow to.
-    const fix = t.kind === 'func'
-      ? `(${x} to u32) as ${writtenTarget}`
-      : `${x} to ${writtenTarget}`
+    const fix = !written ? `write 'to' instead of 'as'${t.kind === 'func' ? ', to u32, then as the function type' : ''}`
+      : t.kind === 'func'
+      ? `write (${x} to u32) as ${writtenTarget}`
+      : `write ${x} to ${writtenTarget}`
     const why = isInteger(f) && !isFloat(t)
       ? `drops its high ${8 * ((byteSize(f) ?? 0) - Math.max(4, byteSize(t) ?? 0))} bits`
       : isFloat(f) && isFloat(t) ? 'rounds to f32' : 'changes the kind of number'
-    return `${what} ${why}: write ${fix}`
+    return `${what} ${why}: ${fix}`
   }
   return null
 }

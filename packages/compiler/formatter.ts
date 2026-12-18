@@ -629,6 +629,10 @@ export function formatEncantis(source: string): string {
   // inside a bracket opened on a continued line keeps them (an arrow body
   // that is an if on several lines), and so does an elif or else after it.
   const extraLevels = new Int32Array(lines.length)
+  // The lines that go on with the expression of the line before. One that
+  // does in a bracket opened on that line is in already, by the bracket: the
+  // operands after it, at its depth, are where it is (#608).
+  const continued = new Uint8Array(lines.length)
   const indentOf = (lineIdx: number, trimmed: string) => {
     let prev = lineIdx - 1
     while (prev >= 0 && codeOf(lines[prev]) === '') prev--
@@ -638,8 +642,15 @@ export function formatEncantis(source: string): string {
       // (p.* is a dereference, not a product)
       const before = prev >= 0 ? codeOf(lines[prev]) : ''
       const sameDepth = prev >= 0 && lineDepths[prev] === lineDepths[lineIdx]
+      const endsOpen = ENDS_OPEN.test(before) && !/\.\s*\*$/.test(before)
       if (sameDepth && /^(elif|else)\b/.test(trimmed)) extra = Math.max(extra, extraLevels[prev])
-      else if ((sameDepth && ENDS_OPEN.test(before) && !/\.\s*\*$/.test(before)) || CONTINUES.test(trimmed)) extra++
+      else if (sameDepth && endsOpen && continued[prev] && !CONTINUES.test(trimmed)) {
+        extra = Math.max(extra, extraLevels[prev])
+        continued[lineIdx] = 1
+      } else if ((sameDepth && endsOpen) || CONTINUES.test(trimmed)) {
+        extra++
+        continued[lineIdx] = 1
+      } else if (prev >= 0 && endsOpen && lineDepths[lineIdx] > lineDepths[prev]) continued[lineIdx] = 1
     }
     extraLevels[lineIdx] = extra
     return '  '.repeat(lineDepths[lineIdx] + extra)
