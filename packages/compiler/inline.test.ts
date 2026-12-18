@@ -449,6 +449,36 @@ export func live() -> u32 => 1
     expect(with_used).not.toContain('"dead"')
   })
 
+  test("an inline function a test imports is put in the test, with its data and the functions its body declares", async () => {
+    for (const inline of ['inline ', '']) {
+      const lib = `
+func helper(x: u8) -> u8 => x + 1
+export ${inline}func a() -> u8 => "A"[0]
+export ${inline}func b() -> u8 {
+  func inner(x: u8) -> u8 => x + 2
+  return inner(helper("B"[0]))
+}
+export ${inline}func c() -> u8 => "C"[0]
+`
+      const ran = await runTestsOfSource(`
+test "read" {
+  import "./qlib" ( "a" func a() -> u8  "b" func b() -> u8 )
+  assert a() == 65
+  assert b() == 69
+}
+test "group" {
+  import "./qlib" ( "c" func see() -> u8 )
+  test "in a group" {
+    import "./qlib" ( "a" func first() -> u8 )
+    assert see() == 67
+    assert first() == 65
+  }
+}
+`, { 'qlib.ents': lib })
+      expect(ran).toEqual({ ran: ['read', 'group > in a group'], failed: [] })
+    }
+  })
+
   test("each compilation puts in its own module's inline functions", () => {
     const compile = (source: string) => {
       const module = parse(source).module as NonNullable<ReturnType<typeof parse>['module']>

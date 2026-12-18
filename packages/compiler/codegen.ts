@@ -2212,7 +2212,8 @@ function splicedInline(roots: readonly InlineRoot[], targets: ReadonlyMap<string
       if (!n || typeof n !== 'object' || seen.has(n)) return
       seen.add(n)
       const kind = (n as { kind?: unknown }).kind
-      if (kind === 'TypeFuncDecl') return
+      // (a test in a test is a root of its own, with its own imports)
+      if (kind === 'TypeFuncDecl' || kind === 'TestDecl') return
       if (kind === 'CallExpr') {
         const call = n as AST.CallExpr
         const lowered = checkResult.calls.get(call)
@@ -6043,6 +6044,18 @@ function importedAs(item: AST.ImportItem): string | undefined {
 // by where the checker found it declared (namedSymbol); its functions are
 // nested functions of its function (nestedToWat); its imports are its names
 // while it and the tests it holds are emitted.
+// What a test's import names in the WAT, by the name the test calls each by
+function testImportNames(decl: AST.ImportDecl, names: TestBuildNames): [string, string][] {
+  return decl.items.flatMap((imported): [string, string][] => {
+    const local = importedAs(imported)
+    const wat = names.imports.get(imported)
+    // One that cannot be called is left out: its name can be a key of
+    // another declaration, a nested function's path (unnamedImportWat).
+    if (imported.item.kind === 'ImportFunc' && !imported.item.ident && unnamedImportWat(imported.name) !== imported.name) return []
+    return local === undefined || wat === undefined ? [] : [[local, wat]]
+  })
+}
+
 function emitTestDecl(
   decl: AST.TestDecl,
   ctx: CodegenContext,
@@ -6063,13 +6076,7 @@ function emitTestDecl(
     } else if (item.kind === 'ImportDecl') {
       // Emitted with the module's imports; here the test's name for each
       // is its name in the WAT
-      for (const imported of item.items) {
-        const local = importedAs(imported)
-        const wat = names.imports.get(imported)
-        // One that cannot be called is left out: its name can be a key of
-        // another declaration, a nested function's path (unnamedImportWat).
-        if (imported.item.kind === 'ImportFunc' && !imported.item.ident && unnamedImportWat(imported.name) !== imported.name) continue
-        if (local === undefined || wat === undefined) continue
+      for (const [local, wat] of testImportNames(item, names)) {
         if (!shadowed.has(local)) shadowed.set(local, ctx.nameMap.get(local))
         ctx.nameMap.set(local, wat)
       }
@@ -6799,7 +6806,14 @@ export function programToWat(
     const nameMap = buildFullNameMap(path)
     const funcs: InlineRoot[] = funcsInOrder(decls, result, omitted, path === entryPath).map((node) => ({ node, checkResult: result, nameMap }))
     if (!withTests || !tested.has(path)) return funcs
-    return [...funcs, ...decls.flatMap((node) => (node.kind === 'TestDecl' ? [{ node, checkResult: result, nameMap }] : []))]
+    // Each test by the names it calls things by: the module's, and what it
+    // and the tests around it import (emitTestDecl)
+    const testRoots = (node: AST.TestDecl, outer: Map<string, string>): InlineRoot[] => {
+      const names = new Map(outer)
+      for (const item of node.children) if (item.kind === 'ImportDecl') for (const [local, wat] of testImportNames(item, testNames)) names.set(local, wat)
+      return [{ node, checkResult: result, nameMap: names }, ...node.children.flatMap((item) => (item.kind === 'TestDecl' ? testRoots(item, names) : []))]
+    }
+    return [...funcs, ...decls.flatMap((node) => (node.kind === 'TestDecl' ? testRoots(node, nameMap) : []))]
   })
   const spliced = splicedInline(rootsOf(true), allInline)
   const splicedWithoutTests = options?.includeTests ? splicedInline(rootsOf(false), allInline) : spliced
