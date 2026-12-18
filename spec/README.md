@@ -11,6 +11,7 @@ The blocks after an `ents` block, up to the next one, say what to expect:
 - ` ```json ast ` : the AST the source must parse to, without source positions (`span`).
 - ` ```errors ` : one line per expected parse or check error, in order. Each line only has to appear somewhere in the error's message.
 - ` ```ents same-wasm ` : a second module that the source must compile to the same `.wasm` file as, byte for byte. This is how "costs nothing" is stated: a generic program next to the same program written out by hand.
+- ` ```wat same-wasm ` gives the expected WebAssembly module in WAT. The runner assembles it and compares it byte for byte with the compiled source.
 
 With no `errors` block, the source must parse (and, for a module, check) without errors. Headings group cases; everything else is prose.
 

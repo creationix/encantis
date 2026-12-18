@@ -235,30 +235,35 @@ export function exprToWat(expr: AST.Expr, ctx: CodegenContext): string {
     while (bare.kind === 'CastExpr' || bare.kind === 'AnnotationExpr' || bare.kind === 'GroupExpr') bare = bare.expr
     if (isNoneLiteral(bare)) return noneOf(to)
   }
-  return wideningOf(expr, ctx)(exprValueToWat(expr, ctx))
+  return widenedValue(expr, ctx).wat
 }
 
 const CONSTANT = /^\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\)$/
 
 // Every implicit widening happens here: the checker says which expressions
 // meet a wider type (as an operand, an argument, an initializer, a branch).
-// Gives what takes an expression's value from its own type to that one.
-function wideningOf(expr: AST.Expr, ctx: CodegenContext): (wat: string) => string {
+// Keep the original read too: min and max can repeat a plain read.
+function widenedValue(expr: AST.Expr, ctx: CodegenContext): { raw: string; wat: string } {
   const to = ctx.coercions.get(expr)
   const from = to && lookupExprType(expr, ctx)
+  if (from && to && RT.intBitWidth(to) === 64) {
+    const fused = narrowToI64(expr, from, ctx)
+    if (fused) return { raw: fused, wat: fused }
+  }
+  const raw = exprValueToWat(expr, ctx)
   // An integer up to 32 bits already fills its i32: widening one within that
   // costs nothing.
   // A ?*[N]T made a ?[]T is two i32s as the slice is, and still converted
   const toSlice = !!to && !!from && unwrap(to).kind === 'slice' && unwrap(from).kind === 'pointer'
-  if (!to || !from || (!toSlice && typeToWasm(from).join() === typeToWasm(to).join())) return (wat) => wat
+  if (!to || !from || (!toSlice && typeToWasm(from).join() === typeToWasm(to).join())) return { raw, wat: raw }
   // A folded widening is itself a constant, as a global initializer requires.
   const value = ctx.constants.get(expr)
   const widened = value && constantToWat(value, to, ctx)
-  return widened ? () => widened : (wat) => emitConversion(wat, from, to, ctx)
+  return { raw, wat: widened ?? emitConversion(raw, from, to, ctx) }
 }
 
 function exprValueToWat(expr: AST.Expr, ctx: CodegenContext): string {
-  // A fold has the expression's own type. Its caller applies wideningOf.
+  // A fold has the expression's own type. Its caller applies the widening.
   const value = ctx.constants.get(expr)
   const type = value && lookupExprType(expr, ctx)
   if (value && type) {
@@ -1125,6 +1130,23 @@ function loadFromMemory(type: ResolvedType, ptr: string, ctx: CodegenContext, of
   return parts.map((p, i) => `(${loadOp(p.type)}${atOffset(offset + p.offset)} ${i === 0 ? first : rest})`).join(' ')
 }
 
+// A store takes the low bits itself. A wider destination, though, must
+// store the converted value (e.g. a u64 converted to u8 in a u16 field).
+function storeExpression(type: ResolvedType, place: MemoryPlace, expr: AST.Expr, ctx: CodegenContext): string {
+  const source = ungroup(expr)
+  const operand = fromI64(source, ctx)
+  if (operand) {
+    const narrow = lookupExprType(source, ctx)
+    const bits = narrow && RT.intBitWidth(narrow)
+    if (bits && bits < 64 && bits === RT.intBitWidth(type)) {
+      const value = exprToWat(operand, ctx)
+      return `(i64.store${bits}${atOffset(place.offset)} ${place.base()} ${value})`
+    }
+  }
+  const value = narrowOf(expr, type, ctx).wat
+  return storeToMemory(type, place.base(), value, ctx, expr, place.offset)
+}
+
 // Writes a value of any type to memory at `ptr`: one store per part, as
 // loadFromMemory reads them.
 //
@@ -1818,7 +1840,7 @@ function partStores(value: AST.Expr, type: ResolvedType, place: number, ctx: Cod
     const words = typeToWasm(ctx.coercions.get(value) ?? type).length
     return words > 1 ? `(block\n${exprToWat(value, ctx)}\n${Array(words).fill('drop').join('\n')})` : `(drop ${exprToWat(value, ctx)})`
   }
-  return storeToMemory(type, `(i32.const ${place})`, exprToWat(value, ctx), ctx, value)
+  return storeExpression(type, { base: () => `(i32.const ${place})`, offset: 0 }, value, ctx)
 }
 
 // Whether a value is a literal laid out in a cell of its own, whose address
@@ -1858,10 +1880,10 @@ function builtinScratchLocal(name: string, index: number, expr: AST.CallExpr): s
 const PLAIN_READ = /^\((?:(local|global)\.get (\$[^\s()]+)|(?:i32|i64|f32|f64)\.const [^\s()]+)\)$/
 
 // An operand's code for its first use and for its second, each in the type
-// `widen` gives it. A plain read is repeated, unless `between` (what runs
+// `widened` gives it. A plain read is repeated, unless `between` (what runs
 // between the two uses) can change what it reads; anything else is evaluated
 // once, into the scratch local.
-function useTwice(wat: string, widen: (wat: string) => string, scratch: string, between: string): [string, string] {
+function useTwice(wat: string, widened: string, scratch: string, between: string): [string, string] {
   const read = PLAIN_READ.exec(wat)
   if (read) {
     const [, scope, name] = read
@@ -1869,9 +1891,9 @@ function useTwice(wat: string, widen: (wat: string) => string, scratch: string, 
     // A local changes only where this function sets it; a global, in any call too.
     const changed = scope === 'local' ? writes('local\\.(?:set|tee)')
       : scope === 'global' && (writes('global\\.set') || /\((?:call|call_indirect) /.test(between))
-    if (!changed) return [widen(wat), widen(wat)]
+    if (!changed) return [widened, widened]
   }
-  return [`(local.tee $${scratch} ${widen(wat)})`, `(local.get $${scratch})`]
+  return [`(local.tee $${scratch} ${widened})`, `(local.get $${scratch})`]
 }
 
 // Handle builtin functions
@@ -1908,17 +1930,16 @@ function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): st
       const wt = typeToWasmSingle(type)
       // Each operand's own value, and the widening that takes a narrower one
       // to the type computed in: a plain read is cheaper widened twice than kept.
-      const [a, b] = args.map((arg) => exprValueToWat(arg.value, ctx))
-      const [widenA, widenB] = args.map((arg) => wideningOf(arg.value, ctx))
-      if (isFloat(type)) return `(${wt}.${name} ${widenA(a)} ${widenB(b)})`
+      const [a, b] = args.map((arg) => widenedValue(arg.value, ctx))
+      if (isFloat(type)) return `(${wt}.${name} ${a.wat} ${b.wat})`
 
       const sign = isSigned(type) ? 's' : 'u'
       const nWide = wideIntParts(type)
-      if (nWide > 1) return wideCall(nWide, `${name as 'min' | 'max'}_u`, widenA(a), widenB(b))
+      if (nWide > 1) return wideCall(nWide, `${name as 'min' | 'max'}_u`, a.wat, b.wat)
       // select takes both values and the comparison takes them again: a b (a < b).
       // b runs between the two uses of a; nothing runs between the two of b.
-      const [a1, a2] = useTwice(a, widenA, builtinScratchLocal(name, 0, expr), b)
-      const [b1, b2] = useTwice(b, widenB, builtinScratchLocal(name, 1, expr), '')
+      const [a1, a2] = useTwice(a.raw, a.wat, builtinScratchLocal(name, 0, expr), b.wat)
+      const [b1, b2] = useTwice(b.raw, b.wat, builtinScratchLocal(name, 1, expr), '')
       return `(select ${a1} ${b1} (${wt}.${name === 'min' ? 'lt' : 'gt'}_${sign} ${a2} ${b2}))`
     }
 
@@ -1933,7 +1954,7 @@ function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): st
       if (!isSigned(type)) return arg
       // select(x, -x, x >= 0). The most negative value has no positive in its
       // type: -x wraps back to it, as negation does.
-      const [x, again] = useTwice(arg, (wat) => wat, builtinScratchLocal(name, 0, expr), '')
+      const [x, again] = useTwice(arg, arg, builtinScratchLocal(name, 0, expr), '')
       const negated = truncateSubWord(`(${wt}.sub (${wt}.const 0) ${again})`, type)
       return `(select ${x} ${negated} (${wt}.ge_s ${again} (${wt}.const 0)))`
     }
@@ -3352,6 +3373,36 @@ function isSingleExpr(wat: string): boolean {
   return false
 }
 
+// A `to` from one i64 register. Its low bits are already the bits a
+// same-width store or a sign extension takes.
+function fromI64(expr: AST.Expr, ctx: CodegenContext): AST.Expr | null {
+  if (expr.kind !== 'CastExpr' || expr.op !== 'to' || ctx.constants.has(expr)) return null
+  const from = valueType(expr.expr, ctx)
+  return from && RT.intBitWidth(from) === 64 ? expr.expr : null
+}
+
+// Only the load or conversion being widened can supply the i64 directly.
+// The narrow type decides both the width and the sign, even for u32 to i64.
+function narrowToI64(expr: AST.Expr, type: ResolvedType, ctx: CodegenContext): string | null {
+  const bits = RT.intBitWidth(type)
+  if (!bits || bits === 64 || ctx.constants.has(expr)) return null
+  const source = ungroup(expr)
+  if (source.kind === 'MemberExpr' || source.kind === 'IndexExpr') {
+    if (source.kind === 'IndexExpr' && ctx.unproven.has(source)) return null
+    const place = memoryPlace(source, ctx)
+    if (!place) return null
+    return `(i64.load${bits}_${isSigned(type) ? 's' : 'u'}${atOffset(place.offset)} ${place.base()})`
+  }
+  const operand = fromI64(source, ctx)
+  if (!operand) return null
+  const from = lookupExprType(operand, ctx)
+  if (from?.kind === 'primitive' && type.kind === 'primitive' && RT.holdsRange(type, from)) return exprToWat(operand, ctx)
+  if (isSigned(type)) return `(i64.extend${bits}_s ${exprToWat(operand, ctx)})`
+  // For u32, wrap + extend_u is two bytes. The mask alone would take six.
+  if (bits === 32) return null
+  return `(i64.and ${exprToWat(operand, ctx)} (i64.const ${2 ** bits - 1}))`
+}
+
 // An i32 widened to i64. The bit count of an i64 (clz, ctz, popcnt) is computed
 // in 64 bits and wrapped to its u8 result: widening it again is the count
 // itself, so `x >> ctz(x)` on a u64 stays two instructions.
@@ -3471,13 +3522,16 @@ function castToWat(expr: AST.CastExpr, ctx: CodegenContext): string {
   const type = lookupExprType(expr, ctx)
   const narrow = type && narrowCast(expr, type, ctx)
   if (narrow) return settle(narrow, type)
-  const inner = exprToWat(expr.expr, ctx)
   const fromType = lookupExprType(expr.expr, ctx)
-  const toType = lookupExprType(expr, ctx)
-  if (!fromType || !toType) return inner
-  if (expr.op === 'asbits') return `(${typeToWasmSingle(toType)}.reinterpret_${typeToWasmSingle(fromType)} ${inner})`
-  if (expr.op === 'within') return `(${typeToWasmSingle(toType)}.trunc_sat_${typeToWasmSingle(fromType)}_${isSigned(toType) ? 's' : 'u'} ${inner})`
-  return emitConversion(inner, fromType, toType, ctx)
+  if (type && fromType && RT.intBitWidth(type) === 64 && !ctx.coercions.has(expr.expr)) {
+    const fused = narrowToI64(expr.expr, fromType, ctx)
+    if (fused) return fused
+  }
+  const inner = exprToWat(expr.expr, ctx)
+  if (!fromType || !type) return inner
+  if (expr.op === 'asbits') return `(${typeToWasmSingle(type)}.reinterpret_${typeToWasmSingle(fromType)} ${inner})`
+  if (expr.op === 'within') return `(${typeToWasmSingle(type)}.trunc_sat_${typeToWasmSingle(fromType)}_${isSigned(type) ? 's' : 'u'} ${inner})`
+  return emitConversion(inner, fromType, type, ctx)
 }
 
 function arrayToWat(expr: AST.ArrayExpr, ctx: CodegenContext): string {
@@ -3598,8 +3652,8 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
     if (row && u.kind === 'array') {
       runtimeStores(row, packedRow(u), at, ctx, parts)
     } else if (isRuntimeExpr(elem, ctx)) {
-      const value = exprToWat(elem, ctx)
       if (u.kind === 'slice') {
+        const value = exprToWat(elem, ctx)
         try {
           const valParts = splitMultiValue(value, 2)
           parts.push(`(i32.store (i32.const ${at}) ${valParts[0]})`)
@@ -3608,7 +3662,7 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
           parts.push(`(i32.const ${at})\n${value}\n(local.set $__slot_len)\n(i32.store)\n(i32.store (i32.const ${at + 4}) (local.get $__slot_len))`)
         }
       } else {
-        parts.push(storeToMemory(elemType, `(i32.const ${at})`, value, ctx, elem))
+        parts.push(storeExpression(elemType, { base: () => `(i32.const ${at})`, offset: 0 }, elem, ctx))
       }
     }
   }
@@ -3983,6 +4037,7 @@ function coerceWasmType(wat: string, fromWt: string, toWt: string, signed: boole
 
 function assignToWat(stmt: AST.AssignmentStmt, ctx: CodegenContext): string {
   if (stmt.target.kind === 'SliceExpr') return rangeAssignToWat(stmt.target, stmt.value, ctx)
+  if (stmt.op === '=') return assignLvalue(stmt.target, stmt.value, ctx)
   const isPlace = stmt.target.kind === 'IdentExpr' || stmt.target.kind === 'MemberExpr' || stmt.target.kind === 'IndexExpr'
   const placeType = isPlace ? lookupExprType(stmt.target as AST.Expr, ctx) : undefined
   const op = stmt.op.slice(0, -1)
@@ -3990,35 +4045,30 @@ function assignToWat(stmt: AST.AssignmentStmt, ctx: CodegenContext): string {
   // bits alone, and so does the operand of a compound assignment that needs
   // only their low bits: neither is normalized.
   const stored = !!placeType && !!narrowName(placeType) && !registersOf(stmt.target as AST.Expr, ctx) && !!memoryPlace(stmt.target as AST.Expr, ctx)
-  const lowValue = placeType && (stmt.op === '=' ? stored : LOW_BITS_OPS.has(op) && op !== '<<') ? narrowOf(stmt.value, placeType, ctx) : null
+  const lowValue = placeType && LOW_BITS_OPS.has(op) && op !== '<<' ? narrowOf(stmt.value, placeType, ctx) : null
   const value = lowValue?.wat ?? (placeType && SHIFT_OPS.has(op) ? countToWat(stmt.value, placeType, false, ctx) : exprToWat(stmt.value, ctx))
 
-  // Handle compound assignment operators
-  if (stmt.op !== '=') {
-    let current = lvalueToWat(stmt.target, ctx)
-    let assign = (result: string) => assignLvalue(stmt.target, result, ctx)
-    // x op= v reads and writes one place, so its address is evaluated once:
-    // one with effects (xs[next()] += 1) goes into a scratch local.
-    const place = isPlace ? memoryPlace(stmt.target as AST.Expr, ctx) : null
-    const addr = place?.base()
-    if (place && addr !== undefined && placeType && !isRepeatable(addr)) {
-      const tmp = scratchLocal(ctx, 'i32')
-      current = loadFromMemory(placeType, `(local.get ${tmp})`, ctx, place.offset)
-      assign = (result) => `(local.set ${tmp} ${addr})\n${storeToMemory(placeType, `(local.get ${tmp})`, result, ctx, undefined, place.offset)}`
-    }
-    // x op= v is x = x op v in x's type: the checker has widened v to it.
-    const type = placeType
-    if (!type) {
-      throw new Error(`Missing type for assignment at offset ${stmt.target.span.start}`)
-    }
-    const rhs = SHIFT_OPS.has(op) ? shiftCountToWat(value, valueType(stmt.value, ctx), type) : value
-    const nv = wideIntParts(type)
-    if (nv > 1) return assign(wideCall(nv, wideBinaryOp(op, type), current, rhs))
-    const result = scalarBinary(op, type, current, rhs, lowValue?.clean ?? true)
-    return assign(stored ? result.wat : settle(result, type))
+  let current = lvalueToWat(stmt.target, ctx)
+  let assign = (result: string) => assignLvalue(stmt.target, result, ctx)
+  // x op= v reads and writes one place, so its address is evaluated once:
+  // one with effects (xs[next()] += 1) goes into a scratch local.
+  const place = isPlace ? memoryPlace(stmt.target as AST.Expr, ctx) : null
+  const addr = place?.base()
+  if (place && addr !== undefined && placeType && !isRepeatable(addr)) {
+    const tmp = scratchLocal(ctx, 'i32')
+    current = loadFromMemory(placeType, `(local.get ${tmp})`, ctx, place.offset)
+    assign = (result) => `(local.set ${tmp} ${addr})\n${storeToMemory(placeType, `(local.get ${tmp})`, result, ctx, undefined, place.offset)}`
   }
-
-  return assignLvalue(stmt.target, value, ctx, stmt.value)
+  // x op= v is x = x op v in x's type: the checker has widened v to it.
+  const type = placeType
+  if (!type) {
+    throw new Error(`Missing type for assignment at offset ${stmt.target.span.start}`)
+  }
+  const rhs = SHIFT_OPS.has(op) ? shiftCountToWat(value, valueType(stmt.value, ctx), type) : value
+  const nv = wideIntParts(type)
+  if (nv > 1) return assign(wideCall(nv, wideBinaryOp(op, type), current, rhs))
+  const result = scalarBinary(op, type, current, rhs, lowValue?.clean ?? true)
+  return assign(stored ? result.wat : settle(result, type))
 }
 
 function lvalueToWat(target: AST.LValue, ctx: CodegenContext): string {
@@ -4036,19 +4086,22 @@ function lvalueToWat(target: AST.LValue, ctx: CodegenContext): string {
 
 // Assigns a value to a place: the registers of a variable or of a member of
 // one, or memory.
-function assignLvalue(target: AST.LValue, value: string, ctx: CodegenContext, valueExpr?: AST.Expr): string {
+function assignLvalue(target: AST.LValue, value: string | AST.Expr, ctx: CodegenContext): string {
   if (target.kind !== 'IdentExpr' && target.kind !== 'MemberExpr' && target.kind !== 'IndexExpr') return ''
   const regs = registersOf(target, ctx)
-  if (regs) return setRegisters(regs, value)
+  const registerValue = () => typeof value === 'string' ? value : exprToWat(value, ctx)
+  if (regs) return setRegisters(regs, registerValue())
   const place = memoryPlace(target, ctx)
   if (place) {
     const type = lookupExprType(target, ctx)
     if (!type) {
       throw new Error(`Missing type for store at offset ${target.span.start}`)
     }
-    return storeToMemory(type, place.base(), value, ctx, valueExpr, place.offset)
+    return typeof value === 'string'
+      ? storeToMemory(type, place.base(), value, ctx, undefined, place.offset)
+      : storeExpression(type, place, value, ctx)
   }
-  if (target.kind === 'IdentExpr') return `(local.set $${target.name} ${value})`
+  if (target.kind === 'IdentExpr') return `(local.set $${target.name} ${registerValue()})`
   throw new Error(`Cannot assign to this expression at offset ${target.span.start}`)
 }
 
