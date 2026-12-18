@@ -17,15 +17,11 @@ data state = mut [0:u32; 5]
 data w = mut [0:u32; 80]
 data pad_block = mut [0:u8; block_size]
 
-// The big-endian u32 at ptr + offset
-func load_be32(ptr: [*]u8, offset: u32) -> u32 {
-  let p = ptr + offset
-  return (p[0]:u32 << 24) | (p[1]:u32 << 16) | (p[2]:u32 << 8) | p[3]
-}
+// The big-endian u32 the 4 bytes at p hold
+func load_be32(p: *[4]u8) -> u32 => (p[0]:u32 << 24) | (p[1]:u32 << 16) | (p[2]:u32 << 8) | p[3]
 
-// Stores value big-endian at ptr + offset
-func store_be32(ptr: [*]mut u8, offset: u32, value: u32) {
-  let p = ptr + offset
+// Stores value big-endian in the 4 bytes at p
+func store_be32(p: *mut [4]u8, value: u32) {
   p[0] = (value >> 24) as u8
   p[1] = (value >> 16) as u8
   p[2] = (value >> 8) as u8
@@ -34,8 +30,8 @@ func store_be32(ptr: [*]mut u8, offset: u32, value: u32) {
 
 // Mixes one block of the message into the state
 func compress(block: *[block_size]u8) {
-  for i in 16 {
-    w[i] = load_be32(block.ptr, i * 4)
+  for i, &word in view([4]u8, block) {
+    w[i] = word.load_be32()
   }
   // w[t] for t from 16 to 79, from the words 16, 14, 8 and 3 before it
   for i in 64 {
@@ -72,30 +68,31 @@ func compress(block: *[block_size]u8) {
 export func sha1(input: []u8, output: *mut [20]u8) {
   state[..] = iv
 
-  let ptr = input.ptr
-  for _ in input.len / block_size {
-    compress(ptr as *[block_size]u8)
-    ptr += block_size
+  for &block in view([block_size]u8, input) {
+    compress(block)
   }
 
   // Padding: the bytes after the last whole block, the byte 0x80, zeros, and
   // the message's length in bits in the last 8 bytes of a block. When the
   // length does not fit after the 0x80, it takes a block of its own.
   let rest = input.len % block_size
+  let tail = input.ptr + (input.len - rest)    // where the whole blocks end
   pad_block[..] = 0
-  pad_block[..rest] = ptr[..rest] // rest is less than block_size, so it fits
+  pad_block[..rest] = tail[..rest]
   pad_block[rest] = 0x80
   if rest >= block_size - 8 {
     compress(pad_block)
     pad_block[..] = 0
   }
   let bits = input.len:u64 * 8
-  store_be32(pad_block, block_size - 8, (bits >> 32) as u32)
-  store_be32(pad_block, block_size - 4, bits as u32)
+  let words = view([4]u8, pad_block)
+  store_be32(&words[14], bits >> 32)
+  store_be32(&words[15], bits as u32)
   compress(pad_block)
 
-  for i in state.len {
-    store_be32(output, i * 4, state[i])
+  let out = view([4]u8, output)
+  for i, word in state {
+    store_be32(&out[i], word)
   }
 }
 

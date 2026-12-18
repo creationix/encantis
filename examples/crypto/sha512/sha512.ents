@@ -52,16 +52,14 @@ func big_sigma1(x: u64) -> u64 => (x >>> 14) ^ (x >>> 18) ^ (x >>> 41)
 func small_sigma0(x: u64) -> u64 => (x >>> 1) ^ (x >>> 8) ^ (x >> 7)
 func small_sigma1(x: u64) -> u64 => (x >>> 19) ^ (x >>> 61) ^ (x >> 6)
 
-// The big-endian u64 at ptr + offset
-func load_be64(ptr: [*]u8, offset: u32) -> u64 {
-  let p = ptr + offset
+// The big-endian u64 the 8 bytes at p hold
+func load_be64(p: *[8]u8) -> u64 {
   return (p[0]:u64 << 56) | (p[1]:u64 << 48) | (p[2]:u64 << 40) | (p[3]:u64 << 32)
     | (p[4]:u64 << 24) | (p[5]:u64 << 16) | (p[6]:u64 << 8) | p[7]
 }
 
-// Stores value big-endian at ptr + offset
-func store_be64(ptr: [*]mut u8, offset: u32, value: u64) {
-  let p = ptr + offset
+// Stores value big-endian in the 8 bytes at p
+func store_be64(p: *mut [8]u8, value: u64) {
   p[0] = (value >> 56) as u8
   p[1] = (value >> 48) as u8
   p[2] = (value >> 40) as u8
@@ -74,8 +72,8 @@ func store_be64(ptr: [*]mut u8, offset: u32, value: u64) {
 
 // Mixes one block of the message into the state
 func compress(block: *[block_size]u8) {
-  for i in 16 {
-    w[i] = load_be64(block.ptr, i * 8)
+  for i, &word in view([8]u8, block) {
+    w[i] = word.load_be64()
   }
   // w[t] for t from 16 to 79, from the words 16, 15, 7 and 2 before it
   for i in 64 {
@@ -112,10 +110,8 @@ func compress(block: *[block_size]u8) {
 export func sha512_with_iv(hash_iv: *[8]u64, input: []u8, output: *mut [64]u8) {
   state[..] = hash_iv
 
-  let ptr = input.ptr
-  for _ in input.len / block_size {
-    compress(ptr as *[block_size]u8)
-    ptr += block_size
+  for &block in view([block_size]u8, input) {
+    compress(block)
   }
 
   // Padding: the bytes after the last whole block, the byte 0x80, zeros, and
@@ -123,18 +119,20 @@ export func sha512_with_iv(hash_iv: *[8]u64, input: []u8, output: *mut [64]u8) {
   // length does not fit after the 0x80, it takes a block of its own. A
   // slice's length in bits fits 64 bits, so the first 8 of those bytes stay 0.
   let rest = input.len % block_size
+  let tail = input.ptr + (input.len - rest)    // where the whole blocks end
   pad_block[..] = 0
-  pad_block[..rest] = ptr[..rest] // rest is less than block_size, so it fits
+  pad_block[..rest] = tail[..rest]
   pad_block[rest] = 0x80
   if rest >= block_size - 16 {
     compress(pad_block)
     pad_block[..] = 0
   }
-  store_be64(pad_block, block_size - 8, input.len:u64 * 8)
+  store_be64(&view([8]u8, pad_block)[15], input.len:u64 * 8)
   compress(pad_block)
 
-  for i in state.len {
-    store_be64(output, i * 8, state[i])
+  let out = view([8]u8, output)
+  for i, word in state {
+    store_be64(&out[i], word)
   }
 }
 
