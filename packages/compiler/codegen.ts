@@ -23,7 +23,7 @@ import {
 import * as RT from './types'
 import { dataToWat, buildDataSection, buildProgramDataSection, literalLength, type DataRef, type DataSectionBuilder } from './data-pack'
 import { wideCall, wideHelperName, wideHelpersFor, type WideBinaryOp } from './wide-int'
-import { f32Of } from './utils'
+import { f32Of, nanBitsAt } from './utils'
 
 // === Context ===
 
@@ -383,8 +383,8 @@ function literalToWat(expr: AST.LiteralExpr, ctx: CodegenContext): string {
 // between 1 and the next f32, is 1, and the f64's text 1.0000000596046448
 // would be the next).
 function floatConstText(wt: string, value: { value: number; f32?: number; nanBits?: bigint }): string {
-  if (value.nanBits !== undefined && (value.nanBits <= 0xffffffffn) === (wt === 'f32')) {
-    const bits = value.nanBits
+  if (value.nanBits !== undefined) {
+    const bits = nanBitsAt(value.nanBits, wt === 'f32')
     const sign = bits >> (wt === 'f32' ? 31n : 63n)
     const payload = BigInt.asUintN(wt === 'f32' ? 23 : 52, bits)
     return `${sign ? '-' : ''}nan:0x${payload.toString(16)}`

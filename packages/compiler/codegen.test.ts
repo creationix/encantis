@@ -667,6 +667,12 @@ describe('expression codegen', () => {
   })
 
   describe('narrowing casts', () => {
+    test('a negative argument traps before narrowing to a byte', async () => {
+      const e = await run('export func float_byte(x: f64) -> u8 => x to u8')
+      expect(() => e.float_byte(-1)).toThrow(WebAssembly.RuntimeError)
+      expect(e.float_byte(-0.5)).toBe(0)
+    })
+
     test('an i64 cast to an 8- or 16-bit type is cut to its width', () => {
       expect(funcWat('func f(x: i64) -> u8 => x to u8')).toContain('(i32.and (i32.wrap_i64 (local.get $x)) (i32.const 255))')
       expect(funcWat('func f(x: u64) -> i16 => x to i16')).toContain('(i32.extend16_s (i32.wrap_i64 (local.get $x)))')
@@ -1132,6 +1138,28 @@ test('a singleton with a runtime read still evaluates the expression', () => {
   const wat = funcWat('func f(p: bool) -> i64 => (if p { 1 } else { 2 }) * 0')
   expect(wat).toContain('(local.get $p)')
   expect(wat).toContain('i64.mul')
+})
+
+test('NaN folds preserve the payload through arithmetic, constants and memory', async () => {
+  for (const [float, word, bits, quiet] of [
+    ['f32', 'u32', '0xff800001', '0xffc00001'],
+    ['f64', 'u64', '0xfff0000020000000', '0xfff8000020000000'],
+  ]) {
+    const ops = ['x + 1.0', '1.0 - x', 'x * 1.0', 'x / 1.0', 'min(1.0, x)', 'max(x, 1.0)']
+    const e = await run(`
+      def x = (${bits}:${word}) asbits ${float}
+      data results = [${ops.map(op => `(${op}) asbits ${word}`).join(', ')}]
+      global promoted: f64 = x
+      global demoted = (x to f32) asbits u32
+      data stored: *f64 = x
+      export func check() -> bool =>
+        ${ops.map((_, i) => `results[${i}] == ${quiet}`).join(' && ')}
+        && promoted asbits u64 == ${float === 'f32' ? '0xfff8000020000000' : bits}
+        && stored.* asbits u64 == promoted asbits u64
+        && demoted == ${float === 'f32' ? bits : '0xffc00001'}
+    `)
+    expect(e.check()).toBe(1)
+  }
 })
 
 test('folded operands, float builtins and nested tuple fields validate and run', async () => {

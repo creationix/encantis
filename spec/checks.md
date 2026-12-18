@@ -440,6 +440,7 @@ A bool casts to a number (0 or 1), but a number doesn't cast to a bool: say whic
 ```ents
 func a(flag: bool) -> i32 => flag as i32
 func b(n: i32) -> bool => n != 0
+func c(x: f64) -> bool => x != 0.0
 ```
 
 ```ents
@@ -449,8 +450,55 @@ func b(x: f64) -> bool => x as bool
 
 ```errors
 cannot cast i32 to bool: compare it instead
-cannot cast f64 to bool: compare it instead
+cannot cast f64 to bool: compare it instead (x != 0.0)
 ```
+
+A function type occupies one 32-bit word. Casting through it cannot hide a wrap.
+
+```ents
+type F = (u32) -> u32
+func wrap(x: u64) -> u32 => (x as F) as u32
+func explicit(x: u64) -> u32 => ((x to u32) as F) as u32
+```
+
+```errors
+x as F on a u64 drops its high 32 bits: write (x to u32) as F
+```
+
+A float literal must fit after truncation, even where the same value in a variable would trap.
+
+```ents
+func byte() -> u8 => (-1.0) to u8
+```
+
+```errors
+-1 is out of the range of u8
+```
+
+The sign operations change only the sign bit, including on a signalling NaN.
+
+<!-- spec:begin compile -->
+
+```ents
+def a = (0xff800001:u32) asbits f32
+def b = (0xfff0000000000042:u64) asbits f64
+global magnitude = abs(a) asbits u32
+global flipped = (-b) asbits u64
+global positive = copysign(b, 0.0) asbits u64
+global negative = copysign(abs(a), a) asbits u32
+
+test "constant signs and payloads" {
+  assert magnitude == 0x7f800001
+  assert flipped == 0x7ff0000000000042
+  assert positive == flipped
+  assert negative == 0xff800001
+  assert abs(b) asbits u64 == flipped
+  assert (-a) asbits u32 == magnitude
+  assert copysign(0.0, a) asbits u32 == 0x80000000
+}
+```
+
+<!-- spec:end -->
 
 A primitive type has no constructor. Write the conversion after its operand.
 

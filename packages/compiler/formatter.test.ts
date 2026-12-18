@@ -494,6 +494,13 @@ func f(bits: [3]f64) -> u32 => clamp(bits[0] to u32 + bits[1] within u32 + ((bit
   expect(formatEncantis(source.replaceAll('] ', ']'))).toBe(source)
 })
 
+test('a tuple assignment after a conversion starts a new statement', () => {
+  for (const cast of ['to Count', 'within Count', 'to T', 'within u32']) {
+    const source = `func f() { let n = x ${cast} (a, b) = (b, a) }\n`
+    expect(formatEncantis(source)).toBe(source)
+  }
+})
+
 test('a name after an index can start a statement on the same line', () => {
   for (const next of ['to = next(to)', 'to[i] = x', 'bits(A)', 'within(x)', 'clamp(x, 0, 9)']) {
     const source = `func f() { let n = x[i] ${next} }\n`

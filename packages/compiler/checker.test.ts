@@ -5154,6 +5154,20 @@ describe('changing between integers and floats takes a cast', () => {
   const errors = (source: string) => typecheck(parse(source).module!, { source }).errors.map(e => e.message)
   const message = 'an integer never becomes a float implicitly: write x to f64'
 
+  test('a constructor suggestion works for every type in the class', () => {
+    for (const [target, op] of [['u32', 'to'], ['u64', 'as']]) {
+      expect(errors(`func f(comptime T: int, x: T) -> ${target} => ${target}(x)`)[0]).toContain(`write x ${op} ${target}`)
+      expect(errors(`func f(comptime T: int, x: T) -> ${target} => x ${op} ${target}`)).toEqual([])
+    }
+  })
+
+  test('a float literal leaves room to suggest the destination width', () => {
+    for (const expr of ['x * 0.5', '0.5 * x', 'x * 0.5 + 1.0', 'min(x, 0.5)']) {
+      expect(errors(`func f(x: u32) -> f32 => ${expr}`)).toEqual(['float literal 0.5 meets u32: write x to f32'])
+    }
+    expect(errors('func f(x: u32) -> f32 => x to f32 * 0.5')).toEqual([])
+  })
+
   test('the suggestion names the integer on either side', () => {
     for (const expr of ['x * y', 'y * x', 'min(x, y)', 'max(y, x)']) {
       expect(errors(`func f(x: i32, y: f64) -> f64 => ${expr}`)).toEqual([message])

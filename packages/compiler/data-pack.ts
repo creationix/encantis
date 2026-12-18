@@ -12,6 +12,7 @@ import {
   serializeF64,
   serializeFloat,
   f32Of,
+  nanBitsAt,
 } from './utils'
 
 // Helper to extract framing specifiers from sizes array
@@ -791,8 +792,8 @@ function constantBytes(value: ComptimeValue, type: ResolvedType, builder: DataSe
   if (value.kind === 'int' && t.kind === 'primitive') return serializeInt(value.value, t.name)
   if (value.kind === 'int' && t.kind === 'pointer') return serializeInt(value.value, 'u32')
   if (value.kind === 'float' && t.kind === 'primitive') {
-    if (value.nanBits !== undefined && (value.nanBits <= 0xffffffffn) === (t.name === 'f32')) {
-      return serializeInt(value.nanBits, t.name === 'f32' ? 'u32' : 'u64')
+    if (value.nanBits !== undefined) {
+      return serializeInt(nanBitsAt(value.nanBits, t.name === 'f32'), t.name === 'f32' ? 'u32' : 'u64')
     }
     return serializeFloat(t.name === 'f32' ? f32Of(value) : value.value, t.name)
   }

@@ -560,6 +560,9 @@ export function formatEncantis(source: string): string {
 
       // word( — no space for function calls, space for keywords
       if (R.kind === 'open' && R.text === '(' && L.kind === 'word') {
+        // The name after to or within ends the conversion. A following
+        // parenthesis starts another statement, such as a tuple assignment.
+        if (previousCodeToken(tokens, k - 2)?.conversion) { result += ' ' + R.text; continue }
         // sizeof(T) is written as a call
         if (KEYWORDS.has(L.text) && L.text !== 'sizeof') { result += ' ' + R.text; continue }
         result += R.text; continue

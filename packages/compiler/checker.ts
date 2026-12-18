@@ -5,7 +5,7 @@ import type * as AST from './ast'
 import { argValue, negatedLiteral, partBinding, ungroupedType, walkExpr, walkFuncBody, walkStatement } from './ast'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import { posix } from 'path'
-import { BUILTIN_NAMES, f32Of } from './utils'
+import { BUILTIN_NAMES, f32Of, nanBitsAt } from './utils'
 import { holdsBrand, writer } from './written'
 import {
   flatSuffixes,
@@ -6838,7 +6838,7 @@ class CheckContext {
         return this.inferIdent(expr)
 
       case 'CallExpr':
-        return this.inferCall(expr)
+        return this.inferCall(expr, layout)
 
       case 'BinaryExpr':
         {
@@ -6846,7 +6846,7 @@ class CheckContext {
             const named = ungrouped(side)
             if (named.kind === 'IdentExpr') this.worded.add(named)
           }
-          return this.inferBinary(expr)
+          return this.inferBinary(expr, layout)
         }
 
       case 'UnaryExpr':
@@ -7097,7 +7097,8 @@ class CheckContext {
     for (const arg of expr.args) {
       if (arg.value && !this.typeApplied(arg.value)) from = this.defaultType(this.inferExpr(arg.value))
     }
-    return expr.args.length === 1 && from && valueConversion(from, target) ? 'to' : 'as'
+    if (expr.args.length !== 1 || !from || !castProblem(from, target, 'as', 'x')) return 'as'
+    return castProblem(from, target, 'to', 'x') ? 'as' : 'to'
   }
 
   // A call is looked at before it is checked, by the call it is an argument
@@ -7107,7 +7108,7 @@ class CheckContext {
   // listed fails as it did, and so does an attempt at one that failed in an
   // attempt, which keeps nothing of a failure but that it was one. Only a
   // look is cut short: what the check records, it records.
-  inferCall(expr: AST.CallExpr): ResolvedType {
+  inferCall(expr: AST.CallExpr, layout?: Layout): ResolvedType {
     if (this.looking) {
       const settled = this.settled.get(expr)
       if (settled) return settled
@@ -7118,7 +7119,7 @@ class CheckContext {
       }
     }
     const reported = this.errorsReported
-    const type = this.inferCallInner(expr)
+    const type = this.inferCallInner(expr, layout)
     if (this.errorsReported > reported) {
       if (this.attempting) this.refused.add(expr)
       else this.failed.set(expr, type)
@@ -7131,7 +7132,7 @@ class CheckContext {
     return this.settled.has(call) || this.failed.has(call) || (this.attempting > 0 && this.refused.has(call))
   }
 
-  private inferCallInner(expr: AST.CallExpr): ResolvedType {
+  private inferCallInner(expr: AST.CallExpr, layout?: Layout): ResolvedType {
     // x.f(a) is the call f(x, a) where x has no member f.
     if (expr.callee.kind === 'MemberExpr' && expr.callee.member.kind === 'field') {
       const result = this.inferMethodCall(expr, expr.callee.object, expr.callee.member.name)
@@ -7188,7 +7189,7 @@ class CheckContext {
     // the place of the builtin of the same name.
     if (expr.callee.kind === 'IdentExpr' && !named) {
       const declared = this.lookup(expr.callee.name)?.kind === 'func'
-      const builtinResult = declared ? null : this.inferBuiltin(expr, expr.callee.name)
+      const builtinResult = declared ? null : this.inferBuiltin(expr, expr.callee.name, layout)
       if (builtinResult !== null) return builtinResult
 
       // A primitive type has no constructor.
@@ -7729,7 +7730,7 @@ class CheckContext {
   // Returns null if not a builtin, otherwise returns the result type.
   // The BuiltinCall entry each one records is what tells codegen that the call
   // is to the builtin: the name alone could be a function of the program's.
-  inferBuiltin(expr: AST.CallExpr, name: string): ResolvedType | null {
+  inferBuiltin(expr: AST.CallExpr, name: string, layout?: Layout): ResolvedType | null {
     if (!BUILTIN_NAMES.has(name)) return null
     // Its operands are taken in order, as a function's arguments are.
     if (expr.args.some((a) => a.name !== null)) {
@@ -7755,7 +7756,7 @@ class CheckContext {
           this.error(expr.span.start, `${name} expects ${arity} argument${arity === 1 ? '' : 's'}, got ${args.length}`)
           return RECOVERY
         }
-        return this.builtinOperandType(expr, name, args, 'float')
+        return this.builtinOperandType(expr, name, args, 'float', null, layout)
       }
 
       // Numeric binary: min, max (works for all numeric types)
@@ -7765,7 +7766,7 @@ class CheckContext {
           this.error(expr.span.start, `${name} expects 2 arguments, got ${args.length}`)
           return RECOVERY
         }
-        return this.builtinOperandType(expr, name, args, 'numeric')
+        return this.builtinOperandType(expr, name, args, 'numeric', null, layout)
       }
 
       // Numeric unary: abs (works for floats and integers; an unsigned value is its own abs)
@@ -7774,7 +7775,7 @@ class CheckContext {
           this.error(expr.span.start, `abs expects 1 argument, got ${args.length}`)
           return RECOVERY
         }
-        return this.builtinOperandType(expr, name, args, 'numeric')
+        return this.builtinOperandType(expr, name, args, 'numeric', null, layout)
       }
 
       // Integer-only unary: clz, ctz, popcnt. The count fits a u8 whatever the
@@ -7917,12 +7918,14 @@ class CheckContext {
     args: { value: AST.Expr }[],
     kind: 'float' | 'integer' | 'numeric',
     fixed: ResolvedType | null = null,
+    layout?: Layout,
   ): ResolvedType {
     // A type parameter is accepted where its classes are what is wanted (8.3)
     const cls = kind === 'float' ? 'float' : kind === 'integer' ? 'int' : 'int or float'
     const plainAccepts = kind === 'float' ? isFloat : kind === 'integer' ? isInteger : isNumeric
     const wanted = kind === 'float' ? 'a float type' : kind === 'integer' ? 'an integer type' : 'a numeric type'
-    const types = args.map((arg) => this.inferExpr(arg.value))
+    const hint = floatDestination(layout)
+    const types = args.map((arg) => this.inferExpr(arg.value, hint))
     if (kind === 'numeric' && types.every(isLiteralType)) return this.lift(expr, name, types)
     for (const [i, type] of types.entries()) {
       const param = unwrap(type)
@@ -7933,7 +7936,7 @@ class CheckContext {
         return RECOVERY
       }
     }
-    const common = fixed ?? (types.every(isLiteralType) ? primitive(kind === 'float' ? 'f64' : 'i32') : this.agree(types, false, args.map(a => a.value)))
+    const common = fixed ?? (types.every(isLiteralType) ? primitive(kind === 'float' ? 'f64' : 'i32') : this.agree(types, false, args.map(a => a.value), hint))
     if (common === RECOVERY) return RECOVERY
     if (!common) {
       this.error(expr.span.start, `${name}: mismatched operands: ${mismatch(types)}`)
@@ -7944,7 +7947,7 @@ class CheckContext {
       this.coerce(args[i].value, type, common, `${name}: `)
       if (this.errorsReported > before) return RECOVERY
     }
-    if (kind === 'numeric') {
+    if (kind === 'numeric' || name === 'copysign') {
       const value = this.comptimeValue(expr, name)
       if (value) this.constants.set(expr, constantIn(value, common))
     }
@@ -8116,7 +8119,7 @@ class CheckContext {
     return RECOVERY
   }
 
-  inferBinary(expr: AST.BinaryExpr): ResolvedType {
+  inferBinary(expr: AST.BinaryExpr, destination?: Layout): ResolvedType {
     // x == none, x != none: whether an optional is none (reference 2.5)
     const noneSide = (expr.op === '==' || expr.op === '!=') ? [expr.left, expr.right].find(isNoneLiteral) : undefined
     if (noneSide) {
@@ -8140,8 +8143,9 @@ class CheckContext {
       this.exprTypes.set(ungrouped(noneSide), noneType)
       return primitive('bool')
     }
-    const left = this.inferExpr(expr.left)
-    const right = this.inferExpr(expr.right)
+    const hint = floatDestination(destination)
+    const left = this.inferExpr(expr.left, hint)
+    const right = this.inferExpr(expr.right, hint)
     // An address meets its peer before its contents default. Comparing
     // addresses supplies a pointee layout, never mutability or optionality.
     const common = COMPARISON_OPS.has(expr.op) && unwrap(left).kind === 'pointer' && unwrap(right).kind === 'pointer'
@@ -8166,11 +8170,11 @@ class CheckContext {
       }
       return ['==', '!=', '<', '>', '<=', '>=', '&&', '||'].includes(expr.op) ? primitive('bool') : RECOVERY
     }
-    return this.inferBinaryOf(expr, leftType, rightType)
+    return this.inferBinaryOf(expr, leftType, rightType, hint)
   }
 
   // A binary operator on operands of the types given
-  private inferBinaryOf(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType): ResolvedType {
+  private inferBinaryOf(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType, destination?: Layout): ResolvedType {
     const op = expr.op
 
     if (op === '&&' || op === '||') {
@@ -8278,7 +8282,7 @@ class CheckContext {
     const operands = [leftType, rightType]
     const literals = operands.every(isLiteralType)
     if (literals && this.mixedLiterals(operands, [expr.left, expr.right])) return RECOVERY
-    const agreed = literals ? operands[0] : this.agree(operands.map(stripMax), false, [expr.left, expr.right])
+    const agreed = literals ? operands[0] : this.agree(operands.map(stripMax), false, [expr.left, expr.right], destination)
     if (agreed === RECOVERY) return comparison ? fallback : RECOVERY
     const type = agreed && this.defaultType(agreed)
     if (!type) {
@@ -8871,7 +8875,9 @@ class CheckContext {
     const addressed = addressedLiteral(expr.operand)
     const laid = expr.op === '&' && (isCellLiteral(addressed) || this.isConstructor(addressed))
     const cell = layout?.kind === 'pointer' ? unwrap(layout.pointee) : layout
-    const operandType = indexed ?? (laid ? this.layOut(() => this.inferExpr(expr.operand, cell)) : this.inferExpr(expr.operand))
+    const operandType = indexed ?? (laid
+      ? this.layOut(() => this.inferExpr(expr.operand, cell))
+      : this.inferExpr(expr.operand, expr.op === '-' ? floatDestination(layout) : undefined))
     const operand = unwrap(operandType)
 
     switch (expr.op) {
@@ -8886,6 +8892,12 @@ class CheckContext {
           // A refused value: what it is used for says nothing more
           this.error(expr.span.start, `'-' needs a number, not ${typeToString(operandType)}`)
           return RECOVERY
+        }
+        // A folded conversion already has its result bits. Negate those
+        // so -3 to f64 still emits one constant and -0 to f64 keeps its sign.
+        if (isFloat(operand) && this.constants.has(expr.operand)) {
+          const value = this.comptimeValue(expr)
+          if (value) this.constants.set(expr, value)
         }
         // The operand's range doesn't survive: -x of a u32#8 isn't below 8.
         return stripMax(operandType)
@@ -9949,9 +9961,11 @@ class CheckContext {
   }
 
   // Suggest a cast of the integer operand, whichever side it was written on.
-  private integerAtFloat(expr: AST.Expr, integer: ResolvedType, float: ResolvedType, prefix = ''): void {
+  private integerAtFloat(expr: AST.Expr, integer: ResolvedType, float: ResolvedType, prefix = '', destination?: Layout): void {
     const literal = float.kind === 'comptime_float'
-    const target = literal ? 'f64' : typeToString(float)
+    // Only the suggestion looks at the destination. A concrete float
+    // already determines the width, even in a wider destination.
+    const target = literal ? (floatDestination(destination)?.name ?? 'f64') : typeToString(float)
     const problem = literal
       ? `float literal ${typeToString(float, { compact: true })} meets ${typeToString(integer)}`
       : 'an integer never becomes a float implicitly'
@@ -10088,7 +10102,7 @@ class CheckContext {
       // Memory literals check each leaf against its storage type separately.
       const float = shapes.find(isFloat) ?? (elements && this.layingOut ? undefined : types.find(t => t.kind === 'comptime_float'))
       if (float) {
-        this.integerAtFloat(site, types[integer], float)
+        this.integerAtFloat(site, types[integer], float, '', written)
         return RECOVERY
       }
     }
@@ -12287,10 +12301,9 @@ class CheckContext {
   // each comptime function parameter a function of its type. Its errors are
   // said at the generic's own offsets, without an instance; an instance
   // then says only what depends on its arguments (a range, a length).
-  // A value parameter stands for a number: the body is checked for two, 1
-  // and 2, and an error is said only where both have it, so that what a
-  // length decides is left to the instances. The check is a look: nothing
-  // it does but its errors is kept.
+  // A value parameter stands for a number. Only errors common to every
+  // sample are reported, so what a length decides is left to the
+  // instances. Only the errors of this look are kept.
   private checkGenericBody(of: AST.FuncDecl): void {
     if (of.span.end >= INSTANCE_STRIDE) return
     const valued = genericParams(of).some((p) => p.comptime && isValueParam(p))
@@ -12327,7 +12340,13 @@ class CheckContext {
     // class, what a parameter may be
     // (and in which no length or constant a sample may have made is shown)
     // An error that shows no number at all is no number's either.
-    if (sampled) errors = errors.filter((e) => !numbersError(e.message) && !/\[\d|\bint\(|\bfloat\(/.test(e.message) && (NO_NUMBERS_ERRORS.some((r) => r.test(e.message)) || !/(?<![\w.])\d/.test(e.message.replace(/^(argument \d+|receiver): /, ''))))
+    if (sampled) errors = errors.filter(({ message }) => {
+      // A suggested edit can quote digits from the source, e.g. (x + 1).
+      // Classify the problem alone, then compare the full messages below.
+      const problem = message.split(': write ', 1)[0]
+      if (numbersError(problem) || /\[\d|\bint\(|\bfloat\(/.test(problem)) return false
+      return NO_NUMBERS_ERRORS.some(r => r.test(problem)) || !/(?<![\w.])\d/.test(problem.replace(/^(argument \d+|receiver): /, ''))
+    })
     for (const value of SAMPLES) {
       if (!sampled || errors.length === 0) break
       const again = errorsOf(value)
@@ -14795,9 +14814,8 @@ function cloneAst(node: unknown, delta: number, subst: Subst, put?: Set<object>)
     const to = subst(n.name)
     if (to && !isTypeNode(to)) out.value = { ...(cloneAst(to, 0, NO_SUBST) as AST.Expr), span: shift(n.span) }
   }
-  // -n is the negative number, as the parser makes -8 of it where a def puts
-  // 8 for n (UnaryExpr_neg): through an annotation or a cast too, and again
-  // for --n.
+  // Match UnaryExpr_neg: fold through an annotation, but leave a cast
+  // inside the negation. It can change the value or even its kind.
   if (n.kind === 'UnaryExpr' && n.op === '-') return negatedNumber(out as unknown as AST.UnaryExpr) ?? out
   return out
 }
@@ -14805,7 +14823,7 @@ function cloneAst(node: unknown, delta: number, subst: Subst, put?: Set<object>)
 // A negation of a number a value parameter was given, as one literal
 function negatedNumber(expr: AST.UnaryExpr): AST.Expr | null {
   const inner = expr.operand
-  const lit = inner.kind === 'AnnotationExpr' || inner.kind === 'CastExpr' ? inner.expr : inner
+  const lit = inner.kind === 'AnnotationExpr' ? inner.expr : inner
   if (lit.kind !== 'LiteralExpr' || lit.param === undefined || (lit.value.kind !== 'int' && lit.value.kind !== 'float')) return null
   const negated: AST.LiteralExpr = { ...lit, value: negatedLiteral(lit.value), span: { start: expr.span.start, end: lit.span.end } }
   if (inner === lit) return { ...negated, span: expr.span }
@@ -15034,7 +15052,9 @@ function operandProblem(op: string, type: ResolvedType): string | null {
 // of kind, a demotion or dropping high words needs a value conversion.
 function valueConversion(from: ResolvedType, to: ResolvedType): boolean {
   if (isFloat(from) || isFloat(to)) return isFloat(from) !== isFloat(to) || (byteSize(from) ?? 0) > (byteSize(to) ?? 0)
-  return isInteger(from) && (isInteger(to) || unwrap(to).kind === 'pointer') && (byteSize(from) ?? 0) > Math.max(4, byteSize(to) ?? 0) && !typeAssignable(to, from)
+  const target = unwrap(to)
+  if (!isInteger(from) || !(isInteger(target) || target.kind === 'pointer' || target.kind === 'func')) return false
+  return (byteSize(from) ?? 0) > Math.max(4, byteSize(to) ?? 0) && !typeAssignable(to, from)
 }
 
 function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, x: string, writtenTarget = typeToString(to)): string | null {
@@ -15052,7 +15072,7 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, x
   if (f.kind === 'param' || t.kind === 'param') {
     if (typeEquals(f, t) && (op === 'as' || op === 'to')) return null
     const numbered = (x: ResolvedType) => (x.kind === 'param' ? classNumbers(x.class) !== null : x.kind === 'primitive' && !isBool(x))
-    if ((numbered(f) || isBool(f)) && (numbered(t) || t.kind === 'pointer')) {
+    if ((numbered(f) || isBool(f) || f.kind === 'pointer') && (numbered(t) || t.kind === 'pointer')) {
       const each = (x: ResolvedType): ResolvedType[] => (x.kind === 'param' ? (classNumbers(x.class) ?? []) : [x])
       for (const a of each(f)) {
         for (const b of each(t)) {
@@ -15110,13 +15130,13 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, x
   }
   // A bool is 0 or 1. Cutting a number down to its low bits doesn't make one
   // (256 isn't false), and which test is meant is for the program to say.
-  if (isBool(t) && !isBool(f)) return `${cannot}: compare it instead (x != 0)`
+  if (isBool(t) && !isBool(f)) return `${cannot}: compare it instead (x != ${isFloat(f) ? '0.0' : '0'})`
   if (op === 'as' && valueConversion(f, t)) {
-    // Only a type name can follow to. Spell the wrap separately for *T and [*]T.
-    const fix = t.kind === 'pointer' && !/^[A-Z]/.test(writtenTarget)
+    // A function type occupies an i32, but cannot itself follow to.
+    const fix = t.kind === 'func' || (t.kind === 'pointer' && !/^[A-Z]/.test(writtenTarget))
       ? `(${x} to u32) as ${writtenTarget}`
       : `${x} to ${writtenTarget}`
-    const why = isInteger(f) && (isInteger(t) || t.kind === 'pointer')
+    const why = isInteger(f) && !isFloat(t)
       ? `drops its high ${8 * ((byteSize(f) ?? 0) - Math.max(4, byteSize(t) ?? 0))} bits`
       : isFloat(f) && isFloat(t) ? 'rounds to f32' : 'changes the kind of number'
     return `${what} ${why}: write ${fix}`
@@ -15130,16 +15150,29 @@ function numberValue(value: LiteralValue): NumericValue {
   return typeof value === 'bigint' ? { kind: 'int', value } : { kind: 'float', value }
 }
 
+type FloatValue = Extract<NumericValue, { kind: 'float' }>
+
+// Wasm neg, abs and copysign touch only the sign bit. In particular they
+// never quiet a signalling NaN, even when it supplies the sign.
+function negative(value: FloatValue): boolean {
+  const bits = value.nanBits
+  if (bits !== undefined) return (bits >> (bits <= 0xffffffffn ? 31n : 63n)) !== 0n
+  return value.value < 0 || Object.is(value.value, -0)
+}
+
+function withSign(value: FloatValue, minus: boolean): FloatValue {
+  if (negative(value) === minus) return value
+  const bits = value.nanBits
+  if (bits !== undefined) return { ...value, nanBits: bits ^ (1n << (bits <= 0xffffffffn ? 31n : 63n)) }
+  return { kind: 'float', value: -value.value, f32: -f32Of(value) }
+}
+
 function evaluate(op: string, a: ComptimeValue | null, b?: ComptimeValue | null, type?: ResolvedType): NumericValue | null {
   if (!a || (a.kind !== 'int' && a.kind !== 'float')) return null
   if (b === undefined) {
-    if (op === '-' && a.kind === 'float' && a.nanBits !== undefined) {
-      const sign = a.nanBits <= 0xffffffffn ? 31n : 63n
-      return { kind: 'float', value: -a.value, nanBits: a.nanBits ^ (1n << sign) }
-    }
-    if (op === '-') return a.kind === 'int' ? numberValue(-a.value) : { kind: 'float', value: -a.value, f32: -f32Of(a) }
+    if (op === '-') return a.kind === 'int' ? numberValue(-a.value) : withSign(a, !negative(a))
     if (op === '~' && a.kind === 'int') return numberValue(~a.value)
-    if (op === 'abs') return numberValue(a.kind === 'int' ? (a.value < 0n ? -a.value : a.value) : Math.abs(a.value))
+    if (op === 'abs') return a.kind === 'int' ? numberValue(a.value < 0n ? -a.value : a.value) : withSign(a, false)
     return null
   }
   if (!b || (b.kind !== 'int' && b.kind !== 'float')) return null
@@ -15164,6 +15197,14 @@ function evaluate(op: string, a: ComptimeValue | null, b?: ComptimeValue | null,
     }
   }
   if (a.kind !== 'float' || b.kind !== 'float') return null
+  if (op === 'copysign') return withSign(a, negative(b))
+  // Arithmetic may choose a quiet NaN. Propagate the first NaN's payload
+  // instead of letting the host's number representation choose one.
+  const bits = a.nanBits ?? b.nanBits
+  if (bits !== undefined && ['+', '-', '*', '/', 'min', 'max'].includes(op)) {
+    const quiet = 1n << (bits <= 0xffffffffn ? 22n : 51n)
+    return { kind: 'float', value: NaN, nanBits: bits | quiet }
+  }
   const l = a.value, r = b.value
   switch (op) {
     case '+': return numberValue(l + r)
@@ -15191,7 +15232,7 @@ function constantIn(value: ComptimeValue, type: ResolvedType): ComptimeValue {
   if (t.kind !== 'primitive' || isBool(t) || (value.kind !== 'int' && value.kind !== 'float')) return value
   if (isFloat(t)) {
     if (value.kind !== 'float') return value
-    if (value.nanBits !== undefined && (value.nanBits <= 0xffffffffn) === (t.name === 'f32')) return value
+    if (value.nanBits !== undefined) return { ...value, nanBits: nanBitsAt(value.nanBits, t.name === 'f32') }
     return { kind: 'float', value: t.name === 'f32' ? f32Of(value) : value.value }
   }
   if (value.kind === 'float') return value
@@ -16117,6 +16158,12 @@ function constOf(type: ResolvedType, target: ResolvedType): boolean {
 // A projection supplies a layout only for the selected field or element.
 // There is no need to guess the rest of the receiver's shape.
 type Layout = ResolvedType | { kind: 'projection'; at: string | number | null; layout: Layout }
+
+// A float destination can guide a suggested cast through arithmetic
+// without choosing the type the operands compute in.
+function floatDestination(layout?: Layout): PrimitiveRT | undefined {
+  return layout?.kind === 'primitive' && isFloat(layout) ? layout : undefined
+}
 
 function fieldLayout(layout: Layout | undefined, name: string | null, index: number): Layout | undefined {
   if (layout?.kind === 'projection') return layout.at === index || (name && layout.at === name) ? layout.layout : undefined
