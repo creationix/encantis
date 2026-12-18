@@ -394,6 +394,38 @@ export func run(v: u32) -> u32 => h(v) + h2(v) + h3(v) + bad(v) + g(u32, v)
 `)).toEqual(["inline 'bad' calls itself through 'pick': its body would be put in at its own calls without end; declare it without inline"])
   })
 
+  // The calls are those the checker recorded, in the module each function
+  // is declared in: what codegen puts in
+  test('a cycle is one of the calls made: a function given is the one of its module, also through a wrapper', async () => {
+    // other is alib's h, an ordinary function, and not main's h
+    const files = (inline: string) => ({
+      'alib.ents': 'export func h() -> u32 => 8\n',
+      'main.ents': `
+import "./alib" ( "h" func other() -> u32 )
+${inline}func call(comptime k: () -> u32) -> u32 => k()
+export ${inline}func h() -> u32 => call(other)
+`,
+    })
+    const wat = await programWat(files('inline '))
+    const run = async (text: string) => ((await WebAssembly.instantiate(await wasmOfWat(text))).instance.exports.h as () => number)()
+    expect(await run(wat)).toBe(8)
+    expect(await run(await programWat(files('')))).toBe(8)
+    // h is given through the type of wrap's argument to call, which calls it
+    expect(errorsOf(`
+func Box(comptime T: type, comptime f: () -> u32) -> type => (v: T)
+inline func call(comptime T: type, comptime f: () -> u32, b: Box(T, f)) -> u32 => f()
+inline func wrap(comptime n: u32) -> u32 => call(Box(u32, h)(n))
+export inline func h() -> u32 => wrap(0)
+`)).toEqual(["inline 'h' calls itself through 'wrap', 'call': its body would be put in at its own calls without end; declare it without inline"])
+    // two instances of one generic are two bodies: a calls b through call, and b calls c through it
+    expect(errorsOf(`
+inline func call(comptime k: () -> u32) -> u32 => k()
+func c() -> u32 => 1
+inline func b() -> u32 => call(c)
+export inline func a() -> u32 => call(b)
+`)).toEqual([])
+  })
+
   test('an inline function nothing puts in emits nothing: no nested function, no data, no memory', async () => {
     const wat = watOfSource(`
 inline func dead() -> []u8 => "dead"

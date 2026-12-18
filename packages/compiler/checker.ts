@@ -1444,23 +1444,35 @@ class CheckContext {
 
   // An inline function's calls are its body put in (3.5): one that calls
   // itself, directly or through other inline functions, of this module or
-  // another, would never end. Decided from the declarations, as written, so
-  // that a generic nothing instantiates is refused too: a call names the
-  // inline function of its name, and a comptime function parameter is called
-  // as the function each call of the inline function that declares it gives
-  // (inlineCalls). Said once for each such cycle, at the first call of it in
-  // the body of the module's first function on it. Asked again when the
+  // another, would never end. Decided from the calls the checker recorded,
+  // which are what codegen puts in (inlineCallsOf): the instances a body
+  // calls, with the functions each was given. A generic is also walked as
+  // it is written, by the names it calls, so that one nothing instantiates
+  // is refused too. Said once for each such cycle, at the first call of it
+  // in the body of the module's first function on it. Asked again when the
   // module is finalized again, it says nothing twice.
   refuseInlineCycles(module: AST.Module): void {
+    const bodies = new Map<CheckContext, Map<string, InlineBody>>()
+    const bodiesOf = (ctx: CheckContext) => {
+      let known = bodies.get(ctx)
+      if (!known) bodies.set(ctx, (known = inlineBodies(ctx)))
+      return known
+    }
+    const calls = new Map<AST.FuncDecl, InlineCall[]>()
+    const callsOf = (body: InlineBody) => {
+      let known = calls.get(body.decl)
+      if (!known) calls.set(body.decl, (known = inlineCallsOf(body, bodiesOf)))
+      return known
+    }
     for (const d of module.decls) {
       const decl = d.kind === 'FuncDecl' ? d : d.kind === 'ExportDecl' && d.item.kind === 'FuncDecl' ? d.item : null
       if (!decl?.inline || !decl.ident || this.inlineCycles.has(decl)) continue
       // The shortest way from the function back to itself
       const from = new Map<AST.FuncDecl, { prev: AST.FuncDecl; step: InlineCall }>()
-      const queue: { decl: AST.FuncDecl; owner: CheckContext }[] = [{ decl, owner: this }]
+      const queue: InlineBody[] = [{ decl, of: decl, owner: this, written: isGenericDecl(decl) }]
       let found = false
       for (let i = 0; i < queue.length && !found; i++) {
-        for (const step of inlineCalls(queue[i].decl, queue[i].owner).calls) {
+        for (const step of callsOf(queue[i])) {
           if (from.has(step.decl)) continue
           from.set(step.decl, { prev: queue[i].decl, step })
           if (step.decl === decl) {
@@ -1473,9 +1485,8 @@ class CheckContext {
       if (!found) continue
       const steps: InlineCall[] = []
       for (let at = from.get(decl); at; at = at.prev === decl ? undefined : from.get(at.prev)) steps.unshift(at.step)
-      for (const step of steps) if (step.owner === this) this.inlineCycles.add(step.decl)
-      const through = steps.flatMap((step, i) => [...(step.via ? [step.via] : []), ...(i < steps.length - 1 ? [step.decl.ident as string] : [])])
-      const said = through.map((name) => `'${name}'`)
+      for (const step of steps) if (step.owner === this && step.decl === step.of) this.inlineCycles.add(step.decl)
+      const said = steps.slice(0, -1).map((step) => `'${step.of.ident}'`)
       this.errors.push({ offset: steps[0].at, message: `inline '${decl.ident}' calls itself${said.length > 0 ? ` through ${said.join(', ')}` : ''}: its body would be put in at its own calls without end; declare it without inline` })
     }
   }
@@ -16865,157 +16876,103 @@ function bareLiteral(expr: AST.Expr): AST.Expr {
   return e
 }
 
-// A call an inline function's body makes, as written, of an inline function
-// (refuseInlineCycles): the function, the module it is checked in, where the
-// call is, and, for a function given at compile time to an inline function
-// that calls it, the name of that one.
-interface InlineCall {
+// A body an inline function's call puts in (refuseInlineCycles): a function
+// as declared, an instance of a generic (`decl` its copy, `of` the generic),
+// or a generic as it is written, which stands for the calls every instance
+// of it makes (`written`). `owner` is the module it is checked in.
+interface InlineBody {
   decl: AST.FuncDecl
+  of: AST.FuncDecl
   owner: CheckContext
+  written: boolean
+}
+
+// A call a body makes of an inline function, and where: in an instance, at
+// the generic's own offset
+interface InlineCall extends InlineBody {
   at: number
-  via?: string
 }
 
-// What an inline function's body calls, as written: the inline functions it
-// calls, and the comptime function parameters of its own it calls, or gives
-// to an inline function that calls them.
-interface InlineCalls {
-  calls: InlineCall[]
-  params: Set<string>
+// A module's inline functions and the instances of its inline generics, by
+// the name the module calls each by
+function inlineBodies(ctx: CheckContext): Map<string, InlineBody> {
+  const bodies = new Map<string, InlineBody>()
+  for (const fn of ctx.funcSyms.keys()) {
+    if (fn.kind !== 'FuncDecl' || !fn.inline || !fn.ident) continue
+    const name = ctx.funcNames.get(fn) ?? fn.ident
+    const sym = ctx.moduleScope.symbols.get(name)
+    if (sym?.kind === 'func' && sym === ctx.funcSyms.get(fn)) bodies.set(name, { decl: fn, of: fn, owner: ctx, written: false })
+  }
+  for (const inst of ctx.instances) {
+    if (inst.of.inline && !inst.probe) bodies.set(inst.name, { decl: inst.decl, of: inst.of, owner: ctx, written: false })
+  }
+  return bodies
 }
 
-// By the module the declaration is checked in, which decides what its names are
-const inlineCallsOf = new WeakMap<CheckContext, Map<AST.FuncDecl, InlineCalls>>()
-// The module's own inline functions, by the name a call gives them
-const ownInlineOf = new WeakMap<CheckContext, Map<string, AST.FuncDecl>>()
-const NO_CALLS: InlineCalls = { calls: [], params: new Set() }
-
-function inlineCalls(decl: AST.FuncDecl, owner: CheckContext): InlineCalls {
-  const worked = inlineCallsOf.get(owner) ?? new Map<AST.FuncDecl, InlineCalls>()
-  inlineCallsOf.set(owner, worked)
-  const known = worked.get(decl)
-  if (known) return known
-  // One asked for while its own are worked out is on a cycle, which the
-  // walk that asked finds by its calls
-  worked.set(decl, NO_CALLS)
+// The inline functions a body calls: what would be put in at its calls. In
+// a function or an instance each call is the one the checker recorded
+// (CheckContext.calls): the instance a call of a generic is of, the call a
+// method call stands for, the function an instance was given for a comptime
+// function parameter, each in the module it is declared in (originOf). So
+// this is what codegen puts in, and nothing else. A generic as written has
+// no such record: there a call is of the inline function or generic of its
+// name, and a call of a function parameter of none, which each instance
+// says.
+function inlineCallsOf(body: InlineBody, bodiesOf: (ctx: CheckContext) => Map<string, InlineBody>): InlineCall[] {
+  const { decl, owner, written } = body
   const fields = decl.signature.input.kind === 'CompositeType' ? decl.signature.input.fields : []
-  const paramNames = new Set(fields.flatMap((f) => (f.ident ? [f.ident] : [])))
-  const funcParams = new Set(fields.flatMap((f) => (f.comptime && f.ident && f.type.kind === 'FuncType' ? [f.ident] : [])))
-  // The functions the body declares, which are functions of their own
-  const nested = new Set<string>()
+  // What a name of the body is that is no function of the module: a
+  // parameter, or a function the body declares, a function of its own
+  const hidden = new Set(fields.flatMap((f) => (f.ident ? [f.ident] : [])))
   const findNested = (node: unknown): void => {
     if (Array.isArray(node)) {
       for (const n of node) findNested(n)
       return
     }
     if (!node || typeof node !== 'object') return
-    if ((node as { kind?: unknown }).kind === 'FuncDecl' && (node as AST.FuncDecl).ident) nested.add((node as AST.FuncDecl).ident as string)
+    if ((node as { kind?: unknown }).kind === 'FuncDecl' && (node as AST.FuncDecl).ident) hidden.add((node as AST.FuncDecl).ident as string)
     for (const [key, value] of Object.entries(node)) if (key !== 'span' && typeof value === 'object') findNested(value)
   }
   findNested(decl.body)
-  let own = ownInlineOf.get(owner)
-  if (!own) {
-    own = new Map()
-    for (const fn of owner.funcSyms.keys()) {
-      if (fn.kind === 'FuncDecl' && fn.inline && fn.ident && owner.moduleScope.symbols.get(owner.funcNames.get(fn) ?? fn.ident) === owner.funcSyms.get(fn)) {
-        own.set(owner.funcNames.get(fn) ?? fn.ident, fn)
-      }
-    }
-    ownInlineOf.set(owner, own)
-  }
-  // The inline function a name calls in the body, and the module it is
-  // checked in
-  const named = (name: string): { decl: AST.FuncDecl; owner: CheckContext } | null => {
-    if (paramNames.has(name) || nested.has(name)) return null
-    const sym = owner.moduleScope.symbols.get(name)
-    if (sym?.kind === 'generic') return sym.decl.inline && !sym.signatureOnly ? { decl: sym.decl, owner: sym.owner } : null
-    const fn = own.get(name)
-    return fn && sym?.kind === 'func' ? { decl: fn, owner } : null
+  const named = (name: string): InlineBody | null => {
+    const sym = written ? owner.moduleScope.symbols.get(name) : undefined
+    if (sym?.kind === 'generic') return sym.decl.inline && !sym.signatureOnly ? { decl: sym.decl, of: sym.decl, owner: sym.owner, written: true } : null
+    const origin = owner.originOf(name)
+    return bodiesOf(origin.ctx).get(origin.name) ?? null
   }
   const calls: InlineCall[] = []
-  const params = new Set<string>()
+  const seen = new Set<object>()
   const walk = (node: unknown): void => {
     if (Array.isArray(node)) {
       for (const n of node) walk(n)
       return
     }
-    if (!node || typeof node !== 'object') return
+    if (!node || typeof node !== 'object' || seen.has(node)) return
+    seen.add(node)
     const kind = (node as { kind?: unknown }).kind
     if (kind === 'FuncDecl' || kind === 'TypeFuncDecl') return
     if (kind === 'CallExpr') {
       const call = node as AST.CallExpr
-      // A method call x.f(a) is f(x, a): a call is no member's, as a field
-      // holds no function
-      const name = call.callee.kind === 'IdentExpr' ? call.callee.name : call.callee.kind === 'MemberExpr' && call.callee.member.kind === 'field' ? call.callee.member.name : null
-      if (name !== null && funcParams.has(name)) params.add(name)
-      const callee = name === null ? null : named(name)
-      if (callee) {
-        calls.push({ ...callee, at: call.span.start })
-        // What it calls of the functions it is given at compile time, each
-        // given to the parameter it fills
-        const its = inlineCalls(callee.decl, callee.owner).params
-        const given = its.size === 0 ? new Map<string, string>() : givenFunctions(call, callee, owner)
-        const each = given ? [...given].filter(([param]) => its.has(param)).map(([, name]) => name)
-          : call.args.flatMap((arg) => (arg.value?.kind === 'IdentExpr' ? [arg.value.name] : []))
-        for (const name of each) {
-          if (funcParams.has(name)) params.add(name)
-          const fn = named(name)
-          if (fn) calls.push({ ...fn, at: call.span.start, via: callee.decl.ident ?? undefined })
+      let made: AST.CallExpr | AST.TupleExpr = call
+      if (!written) {
+        for (let next = owner.calls.get(call); next && !seen.has(next); next = next.kind === 'CallExpr' ? owner.calls.get(next) : undefined) {
+          seen.add(next)
+          made = next
         }
       }
+      if (made.kind === 'CallExpr') {
+        // As written, a method call x.f(a) is f(x, a): a call is no
+        // member's, as a field holds no function
+        const callee = made.callee
+        const name = callee.kind === 'IdentExpr' ? callee.name : written && callee.kind === 'MemberExpr' && callee.member.kind === 'field' ? callee.member.name : null
+        const other = written ? false : owner.nestedCalls.has(made) || owner.types.has(typeKey(made.span.start, 'BuiltinCall'))
+        const to = name === null || other || hidden.has(name) ? null : named(name)
+        if (to) calls.push({ ...to, at: call.span.start % INSTANCE_STRIDE })
+      }
+      node = made
     }
-    for (const [key, value] of Object.entries(node)) if (key !== 'span' && typeof value === 'object') walk(value)
+    for (const [key, value] of Object.entries(node as object)) if (key !== 'span' && typeof value === 'object') walk(value)
   }
   walk(decl.body)
-  const found = { calls, params }
-  worked.set(decl, found)
-  return found
-}
-
-// The function given to each comptime function parameter of an inline
-// function at a call of it, by the parameter's name (inlineCalls): the
-// instance the checker made for the call, where it checked the call with
-// its types, which knows those a generic type of an argument carries
-// (typeGivenFuncs); else the arguments as written, the explicit form or
-// the inferred one (no type parameter, nor a function an argument's type
-// carries; a method call's receiver first of what is not comptime). Null
-// where neither tells.
-function givenFunctions(call: AST.CallExpr, callee: { decl: AST.FuncDecl; owner: CheckContext }, owner: CheckContext): Map<string, string> | null {
-  const fields = callee.decl.signature.input.kind === 'CompositeType' ? callee.decl.signature.input.fields : []
-  const comptimeFuncs = (f: AST.Field) => !!f.comptime && !!f.ident && f.type.kind === 'FuncType'
-  let lowered = call
-  for (let next = owner.calls.get(lowered); next?.kind === 'CallExpr'; next = owner.calls.get(lowered)) lowered = next
-  if (lowered !== call && lowered.callee.kind === 'IdentExpr') {
-    const name = lowered.callee.name
-    const known = owner.externs.get(name)?.name ?? name
-    const inst = callee.owner.instances.find((i) => i.of === callee.decl && i.name === known)
-    if (inst) {
-      const given = new Map<string, string>()
-      fields.filter((f) => f.comptime).forEach((f, k) => {
-        const arg = inst.args[k]
-        // A function of another module is named for its module (f@main)
-        if (comptimeFuncs(f) && arg?.kind === 'func') given.set(f.ident as string, arg.name.replace(/@.*$/, ''))
-      })
-      return given
-    }
-  }
-  const names = (node: unknown, name: string): boolean => {
-    if (Array.isArray(node)) return node.some((n) => names(n, name))
-    if (!node || typeof node !== 'object') return false
-    if ((node as { name?: unknown }).name === name) return true
-    return Object.entries(node).some(([key, value]) => key !== 'span' && typeof value === 'object' && names(value, name))
-  }
-  const carried = (f: AST.Field) => comptimeFuncs(f) && fields.some((other) => other !== f && !other.comptime && names(other.type, f.ident as string))
-  const method = call.callee.kind === 'MemberExpr'
-  const written: (AST.Expr | null)[] = call.args.map((arg) => arg.value ?? null)
-  const explicit = !method && written.length === fields.length
-  const order = explicit ? fields : fields.filter((f) => f.type.kind !== 'TypeType' && !carried(f))
-  if (method) written.splice(Math.max(0, order.findIndex((f) => !f.comptime)), 0, null)
-  if (written.length !== order.length) return null
-  const given = new Map<string, string>()
-  order.forEach((f, i) => {
-    const arg = written[i]
-    if (comptimeFuncs(f) && arg?.kind === 'IdentExpr') given.set(f.ident as string, arg.name)
-  })
-  return given
+  return calls
 }
