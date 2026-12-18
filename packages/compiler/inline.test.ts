@@ -195,10 +195,37 @@ export func b(x: u32) -> u32 => x.twice() + scale(5, x) + plain(x)
     expect(wat).toContain('(f32.gt (local.get $__larger_a_')
   })
 
-  // #630 review: the values a body gives after other code, a deferred call
-  // or one before the return, are its values in order, as a function's are
-  test('several values come back in order, after a defer, a statement, or an early return', async () => {
-    const body = (inline: string) => `
+  // #630 review: a call put in is one expression of its results, whatever
+  // its body does before them (sets its arguments, calls a function that
+  // gives nothing, defers one, returns early), so a value next to it of
+  // several values takes none of it, in either order
+  test('a call put in is one expression of its values, beside one of several values, in either order', async () => {
+    const program = (inline: string) => `
+global cur: u32 = 0
+global log: u32 = 0
+func advance() { cur += 1 }
+func note(d: u32) { log = log * 10 + d }
+func noop() {}
+func word() -> []u8 => "hello"
+func pair() -> (i32, i32) => (1, 2)
+func big() -> u128 => 50
+type Tok = (text: []u8, kind: u32)
+${inline}func next() -> u32 {
+  advance()
+  return cur
+}
+${inline}func fd() -> i32 {
+  defer note(2)
+  return 6
+}
+${inline}func wide() -> u128 {
+  note(3)
+  return 5
+}
+${inline}func with_arg(x: u32) -> u32 {
+  note(x)
+  return x + 1
+}
 ${inline}func many(x: i32) -> (i32, i32) {
   defer noop()
   return (x, 9) when x > 5
@@ -212,29 +239,57 @@ ${inline}func deferred() -> (i32, i32) {
   defer noop()
   return pair()
 }
-`
-    const program = (inline: string) => `
-func noop() {}
-func pair() -> (i32, i32) => (1, 2)
-${body(inline)}
-export func a() -> i32 {
-  let p = deferred()
-  return 10 * p.0 + p.1
+export func a() -> u32 {
+  let t = Tok(word(), next())
+  let u = (next(), word())
+  return t.text.len * 100 + t.kind * 10 + u.0 + u.1.len * 1000
 }
 export func b() -> i32 {
-  let (x, y) = after_call()
-  return 10 * x + y
+  let t = (pair(), fd())
+  let u = (fd(), pair())
+  return t.0.0 * 10000 + t.0.1 * 1000 + t.1 * 100 + u.0 * 10 + u.1.0 + u.1.1
 }
-export func c() -> i32 {
-  let (x, y) = many(1)
-  let (z, w) = many(7)
-  return 1000 * x + 100 * y + 10 * z + w
+export func c() -> u128 {
+  let t = (wide(), big())
+  let u = (big(), wide())
+  return t.0 * 1000 + t.1 * 10 + u.0 * 100000 + u.1
+}
+export func d() -> u32 {
+  let t = (pair(), with_arg(4))
+  let u = (with_arg(5), pair())
+  return t.1 * 100 + u.0 * 10 + (t.0.0 + u.1.1) as u32
+}
+export func e() -> i32 {
+  let p = deferred()
+  let (x, y) = after_call()
+  let (m, n) = many(1)
+  let (o, q) = many(7)
+  let t = (many(8), pair())
+  return 10 * p.0 + p.1 + 100 * (10 * x + y) + 10000 * (10 * m + n) + 1000000 * (10 * o + q) + t.0.0 + t.1.1
 }
 `
     const inline = await exportsOf(program('inline '))
     const called = await exportsOf(program(''))
-    for (const name of ['a', 'b', 'c']) expect([name, inline[name]()]).toEqual([name, called[name]()])
-    expect([inline.a(), inline.b(), inline.c()]).toEqual([12, 12, 1279])
+    // (each module's globals are its own, and each export is called once)
+    const names = ['a', 'b', 'c', 'd', 'e']
+    const got = names.map((name) => inline[name]())
+    expect(got).toEqual(names.map((name) => called[name]()))
+    expect([got[0], got[1], got[3], got[4]]).toEqual([5512, 12663, 563, 79121222])
+    expect(got[2]).toEqual([5005505n, 0n])
+  })
+
+  test('a call put in that is more than its values is no block in the output, where nothing branches out of it', () => {
+    const wat = watOfSource(`
+global cur: u32 = 0
+func advance() { cur += 1 }
+inline func next(by: u32) -> u32 {
+  advance()
+  return cur + by
+}
+export func f() -> u32 => next(1) * next(2)
+`)
+    expect(wat).not.toContain('block')
+    expect(wat).not.toContain('splice')
   })
 
   test('an inline function that calls itself is refused, once for each cycle', () => {
@@ -272,6 +327,28 @@ inline func fine(x: u32) -> u32 => ignore(fine, x)
       'main.ents': 'import "./lib" ( "apply" func apply(comptime f: () -> ()) )\nexport inline func rec() { apply(rec) }\n',
     })
     expect(errors).toEqual(["inline 'rec' calls itself through 'apply': its body would be put in at its own calls without end; declare it without inline"])
+  })
+
+  test('a function an argument\'s type carries is given to its parameter, and a given function only to the parameter it fills', () => {
+    expect(errorsOf(`
+func Set(comptime K: type, comptime hash: (K) -> u32) -> type => (n: u32)
+inline func look(comptime K: type, comptime hash: (K) -> u32, s: *Set(K, hash), k: K) -> u32 => hash(k) + s.n
+data s0: *mut Set(u32, h) = mut (n: 5)
+inline func h(k: u32) -> u32 => if k == 0 { 1 } else { look(s0, k - 1) }
+export func run(v: u32) -> u32 => h(v & 3)
+`)).toEqual(["inline 'h' calls itself through 'look': its body would be put in at its own calls without end; declare it without inline"])
+    // pick never calls g: h given as g is no call of h, in any form
+    expect(errorsOf(`
+inline func pick(comptime T: type, comptime f: (T) -> T, comptime g: (T) -> T, x: T) -> T => f(x)
+func inc(x: u32) -> u32 => x + 1
+inline func h(x: u32) -> u32 => pick(inc, h, x)
+inline func h2(x: u32) -> u32 => x.pick(inc, h2)
+inline func h3(x: u32) -> u32 => pick(u32, inc, h3, x)
+inline func g(comptime T: int, x: u32) -> u32 => pick(inc, g_f, x)
+inline func g_f(x: u32) -> u32 => g(u32, x)
+inline func bad(x: u32) -> u32 => pick(bad, inc, x)
+export func run(v: u32) -> u32 => h(v) + h2(v) + h3(v) + bad(v) + g(u32, v)
+`)).toEqual(["inline 'bad' calls itself through 'pick': its body would be put in at its own calls without end; declare it without inline"])
   })
 
   test('an inline function nothing puts in emits nothing: no nested function, no data, no memory', async () => {

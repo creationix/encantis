@@ -109,4 +109,24 @@ export func g() -> i32 {
     const { instance } = await WebAssembly.instantiate(await release(source))
     expect((instance.exports as { g(): number }).g()).toBe(12)
   })
+
+  // and a call that gives nothing before one value, beside several values
+  test('a value after a call that gives nothing stays its own in the release build', async () => {
+    const source = `global cur: u32 = 0
+func advance() { cur += 1 }
+func word() -> []u8 => "hello"
+type Tok = (text: []u8, kind: u32)
+inline func next() -> u32 {
+  advance()
+  return cur
+}
+export memory 1
+export func a() -> u32 {
+  let t = Tok(word(), next())
+  return t.text.len * 10 + t.kind
+}
+`
+    const { instance } = await WebAssembly.instantiate(await release(source))
+    expect((instance.exports as { a(): number }).a()).toBe(51)
+  })
 })

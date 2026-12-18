@@ -966,7 +966,7 @@ function inModule<T>(path: string, write: () => T): T {
   try {
     return write()
   } catch (e) {
-    if (e instanceof NestingLimitError && e.path === undefined) e.path = path
+    if (e instanceof BuildError && e.path === undefined) e.path = path
     throw e
   }
 }
@@ -2227,7 +2227,7 @@ function unsplicedIn(checkResult: TypeCheckResult, spliced: ReadonlySet<AST.Func
 function inlineCallToWat(expr: AST.CallExpr, target: InlineTarget, ctx: CodegenContext): string {
   const { decl, checkResult } = target
   // The checker refuses an inline function that calls itself
-  if (splicing.includes(decl)) throw new Error(`inline '${target.shown}' calls itself`)
+  if (splicing.includes(decl)) throw new BuildError(`inline '${target.shown}' calls itself: its body would be put in at its own calls without end; declare it without inline`, scratchId(expr.span.start))
   const sym = checkResult.funcSyms?.get(decl) ?? checkResult.symbols.get(checkResult.funcNames.get(decl) ?? decl.ident ?? '')
   if (sym?.kind !== 'func') throw new Error(`inline function ${target.shown} not found in symbols`)
   const type = sym.type
@@ -2291,14 +2291,41 @@ function inlineCallToWat(expr: AST.CallExpr, target: InlineTarget, ctx: CodegenC
     const arg = args[i] ?? ''
     return names ? setLocals(names.map((name) => `$${renamed.get(name)}`), arg) : dropped(arg, param.type)
   })
-  let code = rename(body)
+  const code = [...sets, rename(body)].filter(Boolean).join('\n')
   const result = resultTypes.length > 0 ? ` (result ${resultTypes.join(' ')})` : ''
-  if (exit.used) code = `(block ${exit.label}${result}\n${code}\n)`
-  // Several values after other code are one block's: who reads them as
-  // values side by side (splitMultiValue) would take a call that gives
-  // nothing, a deferred one or one before the return, for one of them.
-  else if (resultTypes.length > 1 && decl.body.kind === 'Block' && !(decl.body.stmts.length === 1 && tail)) code = `(block${result}\n${code}\n)`
-  return [...sets, code].filter(Boolean).join('\n')
+  // A call put in is one expression of its results, as a call is: a block
+  // wherever it is more than its values (arguments set, statements, a
+  // deferred call, a return before the end). So no one reads a call that
+  // gives nothing as one of its values (splitMultiValue). A return before
+  // the end leaves the block; any other block is no instruction of the
+  // function's, and is taken out when the function is written (unsplice).
+  if (exit.used) return `(block ${exit.label}${result}\n${code}\n)`
+  const valuesOnly = sets.every((set) => set === '') && (decl.body.kind === 'ArrowBody' || (decl.body.stmts.length === 1 && tail !== null))
+  return valuesOnly ? code : `(block ${SPLICE}${result}\n${code}\n)`
+}
+
+// The label of the block an inline function's body put in at a call is, as
+// one expression, where no return leaves it (inlineCallToWat)
+const SPLICE = '$__splice'
+
+// A function's WAT without the blocks of calls put in that no branch leaves:
+// a block's instructions are what it is, side by side, so the function is
+// the one written by hand with the body in place.
+function unsplice(wat: string): string {
+  const header = new RegExp(`\\(block \\${SPLICE}(?:\\s*\\(result[^()]*\\))?`, 'y')
+  for (let at = wat.lastIndexOf(`(block ${SPLICE}`); at >= 0; at = at === 0 ? -1 : wat.lastIndexOf(`(block ${SPLICE}`, at - 1)) {
+    header.lastIndex = at
+    const opened = header.exec(wat)
+    if (!opened) continue
+    let depth = 0
+    let end = at
+    for (; end < wat.length; end++) {
+      if (wat[end] === '(') depth++
+      else if (wat[end] === ')' && --depth === 0) break
+    }
+    wat = `${wat.slice(0, at)}${wat.slice(at + opened[0].length, end)}${wat.slice(end + 1)}`
+  }
+  return wat
 }
 
 // The alignment an address given to the host promises (type-system 5.17):
@@ -4829,8 +4856,8 @@ export function funcToWat(
   // Code nested deeper than MAX_NESTED_DEPTH, as chains of tests in loops
   // or in one another's arms can be, is written again with each chain in the
   // form that nests less: the depth that counts is the function's.
-  let wat = write(false)
-  if (controlDepth(wat) > MAX_NESTED_DEPTH || nestingOf(wat) > MAX_NESTING) wat = write(true)
+  let wat = unsplice(write(false))
+  if (controlDepth(wat) > MAX_NESTED_DEPTH || nestingOf(wat) > MAX_NESTING) wat = unsplice(write(true))
   const name = checkResult.funcNames.get(decl) ?? decl.ident ?? 'anonymous'
   checkNesting(wat, `function '${name}'`, scratchId(decl.span.start))
   return wat
@@ -6034,8 +6061,8 @@ function emitTestDecl(
       return bodyToWat(testBody, ctx)
     }
     // As funcToWat does: code nested too deep is written again to nest less.
-    let body = write(false)
-    if (controlDepth(body) > MAX_NESTED_DEPTH || nestingOf(body) > MAX_NESTING) body = write(true)
+    let body = unsplice(write(false))
+    if (controlDepth(body) > MAX_NESTED_DEPTH || nestingOf(body) > MAX_NESTING) body = unsplice(write(true))
     ctx.shallow = false
     checkNesting(body, `test ${JSON.stringify(decl.name)}`, decl.span.start)
     ctx.testMode = false

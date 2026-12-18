@@ -16951,20 +16951,17 @@ function inlineCalls(decl: AST.FuncDecl, owner: CheckContext): InlineCalls {
       const callee = name === null ? null : named(name)
       if (callee) {
         calls.push({ ...callee, at: call.span.start })
-        // What it calls of what it is given at compile time: by place,
-        // where each argument is written, or any argument where not
+        // What it calls of the functions it is given at compile time, each
+        // given to the parameter it fills
         const its = inlineCalls(callee.decl, callee.owner).params
-        const theirs = callee.decl.signature.input.kind === 'CompositeType' ? callee.decl.signature.input.fields : []
-        const byPlace = call.callee.kind === 'IdentExpr' && call.args.length === theirs.length
-        call.args.forEach((arg, i) => {
-          if (arg.value?.kind !== 'IdentExpr') return
-          const param = theirs[i]
-          if (byPlace ? !(param?.ident && its.has(param.ident)) : its.size === 0) return
-          const given = arg.value.name
-          if (funcParams.has(given)) params.add(given)
-          const fn = named(given)
+        const given = its.size === 0 ? new Map<string, string>() : givenFunctions(call, callee, owner)
+        const each = given ? [...given].filter(([param]) => its.has(param)).map(([, name]) => name)
+          : call.args.flatMap((arg) => (arg.value?.kind === 'IdentExpr' ? [arg.value.name] : []))
+        for (const name of each) {
+          if (funcParams.has(name)) params.add(name)
+          const fn = named(name)
           if (fn) calls.push({ ...fn, at: call.span.start, via: callee.decl.ident ?? undefined })
-        })
+        }
       }
     }
     for (const [key, value] of Object.entries(node)) if (key !== 'span' && typeof value === 'object') walk(value)
@@ -16973,4 +16970,52 @@ function inlineCalls(decl: AST.FuncDecl, owner: CheckContext): InlineCalls {
   const found = { calls, params }
   worked.set(decl, found)
   return found
+}
+
+// The function given to each comptime function parameter of an inline
+// function at a call of it, by the parameter's name (inlineCalls): the
+// instance the checker made for the call, where it checked the call with
+// its types, which knows those a generic type of an argument carries
+// (typeGivenFuncs); else the arguments as written, the explicit form or
+// the inferred one (no type parameter, nor a function an argument's type
+// carries; a method call's receiver first of what is not comptime). Null
+// where neither tells.
+function givenFunctions(call: AST.CallExpr, callee: { decl: AST.FuncDecl; owner: CheckContext }, owner: CheckContext): Map<string, string> | null {
+  const fields = callee.decl.signature.input.kind === 'CompositeType' ? callee.decl.signature.input.fields : []
+  const comptimeFuncs = (f: AST.Field) => !!f.comptime && !!f.ident && f.type.kind === 'FuncType'
+  let lowered = call
+  for (let next = owner.calls.get(lowered); next?.kind === 'CallExpr'; next = owner.calls.get(lowered)) lowered = next
+  if (lowered !== call && lowered.callee.kind === 'IdentExpr') {
+    const name = lowered.callee.name
+    const known = owner.externs.get(name)?.name ?? name
+    const inst = callee.owner.instances.find((i) => i.of === callee.decl && i.name === known)
+    if (inst) {
+      const given = new Map<string, string>()
+      fields.filter((f) => f.comptime).forEach((f, k) => {
+        const arg = inst.args[k]
+        // A function of another module is named for its module (f@main)
+        if (comptimeFuncs(f) && arg?.kind === 'func') given.set(f.ident as string, arg.name.replace(/@.*$/, ''))
+      })
+      return given
+    }
+  }
+  const names = (node: unknown, name: string): boolean => {
+    if (Array.isArray(node)) return node.some((n) => names(n, name))
+    if (!node || typeof node !== 'object') return false
+    if ((node as { name?: unknown }).name === name) return true
+    return Object.entries(node).some(([key, value]) => key !== 'span' && typeof value === 'object' && names(value, name))
+  }
+  const carried = (f: AST.Field) => comptimeFuncs(f) && fields.some((other) => other !== f && !other.comptime && names(other.type, f.ident as string))
+  const method = call.callee.kind === 'MemberExpr'
+  const written: (AST.Expr | null)[] = call.args.map((arg) => arg.value ?? null)
+  const explicit = !method && written.length === fields.length
+  const order = explicit ? fields : fields.filter((f) => f.type.kind !== 'TypeType' && !carried(f))
+  if (method) written.splice(Math.max(0, order.findIndex((f) => !f.comptime)), 0, null)
+  if (written.length !== order.length) return null
+  const given = new Map<string, string>()
+  order.forEach((f, i) => {
+    const arg = written[i]
+    if (comptimeFuncs(f) && arg?.kind === 'IdentExpr') given.set(f.ident as string, arg.name)
+  })
+  return given
 }
