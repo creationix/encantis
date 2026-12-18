@@ -1385,7 +1385,6 @@ describe('the editor', () => {
     expect(scopes('comptimes')).toEqual([])
     const classes = patterns.find(p => new RegExp(p.match).exec('comptime T: int')?.[3] === 'int')!
     for (const name of ['eq', 'ord', 'int', 'float']) expect(new RegExp(classes.match).test(`comptime T: ${name}`)).toBe(true)
-    expect(new RegExp(classes.match).test('comptime T: num')).toBe(false)
   })
 })
 

@@ -484,7 +484,7 @@ f([4], x)
 
 ## Accepted
 
-Both arithmetic classes include `ord` and allow `+`, `-`, `*`, `/`, unary `-`, `abs`, `min` and `max`. Here `num` is an ordinary name.
+Both arithmetic classes include `ord` and allow `+`, `-`, `*`, `/`, unary `-`, `abs`, `min` and `max`.
 
 ```ents
 func bounded(comptime T: ord, x: T, limit: T) -> T => if x < limit { x } else { limit }
@@ -494,10 +494,10 @@ func capped_sum(comptime T: int, x: T, y: T) -> T {
 }
 func clamp(comptime T: float, x: T, limit: T) -> T => max(-limit, min(x, limit))
 func mean_error(comptime T: float, x: T, y: T) -> T {
-  let num: T = 0.0
-  num += abs(x)
-  num += abs(y)
-  return num / 2.0
+  let total: T = 0.0
+  total += abs(x)
+  total += abs(y)
+  return total / 2.0
 }
 
 test "arithmetic in each class" {
