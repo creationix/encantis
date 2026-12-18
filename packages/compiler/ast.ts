@@ -94,6 +94,8 @@ export interface ExportDecl extends BaseNode {
 // func name(params) -> returns { body }
 export interface FuncDecl extends BaseNode {
   kind: 'FuncDecl'
+  // `inline func`: each call is the body put in at the call (reference 3.5)
+  inline?: true
   ident: string | null
   // Where its name stands, when it has one
   identSpan?: Span

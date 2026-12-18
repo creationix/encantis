@@ -78,10 +78,11 @@ Encantis {
   // alternative fails at its `->`. upperName is a near miss of func, a
   // function named as a type is, parsed so that the checker can say to write
   // its name in lower case. A function without a name parses so that the
-  // checker can say it needs one.
+  // checker can say it needs one. `inline` makes each call of the function
+  // its body, put in at the call (reference 3.5).
   FuncDecl = func typeIdent ParamList "->" type "=>" Type  -- typeFunc
            | func typeIdent ParamList ("->" Type)? Body  -- upperName
-           | func ident? FuncSignature Body                -- func
+           | inline? func ident? FuncSignature Body        -- func
 
   // Function signature - return type is optional (defaults to void)
   // Uses BaseType for input to avoid ambiguity with function types
@@ -241,8 +242,9 @@ Encantis {
   // ============================================================================
 
   // A function declared in a body is a nested function (reference 3.4).
-  // `func` is a keyword, so no other statement starts with it. It has both
-  // forms of the module rule; the checker refuses the generic ones there.
+  // `func` and `inline` are keywords, so no other statement starts with
+  // them. It has both forms of the module rule; the checker refuses the
+  // generic ones there, and `inline`.
   Statement = FuncDecl
             | LetStmt
             | WhileStmt
@@ -611,7 +613,7 @@ Encantis {
   keyword = (if | elif | else | while | for | in | loop | do | match
            | break | continue | return | when | defer
            | func | let | set | global | data | def | type | enum
-           | import | export | memory | mut | extern
+           | import | export | memory | inline | mut | extern
            | conversion | true | false | none | sizeof | comptime) ~identChar
 
   if = "if" ~identChar
@@ -639,6 +641,7 @@ Encantis {
   import = "import" ~identChar
   export = "export" ~identChar
   memory = "memory" ~identChar
+  inline = "inline" ~identChar
   mut = "mut" ~identChar
   extern = "extern" ~identChar
   as = "as" ~identChar

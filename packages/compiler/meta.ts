@@ -104,6 +104,7 @@ export interface MetaSymbol {
   refs: string[] // ["line:col", ...]
   doc?: string
   value?: string // For def constants: the literal value
+  inline?: boolean // For functions: declared `inline func` (reference 3.5)
   // A parameter or local that is a refused value (a name of a refused
   // pattern, a variable given a refused operator's result, one of a type
   // that did not resolve): it has no type to show
@@ -380,6 +381,7 @@ class MetaBuilder {
           const offset = this.findImportFuncOffset(item, name)
           const recorded = this.checkResult.references.has(item.item.span.start) ? item.item.span.start : undefined
           const index = this.addSymbol(name, 'func', refused?.kind === 'func' ? refused.type : sym.type, offset, undefined, known, recorded)
+          if (sym.inline) this.symbols[index].inline = true
           if (this.inTest && (own || refused)) this.testSymbols.set(item.item, index)
         } else if (sym?.kind === 'generic') {
           // Another module's generic is listed as one of this module's is,
@@ -388,6 +390,7 @@ class MetaBuilder {
           // One a test imports is defined where the test imports it
           const recorded = own ? [item.span.start, item.item.span.start].find((at) => this.checkResult.references.has(at)) : undefined
           const index = this.addSymbol(name, 'func', this.writtenSignature(item.item.signature), this.findImportFuncOffset(item, name), undefined, name, recorded)
+          if (sym.decl.inline) this.symbols[index].inline = true
           if (this.inTest) this.testSymbols.set(item.item, index)
         }
       } else if (item.item.kind === 'ImportTypeFunc') {
@@ -508,6 +511,7 @@ class MetaBuilder {
         // at its declaration and at its calls, where the hint carries the
         // signature of the instance.
         const symbolIndex = this.addSymbol(decl.ident, 'func', this.writtenSignature(decl.signature), this.findFuncIdentOffset(decl))
+        if (decl.inline) this.symbols[symbolIndex].inline = true
         if (sym.decl === decl) this.genericSymbols.set(symbolIndex, decl)
         else if (this.inTest) this.testSymbols.set(this.checked(decl), symbolIndex)
         // What its parameters and the names in its body are depends on the
@@ -547,6 +551,7 @@ class MetaBuilder {
       // One whose signature names a type is shown as it is written, too
       const symbolIndex = refused ? this.addSymbol(decl.ident, 'func', this.writtenSignature(decl.signature), offset, undefined, known, recorded)
         : this.addShown(decl.ident, 'func', this.namesTypes(decl.signature) ? this.writtenSignature(decl.signature) : type, type, offset, known, recorded)
+      if (decl.inline) this.symbols[symbolIndex].inline = true
       if (this.inTest && (this.checkResult.funcSyms?.has(checked) || this.checkResult.refusedOwn?.has(checked))) this.testSymbols.set(checked, symbolIndex)
 
       // Collect params and locals (also adds hints for params/returns)
@@ -579,6 +584,8 @@ class MetaBuilder {
 
   private findFuncIdentOffset(decl: AST.FuncDecl): number {
     if (!decl.ident) return decl.span.start
+    // Where the parser saw it: a comment before it may say func too
+    if (decl.identSpan && decl.identSpan.start >= decl.span.start && decl.identSpan.end <= decl.span.end) return decl.identSpan.start
     return this.findKeywordIdentOffset(decl.span.start, decl.signature.span.start, 'func')
   }
 

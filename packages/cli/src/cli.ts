@@ -13,7 +13,7 @@ import { LineMap } from '@encantis/compiler/position'
 import { inCommentOrQuote } from '@encantis/compiler/comments'
 import { wholeName } from '@encantis/compiler/scan'
 import { createTestHost } from '@encantis/compiler/test-host'
-import { basename, join, resolve } from 'node:path'
+import { basename, join, relative, resolve } from 'node:path'
 import wabt from 'wabt'
 import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
 import { BINARYEN_VERSION, brotliSize, gzipSize, OptimizeError, type OptimizeMode, optimizeWasm, watToWasm } from './wasm'
@@ -728,7 +728,7 @@ switch (command) {
         totalFailed++
         continue
       }
-      const { wat, testExports, testTitles } = program
+      const { wat, testExports, testTitles, assertSites } = program
       if (testExports.length === 0) continue
 
       const w = await wabt()
@@ -746,7 +746,7 @@ switch (command) {
 
       const mod = await WebAssembly.compile(buffer)
       const source = entryMod?.source ?? ''
-      let failedOffset = -1
+      let failedOffset: number | null = null
       const host = createTestHost(mod, (offset) => { failedOffset = offset }, undefined, buffer)
       // A module that does not start (it does not instantiate) runs none of
       // its tests.
@@ -765,7 +765,7 @@ switch (command) {
         const title = testTitles[t]
         const fn = instance.exports[name] as Function
         try {
-          failedOffset = -1
+          failedOffset = null
           fn()
           totalPassed++
           allResults.push({ file: testFile, name: title, pass: true })
@@ -773,15 +773,19 @@ switch (command) {
         } catch (e: any) {
           totalFailed++
           let detail = ''
-          if (failedOffset >= 0) {
-            const loc = offsetToLineCol(source, failedOffset)
-            const line = source.split('\n')[loc.line - 1]?.trim() ?? ''
-            detail = `\n         ${testFile}:${loc.line}: ${line}`
+          if (failedOffset !== null) {
+            // An assert of another module's inline function is one of the
+            // build's list, by -(its place + 1)
+            const site = failedOffset < 0 ? assertSites[-failedOffset - 1] : undefined
+            const text = site ? load.modules.get(site.path)?.source ?? '' : source
+            const loc = offsetToLineCol(text, site ? site.offset : failedOffset)
+            const line = text.split('\n')[loc.line - 1]?.trim() ?? ''
+            detail = `\n         ${site ? relative(process.cwd(), site.path) : testFile}:${loc.line}: ${line}`
           } else {
             // A trap: what the engine says of it
             detail = `\n         ${trapMessage(e)}`
           }
-          allResults.push({ file: testFile, name: title, pass: false, error: failedOffset >= 0 ? e.message : trapMessage(e) })
+          allResults.push({ file: testFile, name: title, pass: false, error: failedOffset !== null ? e.message : trapMessage(e) })
           console.log(`  FAIL: ${title}${detail}`)
         }
       }

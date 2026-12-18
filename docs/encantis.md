@@ -342,7 +342,7 @@ A reserved word cannot name a variable, parameter, function or field. For exampl
 | Kind | Keywords |
 |------|----------|
 | Control flow | `if` `elif` `else` `while` `for` `in` `loop` `do` `break` `continue` `return` `when` `defer` |
-| Declarations | `func` `let` `global` `def` `data` `type` `enum` `extern` `import` `export` `memory` `comptime` |
+| Declarations | `func` `inline` `let` `global` `def` `data` `type` `enum` `extern` `import` `export` `memory` `comptime` |
 | Removed, still reserved | `match` `set` |
 | Values and operators | `true` `false` `mut` `as` `to` `asbits` `within` `sizeof` |
 
@@ -6236,7 +6236,7 @@ test "expression and block bodies" {
 
 <!-- spec:end -->
 
-Each function is one wasm function. A parameter is one wasm parameter for each wasm value of its type (a struct one for each field, a slice its pointer and its length), the results are the function's wasm results (several where there are several). A call by name is a wasm `call`. Every function of the module is in the output, whether anything calls it or not; a generic function is there as its instances ([8.4](#84-instances)). `divmod` above is:
+Each function is one wasm function. A parameter is one wasm parameter for each wasm value of its type (a struct one for each field, a slice its pointer and its length), the results are the function's wasm results (several where there are several). A call by name is a wasm `call`. Every function of the module is in the output, whether anything calls it or not; a generic function is there as its instances ([8.4](#84-instances)), and an inline function as its body at each call ([3.5](#35-inlining)). `divmod` above is:
 
 ```wat
 (func $divmod (param $a i32) (param $b i32) (result i32 i32)
@@ -7602,31 +7602,163 @@ cannot take sizeof of Handler: it holds a func(i32) -> i32, and a function has n
 
 ### 3.5 Inlining
 
-A function is compiled once, and each call of it is a wasm `call`: the compiler puts no function's body in at its calls. There is no `inline` keyword, so `inline` before `func` is a syntax error, and `inline` is a name like any other.
+`inline func` declares an inline function: each call of it compiles to its body, put in where the call is, with no `call`. It is for a hot path that would otherwise copy a function's body by hand. The cost is the body's bytes at every call, where an ordinary function has them once.
+
+- **A call, compiled in place.** An inline function is checked once, where it is declared, as any function is: an error in its body is said there, whatever calls it, and each call of it is checked as a call. Compiled, a call is the body with no `call`, and nothing else differs.
+- **Arguments.** Each argument is evaluated once, in order, into the local of its parameter, as for a call: an argument is never evaluated twice or not at all, and the body sees only its parameters and the module's names, never the caller's variables.
+- **Results.** A `return` ends the body put in, with its value. The body's last statement, and an `=>` body, give their value where they stand. Any other `return` leaves a `block` around the body, with the function's results: `(block $__inline_f_N (result …) …)` and a `br` to it.
+- **One expression.** A call put in is one expression of its results, as a call is: the arguments set, the body's statements and its values. Where nothing branches out of it, that grouping is no instruction: the output has the instructions side by side, as the same code written by hand has, and no `block`. A `block` is there only for a `return` before the end.
+- **Control flow.** Named results, `defer`, `do` and `break`, and loops work in the body as in any function. A `break` or `continue` in the body goes to a loop or `do` of the body: the caller's are not seen there, as from any function. One thing can differ from a call: in an assignment of several parts, `(a, b) = (x, f())`, where a later part traps or leaves (a `return` or a `break` in a value), whether the parts before it are already assigned is not fixed ([4.5](#45-assignment-and-compound-assignment)), and putting `f` in can change which of them are, since the compiler then sees that `f` reads none of them and assigns each part as it is computed.
+- **Generics, methods, functions given.** An inline generic is checked once, as generics are ([8.3](#83-requirements)), and a call of one is the body of its instance put in ([8.4](#84-instances)): whether its type arguments are written or inferred, and with value parameters and comptime function parameters. A method call `x.f(a)` of an inline `f`, and a call in an instance of an inline function given for a comptime function parameter, are put in the same way. An inline function or generic another module exports is put in at the calls of the module that imports it ([8.8](#88-generics-across-modules)).
+- **No recursion.** An inline function that calls itself, directly or through other inline functions, of its module or another, is refused where it is declared: `inline 'f' calls itself through 'g'`. This is decided from the calls as they are compiled: a call of a generic is a call of its instance, and a call of a comptime function parameter is a call of the function that instance was given, the one of the module that declares it, however it was given (written, or carried by an argument's type). So an inline function given to an inline function that calls that parameter calls it, and one given to a parameter nothing calls does not. A generic is also refused for the inline functions it names, so one nothing instantiates is refused too. An inline function may call ordinary functions, and they may call it.
+- **What is emitted.** An inline function emits no function: its calls hold its body, and an instance that is only put in emits nothing either. `export inline func` exports a function, since the host calls one, and calls inside the module are still put in. An inline function nothing calls emits nothing at all: no function, no function declared in its body, none of its literals in the data, and no instance of a generic that only its body calls.
+- **Where.** An inline function is declared at module level. `inline` on a function in a body is `an inline function is declared at module level, not inside a function`, and on one in a test `…, not inside a test`.
+
+In the output, the parameters and variables of the body are locals of the caller, named after the function, the variable and the call (`$__clamp_x_175`, with the call's place in the source), so that two calls never share one. They are declared with the caller's own, where a `let` written at the call would be, so that the locals of a type lie together as they would by hand. The release build ([Tools](#tools)) optimizes the caller with the body in it, as it optimizes any code there; binaryen takes no body back out into a function of its own.
 
 <!-- spec:begin compile -->
 
 ```ents
-inline func round32(acc: u32, lane: u32) -> u32 => acc + lane
+// x, kept between lo and hi
+inline func clamp(x: i32, lo: i32, hi: i32) -> i32 {
+  return lo when x < lo
+  return hi when x > hi
+  return x
+}
+
+func level(raw: i32) -> i32 => clamp(raw / 4, 0, 255)
+
+test "a call of an inline function is its body" {
+  assert level(-8) == 0
+  assert level(400) == 100
+  assert level(2000) == 255
+}
 ```
 
-```errors
-Expected end of input
+```wat
+(func $level (param $raw i32) (result i32)
+  (local $__clamp_x_175 i32)
+  (local $__clamp_lo_175 i32)
+  (local $__clamp_hi_175 i32)
+  ;; the call put in, a block that a return before the last leaves
+  (block $__inline_clamp_175 (result i32)
+    ;; each argument into its parameter's local
+    (local.set $__clamp_x_175 (i32.div_s (local.get $raw) (i32.const 4)))
+    (local.set $__clamp_lo_175 (i32.const 0))
+    (local.set $__clamp_hi_175 (i32.const 255))
+    (if (i32.lt_s (local.get $__clamp_x_175) (local.get $__clamp_lo_175))
+      (then (local.get $__clamp_lo_175) (br $__inline_clamp_175)))
+    (if (i32.gt_s (local.get $__clamp_x_175) (local.get $__clamp_hi_175))
+      (then (local.get $__clamp_hi_175) (br $__inline_clamp_175)))
+    (local.get $__clamp_x_175)
+  )
+)
 ```
 
 <!-- spec:end -->
 
-What is put in at each use is a `def`, which differs from a function in what it is:
+A call of an inline function, a generic one included, compiles to the wasm of its body written out where the call is, each parameter a `let` of its argument:
 
-| | `def` | `func` |
-|---|---|---|
-| What it is | a constant: one value | a function: parameters and a body |
-| Checked | at each use, in the type the use wants | once, as any function |
-| Arguments | none | each evaluated once |
-| Locals and control flow | no | yes |
-| In the output | its value, at each use | a function, called with `call` |
+<!-- spec:begin compile -->
 
-A value known when the program is compiled is a `def`; anything that computes from arguments is a function.
+```ents
+global total: u32 = 0
+
+inline func square(x: i32) -> i32 => x * x
+inline func add(n: u32) { total += n }
+inline func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+inline func twice(comptime f: (u32) -> u32, x: u32) -> u32 => f(f(x))
+inline func inc(n: u32) -> u32 => n + 1
+inline func times(comptime k: u32, x: u32) -> u32 => x * k
+
+export func f(a: i32) -> i32 {
+  return square(a + 1)
+}
+export func g(a: u32, b: u32) {
+  add(a)
+  add(b * 2)
+}
+export func h(x: u32, y: u32) -> u32 {
+  return larger(x, y)
+}
+export func k(x: f64) -> f64 {
+  return larger(f64, x, 0.0)
+}
+export func m(y: u32) -> u32 {
+  return twice(inc, y)
+}
+export func t(y: u32) -> u32 {
+  return y.times(3)
+}
+```
+
+```ents same-wasm
+global total: u32 = 0
+
+export func f(a: i32) -> i32 {
+  let x = a + 1
+  return x * x
+}
+export func g(a: u32, b: u32) {
+  let n = a
+  total += n
+  let n2 = b * 2
+  total += n2
+}
+export func h(x: u32, y: u32) -> u32 {
+  let a = x
+  let b = y
+  return if a > b { a } else { b }
+}
+export func k(x: f64) -> f64 {
+  let a = x
+  let b = 0.0
+  return if a > b { a } else { b }
+}
+export func m(y: u32) -> u32 {
+  let x = y
+  let n = x
+  let n2 = n + 1
+  return n2 + 1
+}
+export func t(y: u32) -> u32 {
+  let x = y
+  return x * 3
+}
+```
+
+An inline function that calls itself would be put in without end, and is refused; one in a body is too:
+
+```ents
+inline func countdown(n: u32) -> u32 => if n == 0 { 0 } else { countdown(n - 1) }
+inline func even(n: u32) -> bool => if n == 0 { true } else { odd(n - 1) }
+inline func odd(n: u32) -> bool => if n == 0 { false } else { even(n - 1) }
+
+func outer(x: u32) -> u32 {
+  inline func helper(y: u32) -> u32 => y + 1
+  return helper(x)
+}
+```
+
+```errors
+an inline function is declared at module level, not inside a function
+inline 'countdown' calls itself
+inline 'even' calls itself through 'odd'
+```
+
+<!-- spec:end -->
+
+An inline function differs from a `def`, which is a constant, and from an ordinary function, which is called:
+
+| | `def` | `func` | `inline func` |
+|---|---|---|---|
+| What it is | a constant: one value | a function: parameters and a body | a function: parameters and a body |
+| Checked | at each use, in the type the use wants | once, as any function | once, as any function |
+| Arguments | none | each evaluated once | each evaluated once |
+| Locals and control flow | no | yes | yes |
+| In the output | its value, at each use | a function, called with `call` | its body, at each call |
+
+A value known when the program is compiled is a `def`; anything that computes from arguments is a function, and an inline one where a call costs more than the bytes of its body at each call.
 
 ---
 
@@ -12589,7 +12721,7 @@ type arguments grow without end while instantiating 'nest'
 
 Instances that agree are listed together, and past twelve instances the rest are counted. A generic nothing instantiates has no instance to go by: a call in its body counts as a use of the function of its name, only what is written there (a parameter's type, in terms of the type parameters) is shown, and its type parameters and comptime function parameters are found where they are used. A type parameter shows its class, `T: int`, wherever it is shown.
 
-What "zero cost" does not promise: no inlining (a generic `larger` is a call where the builtin `max` is an inline `select`), and no merging of instances that happen to compile to the same bytes (`swap` for `u32` and for `i32` are two functions, as two hand-written functions would be).
+What "zero cost" does not promise: no inlining unless asked for (a generic `larger` is a call where the builtin `max` is an inline `select`; `inline func larger` puts its body in at each call, [3.5](#35-inlining)), and no merging of instances that happen to compile to the same bytes (`swap` for `u32` and for `i32` are two functions, as two hand-written functions would be).
 
 **Exporting.** `export func larger(comptime T: ord, ...)` is accepted and emits nothing: there is no single function to give the host. It makes the generic importable by other source modules ([8.8](#88-generics-across-modules)). To export an instance, export a function that calls it:
 

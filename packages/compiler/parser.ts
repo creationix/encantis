@@ -281,13 +281,13 @@ const FN_DECL = /(^|[{;(,])\s*\bfn(\(|\s+[A-Za-z_]\w*\()/g
 // A function named fn, which P4 leaves alone
 const DECLARES_FN = /(^|\W)func\s+fn\s*\(/
 // `export` before a function, with or without its name (P6)
-const EXPORT_FUNC = /^export(\s+"(?:[^"\\\n]|\\.)*")?\s+func(?!\w)/
+const EXPORT_FUNC = /^export(\s+"(?:[^"\\\n]|\\.)*")?\s+(inline\s+)?func(?!\w)/
 // A keyword that starts a declaration, which the missing-} rule looks for at
 // the start of the line where the error is
-const DECLARATION_START = /^(func|export|import|global|type|def|data|memory|enum|test)(?!\w)/
+const DECLARATION_START = /^(func|inline|export|import|global|type|def|data|memory|enum|test)(?!\w)/
 // What a line inside an open body starts with, at its first character, that
 // the missing-} rule takes as a function of the module
-const FUNCTION_START = /^(func|export)(?!\w)/
+const FUNCTION_START = /^(func|inline|export)(?!\w)/
 
 // Where a syntax error at `pos` comes from a body that is not closed (the
 // reference's rule 0 of the syntax errors for function syntax): `pos` is at
@@ -370,7 +370,7 @@ function missingValue(source: string, pos: number): { sentence: string; at: numb
 }
 
 // The words that are no names (the grammar's keyword rule)
-const KEYWORD_LIST = 'if|elif|else|while|for|in|loop|do|match|break|continue|return|when|defer|func|let|set|global|data|def|type|enum|import|export|memory|mut|extern|as|to|asbits|within|true|false|none|sizeof|comptime'
+const KEYWORD_LIST = 'if|elif|else|while|for|in|loop|do|match|break|continue|return|when|defer|func|let|set|global|data|def|type|enum|import|export|memory|inline|mut|extern|as|to|asbits|within|true|false|none|sizeof|comptime'
 const KEYWORDS = new RegExp(`^(${KEYWORD_LIST})(?!\\w)`)
 const KEYWORD = new RegExp(`^(${KEYWORD_LIST})$`)
 // The classes a type parameter can have, which a capitalised word after

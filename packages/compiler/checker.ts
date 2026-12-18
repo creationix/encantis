@@ -119,8 +119,10 @@ export type Symbol =
   // function (ComptimeValue). `host`: imported from the host, whose
   // results come in from outside the module.
   // `nested`: a function declared in a body (reference 3.4). `sets`: what a
-  // call of it captures and writes (N13).
-  | { kind: 'func'; type: ResolvedType & { kind: 'func' }; alias?: string; host?: true; nested?: NestedFunc; sets?: CaptureSets; shown?: string }
+  // call of it captures and writes (N13). `inline`: declared `inline func`,
+  // each call of it compiled as its body put in at the call (3.5), here or
+  // in a module that imports it.
+  | { kind: 'func'; type: ResolvedType & { kind: 'func' }; alias?: string; host?: true; nested?: NestedFunc; sets?: CaptureSets; shown?: string; inline?: true }
   // `fromHost`: imported from the host, which gives its value once: an
   // immutable wasm global, read-only here
   | { kind: 'global'; type: ResolvedType; fromHost?: true }
@@ -185,7 +187,9 @@ export interface Instance {
   // with the instances that one asks for (see untestedInstances). `program`:
   // the code of a module the build without tests has, which is not one that
   // only tests import (see modulesWithoutTests), asked for it.
-  askedBy: { module: boolean; program: boolean; tests: Set<string> }
+  // `inline`: the inline functions whose bodies asked for it, which is asked
+  // for where one of them is put in (3.5)
+  askedBy: { module: boolean; program: boolean; tests: Set<string>; inline: Set<AST.FuncDecl> }
   // A look at a generic nothing instantiates (probeGenerics): in no list,
   // asking for no instance, its errors taken back
   probe?: true
@@ -650,7 +654,7 @@ export interface InstanceInfo {
   args: ComptimeValue[]
   // Who asked for it outside an instance's body, and the instances its body
   // asks for, of this module or another (see Instance)
-  askedBy: { readonly module: boolean; readonly program: boolean; readonly tests: ReadonlySet<string> }
+  askedBy: { readonly module: boolean; readonly program: boolean; readonly tests: ReadonlySet<string>; readonly inline: ReadonlySet<AST.FuncDecl> }
   readonly requests: readonly InstanceInfo[]
 }
 
@@ -785,6 +789,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
   ctx.finishRangeHints()
   ctx.refuseMutCells(module)
   ctx.refuseIdleMut()
+  ctx.refuseInlineCycles(module)
   // Warn on unused symbols (dead code)
   const warnings = [...ctx.warnings]
   const exportedNames = new Set<string>()
@@ -1439,6 +1444,58 @@ class CheckContext {
     walk(module.decls)
   }
 
+  // The inline functions already said to call themselves (refuseInlineCycles)
+  private readonly inlineCycles = new Set<AST.FuncDecl>()
+
+  // An inline function's calls are its body put in (3.5): one that calls
+  // itself, directly or through other inline functions, of this module or
+  // another, would never end. Decided from the calls the checker recorded,
+  // which are what codegen puts in (inlineCallsOf): the instances a body
+  // calls, with the functions each was given. A generic is also walked as
+  // it is written, by the names it calls, so that one nothing instantiates
+  // is refused too. Said once for each such cycle, at the first call of it
+  // in the body of the module's first function on it. Asked again when the
+  // module is finalized again, it says nothing twice.
+  refuseInlineCycles(module: AST.Module): void {
+    const bodies = new Map<CheckContext, Map<string, InlineBody>>()
+    const bodiesOf = (ctx: CheckContext) => {
+      const known = bodies.get(ctx) ?? inlineBodies(ctx)
+      bodies.set(ctx, known)
+      return known
+    }
+    const calls = new Map<AST.FuncDecl, InlineCall[]>()
+    const callsOf = (body: InlineBody) => {
+      const known = calls.get(body.decl) ?? inlineCallsOf(body, bodiesOf)
+      calls.set(body.decl, known)
+      return known
+    }
+    for (const d of module.decls) {
+      const decl = d.kind === 'FuncDecl' ? d : d.kind === 'ExportDecl' && d.item.kind === 'FuncDecl' ? d.item : null
+      if (!decl?.inline || !decl.ident || this.inlineCycles.has(decl)) continue
+      // The shortest way from the function back to itself
+      const from = new Map<AST.FuncDecl, { prev: AST.FuncDecl; step: InlineCall }>()
+      const queue: InlineBody[] = [{ decl, of: decl, owner: this, written: isGenericDecl(decl) }]
+      let found = false
+      for (let i = 0; i < queue.length && !found; i++) {
+        for (const step of callsOf(queue[i])) {
+          if (from.has(step.decl)) continue
+          from.set(step.decl, { prev: queue[i].decl, step })
+          if (step.decl === decl) {
+            found = true
+            break
+          }
+          queue.push(step)
+        }
+      }
+      if (!found) continue
+      const steps: InlineCall[] = []
+      for (let at = from.get(decl); at; at = at.prev === decl ? undefined : from.get(at.prev)) steps.unshift(at.step)
+      for (const step of steps) if (step.owner === this && step.decl === step.of) this.inlineCycles.add(step.decl)
+      const said = steps.slice(0, -1).map((step) => `'${step.of.ident}'`)
+      this.errors.push({ offset: steps[0].at, message: `inline '${decl.ident}' calls itself${said.length > 0 ? ` through ${said.join(', ')}` : ''}: its body would be put in at its own calls without end; declare it without inline` })
+    }
+  }
+
   // The value of each `data`, which is laid out whatever it is (mut 5 too)
   readonly dataValues = new Set<AST.Expr>()
   private readonly mutRefused = new Set<AST.Expr>()
@@ -2030,7 +2087,7 @@ class CheckContext {
   firstDeclared(offset: number, file?: string): string {
     let at = offset % INSTANCE_STRIDE
     if (!this.source) return file ? ` (first declared in ${file})` : ''
-    const keywords = /^(?:(?:export|func|def|data|global|memory)\s+)+/.exec(this.source.slice(at, at + 64))
+    const keywords = /^(?:(?:export|inline|func|def|data|global|memory)\s+)+/.exec(this.source.slice(at, at + 64))
     if (keywords && /^[A-Za-z_]/.test(this.source.slice(at + keywords[0].length))) at += keywords[0].length
     return ` (first declared at ${file ? `${file}:` : ''}${lineAndColumn(this.source, at)})`
   }
@@ -2113,7 +2170,7 @@ class CheckContext {
               break
             }
             const type = this.writtenAsExported(item, decl.module, exported.type, () => this.resolveSignature(signature))
-            this.declareFunc(item.item, name, { kind: 'func', type }, inTest, `${from}:${item.name}`)
+            this.declareFunc(item.item, name, { kind: 'func', type, ...(exported.inline ? { inline: true as const } : {}) }, inTest, `${from}:${item.name}`)
           } else {
             const sig = this.resolveSignature(item.item.signature)
             const sym: Symbol = isSource ? { kind: 'func', type: sig } : { kind: 'func', type: sig, host: true }
@@ -2516,7 +2573,7 @@ class CheckContext {
     if (this.takenByGeneric(decl.ident, decl.span.start) || this.takenByAnother(decl.ident, decl.span.start, 'func')) return
     for (const { at, message } of this.signatureNameErrors(decl)) this.error(at, message)
     const sig = this.resolveSignature(decl.signature)
-    this.declareFunc(decl, decl.ident, { kind: 'func', type: sig }, false)
+    this.declareFunc(decl, decl.ident, { kind: 'func', type: sig, ...(decl.inline ? { inline: true as const } : {}) }, false)
   }
 
   // A test's function or import refused its name has a type of its own all
@@ -2790,7 +2847,7 @@ class CheckContext {
   // and any comment among them (see firstDeclared)
   private nameAt(offset: number): number {
     if (!this.source) return offset
-    const keywords = /(?:(?:export|func|def|data|global|memory)(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)+)+/y
+    const keywords = /(?:(?:export|inline|func|def|data|global|memory)(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)+)+/y
     keywords.lastIndex = offset
     const found = keywords.exec(this.source)
     return found && /[A-Za-z_]/.test(this.source[offset + found[0].length] ?? '') ? offset + found[0].length : offset
@@ -12073,7 +12130,7 @@ class CheckContext {
       chain,
       owner,
       requests: [],
-      askedBy: { module: false, program: false, tests: new Set() },
+      askedBy: { module: false, program: false, tests: new Set(), inline: new Set() },
     }
     requester?.requests.push(inst)
     if (!requester) {
@@ -12169,9 +12226,13 @@ class CheckContext {
   }
 
   // An instance asked for by this module's code, outside an instance's
-  // body: by a test of it, or by the module's own code
+  // body: by a test of it, by the body of an inline function, which is code
+  // only where it is put in, or by the module's own code
   private askedFor(inst: Instance): void {
+    let outer = this.frame
+    while (outer?.parent) outer = outer.parent
     if (this.openTests.length > 0) inst.askedBy.tests.add(this.filePath ?? '')
+    else if (outer?.owner.kind === 'FuncDecl' && outer.owner.inline) inst.askedBy.inline.add(outer.owner)
     else {
       inst.askedBy.module = true
       if (this.inProgram) inst.askedBy.program = true
@@ -12396,7 +12457,7 @@ class CheckContext {
       chain: { size: 1, keySize: 0, stopped: false },
       owner: this,
       requests: [],
-      askedBy: { module: false, program: false, tests: new Set() },
+      askedBy: { module: false, program: false, tests: new Set(), inline: new Set() },
       probe: true,
     }
     const prev = this.currentInstance
@@ -12829,7 +12890,7 @@ class CheckContext {
     // Where the parser saw the name, at the instance's offsets in an instance
     if (decl.ident && decl.identSpan) return shift + (decl.identSpan.start % INSTANCE_STRIDE)
     if (source && decl.ident) {
-      const found = /^func\s+/.exec(source.slice(base, base + 200))
+      const found = /^(?:inline\s+)?func\s+/.exec(source.slice(base, base + 200))
       if (found && source.startsWith(decl.ident, base + found[0].length)) return shift + base + found[0].length
     }
     return decl.ident ? Math.max(decl.span.start, decl.signature.span.start - decl.ident.length) : decl.span.start
@@ -13072,6 +13133,9 @@ class CheckContext {
       if (!this.lookup(decl.ident)) this.currentScope.symbols.set(decl.ident, { kind: 'typefunc', decl, owner: this, cache: new Map(), valid: false })
       return
     }
+    // Calls are put in where they stand only of a function of the module:
+    // one in a body is compiled as any nested function is (3.5).
+    if (decl.inline) this.error(decl.span.start, `an inline function is declared at module level, not inside ${where}`)
     if (isGenericDecl(decl)) {
       this.error(decl.span.start, `a generic function is declared at module level, not inside ${where}`)
       if (decl.ident && !this.lookup(decl.ident)) this.currentScope.symbols.set(decl.ident, { kind: 'generic', decl, owner: this, instances: new Map(), valid: false })
@@ -17009,4 +17073,105 @@ function bareLiteral(expr: AST.Expr): AST.Expr {
   let e = ungrouped(expr)
   while (e.kind === 'AnnotationExpr') e = ungrouped(e.expr)
   return e
+}
+
+// A body an inline function's call puts in (refuseInlineCycles): a function
+// as declared, an instance of a generic (`decl` its copy, `of` the generic),
+// or a generic as it is written, which stands for the calls every instance
+// of it makes (`written`). `owner` is the module it is checked in.
+interface InlineBody {
+  decl: AST.FuncDecl
+  of: AST.FuncDecl
+  owner: CheckContext
+  written: boolean
+}
+
+// A call a body makes of an inline function, and where: in an instance, at
+// the generic's own offset
+interface InlineCall extends InlineBody {
+  at: number
+}
+
+// A module's inline functions and the instances of its inline generics, by
+// the name the module calls each by
+function inlineBodies(ctx: CheckContext): Map<string, InlineBody> {
+  const bodies = new Map<string, InlineBody>()
+  for (const fn of ctx.funcSyms.keys()) {
+    if (fn.kind !== 'FuncDecl' || !fn.inline || !fn.ident) continue
+    const name = ctx.funcNames.get(fn) ?? fn.ident
+    const sym = ctx.moduleScope.symbols.get(name)
+    if (sym?.kind === 'func' && sym === ctx.funcSyms.get(fn)) bodies.set(name, { decl: fn, of: fn, owner: ctx, written: false })
+  }
+  for (const inst of ctx.instances) {
+    if (inst.of.inline && !inst.probe) bodies.set(inst.name, { decl: inst.decl, of: inst.of, owner: ctx, written: false })
+  }
+  return bodies
+}
+
+// The inline functions a body calls: what would be put in at its calls. In
+// a function or an instance each call is the one the checker recorded
+// (CheckContext.calls): the instance a call of a generic is of, the call a
+// method call stands for, the function an instance was given for a comptime
+// function parameter, each in the module it is declared in (originOf). So
+// this is what codegen puts in, and nothing else. A generic as written has
+// no such record: there a call is of the inline function or generic of its
+// name, and a call of a function parameter of none, which each instance
+// says.
+function inlineCallsOf(body: InlineBody, bodiesOf: (ctx: CheckContext) => Map<string, InlineBody>): InlineCall[] {
+  const { decl, owner, written } = body
+  const fields = decl.signature.input.kind === 'CompositeType' ? decl.signature.input.fields : []
+  // What a name of the body is that is no function of the module: a
+  // parameter, or a function the body declares, a function of its own
+  const hidden = new Set(fields.flatMap((f) => (f.ident ? [f.ident] : [])))
+  const findNested = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const n of node) findNested(n)
+      return
+    }
+    if (!node || typeof node !== 'object') return
+    if ((node as { kind?: unknown }).kind === 'FuncDecl' && (node as AST.FuncDecl).ident) hidden.add((node as AST.FuncDecl).ident as string)
+    for (const [key, value] of Object.entries(node)) if (key !== 'span' && typeof value === 'object') findNested(value)
+  }
+  findNested(decl.body)
+  const named = (name: string): InlineBody | null => {
+    const sym = written ? owner.moduleScope.symbols.get(name) : undefined
+    if (sym?.kind === 'generic') return sym.decl.inline && !sym.signatureOnly ? { decl: sym.decl, of: sym.decl, owner: sym.owner, written: true } : null
+    const origin = owner.originOf(name)
+    return bodiesOf(origin.ctx).get(origin.name) ?? null
+  }
+  const calls: InlineCall[] = []
+  const seen = new Set<object>()
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const n of node) walk(n)
+      return
+    }
+    if (!node || typeof node !== 'object' || seen.has(node)) return
+    seen.add(node)
+    const kind = (node as { kind?: unknown }).kind
+    if (kind === 'FuncDecl' || kind === 'TypeFuncDecl') return
+    if (kind === 'CallExpr') {
+      const call = node as AST.CallExpr
+      let made: AST.CallExpr | AST.TupleExpr = call
+      if (!written) {
+        for (let next = owner.calls.get(call); next && !seen.has(next); next = next.kind === 'CallExpr' ? owner.calls.get(next) : undefined) {
+          seen.add(next)
+          made = next
+        }
+      }
+      if (made.kind === 'CallExpr') {
+        // As written, a method call x.f(a) is f(x, a): a call is no
+        // member's, as a field holds no function
+        const callee = made.callee
+        const name = callee.kind === 'IdentExpr' ? callee.name : written && callee.kind === 'MemberExpr' && callee.member.kind === 'field' ? callee.member.name : null
+        const other = written ? false : owner.nestedCalls.has(made) || owner.types.has(typeKey(made.span.start, 'BuiltinCall'))
+        const to = name === null || other || hidden.has(name) ? null : named(name)
+        if (to) calls.push({ ...to, at: call.span.start % INSTANCE_STRIDE })
+      }
+      node = made
+    }
+    for (const [key, value] of Object.entries(node as object)) if (key !== 'span' && typeof value === 'object') walk(value)
+  }
+  walk(decl.body)
+  return calls
 }
