@@ -3083,7 +3083,7 @@ func f() {
     ])
   })
 
-  test('each importer reports a mismatch once and checks calls against its written signature', () => {
+  test('each import reports a mismatch and checks calls against its written signature (#595)', () => {
     const files = [
       ['lib', 'export func alloc(n: u32) -> (p: u64) => n'],
       ['a', 'import "./lib" "alloc" func alloc(n: u32) -> u32\nexport func a() -> u32 => alloc(1) + alloc(2)'],
@@ -3102,6 +3102,7 @@ func f() -> i32 => alloc(-1)`],
     expect(program.results.get(path('a'))!.errors).toEqual([mismatch])
     expect(program.results.get(path('b'))!.errors).toEqual([
       mismatch,
+      { offset: files[2][1].lastIndexOf('"alloc"'), message: "import 'alloc' of './lib' writes func(size: u32) -> u32, but the module exports func(n: u32) -> (p: u64)" },
       { offset: files[2][1].indexOf('alloc(1, 2, 3)'), message: "'alloc' expected 1 argument, got 3" },
     ])
     expect(program.results.get(path('main'))!.errors).toEqual([

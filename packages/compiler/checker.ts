@@ -1557,8 +1557,6 @@ class CheckContext {
   // with: an import with no local name that is no identifier (%name, see
   // callableName)
   funcNames = new Map<AST.FuncDecl | AST.ImportFunc, string>()
-  // Report each wrong signature of an export once in this file.
-  private mismatches = new WeakMap<FuncRT, Set<string>>()
   // The declarations refused for repeating a function of their name
   repeated = new Set<AST.FuncDecl | AST.ImportFunc>()
   // Where a function imported from another source module comes from, by the
@@ -2194,13 +2192,7 @@ class CheckContext {
       return f.kind === 'func' ? func(f.params.map((p) => ({ ...p, name: null })), f.returns.map((r) => ({ ...r, name: null }))) : t
     }
     if (typeEquals(unnamed(written), unnamed(exported))) return exported
-    if (exported.kind === 'func') {
-      const seen = this.mismatches.get(exported) ?? new Set<string>()
-      const key = canonicalKey(written)
-      if (seen.has(key)) return written
-      seen.add(key)
-      this.mismatches.set(exported, seen)
-    }
+    // Each import that writes it is a site of its own (#595)
     this.error(item.span.start, `import '${item.name}' of '${module}' writes ${typeToString(written)}, but the module exports ${typeToString(exported)}`)
     return written
   }
