@@ -5346,3 +5346,28 @@ describe('conversions left from the review of #598 (#600)', () => {
     expect(f('func g(p: *u8) -> f32 => p to f32')).toEqual(['cannot cast *u8 to f32: an address is no float — cast through u32, (p as u32) to f32'])
   })
 })
+
+describe('assert narrows as if !c { trap } does (#581)', () => {
+  const errs = (src: string) => typecheck(parse(src).module!, { source: src }).errors.map(e => e.message)
+  const module = (body: string) => `export memory\ndata xs = mut [0:u32; 6]\n${body}`
+
+  test('a range after it', () => {
+    expect(errs(module('func f(k: u32) -> u32#6 {\n  assert k < 6\n  return k\n}'))).toEqual([])
+    expect(errs(module('func f(i: u32) {\n  assert i < 6\n  xs[i] = 1\n}'))).toEqual([])
+    expect(errs(module('func f(i: u32, j: u32) -> u32 {\n  assert i < 6 && j < 2\n  return xs[i]\n}'))).toEqual([])
+    expect(errs(module('func f(i: u32) -> u32 {\n  assert !(i >= 6)\n  return xs[i]\n}'))).toEqual([])
+  })
+
+  test('only what holds, up to an assignment', () => {
+    const index = "runtime index on *mut [6]u32 requires 'if let' or '??' (no optional type for u32)"
+    expect(errs(module('func f(i: u32, c: bool) -> u32 {\n  assert i < 6 || c\n  return xs[i]\n}'))).toEqual([index])
+    expect(errs(module('func f(i: u32) -> u32 {\n  assert i < 6\n  i += 1\n  return xs[i]\n}'))).toEqual([index])
+    expect(errs(module('func f(i: u32) -> u32 {\n  assert i < 7\n  return xs[i]\n}'))).toEqual(['index type u32#7 may exceed *mut [6]u32 bounds (max index 6 >= 6) — narrow the index range to fit'])
+  })
+
+  test('assert false ends a path', () => {
+    expect(errs(module('func f(k: u32) -> u32#6 {\n  if k >= 6 { assert false }\n  return k\n}'))).toEqual([])
+    expect(errs(module('func f(n: u32) -> *u8 {\n  assert false\n}'))).toEqual([])
+    expect(errs(module('func f(c: bool) -> u32 {\n  let x: u32\n  if c { x = 1 } else { assert false }\n  return x\n}'))).toEqual([])
+  })
+})

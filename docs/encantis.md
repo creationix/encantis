@@ -1676,8 +1676,8 @@ cannot assign u32#257 to u8
 **Narrowing.** A `let` of a ranged value narrows the variable it declares to that range (**Assigning**, above), and comparing an unsigned variable (a parameter, a `let`, a loop's variable or an `if let` binding) with a constant — a literal, a `def` (typed or not), a value parameter, `sizeof(T)`, the `.len` of a `*[N]T`, or arithmetic on these — narrows its range wherever the comparison is known to hold. Any of the six comparisons narrows, with the constant on either side: where they hold, `x < 12`, `x <= 11`, `12 > x` and `11 >= x` each make `x` a `u32#12`, and `x == 3` makes it a `u32#4`; `x >= 12`, `x > 11` and `x != 3` narrow where they are false. A condition is known to hold, or to be false, in these places and in the blocks nested in them, loop bodies too:
 
 - inside an `if` or `elif` branch (it holds), and in the later `elif` and `else` branches (the earlier conditions are false), also in an `if` with `if let` or `elif let` branches, whose values are no conditions and narrow nothing;
-- in the rest of a block after `return ... when c`, `break when c` or `continue when c` (`c` is false);
-- in the rest of a block after an `if`, where it holds in every branch of the `if` that can reach its end. A branch that always exits (its last statement is a `return`, `break` or `continue` with no `when`) reaches no end. One that does knows its own condition and the earlier ones' being false, and an `if` with no `else` also ends where all its conditions are false. So `c` is false after `if c { return 0 }`, `x` is a `u32#12` after `if x < 12 { ... } else { return 0 }`, and after `if x < 4 { ... } elif x < 8 { ... } else { return 0 }` it is a `u32#8`, the wider of the two that end. A branch of an `if let` or `elif let` that can reach the end narrows nothing after the `if`;
+- in the rest of a block after `return ... when c`, `break when c` or `continue when c` (`c` is false), and after `assert c` (`c` holds): an `assert` is `if !c { unreachable }`, so `assert i < 6` makes `i` a `u32#6` for what follows, with the same wasm;
+- in the rest of a block after an `if`, where it holds in every branch of the `if` that can reach its end. A branch that always exits (its last statement is a `return`, `break` or `continue` with no `when`, or a trap: `unreachable` or `assert false`) reaches no end. One that does knows its own condition and the earlier ones' being false, and an `if` with no `else` also ends where all its conditions are false. So `c` is false after `if c { return 0 }`, `x` is a `u32#12` after `if x < 12 { ... } else { return 0 }`, and after `if x < 4 { ... } elif x < 8 { ... } else { return 0 }` it is a `u32#8`, the wider of the two that end. A branch of an `if let` or `elif let` that can reach the end narrows nothing after the `if`;
 
 `!` turns a whole condition around, a comparison or an `&&` or `||` of comparisons: inside `if !(x >= 12 || y >= 12)` both are below 12, and so they are after `if !(x < 12 && y < 12) { return 0 }`. `&&` combines bounds, each side narrowing its own variable whatever the other side is (`x < 8 && y < n` narrows `x` though `n` is a variable). `||` narrows only where it is false: inside `if x < 4 || y < 4` neither is narrowed. The comparison written is the bounds check, so nothing else runs.
 
@@ -1722,6 +1722,14 @@ func bump(x: u32) -> u8 {
   i += 1                         // assigned: a plain u32 from here on
   return buf[i % buf.len]
 }
+func checked(x: u32) -> u8 {
+  assert x < 12                  // traps where it is false, so x is a u32#12 after it
+  return buf[x]
+}
+func dir(k: u32) -> u32#6 {
+  if k >= 6 { assert false }     // a branch that traps reaches no end
+  return k
+}
 
 test "a comparison with a constant narrows" {
   put(3, 7)
@@ -1734,6 +1742,7 @@ test "a comparison with a constant narrows" {
   assert third(3) == 8 && third(5) == 1 && third(4) == 0
   assert flipped(3) == 8
   assert bump(14) == buf[3] && buf[2] == 1
+  assert checked(3) == buf[3] && dir(5) == 5
 }
 ```
 
@@ -1765,7 +1774,7 @@ test "an if let among the branches narrows nothing" {
 
 Compare with the array's own `.len`, or with the `def` that sizes it, rather than writing its length again.
 
-Nothing else narrows: a signed variable, a field (`c.at < 12`), a comparison with a variable, a `while` condition, and an `assert` (`assert x < 12` traps when it is false, but the code after it still sees a plain `u32`: write `return ... when x >= 12`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
+Nothing else narrows: a signed variable, a field (`c.at < 12`), a comparison with a variable, and a `while` condition. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
 **How long it lasts.** A narrowing lasts from the comparison, or the `let`, up to the variable's first assignment after it, in the order the code is written. A variable is assigned where it is the root of an assignment's target that assigns it (`x = v`, `x += v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in, and in the branches written after it. Three places end it earlier:
 

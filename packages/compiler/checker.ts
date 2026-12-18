@@ -5063,6 +5063,9 @@ class CheckContext {
           after(stmt.when, this.boundsFrom(stmt.when, false))
         } else if (stmt.kind === 'ExpressionStmt' && stmt.expr.kind === 'IfExpr') {
           after(stmt.expr, this.boundsAfterIf(stmt.expr))
+        } else if (stmt.kind === 'AssertStmt') {
+          // assert c is if !c { trap }: after it c holds (#581)
+          after(stmt.expr, this.boundsFrom(stmt.expr, true))
         } else if (stmt.kind === 'LetStmt') {
           const bounds = this.letBounds.get(stmt)
           if (bounds && stmt.value) after(stmt.value, bounds)
