@@ -11458,7 +11458,7 @@ Both `int` and `float` include `ord`, which includes `eq`. Both arithmetic class
 
 A type parameter names one class, as in `comptime T: int`, or none, as in `comptime T: type`. Class names are ordinary identifiers elsewhere. Joining classes with `+` is an error. For `comptime T: int + ord` the compiler suggests `comptime T: int`, since `int` includes `ord`. No type is both `int` and `float`, so `int + float` is impossible, as is calling `sqrt(x)` with `x: T` for `T: int`.
 
-Each class promises only operations defined for every type in it. The `int` class excludes ranged integers because arithmetic on a `u32#8` gives a `u32`, and wide integers because `u128` and wider types lack `/` ([2.2](#22-primitive-types)). No class gives the bit counts `clz`, `ctz` and `popcnt`.
+Each class promises only operations defined for every type in it. The `int` class excludes ranged integers because arithmetic on a `u32#8` gives a `u32`, and wide integers because `u128` and wider types lack `/` ([2.2](#22-primitive-types)). `int` also gives the bit counts `clz`, `ctz` and `popcnt`, as every type in it is at most 64 bits.
 
 A binary operator takes two values of the same type parameter, or one and a constant, and gives a `T` (a `bool` for a comparison). A `T` and a `u32` are two types, as `u8` and `u32` are, and meet nowhere: convert with `as`. A shift has its value's type, as any shift does ([4.2](#42-bitwise-operators)): a `T` shifted by a count of any integer type, `x << n` with `n` a `u32` or another type parameter of `int`, is a `T`, and so is `x <<= n`. A literal count must be below the width of every type of the class, so below 8 for an `int`. A count cast to `T` is concrete.
 

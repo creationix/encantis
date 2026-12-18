@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Breaking: the `num` class is removed. A type parameter that is added or divided is `comptime T: int` or `comptime T: float`, and takes that kind's literals without a cast (`let s: T = 0`). `num` is an ordinary name. `v0.7.0` still has it.
+- `clz`, `ctz` and `popcnt` take a value of a type parameter of class `int`.
+
 ## 0.7.0
 
 0.7 changes the language a great deal: forms removed, null pointers, nested arrays, type parameter classes and how types are inferred. [The 0.7 devlog post](https://encantis.revision.site/devlog/0.7.md) lists every change, with a breaking changes list to migrate by. In the editor:

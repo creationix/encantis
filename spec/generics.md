@@ -782,6 +782,28 @@ An exported generic. Nothing is exported to the host for it.
 export func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 ```
 
+The bit counts are `int`'s too: every type in it is at most 64 bits, and an instance counts as the type it is given does.
+
+```ents
+func bits(comptime T: int, x: T) -> u8 => popcnt(x)
+func lead(comptime T: int, x: T) -> u8 => clz(x)
+
+test "bit counts of a type parameter" {
+  assert bits(0xF0:u8) == 4
+  assert bits(-1:i64) == 64
+  assert lead(1:u32) == 31
+  assert lead(1:u8) == 31
+}
+```
+
+```ents
+func bits(comptime T: float, x: T) -> u8 => popcnt(x)
+```
+
+```errors
+popcnt needs T to be int
+```
+
 ## Rejected at the declaration
 
 Each of these is one mistake and one error.
