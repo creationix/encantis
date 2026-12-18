@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { readdir, readFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 import { formatEncantis } from './formatter'
 import { parse } from './parser'
 
@@ -543,5 +545,28 @@ describe('do blocks and labels', () => {
     const loose = formatted.replace('do skip {', 'do   skip{').replace('break skip when i == 0', 'break    skip   when i==0').replace('break outer', 'break  outer')
     expect(formatEncantis(loose)).toBe(formatted)
     expect(parse(formatEncantis(loose)).errors).toEqual([])
+  })
+})
+
+// What the formatter writes it leaves as it is: a second pass changes nothing
+describe('formatting twice', () => {
+  test('a line ending in an operator written without its space', () => {
+    const once = formatEncantis('func f(x:i32)->i32 => (x+\nx +\nx)\n')
+    expect(once).toBe('func f(x: i32) -> i32 => (x +\n  x +\n  x)\n')
+    expect(formatEncantis(once)).toBe(once)
+  })
+
+  test('every example and library file', async () => {
+    const repo = resolve(import.meta.dir, '../..')
+    const changed: string[] = []
+    for (const dir of ['examples', 'lib']) {
+      for (const entry of await readdir(join(repo, dir), { withFileTypes: true, recursive: true })) {
+        if (!entry.name.endsWith('.ents')) continue
+        const file = join(entry.parentPath, entry.name)
+        const once = formatEncantis(await readFile(file, 'utf8'))
+        if (formatEncantis(once) !== once) changed.push(file)
+      }
+    }
+    expect(changed).toEqual([])
   })
 })
