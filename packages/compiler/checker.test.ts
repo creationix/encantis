@@ -1900,12 +1900,15 @@ describe('missing return', () => {
     }`)).toEqual(['return needs a value: the function returns (i32, f64)'])
   })
 
-  test('only a function without results accepts a bare return', () => {
+  test('a bare return reads all named results', () => {
     expect(errs(`func f(x: i32) { return when x < 0 }`)).toEqual([])
     expect(errs(`func divmod(a: u32, b: u32) -> (q: u32, r: u32) {
       return when b == 0
       return (a / b, a % b)
-    }`)).toEqual(['return needs a value: the function returns (q: u32, r: u32)'])
+    }`)).toEqual([
+      "'q' may be unassigned here: assign it on every path before returning",
+      "'r' may be unassigned here: assign it on every path before returning",
+    ])
   })
 
   test('returns on every path are accepted', () => {
@@ -1939,9 +1942,12 @@ describe('missing return', () => {
     }`)).toContain("a block body returns with 'return x'; for a single expression write '=> x'")
   })
 
-  test('a block returning a tuple cannot fall through', () => {
+  test('a trailing value does not assign named results', () => {
     for (const body of ['', '(1, 2)', 'if c { (1, 2) } else { (3, 4) }']) {
-      expect(errs(`func f(c: bool) -> (x: i32, y: i32) { ${body} }`)).toEqual(["a block body returns with 'return x'; for a single expression write '=> x'"])
+      expect(errs(`func f(c: bool) -> (x: i32, y: i32) { ${body} }`)).toEqual([
+        "'x' may be unassigned here: assign it on every path before returning",
+        "'y' may be unassigned here: assign it on every path before returning",
+      ])
     }
     expect(errs(`func unknown() -> (x: u32, y: u32) => (x, 2)`)).toEqual(["unknown identifier 'x'"])
     expect(errs(`func f(x: i32) { let y = x }`)).toEqual([])
@@ -3079,7 +3085,7 @@ func f() {
 
   test('each importer reports a mismatch once and checks calls against its written signature', () => {
     const files = [
-      ['lib', 'export func alloc(n: u32) -> (p: u32) => (p: n)'],
+      ['lib', 'export func alloc(n: u32) -> (p: u64) => n'],
       ['a', 'import "./lib" "alloc" func alloc(n: u32) -> u32\nexport func a() -> u32 => alloc(1) + alloc(2)'],
       ['b', `import "./lib" "alloc" func alloc(n: u32) -> u32
 import "./lib" "alloc" func take(size: u32) -> u32
@@ -3092,14 +3098,14 @@ func f() -> i32 => alloc(-1)`],
     const path = (name: string) => resolve(`/p/${name}.ents`)
     const modules = new Map(files.map(([name, source]) => [path(name), { module: parse(source).module!, source }]))
     const program = typecheckProgram(modules, path('main'))
-    const mismatch = { offset: files[1][1].indexOf('"alloc"'), message: "import 'alloc' of './lib' writes func(n: u32) -> u32, but the module exports func(n: u32) -> (p: u32)" }
+    const mismatch = { offset: files[1][1].indexOf('"alloc"'), message: "import 'alloc' of './lib' writes func(n: u32) -> u32, but the module exports func(n: u32) -> (p: u64)" }
     expect(program.results.get(path('a'))!.errors).toEqual([mismatch])
     expect(program.results.get(path('b'))!.errors).toEqual([
       mismatch,
       { offset: files[2][1].indexOf('alloc(1, 2, 3)'), message: "'alloc' expected 1 argument, got 3" },
     ])
     expect(program.results.get(path('main'))!.errors).toEqual([
-      { offset: files[3][1].indexOf('"alloc"'), message: "import 'alloc' of './lib' writes func(n: i32) -> i32, but the module exports func(n: u32) -> (p: u32)" },
+      { offset: files[3][1].indexOf('"alloc"'), message: "import 'alloc' of './lib' writes func(n: i32) -> i32, but the module exports func(n: u32) -> (p: u64)" },
     ])
   })
 
@@ -3878,8 +3884,8 @@ describe('a parameter cannot have a def\'s name', () => {
     const found = checkModule(src).errors
     expect(found.map(e => e.message)).toEqual([param('k')])
     expect(found[0].offset).toBe(src.indexOf('k: u32'))
-    expect(errs('def k = 3\nfunc f(x: u32) -> (k: u32) => (k: x)')).toEqual([])
-    expect(errs('def k = 3\nexport func f(k: u32) -> (k: u32) => (k: k)')).toEqual([param('k')])
+    expect(errs('def k = 3\nfunc f(x: u32) -> (k: u32) => x')).toEqual([])
+    expect(errs('def k = 3\nexport func f(k: u32) -> (k: u32) => k')).toEqual([param('k')])
     expect(errs('func f(k: u32) -> u32 => k\ndef k = 3')).toEqual([param('k')])
     // A typed def, one whose value is an expression
     expect(errs('def k = 3:u8\ndef m = k + 1\nfunc f(k: u32, m: u32) -> u32 => k + m')).toEqual([param('k'), param('m')])
@@ -3887,7 +3893,7 @@ describe('a parameter cannot have a def\'s name', () => {
 
   test('in a generic, once where it is declared, called or not', () => {
     expect(errs('def k = 3\nfunc h(comptime T: type, k: T) -> T => k')).toEqual([param('k')])
-    expect(errs('def k = 3\nfunc h(comptime T: type, x: T) -> (k: T) => (k: x)\nfunc use() -> u32 => h(u32, 5).k + h(u32, 6).k')).toEqual([])
+    expect(errs('def k = 3\nfunc h(comptime T: type, x: T) -> (k: T) => x\nfunc use() -> u32 => h(u32, 5) + h(u32, 6)')).toEqual([])
     // A comptime value parameter has its own message.
     expect(errs('def n = 3\nfunc h(comptime n: u32, x: u32) -> u32 => x')).toEqual(["comptime parameter 'n' has the name of a def declared in this module"])
     // A comptime function parameter, which the body calls by its name: at
@@ -3929,7 +3935,7 @@ describe('a name declared again says where the first declaration is', () => {
     expect(errs('func f(c: bool) -> u32 {\n  let t: u32 = 0\n  if c {\n    let t: u32 = 1\n  }\n  return t\n}'))
       .toEqual(["'t' is already declared in this scope (first declared at 2:7)"])
     expect(errs('func f(n: u32) -> u32 {\n  let n: u32 = 2\n  return n\n}')).toEqual(["'n' is already declared in this scope (first declared at 1:8)"])
-    expect(errs('func f() -> (r: u32) {\n  let r: u32 = 2\n  return (r:)\n}')).toEqual([])
+    expect(errs('func f() -> (r: u32) {\n  let r: u32 = 2\n  return 2\n}')).toEqual(["'r' is already declared in this scope (first declared at 1:14)"])
     // Names of the module: at the name after the keywords
     const module = 'global g: u32 = 1\ndef k = 30\ndata xs = [1:u8]\nexport func helper() -> u32 => 1\nimport "env" "log" func log(x: u32)\n'
     expect(errs(`${module}func f() {\n  let g = 1\n  let k = 2\n  let xs = 3\n  let helper = 4\n  let log = 5\n}`)).toEqual([
@@ -4046,7 +4052,7 @@ describe('the variables of a for or an if let', () => {
     // Bug 11 of the board-builder port: the loop took the variable over.
     expect(errs('func f() -> u32 {\n let c: u32 = 5\n for c in 3 { }\n return c\n}')).toEqual([loop('c', 'a variable in scope')])
     expect(errs('func f(n: u32) -> u32 {\n let t: u32 = 0\n for n in n { t += 1 }\n return t\n}')).toEqual([loop('n', 'a parameter')])
-    expect(errs('func f() -> (n: u32) {\n for n in 3 { }\n return (n: 0)\n}')).toEqual([])
+    expect(errs('func f() -> (n: u32) {\n for n in 3 { }\n return 0\n}')).toEqual([loop('n', 'a variable in scope')])
     expect(errs('func f() {\n for i in 3 {\n for i in 4 { }\n }\n}')).toEqual([loop('i', 'a loop variable in scope')])
     // A let is seen in the blocks inside its own, and not after it.
     expect(errs('func f(c: bool) -> i64 {\n let i: i64 = 5000000000\n if c {\n for i in 3 { }\n }\n return i\n}'))
@@ -5145,8 +5151,8 @@ describe('integer constants stay integers', () => {
 test('a tuple result can hold plain pointers, including in arrays and enums', () => {
   const code = `enum E { A(p: *u8), B }
 func f(p: *u8) -> (q: *u8, a: [2]*u8, e: E) => (p, [p, p], A(p))
-func one(p: *u8) -> (q: *u8) => (q: p)
-func use(p: *u8) -> *u8 => one(p).q`
+func one(p: *u8) -> (q: *u8) => p
+func use(p: *u8) -> *u8 => one(p)`
   expect(checkModule(code).errors).toEqual([])
 })
 

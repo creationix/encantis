@@ -123,6 +123,7 @@ function sitesOf(text: string, module: AST.Module) {
       // pattern takes each of its elements in its order, all by position or
       // all by field, as a written type has to)
       let value = stmt.value
+      if (!value) return
       while (value.kind === 'GroupExpr') value = value.expr
       if (generic === 0 && (stmt.pattern.kind === 'IdentPattern' || (value.kind === 'TupleExpr' && takesInOrder(stmt.pattern, value)))) writes.push({ at: stmt.pattern.span.end, type })
     } else if (n.kind === 'DataDecl' && !(node as AST.DataDecl).type) {

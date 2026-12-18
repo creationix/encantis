@@ -546,7 +546,7 @@ Only `[N]T` with a length is a value; every other bracket form is a pointer or a
 ```encantis
 i32 -> i32                    // one input, one result
 (i32, i32) -> i32             // two inputs
-(x: i32) -> (result: i32)     // named input and a one-field struct result
+(x: i32) -> (result: i32)     // one named input and one named i32 result
 i32 -> i32 -> i32             // i32 -> (i32 -> i32)
 (i32 -> i32) -> i32           // a function that takes a function
 () -> ()                      // nothing in, nothing out
@@ -569,12 +569,12 @@ Function syntax Encantis does not have gets a syntax error that says what to wri
 ### Let
 
 ```ebnf
-LetStmt     = "let" PatternWithType "=" Expr
+LetStmt     = "let" PatternWithType ("=" Expr)?
 bindingName = ident | discard
 discard     = "_" ~identChar                      -- binds nothing
 ```
 
-Every `let` takes a value: `let ptr: *u8` is an error that says to write one.
+Without a value a `let` needs one name and its type. In `let ptr: *u8`, `ptr` must be assigned before it is read.
 
 ```encantis
 let x = 42                    // the type from the value
@@ -653,7 +653,7 @@ WhenClause   = "when" Expr
 ```encantis
 return 42
 return (x, y)                 // two values
-return                        // a function with no result
+return                        // named results or no result
 return 0 when x == 0          // only when the condition holds
 break when done
 continue when skip
@@ -677,7 +677,7 @@ assert n % 2 == 0             // traps when false
 ExpressionStmt = Expr
 ```
 
-A call or an `if` stands as a statement; the value of a call, if any, is dropped.
+A call or an `if` stands as a statement. The value of a call, if any, is dropped. The name `unreachable` alone as a statement traps unless a declaration gives it another meaning.
 
 ---
 

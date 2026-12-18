@@ -17,6 +17,7 @@ export interface RenamePlan {
   // Of those, the places where the name is a field's: a shorthand there,
   // `x:`, keeps the variable it stands for (`px: x`)
   fields: number[];
+  both: number[];
   // Where an export takes its name from its function or global (`export
   // func add`): there the name it is exported by is written, so that the
   // module's exports stay as they are (`export "add" func plus`).
@@ -40,6 +41,7 @@ export function planRename(text: string, module: Module, check: TypeCheckResult,
   if (found.locations.length === 0) return null;
   const places = found.locations.map((l) => l.offset).sort((a, b) => a - b);
   const fields = found.locations.filter((l) => l.field).map((l) => l.offset);
+  const both = found.locations.filter((l) => l.both).map((l) => l.offset);
   const exports: number[] = [];
   for (const decl of module.decls) {
     if (decl.kind !== 'ExportDecl') continue;
@@ -54,7 +56,7 @@ export function planRename(text: string, module: Module, check: TypeCheckResult,
           : null;
     if (own === found.oldName && places.includes(nameAfter(text, own, item.span.start))) exports.push(item.span.start);
   }
-  return { name: found.oldName, places, fields, exports, field: found.field ?? null };
+  return { name: found.oldName, places, fields, both, exports, field: found.field ?? null };
 }
 
 // Why a name cannot take the place of another, or null where it can: a value
@@ -87,7 +89,7 @@ export function applyRename(text: string, plan: RenamePlan, name: string): { tex
   const renames = plan.places.map((start) => {
     const after = start + plan.name.length;
     const shorthand = /^:\s*(?=[,)])/.test(text.slice(after));
-    if (!shorthand) return { start, end: after, newText: name, place: 0 };
+    if (!shorthand || plan.both.includes(start)) return { start, end: after, newText: name, place: 0 };
     return fields.has(start)
       ? { start, end: after + 1, newText: `${name}: ${plan.name}`, place: 0, from: start }
       : { start: after + 1, end: after + 1, newText: ` ${name}`, place: 1, from: start };

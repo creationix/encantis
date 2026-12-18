@@ -194,7 +194,7 @@ function cloneBlockWithSpan(body: AST.Block): AST.Block {
 function cloneStmtWithSpan(stmt: AST.Statement): AST.Statement {
   switch (stmt.kind) {
     case 'LetStmt':
-      return { ...stmt, value: cloneExprWithSpan(stmt.value, stmt.value.span) }
+      return { ...stmt, value: stmt.value && cloneExprWithSpan(stmt.value, stmt.value.span) }
     case 'PatternAssign':
       return { ...stmt, value: cloneExprWithSpan(stmt.value, stmt.value.span) }
     case 'AssignmentStmt':
@@ -1121,9 +1121,9 @@ export const semanticsActions: Record<string, SemanticAction> = {
       kind: 'LetStmt',
       pattern: pwt.pattern,
       type: pwt.type,
-      value: assign.toAST() as AST.Expr,
+      value: first<AST.Expr>(assign),
       span: span(this),
-    } as AST.LetStmt
+    }
   },
 
   PatternAssignStmt(_lp, list, _rp, _eq, value): AST.PatternAssign {

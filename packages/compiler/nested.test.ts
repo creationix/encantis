@@ -280,10 +280,10 @@ func g() -> u32 {
       expect(errorsOf(`
 func f(x: u32) -> u32 {
   func g(x: u32) -> u32 => x + 1
-  func h(y: u32) -> (x: u32) => (x: y)
+  func h(y: u32) -> (x: u32) => y
   func k() -> u32 => 1
   func m(k: u32) -> u32 => k
-  return g(x) + h(x).x + m(k())
+  return g(x) + h(x) + m(k())
 }`)).toEqual([
         "'x' is already declared: a parameter of a nested function cannot reuse the name of a parameter (first declared at 2:8)",
         "'k' is already declared: a parameter of a nested function cannot reuse the name of a nested function in scope (first declared at 5:8)",
@@ -305,8 +305,8 @@ export func f() -> u32 {
 def k = 3
 export func f(a: u32) -> u32 {
   func g(k: u32) -> u32 => k + 1
-  func h(x: u32) -> (k: u32) => (k: x)
-  return g(a) + h(a).k
+  func h(x: u32) -> (k: u32) => x
+  return g(a) + h(a)
 }
 func over(comptime T: int, x: T) -> T {
   func see(k: T) -> T => k
@@ -467,10 +467,11 @@ func f(n: u32) -> (r: u32) {
   func r() -> u32 => 4
   let a = n + 1
   n = 5
-  return (r: a + n + r())
+  r = a + n
 }`
     expect(errorsOf(source)).toEqual([
       "'n' is already declared: a nested function cannot reuse the name of a parameter (first declared at 2:8)",
+      "'r' is already declared: a nested function cannot reuse the name of a variable in scope (first declared at 2:20)",
     ])
     expect(warningsOf(source)).toEqual(["'f' is never used"])
   })
@@ -645,8 +646,8 @@ export func area(w: u32, h: u32) -> u32 {
   test('a recursive nested function writes what it assigns of its function\'s', () => {
     const result = check(`
 export func climbs(n: u32) -> (ways: u32, calls: u32) {
-  let ways: u32 = 0
-  let calls: u32 = 0
+  ways = 0
+  calls = 0
   func walk(left: u32) {
     calls += 1
     if left == 0 {
@@ -974,8 +975,8 @@ test "parameter" {
 }
 test "a field with the same name as a local" {
   let r: u32 = 4
-  func two() -> (r: u32) => (r: 2)
-  assert two().r + r == 6
+  func two() -> (r: u32) => 2
+  assert two() + r == 6
 }`)).toEqual([
       "'x' is already declared: a parameter of a nested function cannot reuse the name of a variable in scope (first declared at 3:7)",
     ])
@@ -1246,8 +1247,8 @@ func double(x: u32) -> u32 => x * 2`)
   test('recursion with written captures (E3)', async () => {
     await sameBytes(`
 export func climbs(n: u32) -> (ways: u32, calls: u32) {
-  let ways: u32 = 0
-  let calls: u32 = 0
+  ways = 0
+  calls = 0
   func walk(left: u32) {
     calls += 1
     if left == 0 {
@@ -1261,12 +1262,12 @@ export func climbs(n: u32) -> (ways: u32, calls: u32) {
   return (ways, calls)
 }`, `
 export func climbs(n: u32) -> (ways: u32, calls: u32) {
-  let ways: u32 = 0
-  let calls: u32 = 0
+  ways = 0
+  calls = 0
   (ways, calls) = walk(n, ways, calls)
   return (ways, calls)
 }
-func walk(left: u32, ways: u32, calls: u32) -> (ways: u32, calls: u32) {
+func walk(left: u32, ways: u32, calls: u32) -> (u32, u32) {
   calls += 1
   if left == 0 {
     ways += 1
@@ -2218,13 +2219,14 @@ func f(k: u32) -> u32 {
 }
 func g(x: u32) -> (k: u32) {
   for k in 3 { }
-  return (k: 1)
+  return 1
 }
 func b(x: u32) -> u32 {
   func c(k: u32) -> u32 => k
   return c(x)
 }`)).toEqual([
       "'k' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)",
+      "'k' is already declared: a named result cannot reuse the name of a def (first declared at 1:5)",
       "'k' is already declared: a nested function cannot reuse the name of a def (first declared at 1:5)",
       "'k' is already declared: a loop variable cannot reuse the name of a def (first declared at 1:5)",
       "'k' is already declared in this scope (first declared at 1:5)",

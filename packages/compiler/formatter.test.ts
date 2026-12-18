@@ -145,8 +145,13 @@ describe('formatter', () => {
   // No space comes between a receiver, the dot and the method, nor between
   // the method and its arguments.
   test('a name is followed by a colon and a space, a typed literal by neither', () => {
-    const formatted = formatEncantis("def k:u32 = 3\ndata t = [3 : u32, 1]\nfunc f(a:i32, c:*mut u8) -> (s:i32) {\n  let p = P(x:1.5, y:-2 :f32, n:)\n  let c = 'a':u8\n  let w = a[0] : i64 * b:i64 + (a):u32\n  assert w:i64 == 3:i64\n  return (s: a)\n}\nfunc g(\n  x:u32,\n  y:u32,\n) {}\n")
-    expect(formatted).toBe("def k: u32 = 3\ndata t = [3:u32, 1]\nfunc f(a: i32, c: *mut u8) -> (s: i32) {\n  let p = P(x: 1.5, y: -2:f32, n:)\n  let c = 'a':u8\n  let w = a[0]:i64 * b:i64 + (a):u32\n  assert w:i64 == 3:i64\n  return (s: a)\n}\nfunc g(\n  x: u32,\n  y: u32,\n) {}\n")
+    const formatted = formatEncantis("def k:u32 = 3\ndata t = [3 : u32, 1]\nfunc f(a:i32, c:*mut u8) -> (s:i32) {\n  let p = P(x:1.5, y:-2 :f32, n:)\n  let c = 'a':u8\n  let w = a[0] : i64 * b:i64 + (a):u32\n  assert w:i64 == 3:i64\n  s = a\n}\nfunc g(\n  x:u32,\n  y:u32,\n) {}\n")
+    expect(formatted).toBe("def k: u32 = 3\ndata t = [3:u32, 1]\nfunc f(a: i32, c: *mut u8) -> (s: i32) {\n  let p = P(x: 1.5, y: -2:f32, n:)\n  let c = 'a':u8\n  let w = a[0]:i64 * b:i64 + (a):u32\n  assert w:i64 == 3:i64\n  s = a\n}\nfunc g(\n  x: u32,\n  y: u32,\n) {}\n")
+  })
+
+  test('a late let and a named result are declarations', () => {
+    const formatted = formatEncantis('func f(n:u32)->(p:*u32){\nlet x:*u32\nx=&[n][0]\np=x\n}\n')
+    expect(formatted).toBe('func f(n: u32) -> (p: *u32) {\n  let x: *u32\n  x = &[n][0]\n  p = x\n}\n')
   })
 
   test('the & of an element address loop stands against its name', () => {

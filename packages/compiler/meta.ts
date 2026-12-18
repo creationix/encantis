@@ -606,15 +606,28 @@ class MetaBuilder {
         this.addHint(param.span.start, param.ident.length, this.symbols[symbol].type, symbol)
       }
     }
-    for (const field of fieldsUnder(decl.signature.output)) {
-      this.addFieldHint(field, writtenText(this.source, field.type.span.start, field.type.span.end))
-    }
+    this.collectResults(decl, type => writtenText(this.source, type.span.start, type.span.end))
 
     // Collect locals from body, an arrow body's blocks too
     if (decl.body.kind === 'Block') {
       this.collectLocalsFromBlock(decl.body)
     } else {
       this.collectLocalsIn(decl.body.expr)
+    }
+  }
+
+  // A result is a local only in a block. Fields inside its type are
+  // still just fields, as are the result names of an expression body.
+  private collectResults(decl: AST.FuncDecl, written: (type: AST.Type) => string): void {
+    const output = decl.signature.output
+    for (const field of fieldsUnder(output)) {
+      if (decl.body.kind === 'Block' && output.kind === 'CompositeType' && output.fields.includes(field) && field.ident) {
+        const at = field.span.start
+        const type = this.bindingType(at, field.kind)
+        const symbol = type ? this.addShown(field.ident, 'local', this.shownType(field.type, type), type, at)
+          : this.addSymbol(field.ident, 'local', written(field.type), at)
+        this.addHint(at, field.ident.length, this.symbols[symbol].type, symbol)
+      } else this.addFieldHint(field, written(field.type))
     }
   }
 
@@ -998,7 +1011,7 @@ class MetaBuilder {
         continue
       }
       if (this.checkResult.instances.some((inst) => inst.of === decl)) continue
-      for (const field of fieldsUnder(decl.signature.output)) this.addFieldHint(field, written(field.type))
+      this.collectResults(decl, written)
       for (const field of own) {
         if (field.comptime || !field.ident || this.hints[this.lineMap.positionKey(field.span.start)]) continue
         const symbol = this.addSymbol(field.ident, 'param', written(field.type), field.span.start)
@@ -1222,7 +1235,7 @@ class MetaBuilder {
       case 'LetStmt':
         this.generateHintsForLetPattern(stmt.pattern, stmt.value)
         if (stmt.type) this.generateHintsForTypeExpr(stmt.type)
-        this.generateHintsForExpr(stmt.value)
+        if (stmt.value) this.generateHintsForExpr(stmt.value)
         break
       case 'PatternAssign':
         this.generateHintsForSetPattern(stmt.pattern)

@@ -123,7 +123,7 @@ test "between" {
 
 ## Variables
 
-`let` declares a variable in a function. It has a type, and it can be changed. It always takes a value where it's declared. The type is written, `let total: u32 = 0`, or it is the type of the value: `let half = n / 2` is a `u32` where `n` is one, and a constant alone has its default, so `let k = 0` is an `i32`. Nothing later changes it. Your editor shows each type it works out after the name, as if you had written it.
+`let` declares a variable in a function. It has a type, and it can be changed. The type is written, `let total: u32 = 0`, or it is the type of the value: `let half = n / 2` is a `u32` where `n` is one, and a constant alone has its default, so `let k = 0` is an `i32`. Nothing later changes it. Your editor shows each type it works out after the name, as if you had written it.
 
 ```ents
 func sum_to(n: u32) -> u32 {
@@ -138,6 +138,26 @@ func sum_to(n: u32) -> u32 {
 
 test "sum_to" {
   assert sum_to(100) == 5050
+}
+```
+
+You can choose a type now and supply the value later. Every path to a read has to give the variable a value first. Here the loop can end only after assigning `digit`. Moving the `break` before that assignment would leave `digit` unassigned. The compiler catches that mistake before the program runs.
+
+```ents
+func leading_digit(n: u32) -> u32 {
+  let digit: u32
+  loop {
+    if n < 10 {
+      digit = n
+      break
+    }
+    n /= 10
+  }
+  return digit
+}
+
+test "a value on the way out" {
+  assert leading_digit(507) == 5
 }
 ```
 
