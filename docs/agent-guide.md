@@ -147,6 +147,7 @@ From the idiom passes over the examples and the library (#573, #587, #588) and d
 - **An enum with a payload, not codes or out-parameters.** `enum Decoded { Invalid, Valid(Point) }` and `if let Valid(p) = ...`: a tag and slots in registers, a tag comparison.
 - **Swap with a pattern.** `(a, b) = (b, a)` is locals only: both values on the stack, then two `local.set`s.
 - **`continue when`, `break when`, `return x when c`.** Each is one `br_if`, or an `if` around a `return`.
+- **A `do` and `break name when`, not a flag or a helper.** To skip the rest of a pass from inside an inner loop, or to leave several loops at once, wrap the code in `do name { }` and write `break name when c` inside: `for i in n { do next { for x in xs { break next when bad(x) } use(i) } }`. The `do` is one wasm `block` and the break one `br_if`, with no flag to set and test and no call: in Conquest's `ferry()` it took the release build from 8,478 bytes (a flag) and 8,479 (a helper function) to 8,464. A `loop name { }` takes `continue name` from inside an inner loop. An unnamed `break` leaves the nearest `do` or loop, so wrapping code in a `do` changes where the `break`s in it go, while `continue` always goes to a loop.
 
 ## Common mistakes
 

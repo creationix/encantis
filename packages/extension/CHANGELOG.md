@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `do name { }` is wasm's `block`, and `loop name { }` a loop with a name: `break name` and `continue name` (with or without `when`) go to the `do` or loop of that name around them from any depth, as one `br` or `br_if`. An unnamed `do { }` is left by a plain `break`, which leaves the nearest `do` or loop; `continue` always goes to a loop. In the editor, a `break` or `continue` highlights the `do` or loop it goes to (and a `do` or loop its branches), its hover says where it goes, and a label goes to its definition, renames and completes.
+- Breaking: `do` is a reserved word. Rename a variable, parameter, function or field named `do`.
 - `encantis compile --check-host` (and `wasm`, `lib`, `run`, `test`) checks that each value the host gives, an export's parameter or an import's result, is of its type, and traps where it isn't. Without it nothing changes.
 
 ## 0.8.0

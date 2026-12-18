@@ -416,8 +416,12 @@ wasm's control flow is structured, and so is Encantis's, so each statement is on
 | `loop { }` | `(block $break (loop $continue ... (br $continue)))` |
 | `for i in n { }` | a guard, then a `loop` that steps `$i` and tests it at the bottom |
 | `for x in s { }`, `s` a slice | a `loop` that walks a pointer and counts down the elements left |
-| `break`, `break when c` | `br $break`, `br_if $break c` |
+| `do name { }`, `do { }` | `(block $name ...)`, `(block $do ...)` |
+| `loop name { }` | `(block $name.break (loop $name ... (br $name)))` |
+| `break`, `break when c` | `br $break`, `br_if $break c` (`$do` in a `do`) |
+| `break name`, `break name when c` | `br $name`, `br_if $name c` (`$name.break` for a `loop`), from any depth |
 | `continue`, `continue when c` | `br $continue`, `br_if $continue c` |
+| `continue name`, `continue name when c` | `br $name`, `br_if $name c` |
 | `return x`, `return x when c` | `return`, `(if c (then x (return)))` |
 | `a && b`, `a \|\| b` | `(if (result i32) a (then b) (else (i32.const 0)))`, `(if (result i32) a (then (i32.const 1)) (else b))` |
 | `if let x = s[i]`, `??` | an `if` on the check |
@@ -1245,10 +1249,12 @@ The other direction: every instruction family of WebAssembly 2.0, and how to wri
 
 | wasm | Encantis |
 |---|---|
-| `block` `loop` `if` | `if`, `while`, `loop`, `for`, `&&`, `\|\|`, `if let`, `??` |
+| `block` | `do { }`, `do name { }`: `(block $do ...)`, `(block $name ...)`; also around a `while`, `loop` or `for` |
+| `loop` | `loop name { }`: `(block $name.break (loop $name ...))`, as `loop { }` is with `$break` and `$continue`; `while`, `for` |
+| `if` | `if`, `&&`, `\|\|`, `if let`, `??` |
 | `block` or `if` with several results | an `if` that gives a struct or tuple |
 | `block` with parameters | **not reachable** |
-| `br` `br_if` | `break`, `continue`, with or without `when` |
+| `br` `br_if` | `break name`, `continue name`, with or without `when`, to any `do` or named `loop` around it, from any depth; `break` and `continue` to the innermost one |
 | `br_table` | **not reachable**: an `if` chain tests its conditions in order |
 | `return` | `return`, `return x when c` |
 | `call` | a call, a method call, an instance, a comptime function parameter |
