@@ -12,15 +12,13 @@ data digits = mut [0:u8; 24]
 // Reads all of standard input into buf, and returns the part that was filled.
 // Input longer than buf is cut off at buf.len.
 export func read_all(buf: []mut u8) -> []u8 {
-  let total: u32 = 0
-  // total never passes buf.len, so the ?? fallbacks below never apply.
-  loop {
-    let free = buf[total..] ?? buf
-    return buf[..total] ?? buf when free.len == 0 || total == buf.len
+  let free = buf
+  while free.len > 0 {
     let (n:, err:) = read(0, free)
-    return buf[..total] ?? buf when err != 0 || n == 0
-    total += n
+    break when err != 0 || n == 0
+    if let rest = free[n..] { free = rest } else { break }
   }
+  return buf[..buf.len - free.len] ?? buf
 }
 
 // Writes s to standard output.
@@ -41,12 +39,13 @@ export func println(s: []u8) {
 
 // Writes n in decimal, then a newline.
 export func print_u64(n: u64) {
-  let i: u32 = 24
+  // Filled from the end; a u64 has 20 digits at most, so i stays in digits.
+  let i = digits.len
   let v = n
   let out = digits as [*]mut u8
   loop {
     i -= 1
-    out[i] = (48 + v % 10) as u8
+    out[i] = '0' + v % 10
     v /= 10
     break when v == 0
   }
@@ -57,7 +56,7 @@ export func print_u64(n: u64) {
 export func print_i64(n: i64) {
   if n < 0 {
     print("-")
-    print_u64((0 - n) as u64)
+    print_u64((-n) as u64)
   } else {
     print_u64(n as u64)
   }

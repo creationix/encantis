@@ -55,7 +55,7 @@ export func extend(n: u32) -> u32 {
 export func zeroed(n: u32) -> u32 {
   let p = alloc(n)
   let bytes = p as [*]mut u8
-  bytes[0..n] = 0
+  bytes[..n] = 0
   return p
 }
 
