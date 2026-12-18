@@ -99,6 +99,49 @@ The VS Code extension, in each release, shows errors as you type, the type of an
 
 Encantis's output is already close to what you'd write by hand, so the optimizer mostly removes what's left: unused functions, and the locals that WebAssembly's structured control flow needs. A small program like [Lantern](../examples/browser/), a whole game, is 7 KB.
 
+## What it compiles to
+
+A normal build has no tests in it: not a byte. `encantis test` makes a build of its own, where each test is a function, `$__test1`, `$__test2` and so on, exported for the runner, and a failed `assert` calls an imported `$__assert_fail` with its place in the source before it traps, so the report can show the line. In ordinary code an `assert` is an `if` and an `unreachable`: a check that traps when it fails, whatever the build.
+
+```ents
+func clamp(x: i32, lo: i32, hi: i32) -> i32 => min(max(x, lo), hi)
+
+export func checked_div(a: u32, b: u32) -> u32 {
+  assert b != 0
+  return a / b
+}
+
+export func clamped(x: i32) -> i32 => clamp(x, 0, 10)
+
+test "clamp" {
+  assert clamp(5, 0, 10) == 5
+}
+```
+
+```wat
+(func $clamp (param $x i32) (param $lo i32) (param $hi i32) (result i32)
+  (local $__min_0_47 i32)
+  (select (local.tee $__min_0_47 (select (local.get $x) (local.get $lo) (i32.gt_s (local.get $x) (local.get $lo))))
+    (local.get $hi)
+    (i32.lt_s (local.get $__min_0_47) (local.get $hi))))
+(func $checked_div (param $a i32) (param $b i32) (result i32)
+  (if (i32.eqz (i32.ne (local.get $b) (i32.const 0))) (then (unreachable)))
+  (i32.div_u (local.get $a) (local.get $b)) (return)
+  (unreachable))
+```
+
+`min` and `max` of integers are each a comparison and a `select`, with no branch.
+
+Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
+
+| Write | It compiles to | Cost |
+|---|---|---|
+| `test "name" { ... }` | nothing in a normal build; `$__test1`, exported, in a test build | free |
+| `assert c` in a test | `(if (i32.eqz c) (then (call $__assert_fail (i32.const offset)) (unreachable)))` | check |
+| `assert c` in ordinary code | `(if (i32.eqz c) (then (unreachable)))` ([more](wasm.md#what-adds-a-check)) | check |
+| `min(a, b)`, `max(a, b)` of integers | a comparison and a `select` ([more](wasm.md#builtins)) | several |
+| `-O`, `--release` | binaryen's passes: unused functions, and spare locals and blocks, removed | free |
+
 That's the language. From here, [the reference](../docs/encantis.md) has every detail, the [examples](../examples/) show it at work, and the [devlog](../devlog/) says where it's going.
 
 <!-- spec:end -->

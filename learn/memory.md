@@ -234,6 +234,86 @@ test "defer gives the memory back" {
 
 That's a complete allocator: a bump of a pointer to allocate, and a `defer` to free. (It doesn't check that `space` has room, to stay short.) The library has it ready made as `stack`, along with an arena and a heap. Encantis never allocates by itself, so the only allocator in your program is the one you chose.
 
+## What it compiles to
+
+A pointer is an `i32` address, and a slice two `i32`s, `_ptr` and `_len`. Reading through one is a wasm `load` and writing a `store`, with the element's size and the field's offset in the instruction. An index is the address plus the index times the size. A proven index is just that; a checked one is an `i32.lt_u` against the length and an `if`, whose `else` is what `??` gives. A range assigned is one `memory.copy`, after a check, between slices, that the lengths are equal, or one `memory.fill` where every byte of the value is the same (0 on any type, `0xffffffff` on `u32`s). Any other fill, such as 1 on a `[]mut u32`, is a loop of stores the compiler writes. `data` is a data segment at its address.
+
+```ents
+data palette = [0x1d1b18:u32, 0x4a37a6, 0x9c6f12, 0xfbfaf6]
+
+export func color(i: u32) -> u32 => palette[i % 4]
+
+export func at(xs: []u32, i: u32) -> u32 => xs[i] ?? 0
+
+export func bump(p: *mut u32) {
+  p.* += 1
+}
+
+export func clear(b: []mut u8) {
+  b[..] = 0
+}
+
+export func copy(d: []mut u8, s: []u8) {
+  d[..] = s
+}
+```
+
+```wat
+(func $color (param $i i32) (result i32)
+  (i32.load (i32.add (i32.const 8) (i32.mul (i32.rem_u (local.get $i) (i32.const 4)) (i32.const 4)))))
+(func $at (param $xs_ptr i32) (param $xs_len i32) (param $i i32) (result i32)
+  (local $__coal_idx_157 i32)
+  (local $__coal_ptr_157 i32)
+  (local $__coal_len_157 i32)
+  (local.set $__coal_idx_157 (local.get $i))
+  (local.get $xs_ptr) (local.get $xs_len)
+  (local.set $__coal_len_157)
+  (local.set $__coal_ptr_157)
+  (if (result i32) (i32.lt_u (local.get $__coal_idx_157) (local.get $__coal_len_157))
+    (then (i32.load (i32.add (local.get $__coal_ptr_157) (i32.mul (local.get $__coal_idx_157) (i32.const 4)))))
+    (else (i32.const 0))))
+(func $bump (param $p i32)
+  (i32.store (local.get $p) (i32.add (i32.load (local.get $p)) (i32.const 1))))
+(func $clear (param $b_ptr i32) (param $b_len i32)
+  (local $__bulk_p_250 i32)
+  (local $__bulk_n_250 i32)
+  (local.set $__bulk_p_250 (local.get $b_ptr))
+  (local.set $__bulk_n_250 (local.get $b_len))
+  (memory.fill (local.get $__bulk_p_250) (i32.const 0) (local.get $__bulk_n_250)))
+(func $copy (param $d_ptr i32) (param $d_len i32) (param $s_ptr i32) (param $s_len i32)
+  (local $__bulk_p_306 i32)
+  (local $__bulk_n_306 i32)
+  (local $__tmp_0 i32)
+  (local $__tmp_1 i32)
+  (local.set $__bulk_p_306 (local.get $d_ptr))
+  (local.set $__bulk_n_306 (local.get $d_len))
+  (local.set $__tmp_0 (local.get $s_ptr)) (local.set $__tmp_1 (local.get $s_len))
+  (if (i32.eqz (i32.eq (local.get $__bulk_n_306) (local.get $__tmp_1))) (then (unreachable)))
+  (memory.copy (local.get $__bulk_p_306) (local.get $__tmp_0) (local.get $__bulk_n_306)))
+(data (i32.const 8) "\18\1b\1d\00\a67J\00\12o\9c\00\f6\fa\fb")
+```
+
+The data segment leaves out the last byte, a zero, as fresh memory is zero already. Because `bump`, `at`, `clear` and `copy` are exported and take pointers, each also gets an `%entry` function that checks, once, that what the host gave is in memory ([more](wasm.md#the-module)).
+
+Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
+
+| Write | It compiles to | Cost |
+|---|---|---|
+| `data primes = [2:u32, 3, 5]` | `(data (i32.const 8) "...")`, and `primes` is the constant 8 | free |
+| `p.*`, `p.* = v` | `i32.load`, `i32.store` (`load8_u`, `f64.load`, ... by type) ([more](wasm.md#loads-and-stores)) | one |
+| `p.y` through a `*Point` | a load with `offset=4`: the field's offset is in the instruction | one |
+| `palette[i % 4]`, `counts[b]` with `b: u8` | the address arithmetic and a load: the range proves the index ([more](wasm.md#indexes-proven-or-checked)) | one |
+| `xs[i] ?? 0`, `if let x = xs[i]` | an `i32.lt_u` against the length and an `if` | check |
+| `xs[a..b]` | the pointer plus `a`, and `b - a`, after checking `a <= b <= len` ([more](wasm.md#ranges)) | check |
+| `xs[..]`, and `p[..n]` of a `*[N]T` with `n: u32#(N+1)` | the address and the length as they are, no check | free |
+| `xs[..n]` on a slice | a `?[]T`, checked: even after `if n <= xs.len` | check |
+| `b[..] = 0` | `memory.fill` ([more](wasm.md#copying-and-filling)) | one |
+| `w[..] = 1` on a `[]mut u32` | a store loop: the bytes of 1 aren't all the same | several |
+| `d[..] = s` | a check that the lengths are equal, then `memory.copy` | check |
+| `for &item in menu` | a pointer that steps by the element's size, no copy | several |
+| `?*T` | the same `i32`, 0 for none: `if let` is an `if` on it | free |
+| `defer release(mark)` | the call copied before each way out of the block ([more](wasm.md#defer)) | free |
+
 Next: [structs, tuples and enums](structs.md).
 
 <!-- spec:end -->

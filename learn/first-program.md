@@ -120,6 +120,6 @@ encantis compile vowels.ents
 
 The slice became two parameters, its address and its length, and the `for` walks a pointer along the bytes until none are left. `n` is a local, returned at the end. `is_vowel` is a plain call, and the test isn't in the module at all. The host calls `vowels` through `vowels%entry`, which checks once that the slice it was given lies in memory, and isn't at address 0 with bytes in it, before the loop trusts it. There's no allocator, runtime or startup code, because the program didn't ask for any. For the binary, use `encantis wasm vowels.ents -o vowels.wasm`, and add `--release` to optimize it for size.
 
-That's the idea of Encantis: you can read the cost of each line from the line itself. The rest of this guide is the language that makes that comfortable, and [Encantis and wasm](wasm.md) maps every construct to the instructions it becomes.
+That's the idea of Encantis: you can read the cost of each line from the line itself. The rest of this guide is the language that makes that comfortable. Each chapter ends with what its constructs compile to, and [Encantis and wasm](wasm.md) maps every construct to the instructions it becomes.
 
 <!-- spec:end -->
