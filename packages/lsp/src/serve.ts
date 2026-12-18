@@ -67,6 +67,7 @@ import { applyRename, planRename, type RenamePlan, refusedName } from './rename'
 import { payloadFieldNamed, rename, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
 import { literalAt, nameAfter, pieceAt, pieces } from './scan';
 import { typeToString } from '@encantis/compiler/types';
+import { branchGroupAt, branchHoverAt, labelAt, type BranchGroup } from '@encantis/compiler/branches';
 
 
 // Convert symbol kind to display prefix
@@ -900,7 +901,12 @@ export function startServer(connection: Connection, options: ServerOptions = {})
 
     const { word } = wordInfo;
 
-
+    // Where a break or continue goes
+    const branches = branchesAt(params);
+    const goes = branches && branchHoverAt(branches.module, text, branches.offset);
+    if (goes) {
+      return { contents: { kind: MarkupKind.Markdown, value: goes }, range: { start: offsetToPosition(text, wordInfo.start), end: offsetToPosition(text, wordInfo.end) } };
+    }
 
     // Check if this is a type punning context (preceded by a dot)
     const isTypePunContext = wordInfo.start > 0 && text[wordInfo.start - 1] === '.';
@@ -1086,6 +1092,29 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // Definition and References
   // -----------------------------------------------------------------------------
 
+  // The do or loop that a break or continue, the keyword of a do or loop, or
+  // a label at a position is about, with the branches that go to it, read
+  // from the text as it is (see branchGroupAt); and what a break or continue
+  // there does, for its hover. Only the words of a branch or its target are
+  // looked at.
+  const BRANCH_WORDS = new Set(['break', 'continue', 'do', 'loop', 'while', 'for']);
+  function branchesAt(params: TextDocumentPositionParams): { text: string; offset: number; module: Module } | null {
+    const document = documents.get(params.textDocument.uri);
+    if (!document) return null;
+    const text = document.getText();
+    const offset = document.offsetAt(params.position);
+    const word = getWordAtOffset(text, offset);
+    if (!word || pieceAt(text, word.start)) return null;
+    const before = /(\w+)\s+$/.exec(text.slice(Math.max(0, word.start - 40), word.start))?.[1];
+    if (!BRANCH_WORDS.has(word.word) && !(before && BRANCH_WORDS.has(before))) return null;
+    const module = analysisOf(params.textDocument.uri, text)?.module ?? parse(text).module;
+    return module ? { text, offset, module } : null;
+  }
+  function branchGroup(params: TextDocumentPositionParams): BranchGroup | null {
+    const found = branchesAt(params);
+    return found && branchGroupAt(found.module, found.offset);
+  }
+
   // The symbol a name at a position is, as its hint says: where it is defined
   // and where it is used, as the checker recorded them. A call in a
   // generic's body is a use of the functions its instances call. Only an
@@ -1181,6 +1210,9 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   connection.onDefinition(whenChecked((params: TextDocumentPositionParams): Location | null => {
     const exported = exportAt(params);
     if (exported) return exported;
+    const branches = branchesAt(params);
+    const label = branches && labelAt(branches.module, branches.offset);
+    if (label) return { uri: params.textDocument.uri, range: rangeAt(branches.text, label.declared, label.name.length) };
     const found = symbolAt(params);
     if (found) return locationOf(found.uri, found.symbol, found.symbol.def);
     const field = payloadFieldAt(params) ?? clashAt(params);
@@ -1573,6 +1605,13 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // it is declared and where it is assigned are writes, the other uses reads.
   // Answered as references are (see onReferences).
   connection.onDocumentHighlight(whenChecked((params: DocumentHighlightParams): DocumentHighlight[] | null => {
+    // A break or continue and the do or loop it goes to, with its closing },
+    // and the other branches to it: what wrapping code in a do changes shows
+    const group = branchGroup(params);
+    if (group) {
+      const text = documents.get(params.textDocument.uri)!.getText();
+      return group.places.map((p) => ({ range: rangeAt(text, p.offset, p.length), kind: DocumentHighlightKind.Text }));
+    }
     const found = symbolAt(params);
     if (!found) {
       const field = payloadFieldAt(params) ?? clashAt(params);

@@ -20,6 +20,7 @@ import {
   bindingTypeAt,
   type PerInstance,
 } from './instances'
+import { labelAt } from './branches'
 import { resolve } from 'path'
 import { readdir } from 'fs/promises'
 
@@ -338,6 +339,8 @@ export function gotoDefinition(
   const name = identAtOffset(source, offset)
   if (!name) return null
 
+  const label = labelAt(module, wordStart(source, offset))
+  if (label) return { name, location: { offset: label.declared, length: name.length } }
   const defOffset = definitionOf(source, module, checkResult, offset, name) ?? payloadFieldNamed(module, checkResult, wordStart(source, offset))?.declared
   if (defOffset === undefined) return null
 
@@ -708,6 +711,10 @@ export function rename(
 ): RenameResult | null {
   const name = identAtOffset(source, offset)
   if (!name) return null
+
+  // A label: where its do or loop names it and the branches that name it
+  const label = labelAt(module, wordStart(source, offset))
+  if (label) return { oldName: name, locations: label.places.map((at) => ({ offset: at, length: name.length })) }
 
   // A variant whose name an earlier declaration has is renamed where its
   // enum declares it and in the patterns that name it: its name as a value

@@ -1219,3 +1219,78 @@ test('hover explains all four conversion keywords', () => {
   expect(hover(source.indexOf('within u32'))).toContain('saturate')
   expect(hover(source.indexOf('to f64'))).toContain('Convert')
 })
+
+// A break or continue and the do or loop it goes to are highlighted together,
+// so that wrapping code in a do never changes what a bare break does unseen;
+// its hover says where it goes, and a label is a name to go to and rename.
+describe('break and continue in the editor', () => {
+  const source = `export func f(n: u32) -> u32 {
+  let s: u32 = 0
+  for i in n {
+    do inland {
+      for j in i {
+        break inland when j == 3
+      }
+      s += i
+    }
+    do {
+      break when i == 2
+      continue when i == 3
+      s += 1
+    }
+  }
+  loop again {
+    s += 1
+    continue again when s < 10
+    break
+  }
+  return s
+}
+`
+  const ask = serverFor(source)
+  type Place = { range: { start: { line: number; character: number }; end: { character: number } } }
+  const places = (found: unknown) => (found as Place[] | null)?.map((p) => `${p.range.start.line}:${p.range.start.character}-${p.range.end.character}`)
+  const hover = hoverIn(source)
+
+  test('a named break highlights its do, the do\'s closing brace, and itself', () => {
+    expect(places(ask('onDocumentHighlight', source.indexOf('break inland')))).toEqual(['3:4-6', '3:7-13', '8:4-5', '5:8-13', '5:14-20'])
+    // and from the label, and from the do: the same
+    expect(places(ask('onDocumentHighlight', source.indexOf('inland when')))).toEqual(places(ask('onDocumentHighlight', source.indexOf('break inland'))))
+    expect(places(ask('onDocumentHighlight', source.indexOf('do inland')))).toEqual(places(ask('onDocumentHighlight', source.indexOf('break inland'))))
+  })
+
+  test('an unnamed break in a do in a loop goes to the do, and a continue past it to the loop', () => {
+    expect(places(ask('onDocumentHighlight', source.indexOf('break when i == 2')))).toEqual(['9:4-6', '13:4-5', '10:6-11'])
+    expect(places(ask('onDocumentHighlight', source.indexOf('continue when i == 3')))).toEqual(['2:2-5', '14:2-3', '11:6-14'])
+    // the for's keyword: its own continue, not the do's break or the inner for's
+    expect(places(ask('onDocumentHighlight', source.indexOf('for i')))).toEqual(['2:2-5', '14:2-3', '11:6-14'])
+  })
+
+  test('a do or loop highlights every break and continue that goes to it', () => {
+    expect(places(ask('onDocumentHighlight', source.indexOf('loop again')))).toEqual(['15:2-6', '15:7-12', '19:2-3', '17:4-12', '17:13-18', '18:4-9'])
+  })
+
+  test('the hover of a break or continue says where it goes', () => {
+    expect(hover(source.indexOf('break inland'))).toBe('leaves `do inland` (line 4)')
+    expect(hover(source.indexOf('break when i == 2'))).toBe('leaves `do` (line 10)')
+    expect(hover(source.indexOf('continue when i == 3'))).toBe('next pass of `for i` (line 3)')
+    expect(hover(source.indexOf('again when'))).toBe('next pass of `loop again` (line 16)')
+  })
+
+  test('a label goes to its do or loop, and is renamed with the branches that name it', () => {
+    expect((ask('onDefinition', source.indexOf('inland when')) as Location | null)?.range.start).toEqual({ line: 3, character: 7 })
+    expect((ask('onPrepareRename', source.indexOf('again when')) as { placeholder: string } | null)?.placeholder).toBe('again')
+  })
+
+  test('after break, the labels around it are offered first; after continue, the loops\' only', () => {
+    const labels = (at: number) => (ask('onCompletion', at) as { label: string; sortText?: string }[]).filter((i) => i.sortText?.startsWith('0') && ['inland', 'again'].includes(i.label)).map((i) => i.label)
+    expect(labels(source.indexOf('inland when'))).toEqual(['inland'])
+    expect(labels(source.indexOf('again when'))).toEqual(['again'])
+    const keywords = (ask('onCompletion', source.indexOf('break\n')) as { label: string }[]).map((i) => i.label)
+    expect(keywords).toContain('do')
+  })
+
+  test('a name is still highlighted as a name', () => {
+    expect(places(ask('onDocumentHighlight', source.indexOf('s += i')))?.length).toBeGreaterThan(2)
+  })
+})
