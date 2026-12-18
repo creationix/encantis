@@ -161,6 +161,67 @@ test "a value on the way out" {
 }
 ```
 
-A variable lives in a WebAssembly local, never in memory. `global` declares one of the module, in a WebAssembly global. Next: [control flow](control-flow.md).
+A variable lives in a WebAssembly local, never in memory. `global` declares one of the module, in a WebAssembly global.
+
+## What it compiles to
+
+Each number type is a wasm value: every integer up to 32 bits and `bool` an `i32`, `u64` and `i64` an `i64`, the floats `f32` and `f64`. A variable is a wasm local (`local.get`, `local.set`), and its type picks each instruction: `+` on two `u16`s widened to `u64` is an `i64.extend_i32_u` and an `i64.add`, and `to f32` of a `u8` is `f32.convert_i32_u`. A `let` with no value is a local with no store: wasm locals start at 0, and the compiler has already proven that `digit` is assigned before it's read.
+
+```ents
+export func average(a: u8, b: u8) -> f32 => (a to f32 + b to f32) / 2.0
+export func total(small: u16, big: u64) -> u64 => small + big
+export func casts(x: u32, f: f64) -> (u8, i32, i32, i32, u64) => (x as u8, x as i32, f to i32, f within i32, f asbits u64)
+
+export func leading_digit(n: u32) -> u32 {
+  let digit: u32
+  loop {
+    if n < 10 {
+      digit = n
+      break
+    }
+    n /= 10
+  }
+  return digit
+}
+```
+
+```wat
+(func $average (param $a i32) (param $b i32) (result f32)
+  (f32.div (f32.add (f32.convert_i32_u (local.get $a)) (f32.convert_i32_u (local.get $b))) (f32.const 2)))
+(func $total (param $small i32) (param $big i64) (result i64)
+  (i64.add (i64.extend_i32_u (local.get $small)) (local.get $big)))
+(func $casts (param $x i32) (param $f f64) (result i32 i32 i32 i32 i64)
+  (i32.and (local.get $x) (i32.const 255))   ;; x as u8: the low byte, masked where it's read
+  (local.get $x)                             ;; x as i32: the same bits
+  (i32.trunc_f64_s (local.get $f))           ;; f to i32: traps on NaN or out of range
+  (i32.trunc_sat_f64_s (local.get $f))       ;; f within i32: saturates
+  (i64.reinterpret_f64 (local.get $f)))      ;; f asbits u64
+(func $leading_digit (param $n i32) (result i32)
+  (local $digit i32)
+  (block $break
+    (loop $continue
+      (if (i32.lt_u (local.get $n) (i32.const 10))
+        (then (local.set $digit (local.get $n)) (br $break)))
+      (local.set $n (i32.div_u (local.get $n) (i32.const 10)))
+      (br $continue)))
+  (local.get $digit) (return)
+  (unreachable))
+```
+
+| Write | It compiles to | Cost |
+|---|---|---|
+| `let total: u32 = 0` | a `(local $total i32)` and a `local.set` | one |
+| `let digit: u32`, assigned on every path before it's read | the local, with no store | free |
+| `a + b` on two `u8`s | `i32.add`, then `i32.and 255` where the sum is read ([more](wasm.md#narrow-integers-are-normalized-where-theyre-read)) | several |
+| `a / b` on `i32`, on `u32` | `i32.div_s`, `i32.div_u`: the type picks the sign ([more](wasm.md#operators-pick-the-instruction)) | one |
+| `small + big`, a `u16` widened to `u64` | `i64.extend_i32_u`, then `i64.add` | one |
+| `x as u8`, `x as i32` | a view: the mask where read, or nothing ([more](wasm.md#conversions)) | free |
+| `n to f32`, `big to u32`, `d to f32` | `f32.convert_i32_u`, `i32.wrap_i64`, `f32.demote_f64` | one |
+| `f to i32` | `i32.trunc_f64_s`, which traps on NaN or out of range | check |
+| `f within i32`, `f asbits u64` | `i32.trunc_sat_f64_s`, `i64.reinterpret_f64` | one |
+| `a && b`, `a \|\| b` | `(if (result i32) ...)`, so the right side runs only when needed | several |
+| `global g: u32 = 0` | `(global $g (mut i32) (i32.const 0))` | free |
+
+Next: [control flow](control-flow.md).
 
 <!-- spec:end -->
