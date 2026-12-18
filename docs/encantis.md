@@ -7544,12 +7544,12 @@ test "a call of an inline function is its body" {
   (local $__clamp_x_175 i32)
   (local $__clamp_lo_175 i32)
   (local $__clamp_hi_175 i32)
-  ;; each argument into its parameter's local
-  (local.set $__clamp_x_175 (i32.div_s (local.get $raw) (i32.const 4)))
-  (local.set $__clamp_lo_175 (i32.const 0))
-  (local.set $__clamp_hi_175 (i32.const 255))
-  ;; a return before the last leaves the block
+  ;; the call put in, a block that a return before the last leaves
   (block $__inline_clamp_175 (result i32)
+    ;; each argument into its parameter's local
+    (local.set $__clamp_x_175 (i32.div_s (local.get $raw) (i32.const 4)))
+    (local.set $__clamp_lo_175 (i32.const 0))
+    (local.set $__clamp_hi_175 (i32.const 255))
     (if (i32.lt_s (local.get $__clamp_x_175) (local.get $__clamp_lo_175))
       (then (local.get $__clamp_lo_175) (br $__inline_clamp_175)))
     (if (i32.gt_s (local.get $__clamp_x_175) (local.get $__clamp_hi_175))
