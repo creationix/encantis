@@ -2392,8 +2392,13 @@ function setRegisters(regs: Registers, value: string): string {
   const set = regs.global ? 'global.set' : 'local.set'
   if (names.length === 1) return `(${set} $${names[0]} ${value})`
   const parts = trySplitMultiValue(value, names.length)
+  // A read is a get, a tee or a set of the register (a later part that sets
+  // one would see its value replaced), the name a whole token: the
+  // same name elsewhere, such as a label's (br $p_x), is no read.
+  const scope = regs.global ? 'global' : 'local'
   const reads = (part: string, name: string) =>
-    part.split(`$${name}`).slice(1).some((after) => !/^[\w.+$-]/.test(after)) || (regs.global && /\((?:call|call_indirect)\b/.test(part))
+    ['get', 'tee', 'set'].some((op) => part.split(`(${scope}.${op} $${name}`).slice(1).some((after) => /^[\s)]/.test(after))) ||
+    (regs.global && /\((?:call|call_indirect)\b/.test(part))
   if (parts && !parts.some((part, i) => names.slice(0, i).some((name) => reads(part, name)))) {
     return names.map((n, i) => `(${set} $${n} ${parts[i]})`).join('\n')
   }

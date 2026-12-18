@@ -1280,6 +1280,9 @@ describe('break and continue in the editor', () => {
   test('a label goes to its do or loop, and is renamed with the branches that name it', () => {
     expect((ask('onDefinition', source.indexOf('inland when')) as Location | null)?.range.start).toEqual({ line: 3, character: 7 })
     expect((ask('onPrepareRename', source.indexOf('again when')) as { placeholder: string } | null)?.placeholder).toBe('again')
+    const lines = (found: unknown) => (found as Place[] | null)?.map((p) => `${p.range.start.line}:${p.range.start.character}`)
+    expect(lines(ask('onReferences', source.indexOf('inland when'), { context: { includeDeclaration: true } }))).toEqual(['3:7', '5:14'])
+    expect(lines(ask('onReferences', source.indexOf('do inland') + 3, { context: { includeDeclaration: false } }))).toEqual(['5:14'])
   })
 
   test('after break, the labels around it are offered first; after continue, the loops\' only', () => {

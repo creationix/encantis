@@ -415,6 +415,20 @@ test "the break reaches the tail" {
     }
   }
 
+  test('a label named like a register of a struct is no read of it: the label changes nothing', async () => {
+    await passes(`type P = (p_a: u32, p_b: u32)
+func f(c: bool) -> u32 { let p: P = (p_a: 1, p_b: 2)
+  do p_p_a { p = (3, if c { break p_p_a } else { 4 }) }
+  return p.p_a + p.p_b }
+func g(c: bool) -> u32 { let p: P = (p_a: 1, p_b: 2)
+  do d { p = (3, if c { break d } else { 4 }) }
+  return p.p_a + p.p_b }
+func h(c: bool) -> u32 { let p: P = (p_a: 1, p_b: 2)
+  p = (p.p_b, p.p_a)
+  return p.p_a * 10 + p.p_b }
+test "same program, other label" { assert f(true) == g(true) && f(false) == g(false) && h(true) == 21 }`)
+  })
+
   test('breaks and continues by name run, with the deferred calls of what they leave', async () => {
     await passes(`global log: u64 = 0
 func note(d: u64) { log = log * 10 + d }

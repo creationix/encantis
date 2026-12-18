@@ -668,6 +668,14 @@ export function findReferences(
   // A variant whose name an earlier declaration has: the patterns that name it
   const clash = clashingVariantAt(module, checkResult, wordStart(source, offset))
   if (clash) return { definition: { offset: clash.declared, length: name.length }, references: clash.uses.map((r) => ({ offset: r, length: name.length })) }
+  // A label: its do or loop, and the branches that name it
+  const label = labelAt(module, wordStart(source, offset))
+  if (label) {
+    return {
+      definition: { offset: label.declared, length: name.length },
+      references: label.places.filter((at) => at !== label.declared).map((r) => ({ offset: r, length: name.length })),
+    }
+  }
 
   const defOffset = definitionOf(source, module, checkResult, offset, name)
   if (defOffset === undefined) {

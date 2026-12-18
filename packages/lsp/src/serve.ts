@@ -1658,6 +1658,13 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   }));
 
   connection.onReferences(whenChecked((params: ReferenceParams): Location[] | null => {
+    // A label: where its do or loop names it, and the branches that name it
+    const branches = branchesAt(params);
+    const label = branches && labelAt(branches.module, branches.offset);
+    if (label) {
+      const keys = params.context?.includeDeclaration ? label.places : label.places.filter((at) => at !== label.declared);
+      return keys.map((at) => ({ uri: params.textDocument.uri, range: rangeAt(branches.text, at, label.name.length) }));
+    }
     const found = symbolAt(params);
     if (!found) {
       const field = payloadFieldAt(params) ?? clashAt(params);
