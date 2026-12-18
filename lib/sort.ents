@@ -22,13 +22,13 @@ import "./stack" (
 
 def run = 16:u32
 
-// p[from..to] by insertion
-func insertion(comptime T: type, p: [*]mut T, from: u32, to: u32, comptime before: (T, T) -> bool) {
-  let i = from + 1
-  while i < to {
+// p[lo..hi] by insertion
+func insertion(comptime T: type, p: [*]mut T, lo: u32, hi: u32, comptime before: (T, T) -> bool) {
+  let i = lo + 1
+  while i < hi {
     let x = p[i]
     let j = i
-    while j > from && before(x, p[j - 1]) {
+    while j > lo && before(x, p[j - 1]) {
       p[j] = p[j - 1]
       j -= 1
     }
@@ -71,25 +71,25 @@ export func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool)
   defer reset(scope)
   let b = alloc(n * sizeof(T)) as [*]mut T
   // Each pass merges pairs of runs from one buffer into the other.
-  let from = a
-  let to = b
+  let src = a
+  let dst = b
   let width = run
   while width < n {
     let lo: u32 = 0
     while lo < n {
       let mid = min(lo + width, n)
       let hi = min(lo + 2 * width, n)
-      merge(T, from, to, lo, mid, hi, before)
+      merge(T, src, dst, lo, mid, hi, before)
       lo = hi
     }
-    let done = from
-    from = to
-    to = done
+    let done = src
+    src = dst
+    dst = done
     width *= 2
   }
-  if from != a {
+  if src != a {
     for i in n {
-      a[i] = from[i]
+      a[i] = src[i]
     }
   }
 }
@@ -127,7 +127,7 @@ export func lower_bound(comptime T: type, xs: []T, x: T, comptime before: (T, T)
 func ascending(a: i32, b: i32) -> bool => a < b
 func descending(a: u32, b: u32) -> bool => a > b
 
-type Try = (rope: i32, to: i32, order: i32)
+type Try = (rope: i32, target: i32, order: i32)
 // By order, then by rope
 func by_order(a: Try, b: Try) -> bool => if a.order != b.order { a.order < b.order } else { a.rope < b.rope }
 // By order alone, so that equal orders keep their places

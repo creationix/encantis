@@ -1770,7 +1770,7 @@ test "from the host" {
   if k == 1 { assert apply(ask, 2) == 6 }
 }
 export func later(x: u32) -> u32 => apply(helper, x)
-func wrap(comptime T: int, x: T) -> T => apply(helper, x as u32) as T
+func wrap(comptime T: int, x: T) -> T => apply(helper, x to u32) as T
 test "after them" {
   assert later(2) == 3
   assert wrap(2:u32) == 3

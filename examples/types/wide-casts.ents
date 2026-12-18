@@ -4,16 +4,16 @@
 // bits.
 // And a function whose branches all return.
 
-export func to_u8(a: u128) -> u8 => a as u8
-export func to_i8(a: u128) -> i8 => a as i8
-export func to_i16(a: u128) -> i16 => a as i16
+export func to_u8(a: u128) -> u8 => a to u8
+export func to_i8(a: u128) -> i8 => a to i8
+export func to_i16(a: u128) -> i16 => a to i16
 export func sum_wide(x: i64) -> u128 => (x + x) as u128   // an i64 sum, sign-extended
 func neg1() -> i64 => -1
 export func call_wide() -> u128 => neg1() as u128
 
 export func hi_of(x: i64) -> i64 {
   let w = (x + 0) as u256                           // a sum, not only a variable, sign-extends
-  return (w >> 192) as i64
+  return (w >> 192) to i64
 }
 
 export func pick(x: i32) -> i32 {
@@ -32,9 +32,9 @@ test "subword casts from wide ints normalize" {
 }
 
 test "sign-extending casts of expressions and calls" {
-  assert (sum_wide(-3) >> 64) as i64 == -1
-  assert (call_wide() >> 64) as i64 == -1
-  assert (sum_wide(3) >> 64) as i64 == 0
+  assert (sum_wide(-3) >> 64) to i64 == -1
+  assert (call_wide() >> 64) to i64 == -1
+  assert (sum_wide(3) >> 64) to i64 == 0
   assert hi_of(-5) == -1
   assert hi_of(5) == 0
 }
@@ -45,8 +45,8 @@ test "branches that all return" {
 }
 
 export func widen_u(a: u64) -> u128 => a
-export func narrow(a: u128) -> u64 => a as u64
-export func narrow32(a: u128) -> u32 => a as u32
+export func narrow(a: u128) -> u64 => a to u64
+export func narrow32(a: u128) -> u32 => a to u32
 
 export func hi_s(a: i64) -> u64 {
   let w = a as u128

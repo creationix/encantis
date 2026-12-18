@@ -101,7 +101,7 @@ func comptime(a: i32) -> i32 => a
 ```
 
 ```errors
-'comptime' is a keyword and can't name a function
+'comptime' is a keyword: choose another name
 ```
 
 ## Type arguments
@@ -526,7 +526,7 @@ func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
 
 export func mixed(a: u8, b: u32) -> u32 => larger(a, b)
 export func signed(a: u8, b: i8) -> i16 => larger(b as i16, a)
-export func real(a: u8, y: f32) -> f32 => larger(a, y)
+export func real(a: u8, y: f32) -> f32 => larger(a to f32, y)
 export func method(a: u8, b: u32) -> u32 => a.larger(b)
 export func plain() -> i32 => larger(1, 2)
 export func float() -> f64 => larger(1.0, 2.5)
@@ -549,7 +549,7 @@ func has(comptime T: eq, xs: []T, x: T) -> bool => xs.len > 0
 
 export func mixed(a: u8, b: u32) -> u32 => larger(u32, a, b)
 export func signed(a: u8, b: i8) -> i16 => larger(i16, b as i16, a)
-export func real(a: u8, y: f32) -> f32 => larger(f32, a, y)
+export func real(a: u8, y: f32) -> f32 => larger(f32, a to f32, y)
 export func method(a: u8, b: u32) -> u32 => larger(u32, a, b)
 export func plain() -> i32 => larger(i32, 1, 2)
 export func float() -> f64 => larger(f64, 1.0, 2.5)
@@ -802,6 +802,33 @@ func bits(comptime T: float, x: T) -> u8 => popcnt(x)
 
 ```errors
 popcnt needs T to be int
+```
+
+An address is a 32-bit word. Both conversions work for every integer in the class.
+
+```ents
+func addr(comptime T: int, p: *u8) -> T => p as T
+func convert(comptime T: int, p: *u8) -> T => p to T
+
+test "an address keeps its low bits or widens unsigned" {
+  let p = (0x800000ff:u32) as *u8
+  assert addr(i8, p) == -1
+  assert addr(i64, p) == 0x800000ff
+  assert convert(u8, p) == 255
+  assert convert(u64, p) == 0x800000ff
+}
+```
+
+Each number class accepts its own zero.
+
+```ents
+func whole(comptime T: int) -> T { let s: T = 0 return s }
+func real(comptime T: float) -> T { let s: T = 0.0 return s }
+
+test "zero of each kind" {
+  assert whole(u8) == 0
+  assert real(f32) == 0.0
+}
 ```
 
 ## Rejected at the declaration
@@ -1282,6 +1309,38 @@ func h(comptime T: int, x: T) -> u64 => x as u64
 cannot cast T to u128 where T is f32: not supported yet
 ```
 
+A literal in the operand leaves the same restriction on the class, even in a declaration with a value parameter.
+
+```ents
+func f(comptime T: int, comptime n: u32, x: T) -> u32 => (x + 1) as u32
+```
+
+```errors
+cannot cast T to u32 where T is i64: write (x + 1) to u32
+```
+
+An unused generic still reports an invalid conversion. Widths, limits, literals in the operand and a written bound are the same in every sample.
+
+```ents
+func f1(comptime n: u32, x: f64) -> bool => x as bool
+func f2(comptime n: u32, x: f64) -> i8 => x within i8
+func f3(comptime n: u32, x: u64) -> u8 => (x + 1) as u8
+func f4(comptime n: u32, x: u64) -> u32 => x as u32
+func f5(comptime n: u32, comptime T: int, x: f64) -> T => x within T
+func f6(comptime n: u32, x: u64) -> u32 => x as u32#16
+func f7(comptime n: u32, x: u64) -> u32 => x as u32#(n + 1)
+```
+
+```errors
+cannot cast f64 to bool: compare it instead (x != 0.0)
+x within i8 on an f64 has no wasm instruction: saturate to 32 bits
+(x + 1) as u8 on a u64 drops its high 32 bits: write (x + 1) to u8
+x as u32 on a u64 drops its high 32 bits: write x to u32
+cannot cast f64 to T where T is i8: saturate to 32 bits
+x as u32#16 on a u64 drops its high 32 bits: write x to u32#16
+x as u32#(n + 1) on a u64 drops its high 32 bits: write x to u32#(n + 1)
+```
+
 Where a value parameter or a type parameter's size is among the numbers, the declaration says only what no number decides (a name, a class, what a parameter may be), and the rest is the instance's, also where no number could make it right.
 
 ```ents
@@ -1327,15 +1386,15 @@ An annotation or cast to the type parameter gives a concrete value. Only the lit
 
 ```ents
 func s1(comptime T: int, x: T) -> T => x << (8 as T)
-func s2(comptime T: int, x: T) -> T => x / (0.5 as T)
+func s2(comptime T: int, x: T) -> T => x / (0.5 to T)
 func s3(comptime T: int, x: T) -> T {
   let y = x
   y <<= (8 as T)
   return y
 }
-func s4(comptime T: int, x: T) -> T => x << ((0x100000000:i64) as T)
+func s4(comptime T: int, x: T) -> T => x << ((0x100000000:i64) to T)
 func s5(comptime T: int, x: T) -> T => x / 0:T
-func s6(comptime T: int, x: T) -> T => x / ((0x100000000:i64) as T)
+func s6(comptime T: int, x: T) -> T => x / ((0x100000000:i64) to T)
 func s7(comptime T: float, x: T) -> T => x / 0
 func s8(comptime T: int) -> T => 1 / (0 as T)
 ```
@@ -3684,6 +3743,24 @@ export func a(x: i32) -> i32 => f(3, x)
 func f_3(x: i32) -> i32 => x * -3
 
 export func a(x: i32) -> i32 => f_3(x)
+```
+
+Substitution keeps a prefix minus outside the conversion. The conversion decides which value is negated.
+
+```ents
+func neg(comptime n: i32) -> f32 => -n asbits f32
+func negative_zero(comptime n: i32) -> f32 => -n to f32
+func widen(comptime n: i32) -> i64 => -n as i64
+func annotated(comptime n: i32) -> u8 => -n:u8
+func literal(comptime n: i32) -> u32 => -1.5 within u32
+
+test "negate after converting" {
+  assert neg(1065353216) == -1.0
+  assert negative_zero(0) asbits u32 == 0x80000000
+  assert widen(-2147483648) == 2147483648
+  assert annotated(5) == 251
+  assert literal(1) == 0
+}
 ```
 
 `n = 0` is a number like any other: a loop over the elements needs no proof.

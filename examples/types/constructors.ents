@@ -2,7 +2,7 @@
 // expressions inside them get their field's type.
 
 type Point = (x: i32, y: i32)
-type Move = (rope: u32, to: i32, order: i32)
+type Move = (rope: u32, target: i32, order: i32)
 
 export func doubled(n: i32) -> Point => Point(n, n * 2)
 
@@ -37,7 +37,7 @@ test "a tuple holding a struct" {
 test "a three-field constructor with a negative literal" {
   let m = first_move(4)
   assert m.rope == 4
-  assert m.to == -1
+  assert m.target == -1
   assert m.order == 6
 }
 
