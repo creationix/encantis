@@ -4665,7 +4665,9 @@ let hostEntered = new WeakSet<AST.FuncDecl>()
 // memory, its end worked out in 64 bits. A none is not checked. One in the
 // payload of an enum, at any depth, is checked where its variant is the one
 // the tag names: another variant's values may be anything there. Its slot
-// may be an i64 one, the i32 extended.
+// may be an i64 one, the i32 extended. With --check-host (checkHost) each
+// value is also checked to be of its type (outOfType), and an enum's tag to
+// be one of its variants'.
 function hostChecks(type: ResolvedType, names: string[], kinds: string[] = typeToWasm(type)): string[] {
   const out: string[] = []
   let at = 0
@@ -4733,7 +4735,7 @@ function hostChecks(type: ResolvedType, names: string[], kinds: string[] = typeT
 }
 
 // Whether a value from the host is checked to be of its type (--check-host,
-// type-system 5.20): set anew for each module or program compiled
+// reference: What the host sees): set anew for each module or program compiled
 let checkHost = false
 
 // The test that a number or bool held in registers, each read by `get`, is
