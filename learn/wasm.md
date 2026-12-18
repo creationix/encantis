@@ -452,8 +452,7 @@ export func either(a: bool, b: bool) -> bool => a || b
 (func $at_least (param $x i32) (param $lo i32) (result i32)
   (if (i32.lt_u (local.get $x) (local.get $lo))
     (then (local.set $x (local.get $lo))))
-  (local.get $x) (return)
-  (unreachable))
+  (local.get $x))
 (func $both (param $a i32) (param $b i32) (result i32)
   (if (result i32) (local.get $a) (then (local.get $b)) (else (i32.const 0))))
 (func $either (param $a i32) (param $b i32) (result i32)
@@ -477,7 +476,7 @@ export func step(d: Dir) -> i32 => if let Left = d { -1 } elif let Right = d { 1
       (else (unreachable))))))
 ```
 
-A function body that ends in `return` is followed by an `unreachable` that never runs. A release build removes it.
+A `return` that ends a function's body is no `return` instruction: its value is left where the body ends, and a wasm function's result is what is left there. A body that can't reach its end, such as one ending in a `loop` that only `return` leaves, ends in an `unreachable` that never runs, for the validator. A release build removes it.
 
 ### Loops
 
@@ -510,8 +509,7 @@ export func collatz(n: u32) -> u32 {
         (block $continue
           (local.set $total (i32.add (local.get $total) (local.get $i))))
         (br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))))
-  (local.get $total) (return)
-  (unreachable))
+  (local.get $total))
 (func $collatz (param $n i32) (result i32)
   (local $steps i32)
   (local.set $steps (i32.const 0))
@@ -524,8 +522,7 @@ export func collatz(n: u32) -> u32 {
           (else (i32.add (i32.mul (i32.const 3) (local.get $n)) (i32.const 1)))))
       (local.set $steps (i32.add (local.get $steps) (i32.const 1)))
       (br $continue)))
-  (local.get $steps) (return)
-  (unreachable))
+  (local.get $steps))
 ```
 
 A `for` over a slice walks a pointer along it. `continue when` and `break when` are each one `br_if`, and `return ... when` is an `if` around a `return`:
@@ -573,8 +570,7 @@ test "loops over slices" {
       (local.set $__for_ptr_51 (i32.add (local.get $__for_ptr_51) (i32.const 2)))
       (local.set $__for_left_51 (i32.sub (local.get $__for_left_51) (i32.const 1)))
       (br $__next)))
-  (local.get $sum) (return)
-  (unreachable))
+  (local.get $sum))
 (func $find (param $s_ptr i32) (param $s_len i32) (param $b i32) (result i32)
   (local $x i32)
   (local $i i32)
@@ -594,8 +590,7 @@ test "loops over slices" {
       (local.set $__for_left_186 (i32.sub (local.get $__for_left_186) (i32.const 1)))
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
       (br $__next)))
-  (local.get $s_len) (return)
-  (unreachable))
+  (local.get $s_len))
 ```
 
 ## Memory
@@ -620,8 +615,7 @@ func bump() -> u32 {
   (call $print (i32.const 12) (i32.const 3)))
 (func $bump (result i32)
   (i32.store (i32.const 8) (i32.add (i32.load (i32.const 8)) (i32.const 1)))
-  (i32.load (i32.const 8)) (return)
-  (unreachable))
+  (i32.load (i32.const 8)))
 (data (i32.const 12) "Hi!")
 ```
 
@@ -994,8 +988,7 @@ export func work(n: u32) -> u32 {
 (func $work (param $n i32) (result i32)
   (if (i32.eq (local.get $n) (i32.const 0))
     (then (local.get $n) (call $log (local.get $n)) (return)))
-  (i32.mul (local.get $n) (i32.const 2)) (call $log (local.get $n)) (return)
-  (unreachable))
+  (i32.mul (local.get $n) (i32.const 2)) (call $log (local.get $n)))
 ```
 
 ## Builtins
@@ -1090,8 +1083,7 @@ export func head(s: []u8) -> u8 => s[0] ?? 0
   (global.set $sum_1)
   (global.set $sum_0)
   (global.set $last (call $now))
-  (global.get $calls) (return)
-  (unreachable))
+  (global.get $calls))
 (func $head%entry (param i32) (param i32) (result i32)
   (if (i32.or
         (i32.and (i32.eqz (local.get 0)) (i32.ne (local.get 1) (i32.const 0)))

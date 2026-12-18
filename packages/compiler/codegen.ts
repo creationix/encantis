@@ -119,6 +119,9 @@ export interface CodegenContext {
   // the block a return leaves, with the value, where it is not the last
   // statement of the body (`tail`), and whether a return went there.
   inlineExit?: { label: string; tail: AST.ReturnStmt | null; used: boolean }
+  // The return that is a function's last statement: its value falls off the
+  // end of the body, with no (return) (#605)
+  tailReturn?: AST.ReturnStmt | null
   // The names of the locals the function being emitted declares, which the
   // locals of an inline function put in at a call keep apart from
   localNames?: Set<string>
@@ -4528,6 +4531,7 @@ function returnToWat(stmt: AST.ReturnStmt, ctx: CodegenContext): string {
   // (inlineCallToWat).
   const inline = ctx.inlineExit
   if (inline && inline.tail === stmt && !cond) return `${value}${run}`.trim()
+  if (!inline && ctx.tailReturn === stmt && !cond) return `${value}${run}`.trim()
   if (inline) inline.used = true
   const exit = `${value}${run}${inline ? `(br ${inline.label})` : '(return)'}`
   return cond ? `(if ${cond} (then ${exit}))` : exit
@@ -5000,14 +5004,20 @@ function funcToWatOnce(
   })
   ctx.localNames = seen
   const implicit = results.length && decl.body.kind === 'Block' && !blockTerminates(decl.body.stmts, ctx, 'assignment')
+  // A return that ends the body leaves its value where the body ends, as a
+  // named result's value is left there: what falls off the end of a wasm
+  // function is its result, so neither needs a (return) (#605)
+  const lastStmt = decl.body.kind === 'Block' ? decl.body.stmts.at(-1) : undefined
+  ctx.tailReturn = lastStmt?.kind === 'ReturnStmt' && !lastStmt.when ? lastStmt : null
   const body = bodyToWat(decl.body, ctx, decl.body.kind === 'ArrowBody', implicit ? ctx.resultGets : '')
   // A block with explicit returns cannot fall through. Tell the wasm validator,
   // which cannot tell that a loop without a break never falls through.
-  // A nested block with only captured writes can fall through. Lower that
-  // exit like an explicit return of those variables in a lifted function.
+  // A nested block with only captured writes can fall through: the variables
+  // it writes are then left after its own results, as a return leaves them.
   let epilogue = ctx.writesBack
-  if (decl.body.kind === 'Block' && returnTypes.length > 0) {
-    epilogue = ownReturnTypes.length && !implicit ? '(unreachable)' : `${ctx.writesBack} (return)\n  (unreachable)`
+  if (ctx.tailReturn) epilogue = ''
+  else if (decl.body.kind === 'Block' && returnTypes.length > 0) {
+    epilogue = ownReturnTypes.length && !implicit ? '(unreachable)' : ctx.writesBack
   }
 
   // What a host passes is checked where it comes in, in the function it

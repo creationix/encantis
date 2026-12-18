@@ -6242,8 +6242,6 @@ Each function is one wasm function. A parameter is one wasm parameter for each w
 (func $divmod (param $a i32) (param $b i32) (result i32 i32)
   (i32.div_u (local.get $a) (local.get $b))
   (i32.rem_u (local.get $a) (local.get $b))
-  (return)
-  (unreachable)
 )
 ```
 
@@ -7297,12 +7295,10 @@ test "a loop's count is read once" {
         (block (result i32) (call $order.bump (local.get $n)) (local.set $n))
         (local.get $n))
       (i32.const 10))
-    (local.get $n)) (return)
-  (unreachable))
+    (local.get $n)))
 (func $order.bump (param $n i32) (result i32 i32)
   (local.set $n (i32.add (local.get $n) (i32.const 1)))
-  (local.get $n) (local.get $n) (return)
-  (unreachable))
+  (local.get $n) (local.get $n))
 (func $order.show (param $a i32) (param $n i32) (result i32)
   (i32.add (i32.mul (local.get $a) (i32.const 100)) (local.get $n)))
 ```
@@ -10685,9 +10681,7 @@ test "break and continue go to the do or loop they name" {
     (br_if $do (i32.eq (local.get $x) (i32.const 0)))
     (select (local.get $x) (local.get $lo) (i32.gt_s (local.get $x) (local.get $lo)))
     (return))
-  (i32.const 0)
-  (return)
-  (unreachable))
+  (i32.const 0))
 
 (func $coprime_from (param $n i32) (param $xs_ptr i32) (param $xs_len i32) (result i32)
   (local $x i32)
@@ -14912,7 +14906,7 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 | `defer e` | `e` written out at each exit from its block, after any return value is computed ([Defer](#defer)) |
 | `assert c` | `(if (i32.eqz c) (then (unreachable)))` |
 
-An `if` chain is never a `br_table`: its conditions are tested one after another. A function's code may end in an `unreachable` that never runs: every path through a function with results returns a value, as the checker requires.
+An `if` chain is never a `br_table`: its conditions are tested one after another. A `return` that ends a function's body, and the end of a body with named results, leave the value where the body ends, which is the function's result: no `return` instruction. A body that can't reach its end (a `loop` that only `return` leaves, `if` branches that each return) ends in an `unreachable` that never runs, for the validator: every path through a function with results returns a value, as the checker requires.
 
 Every count loop has the one form above, whatever its count, but for the guard a constant count does without. It tests the count once, before its first pass, and then the stepped `$i` at the bottom, in the `br_if` that branches back, which reads `$i` from the step's `local.tee`. In a release build this is smaller than a loop tested at its top for a constant count and for a computed one, and it can be a few bytes larger for a variable count (a signed one most) and for some bodies, such as one that starts with a `break when`. Past its guard a signed count is above 0, so the bottom test is unsigned for it too, and `$i` is compared as the `u32` it is, whatever the body assigns it ([Loop Variables](#loop-variables)). An element walk never compares the pointer with an address past the elements by size: a `*[N]T` with `N` above 0 has a first pass, so its walk is tested after each pass, for the pointer being at the end address, `i32.ne` and not `i32.lt_u`, and a slice walk counts the elements it has left. Each runs one pass per element from any address, also when the address after the last element wraps past 2^32, and `len * W` is never computed ([Elements](#elements)). The labels are those of the other loops: `break` branches to `$break`, which is the `if` of a count loop (the `block` around the `loop` of a constant count), and `continue` to the end of the `$continue` block, which is followed by the step.
 
