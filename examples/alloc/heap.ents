@@ -8,7 +8,9 @@
 
 export memory
 
-type Header = (size: u32, free: u32)    // free is 1 for a free block, 0 in use
+// Laid out as C lays it out, in 8 bytes, so that the blocks after it stay at
+// multiples of 8.
+type Header = extern (size: u32, free: bool)
 
 data heap = mut [0:u8; 65536]
 
@@ -24,7 +26,7 @@ func header(at: u32) -> *mut Header => ((heap as [*]mut u8) + at) as *mut Header
 func init() {
   return when ready
   let first = header(0)
-  first.* = Header(heap.len - sizeof(Header), 1)
+  first.* = Header(heap.len - sizeof(Header), true)
   ready = true
 }
 
@@ -34,16 +36,16 @@ export func malloc(size: u32) -> u32 {
   let at: u32 = 0
   while at < heap.len {
     let block = header(at)
-    if block.free != 0 && block.size >= size {
+    if block.free && block.size >= size {
       // Block sizes are multiples of 8, so this one holds size rounded up,
       // and size is small enough here that rounding it does not wrap.
       let need = (size + 7) & ~7:u32
       if block.size >= need + sizeof(Header) + 8 {
         let rest = header(at + sizeof(Header) + need)
-        rest.* = Header(block.size - need - sizeof(Header), 1)
+        rest.* = Header(block.size - need - sizeof(Header), true)
         block.size = need
       }
-      block.free = 0
+      block.free = false
       return at + sizeof(Header)
     }
     at += sizeof(Header) + block.size
@@ -58,7 +60,7 @@ export func malloc(size: u32) -> u32 {
 export func free(ptr: u32) {
   return when ptr < sizeof(Header) || ptr > heap.len - sizeof(Header)
   let block = header(ptr - sizeof(Header))
-  block.free = 1
+  block.free = true
 }
 
 // How many bytes the blocks in use hold.
@@ -68,7 +70,7 @@ export func heap_used() -> u32 {
   let at: u32 = 0
   while at < heap.len {
     let block = header(at)
-    if block.free == 0 { total += block.size }
+    if !block.free { total += block.size }
     at += sizeof(Header) + block.size
   }
   return total

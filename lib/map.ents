@@ -61,11 +61,7 @@ func place_of(comptime K: type, comptime V: type, comptime hash: (K) -> u32, com
 export func lookup(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, m: *Map(K, V, hash, eq), k: K) -> ?*mut V {
   let i = m.place_of(hash(k), k)
   return none when !m.slots[i].used
-  // The value is the last field of its entry, and fields are packed in
-  // the order they are declared. (&m.slots[i].value, the address of a field,
-  // is not in the language yet.)
-  let entry = &m.slots[i]
-  return ((entry as u32) + sizeof(Entry(K, V)) - sizeof(V)) as *mut V
+  return &m.slots[i].value
 }
 
 // k's value, or fallback where k has none.
@@ -84,14 +80,12 @@ export func insert(comptime K: type, comptime V: type, comptime hash: (K) -> u32
     return false
   }
   if (m.count + 1) * 2 > m.mask + 1 {
-    let old = m.slots
-    let size = m.mask + 1
-    m.retable(size * 2)
-    for j in size {
-      if old[j].used {
-        m.slots[m.place_of(old[j].hash, old[j].key)] = old[j]
-        m.count += 1
-      }
+    let old = m.slots[..m.mask + 1]
+    m.retable(old.len * 2)
+    for kept in old {
+      continue when !kept.used
+      m.slots[m.place_of(kept.hash, kept.key)] = kept
+      m.count += 1
     }
     i = m.place_of(h, k)
   }

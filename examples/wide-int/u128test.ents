@@ -9,10 +9,7 @@ def b_at = 16
 def result_at = 32
 
 // The u128 at an address.
-func load(at: u32) -> u128 {
-  let p = at as *u128
-  return p.*
-}
+func load(at: u32) -> u128 => (at as *u128).*
 
 // Writes a u128 at an address.
 func store(at: u32, v: u128) {

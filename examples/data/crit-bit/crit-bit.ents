@@ -66,44 +66,47 @@
 // bit set except the critical one. The direction for symbol c is then
 // (1 + (otherbits | c)) >> 9: 1 if c has the critical bit, 0 if not.
 //
-// Nodes live in `pool`, an array of 32-bit words, read and written through its
-// many-pointer `pool.ptr`, which checks no index: every index is that of a
-// node, which alloc keeps inside the pool. A node reference is the word index
-// shifted left one bit, with the low bit set for an external node; 0 is the
-// empty tree.
+// Nodes are structs in `pool`, an array of 32-bit words: a Branch takes four
+// words, a Leaf two (the key, a slice). A node reference is the node's address,
+// with the low bit set for a Leaf: nodes start at a multiple of 4, so the bit
+// is free. 0 is the empty tree, as no node is at address 0.
 //
-//   internal node, 4 words: byte, otherbits, child 0, child 1
-//   external node, 2 words: key ptr, key len
+// A reference is held in a slot, a u32 in memory: a child of a Branch, or
+// `root`, which is a cell for that reason. Insert and delete keep the slot
+// they came through, and write the new reference there.
 //
 // The tree stores keys by reference: they must outlive it. Freed nodes are not
 // reused; `clear` empties the tree and the pool.
 
+type Branch = (byte: u32, otherbits: u32, child: [2]u32)
+type Leaf = (key: []u8)
+// What an insert takes, but for the first: a Leaf and the Branch above it.
+type Grown = (leaf: Leaf, branch: Branch)
+
 data pool = mut [0:u32; 16384]
-global used: u32 = 1  // word 0 stays unused, so no node has reference 0
-global root: u32 = 0
+global used: u32 = 0            // words of pool taken
+data root = mut 0:u32
 global count: u32 = 0
 
-// A node of `words` words, or 0 when the pool is full.
-func alloc(words: u32) -> u32 {
-  return 0 when used + words > pool.len
-  let at = used
+// A node of type T from the pool, or none when the pool is full.
+func alloc(comptime T: type) -> ?*mut T {
+  let words = sizeof(T) / 4
+  return none when words > pool.len - used
+  let at = pool.ptr + used
   used += words
-  return at
+  return at as *mut T
 }
 
-func is_external(node: u32) -> bool => node & 1 == 1
-func index(node: u32) -> u32 => node >> 1
-
-// The key an external node holds.
-func key_of(leaf: u32) -> []u8 {
-  let q = index(leaf)
-  return (pool.ptr[q] as [*]u8, pool.ptr[q + 1])
-}
+func is_leaf(node: u32) -> bool => node & 1 == 1
+func branch(node: u32) -> *mut Branch => node as *mut Branch
+func key_of(leaf: u32) -> []u8 => ((leaf ^ 1) as *Leaf).key
+func leaf_ref(leaf: *Leaf) -> u32 => (leaf as u32) | 1
 
 // Symbol i of a key: 0x100 | key[i], or 0 past the end.
 func symbol(key: []u8, i: u32) -> u32 => if let b = key[i] { 0x100 | b:u32 } else { 0 }
 
-func direction(otherbits: u32, c: u32) -> u32 => (1 + (otherbits | c)) >> 9
+// otherbits | c is at most 0x1FF, so the direction is 0 or 1.
+func direction(otherbits: u32, c: u32) -> u32#2 => ((1 + (otherbits | c)) >> 9) as u32#2
 
 // The first index at which the symbols of two keys differ: at most the longer
 // length, where only one of them, or for equal keys neither, has a byte.
@@ -115,18 +118,14 @@ func first_difference(a: []u8, b: []u8) -> u32 {
   return end
 }
 
-// The word index of the child slot an internal node takes for a key.
-func child_slot(node: u32, key: []u8) -> u32 {
-  let q = index(node)
-  let c = symbol(key, pool.ptr[q])
-  return q + 2 + direction(pool.ptr[q + 1], c)
-}
+// The child slot a Branch takes for a key.
+func child_slot(b: *mut Branch, key: []u8) -> *mut u32 => &b.child[direction(b.otherbits, symbol(key, b.byte))]
 
-// The external node a search for this key ends at (the tree must be nonempty).
+// The Leaf a search for this key ends at (the tree must be nonempty).
 func best_match(key: []u8) -> u32 {
-  let p = root
-  while !is_external(p) {
-    p = pool.ptr[child_slot(p, key)]
+  let p = root.*
+  while !is_leaf(p) {
+    p = child_slot(branch(p), key).*
   }
   return p
 }
@@ -134,26 +133,24 @@ func best_match(key: []u8) -> u32 {
 // Whether two keys hold the same bytes.
 func same(a: []u8, b: []u8) -> bool {
   return false when a.len != b.len
-  for i in a.len {                         // a count, since i indexes both
-    return false when a.ptr[i] != b.ptr[i]  // b is as long as a
+  for i, x in a {
+    return false when x != b.ptr[i]        // b is as long as a
   }
   return true
 }
 
 // Whether the tree holds this key.
 export func contains(key: []u8) -> bool {
-  return false when root == 0
+  return false when root.* == 0
   return same(key_of(best_match(key)), key)
 }
 
 // Add a key. Returns false when it was already there or the pool is full.
 export func insert(key: []u8) -> bool {
-  if root == 0 {
-    let only = alloc(2)
-    return false when only == 0
-    pool.ptr[only] = key.ptr as u32
-    pool.ptr[only + 1] = key.len
-    root = (only << 1) | 1
+  if root.* == 0 {
+    let only = if let at = alloc(Leaf) { at } else { return false }
+    only.key = key
+    root.* = leaf_ref(only)
     count = 1
     return true
   }
@@ -170,66 +167,51 @@ export func insert(key: []u8) -> bool {
 
   // The leaf and the node are taken together, so that an insert the pool has
   // no room for takes none of it.
-  let leaf = alloc(6)
-  return false when leaf == 0
-  let node = leaf + 2
-  pool.ptr[leaf] = key.ptr as u32
-  pool.ptr[leaf + 1] = key.len
-  pool.ptr[node] = newbyte
-  pool.ptr[node + 1] = newotherbits
-  pool.ptr[node + 3 - newdirection] = (leaf << 1) | 1
+  let grown = if let at = alloc(Grown) { at } else { return false }
+  grown.leaf.key = key
+  let leaf = leaf_ref(&grown.leaf)
 
   // Walk down again to where the new node belongs: above the first node that
   // tests a later byte, or a lower bit of the same byte.
-  let slot: u32 = 0  // 0 means root
-  let p = root
+  let slot = root
+  let p = root.*
   loop {
-    break when is_external(p)
-    let q = index(p)
-    break when pool.ptr[q] > newbyte
-    break when pool.ptr[q] == newbyte && pool.ptr[q + 1] > newotherbits
-    slot = child_slot(p, key)
-    p = pool.ptr[slot]
+    break when is_leaf(p)
+    let b = branch(p)
+    break when b.byte > newbyte || (b.byte == newbyte && b.otherbits > newotherbits)
+    slot = child_slot(b, key)
+    p = slot.*
   }
-  pool.ptr[node + 2 + newdirection] = p
-  if slot == 0 {
-    root = node << 1
-  } else {
-    pool.ptr[slot] = node << 1
-  }
+  let child = if newdirection == 0 { [p, leaf] } else { [leaf, p] }
+  grown.branch = Branch(newbyte, newotherbits, child)
+  slot.* = (&grown.branch) as u32
   count += 1
   return true
 }
 
 // Remove a key. Returns false when it wasn't there.
 export func delete(key: []u8) -> bool {
-  return false when root == 0
+  return false when root.* == 0
 
-  // Track the slot holding p and the internal node above it.
-  let slot: u32 = 0
-  let parent: u32 = 0
-  let parent_slot: u32 = 0
-  let p = root
-  while !is_external(p) {
+  // Track the slot holding p, and the Branch above it and its slot.
+  let slot = root
+  let parent: ?*mut Branch = none
+  let parent_slot = root
+  let p = root.*
+  while !is_leaf(p) {
     parent_slot = slot
-    parent = p
-    slot = child_slot(p, key)
-    p = pool.ptr[slot]
+    parent = branch(p)
+    slot = child_slot(branch(p), key)
+    p = slot.*
   }
   return false when !same(key_of(p), key)
 
   count -= 1
-  if parent == 0 {
-    root = 0
-    return true
-  }
-  // Replace the parent with p's sibling.
-  let q = index(parent)
-  let sibling = pool.ptr[q + 2 + (q + 3 - slot)]
-  if parent_slot == 0 {
-    root = sibling
+  if let b = parent {
+    // Replace the parent with p's sibling.
+    parent_slot.* = if slot == &b.child[0] { b.child[1] } else { b.child[0] }
   } else {
-    pool.ptr[parent_slot] = sibling
+    root.* = 0
   }
   return true
 }
@@ -238,19 +220,19 @@ export func size() -> u32 => count
 
 // The smallest key. The tree must not be empty: on an empty tree, first traps.
 export func first() -> []u8 {
-  assert root != 0
-  let p = root
-  while !is_external(p) {
-    p = pool.ptr[index(p) + 2]
+  assert root.* != 0
+  let p = root.*
+  while !is_leaf(p) {
+    p = branch(p).child[0]
   }
   return key_of(p)
 }
 
 // Empty the tree and its node pool.
 export func clear() {
-  root = 0
+  root.* = 0
   count = 0
-  used = 1
+  used = 0
 }
 
 test "insert and contains" {

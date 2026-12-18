@@ -36,9 +36,7 @@ func vec(comptime T: type, cap: u32) -> *mut Vec(T) {
 func push(comptime T: type, v: *mut Vec(T), x: T) {
   if v.len == v.cap {
     let moved = alloc(v.cap * 2 * sizeof(T)) as [*]mut T
-    for i in v.len {
-      moved[i] = v.ptr[i]
-    }
+    moved[..v.len] = v.ptr[..v.len]
     v.ptr = moved
     v.cap *= 2
   }
