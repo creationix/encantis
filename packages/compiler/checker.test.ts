@@ -2265,7 +2265,7 @@ describe('operand types', () => {
 
   test('a number is not cast to a bool', () => {
     expect(errs(`func f(a: i32) -> bool => a as bool`)).toEqual(['cannot cast i32 to bool: compare it instead (a != 0)'])
-    expect(errs(`func f(p: *u8) -> bool => p as bool`)).toEqual(['cannot cast *u8 to bool: compare it instead (p != 0)'])
+    expect(errs(`func f(p: *u8) -> bool => p as bool`)).toEqual(['cannot cast *u8 to bool: compare its address instead ((p as u32) != 0)'])
     expect(errs(`func f(a: bool) -> bool => (a as bool) == (a as u8 != 0)`)).toEqual([])
   })
 })

@@ -15600,12 +15600,12 @@ function sameLayout(from: ResolvedType, to: ResolvedType): boolean {
   const b = unwrap(to)
   const size = byteSize(a)
   if (size === null || size !== byteSize(b)) return false
-  if (a.kind === 'primitive' || b.kind === 'primitive') return a.kind === b.kind && a.name === (b as typeof a).name
+  if (a.kind === 'primitive' || b.kind === 'primitive') return a.kind === 'primitive' && b.kind === 'primitive' && a.name === b.name
   if (a.kind === 'tuple' || b.kind === 'tuple') {
-    return a.kind === b.kind && !!a.extern === !!(b as typeof a).extern && a.fields.length === (b as typeof a).fields.length
-      && a.fields.every((f, i) => sameLayout(f.type, (b as typeof a).fields[i].type))
+    if (a.kind !== 'tuple' || b.kind !== 'tuple' || !!a.extern !== !!b.extern || a.fields.length !== b.fields.length) return false
+    return a.fields.every((f, i) => sameLayout(f.type, b.fields[i].type))
   }
-  if (a.kind === 'array' || b.kind === 'array') return a.kind === b.kind && sameLayout(a.element, (b as typeof a).element)
+  if (a.kind === 'array' || b.kind === 'array') return a.kind === 'array' && b.kind === 'array' && sameLayout(a.element, b.element)
   return sameRepresentation(a, b)
 }
 
