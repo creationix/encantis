@@ -56,6 +56,8 @@ function readSpec(md: string, regionsOnly: boolean): Section[] {
         open = null
       }
     } else if (fence) {
+      // ``` wat, with a space, would be a block of no language, which no case reads
+      if (!fence[1] && fence[2].trim()) throw new Error(`line ${i + 1}: write the language right after the fence: \`\`\`${fence[2].trim().split(/\s+/)[0]}`)
       // `known-bug=#N` is a word of its own among the fence's, taken out of
       // the rest, which names the rule.
       const words = fence[2].trim().split(/\s+/).filter(Boolean)
@@ -253,46 +255,102 @@ async function runExample(file: string, block: Block, expectations: Block[], rew
 // A `wat` block after a source shows part of what it compiles to: some of
 // the module's top-level forms, each of which must be one of the compiled
 // module's. A `(func $name ...)` is compared with the compiled function of
-// that name, whole. Whitespace and `;;` comments don't count, nor does the
-// source offset in the name of a compiler's local or label
+// that name, whole, token for token: strings, names and numbers exactly.
+// Whitespace and comments (`;; ...` and `(; ... ;)`, nested) don't count,
+// nor does the source offset in the name of a compiler's local or label
 // (`$__for_ptr_169`), which an edit above the example moves: those are
 // compared by the order their offsets first appear in. The WAT is this
 // compiler's text, unoptimized: another implementation can skip it.
 type Form = { tokens: string[]; text: string }
 
+// The tokens of WAT text: `(`, `)`, a string as written, and every other
+// word (a keyword, a name, a number). Tokens are separated by whitespace,
+// a comment or a parenthesis, as the text format requires.
+function watTokens(wat: string): { token: string; at: number }[] {
+  const tokens: { token: string; at: number }[] = []
+  const line = (at: number) => wat.slice(0, at).split('\n').length
+  let i = 0
+  let joined = false // the last token was a word or a string, which needs a separator before the next
+  while (i < wat.length) {
+    const c = wat[i]
+    if (/\s/.test(c)) {
+      i++
+      joined = false
+    } else if (wat.startsWith(';;', i)) {
+      const end = wat.indexOf('\n', i)
+      i = end < 0 ? wat.length : end
+      joined = false
+    } else if (wat.startsWith('(;', i)) {
+      let depth = 0
+      const start = i
+      do {
+        if (wat.startsWith('(;', i)) {
+          depth++
+          i += 2
+        } else if (wat.startsWith(';)', i)) {
+          depth--
+          i += 2
+        } else if (i >= wat.length) {
+          throw new Error(`line ${line(start)}: a (; comment that never ends`)
+        } else i++
+      } while (depth > 0)
+      joined = false
+    } else if (c === '(' || c === ')') {
+      tokens.push({ token: c, at: i++ })
+      joined = false
+    } else {
+      if (joined) throw new Error(`line ${line(i)}: ${tokens[tokens.length - 1].token} and what follows it need a space between them`)
+      const start = i
+      if (c === '"') {
+        i++
+        while (i < wat.length && wat[i] !== '"') i += wat[i] === '\\' ? 2 : 1
+        if (i >= wat.length) throw new Error(`line ${line(start)}: a string that never ends`)
+        i++
+      } else {
+        while (i < wat.length && !/[\s()";]/.test(wat[i])) i++
+        if (i === start) throw new Error(`line ${line(i)}: ${c} starts no token`)
+      }
+      tokens.push({ token: wat.slice(start, i), at: start })
+      joined = true
+    }
+  }
+  return tokens
+}
+
+// The forms at a depth: the module's (1) or a block's own (0).
 function watForms(wat: string, depth: number): Form[] {
   const forms: Form[] = []
   let level = 0
   let current: string[] = []
   let start = 0
-  for (const m of wat.matchAll(/"(?:[^"\\]|\\.)*"|;;[^\n]*|[()]|[^\s()";]+/g)) {
-    const token = m[0]
-    if (token.startsWith(';;')) continue
+  for (const { token, at } of watTokens(wat)) {
     if (token === '(' && level++ === depth) {
       current = []
-      start = m.index
+      start = at
     }
     if (level > depth) current.push(token)
     else if (level === 0 && token !== ')') throw new Error(`${token} stands outside any form: write the WAT folded, as (i32.add a b)`)
-    if (token === ')' && --level === depth) forms.push({ tokens: current, text: wat.slice(start, m.index + 1) })
+    if (token === ')' && --level === depth) forms.push({ tokens: current, text: wat.slice(start, at + 1) })
+    if (level < 0) throw new Error(`unbalanced parentheses in:\n${wat}`)
   }
   if (level !== 0) throw new Error(`unbalanced parentheses in:\n${wat}`)
   return forms
 }
 
-// A form's tokens as one line, the offsets in the compiler's names
-// numbered by the order they first appear in.
-function normalWat(tokens: string[]): string {
+// A form's tokens, the offsets in the compiler's names numbered by the order
+// they first appear in. The number follows a space, which no name holds, so
+// a name written with that number is not taken for one.
+function normalWat(tokens: string[]): string[] {
   const offsets = new Map<string, number>()
-  const renamed = tokens.map(t => {
+  return tokens.map(t => {
     const name = /^(\$__.*_)(\d+)$/.exec(t)
     if (!name) return t
     if (!offsets.has(name[2])) offsets.set(name[2], offsets.size)
-    return `${name[1]}#${offsets.get(name[2])}`
+    return `${name[1]} ${offsets.get(name[2])}`
   })
-  return renamed.join(' ').replace(/\( /g, '(').replace(/ \)/g, ')')
 }
 
+const sameForm = (a: Form, b: Form) => Bun.deepEquals(normalWat(a.tokens), normalWat(b.tokens))
 const funcName = (form: Form) => (form.tokens[1] === 'func' ? form.tokens[2] : undefined)
 
 function expectWat(compiled: string, shown: string, where: string) {
@@ -304,13 +362,16 @@ function expectWat(compiled: string, shown: string, where: string) {
     throw new Error(`${where}: ${(error as Error).message}`)
   }
   if (wanted.length === 0) throw new Error(`${where}: the wat block shows no form`)
+  const names = wanted.map(funcName).filter(Boolean)
+  const twice = names.find((n, i) => names.indexOf(n) !== i)
+  if (twice) throw new Error(`${where}: the wat block shows func ${twice} twice`)
   for (const form of wanted) {
     const name = funcName(form)
-    const actual = name ? forms.find(f => funcName(f) === name) : forms.find(f => normalWat(f.tokens) === normalWat(form.tokens))
+    const actual = name ? forms.find(f => funcName(f) === name) : forms.find(f => sameForm(f, form))
     if (!actual) {
       throw new Error(`${where}: the compiled module has no ${name ? `func ${name}` : 'form'} like\n${form.text}\nIt is:\n${compiled}`)
     }
-    if (normalWat(actual.tokens) !== normalWat(form.tokens)) {
+    if (!sameForm(actual, form)) {
       throw new Error(`${where}: func ${name} is not what the compiler writes, which is:\n${actual.text}`)
     }
   }
@@ -459,6 +520,33 @@ describe('the spec runner', () => {
     await expect(shown(source, '(func $f (param $a i32) (param $b i32) (result i32) (i32.div_u (local.get $b) (local.get $a)))')).rejects.toThrow('func $f is not what the compiler writes')
     await expect(shown(source, '(func $g (result i32) (i32.const 0))')).rejects.toThrow('has no func $g')
     await expect(shown(source, '(export "g" (func $f))')).rejects.toThrow('has no form')
+  })
+
+  test('a wat block is read as the text format reads it: comments, strings and separators', async () => {
+    const shown = (source: string, wat: string) =>
+      run(doc('<!-- spec:begin -->', module(source), `${fence}wat\n${wat}\n${fence}`, '<!-- spec:end -->'))
+    const one = 'export func f() -> i32 => 1'
+    // A block comment, nested, is a comment; a line comment inside it ends nothing
+    expect((await shown(one, '(func $f (result i32) (; a (; nested ;) note ;) (i32.const 1))'))[0]).not.toBeNull()
+    await expect(shown(one, '(func $f (result i32) (;; note\n  i32.const 1 ;;) (i32.const 2\n))')).rejects.toThrow('func $f is not what the compiler writes')
+    await expect(shown(one, '(func $f (result i32) (; open (i32.const 1))')).rejects.toThrow('a (; comment that never ends')
+    // A string is compared byte for byte, spaces too, and so is a name in it
+    const data = 'data d = "a ( b"\nexport func f() -> u32 => d.len'
+    expect((await shown(data, '(data (i32.const 8) "a ( b")'))[0]).not.toBeNull()
+    await expect(shown(data, '(data (i32.const 8) "a (b")')).rejects.toThrow('has no form')
+    await expect(shown(one, '(export "F" (func $f))')).rejects.toThrow('has no form')
+    // Tokens need a separator; a function is shown once; a name the compiler numbers is not written
+    await expect(shown(one, '(func $f (result i32) (i32.const;1))')).rejects.toThrow('need a space between them')
+    await expect(shown(one, '(func $f (result i32) (i32.const 1))\n(func $f (result i32) (i32.const 1))')).rejects.toThrow('shows func $f twice')
+    const loop = 'func f(s: []u8) -> u32 {\n  let n: u32 = 0\n  for x in s { n += x }\n  return n\n}'
+    const compiled = watOfSource(loop)
+    const func = compiled.slice(compiled.indexOf('(func $f'), compiled.lastIndexOf('\n)'))
+    const offset = /\$__for_ptr_(\d+)/.exec(func)?.[1]
+    await expect(shown(loop, func.replaceAll(`$__for_ptr_${offset}`, '$__for_ptr_#0'))).rejects.toThrow('func $f is not what the compiler writes')
+  })
+
+  test('a fence with a space before its language is an error, not a block no case reads', () => {
+    expect(() => readSpec(doc('<!-- spec:begin -->', module(ONE), `${fence} wat\n(func $f)\n${fence}`, '<!-- spec:end -->'), true)).toThrow('write the language right after the fence: ```wat')
   })
 
   test('an expectation with no example before it under its heading is an error', () => {
