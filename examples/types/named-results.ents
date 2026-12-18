@@ -81,14 +81,13 @@ test "an expression body converts each value separately" {
 func digits(n: u32) -> (u32, u32) => (n / 10, n % 10)
 
 export func tens(n: u32) -> (q: u32, r: u32) => digits(n)
-export func turned(n: u32) -> (lo: u32, hi: u32) => split(n <<< 16)
 export func tens_or(n: u32, small: bool) -> (q: u32, r: u32) => if small { (0, n) } else { digits(n) }
 
 test "an expression body passes a call's results on in order" {
   let t = tens(47)
   assert t.q == 4
   assert t.r == 7
-  let c = turned(0x12345678)
+  let c = swapped(0x12345678)
   assert c.lo == 0x5678
   assert c.hi == 0x1234
   let s = tens_or(7, true)
