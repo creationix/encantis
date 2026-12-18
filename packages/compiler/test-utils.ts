@@ -9,8 +9,9 @@ import { join, resolve } from 'path'
 import wabt from 'wabt'
 
 // The WAT of one module given as source text, checked without its tests as
-// `encantis compile` does. Throws on a parse or check error.
-export function watOfSource(source: string): string {
+// `encantis compile` does (with `checkHost`, as with --check-host). Throws
+// on a parse or check error.
+export function watOfSource(source: string, options?: { checkHost?: boolean }): string {
   const parsed = parse(source)
   if (parsed.errors.length > 0 || !parsed.module) {
     throw new Error(`Parse errors:\n${parsed.errors.map(e => e.message).join('\n')}`)
@@ -19,7 +20,7 @@ export function watOfSource(source: string): string {
   if (check.errors.length > 0) {
     throw new Error(`Type errors:\n${check.errors.map(e => e.message).join('\n')}`)
   }
-  return moduleToWat(parsed.module, check)
+  return moduleToWat(parsed.module, check, options)
 }
 
 // WAT to a validated binary, with the feature flags the command line uses.
@@ -34,15 +35,15 @@ export async function wasmOfWat(wat: string, name = 'test.wat'): Promise<Uint8Ar
   }
 }
 
-export async function wasmOfSource(source: string): Promise<Uint8Array> {
-  return wasmOfWat(watOfSource(source))
+export async function wasmOfSource(source: string, options?: { checkHost?: boolean }): Promise<Uint8Array> {
+  return wasmOfWat(watOfSource(source, options))
 }
 
 // Builds one module given as source text with its tests and runs them, as
 // `encantis test` does. Returns the titles of the tests that ran and of those
 // that failed. Throws when the module does not load, check or validate.
 // `others` are files beside it, by name (`lib.ents`), that it can import.
-export async function runTestsOfSource(source: string, others: Record<string, string> = {}): Promise<{ ran: string[]; failed: string[] }> {
+export async function runTestsOfSource(source: string, others: Record<string, string> = {}, options?: { checkHost?: boolean }): Promise<{ ran: string[]; failed: string[] }> {
   const dir = await mkdtemp(join(tmpdir(), 'encantis-tests-'))
   try {
     const path = join(dir, 'module.ents')
@@ -52,7 +53,7 @@ export async function runTestsOfSource(source: string, others: Record<string, st
     if (load.errors.length > 0) throw new Error(`Load errors:\n${load.errors.map(e => e.message).join('\n')}`)
     const check = typecheckProgram(load.modules, path, { includeTests: true })
     if (check.errors.length > 0) throw new Error(`Type errors:\n${check.errors.map(e => e.message).join('\n')}`)
-    const { wat, testExports, testTitles } = programToWatWithTests(load.modules, check.results, path)
+    const { wat, testExports, testTitles } = programToWatWithTests(load.modules, check.results, path, undefined, options)
     const bytes = await wasmOfWat(wat)
     const module = await WebAssembly.compile(bytes)
     const host = createTestHost(module, () => {}, undefined, bytes)

@@ -15,6 +15,8 @@ The blocks after an `ents` block, up to the next one, say what to expect:
 
 - ` ```wat ` : WebAssembly text that the source must compile to: some of the module's top-level forms, folded, as `encantis compile` writes them, unoptimized. A `(func $name ...)` must be the compiled function of that name, whole; any other form (an `export`, a `data`, a `global`) must be one of the module's. Unlike ` ```wat same-wasm `, which is the whole module, it shows only the forms it names. Layout and comments (`;;` and `(; ;)`) don't count, and tokens (strings, names, numbers) are compared exactly, so a page can re-indent the WAT and annotate it. Names must match, but for the source offset in the compiler's own names (`$__for_ptr_169`), which an edit above the example moves: those are compared by the order their offsets first appear in. A block with no form, an instruction outside one, a function shown twice, or tokens with no separator between them is an error, and a known bug's example has no `wat` block. This is this compiler's text: another implementation can skip these blocks, or compare them with its own WAT.
 
+A source fence may also carry the word `check-host`, after the rule if it has one (` ```ents check-host `): the module is then built as `encantis compile --check-host` builds it, checking every value the host gives where it comes in, and its `wat` blocks and tests are of that build.
+
 An expectation block (`errors`, `json ast`, `ents same-wasm`, `wat same-wasm`, `wat`) belongs to the source before it under the same heading: one with no source there is an error, as a misspelt marker is.
 
 With no `errors` block, the source must parse (and, for a module, check) without errors. Headings group cases; everything else is prose.

@@ -70,6 +70,7 @@ Most constructs are one instruction. The rest fall into three kinds, marked in t
 | `assert c` | `(if (i32.eqz c) (then (unreachable)))` | check |
 | an export that takes a pointer or slice | an `%entry` function that checks it once: see [The module](#the-module) for what each kind gets | check |
 | an import that returns a pointer or slice | a function around the import that checks its result the same way | check |
+| built with `--check-host`, an export or import whose parameters or results have a `u8`, `bool`, `T#N`, enum or other narrow value | the same `%entry` or function around the import, checking that each value is of its type | check |
 
 ### What disappears
 
@@ -81,7 +82,7 @@ wasm has no 8-bit add, no 128-bit numbers and no tagged unions, so Encantis writ
 
 ### What adds a check
 
-A check is in the source as something you can see. An index or a range the compiler can't prove gives an optional (`s[i] ?? 0`, `s[a..b] ?? s`, `if let`), so the test is where you wrote `??`. A range copy or fill checks its bounds before it writes. Integer division and a float-to-integer `to` trap on bad input, because wasm's instructions do. An `if let` chain that names every variant and has no `else` ends in `unreachable`, for a tag no variant has. Pointers and slices from the host are checked once, where they come in: an export's parameters, and an import's result. What is checked depends on the kind ([The module](#the-module)).
+A check is in the source as something you can see. An index or a range the compiler can't prove gives an optional (`s[i] ?? 0`, `s[a..b] ?? s`, `if let`), so the test is where you wrote `??`. A range copy or fill checks its bounds before it writes. Integer division and a float-to-integer `to` trap on bad input, because wasm's instructions do. An `if let` chain that names every variant and has no `else` ends in `unreachable`, for a tag no variant has. Pointers and slices from the host are checked once, where they come in: an export's parameters, and an import's result. What is checked depends on the kind ([The module](#the-module)). Other values from the host are trusted, unless the module is built with `--check-host`.
 
 ## Types are wasm values
 
@@ -1122,8 +1123,27 @@ A pointer or slice that comes from the host is checked once, where it comes in (
 | `?*T`, `?[]T` | none (0) passes; anything else as the plain type |
 | `?[*]T`, `?*[!]T` | nothing, and no `%entry`: none and every other address pass |
 | a pointer in an imported global | nothing: a `*u32` global at 70000 in a one-page memory is taken as it is ([#508](https://github.com/creationix/encantis/issues/508)) |
+| a `u8`, `u16`, `i8`, `i16`, `bool`, ranged `T#N` or enum, built with `--check-host` | that it's of its type, one compare and a trap each: `(i32.gt_u x (i32.const 255))` for a `u8`, `(i32.ne x (i32.extend8_s x))` for an `i8`, below N for a `T#N`, a tag below the variant count and then the payload of the variant it holds; without the flag, nothing |
 
 The function itself, and every call inside the module, skips the check. These checks are the only places the compiler uses `memory.size`.
+
+Values are trusted by default: a `u8` given 300 is 300 in the function, and `six[i]` with a `u32#6` given 7 reads past `six`. `encantis compile --check-host` (and `wasm`, `lib`, `run`, `test`) checks them where they come in too ([What the host sees](../docs/encantis.md#what-the-host-sees)), in the same `%entry`:
+
+```ents check-host
+data six = [1:u32, 2, 3, 4, 5, 6]
+
+export func cell(i: u32#6, wide: bool) -> u32 => if wide { six[i] * 2 } else { six[i] }
+```
+
+```wat
+(func $cell%entry (param i32) (param i32) (result i32)
+  (if (i32.gt_u (local.get 0) (i32.const 5)) (then (unreachable)))
+  (if (i32.gt_u (local.get 1) (i32.const 1)) (then (unreachable)))
+  (call $cell (local.get 0) (local.get 1)))
+(export "cell" (func $cell%entry))
+```
+
+Without the flag `cell` is exported as it is, with no `%entry`, and the module is the same as before, byte for byte.
 
 There's no `start` function. A module runs nothing until the host calls it: globals start with constants, and data segments fill memory when it's instantiated. `encantis test` compiles each `test` block as a function and imports `__assert_fail` from a `test` module, to report where an `assert` failed. `encantis compile` and `encantis wasm` leave both out.
 

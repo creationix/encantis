@@ -36,7 +36,7 @@ Commands:
   ast <file> [-o out]             Parse file and output AST as JSON
   meta <file> [-o out]            Generate meta.json (types, symbols, hints)
   compile <file> [-o out]         Compile file to WAT
-  wasm <file> [-o out] [-O]        Compile file to WASM binary (-O optimizes)
+  wasm <file> [-o out] [-O]       Compile file to WASM binary (-O optimizes)
   wasm <file> --release [--size]  Compile to the smallest WASM binary, or fail
   lib <file> [-o dir] [--checks auto|guard|bounds|none] [--debug]
                                   Compile the release build to a C library with wabt's wasm2c
@@ -47,8 +47,8 @@ Commands:
   symbols [<file|dir>]                 List document or workspace symbols
   signature <file>:<line>:<col|name>   Show function signature
   rename <file>:<line>:<col|name>      Find all locations for rename
-  run <file> [args...]                   Compile and run with WASI
-  test <file>                           Run inline tests
+  run [--check-host] <file> [args...]  Compile and run with WASI (the args after the file are the program's)
+  test <file>                          Run inline tests
   fmt <file...>                        Format source files in place
   fmt <file> -o <out|->                Write one file formatted to out (- for stdout)
   fmt --check <file...>                Check formatting without changing
@@ -59,6 +59,10 @@ Options:
   -O, --optimize  Optimize with binaryen (-Oz); if it can't, warn and write unoptimized
   --release       Optimize for size, harder than -O; if it can't, exit 1, write nothing
   --strict-opt    With -O: if it can't optimize, exit 1 and write nothing
+  --check-host    With compile, wasm, lib, run and test: check that every value the host
+                  gives (an export's parameter, an import's result) is of its type, and
+                  trap where it isn't: a u8 above 255, a bool not 0 or 1, a u32#N at N or
+                  above, an enum's tag no variant has. Off, the host is trusted
   --size          With wasm: print unoptimized, optimized, gzip and brotli sizes
   --json          Output as JSON (for query commands and --size)
   --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
@@ -108,6 +112,9 @@ let checks: Checks = 'auto'
 let libNameGiven: string | undefined
 let wasm2cGiven: string | undefined
 let wasm2cRuntimeGiven: string | undefined
+let checkHost = false
+// Where the file is among the arguments: for run, those after it are the program's
+let inputIndex = -1
 
 // The value after a flag, or an error that names the flag.
 function flagValue(flag: string, i: number): string {
@@ -120,6 +127,7 @@ function flagValue(flag: string, i: number): string {
 }
 
 for (let i = 1; i < args.length; i++) {
+  if (command === 'run' && inputFile) break
   if (args[i] === '-o') {
     outputFile = args[++i]
     if (!outputFile) {
@@ -144,6 +152,8 @@ for (let i = 1; i < args.length; i++) {
     strictOpt = true
   } else if (args[i] === '--size') {
     sizeReport = true
+  } else if (args[i] === '--check-host') {
+    checkHost = true
   } else if (args[i] === '--checks') {
     const mode = flagValue('--checks', ++i)
     if (!(CHECKS as readonly string[]).includes(mode)) {
@@ -159,6 +169,7 @@ for (let i = 1; i < args.length; i++) {
     wasm2cRuntimeGiven = flagValue('--wasm2c-runtime', ++i)
   } else if (!inputFile) {
     inputFile = args[i]
+    inputIndex = i
   }
 }
 
@@ -363,7 +374,7 @@ switch (command) {
 
     // The exports and imports with ranges in them, for lib's README and FFI header
     const hosts: HostItem[] = []
-    const wat = orBuildError(() => programToWat(load.modules, check.results, entryPath, { hosts }), load.modules, entryPath)
+    const wat = orBuildError(() => programToWat(load.modules, check.results, entryPath, { hosts, checkHost }), load.modules, entryPath)
     if (wat === null) process.exit(1)
 
     if (command === 'wasm' || command === 'lib') {
@@ -580,6 +591,7 @@ switch (command) {
 
     let buffer: Uint8Array
     if (inputFile.endsWith('.wasm')) {
+      if (checkHost) { console.error('Error: --check-host is for a module built from .ents, not a .wasm'); process.exit(2) }
       buffer = new Uint8Array(await Bun.file(resolve(inputFile)).arrayBuffer())
     } else {
       const entryPath = resolve(inputFile)
@@ -594,7 +606,7 @@ switch (command) {
         printCheckErrors(check, load.modules)
         process.exit(1)
       }
-      const wat = orBuildError(() => programToWat(load.modules, check.results, entryPath), load.modules, entryPath)
+      const wat = orBuildError(() => programToWat(load.modules, check.results, entryPath, { checkHost }), load.modules, entryPath)
       if (wat === null) process.exit(1)
       const w = await wabt()
       const wasmModule = w.parseWat(inputFile, wat, { simd: true, multi_value: true, bulk_memory: true })
@@ -612,7 +624,7 @@ switch (command) {
     const { WASI } = await import('node:wasi')
     const wasi = new WASI({
       version: 'preview1',
-      args: [inputFile, ...args.slice(2)],
+      args: [inputFile, ...args.slice(inputIndex + 1)],
       env: process.env as Record<string, string>,
     })
     const compiled = await WebAssembly.compile(buffer)
@@ -700,7 +712,7 @@ switch (command) {
       const hasTests = entryMod?.module.decls.some(d => d.kind === 'TestDecl')
       if (!hasTests) continue
 
-      const program = orBuildError(() => programToWatWithTests(load.modules, check.results, entryPath), load.modules, entryPath)
+      const program = orBuildError(() => programToWatWithTests(load.modules, check.results, entryPath, undefined, { checkHost }), load.modules, entryPath)
       if (program === null) {
         totalFailed++
         continue

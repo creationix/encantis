@@ -889,3 +889,22 @@ test('run refuses a module without _start or its memory, and tells a trap', asyn
   expect(traps.exitCode).toBe(1)
   expect(traps.stderr).toBe('Error: c.ents trapped: RuntimeError: Division by zero\n')
 })
+
+// --check-host checks what the host gives where it comes in; without it the
+// host is trusted, and the module is as it was
+test('--check-host in compile, wasm, test and run', async () => {
+  const source = 'export memory\ndata six = [1:u32, 2, 3, 4, 5, 6]\nexport func at(i: u32#6) -> u32 => six[i]\nexport "_start" func main() {}\ntest "t" { assert at(5) == 6 }\n'
+  const plain = await inDir({ 'h.ents': source }, 'compile', 'h.ents')
+  expect(plain.stdout).toContain('(export "at" (func $at))')
+  expect(plain.stdout).not.toContain('%entry')
+  const checked = await inDir({ 'h.ents': source }, 'compile', 'h.ents', '--check-host')
+  expect(checked.stdout).toContain('(export "at" (func $at%entry))')
+  expect(checked.stdout).toContain('(if (i32.gt_u (local.get 0) (i32.const 5)) (then (unreachable)))')
+  const wasm = await inDir({ 'h.ents': source }, 'wasm', 'h.ents', '--check-host', '-o', 'h.wasm')
+  expect(wasm.exitCode).toBe(0)
+  const tested = await inDir({ 'h.ents': source }, 'test', '--check-host', 'h.ents')
+  expect(tested.stdout).toContain('1 passed, 0 failed')
+  // run: the flag before the file is the compiler's; what follows the file is the program's
+  const ran = await inDir({ 'h.ents': source }, 'run', '--check-host', 'h.ents', '--check-host')
+  expect(ran.exitCode).toBe(0)
+})
