@@ -5371,3 +5371,27 @@ describe('assert narrows as if !c { trap } does (#581)', () => {
     expect(errs(module('func f(c: bool) -> u32 {\n  let x: u32\n  if c { x = 1 } else { assert false }\n  return x\n}'))).toEqual([])
   })
 })
+
+describe('names drop (#624)', () => {
+  const errs = (src: string) => typecheck(parse(src).module!, { source: src }).errors.map(e => e.message)
+  const types = 'type Step = (dx: i32, dy: i32)\ntype Edge = (a: i32, b: i32)\nfunc step() -> Step => Step(1, 2)\nfunc pair() -> (i32, i32) => (3, 4)\n'
+
+  test('a struct passes for the unnamed tuple of its parts', () => {
+    expect(errs(`${types}func f() -> (i32, i32) => step()`)).toEqual([])
+    expect(errs(`${types}func f() -> i32 {\n  let t: (i32, i32) = step()\n  return t.0\n}`)).toEqual([])
+    expect(errs(`${types}func f() -> i32 => (step() as (i32, i32)).1`)).toEqual([])
+    expect(errs(`${types}func g(t: (i32, i32)) -> i32 => t.0\nfunc f() -> i32 => g(step())`)).toEqual([])
+  })
+
+  test('branches meet as the unnamed tuple', () => {
+    expect(errs(`${types}func f(c: bool) -> (i32, i32) => if c { step() } else { pair() }`)).toEqual([])
+    expect(errs(`${types}func f(c: bool) -> i32 {\n  let v = if c { step() } else { pair() }\n  return v.0\n}`)).toEqual([])
+    expect(errs(`${types}func f(c: bool) -> i32 {\n  let v = if c { step() } else { pair() }\n  return v.dx\n}`)).toEqual(['no field \'dx\' on type (i32, i32)'])
+  })
+
+  test('names are never added, and two structs stay apart', () => {
+    expect(errs(`${types}func f() -> Step => pair()`)).toEqual(['cannot assign (i32, i32) to Step'])
+    expect(errs(`${types}func f(e: Edge) -> Step => e`)).toEqual(['cannot assign Edge to Step'])
+    expect(errs(`${types}func f(c: bool, e: Edge) -> Step => if c { step() } else { e }`)).toEqual(['cannot assign Edge to (dx: i32, dy: i32)'])
+  })
+})

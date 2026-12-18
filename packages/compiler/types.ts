@@ -894,11 +894,14 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // Tuple field-by-field coercion (only lossless field conversions allowed)
   if (t.kind === 'tuple' && s.kind === 'tuple') {
     if (t.fields.length !== s.fields.length) return INCOMPATIBLE
+    // Names drop: a struct passes for the unnamed tuple of its parts, as a
+    // pattern by position takes it apart. Names are never added (#624).
+    const unnamed = t.fields.every((f) => f.name === null)
     let allReinterpret = true
     for (let i = 0; i < t.fields.length; i++) {
       const tf = t.fields[i]
       const sf = s.fields[i]
-      if (tf.name !== sf.name) return INCOMPATIBLE
+      if (tf.name !== sf.name && !unnamed) return INCOMPATIBLE
       const fieldResult = typeAssignResult(tf.type, sf.type)
       // Tuple coercion only allows lossless field conversions
       if (!fieldResult.compatible || fieldResult.lossiness !== 'lossless') return INCOMPATIBLE

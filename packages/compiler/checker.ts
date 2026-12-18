@@ -8891,7 +8891,7 @@ class CheckContext {
       // A pointer to an array is a slice of its length, wherever it meets
       // one: an argument, an initializer, a returned value, a branch, a field.
       this.coercions.set(expr, expected)
-    } else if ((from.kind === 'tuple' || (from.kind === 'array' && isValueArray(from))) && (to.kind === 'tuple' || (to.kind === 'array' && isValueArray(to))) && !typeAssignable(fitting, expected)) {
+    } else if ((from.kind === 'tuple' || (from.kind === 'array' && isValueArray(from))) && (to.kind === 'tuple' || (to.kind === 'array' && isValueArray(to))) && !typeAssignable(namesDropped(fitting, to), expected)) {
       // A struct, tuple or array value is not widened (type-system.md
       // §5.2): its fields are its type's, exactly. A literal is converted
       // element by element (above).
@@ -10225,6 +10225,11 @@ class CheckContext {
     // Tuple literals meet field by field. A refused field contributes
     // nothing to its own column and leaves the other fields in place.
     if (shapes.every(t => t.kind === 'tuple')) {
+      // Names drop where a struct meets an unnamed tuple of its parts (#624)
+      if (!(written?.kind === 'tuple' && written.fields.some(f => f.name))
+        && shapes.some(t => isConcreteType(t) && t.fields.length && t.fields.every(f => f.name === null))) {
+        for (const [i, t] of shapes.entries()) shapes[i] = { ...t, fields: t.fields.map(f => ({ ...f, name: null })) }
+      }
       // A written layout or a concrete struct supplies field order.
       // Without one the names must already agree at every position.
       const concrete = shapes.filter((t, i) => isConcreteType(t) && t.fields.some(f => f.name) && !(sites[i] && namedLiteral(sites[i])))
@@ -15084,6 +15089,14 @@ function zeroLiteral(type: ResolvedType): string | null {
   // (0) is a 0 in parentheses: a struct of one field names it
   if (parts.length === 1) return t.fields[0].name ? `(${t.fields[0].name}: ${parts[0]})` : null
   return `(${parts.join(', ')})`
+}
+
+// A struct as the unnamed tuple of its parts, where that is what it meets:
+// names drop, and are never added (#624)
+function namesDropped(type: ResolvedType, to: ResolvedType): ResolvedType {
+  const t = unwrap(type)
+  if (t.kind !== 'tuple' || to.kind !== 'tuple' || !to.fields.every((f) => f.name === null)) return type
+  return { ...t, fields: t.fields.map((f) => ({ ...f, name: null })) }
 }
 
 // The article before a type's name, as it is read: an i32, a u32, an F

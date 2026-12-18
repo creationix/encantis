@@ -691,7 +691,7 @@ func f(n: i32) -> bool {
 ```errors
 condition must be bool, not i32
 cannot assign int(1) to bool
-cannot cast i32 to bool: compare it instead (x != 0)
+cannot cast i32 to bool: compare it instead (n != 0)
 ```
 
 <!-- spec:end -->
@@ -1409,7 +1409,7 @@ test "taken apart by position or by name" {
 
 The four kinds are related, but no one of them is another:
 
-- A struct's fields have positions as a tuple's do (`p.0` is `p.x`), but a struct value is not a tuple value without names, nor the other way round: `cannot assign Point to (f32, f32)`. A tuple literal without names gives a struct its fields by position ([2.8](#struct-constructors)), and a function's several results are filled by position from any value ([Returning tuples](#34-functions)).
+- A struct's fields have positions as a tuple's do (`p.0` is `p.x`), and a struct value passes for the tuple of its parts without names, `let t: (f32, f32) = p`, but not the other way round: `cannot assign (f32, f32) to Point` ([Structural Coercion](#structural-coercion)). A tuple literal without names gives a struct its fields by position ([2.8](#struct-constructors)), and a function's several results are filled by position from any value ([Returning tuples](#34-functions)).
 - A fixed array and a tuple of the same element type are different types: a tuple literal is no array (`cannot assign (int(1), int(2)) to [2]u16`), and an array has no `.0`.
 - A slice is made from a tuple of a pointer and a length, `(p, n)` or `(ptr: p, len: n)`, wherever a slice is wanted ([2.6](#26-slices)), but it is not a struct: a pattern does not take it apart (`cannot destructure non-tuple type: []u8`), and it does not convert to or from a struct of the same layout. Read its `.ptr` and `.len`.
 - A tuple is one value: given to a function of two parameters it is one argument, not two.
@@ -1422,10 +1422,7 @@ type Span = (ptr: [*]u8, len: u32)
 func divmod(a: u32, b: u32) -> (u32, u32) => (a / b, a % b)
 func scale(q: u32, r: u32) -> u32 => q * 10 + r
 
-func a(p: Point) -> f32 {
-  let t: (f32, f32) = p
-  return t.0
-}
+func a(t: (f32, f32)) -> Point => t
 func b(s: []u8) -> u32 {
   let (p, n) = s
   return 0
@@ -1436,7 +1433,7 @@ func e(p: Point, q: Point) -> bool => p == q
 ```
 
 ```errors
-cannot assign Point to (f32, f32)
+cannot assign (f32, f32) to Point
 cannot destructure non-tuple type: []u8
 cannot assign []u8 to Span
 'scale' expected 2 arguments, got 1
@@ -1782,7 +1779,7 @@ Nothing else narrows: a signed variable, a field (`c.at < 12`), a comparison wit
 - a block's nested functions, where one of them writes the variable, end it at the first nested function of the block, even one declared before the one that writes it;
 - code that may run later than it is written, the body of a nested function declared where the variable is narrowed and a deferred call ([Defer](#defer)), is narrowed only where nothing the comparison narrows assigns the variable at all.
 
-What the comparison narrows starts with the conditions the bounds come from, since code later in a condition runs after the comparison: for a branch, its own condition and the conditions before it in the chain; for the rest of a block, the guard's condition or the whole `if`. An assignment before the comparison does not count, even one earlier in the same loop body, since the comparison runs again on each pass: in `loop { m += k  break when m >= 12  buf[m] = 1 }`, `m` is narrowed at `buf[m]`. So the loop that tests, indexes and then steps, `loop { break when i >= buf.len  buf[i] = 1  i += 1 }`, is proven, and so is a step known only at run time, `m += k`, after the index. Where the program's own logic keeps an index in range, say so this way, or by a cast after an `assert` (**A cast is a promise**, below), rather than with an `if let` that has no `else`, which skips the write silently.
+What the comparison narrows starts with the conditions the bounds come from, since code later in a condition runs after the comparison: for a branch, its own condition and the conditions before it in the chain; for the rest of a block, the guard's condition or the whole `if`. An assignment before the comparison does not count, even one earlier in the same loop body, since the comparison runs again on each pass: in `loop { m += k  break when m >= 12  buf[m] = 1 }`, `m` is narrowed at `buf[m]`. So the loop that tests, indexes and then steps, `loop { break when i >= buf.len  buf[i] = 1  i += 1 }`, is proven, and so is a step known only at run time, `m += k`, after the index. Where the program's own logic keeps an index in range, say so this way, or with an `assert`, which traps where it does not, rather than with an `if let` that has no `else`, which skips the write silently.
 
 ```ents
 data buf = mut [0:u8; 12]
@@ -1802,7 +1799,8 @@ func c(x: u32, n: u32) -> u8 {
 }
 func d(x: u32) -> u8 {
   assert x < 12
-  return buf[x]
+  x += 1
+  return buf[x]                  // assigned since the assert
 }
 func e(x: u32) -> u8 {
   return 0 when x >= 12
@@ -2678,7 +2676,7 @@ A tuple is values of any types, by position: `(i32, i32)` is a pair of `i32`s, `
 
 Grouping holds wherever a type is written: after a colon, in a `type` declaration, in a cast, as a type argument, and as the type a constructor call names, so `x: (u32)` takes a `u32` and `(Point)(1.0, 2.0)` is `Point(1.0, 2.0)`. A field with a name makes a struct of one field: `(v: f64)`, and so does a literal, `(v: 41)`, while `(41)` is the number 41. After `->` the parentheses list the results: `-> (u32)` and `-> (n: u32)` each give one `u32`, `-> (q: i32, r: i32)` two fields of a struct, and `-> ((q: i32, r: i32))` one result that is a struct.
 
-A tuple is held as its parts, each in registers of its own: no memory, no pointer. A tuple of tuples is all their parts, and a function's results are a tuple returned as several wasm results. `t.0`, `t.1`, ... reach the parts, and chain, `t.0.1`; a position past the last is `invalid tuple index`. A tuple literal is written the same way, `(a, b)`, and its parts take their types from where it is used, or their defaults ([3.3](#33-variables)). Two tuple types are one type when their parts are, in order.
+A tuple is held as its parts, each in registers of its own: no memory, no pointer. A tuple of tuples is all their parts, and a function's results are a tuple returned as several wasm results. `t.0`, `t.1`, ... reach the parts, and chain, `t.0.1`; a position past the last is `invalid tuple index`. A tuple literal is written the same way, `(a, b)`, and its parts take their types from where it is used, or their defaults ([3.3](#33-variables)). Two tuple types are one type when their parts are, in order. A struct passes for the unnamed tuple of its parts: its names drop ([Structural Coercion](#structural-coercion)).
 
 <!-- spec:begin compile -->
 
@@ -2717,7 +2715,7 @@ type Color = (r: u8, g: u8, b: u8, a: u8)
 
 <!-- spec:end -->
 
-A struct is held as its fields, in registers, in the order they are declared ([9.3](#93-wasm-type-mapping)); in memory they lie one after another, with no padding ([9.6](#96-structs-and-slices-in-memory)), unless it is declared `extern`, which lays it out as C does ([C Layout](#c-layout-extern)). Its fields keep their positions, so `p.0` is `p.x`. Struct types are structural: two struct types with the same field names and types in the same order are one type, whatever they are called ([2.11](#211-type-names)), and a value of one is never converted to another (`(x: i8, y: i8)` is no `(x: i32, y: i32)`, [9.2](#structural-coercion)): build the other from the fields. A struct is not compared with `==` ([2.1](#21-unified-value-model)).
+A struct is held as its fields, in registers, in the order they are declared ([9.3](#93-wasm-type-mapping)); in memory they lie one after another, with no padding ([9.6](#96-structs-and-slices-in-memory)), unless it is declared `extern`, which lays it out as C does ([C Layout](#c-layout-extern)). Its fields keep their positions, so `p.0` is `p.x`. Struct types are structural: two struct types with the same field names and types in the same order are one type, whatever they are called ([2.11](#211-type-names)), and a value of one is never converted to another (`(x: i8, y: i8)` is no `(x: i32, y: i32)`, [9.2](#structural-coercion)): build the other from the fields. A struct is the unnamed tuple of its fields wherever one is wanted: names drop, and are never added ([Structural Coercion](#structural-coercion)). A struct is not compared with `==` ([2.1](#21-unified-value-model)).
 
 #### Struct Constructors
 
@@ -4449,7 +4447,7 @@ func f(x: u16) -> u32 => x as u8 as u32
 ```
 
 ```errors
-Expected
+a value takes one conversion: write the first in parentheses, (x as u8) as u32
 ```
 
 <!-- spec:end -->
@@ -6584,7 +6582,7 @@ A function or a global of another source module imported twice under one name is
 
 #### Calling Conventions
 
-A call names the function and gives its arguments in parentheses, by position: the first argument goes to the first parameter, and so on. Each argument is evaluated once, left to right, before the call. A call of a function with several results is one value. For `divmod` that is the struct `(q: u32, r: u32)`, distinct from the tuple `(u32, u32)` ([2.1](#21-unified-value-model)). A call is used in one of these ways: bind its parts (`let (q, r) = divmod(17, 5)`, or by name `let (q:, r:) = ...`), keep it whole (`let d = divmod(9, 4)`, then `d.q`), or take one part (`divmod(7, 2).r`). It is not spread over the parameters of another call. Passed whole, it is one argument: a function returning `(lo: Pt, hi: Pt)` passes its call where a `Box = (lo: Pt, hi: Pt)` is wanted, `area(bounds(pts))`.
+A call names the function and gives its arguments in parentheses, by position: the first argument goes to the first parameter, and so on. Each argument is evaluated once, left to right, before the call. A call of a function with several results is one value. For `divmod` that is the struct `(q: u32, r: u32)`, which passes for the tuple `(u32, u32)`, its names dropped, though the tuple is no such struct ([2.1](#21-unified-value-model)). A call is used in one of these ways: bind its parts (`let (q, r) = divmod(17, 5)`, or by name `let (q:, r:) = ...`), keep it whole (`let d = divmod(9, 4)`, then `d.q`), or take one part (`divmod(7, 2).r`). It is not spread over the parameters of another call. Passed whole, it is one argument: a function returning `(lo: Pt, hi: Pt)` passes its call where a `Box = (lo: Pt, hi: Pt)` is wanted, `area(bounds(pts))`.
 
 <!-- spec:begin compile -->
 
@@ -6645,19 +6643,21 @@ func count(s: []u8, c: u8) -> u32 {
   }
   return n
 }
-func sum2(t: (u32, u32)) -> u32 => t.0 + t.1
+func half(t: (u32, u32)) -> u32 {
+  let d: (q: u32, r: u32) = t
+  return d.q
+}
 func one() -> ((q: u32, r: u32)) {
   q = 1
   return (1, 2)
 }
 
-func f() -> u32 => sum2(divmod(7, 2))
 func g(s: []u8) -> bool => count(s, 'a').n > 0
 ```
 
 ```errors
+cannot assign (u32, u32) to (q: u32, r: u32)
 unknown identifier 'q'
-argument 1: cannot assign (q: u32, r: u32) to (u32, u32)
 no field 'n' on type u32
 ```
 
@@ -13702,6 +13702,41 @@ argument 1: cannot assign *Point to Point
 A struct, tuple or fixed array value that already exists is never converted (type-system.md §5.2): it is a value of its own type, field for field, and a field declared with a type keeps it. A `(x: i8, y: i8)` is no `(x: i32, y: i32)`, though each field is an `i32` in wasm either way, and a `[3]u8` is no `[3]u32` (`cannot convert (x: i8, y: i8) to BigPoint implicitly: convert its fields`): the program builds the new value from the fields, `BigPoint(p.x, p.y)` or `[v[0], v[1], v[2]]`, and each field converts there. Nor does a field that is a pointer drop its `mut`: a `(p: *mut u8)` is no `(p: *u8)`. A field that does not convert at all is the plain error (`cannot assign (x: u32, y: u32) to BigPoint`). A tuple without names is not a struct with names, and a struct with the same names in another order is none either: only a literal gives its fields by name ([2.8](#struct-constructors)).
 
 A literal is different: its elements convert one by one, as any value meets a declared type, by name where it names them. So `(x: n, y: n)` with `n: i32` is a `Wide`, and `(y: 2, x: 1)` is a `BigPoint` with an `x` of 1.
+
+Names drop: a struct is the unnamed tuple of its fields wherever one is wanted, as a pattern by position takes it apart. A `(dx: i32, dy: i32)` is a `(i32, i32)` as a variable's value, an argument, a returned value and an operand of `as`, and where it meets a `(i32, i32)` as the other branch of an `if`, the two meet as the unnamed tuple. Names are never added: a `(i32, i32)` is no `(dx: i32, dy: i32)`, and two structs of other names stay apart (`(a: i32, b: i32)` is no `(dx: i32, dy: i32)`). The registers are the same, so nothing is emitted.
+
+<!-- spec:begin compile -->
+
+```ents
+type Step = (dx: i32, dy: i32)
+
+func step(k: u32) -> Step => if k == 0 { Step(1, 0) } else { Step(0, 1) }
+func pair(c: bool) -> (i32, i32) => if c { step(0) } else { (5, 6) }
+func sum(t: (i32, i32)) -> i32 => t.0 + t.1
+
+test "a struct passes for the unnamed tuple of its parts" {
+  let t: (i32, i32) = step(1)
+  assert t.1 == 1
+  assert sum(step(0)) == 1
+  assert (step(0) as (i32, i32)).0 == 1
+  assert pair(true).0 == 1 && pair(false).1 == 6
+}
+```
+
+```ents
+type Step = (dx: i32, dy: i32)
+type Edge = (a: i32, b: i32)
+
+func f(t: (i32, i32)) -> Step => t
+func g(e: Edge) -> Step => e
+```
+
+```errors
+cannot assign (i32, i32) to Step
+cannot assign Edge to Step
+```
+
+<!-- spec:end -->
 
 Through a pointer nothing converts: memory is read as the type the pointer gives it, so a pointer converts only to a pointer to the same type (names, field types and order; or the const form of a `*mut`), and a `*(x: i8, y: i8)`, 2 bytes, is no `*BigPoint`, 8 bytes.
 
