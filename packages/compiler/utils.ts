@@ -192,6 +192,15 @@ export function f32Of(value: { value: number; f32?: number }): number {
   return value.f32 ?? Math.fround(value.value)
 }
 
+// A NaN keeps all its bits at its own width. For promote and demote,
+// quiet it and align the high ends of the two fraction fields (52 - 23).
+export function nanBitsAt(bits: bigint, single: boolean): bigint {
+  if ((bits <= 0xffffffffn) === single) return bits
+  return single
+    ? ((bits >> 32n) & 0x80000000n) | 0x7fc00000n | (BigInt.asUintN(52, bits) >> 29n)
+    : ((bits & 0x80000000n) << 32n) | 0x7ff8000000000000n | (BigInt.asUintN(23, bits) << 29n)
+}
+
 /** Fast f64 serialization (common for floats) */
 export function serializeF64(value: number): Uint8Array {
   const buf = new Uint8Array(8)

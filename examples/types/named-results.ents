@@ -51,8 +51,8 @@ test "each exit returns both fields" {
 // A tuple literal or a call can supply the fields in order.
 export func split(n: u32) -> (hi: u32, lo: u32) => (n >> 16, n & 0xffff)
 
-// The u16 division happens before widening, so 9 gives 4.0.
-export func widened(n: u16) -> (count: u64, half: f64) => (n, n / 2)
+// The u16 division happens before the cast, so 9 gives 4.0.
+export func widened(n: u16) -> (count: u64, half: f64) => (n, (n / 2) to f64)
 
 export func swapped(n: u32) -> (lo: u32, hi: u32) => split(n <<< 16)
 
@@ -68,10 +68,10 @@ test "a tuple fills fields in order" {
   assert c.hi == 0x1234
 }
 
-export func halves(n: u16) -> (hi: u64, lo: f64) => (n >> 8, n & 0xff)
+export func halves(n: u16) -> (hi: u64, lo: f64) => (n >> 8, (n & 0xff) to f64)
 export func wide(n: i32) -> i64 => n
 
-test "an expression body widens each value" {
+test "an expression body converts each value separately" {
   let h = halves(0x1234)
   assert h.hi == 0x12
   assert h.lo == 52.0

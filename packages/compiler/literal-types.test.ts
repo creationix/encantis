@@ -35,13 +35,15 @@ for (const expr of ['[1, 2][0] ?? 1', 'if let x = [1, 2][0] { x } else { 0 }']) 
   })
 }
 
-for (const t of ['i64', 'f64']) {
-  test('widened constant address as ' + t, async () => {
-    const f = await run(`global p: ${t} = (8 as *u8) as u32
-      export func f() -> ${t} => p`)
-    expect(f()).toBe(t === 'i64' ? 8n : 8)
-  })
-}
+test('a constant address widens to i64', async () => {
+  const f = await run(`global p: i64 = (8 as *u8) as u32
+    export func f() -> i64 => p`)
+  expect(f()).toBe(8n)
+})
+
+test('a constant address needs a cast to f64', () => {
+  expect(() => watOfSource('global p: f64 = (8 as *u8) as u32')).toThrow('an integer never becomes a float implicitly')
+})
 
 for (const expr of ['1.0000000596046448', '(1.0000000596046448)', 'if p { 1.0000000596046448 } else { 1.0000000596046447 }']) {
   test('round once for ' + expr, async () => {
@@ -59,7 +61,7 @@ for (const expr of ['(1, cstr_len(z)).0', 'if cstr_len(z) > 0 { 1 } else { 1 }']
 }
 
 for (const declaration of ['global xs: [2]f64', 'data xs: *[2]f64']) {
-  for (const values of ['[0:u8, 1]', '[1.0:f32, 0.1]']) {
+  for (const values of ['[(0:u8) to f64, 1.0]', '[1.0:f32, 0.1]']) {
     test(declaration + ' = ' + values, async () => {
       const f = await run(`${declaration} = ${values}
         export func f() -> f64 => xs[1]`)
@@ -71,7 +73,7 @@ for (const declaration of ['global xs: [2]f64', 'data xs: *[2]f64']) {
 for (const body of [
   'i64 => 5000000000 as i64',
   'i64 => (if p { 5000000000 } else { 1 }) as i64',
-  'f64 => ((if p { 5000000000 } else { 7 }) / 2) as f64',
+  'f64 => ((if p { 5000000000 } else { 7 }) / 2) to f64',
   'i64 => (5000000000 - 5000000000) as i64',
 ]) {
   test('default before cast in ' + body, () => {
@@ -80,16 +82,16 @@ for (const body of [
 }
 
 test('a folded quotient still checks its intermediate sum before a cast', () => {
-  expect(() => watOfSource('func f() -> f64 => ((2147483647 + 1) / 2) as f64')).toThrow('cannot assign int(2147483648) to i32')
+  expect(() => watOfSource('func f() -> f64 => ((2147483647 + 1) / 2) to f64')).toThrow('cannot assign int(2147483648) to i32')
 })
 
 test('a typed large literal is converted after its computation', async () => {
-  const f = await run('export func f() -> u8 => (~(1 - 18446744073709551615:u64)) as u8')
+  const f = await run('export func f() -> u8 => (~(1 - 18446744073709551615:u64)) to u8')
   expect(f()).toBe(253)
 })
 
 test('a cast converts the computed value', async () => {
-  const f = await run('export func f(p: bool) -> f64 => ((if p { 5000000000:i64 } else { 7 }) / 2) as f64')
+  const f = await run('export func f(p: bool) -> f64 => ((if p { 5000000000:i64 } else { 7 }) / 2) to f64')
   expect([f(0), f(1)]).toEqual([3, 2500000000])
 })
 
@@ -132,10 +134,10 @@ test('string table layout still infers slices', async () => {
 
 for (const body of [
   '() -> i8 => 1 / (0:i8)',
-  '(a: u16) -> u16 => a / ((0.25) as u16)',
+  '(a: u16) -> u16 => a / ((0.25) to u16)',
   '(a: u32) -> u32 { a %= (0:u32)\nreturn a }',
-  '() -> u8 => floor(-1.5) as u8',
-  '() -> u8 => (-1.5:f32) as u8',
+  '() -> u8 => floor(-1.5) to u8',
+  '() -> u8 => (-1.5:f32) to u8',
 ]) {
   test('concrete operands can trap at run time in f' + body, async () => {
     const f = await run('export func f' + body)
@@ -145,11 +147,11 @@ for (const body of [
 
 test('a concrete float converts the same way with or without a name', async () => {
   const f = await run(`export func f() -> (u8, u8) {
-    let v = (300) as f32
-    return (((300) as f32) as u8, v as u8)
+    let v = (300) to f32
+    return (((300) to f32) to u8, v to u8)
   }`)
   expect(f()).toEqual([44, 44])
-  expect(() => watOfSource('func g() -> u8 => (-1.5) as u8')).toThrow('out of the range of u8')
+  expect(() => watOfSource('func g() -> u8 => (-1.5) to u8')).toThrow('out of the range of u8')
 })
 
 test('concrete float divisors can round to zero', async () => {
@@ -299,8 +301,8 @@ for (const [source, reason] of [
 for (const [source, args, expected] of [
   ['data a=[1]\ndata x:*[2]i64=[a as u32,123]\nexport func f()->i64=>x[1]', [], 123n],
   ['data a @ 128 = [1]\nglobal x:i64=(a,0).0 as u32\nexport func f()->i64=>x', [], 128n],
-  ['data a=[1]\ndata x:*[2]f64=[a as u32,123]\nexport func f()->f64=>x[1]', [], 123],
-  ['data a @ 128 = [1]\nglobal x:f64=(a,0).0 as u32\nexport func f()->f64=>x', [], 128],
+  ['data a=[1]\ndata x:*[2]u32=[a as u32,123]\nexport func f()->f64=>x[1] to f64', [], 123],
+  ['data a @ 128 = [1]\nglobal x:u32=(a,0).0 as u32\nexport func f()->f64=>x to f64', [], 128],
   ['export func f()->i32=>(&[1])[0]', [], 1],
   ['export func f(p:bool)->i32 {let x=if p {&[1]} else {&[2]}\nreturn x[0]}', [0], 2],
   ['export func f(p:bool)->i64 {let v:(*i64,i32)=(&3000000000,0)\nlet w=if p {v.0} else {&3000000001}\nreturn w.*}', [0], 3000000001n],
@@ -448,7 +450,7 @@ for (const [source, reason] of [
   ['export func f(p:bool)->u32=>if p {(3000000000,if p {return 2}else{return 3}).0}else{1}', 'fit i32'],
   [branded + 'export func f(p:bool,x:B(u8,a),y:B(u8,b))->B(u8,a){let z=if p {x}else{y}\nreturn z}', 'branches have different types'],
   ['export func f()->i64{let y:i64=0\n(y:)=(x:3000000000,y:1)\nreturn y}', 'fit i32'],
-  ['func g(comptime T:int)->T=>300.0 as T', 'out of the range of'],
+  ['func g(comptime T:int)->T=>300.0 to T', 'out of the range of'],
   ['func g(comptime T:type,x:T)->T=>x\nexport func f(a:u32#12)->u32#12=>g(a)', 'cannot assign u32 to u32#12'],
 ]) {
   test('diagnose ' + source, () => expect(() => watOfSource(source)).toThrow(reason))

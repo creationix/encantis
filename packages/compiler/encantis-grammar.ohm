@@ -226,8 +226,6 @@ Encantis {
   arrayFraming = ~("0" ("x" | "b")) digit+  -- explicit
                | "!"                       -- nullTerminated
 
-  UnsignedType = "u512" | "u256" | "u128" | "u64" | "u32" | "u16" | "u8"
-
   // Lexical rule: no whitespace between type name and "#" (u8#16 not u8 # 16).
   // The bound is a number or a name (u32#n, a def or a value parameter); any
   // other constant is written in parentheses, u32#(n + 1).
@@ -235,10 +233,8 @@ Encantis {
   rangedHead = unsignedName "#("
   unsignedName = "u512" | "u256" | "u128" | "u64" | "u32" | "u16" | "u8"
 
-  PrimitiveType = "i64" | "i32" | "i16" | "i8"
-                | UnsignedType
-                | "f32" | "f64"
-                | "bool"
+  numberName = "i64" | "i32" | "i16" | "i8" | unsignedName | "f32" | "f64"
+  PrimitiveType = numberName | "bool"
 
   // ============================================================================
   // Statements
@@ -406,7 +402,8 @@ Encantis {
             | CastExpr
 
   // Cast and Annotation
-  CastExpr = PostfixExpr as Type   -- cast
+  conversion = as | to | asbits | within
+  CastExpr = PostfixExpr conversion Type   -- cast
            | PostfixExpr TypeAnnotation  -- annotation
            | PostfixExpr
 
@@ -604,7 +601,7 @@ Encantis {
            | break | continue | return | when | defer
            | func | let | set | global | data | def | type | enum
            | import | export | memory | mut | extern
-           | as | true | false | none | sizeof | comptime) ~identChar
+           | conversion | true | false | none | sizeof | comptime) ~identChar
 
   if = "if" ~identChar
   elif = "elif" ~identChar
@@ -633,6 +630,9 @@ Encantis {
   mut = "mut" ~identChar
   extern = "extern" ~identChar
   as = "as" ~identChar
+  to = "to" ~identChar
+  asbits = "asbits" ~identChar
+  within = "within" ~identChar
   true = "true" ~identChar
   false = "false" ~identChar
   none = "none" ~identChar

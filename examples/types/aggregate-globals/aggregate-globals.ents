@@ -31,7 +31,7 @@ export global seen: []i32 = &[]
 data primes = [2:i32, 3, 5, 7]
 global first: []i32 = (primes as [*]i32, 3)
 global low: []u8 = (primes as [*]u8, sizeof(i32))
-global scaled: (u8, f64) = (300 as u8, 7 as f64)
+global scaled: (u8, f64) = (300 as u8, 7 to f64)
 
 func count() -> u32 => list.len
 

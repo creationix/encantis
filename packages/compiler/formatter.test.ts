@@ -116,7 +116,7 @@ function shape(source: string): unknown {
   const parsed = parse(source)
   expect(parsed.errors.map(e => e.message)).toEqual([])
   return JSON.parse(
-    JSON.stringify(parsed.module, (key, value) => (key === 'span' || key === 'identSpan' ? undefined : typeof value === 'bigint' ? `${value}n` : value)),
+    JSON.stringify(parsed.module, (key, value) => (key === 'span' || key === 'identSpan' || key === 'opSpan' ? undefined : typeof value === 'bigint' ? `${value}n` : value)),
   )
 }
 
@@ -485,4 +485,25 @@ ${'  foo()\n'.repeat(300)}  return if n == 1 { 0 } else { n } + (assert -n)
     expect(formatEncantis(source)).toBe(source)
     expect(formatEncantis(source.replace(/\n +/g, '\n             '))).toBe(source)
   })
+})
+
+test('conversions after an index are spaced, including a pointer target', () => {
+  const source = `func f(xs: [3]f64) -> u32 => xs[0] to u32 + xs[1] within u32 + ((xs[2] asbits u64) to u32)
+func address(xs: [3]u64) -> *u8 => xs[0] to *u8
+`
+  expect(formatEncantis(source.replaceAll('] ', ']').replace('to *u8', 'to* u8'))).toBe(source)
+})
+
+test('a tuple assignment after a conversion stays separate from the type', () => {
+  for (const cast of ['as Count', 'to Count', 'within Count', 'asbits T', 'within u32']) {
+    const source = `func f() { let n = x ${cast} (a, b) = (b, a) }\n`
+    expect(formatEncantis(source)).toBe(source)
+  }
+  const generic = 'func f() { let n = x to Count(u32) }\n'
+  expect(formatEncantis(generic)).toBe(generic)
+})
+
+test('a name after an index can start a statement on the same line', () => {
+  const source = 'func f() { let n = x[i] process(n) }\n'
+  expect(formatEncantis(source)).toBe(source)
 })

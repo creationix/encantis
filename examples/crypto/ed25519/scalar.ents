@@ -58,7 +58,7 @@ export func sc_reduce(s: *mut [64]u8) {
   }
   mod_l()
   for i in 32 {
-    s[i] = x_work[i] as u8
+    s[i] = x_work[i] to u8
   }
 }
 
@@ -76,7 +76,7 @@ export func sc_muladd(out: *mut [32]u8, a: *[32]u8, b: *[32]u8, c: *[32]u8) {
   }
   mod_l()
   for i in out.len {
-    out[i] = x_work[i] as u8
+    out[i] = x_work[i] to u8
   }
 }
 
