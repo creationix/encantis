@@ -828,6 +828,10 @@ describe('mistakes from other languages', () => {
   const upper = (name: string, thing: string, lower: string) =>
     `'${name}' starts with an upper-case letter, so it names a type; a ${thing}'s name starts with a lower-case letter: write '${lower}'`
   const cases: [string, string, string, string][] = [
+    ['a call as a place', 'func f() { land(t).boats -= 1 }', "a place being assigned starts with a name: bind the expression first, as in 'let l = land(t)'", 'Line 1, col 12:'],
+    ['a computed pointer', 'func f() { (q + 3)[..n] = 0 }', 'a place being assigned starts with a name: bind the expression first', 'Line 1, col 12:'],
+    ['fields in a pattern', 'func f() { (a.owner, b.owner) = (b.owner, a.owner) }', 'a place being assigned starts with a name: bind the values to names first, then assign each place separately', 'Line 1, col 12:'],
+    ['a fill through a cast', 'func zero(p: u32, n: u32) {\n  (p as [*]mut u8)[..n] = 0\n}', "a place being assigned starts with a name: bind the expression first, as in 'let bytes = p as [*]mut u8'", 'Line 2, col 3:'],
     ['let mut', 'func f() -> u32 {\n  let mut x = 0\n  return x\n}', "there is no 'let mut': every let can be assigned; remove 'mut'", 'Line 2, col 7:'],
     ['let mut with a type', 'func f() {\n  let mut n: u32 = 0\n}', "there is no 'let mut': every let can be assigned; remove 'mut'", 'Line 2, col 7:'],
     ['a capitalised let', 'func f() -> u32 {\n  let N = 5\n  return N\n}', upper('N', 'variable', 'n'), 'Line 2, col 7:'],

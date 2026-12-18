@@ -520,6 +520,26 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     const assign = /^[ \t]*(<<|>>|[-+*/%&|^])?=(?![=>])/.exec(code.slice(end))
     if (operand && assign && pos >= starAt && pos <= end + assign[0].length) return { sentence: dereference(lead[2], operand), at: starAt }
   }
+  // A call or a parenthesized expression was read as a statement. Even
+  // for -= and friends the expression parser usually stops at the =.
+  if (/^(<<<|>>>|<<|>>|[-+*/%&|^])?=(?![=>])/.test(here)) {
+    const start = Math.max(lineStart, before.lastIndexOf('{') + 1)
+    const line = code.slice(start, pos).trimStart()
+    const target = line.replace(/(?<!\.)(<<<|>>>|<<|>>|[-+*/%&|^])$/, '').trimEnd()
+    if (target && grammar.match(target, 'PostfixExpr').succeeded() && grammar.match(target, 'LValue').failed()) {
+      const at = pos - line.length
+      const rule = 'a place being assigned starts with a name'
+      if (/^\([^()]*,.*\)$/.test(target)) {
+        return { sentence: `${rule}: bind the values to names first, then assign each place separately`, at }
+      }
+      // Quote only a simple call or cast followed by access to a place.
+      const call = /^([a-z])\w*\(\w*\)(?=\.|\[)/.exec(target)
+      const cast = /^\(([a-z_]\w* as \[\*\](?:mut )?u8)\)(?=\[)/.exec(target)
+      const example = call && !new RegExp(`\\b${call[1]}\\b`).test(code) ? `, as in 'let ${call[1]} = ${call[0]}'`
+        : cast && !/\bbytes\b/.test(code) ? `, as in 'let bytes = ${cast[1]}'` : ''
+      return { sentence: `${rule}: bind the expression first${example}`, at }
+    }
+  }
   // *p where an operand was wanted; a ** b is no dereference
   if (here.startsWith('*') && expected.includes('"~"')) {
     if (code[pos - 1] === '*') return { sentence: 'there is no ** operator', at: pos - 1 }

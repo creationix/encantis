@@ -7643,7 +7643,7 @@ func f() { cell()[1] = 5 }
 ```
 
 ```errors
-Expected "}"
+a place being assigned starts with a name: bind the expression first, as in 'let c = cell()'
 ```
 
 ```ents
