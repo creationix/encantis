@@ -6,6 +6,12 @@
 - Breaking: `do` is a reserved word. Rename a variable, parameter, function or field named `do`.
 - Breaking: a name that ends a `break` or `continue` statement is its label. `loop { break x }` and `for i in 3 { continue i }`, a branch and then a name as a statement of its own, were accepted and are now `'x' names no do block or loop around this break`.
 - A range fill or copy of elements wider than a byte tests that its bytes fit in 32 bits only where nothing bounds its count: a ranged end (`all[..n]` with `n: u32#8`, `n & 7`, a ranged field read through a pointer, a loop's index) or the length of the `*[N]T` it is a range of now does, so the fill is one `memory.fill` (#620). A `memory.fill` or `memory.copy` also reads a local count and address where they are, with no copies (part of #615).
+- Two fills or copies of one count that nothing assigns between them test its bytes once: `a[..n] = 0` and then `b[..n] = 0` is one test (#615).
+- A copy into a range whose end is its start plus the source's length, `p[at..at + s.len] = s`, compares no lengths, and neither does one of a `let` that holds the length; a fill, copy or `for` over a range picks no address for an empty one, with no `select` (#625, #576).
+- `s[k] ?? d` reads the slice and the index where they are, with no copies, and `s[a..b] ?? d` is the range's own test, then the range or `d` (#625, #584).
+- `for i, x in xs` over a slice or a `*[N]T` is the count loop over `i`, each element read at the address plus `i` times its size, with no pointer stepped: it is the index loop written by hand. A slice walk without an index tests its length once and then at the bottom of each pass (#572, #589).
+- `K - x`, with `x` ranged below `N` and `K` at least `N - 1`, is a `#(K + 1)`: `s[31 - i]` in `for i in 32` needs no check (#590).
+- A narrow field of a struct written whole from an `i64` (`P(v to u8, …)`) is stored with `i64.store8` and its kin, a narrow load widened to 64 bits is one `i64.load8_u` and its kin, and an `i64` masked already is not masked again by `to u8` (#604).
 - `encantis compile --check-host` (and `wasm`, `lib`, `run`, `test`) checks that each value the host gives, an export's parameter or an import's result, is of its type, and traps where it isn't. Without it nothing changes.
 
 ## 0.8.0
