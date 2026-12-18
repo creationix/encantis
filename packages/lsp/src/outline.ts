@@ -68,7 +68,7 @@ export function outline(module: Module, text: string, positionAt: (offset: numbe
     switch (decl.kind) {
       case 'FuncDecl': {
         if (!decl.ident) return [];
-        const symbol = named(decl.ident, SymbolKind.Function, exported?.span ?? decl.span, decl.span.start, undefined, nested(decl.body));
+        const symbol = named(decl.ident, SymbolKind.Function, exported?.span ?? decl.span, decl.identSpan?.start ?? decl.span.start, undefined, nested(decl.body));
         return [label(symbol, exported, decl.ident, decl.inline ? 'inline' : undefined)];
       }
       case 'TypeFuncDecl': {

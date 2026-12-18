@@ -92,4 +92,21 @@ describe('an inline function in place of a copy by hand', () => {
     expect(early.length - hand.length).toBeGreaterThanOrEqual(0)
     expect(early.length - hand.length).toBeLessThanOrEqual(8)
   })
+
+  // #630 review: two values after a deferred call came back swapped
+  test('several values after a deferred call come back in order in the release build', async () => {
+    const source = `func noop() {}
+func pair() -> (i32, i32) => (1, 2)
+inline func f() -> (i32, i32) {
+  defer noop()
+  return pair()
+}
+export func g() -> i32 {
+  let p = f()
+  return 10 * p.0 + p.1
+}
+`
+    const { instance } = await WebAssembly.instantiate(await release(source))
+    expect((instance.exports as { g(): number }).g()).toBe(12)
+  })
 })

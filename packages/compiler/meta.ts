@@ -584,6 +584,8 @@ class MetaBuilder {
 
   private findFuncIdentOffset(decl: AST.FuncDecl): number {
     if (!decl.ident) return decl.span.start
+    // Where the parser saw it: a comment before it may say func too
+    if (decl.identSpan && decl.identSpan.start >= decl.span.start && decl.identSpan.end <= decl.span.end) return decl.identSpan.start
     return this.findKeywordIdentOffset(decl.span.start, decl.signature.span.start, 'func')
   }
 

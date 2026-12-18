@@ -866,6 +866,20 @@ test('a test that traps prints the trap', async () => {
   expect(run.stdout).toContain('"error":"RuntimeError: Division by zero"')
 })
 
+// An assert of another module's inline function, put in at a test's call,
+// is reported where it is written (#630 review), and one of the module's own
+// inline generic at its generic's text
+test("a failed assert of an inline function says the file and line it is in", async () => {
+  const files = {
+    'v.ents': 'export inline func verify(x: i32) {\n  assert x > 0\n}\n',
+    'm.ents': 'import "./v" ("verify" func verify(x: i32))\ninline func both(comptime T: int, x: T) {\n  assert x > 0\n}\ntest "bad" { verify(0) }\ntest "own" { both(0:u8) }\n',
+  }
+  const run = await inDir(files, 'test', 'm.ents')
+  expect(run.exitCode).toBe(1)
+  expect(run.stdout).toContain('  FAIL: bad\n         v.ents:2: assert x > 0\n')
+  expect(run.stdout).toContain('  FAIL: own\n         m.ents:3: assert x > 0\n')
+})
+
 // Warnings go to stderr and do not fail the command (#64)
 test('check, compile, wasm and test print warnings', async () => {
   const source = 'func unused() -> u32 => 1\nfunc max(a: u32, b: u32) -> u32 => a\n\nexport func f() -> u32 => max(1, 2)\ntest "t" { assert f() == 1 }\n'

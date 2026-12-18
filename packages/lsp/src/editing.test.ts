@@ -119,6 +119,12 @@ describe('the outline', () => {
     await s.open(uri, 'inline func sq(x: i32) -> i32 => x * x\nexport inline func cube(x: i32) -> i32 => x * sq(x)\n')
     const symbols = s.ask<DocumentSymbol[]>('onDocumentSymbol', { textDocument: { uri } })
     expect(symbols.map((x) => x.detail)).toEqual(['inline (x: i32) -> i32', 'export inline (x: i32) -> i32'])
+    // A comment between the keywords that says func is none (#630 review)
+    const commented = 'inline /* func */ func sq(x: i32) -> i32 => x\n'
+    await s.open(uri, commented)
+    const [sq] = s.ask<DocumentSymbol[]>('onDocumentSymbol', { textDocument: { uri } })
+    expect(sq.detail).toBe('inline (x: i32) -> i32')
+    expect(sq.selectionRange.start).toEqual({ line: 0, character: commented.indexOf('sq(') })
   })
 
   test('lists the functions declared in a body inside the function', async () => {

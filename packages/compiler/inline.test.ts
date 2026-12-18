@@ -9,11 +9,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from './parser'
 import { typecheck, typecheckProgram } from './checker'
-import { programToWat } from './codegen'
+import { funcToWat, moduleToWat, programToWat } from './codegen'
 import { loadModule } from './loader'
 import { formatEncantis } from './formatter'
 import { buildMeta } from './meta'
-import { runTestsOfSource, wasmOfWat, watOfSource } from './test-utils'
+import { runTestsOfSource, wasmOfSource, wasmOfWat, watOfSource } from './test-utils'
 
 function errorsOf(source: string): string[] {
   const parsed = parse(source)
@@ -28,18 +28,31 @@ function funcs(wat: string): string[] {
 
 // The WAT of a program of files, by name, from main.ents
 async function programWat(files: Record<string, string>): Promise<string> {
+  const { errors, wat } = await program(files)
+  expect(errors).toEqual([])
+  return wat as string
+}
+
+// The errors of a program of files, from main.ents, and its WAT if none
+async function program(files: Record<string, string>): Promise<{ errors: string[]; wat?: string }> {
   const dir = await mkdtemp(join(tmpdir(), 'encantis-inline-'))
   try {
     for (const [name, text] of Object.entries(files)) await writeFile(join(dir, name), text)
     const entry = join(dir, 'main.ents')
     const load = await loadModule(entry)
     expect(load.errors).toEqual([])
-    const program = typecheckProgram(load.modules, entry, { includeTests: false })
-    expect(program.errors.map((e) => e.message)).toEqual([])
-    return programToWat(load.modules, program.results, entry)
+    const checked = typecheckProgram(load.modules, entry, { includeTests: false })
+    const errors = checked.errors.map((e) => e.message)
+    return errors.length > 0 ? { errors } : { errors, wat: programToWat(load.modules, checked.results, entry) }
   } finally {
     await rm(dir, { recursive: true })
   }
+}
+
+// What each export of a module gives, called with no arguments
+async function exportsOf(source: string): Promise<Record<string, () => unknown>> {
+  const { instance } = await WebAssembly.instantiate(await wasmOfSource(source))
+  return instance.exports as Record<string, () => unknown>
 }
 
 describe('inline functions', () => {
@@ -182,6 +195,48 @@ export func b(x: u32) -> u32 => x.twice() + scale(5, x) + plain(x)
     expect(wat).toContain('(f32.gt (local.get $__larger_a_')
   })
 
+  // #630 review: the values a body gives after other code, a deferred call
+  // or one before the return, are its values in order, as a function's are
+  test('several values come back in order, after a defer, a statement, or an early return', async () => {
+    const body = (inline: string) => `
+${inline}func many(x: i32) -> (i32, i32) {
+  defer noop()
+  return (x, 9) when x > 5
+  return pair()
+}
+${inline}func after_call() -> (i32, i32) {
+  noop()
+  return pair()
+}
+${inline}func deferred() -> (i32, i32) {
+  defer noop()
+  return pair()
+}
+`
+    const program = (inline: string) => `
+func noop() {}
+func pair() -> (i32, i32) => (1, 2)
+${body(inline)}
+export func a() -> i32 {
+  let p = deferred()
+  return 10 * p.0 + p.1
+}
+export func b() -> i32 {
+  let (x, y) = after_call()
+  return 10 * x + y
+}
+export func c() -> i32 {
+  let (x, y) = many(1)
+  let (z, w) = many(7)
+  return 1000 * x + 100 * y + 10 * z + w
+}
+`
+    const inline = await exportsOf(program('inline '))
+    const called = await exportsOf(program(''))
+    for (const name of ['a', 'b', 'c']) expect([name, inline[name]()]).toEqual([name, called[name]()])
+    expect([inline.a(), inline.b(), inline.c()]).toEqual([12, 12, 1279])
+  })
+
   test('an inline function that calls itself is refused, once for each cycle', () => {
     expect(errorsOf(`
 inline func f(x: u32) -> u32 => if x == 0 { 0 } else { f(x - 1) }
@@ -201,6 +256,81 @@ export func a(x: u32) -> u32 => f(x) + g(x) + loopy(x) + gen(x) + calls_ok(x)
     ])
   })
 
+  test('a cycle is refused where it is declared: in a generic nothing instantiates, and through another module', async () => {
+    expect(errorsOf(`
+inline func f(comptime T: type, x: T) -> T => f(T, x)
+inline func p(comptime T: int, x: T) -> T => q(T, x)
+inline func q(comptime T: int, x: T) -> T => x.p()
+inline func ignore(comptime k: (u32) -> u32, x: u32) -> u32 => x
+inline func fine(x: u32) -> u32 => ignore(fine, x)
+`)).toEqual([
+      "inline 'f' calls itself: its body would be put in at its own calls without end; declare it without inline",
+      "inline 'p' calls itself through 'q': its body would be put in at its own calls without end; declare it without inline",
+    ])
+    const { errors } = await program({
+      'lib.ents': 'export inline func apply(comptime f: () -> ()) { f() }\n',
+      'main.ents': 'import "./lib" ( "apply" func apply(comptime f: () -> ()) )\nexport inline func rec() { apply(rec) }\n',
+    })
+    expect(errors).toEqual(["inline 'rec' calls itself through 'apply': its body would be put in at its own calls without end; declare it without inline"])
+  })
+
+  test('an inline function nothing puts in emits nothing: no nested function, no data, no memory', async () => {
+    const wat = watOfSource(`
+inline func dead() -> []u8 => "dead"
+inline func outer() -> []u8 {
+  func inner() -> []u8 => "inner"
+  return inner()
+}
+inline func used() -> []u8 {
+  func inner() -> []u8 => "used"
+  return inner()
+}
+export func live() -> u32 => 1
+`)
+    expect(funcs(wat)).toEqual(['live'])
+    expect(wat).not.toContain('memory')
+    expect(wat).not.toContain('data')
+    // one that is put in keeps its own
+    const with_used = watOfSource('inline func used() -> []u8 {\n  func inner() -> []u8 => "used"\n  return inner()\n}\ninline func dead() -> []u8 => "dead"\nexport func live() -> u32 => used().len\n')
+    expect(funcs(with_used)).toEqual(['live', 'used.inner'])
+    expect(with_used).toContain('"used"')
+    expect(with_used).not.toContain('"dead"')
+  })
+
+  test("each compilation puts in its own module's inline functions", () => {
+    const compile = (source: string) => {
+      const module = parse(source).module as NonNullable<ReturnType<typeof parse>['module']>
+      return { module, checked: typecheck(module, { source }) }
+    }
+    const a = compile('inline func f() -> i32 => 1\nexport func g() -> i32 => f()\n')
+    const b = compile('inline func f() -> i32 => 99\nexport func g() -> i32 => f()\n')
+    expect(moduleToWat(b.module, b.checked)).toContain('(i32.const 99)')
+    const g = a.module.decls.find((d) => d.kind === 'ExportDecl') as { item: Parameters<typeof funcToWat>[0] }
+    const wat = funcToWat(g.item, a.checked)
+    expect(wat).toContain('(i32.const 1)')
+    expect(wat).not.toContain('99')
+  })
+
+  test("the body's locals lie with the caller's of their type, as lets written at the call would", async () => {
+    const inline = await wasmOfSource(`
+inline func f(x: i32) -> f64 => x to f64
+export func g(a: i32) -> f64 {
+  let b = a + 1
+  let y = f(b)
+  return y
+}
+`)
+    const byHand = await wasmOfSource(`
+export func g(a: i32) -> f64 {
+  let b = a + 1
+  let x = b
+  let y = x to f64
+  return y
+}
+`)
+    expect(inline).toEqual(byHand)
+  })
+
   test('inline is declared at module level, and is a keyword', () => {
     expect(errorsOf('func f() -> u32 {\n  inline func g() -> u32 => 1\n  return g()\n}\n')).toEqual([
       'an inline function is declared at module level, not inside a function',
@@ -218,5 +348,10 @@ export func a(x: u32) -> u32 => f(x) + g(x) + loopy(x) + gen(x) + calls_ok(x)
     const meta = buildMeta(parsed.module!, source)
     expect(meta.symbols.find((s) => s.name === 'sq')?.inline).toBe(true)
     expect(meta.symbols.find((s) => s.name === 'f')?.inline).toBeUndefined()
+    // A comment that says func is no keyword
+    const commented = 'inline /* func */ func sq(x: i32) -> i32 => x\nexport func g() -> i32 => sq(1)\n'
+    const sq = buildMeta(parse(commented).module!, commented).symbols.find((s) => s.name === 'sq')
+    expect(sq?.def).toBe(`0:${commented.indexOf('sq(')}`)
+    expect(sq?.refs).toEqual([`1:${commented.split('\n')[1].indexOf('sq(')}`])
   })
 })

@@ -1443,76 +1443,40 @@ class CheckContext {
   private readonly inlineCycles = new Set<AST.FuncDecl>()
 
   // An inline function's calls are its body put in (3.5): one that calls
-  // itself, directly or through other inline functions of the module, would
-  // never end. Said once for each such cycle, at the first call of it in the
-  // body of its first function, which an instance's is in its generic's text.
-  // Asked again when the module is finalized again, it says nothing twice.
+  // itself, directly or through other inline functions, of this module or
+  // another, would never end. Decided from the declarations, as written, so
+  // that a generic nothing instantiates is refused too: a call names the
+  // inline function of its name, and a comptime function parameter is called
+  // as the function each call of the inline function that declares it gives
+  // (inlineCalls). Said once for each such cycle, at the first call of it in
+  // the body of the module's first function on it. Asked again when the
+  // module is finalized again, it says nothing twice.
   refuseInlineCycles(module: AST.Module): void {
-    // The module's inline functions and the instances of its inline
-    // generics, by the name a call of each compiles to
-    const byName = new Map<string, { decl: AST.FuncDecl; shown: string }>()
     for (const d of module.decls) {
-      const fn = d.kind === 'FuncDecl' ? d : d.kind === 'ExportDecl' && d.item.kind === 'FuncDecl' ? d.item : null
-      if (fn?.inline && fn.ident && !isGenericDecl(fn)) byName.set(this.funcNames.get(fn) ?? fn.ident, { decl: fn, shown: fn.ident })
-    }
-    for (const inst of this.instances) if (inst.of.inline && inst.of.ident) byName.set(inst.name, { decl: inst.decl, shown: inst.of.ident })
-    if (byName.size === 0) return
-    // The inline functions a body calls, each with where, in the order
-    // written. A nested function's body is a function of its own.
-    const calledBy = new Map<AST.FuncDecl, { callee: AST.FuncDecl; at: number }[]>()
-    const callsOf = (decl: AST.FuncDecl): { callee: AST.FuncDecl; at: number }[] => {
-      const found = calledBy.get(decl)
-      if (found) return found
-      const out: { callee: AST.FuncDecl; at: number }[] = []
-      const walk = (node: unknown): void => {
-        if (Array.isArray(node)) {
-          for (const n of node) walk(n)
-          return
-        }
-        if (!node || typeof node !== 'object') return
-        const kind = (node as { kind?: unknown }).kind
-        if (kind === 'FuncDecl' || kind === 'TypeFuncDecl') return
-        if (kind === 'CallExpr') {
-          let call = node as AST.CallExpr
-          for (let lowered = this.calls.get(call); lowered?.kind === 'CallExpr'; lowered = this.calls.get(call)) call = lowered
-          const name = this.nestedCalls.get(call)?.callee ?? (call.callee.kind === 'IdentExpr' ? call.callee.name : null)
-          const callee = name === null || this.types.has(typeKey(call.span.start, 'BuiltinCall')) ? undefined : byName.get(name)
-          if (callee) out.push({ callee: callee.decl, at: (node as AST.CallExpr).span.start })
-        }
-        for (const [key, value] of Object.entries(node)) if (key !== 'span' && key !== 'identSpan') walk(value)
-      }
-      walk(decl.body)
-      calledBy.set(decl, out)
-      return out
-    }
-    const shownOf = new Map([...byName.values()].map(({ decl, shown }) => [decl, shown]))
-    for (const { decl, shown } of byName.values()) {
-      if (this.inlineCycles.has(decl)) continue
+      const decl = d.kind === 'FuncDecl' ? d : d.kind === 'ExportDecl' && d.item.kind === 'FuncDecl' ? d.item : null
+      if (!decl?.inline || !decl.ident || this.inlineCycles.has(decl)) continue
       // The shortest way from the function back to itself
-      const from = new Map<AST.FuncDecl, { prev: AST.FuncDecl; at: number }>()
-      const queue = [decl]
+      const from = new Map<AST.FuncDecl, { prev: AST.FuncDecl; step: InlineCall }>()
+      const queue: { decl: AST.FuncDecl; owner: CheckContext }[] = [{ decl, owner: this }]
       let found = false
       for (let i = 0; i < queue.length && !found; i++) {
-        for (const { callee, at } of callsOf(queue[i])) {
-          if (from.has(callee)) continue
-          from.set(callee, { prev: queue[i], at })
-          if (callee === decl) {
+        for (const step of inlineCalls(queue[i].decl, queue[i].owner).calls) {
+          if (from.has(step.decl)) continue
+          from.set(step.decl, { prev: queue[i].decl, step })
+          if (step.decl === decl) {
             found = true
             break
           }
-          queue.push(callee)
+          queue.push(step)
         }
       }
       if (!found) continue
-      const path: AST.FuncDecl[] = []
-      let at = 0
-      for (let step = from.get(decl); step; step = step.prev === decl ? undefined : from.get(step.prev)) {
-        path.unshift(step.prev)
-        at = step.at
-      }
-      for (const member of path) this.inlineCycles.add(member)
-      const through = path.slice(1).map((member) => `'${shownOf.get(member)}'`)
-      this.errors.push({ offset: at % INSTANCE_STRIDE, message: `inline '${shown}' calls itself${through.length > 0 ? ` through ${through.join(', ')}` : ''}: its body would be put in at its own calls without end; declare it without inline` })
+      const steps: InlineCall[] = []
+      for (let at = from.get(decl); at; at = at.prev === decl ? undefined : from.get(at.prev)) steps.unshift(at.step)
+      for (const step of steps) if (step.owner === this) this.inlineCycles.add(step.decl)
+      const through = steps.flatMap((step, i) => [...(step.via ? [step.via] : []), ...(i < steps.length - 1 ? [step.decl.ident as string] : [])])
+      const said = through.map((name) => `'${name}'`)
+      this.errors.push({ offset: steps[0].at, message: `inline '${decl.ident}' calls itself${said.length > 0 ? ` through ${said.join(', ')}` : ''}: its body would be put in at its own calls without end; declare it without inline` })
     }
   }
 
@@ -16899,4 +16863,108 @@ function bareLiteral(expr: AST.Expr): AST.Expr {
   let e = ungrouped(expr)
   while (e.kind === 'AnnotationExpr') e = ungrouped(e.expr)
   return e
+}
+
+// A call an inline function's body makes, as written, of an inline function
+// (refuseInlineCycles): the function, the module it is checked in, where the
+// call is, and, for a function given at compile time to an inline function
+// that calls it, the name of that one.
+interface InlineCall {
+  decl: AST.FuncDecl
+  owner: CheckContext
+  at: number
+  via?: string
+}
+
+// What an inline function's body calls, as written: the inline functions it
+// calls, and the comptime function parameters of its own it calls, or gives
+// to an inline function that calls them.
+interface InlineCalls {
+  calls: InlineCall[]
+  params: Set<string>
+}
+
+// By the module the declaration is checked in, which decides what its names are
+const inlineCallsOf = new WeakMap<CheckContext, Map<AST.FuncDecl, InlineCalls>>()
+// The module's own inline functions, by the name a call gives them
+const ownInlineOf = new WeakMap<CheckContext, Map<string, AST.FuncDecl>>()
+const NO_CALLS: InlineCalls = { calls: [], params: new Set() }
+
+function inlineCalls(decl: AST.FuncDecl, owner: CheckContext): InlineCalls {
+  let worked = inlineCallsOf.get(owner)
+  if (!worked) inlineCallsOf.set(owner, (worked = new Map()))
+  const known = worked.get(decl)
+  if (known) return known
+  // One asked for while its own are worked out is on a cycle, which the
+  // walk that asked finds by its calls
+  worked.set(decl, NO_CALLS)
+  const fields = decl.signature.input.kind === 'CompositeType' ? decl.signature.input.fields : []
+  const paramNames = new Set(fields.flatMap((f) => (f.ident ? [f.ident] : [])))
+  const funcParams = new Set(fields.flatMap((f) => (f.comptime && f.ident && f.type.kind === 'FuncType' ? [f.ident] : [])))
+  // The functions the body declares, which are functions of their own
+  const nested = new Set<string>()
+  const findNested = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(findNested)
+    if (!node || typeof node !== 'object') return
+    if ((node as { kind?: unknown }).kind === 'FuncDecl' && (node as AST.FuncDecl).ident) nested.add((node as AST.FuncDecl).ident as string)
+    for (const [key, value] of Object.entries(node)) if (key !== 'span' && typeof value === 'object') findNested(value)
+  }
+  findNested(decl.body)
+  let own = ownInlineOf.get(owner)
+  if (!own) {
+    own = new Map()
+    for (const fn of owner.funcSyms.keys()) {
+      if (fn.kind === 'FuncDecl' && fn.inline && fn.ident && owner.moduleScope.symbols.get(owner.funcNames.get(fn) ?? fn.ident) === owner.funcSyms.get(fn)) {
+        own.set(owner.funcNames.get(fn) ?? fn.ident, fn)
+      }
+    }
+    ownInlineOf.set(owner, own)
+  }
+  // The inline function a name calls in the body, and the module it is
+  // checked in
+  const named = (name: string): { decl: AST.FuncDecl; owner: CheckContext } | null => {
+    if (paramNames.has(name) || nested.has(name)) return null
+    const sym = owner.moduleScope.symbols.get(name)
+    if (sym?.kind === 'generic') return sym.decl.inline && !sym.signatureOnly ? { decl: sym.decl, owner: sym.owner } : null
+    const fn = own.get(name)
+    return fn && sym?.kind === 'func' ? { decl: fn, owner } : null
+  }
+  const calls: InlineCall[] = []
+  const params = new Set<string>()
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(walk)
+    if (!node || typeof node !== 'object') return
+    const kind = (node as { kind?: unknown }).kind
+    if (kind === 'FuncDecl' || kind === 'TypeFuncDecl') return
+    if (kind === 'CallExpr') {
+      const call = node as AST.CallExpr
+      // A method call x.f(a) is f(x, a): a call is no member's, as a field
+      // holds no function
+      const name = call.callee.kind === 'IdentExpr' ? call.callee.name : call.callee.kind === 'MemberExpr' && call.callee.member.kind === 'field' ? call.callee.member.name : null
+      if (name !== null && funcParams.has(name)) params.add(name)
+      const callee = name === null ? null : named(name)
+      if (callee) {
+        calls.push({ ...callee, at: call.span.start })
+        // What it calls of what it is given at compile time: by place,
+        // where each argument is written, or any argument where not
+        const its = inlineCalls(callee.decl, callee.owner).params
+        const theirs = callee.decl.signature.input.kind === 'CompositeType' ? callee.decl.signature.input.fields : []
+        const byPlace = call.callee.kind === 'IdentExpr' && call.args.length === theirs.length
+        call.args.forEach((arg, i) => {
+          if (arg.value?.kind !== 'IdentExpr') return
+          const param = theirs[i]
+          if (byPlace ? !(param?.ident && its.has(param.ident)) : its.size === 0) return
+          const given = arg.value.name
+          if (funcParams.has(given)) params.add(given)
+          const fn = named(given)
+          if (fn) calls.push({ ...fn, at: call.span.start, via: callee.decl.ident ?? undefined })
+        })
+      }
+    }
+    for (const [key, value] of Object.entries(node)) if (key !== 'span' && typeof value === 'object') walk(value)
+  }
+  walk(decl.body)
+  const found = { calls, params }
+  worked.set(decl, found)
+  return found
 }
