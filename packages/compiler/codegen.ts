@@ -112,6 +112,13 @@ export interface CodegenContext {
   writesBack?: string
   // Reads at a bare return, before running any defers.
   resultGets?: string
+  // In the body of an inline function put in at a call (inlineCallToWat):
+  // the block a return leaves, with the value, where it is not the last
+  // statement of the body (`tail`), and whether a return went there.
+  inlineExit?: { label: string; tail: AST.ReturnStmt | null; used: boolean }
+  // The names of the locals the function being emitted declares, which the
+  // locals of an inline function put in at a call keep apart from
+  localNames?: Set<string>
   // What each function declaration or import is (TypeCheckResult.funcSyms),
   // and the function a call outside an instance calls, by where the checker
   // recorded the callee's definition: by name, the last function a test
@@ -2080,14 +2087,139 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
     }
   }
 
+  // An inline function's call is its body, put in here
+  const watName = ctx.nameMap.get(funcName) ?? funcName
+  const inline = inlined.get(watName)
+  if (inline) return inlineCallToWat(expr, inline, ctx)
+
   // The arguments, by position (a call takes no names), each converted to
   // its parameter's type where the checker says (a pointer to an array to a
   // slice, a widening)
   const args = expr.args.map((arg) => (arg.value ? exprToWat(arg.value, ctx) : '')).filter(Boolean).join(' ')
-  const sym = ctx.symbols.get(funcName)
-
-  const watName = ctx.nameMap.get(funcName) ?? funcName
   return `(call $${watName}${args ? ' ' + args : ''})`
+}
+
+// === Inline Functions ===
+
+// An inline function, or an instance of an inline generic (reference 3.5):
+// what its body is compiled with where it is put in. Known by the wasm name
+// a call of it names, which is the same from every module.
+interface InlineTarget {
+  decl: AST.FuncDecl
+  // Its name in the names of the locals and the block it is put in with: f
+  shown: string
+  checkResult: TypeCheckResult
+  literalRefs: Map<number, { ptr: number; len: number }>
+  nameMap: Map<string, string> | undefined
+  dataSectionSize: number | undefined
+  path: string | undefined
+}
+
+// The inline functions of the module or program being compiled, set anew
+// for each (registerInline), and those whose bodies are being put in,
+// innermost last
+let inlined = new Map<string, InlineTarget>()
+const splicing: AST.FuncDecl[] = []
+
+// Adds a module's inline functions and the instances of its inline generics
+// to `inlined`, by the wasm names its nameMap gives them.
+function registerInline(
+  decls: readonly AST.Declaration[],
+  checkResult: TypeCheckResult,
+  literalRefs: Map<number, { ptr: number; len: number }>,
+  nameMap: Map<string, string> | undefined,
+  dataSectionSize: number | undefined,
+  path?: string,
+): void {
+  const add = (decl: AST.FuncDecl, known: string, shown: string) => {
+    inlined.set(nameMap?.get(known) ?? known, { decl, shown, checkResult, literalRefs, nameMap, dataSectionSize, path })
+  }
+  for (const d of decls) {
+    const fn = d.kind === 'FuncDecl' ? d : d.kind === 'ExportDecl' && d.item.kind === 'FuncDecl' ? d.item : null
+    if (fn?.inline && fn.ident && !isGenericDecl(fn)) add(fn, checkResult.funcNames.get(fn) ?? fn.ident, fn.ident)
+  }
+  for (const inst of checkResult.instances) {
+    if (inst.of.inline && inst.of.ident) add(inst.decl, inst.decl.ident as string, inst.of.ident)
+  }
+}
+
+// A call of an inline function: its body put in at the call (reference
+// 3.5). Each argument is evaluated once, in order, into the local of its
+// parameter; the body's parameters and variables are locals of the caller,
+// named after the function, the variable and the call
+// (`$__f_x_N`), apart from every other. A return that is not the body's last
+// statement leaves the block the body is then put in, `$__inline_f_N`, with
+// its value.
+function inlineCallToWat(expr: AST.CallExpr, target: InlineTarget, ctx: CodegenContext): string {
+  const { decl, checkResult } = target
+  // The checker refuses an inline function that calls itself
+  if (splicing.includes(decl)) throw new Error(`inline '${target.shown}' calls itself`)
+  const sym = checkResult.funcSyms?.get(decl) ?? checkResult.symbols.get(checkResult.funcNames.get(decl) ?? decl.ident ?? '')
+  if (sym?.kind !== 'func') throw new Error(`inline function ${target.shown} not found in symbols`)
+  const type = sym.type
+  // The arguments, evaluated where the call is
+  const args = expr.args.flatMap((arg) => (arg.value ? [exprToWat(arg.value, ctx)] : []))
+
+  const sub = createContext(checkResult, target.literalRefs, target.nameMap, target.dataSectionSize)
+  sub.shallow = ctx.shallow
+  sub.testMode = ctx.testMode
+  const locals: LocalDecl[] = []
+  const paramNames = type.params.map((param) => {
+    if (!param.name) return null
+    const names = claimLocals(sub, param.name, param.type, locals)
+    sub.params.set(param.name, names)
+    return names
+  })
+  const results = decl.body.kind === 'Block' ? type.returns.filter((r) => r.name) : []
+  locals.push(...collectLocals(decl.body, sub, checkResult, results))
+  sub.localNames = new Set(locals.map((l) => l.name))
+  sub.resultGets = results.flatMap((r) => sub.locals.get(r.name as string) ?? []).map((n) => `(local.get $${n})`).join(' ')
+
+  const n = scratchId(expr.span.start)
+  const last = decl.body.kind === 'Block' ? decl.body.stmts.at(-1) : undefined
+  const tail = last?.kind === 'ReturnStmt' && !last.when ? last : null
+  const exit = { label: `$__inline_${target.shown}_${n}`, tail, used: false }
+  sub.inlineExit = exit
+  const implicit = results.length > 0 && decl.body.kind === 'Block' && !blockTerminates(decl.body.stmts, sub, 'assignment')
+  splicing.push(decl)
+  let body: string
+  try {
+    const write = () => bodyToWat(decl.body, sub, decl.body.kind === 'ArrowBody', implicit ? sub.resultGets : '')
+    body = target.path === undefined ? write() : inModule(target.path, write)
+  } finally {
+    splicing.pop()
+  }
+  const resultTypes = type.returns.flatMap((r) => typeToWasm(r.type))
+  // A body that gives a value and does not end in it cannot reach its end
+  if (resultTypes.length > 0 && decl.body.kind === 'Block' && !implicit && !tail) body += '\n(unreachable)'
+
+  // Each local of the body, its own and those of the inline calls in it,
+  // takes a name of the caller's that no other local has
+  const renamed = new Map<string, string>()
+  ctx.localNames ??= new Set()
+  ctx.scratch ??= []
+  for (const l of [...locals, ...(sub.scratch ?? [])]) {
+    if (renamed.has(l.name)) continue
+    let name = `__${target.shown}_${l.name}_${n}`
+    while (ctx.localNames.has(name) || ctx.claimed?.has(name)) name += '_'
+    ctx.localNames.add(name)
+    renamed.set(l.name, name)
+    ctx.scratch.push({ name, type: l.type })
+  }
+  const rename = (wat: string) =>
+    wat.replace(/\(local\.(get|set|tee)\s+\$([^\s()]+)/g, (all, op: string, name: string) => {
+      const to = renamed.get(name)
+      return to === undefined ? all : `(local.${op} $${to}`
+    })
+  const sets = type.params.map((param, i) => {
+    const names = paramNames[i]
+    const arg = args[i] ?? ''
+    return names ? setLocals(names.map((name) => `$${renamed.get(name)}`), arg) : dropped(arg, param.type)
+  })
+  const code = [...sets, rename(body)].filter(Boolean).join('\n')
+  if (!exit.used) return code
+  const result = resultTypes.length > 0 ? ` (result ${resultTypes.join(' ')})` : ''
+  return `(block ${exit.label}${result}\n${code}\n)`
 }
 
 // The alignment an address given to the host promises (type-system 5.17):
@@ -4190,7 +4322,13 @@ function returnToWat(stmt: AST.ReturnStmt, ctx: CodegenContext): string {
   const run = `${deferred ? `${deferred} ` : ''}${writesBack}`
   const cond = stmt.when && exprToWat(stmt.when, ctx)
   const value = stmt.value ? `${exprToWat(stmt.value, ctx)} ` : ctx.resultGets ? `${ctx.resultGets} ` : ''
-  const exit = `${value}${run}(return)`
+  // In an inline function's body put in at a call, a return ends that
+  // body: the last statement by being last, any other by leaving its block
+  // (inlineCallToWat).
+  const inline = ctx.inlineExit
+  if (inline && inline.tail === stmt && !cond) return `${value}${run}`.trim()
+  if (inline) inline.used = true
+  const exit = `${value}${run}${inline ? `(br ${inline.label})` : '(return)'}`
   return cond ? `(if ${cond} (then ${exit}))` : exit
 }
 
@@ -4659,6 +4797,7 @@ function funcToWatOnce(
     seen.add(l.name)
     return true
   })
+  ctx.localNames = seen
   const implicit = results.length && decl.body.kind === 'Block' && !blockTerminates(decl.body.stmts, ctx, 'assignment')
   const body = bodyToWat(decl.body, ctx, decl.body.kind === 'ArrowBody', implicit ? ctx.resultGets : '')
   // A block with explicit returns cannot fall through. Tell the wasm validator,
@@ -5353,10 +5492,13 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, op
   if (hasMemory) parts.push(memoryWat())
 
   // Collect function declarations
+  inlined = new Map()
+  registerInline(module.decls, checkResult, literalRefs, undefined, dataSection.totalSize)
   for (const fn of funcsInOrder(module.decls, checkResult, untestedInstances(new Map([['', checkResult]]), new Set()).get(''))) {
     parts.push(funcToWat(fn, checkResult, literalRefs, undefined, undefined, undefined, dataSection.totalSize))
     parts.push(...nestedToWat(fn, checkResult, literalRefs, undefined, dataSection.totalSize))
   }
+  for (const fn of inlineOwners(module.decls, checkResult)) parts.push(...nestedToWat(fn, checkResult, literalRefs, undefined, dataSection.totalSize))
 
   // Collect globals
   for (const decl of module.decls) {
@@ -5401,7 +5543,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, op
 // hand be the same file. A generic nobody called has no instances, and
 // nothing is emitted for it.
 // `left`: the instances left out of the build (see untestedInstances).
-function funcsInOrder(decls: AST.Declaration[], checkResult: TypeCheckResult, left: ReadonlySet<string> = new Set()): AST.FuncDecl[] {
+function funcsInOrder(decls: AST.Declaration[], checkResult: TypeCheckResult, left: ReadonlySet<string> = new Set(), entry = true): AST.FuncDecl[] {
   const instancesOf = new Map<AST.FuncDecl, AST.FuncDecl[]>()
   for (const inst of checkResult.instances) {
     if (left.has(inst.name)) continue
@@ -5411,6 +5553,9 @@ function funcsInOrder(decls: AST.Declaration[], checkResult: TypeCheckResult, le
   for (const decl of decls) {
     const fn = decl.kind === 'FuncDecl' ? decl : decl.kind === 'ExportDecl' && decl.item.kind === 'FuncDecl' ? decl.item : null
     if (!fn) continue
+    // An inline function is put in at its calls (3.5): one the entry module
+    // exports is also a function, for the host.
+    if (fn.inline && !(entry && decl.kind === 'ExportDecl' && !isGenericDecl(fn))) continue
     if (!isGenericDecl(fn)) {
       funcs.push(fn)
       continue
@@ -5419,6 +5564,19 @@ function funcsInOrder(decls: AST.Declaration[], checkResult: TypeCheckResult, le
     funcs.push(...instances.sort((a, b) => ((a.ident as string) < (b.ident as string) ? -1 : 1)))
   }
   return funcs
+}
+
+// The inline functions of a module and the instances of its inline generics
+// that are put in at their calls and emit no function (funcsInOrder): the
+// nested functions they declare are emitted all the same.
+function inlineOwners(decls: AST.Declaration[], checkResult: TypeCheckResult, left: ReadonlySet<string> = new Set(), entry = true): AST.FuncDecl[] {
+  const owners: AST.FuncDecl[] = []
+  for (const decl of decls) {
+    const fn = decl.kind === 'FuncDecl' ? decl : decl.kind === 'ExportDecl' && decl.item.kind === 'FuncDecl' ? decl.item : null
+    if (fn?.inline && !isGenericDecl(fn) && !(entry && decl.kind === 'ExportDecl')) owners.push(fn)
+  }
+  for (const inst of checkResult.instances) if (inst.of.inline && !left.has(inst.name)) owners.push(inst.decl)
+  return owners
 }
 
 // The instances of each module (by path) that are left out of the build:
@@ -5708,6 +5866,7 @@ function emitTestDecl(
     const testBody: AST.Block = { kind: 'Block', stmts, span: decl.span }
     const write = (shallow: boolean) => {
       ctx.scratch = []
+      ctx.localNames = new Set(rawLocals.map((l) => l.name))
       ctx.shallow = shallow
       return bodyToWat(testBody, ctx)
     }
@@ -6475,16 +6634,25 @@ export function programToWat(
   const memoryAt = parts.length
   if (hasMemory) parts.push(memoryDeclWat(memDecl, dataSection.totalSize, memDeclModule ?? undefined))
 
-  // Emit functions from all modules
+  // Emit functions from all modules. An inline function's calls, in any
+  // module, are its body (3.5).
+  inlined = new Map()
+  for (const [path, loaded] of modules) {
+    const result = checkResults.get(path)
+    if (result) registerInline(loaded.module.decls, result, refsOf(path), buildFullNameMap(path), dataSection.totalSize, path)
+  }
   for (const [path, loaded] of modules) {
     const result = checkResults.get(path)
     if (!result) continue
     const modNameMap = buildFullNameMap(path)
-    for (const fn of funcsInOrder(loaded.module.decls, result, left.get(path))) {
+    for (const fn of funcsInOrder(loaded.module.decls, result, left.get(path), path === entryPath)) {
       if (!fn.ident) continue
       const known = result.funcNames.get(fn) ?? fn.ident
       const watName = modNameMap.get(known) ?? known
       parts.push(inModule(path, () => funcToWat(fn, result, refsOf(path), modNameMap, watName, undefined, dataSection.totalSize)))
+      parts.push(...inModule(path, () => nestedToWat(fn, result, refsOf(path), modNameMap, dataSection.totalSize)))
+    }
+    for (const fn of inlineOwners(loaded.module.decls, result, left.get(path), path === entryPath)) {
       parts.push(...inModule(path, () => nestedToWat(fn, result, refsOf(path), modNameMap, dataSection.totalSize)))
     }
   }

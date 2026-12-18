@@ -119,8 +119,10 @@ export type Symbol =
   // function (ComptimeValue). `host`: imported from the host, whose
   // results come in from outside the module.
   // `nested`: a function declared in a body (reference 3.4). `sets`: what a
-  // call of it captures and writes (N13).
-  | { kind: 'func'; type: ResolvedType & { kind: 'func' }; alias?: string; host?: true; nested?: NestedFunc; sets?: CaptureSets; shown?: string }
+  // call of it captures and writes (N13). `inline`: declared `inline func`,
+  // each call of it compiled as its body put in at the call (3.5), here or
+  // in a module that imports it.
+  | { kind: 'func'; type: ResolvedType & { kind: 'func' }; alias?: string; host?: true; nested?: NestedFunc; sets?: CaptureSets; shown?: string; inline?: true }
   // `fromHost`: imported from the host, which gives its value once: an
   // immutable wasm global, read-only here
   | { kind: 'global'; type: ResolvedType; fromHost?: true }
@@ -785,6 +787,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
   ctx.finishRangeHints()
   ctx.refuseMutCells(module)
   ctx.refuseIdleMut()
+  ctx.refuseInlineCycles(module)
   // Warn on unused symbols (dead code)
   const warnings = [...ctx.warnings]
   const exportedNames = new Set<string>()
@@ -1436,6 +1439,83 @@ class CheckContext {
     walk(module.decls)
   }
 
+  // The inline functions already said to call themselves (refuseInlineCycles)
+  private readonly inlineCycles = new Set<AST.FuncDecl>()
+
+  // An inline function's calls are its body put in (3.5): one that calls
+  // itself, directly or through other inline functions of the module, would
+  // never end. Said once for each such cycle, at the first call of it in the
+  // body of its first function, which an instance's is in its generic's text.
+  // Asked again when the module is finalized again, it says nothing twice.
+  refuseInlineCycles(module: AST.Module): void {
+    // The module's inline functions and the instances of its inline
+    // generics, by the name a call of each compiles to
+    const byName = new Map<string, { decl: AST.FuncDecl; shown: string }>()
+    for (const d of module.decls) {
+      const fn = d.kind === 'FuncDecl' ? d : d.kind === 'ExportDecl' && d.item.kind === 'FuncDecl' ? d.item : null
+      if (fn?.inline && fn.ident && !isGenericDecl(fn)) byName.set(this.funcNames.get(fn) ?? fn.ident, { decl: fn, shown: fn.ident })
+    }
+    for (const inst of this.instances) if (inst.of.inline && inst.of.ident) byName.set(inst.name, { decl: inst.decl, shown: inst.of.ident })
+    if (byName.size === 0) return
+    // The inline functions a body calls, each with where, in the order
+    // written. A nested function's body is a function of its own.
+    const calledBy = new Map<AST.FuncDecl, { callee: AST.FuncDecl; at: number }[]>()
+    const callsOf = (decl: AST.FuncDecl): { callee: AST.FuncDecl; at: number }[] => {
+      const found = calledBy.get(decl)
+      if (found) return found
+      const out: { callee: AST.FuncDecl; at: number }[] = []
+      const walk = (node: unknown): void => {
+        if (Array.isArray(node)) {
+          for (const n of node) walk(n)
+          return
+        }
+        if (!node || typeof node !== 'object') return
+        const kind = (node as { kind?: unknown }).kind
+        if (kind === 'FuncDecl' || kind === 'TypeFuncDecl') return
+        if (kind === 'CallExpr') {
+          let call = node as AST.CallExpr
+          for (let lowered = this.calls.get(call); lowered?.kind === 'CallExpr'; lowered = this.calls.get(call)) call = lowered
+          const name = this.nestedCalls.get(call)?.callee ?? (call.callee.kind === 'IdentExpr' ? call.callee.name : null)
+          const callee = name === null || this.types.has(typeKey(call.span.start, 'BuiltinCall')) ? undefined : byName.get(name)
+          if (callee) out.push({ callee: callee.decl, at: (node as AST.CallExpr).span.start })
+        }
+        for (const [key, value] of Object.entries(node)) if (key !== 'span' && key !== 'identSpan') walk(value)
+      }
+      walk(decl.body)
+      calledBy.set(decl, out)
+      return out
+    }
+    const shownOf = new Map([...byName.values()].map(({ decl, shown }) => [decl, shown]))
+    for (const { decl, shown } of byName.values()) {
+      if (this.inlineCycles.has(decl)) continue
+      // The shortest way from the function back to itself
+      const from = new Map<AST.FuncDecl, { prev: AST.FuncDecl; at: number }>()
+      const queue = [decl]
+      let found = false
+      for (let i = 0; i < queue.length && !found; i++) {
+        for (const { callee, at } of callsOf(queue[i])) {
+          if (from.has(callee)) continue
+          from.set(callee, { prev: queue[i], at })
+          if (callee === decl) {
+            found = true
+            break
+          }
+          queue.push(callee)
+        }
+      }
+      if (!found) continue
+      const path: AST.FuncDecl[] = []
+      let at = 0
+      for (let step = from.get(decl); step; step = step.prev === decl ? undefined : from.get(step.prev)) {
+        path.unshift(step.prev)
+        at = step.at
+      }
+      for (const member of path) this.inlineCycles.add(member)
+      const through = path.slice(1).map((member) => `'${shownOf.get(member)}'`)
+      this.errors.push({ offset: at % INSTANCE_STRIDE, message: `inline '${shown}' calls itself${through.length > 0 ? ` through ${through.join(', ')}` : ''}: its body would be put in at its own calls without end; declare it without inline` })
+    }
+  }
+
   // The value of each `data`, which is laid out whatever it is (mut 5 too)
   readonly dataValues = new Set<AST.Expr>()
   private readonly mutRefused = new Set<AST.Expr>()
@@ -2029,7 +2109,7 @@ class CheckContext {
   firstDeclared(offset: number, file?: string): string {
     let at = offset % INSTANCE_STRIDE
     if (!this.source) return file ? ` (first declared in ${file})` : ''
-    const keywords = /^(?:(?:export|func|def|data|global|memory)\s+)+/.exec(this.source.slice(at, at + 64))
+    const keywords = /^(?:(?:export|inline|func|def|data|global|memory)\s+)+/.exec(this.source.slice(at, at + 64))
     if (keywords && /^[A-Za-z_]/.test(this.source.slice(at + keywords[0].length))) at += keywords[0].length
     return ` (first declared at ${file ? `${file}:` : ''}${lineAndColumn(this.source, at)})`
   }
@@ -2112,7 +2192,7 @@ class CheckContext {
               break
             }
             const type = this.writtenAsExported(item, decl.module, exported.type, () => this.resolveSignature(signature))
-            this.declareFunc(item.item, name, { kind: 'func', type }, inTest, `${from}:${item.name}`)
+            this.declareFunc(item.item, name, { kind: 'func', type, ...(exported.inline ? { inline: true as const } : {}) }, inTest, `${from}:${item.name}`)
           } else {
             const sig = this.resolveSignature(item.item.signature)
             const sym: Symbol = isSource ? { kind: 'func', type: sig } : { kind: 'func', type: sig, host: true }
@@ -2521,7 +2601,7 @@ class CheckContext {
     if (this.takenByGeneric(decl.ident, decl.span.start) || this.takenByAnother(decl.ident, decl.span.start, 'func')) return
     for (const { at, message } of this.signatureNameErrors(decl)) this.error(at, message)
     const sig = this.resolveSignature(decl.signature)
-    this.declareFunc(decl, decl.ident, { kind: 'func', type: sig }, false)
+    this.declareFunc(decl, decl.ident, { kind: 'func', type: sig, ...(decl.inline ? { inline: true as const } : {}) }, false)
   }
 
   // A test's function or import refused its name has a type of its own all
@@ -2795,7 +2875,7 @@ class CheckContext {
   // and any comment among them (see firstDeclared)
   private nameAt(offset: number): number {
     if (!this.source) return offset
-    const keywords = /(?:(?:export|func|def|data|global|memory)(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)+)+/y
+    const keywords = /(?:(?:export|inline|func|def|data|global|memory)(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/)+)+/y
     keywords.lastIndex = offset
     const found = keywords.exec(this.source)
     return found && /[A-Za-z_]/.test(this.source[offset + found[0].length] ?? '') ? offset + found[0].length : offset
@@ -12745,7 +12825,7 @@ class CheckContext {
     // Where the parser saw the name, at the instance's offsets in an instance
     if (decl.ident && decl.identSpan) return shift + (decl.identSpan.start % INSTANCE_STRIDE)
     if (source && decl.ident) {
-      const found = /^func\s+/.exec(source.slice(base, base + 200))
+      const found = /^(?:inline\s+)?func\s+/.exec(source.slice(base, base + 200))
       if (found && source.startsWith(decl.ident, base + found[0].length)) return shift + base + found[0].length
     }
     return decl.ident ? Math.max(decl.span.start, decl.signature.span.start - decl.ident.length) : decl.span.start
@@ -12988,6 +13068,9 @@ class CheckContext {
       if (!this.lookup(decl.ident)) this.currentScope.symbols.set(decl.ident, { kind: 'typefunc', decl, owner: this, cache: new Map(), valid: false })
       return
     }
+    // Calls are put in where they stand only of a function of the module:
+    // one in a body is compiled as any nested function is (3.5).
+    if (decl.inline) this.error(decl.span.start, `an inline function is declared at module level, not inside ${where}`)
     if (isGenericDecl(decl)) {
       this.error(decl.span.start, `a generic function is declared at module level, not inside ${where}`)
       if (decl.ident && !this.lookup(decl.ident)) this.currentScope.symbols.set(decl.ident, { kind: 'generic', decl, owner: this, instances: new Map(), valid: false })
