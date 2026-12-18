@@ -541,6 +541,14 @@ export const INTEGER_LITERAL_RANGE = (() => {
 // Set uses SameValueZero, but wasm distinguishes -0 from +0.
 // Unions retain each leaf's direct f32 rounding, including where different
 // decimal spellings have the same f64 value.
+// The type of constants put together, as operands or as the values of one
+// place: that of the typed ones among them, the one each of the others
+// widens to where they have several, as for operands of those types (8.7)
+export function typedOf(members: readonly (ResolvedType | undefined)[]): PrimitiveRT | undefined {
+  const typed = members.flatMap((t) => (t?.kind === 'comptime_int' && t.typed ? [t.typed] : []))
+  return typed.find((t) => typed.every((other) => typeAssignable(t, other)))
+}
+
 export function literalType(values: Iterable<LiteralValue>, members?: LiteralType[]): LiteralType | string {
   const unique = new Set<LiteralValue | '-0'>()
   for (const v of values) {
@@ -549,7 +557,10 @@ export function literalType(values: Iterable<LiteralValue>, members?: LiteralTyp
     if (unique.size > 256) return 'too many values: write a type'
   }
   const all = Array.from(unique, v => v === '-0' ? -0 : v)
-  if (all.every(v => typeof v === 'bigint')) return { kind: 'comptime_int', values: all }
+  if (all.every(v => typeof v === 'bigint')) {
+    const typed = typedOf(members ?? [])
+    return typed ? { kind: 'comptime_int', values: all, typed } : { kind: 'comptime_int', values: all }
+  }
   if (all.every(v => typeof v === 'number')) {
     const f32 = members ? [...new Set(members.flatMap(t => t.kind === 'comptime_float' ? t.f32 : []))] : all.map(Math.fround)
     return { kind: 'comptime_float', values: all, f32 }

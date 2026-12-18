@@ -34,6 +34,7 @@ import {
   VOID,
   comptimeInt,
   literalType,
+  typedOf,
   INTEGER_LITERAL_RANGE,
   literalFits,
   comptimeFloat,
@@ -8138,10 +8139,12 @@ class CheckContext {
   // A value parameter's number in an instance: a constant of the type it is
   // declared with (8.7)
   private typedConstant(value: bigint, written: AST.Type, at: number): ResolvedType {
+    // The range of a ranged type says which numbers the parameter takes: the
+    // constant is of the integer type itself
     const declared = unwrap(this.resolveType(written))
     const constant = this.literalSet([value], at)
     if (constant.kind !== 'comptime_int' || declared.kind !== 'primitive' || !isInteger(declared)) return constant
-    return { ...constant, typed: declared }
+    return { ...constant, typed: primitive(declared.name) }
   }
 
   // The same evaluator as for def, once for each possible combination.
@@ -8165,8 +8168,7 @@ class CheckContext {
     if (!made.values.length) return left
     // A typed constant keeps its type through arithmetic with untyped ones
     // and with others of its type (8.7)
-    const typedIn = [left, right].flatMap((t) => (t?.kind === 'comptime_int' && t.typed ? [t.typed] : []))
-    const typed = made.kind === 'comptime_int' && typedIn.length && typedIn.every((t) => typeEquals(t, typedIn[0])) ? typedIn[0] : undefined
+    const typed = made.kind === 'comptime_int' ? typedOf([left, right]) : undefined
     const type = typed ? { ...made, typed } : made
     if (type.values.length === 1) {
       const value = this.comptimeValue(expr, op)

@@ -13273,7 +13273,7 @@ In `sum<4>` the loop counter is a `u32#4` and `xs` is a `*[4]u32`, so `xs[i]` is
 
 Rules:
 
-1. A value parameter is written `comptime n: u32` in the parameter list of a module-level `func`, as every comptime parameter is ([8.1](#81-compile-time-parameters)). Its type is an integer type, `i8` to `i64` or `u8` to `u512`, written out or named, and may carry a range: `comptime n: u32#65` takes the numbers below 65. The type says which numbers the parameter takes, and nothing more: in the body `n` is the number ([below](#inside-the-function)).
+1. A value parameter is written `comptime n: u32` in the parameter list of a module-level `func`, as every comptime parameter is ([8.1](#81-compile-time-parameters)). Its type is an integer type, `i8` to `i64` or `u8` to `u512`, written out or named, and may carry a range: `comptime n: u32#65` takes the numbers below 65. The type says which numbers the parameter takes, and in the body `n` is the number, a constant of that integer type ([below](#inside-the-function)); a range says only which numbers it takes.
 2. Its name starts with a lower-case letter, as every value's does (`a value parameter's name starts with a lower-case letter: write 'comptime n: u32'`). A type parameter's starts with an upper-case one.
 3. A function with a value parameter is a generic function: it can only be called, its body is checked where it is declared and what its numbers decide in each instance ([8.3](#83-requirements)), and nothing of it is emitted until it is called.
 4. Comptime parameters may stand anywhere in the list, and a parameter's type may use any of them. By convention they come first, in the order a type writes them: `n` before `T`, as in `[n]T`.
@@ -13284,8 +13284,8 @@ Rules:
 
 In an instance, the number the call gave replaces the name `n` without changing how the expression groups. For example, `-n to f32` means `-(n to f32)`, which gives negative zero when `n` is 0. In `-0 to f32` the integer literal is zero, so the conversion gives positive zero.
 
-- **In an expression** it has the literal type of that number. `x < n`, `let y: u8 = n`, `return n` and `f(n)` are what they are with `8` written there (and the shorthand `P(n:, x:)` is `P(n: 8, x: x)`), and `-n` is the number `-8`, as it is where `def n = 8` puts 8; with `n = -3`, `-n` is `3`. `let k = n` gives `k` the type `let k = 8` gives (`i32`, with an error if the number is out of range): write `let k: u32 = n` for a variable that has one type in every instance. So does an operand that takes no type from where it stands: `n as u64` with `n = 4294967295` is `4294967295 doesn't fit i32: give n its type, (n):u32, in c(n = 4294967295)`, and `((n):u32) as u64` converts the `u32` it is in every instance (the name in parentheses, as `(n:u32)` is a struct with a field `n`).
-- **Arithmetic on it is arithmetic on constants**: computed exactly, then held to the type its place gives, as with the number written there. `func dbl(comptime n: u32, x: u32) -> u32 => x + n * 2` called with `n = 3000000000` is `cannot assign int(6000000000) to u32, in dbl(n = 3000000000)`, the error `x + 3000000000 * 2` gives; nothing wraps.
+- **In an expression** it is a constant of its declared type, as Go's typed constants are: exact, and of that type where nothing else gives it one. Where a type is given, it fits it as the number written there does: `x < n`, `let y: u8 = n`, `return n`, `f(n)` and a range such as `u32#(n + 1)` are what they are with `8` written there (and the shorthand `P(n:, x:)` is `P(n: 8, x: x)`), so an instance is the function written by hand with the number. Where nothing gives a type, it has its own, not the `i32` an untyped number takes: `let k = n` makes `k` a `u32` for `comptime n: u32`, `n as u64` and `n to f64` convert the `u32` with `n = 4294967295`, and `id(n)`, for `id(comptime T: type, x: T)`, is `id(u32, n)`. A `def`'s number is untyped and stays the `i32` it is: `def big = 4294967295`, `big as u64` is `4294967295 doesn't fit i32: write 4294967295:i64`. `-n` is the number `-8`, as it is where `def n = 8` puts 8; with `n = -3`, `-n` is `3`.
+- **Arithmetic on it is arithmetic on constants**: computed exactly, then held to the type its place gives, as with the number written there, and to the parameter's type where its place gives none. Nothing wraps: `func dbl(comptime n: u32, x: u32) -> u32 => x + n * 2` called with `n = 3000000000` is `cannot assign int(6000000000) to u32, in dbl(n = 3000000000)`, the error `x + 3000000000 * 2` gives, and `let k = n + 1` with `n = 4294967295` is `cannot assign int(4294967296) to u32`. With untyped numbers, and with other value parameters of its type, the result is of that type; of two parameters of different types, it is of the one the other widens to, `u64` for a `u32` and a `u64`, as for two operands of those types.
 - **It is not a variable.** `n = 3`, `n += 1` and `(n, x) = ...` are errors (`cannot assign to 'n': it is a comptime value parameter`, `cannot assign to 'n': it is a comptime value parameter`), and so is a binding that reuses its name; each is reported once, where the generic is declared, as any mistake in a body is ([8.3](#83-requirements)).
 - **In a type** it is a length or a bound: `[n]T`, `*[n]T`, `*mut [n]T`, `[n][m]T`, `*[n][m]T` ([Nesting](#nesting)), `u32#n`, and an argument of a generic type, `Ring(n, T)`. Any constant expression may stand there: `[n * 2]T`, `[(n + 31) / 32]u32`, `[n * sizeof(T)]u8`, `u32#(n + 1)`. A length is written between the brackets; a bound follows `#` directly when it is a name or a number, and in parentheses otherwise.
 - **Every rule about a number holds for it**, because in the instance it is one: `for i in n` counts with `i: u32#n` ([Ranged Integers](#ranged-integers)); for an unsigned `x`, `x % n` is a `u32#n` and `x & (n - 1)` is a `u32#n`; `v[n - 1]` is a constant index; `[0:u8; n]` is `n` zeros; `sizeof([n]T)` is `n * sizeof(T)`; `.len` of a `*[n]T` is `n`. So does every rule about the number `0`, where a body is instantiated with it ([Bounds](#bounds)).
@@ -13310,6 +13310,49 @@ test "the last of three, and two rotations" {
 ```
 
 `last<3|f64>` takes the three values of `v` in three registers and returns the third; `rotl<7>` shifts by `7` and by `32 - 7` (the language's `x <<< k` is one instruction; `rotl` spells it out to show `n` in arithmetic). A value array is held in registers, so it is indexed by constants only, in a generic as anywhere ([2.4](#24-fixed-arrays-value-type)): `v[n - 1]` is one, and `v[i]` in `for i in n` is not.
+
+A value parameter is a constant of its type where nothing gives it another, and the number it is where something does:
+
+```ents
+func id(comptime T: type, x: T) -> T => x
+func widen(comptime n: u32) -> u64 => n as u64
+func half(comptime n: u32) -> f64 => n to f64 / 2.0
+func next(comptime n: u32) -> u64 {
+  let k = n                                     // a u32
+  return k as u64 + 1
+}
+func same(comptime n: u32) -> u32 => id(n)      // id(u32, n)
+func below(comptime n: u32, x: u64) -> bool => x < n
+func small(comptime n: u32) -> u8 => n          // the number, which fits a u8
+
+test "a value parameter is a u32 constant" {
+  assert widen(0xffffffff) == 4294967295
+  assert half(0xffffffff) == 2147483647.5
+  assert next(0xffffffff) == 4294967296
+  assert same(0xffffffff) == 0xffffffff
+  assert below(8, 3) && !below(8, 8)
+  assert small(200) == 200
+}
+```
+
+Its arithmetic is exact, and its result is a `u32` too, which must hold it:
+
+```ents
+func bump(comptime n: u32) -> u64 {
+  let k = n + 1
+  return k as u64
+}
+func wider(comptime n: u32, comptime m: u64) -> u64 {
+  let k = n + m                                 // a u64
+  return k
+}
+export func f() -> u64 => bump(0xffffffff)
+export func g() -> u64 => wider(0xffffffff, 1)
+```
+
+```errors
+cannot assign int(4294967296) to u32, in bump(n = 4294967295)
+```
 
 #### Calling a function with value parameters
 
