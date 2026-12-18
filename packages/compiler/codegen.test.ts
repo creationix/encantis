@@ -1686,6 +1686,14 @@ export func at(i: u32#64) -> i32 => arena[i]`)
     expect(() => e.words_to(17)).toThrow()
   })
 
+  test('a memory.fill or memory.copy reads a local count and address where they are', () => {
+    const wat = modWat(`func clear(p: [*]mut u32, n: u32) { p[..n] = 0 }
+func copy(d: [*]mut u8, s: [*]u8, n: u32) { d[..n] = s[..n] }`)
+    expect(wat).not.toContain('__bulk')
+    expect(wat).toContain('(memory.fill (local.get $p) (i32.const 0) (i32.mul (local.get $n) (i32.const 4)))')
+    expect(wat).toContain('(memory.copy (local.get $d) (local.get $__tmp_0) (local.get $n))')
+  })
+
   test('a constant range inside a range the checker does not count is still tested', async () => {
     const e = await run(`func copy_into(d: [*]mut u32, s: []u32) { d[..1073741824][..] = s }
 export func copy(s: []u32) { copy_into(64 as [*]mut u32, s) }`)
@@ -3895,7 +3903,7 @@ describe('builtin codegen', () => {
         func f() { buf[..4] = "abcd" }
       `)
       expect(wat).toContain('(data (i32.const 24) "abcd")')
-      expect(wat).toMatch(/\(memory\.copy \(local\.get \$__bulk_p_\d+\) \(i32\.const 24\) \(local\.get \$__bulk_n_\d+\)\)/)
+      expect(wat).toContain('(memory.copy (i32.const 8) (i32.const 24) (i32.const 4))')
     })
 
     test('so is one in a branch of an if source', () => {

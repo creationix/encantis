@@ -2888,7 +2888,13 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
     if (kept(dst.first)) at = dst.first
     if (kept(dst.count)) count = dst.count
   }
-  const bytes = () => (stride === 1 ? count : `(i32.mul ${count} (i32.const ${stride}))`)
+  const bytes = () => {
+    // A constant count is a constant number of bytes, where that fits (a
+    // count that doesn't is tested, and traps first)
+    const known = /^\(i32\.const (\d+)\)$/.exec(count)?.[1]
+    if (known !== undefined && Number(known) * stride <= 0xffffffff) return `(i32.const ${Number(known) * stride})`
+    return stride === 1 ? count : `(i32.mul ${count} (i32.const ${stride}))`
+  }
   const setDst = () => [
     ...dst.setup,
     ...(at === dst.first ? [] : [`(local.set ${p} ${dst.first})`]),
@@ -2906,6 +2912,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const trap = () => (tests().length === 0 ? '' : `\n(if (i32.eqz ${all()}) (then (unreachable)))`)
 
   if (copy) {
+    direct(srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : [src])
     // An array held in registers is stored, element by element, from where
     // it is held once the tests have passed.
     if (vu?.kind === 'array') {
@@ -2998,6 +3005,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   if ((wasm.length === 1 && stride === 1) || (dense && (isZero || isOnes))) {
     // Bytes, or zeros or ones of any width: one memory.fill. A value
     // computed is held while the range is tested.
+    direct([v])
     if (tests().length === 0 || isZero || isOnes || CONSTANT.test(v)) return `${setDst()}${trap()}\n(memory.fill ${at} ${isZero ? '(i32.const 0)' : isOnes ? '(i32.const 255)' : v} ${bytes()})`
     const t = scratchLocal(ctx, 'i32')
     return `${tested(`(local.set ${t} ${v})`)}\n(memory.fill ${at} (local.get ${t}) ${bytes()})`
