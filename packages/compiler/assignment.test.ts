@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { typecheck } from './checker'
 import { parse } from './parser'
-import { wasmOfSource, watOfSource } from './test-utils'
+import { wasmOfSource, wasmOfWat, watOfSource } from './test-utils'
 
 function errors(source: string) {
   const parsed = parse(source)
@@ -82,4 +82,33 @@ test('a fresh zero must be stored on every iteration, even after an earlier writ
   }`
   const wasm = await WebAssembly.instantiate(await wasmOfSource(source), {})
   expect((wasm.instance.exports.f as () => number)()).toBe(6)
+})
+
+test('a trapping defer runs after newer defers on each exit', async () => {
+  for (const exit of ['3', 'return 3', 'if c { return 3 } else { 4 }', '']) {
+    const wasm = await wasmOfSource(`export global seen: u32 = 0
+      func note(n: u32) { seen = seen * 10 + n }
+      export func f(c: bool) -> u32 => if c {
+        defer note(1)
+        defer note(1:u32 / 0:u32)
+        defer note(2)
+        defer note(3)
+        ${exit}
+      } else { 4 }`)
+    const { instance } = await WebAssembly.instantiate(wasm, {})
+    const f = instance.exports.f as (c: number) => number
+    expect(f(0)).toBe(4)
+    expect(() => f(1)).toThrow(WebAssembly.RuntimeError)
+    expect((instance.exports.seen as WebAssembly.Global).value).toBe(32)
+  }
+})
+
+test('a known trap leaves the Wasm of a value branch unchanged', async () => {
+  const wasm = await wasmOfSource('export func f(c: bool) -> u32 => if c { assert false 1 } else { 2 }')
+  const original = await wasmOfWat(`(module
+    (func (export "f") (param i32) (result i32)
+      (if (result i32) (local.get 0)
+        (then (if (i32.eqz (i32.const 0)) (then (unreachable))) (i32.const 1))
+        (else (i32.const 2)))))`)
+  expect(wasm).toEqual(original)
 })

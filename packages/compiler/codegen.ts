@@ -55,9 +55,9 @@ export interface CodegenContext {
   dataSectionSize?: number
   // When true, asserts call $__assert_fail with source offset
   testMode?: boolean
-  // Deferred expressions per open block, innermost last; loop bodies are marked
-  // so break and continue run exactly the blocks they leave.
-  deferFrames?: { loop: boolean; defers: AST.Expr[] }[]
+  // The nearest loop starts before its header, outside all blocks it owns.
+  deferFrames?: { defers: AST.Expr[] }[]
+  loop?: { depth: number; iterable?: { breaks: boolean; continues: boolean } }
   // Calls the checker resolved to something else: the written call → what
   // to compile in its place (see TypeCheckResult.calls)
   calls: Map<AST.CallExpr, AST.CallExpr | AST.TupleExpr>
@@ -520,7 +520,6 @@ function variantToWat(expr: AST.Expr, k: number, payload: AST.TupleExpr | null, 
         const value = argValue(payload.elements[j])
         if (!value) throw new Error(`Missing value for field ${j} of ${e.variants[k].name}`)
         const from = typeToWasm(f.type)
-        if (from.length === 0) return
         out.push(intoSlots(exprToWat(value, ctx), from, slots.slice(at, at + from.length), ctx))
         at += from.length
       })
@@ -1105,7 +1104,7 @@ function aggregateParts(type: ResolvedType): RT.MemoryPart[] | null {
 function loadFromMemory(type: ResolvedType, ptr: string, ctx: CodegenContext, offset = 0): string {
   // What holds an enum has no one list of parts: which bytes it has
   // depends on its variant.
-  if (RT.enumIn(type)) return loadHolding(type, ptr, ctx, offset)
+  if (RT.enumIn(type)) return byteSize(type) === 0 ? unusedAddress(ptr) : loadHolding(type, ptr, ctx, offset)
   const nw = wideIntParts(type)
   const u = unwrap(type)
   if (nw > 0 || u.kind === 'slice') {
@@ -1119,6 +1118,7 @@ function loadFromMemory(type: ResolvedType, ptr: string, ctx: CodegenContext, of
   }
   const parts = aggregateParts(type)
   if (!parts) return `(${loadOp(type)}${atOffset(offset)} ${ptr})`
+  if (parts.length === 0) return unusedAddress(ptr)
   let first = ptr
   let rest = ptr
   if (parts.length > 1 && !isSimple(ptr)) {
@@ -1127,6 +1127,11 @@ function loadFromMemory(type: ResolvedType, ptr: string, ctx: CodegenContext, of
     rest = `(local.get ${tmp})`
   }
   return parts.map((p, i) => `(${loadOp(p.type)}${atOffset(offset + p.offset)} ${i === 0 ? first : rest})`).join(' ')
+}
+
+// Even a place of zero bytes evaluates its address, before any stored value.
+function unusedAddress(ptr: string, value = ''): string {
+  return isDroppable(ptr) ? value : `(drop ${ptr}) ${value}`.trimEnd()
 }
 
 // Writes a value of any type to memory at `ptr`: one store per part, as
@@ -1152,12 +1157,15 @@ function loadFromMemory(type: ResolvedType, ptr: string, ctx: CodegenContext, of
 // no memory, has no effects, and reads no global while the value has effects;
 // but only when the value sets no local the address reads.
 function storeToMemory(type: ResolvedType, ptr: string, value: string, ctx: CodegenContext, valueExpr?: AST.Expr, base = 0): string {
-  if (RT.enumIn(type)) return storeHolding(type, ptr, value, valueExpr, ctx, base)
+  if (RT.enumIn(type)) {
+    if (byteSize(type) === 0) return unusedAddress(ptr, value)
+    return storeHolding(type, ptr, value, valueExpr, ctx, base)
+  }
   const nw = wideIntParts(type)
   const u = unwrap(type)
   const parts = nw > 0 || u.kind === 'slice' ? RT.memoryParts(u) : aggregateParts(type)
   if (!parts) return `(${storeOp(type)}${atOffset(base)} ${ptr} ${value})`
-  if (parts.length === 0) return value
+  if (parts.length === 0) return unusedAddress(ptr, value)
   if (parts.length === 1) return `(${storeOp(parts[0].type)}${atOffset(base + parts[0].offset)} ${ptr} ${value})`
 
   const values = trySplitMultiValue(value, parts.length)
@@ -3786,11 +3794,19 @@ export function stmtToWat(stmt: AST.Statement, ctx: CodegenContext): string {
       ctx.deferFrames?.at(-1)?.defers.push(stmt.expr)
       return ''
     case 'WhileStmt':
-      return whileToWat(stmt, ctx)
     case 'LoopStmt':
-      return loopToWat(stmt, ctx)
-    case 'ForStmt':
-      return forToWat(stmt, ctx)
+    case 'ForStmt': {
+      const outer = ctx.loop
+      ctx.loop = { depth: ctx.deferFrames?.length ?? 0 }
+      try {
+        if (stmt.kind === 'WhileStmt') return whileToWat(stmt, ctx)
+        if (stmt.kind === 'LoopStmt') return loopToWat(stmt, ctx)
+        const code = forToWat(stmt, ctx)
+        return ctx.loop.iterable?.breaks ? `(block $break ${code})` : code
+      } finally {
+        ctx.loop = outer
+      }
+    }
     case 'BreakStmt':
       return breakToWat(stmt, ctx)
     case 'ContinueStmt':
@@ -3833,11 +3849,11 @@ function deferredToWat(ctx: CodegenContext, count: number): string {
   return out.join('\n')
 }
 
-// How many open blocks a break or continue leaves: up to the nearest loop body.
-function framesToLoop(ctx: CodegenContext): number {
-  const frames = ctx.deferFrames ?? []
-  for (let f = frames.length - 1; f >= 0; f--) if (frames[f].loop) return frames.length - f
-  return frames.length
+// A break or continue unwinds only blocks opened inside its loop.
+function framesToLoop(ctx: CodegenContext, branch: 'breaks' | 'continues'): number {
+  if (!ctx.loop) throw new Error('branch outside a loop')
+  if (ctx.loop.iterable) ctx.loop.iterable[branch] = true
+  return (ctx.deferFrames?.length ?? 0) - ctx.loop.depth
 }
 
 // The local.set / drop sequence that unpacks a tuple value on the stack into a
@@ -4088,7 +4104,7 @@ function repeatedly<T>(ctx: CodegenContext, emit: () => T): T {
 function whileToWat(stmt: AST.WhileStmt, ctx: CodegenContext): string {
   // The condition runs on every pass, as the body does
   const cond = repeatedly(ctx, () => exprToWat(stmt.condition, ctx))
-  const body = bodyToWat(stmt.body, ctx, false, true)
+  const body = bodyToWat(stmt.body, ctx)
 
   return `(block $break
     (loop $continue
@@ -4100,7 +4116,7 @@ function whileToWat(stmt: AST.WhileStmt, ctx: CodegenContext): string {
 }
 
 function loopToWat(stmt: AST.LoopStmt, ctx: CodegenContext): string {
-  const body = bodyToWat(stmt.body, ctx, false, true)
+  const body = bodyToWat(stmt.body, ctx)
 
   return `(block $break
     (loop $continue
@@ -4190,7 +4206,7 @@ function forToWat(stmt: AST.ForStmt, ctx: CodegenContext): string {
   const valueName = valueLocals[0]
   const indexName = stmt.binding.index ? (ctx.locals.get(stmt.binding.index) ?? [stmt.binding.index])[0] : undefined
 
-  const body = bodyToWat(stmt.body, ctx, false, true)
+  const body = bodyToWat(stmt.body, ctx)
 
   // Check if iterable is a comptime integer (for i in N)
   const iterType = lookupExprType(stmt.iterable, ctx)
@@ -4198,9 +4214,16 @@ function forToWat(stmt: AST.ForStmt, ctx: CodegenContext): string {
     if (names) ctx.locals.set(name, names)
     else ctx.locals.delete(name)
   }
-  const iterWat = exprToWat(stmt.iterable, ctx)
+  // A branch in the iterable leaves this for or retries its evaluation.
+  // Ordinary iterables need neither extra label. Nested loops record
+  // their branches in their own scope.
+  const scope = ctx.loop
+  if (!scope || !iterType) throw new Error('for loop without scope or iterable type')
+  scope.iterable = { breaks: false, continues: false }
+  const value = exprToWat(stmt.iterable, ctx)
+  const iterWat = scope.iterable.continues ? `(loop $continue (result ${typeToWasm(iterType).join(' ')}) ${value})` : value
 
-  if (iterType && (iterType.kind === 'primitive' || iterType.kind === 'comptime_int')) {
+  if (iterType.kind === 'primitive' || iterType.kind === 'comptime_int') {
     // Count loop: i = 0, then, if there is a pass, a loop tested at its
     // bottom (11.3):
     //   (local.set $i (i32.const 0))
@@ -4256,9 +4279,9 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
   // has left. Each runs its number of passes from any start, whatever the
   // body assigns the index, and a walk that leaves memory traps at the first
   // element past it.
-  const u = iterType ? unwrap(iterType) : undefined
+  const u = unwrap(iterType)
   const elemType = ctx.types.get(typeKey(stmt.binding.span.start, stmt.binding.kind))
-  if (!u || !elemType) throw new Error('for loop over an untyped iterable')
+  if (!elemType) throw new Error('for loop over an untyped iterable')
   // A packed *[NxM]T is walked by its rows: each is the *[M]T where it is,
   // nothing loaded, the next M elements on.
   const walked = u.kind === 'pointer' ? unwrap(u.pointee) : null
@@ -4362,7 +4385,7 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
 }
 
 function breakToWat(stmt: AST.BreakStmt, ctx: CodegenContext): string {
-  const deferred = deferredToWat(ctx, framesToLoop(ctx))
+  const deferred = deferredToWat(ctx, framesToLoop(ctx, 'breaks'))
   if (stmt.when) {
     const cond = exprToWat(stmt.when, ctx)
     return deferred ? `(if ${cond} (then ${deferred} (br $break)))` : `(br_if $break ${cond})`
@@ -4371,7 +4394,7 @@ function breakToWat(stmt: AST.BreakStmt, ctx: CodegenContext): string {
 }
 
 function continueToWat(stmt: AST.ContinueStmt, ctx: CodegenContext): string {
-  const deferred = deferredToWat(ctx, framesToLoop(ctx))
+  const deferred = deferredToWat(ctx, framesToLoop(ctx, 'continues'))
   if (stmt.when) {
     const cond = exprToWat(stmt.when, ctx)
     return deferred ? `(if ${cond} (then ${deferred} (br $continue)))` : `(br_if $continue ${cond})`
@@ -4381,14 +4404,12 @@ function continueToWat(stmt: AST.ContinueStmt, ctx: CodegenContext): string {
 
 // === Body/Block Codegen ===
 
-function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false, loop = false, fallthrough = ''): string {
+function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false, fallthrough = ''): string {
   // Each block collects its own deferred expressions and runs them, newest
   // first, when control falls off its end (after a value, which stays on the stack).
-  // An arrow body has no defers of its own but still marks a loop body, so
-  // break and continue inside it stop there.
   if (!ctx.deferFrames) ctx.deferFrames = []
   const frames = ctx.deferFrames
-  frames.push({ loop, defers: [] })
+  frames.push({ defers: [] })
   // A let is seen to the end of its block (3.3): after it, its name is what
   // it was before, also where the block is a defer's, emitted again later.
   // What the block's lets changed is noted (enterDeclared) and put back.
@@ -4419,10 +4440,11 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
       init.push(exprToWat(last.expr, ctx))
     } else {
       init.push(stmtToWat(last, ctx))
-      // A loop in value position never breaks. Its wasm block has no result.
-      if (last.kind === 'LoopStmt') init.push('(unreachable)')
     }
     init.push(deferredToWat(ctx, 1))
+    // A valueless branch that can fall through structurally must trap,
+    // possibly in a defer. Run the normal block exit before marking it.
+    if (last.kind !== 'ExpressionStmt') init.push('(unreachable)')
     return init.filter(Boolean).join('\n')
   } finally {
     frames.pop()
@@ -4538,8 +4560,8 @@ function funcToWatOnce(
     seen.add(l.name)
     return true
   })
-  const implicit = results.length && decl.body.kind === 'Block' && !blockTerminates(decl.body.stmts, ctx)
-  const body = bodyToWat(decl.body, ctx, decl.body.kind === 'ArrowBody', false, implicit ? ctx.resultGets : '')
+  const implicit = results.length && decl.body.kind === 'Block' && !blockTerminates(decl.body.stmts, ctx, 'assignment')
+  const body = bodyToWat(decl.body, ctx, decl.body.kind === 'ArrowBody', implicit ? ctx.resultGets : '')
   // A block with explicit returns cannot fall through. Tell the wasm validator,
   // which cannot tell that a loop without a break never falls through.
   // A nested block with only captured writes can fall through. Lower that

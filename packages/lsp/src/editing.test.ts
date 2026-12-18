@@ -269,6 +269,19 @@ func f() -> u32 => light(Hsl(l: 3, h: 1, s: 2)) + pick(Red)
     expect(await refused(SHAPES, SHAPES.indexOf('Point ='), 'point')).toContain("is not a type's name")
   })
 
+  test('unreachable is a name where declared and a trap otherwise', async () => {
+    const text = 'func f(unreachable: u32) -> u32 => unreachable'
+    const other = text.replaceAll('unreachable', 'n')
+    for (const at of [text.indexOf('unreachable'), text.lastIndexOf('unreachable')]) {
+      expect(await renamed(text, at, 'n')).toBe(other)
+    }
+    expect(await renamed(other, other.lastIndexOf('n'), 'unreachable')).toBe(text)
+    const trap = 'func f() { unreachable }'
+    const s = server()
+    await s.open(uri, trap)
+    expect(s.at('onPrepareRename', uri, trap, trap.indexOf('unreachable'))).toBeNull()
+  })
+
   test('a named result is renamed at its declaration and its reads and writes', async () => {
     const text = 'func f() -> (total: u32) {\n  total = 1\n  total += 2\n}\n'
     for (const at of [text.indexOf('total'), text.lastIndexOf('total')]) {

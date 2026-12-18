@@ -218,7 +218,7 @@ export function complete(text: string, offset: number, current: Source | null, p
     });
   }
   for (const name of [...PRIMITIVE_NAMES]) add({ label: name, kind: CompletionItemKind.Keyword, detail: TYPE_DOCS[name] ?? 'type', sortText: `3${name}` });
-  for (const name of KEYWORDS) if (!REMOVED.has(name)) add({ label: name, kind: CompletionItemKind.Keyword, sortText: `4${name}` });
+  for (const name of [...KEYWORDS, 'unreachable']) if (!REMOVED.has(name)) add({ label: name, kind: CompletionItemKind.Keyword, sortText: `4${name}` });
   return items;
 }
 

@@ -2,7 +2,7 @@
 // Produces a TypeCheckResult with concrete types attached to all AST nodes
 
 import type * as AST from './ast'
-import { argValue, partBinding, ungroupedType, walkExpr, walkFuncBody, walkStatement } from './ast'
+import { argValue, partBinding, ungroupedType, walkExpr } from './ast'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import { posix } from 'path'
 import { BUILTIN_NAMES, f32Of, nanBitsAt } from './utils'
@@ -399,6 +399,8 @@ interface FuncFrame {
   inTest: boolean
   // The names it declares itself, wherever in it (see ownNamesOf)
   ownNames?: Map<string, OwnName[]>
+  // A repeat whose count could depend on the probe's sample numbers.
+  sampledRepeat?: boolean
 }
 
 // A name a function declares: where, and for a nested function the
@@ -4544,14 +4546,16 @@ class CheckContext {
     this.currentReturnType = results.length === 1 ? results[0].type : tuple(results)
     if (decl.body.kind === 'Block') {
       this.checkBody(decl.body)
-      const flow = this.assignmentFlow()
-      flow.block(decl.body.stmts, decl.body.span.end - 1)
-      if (results.length && !this.namedResults.length && flow.reachable) {
-        this.error(decl.span.start, "a block body returns with 'return x'; for a single expression write '=> x'")
+      if (!this.frame?.sampledRepeat) {
+        const flow = this.assignmentFlow()
+        flow.block(decl.body.stmts, decl.body.span.end - 1)
+        if (results.length && !this.namedResults.length && flow.reachable) {
+          this.error(decl.span.start, "a block body returns with 'return x'; for a single expression write '=> x'")
+        }
       }
     } else {
       this.checkReturnValue(decl.body.expr)
-      this.assignmentFlow().expr(decl.body.expr)
+      if (!this.frame?.sampledRepeat) this.assignmentFlow().expr(decl.body.expr)
     }
     this.namedResults = prevNames
     this.currentScope = prevScope
@@ -4585,7 +4589,7 @@ class CheckContext {
   }
 
   private assignmentFlow(): Flow {
-    return new Flow(this, this.namedResults, (at, message) => this.error(at, message))
+    return new Flow(this, 'assignment', this.namedResults, (at, message) => this.error(at, message))
   }
 
   private bindFields(type: AST.Type, scope: Scope, kind: 'param' | 'local'): void {
@@ -4633,6 +4637,16 @@ class CheckContext {
 
   // valueUsed: the statement is the last of a block whose value something takes.
   checkStmt(stmt: AST.Statement, valueUsed = false): void {
+    const loop = stmt.kind === 'WhileStmt' || stmt.kind === 'LoopStmt' || stmt.kind === 'ForStmt'
+    if (loop) this.loopDepth++
+    try {
+      this.checkStatement(stmt, valueUsed)
+    } finally {
+      if (loop) this.loopDepth--
+    }
+  }
+
+  private checkStatement(stmt: AST.Statement, valueUsed: boolean): void {
     switch (stmt.kind) {
       case 'FuncDecl':
       case 'TypeFuncDecl':
@@ -4791,10 +4805,10 @@ class CheckContext {
       }
       case 'WhileStmt':
         this.checkCondition(stmt.condition)
-        this.checkLoopBody(stmt.body)
+        this.checkBody(stmt.body)
         break
       case 'LoopStmt':
-        this.checkLoopBody(stmt.body)
+        this.checkBody(stmt.body)
         break
       case 'ForStmt': {
         // A fixed array in memory is looped over where it is there, as a
@@ -4872,7 +4886,7 @@ class CheckContext {
         this.declare(binding)
         this.currentScope = loop
         try {
-          this.checkLoopBody(stmt.body)
+          this.checkBody(stmt.body)
         } finally {
           this.currentScope = scope
         }
@@ -5053,15 +5067,6 @@ class CheckContext {
       if (most >= 0n) out.set(k, most)
     }
     return out
-  }
-
-  checkLoopBody(body: AST.FuncBody): void {
-    this.loopDepth++
-    try {
-      this.checkBody(body)
-    } finally {
-      this.loopDepth--
-    }
   }
 
   checkLetStmt(stmt: AST.LetStmt): void {
@@ -9951,6 +9956,12 @@ class CheckContext {
   }
 
   inferRepeat(expr: AST.RepeatExpr, layout?: Layout): ResolvedType {
+    // A sample cannot decide whether the value runs. It can read, assign
+    // or exit, so leave this function's flow to its actual instances.
+    if (this.currentInstance?.probe && sampledLook && this.frame) {
+      const count = ungrouped(expr.count)
+      if (count.kind !== 'LiteralExpr' || count.param) this.frame.sampledRepeat = true
+    }
     // [value; count] - repeat value count times
     const element = elementLayout(layout)
     const valueType = this.inferExpr(expr.value, element)
@@ -14007,11 +14018,9 @@ function signatureText(type: FuncRT): string {
 function sameSignature(wanted: FuncRT, given: FuncRT): boolean {
   if (!isConcreteType(wanted) || !isConcreteType(given)) return false
   if (canonicalKey(wanted) === canonicalKey(given)) return true
-  const asStruct = ({ params, returns }: FuncRT) => {
-    const only = returns.length === 1 ? unwrap(returns[0].type) : null
-    return canonicalKey(func(params, [field(null, only?.kind === 'tuple' ? only : tuple(returns))]))
-  }
-  return asStruct(wanted) === asStruct(given)
+  const asValue = ({ params, returns }: FuncRT) =>
+    canonicalKey(func(params, [field(null, returns.length === 1 ? returns[0].type : tuple(returns))]))
+  return asValue(wanted) === asValue(given)
 }
 
 // Whether a type is the recovery type, or what points to it, holds it or
@@ -16460,6 +16469,7 @@ class Flow {
 
   constructor(
     private info: FlowInfo,
+    private mode: 'assignment' | 'value',
     private results: string[] = [],
     private error?: (at: number, message: string) => void,
   ) {
@@ -16486,6 +16496,32 @@ class Flow {
     }
   }
 
+  // Leave the true path in pending and return the false path. Only the
+  // path that needs the right operand enters it.
+  private condition(expr: AST.Expr): Pending {
+    const e = ungrouped(expr)
+    if (e.kind === 'UnaryExpr' && e.op === '!') {
+      const no = this.condition(e.operand)
+      const yes = this.pending
+      this.pending = no
+      return yes
+    }
+    if (e.kind === 'BinaryExpr' && e.op === '&&') {
+      const no = this.condition(e.left)
+      return joinPaths(no, this.condition(e.right))
+    }
+    if (e.kind === 'BinaryExpr' && e.op === '||') {
+      const no = this.condition(e.left)
+      const yes = this.pending
+      this.pending = no
+      const neither = this.condition(e.right)
+      this.pending = joinPaths(yes, this.pending)
+      return neither
+    }
+    this.expr(e)
+    return this.fork()
+  }
+
   // A deferred call, including its arguments, runs at each exit, newest
   // first. Remove it while walking it, even in a malformed defer with an exit.
   private unwind(depth: number): void {
@@ -16503,12 +16539,11 @@ class Flow {
         case 'BreakStmt':
         case 'ContinueStmt':
         case 'ReturnStmt': {
-          this.expr(stmt.when)
-          const skipped = stmt.when ? this.fork() : null
+          const skipped = stmt.when ? this.condition(stmt.when) : null
           if (stmt.kind === 'ReturnStmt') {
             if (stmt.value) this.expr(stmt.value)
             else this.returnResults(stmt.span.start)
-            if (this.error) this.unwind(0)
+            if (this.mode === 'assignment') this.unwind(0)
           } else if (this.loop) {
             this.unwind(this.loop.depth)
             if (stmt.kind === 'BreakStmt' && this.pending) {
@@ -16523,16 +16558,20 @@ class Flow {
         case 'LoopStmt':
         case 'WhileStmt':
         case 'ForStmt': {
-          if (stmt.kind === 'WhileStmt') this.expr(stmt.condition)
-          if (stmt.kind === 'ForStmt') this.expr(stmt.iterable)
-          if (!this.pending || (!this.error && stmt.kind !== 'LoopStmt')) break
+          // The loop owns its header too. Only a false condition or a
+          // completed iterable can skip the body. A break can leave either.
+          const outer = this.loop
+          this.loop = { entry: new Set(this.pending), depth: this.defers.length, breaks: null }
+          let skipped: Pending = null
+          if (stmt.kind === 'WhileStmt') skipped = this.condition(stmt.condition)
+          if (stmt.kind === 'ForStmt') {
+            this.expr(stmt.iterable)
+            skipped = this.fork()
+          }
           // Each later iteration has at least the assignments of the
           // first one. A let inside starts afresh on every pass.
-          const outer = this.loop
-          const entry = new Set(this.pending)
-          this.loop = { entry, depth: this.defers.length, breaks: stmt.kind === 'LoopStmt' ? null : entry }
-          this.block(stmt.body.stmts)
-          this.pending = this.loop.breaks
+          if (this.pending && (this.mode === 'assignment' || stmt.kind === 'LoopStmt')) this.block(stmt.body.stmts)
+          this.pending = joinPaths(skipped, this.loop.breaks)
           this.loop = outer
           break
         }
@@ -16541,10 +16580,13 @@ class Flow {
           else this.expr(stmt.expr)
           break
         case 'AssertStmt':
-          this.expr(stmt.expr)
-          if (this.info.traps.has(stmt)) this.pending = null
+          this.condition(stmt.expr)
+          if (this.mode === 'assignment' && this.info.traps.has(stmt)) this.pending = null
           break
-        case 'DeferStmt': this.defers.push(stmt.expr); break
+        case 'DeferStmt':
+          // A value is on the stack before its block's defers run.
+          if (this.mode === 'assignment') this.defers.push(stmt.expr)
+          break
         case 'LetStmt':
           if (stmt.value) this.expr(stmt.value)
           else if (this.error && stmt.type && stmt.pattern.kind === 'IdentPattern') {
@@ -16567,7 +16609,7 @@ class Flow {
             if (target.kind !== 'IdentPattern' && target.kind !== 'TuplePattern') this.expr(target)
             this.expr(stmt.value)
           }
-          if (this.info.traps.has(stmt)) this.pending = null
+          if (this.mode === 'assignment' && this.info.traps.has(stmt)) this.pending = null
           break
         }
         case 'FuncDecl':
@@ -16613,8 +16655,12 @@ class Flow {
         return false
       },
       visitBinaryExpr: e => {
-        if (e.op === '&&' || e.op === '||') return optional(e.left, e.right)
-        if (this.info.traps.has(e)) {
+        if (e.op === '&&' || e.op === '||') {
+          const no = this.condition(e)
+          this.pending = joinPaths(this.pending, no)
+          return false
+        }
+        if (this.mode === 'assignment' && this.info.traps.has(e)) {
           this.expr(e.left)
           this.expr(e.right)
           this.pending = null
@@ -16622,7 +16668,7 @@ class Flow {
         }
       },
       visitCastExpr: e => {
-        if (this.info.traps.has(e)) {
+        if (this.mode === 'assignment' && this.info.traps.has(e)) {
           this.expr(e.expr)
           this.pending = null
           return false
@@ -16632,10 +16678,8 @@ class Flow {
       visitIfExpr: e => {
         let ends: Pending = null
         for (const arm of [e, ...e.elifs]) {
-          this.expr(arm.condition)
-          if (!this.pending) break
-          const rest = this.fork()
-          this.block(arm.thenBranch.stmts)
+          const rest = this.condition(arm.condition)
+          if (this.pending) this.block(arm.thenBranch.stmts)
           ends = joinPaths(ends, this.pending)
           this.pending = rest
         }
@@ -16648,19 +16692,23 @@ class Flow {
   }
 }
 
-export function blockTerminates(stmts: AST.Statement[], flowInfo: FlowInfo): boolean {
-  const flow = new Flow(flowInfo)
+// A value block needs a tail on every structural fallthrough. An operation
+// known to trap still has its normal Wasm type. Only the assignment
+// check and the implicit return can end a path at such an operation.
+export function blockTerminates(stmts: AST.Statement[], flowInfo: FlowInfo, mode: 'assignment' | 'value' = 'value'): boolean {
+  const flow = new Flow(flowInfo, mode)
   flow.block(stmts)
   return !flow.reachable
 }
 
 function bodyTerminates(body: AST.FuncBody | AST.Expr, flowInfo: FlowInfo): boolean {
-  if (body.kind === 'Block') return blockTerminates(body.stmts, flowInfo)
+  // Without a tail, a guaranteed trap can stand in for the missing value.
+  if (body.kind === 'Block') return blockTerminates(body.stmts, flowInfo, bodyValue(body) ? 'value' : 'assignment')
   return exprTerminates(body.kind === 'ArrowBody' ? body.expr : body, flowInfo)
 }
 
 function exprTerminates(expr: AST.Expr, flowInfo: FlowInfo): boolean {
-  const flow = new Flow(flowInfo)
+  const flow = new Flow(flowInfo, 'value')
   flow.expr(expr)
   return !flow.reachable
 }

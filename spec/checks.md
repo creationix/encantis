@@ -4044,3 +4044,191 @@ test "a chain of 200 elif lets, and one that gives a value" {
 ```
 
 <!-- spec:end -->
+
+## Definite assignment in expressions
+
+<!-- spec:begin compile -->
+
+A loop owns its condition or iterable. A break there can skip the assignment in the other branch.
+
+```ents
+func condition(c: bool) -> (x: u32) {
+  loop {
+    while if c { break } else { x = 1 false } {}
+    return
+  }
+  return 2
+}
+
+func iterable(c: bool) -> u32 {
+  let y: u32
+  loop {
+    for i in 1 + if c { break } else { y = 1 0 } {}
+    return y
+  }
+  return 2
+}
+```
+
+```errors
+'x' may be unassigned here: assign it on every path before returning
+'y' may be unassigned here: assign it on every path before reading it
+```
+
+A continue in a header retries it. Only the deferred calls inside that loop run on either exit.
+
+```ents
+global log: u32 = 0
+func note(n: u32) { log = log * 10 + n }
+
+test "the outer defer waits for the outer break" {
+  let n: u32 = 0
+  loop {
+    defer note(5)
+    while if n == 0 { n += 1 defer note(1) continue }
+          elif n == 1 { defer note(2) break }
+          else { false } {}
+    for i in if n == 1 { n += 1 defer note(3) continue }
+             elif n == 2 { break }
+             else { 1 } { assert false }
+    note(4)
+    break
+  }
+  assert log == 12345
+}
+
+func count(xs: []u8, skip: bool) -> (n: u32) {
+  n = 0
+  for x in if skip { break } else { xs } { n += 1 }
+}
+
+test "an iterable can give several registers" {
+  assert count("hi", true) == 0
+  assert count("hi", false) == 2
+}
+```
+
+The same split applies inside a longer condition, through negation and at a conditional exit.
+
+```ents
+func nested(c: bool, d: bool) -> u32 {
+  let x: u32
+  if !(c && (if d { x = 1 true } else { x = 2 true }) && x > 0) { return 0 }
+  return x
+}
+
+func guarded(c: bool, d: bool) -> u32 {
+  let x: u32
+  return 0 when c || if d { x = 3 false } else { x = 4 false }
+  return x
+}
+
+func after(c: bool, d: bool) -> u32 {
+  let x: u32
+  while c || if d { x = 5 false } else { x = 6 false } { return 0 }
+  return x
+}
+
+test "the right side ran on every path reaching the read" {
+  assert nested(true, false) == 2
+  assert guarded(false, true) == 3
+  assert after(false, false) == 6
+}
+```
+
+An empty value still evaluates its operands in order.
+
+```ents
+type Cell = (n: u32, empty: [0]u32)
+enum Event { Empty(a: [0]u32), Other }
+global seen: u32 = 0
+func value() -> [0]u32 { seen = seen * 10 + 2 return [] }
+
+func load(c: bool) -> (x: u32) {
+  (if c { x = 1 16 as *[0]u32 } else { return 2 }).*
+}
+
+test "zero registers still have effects" {
+  assert load(true) == 1 && load(false) == 2
+  let p = 16 as [*]mut Cell
+  p[if seen == 0 { seen = 1 0 } else { 1 }].empty = value()
+  assert seen == 12
+  let e = Empty(value())
+  assert seen == 122
+  let a = (if seen == 122 { seen = 3 16 as *[0]Event } else { 32 as *[0]Event }).*
+  assert seen == 3 && a.len == 0
+}
+```
+
+A single named result has its value's type even when a function is given as a comptime argument.
+
+```ents
+type Box = (x: u32)
+func scalar() -> (x: u32) { return 42 }
+func box() -> Box => Box(42)
+func take_box(comptime make: () -> Box) { make() }
+func take_number(comptime make: () -> (x: u32)) { make() }
+func f() {
+  take_box(scalar)
+  take_number(box)
+}
+```
+
+```errors
+'scalar' is () -> u32, but 'take_box' needs make: () -> Box
+'box' is () -> Box, but 'take_number' needs make: () -> u32
+```
+
+```ents
+type Pair = (x: u32, y: u32)
+func scalar() -> (x: u32) { x = 42 }
+func pair() -> (x: u32, y: u32) { return (1, 2) }
+func number(comptime make: () -> u32) -> u32 => make()
+func sum(comptime make: () -> Pair) -> u32 => make().x + make().y
+test "one result gives its value and several give a struct" {
+  assert number(scalar) == 42
+  assert sum(pair) == 3
+}
+```
+
+A repeat evaluates its value only for the elements it has.
+
+```ents
+func length(comptime n: u32) -> u32 {
+  let x: u32
+  return [x; n].len
+}
+func computed(comptime n: u32) -> u32 {
+  let x: u32
+  return [x; n / 2].len
+}
+test "a zero count reads nothing" {
+  assert length(0) == 0
+  assert computed(1) == 0
+}
+```
+
+```ents
+func length(comptime n: u32) -> u32 {
+  let x: u32
+  return [x; n].len
+}
+func assign(comptime n: u32, c: bool) -> u32 {
+  let y: u32
+  let a = [if c { y = 1 true } else { y = 2 false }; n]
+  return y
+}
+func use() {
+  length(0)
+  length(1)
+  assign(1, false)
+  assign(0, true)
+}
+```
+
+```errors
+'x' may be unassigned here: assign it on every path before reading it, in length(n = 1)
+'y' may be unassigned here: assign it on every path before reading it, in assign(n = 0)
+```
+
+<!-- spec:end -->

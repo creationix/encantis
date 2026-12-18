@@ -5617,7 +5617,7 @@ elements have different types: i32, u64 and u8 (write a cast, as in x as T)
 
 A value of a struct, tuple or array type is never widened ([2.10](#implicit-widening)).
 
-**Definite assignment.** A simple assignment or an assignment through a pattern gives each target a value after evaluating the right side. Reading a field, taking an address and using the shorthand `x:` all use the variable. A compound assignment reads the old value first. The compiler tracks whole variables. Assign a whole struct before writing one of its fields.
+**Definite assignment.** A simple assignment or an assignment through a pattern gives each target a value after evaluating the right side. Reading a field, taking an address and using the shorthand `x:` all use the variable. A compound assignment reads the old value first. Even a load or store of zero bytes evaluates its address. A repeat `[v; n]` with zero elements never evaluates `v`. Where a generic supplies the count, the compiler checks assignment with the count of each instance. The compiler tracks whole variables. Assign a whole struct before writing one of its fields.
 
 <!-- spec:begin compile -->
 
@@ -5745,6 +5745,43 @@ func incomplete(c: bool) {
 'y' may be unassigned here
 'z' may be unassigned here
 'last' may be unassigned here
+```
+
+<!-- spec:end -->
+
+On the true path of `a && b`, both operands ran. The same holds on the false path of `a || b`. An assignment in `b` counts on those paths. On the other path, `a` alone may have decided the condition.
+
+<!-- spec:begin compile -->
+
+```ents
+func choose(c: bool, d: bool) -> u32 {
+  let x: u32
+  if c && if d { x = 1 true } else { x = 2 true } {
+    return x
+  }
+  let y: u32
+  if c || if d { y = 3 false } else { y = 4 false } { return 0 }
+  return y
+}
+
+test "the condition had to evaluate its right side" {
+  assert choose(true, true) == 1 && choose(true, false) == 2
+  assert choose(false, true) == 3 && choose(false, false) == 4
+}
+```
+
+```ents
+func skipped(c: bool) {
+  let x: u32
+  if c || if c { x = 1 true } else { x = 2 false } { assert x > 0 }
+  let y: u32
+  if c && if c { y = 1 true } else { y = 2 false } {} else { assert y > 0 }
+}
+```
+
+```errors
+'x' may be unassigned here
+'y' may be unassigned here
 ```
 
 <!-- spec:end -->
@@ -10162,7 +10199,7 @@ test "a copy of a loop variable is a variable" {
 
 #### `break` and `continue`
 
-`break` leaves the innermost loop around it, and `continue` ends that loop's pass ([5.2](#52-loops)). Written in the branch of an `if` inside a loop, they act on that loop. Neither takes a value, and neither names a loop: to leave several loops at once, `return` from a function that holds them, or set a variable that the outer loop tests (`break when found`). Both are written inside a loop: one outside every loop is `cannot break outside a loop` (`cannot continue outside a loop`), also after a loop has ended. Neither leaves a nested function: in one, they act on its own loops, and one outside them is `cannot break out of a nested function` (`cannot continue out of a nested function`), even where the function around it is in a loop ([Nested Functions](#nested-functions)). Each runs the deferred calls of the blocks it leaves, up to and including the loop's body.
+`break` leaves the innermost loop around it, and `continue` ends that loop's pass ([5.2](#52-loops)). The loop includes its `while` condition or `for` iterable. A `break` there skips the loop and a `continue` evaluates the condition or iterable again. Neither takes a value, and neither names a loop: to leave several loops at once, `return` from a function that holds them, or set a variable that the outer loop tests (`break when found`). Both are written inside a loop: one outside every loop is `cannot break outside a loop` (`cannot continue outside a loop`), also after a loop has ended. Neither leaves a nested function: in one, they act on its own loops, and one outside them is `cannot break out of a nested function` (`cannot continue out of a nested function`), even where the function around it is in a loop ([Nested Functions](#nested-functions)). Each runs the deferred calls of the blocks it leaves inside that loop.
 
 <!-- spec:begin compile -->
 
