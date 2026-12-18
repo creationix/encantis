@@ -47,6 +47,8 @@ function readSpec(md: string, regionsOnly: boolean): Section[] {
   lines.forEach((line, i) => {
     const lineEnd = offset + line.length + 1
     const fence = /^```(\S*)\s*(.*)$/.exec(line)
+    // An indented fence is a fence to Markdown, and a line of prose here
+    if (!open && /^ {1,3}```/.test(line)) throw new Error(`line ${i + 1}: write the fence at the start of the line`)
     if (open) {
       if (line.startsWith('```')) {
         const end = Math.max(open.start, offset - 1)
@@ -274,7 +276,9 @@ function watTokens(wat: string): { token: string; at: number }[] {
   let joined = false // the last token was a word or a string, which needs a separator before the next
   while (i < wat.length) {
     const c = wat[i]
-    if (/\s/.test(c)) {
+    if (/\s/.test(c) && !/[ \t\n\r]/.test(c)) {
+      throw new Error(`line ${line(i)}: U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')} is no WAT whitespace: write a space`)
+    } else if (/\s/.test(c)) {
       i++
       joined = false
     } else if (wat.startsWith(';;', i)) {
@@ -342,10 +346,12 @@ function watForms(wat: string, depth: number): Form[] {
 // they first appear in. The number follows a space, which no name holds, so
 // a name written with that number is not taken for one.
 function normalWat(tokens: string[]): string[] {
+  // Only a local or a label the form declares: a function's name is as written
+  const declared = new Set(tokens.filter((t, i) => tokens[i - 2] === '(' && /^(param|local|block|loop|if)$/.test(tokens[i - 1])))
   const offsets = new Map<string, number>()
   return tokens.map(t => {
     const name = /^(\$__.*_)(\d+)$/.exec(t)
-    if (!name) return t
+    if (!name || !declared.has(t)) return t
     if (!offsets.has(name[2])) offsets.set(name[2], offsets.size)
     return `${name[1]} ${offsets.get(name[2])}`
   })
@@ -366,6 +372,8 @@ function expectWat(compiled: string, shown: string, where: string) {
   const names = wanted.map(funcName).filter(Boolean)
   const twice = names.find((n, i) => names.indexOf(n) !== i)
   if (twice) throw new Error(`${where}: the wat block shows func ${twice} twice`)
+  const again = wanted.find((f, i) => !funcName(f) && wanted.slice(0, i).some(g => sameForm(f, g)))
+  if (again) throw new Error(`${where}: the wat block shows ${again.text} twice`)
   for (const form of wanted) {
     const name = funcName(form)
     const actual = name ? forms.find(f => funcName(f) === name) : forms.find(f => sameForm(f, form))
@@ -548,6 +556,22 @@ describe('the spec runner', () => {
 
   test('a fence with a space before its language is an error, not a block no case reads', () => {
     expect(() => readSpec(doc('<!-- spec:begin -->', module(ONE), `${fence} wat\n(func $f)\n${fence}`, '<!-- spec:end -->'), true)).toThrow('write the language right after the fence: ```wat')
+    expect(() => readSpec(doc('<!-- spec:begin -->', module(ONE), ` ${fence}wat\n(func $f)\n ${fence}`, '<!-- spec:end -->'), true)).toThrow('write the fence at the start of the line')
+  })
+
+  test('a wat block renumbers only the locals and labels it declares, and shows each form once, with plain spaces', async () => {
+    const shown = (source: string, wat: string) =>
+      run(doc('<!-- spec:begin -->', module(source), `${fence}wat\n${wat}\n${fence}`, '<!-- spec:end -->'))
+    const wide = 'export func f(a: i8) -> u128 => a to u128'
+    const compiled = watOfSource(wide)
+    const func = compiled.slice(compiled.indexOf('(func $f'), compiled.indexOf('\n  )', compiled.indexOf('(func $f')) + 4)
+    const callee = /call (\$__\w+?_)(\d+)/.exec(func)
+    expect((await shown(wide, func))[0]).not.toBeNull()
+    expect(callee).not.toBeNull()
+    await expect(shown(wide, func.replace((callee as RegExpExecArray)[0], `call ${(callee as RegExpExecArray)[1]}9`))).rejects.toThrow('func $f is not what the compiler writes')
+    const one = 'export func f() -> i32 => 1'
+    await expect(shown(one, '(export "f" (func $f))\n(export "f" (func $f))')).rejects.toThrow('twice')
+    await expect(shown(one, '(func $f (result i32)\u00a0(i32.const 1))')).rejects.toThrow('is no WAT whitespace')
   })
 
   test('an expectation with no example before it under its heading is an error', () => {
