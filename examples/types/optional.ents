@@ -7,7 +7,7 @@
 export memory
 
 data names: [][]u8 = ["Alice", "Bob", "Charlie"]
-data scores = [95, 87, 42]:*[3]i32
+data scores = [95, 87, 42]           // *[3]i32
 
 // An optional pointer, resolved with if let.
 export func deref_or_zero(p: ?*u32) -> u32 {
@@ -20,7 +20,8 @@ export func deref_or_zero(p: ?*u32) -> u32 {
 // An optional slice, resolved with ??.
 export func slice_len(s: ?[]u8) -> u32 => (s ?? "empty").len
 
-// An element of a [][]u8 at a run-time index is a ?[]u8: none past the end.
+// An element of a [][]u8 at a run-time index is checked where it is read: ??
+// gives the fallback past the end.
 export func get_name(i: u32) -> []u8 => names[i] ?? "Unknown"
 
 export func name_len(i: u32) -> u32 {
@@ -42,7 +43,8 @@ export func has_score(i: u32) -> bool {
 }
 
 // An element at an index not known to be in range is resolved where it is
-// read; a ?[]u8 can then be kept in a variable and resolved later.
+// read. To keep one that may be missing, make a ?[]u8 there, and resolve it
+// later.
 export func find_name(i: u32) -> u32 {
   let maybe: ?[]u8 = if let n = names[i] { n } else { none }
   let resolved = maybe ?? "nobody"
