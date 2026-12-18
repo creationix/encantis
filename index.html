@@ -166,7 +166,7 @@ func dot(comptime n: u32, a: *[n]f32, b: *[n]f32) -> (sum: f32) {
 <pre><code class="language-wat">(func $histogram
   (param $bytes_ptr i32) (param $bytes_len i32) (param $counts i32)
   (local $b i32)
-  (loop $next
+  (loop $__next
     (if (local.get $bytes_len)
       (then
         (i32.store
@@ -179,7 +179,7 @@ func dot(comptime n: u32, a: *[n]f32, b: *[n]f32) -> (sum: f32) {
             (i32.const 1)))
         (local.set $bytes_ptr (i32.add (local.get $bytes_ptr) (i32.const 1)))
         (local.set $bytes_len (i32.sub (local.get $bytes_len) (i32.const 1)))
-        (br $next)))))</code></pre>
+        (br $__next)))))</code></pre>
         </div>
       </div>
 
@@ -227,11 +227,11 @@ export func span(xs: *[8]f32) -> f32 {
   (local $hi f32) (local $lo f32) (local $x f32) (local $end i32)
   (local.set $lo (local.tee $hi (f32.load (local.get $xs))))
   (local.set $end (i32.add (local.get $xs) (i32.const 32)))  ;; 8 × f32
-  (loop $next
+  (loop $__next
     (local.set $lo (f32.min (local.tee $x (f32.load (local.get $xs)))
                             (local.get $lo)))
     (local.set $hi (f32.max (local.get $hi) (local.get $x)))
-    (br_if $next (i32.ne (local.tee $xs (i32.add (local.get $xs) (i32.const 4)))
+    (br_if $__next (i32.ne (local.tee $xs (i32.add (local.get $xs) (i32.const 4)))
                          (local.get $end))))
   (f32.sub (local.get $hi) (local.get $lo)))</code></pre>
         </div>

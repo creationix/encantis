@@ -135,6 +135,32 @@ test "walking" {
 
 `max` is a builtin, and so are `min`, `abs`, `sqrt` and the bit counts. `xs[0] ?? 0` is the first element, or 0 when there isn't one: a slice's length is only known when the program runs, so indexing one may miss, and `??` says what to use then. The [memory chapter](memory.md) has more on this.
 
+### Leaving a block
+
+`break` leaves the nearest loop or `do` around it, and `continue` goes on with the next pass of the nearest loop. To leave something further out, give it a name. `do name { }` runs its body once, and `break name` leaves it from anywhere inside, also from inside loops. A `loop` can have a name too, and `continue name` goes back to its top.
+
+```ents
+// The index of the first row with no 0 in it, or 3.
+func clean_row(grid: *[3][3]u8) -> u32 {
+  for i, &row in grid {
+    do dirty {
+      for c in row {
+        break dirty when c == 0    // on to the next row
+      }
+      return i                     // only when no cell was 0
+    }
+  }
+  return 3
+}
+
+test "do" {
+  assert clean_row(&[[1, 0, 2], [3, 4, 5], [0, 0, 0]]) == 1
+  assert clean_row(&[[0, 1, 1], [1, 0, 1], [1, 1, 0]]) == 3
+}
+```
+
+Without the `do`, this would take a flag that the inner loop sets and the outer one tests after it, or a helper function that returns from the inner loop. The `do` is smaller than both: a wasm `block`, with one `br_if` out of it. A `do` can also go without a name, `do { }`; then a plain `break` inside it leaves it, as it leaves the nearest loop, while a `continue` passes it by and goes to the loop around. The [reference](../docs/encantis.md#do-and-labels) has the rules.
+
 ## Choosing among values
 
 There's no `switch`: an `if` with `elif`s compares a value with each case in turn.
@@ -192,6 +218,17 @@ export func squares(n: u32) -> u32 {
   }
   return sum
 }
+
+// Whether n has a divisor other than 1 and itself.
+export func composite(n: u32) -> bool {
+  do found {
+    for d in n {
+      break found when d > 1 && n % d == 0
+    }
+    return false
+  }
+  return true
+}
 ```
 
 ```wat
@@ -226,15 +263,31 @@ export func squares(n: u32) -> u32 {
   (local.set $i (i32.const 0))
   (if $break (local.get $n)
     (then
-      (loop $next
+      (loop $__next
         (block $continue
           (local.set $sum (i32.add (local.get $sum) (i32.mul (local.get $i) (local.get $i)))))
-        (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))))
+        (br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))))
   (local.get $sum) (return)
+  (unreachable))
+(func $composite (param $n i32) (result i32)
+  (local $d i32)
+  (block $found                                          ;; do found
+    (local.set $d (i32.const 0))
+    (if $break (local.get $n)
+      (then
+        (loop $__next
+          (block $continue
+            (br_if $found                                ;; break found when ...
+              (if (result i32) (i32.gt_u (local.get $d) (i32.const 1))
+                (then (i32.eq (i32.rem_u (local.get $n) (local.get $d)) (i32.const 0)))
+                (else (i32.const 0)))))
+          (br_if $__next (i32.lt_u (local.tee $d (i32.add (local.get $d) (i32.const 1))) (local.get $n))))))
+    (i32.const 0) (return))
+  (i32.const 1) (return)
   (unreachable))
 ```
 
-The swap in `gcd` puts both new values on wasm's stack and then sets the two locals: no temporary. An unoptimized build tests `b != 0` with an `i32.ne` and an `i32.eqz`, and ends each function in an `unreachable` that never runs; a release build trims both.
+The swap in `gcd` puts both new values on wasm's stack and then sets the two locals: no temporary. The `do` in `composite` is a `block` named for it, and `break found when` one `br_if` out of it, through the loop. An unoptimized build tests `b != 0` with an `i32.ne` and an `i32.eqz`, and ends each function in an `unreachable` that never runs; a release build trims both.
 
 Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
 
@@ -247,6 +300,9 @@ Each row's cost is one of four kinds: **free**, nothing beyond what the same thi
 | `for x in xs { }` | a `loop` that loads each element through a pointer and counts down the elements left | several |
 | `break`, `break when c` | `br $break`, `br_if $break c` | one |
 | `continue when c` | `br_if $continue c` | one |
+| `do name { }` | `(block $name ...)` | free |
+| `break name when c` | `br_if $name c`, from any depth | one |
+| `loop name { }`, `continue name` | `(block $name.break (loop $name ...))`, `br $name` | one |
 | `return x when c` | `(if c (then x (return)))` | one |
 | `(a, b) = (b, a % b)` | both values on the stack, then two `local.set`s | free |
 | `xs[0] ?? 0` | an `i32.lt_u` against the length, and an `if` ([more](wasm.md#indexes-proven-or-checked)) | check |

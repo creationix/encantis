@@ -248,6 +248,7 @@ Encantis {
             | WhileStmt
             | ForStmt
             | LoopStmt
+            | DoStmt
             | ReturnStmt
             | BreakStmt
             | ContinueStmt
@@ -279,13 +280,24 @@ Encantis {
   ForBinding = bindingName "," "&"? bindingName  -- withIndex
              | "&"? bindingName                  -- valueOnly
 
-  LoopStmt = loop Block
+  // A label names a loop or a do for break and continue (reference 5.2)
+  LoopStmt = loop ident? Block
+
+  // do name { } is wasm's (block $name): break leaves it
+  DoStmt = do ident? Block
 
   ReturnStmt = return Expr? WhenClause?
 
-  BreakStmt = break WhenClause?
+  // The label of a break or continue is a name on its line that ends the
+  // statement there, or is followed by its when: any other name starts the
+  // next statement (break x = 1, break f()), as one on the next line does.
+  BreakStmt = break #(branchLabel)? WhenClause?
 
-  ContinueStmt = continue WhenClause?
+  ContinueStmt = continue #(branchLabel)? WhenClause?
+
+  branchLabel = labelSpace* ident &(labelSpace* labelEnd)
+  labelEnd = when | "\n" | "\r" | "}" | "//" | "/*" | end
+  labelSpace = " " | "\t" | oneLineComment
 
   // defer f(x): runs the call when the enclosing block exits, newest first,
   // on every path out (falling off the end, break, continue, return). What
@@ -596,7 +608,7 @@ Encantis {
   binaryDigit = "0" | "1"
 
   // Keywords
-  keyword = (if | elif | else | while | for | in | loop | match
+  keyword = (if | elif | else | while | for | in | loop | do | match
            | break | continue | return | when | defer
            | func | let | set | global | data | def | type | enum
            | import | export | memory | mut | extern
@@ -609,6 +621,7 @@ Encantis {
   for = "for" ~identChar
   in = "in" ~identChar
   loop = "loop" ~identChar
+  do = "do" ~identChar
   match = "match" ~identChar
   break = "break" ~identChar
   continue = "continue" ~identChar

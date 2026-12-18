@@ -337,7 +337,7 @@ export function formatEncantis(source: string): string {
 
   const CONVERSIONS = new Set(['as', 'to', 'asbits', 'within'])
   const KEYWORDS = new Set([
-    'if', 'elif', 'else', 'while', 'for', 'in', 'loop', 'match',
+    'if', 'elif', 'else', 'while', 'for', 'in', 'loop', 'do', 'match',
     'break', 'continue', 'return', 'when',
     'func', 'let', 'set', 'global', 'data', 'def', 'type', 'enum', 'extern',
     'import', 'export', 'memory', 'mut',

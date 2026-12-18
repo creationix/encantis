@@ -232,6 +232,7 @@ export type Statement =
   | WhileStmt
   | ForStmt
   | LoopStmt
+  | DoStmt
   | ReturnStmt
   | BreakStmt
   | DeferStmt
@@ -284,9 +285,24 @@ export interface ForBinding extends BaseNode {
   address?: boolean
 }
 
-// loop { ... }
+// The name of a loop or a do, and where a break or continue names it. Labels
+// are a namespace of their own: they shadow no variable.
+export interface Label {
+  name: string
+  span: Span
+}
+
+// loop [name] { ... }
 export interface LoopStmt extends BaseNode {
   kind: 'LoopStmt'
+  label: Label | null
+  body: Block
+}
+
+// do [name] { ... }: wasm's block, which a break leaves
+export interface DoStmt extends BaseNode {
+  kind: 'DoStmt'
+  label: Label | null
   body: Block
 }
 
@@ -297,9 +313,10 @@ export interface ReturnStmt extends BaseNode {
   when: Expr | null
 }
 
-// break [when expr]
+// break [name] [when expr]
 export interface BreakStmt extends BaseNode {
   kind: 'BreakStmt'
+  label: Label | null
   when: Expr | null
 }
 
@@ -309,9 +326,10 @@ export interface DeferStmt extends BaseNode {
   expr: Expr
 }
 
-// continue [when expr]
+// continue [name] [when expr]
 export interface ContinueStmt extends BaseNode {
   kind: 'ContinueStmt'
+  label: Label | null
   when: Expr | null
 }
 
@@ -812,6 +830,7 @@ export interface ASTVisitor {
   visitWhileStmt?(node: WhileStmt): void | false
   visitForStmt?(node: ForStmt): void | false
   visitLoopStmt?(node: LoopStmt): void | false
+  visitDoStmt?(node: DoStmt): void | false
   visitReturnStmt?(node: ReturnStmt): void | false
   visitBreakStmt?(node: BreakStmt): void | false
   visitContinueStmt?(node: ContinueStmt): void | false
@@ -950,6 +969,11 @@ export function walkStatement(stmt: Statement, visitor: ASTVisitor): void {
       break
     case 'LoopStmt':
       if (visitor.visitLoopStmt?.(stmt) !== false) {
+        walkFuncBody(stmt.body, visitor)
+      }
+      break
+    case 'DoStmt':
+      if (visitor.visitDoStmt?.(stmt) !== false) {
         walkFuncBody(stmt.body, visitor)
       }
       break

@@ -65,7 +65,7 @@ A `-` is never part of a name: `n-1` is `n` minus 1. The letters are ASCII.
 ### Keywords
 
 ```ebnf
-keyword = ( "if" | "elif" | "else" | "while" | "for" | "in" | "loop" | "match"
+keyword = ( "if" | "elif" | "else" | "while" | "for" | "in" | "loop" | "do" | "match"
           | "break" | "continue" | "return" | "when" | "defer"
           | "func" | "let" | "set" | "global" | "data" | "def" | "type" | "enum"
           | "import" | "export" | "memory" | "mut" | "extern"
@@ -557,7 +557,7 @@ i32 -> i32 -> i32             // i32 -> (i32 -> i32)
 ## Statements
 
 ```ebnf
-Statement = FuncDecl | LetStmt | WhileStmt | ForStmt | LoopStmt
+Statement = FuncDecl | LetStmt | WhileStmt | ForStmt | LoopStmt | DoStmt
           | ReturnStmt | BreakStmt | ContinueStmt | DeferStmt | AssertStmt
           | PatternAssignStmt | AssignmentStmt | ExpressionStmt
 ```
@@ -622,7 +622,8 @@ WhileStmt  = "while" Expr Block
 ForStmt    = "for" ForBinding "in" Expr Block
 ForBinding = bindingName "," "&"? bindingName   -- withIndex
            | "&"? bindingName                   -- valueOnly
-LoopStmt   = "loop" Block
+LoopStmt   = "loop" ident? Block                  -- a label: reference 5.3
+DoStmt     = "do" ident? Block
 ```
 
 ```encantis
@@ -639,16 +640,35 @@ for i, &p in particles { }       // & goes on the element's name only
 loop {
   break when done
 }
+
+loop again {                     // a loop with a label
+  continue again when retry
+  break
+}
+
+do found {                       // wasm's block: break leaves it
+  for x in xs {
+    break found when x == key
+  }
+  missing()
+}
 ```
+
+A label (`again`, `found`) names a `loop` or a `do` for the `break` and `continue` inside it; `while` and `for` have none. Labels are a namespace of their own (reference 5.3).
 
 ### Return, Break and Continue
 
 ```ebnf
 ReturnStmt   = "return" Expr? WhenClause?
-BreakStmt    = "break" WhenClause?
-ContinueStmt = "continue" WhenClause?
+BreakStmt    = "break" #(branchLabel)? WhenClause?
+ContinueStmt = "continue" #(branchLabel)? WhenClause?
 WhenClause   = "when" Expr
+branchLabel  = labelSpace* ident &(labelSpace* labelEnd)
+labelEnd     = "when" ~identChar | "\n" | "\r" | "}" | "//" | "/*" | end
+labelSpace   = " " | "\t" | oneLineComment
 ```
+
+A name after `break` or `continue` is its label only where it ends the statement on that line: followed by `when`, the end of the line, `}` or a comment. Any other name starts the next statement: `break x = 1` is a `break` and an assignment, `break f()` a `break` and a call, and a name on the next line is a statement of its own. A `return`'s value is not held to its line.
 
 ```encantis
 return 42
@@ -657,6 +677,8 @@ return                        // named results or no result
 return 0 when x == 0          // only when the condition holds
 break when done
 continue when skip
+break found                   // to the do or loop named found
+continue again when retry     // to the head of the loop named again
 ```
 
 ### Defer and Assert

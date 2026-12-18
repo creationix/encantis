@@ -18,6 +18,7 @@ import { isValueArray, primitive, PRIMITIVE_NAMES, type ResolvedType, typeToStri
 import { type CompletionItem, CompletionItemKind, MarkupKind, type SignatureHelp } from 'vscode-languageserver/lib/common/api';
 import { pieceAt } from './scan';
 import { BUILTIN_DOCS, BUILTIN_SIGNATURES, CONVERSIONS, KEYWORDS, REMOVED, TYPE_DOCS } from './words';
+import { labelsAround } from '@encantis/compiler/branches';
 
 // An analysis to look names up in: its text, module, checker result and meta
 export interface Source {
@@ -203,6 +204,13 @@ export function complete(text: string, offset: number, current: Source | null, p
   const previous = /([\w]+|[)\]}'"]|\.\*)\s+$/.exec(text.slice(0, start))?.[1];
   if (previous && (!KEYWORDS.has(previous) || ['true', 'false', 'none'].includes(previous))) {
     for (const [label, documentation] of CONVERSIONS) add({ label, kind: CompletionItemKind.Keyword, documentation, sortText: `0${label}` });
+  }
+  // After break or continue, the labels of the dos and loops around it
+  if (previous === 'break' || previous === 'continue') {
+    const module = (found?.source ?? current ?? parsed)?.module;
+    for (const { name, target } of module ? labelsAround(module, start, previous) : []) {
+      add({ label: name, kind: CompletionItemKind.Reference, detail: target.kind === 'DoStmt' ? `do ${name}` : `loop ${name}`, sortText: `0${name}` });
+    }
   }
   if (found) {
     for (const { symbol } of ownNames(found.source, found.func, start, found.slack).values()) add(item(symbol, found.source, '0'));

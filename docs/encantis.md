@@ -341,7 +341,7 @@ A reserved word cannot name a variable, parameter, function or field. For exampl
 
 | Kind | Keywords |
 |------|----------|
-| Control flow | `if` `elif` `else` `while` `for` `in` `loop` `break` `continue` `return` `when` `defer` |
+| Control flow | `if` `elif` `else` `while` `for` `in` `loop` `do` `break` `continue` `return` `when` `defer` |
 | Declarations | `func` `let` `global` `def` `data` `type` `enum` `extern` `import` `export` `memory` `comptime` |
 | Removed, still reserved | `match` `set` |
 | Values and operators | `true` `false` `mut` `as` `to` `asbits` `within` `sizeof` |
@@ -5675,7 +5675,7 @@ func address() {
 
 <!-- spec:end -->
 
-After an `if` chain, a variable is assigned if it is assigned on every path that continues. Without an `else` there is a path past all the branches, unless the `if let` chain covers every variant. A path that returns, traps (`unreachable` or `assert false`), or loops forever never reaches the next statement. A `while` or `for` body may run zero times. A `loop` can end only at a `break` that leaves it, so every such break counts. A `continue` starts the next pass.
+After an `if` chain, a variable is assigned if it is assigned on every path that continues. Without an `else` there is a path past all the branches, unless the `if let` chain covers every variant. A path that returns, traps (`unreachable` or `assert false`), or loops forever never reaches the next statement. A `while` or `for` body may run zero times. A `loop` can end only at a `break` that leaves it, so every such break counts. A `continue` starts the next pass. A `do` ends at its end and at each `break` that leaves it, unnamed or by its name from inside loops and dos in it: a variable is assigned after a `do` where it is assigned on every path that reaches the `do`'s end, by falling off its body or by one of those breaks ([`do` and Labels](#do-and-labels)). A named `break` out of a loop is a path out of that loop too, and does not reach the statement after it.
 
 <!-- spec:begin compile -->
 
@@ -5714,7 +5714,23 @@ func next(n: u32) -> u32 {
   return x
 }
 
+// The first i below n with i * i >= x, or n.
+func root_below(x: u32, n: u32) -> u32 {
+  let r: u32
+  do found {
+    for i in n {
+      if i * i >= x {
+        r = i
+        break found              // r is assigned on this path
+      }
+    }
+    r = n                        // and on the path that falls off the end
+  }
+  return r
+}
+
 test "only paths that reach the read count" {
+  assert root_below(10, 8) == 4 && root_below(100, 8) == 8
   assert direction(Left) == -1 && direction(Right) == 1
   assert choose(0) == 7 && choose(1) == 8 && choose(3) == 9
   assert next(0) == 1 && next(1) == 0 && next(4) == 1
@@ -5739,6 +5755,12 @@ func incomplete(c: bool) {
     break
   }
   assert last == 4
+  let r: u32
+  do d {
+    break d when c               // leaves the do with r unassigned
+    r = 1
+  }
+  assert r == 1
 }
 ```
 
@@ -5747,6 +5769,7 @@ func incomplete(c: bool) {
 'y' may be unassigned here
 'z' may be unassigned here
 'last' may be unassigned here
+'r' may be unassigned here
 ```
 
 <!-- spec:end -->
@@ -5881,7 +5904,7 @@ test "a variable starts at its initial value" {
 <!-- spec:end -->
 
 
-A `let` declares a variable seen from the `let` to the end of the block it is in: the function's body, a branch of an `if` (`if let`, `elif`, `elif let` and `else` too), a loop's body, or a block whose value is used (`let r = if c { let y = ... }`). Once the block has ended the name is free again: two blocks one after the other, or side by side, can each declare a variable of one name, of one type or of two (two branches, the bodies of two loops). A variable is used only where it is seen: the name after its block is `unknown identifier 't': the let at 3:9 is seen to the end of its block only`. A value the code after a block needs is declared before the block, or is the block's value, `let t: u32 = if c { 1 } else { 2 }`. Its name is its own: it can't be the name of a parameter or another variable seen there, nor of a global, `def`, `data` block, function or import of the module (`'count' is already declared in this scope`), nor of a nested function of its function, declared before or after it (`'count' is already declared in 'f': a nested function's name is its own in the whole function that declares it`, [Nested Functions](#nested-functions)). The error ends with where the first declaration of the name is, as the line and column of the name there (the name a `let`, a parameter or a binding declares; the name after the keywords of a declaration of the module, the `k` of `def k`; an import's local name): `'t' is already declared in this scope (first declared at 3:9)`. A `let` in an inner block cannot take the name of a variable of a block around it, as in `hide` below: it would hide that variable for the rest of the block. So do the errors of a loop variable and an `if let` or `elif let` binding that take a name already seen ([5.2](#52-loops)), of a parameter with a def's name ([3.4](#34-functions)), and of a nested function, or a parameter or variable of one, that takes a name already declared ([Nested Functions](#nested-functions)). A third declaration of the name, and every later one, is told the place of the first, not of the one refused before it. In an instance of a generic the place is in the generic's source; told in another module, as the error of an instance of an imported generic is told at the call that asked for it ([8.8](#88-generics-across-modules)), it names its file, `(first declared at lib.ents:3:7)`, or, where another module of the program has a file of that name, its path from the directory of the file the program is built from, `(first declared at x/lib.ents:3:7)`. A nested function reads and assigns the variables of the function around it that are declared before it ([Nested Functions](#nested-functions)). The variables of a loop and of an `if let` or `elif let` are seen in their body only too, and may also take a function's name, which they hide there ([5.2](#52-loops)).
+A `let` declares a variable seen from the `let` to the end of the block it is in: the function's body, a branch of an `if` (`if let`, `elif`, `elif let` and `else` too), a loop's body, a `do`'s body, or a block whose value is used (`let r = if c { let y = ... }`). Once the block has ended the name is free again: two blocks one after the other, or side by side, can each declare a variable of one name, of one type or of two (two branches, the bodies of two loops). A variable is used only where it is seen: the name after its block is `unknown identifier 't': the let at 3:9 is seen to the end of its block only`. A value the code after a block needs is declared before the block, or is the block's value, `let t: u32 = if c { 1 } else { 2 }`. Its name is its own: it can't be the name of a parameter or another variable seen there, nor of a global, `def`, `data` block, function or import of the module (`'count' is already declared in this scope`), nor of a nested function of its function, declared before or after it (`'count' is already declared in 'f': a nested function's name is its own in the whole function that declares it`, [Nested Functions](#nested-functions)). The error ends with where the first declaration of the name is, as the line and column of the name there (the name a `let`, a parameter or a binding declares; the name after the keywords of a declaration of the module, the `k` of `def k`; an import's local name): `'t' is already declared in this scope (first declared at 3:9)`. A `let` in an inner block cannot take the name of a variable of a block around it, as in `hide` below: it would hide that variable for the rest of the block. So do the errors of a loop variable and an `if let` or `elif let` binding that take a name already seen ([5.2](#52-loops)), of a parameter with a def's name ([3.4](#34-functions)), and of a nested function, or a parameter or variable of one, that takes a name already declared ([Nested Functions](#nested-functions)). A third declaration of the name, and every later one, is told the place of the first, not of the one refused before it. In an instance of a generic the place is in the generic's source; told in another module, as the error of an instance of an imported generic is told at the call that asked for it ([8.8](#88-generics-across-modules)), it names its file, `(first declared at lib.ents:3:7)`, or, where another module of the program has a file of that name, its path from the directory of the file the program is built from, `(first declared at x/lib.ents:3:7)`. A nested function reads and assigns the variables of the function around it that are declared before it ([Nested Functions](#nested-functions)). The variables of a loop and of an `if let` or `elif let` are seen in their body only too, and may also take a function's name, which they hide there ([5.2](#52-loops)).
 
 <!-- spec:begin compile -->
 
@@ -7274,7 +7297,7 @@ func c() -> u32 => b() + 1
 
 <!-- spec:end -->
 
-**What it cannot do.** `return` leaves the nested function, not the function around it, and runs its own deferred calls; its value is checked against the nested function's own results. `break` and `continue` cannot leave it (`cannot break out of a nested function`, `cannot continue out of a nested function`): its loops are its own. A `defer` in it belongs to it. At `return v`, the function computes `v`, runs its deferred calls and then reads the captured variables it writes. Those variables go back after its own results. A function with no result also gives back its writes after the deferred calls run, whether it ends with a bare `return` or reaches the end of its block. So what a deferred call of an earlier nested function writes to a captured variable is never lost.
+**What it cannot do.** `return` leaves the nested function, not the function around it, and runs its own deferred calls; its value is checked against the nested function's own results. `break` and `continue` cannot leave it, by name or not (`cannot break out of a nested function`, `cannot continue out of a nested function`): its loops and dos are its own. A `defer` in it belongs to it. At `return v`, the function computes `v`, runs its deferred calls and then reads the captured variables it writes. Those variables go back after its own results. A function with no result also gives back its writes after the deferred calls run, whether it ends with a bare `return` or reaches the end of its block. So what a deferred call of an earlier nested function writes to a captured variable is never lost.
 
 <!-- spec:begin compile -->
 
@@ -9629,7 +9652,9 @@ Used as a statement, an `if` has no value to agree on: its branches can end in a
 | `for x in iterable body` | once for each number of a count, or for each element of an array or slice |
 | `loop body` | until a `break` or a `return` leaves it |
 
-`break` leaves the innermost loop, and `continue` ends the pass: a `while` tests its condition again, a `for` goes on to its next number or element, and a `loop` runs its body again ([5.3](#53-control-statements)). A loop is a statement and has no value. Each compiles to a wasm `loop` inside a `block`, or for a count loop inside an `if` on the count (and a `for` over a `*[0]T` to no loop at all): the end of a pass branches back to the `loop`, and `break` branches out of the `block` or the `if`. A `while` tests its condition at the top of each pass. A count loop tests its count once, before its first pass, and then whether to go on after each pass; a slice walk tests at the top of each pass whether elements are left; and a walk over a `*[N]T` with `N` above 0, which always has a first pass, is tested only after each pass. [11.3](#113-control-flow-instructions) gives each instruction by instruction. A `loop` that no `break` leaves ends only by `return` (or a trap), so a function body that ends in one returns on every path ([3.4](#34-functions)).
+A `loop` may have a name, a label, `loop name body`, which a `break` or `continue` names to go to it from inside another loop ([`do` and Labels](#do-and-labels)); a `while` or `for` has none. `do body`, which runs its body once and is left by `break`, is no loop ([`do` and Labels](#do-and-labels)).
+
+`break` leaves the innermost loop (or a `do` inside it), and `continue` ends the pass: a `while` tests its condition again, a `for` goes on to its next number or element, and a `loop` runs its body again ([5.3](#53-control-statements)). A loop is a statement and has no value. Each compiles to a wasm `loop` inside a `block`, or for a count loop inside an `if` on the count (and a `for` over a `*[0]T` to no loop at all): the end of a pass branches back to the `loop`, and `break` branches out of the `block` or the `if`. A `while` tests its condition at the top of each pass. A count loop tests its count once, before its first pass, and then whether to go on after each pass; a slice walk tests at the top of each pass whether elements are left; and a walk over a `*[N]T` with `N` above 0, which always has a first pass, is tested only after each pass. [11.3](#113-control-flow-instructions) gives each instruction by instruction. A `loop` that no `break` leaves ends only by `return` (or a trap), so a function body that ends in one returns on every path ([3.4](#34-functions)).
 
 <!-- spec:begin compile -->
 
@@ -10201,7 +10226,7 @@ test "a copy of a loop variable is a variable" {
 
 #### `break` and `continue`
 
-`break` leaves the innermost loop around it, and `continue` ends that loop's pass ([5.2](#52-loops)). The loop includes its `while` condition or `for` iterable. A `break` there skips the loop and a `continue` evaluates the condition or iterable again. Neither takes a value, and neither names a loop: to leave several loops at once, `return` from a function that holds them, or set a variable that the outer loop tests (`break when found`). Both are written inside a loop: one outside every loop is `cannot break outside a loop` (`cannot continue outside a loop`), also after a loop has ended. Neither leaves a nested function: in one, they act on its own loops, and one outside them is `cannot break out of a nested function` (`cannot continue out of a nested function`), even where the function around it is in a loop ([Nested Functions](#nested-functions)). Each runs the deferred calls of the blocks it leaves inside that loop.
+`break` leaves the innermost loop or `do` around it, whichever is nearer ([`do` and Labels](#do-and-labels)), and `continue` ends the pass of the innermost loop ([5.2](#52-loops)), passing over any `do` between, as a `do` has no head to go back to. So inside a loop, a `break` in a `do` leaves the `do`, not the loop, and a `continue` there goes on with the loop's next pass. The loop includes its `while` condition or `for` iterable. A `break` there skips the loop and a `continue` evaluates the condition or iterable again. Neither takes a value. Either may name what it goes to, from any depth, through the loops and dos between: `break name` leaves the `do` or `loop` of that name around it, which is how a `break` leaves several loops at once, and `continue name` goes to the head of the `loop` of that name. A `continue` never goes to a `do`, named or not: `continue name` that names a `do` is an error. An unnamed `continue` is written inside a loop, and an unnamed `break` inside a loop or a `do`: one outside them is `cannot break outside a loop or do` (`cannot continue outside a loop`), also after a loop has ended. Neither leaves a nested function, named or not: in one, they act on its own loops and dos, and one outside them is `cannot break out of a nested function` (`cannot continue out of a nested function`), even where the function around it is in a loop ([Nested Functions](#nested-functions)). Each runs the deferred calls of the blocks it leaves inside the loop or `do` it goes to.
 
 <!-- spec:begin compile -->
 
@@ -10249,8 +10274,164 @@ func again() {
 ```
 
 ```errors
-cannot break outside a loop
+cannot break outside a loop or do
 cannot continue outside a loop
+```
+
+<!-- spec:end -->
+
+#### `do` and Labels
+
+`do { … }` runs its body once, and a `break` in it leaves it: it is wasm's `block`. Written `do name { … }`, it has a name, a label, and `break name` (or `break name when c`) leaves it from anywhere inside it, through any loops and other dos between. A `loop` may have a label too, `loop name { … }`: `continue name` goes to its head and `break name` leaves it, from any depth. A `while` or a `for` has no label; the `continue` of an outer `for` is a `do` around its body, `for i in n { do next { … break next when c … } }`. Every structured shape of wasm's `block`, `loop`, `br` and `br_if` is written this way, each with the instructions it is in wasm.
+
+A `do` is a statement and has no value. It has no head: `continue name` that names a `do` is `'name' is a do, which has no head to continue to: break name leaves it, and continue goes to the head of a loop`, and an unnamed `continue` goes past any `do` to the innermost loop. An unnamed `break` leaves the innermost `do` or loop, whichever is nearer, as wasm's `br 0` does: wrapping code in a `do` makes the `break`s in it that are not in an inner loop leave the `do` (the editor highlights the `do` or loop a `break` or `continue` goes to).
+
+Labels are names of their own, apart from variables, functions and types: a label shadows nothing and nothing shadows it, so a `do` may have the name of a variable, and the label of a `break` or `continue` (below) is always a label, never the variable. Two of the dos and loops around a statement never have the same name: the inner one is `'name' already names a do or loop around this one: give this one another name`. One after another, neither inside the other, may. A label that no `do` or loop around a branch has, in its function, is `'name' names no do block or loop around this break`. A name after `break` or `continue` is its label only where it ends the statement: followed by `when`, the end of the line, a `}` or a comment. Any other name starts a statement of its own, so `break x = 1` is a `break` and then an assignment, `break f()` a `break` and then a call, and a name on the next line starts the next statement (unlike the value of a `return`, [return](#return)).
+
+`do name { … }` compiles to `(block $name …)`, `break name` to `(br $name)` and `break name when c` to `(br_if $name c)`, with the deferred calls of the blocks it leaves before the `br` where there are any; an unnamed `do` is `(block $do …)`. A `loop name { … }` compiles as `loop { … }` does, with its labels named, `(block $name.break (loop $name … (br $name)))`: `continue name` is `(br $name)` and `break name` `(br $name.break)`. The compiler's own labels are keywords (`$break`, `$continue`, `$do`) or start with `__` (the `$__next` of a `for`), and no name does, so a label is always its name and none of them hides it. A `do` has no instruction but its `block`, and leaving it no flag and no call: in place of a flag that a loop sets and tests after it, or of a function that `return`s from the loop, a `do` and a `break name when c` are smaller ([11.3](#113-control-flow-instructions)).
+
+<!-- spec:begin compile -->
+
+```ents
+data grid: *[3][3]u8 = [[1, 2, 0], [3, 0, 4], [0, 5, 6]]
+
+// Whether some cell of grid is x: break found leaves both loops.
+func holds(x: u8) -> bool {
+  do found {
+    for &row in grid {
+      for c in row {
+        break found when c == x
+      }
+    }
+    return false
+  }
+  return true
+}
+
+// The first number from n up that no x of xs divides.
+func coprime_from(n: u32, xs: []u32) -> u32 {
+  loop trial {
+    for x in xs {
+      if n % x == 0 {
+        n += 1
+        continue trial             // the loop's head, from the for
+      }
+    }
+    return n
+  }
+}
+
+// x, or lo where x is below it; 0 stays 0.
+func at_least(x: i32, lo: i32) -> i32 {
+  do {
+    break when x == 0
+    return max(x, lo)
+  }
+  return 0
+}
+
+// The sum of xs, of which a 1 counts for nothing and anything above 9 for 9.
+func capped_sum(xs: []u32) -> u32 {
+  let t: u32 = 0
+  for x in xs {
+    do {
+      break when x > 9             // leaves the do
+      continue when x == 1         // passes over the do: the next x
+      t += x
+      continue
+    }
+    t += 9
+  }
+  return t
+}
+
+test "break and continue go to the do or loop they name" {
+  assert holds(5) && !holds(9)
+  assert coprime_from(4, &[2, 3]) == 5
+  assert coprime_from(8, &[2, 3]) == 11
+  assert at_least(3, 5) == 5 && at_least(0, 5) == 0
+  assert capped_sum(&[2, 1, 12, 3]) == 14
+}
+```
+
+```wat
+(func $at_least (param $x i32) (param $lo i32) (result i32)
+  (block $do
+    (br_if $do (i32.eq (local.get $x) (i32.const 0)))
+    (select (local.get $x) (local.get $lo) (i32.gt_s (local.get $x) (local.get $lo)))
+    (return))
+  (i32.const 0)
+  (return)
+  (unreachable))
+
+(func $coprime_from (param $n i32) (param $xs_ptr i32) (param $xs_len i32) (result i32)
+  (local $x i32)
+  (local $__for_ptr_413 i32)
+  (local $__for_left_413 i32)
+  (block $trial.break
+    (loop $trial
+      (local.get $xs_ptr) (local.get $xs_len)
+      (local.set $__for_left_413)
+      (local.set $__for_ptr_413)
+      (block $break
+        (loop $__next
+          (br_if $break (i32.eqz (local.get $__for_left_413)))
+          (local.set $x (i32.load (local.get $__for_ptr_413)))
+          (block $continue
+            (if (i32.eq (i32.rem_u (local.get $n) (local.get $x)) (i32.const 0))
+              (then
+                (local.set $n (i32.add (local.get $n) (i32.const 1)))
+                (br $trial))))      ;; continue trial
+          (local.set $__for_ptr_413 (i32.add (local.get $__for_ptr_413) (i32.const 4)))
+          (local.set $__for_left_413 (i32.sub (local.get $__for_left_413) (i32.const 1)))
+          (br $__next)))
+      (local.get $n)
+      (return)
+      (br $trial)))
+  (unreachable))
+```
+
+```ents
+func once() -> u32 {
+  let n: u32 = 0
+  loop {
+    n += 1
+    break
+    n += 10                      // a statement of its own, after the break
+  }
+  return n
+}
+
+test "a label is on its break's line" {
+  assert once() == 1
+}
+```
+
+```ents
+func f(n: u32) -> u32 {
+  do d {
+    continue d
+    break e
+    do d { }
+  }
+  loop l {
+    func g() { break l }
+    continue
+  }
+}
+func h() {
+  do {
+    continue
+  }
+}
+```
+
+```errors
+'d' is a do, which has no head to continue to: break d leaves it, and continue goes to the head of a loop
+'e' names no do block or loop around this break
+'d' already names a do or loop around this one: give this one another name
+cannot break out of a nested function
+cannot continue outside a loop: a do has no head to continue to, and break leaves it
 ```
 
 <!-- spec:end -->
@@ -10308,7 +10489,7 @@ test "when" {
 
 #### Defer
 
-`defer f(x)` calls `f(x)` when the enclosing block exits, by any path: falling off its end, `break` or `continue` (which run the blocks they leave, up to the loop body), or `return` (which runs every open block). Deferred calls run newest first, and only those reached before the exit run. The enclosing block is the innermost `{ ... }`: a function body, a branch or a loop body (so a `defer` there runs at the end of each pass). A body written with `=>` holds no statement, so no `defer`. A `defer` in a nested function belongs to it: it runs at that function's exits, never at those of the function around it, and the variables the nested function writes are given back after it has run ([Nested Functions](#nested-functions)).
+`defer f(x)` calls `f(x)` when the enclosing block exits, by any path: falling off its end, `break` or `continue` (which run the blocks they leave, up to the body of the loop or `do` they go to, that body included), or `return` (which runs every open block). Deferred calls run newest first, and only those reached before the exit run. The enclosing block is the innermost `{ ... }`: a function body, a branch, a loop body (so a `defer` there runs at the end of each pass) or a `do`'s body (where it runs when the `do` ends or is left). A body written with `=>` holds no statement, so no `defer`. A `defer` in a nested function belongs to it: it runs at that function's exits, never at those of the function around it, and the variables the nested function writes are given back after it has run ([Nested Functions](#nested-functions)).
 
 `defer` takes a call, of a function or a method, and nothing else: `defer if dirty { flush() }`, `defer n + 1` and `defer inc` (a function's name, not called) are `defer takes a call: defer f(x)`, and a constructor, which is written as a call (`defer Pt(1, 2)`), is `defer takes a call of a function: Pt(...) makes a value, which nothing would take`; an assignment is a statement, so `defer x = 0` is a syntax error. A choice made at exit, or an assignment, is a function of its own: a nested function, which reads and writes the variables of its function, is the way to defer one ([Nested Functions](#nested-functions)).
 
@@ -14291,12 +14472,16 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 | `if`/`elif`/`else` | `if`/`else`, an `elif` as an `if` in the `else` (an `elif let` as the test of an `if let` there); `(if (result T) ...)` where it gives a value. A chain of more than 64 branches, or one that nested would be too deep, is flat instead: one `block` holds an `if` for each branch, whose `then` leaves the block with its value (`br`), and then the `else` (`unreachable` for a chain of `if let`s that names every variant). Nested, the code of the kth branch is k `if`s deep; flat, 2 (the `block` and its `if`). So a chain takes any number of branches (`spec/checks.md` runs one of 200). A function whose code would still be too deep, or past the limit of [2.12](#212-limits), is written again with each chain in the form that nests less. A text tool (wabt, which the command line assembles with) reads nested code to a depth of only about 150, and a function nested deeper than it reads is an error ([2.12](#212-limits)); the tests of an enum's load and store are written the same way |
 | `while c { ... }` | `(block $break (loop $continue (br_if $break (i32.eqz c)) ... (br $continue)))` |
 | `loop { ... }` | `(block $break (loop $continue ... (br $continue)))` |
-| `for i in n { ... }` | `(local.set $i (i32.const 0)) (if $break G (then (loop $next (block $continue ...) (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) n)))))`. The guard `G` is `n` for an unsigned count, and `(i32.gt_s n (i32.const 0))` for a signed one. A constant count has no guard: above 0 it is `(local.set $i (i32.const 0))` and the `loop` alone, in a `(block $break ...)` where the body breaks, and 0 or a negative one is nothing at all. `n` is read where it is written when it is a number (a literal, a `def` of one, the `.len` of a fixed array, `*[N]T` or `[N]T`), or a variable or a field of one, held in a local or a global, that the body does not change (a global only when the body calls nothing); anything else is evaluated once, into a local of its own, before `$i` is set |
-| `for x in s { ... }`, `s` a slice | `s` (its address and length) `(local.set $left) (local.set $p) (block $break (loop $next (br_if $break (i32.eqz (local.get $left))) X (block $continue ...) (local.set $p (i32.add (local.get $p) (i32.const W))) (local.set $left (i32.sub (local.get $left) (i32.const 1))) (br $next)))`, where `W` is the element's size and `X` loads the element at `$p` into `x` ([11.4](#114-memory-access)) |
-| `for x in p { ... }`, `p` a `*[N]T` | `(local.set $p p) (local.set $end (i32.add (local.get $p) (i32.const N*W))) (block $break (loop $next X (block $continue ...) (br_if $next (i32.ne (local.tee $p (i32.add (local.get $p) (i32.const W))) (local.get $end)))))`; for `N` = 0, `(drop p)` and no loop |
+| `loop name { ... }` | `(block $name.break (loop $name ... (br $name)))` |
+| `do { ... }`, `do name { ... }` | `(block $do ...)`, `(block $name ...)` |
+| `for i in n { ... }` | `(local.set $i (i32.const 0)) (if $break G (then (loop $__next (block $continue ...) (br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) n)))))`. The guard `G` is `n` for an unsigned count, and `(i32.gt_s n (i32.const 0))` for a signed one. A constant count has no guard: above 0 it is `(local.set $i (i32.const 0))` and the `loop` alone, in a `(block $break ...)` where the body breaks, and 0 or a negative one is nothing at all. `n` is read where it is written when it is a number (a literal, a `def` of one, the `.len` of a fixed array, `*[N]T` or `[N]T`), or a variable or a field of one, held in a local or a global, that the body does not change (a global only when the body calls nothing); anything else is evaluated once, into a local of its own, before `$i` is set |
+| `for x in s { ... }`, `s` a slice | `s` (its address and length) `(local.set $left) (local.set $p) (block $break (loop $__next (br_if $break (i32.eqz (local.get $left))) X (block $continue ...) (local.set $p (i32.add (local.get $p) (i32.const W))) (local.set $left (i32.sub (local.get $left) (i32.const 1))) (br $__next)))`, where `W` is the element's size and `X` loads the element at `$p` into `x` ([11.4](#114-memory-access)) |
+| `for x in p { ... }`, `p` a `*[N]T` | `(local.set $p p) (local.set $end (i32.add (local.get $p) (i32.const N*W))) (block $break (loop $__next X (block $continue ...) (br_if $__next (i32.ne (local.tee $p (i32.add (local.get $p) (i32.const W))) (local.get $end)))))`; for `N` = 0, `(drop p)` and no loop |
 | `for i, x in ...` | as without `i`, after `(local.set $i (i32.const 0))`, which comes before the slice or pointer is evaluated (for a `*[0]T` too, before its `(drop p)`), and with `(local.set $i (i32.add (local.get $i) (i32.const 1)))` after the step of `$left` in a slice walk and before the `br_if` in a `*[N]T` walk |
-| `break`, `break when c` | `br $break`, `br_if $break c` |
+| `break`, `break when c` | `br` and `br_if` to the end of the innermost loop or `do`: `$break`, `$do` |
+| `break name`, `break name when c` | `br $name`, `br_if $name c` for a `do`; `$name.break` for a `loop` |
 | `continue`, `continue when c` | `br` and `br_if` to the loop's head, or in a `for` to its step |
+| `continue name`, `continue name when c` | `br $name`, `br_if $name c` |
 | `return`, `return x when c` | `return`, `(if c (then x (return)))` |
 | `a && b`, `a \|\| b` | `(if (result i32) a (then b) (else (i32.const 0)))`, `(if (result i32) a (then (i32.const 1)) (else b))` |
 | `if let`, `??` | an `if` on the check: the index against the length, the pointer against 0 |

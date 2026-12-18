@@ -20,6 +20,7 @@ import {
   bindingTypeAt,
   type PerInstance,
 } from './instances'
+import { labelAt } from './branches'
 import { resolve } from 'path'
 import { readdir } from 'fs/promises'
 
@@ -338,6 +339,8 @@ export function gotoDefinition(
   const name = identAtOffset(source, offset)
   if (!name) return null
 
+  const label = labelAt(module, wordStart(source, offset))
+  if (label) return { name, location: { offset: label.declared, length: name.length } }
   const defOffset = definitionOf(source, module, checkResult, offset, name) ?? payloadFieldNamed(module, checkResult, wordStart(source, offset))?.declared
   if (defOffset === undefined) return null
 
@@ -665,6 +668,14 @@ export function findReferences(
   // A variant whose name an earlier declaration has: the patterns that name it
   const clash = clashingVariantAt(module, checkResult, wordStart(source, offset))
   if (clash) return { definition: { offset: clash.declared, length: name.length }, references: clash.uses.map((r) => ({ offset: r, length: name.length })) }
+  // A label: its do or loop, and the branches that name it
+  const label = labelAt(module, wordStart(source, offset))
+  if (label) {
+    return {
+      definition: { offset: label.declared, length: name.length },
+      references: label.places.filter((at) => at !== label.declared).map((r) => ({ offset: r, length: name.length })),
+    }
+  }
 
   const defOffset = definitionOf(source, module, checkResult, offset, name)
   if (defOffset === undefined) {
@@ -690,7 +701,8 @@ export interface RenameResult {
   // Why the name cannot be renamed here, where it cannot
   refused?: string
   // A field's declaration offset, which other modules may name it by too
-  field?: number
+  field?: number  // The name is a label's (labels are a namespace of their own)
+  label?: true
 }
 
 export interface RenameLocation extends Location {
@@ -708,6 +720,10 @@ export function rename(
 ): RenameResult | null {
   const name = identAtOffset(source, offset)
   if (!name) return null
+
+  // A label: where its do or loop names it and the branches that name it
+  const label = labelAt(module, wordStart(source, offset))
+  if (label) return { oldName: name, locations: label.places.map((at) => ({ offset: at, length: name.length })), label: true }
 
   // A variant whose name an earlier declaration has is renamed where its
   // enum declares it and in the patterns that name it: its name as a value
