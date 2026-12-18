@@ -1533,7 +1533,7 @@ A value has a range when the compiler can see one:
 - a comparison that narrows it, and a `let` of a ranged value, up to the variable's first assignment (below);
 - a cast, `x as u32#N`, which is not checked (below).
 
-Nothing else gives a range: `x - K`, `x / K`, `x | K`, `x << K` and arithmetic on two variables are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`.
+Nothing else gives a range: `x - K`, `x / K`, `x | K`, `x << K` and arithmetic on two variables are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`. A range bounds a value from above only, so `(K1 + x) - K2` drops the range `K1 + x` has; the constant part written first, `(K1 - K2) + x`, keeps it, and the error says so where that would fit: with `x = u % 36`, `0x41 + x - 10` given for a `u8` is `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x`.
 
 <!-- spec:begin compile -->
 
@@ -1581,6 +1581,10 @@ func a(h: u32#256) -> u32 => squares[h / 32]
 func b(i: u32#8) -> u32 => squares[i - 1]
 func c(i: u32#8) -> u32 => squares[i + 1]
 func d(i: u32#4, j: u32#4) -> u32 => squares[i + j]
+func letter(u: u32) -> u8 {
+  let x = u % 36
+  return 0x41 + x - 10
+}
 ```
 
 ```errors
@@ -1588,6 +1592,7 @@ runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
 runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
 index type u32#9 may exceed *[8]u32 bounds
 runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
+cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x
 ```
 
 <!-- spec:end -->

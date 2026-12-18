@@ -5287,13 +5287,25 @@ describe('if let and ?? check the index they are given', () => {
 })
 
 describe('from the Monkey Fist 0.8 idiom pass (#624)', () => {
-  const errs = (src: string) => checkModule(src).errors.map(e => e.message)
+  // With the module's text, as the command line and the editor check it
+  const errs = (src: string) => typecheck(parse(src).module!, { source: src }).errors.map(e => e.message)
   const unchecked = 'writing to an element of a slice needs its index checked: use if let on its address (&s[i])'
 
   test('a write to an unchecked element of optionals says only that', () => {
     expect(errs('export func f(s: []mut ?[]u8, i: u32) { s[i] = none }')).toEqual([unchecked])
     expect(errs('export func f(s: []mut ?*u8, i: u32) { s[i] = none }')).toEqual([unchecked])
     expect(errs('export func f(s: []mut ?[]u8, i: u32) { if let p = &s[i] { p.* = none } }')).toEqual([])
+  })
+
+  test('a subtraction that drops a range says to write the constant part first', () => {
+    const f = (body: string) => errs(`export func f(u: u32) -> u8 {\n  let x = u % 36\n  return ${body}\n}`)
+    const hint = (fix: string) => `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, ${fix}`
+    expect(f('0x41 + x - 10')).toEqual([hint('0x37 + x')])
+    expect(f('(x + 65) - 10')).toEqual([hint('55 + x')])
+    expect(f('0x37 + x')).toEqual([])
+    // Where the constant part first would not fit either, nothing is said of it
+    expect(f('250 + x - 10')).toEqual(['cannot assign u32 to u8'])
+    expect(f('5 + x - 10')).toEqual(['cannot assign u32 to u8'])
   })
 
   test('a copy takes elements whose bytes pass for the range\'s as they are', () => {

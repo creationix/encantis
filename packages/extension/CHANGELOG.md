@@ -10,6 +10,9 @@
 - A fill of structs with `0` says the struct's zero to write: `fill value: cannot assign int(0) to P: a fill takes a P, such as (0, 0)` (#618).
 - A variable that may be unassigned is said once, at its first read, and a `let` of a named result's name, or a result named like a parameter, no longer adds `may be unassigned` (the `let` clash now says to assign the result, `q = …`). A nested function's capture says it is taken where the function is declared (#605).
 - Named results at the end of a block body fall through, two bytes fewer than `(return) (unreachable)` in an unoptimized build (#605).
+- Writing `none` to an unchecked element of a `[]mut ?[]T` says only that the index needs checking, with no second, wrong error about the element type (#624).
+- A range copy takes a source whose elements pass for the range's with the same bytes: `p[0..n] = ropes` copies `[]Pt`s into a range of `?[]Pt`s, one `memory.copy` (#624).
+- `0x41 + x - 10` that no longer fits a `u8` says to write the constant part first, `0x37 + x`, which keeps `x`'s range (#624).
 - The formatter keeps the operands that go on inside a bracket at one level (`(x +` then `x +` then `x)`), not one more each line (#608).
 - `do name { }` is wasm's `block`, and `loop name { }` a loop with a name: `break name` and `continue name` (with or without `when`) go to the `do` or loop of that name around them from any depth, as one `br` or `br_if`. An unnamed `do { }` is left by a plain `break`, which leaves the nearest `do` or loop; `continue` always goes to a loop. In the editor, a `break` or `continue` highlights the `do` or loop it goes to (and a `do` or loop its branches), its hover says where it goes, and a label goes to its definition, renames and completes. In the WAT, the compiler's own loop label `$next` is now `$__next`, so that no label of yours is hidden.
 - Breaking: `do` is a reserved word. Rename a variable, parameter, function or field named `do`.

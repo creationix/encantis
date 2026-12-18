@@ -8741,6 +8741,31 @@ class CheckContext {
     this.rangeHints.length = 0
   }
 
+  // (K1 + x) - K2 that would fit as (K1 - K2) + x: a range bounds a value
+  // from above only, so the subtraction drops it, and the constant part
+  // written first keeps it (#624).
+  private constantFirstHint(expr: AST.Expr, to: ResolvedType): string | null {
+    const e = ungrouped(expr)
+    if (e.kind !== 'BinaryExpr' || e.op !== '-' || to.kind !== 'primitive' || !isUnsignedName(to.name)) return null
+    const sum = ungrouped(e.left)
+    const k2 = this.evalComptimeExpr(e.right)
+    if (sum.kind !== 'BinaryExpr' || sum.op !== '+' || k2?.kind !== 'int') return null
+    for (const [constant, operand] of [[sum.left, sum.right], [sum.right, sum.left]]) {
+      const k1 = this.evalComptimeExpr(constant)
+      const type = this.exprTypes.get(operand)
+      const ranged = type && unwrap(type)
+      if (k1?.kind !== 'int' || k1.value < k2.value || ranged?.kind !== 'primitive' || ranged.max === undefined) continue
+      const limit = unsignedLimit(to)
+      const k = k1.value - k2.value
+      if (limit !== null && k + BigInt(ranged.max) - 1n >= limit) return null
+      const text = this.textOf(operand)
+      const hex = /^0x/i.test(this.textOf(constant) ?? '')
+      const shown = hex ? `0x${k.toString(16)}` : String(k)
+      return `: a range bounds a value from above only, so '-' drops it; write the constant part first, ${shown} + ${text && text.length <= 40 ? text : 'x'}`
+    }
+    return null
+  }
+
   private shiftHint(expr: AST.Expr, from: ResolvedType, to: ResolvedType): string | null {
     // A shift of two constants is still a constant. Only a run-time
     // count makes the untyped left operand take its default type.
@@ -8820,7 +8845,7 @@ class CheckContext {
       const why = zero ? `: a plain pointer is never 0: use ${typeToString(optionalOf(expected))} with none, or a real address such as a data cell`
         : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: an address needs an explicit cast (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
         : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}`
-        : this.shiftHint(expr, from, to) ?? this.layoutHint(expr, actual, to) ?? reordered(from, to, typeToString(expected))
+        : this.shiftHint(expr, from, to) ?? this.constantFirstHint(expr, to) ?? this.layoutHint(expr, actual, to) ?? reordered(from, to, typeToString(expected))
       const [shownActual, shownExpected] = shownApart(actual, expected)
       if (from.kind === 'comptime_int' && to.kind === 'primitive' && to.name === 'i32') {
         // Point at the literal to annotate, even if the failing result
