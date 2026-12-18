@@ -5589,7 +5589,7 @@ class CheckContext {
   private defaultType(type: ResolvedType): ResolvedType {
     switch (type.kind) {
       case 'comptime_int':
-        return primitive('i32')
+        return type.typed ?? primitive('i32')
       case 'comptime_float':
         return primitive('f64')
       case 'array':
@@ -7116,6 +7116,9 @@ class CheckContext {
   inferLiteral(expr: AST.LiteralExpr): ResolvedType {
     switch (expr.value.kind) {
       case 'int':
+        // A value parameter's number is a constant of its declared type:
+        // exact, and of that type where nothing else gives one (8.7)
+        if (expr.paramType) return this.typedConstant(expr.value.value, expr.paramType, expr.span.start)
         return this.literalSet([expr.value.value], expr.span.start)
 
       case 'float':
@@ -8132,6 +8135,15 @@ class CheckContext {
     return RECOVERY
   }
 
+  // A value parameter's number in an instance: a constant of the type it is
+  // declared with (8.7)
+  private typedConstant(value: bigint, written: AST.Type, at: number): ResolvedType {
+    const declared = unwrap(this.resolveType(written))
+    const constant = this.literalSet([value], at)
+    if (constant.kind !== 'comptime_int' || declared.kind !== 'primitive' || !isInteger(declared)) return constant
+    return { ...constant, typed: declared }
+  }
+
   // The same evaluator as for def, once for each possible combination.
   private lift(expr: AST.Expr, op: string, [left, right]: LiteralType[]): ResolvedType {
     const args = expr.kind === 'BinaryExpr' ? [expr.left, expr.right] : expr.kind === 'CallExpr' ? expr.args.map(argValue) : []
@@ -8148,9 +8160,14 @@ class CheckContext {
         }
       }
     }
-    const type = this.literalSet(results(), expr.span.start)
-    if (!isLiteralType(type)) return RECOVERY
-    if (!type.values.length) return left
+    const made = this.literalSet(results(), expr.span.start)
+    if (!isLiteralType(made)) return RECOVERY
+    if (!made.values.length) return left
+    // A typed constant keeps its type through arithmetic with untyped ones
+    // and with others of its type (8.7)
+    const typedIn = [left, right].flatMap((t) => (t?.kind === 'comptime_int' && t.typed ? [t.typed] : []))
+    const typed = made.kind === 'comptime_int' && typedIn.length && typedIn.every((t) => typeEquals(t, typedIn[0])) ? typedIn[0] : undefined
+    const type = typed ? { ...made, typed } : made
     if (type.values.length === 1) {
       const value = this.comptimeValue(expr, op)
       if (value) this.constants.set(expr, value)
@@ -8802,14 +8819,6 @@ class CheckContext {
     this.rangeHints.length = 0
   }
 
-  // The type written for a value parameter of the instance an offset is in
-  private valueParamType(at: number, name: string): string | null {
-    const inst = at >= INSTANCE_STRIDE ? this.instances[Math.floor(at / INSTANCE_STRIDE) - 1] : undefined
-    const input = inst?.of.signature.input
-    const field = input?.kind === 'CompositeType' ? input.fields.find((f) => f.ident === name && f.comptime) : undefined
-    return field ? typeText(field.type) : null
-  }
-
   // (K1 + x) - K2 that would fit as (K1 - K2) + x: a range bounds a value
   // from above only, so the subtraction drops it, and the constant part
   // written first keeps it (#624).
@@ -8928,10 +8937,7 @@ class CheckContext {
         } })
         if (large?.value.kind === 'int' && literalFits(from, primitive('i64'))) {
           const n = large.value.value
-          // A value parameter's number is no literal to type: its name is (#600)
-          // ((n) in parentheses: (n:u32) would be a struct literal)
-          const typed = large.param ? `give ${large.param} its type, (${large.param}):${this.valueParamType(large.span.start, large.param) ?? 'i64'}` : `write ${n}:i64`
-          this.error(large.span.start, `${prefix}${n} doesn't fit i32: ${typed}`)
+          this.error(large.span.start, `${prefix}${n} doesn't fit i32: write ${n}:i64`)
         } else this.error(expr.span.start, `${prefix}cannot assign ${shownActual} to ${shownExpected}: write a type`)
         return
       }
@@ -14617,12 +14623,18 @@ function matchType(
 // ordinary function's. Its offsets are the declaration's plus `delta`.
 function bindTypes(of: AST.FuncDecl, params: AST.Field[], values: ComptimeValue[], delta: number, part?: 'signature'): AST.FuncDecl {
   const bound = new Map<string, ResolvedType>()
+  // A value parameter's number is a constant of the type it is declared
+  // with (8.7)
+  const types = new Map<string, AST.Type>()
   params.forEach((p, i) => {
     const value = values[i]
     if (value.kind === 'type') bound.set(p.ident as string, value.type)
-    if (value.kind === 'int') bound.set(p.ident as string, comptimeInt(value.value))
+    if (value.kind === 'int') {
+      bound.set(p.ident as string, comptimeInt(value.value))
+      types.set(p.ident as string, p.type)
+    }
   })
-  const subst = boundSubst(bound)
+  const subst = boundSubst(bound, types)
   const decl = (part ? { ...of, signature: cloneAst(of.signature, delta, subst) } : cloneAst(of, delta, subst)) as AST.FuncDecl
   // A function parameter given to a generic type in the copy, Set(K, hash,
   // eq), is the function given for it, also where no scope has its name
@@ -15079,18 +15091,18 @@ function isTypeNode(node: AST.Type | AST.Expr | AST.ValueArg): node is AST.Type 
 
 // The number a value parameter is given, as it is put in where its name is
 // read: a decimal literal, marked with the parameter's name.
-function valueLiteral(name: string, value: bigint): AST.LiteralExpr {
-  return { kind: 'LiteralExpr', value: { kind: 'int', value, radix: 10 }, param: name, span: { start: 0, end: 0 } }
+function valueLiteral(name: string, value: bigint, type?: AST.Type): AST.LiteralExpr {
+  return { kind: 'LiteralExpr', value: { kind: 'int', value, radix: 10 }, param: name, ...(type ? { paramType: type } : {}), span: { start: 0, end: 0 } }
 }
 
 // What a comptime parameter's name is replaced by, for what is bound to it:
 // a type is put in as itself, a number (held as an int(N) type while a call's
 // arguments are found) as its literal.
-function boundSubst(bound: ReadonlyMap<string, ResolvedType>): Subst {
+function boundSubst(bound: ReadonlyMap<string, ResolvedType>, types?: ReadonlyMap<string, AST.Type>): Subst {
   return (name) => {
     const to = bound.get(name)
     if (!to) return undefined
-    if (to.kind === 'comptime_int') return valueLiteral(name, to.values[0])
+    if (to.kind === 'comptime_int') return valueLiteral(name, to.values[0], types?.get(name))
     return { kind: 'BoundType', name, type: to, span: { start: 0, end: 0 } }
   }
 }

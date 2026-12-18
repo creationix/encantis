@@ -210,6 +210,9 @@ export type LiteralType = ComptimeIntRT | ComptimeFloatRT
 export interface ComptimeIntRT {
   kind: 'comptime_int'
   values: bigint[]
+  // A typed constant's type, a value parameter's (8.7): the type it takes
+  // where nothing else gives one, in place of i32
+  typed?: PrimitiveRT
 }
 export interface ComptimeFloatRT {
   kind: 'comptime_float'

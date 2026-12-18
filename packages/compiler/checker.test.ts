@@ -5336,9 +5336,10 @@ describe('conversions left from the review of #598 (#600)', () => {
     expect(f('f to U', 'U')).toEqual(["cannot cast F to U where U is f32: a function type's value is no float — cast through u32, (f as u32) to U"])
   })
 
-  test('a value parameter too large for an i32 is given its type by name', () => {
-    expect(errs('func c(comptime n: u32) -> u64 => n as u64\nexport func f() -> u64 => c(0xffffffff)')).toEqual(["4294967295 doesn't fit i32: give n its type, (n):u32, in c(n = 4294967295)"])
-    expect(errs('func c(comptime n: u32) -> u64 => ((n):u32) as u64\nexport func f() -> u64 => c(0xffffffff)')).toEqual([])
+  test('a value parameter is a constant of its declared type, an untyped number is not', () => {
+    expect(errs('func c(comptime n: u32) -> u64 => n as u64\nexport func f() -> u64 => c(0xffffffff)')).toEqual([])
+    expect(errs('func c(comptime n: u32) -> f64 => n to f64\nexport func f() -> f64 => c(0xffffffff)')).toEqual([])
+    expect(errs('export memory\nfunc c(comptime n: u32) -> *u8 => n as *u8\nexport func f() -> *u8 => c(0xfffffff0)')).toEqual([])
     expect(errs('export func f() -> u64 => 4294967295 as u64')).toEqual(["4294967295 doesn't fit i32: write 4294967295:i64"])
   })
 
