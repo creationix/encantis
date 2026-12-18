@@ -3955,7 +3955,10 @@ function deferredToWat(ctx: CodegenContext, count: number): string {
 function branchTarget(stmt: AST.BreakStmt | AST.ContinueStmt, ctx: CodegenContext): { label: string; frames: number } {
   const name = stmt.label?.name
   const breaks = stmt.kind === 'BreakStmt'
-  const target = ctx.targets?.findLast((t) => (name ? t.name === name : breaks || t.kind === 'loop'))
+  const targets = ctx.targets ?? []
+  let at = targets.length - 1
+  while (at >= 0 && !(name ? targets[at].name === name : breaks || targets[at].kind === 'loop')) at--
+  const target = targets[at]
   const label = target && (breaks ? target.breakTo : target.continueTo)
   if (!target || !label) throw new Error('branch outside a loop')
   if (target.iterable) target.iterable[breaks ? 'breaks' : 'continues'] = true

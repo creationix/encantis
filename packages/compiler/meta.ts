@@ -1260,6 +1260,7 @@ class MetaBuilder {
         if (stmt.body.kind === 'Block') this.generateHintsForBlock(stmt.body)
         break
       case 'LoopStmt':
+      case 'DoStmt':
         if (stmt.body.kind === 'Block') this.generateHintsForBlock(stmt.body)
         break
       case 'ForStmt': {

@@ -4674,8 +4674,8 @@ class CheckContext {
   private checkBranch(stmt: AST.BreakStmt | AST.ContinueStmt): void {
     const what = stmt.kind === 'BreakStmt' ? 'break' : 'continue'
     const label = stmt.label
-    const at = this.targets.findLastIndex((t) =>
-      label ? t.label?.name === label.name : what === 'break' || t.kind === 'loop')
+    let at = this.targets.length - 1
+    while (at >= 0 && !(label ? this.targets[at].label?.name === label.name : what === 'break' || this.targets[at].kind === 'loop')) at--
     if (at < 0) {
       if (label && !this.outerLabels.includes(label.name)) {
         this.error(label.span.start, `'${label.name}' names no do block or loop around this ${what}`)
