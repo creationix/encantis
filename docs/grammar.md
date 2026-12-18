@@ -240,7 +240,7 @@ Param         = "comptime" typeIdent ":" TypeClasses -- comptimeType: a type par
               | Field                               -- plain
 TypeClasses   = "type"                              -- any: a type parameter of no class
               | NonemptyListOf<typeClass, "+">      -- classes: one; several joined by + are a near miss
-typeClass     = ("num" | "int" | "float" | "eq" | "ord") ~identChar
+typeClass     = ("int" | "float" | "eq" | "ord") ~identChar
 FieldList     = NonemptyListOf<Field, ",">
 Field         = ident TypeAnnotation                -- named
               | Type                                -- anonymous
@@ -283,7 +283,7 @@ func sum(comptime n: u32, xs: *[n]u32) -> u32 {
 func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) { }
 ```
 
-A type parameter is `comptime T: type`, or names one class after the colon (`comptime T: num`, `comptime T: int`): what the body may do with a `T` (reference 8.3). The classes nest, so one is always enough; classes joined by `+` (`comptime T: int + ord`) are parsed so that the compiler can say which one to write (`int`, which includes `ord`). The class names are not reserved: they are classes only there.
+A type parameter is `comptime T: type`, or names one class after the colon (`comptime T: int`, `comptime T: float`): what the body may do with a `T` (reference 8.3). The classes nest, so one is always enough; classes joined by `+` (`comptime T: int + ord`) are parsed so that the compiler can say which one to write (`int`, which includes `ord`). The class names are not reserved: they are classes only there.
 
 A `comptime` parameter of a function type is given the name of a function, and one of an integer type (`comptime n: u32`) a number. The checker tells them apart by the type; a parameter of any other type is an error.
 

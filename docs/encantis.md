@@ -11381,7 +11381,7 @@ Write the type argument, `larger(u64, a as u64, b)`, or cast an argument.
 
 ```ents
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
-func zero(comptime T: num) -> T => 0 as T
+func zero(comptime T: int) -> T => 0
 
 func f() -> i32 => larger(1, 2)                   // T = i32: the constants' default
 func g() -> u32 => zero()
@@ -11397,7 +11397,7 @@ The arguments for one type parameter agree before the value reaches its destinat
 
 ```ents
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
-func twice(comptime T: num, a: T) -> T => a + a
+func twice(comptime T: int, a: T) -> T => a + a
 
 func mixed(a: u8, b: u32) -> u32 => larger(a, b)     // larger(u32, a, b)
 func signed(a: u8, b: i8) -> i16 => larger(b as i16, a)     // larger(i16, b, a)
@@ -11437,13 +11437,13 @@ A generic is checked once, where it is declared, for every type it could be give
 
 ```ents
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
-func twice(comptime T: num, x: T) -> T => x + x
+func twice(comptime T: int, x: T) -> T => x + x
 func low(comptime T: int, x: T) -> T => x & 0x7f
-func root(comptime T: float, x: T) -> T => sqrt(x)
+func length(comptime T: float, x: T, y: T) -> T => sqrt(x * x + y * y)
 func same(comptime T: eq, a: T, b: T) -> bool => a == b
 
 export func f(a: u32, b: u32) -> u32 => larger(a, b) + twice(a) + low(b)
-export func g(x: f64) -> f64 => root(twice(x))
+export func g(x: f64, y: f64) -> f64 => length(x, y)
 export func h(p: *u8, q: *u8) -> bool => same(p, q)
 ```
 
@@ -11451,51 +11451,44 @@ export func h(p: *u8, q: *u8) -> bool => same(p, q)
 |---|---|---|
 | `eq` | `==` and `!=` | every number type (ranged and wide integers too), `bool`, every pointer (`*T`, `[*]T`, `?*T`, `*[N]T`, ...), every slice and optional slice, an enum whose variants are all unit variants |
 | `ord` | what `eq` does, and `<`, `<=`, `>`, `>=` | every number type (ranged and wide integers too), and the many-pointers `[*]T` |
-| `num` | what `ord` does, and `+`, `-`, `*`, `/`, unary `-`, `min`, `max`, `abs`, constants ([below](#constants-in-a-generic)) and casts to and from numbers | `i8` to `i64`, `u8` to `u64`, `f32` and `f64` |
-| `int` | what `num` does, and `%`, `&`, `\|`, `^`, `~`, the shifts and rotations | `i8` to `i64`, `u8` to `u64` |
-| `float` | what `num` does, and `sqrt`, `ceil`, `floor`, `trunc`, `nearest`, `copysign` | `f32` and `f64` |
+| `int` | comparisons and arithmetic, plus `%`, `&`, `\|`, `^`, `~`, shifts and rotations | `i8` to `i64`, `u8` to `u64` |
+| `float` | comparisons and arithmetic, plus `sqrt`, `ceil`, `floor`, `trunc`, `nearest`, `copysign` | `f32` and `f64` |
 
-**Which classes include which.** `int` and `float` include `num`, `num` includes `ord`, and `ord` includes `eq`: a `T: int` may do everything a `T: eq` may. A type parameter names one class, `comptime T: num`, and `comptime T: type` is a type parameter of no class. Since every two classes but `int` and `float` are one inside the other, one class is all a parameter needs: classes joined with `+` are an error that names the one to write (`comptime T: int + ord` is `a type parameter names one class: write \`comptime T: int\` (int includes ord)`), and `int + float` is `no type is both int and float`, which is also what a body is told that needs a `T: int` to be `float` (`sqrt needs T to be float, and T is int: no type is both int and float`). A class is no reserved word: `int` and `ord` are classes only after the colon of a type parameter. Each class promises exactly what the reference defines for every type of it, so a body checked against it works for each of them: `%` is no `float` operation, and a ranged integer or a wide one is no `num`, since arithmetic on a `u32#8` gives a `u32` and `u128` has no `/` yet ([2.2](#22-primitive-types)). The bit counts `clz`, `ctz` and `popcnt` take 32 and 64 bits only, so no class gives them.
+Both `int` and `float` include `ord`, which includes `eq`. Both arithmetic classes give `+`, `-`, `*`, `/`, unary `-`, `min`, `max`, `abs`, [constants](#constants-in-a-generic) and casts to and from numbers.
 
-Each operator of a class takes two values of the one type parameter, or one and a constant, and gives a `T` (a `bool` for a comparison). A `T` and a `u32` are two types, as `u8` and `u32` are, and meet nowhere: convert with `as`. A shift has its value's type, as any shift does ([4.2](#42-bitwise-operators)): a `T` shifted by a count of any integer type, `x << n` with `n` a `u32` or another type parameter of `int`, is a `T`, and so is `x <<= n`. A literal count must be below the width of every type of the class, so below 8 for an `int`. A count cast to `T` is concrete.
+A type parameter names one class, as in `comptime T: int`, or none, as in `comptime T: type`. Class names are ordinary identifiers elsewhere. Joining classes with `+` is an error. For `comptime T: int + ord` the compiler suggests `comptime T: int`, since `int` includes `ord`. No type is both `int` and `float`, so `int + float` is impossible, as is calling `sqrt(x)` with `x: T` for `T: int`.
 
-A literal operation must fit every type in the class at the declaration. For `T: float`, the result of `1.0 / 3.0` would have to be exact in both `f32` and `f64`.
+Each class promises only operations defined for every type in it. The `int` class excludes ranged integers because arithmetic on a `u32#8` gives a `u32`, and wide integers because `u128` and wider types lack `/` ([2.2](#22-primitive-types)). No class gives the bit counts `clz`, `ctz` and `popcnt`.
 
-```ents
-func third(comptime T: float, x: T) -> T => x + (1.0 / 3.0)
-```
-
-```errors
-not exactly representable
-```
+A binary operator takes two values of the same type parameter, or one and a constant, and gives a `T` (a `bool` for a comparison). A `T` and a `u32` are two types, as `u8` and `u32` are, and meet nowhere: convert with `as`. A shift has its value's type, as any shift does ([4.2](#42-bitwise-operators)): a `T` shifted by a count of any integer type, `x << n` with `n` a `u32` or another type parameter of `int`, is a `T`, and so is `x <<= n`. A literal count must be below the width of every type of the class, so below 8 for an `int`. A count cast to `T` is concrete.
 
 ```ents
 func larger(comptime T: type, a: T, b: T) -> T => if a > b { a } else { b }
 func neg(comptime T: ord, a: T) -> T => -a
-func add(comptime T: num, a: T, b: T) -> T {
+func add(comptime T: float, a: T, b: T) -> T {
   let sum = a
   sum += b
   return sum % 2
 }
-func mixed(comptime T: num, a: T, n: u32) -> T => a + n
+func mixed(comptime T: int, a: T, n: u32) -> T => a + n
 func field(comptime T: type, p: T) -> i32 => p.q
 func maybe(comptime T: type, x: ?T) -> u32 => 0
 ```
 
 ```errors
 '>' needs T to be ord: declare comptime T: ord
-'-' needs T to be num, and T is ord: declare comptime T: num
-'%' needs T to be int, and T is num: declare comptime T: int
+'-' needs T to be int or float, and T is ord: declare comptime T: int or comptime T: float
+'%' needs T to be int, and T is float: no type is both float and int
 '+' cannot be applied to T and u32: a value of the type parameter T meets one of T or a constant
 no field 'q' on type T
 cannot make T optional: only a pointer or a slice has a none
 ```
 
-A cast converts a `T` of `num`, `int` or `float` to any number type, and any number to it: `x as u32`, `n as T`. Each instance checks it as the cast it is, `f64` to `u32` for one and `u8` to `u32` for another, and only the casts the reference leaves unimplemented can be refused there ([Explicit Casts](#explicit-casts)).
+A cast converts a `T` of `int` or `float` to any number type, and any number to it: `x as u32`, `n as T`. Each instance checks it as the cast it is, `f64` to `u32` for one and `u8` to `u32` for another, and only the casts the reference leaves unimplemented can be refused there ([Explicit Casts](#explicit-casts)).
 
 ```ents
 func key(comptime W: int, w: W) -> u32 => (w as u32) * 0x9e3779b1
-func scaled(comptime T: num, x: T, k: f64) -> T => ((x as f64) * k) as T
+func scaled(comptime T: int, x: T, k: f64) -> T => ((x as f64) * k) as T
 
 export func f(a: u8, b: i64) -> u32 => key(a) ^ key(b)
 export func g(x: i32) -> i32 => scaled(x, 1.5)
@@ -11508,25 +11501,40 @@ test "casts in each instance" {
 
 #### Constants in a generic
 
-A literal in a generic body must fit every type the parameter permits. For `T: int`, the integers 0 through 127 fit. For `T: float`, use a float literal in range for `f32`. For `T: num`, the class includes both kinds, so use a cast such as `0 as T`, take a parameter of type `T` or narrow the class.
+In a generic, a constant used as a `T` must be a value of every type `T` may be. For `T: int`, that means integer literals from 0 through 127. For `T: float`, it means float literals in range for `f32`.
 
 ```ents
-func f(comptime T: num, x: T) -> T => x + 300
+func zero(comptime T: int) -> T => 0
+func half(comptime T: float, x: T) -> T => x * 0.5
+```
+
+These constants fail the check at the declaration.
+
+```ents
+func f(comptime T: int, x: T) -> T => x + 300
 func g(comptime T: int, x: T) -> T => x - (-1)
-func h(comptime T: num, x: T) -> T => x * 0.5
+func h(comptime T: int, x: T) -> T => x * 0.5
 func k(comptime T: eq, x: T) -> bool => x == 0
 func zero(comptime T: type) -> T => 0
 ```
 
 ```errors
-300 is not a value of every type T: num may be, such as i8
+300 is not a value of every type T: int may be, such as i8
 -1 is not a value of every type T: int may be, such as u8
-0.5 is not a value of every type T: num may be, such as i8
-0 is not a value of the type parameter T: eq, which may be no number: declare comptime T: num
-0 is not a value of the type parameter T, which may be no number: declare comptime T: num
+0.5 is not a value of every type T: int may be, such as i8
+0 is not a value of the type parameter T: eq, which may be no number: declare comptime T: int
+0 is not a value of the type parameter T, which may be no number: declare comptime T: int
 ```
 
-`func zero(comptime T: num) -> T => 0 as T` is the one that compiles.
+The [exactness rule for literal operations](#33-variables) applies here too. For `T: float`, the result of `1.0 / 3.0` would have to be exact in both `f32` and `f64`.
+
+```ents
+func third(comptime T: float, x: T) -> T => x + (1.0 / 3.0)
+```
+
+```errors
+not exactly representable
+```
 
 #### Calls in a generic
 
@@ -11620,7 +11628,7 @@ A type argument, written or inferred, is of the class its parameter declares, or
 ```ents
 type Pt = (q: i32, r: i32)
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
-func twice(comptime T: num, x: T) -> T => x + x
+func twice(comptime T: int, x: T) -> T => x + x
 
 export func f(a: Pt, b: Pt) -> Pt => larger(a, b)
 export func g(a: bool) -> bool => twice(a)
@@ -11629,8 +11637,8 @@ export func h(a: u32#8) -> u32#8 => twice(u32#8, a)
 
 ```errors
 'larger' needs T: ord, and Pt is not ord
-'twice' needs T: num, and bool is not num
-'twice' needs T: num, and u32#8 is not num
+'twice' needs T: int, and bool is not int
+'twice' needs T: int, and u32#8 is not int
 ```
 
 With `a: u32#8`, `twice(a)` infers `twice(u32, a)` and succeeds ([3.3](#33-variables)).
@@ -12662,7 +12670,7 @@ Four of them, in one module:
 ```ents
 func pick(comptime ok: bool, a: u32, b: u32) -> u32 => a
 func count(comptime s: u32) -> u32 => s
-func zero(comptime T: num) -> T => 0 as T
+func zero(comptime T: int) -> T => 0
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 
 data name = "abc"

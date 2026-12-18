@@ -21,7 +21,7 @@ test "one function, three copies" {
 
 `T` is found from the arguments, so the calls don't name it, though `larger(u32, 3, 9)` works too. An argument with no type of its own, like `2.5`, can't say what `T` is, so one of them is given a type. Each type gets its own copy of `larger`, with its own comparison: `i32.gt_u` for `u32`, `i64.gt_s` for `i64`, `f64.gt` for `f64`. A copy is only made when something calls it, so a generic nobody uses costs nothing.
 
-`T: ord` says what `larger` needs of its type: values that can be put in order. The body is checked once, where it's written, against that: with `comptime T: type` the `>` would be an error there, `'>' needs T to be ord`. The classes are `eq` (`==` and `!=`), `ord` (the order too), `num` (arithmetic too), and `int` (`%` and the bits) and `float`, each of the last two a `num`, which is an `ord`, which is an `eq`. A call with a type outside the class is an error at the call: `larger` of two `Point` structs is `'larger' needs T: ord, and Point is not ord`.
+`T: ord` says what `larger` needs of its type: values that can be put in order. The body is checked once, where it's written, against that: with `comptime T: type` the `>` would be an error there, `'>' needs T to be ord`. Use `eq` for equality, `ord` for ordering too, and `int` or `float` for arithmetic. Both arithmetic classes include `ord`, which includes `eq`. Only `int` gives you `%` and the bitwise operators. Only `float` gives you `sqrt`. A call with a type outside the class is an error at the call: `larger` of two `Point` structs is `'larger' needs T: ord, and Point is not ord`.
 
 ## Generic types
 

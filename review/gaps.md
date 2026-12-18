@@ -53,7 +53,7 @@ B: Keep T: storable, required where a generic stores a T
 
 `keys.ents:37` hashes a key of any integer type with `w as u32`. No class allows `as` on a type parameter.
 
-| | A. `num`, `int` and `float` allow `as` to any number type | B. A comptime conversion function |
+| | A. The arithmetic classes allow `as` to any number type | B. A comptime conversion function |
 |---|---|---|
 | `key_hash` | `w as u32` with `W: int` | `KeySet(W, to_u32)` |
 | Checked | per instance, as any cast | n/a |
@@ -63,7 +63,7 @@ B: Keep T: storable, required where a generic stores a T
 
 ```poll
 id: class-cast
-A: A type parameter of class num, int or float can be cast with as to any number type; classes combine with + (recommended)
+A: A type parameter of an arithmetic class can be cast with as to any number type; classes combine with + (recommended)
 B: No casts on type parameters; pass a conversion as a comptime function
 ```
 

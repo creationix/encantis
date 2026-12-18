@@ -54,7 +54,7 @@ With `--json`, those places are marked `"field": true`. At such a place a shorth
 
 ## Queries inside generics
 
-A generic's body is checked once per instance, so `hover` there answers for each instance the program makes (reference 8.4):
+The compiler checks a generic body at its declaration. Use `comptime T: int` or `comptime T: float` for arithmetic, `ord` for ordering and `eq` for equality ([reference 8.3](encantis.md#83-requirements)). Inside the body, `hover` shows what each instance makes of a name ([reference 8.4](encantis.md#84-instances)).
 
 ```text
 $ encantis hover lib.ents:4:42          # x in func index_of(comptime T: type, xs: []T, x: T) -> u32

@@ -1482,7 +1482,7 @@ func g(comptime T: type, t: T, x: u32) -> u32 => P(n: 1, x: 0).n + mk(x).n + mk(
   })
   test('a generic nothing instantiates says nothing and makes nothing', () => {
     const program = `type P = (n: u32, x: u32)
-func g(comptime T: num, comptime k: u32, t: T) -> T {
+func g(comptime T: int, comptime k: u32, t: T) -> T {
   let s = "text"
   let a = [t; k]
   return max(t, a[0])

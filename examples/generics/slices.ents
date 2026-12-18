@@ -15,8 +15,8 @@ func find(comptime T: eq, xs: []T, x: T) -> u32 {
 
 func contains(comptime T: eq, xs: []T, x: T) -> bool => find(xs, x) < xs.len
 
-func sum(comptime T: num, xs: []T) -> T {
-  let total: T = 0 as T
+func sum(comptime T: int, xs: []T) -> T {
+  let total: T = 0
   for v in xs {
     total += v
   }

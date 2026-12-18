@@ -375,7 +375,7 @@ const KEYWORDS = new RegExp(`^(${KEYWORD_LIST})(?!\\w)`)
 const KEYWORD = new RegExp(`^(${KEYWORD_LIST})$`)
 // The classes a type parameter can have, which a capitalised word after
 // `N:` may be a misspelling of (T: Ord)
-const CLASSES = /^(type|num|int|float|eq|ord)$/
+const CLASSES = /^(type|int|float|eq|ord)$/
 
 // The source with its comments blanked, line breaks kept, so that its
 // offsets are the source's

@@ -1,7 +1,7 @@
 // AST types for Encantis language
 // All nodes include span for sourcemap support
 
-import type { ResolvedType } from './types'
+import type { ResolvedType, TypeClass } from './types'
 
 export interface Span {
   start: number // byte offset
@@ -754,8 +754,7 @@ export interface TypeType extends BaseNode {
   joined?: TypeClass[]
 }
 
-// The classes a type parameter can be of (reference 8.3)
-export type TypeClass = 'num' | 'int' | 'float' | 'eq' | 'ord'
+export type { TypeClass }
 
 // `?Buf`: the pointer or slice a name stands for, as one that may be none.
 // Its own node, so that a type parameter put in for the name (?T) is still

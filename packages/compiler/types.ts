@@ -77,14 +77,12 @@ export interface ParamRT {
 }
 
 // The classes a type parameter can be of (reference 8.3)
-export type TypeClass = 'num' | 'int' | 'float' | 'eq' | 'ord'
+export type TypeClass = 'eq' | 'ord' | 'int' | 'float'
 
-// The classes each class includes: int and float are num, num is ord, ord
-// is eq.
+// Both arithmetic classes include ord, which includes eq.
 const CLASS_INCLUDES: Record<TypeClass, readonly TypeClass[]> = {
-  int: ['num'],
-  float: ['num'],
-  num: ['ord'],
+  int: ['ord'],
+  float: ['ord'],
   ord: ['eq'],
   eq: [],
 }
@@ -112,14 +110,10 @@ export function including(classes: Iterable<TypeClass | null>): TypeClass | null
 // The number types a type parameter of this class may be, or null where its
 // class says nothing of numbers (it may be a pointer, a bool): what a
 // constant written for it must be a value of, each of them. The wide
-// integers are no num: they have no / and % yet.
+// integers lack / and %, so they are outside int.
 export function classNumbers(c: TypeClass | null): PrimitiveRT[] | null {
-  const all = classClosure(c)
-  if (!all.has('num')) return null
-  const names: PrimitiveName[] = all.has('int') ? CLASS_INTEGERS
-    : all.has('float') ? [...FLOAT]
-    : [...CLASS_INTEGERS, ...FLOAT]
-  return names.map((name) => primitive(name))
+  const names = c === 'int' ? CLASS_INTEGERS : c === 'float' ? FLOAT : null
+  return names && names.map((name) => primitive(name))
 }
 const CLASS_INTEGERS: PrimitiveName[] = INTEGER.filter((n) => !['u128', 'u256', 'u512'].includes(n))
 
@@ -129,14 +123,11 @@ const CLASS_INTEGERS: PrimitiveName[] = INTEGER.filter((n) => !['u128', 'u256', 
 export function inClass(type: ResolvedType, c: TypeClass): boolean {
   const t = unwrap(type)
   if (t.kind === 'param') return classClosure(t.class).has(c)
-  const plainNumber = t.kind === 'primitive' && t.max === undefined && CLASS_INTEGERS.includes(t.name)
   switch (c) {
     case 'int':
-      return plainNumber
+      return t.kind === 'primitive' && t.max === undefined && CLASS_INTEGERS.includes(t.name)
     case 'float':
       return isFloat(t)
-    case 'num':
-      return plainNumber || isFloat(t)
     case 'ord':
       // The numbers, ranged and wide integers too, and many-pointers
       if (t.kind === 'primitive') return t.name !== 'bool'

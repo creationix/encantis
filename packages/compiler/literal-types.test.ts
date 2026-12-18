@@ -356,18 +356,16 @@ test('depth 30 addressed tuples are checked once', () => {
   expect(performance.now() - start).toBeLessThan(1000)
 })
 
-for (const constraint of ['num', 'int']) {
-  test(`inferred ${constraint} uses the base integer type of ranged arguments`, async () => {
-    const f = await run(`
-      func twice(comptime T: ${constraint}, v: T) -> T => v + v
-      export func f(a: u8) -> (u8, u8, u8) {
-        let r: u8#128 = a >> 1
-        return (twice(a % 8), twice(a >> 1), twice(r))
-      }
-    `)
-    expect(f(255)).toEqual([14, 254, 254])
-  })
-}
+test('inferred int uses the base integer type of ranged arguments', async () => {
+  const f = await run(`
+    func twice(comptime T: int, v: T) -> T => v + v
+    export func f(a: u8) -> (u8, u8, u8) {
+      let r: u8#128 = a >> 1
+      return (twice(a % 8), twice(a >> 1), twice(r))
+    }
+  `)
+  expect(f(255)).toEqual([14, 254, 254])
+})
 
 test('inference drops the agreed range and an explicit type argument keeps it', () => {
   const wat = watOfSource(`

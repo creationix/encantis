@@ -9,7 +9,7 @@
 | Struct widening (§5.2) | **A field declared with a concrete type never widens.** Abstract types stay through generic types (`Pair(T)`, inferred from uses) and through literals with no declared type, whose fields are decided by their uses (L2) |
 | Literals (§5.1) | Superseded by §5.21. Each literal type keeps a set of exact values of one kind. |
 | Overloading (§5.3) | **O2:** none. Operations reach a generic as comptime function parameters, and a generic type can take them, `Set(K, hash, eq)`, so its operations find them through the type (done in #376) |
-| Generics (§5.5) | **R2:** checked once. The only requirements are built-in classes (`num`, `int`, `float`, `eq`, `ord`, combined with `+`; `storable` was dropped, §5.19); a literal in a generic must fit every type of its class |
+| Generics (§5.5) | **R2:** checked once. The only requirements are built-in classes (`eq`, `ord`, `int`, `float`, one per parameter, §5.19) |
 | `if comptime` (§5.6) | **C3:** removed |
 | Ranges (§5.8) | **N2:** an interval analysis after inference. **A proof never changes a type:** an unproven index is an error outside `if let` and `??` |
 | Spatial safety (§5.12) | **S2:** pointers valid by construction, with `unsafe` hatches. Full Rust semantics ruled out |
@@ -17,7 +17,7 @@
 | Fields of a type parameter (§5.10) | **P1:** none. A type parameter is opaque, and field requirements (P2) stay open for later |
 | Recursion under `--checks none` (§5.12) | **Refused** unless bounded. Monkey Fist's four recursive searches become worklists for that build (audit.md) |
 | Soundness (§9) | **Registers trusted, memory checked when read:** validate pointer-bearing values on load; check or prove every register birth; plain pointers have no default; ranged casts checked or `unsafe`. Allocator memory is ordinary (the write-only rule was dropped once loads validate) |
-| After Codex's review (§5.1, §5.2, §5.5, §5.9) | **W2 narrowed** to numbers, with exact unification and single coercions elsewhere. **Integer constants stay integers** (`7 / 2` is 3). ~~`T: storable` for memory~~ (dropped, §5.19), **uniform indexing** (`xs[i]` is the element, `&xs[i]` a row pointer), and the classes `num`, `int`, `float`, `eq`, `ord`. Marks only in registers, `top_address()` split from `mark()`, and `reset` asserts `at <= top` |
+| After Codex's review (§5.1, §5.2, §5.5, §5.9) | **W2 narrowed** to numbers, with exact unification and single coercions elsewhere. **Integer constants stay integers** (`7 / 2` is 3). ~~`T: storable` for memory~~ (dropped, §5.19), **uniform indexing** (`xs[i]` is the element, `&xs[i]` a row pointer), and the classes `eq`, `ord`, `int`, `float`. Marks only in registers, `top_address()` split from `mark()`, and `reset` asserts `at <= top` |
 | After the second review (§5.5, §5.12, §9) | **`[N][M]T` is always nested arrays,** and a table of row pointers is written `[N]*[M]T`. **A plain pointer is never 0.** **Host-writable globals are validated when read,** imported ones once at start, and boundary values recursively. **Pointer casts can't enlarge an extent.** **Bulk operations check their spans.** **`--checks none` refuses unbounded recursion** |
 | Branded types (§5.13, §5.14) | **Deferred to a later release** (2026-12-08). The design below is kept as the starting point: `type RopeId = brand u32`, an opaque id, and tables that claim their brand, `[RopeId]Rope` |
 | After the third review (§5.14) | ~~**A variable takes the widest type its uses accept** (the greatest lower bound of its typed uses, else the least of what flows in). **Operands meet at one of their own types,** never a third.~~ (superseded by §5.21) **A proof never changes a type:** an unproven index is an error outside `if let` and `??`. **A literal in a generic must fit every type of its class.** Linear marks guarantee resets on normal exits only |
@@ -285,7 +285,7 @@ Under B, the receiver's type must be known *where the call stands*, because it d
 **Options:**
 - **R1, templates, as today.** Check per instance, and make the editor's view a best-effort symbolic check that may say nothing.
 - **R2, checked once against stated requirements.** A type parameter is a *rigid* type variable inside the body, opaque except for what its declaration says:
-  - built-in classes, for the few operator uses: `T: eq` (`==`, `!=`), `T: ord` (`<` and the rest), `T: num`, `T: int`, `T: float` (`T: storable` for memory, below, was dropped in §5.19);
+  - built-in classes, for the few operator uses: `T: eq` (`==`, `!=`), `T: ord` (`<` and the rest), `T: int`, `T: float` (`T: storable` for memory, below, was dropped in §5.19);
   - (proposed, not taken) user requirements that name functions, as in §5.3 O3. Under O2 a generic takes such functions as comptime function parameters instead.
 
   The body is checked once. An instance only substitutes, and can't fail except through range proofs (§5.8). Still monomorphized, still zero cost.
@@ -307,13 +307,13 @@ Under B, the receiver's type must be known *where the call stands*, because it d
 **Refined after Codex's review (decided):**
 - **Memory needs a class** (superseded: dropped in §5.19, since linear types are never type arguments). Linear values can't be in memory, so a body that puts a `T` in memory (`*T`, `[]T`, `sizeof(T)`, `alloc(T, n)`) requires `T: storable`: every type except one that holds, at any depth, a linear value. (Host references were the other kind; the audit removed host types, and they'd join this rule if they return.)
 - **Indexing is uniform, and `[N][M]T` is always nested arrays (decided after the second review).** Today `*[N][M]T` is a *table*, N row pointers four bytes apart, and `xs[i]` on it gives a row pointer, so in a generic `xs[i]` would change type when `T` is an array. From now on `[N][M]T` in memory is N rows of M elements laid out one after another, what `[NxM]T` is today, and `xs[i]` is always the element's value, a whole row; `&xs[i]` is a pointer to it. A table of row pointers is written as what it is, `[N]*[M]T`. One layout, no special case, and `[NxM]T`, now redundant, is removed (audit.md).
-- **Finer operator classes.** One `num` class would promise operations some numbers don't have, like `%` on floats or `<<` on anything but integers. The classes:
-  - `num`: `+ - * /`, unary `-`, and comparisons;
-  - `int`: `num`, plus `%` and the bitwise operators;
-  - `float`: `num`, plus what the reference gives floats;
+- **Operator classes.** Integers and floats have different literals and operations. Generic arithmetic uses one of two classes.
+  - `int` and `float` both allow `+ - * /`, unary `-`, `abs`, `min`, `max` and comparisons.
+  - `int` also allows `%`, shifts, rotations and the bitwise operators.
+  - `float` also allows the float builtins.
   - `eq` and `ord`: just their comparisons, also for pointers and `bool` where the reference allows them.
 
-  Each class promises exactly what the reference defines for every type in it. Every integer type is to have every integer operator, so that the classes need no exceptions: division and remainder for `u128`, `u256` and `u512`, missing today, are to be implemented (§5.14). A literal in a generic must fit every type of its class, so it never makes an instance fail (§5.14).
+  Each class promises exactly what the reference defines for every type in it. Every integer type is to have every integer operator, so that the classes need no exceptions: division and remainder for `u128`, `u256` and `u512`, missing today, are to be implemented (§5.14).
 - **What an instance can still refuse.** Checking once covers types, not every number. An instance still checks:
   - range proofs (§5.8);
   - that lengths are legal (at most 4294967295 elements, and a byte size that fits a `u32`);
@@ -718,8 +718,8 @@ func size_or_zero(i: u32) -> u32 => (names[i] ?? "").len   // checked
 
 Breaking: an optional element bound for later, `let e = names[i]`, becomes `if let e = names[i] { ... }` or `?? default`.
 
-**4. A literal in a generic must fit every type of its class.** A generic is checked once (R2), so in `func f(comptime T: type: num, x: T) -> T => x + 300`, `300` must be a valid value of every type in `num`. It isn't one for `u8`, so the definition is refused, where it's written. `0`, `1` and `2` fit every `num`; `-1` fits no unsigned type. The author takes the constant as a `T` parameter, or narrows the class.
-- **Class membership needs a table.** `/` and `%` are unimplemented for `u128`, `u256` and `u512` today (the audit removed the signed wide types), so as written those would leave `num` and `int`. Every integer type should have every integer operator, so that the classes stay as they are: implement wide division and remainder, rather than add a class.
+**4. Constants in a generic.** The checker rejects `func f(comptime T: int, x: T) -> T => x + 300` at its declaration because `300` is too large for `u8` and `i8`. See [reference 8.3](../encantis.md#constants-in-a-generic).
+- **Class membership needs a table.** `/` and `%` are unimplemented for `u128`, `u256` and `u512` today (the audit removed the signed wide types), so those types are outside `int`. Every integer type should have every integer operator, so that the classes stay as they are: implement wide division and remainder, rather than add a class.
 
 **5. Brands are opaque ids** (deferred with brands, §5.13). This replaces rule 4 of §5.13. A brand compares with `==`, `!=`, `<`, `<=`, `>` and `>=` against the same brand or an untyped constant, and the result is a `bool`. Nothing else applies to it: arithmetic and indexing need `as` to its base (`ropes[r as u32]`, `(r as u32 + 1) as RopeId`). This is the simplest rule, and the strongest guarantee. It also settles two problems with the old rule:
 - `s + 1` for a `Slot = brand u32#8` could be 8, which is no `Slot`;
@@ -777,7 +777,7 @@ So `let a = 0; let b = a; f_u8(a); g_u64(b)` gives `a: u8` (the greatest lower b
 
 **5. Brands (corrected; brands are deferred, §5.13).**
 - **Comparisons are the base's:** a brand of a number has all six, a brand of a pointer `==` and `!=`, a brand of a slice none (rule 4 of §5.13, corrected).
-- **Classes:** a brand is in `eq` and `ord` exactly when its base is, and never in `num`, `int` or `float`, so a generic can't do arithmetic on an id.
+- **Classes:** a brand is in `eq` and `ord` exactly when its base is, and never in `int` or `float`, so a generic can't do arithmetic on an id.
 - **What a brand guarantees:** it stops accidental mixing and implicit structural conversion. A branded index says which kind of table it is for, not which table it came from. It doesn't stop a deliberate `as`, so it doesn't protect a container's invariants by itself; that would need construction private to a module, a separate feature.
 - **Identity of a generic brand:** its declaration plus its canonical comptime arguments, interned once, so two `Set(u32, hash, eq)` written apart are one type, and two with different functions are two.
 - **A range of a claimed table** (`ropes[2..5]`) starts again at 0, so it is a plain slice: keeping the brand would give old ids new meanings. The whole table, `ropes[..]`, keeps it.
@@ -894,8 +894,8 @@ This replaces "a plain pointer is never 0" (§9 rule 5).
 **Decided by the owner on 2026-12-09** ([gaps review](../../review/gaps.md), with ChatGPT's review), after reading all of Monkey Fist against the decisions:
 - **`if let` and `??` on an index with optional elements test the index and then the element** (`iflet-index` B), whether the index is proven or not: `if let p = paths[i]` binds a `[]Pt` from a `[]?[]Pt`, and `paths[i] ?? d` is the element if `i` is in range and it is present. Neither changes meaning with what the prover knows.
 - **No `storable` class** (`storable` A): every type argument can be stored, since linear types are never type arguments.
-- **A type parameter of class `num`, `int` or `float` can be cast with `as` to any number type** (`class-cast` A), checked per instance as any cast. The reference says which classes include which.
-- **A type parameter names one class; there is no `+`** (2026-12-09, the owner, after PR #424). The classes nest (`int` and `float` inside `num`, `num` inside `ord`, `ord` inside `eq`), so `int + ord` only ever meant `int`. `+` comes back if a class that doesn't nest is added.
+- **A type parameter of class `int` or `float` can be cast with `as` to any number type** (`class-cast` A), checked per instance as any cast. The reference says which classes include which.
+- **A type parameter names one class; there is no `+`** (2026-12-09, the owner, after PR #424). The classes nest (`int` and `float` inside `ord`, `ord` inside `eq`), so `int + ord` only ever meant `int`. `+` comes back if a class that doesn't nest is added.
 - ~~**A variable that holds only constants takes the type of a typed operand it meets**~~ (2026-12-09, the owner, on PR #437; withdrawn on 2026-12-10 by "types are solved as if written", below, which keeps the operand bound as operands meeting at one type). In `let i = 0; while i < n { i += 1 }` with `n: u32`, `i` is a `u32`, so a loop counter needs no annotation. This is a bound on the variable from an operand, not a flow back from an operator's result, which still never happens.
 - ~~**A variable that holds only constants takes an operand's type only if its values fit it**~~ (withdrawn on 2026-12-10 by "types are solved as if written", below: an inferred type means what the written one would, so no values-fit check) (2026-12-09, the owner, refining the entry above after Fable's review of PR #437). Every constant that flows into it, and every operation on it, must fit the operand's type: negation rules out unsigned types, and `c = c + 1` up to 300 rules out `u8`. Otherwise it takes the default `i32`, and an operand it can't meet is an error that asks for its type. So `let v = 1; v = -v; v < n_u64` and a counter to 300 compared with a `u8` are errors, not silent wraps.
 - ~~**Which operations on a variable of constants count**~~ (withdrawn on 2026-12-10 with the entry above, by "types are solved as if written", below, with its A/B refinements) (2026-12-09, the owner, narrowing the entry above after Fable's review of PR #437). A `+`, `-`, `*` or `<<` the variable is computed with counts only where the variable is reassigned after its `let`, or where the operator's other operand is untyped too (a constant, or another variable of constants): `let pad = 4; n - pad` with `n: u32` makes `pad` a `u32`, `let k = 3; x * k` with `x: u8` makes `k` a `u8`, while `let v = 1; 0 - v < n_u64` is still refused and `c = c + n` in a loop still counts. A unary `-` always counts, and so does `~`, which rules out unsigned types as `-` does: `let v = 0; v = ~v; v < n_u32` makes `v` an `i32`, and the comparison asks for its type.
@@ -995,7 +995,7 @@ With no overloading (O2), every call names one function, so there is no search.
 
 **Breaking changes:**
 1. **Overloading is removed (O2), done in #376.** `hash` and `eq` are comptime function parameters of `Set(K, hash, eq)` and `Map(K, V, hash, eq)`, named once where the container is made, and the call-site lookup (`callAtSite`) is gone.
-2. **Generic requirements (R2).** Generics that use `==`, `<` or arithmetic on a type parameter say so in the signature (`T: eq`, `T: ord`, `T: num`, `T: int`, `T: float`). (`T: storable` for memory was dropped, §5.19.) Reference §8.3, "a generic states no requirements", is replaced. A type parameter is opaque: no fields (P1).
+2. **Generic requirements (R2).** Generics that use `==`, `<` or arithmetic on a type parameter say so in the signature (`T: eq`, `T: ord`, `T: int`, `T: float`). (`T: storable` for memory was dropped, §5.19.) Reference §8.3, "a generic states no requirements", is replaced. A type parameter is opaque: no fields (P1).
 3. **`if comptime` is removed (C3).** No code uses it.
 4. **Struct values don't widen.** A field declared with a concrete type never widens. Literals with no declared type, and generic types, stay abstract until their uses decide them.
 5. **Pointers are valid by construction (S2).** Allocation is typed (`alloc(T, n)`), host buffers are read through checked views, and integer-to-pointer casts (other than proven constants) and many-pointer indexing and arithmetic are `unsafe`.
