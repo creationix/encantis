@@ -1550,7 +1550,8 @@ describe('a look at a generic nothing instantiates', () => {
     const [small, large] = [taken(250), taken(1000)]
     expect(small).toBeGreaterThan(0)
     expect(large).toBeLessThanOrEqual(4 * small + 16)
-  })
+    // (a long source: a slow runner needs more than the default 5 s, #607)
+  }, 30_000)
 
   // A field a look sees declared (a literal that makes its own struct) is
   // renamed with its uses, from either

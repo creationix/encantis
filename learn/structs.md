@@ -82,6 +82,26 @@ test "a table of structs" {
 
 `items[i].price` is one 16-bit load, from the address of the element plus the offset of `price`. Only the field you read is loaded.
 
+So a function that finds a record in memory returns a pointer to it, not the struct. `-> Land` would load all three fields at each call, even where the caller reads one; `-> *mut Land` is the address, and `danger` loads `incoming` alone, one `i32.load offset=5`:
+
+```ents
+type Land = (owner: u8, troops: u32, incoming: u32)
+
+data lands = mut [Land(1, 10, 0), Land(2, 5, 3)]
+
+func land(i: u32#2) -> *mut Land => &lands[i]
+
+export func danger(i: u32#2) -> u32 => land(i).incoming
+
+test "a pointer to a record in memory" {
+  let first = land(0)
+  first.incoming = 4
+  assert danger(0) == 4 && danger(1) == 3
+}
+```
+
+A struct in registers is for values you compute, such as a point's math; a pointer is for a record that lives in memory.
+
 There is no padding between fields: `Item` is 10 bytes, `price` right after the 8 of `name`. When something else reads the memory in place, a WASI host or C compiled to wasm, declare the struct `extern` to lay it out as C does, each field aligned:
 
 ```ents
@@ -207,6 +227,8 @@ Each row's cost is one of four kinds: **free**, nothing beyond what the same thi
 | `Point(a, b)`, `(lo, hi)` | the fields on the stack | free |
 | `let (lo, hi) = f()`, `(a, b) = (b, a)` | `local.set`s from the stack | free |
 | `item.price` through a `*Item` | `i32.load16_u offset=8`: one load of the field only | one |
+| `-> *Land` returning `&lands[i]` | the address: each caller loads only the fields it reads, where `-> Land` loads them all | free |
+| `pos[i] = Face(place(a), place(b), place(c))`, a `Face` of three `P`s from `-> P` calls | eight of the nine results set to locals, then nine stores: a store takes its address first. `put(&pos[k], place(a))`, with `func put(at: *mut P, p: P)`, passes them straight on | several |
 | `type T = extern (...)` | the same loads, at C's aligned offsets | free |
 | an enum value | an `i32` tag and a slot per value of the largest variant ([more](wasm.md#enums)) | several |
 | `if let Circle(r) = s` | `i32.eq` on the tag, an `if`, and `local.set`s for the fields | several |

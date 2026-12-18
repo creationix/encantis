@@ -1167,8 +1167,8 @@ export memory 1
   test('a chain all of whose else is a flat chain puts its ifs in the same block', async () => {
     // 120 chains of 60 tests, each the else of the one before: nested, 7200
     // ifs deep; each a block of its own, 120 blocks deep. Checking, writing
-    // twice and assembling it takes about 3 seconds, and up to 5 on a macOS
-    // runner, so it has a longer limit than the default 5.
+    // twice and assembling it takes about 3 seconds, and over 30 on a slow
+    // macOS runner (#607), so it has a longer limit than the default 5.
     let body = '5000:u32'
     for (let i = 119; i >= 0; i--) {
       body = `if ${Array.from({ length: 60 }, (_, k) => `x == ${k + i} { ${i * 100 + k} }`).join(' elif ')} else { ${body} }`
@@ -1179,7 +1179,7 @@ export memory 1
     expect(depthOf(text)).toBeLessThan(70)
     const run = (await instance(source)).run as (x: number) => number
     expect([run(0), run(59), run(60), run(178), run(179)]).toEqual([0, 59, 159, 11959, 5000])
-  }, 30_000)
+  }, 60_000)
 
   test('a function whose code nests too deep is written again with each chain in the form that nests less', async () => {
     // A chain of 64 tests inside 30 loops: nested, 30 * 3 + 64 deep; the

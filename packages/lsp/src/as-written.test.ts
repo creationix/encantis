@@ -272,8 +272,10 @@ describe('types are solved as if written: each program, with its inlay hints wri
       return statSync(path).isDirectory() ? files(path) : f.endsWith('.ents') ? [path] : []
     })
   for (const path of [...files(join(ROOT, 'lib')), ...files(join(ROOT, 'examples'))]) {
+    // (a large program, such as ed25519, takes over a second on ryze and
+    // more than the default 5 s on a slow runner, #607)
     test(path.slice(ROOT.length + 1), async () => {
       await expectAsWritten(path, readFileSync(path, 'utf8'))
-    })
+    }, 30_000)
   }
 })
