@@ -8982,7 +8982,31 @@ a binding takes no &: write 'if let p = &s[i]', then 'p.*' reads or writes what 
 
 <!-- spec:end -->
 
-With a proven index, `&items[i]` is a plain `*T`. The slice indexed can be computed, by a call or a `??`: `&pick(s)[0]` evaluates `pick(s)` once, then the index. A many-pointer (`[*]T`) has no length, so indexing it is never checked; casting to one is the explicit way to opt out. `if let` and `??` have nothing to check on its index, and are errors there (`if let has nothing to check here: [*]i32 has no length, so its index is never checked — index it directly`), unless its elements are optionals themselves. On a many-pointer `&p[i]` is a plain `*T` too, the address `i` elements on, also where a pointer is expected. A many-pointer to rows (`[*][M]T`) is a table, whose elements are its row pointers ([Nesting](#nesting)), so there `&p[i]` is a `**[M]T`.
+With a proven index, `&items[i]` is a plain `*T`. The slice indexed can be computed, by a call or a `??`: `&pick(s)[0]` evaluates `pick(s)` once, then the index. A many-pointer (`[*]T`) has no length, so indexing it is never checked; casting to one is the explicit way to opt out. `if let` and `??` have nothing to check on its index, and are errors there (`if let has nothing to check here: [*]i32 has no length, so its index is never checked — index it directly`), unless its elements are optionals themselves. On a many-pointer `&p[i]` is a plain `*T` too, the address `i` elements on, also where a pointer is expected. A many-pointer to rows (`[*][M]T`) steps a row at a time, its rows laid out in place one after another ([Nesting](#nesting)), so there `&p[i]` is a `*[M]T`, the address `i * sizeof([M]T)` bytes on, and never a `**[M]T`:
+
+<!-- spec:begin compile -->
+
+```ents
+data grid = [[1:i32, 2, 3], [4, 5, 6]]
+
+func row(p: [*][3]i32, i: u32) -> *[3]i32 => &p[i]    // p + i * 12: the rows lie in place
+
+test "a many-pointer to rows steps a row at a time" {
+  let p = grid as [*][3]i32
+  assert row(p, 1)[0] == 4
+  assert (row(p, 1) as u32) - (p as u32) == 12
+}
+```
+
+```ents
+func table(p: [*][3]i32) -> **[3]i32 => &p[1]
+```
+
+```errors
+cannot assign *[3]i32 to **[3]i32
+```
+
+<!-- spec:end -->
 
 <!-- spec:begin compile -->
 
@@ -13791,7 +13815,7 @@ Any value type can be an element of an array or the target of a pointer. In memo
 | an enum | its tag (1, 2 or 4 bytes by its number of variants), then the largest payload, packed; a smaller one is followed by padding ([Memory Representation](#memory-representation)) |
 | `()` | 0 |
 
-`sizeof(T)` is this size ([10.4](#104-sizes)), and it is the stride of `[*]T`, `*[N]T` and `[]T`: element `i` is at `i * sizeof(T)` bytes from the start. A struct inside a struct, or a slice or fixed array inside one, lies in place at its field's offset. The one exception is a fixed array that is the element of a pointer or slice (`*[N][M]T`, `[][M]T`, `[*][M]T`): there each element is a 4-byte pointer to its row, which lies apart ([Nesting](#nesting)).
+`sizeof(T)` is this size ([10.4](#104-sizes)), and it is the stride of `[*]T`, `*[N]T` and `[]T`: element `i` is at `i * sizeof(T)` bytes from the start. A struct inside a struct, or a slice or fixed array inside one, lies in place at its field's offset, and so does a fixed array that is the element of a pointer or slice (`*[N][M]T`, `[][M]T`, `[*][M]T`): each row lies in place, `sizeof([M]T)` bytes after the one before ([Nesting](#nesting)). A table of rows that lie apart is an array of pointers, `*[N]*[M]T`, whose elements are 4 bytes each.
 
 <!-- spec:begin compile -->
 
