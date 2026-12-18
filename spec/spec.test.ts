@@ -212,7 +212,7 @@ async function runExample(file: string, block: Block, expectations: Block[], rew
 
   // In a compile region, a module that checks must also be valid wasm, and
   // its `test` blocks must pass: valid is not yet right.
-  const twin = expectations.find(e => e.lang === 'ents' && e.meta === 'same-wasm')
+  const twin = expectations.find(e => (e.lang === 'ents' || e.lang === 'wat') && e.meta === 'same-wasm')
   const compiles = rule === 'Module' && !errorBlock && !hasSourceImport(parsed.module as AST.Module)
   if (!twin && !(block.compile && compiles)) return null
   const wat = watOfSource(block.content)
@@ -223,7 +223,7 @@ async function runExample(file: string, block: Block, expectations: Block[], rew
     expect(failed).toEqual([])
   }
   if (twin) {
-    const twinWat = watOfSource(twin.content)
+    const twinWat = twin.lang === 'wat' ? twin.content : watOfSource(twin.content)
     const twinWasm = await wasmOfWat(twinWat, `${file}:${twin.line}`)
     if (!Buffer.from(wasm).equals(Buffer.from(twinWasm))) {
       throw new Error(
@@ -351,6 +351,12 @@ describe('the spec runner', () => {
     expect((await pair(ONE, ONE))[0]).not.toBeNull()
     // Two modules of the same length that differ in one byte
     await expect(pair(ONE, TWO)).rejects.toThrow('compile to different modules')
+  })
+
+  test('same-wasm also checks a module written in WAT', async () => {
+    const pair = (source: string) => run(doc('<!-- spec:begin -->', module(source), `${fence}wat same-wasm\n${watOfSource(ONE)}\n${fence}`, '<!-- spec:end -->'))
+    expect((await pair(ONE))[0]).not.toBeNull()
+    await expect(pair(TWO)).rejects.toThrow('compile to different modules')
   })
 
   test('the reference has its Generics chapter in a compile region', async () => {
