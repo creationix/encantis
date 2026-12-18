@@ -1290,6 +1290,10 @@ describe('break and continue in the editor', () => {
     expect(keywords).toContain('do')
   })
 
+  test('a name inside a do has its hover', () => {
+    expect(hover(source.indexOf('s += i'))).toContain('s: u32')
+  })
+
   test('a name is still highlighted as a name', () => {
     expect(places(ask('onDocumentHighlight', source.indexOf('s += i')))?.length).toBeGreaterThan(2)
   })
