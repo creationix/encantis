@@ -213,10 +213,12 @@ async function runExample(file: string, block: Block, expectations: Block[], rew
   // In a compile region, a module that checks must also be valid wasm, and
   // its `test` blocks must pass: valid is not yet right.
   const twin = expectations.find(e => e.lang === 'ents' && e.meta === 'same-wasm')
+  const shown = expectations.filter(e => e.lang === 'wat')
   const compiles = rule === 'Module' && !errorBlock && !hasSourceImport(parsed.module as AST.Module)
-  if (!twin && !(block.compile && compiles)) return null
+  if (!twin && shown.length === 0 && !(block.compile && compiles)) return null
   const wat = watOfSource(block.content)
   const wasm = await wasmOfWat(wat, `${file}:${block.line}`)
+  for (const exp of shown) expectWat(wat, exp.content, `${file}:${exp.line}`)
   if (block.compile && (parsed.module as AST.Module).decls.some(d => d.kind === 'TestDecl')) {
     const { ran, failed } = await runTestsOfSource(block.content)
     expect(ran).not.toEqual([])
@@ -232,6 +234,64 @@ async function runExample(file: string, block: Block, expectations: Block[], rew
     }
   }
   return wasm
+}
+
+// A `wat` block after a source shows part of what it compiles to: some of
+// the module's top-level forms, each of which must be one of the compiled
+// module's. A `(func $name ...)` is compared with the compiled function of
+// that name, whole. Whitespace and `;;` comments don't count, nor do the
+// names of parameters and locals, which are compared by their place in the
+// function (`$__for_ptr_169` is named after a source offset). The WAT is
+// this compiler's text, unoptimized: another implementation can skip it.
+type Form = { tokens: string[]; text: string }
+
+function watForms(wat: string, depth: number): Form[] {
+  const forms: Form[] = []
+  let level = 0
+  let current: string[] = []
+  let start = 0
+  for (const m of wat.matchAll(/"(?:[^"\\]|\\.)*"|;;[^\n]*|[()]|[^\s()";]+/g)) {
+    const token = m[0]
+    if (token.startsWith(';;')) continue
+    if (token === '(' && level++ === depth) {
+      current = []
+      start = m.index
+    }
+    if (level > depth) current.push(token)
+    if (token === ')' && --level === depth) forms.push({ tokens: current, text: wat.slice(start, m.index + 1) })
+  }
+  if (level !== 0) throw new Error(`unbalanced parentheses in:\n${wat}`)
+  return forms
+}
+
+// A form's tokens as one line, a function's parameters and locals renamed by
+// their place.
+function normalWat(tokens: string[]): string {
+  const names = new Map<string, string>()
+  tokens.forEach((t, i) => {
+    if (t.startsWith('$') && (tokens[i - 1] === 'param' || tokens[i - 1] === 'local') && tokens[i - 2] === '(') {
+      names.set(t, `$${names.size}`)
+    }
+  })
+  const renamed = tokens.map((t, i) =>
+    names.has(t) && /^(param|local|local\.(get|set|tee))$/.test(tokens[i - 1]) ? names.get(t) : t)
+  return renamed.join(' ').replace(/\( /g, '(').replace(/ \)/g, ')')
+}
+
+const funcName = (form: Form) => (form.tokens[1] === 'func' ? form.tokens[2] : undefined)
+
+function expectWat(compiled: string, shown: string, where: string) {
+  const forms = watForms(compiled, 1)
+  for (const form of watForms(shown, 0)) {
+    const name = funcName(form)
+    const actual = name ? forms.find(f => funcName(f) === name) : forms.find(f => normalWat(f.tokens) === normalWat(form.tokens))
+    if (!actual) {
+      throw new Error(`${where}: the compiled module has no ${name ? `func ${name}` : 'form'} like\n${form.text}\nIt is:\n${compiled}`)
+    }
+    if (normalWat(actual.tokens) !== normalWat(form.tokens)) {
+      throw new Error(`${where}: func ${name} is not what the compiler writes, which is:\n${actual.text}`)
+    }
+  }
 }
 
 // The source blocks of a section, each with the expectation blocks that
@@ -351,6 +411,20 @@ describe('the spec runner', () => {
     expect((await pair(ONE, ONE))[0]).not.toBeNull()
     // Two modules of the same length that differ in one byte
     await expect(pair(ONE, TWO)).rejects.toThrow('compile to different modules')
+  })
+
+  test('a wat block must be what the source compiles to, whatever its layout and local names', async () => {
+    const shown = (source: string, wat: string) =>
+      run(doc('<!-- spec:begin -->', module(source), `${fence}wat\n${wat}\n${fence}`, '<!-- spec:end -->'))
+    const source = 'export func f(a: u32, b: u32) -> u32 => a / b'
+    // Laid out otherwise, with a comment, and its parameters named otherwise
+    expect((await shown(source, '(func $f (param $x i32)\n  (param $y i32) (result i32) ;; a / b\n  (i32.div_u\n    (local.get $x) (local.get $y)))'))[0]).not.toBeNull()
+    expect((await shown(source, '(export "f" (func $f))'))[0]).not.toBeNull()
+    // Another instruction, the parameters swapped, a function or a form it does not have
+    await expect(shown(source, '(func $f (param $a i32) (param $b i32) (result i32) (i32.div_s (local.get $a) (local.get $b)))')).rejects.toThrow('func $f is not what the compiler writes')
+    await expect(shown(source, '(func $f (param $a i32) (param $b i32) (result i32) (i32.div_u (local.get $b) (local.get $a)))')).rejects.toThrow('func $f is not what the compiler writes')
+    await expect(shown(source, '(func $g (result i32) (i32.const 0))')).rejects.toThrow('has no func $g')
+    await expect(shown(source, '(export "g" (func $f))')).rejects.toThrow('has no form')
   })
 
   test('the reference has its Generics chapter in a compile region', async () => {

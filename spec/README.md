@@ -12,6 +12,8 @@ The blocks after an `ents` block, up to the next one, say what to expect:
 - ` ```errors ` : one line per expected parse or check error, in order. Each line only has to appear somewhere in the error's message.
 - ` ```ents same-wasm ` : a second module that the source must compile to the same `.wasm` file as, byte for byte. This is how "costs nothing" is stated: a generic program next to the same program written out by hand.
 
+- ` ```wat ` : WebAssembly text that the source must compile to: some of the module's top-level forms, as `encantis compile` writes them, unoptimized. A `(func $name ...)` must be the compiled function of that name, whole; any other form (an `export`, a `data`, a `global`) must be one of the module's. Layout, `;;` comments and the names of parameters and locals don't count, so a page can re-indent the WAT and annotate it, and a local named after a source offset (`$__for_ptr_169`) survives an edit above it. This is this compiler's text: another implementation can skip these blocks, or compare them with its own WAT.
+
 With no `errors` block, the source must parse (and, for a module, check) without errors. Headings group cases; everything else is prose.
 
 ````md
