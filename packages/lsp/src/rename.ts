@@ -36,7 +36,8 @@ export function planRename(text: string, module: Module, check: TypeCheckResult,
   const found = rename(text, module, check, offset);
   // A declaration that is defined where it starts (a data of a test) starts
   // with a keyword, which is no name of its.
-  if (!found || KEYWORDS.has(found.oldName)) return null;
+  // (a label may be a word that starts a statement elsewhere: assert, test)
+  if (!found || (KEYWORDS.has(found.oldName) && !found.label)) return null;
   if (found.refused) return { refused: found.refused };
   if (found.locations.length === 0) return null;
   const places = found.locations.map((l) => l.offset).sort((a, b) => a - b);

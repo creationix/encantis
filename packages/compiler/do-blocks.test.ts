@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parse } from './parser'
 import { typecheck } from './checker'
-import { runTestsOfSource, watOfSource } from './test-utils'
+import { runTestsOfSource, wasmOfSource, watOfSource } from './test-utils'
 import type * as AST from './ast'
 
 function errorsOf(source: string): string[] {
@@ -56,7 +56,40 @@ describe('parsing', () => {
     expect(loop.body.stmts.map((s) => s.kind)).toEqual(['BreakStmt', 'AssignmentStmt'])
     expect((loop.body.stmts[0] as AST.BreakStmt).label).toBeNull()
     // a comment between is no line of its own
-    expect(parse('func f() {\n  do a {\n    break /* out */ a\n  }\n}').errors).toEqual([])
+    const commented = parse('func f() {\n  do a {\n    break /* out */ a\n  }\n}')
+    expect(commented.errors).toEqual([])
+    const inner = (((commented.module!.decls[0] as AST.FuncDecl).body as AST.Block).stmts[0] as AST.DoStmt).body.stmts[0] as AST.BreakStmt
+    expect(inner.label?.name).toBe('a')
+  })
+
+  test('a name is a label only where it ends the statement: break x = 1 is a break and an assignment', async () => {
+    for (const [source, kinds] of [
+      ['loop { break x = 1 }', ['BreakStmt', 'AssignmentStmt']],
+      ['loop { break f() }', ['BreakStmt', 'ExpressionStmt']],
+      ['loop { continue x = 1 }', ['ContinueStmt', 'AssignmentStmt']],
+      ['loop { break x }', ['BreakStmt']],
+      ['loop { break x when x > 0 }', ['BreakStmt']],
+      ['loop { break x // out\n }', ['BreakStmt']],
+    ] as const) {
+      const { module, errors } = parse(`func f(x: u32) {\n  ${source}\n}`)
+      expect(errors).toEqual([])
+      const loop = ((module!.decls[0] as AST.FuncDecl).body as AST.Block).stmts[0] as AST.LoopStmt
+      expect(loop.body.stmts.map((st) => st.kind)).toEqual([...kinds])
+      expect(!!(loop.body.stmts[0] as AST.BreakStmt).label).toBe(kinds.length === 1)
+    }
+    // as on main, they compile
+    await passes(`global log: u32 = 0
+func g() { log += 1 }
+func f() -> u32 {
+  let x: u32 = 0
+  loop { break x = 1 }
+  loop { break g() }
+  for i in 2 { continue x = x + 1 }
+  return x
+}
+test "the statement after the break never runs" {
+  assert f() == 0 && log == 0
+}`)
   })
 
   test('do is a keyword', () => {
@@ -214,6 +247,17 @@ describe('definite assignment', () => {
 }`)).toEqual(["'r' may be unassigned here: assign it on every path before reading it"])
   })
 
+  test('a loop of no pass, a constant count of 0, takes no path through its breaks', () => {
+    expect(errorsOf(`func f() -> u32 {
+  let x: u32
+  do d {
+    for i in 0 { break d }
+    x = 1
+  }
+  return x
+}`)).toEqual([])
+  })
+
   test('a named break out of a loop is a path out of it, and a continue by name ends the path', () => {
     expect(errorsOf(`func f(n: u32) -> u32 {
   let r: u32
@@ -294,7 +338,7 @@ describe('compiling', () => {
     expect(wat).toContain('(br $again)))')
   })
 
-  test('a label that the code inside it also has is renamed: the $next of a for', () => {
+  test('a label is its name: the compiler\'s own labels start with __ or are keywords', () => {
     const wat = funcWat(`func f(n: u32) -> u32 {
   let t: u32 = 0
   for i in n {
@@ -307,10 +351,8 @@ describe('compiling', () => {
   }
   return t
 }`, 'f')
-    expect(wat).toContain('(block $next.do')
-    expect(wat).toContain('(br_if $next.do')
-    // with no for inside, the label is its name
-    expect(funcWat('func g(n: u32) -> u32 {\n  for i in n {\n    do next {\n      break next when i == 2\n      return i\n    }\n  }\n  return 0\n}', 'g')).toContain('(block $next (br_if $next')
+    expect(wat).toContain('(loop $__next (block $continue (block $next')
+    expect(wat).toContain('(br_if $next (i32.eq (local.get $j) (i32.const 2)))')
   })
 
   test('a constant count loop with a do in it needs no block of its own', () => {
@@ -326,6 +368,52 @@ describe('compiling', () => {
 }`, 'f')
     expect(wat).not.toContain('(block $break')
   })
+
+  test('a constant count loop around an inner loop that breaks only itself needs no block, named or not', async () => {
+    const unnamed = 'export func f() -> u32 {\n  let t: u32 = 0\n  for i in 3 {\n    loop { break }\n    t += 1\n  }\n  return t\n}'
+    const named = unnamed.replace('loop { break }', 'loop l { break l }')
+    // the block the loop has, and none around the for
+    expect(funcWat(unnamed, 'f').match(/\(block \$break/g)).toHaveLength(1)
+    expect(funcWat(named, 'f')).not.toContain('(block $break')
+    expect((await wasmOfSource(unnamed)).length).toBe((await wasmOfSource(named)).length)
+  })
+
+  test('a label named like the count of a loop around it is no variable the loop reads again', async () => {
+    const named = (label: string) => `export func f(n: u32) -> u32 {\n  let t: u32 = 0\n  for i in n {\n    do ${label} {\n      break ${label} when i == 2\n      t += 1\n    }\n  }\n  return t\n}`
+    expect(funcWat(named('n'), 'f')).not.toContain('__tmp')
+    expect((await wasmOfSource(named('n'))).length).toBe((await wasmOfSource(named('d'))).length)
+  })
+
+  // A named break in any position of a loop body that is not walked for the
+  // assignment of variables still reaches the end of its do, where the
+  // code that follows needs its tail value (a do in an if's value).
+  for (const [where, inner] of [
+    ['an assert', 'assert if i == 0 { break d } else { true }'],
+    ['an assignment\'s index', 'xs[(if i == 0 { break d } else { 0:u32 }) & 3] = 1'],
+    ['an assignment\'s value', 'k = if i == 0 { break d } else { 1 }'],
+    ['a condition', 'if (if i == 0 { break d } else { false }) { k = 2 }'],
+  ] as const) {
+    for (const loop of ['for i in n', 'let i: u32 = 0\n    while i < n']) {
+      test(`a break by name in ${where}, in a ${loop.includes('while') ? 'while' : 'for'}`, async () => {
+        const [head, cond] = loop.includes('while') ? ['let i: u32 = 0\n    ', 'while i < n'] : ['', 'for i in n']
+        await passes(`data xs = mut [0:u32; 4]
+func f(n: u32) -> u32 => if n > 0 {
+  let k: u32 = 0
+  do d {
+    ${head}${cond} {
+      ${inner}
+    }
+    return 1
+  }
+  2
+} else { 3 }
+test "the break reaches the tail" {
+  assert f(1) == 2
+  assert f(0) == 3
+}`)
+      })
+    }
+  }
 
   test('breaks and continues by name run, with the deferred calls of what they leave', async () => {
     await passes(`global log: u64 = 0

@@ -660,13 +660,15 @@ A label (`again`, `found`) names a `loop` or a `do` for the `break` and `continu
 
 ```ebnf
 ReturnStmt   = "return" Expr? WhenClause?
-BreakStmt    = "break" (~#(nameOnNextLine) ident)? WhenClause?
-ContinueStmt = "continue" (~#(nameOnNextLine) ident)? WhenClause?
+BreakStmt    = "break" #(branchLabel)? WhenClause?
+ContinueStmt = "continue" #(branchLabel)? WhenClause?
 WhenClause   = "when" Expr
-nameOnNextLine = (" " | "\t" | lineComment | oneLineComment)* ("\n" | "\r" | blockComment) space* identChar
+branchLabel  = labelSpace* ident &(labelSpace* labelEnd)
+labelEnd     = "when" ~identChar | "\n" | "\r" | "}" | "//" | "/*" | end
+labelSpace   = " " | "\t" | oneLineComment
 ```
 
-The label of a `break` or `continue` is on its line: a name on the next line starts the next statement (`break` then `x = 1` on a line of its own are two statements). A `return`'s value is not held to its line.
+A name after `break` or `continue` is its label only where it ends the statement on that line: followed by `when`, the end of the line, `}` or a comment. Any other name starts the next statement: `break x = 1` is a `break` and an assignment, `break f()` a `break` and a call, and a name on the next line is a statement of its own. A `return`'s value is not held to its line.
 
 ```encantis
 return 42

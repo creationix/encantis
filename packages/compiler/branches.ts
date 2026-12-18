@@ -23,7 +23,16 @@ const NOT_CODE: ReadonlySet<string> = new Set(['span', 'type', 'signature', 'lab
 // break to the innermost do or loop, and an unnamed continue to the head of
 // the innermost loop, past any do. A nested function's are its own.
 export function branchesOf(module: AST.Module): Branch[] {
+  return walked(module).branches
+}
+
+// The branches of a module and all its dos and loops, walked once per module
+const walks = new WeakMap<AST.Module, { branches: Branch[]; targets: BranchTarget[] }>()
+function walked(module: AST.Module): { branches: Branch[]; targets: BranchTarget[] } {
+  const known = walks.get(module)
+  if (known) return known
   const branches: Branch[] = []
+  const targets: BranchTarget[] = []
   let open: BranchTarget[] = []
   const walk = (node: unknown): void => {
     if (!node || typeof node !== 'object' || ArrayBuffer.isView(node)) return
@@ -38,12 +47,17 @@ export function branchesOf(module: AST.Module): Branch[] {
     }
     const outer = open
     if (kind === 'FuncDecl') open = []
-    if (kind && TARGET_KINDS.has(kind)) open = [...open, node as BranchTarget]
+    if (kind && TARGET_KINDS.has(kind)) {
+      open = [...open, node as BranchTarget]
+      targets.push(node as BranchTarget)
+    }
     for (const [key, child] of Object.entries(node)) if (!NOT_CODE.has(key)) walk(child)
     open = outer
   }
   walk(module.decls)
-  return branches
+  const found = { branches, targets }
+  walks.set(module, found)
+  return found
 }
 
 function labelOf(target: BranchTarget): AST.Label | null {
@@ -92,11 +106,7 @@ export function branchGroupAt(module: AST.Module, offset: number): BranchGroup |
     const label = node.kind === 'BreakStmt' || node.kind === 'ContinueStmt' ? node.label : labelOf(node)
     return within(offset, node.span.start, keywordLength(node)) || (!!label && within(offset, label.span.start, label.name.length))
   }
-  let target = branches.find((b) => at(b.stmt))?.target ?? null
-  if (!target) {
-    const targets = new Set(branches.flatMap((b) => (b.target ? [b.target] : [])))
-    target = [...targets].find(at) ?? targetAt(module, offset)
-  }
+  const target = branches.find((b) => at(b.stmt))?.target ?? walked(module).targets.find(at) ?? null
   if (!target) return null
   const own = branches.filter((b) => b.target === target).map((b) => b.stmt)
   const places: BranchGroup['places'] = []
@@ -109,30 +119,6 @@ export function branchGroupAt(module: AST.Module, offset: number): BranchGroup |
   places.push({ offset: target.body.span.end - 1, length: 1 })
   for (const b of own) add(b)
   return { target, branches: own, places }
-}
-
-// A do or loop with no branch to it whose keyword or name is at an offset
-function targetAt(module: AST.Module, offset: number): BranchTarget | null {
-  let found: BranchTarget | null = null
-  const walk = (node: unknown): void => {
-    if (found || !node || typeof node !== 'object' || ArrayBuffer.isView(node)) return
-    if (Array.isArray(node)) {
-      for (const n of node) walk(n)
-      return
-    }
-    const kind = (node as { kind?: string }).kind
-    if (kind && TARGET_KINDS.has(kind)) {
-      const t = node as BranchTarget
-      const label = labelOf(t)
-      if (within(offset, t.span.start, keywordLength(t)) || (label && within(offset, label.span.start, label.name.length))) {
-        found = t
-        return
-      }
-    }
-    for (const [key, child] of Object.entries(node)) if (!NOT_CODE.has(key)) walk(child)
-  }
-  walk(module.decls)
-  return found
 }
 
 // How a target is shown: its keyword and name (do inland, loop again), a

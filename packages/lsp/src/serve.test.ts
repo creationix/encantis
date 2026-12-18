@@ -1290,6 +1290,32 @@ describe('break and continue in the editor', () => {
     expect(keywords).toContain('do')
   })
 
+  test('a label after a comment, and a label named assert or test, are labels all the same', () => {
+    const commented = `export func f(n: u32) -> u32 {
+  do d {
+    break /* out */ d when n == 0
+    return 1
+  }
+  do assert {
+    break assert when n == 1
+  }
+  do test {
+    break test
+  }
+  return 0
+}
+`
+    const at = serverFor(commented)
+    const label = commented.indexOf('d when')
+    expect(hoverIn(commented)(label)).toBe('leaves `do d` (line 2)')
+    expect((at('onDefinition', label) as Location | null)?.range.start).toEqual({ line: 1, character: 5 })
+    expect(places(at('onDocumentHighlight', label))).toEqual(['1:2-4', '1:5-6', '4:2-3', '2:4-9', '2:20-21'])
+    for (const name of ['assert', 'test']) {
+      const use = commented.indexOf(`break ${name}`) + 6
+      expect((at('onPrepareRename', use) as { placeholder: string } | null)?.placeholder).toBe(name)
+    }
+  })
+
   test('a name inside a do has its hover', () => {
     expect(hover(source.indexOf('s += i'))).toContain('s: u32')
   })

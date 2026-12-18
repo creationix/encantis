@@ -1723,11 +1723,11 @@ describe('counted loops', () => {
       '(local.set $t (i32.const 0))',
       '(local.set $i (i32.const 0))',
       '(if $break (i32.gt_s (local.get $n) (i32.const 0)) (then',
-      '(loop $next',
+      '(loop $__next',
       '(block $continue',
       '(local.set $t (i32.add (local.get $t) (local.get $i)))',
       ')',
-      '(br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n)))',
+      '(br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n)))',
       ')',
       '))',
       '(local.get $t) (return)',
@@ -1747,14 +1747,14 @@ describe('counted loops', () => {
         return t
       }
     `)
-    const step = (count: string) => `(br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) ${count}))`
+    const step = (count: string) => `(br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) ${count}))`
     expect(wat).toContain('(if $break (local.get $n) (then')
     expect(wat).toContain(step('(local.get $n)'))
     expect(wat).not.toContain('(if $break (i32.const 4)')
     expect(wat).toContain(step('(i32.const 4)'))
     // -3 and the def k of it run no pass: there is no loop for them.
     expect(wat).not.toContain('(i32.const -3)')
-    expect(wat.split('(loop $next').length - 1).toBe(2)
+    expect(wat.split('(loop $__next').length - 1).toBe(2)
     expect(wat).not.toMatch(/i32\.(ge|lt)_s/)
   })
 
@@ -1769,7 +1769,7 @@ describe('counted loops', () => {
         return t
       }
     `
-    expect(modWat(code)).toMatch(/\(block \$break\s+\(loop \$next/)
+    expect(modWat(code)).toMatch(/\(block \$break\s+\(loop \$__next/)
     const { f } = await run(code)
     expect(f(2)).toBe(2)
     expect(f(9)).toBe(4)
@@ -1843,8 +1843,8 @@ describe('counted loops', () => {
     expect([field(5), gfield()]).toEqual([5, 4])
     // A variable the body doesn't change is read where it is compared; a
     // store through a pointer it holds doesn't change it.
-    expect(modWat(code)).toContain('(br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n)))')
-    expect(modWat(code)).toContain('(br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $xs_len)))')
+    expect(modWat(code)).toContain('(br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n)))')
+    expect(modWat(code)).toContain('(br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $xs_len)))')
   })
 })
 
@@ -1895,11 +1895,11 @@ describe('for loop lowerings', () => {
   const countLoop = (guard: string, count: string) => [
     '(local.set $i (i32.const 0))',
     `(if $break ${guard} (then`,
-    '(loop $next',
+    '(loop $__next',
     '(block $continue',
     '(local.set $t (i32.add (local.get $t) (local.get $i)))',
     ')',
-    `(br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) ${count}))`,
+    `(br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) ${count}))`,
     ')',
     '))',
     '(local.get $t) (return)', '(unreachable)',
@@ -1911,11 +1911,11 @@ describe('for loop lowerings', () => {
     // $break block where nothing breaks.
     expect(shape(COUNTS, 'constant')).toEqual([
       '(local.set $i (i32.const 0))',
-      '(loop $next',
+      '(loop $__next',
       '(block $continue',
       '(local.set $t (i32.add (local.get $t) (local.get $i)))',
       ')',
-      '(br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 4)))',
+      '(br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 4)))',
       ')',
       '(local.get $t) (return)', '(unreachable)',
     ])
@@ -1982,13 +1982,13 @@ describe('for loop lowerings', () => {
       '(local.set $__for_ptr (i32.const 0))',
       '(local.set $__for_end (i32.add (local.get $__for_ptr) (i32.const 12)))',
       '(block $break',
-      '(loop $next',
+      '(loop $__next',
       bind,
       '(block $continue',
       body,
       ')',
       ...step,
-      '(br_if $next (i32.ne (local.tee $__for_ptr (i32.add (local.get $__for_ptr) (i32.const 4))) (local.get $__for_end)))',
+      '(br_if $__next (i32.ne (local.tee $__for_ptr (i32.add (local.get $__for_ptr) (i32.const 4))) (local.get $__for_end)))',
       ')',
       ')',
       '(local.get $t) (return)', '(unreachable)',
@@ -2013,7 +2013,7 @@ describe('for loop lowerings', () => {
       '(local.set $__for_left)',
       '(local.set $__for_ptr)',
       '(block $break',
-      '(loop $next',
+      '(loop $__next',
       '(br_if $break (i32.eqz (local.get $__for_left)))',
       ...bind,
       '(block $continue',
@@ -2022,7 +2022,7 @@ describe('for loop lowerings', () => {
       `(local.set $__for_ptr (i32.add (local.get $__for_ptr) (i32.const ${stride})))`,
       '(local.set $__for_left (i32.sub (local.get $__for_left) (i32.const 1)))',
       ...step,
-      '(br $next)',
+      '(br $__next)',
       ')',
       ')',
       '(local.get $t) (return)', '(unreachable)',

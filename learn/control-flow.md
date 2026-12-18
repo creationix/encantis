@@ -137,7 +137,7 @@ test "walking" {
 
 ### Leaving a block
 
-`break` leaves the innermost loop, and `continue` goes on with its next pass. To leave something else, give it a name. `do name { }` runs its body once, and `break name` leaves it from anywhere inside, also from inside loops. A `loop` can have a name too, and `continue name` goes back to its top.
+`break` leaves the nearest loop or `do` around it, and `continue` goes on with the next pass of the nearest loop. To leave something further out, give it a name. `do name { }` runs its body once, and `break name` leaves it from anywhere inside, also from inside loops. A `loop` can have a name too, and `continue name` goes back to its top.
 
 ```ents
 // The index of the first row with no 0 in it, or 3.
@@ -263,10 +263,10 @@ export func composite(n: u32) -> bool {
   (local.set $i (i32.const 0))
   (if $break (local.get $n)
     (then
-      (loop $next
+      (loop $__next
         (block $continue
           (local.set $sum (i32.add (local.get $sum) (i32.mul (local.get $i) (local.get $i)))))
-        (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))))
+        (br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))))
   (local.get $sum) (return)
   (unreachable))
 (func $composite (param $n i32) (result i32)
@@ -275,13 +275,13 @@ export func composite(n: u32) -> bool {
     (local.set $d (i32.const 0))
     (if $break (local.get $n)
       (then
-        (loop $next
+        (loop $__next
           (block $continue
             (br_if $found                                ;; break found when ...
               (if (result i32) (i32.gt_u (local.get $d) (i32.const 1))
                 (then (i32.eq (i32.rem_u (local.get $n) (local.get $d)) (i32.const 0)))
                 (else (i32.const 0)))))
-          (br_if $next (i32.lt_u (local.tee $d (i32.add (local.get $d) (i32.const 1))) (local.get $n))))))
+          (br_if $__next (i32.lt_u (local.tee $d (i32.add (local.get $d) (i32.const 1))) (local.get $n))))))
     (i32.const 0) (return))
   (i32.const 1) (return)
   (unreachable))

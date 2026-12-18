@@ -1093,10 +1093,10 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // -----------------------------------------------------------------------------
 
   // The do or loop that a break or continue, the keyword of a do or loop, or
-  // a label at a position is about, with the branches that go to it, read
-  // from the text as it is (see branchGroupAt); and what a break or continue
-  // there does, for its hover. Only the words of a branch or its target are
-  // looked at.
+  // a label at a position is about, with the branches that go to it, found
+  // in the parsed module's branches (see branchGroupAt); and what a break or
+  // continue there does, for its hover. A text that has no analysis is
+  // parsed for a keyword of a branch or a loop only.
   const BRANCH_WORDS = new Set(['break', 'continue', 'do', 'loop', 'while', 'for']);
   function branchesAt(params: TextDocumentPositionParams): { text: string; offset: number; module: Module } | null {
     const document = documents.get(params.textDocument.uri);
@@ -1104,10 +1104,8 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const text = document.getText();
     const offset = document.offsetAt(params.position);
     const word = getWordAtOffset(text, offset);
-    if (!word || pieceAt(text, word.start)) return null;
-    const before = /(\w+)\s+$/.exec(text.slice(Math.max(0, word.start - 40), word.start))?.[1];
-    if (!BRANCH_WORDS.has(word.word) && !(before && BRANCH_WORDS.has(before))) return null;
-    const module = analysisOf(params.textDocument.uri, text)?.module ?? parse(text).module;
+    if (!word || !/^[a-z]\w*$/.test(word.word) || pieceAt(text, word.start)) return null;
+    const module = analysisOf(params.textDocument.uri, text)?.module ?? (BRANCH_WORDS.has(word.word) ? parse(text).module : null);
     return module ? { text, offset, module } : null;
   }
   function branchGroup(params: TextDocumentPositionParams): BranchGroup | null {

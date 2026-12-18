@@ -505,10 +505,10 @@ export func collatz(n: u32) -> u32 {
   (local.set $i (i32.const 0))
   (if $break (local.get $n)           ;; no pass at all for 0
     (then
-      (loop $next
+      (loop $__next
         (block $continue
           (local.set $total (i32.add (local.get $total) (local.get $i))))
-        (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))))
+        (br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))))
   (local.get $total) (return)
   (unreachable))
 (func $collatz (param $n i32) (result i32)
@@ -562,7 +562,7 @@ test "loops over slices" {
   (local.set $__for_left_51)
   (local.set $__for_ptr_51)
   (block $break
-    (loop $next
+    (loop $__next
       (br_if $break (i32.eqz (local.get $__for_left_51)))
       (local.set $x (i32.load16_u (local.get $__for_ptr_51)))
       (block $continue
@@ -571,7 +571,7 @@ test "loops over slices" {
         (local.set $sum (i32.add (local.get $sum) (local.get $x))))
       (local.set $__for_ptr_51 (i32.add (local.get $__for_ptr_51) (i32.const 2)))
       (local.set $__for_left_51 (i32.sub (local.get $__for_left_51) (i32.const 1)))
-      (br $next)))
+      (br $__next)))
   (local.get $sum) (return)
   (unreachable))
 (func $find (param $s_ptr i32) (param $s_len i32) (param $b i32) (result i32)
@@ -584,7 +584,7 @@ test "loops over slices" {
   (local.set $__for_left_186)
   (local.set $__for_ptr_186)
   (block $break
-    (loop $next
+    (loop $__next
       (br_if $break (i32.eqz (local.get $__for_left_186)))
       (local.set $x (i32.load8_u (local.get $__for_ptr_186)))
       (block $continue
@@ -592,7 +592,7 @@ test "loops over slices" {
       (local.set $__for_ptr_186 (i32.add (local.get $__for_ptr_186) (i32.const 1)))
       (local.set $__for_left_186 (i32.sub (local.get $__for_left_186) (i32.const 1)))
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
-      (br $next)))
+      (br $__next)))
   (local.get $s_len) (return)
   (unreachable))
 ```
@@ -1254,7 +1254,7 @@ The other direction: every instruction family of WebAssembly 2.0, and how to wri
 | `if` | `if`, `&&`, `\|\|`, `if let`, `??` |
 | `block` or `if` with several results | an `if` that gives a struct or tuple |
 | `block` with parameters | **not reachable** |
-| `br` `br_if` | `break name`, `continue name`, with or without `when`, to any `do` or named `loop` around it, from any depth; `break` and `continue` to the innermost one |
+| `br` `br_if` | `break name`, with or without `when`, to the end of any `do` or named `loop` around it, from any depth; `continue name` to the head of a named `loop` (never a `do`: it has no head); `break` to the nearest `do` or loop, `continue` to the nearest loop |
 | `br_table` | **not reachable**: an `if` chain tests its conditions in order |
 | `return` | `return`, `return x when c` |
 | `call` | a call, a method call, an instance, a comptime function parameter |

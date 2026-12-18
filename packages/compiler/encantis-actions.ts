@@ -220,7 +220,10 @@ function partPattern(name: ohm.Node): AST.PartPattern {
 // The label an optional name gives, or null
 function labelOf(name: ohm.IterationNode): AST.Label | null {
   const node = name.children[0]
-  return node ? { name: node.sourceString, span: span(node) } : null
+  if (!node) return null
+  // A break's or continue's label: the name after the spaces before it
+  const ident = node.ctorName === 'branchLabel' ? node.children[1] : node
+  return { name: ident.sourceString, span: span(ident) }
 }
 
 // Helper to get first child if present

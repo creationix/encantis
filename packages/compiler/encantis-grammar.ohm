@@ -288,11 +288,16 @@ Encantis {
 
   ReturnStmt = return Expr? WhenClause?
 
-  // The label of a break or continue is on its line: a name on the next one
-  // starts the next statement.
-  BreakStmt = break (~#(nameOnNextLine) ident)? WhenClause?
+  // The label of a break or continue is a name on its line that ends the
+  // statement there, or is followed by its when: any other name starts the
+  // next statement (break x = 1, break f()), as one on the next line does.
+  BreakStmt = break #(branchLabel)? WhenClause?
 
-  ContinueStmt = continue (~#(nameOnNextLine) ident)? WhenClause?
+  ContinueStmt = continue #(branchLabel)? WhenClause?
+
+  branchLabel = labelSpace* ident &(labelSpace* labelEnd)
+  labelEnd = when | "\n" | "\r" | "}" | "//" | "/*" | end
+  labelSpace = " " | "\t" | oneLineComment
 
   // defer f(x): runs the call when the enclosing block exits, newest first,
   // on every path out (falling off the end, break, continue, return). What
@@ -649,8 +654,6 @@ Encantis {
   // Spaces and comments that hold a line break, and then a (: a line break
   // of its own, or one in a block comment
   parenOnNextLine = (" " | "\t" | lineComment | oneLineComment)* ("\n" | "\r" | blockComment) space* "("
-  // A name that starts the next line, after spaces and comments
-  nameOnNextLine = (" " | "\t" | lineComment | oneLineComment)* ("\n" | "\r" | blockComment) space* identChar
   oneLineComment = "/*" (~"*/" ~"\n" ~"\r" any)* "*/"
 
   // Comments

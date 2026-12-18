@@ -97,7 +97,7 @@ encantis compile vowels.ents
   (local.set $__for_left_181)
   (local.set $__for_ptr_181)
   (block $break
-    (loop $next
+    (loop $__next
       (br_if $break (i32.eqz (local.get $__for_left_181)))
       (local.set $c (i32.load8_u (local.get $__for_ptr_181)))
       (block $continue
@@ -105,7 +105,7 @@ encantis compile vowels.ents
           (then (local.set $n (i32.add (local.get $n) (i32.const 1))))))
       (local.set $__for_ptr_181 (i32.add (local.get $__for_ptr_181) (i32.const 1)))
       (local.set $__for_left_181 (i32.sub (local.get $__for_left_181) (i32.const 1)))
-      (br $next)))
+      (br $__next)))
   (local.get $n) (return)
   (unreachable))
 (func $vowels%entry (param i32) (param i32) (result i32)

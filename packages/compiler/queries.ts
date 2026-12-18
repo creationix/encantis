@@ -693,7 +693,8 @@ export interface RenameResult {
   // Why the name cannot be renamed here, where it cannot
   refused?: string
   // A field's declaration offset, which other modules may name it by too
-  field?: number
+  field?: number  // The name is a label's (labels are a namespace of their own)
+  label?: true
 }
 
 export interface RenameLocation extends Location {
@@ -714,7 +715,7 @@ export function rename(
 
   // A label: where its do or loop names it and the branches that name it
   const label = labelAt(module, wordStart(source, offset))
-  if (label) return { oldName: name, locations: label.places.map((at) => ({ offset: at, length: name.length })) }
+  if (label) return { oldName: name, locations: label.places.map((at) => ({ offset: at, length: name.length })), label: true }
 
   // A variant whose name an earlier declaration has is renamed where its
   // enum declares it and in the patterns that name it: its name as a value

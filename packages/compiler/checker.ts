@@ -2,7 +2,7 @@
 // Produces a TypeCheckResult with concrete types attached to all AST nodes
 
 import type * as AST from './ast'
-import { argValue, partBinding, ungroupedType, walkExpr, walkFuncBody } from './ast'
+import { argValue, partBinding, ungroupedType, walkExpr } from './ast'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import { posix } from 'path'
 import { BUILTIN_NAMES, f32Of, nanBitsAt } from './utils'
@@ -16624,16 +16624,21 @@ class Flow {
           this.targets.push(target)
           let skipped: Pending = null
           if (stmt.kind === 'WhileStmt') skipped = this.condition(stmt.condition)
+          let passes = true
           if (stmt.kind === 'ForStmt') {
             this.expr(stmt.iterable)
             skipped = this.fork()
+            // A constant count of 0 or below runs no pass.
+            const count = this.info.constants.get(stmt.iterable)
+            const literal = ungrouped(stmt.iterable)
+            if (count?.kind === 'int' ? count.value <= 0n : literal.kind === 'LiteralExpr' && literal.value.kind === 'int' && /^0+$/.test(literal.value.value)) passes = false
           }
           // Each later iteration has at least the assignments of the
           // first one. A let inside starts afresh on every pass. Where
           // only termination is asked, a while or for is ended by its
           // condition or iterable, so its body is walked for the breaks it
           // has to a loop or do outside it.
-          if (this.pending && (this.mode === 'assignment' || stmt.kind === 'LoopStmt' || stmt.kind === 'DoStmt' || branchesOut(stmt.body))) this.block(stmt.body.stmts)
+          if (this.pending && passes && (this.mode === 'assignment' || stmt.kind === 'LoopStmt' || stmt.kind === 'DoStmt' || branchesOut(stmt.body))) this.block(stmt.body.stmts)
           if (stmt.kind === 'DoStmt') skipped = this.pending
           this.pending = joinPaths(skipped, target.breaks)
           this.targets.pop()
@@ -16766,15 +16771,21 @@ class Flow {
   }
 }
 
-// Whether a body has a named break or continue, which can go to a loop or do
-// outside it
-function branchesOut(body: AST.Block): boolean {
+// Whether some code has a named break or continue, which can go to a loop or
+// do outside it: in any position, of a statement or an expression (an assert,
+// an assignment's target, an index), found through every child node. A nested
+// function's are its own. Kept per node, so code is walked once however many
+// loops around it ask.
+const namedBranches = new WeakMap<object, boolean>()
+function branchesOut(node: unknown): boolean {
+  if (!node || typeof node !== 'object' || ArrayBuffer.isView(node)) return false
+  const known = namedBranches.get(node)
+  if (known !== undefined) return known
+  const kind = (node as { kind?: string }).kind
   let found = false
-  walkFuncBody(body, {
-    visitBreakStmt: (s) => { if (s.label) found = true },
-    visitContinueStmt: (s) => { if (s.label) found = true },
-    visitFuncDecl: () => false,
-  })
+  if ((kind === 'BreakStmt' || kind === 'ContinueStmt') && (node as AST.BreakStmt).label) found = true
+  else if (kind !== 'FuncDecl' && kind !== 'TypeFuncDecl') found = codeEntries(node).some(branchesOut)
+  namedBranches.set(node, found)
   return found
 }
 
