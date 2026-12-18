@@ -105,6 +105,52 @@ test "functions as parameters" {
 
 Other languages call these generics or templates. Encantis calls them comptime because the parameters are values the compiler knows: types, numbers and functions, all handled the same way, by substitution. There's no runtime type information, boxing or dictionary of methods. What a generic function compiles to is the function you'd have written for that one case.
 
+## What it compiles to
+
+Each copy is a wasm function of its own, named after the values it was given: `$larger<u32>`, `$larger<f64>`, `$first<3>`, `$apply<i32|inc>`. Its instructions are those of its types, a comptime number is an `i32.const` in it, and a comptime function is a plain `call`. The call of a generic is a `call` of its copy. Nothing is looked up when the program runs, and a generic nothing calls isn't in the module.
+
+```ents
+func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
+
+export func big_u32(a: u32, b: u32) -> u32 => larger(a, b)
+export func big_f64(a: f64, b: f64) -> f64 => larger(a, b)
+
+func first(comptime n: u32, a: *[n]f32) -> f32 => a[n - 1]
+data x = [1.0:f32, 2.0, 3.0]
+export func last() -> f32 => first(x)
+
+func apply(comptime T: type, a: T, comptime f: (T) -> T) -> T => f(a)
+func inc(a: i32) -> i32 => a + 1
+export func two(a: i32) -> i32 => apply(a, inc)
+```
+
+```wat
+(func $larger<f64> (param $a f64) (param $b f64) (result f64)
+  (if (result f64) (f64.gt (local.get $a) (local.get $b)) (then (local.get $a)) (else (local.get $b))))
+(func $larger<u32> (param $a i32) (param $b i32) (result i32)
+  (if (result i32) (i32.gt_u (local.get $a) (local.get $b)) (then (local.get $a)) (else (local.get $b))))
+(func $big_u32 (param $a i32) (param $b i32) (result i32)
+  (call $larger<u32> (local.get $a) (local.get $b)))
+(func $first<3> (param $a i32) (result f32)
+  (f32.load (i32.add (local.get $a) (i32.mul (i32.const 2) (i32.const 4)))))
+(func $last (result f32)
+  (call $first<3> (i32.const 8)))
+(func $apply<i32|inc> (param $a i32) (result i32)
+  (call $inc (local.get $a)))
+```
+
+`a[n - 1]` in `$first<3>` is an index of 2, known to be in the array: no check. An unoptimized build leaves the `i32.mul` of two constants; a release build folds it.
+
+| Write | It compiles to | Cost |
+|---|---|---|
+| `func larger(comptime T: ord, ...)`, called with `u32` and `f64` | `$larger<u32>` and `$larger<f64>`, each with its own `gt` ([more](wasm.md#generics-are-one-function-per-instance)) | free |
+| `larger(a, b)` | `call $larger<u32>` | one |
+| a generic nothing calls | nothing in the module | free |
+| `comptime n: u32`, `a: *[n]f32` | `n` as an `i32.const`, and indexes below `n` with no check | free |
+| `comptime f: (T) -> T`, `f(a)` | `call $inc`: no table, no `call_indirect` ([more](wasm.md#functions-given-at-compile-time-are-direct-calls)) | one |
+| `Pair(f32, u8)`, `Vec(T)` | the struct's fields, as any struct of those types | free |
+| `x to T` in a generic | the conversion `T` needs in each copy, or nothing | one |
+
 Next: [modules and the host](modules.md).
 
 <!-- spec:end -->
