@@ -35,7 +35,7 @@ function program(files: Record<string, string>): { said: Said[]; wat: () => stri
       line: lineOf(source, e.offset),
       message: e.message,
       from: (e.notes ?? []).map((n) => {
-        const name = n.path ? n.path.replace(/^.*\/|\.ents$/g, '') : file
+        const name = n.path ? n.path.replace(/^.*[\\/]|\.ents$/g, '') : file
         return `${name}:${lineOf(files[name] ?? '', n.offset)}`
       }),
     })))
