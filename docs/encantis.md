@@ -1858,7 +1858,7 @@ test "an if let among the branches narrows nothing" {
 
 Compare with the array's own `.len`, or with the `def` that sizes it, rather than writing its length again.
 
-**Parts.** A struct, tuple or fixed array in a variable is its parts, each in registers of its own ([9.2](#92-by-value-vs-by-reference-passing)), so a part is narrowed as a variable is, by a comparison or by the `let` that gives it a ranged value: `t.0`, `c.at`, `v[1]`, `t.0.1`, also the `len` of a slice. A part written by name and by position is one part. The narrowing lasts up to the first assignment of that part or of what holds it (`t.0 = v`, `t = (a, b)`); assigning another part leaves it, also in a nested function. The type of the variable, with no type written, is the plain one: `let t = (x & 7, n)` is a `(u32, u32)`, as `let k = x & 7` is a `u32`. A type that is written keeps its ranges for good, `let t: (u32#8, u32) = …`, and so does a named one, the struct `R(x & 7, n)` with a field `n: u32#8`. Read whole, `t` has the ranges its parts have then, and a `[N]T` the widest of its elements'. A value whose parts are ranged is given where the plain parts are wanted, since in a register a range is nothing (`let t = (x & 7, 1:u32)` is an argument for a `(u32, u32)`).
+**Parts.** A struct, tuple or fixed array in a variable is its parts, each in registers of its own ([9.2](#92-by-value-vs-by-reference-passing)), so a part is narrowed as a variable is, by a comparison or by the `let` that gives it a ranged value: `t.0`, `c.at`, `v[1]`, `t.0.1`, also the `len` of a slice. A part written by name and by position is one part. The narrowing lasts up to the first assignment of that part or of what holds it (`t.0 = v`, `t = (a, b)`); assigning another part leaves it, also in a nested function. The type of the variable, with no type written, is the plain one: `let t = (x & 7, n)` is a `(u32, u32)`, as `let k = x & 7` is a `u32`. A type that is written keeps its ranges for good, `let t: (u32#8, u32) = …`, which the error at a use says to write where every value given to `t` fits it, and so does a named one, the struct `R(x & 7, n)` with a field `n: u32#8`. Read whole, `t` has the ranges its parts have then, and a `[N]T` the widest of its elements'. A value whose parts are ranged is given where the plain parts are wanted, since in a register a range is nothing (`let t = (x & 7, 1:u32)` is an argument for a `(u32, u32)`).
 
 ```ents
 data buf = mut [0:u8; 12]
@@ -2649,7 +2649,7 @@ cannot cast ?*u8 to u32: it may be none — resolve it with 'if let' or '??' fir
 
 <!-- spec:end -->
 
-**Plain types and 0.** A plain type has no none, so `== none` asks nothing of it: `p == none` for a `p: *u8` is `'==' cannot be applied to *u8 and none: *u8 is no optional, and is never none`. A plain pointer must be given a value, including when it is returned as a field of a tuple.
+**Plain types and 0.** A plain pointer or slice is never none, and what resolves an optional takes it as well, with nothing to test: `if let q = p` always binds, `p ?? q` is `p`, and `p == none` is `false` (what `p` computes is still computed). So whether `&buf[i]` is a `*u8` or a `?*u8`, which depends on what is known of `i`, decides what is tested and never whether a program is right, wherever the address is kept, in a `let`, a tuple or a branch of an `if`. That holds for an empty slice too, also one at address 0, which is none once it is given for a `?[]T`. Any other type is refused: `n == none` for an `n: u32` is `'==' cannot be applied to u32 and none: u32 is no optional, and is never none`. A plain pointer must be given a value, including when it is returned as a field of a tuple.
 
 #### Mutability
 
@@ -9009,7 +9009,7 @@ index type u32#5 may exceed *[4]i32 bounds
 
 <!-- spec:end -->
 
-A proven index can still be given to `??` or `if let`, which take any index into a slice or a `*[N]T`, its element's address and a range, proven or not: knowing more of an index never makes a program wrong. Where it is proven there is nothing to test, so `table[2] ?? 0` is `table[2]`, its fallback never used, and the branch of `if let p = &table[2]` always runs, its `else` never. That holds for every proof: a constant, a range (`x % 10`, a ranged type), a comparison before it (`assert x < table.len`) and a range with bounds that fit (`buf[1..3]`, [4.8](#48-slicerange-syntax)), so a generic over `*[n]T` can write `p[2..] ?? ""` for every `n` (for an `n` below 2 the range is out of bounds, as `p[1] ?? 0` is for an `n` of 1). A `let` of a proven address or range is taken too, and compared with `none`, as one that isn't proven is, though its type is the plain `*T` or `[]T`.
+A proven index can still be given to `??` or `if let`, which take any index into a slice or a `*[N]T`, its element's address and a range, proven or not: knowing more of an index never makes a program wrong. Where it is proven there is nothing to test, so `table[2] ?? 0` is `table[2]`, its fallback never used, and the branch of `if let p = &table[2]` always runs, its `else` never. That holds for every proof: a constant, a range (`x % 10`, a ranged type), a comparison before it (`assert x < table.len`) and a range with bounds that fit (`buf[1..3]`, [4.8](#48-slicerange-syntax)), so a generic over `*[n]T` can write `p[2..] ?? ""` for every `n` (for an `n` below 2 the range is out of bounds, as `p[1] ?? 0` is for an `n` of 1). The address and the range are then a plain `*T` and `[]T`, which `if let`, `??` and `== none` take wherever they come from ([Optional Types](#optional-types)).
 
 <!-- spec:begin compile -->
 
@@ -9030,8 +9030,8 @@ func at(x: u32) -> u8 {
 }
 func masked(x: u32) -> u8 => buf[x & 3] ?? 0         // buf[x & 3]
 func held(x: u32) -> u8 {
-  let p = &buf[x % 4]
-  if let q = p { return q.* }
+  let t = (&buf[x % 4], x)
+  if let p = t.0 { return p.* }                      // a *u8: taken, as a ?*u8 would be
   return 0
 }
 
@@ -9155,9 +9155,9 @@ When the elements are optionals themselves (`[]?*T`), `if let` and `??` check th
 
 #### The `??` Operator
 
-`a ?? b` is the value of `a`, an optional or an index or range that is checked at run time, when it has one, and `b` otherwise: a fallback for an optional pointer or slice that is none, or for an index or range out of bounds. `b` is evaluated only when it is needed. The result is the plain, non-optional type, and `b` has to be a value of it. For an optional pointer, `b` may be an integer constant, which is an address there as anywhere a pointer is wanted ([2.5](#25-pointer-types)): with `p: ?*u32`, `p ?? 64` is the address 64 when `p` is none.
+`a ?? b` is the value of `a`, an optional, an index or a range, or a plain pointer or slice, when it has one, and `b` otherwise: a fallback for an optional pointer or slice that is none, or for an index or range out of bounds. `b` is evaluated only when it is needed. The result is the plain, non-optional type, and `b` has to be a value of it. For an optional pointer, `b` may be an integer constant, which is an address there as anywhere a pointer is wanted ([2.5](#25-pointer-types)): with `p: ?*u32`, `p ?? 64` is the address 64 when `p` is none.
 
-`??` binds more loosely than every other operator, and its left side is a postfix expression: a name, a call, an index, a range, a member, or anything in parentheses. So `xs[i] ?? 0 + 1` is `xs[i] ?? (0 + 1)`, and an operator on the left needs parentheses: `(xs[i] ?? 0) == 0`. So does a prefix operator or a cast on the left: `&cells[i] ?? &spare[0]` is a syntax error, and `(&cells[i]) ?? &spare[0]` is the address of the element, or of `spare[0]` where `i` is out of range. It does not chain: `a ?? b ?? c` is a syntax error. To try one value after another, group to the right: in `a ?? (b ?? c)`, `b ?? c` is the fallback of `a`. Grouped to the left, `(a ?? b) ?? c` has nothing left to resolve, as `a ?? b` is not an optional.
+`??` binds more loosely than every other operator, and its left side is a postfix expression: a name, a call, an index, a range, a member, or anything in parentheses. So `xs[i] ?? 0 + 1` is `xs[i] ?? (0 + 1)`, and an operator on the left needs parentheses: `(xs[i] ?? 0) == 0`. So does a prefix operator or a cast on the left: `&cells[i] ?? &spare[0]` is a syntax error, and `(&cells[i]) ?? &spare[0]` is the address of the element, or of `spare[0]` where `i` is out of range. It does not chain: `a ?? b ?? c` is a syntax error. To try one value after another, group to the right: in `a ?? (b ?? c)`, `b ?? c` is the fallback of `a`. Grouped to the left, `(a ?? b) ?? c` has nothing left to resolve, as `a ?? b` is not an optional: it is `a ?? b` where that is a pointer or a slice, and an error where it is an element of another type.
 
 <!-- spec:begin compile -->
 
@@ -9234,7 +9234,7 @@ test "if let unwraps an optional pointer" {
 
 <!-- spec:end -->
 
-`if let` takes an expression that gives an optional (`?*T`, `?[]T`), or an index, an element's address or a range, whether it is proven or not ([4.7](#47-bounds-checked-indexing)). On a many-pointer, which has no length, there is nothing to check, and `if let` and `??` are errors (see [Element Addresses and Writes](#element-addresses-and-writes)).
+`if let` takes an expression that gives an optional (`?*T`, `?[]T`), an index, or any plain pointer or slice, which always has a value and is taken with no test ([Optional Types](#optional-types)): an index, an element's address and a range are taken whether they are proven or not ([4.7](#47-bounds-checked-indexing)). An index into a many-pointer, which has no length, is never checked, so `if let` and `??` on one, or on its element's address, are errors (see [Element Addresses and Writes](#element-addresses-and-writes)).
 
 <!-- spec:begin compile -->
 
@@ -9445,7 +9445,7 @@ a binding takes no &: write 'if let p = &s[i]', then 'p.*' reads or writes what 
 
 <!-- spec:end -->
 
-With a proven index, `&items[i]` is a plain `*T`. The slice indexed can be computed, by a call or a `??`: `&pick(s)[0]` evaluates `pick(s)` once, then the index. A many-pointer (`[*]T`) has no length, so indexing it is never checked; casting to one is the explicit way to opt out. `if let` and `??` have nothing to check on its index, and are errors there (`if let has nothing to check here: [*]i32 has no length, so its index is never checked — index it directly`), unless its elements are optionals themselves. On a many-pointer `&p[i]` is a plain `*T` too, the address `i` elements on, also where a pointer is expected. A many-pointer to rows (`[*][M]T`) steps a row at a time, its rows laid out in place one after another ([Nesting](#nesting)), so there `&p[i]` is a `*[M]T`, the address `i * sizeof([M]T)` bytes on, and never a `**[M]T`:
+With a proven index, `&items[i]` is a plain `*T`. The slice indexed can be computed, by a call or a `??`: `&pick(s)[0]` evaluates `pick(s)` once, then the index. A many-pointer (`[*]T`) has no length, so indexing it is never checked; casting to one is the explicit way to opt out. `if let` and `??` have nothing to check on its index, and are errors there, and on `&p[i]` (`if let has nothing to check here: [*]i32 has no length, so its index is never checked — index it directly`), unless its elements are optionals themselves. On a many-pointer `&p[i]` is a plain `*T` too, the address `i` elements on, also where a pointer is expected. A many-pointer to rows (`[*][M]T`) steps a row at a time, its rows laid out in place one after another ([Nesting](#nesting)), so there `&p[i]` is a `*[M]T`, the address `i * sizeof([M]T)` bytes on, and never a `**[M]T`:
 
 <!-- spec:begin compile -->
 

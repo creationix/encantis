@@ -447,6 +447,21 @@ interface Narrowed {
   deferDepth: number
 }
 
+// A comparison of a place that doesn't narrow (a global, a field in memory,
+// by its text), for the message of a use that would need it to
+interface Compared {
+  sym: Symbol | undefined
+  bound: bigint
+}
+
+interface InitialRanges {
+  declared: ResolvedType
+  value: ResolvedType
+  ranges: Map<string, bigint>
+  writes: PartWrite[]
+}
+interface PartWrite { key: string; text: string; type: ResolvedType | null }
+
 // Ids of captured variables, unique in a process: modules are checked
 // apart, and an instance's hidden captures can be another module's
 let nextVarId = 1
@@ -1232,9 +1247,6 @@ class CheckContext {
   private unprovenElement = new WeakMap<AST.IndexExpr, ResolvedType>()
   lookUnproven: AST.IndexExpr[] = []
   proven = new Set<AST.IndexExpr>()
-  // Variables that hold the address of a proven index, or a proven range:
-  // what if let and ?? take where the index or range isn't proven
-  private provenHeld = new WeakSet<Symbol>()
   // Places in memory reached through their address (see
   // TypeCheckResult.addressed). Whether one is depends only on its own
   // types, so a look that marks one leaves it as the check would.
@@ -4916,6 +4928,7 @@ class CheckContext {
         // Only a variable holds a value that can be replaced: a def or a
         // data block is a constant, and a function is code.
         const named = stmt.target.kind === 'IdentExpr' ? this.lookup(stmt.target.name) : undefined
+        const written = this.partWritten(stmt.target as AST.Expr)
         if (stmt.target.kind === 'IdentExpr' && named && !isVariable(named)) {
           this.error(stmt.target.span.start, `cannot assign to '${declaredName(stmt.target.name)}': ${notAVariable(named)}`)
           this.inferExpr(stmt.value)
@@ -4995,10 +5008,9 @@ class CheckContext {
         this.checkMutability(stmt.target, stmt.span.start)
         this.writingTo = null
         if (targetType && stmt.op === '=') {
-          this.checkExpr(stmt.value, targetType, undefined, named)
+          this.checkExpr(stmt.value, targetType, undefined, written)
         } else if (targetType) {
           // The right operand alone cannot prove what a compound assignment stores.
-          if (named) this.initialRanges.delete(named)
           this.checkCompoundAssignment(stmt, targetType)
         } else {
           this.inferExpr(stmt.value)
@@ -5305,13 +5317,10 @@ class CheckContext {
       if (bounds.size > 0) this.letBounds.set(stmt, bounds)
       return declared
     })
-    if (!stmt.type && stmt.value && stmt.pattern.kind === 'IdentPattern' && ['pointer', 'slice'].includes(unwrap(type).kind) && !isOptional(type)) {
+    const ranges = this.letBounds.get(stmt)
+    if (!stmt.type && stmt.pattern.kind === 'IdentPattern' && ranges) {
       const sym = this.lookup(stmt.pattern.name)
-      if (sym && this.alwaysPresent(stmt.value, type)) this.provenHeld.add(sym)
-    }
-    if (!stmt.type && stmt.pattern.kind === 'IdentPattern' && unwrap(type).kind === 'primitive' && this.letBounds.has(stmt)) {
-      const sym = this.lookup(stmt.pattern.name)
-      if (sym) this.initialRanges.set(sym, unwrap(type))
+      if (sym?.kind === 'local') this.initialRanges.set(sym, { declared: sym.type, value: type, ranges, writes: [] })
     }
   }
 
@@ -5321,8 +5330,9 @@ class CheckContext {
   private valueRanges(declared: ResolvedType, value: AST.Expr, key: string, add: (key: string, max: bigint) => void): void {
     const e = ungrouped(value)
     const d = unwrap(declared)
-    if (e.kind === 'TupleExpr' && d.kind === 'tuple' && e.elements.length === d.fields.length) {
-      for (const [i, arg] of e.elements.entries()) {
+    const given = e.kind === 'TupleExpr' ? e.elements : e.kind === 'CallExpr' && this.isConstructor(e) ? e.args : null
+    if (given && d.kind === 'tuple' && given.length === d.fields.length) {
+      for (const [i, arg] of given.entries()) {
         const part = argValue(arg)
         const at = arg.name ? d.fields.findIndex((f) => f.name === arg.name) : -1
         if (part) this.valueRanges(d.fields[at >= 0 ? at : i].type, part, `${key}.${at >= 0 ? at : i}`, add)
@@ -5363,7 +5373,7 @@ class CheckContext {
   checkPatternAssign(stmt: AST.PatternAssign): void {
     for (const { name } of setPatternNames(stmt.pattern)) {
       const sym = this.lookup(name)
-      if (sym) this.initialRanges.delete(sym)
+      if (sym) this.initialRanges.get(sym)?.writes.push({ key: name, text: name, type: null })
     }
     const before = this.errorsReported
     const own = this.inferExpr(stmt.value)
@@ -5491,8 +5501,11 @@ class CheckContext {
 
   // The initial bounds of the variables a let binds, up to their first writes.
   private letBounds = new WeakMap<AST.LetStmt, Map<string, bigint>>()
-  // The range a simple unannotated let started with, for messages after a write.
-  private initialRanges = new WeakMap<Symbol, ResolvedType>()
+  // What a let with no type written started with, for messages after a write:
+  // the type it has, its value's, the ranges of its parts, and each write of
+  // a part, with the type of what is written (null where the operator's is
+  // not known to fit).
+  private initialRanges = new WeakMap<Symbol, InitialRanges>()
   // Where each variable a let declares is declared
   private letAt = new WeakMap<Symbol, number>()
 
@@ -6647,14 +6660,13 @@ class CheckContext {
 
   // Check a destination. Addressed literals need a memory layout. Numbers
   // are inferred bottom up and meet the destination in coerce.
-  checkExpr(expr: AST.Expr, expected: ResolvedType, errorContext?: string, assigned?: Symbol): ResolvedType {
+  checkExpr(expr: AST.Expr, expected: ResolvedType, errorContext?: string, written?: PartWrite): ResolvedType {
     const shape = unwrap(expected)
     if (expr.kind === 'CoalesceExpr') this.coalesceTargets.set(expr, expected)
     const inferred = this.inferExpr(expr, shape)
     // Before a literal takes the variable's plain type, check whether it
     // would also fit the annotation we might suggest.
-    const initial = assigned && this.initialRanges.get(assigned)
-    if (assigned && initial && !typeAssignable(initial, inferred)) this.initialRanges.delete(assigned)
+    if (written) written.type = inferred
     return this.receive(expr, expected, errorContext)
   }
 
@@ -8444,13 +8456,12 @@ class CheckContext {
         return primitive('bool')
       }
       const otherType = this.inferExpr(other)
-      const present = !isOptional(otherType) && this.alwaysPresent(other, otherType)
-      if (otherType !== RECOVERY && !isOptional(otherType) && !present) {
+      if (otherType !== RECOVERY && !isPointerOrSlice(otherType)) {
         const [l, r] = noneSide === expr.left ? ['none', typeToString(otherType)] : [typeToString(otherType), 'none']
         this.error(expr.span.start, `'${expr.op}' cannot be applied to ${l} and ${r}: ${typeToString(otherType)} is no optional, and is never none`)
       }
       // (none) is none: the literal inside has the type too
-      const noneType = isOptional(otherType) ? otherType : present ? optionalOf(otherType) : RECOVERY
+      const noneType = isOptional(otherType) ? otherType : isPointerOrSlice(otherType) ? optionalOf(otherType) : RECOVERY
       this.exprTypes.set(noneSide, noneType)
       this.exprTypes.set(ungrouped(noneSide), noneType)
       return primitive('bool')
@@ -8956,25 +8967,43 @@ class CheckContext {
 
   // A use in a loop can precede the assignment that ends its narrowing.
   // Wait for all writes before suggesting an annotation at that use.
-  private rangeHints: { error: TypeError; sym: Symbol; name: string }[] = []
+  private rangeHints: { error: TypeError; initial: InitialRanges; key: string; max: bigint; text: string }[] = []
 
   private rangeError(expr: AST.Expr, message: string, bound?: bigint): void {
     const before = this.errors.length
     this.error(expr.span.start, message + this.comparedHint(expr, bound))
     const error = this.errors[before]
-    const e = ungrouped(expr)
-    if (!error || bound === undefined || e.kind !== 'IdentExpr') return
-    const sym = this.readAs.get(e)
-    const initial = sym && this.initialRanges.get(sym)
-    if (sym && initial?.kind === 'primitive' && initial.max !== undefined && initial.max <= bound) {
-      this.rangeHints.push({ error, sym, name: e.name })
+    const place = error && bound !== undefined ? this.partOf(expr) : null
+    const initial = place && this.initialRanges.get(place.sym)
+    const max = place && initial?.ranges.get(place.key)
+    if (place && initial && max != null && max <= (bound as bigint)) {
+      this.rangeHints.push({ error, initial, key: place.key, max, text: this.textOf(ungrouped(expr)) ?? place.key })
     }
   }
 
+  // A write of a variable or a part of one, noted for finishRangeHints
+  private partWritten(target: AST.Expr): PartWrite | undefined {
+    const place = this.partOf(target)
+    const initial = place && this.initialRanges.get(place.sym)
+    if (!place || !initial) return undefined
+    const write: PartWrite = { key: place.key, text: this.textOf(ungrouped(target)) ?? place.key, type: null }
+    initial.writes.push(write)
+    return write
+  }
+
+  // Where every value a variable is given fits its type with the range its
+  // part started with, that type is what to write
   finishRangeHints(): void {
-    for (const { error, sym, name } of this.rangeHints) {
-      const initial = this.initialRanges.get(sym)
-      if (initial) error.message += `: assigning '${name}' ends its initial range: write let ${name}: ${typeToString(initial)} = ... to keep it`
+    for (const { error, initial, key, max, text } of this.rangeHints) {
+      const [name, ...steps] = keySteps(key)
+      const ranged = withRange(initial.declared, steps, max)
+      const fits = ranged && typeAssignable(ranged, initial.value) && initial.writes.every((w) => {
+        const part = partAt(name, ranged, keySteps(w.key).slice(1))
+        return part && w.type && typeAssignable(part.type, w.type)
+      })
+      if (!fits) continue
+      const ended = initial.writes.find((w) => key === w.key || (key.startsWith(w.key) && '.['.includes(key[w.key.length])))?.text ?? text
+      error.message += `: assigning '${ended}' ends its initial range: write let ${name}: ${typeToString(ranged)} = ... to keep it`
     }
     this.rangeHints.length = 0
   }
@@ -10153,26 +10182,14 @@ class CheckContext {
     return RECOVERY
   }
 
-  // Whether a value that is no optional is one only since its index or range
-  // is proven: an element, its address, a range, or a variable that holds an
-  // address or a range. if let and ?? take it as they would where it isn't
-  // proven, with nothing to test: knowing more of an index never makes a
-  // program wrong.
-  private alwaysPresent(expr: AST.Expr, type: ResolvedType): boolean {
-    const e = ungrouped(expr)
-    if (provenRange(e, type)) return true
-    if (e.kind === 'IdentExpr') {
-      const sym = this.lookup(e.name)
-      return sym !== undefined && sym !== null && this.provenHeld.has(sym)
-    }
-    const index = e.kind === 'UnaryExpr' && e.op === '&' ? ungrouped(e.operand) : e
-    return index.kind === 'IndexExpr' && this.proven.has(index)
-  }
-
   // if let and ?? on an index check it against a length: a many-pointer
   // ([*]T) and a pointer to one T have none, and their index is never
-  // checked. The element itself may still be an optional, which is checked.
-  private checksSomething(expr: AST.Expr, what: string): void {
+  // checked. The element itself may still be an optional, which is checked;
+  // its address is none.
+  private checksSomething(value: AST.Expr, what: string): void {
+    const e = ungrouped(value)
+    const address = e.kind === 'UnaryExpr' && e.op === '&'
+    const expr = address ? ungrouped(e.operand) : e
     if (expr.kind !== 'IndexExpr') return
     const objType = this.exprTypes.get(expr.object)
     const u = objType && unwrap(objType)
@@ -10180,7 +10197,7 @@ class CheckContext {
     const pointee = unwrap(u.pointee)
     if (pointee.kind === 'array' && pointee.sizes !== null) return
     const element = pointee.kind === 'array' ? pointee.element : pointee
-    if (isOptional(unwrap(element))) return
+    if (!address && isOptional(unwrap(element))) return
     this.error(expr.span.start, `${what} has nothing to check here: ${typeToString(u)} has no length, so its index is never checked — index it directly`)
   }
 
@@ -10198,9 +10215,10 @@ class CheckContext {
       elemType = RECOVERY
     } else if (isOptional(leftType)) {
       elemType = unwrapOptional(leftType)
-    } else if (expr.expr.kind === 'IndexExpr' || this.alwaysPresent(expr.expr, leftType)) {
-      // Primitive element: leftType is already the unwrapped element type.
-      // Where the check was made already, the fallback is never used (#228).
+    } else if (ungrouped(expr.expr).kind === 'IndexExpr' || isPointerOrSlice(leftType)) {
+      // An element is of its own type, whether its index is checked or not.
+      // A plain pointer or slice always has a value, so how much is known of
+      // the index it came from decides no program: the fallback is not used.
       elemType = leftType
     } else {
       this.error(expr.span.start, `?? requires an optional expression or bounds-checked index`)
@@ -10715,9 +10733,8 @@ class CheckContext {
       elemType = RECOVERY
     } else if (isOptional(condType)) {
       elemType = unwrapOptional(condType)
-    } else if (arm.condition.kind === 'IndexExpr' || this.alwaysPresent(arm.condition, condType)) {
-      // Primitive element: condType is already the unwrapped element type.
-      // Where the check was made already, the name is always bound.
+    } else if (ungrouped(arm.condition).kind === 'IndexExpr' || isPointerOrSlice(condType)) {
+      // (as in inferCoalesce: a plain pointer or slice is always bound)
       elemType = condType
     } else {
       // An enum is taken apart by its variants: a name alone binds no one.
@@ -12966,6 +12983,7 @@ class CheckContext {
   // the comparison (its cut).
 
   private narrowings: Map<string, Narrowed>[] = []
+  private comparisons: Map<string, Compared>[] = []
 
   // The deferred expressions being checked, one inside another
   private deferDepth = 0
@@ -13031,7 +13049,7 @@ class CheckContext {
     let e = ungrouped(expr)
     for (; e.kind === 'MemberExpr' || e.kind === 'IndexExpr'; e = ungrouped(e.object)) steps.push(e)
     if (e.kind !== 'IdentExpr') return null
-    const sym = this.lookup(e.name)
+    const sym = this.readAs.get(e) ?? this.lookup(e.name)
     if (!sym || (sym.kind !== 'local' && sym.kind !== 'param')) return null
     let key = e.name
     let type = sym.type
@@ -13066,28 +13084,31 @@ class CheckContext {
   // bound needs them.
   private inFlow<T>(region: unknown, check: (after: (from: { span: { start: number } }, bounds: Map<string, bigint>) => void) => T): T {
     const ranges = new Map<string, Narrowed>()
+    const compared = new Map<string, Compared>()
     let next: ReturnType<CheckContext['writes']> | undefined
     const cutOf = (part: readonly string[][], at: number) => {
       next ??= this.writes(region)
       return next(part, at)
     }
     this.narrowings.push(ranges)
+    this.comparisons.push(compared)
     try {
-      return check((from, bounds) => this.narrow(ranges, bounds, from.span.start, cutOf))
+      return check((from, bounds) => this.narrow(ranges, compared, bounds, from.span.start, cutOf))
     } finally {
       this.narrowings.pop()
+      this.comparisons.pop()
     }
   }
 
-  private narrow(types: Map<string, Narrowed>, bounds: Map<string, bigint>, at: number, next: (part: readonly string[][], at: number) => number): void {
+  private narrow(types: Map<string, Narrowed>, compared: Map<string, Compared>, bounds: Map<string, bigint>, at: number, next: (part: readonly string[][], at: number) => number): void {
     for (const [key, bound] of bounds) {
-      const [name, ...steps] = key.split(/(?=[.[])/)
+      const [name, ...steps] = keySteps(key)
       const sym = this.lookup(name)
       const part = sym && (sym.kind === 'local' || sym.kind === 'param') ? partAt(name, sym.type, steps) : null
       if (!sym || !part) {
         // A place that doesn't narrow (placeKey): known for the error of a
         // use that would need it to (comparedHint), never for a type
-        if (steps.length > 0 || sym?.kind === 'global') types.set(key, { sym: steps.length > 0 ? undefined : sym, type: primitive('u512', bound), cut: -1, frame: this.frame, deferDepth: this.deferDepth })
+        if (steps.length > 0 || sym?.kind === 'global') compared.set(key, { sym: steps.length > 0 ? undefined : sym, bound })
         continue
       }
       const base = unwrap(this.narrowedType(key, sym, at) ?? part.type)
@@ -13180,9 +13201,9 @@ class CheckContext {
     const key = this.placeKey(e)
     if (key === null || needed === undefined || this.partOf(e)) return ''
     const sym = e.kind === 'IdentExpr' ? this.lookup(e.name) : undefined
-    const held = this.narrowings.some((m) => {
-      const n = m.get(key)
-      return n !== undefined && n.sym === sym && n.type.kind === 'primitive' && n.type.max !== undefined && n.type.max <= needed
+    const held = this.comparisons.some((m) => {
+      const c = m.get(key)
+      return c !== undefined && c.sym === sym && c.bound <= needed
     })
     if (!held) return ''
     const type = this.exprTypes.get(e)
@@ -15670,9 +15691,11 @@ function withoutHint(message: string): string {
   return message.replace(/ — did you mean '[^']*'\?/, '')
 }
 
-// A range of a slice or a *[N]T whose bounds are proven: a plain slice
-function provenRange(expr: AST.Expr, type: ResolvedType): boolean {
-  return ungrouped(expr).kind === 'SliceExpr' && unwrap(type).kind === 'slice' && !isOptional(type)
+// What `if let`, `??` and `== none` take by its type: a pointer or a slice,
+// optional or not
+function isPointerOrSlice(type: ResolvedType): boolean {
+  const kind = unwrap(type).kind
+  return kind === 'pointer' || kind === 'slice'
 }
 
 // Whether an expression, or any part of it, is a node `is` says it is.
@@ -16317,6 +16340,29 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
     type = part.type
   }
   return { type, names }
+}
+
+// The variable and the steps of a part's key (CheckContext.partOf)
+function keySteps(key: string): string[] {
+  return key.split(/(?=[.[])/)
+}
+
+// `type` with the range given to the part that steps lead to; null where it
+// is a part of a named type, which says itself what its parts are
+function withRange(type: ResolvedType, steps: string[], max: bigint): ResolvedType | null {
+  const [step, ...rest] = steps
+  if (step === undefined) {
+    const u = unwrap(type)
+    return u.kind === 'primitive' ? primitive(u.name, max) : null
+  }
+  if (type.kind === 'array') {
+    const element = withRange(type.element, rest, max)
+    return element && { ...type, element }
+  }
+  if (type.kind !== 'tuple') return null
+  const at = Number(step.slice(1))
+  const part = withRange(type.fields[at].type, rest, max)
+  return part && tuple(type.fields.map((f, i) => (i === at ? { ...f, type: part } : f)), type.extern)
 }
 
 // The variable and the part of it that a target may assign, by what is

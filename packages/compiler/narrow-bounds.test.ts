@@ -23,7 +23,8 @@ function errorsOf(body: string): { at: number; message: string }[] {
 const errs = (body: string) => errorsOf(body).map((e) => e.message)
 const ok = (body: string) => expect({ body, errors: errs(body) }).toEqual({ body, errors: [] })
 // A u32 where a u32#10 is needed: the range is not there
-const plain = (body: string, name = 'u32') => expect({ body, errors: errs(body) }).toEqual({ body, errors: [`cannot assign ${name} to u32#10`] })
+// (whatever is said of how to keep it)
+const plain = (body: string, name = 'u32') => expect({ body, errors: errs(body).map((e) => e.replace(/: assigning .* to keep it$/, '')) }).toEqual({ body, errors: [`cannot assign ${name} to u32#10`] })
 const ten = (params: string, ...lines: string[]) => `func f(${params}) -> u32#10 {\n  ${lines.join('\n  ')}\n}`
 
 describe('a comparison with a ranged value narrows (#641)', () => {
@@ -255,6 +256,29 @@ describe('each part of a variable is a variable (#641)', () => {
     expect(errs(`${r}${start('let t = [make(), make()]', 't[1].n = z', 'return 0')}`)).toEqual(['cannot assign u32 to u32#10'])
   })
 
+  test('a constructor gives its parts the ranges of its arguments', () => {
+    const p = 'type P = (a: u32, b: u32)\n'
+    ok(p + start('let p = P(x % 10, z)', 'return p.a'))
+    ok(p + start('let p = P(b: x % 10, a: z)', 'return p.b'))
+    plain(p + start('let p = P(b: x % 10, a: z)', 'return p.a'))
+    plain(p + start('let p = P(x % 10, z)', 'p.0 = z', 'return p.a'))
+    ok(`func V(comptime T: type) -> type => (a: T, b: u32)\n${start('let p = V(u32)(x % 10, z)', 'return p.a')}`)
+  })
+
+  test('the type that would keep a range an assignment ends is said, where it fits', () => {
+    const read = "runtime index on *mut [10]u32 requires 'if let' or '??' (no optional type for u32)"
+    const use = (...lines: string[]) => errs(`func f(x: u32, n: u32) -> u32 {\n  ${lines.join('\n  ')}\n}`)
+    const ring = 'let c = (head: x & 7, count: n)'
+    const hint = (place: string, written: string) => `${read}: assigning '${place}' ends its initial range: write let c: ${written} = ... to keep it`
+    expect(use(ring, 'c.head = (c.head + 1) & 7', 'return xs[c.head]')).toEqual([hint('c.head', '(head: u32#8, count: u32)')])
+    expect(use('let c = [x & 7, n & 7]', 'c[1] = x & 3', 'return xs[c[1]]')).toEqual([hint('c[1]', '[2]u32#8')])
+    expect(use('let c = ((x & 7, n), n)', 'c.0.0 = n & 7', 'return xs[c.0.0]')).toEqual([hint('c.0.0', '((u32#8, u32), u32)')])
+    // One that wouldn't fit is no help
+    expect(use(ring, 'c.head = n', 'return xs[c.head]')).toEqual([read])
+    expect(use(ring, 'c.head += 1', 'return xs[c.head]')).toEqual([read])
+    expect(use(ring, 'c.head = n & 7', 'c.head = n', 'return xs[c.head]')).toEqual([read])
+  })
+
   test('a comparison narrows a part', () => {
     const r = 'type R = (n: u32, at: (u32, u32))\n'
     ok(`${r}${ten('r: R', 'assert r.n < 10', 'return r.n')}`)
@@ -319,8 +343,39 @@ describe('a proven index is taken by if let and ?? with nothing to test (#641)',
     expect(watOfSource(body('if let p = &xs[i] { return p.* }\nreturn 0'))).toContain('(i32.lt_u')
     expect(watOfSource(body('assert i < n\ni += 1\nreturn xs[i] ?? 0'))).toContain('(if (result i32) (i32.lt_u')
     expect(errs('func f(i: u32) -> u32 => i ?? 1')).toEqual(['?? requires an optional expression or bounds-checked index'])
-    expect(errs('func f(p: *u32) -> u32 {\n  if let q = p { return q.* }\n  return 0\n}')).toEqual(['if let requires an optional expression or bounds-checked index'])
     expect(errs('func f() -> u32 {\n  let v = xs[3]\n  return v ?? 1\n}')).toEqual(['?? requires an optional expression or bounds-checked index'])
+    expect(errs('func f(p: (u32, u32)) -> u32 {\n  if let q = p { return q.0 }\n  return 0\n}')).toEqual(['if let requires an optional expression or bounds-checked index'])
+    expect(errs('func f(i: u32) -> bool => i == none')).toEqual(["'==' cannot be applied to u32 and none: u32 is no optional, and is never none"])
+    // An index that is never checked is not one to check, nor its address
+    for (const value of ['p[1]', '&p[1]']) expect(errs(`func f(p: [*]u32) {\n  if let q = ${value} { }\n}`)).toEqual(['if let has nothing to check here: [*]u32 has no length, so its index is never checked — index it directly'])
+  })
+
+  test('a plain pointer or slice is taken wherever it comes from, and only what runs is computed', async () => {
+    const run = async (text: string) => {
+      const source = `export memory
+data buf = [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+global calls: u32 = 0
+func next() -> *u8 { calls += 1  return &buf[1] }
+func more() -> []u8 { calls += 1  return buf[..2] }
+func spare() -> *u8 { calls += 10  return &buf[2] }
+export func f(i: u32, n: u32#13) -> u32 {\n  ${text}\n}`
+      const { instance } = await WebAssembly.instantiate(await wasmOfSource(source) as BufferSource) as unknown as WebAssembly.WebAssemblyInstantiatedSource
+      return (instance.exports.f as (i: number, n: number) => number)(3, 4)
+    }
+    const guard = 'return 0 when i >= n\n'
+    expect(await run(`${guard}let t = (&buf[i], n)\nif let p = t.0 { return p.* }\nreturn 99`)).toBe(4)
+    expect(await run(`${guard}let (p, m) = (&buf[i], n)\nif let q = p { return q.* }\nreturn 99`)).toBe(4)
+    expect(await run(`${guard}let p = if n > 3 { &buf[i] } else { &buf[0] }\nif let q = p { return q.* }\nreturn 99`)).toBe(4)
+    expect(await run('return 0 when i > n\nlet t = (buf[..i], n)\nreturn (t.0 ?? "").len')).toBe(3)
+    expect(await run('let p: *u8 = &buf[3]\nif let q = p { return q.* } else { return 7 }')).toBe(4)
+    expect(await run('if i > 90 { return 1 } elif let q = next() { return q.* + calls } else { return 9 }')).toBe(3)
+    expect(await run('let q = next() ?? spare()\nreturn q.* + calls')).toBe(3)
+    expect(await run('if next() == none { return 50 }\nreturn calls')).toBe(1)
+    expect(await run('let b = none != more()\nreturn if b { calls } else { 99 }')).toBe(1)
+    expect(errs('func f(p: *u32) -> u32 => (p ?? "ab").*').length).toBe(1)
+    const fold = (c: string) => watOfSource(`data b = [1:u8]\nexport func f(p: *u8) -> bool => ${c}`)
+    expect(fold('p == none')).toBe(fold('false'))
+    expect(fold('p != none')).toBe(fold('true'))
   })
 })
 

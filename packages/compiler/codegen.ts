@@ -1718,6 +1718,11 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   if ((op === '==' || op === '!=') && (noneLeft || isNoneLiteral(expr.right))) {
     const type = valueType(noneLeft ? expr.right : expr.left, ctx)
     if (!type) throw new Error(`Missing type for a comparison with none at offset ${expr.span.start}`)
+    if (!RT.isOptional(type)) {
+      const value = discardedExprToWat(noneLeft ? expr.right : expr.left, ctx)
+      const answer = `(i32.const ${op === '!=' ? 1 : 0})`
+      return isDroppable(noneLeft ? right : left) ? answer : `${value}\n${answer}`
+    }
     const present = presentToWat(type, noneLeft ? right : left)
     return op === '!=' ? present : `(i32.eqz ${present})`
   }
@@ -3523,8 +3528,8 @@ function holdsOptionals(expr: AST.IndexExpr, ctx: CodegenContext): boolean {
 }
 
 // Whether what `if let` or `??` is given always has a value: it is no
-// optional, and is not an index still to be checked. An index, the address of
-// an element and a range proven when the program is compiled are so.
+// optional, and is not an index still to be checked. A plain pointer or slice
+// and an element at a proven index are so.
 function alwaysPresent(expr: AST.Expr, ctx: CodegenContext): boolean {
   const type = lookupExprType(expr, ctx)
   if (!type || RT.isOptional(type)) return false
@@ -3545,8 +3550,9 @@ function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
   if (alwaysPresent(expr.expr, ctx)) return exprToWat(expr.expr, ctx)
 
   // Check if this is a bounds-checked index expression
-  if (expr.expr.kind === 'IndexExpr' && !holdsOptionals(expr.expr, ctx)) {
-    return coalesceIndexToWat(expr.expr, elemType, fallbackVal, resultStr, scratchId(expr.span.start), ctx)
+  const index = ungroup(expr.expr)
+  if (index.kind === 'IndexExpr' && !holdsOptionals(index, ctx)) {
+    return coalesceIndexToWat(index, elemType, fallbackVal, resultStr, scratchId(expr.span.start), ctx)
   }
 
   // A range tested where it is read is the range where it has a value, as
@@ -3682,8 +3688,8 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
   }
 
   // Index expression: bounds check
-  if (arm.condition.kind === 'IndexExpr' && !holdsOptionals(arm.condition, ctx)) {
-    const indexExpr = arm.condition
+  const indexExpr = ungroup(arm.condition)
+  if (indexExpr.kind === 'IndexExpr' && !holdsOptionals(indexExpr, ctx)) {
     const uid = scratchId(arm.span.start)
     const idxLocal = `__iflet_idx_${uid}`
     const ptrLocal = `__iflet_ptr_${uid}`
@@ -5769,7 +5775,7 @@ function collectLocals(
     ctx.bindings ??= new Map()
     ctx.bindings.set(arm, claimLocals(ctx, arm.pattern.name, elemType, locals, true, 'if let '))
     const uid = scratchId(arm.span.start)
-    if (arm.condition.kind === 'IndexExpr') {
+    if (ungroup(arm.condition).kind === 'IndexExpr') {
       // Temporary locals for bounds checking
       locals.push({ name: `__iflet_idx_${uid}`, type: 'i32' })
       ctx.locals.set(`__iflet_idx_${uid}`, [`__iflet_idx_${uid}`])
@@ -5816,12 +5822,12 @@ function collectLocals(
     }
     if (expr.kind === 'CoalesceExpr') {
       const uid = scratchId(expr.span.start)
-      if (expr.expr.kind === 'IndexExpr') {
+      if (ungroup(expr.expr).kind === 'IndexExpr') {
         locals.push({ name: `__coal_idx_${uid}`, type: 'i32' })
       }
       locals.push({ name: `__coal_ptr_${uid}`, type: 'i32' })
       locals.push({ name: `__coal_len_${uid}`, type: 'i32' })
-      if (expr.expr.kind === 'IndexExpr') {
+      if (ungroup(expr.expr).kind === 'IndexExpr') {
         ctx.locals.set(`__coal_idx_${uid}`, [`__coal_idx_${uid}`])
       }
       ctx.locals.set(`__coal_ptr_${uid}`, [`__coal_ptr_${uid}`])
