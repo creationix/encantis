@@ -923,6 +923,30 @@ test('a file imported through a link is the module it links to', async () => {
   }
 })
 
+// A misspelt flag was left out without a word, and the build was not the one
+// asked for
+test('a flag there is none of is refused, with the nearest one', async () => {
+  const files = { 'a.ents': 'export func f() -> u32 => 1\n' }
+  for (const [flag, hint, command] of [
+    ['--source-maps', 'did you mean --source-map?', 'wasm'],
+    ['--source-map=x', 'did you mean --source-map?', 'wasm'],
+    ['--relase', 'did you mean --release?', 'wasm'],
+    ['--checks=bounds', 'did you mean --checks bounds?', 'lib'],
+    ['--chekc', 'did you mean --check?', 'fmt'],
+    ['-x', 'encantis --help lists them', 'check'],
+    ['--nothing-like-it', 'encantis --help lists them', 'test'],
+  ]) {
+    for (const args of [['a.ents', flag], [flag, 'a.ents']]) {
+      const run = await inDir(files, command, ...args)
+      expect(run).toEqual({ exitCode: 1, stdout: '', stderr: `Error: there is no flag ${flag}: ${hint}\n` })
+    }
+  }
+  expect((await inDir(files, 'fmt', '--check', 'a.ents')).exitCode).toBe(0)
+  // What follows run's file is the program's
+  const ran = await inDir({ 'r.ents': 'export memory\nexport "_start" func main() {}\n' }, 'run', 'r.ents', '--source-maps')
+  expect(ran).toEqual({ exitCode: 0, stdout: '', stderr: '' })
+}, 60_000)
+
 // A test that traps says why (#62)
 test('a test that traps prints the trap', async () => {
   const run = await inDir({ 't.ents': 'export func g(a: i32) -> i32 {\n  let z = 0\n  return a / z\n}\n\ntest "t" { assert g(1) == 0 }\n' }, 'test', 't.ents', '--json')

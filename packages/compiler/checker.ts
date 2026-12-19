@@ -16461,7 +16461,7 @@ export function instanceNodes(of: AST.FuncDecl, decl: AST.FuncDecl): Map<object,
   return copies
 }
 
-function editDistance(a: string, b: string): number {
+export function editDistance(a: string, b: string): number {
   if (a.length === 0) return b.length
   if (b.length === 0) return a.length
   const dp = Array.from({ length: a.length + 1 }, (_, i) =>
