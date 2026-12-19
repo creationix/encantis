@@ -5184,7 +5184,7 @@ describe('integer constants stay integers', () => {
     expect(typecheck(parse('func f() -> f64 => (7 % 4) / 2').module!, { source: 'func f() -> f64 => (7 % 4) / 2' }).errors.map((e) => e.message)).toEqual(["integer literal at f64: floats have no '%', so write the value as a float"])
     expect(typecheck(parse('func f() -> f64 => 0x10 / 2').module!, { source: 'func f() -> f64 => 0x10 / 2' }).errors.map((e) => e.message)).toEqual(["integer literal at f64: write the literals it is made of as floats, whose '/' keeps the fraction"])
     expect(errs('func f() -> f32 => 16777216 + 1')).toEqual(['integer literal at f32: write the literals it is made of as floats'])
-    expect(errs('func f() -> f32 => 1.0 * (8388608 * 4)')).toEqual(['integer and float literals do not mix: write 33554432.0'])
+    expect(errs('func f() -> f32 => 1.0 * (8388608 * 4)')).toEqual(['integer and float literals do not mix: write the literals it is made of as floats'])
     expect(errs('func f() -> f64 => 1 / 0')).toEqual(["integer '/' by zero: it always traps"])
   })
 })

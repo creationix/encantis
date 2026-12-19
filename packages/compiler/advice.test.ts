@@ -351,6 +351,15 @@ describe('a constant that is no value of a type parameter (#570)', () => {
     await same(prelude, pairs)
   })
 
+  test('a constant beside a float is written out only where it is a literal', () => {
+    const said = (code: string) => messages(`func hit() -> bool => true\nfunc f() -> f64 => ${code}`)
+    for (const [code, write] of [
+      ['1.5 + 1', 'write 1.0'], ['1.5 + (1)', 'write 1.0'], ['if hit() { 1 } else { 1.5 }', 'write 1.0'],
+      ['(if hit() { 1 } else { 1 }) + 1.5', 'write the literals it is made of as floats'], ['7 / 2 + 1.5', "write the literals it is made of as floats, whose '/' keeps the fraction"],
+      ['7 % 4 + 1.5', "floats have no '%', so write the value as a float"],
+    ]) expect({ code, said: said(code) }).toEqual({ code, said: [`integer and float literals do not mix: ${write}`] })
+  })
+
   test('a literal no type of the class holds gets the rule', () => {
     for (const code of ['1 << 128', '340282366920938463463374607431768211456']) {
       expect(messages(`func f(comptime T: float) -> T => ${code}`)).toEqual(['340282366920938463463374607431768211456 is not a value of every type T: float may be, such as f32'])

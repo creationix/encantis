@@ -8326,7 +8326,8 @@ class CheckContext {
   private mixedLiterals(types: LiteralType[], sites: (AST.Expr | null | undefined)[]): boolean {
     const i = types.findIndex(t => t.kind === 'comptime_int' && t.values.length)
     if (i < 0 || !types.some(t => t.kind === 'comptime_float')) return false
-    this.error(sites[i]?.span.start ?? 0, `integer and float literals do not mix: write ${types[i].values[0]}.0`)
+    const site = sites[i]
+    this.error(site?.span.start ?? 0, `integer and float literals do not mix: ${site ? asFloats(site, types[i]) : `write ${types[i].values[0]}.0`}`)
     return true
   }
 
@@ -9161,14 +9162,7 @@ class CheckContext {
   private integerLiteralAt(expr: AST.Expr, from: LiteralType, expected: ResolvedType): string {
     const at = `integer literal at ${expected.kind === 'param' ? 'the type parameter ' : ''}${typeToString(expected)}`
     if (!floatsHold(from, expected)) return `${at}: the type holds no number that large`
-    // Only a literal is written out: the value of an expression in its place
-    // would leave out what else the expression does, and 7 / 2 is 3 of
-    // integers and 3.5 of floats
-    if (ungrouped(expr).kind === 'LiteralExpr') return `${at}: write ${from.values[0]}.0`
-    const operators = operatorsOf(expr)
-    const integers = operators.find((op) => !['+', '-', '*', '/'].includes(op))
-    if (integers) return `${at}: floats have no '${integers}', so write the value as a float`
-    return `${at}: write the literals it is made of as floats${operators.includes('/') ? ", whose '/' keeps the fraction" : ''}`
+    return `${at}: ${asFloats(expr, from)}`
   }
 
   // What a constant is told where it is no value of some type a type
@@ -14517,6 +14511,17 @@ function operatorsOf(grouped: AST.Expr): string[] {
     })
     default: return []
   }
+}
+
+// How an integer constant is written as a float. Only a literal is written
+// out: the value of an expression in its place would leave out what else the
+// expression does, and 7 / 2 is 3 of integers and 3.5 of floats.
+function asFloats(expr: AST.Expr, constant: LiteralType): string {
+  if (ungrouped(expr).kind === 'LiteralExpr') return `write ${constant.values[0]}.0`
+  const operators = operatorsOf(expr)
+  const integers = operators.find((op) => !['+', '-', '*', '/'].includes(op))
+  if (integers) return `floats have no '${integers}', so write the value as a float`
+  return `write the literals it is made of as floats${operators.includes('/') ? ", whose '/' keeps the fraction" : ''}`
 }
 
 // A number, a type parameter or a pointer to one, with no number of its own
