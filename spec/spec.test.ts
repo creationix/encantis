@@ -180,6 +180,7 @@ for (const [file, declaration, assertion] of [
 const specs = [
   ...specFiles.map(file => ({ name: file, path: join(dir, file), regionsOnly: false })),
   { name: 'docs/encantis.md', path: join(dir, '../docs/encantis.md'), regionsOnly: true },
+  { name: 'docs/agent-guide.md', path: join(dir, '../docs/agent-guide.md'), regionsOnly: true },
   ...[...(await pages('learn')), ...(await pages('devlog'))].map(name => ({ name, path: join(dir, '..', name), regionsOnly: true })),
 ]
 

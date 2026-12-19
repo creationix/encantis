@@ -1,0 +1,157 @@
+// A greedy mesher. It turns a chunk of 16×16×16 blocks into the quads that
+// cover it: a face between a block and air is drawn, and faces of one kind
+// that lie beside each other in a layer become one quad.
+//
+// The chunk is an array of arrays of arrays, so each coordinate is an index of
+// its own, with no arithmetic. block_at has the one check that a place is in the
+// chunk, and a neighbour outside it is air.
+
+export memory
+
+def size = 16
+def back = 0xffffffff:u32    // one step back: x + back is x - 1, and at 0 it wraps past every edge
+
+type Pos = (x: u32, y: u32, z: u32)
+type Vertex = (x: u8, y: u8, z: u8, kind: u8)
+
+// The six ways a face looks. A layer of faces runs along u and v, at a depth
+// along the third axis, and front is the step from a block to the one its face
+// looks at. u, v and the way it looks are right-handed, so a quad's corners go
+// counterclockwise, seen from outside.
+type Side = (u: Pos, v: Pos, axis: Pos, front: u32)
+data sides: *[6]Side = [
+  (u: (0, 1, 0), v: (0, 0, 1), axis: (1, 0, 0), front: 1),
+  (u: (0, 0, 1), v: (0, 1, 0), axis: (1, 0, 0), front: back),
+  (u: (0, 0, 1), v: (1, 0, 0), axis: (0, 1, 0), front: 1),
+  (u: (1, 0, 0), v: (0, 0, 1), axis: (0, 1, 0), front: back),
+  (u: (1, 0, 0), v: (0, 1, 0), axis: (0, 0, 1), front: 1),
+  (u: (0, 1, 0), v: (1, 0, 0), axis: (0, 0, 1), front: back)
+]
+
+// The kind of each block, 0 for air. The host writes it, then calls mesh.
+data blocks = mut [[[0:u8; size]; size]; size]    // [z][y][x]
+
+// The faces of a layer that no quad covers yet, each the kind of its block.
+data faces = mut [[0:u8; size]; size]             // [v][u]
+
+// Each line of blocks has 16 faces at most (every second block), and 3 × 16 ×
+// 16 lines cross the chunk.
+data quads = mut [[(0, 0, 0, 0):Vertex; 4]; size * size * size * 3]
+global quad_count: u32 = 0
+
+export func blocks_ptr() -> u32 => blocks as u32
+export func quads_ptr() -> u32 => quads as u32
+
+// The block at p, or air outside the chunk.
+func block_at(p: Pos) -> u8 {
+  return 0 when p.x >= size || p.y >= size || p.z >= size
+  return blocks[p.z][p.y][p.x]
+}
+
+func plus(a: Pos, b: Pos) -> Pos => (a.x + b.x, a.y + b.y, a.z + b.z)
+func times(a: Pos, n: u32) -> Pos => (a.x * n, a.y * n, a.z * n)
+
+func place(side: *Side, depth: u32, u: u32, v: u32) -> Pos {
+  return side.axis.times(depth).plus(side.u.times(u)).plus(side.v.times(v))
+}
+
+// Fills faces with the faces of a layer that look at air.
+func find_faces(side: *Side, depth: u32) {
+  for v in size {
+    for u in size {
+      let next = block_at(side.place(depth + side.front, u, v))
+      faces[v][u] = if next == 0 { block_at(side.place(depth, u, v)) } else { 0 }
+    }
+  }
+}
+
+// Covers the faces of a layer with quads, each as wide as faces of one kind
+// allow, and then as tall.
+func cover_faces(side: *Side, depth: u32) {
+  for v in size {
+    for u in size {
+      let kind = faces[v][u]
+      continue when kind == 0
+
+      let right = u + 1
+      while right < size && faces[v][right] == kind { right += 1 }
+
+      let top = v + 1
+      loop rows {
+        break when top >= size
+        for face in faces[top][u..right] ?? [] { break rows when face != kind }
+        faces[top][u..right] = 0
+        top += 1
+      }
+      faces[v][u..right] = 0
+
+      func corner(a: u32, b: u32) -> Vertex {
+        // A face that looks ahead is on the far side of its block.
+        let p = side.place(depth + (side.front == 1) as u32, a, b)
+        return (p.x as u8, p.y as u8, p.z as u8, kind)
+      }
+      let n = quad_count
+      assert n < quads.len
+      quads[n] = [corner(u, v), corner(right, v), corner(right, top), corner(u, top)]
+      quad_count = n + 1
+    }
+  }
+}
+
+// Meshes the chunk, and returns how many quads there are at quads_ptr().
+export func mesh() -> u32 {
+  quad_count = 0
+  for &side in sides {
+    for depth in size {
+      side.find_faces(depth)
+      side.cover_faces(depth)
+    }
+  }
+  return quad_count
+}
+
+func fill(kind: u8) { blocks.u8[..] = kind }    // the whole chunk as its bytes: one memory.fill
+
+test "air has no quads" {
+  fill(0)
+  assert mesh() == 0
+}
+
+test "a block at the edge of the chunk shows all its faces" {
+  fill(0)
+  blocks[0][0][0] = 7
+  assert mesh() == 6
+  let (a, b, c, d) = (quads[0][0], quads[0][1], quads[0][2], quads[0][3])
+  assert a.kind == 7 && a.x == 1 && b.x == 1 && c.x == 1 && d.x == 1
+  assert a.y == 0 && b.y == 1 && c.y == 1 && d.y == 0    // counterclockwise, from outside
+  assert a.z == 0 && b.z == 0 && c.z == 1 && d.z == 1
+  assert quads[1][0].x == 0                              // the face that looks back
+}
+
+test "a full chunk is six quads" {
+  fill(1)
+  assert mesh() == 6
+  let far = quads[0][2]
+  assert far.x == size && far.y == size && far.z == size
+}
+
+test "only faces of one kind merge" {
+  fill(1)
+  for &layer in blocks { layer[0][..] = 2 }
+  assert mesh() == 10    // the top, the bottom, and four sides of two kinds
+}
+
+test "a layer is cut into rectangles" {
+  fill(0)
+  blocks[0][0][0] = 1
+  blocks[0][0][1] = 1
+  blocks[0][1][0] = 1
+  // An L: two quads in front and behind, two steps right and up, and a side
+  // left and below.
+  assert mesh() == 4 + 4 + 2
+}
+
+test "the mesh of the worst chunk fits" {
+  for z in size { for y in size { for x in size { blocks[z][y][x] = (x + y + z) % 2 } } }
+  assert mesh() == quads.len
+}

@@ -25,6 +25,7 @@
   "examples/crypto/xxh32/xxh32.ents": "4c753c5e13cf2fc426727514d476b069c5779fbcfe84f4619d237140e21e0b44",
   "examples/crypto/xxh64/xxh64.ents": "78b385588527671fca0fa3e55c919bd13df6f8dca0c7c06a33b0afaeedc76da6",
   "examples/data/crit-bit/crit-bit.ents": "d610ec5a55e6800b294a81d20aa9b9d387c25f68ea39cfdbce31e5fe9efe5c43",
+  "examples/data/mesher/mesher.ents": "59d46793b3af8e627dbc0c1cee58691ca74a19acd6ab7df85ae471bfc6a9b7a1",
   "examples/data/ringbuf/ringbuf.ents": "0f08fdaff382ff940eba00a1dc80e52aeac5beaeaa85925c3ab545ce27b55dd6",
   "examples/data/trie/trie.ents": "4b7ff54c01ee7101506fd73a885d302bf478ffb2a0397780a8c93e5632e9bc99",
   "examples/generics/lengths.ents": "11719b3ab8f0c4b8d83ae5204ae7a86db90f9d1234031835865f713f95c90355",
