@@ -1383,9 +1383,26 @@ function loadAt(type: ResolvedType, addr: () => string, offset: number, ctx: Cod
 
 // Where each field of a struct lies in memory, from the struct's start
 function fieldOffsets(u: RT.TupleRT): number[] {
-  const layout = RT.structLayout(u)
+  const layout = layoutOf(u)
   if (!layout) throw new Error(`${RT.typeToString(u)} has no fixed size in memory`)
   return layout.offsets
+}
+
+// A struct's layout, worked out once for each struct
+const layouts = new WeakMap<RT.TupleRT, RT.StructLayout | null>()
+
+function layoutOf(u: RT.TupleRT): RT.StructLayout | null {
+  let layout = layouts.get(u)
+  if (layout === undefined) layouts.set(u, (layout = RT.structLayout(u)))
+  return layout
+}
+
+// Where a field, by its name or its place, lies in memory from the start of
+// what has it
+function fieldOffset(t: ResolvedType, field: string | number): number | null {
+  const u = unwrap(t)
+  if (u.kind !== 'tuple') return RT.fieldByteOffset(u, field)
+  return layoutOf(u)?.offsets[typeof field === 'number' ? field : RT.fieldIndex(u.fields, field)] ?? null
 }
 
 // An enum in memory: its tag's load, then one if for each payload variant in
@@ -1977,7 +1994,7 @@ function cellStores(expr: AST.Expr, type: ResolvedType, at: number, ctx: Codegen
   for (const [k, element] of literal.elements.entries()) {
     const value = argValue(element)
     if (!value || !isRuntimeField(value, ctx)) continue
-    const i = element.name ? u.fields.findIndex((f) => f.name === element.name) : k
+    const i = element.name ? RT.fieldIndex(u.fields, element.name) : k
     if (i < 0) return null
     const field = u.fields[i].type
     stores.push(partStores(value, field, at + offsets[i], ctx))
@@ -2685,12 +2702,30 @@ function memberOf(expr: AST.Expr, ctx: CodegenContext): { object: AST.Expr; valu
     return { object, values: () => ({ start: member.name === 'ptr' ? 0 : 1, count: 1 }) }
   }
   if (u.kind !== 'tuple' || (member.kind !== 'field' && member.kind !== 'index')) return null
-  const index = member.kind === 'index' ? member.value : u.fields.findIndex((f) => f.name === member.name)
+  const index = member.kind === 'index' ? member.value : RT.fieldIndex(u.fields, member.name)
   if (index < 0 || index >= u.fields.length) return null
   return {
     object,
-    values: () => ({ start: u.fields.slice(0, index).reduce((n, f) => n + width(f.type), 0), count: width(u.fields[index].type) }),
+    values: () => ({ start: fieldStarts(u.fields)[index], count: width(u.fields[index].type) }),
   }
+}
+
+// Where the wasm values of each field of a struct or tuple start among its
+// own, worked out once for its fields
+const startsOf = new WeakMap<readonly RT.ResolvedField[], number[]>()
+
+function fieldStarts(fields: readonly RT.ResolvedField[]): number[] {
+  let starts = startsOf.get(fields)
+  if (!starts) {
+    let at = 0
+    starts = fields.map((f) => {
+      const start = at
+      at += typeToWasm(f.type).length
+      return start
+    })
+    startsOf.set(fields, starts)
+  }
+  return starts
 }
 
 interface Registers {
@@ -2790,12 +2825,15 @@ function setRegisters(regs: Registers, value: string): string {
   const parts = trySplitMultiValue(value, names.length)
   // A read is a get, a tee or a set of the register (a later part that sets
   // one would see its value replaced), the name a whole token: the
-  // same name elsewhere, such as a label's (br $p_x), is no read.
-  const scope = regs.global ? 'global' : 'local'
-  const reads = (part: string, name: string) =>
-    ['get', 'tee', 'set'].some((op) => part.split(`(${scope}.${op} $${name}`).slice(1).some((after) => /^[\s)]/.test(after))) ||
-    (regs.global && /\((?:call|call_indirect)\b/.test(part))
-  if (parts && !parts.some((part, i) => names.slice(0, i).some((name) => reads(part, name)))) {
+  // same name elsewhere, such as a label's (br $p_x), is no read. A call may
+  // read any global. Each part is gone through once and the names it reads
+  // are looked up, so the time is linear in the parts.
+  const order = new Map(names.map((name, i) => [name, i]))
+  const access = regs.global ? /\(global\.(?:get|tee|set) \$([^\s()]+)(?=[\s)])/g : /\(local\.(?:get|tee|set) \$([^\s()]+)(?=[\s)])/g
+  const readsEarlier = (part: string, i: number) =>
+    (regs.global && i > 0 && /\((?:call|call_indirect)\b/.test(part)) ||
+    [...part.matchAll(access)].some(([, name]) => (order.get(name) ?? i) < i)
+  if (parts && !parts.some(readsEarlier)) {
     return names.map((n, i) => `(${set} $${n} ${parts[i]})`).join('\n')
   }
   return [value, ...[...names].reverse().map((n) => `(${set} $${n})`)].join('\n')
@@ -2862,10 +2900,10 @@ function memoryPlace(expr: AST.Expr, ctx: CodegenContext): MemoryPlace | null {
   if (member.kind !== 'field' && member.kind !== 'index') return null
   const field = member.kind === 'field' ? member.name : member.value
   if (u.kind === 'pointer') {
-    const offset = RT.fieldByteOffset(u.pointee, field)
+    const offset = fieldOffset(u.pointee, field)
     return offset === null ? null : { base: () => exprToWat(object, ctx), offset }
   }
-  const offset = RT.fieldByteOffset(u, field)
+  const offset = fieldOffset(u, field)
   const struct = offset === null ? null : memoryPlace(object, ctx)
   return struct && offset !== null ? { base: struct.base, offset: struct.offset + offset } : null
 }
@@ -3896,15 +3934,20 @@ function tupleToWat(expr: AST.TupleExpr, ctx: CodegenContext): string {
 // set before an element written after it runs. An order that needs no wait is
 // the same instructions as the elements written in the fields' order.
 function inFieldOrder(expr: AST.TupleExpr, parts: string[], order: number[], ctx: CodegenContext): string {
-  const free = parts.map((wat, i) =>
-    isDroppable(wat) && !readsGlobal(wat) && !parts.some((other, j) => j !== i && setsLocalOf(other, wat)))
+  // (what has no effects sets no local: one that is set, another element sets)
+  const set = new Set(parts.flatMap((wat) => [...wat.matchAll(/\(local\.(?:set|tee) (\$[^\s()]+)/g)].map(([, name]) => name)))
+  const free = parts.map((wat) =>
+    isDroppable(wat) && !readsGlobal(wat) && ![...wat.matchAll(/\(local\.get (\$[^\s()]+)/g)].some(([, name]) => set.has(name)))
   const waiting = new Map<number, string[]>()
   const computed = new Set<number>()
   const out: string[] = []
+  // Every element before this one is free or computed
+  let reached = 0
   for (const element of order) {
     // The elements written before this one that are not free go first, in
     // the order written, each into scratch locals of its own.
-    for (let earlier = 0; earlier < element && !free[element]; earlier++) {
+    for (; reached < element && !free[element]; reached++) {
+      const earlier = reached
       if (free[earlier] || computed.has(earlier)) continue
       const value = argValue(expr.elements[earlier])
       const type = value && valueType(value, ctx)
@@ -4361,7 +4404,7 @@ function patternBindingsToWat(pattern: AST.LetPattern, e: RT.EnumRT, regs: strin
       if (part.pattern.kind === 'binding') bind(position, part.pattern.span.start)
       return
     }
-    const j = fields.findIndex((f) => f.name === part.field)
+    const j = RT.fieldIndex(fields, part.field)
     if (part.kind === 'namedShort') bind(j, part.span.start)
     else if (part.pattern.kind === 'binding') bind(j, part.pattern.span.start)
   })
@@ -4533,7 +4576,7 @@ function tuplePatternSets(
   const partFor = new Map<number, AST.Pattern>()
   pattern.elements.forEach((elem, position) => {
     if (elem.kind === 'named') {
-      const index = tupleType.fields.findIndex((f) => f.name === elem.field)
+      const index = RT.fieldIndex(tupleType.fields, elem.field)
       if (index >= 0) partFor.set(index, { kind: 'IdentPattern', name: elem.binding ?? elem.field, span: { ...elem.span, start: namedPartAt(elem) } })
     } else {
       partFor.set(position, elem.pattern)
@@ -5658,7 +5701,9 @@ function collectLocals(
   // and after the loop the name can be a `let`'s or another loop's.
   function declare(stmt: AST.LetStmt | AST.ForStmt, name: string, names: string[]) {
     ctx.declared ??= new Map()
-    ctx.declared.set(stmt, [...(ctx.declared.get(stmt) ?? []), [name, names]])
+    const declared = ctx.declared.get(stmt)
+    if (declared) declared.push([name, names])
+    else ctx.declared.set(stmt, [[name, names]])
     if (stmt.kind === 'LetStmt') ctx.locals.set(name, names)
   }
 
@@ -5668,7 +5713,7 @@ function collectLocals(
     for (const [position, elem] of pattern.elements.entries()) {
       // Named elements find their field by name, positional ones by position.
       const field = elem.kind === 'named'
-        ? tupleType.fields.find((f) => f.name === elem.field)
+        ? RT.fieldNamed(tupleType.fields, elem.field)
         : tupleType.fields[position]
       if (!field) continue
       if (elem.kind === 'positional' && elem.pattern.kind === 'TuplePattern') {

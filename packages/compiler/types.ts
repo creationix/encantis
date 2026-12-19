@@ -1440,6 +1440,26 @@ export function isFloatIntConversion(from: PrimitiveName, to: PrimitiveName): bo
   return (fromIsFloat && toIsInt) || (fromIsInt && toIsFloat)
 }
 
+// The place of the field of a name among a struct's fields, -1 where none
+// has it. The names of a struct of many fields are indexed once: to use each
+// of its fields takes time linear in their count.
+const fieldPlaces = new WeakMap<readonly ResolvedField[], Map<string | null, number>>()
+
+export function fieldIndex(fields: readonly ResolvedField[], name: string): number {
+  if (fields.length <= 16) return fields.findIndex((f) => f.name === name)
+  let places = fieldPlaces.get(fields)
+  if (!places) {
+    places = new Map()
+    for (const [i, f] of fields.entries()) if (!places.has(f.name)) places.set(f.name, i)
+    fieldPlaces.set(fields, places)
+  }
+  return places.get(name) ?? -1
+}
+
+export function fieldNamed(fields: readonly ResolvedField[], name: string): ResolvedField | undefined {
+  return fields[fieldIndex(fields, name)]
+}
+
 // Get byte offset of a field within a compound type stored in memory. A field
 // is found by name, or by position for a number (t.0, t.1).
 export function fieldByteOffset(t: ResolvedType, field: string | number): number | null {
@@ -1450,7 +1470,7 @@ export function fieldByteOffset(t: ResolvedType, field: string | number): number
     return null
   }
   if (u.kind === 'tuple') {
-    const i = typeof field === 'number' ? (field < u.fields.length ? field : -1) : u.fields.findIndex((f) => f.name === field)
+    const i = typeof field === 'number' ? (field < u.fields.length ? field : -1) : fieldIndex(u.fields, field)
     if (i < 0) return null
     return structLayout(u)?.offsets[i] ?? null
   }
