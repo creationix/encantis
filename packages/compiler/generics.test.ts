@@ -414,7 +414,9 @@ export func d(c: bool, p: Pt, q: Pt) -> Pt => pick((q: i32, r: i32), c, p, q)`
   })
 
   test('a register array needs an address to supply a slice', () => {
-    expect(errorsOf(`${COUNT}func f() -> u32 => count([3:u32, 5, 5], 5)`)).toEqual([
+    // A typed element decides the others' type; a typed constant would fit
+    // the i32 by its value, so the element is a variable
+    expect(errorsOf(`${COUNT}func f(a: u32) -> u32 => count([a, 5, 5], 5)`)).toEqual([
       "argument 1: cannot assign u32 to i32",
     ])
     expect(instancesOf(`${COUNT}export func f() -> u32 => count(u32, &[3, 5, 5], 5)`)).toEqual(['count<u32>'])
