@@ -58,6 +58,7 @@ import {
   granted,
   integerBounds,
   maybeSlices,
+  sizeOfElement,
   sameLength,
   elementSize,
   MAX_PARAM_REGISTERS,
@@ -3659,6 +3660,16 @@ class CheckContext {
   // an address of data and what is worked out from one too (3.3).
   private storedValue(expr: AST.Expr): StoredValue | null {
     return this.evaluated(expr, true)
+  }
+
+  // The bytes of a value of a type that is viewed: of a type parameter's, a
+  // sample, as sizeof is in the declaration check (checkGenericBody), where
+  // every type of its class has a size
+  private readonly bytesOf = (type: ResolvedType): number | null => {
+    const bytes = byteSize(type)
+    if (bytes !== null || !holdsParam(type)) return bytes
+    sampling.used = true
+    return byteSize(withParamsAs(type, (param) => (param.class ? sampleType(sampling.size) : param)))
   }
 
   private evaluated(expr: AST.Expr, stored: boolean): StoredValue | null {
@@ -8638,14 +8649,15 @@ class CheckContext {
           this.error(args[0].value.span.start, `the size of ${shown} is not known here: declare it above the type that measures it`)
           return RECOVERY
         }
-        if (!viewable(as) || !elementSize(as)) {
+        if (!viewable(as) || !sizeOfElement(this.bytesOf(as))) {
           this.error(args[0].value.span.start, `cannot view memory as ${shown}: only numbers, and structs, tuples and arrays of them, have a byte for every bit pattern`)
           return RECOVERY
         }
-        const viewed = viewOf(source, as)
+        const viewed = viewOf(source, as, this.bytesOf)
         if (!viewed) {
           const u = unwrap(source)
-          const fix = framedArray(source) ? ': a terminated array has no length to view; make it a slice first, cstr(z)' : isOptional(source) ? ": it may be none — resolve it with 'if let' or '??' first" : u.kind === 'pointer' || u.kind === 'slice' ? '' : ': view reads memory through a pointer or a slice'
+          const sizeless = sizelessParam(source)
+          const fix = sizeless ? `: ${sizeless}` : framedArray(source) ? ': a terminated array has no length to view; make it a slice first, cstr(z)' : isOptional(source) ? ": it may be none — resolve it with 'if let' or '??' first" : u.kind === 'pointer' || u.kind === 'slice' ? '' : ': view reads memory through a pointer or a slice'
           this.error(args[1].value.span.start, `cannot view ${typeToString(source)} as ${shown}${fix}`)
           return RECOVERY
         }
@@ -10227,13 +10239,12 @@ class CheckContext {
         // a type every bit pattern of which is a value is viewed: not a
         // bool.
         const punType = this.resolveType(expr.member.type)
-        const size = elementSize(punType)
-        if (!viewable(punType) || !size) {
+        if (!viewable(punType) || !sizeOfElement(this.bytesOf(punType))) {
           this.error(expr.span.start, `.${typeToString(punType)} is no view: a ${typeToString(punType)} has bit patterns that are no ${typeToString(punType)}; read the bytes, .u8, and compare them (b != 0)`)
           return RECOVERY
         }
         // (a fixed array in memory is viewed where it lies, p.a.u8)
-        const viewed = viewOf(this.reachInPlace(expr.object, objType), punType)
+        const viewed = viewOf(this.reachInPlace(expr.object, objType), punType, this.bytesOf)
         if (viewed) return viewed
         if (unwrappedType.kind === 'pointer' && framedArray(unwrappedType)) {
           this.error(expr.span.start, `cannot view ${typeToString(objType)}: a terminated array has no length to view; make it a slice first, cstr(z)`)
@@ -10242,7 +10253,7 @@ class CheckContext {
 
         // Memory of what has no size (a function) is no bytes to view
         if (unwrappedType.kind === 'slice' || unwrappedType.kind === 'pointer') {
-          this.error(expr.span.start, `cannot view ${typeToString(objType)}: its elements have no size in memory`)
+          this.error(expr.span.start, `cannot view ${typeToString(objType)}: ${sizelessParam(objType) ?? 'its elements have no size in memory'}`)
           return RECOVERY
         }
         // A value in registers, a number or an array held by value, has no
@@ -15073,6 +15084,15 @@ function plainTarget(type: ResolvedType): boolean {
 // The types that the place of a constant with none written takes: any, an
 // integer's of 32 bits (an index, a count), or what a cast to `to` converts
 type TypesTaken = 'any' | '32 bits' | { cast: AST.CastExpr; to: ResolvedType }
+
+// What to say of a pointer or slice to memory of no known size for a type
+// parameter in it, which is of no class: it may be a function
+function sizelessParam(type: ResolvedType): string | null {
+  const t = unwrap(type)
+  const memory = t.kind === 'pointer' ? t.pointee : t.kind === 'slice' ? t.element : t
+  const param = heldIn(memory, (t): t is ParamRT => t.kind === 'param' && !t.class)
+  return param && `${param.name} may be a function, which has no size in memory: give it a class, as in comptime ${param.name}: eq`
+}
 
 // Whether a type holds a type parameter, a generic's checked once (8.3)
 function holdsParam(type: ResolvedType): boolean {
