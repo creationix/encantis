@@ -164,7 +164,7 @@ describe('random generics', () => {
   type By = { n: bigint; m: bigint; T: string } | null
   type Text = (by: By) => string
   const TYPES: Record<string, bigint> = { u8: 255n, u16: 65535n, u32: 4294967295n, 'u32#17': 16n }
-  const CLASSES: Record<string, string[]> = { type: ['u8', 'u64', '[0]u8', 'bool', '(u16, [0]u32)', '*u8'], int: ['u8', 'i8', 'u16', 'u512'], eq: ['bool', 'u8', 'u512', '*u8'] }
+  const CLASSES: Record<string, string[]> = { type: ['u8', 'u64', '[0]u8', 'bool', '(u16, [0]u32)', '*u8'], int: ['u8', 'i8', 'u16', 'u64'], eq: ['bool', 'u8', 'u512', '*u8'] }
 
   function made(seed: number) {
     const roll = rolls(seed)
