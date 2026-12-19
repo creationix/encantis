@@ -10,6 +10,8 @@
 - `if let`, `elif let`, `??` and `== none` take any pointer or slice, optional or not, and test only one that can be none: knowing more of an index, so that `&xs[i]` is a `*T` and not a `?*T`, never makes a program wrong. An index that is proven isn't tested either: `xs[i % 10] ?? 0` is `xs[i % 10]` (#641).
 - A compound assignment reads its left side with the range it has there: with `i: u32#10` and `j: u32#2`, `i += j` is accepted after `assert i < 5`, as `i = i + j` was (#641).
 - **Breaking:** a type argument inferred from a tuple or array is without the ranges of its parts, as one inferred from a number was: `id((x & 7, n)).0` is a `u32`. Write the type argument, or index with `& 7` after the call (#641).
+- Values that join keep the larger of their bounds: the elements of an array literal, the branches of an `if`, a value and the fallback of its `??`, and the operands of `max`, with a constant's bound its value plus one and a `u8`'s 256. With `x: u32`, `let v: u8 = if c { x & 15 } else { 255 }`, `let v: u8 = max(x & 15, 200)` and `table[if c { x & 3 } else { 7 }]` compile, and so does `bytes[i] ?? 255` for a `bytes: []u32#16` (#649).
+- Fixed: an array literal whose elements agree on a wider type than its destination's, `[w, j]` for a `[2]u32` with `w: u64#9` and `j: u32`, compiled to invalid wasm, also in rows, repeats, tuples, pointers, slices, `if` branches and `??` (#649).
 
 ## 0.8.1
 

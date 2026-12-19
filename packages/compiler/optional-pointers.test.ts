@@ -254,7 +254,7 @@ describe('found in review', () => {
   })
 
   test('an optional is compared with no bare literal, and casts to no number', () => {
-    expect(errorsOf('func f(s: ?*[3]u8) -> bool => s == [1:u8, 2, 3]')).toEqual(["'==' cannot be applied to ?*[3]u8 and [3]u8"])
+    expect(errorsOf('func f(s: ?*[3]u8) -> bool => s == [1:u8, 2, 3]')).toEqual(["'==' cannot be applied to ?*[3]u8 and [3]u8#4"])
     expect(errorsOf('func f(p: ?*u8) -> u32 => p as u32')).toEqual(["cannot cast ?*u8 to u32: it may be none — resolve it with 'if let' or '??' first"])
   })
 

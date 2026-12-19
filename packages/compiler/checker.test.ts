@@ -2373,7 +2373,7 @@ describe('values meeting an expected type', () => {
   test('the branches of an if keep their ranges: the join is the widest, a constant inside it too', () => {
     expect(errs(`func f(c: bool, y: u32#8, z: u32#4) -> u32#8 => if c { y } else { z }`)).toEqual([])
     expect(errs(`func f(x: u32) -> u32#8 => if x < 8 { x } else { 7 }`)).toEqual([])
-    expect(errs(`func f(x: u32) -> u32#8 => if x < 8 { x } else { 8 }`)).toEqual(['cannot assign u32 to u32#8'])
+    expect(errs(`func f(x: u32) -> u32#8 => if x < 8 { x } else { 8 }`)).toEqual(['cannot assign u32#9 to u32#8'])
     expect(errs(`func f(c: bool, y: u32#8, z: u32) -> u32#8 => if c { y } else { z }`)).toEqual(['cannot assign u32 to u32#8'])
   })
 
@@ -2886,7 +2886,7 @@ describe('builtins', () => {
     expect(errs(`func f() -> u8 => popcnt(1.5)`)).toEqual(['popcnt requires an integer type, got float(1.5)'])
   })
 
-  test('min has the smallest range of its operands; max keeps a range only when every operand is inside it', () => {
+  test('min has the smallest range of its operands, and max the largest bound', () => {
     expect(types('i: u32#8, j: u32#4', 'max(i, j)')).toEqual(['u32#8', 'u32#8'])
     expect(types('i: u32#8, j: u32', 'min(i, j)')).toEqual(['u32', 'u32#8'])
     expect(types('i: u32#8, j: u32#4', 'min(i, j)')).toEqual(['u32#8', 'u32#4'])
@@ -2896,21 +2896,21 @@ describe('builtins', () => {
     // A constant is #(K + 1) even where its type has a wider range
     expect(types('n: u32', 'min(n, 2:u32#8)')).toEqual(['u32', 'u32#3'])
     expect(types('i: u32#8', 'max(i, 3)')).toEqual(['u32#8', 'u32#8'])
-    expect(types('i: u32#8', 'max(i, 100)')).toEqual(['u32', 'u32'])
-    expect(types('i: u32#4, b: u8', 'max(i, b)')).toEqual(['u32', 'u32'])
+    expect(types('i: u32#8', 'max(i, 100)')).toEqual(['u32#101', 'u32#101'])
+    expect(types('i: u32#8, n: u32', 'max(i, n)')).toEqual(['u32', 'u32'])
+    expect(types('i: u32#4, b: u8', 'max(i, b)')).toEqual(['u32#256', 'u32#256'])
   })
 
   test('every value of a literal operand must fit the range', () => {
     // A def is a constant like a literal.
     expect(types('i: u32#8', 'max(i, 2)')).toEqual(['u32#8', 'u32#8'])
-    // A typed branch supplies the plain u32.
-    expect(types('i: u32#8, c: bool', 'max(i, if c { 1:u32 } else { 100 })')).toEqual(['u32', 'u32'])
-    expect(types('i: u32#8, c: bool', 'max(if c { 1:u32 } else { 100 }, i)')).toEqual(['u32', 'u32'])
+    expect(types('i: u32#8, c: bool', 'max(i, if c { 1:u32 } else { 100 })')).toEqual(['u32#101', 'u32#101'])
+    expect(types('i: u32#8, c: bool', 'max(if c { 1:u32 } else { 100 }, i)')).toEqual(['u32#101', 'u32#101'])
     expect(types('i: u32#8, c: bool', 'max(i, if c { 1 } else { 7 })')).toEqual(['u32#8', 'u32#8'])
     expect(errs(`
       data table = [10:u8, 20, 30, 40]
       func f(i: u32#4, c: bool) -> u8 => table[max(i, if c { 1 } else { 100 })]
-    `)).toEqual(["runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)"])
+    `)).toEqual(['index type u32#101 may exceed *[4]u8 bounds (max index 100 >= 4) — narrow the index range to fit'])
   })
 
   test('a declared function takes the place of the builtin of the same name', () => {
@@ -2962,12 +2962,12 @@ describe('builtins', () => {
   })
 
   test('an if operand agrees before meeting its peer', () => {
-    expect(types('i: u32#4, j: u32#4, c: bool', 'max(i, if c { j } else { 9:u32 })')).toEqual(['u32', 'u32'])
-    expect(types('i: u32#4, j: u32#4, c: bool', 'max(if c { j } else { 9:u32 }, i)')).toEqual(['u32', 'u32'])
+    expect(types('i: u32#4, j: u32#4, c: bool', 'max(i, if c { j } else { 9:u32 })')).toEqual(['u32#10', 'u32#10'])
+    expect(types('i: u32#4, j: u32#4, c: bool', 'max(if c { j } else { 9:u32 }, i)')).toEqual(['u32#10', 'u32#10'])
     expect(errs(`
       data table = [10:u8, 20, 30, 40]
       func f(i: u32#4, j: u32#4, c: bool) -> u8 => table[max(i, if c { j } else { 9 })]
-    `)).toEqual(["runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)"])
+    `)).toEqual(['index type u32#10 may exceed *[4]u8 bounds (max index 9 >= 4) — narrow the index range to fit'])
   })
 
   test('a function that replaces a builtin is warned of once, where it is declared', () => {
