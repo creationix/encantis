@@ -168,20 +168,22 @@ describe('a range used where it is made is the range that a function gives', () 
     // A range as written, and as the twin has it, marked apart in the text
     const site = (plain: string, twin: string) => {
       ranges++
-      return `\u0001${plain}\u0002${twin}\u0003`
+      return `«${plain}¦${twin}»`
     }
     const bound = () => (random() < 0.75 ? pick(VARS) : random() < 0.6 ? String(below(4)) : pick(['a + 1', 'b - 1', 'n', 's.len', '(w as u32)']))
     const object = () => pick(['s', 's', 's', 'cell.xs', 'grid'])
-    // One that may be none
+    // One that may be none. Not a whole slice, s[0..]: it is s itself, also
+    // where s is at address 0, and a function gives an empty one at 8 there.
     const tested = () => {
-      const [o, x, y] = [object(), bound(), bound()]
+      const [o, from, to] = [object(), bound(), bound()]
       const form = below(5)
+      const x = from === '0' && (form === 0 || to === 's.len') ? 'a' : from
+      const y = to === 's.len' && form === 1 ? 'b' : to
       return form === 0 ? site(`${o}[${x}..]`, `cut(${o}, ${x}, ${o}.len)`)
         : form === 1 ? site(`${o}[..${y}]`, `cut(${o}, 0, ${y})`)
         : site(`${o}[${x}..${y}]`, `cut(${o}, ${x}, ${y})`)
     }
-    // One held as an optional: not a whole slice, s[0..], which is a []u32, and
-    // at address 0 passes for none (reference 2.5)
+    // One held as an optional
     const held = () => {
       const [o, x, y] = [object(), pick(VARS), bound()]
       return site(`${o}[${x}..${y}]`, `cut(${o}, ${x}, ${y})`)
@@ -257,7 +259,7 @@ let q: [*]u32 = xs
 func move() { a = b  cell.at = 1 }
 ${text}
 h = h * 31 + a + b * 3 + s.len
-}`.replace(/\u0001([^\u0001\u0002\u0003]*)\u0002([^\u0001\u0002\u0003]*)\u0003/g, (_, plain, twin) => (part === 1 ? plain : twin))
+}`.replace(/«([^«¦»]*)¦([^«¦»]*)»/g, (_, plain, twin) => (part === 1 ? plain : twin))
     return { plain: of(1), twin: of(2), ranges }
   }
 
