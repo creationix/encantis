@@ -1412,9 +1412,7 @@ function storeExpression(type: ResolvedType, place: MemoryPlace, expr: AST.Expr,
 // own fields (p.* = (p.b, p.a)), or a copy from a place that overlaps this one.
 // So then all the parts go on the stack, each above its address, before the
 // stores run. A value that arrives on the stack in one piece (a call's result)
-// waits in scratch locals; a wide integer has a helper for that. A wide
-// integer is also the exception to the rule: it is one scalar, stored limb by
-// limb in order, so a copy over a place that partly overlaps it is not whole.
+// waits in scratch locals; a wide integer has a helper for that.
 //
 // What a later part writes counts as much as what it reads: a store it makes
 // on its way (p.* = Point(1, if c { p.x = 9 ... })) belongs to the value, so it
@@ -1460,7 +1458,7 @@ function storeToMemory(type: ResolvedType, ptr: string, value: string, ctx: Code
   const store = (i: number, operands: string) => `(${storeOp(parts[i].type)}${offset(i)}${operands})`
 
   if (values) {
-    if (nw > 0 || !values.slice(1).some((v) => readsMemory(v) || writesMemory(v))) {
+    if (!values.slice(1).some((v) => readsMemory(v) || writesMemory(v))) {
       return parts.map((_, i) => {
         const [op, v] = narrowStore(storeOp(parts[i].type), values[i])
         return `(${op}${offset(i)} ${at(i)} ${v})`
