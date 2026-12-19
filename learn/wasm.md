@@ -1095,7 +1095,7 @@ A pointer or slice that comes from the host is checked once, where it comes in (
 | `[*]T`, `*[!]T` | not 0 only: it has no extent to check, so `[*]u8` at 70000 in a one-page memory passes |
 | `?*T`, `?[]T` | none (0) passes; anything else as the plain type |
 | `?[*]T`, `?*[!]T` | nothing, and no `%entry`: none and every other address pass |
-| a pointer in an imported global | nothing: a `*u32` global at 70000 in a one-page memory is taken as it is ([#508](https://github.com/creationix/encantis/issues/508)) |
+| a pointer in an imported global | nothing: a `*u32` global at 70000 in a one-page memory is taken as it is. The host is trusted to give values of the declared types ([Host imports](../docs/encantis.md#host-imports)) |
 | a `u8`, `u16`, `i8`, `i16`, `bool`, ranged `T#N` or enum, built with `--check-host` | that it's of its type, one compare and a trap each (a ranged `u128` or wider, a few: its words are compared from the most significant): `(i32.gt_u x (i32.const 255))` for a `u8`, `(i32.ne x (i32.extend8_s x))` for an `i8`, below N for a `T#N`, a tag below the variant count and then the payload of the variant it holds; without the flag, nothing |
 
 The function itself, and every call inside the module, skips the check. These checks are the only places the compiler uses `memory.size`.

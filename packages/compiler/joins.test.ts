@@ -39,7 +39,7 @@ const PLACES: Record<string, (x: string, y: string) => string> = {
   slice: (x, y) => body(`let v: []u32 = &[${x}, ${y}]`),
   'many-pointer': (x, y) => body(`let v: [*]u32 = &[${x}, ${y}]`),
   'rows in memory': (x, y) => body(`let v: *[2][2]u32 = &[[${x}, ${x}], [${y}, ${y}]]`),
-  'rows spread into a slice': (x, y) => body(`let v: []u32 = &[[${x}, ${x}], [${y}, ${y}]]`),
+  'rows of a slice': (x, y) => body(`let v: [][2]u32 = &[[${x}, ${x}], [${y}, ${y}]]`),
   'tuples in memory': (x, y) => body(`let v: *[2](u32, u32) = &[(${x}, 1), (${y}, 2)]`),
   'a branch': (x, y) => body(`let v: [2]u32 = if c { [${x}, ${y}] } else { [1, 2] }`),
   'two branches': (x, y) => body(`let v: [2]u32 = if c { [${x}, ${x}] } else { [${y}, ${y}] }`),
@@ -97,7 +97,7 @@ describe('every join keeps the larger of its bounds (#649)', () => {
     for (const index of ['if c { 8 } else { j & 7 }', 'max(j & 3, 8)', '[j & 3, 8][0]']) expect({ index, errors: at(index).length }).toEqual({ index, errors: 1 })
   })
 
-  test('a place that takes its type from its value takes no bound of a join', async () => {
+  test('a place that takes its type from its value keeps no bound of a join', async () => {
     // A variable is plain, with the range until it is assigned
     await valid(body('let v = if c { j & 15 } else { 255 }\n  v = j'))
     await valid(body('let v = [5:u32, 6]\n  v[0] = j\n  v = [j, j]'))
@@ -110,12 +110,129 @@ describe('every join keeps the larger of its bounds (#649)', () => {
     await valid(body('let v = &[if c { j & 15 } else { 255 }, 1]\n  g(v)', 'func g(p: [*]u32) {}\n'))
   })
 
+  test('nor any other range: it is of the plain type, whatever gave the value one (#678)', async () => {
+    const before = 'type R = (a: u32#16, n: u8)\ndata t16 = [0:u8; 16]\ndata q16 = mut [3:u32#16; 16]\ndata d = [3:u32#4, 1]\ndata s = (n: 3:u32#4, k: 1)\nglobal g = 3:u32#4\nglobal h = [3:u32#4, 1]\n'
+    const write = 'func write(p: *mut [2]u32) {}\nfunc read(p: *[2]u32) {}\n'
+    // Every join gives the same type, and one place is as good as another
+    for (const value of ['j & 15', 'q16[j] ?? 255', 'if c { j & 15 } else { 255 }', 'max(j & 15, 255)', '3:u32#4', 'r']) {
+      await valid(body(`let v = &[${value}, 3]\n  v = &[j, j]\n  read(v)`, before + write))
+    }
+    await valid(body('g = j\n  h[1] = j\n  h = [j, j]\n  m[0] = j\n  write(m)', `${before}${write}data m = mut [3:u32#4, 1]\n`))
+    // A type written keeps the range, that of a named struct's field too
+    await valid(body('let v: *[2]u32#16 = &[j & 15, 3]\n  let s1 = &R(j & 15, 1)\n  let x = t16[v[0]] + t16[s1.a]', before))
+    // An index into one that its value's range would have proven says so
+    const refused = (index: string, hint: string, statement = '') => {
+      const said = `runtime index on *[16]u8 requires 'if let' or '??' (no optional type for u8)`
+      expect({ index, errors: errorsOf(body(`${statement}let x = t16[${index}]`, before)) }).toEqual({ index, errors: [said + hint] })
+    }
+    const write1 = (name: string, type: string) => `: '${name}' has the plain type of its value; to keep the range, write its type, ${name}: ${type}`
+    refused('v[0]', write1('v', '*[2]u32#16'), 'let v = &[j & 15, 3]\n  ')
+    refused('v[k & 1]', write1('v', '*[2]u32#16'), 'let v = &[j & 15, 3]\n  ')
+    refused('v.n', write1('v', '*(n: u32#4, k: i32)'), 'let v = &(n: j & 3, k: 1)\n  ')
+    refused('d[0]', write1('d', '*[2]u32#4'))
+    refused('s.n', write1('s', '*(n: u32#4, k: i32)'))
+    refused('g', write1('g', 'u32#4'))
+    refused('h[0]', write1('h', '[2]u32#4'))
+    // (the value's range wouldn't have proven this one)
+    refused('v[0]', '', 'let v = &[j & 31, 3]\n  ')
+    // What it says to write is accepted
+    const written = 'data d: *[2]u32#4 = [3, 1]\ndata s: *(n: u32#4, k: i32) = (n: 3, k: 1)\nglobal g: u32#4 = 3\nglobal h: [2]u32#4 = [3, 1]\ndata t16 = [0:u8; 16]\n'
+    await valid(body('let v: *(n: u32#4, k: i32) = &(n: j & 3, k: 1)\n  let x = t16[v.n] + t16[d[0]] + t16[s.n] + t16[g] + t16[h[0]]', written))
+  })
+
   test('an inferred type argument is plain', () => {
     const source = body('let v = g(if c { j & 15 } else { 255 })\n  let x = g(5:u32)\n  let y = h([j & 7, 9])', 'func g(comptime T: int, x: T) -> T => x + 1\nfunc h(comptime T: int, x: [2]T) -> T => x[0]\n')
     const result = typecheck(parse(source).module!, { source })
     expect(result.errors).toEqual([])
     expect(JSON.stringify([...result.calls.values()].map((call) => (call as { callee?: { name?: string } }).callee?.name))).not.toContain('#')
   })
+})
+
+describe('the rule holds alike in every form (#654)', () => {
+  const tables = 'type R = (a: u32#16, n: u8)\ndata rs: []R = [(15, 2)]\ndata pairs: [][2]R = [[(1, 2), (3, 4)]]\ndata t16 = [0:u32; 16]\ndata t64 = [0:u32; 64]\ndata t256 = [0:u32; 256]\n'
+
+  test('what is in an index is no part of the value of a place', async () => {
+    for (const value of ['&[t16[max(k, 9)], 1]', '&(t16[if c { k } else { 9 }], 1)', '&[if c { t16[[k, 9][0]] } else { 1 }]']) await valid(body(`let v = ${value}`, tables))
+  })
+
+  test('each part of an array literal starts with its own range or the one its elements agreed on', async () => {
+    await valid(body('let a = [j & 15, b]\n  let v = t16[a[0]] + t256[a[1]]', tables))
+    await valid(body('let a = [j & 3, 9]\n  let v = t16[a[0]] + t16[a[1]]', tables))
+    expect(errorsOf(body('let a = [j & 15, b]\n  a[1] = j\n  let v = t256[a[1]]', tables))).toHaveLength(1)
+    expect(errorsOf(body('let a = [j & 15, b]\n  let v = t16[a[1]]', tables))).toHaveLength(1)
+  })
+
+  test('a named struct joins its fallback as the struct it names', async () => {
+    await valid(body('let v = rs[j] ?? (a: j, n: 1)\n  let got: u32 = v.a', tables))
+    await valid(body('let v = rs[j] ?? (a: j & 63, n: 1)\n  let got = t64[v.a]', tables))
+    await valid(body('let v = pairs[j] ?? [(a: 20, n: 1), (1, 2)]\n  let got = t64[v[0].a]', tables))
+    // and is still of its name where the fallback is one
+    await valid(body('let v: R = rs[j] ?? (a: j & 3, n: 1)\n  let got = t16[v.a]', tables))
+    expect(errorsOf(body('let v = rs[j] ?? (a: j & 63, n: 1)\n  let got = t16[v.a]', tables))).toHaveLength(1)
+    expect(errorsOf(body('let v = rs[j] ?? 5', tables))).toEqual(['cannot assign int(5) to R'])
+    expect(errorsOf(body('let v = rs[j] ?? (a: j, n: 300)', tables))).toEqual(['cannot assign int(300) to u8'])
+    // A refused fallback takes no part
+    expect(errorsOf(body('let v = rs[j] ?? (a: j, n: j)\n  let got = t16[v.a]', tables))).toEqual(['cannot assign u32 to u8'])
+    // It runs as the values it joins
+    const bytes = await wasmOfSource(`${tables}export func f(i: u32, x: u32) -> u32 {\n  let v = rs[i] ?? (a: x, n: 1)\n  return v.a * 10 + v.n\n}`)
+    const { instance } = await WebAssembly.instantiate(bytes as BufferSource) as unknown as WebAssembly.WebAssemblyInstantiatedSource
+    const f = instance.exports.f as (i: number, x: number) => number
+    expect([f(0, 70000), f(1, 70000)]).toEqual([152, 700001])
+  })
+})
+
+describe('a refused value says nothing more where it meets others (#669)', () => {
+  const refused = '& requires a literal, a value in memory, or an element of an array, slice or many-pointer'
+
+  test('in rows, tuples and branches', () => {
+    for (const value of [
+      '[[&(b + 0), &2], [&(3:i64), &4]]', '[[&(3:i64), &2], [&4, &(b + 0)]]', '[[&2, &(b + 0)], [q, &4]]',
+      '[(&(b + 0), &2), (&(3:i64), &4)]', 'if c { [&(b + 0), &2] } else { [&4, &(3:i64)] }',
+      'if c { [if c { &(b + 0) } else { &[5, 6] }] } else { [&[2:i64, 7]] }', '[&[&(b + 0), &2], &[&(3:i64), &4, &5]]',
+    ]) expect({ value, errors: errorsOf(`func f(c: bool, b: u8, q: *i64) {\n  let v = ${value}\n}`) }).toEqual({ value, errors: [refused] })
+  })
+
+  // A random nest of literals and branches of one type, with one value of it
+  // refused: one error, whatever it is given for
+  test('in random literals', () => {
+    type T = 'i32' | 'i64' | { kind: 'pointer' | 'array' | 'row' | 'tuple'; of: T; n: number }
+    let state = 669
+    const below = (n: number) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 8) % n }
+    const pick = <X>(xs: readonly X[]): X => xs[below(xs.length)]
+    const type = (depth: number): T => depth === 0 ? pick(['i32', 'i64'] as const) : { kind: pick(['pointer', 'array', 'row', 'tuple'] as const), of: type(depth - 1), n: 1 + below(3) }
+    const written = (t: T): string => typeof t === 'string' ? t : t.kind === 'pointer' ? `*${written(t.of)}` : t.kind === 'array' ? `[${t.n}]${written(t.of)}` : t.kind === 'row' ? `*[${t.n}]${written(t.of)}` : `(${written(t.of)}, ${written(t.of)})`
+    let places = 0
+    let bad = -1
+    const number = (t: T) => `${below(9)}${t === 'i64' && below(2) ? ':i64' : ''}`
+    const value = (t: T, depth = 0): string => {
+      if (typeof t === 'string' || t.kind === 'pointer') {
+        if (places++ === bad) return typeof t === 'string' ? pick(['-true', 'nope()']) : pick(['&(b + 0)', '&c'])
+        if (typeof t === 'string') return `(${number(t)})`
+      }
+      if (depth < 3 && below(8) === 0) return `(if c { ${value(t, depth + 1)} } else { ${value(t, depth + 1)} })`
+      if (t.kind === 'pointer') return `&${typeof t.of === 'string' ? `(${number(t.of)})` : value(t.of, 9)}`
+      if (t.kind === 'tuple') return `(${value(t.of, depth)}, ${value(t.of, depth)})`
+      return `${t.kind === 'row' ? '&' : ''}[${Array.from({ length: t.n }, () => value(t.of, depth)).join(', ')}]`
+    }
+    let tried = 0
+    for (let i = 0; i < 1500; i++) {
+      const t = type(1 + below(3))
+      const give = pick<(v: string) => string>([(v) => `let z = ${v}`, (v) => `let z: ${written(t)} = ${v}`, (v) => `take(${v})`, (v) => `let z = id(${v})`, (v) => `let z = [o, ${v}]`, (v) => `let z = [${v}, o]`, (v) => `let z = if c { o } else { ${v} }`])
+      const program = (v: string) => `func id(comptime T: type, x: T) -> T => x\nfunc take(x: ${written(t)}) {}\nfunc f(b: u8, c: bool, o: ${written(t)}) {\n  ${give(v)}\n}`
+      const at = state
+      places = 0
+      bad = -1
+      if (errorsOf(program(value(t))).length > 0) continue
+      bad = below(places)
+      places = 0
+      state = at
+      const source = program(value(t))
+      const errors = errorsOf(source)
+      if (errors.length !== 1) throw new Error(`${errors.length} errors, not one:\n${source}\n${errors.join('\n')}`)
+      tried++
+    }
+    expect(tried).toBeGreaterThan(1000)
+  }, 60_000)
 })
 
 describe('random array literals', () => {

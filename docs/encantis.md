@@ -1548,14 +1548,48 @@ A value has a range when the compiler can see one:
   - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. A ranged `u8` or `u16` whose N + K (or (N - 1) * K + 1) passes the width wraps too, and is then a plain `u8` or `u16`: with `b: u8#200`, `b + 100` and `b * 2` are `u8`s, and index a `*[256]T` with no check. A `u32` whose bound would pass 2^32 is a plain `u32` the same way;
 - a sum or a product of two ranged values, where it can't wrap: with `x` a `#N` and `y` a `#M`, `x + y` is `#(N + M - 1)` and `x * y` is `#((N - 1) * (M - 1) + 1)`, the most each can be added or multiplied, and one more. With `row: u32#5` and `k: u32#6`, `row * 8 + k` is at most 4 * 8 + 5, a `u32#38`. Where that most is past the largest value of the type they are computed in, it may wrap, and is plain: a `u8#200 + u8#100` is a `u8`. A value with no range of its own gives none: with `n: u32`, `row + n` is a `u32`;
 - `min` of an unsigned type when any operand is ranged or a constant: it is at most each operand, so it has the smallest of their ranges, a constant `K`'s being `#(K + 1)` whatever range its type has (`min(n, 2:u32#8)` is a `u32#3`). With `n: u32`, `min(n, 8)` is a `u32#9`, and with `i: u32#4`, `min(i, 2)` is a `u32#3` and `min(i, 7)` a `u32#4`;
-- **values that join**: the elements of an array literal, the branches of an `if`, a value and the fallback of its `??`, and the operands of `max`. Values that agree on a type ([3.3](#33-variables)) keep the larger of their bounds in it. A ranged value's bound is its own, a plain unsigned value's is the number of values of its type (256 for a `u8`), and a constant's is its value plus one; a bound that is all of the agreed type is the plain type. With `x: u32`, `b: u8`, `w: u64#9` and `j: u32`, `[x & 15, 255]` is two `u32#256`s, which fit a `[2]u8`, and so are `if c { x & 15 } else { b }` and `max(x & 15, 255)` a `u32#256`; `[w, j]` is two `u64#4294967296`s, which fit a `[2]u32`; and `[x & 15, x]` is two `u32`s. Each field of tuples that join, and each element of arrays that do, has its own. Signed types have no range, so `if c { x & 15 } else { -1 }` is an error, as before;
+- **values that join**: the elements of an array literal, the branches of an `if`, a value and the fallback of its `??`, and the operands of `max`. Values that agree on a type ([3.3](#33-variables)) keep the larger of their bounds in it. A ranged value's bound is its own, a plain unsigned value's is the number of values of its type (256 for a `u8`), and a constant's is its value plus one; a bound that is all of the agreed type is the plain type. With `x: u32`, `b: u8`, `w: u64#9` and `j: u32`, `[x & 15, 255]` is two `u32#256`s, which fit a `[2]u8`, and so are `if c { x & 15 } else { b }` and `max(x & 15, 255)` a `u32#256`; `[w, j]` is two `u64#4294967296`s, which fit a `[2]u32`; and `[x & 15, x]` is two `u32`s. Each field of tuples that join, and each element of arrays that do, has its own. A named struct whose parts have ranges joins as the struct it names: with `rs: []R` and `type R = (a: u32#16, n: u8)`, `rs[y] ?? (a: x, n: 1)` is an `(a: u32, n: u8)`, and `rs[y] ?? (a: x & 7, n: 1)` is an `R`, as the fallback is one. Signed types have no range, so `if c { x & 15 } else { -1 }` is an error, as before;
 - a comparison that narrows it, and a `let` of a ranged value, up to the variable's first assignment (below);
 - a cast, `x as u32#N`, which is not checked (below);
 - a typed unsigned constant, whose range is its value: `5:u32` is a `u32#6`, and so is a typed `def` of 5, `sizeof(T)` of 5, the `.len` of a `*[5]T` and a value parameter given 5 ([8.7](#87-comptime-value-parameters)). Where it is assigned, it fits any integer type that holds a `u32#6`, as any value of that range would: a narrower unsigned type, a range, a signed type (`let y: u8 = 5:u32`, `(head: 5:u32)` for a `u32#2147483649` field, `let s: i8 = 5:u32`), in a `let`, an argument, a field, a result, a global, an array literal and a `data`'s elements alike. One too large says its value, `cannot assign u32 to u8: 300 does not fit`. A signed constant has no range, and keeps its type's rules: `1:i8` is no `u8`, as no `i8` is. Beside an operator it is a typed value as any other: with `b: u8`, `b + 5:u32` is a `u32`.
 
-A place that takes its type from its value keeps no bound of a join, as other values will be written to it or its type has to be another's: `global v = [5:u32, 6]` is a `[2]u32`, `data t = [0:u32, 7]` a `*[2]u32` and `let p = &[x & 15, 255]` a `*[2]u32`. A `let` is a variable of the plain type with the range up to its first assignment (**Assigning**, below), and an inferred type argument is the plain type ([8.2](#82-calling-a-generic-function)).
+A place that takes its type from its value takes the plain type, for a range is a fact about a value and other values will be written to the place: a variable, a `global`, a `data`, a literal laid out (`&[…]`) and an inferred type argument ([8.2](#82-calling-a-generic-function)) alike. `global v = [5:u32, 6]` is a `[2]u32`, `data t = [0:u32#4, 7]` a `*[2]u32` and `let p = &[x & 15, 3]` a `*[2]u32`. To keep the range, write the place's type: `let p: *[2]u32#16 = &[x & 15, 3]`. A named struct is a type that was written, and its fields keep the ranges they were declared with: `&R(x & 15, 1)` is a `*R`. An index in the value is no part of it: with `t: *[16]u32` and `k: u32#5`, `&[t[max(k, 9)], 1]` needs no check. A `let` is a variable of the plain type with the range up to its first assignment (**Assigning**, below): after `let a = [x & 3, b]`, `a[0]` is a `u32#4`, its own range, and `a[1]` a `u32#256`, the one the elements agreed on. What lies in memory has no such range, since a write through a pointer could change it.
 
 Nothing else gives a range: `x - K` (the constant on the right), `x / K`, `x | K`, `x << K`, and any operator on two variables but the `+` and `*` of two ranged ones, are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`. A range bounds a value from above only, so `(K1 + x) - K2` drops the range `K1 + x` has; the constant part written first, `(K1 - K2) + x`, keeps it, and the error says so where that would fit: with `x = u % 36`, `0x41 + x - 10` given for a `u8` is `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x`.
+
+<!-- spec:begin compile -->
+
+```ents
+data table = [0:u8; 16]
+
+func written(x: u32) -> u8 {
+  let p: *[2]u32#16 = &[x & 15, 3]
+  return table[p[0]]
+}
+func plain(x: u32) -> u8 {
+  let p = &[x & 15, 3]
+  return table[p[0]] ?? 0
+}
+```
+
+<!-- spec:end -->
+
+<!-- spec:begin compile -->
+
+```ents
+data table = [0:u8; 16]
+
+func f(x: u32) -> u8 {
+  let p = &[x & 15, 3]
+  return table[p[0]]
+}
+```
+
+```errors
+runtime index on *[16]u8 requires 'if let' or '??' (no optional type for u8): 'p' has the plain type of its value; to keep the range, write its type, p: *[2]u32#16
+```
+
+<!-- spec:end -->
 
 <!-- spec:begin compile -->
 
@@ -2431,7 +2465,7 @@ func get(p: *u32) -> u32 => 1 + *p
 
 <!-- spec:end -->
 
-**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and making one from a number takes a cast. Use `as` for a constant (`0x100 as *u8`) or an integer of up to 32 bits (`x as *u32`). A wider integer needs `to` to drop its high bits ([2.10](#explicit-casts)). For example, `let p: *u8 = 256` is `cannot assign int(256) to *u8: an address needs an explicit cast (256 as *u8)`. A slice is never a number: `cannot assign int(0) to []u8`. Address 0 is null, so no plain pointer is 0: the compiler places no data there ([9.0](#90-data-layout)), `data x @ 0` is refused ([3.2](#32-data-declarations-data)), and a host that gives 0 for a plain pointer traps where it comes in ([9.7](#97-traps)). Some ways still make one, and nothing refuses or checks them yet: a cast of 0, `0 as *T` or an integer that is 0 when it runs; many-pointer arithmetic that reaches 0, `p - 1` with `p` at address 1; the `.ptr` of an empty slice, which may be 0, as `(0, 0)` is; and a plain pointer in a global imported from the host, which is not checked where it comes in ([#508](https://github.com/creationix/encantis/issues/508)). Such a pointer passes for a `?*T` as none. So a program with a pointer or slice has at least 1 page of memory: `memory 0` is refused there ([7.3](#73-memory-declarations)). Where "no pointer" is meant, as for a global that is set before it is used, the type is an optional, `?*T`, whose none is 0 (below).
+**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and making one from a number takes a cast. Use `as` for a constant (`0x100 as *u8`) or an integer of up to 32 bits (`x as *u32`). A wider integer needs `to` to drop its high bits ([2.10](#explicit-casts)). For example, `let p: *u8 = 256` is `cannot assign int(256) to *u8: an address needs an explicit cast (256 as *u8)`. A slice is never a number: `cannot assign int(0) to []u8`. Address 0 is null, so no plain pointer is 0: the compiler places no data there ([9.0](#90-data-layout)), `data x @ 0` is refused ([3.2](#32-data-declarations-data)), and a host that gives 0 for a plain pointer traps where it comes in ([9.7](#97-traps)). Some ways still make one, and nothing refuses or checks them yet: a cast of 0, `0 as *T` or an integer that is 0 when it runs; many-pointer arithmetic that reaches 0, `p - 1` with `p` at address 1; the `.ptr` of an empty slice, which may be 0, as `(0, 0)` is; and a plain pointer in a global imported from the host, which is trusted to be one ([7.1](#host-imports)). Such a pointer passes for a `?*T` as none. So a program with a pointer or slice has at least 1 page of memory: `memory 0` is refused there ([7.3](#73-memory-declarations)). Where "no pointer" is meant, as for a global that is set before it is used, the type is an optional, `?*T`, whose none is 0 (below).
 
 <!-- spec:begin compile -->
 
@@ -3707,7 +3741,7 @@ Darker: [6][ptr ptr ptr ptr]
 
 **Stores.** A variant written there (`p.* = Grey(k)`) is stored as the struct of its tag and its fields; any other value (a variable, a call, a load) is computed whole, then its tag is stored, then one `if` for each payload variant stores that variant's fields from its slots (flat for more than 64, or where they would nest too deep, [11.3](#113-control-flow-instructions)). **The padding is never written**: not by a store, not by a range fill (which for elements that hold an enum is the fill loop, never one `memory.fill`, [Filling and Copying](#filling-and-copying)), not by the store of a struct that holds an enum. Only a fill of bytes and a range copy move it, as bytes. A tag is stored in its width: a tag no variant has that comes from a host is stored truncated to its low 8 or 16 bits, and where those are a variant's tag the place then holds that variant, with whatever bytes its fields held before ([What the host sees](#what-the-host-sees)).
 
-A struct, tuple or fixed array that holds an enum is loaded and stored part by part, in field order, its enum parts as above. A literal laid out in memory lays a variant out as its tag, its fields and zeros for the padding; a part only known when it runs is stored each time it runs. A variant is no literal by itself, as a constructor is none: one enum in `data` is the one-element array `data spot = mut [Red]`.
+A struct, tuple or fixed array that holds an enum is loaded and stored part by part, in field order, its enum parts as above. A literal laid out in memory lays a variant out as its tag, its fields and zeros for the padding; a part only known when it runs is stored each time it runs. A variant is no literal by itself: one enum in `data` is written with its type, `data spot: *Color = Red`, or, to be written to, as the one-element array `data spot = mut [Red]`.
 
 <!-- spec:begin compile -->
 
@@ -3745,7 +3779,7 @@ test "a store leaves the padding; a struct that holds an enum is stored part by 
 
 ```ents
 enum Color { Red, Grey(b: u8) }
-data spot: *Color = Red
+data spot = Red
 
 func f() -> u32 {
   let p = &Grey(7)
@@ -5406,9 +5440,79 @@ a literal is constant: write `mut (0, 0)` for a *mut Tally
 
 <!-- spec:end -->
 
-An element can be a struct. A tuple gives its fields by position, or by name where it names them, as anywhere a tuple becomes a struct ([2.8](#struct-constructors)); so does a constructor. A constructor is the whole value of a `data` as a tuple literal is ([Struct Constructors](#struct-constructors)), and names its type: `data origin = Point(1, 2)` is a `*Point`, `data spot = mut Point(1, 2)` a `*mut Point`. A value that is no literal (`data a: *Point = origin()`) is an error (`data value must be a literal (array, string, tuple, or scalar)`); the name is declared all the same, of the type written, so its uses say nothing more. A slice field written as a string or an array literal points at that literal, which is laid out on its own, with the data it is in.
+An element can be a struct. A tuple gives its fields by position, or by name where it names them, as anywhere a tuple becomes a struct ([2.8](#struct-constructors)); so does a constructor. A constructor is the whole value of a `data` as a tuple literal is ([Struct Constructors](#struct-constructors)), and names its type: `data origin = Point(1, 2)` is a `*Point`, `data spot = mut Point(1, 2)` a `*mut Point`. With no type written the value is a literal: `data a = origin()` is an error (`data value must be a literal (array, string, tuple, or scalar)`), and the name is declared all the same, so its uses say nothing more. A slice field written as a string or an array literal points at that literal, which is laid out on its own, with the data it is in.
 
 Data is laid out when the program is compiled, so each value in it is known by then: a literal, a constant expression (`1 + 1`, `k * 2` with `def k = 4`, `sizeof(u64)`), or the name of other data declared before it, which is that data's address (for a slice field, its address and length), and what is worked out from that address (`&ones[1]`, `ones[..2]`, [Addresses in Static Storage](#addresses-in-static-storage)). Anything else is an error, `data 'xs' is laid out at compile time: its values must be constants`.
+
+With a pointer to one value written, the value is laid out as the one element of an array is, and is any value an element takes. A `*[]u8` points to a cell that holds a slice, 8 bytes, and the slice's elements are laid out apart: from a string, an array literal, the address of one, or other data. So is the cell of an `&` given for a `*[]u8`. (A `*mut` needs a `mut` literal all the same.)
+
+An array literal inside an array literal is one element, and fits only where the element is an array, a slice or a pointer to an array: it is no number, struct or variant, and not what a pointer to one of them points to, and its elements are never spread among the outer array's. Only a string is, among one-byte numbers, where it is its bytes ([2.5](#what-a-literal-lays-out)). The same holds where a type is written on an element (`["ab":*[2]u8; 2]` is no `*[2][2]u32`, as `["ab"; 2]` is none), in a repeat, and behind an `&` in a function.
+
+<!-- spec:begin compile -->
+
+```ents
+type Point = (x: i32, y: i32)
+
+data points: []Point = [(1, 2), (3, 4)]
+data pairs: [][2]Point = [[(1, 2), (3, 4)]]
+data bytes: []u8 = [1, 2, 3, "ab"]
+data each: []*Point = [&(1, 2)]
+
+test "an array is one element" {
+  assert points.len == 2 && pairs.len == 1 && bytes.len == 5 && each.len == 1
+}
+```
+
+<!-- spec:end -->
+
+<!-- spec:begin compile -->
+
+```ents
+type Point = (x: i32, y: i32)
+
+data a: *[2]Point = [[(1, 2), (3, 4)]]
+data b: []u8 = [[1, 2], "ab"]
+data c: []*Point = [[(1, 2)]]
+data d: []Point = [&(1, 2)]
+data e: *[2][2]u32 = ["ab":*[2]u8; 2]
+```
+
+```errors
+cannot assign [2](int(1|3), int(2|4)) to Point
+cannot assign [2]int(1|2) to u8
+cannot assign [1](int(1), int(2)) to *Point
+cannot assign *(int(1), int(2)) to Point
+cannot assign a string of 2 bytes to [2]u32
+```
+
+<!-- spec:end -->
+
+<!-- spec:begin compile -->
+
+```ents
+enum Color { Red, Grey(b: u8) }
+def k = 4
+
+data name: *[]u8 = "Oslo"        // a cell that holds the string's address and length
+data row: *[]u8 = [1, 2, 3]      // so does &[1, 2, 3]
+data part: *[]u8 = "Oslo"[1..]
+data none_yet: *?[]u8 = none
+data deep: **[]u8 = &"Rome"      // the address of a cell that holds a slice
+data wide: *u32 = k * 2
+data spot: *Color = Grey(7)
+
+test "a cell holds one value" {
+  assert name.*.len == 4 && part.*.len == 3
+  assert (row.*[2] ?? 0) == 3
+  assert deep.*.*.len == 4
+  assert wide.* == 8
+  assert if let Grey(b) = spot.* { b == 7 } else { false }
+  let local: *[]u8 = &[8, 9]
+  assert (local.*[1] ?? 0) == 9
+}
+```
+
+<!-- spec:end -->
 
 <!-- spec:begin compile -->
 
@@ -12181,7 +12285,7 @@ export func row(i: u32) -> u32 => i / columns
 
 A generic cannot be imported from the host: `a host import cannot have comptime parameters`.
 
-A value that comes in from the host, as an imported function's result or an imported global's value, is taken as its wasm value: nothing checks that a `u8` is below 256 or a `bool` is 0 or 1. The host has to give values of the declared types. A pointer or slice an imported function returns is the exception: what it points at is checked to lie in memory, as an exported function's parameter is ([What the host sees](#what-the-host-sees)). A module built with `--check-host` checks an imported function's result to be of its type as well, though not an imported global's value.
+A value that comes in from the host, as an imported function's result or an imported global's value, is taken as its wasm value: nothing checks that a `u8` is below 256 or a `bool` is 0 or 1. The host has to give values of the declared types. A pointer or slice an imported function returns is the exception: what it points at is checked to lie in memory, as an exported function's parameter is ([What the host sees](#what-the-host-sees)). A pointer or slice in an imported global is trusted like any other value of one: nothing checks that it isn't 0, or that what it points at lies in memory, when the module starts or where it is read. A module built with `--check-host` checks an imported function's result to be of its type as well, though not an imported global's value.
 
 A global imported from the host is the host's, given once when the module starts, so it is read-only: assigning it, a field or an element of it, with `=`, a compound assignment or a pattern, is an error. What it points to is not the global: a `*mut` global imported from the host can be written through. A global of several wasm values is imported as one wasm global per value, named as [7.2](#72-exports) says: `size` below is the host's `size_w` and `size_h`.
 
@@ -12526,7 +12630,7 @@ test "a ranged parameter is a promise the caller keeps" {
 
 <!-- spec:end -->
 
-**`--check-host` checks the values too.** A module built with `--check-host` ([Tools](#tools)) does not trust the host for the values it gives: where a pointer or slice is checked, an exported function's parameter and an imported function's result, each value is also checked to be of its type, and the call traps where one is not ([9.7](#97-traps)). A `u8` or a `u16` is at most 255 or 65535; an `i8` or an `i16` is its own sign extension, which `i32.extend8_s` or `i32.extend16_s` gives back; a `bool` is 0 or 1; a ranged integer `T#N` is below N, compared unsigned, a `u64#N` in its `i64` and a `u128#N` or wider word by word from the most significant, the words that must be 0 OR-ed and compared once; and an enum's tag is one its variants have, then the payload of the variant it holds is checked as any value is (an enum of one variant's with no compare of its tag, which is 0 once checked). A value is checked wherever it lies in the parameters or results, in a struct, a tuple, a fixed array or a payload, at any depth. Each is one compare and a trap (a `u32#1`, whose one value is 0, is its own test: `(if (local.get 0) (then (unreachable)))`; a ranged `u128` or wider takes more: one compare for the words that must be 0, OR-ed, and up to two for each other word (none for a low word that may be anything), so `u512#5` is two, `(i64.ne (i64.or w7 … w1) 0)` and `(i64.gt_u w0 4)`, and `u128#((1 << 64) + 3)` three), in the `%entry` function that checks pointers, or in the function around an import, so a call from inside the module still checks nothing. Every other type takes every bit pattern of its registers (`u32`, `i32`, `u64`, `i64`, a `u128` and wider with no range, `f32`, `f64`), and adds nothing. An optional is a `?*T` or a `?[]T`, whose none is a valid address, so it adds nothing either; its pointer or slice is checked as it always is. A function with nothing to check is exported as it is. An imported global is not checked, as a pointer in one is not yet ([#508](https://github.com/creationix/encantis/issues/508)), and neither is what the host writes in an exported global or in memory. The ranges the WAT notes beside an export or an import are still the host's to keep: the flag makes a broken one trap where it comes in, in place of giving unspecified results. Without the flag nothing of this is emitted, and the module is the same, byte for byte.
+**`--check-host` checks the values too.** A module built with `--check-host` ([Tools](#tools)) does not trust the host for the values it gives: where a pointer or slice is checked, an exported function's parameter and an imported function's result, each value is also checked to be of its type, and the call traps where one is not ([9.7](#97-traps)). A `u8` or a `u16` is at most 255 or 65535; an `i8` or an `i16` is its own sign extension, which `i32.extend8_s` or `i32.extend16_s` gives back; a `bool` is 0 or 1; a ranged integer `T#N` is below N, compared unsigned, a `u64#N` in its `i64` and a `u128#N` or wider word by word from the most significant, the words that must be 0 OR-ed and compared once; and an enum's tag is one its variants have, then the payload of the variant it holds is checked as any value is (an enum of one variant's with no compare of its tag, which is 0 once checked). A value is checked wherever it lies in the parameters or results, in a struct, a tuple, a fixed array or a payload, at any depth. Each is one compare and a trap (a `u32#1`, whose one value is 0, is its own test: `(if (local.get 0) (then (unreachable)))`; a ranged `u128` or wider takes more: one compare for the words that must be 0, OR-ed, and up to two for each other word (none for a low word that may be anything), so `u512#5` is two, `(i64.ne (i64.or w7 … w1) 0)` and `(i64.gt_u w0 4)`, and `u128#((1 << 64) + 3)` three), in the `%entry` function that checks pointers, or in the function around an import, so a call from inside the module still checks nothing. Every other type takes every bit pattern of its registers (`u32`, `i32`, `u64`, `i64`, a `u128` and wider with no range, `f32`, `f64`), and adds nothing. An optional is a `?*T` or a `?[]T`, whose none is a valid address, so it adds nothing either; its pointer or slice is checked as it always is. A function with nothing to check is exported as it is. An imported global is not checked, a pointer in one included ([7.1](#host-imports)), and neither is what the host writes in an exported global or in memory. The ranges the WAT notes beside an export or an import are still the host's to keep: the flag makes a broken one trap where it comes in, in place of giving unspecified results. Without the flag nothing of this is emitted, and the module is the same, byte for byte.
 
 Built with `--check-host`, `by_byte(300)`, `by_range(7)` and `step(3, 0)` trap at entry, and `picked()` traps when `pick` gives 6; built without it, the first two read past `table` and `six`, and the last reads past `six` too:
 
