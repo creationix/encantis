@@ -1059,6 +1059,18 @@ function testChain(
 // changes it.
 const isSimple = (wat: string) => /^\((local\.get \$[\w-]+|i32\.const -?\d+)\)$/.test(wat)
 
+// Whether an address used `uses` times is written out at each: a local's read
+// is, and a constant that takes no more bytes so than in a local, which is
+// declared, set by a tee and read in 2 bytes each. One of 64 and up takes more
+// than 2 itself.
+function isRepeated(ptr: string, uses: number): boolean {
+  const constant = i32Constant(ptr)
+  if (constant === null) return isSimple(ptr)
+  let bytes = 2
+  for (let n = constant; n < -64 || n > 63; n >>= 7) bytes++
+  return (uses - 1) * (bytes - 2) <= 4
+}
+
 // Whether an expression can be evaluated again for the same value and nothing
 // else: it makes no calls, sets and stores nothing, and has no control flow.
 const EFFECTS = /\((?:call|call_indirect|local\.set|local\.tee|global\.set|memory\.\w+|block|loop|if|br|br_if|br_table|return|unreachable|[if](?:32|64)\.store(?:8|16|32)?)\b/
@@ -1170,7 +1182,7 @@ function loadFromMemory(type: ResolvedType, ptr: string, ctx: CodegenContext, of
   if (parts.length === 0) return unusedAddress(ptr)
   let first = ptr
   let rest = ptr
-  if (parts.length > 1 && !isSimple(ptr)) {
+  if (parts.length > 1 && !isRepeated(ptr, parts.length)) {
     const tmp = scratchLocal(ctx, 'i32')
     first = `(local.tee ${tmp} ${ptr})`
     rest = `(local.get ${tmp})`
@@ -1241,7 +1253,7 @@ function storeToMemory(type: ResolvedType, ptr: string, value: string, ctx: Code
   // traps as any field's does, where an add before the call would wrap.
   if (nw > 0 && !values && base === 0) return `(call ${wideHelperName(nw, 'store')} ${ptr} ${value})`
 
-  const repeat = (isSimple(ptr) ||
+  const repeat = (isRepeated(ptr, parts.length) ||
     ((nw > 0 || u.kind === 'slice') && isRepeatable(ptr) && !loadsMemory(ptr) && !(readsGlobal(ptr) && !isRepeatable(value)))) &&
     !setsLocalOf(value, ptr)
   let first = ptr
@@ -1282,11 +1294,11 @@ function storeToMemory(type: ResolvedType, ptr: string, value: string, ctx: Code
 
 // === Enums in memory ===
 
-// An address that is used several times: a local's read or a constant as
-// it is, anything else evaluated once, into a scratch local at its first use
+// An address that is used `uses` times: one that is repeated as it is,
+// anything else evaluated once, into a scratch local at its first use
 // (the first one evaluated, where the uses are written in the order they run).
-function addressOnce(ptr: string, ctx: CodegenContext): () => string {
-  if (isSimple(ptr)) return () => ptr
+function addressOnce(ptr: string, uses: number, ctx: CodegenContext): () => string {
+  if (isRepeated(ptr, uses)) return () => ptr
   const tmp = scratchLocal(ctx, 'i32')
   let used = false
   return () => {
@@ -1296,11 +1308,22 @@ function addressOnce(ptr: string, ctx: CodegenContext): () => string {
   }
 }
 
+// How many times the code that reads or writes a value holding an enum names
+// its address: at each enum's tag, and at each scalar of every variant
+function addressUses(type: ResolvedType): number {
+  const u = unwrap(type)
+  const all = (fields: ResolvedField[]) => fields.reduce((n, f) => n + addressUses(f.type), 0)
+  if (u.kind === 'enum') return 1 + u.variants.reduce((n, v) => n + all(v.fields ?? []), 0)
+  if (u.kind === 'tuple') return all(u.fields)
+  if (u.kind === 'array' && RT.isValueArray(u)) return (u.sizes?.[0] as number) * addressUses(u.element)
+  return RT.memoryParts(u)?.length ?? 0
+}
+
 // Reads a value that holds an enum, at any depth, from memory (reference
 // 2.9): part by part, in field order, an enum part by its tag and then the
 // fields of the variant the tag names. The address is evaluated once.
 function loadHolding(type: ResolvedType, ptr: string, ctx: CodegenContext, offset = 0): string {
-  return loadAt(type, addressOnce(ptr, ctx), offset, ctx)
+  return loadAt(type, addressOnce(ptr, addressUses(type), ctx), offset, ctx)
 }
 
 function loadAt(type: ResolvedType, addr: () => string, offset: number, ctx: CodegenContext): string {
@@ -1378,7 +1401,7 @@ function storeHolding(type: ResolvedType, ptr: string, value: string, valueExpr:
   const [setup, regs] = registersHeld(value, typeToWasm(type), ctx)
   let pre = ''
   let base = ptr
-  if (!isSimple(ptr) || setsLocalOf(value, ptr)) {
+  if (!isRepeated(ptr, addressUses(type)) || setsLocalOf(value, ptr)) {
     const tmp = scratchLocal(ctx, 'i32')
     pre = `(local.set ${tmp} ${ptr})`
     base = `(local.get ${tmp})`
@@ -1506,7 +1529,7 @@ function fixedParts(type: ResolvedType, expr: AST.Expr, offset: number, ctx: Cod
 // another, or, where a part after the first reads or writes memory, all of
 // them on the stack, each above its address, before the stores run.
 function storeParts(parts: StoredPart[], ptr: string, ctx: CodegenContext): string {
-  const repeat = isSimple(ptr) && !parts.some((p) => setsLocalOf(p.value, ptr))
+  const repeat = isRepeated(ptr, parts.length) && !parts.some((p) => setsLocalOf(p.value, ptr))
   let first = ptr
   let rest = ptr
   if (!repeat) {
@@ -1993,20 +2016,22 @@ function useTwice(wat: string, widened: string, scratch: string, between: string
 // min or max of an integer and 0 or 1, where an instruction says it in fewer
 // bytes than a select on a comparison does; null where none does. An unsigned
 // x is below 1 only where it is 0, so x itself is the test, and min(x, 1) is
-// whether x is not 0. A signed x is kept or made 0: by its sign bit, spread
-// over every bit, for min(x, 0), and by x > 0, which is 1 or 0, for max(x, 0).
+// whether x is not 0. A signed x is below 0 where its sign bit is set: spread
+// over every bit, it keeps x in min(x, 0) or makes it 0. max(x, 0) keeps its
+// select, which binaryen drops where it knows that x is not negative, as it
+// does not drop arithmetic that would be shorter otherwise.
 function boundedByBit(name: 'min' | 'max', type: ResolvedType, a: { raw: string; wat: string }, b: { raw: string; wat: string }, scratch: (i: number) => string): string | null {
+  const signed = isSigned(type)
+  if (signed && name === 'max') return null
   const wt = typeToWasmSingle(type)
-  const bound = `(${wt}.const ${isSigned(type) ? 0 : 1})`
+  const bound = `(${wt}.const ${signed ? 0 : 1})`
   const at = b.wat === bound ? 0 : a.wat === bound ? 1 : null
   if (at === null) return null
   const { raw, wat } = at === 0 ? a : b
-  const asResult = (bit: string) => (wt === 'i64' ? `(i64.extend_i32_u ${bit})` : bit)
-  if (!isSigned(type) && name === 'min') return asResult(`(i32.eqz (${wt}.eqz ${wat}))`)
+  if (!signed && name === 'min') return wt === 'i32' ? `(i32.eqz (i32.eqz ${wat}))` : `(i64.extend_i32_u (i32.eqz (i64.eqz ${wat})))`
   const [x, again] = useTwice(raw, wat, scratch(at), '')
-  if (!isSigned(type)) return wt === 'i32' ? `(select ${x} ${bound} ${again})` : `(select ${bound} ${x} (i64.eqz ${again}))`
-  if (name === 'min') return `(${wt}.and ${x} (${wt}.shr_s ${again} (${wt}.const ${wt === 'i64' ? 63 : 31})))`
-  return `(${wt}.mul ${x} ${asResult(`(${wt}.gt_s ${again} ${bound})`)})`
+  if (signed) return `(${wt}.and ${x} (${wt}.shr_s ${again} (${wt}.const ${wt === 'i64' ? 63 : 31})))`
+  return wt === 'i32' ? `(select ${x} ${bound} ${again})` : `(select ${bound} ${x} (i64.eqz ${again}))`
 }
 
 // Handle builtin functions

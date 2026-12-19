@@ -3892,7 +3892,7 @@ describe('builtin codegen', () => {
   })
 
   // #644: x itself is the test of an unsigned x below 1, and the sign of a
-  // signed one is all that min and max with 0 need
+  // signed one is all that min with 0 needs
   describe('min and max with 0 or 1', () => {
     test('are shorter than a comparison and a select', () => {
       const x = '(local.get $x)'
@@ -3902,8 +3902,8 @@ describe('builtin codegen', () => {
       expect(body('func f(x: u64) -> u64 => min(x, 1)')).toBe(`(i64.extend_i32_u (i32.eqz (i64.eqz ${x})))`)
       expect(body('func f(x: i32) -> i32 => min(0, x)')).toBe(`(i32.and ${x} (i32.shr_s ${x} (i32.const 31)))`)
       expect(body('func f(x: i64) -> i64 => min(x, 0)')).toBe(`(i64.and ${x} (i64.shr_s ${x} (i64.const 63)))`)
-      expect(body('func f(x: i16) -> i16 => max(x, 0)')).toBe(`(i32.mul ${x} (i32.gt_s ${x} (i32.const 0)))`)
-      // A signed x with 1 has none
+      // binaryen drops this select where x is not negative; a signed x with 1 has nothing shorter
+      expect(body('func f(x: i16) -> i16 => max(x, 0)')).toBe(`(select ${x} (i32.const 0) (i32.gt_s ${x} (i32.const 0)))`)
       expect(body('func f(x: i32) -> i32 => max(x, 1)')).toBe(`(select ${x} (i32.const 1) (i32.gt_s ${x} (i32.const 1)))`)
     })
 
@@ -3947,7 +3947,7 @@ describe('builtin codegen', () => {
     test('a literal is typed by the other operand, in either position', () => {
       expect(body('func f(x: f64) -> f64 => max(1.0, x)')).toBe('(f64.max (f64.const 1) (local.get $x))')
       expect(body('func f(x: f32) -> f32 => copysign(1.0, x)')).toBe('(f32.copysign (f32.const 1) (local.get $x))')
-      expect(body('func f(x: i64) -> i64 => max(0, x)')).toBe('(i64.mul (local.get $x) (i64.extend_i32_u (i64.gt_s (local.get $x) (i64.const 0))))')
+      expect(body('func f(x: i64) -> i64 => max(0, x)')).toBe('(select (i64.const 0) (local.get $x) (i64.gt_s (i64.const 0) (local.get $x)))')
       expect(body('func f() -> f64 => sqrt(2.0)')).toBe('(f64.sqrt (f64.const 2))')
     })
 

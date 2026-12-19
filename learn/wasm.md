@@ -975,7 +975,7 @@ The builtins are wasm instructions with function syntax ([10.](../docs/encantis.
 | `sqrt` `floor` `ceil` `trunc` `nearest` | `f32.sqrt` ... `f64.nearest` |
 | `copysign(x, y)` | `f32.copysign` `f64.copysign` |
 | `abs(x)` | float: `f32.abs` `f64.abs`; signed: `(select x (0 - x) (x >= 0))`; unsigned: nothing, `x` itself |
-| `min` `max` | float: `f32.min` `f64.max` ...; integer: `select` on `lt_s`/`lt_u` or `gt_s`/`gt_u`, or less with 0 or 1, as `max(a, 0)` below |
+| `min` `max` | float: `f32.min` `f64.max` ...; integer: `select` on `lt_s`/`lt_u` or `gt_s`/`gt_u`, or less for an unsigned value with 1 and for `min(x, 0)` of a signed one |
 | `clz` `ctz` `popcnt` | `i32.clz` ... `i64.popcnt`, in the width of the register; a 64-bit count is wrapped to the `i32` its `u8` lives in |
 | `mul_hi(a, b)` | a call of `$__mul_hi`, which the compiler adds |
 | `sizeof(T)` | an `i32.const` |
@@ -1001,7 +1001,7 @@ export func counts(a: u32, b: u64) -> (u8, u8, u8) => (clz(a), ctz(b), popcnt(a)
 (func $int_ops (param $a i32) (param $b i32) (result i32 i32 i32)
   (select (local.get $a) (i32.sub (i32.const 0) (local.get $a)) (i32.ge_s (local.get $a) (i32.const 0)))
   (select (local.get $b) (i32.const 10) (i32.lt_u (local.get $b) (i32.const 10)))
-  (i32.mul (local.get $a) (i32.gt_s (local.get $a) (i32.const 0))))
+  (select (local.get $a) (i32.const 0) (i32.gt_s (local.get $a) (i32.const 0))))
 (func $counts (param $a i32) (param $b i64) (result i32 i32 i32)
   (i32.clz (local.get $a))
   (i32.wrap_i64 (i64.ctz (local.get $b)))

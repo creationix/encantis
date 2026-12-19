@@ -27,8 +27,8 @@
           "source": "encantis/src/core.ents",
           "output": "tv/web/core.wasm",
           "baseline": {
-            "previous": 8388,
-            "current": 8368
+            "previous": 8394,
+            "current": 8374
           }
         }
       ],
@@ -63,8 +63,8 @@
           "source": "encantis/src/core.ents",
           "output": "encantis/dist/core.wasm",
           "baseline": {
-            "previous": 80330,
-            "current": 79096
+            "previous": 80334,
+            "current": 79100
           }
         }
       ],
