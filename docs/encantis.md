@@ -2264,7 +2264,7 @@ test "a value is copied, a reference shares" {
 
 `[N]T` is N elements of `T`, held by value: like a tuple, it is N times the wasm values of `T` (`[4]u8` is four `i32`s, `[2]u128` four `i64`s), in no memory. It is copied when it is passed, returned or assigned.
 
-**Lengths.** A length is a compile-time constant: a number, a `def` (`def size = 64` makes `[size]u8` and `*mut [size]u8` types), a comptime value parameter ([8.7](#87-comptime-value-parameters)), `sizeof` of a type ([10.4](#104-sizes)), the `.len` of a `*[N]T`, of `data`, or of a range of it with constant bounds (`table[1..3].len`), a cast of a constant (`[4 as u32]u8`), or arithmetic on these, `[k * 2]u8`, `[sizeof(Pt) * 4]u8`. In a signature, a length reads the function's comptime parameters and none of its others: beside `p: *[4]u32`, a parameter `q: *[p.len]u32` is `array length must be a compile-time constant` (in the body, `*[p.len]u32` is a `*[4]u32`). A length is computed exactly, as no type, and the type has the number in it: `[2 + 2]u8` is `[4]u8`. A number with a radix prefix is a length too, `[0x10]u8` is sixteen bytes. A length is at least 0 (`[0]u8` holds nothing; `array length cannot be negative: it is -1`), an integer (`array length must be an integer: it is float(2)`) and at most 4294967295 (`*[4294967296]u8` is `array length 4294967296 is too large: an array has at most 4294967295 elements`), and an array, wherever it is (in registers, in memory or behind a pointer), has at most 4294967295 bytes: `sizeof` of an array is a `u32`, and so is the byte offset of every element a proven index reaches. `*[1000000000]u64` is `array [1000000000]u64 is too large: 8000000000 bytes, more than the 4294967295 a 32-bit memory addresses`. So does a struct, whose `sizeof` and field offsets are `u32`s too: `(a: [4294967295]u8, b: u8)` is `type (a: [4294967295]u8, b: u8) is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses`, where it is written. An array of fixed arrays is nested wherever it is ([Nesting](#nesting)), so `*[65536][65537]u8` is too large as well; a table of row pointers, `*[65536]*[65537]u8`, is not. A typed constant is what it is in any expression: `[300:u8]u8` is `cannot assign int(300) to u8`, and `[~0:u8]u8` is `[255]u8`. A length that divides by zero, `[64 / 0]u8`, is `array length divides by zero`. `[n - 1]u8` (or `[n-1]u8`) is one shorter than `[n]u8`.
+**Lengths.** A length is a compile-time constant: a number, a `def` (`def size = 64` makes `[size]u8` and `*mut [size]u8` types), a comptime value parameter ([8.7](#87-comptime-value-parameters)), `sizeof` of a type ([10.4](#104-sizes)), the `.len` of a `*[N]T`, of `data` (declared above the type or below it), or of a range of it with constant bounds (`table[1..3].len`), a cast of a constant (`[4 as u32]u8`), or arithmetic on these, `[k * 2]u8`, `[sizeof(Pt) * 4]u8`. In a signature, a length reads the function's comptime parameters and none of its others: beside `p: *[4]u32`, a parameter `q: *[p.len]u32` is `array length must be a compile-time constant` (in the body, `*[p.len]u32` is a `*[4]u32`). A length is computed exactly, as no type, and the type has the number in it: `[2 + 2]u8` is `[4]u8`. A number with a radix prefix is a length too, `[0x10]u8` is sixteen bytes. A length is at least 0 (`[0]u8` holds nothing; `array length cannot be negative: it is -1`), an integer (`array length must be an integer: it is float(2)`) and at most 4294967295 (`*[4294967296]u8` is `array length 4294967296 is too large: an array has at most 4294967295 elements`), and an array, wherever it is (in registers, in memory or behind a pointer), has at most 4294967295 bytes: `sizeof` of an array is a `u32`, and so is the byte offset of every element a proven index reaches. `*[1000000000]u64` is `array [1000000000]u64 is too large: 8000000000 bytes, more than the 4294967295 a 32-bit memory addresses`. So does a struct, whose `sizeof` and field offsets are `u32`s too: `(a: [4294967295]u8, b: u8)` is `type (a: [4294967295]u8, b: u8) is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses`, where it is written. An array of fixed arrays is nested wherever it is ([Nesting](#nesting)), so `*[65536][65537]u8` is too large as well; a table of row pointers, `*[65536]*[65537]u8`, is not. A typed constant is what it is in any expression: `[300:u8]u8` is `cannot assign int(300) to u8`, and `[~0:u8]u8` is `[255]u8`. A length that divides by zero, `[64 / 0]u8`, is `array length divides by zero`. `[n - 1]u8` (or `[n-1]u8`) is one shorter than `[n]u8`.
 
 
 **Indexing.** The elements are registers, which wasm cannot index by a run-time value, so an array held in registers is indexed only by a compile-time constant, checked against N when the program is compiled. A run-time index, a ranged one too, is an error: an array that is indexed at run time belongs in memory, behind a pointer or a slice. An element of an array variable can be assigned, `v[1] = 9`. An array that lies in memory as a field of a struct a pointer points to (`p.items`) has an address, and there it is indexed by any index as the `*[N]T` it is: see [Fixed Arrays in Place](#fixed-arrays-in-place). An array literal indexed where it is written is such an array: `[10:u32, 20, 30][i]` is `dynamic index on an array literal — its elements are held in registers and picked by a constant index: lay it out in memory with & to index it at run time`. Lay it out with `&`, `(&[10:u32, 20, 30])[i] ?? 0`, or name it with `data`.
@@ -5031,7 +5031,39 @@ unknown identifier 'step'
 
 `def name = value` names a compile-time constant. Each use of the name is the value, as if it were written there in parentheses: a `def` takes no memory, has no address and is no wasm global, and each use compiles as the value written there would. `def mask = 0xff:u32` is `(i32.const 255)` wherever it is used, and `def page = 64 * 1024` used as a `u64` is `(i64.mul (i64.const 64) (i64.const 1024))`, which an optimizer such as `wasm-opt` folds.
 
-The value is one scalar: an integer, a float, `true` or `false`, a codepoint (`'a'`), or an expression of these and of other defs with `+ - * / %`, `& | ^`, the shifts `<<` and `>>`, unary `-` and `~`, `abs`, `min` and `max` of these (`def top = max(3, 7)`), `sizeof(T)`, and the `.len` of `data` or of a range of it with constant bounds (`table[1..3].len`). A rotate, a comparison, `&&`, `||`, `!`, an `if`, any other call (of a builtin too), an integer division by zero, a global and a variable are not constants (`def value must be a compile-time constant`). An enum's variant is no scalar: `def c = Red` is `def value must be a number or a bool: Red is a value of the enum Color; use a global` ([2.9](#29-enum-types-algebraic-data-types)). A literal divisor that can be zero is an error. A `def` is a name and a value, and no type is written on the name: `def buf: [4096]u8` is a syntax error. A type is given on the value, `def mask = 0xff:u32`.
+The value is one scalar: an integer, a float, `true` or `false`, a codepoint (`'a'`), or an expression of these and of other defs with `+ - * / %`, `& | ^`, the shifts `<<` and `>>`, unary `-` and `~`, `abs`, `min` and `max` of these (`def top = max(3, 7)`), `sizeof(T)`, and the `.len` of `data` or of a range of it with constant bounds (`table[1..3].len`). A rotate, a comparison, `&&`, `||`, `!`, an `if`, any other call (of a builtin too), an integer division by zero, a global and a variable are not constants (`def value must be a compile-time constant`). An enum's variant is no scalar: `def c = Red` is `def value must be a number or a bool: Red is a value of the enum Color; use a global` ([2.9](#29-enum-types-algebraic-data-types)). A literal divisor that can be zero is an error. An address is no number the program is compiled with, so none is a `def`'s value ([Addresses in Static Storage](#addresses-in-static-storage)): `def d = table` and `def at = table as u32` are the same error. A `def` is a name and a value, and no type is written on the name: `def buf: [4096]u8` is a syntax error. A type is given on the value, `def mask = 0xff:u32`.
+
+The value is found where the `def` is declared, so the names in it mean what they mean there: after `def rows = table.len`, `rows` is the length of the module's `table` also in a function with a parameter `table`. What a `def` names or measures is not part of a use, which is the number: `rows` compiles as `8:u32` does, and the string of `def digits = "0123".len` is laid out nowhere.
+
+<!-- spec:begin compile -->
+
+```ents
+type Row = [width]u8                    // data a type measures can be declared below it
+
+data table = [10:u8, 20, 30, 40]
+def width = table[1..].len
+def digits = "0123".len
+
+func rows(table: []u8) -> u32 => width * 100 + table.len
+
+test "a def keeps the value it has where it is declared" {
+  assert rows("ab") == 302
+  assert sizeof(Row) == 3 && digits == 4
+}
+```
+
+```ents
+data table = [10:u8, 20]
+def first = table
+def at = table as u32
+```
+
+```errors
+def value must be a compile-time constant
+def value must be a compile-time constant
+```
+
+<!-- spec:end -->
 
 With no type written, a `def` is the constant its value is. It is untyped when its value is (literals, operators on these): each use takes the type that use wants, as the literal itself would, and where nothing says, the literal's default type ([Integer Literals](#integer-literals)). Each use is checked on its own, so a `def page = 64 * 1024` can be a `u64` in one place and an `i32` in another, and used as a `u16` it is `cannot assign int(65536) to u16`. With a typed value, `def mask = 0xff:u32`, `def s = sizeof(Pt)` or `def n = buf.len` (each a `u32`, [10.4](#104-sizes)), it is of that type at every use, and widens from there as any `u32` does: `s` used as a `u8` is `cannot assign u32 to u8`.
 
@@ -6471,6 +6503,8 @@ The compiler decides where data lies, so it knows every address in it. A global'
 
 `a` is the name of data or a literal laid out where it is written (`"hello"[1..3]`). Each is the value the same expression has in a function, so an index or a range outside a `*[N]T` is the same error, and data that is constant gives a constant pointer. On data whose type is a slice, `&s[i]` and `s[a..b]` are optionals as ever: none where they are out of range.
 
+A literal is laid out where its address is held, at the place of the global or the data that holds it. One that is only measured is not: `global n = "abc".len` is 3, with no string.
+
 <!-- spec:begin compile -->
 
 ```ents
@@ -6538,7 +6572,7 @@ def value must be a compile-time constant
 
 <!-- spec:end -->
 
-What reads memory is no constant, also where the data never changes: an element (`a[1]`), a field, `p.*`. Nor is a call, another global, or an operation that could trap on the address (a division by it). Assign such a value in a function. A `def` is a number the program is compiled with, before anything is laid out, so no address is one ([3.1](#31-definitions-def)).
+What reads memory is no constant, also where the data never changes: an element (`a[1]`), a field, `p.*`. Nor is a call, another global, or an operation that could trap on the address (an integer division by it, or of it by -1). Assign such a value in a function. A `def` is a number the program is compiled with, before anything is laid out, so no address is one ([3.1](#31-definitions-def)).
 
 ### 3.4 Functions
 

@@ -3236,16 +3236,20 @@ class CheckContext {
   // means what the use's scope says, and a literal is not laid out.
   private putDefValue(decl: AST.DefDecl, value: ComptimeValue, type: ResolvedType): void {
     const t = unwrap(type)
-    const typed = t.kind === 'primitive' && value.kind !== 'bool' ? { name: t.name, ...(t.max === undefined ? {} : { max: t.max }) } : null
     if (value.kind === 'type' || value.kind === 'func') return
     const span = decl.value.span
-    let literal: AST.Expr = {
-      kind: 'LiteralExpr', span,
-      value: value.kind === 'int' ? { kind: 'int', value: value.value, radix: 10 }
-        : value.kind === 'bool' ? { kind: 'bool', value: value.value }
-        : { kind: 'float', value: value.value, ...(value.f32 === undefined ? {} : { f32: value.f32 }) },
+    const typeAt = (name: string, max?: bigint) => ({ kind: 'PrimitiveType', name, ...(max === undefined ? {} : { max }), span }) as AST.PrimitiveType
+    const int = (n: bigint): AST.Expr => ({ kind: 'LiteralExpr', span, value: { kind: 'int', value: n, radix: 10 } })
+    let literal: AST.Expr
+    if (value.kind === 'float' && value.nanBits !== undefined && t.kind === 'primitive') {
+      // A NaN is its bits, which no float literal says
+      const bits = nanBitsAt(value.nanBits, t.name === 'f32')
+      literal = { kind: 'CastExpr', op: 'asbits', opSpan: span, expr: { kind: 'AnnotationExpr', expr: int(bits), type: typeAt(t.name === 'f32' ? 'u32' : 'u64'), span }, type: typeAt(t.name), span }
+    } else {
+      literal = value.kind === 'int' ? int(value.value)
+        : { kind: 'LiteralExpr', span, value: value.kind === 'bool' ? { kind: 'bool', value: value.value } : { kind: 'float', value: value.value, ...(value.f32 === undefined ? {} : { f32: value.f32 }) } }
+      if (t.kind === 'primitive' && value.kind !== 'bool') literal = { kind: 'AnnotationExpr', expr: literal, type: typeAt(t.name, t.max), span }
     }
-    if (typed) literal = { kind: 'AnnotationExpr', expr: literal, type: { kind: 'PrimitiveType', ...typed, span } as AST.PrimitiveType, span }
     this.defValues.set(decl.span.start, literal)
     if (!this.defCopies) {
       if (!holdsNameOrLiteral(decl.value)) return
@@ -3266,7 +3270,7 @@ class CheckContext {
     if (!value || !holdsNameOrLiteral(copy)) return
     const { span, def } = copy
     for (const key of Object.keys(copy)) delete (copy as unknown as Record<string, unknown>)[key]
-    Object.assign(copy, value.kind === 'AnnotationExpr' ? { ...value, expr: { ...value.expr } } : value, { span, def })
+    Object.assign(copy, structuredClone(value), { span, def })
   }
 
   collectDef(decl: AST.DefDecl): void {
@@ -3627,19 +3631,6 @@ class CheckContext {
     return named
   }
 
-  // Static storage can hold an address as its original wasm i32. Follow
-  // casts that preserve that address, without folding through a pointer.
-  private initializerSource(expr: AST.Expr): AST.Expr {
-    while (expr.kind === 'CastExpr') {
-      const from = unwrap(this.exprTypes.get(expr.expr) ?? VOID)
-      const to = unwrap(this.exprTypes.get(expr) ?? VOID)
-      if (from.kind !== 'pointer' && to.kind !== 'pointer') break
-      if (!holdsAddress(from) || !holdsAddress(to)) break
-      expr = ungrouped(expr.expr)
-    }
-    return expr
-  }
-
   // The value of an expression of static storage (a global's initializer, a
   // value in data): what the compiler knows once the module is laid out, so
   // an address of data and what is worked out from one too (3.3).
@@ -3831,7 +3822,7 @@ class CheckContext {
     if (![...this.unplaced, ...this.pendingLiterals.map((p) => p.expr), ...this.fresh.keys()].some((e) => measured.has(e))) return
     this.unplaced = this.unplaced.filter((lit) => !measured.has(lit))
     this.pendingLiterals = this.pendingLiterals.filter((p) => !measured.has(p.expr))
-    this.pendingLiterals.forEach((p, i) => this.literalAt.set(p.expr, i))
+    for (const [i, { expr }] of this.pendingLiterals.entries()) this.literalAt.set(expr, i)
     for (const address of this.fresh.keys()) if (measured.has(address)) this.fresh.delete(address)
   }
 
@@ -4590,8 +4581,6 @@ class CheckContext {
     if (this.takenByGeneric(name, decl.span.start)) return
     if (this.takenByAnother(name, decl.span.start, 'value')) return
 
-    // (a value that is refused has its error)
-    const reported = this.errorsReported
     let type: ResolvedType
     if (decl.type) {
       type = this.resolveType(decl.type)
@@ -4608,7 +4597,7 @@ class CheckContext {
     // laid out where the global is declared.
     this.dropMeasured(decl.value)
     this.settleLiterals()
-    if (!this.isConstantInitializer(decl.value) && this.errorsReported === reported) {
+    if (!this.isConstantInitializer(decl.value)) {
       this.error(decl.value.span.start, `global initializer must be a compile-time constant`)
     }
     const written = decl.type
@@ -4739,10 +4728,6 @@ class CheckContext {
       return true
     }
     if (inner) return true
-    // An address cast to another pointer type or to a 32-bit integer is the
-    // same i32, so the same constant.
-    const source = this.initializerSource(expr)
-    if (source !== expr) return this.isConstantInitializer(source)
     switch (expr.kind) {
       case 'AnnotationExpr':
       case 'GroupExpr':

@@ -144,7 +144,7 @@ describe('a constant of static storage', () => {
         export func data${i}() -> ${type} => d${i}[0]
         export func run${i}() -> ${type} => ${value}`).join('\n')
       for (const [mode, wasm] of Object.entries(await build(source))) {
-        const { instance } = await WebAssembly.instantiate(wasm as BufferSource)
+        const { instance } = await WebAssembly.instantiate(wasm as Uint8Array<ArrayBuffer>)
         const call = (name: string) => (instance.exports[name] as () => unknown)()
         const shown = (kind: string) => cases.map(({ value, type }, i) => `${mode} ${value}: ${type} = ${call(`${kind}${i}`)}`)
         const runs = shown('run')
@@ -185,7 +185,7 @@ describe('a constant of static storage', () => {
       const type = check(`${DATA}\ndef n = ${value}\nglobal g = n`).type
       const of = async (before: string) => {
         const [wasm] = await build(`${before}\n${DATA}\ndef n = ${value}\nglobal g = n\nexport func v() -> ${type} => g`)
-        return ((await WebAssembly.instantiate(wasm as BufferSource)).instance.exports.v as () => unknown)()
+        return ((await WebAssembly.instantiate(wasm as Uint8Array<ArrayBuffer>)).instance.exports.v as () => unknown)()
       }
       expect({ value, is: await of('data moved = [1:u32, 2, 3]') }).toEqual({ value, is: await of('') })
     }

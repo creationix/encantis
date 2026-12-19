@@ -250,3 +250,104 @@ describe('an address in data as a value in data', () => {
     expect(result.failed).toEqual([])
   })
 })
+
+// Where each data segment lies
+const placed = (source: string) => [...watOfSource(source).matchAll(/\(data \(i32\.const (\d+)\) ("[^"]*")\)/g)].map(([, at, bytes]) => `${at} ${bytes}`)
+
+describe('what a range, a view and an empty slice are, they are in storage too', () => {
+  test('an empty range at address 0 is present, at 8', () => {
+    expect(globals('global g = (0 as [*]u8)[..0][..0]')).toEqual(['g_ptr i32 8', 'g_len i32 0'])
+    expect(placed('data d: *[1]?[]u8 = [(0 as [*]u8)[..0][..0]]')).toEqual(['8 "\\08"'])
+  })
+
+  test('a length wraps in 32 bits', () => {
+    expect(globals('global g = (8 as [*]u16)[1..0].u8')).toEqual(['g_ptr i32 10', 'g_len i32 4294967294'])
+  })
+
+  test('operations that cannot trap on an address', () => {
+    expect(globals('data a = "a"\nglobal g = (a as i32) / -2\nglobal h = ((a as u32) to f64) / 2.0')).toEqual(['g i32 -4', 'h f64 4'])
+    expect(errs('data a = "a"\nglobal g = (a as i32) / -1\nglobal h = 64 / (a as u32)')).toEqual([message, message])
+    expect(globals('type Pt = (x: u8, y: u32)\nglobal g = &(&Pt(1, 2)).y\nglobal h = &7')).toEqual(['g i32 9', 'h i32 16'])
+  })
+})
+
+describe('an address is known in static storage alone', () => {
+  test('a (ptr, len) pair in a row, with its type written on it', () => {
+    expect(placed('data a = "ab"\ndata b: *[1][]u8 = [(a.ptr, 2):[]u8]')).toEqual(['8 "ab"', '12 "\\08\\00\\00\\00\\02"'])
+    expect(placed('data a = "ab"\ndata b: *[1][]u8 = [(a as [*]u8, 2):[]u8]')).toEqual(['8 "ab"', '12 "\\08\\00\\00\\00\\02"'])
+  })
+
+  test('it is no comptime argument, def or length', () => {
+    expect(errs('data a = "a"\nfunc k(comptime x: u64) -> u64 => x\nfunc f() -> u64 => k(a as u64)')).toEqual(["argument 1 of 'k' must be a compile-time constant: x is a comptime value parameter"])
+    expect(errs('data a = "a"\ndef d = a as u64\ndef e = a\ndef f = (a as u32) * 0')).toEqual(Array(3).fill('def value must be a compile-time constant'))
+    expect(errs('data a = "a"\nfunc f(p: *[a as u32]u8) { }')).toEqual(['array length must be a compile-time constant'])
+  })
+
+  test('a place that is not there is one error', () => {
+    expect(errs('data a = "a"\nglobal g = a[1]')).toEqual(['index 1 out of bounds for *[1]u8'])
+    expect(errs('data z: *[!]u8 = "ab"\nglobal g = z.len')).toEqual(['*[!]u8 has no .len: its length is found by a scan for its zero, cstr_len(z)'])
+  })
+})
+
+describe('a def is the value it has where it is declared', () => {
+  test('a name at its use does not take the place of one in it', () => {
+    const wat = watOfSource('data a: []u8 = "ab"\ndef n = a.len\ndef m = n + 1\nfunc f(a: []u8) -> u32 => n * 10 + m\nfunc g(a: *[5]u8) -> u64 => n')
+    expect(wat).toMatch(/func \$f [^\n]*\n\s*\(i32\.const 23\)/)
+    expect(wat).toMatch(/func \$g [^\n]*\n\s*\(i64\.const 2\)/)
+    expect(wat).not.toContain('local.get')
+  })
+
+  test('a NaN keeps its bits', () => {
+    expect(watOfSource('data a = "ab"\ndef n = (0x7fc00000 + a.len) asbits f32\nfunc f(a: []u8) -> u32 => n asbits u32')).toContain('(i32.const 2143289346)')
+  })
+
+  test('also in an instance, a test and a generic type', async () => {
+    const { ran, failed } = await runTestsOfSource(`
+      data a = [1:u8, 2, 3]
+      def n = a.len
+      func Buf(comptime T: type) -> type => (cells: [n]T)
+      type B = Buf(u16)
+      func size(comptime T: type, a: []T) -> u32 => n * sizeof(T) + a.len
+      test "one" {
+        data a = [1:u8]
+        def k = a.len + n
+        assert size(u16, &[1, 2]) == 8 && sizeof(B) == 6 && k == 4
+      }`)
+    expect({ ran, failed }).toEqual({ ran, failed: [] })
+    expect(ran.length).toBe(1)
+  })
+
+  test('defs that name each other have no value', () => {
+    expect(errs('type T = [p]u8\ndef p = q\ndef q = p')[0]).toContain("unknown identifier 'q'")
+  })
+})
+
+describe('evaluating lays nothing out', () => {
+  test('a literal that is only measured is in no segment', () => {
+    expect(placed('def n = "abc".len\ndata a = "x"\ndata b = "y"\nexport func f() -> u32 => n')).toEqual(['8 "x"', '9 "y"'])
+    expect(placed('global g = "abc".len\ndata a = ["de".len, (&[7:u32, 8])[1..].len]\ntype T = ["abc".len]u8')).toEqual(['8 "\\02\\00\\00\\00\\01"'])
+  })
+
+  test('one whose address is held is laid out in declaration order', () => {
+    expect(placed('global g: u32 = "abc" as u32\ndata a = "x"')).toEqual(['8 "abc"', '11 "x"'])
+    expect(placed('data a = "x"\nglobal g = "abc"[1..]\ndata b = "y"')).toEqual(['8 "x"', '9 "abc"', '12 "y"'])
+  })
+})
+
+describe('a length is a number wherever the data is declared', () => {
+  test('data below a type that measures it, or a def of it', () => {
+    const wat = watOfSource(`
+      type T = [n]u8
+      type R = [a.len]u8
+      type S = [m * 2]u8
+      global one = sizeof(T)
+      global two = sizeof(R)
+      global six = sizeof(S)
+      data a: []u8 = "ab"
+      data b = "ab"
+      def n = b[1..].len
+      def m = n + a.len`)
+    expect([...wat.matchAll(/\(i32\.const (\d+)\)\)/g)].map(([, n]) => n)).toEqual(['1', '2', '6'])
+    expect(placed(`type T = [a.len]u8\ndata first = "z"\ndata a: *[2]T = [[1, 2], [3, 4]]`)).toEqual(['8 "z"', '9 "\\01\\02\\03\\04"'])
+  })
+})

@@ -1531,7 +1531,6 @@ describe('a literal for a mutable pointer or slice', () => {
     // `&mut` before a literal is no spelling of its own: in data, drop the &
     expect(errs('data p: *[1]*mut [3]u8 = [&mut "abc"]')).toEqual([
       '`mut "abc"` is a writable cell of its own already: drop the &',
-      "data 'p' is laid out at compile time: its values must be constants",
     ])
     // and elsewhere it is a cell all the same
     expect(errs('func f() -> u32 {\n  let p = &mut "abc"\n  return p.len\n}')).toEqual([mutCell('mut "abc"')])
