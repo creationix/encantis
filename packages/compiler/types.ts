@@ -155,6 +155,7 @@ export interface PointerRT {
   pointee: ResolvedType
   mutable?: boolean  // true for *mut T, false/undefined for *T (const)
   optional?: boolean // true for ?*T: one word, address 0 is none (reference 2.5)
+  maybeSlice?: boolean // a *[n]T that is a []T for some numbers (`granted` only)
 }
 
 // Slice type: []T or []mut T (fat pointer - contains pointer + length)
@@ -672,6 +673,15 @@ export function sameLength(a: ArraySize | undefined, b: ArraySize | undefined): 
   return a === b || (granted.level > 0 && typeof a === 'number' && typeof b === 'number')
 }
 
+// Whether one of two types is a pointer to an array that may be a slice, as a
+// number decides (`granted`), and the other is a slice of the same elements
+export function maybeSlices(a: ResolvedType, b: ResolvedType): boolean {
+  const [row, other] = a.kind === 'pointer' ? [a, b] : [b, a]
+  if (row.kind !== 'pointer' || !row.maybeSlice || other.kind !== 'slice') return false
+  const pointee = unwrap(row.pointee)
+  return pointee.kind === 'array' && typeEquals(pointee.element, other.element)
+}
+
 export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed): boolean {
   if (a === b) return true
   if (brandsApart(a, b)) return false
@@ -682,7 +692,7 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
   const followed = followRefs(a, b, assumed)
   if (followed === 'assumed') return true
   if (followed) return typeEquals(followed.a, followed.b, followed.assumed)
-  if (a.kind !== b.kind) return false
+  if (a.kind !== b.kind) return maybeSlices(a, b)
 
   switch (a.kind) {
     case 'primitive':

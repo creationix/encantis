@@ -267,6 +267,26 @@ func f(comptime n: u32, x: *u8#n) -> u32 => g(x) as u32`],
     ['a count from a float that is negative for one number', 10, `func f(comptime n: u32) -> u8 { let a = [1:u8; ((n to f64) - 9.0) to u32]\nreturn a[0] }`],
     ['a copy of tuples of as many bytes', 7, `func f(comptime n: u32, p: *mut [4](a: [n]u8), q: *[4](a: [7]u8)) { p[..] = q }`],
     ['a capture of not too many registers', 1, `func f(comptime n: u32, a: [n * 500]u32) -> u32 { func g(b: u32) -> u32 => a[0] + b\nreturn g(1) }`],
+    ['a pointer to a u8 under 256', 256, `func f(comptime n: u32, p: *mut u8) -> *mut u8#n => p`],
+    ['a tuple written with not too many parts', 1, `func f(comptime n: u32, p: *[4]u8) -> u32 { let q = p as *([n * 40000]u8, [n * 20000]u8)\nreturn 0 }`],
+    ['a value of not too many parts', 1, `func f(comptime n: u32) -> u32 { let a = [1:u8; n * 900]\nreturn a[0] as u32 }`],
+    ['a copy of a constant range of as many', 7, `func f(comptime n: u32, p: *mut [9]u8, q: *[9]u8) { p[0..7] = q[0..(n)] }`],
+    ['a copy of elements that lie alike', 7, `func f(comptime n: u32, p: *mut [4](a: [n]u8, b: *u8), q: *[4](a: [7]u8, b: *mut u8)) { p[..] = q }`],
+    ['rows that are slices for most numbers', 9, `func f(comptime n: u32, p: *[7]u8, q: *[n]u8) -> u32 { let a = [p, q]\nlet r: [2][]u8 = a\nreturn r[0].len }`],
+    ['rows that are as long for one number', 7, `func f(comptime n: u32, p: *[7]u8, q: *[n]u8) -> *[7]u8 { let a = [p, q]\nreturn a[0] }`],
+    ['an argument of rows that are slices for most numbers', 9, `func g(r: [2][]u8) -> u32 => r[0].len\nfunc f(comptime n: u32, p: *[7]u8, q: *[n]u8) -> u32 { let a = [p, q]\nreturn g(a) }`],
+    ['fresh rows that are slices for most numbers', 9, `func f(comptime n: u32) -> u32 { let a = [&[1:u8, 2], &[1:u8; n]]\nlet r: [2][]u8 = a\nreturn r[1].len }`],
+    ['a slice stored in a row', 9, `func f(comptime n: u32, p: *[7]u8, q: *[n]u8, s: []u8) -> u32 { let a = [p, q]\na[0] = s\nreturn a[0].len }`],
+    ['an addressed literal compared', 3, `func f(comptime n: u32, q: *[n]u8) -> bool => q == &[1, 2, 3]`],
+    ['arms of structs as long for one number', 3, `func f(comptime n: u32, c: bool) -> u32 { let a = if c { (x: [1:u8; n]) } else { (x: [1:u8, 2, 3]) }\nreturn a.x[2] }`],
+    ['rows in a field', 9, `func f(comptime n: u32, p: *[7]u8, q: *[n]u8) -> u32 { let a = (r: [p, q], k: n)\nlet r: [2][]u8 = a.r\nreturn r[0].len + a.k }`],
+    ['rows of rows', 9, `func f(comptime n: u32, p: *[7]u8, q: *[n]u8) -> u32 { let a = [[p, q], [q, p]]\nlet r: [2][2][]u8 = a\nreturn r[0][1].len }`],
+    ['rows chosen by an if', 9, `func f(comptime n: u32, p: *[7]u8, q: *[n]u8, c: bool) -> u32 { let a = if c { [p, q] } else { [q, p] }\nlet r: [2][]u8 = a\nreturn r[0].len }`],
+    ['rows repeated', 9, `func f(comptime n: u32, p: *[7]u8, q: *[n]u8) -> u32 { let a = [[p, q]; 3]\nlet r: [3][2][]u8 = a\nreturn r[0][1].len }`],
+    ['rows at an address', 9, `func f(comptime n: u32, p: *[7]u8, q: *[n]u8) -> *[2][]u8 => &[p, q]`],
+    ['rows mutable', 9, `func f(comptime n: u32, p: *mut [7]u8, q: *mut [n]u8) -> []mut u8 { let a = [p, q]\nlet r: [2][]mut u8 = a\nreturn r[0] }`],
+    ['rows to a generic', 9, `func g(comptime T: type, r: [2][]T) -> u32 => r[0].len\nfunc f(comptime n: u32, p: *[7]u8, q: *[n]u8) -> u32 { let a = [p, q]\nreturn g(a) }`],
+    ['rows given by their type', 9, `func id(comptime T: type, a: T) -> T => a\nfunc f(comptime n: u32, p: *[7]u8, q: *[n]u8) -> u32 { let r: [2][]u8 = id([p, q])\nreturn r[0].len }`],
     ['a cast from a range', 5001, `func f(comptime n: u32, x: u64#n) -> u32 => x as u32`],
   ]
   for (const [name, n, source] of right) {
@@ -397,7 +417,7 @@ describe('a declaration is never refused where an instance compiles', () => {
       return of
     }
     const statement = (depth: number): Text => {
-      const kind = roll(depth > 0 ? 18 : 13)
+      const kind = roll(depth > 0 ? 20 : 15)
       if (kind < 2) {
         const given = value()
         const name = `x${fresh++}`
@@ -465,10 +485,23 @@ describe('a declaration is never refused where an instance compiles', () => {
         return (by) => `let ${name}: (u32#(${c(by)}), u8) = (${a(by)}, ${b(by)})`
       }
       if (kind < 15) {
+        // Rows, which are slices where they aren't as long as each other
+        const row = (): Text => {
+          const [of, given] = [known(1), roll(5)]
+          return (by) => ['q', 'q', '&[1:u8, 2]', `&[1:u8; ${of(by)}]`, 's'][given]
+        }
+        const [a, b, c, d] = [row(), row(), row(), row()]
+        const [of, nested] = [known(1), roll(3) === 0]
+        const type = pick<Text>([() => '[]u8', () => '[]u8', (by) => `*[${of(by)}]u8`])
+        const [name, held] = [`x${fresh++}`, `x${fresh++}`]
+        locals = [...locals, `${held}[0]${nested ? '[1]' : ''}.len`]
+        return (by) => `let ${name} = ${nested ? `[[${a(by)}, ${b(by)}], [${c(by)}, ${d(by)}]]` : `[${a(by)}, ${b(by)}]`}\nlet ${held}: ${nested ? '[2]' : ''}[2]${type(by)} = ${name}`
+      }
+      if (kind < 17) {
         const [of, then] = [condition(), block(depth)]
         return (by) => `if ${of(by)} {\n${then(by)}\n}`
       }
-      if (kind === 15) {
+      if (kind === 17) {
         const over = pick<Text>([known(1), value(1), () => 'p', () => 'q'])
         const name = `k${fresh++}`
         const outer = locals
