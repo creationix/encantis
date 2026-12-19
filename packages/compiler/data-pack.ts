@@ -360,10 +360,11 @@ export class DataSectionBuilder {
   // a limit is an error that says its size, and takes no memory here. (How
   // much memory all of it takes is said once all of it is laid out.)
   private take(bytes: Bytes, times = 1): void {
-    const size = this.sizing ? this.taken.memory += sizeOf(bytes) * times : 0
-    const used = this.taken.bytes += bytes.used * times
-    const segments = this.taken.segments += bytes.used > 0 ? times : 0
-    refuseOver(size, used, segments)
+    const { taken } = this
+    if (this.sizing) taken.memory += sizeOf(bytes) * times
+    taken.bytes += bytes.used * times
+    if (bytes.used > 0) taken.segments += times
+    refuseOver(taken.memory, taken.bytes, taken.segments)
   }
 
   // Counts the characters of bytes written out
