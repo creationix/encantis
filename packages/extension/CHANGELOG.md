@@ -12,6 +12,13 @@
 - **Breaking:** a type argument inferred from a tuple or array is without the ranges of its parts, as one inferred from a number was: `id((x & 7, n)).0` is a `u32`. Write the type argument, or index with `& 7` after the call (#641).
 - Values that join keep the larger of their bounds: the elements of an array literal, the branches of an `if`, a value and the fallback of its `??`, and the operands of `max`, with a constant's bound its value plus one and a `u8`'s 256. With `x: u32`, `let v: u8 = if c { x & 15 } else { 255 }`, `let v: u8 = max(x & 15, 200)` and `table[if c { x & 3 } else { 7 }]` compile, and so does `bytes[i] ?? 255` for a `bytes: []u32#16` (#649).
 - Fixed: an array literal whose elements agree on a wider type than its destination's, `[w, j]` for a `[2]u32` with `w: u64#9` and `j: u32`, compiled to invalid wasm, also in rows, repeats, tuples, pointers, slices, `if` branches and `??` (#649).
+- Fixed: `compile`, `wasm` and `lib`, which leave the tests out, no longer warn that what only tests use is never used (#521).
+- A `let` can take the name of a function of the module, which it hides to the end of the block, as a parameter, a loop variable and an `if let` binding could: `let port = port(x)`. **Breaking:** a loop variable or an `if let` binding of a nested function can't take the name of another nested function seen there, as a `let` and a parameter couldn't (#575).
+- `if let _ = xs[i]` and `elif let _ = p` test without binding a name, and load nothing. A named part of a pattern takes `_` as well, `let (x:, y: _) = p` (#520).
+- **Breaking:** `within` a ranged type, `x within u32#8`, is refused: it saturated to the whole `u32` and only claimed the range, so `arr[f within u32#8]` could read past `arr` with no check. Write `min(x within u32, 7)`, which is a `u32#8` (#599).
+- **Breaking:** a `data` with a type declared is of that type, also where its value has one written: `a` in `data a: []u8 = [7]:*[1]u8` is a `[]u8`, and was a `*[1]u8`. A value that does not convert to the declared type is refused: `data a: *[]u8 = [1]:*[1]u8` is `cannot assign *[1]u8 to *[]u8` (#466).
+- Fixed: a second memory declaration of 0 pages is refused as a second one only, not also as too small for the program's pointers, whose memory is the first (#513).
+- `encantis --help` says where `wasm` and `lib` write without `-o`: next to the source, not to stdout (#455).
 
 ## 0.8.1
 

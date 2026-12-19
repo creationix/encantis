@@ -824,11 +824,34 @@ describe('findReferences', () => {
     expect(findReferences(source, module, check, code.indexOf('k ='))?.references.map(r => r.offset)).toEqual([negated, code.lastIndexOf('k')])
   })
 
-  test('a def used only in a test that is not checked is never used', () => {
-    const code = 'def k = 5\nfunc f(x: u32) -> u32 => x\ntest "k" {\n  assert(f(k) == 5)\n}\n'
+  // #521: a build without tests said of everything only tests use that it is never used
+  test('what only a test uses is used, whether or not the tests are checked', () => {
+    const code = `
+def k = 5
+def spare = 6
+data bytes = [1:u8, 2]
+global total: u32 = 0
+global last: u32 = 0
+func helper(x: u32) -> u32 => x
+func f(x: u32) -> u32 => helper(x)
+func method(x: u32) -> u32 => x
+func each(comptime T: int, x: T) -> T => kept(x)
+func kept(comptime T: int, x: T) -> T => x
+func unused() -> u32 => 1
+test "outer" {
+  test "inner" {
+    let n: u32 = 1
+    total = 2
+    (last, n) = (n, 3)
+    assert f(k) == 5 && bytes[0] == 1 && n.method() == 3 && each(n) == 3
+  }
+}`
     const module = parse(code).module!
-    expect(typecheck(module, { includeTests: true }).warnings).toEqual([])
-    expect(typecheck(module, { includeTests: false }).warnings.map(w => w.message)).toEqual(["'k' is never used", "'f' is never used"])
+    for (const includeTests of [true, false]) {
+      const { errors, warnings } = typecheck(module, { includeTests })
+      expect(errors).toEqual([])
+      expect(warnings.map(w => w.message)).toEqual(["'spare' is never used", "'unused' is never used"])
+    }
   })
 
   test('returns empty refs for unused symbol', () => {
