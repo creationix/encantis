@@ -376,6 +376,20 @@ describe('a mistake in a generic type is said whatever the body of its user does
   }
 })
 
+// The looks take back what they marked as said. Where the declaration says all
+// of it, it stays said; a look's own number is an instance's as well, which has
+// its error still to say.
+test('what the looks at a declaration said is said once, and what they dropped is still said', () => {
+  const bad = 'func Inner(comptime n: u32) -> type => [10 / n]u8\nfunc Bad(comptime n: u32) -> type => (a: Inner(n), b: u8)\n'
+  expect(errorsOf(`${bad}func g(comptime T: type, p: *Bad(0), t: T) -> u32 => sizeof(T)\nexport func f(p: *Bad(0)) -> u32 => sizeof(Bad(0)) + g(u32, p, 1)`))
+    .toEqual(['array length divides by zero, in Inner(0)'])
+  for (const n of [1, 2, 3, 5, 8, 64, 1000]) {
+    const f = `func Odd(comptime n: u32) -> type => (a: [10 / (n - ${n})]u8, b: u8)\nfunc f(comptime n: u32, p: *Odd(n)) -> u32 => sizeof(Odd(n))`
+    expect(declared(f)).toEqual([])
+    expect(errorsOf(`${f}\nexport func run() -> u32 => sizeof(Odd(${n}))`)).toEqual([`array length divides by zero, in Odd(${n})`])
+  }
+})
+
 // A sample may make a type of more parts than one may have: the look must not
 // build it (it took minutes)
 test('a value of millions of registers for a sample is not built', () => {

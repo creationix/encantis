@@ -275,9 +275,12 @@ export const lookChecks = { appendOnly: false, taken: 0 }
 
 // What the looks being made have marked as said, as a way to take each mark
 // back (see unsaid): null outside a look.
-let lookMarks: (() => void)[] | null = null
-function marked(undo: () => void): void {
-  lookMarks?.push(undo)
+// A declaration's check makes the marks of a look `again`, where it says what
+// the look found.
+type Mark = { undo: () => void; again: () => void }
+let lookMarks: Mark[] | null = null
+function marked(undo: () => void, again: () => void = () => {}): void {
+  lookMarks?.push({ undo, again })
 }
 
 // What a look at a generic nothing instantiates (onlyNames) made in any
@@ -2774,7 +2777,7 @@ class CheckContext {
     } finally {
       const marks = lookMarks
       lookMarks = outer
-      for (const undo of marks.reverse()) undo()
+      for (const { undo } of marks.reverse()) undo()
       this.errors.length = errors
       this.errorsReported = reported
     }
@@ -6393,7 +6396,7 @@ class CheckContext {
     const unknown = names.find((name) => !this.lookup(name.name) && !this.isLeftOut(name.name) && !this.signatureNames?.has(name.name) && !this.valueNames.has(name.name))
     if (unknown) {
       if (!this.unknownInTypes.has(unknown.span.start)) this.error(unknown.span.start, this.unknownIdentifier(unknown.name, true))
-      if (!this.unknownInTypes.has(unknown.span.start)) marked(() => this.unknownInTypes.delete(unknown.span.start))
+      if (!this.unknownInTypes.has(unknown.span.start)) marked(() => this.unknownInTypes.delete(unknown.span.start), () => this.unknownInTypes.add(unknown.span.start))
       this.unknownInTypes.add(unknown.span.start)
       return null
     }
@@ -12230,7 +12233,7 @@ class CheckContext {
     // more. The error was reported once, for the first use; another use of
     // the same application gets the same nothing.
     if (failed) {
-      if (settled && !typefunc.cache.has(key)) marked(() => typefunc.cache.delete(key))
+      if (settled && !typefunc.cache.has(key)) marked(() => typefunc.cache.delete(key), () => typefunc.cache.set(key, RECOVERY))
       if (settled) typefunc.cache.set(key, RECOVERY)
       // Another module that applied it is told too, at its use, as it is
       // of an instance it asked for (reportToRequesters)
@@ -12276,8 +12279,11 @@ class CheckContext {
   // each application would say it for its own arguments, and one nobody
   // applies is only parsed. Every type name a body can use is known by then.
   checkNamesOf(sym: Symbol & { kind: 'typefunc' }): void {
-    if (!sym.named) marked(() => delete sym.named)
-    sym.named = true
+    const mark = () => {
+      sym.named = true
+    }
+    if (!sym.named) marked(() => delete sym.named, mark)
+    mark()
     const { decl } = sym
     const params = new Map(decl.params.map((p) => [p.ident as string, isTypeParam(p) ? 'param' : 'value'] as const))
     const reject = (offset: number, message: string) => {
@@ -13545,6 +13551,8 @@ class CheckContext {
   private checkGenericBody(of: AST.FuncDecl): void {
     if (of.span.end >= INSTANCE_STRIDE) return
     const numbered = genericParams(of).some((p) => p.comptime && isValueParam(p)) || sizesSampled(of)
+    // What the last look marked as said
+    let marks: Mark[] = []
     const errorsOf = (value: bigint, grant: boolean): LookError[] => {
       this.probed.add(of)
       const index = MAX_INSTANCES - this.probed.size - this.bodyChecks++
@@ -13558,7 +13566,7 @@ class CheckContext {
       // What it marks as said is taken back with its errors, so that every
       // look says the same: an error said once, of a generic type's body,
       // would else be one that only the first look has
-      const marks: (() => void)[] = []
+      marks = []
       lookMarks = marks
       sampledLook = numbered || grant
       granted.level = grant ? 2 : 0
@@ -13572,7 +13580,7 @@ class CheckContext {
         sampledLook = outer.sampledLook
         lookErrors = outer.lookErrors
         lookMarks = outer.lookMarks
-        for (const undo of marks.reverse()) undo()
+        for (const { undo } of [...marks].reverse()) undo()
         granted.level = outer.level
         this.numbersIn = outer.numbersIn
       }
@@ -13583,11 +13591,13 @@ class CheckContext {
     let errors = errorsOf(GRANTED[0], numbered)
     // (the body of a generic type it applies may take the size of a type)
     if (!numbered && sampling.used && errors.length > 0) errors = errorsOf(GRANTED[0], true)
+    let said = marks
     if ((numbered || sampling.used) && errors.length > 0) {
       const numbers = [
         ...genericParams(of).filter((p) => p.comptime && isValueParam(p)).map((p) => p.ident as string),
         ...(sampling.used ? genericParams(of).filter((p) => p.comptime && isTypeParam(p)).map((p) => `sizeof(${p.ident})`) : []),
       ]
+      const found = errors.length
       const other = errorsOf(GRANTED[1], true)
       const looks = [other]
       for (const value of granted.alone ? [] : SAMPLES) {
@@ -13601,10 +13611,16 @@ class CheckContext {
         if (!granted.alone && !(shown && rest.every(Boolean))) return []
         return [{ in: at, error: { ...e, message: numbersOfOne(e.message, shown?.message ?? e.message, numbers) } }]
       })
+      // (of one that is dropped, an instance has yet to say it)
+      if (errors.length < found) said = []
     }
     if (errors.length === 0) return
     this.refusedBodies.add(of)
     for (const { in: at, error } of errors) at.error(error.offset, error.message, error.notes)
+    for (const { undo, again } of said) {
+      again()
+      marked(undo, again)
+    }
   }
 
   // What the numbers reach in the body being looked at with them granted
@@ -14662,12 +14678,11 @@ class CheckContext {
 
   // A generic type found wrong where it is declared, which a look takes back
   private invalid(sym: Symbol & { kind: 'typefunc' }): void {
-    if (sym.valid) {
-      marked(() => {
-        sym.valid = true
-      })
+    const mark = (valid: boolean) => () => {
+      sym.valid = valid
     }
-    sym.valid = false
+    if (sym.valid) marked(mark(true), mark(false))
+    mark(false)()
   }
 
   error(offset: number, message: string, notes?: NonNullable<TypeError['notes']>): void {
