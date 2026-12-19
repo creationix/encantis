@@ -3754,7 +3754,7 @@ A ranged integer ([Ranged Integers](#ranged-integers)) widens as the type it ran
 
 These conversions apply when operands agree and when a value reaches a destination ([3.3](#33-variables)). Two concrete numbers agree if one widens to the other; a range never makes the agreed type narrower, since operands agree on the type the operator computes in ([3.3](#33-variables)). A `u8` and a `u32` agree on `u32`. Neither a `u8` nor an `i8` widens to the other. To add them as `i16`s, write `a as i16 + b`. The same rule applies in comparisons, branches, array literals, `min`, `max` and generic calls.
 
-A destination can widen a value at a declaration, assignment, call, field, return or expression body. In `x += n`, `n` must fit or widen to the type of `x`. A tuple literal supplies its fields independently. The elements of an array literal first [agree](#33-variables) on one type, even when the array has a written destination. Only then can each element widen to the destination’s element type. A struct, tuple or array already held as a value keeps its layout.
+A destination can widen a value at a declaration, assignment, call, field, return or expression body. In `x += n`, `n` must fit or widen to the type of `x`. A tuple literal supplies its fields independently. The elements of an array literal first [agree](#33-variables) on one type, even when the array has a written destination. Only then can each element widen to the destination’s element type. So what they agree on has to fit it, as for the branches of an `if`: with `w: u64#9` and `j: u32`, `[w, j]` is two `u64`s and no `[2]u32`, though each element would fit alone, and `[w as u32, j]` is one. With `k: u32#5`, `[w, k]` is two `u64#9`s, which fit. This holds for rows, repeats, tuples in an array, and a literal laid out in memory. A typed unsigned constant fits by its value ([Ranged Integers](#ranged-integers)) and has no part in it. A struct, tuple or array already held as a value keeps its layout.
 
 <!-- spec:begin compile -->
 
@@ -3883,6 +3883,31 @@ func bad(a: u8) { let v: [2]i64 = [a, 1000] }
 
 ```errors
 array elements must agree (widen a or give this element a type): cannot assign int(1000) to u8
+```
+
+```ents
+func narrow(w: u64#9, k: u32#5) -> [2]u32 => [w, k]             // two u64#9s
+func first(w: u64#9, j: u32) -> [2]u32 => [w as u32, j]
+func apart(w: u64#9, j: u32) -> (u32, u32) => (w, j)            // a tuple's fields don't agree
+func bytes(x: u32, b: u8) -> [3]u8 => [x >> 24, b, 7:u32]       // a u32#256 holds every u8
+
+test "what the elements agree on reaches the destination" {
+  assert narrow(8, 4)[0] == 8 && narrow(8, 4)[1] == 4
+  assert first(8, 5000)[1] == 5000 && apart(8, 5000).1 == 5000
+  assert bytes(0xAB000000, 9)[0] == 0xAB && bytes(0, 9)[2] == 7
+}
+```
+
+```ents
+func both(w: u64#9, j: u32) -> [2]u32 => [w, j]
+func low(x: u32) -> [2]u8 => [x & 15, 255]
+func either(p: bool, w: u64#9, j: u32) -> [2]u32 => if p { [w, w] } else { [j, j] }
+```
+
+```errors
+cannot assign u64 to u32, the type the elements agree on: cast w, as in w as u32
+cannot assign u32 to u8, the type the elements agree on: cast x & 15, as in (x & 15) as u8
+cannot assign u64 to u32, the type the branches agree on: cast w, as in w as u32
 ```
 
 ```ents

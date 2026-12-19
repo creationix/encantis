@@ -10,6 +10,7 @@
 - `if let`, `elif let`, `??` and `== none` take any pointer or slice, optional or not, and test only one that can be none: knowing more of an index, so that `&xs[i]` is a `*T` and not a `?*T`, never makes a program wrong. An index that is proven isn't tested either: `xs[i % 10] ?? 0` is `xs[i % 10]` (#641).
 - A compound assignment reads its left side with the range it has there: with `i: u32#10` and `j: u32#2`, `i += j` is accepted after `assert i < 5`, as `i = i + j` was (#641).
 - **Breaking:** a type argument inferred from a tuple or array is without the ranges of its parts, as one inferred from a number was: `id((x & 7, n)).0` is a `u32`. Write the type argument, or index with `& 7` after the call (#641).
+- Fixed: an array literal whose elements agree on a wider type than its destination's, `[w, j]` for a `[2]u32` with `w: u64#9` and `j: u32`, was accepted and compiled to invalid wasm, also in rows, repeats, tuples, pointers, slices, `if` branches and `??`. It is refused, as the reference has it and as `if c { w } else { j }` was, with the cast to write; `[w, k]` with `k: u32#5`, two `u64#9`s, compiles (#649). **Breaking:** the same rule now refuses some literals that compiled to valid wasm, such as `[x & 15, 255]` and `[r, b]` for a `[2]u8` with `x: u32`, `r: u32#9` and `b: u8`: write `[(x & 15) as u8, 255]`.
 
 ## 0.8.1
 
