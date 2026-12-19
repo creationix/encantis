@@ -76,8 +76,8 @@ describe('a ?*T', () => {
 describe('removed forms', () => {
   test('nullable(p) and data at address 0 say what to write instead', () => {
     expect(errorsOf('func f(p: *u32) -> ?*u32 => nullable(p)\ndata x @ 0 = 7:u32')).toEqual([
-      'cannot place x at 0: address 0 is null, the none of a ?*T, and holds no data',
       'nullable(p) was removed: a ?*T is one word, 0 for none, and a *T passes for one as it is',
+      'cannot place x at 0: address 0 is null, the none of a ?*T, and holds no data',
     ])
   })
 })
@@ -280,8 +280,9 @@ export func q(p: [*]u8, n: u32, a: u32) -> []u8 => range((p, n), a)`)
     expect(x.q(8, 2, 1)).toEqual([9, 0])
   })
 
-  test('a string given for a ?*u8 in a table is laid out apart, and a placed literal is sized with what it spreads', async () => {
-    const x = await run('data a: *[2]?*u8 = ["a", "b"]\nexport func f() -> u32 => if let p = a[1] { p.* } else { 0 }')
+  test('a string is no ?*u8 in a table, as it is none elsewhere, and a placed literal is sized with what it spreads', async () => {
+    expect(errorsOf('data a: *[2]?*u8 = ["a", "b"]')).toEqual(['cannot assign *[1]u8 to ?*u8', 'cannot assign *[1]u8 to ?*u8'])
+    const x = await run('data a: *[2]?*u8 = [&97, &98]\nexport func f() -> u32 => if let p = a[1] { p.* } else { 0 }')
     expect(x.f()).toBe(98)
     expect(errorsOf('data a: *[!]u8 @ 8 = ["abc", "de"]\ndata b @ 13 = 9:u8\ndata c: []u8 @ 16 = ["abc"; 2]\ndata d @ 21 = 9:u8')).toEqual([
       'cannot place b at 13: it overlaps a, at 8 to 14',
@@ -398,8 +399,8 @@ test "none in laid out arrays and slices" {
     }
   })
 
-  test('a placed table of ?*u8 given strings is its 4-byte slots, and a host call takes no scratch locals', () => {
-    expect(errorsOf('data a: *[2]?*u8 @ 16 = ["a", "b"]\ndata b @ 20 = 9:u8')).toEqual(['cannot place b at 20: it overlaps a, at 16 to 24'])
+  test('a placed table of ?*u8 is its 4-byte slots, and a host call takes no scratch locals', () => {
+    expect(errorsOf('data a: *[2]?*u8 @ 16 = [&1, &2]\ndata b @ 20 = 9:u8')).toEqual(['cannot place b at 20: it overlaps a, at 16 to 24'])
     expect(modWat('import "env" "n" func n() -> u32\nexport func f() -> u32 => n() + n()')).not.toContain('local')
   })
 
@@ -508,7 +509,7 @@ describe('the pointer model, found in review', () => {
       export func f(x: u8) -> u32 {
         b[0].x = 7
         let a: []u8 = &["ab", x]
-        let s: []u8 = &[[1, x], [x; 2], "z", x]
+        let s: []u8 = &[1, x, x, x, "z", x]
         return b[1].x * 1000 + ((a[2] ?? 0) as u32) * 100 + ((s[2] ?? 0) as u32) * 10 + ((s[5] ?? 0) as u32)
       }
     `)
@@ -517,7 +518,7 @@ describe('the pointer model, found in review', () => {
       type P = (p: *mut u32, n: u32)
       data a: *[2]*mut P = [mut (mut 7, 1); 2]
       export func f(x: u8) -> u32 {
-        let b: []u8 = &[[x, 1]; 2]
+        let b: []u8 = &[x, 1, x, 1]
         a[0].p.* = 9
         return a[1].p.* * 100 + ((b[2] ?? 0) as u32) * 10 + ((b[3] ?? 0) as u32)
       }
@@ -672,22 +673,22 @@ describe('a count', () => {
     expect([x.f(9), x.g(9), x.h(9), x.k(9)]).toEqual([5090, 9093, 2009, 128009])
   })
 
-  test('a value known at run time in an array spread among bytes is stored where it is laid out', async () => {
+  test('a value known at run time after a string among bytes is stored where it is laid out', async () => {
     const x = await run(`
       export func f(x: u8) -> u32 {
-        let s: []u8 = &["", [1, 2], x]
+        let s: []u8 = &["", 1, 2, x]
         return s.len * 1000 + (s[1] ?? 0) as u32 * 10 + (s[2] ?? 0) as u32
       }
       export func g(x: u8) -> u32 {
-        let s: []u8 = &[[1, x], 3]
+        let s: []u8 = &["\\x01", x, 3]
         return s.len * 1000 + (s[1] ?? 0) as u32 * 10 + (s[2] ?? 0) as u32
       }
       export func k(x: u8) -> u32 {
-        let s: []u8 = &[[1, x]; 2]
+        let s: []u8 = &[1, x, 1, x]
         return s.len * 1000 + (s[1] ?? 0) as u32 * 10 + (s[3] ?? 0) as u32
       }
       export func m(x: u8) -> u32 {
-        let s: []u8 = &["ab", [x; 2], "c", x]
+        let s: []u8 = &["ab", x, x, "c", x]
         return s.len * 1000 + (s[3] ?? 0) as u32 * 10 + (s[5] ?? 0) as u32
       }
       export func big() -> u32 {
@@ -696,6 +697,8 @@ describe('a count', () => {
       }
     `)
     expect([x.f(9), x.g(9), x.k(9), x.m(9), x.big()]).toEqual([3029, 3093, 4099, 6099, 100000])
+    // (an array is no byte, among strings either)
+    expect(errorsOf('export func f(x: u8) -> u32 {\n  let s: []u8 = &["ab", [x; 2]]\n  return s.len\n}')).toEqual(['cannot assign [2]u8 to u8'])
   })
 
   test('a terminated row given a string is a whole number of its elements', () => {
@@ -716,20 +719,13 @@ describe('a count', () => {
   test('annotations hide no array or string from the checks', () => {
     expect(errorsOf('export func f(x: u8) -> *[4]u8 => &[[x, 2]:[2]u8; 4]')).toEqual(['cannot assign [2]u8 to u8'])
     expect(errorsOf('export func f() -> *[4]u8#16 => &["ab":*[2]u8; 2]')).toEqual(['byte 0 value 0x61 exceeds u8#16 range'])
-    expect(errorsOf('data a: []u8#16 = [["abc"; 2]; 2]')).toEqual(['byte 0 value 0x61 exceeds u8#16 range'])
+    expect(errorsOf('data a: []u8#16 = ["abc"; 2]')).toEqual(['byte 0 value 0x61 exceeds u8#16 range'])
   })
 
-  test('a value in an array spread among wider numbers is widened to them', async () => {
-    const x = await run('export func f(x: i32) -> i64 {\n  let s: []i64 = &[[1, x], 3]\n  return s[1] ?? 0\n}\nexport func g(x: u8) -> i64 {\n  let s: []i64 = &[[2:i32, x], 3]\n  return s[1] ?? 0\n}')
-    expect([x.f(-5), x.g(200)]).toEqual([-5n, 200n])
-    // and is not narrowed, as among the elements of the literal itself
-    expect(errorsOf('export func f(x: u32) -> u32 {\n  let s: []u8 = &[[1:u8, x], 3]\n  return s.len\n}')).toEqual(['cannot assign u32 to u8'])
-  })
-
-  test('a repeat of a constant array among bytes stores nothing, however long', () => {
-    const wat = modWat('export func f() -> u32 {\n  let s: []u8 = &[[0]; 1000000]\n  return s.len\n}')
-    expect(wat).not.toContain('i32.store8')
-    expect(modWat('export func f(x: u8) -> u32 {\n  let s: []u8 = &[[x; 0]; 1000000]\n  return s.len\n}')).not.toContain('i32.store8')
+  test('an array among numbers is none of them, a slice of them either', () => {
+    for (const value of ['[[1, x], 3]', '[[x]; 2]', '[[x; 0]; 1000000]']) {
+      expect(errorsOf(`export func f(x: i64) -> u32 {\n  let s: []i64 = &${value}\n  return s.len\n}`)).toEqual([expect.stringMatching(/^cannot assign \[\d\]i64 to i64$/)])
+    }
   })
 
   test('counts wide numbers by their own width', async () => {

@@ -5410,19 +5410,20 @@ Data is laid out when the program is compiled, so each value in it is known by t
 
 With a pointer to one value written, the value is laid out as the one element of an array is, and is any value an element takes. A `*[]u8` points to a cell that holds a slice, 8 bytes, and the slice's elements are laid out apart: from a string, an array literal, the address of one, or other data. So is the cell of an `&` given for a `*[]u8`. (A `*mut` needs a `mut` literal all the same.)
 
-An array inside an array is one element where an element is an array, a slice or a pointer. Among the numbers of a slice, among structs and among variants it is spread: its elements are the outer array's, and count as that many (`[[1, 2], [3]]` for a `[]u8` is three bytes, and a string there is its bytes). Among pointers to one value it is what one of them points to, at least one value: `[[(1, 2)]]` for a `[]*Point`. Whatever it is, it holds values of the type it fills, also where a type is written on it: an address is no `Point` (`[[&(1, 2)]]` is refused there), and `["ab":*[2]u8; 2]` is no `*[2][2]u32`, as `["ab"; 2]` is none.
+An array literal inside an array literal is one element, and fits only where the element is an array, a slice or a pointer to an array: it is no number, struct or variant, and not what a pointer to one of them points to, and its elements are never spread among the outer array's. Only a string is, among one-byte numbers, where it is its bytes ([2.5](#what-a-literal-lays-out)). The same holds where a type is written on an element (`["ab":*[2]u8; 2]` is no `*[2][2]u32`, as `["ab"; 2]` is none), in a repeat, and behind an `&` in a function.
 
 <!-- spec:begin compile -->
 
 ```ents
 type Point = (x: i32, y: i32)
 
-data points: []Point = [[(1, 2)], [(3, 4), (5, 6)]]
-data bytes: []u8 = [[1, 2], [3], "ab"]
-data firsts: []*Point = [[(1, 2)]]
+data points: []Point = [(1, 2), (3, 4)]
+data pairs: [][2]Point = [[(1, 2), (3, 4)]]
+data bytes: []u8 = [1, 2, 3, "ab"]
+data each: []*Point = [&(1, 2)]
 
-test "spread" {
-  assert points.len == 3 && bytes.len == 5 && firsts.len == 1
+test "an array is one element" {
+  assert points.len == 2 && pairs.len == 1 && bytes.len == 5 && each.len == 1
 }
 ```
 
@@ -5433,15 +5434,19 @@ test "spread" {
 ```ents
 type Point = (x: i32, y: i32)
 
-data a: []*Point = [[&(1, 2)]]
-data b: *[2][2]u32 = ["ab":*[2]u8; 2]
-data c: *[1]Point = [[]]
+data a: *[2]Point = [[(1, 2), (3, 4)]]
+data b: []u8 = [[1, 2], "ab"]
+data c: []*Point = [[(1, 2)]]
+data d: []Point = [&(1, 2)]
+data e: *[2][2]u32 = ["ab":*[2]u8; 2]
 ```
 
 ```errors
+cannot assign [2](int(1|3), int(2|4)) to Point
+cannot assign [2]int(1|2) to u8
+cannot assign [1](int(1), int(2)) to *Point
 cannot assign *(int(1), int(2)) to Point
 cannot assign a string of 2 bytes to [2]u32
-cannot assign 0 elements to *[1]Point
 ```
 
 <!-- spec:end -->

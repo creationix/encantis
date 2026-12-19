@@ -39,7 +39,7 @@ const PLACES: Record<string, (x: string, y: string) => string> = {
   slice: (x, y) => body(`let v: []u32 = &[${x}, ${y}]`),
   'many-pointer': (x, y) => body(`let v: [*]u32 = &[${x}, ${y}]`),
   'rows in memory': (x, y) => body(`let v: *[2][2]u32 = &[[${x}, ${x}], [${y}, ${y}]]`),
-  'rows spread into a slice': (x, y) => body(`let v: []u32 = &[[${x}, ${x}], [${y}, ${y}]]`),
+  'rows of a slice': (x, y) => body(`let v: [][2]u32 = &[[${x}, ${x}], [${y}, ${y}]]`),
   'tuples in memory': (x, y) => body(`let v: *[2](u32, u32) = &[(${x}, 1), (${y}, 2)]`),
   'a branch': (x, y) => body(`let v: [2]u32 = if c { [${x}, ${y}] } else { [1, 2] }`),
   'two branches': (x, y) => body(`let v: [2]u32 = if c { [${x}, ${x}] } else { [${y}, ${y}] }`),

@@ -47,13 +47,18 @@
 - Fixed: `check` accepted an array of other values among structs, enums, or pointers to them in `data` (`data a: []Pt = [[1]]`), a tuple for an enum and a string for an element that is a `*[]u8`, and `compile` crashed. Each is refused, with the type it is given for (#661).
 - Fixed: `data a: **[2]u8 = "ab"` and `data a: *mut *u32 = mut 5` had the bytes of the value where the pointer to it goes, so `a.*` was a wrong address. They are a cell that holds the address of another (#661).
 - Fixed: a global slice of strings or arrays among its elements, `global a: []u8 = &["ab", "cd"]`, had the number of elements written, 2, for its length. It has the number laid out, 4 (#677).
+- **Breaking:** an array literal inside an array literal is one element, never spread among the outer one's, in `data`, a global and behind an `&`. It was spread among the elements of a slice or a `[*]T`, and among structs its count was wrong: `data a: *[2]P = [[(1, 2), (3, 4)]]` was refused for having 1 element where `*[1]P` was accepted. Remove the inner brackets. Refused now (#677):
+  - among structs or variants: `data a: []P = [[(1, 2), (3, 4)]]`, `[[A, B]]` for a `[]E`;
+  - among the numbers of a slice, as it was for a `*[N]u8`: `[[1, 2], [3]]` for a `[]u8`. A string there is still its bytes, `["ab", 3]`;
+  - among pointers to one value, an array or a string: `[[(1, 2)]]` for a `[]*P` (write `[&(1, 2)]`), `["ab"]` for a `[]*u8` or a `[]?*u8` (write `[]*[2]u8`, or `[&97]`), as `let p: *u8 = "ab"` was.
 - **Breaking:** what an array laid out in memory holds is checked against the elements it fills, at any depth and whatever type is written on it. These compiled, to data of the wrong size or type, and are refused (#677, #661):
   - a string or an array with its type written, in a repeat, for elements of another size: `["ab":*[2]u8; 2]` for a `*[2][2]u32`;
-  - an address where the value it points to goes: `[[&(3, 4)]]` for a `[]*Pt`, `[[&5]]` for a `[]*u8`, `[[&[1, 2]]]` for a `*[1]Pt`;
-  - among pointers to a slice or a pointer, what is neither: `[[1, 2]]` for a `[]*[]u8` (write `[&[1, 2]]`), and a string for a `**u8` (write `&"ab"`);
-  - another number of elements than the type has: `[[]]` for a `*[1]Pt` or a `[]*u8`, `[[[1, 2], [3, 4]]]` for a `[]*[2]u8`, and a string of 2 bytes for a `*u32`;
+  - an address where the value it points to goes: `[[&5]]` for a `[]*u8`, `[[&[1, 2]]]` for a `*[1]Pt`;
+  - `[[[1, 2], [3, 4]]]` for a `[]*[2]u8`, which has an array more than the type;
   - `&[x, 1]` for a `**[2]u8` with `x` known only at run time, as `&[[x, 1]]` was for a `*[1]*[2]u8`.
-- **Breaking:** two forms whose data was right are refused too, as the same values were elsewhere (#677): an array with the type of other elements written on it, in a repeat (`[[1, 2]:[]u8; 2]` for a `[][]u32`, as `[[1, 2]:[]u8]` was; drop the type), and a slice of data that may be none, alone in an array among pointers (`[[ds[..2]]]` for a `[]*[]u8`, as `[ds[..2]]` was for a `[][]u8`).
+- **Breaking:** an array with the type of other elements written on it, in a repeat, is refused, though its data was right, as the same value was elsewhere: `[[1, 2]:[]u8; 2]` for a `[][]u32`, as `[[1, 2]:[]u8]` was. Drop the type (#677).
+- Fixed: the bytes a placed `data` takes are those it is laid out as. They were counted apart, and a count that was wrong let two overlap: after `data a: []P @ 8 = [[(1, 2), (3, 4)]]`, the next data was put inside `a` (#677).
+- Fixed: a named slice as the one value of a `data`, `type S = []u8` and `data a: *S = "ab"`, crashed the editor's hover and hints, though `check` accepted it (#661).
 - A refused value says nothing more where it meets others: `[[&(n + 0), &2], [&(3:i64), &4]]` has the one error of its first `&`, and no `cannot assign i64 to i32` (#669).
 - Values that join keep the larger of their bounds in more forms: in an index inside a literal laid out (`&[t16[max(k, 9)], 1]`), in each element of an array a `let` starts with (after `let a = [x & 15, b]`, `a[1]` is a `u32#256`), and in a named struct and its fallback (`rs[y] ?? (a: x, n: 1)`, where `a` of the struct is a `u32#16`) (#654).
 

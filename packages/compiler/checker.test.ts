@@ -1643,7 +1643,7 @@ describe('a string literal as a slice', () => {
     // Told where it is checked for real, after a look at a method call took it back
     expect(errs('func take(s: []bool) -> u32 => s.len\nfunc plus(x: u32) -> u32 => x + 1\nfunc g() -> u32 => (take("ab") + 1).plus()')).toEqual([`argument 1: ${bools}`])
     // Written as bools, they are
-    expect(errs('data d: *[4]bool = [true; 4]\ndata e: []bool = [[true], [false]]')).toEqual([])
+    expect(errs('data d: *[4]bool = [true; 4]\ndata e: []bool = [true, false]')).toEqual([])
   })
 
   test('is never enum values: a tag names a variant, a byte of a string any byte (#426)', () => {
@@ -1685,14 +1685,16 @@ describe('a string literal as a slice', () => {
   test('nor one of the elements of a slice of anything wider', () => {
     expect(errs('data d: []i32 = [1, "ab"]')).toEqual([among('i32')])
     expect(errs('data d: []u32 = ["abc"; 2]')).toEqual([among('u32')])
-    expect(errs('data d: []u32 = [[1, 2], ["abc"]]')).toEqual([among('u32')])
+    expect(errs('data d: []u32 = [[1, 2], ["abc"]]')).toEqual(['cannot assign [2]int(1|2) to u32', 'cannot assign [1]*[3]u8 to u32'])
     expect(errs('data d: []u32 = [("abc")]')).toEqual([among('u32')])
     expect(errs('data d: [][]u16 = ["ab", [1, 2]]')).toEqual([assign('[]u16')])
     expect(errs('data d: [][]u32 = [["abc"], [1, 2]]')).toEqual([among('u32')])
     expect(errs('data d: *[2][]u32 = ["abc", "de"]')).toEqual([assign('[]u32'), assign('[]u32')])
     // A struct inside a nested literal is checked as any struct is.
-    expect(errs('data d: []Pt = [[(1, 2)], [(3, 4)]]')).toEqual([])
-    expect(errs('data d: []Pt = [[("abc", 1)]]')).toEqual(['cannot assign *[3]u8 to i32'])
+    expect(errs('data d: [][1]Pt = [[(1, 2)], [(3, 4)]]')).toEqual([])
+    expect(errs('data d: [][1]Pt = [[("abc", 1)]]')).toEqual(['cannot assign *[3]u8 to i32'])
+    // and an array is no struct
+    expect(errs('data d: []Pt = [[(1, 2)], [(3, 4)]]')).toEqual(['cannot assign [1](int(1), int(2)) to Pt', 'cannot assign [1](int(3), int(4)) to Pt'])
   })
 
   test('behind a pointer there is no length to get wrong', () => {

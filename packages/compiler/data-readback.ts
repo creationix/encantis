@@ -2,6 +2,12 @@
 // value its source says, worked out here from the syntax alone: nothing of the
 // checker's types or of the layout is asked. For tests (data-cells.test.ts).
 import type * as AST from './ast'
+import { typecheck, type TypeCheckResult } from './checker'
+import { moduleToWat } from './codegen'
+import { buildDataSection } from './data-pack'
+import { buildMeta } from './meta'
+import { parse } from './parser'
+import { wasmOfWat } from './test-utils'
 
 type Shape =
   | { kind: 'int'; size: 1 | 4 | 8 | 16; signed?: boolean } | { kind: 'float'; size: 8 } | { kind: 'bool'; size: 1 }
@@ -20,6 +26,8 @@ const NAMED: Record<string, Shape> = {
   S: { kind: 'struct', fields: [{ name: 's', type: bytes }, { name: 'n', type: u32 }] },
   Xt: { kind: 'struct', extern: true, fields: [{ name: 'a', type: u8 }, { name: 'p', type: { kind: 'pointer', of: u32 } }] },
   E: { kind: 'enum', variants: [{ name: 'A', fields: [] }, { name: 'B', fields: [bytes] }, { name: 'C', fields: [u32] }] },
+  // Names for a number, a slice, a pointer to a named one, an array and a pointer to one
+  Num: u32, Sl: bytes, Q: { kind: 'pointer', of: bytes }, Ar: { kind: 'array', of: u8, n: 2 }, Pa: { kind: 'pointer', of: { kind: 'array', of: u8, n: 2 } },
 }
 
 // The declarations every program here starts with, and what its names hold
@@ -27,6 +35,12 @@ export const READBACK_PRELUDE = `type Pt = (x: u8, y: u32)
 type S = (s: []u8, n: u32)
 type Xt = extern (a: u8, p: *u32)
 enum E { A, B(v: []u8), C(n: u32) }
+type Num = u32
+type Sl = []u8
+type Q = *Sl
+type Ar = [2]u8
+type Pa = *Ar
+func Box(comptime T: type) -> type => (v: T, s: []T)
 data d8 = [1:u8, 2, 3, 4]
 data d32 = [1:u32, 2]
 data ds: []u8 = "hey"
@@ -57,7 +71,14 @@ function shapeOf(text: string): Shape {
     }
     const name = /^\w+/.exec(text.slice(at))![0]
     at += name.length
-    return NAMED[name]
+    if (name === 'Box') {
+      eat('(')
+      const of = type()
+      eat(')')
+      return { kind: 'struct', fields: [{ name: 'v', type: of }, { name: 's', type: { kind: 'slice', of } }] }
+    }
+    const named = NAMED[name]
+    return optional ? { ...named, optional } as Shape : named
   }
   return type()
 }
@@ -187,9 +208,8 @@ function readBack(memory: ArrayBuffer, type: Shape, at: number, value: AST.Expr,
     }
   }
 
-  // The elements of type `t` from `at` on that `expr` is, and how many. An
-  // array among numbers, structs or variants is spread into them, a string's
-  // bytes fill numbers.
+  // The elements of type `t` from `at` on that `expr` is, and how many: each
+  // one written, and a string's bytes among one-byte numbers
   const run = (t: Shape, at: number, expr: AST.Expr): number => {
     const e = bare(expr)
     if (e.kind === 'UnaryExpr' && e.op === '&') return run(t, at, e.operand)
@@ -214,8 +234,7 @@ function readBack(memory: ArrayBuffer, type: Shape, at: number, value: AST.Expr,
     let n = 0
     for (const item of items) {
       const inner = bare(item)
-      const joined = t.kind !== 'array' && t.kind !== 'pointer' && t.kind !== 'many' && t.kind !== 'slice'
-      if (joined && (elementsOf(inner) || (t.kind === 'int' && t.size === 1 && bytesOnly(inner)))) n += run(t, at + n * sizeOf(t), inner)
+      if (t.kind === 'int' && t.size === 1 && bytesOnly(inner)) n += run(t, at + n * sizeOf(t), inner)
       else { one(t, at + n * sizeOf(t), item); n++ }
     }
     return n
@@ -260,8 +279,8 @@ function readBack(memory: ArrayBuffer, type: Shape, at: number, value: AST.Expr,
     if (target) { one(t.of, ptr, target); return }
     if (e.kind === 'IdentExpr' && e.name === 'dn') { if (t.of !== u32 || view.getUint32(ptr, true) !== 5) wrong('not dn'); return }
     if (cell) { one(t.of, ptr, e); return }
-    // Among pointers to one value an array is what one points to
-    if (elementsOf(e) || contents(e)) { if (run(t.of, ptr, e) < 1) wrong('nothing there'); return }
+    // A [*]T is a *T, to the first
+    if (e.kind === 'MemberExpr' && contents(e)) { if (run(t.of, ptr, e) < 1) wrong('nothing there'); return }
     wrong(`a pointer from ${e.kind}`)
   }
 
@@ -271,22 +290,45 @@ function readBack(memory: ArrayBuffer, type: Shape, at: number, value: AST.Expr,
 }
 
 // A program with `declaration`, `data a: T = value`, `global a: T = value` or
-// `let a: T = value` (in a function), whose `f` writes `a` where it is read
-export const READBACK_AT = 60000
+// `let a: T = value` (in a function). Its `f` writes over the data beside it,
+// and then `a` where it is read.
+const AT = 60000
 export function readBackProgram(declaration: string): { source: string; type: string; kind: 'data' | 'global' | 'let' } | null {
-  const [, kind, type] = /^(data|global|let) a: (.*?) = /.exec(declaration) ?? []
+  const [, kind, type] = /^(data|global|let) a: (.*?)(?: @ \d+)? = /.exec(declaration) ?? []
   if (!kind) return null
-  const out = `  let out = ${READBACK_AT} as *mut ${type}\n  out.* = a\n}\nexport memory\n`
-  const source = kind === 'let' ? `${READBACK_PRELUDE}export func f() {\n  ${declaration}\n${out}` : `${READBACK_PRELUDE}${declaration}\nexport func f() {\n${out}`
+  const write = `  beside[..] = 255\n  let out = ${AT} as *mut ${type}\n  out.* = a\n}\nexport memory\n`
+  const beside = 'data beside = mut [7:u8; 9]\n'
+  const source = kind === 'let' ? `${READBACK_PRELUDE}${beside}export func f() {\n  ${declaration}\n${write}` : `${READBACK_PRELUDE}${declaration}\n${beside}export func f() {\n${write}`
   return { source, type, kind: kind as 'data' | 'global' | 'let' }
 }
 
-// Runs the program and compares; throws where what is read is not its value
-export async function checkReadBack(wasm: Uint8Array, module: AST.Module, { type, kind }: { type: string; kind: string }): Promise<void> {
+// Checks a declaration, and compiles and runs the program of one that the
+// checker takes; throws where what is read is not its value, where two entries
+// overlap, or where it is checked and not compiled, or has no metadata.
+// `null` where it does not parse, the errors where it is refused.
+export async function readsBack(declaration: string): Promise<string[] | Uint8Array | null> {
+  const program = readBackProgram(declaration)
+  const source = program?.source ?? `${READBACK_PRELUDE}${declaration}\nfunc g() { let q = a }\nexport func f() { g() }\n`
+  const { module, errors } = parse(source)
+  if (!module || errors.length > 0) return null
+  const check = typecheck(module, { includeTests: false })
+  if (check.errors.length > 0) return check.errors.map((e) => e.message)
+  buildMeta(module, source, { checkResult: check })
+  const entries = entriesOf(check)
+  for (const [i, e] of entries.entries()) if (i > 0 && e.offset < entries[i - 1].end) throw new Wrong(`data at ${e.offset} overlaps data at ${entries[i - 1].offset} to ${entries[i - 1].end}`)
+  const wasm = await wasmOfWat(moduleToWat(module, check))
+  if (!program) return wasm
   const { instance } = await WebAssembly.instantiate(wasm as unknown as ArrayBuffer) as unknown as WebAssembly.WebAssemblyInstantiatedSource
   ;(instance.exports.f as () => void)()
-  const value = kind === 'let'
+  const value = program.kind === 'let'
     ? module.decls.flatMap((d) => d.kind === 'ExportDecl' && d.item.kind === 'FuncDecl' && d.item.body.kind === 'Block' ? d.item.body.stmts : []).flatMap((s) => s.kind === 'LetStmt' && s.value ? [s.value] : [])[0]
     : module.decls.flatMap((d) => (d.kind === 'DataDecl' && d.ident === 'a') || (d.kind === 'GlobalDecl') ? [d.value] : [])[0]
-  readBack((instance.exports.memory as WebAssembly.Memory).buffer, shapeOf(type), READBACK_AT, value, kind === 'data' ? 'data' : 'value')
+  readBack((instance.exports.memory as WebAssembly.Memory).buffer, shapeOf(program.type), AT, value, program.kind === 'data' ? 'data' : 'value')
+  return wasm
+}
+
+// Where the data of a checked module lies, by address, without the empty
+export function entriesOf(check: TypeCheckResult): { offset: number; end: number }[] {
+  const { dataBuilder } = buildDataSection(check.literals, check.types, { calls: check.calls, constants: check.constants, fieldOrder: check.fieldOrder, variants: check.variants, payloads: check.payloads, cells: check.cells })
+  return dataBuilder.result().entries.filter((e) => e.length > 0).map((e) => ({ offset: e.offset, end: e.offset + e.length }))
 }
