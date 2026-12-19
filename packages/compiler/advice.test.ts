@@ -221,11 +221,13 @@ func wide(v: i32) { }
   const places: [string, boolean][] = [
     ['let v = «»  use(v as u64)', true], ['let v = if c { «» } else { 3 }  use(v as u64)', true], ['let v = if c { «» } else { -3 }  use(v as u64)', true],
     ['let v = («», -1)  use(v.0 as u64)', true], ['let v = [«», 1]  use(v[0] as u64)', true], ['let v = [«», -1]  use(v[0] as u64)', true], ['let v = &[2, «»]  use(v[1] as u64)', true],
-    ['let v = («» * 2) / 2  use(v as u64)', true], ['let v = -(«») + 1  use(v as u64)', true], ['let v = max(«», 1)  use(v as u64)', true],
     ['let v = same(«», 1)  use(v as u64)', true], ['let v = same(-1, «»)  use(v as u64)', true], ['let v = «» >> n  use(v as u64)', true],
     ['use(«» as u64)', true], ['use((if c { «» } else { 1 }) as u64)', true], ['use(u as u64)  let u2 = «» to f64  use(u2 to u64)', true], ['let f = «» as f64  use(f to u64)', true],
     ['use((«» as u32) as u64)', true], ['let p = «» as *u8  use((p as u32) as u64)', true], ['for k in «» { use(k as u64)  break }', true],
     ['let v: i32 = «»', false], ['wide(«»)', false], ['let v = pair(«», ns)', false], ['let v = i + «»', false], ['let v = «» == 1', false], ['let v = [i, «»]', false],
+    // Computed with: the type would be that of the other operands too
+    ['let v = («» * 2) / 2  use(v as u64)', false], ['let v = -(«») + 1  use(v as u64)', false], ['let v = max(«», 1)  use(v as u64)', false], ['use((«» + -1) as u64)', false],
+    ['let v = [«», -1][0]', false], ['let x = «» as u32#9', false],
   ]
   const program = (body: string) => `${PRELUDE}func use(v: u64) { }\nfunc f(c: bool, n: u32, i: i32, ns: []i32, u: u32) { ${body} }`
 
@@ -235,8 +237,9 @@ func wide(v: i32) { }
       for (const [place, sure] of places) {
         const source = program(place.replace('«»', () => constant))
         const said = messages(source)
-        expect({ source, said }).toEqual({ source, said: [expect.stringContaining("doesn't fit i32")] })
-        const write = said[0].split(/: write (?:the type it is used as, )?/)[1]
+        // (the cast to a float is an error of its own)
+        expect({ source, said }).toEqual({ source, said: [expect.stringContaining("doesn't fit i32"), ...(place.includes('as f64') ? [expect.stringContaining("'as f64' on an i32")] : [])] })
+        const write = /: write (?:the type it is used as, )?((?!a type on).*)/.exec(said[0])?.[1]
         if (!sure) expect({ source, write }).toEqual({ source, write: undefined })
         for (const code of write?.split(' or ') ?? []) {
           written++
@@ -248,7 +251,7 @@ func wide(v: i32) { }
         }
       }
     }
-    expect(written).toBeGreaterThan(130)
+    expect(written).toBeGreaterThan(110)
   })
 
   test('a step back by a u32 takes the u32 that is named first', async () => {
@@ -292,24 +295,19 @@ func tick() { }
     await same(PRELUDE, pairs)
   })
 
-  test('a binding written out compiles', () => {
-    let written = 0
+  test('a binding compiles with the & removed, wherever its value is one to bind', () => {
     for (const name of ['a', 'data', 'mut', '_', '_a']) {
-      for (const value of ['p', '&xs[i]', '&xs[0]', 'ps[i]', 'q.next', '&x', '&q.n', 'xs[i].*']) {
+      for (const [value, plain] of [['p', true], ['&xs[i]', true], ['ps[i]', false], ['&x', false], ['&q.n', true], ['&v.n', false]] as const) {
         for (const form of ['let @ = «»\n  tick()', 'if let @ = «» { tick() }', 'if x == 1 { } elif let @ = «» { tick() }']) {
-          const program = (code: string) => `${PRELUDE}func f(p: *u32, ps: []*u32, xs: []u32, q: *Node, i: u32, x: u32) {\n  ${code}\n}`
-          const statement = form.replace('@', `&${name}`).replace('«»', value)
-          const [said] = messages(program(statement))
-          expect({ statement, said }).toEqual({ statement, said: expect.stringContaining('a binding takes no &') })
-          const [, write, reads] = /write '(.*?)'(?:, then '(.*)' reads)?/.exec(said) ?? []
-          if (!write) continue
-          written++
-          const fixed = program(form.replace(/((el)?if )?let @ = «»/, () => write).replace('{ tick() }', reads ? `{ let r = ${reads} }` : '{ tick() }'))
-          expect({ statement, fixed, said: messages(fixed) }).toEqual({ statement, fixed, said: [] })
+          const program = (name: string, use = 'tick()') => `${PRELUDE}func f(p: *u32, ps: []*u32, xs: []u32, q: *Node, v: Node, i: u32, x: u32) {\n  ${form.replace('@', name).replace('«»', value).replace('{ tick() }', `{ ${use} }`)}\n}`
+          const [said] = messages(program(`&${name}`))
+          expect(said).toStartWith('a binding takes no &')
+          expect(said.includes('is a keyword')).toBe(name === 'data' || name === 'mut')
+          const reads = /then '(.*)' reads/.exec(said)?.[1]
+          if (plain && /^(a|_)$/.test(name)) expect({ form, value, said: messages(program(name, reads && `let r = ${reads}`)) }).toEqual({ form, value, said: [] })
         }
       }
     }
-    expect(written).toBeGreaterThan(20)
   })
 })
 
@@ -319,7 +317,7 @@ describe('a constant that is no value of a type parameter (#570)', () => {
 
   test('an integer at a float is written as the float it is', () => {
     for (const use of uses) {
-      for (const [constant, float] of [['0', '0.0'], ['1', '1.0'], ['-7', '-7.0'], ['0x10', '16.0'], ['three', '3.0'], ['300', '300.0'], ['7 * 2', '14.0']]) {
+      for (const [constant, float] of [['0', '0.0'], ['1', '1.0'], ['-7', '-7.0'], ['0x10', '16.0'], ['three', '3.0'], ['300', '300.0']]) {
         const source = program('float', use.replace('«»', constant))
         const said = messages(source)
         expect({ source, said }).toEqual({ source, said: [expect.stringMatching(/integer literal at the type parameter T: write -?[\d.]+$/)] })
@@ -327,6 +325,37 @@ describe('a constant that is no value of a type parameter (#570)', () => {
         const fixed = program('float', use.replace('«»', write))
         expect({ source, write, said: messages(fixed) }).toEqual({ source, write: float, said: [] })
       }
+    }
+  })
+
+  // What the program does is what it does with each literal a float: the value
+  // of an expression in its place leaves out what else it does
+  test('an expression is not written out, and its literals as floats do what it does', async () => {
+    const prelude = 'global calls: u32 = 0\nfunc hit(v: bool) -> bool { calls += 1  return v }\n'
+    const body = (type: string, code: string) => `{\n  calls = 0\n  let r = ${type === 'T' ? 'g(f64, x)' : 'g(x)'}\n  return (r to u32) * 10 + calls\n}`
+    const pairs: Pair[] = []
+    for (const [n, code] of ['if hit(x > 3) { 1 } else { 1 }', 'if hit(x > 3) { 1 } else { 2 }', '(if hit(x > 3) { 7 } else { 9 }) / 2', '7 / 2', '1 + 2 * 3', '(if hit(x > 3) { 7 } elif hit(x > 1) { 8 } else { 9 })', '7 % 4', '1 << 3'].entries()) {
+      for (const type of ['T', 'f64']) {
+        const helper = (code: string, name = 'g') => type === 'T' ? `func ${name}(comptime T: float, x: u32) -> T => ${code}\n` : `func ${name}(x: u32) -> f64 => ${code}\n`
+        const said = messages(`${prelude}${helper(code)}`)
+        const integers = /%|<</.exec(code)?.[0]
+        expect({ code, type, said }).toEqual({ code, type, said: [`integer literal at ${type === 'T' ? 'the type parameter T' : 'f64'}: ${integers ? `floats have no '${integers}', so write the value as a float` : `write the literals it is made of as floats${code.includes('/') ? ", whose '/' keeps the fraction" : ''}`}`] })
+        // Told so, the floats in the branches: the calls are still made
+        const floats = integers ? (code === '7 % 4' ? '3.0' : '8.0') : code.replace(/(?<![\w> ]|x > )\d|(?<=\{ |\/ |\+ |\* )\d/g, '$&.0')
+        const calls = code.includes('elif') ? 'if x > 3 { 1 } else { 2 }' : code.includes('hit') ? '1' : '0'
+        const value = code.includes('elif') ? 'if x > 3 { 7.0 } elif x > 1 { 8.0 } else { 9.0 }' : floats.replaceAll('hit(x > 3)', 'x > 3')
+        const name = `g${n}_${type.toLowerCase()}`
+        pairs.push({ name: code, helper: helper(floats, name), fixed: body(type, code).replace('g(', `${name}(`), meant: `=> ((${value}) to u32) * 10 + (${calls})` })
+      }
+    }
+    await same(prelude, pairs)
+  })
+
+  test('a literal no type of the class holds gets the rule', () => {
+    for (const code of ['1 << 128', '340282366920938463463374607431768211456']) {
+      expect(messages(`func f(comptime T: float) -> T => ${code}`)).toEqual(['340282366920938463463374607431768211456 is not a value of every type T: float may be, such as f32'])
+      expect(messages(`func f() -> f32 => ${code}`)).toEqual(['integer literal at f32: the type holds no number that large'])
+      expect(messages(`func f() -> f64 => ${code}`)).not.toEqual([])
     }
   })
 
@@ -339,5 +368,41 @@ describe('a constant that is no value of a type parameter (#570)', () => {
         expect(messages(program('float', use.replace('«»', constant))).length === 0).toBe(sure)
       }
     }
+  })
+})
+
+// A message is in place of another, never of an error: which programs are
+// refused was pinned before their messages changed (#667)
+describe('what is refused does not depend on what is said', () => {
+  const codes = [
+    '0', '1.5', '4294967295', '(1 << 31)', '7 / 2', '1 << 128', 'if c { 1 } else { 4294967295 }', '4294967295 as f32', '(1 << 31) as f32', '(1 << 31) as u64', '(1 << 31) to f32', '4294967295 to f32', '4294967295 as T', '4294967295 as u32#n',
+    '(1 << 31) as u32#n', '4294967295 as *[n]u8', '4294967295 within u32', '(0 - 4294967295) as bool', '(1 << 31) asbits f32', '4294967295 as Missing', '(1 << 31) as Missing', 'h(1, 2)', 'h(x)', 'h(n)', 'max(x, 1 << 31)', 'x + 0', 'x + 7 / 2',
+    '{ let d = n % 6  d = n  return xs[d] }', '{ let d = x  d = x  return d }', '{ let v = (1 << 31) as f32  return 0 }',
+  ]
+  // A digit for each code: 1 where it is refused, of a generic that nothing
+  // instantiates, where errors that numbers decide are its instances'
+  const pinned: [string, string][] = [
+    ['comptime n: u32, x: u32 -> f32', '101111111101111111011111111111'],
+    ['comptime n: u32, x: u32 -> u32', '000000011011110111111111000001'],
+    ['comptime n: u32, x: u32 -> u64', '000000011011110111111111000001'],
+    ['comptime T: float, comptime n: u32, x: T -> T', '000000011111110111111111000101'],
+    ['comptime T: int, comptime n: u32, x: T -> T', '000000011111110111111111000101'],
+    ['comptime T: type, comptime n: u32, x: T -> T', '111111111111110111111111111101'],
+    ['comptime T: float, x: T, n: u32 -> T', '101111111111111111111111111101'],
+    ['comptime T: ord, x: T, n: u32 -> T', '111111111111111111111111111101'],
+    ['x: u32, n: u32 -> f32', '101111111111111111111111111111'],
+    ['x: u32, n: u32 -> u64', '010001011111111111111111000101'],
+  ]
+  const program = (signature: string, code: string) => `func h(a: u32) -> u32 => a\nfunc h(a: u64) -> u32 => 1\n`.repeat(code.startsWith('h(') ? 1 : 0) + `func f(${signature.replace(' ->', ', c: bool, xs: *[6]u32) ->')} ${code.startsWith('{') ? code : `=> ${code}`}`
+
+  test('each program is refused that was, and no other', () => {
+    for (const [signature, refused] of pinned) {
+      const found = codes.map((code) => (messages(program(signature, code)).length > 0 ? '1' : '0')).join('')
+      expect({ signature, found }).toEqual({ signature, found: refused })
+    }
+  })
+
+  test('a constant too large in a cast that is refused too, in a generic with a number', () => {
+    expect(messages('func f(comptime n: u32) -> f32 => (1 << 31) as f32')).toEqual(["'as f32' on an i32 changes the kind of number: write 'to' instead of 'as'"])
   })
 })

@@ -6,7 +6,7 @@ import type { Module, Span } from './ast'
 import { LiteralError } from './encantis-actions'
 import { grammar, semantics } from './encantis-grammar'
 import { pieceAt, pieces } from './scan'
-import { type PrimitiveName, primitive, typeAssignable } from './types'
+import { type PrimitiveName, comptimeInt, literalFits, primitive, typeAssignable } from './types'
 import { BUILTIN_NAMES } from './utils'
 
 // Re-export all AST types for consumers
@@ -559,12 +559,34 @@ function onOneLine(text: string): string | null {
 
 const ONE_CONVERSION = 'a value takes one conversion: write the first in parentheses'
 
-// Whether a value of the one type, as it is written, passes for the other:
-// what an annotation after a conversion asks. Numbers only: what else a name
-// is, the parser does not know.
-function widens(from: string, to: string): boolean {
-  const number = /^[iuf]\d+$/
-  return number.test(from) && number.test(to) && typeAssignable(primitive(to as PrimitiveName), primitive(from as PrimitiveName))
+// Whether `op` ('' for an annotation) converts a value of the one type, as it
+// is written, to the other. Numbers only: what else a name is, the parser
+// does not know, and an annotation to it is not certain.
+function converts(from: string, op: string, to: string): boolean {
+  const number = /^([iuf])(\d+)$/
+  const [f, t] = [number.exec(from), number.exec(to)]
+  if (!f || !t) return op !== ''
+  const [floating, toFloat] = [f[1] === 'f', t[1] === 'f']
+  const [bits, toBits] = [Number(f[2]), Number(t[2])]
+  if (op === 'to') return true
+  if (op === 'within') return floating && !toFloat && (toBits === 32 || toBits === 64)
+  if (op === 'asbits') return floating !== toFloat && bits === toBits
+  if (op === 'as' && floating === toFloat) return floating ? bits <= toBits : bits <= 32 || toBits >= 64
+  return op === '' && typeAssignable(primitive(to as PrimitiveName), primitive(from as PrimitiveName))
+}
+
+// Whether a first conversion, or annotation, of a literal is one it takes:
+// 256:u8 is not. True of what is no literal.
+function literalTakes(operand: string): boolean {
+  if (/^['"]/.test(operand)) return !/['"]\s*:/.test(operand)
+  if (!/^[-\d]/.test(operand)) return true
+  const m = /^(-?)((?:0x[\da-f]+|0b[01]+|\d+))(\.\d\S*?)?\s*(:|as|to|asbits|within)\s*([iuf]\d+)$/i.exec(operand)
+  if (!m) return false
+  const [, sign, digits, fraction, op, type] = m
+  if (fraction) return op === ':' ? type[0] === 'f' : converts('f64', op, type)
+  const value = sign ? -BigInt(digits) : BigInt(digits)
+  if (op === ':') return literalFits(comptimeInt(value), primitive(type as PrimitiveName))
+  return literalFits(comptimeInt(value), primitive('i32')) && converts('i32', op, type)
 }
 
 // The sentence for a second conversion or annotation, `here`, after an
@@ -586,7 +608,7 @@ function secondConversion(code: string, before: string, here: string): string | 
   if (annotated && /[(,]$/.test(prior) && /^[A-Za-z_]\w*\s*:/.test(before.slice(start))) return null
   const operand = start < 0 || before.length - start > 400 ? null : onOneLine(before.slice(start))
   // (in (x:u16 as u8 as u32), x is the name of a field)
-  if (!operand || /^([iuf]\d+|bool)(?!\w)/.test(operand)) return ONE_CONVERSION
+  if (!operand || /^([iuf]\d+|bool)(?!\w)/.test(operand) || !literalTakes(operand)) return ONE_CONVERSION
   // An annotated name in parentheses is a struct of a field of that name,
   // (x:u32): the name goes in parentheses of its own, ((x):u32)
   let write = annotated ? operand.replace(/^([A-Za-z_]\w*)(?=\s*:)/, '($1)') : operand
@@ -595,7 +617,7 @@ function secondConversion(code: string, before: string, here: string): string | 
   let from = before.slice(type)
   for (let next = conversion.exec(rest); next; next = conversion.exec(rest)) {
     const to = typeText(rest.slice(next[0].length, next[0].length + 80))
-    if (!to || write.length > 80 || (!next[1] && !widens(from, to))) return ONE_CONVERSION
+    if (!to || write.length > 80 || !converts(from, next[1] ?? '', to)) return ONE_CONVERSION
     write = next[1] ? `(${write}) ${next[1]} ${to}` : `(${write}):${to}`
     from = to
     rest = rest.slice(next[0].length + to.length)
@@ -760,7 +782,7 @@ function placeProblem(target: string, op: string, value: string, code = ''): str
 // to be checked before what it points to is read.
 function dereference(stars: string, operand: string | null): string {
   if (!operand) return `a * before a value is no dereference: write '.*' after the pointer`
-  if (operand.includes('[')) return `'${stars}${operand}' is no dereference: write '.*' after the pointer; an element whose index is not known to be in range is taken with if let first`
+  if (operand.includes('[')) return `'${stars}${operand}' is no dereference: write '.*' after the pointer; an element of a slice or a fixed array whose index is not known to be in range is taken with if let first`
   return `'${stars}${operand}' is no dereference: write '${operand}${'.*'.repeat(stars.length)}'`
 }
 
@@ -842,7 +864,7 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
   const before = code.slice(0, pos).trimEnd()
   // let mut x = 0, for mut i in n, let (mut a, b) = g(), func f(mut x: u32)
   // (let mut = 1 and for mut in xs give the name mut, a keyword's: below)
-  if (/^mut\s+(?!in\s)[\w(]/.test(here)) {
+  if (/^mut\s+(?!in(?!\w))[\w(]/.test(here)) {
     if (/(^|\W)let$/.test(before)) return { sentence: `there is no 'let mut': every let can be assigned; remove 'mut'`, at: pos }
     if (/(^|\W)for(\s+[a-z_]\w*\s*,)?$/.test(before)) {
       return { sentence: `a loop variable is read-only and takes no 'mut': remove it, and copy the variable into a let to change it`, at: pos }
@@ -850,25 +872,16 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     const thing = /^mut\s+[a-z_]/.test(here) ? declaredThing(before) : null
     if (thing === 'variable' || thing === 'parameter') return { sentence: `there is no 'mut' before a name: every ${thing} can be assigned; remove 'mut'`, at: pos }
   }
-  // let &a = x, if let &a = &buf[i]: the rewrite where the value is simple
-  // and ends the line (or, after if let, comes before the {)
-  const ref = /^&\s*([a-z_]\w*)\s*=(?![=>])/.exec(here)
+  // let &a = x, if let &a = &buf[i]. What is bound may not be one that can be
+  // (the address of what is in registers), so no line is written out.
+  const ref = /^&\s*([a-z_]\w*)\s*=(?![=>])\s*(&?)/.exec(here)
   if (ref && /(^|\W)let$/.test(before)) {
-    if (KEYWORD.test(ref[1])) return { sentence: `a binding takes no &, and '${ref[1]}' is a keyword: remove the &, and choose another name`, at: pos }
-    const iff = /(^|\W)(if|elif)\s+let$/.exec(before)?.[2]
-    const valueAt = pos + ref[0].length + (/^[ \t]*/.exec(code.slice(pos + ref[0].length))?.[0].length ?? 0)
-    const address = code[valueAt] === '&'
-    const operand = simpleOperand(code, valueAt + (address ? 1 : 0))
-    const after = operand === null ? '' : code.slice(valueAt + (address ? 1 : 0) + operand.length)
-    const ends = operand !== null && (/^[ \t]*(\n|$)/.test(after) || (iff !== undefined && /^[ \t]*\{/.test(after)))
-    // Not a name that is none (_x), the address of a variable, which has
-    // none, nor a let of an element, whose index may have to be checked
-    const sure = ends && /^(_$|[a-z])/.test(ref[1]) && (address ? /\W/.test(operand ?? '') : iff !== undefined || !operand?.includes('['))
-    const write = sure ? `write '${iff ? `${iff} ` : ''}let ${ref[1]} = ${address ? '&' : ''}${operand}'` : `remove the &`
+    const [, name, address] = ref
+    if (KEYWORD.test(name)) return { sentence: `a binding takes no &, and '${name}' is a keyword: remove the &, and choose another name`, at: pos }
     // Only if let binds the pointer itself: a let of an address that may be
     // out of range is an optional
-    const reads = iff && address && /^[a-z]/.test(ref[1]) ? `, then '${ref[1]}.*' reads or writes what it points to` : ''
-    return { sentence: `a binding takes no &: ${write}${reads}`, at: pos }
+    const reads = address && /(^|\W)(if|elif)\s+let$/.test(before) && /^[a-z]/.test(name)
+    return { sentence: `a binding takes no &: remove the & before '${name}'${reads ? `, then '${name}.*' reads or writes what it points to` : ''}`, at: pos }
   }
   // (a : before anything but a type is one of another language's, if x as u8:)
   const converted = /^(as|to|asbits|within)\s|^:[ \t]*([iuf]\d|bool(?!\w)|[A-Z(*?[])/.test(here) ? secondConversion(code, before, here) : null

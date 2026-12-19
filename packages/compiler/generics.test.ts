@@ -4625,6 +4625,7 @@ describe('what a generic body calls is checked where it is declared', () => {
     const source = (call: string) => `${twice}func same(comptime K: type, a: K, b: K) -> bool => ${call}\nexport func f(a: u64, b: u64) -> bool => same(a, b)`
     for (const call of ['hash(a) == hash(b)', 'a.hash() == b.hash()']) expect(errorsOf(source(call))).toEqual(["'hash' is already declared"])
     // What is wrong with an argument by itself is still said
+    expect(errorsOf(source('hash(a, b) == hash()'))).toEqual(["'hash' is already declared"])
     expect(errorsOf(source('hash(nope) == 1'))).toEqual(["'hash' is already declared", "unknown identifier 'nope'"])
   })
 
