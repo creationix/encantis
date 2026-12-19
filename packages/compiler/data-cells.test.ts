@@ -168,7 +168,7 @@ test "arrays" { assert a.len == 1 && b.len == 4 && c.len == 2 }
       expect({ source, errors: errs(source) }).toEqual({ source, errors: at < 16 + size ? [`cannot place b at ${at}: it overlaps a, at 16 to ${16 + size}`] : [] })
     }
     // (a repeat is counted, not written out)
-    expect(errs('data a: []u8 @ 8 = [7; 4294967000]\ndata b: []u32 @ 4294966000 = [7; 4000000000]')).toEqual(['cannot place b at 4294966000: its 16000000000 bytes do not fit in a 4 GiB memory'])
+    expect(errs('data a: []u8 @ 8 = [0; 4294967000]\ndata b: []u32 @ 4294966000 = [7; 10000000]')).toEqual(['cannot place b at 4294966000: its 40000000 bytes do not fit in a 4 GiB memory'])
   })
 
   test('an address, or elements of another size, are none of the elements', () => {

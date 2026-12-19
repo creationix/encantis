@@ -345,18 +345,17 @@ describe('zeros', () => {
 
   test('a buffer of zeros costs nothing to lay out, however large', () => {
     // 2 GiB: as bytes, more memory than the compiler has. It keeps its place
-    // and size, and has no bytes to write. (An array has at most 4294967295
-    // bytes, so the last one is a u32 short of 4 GiB.)
-    const section = sectionOf('data space = mut [0:u8; 2147483648]\ndata tail = [7:u8]\ndata table = [0:u32; 1073741823]')
+    // and size, and has no bytes to write. (The last one ends at 4 GiB.)
+    const section = sectionOf('data space = mut [0:u8; 2147483648]\ndata tail = [7:u8]\ndata table = [0:u32; 536870909]')
     expect(section.entries.map((e) => [e.offset, e.length, e.head.length])).toEqual([
       [8, 2147483648, 0],
       [2147483656, 1, 1],
-      [2147483660, 4294967292, 0],
+      [2147483660, 2147483636, 0],
     ])
     expect(dataToWat(section)).toEqual([
       '  ;; 2147483648 zero bytes at 0x8 — 2147483648 zero bytes',
       '(data (i32.const 2147483656) "\\07")  ;; 1 bytes',
-      '  ;; 4294967292 zero bytes at 0x8000000c — 4294967292 zero bytes',
+      '  ;; 2147483636 zero bytes at 0x8000000c — 2147483636 zero bytes',
     ])
   })
 
