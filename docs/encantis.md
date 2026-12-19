@@ -9236,6 +9236,9 @@ func name(i: u32) -> []u8 => names[i] ?? "?"
 func read(p: ?*u32) -> u32 => (p ?? &0).*
 func missing(i: u32) -> bool => (primes[i] ?? 0) == 0
 func either(i: u32, j: u32) -> u32 => primes[i] ?? (primes[j] ?? 1)
+func rest(buf: []mut u8, i: u32) -> []mut u8 => buf[i..] ?? []
+
+data room = mut [1:u8, 2, 3]
 
 test "?? gives a fallback" {
   assert name(1).len == 3
@@ -9245,6 +9248,7 @@ test "?? gives a fallback" {
   assert missing(4) && !missing(0)
   assert either(9, 2) == 5
   assert either(9, 9) == 1
+  assert rest(room, 1).len == 2 && rest(room, 4).len == 0
 }
 ```
 
@@ -9253,6 +9257,7 @@ data primes = [2:u32, 3, 5, 7]
 
 func pick(i: u32, j: u32) -> u32 => (primes[i] ?? primes[j]) ?? 1
 func missing(i: u32) -> bool => primes[i] ?? 0 == 0   // primes[i] ?? (0 == 0)
+func rest(buf: []mut u8, i: u32) -> []mut u8 => buf[i..] ?? ""
 ```
 
 ```errors
@@ -9260,11 +9265,12 @@ runtime index on *[4]u32 requires 'if let' or '??' (no optional type for u32)
 ?? requires an optional expression or bounds-checked index
 cannot assign bool to u32
 cannot assign u32 to bool
+a literal is constant: write `[]` for an empty []mut u8
 ```
 
 <!-- spec:end -->
 
-When the left side is mutable (a `?*mut T`, a `?[]mut T`, or an index or range of a mutable array) and the whole `??` is given where the const type (`*T`, `[]T`) is wanted, the fallback is checked as that const type, so a plain literal works: `count(buf[i..] ?? "")`, with `buf` a `*mut [8]u8` and `count` taking a `[]u8`, is a `[]u8`. Where the mutable type is wanted, or nothing gives a type, the fallback must be mutable too: `let s = buf[i..] ?? ""` is ``a literal is constant: write `mut ""` for a []mut u8``, and `let s = buf[i..] ?? mut ""` is a `[]mut u8` ([1.5](#the-mut-keyword-on-literals)).
+When the left side is mutable (a `?*mut T`, a `?[]mut T`, or an index or range of a mutable array) and the whole `??` is given where the const type (`*T`, `[]T`) is wanted, the fallback is checked as that const type, so a plain literal works: `count(buf[i..] ?? "")`, with `buf` a `*mut [8]u8` and `count` taking a `[]u8`, is a `[]u8`. Where the mutable type is wanted, or nothing gives a type, the fallback must be mutable too: `let s = buf[i..] ?? ""` is ``a literal is constant: write `[]` for an empty []mut u8``, and `let s = buf[i..] ?? []` is a `[]mut u8`. A fallback with bytes to write is the name of a `data` written `mut`; `mut ""` is refused here, as everywhere outside a `data` ([1.5](#the-mut-keyword-on-literals)).
 
 #### `if let` Bindings
 
