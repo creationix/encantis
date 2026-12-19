@@ -1273,7 +1273,7 @@ func none_(comptime T: ord, x: T) -> bool => x > 0
 
 ```errors
 128 is not a value of every type T: int may be, such as i8
-3.5e+38 is not a value of every type T: float may be, such as f32
+3.5e38 is not a value of every type T: float may be, such as f32
 0.5 is not a value of the type parameter T, which may be no number: declare comptime T: float
 0.5 is not a value of every type T: int may be, such as i8
 0 is not a value of the type parameter T: ord, which may be no number: declare comptime T: int
@@ -1403,7 +1403,7 @@ func s8(comptime T: int) -> T => 1 / (0 as T)
 ```
 
 ```errors
-0 is not a value of every type T: float may be, such as f32
+integer literal at the type parameter T: write 0.0
 ```
 
 A constant shifted by such a count is an `i32` shift, as with any typed count, whatever it is given to: the constant's type is written.

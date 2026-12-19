@@ -24,7 +24,7 @@ const errs = (body: string) => errorsOf(body).map((e) => e.message)
 const ok = (body: string) => expect({ body, errors: errs(body) }).toEqual({ body, errors: [] })
 // A u32 where a u32#10 is needed: the range is not there
 // (whatever is said of how to keep it)
-const plain = (body: string, name = 'u32') => expect({ body, errors: errs(body).map((e) => e.replace(/: assigning .* to keep it$/, '')) }).toEqual({ body, errors: [`cannot assign ${name} to u32#10`] })
+const plain = (body: string, name = 'u32') => expect({ body, errors: errs(body).map((e) => e.replace(/: assigning .* (to keep it|only values in it)$/, '')) }).toEqual({ body, errors: [`cannot assign ${name} to u32#10`] })
 const ten = (params: string, ...lines: string[]) => `func f(${params}) -> u32#10 {\n  ${lines.join('\n  ')}\n}`
 
 describe('a comparison with a ranged value narrows (#641)', () => {
@@ -273,10 +273,11 @@ describe('each part of a variable is a variable (#641)', () => {
     expect(use(ring, 'c.head = (c.head + 1) & 7', 'return xs[c.head]')).toEqual([hint('c.head', '(head: u32#8, count: u32)')])
     expect(use('let c = [x & 7, n & 7]', 'c[1] = x & 3', 'return xs[c[1]]')).toEqual([hint('c[1]', '[2]u32#8')])
     expect(use('let c = ((x & 7, n), n)', 'c.0.0 = n & 7', 'return xs[c.0.0]')).toEqual([hint('c.0.0', '((u32#8, u32), u32)')])
-    // One that wouldn't fit is no help
-    expect(use(ring, 'c.head = n', 'return xs[c.head]')).toEqual([read])
-    expect(use(ring, 'c.head += 1', 'return xs[c.head]')).toEqual([read])
-    expect(use(ring, 'c.head = n & 7', 'c.head = n', 'return xs[c.head]')).toEqual([read])
+    // Where one wouldn't fit, none is written out (#574)
+    const rule = `${read}: assigning 'c.head' ends its initial range, u32#8: a let with that range in its type keeps it, and is assigned only values in it`
+    expect(use(ring, 'c.head = n', 'return xs[c.head]')).toEqual([rule])
+    expect(use(ring, 'c.head += 1', 'return xs[c.head]')).toEqual([rule])
+    expect(use(ring, 'c.head = n & 7', 'c.head = n', 'return xs[c.head]')).toEqual([rule])
   })
 
   test('a comparison narrows a part', () => {

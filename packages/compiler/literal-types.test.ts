@@ -77,7 +77,7 @@ for (const body of [
   'i64 => (5000000000 - 5000000000) as i64',
 ]) {
   test('default before cast in ' + body, () => {
-    expect(() => watOfSource('func f(p: bool) -> ' + body)).toThrow("5000000000 doesn't fit i32: write 5000000000:i64")
+    expect(() => watOfSource('func f(p: bool) -> ' + body)).toThrow(`5000000000 doesn't fit i32: write ${/ [/-] /.test(body) ? 'a type on the literals it is computed from' : '5000000000:i64'}`)
   })
 }
 

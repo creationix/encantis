@@ -4333,7 +4333,7 @@ describe('declarations take the types they are checked as', () => {
     expect(x.named()).toBe(5)
     expect(x.top()).toBe(6)
     const errs = typecheck(parse('func f() { for i in 5000000000 { } }').module as AST.Module).errors.map((e) => e.message)
-    expect(errs).toEqual(["5000000000 doesn't fit i32: write 5000000000:i64"])
+    expect(errs).toEqual(["5000000000 doesn't fit i32"])
   })
 })
 
