@@ -593,7 +593,8 @@ export interface ElifBranch extends BaseNode {
 export type LetPattern =
   | { kind: 'constructor'; type: string; elements: LetPatternElement[]; span: Span }
   | { kind: 'variant'; type: string; span: Span }
-  // `span` is where the name stands: an if let defines it there
+  // `span` is where the name stands: an if let defines it there. A name of _
+  // binds nothing, as in an IdentPattern
   | { kind: 'binding'; name: string; span: Span }
 
 // What a part of a variant pattern binds: a name, or nothing (_)

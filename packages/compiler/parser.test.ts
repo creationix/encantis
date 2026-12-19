@@ -231,6 +231,13 @@ describe('parser', () => {
       expect(chain.elifs[1].pattern.elements?.map((e) => at(e.span))).toEqual([null])
     })
 
+    test('_ stands where a pattern takes a name', () => {
+      for (const body of ['if let _ = p { }', 'if c { } elif let _ = p { }', 'let (x: _, y:) = q', '(x: _, y:) = q', 'for _ in 3 { }']) {
+        expect(parse(`func f() { ${body} }`).errors).toEqual([])
+      }
+      expect(parse('func f() { if let _x = p { } }').errors).toHaveLength(1)
+    })
+
     test('a part of a variant pattern is a name or _', () => {
       for (const part of ['0', '(a, b)', 'Rgb(r)', 'x: 0']) {
         expect(parse(`func f(c: Color) { if let Gray(${part}) = c { } }`).errors).toHaveLength(1)

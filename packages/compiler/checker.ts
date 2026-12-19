@@ -5458,7 +5458,9 @@ class CheckContext {
           if (element.kind === 'named') {
             const varName = element.binding ?? element.field
             const sym = this.lookup(varName)
-            if (!sym) {
+            if (varName === '_') {
+              // _ sets nothing
+            } else if (!sym) {
               this.error(pattern.span.start, `cannot assign to '${varName}': not defined`)
             } else if (!isVariable(sym)) {
               this.error(pattern.span.start, `cannot assign to '${declaredName(varName)}': ${notAVariable(sym)}`)
@@ -5467,7 +5469,7 @@ class CheckContext {
             } else if (isLoopVariable(sym)) {
               this.error(pattern.span.start, `cannot assign to '${varName}': ${READ_ONLY_LOOP}`)
             }
-            this.recordReference(varName, namedPartAt(element))
+            if (varName !== '_') this.recordReference(varName, namedPartAt(element))
             // As in a let: a part names a field the value has, or nothing
             // would be assigned to its variable
             const field = unwrappedType.fields.find(f => f.name === element.field)
@@ -5527,7 +5529,7 @@ class CheckContext {
     scope: Scope, name: string, type: ResolvedType | null, at: number, kind: BindingKind,
     node: AST.ForBinding | AST.IfExpr | AST.ElifBranch, defAt = at,
   ): void {
-    // A loop's _ binds nothing: no name to clash, none to read
+    // _ binds nothing: no name to clash, none to read
     if (name === '_') {
       if (type) this.types.set(typeKey(defAt, 'Binding'), type)
       return
@@ -5689,6 +5691,11 @@ class CheckContext {
     // Its name is its own, as a plain let's is: taking a variable's
     // would change that variable (a loop's counter, say).
     const at = namedPartAt(element)
+    // _ binds nothing, as by position
+    if (varName === '_') {
+      this.types.set(typeKey(at, 'Binding'), type)
+      return
+    }
     const existing = this.lookup(varName)
     const refused = !!existing && !!takenName(this.firstOf(existing)) && !this.declared.has(element)
     const nestedFirst = this.nestedNamedBefore(varName, at)
@@ -16922,7 +16929,7 @@ function structPatternHint(pattern: AST.LetPattern & { kind: 'constructor' }): s
 function patternBindings(pattern: AST.LetPattern, at = 0): { name: string; at: number }[] {
   switch (pattern.kind) {
     case 'binding':
-      return [{ name: pattern.name, at: pattern.span?.start ?? at }]
+      return pattern.name === '_' ? [] : [{ name: pattern.name, at: pattern.span?.start ?? at }]
     case 'constructor':
       return pattern.elements.flatMap((e) => {
         const b = partBinding(e)

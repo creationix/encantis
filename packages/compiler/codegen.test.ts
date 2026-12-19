@@ -5820,6 +5820,35 @@ test "plus zero" { assert 1.0 / negz() > 0.0 }
 `)).toEqual({ ran: ['plus zero'], failed: [] })
   })
 
+  // #520: a pattern took a name where _ binds nothing
+  test('if let _ tests without binding, and a named part takes _', async () => {
+    expect(await runTests(`
+type P = (x: u32, y: u32, z: u64)
+data cells = [7:u32, 8, 9]
+global calls: u32 = 0
+func at(i: u32) -> u32 { calls += 1 return i }
+func has(i: u32) -> bool { if let _ = cells[at(i)] { return true } return false }
+func opt(p: ?*u32) -> u32 => if let _ = p { 1 } else { 0 }
+func opts(p: ?[]u8) -> u32 => if let _ = p { 1 } else { 0 }
+func sl(p: []P, i: u32) -> u32 => if i == 100 { 5 } elif let _ = p[i] { 1 } elif let _ = p[i..] { 2 } else { 0 }
+func always() -> u32 => if let _ = cells[at(1) & 1] { 3 } else { 0 }
+func plain(p: []u8) -> u32 => if let _ = p { 3 } else { 0 }
+func twice(a: u32) -> u32 { if let _ = cells[a] { if let _ = cells[a + 1] { return 2 } return 1 } return 0 }
+func named(p: P) -> u64 { let (x: _, y:, z: _) = p  let q: u64 = 0  (z: q, x: _) = p  return q + y }
+test "t" {
+  assert has(2) && !has(3) && calls == 2
+  assert opt(none) == 0 && opt(&cells[0]) == 1
+  assert opts(none) == 0 && opts("a") == 1
+  assert sl(&[P(1,2,3)], 0) == 1 && sl(&[P(1,2,3)], 1) == 2 && sl(&[P(1,2,3)], 2) == 0 && sl(&[P(1,2,3)], 100) == 5
+  assert always() == 3 && calls == 3 && plain("") == 3
+  assert twice(1) == 2 && twice(2) == 1 && twice(3) == 0
+  assert named(P(1, 2, 3)) == 5
+}
+`)).toEqual({ ran: ['t'], failed: [] })
+    const wat = watOfSource('data cells = [7:u32, 8]\nexport func f(i: u32) -> u32 => if let _ = cells[i] { 1 } else { 0 }')
+    expect(wat).not.toContain('load')
+  })
+
   test('a name a wide tuple value gives is its field\'s type, as if written', async () => {
     expect(await runTests(`
 func pair(x: u128) -> (u128, u8) => (x, 0)

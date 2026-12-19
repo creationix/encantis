@@ -9264,7 +9264,7 @@ When the left side is mutable (a `?*mut T`, a `?[]mut T`, or an index or range o
 
 #### `if let` Bindings
 
-`if let name = value { ... }` runs its first branch when `value` has a value, with `name` bound to it: an optional pointer or slice that is not none, or an index ([4.7](#47-bounds-checked-indexing)) or range ([4.8](#48-slicerange-syntax)) that is in range. Otherwise it runs its `else` branch, if it has one. The binding has the plain type: a `*T` for a `?*T`, a `[]T` for a `?[]T`, the element for an index. With a variant pattern in the place of the name, `if let Grey(b) = c`, it tests an enum value for a variant instead ([Variant Patterns](#variant-patterns)). There is no `while let`: a chain of optional pointers is walked by a `loop` whose `if let` leaves it at none:
+`if let name = value { ... }` runs its first branch when `value` has a value, with `name` bound to it, or nothing where it is `_`: an optional pointer or slice that is not none, or an index ([4.7](#47-bounds-checked-indexing)) or range ([4.8](#48-slicerange-syntax)) that is in range. Otherwise it runs its `else` branch, if it has one. The binding has the plain type: a `*T` for a `?*T`, a `[]T` for a `?[]T`, the element for an index. With a variant pattern in the place of the name, `if let Grey(b) = c`, it tests an enum value for a variant instead ([Variant Patterns](#variant-patterns)). There is no `while let`: a chain of optional pointers is walked by a `loop` whose `if let` leaves it at none:
 
 <!-- spec:begin compile -->
 
@@ -9287,7 +9287,16 @@ func total(p: ?*Node) -> u32 {
   return t
 }
 
+// Whether a and b are both indices of xs: _ binds no element
+func both(xs: []u32, a: u32, b: u32) -> bool {
+  if let _ = xs[a] {
+    if let _ = xs[b] { return true }
+  }
+  return false
+}
+
 test "if let unwraps an optional pointer" {
+  assert both(&[7, 8], 0, 1) && !both(&[7, 8], 1, 2)
   assert total(&nodes[0]) == 1
   nodes[0].next = &nodes[1]
   assert total(&nodes[0]) == 3
@@ -11281,7 +11290,7 @@ A trap ends the call into wasm at once: nothing after it runs, deferred calls in
 
 ## 6. Pattern Matching
 
-A pattern is written where a value is taken apart or tested. There are two kinds. A binding pattern names the parts of a value, after `let` or in an assignment through a pattern; it never fails. A variant pattern tests an enum value, after `if let` or `elif let`, and the branch runs only where the value is that variant. `if let` and `elif let` also take one name, for an optional or a checked index ([6.3](#63-if-let-bindings)). There is no `match`: it was removed, and an `if` chain does what it did ([1.4](#14-reserved-keywords)). Patterns in function signatures are designed and not implemented, and refused where they are written.
+A pattern is written where a value is taken apart or tested. There are two kinds. A binding pattern names the parts of a value, after `let` or in an assignment through a pattern; it never fails. A variant pattern tests an enum value, after `if let` or `elif let`, and the branch runs only where the value is that variant. `if let` and `elif let` also take one name, or `_`, for an optional or a checked index ([6.3](#63-if-let-bindings)). There is no `match`: it was removed, and an `if` chain does what it did ([1.4](#14-reserved-keywords)). Patterns in function signatures are designed and not implemented, and refused where they are written.
 
 ### 6.1 Pattern Forms
 
@@ -11292,10 +11301,10 @@ A pattern is written where a value is taken apart or tested. There are two kinds
 | `name` | the whole value (after `let` only: one variable is assigned with `x = v`) |
 | `(p, q, ...)` | the elements by position, each to a pattern of its own: `(a, (b, c))` nests |
 | `(f:)` | the field named `f`, to a variable named `f` |
-| `(f: name)` | the field named `f`, to `name` |
+| `(f: name)`, `(f: _)` | the field named `f`, to `name`, or to nothing |
 | `_` | nothing: a part it skips |
 
-A pattern by name binds the fields it names, in any order, and leaves the others; a name the struct does not have is `field 'size' not found in Header`. By-position and by-name parts can be mixed, and a part by position takes the field at its own place in the pattern, counting the parts by name before it: in `let (x, y:) = p`, `x` is the first field and `y` the field named `y`, and in `let (count:, v) = h` for the `Header` below, `v` is the second field, `version`. So write the parts by position first. A pattern with a part by name takes the fields it names and those its parts by position are at, so it may leave fields out. Give each field one part: where two take one, as in `let (y:, b) = q` for a `q: (x: i32, y: i32)`, it is `field 'y' of (x: i32, y: i32) is taken by two parts of the pattern`. In a pattern, parentheses always make a pattern by position, also around one name: `(x)` takes apart a tuple of one field, so `let (x) = pair()` for a pair is `tuple has 2 fields, but pattern has 1: ...`; write `let (x, _) = pair()` to bind the first element, and `(q, _) = pair()` to assign `q` from it. `let (x) = 5:u32` is `cannot destructure non-tuple type: u32` (in an expression, `(x)` is grouping, [2.7](#27-tuple-types)). Several names after `let` are written in parentheses: `let a, b = v` is `a let takes several names in parentheses: let (a, b) = v`. After `f:` comes a name, not a pattern: `let (pos: (x:, y:)) = b` is a syntax error (bind `pos`, then take it apart with another `let`). `_` is a part that binds nothing, and a pattern by position has a part for each field, `_` for one it skips ([6.4](#64-let-destructuring)). A constructor pattern, `let Point(x, y) = p`, is not implemented: it is a syntax error ([6.4](#64-let-destructuring)).
+A pattern by name binds the fields it names, in any order, and leaves the others; a name the struct does not have is `field 'size' not found in Header`. By-position and by-name parts can be mixed, and a part by position takes the field at its own place in the pattern, counting the parts by name before it: in `let (x, y:) = p`, `x` is the first field and `y` the field named `y`, and in `let (count:, v) = h` for the `Header` below, `v` is the second field, `version`. So write the parts by position first. A pattern with a part by name takes the fields it names and those its parts by position are at, so it may leave fields out. Give each field one part: where two take one, as in `let (y:, b) = q` for a `q: (x: i32, y: i32)`, it is `field 'y' of (x: i32, y: i32) is taken by two parts of the pattern`. In a pattern, parentheses always make a pattern by position, also around one name: `(x)` takes apart a tuple of one field, so `let (x) = pair()` for a pair is `tuple has 2 fields, but pattern has 1: ...`; write `let (x, _) = pair()` to bind the first element, and `(q, _) = pair()` to assign `q` from it. `let (x) = 5:u32` is `cannot destructure non-tuple type: u32` (in an expression, `(x)` is grouping, [2.7](#27-tuple-types)). Several names after `let` are written in parentheses: `let a, b = v` is `a let takes several names in parentheses: let (a, b) = v`. After `f:` comes a name, or `_` for a field that binds nothing, not a pattern: `let (pos: (x:, y:)) = b` is a syntax error (bind `pos`, then take it apart with another `let`). `_` is a part that binds nothing, and a pattern by position has a part for each field, `_` for one it skips ([6.4](#64-let-destructuring)). A constructor pattern, `let Point(x, y) = p`, is not implemented: it is a syntax error ([6.4](#64-let-destructuring)).
 
 <!-- spec:begin compile -->
 
@@ -11381,7 +11390,7 @@ unknown identifier 'x'
 
 `if let name = value { ... }` runs its first branch when `value` has a value, with `name` bound to it: an optional pointer or slice that is not none, or an index, range or element address that is in range. `elif let name = value { ... }` does the same in the place of an `elif`. What they check, the type of the binding, where the binding is seen, and how they work as a value are in [`if let` Bindings](#if-let-bindings).
 
-The pattern of an `if let` or `elif let` is one name, or a variant pattern of an enum (below). Any other is a syntax error, `_`, a literal and a tuple alike; refused are a struct constructor pattern (`if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`) and, after a name, a value with nothing to check (`if let requires an optional expression or bounds-checked index`), in an `elif let` as in an `if let`, where the error is reported at its `elif`.
+The pattern of an `if let` or `elif let` is one name, `_`, or a variant pattern of an enum (below). `_` binds nothing: `if let _ = xs[i]` only tests that `i` is in range, with no load and no variable. Any other pattern is a syntax error, a literal and a tuple alike; refused are a struct constructor pattern (`if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`) and, after a name, a value with nothing to check (`if let requires an optional expression or bounds-checked index`), in an `elif let` as in an `if let`, where the error is reported at its `elif`.
 
 <!-- spec:begin compile -->
 
@@ -11421,7 +11430,7 @@ func c(n: u32) -> u32 {
 if let requires an optional expression or bounds-checked index
 ```
 
-`_`, a literal and a tuple pattern are syntax errors after `if let`:
+A literal and a tuple pattern are syntax errors after `if let`:
 
 ```ents
 data cells = [7:u32, 8, 9]
@@ -11723,7 +11732,7 @@ export func red_part(c: Color) -> u8 => if let Red = c { 255 } elif let Rgb(r, _
 
 `let` and an assignment through a pattern take a value apart with a binding pattern ([6.1](#61-pattern-forms)): by position, by field name, nested by position. A `let` declares the variables ([3.3](#33-variables)); a pattern without `let` assigns variables that exist ([4.5](#assigning-several-variables)). Both take apart tuples, structs and the several results of a call. They do not take apart a slice (`cannot destructure non-tuple type: []u8`: read its `.ptr` and `.len`) or a pointer (`cannot destructure non-tuple type: *Point`): take apart what the pointer points at, `let (x, y) = p.*`. The whole value is computed before any variable is given its part.
 
-**Every part, and `_`.** A pattern by position has a part for each field of what it takes apart, no more and no fewer: `let (a, b) = triple()`, for a function with three results, is an error, as `let (a, b, c, d) = triple()` is. A part that binds nothing is written `_`: `let (_, b, _) = triple()`, `let (q, _) = divmod(n, 5)`, `(x, _) = p`. `_` is no name: it can be written several times and nothing reads it. It is also a loop variable that binds nothing, `for _ in n`, `for _, x in xs`, `for _, _ in xs`. Its value is computed and dropped: no local holds it, and an element that is `_` is not loaded. In an assignment through a pattern, the parts that name variables take their types as in any assignment, and a `_` takes the type its part of the value has by itself: with `a: i64`, `(a, _) = (1, 2)` gives `a` the `i64` 1. A global needs a name: `global _ = 1` is `a global needs a name: _ binds nothing`. Fewer parts are `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`, more are `tuple has 3 fields, but pattern has 4`, and two parts that take one field are `field 'y' of Point is taken by two parts of the pattern`. A pattern by name alone takes the fields it names.
+**Every part, and `_`.** A pattern by position has a part for each field of what it takes apart, no more and no fewer: `let (a, b) = triple()`, for a function with three results, is an error, as `let (a, b, c, d) = triple()` is. A part that binds nothing is written `_`: `let (_, b, _) = triple()`, `let (q, _) = divmod(n, 5)`, `(x, _) = p`. `_` is no name: it can be written several times and nothing reads it. It is also a loop variable that binds nothing, `for _ in n`, `for _, x in xs`, `for _, _ in xs`, and the name of an `if let` or `elif let` that only tests, `if let _ = xs[i]`. Its value is computed and dropped: no local holds it, and an element that is `_` is not loaded. In an assignment through a pattern, the parts that name variables take their types as in any assignment, and a `_` takes the type its part of the value has by itself: with `a: i64`, `(a, _) = (1, 2)` gives `a` the `i64` 1. A global needs a name: `global _ = 1` is `a global needs a name: _ binds nothing`. Fewer parts are `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`, more are `tuple has 3 fields, but pattern has 4`, and two parts that take one field are `field 'y' of Point is taken by two parts of the pattern`. A pattern by name alone takes the fields it names.
 
 <!-- spec:begin compile -->
 
