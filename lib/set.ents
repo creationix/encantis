@@ -23,7 +23,7 @@
 // bytes, so the bytes must stay where they are while the set is used.
 
 import "./stack" (
-  "mark" func mark() -> u32
+  "checks_on" func checks_on() -> u32
   "reset" func reset(m: u32)
   "alloc" func alloc(n: u32) -> u32
   "zeroed" func zeroed(n: u32) -> u32
@@ -134,7 +134,7 @@ export func eq_words(a: []u32, b: []u32) -> bool {
 }
 
 test "a set of numbers grows as it fills" {
-  let scope = mark()
+  let scope = checks_on()
   defer reset(scope)
   let s = hashset(u32, 1, hash_u32, eq_u32)
   for i in 100 {
@@ -149,7 +149,7 @@ test "a set of numbers grows as it fills" {
 }
 
 test "keys of other widths and signs" {
-  let scope = mark()
+  let scope = checks_on()
   defer reset(scope)
   let big = hashset(u64, 2, hash_u64, eq_u64)
   assert big.add(0x100000000)
@@ -163,7 +163,7 @@ test "keys of other widths and signs" {
 
 test "slices are compared by their elements" {
   data words = [1:u32, 2, 3, 1, 2, 4]
-  let scope = mark()
+  let scope = checks_on()
   defer reset(scope)
   let names = hashset([]u8, 2, hash_bytes, eq_bytes)
   assert names.add("ab")
