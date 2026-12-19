@@ -203,6 +203,8 @@ export interface Instance {
   requestedAt: number   // the call that first asked for it; inside an instance, at that one's offsets
   requestedIn: CheckContext // the module of that call, which another module's code can be
   depth: number         // instantiation nesting, to stop a generic that never stops instantiating
+  from: Instance | null // the instance whose body first asked for it
+  wrapped: string | null // what was written there for a value parameter whose arithmetic wrapped (wrappedArgument)
   chain: InstanceChain
   owner: CheckContext   // the module that declares the generic
   // The instances the body calls
@@ -12522,7 +12524,7 @@ class CheckContext {
       if (sig.returns.length === 0) return VOID
       return sig.returns.length === 1 ? sig.returns[0].type : tuple(sig.returns)
     }
-    const inst = this.instantiate(sym, args, expr.span.start)
+    const inst = this.instantiate(sym, args, expr.span.start, pairs)
     if (!inst) return fail()
 
     // Every other argument is an ordinary argument of the instance.
@@ -12982,7 +12984,7 @@ class CheckContext {
 
   // The instance of a generic for these comptime arguments: made once, in the
   // module that declares the generic, whoever asks.
-  private instantiate(sym: Symbol & { kind: 'generic' }, args: ComptimeValue[], at: number): Instance | null {
+  private instantiate(sym: Symbol & { kind: 'generic' }, args: ComptimeValue[], at: number, written: { param: AST.Field; arg: AST.Expr }[]): Instance | null {
     const of = sym.decl
     const comptimeParams = genericParams(of).filter((p) => p.comptime)
     // The instance holds its type arguments without the aliases that only
@@ -13005,6 +13007,7 @@ class CheckContext {
       return existing
     }
 
+    const wrapped = requester ? this.wrappedArgument(written) : null
     const depth = (requester?.depth ?? 0) + 1
     let chain: InstanceChain = { size: 1, keySize: key.length, stopped: false }
     if (requester) {
@@ -13017,7 +13020,7 @@ class CheckContext {
         : null
       if (endless) {
         chain.stopped = true
-        this.error(at, `${endless} while instantiating '${of.ident}'`)
+        this.error(at, `${endless} while instantiating '${of.ident}': ${chainText(requester, wrapped)}`)
         return null
       }
       chain.size++
@@ -13055,6 +13058,8 @@ class CheckContext {
       requestedAt: at,
       requestedIn: this,
       depth,
+      from: requester,
+      wrapped,
       chain,
       owner,
       requests: [],
@@ -13079,6 +13084,26 @@ class CheckContext {
       owner.signatureNames = before
     }
     return inst
+  }
+
+  // The argument written for a value parameter whose typed arithmetic wrapped,
+  // with what it gave: a recursion that steps past 0 goes on from there
+  // (reference 8.7). Null where none did.
+  private wrappedArgument(written: { param: AST.Field; arg: AST.Expr }[]): string | null {
+    const exact = (expr: AST.Expr): ComptimeValue | null => {
+      if (expr.kind === 'GroupExpr' || expr.kind === 'AnnotationExpr') return exact(expr.expr)
+      if (expr.kind === 'UnaryExpr' && expr.op === '-') return evaluate('-', exact(expr.operand))
+      if (expr.kind === 'BinaryExpr') return evaluate(expr.op, exact(expr.left), exact(expr.right))
+      return this.evalComptimeExpr(expr)
+    }
+    for (const { param, arg } of written) {
+      if (!param.comptime || !isValueParam(param)) continue
+      const [given, meant] = [this.evalComptimeExpr(arg), exact(arg)]
+      if (given?.kind !== 'int' || meant?.kind !== 'int' || given.value === meant.value) continue
+      const type = this.exprTypes.get(arg)
+      return `${this.textOf(arg) ?? 'an argument'} = ${given.value} (wrapped${type ? ` in ${typeToString(stripMax(unwrap(type)))}` : ''})`
+    }
+    return null
   }
 
   // The type of each name bound, by its offset, with the functions its
@@ -13399,6 +13424,8 @@ class CheckContext {
       requestedAt: of.span.start,
       requestedIn: this,
       depth: 1,
+      from: null,
+      wrapped: null,
       chain: { size: 1, keySize: 0, stopped: false },
       owner: this,
       requests: [],
@@ -14872,6 +14899,19 @@ const OWN_TYPED: ReadonlySet<string> = new Set(['CallExpr', 'BinaryExpr', 'Index
 // and then with nothing granted
 const GRANTED = [8n, 3n]
 const SAMPLES = [1n, 2n, 3n, 5n, 8n, 64n, 1000n]
+
+// How a chain of instantiations that does not end goes: its first instances,
+// and the first call on the way whose argument wrapped, which is most often
+// where it was meant to end. `last` asked for one more, with `wrapped`.
+function chainText(last: Instance, wrapped: string | null): string {
+  const chain: Instance[] = []
+  for (let inst: Instance | null = last; inst; inst = inst.from) chain.unshift(inst)
+  const steps = chain.map((inst, i) => ({ label: inst.label, wrapped: i + 1 < chain.length ? chain[i + 1].wrapped : wrapped }))
+  const at = steps.findIndex((step) => step.wrapped !== null)
+  const shown = at < 0 ? steps.slice(0, CHAIN_SHOWN) : at <= CHAIN_SHOWN ? steps.slice(0, at + 1) : [...steps.slice(0, CHAIN_SHOWN - 1), null, steps[at]]
+  return `${shown.map((step) => (step ? `${step.label}${step.wrapped && step === steps[at] ? `, where ${step.wrapped}` : ''}` : '…')).join(' → ')} → …`
+}
+const CHAIN_SHOWN = 3
 
 // A number in a message, or what stands for one
 const SHOWN_NUMBER = /(?<![A-Za-z_\d])(?:\d+|_)(?![A-Za-z_\d])/g

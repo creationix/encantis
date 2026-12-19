@@ -1758,7 +1758,7 @@ export func f() -> u32 => deep(u8, 3)
 ```
 
 ```errors
-too many nested instantiations (64) while instantiating 'deep'
+too many nested instantiations (64) while instantiating 'deep': deep(T = u8) → deep(T = *u8) → deep(T = **u8) → …
 ```
 
 ```ents
@@ -4244,7 +4244,7 @@ export func z() -> u32 => sum(nothing)
 runtime index on *[0]u32 requires 'if let' or '??' (no optional type for u32), in sum(n = 0)
 ```
 
-Recursion on a value that changes: with no compile-time `if`, each instance asks for the next, until the limit of nested instantiations. `e - 1` is `u32` arithmetic on the constant `0:u32` in `pow(e = 0)`, and wraps, as it does written by hand.
+Recursion on a value that changes: with no compile-time `if`, each instance asks for the next, until the limit of nested instantiations. `e - 1` is `u32` arithmetic on the constant `0:u32` in `pow(e = 0)`, and wraps, as it does written by hand. The error shows how the chain began and the argument that wrapped.
 
 ```ents
 func pow(comptime e: u32, x: u64) -> u64 => if e == 0 { 1 } else { x * pow(e - 1, x) }
@@ -4255,8 +4255,8 @@ export func g(x: u32) -> u32 => count(0, x)
 ```
 
 ```errors
-too many nested instantiations (64) while instantiating 'pow', in pow(e = 4294967236)
-too many nested instantiations (64) while instantiating 'count', in count(n = 63)
+too many nested instantiations (64) while instantiating 'pow': pow(e = 3) → pow(e = 2) → pow(e = 1) → pow(e = 0), where e - 1 = 4294967295 (wrapped in u32) → …, in pow(e = 4294967236)
+too many nested instantiations (64) while instantiating 'count': count(n = 0) → count(n = 1) → count(n = 2) → …, in count(n = 63)
 ```
 
 The number put where it does not fit: `n` is `300:u32`, whose range is its value, and no `u8` holds it.
