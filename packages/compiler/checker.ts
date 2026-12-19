@@ -5580,7 +5580,7 @@ class CheckContext {
         }
         type = binding(pattern.name, type)
         const existing = this.lookup(pattern.name)
-        const refused = !!existing && !this.declared.has(pattern)
+        const refused = !!existing && !!takenName(this.firstOf(existing)) && !this.declared.has(pattern)
         const nestedFirst = this.nestedNamedBefore(pattern.name, pattern.span.start)
         if (nestedFirst && this.frame) {
           if (!this.declared.has(pattern)) this.error(pattern.span.start, this.ownNameError(pattern.name, this.frame, nestedFirst))
@@ -5690,7 +5690,7 @@ class CheckContext {
     // would change that variable (a loop's counter, say).
     const at = namedPartAt(element)
     const existing = this.lookup(varName)
-    const refused = !!existing && !this.declared.has(element)
+    const refused = !!existing && !!takenName(this.firstOf(existing)) && !this.declared.has(element)
     const nestedFirst = this.nestedNamedBefore(varName, at)
     if (nestedFirst && this.frame) {
       if (!this.declared.has(element)) this.error(pattern.span.start, this.ownNameError(varName, this.frame, nestedFirst))
@@ -16853,9 +16853,10 @@ function groupedExpr(expr: AST.Expr): AST.Expr | null {
   return null
 }
 
-// What a name a `for` or an `if let` cannot bind is, as the
-// error says: a variable, a `def` or `data` block, or a comptime function
-// parameter. Null for a name it can hide: a function's.
+// What a name a `let`, a `for` or an `if let` cannot bind is, as the
+// error says: a variable, a `def` or `data` block, a comptime function
+// parameter or a nested function. Null for a name it can hide: that of a
+// function of the module.
 function takenName(sym: Symbol): string | null {
   switch (sym.kind) {
     case 'param':
@@ -16870,7 +16871,7 @@ function takenName(sym: Symbol): string | null {
       return sym.valueParam ? 'a comptime value parameter' : sym.value.kind === 'data_ptr' ? 'a data block' : 'a def'
     case 'func':
       // A comptime function parameter, in an instance.
-      return sym.alias ? 'a parameter' : null
+      return sym.alias ? 'a parameter' : sym.nested ? 'a nested function in scope' : null
     default:
       return null
   }

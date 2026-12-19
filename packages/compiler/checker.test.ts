@@ -3965,8 +3965,6 @@ describe('a name declared again says where the first declaration is', () => {
       "'g' is already declared in this scope (first declared at 1:8)",
       "'k' is already declared in this scope (first declared at 2:5)",
       "'xs' is already declared in this scope (first declared at 3:6)",
-      "'helper' is already declared in this scope (first declared at 4:13)",
-      "'log' is already declared in this scope (first declared at 5:25)",
     ])
     // A let that takes its names from fields
     expect(errs('type P = (x: u32, y: u32)\nfunc f(p: P, x: u32) -> u32 {\n  let (x:, y:) = p\n  return y\n}'))
@@ -3976,7 +3974,6 @@ describe('a name declared again says where the first declaration is', () => {
     const imports = 'import "env" (\n  "width" global width: i32\n  "log" func log(x: i32)\n)\nimport "env" "h" global height: i32\nimport "./lib" "total" global total: u32\n'
     expect(errs(`${imports}func f() {\n  let width = 1\n  let log = 2\n  let height = 3\n  let total = 4\n}`)).toEqual([
       "'width' is already declared in this scope (first declared at 2:18)",
-      "'log' is already declared in this scope (first declared at 3:14)",
       "'height' is already declared in this scope (first declared at 5:25)",
       "'total' is already declared in this scope (first declared at 6:31)",
     ])
@@ -4000,11 +3997,29 @@ describe('a name declared again says where the first declaration is', () => {
       "'v' is already declared in this scope (first declared at 3:10)",
       "'v' is already declared: an if let binding cannot reuse the name of an if let binding in scope (first declared at 3:10)",
     ])
-    // A let refused since a function has the name: a loop variable, which
-    // may hide a function, may take it after it
+    // A let that hides a function is the first of its name there
     expect(errs('import "env" "log" func log(x: i32)\nfunc f() {\n  let log = 2\n  for log in 3 { }\n}')).toEqual([
-      "'log' is already declared in this scope (first declared at 1:25)",
+      "'log' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 3:7)",
     ])
+  })
+
+  // #575: a parameter could take a function's name, and a let could not
+  test('every local can take the name of a function of the module, and none that of a nested function', () => {
+    const module = 'func port(x: i32) -> i32 => x\nimport "env" "log" func log(x: i32)\nfunc same(comptime T: int, x: T) -> T => x\ntype P = (port: i32, log: i32)\n'
+    for (const body of [
+      'let port = port(y) return port',
+      'log(y) let log = y return log',
+      'let same = y.same() return same',
+      'let (port:, log: same) = P(y, 2) return port + same',
+      'if y > 0 { let port = y } return port(y)',
+      'for port in 3 { } return port(y)',
+    ]) expect(errs(`${module}export func f(y: i32) -> i32 { ${body} }`)).toEqual([])
+    expect(errs(`${module}export func f(port: i32) -> i32 => port`)).toEqual([])
+    // After the let the name is the variable
+    expect(errs(`${module}export func f(y: i32) -> i32 { let port = y return port(y) }`)).toEqual(['cannot call non-function type: i32'])
+    const nested = (local: string) => errs(`export func f(y: i32) -> i32 {\n  func h() -> i32 => 1\n  func inner() -> i32 {\n    ${local}\n    return y\n  }\n  return h() + inner()\n}`)
+    expect(nested('let h = 3')).toEqual(["'h' is already declared in this scope (first declared at 2:8)"])
+    expect(nested('for h in 3 { }')).toEqual(["'h' is already declared: a loop variable cannot reuse the name of a nested function in scope (first declared at 2:8)"])
   })
 
   test('a loop variable and an if let binding', () => {
