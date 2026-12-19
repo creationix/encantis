@@ -2003,7 +2003,7 @@ function partStores(value: AST.Expr, type: ResolvedType, place: number, ctx: Cod
 }
 
 // Whether a value is a literal laid out in a cell of its own, whose address
-// the module lays out where the value is (data-pack's buildFieldBytes): a
+// the module lays out where the value is (data-pack's fieldPlan): a
 // `mut` one, `&` of one, or an array literal given for a slice or a pointer
 // to an array
 function laidOutLiteral(value: AST.Expr, type: ResolvedType, ctx: CodegenContext): boolean {

@@ -3475,7 +3475,7 @@ class CheckContext {
 
   private placeEntries(): void {
     if (this.toPlace.length === 0) return
-    const [sizes] = placedSizes([{ literals: this.pendingLiterals, types: this.types }], this.layoutTables())
+    const sizes = placedSizes({ literals: this.pendingLiterals, types: this.types }, this.layoutTables())
     for (const { name, address, offset, literal, element } of this.toPlace.splice(0)) {
       const size = sizes.get(literal.id)
       const limit = 1n << 32n
