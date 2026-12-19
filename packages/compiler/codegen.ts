@@ -313,7 +313,7 @@ function exprWithoutMark(expr: AST.Expr, ctx: CodegenContext): string {
   return widenedValue(expr, ctx).wat
 }
 
-const CONSTANT = /^\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\)$/
+const CONSTANT = /^\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\s*\)$/
 
 // Every implicit widening happens here: the checker says which expressions
 // meet a wider type (as an operand, an argument, an initializer, a branch).
@@ -1088,7 +1088,7 @@ function testChain(
 
 // A local or a constant: free to repeat, and nothing that runs in between
 // changes it.
-const isSimple = (wat: string) => /^\((local\.get \$[\w-]+|i32\.const -?\d+)\)$/.test(wat)
+const isSimple = (wat: string) => /^\((local\.get \$[\w-]+|i32\.const -?\d+)\s*\)$/.test(wat)
 
 // Whether an address used `uses` times is written out at each: a local's read
 // is, and a constant that takes no more bytes so than in a local, which is
@@ -1636,7 +1636,7 @@ function callWat(name: string, operands: string, results: number | undefined): s
 // gives one value. Anything else (a statement, a call that gives no value or
 // several, a block of several results, an instruction this does not know)
 // is not known to, and is never taken for a value.
-const LEAF_VALUE = /^\((?:(?:[if](?:32|64)\.const|local\.get|global\.get|ref\.func)\s+[^\s()]+|memory\.size)\)$/
+const LEAF_VALUE = /^\((?:(?:[if](?:32|64)\.const|local\.get|global\.get|ref\.func)\s+[^\s()]+|memory\.size)\s*\)$/
 const OPERATOR = /^\((?:local\.tee\s+[^\s()]+|select|memory\.grow|[if](?:32|64)\.(?!store|const)[a-z0-9_]+(?:\s+(?:offset|align)=\d+)*)\s*\(/
 const ONE_RESULT = /^\((?:block|loop|if)(?:\s+\$[^\s()]+)?\s+\(result\s+[a-z0-9]+\s*\)/
 const CALL = /^\(call\s+\$([^\s()]+)/
