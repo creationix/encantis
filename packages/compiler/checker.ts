@@ -83,6 +83,7 @@ import {
   byteSize,
   alignOf,
   hasCLayout,
+  wholeBytes,
   isFixedSizes,
   isValueArray,
   framedArray,
@@ -6795,6 +6796,20 @@ class CheckContext {
     return false
   }
 
+  // Whether an assignment copies its value from one place in memory to
+  // another as bytes, so that it is never held in registers
+  private movesBytes(target: AST.LValue, written: AST.Expr): boolean {
+    let source = written
+    while (source.kind === 'AnnotationExpr') source = ungrouped(source.expr)
+    if (target.kind === 'IdentPattern' || target.kind === 'TuplePattern' || !this.inMemory(target) || !this.inMemory(source)) return false
+    const to = this.exprTypes.get(target)
+    const from = this.exprTypes.get(source)
+    if (!to || !from) return false
+    const [range, array] = [unwrap(to), unwrap(from)]
+    if (target.kind === 'SliceExpr') return range.kind === 'slice' && array.kind === 'array'
+    return wholeBytes(from, to)
+  }
+
   // A function is one wasm function, and an engine takes one of at most
   // 50000 locals and a body of at most 7654321 bytes (MAX_FUNCTION_REGISTERS).
   // What a function holds and computes is counted in registers, the wasm
@@ -7036,7 +7051,7 @@ class CheckContext {
             const written = ungrouped(stmt.value)
             const payload = written.kind === 'CallExpr' && this.inMemory(stmt.target) ? this.payloads.get(written) : undefined
             if (payload) value(payload, n, false)
-            else if (!(this.variants.has(written) && this.inMemory(stmt.target))) value(stmt.value, n, false)
+            else if (!(this.variants.has(written) && this.inMemory(stmt.target))) value(stmt.value, n, this.movesBytes(stmt.target, written))
             return
           }
           case 'ExpressionStmt':

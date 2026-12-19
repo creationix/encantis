@@ -1236,6 +1236,148 @@ function unusedAddress(ptr: string, value = ''): string {
   return isDroppable(ptr) ? value : `(drop ${ptr}) ${value}`.trimEnd()
 }
 
+// The most parts of a value that loads and stores move from one place in
+// memory to another, or store as zeros: from six on, one memory.copy or
+// memory.fill is smaller and not slower (measured in V8, #690).
+const MOST_MOVED = 5
+
+// Types as wide as an access can be that cover this many bytes: u64s, then
+// at most one each of u32, u16 and u8
+function wideParts(size: number): ResolvedType {
+  const widths = [...Array<64>(Math.floor(size / 8)).fill(64), ...([32, 16, 8] as const).filter((bits) => size & (bits / 8))]
+  return RT.tuple(widths.map((bits) => RT.field(null, RT.primitive(`u${bits}`))))
+}
+
+// How many of them there are
+const wideCount = (size: number) => Math.floor(size / 8) + [4, 2, 1].filter((n) => size & n).length
+
+// A place as an address of its own. It is added as `&` adds it, wrapping,
+// where a load or a store takes the offset as its immediate.
+function addressOf(place: MemoryPlace): string {
+  const base = place.base()
+  if (place.offset === 0) return base
+  const constant = i32Constant(base)
+  return constant === null ? `(i32.add ${base} (i32.const ${place.offset}))` : `(i32.const ${(constant + place.offset) >>> 0})`
+}
+
+// The place in memory an expression reads its value from, whole, and the
+// type it has there; null for an expression that is no such place
+function placeRead(expr: AST.Expr, ctx: CodegenContext): { place: MemoryPlace; source: AST.Expr; type: ResolvedType } | null {
+  let source = ungroup(expr)
+  while (source.kind === 'AnnotationExpr') source = ungroup(source.expr)
+  if (source.kind !== 'MemberExpr' && source.kind !== 'IndexExpr') return null
+  // (xs[i] with an index to be tested is an optional, none where it fails)
+  if (source.kind === 'IndexExpr' && ctx.unproven.has(source)) return null
+  const type = lookupExprType(source, ctx)
+  const place = type ? memoryPlace(source, ctx) : null
+  return type && place ? { place, source, type } : null
+}
+
+// How many loads a value of a type takes, counted no further than `most`
+function partsUpTo(type: ResolvedType, most: number): number {
+  const u = unwrap(type)
+  if (u.kind === 'slice') return 2
+  if (u.kind === 'pointer') return 1
+  if (u.kind === 'primitive') return Math.max(1, (byteSize(u) ?? 0) / 8)
+  if (u.kind === 'array') {
+    const each = partsUpTo(u.element, most)
+    return Math.min(most, each * (RT.totalElements(u.sizes) ?? 0))
+  }
+  const fields = u.kind === 'tuple' ? u.fields : u.kind === 'enum' ? u.variants.flatMap((v) => v.fields ?? []) : []
+  return Math.min(most, fields.reduce((n, f) => n + partsUpTo(f.type, most), u.kind === 'enum' ? 1 : 0))
+}
+
+// A value of several parts read from one place in memory and written to
+// another, moved as its bytes (reference 11.4): by loads and stores as wide
+// as they can be, or by a memory.copy past MOST_MOVED where one load and
+// store won't do. Null where the value isn't all its bytes, or where its own
+// parts are as few.
+function moveInMemory(type: ResolvedType, place: MemoryPlace, expr: AST.Expr, ctx: CodegenContext): string | null {
+  const parts = partsUpTo(type, MOST_MOVED + 1)
+  const from = parts > 1 ? placeRead(expr, ctx) : null
+  const size = byteSize(type)
+  if (!from || !size || !RT.wholeBytes(from.type, type)) return null
+  const wide = wideCount(size)
+  if (parts > MOST_MOVED && wide > 1) return `(memory.copy ${addressOf(place)} ${addressOf(from.place)} (i32.const ${size}))`
+  if (wide >= parts) return null
+  const bytes = wideParts(size)
+  return storeToMemory(bytes, place.base(), marked(loadFromMemory(bytes, from.place.base(), ctx, from.place.offset), from.source, false), ctx, expr, place.offset)
+}
+
+// The byte a literal is made of, where it is constants whose bytes are all
+// the same one (zeros, [true; 8], 0xffff); null for any other value
+function literalByte(expr: AST.Expr, type: ResolvedType, ctx: CodegenContext): number | null {
+  let value = ungroup(expr)
+  while (value.kind === 'AnnotationExpr') value = ungroup(value.expr)
+  const u = unwrap(type)
+  const same = (bytes: () => Generator<number | null>): number | null => {
+    let byte: number | null = null
+    for (const b of bytes()) {
+      if (b === null || (byte !== null && b !== byte)) return null
+      byte = b
+    }
+    return byte
+  }
+  if (u.kind === 'array' && value.kind === 'RepeatExpr') return (repeatCount(value, ctx) ?? 0) > 0 ? literalByte(value.value, u.element, ctx) : null
+  if (u.kind === 'array' && value.kind === 'ArrayExpr') {
+    const { elements } = value
+    return same(function* () {
+      for (const e of elements) yield literalByte(e, u.element, ctx)
+    })
+  }
+  if (u.kind === 'tuple') {
+    const built = value.kind === 'CallExpr' ? ctx.calls.get(value) : undefined
+    const fields = value.kind === 'TupleExpr' ? value.elements : built?.kind === 'TupleExpr' ? built.elements
+      : value.kind === 'CallExpr' && !built && value.callee.kind === 'IdentExpr' && ctx.symbols.get(value.callee.name)?.kind === 'type' ? value.args : null
+    if (!fields || fields.length !== u.fields.length) return null
+    return same(function* () {
+      for (const [i, f] of fields.entries()) {
+        const v = argValue(f)
+        const at = f.name ? u.fields.findIndex((g) => g.name === f.name) : i
+        yield v && at >= 0 ? literalByte(v, u.fields[at].type, ctx) : null
+      }
+    })
+  }
+  if (u.kind !== 'primitive' || !(value.kind === 'LiteralExpr' || ctx.constants.has(value))) return null
+  const limbs = trySplitMultiValue(exprToWat(expr, ctx), Math.max(1, wideIntParts(u)))
+  const size = byteSize(u)
+  if (!limbs || size === null) return null
+  return same(function* () {
+    for (const limb of limbs) {
+      const constant = /^\((i32|i64|f32|f64)\.const (-?\d+|-?0\.0+|-?0x0|-?0e0)\)$/.exec(limb)
+      if (!constant) yield null
+      else if (constant[1].startsWith('f')) yield /^0/.test(constant[2]) && Number(constant[2]) === 0 ? 0 : null
+      else {
+        let n = BigInt.asUintN(64, BigInt(constant[2]))
+        for (let i = 0; i < Math.min(8, size); i++, n >>= 8n) yield Number(n & 0xffn)
+      }
+    }
+  })
+}
+
+// A literal of several parts whose bytes are all the same, written to
+// memory as moveInMemory writes a value: by stores as wide as they can be, or
+// by a memory.fill. Null for any other value.
+function fillInMemory(type: ResolvedType, place: MemoryPlace, expr: AST.Expr, ctx: CodegenContext): string | null {
+  const parts = partsUpTo(type, MOST_MOVED + 1)
+  const size = byteSize(type)
+  if (parts < 2 || !size || !RT.wholeBytes(type, type)) return null
+  const wide = wideCount(size)
+  if (parts <= MOST_MOVED && wide >= parts) return null
+  const byte = literalByte(expr, type, ctx)
+  if (byte === null) return null
+  // (one store of eight bytes takes more than a fill, but for zeros or ones)
+  if (parts > MOST_MOVED && !(wide === 1 && (byte === 0 || byte === 255))) {
+    return `(memory.fill ${addressOf(place)} (i32.const ${byte}) (i32.const ${size}))`
+  }
+  const bytes = wideParts(size)
+  const value = (aggregateParts(bytes) ?? []).map(({ type }) => {
+    const all = BigInt.asIntN((byteSize(type) ?? 0) * 8, 0x0101010101010101n * BigInt(byte))
+    return `(${typeToWasmSingle(type)}.const ${all})`
+  }).join(' ')
+  return storeToMemory(bytes, place.base(), value, ctx, expr, place.offset)
+}
+
 // A store takes the low bits itself. A wider destination, though, must
 // store the converted value (e.g. a u64 converted to u8 in a u16 field).
 function storeExpression(type: ResolvedType, place: MemoryPlace, expr: AST.Expr, ctx: CodegenContext): string {
@@ -1249,6 +1391,8 @@ function storeExpression(type: ResolvedType, place: MemoryPlace, expr: AST.Expr,
       return `(i64.store${bits}${atOffset(place.offset)} ${place.base()} ${value})`
     }
   }
+  const bytes = moveInMemory(type, place, expr, ctx) ?? fillInMemory(type, place, expr, ctx)
+  if (bytes) return bytes
   const value = narrowOf(expr, type, ctx).wat
   return storeToMemory(type, place.base(), value, ctx, expr, place.offset)
 }
@@ -3282,7 +3426,9 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const from = ungroup(value)
   const fromType = lookupExprType(from, ctx)
   const srcRange = copy && from.kind === 'SliceExpr' ? rangeParts(from, ctx) : null
-  const src = copy && !srcRange ? exprToWat(value, ctx) : ''
+  // An array that lies in memory is copied from where it lies
+  const lies = copy && !srcRange && vu?.kind === 'array' ? placeRead(value, ctx) : null
+  const src = lies ? addressOf(lies.place) : copy && !srcRange ? exprToWat(value, ctx) : ''
   const dst = rangeParts(target, ctx, srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : copy ? [src] : [])
   const checks: string[] = []
   const fitTest = (fits: string | null) => fits !== null && fits !== '(i32.const 1)'
@@ -3348,7 +3494,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
     direct(srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : [src])
     // An array held in registers is stored, element by element, from where
     // it is held once the tests have passed.
-    if (vu?.kind === 'array') {
+    if (vu?.kind === 'array' && !lies) {
       // Stored element by element, as many as the array has: no bytes
       // counted.
       wide = false
@@ -3389,7 +3535,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
       return `${setDst()}\n${setLocals([sp, sn], src)}${trap()}\n(memory.copy ${at} (local.get ${sp}) ${bytes()})`
     }
     const srcPtr = vu?.kind === 'slice' ? slicePointer(src) : src
-    if (lengthChecked) checks.push(`(i32.eq ${count} (i32.const ${(vu && RT.arrayLength(vu)) ?? 0}))`)
+    if (lengthChecked) checks.push(`(i32.eq ${count} (i32.const ${(vu && (vu.kind === 'array' ? vu.sizes?.[0] : RT.arrayLength(vu))) ?? 0}))`)
     if (tests().length === 0) return `${setDst()}\n(memory.copy ${at} ${srcPtr} ${bytes()})`
     const sp = scratchLocal(ctx, 'i32')
     return `${setDst()}\n(local.set ${sp} ${srcPtr})${trap()}\n(memory.copy ${at} (local.get ${sp}) ${bytes()})`

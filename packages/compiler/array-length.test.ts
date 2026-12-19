@@ -63,7 +63,8 @@ import "env" "g" func g(x: u32) -> *B
 
   test('loading a huge one is an error that says the limit', () => {
     expect(check(`${types(1000000000)}func f(b: *B) -> u8 { let x = b.*\nreturn x.items[1] }`).errors).toEqual(["type 'B' is too large: written out in full it has more than 65536 parts"])
-    expect(check(`${types(1000000000)}func f(a: *mut B, b: *B) { a.* = b.* }`).errors[0]).toStartWith("function 'f' needs more than 50000 registers, the most a wasm function has (here B is 1000000001)")
+    expect(check(`${types(1000000000)}func f(a: *mut B, b: *B) { a.* = b.* }`).errors).toEqual([])
+    expect(check(`${types(1000000000)}func f(b: *B) { b.* }`).errors[0]).toStartWith("function 'f' needs more than 50000 registers, the most a wasm function has (here B is 1000000001)")
   })
 
   test('a call in the receiver runs once', async () => {
