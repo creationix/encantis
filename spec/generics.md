@@ -831,6 +831,21 @@ test "zero of each kind" {
 }
 ```
 
+Memory of a type parameter's values is viewed where every type of its class lies in memory, with the lengths left to each instance. `int` and `float` are numbers whose every bit pattern is a value, so memory is viewed as them too, and written through a view.
+
+```ents
+func byte(comptime T: int, p: *[4]T) -> u8 => p.u8[15]
+func top(comptime T: int, p: *[4]T) -> u8 => view(u8, p)[15]
+func read(comptime T: float, p: *[16]u8) -> T => view(T, p)[1]
+func clear(comptime T: int, p: *mut T) { p.u8[..] = 0 }
+func first(comptime T: eq, xs: []T) -> u8 => xs.u8[0] ?? 0
+
+export func a(p: *[4]u32) -> u8 => byte(p) + top(p)
+export func b(p: *[16]u8) -> f64 => read(f64, p)
+export func c(p: *mut u16) { clear(p) }
+export func d(xs: []bool) -> u8 => first(xs)
+```
+
 ## Rejected at the declaration
 
 Each of these is one mistake and one error.
@@ -1702,9 +1717,37 @@ func clamp(comptime T: eq, x: T, lo: T, hi: T) -> T => max(max(x, lo), hi)
 'max' needs T: ord, and T is not ord: declare comptime T: ord
 ```
 
+A view of memory whose elements may have no size, a write through a view of what may be no number, and a view as such a type.
+
+```ents
+func f(comptime T: type, p: *[4]T) -> u8 => p.u8[3]
+func g(comptime T: type, p: *[4]T) -> u8 => view(u8, p)[3]
+func h(comptime T: ord, p: *mut [4]T) { p.u8[0] = 1 }
+func k(comptime T: ord, p: *[8]u8) -> T => view(T, p)[0]
+```
+
+```errors
+cannot view *[4]T: T may be a function, which has no size in memory: give it a class, as in comptime T: eq
+cannot view *[4]T as u8: T may be a function, which has no size in memory: give it a class, as in comptime T: eq
+cannot write through const pointer
+cannot view memory as T
+```
+
 ## Rejected in an instance
 
 An instance says only what depends on the numbers it is given (a range, a length, comptime arithmetic), once, in the generic, with the instance after it.
+
+The length of a view is such a number.
+
+```ents
+func byte(comptime T: int, p: *[4]T) -> u8 => p.u8[15]
+
+export func a(p: *[4]u16) -> u8 => byte(p)
+```
+
+```errors
+index 15 out of bounds for *[8]u8, in byte(T = u16)
+```
 
 A generic that instantiates itself with a larger type each time. It is stopped once, with one error, by whichever comes first: the nesting, the number of instances one call has led to, or the size of the type.
 
@@ -1715,7 +1758,7 @@ export func f() -> u32 => deep(u8, 3)
 ```
 
 ```errors
-too many nested instantiations (64) while instantiating 'deep'
+too many nested instantiations (64) while instantiating 'deep': deep(T = u8) → deep(T = *u8) → deep(T = **u8) → …
 ```
 
 ```ents
@@ -4201,7 +4244,7 @@ export func z() -> u32 => sum(nothing)
 runtime index on *[0]u32 requires 'if let' or '??' (no optional type for u32), in sum(n = 0)
 ```
 
-Recursion on a value that changes: with no compile-time `if`, each instance asks for the next, until the limit of nested instantiations. `e - 1` is `u32` arithmetic on the constant `0:u32` in `pow(e = 0)`, and wraps, as it does written by hand.
+Recursion on a value that changes: with no compile-time `if`, each instance asks for the next, until the limit of nested instantiations. `e - 1` is `u32` arithmetic on the constant `0:u32` in `pow(e = 0)`, and wraps, as it does written by hand. The error shows how the chain began and the argument that wrapped.
 
 ```ents
 func pow(comptime e: u32, x: u64) -> u64 => if e == 0 { 1 } else { x * pow(e - 1, x) }
@@ -4212,8 +4255,8 @@ export func g(x: u32) -> u32 => count(0, x)
 ```
 
 ```errors
-too many nested instantiations (64) while instantiating 'pow', in pow(e = 4294967236)
-too many nested instantiations (64) while instantiating 'count', in count(n = 63)
+too many nested instantiations (64) while instantiating 'pow': pow(e = 3) → pow(e = 2) → pow(e = 1) → pow(e = 0), where e - 1 = 4294967295 (wrapped in u32) → …, in pow(e = 4294967236)
+too many nested instantiations (64) while instantiating 'count': count(n = 0) → count(n = 1) → count(n = 2) → …, in count(n = 63)
 ```
 
 The number put where it does not fit: `n` is `300:u32`, whose range is its value, and no `u8` holds it.

@@ -273,11 +273,22 @@ export func passed(at: u32) -> u32 {
     return (await WebAssembly.instantiate(new WebAssembly.Module(bytes as BufferSource), {})).exports as Record<string, (at: number) => number>
   }
   test('a comparison with a global proves nothing, under either name', async () => {
-    const main = (compared: string, used: string) => ALIASED['/main.ents'].replace(/data a =[^]*/, `data a = mut [0:u8; 32]\nexport func f(x: u32) -> u32 {\n  assert x <= ${compared} && ${compared} <= 16\n  m = 40\n  return a[x..${used}].len\n}`)
+    const main = (compared: string, used: string) => ALIASED['/main.ents'].replace(/data a =[\s\S]*/, `data a = mut [0:u8; 32]\nexport func f(x: u32) -> u32 {\n  assert x <= ${compared} && ${compared} <= 16\n  m = 40\n  return a[x..${used}].len\n}`)
     for (const [compared, used] of [['n', 'n'], ['m', 'm'], ['n', 'm']]) {
       const { errors } = await wasmOfFiles({ ...ALIASED, '/main.ents': main(compared, used) })
       expect(errors.map((e) => e.message)).toEqual([expect.stringContaining('cannot use .len on ?[]mut u8')])
     }
+  })
+  test('two names of one global are one value, within a statement', async () => {
+    const copies = async (copy: string) => {
+      const { errors, check } = await wasmOfFiles({ ...ALIASED, '/main.ents': ALIASED['/main.ents'].replace(/inline func copy_after[\s\S]*/, `export func f(at: u32) {\n  let (d, f): ([*]mut u8, [*]u8) = (a, b)\n  ${copy}\n}`) })
+      expect(errors).toEqual([])
+      return check.lengthChecked.size === 0
+    }
+    expect(await copies('d[at..at + n] = f[..m]')).toBe(true)
+    expect(await copies('d[..s.len] = t')).toBe(true)
+    expect(await copies('d[at..at + n] = (if at > 0 { m = 9  f } else { f })[..n]')).toBe(false)
+    expect(await copies('d[at..at + n] = (if at > 0 { n = 9  f } else { f })[..m]')).toBe(false)
   })
   for (const name of ['between', 'inlined', 'called', 'inside', 'slice']) {
     test(`a global written under its other name: ${name}`, async () => {
