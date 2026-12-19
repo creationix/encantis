@@ -5643,7 +5643,12 @@ class CheckContext {
       // range it has up to its own first assignment.
       const declared = stmt.type ? field : plainParts(field)
       const bounds = this.letBounds.get(stmt) ?? new Map<string, bigint>()
-      const add = (key: string, max: bigint) => bounds.set(key, max)
+      // (a part of an array literal has its own range where that is less
+      // than the one its elements agreed on)
+      const add = (key: string, max: bigint) => {
+        const known = bounds.get(key)
+        if (known === undefined || max < known) bounds.set(key, max)
+      }
       if (stmt.value && stmt.pattern.kind === 'IdentPattern') this.valueRanges(declared, stmt.value, name, add)
       else partRanges(declared, field, name, add)
       if (bounds.size > 0) this.letBounds.set(stmt, bounds)
@@ -5670,6 +5675,7 @@ class CheckContext {
         if (part) this.valueRanges(d.fields[at >= 0 ? at : i].type, part, `${key}.${at >= 0 ? at : i}`, add)
       }
     } else if (e.kind === 'ArrayExpr' && d.kind === 'array' && isValueArray(d)) {
+      partRanges(declared, this.exprTypes.get(value) ?? declared, key, add)
       for (const [i, part] of e.elements.entries()) this.valueRanges(d.element, part, `${key}[${i}]`, add)
     } else partRanges(declared, this.exprTypes.get(value) ?? declared, key, add)
   }
@@ -7114,14 +7120,7 @@ class CheckContext {
     const shape = unwrap(expected)
     if (expr.kind === 'CoalesceExpr') this.coalesceTargets.set(expr, expected)
     // What is given a type is in no place that takes one from it
-    const placing = this.placing
-    this.placing = 0
-    let inferred: ResolvedType
-    try {
-      inferred = this.inferExpr(expr, shape)
-    } finally {
-      this.placing = placing
-    }
+    const inferred = this.placed(() => this.inferExpr(expr, shape), false)
     // Before a literal takes the variable's plain type, check whether it
     // would also fit the annotation we might suggest.
     if (written) written.type = inferred
@@ -10608,7 +10607,8 @@ class CheckContext {
   // An index is an offset in 32-bit memory: an integer no wider than that.
   // A range's bounds are the same.
   private inferIndexValue(index: AST.Expr, what = 'an index'): ResolvedType {
-    const type = this.inferExpr(index)
+    // (it is no part of the value of what is indexed)
+    const type = this.placed(() => this.inferExpr(index), false)
     const t = unwrap(type)
     if (t.kind === 'comptime_int') {
       this.defaultOperand(index, type, '32 bits')
@@ -10847,14 +10847,25 @@ class CheckContext {
     // The value and the fallback keep the larger of their bounds, as
     // branches do: the fallback is given for the type without its ranges.
     const given = plainParts(elemType)
-    const fallback: PartWrite = { key: '', text: '', type: null }
-    if (target && constOf(elemType, target)) this.checkExpr(expr.fallback, target)
+    const fallback = expr.fallback
+    const join = () => {
+      const said = this.errorsReported
+      if (fallback.kind === 'CoalesceExpr') this.coalesceTargets.set(fallback, given)
+      const type = this.placed(() => this.inferExpr(fallback, unwrap(given)), false)
+      const joined = this.placed(() => this.joinBounds(elemType, type, fallback), false)
+      // A named struct says what its parts' ranges are, and the value is one
+      // where the fallback is in them. Where it isn't, they join as the
+      // struct it names, as branches do.
+      this.receive(fallback, joined !== elemType && !holdsBrand(elemType) ? plainParts(joined, true) : given)
+      // (A refused fallback gives no bound: it has its error)
+      if (this.errorsReported === said) elemType = joined
+    }
+    if (target && constOf(elemType, target)) this.checkExpr(fallback, target)
     // A look (the type of an argument that decides a type parameter) knows
     // nothing yet of what the whole is given for: what is wrong with the
     // fallback is for the check of it that follows to say.
-    else if (!target && this.looking > 0) this.attempt(expr.fallback, () => this.checkExpr(expr.fallback, given, undefined, fallback))
-    else this.checkExpr(expr.fallback, given, undefined, fallback)
-    if (given !== elemType && fallback.type) elemType = this.joinBounds(elemType, fallback.type, expr.fallback)
+    else if (!target && this.looking > 0) this.attempt(fallback, join)
+    else join()
 
     // Record element type for codegen
     this.types.set(typeKey(expr.span.start, 'CoalesceBinding'), elemType)
@@ -11130,7 +11141,7 @@ class CheckContext {
     if (!undecided && types.every(t => isConcreteType(t) && typeEquals(t, types[0]))) {
       const inPlace = (site?: AST.Expr) => !!site && producers(site, this).some(e => ['TupleExpr', 'ArrayExpr', 'RepeatExpr'].includes(e.kind))
       const bounded = unsignedLimit(types[0]) !== null || (!wantsAddress(types[0]) && sites.some(inPlace))
-      if (this.placing > 0 || types[0].kind === 'named' || !bounded) return types[0]
+      if (this.placing || types[0].kind === 'named' || !bounded) return types[0]
     }
     if (written && written.kind !== 'projection' && wantsAddress(written) && shapes.every(t => wantsAddress(t) || t.kind === 'array')) return written
     const within = elements || 'part'
@@ -11252,7 +11263,7 @@ class CheckContext {
   private withBounds(type: ResolvedType | undefined, members: ResolvedType[], sites: (AST.Expr | undefined)[]): ResolvedType | undefined {
     const plain = type && unwrap(type)
     const width = plain && unsignedLimit(plain)
-    if (!width || this.placing > 0 || plain.kind !== 'primitive') return type
+    if (!width || this.placing || plain.kind !== 'primitive') return type
     let most = 0n
     for (const [i, member] of members.entries()) {
       const bound = this.boundOf(member, sites[i])
@@ -11268,19 +11279,21 @@ class CheckContext {
     const own = unwrap(type)
     const given = unwrap(other)
     if (own.kind === 'primitive' && own.max !== undefined) {
-      const bound = this.boundOf(other, site)
-      return bound === null ? stripMax(type) : bound > own.max ? primitive(own.name, bound) : type
+      const joined = this.withBounds(stripMax(type), [type, other], [undefined, site]) as ResolvedType
+      return typeEquals(joined, type) ? type : joined
     }
-    if (type.kind === 'tuple' && given.kind === 'tuple') {
-      const fields = type.fields.map((f, i) => {
+    // (a named type whose parts all keep their ranges is still that type)
+    if (own.kind === 'tuple' && given.kind === 'tuple') {
+      const fields = own.fields.map((f, i) => {
         const part = given.fields.find(g => g.name !== null && g.name === f.name) ?? given.fields[i]
         return { ...f, type: part ? fieldSites(site, given, part, this).reduce((t, value) => this.joinBounds(t, part.type, value), f.type) : plainParts(f.type) }
       })
-      return tuple(fields, type.extern)
+      return fields.every((f, i) => f.type === own.fields[i].type) ? type : tuple(fields, own.extern)
     }
-    if (type.kind === 'array' && isValueArray(type)) {
+    if (own.kind === 'array' && isValueArray(own)) {
       if (given.kind !== 'array') return plainParts(type)
-      return array(elementSites(site, this).reduce((t, part) => this.joinBounds(t, given.element, part), type.element), type.sizes)
+      const element = elementSites(site, this).reduce((t, part) => this.joinBounds(t, given.element, part), own.element)
+      return element === own.element ? type : array(element, own.sizes)
     }
     return type
   }
@@ -11302,13 +11315,16 @@ class CheckContext {
   // laid out with no type given, is of the type its values have, not of one
   // only these values are in: [0:u32, 1] in a data is two u32s to write. An
   // operator computes in that type as well.
-  private placing = 0
-  private placed<T>(infer: () => T): T {
-    this.placing++
+  // Only its value is so: an index in it, or what is given a type of its own,
+  // is in no such place.
+  private placing = false
+  private placed<T>(infer: () => T, placing = true): T {
+    const outer = this.placing
+    this.placing = placing
     try {
       return infer()
     } finally {
-      this.placing--
+      this.placing = outer
     }
   }
 

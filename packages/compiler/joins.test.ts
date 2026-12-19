@@ -118,6 +118,39 @@ describe('every join keeps the larger of its bounds (#649)', () => {
   })
 })
 
+describe('the rule holds alike in every form (#654)', () => {
+  const tables = 'type R = (a: u32#16, n: u8)\ndata rs: []R = [(15, 2)]\ndata pairs: [][2]R = [[(1, 2), (3, 4)]]\ndata t16 = [0:u32; 16]\ndata t64 = [0:u32; 64]\ndata t256 = [0:u32; 256]\n'
+
+  test('what is in an index is no part of the value of a place', async () => {
+    for (const value of ['&[t16[max(k, 9)], 1]', '&(t16[if c { k } else { 9 }], 1)', '&[if c { t16[[k, 9][0]] } else { 1 }]']) await valid(body(`let v = ${value}`, tables))
+  })
+
+  test('each part of an array literal starts with its own range or the one its elements agreed on', async () => {
+    await valid(body('let a = [j & 15, b]\n  let v = t16[a[0]] + t256[a[1]]', tables))
+    await valid(body('let a = [j & 3, 9]\n  let v = t16[a[0]] + t16[a[1]]', tables))
+    expect(errorsOf(body('let a = [j & 15, b]\n  a[1] = j\n  let v = t256[a[1]]', tables))).toHaveLength(1)
+    expect(errorsOf(body('let a = [j & 15, b]\n  let v = t16[a[1]]', tables))).toHaveLength(1)
+  })
+
+  test('a named struct joins its fallback as the struct it names', async () => {
+    await valid(body('let v = rs[j] ?? (a: j, n: 1)\n  let got: u32 = v.a', tables))
+    await valid(body('let v = rs[j] ?? (a: j & 63, n: 1)\n  let got = t64[v.a]', tables))
+    await valid(body('let v = pairs[j] ?? [(a: 20, n: 1), (1, 2)]\n  let got = t64[v[0].a]', tables))
+    // and is still of its name where the fallback is one
+    await valid(body('let v: R = rs[j] ?? (a: j & 3, n: 1)\n  let got = t16[v.a]', tables))
+    expect(errorsOf(body('let v = rs[j] ?? (a: j & 63, n: 1)\n  let got = t16[v.a]', tables))).toHaveLength(1)
+    expect(errorsOf(body('let v = rs[j] ?? 5', tables))).toEqual(['cannot assign int(5) to R'])
+    expect(errorsOf(body('let v = rs[j] ?? (a: j, n: 300)', tables))).toEqual(['cannot assign int(300) to u8'])
+    // A refused fallback takes no part
+    expect(errorsOf(body('let v = rs[j] ?? (a: j, n: j)\n  let got = t16[v.a]', tables))).toEqual(['cannot assign u32 to u8'])
+    // It runs as the values it joins
+    const bytes = await wasmOfSource(`${tables}export func f(i: u32, x: u32) -> u32 {\n  let v = rs[i] ?? (a: x, n: 1)\n  return v.a * 10 + v.n\n}`)
+    const { instance } = await WebAssembly.instantiate(bytes as BufferSource) as unknown as WebAssembly.WebAssemblyInstantiatedSource
+    const f = instance.exports.f as (i: number, x: number) => number
+    expect([f(0, 70000), f(1, 70000)]).toEqual([152, 700001])
+  })
+})
+
 describe('a refused value says nothing more where it meets others (#669)', () => {
   const refused = '& requires a literal, a value in memory, or an element of an array, slice or many-pointer'
 

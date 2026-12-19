@@ -47,6 +47,7 @@
 - Fixed: `check` accepted an array of other values among structs, enums, or pointers to them in `data` (`data a: []Pt = [[1]]`), a tuple for an enum and a string for an element that is a `*[]u8`, and `compile` crashed. Each is refused, with the type it is given for (#661).
 - Fixed: `data a: **[2]u8 = "ab"` and `data a: *mut *u32 = mut 5` had the bytes of the value where the pointer to it goes, so `a.*` was a wrong address. They are a cell that holds the address of another. `&[x, 1]` for a `**[2]u8`, with `x` known only at run time, had the same fault, and is refused as `&[[x, 1]]` is for a `*[1]*[2]u8` (#661).
 - A refused value says nothing more where it meets others: `[[&(n + 0), &2], [&(3:i64), &4]]` has the one error of its first `&`, and no `cannot assign i64 to i32` (#669).
+- Values that join keep the larger of their bounds in more forms: in an index inside a literal laid out (`&[t16[max(k, 9)], 1]`), in each element of an array a `let` starts with (after `let a = [x & 15, b]`, `a[1]` is a `u32#256`), and in a named struct and its fallback (`rs[y] ?? (a: x, n: 1)`, where `a` of the struct is a `u32#16`) (#654).
 
 ## 0.8.1
 
