@@ -3,6 +3,8 @@
 ## Unreleased
 
 - `encantis wasm --source-map` writes a source map next to the module, so that Chrome DevTools shows, steps through and breaks in the `.ents` source, and a trap's stack trace names its line. The code is the same with it and without it, also with `-O` and `--release`; the module gets its functions' names and the map's address after its code (#676).
+- **Breaking:** `encantis` refuses a flag it doesn't have, and suggests the nearest: `--source-maps` is `there is no flag --source-maps: did you mean --source-map?`. Such a flag was ignored, and the build was not the one asked for (#676).
+- A file `encantis` can't write is one line that says why, where it was a stack trace (#676).
 - A comparison with a value that has a range narrows a variable, as one with a constant does: with `n: u32#11` a global, a field in memory, a parameter or a call's result, `i` is a `u32#10` after `assert i < n`, whatever is assigned to `n` later. The other side is bounded too where it is a variable (#641).
 - The right side of `&&` is narrowed by its left side, and that of `||` by its left side being false: `i < 10 && xs[i] == 1` needs no check, and `count <= 10 && i < count` makes `i` a `u32#10` (#641).
 - The sum or the product of two ranged values has a range where it can't wrap: `row * 8 + k` with `row: u32#5` and `k: u32#6` is a `u32#38` (#641).

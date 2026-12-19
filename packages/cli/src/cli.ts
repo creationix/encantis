@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import { parse } from '@encantis/compiler/parser'
-import { typecheck, typecheckProgram, type ProgramCheckResult, type TypeCheckResult } from '@encantis/compiler/checker'
+import { editDistance, typecheck, typecheckProgram, type ProgramCheckResult, type TypeCheckResult } from '@encantis/compiler/checker'
 import type { Module } from '@encantis/compiler/ast'
 import { buildMeta } from '@encantis/compiler/meta'
 import { BuildError, type HostItem, moduleToWat, programToWat, programToWatWithTests } from '@encantis/compiler/codegen'
@@ -121,6 +121,22 @@ function flagValue(flag: string, i: number): string {
   return value
 }
 
+const FLAGS = [...(command === 'fmt' ? ['--check'] : []), '--check-host', '--checks', '--debug', '--help', '--json', '--name', '--optimize', '--release',
+  '--size', '--source-map', '--start', '--strict-opt', '--wasm2c', '--wasm2c-runtime', '-O', '-o', '-s']
+
+// Ends with an error for a flag there is none of, which names the nearest
+function unknownFlag(flag: string): never {
+  const [name, value] = flag.split(/=(.*)/s)
+  const distance = (f: string) => editDistance(name, f)
+  const nearest = FLAGS.reduce((a, b) => (distance(b) < distance(a) ? b : a))
+  // (any two short ones are near)
+  const near = distance(nearest) <= (name.length > 3 ? 2 : 0)
+  const takes = ['--checks', '--name', '--start', '--wasm2c', '--wasm2c-runtime', '-o', '-s'].includes(nearest)
+  const hint = near ? `did you mean ${nearest}${value && takes ? ` ${value}` : ''}?` : 'encantis --help lists them'
+  console.error(`Error: there is no flag ${flag}: ${hint}`)
+  process.exit(1)
+}
+
 for (let i = 1; i < args.length; i++) {
   if (command === 'run' && inputFile) break
   if (args[i] === '-o') {
@@ -167,6 +183,9 @@ for (let i = 1; i < args.length; i++) {
     wasm2cGiven = flagValue('--wasm2c', ++i)
   } else if (args[i] === '--wasm2c-runtime') {
     wasm2cRuntimeGiven = flagValue('--wasm2c-runtime', ++i)
+  } else if (args[i].startsWith('-') && command !== 'lsp' && !(command === 'fmt' && args[i] === '--check')) {
+    // (an editor gives lsp flags of its own, such as --stdio)
+    unknownFlag(args[i])
   } else if (!inputFile) {
     inputFile = args[i]
     inputIndex = i
