@@ -4,7 +4,7 @@
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType, walkExpr } from './ast'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
-import { laidOutElements, placedSizes } from './data-pack'
+import { laidOutElements, oversized, placedSizes } from './data-pack'
 import { posix } from 'path'
 import { BUILTIN_NAMES, f32Of, nanBitsAt } from './utils'
 import { numberReach, type Reach } from './reach'
@@ -571,7 +571,7 @@ export interface TypeError {
 // Serialization type is in the types map at typeKey(id, 'DataTarget')
 export interface PendingLiteral {
   id: number          // AST offset (also the key for DataTarget type lookup)
-  expr: AST.Expr      // The literal expression (check expr.mut for mutable flag)
+  expr: AST.Expr      // The literal expression (writable where `mut` or in TypeCheckResult.writable)
   // Whether the literal is the one value of a cell (`&5`, `data d: *[]u8 =
   // "ab"`), laid out as the one element of an array is, and not an array's
   // elements: [1, 2] in a *[]u8 is the slice the cell holds
@@ -665,6 +665,9 @@ export interface TypeCheckResult {
   // exprTypes, is stored in a writable cell of its own, and the literal
   // stands for that cell's address, the pointer here (reference 1.5).
   cells: Map<AST.Expr, PointerRT>
+  // The literals with no `mut` written that are writable data all the same,
+  // given for a *mut T or a []mut T: each has bytes of its own.
+  writable: Set<AST.Expr>
   // Ranges assigned one value that every element of them gets (a fill,
   // `p[a..b] = v`), as opposed to the elements of an array to copy in.
   fills: Set<AST.SliceExpr>
@@ -955,6 +958,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     proven: ctx.proven,
     addressed: ctx.addressed,
     cells: ctx.cells,
+    writable: ctx.writable,
     fills: ctx.fills,
     lengthChecked: ctx.lengthChecked,
     countFits: ctx.countFits,
@@ -1334,6 +1338,28 @@ class CheckContext {
   private readonly filling = new Set<AST.Expr>()
   // The cells in the order they were marked, for a look to take back its own
   cellLog: AST.Expr[] = []
+  // The literals that have a place in memory, or are the value of a `data`,
+  // which lays them out itself: not among those placeInferredStrings places
+  private readonly laid = new Set<AST.Expr>()
+  private readonly laidLog: AST.Expr[] = []
+  private markLaid(literal: AST.Expr): void {
+    if (this.laid.has(literal)) return
+    this.laid.add(literal)
+    this.laidLog.push(literal)
+  }
+  // See TypeCheckResult.writable
+  readonly writable = new Set<AST.Expr>()
+  private readonly writableLog: AST.Expr[] = []
+  private markWritable(literal: AST.Expr): void {
+    if (this.isMut(literal)) return
+    this.writable.add(literal)
+    this.writableLog.push(literal)
+  }
+  // Whether a literal is writable data: written `mut`, or given for a
+  // mutable pointer or slice
+  private isMut(expr: AST.Expr): boolean {
+    return !!(expr as { mut?: boolean }).mut || this.writable.has(expr)
+  }
   // The casts written right after &, `&p[k] as T` (see castPrecedence)
   underAddress = new WeakSet<AST.CastExpr>()
   // Range assignments that fill (see TypeCheckResult.fills)
@@ -1985,7 +2011,31 @@ class CheckContext {
         if (value && value.kind !== 'type' && value.kind !== 'func') this.constants.set(leaf, value)
       }
     }
+    this.refuseOversized(this.pendingLiterals.slice(from))
     this.literalsSettled = this.pendingLiterals.length
+  }
+
+  // A repeat is as many bytes as its count says, whatever it takes to write:
+  // a literal that alone is more than a program's data can be is refused here
+  // (2.12), and all of the data together where it is built.
+  private refuseOversized(literals: PendingLiteral[]): void {
+    const repeats = literals.some(({ expr }) => {
+      const parts = new Set([expr])
+      literalParts(expr, parts)
+      return [...parts].some((part) => part.kind === 'RepeatExpr')
+    })
+    if (!repeats) return
+    const refused = oversized({ literals, types: this.types }, this.layoutTables())
+    for (const { id, expr } of literals) {
+      const message = refused.get(id)
+      if (message) this.error(expr.span.start, message)
+    }
+  }
+
+  // What the packer reads of what is checked so far
+  private layoutTables(): Pick<TypeCheckResult, 'calls' | 'constants' | 'fieldOrder' | 'variants' | 'payloads' | 'cells' | 'writable'> {
+    const { calls, constants, fieldOrder, variants, payloads, cells, writable } = this
+    return { calls, constants, fieldOrder, variants, payloads, cells, writable }
   }
 
   // How many of the pending literals had their values worked out
@@ -1996,8 +2046,8 @@ class CheckContext {
     const parts = new Set<AST.Expr>()
     for (const { expr } of this.pendingLiterals) literalParts(expr, parts)
     for (const lit of this.unplaced) {
-      if (lit.dataId !== undefined || parts.has(lit) || lit.value.kind !== 'string') continue
-      lit.dataId = lit.span.start
+      if (this.laid.has(lit) || parts.has(lit) || lit.value.kind !== 'string') continue
+      this.markLaid(lit)
       this.addLiteral(lit.span.start, lit, array(primitive('u8'), [lit.value.bytes.length]))
     }
     this.unplaced = []
@@ -3426,8 +3476,7 @@ class CheckContext {
 
   private placeEntries(): void {
     if (this.toPlace.length === 0) return
-    const { calls, constants, fieldOrder, variants, payloads, cells } = this
-    const [sizes] = placedSizes([{ literals: this.pendingLiterals, types: this.types }], { calls, constants, fieldOrder, variants, payloads, cells })
+    const sizes = placedSizes({ literals: this.pendingLiterals, types: this.types }, this.layoutTables())
     for (const { name, address, offset, literal, element } of this.toPlace.splice(0)) {
       const size = sizes.get(literal.id)
       const limit = 1n << 32n
@@ -3456,6 +3505,9 @@ class CheckContext {
     if (this.currentScope === this.moduleScope && this.takenByAnother(decl.ident, decl.span.start, 'value')) return
     this.dataSpans.push([decl.value.span.start, decl.value.span.end])
     this.dataValues.add(addressedLiteral(decl.value))
+    let own = decl.value
+    while (own.kind === 'AnnotationExpr') own = own.expr
+    this.markLaid(own)
     // As for a global, the written layout supplies names and optionals.
     const declaredType = decl.type ? this.dataType(decl, this.resolveType(decl.type)) : null
     const layout = declaredType && unwrap(declaredType)
@@ -3600,9 +3652,7 @@ class CheckContext {
       // its declaration then.)
       const own = (literalValue || this.isDataLiteralExpr(expr)) && !this.cells.has(value)
       const dataId = own ? laidOut.span.start : decl.span.start
-      if (own && laidOut.kind === 'LiteralExpr') {
-        (laidOut as AST.LiteralExpr).dataId = dataId
-      }
+      if (own) this.markLaid(laidOut)
       // With no type written, its type is the value's default, which has to
       // hold it, as a let's does
       if (!declaredType && emptyArrayIn(inferredType)) this.error(value.span.start, 'cannot infer element type of empty array literal')
@@ -3776,7 +3826,7 @@ class CheckContext {
     let e = ungrouped(expr)
     while (e.kind === 'AnnotationExpr') e = ungrouped(e.expr)
     if (e.kind === 'UnaryExpr' && e.op === '&') e = addressedLiteral(e.operand)
-    const id = (e as { dataId?: number }).dataId ?? e.span.start
+    const id = e.span.start
     const laidOut = this.pendingLiterals.some((literal) => literal.id === id) || this.unplaced.includes(e as AST.LiteralExpr)
       || [...this.fresh.keys()].some((address) => addressedLiteral(address.operand) === e)
     if (!laidOut) return null
@@ -4059,7 +4109,7 @@ class CheckContext {
     if (expr.kind === 'AnnotationExpr') return this.exprHasMut(expr.expr)
     if (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr' ||
         expr.kind === 'LiteralExpr' || expr.kind === 'TupleExpr' || expr.kind === 'CallExpr') {
-      return !!(expr as { mut?: boolean }).mut
+      return this.isMut(expr)
     }
     return false
   }
@@ -4155,9 +4205,7 @@ class CheckContext {
     const shape = unwrap(expected)
     const pointee = shape.kind === 'pointer' ? unwrap(shape.pointee) : null
     this.addLiteral(expr.span.start, expr, arrType)
-    if (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr' || expr.kind === 'LiteralExpr') {
-      (expr as AST.ArrayExpr | AST.RepeatExpr | AST.LiteralExpr).dataId = expr.span.start
-    }
+    this.markLaid(expr)
     if (expr.kind !== 'ArrayExpr') this.checkStringElements(expr, expected, null, prefix)
     // A string laid out whole for ranged bytes has bytes below the bound, as
     // one among the elements of an array literal has.
@@ -4290,7 +4338,7 @@ class CheckContext {
       // The `mut` literals in a value, which are cells
       const cells = (x: AST.Expr, found: AST.Expr[] = []): AST.Expr[] => {
         const b = bare(x)
-        if ((b as { mut?: boolean }).mut) found.push(b)
+        if (this.isMut(b)) found.push(b)
         else if (b.kind === 'TupleExpr') for (const arg of b.elements) { if (arg.value) cells(arg.value, found) }
         else if (b.kind === 'CallExpr') for (const arg of b.args) { if (arg.value) cells(arg.value, found) }
         else if (b.kind === 'ArrayExpr') for (const el of b.elements) cells(el, found)
@@ -6488,7 +6536,7 @@ class CheckContext {
   // A comptime argument is checked against its parameter below. Look
   // first for its own value, with all its operators and calls resolved.
   private constantArgument(expr: AST.Expr): ComptimeValue | null {
-    if (!this.exprTypes.has(expr)) this.attempt(expr, () => this.inferExpr(expr))
+    if (!this.exprTypes.has(expr)) this.attempt(() => this.inferExpr(expr))
     return this.evalComptimeExpr(expr)
   }
 
@@ -6575,7 +6623,7 @@ class CheckContext {
     const outer = this.currentScope
     this.currentScope = this.moduleScope
     try {
-      return this.withBelow(value, () => this.attempt(value, () => {
+      return this.withBelow(value, () => this.attempt(() => {
         if (data) return this.dataBelow(data)
         const type = this.inferExpr(value)
         const number = this.evalComptimeExpr(value)
@@ -7280,9 +7328,7 @@ class CheckContext {
       this.refuseOtherLayout(expr.operand, cell, expected, prefix)
       this.layOut(() => this.receive(expr.operand, cell, errorContext))
       // Give the literal its own cell in the data section, as inferExpr does.
-      if (operand.kind !== 'TupleExpr' && operand.kind !== 'CallExpr') {
-        (operand as AST.LiteralExpr | AST.ArrayExpr | AST.RepeatExpr).dataId = operand.span.start
-      }
+      this.markLaid(operand)
       this.requireLaidOutParts(oneElement(operand), cell, expected, prefix)
       // (A number's written type says how it is laid out. The elements of a
       // string or an array are known without one, and that literal may be
@@ -7322,7 +7368,7 @@ class CheckContext {
       } finally {
         this.filling.delete(cellLiteral)
       }
-      if (cellLiteral.kind === 'LiteralExpr') (cellLiteral as AST.LiteralExpr).dataId = cellLiteral.span.start
+      this.markLaid(cellLiteral)
       if (this.errorsReported === said) this.addCell(cellLiteral.span.start, cellLiteral, cell)
       const result = pointer(cell, true)
       // A look takes it back with the literal it registered (see untraced).
@@ -7422,7 +7468,7 @@ class CheckContext {
       const targetMut = (shape.kind === 'pointer' && shape.mutable) ||
         (shape.kind === 'slice' && shape.mutable)
       const written = writtenMut(expr)
-      if (targetMut) markMut(expr)
+      if (targetMut) this.markWritable(expr)
       // Under `mut`, what the literal lays out apart is writable too: the rows
       // of a table, the elements of a slice of slices, a slice field. Where
       // the literal itself lacks it, the one error for it says so for all.
@@ -7832,8 +7878,8 @@ class CheckContext {
         // Default to *[N]u8 - pointer to N-byte array; `mut "ab"` is a
         // writable copy of its own, a *mut [N]u8.
         const len = expr.value.bytes.length
-        if (expr.dataId === undefined) this.unplaced.push(expr)
-        return pointer(array(primitive('u8'), [len]), !!expr.mut)
+        if (!this.laid.has(expr)) this.unplaced.push(expr)
+        return pointer(array(primitive('u8'), [len]), this.isMut(expr))
       }
 
       case 'bool':
@@ -8424,11 +8470,11 @@ class CheckContext {
       const type = this.inferExpr(expr)
       return this.errorsReported > reported || unresolved(type) ? null : type
     }
-    if (expr.kind !== 'CallExpr') return this.attempt(expr, look)
+    if (expr.kind !== 'CallExpr') return this.attempt(look)
     const settled = this.settled.get(expr)
     if (settled) return settled
     if (this.failed.has(expr) || (this.attempting && this.refused.has(expr))) return null
-    return this.untraced(expr, look)
+    return this.untraced(look)
   }
 
   // In an instance, arguments that the one function of a name does not take
@@ -8456,7 +8502,7 @@ class CheckContext {
   // Whether an argument can be passed for a parameter of this type: it is
   // checked as the argument of a call is, and nothing of the check stays.
   private fits(arg: AST.Expr, type: ResolvedType): boolean {
-    return this.attempt(arg, () => {
+    return this.attempt(() => {
       const reported = this.errorsReported
       this.checkExpr(arg, type)
       return this.errorsReported === reported
@@ -8583,7 +8629,7 @@ class CheckContext {
     const bound = new Map<string, ResolvedType>()
     // A type that resolves without a word, or null: this only asks.
     const quietly = (owner: CheckContext, resolve: () => ResolvedType) =>
-      owner.attempt(null, () => {
+      owner.attempt(() => {
         const reported = owner.errorsReported
         const type = resolve()
         return owner.errorsReported === reported ? type : null
@@ -10959,7 +11005,7 @@ class CheckContext {
     // A look (the type of an argument that decides a type parameter) knows
     // nothing yet of what the whole is given for: what is wrong with the
     // fallback is for the check of it that follows to say.
-    else if (!target && this.looking > 0) this.attempt(fallback, join)
+    else if (!target && this.looking > 0) this.attempt(join)
     else join()
 
     // Record element type for codegen
@@ -12925,17 +12971,15 @@ class CheckContext {
   // what the same call of a hand-written function does. Errors stay: the
   // check repeats them.
   private peek(expr: AST.Expr): ResolvedType {
-    return this.untraced(expr, () => this.inferExpr(expr))
+    return this.untraced(() => this.inferExpr(expr))
   }
 
-  // Runs a look at `expr` and takes back its scope and what it declared, the
-  // literals it registered and the marks it left on literals. Errors stay.
+  // Runs a look and takes back its scope and what it declared, and what it
+  // laid out (see unlaid). Errors stay.
   // What it recorded per node and per offset is not taken back: an
   // expression that was looked at is always checked after the look, which
   // records the same things again, over what the look left.
-  private untraced<T>(expr: AST.Expr | null, look: () => T): T {
-    // A call the look will not walk (see inferCall) keeps its marks.
-    const literals = literalMarks(expr, (call) => this.known(call))
+  private untraced<T>(look: () => T): T {
     const declared = this.lookDeclared.length
     const unproven = this.lookUnproven.length
     const warned = this.warnings.length
@@ -12953,20 +12997,17 @@ class CheckContext {
     for (const index of this.lookUnproven.splice(unproven)) this.unproven.delete(index)
     this.currentScope = scope
     this.warnings.length = warned
-    for (const { node, marks } of literals) {
-      delete node.mut
-      delete node.dataId
-      Object.assign(node, marks)
-    }
     return found
   }
 
   // Runs `work`, of which only a number is kept, and takes back the literals
-  // it laid out
+  // it laid out, with what it found out about each
   private unlaid<T>(work: () => T): T {
     const registered = this.pendingLiterals.length
     const unplaced = this.unplaced.length
     const marked = this.cellLog.length
+    const laid = this.laidLog.length
+    const writable = this.writableLog.length
     const fresh = this.fresh
     this.fresh = new Map()
     try {
@@ -12974,6 +13015,8 @@ class CheckContext {
     } finally {
       this.pendingLiterals.length = registered
       for (const cell of this.cellLog.splice(marked)) this.cells.delete(cell)
+      for (const literal of this.laidLog.splice(laid)) this.laid.delete(literal)
+      for (const literal of this.writableLog.splice(writable)) this.writable.delete(literal)
       this.unplaced.length = unplaced
       this.fresh = fresh
     }
@@ -12982,10 +13025,10 @@ class CheckContext {
   // A look whose errors go too: it asks whether something would check, where
   // a no is an answer and not yet a mistake. A call that fails in one is not
   // remembered as failed (see `methodCalls`): its error is yet to be reported.
-  attempt<T>(expr: AST.Expr | null, look: () => T): T {
+  attempt<T>(look: () => T): T {
     this.attempting++
     try {
-      return this.unsaid(() => this.untraced(expr, look))
+      return this.unsaid(() => this.untraced(look))
     } finally {
       this.attempting--
     }
@@ -13506,7 +13549,7 @@ class CheckContext {
       const index = MAX_INSTANCES - this.probed.size
       if (sym.decl.span.end >= INSTANCE_STRIDE || index <= this.instances.length + 1) continue
       looked = true
-      this.onlyNames(() => this.attempt(null, () => this.probe(sym.decl, index)))
+      this.onlyNames(() => this.attempt(() => this.probe(sym.decl, index)))
     }
     return looked
   }
@@ -13649,7 +13692,8 @@ class CheckContext {
         }
         if (Array.isArray(table)) {
           lookChecks.taken += Math.max(0, table.length - size)
-          table.length = Math.min(table.length, size)
+          // (one the look added nothing to may be the module's own, as parsed)
+          if (table.length > size) table.length = size
         } else for (const key of added) table.delete(key)
         if (!Array.isArray(table)) lookChecks.taken += added.length
       }
@@ -16523,26 +16567,6 @@ function emptyArrayIn(t: ResolvedType): boolean {
 // The generic type and the arguments of each application of one
 const applicationOf = new WeakMap<ResolvedType, { generic: Symbol; args: (ResolvedType | bigint | BrandFunc)[] }>()
 
-// The marks the checker leaves on the literals of an expression (that it is
-// writable data, and which data entry it is), to put them back as they were.
-type LiteralMarks = { mut?: boolean; dataId?: number }
-function literalMarks(node: unknown, skip: (call: AST.CallExpr) => boolean, found: { node: LiteralMarks; marks: LiteralMarks }[] = []) {
-  if (Array.isArray(node)) {
-    for (const n of node) literalMarks(n, skip, found)
-  } else if (node !== null && typeof node === 'object' && !(node instanceof Uint8Array)) {
-    const n = node as LiteralMarks & { kind?: string }
-    if (n.kind === 'CallExpr' && skip(n as AST.CallExpr)) return found
-    if (n.kind === 'LiteralExpr' || n.kind === 'ArrayExpr' || n.kind === 'RepeatExpr' || n.kind === 'TupleExpr') {
-      const marks: LiteralMarks = {}
-      if ('mut' in n) marks.mut = n.mut
-      if ('dataId' in n) marks.dataId = n.dataId
-      found.push({ node: n, marks })
-    }
-    for (const [key, value] of Object.entries(n)) if (key !== 'span') literalMarks(value, skip, found)
-  }
-  return found
-}
-
 // In the test build each test is a function exported as test: and its name,
 // and no export of a module begins with test: (checkExportNames).
 export const TEST_EXPORT_PREFIX = 'test:'
@@ -18807,17 +18831,6 @@ function literalParts(expr: AST.Expr, parts: Set<AST.Expr>): void {
   }
 }
 
-// The literals the checker flagged as mutable, which were not written so.
-const impliedMut = new WeakSet<AST.Expr>()
-
-// Flag a literal as mutable data, so the data section gives it its own bytes.
-function markMut(expr: AST.Expr): void {
-  if (expr.kind === 'LiteralExpr' || expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr' || expr.kind === 'TupleExpr' || expr.kind === 'CallExpr') {
-    if (!expr.mut) impliedMut.add(expr)
-    ;(expr as { mut?: boolean }).mut = true
-  }
-}
-
 // Whether a type is written on an expression, through parentheses:
 // ((a + b)):f32, ((x:u8)).
 function hasAnnotation(expr: AST.Expr): boolean {
@@ -18990,7 +19003,7 @@ function holdsBool(type: ResolvedType): boolean {
 function writtenMut(expr: AST.Expr): boolean {
   if (expr.kind === 'AnnotationExpr') return writtenMut(expr.expr)
   if (expr.kind === 'LiteralExpr' || expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr' || expr.kind === 'TupleExpr' || expr.kind === 'CallExpr') {
-    return !!expr.mut && !impliedMut.has(expr)
+    return !!expr.mut
   }
   return false
 }

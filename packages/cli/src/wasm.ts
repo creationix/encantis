@@ -29,12 +29,19 @@ export const WABT_FEATURES = { simd: true, multi_value: true, bulk_memory: true 
 
 // The module the compiler's WAT is, as wabt reads it.
 export async function watToWasm(name: string, wat: string): Promise<Uint8Array> {
-  const module = (await wabt()).parseWat(name, wat, WABT_FEATURES)
+  const { parseWat } = await wabt()
   try {
-    module.validate()
-    return module.toBinary({}).buffer
-  } finally {
-    module.destroy()
+    const module = parseWat(name, wat, WABT_FEATURES)
+    try {
+      module.validate()
+      return module.toBinary({}).buffer
+    } finally {
+      module.destroy()
+    }
+  } catch (e) {
+    // wabt is wasm itself, with 2 GiB for the text and all it makes of it.
+    if (!/^Aborted|out of memory|memory access out of bounds/i.test(messageOf(e))) throw e
+    throw new Error(`wabt, which assembles the module, ran out of its 2 GiB of memory: the module's text is ${wat.length} characters`)
   }
 }
 
