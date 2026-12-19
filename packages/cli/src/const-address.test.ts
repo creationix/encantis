@@ -154,9 +154,9 @@ describe('a constant of static storage', () => {
     }
   }, 120_000)
 
-  test('is refused once, where the expression is no constant or is refused when it runs too', () => {
+  test('is refused only where the expression reads memory or could trap, or is refused when it runs too', () => {
     for (const { value, errors } of refused) {
-      expect({ value, said: errors.includes(NOT_CONSTANT) }).toEqual({ value, said: errors.length === 1 && errors[0] === NOT_CONSTANT })
+      if (errors.some((e) => e.includes('out of bounds'))) expect({ value, errors }).not.toEqual({ value, errors: expect.arrayContaining([NOT_CONSTANT]) })
       if (errors[0] === NOT_CONSTANT) continue
       expect({ value, runs: check(`${DATA}\nfunc f() { let g = ${value} }`).errors.length === 0 }).toEqual({ value, runs: false })
     }

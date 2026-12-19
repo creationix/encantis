@@ -4608,19 +4608,27 @@ class CheckContext {
     this.recordDefinition(name, decl.pattern.span.start)
   }
 
+  // Parts of a value refused where they are, whatever their type: an element
+  // past the end, the length of what has none
+  private refusedParts = new WeakSet<object>()
+  private holdsRefused = false
+  private refusePart(expr: AST.Expr): void {
+    this.refusedParts.add(expr)
+    this.holdsRefused = true
+  }
+
   // Whether an expression is a refused value, which a declaration that
   // wants a constant says nothing more of: one inferred to have its error
-  // already (a type's name where a value is wanted, 'Point' is a type or
+  // already (an element past the end; a type's name where a value is wanted, 'Point' is a type or
   // 'u32' is a type; a refused operator, -true; a use of a def of one), or a
   // type's name not inferred yet.
-  // (`refusedParts`: an element past the end, and a length that is not known)
-  private refusedParts = new WeakSet<AST.Expr>()
   private refusedValue(expr: AST.Expr): boolean {
     let e = ungrouped(expr)
     while (e.kind === 'AnnotationExpr') e = ungrouped(e.expr)
     // A value read when the program runs (a global, a parameter, a
     // variable) is no constant whatever its type: that is its own error.
-    if ((this.exprTypes.get(e) === RECOVERY && !this.readsRunTime(e)) || this.refusedDefUse(e) || this.refusedParts.has(e)) return true
+    const refused = this.exprTypes.get(e) === RECOVERY || (this.holdsRefused && holdsNode(e, (node) => this.refusedParts.has(node)))
+    if ((refused && !this.readsRunTime(e)) || this.refusedDefUse(e)) return true
     if (e.kind !== 'IdentExpr' || this.variants.has(e)) return false
     const kind = this.lookup(e.name)?.kind
     return kind === 'type' || kind === 'typefunc' || (!kind && PRIMITIVE_NAMES.has(e.name))
@@ -9863,7 +9871,7 @@ class CheckContext {
     if (!framedArray(objType)) return
     const text = this.textOf(expr.object) ?? 'z'
     this.error(expr.span.start, `${typeToString(objType)} has no .len: its length is found by a scan for its zero, cstr_len(${text})`)
-    this.refusedParts.add(expr)
+    this.refusePart(expr)
   }
 
   // An optional pointer or slice may be none: it is resolved with if let or
@@ -10357,7 +10365,7 @@ class CheckContext {
       if (idx && idx.kind === 'int') {
         if (idx.value < 0n || idx.value >= BigInt(size)) {
           this.error(expr.index.span.start, `index ${idx.value} out of bounds for ${typeToString(objType)}`)
-          this.refusedParts.add(expr)
+          this.refusePart(expr)
         }
         proven = true
       } else {
@@ -10497,7 +10505,7 @@ class CheckContext {
           this.error(expr.index.span.start, `dynamic index on value type [${n}]${typeToString(objType.element)} — use a pointer or slice for dynamic access`)
         } else if (idx.value < 0n || idx.value >= BigInt(n)) {
           this.error(expr.index.span.start, `index ${idx.value} out of bounds for [${n}]${typeToString(objType.element)}`)
-          this.refusedParts.add(expr)
+          this.refusePart(expr)
         } else if (expr.index.kind !== 'LiteralExpr') {
           // Codegen picks the element by the index's value, which only a
           // literal shows: v[1 + 1], v[(2)] and v[k] with a def the checker
@@ -10548,7 +10556,7 @@ class CheckContext {
             }
           } else if (idx.value < 0n || idx.value >= BigInt(n)) {
             this.error(expr.index.span.start, `index ${idx.value} out of bounds for ${shown}`)
-            this.refusedParts.add(expr)
+            this.refusePart(expr)
           }
           this.proven.add(expr)
         } else if (framedArray(objType)) {

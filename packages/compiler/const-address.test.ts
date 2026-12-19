@@ -285,6 +285,7 @@ describe('an address is known in static storage alone', () => {
 
   test('a place that is not there is one error', () => {
     expect(errs('data a = "a"\nglobal g = a[1]')).toEqual(['index 1 out of bounds for *[1]u8'])
+    expect(errs('data a = "a"\nglobal g = (&a[9]) as u32\ndata d = [a[9], 1]')).toEqual(Array(2).fill('index 9 out of bounds for *[1]u8'))
     expect(errs('data z: *[!]u8 = "ab"\nglobal g = z.len')).toEqual(['*[!]u8 has no .len: its length is found by a scan for its zero, cstr_len(z)'])
   })
 })
