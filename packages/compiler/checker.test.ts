@@ -4691,7 +4691,7 @@ describe('narrowing lasts up to the first assignment (#195, #196)', () => {
   test('a branch keeps a let range up to its first write, in inferred and checked blocks', () => {
     expect(errs('func f(x: u32, p: bool) -> u8 => if p { let i = x & 3\n buf[i] } else { 0 }')).toEqual([])
     expect(errs('func f(x: u32, p: bool) -> bool => if p { let i = x & 3\n buf[i] == 1 } else { false }')).toEqual([])
-    expect(errs('func f(x: u32, p: bool) -> u8 => if p { let i = x & 3\n i = buf[i]\n buf[i] } else { 0 }')).toEqual([unproven])
+    expect(errs('func f(x: u32, p: bool) -> u8 => if p { let i = x & 3\n i = buf[i]\n buf[i] } else { 0 }')).toEqual([`${unproven}: assigning 'i' ends its initial range, u32#4: a let with that range in its type keeps it, and is assigned only values in it`])
     expect(errs('func f(x: u32, p: bool) -> u8 => if p { return 0 when x >= 12\n buf[x] } else { 0 }')).toEqual([])
   })
 
@@ -4708,6 +4708,8 @@ func f(a: *[6]u32, d0: u32) {
   }
 }`
     const hint = ": assigning 'd' ends its initial range: write let d: u32#6 = ... to keep it"
+    // Where the type wouldn't fit what is assigned, none is written out (#574)
+    const rule = ": assigning 'd' ends its initial range, u32#6: a let with that range in its type keeps it, and is assigned only values in it"
     expect(errs(source)).toEqual([
       `runtime index on *[6]u32 requires 'if let' or '??' (no optional type for u32)${hint}`,
       `argument 1: cannot assign u32 to u32#6${hint}`,
@@ -4718,8 +4720,8 @@ func f(a: *[6]u32, d0: u32) {
     expect(errs(step.replace('let d =', 'let d: u32#6 ='))).toEqual([])
     for (const write of ['d = d + 1', 'd = dir(x)\n d = x', 'd += 1', '(d, _) = (x, x)']) {
       expect(errs(source.replace('d = dir(x)', write))).toEqual([
-        "runtime index on *[6]u32 requires 'if let' or '??' (no optional type for u32)",
-        'argument 1: cannot assign u32 to u32#6',
+        `runtime index on *[6]u32 requires 'if let' or '??' (no optional type for u32)${rule}`,
+        `argument 1: cannot assign u32 to u32#6${rule}`,
       ])
     }
     expect(errs('func f(x: u32) -> u32#3 { let i = x % 6\n i = x\n return i }')).toEqual(['cannot assign u32 to u32#3'])
@@ -4732,7 +4734,7 @@ func f(x: u32) -> u32#6 {
   d = d + 1
   return d
 }`
-    expect(errs(source)).toEqual(['cannot assign u32 to u32#6'])
+    expect(errs(source)).toEqual(["cannot assign u32 to u32#6: assigning 'd' ends its initial range, u32#6: a let with that range in its type keeps it, and is assigned only values in it"])
     expect(errs(source.replace('let d =', 'let d: u32#6 ='))).toEqual(['cannot assign u32#7 to u32#6'])
   })
 

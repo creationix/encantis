@@ -4620,6 +4620,14 @@ describe('what a generic body calls is checked where it is declared', () => {
     expect(check(source).errors).toEqual([{ offset: source.indexOf('eq(e, x)'), message: "no function 'eq' accepts (T, T)" }])
   })
 
+  test('a function declared twice is that one error: which a generic means is not known (#574)', () => {
+    const twice = 'func hash(k: u32) -> u32 => k\nfunc hash(k: u64) -> u32 => 1\n'
+    const source = (call: string) => `${twice}func same(comptime K: type, a: K, b: K) -> bool => ${call}\nexport func f(a: u64, b: u64) -> bool => same(a, b)`
+    for (const call of ['hash(a) == hash(b)', 'a.hash() == b.hash()']) expect(errorsOf(source(call))).toEqual(["'hash' is already declared"])
+    // What is wrong with an argument by itself is still said
+    expect(errorsOf(source('hash(nope) == 1'))).toEqual(["'hash' is already declared", "unknown identifier 'nope'"])
+  })
+
   test('a function that is not there at all is an unknown name, as anywhere', () => {
     expect(errorsOf(`${INDEX_OF}export func f(xs: []u32) -> u32 => index_of(xs, 3)`)).toEqual([
       "unknown identifier 'eq' — did you mean 'e'?",

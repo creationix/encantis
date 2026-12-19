@@ -1734,6 +1734,8 @@ class CheckContext {
   funcNames = new Map<AST.FuncDecl | AST.ImportFunc, string>()
   // The declarations refused for repeating a function of their name
   repeated = new Set<AST.FuncDecl | AST.ImportFunc>()
+  // and the names they repeat
+  private repeatedNames = new Set<string>()
   // Where a function imported from another source module comes from, by the
   // name it is known by here (see declareFunc)
   origins = new Map<string, string>()
@@ -2807,6 +2809,7 @@ class CheckContext {
       }
       this.error(decl.span.start, `'${declaredName(name)}' is already declared${this.declaredFirst(name, first)}`)
       this.repeated.add(decl)
+      this.repeatedNames.add(name)
       return
     }
     if (origin !== undefined) this.origins.set(name, origin)
@@ -7892,14 +7895,16 @@ class CheckContext {
   // are something the body requires of the type arguments and they do not
   // bring: one error, in place of the one each argument was given (those
   // listed from `listed` on). Only where each argument is something by
-  // itself: an error of its own stays as it is.
+  // itself: an error of its own stays as it is. Where
+  // the name is declared twice, the arguments may be the second function's,
+  // whose error is that it is declared: nothing more is said (#574).
   private notAccepted(expr: AST.CallExpr, name: string, listed: number): boolean {
     const args = expr.args.flatMap((a) => (a.value ? [a.value] : []))
     const types = args.flatMap((arg) => this.alone(arg) ?? [])
     if (types.length !== args.length) return false
     this.errors.length = listed
     const shown = args.map((arg, i) => this.shownArg(arg, () => types[i])).join(', ')
-    this.requirement(expr.span.start, `no function '${name}' accepts (${shown})`)
+    if (!this.repeatedNames.has(name) || this.lookup(name) !== this.moduleScope.symbols.get(name)) this.requirement(expr.span.start, `no function '${name}' accepts (${shown})`)
     return true
   }
 
@@ -9078,8 +9083,9 @@ class CheckContext {
     return write
   }
 
-  // Where every value a variable is given fits its type with the range its
-  // part started with, that type is what to write
+  // Says which assignment ended the range a part of a variable started with:
+  // where every value the variable is given fits its type with that range,
+  // that type is what to write
   finishRangeHints(): void {
     for (const { error, initial, key, max, text } of this.rangeHints) {
       const [name, ...steps] = keySteps(key)
@@ -9088,9 +9094,11 @@ class CheckContext {
         const part = partAt(name, ranged, keySteps(w.key).slice(1))
         return part && w.type && typeAssignable(part.type, w.type)
       })
-      if (!fits) continue
       const ended = initial.writes.find((w) => key === w.key || (key.startsWith(w.key) && '.['.includes(key[w.key.length])))?.text ?? text
-      error.message += `: assigning '${ended}' ends its initial range: write let ${name}: ${typeToString(ranged)} = ... to keep it`
+      // Where a value is not known to fit, only what ended the range
+      const part = ranged && partAt(name, ranged, steps)
+      if (fits) error.message += `: assigning '${ended}' ends its initial range: write let ${name}: ${typeToString(ranged)} = ... to keep it`
+      else if (part) error.message += `: assigning '${ended}' ends its initial range, ${typeToString(part.type)}: a let with that range in its type keeps it, and is assigned only values in it`
     }
     this.rangeHints.length = 0
   }

@@ -26,6 +26,7 @@
 - `x as u8:u32` and `x:u16:u32` say `a value takes one conversion` and write out `(x as u8):u32` and `((x):u16):u32`, as a second `as` does (#663).
 - Advice on a C dereference and on `let &a` is written out only where it is right (#560): `*ps` with a `[0]` on the next line, and `*ptrs[i]`, whose index may have to be checked, get the rule, `if let &data` says that `data` is a keyword, and a variable named `mut` is told so, not to remove it.
 - Messages about constants in generics (#570): an integer at a `T: float` says to write `0.0`, a float is shown as it is written (`1.0e300`, not `1e+300`), and the hint for a type parameter declared without `comptime` or in lower case has its own name and class, `comptime U: ord`.
+- An index or a value refused after an assignment ended the range its `let` started with says so, also where no type is sure to keep it, and a generic that calls a function declared twice says nothing more than that it is (#574).
 
 ## 0.8.1
 
