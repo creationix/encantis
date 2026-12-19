@@ -1390,6 +1390,65 @@ cannot assign T to u32
 
 `n` is a `u32` constant in each instance ([8.7](../docs/encantis.md#inside-the-function)), so `x + n` adds a `u32` to a `T`, and `128 >> (n / 1024)` shifts an untyped `128` by a typed count, which makes it the `i32` it defaults to: neither depends on the number.
 
+What a number may be is worked out from the types of the parameters, and from what memory holds. The declaration is refused where no number in it is right, and not where the largest or the smallest one is.
+
+```ents
+func Vec(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+func count(xs: []u32) -> u32 => xs.len
+
+func pop(comptime n: u32, comptime T: int, v: *mut Vec(n, T)) { v.len = v.len - 1 }
+func part(comptime n: u32, xs: *[n]u32, a: u32, b: u32) -> u32 {
+  assert a <= b
+  return count(xs[a..b])
+}
+func at(comptime n: u8, p: *[n]u8) -> u8 => p[255]
+func below(comptime n: u8) -> u32#n => 255
+func byte(comptime n: u8, x: u8) -> u32#n => x
+func longer(comptime n: u8, p: *[256]u8) -> *[n]u8 => p
+```
+
+```errors
+cannot assign u32 to u32#(n + 1)
+no function 'count' accepts (?[]u32)
+index 255 out of bounds for *[n]u8
+cannot assign int(255) to u32#n
+cannot assign u8 to u32#n
+cannot assign *[256]u8 to *[n]u8
+```
+
+One number further each is right for one: `pop` for 4294967295 elements of no bytes, the others for 255.
+
+```ents
+func Vec(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+
+func pop(comptime n: u32, comptime T: type, v: *mut Vec(n, T)) { v.len = v.len - 1 }
+func at(comptime n: u8, p: *[n]u8) -> u8 => p[254]
+func below(comptime n: u8) -> u32#n => 254
+func byte(comptime n: u8, x: u8) -> u32#(n + 1) => x
+func longer(comptime n: u8, p: *[255]u8) -> *[n]u8 => p
+
+export func f(v: *mut Vec(4294967295, [0]u8), p: *[255]u8, x: u8) -> u32 {
+  pop(v)
+  return at(p) + below(255) + byte(255, x) + longer(255, p)[0]
+}
+```
+
+A mistake of a body hides nothing of what an instance's numbers make wrong in another statement, and is said once.
+
+```ents
+func g(comptime T: type, x: u32) -> u32 {
+  let y = nope
+  let a: *[sizeof(T)]u8 = 64 as *[4]u8
+  return x
+}
+export func f(x: u32) -> u32 => g(u8, x) + g(u32, x)
+```
+
+```errors
+unknown identifier 'nope'
+cannot assign *[4]u8 to *[1]u8, in g(T = u8)
+```
+
 A generic nothing calls is not left to its instances: a value of another kind, elements of another type, and an index that no length proves are wrong for every number.
 
 ```ents

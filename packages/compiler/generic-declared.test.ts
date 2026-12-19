@@ -1,0 +1,355 @@
+// What is said where a generic is declared, and what is left for an instance
+// (reference 8.7): an error that no number and no type makes right is the
+// declaration's, any other the instance's. What a number may be is worked out
+// by amounts.ts.
+
+import { describe, expect, test } from 'bun:test'
+import { resolve } from 'node:path'
+import type * as AST from './ast'
+import { typecheckProgram } from './checker'
+import { programToWat } from './codegen'
+import { rolls } from './generic-variants'
+import { parse } from './parser'
+import { granted } from './types'
+
+interface Said {
+  line: number
+  file: string
+  message: string
+  from: string[] // where its notes are, `file:line`
+}
+function program(files: Record<string, string>): { said: Said[]; wat: () => string } {
+  const pathOf = (name: string) => resolve(`/p/${name}.ents`)
+  const lineOf = (source: string, offset: number) => source.slice(0, offset).split('\n').length
+  const modules = new Map(Object.entries(files).map(([name, source]) => {
+    const parsed = parse(source)
+    if (parsed.errors.length > 0) throw new Error(`${parsed.errors[0].message}\n${source}`)
+    const imports = [...source.matchAll(/^import "\.\/(\w+)"/gm)].map((m) => pathOf(m[1]))
+    return [pathOf(name), { path: pathOf(name), module: parsed.module as AST.Module, source, imports }] as const
+  }))
+  const entry = pathOf(Object.keys(files)[0])
+  const { results } = typecheckProgram(modules, entry, { includeTests: false })
+  const said = Object.entries(files).flatMap(([file, source]) =>
+    (results.get(pathOf(file))?.errors ?? []).map((e) => ({
+      file,
+      line: lineOf(source, e.offset),
+      message: e.message,
+      from: (e.notes ?? []).map((n) => {
+        const name = n.path ? n.path.replace(/^.*\/|\.ents$/g, '') : file
+        return `${name}:${lineOf(files[name] ?? '', n.offset)}`
+      }),
+    })))
+  return { said, wat: () => programToWat(modules as never, results, entry) }
+}
+const errorsOf = (source: string) => program({ main: source }).said.map((e) => e.message)
+
+// Without the sample numbers of the check each question has to be there
+// (types.ts, `granted.alone`)
+function withoutSamples<T>(check: () => T): T {
+  granted.alone = true
+  try {
+    return check()
+  } finally {
+    granted.alone = false
+  }
+}
+function declared(source: string): string[] {
+  const said = errorsOf(source)
+  expect(withoutSamples(() => errorsOf(source))).toEqual(said)
+  return said
+}
+
+const MAX = 4294967295
+
+describe('a value no number has a place for is refused where the generic is declared (#672)', () => {
+  const vec = (n: string, items: string) => `func Vec(comptime n: ${n}, comptime T: type) -> type => (len: u32#(n + 1), items: ${items})\n`
+  const pop = 'v.len = v.len - 1'
+  const keep = (T: string) => `func keep(xs: []${T}) -> u32 => xs.len\n`
+  const wrong: [string, string, string][] = [
+    ['a plain u32 in a struct whose other field leaves no room for 4294967295', `${vec('u32', '[n]T')}func pop(comptime n: u32, comptime T: int, v: *mut Vec(n, T)) { ${pop} }`, 'cannot assign u32 to u32#(n + 1)'],
+    ['of u8s', `${vec('u32', '[n]T')}func pop(comptime n: u32, v: *mut Vec(n, u8)) { ${pop} }`, 'cannot assign u32 to u32#(n + 1)'],
+    ['of pointers', `${vec('u32', '[n]*T')}func pop(comptime n: u32, comptime T: type, v: *mut Vec(n, T)) { ${pop} }`, 'cannot assign u32 to u32#(n + 1)'],
+    ['a number of a small type', `${vec('u16', '[n]T')}func pop(comptime n: u16, comptime T: type, v: *mut Vec(n, T)) { ${pop} }`, 'cannot assign u32 to u32#(n + 1)'],
+    ['a range that is not proven, of elements of four bytes', `${keep('u32')}func f(comptime n: u32, xs: *[n]u32, a: u32, b: u32) -> u32 {\nassert a <= b\nreturn keep(xs[a..b]) }`, "no function 'keep' accepts (?[]u32)"],
+    ['a range that is not proven, of a u16', `${keep('u8')}func f(comptime n: u16, xs: *[n]u8, a: u32, b: u32) -> u32 {\nassert a <= b\nreturn keep(xs[a..b]) }`, "no function 'keep' accepts (?[]u8)"],
+    ['a range with a signed end', `${keep('u8')}func f(comptime n: u32, xs: *[n]u8, b: i32) -> u32 => keep(xs[0..b])`, "no function 'keep' accepts (?[]u8)"],
+    ['a constant past a range', 'func f(comptime n: u8) -> u32#n => 255', 'cannot assign int(255) to u32#n'],
+    ['a constant index past a length', 'func f(comptime n: u8, p: *[n]u8) -> u8 => p[255]', 'index 255 out of bounds for *[n]u8'],
+    ['a length', 'func f(comptime n: u8, p: *[256]u8) -> *[n]u8 => p', 'cannot assign *[256]u8 to *[n]u8'],
+    ['a u8', 'func f(comptime n: u8, x: u8) -> u32#n => x', 'cannot assign u8 to u32#n'],
+    ['a number with a range', 'func f(comptime n: u32#17, x: u8) -> u32#(n * 15) => x', 'cannot assign u8 to u32#(n * 15)'],
+    ['a range wider than its place', 'func f(comptime n: u32, x: u32#(n + 257)) -> u8 => x', 'cannot assign u32#(n + 257) to u8'],
+    ['one of two applications', 'func R(comptime n: u32) -> type => (at: u32#n)\nfunc f(comptime n: u32, p: *mut R(8), q: *mut R(n)) { q.at = 100\np.at = 100 }', 'cannot assign int(100) to u32#n'],
+  ]
+  for (const [name, source, message] of wrong) test(name, () => expect(declared(source)).toEqual([message]))
+
+  // Nearly the same, and right for the number used
+  const right: [string, string, string][] = [
+    ['in a struct of elements of no bytes', `${vec('u32', '[n]T')}func pop(comptime n: u32, comptime T: type, v: *mut Vec(n, T)) { ${pop} }`, `export func g(v: *mut Vec(${MAX}, [0]u8)) { pop(v) }`],
+    ['in a struct with a pointer to them', `${vec('u32', '*[n]T')}func pop(comptime n: u32, comptime T: int, v: *mut Vec(n, T)) { ${pop} }`, `export func g(v: *mut Vec(${MAX}, u8)) { pop(v) }`],
+    ['a constant in a range', 'func f(comptime n: u8) -> u32#n => 254', 'export func g() -> u32 => f(255)'],
+    ['a constant index', 'func f(comptime n: u8, p: *[n]u8) -> u8 => p[254]', 'export func g(p: *[255]u8) -> u8 => f(p)'],
+    ['a length', 'func f(comptime n: u8, p: *[255]u8) -> *[n]u8 => p', 'export func g(p: *[255]u8) -> u8 => f(255, p)[0]'],
+    ['a u8', 'func f(comptime n: u8, x: u8) -> u32#(n + 1) => x', 'export func g(x: u8) -> u32 => f(255, x)'],
+    ['a number with a range', 'func f(comptime n: u32#17, x: u8) -> u32#(n * 16) => x', 'export func g(x: u8) -> u32 => f(16, x)'],
+    ['a range as wide as its place', 'func f(comptime n: u32, x: u32#(n + 256)) -> u8 => x', 'export func g(x: u8) -> u8 => f(0, x)'],
+    ['the whole u32', 'func f(comptime n: u32, x: u32) -> u32#(n + 1) => x', `export func g(x: u32) -> u32 => f(${MAX}, x)`],
+    ['a type that holds itself', 'func L(comptime n: u32) -> type => (next: ?*L(n), a: [n]u8)\nfunc f(comptime n: u32, p: *L(n), q: *L(n + 1)) -> u32 => p.a.len + q.a.len', 'export func g(p: *L(3), q: *L(4)) -> u32 => f(3, p, q)'],
+  ]
+  for (const [name, source, use] of right) {
+    test(`accepted: ${name}`, () => {
+      expect(declared(source)).toEqual([])
+      expect(declared(`${source}\n${use}`)).toEqual([])
+    })
+  }
+
+  // Its numbers come round, or come to an end, where what they may be does not
+  for (const next of ['8', 'n % 8', 'n / 2', 'min(n + 1, 12)']) {
+    test(`a type that applies itself to ${next}`, () => {
+      const source = (T: string) => `func L(comptime n: u32) -> type => (next: ?*L(${next}), at: u32#(n + 9))\nfunc f(comptime n: u32, p: *L(n)) -> ${T} => p.at`
+      expect(declared(source('bool'))).toEqual(['cannot assign u32#(n + 9) to bool'])
+      expect(declared(`${source('u32')}\nexport func g(p: *L(9)) -> u32 => f(9, p)`)).toEqual([])
+    })
+  }
+
+  // Every u32 is an end within 4294967295 elements, so a checker that proves
+  // ranges may take this one
+  test('accepted: a range that the longest array may prove', () => {
+    expect(declared(`${keep('u8')}func f(comptime n: u32, xs: *[n]u8, a: u32, b: u32) -> u32 {\nassert a <= b\nreturn keep(xs[a..b]) }`)).toEqual([])
+  })
+})
+
+// Random bodies over a few parameters: where the declaration is refused, every
+// instance is, its function written by hand, over the small numbers and those
+// around every edge. GENERIC_DECLARED sets how many.
+describe('random generics', () => {
+  type By = { n: bigint; m: bigint; T: string } | null
+  type Text = (by: By) => string
+  const TYPES: Record<string, bigint> = { u8: 255n, u16: 65535n, u32: 4294967295n, 'u32#17': 16n }
+  const CLASSES: Record<string, string[]> = { type: ['u8', 'u64', '[0]u8', 'bool', '(u16, [0]u32)', '*u8'], int: ['u8', 'i8', 'u16', 'u512'], eq: ['bool', 'u8', 'u512', '*u8'] }
+
+  function made(seed: number) {
+    const roll = rolls(seed)
+    const pick = <T>(from: readonly T[]): T => from[roll(from.length)]
+    const [N, M, C] = [pick(Object.keys(TYPES)), pick(Object.keys(TYPES)), pick(Object.keys(CLASSES))]
+    const used: bigint[] = []
+    const constant = (): string => {
+      const c = pick([0, 1, 2, 3, 4, 8, 15, 16, 17, 63, 100, 254, 255, 256, 257, 300, 65535, 65536, MAX - 5, MAX - 4, MAX - 1, MAX])
+      used.push(BigInt(c))
+      return String(c)
+    }
+    const name = (of: 'n' | 'm'): Text => (by) => (by ? `(${by[of]}:${of === 'n' ? N : M})` : of)
+    const number = (depth = 2): Text => {
+      const kind = roll(depth === 0 ? 4 : 9)
+      if (kind < 3) return name(roll(4) === 0 ? 'm' : 'n')
+      if (kind === 3) {
+        const c = constant()
+        return () => c
+      }
+      const [a, b] = [number(depth - 1), number(depth - 1)]
+      const op = pick(['+', '+', '+', '-', '*', '/', '%', '>>', '<<', '&', 'min', 'max'])
+      if (op.length === 3) return (by) => `${op}(${a(by)}, ${b(by)})`
+      return (by) => `(${a(by)} ${op} ${b(by)})`
+    }
+    const T: Text = (by) => by?.T ?? 'T'
+    const size = (): Text => (roll(4) === 0 ? (by) => `sizeof(${T(by)})` : number())
+    const element = (): Text => pick<Text>([T, () => 'u8', () => 'u32', (by) => `*${T(by)}`, (by) => `(${T(by)}, u8)`])
+    const [len, bound, of, other] = [size(), number(), element(), number()]
+    const wide = pick(['u8', 'u16', 'u32', 'u64'])
+    // The struct, whose other fields leave its lengths less room
+    const fields = pick<Text[]>([
+      [(by) => `len: ${wide}#(${bound(by)})`, (by) => `items: [${len(by)}]${of(by)}`],
+      [(by) => `items: [${len(by)}]${of(by)}`, (by) => `len: ${wide}#(${bound(by)})`, (by) => `more: [${other(by)}]u8`],
+      [(by) => `len: ${wide}#(${bound(by)})`, (by) => `items: *[${len(by)}]${of(by)}`],
+      [(by) => `len: ${wide}#(${bound(by)})`, (by) => `items: [${len(by)}][2]${of(by)}`],
+    ])
+    // Written in place, or as a generic type of its own
+    const applied = roll(2) === 0
+    const struct: Text = (by) => (applied && !by ? 'S(n, m, T)' : `(${fields.map((f) => f(by)).join(', ')})`)
+    const params: [string, Text][] = [
+      ['v', (by) => `*mut ${struct(by)}`],
+      ['p', (by) => `*mut [${len(by)}]${of(by)}`],
+      ['q', (by) => `*[${other(by)}]u8`],
+      ['i', (by) => `${wide}#(${bound(by)})`],
+      ['a', () => 'u32'],
+      ['b', () => 'u32'],
+      ['c', () => 'u8'],
+      ['d', () => 'i32'],
+      ['s', () => '[]u8'],
+    ]
+    const value = (depth = 1): Text => {
+      const kind = roll(depth === 0 ? 8 : 12)
+      if (kind < 6) {
+        const is = pick(['a', 'b', 'c', 'i', 'v.len', 'd', 'a', 'q.len', 'p.len', 'i'])
+        return () => is
+      }
+      if (kind < 8) return number(1)
+      const [x, y, op] = [value(depth - 1), value(depth - 1), pick(['+', '-', '*', '/', '%', '&', '>>', 'min', 'max'])]
+      return (by) => (op.length === 3 ? `${op}(${x(by)}, ${y(by)})` : `(${x(by)} ${op} ${y(by)})`)
+    }
+    let fresh = 0
+    const statement = (depth = 1): Text => {
+      const kind = roll(depth === 0 ? 9 : 12)
+      const [x, y, z] = [value(), value(), number(1)]
+      const local = `x${fresh++}`
+      const to = pick(['u8', 'u16', 'u32', 'u64'])
+      if (kind < 2) return (by) => `v.len = ${x(by)}`
+      if (kind === 2) return (by) => `let ${local}: ${to}#(${z(by)}) = ${x(by)}`
+      if (kind === 3) return (by) => `let ${local}: ${to} = ${x(by)}`
+      if (kind === 4) {
+        const range = pick<Text>([(by) => `${x(by)}..${y(by)}`, (by) => `0..${y(by)}`, (by) => `${x(by)}..q.len`])
+        return (by) => `let ${local}: []u8 = q[${range(by)}]`
+      }
+      if (kind === 5) return (by) => `let ${local}: u8 = q[${x(by)}]`
+      if (kind === 6) return (by) => `let ${local}: *[${z(by)}]u8 = q`
+      if (kind === 7) return (by) => `let ${local}: *[${z(by)}]${of(by)} = p`
+      if (kind === 8) return (by) => `let ${local} = take(${x(by)} as u32, q[0..${y(by)}])`
+      const inner = statement(depth - 1)
+      if (kind === 9) return (by) => `if ${x(by)} < ${y(by)} {\n${inner(by)}\n}`
+      if (kind === 10) return (by) => `for k${local} in ${z(by)} {\nlet y${local}: u8 = q[k${local}]\n${inner(by)}\n}`
+      return (by) => `assert ${x(by)} <= ${y(by)}\n${inner(by)}`
+    }
+    const body = Array.from({ length: 1 + roll(3) }, () => statement())
+    const typed: Text = (by) => params.map(([p, type]) => `${p}: ${type(by)}`).join(', ')
+    const text = (by: By, extra = ''): string => {
+      const type = applied && !by ? `func S(comptime n: ${N}, comptime m: ${M}, comptime T: type) -> type => (${fields.map((f) => f(null)).join(', ')})\n` : ''
+      const comptime = by ? '' : `comptime n: ${N}, comptime m: ${M}, comptime T: ${C}, `
+      return `func take(x: u32, s: []u8) -> u32 => x\n${type}func f(${comptime}${typed(by)}) {\n${extra}${body.map((s) => s(by)).join('\n')}\n}`
+    }
+    const used_ = (by: Exclude<By, null>, extra: string) =>
+      `${text(null, extra)}\nexport func run(${typed(by)}) { f(${by.n}, ${by.m}, ${by.T}, ${params.map(([p]) => p).join(', ')}) }`
+    // Every small number, and those around each edge: of the parameter's
+    // type, of each constant, and of what memory holds
+    const around = (most: bigint) => {
+      const near = [0n, most, 4294967295n, 4294967291n, 4294967287n, 2147483648n, 1073741824n, 256n, 65536n, ...used].flatMap((c) => [c - 1n, c, c + 1n, c / 2n, most - c])
+      return [...new Set([...Array.from({ length: 10 }, (_, k) => BigInt(k)), ...near])].filter((c) => c >= 0n && c <= most)
+    }
+    const [ns, ms] = [around(TYPES[N]), around(TYPES[M])]
+    const tries = ns.flatMap((n) => [n <= TYPES[M] ? n : ms[0], ms[roll(ms.length)]].map((m) => ({ n, m, T: pick(CLASSES[C]) })))
+    return { text, use: used_, tries, roll }
+  }
+
+  const count = Number(process.env.GENERIC_DECLARED ?? 120)
+  const first = Number(process.env.GENERIC_DECLARED_SEED ?? 1)
+  test('a refused declaration has no instance that is right', () => {
+    let refused = 0
+    for (let seed = first; seed < first + count; seed++) {
+      const { text, tries } = made(seed)
+      const source = text(null)
+      const said = withoutSamples(() => errorsOf(source))
+      // (with the sample numbers it says no more than without them)
+      expect(errorsOf(source).filter((e) => !said.includes(e))).toEqual([])
+      if (said.length === 0) continue
+      refused++
+      for (const by of tries) {
+        if (errorsOf(text(by)).length === 0) throw new Error(`seed ${seed}: refused (${said.join('; ')}), and right for n = ${by.n}, m = ${by.m}, T = ${by.T}:\n${source}\nby hand:\n${text(by)}`)
+      }
+    }
+    expect(refused).toBeGreaterThan(count / 5)
+    expect(refused).toBeLessThan(count)
+  }, 60_000 + count * 2000)
+
+  // An instance's errors are the same beside a mistake of the body's (#428)
+  test('a mistake in a body hides no error of an instance, and adds none', () => {
+    let seen = 0
+    for (let seed = first; seed < first + count; seed++) {
+      const { text, use, tries, roll } = made(seed)
+      if (errorsOf(text(null)).length > 0) continue
+      const by = tries[roll(tries.length)]
+      const said = (extra: string) =>
+        program({ main: use(by, extra) }).said.filter((e) => e.message !== "unknown identifier 'nope'").map((e) => `${e.line} ${e.message}`)
+      const [plain, beside] = [said('let z = 0\n'), said('let z = nope\n')]
+      if (plain.length > 0) seen++
+      if (plain.join('\n') !== beside.join('\n')) throw new Error(`seed ${seed}: ${JSON.stringify({ plain, beside }, null, 1)}\n${use(by, '')}`)
+    }
+    expect(seen).toBeGreaterThan(count / 20)
+  }, 60_000 + count * 1000)
+})
+
+// Each error is said once, in both orders of declaration, and by the module
+// that has it
+describe('an instance of a refused generic says what its arguments make wrong (#428)', () => {
+  const g = 'func g(comptime T: type, x: u32) -> u32 {\nlet y = nope\nlet a: *[sizeof(T)]u8 = 64 as *[4]u8\nreturn x\n}'
+  const use = 'export func f(x: u32) -> u32 => g(u8, x) + g(u32, x)'
+  const nope = { message: "unknown identifier 'nope'" }
+  const length = { message: 'cannot assign *[4]u8 to *[1]u8, in g(T = u8)' }
+
+  test('in both orders', () => {
+    expect(program({ main: `${g}\n${use}` }).said).toEqual([{ file: 'main', line: 2, ...nope, from: [] }, { file: 'main', line: 3, ...length, from: ['main:6'] }])
+    expect(program({ main: `${use}\n${g}` }).said).toEqual([{ file: 'main', line: 3, ...nope, from: [] }, { file: 'main', line: 4, ...length, from: ['main:1'] }])
+  })
+
+  test('across modules', () => {
+    const { said } = program({ main: `import "./lib" "g" func g(comptime T: type, x: u32) -> u32\n${use}`, lib: `export ${g}` })
+    // (and in the file that asks, where an editor shows it)
+    expect(said).toEqual([{ file: 'main', line: 2, message: 'g(T = u8) cannot be instantiated: cannot assign *[4]u8 to *[1]u8 (lib.ents:3:25)', from: [] }, { file: 'lib', line: 2, ...nope, from: [] }, { file: 'lib', line: 3, ...length, from: ['main:2'] }])
+  })
+
+  test('and nothing more of a statement that is refused', () => {
+    expect(errorsOf('func f(comptime n: u32, p: *[n]u32) -> bool => p[4]\nexport func g(p: *[2]u32) -> bool => f(p)')).toEqual(['cannot assign u32 to bool'])
+  })
+
+  test('nor what its types make wrong, which the declaration is asked', () => {
+    expect(errorsOf('func f(comptime T: type, x: T, y: u64) -> u32 {\nlet z = nope\nreturn y\n}\nexport func g(y: u64) -> u32 => f(1:u8, y)')).toEqual(["unknown identifier 'nope'", 'cannot assign u64 to u32'])
+  })
+})
+
+describe('an error of a signature that waits for its types says what it is required from (#386)', () => {
+  const lib = 'func hash(x: u32) -> u32 => x\nfunc Box(comptime K: type, comptime h: (K) -> u32) -> type => (k: K)\nfunc Wrap(comptime K: type) -> type => (b: Box(K, hash))'
+  const needs = (K: string) => `'hash' is (u32) -> u32, but 'Box' needs h: (${K}) -> u32, in Wrap(${K})`
+
+  test('in both orders, for each use that is wrong', () => {
+    const uses = 'type Good = Wrap(u32)\ntype Bad = Wrap(u64)\ntype Worse = Wrap(u16)'
+    expect(program({ main: `${lib}\n${uses}` }).said).toEqual([
+      { file: 'main', line: 3, message: needs('u64'), from: ['main:5'] },
+      { file: 'main', line: 3, message: needs('u16'), from: ['main:6'] },
+    ])
+    expect(program({ main: `${uses}\n${lib}` }).said).toEqual([
+      { file: 'main', line: 6, message: needs('u64'), from: ['main:2'] },
+      { file: 'main', line: 6, message: needs('u16'), from: ['main:3'] },
+    ])
+  })
+
+  test('across modules', () => {
+    const { said } = program({ main: 'import "./lib" "Wrap" func Wrap(comptime K: type) -> type\ntype Bad = Wrap(u64)\nexport func f(p: *Bad) -> u32 => 1', lib: lib.replace('func Wrap', 'export func Wrap') })
+    const there = `Wrap(u64) cannot be applied: ${needs('u64').replace(', in Wrap(u64)', '')} (lib.ents:3:58)`
+    expect(said).toEqual([{ file: 'main', line: 2, message: there, from: [] }, { file: 'lib', line: 3, message: needs('u64'), from: ['main:2'] }])
+  })
+
+  // The other checks that wait for a type declared further down
+  for (const [name, source, message, from] of [
+    ['a class', 'func Num(comptime T: int) -> type => (a: T)\nfunc W(comptime K: type) -> type => (a: K, b: Num(Late))\ntype Bad = W(u64)\ntype Late = (x: u8)', "'Num' needs T: int, and Late is not int, in W(u64)", 'main:3'],
+    ['a size', 'func W(comptime n: u32) -> type => (a: [n]u8, b: Late)\ntype Bad = W(4294967295)\ntype Late = (x: u32)', 'type (a: [4294967295]u8, b: Late) is too large: 4294967299 bytes, more than the 4294967295 a 32-bit memory addresses, in W(4294967295)', 'main:2'],
+    ['the elements of a terminated array', 'func W(comptime T: type) -> type => (a: *[!]T)\ntype Bad = W(Late)\ntype Late = (x: u32)', '*[!]Late: the elements of a terminated array are integers or pointers, which end it where they are zero, in W(Late)', 'main:2'],
+  ]) {
+    test(name, () => expect(program({ main: source }).said.map((e) => [e.message, e.from])).toEqual([[message, [from]]]))
+  }
+})
+
+describe('constants of a type parameter (#430, #432)', () => {
+  const at = (value: string) => `func f(comptime T: int, x: T) -> T => ${value}`
+  test('one that does not fit every type of the class is refused where it is written', () => {
+    for (const value of ['x / 256', 'x << 8', 'x + (500 << 2)', '(500:T) << x']) expect([value, declared(at(value)).length]).toEqual([value, 1])
+    expect(declared(at('x / 0'))).toHaveLength(1)
+  })
+  // It wraps to a 0 of T in some types, which traps where it divides as any
+  // zero of a type does, when the program runs
+  test('a divisor cast to T is a value of T, in the declaration and in an instance', () => {
+    for (const value of ['x / (256 as T)', 'x / ((256 as T) + (0 as T))']) expect([value, declared(`${at(value)}\nexport func g(x: u8) -> u8 => f(x)`)]).toEqual([value, []])
+  })
+  test('a constant shifted by a T is an i32, which is no T', () => {
+    expect(declared('func f(comptime T: int, n: T) -> T => 500 << n\nexport func g(n: u8) -> u8 => f(n)')).toEqual(['cannot assign i32 to T'])
+  })
+})
+
+// Which instances a body asks for is the same each time it is checked
+test('a body checked again leaves no instance that nothing calls (#440)', () => {
+  const size = 'func size(comptime T: type, p: *[sizeof(T) + 1]u8) -> u32 => p.len\n'
+  for (const use of ['export func f(p: *[2]u8) -> u32 => size(u8, p)', 'func h(comptime T: type, p: *[sizeof(T) + 1]u8) -> u32 { let n = size(T, p)\nreturn n }\nexport func f(p: *[2]u8) -> u32 => h(u8, p)']) {
+    for (const source of [size + use, `${use}\n${size}`]) {
+      const { said, wat } = program({ main: source })
+      expect(said).toEqual([])
+      expect([...wat().matchAll(/\(func \$(size\S*)/g)].map((m) => m[1])).toEqual(['size<u8>'])
+    }
+  }
+})

@@ -1,6 +1,7 @@
 // AST types for Encantis language
 // All nodes include span for sourcemap support
 
+import type { Amount } from './amounts'
 import type { ResolvedType, TypeClass } from './types'
 
 export interface Span {
@@ -531,6 +532,9 @@ export interface LiteralExpr extends BaseNode {
   // In an instance of a generic, the number a comptime value parameter of
   // this name was given, put where the name was read.
   param?: string
+  // And what it may be, in the check of the generic for no number in
+  // particular: a function, as a copy of the literal has the same.
+  amount?: () => Amount
   mut?: boolean  // mutable data, skip deduplication in data section
   dataId?: number  // ID for data section lookup (survives def substitution cloning)
 }
