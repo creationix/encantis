@@ -6476,7 +6476,7 @@ test "an address in data is a constant" {
   assert (lands[1] ?? Land(0, 0)).troops == 9
   assert lands.len == 16 && head.len == 4 && both.1.len == 2
   assert bytes[4] == 7
-  assert (maybe as u32) - (arena as u32) == 8
+  if let p = maybe { assert (p as u32) - (arena as u32) == 8 } else { assert false }
   assert y.* == 6
   assert seats.len == 2 && (seats.ptr as u32) == ((&board.seats[1]) as u32)
   assert page == 0
