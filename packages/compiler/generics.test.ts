@@ -705,9 +705,9 @@ export func c(x: i32) -> i32 => clamp(x, 0, 10)`
 export func f() -> u32 => deep(u8, 3)`
       const errors = errorsOf(source)
       expect(errors).toHaveLength(1)
-      expect(errors[0]).toStartWith("too many nested instantiations (64) while instantiating 'deep', in deep(T = ***")
+      expect(errors[0]).toStartWith("too many nested instantiations (64) while instantiating 'deep': deep(T = u8) → deep(T = *u8) → deep(T = **u8) → …, in deep(T = ***")
       // The type that grew is cut, not printed in full.
-      expect(errors[0].length).toBeLessThan(160)
+      expect(errors[0].length).toBeLessThan(220)
     })
 
     test('when each instance asks for two more, long before 64 levels of them exist', () => {
@@ -720,7 +720,7 @@ export func f() -> u32 => grow(u8, 2)`
       const errors = errorsOf(source)
       expect(performance.now() - start).toBeLessThan(5000)
       expect(errors).toHaveLength(1)
-      expect(errors[0]).toStartWith("too many instantiations (1000) from one call while instantiating 'grow', in grow(T = ")
+      expect(errors[0]).toStartWith("too many instantiations (1000) from one call while instantiating 'grow': grow(T = u8) → grow(T = []u8) → grow(T = [][]u8) → …, in grow(T = ")
     })
 
     test('when the type argument doubles, long before it is written out 64 times over', () => {
@@ -728,8 +728,34 @@ export func f() -> u32 => grow(u8, 2)`
 export func f() -> u32 => deep(u8, 1)`
       const errors = errorsOf(source)
       expect(errors).toHaveLength(1)
-      expect(errors[0]).toStartWith("type arguments grow without end while instantiating 'deep', in deep(T = ((((")
-      expect(errors[0].length).toBeLessThan(160)
+      expect(errors[0]).toStartWith("type arguments grow without end while instantiating 'deep': deep(T = u8) → deep(T = (u8, u8)) → deep(T = ((u8, u8), (u8, u8))) → …, in deep(T = ((((")
+      expect(errors[0].length).toBeLessThan(260)
+    })
+
+    // (with the source, which the message quotes)
+    const said = (source: string) => typecheck(parse(source).module as AST.Module, { source }).errors.map((e) => e.message)
+
+    // Where arithmetic on a number wraps on the way, that is where it was
+    // meant to end (#638)
+    test('says the first call whose argument wrapped', () => {
+      const pow = 'func pow(comptime e: u32, x: u64) -> u64 => if e == 0 { 1 } else { x * pow(e - 1, x) }\n'
+      const at = (of: string) => said(`${pow}export func f(x: u64) -> u64 => pow(${of}, x)`)
+      const wrapped = 'pow(e = 0), where e - 1 = 4294967295 (wrapped in u32) → …'
+      const limit = "too many nested instantiations (64) while instantiating 'pow': "
+      expect(at('2')).toEqual([`${limit}pow(e = 2) → pow(e = 1) → ${wrapped}, in pow(e = 4294967235)`])
+      expect(at('30')).toEqual([`${limit}pow(e = 30) → pow(e = 29) → … → ${wrapped}, in pow(e = 4294967263)`])
+      // (the last one that may be made is the one that wraps)
+      expect(at('63')).toEqual([`${limit}pow(e = 63) → pow(e = 62) → … → ${wrapped}, in pow(e = 0)`])
+      // None wrapped yet
+      expect(at('64')).toEqual([`${limit}pow(e = 64) → pow(e = 63) → pow(e = 62) → …, in pow(e = 1)`])
+    })
+
+    test('through several generics', () => {
+      expect(said(`func even(comptime n: u8, x: u32) -> u32 => odd((n - 1), x)
+func odd(comptime n: u8, x: u32) -> u32 => even(n - 1:u8, x)
+export func f(x: u32) -> u32 => even(1, x)`)).toEqual([
+        "too many nested instantiations (64) while instantiating 'even': even(n = 1) → odd(n = 0), where n - 1:u8 = 255 (wrapped in u8) → …, in odd(n = 194)",
+      ])
     })
   })
 
