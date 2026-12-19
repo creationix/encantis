@@ -86,8 +86,8 @@ test('a folded quotient still checks its intermediate sum before a cast', () => 
 })
 
 test('a typed large literal is converted after its computation', async () => {
-  const f = await run('export func f() -> u8 => (~(1 - 18446744073709551615:u64)) to u8')
-  expect(f()).toBe(253)
+  const f = await run('export func f() -> u8 => (~(18446744073709551615:u64 - 2)) to u8')
+  expect(f()).toBe(2)
 })
 
 test('a cast converts the computed value', async () => {

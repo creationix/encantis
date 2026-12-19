@@ -19,6 +19,15 @@ const narrow = (t: Ty) => BITS[t] < 32
 interface Expr {
   src: string
   ev: (env: bigint[]) => bigint
+  constant?: boolean // it reads no parameter
+}
+
+// An operation in `t`. One on constants does not wrap (reference 4.1): where
+// its number does not fit, what it would wrap to is written.
+function step(t: Ty, src: string, exact: (env: bigint[]) => bigint, ...of: Expr[]): Expr {
+  const constant = of.every((e) => e.constant)
+  const wraps = constant && norm(exact([]), t) !== exact([])
+  return { src: wraps ? `(${norm(exact([]), t)}:${t})` : src, ev: (env) => norm(exact(env), t), constant }
 }
 
 function rng(seed: number) {
@@ -38,7 +47,7 @@ function generator(random: (n: number) => number) {
     const choices = [0n, 1n, 3n, 7n, (1n << BigInt(bits - 1)) - 1n, BigInt(random(1 << Math.min(bits, 16)))]
     if (signed(t)) choices.push(-1n, -(1n << BigInt(bits - 1)), -BigInt(random(100)))
     const v = norm(pick(choices), t)
-    return { src: `(${v}:${t})`, ev: () => v }
+    return { src: `(${v}:${t})`, ev: () => v, constant: true }
   }
   const conversion = (from: Ty, to: Ty) => BITS[from] === 64 && BITS[to] < 64 ? 'to' : 'as'
   const leaf = (t: Ty, home: Ty): Expr => {
@@ -59,20 +68,21 @@ function generator(random: (n: number) => number) {
         const r = sub()
         const f = { '+': (x: bigint, y: bigint) => x + y, '-': (x: bigint, y: bigint) => x - y, '*': (x: bigint, y: bigint) => x * y,
           '&': (x: bigint, y: bigint) => x & y, '|': (x: bigint, y: bigint) => x | y, '^': (x: bigint, y: bigint) => x ^ y }[op]
-        return { src: `(${l.src} ${op} ${r.src})`, ev: (env) => norm(f(l.ev(env), r.ev(env)), t) }
+        return step(t, `(${l.src} ${op} ${r.src})`, (env) => f(l.ev(env), r.ev(env)), l, r)
       }
       case 4: {
         const op = pick(['-', '~'] as const)
         const o = sub()
-        if (op === '-' && !signed(t)) return { src: `(${o.src} ^ ${o.src})`, ev: () => 0n }
-        return { src: `(${op}${o.src})`, ev: (env) => norm(op === '-' ? -o.ev(env) : ~o.ev(env), t) }
+        if (op === '-' && !signed(t)) return { src: `(${o.src} ^ ${o.src})`, ev: () => 0n, constant: o.constant }
+        if (op === '~') return { src: `(~${o.src})`, ev: (env) => norm(~o.ev(env), t), constant: o.constant }
+        return step(t, `(-${o.src})`, (env) => -o.ev(env), o)
       }
       case 5: case 6: {
         // A cast through another type: a narrower or same-width one keeps
         // low bits, a wider one reads them all.
         const via = pick([...NARROW, ...WIDER].filter((u) => u !== t))
         const inner = gen(via, depth - 1, home)
-        return { src: `(${inner.src} ${conversion(via, t)} ${t})`, ev: (env) => norm(inner.ev(env), t) }
+        return { src: `(${inner.src} ${conversion(via, t)} ${t})`, ev: (env) => norm(inner.ev(env), t), constant: inner.constant }
       }
       case 7: {
         const op = pick(['==', '<', '!=', '>='] as const)
@@ -80,19 +90,16 @@ function generator(random: (n: number) => number) {
         const r = sub()
         const f = { '==': (x: bigint, y: bigint) => x === y, '<': (x: bigint, y: bigint) => x < y,
           '!=': (x: bigint, y: bigint) => x !== y, '>=': (x: bigint, y: bigint) => x >= y }[op]
-        return { src: `((${l.src} ${op} ${r.src}) as ${t})`, ev: (env) => (f(l.ev(env), r.ev(env)) ? 1n : 0n) }
+        return { src: `((${l.src} ${op} ${r.src}) as ${t})`, ev: (env) => (f(l.ev(env), r.ev(env)) ? 1n : 0n), constant: l.constant && r.constant }
       }
       case 8: case 9: {
         // A shift: wasm takes the count mod 32
         const op = pick(['<<', '>>'] as const)
         const l = sub()
         const literal = random(2) === 0
-        const r = literal ? (() => { const k = BigInt(random(BITS[t])); return { src: `${k}`, ev: () => k } })() : sub()
+        const r = literal ? (() => { const k = BigInt(random(BITS[t])); return { src: `${k}`, ev: () => k, constant: true } })() : sub()
         const count = (env: bigint[]) => BigInt.asUintN(32, r.ev(env)) % 32n
-        return {
-          src: `(${l.src} ${op} ${r.src})`,
-          ev: (env) => norm(op === '<<' ? l.ev(env) << count(env) : l.ev(env) >> count(env), t),
-        }
+        return step(t, `(${l.src} ${op} ${r.src})`, (env) => (op === '<<' ? l.ev(env) << count(env) : l.ev(env) >> count(env)), l, r)
       }
       default: {
         // Division and remainder, by a divisor that is never zero
@@ -100,10 +107,7 @@ function generator(random: (n: number) => number) {
         const l = sub()
         const r = sub()
         const d = (env: bigint[]) => r.ev(env) | 1n
-        return {
-          src: `(${l.src} ${op} (${r.src} | (1:${t})))`,
-          ev: (env) => norm(op === '/' ? l.ev(env) / norm(d(env), t) : l.ev(env) % norm(d(env), t), t),
-        }
+        return step(t, `(${l.src} ${op} (${r.src} | (1:${t})))`, (env) => (op === '/' ? l.ev(env) / norm(d(env), t) : l.ev(env) % norm(d(env), t)), l, r)
       }
     }
   }

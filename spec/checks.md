@@ -997,7 +997,7 @@ global mask: u8 = 0xF << 4
 global base: [*]u8 = table
 ```
 
-Integer division gives an integer. An explicit cast converts the result to a float. A sum of concrete bytes wraps before reaching its destination.
+Integer division gives an integer. An explicit cast converts the result to a float. A sum of typed bytes is computed as a byte before it reaches its destination, and has to be one. A cast wraps.
 
 <!-- spec:begin compile -->
 
@@ -1005,12 +1005,11 @@ Integer division gives an integer. An explicit cast converts the result to a flo
 global halves: f64 = (7 / 2) to f64
 global pairs: i32 = 7 / 2
 global bytes: i32 = 200:u8 + 55:u8
-global wrapped: i32 = 200:u8 + 100:u8
-global zero: u8 = 255:u8 + 1
+global wrapped: i32 = 300 as u8
 
-test "typed operands wrap" {
+test "typed operands keep their type" {
   assert halves == 3.0 && pairs == 3 && bytes == 255
-  assert wrapped == 44 && zero == 0
+  assert wrapped == 44
 }
 ```
 
@@ -1018,10 +1017,14 @@ test "typed operands wrap" {
 
 ```ents
 global over: u8 = 200 + 100
+global typed: i32 = 200:u8 + 100:u8
+global zero: u8 = 255:u8 + 1
 ```
 
 ```errors
 cannot assign int(300) to u8
+300 does not fit u8: a constant does not wrap. To wrap, write 44:u8
+256 does not fit u8: a constant does not wrap. To wrap, write 0:u8
 ```
 
 A numeric cast of a constant gives the value the cast gives at run time. A global can also start with an address held as another pointer type or as a 32-bit integer.

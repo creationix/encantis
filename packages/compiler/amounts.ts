@@ -46,6 +46,15 @@ export function givenAmount(least: bigint, most: bigint): Amount {
   }
 }
 
+// A number that is refused where it is not from `least` to `most`
+export function amountWithin(of: Amount, least: bigint, most: bigint): Amount {
+  return {
+    least: () => (of.least() > least ? of.least() : least),
+    most: () => (of.most() < most ? of.most() : most),
+    atMost: (limit) => of.atMost(limit < most ? limit : most),
+  }
+}
+
 // What an operator (or min, max, abs; `neg` is a unary -) gives on whole
 // numbers
 export function computedAmount(op: string, [a, b = anyAmount]: readonly Amount[]): Amount {

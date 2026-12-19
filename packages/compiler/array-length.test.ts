@@ -12,7 +12,7 @@ function check(source: string) {
   const parsed = parse(source)
   expect(parsed.errors.map((e) => e.message)).toEqual([])
   const result = typecheck(parsed.module as AST.Module, { source })
-  return { errors: result.errors.map((e) => e.message), wat: () => moduleToWat(parsed.module as AST.Module, result, { source }) }
+  return { errors: result.errors.map((e) => e.message), globals: () => [...result.constants.values()], wat: () => moduleToWat(parsed.module as AST.Module, result, { source }) }
 }
 
 // The code of the function f
@@ -78,7 +78,7 @@ export func f() -> u32 => at().items.len * 10 + calls`)
   })
 })
 
-describe('a length, a bound and a count are computed exactly', () => {
+describe('each step of a constant is exact, and fits its type (#692)', () => {
   // Each number written in the five places, above and below a def of it
   const forms = (n: string): [string, string][] => [
     ['a length', `func f(p: *[${n}]u8) -> u32 => p.len`],
@@ -91,13 +91,12 @@ describe('a length, a bound and a count are computed exactly', () => {
     ['the body of a generic', `func g(comptime n: u32) -> u32 { let p = 64 as *[${n}]u8\nreturn p.len }\nexport func f() -> u32 => g(1)`],
   ]
   const fits: [string, number][] = [
-    ['(200:u8) + 100', 300],
-    ['(2:u8) * 200', 400],
+    ['(200:u8) + 55', 255],
+    ['(200:u16) + 100', 300],
     ['(1:i32) - 3 + 4', 2],
-    ['max(sizeof(u32) - 9, 8)', 8],
-    ['((4:u32) - 9) & 7', 3],
+    ['((4:i32) - 9) & 7', 3],
     ['abs((4:i32) - 9)', 5],
-    ['((4:u32) - 9) as u8', 251],
+    ['((4:i32) - 9) as u8', 251],
     ['~(4:u8)', 251],
   ]
   for (const [n, length] of fits) {
@@ -109,7 +108,7 @@ describe('a length, a bound and a count are computed exactly', () => {
     })
   }
 
-  for (const [n, is] of [['(4:u32) - 9', -5], ['sizeof(u32) - 9', -5], ['((4:u32) - 9) / 2', -2], ['min((4:u32) - 9, 8)', -5], ['-(4:i32)', -4]] as const) {
+  for (const [n, is] of [['(4:i32) - 9', -5], ['((4:i32) - 9) / 2', -2], ['min((4:i32) - 9, 8)', -5], ['-(4:i32)', -4]] as const) {
     test(`${n} is negative`, () => {
       for (const [name, source] of forms(n)) {
         const [error, ...more] = check(source).errors
@@ -122,32 +121,41 @@ describe('a length, a bound and a count are computed exactly', () => {
 
   test('a bound of a parameter is the same in a signature, a body and a generic type', () => {
     const max = 4294967295
-    for (const source of [
-      `func g(comptime n: u32, p: *u32#(n + 1)) -> u32 => p.*\nexport func f(p: *u32) -> u32 => g(${max}, p)`,
-      `func g(comptime n: u32) -> u32 { let p = 64 as *u32#(n + 1)\nreturn p.* }\nexport func f() -> u32 => g(${max})`,
-      `func G(comptime n: u32) -> type => *u32#(n + 1)\nexport func f(p: G(${max})) -> u32 => p.*`,
-    ]) expect(check(source).errors).toEqual([])
-    expect(check('func G(comptime n: u32) -> type => *[sizeof(u32) - n]u8\nfunc f(p: G(9)) -> u32 => p.len').errors).toEqual(['array length cannot be negative: it is -5, in G(9)'])
-    expect(check('func g(comptime n: u32) -> u32 { let p = 64 as *[sizeof(u32) - n]u8\nreturn p.len }\nexport func f() -> u32 => g(9)').errors).toEqual(['array length cannot be negative: it is -5, in g(n = 9)'])
+    const [whole, past] = ['(n as u64) + 1', 'n + 1']
+    const sources = (bound: string) => [
+      `func g(comptime n: u32, p: *u32#(${bound})) -> u32 => p.*\nexport func f(p: *u32) -> u32 => g(${max}, p)`,
+      `func g(comptime n: u32) -> u32 { let p = 64 as *u32#(${bound})\nreturn p.* }\nexport func f() -> u32 => g(${max})`,
+      `func G(comptime n: u32) -> type => *u32#(${bound})\nexport func f(p: G(${max})) -> u32 => p.*`,
+    ]
+    for (const source of sources(whole)) expect(check(source).errors).toEqual([])
+    for (const source of sources(past)) expect(check(source).errors.filter((e) => !e.startsWith('4294967296 does not fit u32'))).toEqual([])
+    for (const source of sources(past)) expect(check(source).errors).toHaveLength(1)
+    const short = '-5 does not fit u32: a constant does not wrap. '
+    expect(check('func G(comptime n: u32) -> type => *[sizeof(u32) - n]u8\nfunc f(p: G(9)) -> u32 => p.len').errors[0]).toStartWith(short)
+    expect(check('func g(comptime n: u32) -> u32 { let p = 64 as *[sizeof(u32) - n]u8\nreturn p.len }\nexport func f() -> u32 => g(9)').errors).toEqual([`${short}To wrap, compute it in a wider type and write to u32 after it, in g(n = 9)`])
   })
 
   test('a value parameter has its type in a generic type, as in a function', () => {
     expect(code('func G(comptime n: u8) -> type => *[~n]u8\nfunc f(p: G(4)) -> u32 => p.len')).toBe('(i32.const 251)')
-    expect(code('func G(comptime n: u8) -> type => *[n + 1]u8\nfunc f(p: G(255)) -> u32 => p.len')).toBe('(i32.const 256)')
+    expect(code('func G(comptime n: u8) -> type => *[(n as u32) + 1]u8\nfunc f(p: G(255)) -> u32 => p.len')).toBe('(i32.const 256)')
   })
 
   test('an argument of a generic type is a number in a type', () => {
     const g = 'func G(comptime n: u32) -> type => *[n]u8\n'
-    const wraps = (n: number) => [`argument 1 of 'G': cannot assign int(${n}) to u32`]
-    expect(check(`${g}func f(p: G((4:u32) - 9)) -> u32 => p.len`).errors).toEqual(wraps(-5))
-    expect(check(`${g}def short = (4:u32) - 9\nfunc f(p: G(short)) -> u32 => p.len`).errors).toEqual(wraps(-5))
-    expect(check(`${g}func H(comptime n: u32) -> type => (g: G(n - 9))\nfunc f(p: H(4)) -> u32 => p.g.len`).errors).toEqual([`${wraps(-5)[0]}, in H(4)`])
-    expect(check(`${g}func h(comptime n: u32) -> u32 { let p = 64 as G(n - 9)\nreturn p.len }\nexport func f() -> u32 => h(4)`).errors).toEqual([`${wraps(-5)[0]}, in h(n = 4)`])
-    expect(code(`${g}func f(p: G(((4:u32) - 9) as u32)) -> u32 => p.len`)).toBe('(i32.const 4294967291)')
+    const said = (source: string) => check(g + source).errors
+    expect(said('func f(p: G((4:i32) - 9)) -> u32 => p.len')).toEqual(["argument 1 of 'G': cannot assign i32 to u32"])
+    expect(said('def short = (4:i32) - 9\nfunc f(p: G(short)) -> u32 => p.len')).toEqual(["argument 1 of 'G': cannot assign i32 to u32"])
+    const step = '-5 does not fit u32: '
+    for (const source of ['func f(p: G((4:u32) - 9)) -> u32 => p.len', 'func H(comptime n: u32) -> type => (g: G(n - 9))\nfunc f(p: H(4)) -> u32 => p.g.len', 'func h(comptime n: u32) -> u32 { let p = 64 as G(n - 9)\nreturn p.len }\nexport func f() -> u32 => h(4)']) {
+      const [first, ...more] = said(source)
+      expect([source, more]).toEqual([source, []])
+      expect(first).toStartWith(step)
+    }
+    expect(code(`${g}func f(p: G(((4:i32) - 9) as u32)) -> u32 => p.len`)).toBe('(i32.const 4294967291)')
   })
 
-  // One expression is one number, or one error, wherever a type or a count
-  // has it: written out, through defs, in a generic type and in an instance
+  // One expression is one number, or one error, wherever it is written: in a
+  // type, a count or a value, through defs, in a generic type and an instance
   describe('the same in every place', () => {
     const G = 'func G(comptime k: u32) -> type => *[k]u8\n'
     const n = 'comptime n: u32'
@@ -160,6 +168,12 @@ describe('a length, a bound and a count are computed exactly', () => {
       ['a def of a def', (e) => `def c = ${e}\ndef d = c\nfunc f(p: *[d]u8) -> u32 => p.len`],
       ['an argument', (e) => `${G}func f(p: G(${e})) -> u32 => p.len`],
       ['an argument, by a def', (e) => `${G}def d = ${e}\nfunc f(p: G(d)) -> u32 => p.len`],
+      ['a value', (e) => `func f() -> u32 => (${e}) as u32`],
+      ['a value, by a def', (e) => `def d = ${e}\nfunc f() -> u32 => d as u32`],
+      ['the start of a variable', (e) => `func f() -> u32 { let x = ${e}\nreturn x as u32 }`],
+      ['an index', (e) => `func f(p: *[1]u8) -> u8 => p[${e}]`],
+      ['a global', (e) => `global g = ${e}\nfunc f() -> u32 => g as u32`],
+      ['data', (e) => `data d: *[1]u32 = [(${e}) as u32]\nfunc f() -> u32 => d[0]`],
       ['the type of an argument', (e) => `${G}func f(p: (G(${e}), u8)) -> u32 => p.0.nope`],
     ]
     const within: [string, (e: string) => string][] = [
@@ -167,34 +181,51 @@ describe('a length, a bound and a count are computed exactly', () => {
       ['an argument in a generic type', (e) => `${G}func H(${n}) -> type => (g: G(${e}))\nfunc f(p: H(4)) -> u32 => p.g.len`],
       ['the signature of an instance', (e) => `func g(${n}, p: ?*[${e}]u8) -> u32 => if let q = p { q.len } else { 0 }\nexport func f() -> u32 => g(4, none)`],
       ['the body of an instance', (e) => `func g(${n}) -> u32 { let p = 64 as *[${e}]u8\nreturn p.len }\nexport func f() -> u32 => g(4)`],
+      ['a value in an instance', (e) => `func g(${n}) -> u32 => (${e}) as u32\nexport func f() -> u32 => g(4)`],
       ['a count in an instance', (e) => `func g(${n}) -> u32 => [1:u8; ${e}].len\nexport func f() -> u32 => g(4)`],
       ['an argument in an instance', (e) => `${G}func g(${n}) -> u32 { let p = 64 as G(${e})\nreturn p.len }\nexport func f() -> u32 => g(4)`],
       ['a bound in an instance', (e) => `func g(${n}) -> u32#(n - 3) { let p = 64 as *u32#(${e})\nreturn p.* }\nexport func f() -> u32 => g(4)`],
     ]
-    // What a program says its number is: what its code or its one error has
+    // What a program says its number is: what its code, its data or its one
+    // error has
     const said = (source: string): string => {
-      const { errors, wat } = check(source)
-      if (errors.length === 0) return /\(i32\.const (\d+)\)\s*\)/.exec(wat().replaceAll('(i32.const 64)', ''))?.[1] ?? 'nothing'
+      const { errors, wat, globals } = check(source)
+      const bytes = /\(data [^"]*"((?:[^"\\]|\\.)*)"/
+      if (errors.length === 0) {
+        if (/^global/m.test(source)) return String(globals().find((v) => v.kind === 'int')?.value)
+        if (/^data/m.test(source)) return String([...bytes.exec(wat())?.[1].matchAll(/\\([0-9a-f]{2})|./g) ?? []].reduce((sum, [c, hex], i) => sum + (hex ? Number.parseInt(hex, 16) : c.charCodeAt(0)) * 256 ** i, 0))
+        return /\(i32\.const (\d+)\)\s*\)/.exec(wat().replaceAll('(i32.const 64)', ''))?.[1] ?? 'nothing'
+      }
       const one = errors.filter((e, i) => errors.indexOf(e) === i)
       if (one.length > 1) return one.join('\n')
-      const is = /cannot assign u32#(\d+) to u32#1\b|\*\[(\d+)\]u8|G\((\d+)\)/.exec(one[0])
-      if (is) return is[1] ?? is[2] ?? is[3]
-      return /it is -\d|int\(-\d|u32#-\d|cannot be negative/.test(one[0]) ? 'negative' : /divides by zero|shift count -1 is negative/.exec(one[0])?.[0] ?? one[0]
+      const step = /^-?\d+ does not fit \w+(?=: a constant does not wrap)/.exec(one[0])
+      if (step) return step[0]
+      const is = /cannot assign u32#(\d+) to u32#1\b|\*\[(\d+)\]u8|G\((\d+)\)|index (\d+) out of bounds/.exec(one[0])
+      if (is) return is[1] ?? is[2] ?? is[3] ?? is[4]
+      return /by zero/.test(one[0]) ? 'divides by zero' : one[0]
     }
     for (const [e, is] of [
-      ['(n as u8) * 50 + 100', '300'],
-      ['((n as u8) * 50 + 100) * 2', '600'],
-      ['max(n - 9, 3)', '3'],
-      ['abs(n - 9)', '5'],
-      ['n - 9 + 10', '5'],
-      ['((n + 1) << 30) >> 30', '5'],
-      ['(n - 9) as u8', '251'],
+      ['(n as u8) * 50 + 55', '255'],
+      ['(n as u8) * 50 + 100', '300 does not fit u8'],
+      // (a step that does not fit is one whatever comes after it)
+      ['(n as u8) * 50 + 100 - 50', '300 does not fit u8'],
+      ['max(n - 9, 3)', '-5 does not fit u32'],
+      ['n - 9 + 10', '-5 does not fit u32'],
+      ['n + 10 - 9', '5'],
+      ['((n + 1) << 29) >> 29', '5'],
+      ['((n + 1) << 30) >> 30', '5368709120 does not fit u32'],
+      ['(n - 9) as u8', '-5 does not fit u32'],
+      ['((n as i64) - 9) to u8', '251'],
+      ['abs((n as i32) - 9) as u32', '5'],
+      ['abs((n as i8) * -32) as u32', '128 does not fit i8'],
+      ['((n as i8) * -32 / (-1:i8)) as u32', '128 does not fit i8'],
+      ['-n', '-4 does not fit u32'],
+      ['9 - n', '5'],
       ['~n & 255', '251'],
-      ['n - 9', 'negative'],
-      ['(n - 9) / 2', 'negative'],
-      ['1 << (n - 5)', 'shift count -1 is negative'],
-      ['2 + ((1:u32) << (n - 5))', 'shift count -1 is negative'],
-      ['64 / (max(n - 9, 3) - 3)', 'divides by zero'],
+      ['(2:u32) << (n - 4)', '2'],
+      ['(1:u32) << (n - 5)', '-1 does not fit u32'],
+      ['sizeof(u32) - n - 1', '-1 does not fit u32'],
+      ['[1:u8, 2, 3].len - n', '-1 does not fit u32'],
     ]) {
       test(e, () => {
         const by = (value: string) => e.replace(/\bn\b/g, value)
@@ -207,21 +238,84 @@ describe('a length, a bound and a count are computed exactly', () => {
     }
   })
 
+  // What the error suggests for a step that is meant to wrap is right, and the
+  // number the operation gives where it runs
+  test('the way to wrap that an error gives compiles to the wrapped number', () => {
+    let seen = 0
+    for (const [type, bits, signed] of [['u8', 8], ['i8', 8, 1], ['u16', 16], ['i16', 16, 1], ['u32', 32], ['i32', 32, 1], ['u64', 64], ['i64', 64, 1], ['u128', 128], ['u512', 512]] as [string, number, number?][]) {
+      const max = (1n << BigInt(bits - (signed ?? 0))) - 1n
+      const min = signed ? -max - 1n : 0n
+      const of = (n: bigint) => `(${n}:${type})`
+      const steps: [string, bigint][] = [
+        [`${of(max)} + 1`, max + 1n], [`${of(min)} - 1`, min - 1n], [`${of(max)} * 3`, max * 3n], [`${of(max)} << 1`, max << 1n],
+        [`${of(max - 5n)} << ${bits - 1}`, (max - 5n) << BigInt(bits - 1)], [`${of(max)} << (${bits} - 3)`, max << BigInt(bits - 3)],
+        ...(signed
+          ? [[`-${of(min)}`, -min], [`abs(${of(min)})`, -min], [`${of(min)} / ${of(-1n)}`, -min], [`${of(min)} << 1`, min << 1n], [`${of(-5n)} << ${bits - 1}`, -5n << BigInt(bits - 1)]] as [string, bigint][]
+          : [[`-${of(5n)}`, -5n], [`~${of(0n)} << 2`, max << 2n]] as [string, bigint][]),
+      ]
+      for (const [step, exact] of steps) {
+        const { errors } = check(`func f() -> ${type} => ${step}`)
+        expect([type, step, errors.length, errors[0]?.startsWith(`${exact} does not fit ${type}: `)]).toEqual([type, step, 1, true])
+        const { errors: more, globals } = check(`global g: ${type} = ${/ write (.*)$/.exec(errors[0])?.[1]}`)
+        expect([errors[0], more]).toEqual([errors[0], []])
+        expect([errors[0], globals().some((v) => v.kind === 'int' && v.value === (signed ? BigInt.asIntN(bits, exact) : BigInt.asUintN(bits, exact)))]).toEqual([errors[0], true])
+        seen++
+      }
+    }
+    expect(seen).toBeGreaterThan(80)
+  })
+
+  // In a generic it gives the form, as each instance has another number
+  test('and so does the way to wrap that it gives in a generic', () => {
+    for (const [type, n, step, wide, is] of [
+      ['u8', 200, 'n + 100', '(n as u32) + 100', 44], ['u8', 3, 'n - 5', '(n as i32) - 5', 254], ['i8', -128, '-n', '-(n as i32)', -128], ['u16', 60000, 'n * 3', '(n as u32) * 3', 48928],
+      ['i32', 2147483647, 'n + 1', '(n as i64) + 1', -2147483648], ['u32', 0, 'n - 1', '(n as i64) - 1', 4294967295], ['u32', 4000000000, 'n * 7', '(n as u64) * 7', 2230196224], ['u64', 2, 'n * 0xffffffffffffffff', '(n as u128) * 0xffffffffffffffff', 18446744073709551614n],
+    ] as [string, number, string, string, number | bigint][]) {
+      const source = (e: string) => `func f(comptime n: ${type}) -> ${type} => ${e}\nexport func g() -> ${type} => f(${n})`
+      const { errors } = check(source(step))
+      expect([step, errors.length, errors[0]?.endsWith(`To wrap, compute it in a wider type and write to ${type} after it, in f(n = ${n})`)]).toEqual([step, 1, true])
+      const after = check(source(`(${wide}) to ${type}`))
+      expect([step, after.errors]).toEqual([step, []])
+      expect([step, after.globals().some((v) => v.kind === 'int' && v.value === BigInt(is))]).toEqual([step, true])
+    }
+    // Bits that are dropped have one that needs no wider type
+    const shifted = (e: string) => check(`func f(comptime n: u64) -> u64 => ${e}\nexport func g() -> u64 => f(60)`)
+    expect(shifted('0xff:u64 << n').errors).toEqual([`${0xffn << 60n} does not fit u64: a constant does not wrap. To drop the bits past it, write ((0xff:u64) & (~0:u64 >> n)) << n, in f(n = 60)`])
+    expect(shifted('((0xff:u64) & (~0:u64 >> n)) << n').errors).toEqual([])
+  })
+
+  test('a type with a name has its own', () => {
+    const said = (e: string) => check(`type Byte = u8\ntype Small = i8\n${e}`).errors.map((m) => m.replace(/: a constant does not wrap\./, ''))
+    expect(said('func f() -> Byte => (200:Byte) + 100')).toEqual(['300 does not fit Byte To wrap, write 44:Byte'])
+    expect(said('func f() -> Byte => (200:Byte) << 1')).toEqual(['400 does not fit Byte To drop the bits past it, write 0x90:Byte'])
+    expect(said('func f() -> Small => -(-128:Small)')).toEqual(['128 does not fit Small To wrap, write -128:Small'])
+    expect(said('func f() -> Byte => 44:Byte\nfunc g() -> Byte => 0x90:Byte\nfunc h() -> Small => -128:Small')).toEqual([])
+  })
+
+  test('arithmetic with a value known when the program runs wraps', () => {
+    for (const source of [
+      'func f() -> u8 { let a: u8 = 200\nreturn a + 100 }', 'func f(a: u8) -> u8 => a + 100', 'global g: u8 = 200\nfunc f() -> u8 => g + 100',
+      'func f() -> u8 { let a: u8 = 200\na += 100\na <<= 3\nreturn -a }', 'func f(p: *[0]u8, s: []u8) -> u32 => s.len - 1', 'func f(n: u32) -> i32 => 1 << n',
+    ]) expect([source, check(source).errors]).toEqual([source, []])
+    // (the value a compound assignment is given is one by itself)
+    expect(check('func f(a: u8) -> u8 { a += (200:u8) + 100\nreturn a }').errors).toEqual(['300 does not fit u8: a constant does not wrap. To wrap, write 44:u8'])
+    expect(check('func f(p: *[0]u8) -> u32 => p.len - 1').errors).toEqual(['-1 does not fit u32: a constant does not wrap. To wrap, write 4294967295:u32'])
+  })
+
   test('an argument of a generic type is the number it is in a length', () => {
     const g = 'func G(comptime n: u32) -> type => (a: [n]u8)\n'
     // One type, whatever it is written as, also to a generic
     expect(check(`${g}func k(p: *G(300)) -> u32 => p.a.len
 func i(comptime n: u32, p: *G(n)) -> u32 => n
 func s(comptime T: type) -> u32 => sizeof(T)
-export func f(p: *G((200:u8) + 100)) -> u32 => k(p) + i(p) + s(G(300)) + s(G((200:u8) + 100))`).errors).toEqual([])
-    const { wat } = check(`${g}func s(comptime T: type) -> u32 => sizeof(T)\nexport func f() -> u32 => s(G(300)) + s(G((200:u8) + 100))`)
+export func f(p: *G((200:u16) + 100)) -> u32 => k(p) + i(p) + s(G(300)) + s(G((200:u16) + 100))`).errors).toEqual([])
+    const { wat } = check(`${g}func s(comptime T: type) -> u32 => sizeof(T)\nexport func f() -> u32 => s(G(300)) + s(G((200:u16) + 100))`)
     expect(wat().match(/\(func \$s</g)).toHaveLength(1)
-    expect(check(`${g}func f(p: *G((200:u8) + 100)) -> u32 => p.b`).errors).toEqual(["no field 'b' on type *G(300)"])
-    // It has to fit the parameter's type, and only it
+    expect(check(`${g}func f(p: *G((200:u16) + 100)) -> u32 => p.b`).errors).toEqual(["no field 'b' on type *G(300)"])
+    // It has to fit the parameter's type too
     const h = 'func H(comptime n: u8) -> type => *[n]u8\nfunc R(comptime n: u32#10) -> type => *[n]u8\n'
-    expect(check(`${h}func f(p: H((200:u8) + 100)) -> u32 => p.len`).errors).toEqual(["argument 1 of 'H': cannot assign int(300) to u8"])
-    expect(code(`${h}func f(p: R(max((4:u32) - 9, 3))) -> u32 => p.len`)).toBe('(i32.const 3)')
-    expect(check(`${h}func f(p: R((250:u8) + 10)) -> u32 => p.len`).errors).toEqual(["argument 1 of 'R': cannot assign int(260) to u32#10"])
+    expect(code(`${h}func f(p: R(max((4:u32) - 2, 3))) -> u32 => p.len`)).toBe('(i32.const 3)')
+    expect(check(`${h}func f(p: R((250:u16) + 10)) -> u32 => p.len`).errors).toEqual(["argument 1 of 'R': cannot assign u16 to u32#10: 260 does not fit"])
     expect(check(`${h}func f(p: R(12)) -> u32 => p.len`).errors).toEqual(["argument 1 of 'R': cannot assign int(12) to u32#10"])
   })
 

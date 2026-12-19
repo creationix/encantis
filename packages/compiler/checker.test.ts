@@ -820,7 +820,7 @@ describe('globals', () => {
       global ratio: f64 = 3.0 / 2.0
       global count: i64 = table.len
       global wide: f64 = 5.0:f32
-      global mask: u8 = 255 & (~0:u8 << 4)
+      global mask: u8 = 255 & ~0xf:u8
       global base: [*]u8 = table
       global name: [*]u8 = "name"
     `)
@@ -872,15 +872,19 @@ describe('globals', () => {
 
   test('an operator of typed constants is computed in their type, as at run time (2.10)', () => {
     const values = (src: string) => [...checkModule(src).constants.values()]
-    expect(values(`global byte: i32 = 200:u8 + 100:u8`)).toContainEqual({ kind: 'int', value: 44n })
-    expect(values(`global word: u64 = 0xFFFFFFFF:u32 + 1`)).toContainEqual({ kind: 'int', value: 0n })
-    expect(values(`global under: u32 = (7:u32 - 9:u32) / 2`)).toContainEqual({ kind: 'int', value: 2147483647n })
+    expect(values(`global byte: i32 = 200:u8 + 55:u8`)).toContainEqual({ kind: 'int', value: 255n })
+    expect(values(`global under: i32 = (7:i32 - 9:i32) / 2`)).toContainEqual({ kind: 'int', value: -1n })
+    // and each step has to fit it
+    expect(errs(`global byte: i32 = 200:u8 + 100:u8`)).toEqual(['300 does not fit u8: a constant does not wrap. To wrap, write 44:u8'])
+    expect(errs(`global word: u64 = 0xFFFFFFFF:u32 + 1`)).toEqual(['4294967296 does not fit u32: a constant does not wrap. To wrap, write 0:u32'])
+    expect(errs(`global under: u32 = (7:u32 - 9:u32) / 2`)).toEqual(['-2 does not fit u32: a constant does not wrap. To wrap, write 4294967294:u32'])
     expect(errs(`global ones: u32 = ~0:u32\nglobal top: u32 = 1:u32 << 31`)).toEqual([])
   })
 
   test('a division that traps at run time is not a constant', () => {
     const message = 'global initializer must be a compile-time constant'
-    expect(errs(`global g: i32 = (-2147483648):i32 / -1`)).toEqual([message])
+    expect(errs(`global g: i32 = (-2147483648):i32 / -1`)).toEqual(['2147483648 does not fit i32: a constant does not wrap. To wrap, write -2147483648:i32'])
+    expect(errs(`global g: i32 = 1 / (0:i32)`)).toEqual([message])
     expect(errs(`global g: i32 = 1 / 0`)).toEqual(["integer '/' by zero: it always traps"])
     expect(errs(`global g: i32 = (-2147483648):i32 % -1`)).toEqual([])
   })
@@ -2077,7 +2081,7 @@ describe('operand types', () => {
       let b: u32 = ~0:u32
       let c = y & ~1:u8
       let d = z & ~0xff:u64
-      let e: u8 = ~0:u8 << 4
+      let e: u8 = ~0xf:u8
       let g = x == ~0:u32
       let h = w ^ ~0:u128
       x &= ~7:u32
@@ -4823,8 +4827,8 @@ describe('typed constants give a range (#194)', () => {
     expect(errs('func f(x: u32) -> u32#2 => x >> (-1:i32)')).toEqual([])
   })
 
-  test('an operator of typed constants is computed in their type, and wraps', () => {
-    expect(errs('func f(x: u32) {\n  let k: u32#1 = x % ((0:u8 - 1:u8) + 2:u32)\n}')).toEqual(['cannot assign u32#257 to u32#1'])
+  test('an operator of typed constants is computed in their type', () => {
+    expect(errs('func f(x: u32) {\n  let k: u32#1 = x % (~0:u8 + 2:u32)\n}')).toEqual(['cannot assign u32#257 to u32#1'])
     const big = '((255:u8 + 0:u8) + 2:u32)'
     expect(errs(`func f(x: u32) {\n  let k: u32#1 = x % ${big}\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
     expect(errs(`func f() {\n  for i in ${big} {\n    let k: u32#1 = i\n  }\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
