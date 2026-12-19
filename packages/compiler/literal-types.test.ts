@@ -422,7 +422,7 @@ test('a member range that holds the others is kept', () => {
     expect(typecheck(parse('export func f' + body).module!).errors).toEqual([])
   }
   const errors = typecheck(parse('export func f(x: u32#8) -> [2]u32#8 => [x, 8]').module!).errors.map(e => e.message)
-  expect(errors).toEqual(['cannot assign u32 to u32#8: 8 does not fit'])
+  expect(errors).toEqual(['cannot assign u32#9 to u32#8: 8 does not fit'])
 })
 
 // A constant expression of literals is a literal under &: `&(1 << 40)` is

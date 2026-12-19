@@ -3356,7 +3356,8 @@ class CheckContext {
     // As for a global, the written layout supplies names and optionals.
     const declaredType = decl.type ? this.dataType(decl, this.resolveType(decl.type)) : null
     const layout = declaredType && unwrap(declaredType)
-    const inferredType = this.layOut(() => this.inferExpr(decl.value, layout ?? undefined))
+    const infer = () => this.layOut(() => this.inferExpr(decl.value, layout ?? undefined))
+    const inferredType = layout ? infer() : this.placed(infer)
 
     // Use span-based key for data inside test blocks to avoid name collisions
     const dataKey = this.currentScope === this.moduleScope
@@ -3864,9 +3865,9 @@ class CheckContext {
         : null
       if (innerType) {
         const row = this.exprTypes.get(expr)
-        // An element that doesn't fit by itself, by its own type or a typed
-        // constant's value (constantFits), is one error for the literal.
-        // What they agree on is checked once they are given (givingAgreed).
+        // Each element fits by itself where its own type, or a typed
+        // constant's value, does (constantFits), as in an array literal
+        // anywhere else: [3:u32, 2:u32] for a *[2]u8#4.
         const eachFits = () => (expr as AST.ArrayExpr).elements.every((elem) => {
           const own = this.exprTypes.get(elem)
           return !!own && (typeAssignable(innerType, own) || this.constantFits(elem, unwrap(own), innerType))
@@ -4313,7 +4314,7 @@ class CheckContext {
       // stands, so `global p: ?*i32 = 0` is a pointer, not the literal's i32.
       this.checkExpr(decl.value, type)
     } else {
-      const source = this.inferExpr(decl.value)
+      const source = this.placed(() => this.inferExpr(decl.value))
       type = this.defaultOperand(decl.value, source)
       if (emptyArrayIn(source)) this.error(decl.value.span.start, 'cannot infer element type of empty array literal')
     }
@@ -6663,7 +6664,15 @@ class CheckContext {
   checkExpr(expr: AST.Expr, expected: ResolvedType, errorContext?: string, written?: PartWrite): ResolvedType {
     const shape = unwrap(expected)
     if (expr.kind === 'CoalesceExpr') this.coalesceTargets.set(expr, expected)
-    const inferred = this.inferExpr(expr, shape)
+    // What is given a type is in no place that takes one from it
+    const placing = this.placing
+    this.placing = 0
+    let inferred: ResolvedType
+    try {
+      inferred = this.inferExpr(expr, shape)
+    } finally {
+      this.placing = placing
+    }
     // Before a literal takes the variable's plain type, check whether it
     // would also fit the annotation we might suggest.
     if (written) written.type = inferred
@@ -6874,8 +6883,7 @@ class CheckContext {
       if (covering) this.mutLiterals++
       this.layingOut++
       try {
-        // (a tuple is its parts, and a string its bytes: only elements agree)
-        this.givingAgreed(expr, inferred, shape.kind === 'pointer' ? shape.pointee : expected, prefix, () => this.checkDataLiteralParts(expr, expected, arrType, prefix), true)
+        this.checkDataLiteralParts(expr, expected, arrType, prefix)
       } finally {
         if (covering) this.mutLiterals--
         this.layingOut--
@@ -7083,7 +7091,7 @@ class CheckContext {
     // a *mut [3]i32, as it is where that pointer is wanted (reference 1.5).
     if (!layout && this.layingOut === 0 && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr') && writtenMut(expr)) {
       const said = this.errorsReported
-      const held = this.layOut(() => this.inferExprOf(expr))
+      const held = this.placed(() => this.layOut(() => this.inferExprOf(expr)))
       const cell = this.errorsReported === said ? this.defaultType(held) : null
       if (cell && unwrap(cell).kind === 'array') {
         this.exprTypes.set(expr, held)
@@ -8636,7 +8644,7 @@ class CheckContext {
     const operands = [leftType, rightType]
     const literals = operands.every(isLiteralType)
     if (literals && this.mixedLiterals(operands, [expr.left, expr.right])) return RECOVERY
-    const agreed = literals ? operands[0] : this.agree(operands.map(stripMax), false, [expr.left, expr.right], destination)
+    const agreed = literals ? operands[0] : this.placed(() => this.agree(operands.map(stripMax), false, [expr.left, expr.right], destination))
     if (agreed === RECOVERY) {
       // Refused for an integer at a float: the float, to what the result meets
       const float = !comparison && operands.some(isInteger) ? operands.map(unwrap).find(isFloat) : undefined
@@ -9043,96 +9051,9 @@ class CheckContext {
   private constantFits(expr: AST.Expr, from: ResolvedType, expected: ResolvedType): boolean {
     const to = unwrap(expected)
     if (from.kind !== 'primitive' || !isUnsignedName(from.name) || to.kind !== 'primitive' || !isInteger(to)) return false
-    const value = this.evalComptimeExpr(expr)
+    const value = this.rangeValue(expr)
     if (value?.kind !== 'int' || value.value < 0n) return false
     return typeAssignable(expected, primitive(from.name, value.value + 1n))
-  }
-
-  // What each element of an array literal is by itself, before the elements
-  // agree: a literal among them takes the agreed type where it stands.
-  private readonly memberTypes = new WeakMap<AST.Expr, ResolvedType>()
-
-  // Whether a value is being given part by part, which the outermost checks
-  private giving = false
-
-  // The elements of an array literal, and the branches of an `if`, agree
-  // first, and a destination receives what they agreed on (3.3): [w, j] for a
-  // [2]u32, with w: u64#9 and j: u32, is two u64s, as `if c { w } else { j }`
-  // is one. The parts are given one by one (`give`), each from its own type,
-  // and one that doesn't fit by itself has its error there.
-  private givingAgreed<T>(expr: AST.Expr, agreed: ResolvedType, expected: ResolvedType, prefix: string, give: () => T, outermost = !this.giving): T {
-    const outer = this.giving
-    const before = this.errorsReported
-    this.giving = true
-    let given: T
-    try {
-      given = give()
-    } finally {
-      this.giving = outer
-    }
-    // (a value that has no parts of its own to give is converted whole)
-    if (given === false || !outermost || this.errorsReported !== before || !numberMisfit(agreed, expected)) return given
-    const misfit = numberMisfit(this.withoutConstants(expr, agreed), expected)
-    if (misfit) {
-      const { from, to } = misfit
-      const part = this.misfitPart(expr, expected)
-      const text = part && this.textOf(ungrouped(part))
-      const cast = text && text.length <= 40 && !text.includes('\n') ? `: cast ${text}, as in ${asOperand(text)} as ${typeToString(to)}` : ''
-      this.error((part ?? expr).span.start, `${prefix}cannot assign ${typeToString(from)} to ${typeToString(to)}, the type the ${ungrouped(expr).kind === 'IfExpr' ? 'branches' : 'elements'} agree on${cast}`)
-    }
-    return given
-  }
-
-  // What the elements of a literal agree on without its typed unsigned
-  // constants. Each of those fits by its value (constantFits): [3:u32, b] is
-  // two u8s for a b: u8 (Ranged Integers).
-  private withoutConstants(expr: AST.Expr, own: ResolvedType): ResolvedType {
-    const e = ungrouped(expr)
-    if ((e.kind === 'ArrayExpr' || e.kind === 'RepeatExpr') && own.kind === 'array') {
-      const elements = e.kind === 'ArrayExpr' ? e.elements : [e.value]
-      const members = elements.map(el => this.memberTypes.get(el) ?? RECOVERY)
-      const rest = elements.map((el, i) => this.withoutConstants(el, members[i]))
-      if (rest.every((t, i) => t === members[i])) return own
-      const element = this.agree(rest, true, elements)
-      return element ? array(element, own.sizes) : own
-    }
-    if (e.kind === 'TupleExpr' && own.kind === 'tuple' && own.fields.length === e.elements.length) {
-      const fields = own.fields.map((f, i) => {
-        const value = argValue(e.elements[i])
-        const type = value ? this.withoutConstants(value, f.type) : f.type
-        return type === f.type ? f : { ...f, type }
-      })
-      return fields.every((f, i) => f === own.fields[i]) ? own : tuple(fields, own.extern)
-    }
-    const from = unwrap(own)
-    if (from.kind !== 'primitive' || !isUnsignedName(from.name)) return own
-    const value = this.evalComptimeExpr(expr)
-    return value?.kind === 'int' && value.value >= 0n ? { kind: 'comptime_int', values: [] } : own
-  }
-
-  // The part of a value whose type, but for its range, is wider than what it
-  // is given for
-  private misfitPart(expr: AST.Expr, expected: ResolvedType): AST.Expr | null {
-    const e = ungrouped(expr)
-    const to = unwrap(expected)
-    const first = (parts: (AST.Expr | null | undefined)[], type: (i: number) => ResolvedType | undefined) => {
-      for (const [i, part] of parts.entries()) {
-        const t = type(i)
-        const found = part && t && this.misfitPart(part, t)
-        if (found) return found
-      }
-      return null
-    }
-    if (e.kind === 'IfExpr') return first((completeBranches(e, this) ?? []).map(bodyValue), () => expected)
-    if (e.kind === 'ArrayExpr' || e.kind === 'RepeatExpr') {
-      const element = to.kind === 'slice' ? to.element : to.kind === 'array' ? this.peelArraySize(to) : expected
-      return first(e.kind === 'ArrayExpr' ? e.elements : [e.value], () => element)
-    }
-    if (e.kind === 'TupleExpr' && to.kind === 'tuple') {
-      return first(e.elements.map(argValue), i => (to.fields.find(f => f.name !== null && f.name === e.elements[i].name) ?? to.fields[i])?.type)
-    }
-    const own = this.memberTypes.get(expr) ?? this.exprTypes.get(expr)
-    return own && !isLiteralType(own) && numberMisfit(plainParts(own), expected) ? expr : null
   }
 
   private shiftHint(expr: AST.Expr, from: ResolvedType, to: ResolvedType): string | null {
@@ -9176,7 +9097,7 @@ class CheckContext {
     const rows = from.kind === 'array' && to.kind === 'array' && isValueArray(from) && isValueArray(to) && from.sizes?.[0] === to.sizes?.[0]
     const fields = from.kind === 'tuple' && to.kind === 'tuple' && (from.fields.length === to.fields.length || namedLiteral(expr))
     const address = wantsAddress(to) && (expr.kind === 'IfExpr' || expr.kind === 'MemberExpr' || expr.kind === 'IndexExpr')
-    if ((rows || fields || address) && this.givingAgreed(expr, actual, expected, prefix, () => this.emitLiteral(expr, expected, prefix, exact))) return
+    if ((rows || fields || address) && this.emitLiteral(expr, expected, prefix, exact)) return
     // No number is an optional. An address needs an explicit cast.
     if (isOptional(to) && from.kind === 'comptime_int') {
       const why = this.writtenZero(expr) ? `: none is written none, and 0 is a number`
@@ -9238,7 +9159,7 @@ class CheckContext {
       return
     }
     // It converts from its own type, whatever it met before: an element that
-    // was widened to agree with the others is given as it is written.
+    // was widened to agree with the others is given as it is written (#649).
     this.coercions.delete(expr)
     if (isLiteralType(from)) {
       this.emitLiteral(expr, expected, prefix, exact)
@@ -9406,7 +9327,7 @@ class CheckContext {
     const laid = expr.op === '&' && (isCellLiteral(addressed) || this.isConstructor(addressed))
     const cell = layout?.kind === 'pointer' ? unwrap(layout.pointee) : layout
     const operandType = indexed ?? (laid
-      ? this.layOut(() => this.inferExpr(expr.operand, cell))
+      ? cell && cell.kind !== 'projection' ? this.layOut(() => this.inferExpr(expr.operand, cell)) : this.placed(() => this.layOut(() => this.inferExpr(expr.operand, cell)))
       : this.inferExpr(expr.operand, expr.op === '-' ? floatDestination(layout) : undefined))
     const operand = unwrap(operandType)
 
@@ -10322,12 +10243,17 @@ class CheckContext {
     // is written through it, so "" needs no mut.
     const target = this.coalesceTargets.get(expr)
     this.coalesceTargets.delete(expr)
+    // The value and the fallback keep the larger of their bounds, as
+    // branches do: the fallback is given for the type without its ranges.
+    const given = plainParts(elemType)
+    const fallback: PartWrite = { key: '', text: '', type: null }
     if (target && constOf(elemType, target)) this.checkExpr(expr.fallback, target)
     // A look (the type of an argument that decides a type parameter) knows
     // nothing yet of what the whole is given for: what is wrong with the
     // fallback is for the check of it that follows to say.
-    else if (!target && this.looking > 0) this.attempt(expr.fallback, () => this.checkExpr(expr.fallback, elemType))
-    else this.checkExpr(expr.fallback, elemType)
+    else if (!target && this.looking > 0) this.attempt(expr.fallback, () => this.checkExpr(expr.fallback, given, undefined, fallback))
+    else this.checkExpr(expr.fallback, given, undefined, fallback)
+    if (given !== elemType && fallback.type) elemType = this.joinBounds(elemType, fallback.type, expr.fallback)
 
     // Record element type for codegen
     this.types.set(typeKey(expr.span.start, 'CoalesceBinding'), elemType)
@@ -10385,7 +10311,6 @@ class CheckContext {
   private arrayOf(elements: AST.Expr[], members: ResolvedType[], count: number, layout?: Layout, container?: Layout): ArrayRT {
     // Each literal meets the element type here. A declared layout still
     // supplies the order of struct fields and the type of none.
-    for (const [i, e] of elements.entries()) this.memberTypes.set(e, members[i])
     const type = this.agree(members, true, elements, layout)
     if (!type) {
       // A memory initializer may spread strings and rows, or supply a
@@ -10402,14 +10327,19 @@ class CheckContext {
       const hint = peer ? `array elements must agree (widen ${exprText(peer) ?? 'the other element'} or give this element a type): ` : ''
       const covering = container && (container.kind === 'pointer' || container.kind === 'slice') && container.mutable
       if (covering) this.mutLiterals++
+      const before = this.errorsReported
       for (const [i, element] of elements.entries()) {
         // The containing data literal lays its rows and strings out
         // together, including any framing. Don't allocate them separately.
         if (this.layingOut && wantsAddress(type) && this.isDataLiteralExpr(ungrouped(element))) continue
         const own = members[i]
+        const said = this.errorsReported
         this.meet(element, own, type, own.kind === 'comptime_int' ? hint : '')
+        if (this.errorsReported > said) this.exprTypes.set(element, RECOVERY)
       }
       if (covering) this.mutLiterals--
+      // An element refused for the type of the others refuses the whole
+      if (this.errorsReported > before) return array(RECOVERY, [count])
     }
     return array(type, [count])
   }
@@ -10567,7 +10497,12 @@ class CheckContext {
       brand ??= key
     }
     const shapes = types.map(unwrap)
-    if (types.every(t => isConcreteType(t) && typeEquals(t, types[0]))) return types[0]
+    // (constants of one type have their own bounds, in a literal's parts too)
+    if (types.every(t => isConcreteType(t) && typeEquals(t, types[0]))) {
+      const inPlace = (site?: AST.Expr) => !!site && ['TupleExpr', 'ArrayExpr', 'RepeatExpr'].includes(ungrouped(site).kind)
+      const bounded = unsignedLimit(types[0]) !== null || (!wantsAddress(types[0]) && sites.some(inPlace))
+      if (this.placing > 0 || types[0].kind === 'named' || !bounded) return types[0]
+    }
     if (written && written.kind !== 'projection' && wantsAddress(written) && shapes.every(t => wantsAddress(t) || t.kind === 'array')) return written
     const agreeElements = (rows: ArrayRT[], sources: (i: number) => (AST.Expr | undefined)[]) => {
       const parts = rows.flatMap((row, i) => sources(i).flatMap(elementSites).map(site => ({ type: row.element, site })))
@@ -10644,7 +10579,7 @@ class CheckContext {
     const cells = sites.map((site, i) => wantsAddress(types[i]) ? freshCells(site, this) : undefined)
     if (shapes.every(t => t.kind === 'pointer') && cells.length && cells.every(Boolean)) {
       const parts = cells.flatMap((group, i) => (group ?? []).map(site => ({ type: shapes[i].pointee, site })))
-      const common = this.agree(parts.map(p => p.type), elements, parts.map(p => p.site))
+      const common = this.placed(() => this.agree(parts.map(p => p.type), elements, parts.map(p => p.site)))
       return common && pointer(common)
     }
     const addresses = types.filter((t, i) => wantsAddress(t) && !cells[i])
@@ -10669,11 +10604,9 @@ class CheckContext {
         return RECOVERY
       }
     }
-    // A range is a fact about a value: it stays when one member's range
-    // holds every other member, literal values included, and otherwise the
-    // members agree on their base types (Ranged Integers). The base types
-    // agree by widening: a range never makes the agreed type narrower, so a
-    // u8 and a u16#200 agree on u16, as their sum does.
+    // They agree on a type by widening, whatever their ranges: a u8 and a
+    // u16#200 agree on u16, as their sum does. The values keep the larger of
+    // their bounds in it (Ranged Integers), so that is a u16#256.
     const literals = types.filter(isLiteralType)
     const holdsAll = (t: ResolvedType) => concrete.every(other => typeAssignable(t, other) && typeAssignable(stripMax(t), stripMax(other)))
     const fitsLiterals = (t: ResolvedType) => {
@@ -10681,15 +10614,81 @@ class CheckContext {
       return p.kind !== 'primitive' || literals.every(l => literalFits(l, p))
     }
     const bases = concrete.map((t) => plainParts(t))
-    const common = concrete.find(t => holdsAll(t) && fitsLiterals(t))
-      ?? bases.find(t => holdsAll(t) && fitsLiterals(t))
-      ?? concrete.find(holdsAll)
+    const common = this.withBounds([...concrete, ...bases].find(t => holdsAll(t) && fitsLiterals(t)), types, sites)
       ?? bases.find(holdsAll)
     if (!common && elements && types.every(t => isNumeric(t) || isLiteralType(t))) {
       this.error(sites[0]?.span.start ?? 0, `elements have different types: ${mismatch(types)}`)
       return RECOVERY
     }
     return common ?? null
+  }
+
+  // The type that numbers agree on, with the largest of their bounds. Where
+  // that is all of the type, it is the type.
+  private withBounds(type: ResolvedType | undefined, members: ResolvedType[], sites: (AST.Expr | undefined)[]): ResolvedType | undefined {
+    const plain = type && unwrap(type)
+    const width = plain && unsignedLimit(plain)
+    if (!width || this.placing > 0 || plain.kind !== 'primitive') return type
+    let most = 0n
+    for (const [i, member] of members.entries()) {
+      const bound = this.boundOf(member, sites[i])
+      if (bound === null || bound >= width) return type
+      if (bound > most) most = bound
+    }
+    return most === 0n || most === plain.max ? type : primitive(plain.name, most)
+  }
+
+  // The type of a value of type `type`, with the bounds that hold for `other`
+  // too, a value given for the same type without its ranges.
+  private joinBounds(type: ResolvedType, other: ResolvedType, site?: AST.Expr): ResolvedType {
+    const own = unwrap(type)
+    const given = unwrap(other)
+    if (own.kind === 'primitive' && own.max !== undefined) {
+      const bound = this.boundOf(other, site)
+      return bound === null ? stripMax(type) : bound > own.max ? primitive(own.name, bound) : type
+    }
+    if (type.kind === 'tuple' && given.kind === 'tuple') {
+      const written = site && ungrouped(site)
+      const fields = type.fields.map((f, i) => {
+        const named = given.fields.findIndex(g => g.name !== null && g.name === f.name)
+        const at = named >= 0 ? named : i
+        const part = written?.kind === 'TupleExpr' ? argValue(written.elements[at]) ?? undefined : undefined
+        return given.fields[at] ? { ...f, type: this.joinBounds(f.type, given.fields[at].type, part) } : { ...f, type: plainParts(f.type) }
+      })
+      return tuple(fields, type.extern)
+    }
+    if (type.kind === 'array' && isValueArray(type)) {
+      if (given.kind !== 'array') return plainParts(type)
+      return array(elementSites(site).reduce((t, part) => this.joinBounds(t, given.element, part), type.element), type.sizes)
+    }
+    return type
+  }
+
+  // What a value is known to be below: its range, a constant's value and one
+  // more, or all that its type holds. Null for what is not unsigned.
+  private boundOf(type: ResolvedType, site?: AST.Expr): bigint | null {
+    const own = unwrap(type)
+    if (own.kind === 'comptime_int') {
+      return own.values.reduce<bigint | null>((most, v) => (most === null || v < 0n ? null : v >= most ? v + 1n : most), 0n)
+    }
+    const width = unsignedLimit(own)
+    if (width === null || own.kind !== 'primitive') return null
+    const value = site && this.rangeValue(site)
+    return value?.kind === 'int' && value.value >= 0n ? value.value + 1n : own.max ?? width
+  }
+
+  // A place that takes its type from its value, a global, a data or a literal
+  // laid out with no type given, is of the type its values have, not of one
+  // only these values are in: [0:u32, 1] in a data is two u32s to write. An
+  // operator computes in that type as well.
+  private placing = 0
+  private placed<T>(infer: () => T): T {
+    this.placing++
+    try {
+      return infer()
+    } finally {
+      this.placing--
+    }
   }
 
   // An if, its elif branches and its else: the branches are tried in order,
@@ -16305,27 +16304,6 @@ function producers(site: AST.Expr, flow: FlowInfo): AST.Expr[] {
     })
   }
   return [e]
-}
-
-// The first number in a value's type that its destination doesn't take, down
-// its fields and elements. What an address points to has a layout of its own.
-function numberMisfit(from: ResolvedType, to: ResolvedType): { from: ResolvedType; to: ResolvedType } | null {
-  const f = unwrap(from)
-  const t = unwrap(to)
-  if (f === RECOVERY || t === RECOVERY) return null
-  if (f.kind === 'primitive' && t.kind === 'primitive') return isNumeric(f) && isNumeric(t) && !typeAssignable(t, f) ? { from, to } : null
-  if (f.kind === 'tuple' && t.kind === 'tuple') {
-    for (const [i, field] of f.fields.entries()) {
-      const target = (field.name === null ? undefined : t.fields.find(g => g.name === field.name)) ?? t.fields[i]
-      const found = target && numberMisfit(field.type, target.type)
-      if (found) return found
-    }
-  }
-  const element = (a: ResolvedType) => a.kind === 'slice' ? a.element : a.kind === 'array' ? (a.sizes && a.sizes.length > 1 ? array(a.element, a.sizes.slice(1)) : a.element) : null
-  // (an array among the numbers of a literal in memory is spread into them)
-  const row = f.kind === 'array' ? element(f) : null
-  const cell = t.kind === 'primitive' ? t : element(t)
-  return row && cell ? numberMisfit(row, cell) : null
 }
 
 // A written row supplies the sites of its elements. A stored or empty

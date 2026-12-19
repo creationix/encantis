@@ -1546,10 +1546,12 @@ A value has a range when the compiler can see one:
   - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. A ranged `u8` or `u16` whose N + K (or (N - 1) * K + 1) passes the width wraps too, and is then a plain `u8` or `u16`: with `b: u8#200`, `b + 100` and `b * 2` are `u8`s, and index a `*[256]T` with no check. A `u32` whose bound would pass 2^32 is a plain `u32` the same way;
 - a sum or a product of two ranged values, where it can't wrap: with `x` a `#N` and `y` a `#M`, `x + y` is `#(N + M - 1)` and `x * y` is `#((N - 1) * (M - 1) + 1)`, the most each can be added or multiplied, and one more. With `row: u32#5` and `k: u32#6`, `row * 8 + k` is at most 4 * 8 + 5, a `u32#38`. Where that most is past the largest value of the type they are computed in, it may wrap, and is plain: a `u8#200 + u8#100` is a `u8`. A value with no range of its own gives none: with `n: u32`, `row + n` is a `u32`;
 - `min` of an unsigned type when any operand is ranged or a constant: it is at most each operand, so it has the smallest of their ranges, a constant `K`'s being `#(K + 1)` whatever range its type has (`min(n, 2:u32#8)` is a `u32#3`). With `n: u32`, `min(n, 8)` is a `u32#9`, and with `i: u32#4`, `min(i, 2)` is a `u32#3` and `min(i, 7)` a `u32#4`;
-- `max` when every operand is ranged, or a constant inside the widest of those ranges: the result has the widest range. With `i: u32#4`, `max(i, 2)` is a `u32#4`, and `max(i, 7)` a plain `u32` ([10.1](#101-numeric-builtins));
+- **values that join**: the elements of an array literal, the branches of an `if`, a value and the fallback of its `??`, and the operands of `max`. Values that agree on a type ([3.3](#33-variables)) keep the larger of their bounds in it. A ranged value's bound is its own, a plain unsigned value's is the number of values of its type (256 for a `u8`), and a constant's is its value plus one; a bound that is all of the agreed type is the plain type. With `x: u32`, `b: u8`, `w: u64#9` and `j: u32`, `[x & 15, 255]` is two `u32#256`s, which fit a `[2]u8`, and so are `if c { x & 15 } else { b }` and `max(x & 15, 255)` a `u32#256`; `[w, j]` is two `u64#4294967296`s, which fit a `[2]u32`; and `[x & 15, x]` is two `u32`s. Each field of tuples that join, and each element of arrays that do, has its own. Signed types have no range, so `if c { x & 15 } else { -1 }` is an error, as before;
 - a comparison that narrows it, and a `let` of a ranged value, up to the variable's first assignment (below);
 - a cast, `x as u32#N`, which is not checked (below);
-- a typed unsigned constant, whose range is its value: `5:u32` is a `u32#6`, and so is a typed `def` of 5, `sizeof(T)` of 5, the `.len` of a `*[5]T` and a value parameter given 5 ([8.7](#87-comptime-value-parameters)). Where it is assigned, it fits any integer type that holds a `u32#6`, as any value of that range would: a narrower unsigned type, a range, a signed type (`let y: u8 = 5:u32`, `(head: 5:u32)` for a `u32#2147483649` field, `let s: i8 = 5:u32`), in a `let`, an argument, a field, a result, a global, an array literal and a `data`'s elements alike. One too large says its value, `cannot assign u32 to u8: 300 does not fit`. A signed constant has no range, and keeps its type's rules: `1:i8` is no `u8`, as no `i8` is. Only the constant itself has the range: an `if` of constants, a `let` holding one, and an operand beside one are typed values as any other.
+- a typed unsigned constant, whose range is its value: `5:u32` is a `u32#6`, and so is a typed `def` of 5, `sizeof(T)` of 5, the `.len` of a `*[5]T` and a value parameter given 5 ([8.7](#87-comptime-value-parameters)). Where it is assigned, it fits any integer type that holds a `u32#6`, as any value of that range would: a narrower unsigned type, a range, a signed type (`let y: u8 = 5:u32`, `(head: 5:u32)` for a `u32#2147483649` field, `let s: i8 = 5:u32`), in a `let`, an argument, a field, a result, a global, an array literal and a `data`'s elements alike. One too large says its value, `cannot assign u32 to u8: 300 does not fit`. A signed constant has no range, and keeps its type's rules: `1:i8` is no `u8`, as no `i8` is. Beside an operator it is a typed value as any other: with `b: u8`, `b + 5:u32` is a `u32`.
+
+A place that takes its type from its value keeps no bound of a join, as other values will be written to it or its type has to be another's: `global v = [5:u32, 6]` is a `[2]u32`, `data t = [0:u32, 7]` a `*[2]u32` and `let p = &[x & 15, 255]` a `*[2]u32`. A `let` is a variable of the plain type with the range up to its first assignment (**Assigning**, below), and an inferred type argument is the plain type ([8.2](#82-calling-a-generic-function)).
 
 Nothing else gives a range: `x - K` (the constant on the right), `x / K`, `x | K`, `x << K`, and any operator on two variables but the `+` and `*` of two ranged ones, are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`. A range bounds a value from above only, so `(K1 + x) - K2` drops the range `K1 + x` has; the constant part written first, `(K1 - K2) + x`, keeps it, and the error says so where that would fit: with `x = u % 36`, `0x41 + x - 10` given for a `u8` is `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x`.
 
@@ -1674,6 +1676,60 @@ test "a u8 that wraps indexes a *[256]u8" {
   assert shifted(199) == 0
   assert doubled(150) == 0
 }
+```
+
+<!-- spec:end -->
+
+Joins, run and refused:
+
+<!-- spec:begin compile -->
+
+```ents
+data squares = [0:u32, 1, 4, 9, 16, 25, 36, 49]
+data steps: []u32#4 = [3, 1]
+
+func pair(x: u32, b: u8) -> [2]u8 => [x & 15, b]            // a u32#16 and a u8: u32#256
+func top(x: u32) -> [2]u8 => [x & 15, 255]                  // so are these
+func both(w: u64#9, j: u32) -> [2]u32 => [w, j]             // u64#4294967296
+func digit(x: u32, c: bool) -> u8 => if c { x & 15 } else { 255 }
+func least(x: u32) -> u8 => max(x & 15, 10)                 // a u32#16
+func step(i: u32) -> u8 => steps[i] ?? 9                    // a u32#10
+func table(x: u32, c: bool) -> u32 => squares[if c { x & 3 } else { 7 }]
+func fields(c: bool, x: u32) -> (u8, u32) => if c { (x & 15, x) } else { (200, 1) }
+
+test "values that join keep the larger of their bounds" {
+  assert pair(0x1F, 200)[0] == 15 && pair(0, 200)[1] == 200
+  assert top(0x25)[0] == 5 && top(0)[1] == 255
+  assert both(8, 4294967295)[0] == 8 && both(8, 4294967295)[1] == 4294967295
+  assert digit(0x1F, true) == 15 && digit(0, false) == 255
+  assert least(3) == 10 && least(12) == 12
+  assert step(0) == 3 && step(5) == 9
+  assert table(6, true) == 4 && table(0, false) == 49
+  assert fields(true, 0x1F).0 == 15 && fields(false, 0).0 == 200
+}
+
+test "a variable of a join is plain once it is assigned" {
+  let x: u32 = 1000
+  let k = if x > 5 { x & 15 } else { 255 }
+  let byte: u8 = k
+  assert byte == 8
+  k = x
+  assert k == 1000
+}
+```
+
+```ents
+func digit(x: u32, c: bool) -> u8 => if c { x & 15 } else { 256 }
+func wide(w: u64#9, p: u64) -> [2]u32 => [w, p]
+func neither(x: u32) -> [2]u8 => [x & 15, x]
+func table(p: *[8]u32, x: u32) -> u32 => p[max(x & 3, 8)]
+```
+
+```errors
+cannot assign u32#257 to u8
+cannot assign u64 to u32
+cannot assign u32 to u8
+index type u32#9 may exceed *[8]u32 bounds (max index 8 >= 8)
 ```
 
 <!-- spec:end -->
@@ -3752,9 +3808,9 @@ A ranged integer ([Ranged Integers](#ranged-integers)) widens as the type it ran
 
 **A ranged integer converts to any integer type that holds its whole range**, narrower or signed: a `uN#K` holds 0 through K - 1, and goes where every one of those values is a value, as a widening does. A `u32#256` is a `u8` and an `i16`, a `u32#128` an `i8`, a `u64#16` a `u8#16`; a `u32#257` is no `u8`, a `u32#256` no `i8`. The range is the one the compiler proved ([Ranged Integers](#ranged-integers)), so `let c: u8 = (256 - (sum % 256)) % 256` takes a `u16` sum's checksum with no cast, and `let c: u8 = 1 + sum % 256`, a `u16#257`, is refused. A float takes no part: a `u64#256` is no `f32`, as a `u64` is none. The value is the same number, so the instruction is at most a wrap: nothing from a `u32#256` to a `u8`, both an `i32`, and `i32.wrap_i64` from a `u64#256`, with no mask, since the value already fits ([11.1](#111-widening-instructions-implicit)). In memory the bits differ, so a `[]u32#4` is no `[]u8`.
 
-These conversions apply when operands agree and when a value reaches a destination ([3.3](#33-variables)). Two concrete numbers agree if one widens to the other; a range never makes the agreed type narrower, since operands agree on the type the operator computes in ([3.3](#33-variables)). A `u8` and a `u32` agree on `u32`. Neither a `u8` nor an `i8` widens to the other. To add them as `i16`s, write `a as i16 + b`. The same rule applies in comparisons, branches, array literals, `min`, `max` and generic calls.
+These conversions apply when operands agree and when a value reaches a destination ([3.3](#33-variables)). Two concrete numbers agree if one widens to the other; a range never makes the agreed type narrower, since operands agree on the type the operator computes in ([3.3](#33-variables)), and values that join keep the larger of their bounds in it ([Ranged Integers](#ranged-integers)). A `u8` and a `u32` agree on `u32`. Neither a `u8` nor an `i8` widens to the other. To add them as `i16`s, write `a as i16 + b`. The same rule applies in comparisons, branches, array literals, `min`, `max` and generic calls.
 
-A destination can widen a value at a declaration, assignment, call, field, return or expression body. In `x += n`, `n` must fit or widen to the type of `x`. A tuple literal supplies its fields independently. The elements of an array literal first [agree](#33-variables) on one type, even when the array has a written destination. Only then can each element widen to the destination’s element type. So what they agree on has to fit it, as for the branches of an `if`: with `w: u64#9` and `j: u32`, `[w, j]` is two `u64`s and no `[2]u32`, though each element would fit alone, and `[w as u32, j]` is one. With `k: u32#5`, `[w, k]` is two `u64#9`s, which fit. This holds for rows, repeats, tuples in an array, and a literal laid out in memory. A typed unsigned constant fits by its value ([Ranged Integers](#ranged-integers)) and has no part in it. A struct, tuple or array already held as a value keeps its layout.
+A destination can widen a value at a declaration, assignment, call, field, return or expression body. In `x += n`, `n` must fit or widen to the type of `x`. A tuple literal supplies its fields independently. The elements of an array literal first [agree](#33-variables) on one type, even when the array has a written destination. Only then can each element go to the destination’s element type, which takes every value below the bound they agree on: with `w: u64#9` and `j: u32`, `[w, j]` agrees on `u64#4294967296` and fits a `[2]u32`. A struct, tuple or array already held as a value keeps its layout.
 
 <!-- spec:begin compile -->
 
@@ -3883,31 +3939,6 @@ func bad(a: u8) { let v: [2]i64 = [a, 1000] }
 
 ```errors
 array elements must agree (widen a or give this element a type): cannot assign int(1000) to u8
-```
-
-```ents
-func narrow(w: u64#9, k: u32#5) -> [2]u32 => [w, k]             // two u64#9s
-func first(w: u64#9, j: u32) -> [2]u32 => [w as u32, j]
-func apart(w: u64#9, j: u32) -> (u32, u32) => (w, j)            // a tuple's fields don't agree
-func bytes(x: u32, b: u8) -> [3]u8 => [x >> 24, b, 7:u32]       // a u32#256 holds every u8
-
-test "what the elements agree on reaches the destination" {
-  assert narrow(8, 4)[0] == 8 && narrow(8, 4)[1] == 4
-  assert first(8, 5000)[1] == 5000 && apart(8, 5000).1 == 5000
-  assert bytes(0xAB000000, 9)[0] == 0xAB && bytes(0, 9)[2] == 7
-}
-```
-
-```ents
-func both(w: u64#9, j: u32) -> [2]u32 => [w, j]
-func low(x: u32) -> [2]u8 => [x & 15, 255]
-func either(p: bool, w: u64#9, j: u32) -> [2]u32 => if p { [w, w] } else { [j, j] }
-```
-
-```errors
-cannot assign u64 to u32, the type the elements agree on: cast w, as in w as u32
-cannot assign u32 to u8, the type the elements agree on: cast x & 15, as in (x & 15) as u8
-cannot assign u64 to u32, the type the branches agree on: cast w, as in w as u32
 ```
 
 ```ents
@@ -5529,7 +5560,7 @@ An integer must be in range. A float literal at a float type rounds once to near
 
 **2. Concrete operands must agree.** In arithmetic, bitwise operations, comparisons, `min` and `max`, the operands must have the same type or one must [widen](#implicit-widening) to the other. A set works the same way. A set consists of the completing branches of an `if`/`elif` chain (including variant patterns in `if let` and `elif let`), the elements of an array literal, or the arguments given for one type parameter. An `if` at the end of a branch, even in parentheses, contributes its branches to the same set as an `elif`. A branch contributes a value only if control reaches its end. If evaluating a condition always exits, neither its branch nor any later branch contributes. An unconditional `return`, `break` or `continue`, a loop without a break, or a conditional whose every path exits prevents that. The checker still checks unreachable statements for errors.
 
-For numbers, the concrete members must be of the same kind and one of their types must accept all the others by widening. Otherwise write a cast. The compiler never invents a third numeric type. A range never makes the agreed type narrower: a `u8` and a `u16#200` agree on `u16`, though every value of the `u16#200` is a `u8`, since the agreed type is the one an operator computes in, and a sum at `u8` would wrap where one at `u16` does not. A range ([Ranged Integers](#ranged-integers)) is a fact about a value, not a type to compute in: the agreed type keeps a member's range when that range holds every other member, literal values included, and otherwise the members agree on their base types. Only the result of a literal operation must fit a retained range. Its operands take the base type. An inferred type argument takes the agreed type without its range, or its parts' (`id((x & 7, n))` is `id((u32, u32), …)`), while an explicitly written type argument can keep a range ([8.2](#82-calling-a-generic-function)). With `a: u8` and `d: u32`, `if 1 < d { a } else { d }` is a `u32` though `d` is a `u32#2` in its branch, and `if p { d % 8 } else { 9 }` is a `u32`. Literal members take the agreed type. With only literals the set gives their union. Agreement applies recursively to each tuple field and array element. A written struct type or a concrete struct member fixes field order. A tuple literal supplies those fields by position or by name. Without such a layout, the field orders must agree. String tables such as `["a", "bc"]` follow the separate memory layout rule for slices in [9.5](#95-array-type-conversions).
+For numbers, the concrete members must be of the same kind and one of their types must accept all the others by widening. Otherwise write a cast. The compiler never invents a third numeric type. A range never makes the agreed type narrower: a `u8` and a `u16#200` agree on `u16`, though every value of the `u16#200` is a `u8`, since the agreed type is the one an operator computes in, and a sum at `u8` would wrap where one at `u16` does not. A range ([Ranged Integers](#ranged-integers)) is a fact about a value, not a type to compute in: the values of a set keep the larger of their bounds in the agreed type, a constant's being its value plus one, and an operator's operands agree on the plain type. Only the result of a literal operation must fit the range. Its operands take the base type. An inferred type argument takes the agreed type without its range, or its parts' (`id((x & 7, n))` is `id((u32, u32), …)`), while an explicitly written type argument can keep a range ([8.2](#82-calling-a-generic-function)). With `a: u8` and `d: u32`, `if 1 < d { a } else { d }` is a `u32#256`, as `d` is a `u32#2` in its branch, and `if p { d % 8 } else { 9 }` is a `u32#10`. Literal members take the agreed type. With only literals the set gives their union. Agreement applies recursively to each tuple field and array element. A written struct type or a concrete struct member fixes field order. A tuple literal supplies those fields by position or by name. Without such a layout, the field orders must agree. String tables such as `["a", "bc"]` follow the separate memory layout rule for slices in [9.5](#95-array-type-conversions).
 
 A unary operator keeps its operand's base numeric type, and a shift or rotation keeps its left operand's base numeric type. The [range rules](#ranged-integers) determine the result's range. A literal left operand with a concrete count defaults first. Float builtins such as `sqrt` require floats. Cast a concrete integer explicitly. Float literal operands meet the float operand's type or default to `f64`.
 
@@ -9180,7 +9211,7 @@ When the elements are optionals themselves (`[]?*T`), `if let` and `??` check th
 
 #### The `??` Operator
 
-`a ?? b` is the value of `a`, an optional, an index or a range, or a plain pointer or slice, when it has one, and `b` otherwise: a fallback for an optional pointer or slice that is none, or for an index or range out of bounds. `b` is evaluated only when it is needed. The result is the plain, non-optional type, and `b` has to be a value of it. For an optional pointer, `b` may be an integer constant, which is an address there as anywhere a pointer is wanted ([2.5](#25-pointer-types)): with `p: ?*u32`, `p ?? 64` is the address 64 when `p` is none.
+`a ?? b` is the value of `a`, an optional, an index or a range, or a plain pointer or slice, when it has one, and `b` otherwise: a fallback for an optional pointer or slice that is none, or for an index or range out of bounds. `b` is evaluated only when it is needed. The result is the plain, non-optional type, and `b` has to be a value of it, its range aside: the result has the larger of the two bounds ([Ranged Integers](#ranged-integers)), so `bytes[i] ?? 255`, for a `bytes: []u32#16`, is a `u32#256`. For an optional pointer, `b` may be an integer constant, which is an address there as anywhere a pointer is wanted ([2.5](#25-pointer-types)): with `p: ?*u32`, `p ?? 64` is the address 64 when `p` is none.
 
 `??` binds more loosely than every other operator, and its left side is a postfix expression: a name, a call, an index, a range, a member, or anything in parentheses. So `xs[i] ?? 0 + 1` is `xs[i] ?? (0 + 1)`, and an operator on the left needs parentheses: `(xs[i] ?? 0) == 0`. So does a prefix operator or a cast on the left: `&cells[i] ?? &spare[0]` is a syntax error, and `(&cells[i]) ?? &spare[0]` is the address of the element, or of `spare[0]` where `i` is out of range. It does not chain: `a ?? b ?? c` is a syntax error. To try one value after another, group to the right: in `a ?? (b ?? c)`, `b ?? c` is the fallback of `a`. Grouped to the left, `(a ?? b) ?? c` has nothing left to resolve, as `a ?? b` is not an optional: it is `a ?? b` where that is a pointer or a slice, and an error where it is an element of another type.
 
@@ -14827,7 +14858,7 @@ A call with another number of operands is an error that says how many it takes (
 
 The [operand rules](#33-variables) apply to `min`, `max` and `abs`. A call on literals gives a literal type. The float builtins need floats. Give a concrete integer a cast, as in `sqrt(n to f32)`. Float literals meet the other float operand’s type or default to `f64`. Thus `sqrt(2.0)` is an `f64`, `sqrt(2.0:f32)` is an `f32` and `sqrt(2)` is an error.
 
-On integers, `min` and `max` compare signed or unsigned as the operands' type says, and `abs` of an unsigned value is the value itself. `abs` of the most negative value of a type wraps back to it, as negating it does: `abs(-128:i8)` is `-128`. `min`, `max` and `abs` also take the wide integers, `u128` to `u512`, through functions the compiler adds ([11.5](#115-functions-the-compiler-adds)). `min` and `max` return one of their operands. So `min` of an unsigned type is at most each operand, and has the smallest of their ranges ([Ranged Integers](#ranged-integers)), a constant `K`'s being `#(K + 1)`: with `n: u32`, `min(n, 4)` is a `u32#5`, and with `i: u32#4`, `min(i, 2)` is a `u32#3`, each indexing a table of that many elements with no check. `max`, when every operand is in a range, or is a constant inside the widest of those ranges, has the widest range: with `i: u32#4`, `max(i, 2)` is a `u32#4`, while `max(i, 7)` is a plain `u32`, because 7 is outside that range. On floats they are the wasm instructions: NaN if either operand is NaN, and `-0.0` below `0.0`.
+On integers, `min` and `max` compare signed or unsigned as the operands' type says, and `abs` of an unsigned value is the value itself. `abs` of the most negative value of a type wraps back to it, as negating it does: `abs(-128:i8)` is `-128`. `min`, `max` and `abs` also take the wide integers, `u128` to `u512`, through functions the compiler adds ([11.5](#115-functions-the-compiler-adds)). `min` and `max` return one of their operands. So `min` of an unsigned type is at most each operand, and has the smallest of their ranges ([Ranged Integers](#ranged-integers)), a constant `K`'s being `#(K + 1)`: with `n: u32`, `min(n, 4)` is a `u32#5`, and with `i: u32#4`, `min(i, 2)` is a `u32#3`, each indexing a table of that many elements with no check. `max` has the larger of its operands' bounds, as values that join do: with `i: u32#4`, `max(i, 2)` is a `u32#4`, `max(i, 7)` a `u32#8`, and `max(i, n)` a plain `u32`. On floats they are the wasm instructions: NaN if either operand is NaN, and `-0.0` below `0.0`.
 
 <!-- spec:begin compile -->
 

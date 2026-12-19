@@ -2923,7 +2923,7 @@ popcnt requires an integer of at most 64 bits, got u128
 ctz requires an integer type, got f64
 ```
 
-`min` and `max` return one of their operands, so the result is in a range when every operand is.
+`min` and `max` return one of their operands, so the result is in a range when every operand is, a constant's being its value plus one.
 
 ```ents
 data table = [10:u8, 20, 30, 40]
@@ -2939,10 +2939,10 @@ func f(i: u32#4) -> u8 => table[max(i, 9)]
 ```
 
 ```errors
-runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)
+index type u32#10 may exceed *[4]u8 bounds (max index 9 >= 4)
 ```
 
-Otherwise the result is the plain type: a range is kept only when every value of a literal type fits it, including each possible result of an `if`.
+A literal type's range is that of its largest value, of each possible result of an `if`.
 
 ```ents
 data table = [10:u8, 20, 30, 40]
@@ -2960,9 +2960,9 @@ func h(i: u32#4, j: u32#4, far: bool) -> u8 => table[max(i, if far { j } else { 
 ```
 
 ```errors
-runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *[4]u8 requires 'if let' or '??' (no optional type for u8)
+index type u32#101 may exceed *[4]u8 bounds (max index 100 >= 4)
+index type u32#101 may exceed *[4]u8 bounds (max index 100 >= 4)
+index type u32#10 may exceed *[4]u8 bounds (max index 9 >= 4)
 ```
 
 An `if` operand meets the other operand as a whole.
