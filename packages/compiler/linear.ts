@@ -4,11 +4,14 @@
 // that two lengths are equal (reference 4.8), and never that one is less.
 
 // What a value is read from, which a write could change: a variable or a
-// part of one, as every way to write each step to it, and whether it lies
-// where a call could write it too (memory, or a global)
+// part of one, as every way to write each step to it; whether it lies in
+// memory, where a call or a write through any pointer could write it; and
+// whether it is read from a global, which another name can write too (one
+// global can be imported under two)
 export interface Reads {
   paths: string[][][]
   shared: boolean
+  global: boolean
 }
 
 export interface Linear extends Reads {
@@ -22,7 +25,7 @@ export interface Linear extends Reads {
 
 const word = (n: bigint) => BigInt.asUintN(32, n)
 
-export const constantSum = (n: bigint): Linear => ({ constant: word(n), terms: new Map(), lengths: new Map(), paths: [], shared: false })
+export const constantSum = (n: bigint): Linear => ({ constant: word(n), terms: new Map(), lengths: new Map(), paths: [], shared: false, global: false })
 
 export const valueSum = (key: string, reads: Reads): Linear => ({ constant: 0n, terms: new Map([[key, 1n]]), lengths: new Map(), ...reads })
 
@@ -44,13 +47,13 @@ export function addSums(a: Linear, b: Linear, factor = 1n): Linear | null {
   }
   const lengths = new Map([...a.lengths, ...b.lengths])
   for (const [key, width] of a.lengths) lengths.set(key, Math.max(width, lengths.get(key) ?? 0))
-  return { constant: word(a.constant + b.constant * factor), terms, lengths, paths, shared: a.shared || b.shared }
+  return { constant: word(a.constant + b.constant * factor), terms, lengths, paths, shared: a.shared || b.shared, global: a.global || b.global }
 }
 
 export function mulSums(a: Linear, b: Linear): Linear | null {
   if (a.terms.size > 0 && b.terms.size > 0) return null
   const [sum, by] = a.terms.size > 0 ? [a, b] : [b, a]
-  return addSums({ ...constantSum(0n), paths: by.paths, shared: by.shared }, sum, by.constant)
+  return addSums({ ...constantSum(0n), paths: by.paths, shared: by.shared, global: by.global }, sum, by.constant)
 }
 
 export function sameSum(a: Linear, b: Linear): boolean {

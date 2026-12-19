@@ -14054,7 +14054,7 @@ class CheckContext {
     if (e.kind === 'IdentExpr') {
       const sym = this.readAs.get(e) ?? this.lookup(e.name)
       if (!sym || (sym.kind !== 'local' && sym.kind !== 'param' && sym.kind !== 'global' && !(sym.kind === 'def' && sym.value.kind === 'data_ptr'))) return null
-      return { key: `${this.symId(sym)}`, type: sym.type, paths: sym.kind === 'def' ? [] : [[[e.name]]], shared: sym.kind === 'global' }
+      return { key: `${this.symId(sym)}`, type: sym.type, paths: sym.kind === 'def' ? [] : [[[e.name]]], shared: false, global: sym.kind === 'global' }
     }
     if (e.kind !== 'MemberExpr' && e.kind !== 'IndexExpr') return null
     let object = this.placeOf(e.object)
@@ -14065,7 +14065,7 @@ class CheckContext {
       if (!index) return null
       const element = held.kind === 'slice' ? held.element : held.kind === 'pointer' ? pointeeArray(held) : null
       const type = element?.kind === 'array' && held.kind === 'pointer' ? ((element.sizes?.length ?? 1) === 1 ? element.element : null) : element
-      if (type) return { key: `${object.key}[${sumKey(index)}]`, type, paths: [...object.paths, ...index.paths], shared: true }
+      if (type) return { key: `${object.key}[${sumKey(index)}]`, type, paths: [...object.paths, ...index.paths], shared: true, global: object.global || index.global }
       // An element of an array in registers, at a constant index
       if (held.kind !== 'array' || index.terms.size > 0) return null
     } else if (held.kind === 'pointer') {
@@ -14128,7 +14128,7 @@ class CheckContext {
     if (array) return array.sizes?.length === 1 && typeof array.sizes[0] === 'number' ? constantSum(BigInt(array.sizes[0])) : null
     const place = t?.kind === 'slice' ? this.placeOf(e) : null
     if (!place || t?.kind !== 'slice') return null
-    const sum = this.held(`${place.key}.len`, { paths: partPaths(place, ['.len']), shared: place.shared }, e.span.start)
+    const sum = this.held(`${place.key}.len`, { paths: partPaths(place, ['.len']), shared: place.shared, global: place.global }, e.span.start)
     return { ...sum, lengths: new Map(sum.lengths).set(sumKey(sum), byteSize(t.element) ?? 0) }
   }
 
@@ -14161,7 +14161,7 @@ class CheckContext {
 
   // Notes the sum a let or an assignment gives a variable, or the length of
   // the slice it gives it, up to the first write of it or of what the sum
-  // reads: a call can write what is in memory and a global.
+  // reads: a call can write what is in memory.
   private give(givens: Map<string, Given>, stmt: AST.TestItem, next: ReturnType<CheckContext['writes']>): void {
     const target = stmt.kind === 'LetStmt' ? stmt.pattern : stmt.kind === 'AssignmentStmt' && stmt.op === '=' ? stmt.target : null
     if ((stmt.kind !== 'LetStmt' && stmt.kind !== 'AssignmentStmt') || !stmt.value || (target?.kind !== 'IdentPattern' && target?.kind !== 'IdentExpr')) return
@@ -14174,8 +14174,10 @@ class CheckContext {
     const sum = sliced ? this.lengthSum(stmt.value) : this.sumOf(stmt.value)
     const key = sliced ? `${this.symId(sym)}.len` : `${this.symId(sym)}`
     givens.delete(key)
-    // What the variable was before is gone: x = x + 1 is no sum of x
-    if (!sum || (stmt.kind === 'AssignmentStmt' && sum.paths.some((path) => path[0][0] === name))) return
+    // What the variable was before is gone: x = x + 1 is no sum of x. And a
+    // global can be written under another name, by whoever imports it twice:
+    // what it is now is not known after this statement.
+    if (!sum || sum.global || (stmt.kind === 'AssignmentStmt' && sum.paths.some((path) => path[0][0] === name))) return
     const at = stmt.span.end + 1
     const place = sliced ? [[name], ['.len']] : [[name]]
     givens.set(key, held({ sum, sym, frame: this.frame, deferDepth: this.deferDepth }, () => Math.min(next(place, at), this.firstWrite(sum, at, next))))
@@ -14186,6 +14188,8 @@ class CheckContext {
     // (a place reached through a variable is changed by a write of any part)
     const cuts = sum.paths.map((path) => next(path, at, sum.shared))
     if (sum.shared) cuts.push(next([[IN_MEMORY]], at), next([[CALLED]], at))
+    // (a global has any name: any write, or call, is one of it)
+    if (sum.global) cuts.push(next([], at, true))
     return Math.min(Infinity, ...cuts)
   }
 
