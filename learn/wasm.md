@@ -791,7 +791,7 @@ func clear(p: [*]mut u32, n: u32) { p[..n] = 0 }
   (memory.fill (local.get $p) (i32.const 0) (i32.mul (local.get $n) (i32.const 4))))
 ```
 
-`copy` traps unless the two slices have the same length. `clear` counts `u32`s, so it fills `4 * n` bytes, and traps if that would pass 4 GiB. With a ranged count, `n: u32#64`, or `n & 63`, the bytes can't pass it, and `clear` is the `memory.fill` alone.
+`copy` traps unless the two slices have the same length. `clear` counts `u32`s, so it fills `4 * n` bytes, and traps if that would pass 4 GiB. With a ranged count, `n: u32#64`, or `n & 63`, or one that is the length of a slice of `u32`s, the bytes can't pass it, and `clear` is the `memory.fill` alone.
 
 Where the bounds are constants, as for a whole `data` array, there's no check. `memory.fill` writes one byte value, so it fills an array whose value has the same byte throughout (`7` in bytes, `0xffffffff` in `u32`s). An array of values held in registers is stored element by element:
 

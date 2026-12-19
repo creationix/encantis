@@ -375,7 +375,21 @@ describe('every range and length proven in a random program holds when it runs',
     }
     // (siblings take each other's names: two variables of one name)
     const fresh = () => pick(['x', 'y', 'z', 'e'].filter((x) => !scope.includes(x)).concat([`k${names++}`]))
+    // A sum of what is in memory or a global, and a copy that uses it, with
+    // a write or a call between them as often as not
+    const shared = (): string => {
+      const name = fresh()
+      const [start, count] = [pick([...SHARED, 'a']), pick(SHARED)]
+      scope = [...scope, name]
+      sums = [...sums, [name, start, count]]
+      const between = pick([() => '', () => '', () => 'touch()', () => 'cell.used = 1', () => 'other.ids.len = 2', () => 'p.used += 1', () => 'g += 1', () => `${pick(funcs)}()`, () => 'h += 1'])()
+      const from = random() < 0.5 ? `..${count}` : `${start}..${name}`
+      const to = from.startsWith('..') ? `${start}..${name}` : `${start}..${count} + ${start}`
+      const parts = (range: string) => range.startsWith('..') ? `0, ${range.slice(2)}` : range.replace('..', ', ')
+      return `let ${name}: u32 = ${start} + ${count}\n${between}\n${site(`q[${to}] = q[${from}]`, (k) => `copy(${k}, (q, 0), true, ${parts(to)}, (q, 0), true, ${parts(from)})`)}`
+    }
     const statement = (depth: number, loop: boolean): string => {
+      if (random() < 0.08) return shared()
       const r = random()
       if (r < 0.28) return guarded(loop)
       if (r < 0.5) return copy()
@@ -482,8 +496,8 @@ ${body}
       const parsed = parse(plain.source)
       if (parsed.errors.length > 0) throw new Error(`seed ${seed}: ${parsed.errors[0].message}\n${plain.source}`)
       const check = typecheck(parsed.module!, { source: plain.source })
-      // (constant bounds past an array's end are refused)
-      if (check.errors.length > 0 && check.errors.every((e) => e.message.includes('out of bounds'))) continue
+      // (constant bounds past an array's end, or of two lengths, are refused)
+      if (check.errors.length > 0 && check.errors.every((e) => /out of bounds|cannot copy \d+ elements/.test(e.message))) continue
       if (check.errors.length > 0) throw new Error(`seed ${seed}: ${check.errors[0].message} at ${plain.source.slice(check.errors[0].offset, check.errors[0].offset + 60)}\n${plain.source}`)
       const ranges = new Map<number, AST.SliceExpr>()
       for (const e of check.exprTypes.keys()) if (e.kind === 'SliceExpr') ranges.set(e.span.start, e)

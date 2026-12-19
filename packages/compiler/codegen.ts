@@ -3243,10 +3243,10 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const lengthChecked = ctx.lengthChecked.has(target)
   // The source is evaluated after the range: what it does to a local the
   // range reads is not seen by the range. A range copied from is taken
-  // apart, to be tested where it is not proven to fit.
+  // apart, to be tested where it is not proven to fit, and only walked.
   const from = ungroup(value)
   const fromType = lookupExprType(from, ctx)
-  const srcRange = copy && from.kind === 'SliceExpr' ? rangeParts(from, ctx) : null
+  const srcRange = copy && from.kind === 'SliceExpr' ? rangeParts(from, ctx, [], true) : null
   const src = copy && !srcRange ? exprToWat(value, ctx) : ''
   const dst = rangeParts(target, ctx, srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : copy ? [src] : [])
   const checks: string[] = []

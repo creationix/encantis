@@ -26,9 +26,16 @@ export const constantSum = (n: bigint): Linear => ({ constant: word(n), terms: n
 
 export const valueSum = (key: string, reads: Reads): Linear => ({ constant: 0n, terms: new Map([[key, 1n]]), lengths: new Map(), ...reads })
 
-// a + b * factor. What the sum reads is all that either reads, also a value
-// that cancels: at + n - at is n only where at is one value.
-export function addSums(a: Linear, b: Linear, factor = 1n): Linear {
+// The most places a sum reads. A variable given a sum of others given sums
+// could otherwise read ever more of them.
+const MOST_READS = 32
+
+// a + b * factor, or null where it would read too many places. What the sum
+// reads is all that either reads, also a value that cancels: at + n - at is
+// n only where at is one value.
+export function addSums(a: Linear, b: Linear, factor = 1n): Linear | null {
+  const paths = [...new Map([...a.paths, ...b.paths].map((path) => [path.join(), path])).values()]
+  if (paths.length > MOST_READS) return null
   const terms = new Map(a.terms)
   for (const [key, n] of b.terms) {
     const sum = word((terms.get(key) ?? 0n) + n * factor)
@@ -37,7 +44,7 @@ export function addSums(a: Linear, b: Linear, factor = 1n): Linear {
   }
   const lengths = new Map([...a.lengths, ...b.lengths])
   for (const [key, width] of a.lengths) lengths.set(key, Math.max(width, lengths.get(key) ?? 0))
-  return { constant: word(a.constant + b.constant * factor), terms, lengths, paths: [...a.paths, ...b.paths], shared: a.shared || b.shared }
+  return { constant: word(a.constant + b.constant * factor), terms, lengths, paths, shared: a.shared || b.shared }
 }
 
 export function mulSums(a: Linear, b: Linear): Linear | null {
