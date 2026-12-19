@@ -43,7 +43,7 @@ A bump stack of 256 KiB. Nothing is freed one by one: a scope takes a mark and r
 
 | Function | What it does |
 | --- | --- |
-| `mark() -> u32`, `reset(m: u32)` | The top of the stack, and freeing everything allocated since (reset traps for an address outside the stack) |
+| `mark() -> u32`, `reset(m: u32)` | The top of the stack, and freeing everything allocated since (reset traps for an address above the top, as the mark of an inner scope is once an outer one is reset, or below the stack) |
 | `alloc(n: u32) -> u32`, `zeroed(n: u32) -> u32` | `n` bytes, 8-byte aligned (zeroed: all zero). Traps when they do not fit, for any `n` |
 | `extend(n: u32) -> u32` | `n` more bytes right after the top. Traps when they do not fit |
 | `checks_on() -> u32`, `all_freed(start: u32)` | For tests, below |

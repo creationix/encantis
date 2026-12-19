@@ -40,11 +40,12 @@ global checking: bool = false
 // The current top, as an address.
 export func mark() -> u32 => (space as u32) + top
 
-// Frees everything allocated since the mark m was taken. Traps for an
-// address outside the stack, which no mark is.
+// Frees everything allocated since the mark m was taken. Traps for an m above
+// the top, which is no mark or one whose memory is freed already, as an inner
+// scope's is once an outer one is reset, and for one below the stack.
 export func reset(m: u32) {
   let at = m - (space as u32)
-  assert at <= space.len
+  assert at <= top
   if checking { spoil(m, mark()) }
   top = at
 }

@@ -213,3 +213,25 @@ test('a test that traps with a scope open fails alone: the next takes a start of
   const { failed } = await runTestsOfSource([imports, source('traps', 'assert false'), source('passes', '')].join('\n'), library)
   expect(failed).toEqual(['traps'])
 })
+
+test('a reset above the top traps, checks or not: an outer mark before an inner one, or no mark', async () => {
+  const { ran, failed } = await runTestsOfSource(`${imports}
+test "the inner mark after the outer one" {
+  let outer = mark()
+  extend(4)
+  let inner = mark()
+  reset(outer)
+  reset(inner)
+}
+test "above the top" { reset(mark() + 1) }
+test "below the stack" { reset(0) }
+test "one mark twice, and the top" {
+  let scope = mark()
+  extend(4)
+  reset(mark())
+  reset(scope)
+  reset(scope)
+}`, library)
+  expect(ran.length).toBe(4)
+  expect(failed).toEqual(['the inner mark after the outer one', 'above the top', 'below the stack'])
+})

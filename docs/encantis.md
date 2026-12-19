@@ -16127,7 +16127,7 @@ A stack of 256 KiB in the module's memory. Allocating moves its top up; nothing 
 | Function | What it does |
 |---|---|
 | `mark() -> u32` | The top of the stack, as an address |
-| `reset(m: u32)` | Frees everything allocated since the mark `m` was taken. Traps for an address outside the stack, below it or past its end, which no mark is |
+| `reset(m: u32)` | Frees everything allocated since the mark `m` was taken. Traps for an address below the stack, which no mark is, and for one above the top: no mark either, or one whose memory is freed already, as the mark of an inner scope is once an outer one is reset |
 | `alloc(n: u32) -> u32` | The address of `n` bytes, a multiple of 8 wherever the stack starts (data laid out before it, such as a `*[!]T`, can leave its start at any address). Traps when they do not fit in the room left, for any `n`: an `n` near 2^32 traps too, and the stack is left as it was, but for the padding to 8 |
 | `zeroed(n: u32) -> u32` | The same, the bytes set to zero |
 | `extend(n: u32) -> u32` | `n` more bytes right after the top, not aligned: grows the topmost allocation in place. Traps when they do not fit, as `alloc` does |
