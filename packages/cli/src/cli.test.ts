@@ -426,6 +426,24 @@ export func clear() {
     }
   }, 60_000)
 
+  // --help said that every command writes to stdout without -o (#455)
+  test('without -o, wasm writes next to the source and compile to stdout, as --help says', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+    try {
+      await writeFile(join(dir, 'program.ents'), PROGRAM)
+      const spawn = (...args: string[]) => Bun.spawnSync([process.execPath, CLI, ...args], { cwd: dir })
+      expect(spawn('compile', 'program.ents').stdout.toString()).toContain('(module')
+      expect(existsSync(join(dir, 'program.wasm'))).toBe(false)
+      const wasm = spawn('wasm', 'program.ents')
+      expect(wasm.stdout.toString()).toBe('')
+      expect(wasm.stderr.toString()).toContain('to program.wasm')
+      expect(existsSync(join(dir, 'program.wasm'))).toBe(true)
+      expect(spawn('--help').stdout.toString()).toContain('(default: stdout; wasm writes <file>.wasm and lib the\n                  directory <file>-lib, both next to the source)')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
   // A flag where -o's file name should be is no file name: -o --help writes
   // no file named --help
   test('-o takes no flag as its file', async () => {

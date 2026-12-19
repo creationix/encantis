@@ -279,7 +279,7 @@ Each of these is a syntax error whose message says what to write:
 |---------|---------|
 | `check <file> [--json]` | Parse + typecheck (resolves imports) |
 | `compile <file> [-o out]` | Emit WAT |
-| `wasm <file> [-o out]` | Emit WASM binary |
+| `wasm <file> [-o out]` | Emit WASM binary, without `-o` next to the source |
 | `hover <file>:<line>:<name>` | Show type info |
 | `definition <file>:<line>:<name>` | Go to definition |
 | `references <file>:<line>:<name>` | Find all usages |
