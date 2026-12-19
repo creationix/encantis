@@ -275,6 +275,16 @@ func either(c: bool, a: []u32, b: []u32) -> []u32 => if c { a } else { b }
 export func strip(x: u64) -> u64 => x >> ctz(x)
 export func dropped(p: *mut u32, i: u32) { let _ = clz(next(p) + i) }
 func next(p: *mut u32) -> u32 { p.* += 1  return p.* }
+global n: u32 = 3
+inline func now() -> u32 => n
+func store(x: u32) -> u32 { n = x  return x }
+export func least(x: u32) -> u32 => min(n, store(x)) + max(now(), store(x)) + min(now(), 7)
+export func count() -> u32 {
+  let t: u32 = 0
+  for i in n { t += i  n = 1 }
+  for i in now() { t += i }
+  return t
+}
 `
     const file = join(dir, 'shapes.ents')
     await writeFile(file, shapes)
