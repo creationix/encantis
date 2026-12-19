@@ -408,6 +408,8 @@ interface FuncFrame {
   parent: FuncFrame | null
   owner: AST.FuncDecl | AST.TestDecl
   signature: AST.FuncSignature | null
+  // The comparisons in it of each place, by its key (placeKey)
+  compared?: Map<string, Set<AST.Expr>>
   body: AST.FuncBody | readonly AST.TestItem[]
   nested: NestedFunc | null
   instance: Instance | null
@@ -436,22 +438,29 @@ interface VarInfo {
   at: number
 }
 
-// A variable's range where a comparison narrows it (Ranged Integers): read
-// before `cut`, its first assignment after the comparison, in the function
-// and deferred expression the comparison is in
-interface Narrowed {
+// Where what a comparison says of a variable holds: before `cut`, its first
+// assignment after the comparison, in the function and deferred expression
+// the comparison is in
+interface Held {
   sym: Symbol | undefined
-  type: ResolvedType
   cut: number
   frame: FuncFrame | null
   deferDepth: number
 }
 
-// A comparison of a place that doesn't narrow (a global, a field in memory,
-// by its text), for the message of a use that would need it to
-interface Compared {
-  sym: Symbol | undefined
+// A variable's range where a comparison narrows it (Ranged Integers)
+interface Narrowed extends Held {
+  type: ResolvedType
+}
+
+// A comparison of a place that doesn't narrow (a global, a field or an
+// element in memory, by its text, or a signed variable), for the message of
+// a use that would need it to
+interface Compared extends Held {
   bound: bigint
+  // The first call after the comparison, which may change what is in memory
+  // or a global
+  called: number
 }
 
 interface InitialRanges {
@@ -5225,6 +5234,7 @@ class CheckContext {
     this.inFlow(stmts, (after) => {
       for (const stmt of stmts) {
         const last = stmt === stmts.at(-1)
+        for (const [comparison, first] of statedComparisons(stmt)) this.stated.set(comparison, first)
         check(stmt, last)
         if (last) break
         if ((stmt.kind === 'ReturnStmt' || stmt.kind === 'BreakStmt' || stmt.kind === 'ContinueStmt') && stmt.when) {
@@ -5241,6 +5251,10 @@ class CheckContext {
       }
     })
   }
+
+  // The comparisons a let before their statement can go before, and whether
+  // each is the first thing its statement runs (statedComparisons)
+  private readonly stated = new WeakMap<AST.Expr, boolean>()
 
   // The bounds that hold after an if: those that hold in every branch that
   // can reach its end, its condition and the earlier ones' being false known
@@ -13102,11 +13116,14 @@ class CheckContext {
   private narrowedType(name: string, sym: Symbol, at: number): ResolvedType | undefined {
     for (let i = this.narrowings.length - 1; i >= 0; i--) {
       const n = this.narrowings[i].get(name)
-      if (!n || n.sym !== sym) continue
-      const elsewhere = n.frame !== this.frame || n.deferDepth !== this.deferDepth
-      if (elsewhere ? n.cut === Infinity : at < n.cut) return n.type
+      if (n && n.sym === sym && this.holdsAt(n, at)) return n.type
     }
     return undefined
+  }
+
+  private holdsAt(held: Held, at: number): boolean {
+    const elsewhere = held.frame !== this.frame || held.deferDepth !== this.deferDepth
+    return elsewhere ? held.cut === Infinity : at < held.cut
   }
 
   // `type`, that of the part `key` names of the variable `sym`, as read at
@@ -13191,9 +13208,9 @@ class CheckContext {
     const ranges = new Map<string, Narrowed>()
     const compared = new Map<string, Compared>()
     let next: ReturnType<CheckContext['writes']> | undefined
-    const cutOf = (part: readonly string[][], at: number) => {
+    const cutOf: ReturnType<CheckContext['writes']> = (part, at, within) => {
       next ??= this.writes(region)
-      return next(part, at)
+      return next(part, at, within)
     }
     this.narrowings.push(ranges)
     this.comparisons.push(compared)
@@ -13205,25 +13222,33 @@ class CheckContext {
     }
   }
 
-  private narrow(types: Map<string, Narrowed>, compared: Map<string, Compared>, bounds: Map<string, bigint>, at: number, next: (part: readonly string[][], at: number) => number): void {
+  private narrow(types: Map<string, Narrowed>, compared: Map<string, Compared>, bounds: Map<string, bigint>, at: number, next: ReturnType<CheckContext['writes']>): void {
+    const inside = { frame: this.frame, deferDepth: this.deferDepth }
     for (const [key, bound] of bounds) {
       const [name, ...steps] = keySteps(key)
       const sym = this.lookup(name)
       const part = sym && (sym.kind === 'local' || sym.kind === 'param') ? partAt(name, sym.type, steps) : null
       if (!sym || !part) {
         // A place that doesn't narrow (placeKey): known for the error of a
-        // use that would need it to (comparedHint), never for a type
-        if (steps.length > 0 || sym?.kind === 'global') compared.set(key, { sym: steps.length > 0 ? undefined : sym, bound })
+        // use that would need it to (comparedHint), never for a type. It is
+        // another value from the first write that may be of it on: of a
+        // part of a global, or of anything in memory, or of a variable its
+        // text has (the i of p[i]).
+        if (steps.length === 0 && sym?.kind !== 'global') continue
+        const global = sym?.kind === 'global' && partAt(name, sym.type, steps)
+        const cuts = global ? [next(global.names, at, true)] : [next([[IN_MEMORY]], at), ...namesInText(key).map((n) => next([[n]], at, true))]
+        compared.set(key, { sym, bound, cut: Math.min(...cuts), called: next([[CALLED]], at), ...inside })
         continue
       }
       const base = unwrap(this.narrowedType(key, sym, at) ?? part.type)
+      if (isSigned(base)) compared.set(key, { sym, bound, cut: next(part.names, at), called: Infinity, ...inside })
       if (base.kind !== 'primitive' || !isUnsignedName(base.name)) continue
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
       if (current !== null && current <= bound) continue
       const cut = next(part.names, at)
       if (cut <= at) continue
       if (steps.length > 0) this.partsNarrowed.add(sym)
-      types.set(key, { sym, type: primitive(base.name, bound), cut, frame: this.frame, deferDepth: this.deferDepth })
+      types.set(key, { sym, type: primitive(base.name, bound), cut, ...inside })
     }
   }
 
@@ -13254,6 +13279,10 @@ class CheckContext {
       const type = this.exprTypes.get(side)
       const limit = key === null ? null : this.limitOf(other, type)
       if (key === null || limit === null) return
+      if (this.frame) {
+        this.frame.compared ??= new Map()
+        this.frame.compared.set(key, (this.frame.compared.get(key) ?? new Set()).add(e))
+      }
       // Where the other side can only be 0, nothing is below it: the code
       // never runs, and a range has one value at least.
       const most = op === '<' && limit > 1n ? limit - 1n : limit
@@ -13266,16 +13295,16 @@ class CheckContext {
   }
 
   // What the bounds of a side of a comparison are kept by: the key of a
-  // variable or of a part of one (partOf), or the text of another field,
-  // which no comparison narrows but whose use may be told so (comparedHint).
-  // Null for any other expression.
+  // variable or of a part of one (partOf), or the text of another field or
+  // element, which no comparison narrows but whose use may be told so
+  // (comparedHint). Null for any other expression.
   private placeKey(side: AST.Expr): string | null {
     const e = ungrouped(side)
     if (e.kind === 'IdentExpr') return e.name
     const part = this.partOf(e)
     if (part) return part.key
-    if (e.kind !== 'MemberExpr' || (e.member.kind !== 'field' && e.member.kind !== 'deref' && e.member.kind !== 'index')) return null
-    return this.textOf(e)
+    const place = e.kind === 'IndexExpr' || (e.kind === 'MemberExpr' && e.member.kind !== 'type')
+    return place ? this.textOf(e) : null
   }
 
   // The number every value of an unsigned expression already checked is
@@ -13300,29 +13329,55 @@ class CheckContext {
 
   // Why the comparison before it did not make `expr`, a place that doesn't
   // narrow, the index or the value below `needed` that it would make a
-  // variable: the fix is a local (#641). Empty where there was none.
+  // variable: the fix is a local, made before the comparison (#641). Empty
+  // where there was none, or where the place may have been written since. The
+  // local is written out only where it is sure to fit (copyOf).
   private comparedHint(expr: AST.Expr, needed: bigint | undefined): string {
     const e = ungrouped(expr)
     const key = this.placeKey(e)
-    if (key === null || needed === undefined || this.partOf(e)) return ''
-    const sym = e.kind === 'IdentExpr' ? this.lookup(e.name) : undefined
-    const held = this.comparisons.some((m) => {
-      const c = m.get(key)
-      return c !== undefined && c.sym === sym && c.bound <= needed
-    })
-    if (!held) return ''
     const type = this.exprTypes.get(e)
+    const variable = this.partOf(e)
+    if (key === null || needed === undefined || (variable && !(type && isSigned(type)))) return ''
+    const sym = variable?.sym ?? this.lookup(keySteps(key)[0])
+    let found: Compared | undefined
+    for (const m of this.comparisons) {
+      const c = m.get(key)
+      if (c && c.sym === sym && c.bound <= needed && this.holdsAt(c, e.span.start)) found = c
+    }
+    if (!found) return ''
+    const text = this.textOf(e) ?? key
+    const shown = e.kind === 'IdentExpr' ? `'${text}'` : text
     const u = type && unwrap(type)
     if (type && !(u?.kind === 'primitive' && isUnsignedName(u.name))) {
-      return `: a comparison doesn't narrow ${sym ? `'${key}'` : key}, of type ${typeToString(type)}: only an unsigned number has a range`
+      const to = u?.kind === 'primitive' && isSigned(u) ? `u${u.name.slice(1)}` : null
+      const fix = to ? `: cast it to a ${to} before the comparison${this.copyOf(e, key, `${text} as ${to}`, found)}, and compare that with a ${to}` : ''
+      return `: a comparison doesn't narrow ${shown}, of type ${typeToString(type)}: only an unsigned number has a range${fix}`
     }
-    const why = sym ? `a comparison doesn't narrow '${key}', a global, since a call could change it`
-      : this.inMemory(e) ? `a comparison doesn't narrow ${key}, a field in memory, since a call or a write through a pointer could change it`
-      : `a comparison doesn't narrow ${key}, ${this.lookup(writtenPath(e as AST.LValue)?.[0] ?? '')?.kind === 'global' ? 'part of a global, since a call could change it' : 'which is no variable'}`
+    const why = e.kind === 'IdentExpr' ? `${shown}, a global, since a call could change it`
+      : this.inMemory(e) ? `${shown}, ${e.kind === 'IndexExpr' ? 'an element' : 'a field'} in memory, since a call or a write through a pointer could change it`
+      : `${shown}, ${this.lookup(writtenPath(e as AST.LValue)?.[0] ?? '')?.kind === 'global' ? 'part of a global, since a call could change it' : 'which is no variable'}`
+    return `: a comparison doesn't narrow ${why}: copy it to a local before the comparison${this.copyOf(e, key, text, found)}, and compare that`
+  }
+
+  // The let to write before the comparison of a place, in parentheses. Empty
+  // where it may not fit: where a call since may have changed the place, the
+  // function compares it elsewhere too, or a let has no place before the
+  // comparison (a while's, an elif's), or would read an element before what
+  // the && before it asks of the index. Its name is one the function has
+  // nowhere.
+  private copyOf(e: AST.Expr, key: string, value: string, { called, frame }: Compared): string {
+    const [compared, ...more] = frame?.compared?.get(key) ?? []
+    const first = compared && this.stated.get(compared)
+    const fits = first || (first === false && !value.includes('['))
+    if (!frame || !compared || more.length > 0 || !fits || called <= e.span.start || value.includes('\n')) return ''
+    let outer = frame
+    while (outer.parent) outer = outer.parent
+    const names = everyName(outer.owner)
+    const free = (name: string) => !names.has(name) && !this.lookup(name) && !BUILTIN_NAMES.has(name)
     const field = e.kind === 'MemberExpr' && e.member.kind === 'field' ? e.member.name : null
-    let local = [field, 'i', 'at', 'copy'].find((name) => name && !this.lookup(name)) ?? 'copy2'
-    for (let n = 3; this.lookup(local); n++) local = `copy${n}`
-    return `: ${why}: copy it to a local first (let ${local} = ${key}), and compare that`
+    let local = [field, 'i', 'at', 'copy'].find((name) => name && free(name)) ?? 'copy2'
+    for (let n = 3; !free(local); n++) local = `copy${n}`
+    return ` (let ${local} = ${value})`
   }
 
   // Bounds that hold after each of these conditions was false.
@@ -13701,7 +13756,9 @@ class CheckContext {
   // ranges at their entry instead.
   // A write is of a variable or of a part of it, as a path of names (t, .0),
   // and a part is written where it or anything it is a part of is.
-  private writes(region: unknown): (part: readonly string[][], at: number) => number {
+  // A write to memory is one of IN_MEMORY, and a call one of CALLED. With
+  // `within`, a write of a part of the part counts as well.
+  private writes(region: unknown): (part: readonly string[][], at: number, within?: boolean) => number {
     // `last`: where the last function of the region that writes it is declared
     interface Written { at: number[]; last: number; parts: Map<string, Written> }
     const written: Written = { at: [], last: -1, parts: new Map() }
@@ -13756,15 +13813,19 @@ class CheckContext {
       // is, for what its being false narrows after it
       if (n.kind === 'ReturnStmt' && n.when && n.value) walk(n.when, path => inside(path, n.span.start))
       for (const child of codeEntries(node)) walk(child, inside)
-      // A write through a pointer writes no variable. (A variable this
-      // region declares is not known yet: its write counts either way.)
+      // A write through a pointer writes no variable but memory. (A variable
+      // this region declares is not known yet: its write counts either way.)
       if (n.kind === 'AssignmentStmt') {
         const path = writtenPath(n.target)
         const sym = path && this.lookup(path[0])
         if (path && !(sym && (sym.kind === 'local' || sym.kind === 'param') && !assignsItsRoot(n.target, sym.type))) write(path, n.span.end)
+        const known = sym && (sym.kind === 'local' || sym.kind === 'param' || sym.kind === 'global') ? sym.type : null
+        if (n.target.kind !== 'IdentPattern' && n.target.kind !== 'TuplePattern' && targetRoot(n.target) !== n.target && !(known && assignsItsRoot(n.target, known))) write([IN_MEMORY], n.span.end)
       }
       if (n.kind === 'PatternAssign') for (const p of setPatternNames(n.pattern)) write([p.name], n.span.end)
       if (n.kind !== 'CallExpr') return
+      const callee = n.callee.kind === 'IdentExpr' ? n.callee.name : n.callee.kind === 'MemberExpr' && n.callee.member.kind === 'field' ? n.callee.member.name : ''
+      if (!/^[A-Z]/.test(callee) && (!BUILTIN_NAMES.has(callee) || this.lookup(callee))) write([CALLED], n.span.end)
       const call = (name: string) => {
         const local = locals.get(name)
         if (local) for (const path of local) write(path, n.span.end)
@@ -13787,17 +13848,22 @@ class CheckContext {
     }
     reverse(written)
     let decl = 0
-    return (part, at) => {
+    return (part, at, within) => {
       let cut = Infinity
       let last = -1
       let places = [written]
+      const meet = ({ at: list, last: declared }: Written) => {
+        last = Math.max(last, declared)
+        while (list.length && list[list.length - 1] < at) list.pop()
+        cut = Math.min(cut, list.at(-1) ?? Infinity)
+      }
       for (const names of part) {
         places = places.flatMap((place) => names.flatMap((name) => place.parts.get(name) ?? []))
-        for (const { at: list, last: declared } of places) {
-          last = Math.max(last, declared)
-          while (list.length && list[list.length - 1] < at) list.pop()
-          cut = Math.min(cut, list.at(-1) ?? Infinity)
-        }
+        places.forEach(meet)
+      }
+      while (within && places.length) {
+        places = places.flatMap((place) => [...place.parts.values()])
+        places.forEach(meet)
       }
       // A guard can occur between declarations. Only the functions still
       // ahead of it count, starting at the first of those.
@@ -16395,6 +16461,57 @@ function nestedDeclsIn(body: unknown): AST.FuncDecl[] {
     for (const child of codeEntries(node)) walk(child)
   }
   walk(body)
+  return found
+}
+
+// What a write to memory, and a call, are written as beside the variables
+// (CheckContext.writes): no names
+const IN_MEMORY = '*'
+const CALLED = '()'
+
+// The names a place's text has, but for its fields
+function namesInText(text: string): string[] {
+  return text.match(/(?<![.\w])[A-Za-z_]\w*/g) ?? []
+}
+
+// Every name in a function or a test, whatever it names but the x of p.x
+const NAMES = new WeakMap<object, Set<string>>()
+function everyName(owner: object): Set<string> {
+  const known = NAMES.get(owner)
+  if (known) return known
+  const names = new Set<string>()
+  const walk = (node: unknown): void => {
+    if (!node || typeof node !== 'object' || ArrayBuffer.isView(node)) return
+    for (const [key, value] of Object.entries(node)) {
+      if (typeof value === 'string' && (node as AST.MemberExpr['member']).kind !== 'field' && (key === 'name' || key === 'ident' || key === 'label')) names.add(value)
+      else walk(value)
+    }
+  }
+  walk(owner)
+  NAMES.set(owner, names)
+  return names
+}
+
+// The comparisons of a statement that a let before it can make the value of:
+// those of its assert, when or if, up to the first call or if in it, with
+// whether the comparison is the first thing the statement runs.
+function statedComparisons(stmt: AST.TestItem): [AST.Expr, boolean][] {
+  const value = stmt.kind === 'ExpressionStmt' ? stmt.expr : stmt.kind === 'LetStmt' || (stmt.kind === 'ReturnStmt' && !stmt.when) ? stmt.value : null
+  const condition = stmt.kind === 'AssertStmt' ? stmt.expr
+    : stmt.kind === 'ReturnStmt' || stmt.kind === 'BreakStmt' || stmt.kind === 'ContinueStmt' ? stmt.when
+    : null
+  const start = condition ?? (value?.kind === 'IfExpr' && !value.pattern ? value.condition : null)
+  const found: [AST.Expr, boolean][] = []
+  const runs = (node: unknown): boolean => Array.isArray(node) ? node.some(runs)
+    : !!node && typeof node === 'object' && (['CallExpr', 'IfExpr'].includes((node as AST.Expr).kind) || codeEntries(node).some(runs))
+  const walk = (expr: AST.Expr): boolean => {
+    const e = ungrouped(expr)
+    if (e.kind === 'UnaryExpr' && e.op === '!') return walk(e.operand)
+    if (e.kind === 'BinaryExpr' && (e.op === '&&' || e.op === '||')) return walk(e.left) && walk(e.right)
+    found.push([e, found.length === 0])
+    return !runs(e)
+  }
+  if (start) walk(start)
   return found
 }
 

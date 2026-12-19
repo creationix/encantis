@@ -5498,6 +5498,50 @@ describe('suggestions compile', () => {
     })
   }
 
+  // The operand is written out, wherever it starts (#655): `«` and `»` are
+  // around what the message says to write in another way, which the test does
+  const conversions: [string, string, string][] = [
+    ['a field', 'type S = (out: u32, n: u32)\ndata a: *[1]S = [(out: «-1:i32 as u32», n: 2)]', '(-1:i32) as u32'],
+    ['a later field', 'type S = (n: u32, out: u32)\nfunc f(x: u16) -> S => (n: 2, out: «x:u16 as u32»)', '((x):u16) as u32'],
+    ['a field of a constructor', 'type S = (out: u32, n: u32)\nfunc f(x: u16) -> S => S(out: «x as u8 as u32», n: 2)', '(x as u8) as u32'],
+    ['a field of an argument', 'type P = (v: u32, w: u32)\nfunc g(p: P) -> u32 => p.v\nfunc f(x: u16) -> u32 => g((v: «x:u16 as u32», w: 2))', '((x):u16) as u32'],
+    ['an argument', 'func g(a: u32, v: u32) -> u32 => v\nfunc f(x: u16) -> u32 => g(1, «x as u8 as u32»)', '(x as u8) as u32'],
+    ['an argument after a ( in a string', 'func g(a: []u8, v: u32) -> u32 => v\nfunc f(x: u16) -> u32 => g("(", «x as u8 as u32»)', '(x as u8) as u32'],
+    ['an element', 'func f(x: u16) -> [2]u32 => [«x:u16 as u32», 1]', '((x):u16) as u32'],
+    ['an element repeated', 'func f(x: u16) -> [2]u32 => [«x as u8 as u32»; 2]', '(x as u8) as u32'],
+    ['an element of data', 'data d = [1:u32, «-1:i32 as u32»]', '(-1:i32) as u32'],
+    ['a def', 'def d = «-1:i32 as u32»', '(-1:i32) as u32'],
+    ['a global', 'global g: u32 = «-1:i32 as u32»', '(-1:i32) as u32'],
+    ['a let', 'func f(x: u16) -> u32 {\n  let y: u32 = «x as u8 as u32»\n  return y\n}', '(x as u8) as u32'],
+    ['a result', 'func f() -> u32 {\n  return «-1:i32 as u32»\n}', '(-1:i32) as u32'],
+    ['a condition', 'func f(x: u16) -> u32 {\n  return 1 when «x as u8 as u32» > 3\n  return 2\n}', '(x as u8) as u32'],
+    ['a fallback', 'func f(xs: []u32, x: u16) -> u32 => xs[0] ?? «x as u8 as u32»', '(x as u8) as u32'],
+    ['an end of a range', 'func f(xs: [*]u8, x: u16) -> []u8 => xs[0..«x:u16 as u32»]', '((x):u16) as u32'],
+    ['nested parentheses', 'func f(x: u16) -> u32 => ((«x as u8 as u32» + 1) * 2)', '(x as u8) as u32'],
+    ['after an operator', 'func f(x: u32) -> u32 => x * «-1:i32 as u32»', '(-1:i32) as u32'],
+    ['a number with an exponent', 'func f() -> u32 => 1 + «5.0e+2:f64 to u32»', '(5.0e+2:f64) to u32'],
+    ['a negative number with a point', 'func f() -> i32 => «-1.5:f64 to i32»', '(-1.5:f64) to i32'],
+    ['what is subtracted', 'func f(x: u32) -> u32 => x -«1:i32 as u32»', '(1:i32) as u32'],
+    ['what is subtracted from a number', 'func f() -> u32 => 5 -«1:i32 as u32»', '(1:i32) as u32'],
+    ['a value in parentheses', 'func f(x: u16) -> u32 => «(x + 1) as u8 as u32»', '((x + 1) as u8) as u32'],
+    ['a part of a tuple', 'func f(x: u16) -> u32 => «(1:u8, x).1 as u8 as u32»', '((1:u8, x).1 as u8) as u32'],
+    ['a call', 'func f(x: u16) -> u32 => 1 + «min(x, 2) as u8 as u32»', '(min(x, 2) as u8) as u32'],
+    ['a sizeof', 'func f() -> u32 => «sizeof(u32) as u8 as u32»', '(sizeof(u32) as u8) as u32'],
+    ['an if', 'func f(x: u16) -> u32 => «if x > 1 { 1:u8 } else { 2 } as u16 as u32»', '(if x > 1 { 1:u8 } else { 2 } as u16) as u32'],
+    ['inside an if', 'func f(x: u16) -> u32 => if x > 1 { «x as u8 as u32» } else { 2 }', '(x as u8) as u32'],
+    ['a literal', "func f() -> u32 => «'(' as u8 as u32»", "('(' as u8) as u32"],
+    ['a statement after a call', 'func g() { }\nfunc f(x: u16) -> u32 {\n  g()\n  return «(x) as u8 as u32»\n}', '((x) as u8) as u32'],
+    ['three conversions', 'func f(x: u16) -> u32 => «x as u8 as u16 as u32»', '((x as u8) as u16) as u32'],
+    ['a generic type', 'export memory\nfunc Box(comptime T: type) -> type => *T\nfunc f(x: u64) -> Box(u8) => «x to u32 as Box(u8)»', '(x to u32) as Box(u8)'],
+    ['a pointer type first', 'func f(p: *[4]u8) -> u32 => «p as *[2]u8 as u32»', '(p as *[2]u8) as u32'],
+  ]
+  for (const [name, marked, write] of conversions) {
+    test(`one conversion: ${name}`, () => {
+      expect(messages(marked.replace(/[«»]/g, ''))[0]?.split('\n').at(-1)).toBe(`a value takes one conversion: write the first in parentheses, ${write}`)
+      expect(messages(marked.replace(/«.*»/, () => write))).toEqual([])
+    })
+  }
+
   test('a constant part first that would not fit is not suggested', () => {
     expect(messages('func f(x: u32#6) -> u8#10 => x + 200 - 10')).toEqual(['cannot assign u32 to u8#10'])
   })

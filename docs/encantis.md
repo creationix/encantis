@@ -1967,7 +1967,7 @@ cannot assign u32 to u32#8
 cannot assign u32 to u32#8
 ```
 
-Nothing else narrows: a signed variable, a field in memory (`p.at < 12`), a global or a part of one, a comparison with a value that has no range, and a `while` condition past the condition itself. A field in memory and a global aren't narrowed since a call, or a write through any pointer that reaches the field, could change them between the comparison and the use: copy one to a local first (`let i = row.n`) and compare that. An error at a use that the comparison would have proven of a variable says so. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
+Nothing else narrows: a signed variable, a field or an element in memory (`p.at < 12`, `ids[1] < 12`), a global or a part of one, a comparison with a value that has no range, and a `while` condition past the condition itself. What lies in memory and a global aren't narrowed since a call, or a write through any pointer that reaches it, could change them between the comparison and the use: copy one to a local before the comparison (`let i = row.n`) and compare that. A signed number may be negative: cast it before the comparison to the unsigned type of its width (`let i = s as u32` for an `i32`, `as u64` for an `i64`), which makes a negative one too large, and compare that with a number of that type. An error at a use that the comparison would have proven of a variable says so, up to a write that may be of the place, and writes out the `let` where it is sure to fit. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
 **How long it lasts.** A narrowing lasts from the comparison, or the `let`, up to the variable's first assignment after it, in the order the code runs, which is the order it is written but for `return v when c`, whose `c` runs before `v`. A variable is assigned where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in, and in the branches written after it. Four places end it earlier:
 
@@ -2100,6 +2100,14 @@ func f() -> u32 {
   assert total < 10              // a global
   return xs[total]
 }
+func g(ids: *[4]u32) -> u32 {
+  assert ids[1] < 10             // an element in memory
+  return xs[ids[1]]
+}
+func h(s: i32) -> u32 {
+  assert s < 10                  // a signed variable, which may be negative
+  return xs[s]
+}
 ```
 
 ```errors
@@ -2107,8 +2115,10 @@ writing to an element needs an index known to be in range
 writing to an element needs an index known to be in range
 writing to an element needs an index known to be in range
 writing to an element needs an index known to be in range
-a comparison doesn't narrow row.n, a field in memory, since a call or a write through a pointer could change it: copy it to a local first (let n = row.n), and compare that
-a comparison doesn't narrow 'total', a global, since a call could change it: copy it to a local first (let i = total), and compare that
+a comparison doesn't narrow row.n, a field in memory, since a call or a write through a pointer could change it: copy it to a local before the comparison (let n = row.n), and compare that
+a comparison doesn't narrow 'total', a global, since a call could change it: copy it to a local before the comparison (let i = total), and compare that
+a comparison doesn't narrow ids[1], an element in memory, since a call or a write through a pointer could change it: copy it to a local before the comparison (let i = ids[1]), and compare that
+a comparison doesn't narrow 's', of type i32: only an unsigned number has a range: cast it to a u32 before the comparison (let i = s as u32), and compare that with a u32
 ```
 
 An assignment in a later operand of the condition, in an earlier condition of the chain, or through a pattern counts as well:
@@ -4722,6 +4732,15 @@ func f(x: u16) -> u32 => x as u8 as u32
 
 ```errors
 a value takes one conversion: write the first in parentheses, (x as u8) as u32
+```
+
+```ents
+type S = (out: u32, n: u32)
+data a: *[1]S = [(out: -1:i32 as u32, n: 2)]
+```
+
+```errors
+a value takes one conversion: write the first in parentheses, (-1:i32) as u32
 ```
 
 <!-- spec:end -->
@@ -9222,7 +9241,7 @@ When the elements are optionals themselves (`[]?*T`), `if let` and `??` check th
 
 #### The `??` Operator
 
-`a ?? b` is the value of `a`, an optional, an index or a range, or a plain pointer or slice, when it has one, and `b` otherwise: a fallback for an optional pointer or slice that is none, or for an index or range out of bounds. `b` is evaluated only when it is needed. The result is the plain, non-optional type, and `b` has to be a value of it, its range aside: the result has the larger of the two bounds ([Ranged Integers](#ranged-integers)), so `bytes[i] ?? 255`, for a `bytes: []u32#16`, is a `u32#256`. For an optional pointer, `b` may be an integer constant, which is an address there as anywhere a pointer is wanted ([2.5](#25-pointer-types)): with `p: ?*u32`, `p ?? 64` is the address 64 when `p` is none.
+`a ?? b` is the value of `a`, an optional, an index or a range, or a plain pointer or slice, when it has one, and `b` otherwise: a fallback for an optional pointer or slice that is none, or for an index or range out of bounds. `b` is evaluated only when it is needed. The result is the plain, non-optional type, and `b` has to be a value of it, its range aside: the result has the larger of the two bounds ([Ranged Integers](#ranged-integers)), so `bytes[i] ?? 255`, for a `bytes: []u32#16`, is a `u32#256`. A number is no pointer there, as anywhere a pointer is wanted ([2.5](#25-pointer-types)): with `p: ?*u32`, `p ?? 64` is an error, and the address 64 is written `p ?? 64 as *u32`.
 
 `??` binds more loosely than every other operator, and its left side is a postfix expression: a name, a call, an index, a range, a member, or anything in parentheses. So `xs[i] ?? 0 + 1` is `xs[i] ?? (0 + 1)`, and an operator on the left needs parentheses: `(xs[i] ?? 0) == 0`. So does a prefix operator or a cast on the left: `&cells[i] ?? &spare[0]` is a syntax error, and `(&cells[i]) ?? &spare[0]` is the address of the element, or of `spare[0]` where `i` is out of range. It does not chain: `a ?? b ?? c` is a syntax error. To try one value after another, group to the right: in `a ?? (b ?? c)`, `b ?? c` is the fallback of `a`. Grouped to the left, `(a ?? b) ?? c` has nothing left to resolve, as `a ?? b` is not an optional: it is `a ?? b` where that is a pointer or a slice, and an error where it is an element of another type.
 
@@ -9234,6 +9253,7 @@ data primes = [2:u32, 3, 5, 7]
 
 func name(i: u32) -> []u8 => names[i] ?? "?"
 func read(p: ?*u32) -> u32 => (p ?? &0).*
+func at(p: ?*u32) -> *u32 => p ?? 64 as *u32        // the address 64 when p is none
 func missing(i: u32) -> bool => (primes[i] ?? 0) == 0
 func either(i: u32, j: u32) -> u32 => primes[i] ?? (primes[j] ?? 1)
 func rest(buf: []mut u8, i: u32) -> []mut u8 => buf[i..] ?? []
@@ -9245,6 +9265,7 @@ test "?? gives a fallback" {
   assert name(9).len == 1
   assert read(&primes[3]) == 7
   assert read(none) == 0
+  assert at(none) as u32 == 64
   assert missing(4) && !missing(0)
   assert either(9, 2) == 5
   assert either(9, 9) == 1
@@ -9257,6 +9278,7 @@ data primes = [2:u32, 3, 5, 7]
 
 func pick(i: u32, j: u32) -> u32 => (primes[i] ?? primes[j]) ?? 1
 func missing(i: u32) -> bool => primes[i] ?? 0 == 0   // primes[i] ?? (0 == 0)
+func at(p: ?*u32) -> *u32 => p ?? 64
 func rest(buf: []mut u8, i: u32) -> []mut u8 => buf[i..] ?? ""
 ```
 
@@ -9265,6 +9287,7 @@ runtime index on *[4]u32 requires 'if let' or '??' (no optional type for u32)
 ?? requires an optional expression or bounds-checked index
 cannot assign bool to u32
 cannot assign u32 to bool
+cannot assign int(64) to *u32: an address needs an explicit cast (64 as *u32)
 a literal is constant: write `[]` for an empty []mut u8
 ```
 

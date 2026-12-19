@@ -1,0 +1,209 @@
+// The code a message says to write has to be right: here programs with a
+// mistake are generated, what the message writes out is put in, and the
+// program has to compile and give what its author meant. A message that
+// can't be sure says the rule alone (#650, #655).
+import { describe, expect, spyOn, test } from 'bun:test'
+import { typecheck } from './checker'
+import { grammar } from './encantis-grammar'
+import { parse } from './parser'
+import { wasmOfSource } from './test-utils'
+
+function messages(source: string): string[] {
+  const parsed = parse(source)
+  if (!parsed.module || parsed.errors.length) return parsed.errors.map((e) => e.shortMessage)
+  return typecheck(parsed.module, { source }).errors.map((e) => e.message)
+}
+
+const EVERY = Number(process.env.EVERY ?? 7)
+
+interface Pair { name: string; fixed: string; meant: string; helper?: string }
+
+// Compiles each pair of functions, both of which take a u32 and give one, and
+// compares what they give for some numbers: a trap is a result as well
+async function same(prelude: string, pairs: Pair[]) {
+  for (let at = 0; at < pairs.length; at += 60) {
+    const some = pairs.slice(at, at + 60)
+    const source = prelude + some.map(({ fixed, meant, helper = '' }, i) => `${helper}export func fixed${i}(x: u32) -> u32 ${fixed}\nexport func meant${i}(x: u32) -> u32 ${meant}\n`).join('')
+    const errors = messages(source)
+    if (errors.length) {
+      // Which one it is
+      for (const { name, fixed, meant, helper = '' } of some) {
+        for (const code of [fixed, meant]) {
+          const wrong = messages(`${prelude}${helper}func one(x: u32) -> u32 ${code}`)
+          if (wrong.length) throw new Error(`${code}\n${wrong.join('\n')}\nfor ${name}`)
+        }
+      }
+      throw new Error(errors.join('\n'))
+    }
+    const { instance } = (await WebAssembly.instantiate(await wasmOfSource(source) as BufferSource)) as unknown as WebAssembly.WebAssemblyInstantiatedSource
+    const run = (name: string, x: number) => {
+      try {
+        return (instance.exports[name] as (x: number) => number)(x) >>> 0
+      } catch (e) {
+        return e instanceof WebAssembly.RuntimeError ? 'trap' : String(e)
+      }
+    }
+    const values = (name: string) => [0, 1, 3, 4, 9, 10, 12, 258, 70000].map((x) => run(name, x))
+    for (const [i, { name, fixed }] of some.entries()) expect({ name, fixed, values: values(`fixed${i}`) }).toEqual({ name, fixed, values: values(`meant${i}`) })
+  }
+}
+
+describe('a second conversion', () => {
+  const PRELUDE = `export memory
+type P = (n: u16, xs: [3]u16)
+type S = (out: u32, n: u32)
+data p = P(300, [7, 259, 9])
+data q = [300:u16, 2, 65535]
+data words = [1:u32, 2]
+func id(v: u16) -> u16 => v
+func pick(s: []u8, v: u32) -> u32 => s.len * 1000 + v
+func tick() { }
+`
+  // Each with its type
+  const operands: [string, string][] = [
+    ['y', 'u16'], ['(y)', 'u16'], ['(y + 1)', 'u16'], ['id(y)', 'u16'], ['y.id()', 'u16'], ['min(y, 300)', 'u16'], ['id((y - 1))', 'u16'],
+    ['p.n', 'u16'], ['p.xs[1]', 'u16'], ['q[2]', 'u16'], ['(&q[1]).*', 'u16'], ['(1:u16, y).1', 'u16'], ['[y, 5][0]', 'u16'],
+    ["'('", 'u16'], ['sizeof(P)', 'u32'], ['t.0.1', 'u16'], ['(n: y, m: 1:u16).n', 'u16'],
+    ['if y == 3 { y } else { 260:u16 }', 'u16'], ['if y != 3 || y > 9 { y + 1 } elif y + 1 > 2 { 5 } else { y }', 'u16'], ['if let v = q[y] { v } else { y }', 'u16'],
+    ['if y > 1 { if y > 4 { y } else { 1 } } else { y }', 'u16'],
+  ]
+  // Annotated, with the type
+  const annotated: [string, string][] = [['y', 'u16'], ['(y)', 'u16'], ['300', 'u16'], ['-5', 'i32'], ['q[0]', 'u16'], ['5.0e+2', 'f64'], ['25.5', 'f64'], ['-1', 'i8']]
+  const positions = [
+    '=> «»', '{\n  return «»\n}', '{\n  tick()\n  return «»\n}', '{\n  let r: u32 = «»\n  return r\n}', '{\n  let r: u32 = 0\n  r = «»\n  r += 1\n  return r\n}',
+    '{\n  assert «» > 2\n  return 1\n}', '{\n  tick()  assert «» > 2  return 1\n}', '{\n  return 1 when «» > 2\n  return 2\n}', '{\n  return «» when x > 2\n  return 2\n}',
+    '=> pick("(", «»)', '=> (a: 1:u32, b: «»).b', '=> S(n: «», out: 2).n', '=> S(2, «»).n', '=> [1, «»][1]', '=> [«»; 2][1]', '=> ([«», 1], 3).0[0]',
+    '=> 1 + «» * 2', '=> x - «»', '=> x *«»', '=> 7 ^ ~«»', '=> ((«» + 1) & 1023)', '=> words[x] ?? «»', '=> if «» > 2 { 5 } else { 6 }', '=> if x > 2 { «» } else { 6 }', '=> if x > 2 && «» < 9 { 1 } else { 6 }',
+    '{\n  let r: u32 = 0\n  for k in «» & 7 { r += k }\n  return r\n}', '{\n  let r = words[0]\n  do { r += «» }\n  return r\n}',
+  ]
+  const spaces = [' ', '\n    ', ' /* ( */ ', ' // )\n  ']
+
+  test('what is written out compiles, and is the conversion meant', async () => {
+    const firsts: { text: string; helper: string; from: string; to: string }[] = []
+    for (const [text, from] of operands) {
+      for (const [op, to] of from === 'u32' ? [['as', 'u16']] : [['as', 'u8'], ['to', 'i32'], ['as', 'i16']]) firsts.push({ text: `${text}§${op} ${to}`, helper: text, from, to })
+    }
+    for (const [text, type] of annotated) firsts.push({ text: `${text}:${type}`, helper: text, from: type, to: type })
+    const pairs: Pair[] = []
+    let n = 0
+    for (const first of firsts) {
+      const op = first.text.split('§')[1]?.split(' ')[0]
+      // One in seven, so that each operand meets many positions and
+      // spacings, and three conversions now and then (EVERY=1 takes all)
+      for (const at of positions) {
+        n++
+        if (n % EVERY !== 0) continue
+        // (after ( or , of a call or a tuple, y: names a field)
+        if (first.text === 'y:u16' && /^[^[]*[(,] ?«/.test(at)) continue
+        const space = spaces[n % spaces.length]
+        const last = first.to === 'f64' ? 'to' : 'as'
+        const third = n % 5 === 0 && first.to !== 'f64'
+        const wrong = `${first.text.replace('§', space)}${space}${third ? `as u16${space}` : ''}${last} u32`
+        const body = (code: string) => `{\n  let y0 = x & 0xffff\n  func body(y: u16, t: ((u16, u16), u32)) -> u32 ${at.replace('«»', () => code)}\n  return body(y0, ((2, y0), 3))\n}`
+        const source = `${PRELUDE}func f(x: u32) -> u32 ${body(wrong)}`
+        const said = messages(source)[0]
+        expect({ source, said }).toEqual({ source, said: expect.stringContaining('a value takes one conversion: write the first in parentheses') })
+        const write = said.split('in parentheses, ')[1]
+        // Not where it is long, or has a block over several lines
+        if (!write) {
+          expect({ source, sure: !(wrong.includes('{') && wrong.includes('\n')) && wrong.replace(/\/\*.*?\*\//g, '').length < 70 }).toEqual({ source, sure: false })
+          continue
+        }
+        const one = op ? `v ${op} ${first.to}` : 'v'
+        const step = third ? `((${one}) as u16) as u32` : `(${one}) ${last} u32`
+        const meant = `conv_${pairs.length}(${op || /[a-z]/.test(first.helper) ? first.helper : `${first.helper}:${first.from}`})`
+        pairs.push({ name: source, fixed: body(write), meant: body(meant), helper: `func conv_${pairs.length}(v: ${first.from}) -> u32 => ${step}\n` })
+      }
+    }
+    expect(pairs.length).toBeGreaterThan(200)
+    await same(PRELUDE, pairs)
+  }, 60_000)
+
+  test('the operand is read once, however long it is', () => {
+    const counts = ['.a', '[0]', '(1)', ' as u8', '.*'].flatMap((part) => [40, 400].map((times) => {
+      const match = spyOn(grammar, 'match')
+      try {
+        expect(messages(`func f(x: u32) -> u32 => x${part.repeat(times)} as u8 as u32`)[0]).toBe('a value takes one conversion: write the first in parentheses')
+        return match.mock.calls.length
+      } finally {
+        match.mockRestore()
+      }
+    }))
+    expect(Math.max(...counts)).toBeLessThanOrEqual(2)
+  })
+})
+
+describe('a place that a comparison does not narrow', () => {
+  const PRELUDE = `export memory
+type R = (n: u32, s: i32)
+data xs = mut [11:u32, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+data row = mut R(0, 0)
+data ids = mut [0:u32, 0, 0, 0]
+data sids = mut [0:i32, 0]
+global gu: u32 = 0
+global gi: i32 = 0
+global gr: R = (0, 0)
+func tick() { }
+`
+  const SETUP = `  let s = x as i32
+  let t = (x as i32, 1)
+  let k = x & 3
+  let p = &row.n
+  row = (x, x as i32)
+  ids[..] = [x, x, x, x]
+  sids[..] = [x as i32, x as i32]
+  gu = x
+  gi = x as i32
+  gr = (x, x as i32)
+`.replace('  row = (x, x as i32)\n', '  row.n = x\n  row.s = x as i32\n').replace('  ids[..] = [x, x, x, x]\n', '  for e in 4 { if let c = &ids[e] { c.* = x } }\n').replace('  sids[..] = [x as i32, x as i32]\n', '  sids[0] = x as i32\n  sids[1] = x as i32\n')
+  // A place, whether it is in memory, and whether it is signed
+  const places: [string, 'memory' | 'global' | 'local', boolean][] = [
+    ['s', 'local', true], ['t.0', 'local', true], ['gu', 'global', false], ['gi', 'global', true], ['gr.n', 'global', false], ['gr.s', 'global', true],
+    ['row.n', 'memory', false], ['row.s', 'memory', true], ['ids[1]', 'memory', false], ['ids[k]', 'memory', false], ['sids[1]', 'memory', true], ['p.*', 'memory', false],
+  ]
+  const comparisons = ['@ < 10', '10 > @', '!(@ >= 10)', '@ <= 9 && x < 9000', 'x < 9000 && @ < 10', '(@ < 10)']
+  // Where the comparison is (its statement from # on), and the use is
+  const forms: [string, boolean][] = [
+    ['#assert C\nB\nreturn U', true], ['#if C {\nB\nreturn U\n}\nreturn 5', true], ['#return 5 when !(C)\nB\nreturn U', true], ['#let r = if C { U } else { 5 }\nB\nreturn r', true],
+    ['tick()\n#if C { B\nreturn U } else { return 6 }', true], ['loop {\n#break when !(C)\nB\nreturn U\n}\nreturn 8', true],
+    ['if x == 99 { return 1 } elif C {\nB\nreturn U\n}\nreturn 5', false], ['if x < 90 && (if C { true } else { false }) { }\nassert C\nB\nreturn U', false],
+  ]
+  const betweens = ['', 'let i = 1', 'let at = 2\nlet copy = 3', 'tick()', 'W', 'xs[3] = 7']
+
+  test('the local compiles where it is written out, and gives what was meant', async () => {
+    const pairs: Pair[] = []
+    let n = 0
+    for (const [place, where, signed] of places) {
+      for (const comparison of comparisons) {
+        for (const [form, has] of forms) {
+          for (const between of betweens) {
+            // (one in seven: each place meets each form and comparison)
+            if (n++ % EVERY !== 0) continue
+            const typed = pairs.length % 5 === 0 && signed
+            const compared = (p: string, type: string) => comparison.replace('@', p).replace(/\b(10|9)\b/, typed ? `$1:${type}` : '$1')
+            const body = (c: string, use: string, before = '') => `{\n${SETUP}${form.replaceAll('C', () => c).replace('B', () => between.replace('W', `${place} = ${place} + 1`)).replace('U', () => use).replace('#', () => before)}\n}`
+            const source = body(compared(place, 'i32'), `xs[${place}]`)
+            const said = messages(`${PRELUDE}func f(x: u32) -> u32 ${source}`)
+            const hint = said.find((m) => m.includes("doesn't narrow")) ?? ''
+            // Another value since, or maybe so: nothing is said of it. (What
+            // comes after the use is written after it.)
+            const useFirst = form.indexOf('U') < form.indexOf('B')
+            const gone = !useFirst && (between === 'W' || (between.startsWith('xs') && where === 'memory'))
+            expect({ source, said, hint: hint !== '' }).toEqual({ source, said, hint: !gone })
+            const [, name, value] = /\(let (\w+) = (.*?)\), and compare/.exec(hint) ?? []
+            const unsure = !has || (between === 'tick()' && where !== 'local' && !useFirst) || (comparison.startsWith('x') && place.includes('['))
+            if (!gone) expect({ source, hint, written: name !== undefined }).toEqual({ source, hint, written: !unsure })
+            if (!name) continue
+            pairs.push({
+              name: source,
+              fixed: body(compared(name, 'u32'), `xs[${name}]`, `let ${name} = ${value}\n`),
+              meant: body(compared(place, 'i32'), `(xs[${place}${signed ? ' as u32' : ''}] ?? 77)`),
+            })
+          }
+        }
+      }
+    }
+    expect(pairs.length).toBeGreaterThan(200)
+    await same(PRELUDE, pairs)
+  }, 60_000)
+})
