@@ -438,7 +438,7 @@ export func clear() {
       expect(wasm.stdout.toString()).toBe('')
       expect(wasm.stderr.toString()).toContain('to program.wasm')
       expect(existsSync(join(dir, 'program.wasm'))).toBe(true)
-      expect(spawn('--help').stdout.toString()).toContain('(default: stdout; wasm writes <file>.wasm and lib the\n                  directory <file>-lib, both next to the source)')
+      expect(spawn('--help').stdout.toString()).toContain('(default: stdout; for a.ents, wasm writes a.wasm and lib\n                  the directory a-lib, both next to the source)')
     } finally {
       await rm(dir, { recursive: true })
     }
