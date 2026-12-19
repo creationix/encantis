@@ -3769,6 +3769,8 @@ class CheckContext {
       case 'CastExpr': {
         const from = typeOf(expr.expr)
         const to = typeOf(expr)
+        // none, cast to an optional, is that one's none: 0, and a length of 0
+        if (isOptional(to) && isNoneValue(expr)) return to.kind === 'slice' ? { kind: 'laid', at: () => NO_ADDRESS, len: 0n } : NO_ADDRESS
         if (to.kind !== 'pointer' && to.kind !== 'slice' && from.kind !== 'pointer') return undefined
         const value = this.addressOf(expr.expr)
         if (!value || to.kind === 'slice') return value
@@ -4855,10 +4857,8 @@ class CheckContext {
     if (inner && !this.isConstantInitializer(inner)) return false
     // A refused value has its error
     if (!inner && this.refusedValue(expr)) return true
-    // none is constants, 0s, also cast to an optional
-    let bare = expr
-    while (bare.kind === 'CastExpr') bare = ungrouped(bare.expr)
-    if (isNoneLiteral(bare)) return true
+    // none is constants, 0s
+    if (isNoneLiteral(expr)) return true
     const value = this.storedValue(expr)
     if (value) {
       this.constants.set(expr, value)
@@ -6952,15 +6952,16 @@ class CheckContext {
     }
     // An expression, its code written out `n` times; `part` when only part
     // of it is used (an object of a member or an index, what & takes the
-    // address of, where an assignment stores)
-    const value = (written: AST.Expr, n: number, part: boolean): void => {
+    // address of, where an assignment stores), and `held` when it is computed
+    // into the registers of a variable a let makes, which are counted there
+    const value = (written: AST.Expr, n: number, part: boolean, held = false): void => {
       // (x) and x: T are x
       let expr = ungrouped(written)
       while (expr.kind === 'AnnotationExpr') expr = ungrouped(expr.expr)
       if (expr.span.start >= span.start && expr.span.start < span.end) site = expr.span.start
       const type = this.exprTypes.get(expr)
       const own = () => {
-        if (!(part && isPlace(expr))) count(expr, Math.max(1, registers(type)), n)
+        if (!held && !(part && isPlace(expr))) count(expr, Math.max(1, registers(type)), n)
       }
       switch (expr.kind) {
         case 'BinaryExpr':
@@ -6979,7 +6980,7 @@ class CheckContext {
         case 'CallExpr': {
           const { call, callee } = this.compiledCall(expr)
           if (call.kind === 'TupleExpr') {
-            value(call, n, false)
+            value(call, n, false, held)
             return
           }
           own()
@@ -7020,7 +7021,7 @@ class CheckContext {
           // A literal is its elements.
           for (const e of expr.elements) {
             const v = argValue(e)
-            if (v) value(v, n, false)
+            if (v) value(v, n, false, held)
           }
           return
         case 'ArrayExpr':
@@ -7030,9 +7031,9 @@ class CheckContext {
             own()
             inMemory(expr, n)
           } else if (expr.kind === 'ArrayExpr') {
-            for (const e of expr.elements) value(e, n, false)
+            for (const e of expr.elements) value(e, n, false, held)
           } else {
-            value(expr.value, times(n, repeats(expr)), false)
+            value(expr.value, times(n, repeats(expr)), false, held)
           }
           return
         }
@@ -7072,7 +7073,7 @@ class CheckContext {
       stmts.forEach((stmt, i) => {
         switch (stmt.kind) {
           case 'LetStmt':
-            if (stmt.value) value(stmt.value, n, false)
+            if (stmt.value) value(stmt.value, n, false, true)
             return
           case 'PatternAssign':
             value(stmt.value, n, false)
@@ -12752,6 +12753,12 @@ class CheckContext {
         list.push({ type, site })
         operands.set(name, list)
       },
+      // (strings among one-byte numbers are their bytes: ["ab", "c"] is three)
+      length: (element: AST.Type, site?: AST.Expr): number | null => {
+        const literal = site && bareLiteral(site)
+        if ((literal?.kind !== 'ArrayExpr' && literal?.kind !== 'RepeatExpr') || mentions(element, [...typeParams, ...values])) return null
+        return laidOutElements(literal, owner.resolveType(element), (repeat) => this.repeatTimes(repeat))
+      },
     }
     const argTypes = new Map<AST.Field, ResolvedType>()
     // A generic type in a parameter's declared type is seen through: what
@@ -16391,7 +16398,12 @@ function matchType(
   bound: Map<string, ResolvedType>,
   expand?: ExpandTypeApply,
   expanding: readonly string[] = [],
-  collect?: { flow: FlowInfo; add(name: string, type: ResolvedType, site?: AST.Expr): void },
+  collect?: {
+    flow: FlowInfo
+    add(name: string, type: ResolvedType, site?: AST.Expr): void
+    // The elements a literal for elements of the type written lays out
+    length(element: AST.Type, site?: AST.Expr): number | null
+  },
   site?: AST.Expr,
 ): void {
   const u = unwrap(actual)
@@ -16424,7 +16436,7 @@ function matchType(
       // framed or packed array has no such length.
       const length = lengthName(pattern)
       if (length !== null && typeParams.includes(length) && !bound.has(length) && u.kind === 'array' && u.sizes?.length === 1 && typeof u.sizes[0] === 'number') {
-        bound.set(length, comptimeInt(BigInt(u.sizes[0])))
+        bound.set(length, comptimeInt(BigInt(collect?.length(pattern.element, site) ?? u.sizes[0])))
       }
       const element =
         u.kind === 'slice' || u.kind === 'array' ? u.element
@@ -17467,6 +17479,16 @@ export function isAddress(value: StoredValue): value is AddressValue {
 }
 
 type StoredNumber = NumericValue | AddressValue
+
+// The address of none
+const NO_ADDRESS: NumericValue = { kind: 'int', value: 0n }
+
+// Whether an expression is none, whatever it is cast to
+function isNoneValue(expr: AST.Expr): boolean {
+  let e = ungrouped(expr)
+  while (e.kind === 'CastExpr' || e.kind === 'AnnotationExpr') e = ungrouped(e.expr)
+  return isNoneLiteral(e)
+}
 
 function isStoredNumber(value: StoredValue): value is StoredNumber {
   return value.kind === 'int' || value.kind === 'float' || isAddress(value)
