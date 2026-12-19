@@ -46,6 +46,7 @@
 - A `data` with a pointer to one value written takes any value an element of that type does, and lays it out as that element: `data a: *[]u8 = "ab"`, which passed `check` and crashed `compile`, is a cell that holds the slice, and so are `[1]`, `&[1, 2]`, `"ab"[1..]` and other data, also for a `*?[]u8` and a `**[]u8`, and so is an `&` given for a `*[]u8`. `data w: *u32 = k + 1` and `data spot: *Color = Red` are accepted too (#661).
 - Fixed: `check` accepted an array given for a struct or an enum, or for a pointer to one, as an element of `data` (`data a: []Pt = [[1]]`), a tuple for an enum, a string for a `*[]u8` and `data a: *mut *Pt = mut (1, 2)`, and `compile` crashed. Each is refused, with the type it is given for (#661).
 - A refused value says nothing more where it meets others: `[[&(n + 0), &2], [&(3:i64), &4]]` has the one error of its first `&`, and no `cannot assign i64 to i32` (#669).
+- Values that join keep the larger of their bounds in more forms: in an index inside a literal laid out (`&[t16[max(k, 9)], 1]`), in each element of an array a `let` starts with (after `let a = [x & 15, b]`, `a[1]` is a `u32#256`), and in a named struct and its fallback (`rs[y] ?? (a: x, n: 1)`, where `a` of the struct is a `u32#16`) (#654).
 
 ## 0.8.1
 
