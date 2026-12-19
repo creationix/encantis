@@ -22,9 +22,10 @@ import {
   flatSuffixes,
 } from './types'
 import * as RT from './types'
-import { dataToWat, buildDataSection, buildProgramDataSection, literalLength, type DataRef, type DataSectionBuilder } from './data-pack'
+import { dataToWat, buildDataSection, buildProgramDataSection, laidOutElements, literalLength, type DataRef, type DataSectionBuilder } from './data-pack'
 import { wideCall, wideHelperName, wideHelpersFor, type WideBinaryOp } from './wide-int'
 import { f32Of, nanBitsAt } from './utils'
+import { MARK_START, type Marks, putMark } from './marks'
 
 // === Context ===
 
@@ -262,9 +263,26 @@ function typeToWasmSingle(t: ResolvedType): string {
   return types[0]
 }
 
+// === Source Marks ===
+
+// Where marks of the source go, in the second run a source map takes
+// (marks.ts); null in any other, whose text has none.
+let marks: Marks | null = null
+
+// The WAT of an expression, marked as it; or, given a statement, a condition
+// or a declaration, as that (`whole`), which every instruction in it without
+// a mark of its own then belongs to.
+function marked(wat: string, node: Parameters<Marks['of']>[0], whole = true): string {
+  return marks && wat ? putMark(wat, marks.of(node, whole, scratchId), whole) : wat
+}
+
 // === Expression Codegen ===
 
 export function exprToWat(expr: AST.Expr, ctx: CodegenContext): string {
+  return marked(exprWithoutMark(expr, ctx), expr, false)
+}
+
+function exprWithoutMark(expr: AST.Expr, ctx: CodegenContext): string {
   // A `mut` literal laid out where a pointer is wanted is its cell's
   // address, its value stored there first where part of it is only known
   // when the program runs, as for `&` of a literal.
@@ -977,11 +995,15 @@ function checkNesting(wat: string, what: string, offset: number): void {
 
 // Codegen of the module at `path`, which a NestingLimitError says it is in.
 function inModule<T>(path: string, write: () => T): T {
+  const outer = marks?.path
+  if (marks) marks.path = path
   try {
     return write()
   } catch (e) {
     if (e instanceof BuildError && e.path === undefined) e.path = path
     throw e
+  } finally {
+    if (marks && outer !== undefined) marks.path = outer
   }
 }
 
@@ -1101,6 +1123,7 @@ const writesMemory = (wat: string) => /\((?:call|call_indirect|memory\.(?:copy|f
 function setsLocalOf(wat: string, address: string): boolean {
   for (const [, name] of address.matchAll(/\(local\.get (\$[\w-]+)\)/g)) {
     if (wat.includes(`(local.set ${name} `) || wat.includes(`(local.set ${name})`) || wat.includes(`(local.tee ${name} `)) return true
+    if (marks && wat.includes(`(local.set ${name}${MARK_START}`)) return true
   }
   return false
 }
@@ -1867,8 +1890,13 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
       // A place in memory is its address (the operand is addressed, so its
       // code is that address), and a string literal is its own: the checker
       // refuses & before any other pointer.
+      // (A literal that fills a cell of an address has the cell's address,
+      // not its own: `&"ab"` for a *[]u8.)
       const innerType = lookupExprType(expr.operand, ctx)
-      if (innerType && (innerType.kind === 'pointer' || innerType.kind === 'slice')) {
+      const cell = lookupExprType(expr, ctx)
+      const held = cell?.kind === 'pointer' ? unwrap(cell.pointee).kind : null
+      const filled = !ctx.addressed.has(expr.operand) && (held === 'pointer' || held === 'slice')
+      if (innerType && (innerType.kind === 'pointer' || innerType.kind === 'slice') && !filled) {
         return operand()
       }
       // Anonymous data allocation: look up data section ref
@@ -1878,7 +1906,6 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
       // A tuple with a value only known when the program runs: its cell is
       // given its values there, computed in the order they are written (an
       // array's are stored by arrayToWat).
-      const cell = lookupExprType(expr, ctx)
       if (ref && cell?.kind === 'pointer' && innerExpr.kind !== 'ArrayExpr' && innerExpr.kind !== 'RepeatExpr' &&
           isRuntimeExpr(innerExpr, ctx)) {
         const stores = cellStores(innerExpr, cell.pointee, ref.ptr, ctx) ?? storeToMemory(cell.pointee, `(i32.const ${ref.ptr})`, operand(), ctx)
@@ -2430,7 +2457,7 @@ function inlineCallToWat(expr: AST.CallExpr, target: InlineTarget, ctx: CodegenC
 
 // The label of the block an inline function's body put in at a call is, as
 // one expression, where no return leaves it (inlineCallToWat)
-const SPLICE = '$__splice'
+export const SPLICE = '$__splice'
 
 // A function's WAT without the blocks of calls put in that no branch leaves:
 // a block's instructions are what it is, side by side, so the function is
@@ -3786,8 +3813,11 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
 }
 
 function ifArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResult: boolean): Arm {
-  if (arm.pattern) return ifLetArm(arm, ctx, hasResult)
-  const test = exprToWat(arm.condition, ctx)
+  if (arm.pattern) {
+    const { setup, test, body } = ifLetArm(arm, ctx, hasResult)
+    return { setup: marked(setup, arm.condition), test: test && marked(test, arm.condition), body }
+  }
+  const test = marked(exprToWat(arm.condition, ctx), arm.condition)
   return { setup: '', test, body: bodyToWat(arm.thenBranch, ctx, hasResult) }
 }
 
@@ -3951,7 +3981,7 @@ function extendToI64(wat: string, signed: boolean): string {
     const n = BigInt(constant[1])
     return `(i64.const ${signed ? BigInt.asIntN(32, n) : BigInt.asUintN(32, n)})`
   }
-  const count = /^\(i32\.wrap_i64 (\(i64\.(?:clz|ctz|popcnt) [\s\S]*\))\)$/.exec(wat)
+  const count = /^\(i32\.wrap_i64 (\(i64\.(?:clz|ctz|popcnt) [\s\S]*\))\s*\)$/.exec(wat)
   if (count && isSingleExpr(count[1])) return count[1]
   // A load is widened as it loads: an unsigned narrow one, which is not
   // negative, either way, a signed one where its sign is extended, and a
@@ -3964,7 +3994,7 @@ function extendToI64(wat: string, signed: boolean): string {
 // The one operand of `(op X)`, or the two of `(op X Y)`, where `wat` is that.
 function operandsOf(wat: string, op: string, n: number): string[] | null {
   if (!wat.startsWith(`(${op} `) || !isSingleExpr(wat)) return null
-  return trySplitMultiValue(wat.slice(op.length + 2, -1), n)
+  return trySplitMultiValue(wat.slice(op.length + 2, -1).trimEnd(), n)
 }
 
 // A narrow store takes the low bits of its value: what changes only the bits
@@ -4138,22 +4168,6 @@ function emitRuntimeSlots(expr: AST.ArrayExpr | AST.RepeatExpr, ref: { ptr: numb
   return parts.length > 0 ? parts.join('\n') + '\n' : ''
 }
 
-// The elements a part of a literal lays out: among numbers a string or an
-// array in it is spread into its elements, as the packer lays them out
-// (["abc", x] for a *[4]u8 has x at 3, [[1, 2], x] for a []u8 at 2), and
-// anything else is one.
-function slotsOf(elem: AST.Expr, elemType: ResolvedType, ctx: CodegenContext, top = true): number {
-  const size = byteSize(elemType) ?? 0
-  const spread = unwrap(elemType).kind === 'primitive' && size > 0
-  let e = ungroup(elem)
-  while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
-  if (!top && !spread) return 1
-  if (e.kind === 'LiteralExpr' && e.value.kind === 'string') return e.value.bytes.length / size
-  if (e.kind === 'ArrayExpr') return e.elements.reduce((sum, x) => sum + slotsOf(x, elemType, ctx, false), 0)
-  if (e.kind === 'RepeatExpr') return (repeatCount(e, ctx) ?? 0) * slotsOf(e.value, elemType, ctx, false)
-  return 1
-}
-
 // What one element of an array literal is: a row of [NxM]T is a [M]T, which
 // lies in place.
 // The names a block's end has put back, and the prefixes claimLocals has
@@ -4180,21 +4194,13 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
     const row = u.kind === 'array' && u.sizes !== null && u.sizes.every((s) => typeof s === 'number')
     return row && (inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr') ? inner : null
   }
-  // Among numbers an array inside the literal is spread into its elements
-  // (a slice's [[1, x], 3] is [1, x, 3]): its values are stored where they
-  // are laid out.
-  const spread = (elem: AST.Expr): AST.ArrayExpr | AST.RepeatExpr | null => {
-    let inner = ungroup(elem)
-    while (inner.kind === 'AnnotationExpr') inner = ungroup(inner.expr)
-    return u.kind === 'primitive' && (inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr') ? inner : null
-  }
   // A repeat literal has its value in every slot, computed once per slot as
   // it is for a repeat that is a value. One with nothing to store has no slot
   // to visit, however many it has.
   // (a row in place has something to store where a value in it is known
   // only at run time, at any depth)
   const stored = (e: AST.Expr): boolean => {
-    const inner = spread(e) ?? inPlace(e)
+    const inner = inPlace(e)
     if (!inner) return isRuntimeExpr(e, ctx)
     // (a repeat of none has nothing to store, whatever it would repeat)
     return inner.kind === 'ArrayExpr' ? inner.elements.some(stored) : (repeatCount(inner, ctx) ?? 0) > 0 && stored(inner.value)
@@ -4203,26 +4209,22 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
   const elements = expr.kind === 'ArrayExpr' ? expr.elements
     : Array<AST.Expr>(repeatCount(expr, ctx) ?? 0).fill(expr.value)
   // Where each element starts: after the elements the ones before it lay
-  // out, a string's bytes or a spread array's elements
+  // out, a string's bytes among them
+  const slots = (elem: AST.Expr) => laidOutElements({ kind: 'ArrayExpr', elements: [elem], span: elem.span }, elemType, () => null) as number
   const starts: number[] = []
   let next = 0
   if (expr.kind === 'ArrayExpr') {
     for (const elem of expr.elements) {
       starts.push(next)
-      next += slotsOf(elem, elemType, ctx, false)
+      next += slots(elem)
     }
   }
-  const each = expr.kind === 'RepeatExpr' ? slotsOf(expr.value, elemType, ctx, false) : 0
+  const each = expr.kind === 'RepeatExpr' ? slots(expr.value) : 0
   // A repeat's value runs once per slot
   if (expr.kind === 'RepeatExpr') repeatedly(ctx, () => elements.forEach(storeSlot))
   else elements.forEach(storeSlot)
   function storeSlot(elem: AST.Expr, i: number): void {
     const at = base + (expr.kind === 'ArrayExpr' ? starts[i] : i * each) * elemSize
-    const inner = spread(elem)
-    if (inner) {
-      runtimeStores(inner, elemType, at, ctx, parts)
-      return
-    }
     const row = inPlace(elem)
     if (row && u.kind === 'array') {
       runtimeStores(row, packedRow(u), at, ctx, parts)
@@ -4489,7 +4491,7 @@ function deferredToWat(ctx: CodegenContext, count: number): string {
   const frames = ctx.deferFrames ?? []
   const out: string[] = []
   for (let f = frames.length - 1; f >= Math.max(0, frames.length - count); f--) {
-    for (let d = frames[f].defers.length - 1; d >= 0; d--) out.push(discardedExprToWat(frames[f].defers[d], ctx))
+    for (let d = frames[f].defers.length - 1; d >= 0; d--) out.push(marked(discardedExprToWat(frames[f].defers[d], ctx), frames[f].defers[d]))
   }
   return out.join('\n')
 }
@@ -4594,7 +4596,7 @@ function effectsOf(value: string): string {
   if (isDroppable(value)) return ''
   const operator = /^\((?:select|[if](?:32|64)\.(?!store)\w+) (?=\()/.exec(value)
   if (operator && isSingleExpr(value) && TRAPS.exec(value)?.index !== 0) {
-    const rest = value.slice(operator[0].length, -1)
+    const rest = value.slice(operator[0].length, -1).trimEnd()
     const operands = trySplitMultiValue(rest, 3) ?? trySplitMultiValue(rest, 2) ?? (isSingleExpr(rest) && oneValue(rest) ? [rest] : null)
     if (operands) return operands.map(effectsOf).filter(Boolean).join('\n')
   }
@@ -4797,7 +4799,7 @@ function repeatedly<T>(ctx: CodegenContext, emit: () => T): T {
 
 function whileToWat(stmt: AST.WhileStmt, ctx: CodegenContext): string {
   // The condition runs on every pass, as the body does
-  const cond = repeatedly(ctx, () => exprToWat(stmt.condition, ctx))
+  const cond = marked(repeatedly(ctx, () => exprToWat(stmt.condition, ctx)), stmt.condition)
   const body = bodyToWat(stmt.body, ctx)
 
   return `(block $break
@@ -5153,7 +5155,7 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
   try {
     // Where nothing takes an arrow body's value, as in a loop, it is dropped.
     if (body.kind === 'ArrowBody') {
-      return valueContext ? exprToWat(body.expr, ctx) : discardedExprToWat(body.expr, ctx)
+      return marked(valueContext ? exprToWat(body.expr, ctx) : discardedExprToWat(body.expr, ctx), body.expr)
     }
     // A terminating prefix has no tail value, even with more source
     // statements after it. Mark that stack polymorphism for wasm as well.
@@ -5167,7 +5169,7 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
         const wat = stmtToWat(s, c)
         const sets = (name: string) => setsLocalOf(wat, `(local.get ${name})`)
         for (const name of [...bounded.keys()]) if (sets(name)) bounded.delete(name)
-        return wat
+        return marked(wat, s)
       } finally {
         c.facts = outer
       }
@@ -5186,7 +5188,7 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     const init = body.stmts.slice(0, -1).map((s) => written(s, ctx))
     const last = body.stmts[body.stmts.length - 1]
     if (last.kind === 'ExpressionStmt') {
-      init.push(exprToWat(last.expr, ctx))
+      init.push(marked(exprToWat(last.expr, ctx), last))
     } else {
       init.push(written(last, ctx))
     }
@@ -5221,11 +5223,15 @@ export function funcToWat(
   // Code nested deeper than MAX_NESTED_DEPTH, as chains of tests in loops
   // or in one another's arms can be, is written again with each chain in the
   // form that nests less: the depth that counts is the function's.
-  let wat = unsplice(write(false))
-  if (controlDepth(wat) > MAX_NESTED_DEPTH || nestingOf(wat) > MAX_NESTING) wat = unsplice(write(true))
+  const written = write(false)
+  let wat = unsplice(written)
+  const shallow = controlDepth(wat) > MAX_NESTED_DEPTH || nestingOf(wat) > MAX_NESTING ? write(true) : null
+  if (shallow !== null) wat = unsplice(shallow)
   const name = checkResult.funcNames.get(decl) ?? decl.ident ?? 'anonymous'
   checkNesting(wat, `function '${name}'`, scratchId(decl.span.start))
-  return wat
+  // (marks.ts reads past the blocks of calls put in, whose marks hold for
+  // what is in them)
+  return marks ? marked(shallow ?? written, decl) : wat
 }
 
 function funcToWatOnce(
@@ -6028,6 +6034,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, op
   }
   hostEntered = new WeakSet()
   checkHost = !!options?.checkHost
+  marks = null
   for (const decl of module.decls) if (decl.kind === 'ExportDecl' && decl.item.kind === 'FuncDecl') hostEntered.add(decl.item)
   // The inline functions this build puts in somewhere: the others are
   // nothing, and lay out no data (3.5)
@@ -6576,7 +6583,7 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
 
     const funcName = watName ?? ctx.nameMap.get(name) ?? name
     const wrapper = wrappers && !isSourceImport(moduleName) && sym?.kind === 'func' ? hostWrapper(funcName, sym.type.params.map((p) => p.type), sym.type.returns.map((r) => r.type)) : null
-    if (wrapper) wrappers?.push(wrapper.wat)
+    if (wrapper) wrappers?.push(marked(wrapper.wat, item))
     const ranges = !isSourceImport(moduleName) && sym?.kind === 'func' ? funcRanges('import', sym.type) : []
     if (sym?.kind === 'func' && ranges.length > 0) hosts?.push({ dir: 'import', module: moduleName, name: item.name, kind: 'func', ...wasmSignature(sym.type), globals: [], ranges })
     return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${wrapper?.inner ?? funcName} ${paramsStr} ${resultsStr}))${rangesNote(ranges)}`
@@ -6957,8 +6964,10 @@ export function programToWat(
   entryPath: string,
   // hosts: filled with the exports and host imports that have ranges in
   // them, for what describes the interface (encantis lib); checkHost: check
-  // that every value from the host is of its type (--check-host)
-  options?: { includeTests?: boolean; testFiles?: string[]; hosts?: HostItem[]; checkHost?: boolean },
+  // that every value from the host is of its type (--check-host); marks:
+  // filled with the places in the source the WAT's marks stand for, for a
+  // text only marks.ts reads
+  options?: { includeTests?: boolean; testFiles?: string[]; hosts?: HostItem[]; checkHost?: boolean; marks?: Marks },
 ): string {
   // The modules whose tests are built: only their test blocks' imports are
   // part of the program.
@@ -6985,6 +6994,7 @@ export function programToWat(
   const perModuleExports = new Map<string, Map<string, string>>()
   hostEntered = new WeakSet()
   checkHost = !!options?.checkHost
+  marks = options?.marks ?? null
   // Each module's prefix, empty for the entry's
   const prefixes = new Map<string, string>()
   for (const [path, loaded] of modules) {
@@ -7211,7 +7221,7 @@ export function programToWat(
     for (const decl of loaded.module.decls) {
       if (decl.kind === 'ImportDecl' && !isSourceImport(decl.module)) {
         for (const item of decl.items) {
-          parts.push(importItemToWat(decl.module, item, ctx, unnamedImportName(item, result.funcNames, prefixes.get(path) ?? ''), hostWrappers, options?.hosts))
+          parts.push(inModule(path, () => importItemToWat(decl.module, item, ctx, unnamedImportName(item, result.funcNames, prefixes.get(path) ?? ''), hostWrappers, options?.hosts)))
         }
       }
     }
@@ -7332,6 +7342,10 @@ export function programToWat(
 
   if (!hasMemory && needsMemory(parts)) parts.splice(memoryAt, 0, memoryDeclWat(memDecl, dataSection.totalSize))
   parts.push(')')
+  if (marks) {
+    marks = null
+    return parts.join('\n')
+  }
   const wat = tidyRawWat(parts.join('\n'))
   if (options?.includeTests) {
     return wat // caller uses testExports from the return

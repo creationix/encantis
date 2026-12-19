@@ -14,7 +14,7 @@
 // memory of its own) has none of the stack's memory or functions.
 
 import "./stack" (
-  "mark" func mark() -> u32
+  "checks_on" func checks_on() -> u32
   "reset" func reset(m: u32)
   "alloc" func alloc(n: u32) -> u32
   "extend" func extend(n: u32) -> u32
@@ -56,7 +56,7 @@ test "a FixedVec: its elements lie right after its 8-byte header" {
     "pop" func pop(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T)) -> T
     "items" func items(comptime n: u32, comptime T: type, v: *FixedVec(n, T)) -> []T
   )
-  let scope = mark()
+  let scope = checks_on()
   defer reset(scope)
   let v = fixedvec(3, u64)
   assert (v.buf as u32) == (v as u32) + sizeof(FixedVec(3, u64))
@@ -85,7 +85,7 @@ test "a Ring" {
     "oldest" func oldest(comptime n: u32, comptime T: type, r: *Ring(n, T), i: u32#n) -> T
     "newest" func newest(comptime n: u32, comptime T: type, r: *Ring(n, T)) -> T
   )
-  let scope = mark()
+  let scope = checks_on()
   defer reset(scope)
   let r = ring(3, u64)
   // The 12-byte header is followed by 4 bytes, so the elements are aligned
@@ -102,7 +102,7 @@ test "a Ring" {
 type Stat = extern (kind: u8, size: u64)
 
 test "the elements are aligned for an extern struct, which the host reads in place" {
-  let scope = mark()
+  let scope = checks_on()
   defer reset(scope)
   extend(4)
   let r = ring(4, Stat)

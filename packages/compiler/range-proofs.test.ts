@@ -46,6 +46,25 @@ function same(copy: string, ...before: string[]): boolean {
 }
 
 describe('two compared variables prove the range between them (#657)', () => {
+  test('a let of a tuple or of a generic\'s result says how to hold a range that may be none', () => {
+    const start = `func gen(comptime T: type, v: T) -> T => v\nexport func f(${PARAMS}) {\nassert a <= b && b <= 16\n`
+    expect(errs(`${start}let tup = (row[a..b], 1:u32)\ntup.0 = row[c..b]\n}`)).toEqual([expect.stringContaining("'tup.0' is a []mut u8, the type of what its let gives it, which is always there: for one that may be none, write let tup: (?[]mut u8, u32) = ...")])
+    expect(errs(`${start}let g = gen(row[a..b])\ng = row[c..b]\n}`)).toEqual([expect.stringContaining('write let g: ?[]mut u8 = ...')])
+    // and what it says to write compiles
+    expect(errs(`${start}let tup: (?[]mut u8, u32) = (row[a..b], 1:u32)\ntup.0 = row[c..b]\nlet g: ?[]mut u8 = gen(row[a..b])\ng = row[c..b]\n}`)).toEqual([])
+  })
+
+  test('a range refused since a bound was assigned says which, and where', () => {
+    const said = (...lines: string[]) => errs(`export func f(${PARAMS}) -> []mut u8 {\n${lines.join('\n')}\n}`)
+    const first = PRELUDE.split('\n').length + 1
+    expect(said('assert a <= b && b <= 16', 'a += 1', 'return row[a..b]')).toEqual([expect.stringContaining(`'a' and 'b' were compared, but 'a' is assigned on line ${first + 1}: compare them again before this range`)])
+    expect(said('assert b <= s.len', 's.len = 2', 'return s[b..]')).toEqual([expect.stringContaining(`'b' and 's.len' were compared, but 's.len' is assigned on line ${first + 1}`)])
+    expect(said('assert a <= b && b <= 16', 'loop { return row[a..b] when c > 1  b += c }', 'return row')).toEqual([expect.stringContaining(`the loop on line ${first + 1} assigns 'b'`)])
+    // nothing of a comparison that was never made, or holds
+    expect(said('assert a <= b', 'return row[a..b]')[0]).not.toContain('compared')
+    expect(said('a += 1', 'return row[a..b]')[0]).not.toContain('compared')
+  })
+
   test('on an array, with the end in its range', () => {
     for (const c of ['a <= b && b <= row.len', 'a < b && b <= 16', 'b >= a && 16 >= b', 'b > a && b < 5', '!(a > b) && b <= 16', '!(a > b || b > 16)', 'a == b && b <= 16', 'b <= 16 && a <= b']) {
       expect([c, proves('row[a..b]', `assert ${c}`)]).toEqual([c, true])
@@ -253,6 +272,13 @@ export func passed(at: u32) -> u32 {
     const bytes = await (await wasmOfFiles(ALIASED)).bytes
     return (await WebAssembly.instantiate(new WebAssembly.Module(bytes as BufferSource), {})).exports as Record<string, (at: number) => number>
   }
+  test('a comparison with a global proves nothing, under either name', async () => {
+    const main = (compared: string, used: string) => ALIASED['/main.ents'].replace(/data a =[^]*/, `data a = mut [0:u8; 32]\nexport func f(x: u32) -> u32 {\n  assert x <= ${compared} && ${compared} <= 16\n  m = 40\n  return a[x..${used}].len\n}`)
+    for (const [compared, used] of [['n', 'n'], ['m', 'm'], ['n', 'm']]) {
+      const { errors } = await wasmOfFiles({ ...ALIASED, '/main.ents': main(compared, used) })
+      expect(errors.map((e) => e.message)).toEqual([expect.stringContaining('cannot use .len on ?[]mut u8')])
+    }
+  })
   for (const name of ['between', 'inlined', 'called', 'inside', 'slice']) {
     test(`a global written under its other name: ${name}`, async () => {
       const e = await aliased()
@@ -300,6 +326,17 @@ describe('a count that is the length of a slice has its bytes in memory (#642)',
     for (const code of ['d[..n] = 0', 'd[..n] = q[..n]', 'd[at..n] = 0', 'w[..s.len] = 0', 'd[..s.len + 1] = 0', 'd[..s.len - n] = 0', 'let k = s.len\nk += n\nd[..k] = 0']) {
       expect([code, tests(code)]).toEqual([code, 1])
     }
+  })
+
+  // A fill with a value that is no one byte is a loop, up to the end of
+  // memory, or, where that is 2^32, through address 0 (reference 9.4)
+  test('a looped fill of an impossible length writes to the end of memory, and traps there', async () => {
+    const source = (pages: number) => `export memory ${pages}\nexport func sevens(p: u32, n: u32) { let s: []mut u32 = (p as [*]mut u32, n)  s[..] = 7 }`
+    const start = async (pages: number) => (await WebAssembly.instantiate(new WebAssembly.Module((await wasmOfSource(source(pages))) as BufferSource), {})).exports as unknown as { memory: WebAssembly.Memory; sevens(p: number, n: number): void }
+    const small = await start(2)
+    expect(() => small.sevens(1024, 2 ** 30 + 1)).toThrow()
+    const words = new Uint32Array(small.memory.buffer)
+    expect([words[255], words[256], words[32767], words.filter((w) => w === 7).length]).toEqual([0, 7, 7, 130048 / 4])
   })
 
   // A length the program states too large wraps its bytes: what is moved is
@@ -444,7 +481,7 @@ describe('every range and length proven in a random program holds when it runs',
       const array = random() < 0.4
       const o = array ? 'arr' : 's'
       const len = array ? pick(['arr.len', '8']) : 's.len'
-      const VARS = [...scope, 'w', 's.len']
+      const VARS = [...scope, 'w', 's.len', 'g', 'g2']
       const [x, y] = [pick(VARS), pick(VARS)]
       const form = array ? 0 : below(4)
       const le = (l: string, h: string) => pick([`${l} <= ${h}`, `${h} >= ${l}`, `${l} < ${h}`, `!(${l} > ${h})`, `${h} > ${l}`])
