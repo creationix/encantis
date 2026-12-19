@@ -616,6 +616,17 @@ export func b(h: u64, x: u64) -> u64 => ${fold(40)}`
   })
 })
 
+describe('the length of a literal with strings among bytes (#416)', () => {
+  test('is the bytes laid out', async () => {
+    const size = 'func size(comptime n: u32, xs: *[n]u8) -> u32 => n\n'
+    for (const [literal, n] of [['&["ab"; 2]', 4], ['&["ab", "ab"]', 4], ['&["abc", "d"]', 4], ['&["ab"]', 2], ['&[1:u8, 2, 3]', 3], ['&[7:u8; 5]', 5], ['"abc"', 3]] as const) {
+      expect(await runTestsOfSource(`${size}test "n" { assert size(${literal}) == ${n} }`)).toEqual({ ran: ['n'], failed: [] })
+    }
+    // Among wider elements each element written is one
+    expect(await runTestsOfSource('func count(comptime n: u32, comptime T: type, xs: *[n]T) -> u32 => n\ntest "n" { assert count(&["ab"; 3]) == 3 && count(&["ab", "c"]) == 2 }')).toEqual({ ran: ['n'], failed: [] })
+  })
+})
+
 describe('instances', () => {
   test('explicit and inferred calls that arrive at the same arguments share one', () => {
     const source = `${MAX}export func a(x: u32, y: u32) -> u32 => max(x, y)

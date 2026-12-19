@@ -9675,7 +9675,7 @@ class CheckContext {
     const bare = text?.replace(/^mut /, '')
     if (!bare) return null
     // Only data declares a writable cell
-    if (to.mutable && !this.inDataValue(expr.span.start)) return `: a writable cell is ${constantLiteral(literal, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) ? `declared, \`data name = mut ${bare}\`, and used by its name` : 'a `data` cell the values are stored into, used by its name'}`
+    if (to.mutable && !this.inDataValue(expr.span.start)) return `: a writable cell is ${constantLiteral(literal, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) ? `declared, \`data name${this.dataTypeFor(literal, to)} = mut ${bare}\`, and used by its name` : 'a `data` cell the values are stored into, used by its name'}`
     return `: write \`${to.mutable ? 'mut ' : '&'}${bare}\` to lay it out in memory`
   }
 

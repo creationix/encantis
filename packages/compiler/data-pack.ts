@@ -3,13 +3,12 @@
 
 import type * as AST from './ast'
 import { argValue } from './ast'
-import { alignOf, alignUp, dataAlign, byteSize, structLayout, enumLayout, isOptional, isValueArray, manyPointer, pointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
+import { alignUp, dataAlign, byteSize, structLayout, enumLayout, isOptional, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
 import {
   bytesToHex,
   concatBytes,
   serializeInt,
   serializeI32,
-  serializeF64,
   serializeFloat,
   f32Of,
   nanBitsAt,
@@ -25,12 +24,6 @@ function getFramings(sizes: ArraySize[] | null): ArraySize[] {
 // Helper to check if a size is a framing specifier
 function isFraming(s: ArraySize): s is '!' {
   return s === '!'
-}
-
-// Helper to get numeric sizes from sizes array
-function getNumericSizes(sizes: ArraySize[] | null): number[] {
-  if (!sizes) return []
-  return sizes.filter((s): s is number => typeof s === 'number')
 }
 
 // Helper to get repeat count from a RepeatExpr: a literal, or a constant
@@ -847,146 +840,6 @@ export interface DataRef {
   len: number // Byte length or element count (for slices)
 }
 
-// === Part extraction for global sorting ===
-
-// A serializable part extracted from literal tree
-interface SerializablePart {
-  id: number                        // Unique ID for this part
-  expr: AST.Expr                    // The expression to serialize
-  type: ArrayRT                   // Target type
-  depth: number                     // Nesting depth (0=top-level, higher=inner)
-  parentId: number | null           // Parent part's ID (for separate bracket children)
-  childIndices: number[]            // Indices of this part's children (filled during collection)
-  isPointerArray: boolean           // True if this is a pointer array (parent of separate bracket)
-  literalId: number | string | undefined  // Original literal ID for refs
-}
-
-let partIdCounter = 0
-
-// Extract all parts from a literal, returning them in a flat list
-// Parts are returned in order they were discovered (depth-first)
-function collectParts(
-  expr: AST.Expr,
-  type: ArrayRT,
-  depth: number,
-  parentId: number | null,
-  literalId: number | string | undefined,
-  parts: SerializablePart[],
-): number {
-  const thisId = partIdCounter++
-
-  if (isMergedBrackets(type) || unwrap(type.element).kind !== 'slice') {
-    // Merged or leaf (rows of an array of arrays lie in place): serialize as a single unit
-    parts.push({
-      id: thisId,
-      expr,
-      type,
-      depth,
-      parentId,
-      childIndices: [],
-      isPointerArray: false,
-      literalId: depth === 0 ? literalId : undefined,
-    })
-    return thisId
-  }
-
-  // Separate brackets or slice elements: extract children first, then this part as pointer array
-  if (expr.kind !== 'ArrayExpr') {
-    throw new Error(`Expected ArrayExpr for separate brackets, got ${expr.kind}`)
-  }
-
-  // For slice elements []T, the inner type is an array to be allocated separately
-  const innerType: ArrayRT = type.element.kind === 'slice'
-    ? { kind: 'array', element: type.element.element, sizes: ['_'] }
-    : type.element as ArrayRT
-  const childIds: number[] = []
-
-  // Recursively collect children at depth+1
-  for (const elem of expr.elements) {
-    const childId = collectParts(elem, innerType, depth + 1, thisId, undefined, parts)
-    childIds.push(childId)
-  }
-
-  // Add this part as a pointer array (depends on children)
-  parts.push({
-    id: thisId,
-    expr,
-    type,
-    depth,
-    parentId,
-    childIndices: childIds,
-    isPointerArray: true,
-    literalId: depth === 0 ? literalId : undefined,
-  })
-
-  return thisId
-}
-
-// Sort score for parts - higher = process first
-// Priority:
-//   1. Non-pointer-arrays first (sorted by specifier count, more = higher)
-//   2. Pointer arrays last (sorted by depth desc, then specifier count)
-function partSortScore(part: SerializablePart): number {
-  const specCount = part.type.sizes?.filter(s => s === '!').length ?? 0
-
-  if (part.isPointerArray) {
-    // Pointer arrays come after ALL non-pointer-arrays
-    // Among pointer arrays: deeper ones first (for nested separate brackets),
-    // then by specifier count
-    const hasFixedSize = part.type.sizes?.some(s => typeof s === 'number') ?? false
-    const specScore = specCount > 0 ? 10 + specCount : (hasFixedSize ? 1 : 0)
-    return -10000 + part.depth * 100 + specScore
-  }
-
-  // Non-pointer-arrays: sort by specifier count (more = higher priority)
-  if (specCount > 0) {
-    return 1000 + specCount
-  } else if (part.type.sizes?.some(s => typeof s === 'number')) {
-    return 100
-  }
-  return 0 // Slices
-}
-
-// Serialize parts in sorted order
-function serializeSortedParts(
-  parts: SerializablePart[],
-  builder: DataSectionBuilder,
-): Map<number, DataRef> {
-  const refMap = new Map<number, DataRef>()
-
-  // Sort by score descending
-  const sorted = [...parts].sort((a, b) => partSortScore(b) - partSortScore(a))
-
-  for (const part of sorted) {
-    const skipDedup = isMutExpr(part.expr, builder)
-    if (part.isPointerArray) {
-      // Pointer array: look up child refs and encode
-      const childRefs: DataRef[] = []
-      for (const childId of part.childIndices) {
-        const childRef = refMap.get(childId)
-        if (!childRef) {
-          throw new Error(`Child ${childId} not serialized before parent ${part.id}`)
-        }
-        childRefs.push(childRef)
-      }
-
-      // Check if INNER type (children) are slices - determines if we store (ptr,len) pairs
-      const innerType = part.type.element
-      const childrenAreSlices = innerType.kind === 'slice' ||
-        (innerType.kind === 'array' && (innerType.sizes === null || innerType.sizes.length === 0))
-      const pointerBytes = encodePointerArray(childRefs, getFramings(part.type.sizes), childrenAreSlices)
-      const ref = builder.internBytes(pointerBytes, skipDedup, undefined, 4)
-      refMap.set(part.id, ref)
-    } else {
-      // Merged or leaf: serialize directly
-      const ref = serializeLiteral(part.expr, part.type, builder, undefined, skipDedup)
-      refMap.set(part.id, ref)
-    }
-  }
-
-  return refMap
-}
-
 // (x) is x: parentheses around one expression parse as a group or a
 // one-element tuple, and what is laid out is the expression inside.
 function ungroup(expr: AST.Expr): AST.Expr {
@@ -1476,40 +1329,6 @@ function isSerializableExpr(expr: AST.Expr): boolean {
   return false
 }
 
-// Encode an array of DataRefs as a pointer array
-function encodePointerArray(
-  refs: DataRef[],
-  framings: ArraySize[],
-  isSlice: boolean,
-): Bytes {
-  const parts: Uint8Array[] = []
-
-  if (isSlice) {
-    // Slice of slices: each element is (ptr, len) pair
-    for (const ref of refs) {
-      parts.push(serializeI32(ref.ptr))
-      parts.push(serializeI32(ref.len))
-    }
-  } else {
-    // Pointer array: just pointers
-    for (const ref of refs) {
-      parts.push(serializeI32(ref.ptr))
-    }
-  }
-
-  const combined = bytesOf(concatBytes(parts))
-
-  // Apply framings (e.g., null terminator for !)
-  if (framings.length > 0) {
-    const framing = framings[framings.length - 1]
-    // For pointer arrays, element size is 4 (i32 pointer) or 8 (slice pair)
-    const elemSize = isSlice ? 8 : 4
-    return applyFraming(combined, framing, elemSize)
-  }
-
-  return combined
-}
-
 // Convert a literal expression to raw bytes based on element type
 function literalToBytes(expr: AST.LiteralExpr, written: ResolvedType): Uint8Array {
   const lit = expr.value
@@ -1562,35 +1381,6 @@ function literalToBytes(expr: AST.LiteralExpr, written: ResolvedType): Uint8Arra
   throw new TypeError(`Cannot serialize unknown literal`)
 }
 
-// Apply all framings to bytes (inside-out order)
-function applyFramings(
-  bytes: Bytes,
-  framings: ArraySize[],
-  elementSize: number,
-): Bytes {
-  let result = bytes
-  for (const framing of framings) {
-    result = applyFraming(result, framing, elementSize)
-  }
-  return result
-}
-
-// Apply a single framing to bytes
-// Framing is '!' (null-terminated)
-function applyFraming(
-  bytes: Bytes,
-  framing: ArraySize,
-  elementSize: number,
-): Bytes {
-  if (framing === '!') {
-    // Null terminator: append zeros of element width
-    return { ...bytes, zeros: bytes.zeros + elementSize }
-  }
-
-  // Other sizes (numbers, '_') don't modify the bytes
-  return bytes
-}
-
 // Get the byte size of an element type (for null terminators): a *[!]T ends
 // at its first element whose bytes are all zero, so the terminator is one
 // whole element, a struct's or a slice's too.
@@ -1604,203 +1394,9 @@ function getElementSize(written: ResolvedType): number {
   return byteSize(type) || 1
 }
 
-// === Standalone Data Layout API ===
-
-// Input for a qualified literal to be laid out
-export interface QualifiedLiteral {
-  // The literal value (string bytes, number array, nested arrays)
-  value: LiteralValue
-  // The target indexed type (determines encoding)
-  type: ArrayRT
-  // Optional explicit address (for memory block entries)
-  address?: number
-  // Optional identifier for tracking (e.g., AST offset or label)
-  id?: number | string
-}
-
-// Literal value types
-export type LiteralValue =
-  | { kind: 'bytes'; data: Uint8Array } // String literal or raw bytes
-  | { kind: 'ints'; data: bigint[] } // Integer array
-  | { kind: 'floats'; data: number[] } // Float array
-  | { kind: 'nested'; elements: LiteralValue[] } // Nested array
-
-// Convert LiteralValue to mock AST.Expr for use with serializeLiteral
-function literalValueToExpr(value: LiteralValue): AST.Expr {
-  const span = { start: 0, end: 0 }
-
-  switch (value.kind) {
-    case 'bytes':
-      return {
-        kind: 'LiteralExpr',
-        value: { kind: 'string', bytes: value.data },
-        span,
-      }
-    case 'ints':
-      if (value.data.length === 1) {
-        return {
-          kind: 'LiteralExpr',
-          value: { kind: 'int', value: value.data[0], radix: 10 },
-          span,
-        }
-      }
-      return {
-        kind: 'ArrayExpr',
-        elements: value.data.map((v) => ({
-          kind: 'LiteralExpr' as const,
-          value: { kind: 'int' as const, value: v, radix: 10 as const },
-          span,
-        })),
-        span,
-      }
-    case 'floats':
-      if (value.data.length === 1) {
-        return {
-          kind: 'LiteralExpr',
-          value: { kind: 'float', value: value.data[0] },
-          span,
-        }
-      }
-      return {
-        kind: 'ArrayExpr',
-        elements: value.data.map((v) => ({
-          kind: 'LiteralExpr' as const,
-          value: { kind: 'float' as const, value: v },
-          span,
-        })),
-        span,
-      }
-    case 'nested':
-      return {
-        kind: 'ArrayExpr',
-        elements: value.elements.map((elem) => literalValueToExpr(elem)),
-        span,
-      }
-  }
-}
-
-// Result of laying out literals
-export interface DataLayout {
-  // Map from input id → DataRef
-  refs: Map<number | string, DataRef>
-  // All data entries sorted by offset
-  entries: DataEntry[]
-  // Total size of data section
-  totalSize: number
-  // Errors encountered
-  errors: string[]
-}
-
-/**
- * Lay out a list of qualified literals into a data section.
- * Handles both explicit (user-specified address) and auto (interned) literals.
- *
- * Algorithm:
- * 1. Explicit literals placed at their specified addresses
- * 2. Check for overlapping explicit entries (reports errors)
- * 3. Auto literals interned after explicit entries end
- *
- * @param literals Array of qualified literals with types and optional addresses
- * @returns DataLayout with refs, entries, total size, and any errors
- */
-export function layoutLiterals(literals: QualifiedLiteral[]): DataLayout {
-  const builder = new DataSectionBuilder()
-  const refs = new Map<number | string, DataRef>()
-  const explicitEntries: { offset: number; bytes: Uint8Array }[] = []
-  const errors: string[] = []
-
-  // Separate explicit (addressed) and auto literals
-  const explicit = literals.filter((lit) => lit.address !== undefined)
-  const auto = literals.filter((lit) => lit.address === undefined)
-
-  // Handle explicit entries first - serialize and place at specified address
-  // (never at 0, which is null: the none of a ?*T)
-  for (const lit of explicit) {
-    const address = lit.address as number // filtered above
-    if (address === 0) {
-      errors.push('cannot place data at 0: address 0 is null, the none of a ?*T, and holds no data')
-      continue
-    }
-    const expr = literalValueToExpr(lit.value)
-    // Use a temporary builder to get the bytes
-    const tempBuilder = new DataSectionBuilder()
-    serializeLiteral(expr, lit.type, tempBuilder)
-    const tempSection = tempBuilder.result()
-    const bytes = tempSection.entries[0]?.bytes ?? new Uint8Array(0)
-    explicitEntries.push({ offset: address, bytes })
-    if (lit.id !== undefined) {
-      refs.set(lit.id, { ptr: address, len: bytes.length })
-    }
-  }
-
-  // Check for overlapping explicit entries
-  const sortedExplicit = [...explicitEntries].sort((a, b) => a.offset - b.offset)
-  for (let i = 0; i < sortedExplicit.length - 1; i++) {
-    const current = sortedExplicit[i]
-    const next = sortedExplicit[i + 1]
-    const currentEnd = current.offset + current.bytes.length
-    if (currentEnd > next.offset) {
-      errors.push(
-        `data at offset ${next.offset} overlaps entry at ${current.offset} (ends at ${currentEnd})`,
-      )
-    }
-  }
-
-  // Set auto data to start after explicit entries, and after the null page
-  let maxExplicitEnd = NULL_PAGE
-  for (const e of explicitEntries) {
-    const end = e.offset + e.bytes.length
-    if (end > maxExplicitEnd) maxExplicitEnd = end
-  }
-  builder.setAutoDataStart(maxExplicitEnd)
-
-  // Reset part ID counter for this layout
-  partIdCounter = 0
-
-  // Collect all parts from all auto literals (including nested children)
-  const allParts: SerializablePart[] = []
-  const topLevelPartIds = new Map<number | string, number>() // literalId -> partId
-
-  for (const lit of auto) {
-    const expr = literalValueToExpr(lit.value)
-    const partId = collectParts(expr, lit.type, 0, null, lit.id, allParts)
-    if (lit.id !== undefined) {
-      topLevelPartIds.set(lit.id, partId)
-    }
-  }
-
-  // Sort and serialize all parts globally
-  const partRefs = serializeSortedParts(allParts, builder)
-
-  // Map top-level part refs back to literal IDs
-  for (const [litId, partId] of topLevelPartIds) {
-    const ref = partRefs.get(partId)
-    if (ref) {
-      refs.set(litId, ref)
-    }
-  }
-
-  // Combine explicit and auto entries
-  const section = builder.result()
-  const explicitDataEntries: DataEntry[] = explicitEntries.map((e) => dataEntry(headOf(bytesOf(e.bytes)), e.bytes.length, e.offset, true))
-  const allEntries = [...explicitDataEntries, ...section.entries].sort(
-    (a, b) => a.offset - b.offset,
-  )
-
-  // Calculate total size (max of explicit end and auto end)
-  const totalSize = Math.max(maxExplicitEnd, section.totalSize)
-
-  return {
-    refs,
-    entries: allEntries,
-    totalSize,
-    errors: [...errors, ...section.errors],
-  }
-}
-
 // === Data Section Building from Checker Literals ===
 
-import type { AddressValue, PendingLiteral, StoredValue } from './checker'
+import type { PendingLiteral, StoredValue } from './checker'
 import { isAddress, oneElement, settled, typeKey } from './checker'
 
 // Result of building the data section
