@@ -989,12 +989,15 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   }
 
   // Under a const pointer, what it points to converts as a const slice's
-  // elements do (#201): **mut u8 -> **u8, *u32#4 -> *u32. Nothing can be
+  // elements do (#201): **mut u8 -> **u8, *u32#4 -> *u32, *[2]u32#4 ->
+  // *[2]u32. Nothing can be
   // written through it, so this is sound; under *mut it is not.
   if (t.kind === 'pointer' && s.kind === 'pointer' && !t.mutable) {
     const tp = unwrap(t.pointee)
     const sp = unwrap(s.pointee)
-    if ((tp.kind === 'pointer' && sp.kind === 'pointer') || (tp.kind === 'primitive' && sp.kind === 'primitive')) {
+    const alike = tp.kind === sp.kind && (tp.kind === 'pointer' || tp.kind === 'primitive' || tp.kind === 'tuple'
+      || (tp.kind === 'array' && isFixedSizes(tp.sizes) && sp.kind === 'array' && isFixedSizes(sp.sizes)))
+    if (alike) {
       const inner = throughMemory(t.pointee, s.pointee)
       if (inner.compatible && inner.lossiness === 'lossless' && inner.reinterpret) return lossless(true)
     }

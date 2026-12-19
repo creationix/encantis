@@ -308,7 +308,7 @@ export func f(p: *i64) -> u32 => or_zero(p)`
     expect(instancesOf(source)).toEqual(['max<u32>'])
   })
 
-  test('scalar type parameters drop ranges while a tuple type retains its fields', () => {
+  test('a type argument drops the ranges of its arguments, a tuple type of its fields', () => {
     const source = `func fst(comptime T: type, p: (T, T)) -> T => p.0
 func keep(comptime T: type, p: (T, u8)) -> T => p.0
 func id(comptime T: type, x: T) -> T => x
@@ -319,7 +319,7 @@ export func f(x: u32) -> u32 {
   if x < 10 { total += fst((x, x)) }
   return total
 }`
-    expect(instancesOf(source)).toEqual(['fst<u32>', 'id<<u32#12|u32#12>>', 'keep<u32>'])
+    expect(instancesOf(source)).toEqual(['fst<u32>', 'id<<u32|u32>>', 'keep<u32>'])
     // The remaining literal field defaults independently.
     expect(errorsOf(`func pair(comptime T: type, comptime U: type, p: (T, U)) -> T => p.0
 export func f() -> u32 {
@@ -329,7 +329,7 @@ export func f() -> u32 {
 }`)).toEqual([])
   })
 
-  test('a struct value decides its own type, the ranges of its fields included', () => {
+  test('a value of a named struct decides its own type, the ranges of its fields included, and a tuple its plain one', () => {
     // A struct value is never converted, so T is what the call would be
     // with T written: size(E, e), not size((a: u8, b: u32), e)
     const source = `type E = (a: u8#2, b: u32)
@@ -344,7 +344,7 @@ export func g(n: u32) -> u32 {
   return s
 }`
     expect(errorsOf(source)).toEqual([])
-    expect(instancesOf(source)).toEqual(['size<<a:u8#2|b:u32>>', 'size<<u32#12|u32>>'])
+    expect(instancesOf(source)).toEqual(['size<<a:u8#2|b:u32>>', 'size<<u32|u32>>'])
   })
 
   test('tuple fields and direct arguments agree together', () => {

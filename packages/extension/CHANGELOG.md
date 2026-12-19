@@ -4,8 +4,12 @@
 
 - A comparison with a value that has a range narrows a variable, as one with a constant does: with `n: u32#11` a global, a field in memory, a parameter or a call's result, `i` is a `u32#10` after `assert i < n`, whatever is assigned to `n` later. The other side is bounded too where it is a variable (#641).
 - The right side of `&&` is narrowed by its left side, and that of `||` by its left side being false: `i < 10 && xs[i] == 1` needs no check, and `count <= 10 && i < count` makes `i` a `u32#10` (#641).
-- The sum or the product of two ranged values has a range where it can't wrap: `row * 8 + k` with `row: u32#5` and `k: u32#6` is a `u32#38` (#641). **Breaking:** such a sum is now a ranged part where it is stored in a tuple with no type written, as `x & 7` already was.
-- An index or a value refused after a comparison of a field in memory, a global or a field of a variable says that these aren't narrowed, and to copy it to a local first (#641).
+- The sum or the product of two ranged values has a range where it can't wrap: `row * 8 + k` with `row: u32#5` and `k: u32#6` is a `u32#38` (#641).
+- An index or a value refused after a comparison of a field in memory or a global says that these aren't narrowed, and to copy it to a local first (#641).
+- Each part of a struct, tuple or fixed array in a variable is a variable to ranges: `assert c.at < 12` narrows `c.at`, and after `let t = (x & 7, n)` `t.0` is a `u32#8` up to its first assignment and takes any `u32`, where `t.0 = n` was refused. A written or named type keeps its ranges. **Breaking:** once such a part is assigned it is a plain `u32`, as a variable is, also where what is assigned is in the range: write the type (`let t: (u32#8, u32) = …`) to keep it. A tuple or array value whose parts are ranged is given where the plain ones are wanted, and so is a const pointer to one (`*[2]u32#8` for a `*[2]u32`) (#641).
+- `if let`, `??` and `== none` take an element's address whose index is proven, as they took an index and a range, and none of them tests what is proven: `xs[i % 10] ?? 0` is `xs[i % 10]` (#641).
+- A compound assignment reads its left side with the range it has there: with `i: u32#10` and `j: u32#2`, `i += j` is accepted after `assert i < 5`, as `i = i + j` was (#641).
+- **Breaking:** a type argument inferred from a tuple or array is without the ranges of its parts, as one inferred from a number was: `id((x & 7, n)).0` is a `u32`. Write the type argument, or index with `& 7` after the call (#641).
 
 ## 0.8.1
 

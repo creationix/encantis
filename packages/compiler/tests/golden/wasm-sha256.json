@@ -10,7 +10,7 @@
   "examples/containers/main.ents": "b5894173cd2e100a2b6fd3acdbeb8c0e2ebe6db60ee6ff7717fed556618dc4ce",
   "examples/crypto/base64url/base64url.ents": "19b0d642f821a2355dedc859de30bf498d2d209471189e22c989ec3e464abaa2",
   "examples/crypto/blake2b.ents": "c994866828f67f466588944a4ebc348a1aedeb58d8aaed01c88dedefb6fb0390",
-  "examples/crypto/ed25519/ed25519.ents": "581c63dc5cd4bcff432c6d3348b0cd2abcaca00be106257f52ec95ed65905252",
+  "examples/crypto/ed25519/ed25519.ents": "89ec03a08bb1bac51d3a4c0f0ae9911f77a180a2fc7a428fa36d01e460715f70",
   "examples/crypto/ed25519/field.ents": "de42f7ef60fea8f2825f4ea627c9b4b150225e793010aeef6f6ab2e7beed6ebd",
   "examples/crypto/ed25519/point.ents": "062846b274b0a9d4c03fa215877b7ed8d5d34ff364a72c350b1d134c5d55fedd",
   "examples/crypto/ed25519/scalar.ents": "43c4425302fab87d37118d2e1ed557edfe6d38a0a5eaa3c633c1237cc2bfe51f",

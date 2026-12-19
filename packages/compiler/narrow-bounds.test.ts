@@ -177,7 +177,151 @@ describe('the right side of && and || is narrowed by the left (#641)', () => {
   test('a long chain is checked in one pass', () => {
     const terms = Array.from({ length: 1500 }, (_, i) => `i < ${5000 - i}`).join(' && ')
     ok(ten('i: u32', `assert ${terms} && i < n && xs[i] == 0`, 'return i'))
+    // ...also of as many variables, whose bounds are one map: counted, as a
+    // copy of it at each && is quadratic
+    const sets = (count: number) => {
+      const names = Array.from({ length: count }, (_, i) => `x${i}`)
+      const source = `${PRELUDE}func f(i: u32) {\n${names.map((x) => `let ${x} = i`).join('\n')}\nassert ${names.map((x) => `${x} < n`).join(' && ')}\nxs[x0] = 1\nxs[x${count - 1}] = 1\n}`
+      const module = parse(source).module!
+      const set = Map.prototype.set
+      let calls = 0
+      Map.prototype.set = function (...args: [unknown, unknown]) { calls++; return set.apply(this, args) }
+      try { expect(typecheck(module, { source }).errors).toEqual([]) } finally { Map.prototype.set = set }
+      return calls
+    }
+    expect(sets(1000) / sets(500)).toBeLessThan(2.2)
   }, 30_000)
+})
+
+describe('each part of a variable is a variable (#641)', () => {
+  const start = (...lines: string[]) => ten('x: u32, z: u32', ...lines)
+
+  test('a let gives a part its range up to its first assignment, and any value after', () => {
+    for (const [value, part] of [['(x % 10, z)', 't.0'], ['(z, x % 10)', 't.1'], ['(a: x % 10, b: z)', 't.a'], ['(a: x % 10, b: z)', 't.0'], ['[x % 10, 3]', 't[0]'], ['((z, x % 10), z)', 't.0.1'],
+      ['(z, [x % 4, x % 10])', 't.1[1]'], ['[(x % 10, z), (x % 3, z)]', 't[1].0'], ['[x % 10; 3]', 't[2]'], ['two(x)', 't.0'], ['if z > 1 { (x % 10, z) } else { (x % 4, 2) }', 't.0']]) {
+      const two = 'func two(x: u32) -> (u32#10, u32) => (x % 10, 1)\n'
+      ok(two + start(`let t = ${value}`, `return ${part}`))
+      plain(two + start(`let t = ${value}`, `${part} = z`, `return ${part}`))
+      plain(two + start(`let t = ${value}`, `${part} += 1`, `return ${part}`))
+      plain(two + start(`let t = ${value}`, `t = t`, `return ${part}`))
+    }
+    ok(start('let (t, u) = ((x % 10, z), z)', 't.1 = u', 'return t.0'))
+    plain(start('let (t, u) = ((x % 10, z), z)', 't.0 = u', 'return t.0'))
+    // A plain type written narrows the same, as of a number
+    ok(start('let t: (u32, u32) = (x % 10, z)', 'return t.0'))
+    plain(start('let t: (u32, u32) = (x % 10, z)', 't.0 = z', 'return t.0'))
+    ok(start('let t: (a: u32, b: [2]u32) = (b: [z, x % 10], a: x % 3)', 'return min(t.a + 7, t.b[1])'))
+    ok(start('let t = [z, x % 10]', 'return t[1]'))
+    plain(start('let t = [z, x % 10]', 'return t[0]'))
+    ok('func f(x: u32, y: u32#5, w: u32#6, z: u32) -> u32 {\n  let t = [y + w]\n  t[0] = z\n  return t[0]\n}')
+  })
+
+  test('the parts are apart, and one part however it is written', () => {
+    ok(start('let t = (a: x % 10, b: z)', 't.b = 50', 'return t.a'))
+    ok(start('let t = ((x % 10, z), z)', 't.0.1 = 50', 't.1 = 50', 'return t.0.0'))
+    plain(start('let t = (a: x % 10, b: z)', 't.0 = 50', 'return t.a'))
+    plain(start('let t = (a: x % 10, b: z)', 't.a = 50', 'return t.0'))
+    plain(start('let t = ((x % 10, z), z)', 't.0 = (50, 50)', 'return t.0.0'))
+    plain(`def zero = 0\n${start('let t = [x % 10, z]', 't[zero] = 50', 'return t[0]')}`)
+    plain(start('let t = [x % 10, z]', 't[1 - 1] = 50', 'return t[0]'))
+    plain(start('let t = [[x % 10], [z]]', 't[1 - 1][0] = 50', 'return t[0][0]'))
+  })
+
+  test('written anywhere the code goes before the read', () => {
+    const t = 'let t = (x % 10, z)'
+    plain(start(t, 'if z > 1 { t.0 = 50 }', 'return t.0'))
+    plain(start(t, '(t, _) = ((50, 50), 1)', 'return t.0'))
+    plain(start(t, 'func put() { t.0 = 50 }', 'put()', 'return t.0'))
+    plain(start(t, 'func put() { t = (50, 50) }', 'put()', 'return t.0'))
+    ok(start(t, 'func put() { t.1 = 50 }', 'put()', 'return t.0'))
+    ok(start(t, 'func put() { t.1 = 50 }', 'func twice() { put()  put() }', 'loop {', 'twice()', 'return t.0 when z == 1', '}'))
+    plain(start(t, 'func put() { t.0 = 50 }', 'func twice() { t.1 = 3  put() }', 'loop {', 'return t.0 when z == 1', 'twice()', '}'))
+    plain(start('let t = ((x % 10, 1), z)', 'func put() { t.0 = (50, 50) }', 'if z > 1 { func all() { put() }  all() }', 'return t.0.0'))
+    plain(start(t, 'func put() -> bool { t.0 = 50  return true }', 'return t.0 when put()', 'return 0'))
+    plain(start(t, 'loop {', 'return t.0 when z == 1', 't.0 = 50', '}'))
+    ok(start(t, 'loop {', 'return t.0 when z == 1', 't.1 = 50', '}'))
+    expect(errs(`func keep(v: u32) {}\nfunc f(x: u32) {\n  ${t.replace('z', '1')}\n  defer keep(xs[t.0])\n  t.0 = 50\n}`).length).toBe(1)
+    ok(`func keep(v: u32) {}\nfunc f(x: u32) {\n  ${t.replace('z', '1')}\n  defer keep(xs[t.0])\n  t.1 = 50\n}`)
+    // ...in the value assigned it is read before
+    ok(start(t, 't.0 = xs[t.0]', 'return 0'))
+  })
+
+  test('a type that is written, or named, keeps its ranges', () => {
+    const r = 'type R = (n: u32#10, m: u32)\nfunc make() -> R => R(1, 2)\n'
+    for (const value of ['t: (u32#10, u32) = (x % 10, z)', 't: R = (x % 10, z)', 't = R(x % 10, z)', 't = R(n: x % 10, m: z)', 't = make()']) {
+      ok(`${r}${start(`let ${value}`, 't.0 = z % 10', 'return t.0')}`)
+      expect(errs(`${r}${start(`let ${value}`, 't.0 = z', 'return 0')}`)).toEqual(['cannot assign u32 to u32#10'])
+    }
+    expect(errs(`${r}${start('let t = [make(), make()]', 't[1].n = z', 'return 0')}`)).toEqual(['cannot assign u32 to u32#10'])
+  })
+
+  test('a comparison narrows a part', () => {
+    const r = 'type R = (n: u32, at: (u32, u32))\n'
+    ok(`${r}${ten('r: R', 'assert r.n < 10', 'return r.n')}`)
+    ok(`${r}${ten('r: R', 'assert r.at.1 < n && xs[r.at.1] == 0', 'return r.at.1')}`)
+    ok(`${r}${ten('r: R', 'return 0 when r.n >= 10', 'r.at = (50, 50)', 'return r.n')}`)
+    plain(`${r}${ten('r: R', 'assert r.n < 10', 'r.n += 1', 'return r.n')}`)
+    plain(`${r}${ten('r: R, q: R', 'assert r.n < 10', 'r = q', 'return r.n')}`)
+    plain(`${r}${ten('r: R, q: R', 'assert r.n < 10', 'return q.n')}`)
+    plain(`${r}${ten('r: R', 'assert r.at.0 < 10', 'return r.at.1')}`)
+    ok(ten('s: []u32', 'assert s.len <= 9', 'return s.len'))
+    plain(ten('s: []u32, q: []u32', 'assert s.len <= 9', 's = q', 'return s.len'))
+    plain(ten('s: []u32', 'assert s.len <= 9', 's = s[..] ', 'return s.len'))
+    ok(ten('v: [3]u32', 'assert v[1] < n', 'v[0] = 50', 'return v[1]'))
+    // A variable of the same name declared inside is another
+    plain(`${r}${ten('r: R', 'assert r.n < 10', 'func h(q: R) -> u32#10 => q.n', 'return h(r)')}`)
+  })
+
+  test('a value with ranged parts is one with the plain parts, read or copied whole', () => {
+    const fs = 'func pair(p: (u32, u32)) {}\nfunc vals(p: [2]u32) {}\nfunc ranged(p: (u32#10, u32)) {}\n'
+    ok(`${fs}func f(x: u32) {\n  let t = (x % 10, 1:u32)\n  pair(t)\n  ranged(t)\n  let v = [x % 10, x % 4]\n  vals(v)\n}`)
+    expect(errs(`${fs}func f(x: u32) {\n  let t = (x % 10, 1:u32)\n  t.0 = x\n  ranged(t)\n}`).length).toBe(1)
+    ok(start('let t = (x % 10, z)', 'let u = t', 't.0 = z', 'return u.0'))
+    plain(start('let t = (x % 10, z)', 't.0 = z', 'let u = t', 'return u.0'))
+    ok(start('let t = [x % 10, x % 4]', 'let u = t', 'return u[1]'))
+    plain(start('let t = [x % 10, x % 4]', 't[0] = z', 'let u = t', 'return u[1]'))
+    // Nothing else of a value is converted
+    expect(errs('func pair(p: (u32, u32)) {}\nfunc f(x: u8) {\n  let t = (x % 10, 1:u32)\n  pair(t)\n}').length).toBe(1)
+    // What is in memory keeps its bytes, and is only read as the plain type
+    ok('func f(x: u32) -> u32 {\n  let t = &[x % 10, x % 4]\n  let q: *[2]u32 = t\n  return q[0]\n}')
+    expect(errs('data t = mut [0:u32#4; 2]\nfunc f() { let q: *mut [2]u32 = t }').length).toBe(1)
+  })
+
+  test('a type argument is without them, so one instance serves', () => {
+    const id = 'func id(comptime T: type, x: T) -> T => x\n'
+    const calls = (first: string) => watOfSource(`${id}export func f(a: u32#5, b: u32#6, z: u32) -> u32 => id(${first})[0] + id([z])[0]`)
+    expect(calls('[a + b]').match(/\(func \$id/g)?.length).toBe(1)
+    expect(calls('[a + b]').length).toBe(calls('[a ^ b]').length)
+    ok(`func sum(comptime T: int, p: *[2]T) -> T => p[0] + p[1]\nfunc f(x: u32) -> u32 {\n  let t = &[x % 10, x % 4]\n  return sum(t)\n}`)
+  })
+})
+
+describe('a proven index is taken by if let and ?? with nothing to test (#641)', () => {
+  const body = (text: string) => `export memory\ndata xs = [1:u32; 10]\ndata names: [][]u8 = ["ab", "c"]\nexport func f(i: u32, n: u32#11) -> u32 {\n  ${text}\n}`
+  const PROOFS: [before: string, index: string][] = [['assert i < n', 'i'], ['assert i < 10', 'i'], ['', 'i % 10'], ['', '3'], ['let k: u32#4 = i & 3', 'k'], ['let t = (i & 7, 1)', 't.0']]
+
+  test('whatever proves it: the element, its address, and a variable that holds it', async () => {
+    const USES = ['if let p = &xs[@] { return p.* }\nreturn 0', 'if let v = xs[@] { return v }\nreturn 0', 'return xs[@] ?? 0', 'return ((&xs[@]) ?? &0).*', 'return if let v = xs[@] { v } else { 7 }',
+      'let p = &xs[@]\nif let q = p { return q.* }\nreturn 0', 'if i > 90 { return 1 } elif let v = xs[@] { return v } else { return 4 }', 'if (&xs[@]) == none { return 9 }\nreturn 1']
+    for (const [before, index] of PROOFS) {
+      for (const use of USES) {
+        const source = body(`${before}\n${use.replace('@', index)}`)
+        const wat = watOfSource(source)
+        expect({ source, test: /i32\.lt_u \(local\.get \$__|__iflet_idx|__coal_idx_\d+\)\s*\(i32\.const 10/.test(wat.replace(/\(local \$\S+ i32\)/g, '')) }).toEqual({ source, test: false })
+        const { instance } = await WebAssembly.instantiate(await wasmOfSource(source) as BufferSource) as unknown as WebAssembly.WebAssemblyInstantiatedSource
+        expect((instance.exports.f as (i: number, n: number) => number)(1, 4)).toBe(1)
+      }
+    }
+    expect(watOfSource(body('return xs[i % 10] ?? 0'))).toBe(watOfSource(body('return xs[i % 10]')))
+  }, 60_000)
+
+  test('one that is not proven is tested as before, and what holds no index is refused', () => {
+    expect(watOfSource(body('if let p = &xs[i] { return p.* }\nreturn 0'))).toContain('(i32.lt_u')
+    expect(watOfSource(body('assert i < n\ni += 1\nreturn xs[i] ?? 0'))).toContain('(if (result i32) (i32.lt_u')
+    expect(errs('func f(i: u32) -> u32 => i ?? 1')).toEqual(['?? requires an optional expression or bounds-checked index'])
+    expect(errs('func f(p: *u32) -> u32 {\n  if let q = p { return q.* }\n  return 0\n}')).toEqual(['if let requires an optional expression or bounds-checked index'])
+    expect(errs('func f() -> u32 {\n  let v = xs[3]\n  return v ?? 1\n}')).toEqual(['?? requires an optional expression or bounds-checked index'])
+  })
 })
 
 describe('a sum or a product of ranged values has its range (#641)', () => {
@@ -213,6 +357,10 @@ describe('a sum or a product of ranged values has its range (#641)', () => {
     ok('func f(j: u32#2) {\n  let i: u32#10 = 3\n  i *= j\n  i = i * j\n}')
     expect(errs('func f(j: u32#3) {\n  let i: u32#10 = 3\n  i += j\n}')).toEqual(["cannot assign u32#12 to u32#10 (the result of '+=')"])
     expect(errs('func f(j: u32#3) {\n  let i: u32#10 = 3\n  i -= j\n}')).toEqual(["cannot assign u32 to u32#10 (the result of '-=')"])
+    // x on the right of x = x op v is read with the range it has there
+    for (const op of ['i += j', 'i = i + j', 'i *= 2', 'i *= j', 'i += 5']) ok(`func f(i: u32#10, j: u32#2) -> u32#10 {\n  assert i < 5\n  ${op}\n  return i\n}`)
+    expect(errs('func f(i: u32#10, j: u32#2) {\n  assert i < 5\n  i += 5\n  i += j\n}')).toEqual(["cannot assign u32#11 to u32#10 (the result of '+=')"])
+    ok('type R = (n: u32#10)\nfunc f(r: R) {\n  assert r.n < 5\n  r.n += 5\n}')
     // A let keeps it up to its first assignment, and takes any u32
     ok('func f(a: u32#5, b: u32#6) -> u32 {\n  let k = a + b\n  let v = xs[k]\n  k = 5000\n  return v + k\n}')
   })
@@ -232,9 +380,16 @@ describe('a place that a comparison does not narrow says so (#641)', () => {
     ok(`${row}func f() {\n  let i = row.n\n  assert i < 10\n  xs[i] = 1\n}`)
   })
 
-  test('a global, and a field of a variable', () => {
+  test('a global, and a field of one', () => {
     expect(errs('func f() { assert g < 10  xs[g] = 1 }')).toEqual([`${write}: a comparison doesn't narrow 'g', a global, since a call could change it: copy it to a local first (let i = g), and compare that`])
-    expect(errs(`${row}func f(r: R) -> u32 {\n  assert r.n < 10\n  return xs[r.n]\n}`)).toEqual([`${read}: a comparison narrows a variable, and r.n is a field of one: copy it to a local first (let i = r.n), and compare that`])
+expect(errs(`${row}global h: R = (0, 0)\nfunc f() -> u32 {\n  assert h.n < 10\n  return xs[h.n]\n}`)).toEqual([`${read}: a comparison doesn't narrow h.n, part of a global, since a call could change it: copy it to a local first (let i = h.n), and compare that`])
+  })
+
+  test('the local it names is a new one, and a signed place is told what it is', () => {
+    expect(errs('func f(i: u32, at: u32, copy: u32, copy2: u32) { assert g < 10  xs[g] = 1 }')).toEqual([`${write}: a comparison doesn't narrow 'g', a global, since a call could change it: copy it to a local first (let copy3 = g), and compare that`])
+    const signed = (name: string) => `cannot assign i32 to u32#10: a comparison doesn't narrow ${name}, of type i32: only an unsigned number has a range`
+    expect(errs(`global s: i32 = 0\n${ten('', 'assert s < 10', 'return s')}`)).toEqual([signed("'s'")])
+    expect(errs(`type S = (n: i32)\n${ten('p: *S', 'assert p.n < 10', 'return p.n')}`)).toEqual([signed('p.n')])
   })
 
   test('only where the comparison would have narrowed a variable enough', () => {
@@ -256,13 +411,16 @@ describe('every range proven in a random program holds when it runs', () => {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
+  // The parts of t, v, u and r, one of them by two names
+  const PARTS = ['t.a', 't.0', 't.1', 'v[0]', 'v[1]', 'u.0.1', 'u.1', 'r.n']
   const BOUNDS = [1, 2, 3, 4, 5, 7, 9, 12, 16, 24]
 
   function program(seed: number): string {
     const random = rng(seed)
     const below = (k: number) => Math.floor(random() * k)
     const pick = <T>(list: readonly T[]): T => list[below(list.length)]
-    const locals = ['i', 'j', 'k']
+    const locals = ['i', 'j', 'k', 'i', 'j', 'k', ...PARTS]
+    const start = () => pick(['i', 'j', 'k % 7', 'i % 3', 'j % 2 + 1', 'n'])
     const value = (): string => pick([() => pick(locals), () => String(below(14)), () => `${pick(locals)} + ${below(3)}`, () => `${pick(locals)} % 5`, () => 'n', () => 'p.n',
       () => `(${pick(locals)} % 4) * (${pick(locals)} % 3)`, () => `${pick(locals)} % 4 + n`, () => 'top()', () => 'w'])()
     // Often a variable below something with a range, so that much is proven
@@ -280,7 +438,7 @@ describe('every range proven in a random program holds when it runs', () => {
     // A comparison that proves something of a variable, unless what is
     // written on the way to the variable's use undoes it
     const guard = (): [condition: string, name: string] => {
-      const [name, count] = random() < 0.5 ? ['i', 'j'] : random() < 0.5 ? ['j', 'k'] : ['k', 'i']
+      const [name, count] = random() < 0.35 ? [pick(locals), pick(locals)] : random() < 0.5 ? ['i', 'j'] : random() < 0.5 ? ['j', 'k'] : ['k', 'i']
       const most = pick(['n', 'p.n', 'w', '9', '12', 'top()', 'k % 5 + n'])
       const chained = pick(['', '', ' && put()', ' && n != 4', ` && probe(${name})`])
       const first = pick([`${count} <= ${most}`, `${most} > ${count}`])
@@ -299,7 +457,10 @@ describe('every range proven in a random program holds when it runs', () => {
       if (r < 0.46) return `${pick(locals)} ${pick(['=', '=', '+=', '*='])} ${value()}`
       if (r < 0.5) return `n = ${below(12)}`
       if (r < 0.53) return `p.n = ${below(12)}`
-      if (r < 0.56) return `(${pick(['i, j', 'j, k', 'k, i'])}) = (${value()}, ${value()})`
+      if (r < 0.54) return pick([() => `t = (${value()}, ${value()})`, () => `t = t`, () => `v = [${value().replace('w', 'n')}, ${pick(locals)}]`, () => `u.0 = (${value()}, t.0)`, () => `(t, _) = ((${value()}, v[0]), 1)`, () => `u = (t, ${value()})`, () => `r = S(${value()})`])()
+      if (r < 0.55) return pick(['if true { let c = t\nsee1(c.0)\nsee1(c.a) }', 'if true { let c = v\nsee1(c[0])\nsee1(c[1]) }', 'if true { let (c, e) = u\nsee1(c.1)\nsee1(e) }'])
+      if (r < 0.56) { const most = 1 + below(11); return `assert h < ${most}\nh += ${pick(locals)} % ${13 - most}\nsee1(h)` }
+      if (r < 0.58) return `(${pick(['i, j', 'j, k', 'k, i'])}) = (${value()}, ${value()})`
       if (r < 0.59) return `return when !(${condition(2)})\n${probe()}`
       if (r < 0.62) return `assert ${condition(2)}\n${probe()}`
       if (r < 0.64) return `return when ${condition(2)}`
@@ -316,10 +477,16 @@ describe('every range proven in a random program holds when it runs', () => {
     return `export memory
 import "host" "see" func see(k: u32, x: u32)
 type R = (n: u32#12)
+type S = (n: u32)
 data p = mut R(3)
 global n: u32#12 = 5
 ${BOUNDS.map((k) => `func see${k}(x: u32#${k}) { see(${k}, x) }`).join('\n')}
 export func f(i: u32, j: u32, k: u32, w: u64#9) {
+let t = (a: ${start()}, b: ${start()})
+let v = [${start()}, ${start()}]
+let u = ((${start()}, ${start()}), ${start()})
+let r = S(${start()})
+let h: u32#12 = j % 12
 func put() -> bool { ${pick(locals)} = ${below(40)}  return ${pick(['true', 'false', 'j > 3'])} }
 func top() -> u32#12 { ${random() < 0.5 ? `${pick(locals)} = ${below(40)}  ` : ''}return ${below(12)} }
 func probe(x: u32#4) -> bool { see4(x)  ${random() < 0.3 ? 'j += 9  ' : ''}return x != 1 }
