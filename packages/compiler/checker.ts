@@ -155,7 +155,9 @@ export type Symbol =
   | { kind: 'global'; type: ResolvedType; fromHost?: true }
   // `valueParam`: a comptime value parameter's name inside an instance (see
   // bindComptimeValues)
-  | { kind: 'def'; type: ResolvedType; value: StoredValue; valueParam?: true }
+  // exact: the number it is in a length, where its value wraps none
+  // (exactly), or why it is none there (noNumber)
+  | { kind: 'def'; type: ResolvedType; value: StoredValue; exact?: ComptimeValue | NoNumber; valueParam?: true }
   // `binding`: a variable a `for` or an `if let` binds, which
   // its body alone sees; a `let` has none
   | { kind: 'local'; type: ResolvedType; binding?: BindingKind }
@@ -3328,7 +3330,7 @@ class CheckContext {
     if (this.currentScope === this.moduleScope && this.takenByAnother(decl.ident, decl.span.start, 'value')) return
     // Defs are comptime: the type is its value's (`def x = v:T` gives one)
     // What it measures is not laid out: only a number is kept
-    const [inferredType, found] = this.unlaid(() => [this.inferExpr(decl.value), this.evalComptimeExpr(decl.value)])
+    const [inferredType, found, exact] = this.unlaid(() => [this.inferExpr(decl.value), this.evalComptimeExpr(decl.value), this.exactly(decl.value) ?? this.noNumber(decl.value)])
 
     // Use span-based key for defs inside test blocks to avoid name collisions
     const defKey = this.currentScope === this.moduleScope
@@ -3363,7 +3365,7 @@ class CheckContext {
     // (`def dv = Red:u32` hovers as `def dv`), as its uses have none.
     const type = refused || variant !== null ? RECOVERY : inferredType
     const sym = value
-      ? { kind: 'def' as const, type, value }
+      ? { kind: 'def' as const, type, value, ...(exact && { exact }) }
       : { kind: 'def' as const, type, value: { kind: 'int' as const, value: 0n } }
     if (value) this.defsAsWritten.set(sym, { value: decl.value, scope: this.currentScope, fits: new Set() })
     this.moduleScope.symbols.set(defKey, sym)
@@ -4429,10 +4431,10 @@ class CheckContext {
       }
       // A computed count, [1; 2 + 1], is its value. A cast in it, 2 as
       // u32, is a constant once its type is seen.
-      let count = this.evalComptimeExpr(expr.count)
+      let count = this.exactly(expr.count)
       if (!count && !this.exprTypes.has(expr.count)) {
         this.alone(expr.count)
-        count = this.evalComptimeExpr(expr.count)
+        count = this.exactly(expr.count)
       }
       if (count?.kind === 'int' && count.value >= 0n && count.value <= 0xFFFFFFFFn) return Number(count.value)
     }
@@ -4452,6 +4454,50 @@ class CheckContext {
   evalComptimeExpr(expr: AST.Expr): ComptimeValue | null {
     const value = this.evaluated(expr, false)
     return value && !isAddress(value) ? value : null
+  }
+
+  // The number a length, a bound, a repeat count or an argument of a generic
+  // type is: the arithmetic it is written with is computed on whole numbers, which wrap in no type, also
+  // where a part has one ((4:u32) - 9 is -5). What depends on a width (~, a
+  // rotation) and what a cast or a call gives is a value of its type. A def is
+  // what it is written as, as if it stood there (3.1).
+  private exactly(expr: AST.Expr): ComptimeValue | null {
+    const { def, op, parts } = this.exactParts(expr)
+    if (def?.exact) return def.exact.kind === 'none' ? null : def.exact
+    if (!op) return parts.length > 0 ? this.exactly(parts[0]) : this.evalComptimeExpr(expr)
+    const values = parts.map((part) => this.exactly(part))
+    if (values.some((v) => v && v.kind !== 'int')) return this.evalComptimeExpr(expr)
+    return values.includes(null) ? null : evaluateNumbers(op, values[0], values[1])
+  }
+
+  // Why an expression is no number, where exactly finds none: it divides by
+  // zero, or shifts by a count no number is shifted by. Null for anything
+  // else, which is no constant.
+  private noNumber(expr: AST.Expr): NoNumber | null {
+    const { def, op, parts } = this.exactParts(expr)
+    if (def?.exact) return def.exact.kind === 'none' ? def.exact : null
+    for (const part of parts) {
+      const none = this.noNumber(part)
+      if (none) return none
+    }
+    const [left, right] = parts.map((part) => this.exactly(part))
+    if (!op || left?.kind !== 'int' || right?.kind !== 'int' || evaluateNumbers(op, left, right)) return null
+    return { kind: 'none', why: op === '/' || op === '%' ? 'divides by zero' : `shift count ${right.value} is ${right.value < 0n ? 'negative' : 'too large'}` }
+  }
+
+  // What exactly computes an expression from: the operator (or builtin) and
+  // its operands, what is in parentheses or has an integer type written, or
+  // the def it names. None of them for what is a value of its type.
+  private exactParts(expr: AST.Expr): { op?: string; parts: AST.Expr[]; def?: Symbol & { kind: 'def' } } {
+    const type = this.exprTypes.get(expr)
+    const inner = groupedExpr(expr) ?? (expr.kind === 'AnnotationExpr' && type && isInteger(type) ? expr.expr : null)
+    if (inner) return { parts: [inner] }
+    const builtin = expr.kind === 'CallExpr' && expr.callee.kind === 'IdentExpr' && !this.calls.has(expr) && !this.lookup(expr.callee.name) ? expr.callee.name : ''
+    if (expr.kind === 'UnaryExpr' && expr.op === '-') return { op: expr.op, parts: [expr.operand] }
+    if (expr.kind === 'BinaryExpr' && EXACT_OPERATORS.has(expr.op)) return { op: expr.op, parts: [expr.left, expr.right] }
+    if (expr.kind === 'CallExpr' && EXACT_BUILTINS.has(builtin)) return { op: builtin, parts: expr.args.flatMap((a) => a.value ?? []) }
+    const def = expr.kind === 'IdentExpr' ? this.readAs.get(expr) ?? this.lookup(expr.name) : undefined
+    return def?.kind === 'def' ? { parts: [], def } : { parts: [] }
   }
 
   private valueOf(expr: AST.Expr): StoredValue | null {
@@ -4538,7 +4584,7 @@ class CheckContext {
         } else if (!this.isConstantInitializer(literal)) return null
         if (literal.kind === 'ArrayExpr') return { kind: 'int', value: BigInt(literal.elements.length) }
         if (literal.kind === 'RepeatExpr') {
-          const count = this.evalComptimeExpr(literal.count)
+          const count = this.exactly(literal.count)
           if (count?.kind === 'int' && count.value >= 0n) return count
         }
       }
@@ -6335,8 +6381,8 @@ class CheckContext {
   }
 
   // The number a length or a bound is written as: any compile-time constant,
-  // computed exactly, as no type (a u32's `/` and `>>` would take wrapped
-  // operands). Null, with the error reported, for anything else.
+  // computed exactly, as no type (exactly). Null, with the error reported,
+  // for anything else.
   private typeNumber(expr: AST.Expr, what: 'array length' | 'range bound' | 'data address'): bigint | null {
     // The value of a refused def has its error at the def.
     if (this.refusedDefUse(ungrouped(expr))) return null
@@ -6346,7 +6392,7 @@ class CheckContext {
 
   private knownNumber(expr: AST.Expr, what: 'array length' | 'range bound' | 'data address'): bigint | null {
     // A typed constant is what it is in any expression: 300:u8 is an error,
-    // and ~0:u8 is 255 (see comptimeValue).
+    // and ~0:u8 is 255 (see exactly).
     const before = this.errorsReported
     const names = unknownNames(expr)
     if (names.every(n => this.lookup(n.name) || PRIMITIVE_NAMES.has(n.name))) {
@@ -6358,7 +6404,7 @@ class CheckContext {
       }
     }
     if (this.errorsReported > before) return null
-    const value = this.evalComptimeExpr(expr)
+    const value = this.exactly(expr)
     if (value?.kind === 'int') return value.value
     if (value?.kind === 'float' || value?.kind === 'bool') {
       const shown = value.kind === 'float' ? `float(${value.value})` : 'bool'
@@ -6379,8 +6425,9 @@ class CheckContext {
       this.unknownInTypes.add(unknown.span.start)
       return null
     }
-    if (this.besidesLeftOut(expr, () => this.dividesByZero(expr))) {
-      this.error(expr.span.start, `${what} divides by zero`)
+    const none = this.noNumber(expr)
+    if (none || this.besidesLeftOut(expr, () => this.dividesByZero(expr))) {
+      this.error(expr.span.start, noNumberText(what, none))
       return null
     }
     const name = ungrouped(expr)
@@ -6487,7 +6534,8 @@ class CheckContext {
         const type = this.inferExpr(value)
         const number = this.evalComptimeExpr(value)
         if (!number) return null
-        const sym = { kind: 'def' as const, type, value: number }
+        const exact = this.exactly(value)
+        const sym = { kind: 'def' as const, type, value: number, ...(exact && { exact }) }
         this.defsAsWritten.set(sym, { value, scope: this.moduleScope, fits: new Set() })
         return sym
       }))
@@ -10980,14 +11028,19 @@ class CheckContext {
     // [value; count] - repeat value count times
     const element = elementLayout(layout)
     const valueType = this.inferExpr(expr.value, element)
+    const before = this.errorsReported
     const countType = this.inferExpr(expr.count) // Type check the count expression
 
     // Count should be a compile-time integer; a refused one has its error
-    const countValue = this.evalComptimeExpr(expr.count)
+    const countValue = this.exactly(expr.count)
     if (!countValue || countValue.kind !== 'int') {
-      if (countType !== RECOVERY || !this.refusedValue(expr.count)) this.error(expr.count.span.start, 'repeat count must be a compile-time integer')
+      const none = this.noNumber(expr.count)
+      if (none) this.error(expr.count.span.start, noNumberText('repeat count', none))
+      else if (countType !== RECOVERY || !this.refusedValue(expr.count)) this.error(expr.count.span.start, 'repeat count must be a compile-time integer')
       return RECOVERY
     }
+    // (nor is anything said of the number a refused one would be)
+    if (this.errorsReported > before) return RECOVERY
 
     let count = Number(countValue.value)
     if (count < 0 && granted.level === 0) {
@@ -12042,8 +12095,7 @@ class CheckContext {
   }
 
   // The number given to a value parameter of a generic type: a compile-time
-  // constant that the parameter's type holds, as it is held there (~0 for a
-  // u8 is 255).
+  // constant that the parameter's type holds.
   private typeFuncValue(arg: AST.Type | AST.ValueArg, param: AST.Field, owner: CheckContext, place: string): bigint | null {
     const fail = (message: string): null => {
       this.error(arg.span.start, message)
@@ -12060,7 +12112,12 @@ class CheckContext {
     }
     // As in a length: a def declared further down is a number here too
     this.collectDefsIn(arg.value)
-    const value = this.constantArgument(arg.value)
+    // It is a number in a type, so it is computed as a length is (exactly)
+    const typed = this.constantArgument(arg.value)
+    const exact = this.exactly(arg.value)
+    const none = exact ? null : this.noNumber(arg.value)
+    if (none) return fail(noNumberText(place, none))
+    const value = exact ?? typed
     if (value === null) {
       const unknown = unknownNames(arg.value).find((name) => !this.lookup(name.name) && !this.isLeftOut(name.name) && !this.signatureNames?.has(name.name))
       if (unknown) return fail(this.unknownIdentifier(unknown.name, true))
@@ -12079,10 +12136,15 @@ class CheckContext {
     // Checked as the argument of a generic function's value parameter is: a
     // typed constant by its type (4:u32 and sizeof(u64) are no u8), an
     // untyped one by its value, and given as its type holds it.
+    // The number it is has to fit the parameter's range, not the one its own
+    // type makes of it where that wraps.
     const before = this.errorsReported
-    this.checkExpr(arg.value, wanted, place)
+    const fits = typeAssignable(wanted, comptimeInt(value.value))
+    this.checkExpr(arg.value, fits ? stripMax(wanted) : wanted, place)
     if (this.errorsReported > before) return null
-    const held = constantIn(this.evalComptimeExpr(arg.value) ?? value, wanted)
+    if (fits) return value.value
+    if (granted.level === 0) return fail(`${place}: cannot assign int(${value.value}) to ${typeToString(wanted)}`)
+    const held = constantIn(typed ?? value, wanted)
     return held.kind === 'int' ? held.value : value.value
   }
 
@@ -12184,7 +12246,7 @@ class CheckContext {
       const a = args[i]
       return isBrandFunc(a) ? [] : [[p.ident as string, typeof a === 'bigint' ? comptimeInt(a) : a]]
     }))
-    const body = cloneAst(typefunc.decl.body, 0, boundSubst(bound)) as AST.Type
+    const body = cloneAst(typefunc.decl.body, 0, boundParams(params, bound)) as AST.Type
     owner.applyDepth++
     owner.applyStack.push({ shown, from: this.usesOf(at) })
     const refs: ForwardRefRT[] = []
@@ -12752,9 +12814,9 @@ class CheckContext {
     const what = comptimeArgsText(typeParams.length - values.size, values.size, 'the')
     const mentioning = pairs.filter(({ param }) => lengthUses(param.type, missing, expand).length > 0)
     // An array literal, whose count would have said it
-    const literal = mentioning.find(({ arg }) => literalCount(ungrouped(arg), (e) => this.evalComptimeExpr(e)) !== null)
+    const literal = mentioning.find(({ arg }) => literalCount(ungrouped(arg), (e) => this.exactly(e)) !== null)
     if (literal) {
-      const count = literalCount(ungrouped(literal.arg), (e) => this.evalComptimeExpr(e)) as bigint
+      const count = literalCount(ungrouped(literal.arg), (e) => this.exactly(e)) as bigint
       return ` from an array literal: write ${example(String(count))}`
     }
     // A slice (or another type with no length) where the length decides
@@ -16046,19 +16108,12 @@ function matchType(
 // ordinary function's. Its offsets are the declaration's plus `delta`.
 function bindTypes(of: AST.FuncDecl, params: AST.Field[], values: ComptimeValue[], delta: number, part?: 'signature'): AST.FuncDecl {
   const bound = new Map<string, ResolvedType>()
-  // A value parameter is the typed literal of its number, with its declared
-  // type as the parameter list writes it, type parameters bound (8.7)
-  const types = new Map<string, AST.Type>()
   params.forEach((p, i) => {
     const value = values[i]
     if (value.kind === 'type') bound.set(p.ident as string, value.type)
     if (value.kind === 'int') bound.set(p.ident as string, comptimeInt(value.value))
   })
-  const typeSubst = boundSubst(new Map([...bound].filter(([, t]) => t.kind !== 'comptime_int')))
-  params.forEach((p, i) => {
-    if (values[i].kind === 'int') types.set(p.ident as string, cloneAst(p.type, 0, typeSubst) as AST.Type)
-  })
-  const subst = boundSubst(bound, types)
+  const subst = boundParams(params, bound)
   const decl = (part ? { ...of, signature: cloneAst(of.signature, delta, subst) } : cloneAst(of, delta, subst)) as AST.FuncDecl
   // A function parameter given to a generic type in the copy, Set(K, hash,
   // eq), is the function given for it, also where no scope has its name
@@ -16566,6 +16621,16 @@ function boundSubst(bound: ReadonlyMap<string, ResolvedType>, types?: ReadonlyMa
   }
 }
 
+// The same for the parameters of a generic function or type: a value parameter
+// is the typed literal of its number, with its declared type as the parameter
+// list writes it, type parameters bound (8.7)
+function boundParams(params: AST.Field[], bound: ReadonlyMap<string, ResolvedType>): Subst {
+  const typeSubst = boundSubst(new Map([...bound].filter(([, t]) => t.kind !== 'comptime_int')))
+  const types = new Map(params.flatMap((p): [string, AST.Type][] =>
+    bound.get(p.ident as string)?.kind === 'comptime_int' ? [[p.ident as string, cloneAst(p.type, 0, typeSubst) as AST.Type]] : []))
+  return boundSubst(bound, types)
+}
+
 // The generic types applied in the body of another one, as expandTypeApply
 // writes the body out, by the module whose names they are: the body names
 // the types of its own module, while what was put in for its parameters is
@@ -16964,6 +17029,14 @@ function withSign(value: FloatValue, minus: boolean): FloatValue {
   if (bits !== undefined) return { ...value, nanBits: bits ^ (1n << (bits <= 0xffffffffn ? 31n : 63n)) }
   return { kind: 'float', value: -value.value, f32: -f32Of(value) }
 }
+
+// Why what is written for a number is none (noNumber)
+interface NoNumber { kind: 'none'; why: string }
+const noNumberText = (what: string, none: NoNumber | null): string => (none && none.why !== 'divides by zero' ? none.why : `${what} divides by zero`)
+
+// The operations whose result on whole numbers depends on no width (exactly)
+const EXACT_OPERATORS = new Set<string>(['+', '-', '*', '/', '%', '<<', '>>', '&', '|', '^'])
+const EXACT_BUILTINS = new Set<string>(['min', 'max', 'abs'])
 
 function evaluatesToNone(op: string, l: bigint, r: bigint): boolean {
   if (op === '/' || op === '%') return r === 0n
