@@ -29,6 +29,22 @@ export function numberReach(decl: AST.FuncDecl, comptime: readonly AST.Field[], 
     names.set(name, to)
     changed = true
   }
+  // The names whose type may have a type parameter in it: a view of such
+  // memory, or as such a type, has as many elements as the size of one gives
+  const typed = new Set<string>()
+  const ofParam = (node: unknown): boolean => {
+    if (Array.isArray(node)) return node.some(ofParam)
+    if (node === null || typeof node !== 'object' || node instanceof Uint8Array) return false
+    const n = node as { kind?: string; name?: unknown }
+    if (n.kind === 'BoundType') return true
+    if ((n.kind === 'IdentExpr' || n.kind === 'Arg') && typed.has(n.name as string)) return true
+    return Object.entries(n).some(([key, value]) => key !== 'span' && ofParam(value))
+  }
+  const typeNames = (found: readonly (string | null)[], from: unknown) => {
+    if (found.every((name) => name === null || typed.has(name)) || !ofParam(from)) return
+    for (const name of found) if (name !== null) typed.add(name)
+    changed = true
+  }
   const raiseAll = (node: unknown) => {
     for (const name of namesIn(node)) raise(name, 2)
   }
@@ -71,7 +87,7 @@ export function numberReach(decl: AST.FuncDecl, comptime: readonly AST.Field[], 
       case 'MemberExpr': {
         const object = visit(node.object)
         const { member } = node
-        if (member.kind === 'type') return object > 0 || visit(member.type) > 0 ? 2 : 0
+        if (member.kind === 'type') return object > 0 || visit(member.type) > 0 || ofParam(node) ? 2 : 0
         // (the length of a *[n]T is n)
         return object === 1 && member.kind === 'field' && member.name === 'len' ? 2 : object
       }
@@ -82,9 +98,10 @@ export function numberReach(decl: AST.FuncDecl, comptime: readonly AST.Field[], 
       case 'CallExpr': {
         const { callee } = node
         const name = callee.kind === 'IdentExpr' ? callee.name : callee.kind === 'MemberExpr' && callee.member.kind === 'field' ? callee.member.name : null
-        return parts(node) > 0 || (name !== null && sized(name)) ? 2 : 0
+        return parts(node) > 0 || (name !== null && sized(name)) || (name === 'view' && ofParam(node)) ? 2 : 0
       }
       case 'Field':
+        typeNames([node.ident], node.type)
         if (visit(node.type) === 0) return 0
         raise(node.ident, 1)
         return 2
@@ -97,6 +114,7 @@ export function numberReach(decl: AST.FuncDecl, comptime: readonly AST.Field[], 
       case 'PatternAssign': {
         const given = Math.max(visit(node.value), node.kind === 'LetStmt' ? visit(node.type) : 0)
         if (given > 0) for (const name of setNames(node.pattern)) raise(name, 2)
+        if (node.kind === 'LetStmt') typeNames(setNames(node.pattern), [node.type, node.value])
         return parts(node)
       }
       case 'AssignmentStmt': {
@@ -107,6 +125,7 @@ export function numberReach(decl: AST.FuncDecl, comptime: readonly AST.Field[], 
         return parts(node)
       }
       case 'ForStmt':
+        typeNames([node.binding.value, node.binding.index], node.iterable)
         if (visit(node.iterable) > 0) {
           raise(node.binding.value, 2)
           raise(node.binding.index, 2)
@@ -115,6 +134,7 @@ export function numberReach(decl: AST.FuncDecl, comptime: readonly AST.Field[], 
       case 'IfExpr':
       case 'ElifBranch':
         // if let x = p[i] checks i, and gives x what p holds
+        if (node.pattern) typeNames(boundBy(node.pattern), node.condition)
         if (node.pattern && visit(node.condition) > 0) {
           raiseAll(node.condition)
           for (const name of boundBy(node.pattern)) raise(name, 2)

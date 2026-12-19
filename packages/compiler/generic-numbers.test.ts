@@ -9,6 +9,7 @@ import type * as AST from './ast'
 import { typecheck } from './checker'
 import { repositoryFunctions, rolls, variant } from './generic-variants'
 import { parse } from './parser'
+import { wasmOfSource } from './test-utils'
 import { granted } from './types'
 
 function errorsOf(source: string): string[] {
@@ -312,6 +313,43 @@ func f(comptime n: u32, x: *u8#n) -> u32 => g(x) as u32`],
       expect(declared(source)).toEqual([])
     })
   }
+})
+
+// Memory of a type parameter's values is viewed where every type of its class
+// may be, and what depends on the size is each instance's (#673)
+describe('a view of a type parameter', () => {
+  const NONE = 'T may be a function, which has no size in memory: give it a class, as in comptime T: eq'
+  const cases: [string, string, string | null, string | null][] = [
+    // what is declared, what it says, and what its instance for u16 says
+    ['of an int', 'func f(comptime T: int, p: *[4]T) -> u8 => p.u8[3]', null, null],
+    ['of an int, for some sizes', 'func f(comptime T: int, p: *[4]T) -> u8 => p.u8[15]', null, 'index 15 out of bounds for *[8]u8, in f(T = u16)'],
+    ['by view', 'func f(comptime T: int, p: *[4]T) -> u8 => view(u8, p)[15]', null, 'index 15 out of bounds for *[8]u8, in f(T = u16)'],
+    ['of a slice', 'func f(comptime T: ord, p: *[4]T) -> u32 { let s: []T = p[..]\nreturn s.u8.len }', null, null],
+    ['of a struct of them', 'func f(comptime T: int, p: *[4]T) -> u8 { let q = p as *(a: T, b: T)\nreturn q.u8[3] }', null, null],
+    ['written through', 'func f(comptime T: int, p: *mut [4]T) { p.u8[0] = 1 }', null, null],
+    ['as a T', 'func f(comptime T: int, p: *[4]T) -> T => view(T, p.u8)[1]', null, null],
+    ['as a struct of them', 'func f(comptime T: int, p: *[4]T) -> T => view((a: T, b: T), p.u8)[1].b', null, null],
+    ['an ord, as a T', 'func f(comptime T: ord, p: *[4]T) -> T => view(T, p)[1]', 'cannot view memory as T: only numbers, and structs, tuples and arrays of them, have a byte for every bit pattern', null],
+    ['of no class', 'func f(comptime T: type, p: *[4]T) -> u8 => p.u8[3]', `cannot view *[4]T: ${NONE}`, null],
+    ['of no class, by view', 'func f(comptime T: type, p: *[4]T) -> u8 => view(u8, p)[3]', `cannot view *[4]T as u8: ${NONE}`, null],
+    ['a mistake with what it holds', 'func f(comptime T: int, p: *[4]T) -> bool => p.u8[15]', 'cannot assign u8 to bool', null],
+  ]
+  for (const [name, source, said, inU16] of cases) {
+    test(name, () => {
+      expect(declared(source)).toEqual(said ? [said] : [])
+      if (said) return
+      const result = /-> (\w+)/.exec(source)?.[1].replace('T', 'u16')
+      const call = result ? ` -> ${result} => f(p)` : ' { f(p) }'
+      expect(declared(`${source}\nexport func run(p: ${source.includes('*mut [4]T') ? '*mut ' : '*'}[4]u16)${call}`)).toEqual(inU16 ? [inU16] : [])
+    })
+  }
+
+  test('an instance compiles to what the same compiles to by hand', async () => {
+    const body = (T: string) => `(p: *[4]${T}, i: u32#4) -> u8 => p.u8[7] + view(u8, p)[i] + (view(${T}, p.u8)[i] to u8)`
+    const run = 'export func run(p: *[4]u32, i: u32#4) -> u8 => f(p, i)'
+    const bytes = (source: string) => wasmOfSource(source)
+    expect(Buffer.from(await bytes(`func f(comptime T: int, ${body('T').slice(1)}\n${run}`)).equals(Buffer.from(await bytes(`func f${body('u32')}\n${run}`)))).toBe(true)
+  })
 })
 
 // A sample may make a type of more parts than one may have: the look must not

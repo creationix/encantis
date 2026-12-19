@@ -431,9 +431,11 @@ export function manyPointer(element: ResolvedType, mutable?: boolean): PointerRT
 // size a value laid out the same everywhere: the fixed-width numbers, and
 // structs, tuples and arrays of them. Not a bool, a ranged integer, an enum,
 // a pointer, a slice or an optional (type-system.md §5.16). Only these are
-// viewed, p.u32 or view(T, p).
+// viewed, p.u32 or view(T, p). A type parameter is where its class has only
+// such numbers, int and float.
 export function viewable(t: ResolvedType): boolean {
   const u = unwrap(t)
+  if (u.kind === 'param') return classNumbers(u.class) !== null
   if (u.kind === 'primitive') return u.name !== 'bool' && (u.max === undefined || granted.level > 0)
   if (u.kind === 'tuple') return u.fields.every((f) => viewable(f.type))
   // (an array in place may be several fixed dimensions at once, [2][3]u16)
@@ -448,8 +450,10 @@ export function viewable(t: ResolvedType): boolean {
 // optional, or no pointer.
 // A view writes only where the source's elements are viewable too: bytes
 // written into a bool would make it no bool, so a view of one is read-only.
-export function viewOf(source: ResolvedType, view: ResolvedType): ResolvedType | null {
+// `bytes` gives the size of a type, null where it has none.
+export function viewOf(source: ResolvedType, view: ResolvedType, bytes = byteSize): ResolvedType | null {
   const u = unwrap(source)
+  const elementSize = (t: ResolvedType) => sizeOfElement(bytes(t))
   const size = elementSize(view)
   if (!size) return null
   // (the source's elements have a size too: a function has none)
@@ -458,8 +462,8 @@ export function viewOf(source: ResolvedType, view: ResolvedType): ResolvedType |
   const pointee = unwrap(u.pointee)
   if (pointee.kind === 'array' && pointee.sizes === null) return elementSize(pointee.element) ? manyPointer(view, u.mutable && viewable(pointee.element)) : null
   if (pointee.kind === 'array' && pointee.sizes?.some((s) => typeof s !== 'number')) return null
-  const bytes = byteSize(pointee)
-  return bytes === null ? null : pointer(array(view, [Math.floor(bytes / size)]), u.mutable && viewable(pointee))
+  const held = bytes(pointee)
+  return held === null ? null : pointer(array(view, [Math.floor(held / size)]), u.mutable && viewable(pointee))
 }
 
 // Pointer to sized array: *[N]T
@@ -1640,7 +1644,9 @@ function comptimeIntFits(value: bigint, target: PrimitiveRT): boolean {
 // The bytes of an element of a sequence, which has to have some: a [n]u8 may,
 // whatever the number it is looked at with
 export function elementSize(t: ResolvedType): number | null {
-  const size = byteSize(t)
+  return sizeOfElement(byteSize(t))
+}
+export function sizeOfElement(size: number | null): number | null {
   return size === 0 && granted.level > 0 ? 1 : size
 }
 
