@@ -26,6 +26,7 @@
     "examples:all": "bun scripts/examples.ts all",
     "examples:clean": "bun scripts/examples.ts clean",
     "size": "bun scripts/size.ts",
+    "corpus": "bun corpus/run.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit -p packages/compiler && tsc --noEmit -p packages/cli && tsc --noEmit -p packages/lsp && tsc --noEmit -p packages/extension",
     "lint": "biome lint --diagnostic-level=error .",
