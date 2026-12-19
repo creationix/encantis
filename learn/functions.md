@@ -191,18 +191,16 @@ export func count_over(xs: []u32, limit: u32) -> u32 {
   (local $d_y f32)
   (local.set $d_x (f32.sub (local.get $a_x) (local.get $b_x)))
   (local.set $d_y (f32.sub (local.get $a_y) (local.get $b_y)))
-  (f32.add (f32.mul (local.get $d_x) (local.get $d_x)) (f32.mul (local.get $d_y) (local.get $d_y))) (return)
-  (unreachable))
+  (f32.add (f32.mul (local.get $d_x) (local.get $d_x)) (f32.mul (local.get $d_y) (local.get $d_y))))
 (func $near (param $p_x f32) (param $p_y f32) (result i32)
   (f32.lt (call $dist2 (local.get $p_x) (local.get $p_y) (f32.const 0) (f32.const 0)) (f32.const 1)))
 (func $count_over.note (param $x i32) (param $limit i32) (param $n i32) (result i32)
   (if (i32.gt_u (local.get $x) (local.get $limit))
     (then (local.set $n (i32.add (local.get $n) (i32.const 1)))))
-  (local.get $n) (return)
-  (unreachable))
+  (local.get $n))
 ```
 
-A named result is a local, and the end of the body returns it, so `sum` above is the same function as one with a `let` and a `return`, to the byte:
+A `return` that ends a body is no `return` instruction: its value is left where the function ends, which is what a wasm function gives back. A named result is a local, and the end of the body leaves it there the same way, so `sum` above is the same function as one with a `let` and a `return`, to the byte:
 
 ```ents
 export func sum(xs: []u32) -> (total: u32) {

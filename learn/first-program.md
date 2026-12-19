@@ -105,8 +105,7 @@ encantis compile vowels.ents
             (then (local.set $n (i32.add (local.get $n) (i32.const 1))))))
         (local.set $__for_ptr_181 (i32.add (local.get $__for_ptr_181) (i32.const 1)))
         (br_if $__next (local.tee $__for_left_181 (i32.sub (local.get $__for_left_181) (i32.const 1)))))))
-  (local.get $n) (return)
-  (unreachable))
+  (local.get $n))
 (func $vowels%entry (param i32) (param i32) (result i32)
   (if (i32.or
         (i32.and (i32.eqz (local.get 0)) (i32.ne (local.get 1) (i32.const 0)))

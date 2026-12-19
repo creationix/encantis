@@ -790,6 +790,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
   ctx.refuseMutCells(module)
   ctx.refuseIdleMut()
   ctx.refuseInlineCycles(module)
+  ctx.foldTypedConstants()
   // Warn on unused symbols (dead code)
   const warnings = [...ctx.warnings]
   const exportedNames = new Set<string>()
@@ -1502,6 +1503,82 @@ class CheckContext {
   // `mut` before a literal that nothing lays out: a number anywhere but as
   // a data's value (an integer where a pointer is wanted is an address), or
   // a tuple or array held in registers. Reference 1.5 (#190).
+  // Integer arithmetic on typed constants, 3:u32 * 2 and -(3:i32), folded
+  // as arithmetic on untyped ones is: to the value it has in its type,
+  // wrapped as at run time. A value parameter is such a constant in an
+  // instance (8.7), so an instance compiles to the function written with
+  // the number. What would trap (a division by zero, or an overflowing
+  // one), a rotation and a comparison are left to run.
+  foldTypedConstants(): void {
+    const none = new WeakSet<AST.Expr>()
+    for (const [expr, type] of this.exprTypes) {
+      // A typed literal is a constant too, so that one widened is the wider
+      // constant: 8:u32 where a u64 is wanted is (i64.const 8)
+      const literal = expr.kind === 'AnnotationExpr' && ungrouped(expr.expr).kind === 'LiteralExpr'
+      const operation = expr.kind === 'BinaryExpr' || expr.kind === 'UnaryExpr' || expr.kind === 'CastExpr' || !!groupedExpr(expr)
+      if ((!operation && !literal) || this.constants.has(expr) || none.has(expr)) continue
+      const t = unwrap(type)
+      if (t.kind === 'primitive' && isNumeric(t) && (byteSize(t) ?? 16) <= 8) this.foldOperation(expr, none)
+    }
+  }
+
+  // Whether an expression is a constant as written, numbers and operations
+  // on them, each operation's value recorded as it is found, and each
+  // operation that has none remembered as such. A name is not looked up:
+  // the scope it was read in is gone by now.
+  private foldOperation(expr: AST.Expr, none: WeakSet<AST.Expr>): boolean {
+    if (this.constants.has(expr)) return true
+    if (none.has(expr)) return false
+    switch (expr.kind) {
+      case 'LiteralExpr':
+        return expr.value.kind === 'int' || expr.value.kind === 'float'
+      case 'CastExpr': {
+        // A conversion of a constant is the constant it makes, as wasm's
+        // instruction makes it: (3:i32) to f64 is 3.0, an i64 rounded to
+        // nearest as f64.convert_i64_s rounds it. One that traps is not one.
+        const to = unwrap(this.exprTypes.get(expr) ?? VOID)
+        const operand = this.foldOperation(expr.expr, none) ? this.evalComptimeExpr(expr.expr) : null
+        const value = operand && to.kind === 'primitive' && isNumeric(to) ? castConstant(operand, to, expr.op) : null
+        if (!value || (value.kind !== 'int' && value.kind !== 'float')) {
+          none.add(expr)
+          return false
+        }
+        this.constants.set(expr, value)
+        return true
+      }
+      case 'AnnotationExpr': {
+        if (!this.foldOperation(expr.expr, none)) return false
+        const t = unwrap(this.exprTypes.get(expr) ?? VOID)
+        const value = t.kind === 'primitive' && isInteger(t) ? this.evalComptimeExpr(expr) : null
+        if (value?.kind === 'int') this.constants.set(expr, value)
+        return true
+      }
+      case 'UnaryExpr':
+      case 'BinaryExpr': {
+        const parts = expr.kind === 'UnaryExpr' ? [expr.operand] : [expr.left, expr.right]
+        const t = unwrap(this.exprTypes.get(expr) ?? VOID)
+        // A float negation is exact; other float arithmetic is left to run
+        const negation = expr.kind === 'UnaryExpr' && expr.op === '-' && isFloat(t)
+        const folds = t.kind === 'primitive' && (isInteger(t) || negation)
+        const value = folds && parts.every((p) => this.foldOperation(p, none)) ? this.evalComptimeExpr(expr) : null
+        if (value?.kind !== 'int' && value?.kind !== 'float') {
+          none.add(expr)
+          return false
+        }
+        this.constants.set(expr, value)
+        return true
+      }
+      default: {
+        // A group is its constant, which a conversion around it then takes
+        const inner = groupedExpr(expr)
+        if (!inner || !this.foldOperation(inner, none)) return false
+        const value = this.constants.get(inner)
+        if (value) this.constants.set(expr, value)
+        return true
+      }
+    }
+  }
+
   refuseIdleMut(): void {
     // What & lays out, as a data's value is (&mut (0, cells)), and what a
     // literal laid out holds: all of it is in memory.
@@ -3761,7 +3838,14 @@ class CheckContext {
         : null
       if (innerType) {
         const row = this.exprTypes.get(expr)
-        if (row?.kind === 'array' && !unresolved(row.element) && !unresolved(innerType) && isNumeric(row.element) && isNumeric(innerType) && !typeAssignable(innerType, row.element)) {
+        // Each element fits by itself where its own type, or a typed
+        // constant's value, does (constantFits), as in an array literal
+        // anywhere else: [3:u32, 2:u32] for a *[2]u8#4.
+        const eachFits = () => (expr as AST.ArrayExpr).elements.every((elem) => {
+          const own = this.exprTypes.get(elem)
+          return !!own && (typeAssignable(innerType, own) || this.constantFits(elem, unwrap(own), innerType))
+        })
+        if (row?.kind === 'array' && !unresolved(row.element) && !unresolved(innerType) && isNumeric(row.element) && isNumeric(innerType) && !typeAssignable(innerType, row.element) && !eachFits()) {
           this.error(expr.span.start, `${prefix}cannot assign ${typeToString(row.element)} to ${typeToString(innerType)}`)
           return
         }
@@ -8823,14 +8907,6 @@ class CheckContext {
     this.rangeHints.length = 0
   }
 
-  // The type written for a value parameter of the instance an offset is in
-  private valueParamType(at: number, name: string): string | null {
-    const inst = at >= INSTANCE_STRIDE ? this.instances[Math.floor(at / INSTANCE_STRIDE) - 1] : undefined
-    const input = inst?.of.signature.input
-    const field = input?.kind === 'CompositeType' ? input.fields.find((f) => f.ident === name && f.comptime) : undefined
-    return field ? typeText(field.type) : null
-  }
-
   // (K1 + x) - K2 that would fit as (K1 - K2) + x: a range bounds a value
   // from above only, so the subtraction drops it, and the constant part
   // written first keeps it (#624).
@@ -8856,6 +8932,18 @@ class CheckContext {
       return `: a range bounds a value from above only, so '-' drops it; write the constant part first, ${rest ? `${shown} + ${rest}` : `${shown} + the rest`}`
     }
     return null
+  }
+
+  // A typed unsigned constant's range is its value, as an unsigned value's
+  // range is what it is known to be below: 5:u32 is a u32#6, which fits a u8
+  // and a u32#8, and so does a typed def or a value parameter of 5 (2.10).
+  // A signed one has its type's rules: (-1):i8 is no u8, as no i8 is.
+  private constantFits(expr: AST.Expr, from: ResolvedType, expected: ResolvedType): boolean {
+    const to = unwrap(expected)
+    if (from.kind !== 'primitive' || !isUnsignedName(from.name) || to.kind !== 'primitive' || !isInteger(to)) return false
+    const value = this.evalComptimeExpr(expr)
+    if (value?.kind !== 'int' || value.value < 0n) return false
+    return typeAssignable(expected, primitive(from.name, value.value + 1n))
   }
 
   private shiftHint(expr: AST.Expr, from: ResolvedType, to: ResolvedType): string | null {
@@ -8929,7 +9017,7 @@ class CheckContext {
       this.error(expr.span.start, `${prefix}integer literal at ${typeToString(expected)}: write ${suggestion}`)
       return
     }
-    if (!typeAssignable(expected, fitting)) {
+    if (!typeAssignable(expected, fitting) && !this.constantFits(expr, from, expected)) {
       const constant = to.kind === 'pointer' && isInteger(from) ? this.evalComptimeExpr(expr) : null
       const zero = to.kind === 'pointer' && !isOptional(to) && (from.kind === 'comptime_int'
         ? from.values.every(value => value === 0n)
@@ -8949,14 +9037,13 @@ class CheckContext {
         } })
         if (large?.value.kind === 'int' && literalFits(from, primitive('i64'))) {
           const n = large.value.value
-          // A value parameter's number is no literal to type: its name is (#600)
-          // ((n) in parentheses: (n:u32) would be a struct literal)
-          const typed = large.param ? `give ${large.param} its type, (${large.param}):${this.valueParamType(large.span.start, large.param) ?? 'i64'}` : `write ${n}:i64`
-          this.error(large.span.start, `${prefix}${n} doesn't fit i32: ${typed}`)
+          this.error(large.span.start, `${prefix}${n} doesn't fit i32: write ${n}:i64`)
         } else this.error(expr.span.start, `${prefix}cannot assign ${shownActual} to ${shownExpected}: write a type`)
         return
       }
-      const message = `${prefix}cannot assign ${shownActual} to ${shownExpected}${why}`
+      // A typed unsigned constant too large for it says its value
+      const known = !why && from.kind === 'primitive' && isUnsignedName(from.name) && to.kind === 'primitive' && isInteger(to) ? this.evalComptimeExpr(expr) : null
+      const message = `${prefix}cannot assign ${shownActual} to ${shownExpected}${known?.kind === 'int' ? `: ${known.value} does not fit` : why}`
       if (from.kind === 'primitive' && from.max === undefined && to.kind === 'primitive' && to.max !== undefined) this.rangeError(expr, message, to.max)
       else this.error(expr.span.start, message)
       return
@@ -14016,6 +14103,12 @@ function exprText(expr: AST.Expr): string | null {
     case 'LiteralExpr':
       if (sampledLook && expr.param) return expr.param
       return expr.value.kind === 'int' && expr.value.radix === 10 ? String(expr.value.value) : null
+    case 'AnnotationExpr': {
+      // A value parameter, by its name in a look
+      if (sampledLook && expr.expr.kind === 'LiteralExpr' && expr.expr.param) return expr.expr.param
+      const inner = exprText(expr.expr)
+      return inner === null ? null : `${inner}:${typeText(expr.type)}`
+    }
     case 'GroupExpr':
     case 'TupleExpr': {
       const inner = groupedExpr(expr)
@@ -14061,6 +14154,8 @@ function lengthText(expr: AST.Expr): string {
     case 'SizeofExpr':
       return `sizeof(${typeText(expr.type)})`
     case 'AnnotationExpr':
+      // A value parameter, by its name in a look
+      if (sampledLook && expr.expr.kind === 'LiteralExpr' && expr.expr.param) return expr.expr.param
       return `${lengthText(expr.expr)}:${typeText(expr.type)}`
     default:
       return exprText(expr) ?? '...'
@@ -14638,12 +14733,19 @@ function matchType(
 // ordinary function's. Its offsets are the declaration's plus `delta`.
 function bindTypes(of: AST.FuncDecl, params: AST.Field[], values: ComptimeValue[], delta: number, part?: 'signature'): AST.FuncDecl {
   const bound = new Map<string, ResolvedType>()
+  // A value parameter is the typed literal of its number, with its declared
+  // type as the parameter list writes it, type parameters bound (8.7)
+  const types = new Map<string, AST.Type>()
   params.forEach((p, i) => {
     const value = values[i]
     if (value.kind === 'type') bound.set(p.ident as string, value.type)
     if (value.kind === 'int') bound.set(p.ident as string, comptimeInt(value.value))
   })
-  const subst = boundSubst(bound)
+  const typeSubst = boundSubst(new Map([...bound].filter(([, t]) => t.kind !== 'comptime_int')))
+  params.forEach((p, i) => {
+    if (values[i].kind === 'int') types.set(p.ident as string, cloneAst(p.type, 0, typeSubst) as AST.Type)
+  })
+  const subst = boundSubst(bound, types)
   const decl = (part ? { ...of, signature: cloneAst(of.signature, delta, subst) } : cloneAst(of, delta, subst)) as AST.FuncDecl
   // A function parameter given to a generic type in the copy, Set(K, hash,
   // eq), is the function given for it, also where no scope has its name
@@ -15063,7 +15165,7 @@ function cloneAst(node: unknown, delta: number, subst: Subst, put?: Set<object>)
     // A value parameter's name read is its number: wherever an expression
     // stands, in a type's length or bound too.
     if (to && n.kind === 'IdentExpr') {
-      const value = { ...(cloneAst(to, 0, NO_SUBST) as AST.Expr), span: shift(n.span) }
+      const value = respan(to, shift(n.span)) as AST.Expr
       put?.add(value)
       return value
     }
@@ -15078,10 +15180,22 @@ function cloneAst(node: unknown, delta: number, subst: Subst, put?: Set<object>)
   // The shorthand (n:) is (n: n), whose value is the number.
   if (n.kind === 'Arg' && n.value === null && typeof n.name === 'string') {
     const to = subst(n.name)
-    if (to && !isTypeNode(to)) out.value = { ...(cloneAst(to, 0, NO_SUBST) as AST.Expr), span: shift(n.span) }
+    if (to && !isTypeNode(to)) out.value = respan(to, shift(n.span))
   }
   // Keep the parsed operators around a substituted value. In -n asbits f32
   // the minus negates the float, even when n has become an integer literal.
+  return out
+}
+
+// A copy of a node with every part of it at one place: a value parameter's
+// number, `8:u32`, where its name was
+function respan(node: unknown, span: AST.Span): unknown {
+  if (Array.isArray(node)) return node.map((n) => respan(n, span))
+  if (node === null || typeof node !== 'object' || node instanceof Uint8Array) return node
+  // A type a type parameter was bound to is the type itself, not a copy
+  if ((node as { kind?: string }).kind === 'BoundType') return { ...node, span }
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(node)) out[k] = k === 'span' ? span : respan(v, span)
   return out
 }
 
@@ -15100,18 +15214,24 @@ function isTypeNode(node: AST.Type | AST.Expr | AST.ValueArg): node is AST.Type 
 
 // The number a value parameter is given, as it is put in where its name is
 // read: a decimal literal, marked with the parameter's name.
-function valueLiteral(name: string, value: bigint): AST.LiteralExpr {
-  return { kind: 'LiteralExpr', value: { kind: 'int', value, radix: 10 }, param: name, span: { start: 0, end: 0 } }
+// In an instance, a value parameter is the typed literal of its number,
+// `8:u32` as written by hand, with the type the parameter is declared with
+// (8.7); while a call's arguments are found, and in a type's body, the
+// number alone.
+function valueLiteral(name: string, value: bigint, type?: AST.Type): AST.Expr {
+  const span = { start: 0, end: 0 }
+  const literal: AST.LiteralExpr = { kind: 'LiteralExpr', value: { kind: 'int', value, radix: 10 }, param: name, span }
+  return type ? { kind: 'AnnotationExpr', expr: literal, type, span } : literal
 }
 
 // What a comptime parameter's name is replaced by, for what is bound to it:
 // a type is put in as itself, a number (held as an int(N) type while a call's
 // arguments are found) as its literal.
-function boundSubst(bound: ReadonlyMap<string, ResolvedType>): Subst {
+function boundSubst(bound: ReadonlyMap<string, ResolvedType>, types?: ReadonlyMap<string, AST.Type>): Subst {
   return (name) => {
     const to = bound.get(name)
     if (!to) return undefined
-    if (to.kind === 'comptime_int') return valueLiteral(name, to.values[0])
+    if (to.kind === 'comptime_int') return valueLiteral(name, to.values[0], types?.get(name))
     return { kind: 'BoundType', name, type: to, span: { start: 0, end: 0 } }
   }
 }
