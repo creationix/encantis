@@ -329,6 +329,6 @@ export async function readsBack(declaration: string): Promise<string[] | Uint8Ar
 
 // Where the data of a checked module lies, by address, without the empty
 export function entriesOf(check: TypeCheckResult): { offset: number; end: number }[] {
-  const { dataBuilder } = buildDataSection(check.literals, check.types, { calls: check.calls, constants: check.constants, fieldOrder: check.fieldOrder, variants: check.variants, payloads: check.payloads, cells: check.cells })
+  const { dataBuilder } = buildDataSection(check.literals, check.types, { calls: check.calls, constants: check.constants, fieldOrder: check.fieldOrder, variants: check.variants, payloads: check.payloads, cells: check.cells, writable: check.writable })
   return dataBuilder.result().entries.filter((e) => e.length > 0).map((e) => ({ offset: e.offset, end: e.offset + e.length }))
 }
