@@ -11353,10 +11353,14 @@ class CheckContext {
     let most = 0n
     for (const [i, member] of members.entries()) {
       const bound = this.boundOf(member, sites[i])
-      if (bound === null || bound >= width) return type
+      if (bound === null) return type
+      // (granted, the type agreed on may have a range all the same)
+      if (bound >= width) return plain.max === undefined ? type : stripMax(type)
       if (bound > most) most = bound
     }
-    return most === 0n || most === plain.max ? type : primitive(plain.name, most)
+    // (a bound a number decides is only one it may be, not that of `type`)
+    const decided = sites.some((site) => site && this.decided(site))
+    return most === 0n || (most === plain.max && !decided) ? type : primitive(plain.name, most)
   }
 
   // The type of a value of type `type`, with the bounds that hold for `other`
@@ -11366,7 +11370,7 @@ class CheckContext {
     const given = unwrap(other)
     if (own.kind === 'primitive' && own.max !== undefined) {
       const joined = this.withBounds(stripMax(type), [type, other], [undefined, site]) as ResolvedType
-      return typeEquals(joined, type) ? type : joined
+      return typeEquals(joined, type) && !(site && this.decided(site)) ? type : joined
     }
     // (a named type whose parts all keep their ranges is still that type)
     if (own.kind === 'tuple' && given.kind === 'tuple') {

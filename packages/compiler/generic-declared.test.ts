@@ -94,6 +94,8 @@ describe('a value no number has a place for is refused where the generic is decl
     ['a number with a range', 'func f(comptime n: u32#17, x: u8) -> u32#(n * 16) => x', 'export func g(x: u8) -> u32 => f(16, x)'],
     ['a range as wide as its place', 'func f(comptime n: u32, x: u32#(n + 256)) -> u8 => x', 'export func g(x: u8) -> u8 => f(0, x)'],
     ['the whole u32', 'func f(comptime n: u32, x: u32) -> u32#(n + 1) => x', `export func g(x: u32) -> u32 => f(${MAX}, x)`],
+    ['a constant past the range of a parameter it meets', 'func f(comptime n: u32#17, a: u32) -> u32#(n + 4294967291) => max(4294967295, n) + a', 'export func g(a: u32) -> u32 => f(5, a)'],
+    ['the same in a length', 'func f(comptime n: u32#17, p: *[max(4294967295, n) >> 1]u8) -> u32 => p.len', 'export func g(p: *[2147483647]u8) -> u32 => f(5, p)'],
     ['a type that holds itself', 'func L(comptime n: u32) -> type => (next: ?*L(n), a: [n]u8)\nfunc f(comptime n: u32, p: *L(n), q: *L(n + 1)) -> u32 => p.a.len + q.a.len', 'export func g(p: *L(3), q: *L(4)) -> u32 => f(3, p, q)'],
   ]
   for (const [name, source, use] of right) {
