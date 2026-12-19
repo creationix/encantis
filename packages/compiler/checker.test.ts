@@ -1142,7 +1142,7 @@ describe('arrays of arrays', () => {
   test('a run-time index works on both, each checked on its own', () => {
     expect(errs('let a = grid[i][j]\nlet b = cube[i][k][k]', 'i: u32#2, j: u32#3, k: u32#2')).toEqual([])
     expect(errs('let a = grid[i][j]', 'i: u32#3, j: u32#3')).toEqual([
-      'index type u32#3 may exceed *[2][3]i32 bounds (max index 2 >= 2) — narrow the index range to fit',
+      'index type u32#3 may exceed *[2][3]i32 bounds (max index 2 >= 2) — narrow the index range to fit, or use \'??\'',
     ])
     expect(errs('let a = grid[2][0]')).toEqual(['index 2 out of bounds for *[2][3]i32'])
   })
@@ -1326,7 +1326,7 @@ describe('indexes not known to be in range', () => {
     expect(errs('let a = bytes[j] ?? 0\nif let b = bytes[j] { }', 'j: u32#5')).toEqual([])
     // Elsewhere the range was what was meant to prove it.
     expect(errs('let a = bytes[j]', 'j: u32#5')).toEqual([
-      'index type u32#5 may exceed *mut [4]u8 bounds (max index 4 >= 4) — narrow the index range to fit',
+      'index type u32#5 may exceed *mut [4]u8 bounds (max index 4 >= 4) — narrow the index range to fit, or use \'??\'',
     ])
   })
 })
@@ -2104,8 +2104,8 @@ describe('operand types', () => {
     expect(index('x >> (if k == 0 { 28 } else { 0 })')).toEqual(unproven)
     expect(index('x & (if c { 3 } else { 15 })')).toEqual(unproven)
     // ~15:u32 is 4294967280, which bounds nothing below 16
-    expect(index('x & ~15:u32')).toEqual(['index type u32#4294967281 may exceed *[16]u8 bounds (max index 4294967280 >= 16) — narrow the index range to fit'])
-    expect(index('x & (~0 & 7 | 16)')).toEqual(['cannot assign int(-1) to u32', 'index type u32#24 may exceed *[16]u8 bounds (max index 23 >= 16) — narrow the index range to fit'])
+    expect(index('x & ~15:u32')).toEqual(['index type u32#4294967281 may exceed *[16]u8 bounds (max index 4294967280 >= 16) — narrow the index range to fit, or use \'??\''])
+    expect(index('x & (~0 & 7 | 16)')).toEqual(['cannot assign int(-1) to u32', 'index type u32#24 may exceed *[16]u8 bounds (max index 23 >= 16) — narrow the index range to fit, or use \'??\''])
   })
 
   test('every possible float must fit the integer it is cast to', () => {
@@ -2183,7 +2183,7 @@ describe('operand types', () => {
     expect(errs('data buf = mut [0:u8; 16]\nfunc f(i: u32#16) {\n  i <<= 3\n  buf[i] = 1\n}')).toEqual(over('u32', 'u32#16', '<<='))
     expect(errs('data buf = mut [0:u8; 16]\nfunc f(i: u32#16) {\n  i = i + 1\n  buf[i] = 1\n}')).toEqual(['cannot assign u32#17 to u32#16'])
     expect(errs('data buf = mut [0:u8; 16]\nfunc f(i: u32#16) {\n  i &= 7\n  i >>= 1\n  i %= 9\n  i += 0\n  buf[i] = 1\n}')).toEqual([])
-    expect(errs('data g = mut [0:u8#4; 4]\nfunc f(k: u32#4) {\n  g[k] += 1\n}')).toEqual(over('u8#5', 'u8#4', '+='))
+    expect(errs('data g: *mut [4]u8#4 = mut [0; 4]\nfunc f(k: u32#4) {\n  g[k] += 1\n}')).toEqual(over('u8#5', 'u8#4', '+='))
     // A let's range is no type: it holds up to the variable's first
     // assignment, after which the index is no longer known to be in range.
     const body = (init: string, update: string) => errs(`data buf = mut [0:u8; 16]\nfunc f(x: u32) {\n  let i = ${init}\n  ${update}\n  buf[i] = 1\n}`)
@@ -2907,7 +2907,7 @@ describe('builtins', () => {
     expect(errs(`
       data table = [10:u8, 20, 30, 40]
       func f(i: u32#4, c: bool) -> u8 => table[max(i, if c { 1 } else { 100 })]
-    `)).toEqual(['index type u32#101 may exceed *[4]u8 bounds (max index 100 >= 4) — narrow the index range to fit'])
+    `)).toEqual(["index type u32#101 may exceed *[4]u8 bounds (max index 100 >= 4) — narrow the index range to fit, or use '??'"])
   })
 
   test('a declared function takes the place of the builtin of the same name', () => {
@@ -2964,7 +2964,7 @@ describe('builtins', () => {
     expect(errs(`
       data table = [10:u8, 20, 30, 40]
       func f(i: u32#4, j: u32#4, c: bool) -> u8 => table[max(i, if c { j } else { 9 })]
-    `)).toEqual(['index type u32#10 may exceed *[4]u8 bounds (max index 9 >= 4) — narrow the index range to fit'])
+    `)).toEqual(["index type u32#10 may exceed *[4]u8 bounds (max index 9 >= 4) — narrow the index range to fit, or use '??'"])
   })
 
   test('a function that replaces a builtin is warned of once, where it is declared', () => {
@@ -4766,13 +4766,13 @@ func f(x: u32) -> u32#6 {
 
   test('after an if, what holds in every branch that ends', () => {
     expect(errs('func f(x: u32, c: bool) -> u8 {\n  if c { return 0 } elif x < 12 { } else { return 0 }\n  return buf[x]\n}')).toEqual([])
-    expect(errs('func f(x: u32) -> u8 {\n  if x < 4 { } elif x < 20 { } else { return 0 }\n  return buf[x]\n}')).toEqual(['index type u32#20 may exceed *mut [12]u8 bounds (max index 19 >= 12) — narrow the index range to fit'])
+    expect(errs('func f(x: u32) -> u8 {\n  if x < 4 { } elif x < 20 { } else { return 0 }\n  return buf[x]\n}')).toEqual(['index type u32#20 may exceed *mut [12]u8 bounds (max index 19 >= 12) — narrow the index range to fit, or use \'??\''])
     expect(errs('func f(x: u32, p: ?*u8) -> u8 {\n  if let b = p { } elif x < 12 { } else { return 0 }\n  return buf[x]\n}')).toEqual([unproven])
   })
 
   test('a comparison with a number narrows a variable', () => {
     expect(errs('func f(x: u32) -> u8 => if x == 11 { buf[x] } else { 0 }')).toEqual([])
-    expect(errs('func f(x: u32) -> u8 => if x == 12 { buf[x] } else { 0 }')).toEqual(['index type u32#13 may exceed *mut [12]u8 bounds (max index 12 >= 12) — narrow the index range to fit'])
+    expect(errs('func f(x: u32) -> u8 => if x == 12 { buf[x] } else { 0 }')).toEqual(['index type u32#13 may exceed *mut [12]u8 bounds (max index 12 >= 12) — narrow the index range to fit, or use \'??\''])
   })
 
   test('the constant on either side (#120)', () => {
@@ -4797,7 +4797,7 @@ describe('loop variables (#232, #230, #231, #105)', () => {
 
   test('a ranged count gives the counter the range below its largest value', () => {
     expect(errs('data ys = [1:u8, 2, 3]\nfunc f(n: u32#4) -> u8 {\n  let t: u8 = 0\n  for i in n { t += ys[i] }\n  return t\n}')).toEqual([])
-    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(n: u32#5) -> u8 {\n  let t: u8 = 0\n  for i in n { t += ys[i] }\n  return t\n}')).toEqual(['index type u32#4 may exceed *[3]u8 bounds (max index 3 >= 3) — narrow the index range to fit'])
+    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(n: u32#5) -> u8 {\n  let t: u8 = 0\n  for i in n { t += ys[i] }\n  return t\n}')).toEqual(['index type u32#4 may exceed *[3]u8 bounds (max index 3 >= 3) — narrow the index range to fit, or use \'??\''])
     expect(errs('data ys = [1:u8, 2, 3]\nfunc f() -> u8 {\n  let t: u8 = 0\n  for i in ys.len { t += ys[i] }\n  for i in sizeof(u16) { t += ys[i] }\n  return t\n}')).toEqual([])
   })
 
@@ -4880,7 +4880,7 @@ describe('typed constants give a range (#194)', () => {
   test('a ranged operand widened to the other operand\'s type keeps its range', () => {
     expect(errs('data eight = [1:u8; 8]\nfunc f(i: u8#4, p: *[2]u8) -> u8 => eight[i * p.len]')).toEqual([])
     expect(errs('data eight = [1:u8; 8]\nfunc f(i: u8#4) -> u8 => eight[i + 4:u32]')).toEqual([])
-    expect(errs('data eight = [1:u8; 8]\nfunc f(i: u8#4) -> u8 => eight[i + 5:u32]')).toEqual(['index type u32#9 may exceed *[8]u8 bounds (max index 8 >= 8) — narrow the index range to fit'])
+    expect(errs('data eight = [1:u8; 8]\nfunc f(i: u8#4) -> u8 => eight[i + 5:u32]')).toEqual(['index type u32#9 may exceed *[8]u8 bounds (max index 8 >= 8) — narrow the index range to fit, or use \'??\''])
   })
 })
 
@@ -5387,7 +5387,7 @@ describe('assert narrows as if !c { trap } does (#581)', () => {
     const index = "runtime index on *mut [6]u32 requires 'if let' or '??' (no optional type for u32)"
     expect(errs(module('func f(i: u32, c: bool) -> u32 {\n  assert i < 6 || c\n  return xs[i]\n}'))).toEqual([index])
     expect(errs(module('func f(i: u32) -> u32 {\n  assert i < 6\n  i += 1\n  return xs[i]\n}'))).toEqual([index])
-    expect(errs(module('func f(i: u32) -> u32 {\n  assert i < 7\n  return xs[i]\n}'))).toEqual(['index type u32#7 may exceed *mut [6]u32 bounds (max index 6 >= 6) — narrow the index range to fit'])
+    expect(errs(module('func f(i: u32) -> u32 {\n  assert i < 7\n  return xs[i]\n}'))).toEqual(['index type u32#7 may exceed *mut [6]u32 bounds (max index 6 >= 6) — narrow the index range to fit, or use \'??\''])
   })
 
   test('a write that runs before the read ends the range (when, repeats)', () => {

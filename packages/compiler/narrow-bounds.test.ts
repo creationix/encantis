@@ -309,7 +309,7 @@ describe('each part of a variable is a variable (#641)', () => {
     expect(errs('func pair(p: (u32, u32)) {}\nfunc f(x: u8) {\n  let t = (x % 10, 1:u32)\n  pair(t)\n}').length).toBe(1)
     // What is in memory keeps its bytes, and is only read as the plain type
     ok('func f(x: u32) -> u32 {\n  let t = &[x % 10, x % 4]\n  let q: *[2]u32 = t\n  return q[0]\n}')
-    expect(errs('data t = mut [0:u32#4; 2]\nfunc f() { let q: *mut [2]u32 = t }').length).toBe(1)
+    expect(errs('data t: *mut [2]u32#4 = mut [0; 2]\nfunc f() { let q: *mut [2]u32 = t }').length).toBe(1)
   })
 
   test('a type argument is without them, so one instance serves', () => {
@@ -383,7 +383,7 @@ export func f(i: u32, n: u32#13) -> u32 {\n  ${text}\n}`
 describe('a sum or a product of ranged values has its range (#641)', () => {
   test('where it cannot wrap', () => {
     ok('data kinds = [7:u8; 38]\nfunc pick(row: u32#5, k: u32#6) -> u8 => kinds[row * 8 + k]')
-    expect(errs('data kinds = [7:u8; 37]\nfunc pick(row: u32#5, k: u32#6) -> u8 => kinds[row * 8 + k]')).toEqual(['index type u32#38 may exceed *[37]u8 bounds (max index 37 >= 37) — narrow the index range to fit'])
+    expect(errs('data kinds = [7:u8; 37]\nfunc pick(row: u32#5, k: u32#6) -> u8 => kinds[row * 8 + k]')).toEqual(['index type u32#38 may exceed *[37]u8 bounds (max index 37 >= 37) — narrow the index range to fit, or use \'??\''])
     ok(ten('a: u32#5, b: u32#6', 'return a + b'))
     ok(ten('a: u32#4, b: u32#4', 'return a * b'))
     ok(ten('a: u32#1, b: u32', 'return a * (b % 100)'))
@@ -432,7 +432,7 @@ describe('a place that a comparison does not narrow says so (#641)', () => {
   test('a field in memory', () => {
     expect(errs(`${row}func f() { assert row.n < 10  xs[row.n] = 1 }`)).toEqual([write + memory('row.n', 'i')])
     expect(errs(`${row}func f() -> u32 => if row.n < 10 { xs[row.n] } else { 0 }`)).toEqual([read + memory('row.n', '')])
-    expect(errs(`${row}func f(p: *R) -> u32 {\n  return 0 when p.size >= 10\n  return xs[p.size]\n}`)).toEqual([`index type u32#20 may exceed *mut [10]u32 bounds (max index 19 >= 10) — narrow the index range to fit${memory('p.size', 'size')}`])
+    expect(errs(`${row}func f(p: *R) -> u32 {\n  return 0 when p.size >= 10\n  return xs[p.size]\n}`)).toEqual([`index type u32#20 may exceed *mut [10]u32 bounds (max index 19 >= 10) — narrow the index range to fit, or use '??'${memory('p.size', 'size')}`])
     expect(errs(`${row}func f() -> u32#10 {\n  assert row.n < 10\n  return row.n\n}`)).toEqual([`cannot assign u32 to u32#10${memory('row.n', 'i')}`])
     ok(`${row}func f() {\n  let i = row.n\n  assert i < 10\n  xs[i] = 1\n}`)
   })

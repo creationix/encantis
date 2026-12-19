@@ -3351,6 +3351,7 @@ class CheckContext {
 
   collectData(decl: AST.DataDecl): void {
     this.collectDataValue(decl)
+    if (!decl.type) this.placedBy(decl.ident, decl.value)
     if (decl.at) this.placeData(decl)
   }
 
@@ -3461,7 +3462,7 @@ class CheckContext {
     const declaredType = decl.type ? this.dataType(decl, this.resolveType(decl.type)) : null
     const layout = declaredType && unwrap(declaredType)
     const infer = () => this.layOut(() => this.inferExpr(decl.value, layout ?? undefined))
-    const inferredType = layout ? infer() : this.placed(infer)
+    const inferredType = layout ? infer() : this.placeType(infer(), decl.value)
 
     // Use span-based key for data inside test blocks to avoid name collisions
     const dataKey = this.currentScope === this.moduleScope
@@ -4633,8 +4634,8 @@ class CheckContext {
       // stands, so `global p: ?*i32 = 0` is a pointer, not the literal's i32.
       this.checkExpr(decl.value, type)
     } else {
-      const source = this.placed(() => this.inferExpr(decl.value))
-      type = this.defaultOperand(decl.value, source, 'any')
+      const source = this.inferExpr(decl.value)
+      type = this.placeType(this.defaultOperand(decl.value, source, 'any'), decl.value)
       if (emptyArrayIn(source)) this.error(decl.value.span.start, 'cannot infer element type of empty array literal')
     }
 
@@ -4651,6 +4652,7 @@ class CheckContext {
     this.moduleScope.symbols.set(name, { kind: 'global', type })
     this.types.set(typeKey(decl.pattern.span.start, decl.pattern.kind), type)
     this.recordDefinition(name, decl.pattern.span.start)
+    if (!written) this.placedBy(name, decl.value)
   }
 
   // Parts of a value refused where they are, whatever their type: an element
@@ -5659,6 +5661,7 @@ class CheckContext {
       if (bounds.size > 0) this.letBounds.set(stmt, bounds)
       return declared
     })
+    if (!stmt.type && stmt.value && stmt.pattern.kind === 'IdentPattern') this.placedBy(stmt.pattern.name, stmt.value)
     const ranges = this.letBounds.get(stmt)
     if (!stmt.type && stmt.pattern.kind === 'IdentPattern' && ranges) {
       const sym = this.lookup(stmt.pattern.name)
@@ -7124,8 +7127,7 @@ class CheckContext {
   checkExpr(expr: AST.Expr, expected: ResolvedType, errorContext?: string, written?: PartWrite): ResolvedType {
     const shape = unwrap(expected)
     if (expr.kind === 'CoalesceExpr') this.coalesceTargets.set(expr, expected)
-    // What is given a type is in no place that takes one from it
-    const inferred = this.placed(() => this.inferExpr(expr, shape), false)
+    const inferred = this.inferExpr(expr, shape)
     // Before a literal takes the variable's plain type, check whether it
     // would also fit the annotation we might suggest.
     if (written) written.type = inferred
@@ -7604,7 +7606,7 @@ class CheckContext {
     // a *mut [3]i32, as it is where that pointer is wanted (reference 1.5).
     if (!layout && this.layingOut === 0 && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr') && writtenMut(expr)) {
       const said = this.errorsReported
-      const held = this.placed(() => this.layOut(() => this.inferExprOf(expr)))
+      const held = this.placeType(this.layOut(() => this.inferExprOf(expr)), expr)
       const cell = this.errorsReported === said ? this.defaultType(held) : null
       if (cell && unwrap(cell).kind === 'array') {
         this.exprTypes.set(expr, held)
@@ -9083,8 +9085,8 @@ class CheckContext {
         const parts = cells.flatMap(cell => elementSites(cell, this)).map(part => ({ type: row.element, site: part }))
         const others = (peerCells ?? [undefined]).flatMap(cell => elementSites(cell, this)).map(part => ({ type: elements.element, site: part }))
         const set = [...parts, ...others]
-        const common = this.placed(() => this.agree(set.map(p => p.type), 'part', set.map(p => p.site)))
-        const element = common && common !== RECOVERY && this.defaultType(common)
+        const common = this.agree(set.map(p => p.type), 'part', set.map(p => p.site))
+        const element = common && common !== RECOVERY && plainParts(this.defaultType(common))
         if (element) target = row.length === undefined ? slice(element) : pointer(array(element, [row.length]))
       }
       if (!target) return this.defaultOperand(site, type)
@@ -9244,14 +9246,14 @@ class CheckContext {
     const operands = [leftType, rightType]
     const literals = operands.every(isLiteralType)
     if (literals && this.mixedLiterals(operands, [expr.left, expr.right])) return RECOVERY
-    const agreed = literals ? operands[0] : this.placed(() => this.agree(operands.map(stripMax), false, [expr.left, expr.right], destination))
+    const agreed = literals ? operands[0] : this.agree(operands.map(stripMax), false, [expr.left, expr.right], destination, false)
     if (agreed === RECOVERY) {
       // Refused for an integer at a float: the float, to what the result meets
       const float = !comparison && operands.some(isInteger) ? operands.map(unwrap).find(isFloat) : undefined
       if (float && MIXING_OPS.has(op)) this.refusedAtFloat.set(expr, float)
       return comparison ? fallback : RECOVERY
     }
-    const type = agreed && this.defaultType(agreed)
+    const type = agreed && plainParts(this.defaultType(agreed))
     if (!type) {
       this.error(expr.span.start, `mismatched operands for '${op}': ${mismatch(operands)}`)
       return comparison ? fallback : RECOVERY
@@ -9586,7 +9588,7 @@ class CheckContext {
 
   private rangeError(expr: AST.Expr, message: string, bound?: bigint): void {
     const before = this.errors.length
-    this.error(expr.span.start, message + this.comparedHint(expr, bound))
+    this.error(expr.span.start, message + this.rangeHint(expr, bound))
     const error = this.errors[before]
     const place = error && bound !== undefined ? this.partOf(expr) : null
     const initial = place && this.initialRanges.get(place.sym)
@@ -9957,7 +9959,7 @@ class CheckContext {
     const laid = expr.op === '&' && (isCellLiteral(addressed) || this.isConstructor(addressed))
     const cell = layout?.kind === 'pointer' ? unwrap(layout.pointee) : layout
     const operandType = indexed ?? (laid
-      ? cell && cell.kind !== 'projection' ? this.layOut(() => this.inferExpr(expr.operand, cell)) : this.placed(() => this.layOut(() => this.inferExpr(expr.operand, cell)))
+      ? cell && cell.kind !== 'projection' ? this.layOut(() => this.inferExpr(expr.operand, cell)) : this.placeType(this.layOut(() => this.inferExpr(expr.operand, cell)), addressed)
       : this.inferExpr(expr.operand, expr.op === '-' ? floatDestination(layout) : undefined))
     const operand = unwrap(operandType)
 
@@ -10644,8 +10646,7 @@ class CheckContext {
   // An index is an offset in 32-bit memory: an integer no wider than that.
   // A range's bounds are the same.
   private inferIndexValue(index: AST.Expr, what = 'an index'): ResolvedType {
-    // (it is no part of the value of what is indexed)
-    const type = this.placed(() => this.inferExpr(index), false)
+    const type = this.inferExpr(index)
     const t = unwrap(type)
     if (t.kind === 'comptime_int') {
       this.defaultOperand(index, type, '32 bits')
@@ -10664,7 +10665,7 @@ class CheckContext {
     const length = container && pointeeArray(unwrap(container))?.sizes?.[0]
     this.error(target.index.span.start, container && unwrap(container).kind === 'slice'
       ? `writing to an element of a slice needs its index checked: use if let on its address (&s[i])`
-      : `writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])${this.comparedHint(target.index, typeof length === 'number' ? BigInt(length) : undefined)}`)
+      : `writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])${this.rangeHint(target.index, typeof length === 'number' ? BigInt(length) : undefined)}`)
   }
 
   // An index into a null-terminated *[!]T (or [!]T): its length is only
@@ -10803,7 +10804,7 @@ class CheckContext {
               // was meant to prove it, and is reported.
               const canBeOptional = !packed && (unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice')
               if (idxType?.kind === 'primitive' && idxType.max !== undefined && !canBeOptional && !this.insideIfLetCondition) {
-                this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds (max index ${idxType.max - 1n} >= ${n}) — narrow the index range to fit${this.comparedHint(expr.index, BigInt(n))}`)
+                this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds (max index ${idxType.max - 1n} >= ${n}) — narrow the index range to fit, or use ${this.writingTo === expr ? 'if let on its address (&xs[i])' : "'??'"}${this.rangeHint(expr.index, BigInt(n))}`)
               } else {
                 const bound = idxType?.kind === 'primitive' && idxType.max === undefined ? BigInt(n) : undefined
                 return packed ? notOptional(`runtime index on ${shown}`) : unproven(elem, `runtime index on ${shown}`, '', bound)
@@ -10888,8 +10889,8 @@ class CheckContext {
     const join = () => {
       const said = this.errorsReported
       if (fallback.kind === 'CoalesceExpr') this.coalesceTargets.set(fallback, given)
-      const type = this.placed(() => this.inferExpr(fallback, unwrap(given)), false)
-      const joined = this.placed(() => this.joinBounds(elemType, type, fallback), false)
+      const type = this.inferExpr(fallback, unwrap(given))
+      const joined = this.joinBounds(elemType, type, fallback)
       // A named struct says what its parts' ranges are, and the value is one
       // where the fallback is in them. Where it isn't, they join as the
       // struct it names, as branches do.
@@ -11135,8 +11136,10 @@ class CheckContext {
   // become is asked of the expressions that produce it (producers), so a
   // literal agrees alike written directly, at the end of a branch or inside
   // another literal. `elements` says the members are an array's elements;
-  // what is inside a literal of any other set is a 'part'.
-  private agree(all: ResolvedType[], elements: boolean | 'part' = false, sites: (AST.Expr | undefined)[] = [], written?: Layout): ResolvedType | null {
+  // what is inside a literal of any other set is a 'part'. An operator's
+  // operands take no bounds (`joined`): it computes in the plain type, and
+  // asking for them at each step of a chain would walk the chain each time.
+  private agree(all: ResolvedType[], elements: boolean | 'part' = false, sites: (AST.Expr | undefined)[] = [], written?: Layout, joined = true): ResolvedType | null {
     // The empty set contributes no constraint, even on the element kind.
     const empty = (t: ResolvedType) => isLiteralType(t) && !t.values.length
     if (all.length && all.every(empty)) return all[0]
@@ -11178,7 +11181,7 @@ class CheckContext {
     if (!undecided && types.every(t => isConcreteType(t) && typeEquals(t, types[0]))) {
       const inPlace = (site?: AST.Expr) => !!site && producers(site, this).some(e => ['TupleExpr', 'ArrayExpr', 'RepeatExpr'].includes(e.kind))
       const bounded = unsignedLimit(types[0]) !== null || (!wantsAddress(types[0]) && sites.some(inPlace))
-      if (this.placing || types[0].kind === 'named' || !bounded) return types[0]
+      if (!joined || types[0].kind === 'named' || !bounded) return types[0]
     }
     if (written && written.kind !== 'projection' && wantsAddress(written) && shapes.every(t => wantsAddress(t) || t.kind === 'array')) return written
     const within = elements || 'part'
@@ -11243,16 +11246,17 @@ class CheckContext {
     if (rows.every(row => row !== null) && (sliced ? fresh || beside : undecided || (elements && rows.some(row => row.length !== rows[0].length)))) {
       const fixed = rows.filter((_, i) => !cells[i])
       if (fixed.some(row => !typeEquals(row.element, fixed[0].element))) return null
-      const element = fixed[0]?.element ?? this.placed(() => agreeElements(rows, i => cells[i] ?? []))
-      if (!element || element === RECOVERY) return element
+      const agreed = fixed[0]?.element ?? agreeElements(rows, i => cells[i] ?? [])
+      if (!agreed || agreed === RECOVERY) return agreed
+      const element = fixed[0] ? agreed : plainParts(agreed)
       const mutable = shapes.every(t => (t.kind === 'pointer' || t.kind === 'slice') && !!t.mutable)
       if (undecided) return { ...pointer(array(element, [rows[0].length as number]), mutable), maybeSlice: true }
       return slice(element, mutable)
     }
     if (fresh && shapes.every(t => t.kind === 'pointer')) {
       const parts = cells.flatMap((group, i) => (group ?? []).map(site => ({ type: shapes[i].pointee, site })))
-      const common = this.placed(() => this.agree(parts.map(p => p.type), elements, parts.map(p => p.site)))
-      return common && pointer(common)
+      const common = this.agree(parts.map(p => p.type), elements, parts.map(p => p.site))
+      return common && pointer(plainParts(common))
     }
     const addresses = types.filter((t, i) => wantsAddress(t) && !cells[i])
     if (addresses.length && addresses.length < types.length && types.every((t, i) =>
@@ -11286,7 +11290,8 @@ class CheckContext {
       return p.kind !== 'primitive' || literals.every(l => literalFits(l, p))
     }
     const bases = concrete.map((t) => plainParts(t))
-    const common = this.withBounds([...concrete, ...bases].find(t => holdsAll(t) && fitsLiterals(t)), types, sites)
+    const agreed = [...concrete, ...bases].find(t => holdsAll(t) && fitsLiterals(t))
+    const common = (joined ? this.withBounds(agreed, types, sites) : agreed)
       ?? bases.find(holdsAll)
     if (!common && elements === true && types.every(t => isNumeric(t) || isLiteralType(t))) {
       this.error(sites[0]?.span.start ?? 0, `elements have different types: ${mismatch(types)}`)
@@ -11300,7 +11305,7 @@ class CheckContext {
   private withBounds(type: ResolvedType | undefined, members: ResolvedType[], sites: (AST.Expr | undefined)[]): ResolvedType | undefined {
     const plain = type && unwrap(type)
     const width = plain && unsignedLimit(plain)
-    if (!width || this.placing || plain.kind !== 'primitive') return type
+    if (!width || plain.kind !== 'primitive') return type
     let most = 0n
     for (const [i, member] of members.entries()) {
       const bound = this.boundOf(member, sites[i])
@@ -11346,23 +11351,6 @@ class CheckContext {
     if (width === null || own.kind !== 'primitive') return null
     const value = site && this.rangeValue(site)
     return value?.kind === 'int' && value.value >= 0n ? this.rangeBound(value.value + 1n, width, !!site && this.decided(site)) : own.max ?? width
-  }
-
-  // A place that takes its type from its value, a global, a data or a literal
-  // laid out with no type given, is of the type its values have, not of one
-  // only these values are in: [0:u32, 1] in a data is two u32s to write. An
-  // operator computes in that type as well.
-  // Only its value is so: an index in it, or what is given a type of its own,
-  // is in no such place.
-  private placing = false
-  private placed<T>(infer: () => T, placing = true): T {
-    const outer = this.placing
-    this.placing = placing
-    try {
-      return infer()
-    } finally {
-      this.placing = outer
-    }
   }
 
   // An if, its elif branches and its else: the branches are tried in order,
@@ -14063,6 +14051,53 @@ class CheckContext {
   private limitOfType(type: ResolvedType | undefined): bigint | null {
     const t = type && unwrap(type)
     return t?.kind === 'primitive' ? t.max ?? unsignedLimit(t) : null
+  }
+
+  // The type of a place that takes its type from its value: the plain one. The
+  // one with the value's ranges is kept for an error to name (placeHint).
+  private ranged = new WeakMap<AST.Expr, ResolvedType>()
+  private placeType(type: ResolvedType, value: AST.Expr): ResolvedType {
+    const plain = plainParts(type)
+    if (plain !== type) this.ranged.set(addressedLiteral(value), type)
+    return plain
+  }
+  // The value of a let, a global or a data with no type written
+  private placeValues = new WeakMap<Symbol, AST.Expr>()
+  private placedBy(name: string, value: AST.Expr): void {
+    const sym = this.lookup(name)
+    if (sym) this.placeValues.set(sym, ungrouped(value))
+  }
+
+  // Why an index or a value isn't known to be below `needed`, where the
+  // source nearly says it is, and what to write instead
+  private rangeHint(expr: AST.Expr, needed: bigint | undefined): string {
+    return this.comparedHint(expr, needed) || this.placeHint(expr, needed)
+  }
+
+  // A place whose value had the range, and whose type was not written
+  private placeHint(expr: AST.Expr, needed: bigint | undefined): string {
+    const steps: (AST.IndexExpr | AST.MemberExpr)[] = []
+    let e = ungrouped(expr)
+    for (; e.kind === 'IndexExpr' || e.kind === 'MemberExpr'; e = ungrouped(e.object)) steps.unshift(e)
+    const type = this.exprTypes.get(e)
+    if (e.kind !== 'IdentExpr' || !type || needed === undefined) return ''
+    const held = unwrap(type)
+    const sym = this.lookup(e.name)
+    const value = sym && this.placeValues.get(sym)
+    const ranged = value && this.ranged.get(addressedLiteral(value.kind === 'UnaryExpr' ? value.operand : value))
+    if (!ranged) return ''
+    let part: ResolvedType | undefined = ranged
+    for (const step of steps) {
+      const of: ResolvedType | undefined = part && unwrap(part)
+      const member = step.kind === 'MemberExpr' ? step.member : null
+      if (member?.kind === 'deref') continue
+      part = of?.kind === 'array' ? this.peelArraySize(of)
+        : of?.kind === 'tuple' && member ? of.fields.find((f, i) => (member.kind === 'field' ? f.name === member.name : member.kind === 'index' && i === member.value))?.type : undefined
+    }
+    const bound = part && this.boundOf(part)
+    if (!bound || bound > needed) return ''
+    const written = this.defaultType(ranged)
+    return `: '${e.name}' has the plain type of its value; to keep the range, write its type, ${e.name}: ${typeToString(held.kind === 'pointer' ? { ...held, pointee: written } : written)}`
   }
 
   // Why the comparison before it did not make `expr`, a place that doesn't
@@ -17559,7 +17594,9 @@ function addPart(parts: WrittenParts, id: number, path: string[]): void {
 
 // `type` with no range in what it holds in registers: a number, and each
 // part of a tuple or an array. A named type says what its parts are, and
-// keeps them, but for `names`, for two types to be compared.
+// keeps them, but for `names`, for two types to be compared. A place that
+// takes its type from its value (a let, a global, a data, a literal laid out,
+// an inferred type argument) is of that type: a range is a fact about a value.
 function plainParts(type: ResolvedType, names = false): ResolvedType {
   const t = names ? unwrap(type) : type
   if (t.kind === 'tuple') {

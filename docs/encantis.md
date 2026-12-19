@@ -1551,9 +1551,43 @@ A value has a range when the compiler can see one:
 - a cast, `x as u32#N`, which is not checked (below);
 - a typed unsigned constant, whose range is its value: `5:u32` is a `u32#6`, and so is a typed `def` of 5, `sizeof(T)` of 5, the `.len` of a `*[5]T` and a value parameter given 5 ([8.7](#87-comptime-value-parameters)). Where it is assigned, it fits any integer type that holds a `u32#6`, as any value of that range would: a narrower unsigned type, a range, a signed type (`let y: u8 = 5:u32`, `(head: 5:u32)` for a `u32#2147483649` field, `let s: i8 = 5:u32`), in a `let`, an argument, a field, a result, a global, an array literal and a `data`'s elements alike. One too large says its value, `cannot assign u32 to u8: 300 does not fit`. A signed constant has no range, and keeps its type's rules: `1:i8` is no `u8`, as no `i8` is. Beside an operator it is a typed value as any other: with `b: u8`, `b + 5:u32` is a `u32`.
 
-A place that takes its type from its value keeps no bound of a join, as other values will be written to it or its type has to be another's: `global v = [5:u32, 6]` is a `[2]u32`, `data t = [0:u32, 7]` a `*[2]u32` and `let p = &[x & 15, 255]` a `*[2]u32`. (It does keep a range its values have by themselves and that holds them all: `&[x & 15, 3]` is a `*[2]u32#16`. The range of a `??` is one such.) An index in the value is no part of it, so a join in one keeps its bound: with `t: *[16]u32` and `k: u32#5`, `&[t[max(k, 9)], 1]` needs no check. A `let` is a variable of the plain type with the range up to its first assignment (**Assigning**, below): after `let a = [x & 3, b]`, `a[0]` is a `u32#4`, its own range, and `a[1]` a `u32#256`, the one the elements agreed on. An inferred type argument is the plain type ([8.2](#82-calling-a-generic-function)).
+A place that takes its type from its value takes the plain type, for a range is a fact about a value and other values will be written to the place: a variable, a `global`, a `data`, a literal laid out (`&[…]`) and an inferred type argument ([8.2](#82-calling-a-generic-function)) alike. `global v = [5:u32, 6]` is a `[2]u32`, `data t = [0:u32#4, 7]` a `*[2]u32` and `let p = &[x & 15, 3]` a `*[2]u32`. To keep the range, write the place's type: `let p: *[2]u32#16 = &[x & 15, 3]`. A named struct is a type that was written, and its fields keep the ranges they were declared with: `&R(x & 15, 1)` is a `*R`. An index in the value is no part of it: with `t: *[16]u32` and `k: u32#5`, `&[t[max(k, 9)], 1]` needs no check. A `let` is a variable of the plain type with the range up to its first assignment (**Assigning**, below): after `let a = [x & 3, b]`, `a[0]` is a `u32#4`, its own range, and `a[1]` a `u32#256`, the one the elements agreed on. What lies in memory has no such range, since a write through a pointer could change it.
 
 Nothing else gives a range: `x - K` (the constant on the right), `x / K`, `x | K`, `x << K`, and any operator on two variables but the `+` and `*` of two ranged ones, are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`. A range bounds a value from above only, so `(K1 + x) - K2` drops the range `K1 + x` has; the constant part written first, `(K1 - K2) + x`, keeps it, and the error says so where that would fit: with `x = u % 36`, `0x41 + x - 10` given for a `u8` is `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x`.
+
+<!-- spec:begin compile -->
+
+```ents
+data table = [0:u8; 16]
+
+func written(x: u32) -> u8 {
+  let p: *[2]u32#16 = &[x & 15, 3]
+  return table[p[0]]
+}
+func plain(x: u32) -> u8 {
+  let p = &[x & 15, 3]
+  return table[p[0]] ?? 0
+}
+```
+
+<!-- spec:end -->
+
+<!-- spec:begin compile -->
+
+```ents
+data table = [0:u8; 16]
+
+func f(x: u32) -> u8 {
+  let p = &[x & 15, 3]
+  return table[p[0]]
+}
+```
+
+```errors
+runtime index on *[16]u8 requires 'if let' or '??' (no optional type for u8): 'p' has the plain type of its value; to keep the range, write its type, p: *[2]u32#16
+```
+
+<!-- spec:end -->
 
 <!-- spec:begin compile -->
 
