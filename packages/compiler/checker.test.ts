@@ -5509,3 +5509,42 @@ describe('suggestions compile', () => {
     ])
   })
 })
+
+// #599: within saturates to the 32- or 64-bit type, and its range was claimed
+describe('within a ranged type is refused, with the saturation to write', () => {
+  const errs = (src: string) => typecheck(parse(src).module!, { source: src }).errors.map(e => e.message)
+  const refused = (target: string, shown: string, fix: string, from = 'f64') =>
+    `x within ${target} on an ${from} has no wasm instruction: saturate to ${fix.includes('u64') ? 'u64' : 'u32'}, then to ${shown}'s range, ${fix}`
+
+  test('each target, whose fix compiles', () => {
+    const cases: [target: string, fix: string][] = [
+      ['u32#8', 'min(x within u32, 7)'],
+      ['u32#1', 'min(x within u32, 0)'],
+      ['u64#8', 'min(x within u64, 7)'],
+      ['u8#8', 'min(x within u32, 7) as u8#8'],
+      ['u16#300', 'min(x within u32, 299) as u16#300'],
+      ['Slot', 'min(x within u32, 7)'],
+    ]
+    for (const [target, fix] of cases) {
+      for (const from of ['f32', 'f64']) {
+        const of = (value: string) => errs(`type Slot = u32#8\nfunc f(x: ${from}) -> ${target} => ${value}`)
+        expect(of(`x within ${target}`)).toEqual([refused(target, target, fix, from)])
+        expect(of(fix)).toEqual([])
+      }
+    }
+    for (const whole of ['i32', 'u32', 'i64', 'u64']) expect(errs(`func f(x: f64) -> ${whole} => x within ${whole}`)).toEqual([])
+  })
+
+  test('a range with a name in it is said as it is written', () => {
+    const generic = (target: string, value: string) => errs(`func f(comptime n: u32, x: f64) -> ${target} => ${value}\nexport func g(x: f64) -> ${target.split('#')[0]} => f(5, x) + f(6, x)`)
+    for (const [target, fix] of [['u32#n', 'min(x within u32, n - 1)'], ['u32#(n + 1)', 'min(x within u32, (n + 1) - 1)'], ['u8#n', 'min(x within u32, n - 1) as u8#n']]) {
+      const messages = generic(target, `x within ${target}`)
+      expect(messages.length).toBeGreaterThan(0)
+      for (const message of messages) expect(message).toContain(`, ${fix}`)
+      expect(generic(target, fix)).toEqual([])
+    }
+    const classed = (value: string) => errs(`func f(comptime T: float, x: T) -> u32#8 => ${value}\nexport func g(x: f64) -> u32 => f(x)`)
+    expect(classed('x within u32#8')).toEqual(["cannot cast T to u32#8 where T is f32: saturate to u32, then to u32#8's range, min(x within u32, 7)"])
+    expect(classed('min(x within u32, 7)')).toEqual([])
+  })
+})

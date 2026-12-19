@@ -15,6 +15,7 @@
 - Fixed: `compile`, `wasm` and `lib`, which leave the tests out, no longer warn that what only tests use is never used (#521).
 - A `let` can take the name of a function of the module, which it hides to the end of the block, as a parameter, a loop variable and an `if let` binding could: `let port = port(x)`. **Breaking:** a loop variable or an `if let` binding of a nested function can't take the name of another nested function seen there, as a `let` and a parameter couldn't (#575).
 - `if let _ = xs[i]` and `elif let _ = p` test without binding a name, and load nothing. A named part of a pattern takes `_` as well, `let (x:, y: _) = p` (#520).
+- **Breaking:** `within` a ranged type, `x within u32#8`, is refused: it saturated to the whole `u32` and only claimed the range, so `arr[f within u32#8]` could read past `arr` with no check. Write `min(x within u32, 7)`, which is a `u32#8` (#599).
 
 ## 0.8.1
 

@@ -4520,6 +4520,7 @@ func single(x: f64) -> f32 => x as f32
 func address(x: u64) -> *u8 => x as *u8
 func wrong(x: f64) -> u32 => x asbits u32
 func small(x: f64) -> i8 => x within i8
+func slot(x: f64) -> u32#8 => x within u32#8
 ```
 
 ```errors
@@ -4530,16 +4531,19 @@ x as f32 on an f64 rounds to f32: write x to f32
 x as *u8 on a u64 drops its high 32 bits: write x to *u8
 cannot cast f64 to u32 with asbits: asbits needs a float and an integer of the same width
 x within i8 on an f64 has no wasm instruction: saturate to 32 bits, then to i8's range, max(min(x within i32, 127), -128) as i8
+x within u32#8 on an f64 has no wasm instruction: saturate to u32, then to u32#8's range, min(x within u32, 7)
 ```
 
-Saturating to a narrow type is two steps: `within` to 32 bits, then `min` and `max` to the type's range, after which `as` is a free view. Narrowing the 32-bit result alone would wrap, as `to` does:
+Saturating to a narrow type is two steps: `within` to 32 bits, then `min` and `max` to the type's range, after which `as` is a free view. Narrowing the 32-bit result alone would wrap, as `to` does. A ranged type is reached the same way, with no cast: wasm saturates to the limits of the whole type, not to a range, so `x within u32#8` is refused, and `min(x within u32, 7)` is a `u32#8` by itself:
 
 ```ents
 func byte(x: f64) -> u8 => min(x within u32, 255) as u8
 func small(x: f64) -> i8 => max(min(x within i32, 127), -128) as i8
 func wrapped(x: f64) -> u8 => x to u8
+func slot(x: f64) -> u32#8 => min(x within u32, 7)
 
 test "saturating to a narrow type" {
+  assert slot(100.0) == 7 && slot(-1.0) == 0 && slot(3.9) == 3
   assert byte(300.0) == 255
   assert byte(-5.0) == 0
   assert wrapped(300.0) == 44     // to truncates, then wraps

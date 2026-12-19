@@ -8931,9 +8931,13 @@ class CheckContext {
     const text = this.textOf(operand)
     // An operand too long to show is not named (#608)
     const name = text && text.length <= 40 && !text.includes('\n') ? text : ''
-    const found = castProblem(filled, fillRefused(to, filled), expr.op, name)
+    // A range with a name in it, u32#n, is said as it is written: in an
+    // instance it is a number only that instance has
+    const range = expr.op === 'within' && this.source ? this.source.slice(expr.type.span.start % INSTANCE_STRIDE).slice(0, expr.type.span.end - expr.type.span.start) : ''
+    const written = /^u\d+#[(a-z]/.test(range) ? range : undefined
+    const found = castProblem(filled, fillRefused(to, filled), expr.op, name, written)
     // Said of the types as they are
-    const problem = found && (castProblem(from, to, expr.op, name) ?? found)
+    const problem = found && (castProblem(from, to, expr.op, name, written) ?? found)
     if (problem && unwrap(from).kind === 'array' && this.isManyPointer(unwrap(to))) {
       const address = this.placeAddress(operand, from)
       const text = this.textOf(operand)
@@ -15948,6 +15952,15 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
   if (op === 'within') {
     if (isFloat(f) && isInteger(t)) {
       const size = byteSize(t)
+      const max = t.kind === 'primitive' ? t.max : undefined
+      if (max !== undefined && size && size <= 8) {
+        // Saturate to the type with no range, then to the range: min's result
+        // has it, and only a narrow type is cast to
+        const wide = size === 8 ? 'u64' : 'u32'
+        const bound = /^u\d+#([(a-z].*)$/s.exec(writtenTarget)?.[1]
+        const saturated = `min(${x} within ${wide}, ${bound ? `${bound} - 1` : max - 1n})${size < 4 ? ` as ${writtenTarget}` : ''}`
+        return `${what} has no wasm instruction: saturate to ${wide}, then to ${target}'s range, ${saturated}`
+      }
       if (size === 4 || size === 8) return null
       if (size && size < 4) {
         // Saturate to 32 bits, then to the narrow type's range: a narrowing of
