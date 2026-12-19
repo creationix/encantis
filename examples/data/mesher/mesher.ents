@@ -75,11 +75,12 @@ func cover_faces(side: *Side, depth: u32) {
 
       let right = u + 1
       while right < size && faces[v][right] == kind { right += 1 }
+      assert u < right && right <= size    // the one check of each range below
 
       let top = v + 1
       loop rows {
         break when top >= size
-        for face in faces[top][u..right] ?? [] { break rows when face != kind }
+        for face in faces[top][u..right] { break rows when face != kind }
         faces[top][u..right] = 0
         top += 1
       }
