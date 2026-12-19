@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The `.len` of a fixed array in memory, `b.items.len` or `p.*.len`, is one constant, where it loaded every element and dropped it. A type with a huge array in it, `[4294967295]u8`, no longer runs the compiler out of memory (#681).
+- **Breaking:** a length, a range bound, the count of a repeat and an argument of a generic type are computed on whole numbers also where a part has a type, as the reference says: `[sizeof(u32) - 9]u8` is refused as negative, where it was 4294967291 long, `[(200:u8) + 100]u8` is a `[300]u8`, where it was a `[44]u8`, and `u32#(n + 1)` with `n` 4294967295 is the whole `u32` in a function as it was in a generic type. Cast to wrap: `[((200:u8) + 100) as u8]u8` (#682).
+- **Breaking:** a value parameter of a generic type has its type in the type's body, as a function's has: with `comptime n: u8`, `[~n]u8` is 255 less `n` long, where it was negative (#682).
 - A comparison with a value that has a range narrows a variable, as one with a constant does: with `n: u32#11` a global, a field in memory, a parameter or a call's result, `i` is a `u32#10` after `assert i < n`, whatever is assigned to `n` later. The other side is bounded too where it is a variable (#641).
 - The right side of `&&` is narrowed by its left side, and that of `||` by its left side being false: `i < 10 && xs[i] == 1` needs no check, and `count <= 10 && i < count` makes `i` a `u32#10` (#641).
 - The sum or the product of two ranged values has a range where it can't wrap: `row * 8 + k` with `row: u32#5` and `k: u32#6` is a `u32#38` (#641).
