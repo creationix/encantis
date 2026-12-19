@@ -3045,24 +3045,10 @@ function viewToWat(object: AST.Expr, view: ResolvedType | undefined, ctx: Codege
   return `(block (result i32 i32) ${full} (local.set ${len}) ${count})`
 }
 
-function indexOffset(object: AST.Expr, base: string, index: string, ctx: CodegenContext): { offset: string; elemSize: number } {
-  const held = lookupExprType(object, ctx)
-  const elemSize = (held && strideOf(held)) ?? 1
-  const offset = elementAt(WAT, base, index, elemSize)
-  return { offset, elemSize }
-}
-
-// The address of the element at `index`. A constant index is a constant
-// number of bytes on, and an add of them, not the `offset=` of the load: the
-// address wraps at 32 bits, where a load at an offset past them traps.
+// The address of the element of `object` at `index`
 function indexedAddress(object: AST.Expr, base: string, index: string, ctx: CodegenContext): string {
-  const { offset, elemSize } = indexOffset(object, base, index, ctx)
-  const at = i32Constant(index)
-  if (at === null) return offset
-  const bytes = Math.imul(at, elemSize)
-  const start = i32Constant(base)
-  if (start !== null) return `(i32.const ${(start + bytes) >>> 0})`
-  return bytes === 0 ? base : `(i32.add ${base} (i32.const ${bytes}))`
+  const held = lookupExprType(object, ctx)
+  return elementAt(WAT, base, index, (held && strideOf(held)) ?? 1)
 }
 
 function indexToWat(expr: AST.IndexExpr, ctx: CodegenContext): string {
@@ -3505,7 +3491,7 @@ function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Co
       len = `(local.get $__addr_len_${uid})`
     }
   }
-  const { offset } = indexOffset(target.object, base, `(local.get ${idx})`, ctx)
+  const offset = indexedAddress(target.object, base, `(local.get ${idx})`, ctx)
   const check = `(if (result i32) (i32.lt_u (local.tee ${idx} ${indexWat}) ${len}) (then ${offset}) (else (i32.const 0)))`
   const whole = setup ? `(block (result i32) ${setup}${check})` : check
   return computed ? `(block (result i32) ${computed}${whole})` : whole
@@ -3774,7 +3760,7 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
       ? `(i32.add (local.get $${ptrLocal}) (local.get $${idxLocal}))`
       : `(i32.add (local.get $${ptrLocal}) (i32.mul (local.get $${idxLocal}) (i32.const ${elemSize})))`
     const loadVal = isRowIndex(indexExpr, ctx)
-      ? indexOffset(indexExpr.object, `(local.get $${ptrLocal})`, `(local.get $${idxLocal})`, ctx).offset
+      ? indexedAddress(indexExpr.object, `(local.get $${ptrLocal})`, `(local.get $${idxLocal})`, ctx)
       : loadFromMemory(elemType, offset, ctx)
     return { setup: parts.join('\n'), test: boundsCheck, body: `${makeBind(loadVal)}\n${thenBody}` }
   }
