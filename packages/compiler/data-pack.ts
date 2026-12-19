@@ -1695,7 +1695,7 @@ export function layoutLiterals(literals: QualifiedLiteral[]): DataLayout {
 // === Data Section Building from Checker Literals ===
 
 import type { AddressValue, PendingLiteral, StoredValue } from './checker'
-import { isAddress, settled, typeKey } from './checker'
+import { isAddress, oneElement, settled, typeKey } from './checker'
 
 // Result of building the data section
 export interface DataSectionResult {
@@ -1785,7 +1785,9 @@ export function buildProgramDataSection(
       return refs.get(id) ?? null
     }
     try {
-      refs.set(lit.id, serializeLiteral(lit.expr, lit.type, dataBuilder, refs, false, lit.at))
+      // A cell's one value is laid out as an array's one element is
+      const expr = lit.cell ? oneElement(lit.expr) : lit.expr
+      refs.set(lit.id, serializeLiteral(expr, lit.type, dataBuilder, refs, isMutExpr(lit.expr), lit.at))
     } catch (e) {
       // Laying a literal out takes for granted that it passed the checker. In
       // a module that didn't (the editor asks for metadata as it is typed), a

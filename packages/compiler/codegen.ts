@@ -1866,8 +1866,11 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
       // A place in memory is its address (the operand is addressed, so its
       // code is that address), and a string literal is its own: the checker
       // refuses & before any other pointer.
+      // (The address of a cell that holds one is not the operand's:
+      // `&"ab"` for a *[]u8.)
       const innerType = lookupExprType(expr.operand, ctx)
-      if (innerType && (innerType.kind === 'pointer' || innerType.kind === 'slice')) {
+      const cell = lookupExprType(expr, ctx)
+      if (innerType && (innerType.kind === 'pointer' || innerType.kind === 'slice') && !(cell?.kind === 'pointer' && RT.typeEquals(cell.pointee, ctx.coercions.get(expr.operand) ?? innerType))) {
         return operand()
       }
       // Anonymous data allocation: look up data section ref
@@ -1877,7 +1880,6 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
       // A tuple with a value only known when the program runs: its cell is
       // given its values there, computed in the order they are written (an
       // array's are stored by arrayToWat).
-      const cell = lookupExprType(expr, ctx)
       if (ref && cell?.kind === 'pointer' && innerExpr.kind !== 'ArrayExpr' && innerExpr.kind !== 'RepeatExpr' &&
           isRuntimeExpr(innerExpr, ctx)) {
         const stores = cellStores(innerExpr, cell.pointee, ref.ptr, ctx) ?? storeToMemory(cell.pointee, `(i32.const ${ref.ptr})`, operand(), ctx)

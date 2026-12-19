@@ -3705,7 +3705,7 @@ Darker: [6][ptr ptr ptr ptr]
 
 **Stores.** A variant written there (`p.* = Grey(k)`) is stored as the struct of its tag and its fields; any other value (a variable, a call, a load) is computed whole, then its tag is stored, then one `if` for each payload variant stores that variant's fields from its slots (flat for more than 64, or where they would nest too deep, [11.3](#113-control-flow-instructions)). **The padding is never written**: not by a store, not by a range fill (which for elements that hold an enum is the fill loop, never one `memory.fill`, [Filling and Copying](#filling-and-copying)), not by the store of a struct that holds an enum. Only a fill of bytes and a range copy move it, as bytes. A tag is stored in its width: a tag no variant has that comes from a host is stored truncated to its low 8 or 16 bits, and where those are a variant's tag the place then holds that variant, with whatever bytes its fields held before ([What the host sees](#what-the-host-sees)).
 
-A struct, tuple or fixed array that holds an enum is loaded and stored part by part, in field order, its enum parts as above. A literal laid out in memory lays a variant out as its tag, its fields and zeros for the padding; a part only known when it runs is stored each time it runs. A variant is no literal by itself, as a constructor is none: one enum in `data` is the one-element array `data spot = mut [Red]`.
+A struct, tuple or fixed array that holds an enum is loaded and stored part by part, in field order, its enum parts as above. A literal laid out in memory lays a variant out as its tag, its fields and zeros for the padding; a part only known when it runs is stored each time it runs. A variant is no literal by itself: one enum in `data` is written with its type, `data spot: *Color = Red`, or, to be written to, as the one-element array `data spot = mut [Red]`.
 
 <!-- spec:begin compile -->
 
@@ -3743,7 +3743,7 @@ test "a store leaves the padding; a struct that holds an enum is stored part by 
 
 ```ents
 enum Color { Red, Grey(b: u8) }
-data spot: *Color = Red
+data spot = Red
 
 func f() -> u32 {
   let p = &Grey(7)
@@ -5404,9 +5404,38 @@ a literal is constant: write `mut (0, 0)` for a *mut Tally
 
 <!-- spec:end -->
 
-An element can be a struct. A tuple gives its fields by position, or by name where it names them, as anywhere a tuple becomes a struct ([2.8](#struct-constructors)); so does a constructor. A constructor is the whole value of a `data` as a tuple literal is ([Struct Constructors](#struct-constructors)), and names its type: `data origin = Point(1, 2)` is a `*Point`, `data spot = mut Point(1, 2)` a `*mut Point`. A value that is no literal (`data a: *Point = origin()`) is an error (`data value must be a literal (array, string, tuple, or scalar)`); the name is declared all the same, of the type written, so its uses say nothing more. A slice field written as a string or an array literal points at that literal, which is laid out on its own, with the data it is in.
+An element can be a struct. A tuple gives its fields by position, or by name where it names them, as anywhere a tuple becomes a struct ([2.8](#struct-constructors)); so does a constructor. A constructor is the whole value of a `data` as a tuple literal is ([Struct Constructors](#struct-constructors)), and names its type: `data origin = Point(1, 2)` is a `*Point`, `data spot = mut Point(1, 2)` a `*mut Point`. With no type written the value is a literal: `data a = origin()` is an error (`data value must be a literal (array, string, tuple, or scalar)`), and the name is declared all the same, so its uses say nothing more. A slice field written as a string or an array literal points at that literal, which is laid out on its own, with the data it is in.
 
 Data is laid out when the program is compiled, so each value in it is known by then: a literal, a constant expression (`1 + 1`, `k * 2` with `def k = 4`, `sizeof(u64)`), or the name of other data declared before it, which is that data's address (for a slice field, its address and length), and what is worked out from that address (`&ones[1]`, `ones[..2]`, [Addresses in Static Storage](#addresses-in-static-storage)). Anything else is an error, `data 'xs' is laid out at compile time: its values must be constants`.
+
+With a pointer to one value written, the value is laid out as the one element of an array is, and is any value an element takes. A `*[]u8` points to a cell that holds a slice, 8 bytes, and the slice's elements are laid out apart: from a string, an array literal, the address of one, or other data. So is the cell of an `&` given for a `*[]u8`. (A `*mut` needs a `mut` literal all the same.)
+
+<!-- spec:begin compile -->
+
+```ents
+enum Color { Red, Grey(b: u8) }
+def k = 4
+
+data name: *[]u8 = "Oslo"        // a cell that holds the string's address and length
+data row: *[]u8 = [1, 2, 3]      // so does &[1, 2, 3]
+data part: *[]u8 = "Oslo"[1..]
+data none_yet: *?[]u8 = none
+data deep: **[]u8 = &"Rome"      // the address of a cell that holds a slice
+data wide: *u32 = k * 2
+data spot: *Color = Grey(7)
+
+test "a cell holds one value" {
+  assert name.*.len == 4 && part.*.len == 3
+  assert (row.*[2] ?? 0) == 3
+  assert deep.*.*.len == 4
+  assert wide.* == 8
+  assert if let Grey(b) = spot.* { b == 7 } else { false }
+  let local: *[]u8 = &[8, 9]
+  assert (local.*[1] ?? 0) == 9
+}
+```
+
+<!-- spec:end -->
 
 <!-- spec:begin compile -->
 

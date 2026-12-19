@@ -3313,12 +3313,14 @@ A `data` whose value is no literal is declared all the same, so its uses are che
 ```ents
 type Point = (x: i32, y: i32)
 func origin() -> Point => (0, 0)
-data a: *Point = origin()
-func ax() -> i32 => a.x
+data a = origin()
+data b: *Point = origin()
+func ax() -> i32 => a.x + b.x
 ```
 
 ```errors
 data value must be a literal
+data 'b' is laid out at compile time: its values must be constants
 ```
 
 A length read at run time is that one error: the index in it is not also told it needs an `if let`.
