@@ -3708,7 +3708,7 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
 
   const condType = lookupExprType(arm.condition, ctx)
   if (alwaysPresent(arm.condition, ctx)) {
-    return { setup: '', test: null, body: `${discards ? dropped(exprToWat(arm.condition, ctx), condType) : makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
+    return { setup: '', test: null, body: `${discards ? discardedElement(arm.condition, ctx, true) ?? dropped(exprToWat(arm.condition, ctx), condType) : makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
   }
 
   // Index expression: bounds check
@@ -4474,13 +4474,11 @@ function discardedExprToWat(expr: AST.Expr, ctx: CodegenContext): string {
     const slots = nested.info.returns.flatMap((t) => typeToWasm(t)).length
     return slots > 0 ? `${wat}\n${Array(slots).fill('(drop)').join('\n')}` : wat
   }
+  const element = discardedElement(expr, ctx)
+  if (element !== null) return element
   const exprWat = exprToWat(expr, ctx)
   const exprType = lookupExprType(expr, ctx)
-  if (exprType && exprType.kind !== 'void') {
-    const slots = typeToWasm(exprType).length
-    if (slots > 0) return exprWat + '\n' + Array(slots).fill('(drop)').join('\n')
-  }
-  return exprWat
+  return exprType && exprType.kind !== 'void' ? dropped(exprWat, exprType) : exprWat
 }
 
 // The deferred expressions of the innermost `count` open blocks, newest first.
@@ -4578,10 +4576,42 @@ function enterDeclared(stmt: AST.LetStmt | AST.ForStmt, ctx: CodegenContext): vo
   }
 }
 
-// A value computed for _, and dropped: each wasm value it is
+// A value computed for _, or as a statement, and dropped: each wasm value it
+// is, where the code says which, for its effects alone
 function dropped(value: string, type: ResolvedType | undefined): string {
   const count = type ? typeToWasm(type).length : 1
-  return [value, ...Array(count).fill('(drop)')].join('\n')
+  if (count === 0) return value
+  const parts = trySplitMultiValue(value, count)
+  return parts ? parts.map(effectsOf).filter(Boolean).join('\n') : [value, ...Array(count).fill('(drop)')].join('\n')
+}
+
+// What one value does where nothing takes it. An operator that cannot trap is
+// left out, for its operands' effects, in their order.
+function effectsOf(value: string): string {
+  if (isDroppable(value)) return ''
+  const operator = /^\((?:select|[if](?:32|64)\.(?!store)\w+) (?=\()/.exec(value)
+  if (operator && isSingleExpr(value) && TRAPS.exec(value)?.index !== 0) {
+    const rest = value.slice(operator[0].length, -1)
+    const operands = trySplitMultiValue(rest, 3) ?? trySplitMultiValue(rest, 2) ?? (isSingleExpr(rest) && oneValue(rest) ? [rest] : null)
+    if (operands) return operands.map(effectsOf).filter(Boolean).join('\n')
+  }
+  return `${value}\n(drop)`
+}
+
+// An expression evaluated for _: an element that a proven index is at is not
+// loaded where `unloaded`, or where it is data's own, which a load of cannot
+// trap. Its address is computed, for its effects.
+function discardedElement(expr: AST.Expr, ctx: CodegenContext, unloaded = false): string | null {
+  const element = ungroup(expr)
+  if (element.kind !== 'IndexExpr' || !ctx.proven.has(element)) return null
+  const place = unloaded || isData(ungroup(element.object), ctx) ? memoryPlace(element, ctx) : null
+  return place && effectsOf(place.base())
+}
+
+function isData(expr: AST.Expr, ctx: CodegenContext): boolean {
+  if (expr.kind !== 'IdentExpr' || ctx.locals.has(expr.name) || ctx.params.has(expr.name)) return false
+  const sym = namedSymbol(expr, ctx)
+  return sym?.kind === 'def' && sym.value.kind === 'data_ptr'
 }
 
 function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
@@ -4589,11 +4619,13 @@ function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
     enterDeclared(stmt, ctx)
     return ''
   }
+  if (stmt.pattern.kind === 'IdentPattern' && stmt.pattern.name === '_') {
+    const type = ctx.types.get(typeKey(stmt.pattern.span.start, stmt.pattern.kind))
+    return discardedElement(stmt.value, ctx) ?? dropped(exprToWat(stmt.value, ctx), type)
+  }
   // The value is computed before the variable is there.
   const valueWat = exprToWat(stmt.value, ctx)
   enterDeclared(stmt, ctx)
-
-  if (stmt.pattern.kind === 'IdentPattern' && stmt.pattern.name === '_') return dropped(valueWat, ctx.types.get(typeKey(stmt.pattern.span.start, stmt.pattern.kind)))
 
   if (stmt.pattern.kind === 'IdentPattern') {
     const name = stmt.pattern.name

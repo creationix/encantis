@@ -34,6 +34,7 @@
 - A float constant is shown as it is written (`1.0e300`, not `1e+300`) where it is no value of a type parameter, and the hint for a type parameter declared without `comptime` or in lower case has its own name and class, `comptime U: ord` (#570).
 - An index or a value refused after an assignment ended the range its `let` started with names the assignment and the range. In a generic, a call of a function that its module declares twice adds no error about its arguments (#574).
 - `min(x, 1)` and `max(x, 1)` of an unsigned number are 3 bytes smaller (`max` of a `u64` 2), and `min(x, 0)` and `max(x, 0)` of a signed one 2 (`max` of an `i64` 1) (#644).
+- `if let _ = xs[i]` with a proven index loads nothing either, as the reference says, and `let _ = words[i]` and `words[i]` as a statement don't load an element of `data`. Of a value nothing takes only the calls and what can trap are compiled (#665).
 
 ## 0.8.1
 

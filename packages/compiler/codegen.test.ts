@@ -5901,6 +5901,48 @@ test "t" {
     expect(wat).not.toContain('load')
   })
 
+  // #665: a proven index's element was loaded and dropped
+  test('an element nothing takes is not loaded, and what its address does stays', async () => {
+    const wat = watOfSource(`
+data words = [10:u32, 20, 30]
+import "e" "next" func next() -> u32
+export func tests() -> u32 { if let _ = words[next() & 1] { return 1 } else { return 2 } }
+export func pointed(p: *[2]u32, i: u32) -> u32 => if let _ = p[i & 1] { 1 } else { 2 }
+export func bound() { let _ = words[next() & 1] }
+export func stated() { words[next() & 1] }
+export func sum(a: u32) { let _ = (a + next(), a) }
+`)
+    expect(wat).not.toContain('load')
+    expect(wat.match(/\(call \$next\)\s*\(drop\)/g)).toHaveLength(4)
+    expect(wat).not.toContain('i32.and (call')
+  })
+
+  test('a value nothing takes keeps its traps and its effects, in order', async () => {
+    const order: number[] = []
+    const bytes = await wasmOfSource(`
+import "e" "note" func note(n: u32) -> u32
+data words = [10:u32, 20, 30]
+type Box = (at: *[4]u32)
+func far() -> *[4]u32 => (0xFFFFFFF0:u32) as *[4]u32
+export func reads() { let _ = far()[note(1) & 1] }
+export func states() { far()[note(2) & 1] }
+export func tests() -> u32 => if let _ = far()[note(3) & 1] { 1 } else { 0 }
+export func divides(a: u32, b: u32) { let _ = note(4) + a / b * note(5) }
+export func through() -> u32 => if let _ = ((0xFFFFFFF0:u32) as *Box).at[note(6) & 1] { 1 } else { 0 }
+export func every() { let _ = (note(7), words[note(8) & 1] + note(9), note(10)) }
+`)
+    const { instance } = await WebAssembly.instantiate(bytes, { e: { note: (n: number) => { order.push(n); return n } } })
+    const f = instance.exports as Record<string, (...args: number[]) => number>
+    expect(() => f.reads()).toThrow('')
+    expect(() => f.states()).toThrow('')
+    expect(f.tests()).toBe(1)
+    expect(() => f.divides(1, 0)).toThrow('')
+    f.divides(1, 1)
+    expect(() => f.through()).toThrow('')
+    f.every()
+    expect(order).toEqual([1, 2, 3, 4, 4, 5, 7, 8, 9, 10])
+  })
+
   test('a name a wide tuple value gives is its field\'s type, as if written', async () => {
     expect(await runTests(`
 func pair(x: u128) -> (u128, u8) => (x, 0)
