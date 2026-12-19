@@ -423,31 +423,31 @@ describe('a sum or a product of ranged values has its range (#641)', () => {
 
 describe('a place that a comparison does not narrow says so (#641)', () => {
   const row = 'type R = (n: u32, size: u32#20)\ndata row = mut R(0, 0)\n'
-  const memory = (name: string, local: string) => `: a comparison doesn't narrow ${name}, a field in memory, since a call or a write through a pointer could change it: copy it to a local first (let ${local} = ${name}), and compare that`
+  const memory = (name: string, local: string) => `: a comparison doesn't narrow ${name}, a field in memory, since a call or a write through a pointer could change it: copy it to a local before the comparison${local && ` (let ${local} = ${name})`}, and compare that`
+  const signed = (name: string, local = 'i') => `cannot assign i32 to u32#10: a comparison doesn't narrow ${name}, of type i32: only an unsigned number has a range: cast it to a u32 before the comparison (let ${local} = ${name.replace(/'/g, '')} as u32), and compare that with a u32`
   const write = 'writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])'
   const read = "runtime index on *mut [10]u32 requires 'if let' or '??' (no optional type for u32)"
 
   test('a field in memory', () => {
     expect(errs(`${row}func f() { assert row.n < 10  xs[row.n] = 1 }`)).toEqual([write + memory('row.n', 'i')])
-    expect(errs(`${row}func f() -> u32 => if row.n < 10 { xs[row.n] } else { 0 }`)).toEqual([read + memory('row.n', 'i')])
+    expect(errs(`${row}func f() -> u32 => if row.n < 10 { xs[row.n] } else { 0 }`)).toEqual([read + memory('row.n', '')])
     expect(errs(`${row}func f(p: *R) -> u32 {\n  return 0 when p.size >= 10\n  return xs[p.size]\n}`)).toEqual([`index type u32#20 may exceed *mut [10]u32 bounds (max index 19 >= 10) — narrow the index range to fit${memory('p.size', 'size')}`])
     expect(errs(`${row}func f() -> u32#10 {\n  assert row.n < 10\n  return row.n\n}`)).toEqual([`cannot assign u32 to u32#10${memory('row.n', 'i')}`])
     ok(`${row}func f() {\n  let i = row.n\n  assert i < 10\n  xs[i] = 1\n}`)
   })
 
   test('a global, and a field of one', () => {
-    expect(errs('func f() { assert g < 10  xs[g] = 1 }')).toEqual([`${write}: a comparison doesn't narrow 'g', a global, since a call could change it: copy it to a local first (let i = g), and compare that`])
-expect(errs(`${row}global h: R = (0, 0)\nfunc f() -> u32 {\n  assert h.n < 10\n  return xs[h.n]\n}`)).toEqual([`${read}: a comparison doesn't narrow h.n, part of a global, since a call could change it: copy it to a local first (let i = h.n), and compare that`])
+    expect(errs('func f() { assert g < 10  xs[g] = 1 }')).toEqual([`${write}: a comparison doesn't narrow 'g', a global, since a call could change it: copy it to a local before the comparison (let i = g), and compare that`])
+expect(errs(`${row}global h: R = (0, 0)\nfunc f() -> u32 {\n  assert h.n < 10\n  return xs[h.n]\n}`)).toEqual([`${read}: a comparison doesn't narrow h.n, part of a global, since a call could change it: copy it to a local before the comparison (let i = h.n), and compare that`])
   })
 
   test('the local it names is a new one, and a signed place is told what it is', () => {
-    expect(errs('func f(i: u32, at: u32, copy: u32, copy2: u32) { assert g < 10  xs[g] = 1 }')).toEqual([`${write}: a comparison doesn't narrow 'g', a global, since a call could change it: copy it to a local first (let copy3 = g), and compare that`])
-    const signed = (name: string, local = 'i') => `cannot assign i32 to u32#10: a comparison doesn't narrow ${name}, of type i32: only an unsigned number has a range: cast it to one first (let ${local} = ${name.replace(/'/g, '')} as u32), and compare that`
+    expect(errs('func f(i: u32, at: u32, copy: u32, copy2: u32) { assert g < 10  xs[g] = 1 }')).toEqual([`${write}: a comparison doesn't narrow 'g', a global, since a call could change it: copy it to a local before the comparison (let copy3 = g), and compare that`])
     expect(errs(`global s: i32 = 0\n${ten('', 'assert s < 10', 'return s')}`)).toEqual([signed("'s'")])
     expect(errs(`type S = (n: i32)\n${ten('p: *S', 'assert p.n < 10', 'return p.n')}`)).toEqual([signed('p.n')])
     // A variable and a part of one, up to its first assignment
     expect(errs(ten('s: i32', 'assert s < 10', 'return s'))).toEqual([signed("'s'")])
-    expect(errs(ten('t: (a: i32, b: u32)', 'assert t.a < 10', 'return t.a'))).toEqual([signed('t.a', 'a')])
+    expect(errs(ten('t: (a: i32, b: u32)', 'assert t.a < 10', 'return t.a'))).toEqual([signed('t.a')])
     expect(errs('func f(s: i32) { assert s < 10  xs[s] = 1 }')).toEqual([`${write}: ${signed("'s'").split(': ').slice(1).join(': ')}`])
     expect(errs(ten('s: i32', 'assert s < 10', 's = 100', 'return s'))).toEqual(['cannot assign i32 to u32#10'])
     expect(errs(ten('s: i32', 'assert s < 11', 'return s'))).toEqual(['cannot assign i32 to u32#10'])
@@ -455,12 +455,36 @@ expect(errs(`${row}global h: R = (0, 0)\nfunc f() -> u32 {\n  assert h.n < 10\n 
     ok('func f(s: i32) { let i = s as u32  assert i < 10  xs[i] = 1 }')
   })
 
+  test('nothing of a place written since, and no let where one may not fit', () => {
+    const said = (body: string) => errs(`${row}global s: i32 = 0\nfunc k() { }\n${body}`)
+    const stays = (body: string, message: string, place: string) => {
+      const [error] = said(body)
+      expect(error).toContain(`doesn't narrow ${place}`)
+      expect(error).toContain(message)
+      expect(error).not.toContain('(let')
+    }
+    // Written by name, through a pointer that may be to it, or by another index
+    expect(said(ten('p: *mut [2]i32', 'assert p[0] < 10', 'p[0] = 100', 'return p[0]'))).toEqual(['cannot assign i32 to u32#10'])
+    expect(said(ten('p: *[2]u32, q: *mut u32', 'assert p[0] < 10', 'q.* = 100', 'return p[0]'))).toEqual(['cannot assign u32 to u32#10'])
+    expect(said(ten('p: *[2]u32, i: u32#2', 'assert p[i] < 10', 'i = 1', 'return p[i]'))).toEqual(['cannot assign u32 to u32#10'])
+    expect(said(ten('', 'assert s < 10', 's = 100', 'return s'))).toEqual(['cannot assign i32 to u32#10'])
+    expect(said(ten('p: *[2]u32', 'func put() { row.n = 1 }', 'assert p[0] < 10', 'return p[0]'))[0]).toContain('(let i = p[0])')
+    // A call may have changed it
+    stays(ten('', 'assert s < 10', 'k()', 'return s'), 'cast it to a u32 before the comparison, and', "'s'")
+    stays(ten('p: *[2]u32', 'assert p[0] < 10', 'k()', 'return p[0]'), 'copy it to a local before the comparison, and', 'p[0]')
+    // A let has no place before the comparison, or would read too early
+    stays('func f(p: *[2]u32) { while p[0] < 10 && xs[p[0]] == 0 { } }', 'copy it to a local before the comparison, and', 'p[0]')
+    stays('func f(p: *[2]u32, i: u32) -> u32 { assert i < 2 && p[i] < 10  return xs[p[i]] }', 'copy it to a local before the comparison, and', 'p[i]')
+    // The name is one the function has nowhere, and a typed constant is one of the cast's type
+    expect(said(ten('v: i32', 'assert v < 10:i32', 'let x: u32#10 = v', 'let i = 1', 'return x'))).toEqual([signed("'v'", 'at')])
+  })
+
   test('an element in memory, and one of a global', () => {
     const element = (name: string, local: string) => memory(name, local).replace('a field', 'an element')
     expect(errs('func f(ids: *[4]u32) -> u32 { assert ids[1] < 10  return xs[ids[1]] }')).toEqual([read + element('ids[1]', 'i')])
     expect(errs('func f(ids: [*]u32, i: u32) { assert ids[i] < 10  xs[ids[i]] = 1 }')).toEqual([write + element('ids[i]', 'at')])
-    expect(errs('type R = (ids: [4]u32)\nfunc f(r: *R, k: u32#4) -> u32 => if r.ids[k] < 10 { xs[r.ids[k]] } else { 0 }')).toEqual([read + element('r.ids[k]', 'i')])
-    expect(errs('global h: [2]u32 = [0, 0]\nfunc f() -> u32 { assert h[1] < 10  return xs[h[1]] }')).toEqual([`${read}: a comparison doesn't narrow h[1], part of a global, since a call could change it: copy it to a local first (let i = h[1]), and compare that`])
+    expect(errs('type R = (ids: [4]u32)\nfunc f(r: *R, k: u32#4) -> u32 => if r.ids[k] < 10 { xs[r.ids[k]] } else { 0 }')).toEqual([read + element('r.ids[k]', '')])
+    expect(errs('global h: [2]u32 = [0, 0]\nfunc f() -> u32 { assert h[1] < 10  return xs[h[1]] }')).toEqual([`${read}: a comparison doesn't narrow h[1], part of a global, since a call could change it: copy it to a local before the comparison (let i = h[1]), and compare that`])
     expect(errs('func f(ids: *[4]u32) -> u32 { assert ids[1] < 10  return xs[ids[2]] }')).toEqual([read])
     ok('func f(ids: *[4]u32) -> u32 { let i = ids[1]  assert i < 10  return xs[i] }')
   })

@@ -403,52 +403,190 @@ function withoutQuotes(text: string): string {
   return out + text.slice(at)
 }
 
-// The type written at the start of text, on its line: [*]u8, *[4]mut u8,
-// u32#8, (u8, u8), Vec(u8); null where none is
-function typeText(text: string): string | null {
-  const line = text.split('\n')[0].slice(0, 200)
-  for (let end = line.length; end > 0; end--) {
-    if (/[\w)]$/.test(line.slice(0, end)) && !/^\w/.test(line.slice(end)) && grammar.match(line.slice(0, end), 'Type').succeeded()) return line.slice(0, end)
-  }
-  return null
-}
-
-// Whether text ends with an operand, which a ( or [ after it goes on and a -
-// after it is subtracted from
-function endsOperand(text: string): boolean {
-  const word = /\w+$/.exec(text)?.[0]
-  return word ? !KEYWORD.test(word) || /^(true|false|none|sizeof)$/.test(word) : /([)\]}]|\.\*)$/.test(text)
-}
-
-// Where the operand with a conversion or an annotation that ends `before`
-// starts (x as u8, f(a).n to u32, -1:i32), as the parser reads it: what is
-// before it (a field's name, a comma, an operator, return) is no part of it.
-// Null where `before` ends with no such operand.
-function convertedStart(before: string): number | null {
-  const bare = withoutQuotes(before)
-  let start: number | null = null
+// Where the bracket that the one at `at` closes, or opens, is; -1 for none
+function matching(bare: string, at: number): number {
+  const step = ')]}'.includes(bare[at]) ? -1 : 1
   let depth = 0
-  for (let i = bare.length - 1; i >= 0; i--) {
-    const c = bare[i]
-    if (')]}'.includes(c)) depth++
-    else if ('([{'.includes(c) && --depth < 0) break
-    if (depth > 0) continue
-    if (',;=|^+/%'.includes(c)) break
-    // A bracket, or the first character of a word
-    if (!/[[(\w]/.test(c) || (/\w/.test(c) && /\w/.test(bare[i - 1] ?? ''))) continue
-    // (the 2 of 5.0e-2 is part of that number)
-    if (/\d/.test(c)) i -= /(?:^|[^\w.])(\d[\d.]*[eE][+-])$/.exec(bare.slice(0, i))?.[1].length ?? 0
-    const text = before.slice(i)
-    if (!['CastExpr_cast', 'CastExpr_annotation'].some((rule) => grammar.match(text, rule).succeeded())) continue
-    start = i
-    const prior = bare.slice(0, i).trimEnd()
-    // The - of a number is part of it
-    if (/\d/.test(c) && bare[i - 1] === '-' && !endsOperand(prior.slice(0, -1).trimEnd())) return i - 1
-    const goesOn = /\w/.test(c) ? /(^|[^.])\.$/.test(prior)
-      : endsOperand(prior) && !(c === '(' && bare.slice(prior.length, i).includes('\n'))
-    if (!goesOn) break
+  for (let i = at; i >= 0 && i < bare.length; i += step) {
+    if ('([{'.includes(bare[i])) depth += step
+    else if (')]}'.includes(bare[i])) depth -= step
+    if (depth === 0) return i
   }
-  return start
+  return -1
+}
+
+// The type written at the start of text: [*]u8, *[4]mut u8, u32#(n + 1),
+// (u8, u8), Vec(u8), (u32) -> u32; null where none is
+function typeText(text: string): string | null {
+  let i = 0
+  for (;;) {
+    i += /^(\?|\*|mut\s+|\s+)*/.exec(text.slice(i))?.[0].length ?? 0
+    const length = text[i] === '[' ? matching(text, i) : -1
+    if (length >= 0) {
+      i = length + 1
+      continue
+    }
+    const name = /^[A-Za-z_]\w*(#\w+|#(?=\())?/.exec(text.slice(i))?.[0] ?? ''
+    i += name.length
+    // ( starts a tuple, the bound of u32#(n + 1) or what Vec(u8) is given
+    if (text[i] === '(' && (!name || name.endsWith('#') || /^[A-Z]/.test(name))) {
+      const close = matching(text, i)
+      if (close < 0) return null
+      i = close + 1
+    } else if (!name) return null
+    const arrow = /^\s*->/.exec(text.slice(i))
+    if (!arrow) return text.slice(0, i)
+    i += arrow[0].length
+  }
+}
+
+// Where the last word of text before `end` starts; `end` where there is none
+function wordStart(bare: string, end: number): number {
+  let i = end
+  while (i > 0 && /\w/.test(bare[i - 1])) i--
+  return i
+}
+
+// The offset past the last character before `end` that is no space
+function spaceStart(bare: string, end: number): number {
+  let i = end
+  while (i > 0 && /\s/.test(bare[i - 1])) i--
+  return i
+}
+
+// Where the type that ends `bare` at `end` starts; -1 where none ends there.
+// A name before a ( is of the type where it starts with a capital letter.
+function typeStart(bare: string, end: number): number {
+  let i = end
+  if (bare[i - 1] === ')') {
+    i = matching(bare, i - 1)
+    if (i < 0) return -1
+    const name = wordStart(bare, bare[i - 1] === '#' ? i - 1 : i)
+    if (bare[i - 1] === '#' || /[A-Z]/.test(bare[name])) i = name
+  } else {
+    i = wordStart(bare, i)
+    if (i === end) return -1
+    if (bare[i - 1] === '#') i = wordStart(bare, i - 1)
+  }
+  for (;;) {
+    const at = spaceStart(bare, i)
+    if (bare[at - 1] === '*' || bare[at - 1] === '?') i = at - 1
+    else if (bare[at - 1] === ']') i = matching(bare, at - 1)
+    else if (bare.slice(wordStart(bare, at), at) === 'mut') i = at - 3
+    else if (bare.slice(at - 2, at) === '->') return typeStart(bare, spaceStart(bare, at - 2))
+    else return i
+    if (i < 0) return -1
+  }
+}
+
+// Whether an operand ends at `end`, which a ( or [ after it goes on and a -
+// after it is subtracted from. No keyword ends one but a value and sizeof,
+// nor does assert where it starts a statement.
+function endsOperand(code: string, bare: string, end: number): boolean {
+  const start = wordStart(bare, end)
+  const word = bare.slice(start, end)
+  if (!word) return /[)\]}]/.test(bare[end - 1] ?? '') || bare.slice(end - 2, end) === '.*'
+  if (word === 'assert') return !startsStatement(code, start)
+  return !KEYWORD.test(word) || /^(true|false|none|sizeof)$/.test(word)
+}
+
+// Where the operand that ends at `end` starts, read backwards once: a name,
+// a number, a literal, a value in brackets or a braced if, with the fields,
+// indexes and calls after it. -1 where it is none of these.
+function operandStart(code: string, bare: string, end: number): number {
+  let i = spaceStart(bare, end)
+  for (;;) {
+    const c = bare[i - 1]
+    if (c === '*' && bare[i - 2] === '.') i -= 1
+    else if (c === ')' || c === ']') {
+      i = matching(bare, i - 1)
+      if (i < 0) return -1
+      // A call or an index goes on an operand before it; a ( on the next
+      // line starts a statement
+      const prior = spaceStart(bare, i)
+      if (!endsOperand(code, bare, prior) || (c === ')' && bare.slice(prior, i).includes('\n'))) return i
+      i = prior
+      continue
+    } else if (c === '}') {
+      // The if of the last block of a braced one
+      for (let word = ''; word !== 'if'; ) {
+        if (bare[i - 1] !== '}') return -1
+        i = matching(bare, i - 1)
+        if (i < 0) return -1
+        i = spaceStart(bare, i)
+        word = bare.slice(wordStart(bare, i), i)
+        for (; word !== 'if' && word !== 'elif' && word !== 'else'; word = bare.slice(wordStart(bare, i), i)) {
+          // Back over the condition, a word or a bracket at a time
+          if (')]'.includes(bare[i - 1])) i = matching(bare, i - 1)
+          else i = word ? i - word.length : i - 1
+          if (i <= 0 || '([{},;'.includes(bare[i - 1])) return -1
+          i = spaceStart(bare, i)
+        }
+        i = spaceStart(bare, i - word.length)
+        if (word === 'if') i = bare.indexOf('if', i)
+      }
+      return i
+    } else {
+      const word = wordStart(bare, i)
+      if (word === i || !endsOperand(code, bare, i)) return -1
+      i = word
+      // The rest of a number, 5.0e-2
+      if (/\d/.test(bare[i]) && /[+-]/.test(bare[i - 1] ?? '')) {
+        const exponent = /^\d*[eE]$/.test(bare.slice(wordStart(bare, i - 1), i - 1))
+        if (exponent) i = wordStart(bare, i - 1)
+      }
+    }
+    // What a . comes before is of the operand before it, or a number's (a
+    // .. is a range's)
+    const dot = spaceStart(bare, i)
+    if (bare[dot - 1] !== '.' || bare[dot - 2] === '.') {
+      // The - of a number is part of it, where it subtracts from nothing
+      const minus = /\d/.test(bare[i]) && bare[i - 1] === '-' && !endsOperand(code, bare, spaceStart(bare, i - 1))
+      return minus ? i - 1 : i
+    }
+    i = spaceStart(bare, dot - 1)
+  }
+}
+
+// The text on one line, or null where that could be read otherwise: a block
+// has statements, and a ( on the next line starts one
+function onOneLine(text: string): string | null {
+  const bare = withoutQuotes(text)
+  if (text.includes('\n') && (bare.includes('{') || /\n\s*\(/.test(bare))) return null
+  return text.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\s+/g, (piece) => (/^\s/.test(piece) ? ' ' : piece))
+}
+
+const ONE_CONVERSION = 'a value takes one conversion: write the first in parentheses'
+
+// The sentence for a second conversion, `here`, after an operand that has
+// one or an annotation, x to u32 as u8: each takes one, and the first goes
+// in parentheses. It is written out where the operand is certain, short and
+// parses so. Null where `before` ends with no conversion.
+function secondConversion(code: string, before: string, here: string): string | null {
+  const bare = withoutQuotes(before)
+  const type = typeStart(bare, before.length)
+  const at = type < 0 ? -1 : spaceStart(bare, type)
+  const annotated = bare[at - 1] === ':'
+  const word = wordStart(bare, at)
+  if (type < 0 || (!annotated && !/^(as|to|asbits|within)$/.test(bare.slice(word, at)))) return null
+  const start = operandStart(code, bare, annotated ? at - 1 : word)
+  // (let x: u32 as u8 declares x, and converts nothing)
+  const prior = before.slice(0, start < 0 ? word : start).trimEnd()
+  if (annotated && (declaredThing(prior) || /\bcomptime$/.test(prior))) return null
+  const operand = start < 0 || before.length - start > 400 ? null : onOneLine(before.slice(start))
+  if (!operand) return ONE_CONVERSION
+  // An annotated name in parentheses is a struct of a field of that name,
+  // (x:u32): the name goes in parentheses of its own, ((x):u32)
+  let write = annotated ? operand.replace(/^([A-Za-z_]\w*)(?=\s*:)/, '($1)') : operand
+  const conversion = /^\s*(as|to|asbits|within)\s+/
+  let rest = here
+  for (let next = conversion.exec(rest); next; next = conversion.exec(rest)) {
+    const to = typeText(rest.slice(next[0].length, next[0].length + 80))
+    if (!to || write.length > 80) return ONE_CONVERSION
+    write = `(${write}) ${next[1]} ${to}`
+    rest = rest.slice(next[0].length + to.length)
+  }
+  return write.length <= 80 && !write.includes('\n') && grammar.match(write, 'Expr').succeeded() ? `${ONE_CONVERSION}, ${write}` : ONE_CONVERSION
 }
 
 // The operand at `from` where it is simple and whole, so that a rewrite of
@@ -711,29 +849,8 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     const reads = iff && address ? `, then '${ref[1]}.*' reads or writes what it points to` : ''
     return { sentence: `a binding takes no &: ${write}${reads}`, at: pos }
   }
-  // A conversion after a conversion or an annotation, x to u32 as u8: each
-  // operand takes one, and the first goes in parentheses
-  const start = /^(as|to|asbits|within)\s/.test(here) ? convertedStart(before) : null
-  if (start !== null) {
-    const operand = before.slice(start)
-    const named = /^([A-Za-z_]\w*)(\s*:.*)$/s.exec(operand)
-    // (let x: u32 as u8 declares x, and converts nothing)
-    const prior = code.slice(0, start).trimEnd()
-    if (!named || !(declaredThing(prior) || /\bcomptime$/.test(prior))) {
-      // An annotated name in parentheses is a struct of a field of that
-      // name, (x:u32): the name goes in parentheses of its own, ((x):u32)
-      let write: string | null = named ? `(${named[1]})${named[2]}` : operand
-      const conversion = /^\s*(as|to|asbits|within)\s+/
-      let rest = here
-      for (let next = conversion.exec(rest); write && next; next = conversion.exec(rest)) {
-        const type = typeText(rest.slice(next[0].length))
-        write = type && `(${write}) ${next[1]} ${type}`
-        rest = rest.slice(next[0].length + (type?.length ?? 0))
-      }
-      if (!write || write.length > 80 || write.includes('\n')) write = '(x to u32) as u8'
-      return { sentence: `a value takes one conversion: write the first in parentheses, ${write}`, at: pos }
-    }
-  }
+  const converted = /^(as|to|asbits|within)\s/.test(here) ? secondConversion(code, before, here) : null
+  if (converted) return { sentence: converted, at: pos }
   // An import in a group names what it imports, "name" func name(...)
   const opened = opener(before)
   const unnamed = /^(func|global)\s+([A-Za-z_]\w*)/.exec(here)
