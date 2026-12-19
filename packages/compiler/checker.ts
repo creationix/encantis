@@ -3838,7 +3838,14 @@ class CheckContext {
         : null
       if (innerType) {
         const row = this.exprTypes.get(expr)
-        if (row?.kind === 'array' && !unresolved(row.element) && !unresolved(innerType) && isNumeric(row.element) && isNumeric(innerType) && !typeAssignable(innerType, row.element)) {
+        // Each element fits by itself where its own type, or a typed
+        // constant's value, does (constantFits), as in an array literal
+        // anywhere else: [3:u32, 2:u32] for a *[2]u8#4.
+        const eachFits = () => (expr as AST.ArrayExpr).elements.every((elem) => {
+          const own = this.exprTypes.get(elem)
+          return !!own && (typeAssignable(innerType, own) || this.constantFits(elem, unwrap(own), innerType))
+        })
+        if (row?.kind === 'array' && !unresolved(row.element) && !unresolved(innerType) && isNumeric(row.element) && isNumeric(innerType) && !typeAssignable(innerType, row.element) && !eachFits()) {
           this.error(expr.span.start, `${prefix}cannot assign ${typeToString(row.element)} to ${typeToString(innerType)}`)
           return
         }

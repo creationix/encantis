@@ -573,6 +573,14 @@ describe('lengths and bounds in hand-written code', () => {
 // In an instance a value parameter is the typed literal of its number:
 // c(comptime n: T) given V is the function written with ((V):T) in place of n,
 // byte for byte, and refused where that one is (8.7).
+test('a typed unsigned constant fits by its value in a data\'s elements, as in any array literal', () => {
+  expect(errorsOf('data d: *[2]u8 = [300:u32 - 100:u32, 2:u32]\ndata e: *[2]u8#4 = [3:u32, 2:u32]\nexport func f() -> u8 => d[0] + e[1]')).toEqual([])
+  expect(errorsOf('data d: *[2]u8 = [300:u32, 2:u32]\ndata e: *[2]u8 = [1:i32, 2]\nexport func f() -> u8 => d[0] + e[1]')).toEqual([
+    'cannot assign u32 to u8',
+    'cannot assign i32 to u8',
+  ])
+})
+
 describe('a value parameter is its typed literal, written by hand', () => {
   const TYPES: [string, bigint[]][] = [
     ['u8', [0n, 1n, 255n]],

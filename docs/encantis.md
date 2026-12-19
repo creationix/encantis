@@ -1548,7 +1548,7 @@ A value has a range when the compiler can see one:
 - `max` when every operand is ranged, or a constant inside the widest of those ranges: the result has the widest range. With `i: u32#4`, `max(i, 2)` is a `u32#4`, and `max(i, 7)` a plain `u32` ([10.1](#101-numeric-builtins));
 - a comparison that narrows it, and a `let` of a ranged value, up to the variable's first assignment (below);
 - a cast, `x as u32#N`, which is not checked (below);
-- a typed unsigned constant, whose range is its value: `5:u32` is a `u32#6`, and so is a typed `def` of 5, `sizeof(T)` of 5 and a value parameter given 5 ([8.7](#87-comptime-value-parameters)). It fits any unsigned type and range that holds it: `let y: u8 = 5:u32`, `(head: 5:u32)` for a `u32#2147483649` field. One too large says its value, `cannot assign u32 to u8: 300 does not fit`. A signed constant has no range, and keeps its type's rules: `1:i8` is no `u8`, as no `i8` is.
+- a typed unsigned constant, whose range is its value: `5:u32` is a `u32#6`, and so is a typed `def` of 5, `sizeof(T)` of 5, the `.len` of a `*[5]T` and a value parameter given 5 ([8.7](#87-comptime-value-parameters)). Where it is assigned, it fits any integer type that holds a `u32#6`, as any value of that range would: a narrower unsigned type, a range, a signed type (`let y: u8 = 5:u32`, `(head: 5:u32)` for a `u32#2147483649` field, `let s: i8 = 5:u32`), in a `let`, an argument, a field, a result, a global, an array literal and a `data`'s elements alike. One too large says its value, `cannot assign u32 to u8: 300 does not fit`. A signed constant has no range, and keeps its type's rules: `1:i8` is no `u8`, as no `i8` is. Only the constant itself has the range: an `if` of constants, a `let` holding one, and an operand beside one are typed values as any other.
 
 Nothing else gives a range: `x - K` (the constant on the right), `x / K`, `x | K`, `x << K` and arithmetic on two variables are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`. A range bounds a value from above only, so `(K1 + x) - K2` drops the range `K1 + x` has; the constant part written first, `(K1 - K2) + x`, keeps it, and the error says so where that would fit: with `x = u % 36`, `0x41 + x - 10` given for a `u8` is `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x`.
 
@@ -1605,10 +1605,12 @@ func small() -> u8 {
 }
 func ring() -> Ring => (head: 5:u32, count: 0)
 func slot() -> u32#8 => five
+data bytes: *[2]u8#4 = [3:u32, five - 3:u32]
 
 test "a typed unsigned constant's range is its value" {
   assert small() == 18
   assert ring().head == 5 && slot() == 5
+  assert bytes[0] == 3 && bytes[1] == 2
 }
 ```
 
@@ -13354,7 +13356,7 @@ Rules:
 
 In an instance, the number the call gave replaces the name `n` without changing how the expression groups. For example, `-n to f32` means `-(n to f32)`, which gives negative zero when `n` is 0. In `-0 to f32` the integer literal is zero, so the conversion gives positive zero.
 
-- **It is the typed literal of its number.** In an instance, `n` is exactly `V:T` written by hand, `V` the number and `T` the type the parameter is declared with: `8:u32` for `comptime n: u32` given 8, `8:u32#65` for `comptime n: u32#65`, `(-3):i32` for `comptime k: i32` given -3. Every rule of a typed literal holds for it ([Integer Literals](#integer-literals)), so an instance compiles to the function written with `V:T`, byte for byte. It has its type: `let k = n` makes `k` a `u32`, `n as u64` and `n to f64` convert the `u32` (also with `n = 4294967295`), and `id(n)`, for `id(comptime T: type, x: T)`, is `id(u32, n)`. Where a value of another type is wanted it converts as a `u32` value does: it widens (`x < n` with `x: u64`, `let w: u64 = n`), and, as a typed unsigned constant's range is its value (`8:u32` is a `u32#9`), it fits any type that holds that range: `let y: u8 = n` takes 8 and refuses 300 (`cannot assign u32 to u8: 300 does not fit`), and `Ring(n, T)` takes it for a `u32#2147483649`. A signed one has its type's rules: `(-1):i8` is no `u8`, as no `i8` is. A `def`'s number is untyped, and stays the number it is.
+- **It is the typed literal of its number.** In an instance, `n` is exactly `V:T` written by hand, `V` the number and `T` the type the parameter is declared with: `8:u32` for `comptime n: u32` given 8, `8:u32#65` for `comptime n: u32#65`, `(-3):i32` for `comptime k: i32` given -3. Every rule of a typed literal holds for it ([Integer Literals](#integer-literals)), so an instance compiles to the function written with `V:T`, byte for byte. It has its type: `let k = n` makes `k` a `u32`, `n as u64` and `n to f64` convert the `u32` (also with `n = 4294967295`), and `id(n)`, for `id(comptime T: type, x: T)`, is `id(u32, n)`. Where a value of another type is wanted it converts as a `u32` value does: it widens (`x < n` with `x: u64`, `let w: u64 = n`), and, as a typed unsigned constant's range is its value ([Ranged Integers](#ranged-integers)), `let y: u8 = n` takes 8 and refuses 300 (`cannot assign u32 to u8: 300 does not fit`), and `Ring(n, T)` takes it for a `u32#2147483649`. A signed one has its type's rules: `(-1):i8` is no `u8`, as no `i8` is. A `def`'s number is untyped, and stays the number it is.
 - **Arithmetic on it is typed arithmetic**, as on `8:u32`: in its type, wrapping as at run time, and folded to the constant the instruction would make, so `n * 2`, `-k` and `k to f64` compile to the number they make. `let k = n + 1` with `n = 4294967295` is `0`, `-n` with `comptime n: u8` given 5 is `251`, and `x / n` with `n = 0` traps when it runs, as `x / (0:u32)` does ([4.1](#41-arithmetic-operators)). A shift has its value's type whatever its count's ([4.2](#42-bitwise-operators)): `128 >> n` shifts an `i32`. A loop count, an index and a many-pointer's step take integers of at most 32 bits, so `for i in n` with `comptime n: u64` is `a loop count must be an integer of at most 32 bits, not u64`.
 - **It is not a variable.** `n = 3`, `n += 1` and `(n, x) = ...` are errors (`cannot assign to 'n': it is a comptime value parameter`, `cannot assign to 'n': it is a comptime value parameter`), and so is a binding that reuses its name; each is reported once, where the generic is declared, as any mistake in a body is ([8.3](#83-requirements)).
 - **In a type** it is a length or a bound: `[n]T`, `*[n]T`, `*mut [n]T`, `[n][m]T`, `*[n][m]T` ([Nesting](#nesting)), `u32#n`, and an argument of a generic type, `Ring(n, T)`. Any constant expression may stand there: `[n * 2]T`, `[(n + 31) / 32]u32`, `[n * sizeof(T)]u8`, `u32#(n + 1)`. A length is written between the brackets; a bound follows `#` directly when it is a name or a number, and in parentheses otherwise.
@@ -13429,7 +13431,7 @@ export func e() -> u8 => neg_5()
 export func f(x: u32) -> u32 => mask_4(x)
 ```
 
-Its range is its value, as a typed literal's is, and a signed one and a 64-bit one have their types' rules:
+Its range is its value, as a typed literal's is ([Ranged Integers](#ranged-integers)), and a signed one and a 64-bit one have their types' rules:
 
 ```ents
 func small(comptime n: u32) -> u8 => n

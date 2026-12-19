@@ -1021,12 +1021,12 @@ func f() -> u32 => keep((1, 2))
 cannot assign i32 to u32
 ```
 
-A register array needs an address to supply a slice. A typed element also determines the type of the other elements.
+A register array needs an address to supply a slice. A typed element also determines the type of the other elements. (A typed constant would fit the `i32` by its value: `[3:u32, 5, 5]` gets as far as the slice's address.)
 
 ```ents
 func count(comptime T: type, xs: []T, x: T) -> u32 => xs.len
 
-func f() -> u32 => count([3:u32, 5, 5], 5)
+func f(a: u32) -> u32 => count([a, 5, 5], 5)
 ```
 
 ```errors
