@@ -11046,8 +11046,14 @@ class CheckContext {
       sites = sites.filter((_, i) => !empty(all[i]))
       all = all.filter(t => !empty(t))
     }
-    const types = all.filter(t => !unresolved(t))
-    if (types.length !== all.length) sites = sites.filter((_, i) => !unresolved(all[i]))
+    // Nor does a refused value, also one inside a literal whose other parts
+    // gave it their type: `&(n + 0)` in the row `[&(n + 0), &2]`.
+    const refused = (i: number) => {
+      const site = sites[i]
+      return unresolved(all[i]) || (!!site && !isNoneLiteral(site) && this.exprTypes.get(site) === RECOVERY)
+    }
+    const types = all.filter((_, i) => !refused(i))
+    if (types.length !== all.length) sites = sites.filter((_, i) => !refused(i))
     if (!types.length) return RECOVERY
     if (types.length < all.length && types.every(onlyConstants)) {
       const shape = refusedShape(types)
@@ -17228,6 +17234,8 @@ function freshCells(site: AST.Expr | undefined, flow: FlowInfo): AST.Expr[] | un
   if (!site) return
   const cells: AST.Expr[] = []
   for (const ref of producers(site, flow)) {
+    // A refused value is no storage: it has its error
+    if (flow.exprTypes.get(ref) === RECOVERY) continue
     if (ref.kind !== 'UnaryExpr' || ref.op !== '&') return
     const operand = addressedLiteral(ref.operand)
     if (!isCellLiteral(operand) && operand.kind !== 'CallExpr') return

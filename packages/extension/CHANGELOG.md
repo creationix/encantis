@@ -43,6 +43,7 @@
 - `min(x, 1)` and `max(x, 1)` of an unsigned number are 3 bytes smaller (`max` of a `u64` 2), and `min(x, 0)` of a signed one 2 (#644).
 - `if let _ = xs[i]` with a proven index loads nothing either, as the reference says, and `let _ = words[i]` and `words[i]` as a statement don't load an element of `data`. Of a value nothing takes only the calls and what can trap are compiled (#665).
 - A constant index is one constant in a debug build's WAT too: `p[3]` of a `[*]u32` is `(i32.load (i32.add (local.get $p) (i32.const 12)))`, with no `i32.mul` of two constants, and `p[0]` adds nothing. A constant address that many loads or stores use is held in a local where that is shorter, so a `[16]u8` at `0x10000` is read and written in fewer bytes (#631).
+- A refused value says nothing more where it meets others: `[[&(n + 0), &2], [&(3:i64), &4]]` has the one error of its first `&`, and no `cannot assign i64 to i32` (#669).
 
 ## 0.8.1
 

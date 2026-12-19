@@ -118,6 +118,60 @@ describe('every join keeps the larger of its bounds (#649)', () => {
   })
 })
 
+describe('a refused value says nothing more where it meets others (#669)', () => {
+  const refused = '& requires a literal, a value in memory, or an element of an array, slice or many-pointer'
+
+  test('in rows, tuples and branches', () => {
+    for (const value of [
+      '[[&(b + 0), &2], [&(3:i64), &4]]', '[[&(3:i64), &2], [&4, &(b + 0)]]', '[[&2, &(b + 0)], [q, &4]]',
+      '[(&(b + 0), &2), (&(3:i64), &4)]', 'if c { [&(b + 0), &2] } else { [&4, &(3:i64)] }',
+      'if c { [if c { &(b + 0) } else { &[5, 6] }] } else { [&[2:i64, 7]] }', '[&[&(b + 0), &2], &[&(3:i64), &4, &5]]',
+    ]) expect({ value, errors: errorsOf(`func f(c: bool, b: u8, q: *i64) {\n  let v = ${value}\n}`) }).toEqual({ value, errors: [refused] })
+  })
+
+  // A random nest of literals and branches of one type, with one value of it
+  // refused: one error, whatever it is given for
+  test('in random literals', () => {
+    type T = 'i32' | 'i64' | { kind: 'pointer' | 'array' | 'row' | 'tuple'; of: T; n: number }
+    let state = 669
+    const below = (n: number) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 8) % n }
+    const pick = <X>(xs: readonly X[]): X => xs[below(xs.length)]
+    const type = (depth: number): T => depth === 0 ? pick(['i32', 'i64'] as const) : { kind: pick(['pointer', 'array', 'row', 'tuple'] as const), of: type(depth - 1), n: 1 + below(3) }
+    const written = (t: T): string => typeof t === 'string' ? t : t.kind === 'pointer' ? `*${written(t.of)}` : t.kind === 'array' ? `[${t.n}]${written(t.of)}` : t.kind === 'row' ? `*[${t.n}]${written(t.of)}` : `(${written(t.of)}, ${written(t.of)})`
+    let places = 0
+    let bad = -1
+    const number = (t: T) => `${below(9)}${t === 'i64' && below(2) ? ':i64' : ''}`
+    const value = (t: T, depth = 0): string => {
+      if (typeof t === 'string' || t.kind === 'pointer') {
+        if (places++ === bad) return typeof t === 'string' ? pick(['-true', 'nope()']) : pick(['&(b + 0)', '&c'])
+        if (typeof t === 'string') return `(${number(t)})`
+      }
+      if (depth < 3 && below(8) === 0) return `(if c { ${value(t, depth + 1)} } else { ${value(t, depth + 1)} })`
+      if (t.kind === 'pointer') return `&${typeof t.of === 'string' ? `(${number(t.of)})` : value(t.of, 9)}`
+      if (t.kind === 'tuple') return `(${value(t.of, depth)}, ${value(t.of, depth)})`
+      return `${t.kind === 'row' ? '&' : ''}[${Array.from({ length: t.n }, () => value(t.of, depth)).join(', ')}]`
+    }
+    let tried = 0
+    for (let i = 0; i < 1500; i++) {
+      const t = type(1 + below(3))
+      const give = pick<(v: string) => string>([(v) => `let z = ${v}`, (v) => `let z: ${written(t)} = ${v}`, (v) => `take(${v})`, (v) => `let z = id(${v})`, (v) => `let z = [o, ${v}]`, (v) => `let z = [${v}, o]`, (v) => `let z = if c { o } else { ${v} }`])
+      const program = (v: string) => `func id(comptime T: type, x: T) -> T => x\nfunc take(x: ${written(t)}) {}\nfunc f(b: u8, c: bool, o: ${written(t)}) {\n  ${give(v)}\n}`
+      const at = state
+      places = 0
+      bad = -1
+      if (errorsOf(program(value(t))).length > 0) continue
+      bad = below(places)
+      places = 0
+      state = at
+      const source = program(value(t))
+      const errors = errorsOf(source)
+      if (errors.length !== 1) throw new Error(`${errors.length} errors, not one:\n${source}\n${errors.join('\n')}`)
+      tried++
+    }
+    expect(tried).toBeGreaterThan(1000)
+  }, 60_000)
+})
+
 describe('random array literals', () => {
   // A number as the rule sees it: a type with what its values are below (all
   // that it holds for a signed one), or the values of an untyped literal
