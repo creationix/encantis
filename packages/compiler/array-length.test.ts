@@ -146,6 +146,85 @@ describe('a length, a bound and a count are computed exactly', () => {
     expect(code(`${g}func f(p: G(((4:u32) - 9) as u32)) -> u32 => p.len`)).toBe('(i32.const 4294967291)')
   })
 
+  // One expression is one number, or one error, wherever a type or a count
+  // has it: written out, through defs, in a generic type and in an instance
+  describe('the same in every place', () => {
+    const G = 'func G(comptime k: u32) -> type => *[k]u8\n'
+    const n = 'comptime n: u32'
+    const places: [string, (e: string) => string][] = [
+      ['a signature', (e) => `func f(p: *[${e}]u8) -> u32 => p.len`],
+      ['a body', (e) => `func f() -> u32 { let p = 64 as *[${e}]u8\nreturn p.len }`],
+      ['a count', (e) => `func f() -> u32 => [1:u8; ${e}].len`],
+      ['a bound', (e) => `func f(p: u32#(${e})) -> u32#1 => p`],
+      ['a def', (e) => `def d = ${e}\nfunc f(p: *[d]u8) -> u32 => p.len`],
+      ['a def of a def', (e) => `def c = ${e}\ndef d = c\nfunc f(p: *[d]u8) -> u32 => p.len`],
+      ['an argument', (e) => `${G}func f(p: G(${e})) -> u32 => p.len`],
+      ['an argument, by a def', (e) => `${G}def d = ${e}\nfunc f(p: G(d)) -> u32 => p.len`],
+      ['the type of an argument', (e) => `${G}func f(p: (G(${e}), u8)) -> u32 => p.0.nope`],
+    ]
+    const within: [string, (e: string) => string][] = [
+      ['the body of a generic type', (e) => `func H(${n}) -> type => *[${e}]u8\nfunc f(p: H(4)) -> u32 => p.len`],
+      ['an argument in a generic type', (e) => `${G}func H(${n}) -> type => (g: G(${e}))\nfunc f(p: H(4)) -> u32 => p.g.len`],
+      ['the signature of an instance', (e) => `func g(${n}, p: ?*[${e}]u8) -> u32 => if let q = p { q.len } else { 0 }\nexport func f() -> u32 => g(4, none)`],
+      ['the body of an instance', (e) => `func g(${n}) -> u32 { let p = 64 as *[${e}]u8\nreturn p.len }\nexport func f() -> u32 => g(4)`],
+      ['a count in an instance', (e) => `func g(${n}) -> u32 => [1:u8; ${e}].len\nexport func f() -> u32 => g(4)`],
+      ['an argument in an instance', (e) => `${G}func g(${n}) -> u32 { let p = 64 as G(${e})\nreturn p.len }\nexport func f() -> u32 => g(4)`],
+      ['a bound in an instance', (e) => `func g(${n}) -> u32#1 { let p = 64 as *u32#(${e})\nreturn p.* }\nexport func f() -> u32 => g(4)`],
+    ]
+    // What a program says its number is: what its code or its one error has
+    const said = (source: string): string => {
+      const { errors, wat } = check(source)
+      if (errors.length === 0) return /\(i32\.const (\d+)\)\s*\)/.exec(wat().replaceAll('(i32.const 64)', ''))?.[1] ?? 'nothing'
+      const one = errors.filter((e, i) => errors.indexOf(e) === i)
+      if (one.length > 1) return one.join('\n')
+      const is = /cannot assign u32#(\d+) to u32#1\b|\*\[(\d+)\]u8|G\((\d+)\)/.exec(one[0])
+      if (is) return is[1] ?? is[2] ?? is[3]
+      return /it is -\d|int\(-\d|u32#-\d|cannot be negative/.test(one[0]) ? 'negative' : /divides by zero|shift count -1 is negative/.exec(one[0])?.[0] ?? one[0]
+    }
+    for (const [e, is] of [
+      ['(n as u8) * 50 + 100', '300'],
+      ['((n as u8) * 50 + 100) * 2', '600'],
+      ['max(n - 9, 3)', '3'],
+      ['abs(n - 9)', '5'],
+      ['n - 9 + 10', '5'],
+      ['((n + 1) << 30) >> 30', '5'],
+      ['(n - 9) as u8', '251'],
+      ['~n & 255', '251'],
+      ['n - 9', 'negative'],
+      ['(n - 9) / 2', 'negative'],
+      ['1 << (n - 5)', 'shift count -1 is negative'],
+      ['2 + ((1:u32) << (n - 5))', 'shift count -1 is negative'],
+      ['64 / (max(n - 9, 3) - 3)', 'divides by zero'],
+    ]) {
+      test(e, () => {
+        const by = (value: string) => e.replace(/\bn\b/g, value)
+        for (const [name, place] of places) {
+          expect([name, said(place(by('(4:u32)')))]).toEqual([name, is])
+          expect([name, said(`def four = 4:u32\n${place(by('four'))}`)]).toEqual([name, is])
+        }
+        for (const [name, place] of within) expect([name, said(place(e))]).toEqual([name, is])
+      })
+    }
+  })
+
+  test('an argument of a generic type is the number it is in a length', () => {
+    const g = 'func G(comptime n: u32) -> type => (a: [n]u8)\n'
+    // One type, whatever it is written as, also to a generic
+    expect(check(`${g}func k(p: *G(300)) -> u32 => p.a.len
+func i(comptime n: u32, p: *G(n)) -> u32 => n
+func s(comptime T: type) -> u32 => sizeof(T)
+export func f(p: *G((200:u8) + 100)) -> u32 => k(p) + i(p) + s(G(300)) + s(G((200:u8) + 100))`).errors).toEqual([])
+    const { wat } = check(`${g}func s(comptime T: type) -> u32 => sizeof(T)\nexport func f() -> u32 => s(G(300)) + s(G((200:u8) + 100))`)
+    expect(wat().match(/\(func \$s</g)).toHaveLength(1)
+    expect(check(`${g}func f(p: *G((200:u8) + 100)) -> u32 => p.b`).errors).toEqual(["no field 'b' on type *G(300)"])
+    // It has to fit the parameter's type, and only it
+    const h = 'func H(comptime n: u8) -> type => *[n]u8\nfunc R(comptime n: u32#10) -> type => *[n]u8\n'
+    expect(check(`${h}func f(p: H((200:u8) + 100)) -> u32 => p.len`).errors).toEqual(["argument 1 of 'H': cannot assign int(300) to u8"])
+    expect(code(`${h}func f(p: R(max((4:u32) - 9, 3))) -> u32 => p.len`)).toBe('(i32.const 3)')
+    expect(check(`${h}func f(p: R((250:u8) + 10)) -> u32 => p.len`).errors).toEqual(["argument 1 of 'R': cannot assign int(260) to u32#10"])
+    expect(check(`${h}func f(p: R(12)) -> u32 => p.len`).errors).toEqual(["argument 1 of 'R': cannot assign int(12) to u32#10"])
+  })
+
   test('a count that is refused has one error', () => {
     expect(check('func f() -> u32 => [1:u8; (1:u32) << 33].len').errors).toEqual(['shift count 33 is not below the width of u32, 32 bits'])
   })
