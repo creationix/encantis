@@ -270,7 +270,7 @@ Encantis {
   // declares new ones. "=" is not the start of "==".
   PatternAssignStmt = "(" PatternList ")" "=" ~"=" Expr
 
-  // A name a loop binds, or _ for a value nobody reads
+  // A name a loop or a pattern binds, or _ for a value nobody reads
   bindingName = ident | discard
 
   discard = "_" ~identChar
@@ -345,9 +345,9 @@ Encantis {
 
   PatternList = NonemptyListOf<PatternElem, ",">
 
-  PatternElem = ident ":" ident  -- namedExplicit
-              | ident ":"        -- namedShort
-              | Pattern          -- positional
+  PatternElem = ident ":" bindingName  -- namedExplicit
+              | ident ":"              -- namedShort
+              | Pattern                -- positional
 
   // ============================================================================
   // Expressions (by precedence, lowest to highest)
@@ -462,12 +462,13 @@ Encantis {
   // Patterns of if let
   // ============================================================================
 
-  // if let x = v binds the value of an optional, an index or a range;
+  // if let x = v binds the value of an optional, an index or a range, and
+  // if let _ = v only asks whether it has one;
   // if let Rgb(r, g, b) = c takes apart an enum value of that variant, each
   // part a name or _, all by position or all by field name (r: red, g:).
   LetPattern = typeIdent "(" LetPatternList ")"  -- constructor
                | typeIdent                           -- variant
-               | ident                               -- binding
+               | bindingName                         -- binding
 
   LetPatternList = NonemptyListOf<LetPatternElem, ",">
 

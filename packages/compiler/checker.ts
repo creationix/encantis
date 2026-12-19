@@ -775,11 +775,12 @@ function checkModuleSize(modules: readonly { ctx: CheckContext; module: AST.Modu
 
 // Address 0 is null, and the null page is in page 0: a memory of no pages
 // holds no pointer or slice. A program whose memory is declared with 0 pages
-// and that has a pointer or a slice anywhere, in any module of the build, is
-// that error, once, at the declaration.
+// and that has a value that is or holds one, in any module of the build, is
+// that error, once, at the declaration. The memory is the first declared: a
+// second declaration is refused for that alone.
 function refuseMemoryOfNoPages(modules: readonly CheckContext[]): void {
-  const declared = modules.find((ctx) => ctx.memoryAt !== null && ctx.memoryPages === 0)
-  if (!declared) return
+  const declared = modules.find((ctx) => ctx.memoryAt !== null)
+  if (declared?.memoryPages !== 0) return
   // A pointer or a slice, or a value that holds one: a struct's field, an
   // array's element, an enum's payload
   const holds = (type: ResolvedType): boolean => {
@@ -830,8 +831,9 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
       if (item.kind === 'MemoryDecl') exportedNames.add('memory')
     }
   }
+  const usedInTests = ctx.options.includeTests === false ? usedByTests(module) : undefined
   for (const [name, defOffset] of ctx.symbolDefOffsets) {
-    if (exportedNames.has(name)) continue
+    if (exportedNames.has(name) || usedInTests?.has(name) || usedInTests?.has(defOffset)) continue
     const refs = ctx.references.get(defOffset)?.filter((at) => !ctx.importedAgain.has(at))
     if (refs && refs.length === 0) {
       const sym = ctx.moduleScope.symbols.get(name)
@@ -3597,23 +3599,24 @@ class CheckContext {
     ptrType: ResolvedType
   } | null {
     // Handle annotation on RHS: [0;12]:*[12]u32 or [1,2,3]:[]u8. A name for
-    // a pointer, a slice or an array is the type it names (2.11).
+    // a pointer, a slice or an array is the type it names (2.11). Where a
+    // type is declared as well, the name is of that one.
     if (expr.kind === 'AnnotationExpr') {
       const innerExpr = ungrouped(expr.expr)
       const annotated = unwrap(inferredType)
       if (this.isDataLiteralExpr(innerExpr)) {
         if (annotated.kind === 'pointer' && unwrap(annotated.pointee).kind === 'array') {
-          return { expr: innerExpr, indexedType: unwrap(annotated.pointee) as ArrayRT, ptrType: inferredType }
+          return { expr: innerExpr, indexedType: unwrap(annotated.pointee) as ArrayRT, ptrType: declaredType ?? inferredType }
         }
         if (annotated.kind === 'slice') {
           const litSize = this.getLiteralSize(innerExpr)
           if (typeof litSize === 'number') {
             const arrType = array(annotated.element, [litSize])
-            return { expr: innerExpr, indexedType: arrType, ptrType: pointer(arrType) }
+            return { expr: innerExpr, indexedType: arrType, ptrType: declaredType ?? pointer(arrType) }
           }
         }
         if (annotated.kind === 'array') {
-          return { expr: innerExpr, indexedType: annotated, ptrType: pointer(annotated) }
+          return { expr: innerExpr, indexedType: annotated, ptrType: declaredType ?? pointer(annotated) }
         }
       }
     }
@@ -5469,7 +5472,9 @@ class CheckContext {
           if (element.kind === 'named') {
             const varName = element.binding ?? element.field
             const sym = this.lookup(varName)
-            if (!sym) {
+            if (varName === '_') {
+              // _ sets nothing
+            } else if (!sym) {
               this.error(pattern.span.start, `cannot assign to '${varName}': not defined`)
             } else if (!isVariable(sym)) {
               this.error(pattern.span.start, `cannot assign to '${declaredName(varName)}': ${notAVariable(sym)}`)
@@ -5478,7 +5483,7 @@ class CheckContext {
             } else if (isLoopVariable(sym)) {
               this.error(pattern.span.start, `cannot assign to '${varName}': ${READ_ONLY_LOOP}`)
             }
-            this.recordReference(varName, namedPartAt(element))
+            if (varName !== '_') this.recordReference(varName, namedPartAt(element))
             // As in a let: a part names a field the value has, or nothing
             // would be assigned to its variable
             const field = unwrappedType.fields.find(f => f.name === element.field)
@@ -5538,7 +5543,7 @@ class CheckContext {
     scope: Scope, name: string, type: ResolvedType | null, at: number, kind: BindingKind,
     node: AST.ForBinding | AST.IfExpr | AST.ElifBranch, defAt = at,
   ): void {
-    // A loop's _ binds nothing: no name to clash, none to read
+    // _ binds nothing: no name to clash, none to read
     if (name === '_') {
       if (type) this.types.set(typeKey(defAt, 'Binding'), type)
       return
@@ -5591,7 +5596,7 @@ class CheckContext {
         }
         type = binding(pattern.name, type)
         const existing = this.lookup(pattern.name)
-        const refused = !!existing && !this.declared.has(pattern)
+        const refused = !!existing && !!takenName(this.firstOf(existing)) && !this.declared.has(pattern)
         const nestedFirst = this.nestedNamedBefore(pattern.name, pattern.span.start)
         if (nestedFirst && this.frame) {
           if (!this.declared.has(pattern)) this.error(pattern.span.start, this.ownNameError(pattern.name, this.frame, nestedFirst))
@@ -5700,8 +5705,13 @@ class CheckContext {
     // Its name is its own, as a plain let's is: taking a variable's
     // would change that variable (a loop's counter, say).
     const at = namedPartAt(element)
+    // _ binds nothing, as by position
+    if (varName === '_') {
+      this.types.set(typeKey(at, 'Binding'), type)
+      return
+    }
     const existing = this.lookup(varName)
-    const refused = !!existing && !this.declared.has(element)
+    const refused = !!existing && !!takenName(this.firstOf(existing)) && !this.declared.has(element)
     const nestedFirst = this.nestedNamedBefore(varName, at)
     if (nestedFirst && this.frame) {
       if (!this.declared.has(element)) this.error(pattern.span.start, this.ownNameError(varName, this.frame, nestedFirst))
@@ -8955,9 +8965,13 @@ class CheckContext {
     const text = this.textOf(operand)
     // An operand too long to show is not named (#608)
     const name = text && text.length <= 40 && !text.includes('\n') ? text : ''
-    const found = castProblem(filled, fillRefused(to, filled), expr.op, name)
+    // A range with a name in it, u32#n, is said as it is written: in an
+    // instance it is a number only that instance has
+    const range = expr.op === 'within' && this.source ? this.source.slice(expr.type.span.start % INSTANCE_STRIDE).slice(0, expr.type.span.end - expr.type.span.start) : ''
+    const written = /^u\d+#[(a-z]/.test(range) ? range : undefined
+    const found = castProblem(filled, fillRefused(to, filled), expr.op, name, written)
     // Said of the types as they are
-    const problem = found && (castProblem(from, to, expr.op, name) ?? found)
+    const problem = found && (castProblem(from, to, expr.op, name, written) ?? found)
     if (problem && unwrap(from).kind === 'array' && this.isManyPointer(unwrap(to))) {
       const address = this.placeAddress(operand, from)
       const text = this.textOf(operand)
@@ -15552,10 +15566,24 @@ function functionBindings({ signature: { input, output }, body }: Pick<AST.FuncD
   return body.kind === 'Block' && output.kind === 'CompositeType' ? [...params, ...output.fields] : params
 }
 
+// What the tests of a module use, where they are not checked: the names they
+// write, and where the defs whose values were put in them are declared. It is
+// read off the syntax, so a test's own variable counts as a use of a
+// declaration of its name.
+function usedByTests(module: AST.Module): Set<string | number> {
+  const used = new Set<string | number>()
+  for (const test of module.decls) {
+    if (test.kind !== 'TestDecl') continue
+    for (const { name } of namesIn(test).names) used.add(name)
+    for (const { decl, at } of module.defUses ?? []) if (at >= test.span.start && at < test.span.end) used.add(decl)
+  }
+  return used
+}
+
 // The names a declaration refers to, with where, and the names it declares.
 // `called`: the name is what a call is of, f in f(a) or in x.f(a), which in a
 // generic's body can be one function in one instance and another in the next.
-function namesIn(decl: AST.FuncDecl): { names: { name: string; offset: number; called: boolean }[]; locals: Set<string> } {
+function namesIn(decl: AST.FuncDecl | AST.TestDecl): { names: { name: string; offset: number; called: boolean }[]; locals: Set<string> } {
   const names: { name: string; offset: number; called: boolean }[] = []
   const locals = new Set<string>()
   const callees = new Set<unknown>()
@@ -15588,6 +15616,9 @@ function namesIn(decl: AST.FuncDecl): { names: { name: string; offset: number; c
         }
         break
       }
+      case 'PatternAssign':
+        for (const { name, at } of setPatternNames(n.pattern as AST.Pattern)) names.push({ name, offset: at, called: false })
+        break
       case 'FuncDecl': {
         const d = node as AST.FuncDecl
         for (const field of functionBindings(d)) declares(field.ident)
@@ -16002,6 +16033,15 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
   if (op === 'within') {
     if (isFloat(f) && isInteger(t)) {
       const size = byteSize(t)
+      const max = t.kind === 'primitive' ? t.max : undefined
+      if (max !== undefined && size && size <= 8) {
+        // Saturate to the type with no range, then to the range: min's result
+        // has it, and only a narrow type is cast to
+        const wide = size === 8 ? 'u64' : 'u32'
+        const bound = /^u\d+#([(a-z].*)$/s.exec(writtenTarget)?.[1]
+        const saturated = `min(${x} within ${wide}, ${bound ? `${bound} - 1` : max - 1n})${size < 4 ? ` as ${writtenTarget}` : ''}`
+        return `${what} has no wasm instruction: saturate to ${wide}, then to ${target}'s range, ${saturated}`
+      }
       if (size === 4 || size === 8) return null
       if (size && size < 4) {
         // Saturate to 32 bits, then to the narrow type's range: a narrowing of
@@ -16922,9 +16962,10 @@ function groupedExpr(expr: AST.Expr): AST.Expr | null {
   return null
 }
 
-// What a name a `for` or an `if let` cannot bind is, as the
-// error says: a variable, a `def` or `data` block, or a comptime function
-// parameter. Null for a name it can hide: a function's.
+// What a name a `let`, a `for` or an `if let` cannot bind is, as the
+// error says: a variable, a `def` or `data` block, a comptime function
+// parameter or a nested function. Null for a name it can hide: that of a
+// function of the module.
 function takenName(sym: Symbol): string | null {
   switch (sym.kind) {
     case 'param':
@@ -16939,7 +16980,7 @@ function takenName(sym: Symbol): string | null {
       return sym.valueParam ? 'a comptime value parameter' : sym.value.kind === 'data_ptr' ? 'a data block' : 'a def'
     case 'func':
       // A comptime function parameter, in an instance.
-      return sym.alias ? 'a parameter' : null
+      return sym.alias ? 'a parameter' : sym.nested ? 'a nested function in scope' : null
     default:
       return null
   }
@@ -16990,7 +17031,7 @@ function structPatternHint(pattern: AST.LetPattern & { kind: 'constructor' }): s
 function patternBindings(pattern: AST.LetPattern, at = 0): { name: string; at: number }[] {
   switch (pattern.kind) {
     case 'binding':
-      return [{ name: pattern.name, at: pattern.span?.start ?? at }]
+      return pattern.name === '_' ? [] : [{ name: pattern.name, at: pattern.span?.start ?? at }]
     case 'constructor':
       return pattern.elements.flatMap((e) => {
         const b = partBinding(e)

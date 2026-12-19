@@ -70,7 +70,7 @@ The [`encantis` plugin](plugins/encantis/README.md) gives Claude Code the langua
 ```
 encantis check <file>              Parse and type-check
 encantis compile <file> [-o out]   Compile to WAT text
-encantis wasm <file> [-o out] [-O] Compile to a wasm binary (-O optimizes with binaryen)
+encantis wasm <file> [-o out] [-O] Compile to a wasm binary, by default a.wasm for a.ents (-O optimizes with binaryen)
 encantis wasm <file> --release     Compile to the smallest wasm binary, or fail
 encantis test <file>               Run inline tests
 encantis run <file> [args...]      Compile and run with WASI

@@ -1791,10 +1791,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.LetPattern
   },
 
-  LetPattern_binding(ident) {
+  LetPattern_binding(name) {
     return {
       kind: 'binding',
-      name: ident.sourceString,
+      name: name.sourceString,
       span: span(this),
     } as AST.LetPattern
   },

@@ -426,6 +426,24 @@ export func clear() {
     }
   }, 60_000)
 
+  // --help said that every command writes to stdout without -o (#455)
+  test('without -o, wasm writes next to the source and compile to stdout, as --help says', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+    try {
+      await writeFile(join(dir, 'program.ents'), PROGRAM)
+      const spawn = (...args: string[]) => Bun.spawnSync([process.execPath, CLI, ...args], { cwd: dir })
+      expect(spawn('compile', 'program.ents').stdout.toString()).toContain('(module')
+      expect(existsSync(join(dir, 'program.wasm'))).toBe(false)
+      const wasm = spawn('wasm', 'program.ents')
+      expect(wasm.stdout.toString()).toBe('')
+      expect(wasm.stderr.toString()).toContain('to program.wasm')
+      expect(existsSync(join(dir, 'program.wasm'))).toBe(true)
+      expect(spawn('--help').stdout.toString()).toContain('(default: stdout; for a.ents, wasm writes a.wasm and lib\n                  the directory a-lib, both next to the source)')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+
   // A flag where -o's file name should be is no file name: -o --help writes
   // no file named --help
   test('-o takes no flag as its file', async () => {
@@ -935,6 +953,19 @@ test('check, compile, wasm and test print warnings', async () => {
     expect(run.exitCode).toBe(0)
     expect(run.stderr).toContain("w.ents:1:1: warning: 'unused' is never used\n")
     expect(run.stderr).toContain("w.ents:2:1: warning: 'max' replaces the builtin max in this module\n")
+  }
+})
+
+// compile and wasm leave the tests out, and what only they use is used (#521)
+test('a declaration only tests use has no warning, in an imported module too', async () => {
+  const files = {
+    'lib.ents': 'export func used(a: u32) -> u32 => a\nfunc tested(a: u32) -> u32 => a + 2\ndata onlytest = [1:u8, 2]\nfunc unused() -> u32 => 1\ntest "t" { assert tested(1) == 3 && onlytest[0] == 1 }\n',
+    'main.ents': 'import "./lib" "used" func used(a: u32) -> u32\nexport func f() -> u32 => used(1)\n',
+  }
+  for (const args of [['check'], ['compile'], ['wasm', '-o', 'w.wasm']]) {
+    const run = await inDir(files, args[0], 'main.ents', ...args.slice(1))
+    expect(run.exitCode).toBe(0)
+    expect(run.stderr.split('\n').filter((line) => line.includes('warning')).map((line) => line.replace(/^.*[\\/]/, ''))).toEqual(["lib.ents:4:1: warning: 'unused' is never used"])
   }
 })
 
