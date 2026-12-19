@@ -6805,9 +6805,11 @@ class CheckContext {
     const to = this.exprTypes.get(target)
     const from = this.exprTypes.get(source)
     if (!to || !from) return false
-    const [range, array] = [unwrap(to), unwrap(from)]
-    if (target.kind === 'SliceExpr') return range.kind === 'slice' && array.kind === 'array'
-    return wholeBytes(from, to)
+    if (target.kind !== 'SliceExpr') return wholeBytes(from, to)
+    // A range takes as many elements as the array it is copied from has; a
+    // fill computes its value
+    const [range, held] = [unwrap(to), unwrap(from)]
+    return !this.fills.has(target) && range.kind === 'slice' && held.kind === 'array' && wholeBytes(from, array(range.element, held.sizes))
   }
 
   // A function is one wasm function, and an engine takes one of at most

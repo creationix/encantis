@@ -2,6 +2,8 @@
 // where it is all its bytes (reference 11.4, #690).
 
 import { describe, expect, test } from 'bun:test'
+import { typecheck } from './checker'
+import { parse } from './parser'
 import { wasmOfSource, watOfSource } from './test-utils'
 
 const TYPES = `type V3 = (x: f32, y: f32, z: f32)
@@ -40,11 +42,11 @@ export func field(p: *mut Box, q: *Box) { p.v = q.v }
 export func item(p: [*]mut ${type}, i: u32, j: u32) { p[i] = p[j] }
 export func range(p: *mut [2]${type}, q: *(u8, [2]${type})) { p[..] = q.1 }
 `)
-      const check = (call: () => void, moves: [target: number, source: number][], of = parts) => {
+      const check = (call: () => void, moves: [target: number, source: number][]) => {
         for (let i = 0; i < 4096; i++) bytes[i] = (i * 89 + (i >> 8) * 7 + 13) & 255
         const was = bytes.slice(0, 4096)
         const want = was.slice()
-        for (const [t, s] of moves) for (const [at, n] of of) want.set(was.subarray(s + at, s + at + n), t + at)
+        for (const [t, s] of moves) for (const [at, n] of parts) want.set(was.subarray(s + at, s + at + n), t + at)
         call()
         expect(Buffer.compare(bytes.slice(0, 4096), want)).toBe(0)
       }
@@ -55,9 +57,16 @@ export func range(p: *mut [2]${type}, q: *(u8, [2]${type})) { p[..] = q.1 }
         check(() => exports.field(1024, 1024 + by), [[1028, 1028 + by]])
       }
       check(() => exports.item(512, 2, 1), [[512 + 2 * size, 512 + size]])
-      // (a range copy moves the padding too, 4.8)
-      const all: [number, number][] = [[0, size]]
-      check(() => exports.range(512, 601), [[512, 602], [512 + size, 602 + size]], all)
+      check(() => exports.range(512, 601), [[512, 602], [512 + size, 602 + size]])
+      // The last bytes of memory are read and written, and none past them
+      for (const [p, q] of [[65536 - size, 64], [64, 65536 - size]]) {
+        bytes.fill(0, 0, 4096)
+        bytes.fill(0, 65536 - 400)
+        for (let i = 0; i < size; i++) bytes[q + i] = 1
+        exports.whole(p, q)
+        for (const [at, n] of parts) expect(bytes.subarray(p + at, p + at + n).every((b) => b === 1)).toBe(true)
+        expect(() => exports.whole(p === 64 ? 64 : p + size, q === 64 ? 64 : q + size)).toThrow()
+      }
     })
   }
 
@@ -231,4 +240,82 @@ export func shift(p: *mut [3]V3) { p.* = [p[1], p[2], p[0]] }
     exports.shift(64)
     expect(now(36)).toEqual([...from(12, 24), ...from(0, 12)])
   })
+})
+
+// What a copy is has one answer (wholeBytes): what is converted on its way,
+// or lies in another way there, is never moved as bytes, however it is written
+describe('a value that changes on its way', () => {
+  // Each two types with their sizes, the same registers and other bytes
+  for (const [from, wide, as, to] of [
+    ['u8', 1, 'u16#256', 2], ['u8', 1, 'u32#256', 4], ['u16', 2, 'u32#65536', 4], ['u16#256', 2, 'u8', 1], ['u32#256', 4, 'u8', 1],
+  ] as const) {
+    for (const n of [1, 2, 3, 5, 6, 8, 20]) {
+      test(`${n} ${from} as ${as}`, async () => {
+        const { exports, bytes } = await run(`type B = (id: u8, v: [${n}]${as})
+type S = (id: u8, v: [${n}]${from})
+export memory 1
+export func range(p: *mut [${n}]${as}, q: *[${n}]${from}) { p[..] = q.* : [${n}]${as} }
+export func part(p: *mut [${n}]${as}, q: *[${n}]${from}, k: u32) { p[..k] = q.* : [${n}]${as} }
+export func whole(p: *mut [${n}]${as}, q: *[${n}]${from}) { p.* = q.* : [${n}]${as} }
+export func field(p: *mut B, q: *S) { p.v = (q.v) : [${n}]${as} }
+`)
+        for (const [name, off] of [['range', 0], ['part', 0], ['whole', 0], ['field', 1]] as const) {
+          // also where the source is the last bytes of memory
+          for (const q of [700, 65536 - n * wide - off]) {
+            bytes.fill(0xee)
+            const values = Array.from({ length: n }, (_, i) => (i * 37 + 5) % 256)
+            values.forEach((v, i) => { for (let b = 0; b < wide; b++) bytes[q + off + i * wide + b] = b === 0 ? v : 0 })
+            exports[name](64, q, n)
+            const want = values.flatMap((v) => Array.from({ length: to }, (_, b) => (b === 0 ? v : 0)))
+            expect([...bytes.subarray(64 + off, 64 + off + want.length)]).toEqual(want)
+            expect([bytes[63 + off], bytes[64 + off + want.length]]).toEqual([0xee, 0xee])
+          }
+        }
+      })
+    }
+  }
+})
+
+// Codegen holds in registers what the checker counted, so a function that
+// passes the check is one an engine takes
+describe('a module that passes the check loads in an engine', () => {
+  const N = 50001
+  const types = [
+    `[${N}]u8`, `[${N}]u32`, `[${N}]C`, `[${N}]Tail`, `[2][${N}]u8`, `[${N}]Color`, `[${N}]Same`, `(a: [${N}]u8, b: u8)`, `[${N}](x: u8, y: u32)`, `[${N - 2}]u8`, '[300]C', '[6]u8',
+  ]
+  const bodies: [name: string, args: (t: string) => string, code: (t: string) => string][] = [
+    ['p.* = q.*', (t) => `p: *mut ${t}, q: *${t}`, () => 'p.* = q.*'],
+    ['p.v = q.v', () => 'p: *mut Held, q: *Held', () => 'p.v = q.v'],
+    ['p[1] = p[0]', (t) => `p: *mut [2]${t}`, () => 'p[1] = p[0]'],
+    ['p.* = q.* : T', (t) => `p: *mut ${t}, q: *${t}`, (t) => `p.* = q.* : ${t}`],
+    ['p[..] = q.*', (t) => `p: *mut [2]${t}, q: *[2]${t}`, () => 'p[..] = q.*'],
+    ['p[..n] = q.*', (t) => `p: [*]mut ${t}, q: *[2]${t}, n: u32`, () => 'p[..n] = q.*'],
+    ['a fill', (t) => `p: *mut [2]${t}, q: *${t}`, () => 'p[..] = q.*'],
+    ['p[..] = q[..]', (t) => `p: *mut [2]${t}, q: *[2]${t}`, () => 'p[..] = q[..]'],
+    ['a let', (t) => `p: *mut ${t}, q: *${t}`, () => 'let v = q.*\n  p.* = v'],
+    ['a part of a literal', (t) => `p: *mut (a: u8, v: ${t}), q: *${t}`, () => 'p.* = (1, q.*)'],
+    ['twice', (t) => `p: *mut ${t}, q: *${t}`, () => 'p.* = q.*\n  p.* = q.*'],
+  ]
+  for (const type of types) {
+    test(type, async () => {
+      let loaded = 0
+      for (const [name, args, code] of bodies) {
+        const source = `${TYPES}enum Color { Red, Grey(b: u8), Rgb(r: u8, g: u8, b: u8) }
+type Held = (id: u8, v: ${type})
+export memory 1
+export func f(${args(type)}) {
+  ${code(type)}
+}
+`
+        const parsed = parse(source)
+        expect(parsed.errors).toEqual([])
+        if (parsed.module && typecheck(parsed.module).errors.length > 0) continue
+        const wasm = new Uint8Array(await wasmOfSource(source))
+        expect([name, WebAssembly.validate(wasm)]).toEqual([name, true])
+        new WebAssembly.Module(wasm)
+        loaded++
+      }
+      expect(loaded).toBeGreaterThan(0)
+    }, 60000)
+  }
 })
