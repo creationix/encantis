@@ -714,7 +714,7 @@ Pattern     = "(" PatternList ")"   -- tuple
             | ident                 -- ident
             | discard               -- discard: a part that binds nothing
 PatternList = NonemptyListOf<PatternElem, ",">
-PatternElem = ident ":" ident       -- namedExplicit: the field, then the variable
+PatternElem = ident ":" bindingName -- namedExplicit: the field, then the variable, or _ for none
             | ident ":"             -- namedShort: a variable named like the field
             | Pattern               -- positional
 ```
@@ -727,7 +727,7 @@ let (x: px, y: py) = point        // by name, into px and py
 let (x:, y: pos_y) = point        // mixed
 ```
 
-A field taken by name is bound to a variable: a pattern does not nest after `name:`.
+A field taken by name is bound to a variable, or to none with `_`: a pattern does not nest after `name:`.
 
 ---
 
@@ -950,7 +950,7 @@ ElifBranch = "elif" "let" LetPattern "=" Expr Block                           --
 ElseBranch = "else" Block
 LetPattern     = typeIdent "(" LetPatternList ")"   -- constructor
                | typeIdent                          -- variant
-               | ident                              -- binding
+               | bindingName                        -- binding: a name, or _ for the test alone
 LetPatternList = NonemptyListOf<LetPatternElem, ",">
 LetPatternElem = ident ":" bindingName              -- named
                | ident ":"                          -- namedShort
@@ -972,7 +972,7 @@ let n = if let p = maybe { p.* } else { 0 }
 let area = if let Circle(r) = s { 3 * r * r } elif let Rect(w:, h:) = s { w * h } elif let Empty = s { 0 }
 ```
 
-Each branch is a block: `if c => r = 1` is a syntax error, as is `else if`. An `elif let` branch binds its name in its own body, as an `if let` does. The pattern of an `if let` or `elif let` is a name, or a variant pattern of an enum, `if let Rgb(r, _, b) = c`, each part a name or `_`, all by position or all by field name (reference 6.3). A chain of `if let`s over one enum variable that names every variant needs no `else` (reference 6.3). There is no `match`: an `if` chain takes its place.
+Each branch is a block: `if c => r = 1` is a syntax error, as is `else if`. An `elif let` branch binds its name in its own body, as an `if let` does. The pattern of an `if let` or `elif let` is a name, `_`, which binds nothing, or a variant pattern of an enum, `if let Rgb(r, _, b) = c`, each part a name or `_`, all by position or all by field name (reference 6.3). A chain of `if let`s over one enum variable that names every variant needs no `else` (reference 6.3). There is no `match`: an `if` chain takes its place.
 
 ---
 

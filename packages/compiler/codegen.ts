@@ -3673,8 +3673,11 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
   const found = ctx.bindings?.get(arm)
   if (!found) throw new Error(`Missing local for if-let binding '${pattern.name}'`)
   const bindingNames = found
+  // _ binds nothing: the test alone is made, and nothing is loaded
+  const discards = pattern.name === '_'
   const thenBody = withBinding(ctx, pattern.name, bindingNames, () => bodyToWat(arm.thenBranch, ctx, hasResult))
   function makeBind(loadVal: string): string {
+    if (discards) return ''
     if (bindingNames.length === 1) {
       return `(local.set $${bindingNames[0]} ${loadVal})`
     }
@@ -3684,7 +3687,7 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
 
   const condType = lookupExprType(arm.condition, ctx)
   if (alwaysPresent(arm.condition, ctx)) {
-    return { setup: '', test: null, body: `${makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
+    return { setup: '', test: null, body: `${discards ? dropped(exprToWat(arm.condition, ctx), condType) : makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
   }
 
   // Index expression: bounds check
@@ -3747,14 +3750,14 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
 
   if (optional.kind === 'slice') {
     // (ptr, len): none where its address is 0
-    const bindWat = bindingNames.map((n, i) =>
+    const bindWat = discards ? '' : bindingNames.map((n, i) =>
       `(local.set $${n} (local.get $${i === 0 ? ptrLocal : lenLocal}))`
     ).join('\n')
     return { setup: `${condWat}\n(local.set $${lenLocal})\n(local.set $${ptrLocal})`, test: `(local.get $${ptrLocal})`, body: `${bindWat}\n${thenBody}` }
   }
 
   // A ?*T: one i32, none where it is 0
-  const bindWat = `(local.set $${bindingNames[0]} (local.get $${ptrLocal}))`
+  const bindWat = discards ? '' : `(local.set $${bindingNames[0]} (local.get $${ptrLocal}))`
   return { setup: `(local.set $${ptrLocal} ${condWat})`, test: `(local.get $${ptrLocal})`, body: `${bindWat}\n${thenBody}` }
 }
 
@@ -5773,7 +5776,7 @@ function collectLocals(
     // The binding's locals, seen in the then-branch only (ifLetArm):
     // after it, its name can be another variable's.
     ctx.bindings ??= new Map()
-    ctx.bindings.set(arm, claimLocals(ctx, arm.pattern.name, elemType, locals, true, 'if let '))
+    ctx.bindings.set(arm, arm.pattern.name === '_' ? [] : claimLocals(ctx, arm.pattern.name, elemType, locals, true, 'if let '))
     const uid = scratchId(arm.span.start)
     if (ungroup(arm.condition).kind === 'IndexExpr') {
       // Temporary locals for bounds checking

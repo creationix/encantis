@@ -15,6 +15,13 @@
 - An address in data is a constant: a global's initializer, and a value in `data`, can be `&a[1]`, `&p.pos.y`, `a[..4]`, `a.u32`, `view(Pt, a)`, `a.ptr`, `(a as [*]i32) + 32`, `(&a[32]) as [*]mut Land` or `(a as u32) + 128`, where only the data's own address was. Each compiles to plain `const`s. The `.len` of data of a slice type, and of a constant range of data, is a constant as an array's is, in a `def` and a length too (#499).
 - An untyped `global name = "abc"` is laid out where it is declared, as the same global with its type written is (#474).
 - Fixed: a fixed address given for a slice in `data`, `4096 as *[4]u8` in a `*[1][]u8`, was laid out as the empty slice (#499).
+- Fixed: `compile`, `wasm` and `lib`, which leave the tests out, no longer warn that what only tests use is never used (#521).
+- A `let` can take the name of a function of the module, which it hides to the end of the block, as a parameter, a loop variable and an `if let` binding could: `let port = port(x)`. **Breaking:** a loop variable or an `if let` binding of a nested function can't take the name of another nested function seen there, as a `let` and a parameter couldn't (#575).
+- `if let _ = xs[i]` and `elif let _ = p` test without binding a name, and load nothing. A named part of a pattern takes `_` as well, `let (x:, y: _) = p` (#520).
+- **Breaking:** `within` a ranged type, `x within u32#8`, is refused: it saturated to the whole `u32` and only claimed the range, so `arr[f within u32#8]` could read past `arr` with no check. Write `min(x within u32, 7)`, which is a `u32#8` (#599).
+- **Breaking:** a `data` with a type declared is of that type, also where its value has one written: `a` in `data a: []u8 = [7]:*[1]u8` is a `[]u8`, and was a `*[1]u8`. A value that does not convert to the declared type is refused: `data a: *[]u8 = [1]:*[1]u8` is `cannot assign *[1]u8 to *[]u8` (#466).
+- Fixed: a second memory declaration of 0 pages is refused as a second one only, not also as too small for the program's pointers, whose memory is the first (#513).
+- `encantis --help` says where `wasm` and `lib` write without `-o`: next to the source, not to stdout (#455).
 
 ## 0.8.1
 

@@ -55,7 +55,7 @@ The compiler's command-line tool is `encantis`:
 |---|---|
 | `encantis check <file>` | Parses and checks a program, its `test` blocks included; prints each error as `file:line:col: message` |
 | `encantis compile <file> [-o out.wat]` | Writes the program as WebAssembly text (WAT) |
-| `encantis wasm <file> [-o out.wasm]` | Writes the binary module; `-O` also optimizes it with binaryen, `--release` optimizes harder for size |
+| `encantis wasm <file> [-o out.wasm]` | Writes the binary module, without `-o` next to the source (`a.wasm` for `a.ents`); `-O` also optimizes it with binaryen, `--release` optimizes harder for size |
 | `encantis lib <file> [-o dir] [--checks auto\|guard\|bounds\|none] [--debug]` | Writes the program as a C library for a native program to link (an Android or iOS app, a desktop program): wabt's `wasm2c`, installed separately, translates the release build of the binary module (as `encantis wasm --release` writes it), and the directory gets its C, its header, wasm2c's runtime, an FFI layer (`<name>-ffi.h` and `<name>-ffi.c`: each export as a plain C function that catches its own trap, for dart:ffi, JNI, Swift or C, written for a program that takes no imports) and a README that shows how to call it and build it for each platform |
 | `encantis run <file> [args...]` | Compiles a WASI program, or takes a `.wasm` file as it is, and runs its `_start` export with standard input and output, the arguments after the file as the program's arguments and the environment as its own |
 | `encantis test <file or directory>` | Runs the `test` blocks of each file ([Tests](#12-tests)) |
@@ -4520,6 +4520,7 @@ func single(x: f64) -> f32 => x as f32
 func address(x: u64) -> *u8 => x as *u8
 func wrong(x: f64) -> u32 => x asbits u32
 func small(x: f64) -> i8 => x within i8
+func slot(x: f64) -> u32#8 => x within u32#8
 ```
 
 ```errors
@@ -4530,16 +4531,19 @@ x as f32 on an f64 rounds to f32: write x to f32
 x as *u8 on a u64 drops its high 32 bits: write x to *u8
 cannot cast f64 to u32 with asbits: asbits needs a float and an integer of the same width
 x within i8 on an f64 has no wasm instruction: saturate to 32 bits, then to i8's range, max(min(x within i32, 127), -128) as i8
+x within u32#8 on an f64 has no wasm instruction: saturate to u32, then to u32#8's range, min(x within u32, 7)
 ```
 
-Saturating to a narrow type is two steps: `within` to 32 bits, then `min` and `max` to the type's range, after which `as` is a free view. Narrowing the 32-bit result alone would wrap, as `to` does:
+Saturating to a narrow type is two steps: `within` to 32 bits, then `min` and `max` to the type's range, after which `as` is a free view. Narrowing the 32-bit result alone would wrap, as `to` does. A ranged type is reached the same way, with no cast: wasm saturates to the limits of the whole type, not to a range, so `x within u32#8` is refused, and `min(x within u32, 7)` is a `u32#8` by itself:
 
 ```ents
 func byte(x: f64) -> u8 => min(x within u32, 255) as u8
 func small(x: f64) -> i8 => max(min(x within i32, 127), -128) as i8
 func wrapped(x: f64) -> u8 => x to u8
+func slot(x: f64) -> u32#8 => min(x within u32, 7)
 
 test "saturating to a narrow type" {
+  assert slot(100.0) == 7 && slot(-1.0) == 0 && slot(3.9) == 3
   assert byte(300.0) == 255
   assert byte(-5.0) == 0
   assert wrapped(300.0) == 44     // to truncates, then wraps
@@ -5000,9 +5004,9 @@ unknown identifier 'step'
 
 <!-- spec:end -->
 
-**Names.** A name declared at the level of the module belongs to one declaration: a second one of the same name is an error (`'size' is already declared`), also for two functions ([One Function per Name](#one-function-per-name)). A `let` cannot take the name of anything the module declares ([3.3](#33-variables)). The variable of a loop or an `if let` can take a function's name, which it hides in its body ([Loop Variables](#loop-variables)). A parameter can take the name of a global, a function, an import or a `data` block, which it hides in the body, but not a `def`'s ([3.4](#34-functions)). A nested function's name is its own where it is seen: it takes no name of the module, of a variable or of another nested function seen there, and no other name of the function that declares it is the same ([Nested Functions](#nested-functions)).
+**Names.** A name declared at the level of the module belongs to one declaration: a second one of the same name is an error (`'size' is already declared`), also for two functions ([One Function per Name](#one-function-per-name)). A variable, whether of a `let`, a loop or an `if let`, can take a function's name, which it hides where it is seen, and no other name the module declares ([3.3](#33-variables), [Loop Variables](#loop-variables)). A parameter can take the name of a global, a function, an import or a `data` block, which it hides in the body, but not a `def`'s ([3.4](#34-functions)). A nested function's name is its own where it is seen: it takes no name of the module, of a variable or of another nested function seen there, and no other name of the function that declares it is the same ([Nested Functions](#nested-functions)).
 
-**Unused declarations.** The compiler warns `'x' is never used` for a function, `def`, `data` block, `global` or import of the module that nothing uses and that is not exported. An unused type, parameter or local variable gets no warning. A warning never stops a build; the command line prints it to standard error ([Tools](#tools)).
+**Unused declarations.** The compiler warns `'x' is never used` for a function, `def`, `data` block, `global` or import of the module that nothing uses and that is not exported. What only a test uses is used, also in a build that leaves the tests out (`encantis compile`, `wasm`, `lib`). An unused type, parameter or local variable gets no warning. A warning never stops a build; the command line prints it to standard error ([Tools](#tools)).
 
 ### 3.1 Definitions (`def`)
 
@@ -5273,7 +5277,7 @@ cannot place z at 0: address 0 is null, the none of a ?*T, and holds no data
 
 **A type written for data** is the type of the name, as it is for a `let` or a `global`: a pointer or a slice to what is laid out. `data cells: *[3]i32 = [1, 2, 3]` is a `*[3]i32`, `data view: []u8 = "hello"` a slice, whose type does not hold the length, `data name: *[!]u8 = "hi"` a terminated array ([2.5](#25-pointer-types)), `data stats: *mut Tally = mut (0, 0)` a `*mut Tally` and `data limit: *u32 = 100` a `*u32`. What is laid out is checked against what the pointer points to, as any value is ([2.10](#210-type-conversions)): `data d: *u32 = 1.5`, `data b: *u8 = 300:u32` and `data t: *u32 = (1, 2)` are errors, and so are the first two and the third as elements of an array (`data a: *[2]u32 = [(1, 2), 7]`, in parentheses too: `[((1, 2)), 7]`). A `*mut` or a `[]mut` needs a `mut` literal ([Mutability](#mutability)).
 
-Any other type, the type of the value laid out, is an error that shows the pointer to write: `data stats: Tally = mut (0, 0)` is ``the type written on data is the name's, a pointer to what is laid out: write `*mut Tally` ``, and `data c: [3]i32 = [1, 2, 3]` is the same error with `*[3]i32`. The name is that pointer all the same, so its uses say nothing more.
+Any other type, the type of the value laid out, is an error that shows the pointer to write: `data stats: Tally = mut (0, 0)` is ``the type written on data is the name's, a pointer to what is laid out: write `*mut Tally` ``, and `data c: [3]i32 = [1, 2, 3]` is the same error with `*[3]i32`. The name is that pointer all the same, so its uses say nothing more. A type written on the value as well has to convert to the declared one, which is the name's: with `data a: []u8 = [7]:*[1]u8`, `a` is a `[]u8`, and giving it for a `*[1]u8` is `cannot assign []u8 to *[1]u8`.
 
 <!-- spec:begin compile -->
 
@@ -6242,7 +6246,7 @@ test "a variable starts at its initial value" {
 <!-- spec:end -->
 
 
-A `let` declares a variable seen from the `let` to the end of the block it is in: the function's body, a branch of an `if` (`if let`, `elif`, `elif let` and `else` too), a loop's body, a `do`'s body, or a block whose value is used (`let r = if c { let y = ... }`). Once the block has ended the name is free again: two blocks one after the other, or side by side, can each declare a variable of one name, of one type or of two (two branches, the bodies of two loops). A variable is used only where it is seen: the name after its block is `unknown identifier 't': the let at 3:9 is seen to the end of its block only`. A value the code after a block needs is declared before the block, or is the block's value, `let t: u32 = if c { 1 } else { 2 }`. Its name is its own: it can't be the name of a parameter or another variable seen there, nor of a global, `def`, `data` block, function or import of the module (`'count' is already declared in this scope`), nor of a nested function of its function, declared before or after it (`'count' is already declared in 'f': a nested function's name is its own in the whole function that declares it`, [Nested Functions](#nested-functions)). The error ends with where the first declaration of the name is, as the line and column of the name there (the name a `let`, a parameter or a binding declares; the name after the keywords of a declaration of the module, the `k` of `def k`; an import's local name): `'t' is already declared in this scope (first declared at 3:9)`. A `let` in an inner block cannot take the name of a variable of a block around it, as in `hide` below: it would hide that variable for the rest of the block. So do the errors of a loop variable and an `if let` or `elif let` binding that take a name already seen ([5.2](#52-loops)), of a parameter with a def's name ([3.4](#34-functions)), and of a nested function, or a parameter or variable of one, that takes a name already declared ([Nested Functions](#nested-functions)). A third declaration of the name, and every later one, is told the place of the first, not of the one refused before it. In an instance of a generic the place is in the generic's source; told in another module, as the error of an instance of an imported generic is told at the call that asked for it ([8.8](#88-generics-across-modules)), it names its file, `(first declared at lib.ents:3:7)`, or, where another module of the program has a file of that name, its path from the directory of the file the program is built from, `(first declared at x/lib.ents:3:7)`. A nested function reads and assigns the variables of the function around it that are declared before it ([Nested Functions](#nested-functions)). The variables of a loop and of an `if let` or `elif let` are seen in their body only too, and may also take a function's name, which they hide there ([5.2](#52-loops)).
+A `let` declares a variable seen from the `let` to the end of the block it is in: the function's body, a branch of an `if` (`if let`, `elif`, `elif let` and `else` too), a loop's body, a `do`'s body, or a block whose value is used (`let r = if c { let y = ... }`). Once the block has ended the name is free again: two blocks one after the other, or side by side, can each declare a variable of one name, of one type or of two (two branches, the bodies of two loops). A variable is used only where it is seen: the name after its block is `unknown identifier 't': the let at 3:9 is seen to the end of its block only`. A value the code after a block needs is declared before the block, or is the block's value, `let t: u32 = if c { 1 } else { 2 }`. Its name is its own: it can't be the name of a parameter or another variable seen there, nor of a global, an imported one too, a `def` or a `data` block of the module (`'count' is already declared in this scope`), nor of a nested function of its function, declared before or after it (`'count' is already declared in 'f': a nested function's name is its own in the whole function that declares it`, [Nested Functions](#nested-functions)). A function of the module, imported or not, has no value: a `let` of its name, like a parameter of it, hides it from there to the end of the block, so `let port = port(x)` calls the function and `port` is then the variable. The error ends with where the first declaration of the name is, as the line and column of the name there (the name a `let`, a parameter or a binding declares; the name after the keywords of a declaration of the module, the `k` of `def k`; an import's local name): `'t' is already declared in this scope (first declared at 3:9)`. A `let` in an inner block cannot take the name of a variable of a block around it, as in `hide` below: it would hide that variable for the rest of the block. So do the errors of a loop variable and an `if let` or `elif let` binding that take a name already seen ([5.2](#52-loops)), of a parameter with a def's name ([3.4](#34-functions)), and of a nested function, or a parameter or variable of one, that takes a name already declared ([Nested Functions](#nested-functions)). A third declaration of the name, and every later one, is told the place of the first, not of the one refused before it. In an instance of a generic the place is in the generic's source; told in another module, as the error of an instance of an imported generic is told at the call that asked for it ([8.8](#88-generics-across-modules)), it names its file, `(first declared at lib.ents:3:7)`, or, where another module of the program has a file of that name, its path from the directory of the file the program is built from, `(first declared at x/lib.ents:3:7)`. A nested function reads and assigns the variables of the function around it that are declared before it ([Nested Functions](#nested-functions)). The variables of a loop and of an `if let` or `elif let` are seen in their body only too, and hide a function of their name there ([5.2](#52-loops)).
 
 <!-- spec:begin compile -->
 
@@ -6270,7 +6274,15 @@ func widest(xs: []u32, ys: []u32) -> u32 {
   return w
 }
 
+func size(n: u32) -> u32 => n * 4
+
+func sizes(n: u32) -> u32 {
+  let size = size(n)               // hides the function from here on
+  return size + 1
+}
+
 test "a let is seen to the end of its block" {
+  assert sizes(2) == 9
   assert pick(true) == 1 && pick(false) == 2
   assert widest(&[1, 4], &[3]) == 9
 }
@@ -6300,7 +6312,7 @@ unknown identifier 't': the let at 3:9 is seen to the end of its block only
 't' is already declared in this scope (first declared at 9:7)
 ```
 
-A declaration of the module's that a name clashes with is said where its name is written, an import's local name too, from the host or from another module, and a function a `test` declares as well:
+A declaration of the module's that a name clashes with is said where its name is written, an import's local name too, from the host or from another module, and a function a `test` declares as well. `log`, a function, is hidden:
 
 ```ents
 import "env" (
@@ -6335,7 +6347,6 @@ func divide(n: u32, d: u32) -> (q: u32) {
 
 ```errors
 'width' is already declared in this scope (first declared at 2:18)
-'log' is already declared in this scope (first declared at 3:14)
 'total' is already declared in this scope (first declared at 5:31)
 'limit' is already declared in this scope (first declared at 7:5)
 'count' is already declared in this scope (first declared at 8:8)
@@ -9308,6 +9319,9 @@ func name(i: u32) -> []u8 => names[i] ?? "?"
 func read(p: ?*u32) -> u32 => (p ?? &0).*
 func missing(i: u32) -> bool => (primes[i] ?? 0) == 0
 func either(i: u32, j: u32) -> u32 => primes[i] ?? (primes[j] ?? 1)
+func rest(buf: []mut u8, i: u32) -> []mut u8 => buf[i..] ?? []
+
+data room = mut [1:u8, 2, 3]
 
 test "?? gives a fallback" {
   assert name(1).len == 3
@@ -9317,6 +9331,7 @@ test "?? gives a fallback" {
   assert missing(4) && !missing(0)
   assert either(9, 2) == 5
   assert either(9, 9) == 1
+  assert rest(room, 1).len == 2 && rest(room, 4).len == 0
 }
 ```
 
@@ -9325,6 +9340,7 @@ data primes = [2:u32, 3, 5, 7]
 
 func pick(i: u32, j: u32) -> u32 => (primes[i] ?? primes[j]) ?? 1
 func missing(i: u32) -> bool => primes[i] ?? 0 == 0   // primes[i] ?? (0 == 0)
+func rest(buf: []mut u8, i: u32) -> []mut u8 => buf[i..] ?? ""
 ```
 
 ```errors
@@ -9332,15 +9348,16 @@ runtime index on *[4]u32 requires 'if let' or '??' (no optional type for u32)
 ?? requires an optional expression or bounds-checked index
 cannot assign bool to u32
 cannot assign u32 to bool
+a literal is constant: write `[]` for an empty []mut u8
 ```
 
 <!-- spec:end -->
 
-When the left side is mutable (a `?*mut T`, a `?[]mut T`, or an index or range of a mutable array) and the whole `??` is given where the const type (`*T`, `[]T`) is wanted, the fallback is checked as that const type, so a plain literal works: `count(buf[i..] ?? "")`, with `buf` a `*mut [8]u8` and `count` taking a `[]u8`, is a `[]u8`. Where the mutable type is wanted, or nothing gives a type, the fallback must be mutable too: `let s = buf[i..] ?? ""` is ``a literal is constant: write `mut ""` for a []mut u8``, and `let s = buf[i..] ?? mut ""` is a `[]mut u8` ([1.5](#the-mut-keyword-on-literals)).
+When the left side is mutable (a `?*mut T`, a `?[]mut T`, or an index or range of a mutable array) and the whole `??` is given where the const type (`*T`, `[]T`) is wanted, the fallback is checked as that const type, so a plain literal works: `count(buf[i..] ?? "")`, with `buf` a `*mut [8]u8` and `count` taking a `[]u8`, is a `[]u8`. Where the mutable type is wanted, or nothing gives a type, the fallback must be mutable too: `let s = buf[i..] ?? ""` is ``a literal is constant: write `[]` for an empty []mut u8``, and `let s = buf[i..] ?? []` is a `[]mut u8`. A fallback with bytes to write is the name of a `data` written `mut`; `mut ""` is refused here, as everywhere outside a `data` ([1.5](#the-mut-keyword-on-literals)).
 
 #### `if let` Bindings
 
-`if let name = value { ... }` runs its first branch when `value` has a value, with `name` bound to it: an optional pointer or slice that is not none, or an index ([4.7](#47-bounds-checked-indexing)) or range ([4.8](#48-slicerange-syntax)) that is in range. Otherwise it runs its `else` branch, if it has one. The binding has the plain type: a `*T` for a `?*T`, a `[]T` for a `?[]T`, the element for an index. With a variant pattern in the place of the name, `if let Grey(b) = c`, it tests an enum value for a variant instead ([Variant Patterns](#variant-patterns)). There is no `while let`: a chain of optional pointers is walked by a `loop` whose `if let` leaves it at none:
+`if let name = value { ... }` runs its first branch when `value` has a value, with `name` bound to it, or nothing where it is `_`: an optional pointer or slice that is not none, or an index ([4.7](#47-bounds-checked-indexing)) or range ([4.8](#48-slicerange-syntax)) that is in range. Otherwise it runs its `else` branch, if it has one. The binding has the plain type: a `*T` for a `?*T`, a `[]T` for a `?[]T`, the element for an index. With a variant pattern in the place of the name, `if let Grey(b) = c`, it tests an enum value for a variant instead ([Variant Patterns](#variant-patterns)). There is no `while let`: a chain of optional pointers is walked by a `loop` whose `if let` leaves it at none:
 
 <!-- spec:begin compile -->
 
@@ -9363,7 +9380,16 @@ func total(p: ?*Node) -> u32 {
   return t
 }
 
+// Whether a and b are both indices of xs: _ binds no element
+func both(xs: []u32, a: u32, b: u32) -> bool {
+  if let _ = xs[a] {
+    if let _ = xs[b] { return true }
+  }
+  return false
+}
+
 test "if let unwraps an optional pointer" {
+  assert both(&[7, 8], 0, 1) && !both(&[7, 8], 1, 2)
   assert total(&nodes[0]) == 1
   nodes[0].next = &nodes[1]
   assert total(&nodes[0]) == 3
@@ -11357,7 +11383,7 @@ A trap ends the call into wasm at once: nothing after it runs, deferred calls in
 
 ## 6. Pattern Matching
 
-A pattern is written where a value is taken apart or tested. There are two kinds. A binding pattern names the parts of a value, after `let` or in an assignment through a pattern; it never fails. A variant pattern tests an enum value, after `if let` or `elif let`, and the branch runs only where the value is that variant. `if let` and `elif let` also take one name, for an optional or a checked index ([6.3](#63-if-let-bindings)). There is no `match`: it was removed, and an `if` chain does what it did ([1.4](#14-reserved-keywords)). Patterns in function signatures are designed and not implemented, and refused where they are written.
+A pattern is written where a value is taken apart or tested. There are two kinds. A binding pattern names the parts of a value, after `let` or in an assignment through a pattern; it never fails. A variant pattern tests an enum value, after `if let` or `elif let`, and the branch runs only where the value is that variant. `if let` and `elif let` also take one name, or `_`, for an optional or a checked index ([6.3](#63-if-let-bindings)). There is no `match`: it was removed, and an `if` chain does what it did ([1.4](#14-reserved-keywords)). Patterns in function signatures are designed and not implemented, and refused where they are written.
 
 ### 6.1 Pattern Forms
 
@@ -11368,10 +11394,10 @@ A pattern is written where a value is taken apart or tested. There are two kinds
 | `name` | the whole value (after `let` only: one variable is assigned with `x = v`) |
 | `(p, q, ...)` | the elements by position, each to a pattern of its own: `(a, (b, c))` nests |
 | `(f:)` | the field named `f`, to a variable named `f` |
-| `(f: name)` | the field named `f`, to `name` |
+| `(f: name)`, `(f: _)` | the field named `f`, to `name`, or to nothing |
 | `_` | nothing: a part it skips |
 
-A pattern by name binds the fields it names, in any order, and leaves the others; a name the struct does not have is `field 'size' not found in Header`. By-position and by-name parts can be mixed, and a part by position takes the field at its own place in the pattern, counting the parts by name before it: in `let (x, y:) = p`, `x` is the first field and `y` the field named `y`, and in `let (count:, v) = h` for the `Header` below, `v` is the second field, `version`. So write the parts by position first. A pattern with a part by name takes the fields it names and those its parts by position are at, so it may leave fields out. Give each field one part: where two take one, as in `let (y:, b) = q` for a `q: (x: i32, y: i32)`, it is `field 'y' of (x: i32, y: i32) is taken by two parts of the pattern`. In a pattern, parentheses always make a pattern by position, also around one name: `(x)` takes apart a tuple of one field, so `let (x) = pair()` for a pair is `tuple has 2 fields, but pattern has 1: ...`; write `let (x, _) = pair()` to bind the first element, and `(q, _) = pair()` to assign `q` from it. `let (x) = 5:u32` is `cannot destructure non-tuple type: u32` (in an expression, `(x)` is grouping, [2.7](#27-tuple-types)). Several names after `let` are written in parentheses: `let a, b = v` is `a let takes several names in parentheses: let (a, b) = v`. After `f:` comes a name, not a pattern: `let (pos: (x:, y:)) = b` is a syntax error (bind `pos`, then take it apart with another `let`). `_` is a part that binds nothing, and a pattern by position has a part for each field, `_` for one it skips ([6.4](#64-let-destructuring)). A constructor pattern, `let Point(x, y) = p`, is not implemented: it is a syntax error ([6.4](#64-let-destructuring)).
+A pattern by name binds the fields it names, in any order, and leaves the others; a name the struct does not have is `field 'size' not found in Header`. By-position and by-name parts can be mixed, and a part by position takes the field at its own place in the pattern, counting the parts by name before it: in `let (x, y:) = p`, `x` is the first field and `y` the field named `y`, and in `let (count:, v) = h` for the `Header` below, `v` is the second field, `version`. So write the parts by position first. A pattern with a part by name takes the fields it names and those its parts by position are at, so it may leave fields out. Give each field one part: where two take one, as in `let (y:, b) = q` for a `q: (x: i32, y: i32)`, it is `field 'y' of (x: i32, y: i32) is taken by two parts of the pattern`. In a pattern, parentheses always make a pattern by position, also around one name: `(x)` takes apart a tuple of one field, so `let (x) = pair()` for a pair is `tuple has 2 fields, but pattern has 1: ...`; write `let (x, _) = pair()` to bind the first element, and `(q, _) = pair()` to assign `q` from it. `let (x) = 5:u32` is `cannot destructure non-tuple type: u32` (in an expression, `(x)` is grouping, [2.7](#27-tuple-types)). Several names after `let` are written in parentheses: `let a, b = v` is `a let takes several names in parentheses: let (a, b) = v`. After `f:` comes a name, or `_` for a field that binds nothing, not a pattern: `let (pos: (x:, y:)) = b` is a syntax error (bind `pos`, then take it apart with another `let`). `_` is a part that binds nothing, and a pattern by position has a part for each field, `_` for one it skips ([6.4](#64-let-destructuring)). A constructor pattern, `let Point(x, y) = p`, is not implemented: it is a syntax error ([6.4](#64-let-destructuring)).
 
 <!-- spec:begin compile -->
 
@@ -11457,7 +11483,7 @@ unknown identifier 'x'
 
 `if let name = value { ... }` runs its first branch when `value` has a value, with `name` bound to it: an optional pointer or slice that is not none, or an index, range or element address that is in range. `elif let name = value { ... }` does the same in the place of an `elif`. What they check, the type of the binding, where the binding is seen, and how they work as a value are in [`if let` Bindings](#if-let-bindings).
 
-The pattern of an `if let` or `elif let` is one name, or a variant pattern of an enum (below). Any other is a syntax error, `_`, a literal and a tuple alike; refused are a struct constructor pattern (`if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`) and, after a name, a value with nothing to check (`if let requires an optional expression or bounds-checked index`), in an `elif let` as in an `if let`, where the error is reported at its `elif`.
+The pattern of an `if let` or `elif let` is one name, `_`, or a variant pattern of an enum (below). `_` binds nothing: `if let _ = xs[i]` only tests that `i` is in range, with no load and no variable. Any other pattern is a syntax error, a literal and a tuple alike; refused are a struct constructor pattern (`if let cannot compare a struct pattern yet: take it apart with let (x, y) = p`) and, after a name, a value with nothing to check (`if let requires an optional expression or bounds-checked index`), in an `elif let` as in an `if let`, where the error is reported at its `elif`.
 
 <!-- spec:begin compile -->
 
@@ -11497,7 +11523,7 @@ func c(n: u32) -> u32 {
 if let requires an optional expression or bounds-checked index
 ```
 
-`_`, a literal and a tuple pattern are syntax errors after `if let`:
+A literal and a tuple pattern are syntax errors after `if let`:
 
 ```ents
 data cells = [7:u32, 8, 9]
@@ -11799,7 +11825,7 @@ export func red_part(c: Color) -> u8 => if let Red = c { 255 } elif let Rgb(r, _
 
 `let` and an assignment through a pattern take a value apart with a binding pattern ([6.1](#61-pattern-forms)): by position, by field name, nested by position. A `let` declares the variables ([3.3](#33-variables)); a pattern without `let` assigns variables that exist ([4.5](#assigning-several-variables)). Both take apart tuples, structs and the several results of a call. They do not take apart a slice (`cannot destructure non-tuple type: []u8`: read its `.ptr` and `.len`) or a pointer (`cannot destructure non-tuple type: *Point`): take apart what the pointer points at, `let (x, y) = p.*`. The whole value is computed before any variable is given its part.
 
-**Every part, and `_`.** A pattern by position has a part for each field of what it takes apart, no more and no fewer: `let (a, b) = triple()`, for a function with three results, is an error, as `let (a, b, c, d) = triple()` is. A part that binds nothing is written `_`: `let (_, b, _) = triple()`, `let (q, _) = divmod(n, 5)`, `(x, _) = p`. `_` is no name: it can be written several times and nothing reads it. It is also a loop variable that binds nothing, `for _ in n`, `for _, x in xs`, `for _, _ in xs`. Its value is computed and dropped: no local holds it, and an element that is `_` is not loaded. In an assignment through a pattern, the parts that name variables take their types as in any assignment, and a `_` takes the type its part of the value has by itself: with `a: i64`, `(a, _) = (1, 2)` gives `a` the `i64` 1. A global needs a name: `global _ = 1` is `a global needs a name: _ binds nothing`. Fewer parts are `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`, more are `tuple has 3 fields, but pattern has 4`, and two parts that take one field are `field 'y' of Point is taken by two parts of the pattern`. A pattern by name alone takes the fields it names.
+**Every part, and `_`.** A pattern by position has a part for each field of what it takes apart, no more and no fewer: `let (a, b) = triple()`, for a function with three results, is an error, as `let (a, b, c, d) = triple()` is. A part that binds nothing is written `_`: `let (_, b, _) = triple()`, `let (q, _) = divmod(n, 5)`, `(x, _) = p`. `_` is no name: it can be written several times and nothing reads it. It is also a loop variable that binds nothing, `for _ in n`, `for _, x in xs`, `for _, _ in xs`, and the name of an `if let` or `elif let` that only tests, `if let _ = xs[i]`. Its value is computed and dropped: no local holds it, and an element that is `_` is not loaded. In an assignment through a pattern, the parts that name variables take their types as in any assignment, and a `_` takes the type its part of the value has by itself: with `a: i64`, `(a, _) = (1, 2)` gives `a` the `i64` 1. A global needs a name: `global _ = 1` is `a global needs a name: _ binds nothing`. Fewer parts are `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`, more are `tuple has 3 fields, but pattern has 4`, and two parts that take one field are `field 'y' of Point is taken by two parts of the pattern`. A pattern by name alone takes the fields it names.
 
 <!-- spec:begin compile -->
 
@@ -11961,7 +11987,7 @@ Item = func local(parameters) -> results        a function; local and -> results
 - The second string is the name the other side exports. `local` is the name the thing has in this module. The two may differ, so an import renames. Without a local name (`"now" func() -> f64`) the local name is the import's; one that is not an identifier, such as `"console.log"`, then cannot be called, so give it a local name. In WAT such an import is named with a `%` before its name, each character a WAT name cannot hold written as `%XX` (`$%console.log`, `$%two%20words`), a name no declaration has: a nested function `log` of a function `console` is `$console.log`.
 - The declaration is written as one in the module would be, without a body: a function's parameters and results as in [3.4](#34-functions) (a host function's parameters may be types without names, `func(i32, i32)`), a global's type after a colon, with no value.
 - The grouped form takes one or more items, one after another, with no commas between them, each with its name: `import "env" (func now() -> f64)` is `an import names what it imports: write '"now" func now(…)'`. An import, like a declaration, can span lines.
-- An import stands at module level, anywhere in the file, and its names are module-level names like those the module declares: they can be used above the import, and a `let` cannot take one (`'log' is already declared in this scope`). An import inside a `test` block is part of the program only when the tests are built, and only for the files whose tests are run ([Tests](#12-tests)).
+- An import stands at module level, anywhere in the file, and its names are module-level names like those the module declares: they can be used above the import, and a `let` can take an imported function's, which it hides, but not an imported global's (`'width' is already declared in this scope`). An import inside a `test` block is part of the program only when the tests are built, and only for the files whose tests are run ([Tests](#12-tests)).
 
 A local name is one function, as a name the module declares is ([One Function per Name](#one-function-per-name)): two imports under one local name are an error (`'log' is already declared`), unless they import the same function of another source module again. The same import can be taken twice under two local names.
 
@@ -12435,7 +12461,7 @@ A memory declaration, `memory`, then optionally its size in pages, chooses the m
 - The size is the minimum, the number of pages the module has when it starts. Without one written, it is what the data needs: `max(1, ceil(end / 65536))`, where `end` is the address just past the last byte of data, which starts at address 8 ([9.0](#90-data-layout)).
 - No maximum is written in the module: how far the memory may grow is the engine's own limit.
 - A program that uses memory and declares none gets that memory with the minimum the data needs and no export. The declaration is needed only to choose the size or to export the memory.
-- The size is an integer literal, in any base: `memory 0x10` is 16 pages. A name, even a `def`'s, an expression, or a number with a type (`memory pages`, `memory 1 + 1`, `memory 2:u32`) is a syntax error, and so is a second number. It must be from 0 to 65536 (65536 pages are 4 GiB), else an error at the declaration (`memory size -1 is negative: a size is a number of pages`, `memory size 70000 is more than 65536 pages, the 4 GiB a 32-bit memory addresses`). The size is at least what the data needs, which is known once the data is laid out: where the program is built (`encantis compile`, `test`, `wasm`), not by `encantis check`, a smaller one is `memory minimum 1 is too small for the data: it ends at 70008 bytes, which needs 2 pages`, at the declaration. Leave the minimum out unless the program needs more than its data. Address 0 is null, and the null page is in page 0: a program with a pointer or a slice anywhere, in any module, has at least 1 page of memory, and `memory 0` is refused there (`pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1``).
+- The size is an integer literal, in any base: `memory 0x10` is 16 pages. A name, even a `def`'s, an expression, or a number with a type (`memory pages`, `memory 1 + 1`, `memory 2:u32`) is a syntax error, and so is a second number. It must be from 0 to 65536 (65536 pages are 4 GiB), else an error at the declaration (`memory size -1 is negative: a size is a number of pages`, `memory size 70000 is more than 65536 pages, the 4 GiB a 32-bit memory addresses`). The size is at least what the data needs, which is known once the data is laid out: where the program is built (`encantis compile`, `test`, `wasm`), not by `encantis check`, a smaller one is `memory minimum 1 is too small for the data: it ends at 70008 bytes, which needs 2 pages`, at the declaration. Leave the minimum out unless the program needs more than its data. Address 0 is null, and the null page is in page 0: a program in which any value is a pointer or a slice, or holds one, in any module, has at least 1 page of memory, and `memory 0` is refused there (`pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1``). A type alone makes no value: an imported function that nothing calls can take a `*u8`. A value in a `test` block counts only where the tests are built: `encantis check` and `encantis test` refuse a `memory 0` for it, and `encantis wasm` does not.
 - A program has one memory declaration at most, in any one of its modules. Where it is, its sizes and its export are the program's memory's, also in a module that another imports. A second one is an error where it is written, and the error says where the first is: `memory is already declared: a program has one memory declaration at most (first declared at 1:1)` in the same module, `(first declared at lib.ents:1:1)` in another, named by its path from the directory of the file the program is built from, `(first declared at x/lib.ents:1:1)`, where another module of the program has a file of that name. Of two modules, the one checked later has the error: a module is checked after the modules it imports, and those in the order its imports are written, so with `main.ents` importing `lib.ents` it is `main.ents`'s, and with `main.ents` importing `a.ents` and then `b.ents`, it is `b.ents`'s. A module that only a `test` block imports is part of the program only where the tests are built ([12.4](#124-declarations-in-a-test)): `encantis check` and `encantis test` report a memory declared there as well, and `encantis wasm` does not.
 
 The host sees the memory only when it is exported. Exporting it is what lets a host read a string a function returns or write an array it passes in, and WASI needs it under the name `memory` ([Starting and running](#starting-and-running)).
@@ -16256,6 +16282,7 @@ The directory `examples/` holds larger programs, each built and tested with the 
 
 - [`examples/aoc/day1.ents`](../examples/aoc/day1.ents): a WASI program that reads its input and prints an answer, with the library's `io` and `text` ([The Library](#13-the-library)); `encantis run examples/aoc/day1.ents < input.txt`.
 - [`examples/containers/main.ents`](../examples/containers/main.ents): the library's Vec, Set, Map and sort used with a struct type of the program's own.
+- [`examples/data/mesher/mesher.ents`](../examples/data/mesher/mesher.ents): a greedy mesher for a chunk of 16×16×16 blocks, a grid with neighbours laid out as nested arrays.
 - [`examples/generics/`](../examples/generics): generic functions and types, method calls and comptime function and value parameters.
 - [`examples/browser/lantern.ents`](../examples/browser/lantern.ents): a browser game that imports nothing. Each frame the page calls its exported `frame()`, and it leaves drawing and sound commands in its memory for the page to play.
 - [`examples/crypto/`](../examples/crypto): hashes, a permutation, signatures and encodings (SHA-256, BLAKE2b, xxHash, Gimli, Ed25519, base64url and others), written with fixed arrays, wide integers and memory.

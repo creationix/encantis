@@ -3963,8 +3963,6 @@ describe('a name declared again says where the first declaration is', () => {
       "'g' is already declared in this scope (first declared at 1:8)",
       "'k' is already declared in this scope (first declared at 2:5)",
       "'xs' is already declared in this scope (first declared at 3:6)",
-      "'helper' is already declared in this scope (first declared at 4:13)",
-      "'log' is already declared in this scope (first declared at 5:25)",
     ])
     // A let that takes its names from fields
     expect(errs('type P = (x: u32, y: u32)\nfunc f(p: P, x: u32) -> u32 {\n  let (x:, y:) = p\n  return y\n}'))
@@ -3974,7 +3972,6 @@ describe('a name declared again says where the first declaration is', () => {
     const imports = 'import "env" (\n  "width" global width: i32\n  "log" func log(x: i32)\n)\nimport "env" "h" global height: i32\nimport "./lib" "total" global total: u32\n'
     expect(errs(`${imports}func f() {\n  let width = 1\n  let log = 2\n  let height = 3\n  let total = 4\n}`)).toEqual([
       "'width' is already declared in this scope (first declared at 2:18)",
-      "'log' is already declared in this scope (first declared at 3:14)",
       "'height' is already declared in this scope (first declared at 5:25)",
       "'total' is already declared in this scope (first declared at 6:31)",
     ])
@@ -3998,11 +3995,29 @@ describe('a name declared again says where the first declaration is', () => {
       "'v' is already declared in this scope (first declared at 3:10)",
       "'v' is already declared: an if let binding cannot reuse the name of an if let binding in scope (first declared at 3:10)",
     ])
-    // A let refused since a function has the name: a loop variable, which
-    // may hide a function, may take it after it
+    // A let that hides a function is the first of its name there
     expect(errs('import "env" "log" func log(x: i32)\nfunc f() {\n  let log = 2\n  for log in 3 { }\n}')).toEqual([
-      "'log' is already declared in this scope (first declared at 1:25)",
+      "'log' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 3:7)",
     ])
+  })
+
+  // #575: a parameter could take a function's name, and a let could not
+  test('every local can take the name of a function of the module, and none that of a nested function', () => {
+    const module = 'func port(x: i32) -> i32 => x\nimport "env" "log" func log(x: i32)\nfunc same(comptime T: int, x: T) -> T => x\ntype P = (port: i32, log: i32)\n'
+    for (const body of [
+      'let port = port(y) return port',
+      'log(y) let log = y return log',
+      'let same = y.same() return same',
+      'let (port:, log: same) = P(y, 2) return port + same',
+      'if y > 0 { let port = y } return port(y)',
+      'for port in 3 { } return port(y)',
+    ]) expect(errs(`${module}export func f(y: i32) -> i32 { ${body} }`)).toEqual([])
+    expect(errs(`${module}export func f(port: i32) -> i32 => port`)).toEqual([])
+    // After the let the name is the variable
+    expect(errs(`${module}export func f(y: i32) -> i32 { let port = y return port(y) }`)).toEqual(['cannot call non-function type: i32'])
+    const nested = (local: string) => errs(`export func f(y: i32) -> i32 {\n  func h() -> i32 => 1\n  func inner() -> i32 {\n    ${local}\n    return y\n  }\n  return h() + inner()\n}`)
+    expect(nested('let h = 3')).toEqual(["'h' is already declared in this scope (first declared at 2:8)"])
+    expect(nested('for h in 3 { }')).toEqual(["'h' is already declared: a loop variable cannot reuse the name of a nested function in scope (first declared at 2:8)"])
   })
 
   test('a loop variable and an if let binding', () => {
@@ -5490,5 +5505,44 @@ describe('suggestions compile', () => {
       'an integer never becomes a float implicitly: write b to f64',
       'an integer never becomes a float implicitly: write c to f64',
     ])
+  })
+})
+
+// #599: within saturates to the 32- or 64-bit type, and its range was claimed
+describe('within a ranged type is refused, with the saturation to write', () => {
+  const errs = (src: string) => typecheck(parse(src).module!, { source: src }).errors.map(e => e.message)
+  const refused = (target: string, shown: string, fix: string, from = 'f64') =>
+    `x within ${target} on an ${from} has no wasm instruction: saturate to ${fix.includes('u64') ? 'u64' : 'u32'}, then to ${shown}'s range, ${fix}`
+
+  test('each target, whose fix compiles', () => {
+    const cases: [target: string, fix: string][] = [
+      ['u32#8', 'min(x within u32, 7)'],
+      ['u32#1', 'min(x within u32, 0)'],
+      ['u64#8', 'min(x within u64, 7)'],
+      ['u8#8', 'min(x within u32, 7) as u8#8'],
+      ['u16#300', 'min(x within u32, 299) as u16#300'],
+      ['Slot', 'min(x within u32, 7)'],
+    ]
+    for (const [target, fix] of cases) {
+      for (const from of ['f32', 'f64']) {
+        const of = (value: string) => errs(`type Slot = u32#8\nfunc f(x: ${from}) -> ${target} => ${value}`)
+        expect(of(`x within ${target}`)).toEqual([refused(target, target, fix, from)])
+        expect(of(fix)).toEqual([])
+      }
+    }
+    for (const whole of ['i32', 'u32', 'i64', 'u64']) expect(errs(`func f(x: f64) -> ${whole} => x within ${whole}`)).toEqual([])
+  })
+
+  test('a range with a name in it is said as it is written', () => {
+    const generic = (target: string, value: string) => errs(`func f(comptime n: u32, x: f64) -> ${target} => ${value}\nexport func g(x: f64) -> ${target.split('#')[0]} => f(5, x) + f(6, x)`)
+    for (const [target, fix] of [['u32#n', 'min(x within u32, n - 1)'], ['u32#(n + 1)', 'min(x within u32, (n + 1) - 1)'], ['u8#n', 'min(x within u32, n - 1) as u8#n']]) {
+      const messages = generic(target, `x within ${target}`)
+      expect(messages.length).toBeGreaterThan(0)
+      for (const message of messages) expect(message).toContain(`, ${fix}`)
+      expect(generic(target, fix)).toEqual([])
+    }
+    const classed = (value: string) => errs(`func f(comptime T: float, x: T) -> u32#8 => ${value}\nexport func g(x: f64) -> u32 => f(x)`)
+    expect(classed('x within u32#8')).toEqual(["cannot cast T to u32#8 where T is f32: saturate to u32, then to u32#8's range, min(x within u32, 7)"])
+    expect(classed('min(x within u32, 7)')).toEqual([])
   })
 })

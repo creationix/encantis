@@ -315,6 +315,13 @@ export func q(p: [*]u8, n: u32, a: u32) -> []u8 => range((p, n), a)`)
       'memory 0\nfunc f() -> u32 {\n  let q: ?[]u8 = none\n  return 0\n}',
       'memory 0\nfunc f(x: u32) -> u32 => (x as *u32).*',
     ]) expect(errorsOf(code)).toEqual([refused])
+    expect(errorsOf('memory 0\nmemory 1\nexport func size(s: []u8) -> u32 => s.len')).toHaveLength(2)
+    expect(errorsOf('memory 1\nmemory 0\nexport func size(s: []u8) -> u32 => s.len')).toHaveLength(1)
+    // A type alone makes no value, and a test's counts where tests are built
+    expect(errorsOf('memory 0\nimport "env" "g" func g(p: *u8) -> u32')).toEqual([])
+    const tested = parse('memory 0\ntest "t" {\n  let p: ?*u8 = none\n  assert p == none\n}').module!
+    expect(typecheck(tested).errors.map((e) => e.message)).toEqual([refused])
+    expect(typecheck(tested, { includeTests: false }).errors).toEqual([])
     // Without pointers and slices, no pages are enough
     expect(errorsOf('export memory 0\nexport func twice(x: u32) -> u32 => x * 2')).toEqual([])
     // Nor in another module of the program
@@ -325,6 +332,16 @@ export func q(p: [*]u8, n: u32, a: u32) -> []u8 => range((p, n), a)`)
       await writeFile(main, 'import "./lib" "size" func size(s: []u8) -> u32\nexport memory 0\nexport func f() -> u32 => 0\n')
       const load = await loadModule(main)
       expect(typecheckProgram(load.modules, main).errors.map((e) => e.message)).toEqual([refused])
+      // A second declaration is no memory of the program: the first is (#513)
+      const twice = async (lib: string, own: string) => {
+        await writeFile(join(dir, 'lib.ents'), `${lib}\nexport func one() -> u32 => 1\n`)
+        await writeFile(main, `import "./lib" "one" func one() -> u32\n${own}\nexport func f(s: []u8) -> u32 => s.len + one()\n`)
+        return typecheckProgram((await loadModule(main)).modules, main).errors.map((e) => e.message)
+      }
+      const again = 'memory is already declared: a program has one memory declaration at most (first declared at lib.ents:1:1)'
+      expect(await twice('memory 1', 'memory 0')).toEqual([again])
+      expect((await twice('memory 0', 'memory 1')).sort()).toEqual([again, refused])
+      expect(await twice('', 'memory 0')).toEqual([refused])
     } finally {
       await rm(dir, { recursive: true })
     }

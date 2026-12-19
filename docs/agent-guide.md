@@ -107,6 +107,103 @@ data constants: *[80]u64 = [  // read-only, initialized with values
 - Pass to `func(p: *[N]u8)` → stays the pointer
 - Index with `state[i]` → loads the element at its offset
 
+## Grids: an array of arrays, with one guard
+
+Don't port a flat array with shifted indexes and an `assert` before each read. These two modules do the same: `mesh_side` pushes a vertex for each block that has air on one side of it, the left, below or behind.
+
+<!-- spec:begin compile -->
+
+Before, 406 bytes in release:
+
+```ents
+export memory
+data chunk = mut [0:u8; 4096]
+data mesh = mut [0.0:f32; 16384]
+global mesh_len: u32 = 0
+
+func block_at(x: i32, y: i32, z: i32) -> u8 {
+  return 0 when x < 0 || x >= 16 || y < 0 || y >= 16 || z < 0 || z >= 16
+  let i = (x | y << 4 | z << 8) as u32
+  assert i < 4096
+  return chunk[i]
+}
+
+func push(x: f32, y: f32, z: f32, kind: f32) {
+  let i0 = mesh_len
+  let i1 = i0 + 1
+  let i2 = i0 + 2
+  let i3 = i0 + 3
+  assert i0 < 16384
+  assert i1 < 16384
+  assert i2 < 16384
+  assert i3 < 16384
+  mesh[i0] = x
+  mesh[i1] = y
+  mesh[i2] = z
+  mesh[i3] = kind
+  mesh_len = i0 + 4
+}
+
+export func mesh_side(side: u32) {
+  let dx = 0
+  let dy = 0
+  let dz = 0
+  if side == 0 { dx = -1 } elif side == 1 { dy = -1 } else { dz = -1 }
+  for z in 16 { for y in 16 { for x in 16 {
+    let i = x | y << 4 | z << 8
+    assert i < 4096
+    let kind = chunk[i]
+    if kind != 0 && block_at(x as i32 + dx, y as i32 + dy, z as i32 + dz) == 0 {
+      push(x to f32, y to f32, z to f32, kind to f32)
+    }
+  } } }
+}
+```
+
+After, 324 bytes:
+
+```ents
+export memory
+type Vertex = (x: f32, y: f32, z: f32, kind: f32)
+data chunk = mut [[[0:u8; 16]; 16]; 16]          // [z][y][x]
+data mesh = mut [(0.0, 0.0, 0.0, 0.0):Vertex; 4096]
+global mesh_len: u32 = 0
+
+func block_at(x: u32, y: u32, z: u32) -> u8 {
+  return 0 when x >= 16 || y >= 16 || z >= 16
+  return chunk[z][y][x]
+}
+
+func push(v: Vertex) {
+  let n = mesh_len
+  assert n < mesh.len
+  mesh[n] = v
+  mesh_len = n + 1
+}
+
+def back = 0xffffffff:u32                         // x + back is x - 1, and wraps at 0
+
+export func mesh_side(side: u32) {
+  let (dx, dy, dz) = if side == 0 { (back, 0, 0) } elif side == 1 { (0, back, 0) } else { (0, 0, back) }
+  for z in 16 { for y in 16 { for x in 16 {
+    let kind = chunk[z][y][x]
+    if kind != 0 && block_at(x + dx, y + dy, z + dz) == 0 {
+      push((x to f32, y to f32, z to f32, kind to f32))
+    }
+  } } }
+}
+```
+
+<!-- spec:end -->
+
+- **An array of arrays.** Each coordinate is an index of its own, proven by its own comparison or loop. The bytes lie as they did in the flat array, so the host sees no change.
+- **One guard, at the edge.** Only a place that may be outside goes through `block_at`. Coordinates are `u32`: 0 plus `back` wraps to the largest one, which `>= 16` refuses, so nothing tests for below 0.
+- **An array of structs for records.** One `assert` covers the vertex, where four float indexes took four.
+- **A tuple or a struct for values that travel together.** One `if` gives all three steps, in three locals, as the three `let`s were.
+- **Rows and the whole grid are ranges.** `chunk[z][y][..] = 0` clears a row and `chunk.u8[..] = 0` the chunk, each with one `memory.fill`.
+
+[`examples/data/mesher/mesher.ents`](../examples/data/mesher/mesher.ents) is a whole program laid out this way: a greedy mesher.
+
 ## Module imports
 
 Split code across files. The first string in an import that starts with `./` or `../` is a source import — the compiler links it into one wasm module:
@@ -161,7 +258,7 @@ From the idiom passes over the examples and the library (#573, #587, #588) and d
 - **Expecting the destination to type an expression** — an operator's type comes from its operands only: `a + b` with two `u8`s is a `u8` sum, and wraps, also in a `-> u32` function (write `a:u32 + b`). `let i = 0` is an `i32` whatever it is used with later (write `let i: u32 = 0`), and `1 << n` is an `i32` shift (write `1:u32 << n`). `~7` is the number -8, no bit pattern: `x & ~7` on a `u32` is an `i64`, so write the mask typed, `x & ~7:u32`.
 - **`def` vs `data`** — `def` is a compile-time constant with no memory (`def size = 64`). `data buf = mut [0:u8; 64]` reserves memory and names a pointer to it.
 - **Returns** — Write `func inc(x: u32) -> u32 => x + 1` or `func inc(x: u32) -> u32 { return x + 1 }`. With unnamed results, every path through a block must return or stop. In `-> (q: u32, r: u32)`, assign both locals before a bare `return` or the end of the block, or return `(a, b)` directly. A single `-> (q: u32)` returns a `u32`.
-- **Lifting a helper or writing a lambda** — there are no lambdas, but a function declared in a body shares the variables of the function around it: `func closer(a: i32, b: i32) -> bool => abs(a - c) < abs(b - c)` then `xs.sort(closer)` with lib/sort. It costs what the lifted helper with extra parameters would, so no need to pass `c` by hand or move it to a global.
+- **Lifting a helper or writing a lambda** — there are no lambdas, but a function declared in a body shares the variables of the function around it: after `func near(x: i32) -> bool => abs(x - c) < 8`, call `near(a)`. It costs what the lifted helper with extra parameters would, so no need to pass `c` by hand or move it to a global. It is only called: a comptime function parameter, as in `xs.sort(ascending)`, takes a function declared at module level.
 
 ### Syntax from other languages
 
@@ -182,7 +279,7 @@ Each of these is a syntax error whose message says what to write:
 |---------|---------|
 | `check <file> [--json]` | Parse + typecheck (resolves imports) |
 | `compile <file> [-o out]` | Emit WAT |
-| `wasm <file> [-o out]` | Emit WASM binary |
+| `wasm <file> [-o out]` | Emit WASM binary, without `-o` next to the source |
 | `hover <file>:<line>:<name>` | Show type info |
 | `definition <file>:<line>:<name>` | Go to definition |
 | `references <file>:<line>:<name>` | Find all usages |
