@@ -41,6 +41,7 @@ import {
   named,
   named as typeNamed,
   forwardRef,
+  floatText,
   typeToString,
   typeEquals,
   canonicalKey,
@@ -1738,6 +1739,8 @@ class CheckContext {
   funcNames = new Map<AST.FuncDecl | AST.ImportFunc, string>()
   // The declarations refused for repeating a function of their name
   repeated = new Set<AST.FuncDecl | AST.ImportFunc>()
+  // and the names they repeat
+  private repeatedNames = new Set<string>()
   // Where a function imported from another source module comes from, by the
   // name it is known by here (see declareFunc)
   origins = new Map<string, string>()
@@ -2811,6 +2814,7 @@ class CheckContext {
       }
       this.error(decl.span.start, `'${declaredName(name)}' is already declared${this.declaredFirst(name, first)}`)
       this.repeated.add(decl)
+      this.repeatedNames.add(name)
       return
     }
     if (origin !== undefined) this.origins.set(name, origin)
@@ -3464,7 +3468,7 @@ class CheckContext {
         this.error(value.span.start, 'cannot infer element type of empty array literal')
         ptrType = RECOVERY
       }
-      this.layOut(() => this.receive(dataLiteral.expr, ptrType))
+      this.defaulting(dataLiteral.expr, value.kind === 'AnnotationExpr' || declaredType ? undefined : 'any', inferredType, () => this.layOut(() => this.receive(dataLiteral.expr, ptrType)))
       // Unless checking it found something wrong already, such as a row of a
       // table that isn't constant.
       if (this.errors.length === reported) this.requireConstants(decl.ident, dataLiteral.expr)
@@ -3509,7 +3513,7 @@ class CheckContext {
       // With no type written, its type is the value's default, which has to
       // hold it, as a let's does
       else if (!declaredType && emptyArrayIn(inferredType)) this.error(value.span.start, 'cannot infer element type of empty array literal')
-      else if (!declaredType) this.defaultOperand(expr, inferredType)
+      else if (!declaredType) this.defaultOperand(expr, inferredType, 'any')
       if (declaredShape?.kind === 'pointer' && declaredShape.mutable && this.errors.length === reported) this.requireMutLiteral(expr, declaredType!, '')
       if (this.errors.length === reported) {
         const arrType: ArrayRT = { kind: 'array', element: type, sizes: [1] }
@@ -4332,7 +4336,7 @@ class CheckContext {
       this.checkExpr(decl.value, type)
     } else {
       const source = this.placed(() => this.inferExpr(decl.value))
-      type = this.defaultOperand(decl.value, source)
+      type = this.defaultOperand(decl.value, source, 'any')
       if (emptyArrayIn(source)) this.error(decl.value.span.start, 'cannot infer element type of empty array literal')
     }
 
@@ -5072,7 +5076,7 @@ class CheckContext {
           // The largest count bounds the loop variable independently of its type.
           const rangeMax = Math.max(...iterableType.values.map(Number))
           elemType = primitive('u32', rangeMax > 0 ? rangeMax : undefined)
-          this.defaultOperand(stmt.iterable, iterableType)
+          this.defaultOperand(stmt.iterable, iterableType, '32 bits')
         } else if (iterableType.kind === 'slice') {
           elemType = iterableType.element
         } else if (pointee?.kind === 'array' && pointee.sizes?.length === 1 && typeof pointee.sizes[0] === 'number') {
@@ -5328,7 +5332,7 @@ class CheckContext {
       if (before === this.errorsReported && emptyArrayIn(valueType)) {
         this.error(stmt.value.span.start, 'cannot infer element type of empty array literal')
       }
-      type = this.defaultOperand(stmt.value, valueType)
+      type = this.defaultOperand(stmt.value, valueType, 'any')
     }
     // The variable is held by value: said where its type is written, or else
     // at the variable
@@ -7277,9 +7281,13 @@ class CheckContext {
           return this.meetNone(named, to, '') === RECOVERY ? RECOVERY : to
         }
         const inferred = this.inferExpr(expr.expr)
-        const from = this.defaultOperand(expr.expr, inferred)
         const to = this.resolveType(expr.type)
-        const problem = this.grantedTo(expr.expr, () => this.castProblemOf(expr, from, to))
+        const reported = this.errorsReported
+        const from = this.defaultOperand(expr.expr, inferred, { cast: expr, to })
+        // A constant that is no i32 has its error, which says what to write:
+        // the cast's, still an error of its own, then writes none
+        const refused = isLiteralType(inferred) && this.errorsReported > reported
+        const problem = this.grantedTo(expr.expr, () => (refused ? castProblem(from, to, expr.op, '') : this.castProblemOf(expr, from, to)))
         if (problem) {
           this.error(expr.span.start, `${problem}${this.underAddress.has(expr) ? this.castPrecedence(expr) : ''}`)
           return to
@@ -7596,7 +7604,10 @@ class CheckContext {
 
       // Check argument count
       const argCount = expr.args.filter((a) => a.value).length
-      if (argCount !== calleeType.params.length) {
+      // (in a generic, of a function declared twice, it may be the second's)
+      const other = this.currentInstance && expr.callee.kind === 'IdentExpr' && this.repeats(expr.callee.name) ? expr.callee.name : null
+      if (argCount !== calleeType.params.length && other !== null) this.errorsReported++
+      else if (argCount !== calleeType.params.length) {
         const calleeName = expr.callee.kind === 'IdentExpr' ? `'${expr.callee.name}' ` : ''
         this.error(expr.span.start, `${calleeName}expected ${this.counted(expr, calleeType.params.length, argCount)}`)
       }
@@ -7615,7 +7626,8 @@ class CheckContext {
           argIndex++
         }
       }
-      if (required !== null && this.errorsReported > reported && this.literalMistakes === mistakes && this.notAccepted(expr, required, listed)) return RECOVERY
+      const refusedBy = required ?? other
+      if (refusedBy !== null && this.errorsReported > reported && this.literalMistakes === mistakes && this.notAccepted(expr, refusedBy, listed)) return RECOVERY
 
       // Return type of function
       const result = calleeType.returns.length === 0 ? VOID
@@ -7927,15 +7939,22 @@ class CheckContext {
   // are something the body requires of the type arguments and they do not
   // bring: one error, in place of the one each argument was given (those
   // listed from `listed` on). Only where each argument is something by
-  // itself: an error of its own stays as it is.
+  // itself: an error of its own stays as it is. Where
+  // the name is declared twice, the arguments may be the second function's,
+  // whose error is that it is declared: nothing more is said (#574).
   private notAccepted(expr: AST.CallExpr, name: string, listed: number): boolean {
     const args = expr.args.flatMap((a) => (a.value ? [a.value] : []))
     const types = args.flatMap((arg) => this.alone(arg) ?? [])
     if (types.length !== args.length) return false
     this.errors.length = listed
     const shown = args.map((arg, i) => this.shownArg(arg, () => types[i])).join(', ')
-    this.requirement(expr.span.start, `no function '${name}' accepts (${shown})`)
+    if (!this.repeats(name)) this.requirement(expr.span.start, `no function '${name}' accepts (${shown})`)
     return true
+  }
+
+  // Whether a name is that of a function the module declares twice
+  private repeats(name: string): boolean {
+    return this.repeatedNames.has(name) && this.lookup(name) === this.moduleScope.symbols.get(name)
   }
 
   // Whether an argument can be passed for a parameter of this type: it is
@@ -8345,14 +8364,14 @@ class CheckContext {
   private mixedLiterals(types: LiteralType[], sites: (AST.Expr | null | undefined)[]): boolean {
     const i = types.findIndex(t => t.kind === 'comptime_int' && t.values.length)
     if (i < 0 || !types.some(t => t.kind === 'comptime_float')) return false
-    this.error(sites[i]?.span.start ?? 0, `integer and float literals do not mix: write ${types[i].values[0]}.0`)
+    const site = sites[i]
+    this.error(site?.span.start ?? 0, `integer and float literals do not mix: ${site ? asFloats(site, types[i]) : `write ${types[i].values[0]}.0`}`)
     return true
   }
 
   private literalSet(values: Iterable<LiteralValue>, at = 0, members?: LiteralType[]): ResolvedType {
     const type = literalType(values, members)
     if (typeof type !== 'string') return type
-    if (granted.level === 2) return comptimeInt(0n)
     this.error(at, type)
     return RECOVERY
   }
@@ -8361,7 +8380,7 @@ class CheckContext {
   private lift(expr: AST.Expr, op: string, [left, right]: LiteralType[]): ResolvedType {
     const args = expr.kind === 'BinaryExpr' ? [expr.left, expr.right] : expr.kind === 'CallExpr' ? expr.args.map(argValue) : []
     if (right && this.mixedLiterals([left, right], args)) return RECOVERY
-    if (op === '<<' && granted.level < 2 && left.values.some(Boolean) && right.values.some(n => n >= INTEGER_LITERAL_RANGE.bits)) {
+    if (op === '<<' && left.values.some(Boolean) && right.values.some(n => n >= INTEGER_LITERAL_RANGE.bits)) {
       this.error(expr.span.start, INTEGER_LITERAL_RANGE.message)
       return RECOVERY
     }
@@ -8449,16 +8468,67 @@ class CheckContext {
     const zero = source.kind === 'comptime_int' ? source.values.includes(0n)
       : source.values.includes(0) || source.f32.includes(0) &&
         targets.some(t => t.kind === 'primitive' && t.name === 'f32')
-    if (!zero || this.decided(expr)) return true
+    if (!zero) return true
     this.error(expr.span.start, source.values.length === 1 && source.values[0] === 0n
       ? `integer '${op}' by zero: it always traps` : `divisor of '${op}' may be zero`)
     return false
   }
 
-  private defaultOperand(expr: AST.Expr, type = this.inferExpr(expr)): ResolvedType {
+  private defaultOperand(expr: AST.Expr, type = this.inferExpr(expr), takes?: TypesTaken): ResolvedType {
     const own = this.defaultType(type)
-    if (own !== type) this.meet(expr, type, own)
+    if (own !== type) this.defaulting(expr, takes, type, () => this.meet(expr, type, own))
     return own
+  }
+
+  // What may be written for a constant that is getting its default type, and
+  // the constants that have to take the same one: an array's elements
+  private taken: { expr: AST.Expr; types: TypesTaken; agreeing: ResolvedType[] } | null = null
+
+  // The arguments that gave a type parameter its default, each with the
+  // constants of them all
+  private defaultedArgs = new WeakMap<AST.Expr, ResolvedType>()
+
+  private defaulting(expr: AST.Expr, types: TypesTaken | undefined, type: ResolvedType, meet: () => void): void {
+    const outer = this.taken
+    const agreeing: ResolvedType[] = []
+    const collect = (t: ResolvedType, element: boolean): void => {
+      if (t.kind === 'comptime_int' && element) agreeing.push(t)
+      else if (t.kind === 'pointer') collect(t.pointee, element)
+      else if (t.kind === 'array' || t.kind === 'slice') collect(t.element, true)
+      else if (t.kind === 'tuple') for (const f of t.fields) collect(f.type, element)
+    }
+    if (types) collect(type, false)
+    this.taken = types ? { expr, types, agreeing } : null
+    meet()
+    this.taken = outer
+  }
+
+  // What to write for a literal too large for the i32 it gets by default:
+  // it with a type that holds every constant it agrees with, and that its
+  // place takes. Nothing where no type is sure to do: an i32 that is
+  // declared, or an operand of something else (#658). One that is computed
+  // with is not written out: its type would be its operands' too.
+  private typeForLarge(argument: AST.Expr, literal: AST.LiteralExpr, value: bigint, constant: ResolvedType): string {
+    const given = this.defaultedArgs.get(argument)
+    const at = given ? { expr: argument, types: 'any' as const, agreeing: [given] } : this.taken
+    if (!at) return ''
+    const { expr, types: taken, agreeing } = at
+    if (!isPartOf(expr, literal)) return ': write a type on the literals it is computed from'
+    const fits = (type: ResolvedType) => type.kind === 'primitive' && isInteger(type) && [comptimeInt(value), constant, ...agreeing].every((t) => t.kind === 'comptime_int' && literalFits(t, type))
+    const types = [primitive('u32'), primitive('i64'), primitive('u64')].filter(fits)
+    const typed = (type: ResolvedType) => `${value}:${typeToString(type)}`
+    if (taken === '32 bits') return types[0] && byteSize(types[0]) === 4 ? `: write ${typed(types[0])}` : ''
+    if (taken === 'any') return types.length === 0 ? '' : types.length === 1 ? `: write ${typed(types[0])}` : `: write the type it is used as, ${typed(types[0])} or ${typed(types[1])}`
+    const { cast, to } = taken
+    if (!plainTarget(to)) return ''
+    const target = unwrap(to)
+    const direct = cast.expr === literal
+    if (cast.op !== 'asbits' && target.kind === 'primitive' && fits(target)) return `: write ${typed(target)}${direct ? ', with no cast' : ''}`
+    // A float is computed from an integer by `to`
+    const op = isFloat(target) && cast.op === 'as' ? 'to' : cast.op
+    const from = types.find((type) => castProblem(type, to, op, '') === null)
+    if (!from || (op !== cast.op && !direct)) return ''
+    return `: write ${direct ? `(${typed(from)}) ${op} ${typeToString(to)}` : typed(from)}`
   }
 
   private paramOperands(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType): ResolvedType {
@@ -8494,7 +8564,7 @@ class CheckContext {
       }
     } else if (isLiteralType(other)) {
       if (!typeAssignable(paramSide, otherSide)) {
-        this.error(otherExpr.span.start, constantNotOfParam(other, param))
+        this.error(otherExpr.span.start, this.constantNotOfParam(otherExpr, other, param))
         return comparison ? result : RECOVERY
       } else {
         this.coerce(otherExpr, otherSide, paramSide)
@@ -8611,7 +8681,7 @@ class CheckContext {
     const left = unwrap(leftType)
     const right = unwrap(rightType)
     if (SHIFT_OPS.has(op) && isLiteralType(left) && (!isLiteralType(right) || op === '<<<' || op === '>>>')) {
-      return this.inferBinaryOf(expr, this.defaultOperand(expr.left, leftType), rightType)
+      return this.inferBinaryOf(expr, this.defaultOperand(expr.left, leftType, 'any'), rightType)
     }
     // A shift of another value by a count of a type parameter has the
     // value's type, as any shift does
@@ -9069,8 +9139,9 @@ class CheckContext {
     return write
   }
 
-  // Where every value a variable is given fits its type with the range its
-  // part started with, that type is what to write
+  // Says which assignment ended the range a part of a variable started with:
+  // where every value the variable is given fits its type with that range,
+  // that type is what to write
   finishRangeHints(): void {
     for (const { error, initial, key, max, text } of this.rangeHints) {
       const [name, ...steps] = keySteps(key)
@@ -9079,9 +9150,11 @@ class CheckContext {
         const part = partAt(name, ranged, keySteps(w.key).slice(1))
         return part && w.type && typeAssignable(part.type, w.type)
       })
-      if (!fits) continue
       const ended = initial.writes.find((w) => key === w.key || (key.startsWith(w.key) && '.['.includes(key[w.key.length])))?.text ?? text
-      error.message += `: assigning '${ended}' ends its initial range: write let ${name}: ${typeToString(ranged)} = ... to keep it`
+      // Where a value is not known to fit, only what ended the range
+      const part = ranged && partAt(name, ranged, steps)
+      if (fits) error.message += `: assigning '${ended}' ends its initial range: write let ${name}: ${typeToString(ranged)} = ... to keep it`
+      else if (part) error.message += `: assigning '${ended}' ends its initial range, ${typeToString(part.type)}: a let with that range in its type keeps it, and is assigned only values in it`
     }
     this.rangeHints.length = 0
   }
@@ -9123,6 +9196,30 @@ class CheckContext {
     const value = this.rangeValue(expr)
     if (value?.kind !== 'int' || value.value < 0n) return false
     return typeAssignable(expected, primitive(from.name, this.rangeBound(value.value + 1n, unsignedLimit(from))))
+  }
+
+  // What an integer constant is told where a float is wanted
+  private integerLiteralAt(expr: AST.Expr, from: LiteralType, expected: ResolvedType): string {
+    const at = `integer literal at ${expected.kind === 'param' ? 'the type parameter ' : ''}${typeToString(expected)}`
+    if (!floatsHold(from, expected)) return `${at}: the type holds no number that large`
+    return `${at}: ${asFloats(expr, from)}`
+  }
+
+  // What a constant is told where it is no value of some type a type
+  // parameter may be: the first such type. A number is shown as it is
+  // written, or as it would be.
+  private constantNotOfParam(expr: AST.Expr, constant: LiteralType, param: ParamRT): string {
+    const numbers = classNumbers(param.class)
+    if (param.class === 'float' && constant.kind === 'comptime_int' && floatsHold(constant, param)) return this.integerLiteralAt(expr, constant, param)
+    const text = ungrouped(expr).kind === 'LiteralExpr' ? this.textOf(ungrouped(expr)) : null
+    const shown = text && /^-?\d[\w.+-]*$/.test(text) ? text : constant.kind === 'comptime_float' ? constant.values.map(floatText).join('|') : constant.values.join('|')
+    if (!numbers) {
+      const needed = constant.kind === 'comptime_int' ? 'int' : 'float'
+      const fits = classNumbers(needed)?.every((n) => typeAssignable(n, constant))
+      return `${shown} is not a value of the type parameter ${param.name}${param.class ? `: ${param.class}` : ''}, which may be no number${fits ? `: declare comptime ${param.name}: ${needed}` : ''}`
+    }
+    const outside = numbers.find((n) => !typeAssignable(n, constant))
+    return `${shown} is not a value of every type ${param.name}: ${param.class} may be${outside ? `, such as ${typeToString(outside)}` : ''}`
   }
 
   private shiftHint(expr: AST.Expr, from: ResolvedType, to: ResolvedType): string | null {
@@ -9181,7 +9278,7 @@ class CheckContext {
     }
     // A constant for a type parameter is a value of each type it may be
     if (to.kind === 'param' && (from.kind === 'comptime_int' || from.kind === 'comptime_float') && !typeAssignable(expected, from)) {
-      this.error(expr.span.start, `${prefix}${constantNotOfParam(from, to)}`)
+      this.error(expr.span.start, `${prefix}${this.constantNotOfParam(expr, from, to)}`)
       return
     }
     if (isInteger(from) && isFloat(to)) {
@@ -9189,15 +9286,7 @@ class CheckContext {
       return
     }
     if (from.kind === 'comptime_int' && isFloat(to)) {
-      // A division of integers gives another value than the same division
-      // of floats, so the message names both: the integer quotient, and the
-      // literals written as floats for the float one. With a `%`, which
-      // floats don't take, only the value is suggested.
-      const text = this.source?.slice(expr.span.start, expr.span.end) ?? ''
-      const asFloats = /^[\d\s+\-*/()]+$/.test(text) && text.includes('/') ? text.replace(/\d+/g, '$&.0') : undefined
-      const value = from.values.length === 1 ? `${from.values[0]}.0` : 'float literals'
-      const suggestion = asFloats ? `${value}, or ${asFloats} to divide as floats` : value
-      this.error(expr.span.start, `${prefix}integer literal at ${typeToString(expected)}: write ${suggestion}`)
+      this.error(expr.span.start, `${prefix}${this.integerLiteralAt(expr, from, expected)}`)
       return
     }
     if (!typeAssignable(expected, fitting) && !this.constantFits(expr, from, expected)) {
@@ -9220,7 +9309,7 @@ class CheckContext {
         } })
         if (large?.value.kind === 'int' && literalFits(from, primitive('i64'))) {
           const n = large.value.value
-          this.error(large.span.start, `${prefix}${n} doesn't fit i32: write ${n}:i64`)
+          this.error(large.span.start, `${prefix}${n} doesn't fit i32${this.typeForLarge(ungrouped(expr), large, n, from)}`)
         } else this.error(expr.span.start, `${prefix}cannot assign ${shownActual} to ${shownExpected}: write a type`)
         return
       }
@@ -9280,7 +9369,7 @@ class CheckContext {
       }
     }
     const targets = to.kind === 'param' ? classNumbers(to.class) ?? [] : [to]
-    if ((exact || operation) && granted.level < 2 && own?.kind === 'comptime_float' && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
+    if ((exact || operation) && own?.kind === 'comptime_float' && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
       this.error(expr.span.start, `${prefix}cannot assign ${typeToString(own)} to ${typeToString(type)}: not exactly representable`)
       return true
     }
@@ -10088,7 +10177,7 @@ class CheckContext {
     const type = this.inferExpr(index)
     const t = unwrap(type)
     if (t.kind === 'comptime_int') {
-      this.defaultOperand(index, type)
+      this.defaultOperand(index, type, '32 bits')
     } else if (!isInteger(t) || (byteSize(t) ?? 8) > 4) {
       this.error(index.span.start, `${what} must be an integer of at most 32 bits, not ${typeToString(type)}`)
       // Refused: whether it is in range is not asked as well
@@ -11186,6 +11275,15 @@ class CheckContext {
     return null
   }
 
+  // The type parameter to write for one declared otherwise: its own name,
+  // in upper case, and class. Nothing where that name is another's.
+  private typeParamHint(param: AST.Field, params: readonly AST.Field[]): string {
+    const written = param.ident as string
+    const name = /^[A-Z]/.test(written) ? written : written.replace(/(^|_+)([a-z0-9])/g, (_, __, c: string) => c.toUpperCase())
+    if (params.some((p) => p !== param && p.ident === name) || this.isTypeName(name) || this.variantNames.has(name)) return ''
+    return `: write 'comptime ${name}: ${declaredClass(param) ?? 'type'}'`
+  }
+
   // What a generic is checked for where it is declared. The rest of it waits
   // for an instance, where its types are known.
   private checkGenericDecl(decl: AST.FuncDecl): boolean {
@@ -11222,9 +11320,9 @@ class CheckContext {
           this.warn(at, `'${p.ident}' replaces the builtin ${p.ident} in the body of '${decl.ident}'`)
         }
       } else if (!p.comptime) {
-        reject(at, `a parameter of type 'type' must be comptime: write 'comptime T: type'`)
+        reject(at, `a parameter of type 'type' must be comptime${this.typeParamHint(p, params)}`)
       } else if (!/^[A-Z]/.test(p.ident)) {
-        reject(at, `a type parameter's name starts with an upper-case letter: write 'comptime T: type'`)
+        reject(at, `a type parameter's name starts with an upper-case letter${this.typeParamHint(p, params)}`)
       } else if (joinedProblem(p)) {
         reject(p.type.span.start, joinedProblem(p) as string)
       } else if (typeParams.has(p.ident)) {
@@ -12112,6 +12210,7 @@ class CheckContext {
         return null
       }
       if (!emptyArrayIn(type)) bound.set(p, plainParts(this.defaultType(type)))
+      if (type.kind === 'comptime_int') for (const { site } of members) if (site) this.defaultedArgs.set(site, type)
     }
     // A range found in what a pointer or a slice points to is dropped where
     // the parameter's class has no ranges, or another argument doesn't fit it
@@ -13021,6 +13120,7 @@ class CheckContext {
       }
       errors = errors.flatMap((e) => {
         const [shown, ...rest] = looks.map((look) => look.find((f) => f.offset === e.offset && withoutNumbers(f.message) === withoutNumbers(e.message)))
+        if (granted.alone) return [{ ...e, message: numbersOfOne(e.message, shown?.message ?? e.message, numbers) }]
         return shown && rest.every(Boolean) ? [{ ...e, message: numbersOfOne(e.message, shown.message, numbers) }] : []
       })
     }
@@ -13058,7 +13158,7 @@ class CheckContext {
 
   // Asks of an expression's value what is granted to it
   private grantedTo<T>(expr: AST.Expr, ask: () => T): T {
-    return granted.level === 0 ? ask() : this.grantedUpTo(this.reach(expr) === 2 ? 2 : 1, ask)
+    return this.grantedUpTo(this.reach(expr) === 2 ? 2 : 1, ask)
   }
   private grantedUpTo<T>(most: 0 | 1 | 2, ask: () => T): T {
     const { level } = granted
@@ -14487,6 +14587,69 @@ function paramType(param: AST.Field, of: AST.FuncDecl): ParamRT {
   return { kind: 'param', name: param.ident as string, class: declaredClass(param), of }
 }
 
+// Whether `literal` is `expr` or a part of its value as it is written: in
+// parentheses, a branch, a field or an element, and computed with nowhere
+function isPartOf(expr: AST.Expr, literal: AST.LiteralExpr): boolean {
+  switch (expr.kind) {
+    case 'LiteralExpr': return expr === literal
+    case 'GroupExpr': return isPartOf(expr.expr, literal)
+    case 'IfExpr': return [expr.thenBranch, ...expr.elifs.map((arm) => arm.thenBranch), expr.else_].some((body) => {
+      const value = body && bodyValue(body)
+      return value ? isPartOf(value, literal) : false
+    })
+    case 'TupleExpr': return expr.elements.some((arg) => arg.value !== null && isPartOf(arg.value, literal))
+    case 'ArrayExpr': return expr.elements.some((e) => isPartOf(e, literal))
+    case 'RepeatExpr': return isPartOf(expr.value, literal)
+    case 'UnaryExpr': return expr.op === '&' && isPartOf(expr.operand, literal)
+    default: return false
+  }
+}
+
+// Whether a float type, or each a type parameter may be, holds an integer
+// constant written as a float
+function floatsHold(constant: LiteralType, type: ResolvedType): boolean {
+  const t = unwrap(type)
+  const types = t.kind === 'param' ? classNumbers(t.class) ?? [] : [t]
+  return constant.values.every((v) => types.every((to) => to.kind === 'primitive' && literalFits(comptimeFloat(Number(v)), to)))
+}
+
+// The operators a constant is computed with, through its branches
+function operatorsOf(grouped: AST.Expr): string[] {
+  const expr = ungrouped(grouped)
+  switch (expr.kind) {
+    case 'BinaryExpr': return [expr.op, ...operatorsOf(expr.left), ...operatorsOf(expr.right)]
+    case 'UnaryExpr': return [expr.op, ...operatorsOf(expr.operand)]
+    case 'IfExpr': return [expr.thenBranch, ...expr.elifs.map((arm) => arm.thenBranch), expr.else_].flatMap((body) => {
+      const value = body && bodyValue(body)
+      return value ? operatorsOf(value) : []
+    })
+    default: return []
+  }
+}
+
+// How an integer constant is written as a float. Only a literal is written
+// out: the value of an expression in its place would leave out what else the
+// expression does, and 7 / 2 is 3 of integers and 3.5 of floats.
+function asFloats(expr: AST.Expr, constant: LiteralType): string {
+  if (ungrouped(expr).kind === 'LiteralExpr') return `write ${constant.values[0]}.0`
+  const operators = operatorsOf(expr)
+  const integers = operators.find((op) => !['+', '-', '*', '/'].includes(op))
+  if (integers) return `floats have no '${integers}', so write the value as a float`
+  return `write the literals it is made of as floats${operators.includes('/') ? ", whose '/' keeps the fraction" : ''}`
+}
+
+// A number, a type parameter or a pointer to one, with no number of its own
+// (a range, a length) that a generic's check would take a sample for
+function plainTarget(type: ResolvedType): boolean {
+  const t = unwrap(type)
+  if (type === RECOVERY) return false
+  return t.kind === 'param' || (t.kind === 'primitive' && t.max === undefined) || (t.kind === 'pointer' && plainTarget(t.pointee))
+}
+
+// The types that the place of a constant with none written takes: any, an
+// integer's of 32 bits (an index, a count), or what a cast to `to` converts
+type TypesTaken = 'any' | '32 bits' | { cast: AST.CastExpr; to: ResolvedType }
+
 // Whether a type holds a type parameter, a generic's checked once (8.3)
 function holdsParam(type: ResolvedType): boolean {
   return heldIn(type, (t): t is ParamRT => t.kind === 'param') !== null
@@ -14516,16 +14679,6 @@ function classNeeded(what: string, param: ParamRT, needed: ClassRequirement): st
   const both = including([param.class, needed])
   const fix = both ? `declare comptime ${param.name}: ${both}` : `no type is both ${param.class} and ${needed}`
   return `${what} needs ${param.name} to be ${needed}${is}: ${fix}`
-}
-
-// What a constant is told where it is no value of some type a type
-// parameter may be: the first such type
-function constantNotOfParam(constant: LiteralType, param: ParamRT): string {
-  const numbers = classNumbers(param.class)
-  const shown = constant.values.join('|')
-  if (!numbers) return `${shown} is not a value of the type parameter ${param.name}${param.class ? `: ${param.class}` : ''}, which may be no number: declare comptime ${param.name}: ${constant.kind === 'comptime_int' ? 'int' : 'float'}`
-  const outside = numbers.find((n) => !typeAssignable(n, constant))
-  return `${shown} is not a value of every type ${param.name}: ${param.class} may be${outside ? `, such as ${typeToString(outside)}` : ''}`
 }
 
 // The class a type parameter declares, null for `type`
@@ -15529,7 +15682,7 @@ function literalText(grouped: AST.Expr): string | null {
   if (expr.kind !== 'LiteralExpr') return null
   if (expr.value.kind === 'int') return expr.value.value.toString()
   if (expr.value.kind === 'float') {
-    return Number.isInteger(expr.value.value) ? expr.value.value.toFixed(1) : String(expr.value.value)
+    return floatText(expr.value.value)
   }
   return null
 }

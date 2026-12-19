@@ -2415,7 +2415,7 @@ test "pointers" {
 
 <!-- spec:end -->
 
-A pointer is read and written through with `.*` after it, never with a `*` before it as in C: `*T` is a pointer type, and a `*` before a value is a syntax error, `*p = v` and `let x = *p` being `'*p' is no dereference: write 'p.*'` (`*ptrs[i]` is `ptrs[i].*`; where the operand is more than a name with fields and indexes, `*get()`, the message gives no rewrite: `write '.*' after the pointer`). There is no `**` operator either: `a ** b` is `there is no ** operator`.
+A pointer is read and written through with `.*` after it, never with a `*` before it as in C: `*T` is a pointer type, and a `*` before a value is a syntax error, `*p = v` and `let x = *p` being `'*p' is no dereference: write 'p.*'` (where the operand is more than a name with fields, `*get()`, the message gives no rewrite: `write '.*' after the pointer`; so for `*ptrs[i]`: the element of a many-pointer, or of a fixed array at an index known to be in range, is read as `ptrs[i].*`, and that of a slice, or of a fixed array at any other index, is taken with `if let` first, [2.5](#optional-types)). There is no `**` operator either: `a ** b` is `there is no ** operator`.
 
 <!-- spec:begin compile -->
 
@@ -4151,12 +4151,12 @@ func h() -> f32 => 1.0 * (8388608.0 * 4.0)
 ```
 
 ```errors
-integer literal at f32: write 16777217.0
+integer literal at f32: write the literals it is made of as floats
 ```
 
 <!-- spec:end -->
 
-**Integer literals stay integers.** `7 / 2` gives 3. To convert the quotient, write `(7 / 2) to f64`. To divide as floats, write `7.0 / 2.0`. Where a float is wanted, `7 / 2` is an error that names both: `integer literal at f64: write 3.0, or 7.0 / 2.0 to divide as floats`. A division of decimal literals gets the second suggestion, unless it holds a `%`, which floats don't take; any other constant expression gets its value. With `k: i32`, write `k to f64 * 0.5` for a floating-point product.
+**Integer literals stay integers.** `7 / 2` gives 3. To convert the quotient, write `(7 / 2) to f64`. To divide as floats, write `7.0 / 2.0`. Where a float is wanted, `7 / 2` is an error that says so: `integer literal at f64: write the literals it is made of as floats, whose '/' keeps the fraction`. Only a literal by itself is written out (`2` is `write 2.0`), since the value of an expression may be another of floats. With `k: i32`, write `k to f64 * 0.5` for a floating-point product.
 
 <!-- spec:begin compile -->
 
@@ -4612,9 +4612,9 @@ func divide(p: bool) -> f64 => ((if p { 5000000000 } else { 7 }) / 2) to f64
 ```
 
 ```errors
+5000000000 doesn't fit i32: write 5000000000:i64, with no cast
 5000000000 doesn't fit i32: write 5000000000:i64
-5000000000 doesn't fit i32: write 5000000000:i64
-5000000000 doesn't fit i32: write 5000000000:i64
+5000000000 doesn't fit i32: write a type on the literals it is computed from
 ```
 
 ```ents
@@ -4732,6 +4732,14 @@ func f(x: u16) -> u32 => x as u8 as u32
 
 ```errors
 a value takes one conversion: write the first in parentheses, (x as u8) as u32
+```
+
+```ents
+func f(x: u16) -> u32 => x as u8:u32
+```
+
+```errors
+a value takes one conversion: write the first in parentheses, (x as u8):u32
 ```
 
 ```ents
@@ -5619,7 +5627,7 @@ func mixed(p: bool) {
 ```errors
 integer literal at f64: write 2.0
 integer literal at f64: write 1.0
-integer literal at f64: write float literals
+integer literal at f64: write the literals it is made of as floats, whose '/' keeps the fraction
 integer literal at f32: write 1.0
 integer and float literals do not mix: write 1.0
 integer and float literals do not mix: write 1.0
@@ -5680,7 +5688,7 @@ cannot assign int(256) to u8
 float literal 0.5 meets u8: write a to f64
 cannot assign int(-8) to u32
 cannot assign int(1|300) to u8
-5000000000 doesn't fit i32: write 5000000000:i64
+5000000000 doesn't fit i32: write the type it is used as, 5000000000:i64 or 5000000000:u64
 cannot assign int(300|301) to u8
 ```
 
@@ -9532,7 +9540,7 @@ writing to an element of a slice needs its index checked: use if let on its addr
 
 <!-- spec:end -->
 
-The binding is the address, and `p.*` reads or writes the element. A binding is a name, with no `&` before it as in Rust: `if let &p = &s[i]` is a syntax error, `a binding takes no &: write 'if let p = &s[i]', then 'p.*' reads or writes what it points to` (where the value is no address, `if let &v = xs[i]`, only `write 'if let v = xs[i]'`, and where it is more than a name with fields and indexes, `remove the &`).
+The binding is the address, and `p.*` reads or writes the element. A binding is a name, with no `&` before it as in Rust: `if let &p = &s[i]` is a syntax error, `a binding takes no &: remove the & before 'p', then 'p.*' reads or writes what it points to`.
 
 <!-- spec:begin compile -->
 
@@ -9545,7 +9553,7 @@ func put(s: []mut u8, i: u32, v: u8) {
 ```
 
 ```errors
-a binding takes no &: write 'if let p = &s[i]', then 'p.*' reads or writes what it points to
+a binding takes no &: remove the & before 'p', then 'p.*' reads or writes what it points to
 ```
 
 <!-- spec:end -->

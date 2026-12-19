@@ -558,7 +558,7 @@ export function literalType(values: Iterable<LiteralValue>, members?: LiteralTyp
 export function literalFits(source: LiteralType, target: PrimitiveRT, exact = false): boolean {
   if (source.kind === 'comptime_int') return source.values.every(v => comptimeIntFits(v, target))
   if (!isFloat(target)) return false
-  if (target.name === 'f64' || granted.level === 2) return true
+  if (target.name === 'f64') return true
   return exact ? source.values.every(v => Object.is(Math.fround(v), v)) : source.f32.every(Number.isFinite)
 }
 
@@ -1150,6 +1150,12 @@ function sizesToString(sizes: ArraySize[] | null): string {
 // name of its own to show.
 export const writtenAs = new WeakMap<ResolvedType, string>()
 
+// A float as it is written in a program: 0.0, 2.5, 1.0e300
+export function floatText(value: number): string {
+  const text = Object.is(value, -0) ? '-0' : String(value).replace('e+', 'e')
+  return Number.isFinite(value) ? text.replace(/^(-?\d+)(?=e|$)/, '$1.0') : text
+}
+
 // (`written`: a function type as a program writes it, `(i32) -> ()`, where
 // messages say `func(i32)`)
 export function typeToString(t: ResolvedType, opts?: { compact?: boolean; written?: boolean }): string {
@@ -1218,7 +1224,7 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean; writte
       return compact ? t.values.join('|') : `int(${t.values.join('|')})`
 
     case 'comptime_float':
-      return compact ? t.values.map(v => Number.isInteger(v) && Math.abs(v) < 1e21 ? `${Object.is(v, -0) ? '-0' : v}.0` : String(v)).join('|') : `float(${t.values.join('|')})`
+      return compact ? t.values.map(floatText).join('|') : `float(${t.values.join('|')})`
 
     case 'named':
       // Just show the alias name
@@ -1616,7 +1622,6 @@ export function variantStruct(e: EnumRT, k: number): TupleRT {
 function comptimeIntFits(value: bigint, target: PrimitiveRT): boolean {
   const bounds = INT_BOUNDS[target.name]
   if (!bounds) return false
-  if (granted.level === 2) return true
   if (value < bounds[0] || value > bounds[1]) return false
   if (target.max !== undefined && value >= BigInt(target.max) && granted.level === 0) return false
   return true
