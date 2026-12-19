@@ -17,9 +17,9 @@ data x_work = mut [0:i64; 64]
 func mod_l() {
   // Limbs 63 down to 32 are folded into the 20 limbs 32 to 13 places below
   // them: 2^256 is 16 * 2^252, which is -16 (L - 2^252) mod L. The indexes
-  // stay below 64, but they are made by subtraction or from two variables,
-  // which give no range (reference 2.2): they index limbs, x_work as a
-  // many-pointer, which checks no index (reference 4.7).
+  // stay below 64, but they are made by subtracting a constant, which gives
+  // no range (reference 2.2): they index limbs, x_work as a many-pointer,
+  // which checks no index (reference 4.7).
   let limbs = x_work as [*]mut i64
   let carry: i64 = 0
   for n in 32 {

@@ -434,7 +434,7 @@ interface VarInfo {
 // before `cut`, its first assignment after the comparison, in the function
 // and deferred expression the comparison is in
 interface Narrowed {
-  sym: Symbol
+  sym: Symbol | undefined
   type: ResolvedType
   cut: number
   frame: FuncFrame | null
@@ -5172,13 +5172,15 @@ class CheckContext {
 
   // x op= v stores x op v back in x, so the result has to fit x's range, as
   // in the plain x = x op v: with i: u32#16, i += 1 can make 16, which an
-  // index proven by the range would then pass. Only a constant v keeps a
-  // range (i &= 7, i >>= 1, i %= 4); any other value drops it.
+  // index proven by the range would then pass. A constant v keeps a range
+  // (i &= 7, i >>= 1, i %= 4), and so may a ranged one (i *= j with a
+  // j: u32#2); any other value drops it.
   private checkResultInRange(stmt: AST.AssignmentStmt, op: string, targetType: ResolvedType): void {
     const target = unwrap(targetType)
     if (target.kind !== 'primitive' || target.max === undefined) return
     const constant = this.evalComptimeExpr(stmt.value)
-    const result = constant?.kind === 'int' ? this.operatorRange(op, target, stmt.value, true) : stripMax(target)
+    const result = constant?.kind === 'int' ? this.operatorRange(op, target, stmt.value, true)
+      : this.rangedOperands(op, target, this.exprTypes.get(stmt.value) ?? RECOVERY, target) ?? stripMax(target)
     if (result.kind === 'primitive' && result.max !== undefined && result.max <= target.max) return
     this.error(stmt.span.start, `cannot assign ${typeToString(result)} to ${typeToString(targetType)} (the result of '${stmt.op}')`)
   }
@@ -5187,15 +5189,7 @@ class CheckContext {
   // writes once, when the first bound needs one, instead of searching the
   // rest of the block for each variable.
   private walkStatements<T extends AST.TestItem>(stmts: T[], check: (stmt: T, last: boolean) => void): void {
-    const ranges = new Map<string, Narrowed>()
-    let next: ReturnType<CheckContext['writes']> | undefined
-    const after = (from: AST.Expr, bounds: Map<string, bigint>) => {
-      if (!bounds.size) return
-      next ??= this.writes(stmts)
-      this.narrow(ranges, bounds, from.span.start, next)
-    }
-    this.narrowings.push(ranges)
-    try {
+    this.inFlow(stmts, (after) => {
       for (const stmt of stmts) {
         const last = stmt === stmts.at(-1)
         check(stmt, last)
@@ -5212,9 +5206,7 @@ class CheckContext {
           if (bounds && stmt.value) after(stmt.value, bounds)
         }
       }
-    } finally {
-      this.narrowings.pop()
-    }
+    })
   }
 
   // The bounds that hold after an if: those that hold in every branch that
@@ -8416,8 +8408,7 @@ class CheckContext {
       return primitive('bool')
     }
     const hint = floatDestination(destination)
-    const left = this.inferExpr(expr.left, hint)
-    const right = this.inferExpr(expr.right, hint)
+    const [left, right] = expr.op === '&&' || expr.op === '||' ? this.inferConditions(expr, hint) : [this.inferExpr(expr.left, hint), this.inferExpr(expr.right, hint)]
     // An address meets its peer before its contents default. Comparing
     // addresses supplies a pointee layout, never mutability or optionality.
     const common = COMPARISON_OPS.has(expr.op) && unwrap(left).kind === 'pointer' && unwrap(right).kind === 'pointer'
@@ -8455,6 +8446,26 @@ class CheckContext {
     }
     return this.inferBinaryOf(expr, leftType, rightType, hint)
   }
+
+  // The sides of && and ||: the right one runs only where the left holds (&&)
+  // or is false (||), and is checked with what that narrows, so in
+  // `n <= 10 && i < n` i is compared with a u32#11 (#641). a && b && c is one
+  // run of conditions, each adding its bounds once.
+  private inferConditions(expr: AST.BinaryExpr, hint?: Layout): [ResolvedType, ResolvedType] {
+    const sides = (after: (from: AST.Expr) => void): [ResolvedType, ResolvedType] => {
+      const chained = expr.left.kind === 'BinaryExpr' && expr.left.op === expr.op ? expr.left : null
+      this.conditions = chained && { expr: chained, after }
+      const left = this.inferExpr(expr.left, hint)
+      this.conditions = null
+      after(chained ? chained.right : expr.left)
+      return [left, this.inferExpr(expr.right, hint)]
+    }
+    if (this.conditions?.expr === expr) return sides(this.conditions.after)
+    return this.inFlow(expr, (after) => sides((from) => after(from, this.boundsFrom(from, expr.op === '&&'))))
+  }
+
+  // The left side being checked of an && or || of the same operator
+  private conditions: { expr: AST.Expr; after: (from: AST.Expr) => void } | null = null
 
   // A binary operator on operands of the types given
   private inferBinaryOf(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType, destination?: Layout): ResolvedType {
@@ -8582,7 +8593,20 @@ class CheckContext {
     this.coerce(expr.right, rightType, type)
     if (this.errorsReported === before && !this.checkDivisor(op, expr, rightType, type)) return RECOVERY
     if (comparison) return primitive('bool')
-    return this.typedConstantRange(expr, leftType, rightType, type) ?? type
+    return this.typedConstantRange(expr, leftType, rightType, type) ?? this.rangedOperands(op, leftType, rightType, type) ?? type
+  }
+
+  // The range of a sum or a product of two ranged values, computed in
+  // `type`: at most the sum or the product of the most each can be (#641).
+  // Null where that may pass the type's width, and so wrap.
+  private rangedOperands(op: string, left: ResolvedType, right: ResolvedType, type: ResolvedType): ResolvedType | null {
+    const common = unwrap(type)
+    const [a, b] = [unwrap(left), unwrap(right)]
+    if ((op !== '+' && op !== '*') || common.kind !== 'primitive' || a.kind !== 'primitive' || b.kind !== 'primitive') return null
+    const width = unsignedLimit(common)
+    if (width === null || a.max === undefined || b.max === undefined) return null
+    const most = op === '+' ? a.max - 1n + (b.max - 1n) : (a.max - 1n) * (b.max - 1n)
+    return most < width ? primitive(common.name, most + 1n) : null
   }
 
   // A fixed length is a range proof even when reading the receiver
@@ -8888,7 +8912,7 @@ class CheckContext {
 
   private rangeError(expr: AST.Expr, message: string, bound?: bigint): void {
     const before = this.errors.length
-    this.error(expr.span.start, message)
+    this.error(expr.span.start, message + this.comparedHint(expr, bound))
     const error = this.errors[before]
     const e = ungrouped(expr)
     if (!error || bound === undefined || e.kind !== 'IdentExpr') return
@@ -9908,9 +9932,10 @@ class CheckContext {
   // the element is (4.7): the element is written through its address.
   private unprovenWrite(target: AST.IndexExpr): void {
     const container = this.exprTypes.get(target.object)
+    const length = container && pointeeArray(unwrap(container))?.sizes?.[0]
     this.error(target.index.span.start, container && unwrap(container).kind === 'slice'
       ? `writing to an element of a slice needs its index checked: use if let on its address (&s[i])`
-      : `writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])`)
+      : `writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])${this.comparedHint(target.index, typeof length === 'number' ? BigInt(length) : undefined)}`)
   }
 
   // An index into a null-terminated *[!]T (or [!]T): its length is only
@@ -10046,7 +10071,7 @@ class CheckContext {
               // was meant to prove it, and is reported.
               const canBeOptional = !packed && (unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice')
               if (idxType?.kind === 'primitive' && idxType.max !== undefined && !canBeOptional && !this.insideIfLetCondition) {
-                this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds (max index ${idxType.max - 1n} >= ${n}) — narrow the index range to fit`)
+                this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds (max index ${idxType.max - 1n} >= ${n}) — narrow the index range to fit${this.comparedHint(expr.index, BigInt(n))}`)
               } else {
                 const bound = idxType?.kind === 'primitive' && idxType.max === undefined ? BigInt(n) : undefined
                 return packed ? notOptional(`runtime index on ${shown}`) : unproven(elem, `runtime index on ${shown}`, '', bound)
@@ -12853,11 +12878,12 @@ class CheckContext {
 
   // === Range narrowing ===
   //
-  // A comparison with a constant narrows an unsigned variable's range where it
-  // is known to hold: `if i < 12 { ... }` makes i a u32#12 inside the branch,
-  // and `return when i >= 12` makes it one for the rest of the block. That is
-  // what lets `buf[i]` on a *[12]T skip the bounds check. The narrowing lasts
-  // up to the variable's first assignment after the comparison (its cut).
+  // A comparison narrows an unsigned variable's range where it is known to
+  // hold: `if i < 12 { ... }` makes i a u32#12 inside the branch, as `i < n`
+  // does with n a u32#13, and `return when i >= 12` makes it one for the rest
+  // of the block. That is what lets `buf[i]` on a *[12]T skip the bounds
+  // check. The narrowing lasts up to the variable's first assignment after
+  // the comparison (its cut).
 
   private narrowings: Map<string, Narrowed>[] = []
 
@@ -12885,12 +12911,27 @@ class CheckContext {
   // narrowed and every condition the bounds come from (N18): code later in a
   // condition runs after the comparison.
   private withNarrowing<T>(bounds: Map<string, bigint>, region: unknown, at: number, check: () => T): T {
-    const types = new Map<string, Narrowed>()
-    if (bounds.size) this.narrow(types, bounds, at, this.writes(region))
-    if (types.size === 0) return check()
-    this.narrowings.push(types)
-    try {
+    if (!bounds.size) return check()
+    return this.inFlow(region, (after) => {
+      after({ span: { start: at } }, bounds)
       return check()
+    })
+  }
+
+  // Checks the parts of region in the order they run, with the bounds each
+  // gives in effect for those after it: `after` adds the bounds that hold
+  // from `from` on. The region's writes are indexed once, when the first
+  // bound needs them.
+  private inFlow<T>(region: unknown, check: (after: (from: { span: { start: number } }, bounds: Map<string, bigint>) => void) => T): T {
+    const ranges = new Map<string, Narrowed>()
+    let next: ReturnType<CheckContext['writes']> | undefined
+    const cutOf = (name: string, at: number) => {
+      next ??= this.writes(region)
+      return next(name, at)
+    }
+    this.narrowings.push(ranges)
+    try {
+      return check((from, bounds) => this.narrow(ranges, bounds, from.span.start, cutOf))
     } finally {
       this.narrowings.pop()
     }
@@ -12899,7 +12940,12 @@ class CheckContext {
   private narrow(types: Map<string, Narrowed>, bounds: Map<string, bigint>, at: number, next: (name: string, at: number) => number): void {
     for (const [name, bound] of bounds) {
       const sym = this.lookup(name)
-      if (!sym || (sym.kind !== 'local' && sym.kind !== 'param')) continue
+      if (!sym || (sym.kind !== 'local' && sym.kind !== 'param')) {
+        // A place that doesn't narrow (placeKey): known for the error of a
+        // use that would need it to (comparedHint), never for a type
+        if (!sym || sym.kind === 'global') types.set(name, { sym, type: primitive('u512', bound), cut: -1, frame: this.frame, deferDepth: this.deferDepth })
+        continue
+      }
       const base = unwrap(this.narrowedType(name, sym, at) ?? sym.type)
       if (base.kind !== 'primitive' || !isUnsignedName(base.name)) continue
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
@@ -12927,25 +12973,79 @@ class CheckContext {
       merge(this.boundsFrom(e.right, truth))
       return out
     }
-    // Normalize to `name OP constant`, the constant on either side (#120),
-    // then to an exclusive bound when it holds.
-    const flip: Record<string, string> = { '<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!=' }
-    if (!flip[e.op]) return out
-    const constantOf = (x: AST.Expr) => {
-      const v = this.evalComptimeExpr(x)
-      return v?.kind === 'int' ? v.value : null
+    const holds = truth ? e.op : NEGATED[e.op]
+    if (!holds || holds === '!=') return out
+    // Each side that is a variable is at most what the other side can be
+    // (#120, #641): below it for `<`, where `>` is `<` the other way round.
+    // A bound is a number, found where the comparison is made, so it holds
+    // whatever the other side is and whatever is assigned to it later.
+    const bound = (side: AST.Expr, op: string, other: AST.Expr) => {
+      if (op !== '<' && op !== '<=' && op !== '==') return
+      const key = this.placeKey(side)
+      const type = this.exprTypes.get(side)
+      const limit = key === null ? null : this.limitOf(other, type)
+      if (key === null || limit === null) return
+      // Where the other side can only be 0, nothing is below it: the code
+      // never runs, and a range has one value at least.
+      const most = op === '<' && limit > 1n ? limit - 1n : limit
+      const current = this.limitOfType(type)
+      if (current === null || most < current) add(key, most)
     }
-    const right = e.left.kind === 'IdentExpr' ? constantOf(e.right) : null
-    const left = right === null && e.right.kind === 'IdentExpr' ? constantOf(e.left) : null
-    const name = right !== null && e.left.kind === 'IdentExpr' ? e.left.name : left !== null && e.right.kind === 'IdentExpr' ? e.right.name : null
-    const value = right ?? left
-    const op = right !== null ? e.op : flip[e.op]
-    if (!name || value === null || value < 0n) return out
-    const k = { value }
-    const holds = truth ? op : ({ '<': '>=', '<=': '>', '>': '<=', '>=': '<', '==': '!=', '!=': '==' } as Record<string, string>)[op]
-    if (holds === '<' && k.value > 0n) add(name, k.value)
-    else if (holds === '<=' || holds === '==') add(name, k.value + 1n)
+    bound(e.left, holds, e.right)
+    bound(e.right, FLIPPED[holds], e.left)
     return out
+  }
+
+  // What the bounds of a side of a comparison are kept by: the name of a
+  // variable, or the text of a field, which no comparison narrows but whose
+  // use may be told so (comparedHint). Null for any other expression.
+  private placeKey(side: AST.Expr): string | null {
+    const e = ungrouped(side)
+    if (e.kind === 'IdentExpr') return e.name
+    if (e.kind !== 'MemberExpr' || (e.member.kind !== 'field' && e.member.kind !== 'deref' && e.member.kind !== 'index')) return null
+    return this.textOf(e)
+  }
+
+  // The number every value of an unsigned expression already checked is
+  // below: a constant's value and one, the range of its type, or the number
+  // of values a type narrower than `compared` has (a u8 beside a u32). Null
+  // where nothing bounds it.
+  private limitOf(expr: AST.Expr, compared: ResolvedType | undefined): bigint | null {
+    const value = this.evalComptimeExpr(expr)
+    if (value?.kind === 'int') return value.value < 0n ? null : value.value + 1n
+    const type = this.exprTypes.get(expr)
+    const t = type && unwrap(type)
+    if (!t || t.kind !== 'primitive') return null
+    const width = compared && unsignedLimit(unwrap(compared))
+    const limit = unsignedLimit(t)
+    return t.max ?? (limit !== null && width != null && limit < width ? limit : null)
+  }
+
+  private limitOfType(type: ResolvedType | undefined): bigint | null {
+    const t = type && unwrap(type)
+    return t?.kind === 'primitive' ? t.max ?? unsignedLimit(t) : null
+  }
+
+  // Why the comparison before it did not make `expr`, a place that doesn't
+  // narrow, the index or the value below `needed` that it would make a
+  // variable: the fix is a local (#641). Empty where there was none.
+  private comparedHint(expr: AST.Expr, needed: bigint | undefined): string {
+    const e = ungrouped(expr)
+    const key = this.placeKey(e)
+    if (key === null || needed === undefined) return ''
+    const sym = e.kind === 'IdentExpr' ? this.lookup(e.name) : undefined
+    if (sym && sym.kind !== 'global') return ''
+    const held = this.narrowings.some((m) => {
+      const n = m.get(key)
+      return n !== undefined && n.sym === sym && n.type.kind === 'primitive' && n.type.max !== undefined && n.type.max <= needed
+    })
+    if (!held) return ''
+    const why = sym ? `a comparison doesn't narrow '${key}', a global, since a call could change it`
+      : this.inMemory(e) ? `a comparison doesn't narrow ${key}, a field in memory, since a call or a write through a pointer could change it`
+      : `a comparison narrows a variable, and ${key} is a field of one`
+    const field = e.kind === 'MemberExpr' && e.member.kind === 'field' ? e.member.name : null
+    const local = [field, 'i', 'at'].find((name) => name && !this.lookup(name)) ?? 'copy'
+    return `: ${why}: copy it to a local first (let ${local} = ${key}), and compare that`
   }
 
   // Bounds that hold after each of these conditions was false.
@@ -15295,6 +15395,10 @@ function editDistance(a: string, b: string): number {
   return dp[a.length][b.length]
 }
 
+// The comparison that holds where another is false, and the one that holds
+// with its sides exchanged
+const NEGATED: Readonly<Record<string, string>> = { '<': '>=', '<=': '>', '>': '<=', '>=': '<', '==': '!=', '!=': '==' }
+const FLIPPED: Readonly<Record<string, string>> = { '<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==' }
 const COMPARISON_OPS: ReadonlySet<string> = new Set(['==', '!=', '<', '>', '<=', '>='])
 // The literal of a value of the type whose every number is zero, where its
 // leaves are all numbers: (0, 0) for (x: i32, y: i32), 0.0 for an f64.

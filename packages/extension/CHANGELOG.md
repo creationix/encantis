@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A comparison with a value that has a range narrows a variable, as one with a constant does: with `n: u32#11` a global, a field in memory, a parameter or a call's result, `i` is a `u32#10` after `assert i < n`, whatever is assigned to `n` later. The other side is bounded too where it is a variable (#641).
+- The right side of `&&` is narrowed by its left side, and that of `||` by its left side being false: `i < 10 && xs[i] == 1` needs no check, and `count <= 10 && i < count` makes `i` a `u32#10` (#641).
+- The sum or the product of two ranged values has a range where it can't wrap: `row * 8 + k` with `row: u32#5` and `k: u32#6` is a `u32#38` (#641). **Breaking:** such a sum is now a ranged part where it is stored in a tuple with no type written, as `x & 7` already was.
+- An index or a value refused after a comparison of a field in memory, a global or a field of a variable says that these aren't narrowed, and to copy it to a local first (#641).
+
 ## 0.8.1
 
 0.8.1 adds wasm's labelled blocks and branches (`do`, `break name`, `continue name`), inline functions and `--check-host`, and makes the idiomatic forms compile to no more bytes than the loops they stand for. [The 0.8.1 devlog post](https://encantis.revision.site/devlog/0.8.1.md) lists the changes, with a breaking changes list to migrate by.
