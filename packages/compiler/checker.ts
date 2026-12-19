@@ -771,11 +771,12 @@ function checkModuleSize(modules: readonly { ctx: CheckContext; module: AST.Modu
 
 // Address 0 is null, and the null page is in page 0: a memory of no pages
 // holds no pointer or slice. A program whose memory is declared with 0 pages
-// and that has a pointer or a slice anywhere, in any module of the build, is
-// that error, once, at the declaration.
+// and that has a value that is or holds one, in any module of the build, is
+// that error, once, at the declaration. The memory is the first declared: a
+// second declaration is refused for that alone.
 function refuseMemoryOfNoPages(modules: readonly CheckContext[]): void {
-  const declared = modules.find((ctx) => ctx.memoryAt !== null && ctx.memoryPages === 0)
-  if (!declared) return
+  const declared = modules.find((ctx) => ctx.memoryAt !== null)
+  if (declared?.memoryPages !== 0) return
   // A pointer or a slice, or a value that holds one: a struct's field, an
   // array's element, an enum's payload
   const holds = (type: ResolvedType): boolean => {
