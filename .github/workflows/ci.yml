@@ -49,8 +49,6 @@ jobs:
     name: Corpus
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      CORPUS_CACHE: ${{ github.workspace }}/../encantis-corpus
     steps:
       - uses: actions/setup-node@v7
         with:
@@ -65,7 +63,7 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q wabt
       - uses: actions/cache@v4
         with:
-          path: ${{ env.CORPUS_CACHE }}/*/*/.git
+          path: ~/.cache/encantis-corpus/*/*/.git
           key: corpus-${{ hashFiles('corpus/corpus.json') }}
       - name: Build and test the games
         shell: bash   # with pipefail
