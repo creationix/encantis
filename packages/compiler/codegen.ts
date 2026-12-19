@@ -34,9 +34,7 @@ export interface CodegenContext {
   // the locals that statements of that list before it have tested to be no
   // more than a number (unsigned), and that nothing has set since: a later
   // fill or copy of the list needs no test of its bytes for such a count.
-  // And the locals that hold what another holds (`let n = s.len`), as both
-  // were then, which a copy needs not compare.
-  facts?: { stmt: AST.Statement; bounded: Map<string, number>; same: Map<string, string> }
+  facts?: { stmt: AST.Statement; bounded: Map<string, number> }
   // Types of bindings and declarations from the checker ("offset:kind" keys)
   types: Map<string, ResolvedType>
   // Types of expressions from the checker, by AST node
@@ -110,6 +108,8 @@ export interface CodegenContext {
   fills: Set<AST.SliceExpr>
   // Range copies of lengths compared at run time (see TypeCheckResult.lengthChecked)
   lengthChecked: Set<AST.SliceExpr>
+  // Range assignments whose bytes memory holds (see TypeCheckResult.countFits)
+  countFits: Set<AST.SliceExpr>
   // The if let chains that take every variant apart (TypeCheckResult.exhaustive)
   exhaustive: TypeCheckResult['exhaustive']
   traps: TypeCheckResult['traps']
@@ -181,6 +181,7 @@ function createContext(checkResult: TypeCheckResult, literalRefs: Map<number, { 
     cells: checkResult.cells,
     fills: checkResult.fills,
     lengthChecked: checkResult.lengthChecked,
+    countFits: checkResult.countFits,
     exhaustive: checkResult.exhaustive,
     traps: checkResult.traps,
     exitingCondition: checkResult.exitingCondition,
@@ -3155,6 +3156,11 @@ function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
   const resultType = lookupExprType(expr, ctx)
   const { setup, range, count } = rangeParts(expr, ctx)
   const slice = rangeSlice(range, count, resultType?.kind === 'slice' && !!resultType.optional)
+  // A range of a slice that comparisons proved starts where the same range
+  // tested does, also an empty one of a slice at address 0: it is never none.
+  const object = lookupExprType(expr.object, ctx)
+  const whole = !expr.end && (!expr.start || range.at === range.first)
+  if (!slice.test && !whole && object && unwrap(object).kind === 'slice') slice.ptr = range.present
   const value = slice.test ? `(if (result i32 i32) ${slice.test} (then ${slice.ptr} ${count}) (else (i32.const 0) (i32.const 0)))` : `${slice.ptr} ${count}`
   if (setup.length === 0) return value
   return `(block (result i32 i32)\n${setup.join('\n')}\n${value})`
@@ -3271,7 +3277,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // apart, to be tested where it is not proven to fit.
   const from = ungroup(value)
   const fromType = lookupExprType(from, ctx)
-  const srcRange = copy && from.kind === 'SliceExpr' && (lengthChecked || (fromType?.kind === 'slice' && fromType.optional)) ? rangeParts(from, ctx) : null
+  const srcRange = copy && from.kind === 'SliceExpr' ? rangeParts(from, ctx) : null
   const src = copy && !srcRange ? exprToWat(value, ctx) : ''
   const dst = rangeParts(target, ctx, srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : copy ? [src] : [])
   const checks: string[] = []
@@ -3282,13 +3288,13 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // sets (`later`), or else copies, which the fill loop steps.
   let at = `(local.get ${p})`
   let count = `(local.get ${n})`
+  // An address is read once, by the fill or copy, after the tests: one
+  // computed with no effects is computed there, where what runs before it
+  // changes nothing it reads.
+  const moved = (wat: string, later: string[]) => isDroppable(wat) && !later.some((w) => changes(w, wat))
   const direct = (later: string[]) => {
     const kept = (wat: string) => isSimple(wat) && !later.some((w) => setsLocalOf(w, wat))
-    // The address is read once, by the fill or copy, after the tests: one
-    // computed with no effects is computed there, where what runs before
-    // it changes nothing it reads.
-    const moved = (wat: string) => isDroppable(wat) && !later.some((w) => changes(w, wat))
-    if (kept(dst.first) || moved(dst.first)) at = dst.first
+    if (kept(dst.first) || moved(dst.first, later)) at = dst.first
     if (kept(dst.count)) count = dst.count
   }
   const bytes = () => {
@@ -3306,10 +3312,10 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // What is tested when it runs: the bytes of a count of wider elements
   // too, which must not pass 32 bits (§5.18), unless the count can't be
   // that many: a constant, which the checker has seen fit, or one bounded
-  // by an array's length or by the range of its end (Ranged Integers). A
-  // count read from a slice is tested: its length is what a host gave it.
+  // by the length of a slice or an array (countFits) or by the range of its
+  // end (Ranged Integers).
   const limit = Math.floor(0xffffffff / stride)
-  let wide = stride > 1 && (dst.most === null || dst.most > BigInt(limit))
+  let wide = stride > 1 && !ctx.countFits.has(target) && (dst.most === null || dst.most > BigInt(limit))
   // A count that a statement before this one in its list tested for as
   // many elements or fewer, and that nothing has set since (bodyToWat), is
   // not tested again; one tested here is noted for the statements after.
@@ -3320,12 +3326,6 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // source of a copy. A fact of the statements before holds of a local
   // that none of it sets.
   const evaluated = () => [setDst(), ...(srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : [src])].join('\n')
-  // Whether two reads of locals are of one value: a local a statement before
-  // this one set to the other, neither set since, nor by this one
-  const oneValue = (x: string, y: string) => {
-    const [a, b] = [x, y].map((w) => /^\(local\.get (\$[\w-]+)\)$/.exec(w)?.[1])
-    return !!a && !!b && (mine?.same.get(a) === b || mine?.same.get(b) === a) && !setsLocalOf(evaluated(), x) && !setsLocalOf(evaluated(), y)
-  }
   const local = () => /^\(local\.get (\$[\w-]+)\)$/.exec(count)?.[1]
   const bounded = () => {
     const name = local()
@@ -3334,7 +3334,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const tests = () => {
     const tested = wide && !bounded()
     const name = local()
-    if (tested && name && facts) facts.set(name, Math.min(limit, facts.get(name) ?? Infinity))
+    if ((tested || ctx.countFits.has(target)) && stride > 1 && name && facts) facts.set(name, Math.min(limit, facts.get(name) ?? Infinity))
     return tested ? [...checks, `(i32.le_u ${count} (i32.const ${limit}))`] : checks
   }
   const all = () => tests().reduce((a, c) => `(i32.and ${a} ${c})`)
@@ -3358,10 +3358,10 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
     // else held. The lengths are compared where they could differ.
     const source = (first: string, n: string) => {
       const kept = (wat: string, after: string) => isSimple(wat) && !setsLocalOf(after, wat)
-      const sp = kept(first, n) ? first : scratchLocal(ctx, 'i32')
-      const sn = kept(n, '') ? n : scratchLocal(ctx, 'i32')
+      const sp = kept(first, n) || moved(first, [n]) ? first : scratchLocal(ctx, 'i32')
+      const sn = !lengthChecked || kept(n, '') ? n : scratchLocal(ctx, 'i32')
       const read = (local: string) => (local.startsWith('$') ? `(local.get ${local})` : local)
-      if (lengthChecked && read(sn) !== count && !oneValue(count, read(sn))) checks.push(`(i32.eq ${count} ${read(sn)})`)
+      if (lengthChecked && read(sn) !== count) checks.push(`(i32.eq ${count} ${read(sn)})`)
       return { sp: read(sp), spSet: sp.startsWith('$') ? sp : null, snSet: sn.startsWith('$') ? sn : null }
     }
     if (srcRange) {
@@ -5126,17 +5126,13 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     // Each statement is written knowing what the ones before it tested
     // (CodegenContext.facts), less what it sets.
     const bounded = new Map<string, number>()
-    const same = new Map<string, string>()
     const written = (s: AST.Statement, c: CodegenContext): string => {
       const outer = c.facts
-      c.facts = { stmt: s, bounded, same }
+      c.facts = { stmt: s, bounded }
       try {
         const wat = stmtToWat(s, c)
         const sets = (name: string) => setsLocalOf(wat, `(local.get ${name})`)
         for (const name of [...bounded.keys()]) if (sets(name)) bounded.delete(name)
-        for (const [a, b] of [...same]) if (sets(a) || sets(b)) same.delete(a)
-        const copy = /^\(local\.set (\$[\w-]+) \(local\.get (\$[\w-]+)\)\)$/.exec(wat)
-        if (copy && copy[1] !== copy[2]) same.set(copy[1], copy[2])
         return marked(wat, s)
       } finally {
         c.facts = outer

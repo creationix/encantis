@@ -1619,7 +1619,8 @@ export func two(e: Two) -> u32 {
     expect(e.two(7, 5)).toBe(2)
   })
 
-  test('a copy of wide elements whose bytes pass 32 bits traps', async () => {
+  // (a range of a many-pointer vouches for its length, reference 9.4)
+  test('a copy of a slice of a stated length of 2^32 bytes moves them modulo 2^32', async () => {
     const e = await run(`export func copy(dp: u32, sp: u32, n: u32) -> u32 {
   let d = (dp as [*]mut u32)[..n]
   let s = (sp as [*]u32)[..n]
@@ -1627,10 +1628,11 @@ export func two(e: Two) -> u32 {
   return n
 }`)
     expect(e.copy(64, 128, 4)).toBe(4)
-    expect(() => e.copy(64, 128, 2 ** 30)).toThrow()
+    expect(e.copy(64, 128, 2 ** 30)).toBe(2 ** 30)
+    expect(() => e.copy(64, 128, 2 ** 30 - 1)).toThrow()
   })
 
-  test('a fill of wide elements over a proven range tests its bytes too', async () => {
+  test('a slice of too many bytes is refused at the entry, and a store loop past memory traps', async () => {
     const e = await run(`export func zeros(d: []mut u32) { d[..] = 0 }
 export func sevens(d: []mut u64) { d[..] = 7 }
 export func rows(n: u32) -> u32 {
@@ -1697,7 +1699,12 @@ func largest(d: [*]mut Lord, n: u32#536870912) { d[..n] = (0, 0) }`)
     tested('func past(d: [*]mut Lord, n: u32#536870913) { d[..n] = (0, 0) }')
     // A start can pass the end of a many-pointer's range, and the count wrap
     tested('func started(d: [*]mut Lord, i: u32, n: u32#8) { d[i..n] = (0, 0) }')
-    tested('func whole(d: []mut Lord) { d[..] = (0, 0) }')
+    // A slice is a view of memory that is there: its bytes are fewer
+    expect(modWat(`${LORDS}
+func whole(d: []mut Lord) { d[..] = (0, 0) }
+func like(d: [*]mut Lord, s: []u64) { d[..s.len] = (0, 0) }`)).not.toMatch(limit)
+    // but narrower elements than the ones filled say less
+    tested('func narrower(d: [*]mut Lord, s: []u32) { d[..s.len] = (0, 0) }')
   })
 
   test('a fill or copy of a ranged count writes its elements', async () => {

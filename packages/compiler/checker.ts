@@ -105,6 +105,7 @@ import {
 } from './types'
 import type { ParamRT, TypeClass } from './types'
 import { elementAt, NUMBERS, rangeCount, rangeOf, rangeSlice, strideOf, viewCount } from './ranges'
+import { addSums, constantSum, mulSums, sameSum, sumKey, valueSum, type Linear, type Reads } from './linear'
 
 // === Symbol Table ===
 
@@ -509,6 +510,17 @@ interface Compared extends Held {
   called: number
 }
 
+// What a comparison of two variables says of them, `a < b` or `a <= b`,
+// and what a variable was last given, where that is a sum (linear.ts)
+interface Ordered extends Held {
+  than: Symbol
+  // Where each is first assigned after it, by name
+  assigned: () => [name: string, at: number][]
+}
+interface Given extends Held {
+  sum: Linear
+}
+
 interface InitialRanges {
   declared: ResolvedType
   value: ResolvedType
@@ -662,6 +674,9 @@ export interface TypeCheckResult {
   // compiled: they are compared when it runs, and a copy of a length other
   // than its range's traps before anything is written.
   lengthChecked: Set<AST.SliceExpr>
+  // Range assignments whose count is no more than the length of a slice of
+  // elements as wide, or of an array: memory holds its bytes
+  countFits: Set<AST.SliceExpr>
   // The if let chains with no else that take every variant of an enum
   // apart: a tag none of them names traps
   exhaustive: { has(chain: AST.IfExpr): boolean }
@@ -945,6 +960,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     writable: ctx.writable,
     fills: ctx.fills,
     lengthChecked: ctx.lengthChecked,
+    countFits: ctx.countFits,
     exhaustive: ctx.exhaustive,
     traps: ctx.traps,
     exitingCondition: ctx.exitingCondition,
@@ -1349,6 +1365,8 @@ class CheckContext {
   fills = new Set<AST.SliceExpr>()
   // Range copies of lengths compared at run time (see TypeCheckResult.lengthChecked)
   lengthChecked = new Set<AST.SliceExpr>()
+  // Range assignments whose bytes fit (see TypeCheckResult.countFits)
+  countFits = new Set<AST.SliceExpr>()
   // The element an assignment writes to, while its target is inferred: an
   // index into it that isn't known to be in range is reported as a write.
   writingTo: AST.IndexExpr | null = null
@@ -5403,7 +5421,9 @@ class CheckContext {
         this.checkMutability(stmt.target, stmt.span.start)
         this.writingTo = null
         if (targetType && stmt.op === '=') {
+          const before = this.errors.length
           this.checkExpr(stmt.value, targetType, undefined, written)
+          if (this.errors.length > before) this.errors[before].message += this.presentHint(stmt, targetType)
         } else if (targetType) {
           // The right operand alone cannot prove what a compound assignment stores.
           this.checkCompoundAssignment(stmt, targetType)
@@ -5614,7 +5634,7 @@ class CheckContext {
   // writes once, when the first bound needs one, instead of searching the
   // rest of the block for each variable.
   private walkStatements<T extends AST.TestItem>(stmts: T[], check: (stmt: T, last: boolean) => void): void {
-    this.inFlow(stmts, (after) => {
+    this.inFlow(stmts, (after, given) => {
       for (const stmt of stmts) {
         const last = stmt === stmts.at(-1)
         for (const [comparison, first] of statedComparisons(stmt)) this.stated.set(comparison, first)
@@ -5631,6 +5651,7 @@ class CheckContext {
           const bounds = this.letBounds.get(stmt)
           if (bounds && stmt.value) after(stmt.value, bounds)
         }
+        given(stmt)
       }
     })
   }
@@ -5672,6 +5693,30 @@ class CheckContext {
       if (most >= 0n) out.set(k, most)
     }
     return out
+  }
+
+  // Why a variable whose type is that of its value (placedBy), or a part of
+  // one, takes no value that may be none, and how to write the let of one
+  // that does
+  private presentHint({ target, value }: AST.AssignmentStmt, type: ResolvedType): string {
+    const given = this.exprTypes.get(value)
+    if (!isNoneLiteral(value) && !(given && unresolvedOptional(given, type))) return ''
+    const whole = this.withPart(target, optionalOf(type))
+    const sym = whole && this.lookup(whole.name)
+    if (!whole || sym?.kind !== 'local' || !this.placeValues.has(sym)) return ''
+    const shown = typeToString(type)
+    return `. '${this.textOf(target as AST.Expr)}' is ${article(shown)} ${shown}, the type of what its let gives it, which is always there: for one that may be none, write let ${whole.name}: ${typeToString(whole.type)} = ...`
+  }
+
+  // The variable a part held in registers is of, and its type with another
+  // for that part. Null where the part is of a named type, or in memory.
+  private withPart(place: AST.LValue, type: ResolvedType): { name: string; type: ResolvedType } | null {
+    if (place.kind === 'IdentExpr') return { name: place.name, type }
+    const of = place.kind === 'MemberExpr' ? this.exprTypes.get(place.object) : null
+    if (place.kind !== 'MemberExpr' || of?.kind !== 'tuple') return null
+    const step = stepName(place)
+    const fields = of.fields.map((f, i) => (step === `.${i}` || step === `.${f.name}` ? { ...f, type } : f))
+    return this.withPart(ungrouped(place.object) as AST.LValue, { ...of, fields })
   }
 
   checkLetStmt(stmt: AST.LetStmt): void {
@@ -9796,7 +9841,7 @@ class CheckContext {
         : constant?.kind === 'int' && constant.value === 0n)
       const why = zero ? `: a plain pointer is never 0: use ${typeToString(optionalOf(expected))} with none, or a real address such as a data cell`
         : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: an address needs an explicit cast (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
-        : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}`
+        : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}${this.endedAt.get(expr.span.start) ?? ''}`
         : this.shiftHint(expr, from, to) ?? this.constantFirstHint(expr, to) ?? this.layoutHint(expr, actual, to) ?? reordered(from, to, typeToString(expected))
       const [shownActual, shownExpected] = shownApart(actual, expected)
       if (from.kind === 'comptime_int' && to.kind === 'primitive' && to.name === 'i32') {
@@ -10166,7 +10211,7 @@ class CheckContext {
     const u = unwrap(type)
     if (!isOptional(u)) return type
     const done = typeof what === 'string' ? what : what()
-    this.error(offset, `cannot ${done} ${typeToString(type)}: it may be none — resolve it with 'if let' or '??' first`)
+    this.error(offset, `cannot ${done} ${typeToString(type)}: it may be none — resolve it with 'if let' or '??' first${this.endedAt.get(offset) ?? ''}`)
     return unwrapOptional(u)
   }
 
@@ -10433,8 +10478,14 @@ class CheckContext {
     if (objType.kind === 'slice') {
       elem = objType.element
       mutable = !!objType.mutable
-      // Only the whole slice is known to fit.
-      proven = ((expr.start === null || start.value === 0n) && expr.end === null) || this.numbersReach(expr)
+      // The whole slice is known to fit, and a range whose bounds were
+      // compared with each other and with its length.
+      const len = this.lenPart(expr.object)
+      const proves = (low: AST.Expr, high: AST.Expr | null) => this.atMost(this.partOf(low), high ? this.partOf(high) : len, (high ?? low).span.start)
+      const fromStart = expr.start === null || start.value === 0n
+      proven = (fromStart && (!expr.end || proves(expr.end, null))) ||
+        (!!expr.start && proves(expr.start, expr.end) && (!expr.end || proves(expr.end, null))) ||
+        this.numbersReach(expr)
     } else if (pointee?.kind === 'array' && pointee.sizes === null) {
       elem = pointee.element
       mutable = !!(objType as { mutable?: boolean }).mutable
@@ -10452,7 +10503,8 @@ class CheckContext {
       const e = expr.end ? end : { value: n, max: n + 1n }
       // Proven when the end can't pass n and the start can't pass the end.
       const endFits = e.max !== null && e.max <= n + 1n
-      const startFits = s.value === 0n || (e.value !== null && s.max !== null && s.max <= e.value + 1n)
+      const startFits = s.value === 0n || (e.value !== null && s.max !== null && s.max <= e.value + 1n) ||
+        (!!expr.start && !!expr.end && this.atMost(this.partOf(expr.start), this.partOf(expr.end), expr.end.span.start))
       proven = (endFits && startFits) || this.numbersReach(expr)
       if (!this.numbersReach(expr) && s.value !== null && e.value !== null && (s.value < 0n || s.value > e.value || e.value > n)) {
         this.error(expr.span.start, `range ${s.value}..${e.value} is out of bounds for ${typeToString(objType)}`)
@@ -10465,6 +10517,8 @@ class CheckContext {
     // A refused bound (a type's name) has its error: whether the range fits
     // is not asked as well.
     if (refusedBound || [expr.start, expr.end].some((e) => e !== null && this.exprTypes.get(e) === RECOVERY)) return RECOVERY
+    if (proven) this.endedAt.delete(expr.span.start)
+    else this.noteEnded(expr, [expr.start && this.partOf(expr.start), ...(expr.end ? [this.partOf(expr.end)] : []), objType.kind === 'slice' ? this.lenPart(expr.object) : null])
     return slice(elem, mutable, !proven)
   }
 
@@ -10513,6 +10567,7 @@ class CheckContext {
         return
       }
       this.receive(value, cell, 'fill value')
+      if (this.countIsHeld(target, null)) this.countFits.add(target)
       this.fills.add(target)
     }
     const dstLen = granted.level > 0 ? null : this.rangeLength(target)
@@ -10524,8 +10579,9 @@ class CheckContext {
       return
     }
     const lengths = (srcLen: bigint | null): void => {
+      if (this.countIsHeld(target, value)) this.countFits.add(target)
       if (dstLen === null || srcLen === null) {
-        this.lengthChecked.add(target)
+        if (!this.sameLength(target, value)) this.lengthChecked.add(target)
       } else if (dstLen !== srcLen) {
         this.error(target.span.start, `cannot copy ${srcLen} elements into a range of ${dstLen}`)
       }
@@ -13922,6 +13978,12 @@ class CheckContext {
   private narrowings: Map<string, Narrowed>[] = []
   private comparisons: Map<string, Compared>[] = []
 
+  // What a comparison of two variables orders, by the keys of both (ORDER),
+  // and the sum each variable holds, by its place's key (placeOf): each lasts
+  // as a narrowing does, up to the first assignment of what it is of
+  private orders: Map<string, Ordered>[] = []
+  private givens: Map<string, Given>[] = []
+
   // The deferred expressions being checked, one inside another
   private deferDepth = 0
 
@@ -14022,21 +14084,33 @@ class CheckContext {
   // gives in effect for those after it: `after` adds the bounds that hold
   // from `from` on. The region's writes are indexed once, when the first
   // bound needs them.
-  private inFlow<T>(region: unknown, check: (after: (from: { span: { start: number } }, bounds: Map<string, bigint>) => void) => T): T {
+  private inFlow<T>(region: unknown, check: (after: (from: { span: { start: number } }, bounds: Map<string, bigint>) => void, given: (stmt: AST.TestItem) => void) => T): T {
     const ranges = new Map<string, Narrowed>()
+    const orders = new Map<string, Ordered>()
+    const givens = new Map<string, Given>()
     const compared = new Map<string, Compared>()
     let next: ReturnType<CheckContext['writes']> | undefined
+    const scope = this.currentScope
     const cutOf: ReturnType<CheckContext['writes']> = (part, at, within) => {
+      // (names are what they are where the region is, also when the first to
+      // ask is inside it)
+      const inner = this.currentScope
+      this.currentScope = scope
       next ??= this.writes(region)
+      this.currentScope = inner
       return next(part, at, within)
     }
     this.narrowings.push(ranges)
     this.comparisons.push(compared)
+    this.orders.push(orders)
+    this.givens.push(givens)
     try {
-      return check((from, bounds) => this.narrow(ranges, compared, bounds, from.span.start, cutOf))
+      return check((from, bounds) => this.narrow({ ranges, compared, orders }, bounds, from.span.start, cutOf), (stmt) => this.give(givens, stmt, cutOf))
     } finally {
       this.narrowings.pop()
       this.comparisons.pop()
+      this.orders.pop()
+      this.givens.pop()
     }
   }
 
@@ -14047,9 +14121,23 @@ class CheckContext {
     return (sym?.kind === 'global' && this.globalNamed.get(sym)) || name
   }
 
-  private narrow(types: Map<string, Narrowed>, compared: Map<string, Compared>, bounds: Map<string, bigint>, at: number, next: ReturnType<CheckContext['writes']>): void {
+  private narrow({ ranges: types, compared, orders }: { ranges: Map<string, Narrowed>; compared: Map<string, Compared>; orders: Map<string, Ordered> }, bounds: Map<string, bigint>, at: number, next: ReturnType<CheckContext['writes']>): void {
     const inside = { frame: this.frame, deferDepth: this.deferDepth }
     for (const [key, bound] of bounds) {
+      const pair = key.split(ORDER)
+      if (pair.length === 2) {
+        const [a, b] = pair.map((k) => {
+          const [name, ...steps] = keySteps(k)
+          const sym = this.lookup(name)
+          const part = sym && (sym.kind === 'local' || sym.kind === 'param') ? partAt(name, sym.type, steps) : null
+          return sym && part && { sym, names: part.names }
+        })
+        if (a && b) {
+          const assigned = (): [string, number][] => [[pair[0], next(a.names, at)], [pair[1], next(b.names, at)]]
+          orders.set(key, held({ sym: a.sym, than: b.sym, assigned, ...inside }, () => Math.min(...assigned().map(([, cut]) => cut))))
+        }
+        continue
+      }
       const [name, ...steps] = keySteps(key)
       const sym = this.lookup(name)
       const part = sym && (sym.kind === 'local' || sym.kind === 'param') ? partAt(name, sym.type, steps) : null
@@ -14117,7 +14205,254 @@ class CheckContext {
     }
     bound(e.left, holds, e.right)
     bound(e.right, FLIPPED[holds], e.left)
+    // Of two unsigned variables, it says that one is at most the other:
+    // below it and 1, or below it, kept as a bound is, so the weaker of two
+    // holds after an if that either leads to.
+    const order = (low: AST.Expr, op: string, high: AST.Expr) => {
+      if (op !== '<' && op !== '<=' && op !== '==') return
+      const [a, b] = [low, high].map((side) => {
+        const part = this.partOf(side)
+        const type = part && this.exprTypes.get(side)
+        const u = type && unwrap(type)
+        return part && u?.kind === 'primitive' && isUnsignedName(u.name) ? part : null
+      })
+      if (a && b) add(a.key + ORDER + b.key, op === '<' ? 0n : 1n)
+    }
+    order(e.left, holds, e.right)
+    order(e.right, FLIPPED[holds], e.left)
     return out
+  }
+
+  // Whether the value `low` is known to be at most `high`, two variables or
+  // parts of them as read at `at`: one variable, or two that a comparison
+  // ordered. Nothing is worked out from two comparisons.
+  private atMost(low: ReturnType<CheckContext['partOf']>, high: ReturnType<CheckContext['partOf']>, at: number): boolean {
+    if (!low || !high) return false
+    if (low.sym === high.sym && low.key === high.key) return true
+    const key = low.key + ORDER + high.key
+    return this.orders.some((orders) => {
+      const known = orders.get(key)
+      return !!known && known.sym === low.sym && known.than === high.sym && this.holdsAt(known, at)
+    })
+  }
+
+  // Where a range may be none only because a bound was assigned after the
+  // comparison that would prove it, by the offset the range starts at: what
+  // an error for it adds
+  private readonly endedAt = new Map<number, string>()
+  private noteEnded(expr: AST.SliceExpr, sides: ReturnType<CheckContext['partOf']>[]): void {
+    this.endedAt.delete(expr.span.start)
+    for (const [i, high] of sides.entries()) {
+      const low = sides[i - 1]
+      if (!low || !high) continue
+      const known = this.orders.map((orders) => orders.get(low.key + ORDER + high.key)).reverse().find((k) => k?.sym === low.sym && k.than === high.sym)
+      if (!known || known.frame !== this.frame || known.deferDepth !== this.deferDepth || known.cut > expr.span.start) continue
+      const at = known.cut % INSTANCE_STRIDE
+      const name = known.assigned().find(([, cut]) => cut === known.cut)?.[0]
+      const line = this.source ? ` on line ${lineAndColumn(this.source, at).split(':')[0]}` : ''
+      // (what a loop writes is written from its start)
+      const loop = /^(loop|while|for)\b/.test(this.source?.slice(at) ?? '')
+      this.endedAt.set(expr.span.start, `. '${low.key}' and '${high.key}' were compared, but ${loop ? `the loop${line} assigns '${name}'` : `'${name}' is assigned${line}`}: compare them again before this range`)
+      return
+    }
+  }
+
+  // The length of a slice in a variable or a part of one, as a part
+  private lenPart(slice: AST.Expr): ReturnType<CheckContext['partOf']> {
+    const part = this.partOf(slice)
+    return part && { ...part, key: `${part.key}.len` }
+  }
+
+  // === Sums (linear.ts) ===
+
+  // A number for each variable: two of one name are two
+  private readonly symIds = new WeakMap<Symbol, number>()
+  private lastSymId = 0
+  private symId(sym: Symbol): number {
+    const id = this.symIds.get(sym) ?? ++this.lastSymId
+    this.symIds.set(sym, id)
+    return id
+  }
+
+  // The place an expression reads, where reading it again gives the same
+  // value until something writes it: a variable, a part of one, or a field
+  // or an element reached from one. Its key is the same however the place is
+  // written, and `paths` and `shared` are what a write of it could write.
+  private placeOf(expr: AST.Expr): (Reads & { key: string; type: ResolvedType }) | null {
+    const e = ungrouped(expr)
+    if (e.kind === 'IdentExpr') {
+      const sym = this.readAs.get(e) ?? this.lookup(e.name)
+      if (!sym || (sym.kind !== 'local' && sym.kind !== 'param' && sym.kind !== 'global' && !(sym.kind === 'def' && sym.value.kind === 'data_ptr'))) return null
+      // (two names of one global are one place)
+      const named = sym.kind === 'global' ? this.globalNamed.get(sym) : undefined
+      return { key: named ? `@${named}` : `${this.symId(sym)}`, type: sym.type, paths: sym.kind === 'def' ? [] : [[[this.variableNamed(e.name)]]], shared: false, global: sym.kind === 'global' }
+    }
+    if (e.kind !== 'MemberExpr' && e.kind !== 'IndexExpr') return null
+    let object = this.placeOf(e.object)
+    if (!object) return null
+    const held = unwrap(object.type)
+    const index = e.kind === 'IndexExpr' ? this.sumOf(e.index) : null
+    if (e.kind === 'IndexExpr') {
+      if (!index) return null
+      const element = held.kind === 'slice' ? held.element : held.kind === 'pointer' ? pointeeArray(held) : null
+      const type = element?.kind === 'array' && held.kind === 'pointer' ? ((element.sizes?.length ?? 1) === 1 ? element.element : null) : element
+      if (type) return { key: `${object.key}[${sumKey(index)}]`, type, paths: [...object.paths, ...index.paths], shared: true, global: object.global || index.global }
+      // An element of an array in registers, at a constant index
+      if (held.kind !== 'array' || index.terms.size > 0) return null
+    } else if (held.kind === 'pointer') {
+      object = { ...object, key: `${object.key}.*`, type: held.pointee, shared: true }
+      if (e.member.kind === 'deref') return object
+    }
+    const step = e.kind === 'MemberExpr' ? stepName(e) : `[${index?.constant}]`
+    const part = step === null ? null : partNamed(object.type, step)
+    if (!part) return null
+    return { ...object, key: object.key + part.names[0], type: part.type, paths: partPaths(object, part.names) }
+  }
+
+  // The sum a 32-bit integer expression is, or null. A value narrower than
+  // 32 bits is a term as it is held, but arithmetic on two of them wraps at
+  // their own width, and is none.
+  private sumOf(expr: AST.Expr): Linear | null {
+    const e = ungrouped(expr)
+    const width = (x: AST.Expr) => {
+      const type = this.exprTypes.get(x)
+      return type && isInteger(type) ? byteSize(type) ?? 8 : 8
+    }
+    const sums = e.kind === 'BinaryExpr' && (e.op === '+' || e.op === '-' || e.op === '*') && width(e) === 4 && (width(e.left) === 4 || width(e.right) === 4)
+    if (sums) {
+      const left = this.sumOf(e.left)
+      const right = left && this.sumOf(e.right)
+      return right && (e.op === '*' ? mulSums(left, right) : addSums(left, right, e.op === '-' ? -1n : 1n))
+    }
+    const value = this.evalComptimeExpr(e)
+    if (value?.kind === 'int') return constantSum(value.value)
+    if (width(e) > 4 || e.kind === 'BinaryExpr') return null
+    if (e.kind === 'AnnotationExpr') return this.sumOf(e.expr)
+    if (e.kind === 'CastExpr') {
+      const from = this.exprTypes.get(e.expr)
+      return (e.op === 'as' || e.op === 'to') && width(e) === 4 && from && (width(e.expr) === 4 || (width(e.expr) < 4 && !isSigned(from))) ? this.sumOf(e.expr) : null
+    }
+    if (e.kind === 'UnaryExpr' && e.op === '-' && width(e) === 4 && width(e.operand) === 4) {
+      const of = this.sumOf(e.operand)
+      return of && addSums(constantSum(0n), of, -1n)
+    }
+    if (e.kind === 'MemberExpr' && e.member.kind === 'field' && e.member.name === 'len') {
+      const object = this.exprTypes.get(e.object)
+      if (object && unwrap(object).kind === 'slice') return this.lengthSum(e.object)
+    }
+    const place = this.placeOf(e)
+    return place && this.held(place.key, place, e.span.start)
+  }
+
+  // The number of elements of a slice, of a range as it is written, or of a
+  // pointer to an array
+  private lengthSum(expr: AST.Expr): Linear | null {
+    const e = ungrouped(expr)
+    if (e.kind === 'SliceExpr') {
+      const end = e.end ? this.sumOf(e.end) : this.lengthSum(e.object)
+      const start = e.start ? this.sumOf(e.start) : constantSum(0n)
+      return start && end && addSums(end, start, -1n)
+    }
+    const type = this.exprTypes.get(e)
+    const t = type && unwrap(type)
+    const array = t?.kind === 'array' ? t : t?.kind === 'pointer' ? pointeeArray(t) : null
+    if (array) return array.sizes?.length === 1 && typeof array.sizes[0] === 'number' ? constantSum(BigInt(array.sizes[0])) : null
+    const place = t?.kind === 'slice' ? this.placeOf(e) : null
+    if (!place || t?.kind !== 'slice') return null
+    const sum = this.held(`${place.key}.len`, { paths: partPaths(place, ['.len']), shared: place.shared, global: place.global }, e.span.start)
+    return { ...sum, lengths: new Map(sum.lengths).set(sumKey(sum), byteSize(t.element) ?? 0) }
+  }
+
+  // The value of a place as read at `at`: the sum it was given, where it has
+  // been given one and nothing has written either since, or else itself
+  private held(key: string, reads: Reads, at: number): Linear {
+    for (let i = this.givens.length - 1; i >= 0; i--) {
+      const given = this.givens[i].get(key)
+      if (given && this.holdsAt(given, at)) return given.sum
+    }
+    return valueSum(key, reads)
+  }
+
+  // The variables whose sums a fill or a copy in the function being checked
+  // can ask for, by where the function is written: its instances name the
+  // same ones. One with no range has none.
+  private readonly summed = new Map<number, Set<string>>()
+  private summedNames(): Set<string> {
+    if (!this.frame) return new Set()
+    const { body, owner: { span } } = this.frame
+    const start = span.start % INSTANCE_STRIDE
+    let names = this.summed.get(start)
+    if (!names) {
+      const text = this.source?.slice(start, start + span.end - span.start)
+      names = !text || text.includes('..') ? sumNames(body) : new Set()
+      this.summed.set(start, names)
+    }
+    return names
+  }
+
+  // Notes the sum a let or an assignment gives a variable, or the length of
+  // the slice it gives it, up to the first write of it or of what the sum
+  // reads: a call can write what is in memory.
+  private give(givens: Map<string, Given>, stmt: AST.TestItem, next: ReturnType<CheckContext['writes']>): void {
+    const target = stmt.kind === 'LetStmt' ? stmt.pattern : stmt.kind === 'AssignmentStmt' && stmt.op === '=' ? stmt.target : null
+    if ((stmt.kind !== 'LetStmt' && stmt.kind !== 'AssignmentStmt') || !stmt.value || (target?.kind !== 'IdentPattern' && target?.kind !== 'IdentExpr')) return
+    const { name } = target
+    const sym = this.summedNames().has(name) ? this.lookup(name) : null
+    if (!sym || (sym.kind !== 'local' && sym.kind !== 'param')) return
+    const type = unwrap(sym.type)
+    const sliced = type.kind === 'slice' && !type.optional
+    if (!sliced && !(isInteger(type) && (byteSize(type) ?? 8) <= 4)) return
+    const sum = sliced ? this.lengthSum(stmt.value) : this.sumOf(stmt.value)
+    const key = sliced ? `${this.symId(sym)}.len` : `${this.symId(sym)}`
+    givens.delete(key)
+    // What the variable was before is gone: x = x + 1 is no sum of x. And a
+    // global can be written under another name, by whoever imports it twice:
+    // what it is now is not known after this statement.
+    if (!sum || sum.global || (stmt.kind === 'AssignmentStmt' && sum.paths.some((path) => path[0][0] === name))) return
+    const at = stmt.span.end + 1
+    const place = sliced ? [[name], ['.len']] : [[name]]
+    givens.set(key, held({ sum, sym, frame: this.frame, deferDepth: this.deferDepth }, () => Math.min(next(place, at), this.firstWrite(sum, at, next))))
+  }
+
+  // Where something that a sum reads is first written
+  private firstWrite(sum: Linear, at: number, next: ReturnType<CheckContext['writes']>): number {
+    // (a place reached through a variable is changed by a write of any part)
+    const cuts = sum.paths.map((path) => next(path, at, sum.shared))
+    if (sum.shared) cuts.push(next([[IN_MEMORY]], at), next([[CALLED]], at))
+    // (a global has any name: any write, or call, is one of it)
+    if (sum.global) cuts.push(next([], at, true))
+    return Math.min(Infinity, ...cuts)
+  }
+
+  // Whether the source of a copy has as many elements as the range it is
+  // copied into, whatever the values both are computed from: the same sum,
+  // of values that nothing in the statement writes.
+  private sameLength(target: AST.SliceExpr, value: AST.Expr): boolean {
+    const to = this.lengthSum(target)
+    const from = to && this.lengthSum(value)
+    const both = from && sameSum(to, from) && addSums(to, from)
+    return !!both && this.firstWrite(both, target.span.start, this.writes([target, value])) === Infinity
+  }
+
+  // Whether the elements of a fill or a copy are no more bytes than memory
+  // holds, since they are as many as a slice or an array has, or fewer: the
+  // length of one is what memory was given for (reference 9.4). A count that
+  // is the length of another slice is one where that slice's elements are as
+  // wide. A range of a many-pointer is as long as it says. Of elements of one
+  // byte any count is one of bytes, and it is not asked.
+  private countIsHeld(target: AST.SliceExpr, value: AST.Expr | null): boolean {
+    const type = this.exprTypes.get(target)
+    const width = (type?.kind === 'slice' && byteSize(type.element)) || 0
+    if (width === 1) return false
+    const many = (range: AST.SliceExpr) => {
+      const type = this.exprTypes.get(range.object)
+      const t = type && unwrap(type)
+      return !t || (t.kind === 'pointer' && pointeeArray(t)?.sizes === null)
+    }
+    const source = value && ungrouped(value)
+    if (!many(target) || (source && !(source.kind === 'SliceExpr' && many(source)))) return true
+    const sum = this.lengthSum(target)
+    return !!sum && (sum.lengths.get(sumKey(sum)) ?? 0) >= width
   }
 
   // What the bounds of a side of a comparison are kept by: the key of a
@@ -14715,21 +15050,23 @@ class CheckContext {
       for (const arg of n.args) if (arg.value?.kind === 'IdentExpr') call(arg.value.name)
     }
     walk(region, record)
-    // Queries advance through the block, so each offset is passed only once.
-    const reverse = (place: Written) => {
-      place.at.reverse()
-      for (const part of place.parts.values()) reverse(part)
+    // The first of some offsets, in order, that is not before `at`
+    const firstFrom = (list: readonly number[], at: number): number | undefined => {
+      let [low, high] = [0, list.length]
+      while (low < high) {
+        const middle = (low + high) >> 1
+        if (list[middle] < at) low = middle + 1
+        else high = middle
+      }
+      return list[low]
     }
-    reverse(written)
-    let decl = 0
     return (part, at, within) => {
       let cut = Infinity
       let last = -1
       let places = [written]
       const meet = ({ at: list, last: declared }: Written) => {
         last = Math.max(last, declared)
-        while (list.length && list[list.length - 1] < at) list.pop()
-        cut = Math.min(cut, list.at(-1) ?? Infinity)
+        cut = Math.min(cut, firstFrom(list, at) ?? Infinity)
       }
       for (const names of part) {
         places = places.flatMap((place) => names.flatMap((name) => place.parts.get(name) ?? []))
@@ -14741,8 +15078,7 @@ class CheckContext {
       }
       // A guard can occur between declarations. Only the functions still
       // ahead of it count, starting at the first of those.
-      while (declarations[decl] < at) decl++
-      const first = last >= at ? declarations[decl] : Infinity
+      const first = last >= at ? firstFrom(declarations, at) ?? Infinity : Infinity
       return Math.min(first, cut)
     }
   }
@@ -17538,6 +17874,59 @@ function nestedDeclsIn(body: unknown): AST.FuncDecl[] {
 // (CheckContext.writes): no names
 const IN_MEMORY = '*'
 const CALLED = '()'
+
+// What holds up to a cut that is worked out where it is first asked for:
+// most comparisons and lets are of nothing that a range or a copy asks
+function held<T extends Omit<Held, 'cut'>>(fact: T, cutOf: () => number): T & Held {
+  let cut: number | undefined
+  return {
+    ...fact,
+    get cut() {
+      cut ??= cutOf()
+      return cut
+    },
+  }
+}
+
+// Calls `each` for every node in a part of the tree, from its start
+function eachNode(node: object, each: (node: object) => void): void {
+  each(node)
+  for (const key in node) {
+    const part = (node as Record<string, unknown>)[key]
+    if (part && typeof part === 'object' && key !== 'span' && !ArrayBuffer.isView(part)) eachNode(part, each)
+  }
+}
+
+// The names in the fills and copies of ranges in a body, and in what a let or
+// an assignment before one gives a variable named so: no other sum is asked
+// for. From the last such statement to the first, one look at each finds them.
+function sumNames(body: object): Set<string> {
+  const names = new Set<string>()
+  const given: { name: string | null; node: object }[] = []
+  let ranges = false
+  eachNode(body, (node) => {
+    const n = node as AST.TestItem
+    const set = n.kind === 'LetStmt' ? n.pattern : n.kind === 'AssignmentStmt' ? n.target : null
+    if (set?.kind === 'SliceExpr') ranges = true
+    if (set?.kind === 'SliceExpr' || set?.kind === 'IdentPattern' || set?.kind === 'IdentExpr') given.push({ name: set.kind === 'SliceExpr' ? null : set.name, node })
+  })
+  for (const { name, node } of ranges ? given.reverse() : []) {
+    if (name !== null && !names.has(name)) continue
+    eachNode(node, (part) => {
+      if ((part as AST.Expr).kind === 'IdentExpr') names.add((part as AST.IdentExpr).name)
+    })
+  }
+  return names
+}
+
+// What is between the keys of two variables a comparison orders
+const ORDER = '\0'
+
+// What a write of a part of a place could write: in a variable, only this
+// part and what holds it
+function partPaths(place: Reads, names: string[]): string[][][] {
+  return place.shared ? place.paths : place.paths.map((path) => [...path, names])
+}
 
 // The names a place's text has, but for its fields
 function namesInText(text: string): string[] {
