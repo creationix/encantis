@@ -1896,6 +1896,10 @@ class CheckContext {
   // An address is inferred with its contents. Give it a cell only once
   // its layout is known, outer cells first if nothing supplied a layout.
   private fresh = new Map<AST.UnaryExpr, ResolvedType>()
+  // Agreeing is no destination: a cell that meets the others of its set only
+  // takes the type they agree on, for what the whole set meets in turn. It is
+  // laid out once, from its values as they are written.
+  private agreeing = 0
 
   // At the end of a function, a test or the module-level declarations: lays
   // out the strings that met no type, and works out the values of the
@@ -5668,20 +5672,22 @@ class CheckContext {
     // The pattern supplies a destination for the parts of a written
     // value. A stored tuple stays on the stack in its own representation.
     if (shape.kind === 'tuple') {
-      const target = this.setTarget(stmt.pattern, shape)
+      const target = this.setTarget(stmt.pattern, shape, [stmt.value])
       this.emitLiteral(stmt.value, target, '')
     }
     const checked = this.exprTypes.get(stmt.value) ?? own
     this.validatePatternBindingsExist(stmt.pattern, this.errorsReported > before ? RECOVERY : checked)
   }
 
-  private setTarget(pattern: AST.Pattern, own: ResolvedType): ResolvedType {
+  // Each variable is the destination of what is written for it. A tuple that
+  // is a value already, in a branch or a field too, keeps its own type.
+  private setTarget(pattern: AST.Pattern, own: ResolvedType, sites: (AST.Expr | undefined)[]): ResolvedType {
     if (pattern.kind === 'IdentPattern') {
       const sym = pattern.name !== '_' && this.lookup(pattern.name)
       return sym && isVariable(sym) ? sym.type : this.defaultType(own)
     }
     const t = unwrap(own)
-    if (t.kind !== 'tuple') return this.defaultType(own)
+    if (t.kind !== 'tuple' || !sites.every(site => tupleLiterals(site, this))) return this.defaultType(own)
     return tuple(t.fields.map((f, i) => {
       const named = pattern.elements.find(e => e.kind === 'named' && e.field === f.name)
       const positional = pattern.elements[i]
@@ -5690,7 +5696,7 @@ class CheckContext {
       const dest: AST.Pattern = part.kind === 'named'
         ? { kind: 'IdentPattern', name: part.binding ?? part.field, span: pattern.span }
         : part.pattern
-      return { ...f, type: this.setTarget(dest, f.type) }
+      return { ...f, type: this.setTarget(dest, f.type, sites.flatMap(site => fieldSites(site, t, f, this))) }
     }))
   }
 
@@ -7088,7 +7094,14 @@ class CheckContext {
     const sliced = shape.kind === 'slice' && refOperand !== null && (refOperand.kind === 'ArrayExpr' || refOperand.kind === 'RepeatExpr' ||
       (refOperand.kind === 'LiteralExpr' && refOperand.value.kind === 'string'))
     if (expr.kind === 'UnaryExpr' && refOperand && (shape.kind === 'pointer' || sliced)
-      && (this.fresh.delete(expr) || stringBytes(refOperand))) {
+      && (this.fresh.has(expr) || stringBytes(refOperand))) {
+      const own = this.exprTypes.get(expr)
+      if (this.agreeing && this.fresh.has(expr) && own && !shape.mutable && laysOutAs(own, shape)) {
+        this.fresh.set(expr, expected)
+        this.exprTypes.set(expr, expected)
+        return expected
+      }
+      this.fresh.delete(expr)
       const operand = refOperand
       // `&` lays out a constant cell: for a *mut T the literal is written
       // `mut` (reference 1.5).
@@ -8925,22 +8938,36 @@ class CheckContext {
     }
     const hint = floatDestination(destination)
     const [left, right] = expr.op === '&&' || expr.op === '||' ? this.inferConditions(expr, hint) : [this.inferExpr(expr.left, hint), this.inferExpr(expr.right, hint)]
-    // An address meets its peer before its contents default. Comparing
-    // addresses supplies a pointee layout, never mutability or optionality.
-    const common = COMPARISON_OPS.has(expr.op) && unwrap(left).kind === 'pointer' && unwrap(right).kind === 'pointer'
-      ? this.agree([left, right], false, [expr.left, expr.right]) : null
-    const layout = common && unwrap(this.defaultType(common))
-    const operand = (site: AST.Expr, type: ResolvedType) => {
+    // What is laid out for a comparison meets its peer before its contents
+    // default. For a pointer to one value or to an array of a known length it
+    // is laid out as a let of that type would. Otherwise its elements agree
+    // with the peer's, and it stays a pointer or a slice, as it was written.
+    const addresses = COMPARISON_OPS.has(expr.op) && wantsAddress(left) && wantsAddress(right)
+    const operand = (site: AST.Expr, type: ResolvedType, peerSite: AST.Expr, peer: ResolvedType) => {
       if (!wantsAddress(type)) return type
-      if (layout?.kind === 'pointer' && freshCells(site, this)) {
-        const target = pointer(layout.pointee)
-        this.meet(site, type, target)
-        return target
+      const cells = addresses ? freshCells(site, this) : undefined
+      const peerCells = freshCells(peerSite, this)
+      const [row, to] = [rowOf(type), unwrap(peer)]
+      const elements = to.kind === 'slice' ? to : pointeeArray(to)
+      let target: ResolvedType | null = null
+      if (cells && to.kind === 'pointer' && unwrap(type).kind === 'pointer' && !!row === !!elements && (!row || (!peerCells && rowOf(peer)))) {
+        const common = this.agree([type, peer], false, [site, peerSite])
+        const layout = common && unwrap(this.defaultType(common))
+        if (layout?.kind === 'pointer') target = pointer(layout.pointee)
+      } else if (cells && row && elements && !cells.some(stringBytes)) {
+        const parts = cells.flatMap(cell => elementSites(cell, this)).map(part => ({ type: row.element, site: part }))
+        const others = (peerCells ?? [undefined]).flatMap(cell => elementSites(cell, this)).map(part => ({ type: elements.element, site: part }))
+        const set = [...parts, ...others]
+        const common = this.placed(() => this.agree(set.map(p => p.type), 'part', set.map(p => p.site)))
+        const element = common && common !== RECOVERY && this.defaultType(common)
+        if (element) target = row.length === undefined ? slice(element) : pointer(array(element, [row.length]))
       }
-      return this.defaultOperand(site, type)
+      if (!target) return this.defaultOperand(site, type)
+      this.meet(site, type, target)
+      return target
     }
-    const leftType = operand(expr.left, left)
-    const rightType = operand(expr.right, right)
+    const leftType = operand(expr.left, left, expr.right, right)
+    const rightType = operand(expr.right, right, expr.left, left)
     // An operand refused for an integer meeting a float is that float to
     // the other operand, so a + b + c names b and c at once (#608).
     for (const [refused, other, otherType] of [[expr.left, expr.right, rightType], [expr.right, expr.left, leftType]] as const) {
@@ -9759,7 +9786,7 @@ class CheckContext {
     if (isLiteralType(from)) {
       if (isNumeric(to) && !typeAssignable(to, from)) this.coerce(expr, from, target, prefix)
     } else if (from.kind === 'tuple' && to.kind === 'tuple' && from.fields.length === to.fields.length) {
-      for (const [i, f] of from.fields.entries()) this.checkLiteralSets(expr, f.type, to.fields[i].type, prefix)
+      for (const f of from.fields) this.checkLiteralSets(expr, f.type, fieldFor(from, f, to).type, prefix)
     } else if (from.kind === 'array' && to.kind === 'array' && from.sizes?.[0] === to.sizes?.[0]) {
       this.checkLiteralSets(expr, from.element, to.element, prefix)
     }
@@ -10809,7 +10836,7 @@ class CheckContext {
         if (this.layingOut && wantsAddress(type) && this.isDataLiteralExpr(ungrouped(element))) continue
         const own = members[i]
         const said = this.errorsReported
-        this.meet(element, own, type, own.kind === 'comptime_int' ? hint : '')
+        this.joinSet(element, own, type, own.kind === 'comptime_int' ? hint : '')
         if (this.errorsReported > said) this.exprTypes.set(element, RECOVERY)
       }
       if (covering) this.mutLiterals--
@@ -10817,6 +10844,17 @@ class CheckContext {
       if (this.errorsReported > before) return array(RECOVERY, [count])
     }
     return array(type, [count])
+  }
+
+  // A member of a set meets the type they agree on. That is no destination:
+  // what it lays out can still meet what the set does.
+  private joinSet(expr: AST.Expr, own: ResolvedType, type: ResolvedType, prefix = ''): void {
+    this.agreeing++
+    try {
+      this.meet(expr, own, type, prefix)
+    } finally {
+      this.agreeing--
+    }
   }
 
   // Each member meets the agreed type where it stands. A literal supplies its
@@ -10914,7 +10952,7 @@ class CheckContext {
       if (!value) continue
       const source = unwrap(b.type)
       const ordered = layout && this.resultsInOrder && type.kind === 'tuple' && source.kind === 'tuple' && !namedLiteral(value)
-      this.meet(value, b.type, ordered ? tuple(type.fields.map((f, i) => ({ ...f, name: source.fields[i].name }))) : type)
+      this.joinSet(value, b.type, ordered ? tuple(type.fields.map((f, i) => ({ ...f, name: source.fields[i].name }))) : type)
     }
     // A branch refused for the type of the others refuses the whole.
     return this.errorsReported > before ? RECOVERY : type
@@ -10943,9 +10981,12 @@ class CheckContext {
     this.error(expr.span.start, `${prefix}${problem}: ${fix}`)
   }
 
-  // Concrete operands agree on one of their types. A literal array can lay its rows out
-  // together. Elsewhere the values have their own shapes already.
-  private agree(all: ResolvedType[], elements = false, sites: (AST.Expr | undefined)[] = [], written?: Layout): ResolvedType | null {
+  // Concrete operands agree on one of their types. What a member may still
+  // become is asked of the expressions that produce it (producers), so a
+  // literal agrees alike written directly, at the end of a branch or inside
+  // another literal. `elements` says the members are an array's elements;
+  // what is inside a literal of any other set is a 'part'.
+  private agree(all: ResolvedType[], elements: boolean | 'part' = false, sites: (AST.Expr | undefined)[] = [], written?: Layout): ResolvedType | null {
     // The empty set contributes no constraint, even on the element kind.
     const empty = (t: ResolvedType) => isLiteralType(t) && !t.values.length
     if (all.length && all.every(empty)) return all[0]
@@ -10974,51 +11015,36 @@ class CheckContext {
     const shapes = types.map(unwrap)
     // (constants of one type have their own bounds, in a literal's parts too)
     if (types.every(t => isConcreteType(t) && typeEquals(t, types[0]))) {
-      const inPlace = (site?: AST.Expr) => !!site && ['TupleExpr', 'ArrayExpr', 'RepeatExpr'].includes(ungrouped(site).kind)
+      const inPlace = (site?: AST.Expr) => !!site && producers(site, this).some(e => ['TupleExpr', 'ArrayExpr', 'RepeatExpr'].includes(e.kind))
       const bounded = unsignedLimit(types[0]) !== null || (!wantsAddress(types[0]) && sites.some(inPlace))
       if (this.placing > 0 || types[0].kind === 'named' || !bounded) return types[0]
     }
     if (written && written.kind !== 'projection' && wantsAddress(written) && shapes.every(t => wantsAddress(t) || t.kind === 'array')) return written
-    const agreeElements = (rows: ArrayRT[], sources: (i: number) => (AST.Expr | undefined)[]) => {
-      const parts = rows.flatMap((row, i) => sources(i).flatMap(elementSites).map(site => ({ type: row.element, site })))
-      return this.agree(parts.map(p => p.type), elements, parts.map(p => p.site), elementLayout(written))
+    const within = elements || 'part'
+    const agreeElements = (rows: { element: ResolvedType }[], sources: (i: number) => (AST.Expr | undefined)[]) => {
+      const parts = rows.flatMap((row, i) => sources(i).flatMap(site => elementSites(site, this)).map(site => ({ type: row.element, site })))
+      return this.agree(parts.map(p => p.type), within, parts.map(p => p.site), elementLayout(written))
     }
     if (shapes.every(t => t.kind === 'array') && shapes.every(t => isValueArray(t) && t.sizes?.[0] === shapes[0].sizes?.[0])) {
       const inner = agreeElements(shapes, i => [sites[i]])
       return inner && array(inner, shapes[0].sizes)
     }
-    if (elements) {
-      // Pointers to arrays of different lengths become slices.
-      const arrays = types.map(pointeeArray)
-      const first = arrays[0]
-      if (first && arrays.every((a): a is ArrayRT => a?.sizes?.length === 1 && typeof a.sizes[0] === 'number')
-        && arrays.some(a => a.sizes?.[0] !== first.sizes?.[0])) {
-        // Existing rows fix the layout. Fresh rows can still agree on
-        // their elements, just as rows of the same length do.
-        const rows = arrays.map((_, i) => freshCells(sites[i], this))
-        const fixed = arrays.filter((_, i) => !rows[i])
-        if (fixed.some(a => !typeEquals(a.element, fixed[0].element))) return null
-        const element = fixed[0]?.element ?? agreeElements(arrays, i => rows[i] ?? [])
-        if (!element || element === RECOVERY) return element
-        // The lengths determine the slice representation. Its elements
-        // can still meet a type from another argument before layout.
-        return slice(element, shapes.every(t => t.kind === 'pointer' && !!t.mutable))
-      }
-    }
     // Tuple literals meet field by field. A refused field contributes
     // nothing to its own column and leaves the other fields in place.
     if (shapes.every(t => t.kind === 'tuple')) {
+      const literals = sites.map(site => tupleLiterals(site, this))
+      const byName = literals.map(of => !!of?.every(namedLiteral))
       // Names drop where a struct meets a value of an unnamed tuple type of
       // its parts (#624). A tuple literal is no such value: it takes the
       // struct's fields by position.
       if (!(written?.kind === 'tuple' && written.fields.some(f => f.name))
         && shapes.some((t, i) => isConcreteType(t) && t.fields.length && t.fields.every(f => f.name === null)
-          && !(sites[i] && ungrouped(sites[i]).kind === 'TupleExpr'))) {
+          && !literals[i])) {
         for (const [i, t] of shapes.entries()) shapes[i] = { ...t, fields: t.fields.map(f => ({ ...f, name: null })) }
       }
       // A written layout or a concrete struct supplies field order.
       // Without one the names must already agree at every position.
-      const concrete = shapes.filter((t, i) => isConcreteType(t) && t.fields.some(f => f.name) && !(sites[i] && namedLiteral(sites[i])))
+      const concrete = shapes.filter((t, i) => isConcreteType(t) && t.fields.some(f => f.name) && !byName[i])
       const inline = shapes.filter(t => isConcreteType(t) && t.fields.some(f => f.name))
       const providers = concrete.length ? concrete : inline
       const struct = written?.kind === 'tuple' && written.fields.some(f => f.name) ? written : undefined
@@ -11031,19 +11057,13 @@ class CheckContext {
         const column = shapes.map((t, j) => {
           const field = t.fields[i]
           if (!fixed || !f.name) return field.name === f.name ? field : undefined
-          const byName = sites[j] && namedLiteral(sites[j])
-          const literal = sites[j] && ungrouped(sites[j])
-          if (!byName && (written?.kind === 'tuple' || literal?.kind === 'TupleExpr')) return field
-          if (byName || !isConcreteType(t)) return t.fields.find(g => g.name === f.name)
+          if (!byName[j] && (written?.kind === 'tuple' || literals[j])) return field
+          if (byName[j] || !isConcreteType(t)) return t.fields.find(g => g.name === f.name)
           return field.name === f.name ? field : undefined
         })
         if (!column.every(f => f !== undefined)) return null
-        const parts = sites.map((site, j) => {
-          const row = site && ungrouped(site)
-          const pos = shapes[j]?.fields.indexOf(column[j])
-          return row?.kind === 'TupleExpr' && row.elements[pos] ? argValue(row.elements[pos]) ?? undefined : undefined
-        })
-        const type = this.agree(column.map(f => f.type), elements, parts, fieldLayout(written, f.name, i))
+        const parts = column.flatMap((field, j) => fieldSites(sites[j], shapes[j], field, this).map(site => ({ type: field.type, site })))
+        const type = this.agree(parts.map(p => p.type), within, parts.map(p => p.site), fieldLayout(written, f.name, i))
         if (!type) return null
         fields.push({ ...f, type })
       }
@@ -11051,8 +11071,23 @@ class CheckContext {
     }
     // Fresh cells agree by their contents. Memory that exists already
     // supplies its layout to any fresh cells in the same set.
-    const cells = sites.map((site, i) => wantsAddress(types[i]) ? freshCells(site, this) : undefined)
-    if (shapes.every(t => t.kind === 'pointer') && cells.length && cells.every(Boolean)) {
+    const cells = types.map((t, i) => wantsAddress(t) ? freshCells(sites[i], this) : undefined)
+    const fresh = cells.every(Boolean)
+    // Arrays of different lengths inside a literal are slices, and rows that
+    // are slices already stay so, beside arrays that exist too. Rows that
+    // exist fix the element type.
+    const rows = shapes.map(rowOf)
+    const sliced = shapes.some(t => t.kind === 'slice')
+    const exist = shapes.filter((_, i) => !cells[i])
+    const beside = exist.length < shapes.length && exist.some(t => t.kind === 'pointer') && !exist.some(isOptional)
+    if (rows.every(row => row !== null) && (sliced ? fresh || beside : elements && rows.some(row => row.length !== rows[0].length))) {
+      const fixed = rows.filter((_, i) => !cells[i])
+      if (fixed.some(row => !typeEquals(row.element, fixed[0].element))) return null
+      const element = fixed[0]?.element ?? this.placed(() => agreeElements(rows, i => cells[i] ?? []))
+      if (!element || element === RECOVERY) return element
+      return slice(element, shapes.every(t => (t.kind === 'pointer' || t.kind === 'slice') && !!t.mutable))
+    }
+    if (fresh && shapes.every(t => t.kind === 'pointer')) {
       const parts = cells.flatMap((group, i) => (group ?? []).map(site => ({ type: shapes[i].pointee, site })))
       const common = this.placed(() => this.agree(parts.map(p => p.type), elements, parts.map(p => p.site)))
       return common && pointer(common)
@@ -11091,7 +11126,7 @@ class CheckContext {
     const bases = concrete.map((t) => plainParts(t))
     const common = this.withBounds([...concrete, ...bases].find(t => holdsAll(t) && fitsLiterals(t)), types, sites)
       ?? bases.find(holdsAll)
-    if (!common && elements && types.every(t => isNumeric(t) || isLiteralType(t))) {
+    if (!common && elements === true && types.every(t => isNumeric(t) || isLiteralType(t))) {
       this.error(sites[0]?.span.start ?? 0, `elements have different types: ${mismatch(types)}`)
       return RECOVERY
     }
@@ -11123,18 +11158,15 @@ class CheckContext {
       return bound === null ? stripMax(type) : bound > own.max ? primitive(own.name, bound) : type
     }
     if (type.kind === 'tuple' && given.kind === 'tuple') {
-      const written = site && ungrouped(site)
       const fields = type.fields.map((f, i) => {
-        const named = given.fields.findIndex(g => g.name !== null && g.name === f.name)
-        const at = named >= 0 ? named : i
-        const part = written?.kind === 'TupleExpr' ? argValue(written.elements[at]) ?? undefined : undefined
-        return given.fields[at] ? { ...f, type: this.joinBounds(f.type, given.fields[at].type, part) } : { ...f, type: plainParts(f.type) }
+        const part = given.fields.find(g => g.name !== null && g.name === f.name) ?? given.fields[i]
+        return { ...f, type: part ? fieldSites(site, given, part, this).reduce((t, value) => this.joinBounds(t, part.type, value), f.type) : plainParts(f.type) }
       })
       return tuple(fields, type.extern)
     }
     if (type.kind === 'array' && isValueArray(type)) {
       if (given.kind !== 'array') return plainParts(type)
-      return array(elementSites(site).reduce((t, part) => this.joinBounds(t, given.element, part), type.element), type.sizes)
+      return array(elementSites(site, this).reduce((t, part) => this.joinBounds(t, given.element, part), type.element), type.sizes)
     }
     return type
   }
@@ -15670,7 +15702,7 @@ function matchType(
       if (element && (u.kind !== 'array' || pattern.size !== null)) {
         const rows = fresh || (u.kind === 'array' && isValueArray(u) ? [site] : null)
         if (collect && rows) {
-          for (const item of rows.flatMap(elementSites)) matchType(pattern.element, element, typeParams, bound, expand, expanding, collect, item)
+          for (const item of rows.flatMap(row => elementSites(row, collect.flow))) matchType(pattern.element, element, typeParams, bound, expand, expanding, collect, item)
         } else matchType(pattern.element, element, typeParams, bound, expand, expanding)
       }
       return
@@ -15685,9 +15717,8 @@ function matchType(
         pattern.fields.forEach((f, i) => {
           const named = f.ident ? u.fields.find((g) => g.name === f.ident) : undefined
           const member = named ?? u.fields[i]
-          const arg = site?.kind === 'TupleExpr' && site.elements[u.fields.indexOf(member)]
-          const value = arg && argValue(arg)
-          matchType(f.type, member.type, typeParams, bound, expand, expanding, collect, value ? ungrouped(value) : undefined)
+          const values = collect ? fieldSites(site, u, member, collect.flow) : [undefined]
+          for (const value of values) matchType(f.type, member.type, typeParams, bound, expand, expanding, collect, value)
         })
       }
       return
@@ -17008,13 +17039,59 @@ function producers(site: AST.Expr, flow: FlowInfo): AST.Expr[] {
   return [e]
 }
 
-// A written row supplies the sites of its elements. A stored or empty
-// row still contributes its element type, with no expression for it.
-function elementSites(site?: AST.Expr): (AST.Expr | undefined)[] {
-  const row = site && ungrouped(site)
-  if (row?.kind === 'ArrayExpr' && row.elements.length) return row.elements.map(ungrouped)
-  if (row?.kind === 'RepeatExpr') return [ungrouped(row.value)]
-  return [undefined]
+// The literals that produce a tuple, where nothing else does
+function tupleLiterals(site: AST.Expr | undefined, flow: FlowInfo): AST.TupleExpr[] | undefined {
+  const of = site ? producers(site, flow) : []
+  return of.length && of.every(e => e.kind === 'TupleExpr') ? of : undefined
+}
+
+// The expressions that give the elements of an array, or one of the fields
+// of a tuple: those of each literal that produces it. What is produced any
+// other way, or is empty, still contributes its type, with no expression.
+function elementSites(site: AST.Expr | undefined, flow: FlowInfo): (AST.Expr | undefined)[] {
+  return partSites(site, flow, row =>
+    row.kind === 'RepeatExpr' ? [row.value] : row.kind === 'ArrayExpr' && row.elements.length ? row.elements : [undefined])
+}
+
+function fieldSites(site: AST.Expr | undefined, of: TupleRT, field: ResolvedField, flow: FlowInfo): (AST.Expr | undefined)[] {
+  return partSites(site, flow, literal => {
+    if (literal.kind !== 'TupleExpr') return [undefined]
+    const part = literal.elements.find(e => e.name !== null && e.name === field.name) ?? literal.elements[of.fields.indexOf(field)]
+    return [part && argValue(part)]
+  })
+}
+
+function partSites(site: AST.Expr | undefined, flow: FlowInfo, parts: (literal: AST.Expr) => (AST.Expr | null | undefined)[]): (AST.Expr | undefined)[] {
+  const found = site ? producers(site, flow).flatMap(parts).map(e => e ? ungrouped(e) : undefined) : []
+  return found.length ? found : [undefined]
+}
+
+// What an address of several elements leads to: the type of each, and how
+// many, where the type says it
+function rowOf(type: ResolvedType): { element: ResolvedType; length?: number } | null {
+  const t = unwrap(type)
+  if (t.kind === 'slice') return { element: t.element }
+  const row = pointeeArray(t)
+  return row?.sizes?.length === 1 && typeof row.sizes[0] === 'number' ? { element: row.element, length: row.sizes[0] } : null
+}
+
+// The field of `to` that a literal's field is given for: by its name, or by
+// its place where it has none
+function fieldFor(from: TupleRT, field: ResolvedField, to: TupleRT): ResolvedField {
+  return (field.name !== null && to.fields.find(f => f.name === field.name)) || to.fields[from.fields.indexOf(field)]
+}
+
+// Whether a literal of type `from`, with the cells it leads to, can be laid
+// out as `to`. (A refused part has its error.)
+function laysOutAs(from: ResolvedType, to: ResolvedType): boolean {
+  const [a, b] = [unwrap(from), unwrap(to)]
+  if (unresolved(a) || typeAssignable(to, from)) return true
+  const [row, rows] = [rowOf(a), rowOf(b)]
+  if (row && rows) return (rows.length === undefined || rows.length === row.length) && laysOutAs(row.element, rows.element)
+  if (a.kind === 'pointer' && b.kind === 'pointer') return laysOutAs(a.pointee, b.pointee)
+  if (a.kind === 'array' && b.kind === 'array') return isValueArray(a) && isValueArray(b) && a.sizes?.[0] === b.sizes?.[0] && laysOutAs(a.element, b.element)
+  if (a.kind === 'tuple' && b.kind === 'tuple') return a.fields.length === b.fields.length && a.fields.every(f => laysOutAs(f.type, fieldFor(a, f, b).type))
+  return false
 }
 
 // An index or a dereference under & designates storage that exists already.
@@ -17025,6 +17102,9 @@ function freshCells(site: AST.Expr | undefined, flow: FlowInfo): AST.Expr[] | un
     if (ref.kind !== 'UnaryExpr' || ref.op !== '&') return
     const operand = addressedLiteral(ref.operand)
     if (!isCellLiteral(operand) && operand.kind !== 'CallExpr') return
+    // (&[1]:[]u32 has the type written)
+    const written = ungrouped(ref.operand).kind === 'AnnotationExpr' && flow.exprTypes.get(ref.operand)
+    if (written && wantsAddress(written)) return
     cells.push(operand)
   }
   return cells.length ? cells : undefined
@@ -18139,7 +18219,7 @@ function writtenMut(expr: AST.Expr): boolean {
 
 // === Control flow and definite assignment ===
 
-type FlowInfo = Pick<TypeCheckResult, 'exhaustive' | 'constants' | 'exitingCondition' | 'traps'>
+type FlowInfo = Pick<TypeCheckResult, 'exprTypes' | 'exhaustive' | 'constants' | 'exitingCondition' | 'traps'>
 
 // null means no path continues. Otherwise keep the variables that still
 // need a value on at least one path. Union is intersection of the assigned
