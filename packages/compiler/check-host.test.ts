@@ -138,9 +138,11 @@ describe('the values --check-host checks', () => {
     expect(watOfSource('import "env" "put" func put(b: u8)\nexport func f() -> u8 { put(1)\n return 7 }', ON)).not.toMatch(/%host|%entry/)
   })
 
-  test('an imported global is not checked, as a pointer in one is not (#508)', () => {
+  test('an imported global is trusted, a pointer in one included', () => {
     const wat = watOfSource('import "env" "g" global g: u8\nexport func f() -> u8 => g', ON)
     expect(wat).not.toMatch(/%host|%entry|unreachable/)
+    const slice = watOfSource('import "env" "g" global g: []u8\nexport func f() -> u32 => g.len', ON)
+    expect(slice).not.toMatch(/%host|%entry|unreachable/)
   })
 })
 

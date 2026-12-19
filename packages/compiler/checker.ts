@@ -4,6 +4,7 @@
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType, walkExpr } from './ast'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
+import { laidOutElements, placedSizes } from './data-pack'
 import { posix } from 'path'
 import { BUILTIN_NAMES, f32Of, nanBitsAt } from './utils'
 import { numberReach, type Reach } from './reach'
@@ -537,9 +538,12 @@ export interface TypeError {
 export interface PendingLiteral {
   id: number          // AST offset (also the key for DataTarget type lookup)
   expr: AST.Expr      // The literal expression (check expr.mut for mutable flag)
-  // `data name @ address`: where it is placed, and its size in bytes
+  // Whether the literal is the one value of a cell (`&5`, `data d: *[]u8 =
+  // "ab"`), laid out as the one element of an array is, and not an array's
+  // elements: [1, 2] in a *[]u8 is the slice the cell holds
+  cell?: boolean
+  // `data name @ address`: where it is placed
   at?: number
-  size?: number
 }
 
 export interface TypeCheckResult {
@@ -1884,12 +1888,21 @@ class CheckContext {
     }
   }
 
-  addLiteral(id: number, expr: AST.Expr, serializationType: ArrayRT): void {
+  addLiteral(id: number, expr: AST.Expr, serializationType: ArrayRT, cell = false): void {
     this.types.set(typeKey(id, 'DataTarget'), serializationType)
     const at = this.literalAt.get(expr)
-    if (at !== undefined && this.pendingLiterals[at]?.expr === expr && this.pendingLiterals[at].id === id) return
+    const known = at === undefined ? undefined : this.pendingLiterals[at]
+    if (known?.expr === expr && known.id === id) {
+      known.cell = cell
+      return
+    }
     this.literalAt.set(expr, this.pendingLiterals.length)
-    this.pendingLiterals.push({ id, expr })
+    this.pendingLiterals.push({ id, expr, cell })
+  }
+
+  // The cell a literal is the value of: an array of one `type`
+  private addCell(id: number, expr: AST.Expr, type: ResolvedType): void {
+    this.addLiteral(id, expr, array(type, [1]), true)
   }
   private literalAt = new WeakMap<AST.Expr, number>()
 
@@ -2049,6 +2062,7 @@ class CheckContext {
     this.drainInstances()
     this.settleLiterals()
     this.placeInstanceLiterals()
+    this.placeEntries()
     this.settleGuesses()
     this.recordDefUses(module)
   }
@@ -3348,95 +3362,48 @@ class CheckContext {
 
   // `data name @ address` (reference 3.2): the address is a constant, the
   // entry lies in a 4 GiB memory, starts at a multiple of its alignment and
-  // overlaps no other placed entry, all in exact arithmetic.
+  // overlaps no other placed entry, all in exact arithmetic. Its size is the
+  // bytes the packer lays it out as, known once the module is checked
+  // (placeEntries).
+  private toPlace: { name: string; address: bigint; offset: number; literal: PendingLiteral; element: ResolvedType }[] = []
   private placeData(decl: AST.DataDecl): void {
     const at = decl.at as AST.Expr
     const address = this.typeNumber(at, 'data address')
     if (address === null) return
     const sym = this.currentScope.symbols.get(decl.ident)
     const id = sym?.kind === 'def' && sym.value?.kind === 'data_ptr' ? sym.value.id : null
-    const pending = id === null ? undefined : this.pendingLiterals.find((lit) => lit.id === id)
+    const literal = id === null ? undefined : this.pendingLiterals.find((lit) => lit.id === id)
     const target = id === null ? undefined : this.types.get(typeKey(id, 'DataTarget'))
-    if (!pending || !target || target.kind !== 'array') return
-    const size = this.laidOutSize(pending.expr, target)
-    if (size === null) {
-      this.error(at.span.start, `cannot place ${decl.ident}: its size is not known when the program is compiled`)
-      return
-    }
-    const limit = 1n << 32n
-    if (address === 0n) {
-      this.error(at.span.start, `cannot place ${decl.ident} at 0: address 0 is null, the none of a ?*T, and holds no data`)
-      return
-    }
-    if (address < 0n || address >= limit || address + BigInt(size) > limit) {
-      this.error(at.span.start, `cannot place ${decl.ident} at ${address}: its ${size} bytes do not fit in a 4 GiB memory`)
-      return
-    }
-    const align = alignOf(target.element)
-    if (address % BigInt(align) !== 0n) {
-      this.error(at.span.start, `cannot place ${decl.ident} at ${address}: a ${typeToString(target.element)} is aligned to ${align} bytes`)
-      return
-    }
-    const start = Number(address)
-    const end = start + size
-    const other = this.placedData.find((p) => start < p.end && p.at < end && size > 0 && p.end > p.at)
-    if (other) {
-      this.error(at.span.start, `cannot place ${decl.ident} at ${address}: it overlaps ${other.name}, at ${other.at} to ${other.end}`)
-      return
-    }
-    this.placedData.push({ at: start, end, name: decl.ident, offset: at.span.start })
-    pending.at = start
-    pending.size = size
+    if (!literal || target?.kind !== 'array') return
+    literal.at = Number(address)
+    this.toPlace.push({ name: decl.ident, address, offset: at.span.start, literal, element: target.element })
   }
 
-  // The bytes a literal laid out as `target` takes: an array of a known
-  // length, or a string or an array literal ended by a zero element
-  private laidOutSize(expr: AST.Expr, target: ArrayRT): number | null {
-    // Rows of an array of arrays lie in place, each an element
-    const element = byteSize(target.element)
-    if (element === null) return null
-    // (elements of no size are refused where the type is: nothing to place)
-    if (element === 0) return 0
-    const bare =(e: AST.Expr): AST.Expr => {
-      let el = ungrouped(e)
-      while (el.kind === 'AnnotationExpr') el = ungrouped(el.expr)
-      return el
-    }
-    const lit = bare(expr)
-    // The elements the packer writes: among scalars a string or an array
-    // is spread into its elements, and a repeat repeats what it holds
-    const spreads = unwrap(target.element).kind === 'primitive'
-    const flat = (e: AST.Expr, top: boolean): number | null => {
-      const el = bare(e)
-      // (a string given for a pointer element is laid out apart: the
-      // element is its address)
-      if (!top && !spreads) return 1
-      if (el.kind === 'LiteralExpr' && el.value.kind === 'string') {
-        return el.value.bytes.length / element
+  private placeEntries(): void {
+    if (this.toPlace.length === 0) return
+    const { calls, constants, fieldOrder, variants, payloads, cells } = this
+    const [sizes] = placedSizes([{ literals: this.pendingLiterals, types: this.types }], { calls, constants, fieldOrder, variants, payloads, cells })
+    for (const { name, address, offset, literal, element } of this.toPlace.splice(0)) {
+      const size = sizes.get(literal.id)
+      const limit = 1n << 32n
+      const align = alignOf(element)
+      if (address === 0n) {
+        this.error(offset, `cannot place ${name} at 0: address 0 is null, the none of a ?*T, and holds no data`)
+      } else if (size === undefined) {
+        // What has no layout has an error of its own
+        if (this.errors.length === 0) this.error(offset, `cannot place ${name}: its size is not known when the program is compiled`)
+      } else if (address < 0n || address >= limit || address + BigInt(size) > limit) {
+        this.error(offset, `cannot place ${name} at ${address}: its ${size} bytes do not fit in a 4 GiB memory`)
+      } else if (address % BigInt(align) !== 0n) {
+        this.error(offset, `cannot place ${name} at ${address}: a ${typeToString(element)} is aligned to ${align} bytes`)
+      } else {
+        const start = Number(address)
+        const end = start + size
+        const other = this.placedData.find((p) => start < p.end && p.at < end && size > 0 && p.end > p.at)
+        if (other) this.error(offset, `cannot place ${name} at ${address}: it overlaps ${other.name}, at ${other.at} to ${other.end}`)
+        else this.placedData.push({ at: start, end, name, offset })
       }
-      if (el.kind === 'ArrayExpr') {
-        let sum = 0
-        for (const x of el.elements) {
-          const n = flat(x, false)
-          if (n === null) return null
-          sum += n
-        }
-        return sum
-      }
-      if (el.kind === 'RepeatExpr') {
-        const times = this.evalComptimeExpr(el.count)
-        const each = flat(el.value, false)
-        return times?.kind === 'int' && each !== null ? Number(times.value) * each : null
-      }
-      return top ? null : 1
     }
-    const count = flat(lit, true)
-    const framing = target.sizes?.length === 1 ? target.sizes[0] : null
-    if (framing !== '!') {
-      const known = byteSize(target)
-      return count !== null ? count * element : known
-    }
-    return count === null ? null : (count + 1) * element
   }
 
   private collectDataValue(decl: AST.DataDecl): void {
@@ -3565,30 +3532,39 @@ class CheckContext {
     // A converted number or a negated typed def is still one cell.
     const number = expr.kind === 'UnaryExpr' && expr.op === '-' ? expr.operand : expr
     const cast = (number.kind === 'CastExpr' || number.kind === 'AnnotationExpr') && isNumberLiteral(number.expr) && isNumeric(inferredType)
-    if (expr.kind === 'LiteralExpr' || expr.kind === 'TupleExpr' || cast || this.isConstructor(expr)) {
+    const literalValue = expr.kind === 'LiteralExpr' || expr.kind === 'TupleExpr' || cast || this.isConstructor(expr)
+    // With a pointer written, any value of what it points to fills the cell,
+    // as it would an element of an array there: an array literal or the
+    // address of one for a *[]u8, `k + 1` for a *u32. (Only a literal can be
+    // written `mut`, or be the elements of an array.)
+    const fills = declaredShape?.kind === 'pointer' && unwrap(declaredShape.pointee).kind !== 'array' && !unresolved(inferredType) && (this.isDataLiteralExpr(expr) || !declaredShape.mutable)
+    if (literalValue || fills) {
       // A number written with its type (0.1:f32, or a def's value put in
       // where its name is written) is laid out as that value: the f32
       // nearest it, widened in an f64. It is the block of this data: one
       // def's value used for two is two blocks, each of its own type.
-      const laidOut = value.kind === 'AnnotationExpr' && (expr.kind === 'LiteralExpr' || cast) ? value : expr
-      const dataId = laidOut.span.start
-      if (laidOut.kind === 'LiteralExpr') {
-        (laidOut as AST.LiteralExpr).dataId = dataId
-      }
+      const laidOut = value.kind === 'AnnotationExpr' && (expr.kind === 'LiteralExpr' || cast || !literalValue) ? value : expr
       // The value is checked against what the pointer written points to,
       // as any value is (2.10): a number laid out by itself as one in an
       // array is. A *mut needs a `mut` literal.
       const reported = this.errors.length
       if (declaredShape?.kind === 'pointer') this.refuseOtherLayout(value, type, declaredType!, '')
       if (declaredType && this.errors.length === reported) this.layOut(() => this.receive(value, type))
+      // (A literal inside the value can start where it does, `"ab"[..1]`, or
+      // be a cell of its own, `mut 5` for a *mut *u32: this cell is known by
+      // its declaration then.)
+      const own = (literalValue || this.isDataLiteralExpr(expr)) && !this.cells.has(value)
+      const dataId = own ? laidOut.span.start : decl.span.start
+      if (own && laidOut.kind === 'LiteralExpr') {
+        (laidOut as AST.LiteralExpr).dataId = dataId
+      }
       // With no type written, its type is the value's default, which has to
       // hold it, as a let's does
-      else if (!declaredType && emptyArrayIn(inferredType)) this.error(value.span.start, 'cannot infer element type of empty array literal')
+      if (!declaredType && emptyArrayIn(inferredType)) this.error(value.span.start, 'cannot infer element type of empty array literal')
       else if (!declaredType) this.defaultOperand(expr, inferredType, 'any')
       if (declaredShape?.kind === 'pointer' && declaredShape.mutable && this.errors.length === reported) this.requireMutLiteral(expr, declaredType!, '')
       if (this.errors.length === reported) {
-        const arrType: ArrayRT = { kind: 'array', element: type, sizes: [1] }
-        this.addLiteral(dataId, laidOut, arrType)
+        this.addCell(dataId, laidOut, type)
         this.requireConstants(decl.ident, laidOut)
       }
       const named = declaredShape?.kind === 'pointer' ? declaredType! : pointer(type, isMut)
@@ -3872,7 +3848,7 @@ class CheckContext {
           return { expr: innerExpr, indexedType: unwrap(annotated.pointee) as ArrayRT, ptrType: declaredType ?? inferredType }
         }
         if (annotated.kind === 'slice') {
-          const litSize = this.getLiteralSize(innerExpr)
+          const litSize = this.sliceLength(innerExpr, annotated.element)
           if (typeof litSize === 'number') {
             const arrType = array(annotated.element, [litSize])
             return { expr: innerExpr, indexedType: arrType, ptrType: declaredType ?? pointer(arrType) }
@@ -3899,7 +3875,7 @@ class CheckContext {
       }
       // Handle slice type []T - array literal coerces to slice
       if (declared.kind === 'slice') {
-        const literalSize = this.getLiteralSize(expr)
+        const literalSize = this.sliceLength(expr, declared.element)
         const sizes: ArraySize[] = typeof literalSize === 'number' ? [literalSize] : ['_']
         const arrayType: ArrayRT = {
           kind: 'array',
@@ -4088,12 +4064,17 @@ class CheckContext {
     const t = unwrap(type)
     if (e.kind === 'LiteralExpr' && e.value.kind === 'string') {
       const bytes = t.kind === 'slice' ? t.element : t.kind === 'pointer' ? t.pointee : type
+      // (nor is it what a pointer to one slice or address points to: &"ab"
+      // is, for a *[]u8)
+      const holder = t.kind === 'pointer' && ['slice', 'pointer'].includes(unwrap(t.pointee).kind)
       // A string's bytes fill plain integers only: a bool is 0 or 1, an
       // enum's tag names a variant (#417, #426)
       const message = holdsBool(bytes)
         ? `${prefix}cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])`
         : holdsEnum(bytes)
           ? `${prefix}cannot use a string literal as ${typeToString(holdsEnum(bytes)!)} values — an enum's tag names a variant, and a string's bytes are any byte; write the variants as an array literal ([${variantNames(holdsEnum(bytes)!)}])`
+          : holder
+            ? `${prefix}cannot assign a string literal to ${typeToString(type)}: write & before it, for a cell that holds its ${unwrap((t as PointerRT).pointee).kind === 'slice' ? 'slice' : 'address'}`
           : t.kind !== 'slice' && notBytes(bytes)
             ? `${prefix}cannot use a string literal as ${typeToString(notBytes(bytes)!)} — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal`
             : null
@@ -4108,6 +4089,7 @@ class CheckContext {
     const arr = t.kind === 'array' ? t : pointeeArray(t)
     const inner = t.kind === 'slice' ? t.element
       : arr ? (arr.sizes && arr.sizes.length > 1 ? array(arr.element, arr.sizes.slice(1)) : arr.element)
+      : t.kind === 'pointer' ? t.pointee
       : type
     for (const elem of e.kind === 'ArrayExpr' ? e.elements : [e.value]) this.refuseStringBools(elem, inner, prefix)
   }
@@ -4128,6 +4110,7 @@ class CheckContext {
       const element = shape.kind === 'slice' ? shape.element : pointee?.kind === 'array' ? pointee : null
       if (element) this.validateDataLiteralRange(expr, unwrap(element))
     }
+    const said = this.errorsReported
     // Propagate element type into array elements
     if (expr.kind === 'ArrayExpr') {
       const innerType = shape.kind === 'slice' ? shape.element
@@ -4149,7 +4132,6 @@ class CheckContext {
         // A tuple that is a struct element is checked field by field, like
         // any struct value: its literals take their fields' types. One that
         // is a slice element is its (ptr, len), checked as any slice value.
-        const inner = unwrap(innerType).kind
         // A string among the elements of a *[N]T or a slice is its bytes
         // only where an element is a one-byte number.
         const counted = countedElement(innerType)
@@ -4161,7 +4143,7 @@ class CheckContext {
           // (x) is x: a value in parentheses is checked as that value, and
           // only a literal is laid out as one; ((1, 2)) is the tuple.
           const literal = ungrouped(elem)
-          const asValue = literal.kind === 'TupleExpr' && (inner === 'tuple' || inner === 'pointer' || inner === 'primitive' || inner === 'slice')
+          const asValue = literal.kind === 'TupleExpr'
           // A tuple is not an array, so it is no row of a table and no
           // element of a slice of arrays: ['abc', 'xyz'] for a *[2][3]u8 is
           // codepoints, where ["abc", "xyz"] is the bytes.
@@ -4179,14 +4161,6 @@ class CheckContext {
             if ((element.kind === 'pointer' || element.kind === 'slice') && element.mutable) {
               this.requireMutLiteral(literal, innerType, prefix)
             }
-            // An array is no number: [[1, 2, 3], [4, 5, 6]] for a *[3]i32
-            // is arrays, not cells to lay out flat. (A slice's literal is
-            // joined, [[1, 2], [3]] as [1, 2, 3]; a string among bytes is
-            // its bytes, which checkStringElements sees to.)
-            const scalar = shape.kind === 'pointer' && unwrap(innerType).kind === 'primitive'
-            if (scalar && (literal.kind === 'ArrayExpr' || literal.kind === 'RepeatExpr')) {
-              this.error(elem.span.start, `${prefix}cannot assign ${typeToString(this.exprTypes.get(elem) ?? RECOVERY)} to ${typeToString(innerType)}`)
-            }
             this.validateDataLiteralRange(elem, innerType)
             this.checkStringElements(elem, innerType, counted, prefix)
             this.exprTypes.set(elem, innerType)
@@ -4202,15 +4176,7 @@ class CheckContext {
         : pointee?.kind === 'array' ? this.peelArraySize(pointee)
         : null
       const element = innerType && unwrap(innerType)
-      // As among the elements of an array literal, an array is no number:
-      // [[x; 2]; 4] for a *[4]u8 is not four bytes
       const value = bareLiteral(expr.value)
-      if (shape.kind === 'pointer' && element?.kind === 'primitive' && (value.kind === 'ArrayExpr' || value.kind === 'RepeatExpr')) {
-        this.error(expr.value.span.start, `${prefix}cannot assign ${typeToString(this.exprTypes.get(expr.value) ?? RECOVERY)} to ${typeToString(innerType!)}`)
-      }
-      // A string repeated among numbers is its bytes where a number is one
-      // byte, as among an array literal's elements.
-      if (innerType && shape.kind === 'pointer' && element?.kind === 'primitive') this.checkStringElements(expr.value, innerType, innerType, prefix)
       // Its bytes are below a ranged element's bound, as an element's are
       if (innerType) this.validateDataLiteralRange(value, innerType)
       if (innerType && element && (element.kind === 'pointer' || element.kind === 'slice') && element.mutable) {
@@ -4220,13 +4186,17 @@ class CheckContext {
     // (a framed array written without its *, which is held as its pointer,
     // is laid out as one)
     const framedShape = shape.kind === 'array' && shape.sizes?.length === 1 && shape.sizes[0] === '!'
-    if (shape.kind === 'pointer' || shape.kind === 'slice' || framedShape) this.checkLiteralCount(expr, expected, prefix)
-    // The literals among the elements of a slice of slices, or of an array
-    // of pointers to arrays, are laid out apart, at compile time: codegen
-    // fills in an element that is known only at run time, but not what is
-    // inside one of them. Rows of an array of arrays lie in place.
-    // So are they among the elements of rows in place, at any depth.
+    if (this.errorsReported === said && (shape.kind === 'pointer' || shape.kind === 'slice' || framedShape)) this.checkLiteralCount(expr, expected, prefix)
     const framings = arrType.sizes?.filter(s => s === '!').length ?? 0
+    if (framings <= 1 && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr')) this.requireLaidOutParts(expr, arrType.element, expected, prefix)
+  }
+
+  // The literals among the elements of a slice of slices, or of an array
+  // of pointers to arrays, are laid out apart, at compile time: codegen
+  // fills in an element that is known only at run time, but not what is
+  // inside one of them. Rows of an array of arrays lie in place.
+  // So are they among the elements of rows in place, at any depth.
+  private requireLaidOutParts(expr: AST.Expr, element: ResolvedType, expected: ResolvedType, prefix: string): void {
     const bare = (e: AST.Expr): AST.Expr => {
       let inner = ungrouped(e)
       while (inner.kind === 'AnnotationExpr') inner = ungrouped(inner.expr)
@@ -4261,7 +4231,7 @@ class CheckContext {
       const copied = again && holdsCell(of)
       const apart = of.kind === 'slice' || (of.kind === 'pointer' && unwrap(of.pointee).kind === 'array')
       if (!apart && !copied) return
-      const runtime = (x: AST.Expr) => this.literalLeaves(x).some(leaf => !this.evalComptimeExpr(leaf))
+      const runtime = (x: AST.Expr) => this.literalLeaves(x).some(leaf => !this.evalComptimeExpr(leaf) && !this.storedValue(leaf))
       // The `mut` literals in a value, which are cells
       const cells = (x: AST.Expr, found: AST.Expr[] = []): AST.Expr[] => {
         const b = bare(x)
@@ -4280,7 +4250,7 @@ class CheckContext {
         }
       }
     }
-    if (framings <= 1 && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr')) walk(expr, arrType.element, false)
+    walk(expr, element, false)
   }
 
   // How many `mut` literals the one being checked is inside. A `mut` literal
@@ -5613,7 +5583,12 @@ class CheckContext {
       // range it has up to its own first assignment.
       const declared = stmt.type ? field : plainParts(field)
       const bounds = this.letBounds.get(stmt) ?? new Map<string, bigint>()
-      const add = (key: string, max: bigint) => bounds.set(key, max)
+      // (a part of an array literal has its own range where that is less
+      // than the one its elements agreed on)
+      const add = (key: string, max: bigint) => {
+        const known = bounds.get(key)
+        if (known === undefined || max < known) bounds.set(key, max)
+      }
       if (stmt.value && stmt.pattern.kind === 'IdentPattern') this.valueRanges(declared, stmt.value, name, add)
       else partRanges(declared, field, name, add)
       if (bounds.size > 0) this.letBounds.set(stmt, bounds)
@@ -5640,6 +5615,7 @@ class CheckContext {
         if (part) this.valueRanges(d.fields[at >= 0 ? at : i].type, part, `${key}.${at >= 0 ? at : i}`, add)
       }
     } else if (e.kind === 'ArrayExpr' && d.kind === 'array' && isValueArray(d)) {
+      partRanges(declared, this.exprTypes.get(value) ?? declared, key, add)
       for (const [i, part] of e.elements.entries()) this.valueRanges(d.element, part, `${key}[${i}]`, add)
     } else partRanges(declared, this.exprTypes.get(value) ?? declared, key, add)
   }
@@ -6496,10 +6472,9 @@ class CheckContext {
     const id = literal.expr.span.start
     const type = unwrap(literal.ptrType)
     if (type.kind === 'slice') {
-      const size = byteSize(type.element)
-      const bytes = size ? this.laidOutSize(literal.expr, array(type.element, ['_'])) : null
-      if (!size || bytes === null) return null
-      this.types.set(typeKey(id, 'DataTarget'), array(type.element, [bytes / size]))
+      const length = this.sliceLength(literal.expr, type.element)
+      if (!byteSize(type.element) || length === 'inferred') return null
+      this.types.set(typeKey(id, 'DataTarget'), array(type.element, [length]))
     }
     return { kind: 'def', type: literal.ptrType, value: { kind: 'data_ptr', id } }
   }
@@ -7084,14 +7059,7 @@ class CheckContext {
     const shape = unwrap(expected)
     if (expr.kind === 'CoalesceExpr') this.coalesceTargets.set(expr, expected)
     // What is given a type is in no place that takes one from it
-    const placing = this.placing
-    this.placing = 0
-    let inferred: ResolvedType
-    try {
-      inferred = this.inferExpr(expr, shape)
-    } finally {
-      this.placing = placing
-    }
+    const inferred = this.placed(() => this.inferExpr(expr, shape), false)
     // Before a literal takes the variable's plain type, check whether it
     // would also fit the annotation we might suggest.
     if (written) written.type = inferred
@@ -7158,7 +7126,9 @@ class CheckContext {
         } finally {
           this.layingOut--
         }
-        this.exprTypes.set(expr, result)
+        // (The `&` is its operand, converted as that is: the slice of an
+        // `&"ab":*[2]u8` given for one)
+        this.exprTypes.set(expr, this.coercions.get(expr.operand) ?? result)
         return result
       }
       // (A slice is laid out above: what is left is a pointer.)
@@ -7169,7 +7139,12 @@ class CheckContext {
       if (operand.kind !== 'TupleExpr' && operand.kind !== 'CallExpr') {
         (operand as AST.LiteralExpr | AST.ArrayExpr | AST.RepeatExpr).dataId = operand.span.start
       }
-      this.addLiteral(operand.span.start, ungrouped(expr.operand), { kind: 'array', element: cell, sizes: [1] })
+      this.requireLaidOutParts(oneElement(operand), cell, expected, prefix)
+      // (A number's written type says how it is laid out. The elements of a
+      // string or an array are known without one, and that literal may be
+      // laid out already, as the type written: it is this cell instead.)
+      const elements = string || operand.kind === 'ArrayExpr' || operand.kind === 'RepeatExpr'
+      this.addCell(operand.span.start, elements ? operand : ungrouped(expr.operand), cell)
       const result = pointer(cell, !!shape.mutable)
       this.exprTypes.set(expr, result)
       return result
@@ -7190,7 +7165,10 @@ class CheckContext {
     // second cell for the same literal: `mut (1, 2)` for a *mut *mut T is
     // a tuple given for a *mut T, refused. A part of it is a literal of its
     // own: `mut (mut 5, 3)` lays out two cells.)
-    if (cellKind && shape.kind === 'pointer' && writtenMut(cellLiteral) && !this.filling.has(cellLiteral)) {
+    // (`mut none` for a ?*T is the none it takes, not a cell of one: the value
+    // of the cell that `data a: *mut ?*T` declares.)
+    const taken = isOptional(shape) && cellLiteral.kind === 'LiteralExpr' && cellLiteral.value.kind === 'none'
+    if (cellKind && !taken && shape.kind === 'pointer' && writtenMut(cellLiteral) && !this.filling.has(cellLiteral)) {
       const cell = (shape as PointerRT).pointee
       this.refuseOtherLayout(expr, cell, expected, errorContext ? `${errorContext}: ` : '')
       const said = this.errorsReported
@@ -7201,7 +7179,7 @@ class CheckContext {
         this.filling.delete(cellLiteral)
       }
       if (cellLiteral.kind === 'LiteralExpr') (cellLiteral as AST.LiteralExpr).dataId = cellLiteral.span.start
-      if (this.errorsReported === said) this.addLiteral(cellLiteral.span.start, cellLiteral, { kind: 'array', element: cell, sizes: [1] })
+      if (this.errorsReported === said) this.addCell(cellLiteral.span.start, cellLiteral, cell)
       const result = pointer(cell, true)
       // A look takes it back with the literal it registered (see untraced).
       if (!this.cells.has(expr)) this.cellLog.push(expr)
@@ -7289,7 +7267,7 @@ class CheckContext {
        shape.kind === 'slice' ||
        isFramedArray)
     ) {
-      const litSize = this.getLiteralSize(expr)
+      const litSize = shape.kind === 'slice' ? this.sliceLength(expr, shape.element) : null
       const arrType: ArrayRT = shape.kind === 'slice'
         ? array(shape.element, [typeof litSize === 'number' ? litSize : 0])
         : shape.kind === 'array'
@@ -7373,14 +7351,20 @@ class CheckContext {
     while (expr.kind === 'AnnotationExpr' || expr.kind === 'GroupExpr') expr = expr.expr
     const t = unwrap(type)
     if (expr.kind === 'LiteralExpr' && expr.value.kind === 'string') {
+      const at = expr.span.start
+      const refused = () => this.errors.some((x) => x.offset === at && x.message.includes('a string literal '))
+      // Nor is a string what a pointer to one value points to
+      if (t.kind === 'pointer' && !pointeeArray(t)) {
+        if (!unresolved(t) && !refused()) this.error(at, `${prefix}cannot assign ${typeToString(this.exprTypes.get(value) ?? RECOVERY)} to ${typeToString(type)}`)
+        return
+      }
       const element = t.kind === 'slice' ? t.element : counted
       // (a struct of one byte is no byte: the packer spreads strings only
       // among numbers)
       const e1 = element && unwrap(element)
       if (!e1 || (e1.kind === 'primitive' && byteSize(e1) === 1)) return
       // (one error for a string: what refuseStringBools said of it stands)
-      const at = expr.span.start
-      if (this.errors.some((x) => x.offset === at && x.message.includes('cannot use a string literal as '))) return
+      if (refused()) return
       const elements = typeToString(element)
       const what = t.kind === 'slice'
         ? `cannot assign a string literal to ${typeToString(type)}`
@@ -7405,24 +7389,28 @@ class CheckContext {
       if (among) this.meet(value, this.exprTypes.get(value) ?? RECOVERY, type)
       return
     }
+    // An array is one element, where an element is an array, a slice or a
+    // pointer to several: no number, struct or variant, nor what a pointer to
+    // one of them points to. [[1, 2], [3]] is no three u8s.
     const pointee = pointeeArray(t)
-    const inner = t.kind === 'slice' ? t.element
-      : pointee ? this.peelArraySize(pointee)
-      : t.kind === 'array' ? this.peelArraySize(t)
-      : type
-    // Behind a pointer a string among numbers is their bytes, as in an
-    // array literal: in a repeat too (["ab"; 2] for a *[!]u16 is refused).
+    if (!pointee && t.kind !== 'slice' && t.kind !== 'array') {
+      if (!unresolved(t)) this.error(value.span.start, `${prefix}cannot assign ${typeToString(this.exprTypes.get(value) ?? RECOVERY)} to ${typeToString(type)}`)
+      return
+    }
+    const inner = t.kind === 'slice' ? t.element : this.peelArraySize(pointee ?? (t as ArrayRT))
     // A row in place counts its own elements.
-    const innerCounted = t.kind === 'slice' ? countedElement(inner)
-      : t.kind === 'pointer' ? (pointee ? countedElement(inner) : null)
-      : t.kind === 'array' ? countedElement(inner) ?? counted
-      : counted
-    // Only where the literal is laid out as elements is `inner` their type.
-    // Among numbers an array is spread into them: what it holds meets the
-    // element type as an element does ([[1, x], 3] for a []i64 widens x).
-    const elements = inner !== type || t.kind === 'primitive'
+    const innerCounted = countedElement(inner) ?? (t.kind === 'array' ? counted : null)
+    // (An array laid out apart has elements of the type written on it.)
+    if (value !== expr && hasAnnotation(value) && (t.kind === 'slice' || t.kind === 'pointer')) {
+      const own = unwrap(this.exprTypes.get(value) ?? RECOVERY)
+      const written = own.kind === 'slice' ? own.element : own.kind === 'array' ? this.peelArraySize(own) : pointeeArray(own) ? this.peelArraySize(pointeeArray(own)!) : null
+      if (written && !unresolved(written) && typeToString(unwrap(plainParts(written, true))) !== typeToString(unwrap(plainParts(inner, true)))) {
+        this.error(value.span.start, `${prefix}cannot assign ${typeToString(own)} to ${typeToString(type)}`)
+        return
+      }
+    }
     for (const elem of expr.kind === 'ArrayExpr' ? expr.elements : [expr.value]) {
-      this.checkStringElements(elem, inner, innerCounted, prefix, elements)
+      this.checkStringElements(elem, inner, innerCounted, prefix, true)
     }
   }
 
@@ -7456,8 +7444,8 @@ class CheckContext {
     // string's bytes as elements, so they make whole elements: "abc" is no
     // u16s.
     const width = array && !fixed ? byteSize(array.element) : null
-    if (string !== null && width && width > 1 && string % width !== 0) {
-      this.error(e.span.start, `${prefix}cannot assign a string of ${string} byte${string === 1 ? '' : 's'} to ${typeToString(type)}: it is no whole number of ${typeToString(array!.element)} elements`)
+    if (array && string !== null && width && string % width !== 0) {
+      this.error(e.span.start, `${prefix}cannot assign a string of ${string} byte${string === 1 ? '' : 's'} to ${typeToString(type)}: it is no whole number of ${typeToString(array.element)} elements`)
       return
     }
     if (array && fixed && string !== null) {
@@ -7471,18 +7459,7 @@ class CheckContext {
     if (array && fixed) {
       // Among the bytes of a *[N]u8 a string is its bytes, so it counts as
       // that many elements (2.5): ["ab", "c"] is three.
-      const element = unwrap(array.element)
-      const bytes = fixed.length === 1 && element.kind === 'primitive' && byteSize(element) === 1
-      const length = (el: AST.Expr): number => {
-        let lit = ungrouped(el)
-        while (lit.kind === 'AnnotationExpr') lit = ungrouped(lit.expr)
-        return bytes && lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length : 1
-      }
-      const count = e.kind === 'ArrayExpr' ? e.elements.reduce((sum, el) => sum + length(el), 0)
-        : e.kind === 'RepeatExpr' ? this.evalComptimeExpr(e.count) : null
-      // A repeat of a string lays out its bytes each time: ["ab"; 2] is four
-      const times = typeof count === 'number' ? count : count?.kind === 'int' ? Number(count.value) : null
-      const n = times !== null && e.kind === 'RepeatExpr' ? times * length(e.value) : times
+      const n = laidOutElements(e, row as ResolvedType, (repeat) => this.repeatTimes(repeat))
       if (n !== null && n !== fixed[0]) {
         this.error(e.span.start, `${prefix}cannot assign ${n} element${n === 1 ? '' : 's'} to ${typeToString(type)}`)
         return
@@ -7495,7 +7472,20 @@ class CheckContext {
     const rows = r?.kind === 'array' ? r.sizes?.every((s) => typeof s === 'number') || (r.sizes?.length === 1 && r.sizes[0] === '!')
       : (r?.kind === 'pointer' && unwrap(r.pointee).kind === 'array') || r?.kind === 'slice'
     if (!r || !rows) return
-    for (const element of e.kind === 'ArrayExpr' ? e.elements : [e.value]) this.checkLiteralCount(element, r, prefix)
+    // (A type written on a string or an array changes nothing of what it is:
+    // "ab":*[2]u8 is no row of a [][2]u32.)
+    for (const element of e.kind === 'ArrayExpr' ? e.elements : [e.value]) this.checkLiteralCount(bareLiteral(element), r, prefix)
+  }
+
+  // The length of a slice of a literal: the elements laid out
+  private sliceLength(expr: AST.Expr, element: ResolvedType): number | 'inferred' {
+    if (bareLiteral(expr).kind === 'LiteralExpr') return this.getLiteralSize(expr)
+    return laidOutElements(expr, element, (repeat) => this.repeatTimes(repeat)) ?? 'inferred'
+  }
+
+  private repeatTimes(repeat: AST.RepeatExpr): number | null {
+    const count = this.getLiteralSize(repeat)
+    return count === 'inferred' ? null : count
   }
 
   peelArraySize(t: ArrayRT): ResolvedType {
@@ -10558,7 +10548,8 @@ class CheckContext {
   // An index is an offset in 32-bit memory: an integer no wider than that.
   // A range's bounds are the same.
   private inferIndexValue(index: AST.Expr, what = 'an index'): ResolvedType {
-    const type = this.inferExpr(index)
+    // (it is no part of the value of what is indexed)
+    const type = this.placed(() => this.inferExpr(index), false)
     const t = unwrap(type)
     if (t.kind === 'comptime_int') {
       this.defaultOperand(index, type, '32 bits')
@@ -10797,14 +10788,25 @@ class CheckContext {
     // The value and the fallback keep the larger of their bounds, as
     // branches do: the fallback is given for the type without its ranges.
     const given = plainParts(elemType)
-    const fallback: PartWrite = { key: '', text: '', type: null }
-    if (target && constOf(elemType, target)) this.checkExpr(expr.fallback, target)
+    const fallback = expr.fallback
+    const join = () => {
+      const said = this.errorsReported
+      if (fallback.kind === 'CoalesceExpr') this.coalesceTargets.set(fallback, given)
+      const type = this.placed(() => this.inferExpr(fallback, unwrap(given)), false)
+      const joined = this.placed(() => this.joinBounds(elemType, type, fallback), false)
+      // A named struct says what its parts' ranges are, and the value is one
+      // where the fallback is in them. Where it isn't, they join as the
+      // struct it names, as branches do.
+      this.receive(fallback, joined !== elemType && !holdsBrand(elemType) ? plainParts(joined, true) : given)
+      // (A refused fallback gives no bound: it has its error)
+      if (this.errorsReported === said) elemType = joined
+    }
+    if (target && constOf(elemType, target)) this.checkExpr(fallback, target)
     // A look (the type of an argument that decides a type parameter) knows
     // nothing yet of what the whole is given for: what is wrong with the
     // fallback is for the check of it that follows to say.
-    else if (!target && this.looking > 0) this.attempt(expr.fallback, () => this.checkExpr(expr.fallback, given, undefined, fallback))
-    else this.checkExpr(expr.fallback, given, undefined, fallback)
-    if (given !== elemType && fallback.type) elemType = this.joinBounds(elemType, fallback.type, expr.fallback)
+    else if (!target && this.looking > 0) this.attempt(fallback, join)
+    else join()
 
     // Record element type for codegen
     this.types.set(typeKey(expr.span.start, 'CoalesceBinding'), elemType)
@@ -11046,8 +11048,14 @@ class CheckContext {
       sites = sites.filter((_, i) => !empty(all[i]))
       all = all.filter(t => !empty(t))
     }
-    const types = all.filter(t => !unresolved(t))
-    if (types.length !== all.length) sites = sites.filter((_, i) => !unresolved(all[i]))
+    // Nor does a refused value, also one inside a literal whose other parts
+    // gave it their type: `&(n + 0)` in the row `[&(n + 0), &2]`.
+    const refused = (i: number) => {
+      const site = sites[i]
+      return unresolved(all[i]) || (!!site && !isNoneLiteral(site) && this.exprTypes.get(site) === RECOVERY)
+    }
+    const types = all.filter((_, i) => !refused(i))
+    if (types.length !== all.length) sites = sites.filter((_, i) => !refused(i))
     if (!types.length) return RECOVERY
     if (types.length < all.length && types.every(onlyConstants)) {
       const shape = refusedShape(types)
@@ -11074,7 +11082,7 @@ class CheckContext {
     if (!undecided && types.every(t => isConcreteType(t) && typeEquals(t, types[0]))) {
       const inPlace = (site?: AST.Expr) => !!site && producers(site, this).some(e => ['TupleExpr', 'ArrayExpr', 'RepeatExpr'].includes(e.kind))
       const bounded = unsignedLimit(types[0]) !== null || (!wantsAddress(types[0]) && sites.some(inPlace))
-      if (this.placing > 0 || types[0].kind === 'named' || !bounded) return types[0]
+      if (this.placing || types[0].kind === 'named' || !bounded) return types[0]
     }
     if (written && written.kind !== 'projection' && wantsAddress(written) && shapes.every(t => wantsAddress(t) || t.kind === 'array')) return written
     const within = elements || 'part'
@@ -11196,7 +11204,7 @@ class CheckContext {
   private withBounds(type: ResolvedType | undefined, members: ResolvedType[], sites: (AST.Expr | undefined)[]): ResolvedType | undefined {
     const plain = type && unwrap(type)
     const width = plain && unsignedLimit(plain)
-    if (!width || this.placing > 0 || plain.kind !== 'primitive') return type
+    if (!width || this.placing || plain.kind !== 'primitive') return type
     let most = 0n
     for (const [i, member] of members.entries()) {
       const bound = this.boundOf(member, sites[i])
@@ -11212,19 +11220,21 @@ class CheckContext {
     const own = unwrap(type)
     const given = unwrap(other)
     if (own.kind === 'primitive' && own.max !== undefined) {
-      const bound = this.boundOf(other, site)
-      return bound === null ? stripMax(type) : bound > own.max ? primitive(own.name, bound) : type
+      const joined = this.withBounds(stripMax(type), [type, other], [undefined, site]) as ResolvedType
+      return typeEquals(joined, type) ? type : joined
     }
-    if (type.kind === 'tuple' && given.kind === 'tuple') {
-      const fields = type.fields.map((f, i) => {
+    // (a named type whose parts all keep their ranges is still that type)
+    if (own.kind === 'tuple' && given.kind === 'tuple') {
+      const fields = own.fields.map((f, i) => {
         const part = given.fields.find(g => g.name !== null && g.name === f.name) ?? given.fields[i]
         return { ...f, type: part ? fieldSites(site, given, part, this).reduce((t, value) => this.joinBounds(t, part.type, value), f.type) : plainParts(f.type) }
       })
-      return tuple(fields, type.extern)
+      return fields.every((f, i) => f.type === own.fields[i].type) ? type : tuple(fields, own.extern)
     }
-    if (type.kind === 'array' && isValueArray(type)) {
+    if (own.kind === 'array' && isValueArray(own)) {
       if (given.kind !== 'array') return plainParts(type)
-      return array(elementSites(site, this).reduce((t, part) => this.joinBounds(t, given.element, part), type.element), type.sizes)
+      const element = elementSites(site, this).reduce((t, part) => this.joinBounds(t, given.element, part), own.element)
+      return element === own.element ? type : array(element, own.sizes)
     }
     return type
   }
@@ -11246,13 +11256,16 @@ class CheckContext {
   // laid out with no type given, is of the type its values have, not of one
   // only these values are in: [0:u32, 1] in a data is two u32s to write. An
   // operator computes in that type as well.
-  private placing = 0
-  private placed<T>(infer: () => T): T {
-    this.placing++
+  // Only its value is so: an index in it, or what is given a type of its own,
+  // is in no such place.
+  private placing = false
+  private placed<T>(infer: () => T, placing = true): T {
+    const outer = this.placing
+    this.placing = placing
     try {
       return infer()
     } finally {
-      this.placing--
+      this.placing = outer
     }
   }
 
@@ -16862,6 +16875,11 @@ function evaluate(op: string, a: ComptimeValue | null, b?: ComptimeValue | null,
   }
 }
 
+// The array literal of one value, as a cell of it is laid out
+export function oneElement(value: AST.Expr): AST.ArrayExpr {
+  return { kind: 'ArrayExpr', elements: [value], span: value.span }
+}
+
 // Whether a value is known only once the module is laid out
 export function isAddress(value: StoredValue): value is AddressValue {
   return value.kind === 'data_ptr' || value.kind === 'laid'
@@ -17228,6 +17246,8 @@ function freshCells(site: AST.Expr | undefined, flow: FlowInfo): AST.Expr[] | un
   if (!site) return
   const cells: AST.Expr[] = []
   for (const ref of producers(site, flow)) {
+    // A refused value is no storage: it has its error
+    if (flow.exprTypes.get(ref) === RECOVERY) continue
     if (ref.kind !== 'UnaryExpr' || ref.op !== '&') return
     const operand = addressedLiteral(ref.operand)
     if (!isCellLiteral(operand) && operand.kind !== 'CallExpr') return
