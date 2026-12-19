@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The `.len` of a fixed array in memory, `b.items.len` or `p.*.len`, is one constant, where it loaded every element and dropped it. A type with a huge array in it, `[4294967295]u8`, no longer runs the compiler out of memory (#681).
+- **Breaking:** a length, a range bound, the count of a repeat and an argument of a generic type are computed on whole numbers also where a part has a type, as the reference says: `[sizeof(u32) - 9]u8` is refused as negative, where it was 4294967291 long, `[(200:u8) + 100]u8` is a `[300]u8`, where it was a `[44]u8`, and `u32#(n + 1)` with `n` 4294967295 is the whole `u32` in a function as it was in a generic type. One that divides by zero or shifts by a negative count says so, also the count of a repeat. Cast to wrap: `[((200:u8) + 100) as u8]u8` (#682).
+- **Breaking:** a value parameter of a generic type has its type in the type's body, as a function's has: with `comptime n: u8`, `[~n]u8` is 255 less `n` long, where it was negative (#682).
 - `encantis wasm --source-map` writes a source map next to the module, so that Chrome DevTools shows, steps through and breaks in the `.ents` source, and a trap's stack trace names its line. The code is the same with it and without it, also with `-O` and `--release`; the module gets its functions' names and the map's address after its code (#676).
 - **Breaking:** `encantis` refuses a flag it doesn't have, and suggests the nearest: `--source-maps` is `there is no flag --source-maps: did you mean --source-map?`. Such a flag was ignored, and the build was not the one asked for (#676).
 - A file `encantis` can't write is one line that says why, where it was a stack trace (#676).
