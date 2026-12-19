@@ -312,3 +312,32 @@ func tick() { }
     expect(written).toBeGreaterThan(20)
   })
 })
+
+describe('a constant that is no value of a type parameter (#570)', () => {
+  const uses = ['let s: T = «»', 'let s = x + «»', 'let s = min(x, «»)', 'let s = x  s += «»', 'let s = if c { x } else { «» }', 'let s = x * («»)', 'let s = id(T, «»)']
+  const program = (type: string, use: string) => `def three = 3\nfunc id(comptime T: type, v: T) -> T => v\nfunc f(comptime T: ${type}, x: T, c: bool) -> T {\n  ${use}\n  return s\n}\nfunc g(a: f32, b: f64) -> f64 => f(a, true) + f(b, true)`
+
+  test('an integer at a float is written as the float it is', () => {
+    for (const use of uses) {
+      for (const [constant, float] of [['0', '0.0'], ['1', '1.0'], ['-7', '-7.0'], ['0x10', '16.0'], ['three', '3.0'], ['300', '300.0'], ['7 * 2', '14.0']]) {
+        const source = program('float', use.replace('«»', constant))
+        const said = messages(source)
+        expect({ source, said }).toEqual({ source, said: [expect.stringMatching(/integer literal at the type parameter T: write -?[\d.]+$/)] })
+        const write = said[0].split('write ')[1]
+        const fixed = program('float', use.replace('«»', write))
+        expect({ source, write, said: messages(fixed) }).toEqual({ source, write: float, said: [] })
+      }
+    }
+  })
+
+  test('a float is shown as it is written, with a class that it is a value of', () => {
+    for (const use of uses.slice(0, 1)) {
+      for (const [constant, sure] of [['0.0', true], ['0.50', true], ['-2.5', true], ['1.0e2', true], ['1.0e300', false]] as const) {
+        const source = program('ord', use.replace('«»', constant))
+        const [said] = messages(source)
+        expect(said).toBe(`${constant} is not a value of the type parameter T: ord, which may be no number${sure ? ': declare comptime T: float' : ''}`)
+        expect(messages(program('float', use.replace('«»', constant))).length === 0).toBe(sure)
+      }
+    }
+  })
+})

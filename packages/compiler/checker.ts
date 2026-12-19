@@ -40,6 +40,7 @@ import {
   named,
   named as typeNamed,
   forwardRef,
+  floatText,
   typeToString,
   typeEquals,
   canonicalKey,
@@ -8504,7 +8505,7 @@ class CheckContext {
       }
     } else if (isLiteralType(other)) {
       if (!typeAssignable(paramSide, otherSide)) {
-        this.error(otherExpr.span.start, constantNotOfParam(other, param))
+        this.error(otherExpr.span.start, this.constantNotOfParam(otherExpr, other, param))
         return comparison ? result : RECOVERY
       } else {
         this.coerce(otherExpr, otherSide, paramSide)
@@ -9133,6 +9134,36 @@ class CheckContext {
     return typeAssignable(expected, primitive(from.name, value.value + 1n))
   }
 
+  // What an integer constant is told where a float is wanted
+  private integerLiteralAt(expr: AST.Expr, from: LiteralType, expected: ResolvedType): string {
+    // A division of integers gives another value than the same division
+    // of floats, so the message names both: the integer quotient, and the
+    // literals written as floats for the float one. With a `%`, which
+    // floats don't take, only the value is suggested.
+    const text = this.source?.slice(expr.span.start, expr.span.end) ?? ''
+    const asFloats = /^[\d\s+\-*/()]+$/.test(text) && text.includes('/') ? text.replace(/\d+/g, '$&.0') : undefined
+    const value = from.values.length === 1 ? `${from.values[0]}.0` : 'float literals'
+    const suggestion = asFloats ? `${value}, or ${asFloats} to divide as floats` : value
+    return `integer literal at ${expected.kind === 'param' ? 'the type parameter ' : ''}${typeToString(expected)}: write ${suggestion}`
+  }
+
+  // What a constant is told where it is no value of some type a type
+  // parameter may be: the first such type. A number is shown as it is
+  // written, or as it would be.
+  private constantNotOfParam(expr: AST.Expr, constant: LiteralType, param: ParamRT): string {
+    const numbers = classNumbers(param.class)
+    if (param.class === 'float' && constant.kind === 'comptime_int') return this.integerLiteralAt(expr, constant, param)
+    const text = ungrouped(expr).kind === 'LiteralExpr' ? this.textOf(ungrouped(expr)) : null
+    const shown = text && /^-?\d[\w.+-]*$/.test(text) ? text : constant.kind === 'comptime_float' ? constant.values.map(floatText).join('|') : constant.values.join('|')
+    if (!numbers) {
+      const needed = constant.kind === 'comptime_int' ? 'int' : 'float'
+      const fits = classNumbers(needed)?.every((n) => typeAssignable(n, constant))
+      return `${shown} is not a value of the type parameter ${param.name}${param.class ? `: ${param.class}` : ''}, which may be no number${fits ? `: declare comptime ${param.name}: ${needed}` : ''}`
+    }
+    const outside = numbers.find((n) => !typeAssignable(n, constant))
+    return `${shown} is not a value of every type ${param.name}: ${param.class} may be${outside ? `, such as ${typeToString(outside)}` : ''}`
+  }
+
   private shiftHint(expr: AST.Expr, from: ResolvedType, to: ResolvedType): string | null {
     // A shift of two constants is still a constant. Only a run-time
     // count makes the untyped left operand take its default type.
@@ -9185,7 +9216,7 @@ class CheckContext {
     }
     // A constant for a type parameter is a value of each type it may be
     if (to.kind === 'param' && (from.kind === 'comptime_int' || from.kind === 'comptime_float') && !typeAssignable(expected, from)) {
-      this.error(expr.span.start, `${prefix}${constantNotOfParam(from, to)}`)
+      this.error(expr.span.start, `${prefix}${this.constantNotOfParam(expr, from, to)}`)
       return
     }
     if (isInteger(from) && isFloat(to)) {
@@ -9193,15 +9224,7 @@ class CheckContext {
       return
     }
     if (from.kind === 'comptime_int' && isFloat(to)) {
-      // A division of integers gives another value than the same division
-      // of floats, so the message names both: the integer quotient, and the
-      // literals written as floats for the float one. With a `%`, which
-      // floats don't take, only the value is suggested.
-      const text = this.source?.slice(expr.span.start, expr.span.end) ?? ''
-      const asFloats = /^[\d\s+\-*/()]+$/.test(text) && text.includes('/') ? text.replace(/\d+/g, '$&.0') : undefined
-      const value = from.values.length === 1 ? `${from.values[0]}.0` : 'float literals'
-      const suggestion = asFloats ? `${value}, or ${asFloats} to divide as floats` : value
-      this.error(expr.span.start, `${prefix}integer literal at ${typeToString(expected)}: write ${suggestion}`)
+      this.error(expr.span.start, `${prefix}${this.integerLiteralAt(expr, from, expected)}`)
       return
     }
     if (!typeAssignable(expected, fitting) && !this.constantFits(expr, from, expected)) {
@@ -11189,6 +11212,15 @@ class CheckContext {
     return null
   }
 
+  // The type parameter to write for one declared otherwise: its own name,
+  // in upper case, and class. Nothing where that name is another's.
+  private typeParamHint(param: AST.Field, params: readonly AST.Field[]): string {
+    const written = param.ident as string
+    const name = /^[A-Z]/.test(written) ? written : written.replace(/(^|_+)([a-z0-9])/g, (_, __, c: string) => c.toUpperCase())
+    if (params.some((p) => p !== param && p.ident === name) || this.isTypeName(name) || this.variantNames.has(name)) return ''
+    return `: write 'comptime ${name}: ${declaredClass(param) ?? 'type'}'`
+  }
+
   // What a generic is checked for where it is declared. The rest of it waits
   // for an instance, where its types are known.
   private checkGenericDecl(decl: AST.FuncDecl): boolean {
@@ -11225,9 +11257,9 @@ class CheckContext {
           this.warn(at, `'${p.ident}' replaces the builtin ${p.ident} in the body of '${decl.ident}'`)
         }
       } else if (!p.comptime) {
-        reject(at, `a parameter of type 'type' must be comptime: write 'comptime T: type'`)
+        reject(at, `a parameter of type 'type' must be comptime${this.typeParamHint(p, params)}`)
       } else if (!/^[A-Z]/.test(p.ident)) {
-        reject(at, `a type parameter's name starts with an upper-case letter: write 'comptime T: type'`)
+        reject(at, `a type parameter's name starts with an upper-case letter${this.typeParamHint(p, params)}`)
       } else if (joinedProblem(p)) {
         reject(p.type.span.start, joinedProblem(p) as string)
       } else if (typeParams.has(p.ident)) {
@@ -14279,6 +14311,7 @@ const NUMBERS_ERRORS = [
   /^range bound /,
   /^shift count -?\d/,
   / is not a value of every type /,
+  /integer literal at the type parameter /,
   / is out of the range of /,
   /^(?:argument \d+: |receiver: )?(?:cannot assign |no function .* accepts ).*(?:\[[^\]*!]|#)/,
   /^a range of \d+ /,
@@ -14460,16 +14493,6 @@ function classNeeded(what: string, param: ParamRT, needed: ClassRequirement): st
   const both = including([param.class, needed])
   const fix = both ? `declare comptime ${param.name}: ${both}` : `no type is both ${param.class} and ${needed}`
   return `${what} needs ${param.name} to be ${needed}${is}: ${fix}`
-}
-
-// What a constant is told where it is no value of some type a type
-// parameter may be: the first such type
-function constantNotOfParam(constant: LiteralType, param: ParamRT): string {
-  const numbers = classNumbers(param.class)
-  const shown = constant.values.join('|')
-  if (!numbers) return `${shown} is not a value of the type parameter ${param.name}${param.class ? `: ${param.class}` : ''}, which may be no number: declare comptime ${param.name}: ${constant.kind === 'comptime_int' ? 'int' : 'float'}`
-  const outside = numbers.find((n) => !typeAssignable(n, constant))
-  return `${shown} is not a value of every type ${param.name}: ${param.class} may be${outside ? `, such as ${typeToString(outside)}` : ''}`
 }
 
 // The class a type parameter declares, null for `type`
@@ -15468,7 +15491,7 @@ function literalText(grouped: AST.Expr): string | null {
   if (expr.kind !== 'LiteralExpr') return null
   if (expr.value.kind === 'int') return expr.value.value.toString()
   if (expr.value.kind === 'float') {
-    return Number.isInteger(expr.value.value) ? expr.value.value.toFixed(1) : String(expr.value.value)
+    return floatText(expr.value.value)
   }
   return null
 }

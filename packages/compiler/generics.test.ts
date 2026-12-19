@@ -1113,6 +1113,10 @@ describe('declaring a generic function', () => {
       'func f(T: type, a: T) -> u32 => 0',
       "a parameter of type 'type' must be comptime: write 'comptime T: type'",
     ],
+    // Its own name and class (#570)
+    ['a second type parameter without comptime', 'func f(comptime T: int, U: ord, a: T) -> u32 => 0', "a parameter of type 'type' must be comptime: write 'comptime U: ord'"],
+    ['a lower-case type parameter of two words', 'func f(comptime T: int, comptime key_type: int) -> u32 => 0', "a type parameter's name starts with an upper-case letter: write 'comptime KeyType: int'"],
+    ['a lower-case type parameter of a name taken', 'func f(comptime T: int, comptime t: type) -> u32 => 0', "a type parameter's name starts with an upper-case letter"],
     ['an unnamed parameter', 'func f(comptime T: type, u32) -> u32 => 0', "a generic function's parameters need names"],
     ['no name', 'func (comptime T: type, a: T) -> T => a', 'a generic function needs a name'],
     [
