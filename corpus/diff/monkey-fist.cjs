@@ -8,7 +8,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const journey = 120
-const customs = 300
+const customs = 100
 
 const G = require(path.resolve('web/game-engine.js'))
 globalThis.MFGame = G

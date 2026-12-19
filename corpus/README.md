@@ -29,8 +29,8 @@ Each game is pinned at two commits: `previous`, the source written for the previ
 
 | Game | Its own tests | Compared with the shipped build |
 |---|---|---|
-| Conquest | the engine's tests, and the games of `parity_cases.json` against the committed results | 28 games the computer plays, with each board also given to the other exports, and 2,000 random maps |
-| Monkey Fist | `encantis/tests`, the Node tests of the web game that use the core, the committed Journey and custom levels, and that the module uses no wasm feature Safari 15 lacks | the 120 Journey levels and 300 random ones, each played twice |
+| Conquest | the engine's tests, and the games of `parity_cases.json` against the committed results | 14 games the computer plays, with each board also given to the other exports, and 2,000 random maps |
+| Monkey Fist | `encantis/tests`, the Node tests of the web game that use the core, the committed Journey and custom levels, and that the module uses no wasm feature Safari 15 lacks | the 120 Journey levels and 100 random ones, each played twice |
 | Shattered Skies | the terrain, town, bridge, captain, match log, balance and storm tests | 1,000 rounds of each module on random input: numbers, vertices and colors |
 
 Left out, as they need more than bun, node and wabt, or too long for CI:

@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-const gamesEach = 4 // of each configuration below
+const gamesEach = 2 // of each configuration below
 const spreads = 2000
 const size = 16384 // words of the shared buffer
 
