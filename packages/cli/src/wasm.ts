@@ -87,11 +87,12 @@ export async function optimizeByPlan(
 
 // What a plan makes of a module given as text, whose instructions have
 // places (`;;@ file:line:column`): the module, with a source map of them, and
-// the name each of its own functions had in the text.
+// the name each function it imports and each of its own had in the text.
 export interface Traced {
   wasm: Uint8Array
   length: number
   map: string
+  imports: string[]
   functions: string[]
 }
 
@@ -102,7 +103,8 @@ export async function traceWasm(text: string, plan: Plan): Promise<Traced> {
   return runPlan(binaryen, module, plan, (from) => {
     const { binary, sourceMap } = from.emitBinary('map')
     const all = Array.from({ length: from.getNumFunctions() }, (_, i) => binaryen.getFunctionInfo(from.getFunctionByIndex(i)))
-    return { wasm: binary, length: binary.length, map: sourceMap ?? '', functions: all.filter((f) => !f.base).map((f) => f.name) }
+    const names = (imported: boolean) => all.filter((f) => !!f.base === imported).map((f) => f.name)
+    return { wasm: binary, length: binary.length, map: sourceMap ?? '', imports: names(true), functions: names(false) }
   })
 }
 
@@ -250,6 +252,6 @@ function dispose(module: BinaryenModule): void {
   } catch {}
 }
 
-function messageOf(e: unknown): string {
+export function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }

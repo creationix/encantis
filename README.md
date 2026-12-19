@@ -95,7 +95,7 @@ Chrome DevTools then shows, steps through and breaks in the `.ents` source:
 
 If only `game.wasm` is there, check that **Enable JavaScript source maps** is on in DevTools' settings, and reload the page with DevTools open.
 
-The code is the same, byte for byte, with the flag and without it, also with `-O` and `--release`: what you debug is what you ship. The module only gets two sections after its code, its functions' names and the address of the map. An optimized build jumps around more, since binaryen moves and joins code, so step through an unoptimized one. Variables show as wasm locals, without their names and types, as a source map holds only lines.
+The code is the same, byte for byte, with the flag and without it, also with `-O` and `--release`: what you debug is what you ship. The module only gets two sections after its code, its functions' names and the address of the map; `--size` gives its size without them, and with them as `mapped`. If a map can't be made or written, the build warns and writes the module without one. An optimized build jumps around more, since binaryen moves and joins code, so step through an unoptimized one. Variables show as wasm locals, without their names and types, as a source map holds only lines.
 
 ## Size-focused builds
 

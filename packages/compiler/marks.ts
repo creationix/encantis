@@ -112,6 +112,13 @@ const SPACE = /(?:[\t-\r ]|;;[^\n]*)+/y
 // What in a function is no instruction: its declarations and an if's arms
 const NOT_CODE = new Set(['param', 'result', 'local', 'type', 'then', 'else'])
 
+// What holds instructions, after a name of its own where it has one
+const HOLDS_CODE = new Set(['func', 'then', 'else', 'block', 'loop'])
+
+// An instruction written without parentheses: `drop`, `i32.add`, and not
+// what one is given, such as `offset=4` or `nan`
+const BARE = /^(?:[a-z]\w*\.[\w.]+|drop|nop|return|select|unreachable)$/
+
 // The functions of a module's WAT, each with its instructions in the order
 // wasm has them: folded, an instruction comes after its operands, and an
 // if, a block or a loop before what is in it. `else` and `end` are left out.
@@ -119,7 +126,7 @@ const NOT_CODE = new Set(['param', 'result', 'local', 'type', 'then', 'else'])
 export function watFunctions(wat: string, splice: string): WatFunction[] {
   const functions: WatFunction[] = []
   let current: { marks: { parent: number; own: number[] }[]; name: string; texts: { text: string; node: number }[] } | null = null
-  const open: { head: string; text: string; code: boolean; node: number; placed: boolean }[] = []
+  const open: { head: string; text: string; code: boolean; node: number; placed: boolean; bare?: { text: string } }[] = []
   const place = (item: (typeof open)[number]) => {
     if (!item.code || item.placed || !current) return
     item.placed = true
@@ -179,7 +186,12 @@ export function watFunctions(wat: string, splice: string): WatFunction[] {
       }
     } else {
       if (top.head === 'func' && current && !current.name) current.name = token.replace(/^\$/, '')
-      top.text += ` ${token}`
+      if (current && HOLDS_CODE.has(top.head) && (top.bare || BARE.test(token))) {
+        // An instruction with no parentheses, or what the last one is given
+        place(top)
+        if (BARE.test(token)) top.bare = current.texts[current.texts.push({ text: token, node: top.node }) - 1]
+        else if (top.bare) top.bare.text += ` ${token}`
+      } else top.text += ` ${token}`
     }
   }
   return functions

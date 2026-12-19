@@ -13,11 +13,12 @@ import { LineMap } from '@encantis/compiler/position'
 import { inCommentOrQuote } from '@encantis/compiler/comments'
 import { wholeName } from '@encantis/compiler/scan'
 import { createTestHost } from '@encantis/compiler/test-host'
+import { unlink } from 'node:fs/promises'
 import { basename, join, relative, resolve } from 'node:path'
 import wabt from 'wabt'
 import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
-import { BINARYEN_VERSION, brotliSize, gzipSize, OptimizeError, type OptimizeMode, optimizeByPlan, type Plan, watToWasm } from './wasm'
-import { type Mapped, SourceMapError, withSourceMap } from './sourcemap'
+import { BINARYEN_VERSION, brotliSize, gzipSize, messageOf, OptimizeError, type OptimizeMode, optimizeByPlan, type Plan, watToWasm } from './wasm'
+import { type Mapped, withSourceMap } from './sourcemap'
 
 type WabtModule = ReturnType<Awaited<ReturnType<typeof wabt>>['parseWat']>
 
@@ -257,9 +258,19 @@ if (!inputFile) {
 }
 
 // Helper to write output
+// Writes a file the user asked for, or says why not and ends
+async function write(path: string, content: string | Uint8Array) {
+  try {
+    await Bun.write(path, content)
+  } catch (e) {
+    console.error(`Error: couldn't write ${path}: ${messageOf(e)}`)
+    process.exit(1)
+  }
+}
+
 async function output(content: string) {
   if (outputFile) {
-    await Bun.write(outputFile, content)
+    await write(outputFile, content)
   } else {
     console.log(content)
   }
@@ -454,23 +465,35 @@ switch (command) {
 
       // --size without -o only measures: it writes nothing
       const outPath = outputFile ?? (sizeReport ? null : inputFile.replace(/\.ents$/, '.wasm'))
+      let mapped: Mapped | null = null
       if (outPath && sourceMap) {
-        let mapped: Mapped
+        // The module is the build without a map, so it is written also where
+        // no map can be, without the map's address
+        const mapPath = `${outPath}.map`
+        const report = 'Please report this, with the program if you can: https://github.com/creationix/encantis/issues'
         try {
           mapped = await withSourceMap({ modules: load.modules, checked: check.results, entry: entryPath, checkHost, wat, unoptimized, wasm: buffer, plan }, outPath)
+          if (mapped.partial.length > 0) console.error(`Warning: the source map leaves out code of ${mapped.partial.join(', ')}, which couldn't be matched with its source. ${report}`)
         } catch (e) {
-          if (!(e instanceof SourceMapError)) throw e
-          console.error(`Error: no source map could be made: ${e.message}. Nothing written; without --source-map the module builds as always`)
-          process.exit(1)
+          console.error(`Warning: no source map could be made, and the module is written without one: ${messageOf(e)}. ${report}`)
         }
-        if (mapped.partial.length > 0) console.error(`Warning: the source map leaves out part of ${mapped.partial.join(', ')}`)
-        await Bun.write(`${outPath}.map`, mapped.map)
-        await Bun.write(outPath, mapped.wasm)
-        console.error(`Wrote ${mapped.wasm.length} bytes to ${outPath} (${mapped.added} of them function names and the map's address), and its source map to ${outPath}.map`)
+        await write(outPath, mapped?.wasm ?? buffer)
+        if (mapped) {
+          try {
+            await Bun.write(mapPath, mapped.map)
+          } catch (e) {
+            console.error(`Warning: couldn't write the source map, and the module is written without one: ${messageOf(e)}`)
+            mapped = null
+            await write(outPath, buffer)
+          }
+        }
+        // (an older build's map is not this module's)
+        if (!mapped) await unlink(mapPath).catch(() => {})
       } else if (outPath) {
-        await Bun.write(outPath, buffer)
-        console.error(`Wrote ${buffer.length} bytes to ${outPath}`)
+        await write(outPath, buffer)
       }
+      if (mapped) console.error(`Wrote ${mapped.wasm.length} bytes to ${outPath} (${mapped.wasm.length - buffer.length} of them function names and the map's address), and its source map to ${outPath}.map`)
+      else if (outPath) console.error(`Wrote ${buffer.length} bytes to ${outPath}`)
 
       if (sizeReport) {
         const sizes = {
@@ -478,6 +501,8 @@ switch (command) {
           optimized: optimized ? buffer.length : null,
           gzip: gzipSize(buffer),
           brotli: brotliSize(buffer),
+          // What is written, where it is more than was measured
+          ...(mapped && { mapped: mapped.wasm.length }),
         }
         if (jsonOutput) {
           console.log(JSON.stringify({ file: outPath ?? undefined, ...sizes }))
@@ -486,6 +511,7 @@ switch (command) {
           if (sizes.optimized !== null) console.log(`optimized    ${sizes.optimized}  ${change(sizes.unoptimized, sizes.optimized)}`)
           console.log(`gzip         ${sizes.gzip}`)
           console.log(`brotli       ${sizes.brotli}`)
+          if (mapped) console.log(`mapped       ${mapped.wasm.length}  written, with function names and the map's address; the sizes above are without them`)
         }
       }
     } else {
@@ -858,7 +884,7 @@ switch (command) {
       }
       const formatted = formatEncantis(await f.text())
       if (outputFile === '-') process.stdout.write(formatted)
-      else await Bun.write(outputFile, formatted)
+      else await write(outputFile, formatted)
       break
     }
 
@@ -876,7 +902,7 @@ switch (command) {
         if (checkOnly) {
           console.log(`needs formatting: ${file}`)
         } else {
-          await Bun.write(file, formatted)
+          await write(file, formatted)
           console.log(`formatted: ${file}`)
         }
       }
