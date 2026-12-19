@@ -975,7 +975,7 @@ The builtins are wasm instructions with function syntax ([10.](../docs/encantis.
 | `sqrt` `floor` `ceil` `trunc` `nearest` | `f32.sqrt` ... `f64.nearest` |
 | `copysign(x, y)` | `f32.copysign` `f64.copysign` |
 | `abs(x)` | float: `f32.abs` `f64.abs`; signed: `(select x (0 - x) (x >= 0))`; unsigned: nothing, `x` itself |
-| `min` `max` | float: `f32.min` `f64.max` ...; integer: `select` on `lt_s`/`lt_u` or `gt_s`/`gt_u` |
+| `min` `max` | float: `f32.min` `f64.max` ...; integer: `select` on `lt_s`/`lt_u` or `gt_s`/`gt_u`, or less for an unsigned value with 1 and for `min(x, 0)` of a signed one |
 | `clz` `ctz` `popcnt` | `i32.clz` ... `i64.popcnt`, in the width of the register; a 64-bit count is wrapped to the `i32` its `u8` lives in |
 | `mul_hi(a, b)` | a call of `$__mul_hi`, which the compiler adds |
 | `sizeof(T)` | an `i32.const` |

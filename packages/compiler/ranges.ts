@@ -64,9 +64,15 @@ export function strideOf(held: ResolvedType): number | null {
   return element && (array.sizes ?? []).slice(1).reduce<number>((n, size) => n * (typeof size === 'number' ? size : 1), element)
 }
 
-// The address of an element
+// The address of an element. A known index is a known number of bytes on, and
+// an add of them, not the `offset=` of a load: the address wraps at 32 bits,
+// where a load at an offset past them traps.
 export function elementAt<W>(w: Words<W>, ptr: W, index: W, stride: number): W {
-  return w.add(ptr, stride === 1 ? index : w.mul(index, w.num(BigInt(stride))))
+  const at = w.known(index)
+  if (at === null) return w.add(ptr, stride === 1 ? index : w.mul(index, w.num(BigInt(stride))))
+  const bytes = at * BigInt(stride)
+  const start = w.known(ptr)
+  return start !== null ? w.num(start + bytes) : bytes === 0n ? ptr : w.add(ptr, w.num(bytes))
 }
 
 // How many elements of `to` bytes a view of `count` of `from` bytes has

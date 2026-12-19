@@ -132,14 +132,14 @@ export func two(a: i32) -> i32 => apply(a, inc)
 (func $big_u32 (param $a i32) (param $b i32) (result i32)
   (call $larger<u32> (local.get $a) (local.get $b)))
 (func $first<3> (param $a i32) (result f32)
-  (f32.load (i32.add (local.get $a) (i32.mul (i32.const 2) (i32.const 4)))))
+  (f32.load (i32.add (local.get $a) (i32.const 8))))
 (func $last (result f32)
   (call $first<3> (i32.const 8)))
 (func $apply<i32|inc> (param $a i32) (result i32)
   (call $inc (local.get $a)))
 ```
 
-`a[n - 1]` in `$first<3>` is an index of 2, known to be in the array: no check. An unoptimized build leaves the `i32.mul` of two constants; a release build folds it.
+`a[n - 1]` in `$first<3>` is an index of 2, known to be in the array: no check, and its 8 bytes are one constant.
 
 Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
 
