@@ -55,6 +55,8 @@
   - `&[x, 1]` for a `**[2]u8` with `x` known only at run time, as `&[[x, 1]]` was for a `*[1]*[2]u8`.
 - **Breaking:** two forms whose data was right are refused too, as the same values were elsewhere (#677): an array with the type of other elements written on it, in a repeat (`[[1, 2]:[]u8; 2]` for a `[][]u32`, as `[[1, 2]:[]u8]` was; drop the type), and a slice of data that may be none, alone in an array among pointers (`[[ds[..2]]]` for a `[]*[]u8`, as `[ds[..2]]` was for a `[][]u8`).
 - A refused value says nothing more where it meets others: `[[&(n + 0), &2], [&(3:i64), &4]]` has the one error of its first `&`, and no `cannot assign i64 to i32` (#669).
+- **Breaking:** a `global`, a `data` or a literal laid out (`&[…]`) with no type written is of the plain type, with no range, as a `let` and an inferred type argument are: `let p = &[x & 15, 3]` is a `*[2]u32`, and was a `*[2]u32#16`. To keep the range, write the type: `let p: *[2]u32#16 = &[x & 15, 3]`. An index into one that its value's range would have proven says so, with the type to write (#678).
+- An index refused for a range that may pass the end says that `??`, or `if let` on the element's address where it is written, works there too (#678).
 - Values that join keep the larger of their bounds in more forms: in an index inside a literal laid out (`&[t16[max(k, 9)], 1]`), in each element of an array a `let` starts with (after `let a = [x & 15, b]`, `a[1]` is a `u32#256`), and in a named struct and its fallback (`rs[y] ?? (a: x, n: 1)`, where `a` of the struct is a `u32#16`) (#654).
 
 ## 0.8.1

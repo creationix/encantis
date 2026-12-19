@@ -97,7 +97,7 @@ describe('every join keeps the larger of its bounds (#649)', () => {
     for (const index of ['if c { 8 } else { j & 7 }', 'max(j & 3, 8)', '[j & 3, 8][0]']) expect({ index, errors: at(index).length }).toEqual({ index, errors: 1 })
   })
 
-  test('a place that takes its type from its value takes no bound of a join', async () => {
+  test('a place that takes its type from its value keeps no bound of a join', async () => {
     // A variable is plain, with the range until it is assigned
     await valid(body('let v = if c { j & 15 } else { 255 }\n  v = j'))
     await valid(body('let v = [5:u32, 6]\n  v[0] = j\n  v = [j, j]'))
@@ -108,6 +108,36 @@ describe('every join keeps the larger of its bounds (#649)', () => {
     await valid(body('v[0] = j\n  g(v)', 'data v = mut [0:u32, max(5:u32, 6:u32)]\nfunc g(p: [*]u32) {}\n'))
     await valid(body('v[0][1] = j', 'data v = mut [[0:u32, 1], [2, 3]]\n'))
     await valid(body('let v = &[if c { j & 15 } else { 255 }, 1]\n  g(v)', 'func g(p: [*]u32) {}\n'))
+  })
+
+  test('nor any other range: it is of the plain type, whatever gave the value one (#678)', async () => {
+    const before = 'type R = (a: u32#16, n: u8)\ndata t16 = [0:u8; 16]\ndata q16 = mut [3:u32#16; 16]\ndata d = [3:u32#4, 1]\ndata s = (n: 3:u32#4, k: 1)\nglobal g = 3:u32#4\nglobal h = [3:u32#4, 1]\n'
+    const write = 'func write(p: *mut [2]u32) {}\nfunc read(p: *[2]u32) {}\n'
+    // Every join gives the same type, and one place is as good as another
+    for (const value of ['j & 15', 'q16[j] ?? 255', 'if c { j & 15 } else { 255 }', 'max(j & 15, 255)', '3:u32#4', 'r']) {
+      await valid(body(`let v = &[${value}, 3]\n  v = &[j, j]\n  read(v)`, before + write))
+    }
+    await valid(body('g = j\n  h[1] = j\n  h = [j, j]\n  m[0] = j\n  write(m)', `${before}${write}data m = mut [3:u32#4, 1]\n`))
+    // A type written keeps the range, that of a named struct's field too
+    await valid(body('let v: *[2]u32#16 = &[j & 15, 3]\n  let s1 = &R(j & 15, 1)\n  let x = t16[v[0]] + t16[s1.a]', before))
+    // An index into one that its value's range would have proven says so
+    const refused = (index: string, hint: string, statement = '') => {
+      const said = `runtime index on *[16]u8 requires 'if let' or '??' (no optional type for u8)`
+      expect({ index, errors: errorsOf(body(`${statement}let x = t16[${index}]`, before)) }).toEqual({ index, errors: [said + hint] })
+    }
+    const write1 = (name: string, type: string) => `: '${name}' has the plain type of its value; to keep the range, write its type, ${name}: ${type}`
+    refused('v[0]', write1('v', '*[2]u32#16'), 'let v = &[j & 15, 3]\n  ')
+    refused('v[k & 1]', write1('v', '*[2]u32#16'), 'let v = &[j & 15, 3]\n  ')
+    refused('v.n', write1('v', '*(n: u32#4, k: i32)'), 'let v = &(n: j & 3, k: 1)\n  ')
+    refused('d[0]', write1('d', '*[2]u32#4'))
+    refused('s.n', write1('s', '*(n: u32#4, k: i32)'))
+    refused('g', write1('g', 'u32#4'))
+    refused('h[0]', write1('h', '[2]u32#4'))
+    // (the value's range wouldn't have proven this one)
+    refused('v[0]', '', 'let v = &[j & 31, 3]\n  ')
+    // What it says to write is accepted
+    const written = 'data d: *[2]u32#4 = [3, 1]\ndata s: *(n: u32#4, k: i32) = (n: 3, k: 1)\nglobal g: u32#4 = 3\nglobal h: [2]u32#4 = [3, 1]\ndata t16 = [0:u8; 16]\n'
+    await valid(body('let v: *(n: u32#4, k: i32) = &(n: j & 3, k: 1)\n  let x = t16[v.n] + t16[d[0]] + t16[s.n] + t16[g] + t16[h[0]]', written))
   })
 
   test('an inferred type argument is plain', () => {
