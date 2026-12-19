@@ -49,6 +49,8 @@ The examples of [`docs/encantis.md`](../docs/encantis.md) that stand between a `
 
 The site's guide (`learn/*.md`) and devlog (`devlog/*.md`) are read the same way: each page that has examples is one `compile` region from its title to its end, so a code block on the site is a program that compiles and whose tests pass.
 
+The regions of the agents' guide ([`docs/agent-guide.md`](../docs/agent-guide.md)) are read the same way.
+
 A spec file here can mark a compile region the same way (`generics.md` is one from top to bottom); its blocks outside a region are run as usual, without compiling.
 
 A marker is a comment, which shows nowhere when it is wrong. So the runner fails on a comment that starts with `spec` and is not one of `<!-- spec:begin -->`, `<!-- spec:begin compile -->` and `<!-- spec:end -->`, and on a begin or an end without its partner.
