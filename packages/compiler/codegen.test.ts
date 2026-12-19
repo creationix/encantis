@@ -12,7 +12,7 @@ import {
   blockWork,
 } from './codegen'
 import { primitive, comptimeInt, comptimeFloat, tuple, field, VOID } from './types'
-import { runTestsOfSource, watOfSource } from './test-utils'
+import { runTestsOfSource, watOfSource, wasmOfSource } from './test-utils'
 
 // === Test Helpers ===
 
@@ -3891,11 +3891,63 @@ describe('builtin codegen', () => {
     })
   })
 
+  // #644: x itself is the test of an unsigned x below 1, and the sign of a
+  // signed one is all that min and max with 0 need
+  describe('min and max with 0 or 1', () => {
+    test('are shorter than a comparison and a select', () => {
+      const x = '(local.get $x)'
+      expect(body('func f(x: u32) -> u32 => max(x, 1)')).toBe(`(select ${x} (i32.const 1) ${x})`)
+      expect(body('func f(x: u64) -> u64 => max(1, x)')).toBe(`(select (i64.const 1) ${x} (i64.eqz ${x}))`)
+      expect(body('func f(x: u8) -> u8 => min(x, 1)')).toBe(`(i32.eqz (i32.eqz ${x}))`)
+      expect(body('func f(x: u64) -> u64 => min(x, 1)')).toBe(`(i64.extend_i32_u (i32.eqz (i64.eqz ${x})))`)
+      expect(body('func f(x: i32) -> i32 => min(0, x)')).toBe(`(i32.and ${x} (i32.shr_s ${x} (i32.const 31)))`)
+      expect(body('func f(x: i64) -> i64 => min(x, 0)')).toBe(`(i64.and ${x} (i64.shr_s ${x} (i64.const 63)))`)
+      expect(body('func f(x: i16) -> i16 => max(x, 0)')).toBe(`(i32.mul ${x} (i32.gt_s ${x} (i32.const 0)))`)
+      // A signed x with 1 has none
+      expect(body('func f(x: i32) -> i32 => max(x, 1)')).toBe(`(select ${x} (i32.const 1) (i32.gt_s ${x} (i32.const 1)))`)
+    })
+
+    test('give what the comparison does', async () => {
+      const types = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64']
+      const calls = ['min(x, 0)', 'max(x, 0)', 'min(x, 1)', 'max(1, x)', 'min(id(x), 0)', 'max(id(x), 0)', 'min(1, id(x))', 'max(id(x), 1)']
+      const source = types.map((t) => `func id_${t}(x: ${t}) -> ${t} => x\n${calls.map((c, i) => `export func ${t}_${i}(x: ${t}) -> ${t} => ${c.replace('id', `id_${t}`)}`).join('\n')}`).join('\n')
+      const { instance } = await WebAssembly.instantiate(await wasmOfSource(source))
+      for (const t of types) {
+        const bits = Number(t.slice(1))
+        const signed = t[0] === 'i'
+        const wrap = signed ? BigInt.asIntN : BigInt.asUintN
+        const values: bigint[] = []
+        if (bits <= 16) for (let n = 0; n < 1 << bits; n++) values.push(wrap(bits, BigInt(n)))
+        else {
+          for (let k = 0; k <= bits; k++) for (const d of [-2n, -1n, 0n, 1n, 2n]) for (const s of [1n, -1n]) values.push(wrap(bits, s * (1n << BigInt(k)) + d))
+          let seed = 88172645463325252n
+          for (let k = 0; k < 2000; k++) {
+            seed = BigInt.asUintN(64, seed ^ (seed << 13n))
+            seed ^= seed >> 7n
+            seed = BigInt.asUintN(64, seed ^ (seed << 17n))
+            values.push(wrap(bits, seed >> BigInt(k % bits)))
+          }
+        }
+        const wrong: string[] = []
+        for (const [i, c] of calls.entries()) {
+          const f = instance.exports[`${t}_${i}`] as (x: number | bigint) => number | bigint
+          const bound = c.includes('1') ? 1n : 0n
+          for (const x of values) {
+            const got = wrap(bits, BigInt(f(bits === 64 ? x : Number(x))))
+            const want = c.startsWith('min') === (x < bound) ? x : bound
+            if (got !== want) wrong.push(`${c} of ${x}: ${t} is ${got}`)
+          }
+        }
+        expect(wrong).toEqual([])
+      }
+    })
+  })
+
   describe('operand and result types', () => {
     test('a literal is typed by the other operand, in either position', () => {
       expect(body('func f(x: f64) -> f64 => max(1.0, x)')).toBe('(f64.max (f64.const 1) (local.get $x))')
       expect(body('func f(x: f32) -> f32 => copysign(1.0, x)')).toBe('(f32.copysign (f32.const 1) (local.get $x))')
-      expect(body('func f(x: i64) -> i64 => max(0, x)')).toBe('(select (i64.const 0) (local.get $x) (i64.gt_s (i64.const 0) (local.get $x)))')
+      expect(body('func f(x: i64) -> i64 => max(0, x)')).toBe('(i64.mul (local.get $x) (i64.extend_i32_u (i64.gt_s (local.get $x) (i64.const 0))))')
       expect(body('func f() -> f64 => sqrt(2.0)')).toBe('(f64.sqrt (f64.const 2))')
     })
 

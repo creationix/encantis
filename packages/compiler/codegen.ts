@@ -1985,6 +1985,25 @@ function useTwice(wat: string, widened: string, scratch: string, between: string
   return [`(local.tee $${scratch} ${widened})`, `(local.get $${scratch})`]
 }
 
+// min or max of an integer and 0 or 1, where an instruction says it in fewer
+// bytes than a select on a comparison does; null where none does. An unsigned
+// x is below 1 only where it is 0, so x itself is the test, and min(x, 1) is
+// whether x is not 0. A signed x is kept or made 0: by its sign bit, spread
+// over every bit, for min(x, 0), and by x > 0, which is 1 or 0, for max(x, 0).
+function boundedByBit(name: 'min' | 'max', type: ResolvedType, a: { raw: string; wat: string }, b: { raw: string; wat: string }, scratch: (i: number) => string): string | null {
+  const wt = typeToWasmSingle(type)
+  const bound = `(${wt}.const ${isSigned(type) ? 0 : 1})`
+  const at = b.wat === bound ? 0 : a.wat === bound ? 1 : null
+  if (at === null) return null
+  const { raw, wat } = at === 0 ? a : b
+  const asResult = (bit: string) => (wt === 'i64' ? `(i64.extend_i32_u ${bit})` : bit)
+  if (!isSigned(type) && name === 'min') return asResult(`(i32.eqz (${wt}.eqz ${wat}))`)
+  const [x, again] = useTwice(raw, wat, scratch(at), '')
+  if (!isSigned(type)) return wt === 'i32' ? `(select ${x} ${bound} ${again})` : `(select ${bound} ${x} (i64.eqz ${again}))`
+  if (name === 'min') return `(${wt}.and ${x} (${wt}.shr_s ${again} (${wt}.const ${wt === 'i64' ? 63 : 31})))`
+  return `(${wt}.mul ${x} ${asResult(`(${wt}.gt_s ${again} ${bound})`)})`
+}
+
 // Handle builtin functions
 // Returns null if not a builtin
 function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): string | null {
@@ -2025,6 +2044,8 @@ function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): st
       const sign = isSigned(type) ? 's' : 'u'
       const nWide = wideIntParts(type)
       if (nWide > 1) return wideCall(nWide, `${name as 'min' | 'max'}_u`, a.wat, b.wat)
+      const shorter = boundedByBit(name, type, a, b, (i) => builtinScratchLocal(name, i, expr))
+      if (shorter) return shorter
       // select takes both values and the comparison takes them again: a b (a < b).
       // b runs between the two uses of a; nothing runs between the two of b.
       const [a1, a2] = useTwice(a.raw, a.wat, builtinScratchLocal(name, 0, expr), b.wat)

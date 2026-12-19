@@ -14992,12 +14992,14 @@ A call with another number of operands is an error that says how many it takes (
 | `nearest(x)` | `f32`/`f64` | same | Round to the nearest integer, a half to the even one | `f32.nearest`/`f64.nearest` |
 | `copysign(x, y)` | `f32`/`f64` | same | `x` with the sign of `y` | `f32.copysign`/`f64.copysign` |
 | `abs(x)` | any integer or float | same | Absolute value | float: `f32.abs`/`f64.abs`; signed integer: a `select` of `x` and `0 - x`; unsigned: `x` itself |
-| `min(a, b)` | two numbers | their agreed type | The smaller | float: `f32.min`/`f64.min`; integer: a `select` on `lt_s` or `lt_u` |
-| `max(a, b)` | two numbers | their agreed type | The larger | float: `f32.max`/`f64.max`; integer: a `select` on `gt_s` or `gt_u` |
+| `min(a, b)` | two numbers | their agreed type | The smaller | float: `f32.min`/`f64.min`; integer: a `select` on `lt_s` or `lt_u`, or less with 0 or 1 (below) |
+| `max(a, b)` | two numbers | their agreed type | The larger | float: `f32.max`/`f64.max`; integer: a `select` on `gt_s` or `gt_u`, or less with 0 or 1 (below) |
 
 The [operand rules](#33-variables) apply to `min`, `max` and `abs`. A call on literals gives a literal type. The float builtins need floats. Give a concrete integer a cast, as in `sqrt(n to f32)`. Float literals meet the other float operand’s type or default to `f64`. Thus `sqrt(2.0)` is an `f64`, `sqrt(2.0:f32)` is an `f32` and `sqrt(2)` is an error.
 
 On integers, `min` and `max` compare signed or unsigned as the operands' type says, and `abs` of an unsigned value is the value itself. `abs` of the most negative value of a type wraps back to it, as negating it does: `abs(-128:i8)` is `-128`. `min`, `max` and `abs` also take the wide integers, `u128` to `u512`, through functions the compiler adds ([11.5](#115-functions-the-compiler-adds)). `min` and `max` return one of their operands. So `min` of an unsigned type is at most each operand, and has the smallest of their ranges ([Ranged Integers](#ranged-integers)), a constant `K`'s being `#(K + 1)`: with `n: u32`, `min(n, 4)` is a `u32#5`, and with `i: u32#4`, `min(i, 2)` is a `u32#3`, each indexing a table of that many elements with no check. `max` has the larger of its operands' bounds, as values that join do: with `i: u32#4`, `max(i, 2)` is a `u32#4`, `max(i, 7)` a `u32#8`, and `max(i, n)` a plain `u32`. On floats they are the wasm instructions: NaN if either operand is NaN, and `-0.0` below `0.0`.
+
+With 0 or 1 an integer `min` or `max` is shorter than the `select`: for an unsigned `x`, `max(x, 1)` is `(select x (i32.const 1) x)` and `min(x, 1)` is `(i32.eqz (i32.eqz x))`, and for a signed one, `max(x, 0)` is `(i32.mul x (i32.gt_s x (i32.const 0)))` and `min(x, 0)` is `(i32.and x (i32.shr_s x (i32.const 31)))`.
 
 <!-- spec:begin compile -->
 

@@ -33,6 +33,7 @@
 - An integer constant where a float is wanted: a literal is written out (`0` is `write 0.0`, now also at a `T: float`), and an expression says to write its literals as floats, where it named its value: `1.0` for `if hit() { 1 } else { 1 }` would have left out the call. So does `integer and float literals do not mix` (#570).
 - A float constant is shown as it is written (`1.0e300`, not `1e+300`) where it is no value of a type parameter, and the hint for a type parameter declared without `comptime` or in lower case has its own name and class, `comptime U: ord` (#570).
 - An index or a value refused after an assignment ended the range its `let` started with names the assignment and the range. In a generic, a call of a function that its module declares twice adds no error about its arguments (#574).
+- `min(x, 1)` and `max(x, 1)` of an unsigned number are 3 bytes smaller (`max` of a `u64` 2), and `min(x, 0)` and `max(x, 0)` of a signed one 2 (`max` of an `i64` 1) (#644).
 
 ## 0.8.1
 
