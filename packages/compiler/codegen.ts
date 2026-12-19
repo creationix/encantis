@@ -22,7 +22,7 @@ import {
   flatSuffixes,
 } from './types'
 import * as RT from './types'
-import { dataToWat, buildDataSection, buildProgramDataSection, laidOutElements, literalLength, type DataRef, type DataSectionBuilder } from './data-pack'
+import { DataLimitError, dataToWat, buildMemoryData, laidOutElements, type LiteralSource, literalLength, type DataRef, type DataSectionBuilder } from './data-pack'
 import { wideCall, wideHelperName, wideHelpersFor, type WideBinaryOp } from './wide-int'
 import { f32Of, nanBitsAt } from './utils'
 import { type Marks, putMark } from './marks'
@@ -296,7 +296,7 @@ function exprWithoutMark(expr: AST.Expr, ctx: CodegenContext): string {
   const cell = ctx.cells?.get(expr)
   if (cell) {
     const literal = addressedLiteral(expr)
-    const ref = ctx.literalRefs.get((literal as { dataId?: number }).dataId ?? literal.span.start)
+    const ref = ctx.literalRefs.get(literal.span.start)
     if (!ref) throw new Error(`Missing the cell of a mut literal at offset ${literal.span.start}`)
     if (!isRuntimeExpr(literal, ctx)) return `(i32.const ${ref.ptr})`
     const stores = cellStores(literal, cell.pointee, ref.ptr, ctx) ?? storeToMemory(cell.pointee, `(i32.const ${ref.ptr})`, exprValueToWat(expr, ctx), ctx)
@@ -383,8 +383,7 @@ function exprValueToWat(expr: AST.Expr, ctx: CodegenContext): string {
       const annType = lookupExprType(expr, ctx)
       if (annType?.kind === 'slice') {
         const inner = expr.expr
-        const id = (inner as any).dataId ?? inner.span.start
-        const ref = ctx.literalRefs.get(id)
+        const ref = ctx.literalRefs.get(inner.span.start)
         if (ref) return literalSliceToWat(ref, annType)
       }
       return exprToWat(expr.expr, ctx)
@@ -441,8 +440,7 @@ function literalToWat(expr: AST.LiteralExpr, ctx: CodegenContext): string {
       return `(i32.const ${lit.value ? 1 : 0})`
 
     case 'string': {
-      const id = (expr as any).dataId ?? expr.span.start
-      const ref = ctx.literalRefs.get(id)
+      const ref = ctx.literalRefs.get(expr.span.start)
       if (ref) {
         const type = lookupExprType(expr, ctx)
         if (type?.kind === 'slice') {
@@ -1925,8 +1923,7 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
       }
       // Anonymous data allocation: look up data section ref
       const innerExpr = addressedLiteral(expr.operand)
-      const dataId = (innerExpr as { dataId?: number }).dataId ?? innerExpr.span.start
-      const ref = ctx.literalRefs.get(dataId)
+      const ref = ctx.literalRefs.get(innerExpr.span.start)
       // A tuple with a value only known when the program runs: its cell is
       // given its values there, computed in the order they are written (an
       // array's are stored by arrayToWat).
@@ -2014,18 +2011,17 @@ function partStores(value: AST.Expr, type: ResolvedType, place: number, ctx: Cod
 }
 
 // Whether a value is a literal laid out in a cell of its own, whose address
-// the module lays out where the value is (data-pack's buildFieldBytes): a
+// the module lays out where the value is (data-pack's fieldPlan): a
 // `mut` one, `&` of one, or an array literal given for a slice or a pointer
 // to an array
 function laidOutLiteral(value: AST.Expr, type: ResolvedType, ctx: CodegenContext): boolean {
   let e = ungroup(value)
   while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
   if (ctx.cells?.has(value) || ctx.cells?.has(e)) return true
-  const id = (x: AST.Expr) => (x as { dataId?: number }).dataId ?? x.span.start
   if (e.kind === 'UnaryExpr' && e.op === '&') {
     const literal = addressedLiteral(e.operand)
     const kinds = ['TupleExpr', 'ArrayExpr', 'RepeatExpr', 'CallExpr']
-    return kinds.includes(literal.kind) && ctx.literalRefs.has(id(literal))
+    return kinds.includes(literal.kind) && ctx.literalRefs.has(literal.span.start)
   }
   const held = unwrap(type)
   const arrayBehind = held.kind === 'slice' || (held.kind === 'pointer' && unwrap(held.pointee).kind === 'array')
@@ -4309,8 +4305,7 @@ function castToWat(expr: AST.CastExpr, ctx: CodegenContext): string {
 }
 
 function arrayToWat(expr: AST.ArrayExpr, ctx: CodegenContext): string {
-  const id = expr.dataId ?? expr.span.start
-  const ref = ctx.literalRefs.get(id)
+  const ref = ctx.literalRefs.get(expr.span.start)
   if (ref) {
     const type = lookupExprType(expr, ctx)
     // Emit runtime stores for mixed arrays (elements that aren't compile-time literals)
@@ -4452,8 +4447,7 @@ function isRuntimeField(expr: AST.Expr, ctx: CodegenContext): boolean {
 }
 
 function repeatToWat(expr: AST.RepeatExpr, ctx: CodegenContext): string {
-  const id = expr.dataId ?? expr.span.start
-  const ref = ctx.literalRefs.get(id)
+  const ref = ctx.literalRefs.get(expr.span.start)
   if (ref) {
     const type = lookupExprType(expr, ctx)
     // A value only known when the program runs is stored into every slot.
@@ -6169,14 +6163,16 @@ function labelDataEntries(module: AST.Module, checkResult: TypeCheckResult, data
   }
 }
 
-// A wasm memory has at most 65536 pages of 64 KiB: 4 GiB. Laying out zeros
-// costs nothing, so data can be declared that no memory can hold, and its
-// addresses would not be i32s.
-const MEMORY_LIMIT = 65536 * 65536
-
-function memoryHolds(size: number): void {
-  if (size > MEMORY_LIMIT) {
-    throw new Error(`the data takes ${size} bytes of memory, more than the ${MEMORY_LIMIT} (4 GiB) a wasm memory can hold`)
+// The program's data laid out. More of it than a program can have (2.12) is
+// an error at the literal that goes over, in the module of `paths` it is in.
+function dataOf(sources: LiteralSource[], options: Parameters<typeof buildMemoryData>[1], paths: string[] = []): ReturnType<typeof buildMemoryData> {
+  try {
+    return buildMemoryData(sources, options)
+  } catch (e) {
+    if (!(e instanceof DataLimitError)) throw e
+    const error = new BuildError(e.message, e.id % INSTANCE_STRIDE)
+    error.path = paths[e.source]
+    throw error
   }
 }
 
@@ -6205,17 +6201,17 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, op
   const emitted = funcsInOrder(module.decls, checkResult, left.get(''))
   const unspliced = unsplicedIn(checkResult, spliced, left.get(''))
   // Build data section from collected literals
-  const { dataBuilder, literalRefs } = buildDataSection(checkResult.literals.filter((lit) => !unspliced(lit.id)), checkResult.types, {
+  const { dataBuilder, literalRefs: [literalRefs] } = dataOf([{ literals: checkResult.literals.filter((lit) => !unspliced(lit.id)), types: checkResult.types }], {
     calls: checkResult.calls,
     constants: checkResult.constants,
     fieldOrder: checkResult.fieldOrder,
     variants: checkResult.variants,
     payloads: checkResult.payloads,
     cells: checkResult.cells,
+    writable: checkResult.writable,
   })
   labelDataEntries(module, checkResult, dataBuilder, literalRefs)
   const dataSection = dataBuilder.result()
-  memoryHolds(dataSection.totalSize)
 
   const ctx = createContext(checkResult, literalRefs, undefined, dataSection.totalSize)
   const globals = new Map<string, string[]>()
@@ -7144,6 +7140,7 @@ export function programToWat(
   const allVariants: TypeCheckResult['variants'] = new Map()
   const allPayloads: TypeCheckResult['payloads'] = new Map()
   const allCells: TypeCheckResult['cells'] = new Map()
+  const allWritable: TypeCheckResult['writable'] = new Set()
 
 
   // Build per-module name mappings
@@ -7300,6 +7297,7 @@ export function programToWat(
     for (const [expr, k] of result.variants) allVariants.set(expr, k)
     for (const [call, payload] of result.payloads) allPayloads.set(call, payload)
     for (const [expr, cell] of result.cells) allCells.set(expr, cell)
+    for (const expr of result.writable) allWritable.add(expr)
   }
   // The modules are laid out in the order the build without tests checks
   // them, which only the imports outside tests decide: a test's import of a
@@ -7346,7 +7344,7 @@ export function programToWat(
     if (!programOrder || rankOf.has(path)) return inline
     return (id: number) => (inline(id) === 'none' ? 'none' : 'late')
   })
-  const { dataBuilder, literalRefs: refsOfSource } = buildProgramDataSection(sources.map(({ result }, i) => ({
+  const { dataBuilder, literalRefs: refsOfSource } = dataOf(sources.map(({ result }, i) => ({
     literals: result.literals.filter((lit) => fates[i](lit.id) !== 'none'),
     types: result.types,
   })), {
@@ -7357,7 +7355,8 @@ export function programToWat(
     variants: allVariants,
     payloads: allPayloads,
     cells: allCells,
-  })
+    writable: allWritable,
+  }, sources.map(({ path }) => path))
   const literalRefsOf = new Map(sources.map(({ path }, i) => [path, refsOfSource[i]]))
   const refsOf = (path: string) => literalRefsOf.get(path) ?? new Map<number, DataRef>()
   for (const [path, loaded] of modules) {
@@ -7365,7 +7364,6 @@ export function programToWat(
     if (result) labelDataEntries(loaded.module, result, dataBuilder, refsOf(path))
   }
   const dataSection = dataBuilder.result()
-  memoryHolds(dataSection.totalSize)
 
   const parts: string[] = ['(module']
   const hostWrappers: string[] = []

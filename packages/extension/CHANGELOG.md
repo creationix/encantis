@@ -81,6 +81,10 @@
 - **Breaking:** a `global`, a `data` or a literal laid out (`&[…]`) with no type written is of the plain type, with no range, as a `let` and an inferred type argument are: `let p = &[x & 15, 3]` is a `*[2]u32`, and was a `*[2]u32#16`. To keep the range, write the type: `let p: *[2]u32#16 = &[x & 15, 3]`. An index into one that its value's range would have proven says so, with the type to write (#678).
 - An index refused for a range that may pass the end says that `??`, or `if let` on the element's address where it is written, works there too (#678).
 - Values that join keep the larger of their bounds in more forms: in an index inside a literal laid out (`&[t16[max(k, 9)], 1]`), in each element of an array a `let` starts with (after `let a = [x & 15, b]`, `a[1]` is a `u32#256`), and in a named struct and its fallback (`rs[y] ?? (a: x, n: 1)`, where `a` of the struct is a `u32#16`) (#654).
+- A repeat in data costs what its one value does until its bytes are written: `data d = [1:u8; 30000000]` took the compiler 2.5 GB of memory (#688).
+- **Breaking:** data a module can't hold is an error that says its size and the limit, where the compiler ran out of memory: at most 4 GiB of memory, 1 GiB of it bytes in the module, zeros at the end of a literal not counted, and 100000 data segments, as the WebAssembly JS API has it (#688).
+- A module `wabt` has no memory to assemble is an error that says so (#688).
+- Fixed: a module checked and compiled twice from one parse could differ the second time, a string copied into data being read from address 0. What is parsed is no longer written to: `TypeCheckResult.writable` has the literals that are writable data with no `mut` written (#691).
 
 ## 0.8.1
 

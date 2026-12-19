@@ -324,20 +324,6 @@ function codepoint(value: number, at: Span): AST.LiteralExpr {
   return { kind: 'LiteralExpr', value: { kind: 'int', value: BigInt(value), radix: 10 }, quoted: true, span: at }
 }
 
-// Set dataId on literal expressions within a def value
-// This allows the literal's ID to survive cloning during def substitution
-function setDataIdOnLiteral(expr: AST.Expr): void {
-  // Handle AnnotationExpr: [0;12]:[*_]u32 -> set dataId on inner literal
-  if (expr.kind === 'AnnotationExpr') {
-    setDataIdOnLiteral(expr.expr)
-    return
-  }
-  // Set dataId on literal types using their span.start as the stable ID
-  if (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr' || expr.kind === 'LiteralExpr') {
-    (expr as AST.ArrayExpr | AST.RepeatExpr | AST.LiteralExpr).dataId = expr.span.start
-  }
-}
-
 // Type for semantics operations - each rule handler receives Ohm nodes and returns AST nodes
 type OhmNode = ohm.Node
 type SemanticAction = (this: OhmNode, ...args: OhmNode[]) => unknown
@@ -695,7 +681,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
 
   DefDecl(_def, ident, assign) {
     const value = assign.toAST() as AST.Expr
-    setDataIdOnLiteral(value)
     currentDefs.set(ident.toAST() as string, { value, decl: this.source.startIdx })
     return {
       kind: 'DefDecl',
@@ -709,7 +694,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
   DataDecl_typed(_data, ident, _colon, type, place, assign) {
     const value = assign.toAST() as AST.Expr
     const typeAnnotation = type.toAST() as AST.Type
-    setDataIdOnLiteral(value)
     const decl: AST.DataDecl = {
       kind: 'DataDecl',
       ident: ident.toAST(),
@@ -723,7 +707,6 @@ export const semanticsActions: Record<string, SemanticAction> = {
 
   DataDecl_bare(_data, ident, place, assign) {
     const value = assign.toAST() as AST.Expr
-    setDataIdOnLiteral(value)
     const decl: AST.DataDecl = {
       kind: 'DataDecl',
       ident: ident.toAST(),
