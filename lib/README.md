@@ -165,7 +165,7 @@ seen.add(c)
 
 ## What a program gets of them
 
-A generic is in the program only for the types it is used with, and one the program never uses is not there at all. The ordinary functions and the data of a module are in every program that imports it, used or not, as for any module: `set.ents` brings its twelve `hash_*` and `eq_*` functions (and `map.ents`, which imports them, those too), `sort.ents` the four small comparators its tests use, and `stack.ents` (which `vec.ents`, `set.ents` and `map.ents` import) its 256 KiB and five functions. `fixedvec.ents`, `ring.ents` and `bits.ents` hold generics only and import nothing, so a program pays for the instances it uses of them and nothing else; what their tests use is declared inside the tests.
+A generic is in the program only for the types it is used with, and one the program never uses is not there at all. The ordinary functions and the data of a module are in every program that imports it, used or not, as for any module: `set.ents` brings its twelve `hash_*` and `eq_*` functions (and `map.ents`, which imports them, those too), `sort.ents` the four small comparators its tests use, and `stack.ents` (which `vec.ents`, `set.ents` and `map.ents` import) its 256 KiB and six functions (of which a release build keeps what is used, and no trace of the checks). `fixedvec.ents`, `ring.ents` and `bits.ents` hold generics only and import nothing, so a program pays for the instances it uses of them and nothing else; what their tests use is declared inside the tests.
 
 ## Using them
 

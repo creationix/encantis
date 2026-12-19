@@ -77,12 +77,12 @@ export func zeroed(n: u32) -> u32 {
 }
 
 // Fills the bytes from one address up to another with junk: F0 at an even
-// address and 7F at an odd one. Wherever it is read from, a u16 is 0x7FF0, a
-// u32 0x7FF07FF0 and an f32 or f64 NaN. 0x7FF07FF0 is past the end of any
-// memory below 2 GB, as an address and as a length or an index, signed too.
-// So is p[0x7FF07FF0] for elements of 2, 4 or 8 bytes: the multiplication
-// wraps to 2, 4 or 8 MB below p. (A fill with FF would make p[i] the element
-// before p.)
+// address and 7F at an odd one. Read at an even address, a u16 is 0x7FF0, a u32
+// 0x7FF07FF0 and an f32 or f64 NaN. 0x7FF07FF0 is past the end of a memory
+// below 2 GB, as an address and as a length or an index, signed too. Of a
+// [*]T p with elements of 2, 4 or 8 bytes, p[0x7FF07FF0] wraps to 2, 4 or 8 MB
+// below p, outside memory too unless p is higher than that. (After a fill
+// with FF it would be the element before p.)
 func spoil(from: u32, end: u32) {
   while from < end {
     let byte = from as *mut u8
