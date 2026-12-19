@@ -104,6 +104,8 @@ brotli       986
 
 Thirteen examples, the browser games among them, and `lib/text.ents` have size budgets in [`scripts/size-budgets.json`](scripts/size-budgets.json): the most bytes each one's release build may take. `bun test` (and so CI) fails when one is over. `bun run size` prints each one's sizes next to its budget. When one grows on purpose, `bun run size --update` sets every budget to the current size plus 2%.
 
+The games that use Encantis are built and tested with each compiler change too: `bun run corpus` ([`corpus/`](corpus/README.md)).
+
 ## Documentation
 
 - [Language reference](docs/encantis.md): semantics, the type system, and behavior.

@@ -42,6 +42,35 @@ jobs:
       - run: bun run examples:all
       - run: bun test
 
+  # The games that use Encantis, at the commits corpus/corpus.json pins, built
+  # and tested with this compiler (corpus/README.md). Their sizes are in the
+  # job's summary, and only a build, a test or a comparison that fails fails it.
+  corpus:
+    name: Corpus
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CORPUS_CACHE: ${{ github.workspace }}/../encantis-corpus
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
+          check-latest: true   # the newest patch, not one the runner has cached
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - name: Install wabt (its wasm2c builds the games' C libraries)
+        run: sudo apt-get update -q && sudo apt-get install -y -q wabt
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.CORPUS_CACHE }}/*/*/.git
+          key: corpus-${{ hashFiles('corpus/corpus.json') }}
+      - name: Build and test the games
+        shell: bash   # with pipefail
+        run: bun run corpus | tee -a "$GITHUB_STEP_SUMMARY"
+
   # `encantis lib` on the native targets an app ships to: the C library of the
   # release build (lib's default) and its FFI layer (packages/cli/test/native)
   # built by each target's own compiler, and run where the runner can run it. On Linux and macOS the

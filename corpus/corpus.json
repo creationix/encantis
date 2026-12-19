@@ -1,0 +1,138 @@
+{
+  "games": [
+    {
+      "name": "conquest",
+      "repo": "creationix/conquest",
+      "previous": {
+        "commit": "0bcd20dac293aa4245bf4c7a31ce2be8b659daa8",
+        "encantis": "0.8.0"
+      },
+      "current": {
+        "commit": "5bc49ea92743468ff67d7b1c857e3fdcbdc1e06e",
+        "encantis": "0.8.1"
+      },
+      "files": [
+        "/package.json",
+        "/encantis/",
+        "/src/",
+        "/tests/",
+        "/tv/tool/*.ts",
+        "/tv/tool/*.json",
+        "/tv/test/*.json",
+        "/tv/web/core.wasm"
+      ],
+      "modules": [
+        {
+          "name": "core",
+          "source": "encantis/src/core.ents",
+          "output": "tv/web/core.wasm",
+          "lib": true,
+          "baseline": {
+            "previous": 8394,
+            "current": 8374
+          }
+        }
+      ],
+      "tests": "encantis/src",
+      "harness": [
+        "bun test ./tests/engine.test.ts",
+        "bun tv/tool/parity.ts | cmp - tv/test/parity_expected.json"
+      ],
+      "diff": "conquest.ts"
+    },
+    {
+      "name": "monkey-fist",
+      "repo": "creationix/monkey-fist",
+      "previous": {
+        "commit": "c30f1d52e1d79c53dd28c8b25a4ac57b7ffec31f",
+        "encantis": "0.8.0"
+      },
+      "current": {
+        "commit": "75523a28bca07cadf7974331fb807b830f315223",
+        "encantis": "0.8.1"
+      },
+      "files": [
+        "/encantis/",
+        "/web/",
+        "/flutter/tool/",
+        "/flutter/test/fixtures/",
+        "/flutter/lib/core/journey_data.dart"
+      ],
+      "modules": [
+        {
+          "name": "core",
+          "source": "encantis/src/core.ents",
+          "output": "encantis/dist/core.wasm",
+          "lib": true,
+          "baseline": {
+            "previous": 80334,
+            "current": 79100
+          }
+        }
+      ],
+      "tests": "encantis/src",
+      "harness": [
+        "node --test encantis/tests/*.test.cjs",
+        "node --test web/tests/{colossal,game-engine,grid-size,hex,hex-mechanics,journey-mechanics,ratio-floor,resume}.test.cjs",
+        "cd flutter && node tool/gen_journey.cjs && git diff --exit-code -- test/fixtures lib/core/journey_data.dart",
+        "wasm-opt encantis/dist/core.wasm -o /dev/null --mvp-features --enable-mutable-globals --enable-sign-ext --enable-nontrapping-float-to-int --enable-bulk-memory --enable-multivalue --enable-reference-types"
+      ],
+      "diff": "monkey-fist.cjs"
+    },
+    {
+      "name": "shattered-skies",
+      "repo": "creationix/shattered-skies",
+      "previous": {
+        "commit": "95da0ac71e9dd2089ef4f55df41bc18c7050e478",
+        "encantis": "0.8.0"
+      },
+      "current": {
+        "commit": "b33bbeaa92a2c608cc7658052c6721540c44442b",
+        "encantis": "0.8.1"
+      },
+      "files": [
+        "/cascade/package.json",
+        "/cascade/*.js",
+        "/cascade/*.mjs",
+        "/cascade/balance/*.mjs",
+        "/cascade/encantis/",
+        "/cascade/vendor/"
+      ],
+      "modules": [
+        {
+          "name": "terrain",
+          "source": "cascade/encantis/terrain.ents",
+          "output": "cascade/encantis/terrain.wasm.js",
+          "baseline": {
+            "previous": 6805,
+            "current": 6805
+          }
+        },
+        {
+          "name": "tactics",
+          "source": "cascade/encantis/tactics.ents",
+          "output": "cascade/encantis/tactics.wasm.js",
+          "baseline": {
+            "previous": 2178,
+            "current": 2175
+          }
+        },
+        {
+          "name": "town",
+          "source": "cascade/encantis/town.ents",
+          "output": "cascade/encantis/town.wasm.js",
+          "baseline": {
+            "previous": 12388,
+            "current": 12388
+          }
+        }
+      ],
+      "tests": "cascade/encantis",
+      "harness": [
+        "cd cascade && node encantis/terrain.test.mjs && node encantis/town.test.mjs && node encantis/bridges.test.mjs",
+        "cd cascade && node captain.test.mjs && node match-log.test.mjs && node balance/check.mjs && node storms.test.mjs"
+      ],
+      "diff": "shattered-skies.mjs"
+    }
+  ]
+}
