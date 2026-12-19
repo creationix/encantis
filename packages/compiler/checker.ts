@@ -2381,6 +2381,7 @@ class CheckContext {
             sym = isSource ? { kind: 'global', type } : { kind: 'global', type, fromHost: true }
           }
           this.importedGlobalSyms.add(sym)
+          if (origin !== undefined) this.globalNamed.set(sym, origin)
           this.importedGlobalAt.set(item.item, sym)
           // Defined at its local name, as an imported function is. One a
           // test imports is the test's (12.4), which the test build finds by
@@ -2674,6 +2675,9 @@ class CheckContext {
   // The globals the module or a test imports, by their symbols, and the
   // symbol each import of a global declared
   private readonly importedGlobalSyms = new WeakSet<Symbol>()
+  // The global of another module that each name imports: its file and its name
+  // there. Two names of one global are one variable (see variableNamed).
+  private readonly globalNamed = new WeakMap<Symbol, string>()
   private readonly importedGlobalAt = new WeakMap<AST.ImportGlobal, Symbol>()
   // Where the local names of functions imported again are (declareFunc):
   // places of the first import's name, which are no uses of it
@@ -13548,9 +13552,14 @@ class CheckContext {
       this.bodyCheckFrom = this.errors.length
       sampling.size = value
       let found: LookError[] = []
-      const outer = { sampledLook, lookErrors, level: granted.level, numbersIn: this.numbersIn }
+      const outer = { sampledLook, lookErrors, lookMarks, level: granted.level, numbersIn: this.numbersIn }
       const made: LookError[] = []
       lookErrors = made
+      // What it marks as said is taken back with its errors, so that every
+      // look says the same: an error said once, of a generic type's body,
+      // would else be one that only the first look has
+      const marks: (() => void)[] = []
+      lookMarks = marks
       sampledLook = numbered || grant
       granted.level = grant ? 2 : 0
       try {
@@ -13562,6 +13571,8 @@ class CheckContext {
       } finally {
         sampledLook = outer.sampledLook
         lookErrors = outer.lookErrors
+        lookMarks = outer.lookMarks
+        for (const undo of marks.reverse()) undo()
         granted.level = outer.level
         this.numbersIn = outer.numbersIn
       }
@@ -13905,6 +13916,13 @@ class CheckContext {
     }
   }
 
+  // What a write to the variable of a name is known by (writes): its name, or
+  // for a global of another module, which can have two here, what it is there
+  private variableNamed(name: string): string {
+    const sym = this.lookup(name)
+    return (sym?.kind === 'global' && this.globalNamed.get(sym)) || name
+  }
+
   private narrow(types: Map<string, Narrowed>, compared: Map<string, Compared>, bounds: Map<string, bigint>, at: number, next: ReturnType<CheckContext['writes']>): void {
     const inside = { frame: this.frame, deferDepth: this.deferDepth }
     for (const [key, bound] of bounds) {
@@ -13919,7 +13937,8 @@ class CheckContext {
         // text has (the i of p[i]).
         if (steps.length === 0 && sym?.kind !== 'global') continue
         const global = sym?.kind === 'global' && partAt(name, sym.type, steps)
-        const cuts = global ? [next(global.names, at, true)] : [next([[IN_MEMORY]], at), ...namesInText(key).map((n) => next([[n]], at, true))]
+        const cuts = global ? [next([[this.variableNamed(name)], ...global.names.slice(1)], at, true)]
+          : [next([[IN_MEMORY]], at), ...namesInText(key).map((n) => next([[this.variableNamed(n)]], at, true))]
         compared.set(key, { sym, bound, cut: Math.min(...cuts), called: next([[CALLED]], at), ...inside })
         continue
       }
@@ -14502,11 +14521,11 @@ class CheckContext {
       if (n.kind === 'AssignmentStmt') {
         const path = writtenPath(n.target)
         const sym = path && this.lookup(path[0])
-        if (path && !(sym && (sym.kind === 'local' || sym.kind === 'param') && !assignsItsRoot(n.target, sym.type))) write(path, n.span.end)
+        if (path && !(sym && (sym.kind === 'local' || sym.kind === 'param') && !assignsItsRoot(n.target, sym.type))) write([this.variableNamed(path[0]), ...path.slice(1)], n.span.end)
         const known = sym && (sym.kind === 'local' || sym.kind === 'param' || sym.kind === 'global') ? sym.type : null
         if (n.target.kind !== 'IdentPattern' && n.target.kind !== 'TuplePattern' && targetRoot(n.target) !== n.target && !(known && assignsItsRoot(n.target, known))) write([IN_MEMORY], n.span.end)
       }
-      if (n.kind === 'PatternAssign') for (const p of setPatternNames(n.pattern)) write([p.name], n.span.end)
+      if (n.kind === 'PatternAssign') for (const p of setPatternNames(n.pattern)) write([this.variableNamed(p.name)], n.span.end)
       if (n.kind !== 'CallExpr') return
       const callee = n.callee.kind === 'IdentExpr' ? n.callee.name : n.callee.kind === 'MemberExpr' && n.callee.member.kind === 'field' ? n.callee.member.name : ''
       if (!/^[A-Z]/.test(callee) && (!BUILTIN_NAMES.has(callee) || this.lookup(callee))) write([CALLED], n.span.end)

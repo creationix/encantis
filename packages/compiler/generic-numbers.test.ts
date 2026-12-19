@@ -352,6 +352,30 @@ describe('a view of a type parameter', () => {
   })
 })
 
+// What a generic type's body has wrong is said once, by whichever use of the
+// type is first. The looks at a declaration are each to say it, or it would
+// seem to be wrong for one number only, and be dropped.
+describe('a mistake in a generic type is said whatever the body of its user does', () => {
+  const declarations: [string, string, string[]][] = [
+    ['a type that nothing declares', 'func Bad(comptime T: type) -> type => (a: Missing, b: T)', ["unknown type 'Missing'"]],
+    ['two of them', 'func Bad(comptime T: type) -> type => (a: Missing, b: Gone, c: T)', ["unknown type 'Missing'", "unknown type 'Gone'"]],
+    ['a length that nothing declares', 'func Bad(comptime T: type) -> type => (a: [nada]u8, b: T)', ["unknown identifier 'nada'"]],
+    ['in a generic type it uses', 'func In(comptime T: type) -> type => (a: Missing, b: T)\nfunc Bad(comptime T: type) -> type => (a: In(T))', ["unknown type 'Missing'"]],
+    ['one that holds itself', 'func Bad(comptime T: type) -> type => (a: Bad(T), b: T)', ["generic type 'Bad' contains itself: a type can only refer to itself through a pointer or a slice"]],
+  ]
+  for (const [name, type, wrong] of declarations) {
+    test(name, () => {
+      for (const body of ['0', 'x.u8.len', 'sizeof(T)', 'x.u8.len + sizeof(T) * 3']) {
+        const f = `${type}\nfunc f(comptime T: int, p: *Bad(T), x: *T) -> u32 => ${body}`
+        expect(declared(f)).toEqual(wrong)
+        expect(declared(`${f}\nexport func run(p: *Bad(u32), x: *u32) -> u32 => f(u32, p, x)`)).toEqual(wrong)
+      }
+      // (beside a mistake of the body's own)
+      expect(declared(`${type}\nfunc f(comptime T: int, p: *Bad(T), x: *T) -> bool => x.u8.len`)).toEqual([...wrong, 'cannot assign u32 to bool'])
+    })
+  }
+})
+
 // A sample may make a type of more parts than one may have: the look must not
 // build it (it took minutes)
 test('a value of millions of registers for a sample is not built', () => {

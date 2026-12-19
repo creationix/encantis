@@ -155,6 +155,11 @@ describe('a generic given the parameters of a generic of another module', () => 
       '"sized" func sized(comptime T: type, x: *T) -> *[sizeof(T)]u8',
       'func first(comptime T: type, x: *T) -> u8 { let s = sized(x)\nreturn s[0] }\nexport func run(x: *u32) -> u8 => first(x)',
       { lib: ['cannot assign *T to *[sizeof(T)]u8'] }],
+    ['a type that nothing declares in the generic type',
+      'export func Bad(comptime T: type) -> type => (a: Missing, b: T)',
+      '"Bad" func Bad(comptime T: type) -> type',
+      'func first(comptime T: int, p: *Bad(T), x: *T) -> u32 => x.u8.len',
+      { lib: ["unknown type 'Missing'"] }],
   ]
   for (const [name, lib, imports, callers, { lib: inLib = [], main: inMain = [] } = {}] of cases) {
     test(name, async () => {

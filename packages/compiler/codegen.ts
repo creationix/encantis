@@ -1098,20 +1098,37 @@ const writesMemory = (wat: string) => /\((?:call|call_indirect|memory\.(?:copy|f
 // value can assign on its way to it (p.* = if c { p = q ... }), and then the
 // address is another one after the value than before it.
 function setsLocalOf(wat: string, address: string): boolean {
-  for (const [, name] of address.matchAll(/\(local\.get (\$[\w-]+)\)/g)) {
-    if (wat.includes(`(local.set ${name} `) || wat.includes(`(local.set ${name})`) || wat.includes(`(local.tee ${name} `)) return true
+  for (const [, name] of address.matchAll(/\(local\.get (\$[^\s()]+)\)/g)) {
+    if (assigns(wat, 'local.set', name) || assigns(wat, 'local.tee', name)) return true
   }
   return false
 }
 
+// Whether `wat` can change what `read` gives, as far as that is locals and
+// globals: by setting one it reads, or, where it reads a global, by a call. It
+// asks of the registers a name of the source means, never of the name: two
+// names can be one global, imported twice from the module that has it.
+function changes(wat: string, read: string): boolean {
+  if (setsLocalOf(wat, read)) return true
+  if (!readsGlobal(read)) return false
+  // (the helper of a wide operation, $__w2_add, sets no global)
+  if (/\((?:call_indirect\b|call (?!\$__w\d+_))/.test(wat)) return true
+  return [...read.matchAll(/\(global\.get (\$[^\s()]+)\)/g)].some(([, name]) => assigns(wat, 'global.set', name))
+}
+
+function assigns(wat: string, op: 'local.set' | 'local.tee' | 'global.set', name: string): boolean {
+  const set = `(${op} ${name}`
+  for (let at = wat.indexOf(set); at >= 0; at = wat.indexOf(set, at + 1)) if (/[\s)]/.test(wat[at + set.length] ?? '')) return true
+  return false
+}
+
 // Whether `second` can be evaluated before `first` for the same values:
-// `first` has no effects and cannot trap, `second` sets none of the locals
-// it reads, and where `first` reads a global, `second` makes no call and sets
-// no global. The object of a checked index or a range is evaluated before
+// `first` has no effects and cannot trap, and `second` changes nothing that
+// it reads. The object of a checked index or a range is evaluated before
 // the index (N16, reference 4), and where this holds either way the order
 // does not matter.
 function commutes(first: string, second: string): boolean {
-  return isDroppable(first) && !setsLocalOf(second, first) && (!readsGlobal(first) || !/\((?:call|call_indirect|global\.set)\b/.test(second))
+  return isDroppable(first) && !changes(second, first)
 }
 
 // The load and store instructions for one scalar. Integers narrower than a
@@ -1995,22 +2012,14 @@ function builtinScratchLocal(name: string, index: number, expr: AST.CallExpr): s
 }
 
 // A read of a local, a global or a constant: free to repeat.
-const PLAIN_READ = /^\((?:(local|global)\.get (\$[^\s()]+)|(?:i32|i64|f32|f64)\.const [^\s()]+)\)$/
+const PLAIN_READ = /^\((?:(?:local|global)\.get \$[^\s()]+|(?:i32|i64|f32|f64)\.const [^\s()]+)\)$/
 
 // An operand's code for its first use and for its second, each in the type
 // `widened` gives it. A plain read is repeated, unless `between` (what runs
 // between the two uses) can change what it reads; anything else is evaluated
 // once, into the scratch local.
 function useTwice(wat: string, widened: string, scratch: string, between: string): [string, string] {
-  const read = PLAIN_READ.exec(wat)
-  if (read) {
-    const [, scope, name] = read
-    const writes = (op: string) => new RegExp(`\\(${op} ${name.replace(/[^\w-]/g, '\\$&')}[\\s)]`).test(between)
-    // A local changes only where this function sets it; a global, in any call too.
-    const changed = scope === 'local' ? writes('local\\.(?:set|tee)')
-      : scope === 'global' && (writes('global\\.set') || /\((?:call|call_indirect) /.test(between))
-    if (!changed) return [widened, widened]
-  }
+  if (PLAIN_READ.test(wat) && !changes(between, wat)) return [widened, widened]
   return [`(local.tee $${scratch} ${widened})`, `(local.get $${scratch})`]
 }
 
@@ -3256,8 +3265,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
     // The address is read once, by the fill or copy, after the tests: one
     // computed with no effects is computed there, where what runs before
     // it changes nothing it reads.
-    const moved = (wat: string) => isDroppable(wat) && !later.some((w) => setsLocalOf(w, wat)) &&
-      (!readsGlobal(wat) || !later.some((w) => /\((?:call|call_indirect|global\.set)\b/.test(w)))
+    const moved = (wat: string) => isDroppable(wat) && !later.some((w) => changes(w, wat))
     if (kept(dst.first) || moved(dst.first)) at = dst.first
     if (kept(dst.count)) count = dst.count
   }
@@ -4820,60 +4828,11 @@ function loopToWat(stmt: AST.LoopStmt, target: BranchTarget, ctx: CodegenContext
   )`
 }
 
-// Whether anything in a subtree may give the variable `name` a new value: an
-// assignment to it or to a part of it (p.n = 0 changes the p_n local a count
-// p.n is read from), or a declaration of that name, which shares the
-// variable's wasm local (a let, a loop or if-let binding, a pattern).
-function mayChange(node: unknown, name: string): boolean {
-  if (Array.isArray(node)) return node.some((n) => mayChange(n, name))
-  if (!node || typeof node !== 'object') return false
-  const n = node as Record<string, unknown> & { kind?: string; target?: AST.LValue }
-  if (n.kind === 'AssignmentStmt' && n.target && assignedRoot(n.target) === name) return true
-  if (n.kind !== 'IdentExpr' && ['name', 'binding', 'field', 'value', 'index'].some((k) => n[k] === name)) return true
-  // (a label names no variable)
-  return Object.entries(n).some(([k, v]) => k !== 'span' && k !== 'label' && typeof v === 'object' && mayChange(v, name))
-}
-
-// The variable whose registers an assignment target is, or is a field of:
-// p for p, p.n, p.a.b. A target with an index or a dereference in it is an
-// element (in memory, or of an array, which no count is read from).
-function assignedRoot(target: AST.LValue): string | null {
-  let t: AST.LValue | AST.Expr = target
-  while ((t.kind === 'MemberExpr' && t.member.kind === 'field') || t.kind === 'GroupExpr') {
-    t = t.kind === 'GroupExpr' ? t.expr : t.object
-  }
-  return t.kind === 'IdentExpr' ? t.name : null
-}
-
-// Whether a loop count read as one register (a local, or a global) is still
-// the count where the loop compares with it: nothing in the body may change
-// the variable it is read from (a slice's length is part of the slice), and
-// for a global, the body calls nothing that could.
-function steadyRead(stmt: AST.ForStmt, wat: string, ctx: CodegenContext): boolean {
-  const body = stmt.body
-  let root = ungroup(stmt.iterable)
-  while (root.kind === 'MemberExpr' && root.member.kind === 'field') root = ungroup(root.object)
-  if (root.kind !== 'IdentExpr' || mayChange(body, root.name) || callWrites(body, root.name, ctx)) return false
-  // for n in n: the loop variable takes the local the count is read from.
-  if (stmt.binding.value === root.name || stmt.binding.index === root.name) return false
-  if (/^\(local\.get \$[\w-]+\)$/.test(wat)) return true
-  return /^\(global\.get \$[\w$-]+\)$/.test(wat) && !makesCall(body)
-}
-
-// Whether a call in some code assigns the variable `name` back: a call of a
-// nested function, or of an instance, that writes it (N19)
-function callWrites(node: unknown, name: string, ctx: CodegenContext): boolean {
-  if (Array.isArray(node)) return node.some((n) => callWrites(n, name, ctx))
-  if (!node || typeof node !== 'object') return false
-  if ((node as { kind?: string }).kind === 'CallExpr' && nestedCallOf(node as AST.CallExpr, ctx)?.info.writes.some((v) => v.name === name)) return true
-  return Object.entries(node).some(([k, v]) => k !== 'span' && k !== 'type' && typeof v === 'object' && callWrites(v, name, ctx))
-}
-
-function makesCall(node: unknown): boolean {
-  if (Array.isArray(node)) return node.some(makesCall)
-  if (!node || typeof node !== 'object') return false
-  if ((node as { kind?: string }).kind === 'CallExpr') return true
-  return Object.entries(node).some(([k, v]) => k !== 'span' && typeof v === 'object' && makesCall(v))
+// Whether a loop's count or address, read from one register (a local or a
+// global), is still what it was where the loop reads it again: nothing that a
+// pass runs, `pass`, changes it.
+function steadyRead(wat: string, pass: string): boolean {
+  return /^\((?:local|global)\.get \$[^\s()]+\)$/.test(wat) && !changes(pass, wat)
 }
 
 // The two scratch locals of an element loop: the pointer (`$p` in 11.3), and
@@ -4946,12 +4905,12 @@ function forToWat(stmt: AST.ForStmt, ctx: CodegenContext): string {
     // the body doesn't change, is read where it is used, and anything else is
     // kept in a scratch local.
     const constant = /^\(i32\.const (-?\d+)\)$/.exec(iterWat)
-    const steady = constant !== null || steadyRead(stmt, iterWat, ctx)
+    const i = `$${valueName}`
+    const steady = constant !== null || steadyRead(iterWat, `(local.tee ${i} )${body}`)
     const local = steady ? null : scratchLocal(ctx, 'i32')
     const count = local ? `(local.get ${local})` : iterWat
     const signed = iterType.kind === 'primitive' && RT.isSigned(iterType) && !(constant && Number(constant[1]) >= 0)
     const guard = signed ? `(i32.gt_s ${count} (i32.const 0))` : count
-    const i = `$${valueName}`
     const loop = `(loop $__next
     (block $continue
       ${body}
@@ -5016,7 +4975,8 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
   // local otherwise.
   if (index && stride > 0 && (u.kind === 'slice' || (typeof size === 'number' && size > 0 && !RT.framedArray(u)))) {
     const parts = u.kind === 'slice' ? trySplitMultiValue(iterWat, 2) : [iterWat]
-    const kept = (wat: string) => CONSTANT.test(wat) || steadyRead(stmt, wat, ctx)
+    const own = [index, ...valueLocals.map((n) => `$${n}`)].map((n) => `(local.set ${n} )`).join('')
+    const kept = (wat: string) => CONSTANT.test(wat) || steadyRead(wat, own + body)
     const sets: string[] = []
     let base: string
     let count: string
