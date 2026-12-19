@@ -723,8 +723,9 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
       // An annotated name in parentheses is a struct of a field of that
       // name, (x:u32): the name goes in parentheses of its own, ((x):u32)
       let write: string | null = named ? `(${named[1]})${named[2]}` : operand
+      const conversion = /^\s*(as|to|asbits|within)\s+/
       let rest = here
-      for (let next: RegExpExecArray | null; write && (next = /^\s*(as|to|asbits|within)\s+/.exec(rest)); ) {
+      for (let next = conversion.exec(rest); write && next; next = conversion.exec(rest)) {
         const type = typeText(rest.slice(next[0].length))
         write = type && `(${write}) ${next[1]} ${type}`
         rest = rest.slice(next[0].length + (type?.length ?? 0))
