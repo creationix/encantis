@@ -125,7 +125,8 @@ export function inClass(type: ResolvedType, c: TypeClass): boolean {
   if (t.kind === 'param') return classClosure(t.class).has(c)
   switch (c) {
     case 'int':
-      return t.kind === 'primitive' && t.max === undefined && CLASS_INTEGERS.includes(t.name)
+      // (a u8#n may be a u8#256, which is a u8)
+      return t.kind === 'primitive' && (t.max === undefined || granted.level > 0) && CLASS_INTEGERS.includes(t.name)
     case 'float':
       return isFloat(t)
     case 'ord':
@@ -154,6 +155,7 @@ export interface PointerRT {
   pointee: ResolvedType
   mutable?: boolean  // true for *mut T, false/undefined for *T (const)
   optional?: boolean // true for ?*T: one word, address 0 is none (reference 2.5)
+  maybeSlice?: boolean // a *[n]T that is a []T for some numbers (`granted` only)
 }
 
 // Slice type: []T or []mut T (fat pointer - contains pointer + length)
@@ -432,7 +434,7 @@ export function manyPointer(element: ResolvedType, mutable?: boolean): PointerRT
 // viewed, p.u32 or view(T, p).
 export function viewable(t: ResolvedType): boolean {
   const u = unwrap(t)
-  if (u.kind === 'primitive') return u.name !== 'bool' && u.max === undefined
+  if (u.kind === 'primitive') return u.name !== 'bool' && (u.max === undefined || granted.level > 0)
   if (u.kind === 'tuple') return u.fields.every((f) => viewable(f.type))
   // (an array in place may be several fixed dimensions at once, [2][3]u16)
   if (u.kind === 'array') return u.sizes !== null && u.sizes.length > 0 && u.sizes.every((n) => typeof n === 'number') && viewable(u.element)
@@ -448,13 +450,13 @@ export function viewable(t: ResolvedType): boolean {
 // written into a bool would make it no bool, so a view of one is read-only.
 export function viewOf(source: ResolvedType, view: ResolvedType): ResolvedType | null {
   const u = unwrap(source)
-  const size = byteSize(view)
+  const size = elementSize(view)
   if (!size) return null
   // (the source's elements have a size too: a function has none)
-  if (u.kind === 'slice') return u.optional || !byteSize(u.element) ? null : slice(view, u.mutable && viewable(u.element))
+  if (u.kind === 'slice') return u.optional || !elementSize(u.element) ? null : slice(view, u.mutable && viewable(u.element))
   if (u.kind !== 'pointer' || u.optional) return null
   const pointee = unwrap(u.pointee)
-  if (pointee.kind === 'array' && pointee.sizes === null) return byteSize(pointee.element) ? manyPointer(view, u.mutable && viewable(pointee.element)) : null
+  if (pointee.kind === 'array' && pointee.sizes === null) return elementSize(pointee.element) ? manyPointer(view, u.mutable && viewable(pointee.element)) : null
   if (pointee.kind === 'array' && pointee.sizes?.some((s) => typeof s !== 'number')) return null
   const bytes = byteSize(pointee)
   return bytes === null ? null : pointer(array(view, [Math.floor(bytes / size)]), u.mutable && viewable(pointee))
@@ -635,7 +637,7 @@ function sizesEqual(a: ArraySize[] | null, b: ArraySize[] | null): boolean {
   if (a === b) return true // handles null
   if (a === null || b === null) return false
   if (a.length !== b.length) return false
-  return a.every((v, i) => v === b[i])
+  return a.every((v, i) => sameLength(v, b[i]))
 }
 
 // Check if source sizes are compatible with target sizes for coercion
@@ -654,6 +656,32 @@ function sizesCompatible(target: ArraySize[] | null, source: ArraySize[] | null)
   return sizesEqual(target, source)
 }
 
+// What is asked of the numbers in types (a length, a range, a constant's
+// value) while the look that grants them is made: the check of a generic's
+// body, where it is declared, for no number in particular (the checker's
+// checkGenericBody). Each such question is answered yes, as some number may
+// make it so, and what is refused all the same is refused for every number.
+// 0: no number is granted, as in every other check. 1: the lengths and the
+// ranges of types are. 2: so is what the value itself is known to be: it may
+// be a constant, or have a range, that fits. `alone` is for tests: an error is
+// said without asking whether sample numbers have it too, which would hide a
+// question that is missing here.
+export const granted: { level: 0 | 1 | 2; alone: boolean } = { level: 0, alone: false }
+
+// Whether two lengths are one, or may be
+export function sameLength(a: ArraySize | undefined, b: ArraySize | undefined): boolean {
+  return a === b || (granted.level > 0 && typeof a === 'number' && typeof b === 'number')
+}
+
+// Whether one of two types is a pointer to an array that may be a slice, as a
+// number decides (`granted`), and the other is a slice of the same elements
+export function maybeSlices(a: ResolvedType, b: ResolvedType): boolean {
+  const [row, other] = a.kind === 'pointer' ? [a, b] : [b, a]
+  if (row.kind !== 'pointer' || !row.maybeSlice || other.kind !== 'slice') return false
+  const pointee = unwrap(row.pointee)
+  return pointee.kind === 'array' && typeEquals(pointee.element, other.element)
+}
+
 export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed): boolean {
   if (a === b) return true
   if (brandsApart(a, b)) return false
@@ -664,11 +692,11 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
   const followed = followRefs(a, b, assumed)
   if (followed === 'assumed') return true
   if (followed) return typeEquals(followed.a, followed.b, followed.assumed)
-  if (a.kind !== b.kind) return false
+  if (a.kind !== b.kind) return maybeSlices(a, b)
 
   switch (a.kind) {
     case 'primitive':
-      return a.name === (b as PrimitiveRT).name && a.max === (b as PrimitiveRT).max
+      return a.name === (b as PrimitiveRT).name && (a.max === (b as PrimitiveRT).max || granted.level > 0)
 
     case 'param':
       return a.name === (b as ParamRT).name && a.of === (b as ParamRT).of
@@ -780,7 +808,7 @@ function fitsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
   if (t.max === undefined) return true
   const bounds = INT_BOUNDS[s.name]
   const bound = s.max !== undefined ? BigInt(s.max) : bounds && bounds[0] === 0n ? bounds[1] + 1n : null
-  return bound !== null && bound <= BigInt(t.max)
+  return bound !== null && (granted.level > 0 || bound <= BigInt(t.max))
 }
 
 // Whether every value of a ranged type is a value of an integer type of
@@ -788,6 +816,7 @@ function fitsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
 // u32#128 an i8. A ranged target holds its own range, a plain one its type's
 // nonnegative values. A float holds none: it is never one.
 export function holdsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
+  if (granted.level > 0) return isInteger(t) && s.max !== undefined
   if (s.max === undefined || !isInteger(t)) return false
   const most = INT_BOUNDS[t.name]?.[1]
   if (most === undefined) return false
@@ -919,10 +948,11 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
       const fieldResult = typeAssignResult(tf.type, sf.type)
       // Tuple coercion only allows lossless field conversions
       if (!fieldResult.compatible || fieldResult.lossiness !== 'lossless') return INCOMPATIBLE
-      if (unnamed && dropped && (!fieldResult.reinterpret || byteSize(tf.type) !== byteSize(sf.type))) return INCOMPATIBLE
+      const alike = fieldResult.reinterpret && (granted.level > 0 || byteSize(tf.type) === byteSize(sf.type))
+      if (unnamed && dropped && !alike) return INCOMPATIBLE
       // A field held alike in registers may lie apart in memory (a *[N]T
       // is one word, the []T it passes for two): then so do the structs
-      if (!fieldResult.reinterpret || byteSize(tf.type) !== byteSize(sf.type)) allReinterpret = false
+      if (!alike) allReinterpret = false
     }
     // A struct and an extern struct of the same fields are the same values,
     // laid out apart in memory
@@ -1603,8 +1633,15 @@ function comptimeIntFits(value: bigint, target: PrimitiveRT): boolean {
   const bounds = INT_BOUNDS[target.name]
   if (!bounds) return false
   if (value < bounds[0] || value > bounds[1]) return false
-  if (target.max !== undefined && value >= BigInt(target.max)) return false
+  if (target.max !== undefined && value >= BigInt(target.max) && granted.level === 0) return false
   return true
+}
+
+// The bytes of an element of a sequence, which has to have some: a [n]u8 may,
+// whatever the number it is looked at with
+export function elementSize(t: ResolvedType): number | null {
+  const size = byteSize(t)
+  return size === 0 && granted.level > 0 ? 1 : size
 }
 
 // Get byte size of any type (returns null for dynamically-sized types like slices)
