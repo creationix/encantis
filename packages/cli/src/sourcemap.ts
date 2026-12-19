@@ -49,7 +49,7 @@ export async function withSourceMap(build: Build, output: string): Promise<Mappe
   const made = build.plan ? await optimizedCode(build, { ...program, functions }, flat) : { imports: program.imports, functions }
   const code = functionsOf(build.wasm)
   if (code.length !== made.functions.length) throw new Error(`the module has ${code.length} functions, and ${made.functions.length} were found`)
-  const partial = new Set(program.partial)
+  const partial = new Set([...program.partial, ...functions.filter((f) => !f.places).map((f) => f.name)])
   const segments = code.flatMap((f, n): Segment[] => {
     const { name, declared, places } = made.functions[n]
     const instructions = named(f)
@@ -78,6 +78,11 @@ interface ProgramFunction extends MappedFunction {
   name: string
   texts: string[] // Its instructions
   places: (Place | null)[]
+}
+
+interface FlatFunction extends MappedFunction {
+  name: string
+  count: number // Of its instructions in the module
 }
 
 interface Program<F> {
@@ -125,7 +130,7 @@ const named = (f: FunctionCode) => f.instructions.filter((i) => i.opcode !== ELS
 // The unoptimized module as wabt's flat text, an instruction a line, with
 // the place `i:<n>:0` on the n-th of the module, counted from 1; and its
 // functions, with no places where one's instructions aren't the WAT's.
-async function flatText(wasm: Uint8Array, functions: ProgramFunction[]): Promise<{ flat: string; functions: (MappedFunction & { count: number })[] }> {
+async function flatText(wasm: Uint8Array, functions: ProgramFunction[]): Promise<{ flat: string; functions: FlatFunction[] }> {
   const module = (await wabt()).readWasm(wasm, { readDebugNames: false, ...WABT_FEATURES })
   let text: string
   try {
@@ -158,7 +163,7 @@ async function flatText(wasm: Uint8Array, functions: ProgramFunction[]): Promise
 // instruction, from a module traced through the same plan. One whose code
 // isn't the traced one's is not known, not even by its name. The imports are
 // those the optimized module still has: binaryen removes what nothing uses.
-async function optimizedCode(build: Build, program: Program<MappedFunction & { count: number }>, flat: string): Promise<Program<MappedFunction>> {
+async function optimizedCode(build: Build, program: Program<FlatFunction>, flat: string): Promise<Program<MappedFunction>> {
   const traced = await traceWasm(flat, build.plan as Plan)
   const code = functionsOf(traced.wasm)
   const written = functionsOf(build.wasm)

@@ -276,7 +276,6 @@ if (!inputFile) {
   process.exit(1)
 }
 
-// Helper to write output
 // Writes a file the user asked for, or says why not and ends
 async function write(path: string, content: string | Uint8Array) {
   try {
@@ -287,6 +286,7 @@ async function write(path: string, content: string | Uint8Array) {
   }
 }
 
+// To the file of -o, or to stdout
 async function output(content: string) {
   if (outputFile) {
     await write(outputFile, content)
