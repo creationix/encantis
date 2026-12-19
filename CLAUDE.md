@@ -41,6 +41,7 @@ This is a bun workspace with four packages:
 
 - **`plugins/encantis/`** - Claude Code plugin: gives Claude Code's LSP tool `encantis lsp` for `.ents` files (`lspServers` in `.claude-plugin/plugin.json`). The repo is its marketplace (`.claude-plugin/marketplace.json`). Check both with `claude plugin validate ./` and `claude plugin validate ./plugins/encantis`.
 
+- **`corpus/`** - The games that use Encantis, pinned, built and tested with each compiler change (`bun run corpus`, [corpus/README.md](corpus/README.md))
 - **`examples/`** - Example programs
 - **`docs/`** - Language documentation
 
