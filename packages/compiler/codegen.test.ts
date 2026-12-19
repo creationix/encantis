@@ -2672,7 +2672,8 @@ describe('structs in memory', () => {
     expect(wat).toContain(`(i32.add (i32.load offset=4 ${lists}) (local.get $t_len))`)
     // A wide integer is one scalar: limb by limb, in order, also for a copy.
     expect(wat).toContain(`(i64.store offset=0 ${ws} (local.get $w_0))\n    (i64.store offset=8 ${ws} (local.get $w_1))`)
-    expect(wat).toContain(`(i64.store offset=0 ${after} (i64.load offset=0 ${ws}))\n    (i64.store offset=8 ${after} (i64.load offset=8 ${ws}))`)
+    // (a wide integer is read whole before it is written)
+    expect(wat).toContain(`${after} (i64.load offset=0 ${ws})\n    ${after} (i64.load offset=8 ${ws})\n    (i64.store offset=8)\n    (i64.store offset=0)`)
     expect(wat).not.toContain('$__tmp')
   })
 
