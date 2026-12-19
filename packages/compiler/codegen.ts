@@ -1866,11 +1866,13 @@ function unaryToWat(expr: AST.UnaryExpr, ctx: CodegenContext): string {
       // A place in memory is its address (the operand is addressed, so its
       // code is that address), and a string literal is its own: the checker
       // refuses & before any other pointer.
-      // (The address of a cell that holds one is not the operand's:
-      // `&"ab"` for a *[]u8.)
+      // (A literal that fills a cell of an address has the cell's address,
+      // not its own: `&"ab"` for a *[]u8.)
       const innerType = lookupExprType(expr.operand, ctx)
       const cell = lookupExprType(expr, ctx)
-      if (innerType && (innerType.kind === 'pointer' || innerType.kind === 'slice') && !(cell?.kind === 'pointer' && RT.typeEquals(cell.pointee, ctx.coercions.get(expr.operand) ?? innerType))) {
+      const held = cell?.kind === 'pointer' ? unwrap(cell.pointee).kind : null
+      const filled = !ctx.addressed.has(expr.operand) && (held === 'pointer' || held === 'slice')
+      if (innerType && (innerType.kind === 'pointer' || innerType.kind === 'slice') && !filled) {
         return operand()
       }
       // Anonymous data allocation: look up data section ref

@@ -3,6 +3,7 @@
 import { describe, expect, test } from 'bun:test'
 import { typecheck } from './checker'
 import { moduleToWat } from './codegen'
+import { checkReadBack, readBackProgram } from './data-readback'
 import { parse } from './parser'
 import { runTestsOfSource, wasmOfSource, wasmOfWat } from './test-utils'
 
@@ -164,28 +165,50 @@ test "spread" {
     ]) expect({ source, errors: errs(BEFORE + source) }).toEqual({ source, errors: [message] })
   })
 
+  test('an address, or elements of another size, are none of the elements', () => {
+    for (const [source, message] of [
+      // A type written on a string or an array changes nothing of its bytes
+      ['data a: *[2][2]u32 = ["ab":*[2]u8; 2]', 'cannot assign a string of 2 bytes to [2]u32'],
+      ['data a: [][2]u32 = ["ab":[]u8; 2]', 'cannot assign a string of 2 bytes to [2]u32'],
+      ['data a: []*u32 = [[1, 2]:*[2]u8; 2]', 'cannot assign *[2]u8 to *u32'],
+      // An array among pointers to one value is what one points to
+      ['data a: []*Pt = [[&(3, 4)]]', 'cannot assign *(int(3), int(4)) to Pt'], ['data a: []*u8 = [[&5]]', 'cannot assign *int(5) to u8'],
+      ['data a: []*[]u8 = [[1]]', 'cannot assign int(1) to []u8'], ['data a: []Pt = [[&[1, 2]]]', 'cannot assign *[2]int(1|2) to Pt'],
+      ['data a: []**u8 = ["abcd"]', 'cannot assign a string literal to **u8: write & before it, for a cell that holds its address'],
+      ['data a: []*u32 = ["ab"]', 'cannot assign a string of 2 bytes to *u32: it is no whole number of u32 elements'], ['data a: []*u8 = [[]]', 'cannot assign 0 elements to *u8'],
+      // What is spread is counted
+      ['data a: *[1]Pt = [[]]', 'cannot assign 0 elements to *[1]Pt'], ['data a: []*[2]u8 = [[[1, 2], [3, 4]]]', 'cannot assign 4 elements to *[2]u8'],
+    ]) {
+      const errors = errs(BEFORE + source)
+      expect({ source, errors: [...new Set(errors)] }).toEqual({ source, errors: [message] })
+    }
+  })
+
   // Every type of a cell or an element with every form of a literal: either
-  // the checker refuses it or it is valid wasm
-  test('for each type and each literal', async () => {
-    const types = ['u32', 'Pt', 'S', 'E', '[2]u8', '*u8', '*Pt', '*[2]u8', '[]u8', '?[]u8', '[][]u8', '*[]u8']
-    const values = ['5', 'none', '"ab"', '[1, 2]', '[[1, 2], [3, 4]]', '["ab", "cd"]', '[(1, 2)]', '&5', '&[1, 2]', '&"ab"', '(1, 2)', '(d8, 2)', '("ab", 2)', 'Pt(1, 2)', '[Pt(1, 2)]', 'B("ab")', 'ds', 'd8[..2]', '&d8[1]', 'k + 1', '"ab":[]u8', '"ab"[..1]']
-    const declared = [(t: string) => `data a: *${t} = `, (t: string) => `data a: []${t} = `, (t: string) => `data a: *[2]${t} = `, (t: string) => `global a: ${t} = `, (t: string) => `data a: *mut ${t} = mut `]
-    let compiled = 0
-    for (const type of types) for (const declare of declared) for (const value of values) for (const given of [value, `[${value}; 2]`]) {
-      // (a repeated string with its type written isn't checked as a row: #677)
-      if (given === '["ab":[]u8; 2]') continue
-      const source = `${BEFORE}${declare(type)}${given}\nexport func f() { let v = a }\n`
-      const { module, errors } = parse(source)
+  // the checker refuses it, or what is read back through the type is what the
+  // source says (data-readback.ts)
+  test('and is of its type and value, for each type and each literal', async () => {
+    const types = ['u32', 'Pt', 'S', 'E', '[2]u8', '[2]u32', '*u8', '*u32', '*Pt', '*[2]u8', '*[2]u32', '[]u8', '?[]u8', '[]u32', '[][]u8', '*[]u8', '**u8', '(u32, u8)']
+    const values = ['5', 'none', '"ab"', '[1, 2]', '[]', '[[1, 2], [3, 4]]', '["ab", "cd"]', '["ab"; 2]', '[(1, 2)]', '&5', '&[1, 2]', '&"ab"', '(1, 2)', '(d8, 2)', '("ab", 2)', 'Pt(1, 2)', '[Pt(1, 2)]', 'B("ab")', 'ds', 'd8[..2]', '&d8[1]', 'k + 1', '"ab":[]u8', '"ab":*[2]u8', '[1, 2]:*[2]u8', '"ab"[..1]']
+    const declared = ['data a: *T = ', 'data a: []T = ', 'data a: *[2]T = ', 'data a: *[1]T = ', 'data a: [*]T = ', 'global a: T = ', 'global a: []T = ', 'data a: *mut T = mut ', 'let a: *T = ', 'let a: []T = ']
+    // (One in five, for time; DATA_STRIDE=1 is all of them)
+    const stride = Number(process.env.DATA_STRIDE ?? 5)
+    let [read, at] = [0, 0]
+    for (const type of types) for (const declare of declared) for (const value of values) for (const given of [value, `[${value}]`, `[${value}; 2]`, `&${value}`]) {
+      if (at++ % stride !== 0) continue
+      const declaration = `${declare.replace('T', type)}${given}`
+      const program = readBackProgram(declaration)!
+      const { module, errors } = parse(program.source)
       if (!module || errors.length > 0) continue
       const check = typecheck(module, { includeTests: false })
       if (check.errors.length > 0) continue
       try {
-        const wat = moduleToWat(module, check)
-        if (compiled++ % 8 === 0) await wasmOfWat(wat)
+        await checkReadBack(await wasmOfWat(moduleToWat(module, check)), module, program)
+        read++
       } catch (e) {
-        throw new Error(`${declare(type)}${given}\n${(e as Error).message}`)
+        throw new Error(`${declaration}\n${(e as Error).message}`)
       }
     }
-    expect(compiled).toBeGreaterThan(250)
-  }, 60_000)
+    expect(read).toBeGreaterThan(100)
+  }, 120_000)
 })
