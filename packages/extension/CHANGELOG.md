@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `lib/stack.ents` has checks for tests: after `let start = checks_on()`, memory that `reset` frees and memory never written read as junk (a length, an index or an address far out of range, a NaN), so a test that uses memory after its scope, or takes `alloc`'s bytes for zeros, fails. `defer all_freed(start)` fails the test where a scope was left open. A release build is the same without them (#685).
+- **Breaking:** `reset` of `lib/stack.ents` traps for a mark above the top, as an inner scope's is once an outer one is reset. It took any address in the stack, and moved the top back up over freed memory (#685).
 - A comparison with a value that has a range narrows a variable, as one with a constant does: with `n: u32#11` a global, a field in memory, a parameter or a call's result, `i` is a `u32#10` after `assert i < n`, whatever is assigned to `n` later. The other side is bounded too where it is a variable (#641).
 - The right side of `&&` is narrowed by its left side, and that of `||` by its left side being false: `i < 10 && xs[i] == 1` needs no check, and `count <= 10 && i < count` makes `i` a `u32#10` (#641).
 - The sum or the product of two ranged values has a range where it can't wrap: `row * 8 + k` with `row: u32#5` and `k: u32#6` is a `u32#38` (#641).
@@ -47,13 +49,18 @@
 - Fixed: `check` accepted an array of other values among structs, enums, or pointers to them in `data` (`data a: []Pt = [[1]]`), a tuple for an enum and a string for an element that is a `*[]u8`, and `compile` crashed. Each is refused, with the type it is given for (#661).
 - Fixed: `data a: **[2]u8 = "ab"` and `data a: *mut *u32 = mut 5` had the bytes of the value where the pointer to it goes, so `a.*` was a wrong address. They are a cell that holds the address of another (#661).
 - Fixed: a global slice of strings or arrays among its elements, `global a: []u8 = &["ab", "cd"]`, had the number of elements written, 2, for its length. It has the number laid out, 4 (#677).
+- **Breaking:** an array literal inside an array literal is one element, never spread among the outer one's, in `data`, a global and behind an `&`. It was spread among the elements of a slice or a `[*]T`, and among structs its count was wrong: `data a: *[2]P = [[(1, 2), (3, 4)]]` was refused for having 1 element where `*[1]P` was accepted. Remove the inner brackets. Refused now (#677):
+  - among structs or variants: `data a: []P = [[(1, 2), (3, 4)]]`, `[[A, B]]` for a `[]E`;
+  - among the numbers of a slice, as it was for a `*[N]u8`: `[[1, 2], [3]]` for a `[]u8`. A string there is still its bytes, `["ab", 3]`;
+  - among pointers to one value, an array or a string: `[[(1, 2)]]` for a `[]*P` (write `[&(1, 2)]`), `["ab"]` for a `[]*u8` or a `[]?*u8` (write `[]*[2]u8`, or `[&97]`), as `let p: *u8 = "ab"` was.
 - **Breaking:** what an array laid out in memory holds is checked against the elements it fills, at any depth and whatever type is written on it. These compiled, to data of the wrong size or type, and are refused (#677, #661):
   - a string or an array with its type written, in a repeat, for elements of another size: `["ab":*[2]u8; 2]` for a `*[2][2]u32`;
-  - an address where the value it points to goes: `[[&(3, 4)]]` for a `[]*Pt`, `[[&5]]` for a `[]*u8`, `[[&[1, 2]]]` for a `*[1]Pt`;
-  - among pointers to a slice or a pointer, what is neither: `[[1, 2]]` for a `[]*[]u8` (write `[&[1, 2]]`), and a string for a `**u8` (write `&"ab"`);
-  - another number of elements than the type has: `[[]]` for a `*[1]Pt` or a `[]*u8`, `[[[1, 2], [3, 4]]]` for a `[]*[2]u8`, and a string of 2 bytes for a `*u32`;
+  - an address where the value it points to goes: `[[&5]]` for a `[]*u8`, `[[&[1, 2]]]` for a `*[1]Pt`;
+  - `[[[1, 2], [3, 4]]]` for a `[]*[2]u8`, which has an array more than the type;
   - `&[x, 1]` for a `**[2]u8` with `x` known only at run time, as `&[[x, 1]]` was for a `*[1]*[2]u8`.
-- **Breaking:** two forms whose data was right are refused too, as the same values were elsewhere (#677): an array with the type of other elements written on it, in a repeat (`[[1, 2]:[]u8; 2]` for a `[][]u32`, as `[[1, 2]:[]u8]` was; drop the type), and a slice of data that may be none, alone in an array among pointers (`[[ds[..2]]]` for a `[]*[]u8`, as `[ds[..2]]` was for a `[][]u8`).
+- **Breaking:** an array with the type of other elements written on it, in a repeat, is refused, though its data was right, as the same value was elsewhere: `[[1, 2]:[]u8; 2]` for a `[][]u32`, as `[[1, 2]:[]u8]` was. Drop the type (#677).
+- Fixed: the bytes a placed `data` takes are those it is laid out as. They were counted apart, and a count that was wrong let two overlap: after `data a: []P @ 8 = [[(1, 2), (3, 4)]]`, the next data was put inside `a` (#677).
+- Fixed: a named slice as the one value of a `data`, `type S = []u8` and `data a: *S = "ab"`, crashed the editor's hover and hints, though `check` accepted it (#661).
 - A refused value says nothing more where it meets others: `[[&(n + 0), &2], [&(3:i64), &4]]` has the one error of its first `&`, and no `cannot assign i64 to i32` (#669).
 - **Breaking:** a `global`, a `data` or a literal laid out (`&[…]`) with no type written is of the plain type, with no range, as a `let` and an inferred type argument are: `let p = &[x & 15, 3]` is a `*[2]u32`, and was a `*[2]u32#16`. To keep the range, write the type: `let p: *[2]u32#16 = &[x & 15, 3]`. An index into one that its value's range would have proven says so, with the type to write (#678).
 - An index refused for a range that may pass the end says that `??`, or `if let` on the element's address where it is written, works there too (#678).

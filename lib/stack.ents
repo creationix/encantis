@@ -15,6 +15,18 @@
 // makes `space` larger, keeping its length a multiple of 8: zeroed data
 // costs nothing to compile.
 //
+// Freed memory keeps what it held until it is allocated again, so a program
+// that reads it may seem to work. For tests there are checks that show it:
+//
+//   test "walks" {
+//     let start = checks_on()
+//     defer all_freed(start)
+//     ...
+//   }
+//
+// They cost a release build nothing: only tests turn them on, so the release
+// build finds that `checking` is never set and drops what it guards.
+//
 // top is never past space.len, so the room left, space.len - top, does not
 // wrap, where top + n can: what does not fit is checked against the room
 // before top moves.
@@ -22,14 +34,19 @@
 data space = mut [0:u8; 262144]
 global top: u32 = 0
 
+// Whether reset fills what it frees with junk. Only checks_on sets it.
+global checking: bool = false
+
 // The current top, as an address.
 export func mark() -> u32 => (space as u32) + top
 
-// Frees everything allocated since the mark m was taken. Traps for an
-// address outside the stack, which no mark is.
+// Frees everything allocated since the mark m was taken. Traps for an m above
+// the top, which is no mark or one whose memory is freed already, as an inner
+// scope's is once an outer one is reset, and for one below the stack.
 export func reset(m: u32) {
   let at = m - (space as u32)
-  assert at <= space.len
+  assert at <= top
+  if checking { spoil(m, mark()) }
   top = at
 }
 
@@ -57,6 +74,37 @@ export func zeroed(n: u32) -> u32 {
   let bytes = p as [*]mut u8
   bytes[..n] = 0
   return p
+}
+
+// Fills the bytes from one address up to another with junk: F0 at an even
+// address and 7F at an odd one. Read at an even address, a u16 is 0x7FF0, a u32
+// 0x7FF07FF0 and an f32 or f64 NaN. 0x7FF07FF0 is past the end of a memory
+// below 2 GB, as an address and as a length or an index, signed too. Of a
+// [*]T p with elements of 2, 4 or 8 bytes, p[0x7FF07FF0] wraps to 2, 4 or 8 MB
+// below p, outside memory too unless p is higher than that. (After a fill
+// with FF it would be the element before p.)
+func spoil(from: u32, end: u32) {
+  while from < end {
+    let byte = from as *mut u8
+    byte.* = if from & 1 == 0 { 0xF0 } else { 0x7F }
+    from += 1
+  }
+}
+
+// For tests: turns the checks on, from here to the last test of the file,
+// and gives the mark. The room left is filled with junk, and so is all that
+// reset frees, so what reads freed memory, or takes alloc's bytes for zeros,
+// finds junk. Inline, so that a program it isn't called in has none of it.
+export inline func checks_on() -> u32 {
+  checking = true
+  spoil(mark(), (space as u32) + space.len)
+  return mark()
+}
+
+// For tests: asserts that everything allocated since start is freed. With
+// defer it looks at every way out of the test, a return in its middle too.
+export inline func all_freed(start: u32) {
+  assert mark() == start           // else a scope was left open
 }
 
 test "a scope frees what it allocates, on every way out" {
@@ -121,4 +169,59 @@ test "zeroed memory reads as zero after other use" {
   assert fresh[0] == 0
   assert fresh[1] == 0
   reset(base)
+}
+
+test "with the checks on, what was freed or never written reads as junk" {
+  let start = checks_on()
+  defer all_freed(start)
+  let scope = mark()
+  defer reset(scope)
+  extend(1)
+  for i in 4 {
+    // Never written the first time, freed after that, at any alignment
+    let inner = mark()
+    let p = extend(24)
+    assert p == inner
+    let a = (p + (p & 1)) as [*]mut u8
+    let b = (p + 1 - (p & 1)) as [*]u8
+    assert a[0] == 0xF0 && b[0] == 0x7F
+    assert a.u16[0] == 0x7FF0 && a.i16[0] == 0x7FF0
+    assert a.u32[0] == 0x7FF07FF0 && a.i32[0] == 0x7FF07FF0
+    assert a.f32[0] != a.f32[0]
+    assert a.f64[0] != a.f64[0]
+    a[..20] = 1
+    reset(inner)
+    extend(i)
+  }
+}
+
+test "with the checks on, zeroed gives zeros" {
+  let start = checks_on()
+  defer all_freed(start)
+  for _ in 2 {
+    let scope = mark()
+    defer reset(scope)
+    let p = zeroed(64) as *[8]u64
+    for x in p {
+      assert x == 0
+    }
+  }
+}
+
+test "with the checks on, a scope frees nothing allocated before it" {
+  let start = checks_on()
+  let scope = mark()
+  let kept = alloc(5) as [*]mut u8
+  kept[..5] = 3
+  let inner = mark()
+  // To one mark, many times
+  for i in 3 {
+    let p = alloc(i * 8) as [*]mut u8
+    p[..i * 8] = 9
+    reset(inner)
+  }
+  assert kept[0] == 3 && kept[4] == 3
+  assert kept[5] == 0x7F || kept[5] == 0xF0
+  reset(scope)
+  all_freed(start)
 }

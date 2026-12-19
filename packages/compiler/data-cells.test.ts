@@ -2,10 +2,9 @@
 // 3.2, #661), and whatever the checker accepts in static storage is compiled
 import { describe, expect, test } from 'bun:test'
 import { typecheck } from './checker'
-import { moduleToWat } from './codegen'
-import { checkReadBack, readBackProgram } from './data-readback'
+import { readsBack } from './data-readback'
 import { parse } from './parser'
-import { runTestsOfSource, wasmOfSource, wasmOfWat } from './test-utils'
+import { runTestsOfSource, wasmOfSource } from './test-utils'
 
 const errs = (source: string) => {
   const { module, errors } = parse(source)
@@ -133,36 +132,43 @@ test "cells" {
 })
 
 describe('what is checked is compiled', () => {
-  // What a nested array holds is spread among the elements
-  test('an array of structs, of variants or of what is pointed to', async () => {
-    const source = `${BEFORE}data a: []Pt = [[(1, 2), Pt(3, 4)], [(5, 6)]]
-data b: []E = [[A, C(7)], [C(8)]]
-data c: []*Pt = [[(1, 2)], [(3, 4)]]
-data d: []*E = [[C(9)]]
-data e: []Pt = [[]]
-data f: []*[]u8 = [["ab", "cde"]]
-func n(e: E) -> u32 => if let C(n) = e { n } else { 0 }
-test "spread" {
-  assert a.len == 3 && b.len == 3 && c.len == 2
-  if let p = a[1] { assert p.x == 3 && p.y == 4 } else { assert false }
-  if let x = b[1] { assert n(x) == 7 } else { assert false }
-  if let s = f[0] { assert (s as [*][]u8)[1].len == 3 } else { assert false }
-  assert e.len == 0
-  if let p = c[0] { assert p.y == 2 } else { assert false }
-  if let p = c[1] { assert p.y == 4 } else { assert false }
-  if let p = d[0] { assert n(p.*) == 9 } else { assert false }
-}
+  // An array is one element: no number, struct or variant, nor what a pointer
+  // to one of them points to
+  test('an array fits only where an element is several', async () => {
+    const refused: [string, string][] = [
+      ['data a: *[2]Pt = [[(1, 2), (3, 4)]]', '[2](int(1|3), int(2|4)) to Pt'], ['data a: []Pt = [[(1, 2)]]', '[1](int(1), int(2)) to Pt'], ['data a: *[]Pt = &[[(1, 2)]]', '[1](int(1), int(2)) to Pt'],
+      ['data a: []Pt = [[(1, 2)]; 2]', '[1](int(1), int(2)) to Pt'], ['data a: []Pt = [[]]', '[0]int() to Pt'], ['data a: []E = [[A, A]]', '[2]E to E'], ['data a: [][]Pt = [[[(1, 2)]]]', '[1](int(1), int(2)) to Pt'],
+      ['data a: []u8 = [[1, 2]]', '[2]int(1|2) to u8'], ['data a: [*]u32 = [[1, 2]; 2]', '[2]int(1|2) to u32'], ['data a: []u8 = ["ab", [1]]', '[1]int(1) to u8'], ['data a: [][2]u8 = [[1, 2], [[3, 4]]]', '[2]int(3|4) to u8'],
+      ['data a: []*Pt = [[(1, 2)]]', '[1](int(1), int(2)) to *Pt'], ['data a: []*u8 = [[1]]', '[1]int(1) to *u8'], ['data a: []*u8 = ["a"]', '*[1]u8 to *u8'], ['data a: *(p: []u8, n: u8) = ([[1]], 2)', '[1]int(1) to u8'],
+      ['func f(x: u8) {\n  let a: []u8 = &[[x, 2]]\n}', '[2]u8 to u8'], ['func f(x: u8) {\n  let a: *[1]Pt = &[[(x, 2)]]\n}', '[1](u8, int(2)) to Pt'],
+    ]
+    for (const [source, what] of refused) expect({ source, errors: errs(BEFORE + source) }).toEqual({ source, errors: [`cannot assign ${what}`] })
+    const source = `${BEFORE}data a: [][2]Pt = [[(1, 2), (3, 4)]]
+data b: []u8 = ["ab", 3, "c"]
+data c: []*[1]Pt = [[(1, 2)], [(3, 4)]]
+test "arrays" { assert a.len == 1 && b.len == 4 && c.len == 2 }
 `
-    expect(await runTestsOfSource(source)).toEqual({ ran: ['spread'], failed: [] })
+    expect(await runTestsOfSource(source)).toEqual({ ran: ['arrays'], failed: [] })
   })
 
-  test('a number or a tuple is no struct or enum it is not, in an array either', () => {
+  test('a number or a tuple is no struct or enum it is not', () => {
     for (const [source, message] of [
-      ['data a: []Pt = [[1]]', 'cannot assign int(1) to Pt'], ['data a: []E = [[5]]', 'cannot assign int(5) to E'], ['data a: []E = [(1, 2)]', 'cannot assign (int(1), int(2)) to E'],
-      ['data a: []*Pt = [[1]]', 'cannot assign int(1) to Pt'], ['data a: []*u8 = [[Pt(1, 2)]]', 'cannot assign Pt to u8'], ['data a: []E = [[d8]]', 'cannot assign *[4]u8 to E'],
-      ['data a: []Pt = [[1]; 2]', 'cannot assign int(1) to Pt'], ['data a: []*[]u8 = ["ab"; 2]', 'cannot assign a string literal to *[]u8: write & before it, for a cell that holds its slice'],
-      
+      ['data a: []Pt = [1]', 'cannot assign int(1) to Pt'], ['data a: []E = [5]', 'cannot assign int(5) to E'], ['data a: []E = [(1, 2)]', 'cannot assign (int(1), int(2)) to E'],
+      ['data a: []E = [d8]', 'cannot assign *[4]u8 to E'], ['data a: []*[]u8 = ["ab"; 2]', 'cannot assign a string literal to *[]u8: write & before it, for a cell that holds its slice'],
     ]) expect({ source, errors: errs(BEFORE + source) }).toEqual({ source, errors: [message] })
+  })
+
+  test('what is placed takes the bytes it is laid out as', () => {
+    const sizes: [string, number][] = [
+      ['*[2]Pt @ 16 = [(1, 2), (3, 4)]', 10], ['[]u8 @ 16 = ["ab", 3, "c"]', 4], ['[]u8 @ 16 = ["ab"; 3]', 6], ['*[!]u8 @ 16 = ["ab", "c"]', 4], ['[][]u8 @ 16 = ["ab", "c"]', 16], ['[][]u8 @ 16 = ["ab"; 5]', 40],
+      ['*[]u8 @ 16 = "abcdefghijk"', 8], ['*E @ 16 = C(7)', 9], ['[]*Pt @ 16 = [&(1, 2); 3]', 12], ['*[2][3]u8 @ 16 = ["abc", "def"]', 6], ['*[3]*mut u32 @ 16 = [mut 5; 3]', 12],
+    ]
+    for (const [a, size] of sizes) for (const at of [16 + size - 1, 16 + size]) {
+      const source = `${BEFORE}data a: ${a}\ndata b @ ${at} = 9:u8`
+      expect({ source, errors: errs(source) }).toEqual({ source, errors: at < 16 + size ? [`cannot place b at ${at}: it overlaps a, at 16 to ${16 + size}`] : [] })
+    }
+    // (a repeat is counted, not written out)
+    expect(errs('data a: []u8 @ 8 = [7; 4294967000]\ndata b: []u32 @ 4294966000 = [7; 4000000000]')).toEqual(['cannot place b at 4294966000: its 16000000000 bytes do not fit in a 4 GiB memory'])
   })
 
   test('an address, or elements of another size, are none of the elements', () => {
@@ -171,13 +177,9 @@ test "spread" {
       ['data a: *[2][2]u32 = ["ab":*[2]u8; 2]', 'cannot assign a string of 2 bytes to [2]u32'],
       ['data a: [][2]u32 = ["ab":[]u8; 2]', 'cannot assign a string of 2 bytes to [2]u32'],
       ['data a: []*u32 = [[1, 2]:*[2]u8; 2]', 'cannot assign *[2]u8 to *u32'],
-      // An array among pointers to one value is what one points to
-      ['data a: []*Pt = [[&(3, 4)]]', 'cannot assign *(int(3), int(4)) to Pt'], ['data a: []*u8 = [[&5]]', 'cannot assign *int(5) to u8'],
-      ['data a: []*[]u8 = [[1]]', 'cannot assign int(1) to []u8'], ['data a: []Pt = [[&[1, 2]]]', 'cannot assign *[2]int(1|2) to Pt'],
+      ['data a: []Pt = [&(3, 4)]', 'cannot assign *(int(3), int(4)) to Pt'], ['data a: []Pt = [&[1, 2]]', 'cannot assign *[2]int(1|2) to Pt'],
       ['data a: []**u8 = ["abcd"]', 'cannot assign a string literal to **u8: write & before it, for a cell that holds its address'],
-      ['data a: []*u32 = ["ab"]', 'cannot assign a string of 2 bytes to *u32: it is no whole number of u32 elements'], ['data a: []*u8 = [[]]', 'cannot assign 0 elements to *u8'],
-      // What is spread is counted
-      ['data a: *[1]Pt = [[]]', 'cannot assign 0 elements to *[1]Pt'], ['data a: []*[2]u8 = [[[1, 2], [3, 4]]]', 'cannot assign 4 elements to *[2]u8'],
+      ['data a: []*[2]u8 = [[1, 2, 3]]', 'cannot assign 3 elements to *[2]u8'],
     ]) {
       const errors = errs(BEFORE + source)
       expect({ source, errors: [...new Set(errors)] }).toEqual({ source, errors: [message] })
@@ -186,25 +188,20 @@ test "spread" {
 
   // Every type of a cell or an element with every form of a literal: either
   // the checker refuses it, or what is read back through the type is what the
-  // source says (data-readback.ts)
+  // source says, beside data written over and with no two entries overlapping
+  // (data-readback.ts)
   test('and is of its type and value, for each type and each literal', async () => {
-    const types = ['u32', 'Pt', 'S', 'E', '[2]u8', '[2]u32', '*u8', '*u32', '*Pt', '*[2]u8', '*[2]u32', '[]u8', '?[]u8', '[]u32', '[][]u8', '*[]u8', '**u8', '(u32, u8)']
-    const values = ['5', 'none', '"ab"', '[1, 2]', '[]', '[[1, 2], [3, 4]]', '["ab", "cd"]', '["ab"; 2]', '[(1, 2)]', '&5', '&[1, 2]', '&"ab"', '(1, 2)', '(d8, 2)', '("ab", 2)', 'Pt(1, 2)', '[Pt(1, 2)]', 'B("ab")', 'ds', 'd8[..2]', '&d8[1]', 'k + 1', '"ab":[]u8', '"ab":*[2]u8', '[1, 2]:*[2]u8', '"ab"[..1]']
-    const declared = ['data a: *T = ', 'data a: []T = ', 'data a: *[2]T = ', 'data a: *[1]T = ', 'data a: [*]T = ', 'global a: T = ', 'global a: []T = ', 'data a: *mut T = mut ', 'let a: *T = ', 'let a: []T = ']
-    // (One in five, for time; DATA_STRIDE=1 is all of them)
-    const stride = Number(process.env.DATA_STRIDE ?? 5)
+    const types = ['u32', 'Pt', 'S', 'E', '[2]u8', '[2]u32', '*u8', '*Pt', '*[2]u8', '[]u8', '?[]u8', '[]u32', '[][]u8', '*[]u8', '**u8', '(u32, u8)', 'Num', 'Sl', '*Sl', 'Q', 'Ar', 'Pa', 'Box(u8)', '*Box(Sl)']
+    const values = ['5', 'none', '"ab"', '[1, 2]', '[]', '[[1, 2], [3, 4]]', '["ab", "cd"]', '["ab"; 2]', '[(1, 2)]', '[[(1, 2), (3, 4)]]', '&5', '&[1, 2]', '&"ab"', '(1, 2)', '(d8, 2)', '("ab", 2)', '(1, "ab")', '("ab", ["cd"])', 'Pt(1, 2)', '[Pt(1, 2)]', 'B("ab")', 'ds', 'd8[..2]', '&d8[1]', 'k + 1', '"ab":[]u8', '"ab":*[2]u8', '[1, 2]:*[2]u8', '"ab"[..1]']
+    const declared = ['data a: *T = ', 'data a: []T = ', 'data a: *[2]T = ', 'data a: *[1]T = ', 'data a: [*]T = ', 'data a: *T @ 16 = ', 'data a: []T @ 16 = ', 'global a: T = ', 'global a: []T = ', 'data a: *mut T = mut ', 'let a: *T = ', 'let a: []T = ']
+    // (One in seven, for time; DATA_STRIDE=1 is all of them)
+    const stride = Number(process.env.DATA_STRIDE ?? 7)
     let [read, at] = [0, 0]
     for (const type of types) for (const declare of declared) for (const value of values) for (const given of [value, `[${value}]`, `[${value}; 2]`, `&${value}`]) {
       if (at++ % stride !== 0) continue
       const declaration = `${declare.replace('T', type)}${given}`
-      const program = readBackProgram(declaration)!
-      const { module, errors } = parse(program.source)
-      if (!module || errors.length > 0) continue
-      const check = typecheck(module, { includeTests: false })
-      if (check.errors.length > 0) continue
       try {
-        await checkReadBack(await wasmOfWat(moduleToWat(module, check)), module, program)
-        read++
+        if (await readsBack(declaration) instanceof Uint8Array) read++
       } catch (e) {
         throw new Error(`${declaration}\n${(e as Error).message}`)
       }
