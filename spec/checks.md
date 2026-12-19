@@ -2459,7 +2459,7 @@ func f() -> u32 {
 range 5..20 is out of bounds for *[12]u8
 ```
 
-A range that can't be proven is an optional slice: none unless the start is at most the end and the end at most the length. On a slice, only the whole slice is known to fit.
+A range that can't be proven is an optional slice: none unless the start is at most the end and the end at most the length. On a slice, the whole slice is known to fit, and a range whose bounds were compared with each other and with its length.
 
 ```ents
 func rest(s: []u8, i: u32) -> []u8 {

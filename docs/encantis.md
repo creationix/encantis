@@ -2003,6 +2003,44 @@ cannot assign u32 to u32#8
 cannot assign u32 to u32#8
 ```
 
+**Two variables.** A comparison of two unsigned variables, or parts of them, is also a fact about the pair: after `assert from <= end && end <= row.len`, `from` is at most `end`, so `row[from..end]` is proven. `<`, `<=` and `==` say it, with `>` and `>=` the other way round, and so do their opposites where they are false. The fact holds where a narrowing does and lasts as long, up to the first assignment of either variable. It is used for one thing, the bounds of a range ([4.8](#48-slicerange-syntax)), and only as it was compared: from `a <= b` and `b <= c` nothing is known of `a` and `c`, and from `a <= b` nothing of `a + 1`.
+
+```ents
+data row = mut [0:u8; 16]
+
+func sum(from: u32, end: u32) -> u32 {
+  assert from <= end && end <= row.len
+  let t: u32 = 0
+  for c in row[from..end] { t += c }        // a []mut u8, with no check of its own
+  return t
+}
+
+test "a comparison of two variables proves the range between them" {
+  row[3] = 5
+  row[4] = 6
+  assert sum(3, 5) == 11 && sum(16, 16) == 0
+}
+```
+
+```ents
+data row = mut [0:u8; 16]
+
+func later(from: u32, end: u32) -> []mut u8 {
+  assert from <= end && end <= row.len
+  from += 1                                 // it may pass end now
+  return row[from..end]
+}
+func through(a: u32, b: u32, c: u32) -> []mut u8 {
+  assert a <= b && b <= c && c <= row.len
+  return row[a..c]                          // a and c were not compared
+}
+```
+
+```errors
+'from' and 'end' were compared, but 'from' is assigned on line 5: compare them again before this range
+cannot assign ?[]mut u8 to []mut u8
+```
+
 Nothing else narrows: a signed variable, a field or an element in memory (`p.at < 12`, `ids[1] < 12`), a global or a part of one, a comparison with a value that has no range, and a `while` condition past the condition itself. What lies in memory and a global aren't narrowed since a call, or a write through any pointer that reaches it, could change them between the comparison and the use: copy one to a local before the comparison (`let i = row.n`) and compare that. A signed number may be negative: cast it before the comparison to the unsigned type of its width (`let i = s as u32` for an `i32`, `as u64` for an `i64`), which makes a negative one too large, and compare that with a number of that type. An error at a use that the comparison would have proven of a variable says so, up to a write that may be of the place, and writes out the `let` where it is sure to fit. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
 **How long it lasts.** A narrowing lasts from the comparison, or the `let`, up to the variable's first assignment after it, in the order the code runs, which is the order it is written but for `return v when c`, whose `c` runs before `v`. A variable is assigned where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in, and in the branches written after it. Four places end it earlier:
@@ -2925,7 +2963,7 @@ A generic type that puts a type parameter behind a pointer puts a fixed array th
 
 - `s.ptr` is the pointer, a `[*]T` (a `[*]mut T` for a `[]mut T`), and `s.len` the number of elements, a `u32`.
 - A `*[N]T` becomes a slice of its N elements wherever a slice is wanted, and so does a string or an array literal; a range `p[a..b]` is a slice of part of an array or of another slice ([4.8](#48-slicerange-syntax)).
-- A tuple of a pointer and a length is a slice wherever a slice is wanted: `(p, n)`, or `(ptr: p, len: n)` in either order. A many-pointer alone is not a slice, since it has no length (`cannot assign [*]u32 to []u32`), nor is a `*[!]T` until its length is scanned, `cstr(z)`, nor any number.
+- A tuple of a pointer and a length is a slice wherever a slice is wanted: `(p, n)`, or `(ptr: p, len: n)` in either order. A many-pointer alone is not a slice, since it has no length (`cannot assign [*]u32 to []u32`), nor is a `*[!]T` until its length is scanned, `cstr(z)`, nor any number. A length given this way, or by an assignment (`s.len = n`), is taken on trust ([9.4](#94-slice-construction)).
 - The length is known only at run time, so no index into a slice is proven when the program is compiled, a constant one either: every element read is checked against `.len` and resolved with `if let` or `??` ([4.7](#47-bounds-checked-indexing)), and an element is written through its address, `if let p = &s[i] { p.* = v }`.
 - `for x in s` loads each element in turn, and `for i, x in s` gives its index too ([5.2](#52-loops)).
 - A slice is a value: passing or assigning one copies the pointer and the length, and the elements are shared. Writing through a `[]mut T` changes the memory every slice of it sees.
@@ -10076,11 +10114,51 @@ A range is taken of a slice, a pointer to an array `*[N]T`, and a many-pointer `
 
 Ranges follow the same bounds rules as indexing. A bound is an integer as an index is, of at most 32 bits, signed or not (`a range bound must be an integer of at most 32 bits, not i64`), and a negative one is out of range as a negative index is: `xs[a..b]` with `a = -1` is none, and on a `*[N]T` a negative constant bound is an error (`range -1..2 is out of bounds for *[4]i32`).
 
-- On a `*[N]T`, constant bounds are checked at compile time, `start <= end <= N` (`four[3..1]` is `range 3..1 is out of bounds for *[4]i32`), and so are ranged bounds whose types prove `start <= end <= N`: the start's largest value is at most the end's smallest (0 for a ranged end), and the end's largest is at most `N`. On a `*[16]u8`, `arr[..i]` and `arr[i..]` with `i: u32#17`, and `arr[i..4]` with `i: u32#5`, are `[]u8`s (empty where `i` is the end); `arr[1..i]` and `arr[i..j]`, whose end may be below the start, are optionals. The result is a `[]T`. A ranged bound that does not prove it is no error, as it is for an index: the range is then an optional, as below (`four[..i]` with `i: u32#6` on a `*[4]i32` is a `?[]i32`).
-- Anything else is an optional `?[]T`, none unless `start <= end <= len`, checked at runtime: `s[i..] ?? ""` or `if let rest = s[i..] { ... }`. A range assigned to or copied from in a range assignment is the exception: it is checked where the assignment runs, and traps ([Filling and Copying](#filling-and-copying)). On a slice, only the whole slice (`s[..]`) is known to fit, and constant bounds are not checked when the program is compiled: `s[3..1]` is accepted and is none when it runs.
+- On a `*[N]T`, constant bounds are checked at compile time, `start <= end <= N` (`four[3..1]` is `range 3..1 is out of bounds for *[4]i32`), and so are ranged bounds whose types prove `start <= end <= N`: the start's largest value is at most the end's smallest (0 for a ranged end), or a comparison said that the start is at most the end ([Two variables](#ranged-integers)), and the end's largest is at most `N`. On a `*[16]u8`, `arr[..i]` and `arr[i..]` with `i: u32#17`, and `arr[i..4]` with `i: u32#5`, are `[]u8`s (empty where `i` is the end); `arr[1..i]` and `arr[i..j]`, whose end may be below the start, are optionals; after `assert i <= j`, `arr[i..j]` is a `[]u8`. The result is a `[]T`. A ranged bound that does not prove it is no error, as it is for an index: the range is then an optional, as below (`four[..i]` with `i: u32#6` on a `*[4]i32` is a `?[]i32`).
+- On a slice in a variable, or in a part of one, a range is a `[]T` where comparisons said of its bounds that the start is at most the end and the end at most the slice's length: `s[a..b]` after `assert a <= b && b <= s.len`, and `s[..b]` and `s[b..]` after `assert b <= s.len`. So is the whole slice, `s[..]`.
+- Anything else is an optional `?[]T`, none unless `start <= end <= len`, checked at runtime: `s[i..] ?? ""` or `if let rest = s[i..] { ... }`. A range assigned to or copied from in a range assignment is the exception: it is checked where the assignment runs, and traps ([Filling and Copying](#filling-and-copying)). On a slice, constant bounds are not checked when the program is compiled: `s[3..1]` is accepted and is none when it runs.
 - A many-pointer (`[*]T`) has no length, so its ranges are unchecked and need an end: `p[0..n]` or `p[..n]` (`a range on a many-pointer needs an end: it has no length`).
 
-A range of a `*mut [N]T` or `[]mut T` is a `[]mut T`.
+A range of a `*mut [N]T` or `[]mut T` is a `[]mut T`. A proven range is a `[]T` wherever it is written, so a `let` with no type that is given one makes a variable that holds no none, and so does one given a tuple with the range in it, or the result of a generic called with it. To assign it a range that may be none later, write the type, `let r: ?[]T = xs[a..b]`:
+
+<!-- spec:begin compile -->
+
+```ents
+data row = mut [0:u8; 16]
+
+func last(a: u32, b: u32, c: u32) -> u32 {
+  assert a <= b && b <= row.len
+  let r: ?[]mut u8 = row[a..b]
+  r = row[c..b]
+  return (r ?? []).len
+}
+func part(s: []u8, a: u32, b: u32) -> []u8 {
+  return "" when a > b || b > s.len
+  return s[a..b]                                    // both comparisons are false here: proven
+}
+
+test "a proven range where one may be none" {
+  assert last(1, 5, 2) == 3 && last(1, 5, 9) == 0
+  assert part("hello", 1, 3).len == 2 && part("hello", 1, 9).len == 0
+}
+```
+
+```ents
+data row = mut [0:u8; 16]
+
+func last(a: u32, b: u32, c: u32) -> u32 {
+  assert a <= b && b <= row.len
+  let r = row[a..b]
+  r = row[c..b]
+  return r.len
+}
+```
+
+```errors
+for one that may be none, write let r: ?[]mut u8 = ...
+```
+
+<!-- spec:end -->
 
 An empty range at the end of something that ends at the last byte of memory would start at 2³², which no `u32` holds: its address is `0xFFFFFFFF` instead, so each range of a slice or a `*[N]T` starts where its elements are and lies inside the 4 GiB. A many-pointer has no end, and a range of it starts where its start computes, wrapping, as the pointer arithmetic `p + a` does. So with `a` and `n` of 32 bits, `w[a..a + n]` is `(w + a)[..n]`: the same slice, and in a release build the same code ([4.6](#46-pointer-operations)); a debug build may hold `w + a` in a local for one and not the other. With narrower ones, `a, n: u8`, they differ: `a + n` wraps at 256 first, and the end can then be before the start. A checked range, a `?[]T`, that would start at address 0, an empty range of the empty slice `(0, 0)`, starts at address 8 instead, the end of the null page ([9.0](#90-data-layout)), which lies in memory: a range that fits is never none, `(s[..n] ?? "x").len` is 0 for an empty `s` and `n` 0, and a copy or fill of it, of no bytes, is valid. So `r ?? d`, with `r` a range tested where it is read, is one test, the one `if let` makes, and then `r` or `d`. Where a range is only walked by a `for`, nothing reads where an empty one starts, and it starts where its elements would, with neither address chosen; a fill or copy is at the range's own address, so an empty one at `0xFFFFFFFF` traps, as `memory.fill` and `memory.copy` do past the end of memory. Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`), and so is a literal laid out in memory whose elements have none, whose type is inferred (`data a = [(), ()]`, `&[(), ()]`), where an array held by value is not (`let v = [(), ()]`).
 
@@ -10131,7 +10209,9 @@ What is assigned says which. A value that can be assigned to one element is a fi
 
 A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, and so does any fill of elements that hold an enum or an `extern` struct with padding, whose padding is never written ([Memory Representation](#memory-representation), [C Layout](#c-layout-extern)). A copy is one `memory.copy`, or the stores of an array held in registers.
 
-The bounds of a range that is assigned to, or copied from, can be known only at run time. Where they are not proven as for a range that is read (constant or ranged bounds on a `*[N]T`, the whole of a slice `s[..]`, any range of a many-pointer), the range is not an optional: it is checked when the assignment runs, `start <= end <= len`, and a range that does not fit traps (`unreachable`) before anything is written. A copy's two lengths must be equal: where both are known when the program is compiled, a difference is an error (`cannot copy 3 elements into a range of 4`); otherwise they are compared when it runs, and a difference traps, before anything is written. Lengths that are one variable are equal, and so are the length of a range whose end is its start plus a count (`d[at..at + n]`, `n` elements in wrapping arithmetic) and that count: `d[at..at + s.len] = s` compares nothing. An array has at most 4294967295 bytes ([2.4](#24-fixed-arrays-value-type)), and a fill or copy moves the bytes its count of elements takes: a range of a constant length that is more, destination or source, is an error (`d[..1073741824] = 0` on a `[*]mut u32` is `a range of 1073741824 u32 is 4294967296 bytes, more than memory holds`), and a count known only at run time, of elements wider than a byte, is tested when it runs, and traps before anything is written where its bytes would not fit in 32 bits (above 2^32 / size - 1 elements), unless something bounds it below that. Two things do: the length of the `*[N]T` it is a range of, and the range of its end ([Ranged Integers](#ranged-integers)) where the start is 0 or the range is checked to fit, so the start can't pass the end. A ranged parameter `n: u32#8`, `k & 7`, a field `players: u32#8` read through a pointer and a loop's `i` all bound it, and so does a `u16` end's width, and the fill or copy is then the one `memory.fill` or `memory.copy`, with no test. A count that a fill or copy before it in the same block has tested, a variable nothing has assigned since, is not tested again: `a[..n] = 0` and then `b[..n] = 0` test `n` once. A range is a fact the compiler trusts, here as where it proves an index: a value outside its range reaches a ranged place only through a cast, or from the host, which is where the program takes it on trust ([Ranged Integers](#ranged-integers)). Nothing else bounds a count: a slice's length is what was given to it, so `d[..] = 0` on a `[]mut u32` tests it, and a length of 2^30 traps rather than fill no bytes; and the end does not bound `d[i..n]` on a many-pointer, whose start can pass its end. So `d[..] = s` copies a slice into a slice of the same length, and `buf[i..i + n] = s[j..j + n]` copies `n` elements between any two places that hold them.
+The bounds of a range that is assigned to, or copied from, can be known only at run time. Where they are not proven as for a range that is read (constant, ranged or compared bounds, the whole of a slice `s[..]`, any range of a many-pointer), the range is not an optional: it is checked when the assignment runs, `start <= end <= len`, and a range that does not fit traps (`unreachable`) before anything is written. A copy's two lengths must be equal: where both are known when the program is compiled, a difference is an error (`cannot copy 3 elements into a range of 4`); otherwise they are compared when it runs, and a difference traps, before anything is written. Two lengths that are the same sum are not compared. The length of a range is its end minus its start, and an expression made of `+`, `-`, a product with a constant and the casts between 32-bit integers is a sum of values, each with a constant factor, and a constant. So `d[at..at + s.len] = s` is one length, `s.len`, and `t[at..n - 1] = b[at + 1..n]` is `n - at - 1` on both sides. Sums are the same however they are written, and whatever they wrap to. Arithmetic on narrower numbers, which wraps at their own width, makes no sum. A value is a variable or a part of one, the `len` of a slice, or a field or an element in memory, and it is one value up to the first thing that could write it: for a variable its assignment, as for a narrowing ([Ranged Integers](#ranged-integers)), and for what lies in memory any write to memory and any call. A global is one value only within a statement, where nothing in the statement assigns or calls: to use it longer, copy it to a local first, as for a narrowing. A variable a `let` or an assignment gives a sum is that sum, as long as neither is written: after `let end = at + s.len`, `d[at..end] = s` compares nothing. This proves lengths equal, and never that a range fits: `at + n` can wrap to less than `at`.
+
+An array has at most 4294967295 bytes ([2.4](#24-fixed-arrays-value-type)), and a fill or copy moves the bytes its count of elements takes: a range of a constant length that is more, destination or source, is an error (`d[..1073741824] = 0` on a `[*]mut u32` is `a range of 1073741824 u32 is 4294967296 bytes, more than memory holds`), and a count known only at run time, of elements wider than a byte, is tested when it runs, and traps before anything is written where its bytes would not fit in 32 bits (above 2^32 / size - 1 elements), unless something bounds it below that. Three things do: the length of the `*[N]T` it is a range of or copies, the length of a slice of elements as wide, and the range of its end ([Ranged Integers](#ranged-integers)) where the start is 0 or the range is checked to fit, so the start can't pass the end. A ranged parameter `n: u32#8`, `k & 7`, a field `players: u32#8` read through a pointer and a loop's `i` all bound it, and so does a `u16` end's width, and the fill or copy is then the one `memory.fill` or `memory.copy`, with no test. A count that a fill or copy before it in the same block has tested, a variable nothing has assigned since, is not tested again: `a[..n] = 0` and then `b[..n] = 0` test `n` once. A range is a fact the compiler trusts, here as where it proves an index: a value outside its range reaches a ranged place only through a cast, or from the host, which is where the program takes it on trust ([Ranged Integers](#ranged-integers)). A slice is a view of memory that is there, so its bytes are fewer than 2^32, and nothing tests a count that is the length of one or of a range of one: `d[..] = 0` on a `[]mut u32`, `p[..s.len] = 0` and `p[at..at + s.len] = s` are the one instruction. Whoever states a slice's length vouches for that ([9.4](#94-slice-construction)). Nothing else bounds a count: `p[..n]` of a many-pointer is tested with a plain `n`, and the end does not bound `p[i..n]`, whose start can pass it. So `d[..] = s` copies a slice into a slice of the same length, and `buf[i..i + n] = s[j..j + n]` copies `n` elements between any two places that hold them.
 
 Both sides are evaluated, the destination's address and bounds first, before any check runs. A length of zero writes nothing. The source and the destination may overlap, in one array or two views of the same memory: the copy is `memory.copy`, which gives the destination what the source held before the copy, as `memmove` does. The source has to be there: a value whose type is optional, such as a `?[]u8` or `?*[2]u8` variable, is `the source may be none: resolve it with ?? or if let first`. And it says how much it holds: a many-pointer `s` by itself is `[*]u8 has no length to copy: copy a range of it, s[..n]`. Parentheses around the source change none of this.
 
@@ -10215,7 +10295,7 @@ func wipe(all: [*]mut Lord, n: u32) { all[..n] = (0, 0) }               // teste
   (memory.fill (local.get $all) (i32.const 0) (i32.mul (local.get $n) (i32.const 8))))
 ```
 
-A count tested once is not tested again while it is the same, and a range of its start plus a source's length has that length:
+A count tested once is not tested again while it is the same. A count that is a slice's length is not tested, and two lengths that are one sum are not compared:
 
 ```ents
 func twice(a: [*]mut u32, b: [*]mut u32, n: u32) {
@@ -10225,6 +10305,9 @@ func twice(a: [*]mut u32, b: [*]mut u32, n: u32) {
 func put(p: [*]mut u32, at: u32, s: []u32) {
   p[at..at + s.len] = s         // one length: nothing compared
 }
+func drop(p: [*]mut u8, at: u32, n: u32) {
+  p[at..n - 1] = p[at + 1..n]   // n - at - 1 bytes on both sides
+}
 ```
 
 ```wat
@@ -10233,9 +10316,17 @@ func put(p: [*]mut u32, at: u32, s: []u32) {
   (memory.fill (local.get $a) (i32.const 0) (i32.mul (local.get $n) (i32.const 4)))
   (memory.fill (local.get $b) (i32.const 0) (i32.mul (local.get $n) (i32.const 4))))
 (func $put (param $p i32) (param $at i32) (param $s_ptr i32) (param $s_len i32)
-  (if (i32.eqz (i32.le_u (local.get $s_len) (i32.const 1073741823))) (then (unreachable)))
   (memory.copy (i32.add (local.get $p) (i32.mul (local.get $at) (i32.const 4))) (local.get $s_ptr)
                (i32.mul (local.get $s_len) (i32.const 4))))
+(func $drop (param $p i32) (param $at i32) (param $n i32)
+  (local $__sl_a_341 i32)
+  (local $__bulk_n_326 i32)
+  (local $__sl_b_326 i32)
+  (local.set $__sl_b_326 (i32.sub (local.get $n) (i32.const 1)))
+  (local.set $__bulk_n_326 (i32.sub (local.get $__sl_b_326) (local.get $at)))
+  (local.set $__sl_a_341 (i32.add (local.get $at) (i32.const 1)))
+  (memory.copy (i32.add (local.get $p) (local.get $at)) (i32.add (local.get $p) (local.get $__sl_a_341))
+               (local.get $__bulk_n_326)))
 ```
 
 ```ents
@@ -14813,6 +14904,8 @@ A slice is an address and a length. Most slices are made without writing either:
 - a range takes part of an array, a slice or a many-pointer: `buf[2..6]`, `s[i..] ?? ""`, `p[0..n]` ([4.8](#48-slicerange-syntax)). A many-pointer has no length, so its range is how a length is given to it.
 
 A pair `(ptr, len)` where a slice is wanted is that slice, for an address and a length that come from elsewhere: a header in memory, the host, arithmetic. The first part is a many-pointer to the slice's elements, as writable as the slice (`slice pointer: cannot assign [*]i32 to [*]mut i32`); a pointer to one value is not one (`slice pointer: cannot assign *i32 to [*]i32`: cast it, `q as [*]i32`). The length is a `u32` (`slice length: cannot assign u64 to u32`). Nothing else is a slice: no other tuple, a single value in parentheses (which is that value), and a many-pointer alone, which has no length.
+
+**Whoever states a length vouches for it.** A range of a many-pointer, a pair, an assignment to `.len`, a slice in memory that a cast pointer points to and one the host wrote there each have a length the compiler can't see, and nothing checks it: the program says that the memory from `ptr` on holds that many elements. Every index and range of the slice is then checked against that length, and a wrong one reads or writes past the array. That the elements take less than 2^32 bytes, as everything in a 32-bit memory does, is part of what is vouched for. Nothing tests the bytes of a slice whose stated length is larger, and what a fill or a copy of it does depends on how it is made ([Filling and Copying](#filling-and-copying)). Every copy, and a fill that is one `memory.fill`, moves its bytes modulo 2^32: `d[..] = 0` on a `[]mut u32` of length 2^30 + 1 writes 4 bytes, fewer than the slice claims and never outside of it. A fill with any other value, `d[..] = 7`, is a loop that stores each element: it writes from the start of the slice to the end of memory, and traps there. In a memory of the whole 4 GiB nothing lies past the end to trap at: the address wraps to 0, and the loop writes on from there, below the slice too. Every other slice has the length of memory that is there: a `*[N]T`, a literal, a range checked or proven to fit, a view, `cstr(z)`, and a slice the host passes or returns, which is checked where it comes in ([What the host sees](#what-the-host-sees)).
 
 <!-- spec:begin compile -->
 
