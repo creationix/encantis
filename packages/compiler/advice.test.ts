@@ -15,6 +15,7 @@ function messages(source: string): string[] {
 }
 
 const EVERY = Number(process.env.EVERY ?? 7)
+const LIMIT = 420_000 / EVERY
 
 interface Pair { name: string; fixed: string; meant: string; helper?: string }
 
@@ -119,7 +120,7 @@ func tick() { }
     }
     expect(pairs.length).toBeGreaterThan(200)
     await same(PRELUDE, pairs)
-  }, 60_000)
+  }, LIMIT)
 
   test('the operand is read once, however long it is', () => {
     const counts = ['.a', '[0]', '(1)', ' as u8', '.*'].flatMap((part) => [40, 400].map((times) => {
@@ -207,7 +208,7 @@ func tick() { }
     }
     expect(pairs.length).toBeGreaterThan(200)
     await same(PRELUDE, pairs)
-  }, 60_000)
+  }, LIMIT)
 })
 
 describe('a constant too large for the i32 it gets (#658)', () => {
