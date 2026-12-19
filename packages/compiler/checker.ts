@@ -537,6 +537,10 @@ export interface TypeError {
 export interface PendingLiteral {
   id: number          // AST offset (also the key for DataTarget type lookup)
   expr: AST.Expr      // The literal expression (check expr.mut for mutable flag)
+  // Whether the literal is the one value of a cell (`&5`, `data d: *[]u8 =
+  // "ab"`), laid out as the one element of an array is, and not an array's
+  // elements: [1, 2] in a *[]u8 is the slice the cell holds
+  cell?: boolean
   // `data name @ address`: where it is placed, and its size in bytes
   at?: number
   size?: number
@@ -1884,12 +1888,21 @@ class CheckContext {
     }
   }
 
-  addLiteral(id: number, expr: AST.Expr, serializationType: ArrayRT): void {
+  addLiteral(id: number, expr: AST.Expr, serializationType: ArrayRT, cell = false): void {
     this.types.set(typeKey(id, 'DataTarget'), serializationType)
     const at = this.literalAt.get(expr)
-    if (at !== undefined && this.pendingLiterals[at]?.expr === expr && this.pendingLiterals[at].id === id) return
+    const known = at === undefined ? undefined : this.pendingLiterals[at]
+    if (known?.expr === expr && known.id === id) {
+      known.cell = cell
+      return
+    }
     this.literalAt.set(expr, this.pendingLiterals.length)
-    this.pendingLiterals.push({ id, expr })
+    this.pendingLiterals.push({ id, expr, cell })
+  }
+
+  // The cell a literal is the value of: an array of one `type`
+  private addCell(id: number, expr: AST.Expr, type: ResolvedType): void {
+    this.addLiteral(id, expr, array(type, [1]), true)
   }
   private literalAt = new WeakMap<AST.Expr, number>()
 
@@ -3358,7 +3371,7 @@ class CheckContext {
     const pending = id === null ? undefined : this.pendingLiterals.find((lit) => lit.id === id)
     const target = id === null ? undefined : this.types.get(typeKey(id, 'DataTarget'))
     if (!pending || !target || target.kind !== 'array') return
-    const size = this.laidOutSize(pending.expr, target)
+    const size = pending.cell ? byteSize(target) : this.laidOutSize(pending.expr, target)
     if (size === null) {
       this.error(at.span.start, `cannot place ${decl.ident}: its size is not known when the program is compiled`)
       return
@@ -3565,30 +3578,39 @@ class CheckContext {
     // A converted number or a negated typed def is still one cell.
     const number = expr.kind === 'UnaryExpr' && expr.op === '-' ? expr.operand : expr
     const cast = (number.kind === 'CastExpr' || number.kind === 'AnnotationExpr') && isNumberLiteral(number.expr) && isNumeric(inferredType)
-    if (expr.kind === 'LiteralExpr' || expr.kind === 'TupleExpr' || cast || this.isConstructor(expr)) {
+    const literalValue = expr.kind === 'LiteralExpr' || expr.kind === 'TupleExpr' || cast || this.isConstructor(expr)
+    // With a pointer written, any value of what it points to fills the cell,
+    // as it would an element of an array there: an array literal or the
+    // address of one for a *[]u8, `k + 1` for a *u32. (Only a literal can be
+    // written `mut`, or be the elements of an array.)
+    const fills = declaredShape?.kind === 'pointer' && unwrap(declaredShape.pointee).kind !== 'array' && !unresolved(inferredType) && (this.isDataLiteralExpr(expr) || !declaredShape.mutable)
+    if (literalValue || fills) {
       // A number written with its type (0.1:f32, or a def's value put in
       // where its name is written) is laid out as that value: the f32
       // nearest it, widened in an f64. It is the block of this data: one
       // def's value used for two is two blocks, each of its own type.
-      const laidOut = value.kind === 'AnnotationExpr' && (expr.kind === 'LiteralExpr' || cast) ? value : expr
-      const dataId = laidOut.span.start
-      if (laidOut.kind === 'LiteralExpr') {
-        (laidOut as AST.LiteralExpr).dataId = dataId
-      }
+      const laidOut = value.kind === 'AnnotationExpr' && (expr.kind === 'LiteralExpr' || cast || !literalValue) ? value : expr
       // The value is checked against what the pointer written points to,
       // as any value is (2.10): a number laid out by itself as one in an
       // array is. A *mut needs a `mut` literal.
       const reported = this.errors.length
       if (declaredShape?.kind === 'pointer') this.refuseOtherLayout(value, type, declaredType!, '')
       if (declaredType && this.errors.length === reported) this.layOut(() => this.receive(value, type))
+      // (A literal inside the value can start where it does, `"ab"[..1]`, or
+      // be a cell of its own, `mut 5` for a *mut *u32: this cell is known by
+      // its declaration then.)
+      const own = (literalValue || this.isDataLiteralExpr(expr)) && !this.cells.has(value)
+      const dataId = own ? laidOut.span.start : decl.span.start
+      if (own && laidOut.kind === 'LiteralExpr') {
+        (laidOut as AST.LiteralExpr).dataId = dataId
+      }
       // With no type written, its type is the value's default, which has to
       // hold it, as a let's does
-      else if (!declaredType && emptyArrayIn(inferredType)) this.error(value.span.start, 'cannot infer element type of empty array literal')
+      if (!declaredType && emptyArrayIn(inferredType)) this.error(value.span.start, 'cannot infer element type of empty array literal')
       else if (!declaredType) this.defaultOperand(expr, inferredType, 'any')
       if (declaredShape?.kind === 'pointer' && declaredShape.mutable && this.errors.length === reported) this.requireMutLiteral(expr, declaredType!, '')
       if (this.errors.length === reported) {
-        const arrType: ArrayRT = { kind: 'array', element: type, sizes: [1] }
-        this.addLiteral(dataId, laidOut, arrType)
+        this.addCell(dataId, laidOut, type)
         this.requireConstants(decl.ident, laidOut)
       }
       const named = declaredShape?.kind === 'pointer' ? declaredType! : pointer(type, isMut)
@@ -4088,12 +4110,16 @@ class CheckContext {
     const t = unwrap(type)
     if (e.kind === 'LiteralExpr' && e.value.kind === 'string') {
       const bytes = t.kind === 'slice' ? t.element : t.kind === 'pointer' ? t.pointee : type
+      // (nor is it what a pointer to one slice points to: &"ab" is, for a *[]u8)
+      const holder = t.kind === 'pointer' && unwrap(t.pointee).kind === 'slice'
       // A string's bytes fill plain integers only: a bool is 0 or 1, an
       // enum's tag names a variant (#417, #426)
       const message = holdsBool(bytes)
         ? `${prefix}cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])`
         : holdsEnum(bytes)
           ? `${prefix}cannot use a string literal as ${typeToString(holdsEnum(bytes)!)} values — an enum's tag names a variant, and a string's bytes are any byte; write the variants as an array literal ([${variantNames(holdsEnum(bytes)!)}])`
+          : holder
+            ? `${prefix}cannot assign a string literal to ${typeToString(type)}: write & before it, for a cell that holds its slice`
           : t.kind !== 'slice' && notBytes(bytes)
             ? `${prefix}cannot use a string literal as ${typeToString(notBytes(bytes)!)} — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal`
             : null
@@ -4108,6 +4134,7 @@ class CheckContext {
     const arr = t.kind === 'array' ? t : pointeeArray(t)
     const inner = t.kind === 'slice' ? t.element
       : arr ? (arr.sizes && arr.sizes.length > 1 ? array(arr.element, arr.sizes.slice(1)) : arr.element)
+      : t.kind === 'pointer' ? t.pointee
       : type
     for (const elem of e.kind === 'ArrayExpr' ? e.elements : [e.value]) this.refuseStringBools(elem, inner, prefix)
   }
@@ -4149,7 +4176,6 @@ class CheckContext {
         // A tuple that is a struct element is checked field by field, like
         // any struct value: its literals take their fields' types. One that
         // is a slice element is its (ptr, len), checked as any slice value.
-        const inner = unwrap(innerType).kind
         // A string among the elements of a *[N]T or a slice is its bytes
         // only where an element is a one-byte number.
         const counted = countedElement(innerType)
@@ -4161,7 +4187,7 @@ class CheckContext {
           // (x) is x: a value in parentheses is checked as that value, and
           // only a literal is laid out as one; ((1, 2)) is the tuple.
           const literal = ungrouped(elem)
-          const asValue = literal.kind === 'TupleExpr' && (inner === 'tuple' || inner === 'pointer' || inner === 'primitive' || inner === 'slice')
+          const asValue = literal.kind === 'TupleExpr'
           // A tuple is not an array, so it is no row of a table and no
           // element of a slice of arrays: ['abc', 'xyz'] for a *[2][3]u8 is
           // codepoints, where ["abc", "xyz"] is the bytes.
@@ -4221,12 +4247,16 @@ class CheckContext {
     // is laid out as one)
     const framedShape = shape.kind === 'array' && shape.sizes?.length === 1 && shape.sizes[0] === '!'
     if (shape.kind === 'pointer' || shape.kind === 'slice' || framedShape) this.checkLiteralCount(expr, expected, prefix)
-    // The literals among the elements of a slice of slices, or of an array
-    // of pointers to arrays, are laid out apart, at compile time: codegen
-    // fills in an element that is known only at run time, but not what is
-    // inside one of them. Rows of an array of arrays lie in place.
-    // So are they among the elements of rows in place, at any depth.
     const framings = arrType.sizes?.filter(s => s === '!').length ?? 0
+    if (framings <= 1 && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr')) this.requireLaidOutParts(expr, arrType.element, expected, prefix)
+  }
+
+  // The literals among the elements of a slice of slices, or of an array
+  // of pointers to arrays, are laid out apart, at compile time: codegen
+  // fills in an element that is known only at run time, but not what is
+  // inside one of them. Rows of an array of arrays lie in place.
+  // So are they among the elements of rows in place, at any depth.
+  private requireLaidOutParts(expr: AST.Expr, element: ResolvedType, expected: ResolvedType, prefix: string): void {
     const bare = (e: AST.Expr): AST.Expr => {
       let inner = ungrouped(e)
       while (inner.kind === 'AnnotationExpr') inner = ungrouped(inner.expr)
@@ -4261,7 +4291,7 @@ class CheckContext {
       const copied = again && holdsCell(of)
       const apart = of.kind === 'slice' || (of.kind === 'pointer' && unwrap(of.pointee).kind === 'array')
       if (!apart && !copied) return
-      const runtime = (x: AST.Expr) => this.literalLeaves(x).some(leaf => !this.evalComptimeExpr(leaf))
+      const runtime = (x: AST.Expr) => this.literalLeaves(x).some(leaf => !this.evalComptimeExpr(leaf) && !this.storedValue(leaf))
       // The `mut` literals in a value, which are cells
       const cells = (x: AST.Expr, found: AST.Expr[] = []): AST.Expr[] => {
         const b = bare(x)
@@ -4280,7 +4310,7 @@ class CheckContext {
         }
       }
     }
-    if (framings <= 1 && (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr')) walk(expr, arrType.element, false)
+    walk(expr, element, false)
   }
 
   // How many `mut` literals the one being checked is inside. A `mut` literal
@@ -7158,7 +7188,9 @@ class CheckContext {
         } finally {
           this.layingOut--
         }
-        this.exprTypes.set(expr, result)
+        // (The `&` is its operand, converted as that is: the slice of an
+        // `&"ab":*[2]u8` given for one)
+        this.exprTypes.set(expr, this.coercions.get(expr.operand) ?? result)
         return result
       }
       // (A slice is laid out above: what is left is a pointer.)
@@ -7169,7 +7201,12 @@ class CheckContext {
       if (operand.kind !== 'TupleExpr' && operand.kind !== 'CallExpr') {
         (operand as AST.LiteralExpr | AST.ArrayExpr | AST.RepeatExpr).dataId = operand.span.start
       }
-      this.addLiteral(operand.span.start, ungrouped(expr.operand), { kind: 'array', element: cell, sizes: [1] })
+      this.requireLaidOutParts(oneElement(operand), cell, expected, prefix)
+      // (A number's written type says how it is laid out. The elements of a
+      // string or an array are known without one, and that literal may be
+      // laid out already, as the type written: it is this cell instead.)
+      const elements = string || operand.kind === 'ArrayExpr' || operand.kind === 'RepeatExpr'
+      this.addCell(operand.span.start, elements ? operand : ungrouped(expr.operand), cell)
       const result = pointer(cell, !!shape.mutable)
       this.exprTypes.set(expr, result)
       return result
@@ -7190,7 +7227,10 @@ class CheckContext {
     // second cell for the same literal: `mut (1, 2)` for a *mut *mut T is
     // a tuple given for a *mut T, refused. A part of it is a literal of its
     // own: `mut (mut 5, 3)` lays out two cells.)
-    if (cellKind && shape.kind === 'pointer' && writtenMut(cellLiteral) && !this.filling.has(cellLiteral)) {
+    // (`mut none` for a ?*T is the none it takes, not a cell of one: the value
+    // of the cell that `data a: *mut ?*T` declares.)
+    const taken = isOptional(shape) && cellLiteral.kind === 'LiteralExpr' && cellLiteral.value.kind === 'none'
+    if (cellKind && !taken && shape.kind === 'pointer' && writtenMut(cellLiteral) && !this.filling.has(cellLiteral)) {
       const cell = (shape as PointerRT).pointee
       this.refuseOtherLayout(expr, cell, expected, errorContext ? `${errorContext}: ` : '')
       const said = this.errorsReported
@@ -7201,7 +7241,7 @@ class CheckContext {
         this.filling.delete(cellLiteral)
       }
       if (cellLiteral.kind === 'LiteralExpr') (cellLiteral as AST.LiteralExpr).dataId = cellLiteral.span.start
-      if (this.errorsReported === said) this.addLiteral(cellLiteral.span.start, cellLiteral, { kind: 'array', element: cell, sizes: [1] })
+      if (this.errorsReported === said) this.addCell(cellLiteral.span.start, cellLiteral, cell)
       const result = pointer(cell, true)
       // A look takes it back with the literal it registered (see untraced).
       if (!this.cells.has(expr)) this.cellLog.push(expr)
@@ -7409,6 +7449,7 @@ class CheckContext {
     const inner = t.kind === 'slice' ? t.element
       : pointee ? this.peelArraySize(pointee)
       : t.kind === 'array' ? this.peelArraySize(t)
+      : t.kind === 'pointer' ? t.pointee
       : type
     // Behind a pointer a string among numbers is their bytes, as in an
     // array literal: in a repeat too (["ab"; 2] for a *[!]u16 is refused).
@@ -7417,12 +7458,21 @@ class CheckContext {
       : t.kind === 'pointer' ? (pointee ? countedElement(inner) : null)
       : t.kind === 'array' ? countedElement(inner) ?? counted
       : counted
-    // Only where the literal is laid out as elements is `inner` their type.
-    // Among numbers an array is spread into them: what it holds meets the
-    // element type as an element does ([[1, x], 3] for a []i64 widens x).
-    const elements = inner !== type || t.kind === 'primitive'
+    // Among numbers, structs or enums an array is spread into them: what it
+    // holds meets the element type as an element does ([[1, x], 3] for a
+    // []i64 widens x). Among pointers to one value it is what one points to.
+    // (What is laid out there as something else is still accepted, #677: an
+    // &[1, 2], an address among pointers to numbers, and an array with its
+    // type written among pointers.)
+    const address = (elem: AST.Expr) => {
+      const given = this.exprTypes.get(elem)
+      if (!given || !wantsAddress(given) || pointee || !['pointer', 'tuple', 'enum'].includes(t.kind)) return false
+      const e = ungrouped(elem)
+      return unwrap(inner).kind === 'primitive' || (e.kind === 'UnaryExpr' && e.op === '&' && ['ArrayExpr', 'RepeatExpr'].includes(addressedLiteral(e.operand).kind))
+    }
+    const unchecked = t.kind === 'pointer' && !pointee && (wantsAddress(inner) || hasAnnotation(value))
     for (const elem of expr.kind === 'ArrayExpr' ? expr.elements : [expr.value]) {
-      this.checkStringElements(elem, inner, innerCounted, prefix, elements)
+      this.checkStringElements(elem, inner, innerCounted, prefix, ungrouped(elem).kind === 'CallExpr' || (!unchecked && !address(elem)))
     }
   }
 
@@ -16866,6 +16916,11 @@ function evaluate(op: string, a: ComptimeValue | null, b?: ComptimeValue | null,
     case 'max': return numberValue(Math.max(l, r))
     default: return null
   }
+}
+
+// The array literal of one value, as a cell of it is laid out
+export function oneElement(value: AST.Expr): AST.ArrayExpr {
+  return { kind: 'ArrayExpr', elements: [value], span: value.span }
 }
 
 // Whether a value is known only once the module is laid out
