@@ -2953,9 +2953,9 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
     const objType = lookupExprType(expr.object, ctx)
 
     const fixedLength = (type: ResolvedType, size: number) => {
-      const receiver = exprToWat(expr.object, ctx)
+      const runs = unread(expr.object, type, ctx)
       const length = `(i32.const ${size})`
-      return isDroppable(receiver) ? length : `(block (result i32) ${dropped(receiver, type)} ${length})`
+      return runs === '' ? length : `(block (result i32) ${runs} ${length})`
     }
 
     // Handle .ptr, .len on slice types
@@ -4618,6 +4618,17 @@ function discardedElement(expr: AST.Expr, ctx: CodegenContext, unloaded = false)
   if (element.kind !== 'IndexExpr' || !ctx.proven.has(element)) return null
   const place = unloaded || isData(ungroup(element.object), ctx) ? memoryPlace(element, ctx) : null
   return place && effectsOf(place.base())
+}
+
+// What the receiver of a length in its type does (b.items.len): a place is not
+// read, as only its type is asked for. Its address is computed, for its
+// effects, and any other value is computed and dropped.
+function unread(expr: AST.Expr, type: ResolvedType, ctx: CodegenContext): string {
+  let receiver = ungroup(expr)
+  while (receiver.kind === 'AnnotationExpr') receiver = ungroup(receiver.expr)
+  if (registersOf(receiver, ctx)) return ''
+  const place = memoryPlace(receiver, ctx)
+  return place ? effectsOf(place.base()) : dropped(exprToWat(expr, ctx), type)
 }
 
 function isData(expr: AST.Expr, ctx: CodegenContext): boolean {

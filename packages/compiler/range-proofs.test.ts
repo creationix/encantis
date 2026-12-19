@@ -339,6 +339,19 @@ describe('a count that is the length of a slice has its bytes in memory (#642)',
     }
   })
 
+  // A def is an exact number in a length (#687), and in a bound the value of
+  // its type, which is what runs
+  test('a def that wraps in its type is that value in a bound', () => {
+    const copy = (n: string) => {
+      const { check } = checked(`def wrapped = (4:u32) - 9\ndef half = ((4:u32) - 9) / 2\nexport func f(${PARAMS}) {\n${n} = q[..2147483645]\n}`)
+      expect(check.errors.map((e) => e.message)).toEqual([])
+      return check.lengthChecked.size === 0
+    }
+    expect(copy('d[a..a + half]')).toBe(true)
+    expect(copy('d[a..a + (wrapped / 2)]')).toBe(true)
+    expect(copy('d[a..a + wrapped]')).toBe(false)
+  })
+
   // A fill with a value that is no one byte is a loop, up to the end of
   // memory, or, where that is 2^32, through address 0 (reference 9.4)
   test('a looped fill of an impossible length writes to the end of memory, and traps there', async () => {
