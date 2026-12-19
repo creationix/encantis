@@ -4612,7 +4612,7 @@ func divide(p: bool) -> f64 => ((if p { 5000000000 } else { 7 }) / 2) to f64
 ```
 
 ```errors
-5000000000 doesn't fit i32: write 5000000000:i64
+5000000000 doesn't fit i32: write 5000000000:i64, with no cast
 5000000000 doesn't fit i32: write 5000000000:i64
 5000000000 doesn't fit i32: write 5000000000:i64
 ```
@@ -5680,7 +5680,7 @@ cannot assign int(256) to u8
 float literal 0.5 meets u8: write a to f64
 cannot assign int(-8) to u32
 cannot assign int(1|300) to u8
-5000000000 doesn't fit i32: write 5000000000:i64
+5000000000 doesn't fit i32: write the type it is used as, 5000000000:i64 or 5000000000:u64
 cannot assign int(300|301) to u8
 ```
 

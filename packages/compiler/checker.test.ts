@@ -77,7 +77,7 @@ describe('type inference', () => {
 
     test('an unannotated integer must fit i32', () => {
       const result = checkModule('func main() { let big = 9999999999 }')
-      expect(result.errors.map(e => e.message)).toEqual(["9999999999 doesn't fit i32: write 9999999999:i64"])
+      expect(result.errors.map(e => e.message)).toEqual(["9999999999 doesn't fit i32: write the type it is used as, 9999999999:i64 or 9999999999:u64"])
     })
 
     test('let infers f64 for float literal', () => {
@@ -2221,7 +2221,7 @@ describe('operand types', () => {
     expect(errs(`data t = mut [0:u8; 16]\nfunc f(x: i32) -> i32 { let i: i32 = (0 - 64) / 4 + 17\n return i }`)).toEqual([])
     // An if of constants is no constant operand: beside constants alone it is an i32.
     expect(errs(`func f(c: bool) -> i32 { let v = if c { 2147483647 } else { (2147483647 + 1) / 2 }\n return v }`)).toEqual(['cannot assign int(2147483648) to i32: write a type'])
-    expect(errs(`func f(c: bool) -> i32 { let v = 1 + (if c { 2147483648 } else { 2147483649 })\n return v }`)).toEqual(["2147483648 doesn't fit i32: write 2147483648:i64"])
+    expect(errs(`func f(c: bool) -> i32 { let v = 1 + (if c { 2147483648 } else { 2147483649 })\n return v }`)).toEqual(["2147483648 doesn't fit i32: write the type it is used as, 2147483648:u32 or 2147483648:i64"])
     expect(errs(`func f(c: bool) -> i32 => 2147483647 + (if c { 0 } else { 1 })`)).toEqual(['cannot assign int(2147483647|2147483648) to i32: write a type'])
     expect(errs(`func f(p: bool) -> u8 => (if p { 127 } else { 128 }) * 2 / 2`)).toEqual(['cannot assign int(254|256) to u8'])
   })
@@ -2565,7 +2565,7 @@ describe('values meeting an expected type', () => {
       let d: [2]i64 = [m, n]
     }`)).toEqual([
       'array elements must agree (widen m or give this element a type): cannot assign int(300) to u8',
-      "array elements must agree (widen n or give this element a type): 5000000000 doesn't fit i32: write 5000000000:i64",
+      "array elements must agree (widen n or give this element a type): 5000000000 doesn't fit i32",
     ])
     expect(errs(`func f(n: i32) { let a: [2]i16 = [300, n] }`)).toEqual(['cannot assign i32 to i16'])
     expect(errs(`func f(m: u8) { let a: [3]i16 = [300, m as u16] }`)).toEqual(['cannot assign [2]u16 to [3]i16'])
@@ -2825,7 +2825,7 @@ describe('builtins', () => {
     expect(types('', 'abs(-5.5)')).toEqual(['f64', 'f64'])
     expect(types('', 'abs(-5)')).toEqual(['i32', 'i32'])
     expect(types('', 'max(1, 2)')).toEqual(['i32', 'i32'])
-    expect(errs('func f() { let v = max(1, 5000000000) }')).toEqual(["5000000000 doesn't fit i32: write 5000000000:i64"])
+    expect(errs('func f() { let v = max(1, 5000000000) }')).toEqual(["5000000000 doesn't fit i32: write the type it is used as, 5000000000:i64 or 5000000000:u64"])
   })
 
 
@@ -5360,7 +5360,7 @@ describe('conversions left from the review of #598 (#600)', () => {
     expect(errs('func c(comptime n: u32) -> u64 => n as u64\nexport func f() -> u64 => c(0xffffffff)')).toEqual([])
     expect(errs('func c(comptime n: u32) -> f64 => n to f64\nexport func f() -> f64 => c(0xffffffff)')).toEqual([])
     expect(errs('export memory\nfunc c(comptime n: u32) -> *u8 => n as *u8\nexport func f() -> *u8 => c(0xfffffff0)')).toEqual([])
-    expect(errs('export func f() -> u64 => 4294967295 as u64')).toEqual(["4294967295 doesn't fit i32: write 4294967295:i64"])
+    expect(errs('export func f() -> u64 => 4294967295 as u64')).toEqual(["4294967295 doesn't fit i32: write 4294967295:u64, with no cast"])
   })
 
   test('a hint for a type parameter holds for each type of its class', () => {

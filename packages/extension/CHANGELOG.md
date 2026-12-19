@@ -22,6 +22,7 @@
 - **Breaking:** a `data` with a type declared is of that type, also where its value has one written: `a` in `data a: []u8 = [7]:*[1]u8` is a `[]u8`, and was a `*[1]u8`. A value that does not convert to the declared type is refused: `data a: *[]u8 = [1]:*[1]u8` is `cannot assign *[1]u8 to *[]u8` (#466).
 - Fixed: a second memory declaration of 0 pages is refused as a second one only, not also as too small for the program's pointers, whose memory is the first (#513).
 - `encantis --help` says where `wasm` and `lib` write without `-o`: next to the source, not to stdout (#455).
+- A constant too large for the `i32` it gets says a type its place takes: `let d = if c { 0xffffffff } else { 0 }` names `4294967295:u32` and `4294967295:i64`, `4294967295 as u64` is `4294967295:u64, with no cast`, and one at an `i32` that is declared, where no type helps, says only that it doesn't fit (#658).
 
 ## 0.8.1
 

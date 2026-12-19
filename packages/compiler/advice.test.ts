@@ -207,3 +207,51 @@ func tick() { }
     await same(PRELUDE, pairs)
   }, 60_000)
 })
+
+describe('a constant too large for the i32 it gets (#658)', () => {
+  const PRELUDE = `def all = 0xffffffff
+func same(comptime T: type, a: T, b: T) -> T => a
+func pair(comptime T: type, a: T, b: []T) -> T => a
+func wide(v: i32) { }
+`
+  // A function with the constant, its use any type's, and whether a type is
+  // sure: an i32 that is declared, or an operand, says the rule alone
+  const places: [string, boolean][] = [
+    ['let v = «»  use(v as u64)', true], ['let v = if c { «» } else { 3 }  use(v as u64)', true], ['let v = if c { «» } else { -3 }  use(v as u64)', true],
+    ['let v = («», -1)  use(v.0 as u64)', true], ['let v = [«», 1]  use(v[0] as u64)', true], ['let v = [«», -1]  use(v[0] as u64)', true], ['let v = &[2, «»]  use(v[1] as u64)', true],
+    ['let v = («» * 2) / 2  use(v as u64)', true], ['let v = -(«») + 1  use(v as u64)', true], ['let v = max(«», 1)  use(v as u64)', true],
+    ['let v = same(«», 1)  use(v as u64)', true], ['let v = same(-1, «»)  use(v as u64)', true], ['let v = «» >> n  use(v as u64)', true],
+    ['use(«» as u64)', true], ['use((if c { «» } else { 1 }) as u64)', true], ['use(u as u64)  let u2 = «» to f64  use(u2 to u64)', true], ['let f = «» as f64  use(f to u64)', true],
+    ['use((«» as u32) as u64)', true], ['let p = «» as *u8  use((p as u32) as u64)', true], ['for k in «» { use(k as u64)  break }', true],
+    ['let v: i32 = «»', false], ['wide(«»)', false], ['let v = pair(«», ns)', false], ['let v = i + «»', false], ['let v = «» == 1', false], ['let v = [i, «»]', false],
+  ]
+  const program = (body: string) => `${PRELUDE}func use(v: u64) { }\nfunc f(c: bool, n: u32, i: i32, ns: []i32, u: u32) { ${body} }`
+
+  test('each type written out is one its place takes', () => {
+    let written = 0
+    for (const constant of ['4294967295', '0xffffffff', 'all', '2147483648', '5000000000', '-2147483649', '-5000000000']) {
+      for (const [place, sure] of places) {
+        const source = program(place.replace('«»', () => constant))
+        const said = messages(source)
+        expect({ source, said }).toEqual({ source, said: [expect.stringContaining("doesn't fit i32")] })
+        const write = said[0].split(/: write (?:the type it is used as, )?/)[1]
+        if (!sure) expect({ source, write }).toEqual({ source, write: undefined })
+        for (const code of write?.split(' or ') ?? []) {
+          written++
+          // In place of the cast, where the message writes it or drops it
+          const cast = code.startsWith('(') || code.endsWith(', with no cast')
+          const at = cast ? place.replace(/«» (as|to) (\*?\w+)/, '«»') : place
+          const fixed = program(at.replace('«»', () => code.replace(', with no cast', '')))
+          expect({ source, fixed, said: messages(fixed) }).toEqual({ source, fixed, said: [] })
+        }
+      }
+    }
+    expect(written).toBeGreaterThan(130)
+  })
+
+  test('a step back by a u32 takes the u32 that is named first', async () => {
+    const step = (back: string) => `{\n  let dx = if x > 5 { ${back} } else { 0 }\n  return x + dx\n}`
+    expect(messages(`def back = 0xffffffff\nfunc f(x: u32) -> u32 ${step('back')}`)[0]).toBe("4294967295 doesn't fit i32: write the type it is used as, 4294967295:u32 or 4294967295:i64")
+    await same('', [{ name: 'step', fixed: step('4294967295:u32'), meant: '=> if x > 5 { x - 1 } else { x }' }])
+  })
+})

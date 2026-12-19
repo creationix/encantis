@@ -3459,7 +3459,7 @@ class CheckContext {
         this.error(value.span.start, 'cannot infer element type of empty array literal')
         ptrType = RECOVERY
       }
-      this.layOut(() => this.receive(dataLiteral.expr, ptrType))
+      this.defaulting(value.kind === 'AnnotationExpr' || declaredType ? undefined : 'any', inferredType, () => this.layOut(() => this.receive(dataLiteral.expr, ptrType)))
       // Unless checking it found something wrong already, such as a row of a
       // table that isn't constant.
       if (this.errors.length === reported) this.requireConstants(decl.ident, dataLiteral.expr)
@@ -3504,7 +3504,7 @@ class CheckContext {
       // With no type written, its type is the value's default, which has to
       // hold it, as a let's does
       else if (!declaredType && emptyArrayIn(inferredType)) this.error(value.span.start, 'cannot infer element type of empty array literal')
-      else if (!declaredType) this.defaultOperand(expr, inferredType)
+      else if (!declaredType) this.defaultOperand(expr, inferredType, 'any')
       if (declaredShape?.kind === 'pointer' && declaredShape.mutable && this.errors.length === reported) this.requireMutLiteral(expr, declaredType!, '')
       if (this.errors.length === reported) {
         const arrType: ArrayRT = { kind: 'array', element: type, sizes: [1] }
@@ -4327,7 +4327,7 @@ class CheckContext {
       this.checkExpr(decl.value, type)
     } else {
       const source = this.placed(() => this.inferExpr(decl.value))
-      type = this.defaultOperand(decl.value, source)
+      type = this.defaultOperand(decl.value, source, 'any')
       if (emptyArrayIn(source)) this.error(decl.value.span.start, 'cannot infer element type of empty array literal')
     }
 
@@ -5059,7 +5059,7 @@ class CheckContext {
           // The largest count bounds the loop variable independently of its type.
           const rangeMax = Math.max(...iterableType.values.map(Number))
           elemType = primitive('u32', rangeMax > 0 ? rangeMax : undefined)
-          this.defaultOperand(stmt.iterable, iterableType)
+          this.defaultOperand(stmt.iterable, iterableType, '32 bits')
         } else if (iterableType.kind === 'slice') {
           elemType = iterableType.element
         } else if (pointee?.kind === 'array' && pointee.sizes?.length === 1 && typeof pointee.sizes[0] === 'number') {
@@ -5314,7 +5314,7 @@ class CheckContext {
       if (before === this.errorsReported && emptyArrayIn(valueType)) {
         this.error(stmt.value.span.start, 'cannot infer element type of empty array literal')
       }
-      type = this.defaultOperand(stmt.value, valueType)
+      type = this.defaultOperand(stmt.value, valueType, 'any')
     }
     // The variable is held by value: said where its type is written, or else
     // at the variable
@@ -7240,9 +7240,11 @@ class CheckContext {
           return this.meetNone(named, to, '') === RECOVERY ? RECOVERY : to
         }
         const inferred = this.inferExpr(expr.expr)
-        const from = this.defaultOperand(expr.expr, inferred)
         const to = this.resolveType(expr.type)
-        const problem = this.castProblemOf(expr, from, to)
+        const reported = this.errorsReported
+        const from = this.defaultOperand(expr.expr, inferred, { cast: expr, to })
+        // A constant that is no i32 has its error, and is cast from no i32
+        const problem = isLiteralType(inferred) && this.errorsReported > reported ? null : this.castProblemOf(expr, from, to)
         if (problem) {
           this.error(expr.span.start, `${problem}${this.underAddress.has(expr) ? this.castPrecedence(expr) : ''}`)
           return to
@@ -8416,10 +8418,57 @@ class CheckContext {
     return false
   }
 
-  private defaultOperand(expr: AST.Expr, type = this.inferExpr(expr)): ResolvedType {
+  private defaultOperand(expr: AST.Expr, type = this.inferExpr(expr), takes?: TypesTaken): ResolvedType {
     const own = this.defaultType(type)
-    if (own !== type) this.meet(expr, type, own)
+    if (own !== type) this.defaulting(takes, type, () => this.meet(expr, type, own))
     return own
+  }
+
+  // What may be written for a constant that is getting its default type, and
+  // the constants that have to take the same one: an array's elements
+  private taken: { types: TypesTaken; agreeing: ResolvedType[] } | null = null
+
+  // The arguments that gave a type parameter its default, each with the
+  // constants of them all
+  private defaultedArgs = new WeakMap<AST.Expr, ResolvedType>()
+
+  private defaulting(types: TypesTaken | undefined, type: ResolvedType, meet: () => void): void {
+    const outer = this.taken
+    const agreeing: ResolvedType[] = []
+    const collect = (t: ResolvedType, element: boolean): void => {
+      if (t.kind === 'comptime_int' && element) agreeing.push(t)
+      else if (t.kind === 'pointer') collect(t.pointee, element)
+      else if (t.kind === 'array' || t.kind === 'slice') collect(t.element, true)
+      else if (t.kind === 'tuple') for (const f of t.fields) collect(f.type, element)
+    }
+    if (types) collect(type, false)
+    this.taken = types ? { types, agreeing } : null
+    meet()
+    this.taken = outer
+  }
+
+  // What to write for a literal too large for the i32 it gets by default:
+  // it with a type that holds every constant computed with it, and that its
+  // place takes. Nothing where no type is sure to do: an i32 that is
+  // declared, or an operand of something else (#658).
+  private typeForLarge(argument: AST.Expr, literal: AST.LiteralExpr, value: bigint, computed: ResolvedType[]): string {
+    const given = this.defaultedArgs.get(argument)
+    const { types: taken, agreeing } = given ? { types: 'any' as const, agreeing: [given] } : this.taken ?? { agreeing: [] }
+    if (!taken) return ''
+    const fits = (type: ResolvedType) => type.kind === 'primitive' && isInteger(type) && [comptimeInt(value), ...computed, ...agreeing].every((t) => t.kind === 'comptime_int' && literalFits(t, type))
+    const types = [primitive('u32'), primitive('i64'), primitive('u64')].filter(fits)
+    const typed = (type: ResolvedType) => `${value}:${typeToString(type)}`
+    if (taken === '32 bits') return types[0] && byteSize(types[0]) === 4 ? `: write ${typed(types[0])}` : ''
+    if (taken === 'any') return types.length === 0 ? '' : types.length === 1 ? `: write ${typed(types[0])}` : `: write the type it is used as, ${typed(types[0])} or ${typed(types[1])}`
+    const { cast, to } = taken
+    const target = unwrap(to)
+    const direct = cast.expr === literal
+    if (cast.op !== 'asbits' && target.kind === 'primitive' && target.max === undefined && fits(target)) return `: write ${typed(target)}${direct ? ', with no cast' : ''}`
+    // A float is computed from an integer by `to`
+    const op = isFloat(target) && cast.op === 'as' ? 'to' : cast.op
+    const from = types.find((type) => this.castProblemOf({ ...cast, op }, type, to) === null)
+    if (!from || (op !== cast.op && !direct)) return ''
+    return `: write ${direct ? `(${typed(from)}) ${op} ${typeToString(to)}` : typed(from)}`
   }
 
   private paramOperands(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType): ResolvedType {
@@ -8572,7 +8621,7 @@ class CheckContext {
     const left = unwrap(leftType)
     const right = unwrap(rightType)
     if (SHIFT_OPS.has(op) && isLiteralType(left) && (!isLiteralType(right) || op === '<<<' || op === '>>>')) {
-      return this.inferBinaryOf(expr, this.defaultOperand(expr.left, leftType), rightType)
+      return this.inferBinaryOf(expr, this.defaultOperand(expr.left, leftType, 'any'), rightType)
     }
     // A shift of another value by a count of a type parameter has the
     // value's type, as any shift does
@@ -9169,13 +9218,18 @@ class CheckContext {
         // Point at the literal to annotate, even if the failing result
         // is a whole set or an intermediate value such as a quotient.
         let large: AST.LiteralExpr | undefined
-        walkExpr(expr, { visitLiteralExpr: leaf => {
+        const computed: ResolvedType[] = [from]
+        const compute = (part: AST.Expr) => {
+          const t = this.exprTypes.get(part)
+          if (t?.kind === 'comptime_int') computed.push(t)
+        }
+        walkExpr(expr, { visitBinaryExpr: compute, visitUnaryExpr: compute, visitLiteralExpr: leaf => {
           const t = this.exprTypes.get(leaf)
           if (!large && t?.kind === 'comptime_int' && !literalFits(t, to) && literalFits(t, primitive('i64'))) large = leaf
         } })
         if (large?.value.kind === 'int' && literalFits(from, primitive('i64'))) {
           const n = large.value.value
-          this.error(large.span.start, `${prefix}${n} doesn't fit i32: write ${n}:i64`)
+          this.error(large.span.start, `${prefix}${n} doesn't fit i32${this.typeForLarge(ungrouped(expr), large, n, computed)}`)
         } else this.error(expr.span.start, `${prefix}cannot assign ${shownActual} to ${shownExpected}: write a type`)
         return
       }
@@ -10040,7 +10094,7 @@ class CheckContext {
     const type = this.inferExpr(index)
     const t = unwrap(type)
     if (t.kind === 'comptime_int') {
-      this.defaultOperand(index, type)
+      this.defaultOperand(index, type, '32 bits')
     } else if (!isInteger(t) || (byteSize(t) ?? 8) > 4) {
       this.error(index.span.start, `${what} must be an integer of at most 32 bits, not ${typeToString(type)}`)
       // Refused: whether it is in range is not asked as well
@@ -12061,6 +12115,7 @@ class CheckContext {
         return null
       }
       if (!emptyArrayIn(type)) bound.set(p, plainParts(this.defaultType(type)))
+      if (type.kind === 'comptime_int') for (const { site } of members) if (site) this.defaultedArgs.set(site, type)
     }
     // A range found in what a pointer or a slice points to is dropped where
     // the parameter's class has no ranges, or another argument doesn't fit it
@@ -14371,6 +14426,10 @@ function brandKeyOf(f: BrandFunc): string {
 function paramType(param: AST.Field, of: AST.FuncDecl): ParamRT {
   return { kind: 'param', name: param.ident as string, class: declaredClass(param), of }
 }
+
+// The types that the place of a constant with none written takes: any, an
+// integer's of 32 bits (an index, a count), or what a cast to `to` converts
+type TypesTaken = 'any' | '32 bits' | { cast: AST.CastExpr; to: ResolvedType }
 
 // Whether a type holds a type parameter, a generic's checked once (8.3)
 function holdsParam(type: ResolvedType): boolean {

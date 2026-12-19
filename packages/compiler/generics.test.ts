@@ -402,7 +402,7 @@ export func d(c: bool, p: Pt, q: Pt) -> Pt => pick((q: i32, r: i32), c, p, q)`
     expect(instancesOf(`${MAX}export func f() -> i32 => max(1, 2)`)).toEqual(['max<i32>'])
     expect(instancesOf(`${MAX}export func f() -> i64 => max(1, 5000000000:i64)`)).toEqual(['max<i64>'])
     expect(instancesOf(`${MAX}export func f() -> f64 => max(1.5, 2.0) + max(1.0, 2.5)`)).toEqual(['max<f64>'])
-    expect(errorsOf(`${MAX}func f() -> i64 => max(1, 5000000000)`)).toEqual(["argument 2: 5000000000 doesn't fit i32: write 5000000000:i64"])
+    expect(errorsOf(`${MAX}func f() -> i64 => max(1, 5000000000)`)).toEqual(["argument 2: 5000000000 doesn't fit i32: write the type it is used as, 5000000000:i64 or 5000000000:u64"])
     expect(errorsOf(`${MAX}func f() -> f64 => max(1, 2.5)`)).toEqual(['integer and float literals do not mix: write 1.0'])
     expect(errorsOf(`${MAX}func f() -> u32 => max(1, 2)`)).toEqual(['cannot assign i32 to u32'])
   })
