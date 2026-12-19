@@ -25,8 +25,10 @@ export class OptimizeError extends Error {}
 // The module the compiler's WAT is, as wabt reads it: with SIMD, multi-value
 // and bulk memory, on top of what it reads by default (mutable globals,
 // saturating float-to-int, sign extension, reference types).
+export const WABT_FEATURES = { simd: true, multi_value: true, bulk_memory: true }
+
 export async function watToWasm(name: string, wat: string): Promise<Uint8Array> {
-  const module = (await wabt()).parseWat(name, wat, { simd: true, multi_value: true, bulk_memory: true })
+  const module = (await wabt()).parseWat(name, wat, WABT_FEATURES)
   try {
     module.validate()
     return module.toBinary({}).buffer
@@ -46,6 +48,25 @@ export async function optimizeWasm(
   mode: OptimizeMode,
   load: () => Promise<Binaryen> = loadBinaryen,
 ): Promise<Uint8Array> {
+  return (await optimizeByPlan(wasm, mode, load)).wasm
+}
+
+// What was run over a module to optimize it: binaryen's passes `passes`, if
+// any, once, and then its default pipeline at each of `levels`, repeated at
+// -Oz while the module shrinks where `converge`.
+export interface Plan {
+  passes: string[]
+  levels: [optimizeLevel: number, shrinkLevel: number][]
+  converge: boolean
+}
+
+// optimizeWasm, and the plan that made what it gives: null for the module as
+// it was, which a release build keeps where nothing made it smaller.
+export async function optimizeByPlan(
+  wasm: Uint8Array,
+  mode: OptimizeMode,
+  load: () => Promise<Binaryen> = loadBinaryen,
+): Promise<{ wasm: Uint8Array; plan: Plan | null }> {
   let binaryen: Binaryen
   try {
     binaryen = await load()
@@ -54,13 +75,34 @@ export async function optimizeWasm(
     throw new OptimizeError(`binaryen ${BINARYEN_VERSION} could not be loaded: ${messageOf(e)}`)
   }
   try {
-    const optimized = mode === 'release' ? release(binaryen, wasm) : oz(binaryen, wasm)
-    if (optimized !== wasm) dispose(read(binaryen, optimized, "binaryen's output"))
+    const optimized = mode === 'release' ? release(binaryen, wasm) : { wasm: runPlan(binaryen, read(binaryen, wasm), OZ, emit), plan: OZ }
+    if (optimized.plan) dispose(read(binaryen, optimized.wasm, "binaryen's output"))
     return optimized
   } catch (e) {
     if (e instanceof OptimizeError) throw e
     throw new OptimizeError(`binaryen failed: ${messageOf(e)}`)
   }
+}
+
+// What a plan makes of a module given as text, whose instructions have
+// places (`;;@ file:line:column`): the module, with a source map of them, and
+// the name each of its own functions had in the text.
+export interface Traced {
+  wasm: Uint8Array
+  length: number
+  map: string
+  functions: string[]
+}
+
+export async function traceWasm(text: string, plan: Plan): Promise<Traced> {
+  const binaryen = await loadBinaryen()
+  const module = binaryen.parseText(text)
+  module.setFeatures(features(binaryen))
+  return runPlan(binaryen, module, plan, (from) => {
+    const { binary, sourceMap } = from.emitBinary('map')
+    const all = Array.from({ length: from.getNumFunctions() }, (_, i) => binaryen.getFunctionInfo(from.getFunctionByIndex(i)))
+    return { wasm: binary, length: binary.length, map: sourceMap ?? '', functions: all.filter((f) => !f.base).map((f) => f.name) }
+  })
 }
 
 // Sizes of a module compressed as a server would store it, at the highest
@@ -139,16 +181,9 @@ function read(binaryen: Binaryen, wasm: Uint8Array, what = 'the module'): Binary
 
 // binaryen's default pipeline at -Oz, once: what `wasm-opt -Oz` writes, byte
 // for byte.
-function oz(binaryen: Binaryen, wasm: Uint8Array): Uint8Array {
-  const module = read(binaryen, wasm)
-  try {
-    settings(binaryen, 2, 2)
-    module.optimize()
-    return module.emitBinary()
-  } finally {
-    dispose(module)
-  }
-}
+const OZ: Plan = { passes: [], levels: [[2, 2]], converge: false }
+
+const emit = (module: BinaryenModule) => module.emitBinary()
 
 // The smallest of: -Oz, -O3 then -Oz, and binaryen's rse pass once then -Oz,
 // each repeated at -Oz while the module keeps shrinking (as wasm-opt
@@ -168,22 +203,21 @@ function oz(binaryen: Binaryen, wasm: Uint8Array): Uint8Array {
 // bytes to 357.
 // Stripping custom sections would take nothing off: wabt writes none, and
 // binaryen without debug info adds none.
-function release(binaryen: Binaryen, wasm: Uint8Array): Uint8Array {
-  const tries = [
-    converge(binaryen, wasm, [[2, 2]]),
-    converge(binaryen, wasm, [[3, 0], [2, 2]]),
-    converge(binaryen, wasm, [[2, 2]], ['rse']),
-    wasm,
-  ]
-  return tries.reduce((best, next) => (next.length < best.length ? next : best))
+const RELEASE: Plan[] = [
+  { passes: [], levels: [[2, 2]], converge: true },
+  { passes: [], levels: [[3, 0], [2, 2]], converge: true },
+  { passes: ['rse'], levels: [[2, 2]], converge: true },
+]
+
+function release(binaryen: Binaryen, wasm: Uint8Array): { wasm: Uint8Array; plan: Plan | null } {
+  const tries = [...RELEASE.map((plan) => ({ wasm: runPlan(binaryen, read(binaryen, wasm), plan, emit), plan })), { wasm, plan: null }]
+  return tries.reduce((best, next) => (next.wasm.length < best.wasm.length ? next : best))
 }
 
 const MAX_ROUNDS = 10
 
-// The module after binaryen's passes `passes`, if any, once, and then its
-// default pipeline at each of `levels`, repeated at -Oz while it shrinks.
-function converge(binaryen: Binaryen, wasm: Uint8Array, levels: [number, number][], passes: string[] = []): Uint8Array {
-  const module = read(binaryen, wasm)
+// What `write` gives of the module after a plan, which disposes of the module.
+function runPlan<T extends { length: number }>(binaryen: Binaryen, module: BinaryenModule, { passes, levels, converge }: Plan, write: (module: BinaryenModule) => T): T {
   try {
     if (passes.length > 0) {
       settings(binaryen, 2, 2)
@@ -193,11 +227,11 @@ function converge(binaryen: Binaryen, wasm: Uint8Array, levels: [number, number]
       settings(binaryen, optimizeLevel, shrinkLevel)
       module.optimize()
     }
-    let best = module.emitBinary()
-    for (let round = 0; round < MAX_ROUNDS; round++) {
+    let best = write(module)
+    for (let round = 0; converge && round < MAX_ROUNDS; round++) {
       settings(binaryen, 2, 2)
       module.optimize()
-      const next = module.emitBinary()
+      const next = write(module)
       if (next.length >= best.length) break
       best = next
     }

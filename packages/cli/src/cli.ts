@@ -16,7 +16,8 @@ import { createTestHost } from '@encantis/compiler/test-host'
 import { basename, join, relative, resolve } from 'node:path'
 import wabt from 'wabt'
 import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
-import { BINARYEN_VERSION, brotliSize, gzipSize, OptimizeError, type OptimizeMode, optimizeWasm, watToWasm } from './wasm'
+import { BINARYEN_VERSION, brotliSize, gzipSize, OptimizeError, type OptimizeMode, optimizeByPlan, type Plan, watToWasm } from './wasm'
+import { type Mapped, SourceMapError, withSourceMap } from './sourcemap'
 
 type WabtModule = ReturnType<Awaited<ReturnType<typeof wabt>>['parseWat']>
 
@@ -66,6 +67,10 @@ Options:
                   above, an enum's tag no variant has. Off, the host is trusted
   --size          With wasm: print unoptimized, optimized, gzip and brotli sizes;
                   without -o, only measure and write no file
+  --source-map    With wasm: also write a source map next to the module (a.wasm.map for
+                  a.wasm), for a browser's DevTools to show, step through and break in the
+                  .ents source. The code is the same as without it, in every mode; the
+                  module also gets its functions' names and the map's address
   --json          Output as JSON (for query commands and --size)
   --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
                   on 64-bit, else bounds checks; none checks no load or store)
@@ -100,6 +105,7 @@ let libNameGiven: string | undefined
 let wasm2cGiven: string | undefined
 let wasm2cRuntimeGiven: string | undefined
 let checkHost = false
+let sourceMap = false
 let help = false
 // Where the file is among the arguments: for run, those after it are the program's
 let inputIndex = -1
@@ -143,6 +149,8 @@ for (let i = 1; i < args.length; i++) {
     sizeReport = true
   } else if (args[i] === '--check-host') {
     checkHost = true
+  } else if (args[i] === '--source-map') {
+    sourceMap = true
   } else if (args[i] === '--help') {
     help = true
   } else if (args[i] === '--checks') {
@@ -196,6 +204,17 @@ if (debugBuild) {
   optimizeMode ??= 'release'
 }
 if (optimizeMode === 'release') strictOpt = true
+// A map belongs to a .wasm file, and is written next to it
+if (sourceMap) {
+  const why = command !== 'wasm' ? `${command} writes no .wasm file: --source-map is for wasm`
+    : outputFile === '-' || outputFile === '/dev/stdout' ? '--source-map writes a file next to the module: give -o a file, not stdout'
+    : sizeReport && !outputFile ? '--size without -o writes no module for --source-map to map: give -o a file'
+    : null
+  if (why) {
+    console.error(`Error: ${why}`)
+    process.exit(1)
+  }
+}
 
 // Parse file:line:col or file:line:name for query commands
 // file:line:col — exact position (1-indexed)
@@ -395,9 +414,10 @@ switch (command) {
 
       let buffer = unoptimized
       let optimized = false
+      let plan: Plan | null = null
       if (optimizeMode) {
         try {
-          buffer = await optimizeWasm(unoptimized, optimizeMode)
+          ;({ wasm: buffer, plan } = await optimizeByPlan(unoptimized, optimizeMode))
           optimized = true
           console.error(`Optimized${optimizeMode === 'release' ? ' for release' : ''}: ${unoptimized.length} → ${buffer.length} bytes (${change(unoptimized.length, buffer.length)})`)
         } catch (e) {
@@ -434,7 +454,20 @@ switch (command) {
 
       // --size without -o only measures: it writes nothing
       const outPath = outputFile ?? (sizeReport ? null : inputFile.replace(/\.ents$/, '.wasm'))
-      if (outPath) {
+      if (outPath && sourceMap) {
+        let mapped: Mapped
+        try {
+          mapped = await withSourceMap({ modules: load.modules, checked: check.results, entry: entryPath, checkHost, wat, unoptimized, wasm: buffer, plan }, outPath)
+        } catch (e) {
+          if (!(e instanceof SourceMapError)) throw e
+          console.error(`Error: no source map could be made: ${e.message}. Nothing written; without --source-map the module builds as always`)
+          process.exit(1)
+        }
+        if (mapped.partial.length > 0) console.error(`Warning: the source map leaves out part of ${mapped.partial.join(', ')}`)
+        await Bun.write(`${outPath}.map`, mapped.map)
+        await Bun.write(outPath, mapped.wasm)
+        console.error(`Wrote ${mapped.wasm.length} bytes to ${outPath} (${mapped.added} of them function names and the map's address), and its source map to ${outPath}.map`)
+      } else if (outPath) {
         await Bun.write(outPath, buffer)
         console.error(`Wrote ${buffer.length} bytes to ${outPath}`)
       }

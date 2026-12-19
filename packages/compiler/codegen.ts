@@ -25,7 +25,7 @@ import * as RT from './types'
 import { dataToWat, buildDataSection, buildProgramDataSection, literalLength, type DataRef, type DataSectionBuilder } from './data-pack'
 import { wideCall, wideHelperName, wideHelpersFor, type WideBinaryOp } from './wide-int'
 import { f32Of, nanBitsAt } from './utils'
-import { type Marks, putMark } from './marks'
+import { MARK_START, type Marks, putMark } from './marks'
 
 // === Context ===
 
@@ -1122,6 +1122,7 @@ const writesMemory = (wat: string) => /\((?:call|call_indirect|memory\.(?:copy|f
 function setsLocalOf(wat: string, address: string): boolean {
   for (const [, name] of address.matchAll(/\(local\.get (\$[\w-]+)\)/g)) {
     if (wat.includes(`(local.set ${name} `) || wat.includes(`(local.set ${name})`) || wat.includes(`(local.tee ${name} `)) return true
+    if (marks && wat.includes(`(local.set ${name}${MARK_START}`)) return true
   }
   return false
 }
@@ -3976,7 +3977,7 @@ function extendToI64(wat: string, signed: boolean): string {
     const n = BigInt(constant[1])
     return `(i64.const ${signed ? BigInt.asIntN(32, n) : BigInt.asUintN(32, n)})`
   }
-  const count = /^\(i32\.wrap_i64 (\(i64\.(?:clz|ctz|popcnt) [\s\S]*\))\)$/.exec(wat)
+  const count = /^\(i32\.wrap_i64 (\(i64\.(?:clz|ctz|popcnt) [\s\S]*\))\s*\)$/.exec(wat)
   if (count && isSingleExpr(count[1])) return count[1]
   // A load is widened as it loads: an unsigned narrow one, which is not
   // negative, either way, a signed one where its sign is extended, and a
@@ -3989,7 +3990,7 @@ function extendToI64(wat: string, signed: boolean): string {
 // The one operand of `(op X)`, or the two of `(op X Y)`, where `wat` is that.
 function operandsOf(wat: string, op: string, n: number): string[] | null {
   if (!wat.startsWith(`(${op} `) || !isSingleExpr(wat)) return null
-  return trySplitMultiValue(wat.slice(op.length + 2, -1), n)
+  return trySplitMultiValue(wat.slice(op.length + 2, -1).trimEnd(), n)
 }
 
 // A narrow store takes the low bits of its value: what changes only the bits
@@ -4619,7 +4620,7 @@ function effectsOf(value: string): string {
   if (isDroppable(value)) return ''
   const operator = /^\((?:select|[if](?:32|64)\.(?!store)\w+) (?=\()/.exec(value)
   if (operator && isSingleExpr(value) && TRAPS.exec(value)?.index !== 0) {
-    const rest = value.slice(operator[0].length, -1)
+    const rest = value.slice(operator[0].length, -1).trimEnd()
     const operands = trySplitMultiValue(rest, 3) ?? trySplitMultiValue(rest, 2) ?? (isSingleExpr(rest) && oneValue(rest) ? [rest] : null)
     if (operands) return operands.map(effectsOf).filter(Boolean).join('\n')
   }

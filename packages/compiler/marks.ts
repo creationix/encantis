@@ -26,7 +26,7 @@ export interface Mark {
   statement: boolean
 }
 
-const OPEN = '\u2008'
+export const MARK_START = '\u2008'
 const DIGIT = 0x2000 // U+2000 to U+2007 are the digits 0 to 7
 const MARK = /\u2008([\u2000-\u2007]+)/y
 
@@ -72,7 +72,7 @@ function leftOf(expr: AST.Expr): AST.Expr | null {
 // which codegen knows by its text; a statement's is put on every one, around
 // any mark of the expression the instruction is.
 export function putMark(wat: string, n: number, statement: boolean): string {
-  const mark = OPEN + [...n.toString(8)].map((d) => String.fromCharCode(DIGIT + Number(d))).join('')
+  const mark = MARK_START + [...n.toString(8)].map((d) => String.fromCharCode(DIGIT + Number(d))).join('')
   let out = ''
   let copied = 0
   let depth = 0
@@ -102,6 +102,7 @@ export interface WatInstruction {
 
 export interface WatFunction {
   name: string
+  mark: number | null // Where it is declared
   instructions: WatInstruction[]
 }
 
@@ -153,7 +154,7 @@ export function watFunctions(wat: string, splice: string): WatFunction[] {
       if (closed.head === 'func' && current && open.length === 1) {
         const { marks, texts, name } = current
         const all = (node: number): number[] => (node < 0 ? [] : [...marks[node].own, ...all(marks[node].parent)])
-        functions.push({ name, instructions: texts.map(({ text, node }) => ({ text, marks: all(node) })) })
+        functions.push({ name, mark: marks[0].own[0] ?? null, instructions: texts.map(({ text, node }) => ({ text, marks: all(node) })) })
         current = null
       } else if (top && NOT_CODE.has(closed.head) && open.at(-1)) {
         const parent = open[open.length - 1]
@@ -229,7 +230,7 @@ export class Places {
     return out
   }
 
-  private place(n: number): Place | null {
+  place(n: number): Place | null {
     let place = this.placed.get(n)
     if (place === undefined) {
       place = this.find(this.marks[n])
@@ -241,8 +242,8 @@ export class Places {
   private find(mark: Mark): Place | null {
     const source = this.sources.get(mark.path)
     if (source === undefined) return null
-    let map = this.lines.get(mark.path)
-    if (!map) this.lines.set(mark.path, (map = new LineMap(source)))
+    const map = this.lines.get(mark.path) ?? new LineMap(source)
+    this.lines.set(mark.path, map)
     let offset = mark.offset
     if (mark.after) {
       BLANK.lastIndex = offset

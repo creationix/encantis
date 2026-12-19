@@ -72,6 +72,7 @@ encantis check <file>              Parse and type-check
 encantis compile <file> [-o out]   Compile to WAT text
 encantis wasm <file> [-o out] [-O] Compile to a wasm binary, by default a.wasm for a.ents (-O optimizes with binaryen)
 encantis wasm <file> --release     Compile to the smallest wasm binary, or fail
+encantis wasm <file> --source-map  Also write a source map, for a browser's DevTools
 encantis test <file>               Run inline tests
 encantis run <file> [args...]      Compile and run with WASI
 encantis fmt <file...>             Format source files in place
@@ -79,6 +80,22 @@ encantis lsp                       Language server on stdin and stdout, for edit
 encantis --help                    All commands, including editor queries
 encantis --version
 ```
+
+## Debugging in Chrome
+
+```sh
+encantis wasm game.ents -o game.wasm --source-map   # game.wasm and game.wasm.map
+```
+
+Chrome DevTools then shows, steps through and breaks in the `.ents` source:
+
+1. Serve `game.wasm` and `game.wasm.map` from the same folder over HTTP (`http://localhost` will do), not from a `file:` address. The map holds the text of the sources, so they need not be served.
+2. Open the page, then DevTools (F12), and the **Sources** panel. The `.ents` files are in the tree on the left, beside the page's own. Cmd+P or Ctrl+P opens one by name.
+3. Click a line number to set a breakpoint, and run the code. The **Call Stack** names the functions and their lines, and the buttons above it step. A trap in the console links to its line.
+
+If only `game.wasm` is there, check that **Enable JavaScript source maps** is on in DevTools' settings, and reload the page with DevTools open.
+
+The code is the same, byte for byte, with the flag and without it, also with `-O` and `--release`: what you debug is what you ship. The module only gets two sections after its code, its functions' names and the address of the map. An optimized build jumps around more, since binaryen moves and joins code, so step through an unoptimized one. Variables show as wasm locals, without their names and types, as a source map holds only lines.
 
 ## Size-focused builds
 
