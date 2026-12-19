@@ -13777,7 +13777,7 @@ runtime index on *[n]T requires 'if let' or '??'
 index 0 out of bounds for *[0]u32
 ```
 
-`len` in `last` is any `u32`, and no length is past that, so no `n` proves the index. `fifth` is right for an `n` of 5 or more, and says nothing here. The declaration errs on the side of saying nothing: a plain `u32` that was computed from `n`, or compared with it, may have a range for some `n`, and `[n]u8` is taken for `[n + 1]u8`, which no number makes it; such an error is each instance's. A number in an error that the source doesn't write is shown as `_`. (Comparing lengths as sums of the parameters times constants, so that the body alone decides them, is planned: [type-system.md §5.5](design/type-system.md#55-generics-checked-once-or-per-instance).)
+`len` in `last` is any `u32`, and no length is past that, so no `n` proves the index. `fifth` is right for an `n` of 5 or more, and says nothing here. A type has its base type for every number, and only its range may be one's: `x & n` fits a `u8` for an `n` below 256, and `x - n` is a plain `u32`, whatever `n` is. The declaration errs on the side of saying nothing: a plain `u32` is taken for a `u32#(n + 1)`, and `[n]u8` for `[n + 1]u8`, which no number makes them; such an error is each instance's. A number in an error that the source doesn't write is shown as `_`, with what it depends on: `cannot assign u32#_ to T (_ depends on n)`. (Comparing lengths as sums of the parameters times constants, so that the body alone decides them, is planned: [type-system.md §5.5](design/type-system.md#55-generics-checked-once-or-per-instance).)
 
 ```ents
 func join(comptime a: u32, comptime b: u32, x: *[a]u8, y: *[b]u8, out: *mut [a + b]u8) {

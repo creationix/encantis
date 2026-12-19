@@ -1394,7 +1394,37 @@ runtime index on *[n]T requires 'if let' or '??' (no optional type for T)
 cannot assign *[4]bool to *[4]u32
 cannot assign u32 to u8
 cannot assign *[sizeof(T)]bool to *[sizeof(T)]u8
-cannot assign u32#_ to T
+cannot assign u32#_ to T (_ depends on n)
+```
+
+A number decides the range of a value, and never its base type: a difference has no range, and a value or a type that the number is not in is checked as in any function. The value parameter may be of any unsigned type, and of one with a range.
+
+```ents
+func d(comptime n: u32, x: u32#n, y: u32#n) -> i32 => x - y
+func e(comptime n: u32, x: u8) -> u8 => x + n
+func g(comptime n: u32, p: *[4]u8, q: *[n]u8) -> *[5]u8 => p
+func h(comptime n: u8, p: *[n]u8) -> bool => p[0]
+func k(comptime n: u32#65, x: u64) -> bool {
+  let y: u32#n = 0
+  return y
+}
+```
+
+```errors
+cannot assign u32 to i32
+cannot assign u32 to u8
+cannot assign *[4]u8 to *[5]u8
+cannot assign u8 to bool
+cannot assign u32#n to bool
+```
+
+A range that some number gives is left to the instances.
+
+```ents
+func mask(comptime n: u32, x: u32) -> u8 => x & n
+func rest(comptime n: u32, x: u32) -> u8 => x % n
+func less(comptime n: u32, x: u32) -> u8 => if x < n { x } else { 0 }
+func sum(comptime n: u32, x: u32#n, y: u32#n) -> u8 => x + y
 ```
 
 A range of a slice from a value parameter is the whole slice for 0, and so is left to the instances.

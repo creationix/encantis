@@ -662,8 +662,10 @@ function sizesCompatible(target: ArraySize[] | null, source: ArraySize[] | null)
 // make it so, and what is refused all the same is refused for every number.
 // 0: no number is granted, as in every other check. 1: the lengths and the
 // ranges of types are. 2: so is what the value itself is known to be: it may
-// be a constant, or have a range, that fits.
-export const granted: { level: 0 | 1 | 2 } = { level: 0 }
+// be a constant, or have a range, that fits. `alone` is for tests: an error is
+// said without asking whether sample numbers have it too, which would hide a
+// question that is missing here.
+export const granted: { level: 0 | 1 | 2; alone: boolean } = { level: 0, alone: false }
 
 // Whether two lengths are one, or may be
 export function sameLength(a: ArraySize | undefined, b: ArraySize | undefined): boolean {
@@ -804,7 +806,7 @@ function fitsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
 // u32#128 an i8. A ranged target holds its own range, a plain one its type's
 // nonnegative values. A float holds none: it is never one.
 export function holdsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
-  if (granted.level > 0) return isInteger(t) && (s.max !== undefined || (granted.level === 2 && INT_BOUNDS[s.name]?.[0] === 0n))
+  if (granted.level > 0) return isInteger(t) && s.max !== undefined
   if (s.max === undefined || !isInteger(t)) return false
   const most = INT_BOUNDS[t.name]?.[1]
   if (most === undefined) return false

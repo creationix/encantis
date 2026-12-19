@@ -55,6 +55,7 @@ import {
   type EnumVariantRT,
   shownApart,
   granted,
+  integerBounds,
   sameLength,
   elementSize,
   MAX_PARAM_REGISTERS,
@@ -4769,7 +4770,7 @@ class CheckContext {
     const prev = this.resultsInOrder
     this.resultsInOrder = type.kind === 'tuple' && type.fields.length > 1 ? tuple(type.fields) : null
     try {
-      this.checkExpr(expr, this.resultsInOrder ?? type)
+      this.grantedUpTo(this.reach(expr) > 0 || this.resultReached() ? 2 : 0, () => this.checkExpr(expr, this.resultsInOrder ?? type))
     } finally {
       this.resultsInOrder = prev
     }
@@ -4844,9 +4845,9 @@ class CheckContext {
     }
     try {
       // A statement that no number reaches is checked as any is. (What a
-      // return or a block's value is for may be of a type one reaches.)
+      // block's value is for may be of a type one reaches, as a return's is.)
       const { level } = granted
-      if (level > 0) granted.level = valueUsed || stmt.kind === 'ReturnStmt' || this.reach(stmt) > 0 ? 2 : 0
+      if (level > 0) granted.level = valueUsed || this.reach(stmt) > 0 || (stmt.kind === 'ReturnStmt' && this.resultReached()) ? 2 : 0
       try {
         this.checkStatement(stmt, valueUsed)
       } finally {
@@ -5076,7 +5077,7 @@ class CheckContext {
           elemType = iterableType.element
         } else if (pointee?.kind === 'array' && pointee.sizes?.length === 1 && typeof pointee.sizes[0] === 'number') {
           elemType = pointee.element
-          if (pointee.sizes[0] > 0) indexType = primitive('u32', pointee.sizes[0])
+          if (pointee.sizes[0] > 0 || granted.level > 0) indexType = primitive('u32', pointee.sizes[0] || 1)
         } else if (pointee?.kind === 'array' && framedArray(iterableType)) {
           // A terminated array is read up to its zero (5.16)
           elemType = pointee.element
@@ -5084,13 +5085,14 @@ class CheckContext {
           // A packed *[NxM]T is walked by its rows, each the *[M]T that p[i]
           // is (#215).
           elemType = pointer(array(pointee.element, pointee.sizes.slice(1)), iterableType.mutable)
-          if ((pointee.sizes[0] as number) > 0) indexType = primitive('u32', pointee.sizes[0] as number)
+          if ((pointee.sizes[0] as number) > 0 || granted.level > 0) indexType = primitive('u32', (pointee.sizes[0] as number) || 1)
         } else if (iterableType.kind === 'primitive' && isInteger(iterableType) && (byteSize(iterableType) ?? 8) <= 4) {
           // A typed constant count (p.len, sizeof(T), 7:u32) is a constant
           // count; a ranged one is below the count's largest value (#231).
           const known = this.rangeValue(stmt.iterable)
           const most = known?.kind === 'int' ? known.value : iterableType.max !== undefined ? iterableType.max - 1n : 0n
-          if (most > 0n && most <= 0xFFFFFFFFn) elemType = primitive('u32', most)
+          const bound = known || iterableType.max !== undefined ? this.rangeBound(most, 1n << 32n, granted.level > 0 && this.reach(stmt.iterable) > 0) : most
+          if (bound > 0n && bound <= 0xFFFFFFFFn) elemType = primitive('u32', bound)
         } else if (iterableType.kind !== 'primitive') {
           // An array held in registers, in a variable or written out where it
           // is looped over; its body says nothing more of it.
@@ -5798,7 +5800,7 @@ class CheckContext {
     }
     if (resolved !== RECOVERY && typeParts(resolved) > MAX_TYPE_PARTS) {
       if (granted.level === 0) this.error(type.span.start, tooLarge(typeText(type)))
-      return RECOVERY
+      return this.illegal()
     }
     // A tuple field can fail on a length or bound without naming a type.
     // Keep the whole tuple for display, including a single result field.
@@ -5810,6 +5812,14 @@ class CheckContext {
     return resolved
   }
 
+  // A type a number makes illegal. A sample that does is none the body is for
+  // (checkGenericBody).
+  private illegalType = false
+  private illegal(): typeof RECOVERY {
+    this.illegalType = true
+    return RECOVERY
+  }
+
   // resolveType, for each part of a type written in place
   private resolveTypeParts(type: AST.Type): ResolvedType {
     switch (type.kind) {
@@ -5817,13 +5827,13 @@ class CheckContext {
         // A bound written as a name or an expression is computed here: u32#n
         // in an instance is u32#8.
         let bound = type.bound ? this.typeNumber(type.bound, 'range bound') : type.max === undefined ? undefined : BigInt(type.max)
-        if (bound === null) return RECOVERY
+        if (bound === null) return this.illegal()
         if (bound === undefined) return primitive(type.name)
         const problem = boundProblem(type.name, bound)
         if (problem) {
           if (granted.level === 0) {
             this.error((type.bound ?? type).span.start, problem)
-            return RECOVERY
+            return this.illegal()
           }
           bound = 1n // granted to be legal, so it is one that is
         }
@@ -5890,12 +5900,12 @@ class CheckContext {
         // computed here, exactly: in an instance [n * 2]u8 is [8]u8.
         if (type.size === 'expr') {
           let length = this.typeNumber(type.length as AST.Expr, 'array length')
-          if (length === null) return RECOVERY
+          if (length === null) return this.illegal()
           const problem = lengthProblem(length)
           if (problem) {
             if (granted.level === 0) {
               this.error((type.length as AST.Expr).span.start, problem)
-              return RECOVERY
+              return this.illegal()
             }
             length = 1n
           }
@@ -5921,7 +5931,7 @@ class CheckContext {
         if (bytes !== null && bytes > MAX_ARRAY_BYTES) {
           if (granted.level === 0) {
             this.error(type.span.start, arrayTooLarge(result, bytes))
-            return RECOVERY
+            return this.illegal()
           }
           result = array(element, [1])
         }
@@ -6241,7 +6251,7 @@ class CheckContext {
   private heldByValue(type: ResolvedType, at: number, shown: () => string): ResolvedType {
     if (type === RECOVERY || typeParts(type, new Map(), true) <= MAX_TYPE_PARTS) return type
     if (granted.level === 0) this.error(at, tooLarge(shown()))
-    return RECOVERY
+    return this.illegal()
   }
 
   // === The size of a function ===
@@ -6632,7 +6642,7 @@ class CheckContext {
     if (resolvable && !CHECKED_THROUGH.has(expr.kind) && !parenthesized) this.insideIfLetCondition = false
     let type: ResolvedType
     const { level } = granted
-    if (level > 0) granted.level = this.reach(expr) === 2 ? 2 : 1
+    if (level > 0) granted.level = OWN_TYPED.has(expr.kind) ? this.reach(expr) : this.reach(expr) === 2 ? 2 : 1
     try {
       type = this.inferExprInner(expr, layout)
     } finally {
@@ -7292,7 +7302,7 @@ class CheckContext {
           if (converted) this.constants.set(expr, converted)
         } else if (expr.op === 'to' && isFloat(from) && isInteger(to)) {
           const value = this.evalComptimeExpr(expr.expr)
-          if (value?.kind === 'float' && ((granted.level > 0 && this.reach(expr.expr) === 2) || !castConstant(value, to, expr.op))) this.traps.add(expr)
+          if (value?.kind === 'float' && (this.decided(expr.expr) || !castConstant(value, to, expr.op))) this.traps.add(expr)
         }
         return to
       }
@@ -7600,7 +7610,8 @@ class CheckContext {
       for (const arg of expr.args) {
         if (arg.value && argIndex < calleeType.params.length) {
           const paramType = calleeType.params[argIndex].type
-          this.checkExpr(arg.value, paramType, this.place(expr, argIndex))
+          const [value, at] = [arg.value, argIndex]
+          this.grantedUpTo(this.reach(expr.callee) > 0 || this.reach(value) > 0 ? 2 : 0, () => this.checkExpr(value, paramType, this.place(expr, at)))
           argIndex++
         }
       }
@@ -8325,7 +8336,7 @@ class CheckContext {
       })
       const least = bounds.length === 0 ? null : bounds.reduce((m, b) => (b < m ? b : m))
       const width = unsignedLimit(plain)
-      if (least !== null && (width === null || least <= width)) return primitive(plain.name, least)
+      if (least !== null && (width === null || least <= width)) return primitive(plain.name, this.rangeBound(least, width))
     }
 
     return common
@@ -8429,7 +8440,7 @@ class CheckContext {
     if (!isLiteralType(source)) {
       if (isInteger(target)) {
         const value = this.evalComptimeExpr(expr)
-        if (value?.kind === 'int' && (value.value === 0n || (granted.level > 0 && this.reach(expr) === 2))) this.traps.add(site)
+        if (value?.kind === 'int' && (value.value === 0n || this.decided(expr))) this.traps.add(site)
       }
       return true
     }
@@ -8438,7 +8449,7 @@ class CheckContext {
     const zero = source.kind === 'comptime_int' ? source.values.includes(0n)
       : source.values.includes(0) || source.f32.includes(0) &&
         targets.some(t => t.kind === 'primitive' && t.name === 'f32')
-    if (!zero || (granted.level > 0 && this.reach(expr) === 2)) return true
+    if (!zero || this.decided(expr)) return true
     this.error(expr.span.start, source.values.length === 1 && source.values[0] === 0n
       ? `integer '${op}' by zero: it always traps` : `divisor of '${op}' may be zero`)
     return false
@@ -8725,8 +8736,8 @@ class CheckContext {
     if ((op !== '+' && op !== '*') || common.kind !== 'primitive' || a.kind !== 'primitive' || b.kind !== 'primitive') return null
     const width = unsignedLimit(common)
     if (width === null || a.max === undefined || b.max === undefined) return null
-    const most = op === '+' ? a.max - 1n + (b.max - 1n) : (a.max - 1n) * (b.max - 1n)
-    return most < width ? primitive(common.name, most + 1n) : null
+    const most = this.rangeBound((op === '+' ? a.max - 1n + (b.max - 1n) : (a.max - 1n) * (b.max - 1n)) + 1n, width)
+    return most <= width ? primitive(common.name, most) : null
   }
 
   // A fixed length is a range proof even when reading the receiver
@@ -8765,10 +8776,6 @@ class CheckContext {
   // A literal count must work for every possible width of the shifted value.
   private checkShiftCount(at: number, expr: AST.Expr, countType: ResolvedType, type: ResolvedType): boolean {
     if (countType.kind !== 'comptime_int') return true
-    if (granted.level > 0 && this.reach(expr) === 2) {
-      this.defaultOperand(expr, countType)
-      return true
-    }
     const target = unwrap(type)
     const shifted = stripMax(type)
     const limit = target.kind === 'comptime_int' ? Infinity
@@ -8806,10 +8813,11 @@ class CheckContext {
     const limit = (bound: bigint): ResolvedType => {
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
       const next = current !== null && current < bound ? current : bound
-      return primitive(base.name, next)
+      return primitive(base.name, this.rangeBound(next, unsignedLimit(base), decided))
     }
+    const decided = this.decided(constant) // a number decides which
     if (op === '&') return limit(operand + 1n)
-    if (remainder && operand > 0n) return limit(operand)
+    if (remainder && (operand > 0n || decided)) return limit(operand)
     if (shift) {
       // The count as the shift takes it: modulo the width it's done in.
       const max = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
@@ -8820,11 +8828,12 @@ class CheckContext {
     // any value of the type: a u8#200 + 100 is a u8, never a u8#300.
     const within = (bound: bigint): ResolvedType => {
       const width = unsignedLimit(base)
+      bound = this.rangeBound(bound, width)
       return width !== null && bound > width ? primitive(base.name) : primitive(base.name, bound)
     }
-    if (reversed) return operand >= BigInt(base.max) - 1n ? within(operand + 1n) : stripMax(written)
+    if (reversed) return operand >= BigInt(base.max) - 1n || granted.level === 2 ? within(operand + 1n) : stripMax(written)
     if (op === '+') return within(BigInt(base.max) + operand)
-    if (op === '*' && operand > 0n) return within((base.max - 1n) * operand + 1n)
+    if (op === '*' && (operand > 0n || decided)) return within((base.max - 1n) * operand + 1n)
     return stripMax(written)
   }
 
@@ -9113,7 +9122,7 @@ class CheckContext {
     if (from.kind !== 'primitive' || !isUnsignedName(from.name) || to.kind !== 'primitive' || !isInteger(to)) return false
     const value = this.rangeValue(expr)
     if (value?.kind !== 'int' || value.value < 0n) return false
-    return typeAssignable(expected, primitive(from.name, value.value + 1n))
+    return typeAssignable(expected, primitive(from.name, this.rangeBound(value.value + 1n, unsignedLimit(from))))
   }
 
   private shiftHint(expr: AST.Expr, from: ResolvedType, to: ResolvedType): string | null {
@@ -10067,7 +10076,7 @@ class CheckContext {
     const limit = unsignedLimit(idxType)
     // Some number may prove any index with a range, and any that the numbers
     // reach. No length is past a plain u32, which no other number changes.
-    if (limit !== null && this.numbersReach(expr)) return idxType.max !== undefined || limit <= 65536n || this.reach(expr.index) === 2
+    if (limit !== null && this.numbersReach(expr)) return idxType.max !== undefined || limit <= 65536n
     if (idxType.max !== undefined) return idxType.max <= arraySize
     // A u8 or u16 can't exceed its width: a u8 always indexes a *[256]T.
     return limit !== null && limit <= 65536n && limit <= BigInt(arraySize)
@@ -10251,7 +10260,7 @@ class CheckContext {
       // A *T points to one T: index 0 is that T, as .* is, and any other
       // index is past it, unchecked. A [*]T is the way to index past one.
       const one = this.evalComptimeExpr(expr.index)
-      if (!(one?.kind === 'int' && (one.value === 0n || (granted.level > 0 && this.reach(expr.index) === 2)))) {
+      if (!(one?.kind === 'int' && (one.value === 0n || this.decided(expr.index)))) {
         this.error(expr.index.span.start, `cannot index ${typeToString(objType)} past its one element: read it with .*, or index a [*]${typeToString(objType.pointee)}`)
       }
       return objType.pointee
@@ -10470,7 +10479,7 @@ class CheckContext {
     if (tooLong || (bytes !== null && bytes > MAX_ARRAY_BYTES)) {
       if (granted.level === 0) {
         this.error(expr.count.span.start, tooLong ?? arrayTooLarge(array(valueType, [count]), bytes as number))
-        return RECOVERY
+        return this.illegal()
       }
       count = 1
     }
@@ -10678,9 +10687,7 @@ class CheckContext {
     // u16#200 agree on u16, as their sum does. The values keep the larger of
     // their bounds in it (Ranged Integers), so that is a u16#256.
     const literals = types.filter(isLiteralType)
-    // (which type holds the others is no question about a value: a u32 is no
-    // u16 here, though a number may make the value one)
-    const holdsAll = (t: ResolvedType) => this.grantedUpTo(1, () => concrete.every(other => typeAssignable(t, other) && typeAssignable(stripMax(t), stripMax(other))))
+    const holdsAll = (t: ResolvedType) => concrete.every(other => typeAssignable(t, other) && typeAssignable(stripMax(t), stripMax(other)))
     const fitsLiterals = (t: ResolvedType) => {
       const p = unwrap(t)
       return p.kind !== 'primitive' || literals.every(l => literalFits(l, p))
@@ -10746,7 +10753,7 @@ class CheckContext {
     const width = unsignedLimit(own)
     if (width === null || own.kind !== 'primitive') return null
     const value = site && this.rangeValue(site)
-    return value?.kind === 'int' && value.value >= 0n ? value.value + 1n : own.max ?? width
+    return value?.kind === 'int' && value.value >= 0n ? this.rangeBound(value.value + 1n, width, !!site && this.decided(site)) : own.max ?? width
   }
 
   // A place that takes its type from its value, a global, a data or a literal
@@ -12812,23 +12819,28 @@ class CheckContext {
     // the sample number there too
     // Each value parameter has a sample of its own (sampleOf)
     const valueParams = comptimeParams.filter((p) => !isTypeParam(p))
-    for (const [j, p] of valueParams.entries()) {
-      if (p.ident && /^[a-z]/.test(p.ident)) {
-        const n: ComptimeValue = { kind: 'int', value: sampleOf(value, j) }
-        typeParams.set(p.ident, { kind: 'def', type: comptimeInt(n.value), value: n, valueParam: true })
-      }
-    }
+    const samples = valueParams.map((_, j) => sampleOf(value, j))
     const outer = this.currentScope
     this.currentScope = { parent: this.moduleScope, symbols: typeParams }
     let held: ComptimeValue[]
     this.probingParams = true
     try {
+      for (const [j, p] of valueParams.entries()) {
+        // (a number of the parameter's own type: 300 is no u8)
+        const own = isValueParam(p) ? unwrap(this.resolveType(p.type)) : null
+        const bounds = own && integerBounds(own)
+        if (own?.kind === 'primitive' && bounds) samples[j] %= own.max ?? bounds.max + 1n
+        if (p.ident && /^[a-z]/.test(p.ident)) {
+          const n: ComptimeValue = { kind: 'int', value: samples[j] }
+          typeParams.set(p.ident, { kind: 'def', type: comptimeInt(n.value), value: n, valueParam: true })
+        }
+      }
       held = comptimeParams.map((p): ComptimeValue => {
         if (isTypeParam(p)) return { kind: 'type', type: params.get(p.ident as string) as ResolvedType }
         const type = this.resolveType(p.type)
         const fn = unwrap(type)
         if (fn.kind === 'func') return { kind: 'func', name: p.ident as string, type: fn, shown: p.ident ?? undefined }
-        return { kind: 'int', value: sampleOf(value, valueParams.indexOf(p)) }
+        return { kind: 'int', value: samples[valueParams.indexOf(p)] }
       })
     } finally {
       this.currentScope = outer
@@ -12958,9 +12970,11 @@ class CheckContext {
   // is looked at with every question about a number it reaches answered yes
   // (`granted`, reach.ts): knowing more of a number never makes a program
   // wrong, so what is refused all the same is wrong for every number. The
-  // numbers still have to be some (a length is one), and an answer of yes to
-  // everything is none of any one number's, so an error is kept only where
-  // the body has it with each of SAMPLES as well, with nothing granted.
+  // numbers still have to be some (a length is one), and one that isn't the
+  // same for another is shown as `_`. An answer of yes to everything is none of
+  // any one number's, so an error is kept only where the body has it with each
+  // of SAMPLES as well, with nothing granted; not with one that makes a type
+  // illegal, which no instance has.
   private checkGenericBody(of: AST.FuncDecl): void {
     if (of.span.end >= INSTANCE_STRIDE) return
     const numbered = genericParams(of).some((p) => p.comptime && isValueParam(p)) || sizesSampled(of)
@@ -12989,21 +13003,26 @@ class CheckContext {
       return found
     }
     this.sampledSize = false
-    let errors = errorsOf(GRANTED_SAMPLE, numbered)
+    let errors = errorsOf(GRANTED[0], numbered)
     // (the body of a generic type it applies may take the size of a type)
-    if (!numbered && this.sampledSize && errors.length > 0) errors = errorsOf(GRANTED_SAMPLE, true)
-    if (numbered || this.sampledSize) {
-      for (const value of SAMPLES) {
-        if (errors.length === 0) break
-        const again = errorsOf(value, false)
-        errors = errors.flatMap((e) => {
-          for (const f of again) {
-            const message = f.offset === e.offset ? withoutNumbers(e.message, f.message) : null
-            if (message !== null) return [{ ...e, message }]
-          }
-          return []
-        })
+    if (!numbered && this.sampledSize && errors.length > 0) errors = errorsOf(GRANTED[0], true)
+    if ((numbered || this.sampledSize) && errors.length > 0) {
+      const numbers = [
+        ...genericParams(of).filter((p) => p.comptime && isValueParam(p)).map((p) => p.ident as string),
+        ...(this.sampledSize ? genericParams(of).filter((p) => p.comptime && isTypeParam(p)).map((p) => `sizeof(${p.ident})`) : []),
+      ]
+      const other = errorsOf(GRANTED[1], true)
+      const looks = [other]
+      for (const value of granted.alone ? [] : SAMPLES) {
+        this.illegalType = false
+        const look = errorsOf(value, false)
+        if (!this.illegalType) looks.push(look)
+        if (look.length === 0) break
       }
+      errors = errors.flatMap((e) => {
+        const [shown, ...rest] = looks.map((look) => look.find((f) => f.offset === e.offset && withoutNumbers(f.message) === withoutNumbers(e.message)))
+        return shown && rest.every(Boolean) ? [{ ...e, message: numbersOfOne(e.message, shown.message, numbers) }] : []
+      })
     }
     if (errors.length === 0) return
     this.refusedBodies.add(of)
@@ -13019,12 +13038,29 @@ class CheckContext {
   private numbersReach(expr: AST.Expr): boolean {
     return granted.level > 0 && this.reach(expr) > 0
   }
+  // Whether they may decide what is known of an expression's value: that it is
+  // a constant, and which, or the range it has
+  private decided(expr: AST.Expr): boolean {
+    return granted.level > 0 && this.reach(expr) === 2
+  }
+  // Whether the result of the function being checked is of a type they reach
+  private resultReached(): boolean {
+    return granted.level > 0 && this.reach(this.frame?.signature?.output ?? this) > 0
+  }
+
+  // The range a constant, or an operator with one, gives a value: below
+  // `most`. Where a number decides it (`reached`) and for this one it gives
+  // none, as it is all of the type or nothing, it is granted one: some other
+  // number gives it. So a plain type is plain for every number (x - n).
+  private rangeBound(most: bigint, width: bigint | null, reached = granted.level === 2): bigint {
+    return granted.level > 0 && reached && (most < 1n || (width !== null && most >= width)) ? this.probeSample + 1n : most
+  }
 
   // Asks of an expression's value what is granted to it
   private grantedTo<T>(expr: AST.Expr, ask: () => T): T {
     return granted.level === 0 ? ask() : this.grantedUpTo(this.reach(expr) === 2 ? 2 : 1, ask)
   }
-  private grantedUpTo<T>(most: 1 | 2, ask: () => T): T {
+  private grantedUpTo<T>(most: 0 | 1 | 2, ask: () => T): T {
     const { level } = granted
     if (level === 0) return ask()
     granted.level = most
@@ -13400,7 +13436,7 @@ class CheckContext {
   // where nothing bounds it.
   private limitOf(expr: AST.Expr, compared: ResolvedType | undefined): bigint | null {
     const value = this.evalComptimeExpr(expr)
-    if (value?.kind === 'int') return value.value < 0n ? null : value.value + 1n
+    if (value?.kind === 'int') return value.value < 0n ? null : this.rangeBound(value.value + 1n, compared ? unsignedLimit(unwrap(compared)) : null, this.decided(expr))
     const type = this.exprTypes.get(expr)
     const t = type && unwrap(type)
     if (!t || t.kind !== 'primitive') return null
@@ -14292,25 +14328,30 @@ export function isGenericDecl(decl: AST.FuncDecl): boolean {
   return isGenericSignature(decl.signature)
 }
 
+// The expressions that are of the type of their parts, whatever type they
+// are given: one that no number reaches asks nothing about one
+const OWN_TYPED: ReadonlySet<string> = new Set(['CallExpr', 'BinaryExpr', 'IndexExpr', 'MemberExpr', 'CastExpr'])
+
 // The numbers the declaration check of a generic gives a value parameter
 // and a type parameter's size (checkGenericBody): with the numbers granted,
 // and then with nothing granted
-const GRANTED_SAMPLE = 8n
+const GRANTED = [8n, 3n]
 const SAMPLES = [1n, 2n, 3n, 5n, 8n, 64n, 1000n]
 
-// An error's message as two looks give it: a number that is not the same in
-// both is none of the source's, and is shown as `_`. Null where the messages
-// differ in anything else, and so say two things.
-function withoutNumbers(a: string, b: string): string | null {
-  if (a === b) return a
-  const number = /(?<![A-Za-z_\d])(?:\d+|_)(?![A-Za-z_\d])/g
-  const [x, y] = [a.match(number) ?? [], b.match(number) ?? []]
-  if (a.replace(number, '_') !== b.replace(number, '_')) return null
+// A number in a message, or what stands for one
+const SHOWN_NUMBER = /(?<![A-Za-z_\d])(?:\d+|_)(?![A-Za-z_\d])/g
+function withoutNumbers(message: string): string {
+  return message.replace(SHOWN_NUMBER, '_')
+}
+
+// An error's message, given what the same error says where `names` are other
+// numbers: a number that is not the same in both is none of the source's, and
+// is shown as `_`.
+function numbersOfOne(message: string, other: string, names: string[]): string {
+  if (message === other) return message
+  const theirs = other.match(SHOWN_NUMBER) ?? []
   let i = 0
-  return a.replace(number, () => {
-    const at = i++
-    return x[at] === y[at] ? x[at] : '_'
-  })
+  return `${message.replace(SHOWN_NUMBER, (n) => (theirs[i++] === n ? n : '_'))} (_ depends on ${names.join(' or ')})`
 }
 
 // The sample a value parameter is given, the j-th of its generic: apart

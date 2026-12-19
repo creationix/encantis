@@ -7,12 +7,32 @@
 import { describe, expect, test } from 'bun:test'
 import type * as AST from './ast'
 import { typecheck } from './checker'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { parse } from './parser'
+import { granted } from './types'
 
 function errorsOf(source: string): string[] {
   const parsed = parse(source)
   expect(parsed.errors.map((e) => `${e.message}\n${source}`)).toEqual([])
   return typecheck(parsed.module as AST.Module, { source }).errors.map((e) => e.message)
+}
+
+// Every case holds with the sample numbers and without: they are asked only to
+// hide an error a missing question would make (checkGenericBody), so without
+// them each question has to be there (types.ts, `granted.alone`).
+function withoutSamples<T>(check: () => T): T {
+  granted.alone = true
+  try {
+    return check()
+  } finally {
+    granted.alone = false
+  }
+}
+function declared(source: string): string[] {
+  const said = errorsOf(source)
+  expect(withoutSamples(() => errorsOf(source))).toEqual(said)
+  return said
 }
 
 // Each is declared and never called
@@ -63,14 +83,28 @@ describe('what no number makes right is said at the declaration', () => {
       'cannot assign *[sizeof(T)]bool to *[sizeof(T)]u8'],
     ['a number the type of an expression has, which the source does not write',
       'func f(comptime n: u32, comptime T: type, i: u32#n) -> T => i + 1',
-      'cannot assign u32#_ to T'],
+      'cannot assign u32#_ to T (_ depends on n)'],
+    ['two numbers, and the size of a type',
+      'func f(comptime n: u32, comptime m: u32, comptime T: type, i: u32#n, j: u32#m) -> T { let a = i + j + sizeof(T)\nreturn a }',
+      'cannot assign u32#_ to T (_ depends on n or m or sizeof(T))'],
+    ['a number of a small type', 'func f(comptime n: u8, p: *[n]u8) -> bool => p[0]', 'cannot assign u8 to bool'],
+    ['a number with a range', 'func f(comptime n: u32#65, x: u64) -> bool { let y: u32#n = 0\nreturn y }', 'cannot assign u32#n to bool'],
+    ['a number few are legal for', 'func f(comptime n: u32, v: *mut u8#n) { v.* = true }', 'cannot assign bool to u8#n'],
+    ['a number of one value', 'func f(comptime n: u32#1, p: *[n + 1]u8) -> bool => p[n]', 'cannot assign u8 to bool'],
+    ['a difference, which has no range', 'func f(comptime n: u32, x: u32#n, y: u32#n) -> i32 => x - y', 'cannot assign u32 to i32'],
+    ['a sum with a wider number', 'func f(comptime n: u32, x: u8) -> u8 => x + n', 'cannot assign u32 to u8'],
+    ['a variable of a plain type', 'func f(comptime n: u32, q: *mut u8) { let k = n - 5000\nq.* = k }', 'cannot assign u32 to u8'],
+    ['a quotient', 'func f(comptime n: u32, x: u32) -> u8 => x / n', 'cannot assign u32 to u8'],
+    ['a result of a type no number is in', 'func g(comptime n: u32, p: *[4]u8, q: *[n]u8) -> *[5]u8 => p', 'cannot assign *[4]u8 to *[5]u8'],
+    ['and one returned', 'func g(comptime n: u32, p: *[4]u8, q: *[n]u8) -> *[5]u8 { return p }', 'cannot assign *[4]u8 to *[5]u8'],
+    ['an argument of a type no number is in', 'func h(p: *[5]u8, i: u32) -> u8 => p[4]\nfunc g(comptime n: u32, p: *[4]u8) -> u8 => h(p, n)', "no function 'h' accepts (*[4]u8, u32)"],
     ['a function parameter of a type the number is in',
       'func f(comptime n: u32, comptime g: (*[n]u8) -> u8, p: *[n]u8) -> bool => g(p)',
       'cannot assign u8 to bool'],
   ]
   for (const [name, source, message] of wrong) {
     test(name, () => {
-      expect(errorsOf(source)).toEqual([message])
+      expect(declared(source)).toEqual([message])
     })
   }
 
@@ -98,7 +132,7 @@ describe('what some number makes right is accepted at the declaration', () => {
   ]
   for (const [name, body, call] of right) {
     test(name, () => {
-      expect(errorsOf(body)).toEqual([])
+      expect(declared(body)).toEqual([])
       const [params, value] = call.split(' | ')
       expect(errorsOf(`${body}\nexport func main(${params}) -> u32 => ${value}`)).toEqual([])
     })
@@ -170,6 +204,17 @@ func f(comptime n: u32, x: *u8#n) -> u32 => g(x) as u32`],
  return 0 }`],
     ['a bound through another name', 9, `func f(comptime n: u32, p: *[9]u8, x: u32, y: u32) -> u8 { if x < n && y < x { return p[y] }
  return 0 }`],
+    ['a range a mask gives', 7, `func f(comptime n: u32, x: u32) -> u8 => x & (n - 1)`],
+    ['a range a remainder gives', 8, `func f(comptime n: u32, x: u32) -> u8 => x % (n - 3)`],
+    ['a range a shift gives', 255, `func f(comptime n: u32, x: u32) -> u8 => x >> n`],
+    ['a range a product gives', 9, `func f(comptime n: u32, x: u32#16) -> u8 => x * (n - 8)`],
+    ['a range a sum of two gives', 100, `func f(comptime n: u32, x: u32#n, y: u32#n) -> u8 => x + y`],
+    ['a range a difference from it gives', 100, `func f(comptime n: u32, x: u32#8) -> u8 => n - x`],
+    ['a range a loop gives', 9, `func f(comptime n: u32, q: *mut u8) { for i in n - 8 { q.* = i } }`],
+    ['a range a comparison gives', 13, `func f(comptime n: u32, q: *mut u8, x: u32) { if x <= n - 9 { q.* = x } }`],
+    ['a range the larger has', 9, `func f(comptime n: u32, x: u8) -> u8 => max(x, n - 9)`],
+    ['a range the smaller has', 9, `func f(comptime n: u32, x: u32) -> u8 => min(x, n - 9)`],
+    ['a constant for a signed number', 9, `func f(comptime n: u32) -> i8 => n - 9`],
     ['a cast from a range', 5001, `func f(comptime n: u32, x: u64#n) -> u32 => x as u32`],
   ]
   for (const [name, n, source] of right) {
@@ -177,7 +222,7 @@ func f(comptime n: u32, x: *u8#n) -> u32 => g(x) as u32`],
       const byHand = source.replace('func f(comptime n: i32, ', 'func f(').replace(/func f\(comptime n: u32(#\d+)?(, )?/, 'func f(').replace(/(?<!\.)\bn\b/g, `(${n}:u32)`)
       expect(byHand).not.toContain('func f(comptime n')
       expect(errorsOf(byHand)).toEqual([])
-      expect(errorsOf(source)).toEqual([])
+      expect(declared(source)).toEqual([])
     })
   }
 })
@@ -412,8 +457,10 @@ func both(comptime I: int, x: I, y: I) -> I => x + y
     let [refused, held] = [0, 0]
     for (let seed = first; seed < first + count; seed++) {
       const { generic, byHand, used } = program(seed)
-      const said = errorsOf(generic)
+      // (with the samples it says no more than without them)
+      const said = withoutSamples(() => errorsOf(generic))
       if (said.length === 0) continue
+      expect(errorsOf(generic).filter((e) => !said.includes(e))).toEqual([])
       refused++
       // It is refused: no number may make it right. Those the body is about
       // are the ones near its own constants.
@@ -430,5 +477,108 @@ func both(comptime I: int, x: I, y: I) -> I => x + y
     expect(refused).toBeGreaterThan(count / 20)
     expect(refused).toBeLessThan(count)
     expect(held).toBeGreaterThan(refused)
+  }, 60_000 + count * 1000)
+})
+
+// The functions of the spec, the reference, lib/ and the examples, each with
+// a comptime number in the place of a constant: where the function compiles
+// with the constant written as that typed number, its generic is not refused.
+// So a new check that asks about a number is tried here by its own examples.
+// GENERIC_VARIANTS sets how many variants are made.
+describe('a function of the repository with a number for a constant', () => {
+  const root = join(import.meta.dir, '../..')
+  // The sources that compile by themselves
+  function sources(): { at: string; source: string }[] {
+    const read = (glob: string) => [...new Bun.Glob(glob).scanSync(root)].sort().map((file) => ({ file, text: readFileSync(join(root, file), 'utf8') }))
+    const written = [...read('spec/*.md'), ...read('docs/encantis.md')].flatMap(({ file, text }) =>
+      [...text.matchAll(/^```ents\n([\s\S]*?)^```/gm)].map((m) => ({ at: `${file}:${text.slice(0, m.index).split('\n').length}`, source: m[1] })))
+    const files = [...read('lib/*.ents'), ...read('examples/**/*.ents')].map(({ file, text }) => ({ at: file, source: text }))
+    return [...written, ...files].filter(({ source }) => !/^\s*import\s+"\.|import\s+"\.\.?\//m.test(source))
+  }
+  const NAME = 'num_1'
+  type Variant = { generic: string; byHand: string; start: number; end: number; shift: number }
+  // A function's text with one constant of it, or each that is written the
+  // same, a number `n` gives: n itself, n - 1 for one more, or n * 1
+  function variant(source: string, decl: AST.FuncDecl, roll: (below: number) => number): Variant | null {
+    const { start, end } = decl.span
+    const text = source.slice(start, end)
+    const open = /\bfunc\s+[a-z]\w*\s*\(\s*/.exec(text)
+    if (!open || decl.ident === null || new RegExp(`\\b${decl.ident}\\b`).test(text.slice(open[0].length + open.index))) return null
+    // (not in a comment, a string or a name, and no part of a float)
+    const skipped = /\/\/[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_]\w*|\d[\w]*(?:\.\d[\w]*)?/g
+    const found = [...text.matchAll(skipped)].filter((m) => /^\d+$/.test(m[0]) && text[(m.index ?? 0) - 1] !== '.' && Number(m[0]) < 4294967295)
+    if (found.length === 0) return null
+    const one = found[roll(found.length)]
+    const all = roll(3) === 0
+    const places = found.filter((m) => m === one || (all && m[0] === one[0]))
+    const form = roll(4)
+    const value = BigInt(one[0]) + (form === 1 ? 1n : 0n)
+    const type = ['u32', 'u32', 'u32', 'u64', 'u8', 'i32'][roll(6)]
+    if (type === 'u8' && value > 255n) return null
+    const write = (n: string) => (form === 1 ? `(${n} - 1)` : form === 2 ? `(${n} * 1)` : n)
+    const put = (n: string) => {
+      let [out, from] = ['', 0]
+      for (const m of places) {
+        const at = m.index as number
+        // u32#8 takes a bound, and 8:u32 has a type of its own
+        const typed = /^\s*:\s*[uif]\d/.test(text.slice(at + m[0].length))
+        if (typed) return null
+        out += text.slice(from, at) + (text[at - 1] === '#' ? `(${write(n)})` : write(n))
+        from = at + m[0].length
+      }
+      return out + text.slice(from)
+    }
+    const [generic, byHand] = [put(NAME), put(`(${value}:${type})`)]
+    if (generic === null || byHand === null) return null
+    const at = open.index + open[0].length
+    const comma = text.slice(at).startsWith(')') ? '' : ', '
+    const declaration = `${generic.slice(0, at)}comptime ${NAME}: ${type}${comma}${generic.slice(at)}`
+    // (a generic is no export of the wasm)
+    const before = source.slice(0, start)
+    return { generic: before + declaration + source.slice(end), byHand: before + byHand + source.slice(end), start, end: start + declaration.length, shift: start + byHand.length }
+  }
+  const within = (source: string, from: number, to: number): string[] | null => {
+    const parsed = parse(source)
+    if (parsed.errors.length > 0) return null
+    return typecheck(parsed.module as AST.Module, { source }).errors.filter((e) => e.offset >= from && e.offset < to).map((e) => e.message)
+  }
+
+  const count = Number(process.env.GENERIC_VARIANTS ?? 200)
+  test('is not refused where it compiles', () => {
+    const roll = ((state) => (below: number) => {
+      state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff
+      return (state >>> 8) % below
+    })(Number(process.env.GENERIC_VARIANTS_SEED ?? 7))
+    const functions = sources().flatMap(({ at, source }) => {
+      const parsed = parse(source)
+      if (parsed.errors.length > 0) return []
+      const module = parsed.module as AST.Module
+      if (typecheck(module, { source }).errors.length > 0) return []
+      return module.decls.flatMap((d) => {
+        const decl = d.kind === 'ExportDecl' && d.item.kind === 'FuncDecl' ? d.item : d
+        return decl.kind === 'FuncDecl' ? [{ at, source, decl }] : []
+      })
+    })
+    expect(functions.length).toBeGreaterThan(1000)
+    let [compiled, misses] = [0, 0]
+    const refused: string[] = []
+    while (compiled < count && misses < count * 20) {
+      const { at, source, decl } = functions[roll(functions.length)]
+      const made = variant(source, decl, roll)
+      const hand = made && within(made.byHand, made.start, made.shift)
+      if (!made || !hand || hand.length > 0) {
+        misses++
+        continue
+      }
+      const said = withoutSamples(() => within(made.generic, made.start, made.end))
+      if (said === null) {
+        misses++
+        continue
+      }
+      compiled++
+      if (said.length > 0) refused.push(`${at}: ${said.join('; ')}\n${made.generic.slice(made.start, made.end)}`)
+    }
+    expect(refused.join('\n\n')).toBe('')
+    expect(compiled).toBe(count)
   }, 60_000 + count * 1000)
 })
