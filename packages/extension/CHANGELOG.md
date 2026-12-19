@@ -12,6 +12,9 @@
 - **Breaking:** a type argument inferred from a tuple or array is without the ranges of its parts, as one inferred from a number was: `id((x & 7, n)).0` is a `u32`. Write the type argument, or index with `& 7` after the call (#641).
 - Values that join keep the larger of their bounds: the elements of an array literal, the branches of an `if`, a value and the fallback of its `??`, and the operands of `max`, with a constant's bound its value plus one and a `u8`'s 256. With `x: u32`, `let v: u8 = if c { x & 15 } else { 255 }`, `let v: u8 = max(x & 15, 200)` and `table[if c { x & 3 } else { 7 }]` compile, and so does `bytes[i] ?? 255` for a `bytes: []u32#16` (#649).
 - Fixed: an array literal whose elements agree on a wider type than its destination's, `[w, j]` for a `[2]u32` with `w: u64#9` and `j: u32`, compiled to invalid wasm, also in rows, repeats, tuples, pointers, slices, `if` branches and `??` (#649).
+- An address in data is a constant: a global's initializer, and a value in `data`, can be `&a[1]`, `&p.pos.y`, `a[..4]`, `a.u32`, `view(Pt, a)`, `a.ptr`, `(a as [*]i32) + 32`, `(&a[32]) as [*]mut Land` or `(a as u32) + 128`, where only the data's own address was. Each compiles to plain `const`s. The `.len` of data of a slice type, and of a constant range of data, is a constant as an array's is, in a `def` and a length too (#499).
+- An untyped `global name = "abc"` is laid out where it is declared, as the same global with its type written is (#474).
+- Fixed: a fixed address given for a slice in `data`, `4096 as *[4]u8` in a `*[1][]u8`, was laid out as the empty slice (#499).
 
 ## 0.8.1
 

@@ -786,7 +786,14 @@ function constantBytes(value: ComptimeValue, type: ResolvedType, builder: DataSe
     const ref = builder.dataRef?.(value.id)
     if (!ref) return null
     if (t.kind === 'slice') return concatBytes([serializeI32(ref.ptr), serializeI32(literalLength(ref, t.element))])
-    value = { kind: 'int', value: relocated(value, ref.ptr) }
+  }
+  if (isAddress(value)) {
+    const known = settled(value, (id) => builder.dataRef?.(id)?.ptr ?? 0)
+    if (t.kind === 'slice') {
+      if (value.kind !== 'laid' || value.len === undefined || known.kind !== 'int') return null
+      return concatBytes([serializeI32(Number(known.value)), serializeI32(Number(value.len))])
+    }
+    value = known
   }
   if (value.kind === 'bool') return new Uint8Array([value.value ? 1 : 0])
   if (value.kind === 'int' && t.kind === 'primitive') return serializeInt(value.value, t.name)
@@ -1311,6 +1318,13 @@ function serializeSeparate(
       // The name of other data: its place, and for a slice its length.
       const value = constantOf(child, builder) as { kind: 'data_ptr'; id: number }
       childRefs.push(builder.dataRef?.(value.id) ?? { ptr: 0, len: 0 })
+    } else if (constantOf(child, builder)?.kind === 'laid') {
+      // A slice worked out from other data: its place and its length
+      const value = constantOf(child, builder) as ComptimeValue & { kind: 'laid' }
+      const known = settled(value, (id) => builder.dataRef?.(id)?.ptr ?? 0)
+      const ref = { ptr: known.kind === 'int' ? Number(known.value) : 0, len: Number(value.len ?? 0n) }
+      childRefs.push(ref)
+      pairs.add(ref)
     } else {
       childRefs.push({ ptr: 0, len: 0 })
     }
@@ -1682,7 +1696,7 @@ export function layoutLiterals(literals: QualifiedLiteral[]): DataLayout {
 // === Data Section Building from Checker Literals ===
 
 import type { ComptimeValue, PendingLiteral } from './checker'
-import { relocated, typeKey } from './checker'
+import { isAddress, settled, typeKey } from './checker'
 
 // Result of building the data section
 export interface DataSectionResult {

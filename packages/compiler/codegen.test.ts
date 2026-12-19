@@ -3075,8 +3075,8 @@ describe('globals of several wasm values', () => {
     }
     const message = 'global initializer must be a compile-time constant'
     expect(errors(`func one() -> i32 => 1\nglobal size: (u8, f64) = (one() as u8, 1.0)`)).toEqual([message])
-    // An address cut down isn't known until data is laid out.
-    expect(errors(`data table = [1:i32, 2]\nglobal words: []i32 = ((table as u8) as [*]i32, 2)`)).toEqual([message])
+    // An address cut down is known once data is laid out.
+    expect(errors(`data table = [1:i32, 2]\nglobal words: []i32 = ((table as u8) as [*]i32, 2)`)).toEqual([])
   })
 
   test('a slice global starts as a string or a data array', () => {

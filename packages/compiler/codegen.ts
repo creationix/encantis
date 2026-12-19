@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
-import { blockTerminates, relocated, typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, setPatternNames, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { blockTerminates, isAddress, settled, typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, setPatternNames, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
 import {
@@ -6569,10 +6569,17 @@ function globalToWat(decl: AST.GlobalDecl, ctx: CodegenContext): string {
 // A constant's value as an instruction of a type held in one wasm value, or
 // as the i64 parts of a wide integer, least significant first.
 function constantToWat(value: ComptimeValue, type: ResolvedType, ctx: CodegenContext): string | null {
-  if (value.kind === 'data_ptr') {
-    const ref = ctx.literalRefs.get(value.id)
-    if (!ref) return null
-    value = { kind: 'int', value: relocated(value, ref.ptr) }
+  if (isAddress(value)) {
+    const known = settled(value, (id) => {
+      const ref = ctx.literalRefs.get(id)
+      if (!ref) throw new Error(`Missing the data of literal ${id}`)
+      return ref.ptr
+    })
+    if (unwrap(type).kind === 'slice') {
+      if (value.kind !== 'laid' || value.len === undefined || known.kind !== 'int') return null
+      return `(i32.const ${known.value}) (i32.const ${value.len})`
+    }
+    value = known
   }
   const wide = wideIntParts(type)
   if (wide > 0 && value.kind === 'int') {
