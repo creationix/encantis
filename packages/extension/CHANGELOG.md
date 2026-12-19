@@ -28,6 +28,12 @@
 - **Breaking:** a `data` with a type declared is of that type, also where its value has one written: `a` in `data a: []u8 = [7]:*[1]u8` is a `[]u8`, and was a `*[1]u8`. A value that does not convert to the declared type is refused: `data a: *[]u8 = [1]:*[1]u8` is `cannot assign *[1]u8 to *[]u8` (#466).
 - Fixed: a second memory declaration of 0 pages is refused as a second one only, not also as too small for the program's pointers, whose memory is the first (#513).
 - `encantis --help` says where `wasm` and `lib` write without `-o`: next to the source, not to stdout (#455).
+- A constant too large for the `i32` it gets says what type to write on it where its place takes one: `let d = if c { 0xffffffff } else { 0 }` names `4294967295:u32` and `4294967295:i64`, and `4294967295 as u64` is `4294967295:u64, with no cast`. One that is computed with, and one at an `i32` that is declared, get no code (#658).
+- `x as u8:u32` and `x:u16:u32` say `a value takes one conversion` and write out `(x as u8):u32` and `((x):u16):u32`, as a second `as` does. A literal that its first type doesn't hold, `256:u8:u32`, gets the rule alone (#663).
+- The advice on a C dereference writes `p.*` out for a name and its fields, and gives the rule for `*ps` with a `[0]` on the next line and for an element, `*ptrs[i]`. `let &a` says to remove the `&`, and names a keyword (`let &data`). `let mut = 1` and `for mut in xs` say that `mut` is a keyword (#560).
+- An integer constant where a float is wanted: a literal is written out (`0` is `write 0.0`, now also at a `T: float`), and an expression says to write its literals as floats, where it named its value: `1.0` for `if hit() { 1 } else { 1 }` would have left out the call. So does `integer and float literals do not mix` (#570).
+- A float constant is shown as it is written (`1.0e300`, not `1e+300`) where it is no value of a type parameter, and the hint for a type parameter declared without `comptime` or in lower case has its own name and class, `comptime U: ord` (#570).
+- An index or a value refused after an assignment ended the range its `let` started with names the assignment and the range. In a generic, a call of a function that its module declares twice adds no error about its arguments (#574).
 
 ## 0.8.1
 

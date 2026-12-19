@@ -1130,6 +1130,12 @@ function sizesToString(sizes: ArraySize[] | null): string {
 // name of its own to show.
 export const writtenAs = new WeakMap<ResolvedType, string>()
 
+// A float as it is written in a program: 0.0, 2.5, 1.0e300
+export function floatText(value: number): string {
+  const text = Object.is(value, -0) ? '-0' : String(value).replace('e+', 'e')
+  return Number.isFinite(value) ? text.replace(/^(-?\d+)(?=e|$)/, '$1.0') : text
+}
+
 // (`written`: a function type as a program writes it, `(i32) -> ()`, where
 // messages say `func(i32)`)
 export function typeToString(t: ResolvedType, opts?: { compact?: boolean; written?: boolean }): string {
@@ -1198,7 +1204,7 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean; writte
       return compact ? t.values.join('|') : `int(${t.values.join('|')})`
 
     case 'comptime_float':
-      return compact ? t.values.map(v => Number.isInteger(v) && Math.abs(v) < 1e21 ? `${Object.is(v, -0) ? '-0' : v}.0` : String(v)).join('|') : `float(${t.values.join('|')})`
+      return compact ? t.values.map(floatText).join('|') : `float(${t.values.join('|')})`
 
     case 'named':
       // Just show the alias name

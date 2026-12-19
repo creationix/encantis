@@ -402,7 +402,7 @@ export func d(c: bool, p: Pt, q: Pt) -> Pt => pick((q: i32, r: i32), c, p, q)`
     expect(instancesOf(`${MAX}export func f() -> i32 => max(1, 2)`)).toEqual(['max<i32>'])
     expect(instancesOf(`${MAX}export func f() -> i64 => max(1, 5000000000:i64)`)).toEqual(['max<i64>'])
     expect(instancesOf(`${MAX}export func f() -> f64 => max(1.5, 2.0) + max(1.0, 2.5)`)).toEqual(['max<f64>'])
-    expect(errorsOf(`${MAX}func f() -> i64 => max(1, 5000000000)`)).toEqual(["argument 2: 5000000000 doesn't fit i32: write 5000000000:i64"])
+    expect(errorsOf(`${MAX}func f() -> i64 => max(1, 5000000000)`)).toEqual(["argument 2: 5000000000 doesn't fit i32: write the type it is used as, 5000000000:i64 or 5000000000:u64"])
     expect(errorsOf(`${MAX}func f() -> f64 => max(1, 2.5)`)).toEqual(['integer and float literals do not mix: write 1.0'])
     expect(errorsOf(`${MAX}func f() -> u32 => max(1, 2)`)).toEqual(['cannot assign i32 to u32'])
   })
@@ -1113,6 +1113,10 @@ describe('declaring a generic function', () => {
       'func f(T: type, a: T) -> u32 => 0',
       "a parameter of type 'type' must be comptime: write 'comptime T: type'",
     ],
+    // Its own name and class (#570)
+    ['a second type parameter without comptime', 'func f(comptime T: int, U: ord, a: T) -> u32 => 0', "a parameter of type 'type' must be comptime: write 'comptime U: ord'"],
+    ['a lower-case type parameter of two words', 'func f(comptime T: int, comptime key_type: int) -> u32 => 0', "a type parameter's name starts with an upper-case letter: write 'comptime KeyType: int'"],
+    ['a lower-case type parameter of a name taken', 'func f(comptime T: int, comptime t: type) -> u32 => 0', "a type parameter's name starts with an upper-case letter"],
     ['an unnamed parameter', 'func f(comptime T: type, u32) -> u32 => 0', "a generic function's parameters need names"],
     ['no name', 'func (comptime T: type, a: T) -> T => a', 'a generic function needs a name'],
     [
@@ -4614,6 +4618,15 @@ describe('what a generic body calls is checked where it is declared', () => {
   test('a function of the name that does not take a T is one error, at the declaration', () => {
     const source = `${PT}${INDEX_OF}export func f(xs: []u32) -> u32 => index_of(xs, 3)`
     expect(check(source).errors).toEqual([{ offset: source.indexOf('eq(e, x)'), message: "no function 'eq' accepts (T, T)" }])
+  })
+
+  test('a function declared twice is that one error: which a generic means is not known (#574)', () => {
+    const twice = 'func hash(k: u32) -> u32 => k\nfunc hash(k: u64) -> u32 => 1\n'
+    const source = (call: string) => `${twice}func same(comptime K: type, a: K, b: K) -> bool => ${call}\nexport func f(a: u64, b: u64) -> bool => same(a, b)`
+    for (const call of ['hash(a) == hash(b)', 'a.hash() == b.hash()']) expect(errorsOf(source(call))).toEqual(["'hash' is already declared"])
+    // What is wrong with an argument by itself is still said
+    expect(errorsOf(source('hash(a, b) == hash()'))).toEqual(["'hash' is already declared"])
+    expect(errorsOf(source('hash(nope) == 1'))).toEqual(["'hash' is already declared", "unknown identifier 'nope'"])
   })
 
   test('a function that is not there at all is an unknown name, as anywhere', () => {

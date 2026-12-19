@@ -77,7 +77,7 @@ describe('type inference', () => {
 
     test('an unannotated integer must fit i32', () => {
       const result = checkModule('func main() { let big = 9999999999 }')
-      expect(result.errors.map(e => e.message)).toEqual(["9999999999 doesn't fit i32: write 9999999999:i64"])
+      expect(result.errors.map(e => e.message)).toEqual(["9999999999 doesn't fit i32: write the type it is used as, 9999999999:i64 or 9999999999:u64"])
     })
 
     test('let infers f64 for float literal', () => {
@@ -2010,7 +2010,7 @@ describe('operand types', () => {
     expect(errs(`func f(a: f32) { let x = a << 1 }`)).toEqual(["'<<' needs integer operands, not f32"])
     expect(errs(`func f(a: f64) { let x = ~a }`)).toEqual(["'~' needs an integer, not f64"])
     // Integer constants stay integers: 7 % 2 is the integer 1, given as 1.0
-    expect(errs(`func f() { let x: f32 = 7 % 2 }`)).toEqual(['integer literal at f32: write 1.0'])
+    expect(errs(`func f() { let x: f32 = 7 % 2 }`)).toEqual(["integer literal at f32: floats have no '%', so write the value as a float"])
     expect(errs(`func f() { let x: f32 = 7.0 % 2 }`)).toEqual(["'%' needs integer operands, not float(7)"])
   })
 
@@ -2090,7 +2090,7 @@ describe('operand types', () => {
     // A range is a bound on the value, not a width.
     expect(errs(`func f() { let i: u32#8 = ~3 }`)).toEqual(['cannot assign int(-4) to u32#8'])
     // an integer constant's complement is an integer, -4, which meets the f64 as -4.0
-    expect(errs(`func f(x: f64) -> f64 => x * ~3`)).toEqual(['integer literal at f64: write -4.0'])
+    expect(errs(`func f(x: f64) -> f64 => x * ~3`)).toEqual(["integer literal at f64: floats have no '~', so write the value as a float"])
   })
 
   test('a range comes only from a constant whose value is known', () => {
@@ -2218,7 +2218,7 @@ describe('operand types', () => {
     expect(errs(`data t = mut [0:u8; 16]\nfunc f(x: i32) -> i32 { let i: i32 = (0 - 64) / 4 + 17\n return i }`)).toEqual([])
     // An if of constants is no constant operand: beside constants alone it is an i32.
     expect(errs(`func f(c: bool) -> i32 { let v = if c { 2147483647 } else { (2147483647 + 1) / 2 }\n return v }`)).toEqual(['cannot assign int(2147483648) to i32: write a type'])
-    expect(errs(`func f(c: bool) -> i32 { let v = 1 + (if c { 2147483648 } else { 2147483649 })\n return v }`)).toEqual(["2147483648 doesn't fit i32: write 2147483648:i64"])
+    expect(errs(`func f(c: bool) -> i32 { let v = 1 + (if c { 2147483648 } else { 2147483649 })\n return v }`)).toEqual(["2147483648 doesn't fit i32: write a type on the literals it is computed from"])
     expect(errs(`func f(c: bool) -> i32 => 2147483647 + (if c { 0 } else { 1 })`)).toEqual(['cannot assign int(2147483647|2147483648) to i32: write a type'])
     expect(errs(`func f(p: bool) -> u8 => (if p { 127 } else { 128 }) * 2 / 2`)).toEqual(['cannot assign int(254|256) to u8'])
   })
@@ -2408,7 +2408,7 @@ describe('values meeting an expected type', () => {
     expect(check('f32', 'if p { 0.1 } else { 0.2 }')).toEqual([])
     expect(check('f32', '(if p { 0.1 } else { 0.2 }) + 0.0')[0]).toContain('not exactly representable')
     expect(check('f32', '(if p { 0.5 } else { 0.25 }) + 0.5')).toEqual([])
-    expect(check('f64', '(if p { 7 } else { 9 }) / 2')).toEqual(['integer literal at f64: write float literals'])
+    expect(check('f64', '(if p { 7 } else { 9 }) / 2')).toEqual(["integer literal at f64: write the literals it is made of as floats, whose '/' keeps the fraction"])
   })
 
   test('the branches of an if let agree before meeting the result', () => {
@@ -2562,7 +2562,7 @@ describe('values meeting an expected type', () => {
       let d: [2]i64 = [m, n]
     }`)).toEqual([
       'array elements must agree (widen m or give this element a type): cannot assign int(300) to u8',
-      "array elements must agree (widen n or give this element a type): 5000000000 doesn't fit i32: write 5000000000:i64",
+      "array elements must agree (widen n or give this element a type): 5000000000 doesn't fit i32",
     ])
     expect(errs(`func f(n: i32) { let a: [2]i16 = [300, n] }`)).toEqual(['cannot assign i32 to i16'])
     expect(errs(`func f(m: u8) { let a: [3]i16 = [300, m as u16] }`)).toEqual(['cannot assign [2]u16 to [3]i16'])
@@ -2822,7 +2822,7 @@ describe('builtins', () => {
     expect(types('', 'abs(-5.5)')).toEqual(['f64', 'f64'])
     expect(types('', 'abs(-5)')).toEqual(['i32', 'i32'])
     expect(types('', 'max(1, 2)')).toEqual(['i32', 'i32'])
-    expect(errs('func f() { let v = max(1, 5000000000) }')).toEqual(["5000000000 doesn't fit i32: write 5000000000:i64"])
+    expect(errs('func f() { let v = max(1, 5000000000) }')).toEqual(["5000000000 doesn't fit i32: write a type on the literals it is computed from"])
   })
 
 
@@ -4688,7 +4688,7 @@ describe('narrowing lasts up to the first assignment (#195, #196)', () => {
   test('a branch keeps a let range up to its first write, in inferred and checked blocks', () => {
     expect(errs('func f(x: u32, p: bool) -> u8 => if p { let i = x & 3\n buf[i] } else { 0 }')).toEqual([])
     expect(errs('func f(x: u32, p: bool) -> bool => if p { let i = x & 3\n buf[i] == 1 } else { false }')).toEqual([])
-    expect(errs('func f(x: u32, p: bool) -> u8 => if p { let i = x & 3\n i = buf[i]\n buf[i] } else { 0 }')).toEqual([unproven])
+    expect(errs('func f(x: u32, p: bool) -> u8 => if p { let i = x & 3\n i = buf[i]\n buf[i] } else { 0 }')).toEqual([`${unproven}: assigning 'i' ends its initial range, u32#4: a let with that range in its type keeps it, and is assigned only values in it`])
     expect(errs('func f(x: u32, p: bool) -> u8 => if p { return 0 when x >= 12\n buf[x] } else { 0 }')).toEqual([])
   })
 
@@ -4705,6 +4705,8 @@ func f(a: *[6]u32, d0: u32) {
   }
 }`
     const hint = ": assigning 'd' ends its initial range: write let d: u32#6 = ... to keep it"
+    // Where the type wouldn't fit what is assigned, none is written out (#574)
+    const rule = ": assigning 'd' ends its initial range, u32#6: a let with that range in its type keeps it, and is assigned only values in it"
     expect(errs(source)).toEqual([
       `runtime index on *[6]u32 requires 'if let' or '??' (no optional type for u32)${hint}`,
       `argument 1: cannot assign u32 to u32#6${hint}`,
@@ -4715,8 +4717,8 @@ func f(a: *[6]u32, d0: u32) {
     expect(errs(step.replace('let d =', 'let d: u32#6 ='))).toEqual([])
     for (const write of ['d = d + 1', 'd = dir(x)\n d = x', 'd += 1', '(d, _) = (x, x)']) {
       expect(errs(source.replace('d = dir(x)', write))).toEqual([
-        "runtime index on *[6]u32 requires 'if let' or '??' (no optional type for u32)",
-        'argument 1: cannot assign u32 to u32#6',
+        `runtime index on *[6]u32 requires 'if let' or '??' (no optional type for u32)${rule}`,
+        `argument 1: cannot assign u32 to u32#6${rule}`,
       ])
     }
     expect(errs('func f(x: u32) -> u32#3 { let i = x % 6\n i = x\n return i }')).toEqual(['cannot assign u32 to u32#3'])
@@ -4729,7 +4731,7 @@ func f(x: u32) -> u32#6 {
   d = d + 1
   return d
 }`
-    expect(errs(source)).toEqual(['cannot assign u32 to u32#6'])
+    expect(errs(source)).toEqual(["cannot assign u32 to u32#6: assigning 'd' ends its initial range, u32#6: a let with that range in its type keeps it, and is assigned only values in it"])
     expect(errs(source.replace('let d =', 'let d: u32#6 ='))).toEqual(['cannot assign u32#7 to u32#6'])
   })
 
@@ -5175,11 +5177,11 @@ describe('integer constants stay integers', () => {
   const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
 
   test('an integer operation needs a cast to a float', () => {
-    expect(typecheck(parse('func f() -> f64 => 7 / 2').module!, { source: 'func f() -> f64 => 7 / 2' }).errors.map((e) => e.message)).toEqual(['integer literal at f64: write 3.0, or 7.0 / 2.0 to divide as floats'])
-    expect(typecheck(parse('func f() -> f64 => (7 % 4) / 2').module!, { source: 'func f() -> f64 => (7 % 4) / 2' }).errors.map((e) => e.message)).toEqual(['integer literal at f64: write 1.0'])
-    expect(typecheck(parse('func f() -> f64 => 0x10 / 2').module!, { source: 'func f() -> f64 => 0x10 / 2' }).errors.map((e) => e.message)).toEqual(['integer literal at f64: write 8.0'])
-    expect(errs('func f() -> f32 => 16777216 + 1')).toEqual(['integer literal at f32: write 16777217.0'])
-    expect(errs('func f() -> f32 => 1.0 * (8388608 * 4)')).toEqual(['integer and float literals do not mix: write 33554432.0'])
+    expect(typecheck(parse('func f() -> f64 => 7 / 2').module!, { source: 'func f() -> f64 => 7 / 2' }).errors.map((e) => e.message)).toEqual(["integer literal at f64: write the literals it is made of as floats, whose '/' keeps the fraction"])
+    expect(typecheck(parse('func f() -> f64 => (7 % 4) / 2').module!, { source: 'func f() -> f64 => (7 % 4) / 2' }).errors.map((e) => e.message)).toEqual(["integer literal at f64: floats have no '%', so write the value as a float"])
+    expect(typecheck(parse('func f() -> f64 => 0x10 / 2').module!, { source: 'func f() -> f64 => 0x10 / 2' }).errors.map((e) => e.message)).toEqual(["integer literal at f64: write the literals it is made of as floats, whose '/' keeps the fraction"])
+    expect(errs('func f() -> f32 => 16777216 + 1')).toEqual(['integer literal at f32: write the literals it is made of as floats'])
+    expect(errs('func f() -> f32 => 1.0 * (8388608 * 4)')).toEqual(['integer and float literals do not mix: write the literals it is made of as floats'])
     expect(errs('func f() -> f64 => 1 / 0')).toEqual(["integer '/' by zero: it always traps"])
   })
 })
@@ -5262,8 +5264,8 @@ describe('changing between integers and floats takes a cast', () => {
 describe('integer constants meeting a float type', () => {
   const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
   test('an exact result still has integer kind', () => {
-    expect(errs('func f() -> f32 => 33554432 - 33554432')).toEqual(['integer literal at f32: write 0.0'])
-    expect(errs('func f() -> f64 => ~1')).toEqual(['integer literal at f64: write -2.0'])
+    expect(errs('func f() -> f32 => 33554432 - 33554432')).toEqual(['integer literal at f32: write the literals it is made of as floats'])
+    expect(errs('func f() -> f64 => ~1')).toEqual(["integer literal at f64: floats have no '~', so write the value as a float"])
   })
 })
 
@@ -5357,7 +5359,7 @@ describe('conversions left from the review of #598 (#600)', () => {
     expect(errs('func c(comptime n: u32) -> u64 => n as u64\nexport func f() -> u64 => c(0xffffffff)')).toEqual([])
     expect(errs('func c(comptime n: u32) -> f64 => n to f64\nexport func f() -> f64 => c(0xffffffff)')).toEqual([])
     expect(errs('export memory\nfunc c(comptime n: u32) -> *u8 => n as *u8\nexport func f() -> *u8 => c(0xfffffff0)')).toEqual([])
-    expect(errs('export func f() -> u64 => 4294967295 as u64')).toEqual(["4294967295 doesn't fit i32: write 4294967295:i64"])
+    expect(errs('export func f() -> u64 => 4294967295 as u64')).toEqual(["4294967295 doesn't fit i32: write 4294967295:u64, with no cast"])
   })
 
   test('a hint for a type parameter holds for each type of its class', () => {
