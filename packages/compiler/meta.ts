@@ -238,6 +238,9 @@ class MetaBuilder {
       calls: this.checkResult.calls,
       constants: this.checkResult.constants,
       fieldOrder: this.checkResult.fieldOrder,
+      variants: this.checkResult.variants,
+      payloads: this.checkResult.payloads,
+      cells: this.checkResult.cells,
     })
     this.literalMap = literalRefs
 

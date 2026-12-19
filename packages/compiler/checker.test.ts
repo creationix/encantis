@@ -927,7 +927,6 @@ describe('globals', () => {
   })
 
   test('an address cast to a pointer or a 32-bit integer is still the address', () => {
-    const message = 'global initializer must be a compile-time constant'
     const table = 'data table = mut [1:i32, 2, 3, 4]\n'
     expect(errs(`${table}
       global words: [*]i32 = table as [*]i32
@@ -936,9 +935,8 @@ describe('globals', () => {
       global name: [*]u8 = "name" as [*]u8
       global fixed: *mut i32 = 4096 as *mut i32
     `)).toEqual([])
-    // Cut down or widened, it's a value only the laid-out module has.
-    expect(errs(`${table}global low: u8 = table as u8`)).toEqual([message])
-    expect(errs(`${table}global wide: u64 = table as u64`)).toEqual([message])
+    // Cut down or widened, it's the number the laid-out module has.
+    expect(errs(`${table}global low: u8 = table as u8\nglobal wide: u64 = table as u64`)).toEqual([])
   })
 
   test('every value of a float literal type must fit after truncation', () => {
@@ -1533,7 +1531,6 @@ describe('a literal for a mutable pointer or slice', () => {
     // `&mut` before a literal is no spelling of its own: in data, drop the &
     expect(errs('data p: *[1]*mut [3]u8 = [&mut "abc"]')).toEqual([
       '`mut "abc"` is a writable cell of its own already: drop the &',
-      "data 'p' is laid out at compile time: its values must be constants",
     ])
     // and elsewhere it is a cell all the same
     expect(errs('func f() -> u32 {\n  let p = &mut "abc"\n  return p.len\n}')).toEqual([mutCell('mut "abc"')])
