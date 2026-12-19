@@ -1,0 +1,728 @@
+// A comparison of two variables proves the range between them (#657), and two
+// lengths that are one sum of the same values are not compared (#642). A
+// wrong proof reads or writes outside an array without a trap, so most of
+// these are about what must not be proven, and the last is random programs,
+// each run beside a twin that checks every range and every copy by hand.
+import { describe, expect, test } from 'bun:test'
+import type * as AST from './ast'
+import { typecheck, typecheckProgram } from './checker'
+import { programToWat } from './codegen'
+import { loadModule } from './loader'
+import { parse } from './parser'
+import { wasmOfSource, wasmOfWat, watOfSource } from './test-utils'
+
+const PRELUDE = `export memory
+type R = (used: u32, cap: u32, ids: []mut u8, inner: (at: u32, n: u32))
+data row = mut [0:u8; 16]
+data other = mut R(0, 0, row, (0, 0))
+global count: u32 = 0
+func call() { }
+`
+
+function checked(body: string) {
+  const source = PRELUDE + body
+  const parsed = parse(source)
+  expect(parsed.errors).toEqual([])
+  const check = typecheck(parsed.module!, { source })
+  return { source, check }
+}
+const errs = (body: string) => checked(body).check.errors.map((e) => e.message)
+
+// Whether the range written `xs` is a plain slice, in a function of these
+// parameters, after these lines
+const PARAMS = 'a: u32, b: u32, c: u32, s: []mut u8, t: (x: u32, y: u32), w: u8, v: u8, i: i32, p: *mut R, d: [*]mut u8, q: [*]u8'
+function proves(range: string, ...before: string[]): boolean {
+  const { source, check } = checked(`export func f(${PARAMS}) {\n${before.join('\n')}\nlet _ = ${range}\n}`)
+  expect({ before, errors: check.errors.map((e) => e.message) }).toEqual({ before, errors: [] })
+  const at = source.lastIndexOf(range)
+  for (const [e, type] of check.exprTypes) if (e.kind === 'SliceExpr' && e.span.start === at) return type.kind === 'slice' && !type.optional
+  throw new Error(`no range ${range}`)
+}
+// Whether a copy compares no lengths
+function same(copy: string, ...before: string[]): boolean {
+  const { check } = checked(`export func f(${PARAMS}) {\n${before.join('\n')}\n${copy}\n}`)
+  expect({ copy, errors: check.errors.map((e) => e.message) }).toEqual({ copy, errors: [] })
+  return check.lengthChecked.size === 0
+}
+
+describe('two compared variables prove the range between them (#657)', () => {
+  test('a let of a tuple or of a generic\'s result says how to hold a range that may be none', () => {
+    const start = `func gen(comptime T: type, v: T) -> T => v\nexport func f(${PARAMS}) {\nassert a <= b && b <= 16\n`
+    expect(errs(`${start}let tup = (row[a..b], 1:u32)\ntup.0 = row[c..b]\n}`)).toEqual([expect.stringContaining("'tup.0' is a []mut u8, the type of what its let gives it, which is always there: for one that may be none, write let tup: (?[]mut u8, u32) = ...")])
+    expect(errs(`${start}let g = gen(row[a..b])\ng = row[c..b]\n}`)).toEqual([expect.stringContaining('write let g: ?[]mut u8 = ...')])
+    // and what it says to write compiles
+    expect(errs(`${start}let tup: (?[]mut u8, u32) = (row[a..b], 1:u32)\ntup.0 = row[c..b]\nlet g: ?[]mut u8 = gen(row[a..b])\ng = row[c..b]\n}`)).toEqual([])
+  })
+
+  test('a range refused since a bound was assigned says which, and where', () => {
+    const said = (...lines: string[]) => errs(`export func f(${PARAMS}) -> []mut u8 {\n${lines.join('\n')}\n}`)
+    const first = PRELUDE.split('\n').length + 1
+    expect(said('assert a <= b && b <= 16', 'a += 1', 'return row[a..b]')).toEqual([expect.stringContaining(`'a' and 'b' were compared, but 'a' is assigned on line ${first + 1}: compare them again before this range`)])
+    expect(said('assert b <= s.len', 's.len = 2', 'return s[b..]')).toEqual([expect.stringContaining(`'b' and 's.len' were compared, but 's.len' is assigned on line ${first + 1}`)])
+    expect(said('assert a <= b && b <= 16', 'loop { return row[a..b] when c > 1  b += c }', 'return row')).toEqual([expect.stringContaining(`the loop on line ${first + 1} assigns 'b'`)])
+    // nothing of a comparison that was never made, or holds
+    expect(said('assert a <= b', 'return row[a..b]')[0]).not.toContain('compared')
+    expect(said('a += 1', 'return row[a..b]')[0]).not.toContain('compared')
+  })
+
+  test('on an array, with the end in its range', () => {
+    for (const c of ['a <= b && b <= row.len', 'a < b && b <= 16', 'b >= a && 16 >= b', 'b > a && b < 5', '!(a > b) && b <= 16', '!(a > b || b > 16)', 'a == b && b <= 16', 'b <= 16 && a <= b']) {
+      expect([c, proves('row[a..b]', `assert ${c}`)]).toEqual([c, true])
+    }
+    for (const c of ['a <= b', 'a <= b && b <= 17', 'b <= 16', 'b <= a && a <= 16', 'a <= b || b <= 16', 'a != b && b <= 16', 'a >= b && a <= 16']) {
+      expect([c, proves('row[a..b]', `assert ${c}`)]).toEqual([c, false])
+    }
+    expect(proves('row[w..v]', 'assert w <= v && v <= 16')).toBe(true)
+    expect(proves('row[t.x..t.1]', 'assert t.0 <= t.y && t.y <= 16')).toBe(true)
+  })
+
+  test('on a slice, with the end compared with its length', () => {
+    expect(proves('s[a..b]', 'assert a <= b && b <= s.len')).toBe(true)
+    expect(proves('s[..b]', 'assert b <= s.len')).toBe(true)
+    expect(proves('s[0..b]', 'assert s.len > b')).toBe(true)
+    expect(proves('s[a..]', 'assert a < s.len')).toBe(true)
+    expect(proves('s[a..s.len]', 'assert a <= s.len')).toBe(true)
+    expect(proves('s[a..b]', 'assert a <= b')).toBe(false)
+    expect(proves('s[a..b]', 'assert b <= s.len')).toBe(false)
+    expect(proves('s[a..b]', 'assert a <= s.len && b <= s.len')).toBe(false)
+    expect(proves('s[..b]', 'assert s.len <= b')).toBe(false)
+    expect(proves('s[..b]', 'assert b <= 4')).toBe(false)
+  })
+
+  test('only the two compared: nothing is worked out, and nothing that wraps', () => {
+    expect(proves('row[a..c]', 'assert a <= b && b <= c && c <= 16')).toBe(false)
+    expect(proves('row[a..a + 4]', 'assert a <= 12')).toBe(false)
+    expect(proves('row[a..a + c]', 'assert a + c <= 16')).toBe(false)
+    expect(proves('row[a + 1..b]', 'assert a < b && b <= 16')).toBe(false)
+    expect(proves('row[a..b]', 'let e = a + c', 'assert b <= 16', 'assert a <= e && e <= b')).toBe(false)
+  })
+
+  test('not signed ones, a global, or what is in memory', () => {
+    expect(proves('row[a..i]', 'assert a as i32 <= i && i <= 16')).toBe(false)
+    expect(proves('row[a..count]', 'assert a <= count && count <= 16')).toBe(false)
+    expect(proves('row[p.used..b]', 'assert p.used <= b && b <= 16')).toBe(false)
+    expect(proves('p.ids[..b]', 'assert b <= p.ids.len')).toBe(false)
+  })
+
+  test('where a narrowing holds, and up to the first assignment of either', () => {
+    const both = 'a <= b && b <= 16'
+    expect(proves('row[a..b]', `return when !(${both})`)).toBe(true)
+    expect(proves('row[a..b]', `if ${both} { call() } else { return }`)).toBe(true)
+    expect(proves('row[a..b]', `if a < b && b < 9 { call() } elif ${both} { } else { return }`)).toBe(true)
+    expect(proves('row[a..b]', 'if a < b && b < 9 { call() } elif b <= 16 { } else { return }')).toBe(false)
+    expect(proves('row[a..b]', `if ${both} { call() }`)).toBe(false)
+    for (const write of ['a = 3', 'b = 3', 'a += 1', '(b, _) = (9, 1)', 'if c == 1 { a = 20 }', 'loop { break when c == 1  b = 0  c = 1 }']) {
+      expect([write, proves('row[a..b]', `assert ${both}`, write)]).toEqual([write, false])
+      expect([write, proves('row[a..b]', write, `assert ${both}`)]).toEqual([write, true])
+    }
+    expect(proves('row[a..b]', 'func put() { a = 20 }', `assert ${both}`, 'put()')).toBe(false)
+    expect(proves('row[a..b]', 'func put() { a = 20 }', `assert ${both}`)).toBe(true)
+    expect(proves('s[a..b]', 'assert a <= b && b <= s.len', 's = row')).toBe(false)
+    expect(proves('s[a..b]', 'assert a <= b && b <= s.len', 's.len = 2')).toBe(false)
+    expect(proves('s[a..b]', 'assert a <= b && b <= s.len', 'c = 2')).toBe(true)
+    expect(proves('row[t.x..t.y]', 'assert t.x <= t.y && t.y <= 16', 't = (9, 2)')).toBe(false)
+    // In the statement itself: the source of the bound writes the start
+    expect(proves('(if c == 1 { b = 0  row } else { row })[a..b]', `assert ${both}`)).toBe(false)
+    expect(proves('(if c == 1 { s = row  s } else { s })[a..s.len]', 'assert a <= s.len')).toBe(false)
+  })
+
+  test('in loops, nested functions and defer', () => {
+    const body = (code: string) => errs(`func keep(x: []u8) { }\nexport func f(a: u32, b: u32) {\n${code}\n}`)
+    expect(body('assert a <= b && b <= 16\ndefer keep(row[a..b])')).toEqual([])
+    expect(body('assert a <= b && b <= 16\ndefer keep(row[a..b])\na = 20').length).toBe(1)
+    expect(body('assert a <= b && b <= 16\nfunc g() { keep(row[a..b]) }\ng()')).toEqual([])
+    expect(body('assert a <= b && b <= 16\nfunc g() { keep(row[a..b]) }\na = 20\ng()').length).toBe(1)
+    expect(body('assert a <= b && b <= 16\nloop { keep(row[a..b])  a += 1 }').length).toBe(1)
+    expect(body('loop { break when a > b || b > 16\nkeep(row[a..b])  a += 1 }')).toEqual([])
+    expect(body('let _ = a <= b && b <= 16 && row[a..b].len == 2')).toEqual([])
+    expect(body('let _ = a > b || b > 16 || row[a..b].len == 2')).toEqual([])
+    // Two variables of one name are two
+    expect(body('if true { let e = b  assert a <= e && e <= 16 }\nif true { let e = 99:u32  keep(row[a..e]) }').length).toBe(1)
+  })
+
+  test('the message where a let was given what is proven says how to write its type', () => {
+    const body = (let_: string) => `export func f(a: u32, b: u32) -> u32 {\nassert a <= b && b <= 16\nlet ${let_} = row[a..b]\nr = row[b..a]\nreturn (r ?? []).len\n}`
+    expect(errs(body('r'))[0]).toContain("'r' is a []mut u8, the type of what its let gives it, which is always there: for one that may be none, write let r: ?[]mut u8 = ...")
+    expect(errs(body('r: ?[]mut u8'))).toEqual([])
+  })
+
+  test('a range that fits is never none, also an empty one of a slice at address 0', async () => {
+    const e = await run(`func gone(r: ?[]u8) -> u32 => if r == none { 1 } else { 0 }
+export func f(p: u32, n: u32, a: u32) -> u32 {
+  let s: []u8 = (p as [*]u8, n)
+  assert a <= s.len
+  let r: ?[]u8 = s[..a]
+  let t: (?[]u8, u32) = (s[a..], 1)
+  return gone(s[..a]) + gone(r) + gone(t.0) + gone(s[a..]) + gone(s[..a] ?? "") + gone(s[a..a] ?? "")
+}`)
+    expect([e.f(0, 0, 0), e.f(64, 0, 0), e.f(64, 4, 4), e.f(4294967295, 1, 1)]).toEqual([0, 0, 0, 0])
+  })
+})
+
+describe('two lengths that are one sum are not compared (#642)', () => {
+  test('each form of the issue', () => {
+    expect(same('d[p.used..p.used + s.len] = s')).toBe(true)
+    expect(same('d[a..e] = s', 'let e = a + s.len')).toBe(true)
+    expect(same('d[a..b - 1] = q[a + 1..b]')).toBe(true)
+    expect(same('d[a + 2..n + 1] = s.ptr[a + 1..n]', 'let n = s.len')).toBe(true)
+    expect(same('d[..p.ids.len] = p.ids')).toBe(true)
+  })
+
+  test('sums of what reads the same, however they are written', () => {
+    for (const [to, from] of [
+      ['a..a + b', '..b'], ['a..b + a', 'c..c + b'], ['a * 2..a * 3', '..a'], ['a..a + (b - c)', 'c..b'], ['..-a', 'a..0'],
+      ['t.x..t.y', 't.0..t.1'], ['..p.inner.n', '..p.*.inner.1'], ['..count', 'a..a + count'], ['a..a + 4', 'c - 4..c'],
+      ['..w', 'a..a + w'], ['..i as u32', 'a..(a as i32 + i)'], ['..(a + b):u32', 'c..a + c + b'],
+    ]) expect([to, from, same(`d[${to}] = q[${from}]`)]).toEqual([to, from, true])
+    for (const [to, from] of [
+      ['..a', '..b'], ['a..b', 'a + 1..b'], ['..a * b', '..b * a'], ['..a / 2', '..a / 2'], ['a..b', 'b..a'], ['..t.x', '..t.y'], ['..p.used', '..p.cap'],
+      // A sum of two u8s wraps at 8 bits, before the start is taken off
+      ['w..w + v', '..v'], ['a..a + (w + v)', 'a + w..a + w + w + v'],
+    ]) expect([to, from, same(`d[${to}] = q[${from}]`)]).toEqual([to, from, false])
+  })
+
+  test('a variable is the sum it was given, up to a write of either', () => {
+    const copy = 'd[a..e] = s'
+    expect(same(copy, 'let e = a + s.len', 'b = 3  t.x = 1  call()')).toBe(true)
+    expect(same(copy, 'let e: u32 = 0', 'e = a + s.len')).toBe(true)
+    expect(same('d[..e - a] = s', 'let n = s.len', 'let e = a + n', 'n = 0')).toBe(true)
+    for (const write of ['a += 1', 'e = 4', 's = row', 's.len = 3', 'if c == 1 { a = 2 }', 'func g() { a = 2 }\ng()']) {
+      expect([write, same(copy, 'let e = a + s.len', write)]).toEqual([write, false])
+    }
+    expect(same('loop { d[a..e] = s  a += 1 }', 'let e = a + s.len')).toBe(false)
+    expect(same('e = e + 1\nd[..e] = q[..e + 1]', 'let e = a')).toBe(false)
+    // What a slice was given
+    expect(same('d[c..c + b - a] = r', 'let r = q[a..b]')).toBe(true)
+    expect(same('d[c..c + b - a] = r', 'let r = q[a..b]', 'a = 1')).toBe(false)
+  })
+
+  test('what is in memory, up to the first write to memory or call', () => {
+    const copy = 'd[p.used..e] = s'
+    expect(same(copy, 'let e = p.used + s.len')).toBe(true)
+    for (const write of ['p.used = 3', 'p.cap = 3', 'd[0] = 1', 'd[..4] = 0', 'call()', 'p = other', 'for &x in row { x.* = 1 }']) {
+      expect([write, same(copy, 'let e = p.used + s.len', write)]).toEqual([write, false])
+    }
+  })
+
+  test('a global only within a statement that writes and calls nothing', () => {
+    expect(same('d[count..count + s.len] = s')).toBe(true)
+    expect(same('d[a..a + count] = q[..count]')).toBe(true)
+    // (not longer: whatever is written in between, or nothing)
+    expect(same('d[count..e] = s', 'let e = count + s.len')).toBe(false)
+    expect(same('d[n..e] = s', 'let n = count', 'let e = n + s.len', 'count = 3')).toBe(true)
+    expect(same('d[..count] = (if b == 1 { count = 2  q } else { q })[..count]')).toBe(false)
+    expect(same('d[..count] = (if b == 1 { a = 2  q } else { q })[..count]')).toBe(false)
+  })
+
+  // One global imported twice has two names, and is written by either
+  const ALIASED: Record<string, string> = {
+    '/g.ents': 'data ds = mut [5:u8; 8]\nexport global n: u32 = 3\nexport global s: []mut u8 = ds\nexport func store(v: u32) { n = v }\n',
+    '/main.ents': `export memory
+import "./g" (
+  "n" global n: u32
+  "n" global m: u32
+  "s" global s: []mut u8
+  "s" global t: []mut u8
+  "store" func store(v: u32)
+)
+data a = mut [0:u8; 32]
+data b = mut [7:u8; 32]
+inline func copy_after(x: u32, at: u32) {
+  let (d, f): ([*]mut u8, [*]u8) = (a, b)
+  let end = at + x
+  m = 9
+  d[at..end] = f[..x]
+}
+inline func wipe() { m = 9 }
+export func between(at: u32) {
+  let (d, f): ([*]mut u8, [*]u8) = (a, b)
+  let end = at + n
+  m = 9
+  d[at..end] = f[..n]
+}
+export func inlined(at: u32) {
+  let (d, f): ([*]mut u8, [*]u8) = (a, b)
+  let end = at + n
+  wipe()
+  d[at..end] = f[..n]
+}
+export func called(at: u32) {
+  let (d, f): ([*]mut u8, [*]u8) = (a, b)
+  let end = at + n
+  store(9)
+  d[at..end] = f[..n]
+}
+export func inside(at: u32) {
+  let (d, f): ([*]mut u8, [*]u8) = (a, b)
+  d[at..at + n] = (if at > 0 { m = 9  f } else { f })[..n]
+}
+export func slice(at: u32) {
+  let (d, f): ([*]mut u8, [*]u8) = (a, b)
+  d[at..at + s.len] = (if at > 0 { t.len = 2  f } else { f })[..s.len]
+}
+export func passed(at: u32) -> u32 {
+  n = 3
+  copy_after(n, at)
+  let t: u32 = 0
+  for x in a { t += x }
+  return t
+}`,
+  }
+  const aliased = async () => {
+    const bytes = await (await wasmOfFiles(ALIASED)).bytes
+    return (await WebAssembly.instantiate(new WebAssembly.Module(bytes as BufferSource), {})).exports as Record<string, (at: number) => number>
+  }
+  test('a comparison with a global proves nothing, under either name', async () => {
+    const main = (compared: string, used: string) => ALIASED['/main.ents'].replace(/data a =[\s\S]*/, `data a = mut [0:u8; 32]\nexport func f(x: u32) -> u32 {\n  assert x <= ${compared} && ${compared} <= 16\n  m = 40\n  return a[x..${used}].len\n}`)
+    for (const [compared, used] of [['n', 'n'], ['m', 'm'], ['n', 'm']]) {
+      const { errors } = await wasmOfFiles({ ...ALIASED, '/main.ents': main(compared, used) })
+      expect(errors.map((e) => e.message)).toEqual([expect.stringContaining('cannot use .len on ?[]mut u8')])
+    }
+  })
+  test('two names of one global are one value, within a statement', async () => {
+    const copies = async (copy: string) => {
+      const { errors, check } = await wasmOfFiles({ ...ALIASED, '/main.ents': ALIASED['/main.ents'].replace(/inline func copy_after[\s\S]*/, `export func f(at: u32) {\n  let (d, f): ([*]mut u8, [*]u8) = (a, b)\n  ${copy}\n}`) })
+      expect(errors).toEqual([])
+      return check.lengthChecked.size === 0
+    }
+    expect(await copies('d[at..at + n] = f[..m]')).toBe(true)
+    expect(await copies('d[..s.len] = t')).toBe(true)
+    expect(await copies('d[at..at + n] = (if at > 0 { m = 9  f } else { f })[..n]')).toBe(false)
+    expect(await copies('d[at..at + n] = (if at > 0 { n = 9  f } else { f })[..m]')).toBe(false)
+  })
+  for (const name of ['between', 'inlined', 'called', 'inside', 'slice']) {
+    test(`a global written under its other name: ${name}`, async () => {
+      const e = await aliased()
+      expect(() => e[name](1)).toThrow()
+    })
+  }
+  test('an argument is the value it had, also in an inlined function that writes the global it is', async () => {
+    const e = await aliased()
+    expect(e.passed(1)).toBe(21)
+  })
+
+  test('not what the statement itself writes between its reads', () => {
+    expect(same('d[..a] = (if b == 1 { a = 2  q } else { q })[..a]')).toBe(false)
+    expect(same('d[..a] = q[..g()]', 'func g() -> u32 { a = 2  return a }')).toBe(false)
+    expect(same('d[a..a + b] = q[g()..c + b]', 'func g() -> u32 { a = 2  return c }')).toBe(false)
+    expect(same('d[..p.used] = g()[..p.used]', 'func g() -> [*]u8 { p.used = 2  return q }')).toBe(false)
+    expect(same('d[..count] = (if b == 1 { call()  q } else { q })[..count]')).toBe(false)
+  })
+
+  test('a copy of unequal lengths still traps, whatever wrapped', async () => {
+    const e = await run(`data dst = mut [0:u8; 8]
+data src = [1:u8, 2, 3, 4]
+export func f(a: u32, b: u32, n: u32) -> u32 {
+  let (d, q) = (dst.ptr, src.ptr)
+  d[a..b - 1] = q[a + 1..b]
+  d[..n] = q[a..b]
+  return dst[0] as u32
+}`)
+    expect(e.f(1, 3, 2)).toBe(2)
+    expect(() => e.f(1, 3, 1)).toThrow()
+    expect(() => e.f(0, 4294967295, 0)).toThrow()
+  })
+})
+
+describe('a count that is the length of a slice has its bytes in memory (#642)', () => {
+  const tests = (code: string) => watOfSource(`export memory\ntype P = (a: u32, b: u32, c: u32)\nexport func f(s: []mut u32, r: []u32, d: [*]mut u32, q: [*]u32, w: [*]mut u64, z: [*]mut u16, n: u32, at: u32) {\n${code}\n}`).match(/i32\.le_u \S+ \S+ \(i32\.const \d{6,}\)/g)?.length ?? 0
+
+  test('no test of one, nor of a range of one', () => {
+    for (const code of ['s[..] = 0', 'd[..s.len] = 0', 'd[at..at + s.len] = 0', 's[..] = r', 'd[..n] = r', 's[..n] = q[..n]', 's[at..n] = 0', 'let k = s.len\nd[..k] = 0', 'let x = q[..n]\nd[..x.len] = 0', 'z[..s.len] = 0', 'd[..r.len] = r\nd[..r.len] = 0']) {
+      expect([code, tests(code)]).toEqual([code, 0])
+    }
+  })
+
+  test('one of any other count, also of a slice of narrower elements', () => {
+    for (const code of ['d[..n] = 0', 'd[..n] = q[..n]', 'd[at..n] = 0', 'w[..s.len] = 0', 'd[..s.len + 1] = 0', 'd[..s.len - n] = 0', 'let k = s.len\nk += n\nd[..k] = 0']) {
+      expect([code, tests(code)]).toEqual([code, 1])
+    }
+  })
+
+  // A def is an exact number in a length (#687), and in a bound the value of
+  // its type, which is what runs
+  test('a def that wraps in its type is that value in a bound', () => {
+    const copy = (n: string) => {
+      const { check } = checked(`def wrapped = (4:u32) - 9\ndef half = ((4:u32) - 9) / 2\nexport func f(${PARAMS}) {\n${n} = q[..2147483645]\n}`)
+      expect(check.errors.map((e) => e.message)).toEqual([])
+      return check.lengthChecked.size === 0
+    }
+    expect(copy('d[a..a + half]')).toBe(true)
+    expect(copy('d[a..a + (wrapped / 2)]')).toBe(true)
+    expect(copy('d[a..a + wrapped]')).toBe(false)
+  })
+
+  // A fill with a value that is no one byte is a loop, up to the end of
+  // memory, or, where that is 2^32, through address 0 (reference 9.4)
+  test('a looped fill of an impossible length writes to the end of memory, and traps there', async () => {
+    const source = (pages: number) => `export memory ${pages}\nexport func sevens(p: u32, n: u32) { let s: []mut u32 = (p as [*]mut u32, n)  s[..] = 7 }`
+    const start = async (pages: number) => (await WebAssembly.instantiate(new WebAssembly.Module((await wasmOfSource(source(pages))) as BufferSource), {})).exports as unknown as { memory: WebAssembly.Memory; sevens(p: number, n: number): void }
+    const small = await start(2)
+    expect(() => small.sevens(1024, 2 ** 30 + 1)).toThrow()
+    const words = new Uint32Array(small.memory.buffer)
+    expect([words[255], words[256], words[32767], words.filter((w) => w === 7).length]).toEqual([0, 7, 7, 130048 / 4])
+  })
+
+  // A length the program states too large wraps its bytes: what is moved is
+  // less than the slice says, never outside of it.
+  for (const [type, size] of [['u16', 2], ['u32', 4], ['u64', 8], ['(a: u32, b: u32, c: u32)', 12]] as const) {
+    test(`a stated length of 2^32 bytes of ${size} or more writes less, and only inside the slice`, async () => {
+      const zero = size === 12 ? '(0, 0, 0)' : '0'
+      const e = await run(`type T = ${type}
+export func fill(p: u32, n: u32) { let d: []mut T = (p as [*]mut T, n)  d[..] = ${zero} }
+export func copy(p: u32, q: u32, n: u32) {
+  let d: []mut T = (p as [*]mut T, n)
+  let s: []T = (q as [*]T, n)
+  d[..] = s
+}`)
+      const memory = new Uint8Array((e.memory as unknown as WebAssembly.Memory).buffer)
+      const reset = () => { for (let i = 0; i < 65536; i++) memory[i] = i % 251 + 1 }
+      // Where the memory differs from what it was
+      const written = () => { const at: number[] = []; for (let i = 0; i < 65536; i++) if (memory[i] !== i % 251 + 1) at.push(i); return at }
+      const limit = Math.floor(0xffffffff / size)
+      for (const n of [limit - 1, limit, limit + 1, limit + 2, limit + 3, 2 ** 30 - 1, 2 ** 30, 2 ** 30 + 1, 2 ** 29 + 1, 2 ** 31 + 1, 2 ** 32 - 1]) {
+        const bytes = Number((BigInt(n) * BigInt(size)) & 0xffffffffn)
+        for (const [p, q] of [[1024, 8192], [1024, 1030], [1030, 1024]]) {
+          const moved = bytes + Math.max(p, q) <= 65536 ? bytes : null
+          reset()
+          if (p + bytes <= 65536) {
+            e.fill(p, n)
+            expect(written()).toEqual(Array.from({ length: bytes }, (_, i) => p + i))
+          } else {
+            expect(() => e.fill(p, n)).toThrow()
+            expect(written()).toEqual([])
+          }
+          reset()
+          if (moved === null) {
+            expect(() => e.copy(p, q, n)).toThrow()
+            expect(written()).toEqual([])
+          } else {
+            e.copy(p, q, n)
+            for (let i = 0; i < 65536; i++) if (memory[i] !== (i >= p && i < p + bytes ? (q + i - p) % 251 + 1 : i % 251 + 1)) throw new Error(`byte ${i} after a copy of ${n}`)
+          }
+        }
+      }
+    })
+  }
+})
+
+async function run(body: string): Promise<Record<string, (...args: number[]) => number>> {
+  const bytes = await wasmOfSource(`export memory\n${body}`)
+  const { instance } = (await WebAssembly.instantiate(bytes as BufferSource, {})) as unknown as WebAssembly.WebAssemblyInstantiatedSource
+  return Object.fromEntries(Object.entries(instance.exports).map(([name, f]) => [name, typeof f === 'function' ? (...args: number[]) => (f(...args) ?? 0) >>> 0 : f])) as Record<string, (...args: number[]) => number>
+}
+
+// A program of several files, by path: what the checker says of /main.ents,
+// and its wasm
+async function wasmOfFiles(files: Record<string, string>) {
+  const load = await loadModule('/main.ents', { readFile: async (path) => files[path.replace(/^[A-Z]:/, '').replaceAll('\\', '/')] ?? null, realPath: (path) => path })
+  if (load.errors.length > 0) throw new Error(`${load.errors[0].message}\n${files['/main.ents']}`)
+  const program = typecheckProgram(load.modules, load.entry.path, { includeTests: false })
+  const check = program.results.get(load.entry.path)!
+  return { errors: program.errors, check, get bytes() { return wasmOfWat(programToWat(load.modules, program.results, load.entry.path)) } }
+}
+
+// Random bodies of comparisons, sums, writes, loops, nested functions,
+// defers and early exits around ranges and copies. In the twin each range is
+// made and each copy done by a function that tests it, and notes which test
+// failed. Where the checker had proven it, that is a wrong proof.
+describe('every range and length proven in a random program holds when it runs', () => {
+  const rng = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  const CONSTANTS = ['0', '1', '1', '2', '3', '2147483648', '4294967295'].map((n) => `${n}:u32`)
+
+  // A program, with @k where its site k is: a range that is read, or a copy
+  interface Site { plain: string; twin: string }
+  function program(seed: number): { body: string; sites: Site[] } {
+    const random = rng(seed)
+    const below = (k: number) => Math.floor(random() * k)
+    const pick = <T>(list: readonly T[]): T => list[below(list.length)]
+    const sites: Site[] = []
+    const site = (plain: string, twin: (k: number) => string) => {
+      sites.push({ plain, twin: twin(sites.length) })
+      return `@${sites.length - 1}@`
+    }
+    // The variables in scope, and the sums the last of them were given
+    let scope = ['a', 'b', 'c', 'n', 't.x', 't.1', 'm']
+    let sums: [name: string, start: string, count: string][] = []
+    let funcs = ['put']
+    let names = 0
+    const SHARED = ['g', 'g2', 'gs.len', 'cell.used', 'p.used', 'p.ids.len', 'cell.inner.at']
+    // (one global has two names, and is written by the other as well)
+    const OTHER: Record<string, string> = { g: 'g2', g2: 'g', 'gs.len': 'gs2.len', 'p.used': 'cell.used', 'cell.used': 'p.used' }
+    const atom = (): string => (random() < 0.7 ? pick(scope) : random() < 0.5 ? pick(SHARED) : pick(['s.len', 's.len', 'w', 'v', '(j as u32)']))
+    const term = (): string => random() < 0.75 ? atom() : pick([() => pick(CONSTANTS), () => `(${atom()} * ${1 + below(3)})`, () => '(w + v)', () => 'take()', () => `${atom()} % 9`])()
+    const sum = (): string => random() < 0.5 ? term() : `(${term()} ${pick(['+', '+', '-'])} ${term()})`
+    const u32s = () => scope.filter((x) => x !== 'm')
+
+    // An object to range, and how the twin gives it: its slice, and whether
+    // it is a many-pointer, whose ranges are not tested
+    // (a place that is assigned starts with a name)
+    const object = (assigned = false): [plain: string, twin: string, many: boolean] => pick([
+      () => ['s', 's', false] as [string, string, boolean], () => ['s', 's', false] as [string, string, boolean], () => ['arr', 'arr', false] as [string, string, boolean],
+      () => ['q', '(q, 0)', true] as [string, string, boolean], () => ['q', '(q, 0)', true] as [string, string, boolean], () => ['p.ids', 'p.ids', false] as [string, string, boolean],
+      () => { if (assigned) return ['s', 's', false] as [string, string, boolean]
+        const e = `(if ${compare()} { ${write()}  s } else { s })`; return [e, e, false] as [string, string, boolean] },
+    ])()
+    const ranged = (o: string, x: string, y: string) => `${o}[${x === '0' && random() < 0.5 ? '' : x}..${y}]`
+    const look = (o: string, twin: string, x: string, y: string) => site(`(${ranged(o, x, y)} ?? zs)`, (k) => `look(${k}, ${twin}, ${x}, ${y})`)
+    const see = (view: string) => `h = h * 31 + ${view}.len`
+
+    // A copy of as many elements as often as not, in two spellings
+    const copy = (): string => {
+      const known = sums.length > 0 && random() < 0.6 ? pick(sums) : null
+      const count = known ? known[2] : term()
+      const spell = (start: string): [string, string] => [start, known && start === known[1] ? known[0] : pick([`${start} + ${count}`, `${count} + ${start}`, `(${start} + 1 + ${count}) - 1`, `${start} - n + ${count} + n`])]
+      const [d, dTwin, dMany] = random() < 0.7 ? ['q', '(q, 0)', true] : object(true)
+      const [x, y] = random() < 0.75 ? spell(known ? known[1] : pick(['0', atom(), sum()])) : [atom(), atom()]
+      if (random() < 0.3) {
+        const [from] = pick([['s'], ['p.ids'], ['arr']])
+        const end = random() < 0.6 ? pick([`${x} + ${from}.len`, `${from}.len + ${x}`]) : y
+        return site(`${d}[${x}..${end}] = ${from}`, (k) => `copy_all(${k}, ${dTwin}, ${dMany}, ${x}, ${end}, ${from})`)
+      }
+      // (a source that writes the count both are made of, on its way)
+      const written = OTHER[count] ?? count
+      const writes = `(if ${compare()} { ${written} = ${term()}  s } else { s })`
+      const [o, oTwin, oMany] = (written !== count || u32s().includes(count)) && random() < 0.15 ? [writes, writes, false] : random() < 0.6 ? ['q', '(q, 0)', true] : object()
+      const [z, w] = random() < 0.8 ? spell(pick(['0', atom(), sum()])) : [atom(), atom()]
+      return site(`${d}[${x}..${y}] = ${o}[${z}..${w}]`, (k) => `copy(${k}, ${dTwin}, ${dMany}, ${x}, ${y}, ${oTwin}, ${oMany}, ${z}, ${w})`)
+    }
+
+    const write = (): string => pick([
+      () => `${pick(u32s())} = ${sum()}`, () => `${pick(u32s())} = ${sum()}`, () => `${pick(u32s())} += ${pick(CONSTANTS)}`, () => `(${pick(u32s().filter((x) => !x.includes('.')))}, _) = (${sum()}, 1)`,
+      () => `t = (${sum()}, ${sum()})`, () => `s.len = ${term()}`, () => 's = buf', () => 's = p.ids', () => `g = ${sum()}`, () => `g2 = ${sum()}`, () => `gs2.len = ${below(9)}`, () => 'gs = p.ids', () => 'reset()', () => `p.used = ${sum()}`, () => 'cell.ids.len = 3',
+      () => 'p = other', () => 'p = cell', () => 'touch()', () => `${pick(funcs)}()`, () => 'w += 200', () => 'v = w', () => `j = ${atom()} as i32`,
+    ])()
+    const compare = (): string => `${atom()} ${pick(['<', '<=', '>', '>=', '==', '!='])} ${random() < 0.7 ? atom() : pick(CONSTANTS)}`
+
+    // A comparison that proves the range it guards, unless what is written
+    // on the way there undoes it
+    const guarded = (loop: boolean): string => {
+      const array = random() < 0.4
+      const o = array ? 'arr' : 's'
+      const len = array ? pick(['arr.len', '8']) : 's.len'
+      const VARS = [...scope, 'w', 's.len', 'g', 'g2']
+      const [x, y] = [pick(VARS), pick(VARS)]
+      const form = array ? 0 : below(4)
+      const le = (l: string, h: string) => pick([`${l} <= ${h}`, `${h} >= ${l}`, `${l} < ${h}`, `!(${l} > ${h})`, `${h} > ${l}`])
+      // (now and then the bounds the other way round, both within the length)
+      const swapped = (form === 0 || form === 3) && random() < 0.15
+      const c = form === 1 ? le(y, len) : form === 2 ? le(x, len) : `${le(x, y)} && ${le(y, len)}${swapped ? ` && ${le(x, len)}` : ''}`
+      const use = () => {
+        const range = swapped ? look(o, o, y, x) : form === 1 ? look(o, o, '0', y) : form === 2 ? site(`(s[${x}..] ?? zs)`, (k) => `look(${k}, s, ${x}, s.len)`) : look(o, o, x, y)
+        const step = random() < 0.35 ? `${random() < 0.7 ? write() : copy()}\n` : ''
+        return `${step}${pick([() => see(range), () => see(range), () => see(range), () => `defer note(${range}.len)`, () => `for el in ${range}[..2] ?? zs { h += el }`])()}`
+      }
+      return pick([
+        () => `if ${c} {\n${use()}\n}`, () => `assert ${c}\n${use()}`, () => `return when !(${c})\n${use()}`, () => `if !(${c}) { ${pick(['return', write()])} } else {\n${use()}\n}`,
+        () => `if !(${c}) { return }\n${use()}\n${use()}`, () => `if ${compare()} && ${c} {\n${use()}\n}`, () => `if ${c} && ${look(o, o, x, y)}.len != 5 { ${write()} }`,
+        () => (loop ? `break when !(${c})\n${use()}` : `do { break when !(${c})\n${use()} }`),
+      ])()
+    }
+    const block = (depth: number, loop: boolean): string => {
+      const [outer, outerSums, outerFuncs] = [scope, sums, funcs]
+      ;[scope, sums, funcs] = [[...scope], [...sums], [...funcs]]
+      const body = Array.from({ length: 1 + below(4) }, () => statement(depth, loop)).join('\n')
+      ;[scope, sums, funcs] = [outer, outerSums, outerFuncs]
+      return `{\n${body}\n}`
+    }
+    // (siblings take each other's names: two variables of one name)
+    const fresh = () => pick(['x', 'y', 'z', 'e'].filter((x) => !scope.includes(x)).concat([`k${names++}`]))
+    // A sum of what is in memory or a global, and a copy that uses it, with
+    // a write or a call between them as often as not
+    const shared = (): string => {
+      const name = fresh()
+      const [start, count] = [pick([...SHARED, 'a']), pick(SHARED)]
+      scope = [...scope, name]
+      sums = [...sums, [name, start, count]]
+      const between = pick([() => '', () => '', () => 'touch()', () => 'cell.used = 1', () => 'other.ids.len = 2', () => 'p.used += 1', () => 'g += 1', () => 'g2 += 1', () => 'gs2.len = 2', () => 'reset()', () => `${OTHER[count] ?? 'g2'} = ${term()}`, () => `${pick(funcs)}()`, () => 'h += 1'])()
+      const from = random() < 0.5 ? `..${count}` : `${start}..${name}`
+      const to = from.startsWith('..') ? `${start}..${name}` : `${start}..${count} + ${start}`
+      const parts = (range: string) => range.startsWith('..') ? `0, ${range.slice(2)}` : range.replace('..', ', ')
+      return `let ${name}: u32 = ${start} + ${count}\n${between}\n${site(`q[${to}] = q[${from}]`, (k) => `copy(${k}, (q, 0), true, ${parts(to)}, (q, 0), true, ${parts(from)})`)}`
+    }
+    const statement = (depth: number, loop: boolean): string => {
+      if (random() < 0.08) return shared()
+      const r = random()
+      if (r < 0.28) return guarded(loop)
+      if (r < 0.5) return copy()
+      if (r < 0.62) return write()
+      if (r < 0.74) {
+        const name = fresh()
+        const [start, count] = [pick([atom(), '0']), term()]
+        const text = `let ${name}: u32 = ${start} + ${count}`
+        scope = [...scope, name]
+        sums = [...sums, [name, start, count]]
+        return text
+      }
+      if (r < 0.76) return `return when ${compare()}`
+      if (loop && r < 0.8) return `${pick(['break', 'continue'])} when ${compare()}`
+      if (depth === 0) return see(look('s', 's', pick(scope), pick(scope)))
+      if (r < 0.84) {
+        const i = `i${names++}`
+        const outer = scope
+        scope = scope.concat([])
+        const text = `for ${i} in 3 ${block(depth - 1, true).replace('{', `{\nlet l${i}: u32 = ${i} + ${atom()}\nh += l${i}`)}`
+        scope = outer
+        return text
+      }
+      if (r < 0.87) return `do ${block(depth - 1, true).replace(/continue/g, 'break')}`
+      if (r < 0.9) {
+        const name = `f${names++}`
+        const text = `func ${name}() ${block(0, false)}`
+        funcs = [...funcs, name]
+        return `${text}\n${random() < 0.7 ? `${name}()` : `defer ${name}()`}`
+      }
+      return `if ${compare()} ${block(depth - 1, loop)}${random() < 0.5 ? ` else ${block(depth - 1, loop)}` : ''}`
+    }
+    const body = Array.from({ length: 8 }, () => statement(2, false)).join('\n')
+    return { body: `func put() { ${pick(['a', 'b', 'c', 'n', 't.x', 's.len', 'g', 'cell.used'])} = ${pick([...CONSTANTS, 'a', 'b', 'n'])} }
+func take() -> u32 { ${random() < 0.6 ? `${pick(['a', 'b', 'c', 'n', 't.x', 's.len', 'g', 'p.used'])} = ${pick([...CONSTANTS, 'b', 'n'])}  ` : ''}return ${pick(['1', '2', 'a', 'n'])} }
+${body}`, sites }
+  }
+
+  const GLOBALS = 'data gd = mut [2:u8; 8]\nexport global g: u32 = 2\nexport global gs: []mut u8 = gd\n'
+  const module = (body: string) => `export memory
+import "./g" (
+  "g" global g: u32
+  "g" global g2: u32
+  "gs" global gs: []mut u8
+  "gs" global gs2: []mut u8
+)
+type R = (used: u32, cap: u32, ids: []mut u8, inner: (at: u32, n: u32))
+data fails = mut [0:u8; 1024]
+data buf = mut [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+data pool = mut [3:u8; 64]
+data arr = mut [4:u8; 8]
+data zs = mut [0:u8; 1]
+data cell = mut R(3, 5, buf, (1, 2))
+data other = mut R(2, 9, arr, (0, 4))
+inline func reset() { g2 = 4  gs2.len = 1 }
+global h: u32 = 7
+func touch() { cell.used += 1  g += 1 }
+func note(x: u32) { h = h * 33 + x }
+func failed(k: u32, why: u8) { if let p = &fails[k] { p.* = why } }
+func fits(k: u32, s: []mut u8, many: bool, x: u32, y: u32) {
+  if !many && (x > y || y > s.len) { failed(k, 1)  unreachable }
+}
+func look(k: u32, s: []mut u8, x: u32, y: u32) -> []mut u8 {
+  if x > y || y > s.len { failed(k, 1)  return zs }
+  return s.ptr[x..y]
+}
+func copy(k: u32, d: []mut u8, many: bool, x: u32, y: u32, s: []mut u8, from_many: bool, z: u32, w: u32) {
+  fits(k, d, many, x, y)
+  fits(k, s, from_many, z, w)
+  if y - x != w - z { failed(k, 2)  unreachable }
+  let (to_, from_) = (d.ptr + x, s.ptr + z)
+  to_[..y - x] = from_[..y - x]
+}
+func copy_all(k: u32, d: []mut u8, many: bool, x: u32, y: u32, s: []mut u8) {
+  fits(k, d, many, x, y)
+  if y - x != s.len { failed(k, 2)  unreachable }
+  let to_ = d.ptr + x
+  to_[..y - x] = s.ptr[..y - x]
+}
+export func place() -> u32 => fails as u32
+export func hash() -> u32 => h
+export func f(a: u32, b: u32, c: u32, n: u32, w: u8, v: u8) {
+let t = (x: c, y: a)
+let m: u32 = 9
+let j = 3:i32
+let s: []mut u8 = (buf, if n < 12 { n } else { 12 })
+let q: [*]mut u8 = pool
+let p: *mut R = cell
+${body}
+}`
+
+  // (more of them, from another seed: PROOF_PROGRAMS=1000 PROOF_SEED=5000)
+  const count = Number(process.env.PROOF_PROGRAMS ?? 120)
+  test('random programs', async () => {
+    const first = Number(process.env.PROOF_SEED ?? 1)
+    const totals = { ran: 0, ranges: 0, lengths: 0, reached: 0 }
+    for (let seed = first; seed < first + count; seed++) {
+      const { body, sites } = program(seed)
+      const fill = (which: 'plain' | 'twin') => {
+        // Where each site begins, to find what the checker said of it
+        const at: number[] = []
+        let out = ''
+        for (const part of module(body).split(/@(\d+)@/).entries()) {
+          if (part[0] % 2 === 0) { out += part[1]; continue }
+          at[Number(part[1])] = out.length
+          out += sites[Number(part[1])][which]
+        }
+        return { source: out, at }
+      }
+      const plain = fill('plain')
+      const parsed = parse(plain.source)
+      if (parsed.errors.length > 0) throw new Error(`seed ${seed}: ${parsed.errors[0].message}\n${plain.source}`)
+      const compiled = await wasmOfFiles({ '/main.ents': plain.source, '/g.ents': GLOBALS })
+      const { check } = compiled
+      // (constant bounds past an array's end, or of two lengths, are refused)
+      if (check.errors.length > 0 && check.errors.every((e) => /out of bounds|cannot copy \d+ elements/.test(e.message))) continue
+      if (check.errors.length > 0) throw new Error(`seed ${seed}: ${check.errors[0].message} at ${plain.source.slice(check.errors[0].offset, check.errors[0].offset + 60)}\n${plain.source}`)
+      const ranges = new Map<number, AST.SliceExpr>()
+      for (const e of check.exprTypes.keys()) if (e.kind === 'SliceExpr') ranges.set(e.span.start, e)
+      // What was proven at each site: 1, that the range is in bounds, and 2,
+      // that the lengths are equal
+      const proven = sites.map((s, k) => {
+        const copies = !s.plain.startsWith('(') || s.plain.includes('] = ')
+        const of = (start: number) => {
+          const range = ranges.get(start)
+          const type = range && check.exprTypes.get(range)
+          return { range, fits: !type || (type.kind === 'slice' && !type.optional) }
+        }
+        if (!copies) return { fits: of(plain.at[k] + 1).fits, same: false }
+        const target = of(plain.at[k])
+        const from = of(plain.at[k] + s.plain.lastIndexOf('] = ') + 4)
+        return { fits: target.fits && from.fits, same: !!target.range && !check.lengthChecked.has(target.range) }
+      })
+      const twin = fill('twin').source
+      const start = async (source: string) => {
+        const { instance } = (await WebAssembly.instantiate((await (await wasmOfFiles({ '/main.ents': source, '/g.ents': GLOBALS })).bytes) as BufferSource, {})) as unknown as WebAssembly.WebAssemblyInstantiatedSource
+        const e = instance.exports as Record<string, (...args: number[]) => number> & { memory: WebAssembly.Memory }
+        const initial = new Uint8Array(e.memory.buffer).slice()
+        return { e, initial }
+      }
+      const modules = [await start(plain.source), await start(twin)]
+      totals.ran++
+      totals.ranges += proven.filter((p) => p.fits).length
+      totals.lengths += proven.filter((p) => p.same).length
+      const random = rng(seed * 7919)
+      const value = () => [0, 0, 1, 1, 2, 3, 4, 5, 8, 12, 2 ** 31 - 1, 2 ** 31, 2 ** 32 - 2, 2 ** 32 - 1][Math.floor(random() * 14)]
+      for (let run = 0; run < 24; run++) {
+        const small = run % 2 === 0
+        const args = Array.from({ length: 6 }, () => (small ? Math.floor(random() * 7) : value()))
+        const results = modules.map(({ e, initial }) => {
+          const memory = new Uint8Array(e.memory.buffer)
+          const failsAt = e.place()
+          memory.set(initial.subarray(0, 4096))
+          let trapped = false
+          try { e.f(args[0], args[1], args[2], args[3], args[4] & 255, args[5] & 255) } catch (error) {
+            if (!(error instanceof WebAssembly.RuntimeError)) throw error
+            trapped = true
+          }
+          const fails = memory.slice(failsAt, failsAt + sites.length)
+          memory.fill(0, failsAt, failsAt + 1024)
+          return { trapped, hash: e.hash() >>> 0, memory: memory.slice(0, 4096).join(), fails }
+        })
+        const said = () => `seed ${seed}, f(${args.join(', ')})`
+        results[1].fails.forEach((why, k) => {
+          if (why === 1 && proven[k].fits) throw new Error(`${said()}: ${sites[k].plain} was proven to fit\n${plain.source}`)
+          if (why === 2 && proven[k].same) throw new Error(`${said()}: ${sites[k].plain} was proven of one length\n${plain.source}`)
+        })
+        const [x, y] = results
+        if (x.trapped !== y.trapped || x.hash !== y.hash || x.memory !== y.memory) throw new Error(`${said()}: the program and its twin differ: ${x.trapped}/${x.hash} and ${y.trapped}/${y.hash}\n${plain.source}\n=== twin\n${twin}`)
+        if (!x.trapped) totals.reached++
+      }
+    }
+    if (process.env.PROOF_PROGRAMS) console.log(totals)
+    expect(totals.ran).toBeGreaterThan(count * 0.8)
+    expect(totals.ranges).toBeGreaterThan(count)
+    expect(totals.lengths).toBeGreaterThan(count)
+    expect(totals.reached).toBeGreaterThan(count * 2)
+  }, 60_000 + count * 400)
+})
