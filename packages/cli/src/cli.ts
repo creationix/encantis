@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import { parse } from '@encantis/compiler/parser'
-import { typecheck, typecheckProgram, type ProgramCheckResult, type TypeCheckResult } from '@encantis/compiler/checker'
+import { editDistance, typecheck, typecheckProgram, type ProgramCheckResult, type TypeCheckResult } from '@encantis/compiler/checker'
 import type { Module } from '@encantis/compiler/ast'
 import { buildMeta } from '@encantis/compiler/meta'
 import { BuildError, type HostItem, moduleToWat, programToWat, programToWatWithTests } from '@encantis/compiler/codegen'
@@ -13,10 +13,12 @@ import { LineMap } from '@encantis/compiler/position'
 import { inCommentOrQuote } from '@encantis/compiler/comments'
 import { wholeName } from '@encantis/compiler/scan'
 import { createTestHost } from '@encantis/compiler/test-host'
+import { unlink } from 'node:fs/promises'
 import { basename, join, relative, resolve } from 'node:path'
 import wabt from 'wabt'
 import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
-import { BINARYEN_VERSION, brotliSize, gzipSize, OptimizeError, type OptimizeMode, optimizeWasm, watToWasm } from './wasm'
+import { BINARYEN_VERSION, brotliSize, gzipSize, messageOf, OptimizeError, type OptimizeMode, optimizeByPlan, type Plan, watToWasm } from './wasm'
+import { type Mapped, withSourceMap } from './sourcemap'
 
 type WabtModule = ReturnType<Awaited<ReturnType<typeof wabt>>['parseWat']>
 
@@ -66,6 +68,10 @@ Options:
                   above, an enum's tag no variant has. Off, the host is trusted
   --size          With wasm: print unoptimized, optimized, gzip and brotli sizes;
                   without -o, only measure and write no file
+  --source-map    With wasm: also write a source map next to the module (a.wasm.map for
+                  a.wasm), for a browser's DevTools to show, step through and break in the
+                  .ents source. The code is the same as without it, in every mode; the
+                  module also gets its functions' names and the map's address
   --json          Output as JSON (for query commands and --size)
   --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
                   on 64-bit, else bounds checks; none checks no load or store)
@@ -100,6 +106,7 @@ let libNameGiven: string | undefined
 let wasm2cGiven: string | undefined
 let wasm2cRuntimeGiven: string | undefined
 let checkHost = false
+let sourceMap = false
 let help = false
 // Where the file is among the arguments: for run, those after it are the program's
 let inputIndex = -1
@@ -112,6 +119,22 @@ function flagValue(flag: string, i: number): string {
     process.exit(1)
   }
   return value
+}
+
+const FLAGS = [...(command === 'fmt' ? ['--check'] : []), '--check-host', '--checks', '--debug', '--help', '--json', '--name', '--optimize', '--release',
+  '--size', '--source-map', '--start', '--strict-opt', '--wasm2c', '--wasm2c-runtime', '-O', '-o', '-s']
+
+// Ends with an error for a flag there is none of, which names the nearest
+function unknownFlag(flag: string): never {
+  const [name, value] = flag.split(/=(.*)/s)
+  const distance = (f: string) => editDistance(name, f)
+  const nearest = FLAGS.reduce((a, b) => (distance(b) < distance(a) ? b : a))
+  // (any two short ones are near)
+  const near = distance(nearest) <= (name.length > 3 ? 2 : 0)
+  const takes = ['--checks', '--name', '--start', '--wasm2c', '--wasm2c-runtime', '-o', '-s'].includes(nearest)
+  const hint = near ? `did you mean ${nearest}${value && takes ? ` ${value}` : ''}?` : 'encantis --help lists them'
+  console.error(`Error: there is no flag ${flag}: ${hint}`)
+  process.exit(1)
 }
 
 for (let i = 1; i < args.length; i++) {
@@ -143,6 +166,8 @@ for (let i = 1; i < args.length; i++) {
     sizeReport = true
   } else if (args[i] === '--check-host') {
     checkHost = true
+  } else if (args[i] === '--source-map') {
+    sourceMap = true
   } else if (args[i] === '--help') {
     help = true
   } else if (args[i] === '--checks') {
@@ -158,6 +183,9 @@ for (let i = 1; i < args.length; i++) {
     wasm2cGiven = flagValue('--wasm2c', ++i)
   } else if (args[i] === '--wasm2c-runtime') {
     wasm2cRuntimeGiven = flagValue('--wasm2c-runtime', ++i)
+  } else if (args[i].startsWith('-') && command !== 'lsp' && !(command === 'fmt' && args[i] === '--check')) {
+    // (an editor gives lsp flags of its own, such as --stdio)
+    unknownFlag(args[i])
   } else if (!inputFile) {
     inputFile = args[i]
     inputIndex = i
@@ -196,6 +224,17 @@ if (debugBuild) {
   optimizeMode ??= 'release'
 }
 if (optimizeMode === 'release') strictOpt = true
+// A map belongs to a .wasm file, and is written next to it
+if (sourceMap) {
+  const why = command !== 'wasm' ? `${command} writes no .wasm file: --source-map is for wasm`
+    : outputFile === '-' || outputFile === '/dev/stdout' ? '--source-map writes a file next to the module: give -o a file, not stdout'
+    : sizeReport && !outputFile ? '--size without -o writes no module for --source-map to map: give -o a file'
+    : null
+  if (why) {
+    console.error(`Error: ${why}`)
+    process.exit(1)
+  }
+}
 
 // Parse file:line:col or file:line:name for query commands
 // file:line:col — exact position (1-indexed)
@@ -237,10 +276,20 @@ if (!inputFile) {
   process.exit(1)
 }
 
-// Helper to write output
+// Writes a file the user asked for, or says why not and ends
+async function write(path: string, content: string | Uint8Array) {
+  try {
+    await Bun.write(path, content)
+  } catch (e) {
+    console.error(`Error: couldn't write ${path}: ${messageOf(e)}`)
+    process.exit(1)
+  }
+}
+
+// To the file of -o, or to stdout
 async function output(content: string) {
   if (outputFile) {
-    await Bun.write(outputFile, content)
+    await write(outputFile, content)
   } else {
     console.log(content)
   }
@@ -395,9 +444,10 @@ switch (command) {
 
       let buffer = unoptimized
       let optimized = false
+      let plan: Plan | null = null
       if (optimizeMode) {
         try {
-          buffer = await optimizeWasm(unoptimized, optimizeMode)
+          ;({ wasm: buffer, plan } = await optimizeByPlan(unoptimized, optimizeMode))
           optimized = true
           console.error(`Optimized${optimizeMode === 'release' ? ' for release' : ''}: ${unoptimized.length} → ${buffer.length} bytes (${change(unoptimized.length, buffer.length)})`)
         } catch (e) {
@@ -434,10 +484,35 @@ switch (command) {
 
       // --size without -o only measures: it writes nothing
       const outPath = outputFile ?? (sizeReport ? null : inputFile.replace(/\.ents$/, '.wasm'))
-      if (outPath) {
-        await Bun.write(outPath, buffer)
-        console.error(`Wrote ${buffer.length} bytes to ${outPath}`)
+      let mapped: Mapped | null = null
+      if (outPath && sourceMap) {
+        // The module is the build without a map, so it is written also where
+        // no map can be, without the map's address
+        const mapPath = `${outPath}.map`
+        const report = 'Please report this, with the program if you can: https://github.com/creationix/encantis/issues'
+        try {
+          mapped = await withSourceMap({ modules: load.modules, checked: check.results, entry: entryPath, checkHost, wat, unoptimized, wasm: buffer, plan }, outPath)
+          if (mapped.partial.length > 0) console.error(`Warning: the source map leaves out code of ${mapped.partial.join(', ')}, which couldn't be matched with its source. ${report}`)
+        } catch (e) {
+          console.error(`Warning: no source map could be made, and the module is written without one: ${messageOf(e)}. ${report}`)
+        }
+        await write(outPath, mapped?.wasm ?? buffer)
+        if (mapped) {
+          try {
+            await Bun.write(mapPath, mapped.map)
+          } catch (e) {
+            console.error(`Warning: couldn't write the source map, and the module is written without one: ${messageOf(e)}`)
+            mapped = null
+            await write(outPath, buffer)
+          }
+        }
+        // (an older build's map is not this module's)
+        if (!mapped) await unlink(mapPath).catch(() => {})
+      } else if (outPath) {
+        await write(outPath, buffer)
       }
+      if (mapped) console.error(`Wrote ${mapped.wasm.length} bytes to ${outPath} (${mapped.wasm.length - buffer.length} of them function names and the map's address), and its source map to ${outPath}.map`)
+      else if (outPath) console.error(`Wrote ${buffer.length} bytes to ${outPath}`)
 
       if (sizeReport) {
         const sizes = {
@@ -445,6 +520,8 @@ switch (command) {
           optimized: optimized ? buffer.length : null,
           gzip: gzipSize(buffer),
           brotli: brotliSize(buffer),
+          // What is written, where it is more than was measured
+          ...(mapped && { mapped: mapped.wasm.length }),
         }
         if (jsonOutput) {
           console.log(JSON.stringify({ file: outPath ?? undefined, ...sizes }))
@@ -453,6 +530,7 @@ switch (command) {
           if (sizes.optimized !== null) console.log(`optimized    ${sizes.optimized}  ${change(sizes.unoptimized, sizes.optimized)}`)
           console.log(`gzip         ${sizes.gzip}`)
           console.log(`brotli       ${sizes.brotli}`)
+          if (mapped) console.log(`mapped       ${mapped.wasm.length}  written, with function names and the map's address; the sizes above are without them`)
         }
       }
     } else {
@@ -825,7 +903,7 @@ switch (command) {
       }
       const formatted = formatEncantis(await f.text())
       if (outputFile === '-') process.stdout.write(formatted)
-      else await Bun.write(outputFile, formatted)
+      else await write(outputFile, formatted)
       break
     }
 
@@ -843,7 +921,7 @@ switch (command) {
         if (checkOnly) {
           console.log(`needs formatting: ${file}`)
         } else {
-          await Bun.write(file, formatted)
+          await write(file, formatted)
           console.log(`formatted: ${file}`)
         }
       }

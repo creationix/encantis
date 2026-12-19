@@ -25,6 +25,7 @@ import * as RT from './types'
 import { dataToWat, buildDataSection, buildProgramDataSection, literalLength, type DataRef, type DataSectionBuilder } from './data-pack'
 import { wideCall, wideHelperName, wideHelpersFor, type WideBinaryOp } from './wide-int'
 import { f32Of, nanBitsAt } from './utils'
+import { MARK_START, type Marks, putMark } from './marks'
 
 // === Context ===
 
@@ -261,9 +262,26 @@ function typeToWasmSingle(t: ResolvedType): string {
   return types[0]
 }
 
+// === Source Marks ===
+
+// Where marks of the source go, in the second run a source map takes
+// (marks.ts); null in any other, whose text has none.
+let marks: Marks | null = null
+
+// The WAT of an expression, marked as it; or, given a statement, a condition
+// or a declaration, as that (`whole`), which every instruction in it without
+// a mark of its own then belongs to.
+function marked(wat: string, node: Parameters<Marks['of']>[0], whole = true): string {
+  return marks && wat ? putMark(wat, marks.of(node, whole, scratchId), whole) : wat
+}
+
 // === Expression Codegen ===
 
 export function exprToWat(expr: AST.Expr, ctx: CodegenContext): string {
+  return marked(exprWithoutMark(expr, ctx), expr, false)
+}
+
+function exprWithoutMark(expr: AST.Expr, ctx: CodegenContext): string {
   // A `mut` literal laid out where a pointer is wanted is its cell's
   // address, its value stored there first where part of it is only known
   // when the program runs, as for `&` of a literal.
@@ -976,11 +994,15 @@ function checkNesting(wat: string, what: string, offset: number): void {
 
 // Codegen of the module at `path`, which a NestingLimitError says it is in.
 function inModule<T>(path: string, write: () => T): T {
+  const outer = marks?.path
+  if (marks) marks.path = path
   try {
     return write()
   } catch (e) {
     if (e instanceof BuildError && e.path === undefined) e.path = path
     throw e
+  } finally {
+    if (marks && outer !== undefined) marks.path = outer
   }
 }
 
@@ -1100,6 +1122,7 @@ const writesMemory = (wat: string) => /\((?:call|call_indirect|memory\.(?:copy|f
 function setsLocalOf(wat: string, address: string): boolean {
   for (const [, name] of address.matchAll(/\(local\.get (\$[\w-]+)\)/g)) {
     if (wat.includes(`(local.set ${name} `) || wat.includes(`(local.set ${name})`) || wat.includes(`(local.tee ${name} `)) return true
+    if (marks && wat.includes(`(local.set ${name}${MARK_START}`)) return true
   }
   return false
 }
@@ -2429,7 +2452,7 @@ function inlineCallToWat(expr: AST.CallExpr, target: InlineTarget, ctx: CodegenC
 
 // The label of the block an inline function's body put in at a call is, as
 // one expression, where no return leaves it (inlineCallToWat)
-const SPLICE = '$__splice'
+export const SPLICE = '$__splice'
 
 // A function's WAT without the blocks of calls put in that no branch leaves:
 // a block's instructions are what it is, side by side, so the function is
@@ -3786,8 +3809,11 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
 }
 
 function ifArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResult: boolean): Arm {
-  if (arm.pattern) return ifLetArm(arm, ctx, hasResult)
-  const test = exprToWat(arm.condition, ctx)
+  if (arm.pattern) {
+    const { setup, test, body } = ifLetArm(arm, ctx, hasResult)
+    return { setup: marked(setup, arm.condition), test: test && marked(test, arm.condition), body }
+  }
+  const test = marked(exprToWat(arm.condition, ctx), arm.condition)
   return { setup: '', test, body: bodyToWat(arm.thenBranch, ctx, hasResult) }
 }
 
@@ -3951,7 +3977,7 @@ function extendToI64(wat: string, signed: boolean): string {
     const n = BigInt(constant[1])
     return `(i64.const ${signed ? BigInt.asIntN(32, n) : BigInt.asUintN(32, n)})`
   }
-  const count = /^\(i32\.wrap_i64 (\(i64\.(?:clz|ctz|popcnt) [\s\S]*\))\)$/.exec(wat)
+  const count = /^\(i32\.wrap_i64 (\(i64\.(?:clz|ctz|popcnt) [\s\S]*\))\s*\)$/.exec(wat)
   if (count && isSingleExpr(count[1])) return count[1]
   // A load is widened as it loads: an unsigned narrow one, which is not
   // negative, either way, a signed one where its sign is extended, and a
@@ -3964,7 +3990,7 @@ function extendToI64(wat: string, signed: boolean): string {
 // The one operand of `(op X)`, or the two of `(op X Y)`, where `wat` is that.
 function operandsOf(wat: string, op: string, n: number): string[] | null {
   if (!wat.startsWith(`(${op} `) || !isSingleExpr(wat)) return null
-  return trySplitMultiValue(wat.slice(op.length + 2, -1), n)
+  return trySplitMultiValue(wat.slice(op.length + 2, -1).trimEnd(), n)
 }
 
 // A narrow store takes the low bits of its value: what changes only the bits
@@ -4489,7 +4515,7 @@ function deferredToWat(ctx: CodegenContext, count: number): string {
   const frames = ctx.deferFrames ?? []
   const out: string[] = []
   for (let f = frames.length - 1; f >= Math.max(0, frames.length - count); f--) {
-    for (let d = frames[f].defers.length - 1; d >= 0; d--) out.push(discardedExprToWat(frames[f].defers[d], ctx))
+    for (let d = frames[f].defers.length - 1; d >= 0; d--) out.push(marked(discardedExprToWat(frames[f].defers[d], ctx), frames[f].defers[d]))
   }
   return out.join('\n')
 }
@@ -4594,7 +4620,7 @@ function effectsOf(value: string): string {
   if (isDroppable(value)) return ''
   const operator = /^\((?:select|[if](?:32|64)\.(?!store)\w+) (?=\()/.exec(value)
   if (operator && isSingleExpr(value) && TRAPS.exec(value)?.index !== 0) {
-    const rest = value.slice(operator[0].length, -1)
+    const rest = value.slice(operator[0].length, -1).trimEnd()
     const operands = trySplitMultiValue(rest, 3) ?? trySplitMultiValue(rest, 2) ?? (isSingleExpr(rest) && oneValue(rest) ? [rest] : null)
     if (operands) return operands.map(effectsOf).filter(Boolean).join('\n')
   }
@@ -4797,7 +4823,7 @@ function repeatedly<T>(ctx: CodegenContext, emit: () => T): T {
 
 function whileToWat(stmt: AST.WhileStmt, ctx: CodegenContext): string {
   // The condition runs on every pass, as the body does
-  const cond = repeatedly(ctx, () => exprToWat(stmt.condition, ctx))
+  const cond = marked(repeatedly(ctx, () => exprToWat(stmt.condition, ctx)), stmt.condition)
   const body = bodyToWat(stmt.body, ctx)
 
   return `(block $break
@@ -5153,7 +5179,7 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
   try {
     // Where nothing takes an arrow body's value, as in a loop, it is dropped.
     if (body.kind === 'ArrowBody') {
-      return valueContext ? exprToWat(body.expr, ctx) : discardedExprToWat(body.expr, ctx)
+      return marked(valueContext ? exprToWat(body.expr, ctx) : discardedExprToWat(body.expr, ctx), body.expr)
     }
     // A terminating prefix has no tail value, even with more source
     // statements after it. Mark that stack polymorphism for wasm as well.
@@ -5171,7 +5197,7 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
         for (const [a, b] of [...same]) if (sets(a) || sets(b)) same.delete(a)
         const copy = /^\(local\.set (\$[\w-]+) \(local\.get (\$[\w-]+)\)\)$/.exec(wat)
         if (copy && copy[1] !== copy[2]) same.set(copy[1], copy[2])
-        return wat
+        return marked(wat, s)
       } finally {
         c.facts = outer
       }
@@ -5190,7 +5216,7 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     const init = body.stmts.slice(0, -1).map((s) => written(s, ctx))
     const last = body.stmts[body.stmts.length - 1]
     if (last.kind === 'ExpressionStmt') {
-      init.push(exprToWat(last.expr, ctx))
+      init.push(marked(exprToWat(last.expr, ctx), last))
     } else {
       init.push(written(last, ctx))
     }
@@ -5225,11 +5251,15 @@ export function funcToWat(
   // Code nested deeper than MAX_NESTED_DEPTH, as chains of tests in loops
   // or in one another's arms can be, is written again with each chain in the
   // form that nests less: the depth that counts is the function's.
-  let wat = unsplice(write(false))
-  if (controlDepth(wat) > MAX_NESTED_DEPTH || nestingOf(wat) > MAX_NESTING) wat = unsplice(write(true))
+  const written = write(false)
+  let wat = unsplice(written)
+  const shallow = controlDepth(wat) > MAX_NESTED_DEPTH || nestingOf(wat) > MAX_NESTING ? write(true) : null
+  if (shallow !== null) wat = unsplice(shallow)
   const name = checkResult.funcNames.get(decl) ?? decl.ident ?? 'anonymous'
   checkNesting(wat, `function '${name}'`, scratchId(decl.span.start))
-  return wat
+  // (marks.ts reads past the blocks of calls put in, whose marks hold for
+  // what is in them)
+  return marks ? marked(shallow ?? written, decl) : wat
 }
 
 function funcToWatOnce(
@@ -6032,6 +6062,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, op
   }
   hostEntered = new WeakSet()
   checkHost = !!options?.checkHost
+  marks = null
   for (const decl of module.decls) if (decl.kind === 'ExportDecl' && decl.item.kind === 'FuncDecl') hostEntered.add(decl.item)
   // The inline functions this build puts in somewhere: the others are
   // nothing, and lay out no data (3.5)
@@ -6580,7 +6611,7 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
 
     const funcName = watName ?? ctx.nameMap.get(name) ?? name
     const wrapper = wrappers && !isSourceImport(moduleName) && sym?.kind === 'func' ? hostWrapper(funcName, sym.type.params.map((p) => p.type), sym.type.returns.map((r) => r.type)) : null
-    if (wrapper) wrappers?.push(wrapper.wat)
+    if (wrapper) wrappers?.push(marked(wrapper.wat, item))
     const ranges = !isSourceImport(moduleName) && sym?.kind === 'func' ? funcRanges('import', sym.type) : []
     if (sym?.kind === 'func' && ranges.length > 0) hosts?.push({ dir: 'import', module: moduleName, name: item.name, kind: 'func', ...wasmSignature(sym.type), globals: [], ranges })
     return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${wrapper?.inner ?? funcName} ${paramsStr} ${resultsStr}))${rangesNote(ranges)}`
@@ -6961,8 +6992,10 @@ export function programToWat(
   entryPath: string,
   // hosts: filled with the exports and host imports that have ranges in
   // them, for what describes the interface (encantis lib); checkHost: check
-  // that every value from the host is of its type (--check-host)
-  options?: { includeTests?: boolean; testFiles?: string[]; hosts?: HostItem[]; checkHost?: boolean },
+  // that every value from the host is of its type (--check-host); marks:
+  // filled with the places in the source the WAT's marks stand for, for a
+  // text only marks.ts reads
+  options?: { includeTests?: boolean; testFiles?: string[]; hosts?: HostItem[]; checkHost?: boolean; marks?: Marks },
 ): string {
   // The modules whose tests are built: only their test blocks' imports are
   // part of the program.
@@ -6989,6 +7022,7 @@ export function programToWat(
   const perModuleExports = new Map<string, Map<string, string>>()
   hostEntered = new WeakSet()
   checkHost = !!options?.checkHost
+  marks = options?.marks ?? null
   // Each module's prefix, empty for the entry's
   const prefixes = new Map<string, string>()
   for (const [path, loaded] of modules) {
@@ -7215,7 +7249,7 @@ export function programToWat(
     for (const decl of loaded.module.decls) {
       if (decl.kind === 'ImportDecl' && !isSourceImport(decl.module)) {
         for (const item of decl.items) {
-          parts.push(importItemToWat(decl.module, item, ctx, unnamedImportName(item, result.funcNames, prefixes.get(path) ?? ''), hostWrappers, options?.hosts))
+          parts.push(inModule(path, () => importItemToWat(decl.module, item, ctx, unnamedImportName(item, result.funcNames, prefixes.get(path) ?? ''), hostWrappers, options?.hosts)))
         }
       }
     }
@@ -7336,6 +7370,10 @@ export function programToWat(
 
   if (!hasMemory && needsMemory(parts)) parts.splice(memoryAt, 0, memoryDeclWat(memDecl, dataSection.totalSize))
   parts.push(')')
+  if (marks) {
+    marks = null
+    return parts.join('\n')
+  }
   const wat = tidyRawWat(parts.join('\n'))
   if (options?.includeTests) {
     return wat // caller uses testExports from the return
