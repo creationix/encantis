@@ -1341,7 +1341,7 @@ x as u32#16 on a u64 drops its high 32 bits: write x to u32#16
 x as u32#(n + 1) on a u64 drops its high 32 bits: write x to u32#(n + 1)
 ```
 
-Where a value parameter or a type parameter's size is among the numbers, the declaration says only what no number decides (a name, a class, what a parameter may be), and the rest is the instance's, also where no number could make it right.
+Where a value parameter or a type parameter's size is among the numbers, the declaration says what is wrong for every number, and what some number may make right is the instance's: a divisor, a shift count, or a length of `n / 1024`, which is 0 for a small `n` only.
 
 ```ents
 func d1(comptime a: u32, comptime b: u32, x: u32) -> u32 => x / (a - b)
@@ -1364,6 +1364,7 @@ export func k(x: u32) -> u32 => d1(5, 3, x) + d2(2048, x) + d3(x) + sh(1, 2, x)
 ```
 
 ```errors
+index 4 out of bounds for *[1]u32
 unknown identifier 'nope'
 mismatched operands for '+': T and U
 '+' cannot be applied to T and u32: a value of the type parameter T meets one of T or a constant
@@ -1373,6 +1374,84 @@ cannot assign T to u32
 ```
 
 `n` is a `u32` constant in each instance ([8.7](../docs/encantis.md#inside-the-function)), so `x + n` adds a `u32` to a `T`, and `128 >> (n / 1024)` shifts an untyped `128` by a typed count, which makes it the `i32` it defaults to: neither depends on the number.
+
+A generic nothing calls is not left to its instances: a value of another kind, elements of another type, and an index that no length proves are wrong for every number.
+
+```ents
+export func clear(comptime n: u32, v: *mut u32#n) { v.* = true }
+export func get(comptime n: u32, comptime T: type, p: *[n]T, i: u32#n) -> T => i
+export func last(comptime n: u32, comptime T: type, p: *[n]T, len: u32) -> T => p[len - 1]
+export func same(comptime n: u32, a: *[4]bool) -> *[4]u32 => a
+export func put(comptime n: u32, p: *mut [n]u8, i: u32#n, x: u32) { p[i] = x }
+export func bytes(comptime T: type, p: *[sizeof(T)]bool) -> *[sizeof(T)]u8 => p
+export func next(comptime n: u32, comptime T: type, i: u32#n) -> T => i + 1
+```
+
+```errors
+cannot assign bool to u32#n
+cannot assign u32#n to T
+runtime index on *[n]T requires 'if let' or '??' (no optional type for T)
+cannot assign *[4]bool to *[4]u32
+cannot assign u32 to u8
+cannot assign *[sizeof(T)]bool to *[sizeof(T)]u8
+cannot assign u32#_ to T (_ depends on n)
+```
+
+A number decides the range of a value, and never its base type: a difference has no range, and a value or a type that the number is not in is checked as in any function. The value parameter may be of any unsigned type, and of one with a range.
+
+```ents
+func d(comptime n: u32, x: u32#n, y: u32#n) -> i32 => x - y
+func e(comptime n: u32, x: u8) -> u8 => x + n
+func g(comptime n: u32, p: *[4]u8, q: *[n]u8) -> *[5]u8 => p
+func h(comptime n: u8, p: *[n]u8) -> bool => p[0]
+func k(comptime n: u32#65, x: u64) -> bool {
+  let y: u32#n = 0
+  return y
+}
+```
+
+```errors
+cannot assign u32 to i32
+cannot assign u32 to u8
+cannot assign *[4]u8 to *[5]u8
+cannot assign u8 to bool
+cannot assign u32#n to bool
+```
+
+A range that some number gives is left to the instances.
+
+```ents
+func mask(comptime n: u32, x: u32) -> u8 => x & n
+func rest(comptime n: u32, x: u32) -> u8 => x % n
+func less(comptime n: u32, x: u32) -> u8 => if x < n { x } else { 0 }
+func sum(comptime n: u32, x: u32#n, y: u32#n) -> u8 => x + y
+```
+
+A range of a slice from a value parameter is the whole slice for 0, and so is left to the instances.
+
+```ents
+func from(comptime n: u32, s: []u8) -> []u8 => s[n..]
+
+export func all(s: []u8) -> []u8 => from(0, s)
+```
+
+A value array held in registers is indexed by constants only, whatever its length.
+
+```ents
+func total(comptime n: u32, v: [n]u32) -> u32 {
+  let s: u32 = 0
+  for i in n {
+    s += v[i]
+  }
+  return s
+}
+
+export func g(v: [4]u32) -> u32 => total(v)
+```
+
+```errors
+dynamic index on value type [n]u32 — use a pointer or slice for dynamic access
+```
 
 A value parameter is a number also in a function parameter's type.
 
@@ -4120,24 +4199,6 @@ export func z() -> u32 => sum(nothing)
 
 ```errors
 runtime index on *[0]u32 requires 'if let' or '??' (no optional type for u32), in sum(n = 0)
-```
-
-A value array held in registers is indexed by constants only.
-
-```ents
-func total(comptime n: u32, v: [n]u32) -> u32 {
-  let s: u32 = 0
-  for i in n {
-    s += v[i]
-  }
-  return s
-}
-
-export func g(v: [4]u32) -> u32 => total(v)
-```
-
-```errors
-dynamic index on value type [4]u32 — use a pointer or slice for dynamic access, in total(n = 4)
 ```
 
 Recursion on a value that changes: with no compile-time `if`, each instance asks for the next, until the limit of nested instantiations. `e - 1` is `u32` arithmetic on the constant `0:u32` in `pow(e = 0)`, and wraps, as it does written by hand.

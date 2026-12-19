@@ -13280,7 +13280,7 @@ With `a: u32#8`, `twice(a)` infers `twice(u32, a)` and succeeds ([3.3](#33-varia
 
 #### Errors in an instance
 
-A body that checks where it is declared checks in every instance, but for what depends on the numbers an instance is given ([8.7](#87-comptime-value-parameters)): that an index or a range is proven by a length, that a length is legal ([2.12](#212-limits)), and that comptime arithmetic has a value (an integer division by a constant 0). The body is checked once with sample numbers for each value parameter and for the size of each type parameter, keeping only what no number decides ([8.7](#87-comptime-value-parameters)), and these are checked in each instance. An instance of a body refused where it is declared says nothing more: its errors are the declaration's. Such an error is reported at the line of the generic's body where it occurs, with the types and numbers as they are in that instance, followed by the instance:
+A body that checks where it is declared checks in every instance, but for what depends on the numbers an instance is given ([8.7](#87-comptime-value-parameters)): that an index or a range is proven by a length, that a length is legal ([2.12](#212-limits)), and that comptime arithmetic has a value (an integer division by a constant 0). The declaration says what is wrong for every number, also where nothing calls the generic ([8.7](#87-comptime-value-parameters)), and these are checked in each instance. An instance of a body refused where it is declared says nothing more: its errors are the declaration's. Such an error is reported at the line of the generic's body where it occurs, with the types and numbers as they are in that instance, followed by the instance:
 
 ```ents
 func third(comptime n: u32, xs: *[n]u32) -> u32 => xs[2]
@@ -14066,7 +14066,24 @@ argument 1 of 'sum' must be a compile-time constant: n is a comptime value param
 
 #### Arithmetic in types, and when two types are the same
 
-A length or a bound may be any compile-time constant (as for an explicit argument, above). It is computed in each instance, as any constant is ([Comptime Literal Promotion](#comptime-literal-promotion)); a length is used as no type, so it is computed exactly, with nothing to wrap in, even where a part of it is typed (`sizeof(T)` is a `u32`), and the type then has that number in it. Two types are the same when they are the same with their lengths computed, as types always are: in an instance where `n` is 4, `[n * 2]u8`, `[2 * n]u8`, `[n + n]u8` and `[8]u8` are one type. Nothing about lengths is compared before they are numbers. Where a generic's body is checked once ([8.3](#83-requirements)), each value parameter, and the size of a type parameter, is given sample numbers of its own, and what numbers decide (an index, a range, a length, a division by zero, a constant's conversion: `x / (n / 3)`, `x[4]` of a `*[1]u32`, whether `[a + b]u8` is `[b + a]u8`) is found in each instance, with numbers. The declaration of such a generic says only what no number decides: an unknown name, a missing class, what a parameter may be; the rest of what is wrong in it is said in each instance. (Comparing lengths as sums of the parameters times constants, so that the body alone decides them, is planned.) [type-system.md §5.5](design/type-system.md#55-generics-checked-once-or-per-instance).
+A length or a bound may be any compile-time constant (as for an explicit argument, above). It is computed in each instance, as any constant is ([Comptime Literal Promotion](#comptime-literal-promotion)); a length is used as no type, so it is computed exactly, with nothing to wrap in, even where a part of it is typed (`sizeof(T)` is a `u32`), and the type then has that number in it. Two types are the same when they are the same with their lengths computed, as types always are: in an instance where `n` is 4, `[n * 2]u8`, `[2 * n]u8`, `[n + n]u8` and `[8]u8` are one type. Nothing about lengths is compared before they are numbers. Where a generic's body is checked once ([8.3](#83-requirements)), a value parameter, and the size of a type parameter, may be any number, and a question about one is taken to be answered yes: that an index or a range fits a length (`x[i]` of a `*[n]u32`), that two lengths or two ranges agree (`[a + b]u8` and `[b + a]u8`), that a length is legal, that a constant fits a type, that a divisor is not 0 (`x / (n / 3)`). Each instance answers it with its numbers. What is wrong all the same is wrong for every number, and is the declaration's error, whether or not anything calls the generic:
+
+```ents
+func clear(comptime n: u32, v: *mut u32#n) { v.* = true }
+func same(comptime n: u32, a: *[4]bool) -> *[4]u32 => a
+func last(comptime n: u32, comptime T: type, p: *[n]T, len: u32) -> T => p[len - 1]
+func first(comptime n: u32, p: *[0]u32) -> u32 => p[0]
+func fifth(comptime n: u32, p: *[n]u32) -> u32 => p[4]
+```
+
+```errors
+cannot assign bool to u32#n
+cannot assign *[4]bool to *[4]u32
+runtime index on *[n]T requires 'if let' or '??'
+index 0 out of bounds for *[0]u32
+```
+
+`len` in `last` is any `u32`, and no length is past that, so no `n` proves the index. `fifth` is right for an `n` of 5 or more, and says nothing here. A type has its base type for every number, and only its range may be one's: `x & n` fits a `u8` for an `n` below 256, and `x - n` is a plain `u32`, whatever `n` is. The declaration errs on the side of saying nothing: a plain `u32` is taken for a `u32#(n + 1)`, and `[n]u8` for `[n + 1]u8`, which no number makes them; such an error is each instance's. A number in an error that the source doesn't write is shown as `_`, with what it depends on: `cannot assign u32#_ to T (_ depends on n)`. (Comparing lengths as sums of the parameters times constants, so that the body alone decides them, is planned: [type-system.md §5.5](design/type-system.md#55-generics-checked-once-or-per-instance).)
 
 ```ents
 func join(comptime a: u32, comptime b: u32, x: *[a]u8, y: *[b]u8, out: *mut [a + b]u8) {
