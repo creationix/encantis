@@ -13101,7 +13101,8 @@ class CheckContext {
   // (reference 8.7). Null where none did.
   private wrappedArgument(written: { param: AST.Field; arg: AST.Expr }[]): string | null {
     const exact = (expr: AST.Expr): ComptimeValue | null => {
-      if (expr.kind === 'GroupExpr' || expr.kind === 'AnnotationExpr') return exact(expr.expr)
+      const grouped = expr.kind === 'AnnotationExpr' ? expr.expr : groupedExpr(expr)
+      if (grouped) return exact(grouped)
       if (expr.kind === 'UnaryExpr' && expr.op === '-') return evaluate('-', exact(expr.operand))
       if (expr.kind === 'BinaryExpr') return evaluate(expr.op, exact(expr.left), exact(expr.right))
       return this.evalComptimeExpr(expr)
@@ -16560,7 +16561,7 @@ export function instanceNodes(of: AST.FuncDecl, decl: AST.FuncDecl): Map<object,
   return copies
 }
 
-function editDistance(a: string, b: string): number {
+export function editDistance(a: string, b: string): number {
   if (a.length === 0) return b.length
   if (b.length === 0) return a.length
   const dp = Array.from({ length: a.length + 1 }, (_, i) =>

@@ -750,6 +750,15 @@ export func f() -> u32 => deep(u8, 1)`
       expect(at('64')).toEqual([`${limit}pow(e = 64) → pow(e = 63) → pow(e = 62) → …, in pow(e = 1)`])
     })
 
+    test('also in parentheses, and with a type', () => {
+      for (const arg of ['(n - 1)', '(n - 1):u32', '((n - 1):u32)', '(n) - 1:u32', 'n - (2 - 1)']) {
+        expect(said(`func an(comptime n: u32) -> u32 => if n == 0 { 1 } else { an(${arg}) }
+export func f() -> u32 => an(1)`)).toEqual([
+          `too many nested instantiations (64) while instantiating 'an': an(n = 1) → an(n = 0), where ${arg} = 4294967295 (wrapped in u32) → …, in an(n = 4294967234)`,
+        ])
+      }
+    })
+
     test('through several generics', () => {
       expect(said(`func even(comptime n: u8, x: u32) -> u32 => odd((n - 1), x)
 func odd(comptime n: u8, x: u32) -> u32 => even(n - 1:u8, x)
