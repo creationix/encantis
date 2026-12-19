@@ -826,8 +826,9 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
       if (item.kind === 'MemoryDecl') exportedNames.add('memory')
     }
   }
+  const usedInTests = ctx.options.includeTests === false ? usedByTests(module) : undefined
   for (const [name, defOffset] of ctx.symbolDefOffsets) {
-    if (exportedNames.has(name)) continue
+    if (exportedNames.has(name) || usedInTests?.has(name) || usedInTests?.has(defOffset)) continue
     const refs = ctx.references.get(defOffset)?.filter((at) => !ctx.importedAgain.has(at))
     if (refs && refs.length === 0) {
       const sym = ctx.moduleScope.symbols.get(name)
@@ -15473,10 +15474,24 @@ function functionBindings({ signature: { input, output }, body }: Pick<AST.FuncD
   return body.kind === 'Block' && output.kind === 'CompositeType' ? [...params, ...output.fields] : params
 }
 
+// What the tests of a module use, where they are not checked: the names they
+// write, and where the defs whose values were put in them are declared. It is
+// read off the syntax, so a test's own variable counts as a use of a
+// declaration of its name.
+function usedByTests(module: AST.Module): Set<string | number> {
+  const used = new Set<string | number>()
+  for (const test of module.decls) {
+    if (test.kind !== 'TestDecl') continue
+    for (const { name } of namesIn(test).names) used.add(name)
+    for (const { decl, at } of module.defUses ?? []) if (at >= test.span.start && at < test.span.end) used.add(decl)
+  }
+  return used
+}
+
 // The names a declaration refers to, with where, and the names it declares.
 // `called`: the name is what a call is of, f in f(a) or in x.f(a), which in a
 // generic's body can be one function in one instance and another in the next.
-function namesIn(decl: AST.FuncDecl): { names: { name: string; offset: number; called: boolean }[]; locals: Set<string> } {
+function namesIn(decl: AST.FuncDecl | AST.TestDecl): { names: { name: string; offset: number; called: boolean }[]; locals: Set<string> } {
   const names: { name: string; offset: number; called: boolean }[] = []
   const locals = new Set<string>()
   const callees = new Set<unknown>()
@@ -15509,6 +15524,9 @@ function namesIn(decl: AST.FuncDecl): { names: { name: string; offset: number; c
         }
         break
       }
+      case 'PatternAssign':
+        for (const { name, at } of setPatternNames(n.pattern as AST.Pattern)) names.push({ name, offset: at, called: false })
+        break
       case 'FuncDecl': {
         const d = node as AST.FuncDecl
         for (const field of functionBindings(d)) declares(field.ident)

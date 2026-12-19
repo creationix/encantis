@@ -938,6 +938,19 @@ test('check, compile, wasm and test print warnings', async () => {
   }
 })
 
+// compile and wasm leave the tests out, and what only they use is used (#521)
+test('a declaration only tests use has no warning, in an imported module too', async () => {
+  const files = {
+    'lib.ents': 'export func used(a: u32) -> u32 => a\nfunc tested(a: u32) -> u32 => a + 2\ndata onlytest = [1:u8, 2]\nfunc unused() -> u32 => 1\ntest "t" { assert tested(1) == 3 && onlytest[0] == 1 }\n',
+    'main.ents': 'import "./lib" "used" func used(a: u32) -> u32\nexport func f() -> u32 => used(1)\n',
+  }
+  for (const args of [['check'], ['compile'], ['wasm', '-o', 'w.wasm']]) {
+    const run = await inDir(files, args[0], 'main.ents', ...args.slice(1))
+    expect(run.exitCode).toBe(0)
+    expect(run.stderr.split('\n').filter((line) => line.includes('warning')).map((line) => line.replace(/^.*[\\/]/, ''))).toEqual(["lib.ents:4:1: warning: 'unused' is never used"])
+  }
+})
+
 // run says what WASI needs of a module it cannot run (#109)
 test('run refuses a module without _start or its memory, and tells a trap', async () => {
   const noStart = await inDir({ 'a.ents': 'export memory\nexport func main() {}\n' }, 'run', 'a.ents')

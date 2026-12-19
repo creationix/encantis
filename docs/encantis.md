@@ -5002,7 +5002,7 @@ unknown identifier 'step'
 
 **Names.** A name declared at the level of the module belongs to one declaration: a second one of the same name is an error (`'size' is already declared`), also for two functions ([One Function per Name](#one-function-per-name)). A `let` cannot take the name of anything the module declares ([3.3](#33-variables)). The variable of a loop or an `if let` can take a function's name, which it hides in its body ([Loop Variables](#loop-variables)). A parameter can take the name of a global, a function, an import or a `data` block, which it hides in the body, but not a `def`'s ([3.4](#34-functions)). A nested function's name is its own where it is seen: it takes no name of the module, of a variable or of another nested function seen there, and no other name of the function that declares it is the same ([Nested Functions](#nested-functions)).
 
-**Unused declarations.** The compiler warns `'x' is never used` for a function, `def`, `data` block, `global` or import of the module that nothing uses and that is not exported. An unused type, parameter or local variable gets no warning. A warning never stops a build; the command line prints it to standard error ([Tools](#tools)).
+**Unused declarations.** The compiler warns `'x' is never used` for a function, `def`, `data` block, `global` or import of the module that nothing uses and that is not exported. What only a test uses is used, also in a build that leaves the tests out (`encantis compile`, `wasm`, `lib`). An unused type, parameter or local variable gets no warning. A warning never stops a build; the command line prints it to standard error ([Tools](#tools)).
 
 ### 3.1 Definitions (`def`)
 
