@@ -15,6 +15,8 @@
 - `min` of an unsigned type has the smallest range among its operands, a constant `K`'s being `#(K + 1)` (`min(n, 2:u32#8)` is a `u32#3`): `min(n, 8)` is a `u32#9`, so `a[..min(n, 8)] = 0` is one `memory.fill`, and `min(i, 2)` with `i: u32#4` is now a `u32#3` (#615).
 - `K - x`, with `x` ranged below `N` and `K` at least `N - 1`, is a `#(K + 1)`: `s[31 - i]` in `for i in 32` needs no check (#590).
 - A range copy takes a source whose elements pass for the range's with the same bytes: `p[0..n] = ropes` copies `[]Pt`s into a range of `?[]Pt`s, one `memory.copy` (#624). Each part has to lie alike, at the same offset and of the same type: `(u32#256, u8)` is no `(u8, u32#256)`.
+- In an instance, a value parameter is the typed literal of its number: `comptime n: u32` given 8 is `8:u32` written by hand, so an instance is that function byte for byte. `n as u64` and `n to f64` with `n = 0xffffffff` compile, `let k = n` makes a `u32`, and `id(n)` infers `u32` (#600).
+- A typed unsigned constant's range is its value: `5:u32` is a `u32#6`, so `let y: u8 = 5:u32`, `(head: 5:u32)` for a `u32#2147483649` field, `let s: i8 = 5:u32`, `data d: *[2]u8#4 = [3:u32, 2:u32]`, `Small(4:u32)` and `Ring(8:u32, T)` compile, and so does a `comptime n: u32` given 8 wherever `8:u32` would. One too large says its value: `cannot assign u32 to u8: 300 does not fit`. A signed one keeps its type's rules (#600).
 
 ### Smaller code
 
@@ -26,9 +28,13 @@
 - `for i, x in xs` over a slice or a `*[N]T` is the count loop over `i`, each element read at the address plus `i` times its size, with no pointer stepped: it is the index loop written by hand. A slice walk without an index tests its length once and then at the bottom of each pass (#572, #589).
 - A narrow field of a struct written whole from an `i64` (`P(v to u8, …)`) is stored with `i64.store8` and its kin, a narrow load widened to 64 bits is one `i64.load8_u` and its kin, and an `i64` masked already is not masked again by `to u8` (#604).
 - `--check-host` checks are shorter: a `u32#1` is its own test, an enum of one variant checks its payload with no compare of its tag, and a `u128#N` or wider ORs the words that must be 0 and compares them once (#617). An imported function's one result that is checked where it comes in (a pointer, or any value with `--check-host`) is kept by a `local.tee`, two bytes fewer before binaryen.
+- Arithmetic on typed constants and their conversions are folded: `3:u32 * 2`, `-(3:i32)`, `~0xff:u64`, `(3:i32) to f64`, `(1.0:f32) asbits u32` and a typed constant widened (`8:u32` where a `u64` is wanted) compile to the constant they make, rounded as wasm's instruction rounds it, as untyped ones do. Debug builds are smaller; release builds are unchanged (#600).
+- A function whose body ends in `return x`, or a body with named results, ends in its value: no `(return)` and `(unreachable)` after it, two bytes less per function in a debug build. Release builds are unchanged, but for a module whose release is its unoptimized form, which is that much smaller (#605).
 
 ### Breaking
 
+- **Silent value changes:** a `comptime n: u32` is a `u32` constant, no longer an untyped number, so it does what `8:u32` written by hand does. These still compile and give another value: arithmetic wraps in `n`'s type (`n + 1` at the maximum is 0; `-k` of a `comptime k: u32` given 3 is 4294967293); an untyped literal shifted by `n` is an `i32` and the count is masked (`1 << n` into an `i64` with `n = 40` was 1099511627776 and is 256); `n` beside a narrower operand is the wider operation (`x + n` with `x: u8` of 250 and `n = 10` was a `u8` add, 4, and is 260); `n << k` and `n * 100` are in `n`'s type, not the destination's (`n << k` into a `u64` with `n = 3`, `k = 40` was 3298534883328 and is 768; `n * 100` with a `comptime n: u8` of 200 into a `u32` was 20000 and is 32). To keep the old result, type the literal or convert first: `(1:i64) << n`, `(n as u64) << k`, `(n as u32) * 100`, `x + (n as u8)`.
+- **Now refused:** `-> u32 => 1 << n` and `x & ((1 << n) - 1)` (an `i32` shift); an unsigned `n` beside a signed operand (`x + n`, `x < n` with `x: i32`); `n` beside a narrower operand, or in an `if` arm, into a narrower result; an untyped literal beside `n` that its type doesn't hold (`n + 300` for a `u8`, `n > -1` for a `u32`); a signed `n` passed on to an unsigned `comptime m`, refused at the declaration; a signed `n` where an unsigned type is wanted; a 64-bit `n` as a loop count, index or pointer step, and `as` below 32 bits of it; and `pow(e - 1, x)` at `e = 0`, which wraps and runs into the instantiation limit (#638). `x / n` with `n = 0` now traps when it runs, as `x / (0:u32)` does.
 - `do` is a reserved word. Rename a variable, parameter, function or field named `do`.
 - `inline` is a reserved word again. Rename a variable, parameter, function or field named `inline`.
 - A name that ends a `break` or `continue` statement is its label. `loop { break x }` and `for i in 3 { continue i }`, a branch and then a name as a statement of its own, were accepted and are now `'x' names no do block or loop around this break`.
@@ -37,6 +43,7 @@
 
 ### Fixes
 
+- `clz`, `ctz` and `popcnt` of a `comptime n: u64` counted in 32 bits (`clz(n)` with `n = 1` gave 31) and now count in 64 (63); `n >>> 1` with a `comptime n: i64` rotated in 32 bits and now rotates in 64 (#600).
 - A range a comparison or an `assert` proves held where a write ran first: in `return v when c` (`c` runs before `v`) and in a repeat `[v; N]` (`v` runs N times), a write by a nested function in them now ends the range, as in a loop.
 - The reference says what an assignment of several registers leaves where a part of the value leaves (`p = (3, if c { break } else { 4 })`): that part and those after it are not assigned, and those before it may be or not (#627).
 - The formatter keeps the operands that go on inside a bracket at one level (`(x +` then `x +` then `x)`), not one more each line (#608).
@@ -57,7 +64,6 @@
 - `0x41 + x - 10` that no longer fits a `u8` says to write the constant part first, `0x37 + x`, which keeps `x`'s range (#624).
 - A conversion of a type parameter says a fix that holds for its class: `x as bool` says to compare, `x to ?*u8` says `x to *u8`, and `p to T` names `p` and `T` (#600).
 - `copy(to: x)` and `import "env" (func to(x: u32))` say `'to' is a keyword`; an import in a group without its name says to write it; `x to u32 as u8` says to put the first conversion in parentheses (#600).
-- A value parameter too large for an `i32` in an instance says to give it its type, `(n):u32`, which a generic can write (#600).
 - The fixes messages suggest compile: `((x):u32) as u8` for an annotated name, a whole target type (`[*]u8`) and literal (`5.0e-2`), `(p as u32) != 0` for an address to bool and `p != none` for an optional one, a constant part first only where it fits the range, binding names that no name of the source has, and every operand of `a + b + a + c` that has to change; a pattern of fields suggests plain assignments where its values read nothing it assigns (`p.x = 1` and `p.y = 2`), binds only the values that do, and flattens nested patterns; a binding of a const cast is suggested as `as [*]mut u8`.
 
 ## 0.8.0

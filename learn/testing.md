@@ -126,8 +126,7 @@ test "clamp" {
     (i32.lt_s (local.get $__min_0_47) (local.get $hi))))
 (func $checked_div (param $a i32) (param $b i32) (result i32)
   (if (i32.eqz (i32.ne (local.get $b) (i32.const 0))) (then (unreachable)))
-  (i32.div_u (local.get $a) (local.get $b)) (return)
-  (unreachable))
+  (i32.div_u (local.get $a) (local.get $b)))
 ```
 
 `min` and `max` of integers are each a comparison and a `select`, with no branch.

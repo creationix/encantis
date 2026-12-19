@@ -244,8 +244,7 @@ export func composite(n: u32) -> bool {
       (local.set $b)
       (local.set $a)
       (br $continue)))
-  (local.get $a) (return)
-  (unreachable))
+  (local.get $a))
 (func $digits (param $n i32) (result i32)
   (local $count i32)
   (local.set $count (i32.const 0))
@@ -267,8 +266,7 @@ export func composite(n: u32) -> bool {
         (block $continue
           (local.set $sum (i32.add (local.get $sum) (i32.mul (local.get $i) (local.get $i)))))
         (br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n))))))
-  (local.get $sum) (return)
-  (unreachable))
+  (local.get $sum))
 (func $composite (param $n i32) (result i32)
   (local $d i32)
   (block $found                                          ;; do found
@@ -283,11 +281,10 @@ export func composite(n: u32) -> bool {
                 (else (i32.const 0)))))
           (br_if $__next (i32.lt_u (local.tee $d (i32.add (local.get $d) (i32.const 1))) (local.get $n))))))
     (i32.const 0) (return))
-  (i32.const 1) (return)
-  (unreachable))
+  (i32.const 1))
 ```
 
-The swap in `gcd` puts both new values on wasm's stack and then sets the two locals: no temporary. The `do` in `composite` is a `block` named for it, and `break found when` one `br_if` out of it, through the loop. An unoptimized build tests `b != 0` with an `i32.ne` and an `i32.eqz`, and ends each function in an `unreachable` that never runs; a release build trims both.
+The swap in `gcd` puts both new values on wasm's stack and then sets the two locals: no temporary. The `do` in `composite` is a `block` named for it, and `break found when` one `br_if` out of it, through the loop. A `return` that ends a body leaves its value where the function ends, with no `return` instruction. `digits` can't reach its end, as only its `return` leaves the loop, so it ends in an `unreachable` that never runs, for the validator. An unoptimized build tests `b != 0` with an `i32.ne` and an `i32.eqz`, and keeps that `unreachable`; a release build trims both.
 
 Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.
 

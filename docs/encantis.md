@@ -1547,7 +1547,8 @@ A value has a range when the compiler can see one:
 - `min` of an unsigned type when any operand is ranged or a constant: it is at most each operand, so it has the smallest of their ranges, a constant `K`'s being `#(K + 1)` whatever range its type has (`min(n, 2:u32#8)` is a `u32#3`). With `n: u32`, `min(n, 8)` is a `u32#9`, and with `i: u32#4`, `min(i, 2)` is a `u32#3` and `min(i, 7)` a `u32#4`;
 - `max` when every operand is ranged, or a constant inside the widest of those ranges: the result has the widest range. With `i: u32#4`, `max(i, 2)` is a `u32#4`, and `max(i, 7)` a plain `u32` ([10.1](#101-numeric-builtins));
 - a comparison that narrows it, and a `let` of a ranged value, up to the variable's first assignment (below);
-- a cast, `x as u32#N`, which is not checked (below).
+- a cast, `x as u32#N`, which is not checked (below);
+- a typed unsigned constant, whose range is its value: `5:u32` is a `u32#6`, and so is a typed `def` of 5, `sizeof(T)` of 5, the `.len` of a `*[5]T` and a value parameter given 5 ([8.7](#87-comptime-value-parameters)). Where it is assigned, it fits any integer type that holds a `u32#6`, as any value of that range would: a narrower unsigned type, a range, a signed type (`let y: u8 = 5:u32`, `(head: 5:u32)` for a `u32#2147483649` field, `let s: i8 = 5:u32`), in a `let`, an argument, a field, a result, a global, an array literal and a `data`'s elements alike. One too large says its value, `cannot assign u32 to u8: 300 does not fit`. A signed constant has no range, and keeps its type's rules: `1:i8` is no `u8`, as no `i8` is. Only the constant itself has the range: an `if` of constants, a `let` holding one, and an operand beside one are typed values as any other.
 
 Nothing else gives a range: `x - K` (the constant on the right), `x / K`, `x | K`, `x << K` and arithmetic on two variables are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`. A range bounds a value from above only, so `(K1 + x) - K2` drops the range `K1 + x` has; the constant part written first, `(K1 - K2) + x`, keeps it, and the error says so where that would fit: with `x = u % 36`, `0x41 + x - 10` given for a `u8` is `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x`.
 
@@ -1588,6 +1589,41 @@ test "a ranged index needs no check" {
   assert reverse(0) == 49 && reverse(7) == 0
   assert typed(9) == 1 + 1 + 0
 }
+```
+
+A typed unsigned constant fits what holds its value:
+
+```ents
+def five = 5:u32
+type Ring = (head: u32#2147483649, count: u32)
+
+func small() -> u8 {
+  let a: u8 = 5:u32
+  let b: u8 = five
+  let c: u8 = sizeof(u64)
+  return a + b + c
+}
+func ring() -> Ring => (head: 5:u32, count: 0)
+func slot() -> u32#8 => five
+data bytes: *[2]u8#4 = [3:u32, five - 3:u32]
+
+test "a typed unsigned constant's range is its value" {
+  assert small() == 18
+  assert ring().head == 5 && slot() == 5
+  assert bytes[0] == 3 && bytes[1] == 2
+}
+```
+
+```ents
+func big() -> u8 => 300:u32
+func signed() -> u8 => 1:i8
+func wide() -> u32#8 => 8:u32
+```
+
+```errors
+cannot assign u32 to u8: 300 does not fit
+cannot assign i8 to u8
+cannot assign u32 to u32#8: 8 does not fit
 ```
 
 An index whose range may pass the length proves nothing, and is checked like any run-time index ([4.7](#47-bounds-checked-indexing)): `if let` or `??` resolves it, as in `after` above, and read bare it is an error, `index type u32#9 may exceed *[8]u32 bounds` while it has a range and `runtime index on *[8]u32 requires 'if let' or '??'` once the range is gone:
@@ -2062,7 +2098,7 @@ func total(v: [3]u32) -> u32 {
 func sum(r: *[3]i32) -> i32 => r[0] + r[1] + r[2]
 func pass(v: [3]i32) -> i32 => sum(v)
 func literal() -> i32 => sum(&[1, 2, 3])
-func small(v: [3]i32) -> i8 => v.len     // a u32 constant, as sizeof(T) is
+func small(v: [300]u8) -> i8 => v.len   // a u32 constant, as sizeof(T) is
 ```
 
 ```errors
@@ -2072,7 +2108,7 @@ index 4 out of bounds for [4]u8
 cannot take .ptr of [4]u8: a fixed array held by value has no address
 cannot iterate over [3]u32: use a count, a slice, or a pointer to a fixed-size array
 argument 1: cannot assign [3]i32 to *[3]i32
-cannot assign u32 to i8
+cannot assign u32 to i8: 300 does not fit
 ```
 
 ```ents
@@ -6248,8 +6284,6 @@ Each function is one wasm function. A parameter is one wasm parameter for each w
 (func $divmod (param $a i32) (param $b i32) (result i32 i32)
   (i32.div_u (local.get $a) (local.get $b))
   (i32.rem_u (local.get $a) (local.get $b))
-  (return)
-  (unreachable)
 )
 ```
 
@@ -7303,12 +7337,10 @@ test "a loop's count is read once" {
         (block (result i32) (call $order.bump (local.get $n)) (local.set $n))
         (local.get $n))
       (i32.const 10))
-    (local.get $n)) (return)
-  (unreachable))
+    (local.get $n)))
 (func $order.bump (param $n i32) (result i32 i32)
   (local.set $n (i32.add (local.get $n) (i32.const 1)))
-  (local.get $n) (local.get $n) (return)
-  (unreachable))
+  (local.get $n) (local.get $n))
 (func $order.show (param $a i32) (param $n i32) (result i32)
   (i32.add (i32.mul (local.get $a) (i32.const 100)) (local.get $n)))
 ```
@@ -7895,7 +7927,7 @@ The operands agree by [3.3](#33-variables). A sum of two `u8`s wraps as a `u8` b
 - an integer `/` or `%` by zero;
 - an `i32` or `i64` `/` of its most negative value by -1, whose quotient does not fit (`%` of the same is 0).
 
-An `i8` or `i16` is divided in 32 bits, so `x / -1` with `x: i8` of -128 does not trap: it is 128, wrapped back to -128, and so is `-128:i8 / -1`. A divisor of literal type must exclude zero, including for floats and compound assignments. With `def zero = 0`, both `x / zero` and `x /= 0` are errors. In `1 / 0` both operands are integer literals, even when the result is given to an `f64`. A [comptime value parameter](#inside-the-function) stands for a literal in the instance, so `x / n` is an error when `n` is zero. A concrete zero such as `0:u32` or a typed `def` follows the same rule as a variable holding zero. Integer division or remainder by that value traps when executed. A quotient of two constants is otherwise checked as any constant is: where an `i32` is wanted, `-2147483648 / -1` is `cannot assign int(2147483648) to i32`, not a trap (as an `i64` it is 2147483648), and `-2147483648 % -1` is 0. Where the value has to be a constant (a `def`, a global's initializer, a length or a bound), a division by zero is an error: `def value must be a compile-time constant`, `array length divides by zero`, `range bound divides by zero` (`u32#(4 / 0)`), and for the count of a repeat literal (`[0:u8; 4 / 0]`), `repeat count must be a compile-time integer`.
+An `i8` or `i16` is divided in 32 bits, so `x / -1` with `x: i8` of -128 does not trap: it is 128, wrapped back to -128, and so is `-128:i8 / -1`. A divisor of literal type must exclude zero, including for floats and compound assignments. With `def zero = 0`, both `x / zero` and `x /= 0` are errors. In `1 / 0` both operands are integer literals, even when the result is given to an `f64`. A concrete zero such as `0:u32` or a typed `def` follows the same rule as a variable holding zero, and so does a [comptime value parameter](#inside-the-function), which is a typed literal in the instance: `x / n` with `n = 0` is `x / (0:u32)`. Integer division or remainder by that value traps when executed. A quotient of two constants is otherwise checked as any constant is: where an `i32` is wanted, `-2147483648 / -1` is `cannot assign int(2147483648) to i32`, not a trap (as an `i64` it is 2147483648), and `-2147483648 % -1` is 0. Where the value has to be a constant (a `def`, a global's initializer, a length or a bound), a division by zero is an error: `def value must be a compile-time constant`, `array length divides by zero`, `range bound divides by zero` (`u32#(4 / 0)`), and for the count of a repeat literal (`[0:u8; 4 / 0]`), `repeat count must be a compile-time integer`.
 
 **Floats** follow IEEE 754 at run time. A division by a variable holding zero can give infinity or NaN. `%` takes integers only.
 
@@ -7948,7 +7980,7 @@ func c(x: i32) -> i32 {
   return y
 }
 func part(comptime n: u32, x: u32) -> u32 => x / n
-func d(x: u32) -> u32 => part(0, x)
+func d(x: u32) -> u32 => part(0, x)              // x / (0:u32): it traps
 def nil = 0:u32
 func e(x: u32) -> u32 => x / (0:u32)
 func g(x: u32) -> u32 => x % nil
@@ -7964,7 +7996,6 @@ integer '/=' by zero: it always traps
 integer '/' by zero: it always traps
 integer '/' by zero: it always traps
 divisor of '/' may be zero
-integer '/' by zero: it always traps, in part(n = 0)
 ```
 
 <!-- spec:end -->
@@ -10714,9 +10745,7 @@ test "break and continue go to the do or loop they name" {
     (br_if $do (i32.eq (local.get $x) (i32.const 0)))
     (select (local.get $x) (local.get $lo) (i32.gt_s (local.get $x) (local.get $lo)))
     (return))
-  (i32.const 0)
-  (return)
-  (unreachable))
+  (i32.const 0))
 
 (func $coprime_from (param $n i32) (param $xs_ptr i32) (param $xs_len i32) (result i32)
   (local $x i32)
@@ -13316,7 +13345,7 @@ In `sum<4>` the loop counter is a `u32#4` and `xs` is a `*[4]u32`, so `xs[i]` is
 
 Rules:
 
-1. A value parameter is written `comptime n: u32` in the parameter list of a module-level `func`, as every comptime parameter is ([8.1](#81-compile-time-parameters)). Its type is an integer type, `i8` to `i64` or `u8` to `u512`, written out or named, and may carry a range: `comptime n: u32#65` takes the numbers below 65. The type says which numbers the parameter takes, and nothing more: in the body `n` is the number ([below](#inside-the-function)).
+1. A value parameter is written `comptime n: u32` in the parameter list of a module-level `func`, as every comptime parameter is ([8.1](#81-compile-time-parameters)). Its type is an integer type, `i8` to `i64` or `u8` to `u512`, written out or named, and may carry a range: `comptime n: u32#65` takes the numbers below 65. The type says which numbers the parameter takes, and in the body `n` is the typed literal of the number with that type ([below](#inside-the-function)).
 2. Its name starts with a lower-case letter, as every value's does (`a value parameter's name starts with a lower-case letter: write 'comptime n: u32'`). A type parameter's starts with an upper-case one.
 3. A function with a value parameter is a generic function: it can only be called, its body is checked where it is declared and what its numbers decide in each instance ([8.3](#83-requirements)), and nothing of it is emitted until it is called.
 4. Comptime parameters may stand anywhere in the list, and a parameter's type may use any of them. By convention they come first, in the order a type writes them: `n` before `T`, as in `[n]T`.
@@ -13327,8 +13356,8 @@ Rules:
 
 In an instance, the number the call gave replaces the name `n` without changing how the expression groups. For example, `-n to f32` means `-(n to f32)`, which gives negative zero when `n` is 0. In `-0 to f32` the integer literal is zero, so the conversion gives positive zero.
 
-- **In an expression** it has the literal type of that number. `x < n`, `let y: u8 = n`, `return n` and `f(n)` are what they are with `8` written there (and the shorthand `P(n:, x:)` is `P(n: 8, x: x)`), and `-n` is the number `-8`, as it is where `def n = 8` puts 8; with `n = -3`, `-n` is `3`. `let k = n` gives `k` the type `let k = 8` gives (`i32`, with an error if the number is out of range): write `let k: u32 = n` for a variable that has one type in every instance. So does an operand that takes no type from where it stands: `n as u64` with `n = 4294967295` is `4294967295 doesn't fit i32: give n its type, (n):u32, in c(n = 4294967295)`, and `((n):u32) as u64` converts the `u32` it is in every instance (the name in parentheses, as `(n:u32)` is a struct with a field `n`).
-- **Arithmetic on it is arithmetic on constants**: computed exactly, then held to the type its place gives, as with the number written there. `func dbl(comptime n: u32, x: u32) -> u32 => x + n * 2` called with `n = 3000000000` is `cannot assign int(6000000000) to u32, in dbl(n = 3000000000)`, the error `x + 3000000000 * 2` gives; nothing wraps.
+- **It is the typed literal of its number.** In an instance, `n` is exactly `V:T` written by hand, `V` the number and `T` the type the parameter is declared with: `8:u32` for `comptime n: u32` given 8, `8:u32#65` for `comptime n: u32#65`, `(-3):i32` for `comptime k: i32` given -3. Every rule of a typed literal holds for it ([Integer Literals](#integer-literals)), so an instance compiles to the function written with `V:T`, byte for byte. It has its type: `let k = n` makes `k` a `u32`, `n as u64` and `n to f64` convert the `u32` (also with `n = 4294967295`), and `id(n)`, for `id(comptime T: type, x: T)`, is `id(u32, n)`. Where a value of another type is wanted it converts as a `u32` value does: it widens (`x < n` with `x: u64`, `let w: u64 = n`), and, as a typed unsigned constant's range is its value ([Ranged Integers](#ranged-integers)), `let y: u8 = n` takes 8 and refuses 300 (`cannot assign u32 to u8: 300 does not fit`), and `Ring(n, T)` takes it for a `u32#2147483649`. A signed one has its type's rules: `(-1):i8` is no `u8`, as no `i8` is. A `def`'s number is untyped, and stays the number it is.
+- **Arithmetic on it is typed arithmetic**, as on `8:u32`: in its type, wrapping as at run time, and folded to the constant the instruction would make, so `n * 2`, `-k` and `k to f64` compile to the number they make. `let k = n + 1` with `n = 4294967295` is `0`, `-n` with `comptime n: u8` given 5 is `251`, and `x / n` with `n = 0` traps when it runs, as `x / (0:u32)` does ([4.1](#41-arithmetic-operators)). A shift has its value's type whatever its count's ([4.2](#42-bitwise-operators)): `128 >> n` shifts an `i32`. A loop count, an index and a many-pointer's step take integers of at most 32 bits, so `for i in n` with `comptime n: u64` is `a loop count must be an integer of at most 32 bits, not u64`.
 - **It is not a variable.** `n = 3`, `n += 1` and `(n, x) = ...` are errors (`cannot assign to 'n': it is a comptime value parameter`, `cannot assign to 'n': it is a comptime value parameter`), and so is a binding that reuses its name; each is reported once, where the generic is declared, as any mistake in a body is ([8.3](#83-requirements)).
 - **In a type** it is a length or a bound: `[n]T`, `*[n]T`, `*mut [n]T`, `[n][m]T`, `*[n][m]T` ([Nesting](#nesting)), `u32#n`, and an argument of a generic type, `Ring(n, T)`. Any constant expression may stand there: `[n * 2]T`, `[(n + 31) / 32]u32`, `[n * sizeof(T)]u8`, `u32#(n + 1)`. A length is written between the brackets; a bound follows `#` directly when it is a name or a number, and in parentheses otherwise.
 - **Every rule about a number holds for it**, because in the instance it is one: `for i in n` counts with `i: u32#n` ([Ranged Integers](#ranged-integers)); for an unsigned `x`, `x % n` is a `u32#n` and `x & (n - 1)` is a `u32#n`; `v[n - 1]` is a constant index; `[0:u8; n]` is `n` zeros; `sizeof([n]T)` is `n * sizeof(T)`; `.len` of a `*[n]T` is `n`. So does every rule about the number `0`, where a body is instantiated with it ([Bounds](#bounds)).
@@ -13353,6 +13382,76 @@ test "the last of three, and two rotations" {
 ```
 
 `last<3|f64>` takes the three values of `v` in three registers and returns the third; `rotl<7>` shifts by `7` and by `32 - 7` (the language's `x <<< k` is one instruction; `rotl` spells it out to show `n` in arithmetic). A value array is held in registers, so it is indexed by constants only, in a generic as anywhere ([2.4](#24-fixed-arrays-value-type)): `v[n - 1]` is one, and `v[i]` in `for i in n` is not.
+
+An instance is the function written with `V:T` in place of `n`, byte for byte:
+
+```ents
+func id(comptime T: type, x: T) -> T => x
+func widen(comptime n: u32) -> u64 => n as u64
+func next(comptime n: u32) -> u64 {
+  let k = n + 1                                 // a u32: wraps
+  return k as u64
+}
+func same(comptime n: u32) -> u32 => id(n)      // id(u32, n)
+func below(comptime n: u32, x: u64) -> bool => x < n
+func neg(comptime n: u8) -> u8 => -n
+func mask(comptime k: u32, x: u32) -> u32 => x & ((1:u32 << k) - 1)
+
+export func a() -> u64 => widen(0xffffffff)
+export func b() -> u64 => next(0xffffffff)
+export func c() -> u32 => same(7)
+export func d(x: u64) -> bool => below(8, x)
+export func e() -> u8 => neg(5)
+export func f(x: u32) -> u32 => mask(4, x)
+
+test "a value parameter is its typed literal" {
+  assert a() == 4294967295 && b() == 0 && c() == 7
+  assert d(3) && !d(8)
+  assert e() == 251 && f(0xff) == 15
+}
+```
+
+```ents same-wasm
+func id_u32(x: u32) -> u32 => x
+func widen_ffffffff() -> u64 => (0xffffffff:u32) as u64
+func next_ffffffff() -> u64 {
+  let k = 0xffffffff:u32 + 1
+  return k as u64
+}
+func same_7() -> u32 => id_u32(7:u32)
+func below_8(x: u64) -> bool => x < 8:u32
+func neg_5() -> u8 => -(5:u8)
+func mask_4(x: u32) -> u32 => x & ((1:u32 << 4:u32) - 1)
+
+export func a() -> u64 => widen_ffffffff()
+export func b() -> u64 => next_ffffffff()
+export func c() -> u32 => same_7()
+export func d(x: u64) -> bool => below_8(x)
+export func e() -> u8 => neg_5()
+export func f(x: u32) -> u32 => mask_4(x)
+```
+
+Its range is its value, as a typed literal's is ([Ranged Integers](#ranged-integers)), and a signed one and a 64-bit one have their types' rules:
+
+```ents
+func small(comptime n: u32) -> u8 => n
+func sign(comptime k: i8) -> u8 => k
+func count(comptime n: u64) -> u32 {
+  let t: u32 = 0
+  for i in n { t += 1 }
+  return t
+}
+export func a() -> u8 => small(200)
+export func b() -> u8 => small(300)
+```
+
+```errors
+cannot assign i8 to u8
+a loop count must be an integer of at most 32 bits, not u64
+cannot assign u32 to u8: 300 does not fit, in small(n = 300)
+```
+
+`sign` and `count` are refused where they are declared, as no `i8` is a `u8` and no `u64` a loop count; `small` only where it is given a number that does not fit.
 
 #### Calling a function with value parameters
 
@@ -13498,9 +13597,9 @@ test "the ring keeps the last eight" {
 }
 ```
 
-`n` is at most 2^31, the values of a `u32#2147483649`: `r.head` is below `n` and `r.count` at most `n`, so `r.head + r.count` never wraps, and `% n` finds the right slot (`Ring(3000000000, u8)` is `argument 1 of 'Ring': cannot assign int(3000000000) to u32#2147483649`). `Ring(8, u32)` is the struct `(head: u32#8, count: u32, items: *mut [8]u32)`, as any generic type is its body. Its value arguments are computed before it is applied, so `Ring(8, u32)`, `Ring(4 + 4, u32)` and the struct written out are one type; `Ring(16, u32)` is another because its body is (`cannot assign *mut Ring(16, u32) to *mut Ring(8, u32)`). As for type parameters, a value the body does not use makes no difference: with `func Tagged(comptime n: u32) -> type => (id: u32)`, `Tagged(4)` and `Tagged(5)` are one type. `log.push(x)` finds `n` and `T` from `log` by the body of `Ring`, through `items: *mut [n]T`; `head: u32#n` decides nothing. A generic type none of whose fields has a length that is `n` alone, such as `(len: u32#n, ptr: [*]T)` or one with `items: *[n + 1]T`, decides nothing about `n`: the call is `cannot infer n for 'f': 'P(n, T)' has no length that is n alone; write the comptime arguments`, and is written with all of them, `f(4, u32, p)`. It builds a value like any generic type, `Ring(8, u32)(0, 0, cells)`, and a method call writes its comptime arguments after the receiver, `log.push(8, u32, x)`, which is `push(8, u32, log, x)`.
+`n` is at most 2^31, the values of a `u32#2147483649`: `r.head` is below `n` and `r.count` at most `n`, so `r.head + r.count` never wraps, and `% n` finds the right slot (`Ring(3000000000, u8)` is `argument 1 of 'Ring': cannot assign int(3000000000) to u32#2147483649`). In `push<8|u32>`, `n` is the typed constant `8:u32` ([Inside the function](#inside-the-function)), whose range is its value, `#9`: it fits `Ring`'s `u32#2147483649`, as `Ring(8:u32, u32)` written out does. `Ring(8, u32)` is the struct `(head: u32#8, count: u32, items: *mut [8]u32)`, as any generic type is its body. Its value arguments are computed before it is applied, so `Ring(8, u32)`, `Ring(4 + 4, u32)` and the struct written out are one type; `Ring(16, u32)` is another because its body is (`cannot assign *mut Ring(16, u32) to *mut Ring(8, u32)`). As for type parameters, a value the body does not use makes no difference: with `func Tagged(comptime n: u32) -> type => (id: u32)`, `Tagged(4)` and `Tagged(5)` are one type. `log.push(x)` finds `n` and `T` from `log` by the body of `Ring`, through `items: *mut [n]T`; `head: u32#n` decides nothing. A generic type none of whose fields has a length that is `n` alone, such as `(len: u32#n, ptr: [*]T)` or one with `items: *[n + 1]T`, decides nothing about `n`: the call is `cannot infer n for 'f': 'P(n, T)' has no length that is n alone; write the comptime arguments`, and is written with all of them, `f(4, u32, p)`. It builds a value like any generic type, `Ring(8, u32)(0, 0, cells)`, and a method call writes its comptime arguments after the receiver, `log.push(8, u32, x)`, which is `push(8, u32, log, x)`.
 
-Its value arguments are compile-time constants, as an explicit argument of a generic function is ([above](#calling-a-function-with-value-parameters)), checked against the parameter's type the same way: a `def` declared further down is a number there too, `Small(300)` is `argument 1 of 'Small': cannot assign int(300) to u8` for a `comptime n: u8`, and so are the typed `Small(4:u32)` and `Small(sizeof(u64))`, as `cannot assign u32 to u8`. An error that a number makes in the body is the application's ([8.5](#85-generic-types)): with `Ring(0, u32)`, `head: u32#0` is `range bound must be at least 1: u32#0 has no values, in Ring(0, u32)`, with the use as a note. A body that applies its type to numbers that grow is stopped: by the parameter's type, as in `func Grow(comptime n: u32) -> type => (a: u32, next: *Grow(n * 2))` (`argument 1 of 'Grow': cannot assign int(4294967296) to u32, in Grow(2147483648)`), or at 1000 levels, with `next: *Grow(n + 1)` (`generic types are nested more than 1000 deep in 'Grow(1)'`).
+Its value arguments are compile-time constants, as an explicit argument of a generic function is ([above](#calling-a-function-with-value-parameters)), checked against the parameter's type the same way: a `def` declared further down is a number there too, `Small(300)` is `argument 1 of 'Small': cannot assign int(300) to u8` for a `comptime n: u8`, and `Small(300:u32)` is `cannot assign u32 to u8: 300 does not fit`, while the typed `Small(4:u32)` and `Small(sizeof(u64))` fit: a typed unsigned constant's range is its value ([Inside the function](#inside-the-function)). An error that a number makes in the body is the application's ([8.5](#85-generic-types)): with `Ring(0, u32)`, `head: u32#0` is `range bound must be at least 1: u32#0 has no values, in Ring(0, u32)`, with the use as a note. A body that applies its type to numbers that grow is stopped: by the parameter's type, as in `func Grow(comptime n: u32) -> type => (a: u32, next: *Grow(n * 2))` (`argument 1 of 'Grow': cannot assign int(4294967296) to u32, in Grow(2147483648)`), or at 1000 levels, with `next: *Grow(n + 1)` (`generic types are nested more than 1000 deep in 'Grow(1)'`).
 
 A generic type may also hold its array in place, as a field: `Buf(n, T)` below is a length and the `n` elements themselves, not a pointer to them.
 
@@ -13556,10 +13655,10 @@ export func cube(x: u64) -> u64 => pow(3, x)
 ```
 
 ```errors
-argument 1: cannot assign int(-1) to u32, in pow(e = 0)
+too many nested instantiations (64) while instantiating 'pow', in pow(e = 4294967236)
 ```
 
-`pow<3>` asks for `pow<2>`, and so on to `pow<0>`, whose `else` asks for `pow(0 - 1, x)`. A value that grows instead is stopped by its type or by the limits of [8.4](#84-instances) (64 nested instantiations, 1000 from one call).
+`pow<3>` asks for `pow<2>`, and so on to `pow<0>`, whose `else` asks for `pow(0:u32 - 1, x)`: `u32` arithmetic, which wraps to `pow<4294967295>`, and on, until the limits of [8.4](#84-instances) (64 nested instantiations, 1000 from one call) stop it.
 
 #### With the rest of the language
 
@@ -14758,11 +14857,11 @@ test "sizes" {
 ```
 
 ```ents
-func b() -> u8 => sizeof(u64)
+func b() -> u8 => sizeof([300]u8)
 ```
 
 ```errors
-cannot assign u32 to u8
+cannot assign u32 to u8: 300 does not fit
 ```
 
 <!-- spec:end -->
@@ -14916,7 +15015,7 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 | `defer e` | `e` written out at each exit from its block, after any return value is computed ([Defer](#defer)) |
 | `assert c` | `(if (i32.eqz c) (then (unreachable)))` |
 
-An `if` chain is never a `br_table`: its conditions are tested one after another. A function's code may end in an `unreachable` that never runs: every path through a function with results returns a value, as the checker requires.
+An `if` chain is never a `br_table`: its conditions are tested one after another. A `return` that ends a function's body, and the end of a body with named results, leave the value where the body ends, which is the function's result: no `return` instruction. A body that can't reach its end (a `loop` that only `return` leaves, `if` branches that each return) ends in an `unreachable` that never runs, for the validator: every path through a function with results returns a value, as the checker requires.
 
 Every count loop has the one form above, whatever its count, but for the guard a constant count does without. It tests the count once, before its first pass, and then the stepped `$i` at the bottom, in the `br_if` that branches back, which reads `$i` from the step's `local.tee`. In a release build this is smaller than a loop tested at its top for a constant count and for a computed one, and it can be a few bytes larger for a variable count (a signed one most) and for some bodies, such as one that starts with a `break when`. Past its guard a signed count is above 0, so the bottom test is unsigned for it too, and `$i` is compared as the `u32` it is, whatever the body assigns it ([Loop Variables](#loop-variables)). An element walk never compares the pointer with an address past the elements by size: a `*[N]T` with `N` above 0 has a first pass, so its walk is tested after each pass, for the pointer being at the end address, `i32.ne` and not `i32.lt_u`, and a slice walk tests its length once and then counts the elements it has left, at the bottom of each pass. A walk with an index is the count loop over it, which needs no pointer: the element's address is computed from the index, which the body can't assign ([Loop Variables](#loop-variables)). Each runs one pass per element from any address, also when the address after the last element wraps past 2^32, and `len * W` is never computed ([Elements](#elements)). The labels are those of the other loops: `break` branches to `$break`, which is the `if` of a count loop (the `block` around the `loop` of a constant count), and `continue` to the end of the `$continue` block, which is followed by the step.
 

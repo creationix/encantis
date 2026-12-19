@@ -204,8 +204,7 @@ export func leading_digit(n: u32) -> u32 {
         (then (local.set $digit (local.get $n)) (br $break)))
       (local.set $n (i32.div_u (local.get $n) (i32.const 10)))
       (br $continue)))
-  (local.get $digit) (return)
-  (unreachable))
+  (local.get $digit))
 ```
 
 Each row's cost is one of four kinds: **free**, nothing beyond what the same thing written by hand in wasm needs; **one**, one instruction; **several**, a short fixed sequence; **check**, a test at run time that gives none or traps. [Wasm in two minutes](wasm.md#wasm-in-two-minutes) is enough to read the WAT.

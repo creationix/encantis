@@ -66,7 +66,7 @@ test "sizes known in advance" {
 }
 ```
 
-`n` is found from the array types: `dot(x, y)` is the copy for 3, and `dot(u, u)` the copy for 4. In each copy `n` is a constant, so the loop's count and the bounds of the arrays agree and nothing needs checking.
+`n` is found from the array types: `dot(x, y)` is the copy for 3, and `dot(u, u)` the copy for 4. In each copy `n` is a constant of its type, `3:u32` in the copy for 3, just as if you had written that there: so the loop's count and the bounds of the arrays agree and nothing needs checking, and `n` does what a `u32` constant does: its arithmetic wraps, and its range is its value, so `3:u32` fits a `u8` and `300:u32` doesn't.
 
 ## Functions as parameters
 

@@ -414,7 +414,9 @@ export func d(c: bool, p: Pt, q: Pt) -> Pt => pick((q: i32, r: i32), c, p, q)`
   })
 
   test('a register array needs an address to supply a slice', () => {
-    expect(errorsOf(`${COUNT}func f() -> u32 => count([3:u32, 5, 5], 5)`)).toEqual([
+    // A typed element decides the others' type; a typed constant would fit
+    // the i32 by its value, so the element is a variable
+    expect(errorsOf(`${COUNT}func f(a: u32) -> u32 => count([a, 5, 5], 5)`)).toEqual([
       "argument 1: cannot assign u32 to i32",
     ])
     expect(instancesOf(`${COUNT}export func f() -> u32 => count(u32, &[3, 5, 5], 5)`)).toEqual(['count<u32>'])
@@ -1631,7 +1633,7 @@ describe('zero cost', () => {
   })
 
   test('a larger program is the module written by hand, byte for byte', async () => {
-    expect(await expectSameWasm(Z1_GENERIC, Z1_BY_HAND)).toHaveLength(679)
+    expect(await expectSameWasm(Z1_GENERIC, Z1_BY_HAND)).toHaveLength(675)
   })
 
   test('data literals in a generic body are laid out as in the functions written by hand', async () => {
@@ -4137,7 +4139,7 @@ describe('zero cost, generic types and comptime function parameters', () => {
   // The size is that of the hand-written side compiled by the branch this one
   // stands on.
   test('a vector for two element types and a sort with three comparators are the module written by hand', async () => {
-    expect(await expectSameWasm(ZC2_GENERIC, ZC2_BY_HAND)).toHaveLength(1312)
+    expect(await expectSameWasm(ZC2_GENERIC, ZC2_BY_HAND)).toHaveLength(1302)
     const wat = watOfSource(ZC2_GENERIC)
     expect(funcs(wat)).toEqual([
       'alloc', "vec<''u8>", 'vec<u64>', "push<''u8>", 'push<u64>', "items<''u8>", 'items<u64>',
@@ -4149,7 +4151,7 @@ describe('zero cost, generic types and comptime function parameters', () => {
   })
 
   test('with fields through the pointer, the header stored and loaded whole, and struct elements', async () => {
-    expect(await expectSameWasm(NATURAL_GENERIC, NATURAL_BY_HAND)).toHaveLength(925)
+    expect(await expectSameWasm(NATURAL_GENERIC, NATURAL_BY_HAND)).toHaveLength(915)
     const { slots } = await run(NATURAL_GENERIC)
     // The fifth slot is used: its hash, 4 * 7, and the capacity grown to 8.
     expect(slots(5)).toBe(28 + 8)
@@ -4693,7 +4695,7 @@ describe('zero cost, method calls', () => {
   test('the stage 2 program written with method calls is the same module written by hand', async () => {
     expect(ZC2_METHODS).not.toBe(ZC2_GENERIC)
     expect(ZC2_METHODS.match(/\.(push|items|sort)\(/g)).toHaveLength(9)
-    expect(await expectSameWasm(ZC2_METHODS, ZC2_BY_HAND)).toHaveLength(1312)
+    expect(await expectSameWasm(ZC2_METHODS, ZC2_BY_HAND)).toHaveLength(1302)
   })
 
   test('x.f(a) and f(x, a) are the same code', async () => {
@@ -4714,7 +4716,7 @@ export func f(xs: []u32, a: u32, b: u32) -> u32 => xs.ptr[1..3].total() + (a + 1
   })
 
   test('each instance calling the functions given for its key type is the module written by hand', async () => {
-    expect(await expectSameWasm(KEYS_GENERIC, KEYS_BY_HAND)).toHaveLength(419)
+    expect(await expectSameWasm(KEYS_GENERIC, KEYS_BY_HAND)).toHaveLength(415)
     expect(funcs(watOfSource(KEYS_GENERIC))).toEqual([
       'hash_u32', 'hash_bytes', 'eq_u32', 'eq_bytes', "bucket<''u8|hash_bytes>", 'bucket<u32|hash_u32>', "same<''u8|hash_bytes|eq_bytes>", 'same<u32|hash_u32|eq_u32>', 'f', 'g',
     ])

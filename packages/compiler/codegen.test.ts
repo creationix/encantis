@@ -479,7 +479,7 @@ describe('expression codegen', () => {
     })
 
     test('return, with a block or an expression body', () => {
-      expect(funcWat('func f(n: i32) -> i64 { return n }')).toContain('(i64.extend_i32_s (local.get $n)) (return)')
+      expect(funcWat('func f(n: i32) -> i64 { return n }')).toContain('(i64.extend_i32_s (local.get $n))\n')
       expect(funcWat('func f(x: f32) -> f64 => x')).toContain('(f64.promote_f32 (local.get $x))')
     })
 
@@ -556,14 +556,14 @@ describe('expression codegen', () => {
     })
 
     test('a complement of a typed constant is computed in its type, as written', () => {
-      expect(funcWat('func f(x: u64) -> u64 => x & ~0xff:u64')).toContain('(i64.and (local.get $x) (i64.xor (i64.const 255) (i64.const -1)))')
+      expect(funcWat('func f(x: u64) -> u64 => x & ~0xff:u64')).toContain('(i64.and (local.get $x) (i64.const 18446744073709551360))')
       // an untyped one is its exact value: ~0xff is -256, which no u64 holds
       expect(funcWat('func f(x: i64) -> i64 => x & ~0xff')).toContain('(i64.and (local.get $x) (i64.const -256))')
     })
 
-    test('a constant with a fixed form is converted like a value', () => {
+    test('a constant with a fixed form is converted like a value, to the wider constant', () => {
       const wat = funcWat('func f(p: *[4]i32) -> i64 { let n: i64 = p.len\n return n }')
-      expect(wat).toContain('(local.set $n (i64.extend_i32_u (i32.const 4)))')
+      expect(wat).toContain('(local.set $n (i64.const 4))')
     })
   })
 
@@ -585,12 +585,12 @@ describe('expression codegen', () => {
 
     test('return widens the value directly', () => {
       const wat = funcWat('func f(n: i32) -> i64 { return n }')
-      expect(wat).toContain('(i64.extend_i32_s (local.get $n)) (return)')
+      expect(wat).toContain('(i64.extend_i32_s (local.get $n))\n')
     })
 
     test('return converts each tuple element directly', () => {
       const wat = funcWat('func f(n: i32) -> (r: i64, s: f64) { return (n, n to f64) }')
-      expect(wat).toContain('(i64.extend_i32_s (local.get $n)) (f64.convert_i32_s (local.get $n)) (return)')
+      expect(wat).toContain('(i64.extend_i32_s (local.get $n)) (f64.convert_i32_s (local.get $n))\n')
     })
 
     test('an expression body needs no result locals', () => {
@@ -1040,7 +1040,7 @@ describe('defer codegen', () => {
         return x + 1
       }
     `)
-    expect(order(wat, ['i32.add', 'call $done', 'return']).every((i) => i >= 0)).toBe(true)
+    expect(order(wat, ['i32.add', 'call $done']).every((i) => i >= 0)).toBe(true)
   })
 
   test('conditional exits run their defers only when taken', () => {
@@ -1103,6 +1103,26 @@ describe('defer codegen', () => {
     `)
     const early = wat.slice(0, wat.indexOf('(return)'))
     expect(early).not.toContain('call $later')
+  })
+})
+
+describe('the end of a function body (#605)', () => {
+  test('a return that ends it, and named results, leave the value where it ends', () => {
+    expect(bodyOf('func f(x: u32) -> u32 {\n let y = x + 1\n return y\n}', 'f')).toEqual([
+      '(local.set $y (i32.add (local.get $x) (i32.const 1)))',
+      '(local.get $y)',
+    ])
+    expect(bodyOf('func f(xs: []u32) -> (total: u32) {\n total = 0\n for x in xs { total += x }\n}', 'f').slice(-1)).toEqual(['(local.get $total)'])
+    // A nested function gives back what it writes as it ends, the same way.
+    const nested = modWat('export func f(n: u32) -> u32 {\n func bump() { n += 1 }\n bump()\n return n\n}')
+    expect(nested).toContain('(local.set $n (i32.add (local.get $n) (i32.const 1)))\n    (local.get $n)\n  )')
+    expect(nested).not.toContain('(return)')
+    expect(nested).not.toContain('(unreachable)')
+  })
+
+  test('a body that cannot reach its end still ends in an unreachable, for the validator', () => {
+    expect(bodyOf('func f(n: u32) -> u32 {\n loop {\n n += 1\n return n when n > 9\n }\n}', 'f').slice(-1)).toEqual(['(unreachable)'])
+    expect(bodyOf('func f(n: u32) -> u32 {\n if n > 1 { return 1 } else { return 2 }\n}', 'f').slice(-1)).toEqual(['(unreachable)'])
   })
 })
 
@@ -1832,8 +1852,7 @@ describe('counted loops', () => {
       '(br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $n)))',
       ')',
       '))',
-      '(local.get $t) (return)',
-      '(unreachable)',
+      '(local.get $t)',
     ])
   })
 
@@ -2004,7 +2023,7 @@ describe('for loop lowerings', () => {
     `(br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) ${count}))`,
     ')',
     '))',
-    '(local.get $t) (return)', '(unreachable)',
+    '(local.get $t)',
   ]
 
   test('a count loop is an if on the count around a loop tested after each step', () => {
@@ -2019,7 +2038,7 @@ describe('for loop lowerings', () => {
       ')',
       '(br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 4)))',
       ')',
-      '(local.get $t) (return)', '(unreachable)',
+      '(local.get $t)',
     ])
     expect(shape(COUNTS, 'variable')).toEqual(countLoop('(local.get $n)', '(local.get $n)'))
     // Anything else is evaluated once, into a scratch local.
@@ -2035,7 +2054,7 @@ describe('for loop lowerings', () => {
     // too; a negative constant is a signed count.
     expect(shape(COUNTS, 'signed')).toEqual(countLoop('(i32.gt_s (local.get $n) (i32.const 0))', '(local.get $n)'))
     // A constant count of 0 or below runs no pass, and is nothing.
-    expect(shape(COUNTS, 'negative')).toEqual(['(local.get $t) (return)', '(unreachable)'])
+    expect(shape(COUNTS, 'negative')).toEqual(['(local.get $t)'])
   })
 
   const WALKS = `
@@ -2093,7 +2112,7 @@ describe('for loop lowerings', () => {
       '(br_if $__next (i32.ne (local.tee $__for_ptr (i32.add (local.get $__for_ptr) (i32.const 4))) (local.get $__for_end)))',
       ')',
       ')',
-      '(local.get $t) (return)', '(unreachable)',
+      '(local.get $t)',
     ]
     const bind = '(local.set $x (i32.load (local.get $__for_ptr)))'
     expect(shape(WALKS, 'array')).toEqual(walk(bind, '(local.set $t (i32.add (local.get $t) (local.get $x)))', []))
@@ -2109,12 +2128,12 @@ describe('for loop lowerings', () => {
       ')',
       '(br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 3)))',
       ')',
-      '(local.get $t) (return)', '(unreachable)',
+      '(local.get $t)',
     ])
     // A *[0]T has no pass: the pointer is evaluated, and that is all, after
     // the index is set, as in any walk.
-    expect(shape(WALKS, 'empty')).toEqual(['(drop (i32.const 0))', '(local.get $t) (return)', '(unreachable)'])
-    expect(shape(WALKS, 'empty_index')).toEqual(['(local.set $i (i32.const 0))', '(drop (i32.const 0))', '(local.get $t) (return)', '(unreachable)'])
+    expect(shape(WALKS, 'empty')).toEqual(['(drop (i32.const 0))', '(local.get $t)'])
+    expect(shape(WALKS, 'empty_index')).toEqual(['(local.set $i (i32.const 0))', '(drop (i32.const 0))', '(local.get $t)'])
   })
 
   test('a slice walk tests its length once, and then the elements it has left after each pass', () => {
@@ -2132,7 +2151,7 @@ describe('for loop lowerings', () => {
       '(br_if $__next (local.tee $__for_left (i32.sub (local.get $__for_left) (i32.const 1))))',
       ')',
       '))',
-      '(local.get $t) (return)', '(unreachable)',
+      '(local.get $t)',
     ]
     const bind = ['(local.set $x (i32.load16_u (local.get $__for_ptr)))']
     expect(shape(WALKS, 'slice')).toEqual(walk(bind, '(local.set $t (i32.add (local.get $t) (local.get $x)))', 2))
@@ -2149,7 +2168,7 @@ describe('for loop lowerings', () => {
       '(br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (local.get $s_len)))',
       ')',
       '))',
-      '(local.get $t) (return)', '(unreachable)',
+      '(local.get $t)',
     ])
     // A struct element is loaded whole, each part at its offset.
     expect(shape(WALKS, 'spots')).toEqual(walk([
@@ -2382,7 +2401,7 @@ describe('structs in memory', () => {
     expect(body.slice(0, 3)).toEqual([
       '(i32.store (local.get $p) (i32.const 5))',
       '(i32.store offset=4 (local.get $p) (i32.add (i32.load offset=4 (local.get $p)) (i32.const 2)))',
-      '(i32.load offset=8 (local.get $p)) (return)',
+      '(i32.load offset=8 (local.get $p))',
     ])
   })
 
@@ -3076,7 +3095,7 @@ describe('globals of several wasm values', () => {
         ${stmts}
         return 0
       }
-    `, 'f').slice(0, -2)
+    `, 'f').slice(0, -1)
     expect(body('order = s')).toEqual(['(global.set $order_ptr (local.get $s_ptr))', '(global.set $order_len (local.get $s_len))'])
     expect(body('let t = order')).toEqual(['(local.set $t_ptr (global.get $order_ptr))', '(local.set $t_len (global.get $order_len))'])
     expect(body('let n = order.len')).toEqual(['(local.set $n (global.get $order_len))'])
@@ -3890,7 +3909,7 @@ describe('builtin codegen', () => {
 
     test('a length, a u32 constant, is widened once', () => {
       expect(body('func f(x: i64, p: *[4]i32) -> i64 => max(x, p.len)'))
-        .toBe('(select (local.get $x) (i64.extend_i32_u (i32.const 4)) (i64.gt_s (local.get $x) (i64.extend_i32_u (i32.const 4))))')
+        .toBe('(select (local.get $x) (i64.const 4) (i64.gt_s (local.get $x) (i64.const 4)))')
       expect(body('func f(x: f64, p: *[4]i32) -> f64 => min(p.len to f64, x)')).toBe('(f64.min (f64.convert_i32_u (i32.const 4)) (local.get $x))')
       // A folded value widens as a constant.
       expect(body('func f(p: *[4]i32) -> i64 => abs(p.len)')).toBe('(i64.const 4)')
@@ -4247,7 +4266,7 @@ describe('members named like a primitive type', () => {
     expect(wat).toContain('(i32.add (i32.load (local.get $s)) (local.get $v_u32_count))')
     expect(wat).toContain('(call $u32_twice (local.get $v_u32_count))')
     // p.u32[0] - 1, with spaces, is the subtraction.
-    expect(wat).toMatch(/\(i32\.sub \(i32\.add .*\(i32\.load \(i32\.add \(local\.get \$p\) .*\(i32\.const 1\)\) \(return\)/)
+    expect(wat).toMatch(/\(i32\.sub \(i32\.add .*\(i32\.load \(i32\.add \(local\.get \$p\) .*\(i32\.const 1\)\)$/m)
   })
 })
 

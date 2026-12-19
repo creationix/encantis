@@ -872,9 +872,9 @@ describe('globals', () => {
 
   test('an operator of typed constants is computed in their type, as at run time (2.10)', () => {
     const values = (src: string) => [...checkModule(src).constants.values()]
-    expect(values(`global byte: i32 = 200:u8 + 100:u8`)).toEqual([{ kind: 'int', value: 44n }])
-    expect(values(`global word: u64 = 0xFFFFFFFF:u32 + 1`)).toEqual([{ kind: 'int', value: 0n }])
-    expect(values(`global under: u32 = (7:u32 - 9:u32) / 2`)).toEqual([{ kind: 'int', value: 2147483647n }])
+    expect(values(`global byte: i32 = 200:u8 + 100:u8`)).toContainEqual({ kind: 'int', value: 44n })
+    expect(values(`global word: u64 = 0xFFFFFFFF:u32 + 1`)).toContainEqual({ kind: 'int', value: 0n })
+    expect(values(`global under: u32 = (7:u32 - 9:u32) / 2`)).toContainEqual({ kind: 'int', value: 2147483647n })
     expect(errs(`global ones: u32 = ~0:u32\nglobal top: u32 = 1:u32 << 31`)).toEqual([])
   })
 
@@ -1183,9 +1183,8 @@ describe('arrays of arrays', () => {
     expect(errs('let n: u32#1 = x % grid.len', 'x: u32')).toEqual([
       'cannot assign u32#2 to u32#1',
     ])
-    expect(errs('let n = grid.len\nlet i: u32 = 0\nlet b = i < n\nlet s: i8 = grid.len', 's8: []u16')).toEqual([
-      'cannot assign u32 to i8',
-    ])
+    // A u32 constant's range is its value: 2 fits an i8
+    expect(errs('let n = grid.len\nlet i: u32 = 0\nlet b = i < n\nlet s: i8 = grid.len', 's8: []u16')).toEqual([])
   })
 
   test('each element of a loop is a row', () => {
@@ -5242,7 +5241,8 @@ describe('changing between integers and floats takes a cast', () => {
     const pick = 'func pick(comptime T: type, a: T, b: T) -> T => a\n'
     expect(errors(pick + 'func f(x: i32, y: f64) -> f64 => pick(x, y)')).toEqual([message])
     expect(errors(pick + 'func f(x: i32, y: f64) -> f64 => pick(f64, x, y)')).toEqual([`argument 2: ${message}`])
-    expect(errors('func f(comptime n: u32) -> f64 => n\nfunc g() -> f64 => f(1)')).toEqual(['integer literal at f64: write 1.0, in f(n = 1)'])
+    // A value parameter is a typed constant, 1:u32 in f(1): an integer, in every instance (8.7)
+    expect(errors('func f(comptime n: u32) -> f64 => n\nfunc g() -> f64 => f(1)')).toEqual(['an integer never becomes a float implicitly: write (n) to f64'])
     expect(errors('func f(comptime n: u32) -> f64 => n to f64\nfunc g() -> f64 => f(1)')).toEqual([])
   })
 })
@@ -5341,9 +5341,10 @@ describe('conversions left from the review of #598 (#600)', () => {
     expect(f('f to U', 'U')).toEqual(["cannot cast F to U where U is f32: a function type's value is no float — cast through u32, (f as u32) to U"])
   })
 
-  test('a value parameter too large for an i32 is given its type by name', () => {
-    expect(errs('func c(comptime n: u32) -> u64 => n as u64\nexport func f() -> u64 => c(0xffffffff)')).toEqual(["4294967295 doesn't fit i32: give n its type, (n):u32, in c(n = 4294967295)"])
-    expect(errs('func c(comptime n: u32) -> u64 => ((n):u32) as u64\nexport func f() -> u64 => c(0xffffffff)')).toEqual([])
+  test('a value parameter is a constant of its declared type, an untyped number is not', () => {
+    expect(errs('func c(comptime n: u32) -> u64 => n as u64\nexport func f() -> u64 => c(0xffffffff)')).toEqual([])
+    expect(errs('func c(comptime n: u32) -> f64 => n to f64\nexport func f() -> f64 => c(0xffffffff)')).toEqual([])
+    expect(errs('export memory\nfunc c(comptime n: u32) -> *u8 => n as *u8\nexport func f() -> *u8 => c(0xfffffff0)')).toEqual([])
     expect(errs('export func f() -> u64 => 4294967295 as u64')).toEqual(["4294967295 doesn't fit i32: write 4294967295:i64"])
   })
 

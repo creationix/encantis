@@ -186,8 +186,7 @@ export func f(v: *mut FixedVec(4, u64), x: u64) -> bool => v.push(x)
     (if (i32.ge_u (local.get $i) (i32.const 4)) (then (i32.const 0) (return)))
     (i64.store (i32.add (i32.load offset=4 (local.get $v)) (i32.mul (local.get $i) (i32.const 8))) (local.get $x))
     (i32.store (local.get $v) (i32.add (local.get $i) (i32.const 1)))
-    (i32.const 1) (return)
-    (unreachable)
+    (i32.const 1)
   )`)
   })
 
@@ -218,7 +217,7 @@ describe('instances', () => {
 
   test('the label of an error names the number', () => {
     expect(errorsOf('func f(comptime n: u32, comptime T: type, x: T) -> u8 {\n  let b: u8 = n\n  return b\n}\nexport func g() -> u8 => f(300, u8, 1)')).toEqual([
-      'cannot assign int(300) to u8, in f(n = 300, T = u8)',
+      'cannot assign u32 to u8: 300 does not fit, in f(n = 300, T = u8)',
     ])
   })
 
@@ -297,13 +296,13 @@ describe('generic types with value parameters', () => {
     expect(errorsOf('func T(comptime n: u32) -> type => (a: *T((n + 1) % 4), b: *T((n + 2) % 4), c: B)\ntype A = *T(1)\ntype B = u32\nexport func f(t: A) -> u32 => t.a.b.a.c')).toEqual([])
   })
 
-  test('a value argument is a constant like any other: a def declared further down, a typed one by its type', () => {
+  test('a value argument is a constant like any other: a def declared further down, a typed unsigned one by its range, its value', () => {
     expect(errorsOf(`${RING}data cells = mut [0:u32; 8]\ndata log: *mut Ring(cap, u32) = mut (0, 0, cells)\ntype R = Ring(cap, u32)\nexport func f(r: *R) -> *Ring(8, u32) => r\ndef cap = 8`)).toEqual([])
     const SMALL = 'func Small(comptime n: u8) -> type => (items: *[n]u8)\n'
-    expect(errorsOf(`${SMALL}export func b(s: Small(4:u32)) -> u32 => 0\nexport func d(s: Small(sizeof(u64))) -> u32 => 0\nexport func e(s: Small(300)) -> u32 => 0`)).toEqual([
-      "argument 1 of 'Small': cannot assign u32 to u8",
-      "argument 1 of 'Small': cannot assign u32 to u8",
+    expect(errorsOf(`${SMALL}export func b(s: Small(4:u32)) -> u32 => 0\nexport func d(s: Small(sizeof(u64))) -> u32 => 0\nexport func e(s: Small(300)) -> u32 => 0\nexport func g(s: Small(300:u32)) -> u32 => 0\nexport func h(s: Small(4:i32)) -> u32 => 0`)).toEqual([
       "argument 1 of 'Small': cannot assign int(300) to u8",
+      "argument 1 of 'Small': cannot assign u32 to u8: 300 does not fit",
+      "argument 1 of 'Small': cannot assign i32 to u8",
     ])
     expect(errorsOf(`${SMALL}export func f(s: Small(~0:u8)) -> Small(255) => s\nexport func g(s: Small(4:u8)) -> Small(4) => s`)).toEqual([])
   })
@@ -569,4 +568,110 @@ describe('lengths and bounds in hand-written code', () => {
   test('[0x10]u8 is sixteen bytes', () => {
     expect(watOfSource('export func f(p: *[0x10]u8) -> u32 => p.len')).toContain('(i32.const 16)')
   })
+})
+
+// In an instance a value parameter is the typed literal of its number:
+// c(comptime n: T) given V is the function written with ((V):T) in place of n,
+// byte for byte, and refused where that one is (8.7).
+test('a typed unsigned constant fits by its value in a data\'s elements, as in any array literal', () => {
+  expect(errorsOf('data d: *[2]u8 = [300:u32 - 100:u32, 2:u32]\ndata e: *[2]u8#4 = [3:u32, 2:u32]\nexport func f() -> u8 => d[0] + e[1]')).toEqual([])
+  expect(errorsOf('data d: *[2]u8 = [300:u32, 2:u32]\ndata e: *[2]u8 = [1:i32, 2]\nexport func f() -> u8 => d[0] + e[1]')).toEqual([
+    'cannot assign u32 to u8',
+    'cannot assign i32 to u8',
+  ])
+})
+
+describe('a value parameter is its typed literal, written by hand', () => {
+  const TYPES: [string, bigint[]][] = [
+    ['u8', [0n, 1n, 255n]],
+    ['i8', [0n, 1n, 127n, -1n, -128n]],
+    ['u32', [0n, 1n, 4294967295n]],
+    ['i32', [0n, 1n, 2147483647n, -1n, -2147483648n]],
+    ['u64', [0n, 1n, 18446744073709551615n]],
+    ['i64', [0n, 1n, 9223372036854775807n, -1n, -9223372036854775808n]],
+  ]
+  // Each case: its other parameters, its result, and its body, with n
+  const CASES: [string, string, string][] = [
+    ...['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '<<<', '>>>'].flatMap((op): [string, string, string][] => [
+      ['x: T', 'T', `x ${op} n`],
+      ['x: T', 'T', `n ${op} x`],
+    ]),
+    ...['<<', '>>'].flatMap((op): [string, string, string][] => [
+      ['x: u32', 'u32', `x ${op} n`],
+      ['x: u8', 'T', `n ${op} x`],
+    ]),
+    ...['<', '<=', '>', '>=', '==', '!='].flatMap((op): [string, string, string][] => [
+      ['x: T', 'bool', `x ${op} n`],
+      ['x: T', 'bool', `n ${op} x`],
+      ['x: u64', 'bool', `x ${op} n`],
+      ['x: u64', 'bool', `n ${op} x`],
+    ]),
+    ['', 'T', 'n + 1'],
+    ['', 'T', 'n * 2 - 1'],
+    ['', 'T', '-n'],
+    ['', 'T', '~n'],
+    ['', 'T', 'clz(n)'],
+    ['', 'T', 'ctz(n)'],
+    ['', 'T', 'popcnt(n)'],
+    ['', 'T', '{\n  let k = n\n  return k\n}'],
+    ['', 'u64', 'n as u64'],
+    ['', 'i8', 'n as i8'],
+    ['', 'f64', 'n to f64'],
+    // A typed unsigned constant's range is its value: it fits a u8, a range
+    // and a ranged field that hold it; a signed one has its type's rules
+    ['', 'u8', 'n'],
+    ['', 'u64', 'n'],
+    ['', 'u32#256', 'n'],
+    ['', '(head: u32#2147483649, count: u32)', '(head: n, count: 0)'],
+    // Conversions of a constant fold to the constant the instruction makes
+    ['', 'f32', 'n to f32'],
+    ['', 'f64', '-(n to f64)'],
+    ['', 'f32', 'n asbits f32'],
+    ['', 'f64', 'n asbits f64'],
+    ['', 'u8', 'n to u8'],
+    ['', 'u32', '{\n  let t: u32 = 0\n  for i in n { t += 1 }\n  return t\n}'],
+    ['p: [*]u8', '[*]u8', 'p + n'],
+    ['s: []u8', 'u8', 's[n] ?? 0'],
+  ]
+  const fn = (name: string, params: string, result: string, body: string) =>
+    `func ${name}(${params}) -> ${result} ${body.startsWith('{') ? body : `=> ${body}`}`
+  const call = (params: string) => params.split(',').map((p) => p.trim().split(':')[0]).filter(Boolean)
+  const refused = (source: string) => {
+    const parsed = parse(source)
+    return parsed.errors.length > 0 || typecheck(parsed.module as AST.Module).errors.length > 0
+  }
+
+  for (const [T, values] of TYPES) {
+    for (const V of values) {
+      test(`${T} = ${V}`, async () => {
+        const literal = `((${V}):${T})`
+        const generic: string[] = []
+        const byHand: string[] = []
+        const exports: string[] = []
+        const byHandExports: string[] = []
+        for (const [i, [params, result, body]] of CASES.entries()) {
+          const ps = params.replaceAll('T', T)
+          const r = result.replaceAll('T', T)
+          const args = call(ps)
+          const g = fn(`c${i}`, ['comptime n: ' + T, ps].filter(Boolean).join(', '), r, body)
+          const h = fn(`h${i}`, ps, r, body.replace(/\bn\b/g, literal))
+          const ex = `export func f${i}(${ps}) -> ${r} => c${i}(${[String(V), ...args].join(', ')})`
+          const exH = `export func f${i}(${ps}) -> ${r} => h${i}(${args.join(', ')})`
+          // Refused written by hand: refused as an instance too
+          if (refused(`export memory\n${h}\n${exH}`)) {
+            expect([g, refused(`export memory\n${g}\n${ex}`)]).toEqual([g, true])
+            continue
+          }
+          generic.push(g)
+          byHand.push(h)
+          exports.push(ex)
+          byHandExports.push(exH)
+        }
+        const [watG, watH] = [watOfSource(['export memory', ...generic, ...exports].join('\n')), watOfSource(['export memory', ...byHand, ...byHandExports].join('\n'))]
+        const [wasmG, wasmH] = [await wasmOfWat(watG), await wasmOfWat(watH)]
+        // Where they differ, the text says how, with the instances' names as the hand-written ones
+        if (!Buffer.from(wasmG).equals(Buffer.from(wasmH))) expect(watG.replace(/\$c(\d+)<[^>]*>/g, '$h$1')).toEqual(watH)
+      })
+    }
+  }
 })
