@@ -4,7 +4,7 @@
 // every instance, and the instance's loads and stores have no checks.
 
 import "../../lib/stack" (
-  "mark" func mark() -> u32
+  "checks_on" func checks_on() -> u32
   "reset" func reset(m: u32)
   "zeroed" func zeroed(n: u32) -> u32
 )
@@ -95,7 +95,7 @@ test "an array of arrays" {
 }
 
 test "a buffer of each size" {
-  let scope = mark()
+  let scope = checks_on()
   defer reset(scope)
   let a = zeros(16)
   a[3] = 9
