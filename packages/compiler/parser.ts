@@ -605,12 +605,12 @@ function secondConversion(code: string, before: string, here: string): string | 
 
 // The operand at `from` where it is simple and whole, so that a rewrite of
 // it is right: a name and its fields and indexes, with no space in it (p,
-// ps[i].next), followed by no other suffix, word or quote on its line;
-// null for anything else
+// ps[i].next), followed by no other suffix, word or quote: a . or a [ goes
+// on on the next line too. Null for anything else
 function simpleOperand(code: string, from: number): string | null {
   const operand = /^([a-z_]\w*)(\.\w+|\[\w+\])*/.exec(code.slice(from))
   if (!operand || KEYWORD.test(operand[1])) return null
-  return /^[ \t]*[.(["'\w]/.test(code.slice(from + operand[0].length)) ? null : operand[0]
+  return /^(\s*[.[]|[ \t]*[(["'\w])/.test(code.slice(from + operand[0].length)) ? null : operand[0]
 }
 
 // The value of an assignment, from the text after its operator: the rest of
@@ -756,9 +756,11 @@ function placeProblem(target: string, op: string, value: string, code = ''): str
 }
 
 // The sentence for stars before an operand: its rewrite where the operand is
-// simple, and the advice alone where it is not
+// simple, and the advice alone where it is not. An element's index may have
+// to be checked before what it points to is read.
 function dereference(stars: string, operand: string | null): string {
   if (!operand) return `a * before a value is no dereference: write '.*' after the pointer`
+  if (operand.includes('[')) return `'${stars}${operand}' is no dereference: write '.*' after the pointer; an element whose index is not known to be in range is taken with if let first`
   return `'${stars}${operand}' is no dereference: write '${operand}${'.*'.repeat(stars.length)}'`
 }
 
@@ -839,7 +841,8 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
   const here = code.slice(pos)
   const before = code.slice(0, pos).trimEnd()
   // let mut x = 0, for mut i in n, let (mut a, b) = g(), func f(mut x: u32)
-  if (/^mut(?!\w)/.test(here)) {
+  // (let mut = 1 and for mut in xs give the name mut, a keyword's: below)
+  if (/^mut\s+(?!in\s)[\w(]/.test(here)) {
     if (/(^|\W)let$/.test(before)) return { sentence: `there is no 'let mut': every let can be assigned; remove 'mut'`, at: pos }
     if (/(^|\W)for(\s+[a-z_]\w*\s*,)?$/.test(before)) {
       return { sentence: `a loop variable is read-only and takes no 'mut': remove it, and copy the variable into a let to change it`, at: pos }
@@ -851,16 +854,20 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
   // and ends the line (or, after if let, comes before the {)
   const ref = /^&\s*([a-z_]\w*)\s*=(?![=>])/.exec(here)
   if (ref && /(^|\W)let$/.test(before)) {
+    if (KEYWORD.test(ref[1])) return { sentence: `a binding takes no &, and '${ref[1]}' is a keyword: remove the &, and choose another name`, at: pos }
     const iff = /(^|\W)(if|elif)\s+let$/.exec(before)?.[2]
     const valueAt = pos + ref[0].length + (/^[ \t]*/.exec(code.slice(pos + ref[0].length))?.[0].length ?? 0)
     const address = code[valueAt] === '&'
     const operand = simpleOperand(code, valueAt + (address ? 1 : 0))
     const after = operand === null ? '' : code.slice(valueAt + (address ? 1 : 0) + operand.length)
     const ends = operand !== null && (/^[ \t]*(\n|$)/.test(after) || (iff !== undefined && /^[ \t]*\{/.test(after)))
-    const write = ends ? `write '${iff ? `${iff} ` : ''}let ${ref[1]} = ${address ? '&' : ''}${operand}'` : `remove the &`
+    // Not a name that is none (_x), the address of a variable, which has
+    // none, nor a let of an element, whose index may have to be checked
+    const sure = ends && /^(_$|[a-z])/.test(ref[1]) && (address ? /\W/.test(operand ?? '') : iff !== undefined || !operand?.includes('['))
+    const write = sure ? `write '${iff ? `${iff} ` : ''}let ${ref[1]} = ${address ? '&' : ''}${operand}'` : `remove the &`
     // Only if let binds the pointer itself: a let of an address that may be
     // out of range is an optional
-    const reads = iff && address ? `, then '${ref[1]}.*' reads or writes what it points to` : ''
+    const reads = iff && address && /^[a-z]/.test(ref[1]) ? `, then '${ref[1]}.*' reads or writes what it points to` : ''
     return { sentence: `a binding takes no &: ${write}${reads}`, at: pos }
   }
   // (a : before anything but a type is one of another language's, if x as u8:)
@@ -941,11 +948,11 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     if (name && !KEYWORD.test(name)) return { sentence: dereference(stars, simpleOperand(code, pos + stars.length)), at: pos }
   }
   // f(*p): in a call's arguments, where a type can be too, the parser reads
-  // *p as a pointer type and stops at p. Only a call's, and only a simple
-  // operand: anywhere else it is a type.
+  // *p as a pointer type and stops at p. Only a call's, and only a name that
+  // is no type's: anywhere else it is a type.
   const argStars = /[(,]\s*(\*+)$/.exec(before)?.[1]
-  const argument = argStars && inCall(before) ? simpleOperand(code, pos) : null
-  if (argStars && argument && !/^([iuf]\d+|bool)$/.test(argument)) return { sentence: dereference(argStars, argument), at: before.length - argStars.length }
+  const argument = argStars && inCall(before) ? /^[a-z_]\w*/.exec(here)?.[0] : undefined
+  if (argStars && argument && !KEYWORD.test(argument) && !/^([iuf]\d+|bool)$/.test(argument)) return { sentence: dereference(argStars, simpleOperand(code, pos)), at: before.length - argStars.length }
   // func sqrt(x: f64) -> f64, with no body: the parser stops on the next
   // line, at the end of the file, or at a ; after it (a C prototype)
   const bodyWanted = expected.includes('"{"') || expected.includes('"=>"')

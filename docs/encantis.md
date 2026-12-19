@@ -2415,7 +2415,7 @@ test "pointers" {
 
 <!-- spec:end -->
 
-A pointer is read and written through with `.*` after it, never with a `*` before it as in C: `*T` is a pointer type, and a `*` before a value is a syntax error, `*p = v` and `let x = *p` being `'*p' is no dereference: write 'p.*'` (`*ptrs[i]` is `ptrs[i].*`; where the operand is more than a name with fields and indexes, `*get()`, the message gives no rewrite: `write '.*' after the pointer`). There is no `**` operator either: `a ** b` is `there is no ** operator`.
+A pointer is read and written through with `.*` after it, never with a `*` before it as in C: `*T` is a pointer type, and a `*` before a value is a syntax error, `*p = v` and `let x = *p` being `'*p' is no dereference: write 'p.*'` (where the operand is more than a name with fields, `*get()`, the message gives no rewrite: `write '.*' after the pointer`; `*ptrs[i]` is `ptrs[i].*` where the index is known to be in range, and else the element is taken with `if let` first, [2.5](#optional-types)). There is no `**` operator either: `a ** b` is `there is no ** operator`.
 
 <!-- spec:begin compile -->
 

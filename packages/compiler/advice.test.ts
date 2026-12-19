@@ -257,3 +257,58 @@ func wide(v: i32) { }
     await same('', [{ name: 'step', fixed: step('4294967295:u32'), meant: '=> if x > 5 { x - 1 } else { x }' }])
   })
 })
+
+// A C dereference and a Rust binding, written as Encantis writes them (#560)
+describe('a * before a pointer and a & before a name', () => {
+  const PRELUDE = `export memory
+type Node = (next: *u32, n: u32)
+data cell = mut [7:u32, 8]
+func id(v: u32) -> u32 => v
+func tick() { }
+`
+  // The operand, the stars before it and what was meant; and whether the
+  // rewrite is certain
+  const operands: [string, string, boolean][] = [
+    ['*p', 'p.*', true], ['*q.next', 'q.next.*', true], ['**pp', 'pp.*.*', true],
+    ['*ps[0]', 'ps[0].*', false], ['*xs[i]', '(if let e = xs[i] { e.* } else { 0 })', false], ['*ps\n    [0]', 'ps[0].*', false], ['*ps // )\n    [0]', 'ps[0].*', false], ['*q\n    .next', 'q.next.*', false],
+  ]
+  const positions = ['=> 1 + «»', '=> id(«»)', '{\n  let r = «»\n  return r\n}', '{\n  let r = «»\n  tick()\n  return r\n}', '{\n  return «»\n}', '=> if «» > 2 { 1 } else { 0 }', '=> [«», 1][0]']
+  const body = (code: string) => `{\n  func g(p: *u32, pp: **u32, ps: *[1]*u32, xs: []*u32, q: *Node, i: u32) -> u32 ${code}\n  let n: *Node = &(next: &5, n: 9)\n  return g(&cell[0], n as **u32, &[&3], &[&3, &4], n, x)\n}`
+
+  test('a rewrite compiles and reads what the pointer points to', async () => {
+    const pairs: Pair[] = []
+    for (const [operand, meant, sure] of operands) {
+      for (const at of positions) {
+        const source = `${PRELUDE}func f(x: u32) -> u32 ${body(at.replace('«»', () => operand))}`
+        const said = messages(source)
+        const write = /write '([a-z].*)'$/.exec(said[0])?.[1]
+        // (in an array a * starts a type)
+        if (!said[0].includes('dereference') && at.includes('[«»')) continue
+        expect({ source, said, sure: write !== undefined }).toEqual({ source, said: [expect.stringContaining('no dereference')], sure })
+        if (write) pairs.push({ name: source, fixed: body(at.replace('«»', () => write)), meant: body(at.replace('«»', () => meant)) })
+      }
+    }
+    expect(pairs.length).toBeGreaterThan(15)
+    await same(PRELUDE, pairs)
+  })
+
+  test('a binding written out compiles', () => {
+    let written = 0
+    for (const name of ['a', 'data', 'mut', '_', '_a']) {
+      for (const value of ['p', '&xs[i]', '&xs[0]', 'ps[i]', 'q.next', '&x', '&q.n', 'xs[i].*']) {
+        for (const form of ['let @ = «»\n  tick()', 'if let @ = «» { tick() }', 'if x == 1 { } elif let @ = «» { tick() }']) {
+          const program = (code: string) => `${PRELUDE}func f(p: *u32, ps: []*u32, xs: []u32, q: *Node, i: u32, x: u32) {\n  ${code}\n}`
+          const statement = form.replace('@', `&${name}`).replace('«»', value)
+          const [said] = messages(program(statement))
+          expect({ statement, said }).toEqual({ statement, said: expect.stringContaining('a binding takes no &') })
+          const [, write, reads] = /write '(.*?)'(?:, then '(.*)' reads)?/.exec(said) ?? []
+          if (!write) continue
+          written++
+          const fixed = program(form.replace(/((el)?if )?let @ = «»/, () => write).replace('{ tick() }', reads ? `{ let r = ${reads} }` : '{ tick() }'))
+          expect({ statement, fixed, said: messages(fixed) }).toEqual({ statement, fixed, said: [] })
+        }
+      }
+    }
+    expect(written).toBeGreaterThan(20)
+  })
+})
