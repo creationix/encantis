@@ -16196,6 +16196,7 @@ The directory `examples/` holds larger programs, each built and tested with the 
 
 - [`examples/aoc/day1.ents`](../examples/aoc/day1.ents): a WASI program that reads its input and prints an answer, with the library's `io` and `text` ([The Library](#13-the-library)); `encantis run examples/aoc/day1.ents < input.txt`.
 - [`examples/containers/main.ents`](../examples/containers/main.ents): the library's Vec, Set, Map and sort used with a struct type of the program's own.
+- [`examples/data/mesher/mesher.ents`](../examples/data/mesher/mesher.ents): a greedy mesher for a chunk of 16×16×16 blocks, a grid with neighbours laid out as nested arrays.
 - [`examples/generics/`](../examples/generics): generic functions and types, method calls and comptime function and value parameters.
 - [`examples/browser/lantern.ents`](../examples/browser/lantern.ents): a browser game that imports nothing. Each frame the page calls its exported `frame()`, and it leaves drawing and sound commands in its memory for the page to play.
 - [`examples/crypto/`](../examples/crypto): hashes, a permutation, signatures and encodings (SHA-256, BLAKE2b, xxHash, Gimli, Ed25519, base64url and others), written with fixed arrays, wide integers and memory.
