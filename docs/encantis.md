@@ -1040,7 +1040,7 @@ func f() -> u32 => sum([1, 2, 3]) + norm((1, 2)) + norm(Point(3, 4))
 ```errors
 argument 1: a literal is laid out in memory only where written so: write `&[1, 2, 3]` for a []u32
 argument 1: cannot assign (int(1), int(2)) to *Point: write `&(1, 2)` to lay it out in memory
-argument 1: cannot assign (x: u32, y: u32) to *Point: write `&Point(3, 4)` to lay it out in memory
+argument 1: cannot assign Point to *Point: write `&Point(3, 4)` to lay it out in memory
 ```
 
 <!-- spec:end -->
@@ -1544,13 +1544,14 @@ A value has a range when the compiler can see one:
   - `K - x`, with `x` ranged (`#N`) and `K` at least `N - 1`, is `#(K + 1)`: with `i: u32#32`, `31 - i` is a `u32#32`, so a reverse walk `s[31 - i]` needs no check. Where `K` is below `N - 1` the difference can wrap, and it is a plain `u32`;
   - for any unsigned `x`, ranged or not, `x & K` (either side) is `#(K + 1)`, `x % K` (K above 0, on the right) is `#K`, and `x >> K` keeps the bits that are left, in every unsigned type: a `u32 >> 29` is a `u32#8`, a `u32#256 >> 5` a `u32#8`, a `u8 >> 2` a `u8#64`. A constant with a type is such an `x` too. When both operands give bounds, the tighter one holds. Both `12:u32 & 7` and `7:u32 & max(255:u32, 5)` are `u32#8`. A literal count must be below the width of `x`'s type ([4.2](#42-bitwise-operators)): `x >> 32` on a `u32` is an error. When `x` has a smaller range of its own, it keeps that one;
   - a `u8` or a `u16` is bounded by its width, so a `u8` indexes a `*[256]T` with no check. Its arithmetic wraps, and the `x + K` and `x * K` rules above are for an `x` with a range of its own, so with `b: u8`, `b + 1` and `b * 3` are plain `u8`s, bounded by the width, and index a `*[256]T` with no check too. A ranged `u8` or `u16` whose N + K (or (N - 1) * K + 1) passes the width wraps too, and is then a plain `u8` or `u16`: with `b: u8#200`, `b + 100` and `b * 2` are `u8`s, and index a `*[256]T` with no check. A `u32` whose bound would pass 2^32 is a plain `u32` the same way;
+- a sum or a product of two ranged values, where it can't wrap: with `x` a `#N` and `y` a `#M`, `x + y` is `#(N + M - 1)` and `x * y` is `#((N - 1) * (M - 1) + 1)`, the most each can be added or multiplied, and one more. With `row: u32#5` and `k: u32#6`, `row * 8 + k` is at most 4 * 8 + 5, a `u32#38`. Where that most is past the largest value of the type they are computed in, it may wrap, and is plain: a `u8#200 + u8#100` is a `u8`. A value with no range of its own gives none: with `n: u32`, `row + n` is a `u32`;
 - `min` of an unsigned type when any operand is ranged or a constant: it is at most each operand, so it has the smallest of their ranges, a constant `K`'s being `#(K + 1)` whatever range its type has (`min(n, 2:u32#8)` is a `u32#3`). With `n: u32`, `min(n, 8)` is a `u32#9`, and with `i: u32#4`, `min(i, 2)` is a `u32#3` and `min(i, 7)` a `u32#4`;
 - `max` when every operand is ranged, or a constant inside the widest of those ranges: the result has the widest range. With `i: u32#4`, `max(i, 2)` is a `u32#4`, and `max(i, 7)` a plain `u32` ([10.1](#101-numeric-builtins));
 - a comparison that narrows it, and a `let` of a ranged value, up to the variable's first assignment (below);
 - a cast, `x as u32#N`, which is not checked (below);
 - a typed unsigned constant, whose range is its value: `5:u32` is a `u32#6`, and so is a typed `def` of 5, `sizeof(T)` of 5, the `.len` of a `*[5]T` and a value parameter given 5 ([8.7](#87-comptime-value-parameters)). Where it is assigned, it fits any integer type that holds a `u32#6`, as any value of that range would: a narrower unsigned type, a range, a signed type (`let y: u8 = 5:u32`, `(head: 5:u32)` for a `u32#2147483649` field, `let s: i8 = 5:u32`), in a `let`, an argument, a field, a result, a global, an array literal and a `data`'s elements alike. One too large says its value, `cannot assign u32 to u8: 300 does not fit`. A signed constant has no range, and keeps its type's rules: `1:i8` is no `u8`, as no `i8` is. Only the constant itself has the range: an `if` of constants, a `let` holding one, and an operand beside one are typed values as any other.
 
-Nothing else gives a range: `x - K` (the constant on the right), `x / K`, `x | K`, `x << K` and arithmetic on two variables are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`. A range bounds a value from above only, so `(K1 + x) - K2` drops the range `K1 + x` has; the constant part written first, `(K1 - K2) + x`, keeps it, and the error says so where that would fit: with `x = u % 36`, `0x41 + x - 10` given for a `u8` is `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x`.
+Nothing else gives a range: `x - K` (the constant on the right), `x / K`, `x | K`, `x << K`, and any operator on two variables but the `+` and `*` of two ranged ones, are plain `u32`s. So a proven index is written with the operators that keep one: `h >> 5`, not `h / 32`. A range bounds a value from above only, so `(K1 + x) - K2` drops the range `K1 + x` has; the constant part written first, `(K1 - K2) + x`, keeps it, and the error says so where that would fit: with `x = u % 36`, `0x41 + x - 10` given for a `u8` is `cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x`.
 
 <!-- spec:begin compile -->
 
@@ -1574,6 +1575,7 @@ func nibble(x: u32#(0x10)) -> u32 => squares[x >> 1]
 func reverse(i: u32#size) -> u32 => squares[7 - i]
 func after(i: u32#size) -> u32 => squares[i + 1] ?? 0    // i + 1 may pass the end
 def mask = 7:u32
+func cell(row: u32#2, k: u32#4) -> u32 => squares[row * 4 + k]   // at most 1 * 4 + 3
 func typed(x: u32) -> u32 => squares[x & mask] + squares[x % sizeof(u64)] + squares[x >> 29:u32]
 
 test "a ranged index needs no check" {
@@ -1588,6 +1590,7 @@ test "a ranged index needs no check" {
   assert after(6) == 49 && after(7) == 0
   assert reverse(0) == 49 && reverse(7) == 0
   assert typed(9) == 1 + 1 + 0
+  assert cell(1, 3) == 49
 }
 ```
 
@@ -1634,7 +1637,9 @@ data squares = [0:u32, 1, 4, 9, 16, 25, 36, 49]
 func a(h: u32#256) -> u32 => squares[h / 32]
 func b(i: u32#8) -> u32 => squares[i - 1]
 func c(i: u32#8) -> u32 => squares[i + 1]
-func d(i: u32#4, j: u32#4) -> u32 => squares[i + j]
+func d(i: u32#4, j: u32#4) -> u32 => squares[i - j]      // may wrap
+func sum(i: u32#4, j: u32#6) -> u32 => squares[i + j]    // at most 3 + 5
+func part(i: u32#4, n: u32) -> u32 => squares[i + n]     // n has no range
 func e(i: u32#9) -> u32 => squares[7 - i]                // 7 - 8 wraps
 func letter(u: u32) -> u8 {
   let x = u % 36
@@ -1644,6 +1649,8 @@ func letter(u: u32) -> u8 {
 
 ```errors
 runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
+runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
+index type u32#9 may exceed *[8]u32 bounds
 runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
 index type u32#9 may exceed *[8]u32 bounds
 runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
@@ -1671,7 +1678,7 @@ test "a u8 that wraps indexes a *[256]u8" {
 
 <!-- spec:end -->
 
-**Assigning.** A ranged type takes a value whose bound fits in it. A ranged value's bound is its own; a plain unsigned value's is the number of values of its type, 256 for a `u8`. So `u8#8` fits `u8#16`, which fits `u8`; a `u8` fits a `u32#256` and a `u32#300`; and a plain `u32` fits no `u32#N` below `u32#4294967296` (`cannot assign u32 to u32#6`), nor does a constant too large (`cannot assign int(6) to u32#6`). A `u8` fits a `u8#256`, which holds every `u8`, and a `u8` or a `u8#200` fits no `u32#4` (`cannot assign u8 to u32#4`). A ranged type widens to its plain type and on, like it (`u32#4` to `u32` to `i64`), and converts to any integer type that holds its whole range, a narrower or a signed one too: a `u32#256` is a `u8`, a `u32#16` a `u8#16`, a `u32#128` an `i8` ([Implicit Widening](#implicit-widening)). A `let` with no type of a ranged value is a variable of the plain type: `let k = x & 15` is a `u32`, so `k = x` and `k += 1` assign it. Its range is a narrowing, as a comparison's is (**Narrowing**, below): from the `let` up to the variable's first assignment `k` is a `u32#16`, and indexes a `*[16]T` with no check; after `k = x`, or `k &= 7`, it is a plain `u32`, so index with `k & 7` or bind it, `let j = k & 7`. A `let` with a plain type written, `let k: u32 = x & 15`, narrows the same way. A variable declared with a ranged type (`let k: u32#16 = x & 15`, a parameter `k: u32#16`) keeps that range for good: `k = x` is refused, and a compound assignment has to leave the result in it (`k &= 7`, `k >>= 1` and `k %= 4` do; `k += 1` does not, [Compound Assignment](#compound-assignment)).
+**Assigning.** A ranged type takes a value whose bound fits in it. A ranged value's bound is its own; a plain unsigned value's is the number of values of its type, 256 for a `u8`. So `u8#8` fits `u8#16`, which fits `u8`; a `u8` fits a `u32#256` and a `u32#300`; and a plain `u32` fits no `u32#N` below `u32#4294967296` (`cannot assign u32 to u32#6`), nor does a constant too large (`cannot assign int(6) to u32#6`). A `u8` fits a `u8#256`, which holds every `u8`, and a `u8` or a `u8#200` fits no `u32#4` (`cannot assign u8 to u32#4`). A ranged type widens to its plain type and on, like it (`u32#4` to `u32` to `i64`), and converts to any integer type that holds its whole range, a narrower or a signed one too: a `u32#256` is a `u8`, a `u32#16` a `u8#16`, a `u32#128` an `i8` ([Implicit Widening](#implicit-widening)). A `let` with no type of a ranged value is a variable of the plain type: `let k = x & 15` is a `u32`, so `k = x` and `k += 1` assign it. Its range is a narrowing, as a comparison's is (**Narrowing**, below): from the `let` up to the variable's first assignment `k` is a `u32#16`, and indexes a `*[16]T` with no check; after `k = x`, or `k &= 7`, it is a plain `u32`, so index with `k & 7` or bind it, `let j = k & 7`. A `let` with a plain type written, `let k: u32 = x & 15`, narrows the same way. A struct, tuple or fixed array held in registers is its parts, so each part is such a variable (**Parts**, below): after `let t = (x & 7, n)`, `t.0` is a `u32#8` until it is assigned, and takes any `u32`. A variable declared with a ranged type (`let k: u32#16 = x & 15`, a parameter `k: u32#16`) keeps that range for good: `k = x` is refused, and a compound assignment has to leave the result in it (`k &= 7`, `k >>= 1` and `k %= 4` do; `k += 1` does not, [Compound Assignment](#compound-assignment)).
 
 <!-- spec:begin compile -->
 
@@ -1712,13 +1719,18 @@ cannot assign u32#257 to u8
 
 <!-- spec:end -->
 
-**Narrowing.** A `let` of a ranged value narrows the variable it declares to that range (**Assigning**, above), and comparing an unsigned variable (a parameter, a `let`, a loop's variable or an `if let` binding) with a constant — a literal, a `def` (typed or not), a value parameter, `sizeof(T)`, the `.len` of a `*[N]T`, or arithmetic on these — narrows its range wherever the comparison is known to hold. Any of the six comparisons narrows, with the constant on either side: where they hold, `x < 12`, `x <= 11`, `12 > x` and `11 >= x` each make `x` a `u32#12`, and `x == 3` makes it a `u32#4`; `x >= 12`, `x > 11` and `x != 3` narrow where they are false. A condition is known to hold, or to be false, in these places and in the blocks nested in them, loop bodies too:
+**Narrowing.** A `let` of a ranged value narrows the variable it declares to that range (**Assigning**, above), and comparing an unsigned variable (a parameter, a `let`, a loop's variable, an `if let` binding, or a part of one held in registers, **Parts** below) with a constant — a literal, a `def` (typed or not), a value parameter, `sizeof(T)`, the `.len` of a `*[N]T`, or arithmetic on these — narrows its range wherever the comparison is known to hold. Any of the six comparisons narrows, with the constant on either side: where they hold, `x < 12`, `x <= 11`, `12 > x` and `11 >= x` each make `x` a `u32#12`, and `x == 3` makes it a `u32#4`; `x >= 12`, `x > 11` and `x != 3` narrow where they are false.
 
+Compared with any other value, a variable is bounded by the most that value can be, which its type says: with `n: u32#11`, at most 10, `x < n` makes `x` a `u32#10`, and `x <= n` and `x == n` a `u32#11`. `n` may be anything with a range: a global, a field in memory, a parameter, a call's result, a variable narrowed before. Its type is also enough where it is narrower than `x`'s (with `n: u8`, `x < n` makes a `x: u32` a `u32#255`); with a plain `n: u32` there is nothing to know. What `x` gets is a number, found from `n`'s type when they are compared, and it is a fact about `x` alone: it holds however `n` is assigned afterwards. Where both sides are variables each is bounded by the other: after `assert x >= y` with `x: u32#10`, `y` is a `u32#10`. Where `n` can only be 0 (a `u32#1`), `x < n` never holds, and `x` is a `u32#1` in the code that never runs.
+
+A condition is known to hold, or to be false, in these places and in the blocks nested in them, loop bodies too:
+
+- on the right of `&&`, where the left side holds, and on the right of `||`, where the left side is false, since the right side runs only there: `x < 12 && buf[x] == 0` needs no check. So a chain bounds each variable by the one before it: `n <= 10 && x < n` makes `n` a `u32#11` and then `x` a `u32#10`, and so does `return when n > 10 || x >= n` for the rest of the block. Written the other way round, `x < n && n <= 10`, `x` is compared with an `n` that may be anything, and only `n` is narrowed;
 - inside an `if` or `elif` branch (it holds), and in the later `elif` and `else` branches (the earlier conditions are false), also in an `if` with `if let` or `elif let` branches, whose values are no conditions and narrow nothing;
 - in the rest of a block after `return ... when c`, `break when c` or `continue when c` (`c` is false), and after `assert c` (`c` holds): an `assert` is `if !c { unreachable }`, so `assert i < 6` makes `i` a `u32#6` for what follows, with the same wasm;
 - in the rest of a block after an `if`, where it holds in every branch of the `if` that can reach its end. A branch that always exits (its last statement is a `return`, `break` or `continue` with no `when`, or a trap: `unreachable` or `assert false`) reaches no end. One that does knows its own condition and the earlier ones' being false, and an `if` with no `else` also ends where all its conditions are false. So `c` is false after `if c { return 0 }`, `x` is a `u32#12` after `if x < 12 { ... } else { return 0 }`, and after `if x < 4 { ... } elif x < 8 { ... } else { return 0 }` it is a `u32#8`, the wider of the two that end. A branch of an `if let` or `elif let` that can reach the end narrows nothing after the `if`;
 
-`!` turns a whole condition around, a comparison or an `&&` or `||` of comparisons: inside `if !(x >= 12 || y >= 12)` both are below 12, and so they are after `if !(x < 12 && y < 12) { return 0 }`. `&&` combines bounds, each side narrowing its own variable whatever the other side is (`x < 8 && y < n` narrows `x` though `n` is a variable). `||` narrows only where it is false: inside `if x < 4 || y < 4` neither is narrowed. The comparison written is the bounds check, so nothing else runs.
+`!` turns a whole condition around, a comparison or an `&&` or `||` of comparisons: inside `if !(x >= 12 || y >= 12)` both are below 12, and so they are after `if !(x < 12 && y < 12) { return 0 }`. `&&` combines bounds, each side narrowing its own variable whatever the other side is (`x < 8 && y < n` narrows `x` though a plain `n: u32` bounds nothing). `||` narrows only where it is false: inside `if x < 4 || y < 4` neither is narrowed. The comparison written is the bounds check, so nothing else runs.
 
 <!-- spec:begin compile -->
 
@@ -1785,6 +1797,39 @@ test "a comparison with a constant narrows" {
 }
 ```
 
+A variable compared with a value that has a range, and a chain of two comparisons:
+
+```ents
+export memory
+data scores = mut [0:u32; 10]
+type Row = (n: u32#11)
+data row = mut Row(0)
+global players: u32#11 = 2
+
+func add(i: u32, points: u32) {
+  assert i < players             // players is at most 10, so i is a u32#10
+  players = 0                    // what i is known to be doesn't change
+  scores[i] += points
+}
+func last(i: u32) -> bool => i < row.n && scores[i] == 7    // the right side runs where i < row.n
+func best(count: u32, i: u32) -> u32 {
+  return 0 when count > 10 || i >= count    // past it, count is a u32#11 and i a u32#10
+  return scores[i]
+}
+func up_to(i: u32#10, j: u32) -> u32 {
+  assert i >= j                  // j is at most i
+  return scores[j]
+}
+
+test "a comparison with a ranged value narrows" {
+  add(1, 7)
+  row.n = 2
+  assert last(1) && !last(2)
+  assert best(2, 1) == 7 && best(1, 1) == 0 && best(99, 1) == 0
+  assert up_to(3, 1) == 7
+}
+```
+
 An `if let` or `elif let` branch among them changes none of this: the conditions narrow in the branches as they would without it.
 
 ```ents
@@ -1813,9 +1858,62 @@ test "an if let among the branches narrows nothing" {
 
 Compare with the array's own `.len`, or with the `def` that sizes it, rather than writing its length again.
 
-Nothing else narrows: a signed variable, a field (`c.at < 12`), a comparison with a variable, and a `while` condition. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
+**Parts.** A struct, tuple or fixed array in a variable is its parts, each in registers of its own ([9.2](#92-by-value-vs-by-reference-passing)), so a part is narrowed as a variable is, by a comparison or by the `let` that gives it a ranged value: `t.0`, `c.at`, `v[1]`, `t.0.1`, also the `len` of a slice. A part written by name and by position is one part. The narrowing lasts up to the first assignment of that part or of what holds it (`t.0 = v`, `t = (a, b)`); assigning another part leaves it, also in a nested function. The type of the variable, with no type written, is the plain one: `let t = (x & 7, n)` is a `(u32, u32)`, as `let k = x & 7` is a `u32`. A type that is written keeps its ranges for good, `let t: (u32#8, u32) = …`, which the error at a use says to write where every value given to `t` fits it, and so does a named one, the struct `R(x & 7, n)` with a field `n: u32#8`. Read whole, `t` has the ranges its parts have then, and a `[N]T` the widest of its elements'. A value whose parts are ranged is given where the plain parts are wanted, since in a register a range is nothing (`let t = (x & 7, 1:u32)` is an argument for a `(u32, u32)`).
 
-**How long it lasts.** A narrowing lasts from the comparison, or the `let`, up to the variable's first assignment after it, in the order the code runs, which is the order it is written but for `return v when c`, whose `c` runs before `v`. A variable is assigned where it is the root of an assignment's target that assigns it (`x = v`, `x += v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in, and in the branches written after it. Four places end it earlier:
+```ents
+data buf = mut [0:u8; 12]
+type Cursor = (at: u32, size: u32)
+
+func read(x: u32, n: u32) -> u8 {
+  let t = (x & 7, n)
+  let v = buf[t.0]               // t.0 is a u32#8
+  t.1 = 50                       // another part
+  v += buf[t.0]
+  t.0 = n                        // a plain u32 from here
+  return v + (buf[t.0] ?? 1)
+}
+func take(c: Cursor) -> u8 {
+  return 0 when c.at >= buf.len
+  return buf[c.at]               // a parameter's field, in registers
+}
+func sum(p: (u32, u32)) -> u32 => p.0 + p.1
+
+test "each part of a variable is narrowed on its own" {
+  buf[2] = 5
+  assert read(10, 40) == 11
+  assert take(Cursor(2, 0)) == 5
+  assert take(Cursor(40, 0)) == 0
+  let t = (buf[2] & 7, 1:u32#2)
+  assert sum((t.0, t.1)) == 6
+}
+```
+
+```ents
+data buf = mut [0:u8; 12]
+type R = (n: u32#8, m: u32)
+
+func whole(x: u32, n: u32) -> u8 {
+  let t = (x & 7, n)
+  t = (n, n)
+  return buf[t.0]
+}
+func named(x: u32, n: u32) {
+  let t: (u32#8, u32) = (x & 7, n)
+  t.0 = n
+  let r = R(x & 7, n)
+  r.n = n
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+cannot assign u32 to u32#8
+cannot assign u32 to u32#8
+```
+
+Nothing else narrows: a signed variable, a field in memory (`p.at < 12`), a global or a part of one, a comparison with a value that has no range, and a `while` condition past the condition itself. A field in memory and a global aren't narrowed since a call, or a write through any pointer that reaches the field, could change them between the comparison and the use: copy one to a local first (`let i = row.n`) and compare that. An error at a use that the comparison would have proven of a variable says so. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
+
+**How long it lasts.** A narrowing lasts from the comparison, or the `let`, up to the variable's first assignment after it, in the order the code runs, which is the order it is written but for `return v when c`, whose `c` runs before `v`. A variable is assigned where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in, and in the branches written after it. Four places end it earlier:
 
 - a loop that assigns the variable anywhere in it ends the narrowing where the loop starts, since a later pass reads what an earlier one wrote: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused. A repeat `[v; N]` computes `v` N times, and is a loop of its own;
 - `return v when c` whose `c` assigns the variable ends the narrowing where the statement starts, since `v` is read after `c` runs: with `g` a nested function that writes `x`, `return x when g()` reads a plain `x`;
@@ -1832,7 +1930,7 @@ func a(x: i32) -> u8 {
   return 0 when x < 0 || x >= 12
   return buf[x]
 }
-func b(c: Cursor) -> u8 {
+func b(c: *Cursor) -> u8 {
   return 0 when c.at >= 12
   return buf[c.at]
 }
@@ -1905,6 +2003,56 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
 runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
 runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
 argument 1: cannot assign u32 to u32#12
+```
+
+A bound taken from another value is the one of the moment of the comparison. It is as good as the value's range is there, and ends, as any, where the variable it is about is assigned:
+
+```ents
+data xs = mut [0:u32; 10]
+type Row = (n: u32)
+data row = mut Row(0)
+global total: u32 = 0
+
+func a(i: u32, count: u32) {
+  assert count <= 10
+  count = 5000
+  assert i < count               // count is a plain u32 again
+  xs[i] = 1
+}
+func b(i: u32, count: u32) {
+  func grow() -> bool {
+    count = 5000
+    return true
+  }
+  assert count <= 10 && grow() && i < count    // grow() runs between the two
+  xs[i] = 1
+}
+func c(i: u32, n: u32#11) {
+  assert i < n
+  i += 1                         // i was assigned: n's range says nothing of it
+  xs[i] = 1
+}
+func d(i: u32, count: u32) {
+  assert i < count && count <= 10    // i first: count may be anything there
+  xs[i] = 1
+}
+func e() {
+  assert row.n < 10              // a field in memory
+  xs[row.n] = 1
+}
+func f() -> u32 {
+  assert total < 10              // a global
+  return xs[total]
+}
+```
+
+```errors
+writing to an element needs an index known to be in range
+writing to an element needs an index known to be in range
+writing to an element needs an index known to be in range
+writing to an element needs an index known to be in range
+a comparison doesn't narrow row.n, a field in memory, since a call or a write through a pointer could change it: copy it to a local first (let n = row.n), and compare that
+a comparison doesn't narrow 'total', a global, since a call could change it: copy it to a local first (let i = total), and compare that
 ```
 
 An assignment in a later operand of the condition, in an earlier condition of the chain, or through a pattern counts as well:
@@ -2501,7 +2649,7 @@ cannot cast ?*u8 to u32: it may be none — resolve it with 'if let' or '??' fir
 
 <!-- spec:end -->
 
-**Plain types and 0.** A plain type has no none, so `== none` asks nothing of it: `p == none` for a `p: *u8` is `'==' cannot be applied to *u8 and none: *u8 is no optional, and is never none`. A plain pointer must be given a value, including when it is returned as a field of a tuple.
+**Plain types and 0.** A plain pointer or slice is never none, and what resolves an optional takes it as well, with nothing to test: `if let q = p` always binds, `p ?? q` is `p`, and `p == none` is `false` (what `p` computes is still computed). So whether `&buf[i]` is a `*u8` or a `?*u8`, which depends on what is known of `i`, decides what is tested and never whether a program is right, wherever the address is kept, in a `let`, a tuple or a branch of an `if`. That holds for an empty slice too, also one at address 0, which is none once it is given for a `?[]T`. Any other type is refused: `n == none` for an `n: u32` is `'==' cannot be applied to u32 and none: u32 is no optional, and is never none`. A plain pointer must be given a value, including when it is returned as a field of a tuple.
 
 #### Mutability
 
@@ -3701,7 +3849,7 @@ cannot assign []u32#4 to []u8
 
 <!-- spec:end -->
 
-A struct, tuple or fixed array value that already exists is never widened: a `(i32, i32)` is not a `(i64, i64)` (`cannot convert (i32, i32) to (i64, i64) implicitly: convert its fields`), a `(x: i8, y: i8)` no `(x: i32, y: i32)`, and a `[3]u8` no `[3]u32` ([9.2](#structural-coercion)); write the literal, `(t.0, t.1)` or `[v[0], v[1], v[2]]`, whose elements widen one by one. With `a: u8`, `let t: (i64, i64) = (a, 1000)` widens `a` and gives `1000` the type `i64`. In `[a, 1000]` the `1000` meets `u8` first, just as in `if p { a } else { 1000 }`. Give one element the wider type, as in `[a, 1000:i64]` or `[a:i64, 1000]`.
+A struct, tuple or fixed array value that already exists is never widened: a `(i32, i32)` is not a `(i64, i64)` (`cannot convert (i32, i32) to (i64, i64) implicitly: convert its fields`), a `(x: i8, y: i8)` no `(x: i32, y: i32)`, and a `[3]u8` no `[3]u32` ([9.2](#structural-coercion)); write the literal, `(t.0, t.1)` or `[v[0], v[1], v[2]]`, whose elements widen one by one. A range is no width: a `(u32#8, u32)` is given for a `(u32, u32)` as it is. With `a: u8`, `let t: (i64, i64) = (a, 1000)` widens `a` and gives `1000` the type `i64`. In `[a, 1000]` the `1000` meets `u8` first, just as in `if p { a } else { 1000 }`. Give one element the wider type, as in `[a, 1000:i64]` or `[a:i64, 1000]`.
 
 Widening converts values, not memory seen through a pointer or slice: a `u8` is a `u16`, but a `[]u8` is not a `[]u16`, nor a `*u8` a `*u16`. The elements have to be laid out the same ([9.2](#structural-coercion)).
 
@@ -3770,7 +3918,7 @@ This is the whole list. Each conversion applies wherever a value meets a declare
 | a string literal | `[]u8`, `*[N]u8` (N its length), `[*]u8`, `*[!]u8`, and their optionals | laid out in memory ([String Literals](#string-literals)) |
 | an array literal | `[N]T`, `*[N]T` (a `*[N][M]T` too), `*[!]T`, `[]T`, `[*]T` and their optionals | in registers for `[N]T`, laid out in memory for the rest ([2.4](#24-fixed-arrays-value-type)). For a `*[!]T` it is laid out with one element of zeros after it, so `data shorts: *[!]u16 = [1, 2, 3]` has `cstr_len` 3, and an element of zeros in the literal ends it early |
 | a tuple literal | a struct or tuple type | by name where it has names, by position where not ([2.8](#struct-constructors)), each element converted |
-| `[]T`, and what converts to a `[]T` | `[]U`, const, when each `T` is read in memory as a `U` is | `[]mut []mut u8` → `[][]u8`, `[]u32#4` → `[]u32`, `*[4]u32#4` → `[]u32`, `[]*mut u8` → `[]*u8`. A const pointer to a number or a pointer does the same (`*u32#4` → `*u32`, `**mut u8` → `**u8`); a `*mut` keeps its target type (`*mut u32#4` is no `*mut u32`), and so does a many-pointer (`[*]u32#4` is no `[*]u32`), and `[](x: i8, y: i8)` is no `[](x: i32, y: i32)`, whose elements are wider in memory |
+| `[]T`, and what converts to a `[]T` | `[]U`, const, when each `T` is read in memory as a `U` is | `[]mut []mut u8` → `[][]u8`, `[]u32#4` → `[]u32`, `*[4]u32#4` → `[]u32`, `[]*mut u8` → `[]*u8`. A const pointer to a number, a pointer, a tuple or a fixed array does the same (`*u32#4` → `*u32`, `**mut u8` → `**u8`, `*[2]u32#4` → `*[2]u32`); a `*mut` keeps its target type (`*mut u32#4` is no `*mut u32`), and so does a many-pointer (`[*]u32#4` is no `[*]u32`), and `[](x: i8, y: i8)` is no `[](x: i32, y: i32)`, whose elements are wider in memory |
 
 The row for slices of other elements gives a const slice only: a mutable slice or many-pointer keeps its element type, also when it is made from a `*mut [N]T`, since what is written through it must be a value of that type: a `[]mut u32#4` (or a `*mut [4]u32#4`) is no `[]mut u32`, and a `[]mut []mut u8` no `[]mut []u8`. Otherwise a pointer's target type does not change, but for the outer `mut` and the const conversions above: `*[8]u8` is no `*[4]u8`, `*[4]u8` no `*u8`, and `*u8` no `*u16`. Function types convert only to the same function type.
 
@@ -5356,7 +5504,7 @@ An integer must be in range. A float literal at a float type rounds once to near
 
 **2. Concrete operands must agree.** In arithmetic, bitwise operations, comparisons, `min` and `max`, the operands must have the same type or one must [widen](#implicit-widening) to the other. A set works the same way. A set consists of the completing branches of an `if`/`elif` chain (including variant patterns in `if let` and `elif let`), the elements of an array literal, or the arguments given for one type parameter. An `if` at the end of a branch, even in parentheses, contributes its branches to the same set as an `elif`. A branch contributes a value only if control reaches its end. If evaluating a condition always exits, neither its branch nor any later branch contributes. An unconditional `return`, `break` or `continue`, a loop without a break, or a conditional whose every path exits prevents that. The checker still checks unreachable statements for errors.
 
-For numbers, the concrete members must be of the same kind and one of their types must accept all the others by widening. Otherwise write a cast. The compiler never invents a third numeric type. A range never makes the agreed type narrower: a `u8` and a `u16#200` agree on `u16`, though every value of the `u16#200` is a `u8`, since the agreed type is the one an operator computes in, and a sum at `u8` would wrap where one at `u16` does not. A range ([Ranged Integers](#ranged-integers)) is a fact about a value, not a type to compute in: the agreed type keeps a member's range when that range holds every other member, literal values included, and otherwise the members agree on their base types. Only the result of a literal operation must fit a retained range. Its operands take the base type. An inferred type argument takes the agreed type without its range, while an explicitly written type argument can keep a range ([8.2](#82-calling-a-generic-function)). With `a: u8` and `d: u32`, `if 1 < d { a } else { d }` is a `u32` though `d` is a `u32#2` in its branch, and `if p { d % 8 } else { 9 }` is a `u32`. Literal members take the agreed type. With only literals the set gives their union. Agreement applies recursively to each tuple field and array element. A written struct type or a concrete struct member fixes field order. A tuple literal supplies those fields by position or by name. Without such a layout, the field orders must agree. String tables such as `["a", "bc"]` follow the separate memory layout rule for slices in [9.5](#95-array-type-conversions).
+For numbers, the concrete members must be of the same kind and one of their types must accept all the others by widening. Otherwise write a cast. The compiler never invents a third numeric type. A range never makes the agreed type narrower: a `u8` and a `u16#200` agree on `u16`, though every value of the `u16#200` is a `u8`, since the agreed type is the one an operator computes in, and a sum at `u8` would wrap where one at `u16` does not. A range ([Ranged Integers](#ranged-integers)) is a fact about a value, not a type to compute in: the agreed type keeps a member's range when that range holds every other member, literal values included, and otherwise the members agree on their base types. Only the result of a literal operation must fit a retained range. Its operands take the base type. An inferred type argument takes the agreed type without its range, or its parts' (`id((x & 7, n))` is `id((u32, u32), …)`), while an explicitly written type argument can keep a range ([8.2](#82-calling-a-generic-function)). With `a: u8` and `d: u32`, `if 1 < d { a } else { d }` is a `u32` though `d` is a `u32#2` in its branch, and `if p { d % 8 } else { 9 }` is a `u32`. Literal members take the agreed type. With only literals the set gives their union. Agreement applies recursively to each tuple field and array element. A written struct type or a concrete struct member fixes field order. A tuple literal supplies those fields by position or by name. Without such a layout, the field orders must agree. String tables such as `["a", "bc"]` follow the separate memory layout rule for slices in [9.5](#95-array-type-conversions).
 
 A unary operator keeps its operand's base numeric type, and a shift or rotation keeps its left operand's base numeric type. The [range rules](#ranged-integers) determine the result's range. A literal left operand with a concrete count defaults first. Float builtins such as `sqrt` require floats. Cast a concrete integer explicitly. Float literal operands meet the float operand's type or default to `f64`.
 
@@ -8543,7 +8691,7 @@ Compound assignment combines an operation with assignment, on any target:
 
 The target is evaluated once, so `xs[next()] += 1` calls `next` one time. The result goes back into `x`, so `n` widens to the type of `x`, never the other way: with `total: u32` and `small: u8`, `total += small` is fine and `small += total` is an error (`cannot assign u32 to u8`): write `small += total as u8`. A shift count (`x <<= n`) can be any integer type, and the shift keeps `x`'s type: with `s: u8` and `n: u32`, `s <<= n` shifts and keeps the low 8 bits, as `s = s << n` does, since `s << n` is a `u8` ([4.2](#42-bitwise-operators)). A many-pointer takes `+=` and `-=` of a count of elements ([4.6](#46-pointer-operations)).
 
-The result has to fit a range `x`'s type carries ([Ranged Integers](#ranged-integers)), as in the plain `x = x op n`: with `let i: u32#16 = k & 15`, `i &= 7`, `i >>= 1` and `i %= 9` keep it, while `i += 1` and `i *= 3` give a range past it (`cannot assign u32#17 to u32#16 (the result of '+=')`, `cannot assign u32#46 to u32#16 (the result of '*=')`), and `i -= 1`, `i <<= 1`, `i /= 2`, `i |= 1` and `i ^= 1` give a plain `u32` (`cannot assign u32 to u32#16 (the result of '-=')`): all are errors, since `buf[i]` on a `*[16]u8` is proven by the range. With a variable `n`, `i += n` is refused at `n` (`cannot assign u32 to u32#16`). Either way `i` keeps the range it is declared with: after `i &= 7` it is still a `u32#16`. Only a constant `n` gives the result a range; to step a ranged index, bring it back into range (`i = (i + 1) & 15`) or keep it in a plain `u32`. A `let` with no type, `let i = k & 15`, is such a plain `u32`: its range lasts up to its first assignment, a compound one too, and any result can be assigned to it ([Ranged Integers](#ranged-integers)).
+The result has to fit a range `x`'s type carries ([Ranged Integers](#ranged-integers)), as in the plain `x = x op n`, whose `x` on the right is read with the range it has there (after `assert i < 5`, an `i: u32#16` takes `i += 11`): with `let i: u32#16 = k & 15`, `i &= 7`, `i >>= 1` and `i %= 9` keep it, while `i += 1` and `i *= 3` give a range past it (`cannot assign u32#17 to u32#16 (the result of '+=')`, `cannot assign u32#46 to u32#16 (the result of '*=')`), and `i -= 1`, `i <<= 1`, `i /= 2`, `i |= 1` and `i ^= 1` give a plain `u32` (`cannot assign u32 to u32#16 (the result of '-=')`): all are errors, since `buf[i]` on a `*[16]u8` is proven by the range. With a plain variable `n`, `i += n` is refused at `n` (`cannot assign u32 to u32#16`), and with a ranged one it is checked by the range of the sum, as `i *= n` is by the product's: with `n: u32#2`, `i *= n` keeps `i` a `u32#16`, and `i += n` can be 16. Either way `i` keeps the range it is declared with: after `i &= 7` it is still a `u32#16`. To step a ranged index, bring it back into range (`i = (i + 1) & 15`) or keep it in a plain `u32`. A `let` with no type, `let i = k & 15`, is such a plain `u32`: its range lasts up to its first assignment, a compound one too, and any result can be assigned to it ([Ranged Integers](#ranged-integers)).
 
 <!-- spec:begin compile -->
 
@@ -8861,7 +9009,8 @@ index type u32#5 may exceed *[4]i32 bounds
 
 <!-- spec:end -->
 
-A proven index can still be given to `??` or `if let`, which take any index into a slice or a `*[N]T`. It is then checked when the program runs like any other, so `table[2] ?? 0` compiles to a comparison that always holds, and its fallback is never used: where an index is proven, read the element directly. A range proven when the program is compiled (constant bounds within a `*[N]T`, `buf[1..3]`, [4.8](#48-slicerange-syntax)) is taken the same way: `buf[1..3] ?? ""` and `if let s = buf[1..3]` accept it, its fallback never used and its `else` never run, so a generic over `*[n]T` can write `p[2..] ?? ""` for every `n` (for an `n` below 2 the range is out of bounds, as `p[1] ?? 0` is for an `n` of 1).
+A proven index can still be given to `??` or `if let`, which take any index into a slice or a `*[N]T`, its element's address and a range, proven or not: knowing more of an index never makes a program wrong. Where it is proven there is nothing to test, so `table[2] ?? 0` is `table[2]`, its fallback never used, and the branch of `if let p = &table[2]` always runs, its `else` never. That holds for every proof: a constant, a range (`x % 10`, a ranged type), a comparison before it (`assert x < table.len`) and a range with bounds that fit (`buf[1..3]`, [4.8](#48-slicerange-syntax)), so a generic over `*[n]T` can write `p[2..] ?? ""` for every `n` (for an `n` below 2 the range is out of bounds, as `p[1] ?? 0` is for an `n` of 1). The address and the range are then a plain `*T` and `[]T`, which `if let`, `??` and `== none` take wherever they come from ([Optional Types](#optional-types)).
+
 <!-- spec:begin compile -->
 
 ```ents
@@ -8874,7 +9023,20 @@ func length() -> u32 {
 }
 func tail2(comptime n: u32, p: *[n]u8) -> []u8 => p[2..] ?? ""
 
+func at(x: u32) -> u8 {
+  assert x < buf.len
+  if let p = &buf[x] { return p.* }                  // always taken, with no test
+  return 0
+}
+func masked(x: u32) -> u8 => buf[x & 3] ?? 0         // buf[x & 3]
+func held(x: u32) -> u8 {
+  let t = (&buf[x % 4], x)
+  if let p = t.0 { return p.* }                      // a *u8: taken, as a ?*u8 would be
+  return 0
+}
+
 test "a proven range is taken by ?? and if let" {
+  assert at(1) == 2 && masked(6) == 3 && held(7) == 4
   assert middle().len == 2
   assert length() == 2
   assert tail2(buf).len == 2
@@ -8993,9 +9155,9 @@ When the elements are optionals themselves (`[]?*T`), `if let` and `??` check th
 
 #### The `??` Operator
 
-`a ?? b` is the value of `a`, an optional or an index or range that is checked at run time, when it has one, and `b` otherwise: a fallback for an optional pointer or slice that is none, or for an index or range out of bounds. `b` is evaluated only when it is needed. The result is the plain, non-optional type, and `b` has to be a value of it. For an optional pointer, `b` may be an integer constant, which is an address there as anywhere a pointer is wanted ([2.5](#25-pointer-types)): with `p: ?*u32`, `p ?? 64` is the address 64 when `p` is none.
+`a ?? b` is the value of `a`, an optional, an index or a range, or a plain pointer or slice, when it has one, and `b` otherwise: a fallback for an optional pointer or slice that is none, or for an index or range out of bounds. `b` is evaluated only when it is needed. The result is the plain, non-optional type, and `b` has to be a value of it. For an optional pointer, `b` may be an integer constant, which is an address there as anywhere a pointer is wanted ([2.5](#25-pointer-types)): with `p: ?*u32`, `p ?? 64` is the address 64 when `p` is none.
 
-`??` binds more loosely than every other operator, and its left side is a postfix expression: a name, a call, an index, a range, a member, or anything in parentheses. So `xs[i] ?? 0 + 1` is `xs[i] ?? (0 + 1)`, and an operator on the left needs parentheses: `(xs[i] ?? 0) == 0`. So does a prefix operator or a cast on the left: `&cells[i] ?? &spare[0]` is a syntax error, and `(&cells[i]) ?? &spare[0]` is the address of the element, or of `spare[0]` where `i` is out of range. It does not chain: `a ?? b ?? c` is a syntax error. To try one value after another, group to the right: in `a ?? (b ?? c)`, `b ?? c` is the fallback of `a`. Grouped to the left, `(a ?? b) ?? c` has nothing left to resolve, as `a ?? b` is not an optional.
+`??` binds more loosely than every other operator, and its left side is a postfix expression: a name, a call, an index, a range, a member, or anything in parentheses. So `xs[i] ?? 0 + 1` is `xs[i] ?? (0 + 1)`, and an operator on the left needs parentheses: `(xs[i] ?? 0) == 0`. So does a prefix operator or a cast on the left: `&cells[i] ?? &spare[0]` is a syntax error, and `(&cells[i]) ?? &spare[0]` is the address of the element, or of `spare[0]` where `i` is out of range. It does not chain: `a ?? b ?? c` is a syntax error. To try one value after another, group to the right: in `a ?? (b ?? c)`, `b ?? c` is the fallback of `a`. Grouped to the left, `(a ?? b) ?? c` has nothing left to resolve, as `a ?? b` is not an optional: it is `a ?? b` where that is a pointer or a slice, and an error where it is an element of another type.
 
 <!-- spec:begin compile -->
 
@@ -9072,7 +9234,7 @@ test "if let unwraps an optional pointer" {
 
 <!-- spec:end -->
 
-`if let` takes an expression that gives an optional (`?*T`, `?[]T`) or an index or range that would give one. On a many-pointer, which has no length, there is nothing to check, and `if let` and `??` are errors (see [Element Addresses and Writes](#element-addresses-and-writes)).
+`if let` takes an expression that gives an optional (`?*T`, `?[]T`), an index, or any plain pointer or slice, which always has a value and is taken with no test ([Optional Types](#optional-types)): an index, an element's address and a range are taken whether they are proven or not ([4.7](#47-bounds-checked-indexing)). An index into a many-pointer, which has no length, is never checked, so `if let` and `??` on one, or on its element's address, are errors (see [Element Addresses and Writes](#element-addresses-and-writes)).
 
 <!-- spec:begin compile -->
 
@@ -9283,7 +9445,7 @@ a binding takes no &: write 'if let p = &s[i]', then 'p.*' reads or writes what 
 
 <!-- spec:end -->
 
-With a proven index, `&items[i]` is a plain `*T`. The slice indexed can be computed, by a call or a `??`: `&pick(s)[0]` evaluates `pick(s)` once, then the index. A many-pointer (`[*]T`) has no length, so indexing it is never checked; casting to one is the explicit way to opt out. `if let` and `??` have nothing to check on its index, and are errors there (`if let has nothing to check here: [*]i32 has no length, so its index is never checked — index it directly`), unless its elements are optionals themselves. On a many-pointer `&p[i]` is a plain `*T` too, the address `i` elements on, also where a pointer is expected. A many-pointer to rows (`[*][M]T`) steps a row at a time, its rows laid out in place one after another ([Nesting](#nesting)), so there `&p[i]` is a `*[M]T`, the address `i * sizeof([M]T)` bytes on, and never a `**[M]T`:
+With a proven index, `&items[i]` is a plain `*T`. The slice indexed can be computed, by a call or a `??`: `&pick(s)[0]` evaluates `pick(s)` once, then the index. A many-pointer (`[*]T`) has no length, so indexing it is never checked; casting to one is the explicit way to opt out. `if let` and `??` have nothing to check on its index, and are errors there, and on `&p[i]` (`if let has nothing to check here: [*]i32 has no length, so its index is never checked — index it directly`), unless its elements are optionals themselves. On a many-pointer `&p[i]` is a plain `*T` too, the address `i` elements on, also where a pointer is expected. A many-pointer to rows (`[*][M]T`) steps a row at a time, its rows laid out in place one after another ([Nesting](#nesting)), so there `&p[i]` is a `*[M]T`, the address `i * sizeof([M]T)` bytes on, and never a `**[M]T`:
 
 <!-- spec:begin compile -->
 

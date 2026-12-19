@@ -97,6 +97,7 @@ export interface CodegenContext {
   // Indexes that aren't known to be in range, read as an optional (see
   // TypeCheckResult.unproven): checked, none when out of range.
   unproven: Set<AST.IndexExpr>
+  proven: Set<AST.IndexExpr>
   // Places in memory that stand for their address (see
   // TypeCheckResult.addressed).
   addressed: Set<AST.Expr>
@@ -173,6 +174,7 @@ function createContext(checkResult: TypeCheckResult, literalRefs: Map<number, { 
     fieldOrder: checkResult.fieldOrder,
     funcNames: checkResult.funcNames,
     unproven: checkResult.unproven,
+    proven: checkResult.proven,
     addressed: checkResult.addressed,
     cells: checkResult.cells,
     fills: checkResult.fills,
@@ -1716,6 +1718,11 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   if ((op === '==' || op === '!=') && (noneLeft || isNoneLiteral(expr.right))) {
     const type = valueType(noneLeft ? expr.right : expr.left, ctx)
     if (!type) throw new Error(`Missing type for a comparison with none at offset ${expr.span.start}`)
+    if (!RT.isOptional(type)) {
+      const value = discardedExprToWat(noneLeft ? expr.right : expr.left, ctx)
+      const answer = `(i32.const ${op === '!=' ? 1 : 0})`
+      return isDroppable(noneLeft ? right : left) ? answer : `${value}\n${answer}`
+    }
     const present = presentToWat(type, noneLeft ? right : left)
     return op === '!=' ? present : `(i32.eqz ${present})`
   }
@@ -3520,14 +3527,14 @@ function holdsOptionals(expr: AST.IndexExpr, ctx: CodegenContext): boolean {
   return element !== null && RT.isOptional(unwrap(element))
 }
 
-// A register array is indexed only at a proven position. As with a
-// proven slice range, there is no bounds check to fail at run time.
+// Whether what `if let` or `??` is given always has a value: it is no
+// optional, and is not an index still to be checked. A plain pointer or slice
+// and an element at a proven index are so.
 function alwaysPresent(expr: AST.Expr, ctx: CodegenContext): boolean {
   const type = lookupExprType(expr, ctx)
   if (!type || RT.isOptional(type)) return false
-  if (expr.kind !== 'IndexExpr') return type.kind === 'slice'
-  const object = lookupExprType(expr.object, ctx)
-  return object?.kind === 'array' && RT.isValueArray(object)
+  const e = ungroup(expr)
+  return e.kind !== 'IndexExpr' || ctx.proven.has(e)
 }
 
 function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
@@ -3538,13 +3545,14 @@ function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
   const resultTypes = typeToWasm(elemType)
   const resultStr = `(result ${resultTypes.join(' ')})`
 
-  // A range proven in bounds is a plain slice: the fallback is never used.
+  // With nothing to check, the fallback is never used.
   const leftType = lookupExprType(expr.expr, ctx)
   if (alwaysPresent(expr.expr, ctx)) return exprToWat(expr.expr, ctx)
 
   // Check if this is a bounds-checked index expression
-  if (expr.expr.kind === 'IndexExpr' && !holdsOptionals(expr.expr, ctx)) {
-    return coalesceIndexToWat(expr.expr, elemType, fallbackVal, resultStr, scratchId(expr.span.start), ctx)
+  const index = ungroup(expr.expr)
+  if (index.kind === 'IndexExpr' && !holdsOptionals(index, ctx)) {
+    return coalesceIndexToWat(index, elemType, fallbackVal, resultStr, scratchId(expr.span.start), ctx)
   }
 
   // A range tested where it is read is the range where it has a value, as
@@ -3640,7 +3648,7 @@ function coalesceIndexToWat(indexExpr: AST.IndexExpr, elemType: ResolvedType, fa
 // variant pattern.
 interface Arm {
   setup: string
-  test: string
+  test: string | null // none for a branch always taken where it is come to
   body: string
 }
 
@@ -3676,12 +3684,12 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
 
   const condType = lookupExprType(arm.condition, ctx)
   if (alwaysPresent(arm.condition, ctx)) {
-    return { setup: '', test: '(i32.const 1)', body: `${makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
+    return { setup: '', test: null, body: `${makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
   }
 
   // Index expression: bounds check
-  if (arm.condition.kind === 'IndexExpr' && !holdsOptionals(arm.condition, ctx)) {
-    const indexExpr = arm.condition
+  const indexExpr = ungroup(arm.condition)
+  if (indexExpr.kind === 'IndexExpr' && !holdsOptionals(indexExpr, ctx)) {
     const uid = scratchId(arm.span.start)
     const idxLocal = `__iflet_idx_${uid}`
     const ptrLocal = `__iflet_ptr_${uid}`
@@ -3791,8 +3799,12 @@ function ifExprToWat(expr: AST.IfExpr, ctx: CodegenContext): string {
     count -= 1
   }
   for (let i = count - 1; i >= 0; i--) elifs.unshift(ifArm(expr.elifs[i], ctx, hasResult))
+  const arms = [first, ...elifs]
+  // A branch always taken is the else of those before it
+  const always = arms.findIndex((arm) => arm.test === null)
+  if (always >= 0) otherwise = arms.splice(always)[0].body
   return testChain(
-    [first, ...elifs].map((arm): ChainTest => [arm.test, arm.body, arm.setup]),
+    arms.map((arm): ChainTest => [arm.test as string, arm.body, arm.setup]),
     otherwise,
     resultStr,
     (test, then, rest, setup) => `${setup ? `${setup}\n` : ''}(if ${resultStr} ${test} (then ${then})${rest ? ` (else ${rest})` : ''})`,
@@ -5763,7 +5775,7 @@ function collectLocals(
     ctx.bindings ??= new Map()
     ctx.bindings.set(arm, claimLocals(ctx, arm.pattern.name, elemType, locals, true, 'if let '))
     const uid = scratchId(arm.span.start)
-    if (arm.condition.kind === 'IndexExpr') {
+    if (ungroup(arm.condition).kind === 'IndexExpr') {
       // Temporary locals for bounds checking
       locals.push({ name: `__iflet_idx_${uid}`, type: 'i32' })
       ctx.locals.set(`__iflet_idx_${uid}`, [`__iflet_idx_${uid}`])
@@ -5810,12 +5822,12 @@ function collectLocals(
     }
     if (expr.kind === 'CoalesceExpr') {
       const uid = scratchId(expr.span.start)
-      if (expr.expr.kind === 'IndexExpr') {
+      if (ungroup(expr.expr).kind === 'IndexExpr') {
         locals.push({ name: `__coal_idx_${uid}`, type: 'i32' })
       }
       locals.push({ name: `__coal_ptr_${uid}`, type: 'i32' })
       locals.push({ name: `__coal_len_${uid}`, type: 'i32' })
-      if (expr.expr.kind === 'IndexExpr') {
+      if (ungroup(expr.expr).kind === 'IndexExpr') {
         ctx.locals.set(`__coal_idx_${uid}`, [`__coal_idx_${uid}`])
       }
       ctx.locals.set(`__coal_ptr_${uid}`, [`__coal_ptr_${uid}`])

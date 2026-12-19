@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- A comparison with a value that has a range narrows a variable, as one with a constant does: with `n: u32#11` a global, a field in memory, a parameter or a call's result, `i` is a `u32#10` after `assert i < n`, whatever is assigned to `n` later. The other side is bounded too where it is a variable (#641).
+- The right side of `&&` is narrowed by its left side, and that of `||` by its left side being false: `i < 10 && xs[i] == 1` needs no check, and `count <= 10 && i < count` makes `i` a `u32#10` (#641).
+- The sum or the product of two ranged values has a range where it can't wrap: `row * 8 + k` with `row: u32#5` and `k: u32#6` is a `u32#38` (#641).
+- An index or a value refused after a comparison of a field in memory or a global says that these aren't narrowed, and to copy it to a local first (#641).
+- Each part of a struct, tuple or fixed array in a variable is a variable to ranges: `assert c.at < 12` narrows `c.at`, and after `let t = (x & 7, n)` `t.0` is a `u32#8` up to its first assignment and takes any `u32`, where `t.0 = n` was refused. A written or named type keeps its ranges. **Breaking:** once such a part is assigned it is a plain `u32`, as a variable is, also where what is assigned is in the range. That reaches an element of an array (`v[0] = y & 7`, then `xs[v[0]]`), a ring's index in a struct (`c.head = (c.head + 1) & 7`), a nested function that reads a part assigned anywhere, and a store through a pointer to the ranged type (`rc.* = t` with `rc: *mut (u32#8, u32)`). Write the type (`let t: (u32#8, u32) = …`) to keep the range; the error says so. A tuple or array value whose parts are ranged is given where the plain ones are wanted, and so is a const pointer to one (`*[2]u32#8` for a `*[2]u32`) (#641).
+- `if let`, `elif let`, `??` and `== none` take any pointer or slice, optional or not, and test only one that can be none: knowing more of an index, so that `&xs[i]` is a `*T` and not a `?*T`, never makes a program wrong. An index that is proven isn't tested either: `xs[i % 10] ?? 0` is `xs[i % 10]` (#641).
+- A compound assignment reads its left side with the range it has there: with `i: u32#10` and `j: u32#2`, `i += j` is accepted after `assert i < 5`, as `i = i + j` was (#641).
+- **Breaking:** a type argument inferred from a tuple or array is without the ranges of its parts, as one inferred from a number was: `id((x & 7, n)).0` is a `u32`. Write the type argument, or index with `& 7` after the call (#641).
+
 ## 0.8.1
 
 0.8.1 adds wasm's labelled blocks and branches (`do`, `break name`, `continue name`), inline functions and `--check-host`, and makes the idiomatic forms compile to no more bytes than the loops they stand for. [The 0.8.1 devlog post](https://encantis.revision.site/devlog/0.8.1.md) lists the changes, with a breaking changes list to migrate by.

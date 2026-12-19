@@ -3742,7 +3742,7 @@ describe('arguments by place and by name', () => {
         let p = Pt(1, 2)
         p(3, 4)
       }
-    `)).toEqual(['cannot call non-function type: Pt', 'cannot call non-function type: (q: i32, r: i32)'])
+    `)).toEqual(['cannot call non-function type: Pt', 'cannot call non-function type: Pt'])
   })
 })
 
