@@ -283,6 +283,10 @@ describe('an address is known in static storage alone', () => {
     expect(errs('data a = "a"\nfunc f(p: *[a as u32]u8) { }')).toEqual(['array length must be a compile-time constant'])
   })
 
+  test('none cast to an optional is constant, a slice too', () => {
+    expect(globals('global p = none as ?*u32\nglobal s = none as ?[]u8')).toEqual(['p i32 0', 's_ptr i32 0', 's_len i32 0'])
+  })
+
   test('a place that is not there is one error', () => {
     expect(errs('data a = "a"\nglobal g = a[1]')).toEqual(['index 1 out of bounds for *[1]u8'])
     expect(errs('data a = "a"\nglobal g = (&a[9]) as u32\ndata d = [a[9], 1]')).toEqual(Array(2).fill('index 9 out of bounds for *[1]u8'))

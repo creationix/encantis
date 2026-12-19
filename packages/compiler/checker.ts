@@ -4728,8 +4728,10 @@ class CheckContext {
     if (inner && !this.isConstantInitializer(inner)) return false
     // A refused value has its error
     if (!inner && this.refusedValue(expr)) return true
-    // none is constants: 0s
-    if (isNoneLiteral(expr)) return true
+    // none is constants, 0s, also cast to an optional
+    let bare = expr
+    while (bare.kind === 'CastExpr') bare = ungrouped(bare.expr)
+    if (isNoneLiteral(bare)) return true
     const value = this.storedValue(expr)
     if (value) {
       this.constants.set(expr, value)
