@@ -22,11 +22,12 @@ export type OptimizeMode = 'optimize' | 'release'
 // Why a module was not optimized, in a sentence for the command line.
 export class OptimizeError extends Error {}
 
-// The module the compiler's WAT is, as wabt reads it: with SIMD, multi-value
-// and bulk memory, on top of what it reads by default (mutable globals,
-// saturating float-to-int, sign extension, reference types).
+// What wabt reads: SIMD, multi-value and bulk memory, on top of what it reads
+// by default (mutable globals, saturating float-to-int, sign extension,
+// reference types).
 export const WABT_FEATURES = { simd: true, multi_value: true, bulk_memory: true }
 
+// The module the compiler's WAT is, as wabt reads it.
 export async function watToWasm(name: string, wat: string): Promise<Uint8Array> {
   const module = (await wabt()).parseWat(name, wat, WABT_FEATURES)
   try {

@@ -44,8 +44,16 @@ export interface Mapped {
 }
 
 // The module of a build with a source map for the file `output`, whose map
-// is the file beside it named `output` and `.map`.
+// is the file beside it named `output` and `.map`; or a SourceMapError.
 export async function withSourceMap(build: Build, output: string): Promise<Mapped> {
+  try {
+    return await mapped(build, output)
+  } catch (e) {
+    throw e instanceof SourceMapError ? e : new SourceMapError(e instanceof Error ? e.message : String(e), { cause: e })
+  }
+}
+
+async function mapped(build: Build, output: string): Promise<Mapped> {
   const { functions, imports, partial } = programFunctions(build)
   const flat = await flatText(build.unoptimized, functions)
   const made = build.plan ? await optimizedCode(build, functions, imports.length, flat) : { order: functions, places: functions.map((f) => f.places) }
@@ -166,11 +174,14 @@ const TYPED = new Set([0x02, 0x03, 0x04, 0x11])
 // instruction. Only the numbers of types may differ, which binaryen gives in
 // another order to a module it reads as text.
 function sameCode(a: Uint8Array, inA: FunctionCode[], b: Uint8Array, inB: FunctionCode[]): boolean {
+  const sameBytes = (from: number, to: number, fromB: number, toB: number) => Buffer.compare(a.subarray(from, to), b.subarray(fromB, toB)) === 0
   const same = (p: FunctionCode['instructions'][number], q: typeof p) =>
-    p.opcode === q.opcode && (TYPED.has(p.opcode) || Buffer.compare(a.subarray(p.at, p.end), b.subarray(q.at, q.end)) === 0)
+    p.opcode === q.opcode && (TYPED.has(p.opcode) || sameBytes(p.at, p.end, q.at, q.end))
   return inA.length === inB.length && inA.every((f, n) => {
     const other = inB[n].instructions
-    return f.instructions.length === other.length && f.instructions.every((i, k) => same(i, other[k]))
+    // (what is before the first instruction is the locals)
+    const locals = sameBytes(f.start, f.instructions[0].at, inB[n].start, other[0].at)
+    return locals && f.instructions.length === other.length && f.instructions.every((i, k) => same(i, other[k]))
   })
 }
 
