@@ -1393,7 +1393,10 @@ const layouts = new WeakMap<RT.TupleRT, RT.StructLayout | null>()
 
 function layoutOf(u: RT.TupleRT): RT.StructLayout | null {
   let layout = layouts.get(u)
-  if (layout === undefined) layouts.set(u, (layout = RT.structLayout(u)))
+  if (layout === undefined) {
+    layout = RT.structLayout(u)
+    layouts.set(u, layout)
+  }
   return layout
 }
 
