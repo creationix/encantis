@@ -579,7 +579,9 @@ describe('a function of the repository with a number for a constant', () => {
   const root = join(import.meta.dir, '../..')
   // The sources that compile by themselves
   function sources(): { at: string; source: string }[] {
-    const read = (glob: string) => [...new Bun.Glob(glob).scanSync(root)].sort().map((file) => ({ file, text: readFileSync(join(root, file), 'utf8') }))
+    // (a Windows checkout has its own line ends and separators)
+    const read = (glob: string) => [...new Bun.Glob(glob).scanSync(root)].map((file) => file.replaceAll('\\', '/')).sort()
+      .map((file) => ({ file, text: readFileSync(join(root, file), 'utf8').replaceAll('\r\n', '\n') }))
     const written = [...read('spec/*.md'), ...read('docs/encantis.md')].flatMap(({ file, text }) =>
       [...text.matchAll(/^```ents\n([\s\S]*?)^```/gm)].map((m) => ({ at: `${file}:${text.slice(0, m.index).split('\n').length}`, source: m[1] })))
     const files = [...read('lib/*.ents'), ...read('examples/**/*.ents')].map(({ file, text }) => ({ at: file, source: text }))
