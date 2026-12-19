@@ -107,6 +107,27 @@ data constants: *[80]u64 = [  // read-only, initialized with values
 - Pass to `func(p: *[N]u8)` → stays the pointer
 - Index with `state[i]` → loads the element at its offset
 
+## Scratch memory: free it in two lines, and test with the checks on
+
+Memory a function needs for its own call comes from the bump stack of [`lib/stack.ents`](../lib/README.md#stackents). Free it with these two lines, first in the function, so that every `return` frees it:
+
+```encantis
+let scope = mark()
+defer reset(scope)
+```
+
+What must outlive the scope is allocated before `mark()`. Never return a slice or pointer into the scope: freed memory keeps its contents until it's allocated again, so the mistake often passes a test. Start each test of code that uses the stack with
+
+```encantis
+let start = checks_on()
+defer all_freed(start)
+```
+
+- `checks_on()` makes freed memory, and memory never written, read as junk: lengths, indexes and addresses far out of range, floats NaN. Without it a test can pass by reading freed memory, or by taking `alloc`'s bytes for zeros (`zeroed` gives zeros).
+- `all_freed(start)` fails the test when something it called left a scope open.
+- They can't catch a path no test runs, a read of memory that was freed and allocated again, a write to freed memory, or a read whose junk no `assert` notices. So assert on the values, not only that the call returns.
+- A release build has none of it ([13.4](encantis.md#134-stack-a-bump-allocator)).
+
 ## Grids: an array of arrays, with one guard
 
 Don't port a flat array with shifted indexes and an `assert` before each read. These two modules do the same: `mesh_side` pushes a vertex for each block that has air on one side of it, the left, below or behind.

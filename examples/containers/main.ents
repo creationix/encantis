@@ -103,7 +103,15 @@ export func first_in_reading_order(n: u32) -> u32 {
   return (first.y * columns + first.x) as u32
 }
 
+// With lib/stack's checks on, what a function frees is filled with junk, and
+// the test fails if one leaves its scope open.
 test "the containers, for this module's cell" {
+  import "../../lib/stack" (
+    "checks_on" func checks_on() -> u32
+    "all_freed" func all_freed(start: u32)
+  )
+  let start = checks_on()
+  defer all_freed(start)
   assert visited(100) == 15
   assert visited(2) == 2
   assert busiest(15) == 1
