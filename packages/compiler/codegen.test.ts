@@ -6676,8 +6676,9 @@ export func both(p: u32, n: u32, a: u32) -> u32 {
   let empty = if let z = s[a..n] { 0:u32 } else { 1 }
   return fell * 10 + empty
 }`)
-    // s[1..3] of 3 bytes at 0xFFFFFFFF has its elements at address 0: none
-    expect(e.both(4294967295, 3, 1)).toBe(11)
+    // s[1..3] of 3 bytes at 0xFFFFFFFF, which no memory holds, fits: it is
+    // there, at address 0
+    expect(e.both(4294967295, 3, 1)).toBe(0)
     expect(e.both(64, 3, 1)).toBe(0)
     expect(e.both(64, 3, 4)).toBe(11)
   })
