@@ -5597,6 +5597,65 @@ A unary operator keeps its operand's base numeric type, and a shift or rotation 
 
 **3. A destination receives the computed value and can widen it within its kind** ([2.10](#implicit-widening)). A destination never changes how a concrete value is computed. A literal reaching it follows rule 1. The compiler follows the value through branch tails, parentheses, tuple fields and register-array indices to the elements and operator operands that produce it. A comparison's operands and a shift count have their own types. The compiler may emit a constant expression as one instruction. A single possible value does not make a read or call disappear or qualify an expression as a constant initializer. A tuple's other parts still run in order. A fixed `.len` still evaluates its receiver. An addressed literal takes its layout from the pointer, slice or optional it meets, even inside a composite or through a projection. With `p: *i64`, both `p == &1` and `&1 == p` lay out an `i64`. With `def n = 5`, `&n` is `&5`. Without one its contents take their default types.
 
+**A literal is the same literal wherever it is written**: directly, at the end of a branch, as an element or a field of another literal, or in a generic's argument. The compiler asks what a value may still become of the expressions that produce it, so the members of a set agree alike in each of these places, and an addressed literal that has agreed with the others of its set can still meet, with them, the type the whole set does. It is laid out once, for the type it has in the end, from its values as they are written: a `0.1` in a cell that first met `f32` cells is not rounded where the whole set is of `f64`s. (The elements of one array literal agree before anything else: the `0.1` of `[0.1, 0.0:f32]` is an `f32`, wherever the array is given.) What is a value already, a variable or a call's result, keeps its type in all of them.
+
+The memory of an addressed literal is made by the literal, so a value stored in it widens as an element of an array does: with `x: u8`, `[&[x], &[3:i64]]` is a `[2]*[1]i64` that stores `x` as an `i64`, as `let t: *[1]i64 = &[x]` does. Memory that exists already is never widened: with `q: *[1]u8`, `[q, &[y]]` with a `y: i64` is an error, since `q` points to a `u8`.
+
+<!-- spec:begin compile -->
+
+```ents
+func first(comptime T: type, p: (T, T)) -> T => p.0
+
+func rows(p: bool) -> i64 {
+  let x = if p { [&[1], &[2, 3]] } else { [&[4, 5, 6], &[7:i64]] }     // a [2][]i64
+  return x[0][0] ?? 0
+}
+func nested() -> i64 {
+  let y = [[&[1], &[2, 3]], [&[4, 5, 6], &[7:i64]]]                    // a [2][2][]i64
+  return y[1][0][2] ?? 0
+}
+func twice() -> i64 {
+  let z = [[&(1:u8), &2], [&(3:i64), &4]]      // *u8s in the first row, until the rows agree on *i64
+  return z[0][1].*
+}
+func cell(p: bool) -> i64 => first(if p { (&1, &(2:i64)) } else { (&3, &(4:i64)) }).*
+
+test "a literal agrees alike wherever it is written" {
+  assert rows(true) == 1 && rows(false) == 4
+  assert nested() == 6 && twice() == 2
+  assert cell(true) == 1 && cell(false) == 3
+}
+```
+
+```ents
+func stored(x: u8) -> i64 {
+  let t = [&[x], &[3:i64]]                     // the literal's own memory: x is stored as an i64
+  return t[0][0] + t[1][0]
+}
+func exact(p: bool) -> f64 {
+  let t = if p { [&[16777217.0], &[0.0:f32]] } else { [&[0.1], &[0.0:f64]] }
+  return t[0][0]                               // no f32 holds 16777217.0, and the cells are f64s
+}
+
+test "a literal's memory is made for the type its set has" {
+  assert stored(200) == 203
+  assert exact(true) == 16777217.0 && exact(false) == 0.1
+}
+```
+
+```ents
+func existing(q: *[1]u8, y: i64) -> i64 {
+  let t = [q, &[y]]                            // q's memory is there already, and holds a u8
+  return t[0][0]
+}
+```
+
+```errors
+cannot assign i64 to u8
+```
+
+<!-- spec:end -->
+
 <!-- spec:begin compile -->
 
 ```ents
@@ -8402,7 +8461,7 @@ A comparison gives a `bool`. What it compares:
 
 - **Numbers** agree as for [arithmetic](#41-arithmetic-operators). An `i32` and a `u32` need a cast. Two literal operands take their common default.
 - **Bools**, with `==` and `!=` only (`'<' cannot be applied to bool: cast it to an integer first`).
-- **Pointers**, by identity, with a pointer of the same type alone: `==` and `!=` for every pointer, and all six, as unsigned addresses, for two many-pointers (`[*]T`). A mutable pointer compares with a read-only one of its type, as it converts to one, and a plain one with an optional one of its type (`?*[2]u8` with `*[2]u8`, not with `[*]u8`). A pointer is no slice: `p == s` for a `*[2]u8` and a `[]u8` is `'==' cannot be applied to *[2]u8 and []u8: a pointer is no slice: compare p[..] == s`. Anything else compares addresses as numbers, through `as u32`: `p == 8` is `'==' cannot be applied to *u8 and int(8): a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n`, `p < q` for two `*[4]u8`s is `'<' cannot be applied to *[4]u8 and *[4]u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)`, and a `*u8` and a `*u16` are `'==' cannot be applied to *u8 and *u16: pointers of two types compare as numbers, (p as u32) == (q as u32)`. Whether two equal literals share an address is unspecified, so `==` on their addresses is too.
+- **Pointers**, by identity, with a pointer of the same type alone: `==` and `!=` for every pointer, and all six, as unsigned addresses, for two many-pointers (`[*]T`). A mutable pointer compares with a read-only one of its type, as it converts to one, and a plain one with an optional one of its type (`?*[2]u8` with `*[2]u8`, not with `[*]u8`). A pointer is no slice: `p == s` for a `*[2]u8` and a `[]u8` is `'==' cannot be applied to *[2]u8 and []u8: a pointer is no slice: compare p[..] == s`. Anything else compares addresses as numbers, through `as u32`: `p == 8` is `'==' cannot be applied to *u8 and int(8): a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n`, `p < q` for two `*[4]u8`s is `'<' cannot be applied to *[4]u8 and *[4]u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)`, and a `*u8` and a `*u16` are `'==' cannot be applied to *u8 and *u16: pointers of two types compare as numbers, (p as u32) == (q as u32)`. Whether two equal literals share an address is unspecified, so `==` on their addresses is too. An addressed literal compared with a pointer to one value or to an array of a known length is laid out as a `let` of that type would be: `&["ab"]` beside a `*[2]u8` is one. Beside a slice or any other pointer its elements agree with the ones there, and it stays the kind of pointer it is in a `let` with no type: with `p: [*]i64`, `&[1, 2]` in `p < &[1, 2]` is a `*[2]i64`, which is no `[*]i64`.
 - **Slices**, by identity, with `==` and `!=` only: two slices of one type are equal where they have the same address and the same length, whatever their elements hold (`'<' cannot be applied to []u8 and []u8: a slice compares with == and != only`). So two empty slices are equal only at the same address: with `s` the empty `(0, 0)`, `(s[..0] ?? "x") == s` is false, as that range starts at 8 ([4.8](#48-slicerange-syntax)). Comparing contents is a loop, or a library function.
 - **Optionals** (`?*T`, `?[]T`), with `==` and `!=` only: with `none`, which asks whether it is none, and with another of the same type ([Optional Types](#optional-types)).
 
@@ -8452,6 +8511,11 @@ func order(p: *[4]u8, q: *[4]u8) -> bool => p < q
 func mixed(p: *u8, q: *u16) -> bool => p == q
 func same_cell(p: *mut u8, q: *u8) -> bool => p == q        // a mutable one compares with a read-only one
 func at_8(p: *u8) -> bool => p as u32 == 8
+func literal(p: *[2]i64) -> bool => p == &[1, 2]
+func text(p: *[2]u8, q: *[2]u16) -> bool => p == &["ab"] && q == &"abcd"
+func row(s: []i64) -> bool => s == [&[1], &[2, 3]][0]        // a row that is a slice
+func many(p: [*]i64) -> bool => p < &[1, 2]
+func part(s: []i64) -> bool => s == &[1, 2]
 ```
 
 ```errors
@@ -8462,6 +8526,8 @@ operand of '!' must be bool, not u32
 '==' cannot be applied to *u8 and int(8): a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n
 '<' cannot be applied to *[4]u8 and *[4]u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)
 '==' cannot be applied to *u8 and *u16: pointers of two types compare as numbers, (p as u32) == (q as u32)
+'<' cannot be applied to [*]i64 and *[2]i64: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)
+'==' cannot be applied to []i64 and *[2]i64: a pointer is no slice: compare p[..] == s
 ```
 
 <!-- spec:end -->
@@ -8724,7 +8790,7 @@ test "a pattern checks a literal against its variables" {
 
 <!-- spec:end -->
 
-Any other value is already computed, in its own types, and goes from the stack straight into the variables, so each field has to convert to its variable's type with no instruction: a `u8` or a `u32#4` field sets a `u32` variable, while an `i32` field sets neither an `i64` (that takes `i64.extend_i32_s`) nor a `u32`. A named part names a field the value has, and every variable has to exist:
+Any other value is already computed, in its own types, also where it is the value of a branch or a part of a tuple literal (`(a, b) = if p { v } else { (3, 4) }` is as `(a, b) = v`), and goes from the stack straight into the variables, so each field has to convert to its variable's type with no instruction: a `u8` or a `u32#4` field sets a `u32` variable, while an `i32` field sets neither an `i64` (that takes `i64.extend_i32_s`) nor a `u32`. A named part names a field the value has, and every variable has to exist:
 
 <!-- spec:begin compile -->
 
@@ -8746,6 +8812,22 @@ func f(p: Point) {
 cannot assign to 'wide' (i64) from a field of type i32
 field 'z' not found in Point
 cannot assign to 'sum': not defined
+```
+
+```ents
+func pick(p: bool, v: (u8, u8)) -> u32 {
+  let a: u16 = 0
+  let b: u16 = 0
+  let c: i64 = 0
+  (a, b) = if p { v } else { (3, 4) }        // u8s, each set to a u16
+  (c, (a, b)) = (a, (b, a))
+  (c, (a, b)) = if p { (5, v) } else { (6, v) }
+  return a:u32 * 10 + b
+}
+
+test "a value in a branch is taken apart as it is by itself" {
+  assert pick(true, (1, 2)) == 12 && pick(false, (1, 2)) == 12
+}
 ```
 
 ```ents
@@ -12632,7 +12714,7 @@ test "inferred calls" {
 
 #### How type parameters are inferred
 
-1. **The arguments given for a type parameter decide it together.** They agree as in [3.3](#33-variables). A `u8` and a `u32` decide `u32`, while a `u8` and an `i8` require a cast. A fresh literal such as `&[2]` given for `[]T` contributes its element type to agreement. Memory that already exists fixes `T` exactly. With `has(comptime T: eq, xs: []T, x: T)`, `has(bytes, n)` for a `[]u8` and a `u32` `n` is `has(u8, ...)`, and `n` is refused (`argument 2: cannot assign u32 to u8`), while a `[]u64` and a `u8` make `T = u64`. A call's own result is never used: `larger(a, b)` with two `u8`s returned as a `u32` is `larger(u8, a, b)`, widened where it is returned.
+1. **The arguments given for a type parameter decide it together.** They agree as in [3.3](#33-variables). A `u8` and a `u32` decide `u32`, while a `u8` and an `i8` require a cast. A fresh literal such as `&[2]` given for `[]T` contributes its element type to agreement, also inside a tuple or an array, at the end of a branch too: with `p: (T, T)`, `g(if c { (&1, &(2:i64)) } else { (&3, &(4:i64)) })` has `T = *i64`. Memory that already exists fixes `T` exactly. With `has(comptime T: eq, xs: []T, x: T)`, `has(bytes, n)` for a `[]u8` and a `u32` `n` is `has(u8, ...)`, and `n` is refused (`argument 2: cannot assign u32 to u8`), while a `[]u64` and a `u8` make `T = u64`. A call's own result is never used: `larger(a, b)` with two `u8`s returned as a `u32` is `larger(u8, a, b)`, widened where it is returned.
 2. **Deciding is matching shapes.** The parameter's written type is laid over the argument's type: `T` against `u32` gives `T = u32`; `[]T` against `[]u64` gives `T = u64`; `*mut T` against `*mut i64` gives `T = i64`; `(T, U)` against `(i32, f64)` gives both. Matching looks through the conversions an argument gets anyway, and through nothing else:
 
    | Parameter | Argument | Result |
@@ -14487,7 +14569,7 @@ cannot assign (int(1), int(2), int(3)) to []i32
 
 Every implicit conversion, of these and of other types, is listed in [Every Implicit Conversion](#every-implicit-conversion). `*[N]T` to `[]T` is implicit wherever a `[]T` is expected: an argument, an initializer or an assignment, a returned value or an expression body, a branch of an `if`, and a field of a struct or tuple literal. Pointers to arrays of different lengths written as the elements of one array or tuple literal that has no type written are slices of their own lengths, also where such a literal is each branch of an `if` (`if c { [three, four] } else { [four, three] }` is a `[2][]i32`): with `three: *[3]i32` and `four: *[4]i32`, `let both = [three, four]` is a `[2][]i32` (and so is `global both` or `data both` of it), as `["ab", "cde"]` is a `[2][]u8`, `[[three, three], [four, four]]` is a `[2][2][]i32` and `[(three, 1), (four, 2)]` is a `[2]([]i32, i32)`. Fresh addressed rows agree on their element type before they become slices. For example, `[&[1], &[2, 3]]` is a `[2][]i32`, and `[&[1], &[2:i64, 3]]` is a `[2][]i64`. Rows written out with no type have to be of one length: `let rows = [[1, 2], [3, 4, 5]]` is an error (`rows of different lengths: ...`), and `data rows: *[2][]i32 = [[1, 2], [3, 4, 5]]` lays them out as slices of their own lengths. A struct or tuple that is already a value is not converted as a whole, as no struct is (`cannot convert (s: *[3]u8, n: u32) to Holder implicitly: convert its fields`): build the struct from its fields, `Holder(t.s, t.n)`, and each field converts.
 
-An `if` whose branches are themselves pointers of different lengths is no such literal, and with no type given its branches have no one type: `let s = if c { "ab" } else { "abc" }` is `branches have different types: *[2]u8 and *[3]u8`, and so is `[if c { three } else { four }]`. A cast does not help (`"ab" as []u8` is `cannot cast *[2]u8 to []u8`): give the type where the value is used, `let s: []u8 = if c { "ab" } else { "abc" }`, or a function's result, as `label` below.
+An `if` whose branches are themselves pointers of different lengths is no such literal, and with no type given its branches have no one type: `let s = if c { "ab" } else { "abc" }` is `branches have different types: *[2]u8 and *[3]u8`, and so is `[if c { three } else { four }]`. Inside a literal at the end of each branch they are slices, as elsewhere in one: `if c { ("ab", 1) } else { ("abc", 2) }` is a `([]u8, i32)`. A cast does not help (`"ab" as []u8` is `cannot cast *[2]u8 to []u8`): give the type where the value is used, `let s: []u8 = if c { "ab" } else { "abc" }`, or a function's result, as `label` below.
 
 <!-- spec:begin compile -->
 
