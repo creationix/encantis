@@ -41,7 +41,7 @@ Left out, as they need more than bun and node, or too long for CI:
 - Shattered Skies' `kingdoms.test.mjs`, which plays 1,200 large matches and takes over a minute a run, and its tests that use no Encantis.
 - The comparisons at the scale of a release: 280 games of Conquest, and 20,000 cases of Monkey Fist. Raise the counts at the top of the scripts in `diff/` for that.
 
-A pass is not proof that the compiler is right: the corpus finds only what these games use, on the input they are given. No game has a 16-bit store, so a wrong one passes, and `>>` of a negative number is reached only by Monkey Fist's inline tests. The compiler's own tests (`bun test`) are for that.
+A pass is not proof that the compiler is right: the corpus finds only what these games use, on the input they are given. The games' only 16-bit store, in Monkey Fist, passes even when it writes 8 bits or 32, and `>>` of a negative number is reached only by Monkey Fist's inline tests. The compiler's own tests (`bun test`) are for that.
 
 ## Reading the table
 
