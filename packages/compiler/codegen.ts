@@ -1060,6 +1060,18 @@ function testChain(
 // changes it.
 const isSimple = (wat: string) => /^\((local\.get \$[\w-]+|i32\.const -?\d+)\)$/.test(wat)
 
+// Whether an address used `uses` times is written out at each: a local's read
+// is, and a constant that takes no more bytes so than in a local, which is
+// declared, set by a tee and read in 2 bytes each. One of 64 and up takes more
+// than 2 itself.
+function isRepeated(ptr: string, uses: number): boolean {
+  const constant = i32Constant(ptr)
+  if (constant === null) return isSimple(ptr)
+  let bytes = 2
+  for (let n = constant; n < -64 || n > 63; n >>= 7) bytes++
+  return (uses - 1) * (bytes - 2) <= 4
+}
+
 // Whether an expression can be evaluated again for the same value and nothing
 // else: it makes no calls, sets and stores nothing, and has no control flow.
 const EFFECTS = /\((?:call|call_indirect|local\.set|local\.tee|global\.set|memory\.\w+|block|loop|if|br|br_if|br_table|return|unreachable|[if](?:32|64)\.store(?:8|16|32)?)\b/
@@ -1171,7 +1183,7 @@ function loadFromMemory(type: ResolvedType, ptr: string, ctx: CodegenContext, of
   if (parts.length === 0) return unusedAddress(ptr)
   let first = ptr
   let rest = ptr
-  if (parts.length > 1 && !isSimple(ptr)) {
+  if (parts.length > 1 && !isRepeated(ptr, parts.length)) {
     const tmp = scratchLocal(ctx, 'i32')
     first = `(local.tee ${tmp} ${ptr})`
     rest = `(local.get ${tmp})`
@@ -1242,7 +1254,7 @@ function storeToMemory(type: ResolvedType, ptr: string, value: string, ctx: Code
   // traps as any field's does, where an add before the call would wrap.
   if (nw > 0 && !values && base === 0) return `(call ${wideHelperName(nw, 'store')} ${ptr} ${value})`
 
-  const repeat = (isSimple(ptr) ||
+  const repeat = (isRepeated(ptr, parts.length) ||
     ((nw > 0 || u.kind === 'slice') && isRepeatable(ptr) && !loadsMemory(ptr) && !(readsGlobal(ptr) && !isRepeatable(value)))) &&
     !setsLocalOf(value, ptr)
   let first = ptr
@@ -1283,11 +1295,11 @@ function storeToMemory(type: ResolvedType, ptr: string, value: string, ctx: Code
 
 // === Enums in memory ===
 
-// An address that is used several times: a local's read or a constant as
-// it is, anything else evaluated once, into a scratch local at its first use
+// An address that is used `uses` times: one that is repeated as it is,
+// anything else evaluated once, into a scratch local at its first use
 // (the first one evaluated, where the uses are written in the order they run).
-function addressOnce(ptr: string, ctx: CodegenContext): () => string {
-  if (isSimple(ptr)) return () => ptr
+function addressOnce(ptr: string, uses: number, ctx: CodegenContext): () => string {
+  if (isRepeated(ptr, uses)) return () => ptr
   const tmp = scratchLocal(ctx, 'i32')
   let used = false
   return () => {
@@ -1297,11 +1309,22 @@ function addressOnce(ptr: string, ctx: CodegenContext): () => string {
   }
 }
 
+// How many times the code that reads or writes a value holding an enum names
+// its address: at each enum's tag, and at each scalar of every variant
+function addressUses(type: ResolvedType): number {
+  const u = unwrap(type)
+  const all = (fields: ResolvedField[]) => fields.reduce((n, f) => n + addressUses(f.type), 0)
+  if (u.kind === 'enum') return 1 + u.variants.reduce((n, v) => n + all(v.fields ?? []), 0)
+  if (u.kind === 'tuple') return all(u.fields)
+  if (u.kind === 'array' && RT.isValueArray(u)) return (u.sizes?.[0] as number) * addressUses(u.element)
+  return RT.memoryParts(u)?.length ?? 0
+}
+
 // Reads a value that holds an enum, at any depth, from memory (reference
 // 2.9): part by part, in field order, an enum part by its tag and then the
 // fields of the variant the tag names. The address is evaluated once.
 function loadHolding(type: ResolvedType, ptr: string, ctx: CodegenContext, offset = 0): string {
-  return loadAt(type, addressOnce(ptr, ctx), offset, ctx)
+  return loadAt(type, addressOnce(ptr, addressUses(type), ctx), offset, ctx)
 }
 
 function loadAt(type: ResolvedType, addr: () => string, offset: number, ctx: CodegenContext): string {
@@ -1379,7 +1402,7 @@ function storeHolding(type: ResolvedType, ptr: string, value: string, valueExpr:
   const [setup, regs] = registersHeld(value, typeToWasm(type), ctx)
   let pre = ''
   let base = ptr
-  if (!isSimple(ptr) || setsLocalOf(value, ptr)) {
+  if (!isRepeated(ptr, addressUses(type)) || setsLocalOf(value, ptr)) {
     const tmp = scratchLocal(ctx, 'i32')
     pre = `(local.set ${tmp} ${ptr})`
     base = `(local.get ${tmp})`
@@ -1507,7 +1530,7 @@ function fixedParts(type: ResolvedType, expr: AST.Expr, offset: number, ctx: Cod
 // another, or, where a part after the first reads or writes memory, all of
 // them on the stack, each above its address, before the stores run.
 function storeParts(parts: StoredPart[], ptr: string, ctx: CodegenContext): string {
-  const repeat = isSimple(ptr) && !parts.some((p) => setsLocalOf(p.value, ptr))
+  const repeat = isRepeated(ptr, parts.length) && !parts.some((p) => setsLocalOf(p.value, ptr))
   let first = ptr
   let rest = ptr
   if (!repeat) {
@@ -1677,9 +1700,14 @@ function elementsToBytes(count: string, type: ResolvedType): string {
   const size = element ? byteSize(element) : null
   if (size === null) throw new Error(`a many-pointer of elements of no known size is moved: ${RT.typeToString(type)}`)
   if (size === 1) return count
-  const constant = /^\(i32\.const (-?\d+)\)$/.exec(count)
-  if (constant) return `(i32.const ${Math.imul(Number(constant[1]), size)})`
+  const constant = i32Constant(count)
+  if (constant !== null) return `(i32.const ${Math.imul(constant, size)})`
   return `(i32.mul ${count} (i32.const ${size}))`
+}
+
+function i32Constant(wat: string): number | null {
+  const constant = /^\(i32\.const (-?\d+)\)$/.exec(wat)
+  return constant && Number(constant[1]) | 0
 }
 
 // A shift or rotate count can be any integer type; wasm wants it in the
@@ -1986,6 +2014,27 @@ function useTwice(wat: string, widened: string, scratch: string, between: string
   return [`(local.tee $${scratch} ${widened})`, `(local.get $${scratch})`]
 }
 
+// min or max of an integer and 0 or 1, where an instruction says it in fewer
+// bytes than a select on a comparison does; null where none does. An unsigned
+// x is below 1 only where it is 0, so x itself is the test, and min(x, 1) is
+// whether x is not 0. A signed x is below 0 where its sign bit is set: spread
+// over every bit, it keeps x in min(x, 0) or makes it 0. max(x, 0) keeps its
+// select, which binaryen drops where it knows that x is not negative, as it
+// does not drop arithmetic that would be shorter otherwise.
+function boundedByBit(name: 'min' | 'max', type: ResolvedType, a: { raw: string; wat: string }, b: { raw: string; wat: string }, scratch: (i: number) => string): string | null {
+  const signed = isSigned(type)
+  if (signed && name === 'max') return null
+  const wt = typeToWasmSingle(type)
+  const bound = `(${wt}.const ${signed ? 0 : 1})`
+  const at = b.wat === bound ? 0 : a.wat === bound ? 1 : null
+  if (at === null) return null
+  const { raw, wat } = at === 0 ? a : b
+  if (!signed && name === 'min') return wt === 'i32' ? `(i32.eqz (i32.eqz ${wat}))` : `(i64.extend_i32_u (i32.eqz (i64.eqz ${wat})))`
+  const [x, again] = useTwice(raw, wat, scratch(at), '')
+  if (signed) return `(${wt}.and ${x} (${wt}.shr_s ${again} (${wt}.const ${wt === 'i64' ? 63 : 31})))`
+  return wt === 'i32' ? `(select ${x} ${bound} ${again})` : `(select ${bound} ${x} (i64.eqz ${again}))`
+}
+
 // Handle builtin functions
 // Returns null if not a builtin
 function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): string | null {
@@ -2026,6 +2075,8 @@ function builtinToWat(name: string, expr: AST.CallExpr, ctx: CodegenContext): st
       const sign = isSigned(type) ? 's' : 'u'
       const nWide = wideIntParts(type)
       if (nWide > 1) return wideCall(nWide, `${name as 'min' | 'max'}_u`, a.wat, b.wat)
+      const shorter = boundedByBit(name, type, a, b, (i) => builtinScratchLocal(name, i, expr))
+      if (shorter) return shorter
       // select takes both values and the comparison takes them again: a b (a < b).
       // b runs between the two uses of a; nothing runs between the two of b.
       const [a1, a2] = useTwice(a.raw, a.wat, builtinScratchLocal(name, 0, expr), b.wat)
@@ -2741,7 +2792,7 @@ function elementAddress(expr: AST.IndexExpr, ctx: CodegenContext): string {
   const index = exprToWat(expr.index, ctx)
   // For slice objects, extract just the pointer (first component)
   if (objType?.kind === 'slice') base = slicePointer(base)
-  return indexOffset(expr.object, base, index, ctx).offset
+  return indexedAddress(expr.object, base, index, ctx)
 }
 
 // Where an expression's value lies in memory, when it names a place there: an
@@ -2994,11 +3045,10 @@ function viewToWat(object: AST.Expr, view: ResolvedType | undefined, ctx: Codege
   return `(block (result i32 i32) ${full} (local.set ${len}) ${count})`
 }
 
-function indexOffset(object: AST.Expr, base: string, index: string, ctx: CodegenContext): { offset: string; elemSize: number } {
+// The address of the element of `object` at `index`
+function indexedAddress(object: AST.Expr, base: string, index: string, ctx: CodegenContext): string {
   const held = lookupExprType(object, ctx)
-  const elemSize = (held && strideOf(held)) ?? 1
-  const offset = elementAt(WAT, base, index, elemSize)
-  return { offset, elemSize }
+  return elementAt(WAT, base, index, (held && strideOf(held)) ?? 1)
 }
 
 function indexToWat(expr: AST.IndexExpr, ctx: CodegenContext): string {
@@ -3057,7 +3107,7 @@ function checkedIndexToWat(expr: AST.IndexExpr, type: ResolvedType, ctx: Codegen
   }
   const index = keep(exprToWat(expr.index, ctx))
   const results = typeToWasm(type).join(' ')
-  const { offset } = indexOffset(expr.object, base, index, ctx)
+  const offset = indexedAddress(expr.object, base, index, ctx)
   // The element as it lies there, made the optional the index reads
   const pointee = u.kind === 'pointer' ? unwrap(u.pointee) : null
   const element = u.kind === 'slice' ? u.element : pointee?.kind === 'array' ? pointee.element : type
@@ -3417,7 +3467,7 @@ function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Co
     len = `(i32.const ${(unwrap(u.pointee) as RT.ArrayRT).sizes?.[0]})`
   } else if (u.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && (unwrap(u.pointee) as RT.ArrayRT).sizes === null) {
     // A many-pointer's element: its address, unchecked.
-    return indexOffset(target.object, base, exprToWat(target.index, ctx), ctx).offset
+    return indexedAddress(target.object, base, exprToWat(target.index, ctx), ctx)
   } else {
     return null
   }
@@ -3425,7 +3475,7 @@ function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Co
   if (!resultType.optional) {
     // The length isn't used, but still runs if it could trap or has effects.
     if (u.kind === 'slice' && !isDroppable(len)) base = `(block (result i32) ${base} ${len} (drop))`
-    return first(indexOffset(target.object, base, exprToWat(target.index, ctx), ctx).offset)
+    return first(indexedAddress(target.object, base, exprToWat(target.index, ctx), ctx))
   }
   const uid = scratchId(expr.span.start)
   const idx = `$__addr_idx_${uid}`
@@ -3441,7 +3491,7 @@ function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Co
       len = `(local.get $__addr_len_${uid})`
     }
   }
-  const { offset } = indexOffset(target.object, base, `(local.get ${idx})`, ctx)
+  const offset = indexedAddress(target.object, base, `(local.get ${idx})`, ctx)
   const check = `(if (result i32) (i32.lt_u (local.tee ${idx} ${indexWat}) ${len}) (then ${offset}) (else (i32.const 0)))`
   const whole = setup ? `(block (result i32) ${setup}${check})` : check
   return computed ? `(block (result i32) ${computed}${whole})` : whole
@@ -3568,10 +3618,10 @@ function coalesceIndexToWat(indexExpr: AST.IndexExpr, elemType: ResolvedType, fa
   // The object, then the index (N16), where the two orders can differ
   const indexWat = exprToWat(indexExpr.index, ctx)
   const obj = exprToWat(indexExpr.object, ctx)
-  const elemSize = byteSize(elemType) ?? 1
-  const at = (ptr: string, idx: string) => isRowIndex(indexExpr, ctx)
-    ? indexOffset(indexExpr.object, ptr, idx, ctx).offset
-    : loadFromMemory(elemType, elemSize === 1 ? `(i32.add ${ptr} ${idx})` : `(i32.add ${ptr} (i32.mul ${idx} (i32.const ${elemSize})))`, ctx)
+  const at = (ptr: string, idx: string) => {
+    const address = indexedAddress(indexExpr.object, ptr, idx, ctx)
+    return isRowIndex(indexExpr, ctx) ? address : loadFromMemory(elemType, address, ctx)
+  }
 
   // A slice or a pointer to an array of a known length: its parts and the
   // index are read where they are used, in their order, where that reads
@@ -3661,7 +3711,7 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
 
   const condType = lookupExprType(arm.condition, ctx)
   if (alwaysPresent(arm.condition, ctx)) {
-    return { setup: '', test: null, body: `${discards ? dropped(exprToWat(arm.condition, ctx), condType) : makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
+    return { setup: '', test: null, body: `${discards ? discardedElement(arm.condition, ctx, true) ?? dropped(exprToWat(arm.condition, ctx), condType) : makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
   }
 
   // Index expression: bounds check
@@ -3710,7 +3760,7 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
       ? `(i32.add (local.get $${ptrLocal}) (local.get $${idxLocal}))`
       : `(i32.add (local.get $${ptrLocal}) (i32.mul (local.get $${idxLocal}) (i32.const ${elemSize})))`
     const loadVal = isRowIndex(indexExpr, ctx)
-      ? indexOffset(indexExpr.object, `(local.get $${ptrLocal})`, `(local.get $${idxLocal})`, ctx).offset
+      ? indexedAddress(indexExpr.object, `(local.get $${ptrLocal})`, `(local.get $${idxLocal})`, ctx)
       : loadFromMemory(elemType, offset, ctx)
     return { setup: parts.join('\n'), test: boundsCheck, body: `${makeBind(loadVal)}\n${thenBody}` }
   }
@@ -4427,13 +4477,11 @@ function discardedExprToWat(expr: AST.Expr, ctx: CodegenContext): string {
     const slots = nested.info.returns.flatMap((t) => typeToWasm(t)).length
     return slots > 0 ? `${wat}\n${Array(slots).fill('(drop)').join('\n')}` : wat
   }
+  const element = discardedElement(expr, ctx)
+  if (element !== null) return element
   const exprWat = exprToWat(expr, ctx)
   const exprType = lookupExprType(expr, ctx)
-  if (exprType && exprType.kind !== 'void') {
-    const slots = typeToWasm(exprType).length
-    if (slots > 0) return exprWat + '\n' + Array(slots).fill('(drop)').join('\n')
-  }
-  return exprWat
+  return exprType && exprType.kind !== 'void' ? dropped(exprWat, exprType) : exprWat
 }
 
 // The deferred expressions of the innermost `count` open blocks, newest first.
@@ -4531,10 +4579,42 @@ function enterDeclared(stmt: AST.LetStmt | AST.ForStmt, ctx: CodegenContext): vo
   }
 }
 
-// A value computed for _, and dropped: each wasm value it is
+// A value computed for _, or as a statement, and dropped: each wasm value it
+// is, where the code says which, for its effects alone
 function dropped(value: string, type: ResolvedType | undefined): string {
   const count = type ? typeToWasm(type).length : 1
-  return [value, ...Array(count).fill('(drop)')].join('\n')
+  if (count === 0) return value
+  const parts = trySplitMultiValue(value, count)
+  return parts ? parts.map(effectsOf).filter(Boolean).join('\n') : [value, ...Array(count).fill('(drop)')].join('\n')
+}
+
+// What one value does where nothing takes it. An operator that cannot trap is
+// left out, for its operands' effects, in their order.
+function effectsOf(value: string): string {
+  if (isDroppable(value)) return ''
+  const operator = /^\((?:select|[if](?:32|64)\.(?!store)\w+) (?=\()/.exec(value)
+  if (operator && isSingleExpr(value) && TRAPS.exec(value)?.index !== 0) {
+    const rest = value.slice(operator[0].length, -1)
+    const operands = trySplitMultiValue(rest, 3) ?? trySplitMultiValue(rest, 2) ?? (isSingleExpr(rest) && oneValue(rest) ? [rest] : null)
+    if (operands) return operands.map(effectsOf).filter(Boolean).join('\n')
+  }
+  return `${value}\n(drop)`
+}
+
+// An expression evaluated for _: an element that a proven index is at is not
+// loaded where `unloaded`, or where it is data's own, which a load of cannot
+// trap. Its address is computed, for its effects.
+function discardedElement(expr: AST.Expr, ctx: CodegenContext, unloaded = false): string | null {
+  const element = ungroup(expr)
+  if (element.kind !== 'IndexExpr' || !ctx.proven.has(element)) return null
+  const place = unloaded || isData(ungroup(element.object), ctx) ? memoryPlace(element, ctx) : null
+  return place && effectsOf(place.base())
+}
+
+function isData(expr: AST.Expr, ctx: CodegenContext): boolean {
+  if (expr.kind !== 'IdentExpr' || ctx.locals.has(expr.name) || ctx.params.has(expr.name)) return false
+  const sym = namedSymbol(expr, ctx)
+  return sym?.kind === 'def' && sym.value.kind === 'data_ptr'
 }
 
 function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
@@ -4542,11 +4622,13 @@ function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
     enterDeclared(stmt, ctx)
     return ''
   }
+  if (stmt.pattern.kind === 'IdentPattern' && stmt.pattern.name === '_') {
+    const type = ctx.types.get(typeKey(stmt.pattern.span.start, stmt.pattern.kind))
+    return discardedElement(stmt.value, ctx) ?? dropped(exprToWat(stmt.value, ctx), type)
+  }
   // The value is computed before the variable is there.
   const valueWat = exprToWat(stmt.value, ctx)
   enterDeclared(stmt, ctx)
-
-  if (stmt.pattern.kind === 'IdentPattern' && stmt.pattern.name === '_') return dropped(valueWat, ctx.types.get(typeKey(stmt.pattern.span.start, stmt.pattern.kind)))
 
   if (stmt.pattern.kind === 'IdentPattern') {
     const name = stmt.pattern.name

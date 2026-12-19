@@ -12,7 +12,7 @@ import {
   blockWork,
 } from './codegen'
 import { primitive, comptimeInt, comptimeFloat, tuple, field, VOID } from './types'
-import { runTestsOfSource, watOfSource } from './test-utils'
+import { runTestsOfSource, watOfSource, wasmOfSource } from './test-utils'
 
 // === Test Helpers ===
 
@@ -2638,7 +2638,7 @@ describe('structs in memory', () => {
       }
     `
     const wat = modWat(code)
-    expect(wat).toContain('(i32.store (local.tee $__tmp_0 (i32.add (local.get $m) (i32.mul (i32.load (i32.add (local.get $m) (i32.mul (i32.const 0) (i32.const 8)))) (i32.const 8)))) (i32.const 8))\n    (i32.store offset=4 (local.get $__tmp_0) (i32.const 9))')
+    expect(wat).toContain('(i32.store (local.tee $__tmp_0 (i32.add (local.get $m) (i32.mul (i32.load (local.get $m)) (i32.const 8)))) (i32.const 8))\n    (i32.store offset=4 (local.get $__tmp_0) (i32.const 9))')
     const { slot, limb } = await run(code)
     expect(slot()).toBe(9)
     expect(limb()).toBe(33n)
@@ -2878,7 +2878,7 @@ describe('struct values in registers and on the stack', () => {
       func second() -> i32 => pair().ptr[1]
     `)
     expect(wat).toMatch(/\(block \(result i32\) \(call \$pair\) \(local\.set \$__len_\d+\) \(drop\) \(local\.get \$__len_\d+\)\)/)
-    expect(wat).toContain('(i32.load (i32.add (block (result i32) (call $pair) (drop)) (i32.mul (i32.const 1) (i32.const 4))))')
+    expect(wat).toContain('(i32.load (i32.add (block (result i32) (call $pair) (drop)) (i32.const 4)))')
   })
 
   test('a field of a field is assigned in its own register', () => {
@@ -3891,6 +3891,58 @@ describe('builtin codegen', () => {
     })
   })
 
+  // #644: x itself is the test of an unsigned x below 1, and the sign of a
+  // signed one is all that min with 0 needs
+  describe('min and max with 0 or 1', () => {
+    test('are shorter than a comparison and a select', () => {
+      const x = '(local.get $x)'
+      expect(body('func f(x: u32) -> u32 => max(x, 1)')).toBe(`(select ${x} (i32.const 1) ${x})`)
+      expect(body('func f(x: u64) -> u64 => max(1, x)')).toBe(`(select (i64.const 1) ${x} (i64.eqz ${x}))`)
+      expect(body('func f(x: u8) -> u8 => min(x, 1)')).toBe(`(i32.eqz (i32.eqz ${x}))`)
+      expect(body('func f(x: u64) -> u64 => min(x, 1)')).toBe(`(i64.extend_i32_u (i32.eqz (i64.eqz ${x})))`)
+      expect(body('func f(x: i32) -> i32 => min(0, x)')).toBe(`(i32.and ${x} (i32.shr_s ${x} (i32.const 31)))`)
+      expect(body('func f(x: i64) -> i64 => min(x, 0)')).toBe(`(i64.and ${x} (i64.shr_s ${x} (i64.const 63)))`)
+      // binaryen drops this select where x is not negative; a signed x with 1 has nothing shorter
+      expect(body('func f(x: i16) -> i16 => max(x, 0)')).toBe(`(select ${x} (i32.const 0) (i32.gt_s ${x} (i32.const 0)))`)
+      expect(body('func f(x: i32) -> i32 => max(x, 1)')).toBe(`(select ${x} (i32.const 1) (i32.gt_s ${x} (i32.const 1)))`)
+    })
+
+    test('give what the comparison does', async () => {
+      const types = ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64']
+      const calls = ['min(x, 0)', 'max(x, 0)', 'min(x, 1)', 'max(1, x)', 'min(id(x), 0)', 'max(id(x), 0)', 'min(1, id(x))', 'max(id(x), 1)']
+      const source = types.map((t) => `func id_${t}(x: ${t}) -> ${t} => x\n${calls.map((c, i) => `export func ${t}_${i}(x: ${t}) -> ${t} => ${c.replace('id', `id_${t}`)}`).join('\n')}`).join('\n')
+      const { instance } = await WebAssembly.instantiate(await wasmOfSource(source))
+      for (const t of types) {
+        const bits = Number(t.slice(1))
+        const signed = t[0] === 'i'
+        const wrap = signed ? BigInt.asIntN : BigInt.asUintN
+        const values: bigint[] = []
+        if (bits <= 16) for (let n = 0; n < 1 << bits; n++) values.push(wrap(bits, BigInt(n)))
+        else {
+          for (let k = 0; k <= bits; k++) for (const d of [-2n, -1n, 0n, 1n, 2n]) for (const s of [1n, -1n]) values.push(wrap(bits, s * (1n << BigInt(k)) + d))
+          let seed = 88172645463325252n
+          for (let k = 0; k < 2000; k++) {
+            seed = BigInt.asUintN(64, seed ^ (seed << 13n))
+            seed ^= seed >> 7n
+            seed = BigInt.asUintN(64, seed ^ (seed << 17n))
+            values.push(wrap(bits, seed >> BigInt(k % bits)))
+          }
+        }
+        const wrong: string[] = []
+        for (const [i, c] of calls.entries()) {
+          const f = instance.exports[`${t}_${i}`] as (x: number | bigint) => number | bigint
+          const bound = c.includes('1') ? 1n : 0n
+          for (const x of values) {
+            const got = wrap(bits, BigInt(f(bits === 64 ? x : Number(x))))
+            const want = c.startsWith('min') === (x < bound) ? x : bound
+            if (got !== want) wrong.push(`${c} of ${x}: ${t} is ${got}`)
+          }
+        }
+        expect(wrong).toEqual([])
+      }
+    })
+  })
+
   describe('operand and result types', () => {
     test('a literal is typed by the other operand, in either position', () => {
       expect(body('func f(x: f64) -> f64 => max(1.0, x)')).toBe('(f64.max (f64.const 1) (local.get $x))')
@@ -4250,7 +4302,7 @@ describe('members named like a primitive type', () => {
       func u32s(n: u32) -> u32 => n * 4
       export func f(n: u32, p: *u32) -> u32 => n.u32s() + p.u32[0]
     `)
-    expect(wat).toContain('(i32.add (call $u32s (local.get $n)) (i32.load (i32.add (local.get $p) ')
+    expect(wat).toContain('(i32.add (call $u32s (local.get $n)) (i32.load (local.get $p)))')
   })
 
   test('a field whose name is one and a hyphen is read and written as any field', () => {
@@ -4266,7 +4318,7 @@ describe('members named like a primitive type', () => {
     expect(wat).toContain('(i32.add (i32.load (local.get $s)) (local.get $v_u32_count))')
     expect(wat).toContain('(call $u32_twice (local.get $v_u32_count))')
     // p.u32[0] - 1, with spaces, is the subtraction.
-    expect(wat).toMatch(/\(i32\.sub \(i32\.add .*\(i32\.load \(i32\.add \(local\.get \$p\) .*\(i32\.const 1\)\)$/m)
+    expect(wat).toMatch(/\(i32\.sub \(i32\.add .*\(i32\.load \(local\.get \$p\)\)\) \(i32\.const 1\)\)$/m)
   })
 })
 
@@ -5847,6 +5899,77 @@ test "t" {
 `)).toEqual({ ran: ['t'], failed: [] })
     const wat = watOfSource('data cells = [7:u32, 8]\nexport func f(i: u32) -> u32 => if let _ = cells[i] { 1 } else { 0 }')
     expect(wat).not.toContain('load')
+  })
+
+  // #631: a constant index was a multiplication of two constants
+  test('a constant index is a constant number of bytes on', async () => {
+    const source = `
+data words = [10:u32, 20, 30]
+type P = (x: f32, y: f32, z: f32)
+export func many(p: [*]u32) -> u32 => p[3]
+export func one(p: *[8]u32) -> u32 => p[0]
+export func field(p: [*]P) -> f32 => p[2].y
+export func row(p: [*][3]i32) -> *[3]i32 => &p[1]
+export func store(p: *mut [8]u16) { p[5] = 1 }
+export func either(p: []u32) -> u32 => p[3] ?? 0
+export func third() -> u32 => words[2]
+func far() -> [*]u32 => (0xFFFFFFFC:u32) as [*]u32
+export func wraps() -> u32 => far()[3]
+export func back(p: [*]u8) -> u8 => p[0xFFFFFFFF:u32]
+`
+    const wat = watOfSource(source)
+    expect(wat).not.toMatch(/i32\.mul \(i32\.const/)
+    expect(wat).toContain('(i32.load (i32.add (local.get $p) (i32.const 12)))')
+    expect(wat).toContain('(i32.load (local.get $p))')
+    expect(wat).toContain('(f32.load offset=4 (i32.add (local.get $p) (i32.const 24)))')
+    expect(wat).toContain('(i32.store16 (i32.add (local.get $p) (i32.const 10)) (i32.const 1))')
+    expect(wat).toContain('(i32.load (i32.const 16))')
+    // The address wraps at 32 bits, where a load's offset= would trap
+    const { instance } = await WebAssembly.instantiate(await wasmOfSource(source))
+    const f = instance.exports as Record<string, (...args: number[]) => number>
+    expect([f.third(), f.wraps(), f.back(17)]).toEqual([30, 10, 30])
+  })
+
+  // #665: a proven index's element was loaded and dropped
+  test('an element nothing takes is not loaded, and what its address does stays', async () => {
+    const wat = watOfSource(`
+data words = [10:u32, 20, 30]
+import "e" "next" func next() -> u32
+export func tests() -> u32 { if let _ = words[next() & 1] { return 1 } else { return 2 } }
+export func pointed(p: *[2]u32, i: u32) -> u32 => if let _ = p[i & 1] { 1 } else { 2 }
+export func bound() { let _ = words[next() & 1] }
+export func stated() { words[next() & 1] }
+export func sum(a: u32) { let _ = (a + next(), a) }
+`)
+    expect(wat).not.toContain('load')
+    expect(wat.match(/\(call \$next\)\s*\(drop\)/g)).toHaveLength(4)
+    expect(wat).not.toContain('i32.and (call')
+  })
+
+  test('a value nothing takes keeps its traps and its effects, in order', async () => {
+    const order: number[] = []
+    const bytes = await wasmOfSource(`
+import "e" "note" func note(n: u32) -> u32
+data words = [10:u32, 20, 30]
+type Box = (at: *[4]u32)
+func far() -> *[4]u32 => (0xFFFFFFF0:u32) as *[4]u32
+export func reads() { let _ = far()[note(1) & 1] }
+export func states() { far()[note(2) & 1] }
+export func tests() -> u32 => if let _ = far()[note(3) & 1] { 1 } else { 0 }
+export func divides(a: u32, b: u32) { let _ = note(4) + a / b * note(5) }
+export func through() -> u32 => if let _ = ((0xFFFFFFF0:u32) as *Box).at[note(6) & 1] { 1 } else { 0 }
+export func every() { let _ = (note(7), words[note(8) & 1] + note(9), note(10)) }
+`)
+    const { instance } = await WebAssembly.instantiate(bytes, { e: { note: (n: number) => { order.push(n); return n } } })
+    const f = instance.exports as Record<string, (...args: number[]) => number>
+    expect(() => f.reads()).toThrow('')
+    expect(() => f.states()).toThrow('')
+    expect(f.tests()).toBe(1)
+    expect(() => f.divides(1, 0)).toThrow('')
+    f.divides(1, 1)
+    expect(() => f.through()).toThrow('')
+    f.every()
+    expect(order).toEqual([1, 2, 3, 4, 4, 5, 7, 8, 9, 10])
   })
 
   test('a name a wide tuple value gives is its field\'s type, as if written', async () => {
