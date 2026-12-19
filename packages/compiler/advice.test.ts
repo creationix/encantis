@@ -93,8 +93,8 @@ func tick() { }
       for (const at of positions) {
         n++
         if (n % EVERY !== 0) continue
-        // (after ( or , of a call or a tuple, y: names a field)
-        if (first.text === 'y:u16' && /^[^[]*[(,] ?«/.test(at)) continue
+        // (after a ( or a , y: may name a field, and gets no advice)
+        if (first.text === 'y:u16' && /[(,] ?«/.test(at)) continue
         const space = spaces[n % spaces.length]
         const last = first.to === 'f64' ? 'to' : 'as'
         const third = n % 5 === 0 && first.to !== 'f64'
