@@ -46,6 +46,31 @@ A bump stack of 256 KiB. Nothing is freed one by one: a scope takes a mark and r
 | `mark() -> u32`, `reset(m: u32)` | The top of the stack, and freeing everything allocated since (reset traps for an address outside the stack) |
 | `alloc(n: u32) -> u32`, `zeroed(n: u32) -> u32` | `n` bytes, 8-byte aligned (zeroed: all zero). Traps when they do not fit, for any `n` |
 | `extend(n: u32) -> u32` | `n` more bytes right after the top. Traps when they do not fit |
+| `checks_on() -> u32`, `all_freed(start: u32)` | For tests, below |
+
+Free with these two lines, at the start of what allocates: the second runs on every way out.
+
+```text
+let scope = mark()
+defer reset(scope)
+```
+
+Freed memory keeps what it held until it is allocated again, so a program that reads it often seems to work. In a test, turn the checks on:
+
+```text
+test "walks" {
+  let start = checks_on()
+  defer all_freed(start)
+  assert walk(16) == 16
+}
+```
+
+- `checks_on()` fills the free part of the stack with junk, and from then on `reset` does so with what it frees, to the last test of the file (its tests share one instance). What reads freed memory, or takes `alloc`'s bytes for zeros, finds junk: every `u16` is `0x7FF0`, every `u32` `0x7FF07FF0`, which is far past the end of memory as an address, a length or an index, and every float NaN. It gives the mark, so a test with a scope of its own writes `let scope = checks_on()` for `let scope = mark()`.
+- `all_freed(start)` asserts that the stack is back where it was. If not, the test fails at `assert mark() == start` in `lib/stack.ents`: something it called left a scope open.
+
+They find only what a test runs, and only while the memory is free. They miss a read of memory that was freed and allocated again (it holds new, valid data), a write to freed memory, and a read whose junk changes nothing the test asserts. A test that traps runs no `defer`: what it took stays taken, and the next test takes a start of its own.
+
+A release build (`--release`, or `-O`) has no trace of them, and the default build about 75 bytes. The stack's own file is the exception, when it is the one built: don't put your program's host exports in your copy of it, as `checks_on` is then exported to the host too, and stays.
 
 Only `data` declares a writable cell: memory a function needs afresh on each call, or sized by a comptime parameter, comes from here (`zeroed(n) as *mut [n]u8`, or a slice of `n` elements, `(zeroed(n * 8) as [*]mut u64)[0..n]`).
 
