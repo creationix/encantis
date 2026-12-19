@@ -23,6 +23,7 @@
 - Fixed: a second memory declaration of 0 pages is refused as a second one only, not also as too small for the program's pointers, whose memory is the first (#513).
 - `encantis --help` says where `wasm` and `lib` write without `-o`: next to the source, not to stdout (#455).
 - A constant too large for the `i32` it gets says a type its place takes: `let d = if c { 0xffffffff } else { 0 }` names `4294967295:u32` and `4294967295:i64`, `4294967295 as u64` is `4294967295:u64, with no cast`, and one at an `i32` that is declared, where no type helps, says only that it doesn't fit (#658).
+- `x as u8:u32` and `x:u16:u32` say `a value takes one conversion` and write out `(x as u8):u32` and `((x):u16):u32`, as a second `as` does (#663).
 
 ## 0.8.1
 

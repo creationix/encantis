@@ -4735,6 +4735,14 @@ a value takes one conversion: write the first in parentheses, (x as u8) as u32
 ```
 
 ```ents
+func f(x: u16) -> u32 => x as u8:u32
+```
+
+```errors
+a value takes one conversion: write the first in parentheses, (x as u8):u32
+```
+
+```ents
 type S = (out: u32, n: u32)
 data a: *[1]S = [(out: -1:i32 as u32, n: 2)]
 ```

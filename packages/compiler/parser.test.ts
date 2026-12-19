@@ -887,6 +887,10 @@ describe('mistakes from other languages', () => {
     ['an import of a group without its name', 'import "env" (\n  "a" func a()\n  func now() -> f64\n)', "an import names what it imports: write '\"now\" func now(…)'", 'Line 3, col 3:'],
     ['a second conversion (#600)', 'func f(x: u32) -> f32 => x asbits u32 asbits f32', 'a value takes one conversion: write the first in parentheses, (x asbits u32) asbits f32', 'Line 1, col 39:'],
     ['a conversion after an annotation', 'func f() -> u32 => 5.0e9:f64 to u32', 'a value takes one conversion: write the first in parentheses, (5.0e9:f64) to u32', 'Line 1, col 30:'],
+    ['an annotation after a conversion (#663)', 'func f(x: u16) -> u32 => x as u8:u32', 'a value takes one conversion: write the first in parentheses, (x as u8):u32', 'Line 1, col 33:'],
+    ['an annotation after an annotation (#663)', 'func f(x: u16) -> u32 => x:u16:u32', 'a value takes one conversion: write the first in parentheses, ((x):u16):u32', 'Line 1, col 31:'],
+    ['an annotation that does not widen (#663)', 'func f(x: u16) -> u8 => x:u16:u8', 'a value takes one conversion: write the first in parentheses', 'Line 1, col 30:'],
+    ['a conversion and an annotation after one (#663)', 'func f(x: u16) -> u32 => x as u8 as u16:u32', 'a value takes one conversion: write the first in parentheses, ((x as u8) as u16):u32', 'Line 1, col 34:'],
     ['a conversion of an element', 'func f(p: *P) -> u8 => p.xs[2] to u32 as u8', 'a value takes one conversion: write the first in parentheses, (p.xs[2] to u32) as u8', 'Line 1, col 39:'],
     ['a pointer type on a line of its own (#560)', 'func f() {}\nglobal x:\n  *i128 = 1', 'i128 was removed: the wide integers are unsigned, u128, u256 and u512', 'Line 3, col 4:'],
     ['*p after a ( in a string (#560)', 'func f(p: *u32) -> u32 => g("(", *p)', "'*p' is no dereference: write 'p.*'", 'Line 1, col 34:'],
@@ -961,7 +965,7 @@ describe('mistakes from other languages', () => {
   }
 
   test('a declared type takes no conversion', () => {
-    for (const source of ['func f() {\n  let x: u32 as u8\n}', 'func f(x: u32 as u8) {}', 'func f(comptime n: u32 as u8) {}', 'global x: u32 as u8', 'type T = (a: u8, x: u32 as u8)']) {
+    for (const source of ['func f() {\n  let x: u32 as u8\n}', 'func f(x: u32 as u8) {}', 'func f(comptime n: u32 as u8) {}', 'global x: u32 as u8', 'type T = (a: u8, x: u32 as u8)', 'func f() {\n  let x: u16:u32 = 5\n}', 'func f(x: u16:u32) {}', 'func f(p: (x: u16:u32)) {}', 'func f() -> u16:u32 => 5', 'global x: u16:u32 = 5', 'func f(x: u16) { if x as u8: { } }']) {
       expect(parse(source).errors).toHaveLength(1)
       expect(at(source).said).not.toContain('one conversion')
     }

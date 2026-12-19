@@ -6,6 +6,7 @@ import type { Module, Span } from './ast'
 import { LiteralError } from './encantis-actions'
 import { grammar, semantics } from './encantis-grammar'
 import { pieceAt, pieces } from './scan'
+import { type PrimitiveName, primitive, typeAssignable } from './types'
 import { BUILTIN_NAMES } from './utils'
 
 // Re-export all AST types for consumers
@@ -558,10 +559,18 @@ function onOneLine(text: string): string | null {
 
 const ONE_CONVERSION = 'a value takes one conversion: write the first in parentheses'
 
-// The sentence for a second conversion, `here`, after an operand that has
-// one or an annotation, x to u32 as u8: each takes one, and the first goes
-// in parentheses. It is written out where the operand is certain, short and
-// parses so. Null where `before` ends with no conversion.
+// Whether a value of the one type, as it is written, passes for the other:
+// what an annotation after a conversion asks. Numbers only: what else a name
+// is, the parser does not know.
+function widens(from: string, to: string): boolean {
+  const number = /^[iuf]\d+$/
+  return number.test(from) && number.test(to) && typeAssignable(primitive(to as PrimitiveName), primitive(from as PrimitiveName))
+}
+
+// The sentence for a second conversion or annotation, `here`, after an
+// operand that has one, x to u32 as u8 or x as u8:u32: each takes one, and
+// the first goes in parentheses. It is written out where the operand is
+// certain, short and parses so. Null where `before` ends with no conversion.
 function secondConversion(code: string, before: string, here: string): string | null {
   const bare = withoutQuotes(before)
   const type = typeStart(bare, before.length)
@@ -573,17 +582,22 @@ function secondConversion(code: string, before: string, here: string): string | 
   // (let x: u32 as u8 declares x, and converts nothing)
   const prior = before.slice(0, start < 0 ? word : start).trimEnd()
   if (annotated && (declaredThing(prior) || /\bcomptime$/.test(prior))) return null
+  // (nor does a field's, in a type: p: (x: u32 as u8))
+  if (annotated && /[(,]$/.test(prior) && /^[A-Za-z_]\w*\s*:/.test(before.slice(start))) return null
   const operand = start < 0 || before.length - start > 400 ? null : onOneLine(before.slice(start))
-  if (!operand) return ONE_CONVERSION
+  // (in (x:u16 as u8 as u32), x is the name of a field)
+  if (!operand || /^([iuf]\d+|bool)(?!\w)/.test(operand)) return ONE_CONVERSION
   // An annotated name in parentheses is a struct of a field of that name,
   // (x:u32): the name goes in parentheses of its own, ((x):u32)
   let write = annotated ? operand.replace(/^([A-Za-z_]\w*)(?=\s*:)/, '($1)') : operand
-  const conversion = /^\s*(as|to|asbits|within)\s+/
+  const conversion = /^\s*(?:(as|to|asbits|within)\s+|:\s*)/
   let rest = here
+  let from = before.slice(type)
   for (let next = conversion.exec(rest); next; next = conversion.exec(rest)) {
     const to = typeText(rest.slice(next[0].length, next[0].length + 80))
-    if (!to || write.length > 80) return ONE_CONVERSION
-    write = `(${write}) ${next[1]} ${to}`
+    if (!to || write.length > 80 || (!next[1] && !widens(from, to))) return ONE_CONVERSION
+    write = next[1] ? `(${write}) ${next[1]} ${to}` : `(${write}):${to}`
+    from = to
     rest = rest.slice(next[0].length + to.length)
   }
   return write.length <= 80 && !write.includes('\n') && grammar.match(write, 'Expr').succeeded() ? `${ONE_CONVERSION}, ${write}` : ONE_CONVERSION
@@ -849,7 +863,8 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
     const reads = iff && address ? `, then '${ref[1]}.*' reads or writes what it points to` : ''
     return { sentence: `a binding takes no &: ${write}${reads}`, at: pos }
   }
-  const converted = /^(as|to|asbits|within)\s/.test(here) ? secondConversion(code, before, here) : null
+  // (a : before anything but a type is one of another language's, if x as u8:)
+  const converted = /^(as|to|asbits|within)\s|^:[ \t]*([iuf]\d|bool(?!\w)|[A-Z(*?[])/.test(here) ? secondConversion(code, before, here) : null
   if (converted) return { sentence: converted, at: pos }
   // An import in a group names what it imports, "name" func name(...)
   const opened = opener(before)

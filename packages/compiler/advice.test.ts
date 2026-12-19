@@ -98,7 +98,9 @@ func tick() { }
         const space = spaces[n % spaces.length]
         const last = first.to === 'f64' ? 'to' : 'as'
         const third = n % 5 === 0 && first.to !== 'f64'
-        const wrong = `${first.text.replace('§', space)}${space}${third ? `as u16${space}` : ''}${last} u32`
+        // An annotation as the last, where it widens (#663)
+        const to = n % 3 === 0 && (third || /^u/.test(first.to)) ? ':u32' : ` ${last} u32`
+        const wrong = `${first.text.replace('§', space)}${space}${third ? `as u16${space}` : ''}${to.trim()}`
         const body = (code: string) => `{\n  let y0 = x & 0xffff\n  func body(y: u16, t: ((u16, u16), u32)) -> u32 ${at.replace('«»', () => code)}\n  return body(y0, ((2, y0), 3))\n}`
         const source = `${PRELUDE}func f(x: u32) -> u32 ${body(wrong)}`
         const said = messages(source)[0]
@@ -110,7 +112,7 @@ func tick() { }
           continue
         }
         const one = op ? `v ${op} ${first.to}` : 'v'
-        const step = third ? `((${one}) as u16) as u32` : `(${one}) ${last} u32`
+        const step = third ? `((${one}) as u16)${to}` : `(${one})${to}`
         const meant = `conv_${pairs.length}(${op || /[a-z]/.test(first.helper) ? first.helper : `${first.helper}:${first.from}`})`
         pairs.push({ name: source, fixed: body(write), meant: body(meant), helper: `func conv_${pairs.length}(v: ${first.from}) -> u32 => ${step}\n` })
       }
