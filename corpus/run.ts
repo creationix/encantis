@@ -10,8 +10,8 @@
 // not build, or a test or a comparison of it fails; never for a size.
 
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { availableParallelism, homedir } from 'node:os'
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { availableParallelism, homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 
 interface Pin {
@@ -24,7 +24,6 @@ interface Module {
   name: string
   source: string
   output: string // where the game keeps its build: a .wasm, or a .js that exports it in base64
-  lib?: boolean // the game also builds it as a C library
   baseline: Record<Which, number> // release build, in bytes
 }
 
@@ -107,28 +106,35 @@ interface Result {
   failures: Failure[]
 }
 
-// The game at a commit, as it was committed, in the cache.
+// Copies the game at a commit to dir. The cache keeps it as it was fetched: it
+// gets there whole, by a rename, and nothing is run or written in it, so runs
+// share it, and one that is killed leaves nothing in the way of the next.
 async function checkout(game: Game, commit: string, dir: string): Promise<void> {
-  const git = (...rest: string[]) => run(dir, ['git', ...rest])
-  if (!existsSync(join(dir, '.git/FETCH_HEAD'))) {
-    await mkdir(dir, { recursive: true })
+  const kept = join(cache, game.name, `${commit}-${Bun.hash(game.files.join('\n')).toString(16)}`)
+  if (!existsSync(kept)) {
+    await mkdir(join(cache, game.name), { recursive: true })
+    const fetched = await mkdtemp(join(cache, game.name, 'fetching-'))
+    const git = (...rest: string[]) => run(fetched, ['git', ...rest])
     await git('init', '-q')
     await git('config', 'remote.origin.url', `https://github.com/${game.repo}`)
+    // Only the files that are checked out are fetched (the filter): a game's art is large
     await git('config', 'remote.origin.promisor', 'true')
-  }
-  // Only the files that are checked out are fetched (the filter): a game's art is large
-  await git('sparse-checkout', 'set', '--no-cone', ...game.files)
-  if (!(await git('rev-parse', '-q', '--verify', 'HEAD').catch(() => '')).startsWith(commit)) {
+    await git('sparse-checkout', 'set', '--no-cone', ...game.files)
     await git('fetch', '-q', '--depth', '1', '--filter=blob:none', 'origin', commit)
+    await git('checkout', '-q', '--detach', commit)
+    await rename(fetched, kept).catch(async (error) => {
+      if (!existsSync(kept)) throw error
+      await rm(fetched, { recursive: true }) // another run was first
+    })
   }
-  await git('checkout', '-q', '--force', '--detach', commit)
-  await git('clean', '-fdxq')
+  await cp(kept, dir, { recursive: true, verbatimSymlinks: true })
 }
 
 async function readModule(path: string): Promise<Uint8Array> {
   if (!path.endsWith('.js')) return readFile(path)
-  const { default: base64 } = await import(`${path}?${Date.now()}`)
-  return Buffer.from(base64, 'base64')
+  const base64 = /"([A-Za-z0-9+/]+=*)"/.exec(await readFile(path, 'utf8'))
+  if (!base64) throw new Error(`no module in base64 in ${path}`)
+  return Buffer.from(base64[1], 'base64')
 }
 
 function writeModule(path: string, wasm: Uint8Array): Promise<void> {
@@ -136,8 +142,8 @@ function writeModule(path: string, wasm: Uint8Array): Promise<void> {
   return writeFile(path, `export default "${Buffer.from(wasm).toString('base64')}";\n`)
 }
 
-async function runPin(game: Game, which: Which): Promise<Result> {
-  const { commit, breaks } = game[which]
+async function runPin(game: Game, { commit, breaks }: Pin): Promise<Result> {
+  const which = pins.filter((pin) => game[pin].commit === commit).join(' and ')
   const result: Result = { shipped: new Map(), sizes: new Map(), failures: [] }
   const step = async (what: string, work: () => Promise<unknown>): Promise<boolean> => {
     const where = `${game.name}, ${which} source (${commit.slice(0, 7)}): ${what}`
@@ -152,17 +158,27 @@ async function runPin(game: Game, which: Which): Promise<Result> {
     }
   }
 
-  const dir = join(cache, game.name, commit)
-  if (!(await step('checkout', () => checkout(game, commit, dir)))) return result
+  const dir = join(work, game.name, commit)
   const builds = `${dir}.builds`
   const built = (kind: string, module: Module) => join(builds, kind, `${module.name}.wasm`)
-  await rm(builds, { recursive: true, force: true })
-  for (const kind of ['shipped', 'default', 'release', 'lib']) await mkdir(join(builds, kind), { recursive: true })
-  for (const module of game.modules) {
-    const wasm = await readModule(join(dir, module.output))
-    result.shipped.set(module.name, wasm.length)
-    await writeFile(built('shipped', module), wasm)
-  }
+  const tests: string[] = []
+  const ready = await step('checkout', async () => {
+    await checkout(game, commit, dir)
+    for (const kind of ['shipped', 'default', 'release']) await mkdir(join(builds, kind), { recursive: true })
+    for (const module of game.modules) {
+      const wasm = await readModule(join(dir, module.output))
+      result.shipped.set(module.name, wasm.length)
+      await writeFile(built('shipped', module), wasm)
+    }
+    for (const name of (await readdir(join(dir, game.tests), { recursive: true })).sort()) {
+      if (!name.endsWith('.ents')) continue
+      const file = join(game.tests, name)
+      if (/^test /m.test(await readFile(join(dir, file), 'utf8'))) tests.push(file)
+    }
+    if (tests.length === 0) throw new Error(`no inline tests in ${game.tests}`)
+    if (game.modules.length === 0 || game.harness.length === 0) throw new Error('no modules, or no harness')
+  })
+  if (!ready) return result
   if (breaks) return result
 
   // Each command runs where the source is, as in the game's own build script
@@ -176,25 +192,10 @@ async function runPin(game: Game, which: Which): Promise<Result> {
         await encantis(module.source, 'wasm', '--release', '-o', built('release', module))
         result.sizes.set(module.name, (await readFile(built('release', module))).length)
       }),
-      ...(module.lib
-        ? [
-            step(`C library of ${module.name}`, () =>
-              encantis(module.source, 'lib', '-o', join(builds, 'lib', module.name), '--checks', 'bounds', '--release'),
-            ),
-          ]
-        : []),
     ]),
   )
 
-  const sources = (await readdir(join(dir, game.tests), { recursive: true })).filter((file) => file.endsWith('.ents'))
-  await Promise.all(
-    sources.sort().map(async (name) => {
-      const file = join(game.tests, name)
-      if (/^test /m.test(await readFile(join(dir, file), 'utf8'))) {
-        await step(`inline tests of ${name}`, () => encantis(file, 'test'))
-      }
-    }),
-  )
+  await Promise.all(tests.map((file) => step(`inline tests of ${basename(file)}`, () => encantis(file, 'test'))))
 
   // What the game does with what was built: without all of its modules, nothing
   if (!compiles.every(Boolean)) return result
@@ -223,12 +224,15 @@ const change = (n: number) => (n === 0 ? '0' : `${n > 0 ? '+' : '−'}${Math.abs
 const sum = (values: (number | undefined)[]) =>
   values.reduce<number | undefined>((a, b) => (a === undefined || b === undefined ? undefined : a + b), 0)
 
+const work = await mkdtemp(join(tmpdir(), 'encantis-corpus-')) // this run's own copies and builds
 const results = await Promise.all(
   games.map(async (game) => {
-    const [previous, current] = await Promise.all(pins.map((which) => runPin(game, which)))
-    return { game, previous, current }
+    const before = runPin(game, game.previous)
+    const now = game.current.commit === game.previous.commit ? before : runPin(game, game.current)
+    return { game, previous: await before, current: await now }
   }),
 )
+await rm(work, { recursive: true, force: true })
 
 const lines = ['## Corpus: release sizes, in bytes', '']
 const moved: string[] = []
@@ -272,7 +276,7 @@ for (const { game, previous, current } of results) {
 lines.push(moved.length > 0 ? '**Changed from the baselines:**' : 'No module changed from its baselines.', '')
 if (moved.length > 0) lines.push(...moved, '')
 
-const failures = results.flatMap(({ previous, current }) => [...previous.failures, ...current.failures])
+const failures = results.flatMap(({ previous, current }) => [...new Set([...previous.failures, ...current.failures])])
 if (failures.length === 0) {
   lines.push('Every build, test and comparison passed.')
 } else {

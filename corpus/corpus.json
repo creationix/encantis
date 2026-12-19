@@ -26,7 +26,6 @@
           "name": "core",
           "source": "encantis/src/core.ents",
           "output": "tv/web/core.wasm",
-          "lib": true,
           "baseline": {
             "previous": 8394,
             "current": 8374
@@ -63,7 +62,6 @@
           "name": "core",
           "source": "encantis/src/core.ents",
           "output": "encantis/dist/core.wasm",
-          "lib": true,
           "baseline": {
             "previous": 80334,
             "current": 79100

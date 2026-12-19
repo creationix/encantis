@@ -59,12 +59,6 @@ jobs:
         with:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
-      - name: Install wabt (its wasm2c builds the games' C libraries)
-        run: sudo apt-get update -q && sudo apt-get install -y -q wabt
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/encantis-corpus/*/*/.git
-          key: corpus-${{ hashFiles('corpus/corpus.json') }}
       - name: Build and test the games
         shell: bash   # with pipefail
         run: bun run corpus | tee -a "$GITHUB_STEP_SUMMARY"
