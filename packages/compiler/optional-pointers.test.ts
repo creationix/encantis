@@ -441,7 +441,7 @@ describe('the pointer model, found in review', () => {
     const fixed = await run(`data addresses = [(8 as [*]u32) as [*]u8]
       export func address() -> u32 => addresses[0] as u32`)
     expect(fixed.address()).toBe(8)
-    expect(errorsOf('global p: [*]u32 = (8 as [*]u32) + 1')).toEqual(['global initializer must be a compile-time constant'])
+    expect(modWat('global p: [*]u32 = (8 as [*]u32) + 1')).toContain('(global $p (mut i32) (i32.const 12))')
     const x = await run(`export func f() -> u32 {
       let p = (8 as [*]u32) + 1
       let q = (64 as [*]u64) - 2

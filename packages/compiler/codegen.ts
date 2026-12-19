@@ -3,7 +3,8 @@
 
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
-import { blockTerminates, relocated, typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, setPatternNames, isCallableName, type CapturedVar, type ComptimeValue, type InstanceInfo, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { blockTerminates, isAddress, settled, typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, setPatternNames, isCallableName, type CapturedVar, type InstanceInfo, type StoredValue, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { elementAt, rangeCount, rangeOf, rangeSlice, strideOf, viewCount, type Words } from './ranges'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
 import {
@@ -43,7 +44,7 @@ export interface CodegenContext {
   // value is used as
   coercions: Map<AST.Expr, ResolvedType>
   // Folded expressions and the scalar parts of constant initializers
-  constants: Map<AST.Expr, ComptimeValue>
+  constants: Map<AST.Expr, StoredValue>
   // Symbol table from checker
   symbols: Map<string, CheckSymbol>
   // Local variable names → WASM local names (handles flattening)
@@ -3003,6 +3004,30 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
   return exprToWat(expr.object, ctx)
 }
 
+// Words that are WAT, as ranges.ts computes with them
+const WAT: Words<string> = {
+  num: (n) => `(i32.const ${n & 0xffffffffn})`,
+  last: '(i32.const -1)',
+  known: (wat) => {
+    const n = /^\(i32\.const (\d+)\)$/.exec(wat)?.[1]
+    return n === undefined ? null : BigInt(n)
+  },
+  same: (a, b) => a === b,
+  simple: isSimple,
+  add: (a, b) => `(i32.add ${a} ${b})`,
+  sub: (a, b) => `(i32.sub ${a} ${b})`,
+  mul: (a, b) => `(i32.mul ${a} ${b})`,
+  div: (a, b) => `(i32.div_u ${a} ${b})`,
+  scale: (a, by, per) => `(i32.wrap_i64 (i64.div_u (i64.mul (i64.extend_i32_u ${a}) (i64.const ${by})) (i64.const ${per})))`,
+  and: (a, b) => `(i32.and ${a} ${b})`,
+  or: (a, b) => `(i32.or ${a} ${b})`,
+  eq: (a, b) => `(i32.eq ${a} ${b})`,
+  ne: (a, b) => `(i32.ne ${a} ${b})`,
+  le: (a, b) => `(i32.le_u ${a} ${b})`,
+  eqz: (a) => `(i32.eqz ${a})`,
+  select: (yes, no, test) => `(select ${yes} ${no} ${test})`,
+}
+
 // A type view, p.u32 or view(T, p), of `object`: the same address, and for
 // a slice its length in the view's elements, rounded down: s.u32 of a []u8
 // of 7 has one.
@@ -3016,36 +3041,14 @@ function viewToWat(object: AST.Expr, view: ResolvedType | undefined, ctx: Codege
   if (!from || !to) throw new Error(`no view of ${RT.typeToString(viewed!)} as ${RT.typeToString(view!)}`)
   if (from === to) return full
   const len = scratchLocal(ctx, 'i32')
-  const count = from % to === 0 ? `(i32.mul (local.get ${len}) (i32.const ${from / to}))`
-    : to % from === 0 ? `(i32.div_u (local.get ${len}) (i32.const ${to / from}))`
-    : `(i32.wrap_i64 (i64.div_u (i64.mul (i64.extend_i32_u (local.get ${len})) (i64.const ${from})) (i64.const ${to})))`
+  const count = viewCount(WAT, `(local.get ${len})`, from, to)
   return `(block (result i32 i32) ${full} (local.set ${len}) ${count})`
 }
 
 function indexOffset(object: AST.Expr, base: string, index: string, ctx: CodegenContext): { offset: string; elemSize: number } {
-  const arrayType = lookupExprType(object, ctx)
-  let elemSize = 1
-  if (arrayType) {
-    if (arrayType.kind === 'slice' || arrayType.kind === 'array') {
-      elemSize = byteSize(arrayType.element) ?? 1
-    } else if (arrayType.kind === 'pointer' && unwrap(arrayType.pointee).kind === 'array') {
-      // Multi-dim *[N,M]T: stride is the full inner dimension size, not just the element
-      // (under its name as well: *Row for Row = [2]E)
-      const innerArray = unwrap(arrayType.pointee) as RT.ArrayRT
-      if (innerArray.sizes && innerArray.sizes.length > 1) {
-        const innerSizes = innerArray.sizes.slice(1)
-        const innerTotal = innerSizes.reduce((a: number, b) => a * (typeof b === 'number' ? b : 1), 1)
-        elemSize = (byteSize(innerArray.element) ?? 1) * innerTotal
-      } else {
-        elemSize = byteSize(innerArray.element) ?? 1
-      }
-    } else if (arrayType.kind === 'pointer') {
-      elemSize = byteSize(arrayType.pointee) ?? 1
-    }
-  }
-  const offset = elemSize === 1
-    ? `(i32.add ${base} ${index})`
-    : `(i32.add ${base} (i32.mul ${index} (i32.const ${elemSize})))`
+  const held = lookupExprType(object, ctx)
+  const elemSize = (held && strideOf(held)) ?? 1
+  const offset = elementAt(WAT, base, index, elemSize)
   return { offset, elemSize }
 }
 
@@ -3133,13 +3136,9 @@ function checkedIndexToWat(expr: AST.IndexExpr, type: ResolvedType, ctx: Codegen
 // optional result (?[]T) is none, (0, 0), unless start <= end <= length.
 function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
   const resultType = lookupExprType(expr, ctx)
-  const { setup, first, count, fits, present } = rangeParts(expr, ctx)
-  let value: string
-  if (resultType?.kind === 'slice' && resultType.optional && fits) {
-    value = `(if (result i32 i32) ${fits} (then ${present} ${count}) (else (i32.const 0) (i32.const 0)))`
-  } else {
-    value = `${first} ${count}`
-  }
+  const { setup, range, count } = rangeParts(expr, ctx)
+  const slice = rangeSlice(range, count, resultType?.kind === 'slice' && !!resultType.optional)
+  const value = slice.test ? `(if (result i32 i32) ${slice.test} (then ${slice.ptr} ${count}) (else (i32.const 0) (i32.const 0)))` : `${slice.ptr} ${count}`
   if (setup.length === 0) return value
   return `(block (result i32 i32)\n${setup.join('\n')}\n${value})`
 }
@@ -3152,7 +3151,7 @@ function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
 // where both bounds are constants); the test that start <= end <=
 // length, null for a many-pointer, which has no length; and the most
 // elements it can have where it fits, where something bounds that.
-function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = [], bulk = false): { setup: string[]; first: string; count: string; known: number | null; fits: string | null; most: bigint | null; present: string; some: string; kept: string } {
+function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = [], bulk = false): { setup: string[]; range: ReturnType<typeof rangeOf<string>>; first: string; count: string; known: number | null; fits: string | null; most: bigint | null; present: string; some: string; kept: string } {
   const resultType = lookupExprType(expr, ctx)
   const objType = lookupExprType(expr.object, ctx)
   if (resultType?.kind !== 'slice' || !objType) throw new Error(`Missing types for range at offset ${expr.span.start}`)
@@ -3202,32 +3201,16 @@ function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = 
     return finishRange(expr, ctx, { setup, ptr, len, start, end: `(i32.add ${start} ${n})`, count: n, stride, bulk })
   }
   const end = keep(endWat, 'b', after())
-  return finishRange(expr, ctx, { setup, ptr, len, start, end, count: start === '(i32.const 0)' ? end : `(i32.sub ${end} ${start})`, stride, bulk })
+  return finishRange(expr, ctx, { setup, ptr, len, start, end, count: rangeCount(WAT, start, end), stride, bulk })
 }
 
 // The rest of rangeParts, from its parts read where they are.
 function finishRange(expr: AST.SliceExpr, ctx: CodegenContext, parts: { setup: string[]; ptr: string; len: string | null; start: string; end: string; count: string; stride: number; bulk: boolean }): ReturnType<typeof rangeParts> {
-  const { setup, ptr, len, start, end, count, stride, bulk } = parts
-  const constant = (wat: string) => /^\(i32\.const (\d+)\)$/.exec(wat)?.[1]
-  const [a, b] = [constant(start), constant(end)]
-  // A constant offset wraps as the i32.mul would: in 32 bits, every bit kept
-  const offset = a !== undefined ? `(i32.const ${(BigInt(a) * BigInt(stride)) & 0xFFFFFFFFn})` : stride === 1 ? start : `(i32.mul ${start} (i32.const ${stride}))`
-  const moved = `(i32.add ${ptr} ${offset})`
-  const empty = isSimple(count) ? `(i32.eqz ${count})` : `(i32.eq ${start} ${end})`
-  // The empty range at the end of an object that ends at the last byte of
-  // memory would start at 2^32: it starts at 0xFFFFFFFF instead (9.4),
-  // which only that range can compute as 0 with a start that isn't. A range
-  // of a many-pointer, which has no length, starts where it computes, as
-  // (w + a)[..n] does; and where the range is only walked (`bulk`), no
-  // address of an empty one is seen, and none is chosen.
-  const first = start === '(i32.const 0)' ? ptr
-    : len === null || bulk ? moved
-    : `(select (i32.const -1) ${moved} (i32.and (i32.eqz ${moved}) ${a !== undefined ? empty : `(i32.and ${empty} (i32.ne ${start} (i32.const 0)))`}))`
-  // start <= end <= length, with no test of what holds for any value: a
-  // start of 0, an end that is the length
-  const bounds = [start === '(i32.const 0)' ? null : `(i32.le_u ${start} ${end})`, end === len ? null : `(i32.le_u ${end} ${len})`].filter((t): t is string => t !== null)
-  const fits = len === null ? null : bounds.length === 0 ? '(i32.const 1)' : bounds.reduce((x, y) => `(i32.and ${x} ${y})`)
-  const known = a !== undefined && b !== undefined && Number(b) >= Number(a) ? Number(b) - Number(a) : null
+  const { setup, len, start, end, count } = parts
+  const [a, b] = [WAT.known(start), WAT.known(end)]
+  const range = rangeOf(WAT, parts)
+  const { at, first, fits, present, nowhere } = range
+  const known = a !== null && b !== null && b >= a ? Number(b - a) : null
   // The most elements it can have where it fits (proven, or tested where it
   // is written): no more than an array's length, nor than the end's largest
   // value (its range, Ranged Integers) where the start can't pass the end.
@@ -3236,25 +3219,16 @@ function finishRange(expr: AST.SliceExpr, ctx: CodegenContext, parts: { setup: s
     ? (endType.max !== undefined ? endType.max - 1n : RT.integerBounds(endType)?.max ?? null) : null
   const lengths = [
     known === null ? null : BigInt(known),
-    len !== null && constant(len) !== undefined ? BigInt(constant(len)!) : null,
-    start === '(i32.const 0)' || len !== null ? endMost : null,
+    len === null ? null : WAT.known(len),
+    a === 0n || len !== null ? endMost : null,
   ].filter((m): m is bigint => m !== null)
   const most = lengths.length === 0 ? null : lengths.reduce((m, x) => (x < m ? x : m))
-  // The address of a range that fits, as a ?[]T has it: an empty range
-  // that fits is not none, so one that would start at address 0 starts at
-  // 0xFFFFFFFF where its start isn't 0 (the end of memory, above), and at
-  // 8, the end of the null page, which lies in memory, where it is (an
-  // empty range of the empty slice (0, 0)), so an empty fill or copy there
-  // is one. Its parts are locals and constants, read twice.
-  const nowhere = start === '(i32.const 0)' ? '(i32.const 8)' : a !== undefined ? '(i32.const -1)' : `(select (i32.const -1) (i32.const 8) ${start})`
-  const at = start === '(i32.const 0)' ? ptr : moved
-  const present = `(select ${nowhere} ${at} (i32.eqz (i32.or ${at} ${count})))`
   // Whether it has a value, as `if let` tests it: it fits, and its address
   // is not 0 (which only a range of elements at address 0 has)
   const some = `(select (i32.or ${at} (i32.eqz ${count})) (i32.const 0) ${fits ?? '(i32.const 1)'})`
   // The range where it has one: an address of 0 is then an empty range's
   const kept = `(select ${nowhere} ${at} (i32.eqz ${at}))`
-  return { setup, first, count, known, fits, most, present, some, kept }
+  return { setup, range, first, count, known, fits, most, present, some, kept }
 }
 
 // dst[a..b] = v (fill) or dst[a..b] = src (copy), as memory.fill/memory.copy.
@@ -6667,11 +6641,20 @@ function globalToWat(decl: AST.GlobalDecl, ctx: CodegenContext): string {
 
 // A constant's value as an instruction of a type held in one wasm value, or
 // as the i64 parts of a wide integer, least significant first.
-function constantToWat(value: ComptimeValue, type: ResolvedType, ctx: CodegenContext): string | null {
-  if (value.kind === 'data_ptr') {
-    const ref = ctx.literalRefs.get(value.id)
-    if (!ref) return null
-    value = { kind: 'int', value: relocated(value, ref.ptr) }
+function constantToWat(value: StoredValue, type: ResolvedType, ctx: CodegenContext): string | null {
+  if (isAddress(value)) {
+    const known = settled(value, (id) => {
+      const ref = ctx.literalRefs.get(id)
+      if (!ref) throw new Error(`Missing the data of literal ${id}`)
+      return ref.ptr
+    })
+    if (unwrap(type).kind === 'slice') {
+      // (the name of data is the slice, which codegen makes of its place)
+      if (value.kind === 'data_ptr') return null
+      if (value.len === undefined || known.kind !== 'int') throw new Error('A slice of static storage has no known length')
+      return `(i32.const ${known.value}) (i32.const ${value.len})`
+    }
+    value = known
   }
   const wide = wideIntParts(type)
   if (wide > 0 && value.kind === 'int') {
