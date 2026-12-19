@@ -7,9 +7,9 @@
 import { describe, expect, test } from 'bun:test'
 import type * as AST from './ast'
 import { typecheck } from './checker'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { repositoryFunctions, rolls, variant } from './generic-variants'
 import { parse } from './parser'
+import { wasmOfSource } from './test-utils'
 import { granted } from './types'
 
 function errorsOf(source: string): string[] {
@@ -315,6 +315,81 @@ func f(comptime n: u32, x: *u8#n) -> u32 => g(x) as u32`],
   }
 })
 
+// Memory of a type parameter's values is viewed where every type of its class
+// may be, and what depends on the size is each instance's (#673)
+describe('a view of a type parameter', () => {
+  const NONE = 'T may be a function, which has no size in memory: give it a class, as in comptime T: eq'
+  const cases: [string, string, string | null, string | null][] = [
+    // what is declared, what it says, and what its instance for u16 says
+    ['of an int', 'func f(comptime T: int, p: *[4]T) -> u8 => p.u8[3]', null, null],
+    ['of an int, for some sizes', 'func f(comptime T: int, p: *[4]T) -> u8 => p.u8[15]', null, 'index 15 out of bounds for *[8]u8, in f(T = u16)'],
+    ['by view', 'func f(comptime T: int, p: *[4]T) -> u8 => view(u8, p)[15]', null, 'index 15 out of bounds for *[8]u8, in f(T = u16)'],
+    ['of a slice', 'func f(comptime T: ord, p: *[4]T) -> u32 { let s: []T = p[..]\nreturn s.u8.len }', null, null],
+    ['of a struct of them', 'func f(comptime T: int, p: *[4]T) -> u8 { let q = p as *(a: T, b: T)\nreturn q.u8[3] }', null, null],
+    ['written through', 'func f(comptime T: int, p: *mut [4]T) { p.u8[0] = 1 }', null, null],
+    ['as a T', 'func f(comptime T: int, p: *[4]T) -> T => view(T, p.u8)[1]', null, null],
+    ['as a struct of them', 'func f(comptime T: int, p: *[4]T) -> T => view((a: T, b: T), p.u8)[1].b', null, null],
+    ['an ord, as a T', 'func f(comptime T: ord, p: *[4]T) -> T => view(T, p)[1]', 'cannot view memory as T: only numbers, and structs, tuples and arrays of them, have a byte for every bit pattern', null],
+    ['of no class', 'func f(comptime T: type, p: *[4]T) -> u8 => p.u8[3]', `cannot view *[4]T: ${NONE}`, null],
+    ['of no class, by view', 'func f(comptime T: type, p: *[4]T) -> u8 => view(u8, p)[3]', `cannot view *[4]T as u8: ${NONE}`, null],
+    ['a mistake with what it holds', 'func f(comptime T: int, p: *[4]T) -> bool => p.u8[15]', 'cannot assign u8 to bool', null],
+  ]
+  for (const [name, source, said, inU16] of cases) {
+    test(name, () => {
+      expect(declared(source)).toEqual(said ? [said] : [])
+      if (said) return
+      const result = /-> (\w+)/.exec(source)?.[1].replace('T', 'u16')
+      const call = result ? ` -> ${result} => f(p)` : ' { f(p) }'
+      expect(declared(`${source}\nexport func run(p: ${source.includes('*mut [4]T') ? '*mut ' : '*'}[4]u16)${call}`)).toEqual(inU16 ? [inU16] : [])
+    })
+  }
+
+  test('an instance compiles to what the same compiles to by hand', async () => {
+    const body = (T: string) => `(p: *[4]${T}, i: u32#4) -> u8 => p.u8[7] + view(u8, p)[i] + (view(${T}, p.u8)[i] to u8)`
+    const run = 'export func run(p: *[4]u32, i: u32#4) -> u8 => f(p, i)'
+    const bytes = (source: string) => wasmOfSource(source)
+    expect(Buffer.from(await bytes(`func f(comptime T: int, ${body('T').slice(1)}\n${run}`)).equals(Buffer.from(await bytes(`func f${body('u32')}\n${run}`)))).toBe(true)
+  })
+})
+
+// What a generic type's body has wrong is said once, by whichever use of the
+// type is first. The looks at a declaration are each to say it, or it would
+// seem to be wrong for one number only, and be dropped.
+describe('a mistake in a generic type is said whatever the body of its user does', () => {
+  const declarations: [string, string, string[]][] = [
+    ['a type that nothing declares', 'func Bad(comptime T: type) -> type => (a: Missing, b: T)', ["unknown type 'Missing'"]],
+    ['two of them', 'func Bad(comptime T: type) -> type => (a: Missing, b: Gone, c: T)', ["unknown type 'Missing'", "unknown type 'Gone'"]],
+    ['a length that nothing declares', 'func Bad(comptime T: type) -> type => (a: [nada]u8, b: T)', ["unknown identifier 'nada'"]],
+    ['in a generic type it uses', 'func In(comptime T: type) -> type => (a: Missing, b: T)\nfunc Bad(comptime T: type) -> type => (a: In(T))', ["unknown type 'Missing'"]],
+    ['one that holds itself', 'func Bad(comptime T: type) -> type => (a: Bad(T), b: T)', ["generic type 'Bad' contains itself: a type can only refer to itself through a pointer or a slice"]],
+  ]
+  for (const [name, type, wrong] of declarations) {
+    test(name, () => {
+      for (const body of ['0', 'x.u8.len', 'sizeof(T)', 'x.u8.len + sizeof(T) * 3']) {
+        const f = `${type}\nfunc f(comptime T: int, p: *Bad(T), x: *T) -> u32 => ${body}`
+        expect(declared(f)).toEqual(wrong)
+        expect(declared(`${f}\nexport func run(p: *Bad(u32), x: *u32) -> u32 => f(u32, p, x)`)).toEqual(wrong)
+      }
+      // (beside a mistake of the body's own)
+      expect(declared(`${type}\nfunc f(comptime T: int, p: *Bad(T), x: *T) -> bool => x.u8.len`)).toEqual([...wrong, 'cannot assign u32 to bool'])
+    })
+  }
+})
+
+// The looks take back what they marked as said. Where the declaration says all
+// of it, it stays said; a look's own number is an instance's as well, which has
+// its error still to say.
+test('what the looks at a declaration said is said once, and what they dropped is still said', () => {
+  const bad = 'func Inner(comptime n: u32) -> type => [10 / n]u8\nfunc Bad(comptime n: u32) -> type => (a: Inner(n), b: u8)\n'
+  expect(errorsOf(`${bad}func g(comptime T: type, p: *Bad(0), t: T) -> u32 => sizeof(T)\nexport func f(p: *Bad(0)) -> u32 => sizeof(Bad(0)) + g(u32, p, 1)`))
+    .toEqual(['array length divides by zero, in Inner(0)'])
+  for (const n of [1, 2, 3, 5, 8, 64, 1000]) {
+    const f = `func Odd(comptime n: u32) -> type => (a: [10 / (n - ${n})]u8, b: u8)\nfunc f(comptime n: u32, p: *Odd(n)) -> u32 => sizeof(Odd(n))`
+    expect(declared(f)).toEqual([])
+    expect(errorsOf(`${f}\nexport func run() -> u32 => sizeof(Odd(${n}))`)).toEqual([`array length divides by zero, in Odd(${n})`])
+  }
+})
+
 // A sample may make a type of more parts than one may have: the look must not
 // build it (it took minutes)
 test('a value of millions of registers for a sample is not built', () => {
@@ -587,59 +662,6 @@ func both(comptime I: int, x: I, y: I) -> I => x + y
 // So a new check that asks about a number is tried here by its own examples.
 // GENERIC_VARIANTS sets how many variants are made.
 describe('a function of the repository with a number for a constant', () => {
-  const root = join(import.meta.dir, '../..')
-  // The sources that compile by themselves
-  function sources(): { at: string; source: string }[] {
-    // (a Windows checkout has its own line ends and separators)
-    const read = (glob: string) => [...new Bun.Glob(glob).scanSync(root)].map((file) => file.replaceAll('\\', '/')).sort()
-      .map((file) => ({ file, text: readFileSync(join(root, file), 'utf8').replaceAll('\r\n', '\n') }))
-    const written = [...read('spec/*.md'), ...read('docs/encantis.md')].flatMap(({ file, text }) =>
-      [...text.matchAll(/^```ents\n([\s\S]*?)^```/gm)].map((m) => ({ at: `${file}:${text.slice(0, m.index).split('\n').length}`, source: m[1] })))
-    const files = [...read('lib/*.ents'), ...read('examples/**/*.ents')].map(({ file, text }) => ({ at: file, source: text }))
-    return [...written, ...files].filter(({ source }) => !/^\s*import\s+"\.|import\s+"\.\.?\//m.test(source))
-  }
-  const NAME = 'num_1'
-  type Variant = { generic: string; byHand: string; start: number; end: number; shift: number }
-  // A function's text with one constant of it, or each that is written the
-  // same, a number `n` gives: n itself, n - 1 for one more, or n * 1
-  function variant(source: string, decl: AST.FuncDecl, roll: (below: number) => number): Variant | null {
-    const { start, end } = decl.span
-    const text = source.slice(start, end)
-    const open = /\bfunc\s+[a-z]\w*\s*\(\s*/.exec(text)
-    if (!open || decl.ident === null || new RegExp(`\\b${decl.ident}\\b`).test(text.slice(open[0].length + open.index))) return null
-    // (not in a comment, a string or a name, and no part of a float)
-    const skipped = /\/\/[^\n]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_]\w*|\d[\w]*(?:\.\d[\w]*)?/g
-    const found = [...text.matchAll(skipped)].filter((m) => /^\d+$/.test(m[0]) && text[(m.index ?? 0) - 1] !== '.' && Number(m[0]) < 4294967295)
-    if (found.length === 0) return null
-    const one = found[roll(found.length)]
-    const all = roll(3) === 0
-    const places = found.filter((m) => m === one || (all && m[0] === one[0]))
-    const form = roll(4)
-    const value = BigInt(one[0]) + (form === 1 ? 1n : 0n)
-    const type = ['u32', 'u32', 'u32', 'u64', 'u8', 'i32'][roll(6)]
-    if (type === 'u8' && value > 255n) return null
-    const write = (n: string) => (form === 1 ? `(${n} - 1)` : form === 2 ? `(${n} * 1)` : n)
-    const put = (n: string) => {
-      let [out, from] = ['', 0]
-      for (const m of places) {
-        const at = m.index as number
-        // u32#8 takes a bound, and 8:u32 has a type of its own
-        const typed = /^\s*:\s*[uif]\d/.test(text.slice(at + m[0].length))
-        if (typed) return null
-        out += text.slice(from, at) + (text[at - 1] === '#' ? `(${write(n)})` : write(n))
-        from = at + m[0].length
-      }
-      return out + text.slice(from)
-    }
-    const [generic, byHand] = [put(NAME), put(`(${value}:${type})`)]
-    if (generic === null || byHand === null) return null
-    const at = open.index + open[0].length
-    const comma = text.slice(at).startsWith(')') ? '' : ', '
-    const declaration = `${generic.slice(0, at)}comptime ${NAME}: ${type}${comma}${generic.slice(at)}`
-    // (a generic is no export of the wasm)
-    const before = source.slice(0, start)
-    return { generic: before + declaration + source.slice(end), byHand: before + byHand + source.slice(end), start, end: start + declaration.length, shift: start + byHand.length }
-  }
   const within = (source: string, from: number, to: number): string[] | null => {
     const parsed = parse(source)
     if (parsed.errors.length > 0) return null
@@ -648,20 +670,8 @@ describe('a function of the repository with a number for a constant', () => {
 
   const count = Number(process.env.GENERIC_VARIANTS ?? 200)
   test('is not refused where it compiles', () => {
-    const roll = ((state) => (below: number) => {
-      state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff
-      return (state >>> 8) % below
-    })(Number(process.env.GENERIC_VARIANTS_SEED ?? 7))
-    const functions = sources().flatMap(({ at, source }) => {
-      const parsed = parse(source)
-      if (parsed.errors.length > 0) return []
-      const module = parsed.module as AST.Module
-      if (typecheck(module, { source }).errors.length > 0) return []
-      return module.decls.flatMap((d) => {
-        const decl = d.kind === 'ExportDecl' && d.item.kind === 'FuncDecl' ? d.item : d
-        return decl.kind === 'FuncDecl' ? [{ at, source, decl }] : []
-      })
-    })
+    const roll = rolls(Number(process.env.GENERIC_VARIANTS_SEED ?? 7))
+    const functions = repositoryFunctions()
     expect(functions.length).toBeGreaterThan(1000)
     let [compiled, misses] = [0, 0]
     const refused: string[] = []
