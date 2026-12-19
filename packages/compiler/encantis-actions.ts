@@ -59,7 +59,7 @@ function inlineDef(name: string, at: Span): AST.Expr | null {
   if (!def) return null
   // Inline the def value, retargeting the span to the identifier's span, and
   // record the place as a use of the def (Module.defUses)
-  const clonedValue = cloneExprWithSpan(def.value, at)
+  const clonedValue = { ...cloneExprWithSpan(def.value, at), def: def.decl }
   currentDefUses.push({ decl: def.decl, at: at.start })
   return clonedValue
 }

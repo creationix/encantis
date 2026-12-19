@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue } from './ast'
-import { alignOf, alignUp, dataAlign, byteSize, structLayout, enumLayout, isOptional, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
+import { alignOf, alignUp, dataAlign, byteSize, structLayout, enumLayout, isOptional, isValueArray, manyPointer, pointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
 import {
   bytesToHex,
   concatBytes,
@@ -183,7 +183,7 @@ export class DataSectionBuilder {
   built?: ReadonlyMap<AST.CallExpr, AST.Expr>
   /** The values the checker worked out for the parts of literals that are
    *  not literals themselves (1 + 1, sizeof(u64), a def, the name of data). */
-  constants?: ReadonlyMap<AST.Expr, ComptimeValue>
+  constants?: ReadonlyMap<AST.Expr, StoredValue>
   /** Where the literal of the module being laid out with this id is, laying
    *  it out first if it isn't yet: the place a data_ptr constant names. */
   dataRef?: (id: number) => DataRef | null
@@ -778,20 +778,23 @@ function hasRuntimePart(expr: AST.Expr, builder: DataSectionBuilder): boolean {
   }
 }
 
+// Where data lies, by its id
+function placeOf({ id }: { id: number }, builder: DataSectionBuilder): DataRef {
+  const ref = builder.dataRef?.(id)
+  if (!ref) throw new Error(`Missing the data of literal ${id}`)
+  return ref
+}
+
 // The bytes of a value the checker worked out, as an element or field of
 // this type, or null when it has none there.
-function constantBytes(value: ComptimeValue, type: ResolvedType, builder: DataSectionBuilder): Uint8Array | null {
+function constantBytes(value: StoredValue, type: ResolvedType, builder: DataSectionBuilder): Uint8Array | null {
   const t = unwrap(type)
-  if (value.kind === 'data_ptr') {
-    const ref = builder.dataRef?.(value.id)
-    if (!ref) return null
-    if (t.kind === 'slice') return concatBytes([serializeI32(ref.ptr), serializeI32(literalLength(ref, t.element))])
-  }
   if (isAddress(value)) {
-    const known = settled(value, (id) => builder.dataRef?.(id)?.ptr ?? 0)
+    const known = settled(value, (id) => placeOf({ id }, builder).ptr)
     if (t.kind === 'slice') {
-      if (value.kind !== 'laid' || value.len === undefined || known.kind !== 'int') return null
-      return concatBytes([serializeI32(Number(known.value)), serializeI32(Number(value.len))])
+      const len = value.kind === 'data_ptr' ? literalLength(placeOf(value, builder), t.element) : value.len
+      if (len === undefined || known.kind !== 'int') throw new Error('A slice of static storage has no known length')
+      return concatBytes([serializeI32(Number(known.value)), serializeI32(Number(len))])
     }
     value = known
   }
@@ -1182,7 +1185,10 @@ function buildElementBytes(
   if (struct.kind === 'enum') {
     const layout = enumLayout(struct)
     const k = builder.variants?.get(expr)
-    if (!layout || k === undefined) return zerosOf(byteSize(struct) ?? 0)
+    if (!layout || k === undefined) {
+      if (!hasRuntimePart(expr, builder)) throw new Error(`No bytes for the ${expr.kind} at offset ${expr.span.start}`)
+      return zerosOf(byteSize(struct) ?? 0)
+    }
     const tag = new Uint8Array(layout.tagBytes)
     for (let i = 0; i < layout.tagBytes; i++) tag[i] = (k >> (8 * i)) & 0xff
     const parts: Bytes[] = [bytesOf(tag)]
@@ -1221,7 +1227,9 @@ function buildElementBytes(
   }
 
   // Runtime expressions (calls, identifiers, etc.) — emit zero placeholder
-  // The actual value will be filled in at runtime via i32.store
+  // The actual value will be filled in at runtime via i32.store. A value that
+  // is known has been written above: zeros would be a wrong one.
+  if (!hasRuntimePart(expr, builder)) throw new Error(`No bytes for the ${expr.kind} at offset ${expr.span.start}`)
   const size = byteSize(elementType)
   if (size !== null) return zerosOf(size)
   return zerosOf(8) // default: ptr + len for slice
@@ -1308,25 +1316,16 @@ function serializeSeparate(
       if (refsMap && child.span.start !== 0) {
         refsMap.set(child.span.start, ref)
       }
-    } else if (elem.kind === 'slice' && isSlicePair(child)) {
-      const pair = written(slicePairBytes(child, elem, builder))
-      const words = new DataView(pair.buffer, pair.byteOffset, pair.byteLength)
-      const ref = { ptr: words.getUint32(0, true), len: words.getUint32(4, true) }
-      childRefs.push(ref)
-      pairs.add(ref)
     } else if (constantOf(child, builder)?.kind === 'data_ptr') {
       // The name of other data: its place, and for a slice its length.
-      const value = constantOf(child, builder) as { kind: 'data_ptr'; id: number }
-      childRefs.push(builder.dataRef?.(value.id) ?? { ptr: 0, len: 0 })
-    } else if (constantOf(child, builder)?.kind === 'laid') {
-      // A slice worked out from other data: its place and its length
-      const value = constantOf(child, builder) as ComptimeValue & { kind: 'laid' }
-      const known = settled(value, (id) => builder.dataRef?.(id)?.ptr ?? 0)
-      const ref = { ptr: known.kind === 'int' ? Number(known.value) : 0, len: Number(value.len ?? 0n) }
+      childRefs.push(placeOf(constantOf(child, builder) as AddressValue & { kind: 'data_ptr' }, builder))
+    } else {
+      // A (ptr, len) pair, or an address worked out: what it is in memory
+      const pair = written(buildElementBytes(child, elem.kind === 'slice' ? elem : pointer(elem, false), [], builder))
+      const words = new DataView(pair.buffer, pair.byteOffset, pair.byteLength)
+      const ref = { ptr: words.getUint32(0, true), len: elem.kind === 'slice' ? words.getUint32(4, true) : 0 }
       childRefs.push(ref)
       pairs.add(ref)
-    } else {
-      childRefs.push({ ptr: 0, len: 0 })
     }
   }
 
@@ -1356,7 +1355,7 @@ function noneBytes(type: ResolvedType): Bytes {
 }
 
 // The value the checker worked out for an element, through an annotation.
-function constantOf(expr: AST.Expr, builder: DataSectionBuilder): ComptimeValue | undefined {
+function constantOf(expr: AST.Expr, builder: DataSectionBuilder): StoredValue | undefined {
   let e = ungroup(expr)
   while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
   return builder.constants?.get(e)
@@ -1695,7 +1694,7 @@ export function layoutLiterals(literals: QualifiedLiteral[]): DataLayout {
 
 // === Data Section Building from Checker Literals ===
 
-import type { ComptimeValue, PendingLiteral } from './checker'
+import type { AddressValue, PendingLiteral, StoredValue } from './checker'
 import { isAddress, settled, typeKey } from './checker'
 
 // Result of building the data section
@@ -1716,7 +1715,7 @@ export interface LiteralSource {
 interface DataSectionOptions {
   tolerant?: boolean
   calls?: ReadonlyMap<AST.CallExpr, AST.Expr>
-  constants?: ReadonlyMap<AST.Expr, ComptimeValue>
+  constants?: ReadonlyMap<AST.Expr, StoredValue>
   fieldOrder?: ReadonlyMap<AST.TupleExpr, number[]>
   // Whether a literal, by its source and its id, is laid out after all the
   // others: in a test build, what only the tests use (see literalFates)

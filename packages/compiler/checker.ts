@@ -95,6 +95,7 @@ import {
   fieldByteOffset,
 } from './types'
 import type { ParamRT, TypeClass } from './types'
+import { elementAt, NUMBERS, rangeCount, rangeOf, rangeSlice, strideOf, viewCount } from './ranges'
 
 // === Symbol Table ===
 
@@ -109,17 +110,25 @@ type NumericValue =
 export type ComptimeValue =
   | NumericValue
   | { kind: 'bool'; value: boolean }
-  | { kind: 'data_ptr'; id: number; signed?: boolean }  // pointer to data section literal (id is AST offset for literalRefs lookup)
-  // What is worked out from where data lies, known once the module is laid
-  // out (3.3): a number or an address, and for a slice, or a pointer to an
-  // array of a known length, how many elements are there
-  | { kind: 'laid'; at: (place: (id: number) => number) => NumericValue; len?: bigint }
   | { kind: 'type'; type: ResolvedType }  // the argument of `comptime T: type`
   // The argument of a comptime function parameter: a function of the module,
   // by the name it is called by
   | { kind: 'func'; name: string; type: ResolvedType & { kind: 'func' }; shown?: string }
 
-type ConstantPart = ComptimeValue | ConstantPart[]
+// What only static storage holds (a global's initial value, a value in data),
+// as it depends on where data lies (3.3): nothing else reads one.
+export type AddressValue =
+  // The address of data, by its id (the key of its place, literalRefs)
+  | { kind: 'data_ptr'; id: number; signed?: boolean }
+  // What is worked out from where data lies, known once the module is laid
+  // out: a number or an address, and for a slice, or a pointer to an array
+  // of a known length, how many elements are there
+  | { kind: 'laid'; at: (place: (id: number) => number) => NumericValue; len?: bigint }
+
+// The value of an expression of static storage
+export type StoredValue = ComptimeValue | AddressValue
+
+type ConstantPart = StoredValue | ConstantPart[]
 
 export type Symbol =
   | { kind: 'type'; type: ResolvedType; unique: boolean }
@@ -137,7 +146,7 @@ export type Symbol =
   | { kind: 'global'; type: ResolvedType; fromHost?: true }
   // `valueParam`: a comptime value parameter's name inside an instance (see
   // bindComptimeValues)
-  | { kind: 'def'; type: ResolvedType; value: ComptimeValue; valueParam?: true }
+  | { kind: 'def'; type: ResolvedType; value: StoredValue; valueParam?: true }
   // `binding`: a variable a `for` or an `if let` binds, which
   // its body alone sees; a `let` has none
   | { kind: 'local'; type: ResolvedType; binding?: BindingKind }
@@ -531,7 +540,7 @@ export interface TypeCheckResult {
   // Its entry in exprTypes stays the type it's computed in.
   coercions: Map<AST.Expr, ResolvedType>
   // Folded expressions and the scalar parts of constant initializers.
-  constants: Map<AST.Expr, ComptimeValue>
+  constants: Map<AST.Expr, StoredValue>
   // Symbol table (module scope)
   symbols: Map<string, Symbol>
   // Type errors
@@ -1206,7 +1215,7 @@ class CheckContext {
   types = new Map<string, ResolvedType>()
   exprTypes = new Map<AST.Expr, ResolvedType>()
   coercions = new Map<AST.Expr, ResolvedType>()
-  constants = new Map<AST.Expr, ComptimeValue>()
+  constants = new Map<AST.Expr, StoredValue>()
   // The symbol each name was read as where it is written. A parameter or a
   // binding can have the name of a def or of data, and then it is not that
   // constant: the values of a literal are worked out at the end of the
@@ -2001,6 +2010,7 @@ class CheckContext {
     }
 
     this.settleLiterals()
+    for (const { name, span } of this.usesBelow.splice(0)) this.recordReference(name, span.start)
 
     // Resolve any forward references in the type cache
     this.resolveForwardRefs()
@@ -2068,6 +2078,7 @@ class CheckContext {
     }
     const declared = decl.kind === 'ExportDecl' ? decl.item : decl
     if ((declared.kind === 'DataDecl' || declared.kind === 'FuncDecl') && declared.ident) this.valueNames.add(declared.ident)
+    if (declared.kind === 'DataDecl' && !this.dataDecls.has(declared.ident)) this.dataDecls.set(declared.ident, declared)
     if (declared.kind === 'GlobalDecl' && declared.pattern.kind === 'IdentPattern') this.valueNames.add(declared.pattern.name)
     if (declared.kind === 'ImportDecl') {
       for (const item of declared.items) if (item.item.kind !== 'ImportTypeFunc') this.valueNames.add(item.item.ident ?? item.name)
@@ -3204,6 +3215,51 @@ class CheckContext {
     }
   }
 
+  // The values of the defs collected so far, by where each is declared, as
+  // the expression each is at a use: a number or a bool, of the def's type
+  private defValues = new Map<number, AST.Expr>()
+  // The copies of the module's defs, by the same, listed once one is needed
+  private defCopies: Map<number, AST.Expr[]> | null = null
+
+  // A def is a value, found where it is declared (3.1). The parser put a copy
+  // of its expression at each use: one that names something, or that lays out
+  // a literal to measure it, is made the value there, so that no name in it
+  // means what the use's scope says, and a literal is not laid out.
+  private putDefValue(decl: AST.DefDecl, value: ComptimeValue, type: ResolvedType): void {
+    const t = unwrap(type)
+    const typed = t.kind === 'primitive' && value.kind !== 'bool' ? { name: t.name, ...(t.max === undefined ? {} : { max: t.max }) } : null
+    if (value.kind === 'type' || value.kind === 'func') return
+    const span = decl.value.span
+    let literal: AST.Expr = {
+      kind: 'LiteralExpr', span,
+      value: value.kind === 'int' ? { kind: 'int', value: value.value, radix: 10 }
+        : value.kind === 'bool' ? { kind: 'bool', value: value.value }
+        : { kind: 'float', value: value.value, ...(value.f32 === undefined ? {} : { f32: value.f32 }) },
+    }
+    if (typed) literal = { kind: 'AnnotationExpr', expr: literal, type: { kind: 'PrimitiveType', ...typed, span } as AST.PrimitiveType, span }
+    this.defValues.set(decl.span.start, literal)
+    if (!this.defCopies) {
+      if (!holdsNameOrLiteral(decl.value)) return
+      const copies = new Map<number, AST.Expr[]>()
+      visitNodes(this.moduleDecls, (node) => {
+        const at = (node as AST.Expr).def
+        if (at !== undefined) copies.set(at, [...(copies.get(at) ?? []), node as AST.Expr])
+        return true
+      })
+      this.defCopies = copies
+    }
+    for (const copy of this.defCopies.get(decl.span.start) ?? []) this.asDefValue(copy)
+  }
+
+  // Makes a copy of a def's expression the def's value
+  private asDefValue(copy: AST.Expr): void {
+    const value = this.defValues.get(copy.def ?? -1)
+    if (!value || !holdsNameOrLiteral(copy)) return
+    const { span, def } = copy
+    for (const key of Object.keys(copy)) delete (copy as unknown as Record<string, unknown>)[key]
+    Object.assign(copy, value.kind === 'AnnotationExpr' ? { ...value, expr: { ...value.expr } } : value, { span, def })
+  }
+
   collectDef(decl: AST.DefDecl): void {
     // Collected already, where a type named it before its turn
     if (this.collectedDefs.has(decl)) return
@@ -3211,7 +3267,8 @@ class CheckContext {
     if (this.currentScope === this.moduleScope && this.takenByGeneric(decl.ident, decl.span.start)) return
     if (this.currentScope === this.moduleScope && this.takenByAnother(decl.ident, decl.span.start, 'value')) return
     // Defs are comptime: the type is its value's (`def x = v:T` gives one)
-    const inferredType = this.inferExpr(decl.value)
+    // What it measures is not laid out: only a number is kept
+    const [inferredType, found] = this.unlaid(() => [this.inferExpr(decl.value), this.evalComptimeExpr(decl.value)])
 
     // Use span-based key for defs inside test blocks to avoid name collisions
     const defKey = this.currentScope === this.moduleScope
@@ -3229,7 +3286,7 @@ class CheckContext {
       this.error(decl.span.start, `def cannot contain array/string literals — use 'data ${decl.ident} = ...' instead`)
     }
 
-    const value = laidOut ? null : this.evalComptimeExpr(decl.value)
+    const value = laidOut ? null : found
     // A refused value (a type's name, a refused operator) has its error
     // already, and each use of the def is a refused value too.
     const refused = laidOut || (!value && ((inferredType === RECOVERY && !this.readsRunTime(decl.value)) || this.refusedValue(decl.value)))
@@ -3248,6 +3305,7 @@ class CheckContext {
     const sym = value
       ? { kind: 'def' as const, type, value }
       : { kind: 'def' as const, type, value: { kind: 'int' as const, value: 0n } }
+    if (value) this.putDefValue(decl, value, type)
     this.moduleScope.symbols.set(defKey, sym)
     this.currentScope.symbols.set(decl.ident, sym)
     const defIdentOff = this.findIdentOffset(decl.span.start, 'def')
@@ -3576,22 +3634,27 @@ class CheckContext {
   // The value of an expression of static storage (a global's initializer, a
   // value in data): what the compiler knows once the module is laid out, so
   // an address of data and what is worked out from one too (3.3).
-  private storedValue(expr: AST.Expr): ComptimeValue | null {
-    const outer = this.withAddresses
-    this.withAddresses = true
+  private storedValue(expr: AST.Expr): StoredValue | null {
+    return this.evaluated(expr, true)
+  }
+
+  private evaluated(expr: AST.Expr, stored: boolean): StoredValue | null {
+    const outer = this.inStorage
+    this.inStorage = stored
     try {
-      return this.evalComptimeExpr(expr)
+      return this.valueOf(expr)
     } finally {
-      this.withAddresses = outer
+      this.inStorage = outer
     }
   }
 
-  // Set while storedValue evaluates: code that runs is not read this way
-  private withAddresses = false
+  // Whether what is evaluated is a value of static storage, which alone can
+  // depend on where data lies
+  private inStorage = false
 
   // The value of an expression that gives an address, a slice or a length,
   // with nothing loaded from memory: undefined for any other form.
-  private addressValue(expr: AST.Expr): ComptimeValue | null | undefined {
+  private addressValue(expr: AST.Expr): StoredValue | null | undefined {
     const value = this.addressForm(expr)
     return value ? this.withLength(value, expr) : value
   }
@@ -3602,7 +3665,7 @@ class CheckContext {
     const typeOf = (e: AST.Expr) => unwrap(this.exprTypes.get(e) ?? VOID)
     switch (expr.kind) {
       case 'UnaryExpr':
-        return expr.op === '&' ? this.placeValue(expr.operand) : undefined
+        return expr.op === '&' ? this.literalAddress(expr) ?? this.placeValue(expr.operand) : undefined
       case 'BinaryExpr': {
         // p + n moves a many-pointer by n elements (4.6)
         const p = typeOf(expr.left)
@@ -3611,7 +3674,7 @@ class CheckContext {
         const stride = byteSize(pointeeArray(p)?.element ?? VOID)
         if (by?.kind !== 'int' || stride === null) return null
         const from = this.addressOf(expr.left)
-        return from && movedBy(from, (expr.op === '+' ? by.value : -by.value) * BigInt(stride))
+        return from && addressWith(from, (p) => elementAt(NUMBERS, p, NUMBERS.num(expr.op === '+' ? by.value : -by.value), stride))
       }
       case 'CastExpr': {
         const from = typeOf(expr.expr)
@@ -3651,7 +3714,7 @@ class CheckContext {
   // The address an expression of a pointer or slice type is, a literal laid
   // out in memory among them, with the number of elements there if known
   private addressOf(expr: AST.Expr): StoredNumber | null {
-    const value = this.literalAddress(expr) ?? this.evalComptimeExpr(expr)
+    const value = this.literalAddress(expr) ?? this.valueOf(expr)
     return value && isStoredNumber(value) ? this.withLength(value, expr) : null
   }
 
@@ -3672,9 +3735,10 @@ class CheckContext {
     let e = ungrouped(expr)
     while (e.kind === 'AnnotationExpr') e = ungrouped(e.expr)
     if (e.kind === 'UnaryExpr' && e.op === '&') e = addressedLiteral(e.operand)
-    if (!this.isDataLiteralExpr(e)) return null
     const id = (e as { dataId?: number }).dataId ?? e.span.start
-    if (!this.pendingLiterals.some((literal) => literal.id === id)) return null
+    const laidOut = this.pendingLiterals.some((literal) => literal.id === id) || this.unplaced.includes(e as AST.LiteralExpr)
+      || [...this.fresh.keys()].some((address) => addressedLiteral(address.operand) === e)
+    if (!laidOut) return null
     return this.literalLeaves(e).every((leaf) => this.storedValue(leaf)) ? { kind: 'data_ptr', id } : null
   }
 
@@ -3693,7 +3757,7 @@ class CheckContext {
       if (member.kind === 'deref') return base
       if (member.kind === 'type') return null
       const offset = fieldByteOffset(held.kind === 'pointer' ? held.pointee : held, member.kind === 'field' ? member.name : member.value)
-      return offset === null ? null : movedBy(base, BigInt(offset))
+      return offset === null ? null : addressWith(base, (p) => NUMBERS.add(p, BigInt(offset)))
     }
     const index = this.evalComptimeExpr(e.index)
     const stride = strideOf(held)
@@ -3703,36 +3767,33 @@ class CheckContext {
       if (base.kind !== 'laid' || base.len === undefined) return null
       if (index.value < 0n || index.value >= base.len) return { kind: 'int', value: 0n }
     }
-    return movedBy(base, index.value * BigInt(stride))
+    const at = NUMBERS.num(index.value)
+    return addressWith(base, (p) => elementAt(NUMBERS, p, at, stride))
   }
 
   // xs[a..b] with constant bounds, as the range is when it runs (4.8)
   private rangedValue(expr: AST.SliceExpr): StoredNumber | null {
     const held = unwrap(this.exprTypes.get(expr.object) ?? VOID)
+    const type = unwrap(this.exprTypes.get(expr) ?? VOID)
     const base = this.addressOf(expr.object)
-    const stride = strideOf(held)
-    if (!base || stride === null) return null
-    const length = base.kind === 'laid' ? base.len : undefined
-    const bound = (e: AST.Expr | null, fallback: bigint | undefined) => {
+    const stride = type.kind === 'slice' ? byteSize(type.element) : null
+    if (!base || stride === null || type.kind !== 'slice') return null
+    const length = base.kind === 'laid' && base.len !== undefined ? base.len : null
+    // A slice whose length is not known; a many-pointer has none
+    if (length === null && held.kind === 'slice') return null
+    const bound = (e: AST.Expr | null, fallback: bigint | null) => {
       const value = e && this.evalComptimeExpr(e)
-      return !e ? fallback : value?.kind === 'int' ? value.value : undefined
+      return !e ? fallback : value?.kind === 'int' ? NUMBERS.num(value.value) : null
     }
     const start = bound(expr.start, 0n)
     const end = bound(expr.end, length)
-    if (start === undefined || end === undefined) return null
-    if (length === undefined) {
-      // A slice whose length is not known; a many-pointer has none
-      if (held.kind === 'slice') return null
-      const moved = movedBy(base, start * BigInt(stride))
-      return { kind: 'laid', at: (place) => settled(moved, place), len: BigInt.asUintN(32, end - start) }
+    if (start === null || end === null) return null
+    const count = rangeCount(NUMBERS, start, end)
+    const at = (ptr: bigint) => {
+      const { test, ...slice } = rangeSlice(rangeOf(NUMBERS, { ptr, len: length, start, end, count, stride }), count, !!type.optional)
+      return test === 0n ? { ptr: 0n, count: 0n } : slice
     }
-    if (start < 0n || start > end || end > length) return { kind: 'laid', at: () => ({ kind: 'int', value: 0n }), len: 0n }
-    // The empty range at the end of memory starts at its last byte
-    const at = deferred(base, (p) => {
-      const first = p.kind === 'int' ? p.value + start * BigInt(stride) : 0n
-      return { kind: 'int', value: first > 0xffffffffn ? 0xffffffffn : first }
-    })
-    return { kind: 'laid', at: (place) => settled(at, place), len: end - start }
+    return { ...addressWith(base, (ptr) => at(ptr).ptr), len: at(0n).count }
   }
 
   // p.T and view(T, p): the same address, its length counted in T's
@@ -3742,12 +3803,33 @@ class CheckContext {
     if (!value || held.kind !== 'slice') return value && (value.kind === 'laid' ? { kind: 'laid', at: value.at } : value)
     const [from, to] = [strideOf(held), strideOf(unwrap(this.exprTypes.get(expr) ?? VOID))]
     if (value.kind !== 'laid' || value.len === undefined || !from || !to) return null
-    return { ...value, len: value.len * BigInt(from) / BigInt(to) }
+    return { ...value, len: viewCount(NUMBERS, value.len, from, to) }
+  }
+
+  // A literal that a value of static storage only measures, "abc".len, is
+  // not laid out: nothing holds its address. Its length is a number.
+  private dropMeasured(stored: AST.Expr): void {
+    const measured = new Set<unknown>()
+    visitNodes(stored, (node) => {
+      const e = node as AST.Expr
+      if (e.kind !== 'MemberExpr' || e.member.kind !== 'field' || e.member.name !== 'len') return true
+      const length = this.evalComptimeExpr(e)
+      if (length?.kind !== 'int') return true
+      this.constants.set(e, length)
+      visitNodes(e.object, (part) => !!measured.add(part))
+      return false
+    })
+    if (![...this.unplaced, ...this.pendingLiterals.map((p) => p.expr), ...this.fresh.keys()].some((e) => measured.has(e))) return
+    this.unplaced = this.unplaced.filter((lit) => !measured.has(lit))
+    this.pendingLiterals = this.pendingLiterals.filter((p) => !measured.has(p.expr))
+    this.pendingLiterals.forEach((p, i) => this.literalAt.set(p.expr, i))
+    for (const address of this.fresh.keys()) if (measured.has(address)) this.fresh.delete(address)
   }
 
   // `data` is laid out when the program is compiled, and no code of the
   // program fills it in: each value in it has to be known by then.
   private requireConstants(name: string, literal: AST.Expr): void {
+    this.dropMeasured(literal)
     this.settleLiterals()
     for (const leaf of this.literalLeaves(literal)) {
       // A refused value (a type's name, a refused operator) has its error
@@ -4354,8 +4436,13 @@ class CheckContext {
   // Every reader sees the same value. Untyped operators fold before their
   // result takes a type. Typed operators wrap or round at each operation.
   evalComptimeExpr(expr: AST.Expr): ComptimeValue | null {
+    const value = this.evaluated(expr, false)
+    return value && !isAddress(value) ? value : null
+  }
+
+  private valueOf(expr: AST.Expr): StoredValue | null {
     const folded = this.constants.get(expr)
-    if (folded) return folded
+    if (folded && (this.inStorage || !isAddress(folded))) return folded
     const type = this.exprTypes.get(expr)
     const value = this.comptimeValue(expr)
     if (!value || !type) return value
@@ -4367,11 +4454,11 @@ class CheckContext {
     return held
   }
 
-  private comptimeValue(expr: AST.Expr, builtin?: string): ComptimeValue | null {
-    if (expr.kind === 'AnnotationExpr') return this.withAddresses ? this.addressOf(expr.expr) : this.evalComptimeExpr(expr.expr)
-    const address = this.withAddresses ? this.addressValue(expr) : undefined
+  private comptimeValue(expr: AST.Expr, builtin?: string): StoredValue | null {
+    if (expr.kind === 'AnnotationExpr') return (this.inStorage ? this.literalAddress(expr.expr) : null) ?? this.valueOf(expr.expr)
+    const address = this.inStorage ? this.addressValue(expr) : undefined
     if (address !== undefined) return address
-    const compute = this.withAddresses ? evaluateLaid : evaluate
+    const compute = this.inStorage ? evaluateLaid : evaluateNumbers
 
     // Handle literal expression
     if (expr.kind === 'LiteralExpr') {
@@ -4388,24 +4475,24 @@ class CheckContext {
     }
 
     const grouped = groupedExpr(expr)
-    if (grouped) return this.evalComptimeExpr(grouped)
+    if (grouped) return this.valueOf(grouped)
     // Concrete operands widen before evaluation, just as in the emitted code.
     const operand = (e: AST.Expr) => {
-      const value = this.evalComptimeExpr(e)
+      const value = this.valueOf(e)
       const widened = this.coercions.get(e)
       return value && widened ? constantIn(value, widened) : value
     }
     if (expr.kind === 'CallExpr') {
       const call = this.calls.get(expr)
-      if (call) return this.evalComptimeExpr(call)
+      if (call) return this.valueOf(call)
       // (inferring the call records what it gives of numbers alone)
-      if (this.withAddresses && expr.callee.kind === 'IdentExpr' && !this.lookup(expr.callee.name)) builtin = expr.callee.name
+      if (this.inStorage && expr.callee.kind === 'IdentExpr' && !this.lookup(expr.callee.name)) builtin = expr.callee.name
       if (builtin) {
         const [a, b] = expr.args.map(arg => arg.value && operand(arg.value))
         return compute(builtin, a, b)
       }
     }
-    if (expr.kind === 'UnaryExpr') return compute(expr.op, this.evalComptimeExpr(expr.operand))
+    if (expr.kind === 'UnaryExpr') return compute(expr.op, this.valueOf(expr.operand))
     if (expr.kind === 'BinaryExpr') return compute(expr.op, operand(expr.left), operand(expr.right), this.exprTypes.get(expr.left))
 
     // Handle identifier references to other defs, unless the name is read
@@ -4427,8 +4514,8 @@ class CheckContext {
       if (expr.member.name === 'len') {
         // The length of data, and of a range of it, is a number wherever
         // the data lies
-        const length = this.withAddresses ? null : this.storedValue(expr)
-        if (length) return length
+        const length = this.inStorage ? null : this.storedValue(expr)
+        if (length && !isAddress(length)) return length
         const literal = ungrouped(expr.object)
         // A known size is a constant expression only when evaluating
         // the receiver is itself constant.
@@ -4473,7 +4560,7 @@ class CheckContext {
 
     if (expr.kind === 'CastExpr') {
       const to = this.exprTypes.get(expr)
-      const value = this.evalComptimeExpr(expr.expr)
+      const value = this.valueOf(expr.expr)
       return value && to ? castConstant(value, to, expr.op) : null
     }
 
@@ -4494,6 +4581,8 @@ class CheckContext {
     if (this.takenByGeneric(name, decl.span.start)) return
     if (this.takenByAnother(name, decl.span.start, 'value')) return
 
+    // (a value that is refused has its error)
+    const reported = this.errorsReported
     let type: ResolvedType
     if (decl.type) {
       type = this.resolveType(decl.type)
@@ -4506,10 +4595,11 @@ class CheckContext {
       if (emptyArrayIn(source)) this.error(decl.value.span.start, 'cannot infer element type of empty array literal')
     }
 
-    // A global's value is a constant. What it lays out in memory is placed
-    // by then: "hello"[1..3] is part of it.
+    // A global's value is a constant, and what it holds the address of is
+    // laid out where the global is declared.
+    this.dropMeasured(decl.value)
     this.settleLiterals()
-    if (!this.isConstantInitializer(decl.value)) {
+    if (!this.isConstantInitializer(decl.value) && this.errorsReported === reported) {
       this.error(decl.value.span.start, `global initializer must be a compile-time constant`)
     }
     const written = decl.type
@@ -4525,12 +4615,14 @@ class CheckContext {
   // already (a type's name where a value is wanted, 'Point' is a type or
   // 'u32' is a type; a refused operator, -true; a use of a def of one), or a
   // type's name not inferred yet.
+  // (`refusedParts`: an element past the end, and a length that is not known)
+  private refusedParts = new WeakSet<AST.Expr>()
   private refusedValue(expr: AST.Expr): boolean {
     let e = ungrouped(expr)
     while (e.kind === 'AnnotationExpr') e = ungrouped(e.expr)
     // A value read when the program runs (a global, a parameter, a
     // variable) is no constant whatever its type: that is its own error.
-    if ((this.exprTypes.get(e) === RECOVERY && !this.readsRunTime(e)) || this.refusedDefUse(e)) return true
+    if ((this.exprTypes.get(e) === RECOVERY && !this.readsRunTime(e)) || this.refusedDefUse(e) || this.refusedParts.has(e)) return true
     if (e.kind !== 'IdentExpr' || this.variants.has(e)) return false
     const kind = this.lookup(e.name)?.kind
     return kind === 'type' || kind === 'typefunc' || (!kind && PRIMITIVE_NAMES.has(e.name))
@@ -4662,14 +4754,6 @@ class CheckContext {
       case 'IdentExpr':
         // A function's index, or a unit variant
         return this.lookup(expr.name)?.kind === 'func' || this.variants.has(expr)
-      case 'UnaryExpr':
-        // `&[1, 2]` and `&[]`, laid out in the data section: its address
-        // of constants only, which are packed there
-        {
-          const laid = ungrouped(expr.operand)
-          if (expr.op !== '&' || (laid.kind !== 'ArrayExpr' && laid.kind !== 'RepeatExpr')) return false
-          return (laid.kind === 'ArrayExpr' ? laid.elements : [laid.value]).every((e) => this.isConstantInitializer(e))
-        }
       case 'ArrayExpr':
       case 'RepeatExpr':
         // An array behind a pointer or a slice lives in the data section,
@@ -6199,6 +6283,15 @@ class CheckContext {
     // The value of a refused def has its error at the def.
     if (this.refusedDefUse(ungrouped(expr))) return null
     this.collectDefsIn(expr)
+    return this.withBelow(expr, () => this.unlaid(() => this.knownNumber(expr, what)))
+  }
+
+  private knownNumber(expr: AST.Expr, what: 'array length' | 'range bound' | 'data address'): bigint | null {
+    // (a copy made before the def was collected, in a generic type's body)
+    visitNodes(expr, (node) => {
+      this.asDefValue(node as AST.Expr)
+      return true
+    })
     // A typed constant is what it is in any expression: 300:u8 is an error,
     // and ~0:u8 is 255 (see comptimeValue).
     const before = this.errorsReported
@@ -6275,7 +6368,7 @@ class CheckContext {
     if (this.currentScope !== this.moduleScope && !this.signatureNames) return
     for (const name of unknownNames(expr)) {
       const decl = this.defDecls.get(name.name)
-      if (!decl || this.collectedDefs.has(decl) || this.lookup(name.name)) continue
+      if (!decl || this.collectedDefs.has(decl) || this.lookup(name.name) || this.namesBelow(decl.value)) continue
       const scope = this.currentScope
       this.currentScope = this.moduleScope
       try {
@@ -6284,6 +6377,85 @@ class CheckContext {
         this.currentScope = scope
       }
     }
+  }
+
+  // The module's data by name, and the data and defs being looked at by
+  // withBelow: one that comes back to itself has no value
+  private dataDecls = new Map<string, AST.DataDecl>()
+  private lookingBelow = new Set<string>()
+  // The names of data and defs in types resolved before those are
+  // collected, for their uses (see checkModule)
+  private usesBelow: AST.IdentExpr[] = []
+
+  // Whether an expression names data the module has not collected yet, or a
+  // def that does
+  private namesBelow(expr: AST.Expr, seen = new Set(this.lookingBelow)): boolean {
+    return unknownNames(expr).some(({ name }) => {
+      if (this.lookup(name) || seen.has(name)) return false
+      seen.add(name)
+      const def = this.defDecls.get(name)
+      return this.dataDecls.has(name) || (!!def && this.namesBelow(def.value, seen))
+    })
+  }
+
+  // Runs `work`, which evaluates a number in a type or a signature, with the
+  // data it names known, whatever is declared first: `[table.len]u8` above
+  // `data table`. Only its type is found ahead of its turn, and its length;
+  // it is collected, and laid out, where it is declared.
+  private withBelow<T>(expr: AST.Expr, work: () => T): T {
+    if (!this.namesBelow(expr)) return work()
+    const known: string[] = []
+    for (const ident of unknownNames(expr)) {
+      if (this.lookup(ident.name)) continue
+      const sym = this.symbolBelow(ident.name)
+      if (!sym) continue
+      this.moduleScope.symbols.set(ident.name, sym)
+      known.push(ident.name)
+      if (this.lookingBelow.size === 0) this.usesBelow.push(ident)
+    }
+    try {
+      return work()
+    } finally {
+      for (const name of known) this.moduleScope.symbols.delete(name)
+    }
+  }
+
+  private symbolBelow(name: string): Symbol | null {
+    const data = this.dataDecls.get(name)
+    const value = data?.value ?? this.defDecls.get(name)?.value
+    if (!value || this.lookingBelow.has(name)) return null
+    this.lookingBelow.add(name)
+    const outer = this.currentScope
+    this.currentScope = this.moduleScope
+    try {
+      return this.withBelow(value, () => this.attempt(value, () => {
+        if (data) return this.dataBelow(data)
+        const type = this.inferExpr(value)
+        const number = this.evalComptimeExpr(value)
+        return number && { kind: 'def' as const, type, value: number }
+      }))
+    } finally {
+      this.currentScope = outer
+      this.lookingBelow.delete(name)
+    }
+  }
+
+  // The type data will have, and the number of elements of a slice's
+  private dataBelow(decl: AST.DataDecl): Symbol | null {
+    const value = ungrouped(decl.value)
+    const declared = decl.type ? this.resolveType(decl.type) : null
+    const inferred = this.inferExpr(decl.value, declared ? unwrap(declared) : undefined)
+    const literal = this.extractDataLiteral(value, inferred, declared)
+    if (!literal) return null
+    const id = literal.expr.span.start
+    const type = unwrap(literal.ptrType)
+    if (type.kind === 'slice') {
+      const size = byteSize(type.element)
+      const bytes = size ? this.laidOutSize(literal.expr, array(type.element, ['_'])) : null
+      if (!size || bytes === null) return null
+      this.types.set(typeKey(id, 'DataTarget'), array(type.element, [bytes / size]))
+    }
+    return { kind: 'def', type: literal.ptrType, value: { kind: 'data_ptr', id } }
   }
 
   // The names of the parameters of the signature being resolved, which a
@@ -9692,6 +9864,7 @@ class CheckContext {
     if (!framedArray(objType)) return
     const text = this.textOf(expr.object) ?? 'z'
     this.error(expr.span.start, `${typeToString(objType)} has no .len: its length is found by a scan for its zero, cstr_len(${text})`)
+    this.refusedParts.add(expr)
   }
 
   // An optional pointer or slice may be none: it is resolved with if let or
@@ -10185,6 +10358,7 @@ class CheckContext {
       if (idx && idx.kind === 'int') {
         if (idx.value < 0n || idx.value >= BigInt(size)) {
           this.error(expr.index.span.start, `index ${idx.value} out of bounds for ${typeToString(objType)}`)
+          this.refusedParts.add(expr)
         }
         proven = true
       } else {
@@ -10324,6 +10498,7 @@ class CheckContext {
           this.error(expr.index.span.start, `dynamic index on value type [${n}]${typeToString(objType.element)} — use a pointer or slice for dynamic access`)
         } else if (idx.value < 0n || idx.value >= BigInt(n)) {
           this.error(expr.index.span.start, `index ${idx.value} out of bounds for [${n}]${typeToString(objType.element)}`)
+          this.refusedParts.add(expr)
         } else if (expr.index.kind !== 'LiteralExpr') {
           // Codegen picks the element by the index's value, which only a
           // literal shows: v[1 + 1], v[(2)] and v[k] with a def the checker
@@ -10374,6 +10549,7 @@ class CheckContext {
             }
           } else if (idx.value < 0n || idx.value >= BigInt(n)) {
             this.error(expr.index.span.start, `index ${idx.value} out of bounds for ${shown}`)
+            this.refusedParts.add(expr)
           }
           this.proven.add(expr)
         } else if (framedArray(objType)) {
@@ -10479,7 +10655,7 @@ class CheckContext {
     // in source order. Any unknown part means the whole tuple must run.
     const parts = expr.elements.map(arg => {
       const value = argValue(arg)
-      return value && (this.tupleValues.get(ungrouped(value)) ?? this.evalComptimeExpr(value))
+      return value && (this.tupleValues.get(ungrouped(value)) ?? this.storedValue(value))
     })
     if (parts.every(v => v !== null)) this.tupleValues.set(expr, parts)
     // A primitive type's name among the parts, refused, says the whole was
@@ -12392,11 +12568,6 @@ class CheckContext {
     const literals = literalMarks(expr, (call) => this.known(call))
     const declared = this.lookDeclared.length
     const unproven = this.lookUnproven.length
-    const registered = this.pendingLiterals.length
-    const marked = this.cellLog.length
-    const unplaced = this.unplaced.length
-    const fresh = this.fresh
-    this.fresh = new Map()
     const warned = this.warnings.length
     const scope = this.currentScope
     this.currentScope = { parent: scope, symbols: new Map() }
@@ -12404,7 +12575,7 @@ class CheckContext {
     this.looking++
     let found: T
     try {
-      found = look()
+      found = this.unlaid(look)
     } finally {
       this.looking--
     }
@@ -12412,16 +12583,30 @@ class CheckContext {
     for (const index of this.lookUnproven.splice(unproven)) this.unproven.delete(index)
     this.currentScope = scope
     this.warnings.length = warned
-    this.pendingLiterals.length = registered
-    for (const cell of this.cellLog.splice(marked)) this.cells.delete(cell)
-    this.unplaced.length = unplaced
-    this.fresh = fresh
     for (const { node, marks } of literals) {
       delete node.mut
       delete node.dataId
       Object.assign(node, marks)
     }
     return found
+  }
+
+  // Runs `work`, of which only a number is kept, and takes back the literals
+  // it laid out
+  private unlaid<T>(work: () => T): T {
+    const registered = this.pendingLiterals.length
+    const unplaced = this.unplaced.length
+    const marked = this.cellLog.length
+    const fresh = this.fresh
+    this.fresh = new Map()
+    try {
+      return work()
+    } finally {
+      this.pendingLiterals.length = registered
+      for (const cell of this.cellLog.splice(marked)) this.cells.delete(cell)
+      this.unplaced.length = unplaced
+      this.fresh = fresh
+    }
   }
 
   // A look whose errors go too: it asks whether something would check, where
@@ -12480,7 +12665,7 @@ class CheckContext {
       // is. The instance gets the value it has in that type: ~0 for a
       // `comptime m: u8` is 255.
       const constant = this.typeApplied(arg) ? null : this.constantArgument(arg)
-      if (constant === null || constant.kind === 'data_ptr' || constant.kind === 'type' || constant.kind === 'func') {
+      if (constant === null || constant.kind === 'type' || constant.kind === 'func') {
         // A refused value (a refused operator, a use of a refused def, a
         // variant of an enum left out) has its one error: that it is no
         // constant is not said as well.
@@ -16007,6 +16192,22 @@ function isPointerOrSlice(type: ResolvedType): boolean {
 }
 
 // Whether an expression, or any part of it, is a node `is` says it is.
+// Every object of a tree of nodes, the insides of one where `visit` says so
+function visitNodes(tree: unknown, visit: (node: object) => boolean): void {
+  if (Array.isArray(tree)) for (const e of tree) visitNodes(e, visit)
+  else if (tree !== null && typeof tree === 'object' && !(tree instanceof Uint8Array) && visit(tree)) {
+    for (const [key, value] of Object.entries(tree)) if (key !== 'span') visitNodes(value, visit)
+  }
+}
+
+// Whether an expression names something, or has an array or a string in it
+function holdsNameOrLiteral(expr: AST.Expr): boolean {
+  return holdsNode(expr, (node) => {
+    const e = node as AST.Expr
+    return e.kind === 'IdentExpr' || e.kind === 'ArrayExpr' || e.kind === 'RepeatExpr' || (e.kind === 'LiteralExpr' && e.value.kind === 'string')
+  })
+}
+
 function holdsNode(expr: unknown, is: (node: { kind?: string }) => boolean): boolean {
   if (Array.isArray(expr)) return expr.some((e) => holdsNode(e, is))
   if (expr === null || typeof expr !== 'object' || expr instanceof Uint8Array) return false
@@ -16287,14 +16488,13 @@ function evaluate(op: string, a: ComptimeValue | null, b?: ComptimeValue | null,
 }
 
 // Whether a value is known only once the module is laid out
-export function isAddress(value: ComptimeValue): value is AddressValue {
+export function isAddress(value: StoredValue): value is AddressValue {
   return value.kind === 'data_ptr' || value.kind === 'laid'
 }
 
-type AddressValue = Extract<ComptimeValue, { kind: 'data_ptr' | 'laid' }>
 type StoredNumber = NumericValue | AddressValue
 
-function isStoredNumber(value: ComptimeValue): value is StoredNumber {
+function isStoredNumber(value: StoredValue): value is StoredNumber {
   return value.kind === 'int' || value.kind === 'float' || isAddress(value)
 }
 
@@ -16309,38 +16509,44 @@ function deferred(value: StoredNumber, work: (known: NumericValue) => NumericVal
   return isAddress(value) ? { kind: 'laid', at: (place) => work(settled(value, place)) } : work(value)
 }
 
-// An address, some bytes on: it wraps as 32-bit arithmetic does
-function movedBy(address: StoredNumber, bytes: bigint): StoredNumber {
-  return deferred(address, (p) => (p.kind === 'int' ? { kind: 'int', value: BigInt.asUintN(32, p.value + bytes) } : p))
+// The address `work` makes of an address, in 32-bit words
+function addressWith(address: StoredNumber, work: (ptr: bigint) => bigint): AddressValue & { kind: 'laid' } {
+  return {
+    kind: 'laid',
+    at: (place) => {
+      const known = settled(address, place)
+      return known.kind === 'int' ? { kind: 'int', value: work(NUMBERS.num(known.value)) } : known
+    },
+  }
 }
 
-// The bytes from one element to the next of what an index or a range reads
-function strideOf(held: ResolvedType): number | null {
-  if (held.kind === 'slice' || held.kind === 'array') return byteSize(held.element)
-  if (held.kind !== 'pointer') return null
-  const array = pointeeArray(held)
-  if (!array) return byteSize(held.pointee)
-  return byteSize(array.sizes && array.sizes.length > 1 ? { kind: 'array', element: array.element, sizes: array.sizes.slice(1) } : array.element)
+// evaluate, where no value is an address
+function evaluateNumbers(op: string, a: StoredValue | null, b?: StoredValue | null, type?: ResolvedType): ComptimeValue | null {
+  return (a && isAddress(a)) || (b && isAddress(b)) ? null : evaluate(op, a, b as ComptimeValue | null | undefined, type)
 }
 
 // evaluate, of addresses too: their operation is done once they are known.
-// One that could trap then, or has no value, is not known to be constant:
-// a division takes a divisor that is positive, a shift a count that is known.
-function evaluateLaid(op: string, a: ComptimeValue | null, b?: ComptimeValue | null, type?: ResolvedType): ComptimeValue | null {
-  if (!a || b === null || !isStoredNumber(a) || (b && !isStoredNumber(b)) || (!isAddress(a) && !(b && isAddress(b)))) return evaluate(op, a, b, type)
-  if (['/', '%', '<<', '>>'].includes(op) && !(b?.kind === 'int' && (b.value > 0n || op === '<<' || op === '>>'))) return null
+// One that could trap then, or has no value, is not known to be constant: an
+// integer division takes a divisor that is known and neither 0 nor -1, a shift
+// a count that is known.
+function evaluateLaid(op: string, a: StoredValue | null, b?: StoredValue | null, type?: ResolvedType): StoredValue | null {
+  if (!a || b === null || !isStoredNumber(a) || (b && !isStoredNumber(b)) || (!isAddress(a) && !(b && isAddress(b)))) return evaluateNumbers(op, a, b, type)
+  if ((op === '/' || op === '%') && !(b && settled(b, () => 8).kind === 'float') && !(b?.kind === 'int' && b.value !== 0n && b.value !== -1n)) return null
+  if ((op === '<<' || op === '>>') && b?.kind !== 'int') return null
   const at = (place: (id: number) => number) => evaluate(op, settled(a, place), b && settled(b, place), type)
   return at(() => 8) && { kind: 'laid', at: (place) => at(place) as NumericValue }
 }
 
 // Interpret the address as cast before either initializer widens it.
-function relocated(value: ComptimeValue & { kind: 'data_ptr' }, ptr: number): bigint {
+function relocated(value: StoredValue & { kind: 'data_ptr' }, ptr: number): bigint {
   return BigInt(value.signed ? ptr | 0 : ptr >>> 0)
 }
 
 // A constant as a type holds it: an integer wrapped to the type's width and
 // sign, a float rounded to it. Any other type holds the value as it is.
-function constantIn(value: ComptimeValue, type: ResolvedType): ComptimeValue {
+function constantIn(value: ComptimeValue, type: ResolvedType): ComptimeValue
+function constantIn(value: StoredValue, type: ResolvedType): StoredValue
+function constantIn(value: StoredValue, type: ResolvedType): StoredValue {
   const t = unwrap(type)
   if (value.kind === 'data_ptr' && t.kind === 'primitive' && (t.name === 'i32' || t.name === 'u32')) {
     return { ...value, signed: t.name === 'i32' }
@@ -16399,7 +16605,9 @@ function truncated(n: number, to: ResolvedType, saturate: boolean): ComptimeValu
 // What a cast makes of a constant: the value its conversion gives at run
 // time (10.2). Null where there isn't one to give: a float outside the
 // integer type traps. A cast to a pointer is storage's (addressForm).
-function castConstant(value: ComptimeValue, to: ResolvedType, op: AST.Conversion): ComptimeValue | null {
+function castConstant(value: ComptimeValue, to: ResolvedType, op: AST.Conversion): ComptimeValue | null
+function castConstant(value: StoredValue, to: ResolvedType, op: AST.Conversion): StoredValue | null
+function castConstant(value: StoredValue, to: ResolvedType, op: AST.Conversion): StoredValue | null {
   const t = unwrap(to)
   if (t.kind === 'pointer') return null
   if (isAddress(value)) {
