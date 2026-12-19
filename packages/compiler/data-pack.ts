@@ -58,6 +58,9 @@ function isMergedBrackets(type: ArrayRT): boolean {
     (framings.length === 1 && type.element.kind !== 'array' && type.element.kind !== 'slice')
 }
 
+// Whether a byte is itself in WAT, or \ and two digits of hex (escapeWatString)
+const PLAIN = Array.from({ length: 256 }, (_, byte) => byte >= 32 && byte < 127 && byte !== 0x22 && byte !== 0x5c)
+
 // The bytes of a literal: `used` of them, up to the last one that isn't zero,
 // then a run of zeros. They are a way to write them, not the bytes: a repeat
 // is the bytes of its one value and a count, so it costs what its value does
@@ -67,6 +70,8 @@ function isMergedBrackets(type: ArrayRT): boolean {
 export interface Bytes {
   used: number
   zeros: number
+  // How many are themselves in WAT (PLAIN)
+  plain: number
   // Writes the `used` bytes at `at` of `into`, which is zeros there
   put(into: Uint8Array, at: number): void
 }
@@ -82,12 +87,14 @@ export function bytesOf(bytes: Uint8Array): Bytes {
   while (end > 0 && bytes[end - 1] === 0) end--
   if (end === 0) return zerosOf(bytes.length)
   const head = end === bytes.length ? bytes : bytes.subarray(0, end)
-  return { used: end, zeros: bytes.length - end, put: (into, at) => into.set(head, at) }
+  let plain = 0
+  for (let i = 0; i < end; i++) if (PLAIN[head[i]]) plain++
+  return { used: end, zeros: bytes.length - end, plain, put: (into, at) => into.set(head, at) }
 }
 
 const nothing = (): void => {}
 function zerosOf(count: number): Bytes {
-  return { used: 0, zeros: count, put: nothing }
+  return { used: 0, zeros: count, plain: 0, put: nothing }
 }
 
 function sizeOf(bytes: Bytes): number {
@@ -102,17 +109,10 @@ function headOf(bytes: Bytes): Uint8Array {
   return head
 }
 
-// All of the bytes, the zeros too: only for what is small.
-function allOf(bytes: Bytes): Uint8Array {
-  const all = new Uint8Array(sizeOf(bytes))
-  bytes.put(all, 0)
-  return all
-}
-
 function made(bytes: Bytes): Bytes {
   if (bytes.used === 0 || bytes.used > FEW) return bytes
   const head = headOf(bytes)
-  return { used: bytes.used, zeros: bytes.zeros, put: (into, at) => into.set(head, at) }
+  return { ...bytes, put: (into, at) => into.set(head, at) }
 }
 
 // One after another. Only the zeros after the last byte used stay a count.
@@ -120,13 +120,16 @@ function concat(parts: Bytes[]): Bytes {
   if (parts.length === 1) return parts[0]
   let used = 0
   let size = 0
+  let plain = 0
   for (const part of parts) {
     if (part.used > 0) used = size + part.used
     size += sizeOf(part)
+    plain += part.plain
   }
   return made({
     used,
     zeros: size - used,
+    plain,
     put(into, at) {
       for (const part of parts) {
         part.put(into, at)
@@ -145,12 +148,165 @@ function repeat(bytes: Bytes, count: number): Bytes {
   return made({
     used,
     zeros: bytes.zeros,
+    plain: bytes.plain * count,
     put(into, at) {
       bytes.put(into, at)
       // Each copy doubles what is there.
       for (let done = stride; done < used; done *= 2) into.copyWithin(at + done, at, at + Math.min(done, used - done))
     },
   })
+}
+
+// Memory, its bytes up to the last that is not zero, and data segments
+interface Amount {
+  memory: number
+  bytes: number
+  segments: number
+}
+const amount = (memory = 0, bytes = 0, segments = 0): Amount => ({ memory, bytes, segments })
+
+// The data a value lays out apart from itself, behind its pointers. Writable
+// data is its own. Constant data is there once where other data has the same
+// bytes: of it, what points at writable data is counted (`tables`), as its
+// bytes are hardly ever other data's, and otherwise only the `largest` is
+// sure to be there.
+interface Need {
+  own: Amount
+  tables: Amount
+  largest: Amount
+}
+const NOTHING: Need = { own: amount(), tables: amount(), largest: amount() }
+
+// What `count` copies need, and the rest
+function plus(a: Need, b: Need, count = 1): Need {
+  if (b === NOTHING || count === 0) return a
+  const sum = (a: Amount, b: Amount) => amount(a.memory + b.memory * count, a.bytes + b.bytes * count, a.segments + b.segments * count)
+  return { own: sum(a.own, b.own), tables: sum(a.tables, b.tables), largest: amount(Math.max(a.largest.memory, b.largest.memory), Math.max(a.largest.bytes, b.largest.bytes)) }
+}
+
+// A value in data before any of it has an address: how large it is and what
+// it needs, which its address changes nothing of, and how to lay it out. So
+// sizes and limits are known before anything is written.
+interface Plan {
+  size: number
+  // How many of its bytes are used at least: an address is not zero, and a
+  // number worked out from one may be
+  used: number
+  // Its bytes, where no part of it depends on where data lies
+  bytes?: Bytes
+  // What it lays out, and what a later copy of it in a repeat does, where
+  // each of its cells is a new one
+  first: Need
+  fresh: Need
+  // Whether each copy in a repeat is laid out by itself: it has the address
+  // of a cell that is written through it
+  own: boolean
+  // Lays out what it points at, and gives its bytes
+  lay(): Bytes
+}
+
+function known(given: Uint8Array | Bytes): Plan {
+  const bytes = given instanceof Uint8Array ? bytesOf(given) : given
+  return { size: sizeOf(bytes), used: bytes.used, bytes, first: NOTHING, fresh: NOTHING, own: false, lay: () => bytes }
+}
+
+const blank = (size: number): Plan => known(zerosOf(size))
+
+// A value that depends on where data lies, and lays out none itself
+function placed(size: number, used: number, bytes: () => Uint8Array): Plan {
+  return { size, used, first: NOTHING, fresh: NOTHING, own: false, lay: () => bytesOf(bytes()) }
+}
+
+// Values one after another
+function join(parts: Plan[]): Plan {
+  if (parts.length === 1) return parts[0]
+  if (parts.every((part) => part.bytes)) return known(concat(parts.map((part) => part.bytes!)))
+  let [size, used, first, fresh, own] = [0, 0, NOTHING, NOTHING, false]
+  for (const part of parts) {
+    if (part.used > 0) used = size + part.used
+    size += part.size
+    first = plus(first, part.first)
+    fresh = plus(fresh, part.fresh)
+    own ||= part.own
+  }
+  return { size, used, first, fresh, own, lay: () => concat(parts.map((part) => part.lay())) }
+}
+
+// `count` copies of a value. Where it has no cell of its own they are its
+// bytes, but for the rows of a table (`rows`): each is laid out like a row
+// written out, a later one as all after it.
+function copies(value: Plan, count: number, builder: DataSectionBuilder, rows = false): Plan {
+  if (count === 1) return value
+  if (value.bytes) return known(repeat(value.bytes, count))
+  const { size, own } = value
+  if (count === 0) {
+    if (own || rows) return blank(0)
+    // No copy of a value with no cell of its own still lays out what it
+    // points at, which other data may share
+    return { ...value, size: 0, used: 0, lay: () => (value.lay(), zerosOf(0)) }
+  }
+  const later = own ? count - 1 : rows ? 1 : 0
+  return {
+    size: size * count,
+    used: value.used > 0 ? size * (count - 1) + value.used : 0,
+    first: plus(value.first, value.fresh, later),
+    fresh: plus(value.fresh, value.fresh, later),
+    own,
+    lay() {
+      if (!own) {
+        const first = value.lay()
+        return !rows || builder.freshCells ? repeat(first, count) : concat([first, repeat(builder.freshly(value.lay), count - 1)])
+      }
+      const all = new Uint8Array(size * count)
+      value.lay().put(all, 0)
+      for (let i = 1; i < count; i++) builder.freshly(value.lay).put(all, i * size)
+      return bytesOf(all)
+    },
+  }
+}
+
+// A literal that is an entry of the data: its value, whether it shares its
+// bytes with no other, the alignment of what it holds, and its length where
+// that is not its bytes (a table counts its rows)
+interface Entry {
+  value: Plan
+  alone: boolean
+  align: number
+  len?: number
+}
+
+// What an entry needs, with what its value does
+function needOf({ value: { size, used }, alone }: Entry, inner: Need): Need {
+  const all = amount(size, used, used > 0 ? 1 : 0)
+  return plus(inner, alone ? { ...NOTHING, own: all } : { own: NOTHING.own, tables: inner.own.memory > 0 ? all : NOTHING.tables, largest: all })
+}
+
+function layEntry({ value, alone, align, len }: Entry, builder: DataSectionBuilder, at?: number): DataRef {
+  const ref = builder.internBytes(value.lay(), alone, at, align)
+  return len === undefined ? ref : { ptr: ref.ptr, len }
+}
+
+// The address of an entry, and for a slice its length. `own`: whether it is
+// written through this address. `id`: the literal of the module that the
+// entry is, where it is one: a later copy of a repeat lays out its own.
+function addressOf(entry: Entry, own: boolean, length: ((ref: DataRef, named: boolean) => number) | null, builder: DataSectionBuilder, id?: number, laid?: (ref: DataRef) => void): Plan {
+  return {
+    size: length ? 8 : 4,
+    used: 1,
+    first: id === undefined ? needOf(entry, entry.value.first) : NOTHING,
+    fresh: needOf(entry, entry.value.fresh),
+    own,
+    lay() {
+      const named = id !== undefined && !builder.freshCells ? builder.dataRef?.(id) : null
+      const ref = named ?? layEntry(entry, builder)
+      laid?.(ref)
+      return bytesOf(addressBytes(ref.ptr, length?.(ref, !!named)))
+    },
+  }
+}
+
+function addressBytes(ptr: number, len?: number): Uint8Array {
+  return len === undefined ? serializeI32(ptr) : concatBytes([serializeI32(ptr), serializeI32(len)])
 }
 
 // What the data of a program can be at most (reference 2.12): the memory it
@@ -172,8 +328,20 @@ export class DataLimitError extends Error {
   id = 0
 }
 
-const memoryOver = (bytes: number): DataLimitError =>
-  new DataLimitError(`the data takes ${bytes} bytes of memory, more than the ${MAX_DATA_MEMORY} (4 GiB) a wasm memory can hold`)
+// The limit that data of so much memory, bytes in the module and segments, at
+// least, is over, if any
+function limitOver(memory: number, bytes: number, segments: number): DataLimitError | null {
+  if (memory > MAX_DATA_MEMORY) return new DataLimitError(`the data takes at least ${memory} bytes of memory, more than the ${MAX_DATA_MEMORY} (4 GiB) a wasm memory can hold`)
+  if (bytes > MAX_DATA_BYTES) return new DataLimitError(`the module would hold at least ${bytes} bytes of data, more than the ${MAX_DATA_BYTES} (1 GiB) a wasm module can be`)
+  if (segments > MAX_DATA_SEGMENTS) return new DataLimitError(`the data is at least ${segments} data segments, more than the ${MAX_DATA_SEGMENTS} a wasm module can have`)
+  return null
+}
+
+// The same for what data needs: over a limit only where it is sure to be
+function needOver({ own, tables, largest }: Need): DataLimitError | null {
+  if (limitOver(own.memory, own.bytes, own.segments)) return limitOver(own.memory + tables.memory, own.bytes + tables.bytes, own.segments + tables.segments)
+  return limitOver(largest.memory, largest.bytes, 0)
+}
 
 // An interned string entry in the data section
 export interface DataEntry {
@@ -202,17 +370,16 @@ function dataEntry(head: Uint8Array, length: number, offset: number, explicit: b
 }
 
 // Cells of zeros, which no segment holds: a repeat can have millions of them,
-// so those past the number of segments a module can have are one entry, from
-// where the first of them begins to where the last ends
+// so past the number of segments a module can have, one that follows another
+// (`after`: where the data before it ends, but for its alignment) is one
+// entry with it
 class ZeroCells {
   readonly entries: DataEntry[] = []
 
-  push(offset: number, length: number): void {
-    if (this.entries.length < MAX_DATA_SEGMENTS) this.entries.push(dataEntry(NO_BYTES, length, offset, false))
-    else {
-      const last = this.entries[MAX_DATA_SEGMENTS - 1]
-      last.length = offset + length - last.offset
-    }
+  push(offset: number, length: number, after: number): void {
+    const last = this.entries.at(-1)
+    if (last && this.entries.length >= MAX_DATA_SEGMENTS && last.offset + last.length === after) last.length = offset + length - last.offset
+    else this.entries.push(dataEntry(NO_BYTES, length, offset, false))
   }
 }
 
@@ -272,22 +439,13 @@ export class DataSectionBuilder {
   /** Set while a later copy of a repeated value is laid out: a cell made
    *  for a value in it is laid out again, a cell of the copy's own. */
   freshCells = false
-  /** The literal a fresh cell is being laid out for: its own bytes, not
-   *  its cell again. */
+  /** The literal whose cell is being read: it is its own bytes there, not
+   *  the address of its cell. */
   inCell: AST.Expr | null = null
-  /** Set while literals are laid out for their sizes alone (placedSizes):
-   *  a repeat is its value's bytes counted that many times, not written out,
-   *  and nothing has an address. */
-  sizing = false
-  /** The bytes of the entry placed last (`data name @ address`) */
-  placedSize: number | null = null
-  /** How many entries one laid out for its size alone stands for: those in a
-   *  repeated value with cells of its own are laid out once for all copies */
-  copies = 1
+  /** Whether a literal with this id has a place of its own (see dataRef) */
+  named: (id: number) => boolean = () => false
   /** What was laid out so far takes */
-  taken = { memory: 0, bytes: 0, segments: 0, text: 0 }
-  /** How many entries were made so far */
-  entriesMade = 0
+  taken = { bytes: 0, segments: 0, text: 0 }
   private internedMap = new Map<string, DataEntry>()
   /** Mutable entries that skip deduplication */
   private mutEntries: DataEntry[] = []
@@ -301,6 +459,28 @@ export class DataSectionBuilder {
 
   /** Where the data laid out here starts */
   private dataStart = 0
+
+  // Reads a literal as what is in its cell, not as its address
+  asCell<T>(lit: AST.Expr | null, read: () => T): T {
+    const was = this.inCell
+    this.inCell = lit
+    try {
+      return read()
+    } finally {
+      this.inCell = was
+    }
+  }
+
+  // Lays out a later copy of a repeated value
+  freshly<T>(lay: () => T): T {
+    const was = this.freshCells
+    this.freshCells = true
+    try {
+      return lay()
+    } finally {
+      this.freshCells = was
+    }
+  }
 
   // Set where auto data starts (for layoutLiterals with explicit addresses)
   setAutoDataStart(offset: number): void {
@@ -345,42 +525,39 @@ export class DataSectionBuilder {
   private reserved: { start: number; end: number }[] = []
   private placedEnd = 0
 
-  // Keeps [start, start + size) for an entry placed there
-  reserve(start: number, size: number): void {
+  // Keeps [start, start + size) for an entry placed there. What it overlaps
+  // (an error of the checker's) is the result.
+  reserve(start: number, size: number): string | undefined {
     // An empty entry takes no bytes
     if (size === 0) return
     for (const r of this.reserved) {
-      if (start < r.end && r.start < start + size) throw new Error(`data placed at ${start} overlaps data placed at ${r.start} to ${r.end}`)
+      if (start < r.end && r.start < start + size) return `data placed at ${start} overlaps data placed at ${r.start} to ${r.end}`
     }
     this.reserved.push({ start, end: start + size })
     this.placedEnd = Math.max(this.placedEnd, start + size)
   }
 
-  // Counts `times` entries of these bytes, before they are written: data over
-  // a limit is an error that says its size, and takes no memory here. (How
-  // much memory all of it takes is said once all of it is laid out.)
-  private take(bytes: Bytes, times = 1): void {
+  // The limit that these bytes, ending at `end`, would take the data over,
+  // before they are written
+  private over(bytes: Bytes, end: number): DataLimitError | null {
     const { taken } = this
-    if (this.sizing) taken.memory += sizeOf(bytes) * times
-    taken.bytes += bytes.used * times
-    if (bytes.used > 0) taken.segments += times
-    refuseOver(taken.memory, taken.bytes, taken.segments)
+    const text = taken.text + textOf(bytes)
+    return limitOver(end, taken.bytes + bytes.used, taken.segments + (bytes.used > 0 ? 1 : 0)) ??
+      (text > MAX_TEXT ? new DataLimitError(`the data takes at least ${text} characters in the module's text, more than the ${MAX_TEXT} a string can have`) : null)
   }
 
-  // Counts the characters of bytes written out
-  private takeText(head: Uint8Array): void {
-    let text = this.taken.text
-    for (let i = 0; i < head.length; i++) text += PLAIN[head[i]] ? 1 : 3
-    this.taken.text = text
-    if (text > MAX_TEXT) throw new DataLimitError(`the data takes ${text} characters in the module's text, more than the ${MAX_TEXT} a string can have`)
+  private take(bytes: Bytes): void {
+    this.taken.bytes += bytes.used
+    this.taken.segments += bytes.used > 0 ? 1 : 0
+    this.taken.text += textOf(bytes)
   }
 
   // Bytes placed at an address of their own, shared with no other data
   private placeAt(bytes: Bytes, at: number): DataRef {
+    const over = this.over(bytes, at + sizeOf(bytes))
+    if (over) throw over
     this.take(bytes)
-    const head = headOf(bytes)
-    this.takeText(head)
-    const entry = dataEntry(head, sizeOf(bytes), at, true)
+    const entry = dataEntry(headOf(bytes), sizeOf(bytes), at, true)
     this.mutEntries.push(entry)
     // An empty entry takes no bytes, and asks for no memory
     if (entry.length > 0) this.placedEnd = Math.max(this.placedEnd, at + entry.length)
@@ -408,19 +585,19 @@ export class DataSectionBuilder {
   internBytes(given: Uint8Array | Bytes, skipDedup = false, at?: number, align = 1): DataRef {
     const bytes = given instanceof Uint8Array ? bytesOf(given) : given
     const size = sizeOf(bytes)
-    if (at !== undefined) this.placedSize = size
-    if (this.sizing) {
-      // (bytes that may be shared take what they take once)
-      if (skipDedup || at !== undefined) this.take(bytes, this.copies)
-      else refuseOver(size, bytes.used, 1)
-      return { ptr: at ?? NULL_PAGE, len: size }
-    }
     if (at !== undefined) return this.placeAt(bytes, at)
     // No bytes need no place of their own, mutable or not. An empty literal
     // is where the data starts, which is never 0 (see NULL_PAGE).
     if (size === 0) return { ptr: alignUp(Math.max(this.dataStart, NULL_PAGE), align), len: 0 }
 
-    refuseOver(size, bytes.used, 1)
+    // Where they go if they are not found: the next free multiple of align
+    const after = this.currentOffset
+    let ptr = this.freeFrom(alignUp(after, align), size)
+    while (ptr % align !== 0) ptr = this.freeFrom(alignUp(ptr, align), size)
+    // Bytes over a limit are written only to find them in other data, which
+    // is at least as long
+    const over = this.over(bytes, ptr + size)
+    if (over && (skipDedup || !this.immutableRegions().some((r) => r.at(-1)!.offset + r.at(-1)!.length - r[0].offset >= size))) throw over
     const head = headOf(bytes)
     const key = skipDedup ? '' : this.keyOf(head, size)
     const known = skipDedup ? undefined : this.internedMap.get(key)
@@ -438,22 +615,16 @@ export class DataSectionBuilder {
       }
     }
 
-    // 3. Not found (or skipDedup) - write new bytes, at the next free
-    // multiple of align
-    this.currentOffset = this.freeFrom(alignUp(this.currentOffset, align), size)
-    while (this.currentOffset % align !== 0) this.currentOffset = this.freeFrom(alignUp(this.currentOffset, align), size)
+    // 3. Not found (or skipDedup) - write new bytes
+    if (over) throw over
     this.take(bytes)
-    this.takeText(head)
+    this.currentOffset = ptr + size
     if (this.freshCells && skipDedup && head.length === 0) {
-      const ptr = this.currentOffset
-      this.zeroCells.push(ptr, size)
-      this.entriesMade++
-      this.currentOffset += size
+      this.zeroCells.push(ptr, size, ptr === alignUp(after, align) ? after : -1)
       return { ptr, len: size }
     }
-    const entry = dataEntry(head, size, this.currentOffset, false)
+    const entry = dataEntry(head, size, ptr, false)
     // Mutable data is tracked apart and shared with no later lookup.
-    this.entriesMade++
     if (skipDedup) this.mutEntries.push(entry)
     else {
       // Immutable data: cache for deduplication. Bytes laid out again
@@ -462,8 +633,6 @@ export class DataSectionBuilder {
       this.internedMap.set(known ? `${key}@${align}` : key, entry)
       this.regions = null
     }
-    this.currentOffset += size
-
     return { ptr: entry.offset, len: entry.length }
   }
 
@@ -517,12 +686,6 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
   return true
-}
-
-function refuseOver(memory: number, bytes: number, segments: number): void {
-  if (memory > MAX_DATA_MEMORY) throw memoryOver(memory)
-  if (bytes > MAX_DATA_BYTES) throw new DataLimitError(`the module would hold ${bytes} bytes of data, more than the ${MAX_DATA_BYTES} (1 GiB) a wasm module can be`)
-  if (segments > MAX_DATA_SEGMENTS) throw new DataLimitError(`the data is ${segments} data segments, more than the ${MAX_DATA_SEGMENTS} a wasm module can have`)
 }
 
 // The first place in a run of entries with no gap between them where the
@@ -653,7 +816,7 @@ export function dataToWat(section: DataSection): string[] {
 // Escape bytes for a WAT string: printable ASCII except " and \ as it is,
 // any other byte as \ and two digits of hex. A piece at a time, each of one
 // run of characters, for data of many bytes.
-const PLAIN = Array.from({ length: 256 }, (_, byte) => byte >= 32 && byte < 127 && byte !== 0x22 && byte !== 0x5c)
+const textOf = (bytes: Bytes): number => 3 * bytes.used - 2 * bytes.plain
 const HEX = new TextEncoder().encode('0123456789abcdef')
 const PIECE = 1 << 16
 function escapeWatString(bytes: Uint8Array): string {
@@ -824,58 +987,6 @@ function serializeSortedParts(
   return refMap
 }
 
-// Whether each copy of a repeated value lays out cells of its own: where
-// the element holds a mutable pointer or slice, at any depth in place, and
-// the value is a literal that makes the cell it points at (an address
-// written as a number makes none, and repeats as its bytes do).
-function ownCells(element: ResolvedType, value: AST.Expr, builder: DataSectionBuilder): boolean {
-  // A value holds no value of its own type: the walk ends at a pointer.
-  const holds = (t: ResolvedType): boolean => {
-    const u = unwrap(t)
-    if (u.kind === 'pointer' || u.kind === 'slice') return !!u.mutable
-    if (u.kind === 'array') return isValueArray(u) && holds(u.element)
-    if (u.kind === 'tuple') return u.fields.some((f) => holds(f.type))
-    if (u.kind === 'enum') return u.variants.some((v) => v.fields?.some((f) => holds(f.type)) ?? false)
-    return false
-  }
-  // Whether `x`, for a `t`, makes a cell where a mutable pointer or slice is:
-  // walked field by field, so (p: 0 as *mut u8, a: [0]) makes none, and
-  // repeats as its bytes do.
-  const makes = (t: ResolvedType, x: AST.Expr): boolean => {
-    if (!holds(t)) return false
-    const u = unwrap(t)
-    let v = ungroup(x)
-    while (v.kind === 'AnnotationExpr') v = ungroup(v.expr)
-    if (u.kind === 'pointer' || u.kind === 'slice') {
-      return isMutExpr(x, builder) || v.kind === 'ArrayExpr' || v.kind === 'RepeatExpr' || v.kind === 'TupleExpr' || v.kind === 'CallExpr' ||
-        (v.kind === 'LiteralExpr' && v.value.kind === 'string') || (v.kind === 'UnaryExpr' && v.op === '&')
-    }
-    if (u.kind === 'array') {
-      if (v.kind === 'ArrayExpr') return v.elements.some((el) => makes(u.element, el))
-      if (v.kind === 'RepeatExpr') return makes(u.element, v.value)
-      return false
-    }
-    if (u.kind === 'tuple' && (v.kind === 'TupleExpr' || v.kind === 'CallExpr')) {
-      const args = v.kind === 'TupleExpr' ? v.elements : v.args
-      return args.some((a, i) => {
-        const value = argValue(a)
-        if (!value) return false
-        const f = a.name ? u.fields.find((g) => g.name === a.name) : u.fields[i]
-        return f ? makes(f.type, value) : true
-      })
-    }
-    // A variant's payload: as a value of any of its fields
-    if (u.kind === 'enum' && v.kind === 'CallExpr') {
-      return v.args.some((a) => {
-        const value = argValue(a)
-        return !!value && u.variants.some((w) => w.fields?.some((f) => makes(f.type, value)) ?? false)
-      })
-    }
-    return isMutExpr(x, builder)
-  }
-  return makes(element, value)
-}
-
 // (x) is x: parentheses around one expression parse as a group or a
 // one-element tuple, and what is laid out is the expression inside.
 function ungroup(expr: AST.Expr): AST.Expr {
@@ -942,19 +1053,30 @@ function placeOf({ id }: { id: number }, builder: DataSectionBuilder): DataRef {
   return ref
 }
 
-// The bytes of a value the checker worked out, as an element or field of
-// this type, or null when it has none there.
-function constantBytes(value: StoredValue, type: ResolvedType, builder: DataSectionBuilder): Uint8Array | null {
+// A value the checker worked out, as an element or field of this type, or
+// null when it has no bytes there.
+function constantPlan(value: StoredValue, type: ResolvedType, builder: DataSectionBuilder): Plan | null {
   const t = unwrap(type)
-  if (isAddress(value)) {
-    const known = settled(value, (id) => placeOf({ id }, builder).ptr)
-    if (t.kind === 'slice') {
-      const len = value.kind === 'data_ptr' ? literalLength(placeOf(value, builder), t.element) : value.len
-      if (len === undefined || known.kind !== 'int') throw new Error('A slice of static storage has no known length')
-      return concatBytes([serializeI32(Number(known.value)), serializeI32(Number(len))])
-    }
-    value = known
+  if (!isAddress(value)) {
+    const bytes = constantBytes(value, t)
+    return bytes && known(bytes)
   }
+  if (t.kind !== 'slice' && t.kind !== 'primitive' && t.kind !== 'pointer') return null
+  // (data is never at 0, but what is worked out from where it is may be 0)
+  return placed(byteSize(t) ?? 8, value.kind === 'data_ptr' ? 1 : 0, () => {
+    const address = settled(value, (id) => placeOf({ id }, builder).ptr)
+    if (t.kind !== 'slice') {
+      const bytes = constantBytes(address, t)
+      if (!bytes) throw new Error(`No bytes for a ${address.kind} as a ${t.kind}`)
+      return bytes
+    }
+    const len = value.kind === 'data_ptr' ? literalLength(placeOf(value, builder), t.element) : value.len
+    if (len === undefined || address.kind !== 'int') throw new Error('A slice of static storage has no known length')
+    return addressBytes(Number(address.value), Number(len))
+  })
+}
+
+function constantBytes(value: StoredValue, t: ResolvedType): Uint8Array | null {
   if (value.kind === 'bool') return new Uint8Array([value.value ? 1 : 0])
   if (value.kind === 'int' && t.kind === 'primitive') return serializeInt(value.value, t.name)
   if (value.kind === 'int' && t.kind === 'pointer') return serializeInt(value.value, 'u32')
@@ -975,131 +1097,63 @@ export function serializeLiteral(
   mutable = false,
   at?: number,
 ): DataRef {
-  const writable = mutable || isMutExpr(expr, builder)
-  const skipDedup = writable || hasRuntimePart(expr, builder)
+  return layEntry(literalEntry(expr, targetType, builder, mutable, childRefs), builder, at)
+}
+
+// A literal as an entry of the data. `childRefs` is given the places of a
+// table's rows as they are laid out.
+function literalEntry(expr: AST.Expr, targetType: ArrayRT, builder: DataSectionBuilder, mutable: boolean, childRefs?: Map<number, DataRef>): Entry {
+  const alone = mutable || isMutExpr(expr, builder) || hasRuntimePart(expr, builder)
   // A none alone is its words, as an element of a row would be
   let bare: AST.Expr = expr
   while (bare.kind === 'AnnotationExpr' || bare.kind === 'GroupExpr' || bare.kind === 'CastExpr') bare = bare.expr
   const none = bare.kind === 'LiteralExpr' && bare.value.kind === 'none'
   // Arrays of arrays are nested, laid out in place one after another (5.16);
   // an array of slices holds (ptr, len) pairs, each slice laid out apart.
-  if (none || isMergedBrackets(targetType) || unwrap(targetType.element).kind !== 'slice') {
-    return serializeMerged(expr, targetType, builder, skipDedup, at)
-  } else {
-    return serializeSeparate(expr, targetType, builder, skipDedup, childRefs, writable, at)
+  const elem = unwrap(targetType.element)
+  if (none || isMergedBrackets(targetType) || elem.kind !== 'slice') {
+    return { value: mergedPlan(expr, targetType, builder), alone, align: dataAlign(targetType) }
   }
+  return { ...tableOf(expr, targetType, elem, builder, childRefs), alone, align: 4 }
 }
 
-// Serialize merged brackets (e.g., *[![!u8]]) - single contiguous write
-function serializeMerged(
-  expr: AST.Expr,
-  targetType: ArrayRT,
-  builder: DataSectionBuilder,
-  skipDedup: boolean,
-  at?: number,
-): DataRef {
-  const bytes = buildMergedBytes(expr, targetType, builder)
-  return builder.internBytes(bytes, skipDedup, at, dataAlign(targetType))
-}
-
-// Build the complete byte sequence for merged brackets
+// The elements of a literal one after another, for merged brackets
 // Framing order: leftmost is outermost, rightmost is innermost
 // e.g., [?,!]u8 means: ! applies to each element, ? applies to whole array
-function buildMergedBytes(expr: AST.Expr, targetType: ArrayRT, builder: DataSectionBuilder): Bytes {
+function mergedPlan(expr: AST.Expr, targetType: ArrayRT, builder: DataSectionBuilder): Plan {
   const framings = getFramings(targetType.sizes)
   const elementType = targetType.element
 
-  // For single-element types (string literal, int array), serialize directly
-  if (expr.kind === 'LiteralExpr') {
-    const rawBytes = bytesOf(literalToBytes(expr, elementType))
-    return applyFramings(rawBytes, framings, getElementSize(elementType))
-  }
+  if (expr.kind === 'LiteralExpr') return ended(known(literalToBytes(expr, elementType)), framings, getElementSize(elementType))
 
   // A number laid out by itself uses the same checked value as an element,
   // including a cast or a widening (`data x: *f64 = 0.1:f32`).
-  if (expr.kind === 'AnnotationExpr' || expr.kind === 'CastExpr' || expr.kind === 'UnaryExpr' || expr.kind === 'BinaryExpr') return buildElementBytes(expr, elementType, framings, builder)
+  if (expr.kind === 'AnnotationExpr' || expr.kind === 'CastExpr' || expr.kind === 'UnaryExpr' || expr.kind === 'BinaryExpr') return elementPlan(expr, elementType, framings, builder)
 
-  // For array expressions, serialize each element then apply outer framings
-  if (expr.kind === 'ArrayExpr') {
-    const elementParts: Bytes[] = []
-
-    // Leftmost framing is outermost (applies to whole array)
-    // Rightmost framings are innermost (apply to each element)
-    const outerFraming = framings[0]
-    const innerFramings = framings.slice(1)
-
-    for (const elem of expr.elements) {
-      const elemBytes = buildElementBytes(elem, elementType, innerFramings, builder)
-      elementParts.push(elemBytes)
-    }
-
-    // Concatenate all elements
-    const combined = concat(elementParts)
-
-    // Apply outer framing (final terminator or prefix)
-    if (outerFraming) {
-      return applyFraming(combined, outerFraming, getElementSize(elementType))
-    }
-    return combined
-  }
-
-  // For repeat expressions [value; count], serialize value count times
-  if (expr.kind === 'RepeatExpr') {
-    const count = getRepeatCount(expr, builder)
-
-    // Leftmost framing is outermost (applies to whole array)
-    // Rightmost framings are innermost (apply to each element)
-    const outerFraming = framings[0]
-    const innerFramings = framings.slice(1)
-
-    // Serialize the value once, and repeat it count times; a literal given
-    // for a mutable pointer or slice is a cell of its own in each copy.
-    const combined = repeated(expr.value, elementType, innerFramings, count, builder)
-
-    // Apply outer framing (final terminator or prefix)
-    if (outerFraming) {
-      return applyFraming(combined, outerFraming, getElementSize(elementType))
-    }
-    return combined
-  }
+  if (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr') return elementsPlan(expr, elementType, framings, builder)
 
   // A single tuple (data origin = (0.0, 0.0)) or constructor (data origin =
   // Point(0, 0)): its fields, as for an element
   if ((expr.kind === 'TupleExpr' || expr.kind === 'CallExpr') && unwrap(elementType).kind === 'tuple') {
-    return buildElementBytes(expr, elementType, [], builder)
+    return elementPlan(expr, elementType, [], builder)
   }
 
   // Runtime expression — emit zero placeholder, filled at runtime
-  return zerosOf(getElementSize(elementType))
+  return blank(getElementSize(elementType))
 }
 
-// The bytes of `count` copies of a repeated value. Where each has cells of
-// its own, each is laid out, as many as there can be.
-function repeated(value: AST.Expr, type: ResolvedType, framings: ArraySize[], count: number, builder: DataSectionBuilder): Bytes {
-  const one = () => buildElementBytes(value, type, framings, builder)
-  if (count < 2 || !ownCells(type, value, builder)) return repeat(one(), count)
-  const first = one()
-  const size = sizeOf(first) * count
-  // (one with a cell has its address, which is not zero)
-  if (first.used === 0) return zerosOf(size)
-  refuseOver(size, size - first.zeros, 1)
-  if (builder.sizing) return repeat(inCopies(count - 1, builder, one), count)
-  const all = new Uint8Array(size)
-  first.put(all, 0)
-  for (let i = 1; i < count; i++) copyOf(i, builder, one).put(all, i * sizeOf(first))
-  return bytesOf(all)
+// The elements written in an array literal, or repeated. The leftmost framing
+// is the whole array's, the others are each element's.
+function elementsPlan(expr: AST.ArrayExpr | AST.RepeatExpr, type: ResolvedType, framings: ArraySize[], builder: DataSectionBuilder): Plan {
+  const one = (element: AST.Expr) => elementPlan(element, type, framings.slice(1), builder)
+  const all = expr.kind === 'ArrayExpr' ? join(expr.elements.map(one)) : copies(one(expr.value), getRepeatCount(expr, builder), builder)
+  return ended(all, framings.slice(0, 1), getElementSize(type))
 }
 
-// Lays out, for their size, the `count` copies of a repeated value after the
-// first: one of them, counted as many times
-function inCopies<T>(count: number, builder: DataSectionBuilder, build: () => T): T {
-  const was = builder.copies
-  builder.copies *= count
-  try {
-    return copyOf(1, builder, build)
-  } finally {
-    builder.copies = was
-  }
+// A value with the zeros that end each of its framings ('!') after it
+function ended(value: Plan, framings: ArraySize[], elementSize: number): Plan {
+  const zeros = framings.filter(isFraming).length * elementSize
+  return zeros === 0 ? value : join([value, blank(zeros)])
 }
 
 // The elements of a tuple in the order of the fields they give: by position,
@@ -1129,23 +1183,52 @@ function structFieldValues(expr: AST.Expr, struct: TupleRT, builder: DataSection
   return struct.fields.map((_, i) => (args[i] ? argValue(args[i]) : null))
 }
 
-// The bytes of one field of a struct. A slice or array-pointer field given as
-// a literal points at that literal, which is laid out on its own.
-// The address of the cell a `mut` literal is laid out in where a pointer is
-// wanted (`data ps: *[1]*mut u32 = [mut 5]`), or null for anything else.
-// The address of the cell a literal is laid out in, where the value is one:
-// for a slice, with the literal's length after it
-function cellAddress(expr: AST.Expr, type: ResolvedType, builder: DataSectionBuilder): Bytes | null {
-  const address = cellPointer(expr, builder)
-  if (!address) return null
+// A literal without the parentheses and annotations around it
+function bare(expr: AST.Expr): AST.Expr {
+  let e = ungroup(expr)
+  while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
+  return e
+}
+
+// The address of the cell a literal is laid out in where a pointer is wanted
+// (`data ps: *[1]*mut u32 = [mut 5]`), for a slice with the literal's length
+// after it, or null for anything else.
+function cellPlan(expr: AST.Expr, type: ResolvedType, builder: DataSectionBuilder): Plan | null {
   const t = unwrap(type)
-  if (t.kind !== 'slice') return bytesOf(serializeI32(address.ptr))
-  let lit = ungroup(expr)
-  while (lit.kind === 'AnnotationExpr' || (lit.kind === 'UnaryExpr' && lit.op === '&')) lit = ungroup(lit.kind === 'UnaryExpr' ? lit.operand : lit.expr)
-  const count = lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr' || (lit.kind === 'LiteralExpr' && lit.value.kind === 'string')
-    ? laidOutElements(lit, t.element, (e) => getRepeatCount(e, builder)) as number
-    : literalLength(address, t.element)
-  return bytesOf(concatBytes([serializeI32(address.ptr), serializeI32(count)]))
+  const lengthOf = (lit: AST.Expr) => t.kind !== 'slice' ? null : (ref: DataRef): number =>
+    lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr' || (lit.kind === 'LiteralExpr' && lit.value.kind === 'string')
+      ? laidOutElements(lit, t.element, (e) => getRepeatCount(e, builder)) as number
+      : literalLength(ref, t.element)
+  const there = (lit: AST.Expr): Plan => {
+    const length = lengthOf(lit)
+    return placed(length ? 8 : 4, 1, () => {
+      const ref = placeOf({ id: lit.span.start }, builder)
+      return addressBytes(ref.ptr, length?.(ref))
+    })
+  }
+  // & of a literal is the address of its cell as well, also where a part of
+  // it is only known when the program runs: that part is stored into the
+  // cell, and its address is no part to store again.
+  const amp = bare(expr)
+  if (amp.kind === 'UnaryExpr' && amp.op === '&') {
+    const lit = bare(amp.operand)
+    if ((lit.kind === 'TupleExpr' || lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr' || lit.kind === 'CallExpr') && builder.named(lit.span.start)) return there(lit)
+  }
+  let e = expr
+  while (!builder.cells?.has(e)) {
+    const inner = e.kind === 'AnnotationExpr' ? e.expr : ungroup(e)
+    if (inner === e) return null
+    e = inner
+  }
+  const lit = bare(e)
+  if (lit === builder.inCell) return null
+  const cell = builder.cells?.get(e) as PointerRT | undefined
+  if (cell && ((lit.kind === 'LiteralExpr' && lit.value.kind !== 'string') || lit.kind === 'TupleExpr' || lit.kind === 'CallExpr')) {
+    const own = (t.kind === 'pointer' || t.kind === 'slice') && !!t.mutable
+    const value = builder.asCell(lit, () => elementPlan(lit, cell.pointee, [], builder))
+    return addressOf({ value, alone: true, align: dataAlign(cell.pointee) }, own, lengthOf(lit), builder, builder.named(lit.span.start) ? lit.span.start : undefined)
+  }
+  return builder.named(lit.span.start) ? there(lit) : null
 }
 
 // How many elements a literal for a run of `element`s lays out: each element
@@ -1154,11 +1237,6 @@ function cellAddress(expr: AST.Expr, type: ResolvedType, builder: DataSectionBui
 // count of a repeat, null where it has none. The checker, the packer and the
 // stores of a literal's run-time values all count with it.
 export function laidOutElements(literal: AST.Expr, element: ResolvedType, times: (repeat: AST.RepeatExpr) => number | null): number | null {
-  const bare = (e: AST.Expr): AST.Expr => {
-    let el = ungroup(e)
-    while (el.kind === 'AnnotationExpr') el = ungroup(el.expr)
-    return el
-  }
   const joins = unwrap(element).kind === 'primitive' && byteSize(element) === 1
   const each = (e: AST.Expr): number => {
     const el = bare(e)
@@ -1173,67 +1251,14 @@ export function laidOutElements(literal: AST.Expr, element: ResolvedType, times:
   return lit.kind === 'LiteralExpr' && lit.value.kind === 'string' ? lit.value.bytes.length / getElementSize(element) : 1
 }
 
-function cellPointer(expr: AST.Expr, builder: DataSectionBuilder): DataRef | null {
-  // & of a literal is the address of its cell as well, also where a part of
-  // it is only known when the program runs: that part is stored into the
-  // cell, and its address is no part to store again.
-  let amp = ungroup(expr)
-  while (amp.kind === 'AnnotationExpr') amp = ungroup(amp.expr)
-  if (amp.kind === 'UnaryExpr' && amp.op === '&') {
-    let lit = ungroup(amp.operand)
-    while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
-    if (lit.kind === 'TupleExpr' || lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr' || lit.kind === 'CallExpr') {
-      const ref = builder.dataRef?.(lit.span.start)
-      if (ref) return ref
-    }
-  }
-  if (!builder.cells) return null
-  let e = expr
-  for (;;) {
-    if (builder.cells.has(e)) break
-    const inner = e.kind === 'AnnotationExpr' ? e.expr : ungroup(e)
-    if (inner === e) return null
-    e = inner
-  }
-  let lit = ungroup(e)
-  while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
-  // In a later copy of a repeated value (`[mut 7; 2]` given for
-  // `*[2]*mut u32`), the value is laid out again, in a cell of its own.
-  if (lit === builder.inCell) return null
-  const cell = builder.cells.get(e) as PointerRT | undefined
-  if (builder.freshCells && cell && ((lit.kind === 'LiteralExpr' && lit.value.kind !== 'string') || lit.kind === 'TupleExpr' || lit.kind === 'CallExpr')) {
-    const was = builder.inCell
-    builder.inCell = lit
-    try {
-      const bytes = buildElementBytes(lit, cell.pointee, [], builder)
-      return builder.internBytes(bytes, true, undefined, dataAlign(cell.pointee))
-    } finally {
-      builder.inCell = was
-    }
-  }
-  return builder.dataRef?.(lit.span.start) ?? null
-}
-
-// Lays out copy `i` of a repeated value: each copy after the first makes
-// cells of its own.
-function copyOf<T>(i: number, builder: DataSectionBuilder, build: () => T): T {
-  const was = builder.freshCells
-  builder.freshCells = was || i > 0
-  try {
-    return build()
-  } finally {
-    builder.freshCells = was
-  }
-}
-
-function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataSectionBuilder): Bytes {
-  const optional = unwrap(fieldType)
-  if (optional.kind === 'pointer' && optional.optional) return buildElementBytes(expr, fieldType, [], builder)
-  const cell = cellAddress(expr, fieldType, builder)
-  if (cell) return cell
+// One field of a struct. A slice or array-pointer field given as a literal
+// points at that literal, which is laid out on its own.
+function fieldPlan(expr: AST.Expr, fieldType: ResolvedType, builder: DataSectionBuilder): Plan {
   const t = unwrap(fieldType)
-  let lit = ungroup(expr)
-  while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
+  if (t.kind === 'pointer' && t.optional) return elementPlan(expr, fieldType, [], builder)
+  const cell = cellPlan(expr, fieldType, builder)
+  if (cell) return cell
+  const lit = bare(expr)
   const isString = lit.kind === 'LiteralExpr' && lit.value.kind === 'string'
   if (isString || lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr') {
     const pointee = t.kind === 'pointer' ? unwrap(t.pointee) : null
@@ -1246,50 +1271,46 @@ function buildFieldBytes(expr: AST.Expr, fieldType: ResolvedType, builder: DataS
     // An array literal that is a cell of its own, which the program stores
     // its run-time parts into, is that cell: `p: mut [x, 0]` in a tuple laid
     // out. Its address is written here once.
-    // In a later copy of a repeated value it is laid out again, a cell of
-    // the copy's own.
-    const own = isString || builder.freshCells ? null : builder.dataRef?.(lit.span.start)
-    // Among bytes its strings are spread: its length is what is laid out.
-    if (own && t.kind === 'slice') return bytesOf(concatBytes([serializeI32(own.ptr), serializeI32(unwrap(t.element).kind === 'primitive' ? literalLength(own, t.element) : count)]))
-    if (own && t.kind === 'pointer') return bytesOf(serializeI32(own.ptr))
+    const id = !isString && builder.named(lit.span.start) ? lit.span.start : undefined
     // A literal given for a mutable pointer or slice is a copy of its own.
     // Its length is the elements laid out, a string among bytes spread.
     if (t.kind === 'slice') {
-      const ref = serializeLiteral(lit, { kind: 'array', element: t.element, sizes: ['_'] }, builder, undefined, t.mutable)
-      return bytesOf(concatBytes([serializeI32(ref.ptr), serializeI32(literalLength(ref, t.element))]))
+      const entry = literalEntry(lit, { kind: 'array', element: t.element, sizes: ['_'] }, builder, t.mutable ?? false)
+      const spread = unwrap(t.element).kind === 'primitive'
+      return addressOf(entry, !!t.mutable, (ref, named) => (named && !spread ? count : literalLength(ref, t.element)), builder, id)
     }
     if (t.kind === 'pointer' && pointee?.kind === 'array') {
       // A many-pointer has no count of its own: the literal's.
       const target = pointee.sizes === null ? { ...pointee, sizes: [count] } : pointee
-      return bytesOf(serializeI32(serializeLiteral(lit, target, builder, undefined, t.mutable).ptr))
+      return addressOf(literalEntry(lit, target, builder, t.mutable ?? false), !!t.mutable, null, builder, id)
     }
   }
-  return buildElementBytes(expr, fieldType, [], builder)
+  return elementPlan(expr, fieldType, [], builder)
 }
 
-// Build bytes for a single element with inner framings
+// A single element with inner framings
 // Framings are ordered: leftmost is outermost, rightmost is innermost
-function buildElementBytes(
+function elementPlan(
   expr: AST.Expr,
   elementType: ResolvedType,
   framings: ArraySize[],
   builder: DataSectionBuilder,
-): Bytes {
-  if (isNone(expr, elementType)) return applyFramings(noneBytes(elementType), framings, getElementSize(elementType))
+): Plan {
+  if (isNone(expr, elementType)) return ended(known(noneBytes(elementType)), framings, getElementSize(elementType))
   // A ?*T that is present: its address, as a plain pointer's
   const optional = unwrap(elementType)
   if (optional.kind === 'pointer' && optional.optional) {
     const plain: PointerRT = { ...optional }
     delete plain.optional
-    return buildElementBytes(expr, plain, framings, builder)
+    return elementPlan(expr, plain, framings, builder)
   }
-  const cell = cellAddress(expr, elementType, builder)
-  if (cell) return framings.length === 0 ? cell : applyFramings(cell, framings, unwrap(elementType).kind === 'slice' ? 8 : 4)
+  const cell = cellPlan(expr, elementType, builder)
+  if (cell) return ended(cell, framings, cell.size)
   // Use the value in its computation type before widening to storage.
   const constant = builder.constants?.get(expr)
-  const bytes = constant && constantBytes(constant, elementType, builder)
-  if (bytes) return applyFramings(bytesOf(bytes), framings, getElementSize(unwrap(elementType)))
-  if (expr.kind === 'AnnotationExpr') return buildElementBytes(expr.expr, elementType, framings, builder)
+  const value = constant && constantPlan(constant, elementType, builder)
+  if (value) return ended(value, framings, getElementSize(elementType))
+  if (expr.kind === 'AnnotationExpr') return elementPlan(expr.expr, elementType, framings, builder)
   // A name, or a reference to a type declared further down (also where a
   // type refers to itself), is laid out as the type it names.
   elementType = unwrap(elementType)
@@ -1297,69 +1318,29 @@ function buildElementBytes(
   // An element that is a pointer to an array, given as a literal
   // (*[2]*[3]i32 = [[1, 2, 3], [4, 5, 6]], *[2][*]u8 = ["ab", "cd"]): the
   // literal is laid out apart, and the element is its address, as a field's.
-  const pointer = unwrap(elementType)
-  let lit = ungroup(expr)
-  while (lit.kind === 'AnnotationExpr') lit = ungroup(lit.expr)
+  const lit = bare(expr)
   const laidOut = (lit.kind === 'LiteralExpr' && lit.value.kind === 'string') || lit.kind === 'ArrayExpr' || lit.kind === 'RepeatExpr'
-  if (pointer.kind === 'pointer' && laidOut) {
-    const address = buildFieldBytes(lit, elementType, builder)
-    return framings.length === 0 ? address : applyFramings(address, framings, 4)
-  }
+  if (elementType.kind === 'pointer' && laidOut) return ended(fieldPlan(lit, elementType, builder), framings, 4)
   // So is a slice among the elements of a row in place (*[2][2][]u8): the
   // element is its address and length.
-  if (pointer.kind === 'slice' && laidOut && framings.length === 0) return buildFieldBytes(lit, elementType, builder)
+  if (elementType.kind === 'slice' && laidOut && framings.length === 0) return fieldPlan(lit, elementType, builder)
 
   if (expr.kind === 'LiteralExpr') {
     // If elementType is a slice, we need to unwrap it to get the actual element type
     // for serialization. This happens when a literal is used where a slice is expected.
     const actualType = elementType.kind === 'slice' ? unwrap(elementType.element) : elementType
-    const rawBytes = bytesOf(literalToBytes(expr, actualType))
-    if (framings.length === 0) {
-      return rawBytes
-    }
-    // Apply framings - for a single literal, apply all framings
-    return applyFramings(rawBytes, framings, getElementSize(actualType))
+    return ended(known(literalToBytes(expr, actualType)), framings, getElementSize(actualType))
   }
 
-  if (expr.kind === 'ArrayExpr') {
-    const parts: Bytes[] = []
-    const innerElementType = arrayElementType(elementType)
-
-    if (framings.length > 0) {
-      const outerFraming = framings[0]
-      const innerFramings = framings.slice(1)
-      for (const elem of expr.elements) {
-        parts.push(buildElementBytes(elem, innerElementType, innerFramings, builder))
-      }
-      const combined = concat(parts)
-      return applyFraming(combined, outerFraming, getElementSize(innerElementType))
-    }
-
-    for (const elem of expr.elements) {
-      parts.push(buildElementBytes(elem, innerElementType, [], builder))
-    }
-    return concat(parts)
-  }
-
-  if (expr.kind === 'RepeatExpr') {
-    // [value; count] - repeat the value bytes count times
-    // If elementType is a slice, unwrap it for the inner elements
-    const innerElementType = arrayElementType(elementType)
-    const count = getRepeatCount(expr, builder)
-    const combined = repeated(expr.value, innerElementType, framings.slice(1), count, builder)
-    if (framings.length > 0) {
-      return applyFraming(combined, framings[0], getElementSize(innerElementType))
-    }
-    return combined
-  }
+  if (expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr') return elementsPlan(expr, arrayElementType(elementType), framings, builder)
 
   // (x) is grouping: the element itself, whatever its type is.
-  const struct = unwrap(elementType)
+  const struct = elementType
   const inner = ungroup(expr)
-  if (inner !== expr) return buildElementBytes(inner, elementType, framings, builder)
+  if (inner !== expr) return elementPlan(inner, elementType, framings, builder)
 
   // A slice written as its two parts, (ptr, len).
-  if (struct.kind === 'slice' && isSlicePair(expr)) return slicePairBytes(expr, struct, builder)
+  if (struct.kind === 'slice' && isSlicePair(expr)) return slicePairPlan(expr, struct, builder)
 
   // A variant: its tag, its payload's fields as a struct's are laid out,
   // and zeros for the padding (reference 2.9). One only known when the
@@ -1369,11 +1350,11 @@ function buildElementBytes(
     const k = builder.variants?.get(expr)
     if (!layout || k === undefined) {
       if (!hasRuntimePart(expr, builder)) throw new Error(`No bytes for the ${expr.kind} at offset ${expr.span.start}`)
-      return zerosOf(byteSize(struct) ?? 0)
+      return blank(byteSize(struct) ?? 0)
     }
     const tag = new Uint8Array(layout.tagBytes)
     for (let i = 0; i < layout.tagBytes; i++) tag[i] = (k >> (8 * i)) & 0xff
-    const parts: Bytes[] = [bytesOf(tag)]
+    const parts: Plan[] = [known(tag)]
     const fields = struct.variants[k].fields ?? []
     const payload = expr.kind === 'CallExpr' ? builder.payloads?.get(expr) : undefined
     let size = layout.tagBytes
@@ -1382,12 +1363,12 @@ function buildElementBytes(
         const f = fields[i]
         if (!f) return
         const value = arg ? argValue(arg) : null
-        parts.push(value ? buildFieldBytes(value, f.type, builder) : zerosOf(byteSize(f.type) ?? 0))
+        parts.push(value ? fieldPlan(value, f.type, builder) : blank(byteSize(f.type) ?? 0))
         size += byteSize(f.type) ?? 0
       })
     }
-    parts.push(zerosOf(layout.size - size))
-    return applyFramings(concat(parts), framings, layout.size)
+    parts.push(blank(layout.size - size))
+    return ended(join(parts), framings, layout.size)
   }
 
   // A struct written out, as a tuple or a constructor: its fields one after
@@ -1396,25 +1377,23 @@ function buildElementBytes(
   const values = struct.kind === 'tuple' ? structFieldValues(expr, struct, builder) : null
   const layout = struct.kind === 'tuple' ? structLayout(struct) : null
   if (values && layout && struct.kind === 'tuple') {
-    const parts: Bytes[] = []
+    const parts: Plan[] = []
     let at = 0
     struct.fields.forEach((f, i) => {
-      parts.push(zerosOf(layout.offsets[i] - at))
+      parts.push(blank(layout.offsets[i] - at))
       const value = values[i]
-      parts.push(value ? buildFieldBytes(value, f.type, builder) : zerosOf(byteSize(f.type) ?? 0))
+      parts.push(value ? fieldPlan(value, f.type, builder) : blank(byteSize(f.type) ?? 0))
       at = layout.offsets[i] + (byteSize(f.type) ?? 0)
     })
-    parts.push(zerosOf(layout.size - at))
-    return concat(parts)
+    parts.push(blank(layout.size - at))
+    return join(parts)
   }
 
   // Runtime expressions (calls, identifiers, etc.) — emit zero placeholder
   // The actual value will be filled in at runtime via i32.store. A value that
   // is known has been written above: zeros would be a wrong one.
   if (!hasRuntimePart(expr, builder)) throw new Error(`No bytes for the ${expr.kind} at offset ${expr.span.start}`)
-  const size = byteSize(elementType)
-  if (size !== null) return zerosOf(size)
-  return zerosOf(8) // default: ptr + len for slice
+  return blank(byteSize(elementType) ?? 8) // default: ptr + len for slice
 }
 
 // (ptr, len) where a slice is expected is that slice, built from its parts.
@@ -1425,11 +1404,11 @@ function isSlicePair(expr: AST.Expr): expr is AST.TupleExpr {
 // The eight bytes of a slice given as (ptr, len): the address, a number or a
 // literal that is laid out on its own, and the count of elements. A part only
 // known when the program runs stays zero here.
-function slicePairBytes(expr: AST.TupleExpr, type: SliceRT, builder: DataSectionBuilder): Bytes {
+function slicePairPlan(expr: AST.TupleExpr, type: SliceRT, builder: DataSectionBuilder): Plan {
   const [ptr, len] = byField(expr, builder).map((part) => (part ? argValue(part) : null))
-  return concat([
-    ptr ? buildFieldBytes(ptr, manyPointer(type.element, type.mutable), builder) : zerosOf(4),
-    len ? buildElementBytes(len, primitive('u32'), [], builder) : zerosOf(4),
+  return join([
+    ptr ? fieldPlan(ptr, manyPointer(type.element, type.mutable), builder) : blank(4),
+    len ? elementPlan(len, primitive('u32'), [], builder) : blank(4),
   ])
 }
 
@@ -1454,82 +1433,27 @@ export function literalLength(ref: DataRef, written: ResolvedType): number {
   return size ? ref.len / size : ref.len
 }
 
-// Serialize separate brackets (e.g., [!][!]u8) - depth-first with pointer arrays
-function serializeSeparate(
-  expr: AST.Expr,
-  targetType: ArrayRT,
-  builder: DataSectionBuilder,
-  skipDedup: boolean,
-  refsMap?: Map<number, DataRef>,
-  writable = skipDedup,
-  at?: number,
-): DataRef {
+// An array of slices: each element is its address and length, and what is
+// written for it is laid out apart.
+function tableOf(expr: AST.Expr, targetType: ArrayRT, elem: SliceRT, builder: DataSectionBuilder, childRefs?: Map<number, DataRef>): { value: Plan; len: number } {
   if (expr.kind !== 'ArrayExpr' && expr.kind !== 'RepeatExpr') {
     throw new Error(`Expected ArrayExpr for separate brackets, got ${expr.kind}`)
   }
-
-  const elem = unwrap(targetType.element)
-  const innerType: ArrayRT = elem.kind === 'slice'
-    ? { kind: 'array', element: elem.element, sizes: ['_'] }
-    : elem as ArrayRT
-  const isSlice = elem.kind === 'slice' || (targetType.sizes === null || targetType.sizes.length === 0)
-  // An element in memory: its address, and for a slice its length
-  const stride = isSlice ? 8 : 4
-  const words = (ref: DataRef): Uint8Array => isSlice ? concatBytes([serializeI32(ref.ptr), serializeI32(ref.len)]) : serializeI32(ref.ptr)
-
-  // The rows of a mutable table, or of a mutable pointer to framed arrays, are
-  // written through it, and the elements of a slice of mutable slices through
-  // themselves: each is its own, shared with no other data.
-  const mutableChildren = elem.kind === 'slice' ? elem.mutable : writable
-  const place = (element: AST.Expr): Uint8Array => {
+  const rowType: ArrayRT = { kind: 'array', element: elem.element, sizes: ['_'] }
+  const row = (element: AST.Expr): Plan => {
     const child = ungroup(element)
-    if (isNone(child, elem)) return new Uint8Array(stride)
-    const serialized = isSerializableExpr(child)
-    // The name of other data is its place, and for a slice its length.
-    const constant = serialized ? undefined : constantOf(child, builder)
-    if (serialized || constant?.kind === 'data_ptr') {
-      const ref = serialized ? serializeLiteral(child, innerType, builder, undefined, mutableChildren) : placeOf(constant as AddressValue & { kind: 'data_ptr' }, builder)
-      if (serialized && refsMap && child.span.start !== 0) refsMap.set(child.span.start, ref)
-      // A (ptr, len) element holds its child's length in elements, not bytes.
-      return words(isSlice ? { ptr: ref.ptr, len: literalLength(ref, innerType.element) } : ref)
-    }
-    // A (ptr, len) pair, or an address worked out: what it is in memory
-    const pair = allOf(buildElementBytes(child, elem.kind === 'slice' ? elem : pointer(elem, false), [], builder))
-    const view = new DataView(pair.buffer, pair.byteOffset, pair.byteLength)
-    return words({ ptr: view.getUint32(0, true), len: elem.kind === 'slice' ? view.getUint32(4, true) : 0 })
+    // The name of other data, or a (ptr, len) pair
+    if (isNone(child, elem) || !isSerializableExpr(child)) return elementPlan(child, elem, [], builder)
+    // The elements of a slice of mutable slices are written through: each is
+    // its own, shared with no other data.
+    const entry = literalEntry(child, rowType, builder, elem.mutable ?? false)
+    return addressOf(entry, needOf(entry, entry.value.fresh).own.memory > 0, (ref) => literalLength(ref, elem.element), builder, undefined,
+      (ref) => { if (child.span.start !== 0) childRefs?.set(child.span.start, ref) })
   }
-
-  const count = expr.kind === 'RepeatExpr' ? getRepeatCount(expr, builder) : expr.elements.length
-  let combined: Bytes
-  if (expr.kind === 'ArrayExpr') {
-    const all = new Uint8Array(stride * count)
-    for (const [i, element] of expr.elements.entries()) all.set(place(element), i * stride)
-    combined = bytesOf(all)
-  } else combined = repeatedRows(() => place(expr.value), count, stride, builder)
-
-  const framing = getFramings(targetType.sizes).at(-1)
-  const ref = builder.internBytes(framing ? applyFraming(combined, framing, stride) : combined, skipDedup, at, 4)
-  return { ptr: ref.ptr, len: count }
-}
-
-// [row; n] is n rows, each laid out like a row written out, with cells of its
-// own. A copy after the first that makes no entry of its own is what every
-// copy after it is.
-function repeatedRows(place: () => Uint8Array, count: number, stride: number, builder: DataSectionBuilder): Bytes {
-  if (count === 0) return zerosOf(0)
-  const first = place()
-  if (count === 1) return bytesOf(first)
-  if (builder.sizing) return concat([bytesOf(first), repeat(bytesOf(inCopies(count - 1, builder, place)), count - 1)])
-  const second = copyOf(1, builder, place)
-  if (count === 2) return concat([bytesOf(first), bytesOf(second)])
-  const entries = builder.entriesMade
-  const third = copyOf(2, builder, place)
-  if (builder.entriesMade === entries) return concat([bytesOf(first), repeat(bytesOf(second), count - 1)])
-  refuseOver(stride * count, stride * count, 1)
-  const all = new Uint8Array(stride * count)
-  for (const [i, row] of [first, second, third].entries()) all.set(row, i * stride)
-  for (let i = 3; i < count; i++) all.set(copyOf(i, builder, place), i * stride)
-  return bytesOf(all)
+  const [rows, len] = expr.kind === 'ArrayExpr'
+    ? [join(expr.elements.map(row)), expr.elements.length]
+    : [copies(row(expr.value), getRepeatCount(expr, builder), builder, true), getRepeatCount(expr, builder)]
+  return { value: ended(rows, getFramings(targetType.sizes).slice(-1), 8), len }
 }
 
 // `none` where an optional is wanted
@@ -1542,15 +1466,8 @@ function isNone(expr: AST.Expr, type: ResolvedType): boolean {
 
 // The bytes of the none of an optional (reference 9.6): zeros, a ?*T's
 // address 0, a ?[]T's address and length 0
-function noneBytes(type: ResolvedType): Bytes {
-  return zerosOf(unwrap(type).kind === 'slice' ? 8 : 4)
-}
-
-// The value the checker worked out for an element, through an annotation.
-function constantOf(expr: AST.Expr, builder: DataSectionBuilder): StoredValue | undefined {
-  let e = ungroup(expr)
-  while (e.kind === 'AnnotationExpr') e = ungroup(e.expr)
-  return builder.constants?.get(e)
+function noneBytes(type: ResolvedType): Uint8Array {
+  return new Uint8Array(unwrap(type).kind === 'slice' ? 8 : 4)
 }
 
 function isSerializableExpr(expr: AST.Expr): boolean {
@@ -1639,7 +1556,7 @@ function literalToBytes(expr: AST.LiteralExpr, written: ResolvedType): Uint8Arra
   }
 
   if (lit.kind === 'none') {
-    return allOf(noneBytes(elementType))
+    return noneBytes(elementType)
   }
 
   throw new TypeError(`Cannot serialize unknown literal`)
@@ -1903,8 +1820,6 @@ export interface LiteralSource {
 
 interface DataSectionOptions {
   tolerant?: boolean
-  // Of those laid out for their sizes, every literal, not only those placed
-  every?: boolean
   calls?: ReadonlyMap<AST.CallExpr, AST.Expr>
   constants?: ReadonlyMap<AST.Expr, StoredValue>
   fieldOrder?: ReadonlyMap<AST.TupleExpr, number[]>
@@ -1939,125 +1854,151 @@ export function buildProgramDataSection(
   sources: LiteralSource[],
   options: DataSectionOptions = {},
 ): { dataBuilder: DataSectionBuilder; literalRefs: Map<number, DataRef>[] } {
-  return layOutLiterals(sources, options, placedSizes(sources, options))
-}
-
-// The same for a program's memory: more than one can hold is an error, at the
-// first literal that ends past it.
-export function buildMemoryData(sources: LiteralSource[], options: DataSectionOptions): ReturnType<typeof buildProgramDataSection> {
-  const { dataBuilder, literalRefs, over } = layOutLiterals(sources, options, placedSizes(sources, options))
-  if (over) throw Object.assign(memoryOver(dataBuilder.end), { source: over.source, id: over.id })
+  const { dataBuilder, literalRefs } = layOutLiterals(sources, options)
   return { dataBuilder, literalRefs }
 }
 
+// The same for a program's memory: data over a limit is an error, at the
+// first literal that goes over it.
+export function buildMemoryData(sources: LiteralSource[], options: DataSectionOptions): ReturnType<typeof buildProgramDataSection> {
+  const { over, ...section } = layOutLiterals(sources, options)
+  if (over) throw over
+  return section
+}
+
 // How many bytes each entry that `data name @ address` places is laid out as,
-// by its id, for each source: from laying it out, so what it reserves, and
-// what the checker says overlaps it, is what it takes. One that has no layout
-// (it has an error) is left out.
-export function placedSizes(sources: LiteralSource[], options: DataSectionOptions = {}): Map<number, number>[] {
-  if (!sources.some((source) => source.literals.some((lit) => lit.at !== undefined))) return sources.map(() => new Map())
-  return layOutLiterals(sources, { ...options, tolerant: true }, null).sizes
+// by its id. One that has no layout (it has an error) is left out.
+export function placedSizes(source: LiteralSource, options: DataSectionOptions = {}): Map<number, number> {
+  const { planned } = planLiterals([source], { ...options, tolerant: true }, (lit) => lit.at !== undefined)
+  return new Map(planned.filter(({ entry }) => !needOver(needOf(entry, entry.value.fresh))).map(({ lit, entry }) => [lit.id, entry.value.size]))
 }
 
 // What is wrong with the size of each literal of a module that alone is more
 // than a program's data can be, by its id
 export function oversized(source: LiteralSource, options: DataSectionOptions): Map<number, string> {
-  return layOutLiterals([source], { ...options, tolerant: true, every: true }, null).refused[0]
+  const { planned } = planLiterals([source], { ...options, tolerant: true })
+  return new Map(planned.flatMap(({ lit, entry }) => {
+    const over = needOver(needOf(entry, entry.value.fresh))
+    return over ? [[lit.id, over.message] as const] : []
+  }))
 }
 
-// Lays out every literal, or, with no `placed` sizes yet, only those placed,
-// for their sizes.
-function layOutLiterals(sources: LiteralSource[], options: DataSectionOptions, placed: Map<number, number>[] | null): { dataBuilder: DataSectionBuilder; literalRefs: Map<number, DataRef>[]; sizes: Map<number, number>[]; refused: Map<number, string>[]; over?: { source: number; id: number } } {
-  const dataBuilder = new DataSectionBuilder()
-  dataBuilder.sizing = placed === null
-  const sizes = sources.map(() => new Map<number, number>())
-  const refused = sources.map(() => new Map<number, string>())
-  dataBuilder.built = options.calls
-  dataBuilder.constants = options.constants
-  dataBuilder.fieldOrder = options.fieldOrder
-  dataBuilder.variants = options.variants
-  dataBuilder.payloads = options.payloads
-  dataBuilder.cells = options.cells
-  dataBuilder.writable = options.writable
+interface Planned {
+  lit: PendingLiteral
+  source: number
+  type: ArrayRT
+  entry: Entry
+}
+
+// What each literal is, before any has an address. `refs` is given the places
+// of the literals as they are laid out.
+function planLiterals(sources: LiteralSource[], options: DataSectionOptions, wanted: (lit: PendingLiteral) => boolean = () => true): { builder: DataSectionBuilder; planned: Planned[]; refs: Map<number, DataRef>[] } {
+  const builder = new DataSectionBuilder()
+  builder.built = options.calls
+  builder.constants = options.constants
+  builder.fieldOrder = options.fieldOrder
+  builder.variants = options.variants
+  builder.payloads = options.payloads
+  builder.cells = options.cells
+  builder.writable = options.writable
+  const refs = sources.map(() => new Map<number, DataRef>())
+  const planned: Planned[] = []
+  for (const [source, { literals, types }] of sources.entries()) {
+    // The serialization types are the checker's
+    const typeOf = (id: number) => types.get(typeKey(id, 'DataTarget')) as ArrayRT | undefined
+    const ids = new Set(literals.map((lit) => lit.id).filter(typeOf))
+    for (const lit of literals) {
+      const type = typeOf(lit.id)
+      if (!type || !wanted(lit)) continue
+      builder.named = (id) => id !== lit.id && ids.has(id)
+      try {
+        // A cell's one value is laid out as an array's one element is. Where
+        // that is a pointer to another cell (`data p: **u32 = 5`), the value
+        // is the other cell's, which has an id of its own.
+        const value = bare(lit.expr)
+        const entry = builder.asCell(value.span.start === lit.id ? value : null, () =>
+          literalEntry(lit.cell ? oneElement(lit.expr) : lit.expr, type, builder, isMutExpr(lit.expr, builder), refs[source]))
+        planned.push({ lit, source, type, entry: lit.at === undefined ? entry : { ...entry, alone: true } })
+      } catch (e) {
+        // Laying a literal out takes for granted that it passed the checker.
+        // In a module that didn't (the editor asks for metadata as it is
+        // typed), a literal with an element of the wrong type has no layout:
+        // it is left without an address, and the others keep theirs.
+        if (!options.tolerant) throw e
+      }
+    }
+  }
+  return { builder, planned, refs }
+}
+
+// Lays out every literal. `over`: the data is more than a module can have,
+// and is laid out only up to the literal that goes over, or not at all where
+// that is known before.
+function layOutLiterals(sources: LiteralSource[], options: DataSectionOptions): { dataBuilder: DataSectionBuilder; literalRefs: Map<number, DataRef>[]; over?: DataLimitError } {
+  const { builder, planned, refs } = planLiterals(sources, options)
   // Data the compiler places starts above 0 (reference 9.0), so a pointer to
   // it is never 0, the none of a ?*T: the first 8 bytes are left, keeping
   // 8-byte alignment.
-  dataBuilder.setAutoDataStart(NULL_PAGE)
-  const literalRefs = sources.map(() => new Map<number, DataRef>())
+  builder.setAutoDataStart(NULL_PAGE)
 
-  // Resolve serialization types from each module's types map
-  const withTypes = sources.flatMap((source, i) => source.literals.map(lit => ({
-    ...lit,
-    source: i,
-    type: source.types.get(typeKey(lit.id, 'DataTarget')) as ArrayRT,
-  }))).filter(lit => lit.type)
-  type Pending = (typeof withTypes)[number]
+  let all = NOTHING
+  let first: Planned | undefined
+  for (const one of planned) {
+    all = plus(all, needOf(one.entry, one.entry.value.first))
+    if (!first && needOver(all)) first = one
+  }
+  if (first) return { dataBuilder: builder, literalRefs: refs, over: Object.assign(needOver(all)!, { source: first.source, id: first.lit.id }) }
 
   // Each module's literals by id, for the data a literal names, which is
   // laid out before it when it isn't yet. Data can only name data declared
   // before it, so this never comes back to a literal being laid out.
-  const byId = sources.map(() => new Map<number, Pending>())
-  for (const lit of withTypes) if (!byId[lit.source].has(lit.id)) byId[lit.source].set(lit.id, lit)
-  const done = new Set<Pending>()
-  // The first literal that ends past what a memory holds
-  let over: Pending | undefined
-  const layOut = (lit: Pending): void => {
-    if (done.has(lit)) return
-    done.add(lit)
-    const refs = literalRefs[lit.source]
-    const outer = dataBuilder.dataRef
-    dataBuilder.dataRef = (id) => {
-      const target = byId[lit.source].get(id)
+  const byId = sources.map(() => new Map<number, Planned>())
+  for (const one of planned) if (!byId[one.source].has(one.lit.id)) byId[one.source].set(one.lit.id, one)
+  const done = new Set<Planned>()
+  const layOut = (one: Planned): void => {
+    if (done.has(one)) return
+    done.add(one)
+    const { lit, source, entry } = one
+    const { dataRef, freshCells } = builder
+    builder.freshCells = false
+    builder.dataRef = (id) => {
+      const target = byId[source].get(id)
       if (target && !done.has(target)) layOut(target)
-      return refs.get(id) ?? null
+      return refs[source].get(id) ?? null
     }
     try {
-      // A cell's one value is laid out as an array's one element is
-      const expr = lit.cell ? oneElement(lit.expr) : lit.expr
-      dataBuilder.placedSize = null
-      refs.set(lit.id, serializeLiteral(expr, lit.type, dataBuilder, refs, isMutExpr(lit.expr, dataBuilder), lit.at))
-      if (lit.at !== undefined && dataBuilder.placedSize !== null) sizes[lit.source].set(lit.id, dataBuilder.placedSize)
-      if (dataBuilder.end > MAX_DATA_MEMORY) over ??= lit
+      refs[source].set(lit.id, layEntry(entry, builder, lit.at))
     } catch (e) {
       // The innermost literal laid out is the one that goes over
-      if (e instanceof DataLimitError && e.source < 0) {
-        e.source = lit.source
-        e.id = lit.id
-        if (placed === null) refused[lit.source].set(lit.id, e.message)
-      }
-      // Laying a literal out takes for granted that it passed the checker. In
-      // a module that didn't (the editor asks for metadata as it is typed), a
-      // literal with an element of the wrong type has no layout: it is left
-      // without an address, and the others keep theirs.
-      if (!options.tolerant) throw e
+      if (e instanceof DataLimitError && e.source < 0) Object.assign(e, { source, id: lit.id })
+      if (!options.tolerant || e instanceof DataLimitError) throw e
     } finally {
-      dataBuilder.dataRef = outer
+      builder.dataRef = dataRef
+      builder.freshCells = freshCells
     }
   }
 
   // What `data name @ address` places is kept clear of everything else
-  if (placed === null) {
-    for (const lit of withTypes) {
-      if (lit.at === undefined && !options.every) continue
-      dataBuilder.taken = { memory: 0, bytes: 0, segments: 0, text: 0 }
-      layOut(lit)
-    }
-    return { dataBuilder, literalRefs, sizes, refused }
+  for (const { lit, entry } of planned) {
+    if (lit.at === undefined) continue
+    const overlap = builder.reserve(lit.at, entry.value.size)
+    if (overlap && !options.tolerant) throw new Error(overlap)
   }
-  for (const lit of withTypes) if (lit.at !== undefined) dataBuilder.reserve(lit.at, placed[lit.source].get(lit.id) ?? 0)
 
   // Sort by priority for better deduplication
   // Priority: more specifiers > fixed-size > slices
-  const sorted = [...withTypes].sort((a, b) =>
-    literalSortScore(b.type) - literalSortScore(a.type)
-  )
+  const sorted = [...planned].sort((a, b) => literalSortScore(b.type) - literalSortScore(a.type))
 
-  // Serialize each literal, those laid out late after all the others
+  // Lay out each literal, those laid out late after all the others
   const late = options.late
-  for (const lit of sorted) if (!late?.(lit.source, lit.id)) layOut(lit)
-  for (const lit of sorted) layOut(lit)
-
-  return { dataBuilder, literalRefs, sizes, refused, over }
+  try {
+    for (const one of sorted) if (!late?.(one.source, one.lit.id)) layOut(one)
+    for (const one of sorted) layOut(one)
+  } catch (e) {
+    if (e instanceof DataLimitError) return { dataBuilder: builder, literalRefs: refs, over: e }
+    throw e
+  }
+  return { dataBuilder: builder, literalRefs: refs }
 }
 
 // Sorting score for literals - higher = process first
