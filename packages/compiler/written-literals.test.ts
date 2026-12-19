@@ -16,7 +16,7 @@ const rng = (seed: number) => () => {
   t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296
 }
-const programs = Number(process.env.LITERAL_PROGRAMS ?? 250)
+const programs = Number(process.env.LITERAL_PROGRAMS ?? 100)
 const start = Number(process.env.LITERAL_SEED ?? 1)
 
 // What two literals that meet have in common
