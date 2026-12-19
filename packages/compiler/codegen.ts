@@ -3243,10 +3243,10 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const lengthChecked = ctx.lengthChecked.has(target)
   // The source is evaluated after the range: what it does to a local the
   // range reads is not seen by the range. A range copied from is taken
-  // apart, to be tested where it is not proven to fit, and only walked.
+  // apart, to be tested where it is not proven to fit.
   const from = ungroup(value)
   const fromType = lookupExprType(from, ctx)
-  const srcRange = copy && from.kind === 'SliceExpr' ? rangeParts(from, ctx, [], true) : null
+  const srcRange = copy && from.kind === 'SliceExpr' ? rangeParts(from, ctx) : null
   const src = copy && !srcRange ? exprToWat(value, ctx) : ''
   const dst = rangeParts(target, ctx, srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : copy ? [src] : [])
   const checks: string[] = []
@@ -3257,14 +3257,14 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // sets (`later`), or else copies, which the fill loop steps.
   let at = `(local.get ${p})`
   let count = `(local.get ${n})`
+  // An address is read once, by the fill or copy, after the tests: one
+  // computed with no effects is computed there, where what runs before it
+  // changes nothing it reads.
+  const moved = (wat: string, later: string[]) => isDroppable(wat) && !later.some((w) => setsLocalOf(w, wat)) &&
+    (!readsGlobal(wat) || !later.some((w) => /\((?:call|call_indirect|global\.set)\b/.test(w)))
   const direct = (later: string[]) => {
     const kept = (wat: string) => isSimple(wat) && !later.some((w) => setsLocalOf(w, wat))
-    // The address is read once, by the fill or copy, after the tests: one
-    // computed with no effects is computed there, where what runs before
-    // it changes nothing it reads.
-    const moved = (wat: string) => isDroppable(wat) && !later.some((w) => setsLocalOf(w, wat)) &&
-      (!readsGlobal(wat) || !later.some((w) => /\((?:call|call_indirect|global\.set)\b/.test(w)))
-    if (kept(dst.first) || moved(dst.first)) at = dst.first
+    if (kept(dst.first) || moved(dst.first, later)) at = dst.first
     if (kept(dst.count)) count = dst.count
   }
   const bytes = () => {
@@ -3328,7 +3328,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
     // else held. The lengths are compared where they could differ.
     const source = (first: string, n: string) => {
       const kept = (wat: string, after: string) => isSimple(wat) && !setsLocalOf(after, wat)
-      const sp = kept(first, n) ? first : scratchLocal(ctx, 'i32')
+      const sp = kept(first, n) || moved(first, [n]) ? first : scratchLocal(ctx, 'i32')
       const sn = !lengthChecked || kept(n, '') ? n : scratchLocal(ctx, 'i32')
       const read = (local: string) => (local.startsWith('$') ? `(local.get ${local})` : local)
       if (lengthChecked && read(sn) !== count) checks.push(`(i32.eq ${count} ${read(sn)})`)

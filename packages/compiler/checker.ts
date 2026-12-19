@@ -14142,6 +14142,23 @@ class CheckContext {
     return valueSum(key, reads)
   }
 
+  // The variables whose sums a fill or a copy in the function being checked
+  // can ask for, by where the function is written: its instances name the
+  // same ones. One with no range has none.
+  private readonly summed = new Map<number, Set<string>>()
+  private summedNames(): Set<string> {
+    if (!this.frame) return new Set()
+    const { body, owner: { span } } = this.frame
+    const start = span.start % INSTANCE_STRIDE
+    let names = this.summed.get(start)
+    if (!names) {
+      const text = this.source?.slice(start, start + span.end - span.start)
+      names = !text || text.includes('..') ? sumNames(body) : new Set()
+      this.summed.set(start, names)
+    }
+    return names
+  }
+
   // Notes the sum a let or an assignment gives a variable, or the length of
   // the slice it gives it, up to the first write of it or of what the sum
   // reads: a call can write what is in memory and a global.
@@ -14149,7 +14166,7 @@ class CheckContext {
     const target = stmt.kind === 'LetStmt' ? stmt.pattern : stmt.kind === 'AssignmentStmt' && stmt.op === '=' ? stmt.target : null
     if ((stmt.kind !== 'LetStmt' && stmt.kind !== 'AssignmentStmt') || !stmt.value || (target?.kind !== 'IdentPattern' && target?.kind !== 'IdentExpr')) return
     const { name } = target
-    const sym = this.lookup(name)
+    const sym = this.summedNames().has(name) ? this.lookup(name) : null
     if (!sym || (sym.kind !== 'local' && sym.kind !== 'param')) return
     const type = unwrap(sym.type)
     const sliced = type.kind === 'slice' && !type.optional
@@ -14186,8 +14203,12 @@ class CheckContext {
   // holds, since they are as many as a slice or an array has, or fewer: the
   // length of one is what memory was given for (reference 9.4). A count that
   // is the length of another slice is one where that slice's elements are as
-  // wide. A range of a many-pointer is as long as it says.
+  // wide. A range of a many-pointer is as long as it says. Of elements of one
+  // byte any count is one of bytes, and it is not asked.
   private countIsHeld(target: AST.SliceExpr, value: AST.Expr | null): boolean {
+    const type = this.exprTypes.get(target)
+    const width = (type?.kind === 'slice' && byteSize(type.element)) || 0
+    if (width === 1) return false
     const many = (range: AST.SliceExpr) => {
       const type = this.exprTypes.get(range.object)
       const t = type && unwrap(type)
@@ -14195,8 +14216,6 @@ class CheckContext {
     }
     const source = value && ungrouped(value)
     if (!many(target) || (source && !(source.kind === 'SliceExpr' && many(source)))) return true
-    const type = this.exprTypes.get(target)
-    const width = (type?.kind === 'slice' && byteSize(type.element)) || 0
     const sum = this.lengthSum(target)
     return !!sum && (sum.lengths.get(sumKey(sum)) ?? 0) >= width
   }
@@ -17557,7 +17576,44 @@ const CALLED = '()'
 // most comparisons and lets are of nothing that a range or a copy asks
 function held<T extends Omit<Held, 'cut'>>(fact: T, cutOf: () => number): T & Held {
   let cut: number | undefined
-  return { ...fact, get cut() { return (cut ??= cutOf()) } }
+  return {
+    ...fact,
+    get cut() {
+      cut ??= cutOf()
+      return cut
+    },
+  }
+}
+
+// Calls `each` for every node in a part of the tree, from its start
+function eachNode(node: object, each: (node: object) => void): void {
+  each(node)
+  for (const key in node) {
+    const part = (node as Record<string, unknown>)[key]
+    if (part && typeof part === 'object' && key !== 'span' && !ArrayBuffer.isView(part)) eachNode(part, each)
+  }
+}
+
+// The names in the fills and copies of ranges in a body, and in what a let or
+// an assignment before one gives a variable named so: no other sum is asked
+// for. From the last such statement to the first, one look at each finds them.
+function sumNames(body: object): Set<string> {
+  const names = new Set<string>()
+  const given: { name: string | null; node: object }[] = []
+  let ranges = false
+  eachNode(body, (node) => {
+    const n = node as AST.TestItem
+    const set = n.kind === 'LetStmt' ? n.pattern : n.kind === 'AssignmentStmt' ? n.target : null
+    if (set?.kind === 'SliceExpr') ranges = true
+    if (set?.kind === 'SliceExpr' || set?.kind === 'IdentPattern' || set?.kind === 'IdentExpr') given.push({ name: set.kind === 'SliceExpr' ? null : set.name, node })
+  })
+  for (const { name, node } of ranges ? given.reverse() : []) {
+    if (name !== null && !names.has(name)) continue
+    eachNode(node, (part) => {
+      if ((part as AST.Expr).kind === 'IdentExpr') names.add((part as AST.IdentExpr).name)
+    })
+  }
+  return names
 }
 
 // What is between the keys of two variables a comparison orders

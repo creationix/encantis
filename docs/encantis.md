@@ -10195,12 +10195,11 @@ func drop(p: [*]mut u8, at: u32, n: u32) {
   (local $__sl_a_341 i32)
   (local $__bulk_n_326 i32)
   (local $__sl_b_326 i32)
-  (local $__tmp_0 i32)
   (local.set $__sl_b_326 (i32.sub (local.get $n) (i32.const 1)))
   (local.set $__bulk_n_326 (i32.sub (local.get $__sl_b_326) (local.get $at)))
   (local.set $__sl_a_341 (i32.add (local.get $at) (i32.const 1)))
-  (local.set $__tmp_0 (i32.add (local.get $p) (local.get $__sl_a_341)))
-  (memory.copy (i32.add (local.get $p) (local.get $at)) (local.get $__tmp_0) (local.get $__bulk_n_326)))
+  (memory.copy (i32.add (local.get $p) (local.get $at)) (i32.add (local.get $p) (local.get $__sl_a_341))
+               (local.get $__bulk_n_326)))
 ```
 
 ```ents
@@ -14741,7 +14740,7 @@ A slice is an address and a length. Most slices are made without writing either:
 
 A pair `(ptr, len)` where a slice is wanted is that slice, for an address and a length that come from elsewhere: a header in memory, the host, arithmetic. The first part is a many-pointer to the slice's elements, as writable as the slice (`slice pointer: cannot assign [*]i32 to [*]mut i32`); a pointer to one value is not one (`slice pointer: cannot assign *i32 to [*]i32`: cast it, `q as [*]i32`). The length is a `u32` (`slice length: cannot assign u64 to u32`). Nothing else is a slice: no other tuple, a single value in parentheses (which is that value), and a many-pointer alone, which has no length.
 
-**Whoever states a length vouches for it.** A range of a many-pointer, a pair, an assignment to `.len`, a cast and the host each give a slice a length the compiler can't see, and nothing checks it: the program says that the memory from `ptr` on holds that many elements. Every index and range of the slice is then checked against that length, and a wrong one reads or writes past the array. That the elements take less than 2^32 bytes, as everything in a 32-bit memory does, is part of what is vouched for. A fill or a copy of a slice whose stated length is larger moves its bytes modulo 2^32: `d[..] = 0` on a `[]mut u32` of length 2^30 + 1 writes 4 bytes. That is fewer than the slice claims, and never outside of it. Every other slice has the length of memory that is there: a `*[N]T`, a literal, a range checked or proven to fit, a view, and `cstr(z)`.
+**Whoever states a length vouches for it.** A range of a many-pointer, a pair, an assignment to `.len`, a slice in memory that a cast pointer points to and one the host wrote there each have a length the compiler can't see, and nothing checks it: the program says that the memory from `ptr` on holds that many elements. Every index and range of the slice is then checked against that length, and a wrong one reads or writes past the array. That the elements take less than 2^32 bytes, as everything in a 32-bit memory does, is part of what is vouched for. A fill or a copy of a slice whose stated length is larger moves its bytes modulo 2^32: `d[..] = 0` on a `[]mut u32` of length 2^30 + 1 writes 4 bytes. That is fewer than the slice claims, and never outside of it. Every other slice has the length of memory that is there: a `*[N]T`, a literal, a range checked or proven to fit, a view, `cstr(z)`, and a slice the host passes or returns, which is checked where it comes in ([What the host sees](#what-the-host-sees)).
 
 <!-- spec:begin compile -->
 

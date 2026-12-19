@@ -332,7 +332,9 @@ describe('every range and length proven in a random program holds when it runs',
         const end = random() < 0.6 ? pick([`${x} + ${from}.len`, `${from}.len + ${x}`]) : y
         return site(`${d}[${x}..${end}] = ${from}`, (k) => `copy_all(${k}, ${dTwin}, ${dMany}, ${x}, ${end}, ${from})`)
       }
-      const [o, oTwin, oMany] = random() < 0.6 ? ['q', '(q, 0)', true] : object()
+      // (a source that writes the count both are made of, on its way)
+      const writes = `(if ${compare()} { ${count} = ${term()}  s } else { s })`
+      const [o, oTwin, oMany] = u32s().includes(count) && random() < 0.15 ? [writes, writes, false] : random() < 0.6 ? ['q', '(q, 0)', true] : object()
       const [z, w] = random() < 0.8 ? spell(pick(['0', atom(), sum()])) : [atom(), atom()]
       return site(`${d}[${x}..${y}] = ${o}[${z}..${w}]`, (k) => `copy(${k}, ${dTwin}, ${dMany}, ${x}, ${y}, ${oTwin}, ${oMany}, ${z}, ${w})`)
     }
@@ -354,9 +356,11 @@ describe('every range and length proven in a random program holds when it runs',
       const [x, y] = [pick(VARS), pick(VARS)]
       const form = array ? 0 : below(4)
       const le = (l: string, h: string) => pick([`${l} <= ${h}`, `${h} >= ${l}`, `${l} < ${h}`, `!(${l} > ${h})`, `${h} > ${l}`])
-      const c = form === 1 ? le(y, len) : form === 2 ? le(x, len) : `${le(x, y)} && ${le(y, len)}`
+      // (now and then the bounds the other way round, both within the length)
+      const swapped = (form === 0 || form === 3) && random() < 0.15
+      const c = form === 1 ? le(y, len) : form === 2 ? le(x, len) : `${le(x, y)} && ${le(y, len)}${swapped ? ` && ${le(x, len)}` : ''}`
       const use = () => {
-        const range = form === 1 ? look(o, o, '0', y) : form === 2 ? site(`(s[${x}..] ?? zs)`, (k) => `look(${k}, s, ${x}, s.len)`) : look(o, o, x, y)
+        const range = swapped ? look(o, o, y, x) : form === 1 ? look(o, o, '0', y) : form === 2 ? site(`(s[${x}..] ?? zs)`, (k) => `look(${k}, s, ${x}, s.len)`) : look(o, o, x, y)
         const step = random() < 0.35 ? `${random() < 0.7 ? write() : copy()}\n` : ''
         return `${step}${pick([() => see(range), () => see(range), () => see(range), () => `defer note(${range}.len)`, () => `for el in ${range}[..2] ?? zs { h += el }`])()}`
       }
