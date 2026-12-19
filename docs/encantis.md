@@ -16129,14 +16129,67 @@ A stack of 256 KiB in the module's memory. Allocating moves its top up; nothing 
 | Function | What it does |
 |---|---|
 | `mark() -> u32` | The top of the stack, as an address |
-| `reset(m: u32)` | Frees everything allocated since the mark `m` was taken. Traps for an address outside the stack, below it or past its end, which no mark is |
+| `reset(m: u32)` | Frees everything allocated since the mark `m` was taken. Traps for an address below the stack, which no mark is, and for one above the top: no mark either, or one whose memory is freed already, as the mark of an inner scope is once an outer one is reset |
 | `alloc(n: u32) -> u32` | The address of `n` bytes, a multiple of 8 wherever the stack starts (data laid out before it, such as a `*[!]T`, can leave its start at any address). Traps when they do not fit in the room left, for any `n`: an `n` near 2^32 traps too, and the stack is left as it was, but for the padding to 8 |
 | `zeroed(n: u32) -> u32` | The same, the bytes set to zero |
 | `extend(n: u32) -> u32` | `n` more bytes right after the top, not aligned: grows the topmost allocation in place. Traps when they do not fit, as `alloc` does |
+| `checks_on() -> u32` | For tests: turns the checks below on, and gives the mark |
+| `all_freed(start: u32)` | For tests: asserts that the top is back at the mark `start` |
 
 An address is cast to the pointer it is used as: `alloc(sizeof(Pt) * 4) as [*]mut Pt`. A program that needs a larger stack copies the file and makes its `space` larger, keeping its length a multiple of 8.
 
 `n` is checked against the room left, the length of the stack less its top, which does not wrap, since the top is never past the end; the top plus `n` could. A size that a caller works out, such as a count times `sizeof(T)`, can wrap before `alloc` sees it: `alloc` then gets the wrapped size, which may fit, so it is for the caller to check the count. The containers of the library do: `vec(u64, 0x20000000)`, whose 2^32 bytes a `u32` does not count, traps, as does a `push` that would double its storage past that, and so does a set or a map whose table, 2^`bits` slots times the size of a slot, would be 2^32 bytes or more, or whose `bits` is 32 or more.
+
+#### Checking a Program's Use of the Stack
+
+Freed memory keeps what it held until it is allocated again, so a program that reads it often seems to work. After `checks_on()`, the free part of the stack is filled with junk, and `reset` fills what it frees, so that such a read finds junk. `all_freed(start)`, deferred, fails the test on every way out of it if something it called left a scope open. A test writes both in two lines:
+
+<!-- spec:begin compile -->
+
+```ents
+// beside lib/
+import "./lib/stack" (
+  "mark" func mark() -> u32
+  "reset" func reset(m: u32)
+  "alloc" func alloc(n: u32) -> u32
+  "checks_on" func checks_on() -> u32
+  "all_freed" func all_freed(start: u32)
+)
+
+// A pointer to freed memory: a mistake.
+func half(x: f32) -> *f32 {
+  let scope = mark()
+  defer reset(scope)
+  let p = alloc(4) as *mut f32
+  p.* = x * 0.5
+  return p
+}
+
+test "half" {
+  let start = checks_on()
+  defer all_freed(start)
+  assert half(3.0).* == 1.5      // fails: it is NaN. Without checks_on it passes
+}
+```
+
+<!-- spec:end -->
+
+The checks stay on to the last test of the file, whose tests share one instance ([12.3](#123-groups)). A test that takes a scope of its own writes `let scope = checks_on()` in place of `let scope = mark()`. For a scope left open the report has the test's name and the line `assert mark() == start` of `lib/stack.ents`.
+
+The junk is the byte `0xF0` at each even address and `0x7F` at each odd one. At an address that is a multiple of its size, a type reads it as:
+
+| Type | Reads |
+|---|---|
+| `u32`, `i32`, a pointer, a slice's length | `0x7FF07FF0`, 2,146,467,824: past the end of a memory below 2 GB, as an address and as a length or an index, also where it is compared as a signed number. As the index of a `[*]T`, which nothing checks, it is past the end too, or, for elements of 2, 4 or 8 bytes, wraps to 2, 4 or 8 MB before the pointer, which is outside memory unless the pointer is higher than that |
+| `f32`, `f64` | NaN, which every `==` is false of |
+| `u64`, `i64` | `0x7FF07FF07FF07FF0`, about 9.2 × 10^18 |
+| `u16`, `i16` | `0x7FF0`, 32,752 |
+| `u8`, `i8` | 240 or 127, -16 or 127 |
+| `bool` | a byte that is neither 0 nor 1 |
+
+The checks find only what a test runs, and only while the memory is free. They can't see a read of memory that was freed and allocated again, which holds new, valid data; a write to freed memory; or a read whose junk changes nothing the test asserts. A trap runs no deferred call, so a test that traps leaves on the stack what it took, and the next one takes a `start` of its own.
+
+A release build of a program that only tests with them is the build without them: `checks_on` and `all_freed` are inline functions ([3.5](#35-inlining)), which emit nothing where they aren't called, and the optimizer drops what `reset` does for them, as nothing turns it on. The default build has about 75 bytes of it.
 
 ### 13.5 `vec`: A Growable Array
 

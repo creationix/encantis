@@ -10,6 +10,8 @@
 import "../../lib/stack" (
   "mark" func mark() -> u32
   "reset" func reset(m: u32)
+  "checks_on" func checks_on() -> u32
+  "all_freed" func all_freed(start: u32)
 )
 import "../../lib/fixedalloc" "fixedvec" func fixedvec(comptime n: u32, comptime T: type) -> *mut FixedVec(n, T)
 
@@ -95,7 +97,11 @@ export func move(m: u32) { last_moves.record(m) }
 // The oldest move the ring holds: once there have been eight, the eighth last.
 export func eighth_last() -> u32 => last_moves.oldest(0)
 
+// The tests of what uses lib/stack turn its checks on: what a function frees
+// is filled with junk, and the test fails if one leaves its scope open.
 test "neighbours" {
+  let start = checks_on()
+  defer all_freed(start)
   assert neighbours(Cell(0, 0)) == 2
   assert neighbours(Cell(5, 0)) == 3
   assert neighbours(Cell(5, 5)) == 4
@@ -103,6 +109,8 @@ test "neighbours" {
 }
 
 test "a walk, and the cells it saw" {
+  let start = checks_on()
+  defer all_freed(start)
   assert walk(16) == 16
   assert walk(1) == 1                      // this walk's cells only
   assert walk(17) == 16                    // the 17th step is the 1st again
