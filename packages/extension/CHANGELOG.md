@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A value copied from one place in memory to another, `p.* = q.*`, `p.items = q.items`, `xs[i] = ys[j]`, is moved as its bytes: up to five parts in loads and stores as wide as the size allows (a struct of three `f32`s is an `i64` and an `i32`), six or more in one `memory.copy`. It was a load and a store for each part, 11,856 bytes for a `[1000]u8` field. A literal of zeros, or of any one byte, is written in the same way, with one `memory.fill` for six parts or more. Such a copy takes no registers, so it can be of any size. Padding is still never written: a type with any is copied part by part (#690).
+- **Breaking:** a `memory.copy` or `memory.fill` of a field is given the address that `&` of the field gives, which wraps at 32 bits, where a load or store past the end of a 32-bit address traps. Only a pointer cast from a number within the field's offset of 4 GiB tells them apart. And such a copy that doesn't fit in memory traps before it writes anything, where the stores could have written a part of the value (#690).
 - `encantis wasm --source-map` writes a source map next to the module, so that Chrome DevTools shows, steps through and breaks in the `.ents` source, and a trap's stack trace names its line. The code is the same with it and without it, also with `-O` and `--release`; the module gets its functions' names and the map's address after its code (#676).
 - **Breaking:** `encantis` refuses a flag it doesn't have, and suggests the nearest: `--source-maps` is `there is no flag --source-maps: did you mean --source-map?`. Such a flag was ignored, and the build was not the one asked for (#676).
 - A file `encantis` can't write is one line that says why, where it was a stack trace (#676).
