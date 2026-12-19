@@ -59,6 +59,7 @@ import {
   granted,
   integerBounds,
   maybeSlices,
+  sizeOfElement,
   sameLength,
   elementSize,
   MAX_PARAM_REGISTERS,
@@ -203,6 +204,8 @@ export interface Instance {
   requestedAt: number   // the call that first asked for it; inside an instance, at that one's offsets
   requestedIn: CheckContext // the module of that call, which another module's code can be
   depth: number         // instantiation nesting, to stop a generic that never stops instantiating
+  from: Instance | null // the instance whose body first asked for it
+  wrapped: string | null // what was written there for a value parameter whose arithmetic wrapped (wrappedArgument)
   chain: InstanceChain
   owner: CheckContext   // the module that declares the generic
   // The instances the body calls
@@ -273,9 +276,12 @@ export const lookChecks = { appendOnly: false, taken: 0 }
 
 // What the looks being made have marked as said, as a way to take each mark
 // back (see unsaid): null outside a look.
-let lookMarks: (() => void)[] | null = null
-function marked(undo: () => void): void {
-  lookMarks?.push(undo)
+// A declaration's check makes the marks of a look `again`, where it says what
+// the look found.
+type Mark = { undo: () => void; again: () => void }
+let lookMarks: Mark[] | null = null
+function marked(undo: () => void, again: () => void = () => {}): void {
+  lookMarks?.push({ undo, again })
 }
 
 // What a look at a generic nothing instantiates (onlyNames) made in any
@@ -286,6 +292,19 @@ let probeMarks: (() => void)[] | null = null
 // Whether the look being made is the declaration check of a generic with a
 // value parameter (checkGenericBody)
 let sampledLook = false
+
+// The look at a generic's body being made (probe): whether there is one, the
+// size it gives a type parameter, whether that size was used, and whether a
+// number it gave made a type illegal. The generics and generic types of other
+// modules the body uses are resolved in those modules, so this is the look's
+// and not a module's (#671).
+const sampling = { on: false, size: 1n, used: false, illegal: false }
+
+// An error of the look a declaration check makes, and the module it is in:
+// that of a generic the body uses, for one in its signature (#671)
+type LookError = { in: CheckContext; error: TypeError }
+let lookErrors: LookError[] | null = null
+
 function probeMade(undo: () => void): void {
   probeMarks?.push(undo)
 }
@@ -2379,6 +2398,7 @@ class CheckContext {
             sym = isSource ? { kind: 'global', type } : { kind: 'global', type, fromHost: true }
           }
           this.importedGlobalSyms.add(sym)
+          if (origin !== undefined) this.globalNamed.set(sym, origin)
           this.importedGlobalAt.set(item.item, sym)
           // Defined at its local name, as an imported function is. One a
           // test imports is the test's (12.4), which the test build finds by
@@ -2672,6 +2692,9 @@ class CheckContext {
   // The globals the module or a test imports, by their symbols, and the
   // symbol each import of a global declared
   private readonly importedGlobalSyms = new WeakSet<Symbol>()
+  // The global of another module that each name imports: its file and its name
+  // there. Two names of one global are one variable (see variableNamed).
+  private readonly globalNamed = new WeakMap<Symbol, string>()
   private readonly importedGlobalAt = new WeakMap<AST.ImportGlobal, Symbol>()
   // Where the local names of functions imported again are (declareFunc):
   // places of the first import's name, which are no uses of it
@@ -2768,7 +2791,7 @@ class CheckContext {
     } finally {
       const marks = lookMarks
       lookMarks = outer
-      for (const undo of marks.reverse()) undo()
+      for (const { undo } of marks.reverse()) undo()
       this.errors.length = errors
       this.errorsReported = reported
     }
@@ -3623,6 +3646,16 @@ class CheckContext {
   // an address of data and what is worked out from one too (3.3).
   private storedValue(expr: AST.Expr): StoredValue | null {
     return this.evaluated(expr, true)
+  }
+
+  // The bytes of a value of a type that is viewed: of a type parameter's, a
+  // sample, as sizeof is in the declaration check (checkGenericBody), where
+  // every type of its class has a size
+  private readonly bytesOf = (type: ResolvedType): number | null => {
+    const bytes = byteSize(type)
+    if (bytes !== null || !holdsParam(type)) return bytes
+    sampling.used = true
+    return byteSize(withParamsAs(type, (param) => (param.class ? sampleType(sampling.size) : param)))
   }
 
   private evaluated(expr: AST.Expr, stored: boolean): StoredValue | null {
@@ -4532,10 +4565,10 @@ class CheckContext {
       }
       // In the declaration check, a type parameter's size is a sample
       // number, as a value parameter is (checkGenericBody)
-      if ((this.currentInstance?.probe || this.probingParams) && holdsParam(resolvedType)) {
-        this.sampledSize = true
-        const sampled = byteSize(withParamsAs(resolvedType, sampleType(this.probeSample)))
-        return { kind: 'int', value: sampled === null ? this.probeSample : BigInt(sampled) }
+      if (holdsParam(resolvedType)) {
+        sampling.used = true
+        const sampled = byteSize(withParamsAs(resolvedType, () => sampleType(sampling.size)))
+        return { kind: 'int', value: sampled === null ? sampling.size : BigInt(sampled) }
       }
     }
 
@@ -6065,9 +6098,8 @@ class CheckContext {
 
   // A type a number makes illegal. A sample that does is none the body is for
   // (checkGenericBody).
-  private illegalType = false
   private illegal(): typeof RECOVERY {
-    this.illegalType = true
+    sampling.illegal = true
     return RECOVERY
   }
 
@@ -6343,7 +6375,7 @@ class CheckContext {
     const unknown = names.find((name) => !this.lookup(name.name) && !this.isLeftOut(name.name) && !this.signatureNames?.has(name.name) && !this.valueNames.has(name.name))
     if (unknown) {
       if (!this.unknownInTypes.has(unknown.span.start)) this.error(unknown.span.start, this.unknownIdentifier(unknown.name, true))
-      if (!this.unknownInTypes.has(unknown.span.start)) marked(() => this.unknownInTypes.delete(unknown.span.start))
+      if (!this.unknownInTypes.has(unknown.span.start)) marked(() => this.unknownInTypes.delete(unknown.span.start), () => this.unknownInTypes.add(unknown.span.start))
       this.unknownInTypes.add(unknown.span.start)
       return null
     }
@@ -8618,14 +8650,15 @@ class CheckContext {
           this.error(args[0].value.span.start, `the size of ${shown} is not known here: declare it above the type that measures it`)
           return RECOVERY
         }
-        if (!viewable(as) || !elementSize(as)) {
+        if (!viewable(as) || !sizeOfElement(this.bytesOf(as))) {
           this.error(args[0].value.span.start, `cannot view memory as ${shown}: only numbers, and structs, tuples and arrays of them, have a byte for every bit pattern`)
           return RECOVERY
         }
-        const viewed = viewOf(source, as)
+        const viewed = viewOf(source, as, this.bytesOf)
         if (!viewed) {
           const u = unwrap(source)
-          const fix = framedArray(source) ? ': a terminated array has no length to view; make it a slice first, cstr(z)' : isOptional(source) ? ": it may be none — resolve it with 'if let' or '??' first" : u.kind === 'pointer' || u.kind === 'slice' ? '' : ': view reads memory through a pointer or a slice'
+          const sizeless = sizelessParam(source)
+          const fix = sizeless ? `: ${sizeless}` : framedArray(source) ? ': a terminated array has no length to view; make it a slice first, cstr(z)' : isOptional(source) ? ": it may be none — resolve it with 'if let' or '??' first" : u.kind === 'pointer' || u.kind === 'slice' ? '' : ': view reads memory through a pointer or a slice'
           this.error(args[1].value.span.start, `cannot view ${typeToString(source)} as ${shown}${fix}`)
           return RECOVERY
         }
@@ -10207,13 +10240,12 @@ class CheckContext {
         // a type every bit pattern of which is a value is viewed: not a
         // bool.
         const punType = this.resolveType(expr.member.type)
-        const size = elementSize(punType)
-        if (!viewable(punType) || !size) {
+        if (!viewable(punType) || !sizeOfElement(this.bytesOf(punType))) {
           this.error(expr.span.start, `.${typeToString(punType)} is no view: a ${typeToString(punType)} has bit patterns that are no ${typeToString(punType)}; read the bytes, .u8, and compare them (b != 0)`)
           return RECOVERY
         }
         // (a fixed array in memory is viewed where it lies, p.a.u8)
-        const viewed = viewOf(this.reachInPlace(expr.object, objType), punType)
+        const viewed = viewOf(this.reachInPlace(expr.object, objType), punType, this.bytesOf)
         if (viewed) return viewed
         if (unwrappedType.kind === 'pointer' && framedArray(unwrappedType)) {
           this.error(expr.span.start, `cannot view ${typeToString(objType)}: a terminated array has no length to view; make it a slice first, cstr(z)`)
@@ -10222,7 +10254,7 @@ class CheckContext {
 
         // Memory of what has no size (a function) is no bytes to view
         if (unwrappedType.kind === 'slice' || unwrappedType.kind === 'pointer') {
-          this.error(expr.span.start, `cannot view ${typeToString(objType)}: its elements have no size in memory`)
+          this.error(expr.span.start, `cannot view ${typeToString(objType)}: ${sizelessParam(objType) ?? 'its elements have no size in memory'}`)
           return RECOVERY
         }
         // A value in registers, a number or an array held by value, has no
@@ -11955,7 +11987,7 @@ class CheckContext {
       const value = inCopy ?? this.evalComptimeArg(name, p, a.funcArg, a.place.replace(/ of '.*'$/, ''), owner)
       if (value?.kind !== 'func') return null
       // (in a look at a generic's body, its function parameter stands for one)
-      if (value.shown && !this.currentInstance?.probe) {
+      if (value.shown && !sampling.on) {
         this.error(a.funcArg.span.start, `${a.place} must be a function declared at module level: a generic type is given no nested function or function of a test`)
         return null
       }
@@ -12202,7 +12234,7 @@ class CheckContext {
     // more. The error was reported once, for the first use; another use of
     // the same application gets the same nothing.
     if (failed) {
-      if (settled && !typefunc.cache.has(key)) marked(() => typefunc.cache.delete(key))
+      if (settled && !typefunc.cache.has(key)) marked(() => typefunc.cache.delete(key), () => typefunc.cache.set(key, RECOVERY))
       if (settled) typefunc.cache.set(key, RECOVERY)
       // Another module that applied it is told too, at its use, as it is
       // of an instance it asked for (reportToRequesters)
@@ -12248,8 +12280,11 @@ class CheckContext {
   // each application would say it for its own arguments, and one nobody
   // applies is only parsed. Every type name a body can use is known by then.
   checkNamesOf(sym: Symbol & { kind: 'typefunc' }): void {
-    if (!sym.named) marked(() => delete sym.named)
-    sym.named = true
+    const mark = () => {
+      sym.named = true
+    }
+    if (!sym.named) marked(() => delete sym.named, mark)
+    mark()
     const { decl } = sym
     const params = new Map(decl.params.map((p) => [p.ident as string, isTypeParam(p) ? 'param' : 'value'] as const))
     const reject = (offset: number, message: string) => {
@@ -12500,7 +12535,7 @@ class CheckContext {
       if (sig.returns.length === 0) return VOID
       return sig.returns.length === 1 ? sig.returns[0].type : tuple(sig.returns)
     }
-    const inst = this.instantiate(sym, args, expr.span.start)
+    const inst = this.instantiate(sym, args, expr.span.start, pairs)
     if (!inst) return fail()
 
     // Every other argument is an ordinary argument of the instance.
@@ -12960,7 +12995,7 @@ class CheckContext {
 
   // The instance of a generic for these comptime arguments: made once, in the
   // module that declares the generic, whoever asks.
-  private instantiate(sym: Symbol & { kind: 'generic' }, args: ComptimeValue[], at: number): Instance | null {
+  private instantiate(sym: Symbol & { kind: 'generic' }, args: ComptimeValue[], at: number, written: { param: AST.Field; arg: AST.Expr }[]): Instance | null {
     const of = sym.decl
     const comptimeParams = genericParams(of).filter((p) => p.comptime)
     // The instance holds its type arguments without the aliases that only
@@ -12983,6 +13018,7 @@ class CheckContext {
       return existing
     }
 
+    const wrapped = requester ? this.wrappedArgument(written) : null
     const depth = (requester?.depth ?? 0) + 1
     let chain: InstanceChain = { size: 1, keySize: key.length, stopped: false }
     if (requester) {
@@ -12995,7 +13031,7 @@ class CheckContext {
         : null
       if (endless) {
         chain.stopped = true
-        this.error(at, `${endless} while instantiating '${of.ident}'`)
+        this.error(at, `${endless} while instantiating '${of.ident}': ${chainText(requester, wrapped)}`)
         return null
       }
       chain.size++
@@ -13033,6 +13069,8 @@ class CheckContext {
       requestedAt: at,
       requestedIn: this,
       depth,
+      from: requester,
+      wrapped,
       chain,
       owner,
       requests: [],
@@ -13057,6 +13095,27 @@ class CheckContext {
       owner.signatureNames = before
     }
     return inst
+  }
+
+  // The argument written for a value parameter whose typed arithmetic wrapped,
+  // with what it gave: a recursion that steps past 0 goes on from there
+  // (reference 8.7). Null where none did.
+  private wrappedArgument(written: { param: AST.Field; arg: AST.Expr }[]): string | null {
+    const exact = (expr: AST.Expr): ComptimeValue | null => {
+      const grouped = expr.kind === 'AnnotationExpr' ? expr.expr : groupedExpr(expr)
+      if (grouped) return exact(grouped)
+      if (expr.kind === 'UnaryExpr' && expr.op === '-') return evaluate('-', exact(expr.operand))
+      if (expr.kind === 'BinaryExpr') return evaluate(expr.op, exact(expr.left), exact(expr.right))
+      return this.evalComptimeExpr(expr)
+    }
+    for (const { param, arg } of written) {
+      if (!param.comptime || !isValueParam(param)) continue
+      const [given, meant] = [this.evalComptimeExpr(arg), exact(arg)]
+      if (given?.kind !== 'int' || meant?.kind !== 'int' || given.value === meant.value) continue
+      const type = this.exprTypes.get(arg)
+      return `${this.textOf(arg) ?? 'an argument'} = ${given.value} (wrapped${type ? ` in ${typeToString(stripMax(unwrap(type)))}` : ''})`
+    }
+    return null
   }
 
   // The type of each name bound, by its offset, with the functions its
@@ -13318,6 +13377,16 @@ class CheckContext {
   }
 
   private probe(of: AST.FuncDecl, index: number, value = 1n): void {
+    const outer = sampling.on
+    sampling.on = true
+    try {
+      this.probeBody(of, index, value)
+    } finally {
+      sampling.on = outer
+    }
+  }
+
+  private probeBody(of: AST.FuncDecl, index: number, value: bigint): void {
     const comptimeParams = genericParams(of).filter((p) => p.comptime)
     const params = new Map(comptimeParams.filter(isTypeParam).map((p) => [p.ident as string, paramType(p, of)]))
     const typeParams = new Map<string, Symbol>([...params].map(([name, type]) => [name, { kind: 'type', type, unique: false }]))
@@ -13329,7 +13398,6 @@ class CheckContext {
     const outer = this.currentScope
     this.currentScope = { parent: this.moduleScope, symbols: typeParams }
     let held: ComptimeValue[]
-    this.probingParams = true
     try {
       for (const [j, p] of valueParams.entries()) {
         // (a number of the parameter's own type: 300 is no u8)
@@ -13350,7 +13418,6 @@ class CheckContext {
       })
     } finally {
       this.currentScope = outer
-      this.probingParams = false
     }
     const decl = bindTypes(of, comptimeParams, held, index * INSTANCE_STRIDE)
     decl.ident = `${of.ident}<>`
@@ -13369,6 +13436,8 @@ class CheckContext {
       requestedAt: of.span.start,
       requestedIn: this,
       depth: 1,
+      from: null,
+      wrapped: null,
       chain: { size: 1, keySize: 0, stopped: false },
       owner: this,
       requests: [],
@@ -13484,56 +13553,76 @@ class CheckContext {
   private checkGenericBody(of: AST.FuncDecl): void {
     if (of.span.end >= INSTANCE_STRIDE) return
     const numbered = genericParams(of).some((p) => p.comptime && isValueParam(p)) || sizesSampled(of)
-    const errorsOf = (value: bigint, grant: boolean): TypeError[] => {
+    // What the last look marked as said
+    let marks: Mark[] = []
+    const errorsOf = (value: bigint, grant: boolean): LookError[] => {
       this.probed.add(of)
       const index = MAX_INSTANCES - this.probed.size - this.bodyChecks++
       if (index <= this.instances.length + 1) return []
-      const from = this.errors.length
-      this.bodyCheckFrom = from
-      this.probeSample = value
-      let found: TypeError[] = []
-      const outer = { sampledLook, level: granted.level, numbersIn: this.numbersIn }
+      this.bodyCheckFrom = this.errors.length
+      sampling.size = value
+      let found: LookError[] = []
+      const outer = { sampledLook, lookErrors, lookMarks, level: granted.level, numbersIn: this.numbersIn }
+      const made: LookError[] = []
+      lookErrors = made
+      // What it marks as said is taken back with its errors, so that every
+      // look says the same: an error said once, of a generic type's body,
+      // would else be one that only the first look has
+      marks = []
+      lookMarks = marks
       sampledLook = numbered || grant
       granted.level = grant ? 2 : 0
       try {
         this.withoutNames(() => {
           this.probe(of, index, value)
-          found = this.errors.slice(from)
+          // (without what a look inside it took back)
+          found = made.filter((e) => e.in.errors.includes(e.error))
         })
       } finally {
         sampledLook = outer.sampledLook
+        lookErrors = outer.lookErrors
+        lookMarks = outer.lookMarks
+        for (const { undo } of [...marks].reverse()) undo()
         granted.level = outer.level
         this.numbersIn = outer.numbersIn
       }
       this.probed.delete(of)
       return found
     }
-    this.sampledSize = false
+    sampling.used = false
     let errors = errorsOf(GRANTED[0], numbered)
     // (the body of a generic type it applies may take the size of a type)
-    if (!numbered && this.sampledSize && errors.length > 0) errors = errorsOf(GRANTED[0], true)
-    if ((numbered || this.sampledSize) && errors.length > 0) {
+    if (!numbered && sampling.used && errors.length > 0) errors = errorsOf(GRANTED[0], true)
+    let said = marks
+    if ((numbered || sampling.used) && errors.length > 0) {
       const numbers = [
         ...genericParams(of).filter((p) => p.comptime && isValueParam(p)).map((p) => p.ident as string),
-        ...(this.sampledSize ? genericParams(of).filter((p) => p.comptime && isTypeParam(p)).map((p) => `sizeof(${p.ident})`) : []),
+        ...(sampling.used ? genericParams(of).filter((p) => p.comptime && isTypeParam(p)).map((p) => `sizeof(${p.ident})`) : []),
       ]
+      const found = errors.length
       const other = errorsOf(GRANTED[1], true)
       const looks = [other]
       for (const value of granted.alone ? [] : SAMPLES) {
-        this.illegalType = false
+        sampling.illegal = false
         const look = errorsOf(value, false)
-        if (!this.illegalType) looks.push(look)
+        if (!sampling.illegal) looks.push(look)
         if (look.length === 0) break
       }
-      errors = errors.flatMap((e) => {
-        const [shown, ...rest] = looks.map((look) => look.find((f) => f.offset === e.offset && withoutNumbers(f.message) === withoutNumbers(e.message)))
-        if (granted.alone) return [{ ...e, message: numbersOfOne(e.message, shown?.message ?? e.message, numbers) }]
-        return shown && rest.every(Boolean) ? [{ ...e, message: numbersOfOne(e.message, shown.message, numbers) }] : []
+      errors = errors.flatMap(({ in: at, error: e }) => {
+        const [shown, ...rest] = looks.map((look) => look.find((f) => f.in === at && f.error.offset === e.offset && withoutNumbers(f.error.message) === withoutNumbers(e.message))?.error)
+        if (!granted.alone && !(shown && rest.every(Boolean))) return []
+        return [{ in: at, error: { ...e, message: numbersOfOne(e.message, shown?.message ?? e.message, numbers) } }]
       })
+      // (of one that is dropped, an instance has yet to say it)
+      if (errors.length < found) said = []
     }
     if (errors.length === 0) return
     this.refusedBodies.add(of)
-    for (const error of errors) this.error(error.offset, error.message, error.notes)
+    for (const { in: at, error } of errors) at.error(error.offset, error.message, error.notes)
+    for (const { undo, again } of said) {
+      again()
+      marked(undo, again)
+    }
   }
 
   // What the numbers reach in the body being looked at with them granted
@@ -13560,7 +13649,7 @@ class CheckContext {
   // none, as it is all of the type or nothing, it is granted one: some other
   // number gives it. So a plain type is plain for every number (x - n).
   private rangeBound(most: bigint, width: bigint | null, reached = granted.level === 2): bigint {
-    return granted.level > 0 && reached && (most < 1n || (width !== null && most >= width)) ? this.probeSample + 1n : most
+    return granted.level > 0 && reached && (most < 1n || (width !== null && most >= width)) ? sampling.size + 1n : most
   }
 
   // Asks of an expression's value what is granted to it
@@ -13587,13 +13676,6 @@ class CheckContext {
 
   // Where the errors of the declaration check being made start
   private bodyCheckFrom = 0
-
-  // The sample number the declaration check gives the size of a type
-  // parameter, and whether that size was used
-  private probeSample = 1n
-  // Whether the declaration check resolves its function parameters' types
-  private probingParams = false
-  private sampledSize = false
 
   // How many declaration checks were made, each at offsets of its own
   private bodyChecks = 0
@@ -13852,6 +13934,13 @@ class CheckContext {
     }
   }
 
+  // What a write to the variable of a name is known by (writes): its name, or
+  // for a global of another module, which can have two here, what it is there
+  private variableNamed(name: string): string {
+    const sym = this.lookup(name)
+    return (sym?.kind === 'global' && this.globalNamed.get(sym)) || name
+  }
+
   private narrow(types: Map<string, Narrowed>, compared: Map<string, Compared>, bounds: Map<string, bigint>, at: number, next: ReturnType<CheckContext['writes']>): void {
     const inside = { frame: this.frame, deferDepth: this.deferDepth }
     for (const [key, bound] of bounds) {
@@ -13866,7 +13955,8 @@ class CheckContext {
         // text has (the i of p[i]).
         if (steps.length === 0 && sym?.kind !== 'global') continue
         const global = sym?.kind === 'global' && partAt(name, sym.type, steps)
-        const cuts = global ? [next(global.names, at, true)] : [next([[IN_MEMORY]], at), ...namesInText(key).map((n) => next([[n]], at, true))]
+        const cuts = global ? [next([[this.variableNamed(name)], ...global.names.slice(1)], at, true)]
+          : [next([[IN_MEMORY]], at), ...namesInText(key).map((n) => next([[this.variableNamed(n)]], at, true))]
         compared.set(key, { sym, bound, cut: Math.min(...cuts), called: next([[CALLED]], at), ...inside })
         continue
       }
@@ -14496,11 +14586,11 @@ class CheckContext {
       if (n.kind === 'AssignmentStmt') {
         const path = writtenPath(n.target)
         const sym = path && this.lookup(path[0])
-        if (path && !(sym && (sym.kind === 'local' || sym.kind === 'param') && !assignsItsRoot(n.target, sym.type))) write(path, n.span.end)
+        if (path && !(sym && (sym.kind === 'local' || sym.kind === 'param') && !assignsItsRoot(n.target, sym.type))) write([this.variableNamed(path[0]), ...path.slice(1)], n.span.end)
         const known = sym && (sym.kind === 'local' || sym.kind === 'param' || sym.kind === 'global') ? sym.type : null
         if (n.target.kind !== 'IdentPattern' && n.target.kind !== 'TuplePattern' && targetRoot(n.target) !== n.target && !(known && assignsItsRoot(n.target, known))) write([IN_MEMORY], n.span.end)
       }
-      if (n.kind === 'PatternAssign') for (const p of setPatternNames(n.pattern)) write([p.name], n.span.end)
+      if (n.kind === 'PatternAssign') for (const p of setPatternNames(n.pattern)) write([this.variableNamed(p.name)], n.span.end)
       if (n.kind !== 'CallExpr') return
       const callee = n.callee.kind === 'IdentExpr' ? n.callee.name : n.callee.kind === 'MemberExpr' && n.callee.member.kind === 'field' ? n.callee.member.name : ''
       if (!/^[A-Z]/.test(callee) && (!BUILTIN_NAMES.has(callee) || this.lookup(callee))) write([CALLED], n.span.end)
@@ -14637,12 +14727,11 @@ class CheckContext {
 
   // A generic type found wrong where it is declared, which a look takes back
   private invalid(sym: Symbol & { kind: 'typefunc' }): void {
-    if (sym.valid) {
-      marked(() => {
-        sym.valid = true
-      })
+    const mark = (valid: boolean) => () => {
+      sym.valid = valid
     }
-    sym.valid = false
+    if (sym.valid) marked(mark(true), mark(false))
+    mark(false)()
   }
 
   error(offset: number, message: string, notes?: NonNullable<TypeError['notes']>): void {
@@ -14670,9 +14759,11 @@ class CheckContext {
         if (at >= 0) this.errors.splice(at, 1)
       }
       marked(undo)
-      // (a declaration check that gives value parameters samples keeps no
-      // error of another module either: its numbers are no program's)
-      if (sampledLook) probeMade(undo)
+      // (a declaration check says which of them it keeps, in any module)
+      if (lookErrors) {
+        lookErrors.push({ in: this, error })
+        probeMade(undo)
+      }
     }
     const inst = offset >= INSTANCE_STRIDE ? this.instances[Math.floor(offset / INSTANCE_STRIDE) - 1] : undefined
     if (inst) this.errorsIn.set(error, { inst, message })
@@ -14892,6 +14983,19 @@ const OWN_TYPED: ReadonlySet<string> = new Set(['CallExpr', 'BinaryExpr', 'Index
 const GRANTED = [8n, 3n]
 const SAMPLES = [1n, 2n, 3n, 5n, 8n, 64n, 1000n]
 
+// How a chain of instantiations that does not end goes: its first instances,
+// and the first call on the way whose argument wrapped, which is most often
+// where it was meant to end. `last` asked for one more, with `wrapped`.
+function chainText(last: Instance, wrapped: string | null): string {
+  const chain: Instance[] = []
+  for (let inst: Instance | null = last; inst; inst = inst.from) chain.unshift(inst)
+  const steps = chain.map((inst, i) => ({ label: inst.label, wrapped: i + 1 < chain.length ? chain[i + 1].wrapped : wrapped }))
+  const at = steps.findIndex((step) => step.wrapped !== null)
+  const shown = at < 0 ? steps.slice(0, CHAIN_SHOWN) : at <= CHAIN_SHOWN ? steps.slice(0, at + 1) : [...steps.slice(0, CHAIN_SHOWN - 1), null, steps[at]]
+  return `${shown.map((step) => (step ? `${step.label}${step.wrapped && step === steps[at] ? `, where ${step.wrapped}` : ''}` : '…')).join(' → ')} → …`
+}
+const CHAIN_SHOWN = 3
+
 // A number in a message, or what stands for one
 const SHOWN_NUMBER = /(?<![A-Za-z_\d])(?:\d+|_)(?![A-Za-z_\d])/g
 function withoutNumbers(message: string): string {
@@ -14943,10 +15047,10 @@ function sampleType(sample: bigint): ResolvedType {
 
 // A type with each type parameter in it replaced, where it holds one by
 // value or in an array (null for anything else)
-function withParamsAs(type: ResolvedType, by: ResolvedType, depth = 0): ResolvedType {
+function withParamsAs(type: ResolvedType, by: (param: ParamRT) => ResolvedType, depth = 0): ResolvedType {
   if (depth > 32) return type
   const t = unwrap(type)
-  if (t.kind === 'param') return by
+  if (t.kind === 'param') return by(t)
   if (t.kind === 'array') return { ...t, element: withParamsAs(t.element, by, depth + 1) }
   if (t.kind === 'tuple') return { ...t, fields: t.fields.map((f) => ({ ...f, type: withParamsAs(f.type, by, depth + 1) })) }
   return type
@@ -15103,6 +15207,15 @@ function plainTarget(type: ResolvedType): boolean {
 // The types that the place of a constant with none written takes: any, an
 // integer's of 32 bits (an index, a count), or what a cast to `to` converts
 type TypesTaken = 'any' | '32 bits' | { cast: AST.CastExpr; to: ResolvedType }
+
+// What to say of a pointer or slice to memory of no known size for a type
+// parameter in it, which is of no class: it may be a function
+function sizelessParam(type: ResolvedType): string | null {
+  const t = unwrap(type)
+  const memory = t.kind === 'pointer' ? t.pointee : t.kind === 'slice' ? t.element : t
+  const param = heldIn(memory, (t): t is ParamRT => t.kind === 'param' && !t.class)
+  return param && `${param.name} may be a function, which has no size in memory: give it a class, as in comptime ${param.name}: eq`
+}
 
 // Whether a type holds a type parameter, a generic's checked once (8.3)
 function holdsParam(type: ResolvedType): boolean {
