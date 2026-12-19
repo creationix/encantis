@@ -105,6 +105,83 @@ describe('what some number makes right is accepted at the declaration', () => {
   }
 })
 
+// Each is right for the number given where it is written by hand for it
+describe('what one number makes right, in each kind of place', () => {
+  const right: [string, number, string][] = [
+    ['a pointer moved by elements of a size it divides', 5000, `func f(comptime n: u32, p: [*][n / 5000]u8) -> [*][n / 5000]u8 => p + 1`],
+    ['a shift count less a number', 900001, `func f(comptime n: u32, x: u32) -> u32 => x >> (n - 900000)`],
+    ['one length inferred from two', 0, `func g(comptime k: u32, a: *[k]u8, b: *[k]u8) -> u32 => k
+func f(comptime n: u32, a: *[n]u8, b: *[n * 2]u8) -> u32 => g(a, b)`],
+    ['a nested function', 5000, `func f(comptime n: u32, p: *[n]u8) -> u8 {
+ func g(q: *[5000]u8) -> u8 => q[4999]
+ return g(p)
+}`],
+    ['a method of a plain length', 5000, `func g(p: *[5000]u8) -> u8 => p[0]
+func f(comptime n: u32, p: *[n]u8) -> u8 => p.g()`],
+    ['a literal of as many elements', 7, `func f(comptime n: u32) -> u32 { let a: [n]u32 = [1, 2, 3, 4, 5, 6, 7]
+ return a[0] }`],
+    ['a constant cell of as many elements', 7, `func f(comptime n: u32) -> u32 { let a: *[n]u32 = &[1, 2, 3, 4, 5, 6, 7]
+ return a[0] }`],
+    ['a string of as many bytes', 7, `func f(comptime n: u32) -> u8 { let a: *[n]u8 = "abcdefg"
+ return a[0] }`],
+    ['bytes under the number', 100, `func f(comptime n: u32) -> u8 { let a: *[3]u8#n = "abc"
+ return a[0] }`],
+    ['the arms of an if', 7, `func f(comptime n: u32, a: [n]u8, b: [7]u8, c: bool) -> u8 { let r = if c { a } else { b }
+ return r[0] }`],
+    ['a tuple with a range in it', 7, `func f(comptime n: u32, a: (u32#n, bool)) -> (u32#7, bool) => a`],
+    ['a mutable slice of ranged elements', 7, `func f(comptime n: u32, a: []mut u8#n) -> []mut u8#7 => a`],
+    ['a call of a function given', 7, `func f(comptime n: u32, comptime g: (*[n]u8) -> u8, p: *[7]u8) -> u8 => g(p)`],
+    ['a function given on', 7, `func h(p: *[7]u8) -> u8 => p[0]
+func g(comptime k: u32, comptime q: (*[k]u8) -> u8, p: *[k]u8) -> u8 => q(p)
+func f(comptime n: u32, p: *[n]u8) -> u8 => g(n, h, p)`],
+    ['a generic type of one number', 9, `func B(comptime k: u32) -> type => (at: u32#k, of: *[k * 4096]u8)
+func f(comptime n: u32, v: *B(n), i: u32) -> u8 { let w: *B(9) = v
+ if i < v.at { return v.of[i] }
+ return w.of[4096 * 9 - 1] }`],
+    ['a count that is less', 9001, `func f(comptime n: u32, p: *[4000]u8) -> u32 { let t: u32 = 0
+ for i in n - 9000 { t += p[i] }
+ return t }`],
+    ['the index of a loop over elements', 1, `func f(comptime n: u32, p: *[n + 9000]u8, q: *[9001]u8) -> u32 { let t: u32 = 0
+ for i, x in p { t += q[i] }
+ return t }`],
+    ['an i32', 5000, `func f(comptime n: i32, p: *[70]u8) -> u8 => p[n - 5000]`],
+    ['a least of two', 5000, `func f(comptime n: u32, p: *[7]u8, i: u32) -> u8 => p[min(i, n - 5000)]`],
+    ['a length past an i32', 2147483648, `func f(comptime n: u32#2147483649, p: *[n]u8) -> u8 => p[2147483647]`],
+    ['a copy', 7, `func f(comptime n: u32, p: *mut [n]u8, q: *[7]u8) { p[..] = q }`],
+    ['a compound assignment', 256, `func f(comptime n: u32, x: u32#n) -> u32 { let i: u32#9000 = x
+ i += 8000
+ return i }`],
+    ['a pattern', 3, `func f(comptime n: u32, x: (u32#n, u32)) -> u32 { let a: u32#3 = 0
+ let b: u32 = 0
+ (a, b) = x
+ return a + b }`],
+    ['the address of an element', 7001, `func f(comptime n: u32, p: *[n]u8) -> *u8 => &p[7000]`],
+    ['a remainder', 9, `func f(comptime n: u32, p: *[9]u8, i: u32) -> *u8 => &p[i % n]`],
+    ['a range where a class is asked for', 256, `func g(comptime T: int, x: *T) -> T => x.*
+func f(comptime n: u32, x: *u8#n) -> u32 => g(x) as u32`],
+    ['a view', 256, `func f(comptime n: u32, p: *[8]u8#n) -> u32 => view(u8#n, p).len`],
+    ['an index into a single value', 5000, `func f(comptime n: u32, p: *u32) -> u32 => p[n - 5000]`],
+    ['a tuple with a pointer in it', 7, `func f(comptime n: u32, p: (a: *[n]u8, b: u32)) -> (*[7]u8, u32) => p`],
+    ['two pointers compared', 7, `func f(comptime n: u32, p: *[n]u8, q: *[7]u8) -> bool => p == q`],
+    ['a named result', 8, `func f(comptime n: u32, p: *[n]u8) -> (r: u32#9) { r = p.len }`],
+    ['a bound a break gives', 9, `func f(comptime n: u32, p: *[9]u8, x: u32) -> u8 { let i = x
+ do { break when x >= n
+ return p[x] }
+ return 0 }`],
+    ['a bound through another name', 9, `func f(comptime n: u32, p: *[9]u8, x: u32, y: u32) -> u8 { if x < n && y < x { return p[y] }
+ return 0 }`],
+    ['a cast from a range', 5001, `func f(comptime n: u32, x: u64#n) -> u32 => x as u32`],
+  ]
+  for (const [name, n, source] of right) {
+    test(name, () => {
+      const byHand = source.replace('func f(comptime n: i32, ', 'func f(').replace(/func f\(comptime n: u32(#\d+)?(, )?/, 'func f(').replace(/(?<!\.)\bn\b/g, `(${n}:u32)`)
+      expect(byHand).not.toContain('func f(comptime n')
+      expect(errorsOf(byHand)).toEqual([])
+      expect(errorsOf(source)).toEqual([])
+    })
+  }
+})
+
 // A sample may make a type of more parts than one may have: the look must not
 // build it (it took minutes)
 test('a value of millions of registers for a sample is not built', () => {

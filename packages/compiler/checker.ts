@@ -5792,13 +5792,16 @@ class CheckContext {
       case 'PrimitiveType': {
         // A bound written as a name or an expression is computed here: u32#n
         // in an instance is u32#8.
-        const bound = type.bound ? this.typeNumber(type.bound, 'range bound') : type.max === undefined ? undefined : BigInt(type.max)
+        let bound = type.bound ? this.typeNumber(type.bound, 'range bound') : type.max === undefined ? undefined : BigInt(type.max)
         if (bound === null) return RECOVERY
         if (bound === undefined) return primitive(type.name)
         const problem = boundProblem(type.name, bound)
         if (problem) {
-          if (granted.level === 0) this.error((type.bound ?? type).span.start, problem)
-          return RECOVERY
+          if (granted.level === 0) {
+            this.error((type.bound ?? type).span.start, problem)
+            return RECOVERY
+          }
+          bound = 1n // granted to be legal, so it is one that is
         }
         const result = primitive(type.name, bound)
         // Keep the computed bound for checking, but show the declaration's
@@ -5862,12 +5865,15 @@ class CheckContext {
         // A length written as a constant expression ([n]T, [k * 2]T) is
         // computed here, exactly: in an instance [n * 2]u8 is [8]u8.
         if (type.size === 'expr') {
-          const length = this.typeNumber(type.length as AST.Expr, 'array length')
+          let length = this.typeNumber(type.length as AST.Expr, 'array length')
           if (length === null) return RECOVERY
           const problem = lengthProblem(length)
           if (problem) {
-            if (granted.level === 0) this.error((type.length as AST.Expr).span.start, problem)
-            return RECOVERY
+            if (granted.level === 0) {
+              this.error((type.length as AST.Expr).span.start, problem)
+              return RECOVERY
+            }
+            length = 1n
           }
           sizes.push(Number(length))
         } else if (type.size !== null) {
@@ -5883,16 +5889,19 @@ class CheckContext {
         for (const _ of type.specifiers) sizes.push('!')
 
         // If only specifiers and no size, that's valid: [!]T
-        const result = array(element, sizes.length > 0 ? sizes : null)
-        if (sampledLook && type.length) writtenAs.set(result, typeText(type))
+        let result = array(element, sizes.length > 0 ? sizes : null)
         // An array has at most 4294967295 bytes, wherever it is: its size is
         // a u32 (sizeof), and so is the byte offset of every element a proven
         // index reaches. An array of arrays is nested, its rows in place.
         const bytes = arrayBytes(result)
         if (bytes !== null && bytes > MAX_ARRAY_BYTES) {
-          if (granted.level === 0) this.error(type.span.start, arrayTooLarge(result, bytes))
-          return RECOVERY
+          if (granted.level === 0) {
+            this.error(type.span.start, arrayTooLarge(result, bytes))
+            return RECOVERY
+          }
+          result = array(element, [1])
         }
+        if (sampledLook && type.length) writtenAs.set(result, typeText(type))
         // One of a type declared further down is measured once it is
         if (bytes === null && this.arrayChecks && result.sizes?.every((n) => typeof n === 'number')) {
           this.arrayChecks.push({ type: result, at: type.span.start })
@@ -10422,9 +10431,8 @@ class CheckContext {
       return RECOVERY
     }
 
-    const count = Number(countValue.value)
-    if (granted.level > 0 && (count < 0 || count > MAX_ARRAY_BYTES)) return RECOVERY
-    if (count < 0) {
+    let count = Number(countValue.value)
+    if (count < 0 && granted.level === 0) {
       this.error(expr.count.span.start, 'repeat count cannot be negative')
       return array(valueType, [0])
     }
@@ -10432,8 +10440,11 @@ class CheckContext {
     const tooLong = lengthProblem(countValue.value)
     const bytes = tooLong === null && isConcreteType(valueType) ? byteSize(array(valueType, [count])) : null
     if (tooLong || (bytes !== null && bytes > MAX_ARRAY_BYTES)) {
-      if (granted.level === 0) this.error(expr.count.span.start, tooLong ?? arrayTooLarge(array(valueType, [count]), bytes as number))
-      return RECOVERY
+      if (granted.level === 0) {
+        this.error(expr.count.span.start, tooLong ?? arrayTooLarge(array(valueType, [count]), bytes as number))
+        return RECOVERY
+      }
+      count = 1
     }
     // A count written as a constant expression ([0; k], [0; 2 * 8]) is laid
     // out and compiled as its value.
@@ -10639,7 +10650,9 @@ class CheckContext {
     // u16#200 agree on u16, as their sum does. The values keep the larger of
     // their bounds in it (Ranged Integers), so that is a u16#256.
     const literals = types.filter(isLiteralType)
-    const holdsAll = (t: ResolvedType) => concrete.every(other => typeAssignable(t, other) && typeAssignable(stripMax(t), stripMax(other)))
+    // (which type holds the others is no question about a value: a u32 is no
+    // u16 here, though a number may make the value one)
+    const holdsAll = (t: ResolvedType) => this.grantedUpTo(1, () => concrete.every(other => typeAssignable(t, other) && typeAssignable(stripMax(t), stripMax(other))))
     const fitsLiterals = (t: ResolvedType) => {
       const p = unwrap(t)
       return p.kind !== 'primitive' || literals.every(l => literalFits(l, p))
@@ -12981,9 +12994,12 @@ class CheckContext {
 
   // Asks of an expression's value what is granted to it
   private grantedTo<T>(expr: AST.Expr, ask: () => T): T {
+    return granted.level === 0 ? ask() : this.grantedUpTo(this.reach(expr) === 2 ? 2 : 1, ask)
+  }
+  private grantedUpTo<T>(most: 1 | 2, ask: () => T): T {
     const { level } = granted
     if (level === 0) return ask()
-    granted.level = this.reach(expr) === 2 ? 2 : 1
+    granted.level = most
     try {
       return ask()
     } finally {
