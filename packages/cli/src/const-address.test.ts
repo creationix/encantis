@@ -193,6 +193,89 @@ describe('a constant of static storage', () => {
   }, 120_000)
 })
 
+// An operation on constants, spelled with plain numbers, with a builtin
+// around each, with a def for each, and with a def of a builtin for each
+function operations(seed: number) {
+  const { below, pick } = random(seed)
+  return () => {
+    const type = pick('f32', 'f64', 'i32', 'u8', 'u64', 'i64')
+    const float = type[0] === 'f'
+    const typed = below(3) === 0 ? pick(type, type, float ? 'f32' : 'u32') : null
+    const leaf = () => {
+      const n = float ? pick('0.0', '1.0', '3.0', '0.1', '0.2', '0.5', '10.0', '3.0e38', '1.0e300', '16777217.0', '1.0e-45') : pick('0', '1', '2', '3', '7', '100', '200', '255', '300', '65536', '4294967295', '9007199254740993')
+      return typed ? `${n}:${typed}` : n
+    }
+    const defs: string[] = []
+    const define = (value: string) => `k${defs.push(`def k${defs.length}_ = ${value}`) - 1}_`
+    const tree = (d: number): string[] => {
+      if (d === 0) {
+        const n = leaf()
+        return [n, `max(${n}, ${n})`, define(n), define(`min(${n}, ${n})`)]
+      }
+      const left = tree(below(d))
+      if (below(4) === 0) return left.map((l) => `-(${l})`)
+      const op = float ? pick('+', '-', '*', '/', '/') : pick('+', '-', '*', '/', '%', '&', '|', '^')
+      const right = tree(below(d))
+      const around = below(6) === 0 ? (e: string) => `abs(${e})` : float && below(8) === 0 ? (e: string) => `copysign(${e}, ${e})` : (e: string) => `(${e})`
+      return left.map((l, i) => around(`(${l}) ${op} (${right[i]})`))
+    }
+    const spelled = tree(1 + below(3))
+    return { type, defs: defs.join('\n'), spelled, named: spelled.map((e) => `def named_ = ${e}`) }
+  }
+}
+
+describe('a def is the constant it is written as', () => {
+  const make = operations(664)
+  const cases = [...new Map(Array.from({ length: COUNT / 4 }, make).map((c) => [`${c.type} ${c.spelled[0]}`, c])).values()]
+  const bits = (type: string) => (type === 'f32' ? ' asbits u32' : type === 'f64' ? ' asbits u64' : '')
+  const result = (type: string) => (type === 'f32' ? 'u32' : type === 'f64' ? 'u64' : type)
+  // (`_` ends each name a module declares, for each to have its own in one)
+  const uses = {
+    local: (type: string, value: string) => `export func v_() -> ${result(type)} {\n  let x: ${type} = ${value}\n  return x${bits(type)}\n}`,
+    global: (type: string, value: string) => `global g_: ${type} = ${value}\nexport func v_() -> ${result(type)} => g_${bits(type)}`,
+    data: (type: string, value: string) => `data d_: *[1]${type} = [${value}]\nexport func v_() -> ${result(type)} => d_[0]${bits(type)}`,
+    operand: (type: string, value: string) => `func of_(x: ${type}) -> ${type} => x + ${value}\nexport func v_() -> ${result(type)} => of_(${type[0] === 'f' ? '1.0' : '1'})${bits(type)}`,
+  }
+
+  test('taken or refused alike, with the same bits, however it is spelled', async () => {
+    const taken: { use: string; type: string; spelled: string[]; ways: string[] }[] = []
+    const apart: unknown[] = []
+    let refused = 0
+    for (const { type, defs, spelled, named } of cases) {
+      const isDef = check(`${defs}\n${named[0]}`).errors.length === 0
+      for (const [use, of] of Object.entries(uses)) {
+        const ways = [...spelled.map((e) => `${defs}\n${of(type, `(${e})`)}`), ...(isDef ? named.map((def) => `${defs}\n${def}\n${of(type, 'named_')}`) : [])]
+        const said = ways.map((source) => check(source).errors.length === 0)
+        if (said.some((ok) => ok !== said[0])) apart.push({ use, type, spelled, said })
+        else if (said[0]) taken.push({ use, type, spelled, ways })
+        else refused++
+      }
+    }
+    for (let from = 0; from < taken.length; from += 100) {
+      const batch = taken.slice(from, from + 100)
+      const source = batch.flatMap(({ ways }, i) => ways.map((way, j) => way.replace(/\b(k\d+|named|v|g|d|of)_/g, `$1_${i}_${j}`))).join('\n')
+      const { instance } = await WebAssembly.instantiate((await watToWasm('def.wat', watOfSource(source))) as Uint8Array<ArrayBuffer>)
+      for (const [i, { use, type, spelled, ways }] of batch.entries()) {
+        const gave = ways.map((_, j) => {
+          try {
+            const value = (instance.exports[`v_${i}_${j}`] as () => number | bigint)()
+            // Which NaN an operation gives is the machine's choice
+            const [exponent, fraction] = type === 'f32' ? [0x7f800000n, 0x7fffffn] : [0x7ff0000000000000n, 0xfffffffffffffn]
+            const n = BigInt(value)
+            return type[0] === 'f' && (n & exponent) === exponent && (n & fraction) !== 0n ? 'NaN' : String(value)
+          } catch {
+            return 'trap'
+          }
+        })
+        if (gave.some((value) => value !== gave[0])) apart.push({ use, type, spelled, gave })
+      }
+    }
+    expect(apart).toEqual([])
+    expect(taken.length).toBeGreaterThan(cases.length)
+    expect(refused).toBeGreaterThan(cases.length / 2)
+  }, 120_000)
+})
+
 let wasm2c = true
 try {
   findWasm2c()

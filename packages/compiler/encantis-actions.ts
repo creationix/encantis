@@ -49,7 +49,8 @@ function span(node: ohm.Node): Span {
 }
 
 // A name read as a value: a def declared before it is its value, put in at
-// the name's place; anything else is the name, for the checker.
+// the name's place, where that is numbers alone; anything else is the name,
+// for the checker.
 function identOrDef(name: string, at: Span): AST.Expr {
   return inlineDef(name, at) ?? { kind: 'IdentExpr', name, span: at }
 }
@@ -58,10 +59,19 @@ function inlineDef(name: string, at: Span): AST.Expr | null {
   const def = currentDefs.get(name) ?? (bodyDepth > 0 ? moduleDefs.get(name) : undefined)
   if (!def) return null
   // Inline the def value, retargeting the span to the identifier's span, and
-  // record the place as a use of the def (Module.defUses)
-  const clonedValue = { ...cloneExprWithSpan(def.value, at), def: def.decl }
+  // record the place as a use of the def (Module.defUses). What a name in the
+  // value means is said where the def is, not here: such a def stays its name.
   currentDefUses.push({ decl: def.decl, at: at.start })
-  return clonedValue
+  return holdsName(def.value) ? { kind: 'IdentExpr', name, span: at } : cloneExprWithSpan(def.value, at)
+}
+
+// Whether a def's value names something, or lays out a literal (to measure it)
+function holdsName(tree: unknown): boolean {
+  if (Array.isArray(tree)) return tree.some(holdsName)
+  if (tree === null || typeof tree !== 'object') return false
+  const e = tree as AST.Expr
+  if (e.kind === 'IdentExpr' || e.kind === 'ArrayExpr' || e.kind === 'RepeatExpr' || (e.kind === 'LiteralExpr' && e.value.kind === 'string')) return true
+  return Object.entries(e).some(([key, value]) => key !== 'span' && holdsName(value))
 }
 
 // A type written as a call argument

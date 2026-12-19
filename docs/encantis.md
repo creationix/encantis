@@ -5075,6 +5075,8 @@ def value must be a compile-time constant
 
 With no type written, a `def` is the constant its value is. It is untyped when its value is (literals, operators on these): each use takes the type that use wants, as the literal itself would, and where nothing says, the literal's default type ([Integer Literals](#integer-literals)). Each use is checked on its own, so a `def page = 64 * 1024` can be a `u64` in one place and an `i32` in another, and used as a `u16` it is `cannot assign int(65536) to u16`. With a typed value, `def mask = 0xff:u32`, `def s = sizeof(Pt)` or `def n = buf.len` (each a `u32`, [10.4](#104-sizes)), it is of that type at every use, and widens from there as any `u32` does: `s` used as a `u8` is `cannot assign u32 to u8`.
 
+A use is taken or refused as the value written there would be, also where the value names something or calls a builtin: with `def third = abs(1.0) / 3.0`, `third` is an `f64` as it stands, and as an `f32` it is `not exactly representable`, as `1.0 / 3.0` is ([Integer Literals](#integer-literals)). An infinity, a NaN and a negative zero are kept as they are.
+
 <!-- spec:begin compile -->
 
 ```ents
@@ -5091,7 +5093,12 @@ func fraction(bytes: f64) -> f64 => bytes / (page to f64)
 func low(x: u32) -> u32 => x & mask
 func is_newline(c: u8) -> bool => c == newline
 
+def big = max(3.0e38:f32, 0.0) * 10.0
+def third = abs(1.0) / 3.0
+
 test "a def is its value at each use" {
+  let f: f32 = big
+  assert f > 3.0e38 && third * 3.0 == 1.0
   assert pages(100000) == 2
   assert fraction(32768.0) == 0.5
   assert low(0x1234) == 0x34
@@ -6570,7 +6577,7 @@ The compiler decides where data lies, so it knows every address in it. A global'
 
 `a` is the name of data or a literal laid out where it is written (`"hello"[1..3]`). Each is the value the same expression has in a function, so an index or a range outside a `*[N]T` is the same error, and data that is constant gives a constant pointer. On data whose type is a slice, `&s[i]` and `s[a..b]` are optionals as ever: none where they are out of range.
 
-A literal is laid out where its address is held, at the place of the global or the data that holds it. One that is only measured is not: `global n = "abc".len` is 3, with no string.
+A literal whose address a global or data holds, a string or any literal written `&` (`global g = &[1:u32, 2]`), is laid out at the place of that global or data, among the module's `data` in the order they are written ([9.0](#90-data-layout)). One that is only measured is not laid out: `global n = "abc".len` is 3, with no string.
 
 <!-- spec:begin compile -->
 
@@ -6639,7 +6646,7 @@ def value must be a compile-time constant
 
 <!-- spec:end -->
 
-What reads memory is no constant, also where the data never changes: an element (`a[1]`), a field, `p.*`. Nor is a call, another global, or an operation that could trap on the address (an integer division by it, or of it by -1). Assign such a value in a function. A `def` is a number the program is compiled with, before anything is laid out, so no address is one ([3.1](#31-definitions-def)).
+What reads memory is no constant, also where the data never changes: an element (`a[1]`), a field, `p.*`. Nor is a call, another global, an integer division by an address or of one by -1, a shift by an address (`1 << (a as u32)`), or a float made from one converted to an integer (`((a as u32) to f64) to u32`): what these give, or whether they trap, depends on where the data lies. Assign such a value in a function. A `def` is a number the program is compiled with, before anything is laid out, so no address is one ([3.1](#31-definitions-def)).
 
 ### 3.4 Functions
 
@@ -14337,7 +14344,7 @@ The language allocates nothing at run time. There is no heap, no garbage collect
 
 ### 9.0 Data Layout
 
-Data is laid out from address 8 up. Address 0 is null, the none of a `?*T`, so no data is there, and data placed with `@` is refused there ([3.2](#32-data-declarations-data)); the compiler leaves the bytes 0 to 7 to data placed at 4, so a pointer to data it places is never 0 and keeps 8-byte alignment. The compiler chooses the order so that bytes can be shared. First come the terminated arrays (`*[!]T`) of every module. Then comes the rest: the data of a module that another imports before the one that imports it, and within a module its `data` declarations in the order they are written, then the literals its code lays out. A program does not depend on that order: it takes an address from the name of the data (`buf as u32`) and never writes one as a number.
+Data is laid out from address 8 up. Address 0 is null, the none of a `?*T`, so no data is there, and data placed with `@` is refused there ([3.2](#32-data-declarations-data)); the compiler leaves the bytes 0 to 7 to data placed at 4, so a pointer to data it places is never 0 and keeps 8-byte alignment. The compiler chooses the order so that bytes can be shared. First come the terminated arrays (`*[!]T`) of every module. Then comes the rest: the data of a module that another imports before the one that imports it, and within a module its `data` and its globals in the order they are written, each global with the literals whose address it holds (`global name = "abc"`, `global g = &[1:u32, 2]`), then the literals its code lays out. A program does not depend on that order: it takes an address from the name of the data (`buf as u32`) and never writes one as a number.
 
 Each entry starts at a multiple of the alignment of what it holds, up to 8 bytes ([9.6](#96-structs-and-slices-in-memory)): an array of `u32`s at a multiple of 4, of `u64`s, `f64`s or wider numbers at a multiple of 8, of pointers or slices at a multiple of 4, a string anywhere. The bytes skipped before an entry stay zero. A literal cell (`&[x, 0]`, `&Point(1, 2)`) starts aligned the same way, and so does an allocation: `alloc` of `lib/stack.ents` gives a multiple of 8 ([13.4](#134-stack-a-bump-allocator)). Inside an entry nothing is padded but an `extern` struct ([C Layout](#c-layout-extern)): a field of a packed struct starts where the one before it ends, so a `u32` there may lie at an odd address. A wasm load or store takes any address, so that is never an error, though some engines are slower at an unaligned one; a pointer to an `extern` struct is checked for alignment where it is given to an imported function ([C Layout](#c-layout-extern)). A constant literal shares bytes with another (below) only where they lie at a multiple of its alignment.
 

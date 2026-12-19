@@ -11,9 +11,6 @@ export interface Span {
 // Base for all AST nodes
 interface BaseNode {
   span: Span
-  // On an expression that is the copy of a def's value the parser put where
-  // the def's name is written: where the def's declaration starts
-  def?: number
 }
 
 // ============================================================================

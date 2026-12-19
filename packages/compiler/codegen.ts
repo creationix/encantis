@@ -2955,7 +2955,8 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
 
 // Words that are WAT, as ranges.ts computes with them
 const WAT: Words<string> = {
-  num: (n) => (n === 0xffffffffn ? '(i32.const -1)' : `(i32.const ${n & 0xffffffffn})`),
+  num: (n) => `(i32.const ${n & 0xffffffffn})`,
+  last: '(i32.const -1)',
   known: (wat) => {
     const n = /^\(i32\.const (\d+)\)$/.exec(wat)?.[1]
     return n === undefined ? null : BigInt(n)

@@ -7,6 +7,8 @@ import { byteSize, pointeeArray, type ResolvedType } from './types'
 
 export interface Words<W> {
   num(n: bigint): W
+  // The last address, 0xFFFFFFFF
+  last: W
   // The number a word is, where that is known as it stands
   known(word: W): bigint | null
   // Whether two words are the same one, and whether a word is only read
@@ -33,6 +35,7 @@ const truth = (b: boolean) => (b ? 1n : 0n)
 // Words that are numbers
 export const NUMBERS: Words<bigint> = {
   num: word,
+  last: 0xffffffffn,
   known: (n) => n,
   same: (a, b) => a === b,
   simple: () => true,
@@ -86,7 +89,6 @@ export function rangeOf<W>(w: Words<W>, parts: { ptr: W; len: W | null; start: W
   const { ptr, len, start, end, count, stride, bulk } = parts
   const a = w.known(start)
   const zero = w.num(0n)
-  const last = w.num(0xffffffffn)
   // A constant offset wraps as the i32.mul would: in 32 bits, every bit kept
   const offset = a !== null ? w.num(a * BigInt(stride)) : stride === 1 ? start : w.mul(start, w.num(BigInt(stride)))
   const at = a === 0n ? ptr : w.add(ptr, offset)
@@ -98,7 +100,7 @@ export function rangeOf<W>(w: Words<W>, parts: { ptr: W; len: W | null; start: W
   // (w + a)[..n] does; and where the range is only walked (`bulk`), no
   // address of an empty one is seen, and none is chosen.
   const first = a === 0n || len === null || bulk ? at
-    : w.select(last, at, w.and(w.eqz(at), a !== null ? empty : w.and(empty, w.ne(start, zero))))
+    : w.select(w.last, at, w.and(w.eqz(at), a !== null ? empty : w.and(empty, w.ne(start, zero))))
   // start <= end <= length, with no test of what holds for any value: a
   // start of 0, an end that is the length
   const bounds = len === null ? [] : [...(a === 0n ? [] : [w.le(start, end)]), ...(w.same(end, len) ? [] : [w.le(end, len)])]
@@ -109,7 +111,7 @@ export function rangeOf<W>(w: Words<W>, parts: { ptr: W; len: W | null; start: W
   // 8, the end of the null page, which lies in memory, where it is (an
   // empty range of the empty slice (0, 0)), so an empty fill or copy there
   // is one. Its parts are locals and constants, read twice.
-  const nowhere = a === 0n ? w.num(8n) : a !== null ? last : w.select(last, w.num(8n), start)
+  const nowhere = a === 0n ? w.num(8n) : a !== null ? w.last : w.select(w.last, w.num(8n), start)
   const present = w.select(nowhere, at, w.eqz(w.or(at, count)))
   return { at, first, fits, present, nowhere }
 }

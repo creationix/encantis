@@ -3232,53 +3232,48 @@ class CheckContext {
     }
   }
 
-  // The values of the defs collected so far, by where each is declared, as
-  // the expression each is at a use: a number or a bool, of the def's type
-  private defValues = new Map<number, AST.Expr>()
-  // The copies of the module's defs, by the same, listed once one is needed
-  private defCopies: Map<number, AST.Expr[]> | null = null
+  // What each def of the module that has a value was written as, the scope it
+  // is declared in, and the types the value was found to take, by its symbol
+  private defsAsWritten = new WeakMap<Symbol, { value: AST.Expr; scope: Scope; fits: Set<string> }>()
 
-  // A def is a value, found where it is declared (3.1). The parser put a copy
-  // of its expression at each use: one that names something, or that lays out
-  // a literal to measure it, is made the value there, so that no name in it
-  // means what the use's scope says, and a literal is not laid out.
-  private putDefValue(decl: AST.DefDecl, value: ComptimeValue, type: ResolvedType): void {
-    const t = unwrap(type)
-    if (value.kind === 'type' || value.kind === 'func') return
-    const span = decl.value.span
-    const typeAt = (name: string, max?: bigint) => ({ kind: 'PrimitiveType', name, ...(max === undefined ? {} : { max }), span }) as AST.PrimitiveType
-    const int = (n: bigint): AST.Expr => ({ kind: 'LiteralExpr', span, value: { kind: 'int', value: n, radix: 10 } })
-    let literal: AST.Expr
-    if (value.kind === 'float' && value.nanBits !== undefined && t.kind === 'primitive') {
-      // A NaN is its bits, which no float literal says
-      const bits = nanBitsAt(value.nanBits, t.name === 'f32')
-      literal = { kind: 'CastExpr', op: 'asbits', opSpan: span, expr: { kind: 'AnnotationExpr', expr: int(bits), type: typeAt(t.name === 'f32' ? 'u32' : 'u64'), span }, type: typeAt(t.name), span }
-    } else {
-      literal = value.kind === 'int' ? int(value.value)
-        : { kind: 'LiteralExpr', span, value: value.kind === 'bool' ? { kind: 'bool', value: value.value } : { kind: 'float', value: value.value, ...(value.f32 === undefined ? {} : { f32: value.f32 }) } }
-      if (t.kind === 'primitive' && value.kind !== 'bool') literal = { kind: 'AnnotationExpr', expr: literal, type: typeAt(t.name, t.max), span }
-    }
-    this.defValues.set(decl.span.start, literal)
-    if (!this.defCopies) {
-      if (!holdsNameOrLiteral(decl.value)) return
-      const copies = new Map<number, AST.Expr[]>()
-      visitNodes(this.moduleDecls, (node) => {
-        const at = (node as AST.Expr).def
-        if (at !== undefined) copies.set(at, [...(copies.get(at) ?? []), node as AST.Expr])
-        return true
-      })
-      this.defCopies = copies
-    }
-    for (const copy of this.defCopies.get(decl.span.start) ?? []) this.asDefValue(copy)
+  // A def's name is the constant its value is where it is declared (3.1)
+  private inferDef(expr: AST.IdentExpr, type: ResolvedType): ResolvedType {
+    const sym = this.readAs.get(expr)
+    if (sym?.kind === 'def' && this.defsAsWritten.has(sym)) this.constants.set(expr, sym.value)
+    return type
   }
 
-  // Makes a copy of a def's expression the def's value
-  private asDefValue(copy: AST.Expr): void {
-    const value = this.defValues.get(copy.def ?? -1)
-    if (!value || !holdsNameOrLiteral(copy)) return
-    const { span, def } = copy
-    for (const key of Object.keys(copy)) delete (copy as unknown as Record<string, unknown>)[key]
-    Object.assign(copy, structuredClone(value), { span, def })
+  // Whether the untyped def a name is takes a type, as its value would where
+  // the name is written: what is wrong is said. The value is checked as it is
+  // written, with the names in it read where the def is declared, and nothing
+  // in it is laid out or kept.
+  private defTakes(expr: AST.IdentExpr, type: ResolvedType, prefix: string, exact: boolean): boolean {
+    const sym = this.readAs.get(expr)
+    const def = sym && this.defsAsWritten.get(sym)
+    if (!def) return true
+    const to = unwrap(type)
+    const key = `${typeToString(to)}:${to.kind === 'param' ? to.class : ''}:${exact}`
+    if (def.fits.has(key)) return true
+    const value: AST.Expr = { ...structuredClone(def.value), span: expr.span }
+    const before = this.errorsReported
+    const outer = this.currentScope
+    this.currentScope = def.scope
+    try {
+      this.unlaid(() => {
+        this.inferExpr(value)
+        this.emitLiteral(value, type, prefix, exact)
+      })
+    } finally {
+      this.currentScope = outer
+      visitNodes(value, (node) => {
+        this.exprTypes.delete(node as AST.Expr)
+        this.constants.delete(node as AST.Expr)
+        return true
+      })
+    }
+    if (this.errorsReported > before) return false
+    def.fits.add(key)
+    return true
   }
 
   collectDef(decl: AST.DefDecl): void {
@@ -3326,7 +3321,7 @@ class CheckContext {
     const sym = value
       ? { kind: 'def' as const, type, value }
       : { kind: 'def' as const, type, value: { kind: 'int' as const, value: 0n } }
-    if (value) this.putDefValue(decl, value, type)
+    if (value) this.defsAsWritten.set(sym, { value: decl.value, scope: this.currentScope, fits: new Set() })
     this.moduleScope.symbols.set(defKey, sym)
     this.currentScope.symbols.set(decl.ident, sym)
     const defIdentOff = this.findIdentOffset(decl.span.start, 'def')
@@ -6306,16 +6301,11 @@ class CheckContext {
   }
 
   private knownNumber(expr: AST.Expr, what: 'array length' | 'range bound' | 'data address'): bigint | null {
-    // (a copy made before the def was collected, in a generic type's body)
-    visitNodes(expr, (node) => {
-      this.asDefValue(node as AST.Expr)
-      return true
-    })
     // A typed constant is what it is in any expression: 300:u8 is an error,
     // and ~0:u8 is 255 (see comptimeValue).
     const before = this.errorsReported
     const names = unknownNames(expr)
-    if (names.every(n => this.lookup(n.name))) {
+    if (names.every(n => this.lookup(n.name) || PRIMITIVE_NAMES.has(n.name))) {
       this.runTimeArgument++
       try {
         this.inferExpr(expr)
@@ -6407,13 +6397,14 @@ class CheckContext {
   private usesBelow: AST.IdentExpr[] = []
 
   // Whether an expression names data the module has not collected yet, or a
-  // def that does
+  // def that does: any such def while one is looked at (the type of data
+  // below may be sized by a def below it)
   private namesBelow(expr: AST.Expr, seen = new Set(this.lookingBelow)): boolean {
     return unknownNames(expr).some(({ name }) => {
       if (this.lookup(name) || seen.has(name)) return false
       seen.add(name)
       const def = this.defDecls.get(name)
-      return this.dataDecls.has(name) || (!!def && this.namesBelow(def.value, seen))
+      return this.dataDecls.has(name) || (!!def && (this.lookingBelow.size > 0 || this.namesBelow(def.value, seen)))
     })
   }
 
@@ -6451,7 +6442,10 @@ class CheckContext {
         if (data) return this.dataBelow(data)
         const type = this.inferExpr(value)
         const number = this.evalComptimeExpr(value)
-        return number && { kind: 'def' as const, type, value: number }
+        if (!number) return null
+        const sym = { kind: 'def' as const, type, value: number }
+        this.defsAsWritten.set(sym, { value, scope: this.moduleScope, fits: new Set() })
+        return sym
       }))
     } finally {
       this.currentScope = outer
@@ -7521,7 +7515,7 @@ class CheckContext {
         return this.inferLiteral(expr)
 
       case 'IdentExpr':
-        return this.inferIdent(expr, partly ? null : expr)
+        return this.inferDef(expr, this.inferIdent(expr, partly ? null : expr))
 
       case 'CallExpr':
         return this.inferCall(expr, layout)
@@ -8587,6 +8581,11 @@ class CheckContext {
         const source = this.reachInPlace(args[1].value, this.receiver(args[1].value))
         if (as === RECOVERY || source === RECOVERY) return RECOVERY
         const shown = typeToString(as)
+        // In a length above the type's declaration, its size is not known
+        if (unwrap(as).kind === 'forward_ref') {
+          this.error(args[0].value.span.start, `the size of ${shown} is not known here: declare it above the type that measures it`)
+          return RECOVERY
+        }
         if (!viewable(as) || !byteSize(as)) {
           this.error(args[0].value.span.start, `cannot view memory as ${shown}: only numbers, and structs, tuples and arrays of them, have a byte for every bit pattern`)
           return RECOVERY
@@ -9704,6 +9703,7 @@ class CheckContext {
         return true
       }
     }
+    if (scalar && expr.kind === 'IdentExpr' && !this.defTakes(expr, type, prefix, exact)) return true
     const targets = to.kind === 'param' ? classNumbers(to.class) ?? [] : [to]
     if ((exact || operation) && own?.kind === 'comptime_float' && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
       this.error(expr.span.start, `${prefix}cannot assign ${typeToString(own)} to ${typeToString(type)}: not exactly representable`)
@@ -16446,14 +16446,6 @@ function visitNodes(tree: unknown, visit: (node: object) => boolean): void {
   }
 }
 
-// Whether an expression names something, or has an array or a string in it
-function holdsNameOrLiteral(expr: AST.Expr): boolean {
-  return holdsNode(expr, (node) => {
-    const e = node as AST.Expr
-    return e.kind === 'IdentExpr' || e.kind === 'ArrayExpr' || e.kind === 'RepeatExpr' || (e.kind === 'LiteralExpr' && e.value.kind === 'string')
-  })
-}
-
 function holdsNode(expr: unknown, is: (node: { kind?: string }) => boolean): boolean {
   if (Array.isArray(expr)) return expr.some((e) => holdsNode(e, is))
   if (expr === null || typeof expr !== 'object' || expr instanceof Uint8Array) return false
@@ -16472,7 +16464,9 @@ function unknownNames(expr: unknown, found: AST.IdentExpr[] = [], skip?: (node: 
     // A member's name and a type's are no names of values.
     if (n.kind === 'SizeofExpr') return found
     // Nor is a builtin's, called (min(a, b)): only its arguments are looked at.
+    // The first argument of view(T, p) is a type.
     const call = n as Partial<AST.CallExpr>
+    if (n.kind === 'CallExpr' && call.callee?.kind === 'IdentExpr' && call.callee.name === 'view') return unknownNames(call.args?.slice(1), found, skip)
     if (n.kind === 'CallExpr' && call.callee?.kind === 'IdentExpr' && BUILTIN_NAMES.has(call.callee.name)) return unknownNames(call.args, found, skip)
     for (const [key, value] of Object.entries(n)) if (key !== 'span' && key !== 'member') unknownNames(value, found, skip)
   }

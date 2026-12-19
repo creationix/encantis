@@ -322,6 +322,29 @@ describe('a def is the value it has where it is declared', () => {
     expect(ran.length).toBe(1)
   })
 
+  test('a use is taken as the value written there would be', () => {
+    expect(watOfSource('def big = max(3.0e38:f32, 0.0) * 10.0\nfunc f() -> f32 => big')).toContain('(f32.const inf)')
+    expect(watOfSource('def nn = abs(0.0:f32 / 0.0:f32)\nfunc f() -> f32 => nn')).toContain('(f32.const nan)')
+    const inexact = (n: number) => [`cannot assign float(${n}) to f32: not exactly representable`]
+    expect(errs('def third = abs(1.0) / 3.0\nfunc f() -> f32 => third')).toEqual(inexact(1 / 3))
+    expect(errs('def t = max(0.1, 0.0)\nglobal g: f32 = t')).toEqual(inexact(0.1))
+    expect(errs('def t = min(0.1, 9.0) + 0.2\ndata d: *[1]f32 = [t]')).toEqual(inexact(0.1 + 0.2))
+    expect(errs('def q = abs(-7) / 2\nfunc f() -> u8 => q')).toEqual(errs('func f() -> u8 => abs(-7) / 2'))
+    expect(errs('def c = copysign(1.5, -2.0)\nfunc f() -> f32 => c')).toEqual(errs('func f() -> f32 => copysign(1.5, -2.0)'))
+    expect(watOfSource('def z = -max(0.0, 0.0)\nfunc f() -> f32 => z')).toContain('(f32.const -0)')
+  })
+
+  test('a chain of defs is checked once each', () => {
+    const chain = Array.from({ length: 60 }, (_, i) => `def d${i + 1} = d${i} - d${i} + 1`).join('\n')
+    expect(errs(`data a = "a"\ndef d0 = abs(1)\n${chain}\nfunc f() -> u8 => d60\nglobal g: f64 = d60 to f64`)).toEqual([])
+  })
+
+  test('a view in a length, and data below it sized by a def below that', () => {
+    expect(errs('type T = [view(u16, s).len]u8\ndata s: []u8 = "hello!"\nglobal g: *[3]u8 = 8 as *T')).toEqual([])
+    expect(errs('type T = [view(Pt, s).len]u8\ntype Pt = (x: u8, y: u8)\ndata s: []u8 = "hello!"')).toEqual(['the size of Pt is not known here: declare it above the type that measures it'])
+    expect(errs('type Row = [width]u8\ndata table: *[k]u8 = [1, 2, 3]\ndef width = table[1..].len\ndef k = 3\nglobal g: *[2]u8 = 8 as *Row')).toEqual([])
+  })
+
   test('defs that name each other have no value', () => {
     expect(errs('type T = [p]u8\ndef p = q\ndef q = p')[0]).toContain("unknown identifier 'q'")
   })
