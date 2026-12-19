@@ -1,8 +1,8 @@
 // A literal is the same literal wherever it is written: directly, at the end
 // of a branch, as a row, in a tuple or in a generic's argument (3.3). Random
 // literals are put in each of these places, which have to take or refuse them
-// alike, give them one type, and give back the values written (#554, #555,
-// #557).
+// alike, give them one type, and give back the values written, each rounded
+// once, to the type it has in the end (#554, #555, #557).
 //
 // More of them, from another seed: LITERAL_PROGRAMS=5000 LITERAL_SEED=9000
 import { describe, expect, test } from 'bun:test'
@@ -26,12 +26,28 @@ type Shape =
   | { kind: 'array'; of: Shape; length: number }
   | { kind: 'cell'; of: Shape }
   | { kind: 'rows'; count: number } // &[...], each of its own length
-type Literal = { text: string; leaves: { path: (v: string) => string; value: number }[] }
+// A number in one: where it is read, its exact value, and the float type it
+// has, or null for a literal that has met none. `column` is the same for the
+// numbers that meet, and `cell` says that a & lies between.
+type Leaf = { path: (v: string) => string; value: number | bigint; float: 'f32' | 'f64' | null; column: string; cell: boolean }
+type Literal = { text: string; leaves: Leaf[] }
+
+// The elements of one array take the type they agree on before anything else
+// does, so a float literal beside an f32 is rounded there. What is behind a &
+// is laid out once, for all that it meets, and stays exact until then.
+function settle(leaves: Leaf[], last = false): Leaf[] {
+  return leaves.map((leaf) => {
+    if (typeof leaf.value === 'bigint' || (leaf.cell && !last)) return leaf
+    const met = leaves.filter((other) => other.column === leaf.column).map((other) => other.float)
+    const float = met.includes('f64') ? 'f64' : met.includes('f32') ? 'f32' : last ? 'f64' : null
+    return { ...leaf, float, value: float === 'f32' ? Math.fround(leaf.value) : leaf.value }
+  })
+}
 
 const PARAMS = 'c: bool, x: u8, n: i64'
 const ARGS = { x: 9, n: -77 }
 
-function makers(random: () => number) {
+function makers(random: () => number, kinds = ['mixed', 'mixed', 'floats', 'edges']) {
   const pick = <T>(of: readonly T[]): T => of[Math.floor(random() * of.length)]
   const shape = (depth: number): Shape => {
     const kind = depth === 0 ? 'number' : pick(['number', 'tuple', 'tuple', 'array', 'cell', 'cell', 'rows'] as const)
@@ -43,16 +59,37 @@ function makers(random: () => number) {
       case 'rows': return { kind, count: pick([1, 2]) }
     }
   }
+  // Some programs are of floats, and some of the edges of an integer type
+  const kind = pick(kinds)
+  const edge = pick(['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64'])
+  const bits = BigInt(edge.slice(1))
+  const [least, most] = edge[0] === 'u' ? [0n, (1n << bits) - 1n] : [-(1n << (bits - 1n)), (1n << (bits - 1n)) - 1n]
   const number = (): Literal => {
     const r = random()
-    const [text, value] = r < 0.6 ? pick([['1', 1], ['7', 7], ['200', 200], ['0', 0]] as const)
-      : r < 0.8 ? pick([['3:i64', 3], ['5:u8', 5], ['6:i32', 6], ['4:i64', 4]] as const)
-      : r < 0.96 ? pick([['x', ARGS.x], ['n', ARGS.n], ['300', 300], ['-2', -2]] as const)
-      : pick([['1.5', 1.5], ['5000000000', 5000000000]] as const)
-    return { text, leaves: [{ path: (v) => v, value }] }
+    const one = (text: string, value: number | bigint, float: Leaf['float'] = null) => ({ text, leaves: [{ path: (v: string) => v, value, float, column: '', cell: false }] })
+    if (kind === 'floats') {
+      if (r < 0.65) {
+        const text = pick(['16777217.0', '0.1', '-0.1', '-16777217.0', '0.5', '3.0000001'])
+        return one(text, Number(text))
+      }
+      return r < 0.9 ? one(...pick([['0.0:f32', 0, 'f32'], ['0.5:f32', 0.5, 'f32'], ['0.1:f32', Math.fround(0.1), 'f32']] as const)) : one('0.25:f64', 0.25, 'f64')
+    }
+    if (kind === 'edges') {
+      if (r < 0.6) {
+        const value = pick([least, most, most - 1n, least + 1n, 1n])
+        return one(`${value}`, value)
+      }
+      if (r < 0.9) return one(`1:${edge}`, 1n)
+      return r < 0.95 ? one('2:i64', 2n) : one(`${most + 1n}`, most + 1n)
+    }
+    const [text, value] = r < 0.6 ? pick([['1', 1n], ['7', 7n], ['200', 200n], ['0', 0n]] as const)
+      : r < 0.8 ? pick([['3:i64', 3n], ['5:u8', 5n], ['6:i32', 6n], ['4:i64', 4n]] as const)
+      : r < 0.96 ? pick([['x', BigInt(ARGS.x)], ['n', BigInt(ARGS.n)], ['300', 300n], ['-2', -2n]] as const)
+      : pick([['1.5', 1.5], ['5000000000', 5000000000n]] as const)
+    return one(text, value)
   }
-  const inside = (parts: Literal[], at: (v: string, i: number) => string) =>
-    parts.flatMap((part, i) => part.leaves.map((leaf) => ({ ...leaf, path: (v: string) => leaf.path(at(v, i)) })))
+  const inside = (parts: Literal[], at: (v: string, i: number) => string, column: (i: number) => string, cell = false) =>
+    parts.flatMap((part, i) => part.leaves.map((leaf) => ({ ...leaf, path: (v: string) => leaf.path(at(v, i)), column: column(i) + leaf.column, cell: cell || leaf.cell })))
   const literal = (of: Shape): Literal => {
     const some = (length: number, make: () => Literal) => Array.from({ length }, make)
     const list = (parts: Literal[]) => `[${parts.map((p) => p.text).join(', ')}]`
@@ -61,25 +98,26 @@ function makers(random: () => number) {
       case 'tuple': {
         const parts = of.parts.map(literal)
         const names = of.names ? ['a: ', 'b: '] : ['', '']
-        return { text: `(${parts.map((p, i) => names[i] + p.text).join(', ')})`, leaves: inside(parts, (v, i) => `${v}.${of.names ? 'ab'[i] : i}`) }
+        return { text: `(${parts.map((p, i) => names[i] + p.text).join(', ')})`, leaves: inside(parts, (v, i) => `${v}.${of.names ? 'ab'[i] : i}`, (i) => `.${i}`) }
       }
       case 'array': {
         const parts = some(of.length, () => literal(of.of))
-        return { text: list(parts), leaves: inside(parts, (v, i) => `${v}[${i}]`) }
+        return { text: list(parts), leaves: settle(inside(parts, (v, i) => `${v}[${i}]`, () => '[]')) }
       }
       case 'cell': {
         // (a typed number in parentheses, (x:i64), would name a field)
         const value = literal(of.of)
         if (of.of.kind === 'number' && /^[a-z]/.test(value.text)) return literal(of)
-        if (of.of.kind === 'cell' || of.of.kind === 'number') return { text: `&${of.of.kind === 'cell' ? `(${value.text}, 0)` : `(${value.text})`}`, leaves: inside([value], (v) => `${v}.*${of.of.kind === 'cell' ? '.0' : ''}`) }
-        return { text: `&${value.text}`, leaves: inside([value], (v) => (of.of.kind === 'array' || of.of.kind === 'rows' ? v : `${v}.*`)) }
+        if (of.of.kind === 'cell' || of.of.kind === 'number') return { text: `&${of.of.kind === 'cell' ? `(${value.text}, 0)` : `(${value.text})`}`, leaves: inside([value], (v) => `${v}.*${of.of.kind === 'cell' ? '.0' : ''}`, () => '&', true) }
+        return { text: `&${value.text}`, leaves: inside([value], (v) => (of.of.kind === 'array' || of.of.kind === 'rows' ? v : `${v}.*`), () => '&', true) }
       }
       case 'rows': {
         const rows = some(of.count, () => {
           const parts = some(pick([1, 2, 3]), number)
-          return { text: `&${list(parts)}`, leaves: inside(parts, (v, i) => `(${v}[${i}] ?? 0)`) }
+          const none = kind === 'floats' ? '0.0' : '0'
+          return { text: `&${list(parts)}`, leaves: settle(inside(parts, (v, i) => `(${v}[${i}] ?? ${none})`, () => '&[]')).map((leaf) => ({ ...leaf, cell: true })) }
         })
-        return { text: list(rows), leaves: inside(rows, (v, i) => `${v}[${i}]`) }
+        return { text: list(rows), leaves: inside(rows, (v, i) => `${v}[${i}]`, () => '[]') }
       }
     }
   }
@@ -126,18 +164,24 @@ function errorsIn(before: string, functions: string[]): string[][] {
   return errors
 }
 
-async function seenBy(source: string): Promise<(name: string, c: boolean) => number[]> {
-  const seen: number[] = []
+async function seenBy(source: string): Promise<(name: string, c: boolean) => (number | bigint)[]> {
+  const seen: (number | bigint)[] = []
   const bytes = await wasmOfSource(source).catch((e) => { throw new Error(`${e.message}\n${source}`) })
-  const { instance } = await WebAssembly.instantiate(bytes as BufferSource, { host: { see: (v: number) => { seen.push(v) } } }) as unknown as WebAssembly.WebAssemblyInstantiatedSource
+  const { instance } = await WebAssembly.instantiate(bytes as BufferSource, { host: { see: (v: number) => { seen.push(v) }, seen: (v: bigint) => { seen.push(v) } } }) as unknown as WebAssembly.WebAssemblyInstantiatedSource
   return (name, c) => {
     seen.length = 0
     ;(instance.exports[name] as (...args: unknown[]) => void)(c ? 1 : 0, ARGS.x, BigInt(ARGS.n))
     return [...seen]
   }
 }
-const HOST = 'export memory\nimport "host" "see" func see(x: f64)\n'
-const reads = (of: Literal, v: string) => of.leaves.map((leaf) => `see(${leaf.path(v)} to f64)`).join('\n    ')
+const HOST = `export memory
+import "host" (
+  "see" func see(x: f64)
+  "seen" func seen(x: i64)
+)
+`
+const reads = (of: Literal, v: string) => of.leaves.map((leaf) =>
+  (typeof leaf.value === 'bigint' ? `seen(${leaf.path(v)} as i64)` : `see(${leaf.path(v)})`)).join('\n    ')
 
 describe('random literals', () => {
   test('meet alike wherever they are written', async () => {
@@ -168,15 +212,15 @@ describe('random literals', () => {
         continue
       }
       taken++
-      if (/f64|f32/.test(type)) continue
+      const met = settle([...a.leaves, ...b.leaves], true).map(({ value }) => (typeof value === 'bigint' ? BigInt.asIntN(64, value) : value))
       const source = `${HOST}${GENERICS}\n${found.map(({ place }, i) =>
         `export func f${i}(${PARAMS}) {\n  ${place.body}\n  if c {\n    ${reads(a, place.first)}\n  } else {\n    ${reads(b, place.second)}\n  }\n}`).join('\n')}`
       const run = await seenBy(source)
       for (const [i, { name }] of found.entries()) {
         for (const [c, value] of [[true, a], [false, b]] as const) {
           const got = run(`f${i}`, c)
-          const want = value.leaves.map((leaf) => leaf.value)
-          if (got.join() !== want.join()) throw new Error(`seed ${seed}: ${name} ${value.text} gives ${got}\n${source}`)
+          const want = c ? met.slice(0, a.leaves.length) : met.slice(a.leaves.length)
+          if (got.join() !== want.join()) throw new Error(`seed ${seed}: ${name} ${value.text} gives ${got}, not ${want}\n${source}`)
         }
       }
     }
@@ -201,21 +245,21 @@ describe('random literals', () => {
     let refused = 0
     const TYPES = ['u8', 'u16', 'u32', 'i32', 'i64']
     for (let seed = start; seed < start + programs; seed++) {
-      const { pick, number } = makers(rng(seed))
+      const { pick, number } = makers(rng(seed), ['mixed', 'edges'])
       const part = () => {
         for (;;) {
           const made = number()
-          if (!/\d\.\d/.test(made.text)) return { text: made.text, value: made.leaves[0].value }
+          const value = made.leaves[0].value
+          if (typeof value === 'bigint') return { text: made.text, value }
         }
       }
       const stored = pick([true, false])
       const [p, q] = [part(), part()]
-      const small = { text: '', value: 0 }
-      const [first, second] = stored ? [{ ...small, value: 11 }, { ...small, value: 12 }] : [p, q]
+      const want = stored ? [11n, 12n] : [p.value, q.value]
       const [t, u] = [pick(TYPES), pick(TYPES)]
       const before = `  let a: ${t} = 0\n  let b: ${u} = 0\n  let v: (${pick(TYPES)}, ${pick(TYPES)}) = (11, 12)`
       const value = stored ? 'v' : `(${p.text}, ${q.text})`
-      const module = (body: string, name: string) => `export func ${name}(${PARAMS}) {\n${before}\n  ${body}\n  see(a to f64)\n  see(b to f64)\n}`
+      const module = (body: string, name: string) => `export func ${name}(${PARAMS}) {\n${before}\n  ${body}\n  seen(a as i64)\n  seen(b as i64)\n}`
       const bodies = Object.values(PAIRS).map((at) => at(value))
       const said = errorsIn(HOST, bodies.map((body, i) => module(body, `f${i}`)))
       const found = Object.keys(PAIRS).map((name, i) => ({ name, body: bodies[i], errors: said[i] }))
@@ -234,7 +278,7 @@ describe('random literals', () => {
       for (const [i, { name }] of found.entries()) {
         for (const c of [true, false]) {
           const got = run(`f${i}`, c)
-          if (got.join() !== [first.value, second.value].join()) throw new Error(`seed ${seed}: ${name} gives ${got}\n${source}`)
+          if (got.join() !== want.join()) throw new Error(`seed ${seed}: ${name} gives ${got}\n${source}`)
         }
       }
     }

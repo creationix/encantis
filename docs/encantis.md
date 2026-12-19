@@ -5589,7 +5589,9 @@ A unary operator keeps its operand's base numeric type, and a shift or rotation 
 
 **3. A destination receives the computed value and can widen it within its kind** ([2.10](#implicit-widening)). A destination never changes how a concrete value is computed. A literal reaching it follows rule 1. The compiler follows the value through branch tails, parentheses, tuple fields and register-array indices to the elements and operator operands that produce it. A comparison's operands and a shift count have their own types. The compiler may emit a constant expression as one instruction. A single possible value does not make a read or call disappear or qualify an expression as a constant initializer. A tuple's other parts still run in order. A fixed `.len` still evaluates its receiver. An addressed literal takes its layout from the pointer, slice or optional it meets, even inside a composite or through a projection. With `p: *i64`, both `p == &1` and `&1 == p` lay out an `i64`. With `def n = 5`, `&n` is `&5`. Without one its contents take their default types.
 
-**A literal is the same literal wherever it is written**: directly, at the end of a branch, as an element or a field of another literal, or in a generic's argument. The compiler asks what a value may still become of the expressions that produce it, so the members of a set agree alike in each of these places, and an addressed literal that has agreed with the others of its set can still meet, with them, the type the whole set does. What is a value already, a variable or a call's result, keeps its type in all of them.
+**A literal is the same literal wherever it is written**: directly, at the end of a branch, as an element or a field of another literal, or in a generic's argument. The compiler asks what a value may still become of the expressions that produce it, so the members of a set agree alike in each of these places, and an addressed literal that has agreed with the others of its set can still meet, with them, the type the whole set does. It is laid out once, for the type it has in the end, from its values as they are written: a `0.1` in a cell that first met `f32` cells is not rounded where the whole set is of `f64`s. (The elements of one array literal agree before anything else: the `0.1` of `[0.1, 0.0:f32]` is an `f32`, wherever the array is given.) What is a value already, a variable or a call's result, keeps its type in all of them.
+
+The memory of an addressed literal is made by the literal, so a value stored in it widens as an element of an array does: with `x: u8`, `[&[x], &[3:i64]]` is a `[2]*[1]i64` that stores `x` as an `i64`, as `let t: *[1]i64 = &[x]` does. Memory that exists already is never widened: with `q: *[1]u8`, `[q, &[y]]` with a `y: i64` is an error, since `q` points to a `u8`.
 
 <!-- spec:begin compile -->
 
@@ -5615,6 +5617,33 @@ test "a literal agrees alike wherever it is written" {
   assert nested() == 6 && twice() == 2
   assert cell(true) == 1 && cell(false) == 3
 }
+```
+
+```ents
+func stored(x: u8) -> i64 {
+  let t = [&[x], &[3:i64]]                     // the literal's own memory: x is stored as an i64
+  return t[0][0] + t[1][0]
+}
+func exact(p: bool) -> f64 {
+  let t = if p { [&[16777217.0], &[0.0:f32]] } else { [&[0.1], &[0.0:f64]] }
+  return t[0][0]                               // no f32 holds 16777217.0, and the cells are f64s
+}
+
+test "a literal's memory is made for the type its set has" {
+  assert stored(200) == 203
+  assert exact(true) == 16777217.0 && exact(false) == 0.1
+}
+```
+
+```ents
+func existing(q: *[1]u8, y: i64) -> i64 {
+  let t = [q, &[y]]                            // q's memory is there already, and holds a u8
+  return t[0][0]
+}
+```
+
+```errors
+cannot assign i64 to u8
 ```
 
 <!-- spec:end -->
@@ -8424,7 +8453,7 @@ A comparison gives a `bool`. What it compares:
 
 - **Numbers** agree as for [arithmetic](#41-arithmetic-operators). An `i32` and a `u32` need a cast. Two literal operands take their common default.
 - **Bools**, with `==` and `!=` only (`'<' cannot be applied to bool: cast it to an integer first`).
-- **Pointers**, by identity, with a pointer of the same type alone: `==` and `!=` for every pointer, and all six, as unsigned addresses, for two many-pointers (`[*]T`). A mutable pointer compares with a read-only one of its type, as it converts to one, and a plain one with an optional one of its type (`?*[2]u8` with `*[2]u8`, not with `[*]u8`). A pointer is no slice: `p == s` for a `*[2]u8` and a `[]u8` is `'==' cannot be applied to *[2]u8 and []u8: a pointer is no slice: compare p[..] == s`. Anything else compares addresses as numbers, through `as u32`: `p == 8` is `'==' cannot be applied to *u8 and int(8): a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n`, `p < q` for two `*[4]u8`s is `'<' cannot be applied to *[4]u8 and *[4]u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)`, and a `*u8` and a `*u16` are `'==' cannot be applied to *u8 and *u16: pointers of two types compare as numbers, (p as u32) == (q as u32)`. Whether two equal literals share an address is unspecified, so `==` on their addresses is too. An addressed literal takes the type of its contents from the pointer or slice it is compared with, and is a pointer of its own kind and length, as it is in a `let`: with `p: [*]i64`, `&[1, 2]` in `p < &[1, 2]` is a `*[2]i64`, which is no `[*]i64`.
+- **Pointers**, by identity, with a pointer of the same type alone: `==` and `!=` for every pointer, and all six, as unsigned addresses, for two many-pointers (`[*]T`). A mutable pointer compares with a read-only one of its type, as it converts to one, and a plain one with an optional one of its type (`?*[2]u8` with `*[2]u8`, not with `[*]u8`). A pointer is no slice: `p == s` for a `*[2]u8` and a `[]u8` is `'==' cannot be applied to *[2]u8 and []u8: a pointer is no slice: compare p[..] == s`. Anything else compares addresses as numbers, through `as u32`: `p == 8` is `'==' cannot be applied to *u8 and int(8): a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n`, `p < q` for two `*[4]u8`s is `'<' cannot be applied to *[4]u8 and *[4]u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)`, and a `*u8` and a `*u16` are `'==' cannot be applied to *u8 and *u16: pointers of two types compare as numbers, (p as u32) == (q as u32)`. Whether two equal literals share an address is unspecified, so `==` on their addresses is too. An addressed literal compared with a pointer to one value or to an array of a known length is laid out as a `let` of that type would be: `&["ab"]` beside a `*[2]u8` is one. Beside a slice or any other pointer its elements agree with the ones there, and it stays the kind of pointer it is in a `let` with no type: with `p: [*]i64`, `&[1, 2]` in `p < &[1, 2]` is a `*[2]i64`, which is no `[*]i64`.
 - **Slices**, by identity, with `==` and `!=` only: two slices of one type are equal where they have the same address and the same length, whatever their elements hold (`'<' cannot be applied to []u8 and []u8: a slice compares with == and != only`). So two empty slices are equal only at the same address: with `s` the empty `(0, 0)`, `(s[..0] ?? "x") == s` is false, as that range starts at 8 ([4.8](#48-slicerange-syntax)). Comparing contents is a loop, or a library function.
 - **Optionals** (`?*T`, `?[]T`), with `==` and `!=` only: with `none`, which asks whether it is none, and with another of the same type ([Optional Types](#optional-types)).
 
@@ -8475,6 +8504,8 @@ func mixed(p: *u8, q: *u16) -> bool => p == q
 func same_cell(p: *mut u8, q: *u8) -> bool => p == q        // a mutable one compares with a read-only one
 func at_8(p: *u8) -> bool => p as u32 == 8
 func literal(p: *[2]i64) -> bool => p == &[1, 2]
+func text(p: *[2]u8, q: *[2]u16) -> bool => p == &["ab"] && q == &"abcd"
+func row(s: []i64) -> bool => s == [&[1], &[2, 3]][0]        // a row that is a slice
 func many(p: [*]i64) -> bool => p < &[1, 2]
 func part(s: []i64) -> bool => s == &[1, 2]
 ```
