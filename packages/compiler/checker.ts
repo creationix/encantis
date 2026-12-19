@@ -7159,13 +7159,7 @@ class CheckContext {
       const held = u.kind === 'tuple' || u.kind === 'primitive' || u.kind === 'pointer' || u.kind === 'slice' || u.kind === 'param'
       return held ? pointer(type, mutable) : null
     }
-    const sizes: number[] = []
-    let element: ResolvedType = type
-    for (let a = unwrap(element); a.kind === 'array' && isValueArray(a); a = unwrap(element)) {
-      sizes.push(a.sizes?.[0] as number)
-      element = a.element
-    }
-    return sizes.length === 0 ? null : pointer(array(element, sizes), mutable)
+    return isValueArray(u) ? pointer(type, mutable) : null
   }
 
   // Reaches a fixed array that lies in memory through its address, from
