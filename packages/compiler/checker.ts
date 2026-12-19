@@ -3594,23 +3594,24 @@ class CheckContext {
     ptrType: ResolvedType
   } | null {
     // Handle annotation on RHS: [0;12]:*[12]u32 or [1,2,3]:[]u8. A name for
-    // a pointer, a slice or an array is the type it names (2.11).
+    // a pointer, a slice or an array is the type it names (2.11). Where a
+    // type is declared as well, the name is of that one.
     if (expr.kind === 'AnnotationExpr') {
       const innerExpr = ungrouped(expr.expr)
       const annotated = unwrap(inferredType)
       if (this.isDataLiteralExpr(innerExpr)) {
         if (annotated.kind === 'pointer' && unwrap(annotated.pointee).kind === 'array') {
-          return { expr: innerExpr, indexedType: unwrap(annotated.pointee) as ArrayRT, ptrType: inferredType }
+          return { expr: innerExpr, indexedType: unwrap(annotated.pointee) as ArrayRT, ptrType: declaredType ?? inferredType }
         }
         if (annotated.kind === 'slice') {
           const litSize = this.getLiteralSize(innerExpr)
           if (typeof litSize === 'number') {
             const arrType = array(annotated.element, [litSize])
-            return { expr: innerExpr, indexedType: arrType, ptrType: pointer(arrType) }
+            return { expr: innerExpr, indexedType: arrType, ptrType: declaredType ?? pointer(arrType) }
           }
         }
         if (annotated.kind === 'array') {
-          return { expr: innerExpr, indexedType: annotated, ptrType: pointer(annotated) }
+          return { expr: innerExpr, indexedType: annotated, ptrType: declaredType ?? pointer(annotated) }
         }
       }
     }
