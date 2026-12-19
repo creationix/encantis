@@ -55,7 +55,8 @@ Commands:
   lsp                                  Run the language server on stdin and stdout
 
 Options:
-  -o <file>       Output file (default: stdout)
+  -o <file>       Output file (default: stdout; for a.ents, wasm writes a.wasm and lib
+                  the directory a-lib, both next to the source)
   -O, --optimize  Optimize with binaryen (-Oz); if it can't, warn and write unoptimized
   --release       Optimize for size, harder than -O; if it can't, exit 1, write nothing
   --strict-opt    With -O: if it can't optimize, exit 1 and write nothing

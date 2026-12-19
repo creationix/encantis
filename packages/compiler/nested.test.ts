@@ -246,8 +246,7 @@ export func f(n: u32) -> u32 {
         "'v' is already declared: a nested function cannot reuse the name of a variable in scope (first declared at 11:19)",
         "'helper' is already declared: a nested function cannot reuse the name of a function of the module (first declared at 2:6)",
         // The nested function refused the name leaves it with the module's
-        // function: the let is told what it is told without it
-        "'helper' is already declared in this scope (first declared at 2:6)",
+        // function, which the let may hide
       ])
     })
 
@@ -2673,7 +2672,6 @@ export func k(x: u32) -> u32 {
   return 0
 }`)).toEqual([
       "'tf' is already declared: a nested function cannot reuse the name of a function of the module (first declared at 1:6)",
-      "'tf' is already declared in this scope (first declared at 1:6)",
       "'gl' is already declared: a nested function cannot reuse the name of a global (first declared at 2:8)",
       "'gl' is already declared: a loop variable cannot reuse the name of a global (first declared at 2:8)",
       "'gl' is already declared in this scope (first declared at 2:8)",
@@ -3180,7 +3178,6 @@ test "v" {
   assert true
 }`)).toEqual([
       `'f' is already declared: an import in a test cannot reuse the name of an import (first declared at 3:26)`,
-      `'f' is already declared in this scope (first declared at 3:26)`,
       `'f' is already declared: an import in a test cannot reuse the name of an import (first declared at 9:26)`,
       `'f' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 9:26)`,
     ])
@@ -3391,9 +3388,7 @@ export func m2() -> u32 {
   return f
 }`)).toEqual([
       `'g' is already declared: an import in a test cannot reuse the name of an import (first declared at 4:27)`,
-      `'g' is already declared in this scope (first declared at 4:27)`,
-      `'f' is already declared in this scope (first declared at 1:6)`,
-      `'f' is already declared in this scope (first declared at 1:6)`,
+      `'f' is already declared in this scope (first declared at 13:7)`,
     ])
   })
 

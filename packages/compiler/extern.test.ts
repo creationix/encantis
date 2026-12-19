@@ -537,3 +537,16 @@ export func f() -> u32 => a[1]`)).toEqual([])
   expect(errorsOf(`data q: *[1]u32 = "ABCD":*[4]u8
 export func f() -> u32 => q.len`)).toEqual(['cannot assign *[4]u8 to *[1]u32'])
 })
+
+// #466: the name took the type written on the value
+test('a data is of the type declared, whatever type is written on its value', () => {
+  const first = 'func first(p: *[1]u8) -> u8 => p[0]\nexport func f() -> u8 => first(a)'
+  for (const value of ['[7]', '[7]:*[1]u8', '[7]:[1]u8', '[7]:[]u8']) {
+    expect(errorsOf(`data a: []u8 = ${value}\n${first}`)).toEqual([expect.stringContaining('cannot assign []u8 to *[1]u8')])
+    expect(errorsOf(`data a: []u8 = ${value}\nexport func f() -> u32 => a.len`)).toEqual([])
+  }
+  expect(errorsOf(`data a = [7]:*[1]u8\n${first}`)).toEqual([])
+  // The type written on the value still holds the value
+  expect(errorsOf('data a: []u32 = [1, 9]:[]u32#4')).toEqual([expect.stringContaining('cannot assign int(9) to u32#4')])
+  expect(errorsOf('data a: []u32 = [1, 2]:[]u32#4\nexport func f() -> u32#4 => a.ptr[0]')).toEqual([expect.stringContaining('cannot assign u32 to u32#4')])
+})
