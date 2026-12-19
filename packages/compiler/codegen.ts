@@ -4857,7 +4857,7 @@ function steadyRead(stmt: AST.ForStmt, wat: string, ctx: CodegenContext): boolea
   // for n in n: the loop variable takes the local the count is read from.
   if (stmt.binding.value === root.name || stmt.binding.index === root.name) return false
   if (/^\(local\.get \$[\w-]+\)$/.test(wat)) return true
-  return /^\(global\.get \$[\w-]+\)$/.test(wat) && !makesCall(body)
+  return /^\(global\.get \$[\w$-]+\)$/.test(wat) && !makesCall(body)
 }
 
 // Whether a call in some code assigns the variable `name` back: a call of a

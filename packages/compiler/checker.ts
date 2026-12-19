@@ -285,6 +285,19 @@ let probeMarks: (() => void)[] | null = null
 // Whether the look being made is the declaration check of a generic with a
 // value parameter (checkGenericBody)
 let sampledLook = false
+
+// The look at a generic's body being made (probe): whether there is one, the
+// size it gives a type parameter, whether that size was used, and whether a
+// number it gave made a type illegal. The generics and generic types of other
+// modules the body uses are resolved in those modules, so this is the look's
+// and not a module's (#671).
+const sampling = { on: false, size: 1n, used: false, illegal: false }
+
+// An error of the look a declaration check makes, and the module it is in:
+// that of a generic the body uses, for one in its signature (#671)
+type LookError = { in: CheckContext; error: TypeError }
+let lookErrors: LookError[] | null = null
+
 function probeMade(undo: () => void): void {
   probeMarks?.push(undo)
 }
@@ -4561,10 +4574,10 @@ class CheckContext {
       }
       // In the declaration check, a type parameter's size is a sample
       // number, as a value parameter is (checkGenericBody)
-      if ((this.currentInstance?.probe || this.probingParams) && holdsParam(resolvedType)) {
-        this.sampledSize = true
-        const sampled = byteSize(withParamsAs(resolvedType, sampleType(this.probeSample)))
-        return { kind: 'int', value: sampled === null ? this.probeSample : BigInt(sampled) }
+      if (holdsParam(resolvedType)) {
+        sampling.used = true
+        const sampled = byteSize(withParamsAs(resolvedType, () => sampleType(sampling.size)))
+        return { kind: 'int', value: sampled === null ? sampling.size : BigInt(sampled) }
       }
     }
 
@@ -6086,9 +6099,8 @@ class CheckContext {
 
   // A type a number makes illegal. A sample that does is none the body is for
   // (checkGenericBody).
-  private illegalType = false
   private illegal(): typeof RECOVERY {
-    this.illegalType = true
+    sampling.illegal = true
     return RECOVERY
   }
 
@@ -11954,7 +11966,7 @@ class CheckContext {
       const value = inCopy ?? this.evalComptimeArg(name, p, a.funcArg, a.place.replace(/ of '.*'$/, ''), owner)
       if (value?.kind !== 'func') return null
       // (in a look at a generic's body, its function parameter stands for one)
-      if (value.shown && !this.currentInstance?.probe) {
+      if (value.shown && !sampling.on) {
         this.error(a.funcArg.span.start, `${a.place} must be a function declared at module level: a generic type is given no nested function or function of a test`)
         return null
       }
@@ -13317,6 +13329,16 @@ class CheckContext {
   }
 
   private probe(of: AST.FuncDecl, index: number, value = 1n): void {
+    const outer = sampling.on
+    sampling.on = true
+    try {
+      this.probeBody(of, index, value)
+    } finally {
+      sampling.on = outer
+    }
+  }
+
+  private probeBody(of: AST.FuncDecl, index: number, value: bigint): void {
     const comptimeParams = genericParams(of).filter((p) => p.comptime)
     const params = new Map(comptimeParams.filter(isTypeParam).map((p) => [p.ident as string, paramType(p, of)]))
     const typeParams = new Map<string, Symbol>([...params].map(([name, type]) => [name, { kind: 'type', type, unique: false }]))
@@ -13328,7 +13350,6 @@ class CheckContext {
     const outer = this.currentScope
     this.currentScope = { parent: this.moduleScope, symbols: typeParams }
     let held: ComptimeValue[]
-    this.probingParams = true
     try {
       for (const [j, p] of valueParams.entries()) {
         // (a number of the parameter's own type: 300 is no u8)
@@ -13349,7 +13370,6 @@ class CheckContext {
       })
     } finally {
       this.currentScope = outer
-      this.probingParams = false
     }
     const decl = bindTypes(of, comptimeParams, held, index * INSTANCE_STRIDE)
     decl.ident = `${of.ident}<>`
@@ -13483,56 +13503,59 @@ class CheckContext {
   private checkGenericBody(of: AST.FuncDecl): void {
     if (of.span.end >= INSTANCE_STRIDE) return
     const numbered = genericParams(of).some((p) => p.comptime && isValueParam(p)) || sizesSampled(of)
-    const errorsOf = (value: bigint, grant: boolean): TypeError[] => {
+    const errorsOf = (value: bigint, grant: boolean): LookError[] => {
       this.probed.add(of)
       const index = MAX_INSTANCES - this.probed.size - this.bodyChecks++
       if (index <= this.instances.length + 1) return []
-      const from = this.errors.length
-      this.bodyCheckFrom = from
-      this.probeSample = value
-      let found: TypeError[] = []
-      const outer = { sampledLook, level: granted.level, numbersIn: this.numbersIn }
+      this.bodyCheckFrom = this.errors.length
+      sampling.size = value
+      let found: LookError[] = []
+      const outer = { sampledLook, lookErrors, level: granted.level, numbersIn: this.numbersIn }
+      const made: LookError[] = []
+      lookErrors = made
       sampledLook = numbered || grant
       granted.level = grant ? 2 : 0
       try {
         this.withoutNames(() => {
           this.probe(of, index, value)
-          found = this.errors.slice(from)
+          // (without what a look inside it took back)
+          found = made.filter((e) => e.in.errors.includes(e.error))
         })
       } finally {
         sampledLook = outer.sampledLook
+        lookErrors = outer.lookErrors
         granted.level = outer.level
         this.numbersIn = outer.numbersIn
       }
       this.probed.delete(of)
       return found
     }
-    this.sampledSize = false
+    sampling.used = false
     let errors = errorsOf(GRANTED[0], numbered)
     // (the body of a generic type it applies may take the size of a type)
-    if (!numbered && this.sampledSize && errors.length > 0) errors = errorsOf(GRANTED[0], true)
-    if ((numbered || this.sampledSize) && errors.length > 0) {
+    if (!numbered && sampling.used && errors.length > 0) errors = errorsOf(GRANTED[0], true)
+    if ((numbered || sampling.used) && errors.length > 0) {
       const numbers = [
         ...genericParams(of).filter((p) => p.comptime && isValueParam(p)).map((p) => p.ident as string),
-        ...(this.sampledSize ? genericParams(of).filter((p) => p.comptime && isTypeParam(p)).map((p) => `sizeof(${p.ident})`) : []),
+        ...(sampling.used ? genericParams(of).filter((p) => p.comptime && isTypeParam(p)).map((p) => `sizeof(${p.ident})`) : []),
       ]
       const other = errorsOf(GRANTED[1], true)
       const looks = [other]
       for (const value of granted.alone ? [] : SAMPLES) {
-        this.illegalType = false
+        sampling.illegal = false
         const look = errorsOf(value, false)
-        if (!this.illegalType) looks.push(look)
+        if (!sampling.illegal) looks.push(look)
         if (look.length === 0) break
       }
-      errors = errors.flatMap((e) => {
-        const [shown, ...rest] = looks.map((look) => look.find((f) => f.offset === e.offset && withoutNumbers(f.message) === withoutNumbers(e.message)))
-        if (granted.alone) return [{ ...e, message: numbersOfOne(e.message, shown?.message ?? e.message, numbers) }]
-        return shown && rest.every(Boolean) ? [{ ...e, message: numbersOfOne(e.message, shown.message, numbers) }] : []
+      errors = errors.flatMap(({ in: at, error: e }) => {
+        const [shown, ...rest] = looks.map((look) => look.find((f) => f.in === at && f.error.offset === e.offset && withoutNumbers(f.error.message) === withoutNumbers(e.message))?.error)
+        if (!granted.alone && !(shown && rest.every(Boolean))) return []
+        return [{ in: at, error: { ...e, message: numbersOfOne(e.message, shown?.message ?? e.message, numbers) } }]
       })
     }
     if (errors.length === 0) return
     this.refusedBodies.add(of)
-    for (const error of errors) this.error(error.offset, error.message, error.notes)
+    for (const { in: at, error } of errors) at.error(error.offset, error.message, error.notes)
   }
 
   // What the numbers reach in the body being looked at with them granted
@@ -13559,7 +13582,7 @@ class CheckContext {
   // none, as it is all of the type or nothing, it is granted one: some other
   // number gives it. So a plain type is plain for every number (x - n).
   private rangeBound(most: bigint, width: bigint | null, reached = granted.level === 2): bigint {
-    return granted.level > 0 && reached && (most < 1n || (width !== null && most >= width)) ? this.probeSample + 1n : most
+    return granted.level > 0 && reached && (most < 1n || (width !== null && most >= width)) ? sampling.size + 1n : most
   }
 
   // Asks of an expression's value what is granted to it
@@ -13586,13 +13609,6 @@ class CheckContext {
 
   // Where the errors of the declaration check being made start
   private bodyCheckFrom = 0
-
-  // The sample number the declaration check gives the size of a type
-  // parameter, and whether that size was used
-  private probeSample = 1n
-  // Whether the declaration check resolves its function parameters' types
-  private probingParams = false
-  private sampledSize = false
 
   // How many declaration checks were made, each at offsets of its own
   private bodyChecks = 0
@@ -14622,9 +14638,11 @@ class CheckContext {
         if (at >= 0) this.errors.splice(at, 1)
       }
       marked(undo)
-      // (a declaration check that gives value parameters samples keeps no
-      // error of another module either: its numbers are no program's)
-      if (sampledLook) probeMade(undo)
+      // (a declaration check says which of them it keeps, in any module)
+      if (lookErrors) {
+        lookErrors.push({ in: this, error })
+        probeMade(undo)
+      }
     }
     const inst = offset >= INSTANCE_STRIDE ? this.instances[Math.floor(offset / INSTANCE_STRIDE) - 1] : undefined
     if (inst) this.errorsIn.set(error, { inst, message })
@@ -14895,10 +14913,10 @@ function sampleType(sample: bigint): ResolvedType {
 
 // A type with each type parameter in it replaced, where it holds one by
 // value or in an array (null for anything else)
-function withParamsAs(type: ResolvedType, by: ResolvedType, depth = 0): ResolvedType {
+function withParamsAs(type: ResolvedType, by: (param: ParamRT) => ResolvedType, depth = 0): ResolvedType {
   if (depth > 32) return type
   const t = unwrap(type)
-  if (t.kind === 'param') return by
+  if (t.kind === 'param') return by(t)
   if (t.kind === 'array') return { ...t, element: withParamsAs(t.element, by, depth + 1) }
   if (t.kind === 'tuple') return { ...t, fields: t.fields.map((f) => ({ ...f, type: withParamsAs(f.type, by, depth + 1) })) }
   return type
