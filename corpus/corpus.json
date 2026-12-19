@@ -63,8 +63,8 @@
           "source": "encantis/src/core.ents",
           "output": "encantis/dist/core.wasm",
           "baseline": {
-            "previous": 80334,
-            "current": 79100
+            "previous": 79918,
+            "current": 78660
           }
         }
       ],
