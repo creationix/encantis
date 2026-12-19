@@ -287,6 +287,11 @@ func f(comptime n: u32, x: *u8#n) -> u32 => g(x) as u32`],
     ['rows mutable', 9, `func f(comptime n: u32, p: *mut [7]u8, q: *mut [n]u8) -> []mut u8 { let a = [p, q]\nlet r: [2][]mut u8 = a\nreturn r[0] }`],
     ['rows to a generic', 9, `func g(comptime T: type, r: [2][]T) -> u32 => r[0].len\nfunc f(comptime n: u32, p: *[7]u8, q: *[n]u8) -> u32 { let a = [p, q]\nreturn g(a) }`],
     ['rows given by their type', 9, `func id(comptime T: type, a: T) -> T => a\nfunc f(comptime n: u32, p: *[7]u8, q: *[n]u8) -> u32 { let r: [2][]u8 = id([p, q])\nreturn r[0].len }`],
+    ['a u8 as a u32 under 256', 256, `func f(comptime n: u32, x: u8) -> u32#n => x`],
+    ['a range of as many bytes as memory holds', 0, `func f(comptime n: u32, p: *mut [9]u64, q: [*]u64) { p[0..0] = q[0..(n) * 1000000000] }`],
+    ['function types of not too many parts', 1, `func f(comptime n: u32, p: *[4]u8) -> u32 { let q = p as *(a: ([n * 900]u32) -> u32, b: ([n * 900]u32) -> u32, c: ([n * 900]u32) -> u32, d: ([n * 900]u32) -> u32, e: ([n * 900]u32) -> u32, f: ([n * 900]u32) -> u32, g: ([n * 900]u32) -> u32, h: ([n * 900]u32) -> u32, i: ([n * 900]u32) -> u32, j: ([n * 900]u32) -> u32)\nreturn 0 }`],
+    ['a variable of not too many parts', 1, `func f(comptime n: u32) -> u32 { let a: [n * 9000]u8 = [1; n * 9000]\nreturn a[0] as u32 }`],
+    ['a value written with not too many parts', 1, `func f(comptime n: u32) -> u32 { let a = [1:u8; n * 9000]\nreturn a[0] as u32 }`],
     ['a cast from a range', 5001, `func f(comptime n: u32, x: u64#n) -> u32 => x as u32`],
   ]
   for (const [name, n, source] of right) {
