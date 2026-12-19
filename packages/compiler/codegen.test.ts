@@ -2638,7 +2638,7 @@ describe('structs in memory', () => {
       }
     `
     const wat = modWat(code)
-    expect(wat).toContain('(i32.store (local.tee $__tmp_0 (i32.add (local.get $m) (i32.mul (i32.load (i32.add (local.get $m) (i32.mul (i32.const 0) (i32.const 8)))) (i32.const 8)))) (i32.const 8))\n    (i32.store offset=4 (local.get $__tmp_0) (i32.const 9))')
+    expect(wat).toContain('(i32.store (local.tee $__tmp_0 (i32.add (local.get $m) (i32.mul (i32.load (local.get $m)) (i32.const 8)))) (i32.const 8))\n    (i32.store offset=4 (local.get $__tmp_0) (i32.const 9))')
     const { slot, limb } = await run(code)
     expect(slot()).toBe(9)
     expect(limb()).toBe(33n)
@@ -2878,7 +2878,7 @@ describe('struct values in registers and on the stack', () => {
       func second() -> i32 => pair().ptr[1]
     `)
     expect(wat).toMatch(/\(block \(result i32\) \(call \$pair\) \(local\.set \$__len_\d+\) \(drop\) \(local\.get \$__len_\d+\)\)/)
-    expect(wat).toContain('(i32.load (i32.add (block (result i32) (call $pair) (drop)) (i32.mul (i32.const 1) (i32.const 4))))')
+    expect(wat).toContain('(i32.load (i32.add (block (result i32) (call $pair) (drop)) (i32.const 4)))')
   })
 
   test('a field of a field is assigned in its own register', () => {
@@ -4302,7 +4302,7 @@ describe('members named like a primitive type', () => {
       func u32s(n: u32) -> u32 => n * 4
       export func f(n: u32, p: *u32) -> u32 => n.u32s() + p.u32[0]
     `)
-    expect(wat).toContain('(i32.add (call $u32s (local.get $n)) (i32.load (i32.add (local.get $p) ')
+    expect(wat).toContain('(i32.add (call $u32s (local.get $n)) (i32.load (local.get $p)))')
   })
 
   test('a field whose name is one and a hyphen is read and written as any field', () => {
@@ -4318,7 +4318,7 @@ describe('members named like a primitive type', () => {
     expect(wat).toContain('(i32.add (i32.load (local.get $s)) (local.get $v_u32_count))')
     expect(wat).toContain('(call $u32_twice (local.get $v_u32_count))')
     // p.u32[0] - 1, with spaces, is the subtraction.
-    expect(wat).toMatch(/\(i32\.sub \(i32\.add .*\(i32\.load \(i32\.add \(local\.get \$p\) .*\(i32\.const 1\)\)$/m)
+    expect(wat).toMatch(/\(i32\.sub \(i32\.add .*\(i32\.load \(local\.get \$p\)\)\) \(i32\.const 1\)\)$/m)
   })
 })
 
@@ -5899,6 +5899,35 @@ test "t" {
 `)).toEqual({ ran: ['t'], failed: [] })
     const wat = watOfSource('data cells = [7:u32, 8]\nexport func f(i: u32) -> u32 => if let _ = cells[i] { 1 } else { 0 }')
     expect(wat).not.toContain('load')
+  })
+
+  // #631: a constant index was a multiplication of two constants
+  test('a constant index is a constant number of bytes on', async () => {
+    const source = `
+data words = [10:u32, 20, 30]
+type P = (x: f32, y: f32, z: f32)
+export func many(p: [*]u32) -> u32 => p[3]
+export func one(p: *[8]u32) -> u32 => p[0]
+export func field(p: [*]P) -> f32 => p[2].y
+export func row(p: [*][3]i32) -> *[3]i32 => &p[1]
+export func store(p: *mut [8]u16) { p[5] = 1 }
+export func either(p: []u32) -> u32 => p[3] ?? 0
+export func third() -> u32 => words[2]
+func far() -> [*]u32 => (0xFFFFFFFC:u32) as [*]u32
+export func wraps() -> u32 => far()[3]
+export func back(p: [*]u8) -> u8 => p[0xFFFFFFFF:u32]
+`
+    const wat = watOfSource(source)
+    expect(wat).not.toMatch(/i32\.mul \(i32\.const/)
+    expect(wat).toContain('(i32.load (i32.add (local.get $p) (i32.const 12)))')
+    expect(wat).toContain('(i32.load (local.get $p))')
+    expect(wat).toContain('(f32.load offset=4 (i32.add (local.get $p) (i32.const 24)))')
+    expect(wat).toContain('(i32.store16 (i32.add (local.get $p) (i32.const 10)) (i32.const 1))')
+    expect(wat).toContain('(i32.load (i32.const 16))')
+    // The address wraps at 32 bits, where a load's offset= would trap
+    const { instance } = await WebAssembly.instantiate(await wasmOfSource(source))
+    const f = instance.exports as Record<string, (...args: number[]) => number>
+    expect([f.third(), f.wraps(), f.back(17)]).toEqual([30, 10, 30])
   })
 
   // #665: a proven index's element was loaded and dropped

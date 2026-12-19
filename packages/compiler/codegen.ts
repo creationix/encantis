@@ -1676,9 +1676,14 @@ function elementsToBytes(count: string, type: ResolvedType): string {
   const size = element ? byteSize(element) : null
   if (size === null) throw new Error(`a many-pointer of elements of no known size is moved: ${RT.typeToString(type)}`)
   if (size === 1) return count
-  const constant = /^\(i32\.const (-?\d+)\)$/.exec(count)
-  if (constant) return `(i32.const ${Math.imul(Number(constant[1]), size)})`
+  const constant = i32Constant(count)
+  if (constant !== null) return `(i32.const ${Math.imul(constant, size)})`
   return `(i32.mul ${count} (i32.const ${size}))`
+}
+
+function i32Constant(wat: string): number | null {
+  const constant = /^\(i32\.const (-?\d+)\)$/.exec(wat)
+  return constant && Number(constant[1]) | 0
 }
 
 // A shift or rotate count can be any integer type; wasm wants it in the
@@ -2761,7 +2766,7 @@ function elementAddress(expr: AST.IndexExpr, ctx: CodegenContext): string {
   const index = exprToWat(expr.index, ctx)
   // For slice objects, extract just the pointer (first component)
   if (objType?.kind === 'slice') base = slicePointer(base)
-  return indexOffset(expr.object, base, index, ctx).offset
+  return indexedAddress(expr.object, base, index, ctx)
 }
 
 // Where an expression's value lies in memory, when it names a place there: an
@@ -3019,6 +3024,19 @@ function indexOffset(object: AST.Expr, base: string, index: string, ctx: Codegen
   return { offset, elemSize }
 }
 
+// The address of the element at `index`. A constant index is a constant
+// number of bytes on, and an add of them, not the `offset=` of the load: the
+// address wraps at 32 bits, where a load at an offset past them traps.
+function indexedAddress(object: AST.Expr, base: string, index: string, ctx: CodegenContext): string {
+  const { offset, elemSize } = indexOffset(object, base, index, ctx)
+  const at = i32Constant(index)
+  if (at === null) return offset
+  const bytes = Math.imul(at, elemSize)
+  const start = i32Constant(base)
+  if (start !== null) return `(i32.const ${(start + bytes) >>> 0})`
+  return bytes === 0 ? base : `(i32.add ${base} (i32.const ${bytes}))`
+}
+
 function indexToWat(expr: AST.IndexExpr, ctx: CodegenContext): string {
   // Value array [N]T: index with comptime constant → local.get
   const regs = registersOf(expr, ctx)
@@ -3075,7 +3093,7 @@ function checkedIndexToWat(expr: AST.IndexExpr, type: ResolvedType, ctx: Codegen
   }
   const index = keep(exprToWat(expr.index, ctx))
   const results = typeToWasm(type).join(' ')
-  const { offset } = indexOffset(expr.object, base, index, ctx)
+  const offset = indexedAddress(expr.object, base, index, ctx)
   // The element as it lies there, made the optional the index reads
   const pointee = u.kind === 'pointer' ? unwrap(u.pointee) : null
   const element = u.kind === 'slice' ? u.element : pointee?.kind === 'array' ? pointee.element : type
@@ -3464,7 +3482,7 @@ function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Co
     len = `(i32.const ${(unwrap(u.pointee) as RT.ArrayRT).sizes?.[0]})`
   } else if (u.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && (unwrap(u.pointee) as RT.ArrayRT).sizes === null) {
     // A many-pointer's element: its address, unchecked.
-    return indexOffset(target.object, base, exprToWat(target.index, ctx), ctx).offset
+    return indexedAddress(target.object, base, exprToWat(target.index, ctx), ctx)
   } else {
     return null
   }
@@ -3472,7 +3490,7 @@ function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Co
   if (!resultType.optional) {
     // The length isn't used, but still runs if it could trap or has effects.
     if (u.kind === 'slice' && !isDroppable(len)) base = `(block (result i32) ${base} ${len} (drop))`
-    return first(indexOffset(target.object, base, exprToWat(target.index, ctx), ctx).offset)
+    return first(indexedAddress(target.object, base, exprToWat(target.index, ctx), ctx))
   }
   const uid = scratchId(expr.span.start)
   const idx = `$__addr_idx_${uid}`
@@ -3615,10 +3633,10 @@ function coalesceIndexToWat(indexExpr: AST.IndexExpr, elemType: ResolvedType, fa
   // The object, then the index (N16), where the two orders can differ
   const indexWat = exprToWat(indexExpr.index, ctx)
   const obj = exprToWat(indexExpr.object, ctx)
-  const elemSize = byteSize(elemType) ?? 1
-  const at = (ptr: string, idx: string) => isRowIndex(indexExpr, ctx)
-    ? indexOffset(indexExpr.object, ptr, idx, ctx).offset
-    : loadFromMemory(elemType, elemSize === 1 ? `(i32.add ${ptr} ${idx})` : `(i32.add ${ptr} (i32.mul ${idx} (i32.const ${elemSize})))`, ctx)
+  const at = (ptr: string, idx: string) => {
+    const address = indexedAddress(indexExpr.object, ptr, idx, ctx)
+    return isRowIndex(indexExpr, ctx) ? address : loadFromMemory(elemType, address, ctx)
+  }
 
   // A slice or a pointer to an array of a known length: its parts and the
   // index are read where they are used, in their order, where that reads
