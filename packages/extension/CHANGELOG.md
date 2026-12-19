@@ -12,6 +12,9 @@
 - **Breaking:** a type argument inferred from a tuple or array is without the ranges of its parts, as one inferred from a number was: `id((x & 7, n)).0` is a `u32`. Write the type argument, or index with `& 7` after the call (#641).
 - Values that join keep the larger of their bounds: the elements of an array literal, the branches of an `if`, a value and the fallback of its `??`, and the operands of `max`, with a constant's bound its value plus one and a `u8`'s 256. With `x: u32`, `let v: u8 = if c { x & 15 } else { 255 }`, `let v: u8 = max(x & 15, 200)` and `table[if c { x & 3 } else { 7 }]` compile, and so does `bytes[i] ?? 255` for a `bytes: []u32#16` (#649).
 - Fixed: an array literal whose elements agree on a wider type than its destination's, `[w, j]` for a `[2]u32` with `w: u64#9` and `j: u32`, compiled to invalid wasm, also in rows, repeats, tuples, pointers, slices, `if` branches and `??` (#649).
+- `a value takes one conversion` writes out the operand as the parser reads it: `[(out: -1:i32 as u32)]` suggests `(-1:i32) as u32`, where it took in the field's name or lost the minus, and a call, a string or a value in parentheses is written out too. Nor does a `(` in a string or a pointer type on a line of its own (`global x:` and then `*u32 = v`) mislead the advice on `*p` (#655, part of #560).
+- An element in memory and a signed variable that a comparison doesn't narrow say so where they are used, and what to write (#650).
+- The reference says that a number is no fallback for an optional pointer: `p ?? 64` is an error, and `p ?? 64 as *u32` the address 64 (#651).
 
 ## 0.8.1
 

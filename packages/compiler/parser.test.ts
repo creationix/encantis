@@ -881,6 +881,10 @@ describe('mistakes from other languages', () => {
     ['a second conversion (#600)', 'func f(x: u32) -> f32 => x asbits u32 asbits f32', 'a value takes one conversion: write the first in parentheses, (x asbits u32) asbits f32', 'Line 1, col 39:'],
     ['a conversion after an annotation', 'func f() -> u32 => 5.0e9:f64 to u32', 'a value takes one conversion: write the first in parentheses, (5.0e9:f64) to u32', 'Line 1, col 30:'],
     ['a conversion of an element', 'func f(p: *P) -> u8 => p.xs[2] to u32 as u8', 'a value takes one conversion: write the first in parentheses, (p.xs[2] to u32) as u8', 'Line 1, col 39:'],
+    ['a pointer type on a line of its own (#560)', 'func f() {}\nglobal x:\n  *i128 = 1', 'i128 was removed: the wide integers are unsigned, u128, u256 and u512', 'Line 3, col 4:'],
+    ['*p after a ( in a string (#560)', 'func f(p: *u32) -> u32 => g("(", *p)', "'*p' is no dereference: write 'p.*'", 'Line 1, col 34:'],
+    ['*q = v after a p.*', 'func f(p: *u32, q: *mut u32) {\n  let x = p.*\n  *q = x\n}', "'*q' is no dereference: write 'q.*'", 'Line 3, col 3:'],
+    ['a conversion of a value too long to repeat', `func f(x: u32) -> u32 => min(x, ${'1 + '.repeat(30)}1) as u8 as u32`, 'a value takes one conversion: write the first in parentheses, (x to u32) as u8', 'Line 1, col 162:'],
     ['compound assignment to a pattern', 'func f() { (a, b) += (1, 2) }', "a tuple pattern takes only '=': apply '+=' to each variable separately", 'Line 1, col 12:'],
     ['compound assignment to a pattern of places (#595)', 'func f() { (a.x, b) += (1, 2) }', "a tuple pattern takes only '=', and assigns variables only: apply '+=' to each place separately: 'a.x += 1' and 'b += 2'", 'Line 1, col 12:'],
     ['compound assignment to a name in parentheses (#595)', 'func f() { (b) += 1 }', "a name in parentheses is a pattern, which takes only '=': write 'b += 1'", 'Line 1, col 12:'],
@@ -948,6 +952,13 @@ describe('mistakes from other languages', () => {
       expect(parse(source).errors[0]?.message).not.toContain('Expected')
     })
   }
+
+  test('a declared type takes no conversion', () => {
+    for (const source of ['func f() {\n  let x: u32 as u8\n}', 'func f(x: u32 as u8) {}', 'func f(comptime n: u32 as u8) {}', 'global x: u32 as u8', 'type T = (a: u8, x: u32 as u8)']) {
+      expect(parse(source).errors).toHaveLength(1)
+      expect(at(source).said).not.toContain('one conversion')
+    }
+  })
 
   test('what is right stays right', () => {
     const source = `type Q = (next: *u32)

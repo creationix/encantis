@@ -436,21 +436,25 @@ interface VarInfo {
   at: number
 }
 
-// A variable's range where a comparison narrows it (Ranged Integers): read
-// before `cut`, its first assignment after the comparison, in the function
-// and deferred expression the comparison is in
-interface Narrowed {
+// Where what a comparison says of a variable holds: before `cut`, its first
+// assignment after the comparison, in the function and deferred expression
+// the comparison is in
+interface Held {
   sym: Symbol | undefined
-  type: ResolvedType
   cut: number
   frame: FuncFrame | null
   deferDepth: number
 }
 
-// A comparison of a place that doesn't narrow (a global, a field in memory,
-// by its text), for the message of a use that would need it to
-interface Compared {
-  sym: Symbol | undefined
+// A variable's range where a comparison narrows it (Ranged Integers)
+interface Narrowed extends Held {
+  type: ResolvedType
+}
+
+// A comparison of a place that doesn't narrow (a global, a field or an
+// element in memory, by its text, or a signed variable), for the message of
+// a use that would need it to
+interface Compared extends Held {
   bound: bigint
 }
 
@@ -13088,11 +13092,14 @@ class CheckContext {
   private narrowedType(name: string, sym: Symbol, at: number): ResolvedType | undefined {
     for (let i = this.narrowings.length - 1; i >= 0; i--) {
       const n = this.narrowings[i].get(name)
-      if (!n || n.sym !== sym) continue
-      const elsewhere = n.frame !== this.frame || n.deferDepth !== this.deferDepth
-      if (elsewhere ? n.cut === Infinity : at < n.cut) return n.type
+      if (n && n.sym === sym && this.holdsAt(n, at)) return n.type
     }
     return undefined
+  }
+
+  private holdsAt(held: Held, at: number): boolean {
+    const elsewhere = held.frame !== this.frame || held.deferDepth !== this.deferDepth
+    return elsewhere ? held.cut === Infinity : at < held.cut
   }
 
   // `type`, that of the part `key` names of the variable `sym`, as read at
@@ -13192,6 +13199,7 @@ class CheckContext {
   }
 
   private narrow(types: Map<string, Narrowed>, compared: Map<string, Compared>, bounds: Map<string, bigint>, at: number, next: (part: readonly string[][], at: number) => number): void {
+    const inside = { frame: this.frame, deferDepth: this.deferDepth }
     for (const [key, bound] of bounds) {
       const [name, ...steps] = keySteps(key)
       const sym = this.lookup(name)
@@ -13199,17 +13207,18 @@ class CheckContext {
       if (!sym || !part) {
         // A place that doesn't narrow (placeKey): known for the error of a
         // use that would need it to (comparedHint), never for a type
-        if (steps.length > 0 || sym?.kind === 'global') compared.set(key, { sym: steps.length > 0 ? undefined : sym, bound })
+        if (steps.length > 0 || sym?.kind === 'global') compared.set(key, { sym: steps.length > 0 ? undefined : sym, bound, cut: Infinity, ...inside })
         continue
       }
       const base = unwrap(this.narrowedType(key, sym, at) ?? part.type)
+      if (isSigned(base)) compared.set(key, { sym, bound, cut: next(part.names, at), ...inside })
       if (base.kind !== 'primitive' || !isUnsignedName(base.name)) continue
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
       if (current !== null && current <= bound) continue
       const cut = next(part.names, at)
       if (cut <= at) continue
       if (steps.length > 0) this.partsNarrowed.add(sym)
-      types.set(key, { sym, type: primitive(base.name, bound), cut, frame: this.frame, deferDepth: this.deferDepth })
+      types.set(key, { sym, type: primitive(base.name, bound), cut, ...inside })
     }
   }
 
@@ -13252,16 +13261,16 @@ class CheckContext {
   }
 
   // What the bounds of a side of a comparison are kept by: the key of a
-  // variable or of a part of one (partOf), or the text of another field,
-  // which no comparison narrows but whose use may be told so (comparedHint).
-  // Null for any other expression.
+  // variable or of a part of one (partOf), or the text of another field or
+  // element, which no comparison narrows but whose use may be told so
+  // (comparedHint). Null for any other expression.
   private placeKey(side: AST.Expr): string | null {
     const e = ungrouped(side)
     if (e.kind === 'IdentExpr') return e.name
     const part = this.partOf(e)
     if (part) return part.key
-    if (e.kind !== 'MemberExpr' || (e.member.kind !== 'field' && e.member.kind !== 'deref' && e.member.kind !== 'index')) return null
-    return this.textOf(e)
+    const place = e.kind === 'IndexExpr' || (e.kind === 'MemberExpr' && e.member.kind !== 'type')
+    return place ? this.textOf(e) : null
   }
 
   // The number every value of an unsigned expression already checked is
@@ -13290,25 +13299,29 @@ class CheckContext {
   private comparedHint(expr: AST.Expr, needed: bigint | undefined): string {
     const e = ungrouped(expr)
     const key = this.placeKey(e)
-    if (key === null || needed === undefined || this.partOf(e)) return ''
-    const sym = e.kind === 'IdentExpr' ? this.lookup(e.name) : undefined
+    const type = this.exprTypes.get(e)
+    const variable = this.partOf(e)
+    if (key === null || needed === undefined || (variable && !(type && isSigned(type)))) return ''
+    const sym = variable?.sym ?? (e.kind === 'IdentExpr' ? this.lookup(e.name) : undefined)
     const held = this.comparisons.some((m) => {
       const c = m.get(key)
-      return c !== undefined && c.sym === sym && c.bound <= needed
+      return c !== undefined && c.sym === sym && c.bound <= needed && this.holdsAt(c, e.span.start)
     })
     if (!held) return ''
-    const type = this.exprTypes.get(e)
-    const u = type && unwrap(type)
-    if (type && !(u?.kind === 'primitive' && isUnsignedName(u.name))) {
-      return `: a comparison doesn't narrow ${sym ? `'${key}'` : key}, of type ${typeToString(type)}: only an unsigned number has a range`
-    }
-    const why = sym ? `a comparison doesn't narrow '${key}', a global, since a call could change it`
-      : this.inMemory(e) ? `a comparison doesn't narrow ${key}, a field in memory, since a call or a write through a pointer could change it`
-      : `a comparison doesn't narrow ${key}, ${this.lookup(writtenPath(e as AST.LValue)?.[0] ?? '')?.kind === 'global' ? 'part of a global, since a call could change it' : 'which is no variable'}`
+    const text = this.textOf(e) ?? key
+    const shown = e.kind === 'IdentExpr' ? `'${text}'` : text
     const field = e.kind === 'MemberExpr' && e.member.kind === 'field' ? e.member.name : null
     let local = [field, 'i', 'at', 'copy'].find((name) => name && !this.lookup(name)) ?? 'copy2'
     for (let n = 3; this.lookup(local); n++) local = `copy${n}`
-    return `: ${why}: copy it to a local first (let ${local} = ${key}), and compare that`
+    const u = type && unwrap(type)
+    if (type && !(u?.kind === 'primitive' && isUnsignedName(u.name))) {
+      const fix = u?.kind === 'primitive' && isSigned(u) ? `: cast it to one first (let ${local} = ${text} as u${u.name.slice(1)}), and compare that` : ''
+      return `: a comparison doesn't narrow ${shown}, of type ${typeToString(type)}: only an unsigned number has a range${fix}`
+    }
+    const why = sym ? `${shown}, a global, since a call could change it`
+      : this.inMemory(e) ? `${shown}, ${e.kind === 'IndexExpr' ? 'an element' : 'a field'} in memory, since a call or a write through a pointer could change it`
+      : `${shown}, ${this.lookup(writtenPath(e as AST.LValue)?.[0] ?? '')?.kind === 'global' ? 'part of a global, since a call could change it' : 'which is no variable'}`
+    return `: a comparison doesn't narrow ${why}: copy it to a local first (let ${local} = ${text}), and compare that`
   }
 
   // Bounds that hold after each of these conditions was false.
