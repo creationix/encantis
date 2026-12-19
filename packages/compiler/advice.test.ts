@@ -390,14 +390,15 @@ describe('what is refused does not depend on what is said', () => {
     '{ let d = n % 6  d = n  return xs[d] }', '{ let d = x  d = x  return d }', '{ let v = (1 << 31) as f32  return 0 }',
   ]
   // A digit for each code: 1 where it is refused, of a generic that nothing
-  // instantiates, where errors that numbers decide are its instances'
+  // instantiates. What is refused for every number is (generic-numbers.test.ts),
+  // so a generic with a number refuses what the function without one does
   const pinned: [string, string][] = [
-    ['comptime n: u32, x: u32 -> f32', '101111111101111111011111111111'],
-    ['comptime n: u32, x: u32 -> u32', '000000011011110111111111000001'],
-    ['comptime n: u32, x: u32 -> u64', '000000011011110111111111000001'],
-    ['comptime T: float, comptime n: u32, x: T -> T', '000000011111110111111111000101'],
-    ['comptime T: int, comptime n: u32, x: T -> T', '000000011111110111111111000101'],
-    ['comptime T: type, comptime n: u32, x: T -> T', '111111111111110111111111111101'],
+    ['comptime n: u32, x: u32 -> f32', '101111111111111111111111111111'],
+    ['comptime n: u32, x: u32 -> u32', '010001011111111111111111000101'],
+    ['comptime n: u32, x: u32 -> u64', '010001011111111111111111000101'],
+    ['comptime T: float, comptime n: u32, x: T -> T', '101111111111111111111111111101'],
+    ['comptime T: int, comptime n: u32, x: T -> T', '011101111111111111111111100101'],
+    ['comptime T: type, comptime n: u32, x: T -> T', '111111111111111111111111111101'],
     ['comptime T: float, x: T, n: u32 -> T', '101111111111111111111111111101'],
     ['comptime T: ord, x: T, n: u32 -> T', '111111111111111111111111111101'],
     ['x: u32, n: u32 -> f32', '101111111111111111111111111111'],
@@ -413,6 +414,6 @@ describe('what is refused does not depend on what is said', () => {
   })
 
   test('a constant too large in a cast that is refused too, in a generic with a number', () => {
-    expect(messages('func f(comptime n: u32) -> f32 => (1 << 31) as f32')).toEqual(["'as f32' on an i32 changes the kind of number: write 'to' instead of 'as'"])
+    expect(messages('func f(comptime n: u32) -> f32 => (1 << 31) as f32')).toEqual(['cannot assign int(2147483648) to i32: write a type', "'as f32' on an i32 changes the kind of number: write 'to' instead of 'as'"])
   })
 })
