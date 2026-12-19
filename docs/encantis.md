@@ -4942,6 +4942,8 @@ A program has these limits. Each is checked when it is compiled, and going over 
 | brackets and prefixes nested in source | 128 deep | the compiler's parser |
 | the code of one function, nested in wasm | 7000 (a `block` or a `loop` counts 50 and an `if` 46, 30 and 28 in the condition of an `if`, a float constant 1200, any other instruction 30) | wabt, which the command line assembles with |
 | an array's length, and the size of any type in memory (an array or a struct) | 4294967295 elements, 4294967295 bytes | a 32-bit memory ([2.4](#24-fixed-arrays-value-type)) |
+| a program's data, with its zeros | 4294967296 bytes (4 GiB) | a 32-bit memory ([9.0](#90-data-layout)) |
+| a program's data segments, and the bytes in them | 100000, and 1073741824 bytes (1 GiB) | the JS API's limits for a module's data segments and for a module |
 
 A limit is reached, not passed, at its number: a global `[65535]u8` (65536 parts) and parameters of exactly 1000 registers are accepted. A register is a wasm value: a number, a bool or a pointer is one, a slice two, a `u128` two `i64`s, and a struct or an array held by value one for each of its fields and elements. The sections below say how each is counted.
 
@@ -5005,6 +5007,25 @@ A function is one wasm function, and every engine takes a wasm function of at mo
 - A nested function's parameters count, after its own, the registers of each variable it captures, and its results, after its own, the registers of each variable it writes ([Nested Functions](#nested-functions)). Going over is said at its name: `the parameters are 1001 registers with the variables 'g' captures, more than the 1000 a wasm function takes — pass a large value by pointer`, and `the results are 1001 registers with the variables 'h' writes, more than the 1000 a wasm function gives back — give a large value back through a pointer`. An instance of a generic given functions that capture counts the same way the variables it takes for them, after its own parameters and results ([8.6](#86-comptime-function-parameters)), and going over is said at the call that asks for the instance: `the parameters are 1001 registers with the variables the functions given capture, more than the 1000 a wasm function takes — pass a large value by pointer, in apply(k = ask.plus)`, and `the results are N registers with the variables the functions given write, more than the 1000 a wasm function gives back — give a large value back through a pointer, in <the instance>`.
 - The value an `if`, an `if let` or a `??` gives is at most 1000 registers: it is the results of a wasm block.
 - A function needs at most 50000 registers in all: those of its parameters and of its variables (what a `let`, a `for` or an `if let` binds), and those of each value its code computes. Each expression counts its registers, one at least, as often as its code is written out: a fill `[x; N]` writes `x` out N times and a deferred call is written at the end of its block and at each `return`, `break` and `continue` after it. A literal is its elements, of which the constant ones are data where the literal is laid out in memory; and a place read only in part, or written, is not computed: `p.*` in `p.*[3]`, `p.*.len` and `p.* = v`, `rect` and `rect.origin` in `rect.origin.x`. Nor are the name of a function that is called, a type argument and the count of a fill. A value computes about as much code as it has registers, so this keeps the body within its limit as well. Going over is one error, at the value or variable that goes over, and none is said of a function with an error of its own. A test is a function of its own here, and so is each instance of a generic.
+
+A literal laid out in memory is as many bytes as its type says, whatever it takes to write: `[1:u8; 4000000000]` is 4 GB. A module holds the bytes of each of its literals up to the last that is not zero, as one data segment, and a mutable cell in a literal (`mut 7`) is a segment of its own in each copy of a repeat, where zeros are none ([9.0](#90-data-layout)). A literal that is over a limit by itself is an error where it is written. All of a program's data together is counted where the program is built (`encantis compile`, `test`, `wasm`), not by `encantis check`: more than a limit is an error at the literal that goes over. What the error says is the least there can be, as equal bytes in two constant literals are there once. An array of pointers to cells is the cells and one segment more, the pointers. Below these limits the compiler can still run out: it writes the module as text, with a byte that is no printable character as three, in one string of at most 2147483647 characters, and wabt, which assembles it, has 2 GiB for the text and what it makes of it, which takes about 200 MB of such bytes. Both are errors that say so. Load larger data at run time.
+
+<!-- spec:begin compile -->
+
+```ents
+data ones = [1:u8; 4000000000]
+data rows: *[60000][70000]u8 = [[1; 70000]; 60000]
+data cells: []*mut u32 = [mut 7; 100001]
+data zeros = mut [0:u8; 4000000000]     // no bytes in the module
+```
+
+```errors
+the module would hold at least 4000000000 bytes of data, more than the 1073741824 (1 GiB) a wasm module can be
+the module would hold at least 4200000000 bytes of data, more than the 1073741824 (1 GiB) a wasm module can be
+the data is at least 100002 data segments, more than the 100000 a wasm module can have
+```
+
+<!-- spec:end -->
 
 A large value belongs in memory, behind a pointer, where a range copy `p[..] = q[..]` (`memory.copy`) and a range fill `p[..] = 0` (`memory.fill`) move it with one instruction whatever its length ([4.8](#48-slicerange-syntax)).
 
@@ -14590,7 +14611,7 @@ A literal laid out in memory takes one place in the data for each place it is wr
 - Constant bytes are shared. Equal constant literals are one address (`"abc"` written in two functions), and a constant literal whose bytes already lie inside an earlier constant entry is given the address of that part: `data b = "bc"` after `data a = "abc"` is `a`'s address plus 1. A `mut` literal and mutable `data` always have bytes of their own ([3.2](#32-data-declarations-data)).
 - A literal with a part known only at run time, `sum([x, 5, 6])`, is laid out once, with its constant parts. Each time the expression runs, the run-time parts are stored into that place, so a pointer kept from an earlier run sees the values of the latest.
 - Bytes that are zero cost nothing in the module: memory starts zeroed, so a data segment stops at the last byte that is not zero, and `data buf = mut [0:u8; 65536]` adds no bytes to the `.wasm` file. The zeros still hold their place: the data after them lies where it would. Laying out zeros takes the compiler no time or memory, however many there are (`mut [0:u8; 2147483648]`).
-- All the data has to fit in the 4 GiB a wasm memory can hold: more is an error.
+- All the data has to fit in the 4 GiB a wasm memory can hold, and the bytes in the module in 1 GiB: more is an error ([2.12](#212-limits)). A repeat costs the compiler what its one value does until its bytes are written, and what is more than a limit by itself, or with the writable data, is not written. Constant data that is over only together with other constant data is found as it is written, since bytes of it that are equal are shared.
 
 Memory has no read-only part. Const data is const in the type system: nothing writes through a const pointer, but a cast to a `*mut` pointer does (`text as *mut [3]u8`), and every literal that shares those bytes then reads what was written.
 

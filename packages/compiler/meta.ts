@@ -241,6 +241,7 @@ class MetaBuilder {
       variants: this.checkResult.variants,
       payloads: this.checkResult.payloads,
       cells: this.checkResult.cells,
+      writable: this.checkResult.writable,
     })
     this.literalMap = literalRefs
 
@@ -904,9 +905,8 @@ class MetaBuilder {
   }
 
   // Where the data of a literal is listed
-  private literalId(expr: AST.Expr & { dataId?: number }): number {
-    const literal = this.checked(expr)
-    return literal.dataId ?? literal.span.start
+  private literalId(expr: AST.Expr): number {
+    return this.checked(expr).span.start
   }
 
   // `known`: the name the checker knows the symbol by, where that is not its
