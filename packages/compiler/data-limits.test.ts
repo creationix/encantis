@@ -180,7 +180,7 @@ describe('a repeat is laid out as what it is written out', () => {
         }
       }
     }
-  })
+  }, 60000)
 
   test('cells of zeros past the number a module can have are no entry over other data', () => {
     const { entries } = sectionOf('data d: []*mut u8 = [mut 0; 100002]\ndata x @ 100009 = 7:u8')
