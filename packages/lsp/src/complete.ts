@@ -11,13 +11,13 @@
 import type { Field, FuncDecl, Module, Type } from '@encantis/compiler/ast';
 import { BUILTIN_NAMES, declaredName, isRefusedType, type TypeCheckResult, typeText } from '@encantis/compiler/checker';
 import { formatLine } from '@encantis/compiler/formatter';
-import { bindingTypeAt } from '@encantis/compiler/instances';
+import { bindingTypeAt, BUILTIN_SIGNATURES } from '@encantis/compiler/instances';
 import type { MetaOutput, MetaSymbol } from '@encantis/compiler/meta';
 import { signatureHelp as calledSignature } from '@encantis/compiler/queries';
-import { isValueArray, primitive, PRIMITIVE_NAMES, type ResolvedType, typeToString, unwrap, viewable, viewOf } from '@encantis/compiler/types';
+import { isValueArray, pointer, primitive, PRIMITIVE_NAMES, type ResolvedType, typeToString, unwrap, viewable, viewOf } from '@encantis/compiler/types';
 import { type CompletionItem, CompletionItemKind, MarkupKind, type SignatureHelp } from 'vscode-languageserver/lib/common/api';
 import { pieceAt } from './scan';
-import { BUILTIN_DOCS, BUILTIN_SIGNATURES, CONVERSIONS, KEYWORDS, REMOVED, TYPE_DOCS } from './words';
+import { BUILTIN_DOCS, BUILTINS, CONVERSIONS, KEYWORDS, REMOVED, TYPE_DOCS } from './words';
 import { labelsAround } from '@encantis/compiler/branches';
 
 // An analysis to look names up in: its text, module, checker result and meta
@@ -220,7 +220,7 @@ export function complete(text: string, offset: number, current: Source | null, p
     add({
       label: name,
       kind: CompletionItemKind.Function,
-      detail: BUILTIN_SIGNATURES[name] ?? 'builtin',
+      detail: BUILTINS[name] ?? 'builtin',
       ...(BUILTIN_DOCS[name] ? { documentation: BUILTIN_DOCS[name] } : {}),
       sortText: `2${name}`,
     });
@@ -296,6 +296,15 @@ function chainBefore(text: string, dot: number): { head: string; at: number; ste
     }
     return { head: word, at: s, steps };
   }
+}
+
+// Whether what a step reaches lies in memory, and can be written there: what
+// a pointer or a slice reaches does, and so does a part of what does. A part
+// of a value held in registers doesn't.
+function heldAfter(type: ResolvedType, held: { mutable: boolean } | null): { mutable: boolean } | null {
+  const t = unwrap(type);
+  if (t.kind !== 'pointer' && t.kind !== 'slice') return held;
+  return t.optional ? null : { mutable: !!t.mutable };
 }
 
 function step(type: ResolvedType, by: Step): ResolvedType | null {
@@ -481,7 +490,12 @@ function members(text: string, dot: number, current: Source | null, parsed: Sour
   if (!found) return [];
   const { source, func, slack } = found;
   let type = nameType(text, source, func, chain.head, chain.at, 0, slack);
-  for (const by of chain.steps) type = type && step(type, by);
+  let held: { mutable: boolean } | null = null;
+  for (const by of chain.steps) {
+    if (!type) return [];
+    held = heldAfter(type, held);
+    type = step(type, by);
+  }
   if (!type) return [];
 
   const items: CompletionItem[] = [];
@@ -499,9 +513,11 @@ function members(text: string, dot: number, current: Source | null, parsed: Sour
     items.push({ label: '*', kind: CompletionItemKind.Operator, detail: typeToString(t.pointee), sortText: '1*' });
   }
   // (a view keeps its source's extent; what has none to keep offers none)
+  // A fixed array that lies in memory is viewed as the pointer to it.
+  const viewedFrom = held && t.kind === 'array' && isValueArray(t) ? pointer(type, held.mutable) : type;
   for (const name of PRIMITIVE_NAMES) {
     const as = primitive(name as Parameters<typeof primitive>[0])
-    const viewed = viewable(as) ? viewOf(type, as) : null
+    const viewed = viewable(as) ? viewOf(viewedFrom, as) : null
     if (viewed) items.push({ label: name, kind: CompletionItemKind.TypeParameter, detail: `${typeToString(viewed)}: the memory read as ${name}`, sortText: `3${name}` });
   }
   if (inner.kind === 'slice' || inner.kind === 'array') {
@@ -581,7 +597,10 @@ export function signatureHelp(text: string, offset: number, current: Source | nu
   const written = refused ? funcNamed(source.module, call.name) : null;
   // A name of no module function: a nested function, a test's own (12.4),
   // or a function or generic a test imports, as the checker found it there
-  const scoped = symbol ? null : calledSignature(source.text, source.module, source.check, call.at);
+  // A builtin's signature is that of this call, which only an analysis of
+  // the text as it is has: while the call is written, the one for any operand.
+  const builtin = !symbol && Object.hasOwn(BUILTIN_SIGNATURES, call.name) ? BUILTIN_SIGNATURES[call.name] : undefined;
+  const scoped = symbol || (builtin && source !== current) ? null : calledSignature(source.text, source.module, source.check, call.at);
   if (written) {
     params = runtimeParams(written).map((p) => `${p.ident ? `${p.ident}: ` : ''}${typeText(p.type)}`);
     returns = outputText(written);
@@ -595,11 +614,12 @@ export function signatureHelp(text: string, offset: number, current: Source | nu
   } else if (scoped) {
     params = scoped.params.map((p) => (p.name ? `${p.name}: ${p.type}` : p.type));
     returns = scoped.returnType === '()' ? '' : scoped.returnType;
-  } else if (BUILTIN_SIGNATURES[call.name] && !symbol) {
-    const written = BUILTIN_SIGNATURES[call.name].replace(/^builtin /, '');
-    const inner = written.slice(written.indexOf('(') + 1, written.lastIndexOf(')'));
-    params = inner ? inner.split(/,\s*/) : [];
-    returns = written.split('->')[1]?.trim() ?? '';
+  } else if (builtin) {
+    params = builtin.params.map((p) => (p.name ? `${p.name}: ${typeToString(p.type)}` : typeToString(p.type)));
+    returns = typeToString(builtin.returns[0].type);
+  } else if (call.name === 'sizeof' && !symbol) {
+    params = ['T'];
+    returns = 'u32';
   } else {
     return null;
   }

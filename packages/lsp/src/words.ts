@@ -3,6 +3,9 @@
 // builtins and primitive types, with what hover and completion say of them
 // =============================================================================
 
+import { BUILTIN_SIGNATURES } from '@encantis/compiler/instances';
+import { typeToString } from '@encantis/compiler/types';
+
 // The reserved words (keyword in encantis-grammar.ohm), and `assert` and
 // `test`, which start statements and declarations
 export const KEYWORDS: ReadonlySet<string> = new Set([
@@ -22,33 +25,18 @@ export const CONVERSIONS = new Map([
 // write instead: never offered
 export const REMOVED: ReadonlySet<string> = new Set(['match', 'set']);
 
-// Builtin function signatures for hover display
-// Polymorphic builtins show representative types
-export const BUILTIN_SIGNATURES: Record<string, string> = {
-  // Comptime
+// Each builtin with its signature for any operand, as hover and completion
+// show it where no call says the types. sizeof takes a type, and has no
+// signature of its own.
+export const BUILTINS: Readonly<Record<string, string>> = {
   sizeof: 'sizeof(T) -> u32',
-  view: 'view(T, p: []U) -> []T',
-  // Memory operations
-  // Float math (f32/f64)
-  sqrt: 'builtin sqrt(x: f64) -> f64',
-  abs: 'builtin abs(x: f64) -> f64',
-  ceil: 'builtin ceil(x: f64) -> f64',
-  floor: 'builtin floor(x: f64) -> f64',
-  trunc: 'builtin trunc(x: f64) -> f64',
-  nearest: 'builtin nearest(x: f64) -> f64',
-  copysign: 'builtin copysign(x: f64, y: f64) -> f64',
-  // Min/max (all numeric types)
-  min: 'builtin min(a: T, b: T) -> T',
-  max: 'builtin max(a: T, b: T) -> T',
-  // Integer bit operations
-  clz: 'builtin clz(x: i32) -> u8',
-  ctz: 'builtin ctz(x: i32) -> u8',
-  popcnt: 'builtin popcnt(x: i32) -> u8',
-  mul_hi: 'builtin mul_hi(a: u64, b: u64) -> u64',
-  // Pointers
-  cstr_len: 'builtin cstr_len(z: *[!]T) -> u32',
-  cstr: 'builtin cstr(z: *[!]T) -> []T',
+  ...Object.fromEntries(Object.entries(BUILTIN_SIGNATURES).map(([name, type]) => [name, builtinText(name, typeToString(type))])),
 };
+
+// A builtin with a signature, `(x: f32) -> f32`, as it is shown
+export function builtinText(name: string, signature: string): string {
+  return `builtin ${name}${signature.replace(/^func/, '')}`;
+}
 
 // What each builtin does, below its signature in a hover
 export const BUILTIN_DOCS: Record<string, string> = {

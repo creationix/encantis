@@ -29,7 +29,7 @@ function server() {
   const connection = new Proxy({}, {
     get(_target, name: string) {
       if (name === 'client') return { register: async () => {} }
-      if (name === 'languages') return { semanticTokens: { on: () => {} }, inlayHint: { on: (h: Handler) => handlers.set('onInlayHint', h) } }
+      if (name === 'languages') return { semanticTokens: { on: () => {} }, inlayHint: { on: (h: Handler) => handlers.set('onInlayHint', h) }, callHierarchy: { onPrepare: (h: Handler) => handlers.set('prepare', h), onIncomingCalls: (h: Handler) => handlers.set('incoming', h), onOutgoingCalls: (h: Handler) => handlers.set('outgoing', h) } }
       if (name === 'listen') return () => {}
       if (name === 'sendDiagnostics') return (p: { uri: string; diagnostics: unknown }) => sent.set(p.uri, p.diagnostics)
       return (handler: Handler) => {
