@@ -476,6 +476,37 @@ describe('what another number picks, or makes nothing of, refuses no right one (
     const f = 'func f(comptime n: u32#17, a: u32, c: u8, w: *[1]u8) {\nlet vs: [3]u32 = [c >> 7, min(a, 0), min(a, 0)]\nif (vs[(-n) % 3] ?? (c & 1)) == 1 {\nlet x: [n - 8]u32 = vs\nlet y = w[x[1]]\n}\nlet z: bool = a\n}'
     expect(declared(f)).toEqual(['cannot assign u32 to bool'])
   })
+  // A range that is all of its type for some numbers, 8 among them, and not for
+  // others: what is made of it for those is not lost (right for an n of 1)
+  for (const [params, body, result = 'u8'] of [
+    ['p: *[255]u8', 'return p[x]'], ['p: *[255]u8, y: u8', 'return if y < x { p[y + 1] } else { 0 }'], ['p: *[255]u8, y: u8', 'return 0 when y > x\nreturn p[y]'], ['p: *[255]u8, y: u8', 'assert y == x\nreturn p[y]'],
+    ['p: *[255]u8', 'let y: u16 = x\nreturn p[y]'], ['p: *[509]u8', 'let y: u16 = x\nreturn p[y + y]'], ['p: *[255]u8', 'let t = [x, x]\nreturn p[t[0]]'], ['p: *[255]u8', 'for i in x { let y = p[i] }\nreturn 0'], ['p: *[254]u8', 'let r: []u8 = p[..x]\nreturn 0'],
+    ['c: bool', 'return x', 'u8#255'], ['c: bool', 'return if c { x } else { 3 }', 'u8#255'], ['c: bool', 'return max(x, 3)', 'u8#255'], ['c: u8', 'return min(x, c)', 'u8#255'], ['c: bool', 'return x & 255', 'u8#255'], ['c: bool', 'let y: u16 = x\nreturn y + 1', 'u16#256'], ['c: bool', 'let y: u16 = x\nreturn y * 2', 'u16#509'],
+    ['c: u16', 'return c % (256 - n % 4)', 'u16#255'], ['c: bool', 'return (x, 1)', '(u8#255, u8)'], ['c: bool', 'return [x, x]', '[2]u8#255'], ['t: *u8#(256 - n % 4)', 'return t', '*u8#255'], ['t: *[4]u8#(256 - n % 4)', 'return t', '*[4]u8#255'], ['t: []u8#(256 - n % 4)', 'return t', '[]u8#255'],
+    ['y: u16#(65536 - n % 4)', 'return y', 'u16#65535'], ['y: u32#(4294967296 - (n as u64) % 4)', 'return y', 'u32#4294967295'],
+  ] as [string, string, string?][]) {
+    test(`x: u8#(256 - n % 4), ${params} ; ${body.replace(/\n/g, ' ; ')} ; ${result}`, () => {
+      const of = (is: string) => `x: u8#(256 - n % 4), ${params}) -> ${result} {\n${body}\n}`.replace(/\bn\b/g, is)
+      expect(declared(`func f(comptime n: u32, ${of('n')}`)).toEqual([])
+      expect(errorsOf(`func f(${of('(1:u32)')}`)).toEqual([])
+    })
+  }
+  test('an element of an array that no number reaches has its own range', () => {
+    expect(declared('func f(comptime n: u32, a: u32, w: *[3]u8) -> u8 {\nlet vs = [min(a, 0), min(a, 0), a % 2]\nreturn w[vs[1]]\n}')).toEqual([])
+    expect(declared('func f(comptime n: u32, a: u32, w: *[1]u8) -> u8 {\nlet vs = [min(a, 0), min(a, 0), a % 2]\nreturn w[vs[2]]\n}')).toHaveLength(1)
+  })
+  test('a generic type of a type of n is not that of the number looked at', () => {
+    const types = 'func Ring(comptime m: u32) -> type => (a: u8, items: [m]u8)\nfunc Box(comptime T: type) -> type => (r: *T)\n'
+    expect(declared(`${types}func f(comptime n: u32, p: *Box(Ring(8)), q: *Box(Ring(n))) -> *Box(Ring(9)) => q`)).toEqual([])
+  })
+  test('an application is shown with what it is written with', () => {
+    const types = 'func Ring(comptime m: u32) -> type => (a: u8, len: u32#m, items: [m]u8)\nfunc Two(comptime m: u32) -> type => (r: *Ring(m * 2))\n'
+    expect(declared(`${types}func f(comptime n: u32, r: *Ring(n % 4 + 1)) -> *Ring(n % 4) => r`)).toEqual(['cannot assign *Ring(n % 4 + 1) to *Ring(n % 4)'])
+    expect(declared(`${types}func f(comptime n: u32, r: *Ring(n + 1)) -> *Ring(n) => r`)).toEqual(['cannot assign *Ring(n + 1) to *Ring(n)'])
+    expect(declared(`${types}func f(comptime n: u32, r: *Ring(n + 1)) -> bool => r.len`)).toEqual(['cannot assign u32#(n + 1) to bool'])
+    expect(declared(`${types}func f(comptime n: u32, r: *Two(n + 1)) -> bool => r.r`)).toEqual(['cannot assign *Ring((n + 1) * 2) to bool'])
+    expect(declared('func f(comptime n: u32, x: u32#(n % 4 + 2), p: *[1]u8) -> u8 => p[x]')[0]).toStartWith('index type u32#(n % 4 + 2) may exceed *[1]u8 bounds')
+  })
   test('an element that may be none, for a variable of a range that n gives', () => {
     const f = 'func f(comptime n: u32#6, b: u32#n, i: u32#2, j: u32#1) -> u32 {\nlet t = [i, j, b]\nlet r: u32#n = 0\nr = t[8 / n] ?? j\nreturn r\n}\n'
     expect(declared(f)).toEqual([])
@@ -536,7 +567,7 @@ describe('random generics', () => {
     const wide = pick(['u8', 'u16', 'u32', 'u64'])
     // (a range that is all of its type where n is 8, and not where it is less)
     const eighth = wide === 'u64' || roll(4) > 0 ? 0 : { u8: 5, u16: 13, u32: 29 }[wide as 'u8']
-    const [len, bound, of, other] = [size(), eighth ? (by: By) => `((${name('n')(by)} as u64) * ${2 ** eighth})` : number(), element(), number()]
+    const [len, bound, of, other] = [size(), eighth ? (roll(2) ? (by: By) => `((${name('n')(by)} as u64) * ${2 ** eighth})` : (by: By) => `(${2 ** (eighth + 3)} - (${name('n')(by)} as u64) % 4)`) : number(), element(), number()]
     // The struct, whose other fields leave its lengths less room
     const fields = pick<Text[]>([
       [(by) => `len: ${wide}#(${bound(by)})`, (by) => `items: [${len(by)}]${of(by)}`],
@@ -560,6 +591,8 @@ describe('random generics', () => {
       ['s', () => '[]u8'],
       ['w', () => `*[${short}]u8`],
     ]
+    // (the type of m is legal, which by hand nothing else would ask)
+    if (within) params.push(['e', typeM])
     // An array of values each with a range of its own, one picked by a
     // number, and a bound that cancels, mostly to 0
     const ranged = () => pick(['c', 'a', 'c & 1', 'min(a, 0)', 'b % 2', 'min(b, 1)', 'a & 3', '0', 'c >> 7'])

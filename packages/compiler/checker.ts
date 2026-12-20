@@ -12686,7 +12686,7 @@ class CheckContext {
 
     const owner = typefunc.owner
     const argText = (a: ResolvedType | bigint | BrandFunc) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? a.shown : typeToString(a))
-    const shown = `${name}(${args.map(argText).join(', ')})`
+    const sampled = `${name}(${args.map(argText).join(', ')})`
     const given = args.filter(isBrandFunc)
     const brand: Brand | undefined = given.length > 0 ? { key: given.map((f) => brandKeyOf(f)).join('|'), funcs: given } : undefined
     // While declarations are still being collected a type can hold a
@@ -12697,7 +12697,7 @@ class CheckContext {
     // Vec(u32) are one type, and each reads as it was written.
     // (In the check of a generic's body, also by what its numbers may be: the
     // 8 that stands for n is not the 8 of a Ring(8).)
-    const numbers = `${args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? brandKeyOf(a) : canonicalKey(a))).join('|')} ${shown}`
+    const numbers = `${args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? brandKeyOf(a) : canonicalKey(a))).join('|')} ${sampled}`
     let may = granted.level === 0 ? [] : type.args.map((a) => (a.kind === 'ValueArg' ? this.amountIn(a.value) : null))
     const keyed = () => numbers + may.map((a) => (a ? `~${a.key}` : '')).join('')
     let key = keyed()
@@ -12708,6 +12708,11 @@ class CheckContext {
       may = may.map((a) => a && anyAmount)
       key = keyed()
     }
+    // (a number that others of the generic's numbers make another, as written)
+    const shown = may.every((a) => !a || a === anyAmount || a.least() === a.most()) ? sampled : `${name}(${type.args.map((a, i) => {
+      const is = may[i]
+      return a.kind === 'ValueArg' && is && is !== anyAmount && is.least() < is.most() ? bare(lengthText(a.value)) : argText(args[i])
+    }).join(', ')})`
     const cached = settled ? typefunc.cache.get(key) : undefined
     if (cached) {
       if (cached !== RECOVERY && !this.currentInstance) this.applied.set(shown, cached)
@@ -14464,8 +14469,7 @@ class CheckContext {
       return fields.some((f, i) => f !== type.fields[i]) ? tuple(fields, type.extern) : type
     }
     if (type.kind !== 'array' || !isValueArray(type)) return type
-    // (in a look, those it has for every number: some number gives no more)
-    const length = sampledLook ? Number(amountOf(type).least()) || 1 : type.sizes[0]
+    const length = elementsOf(type)
     if (length === 0) return type
     // An array has one type of element: the widest of the parts'
     let element = this.narrowedParts(type.element, `${key}[0]`, sym, at)
@@ -14515,7 +14519,7 @@ class CheckContext {
       if (u.kind !== 'tuple' && u.kind !== 'slice' && !(u.kind === 'array' && isValueArray(u))) return null
       const index = step.kind === 'IndexExpr' ? this.evalComptimeExpr(step.index) : null
       // (or an array has for some numbers only, past the least it has)
-      const past = index?.kind === 'int' && sampledLook && u.kind === 'array' && index.value > 0n && index.value >= amountOf(u).least()
+      const past = granted.level > 0 && index?.kind === 'int' && u.kind === 'array' && index.value >= elementsOf(u)
       const any = step.kind === 'IndexExpr' && (this.decided(step.index) || past)
       const name = step.kind === 'MemberExpr' ? stepName(step) : any ? '[0]' : index?.kind === 'int' ? `[${index.value}]` : null
       picked ||= any
@@ -16614,9 +16618,20 @@ function typeFuncForm(decl: AST.TypeFuncDecl): string {
 
 // What is between the brackets of a bracket type as written: *, a length, or
 // its framing (*[!]u8 is a type of its own, 2.5)
+// Without the parentheses that are around all of it
+function bare(text: string): string {
+  let depth = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '(') depth++
+    else if (text[i] === ')') depth--
+    if (depth === 0) return i > 0 && i === text.length - 1 ? bare(text.slice(1, -1)) : text
+  }
+  return text
+}
+
 function indexedSize(type: AST.IndexedType): string {
   if (type.manyPointer) return '*'
-  if (type.size === 'expr') return lengthText(type.length as AST.Expr)
+  if (type.size === 'expr') return bare(lengthText(type.length as AST.Expr))
   if (type.size !== null) return `${type.size}`
   return type.specifiers.map(() => '!').join('')
 }
@@ -16626,7 +16641,7 @@ export function typeText(type: AST.Type): string {
   switch (type.kind) {
     case 'PrimitiveType': {
       if (type.bound) {
-        const text = lengthText(type.bound)
+        const text = bare(lengthText(type.bound))
         return /^\w+$/.test(text) ? `${type.name}#${text}` : `${type.name}#(${text})`
       }
       return type.max !== undefined ? `${type.name}#${type.max}` : type.name
@@ -18789,6 +18804,14 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
 
 // A part of a local variable held in registers (CheckContext.partOf)
 interface Part { sym: Symbol; root: AST.IdentExpr; key: string; picked: boolean }
+
+// How many elements an array has, and where the numbers are granted, how many it
+// has for every one of them: some number gives no more. One is always asked of.
+function elementsOf(type: ArrayRT): number {
+  if (granted.level === 0) return type.sizes?.[0] as number
+  const least = amountOf(type).least()
+  return least > 1n ? Number(least) : 1
+}
 
 // A range as a look makes one: a range for some number, so a legal one here,
 // also where the numbers of the look give nothing or all of the type. `primitive`
