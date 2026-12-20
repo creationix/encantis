@@ -100,7 +100,7 @@ for (const file of entsFiles) {
     let shared: WebAssembly.Instance | null = null
     const instanceOf = async () => {
       if (!shared) {
-        const host = createTestHost(mod, (offset) => { failedOffset = offset })
+        const host = createTestHost(mod, (offset) => { failedOffset = offset }, undefined, buffer)
         shared = await WebAssembly.instantiate(mod, host.imports)
         host.attach(shared)
       }

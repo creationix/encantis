@@ -33,6 +33,9 @@ data as_many_ptr: [*]u8 = "hello, world"
 // Explicit fixed-size pointer
 data as_fixed: *[12]u8 = "hello, world"
 
+// Writable: a *mut [5]u8 that starts as the text
+data word = mut "hello"
+
 // === Arrays of arrays: *[N][M]T, rows in place (see tables.ents) ===
 
 // 3x3 matrix: three rows of three i32 values, one after another
@@ -99,6 +102,13 @@ test "a many-pointer and a fixed-size pointer" {
   assert as_fixed[11] == 'd'           // a constant index below 12: proven
 }
 
+test "a writable string" {
+  for i, c in word { word[i] = c - 'a' + 'A' }
+  assert word[0] == 'H'
+  assert word[4] == 'O'
+  assert as_fixed[0] == 'h'            // no other string shares its bytes
+}
+
 test "multi-dimensional" {
   // matrix[1] is the second row, a [3]i32
   assert matrix[0][0] == 1
@@ -117,4 +127,18 @@ test "nested string arrays" {
   assert (names[1] ?? "").len == 3
   assert c_names.len == 3
   assert cstr_len(c_names[2] ?? "") == 7    // scanned for its zero byte
+}
+
+test "a loop over a table of strings" {
+  let total: u32 = 0
+  for name in names { total += name.len }
+  assert total == 15
+  // A terminated string's elements are walked up to its zero
+  let vowels: u32 = 0
+  for name in c_names {
+    for c in name {
+      if c == 'a' || c == 'e' || c == 'i' || c == 'o' { vowels += 1 }
+    }
+  }
+  assert vowels == 7
 }

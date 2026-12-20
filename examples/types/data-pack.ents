@@ -3,6 +3,17 @@
 
 data greeting = "Hello World"
 
+// Data whose place the host knows is laid out at the address written: a
+// screen of 4 rows of 16 pixels
+data screen @ 0x400 = mut [[0:u8; 16]; 4]
+
+test "placed data is where it says" {
+  assert screen as u32 == 0x400
+  screen[1][2] = 7
+  let mem = 0 as [*]u8
+  assert mem[0x400 + 16 + 2] == 7
+}
+
 test "measure data pack" {
   assert greeting as u32 == 8
   let mem = 8 as [*]u8
