@@ -455,7 +455,7 @@ Encantis {
   // trying every level of operators at each, nor every kind of literal at a
   // number. What they read is what Expr reads, as the list goes on or ends
   // right after it.
-  Element = &numberStart elementNumbers  -- numbers
+  Element = &numberStart numbers<"]">  -- numbers
           | Atom &("," | "]")            -- atom
           | Expr
   ArgValue = &numberStart oneNumber      -- number
@@ -471,13 +471,12 @@ Encantis {
   // and a malformed number too. The rules named "a number" keep these
   // characters out of what an error says is expected.
   numberStart = "-" | digit
-  elementNumbers (a number) = elementNumber ((" " | "\t" | "\r" | "\n")* "," (" " | "\t" | "\r" | "\n")* elementNumber)*
-  argNumbers (a number) = argNumber ((" " | "\t" | "\r" | "\n")* "," (" " | "\t" | "\r" | "\n")* argNumber)*
-  oneNumber (a number) = argNumber
-  elementNumber = "-"? "0".."9"+ &((" " | "\t" | "\r" | "\n")* ("," | "]"))
-                | "-"? (plainFloat | plainHex | plainBinary) &((" " | "\t" | "\r" | "\n")* ("," | "]"))
-  argNumber = "-"? "0".."9"+ &((" " | "\t" | "\r" | "\n")* ("," | ")"))
-            | "-"? (plainFloat | plainHex | plainBinary) &((" " | "\t" | "\r" | "\n")* ("," | ")"))
+  numbers<close> (a number) = number<close> (blank* "," blank* number<close>)*
+  oneNumber (a number) = number<")">
+  number<close> = "-"? (plainFloat | plainHex | plainBinary | "0".."9"+) &(blank* ("," | close))
+  // Each of these must stay a part of the rule numberLiteral has for it. A new
+  // form of number needs nothing here, as it is read by Expr. What one of these
+  // forms means is said in both.
   plainFloat = "0".."9"+ "." "0".."9"+ (("e" | "E") ("+" | "-")? "0".."9"+)?
   plainHex = "0x" ("0".."9" | "a".."f" | "A".."F")+
   plainBinary = "0b" ("0" | "1")+
@@ -528,7 +527,7 @@ Encantis {
   // or (q: i32, r: i32), stays an expression, which the checker reads as a
   // type where the parameter is one. The last alternative is there for the
   // error after an expression that is followed by something else.
-  Arg = &numberStart argNumbers   -- numbers
+  Arg = &numberStart numbers<")"> -- numbers
       | ident ":" ArgValue        -- named
       | ident ":"                 -- shorthand
       | TypeLit &("," | ")")      -- type
@@ -641,15 +640,17 @@ Encantis {
   upperStart = "A".."Z"
 
   // A name is ASCII: a wasm name takes nothing else.
-  identChar = "a".."z" | "A".."Z" | digit | "_"
+  identChar = asciiLetter | digit | "_"
+
+  asciiLetter = "a".."z" | "A".."Z"
 
   // hexDigit is built-in, but we need these custom ones
   binaryDigit = "0" | "1"
 
   // Keywords
-  // Each is also a rule, below. They are written out here, as every name is
-  // first tried as each of them, with the longer of two that start alike
-  // before the other.
+  // Each is also a rule, below (number-tables.test.ts compares the two). They
+  // are written out here, as every name is first tried as each of them, with
+  // the longer of two that start alike before the other.
   keyword = ("if" | "elif" | "else" | "while" | "for" | "inline" | "in" | "loop" | "do" | "match"
            | "break" | "continue" | "return" | "when" | "defer"
            | "func" | "let" | "set" | "global" | "data" | "def" | "type" | "enum"
@@ -708,6 +709,5 @@ Encantis {
   blockComment = "/*" (~"*/" any)* "*/"
 
   // Whitespace (override to include comments)
-  // (a comment starts with a /, and is looked for nowhere else)
-  space := " " | "\t" | "\n" | "\r" | ~("!".."." | "0".."~") comment
+  space := " " | "\t" | "\n" | "\r" | comment
 }

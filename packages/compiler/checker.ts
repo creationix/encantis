@@ -11282,7 +11282,9 @@ class CheckContext {
     }
     if (types.every(isLiteralType)) {
       if (this.mixedLiterals(types, sites)) return RECOVERY
-      return this.literalSet(types.flatMap<LiteralValue>(t => t.values), sites[0]?.span.start, types)
+      // (the elements of a literal share one type, which has all their values)
+      const each = [...new Set(types)]
+      return each.length === 1 ? each[0] : this.literalSet(each.flatMap<LiteralValue>(t => t.values), sites[0]?.span.start, each)
     }
     // Unwrapping the members to agree on fields would erase their function arguments.
     let brand: string | undefined

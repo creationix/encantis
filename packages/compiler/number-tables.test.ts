@@ -2,6 +2,7 @@
 // there may be (reference 3.3, #697).
 
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import { typecheck } from './checker'
 import { parse } from './parser'
 import { wasmOfSource } from './test-utils'
@@ -51,6 +52,19 @@ describe('a literal in a list is the expression it is elsewhere', () => {
   })
 })
 
+// A keyword that the list of them lacks would be a name.
+test('the list of keywords has each rule of a keyword', () => {
+  const grammar = readFileSync(new URL('./encantis-grammar.ohm', import.meta.url), 'utf8')
+  const list = [...(/^  keyword = \(([^)]*)\) ~identChar$/m.exec(grammar)?.[1] ?? '').matchAll(/"(\w+)"/g)].map((m) => m[1])
+  // (assert is a name wherever it starts no statement)
+  const rules = [...grammar.matchAll(/^  (\w+) = "(\w+)" ~identChar$/gm)].map((m) => m[2]).filter((word) => word !== '_' && word !== 'assert')
+  expect(list.length).toBeGreaterThan(30)
+  expect(list.toSorted()).toEqual(rules.toSorted())
+  // The first that matches is taken: `in` before `inline` would hide it
+  for (const [i, word] of list.entries()) expect(list.slice(0, i).filter((before) => word.startsWith(before))).toEqual([])
+  for (const word of list) expect(parse(`func f() { let ${word} = 1 }`).module).toBeNull()
+})
+
 describe('a table holds as many different numbers as are written', () => {
   const N = 300
   const ints = Array.from({ length: N }, (_, i) => i * 7 + 1)
@@ -72,6 +86,15 @@ describe('a table holds as many different numbers as are written', () => {
   ]) {
     test(what, () => expect(errorsOf(head + source)).toEqual([]))
   }
+
+  // Each element once brought the values of all of them
+  test('also where their type is inferred', () => {
+    const many = Array.from({ length: 20000 }, (_, i) => i)
+    const pairs = 'func pairs(comptime T: type, s: [](a: T, b: T)) -> u32 => s.len\n'
+    for (const call of [`count(&[${many}])`, `(&[${many}]).count()`, `pairs(&[${many.map((n) => `(${n}, ${n + 1})`)}])`]) {
+      expect(errorsOf(`${head}${pairs}func f() -> u32 => ${call}`)).toEqual([])
+    }
+  }, 60000)
 
   test('a number that does not fit is refused where it stands', () => {
     const source = `data t: *[${N}]u8 = [${ints}]`
