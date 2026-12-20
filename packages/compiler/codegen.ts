@@ -38,8 +38,9 @@ export interface CodegenContext {
   // The statements after that one in its list: all that see its variable
   after?: () => AST.Statement[]
   // The range that a slice variable read only by loops is, by the registers
-  // it has, each part a constant or in a local of its own (walkedRange)
-  ranges?: WeakMap<string[], RangeParts>
+  // it has, each part a constant or in a local of its own (setToRange); and
+  // whether a loop has yet to test that it fits
+  ranges?: WeakMap<string[], { range: RangeParts; tested: boolean }>
   // In a branch written again, where an `if let` holds its range (ifLetArm)
   holds?: boolean
   // Types of bindings and declarations from the checker ("offset:kind" keys)
@@ -1776,8 +1777,24 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   // Arithmetic on narrow integers is normalized once, at the end.
   const low = lowBitsBinary(expr, ctx)
   if (low) return settle(low, lookupExprType(expr, ctx)!)
-  const left = exprToWat(expr.left, ctx)
   const op = expr.op
+
+  // x == none: whether an optional holds no value
+  const noneLeft = isNoneLiteral(expr.left)
+  if ((op === '==' || op === '!=') && (noneLeft || isNoneLiteral(expr.right))) {
+    const value = noneLeft ? expr.right : expr.left
+    const type = valueType(value, ctx)
+    if (!type) throw new Error(`Missing type for a comparison with none at offset ${expr.span.start}`)
+    if (!RT.isOptional(type)) {
+      const effects = discardedExprToWat(value, ctx)
+      const answer = `(i32.const ${op === '!=' ? 1 : 0})`
+      return effects ? `${effects}\n${answer}` : answer
+    }
+    const range = testedRange(value, ctx)
+    const present = range ? [...range.setup, range.fits].join('\n') : presentToWat(type, exprToWat(value, ctx))
+    return op === '!=' ? present : `(i32.eqz ${present})`
+  }
+  const left = exprToWat(expr.left, ctx)
   const shifted = SHIFT_OPS.has(op) ? lookupExprType(expr, ctx) : undefined
   let right = shifted
     ? countToWat(expr.right, shifted, op === '>>' && ctx.types.has(typeKey(expr.right.span.start, 'ExactShift')), ctx)
@@ -1787,20 +1804,6 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   if (op === '&&') return `(if (result i32) ${left} (then ${right}) (else (i32.const 0)))`
   if (op === '||') return `(if (result i32) ${left} (then (i32.const 1)) (else ${right}))`
 
-  // x == none: whether an optional holds no value
-  const noneLeft = isNoneLiteral(expr.left)
-  if ((op === '==' || op === '!=') && (noneLeft || isNoneLiteral(expr.right))) {
-    const type = valueType(noneLeft ? expr.right : expr.left, ctx)
-    if (!type) throw new Error(`Missing type for a comparison with none at offset ${expr.span.start}`)
-    if (!RT.isOptional(type)) {
-      const value = discardedExprToWat(noneLeft ? expr.right : expr.left, ctx)
-      const answer = `(i32.const ${op === '!=' ? 1 : 0})`
-      return isDroppable(noneLeft ? right : left) ? answer : `${value}\n${answer}`
-    }
-    const range = testedRange(noneLeft ? expr.right : expr.left, ctx)
-    const present = range ? [...range.setup, range.fits].join('\n') : presentToWat(type, noneLeft ? right : left)
-    return op === '!=' ? present : `(i32.eqz ${present})`
-  }
   // Two slices, by their address and length, are equal where both words
   // are; where either is optional, as optionals: two nones are equal,
   // whatever their lengths, in either order
@@ -3648,16 +3651,16 @@ function elementsToWat(expr: AST.Expr, ctx: CodegenContext): string {
 }
 
 // The same, with what is computed first apart, and the range where the slice
-// is one or has no elements: `fits` tests that, null where it is always one.
-function elementsOf(expr: AST.Expr, ctx: CodegenContext): { setup: string[]; pair: string; range?: RangeParts; fits: string | null } {
+// is one, or is one where it fits and else has no elements (`tested`).
+function elementsOf(expr: AST.Expr, ctx: CodegenContext): { setup: string[]; pair: string; range?: RangeParts; tested: boolean } {
   const e = ungroup(expr)
   const type = lookupExprType(e, ctx)
   if (e.kind === 'SliceExpr' && type?.kind === 'slice' && !type.optional) {
     const range = rangeParts(e, ctx)
-    return { setup: range.setup, pair: `${range.at} ${range.count}`, range, fits: null }
+    return { setup: range.setup, pair: `${range.at} ${range.count}`, range, tested: false }
   }
   const range = e.kind === 'CoalesceExpr' ? testedRange(e.expr, ctx) : null
-  if (e.kind !== 'CoalesceExpr' || !range) return { setup: [], pair: exprToWat(expr, ctx), fits: null }
+  if (e.kind !== 'CoalesceExpr' || !range) return { setup: [], pair: exprToWat(expr, ctx), tested: false }
   const { setup, at, count, fits } = range
   const fallback = elementsToWat(e.fallback, ctx)
   const other = trySplitMultiValue(fallback, 2)
@@ -3666,40 +3669,81 @@ function elementsOf(expr: AST.Expr, ctx: CodegenContext): { setup: string[]; pai
   const none = other && isDroppable(other[0]) &&
     (WAT.known(other[1]) === 0n || (WAT.known(range.start) === 1n && other[1] === range.len && range.end === range.len))
   return none
-    ? { setup, pair: `${at} (select ${count} (i32.const 0) ${fits})`, range, fits }
-    : { setup, pair: `(if (result i32 i32) ${fits} (then ${at} ${count}) (else ${fallback}))`, fits: null }
+    ? { setup, pair: `${at} (select ${count} (i32.const 0) ${fits})`, range, tested: true }
+    : { setup, pair: `(if (result i32 i32) ${fits} (then ${at} ${count}) (else ${fallback}))`, tested: false }
 }
 
-// What a part of the program reads of the slice of a name: nothing, only what
-// a loop over it does, its elements (its length, and an index, which is tested
-// or proven), or anything, such as where it starts when it is empty. Every
-// variable of the name counts as it.
+// What a part of the program reads of the slice a variable holds: nothing,
+// only what a loop over it does, its elements (its length, and an index, which
+// is tested or proven), or anything, such as where it starts when it is empty.
 enum Reads { None, Loops, Elements, All }
 
+// What statements in the variable's scope read of it. Nothing there declares
+// its name again (3.3), so the name is the variable, but for what is no
+// variable's name: a member, the name of an argument or a field given a value,
+// a label, a literal. A name anywhere else reads all of it.
 function readsOf(name: string, node: object): Reads {
-  const n = node as AST.Statement | AST.Expr
+  if (!mayName(name, node)) return Reads.None
+  const n = node as AST.Statement | AST.Expr | AST.Arg | AST.PatternElement
   const is = (e: AST.Expr) => {
     const named = ungroup(e)
     return named.kind === 'IdentExpr' && named.name === name
   }
   let reads = Reads.None
-  let read: unknown = null
-  if (n.kind === 'ForStmt' && is(n.iterable)) [reads, read] = [Reads.Loops, n.iterable]
-  else if ((n.kind === 'IndexExpr' || (n.kind === 'MemberExpr' && n.member.kind === 'field' && n.member.name === 'len')) && is(n.object)) [reads, read] = [Reads.Elements, n.object]
+  // The parts of the node that have been looked at
+  const seen: unknown[] = []
+  if ('kind' in n) {
+    const measured = (e: object) => (e as AST.Expr).kind === 'MemberExpr' && (e as AST.MemberExpr).member.kind === 'field' && ((e as AST.MemberExpr).member as { name: string }).name === 'len'
+    if (n.kind === 'LiteralExpr') return Reads.None
+    if (n.kind === 'ForStmt' && is(n.iterable)) [reads, seen[0]] = [Reads.Loops, n.iterable]
+    else if ((n.kind === 'IndexExpr' || (n.kind === 'MemberExpr' && measured(n))) && is(n.object)) [reads, seen[0]] = [Reads.Elements, n.object]
+    // A length that is assigned shows elements past the range's, from where
+    // it starts
+    if (n.kind === 'AssignmentStmt' && measured(n.target) && is((n.target as AST.MemberExpr).object)) return Reads.All
+    if (n.kind === 'MemberExpr') seen.push(n.member)
+    if ('label' in n) seen.push(n.label)
+  }
   for (const key in node) {
     const part = (node as Record<string, unknown>)[key]
-    if (part === name) return Reads.All
-    if (part && typeof part === 'object' && part !== read && key !== 'span') reads = Math.max(reads, readsOf(name, part))
+    if (part === name) {
+      // (f(r: 1) and (r: x) = v name a field, and (r:) the variable)
+      if ('kind' in n && ((key === 'name' && n.kind === 'Arg' && n.value) || (key === 'field' && n.kind === 'named'))) continue
+      return Reads.All
+    }
+    if (part && typeof part === 'object' && key !== 'span' && !seen.includes(part)) reads = Math.max(reads, readsOf(name, part))
     if (reads === Reads.All) break
   }
   return reads
 }
 
+// Whether a word of a statement is this name: asked of each let of a range
+// for the statements after it, so the words of each are kept. Of anything but
+// a statement it is not known.
+const WORDS = new WeakMap<object, Set<string>>()
+function mayName(name: string, node: object): boolean {
+  const kind = (node as { kind?: string }).kind
+  if (!kind?.endsWith('Stmt') && kind !== 'FuncDecl') return true
+  let words = WORDS.get(node)
+  if (!words) {
+    const found = new Set<string>()
+    const walk = (part: object): void => {
+      for (const [key, value] of Object.entries(part)) {
+        if (typeof value === 'string') found.add(value)
+        else if (value && typeof value === 'object' && key !== 'span' && !ArrayBuffer.isView(value)) walk(value)
+      }
+    }
+    walk(node)
+    words = found
+    WORDS.set(node, found)
+  }
+  return words.has(name)
+}
+
 // Sets a slice variable to a range that fits, as far as what sees it reads
 // it: where only loops do, they walk the range itself (forToWat), by its
 // parts as they are here, `held` in locals that nothing after sets.
-function setToRange(names: string[], range: RangeParts, start: string, reads: Reads, ctx: CodegenContext, held = true): string {
-  const sets = [setRegisters({ names, global: false }, `${reads === Reads.All ? start : range.at} ${range.count}`, true)]
+function setToRange(names: string[], range: RangeParts, value: string, reads: Reads, ctx: CodegenContext, { held = true, tested = false } = {}): string {
+  const sets = [setRegisters({ names, global: false }, value, true)]
   if (reads === Reads.Loops && walksBounds(range)) {
     const hold = (wat: string) => {
       if (!held || CONSTANT.test(wat)) return wat
@@ -3708,7 +3752,8 @@ function setToRange(names: string[], range: RangeParts, start: string, reads: Re
       return `(local.get ${local})`
     }
     ctx.ranges ??= new WeakMap()
-    ctx.ranges.set(names, { ...range, ptr: hold(range.ptr), start: hold(range.start), end: hold(range.end) })
+    const [ptr, start, end] = [hold(range.ptr), hold(range.start), hold(range.end)]
+    ctx.ranges.set(names, { range: { ...range, ptr, start, end, len: !tested || range.len === null ? null : range.len === range.end ? end : hold(range.len) }, tested })
   }
   return sets.join('\n')
 }
@@ -3864,11 +3909,12 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
     const test = { setup: range.setup.join('\n'), test: range.fits }
     if (discards) return { ...test, body: branch() }
     const reads = readsOf(pattern.name, arm.thenBranch)
+    const value = `${reads === Reads.All ? range.present : range.at} ${range.count}`
     // Loops over it read the range's parts where they are, unless something
     // in the branch sets one: it is then written again, with them held, and
     // so is what is in it.
     if (reads === Reads.Loops && walksBounds(range) && !ctx.holds) {
-      const bound = setToRange(bindingNames, range, range.present, reads, ctx, false)
+      const bound = setToRange(bindingNames, range, value, reads, ctx, { held: false })
       const body = branch()
       if (![range.ptr, range.start, range.end].some((wat) => setsLocalOf(body, wat))) {
         return bindingNames.some((n) => body.includes(`$${n}`)) ? { ...test, body: `${bound}\n${body}` } : { ...test, body, range }
@@ -3877,7 +3923,7 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
     const holds = ctx.holds
     ctx.holds = true
     try {
-      const bound = setToRange(bindingNames, range, range.present, reads, ctx)
+      const bound = setToRange(bindingNames, range, value, reads, ctx)
       return { ...test, body: `${bound}\n${branch()}` }
     } finally {
       ctx.holds = holds
@@ -4821,7 +4867,7 @@ function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
     // The locals collectLocals gave the variable.
     const names = ctx.locals.get(name)
     if (!names) throw new Error(`Missing locals for '${name}' at offset ${stmt.pattern.span.start}`)
-    if (elements?.range && elements.fits === null) return [...elements.setup, setToRange(names, elements.range, '', reads, ctx)].join('\n')
+    if (elements?.range) return [...elements.setup, setToRange(names, elements.range, elements.pair, reads, ctx, { tested: elements.tested })].join('\n')
     return setRegisters({ names, global: false }, value, true)
   }
 
@@ -5039,7 +5085,7 @@ function forToWat(stmt: AST.ForStmt, ctx: CodegenContext): string {
   // A loop reads only the elements there are, and their number
   const named = ungroup(stmt.iterable)
   const known = named.kind === 'IdentExpr' ? ctx.ranges?.get(ctx.locals.get(named.name) ?? []) : undefined
-  const elements = known ? { setup: [], pair: `${known.at} ${known.count}`, range: known, fits: null } : elementsOf(stmt.iterable, ctx)
+  const elements = known ? { setup: [], pair: exprToWat(stmt.iterable, ctx), ...known } : elementsOf(stmt.iterable, ctx)
   const value = elements.setup.length === 0 ? elements.pair : `(block (result i32 i32)\n${elements.setup.join('\n')}\n${elements.pair})`
   const iterWat = scope.iterable.continues ? `(loop $continue (result ${typeToWasm(iterType).join(' ')}) ${value})` : value
 
@@ -5129,7 +5175,7 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
   // size, and the index is how far it is from the start. There is a pass
   // where the start is before the end and, where the range is tested, it
   // fits. What the body changes is held from before it.
-  const { range, fits } = elements
+  const { range, tested } = elements
   if (range && !scope.iterable.continues && walksBounds(range)) {
     const own = [indexName, ...valueLocals].map((n) => `(local.set $${n} )`).join('')
     const holds: string[] = []
@@ -5145,7 +5191,7 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
     // The index and the start, summed, are the place in the slice
     const [i, from] = [`(local.get ${index})`, start].map((wat) => wat.replace(/[$().]/g, '\\$&'))
     const pass = !index ? body : body.replace(new RegExp(`\\(i32\\.add (?:${i} ${from}|${from} ${i})[\\u2000-\\u2008]*\\)`, 'g'), () => `(local.get ${ptr})`)
-    return `${elements.setup.map((wat) => `${wat}\n`).join('')}(if $break ${fits === null ? isWalked(range) : fitsWalked(range)} (then
+    return `${elements.setup.map((wat) => `${wat}\n`).join('')}(if $break ${tested ? fitsWalked(range) : isWalked(range)} (then
   ${holds.join('\n')}
   (local.set ${ptr} ${range.start})
   (loop $__next

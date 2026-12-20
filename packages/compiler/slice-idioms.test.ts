@@ -86,6 +86,76 @@ export func count(p: u32, n: u32, a: u32, b: u32) -> (u32, u32) {
     expect(both).toContain('(if $break (i32.ne (local.get $from) (local.get $xs_len))')
   })
 
+  test('a loop over a variable given one is the loop over the range', () => {
+    const f = (code: string) => body(`func f(s: []u32, a: u32, b: u32) -> u32 {\nlet t: u32 = 0\n${code}\nreturn t\n}`, 'f')
+    const loop = /\(if \$break \(i32\.and \(i32\.lt_u \(local\.get \S+\) \(local\.get \S+\)\) \(i32\.le_u \(local\.get \S+\) \(local\.get \S+\)\)\)/g
+    expect(f('for x in s[a..b] ?? [] { t += x }').match(loop)?.length).toBe(1)
+    expect(f('let r = s[a..b] ?? []\nfor x in r { t += x }').match(loop)?.length).toBe(1)
+    expect(f('let r = s[a..b] ?? []\na = 9\nfor i, x in r { t += x * i }').match(loop)?.length).toBe(1)
+    expect(f('let r = s[a..b] ?? s\nfor x in r { t += x }').match(loop)).toBe(null)
+  })
+
+  // What is no variable's name is no use of the variable, and every use is
+  // seen: an empty range starts where its elements would only where nothing
+  // reads where it starts.
+  test('a variable is used where it is named, and not where a field, an argument, a label or a literal is', () => {
+    const f = (code: string) => body(`type Box = (r: u32, k: u32)\nfunc keep(x: []u8) { }\nfunc box(b: Box) -> u32 => b.k\nfunc f(s: []u8, a: u32, b: u32, v: Box) -> u32 {\nlet t: u32 = 0\nlet q: []u8 = s\nif let r = s[a..b] {\nfor x in r { t += x }\n${code}\n}\nreturn t\n}`, 'f')
+    const chosen = (code: string) => /\(select \(i32\.const -1\) \(i32\.const 8\)/.test(f(code))
+    for (const code of ['', 't += v.r', 't += box(Box(r: 1, k: 2))', 'loop r { break r }', 'do r { break r when t == 1 }', 'keep("r")', 'v.r = 2', 't += r.len', 't += r[0] ?? 1', 'let (r: y, k: z) = v\nt += y + z', 'let y = 0:u32\n(r: y, k: t) = v\nt += y']) {
+      expect([code, chosen(code)]).toEqual([code, false])
+    }
+    for (const code of ['keep(r)', 'r.keep()', 'let y = (r:, k: 1)\nkeep(y.r)', 'let y = (r, 1)\nkeep(y.0)', 't += r.ptr as u32', 'r = s', '(r, _) = (s, 1)', 'r.len = 2', 'r.len += 1', 'defer keep(r)', 'func g() { keep(r) }\ng()', 'if r == s { t = 1 }',
+      'q = if t == 1 { s } else { r }', 'keep(r[0..] ?? "")', 'keep((r))']) {
+      expect([code, chosen(code)]).toEqual([code, true])
+    }
+  })
+
+  test('a length stated of an empty one is of the elements where a function\'s result has them', async () => {
+    const e = await run(`func cut(s: []u32, a: u32, b: u32) -> []u32 => s[a..b] ?? []
+func lay() {
+  let at = 0 as [*]mut u32
+  at[1] = 9
+  at[3] = 5
+}
+export func here(a: u32) -> u32 {
+  lay()
+  let s: []u32 = (0 as [*]u32, 0:u32)
+  let r = s[a..0] ?? []
+  r.len = 2
+  return r[1] ?? 77
+}
+export func twin(a: u32) -> u32 {
+  lay()
+  let s: []u32 = (0 as [*]u32, 0:u32)
+  let r = cut(s, a, 0)
+  r.len = 2
+  return r[1] ?? 77
+}`)
+    expect([e.here(0), e.twin(0)]).toEqual([5, 5])
+  })
+
+  // Each operand is written once: one inside another inside another would
+  // else double at each
+  test('nested comparisons, fallbacks and branches are written once', () => {
+    const nested = (depth: number, around: (inner: string, at: number) => string) => {
+      let inner = 'a'
+      for (let i = 0; i < depth; i++) inner = around(inner, i)
+      const wat = body(`func f(s: []u8, a: u32, b: u32, c: u32) -> u32 {\nreturn ${inner}\n}`, 'f')
+      return wat.match(/\(local\.get \$b\)/g)!.length
+    }
+    for (const around of [
+      (x: string) => `(if s[${x}..b] == none { 1:u32 } else { 2:u32 })`,
+      (x: string) => `(if none != s[${x}..b] { 1:u32 } else { 2:u32 })`,
+      (x: string) => `(if (s[${x}..b] ?? "") == none { 1:u32 } else { 2:u32 })`,
+      (x: string) => `(s[${x}..b] ?? "").len`,
+      (x: string, i: number) => `(if let r${i} = s[${x}..b] { r${i}.len } else { 2:u32 })`,
+      (x: string, i: number) => `(if let r${i} = s[c..b] { ${x} } else { 2:u32 })`,
+    ]) {
+      const [two, twelve] = [nested(2, around), nested(12, around)]
+      expect([around('x', 0), twelve]).toEqual([around('x', 0), two * 6])
+    }
+  })
+
   test('a loop reads the bounds as they were, whatever its body or a branch assigns', async () => {
     const e = await run(`data xs = [1:u32, 2, 3, 4, 5, 6, 7, 8]
 export func body(a: u32, b: u32) -> u32 {
