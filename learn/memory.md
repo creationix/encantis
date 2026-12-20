@@ -163,7 +163,7 @@ func at(xs: []u32, i: u32) -> u32 => xs[i]
 ```
 
 ```errors
-runtime index on []u32 requires 'if let' or '??' (no optional type for u32)
+runtime index on []u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
 So every index into an array or a slice is one of two kinds: proven, and free, or checked, with the fallback written where you can see it. The one exception is in the type: a many-pointer, `[*]T`, has no length, so indexing it checks nothing, like a pointer in C.
