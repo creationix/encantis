@@ -55,12 +55,17 @@ const MAX = 4294967295
 
 describe('a value no number has a place for is refused where the generic is declared (#672)', () => {
   const vec = (n: string, items: string) => `func Vec(comptime n: ${n}, comptime T: type) -> type => (len: u32#(n + 1), items: ${items})\n`
+  // (n + 1 is no u32 for the largest n: in a wider type it is)
+  const wide = (n: string, items: string) => vec(n, items).replace('n + 1', '(n as u64) + 1')
   const pop = 'v.len = v.len - 1'
   const keep = (T: string) => `func keep(xs: []${T}) -> u32 => xs.len\n`
   const wrong: [string, string, string][] = [
     ['a plain u32 in a struct whose other field leaves no room for 4294967295', `${vec('u32', '[n]T')}func pop(comptime n: u32, comptime T: int, v: *mut Vec(n, T)) { ${pop} }`, 'cannot assign u32 to u32#(n + 1)'],
     ['of u8s', `${vec('u32', '[n]T')}func pop(comptime n: u32, v: *mut Vec(n, u8)) { ${pop} }`, 'cannot assign u32 to u32#(n + 1)'],
     ['of pointers', `${vec('u32', '[n]*T')}func pop(comptime n: u32, comptime T: type, v: *mut Vec(n, T)) { ${pop} }`, 'cannot assign u32 to u32#(n + 1)'],
+    ['of elements of no bytes too, as n + 1 is no u32 for 4294967295', `${vec('u32', '[n]T')}func pop(comptime n: u32, comptime T: type, v: *mut Vec(n, T)) { ${pop} }`, 'cannot assign u32 to u32#(n + 1)'],
+    ['a u8 in one more than a u8 holds', 'func f(comptime n: u8, x: u8) -> u32#(n + 1) => x', 'cannot assign u8 to u32#(n + 1)'],
+    ['any u32 in one more than a u32 holds', 'func f(comptime n: u32, x: u32) -> u32#(n + 1) => x', 'cannot assign u32 to u32#(n + 1)'],
     ['a number of a small type', `${vec('u16', '[n]T')}func pop(comptime n: u16, comptime T: type, v: *mut Vec(n, T)) { ${pop} }`, 'cannot assign u32 to u32#(n + 1)'],
     ['a range that is not proven, of elements of four bytes', `${keep('u32')}func f(comptime n: u32, xs: *[n]u32, a: u32, b: u32) -> u32 {\nassert a <= b\nreturn keep(xs[a..b]) }`, "no function 'keep' accepts (?[]u32)"],
     ['a range that is not proven, of a u16', `${keep('u8')}func f(comptime n: u16, xs: *[n]u8, a: u32, b: u32) -> u32 {\nassert a <= b\nreturn keep(xs[a..b]) }`, "no function 'keep' accepts (?[]u8)"],
@@ -76,6 +81,7 @@ describe('a value no number has a place for is refused where the generic is decl
     ['a computed one', 'func W(comptime k: u16) -> type => (a: u32#(k + 1))\nfunc f(comptime n: u16, x: u32, p: *mut W(n / 2)) { p.a = x }', 'cannot assign u32 to u32#((n / 2) + 1)'],
     ['a range past every length', 'func f(comptime n: u8, p: *[n]u8) -> []u8 => p[0..300]', 'range 0..300 is out of bounds for *[n]u8'],
     ['one that nothing uses as a []u8', 'func f(comptime n: u8, p: *[n]u8) { let r = p[..256] }', 'range 0..256 is out of bounds for *[n]u8'],
+    ['more bits than are left of the largest u512', 'func f(comptime n: u512, x: u32) -> u32#(((n * n * n) >> 511) >> 489) => x', 'cannot assign u32 to u32#(((n * n * n) >> 511) >> 489)'],
     ['a literal larger than a module', 'func f(comptime n: u32) -> u32 { let x = &[1:u8; n + 2000000000]\nreturn x.len }', 'the module would hold at least 2000000000 bytes of data, more than the 1073741824 (1 GiB) a wasm module can be'],
     ['an i32 given for a u32', 'func W(comptime k: u32) -> type => (a: [k]u8)\nfunc f(comptime n: u32, p: *W(1 << n)) -> u32 => p.a.len', "argument 1 of 'W': cannot assign i32 to u32: type the literal, (1:u32) << n"],
     ['one of two applications', 'func R(comptime n: u32) -> type => (at: u32#n)\nfunc f(comptime n: u32, p: *mut R(8), q: *mut R(n)) { q.at = 100\np.at = 100 }', 'cannot assign int(100) to u32#8'],
@@ -84,18 +90,17 @@ describe('a value no number has a place for is refused where the generic is decl
 
   // Nearly the same, and right for the number used
   const right: [string, string, string][] = [
-    ['in a struct of elements of no bytes', `${vec('u32', '[n]T')}func pop(comptime n: u32, comptime T: type, v: *mut Vec(n, T)) { ${pop} }`, `export func g(v: *mut Vec(${MAX}, [0]u8)) { pop(v) }`],
-    ['in a struct with a pointer to them', `${vec('u32', '*[n]T')}func pop(comptime n: u32, comptime T: int, v: *mut Vec(n, T)) { ${pop} }`, `export func g(v: *mut Vec(${MAX}, u8)) { pop(v) }`],
+    ['in a struct of elements of no bytes', `${wide('u32', '[n]T')}func pop(comptime n: u32, comptime T: type, v: *mut Vec(n, T)) { ${pop} }`, `export func g(v: *mut Vec(${MAX}, [0]u8)) { pop(v) }`],
+    ['in a struct with a pointer to them', `${wide('u32', '*[n]T')}func pop(comptime n: u32, comptime T: int, v: *mut Vec(n, T)) { ${pop} }`, `export func g(v: *mut Vec(${MAX}, u8)) { pop(v) }`],
     ['a constant in a range', 'func f(comptime n: u8) -> u32#n => 254', 'export func g() -> u32 => f(255)'],
     ['a constant index', 'func f(comptime n: u8, p: *[n]u8) -> u8 => p[254]', 'export func g(p: *[255]u8) -> u8 => f(p)'],
     ['a length', 'func f(comptime n: u8, p: *[255]u8) -> *[n]u8 => p', 'export func g(p: *[255]u8) -> u8 => f(255, p)[0]'],
-    ['a u8', 'func f(comptime n: u8, x: u8) -> u32#(n + 1) => x', 'export func g(x: u8) -> u32 => f(255, x)'],
+    ['a u8', 'func f(comptime n: u8, x: u8) -> u32#((n as u32) + 1) => x', 'export func g(x: u8) -> u32 => f(255, x)'],
     ['a number with a range', 'func f(comptime n: u32#17, x: u8) -> u32#(n * 16) => x', 'export func g(x: u8) -> u32 => f(16, x)'],
     ['a range as wide as its place', 'func f(comptime n: u32, x: u32#(n + 256)) -> u8 => x', 'export func g(x: u8) -> u8 => f(0, x)'],
-    ['the whole u32', 'func f(comptime n: u32, x: u32) -> u32#(n + 1) => x', `export func g(x: u32) -> u32 => f(${MAX}, x)`],
-    ['a constant past the range of a parameter it meets', 'func f(comptime n: u32#17, a: u32) -> u32#(n + 4294967291) => max(4294967295, n) + a', 'export func g(a: u32) -> u32 => f(5, a)'],
+    ['the whole u32', 'func f(comptime n: u32, x: u32) -> u32#((n as u64) + 1) => x', `export func g(x: u32) -> u32 => f(${MAX}, x)`],
+    ['a constant past the range of a parameter it meets', 'func f(comptime n: u32#17, a: u32) -> u32#((n as u64) + 4294967291) => max(4294967295, n) + a', 'export func g(a: u32) -> u32 => f(5, a)'],
     ['the same in a length', 'func f(comptime n: u32#17, p: *[max(4294967295, n) >> 1]u8) -> u32 => p.len', 'export func g(p: *[2147483647]u8) -> u32 => f(5, p)'],
-    ['some bits of a product past every type', 'func f(comptime n: u512, x: u32) -> u32#(((n * n * n) >> 511) >> 489) => x', `export func g(x: u32) -> u32 => f(${1n << 344n}, x)`],
     ['a number whose type names another', 'func f(comptime n: u32, comptime m: u32#(n + 1), x: u16) -> u32#(m + 1) => x', 'export func g(x: u16) -> u32 => f(65535, 65535, x)'],
     ['one that names a later one', 'func f(comptime m: u32#(n + 1), comptime n: u32, x: u16) -> u32#(m + 1) => x', 'export func g(x: u16) -> u32 => f(65535, 65536, x)'],
     ['a literal of so many elements', 'func f(comptime n: u32) -> u32 { let x = &[1:u8; n * 300000000]\nreturn x.len }', 'export func g() -> u32 => f(0)'],
@@ -136,6 +141,66 @@ describe('a value no number has a place for is refused where the generic is decl
     })
   }
 
+  // A step that does not fit its type (#692) for any number is the
+  // declaration's error, and one that fits for a number an instance's
+  const step = (e: string, use = '') => `func f(comptime n: u32, comptime b: u8, comptime k: i8, comptime T: type) -> u64 => ${e} as u64${use && `\nexport func g() -> u64 => f(${use})`}`
+  for (const [e, message] of [
+    ['((n + 5000000) * 1000)', 'this is at least 5000000000 for every number it can be given, which does not fit u32'],
+    ['(0:u8 - b - 1)', 'this is at most -1 for every number it can be given, which does not fit u8'],
+    ['(b * 2 + 255 + 1)', 'this is at least 256 for every number it can be given, which does not fit u8'],
+    ['((1:u32) << 31 << (n / 4294967295 + 1))', 'this is at least 4294967296 for every number it can be given, which does not fit u32'],
+    ['((1:u32) << (n + 32))', 'shift count is at least 32 for every number it can be given, which is not below the width of u32, 32 bits'],
+    ['((n >> 32:u32) - 1)', 'shift count 32 is not below the width of u32, 32 bits'],
+    ['(b << (-1 - abs(k / 2)))', 'shift count is at most -1 for every number it can be given, which is negative'],
+  ] as const) {
+    test(`no number gives ${e} one of its type`, () => expect(declared(step(e))).toEqual([message]))
+  }
+  for (const [e, use] of [
+    ['(n - 5000000)', '5000000, 0, 0, u8'],
+    ['(n + 4294967295)', '0, 0, 0, u8'],
+    ['(n * 4294967295)', '1, 0, 0, u8'],
+    ['(100000:u32 / n * 4294967295)', '100000, 0, 0, u8'],
+    ['(0:u8 - b)', '0, 0, 0, u8'],
+    ['(-b)', '0, 0, 0, u8'],
+    ['(b + 255)', '0, 0, 0, u8'],
+    ['((1:u32) << n << 30)', '1, 0, 0, u8'],
+    ['(b >> (n + 7))', '0, 1, 0, u8'],
+    ['(b << (k - 100))', '0, 0, 107, u8'],
+    ['(n >> sizeof(T))', '9, 0, 0, u16'],
+    ['(abs(k * 64 - 64) as u8)', '1, 0, 0, u8'],
+    ['(sizeof(T) + 4294967295)', '1, 0, 0, [0]u8'],
+    ['(sizeof(T) - 5000)', '1, 0, 0, [5000]u8'],
+    ['[1:u8; n - 4294967290].len', '4294967291, 0, 0, u8'],
+  ] as const) {
+    test(`a number gives ${e} one of its type`, () => {
+      expect(declared(step(e))).toEqual([])
+      expect(declared(step(e, use))).toEqual([])
+    })
+  }
+
+  test('a value of a type parameter is shifted by what some type of its class has bits for', () => {
+    const shift = (count: string, use = '') => declared(`func f(comptime T: int, comptime n: u32, x: T) -> T => x << (${count})${use}`)
+    expect(shift('n + 8', '\nexport func g(x: u64) -> u64 => f(u64, 50, x)')).toEqual([])
+    expect(shift('sizeof(T) * 8 - 1', '\nexport func g(x: u8) -> u8 => f(u8, 0, x)')).toEqual([])
+    expect(shift('n + 64')).toEqual(['shift count is at least 64 for every number it can be given, which is not below the width of any type T: int may be, 64 bits at most'])
+    expect(shift('(300:i32) to T')).toEqual([])
+  })
+
+  test('the type of a parameter that another decides is told to the module that gives it', () => {
+    const params = 'comptime n: u32, comptime m: u32#(n - 1)'
+    const is = (of: string) => `-1 does not fit u32: a constant does not wrap. To wrap, compute it in i64 and write to u32 after it${of}`
+    const { said } = program({
+      main: `import "./a" (\n  "f" func f(${params}) -> u32\n  "G" func G(${params}) -> type\n)\nexport func g() -> u32 => f(0, 0)\nexport func h(p: *G(0, 0)) {}`,
+      a: `export func f(${params}) -> u32 => m\nexport func G(${params}) -> type => [m]u8`,
+    })
+    expect(said.toSorted((x, y) => (x.file + x.line < y.file + y.line ? -1 : 1))).toEqual([
+      { file: 'a', line: 1, message: is(', in f(n = 0)'), from: ['main:5'] },
+      { file: 'a', line: 2, message: is(', in G(n = 0)'), from: ['main:6'] },
+      { file: 'main', line: 5, message: `f(n = 0) cannot be instantiated: ${is('')} (a.ents:1:49)`, from: [] },
+      { file: 'main', line: 6, message: `G(n = 0) cannot be applied: ${is('')} (a.ents:2:49)`, from: [] },
+    ])
+  })
+
   // Every u32 is an end within 4294967295 elements, so a checker that proves
   // ranges may take this one
   test('accepted: a range that the longest array may prove', () => {
@@ -150,7 +215,7 @@ describe('random generics', () => {
   type By = { n: bigint; m: bigint; T: string } | null
   type Text = (by: By) => string
   const TYPES: Record<string, bigint> = { u8: 255n, u16: 65535n, u32: 4294967295n, 'u32#17': 16n }
-  const CLASSES: Record<string, string[]> = { type: ['u8', 'u64', '[0]u8', 'bool', '(u16, [0]u32)', '*u8'], int: ['u8', 'i8', 'u16', 'u512'], eq: ['bool', 'u8', 'u512', '*u8'] }
+  const CLASSES: Record<string, string[]> = { type: ['u8', 'u64', '[0]u8', 'bool', '(u16, [0]u32)', '*u8'], int: ['u8', 'i8', 'u16', 'u64'], eq: ['bool', 'u8', 'u512', '*u8'] }
 
   function made(seed: number) {
     const roll = rolls(seed)
@@ -173,11 +238,20 @@ describe('random generics', () => {
         const [of, times, down] = [name('n'), 2 + roll(5), [roll(512), roll(512)]]
         return (by) => `(((${Array.from({ length: times }, () => of(by)).join(' * ')}) >> ${down[0]}) >> ${down[1]})`
       }
-      const kind = roll(depth === 0 ? 4 : 9)
+      const kind = roll(depth === 0 ? 4 : 11)
       if (kind < 3) return name(roll(4) === 0 ? 'm' : 'n')
       if (kind === 3) {
         const c = constant()
         return () => c
+      }
+      if (kind === 9) {
+        // (a wider type, where more steps fit)
+        const [of, to] = [number(depth - 1), pick(['i64', 'u64'])]
+        return (by) => `(${of(by)} as ${to})`
+      }
+      if (kind === 10) {
+        const of = number(depth - 1)
+        return (by) => `(-${of(by)})`
       }
       const [a, b] = [number(depth - 1), number(depth - 1)]
       const op = pick(['+', '+', '+', '-', '*', '/', '%', '>>', '<<', '&', 'min', 'max'])
@@ -295,6 +369,9 @@ describe('random generics', () => {
         program({ main: use(by, extra) }).said.filter((e) => e.message !== "unknown identifier 'nope'").map((e) => `${e.line} ${e.message}`)
       const [plain, beside] = [said('let z = 0\n'), said('let z = nope\n')]
       if (plain.length > 0) seen++
+      // and it is right where the function written by hand is
+      const hand = errorsOf(text(by))
+      if ((plain.length > 0) !== (hand.length > 0)) throw new Error(`seed ${seed}: ${JSON.stringify({ plain, hand }, null, 1)}\n${use(by, '')}\nby hand:\n${text(by)}`)
       if (plain.join('\n') !== beside.join('\n')) throw new Error(`seed ${seed}: ${JSON.stringify({ plain, beside }, null, 1)}\n${use(by, '')}`)
     }
     expect(seen).toBeGreaterThan(count / 20)
