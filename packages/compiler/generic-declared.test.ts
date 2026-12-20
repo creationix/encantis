@@ -537,6 +537,10 @@ describe('what another number picks, or makes nothing of, refuses no right one (
   }
   test('a length that only 0 makes legal is 0, whatever the numbers looked at', () => {
     expect(declared('func f(comptime n: u8, comptime m: u32#n, q: *[(-(m & n))]u8, c: u8) {\nlet x: []u8 = q[0..c]\n}')).toHaveLength(1)
+    // (nor too large for a local, where the only length there is is 0)
+    const copied = (comptime: string, length: string) => `func f(${comptime}q: *[${length}]u8) {\nlet x = q.*\n}`
+    expect(errorsOf(copied('', '0'))).toEqual([])
+    expect(declared(copied('comptime m: u32, ', '(0 - m)'))).toEqual([])
   })
   test('a range that is all of its type for the numbers looked at proves nothing', () => {
     expect(declared('func f(comptime n: u32, q: *[9]u8, i: u16#(n * 8192 + 8192)) {\nlet x: []u8 = q[0..i]\n}')).toHaveLength(1)
