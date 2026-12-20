@@ -1386,9 +1386,17 @@ export func go(a: f32, b: f64) -> f64 => root(a) + root(b)
   })
 })
 
+// A folder of files on the platform the tests run on, by their paths in it:
+// its URI (on Windows with a drive), and a server that reads them
+const ws = `${uriOf(pathOf('file:///w') as string)}/`
+const serverOf = (texts: Record<string, string>) => {
+  const at = new Map(Object.keys(texts).map((name) => [pathOf(`${ws}${name}`) as string, name]))
+  return server({ readFile: async (path) => texts[at.get(path) ?? ''] ?? null, findFiles: async () => Object.keys(texts).map((name) => `${ws}${name}`) })
+}
+
 describe('call hierarchy', () => {
   const files: Record<string, string> = {
-    '/w/lib.ents': `export func twice(comptime T: ord, x: T, y: T) -> T => if x > y { x } else { y }
+    'lib.ents': `export func twice(comptime T: ord, x: T, y: T) -> T => if x > y { x } else { y }
 export func pick(comptime T: type, comptime before: (T, T) -> bool, a: T, b: T) -> T {
   func of(first: bool) -> T => if first { a } else { b }
   return of(before(a, b))
@@ -1396,7 +1404,7 @@ export func pick(comptime T: type, comptime before: (T, T) -> bool, a: T, b: T) 
 export func less(a: u32, b: u32) -> bool => small(a) && a < b
 func small(a: u32) -> bool => a < 9
 `,
-    '/w/main.ents': `import "env" ("log" func log(x: i32))
+    'main.ents': `import "env" ("log" func log(x: i32))
 import "./lib" (
   "twice" func larger(comptime T: ord, x: T, y: T) -> T
   "pick" func pick(comptime T: type, comptime before: (T, T) -> bool, a: T, b: T) -> T
@@ -1414,17 +1422,17 @@ test "t" {
 }
 `,
     // A name of its own for the import, and a declaration that does not parse yet
-    '/w/more/third.ents': 'import "../lib" ("less" func lt(a: u32, b: u32) -> bool)\nfunc has(k: u32) -> bool => lt(k, 1) || k.lt(2)\nfunc bad( {\n',
+    'more/third.ents': 'import "../lib" ("less" func lt(a: u32, b: u32) -> bool)\nfunc has(k: u32) -> bool => lt(k, 1) || k.lt(2)\nfunc bad( {\n',
     // A less of its own, and an import of a file that is not lib
-    '/w/other.ents': 'import "./main" ("go" func go() -> u32)\nfunc less() -> u32 => go()\nfunc more() -> u32 => less()\n',
+    'other.ents': 'import "./main" ("go" func go() -> u32)\nfunc less() -> u32 => go()\nfunc more() -> u32 => less()\n',
   }
   type Item = { name: string; detail?: string; uri: string; selectionRange: { start: { line: number; character: number } } }
-  const shown = (i: Item) => `${i.uri.slice('file:///w/'.length)}:${i.selectionRange.start.line + 1} ${i.name}`
-  const main = 'file:///w/main.ents'
+  const shown = (i: Item) => `${i.uri.slice(ws.length)}:${i.selectionRange.start.line + 1} ${i.name}`
+  const main = `${ws}main.ents`
 
   async function at(name: string, texts = files) {
-    const s = server({ readFile: async (path) => texts[path] ?? null, findFiles: async () => Object.keys(texts).map((path) => `file://${path}`) })
-    const text = texts['/w/main.ents']
+    const s = serverOf(texts)
+    const text = texts['main.ents']
     await s.open(main, text)
     const items = await s.at<Promise<Item[] | null>>('prepare', main, text, text.indexOf(name))
     const item = items?.[0]
@@ -1470,9 +1478,9 @@ test "t" {
 
   test('a method of a value whose type another file declares', async () => {
     const texts = {
-      '/w/main.ents': 'export func less(comptime T: ord, a: T, b: T) -> bool => a < b\n',
-      '/w/box.ents': 'export func Box(comptime T: type) -> type => (v: T)\nexport func open(comptime T: type, b: *Box(T)) -> T => b.v\n',
-      '/w/use.ents': `import "./main" ("less" func less(comptime T: ord, a: T, b: T) -> bool)
+      'main.ents': 'export func less(comptime T: ord, a: T, b: T) -> bool => a < b\n',
+      'box.ents': 'export func Box(comptime T: type) -> type => (v: T)\nexport func open(comptime T: type, b: *Box(T)) -> T => b.v\n',
+      'use.ents': `import "./main" ("less" func less(comptime T: ord, a: T, b: T) -> bool)
 import "./box" (
   "Box" func Box(comptime T: type) -> type
   "open" func open(comptime T: type, b: *Box(T)) -> T
@@ -1489,7 +1497,7 @@ func plain(n: u32) -> bool => n.less(3)
   test('a file changed since is read again', async () => {
     const texts = { ...files }
     const { s, item } = await at('less, 2', texts)
-    texts['/w/more/third.ents'] = 'import "../lib" ("less" func lt(a: u32, b: u32) -> bool)\n\nfunc now() -> bool => lt(1, 2)\n'
+    texts['more/third.ents'] = 'import "../lib" ("less" func lt(a: u32, b: u32) -> bool)\n\nfunc now() -> bool => lt(1, 2)\n'
     const callers = await s.ask<Promise<{ from: Item }[]>>('incoming', { item })
     expect(callers.map((c) => shown(c.from))).toEqual(['main.ents:7 outer', 'main.ents:12 go', 'more/third.ents:3 now'])
   })
