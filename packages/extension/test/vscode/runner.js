@@ -113,6 +113,19 @@ exports.run = async function run() {
     JSON.stringify(renames.map((e) => e.newText)),
   );
 
+  // util.ents, which is not open, declares add
+  const references = await vscode.commands.executeCommand('vscode.executeReferenceProvider', main.uri, position('add(a, b)'));
+  const places = (references ?? []).map((l) => `${l.uri.path.split('/').pop()}:${l.range.start.line + 1}`).sort();
+  check('Find All References goes across files', places.join() === 'main.ents:2,main.ents:6,main.ents:6,util.ents:1', places.join(', '));
+
+  const util = await vscode.workspace.openTextDocument(at('util.ents'));
+  const along = await until(async () => {
+    const edit = await Promise.resolve(vscode.commands.executeCommand('vscode.executeDocumentRenameProvider', util.uri, util.positionAt(util.getText().indexOf('add')), 'plus')).catch(() => null);
+    return edit?.size > 0 ? edit : null;
+  });
+  const alongIn = (uri) => (along?.get(uri) ?? []).filter((e) => e.newText === 'plus').length;
+  check('rename goes to the files that import the name', alongIn(util.uri) === 1 && alongIn(main.uri) === 3, `${alongIn(util.uri)} in util.ents, ${alongIn(main.uri)} in main.ents`);
+
   await write(at('ugly.ents'), 'export   func  g( a:i32 )->i32=>a+1\n');
   const ugly = await vscode.workspace.openTextDocument(at('ugly.ents'));
   // VS Code makes the server's edit of the whole text into the least edits.
@@ -128,15 +141,48 @@ exports.run = async function run() {
   await vscode.commands.executeCommand('encantis.openWatPreviewSide');
   const folded = await previewText(undefined, (t) => t.includes('(module'));
   check('the WAT preview opens', !!folded && folded.includes('square_sum'), folded?.slice(0, 80));
-  if (!web) {
-    // Optimized by binaryen, which the desktop extension loads from its
-    // package (dist/node/binaryen.mjs) the first time
-    await vscode.commands.executeCommand('encantis.cycleWatOpt');
-    const optimized = await previewText(folded, (t) => t.includes('(module'));
-    check('the WAT preview optimizes (-O)', !!optimized && !optimized.includes('error'), optimized?.split('\n').slice(-2).join(' '));
-    await vscode.commands.executeCommand('encantis.cycleWatOpt');
-    await sleep(1500);
-    check('the WAT preview optimizes (release)', !preview()?.getText().includes('error'), preview()?.getText().slice(0, 80));
+
+  // From the preview to the source, and back
+  const toSource = async (needle) => {
+    const doc = preview();
+    const found = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', doc.uri, doc.positionAt(doc.getText().indexOf(needle) + needle.length));
+    return found?.[0] && `${(found[0].targetUri ?? found[0].uri).path.split('/').pop()}:${(found[0].targetRange ?? found[0].range).start.line + 1}`;
+  };
+  const sources = [await toSource('(func $square_sum'), await toSource('i32.mul')];
+  check('Go to Definition in the WAT preview opens the source', sources.join() === 'main.ents:6,util.ents:2', sources.join(', '));
+  const mainEditor = await vscode.window.showTextDocument(main, vscode.ViewColumn.One);
+  mainEditor.selection = new vscode.Selection(position('mul(add'), position('mul(add'));
+  await vscode.commands.executeCommand('encantis.revealInWat');
+  const previewEditor = vscode.window.visibleTextEditors.find((e) => e.document.uri.scheme === 'encantis-wat');
+  const selected = await until(() => {
+    const at = previewEditor?.selections.map((r) => previewEditor.document.getText(r)).join('\n');
+    return at?.includes('call $util$mul') ? at : null;
+  }, 5000);
+  check('Reveal in WAT Preview selects the code of a line', !!selected, previewEditor?.selections.map((r) => `${r.start.line}-${r.end.line}`).join(' '));
+
+  // Optimized by binaryen, which both extensions load from the .vsix's
+  // dist/node/binaryen.mjs the first time: what it shows is what the CLI's
+  // optimizer makes of the program (../optimized.ts)
+  const loaded = (t) => !t.startsWith(';; Not optimized yet');
+  const started = Date.now();
+  await vscode.commands.executeCommand('encantis.cycleWatOpt');
+  const first = await previewText(folded, loaded);
+  check('the WAT preview optimizes (-O)', !!first && first.includes('(module') && !first.includes(';; '), `${Date.now() - started} ms; ${first?.split('\n')[0]}`);
+  await vscode.commands.executeCommand('encantis.cycleWatOpt');
+  await vscode.commands.executeCommand('encantis.cycleWatOpt');
+  const read = async (name) => new TextDecoder().decode(await vscode.workspace.fs.readFile(at(`optimized/${name}`)));
+  for (const program of ['sort', 'starter', 'lantern']) {
+    const source = await vscode.workspace.openTextDocument(at(`optimized/${program}.ents`));
+    await vscode.window.showTextDocument(source, vscode.ViewColumn.One);
+    await vscode.commands.executeCommand('encantis.openWatPreviewSide');
+    const shown = () => vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'encantis-wat' && d.uri.path.endsWith(`/${program}.ents.wat`))?.getText();
+    await until(() => shown()?.includes('(module'));
+    for (const level of ['optimize', 'release']) {
+      const expected = await read(`${program}.${level}.wat`);
+      await vscode.commands.executeCommand('encantis.cycleWatOpt');
+      const same = await until(() => shown() === expected, 20000);
+      check(`${program}.ents optimized (${level}) is what the CLI makes of it`, same, `${shown()?.length} characters, ${expected.length} expected`);
+    }
     await vscode.commands.executeCommand('encantis.cycleWatOpt');
   }
 
