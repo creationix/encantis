@@ -485,3 +485,48 @@ h = h * 31 + a + b * 3 + s.len
     expect(totals.reached).toBeGreaterThan(count * 8)
   }, 60_000 + count * 400)
 })
+
+describe('a loop loads each element once (#701)', () => {
+  const loads = (wat: string) => wat.match(/\([if]\d+\.load/g)?.length ?? 0
+
+  test('in every form of loop over every kind of sequence', () => {
+    // How many registers an element of each type is loaded into
+    const types = { u8: 1, i8: 1, u16: 1, i16: 1, u32: 1, i32: 1, u64: 1, i64: 1, 'u32#7': 1, '*u8': 1, '*[!]u8': 1, f32: 1, f64: 1, u128: 2, '[]u8': 2, '(a: u8, b: u32)': 2, '[3]u16': 3 }
+    for (const [type, parts] of Object.entries(types)) {
+      for (const [params, over] of [[`s: []${type}`, 's'], [`s: *[4]${type}`, 's'], [`s: []${type}, a: u32, b: u32`, 's[a..b] ?? []'], [`s: []${type}`, 's[1..] ?? s'], ...(parts === 1 && type[0] !== 'f' ? [[`s: *[!]${type}`, 's']] : [])]) {
+        for (const [named, wanted] of [['x', parts], ['i, x', parts], ['_', 0], ['i, _', 0], ['&x', 0]] as const) {
+          const wat = body(`func f(${params}) -> u32 {\nlet n: u32 = 0\nfor ${named} in ${over} {\n${named.includes('x') ? 'let y = x' : ''}\nn += 1\n}\nreturn n\n}`, 'f')
+          // (one that ends at a zero reads each to see whether it is one)
+          expect([type, params, named, loads(wat)]).toEqual([type, params, named, params.includes('[!]' + type) ? 1 : wanted])
+        }
+      }
+    }
+    expect(loads(body('func f(z: *[!]u16) -> u32 => cstr_len(z)', 'f'))).toBeLessThanOrEqual(1)
+  })
+
+  test('up to the zero of a terminated array, with its sign and all of its bits', async () => {
+    const e = await run(`export memory
+data bytes: *[!]i8 = [-1, 2, -128, 127]
+data wide: *[!]u64 = [1, 0x100000000, 0xFFFFFFFFFFFFFFFF]
+data words: *[!]*[!]u8 = ["ab", "", "xyz"]
+data zero: *[!]u16 = []
+export func signed() -> i32 { let n: i32 = 0  for x in bytes { n = n * 2 + (x as i32) }  return n }
+export func high() -> u64 { let n: u64 = 0  for i, x in wide { n = n ^ (x * (i as u64 + 2)) }  return n }
+export func nested() -> u32 { let n: u32 = 0  for w in words { n = n * 10 + 1  for c in w { n += c as u32 } }  return n }
+export func empty() -> u32 { let n: u32 = 7  for i, x in zero { n = x as u32 + i }  return n }
+export func leaves(stop: i8) -> u32 {
+  let n: u32 = 0
+  for i, x in bytes {
+    continue when x == 2
+    break when x == stop
+    n += i + 1
+  }
+  return n
+}`)
+    expect(e.signed()).toBe(((-1 * 2 + 2) * 2 - 128) * 2 + 127)
+    expect(BigInt.asUintN(64, e.high() as unknown as bigint)).toBe(BigInt.asUintN(64, 2n ^ (3n << 32n) ^ (0xffffffffffffffffn * 4n)))
+    expect(e.nested()).toBe(((1 + 97 + 98) * 10 + 1) * 10 + 1 + 120 + 121 + 122)
+    expect(e.empty()).toBe(7)
+    expect([e.leaves(9), e.leaves(-128), e.leaves(-1)]).toEqual([8, 1, 0])
+  })
+})

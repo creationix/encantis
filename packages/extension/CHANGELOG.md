@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A loop over a terminated array, `for c in z` with `z: *[!]u8`, loads each element once, where it loaded it for the test and again for the variable (#701).
 - A loop over a range is the loop over its bounds, so it's no bigger than one written by hand (#584). `for i, u in units[lo..hi] ?? []` is 189 bytes, where it was 241; a loop over `rest` in `if let rest = xs[from..]` 154, from 217; `for c in track[from..end]` of a many-pointer 126, from 136; and `for i, x in xs[1..] ?? xs` 165, from 210. `if let`, `??` and `== none` test only whether a range fits, and the address of an empty range is worked out only where something can see it. A slice that isn't in memory, stated at address 0 or past 4 GiB, has ranges like any other there, where one that started at address 0 was none.
 - **Breaking:** a comparison of two unsigned numbers proves the range between them: after `assert from <= end && end <= row.len`, `row[from..end]` is a `[]T` with no check, up to the first write of either, and so is `s[from..end]` of a slice after `assert from <= end && end <= s.len`. Each side may be a constant or a sum, also of what is in memory, and is used as it was compared: `s[..4]` after `assert s.len >= 4`, `s[a..]` after `let n = s.len` and `assert a <= n`, `s[at..at + 4]` after `assert at <= at + 4 && at + 4 <= s.len`. It was a `?[]T`, so `let r = row[from..end]` can no longer be assigned a range that may be none, or `none`, later: write the type, `let r: ?[]mut u8 = row[from..end]`, as the error says. The same goes for a part of a tuple, `let t = (row[from..end], 1:u32)` and then `t.0 = …`, and for the result of a generic, `let g = pick(row[from..end])`. Where a bound was assigned after its comparison, the error for the range says which, and on what line (#657, #693).
 - A fill or copy of wide elements doesn't test that the bytes fit in 32 bits where a comparison said so of the count, `p[..n] = 0` after `assert n <= 100`, or a fill or copy before it tested the same count, also in a block inside (#693).
@@ -95,6 +96,9 @@
 - The `data` suggested for a writable cell has its type written wherever the literal alone would have another, as in `data name: *mut u32 = mut 1:u16` (#433).
 - A module `wabt` has no memory to assemble is an error that says so (#688).
 - Fixed: a module checked and compiled twice from one parse could differ the second time, a string copied into data being read from address 0. What is parsed is no longer written to: `TypeCheckResult.writable` has the literals that are writable data with no `mut` written (#691).
+- `none` given for a generic's type parameter takes the type the other arguments give it: `choose(none, p)` and `choose(p, none)` with `p: ?*u8` have `T = ?*u8`, where they were refused (#410).
+- The error for an index that isn't known to be in range says what to write, `(as in xs[i] ?? v, or if let x = xs[i] { ... })`, where it said `(no optional type for u8)` (#427).
+- `=>` in place of a block is told from a lambda by the `if` or loop it belongs to, also after a condition with blocks in it and on the next line (#396), `memory 0x1 0x2` says that `memory` takes one size (#398), and a `def` refused for the type written on its value has that one error (#397).
 - A large value in registers is compiled in time linear in its size: `x = [1; 16000]` of a `[16000]u8` took over a minute, and a struct of thousands of fields, written by name or used field by field, many seconds (#702).
 
 ## 0.8.1

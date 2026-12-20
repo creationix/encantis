@@ -1019,7 +1019,8 @@ function removedForm(source: string, pos: number): string | null {
   if (here.startsWith('`')) return 'template literals were removed: write the pieces as a list, &["Hi ", name, "!"]'
   if (here.startsWith('{') && /(^|\W)test$/.test(before)) return 'a test needs a name: test "what it checks" { ... }'
   if (here.startsWith(':') && /(^|\W)def\s+[a-z_]\w*$/.test(before)) return 'a def\'s type is written on its value: def x = 5:u32'
-  if (/^\d/.test(here) && /(^|\W)memory\s+\d+$/.test(before)) return 'memory takes one size, its pages at the start: memory 1'
+  // (a size in any base: 0x10, 0b1)
+  if (/^\d/.test(here) && /(^|\W)memory\s+\d\w*$/.test(before)) return 'memory takes one size, its pages at the start: memory 1'
   if (/^data(?!\w)/.test(here) && /(^|\W)sizeof$/.test(before)) return 'sizeof data was removed'
   if (here.startsWith('u{') && before.endsWith('\\')) {
     // In single quotes a codepoint is one character, not its UTF-8 bytes
@@ -1027,6 +1028,28 @@ function removedForm(source: string, pos: number): string | null {
     return literal && source[literal.start] === "'" ? "\\u{...} escapes were removed: write the character itself, 'é', or its number" : '\\u{...} escapes were removed: write the UTF-8 bytes, \\xHH each'
   }
   return null
+}
+
+// Whether `before` ends where an if, elif, else or loop has its body: going
+// back over what is in parentheses, brackets and braces, the first of these
+// words that no block after it belongs to. What encloses the end, and another
+// `=>`, begins something else.
+function awaitsBody(before: string): boolean {
+  let depth = 0
+  let blocks = 0
+  for (const { 0: token } of [...before.matchAll(/[()[\]{}]|=>|\b(?:if|elif|else|while|for|loop)\b/g)].reverse()) {
+    if (/[)\]}]/.test(token)) {
+      if (token === '}' && depth === 0) blocks++
+      depth++
+    } else if (/[([{]/.test(token)) {
+      if (--depth < 0) return false
+    } else if (depth === 0) {
+      if (token === '=>') return false
+      if (blocks === 0) return true
+      blocks--
+    }
+  }
+  return false
 }
 
 // The sentence for a syntax error at `pos` that is function syntax Encantis
@@ -1049,7 +1072,7 @@ function unsupportedFunctionSyntax(source: string, pos: number, expected: string
   // P1: |x| x > n, || true
   if (!arrowExpected && (here.startsWith('||') || BAR_PARAMS.test(here))) return NO_LAMBDAS
   // The body of an if, elif, else or loop is a block: if c => x
-  if (here.startsWith('=>') && /\b(if|elif|else|while|for|loop)\b[^{}]*$/.test(source.slice(lineStart, pos))) return BODY_IS_BLOCK
+  if (here.startsWith('=>') && awaitsBody(withoutQuotes(withoutComments(source)).slice(0, pos))) return BODY_IS_BLOCK
   // P2: (x) => ..., x => ...
   if (here.startsWith('=>')) {
     const before = source.slice(0, pos).trimEnd()

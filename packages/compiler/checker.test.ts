@@ -1,4 +1,5 @@
 /** biome-ignore-all lint/style/noNonNullAssertion: this is a test, it's fine */
+import { runTestsOfSource } from './test-utils'
 import { describe, expect, test } from 'bun:test'
 import { resolve } from 'node:path'
 import { isConcreteType, typecheck, typecheckProgram, typeKey, type TypeCheckResult } from './checker'
@@ -1071,7 +1072,7 @@ describe('writes through pointers', () => {
     expect(typeOf('view([2]u16, p)', 'p: *mut [3]u32')).toBe('*mut [3][2]u16')
     expect(typeOf('view((u8, u8, u8), p)', 'p: *[2]u32')).toBe('*[2](u8, u8, u8)')
     // An index of a view of a fixed extent is checked as any index
-    expect(view('return p.u32[i]', 'p: *[8]u8, i: u32')).toEqual(["runtime index on *[2]u32 requires 'if let' or '??' (no optional type for u32)"])
+    expect(view('return p.u32[i]', 'p: *[8]u8, i: u32')).toEqual(["runtime index on *[2]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"])
     expect(view('return p.u32[i] ?? 0', 'p: *[8]u8, i: u32')).toEqual([])
     expect(view('return p.u32[1]', 'p: *[8]u8')).toEqual([])
     expect(view('return p.u32[2]', 'p: *[8]u8')).toEqual(['index 2 out of bounds for *[2]u32'])
@@ -1149,11 +1150,11 @@ describe('arrays of arrays', () => {
 
   test('an unproven row index is resolved where the row is taken', () => {
     expect(errs('let r = rows[i][0]', 'i: u32')).toEqual([
-      "runtime index on [][2]i32 requires 'if let' or '??' (no optional type for [2]i32)",
+      "runtime index on [][2]i32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })",
     ])
     // ?? and if let resolve the index they are given, not the row it is taken from.
     expect(errs('let r = grid[i][0] ?? 0', 'i: u32')).toEqual([
-      "runtime index on *[2][3]i32 requires 'if let' or '??' (no optional type for [3]i32)",
+      "runtime index on *[2][3]i32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })",
     ])
     expect(errs('let r = grid[0][j] ?? 0\nlet s = (&grid[i]) ?? spare', 'i: u32, j: u32')).toEqual([])
     expect(errs('if let r = &rows[i] { let x = r[1] }', 'i: u32')).toEqual([])
@@ -1229,9 +1230,9 @@ describe('indexes not known to be in range', () => {
   // its own type, and an index not known to be in range is an error outside
   // if let and ??, which check it.
   test('an element at an index not known to be in range is resolved where it is read', () => {
-    expect(errs('let r = names[i]', 'i: u32')).toEqual(["runtime index on [][]u8 requires 'if let' or '??'"])
-    expect(errs('let r = ps[i]', 'i: u32')).toEqual(["runtime index on *mut [2]*i32 requires 'if let' or '??'"])
-    expect(errs('let n = names[i].len', 'i: u32')).toEqual(["runtime index on [][]u8 requires 'if let' or '??'"])
+    expect(errs('let r = names[i]', 'i: u32')).toEqual(["runtime index on [][]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"])
+    expect(errs('let r = ps[i]', 'i: u32')).toEqual(["runtime index on *mut [2]*i32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"])
+    expect(errs('let n = names[i].len', 'i: u32')).toEqual(["runtime index on [][]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"])
     expect(errs('let n = (names[i] ?? "")[0] ?? 0', 'i: u32')).toEqual([])
     expect(errs('if let n = names[i] { let k = n.len }', 'i: u32')).toEqual([])
     expect(letType('names[i] ?? ""', 'i: u32')).toBe('[]u8')
@@ -1259,7 +1260,7 @@ describe('indexes not known to be in range', () => {
       'writing to an element of a slice needs its index checked: use if let on its address (&s[i])',
     ])
     expect(errs('if let p = &s[i] { p.* = t }', 's: []mut []u8, i: u32, t: []u8')).toEqual([])
-    // An element that has no optional type is written the same way: the
+    // An element of numbers, which has no none, is written the same way: the
     // message is about the write, which no ?? can resolve.
     const slice = 'writing to an element of a slice needs its index checked: use if let on its address (&s[i])'
     expect(errs('s[0] = 1\ns[i] = 2\ns[i] += 3', 's: []mut u8, i: u32')).toEqual([slice, slice, slice])
@@ -1279,18 +1280,18 @@ describe('indexes not known to be in range', () => {
     ])
     // Only the element written to: the row it is in is read.
     expect(errs('m[i][0] = 1', 'm: *mut [2][3]u8, i: u32')).toEqual([
-      "runtime index on *mut [2][3]u8 requires 'if let' or '??' (no optional type for [3]u8)",
+      "runtime index on *mut [2][3]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })",
     ])
     expect(errs('if let p = &s[i] { p.* = 1 }\nb[i & 15] = 1', 's: []mut u8, b: *mut [16]u8, i: u32')).toEqual([])
   })
 
   test("a slice's length is only known at run time: a constant index is not proven either", () => {
-    const constant = (k: number, type: string, why: string) =>
-      `index ${k} on ${type} requires 'if let' or '??': a slice's length is only known at run time (${why})`
-    expect(errs('let a = s[0]', 's: []u8')).toEqual([constant(0, '[]u8', 'no optional type for u8')])
-    expect(errs('let a = rows[1][0]', 'rows: [][2]i32')).toEqual([constant(1, '[][2]i32', 'no optional type for [2]i32')])
+    const constant = (k: number, type: string) =>
+      `index ${k} on ${type} requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })`
+    expect(errs('let a = s[0]', 's: []u8')).toEqual([constant(0, '[]u8')])
+    expect(errs('let a = rows[1][0]', 'rows: [][2]i32')).toEqual([constant(1, '[][2]i32')])
     expect(errs('s[0] = 1', 's: []mut u8')).toEqual(['writing to an element of a slice needs its index checked: use if let on its address (&s[i])'])
-    expect(errs('let a = names[0]')).toEqual(["index 0 on [][]u8 requires 'if let' or '??': a slice's length is only known at run time"])
+    expect(errs('let a = names[0]')).toEqual([constant(0, '[][]u8')])
     expect(errs('let a = s[0] ?? 0\nif let b = s[2] { }\nlet c = s.ptr[0]', 's: []u8')).toEqual([])
   })
 
@@ -1298,7 +1299,7 @@ describe('indexes not known to be in range', () => {
     expect(errs('let a = z[i]', 'z: *[!]i32, i: u32')).toEqual(['cannot index *[!]i32: loop over it (for x in z), or make it a slice with cstr(z)'])
     expect(errs('let a = cstr(z)[1] ?? 0\nlet n = cstr_len(z)', 'z: *[!]i32')).toEqual([])
     expect(errs('let r = m[0][1] ?? 0\nlet s = m[i]', 'm: *[2][3]u8, i: u32')).toEqual([
-      "runtime index on *[2][3]u8 requires 'if let' or '??' (no optional type for [3]u8)",
+      "runtime index on *[2][3]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })",
     ])
     expect(errs('let n = s.len', 's: *[!]u8')).toEqual(['*[!]u8 has no .len: its length is found by a scan for its zero, cstr_len(s)'])
     expect(errs('let n = 0', 's: *[!]Pt')).toEqual([
@@ -1321,7 +1322,7 @@ describe('indexes not known to be in range', () => {
 
   test('a range that may pass N proves nothing: the index is checked as one with no range', () => {
     // An element that is a pointer too: if let and ?? check it.
-    expect(errs('let a = ps[j]', 'j: u32#3')).toEqual(["runtime index on *mut [2]*i32 requires 'if let' or '??'"])
+    expect(errs('let a = ps[j]', 'j: u32#3')).toEqual(["runtime index on *mut [2]*i32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"])
     // One that can't is resolved where it is taken, if let and ?? checking it.
     expect(errs('let a = bytes[j] ?? 0\nif let b = bytes[j] { }', 'j: u32#5')).toEqual([])
     // Elsewhere the range was what was meant to prove it.
@@ -2112,7 +2113,7 @@ describe('operand types', () => {
 
   test('a range comes only from a constant whose value is known', () => {
     const index = (expr: string) => errs(`data t = [0:u8; 16]\nfunc f(x: u32, c: bool, k: i32) -> u8 => t[${expr}]`)
-    const unproven = ["runtime index on *[16]u8 requires 'if let' or '??' (no optional type for u8)"]
+    const unproven = ["runtime index on *[16]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"]
     expect(index('x >> 28')).toEqual([])
     expect(index('x & (3 | 12)')).toEqual([])
     expect(index('x % (4 * 4)')).toEqual([])
@@ -2147,7 +2148,7 @@ describe('operand types', () => {
     expect(index('u16', 1, 'x >> 16')).toEqual(past(16, 'u16', 16))
     expect(errs('func f(x: u32) -> u32 => x >>> 32')).toEqual(past(32, 'u32', 32))
     // A rotation keeps every bit: no range.
-    const unproven = (size: number) => [`runtime index on *[${size}]u8 requires 'if let' or '??' (no optional type for u8)`]
+    const unproven = (size: number) => [`runtime index on *[${size}]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })`]
     expect(index('u32', 16, 'x >>> 28')).toEqual(unproven(16))
     expect(index('u32', 16, 'x <<< 4')).toEqual(unproven(16))
     // 64 bits, and the wide integers.
@@ -2230,7 +2231,7 @@ describe('operand types', () => {
     // A range and a count come from the exact value.
     expect(errs(`def n = 8\ndata two = [7:u32, 9]\nfunc f() -> u32 { let t: u32 = 0\n for k in n / 4 { t += two[k] }\n return t }`)).toEqual([])
     expect(errs(`data t = [1:u32, 2, 3]\nfunc f() -> u32 { let s: u32 = 0\n for i in 2 - 3 { s += t[i] }\n return s }`))
-      .toEqual(["runtime index on *[3]u32 requires 'if let' or '??' (no optional type for u32)"])
+      .toEqual(["runtime index on *[3]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"])
     // A signed type holds -1 as it is: -64 / 4 + 17 is 1.
     expect(errs(`data t = mut [0:u8; 16]\nfunc f(x: i32) -> i32 { let i: i32 = (0 - 64) / 4 + 17\n return i }`)).toEqual([])
     // An if of constants is no constant operand: beside constants alone it is an i32.
@@ -4241,7 +4242,7 @@ describe('the variables of a for or an if let', () => {
 // it was accepted and bound nothing.
 describe('elif let', () => {
   const errs = (src: string) => checkModule(src).errors.map(e => e.message)
-  const unproven = (n: number) => `runtime index on *[${n}]u32 requires 'if let' or '??' (no optional type for u32)`
+  const unproven = (n: number) => `runtime index on *[${n}]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })`
   const cells = 'data cells = [7:u32, 8, 9, 10]\n'
 
   test('binds its name in its branch, as an if let does', () => {
@@ -4430,6 +4431,17 @@ describe('a refused value says nothing more where it is used', () => {
     const before = source.slice(0, e.offset).split('\n')
     return `${before.length}:${before[before.length - 1].length + 1} ${e.message}`
   })
+  test('a value refused for the type written on it, or that it is cast to, is no constant either', () => {
+    const color = 'enum Color { Red, Grey(v: u8) }\n'
+    expect(errs(`${color}def j = Red:u32\nfunc f() -> u32 => j`)).toEqual(['cannot assign Color to u32'])
+    expect(errs(`${color}def j = (Grey(3):u32) + 1`)).toEqual(['cannot assign Color to u32'])
+    expect(errs(`${color}def j = Red as u32`)).toEqual(['cannot cast Color to u32: an enum is no number; take it apart with if let'])
+    expect(errs(`${color}func f() -> u32 {\n  let x = [0:u8; Red:u32]\n  return 1\n}`)).toEqual(['cannot assign Color to u32'])
+    expect(errs(`${color}func g(comptime n: u32) -> u32 => n\nfunc f() -> u32 => g(Red:u32)`)).toEqual(['cannot assign Color to u32'])
+    // What is read when the program runs is no constant whatever its type
+    expect(errs('global g: u64 = 1\ndef j = g:u32')).toEqual(['cannot assign u64 to u32', 'def value must be a compile-time constant'])
+  })
+
   test('the .len of an array whose type did not resolve is a constant all the same, refused', () => {
     expect(placed('def k = -true\nglobal xs: [k]u8 = [0; 4]\nglobal ys: Nope = 0\ndef m = xs.len\nglobal g: u32 = ys.len\ndata d = [xs.len, 1:u32]\nexport func f(p: *[k]u8, q: *Nope, s: []Nope, n: u32) -> u32 {\n  let a = [0:u8; p.len]\n  let b = [0:u8; q.len]\n  let c = [0:u8; s.len]\n  let e = [0:u8; p.len + n]\n  return m + g\n}')).toEqual([
       "1:9 '-' needs a number, not bool",
@@ -4549,7 +4561,7 @@ describe('a refused value says nothing more where it is used', () => {
     expect(placed('export func f(t: *[4]*u8, u: *[4]Nope, w: *mut [4]Nope, n: u32) -> u32 {\n  let a = t[n]\n  let b = u[n]\n  let c = u[5]\n  w[n] = 5\n  return 0\n}')).toEqual([
       "1:34 unknown type 'Nope'",
       "1:51 unknown type 'Nope'",
-      "2:13 runtime index on *[4]*u8 requires 'if let' or '??'",
+      "2:13 runtime index on *[4]*u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })",
       '4:13 index 5 out of bounds for *[4]Nope',
       '5:5 writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])',
     ])
@@ -4705,7 +4717,7 @@ describe('a refused value says nothing more where it is used', () => {
 
 describe('narrowing lasts up to the first assignment (#195, #196)', () => {
   const errs = (src: string) => checkModule(`data buf = mut [0:u8; 12]\n${src}`).errors.map(e => e.message)
-  const unproven = "runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)"
+  const unproven = "runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"
 
   test('a branch keeps a let range up to its first write, in inferred and checked blocks', () => {
     expect(errs('func f(x: u32, p: bool) -> u8 => if p { let i = x & 3\n buf[i] } else { 0 }')).toEqual([])
@@ -4730,7 +4742,7 @@ func f(a: *[6]u32, d0: u32) {
     // Where the type wouldn't fit what is assigned, none is written out (#574)
     const rule = ": assigning 'd' ends its initial range, u32#6: a let with that range in its type keeps it, and is assigned only values in it"
     expect(errs(source)).toEqual([
-      `runtime index on *[6]u32 requires 'if let' or '??' (no optional type for u32)${hint}`,
+      `runtime index on *[6]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })${hint}`,
       `argument 1: cannot assign u32 to u32#6${hint}`,
     ])
     expect(errs(source.replace('let d =', 'let d: u32#6 ='))).toEqual([])
@@ -4739,7 +4751,7 @@ func f(a: *[6]u32, d0: u32) {
     expect(errs(step.replace('let d =', 'let d: u32#6 ='))).toEqual([])
     for (const write of ['d = d + 1', 'd = dir(x)\n d = x', 'd += 1', '(d, _) = (x, x)']) {
       expect(errs(source.replace('d = dir(x)', write))).toEqual([
-        `runtime index on *[6]u32 requires 'if let' or '??' (no optional type for u32)${rule}`,
+        `runtime index on *[6]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })${rule}`,
         `argument 1: cannot assign u32 to u32#6${rule}`,
       ])
     }
@@ -4814,7 +4826,7 @@ describe('loop variables (#232, #230, #231, #105)', () => {
 
   test('the index of a loop over a *[N]T is a u32#N; over a slice, a u32', () => {
     expect(errs('data ys = [1:u8, 2, 3]\nfunc f(xs: *[3]u8) -> u8 {\n  let t: u8 = 0\n  for i, x in xs { t += ys[i] }\n  return t\n}')).toEqual([])
-    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(xs: []u8) -> u8 {\n  let t: u8 = 0\n  for i, x in xs { t += ys[i] }\n  return t\n}')).toEqual(["runtime index on *[3]u8 requires 'if let' or '??' (no optional type for u8)"])
+    expect(errs('data ys = [1:u8, 2, 3]\nfunc f(xs: []u8) -> u8 {\n  let t: u8 = 0\n  for i, x in xs { t += ys[i] }\n  return t\n}')).toEqual(["runtime index on *[3]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"])
   })
 
   test('a ranged count gives the counter the range below its largest value', () => {
@@ -5069,6 +5081,17 @@ describe('a variable with no type written', () => {
     expect(errs(`${fns}func f(a: u16) -> u8 {\n let v = a\n let n = v.size()\n return narrow(v)\n}`)).toEqual(['argument 1: cannot assign u16 to u8'])
   })
 
+  test('a name in a nested pattern has its field\'s type, as a flat one has', async () => {
+    const src = 'export func f(x: u8) -> i32 {\n  let ((t, _), _) = ((x, x), x)\n  t += x\n  return t\n}'
+    expect(typeAt(checkModule(src), src.indexOf('(t, _)') + 1)).toBe('u8')
+    expect(await runTestsOfSource(`${src}\ntest "nested" { assert f(100) == 200 && f(200) == 144 }`)).toEqual({ ran: ['nested'], failed: [] })
+  })
+
+  test('an array of two integer types and an if of them are both given for a narrower one that holds each', () => {
+    expect(errs('func f(a: u8, c: u32) -> [2]u8 => [a, c % 200]')).toEqual([])
+    expect(errs('func f(p: bool, a: u8, c: u32) -> u8 => if p { a } else { c % 200 }')).toEqual([])
+  })
+
   test('the names a tuple value gives are its fields\' types, as if written', () => {
     const src = 'func pair(x: u8) -> (u8, u8) => (x, x)\nfunc f(x: u8) -> i32 {\n let (t, _) = pair(x)\n t += x\n return t\n}'
     expect(typeAt(checkModule(src), src.indexOf('(t, _)') + 1)).toBe('u8')
@@ -5295,7 +5318,7 @@ describe('if let and ?? check the index they are given', () => {
   const errs = (src: string) => checkModule(src).errors.map((e) => e.message)
   test('not an index under a member: xs[i].p checks p only', () => {
     expect(errs('type S = (p: ?*u8, x: u32)\nfunc f(xs: []S, i: u32) -> i32 => if let q = xs[i].p { 1 } else { 0 }')).toEqual([
-      "runtime index on []S requires 'if let' or '??' (no optional type for S)",
+      "runtime index on []S requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })",
     ])
   })
 
@@ -5305,25 +5328,25 @@ describe('if let and ?? check the index they are given', () => {
 
   test('not the row a range is taken of', () => {
     expect(errs('func f(xs: [][2]u8, i: u32) -> []u8 => xs[i][..] ?? ""')).toEqual([
-      "runtime index on [][2]u8 requires 'if let' or '??' (no optional type for [2]u8)",
+      "runtime index on [][2]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })",
     ])
   })
 
   test('not an index a range bound is read from', () => {
     expect(errs('func f(xs: []u8, ys: []u32, i: u32) -> []u8 => xs[ys[i]..] ?? ""')).toEqual([
-      "runtime index on []u32 requires 'if let' or '??' (no optional type for u32)",
+      "runtime index on []u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })",
     ])
   })
 
   test('not an index its index is read from', () => {
     expect(errs('func f(xs: []u32, ys: []u8, i: u32) -> u8 => ys[xs[i]] ?? 99')).toEqual([
-      "runtime index on []u32 requires 'if let' or '??' (no optional type for u32)",
+      "runtime index on []u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })",
     ])
   })
 
   test('not an index in a call inside it', () => {
     expect(errs('func opt(p: ?*u8) -> ?*u8 => p\nfunc f(xs: []*u8, i: u32) -> u8 {\n if let p = opt(xs[i]) { return p.* }\n return 0\n}')).toEqual([
-      "runtime index on []*u8 requires 'if let' or '??'",
+      "runtime index on []*u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })",
     ])
   })
 })
@@ -5406,7 +5429,7 @@ describe('assert narrows as if !c { trap } does (#581)', () => {
   })
 
   test('only what holds, up to an assignment', () => {
-    const index = "runtime index on *mut [6]u32 requires 'if let' or '??' (no optional type for u32)"
+    const index = "runtime index on *mut [6]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"
     expect(errs(module('func f(i: u32, c: bool) -> u32 {\n  assert i < 6 || c\n  return xs[i]\n}'))).toEqual([index])
     expect(errs(module('func f(i: u32) -> u32 {\n  assert i < 6\n  i += 1\n  return xs[i]\n}'))).toEqual([index])
     expect(errs(module('func f(i: u32) -> u32 {\n  assert i < 7\n  return xs[i]\n}'))).toEqual(['index type u32#7 may exceed *mut [6]u32 bounds (max index 6 >= 6) — narrow the index range to fit, or use \'??\''])

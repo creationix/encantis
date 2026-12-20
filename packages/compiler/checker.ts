@@ -4809,7 +4809,8 @@ class CheckContext {
   }
 
   // Parts of a value refused where they are, whatever their type: an element
-  // past the end, the length of what has none
+  // past the end, the length of what has none, a value that is not of the
+  // type written on it or that it is cast to
   private refusedParts = new WeakSet<object>()
   private holdsRefused = false
   private refusePart(expr: AST.Expr): void {
@@ -4827,7 +4828,7 @@ class CheckContext {
     while (e.kind === 'AnnotationExpr') e = ungrouped(e.expr)
     // A value read when the program runs (a global, a parameter, a
     // variable) is no constant whatever its type: that is its own error.
-    const refused = this.exprTypes.get(e) === RECOVERY || (this.holdsRefused && holdsNode(e, (node) => this.refusedParts.has(node)))
+    const refused = this.exprTypes.get(e) === RECOVERY || (this.holdsRefused && holdsNode(expr, (node) => this.refusedParts.has(node)))
     if ((refused && !this.readsRunTime(e)) || this.refusedDefUse(e)) return true
     if (e.kind !== 'IdentExpr' || this.variants.has(e)) return false
     const kind = this.lookup(e.name)?.kind
@@ -5530,8 +5531,8 @@ class CheckContext {
         }
         if (iterableType.kind === 'comptime_int') {
           // The largest count bounds the loop variable independently of its type.
-          const rangeMax = Math.max(...iterableType.values.map(Number))
-          elemType = primitive('u32', rangeMax > 0 ? rangeMax : undefined)
+          const rangeMax = iterableType.values.reduce((max, n) => (n > max ? n : max), 0n)
+          elemType = primitive('u32', rangeMax > 0n ? rangeMax : undefined)
           this.defaultOperand(stmt.iterable, iterableType, '32 bits')
         } else if (iterableType.kind === 'slice') {
           elemType = iterableType.element
@@ -7881,6 +7882,7 @@ class CheckContext {
         const problem = this.grantedTo(expr.expr, () => (refused ? castProblem(from, to, expr.op, '') : this.castProblemOf(expr, from, to)))
         if (problem) {
           this.error(expr.span.start, `${problem}${this.underAddress.has(expr) ? this.castPrecedence(expr) : ''}`)
+          this.refusePart(expr)
           return to
         }
         if (expr.op === 'to' && inferred.kind === 'comptime_float') {
@@ -7908,7 +7910,9 @@ class CheckContext {
 
       case 'AnnotationExpr': {
         const annotationType = this.resolveType(expr.type)
+        const reported = this.errorsReported
         this.checkExpr(expr.expr, annotationType)
+        if (this.errorsReported > reported) this.refusePart(expr)
         return annotationType
       }
     }
@@ -10876,7 +10880,7 @@ class CheckContext {
     // A name for a slice, an array or a pointer is the type it names
     const objType = unwrap(this.resolvedFirst(expr.span.start, indexed, 'index'))
 
-    const noOptional = (elem: ResolvedType) => `no optional type for ${typeToString(elem)}`
+    const ways = '(as in xs[i] ?? v, or if let x = xs[i] { ... })'
     // An index that isn't known to be in range: the element is an optional
     // when it can be one, checked when it is read; otherwise if let or ??
     // has to resolve the index where it is taken.
@@ -10895,12 +10899,12 @@ class CheckContext {
         return optionalOf(elem)
       }
       if (unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice') {
-        if (this.runTimeArgument === 0 && !unresolved(elem)) this.rangeError(expr.index, `${problem} requires 'if let' or '??'${why}`, bound)
+        if (this.runTimeArgument === 0 && !unresolved(elem)) this.rangeError(expr.index, `${problem} requires 'if let' or '??'${why} ${ways}`, bound)
         return elem
       }
       if (this.writingTo === expr) this.unprovenWrite(expr)
       else if (!this.insideIfLetCondition && this.runTimeArgument === 0) {
-        this.rangeError(expr.index, `${problem} requires 'if let' or '??'${why} (${noOptional(elem)})`, bound)
+        this.rangeError(expr.index, `${problem} requires 'if let' or '??'${why} ${ways}`, bound)
       }
       return elem
     }
@@ -11216,14 +11220,14 @@ class CheckContext {
     const element = elementLayout(layout)
     const valueType = this.inferExpr(expr.value, element)
     const before = this.errorsReported
-    const countType = this.inferExpr(expr.count) // Type check the count expression
+    this.inferExpr(expr.count) // Type check the count expression
 
     // Count should be a compile-time integer; a refused one has its error
     const countValue = this.exactly(expr.count)
     if (!countValue || countValue.kind !== 'int') {
       const none = this.noNumber(expr.count)
       if (none) this.error(expr.count.span.start, noNumberText('repeat count', none))
-      else if (countType !== RECOVERY || !this.refusedValue(expr.count)) this.error(expr.count.span.start, 'repeat count must be a compile-time integer')
+      else if (!this.refusedValue(expr.count)) this.error(expr.count.span.start, 'repeat count must be a compile-time integer')
       return RECOVERY
     }
     // (nor is anything said of the number a refused one would be)
@@ -12894,6 +12898,9 @@ class CheckContext {
         typed.push(param)
         continue
       }
+      // A none has no type to decide with: it takes the one the other
+      // arguments give its parameter, as it does in an array or a branch.
+      if (isNoneLiteral(arg)) continue
       // An argument with an error of its own decides nothing: the type it
       // was given is a guess, and the call would add errors about the guess.
       // So does one whose type had the error, also behind a pointer: a
@@ -12938,6 +12945,8 @@ class CheckContext {
     }
     const missing = typeParams.find((p) => !bound.has(p))
     if (!missing) return this.valuesFit(expr, name, bound, values, owner) ? bound : null
+    // Where nothing else decides it, the error is the none's, which has no type
+    if (pairs.some(({ param, arg }) => isNoneLiteral(arg) && mentions(param.type, [missing]))) return null
     if (values.has(missing)) {
       this.cannotInferValue(expr, name, missing, pairs, typeParams, values, argTypes, expand)
       return null
