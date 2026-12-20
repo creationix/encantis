@@ -4869,8 +4869,8 @@ class CheckContext {
   }
 
   // The type of a global declared with no value, which the program sets before
-  // it reads it: one that holds a plain pointer. Any other type has a value
-  // for "nothing yet", which the error writes.
+  // it reads it: one of whose type no value can be written without an address.
+  // Any other type has a value for "nothing yet", which the error writes.
   private unsetGlobal(decl: AST.GlobalDecl, name: string): ResolvedType {
     if (!decl.type) {
       this.error(decl.pattern.span.start, 'a global needs a type or a value')
@@ -4879,7 +4879,7 @@ class CheckContext {
     const type = this.resolveType(decl.type)
     if (type !== RECOVERY && !unresolved(type) && !holdsPlainPointer(type)) {
       const empty = emptyText(type)
-      this.error(decl.pattern.span.start, `a global takes a value${empty === null ? '' : `: global ${name}: ${typeText(decl.type)} = ${empty}`} (only one that holds a plain pointer may be set later)`)
+      this.error(decl.pattern.span.start, `a global takes a value${empty === null ? '' : `: global ${name}: ${typeText(decl.type)} = ${empty}`} (it may leave it out only if no value of its type can be written without an address)`)
     }
     return type
   }
@@ -4901,12 +4901,38 @@ class CheckContext {
   private nullHint(type: ResolvedType, cast?: AST.Expr): string {
     const global = this.valueOfGlobal
     const held = global && (global.type ?? (cast && ungrouped(global.value) === cast ? type : null))
-    if (global && held && holdsPlainPointer(held)) {
+    if (global && held && holdsPlainPointer(held) && this.isUnsetValue(global.value, held)) {
       return `a plain pointer is never 0: declare the global with no value, global ${global.name}: ${global.written ?? typeToString(held)}, and set it before it is read`
     }
     const p = unwrap(type)
     const many = p.kind === 'pointer' && p.pointee.kind === 'array' && p.pointee.sizes === null
     return `a plain pointer is never 0: use ${typeToString(optionalOf(type))} with none, or a real address such as a data cell${many ? ' (an empty slice is &[])' : ''}`
+  }
+
+  // Whether a value written for a global is what it has when it is declared with
+  // none, the zeros of its type, a refused 0 for a plain pointer among them.
+  // Only one that is plainly so: what is not looked into is not.
+  private isUnsetValue(expr: AST.Expr, type: ResolvedType): boolean {
+    const e = ungrouped(expr)
+    const t = unwrap(type)
+    if (e.kind === 'AnnotationExpr') return this.isUnsetValue(e.expr, t)
+    const parts = (args: AST.Arg[], fields: ResolvedField[]) => args.length === fields.length && args.every((arg, i) => {
+      const f = arg.name === null ? fields[i] : fieldNamed(fields, arg.name)
+      return arg.value !== null && f !== undefined && this.isUnsetValue(arg.value, f.type)
+    })
+    if (t.kind === 'pointer' || t.kind === 'slice') {
+      if (t.optional) return isNoneLiteral(e)
+      return t.kind === 'pointer' ? this.isZero(e.kind === 'CastExpr' ? e.expr : e) : e.kind === 'UnaryExpr' && e.op === '&' && e.operand.kind === 'ArrayExpr' && e.operand.elements.length === 0
+    }
+    if (t.kind === 'tuple') return e.kind === 'TupleExpr' ? parts(e.elements, t.fields) : e.kind === 'CallExpr' && this.isConstructor(e) && parts(e.args, t.fields)
+    if (t.kind === 'array') return e.kind === 'RepeatExpr' ? this.isUnsetValue(e.value, t.element) : e.kind === 'ArrayExpr' && e.elements.every((part) => this.isUnsetValue(part, t.element))
+    if (t.kind === 'enum') {
+      const name = e.kind === 'CallExpr' ? e.callee : e
+      const sym = name.kind === 'IdentExpr' ? this.lookup(name.name) : undefined
+      return sym?.kind === 'variant' && sym.index === 0 && parts(e.kind === 'CallExpr' ? e.args : [], t.variants[0].fields ?? [])
+    }
+    const value = this.knownValue(e)
+    return value?.kind === 'bool' ? !value.value : value?.kind === 'int' ? value.value === 0n : value?.kind === 'float' && Object.is(value.value, 0)
   }
 
   // Parts of a value refused where they are, whatever their type: an element
@@ -9943,7 +9969,8 @@ class CheckContext {
     const found = castProblem(filled, fillRefused(to, filled), expr.op, name, written)
     // Said of the types as they are
     const problem = found && (castProblem(from, to, expr.op, name, written) ?? found)
-    if (!problem && this.castsNull(expr, to)) {
+    // (nor is the address that a float is refused as, cast to an integer first)
+    if ((!problem || isFloat(unwrap(from))) && this.castsNull(expr, to)) {
       return `cannot cast ${name || typeToString(from)} to ${typeToString(to)}: ${this.nullHint(to, expr)}`
     }
     if (problem && unwrap(from).kind === 'array') {
@@ -9975,6 +10002,7 @@ class CheckContext {
       return amount.least() === amount.most() && zero(amount.least())
     }
     const value = this.knownValue(expr)
+    if (value?.kind === 'float') return Math.trunc(value.value) === 0
     return value?.kind === 'bool' ? !value.value : value?.kind === 'int' && zero(value.value)
   }
 

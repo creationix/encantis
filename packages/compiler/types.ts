@@ -387,14 +387,17 @@ export function isOptional(type: ResolvedType): boolean {
   return (u.kind === 'pointer' || u.kind === 'slice') && !!u.optional
 }
 
-// Whether a value of the type holds a plain pointer (*T, *[N]T, *[!]T, [*]T):
-// by itself, or as a part of a struct, tuple or fixed array. A global of such a
-// type may be declared without a value (reference, Globals): no number says
-// "not set yet" for it, as `none` or `&[]` does for an optional or a slice.
+// Whether no value of the type can be written without an address: each holds a
+// plain pointer (*T, *[N]T, *[!]T, [*]T), as the value itself, in any part of a
+// struct, tuple or fixed array, or in every variant of an enum. A global of such
+// a type may be declared without a value (reference, Globals): nothing written
+// says "not set yet" for it, as `none` or `&[]` does for an optional or a slice.
 export function holdsPlainPointer(type: ResolvedType): boolean {
   const t = unwrap(type)
+  const among = (fields: ResolvedField[] | null) => fields?.some((f) => holdsPlainPointer(f.type)) ?? false
   if (t.kind === 'pointer') return !t.optional
-  if (t.kind === 'tuple') return t.fields.some((f) => holdsPlainPointer(f.type))
+  if (t.kind === 'tuple') return among(t.fields)
+  if (t.kind === 'enum') return t.variants.every((v) => among(v.fields))
   return t.kind === 'array' && isValueArray(t) && t.sizes[0] > 0 && holdsPlainPointer(t.element)
 }
 

@@ -386,7 +386,7 @@ global name: []u8 = "default"
 global gen: *mut Rng                // set before it is read
 ```
 
-Without a value a global needs a type that holds a plain pointer: `global counter: i32` is an error that says to write `= 0`. A global holds one variable. The grammar takes a pattern, `global (a, b) = (1, 2)`, which the compiler refuses (`global destructuring is not supported yet`).
+Without a value a global needs a type of which no value can be written without an address: `global counter: i32` is an error that says to write `= 0`. A global holds one variable. The grammar takes a pattern, `global (a, b) = (1, 2)`, which the compiler refuses (`global destructuring is not supported yet`).
 
 ### Memory
 
