@@ -1370,6 +1370,35 @@ function followRefs(a: ResolvedType, b: ResolvedType, assumed: Assumed | undefin
   return { a: na, b: nb, assumed: [...(assumed ?? []), [a, b]] }
 }
 
+// Each two fields that have one place in two types that are equal, at any depth
+export function fieldPairs(a: ResolvedType, b: ResolvedType): [ResolvedField, ResolvedField][] {
+  const pairs: [ResolvedField, ResolvedField][] = []
+  const seen = new Map<ResolvedType, Set<ResolvedType>>()
+  const through = (t: ResolvedType): ResolvedType => (t.kind === 'named' ? through(t.type) : t.kind === 'forward_ref' && t.target ? through(t.target) : t)
+  const fields = (xs: ResolvedField[], ys: ResolvedField[]) => {
+    for (const [i, x] of xs.entries()) {
+      pairs.push([x, ys[i]])
+      walk(x.type, ys[i].type)
+    }
+  }
+  const walk = (one: ResolvedType, other: ResolvedType): void => {
+    const [x, y] = [through(one), through(other)]
+    if (x === y || seen.get(x)?.has(y)) return
+    seen.set(x, (seen.get(x) ?? new Set()).add(y))
+    if (x.kind === 'pointer' && y.kind === 'pointer') walk(x.pointee, y.pointee)
+    else if ((x.kind === 'slice' && y.kind === 'slice') || (x.kind === 'array' && y.kind === 'array')) walk(x.element, y.element)
+    else if (x.kind === 'tuple' && y.kind === 'tuple') fields(x.fields, y.fields)
+    else if (x.kind === 'enum' && y.kind === 'enum') for (const [i, v] of x.variants.entries()) fields(v.fields ?? [], y.variants[i].fields ?? [])
+    else if (x.kind === 'func' && y.kind === 'func') {
+      // (a parameter's name is no field)
+      for (const [i, p] of x.params.entries()) walk(p.type, y.params[i].type)
+      fields(x.returns, y.returns)
+    }
+  }
+  walk(a, b)
+  return pairs
+}
+
 export function isInteger(t: ResolvedType): boolean {
   const u = unwrap(t)
   return u.kind === 'primitive' && INTEGER.includes(u.name)

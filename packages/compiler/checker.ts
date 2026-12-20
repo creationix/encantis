@@ -18,6 +18,7 @@ import {
   type ResolvedType,
   type ForwardRefRT,
   type ResolvedField,
+  fieldPairs,
   type FieldPlace,
   type ArrayRT,
   type LiteralType,
@@ -650,6 +651,10 @@ export interface TypeCheckResult {
   // a generic's body names the field of each instance, which may be more than
   // one. A variant pattern is not counted: it compares no field yet.
   fieldNames: Map<number, { file: string | null; offset: number }[]>
+  // The fields this module declares that are another module's: an import writes
+  // the export's types (7.1), so a field of one, in a struct declared again here
+  // too, is the field at its place there. By where each is declared here.
+  sameFields: Map<number, { file: string; offset: number }[]>
   // The type of the name the module binds at an offset, as the module writes
   // it (written.ts), which the editor shows; null where it is refused. (Each
   // is written when one is first asked for: a compile asks for none.)
@@ -984,6 +989,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     symbolRefs: ctx.symbolRefs,
     symbolDefOffsets: ctx.symbolDefOffsets,
     fieldNames: ctx.fieldNames(),
+    sameFields: ctx.sameFields,
     written: (at) => ctx.writtenAt(at),
     literals: ctx.pendingLiterals,
     instances: ctx.instances.map(instanceInfo),
@@ -2472,6 +2478,7 @@ class CheckContext {
             const signature = item.item.signature
             if (exported.kind === 'generic') {
               this.classesAsExported(item, decl.module, exported.decl)
+              this.resultsAsExported(item, exported)
               this.importGeneric(name, exported, item.span.start, inTest)
               // The editor finds one a test imports by its import
               if (inTest) this.funcSyms.set(item.item, exported)
@@ -2564,10 +2571,33 @@ class CheckContext {
       const f = unwrap(t)
       return f.kind === 'func' ? func(f.params.map((p) => ({ ...p, name: null })), f.returns.map((r) => ({ ...r, name: null }))) : t
     }
-    if (typeEquals(unnamed(written), unnamed(exported))) return exported
+    if (typeEquals(unnamed(written), unnamed(exported))) {
+      for (const [own, theirs] of fieldPairs(written, exported)) if (own.name === theirs.name && own.at && theirs.at) this.sameField(own.at.offset, theirs.at)
+      return exported
+    }
     // Each import that writes it is a site of its own (#595)
     this.error(item.span.start, `import '${item.name}' of '${module}' writes ${typeToString(written)}, but the module exports ${typeToString(exported)}`)
     return written
+  }
+
+  readonly sameFields: TypeCheckResult['sameFields'] = new Map()
+  private sameField(own: number, theirs: FieldPlace): void {
+    const same = this.sameFields.get(own) ?? []
+    if (!same.some((f) => f.file === theirs.file && f.offset === theirs.offset)) same.push({ ...theirs })
+    this.sameFields.set(own, same)
+  }
+
+  // The results an import of a generic names, which is compared with nothing
+  private resultsAsExported(item: AST.ImportItem, { decl, owner }: Symbol & { kind: 'generic' }): void {
+    if (item.item.kind !== 'ImportFunc') return
+    const named = (type: AST.Type) => (type.kind === 'CompositeType' ? type.fields : [])
+    for (const [i, f] of named(item.item.signature.output).entries()) {
+      const theirs = named(decl.signature.output)[i]
+      if (!f.ident || f.ident !== theirs?.ident) continue
+      const at = (field: AST.Field) => field.identSpan?.start ?? field.span.start
+      this.fieldDecls.set(at(f), { file: this.filePath ?? '', offset: at(f) })
+      this.sameField(at(f), { file: owner.filePath ?? '', offset: at(theirs) })
+    }
   }
 
   // A source import of a generic writes the classes of its type parameters
