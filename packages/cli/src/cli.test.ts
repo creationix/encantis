@@ -1100,6 +1100,56 @@ test('a file imported through a link is the module it links to', async () => {
   }
 })
 
+// One test or one group by the name the report gives it (#749)
+test('test --only runs the tests of a name, and no name that is wrong passes', async () => {
+  const area = `global calls: u32 = 0
+func area(w: u32, h: u32) -> u32 { calls += 1  return w * h }
+test "a square" { assert area(3, 3) == 9 }
+test "rectangles" {
+  test "one row" { assert area(1, 9) == 9 }
+  test "no rows" { assert area(0, 9) == 0 }
+}
+test "rectangles too" { assert true }
+test "the third" { assert calls == 3 }
+test "-x: a \\"name\\"" { assert true }
+`
+  const files = { 'area.ents': area, 'other.ents': 'test "a square" { assert true }\ntest "of its own" { assert true }\n', 'wrong.ents': 'func f() -> u32 => true\ntest "refused" {}\n' }
+  const only = (...args: string[]) => inDir(files, 'test', ...args)
+  const passed = (...titles: string[]) => ({ exitCode: 0, stderr: '', stdout: `${titles.map((t) => `  pass: ${t}\n`).join('')}\n${titles.length} passed, 0 failed\n` })
+  const ROWS = ['rectangles > one row', 'rectangles > no rows']
+  expect(await only('area.ents')).toEqual(passed('a square', ...ROWS, 'rectangles too', 'the third', '-x: a "name"'))
+  expect(await only('area.ents', '--only', 'a square')).toEqual(passed('a square'))
+  expect(await only('--only', 'rectangles > no rows', 'area.ents')).toEqual(passed('rectangles > no rows'))
+  // a group's is of its tests, and of no test whose name only begins so
+  expect(await only('area.ents', '--only', 'rectangles')).toEqual(passed(...ROWS))
+  expect(await only('area.ents', '--only', '-x: a "name"')).toEqual(passed('-x: a "name"'))
+  expect(await only('area.ents', '--only', 'rectangles > one row', '--only', 'a square')).toEqual(passed('a square', ROWS[0]))
+  // The tests that run share the instance, which no other has changed
+  expect(await only('area.ents', '--only', 'the third')).toEqual({ exitCode: 1, stderr: '', stdout: '  FAIL: the third\n         area.ents:9: test "the third" { assert calls == 3 }\n\n0 passed, 1 failed\n' })
+  const json = await only('area.ents', '--only', 'rectangles', '--json')
+  expect(JSON.parse(json.stdout.trimEnd().split('\n').at(-1) as string)).toEqual({ passed: 2, failed: 0, results: ROWS.map((name) => ({ file: 'area.ents', name, pass: true })) })
+  // Of several files, those that have one: what is wrong in the others is not said
+  expect(await only('area.ents', 'other.ents', 'wrong.ents', '--only', 'of its own')).toEqual(passed('of its own'))
+  expect(await only('.', '--only', 'a square')).toEqual(passed('a square', 'a square'))
+  expect((await only('wrong.ents', '--only', 'refused')).stderr).toEndWith('wrong.ents:1:20: cannot assign bool to u32\n')
+
+  const none = (name: string, ...near: string[]) => ({ exitCode: 1, stdout: '', stderr: `Error: no test is named '${name}'${near.length > 0 ? `. Near it:\n${near.map((t) => `  ${t}\n`).join('')}` : ': without --only, every test is run and listed\n'}` })
+  expect(await only('area.ents', '--only', 'a sqare')).toEqual(none('a sqare', 'a square'))
+  expect(await only('area.ents', '--only', 'one rows')).toEqual(none('one rows', ...ROWS))
+  expect(await only('area.ents', '--only', 'Rectangles')).toEqual(none('Rectangles', 'rectangles', ...ROWS, 'rectangles too'))
+  expect(await only('area.ents', '--only', 'nothing like any of them')).toEqual(none('nothing like any of them'))
+  expect(await only('area.ents', '--only', '')).toEqual(none(''))
+  // also beside one that is right, which runs
+  const beside = await only('area.ents', '--only', 'a square', '--only', 'a sqare')
+  expect(beside).toEqual({ ...passed('a square'), ...none('a sqare', 'a square'), stdout: passed('a square').stdout })
+  // A file that does not parse says why
+  const broken = await inDir({ 'b.ents': 'test "t" { ( }\n' }, 'test', 'b.ents', '--only', 't')
+  expect(broken.exitCode).toBe(1)
+  expect(broken.stderr).toContain('b.ents: Line 1, col 14')
+  expect(await only('area.ents', '--only')).toEqual({ exitCode: 1, stdout: '', stderr: "Error: --only requires a test's name\n" })
+  expect((await inDir(files, 'check', 'area.ents', '--only', 'x')).stderr).toBe('Error: --only is for test\n')
+}, 60_000)
+
 // A misspelt flag was left out without a word, and the build was not the one
 // asked for
 test('a flag there is none of is refused, with the nearest one', async () => {
