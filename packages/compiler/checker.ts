@@ -9903,6 +9903,12 @@ class CheckContext {
   // Wait for all writes before suggesting an annotation at that use.
   private rangeHints: { error: TypeError; initial: InitialRanges; key: string; max: bigint; text: string }[] = []
 
+  // (of an index that was compared, and is written since, only that is said)
+  private indexError(expr: AST.IndexExpr, message: string, bound?: bigint): void {
+    const ended = this.endedSince(expr, this.indexSides(expr))
+    if (ended) this.error(expr.index.span.start, message + ended)
+    else this.rangeError(expr.index, message, bound)
+  }
   private rangeError(expr: AST.Expr, message: string, bound?: bigint): void {
     const before = this.errors.length
     this.error(expr.span.start, message + this.rangeHint(expr, bound))
@@ -11091,7 +11097,7 @@ class CheckContext {
     const length = container && pointeeArray(unwrap(container))?.sizes?.[0]
     this.error(target.index.span.start, container && unwrap(container).kind === 'slice'
       ? `writing to an element of a slice needs its index checked: use if let on its address (&s[i]), or compare it with the length first (assert i < s.len)${this.endedSince(target, this.indexSides(target))}`
-      : `writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])${this.rangeHint(target.index, typeof length === 'number' ? BigInt(length) : undefined)}${this.endedSince(target, this.indexSides(target))}`)
+      : `writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])${this.endedSince(target, this.indexSides(target)) || this.rangeHint(target.index, typeof length === 'number' ? BigInt(length) : undefined)}`)
   }
 
   // An index into a null-terminated *[!]T (or [!]T): its length is only
@@ -11150,12 +11156,12 @@ class CheckContext {
         return optionalOf(elem)
       }
       if (unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice') {
-        if (this.runTimeArgument === 0 && !unresolved(elem)) this.rangeError(expr.index, `${problem} requires 'if let' or '??'${why} ${ways}${this.endedSince(expr, this.indexSides(expr))}`, bound)
+        if (this.runTimeArgument === 0 && !unresolved(elem)) this.indexError(expr, `${problem} requires 'if let' or '??'${why} ${ways}`, bound)
         return elem
       }
       if (this.writingTo === expr) this.unprovenWrite(expr)
       else if (!this.insideIfLetCondition && this.runTimeArgument === 0) {
-        this.rangeError(expr.index, `${problem} requires 'if let' or '??'${why} ${ways}${this.endedSince(expr, this.indexSides(expr))}`, bound)
+        this.indexError(expr, `${problem} requires 'if let' or '??'${why} ${ways}`, bound)
       }
       return elem
     }
@@ -11222,7 +11228,7 @@ class CheckContext {
               // was meant to prove it, and is reported.
               const canBeOptional = unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice'
               if (idxType?.kind === 'primitive' && idxType.max !== undefined && !canBeOptional && !this.insideIfLetCondition) {
-                this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds (max index ${idxType.max - 1n} >= ${n}) — narrow the index range to fit, or use ${this.writingTo === expr ? 'if let on its address (&xs[i])' : "'??'"}${this.rangeHint(expr.index, BigInt(n))}`)
+                this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds (max index ${idxType.max - 1n} >= ${n}) — narrow the index range to fit, or use ${this.writingTo === expr ? 'if let on its address (&xs[i])' : "'??'"}${this.endedSince(expr, this.indexSides(expr)) || this.rangeHint(expr.index, BigInt(n))}`)
               } else {
                 const bound = idxType?.kind === 'primitive' && idxType.max === undefined ? BigInt(n) : undefined
                 return unproven(elem, `runtime index on ${shown}`, '', bound)

@@ -429,15 +429,18 @@ describe('a place that a comparison does not narrow says so (#641)', () => {
   const write = 'writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])'
   const read = "runtime index on *mut [10]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"
 
+  // Of an index, where what the comparison said has ended, that is all it says
+  const ended = (name: string, line: number) => `. '${name}' and '10' were compared, but what is on line ${line} may write what is in memory: compare them again before this index`
+
   test('a field in memory', () => {
     // (an index is proven by what the comparison says, with no type of its own)
     ok(`${row}func f() { assert row.n < 10  xs[row.n] = 1 }`)
     ok(`${row}func f() -> u32 => if row.n < 10 { xs[row.n] } else { 0 }`)
     ok(`${row}func f(p: *R) -> u32 {\n  return 0 when p.size >= 10\n  return xs[p.size]\n}`)
     // a call may have changed it
-    expect(errs(`${row}func k() { }\nfunc f() { assert row.n < 10  k()  xs[row.n] = 1 }`)).toEqual([write + memory('row.n', '')])
-    expect(errs(`${row}func k() { }\nfunc f() -> u32 => if row.n < 10 { k()  xs[row.n] } else { 0 }`)).toEqual([read + memory('row.n', '')])
-    expect(errs(`${row}func k() { }\nfunc f(p: *R) -> u32 {\n  return 0 when p.size >= 10\n  k()\n  return xs[p.size]\n}`)).toEqual([`index type u32#20 may exceed *mut [10]u32 bounds (max index 19 >= 10) — narrow the index range to fit, or use '??'${memory('p.size', '')}`])
+    expect(errs(`${row}func k() { }\nfunc f() { assert row.n < 10  k()  xs[row.n] = 1 }`)).toEqual([write + ended('row.n', 8)])
+    expect(errs(`${row}func k() { }\nfunc f() -> u32 => if row.n < 10 { k()  xs[row.n] } else { 0 }`)).toEqual([read + ended('row.n', 8)])
+    expect(errs(`${row}func k() { }\nfunc f(p: *R) -> u32 {\n  return 0 when p.size >= 10\n  k()\n  return xs[p.size]\n}`)).toEqual([`index type u32#20 may exceed *mut [10]u32 bounds (max index 19 >= 10) — narrow the index range to fit, or use '??'${ended('p.size', 10)}`])
     expect(errs(`${row}func f() -> u32#10 {\n  assert row.n < 10\n  return row.n\n}`)).toEqual([`cannot assign u32 to u32#10${memory('row.n', 'i')}`])
     ok(`${row}func f() {\n  let i = row.n\n  assert i < 10\n  xs[i] = 1\n}`)
   })
@@ -492,7 +495,7 @@ expect(errs(`${row}global h: R = (0, 0)\nfunc f() -> u32 {\n  assert h.n < 10\n 
     ok('type R = (ids: [4]u32)\nfunc f(r: *R, k: u32#4) -> u32 => if r.ids[k] < 10 { xs[r.ids[k]] } else { 0 }')
     expect(errs(ten('ids: *[4]u32', 'assert ids[1] < 10', 'return ids[1]'))).toEqual([`cannot assign u32 to u32#10${element('ids[1]', 'i')}`])
     expect(errs(ten('ids: [*]u32, i: u32', 'assert ids[i] < 10', 'return ids[i]'))).toEqual([`cannot assign u32 to u32#10${element('ids[i]', 'at')}`])
-    expect(errs(ten('ids: *[4]u32, q: *mut u32', 'assert ids[1] < 10', 'q.* = 99', 'let _ = xs[ids[1]]', 'return 0'))).toEqual([read])
+    expect(errs(ten('ids: *[4]u32, q: *mut u32', 'assert ids[1] < 10', 'q.* = 99', 'let _ = xs[ids[1]]', 'return 0'))).toEqual([read + ended('ids[1]', 7)])
     expect(errs('global h: [2]u32 = [0, 0]\nfunc f() -> u32 { assert h[1] < 10  return xs[h[1]] }')).toEqual([`${read}: a comparison doesn't narrow h[1], part of a global, since a call could change it: copy it to a local before the comparison (let i = h[1]), and compare that`])
     expect(errs('func f(ids: *[4]u32) -> u32 { assert ids[1] < 10  return xs[ids[2]] }')).toEqual([read])
     ok('func f(ids: *[4]u32) -> u32 { let i = ids[1]  assert i < 10  return xs[i] }')
