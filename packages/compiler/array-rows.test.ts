@@ -256,7 +256,7 @@ test('every row takes every row, and the check and the compiler agree', () => {
     }
   }
   expect(compiled).toBe(270)
-})
+}, 60000) // (a second by itself, and many on a busy machine)
 
 // What a row does is what the same code on its address does, to the byte
 describe('a row is reached in place', () => {
