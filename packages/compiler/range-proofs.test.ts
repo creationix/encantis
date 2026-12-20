@@ -272,6 +272,16 @@ describe('what the conditions of a chain say (#693)', () => {
     expect(after('if a <= b && b <= 4 { } elif a <= b && b <= 9 { } elif a <= b && b <= 16 { } else { return }')).toEqual([true])
     expect(after('if a <= b && b <= 4 { } elif a <= b && b <= 17 { } elif a <= b && b <= 9 { } else { return }')).toEqual([false])
     expect(after('if a <= b && b <= 16 { } elif c > 1 { } else { return }')).toEqual([false])
+    // the same of the most a variable can be, and of an index
+    const most = (chain: string) => plain(`${chain}\nlet _ = row[..b]\nlet _ = row[b..16]`)
+    expect(most('if b <= 4 { } elif b <= 9 { } elif b <= 16 { } else { return }')).toEqual([true, true])
+    expect(most('if b <= 4 { } elif c > 1 { } else { return }')).toEqual([false, false])
+    expect(most('if b <= 4 { } elif b <= 17 { } elif b <= 9 { } else { return }')).toEqual([false, false])
+    expect(most('if b <= 4 { } elif b <= 9 { } else { }')).toEqual([false, false])
+    expect(most('if b > 16 { return } elif b > 9 { } elif c > 1 { }')).toEqual([true, true])
+    expect(errs(`export func f(${PARAMS}) -> u8 {\nif b < 4 { } elif b < 9 { } else { return 0 }\nreturn row[b]\n}`)).toEqual([])
+    expect(errs(`export func f(${PARAMS}) -> u8 {\nif b < 4 { } elif b < 19 { } else { return 0 }\nreturn row[b]\n}`)).toEqual([expect.stringContaining('index type u32#19 may exceed')])
+    expect(errs(`export func f(${PARAMS}) -> u8 {\nif b < 4 { } elif c < 9 { } else { return 0 }\nreturn row[b]\n}`)).toEqual([expect.stringContaining('runtime index')])
   })
 })
 
