@@ -2740,8 +2740,8 @@ test "${'y'.repeat(44)}\\x01\\x01\\x01" {
   })
 
   // At a nested function in a generic's body: nested in the generic, and
-  // what it captures in its instances
-  test('hover at a nested function of a generic names its instances and what it captures', () => {
+  // what it captures
+  test('hover at a nested function of a generic names the generic and what it captures', () => {
     const source = `func gapply(comptime f: (u32) -> u32, x: u32) -> u32 {
   let v: u32 = x
   func gh(y: u32) -> u32 => f(y + v)
@@ -2756,7 +2756,7 @@ export func usemod(n: u32) -> u32 {
     const parsed = parse(source, { filePath: 'test.ents' })
     const result = typecheck(parsed.module!, { source })
     expect(hoverText(hover(source, parsed.module!, result, source.indexOf('gh(y'))!)).toBe(
-      'func gh: func(y: u32) -> u32 — nested in gapply; in gapply(f = modg), gapply(f = modf): captures v',
+      'func gh: func(y: u32) -> u32 — nested in gapply; captures v',
     )
   })
 
@@ -3240,7 +3240,7 @@ export func agree(n: u32) -> u32 => gapply(modf, 2) + gapply(bf, 3)
       type: 'func(y: Num, z: Num) -> Num',
       kind: 'func',
       nestedIn: 'gapply',
-      capturesIn: [{ in: ['gapply(f = modf)', 'gapply(f = bf)'], type: 'v' }],
+      captures: 'v',
     })
     // Where they differ, the generic's own, on one line and without comments
     const typed = `func gapply(comptime T: type, x: T) -> u32 {

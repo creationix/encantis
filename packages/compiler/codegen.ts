@@ -120,9 +120,8 @@ export interface CodegenContext {
   exitingCondition: TypeCheckResult['exitingCondition']
   // The calls that pass captured variables (see TypeCheckResult.nestedCalls)
   nestedCalls: TypeCheckResult['nestedCalls']
-  // The registers of the variables the function being emitted takes as
-  // captures, by variable (CapturedVar.id): a nested function's, and an
-  // instance's hidden ones (N21, N30)
+  // The registers of the variables the nested function being emitted takes
+  // as captures, by variable (CapturedVar.id, N21)
   captureRegs?: Map<number, string[]>
   // What each exit of the function being emitted gives back after its own
   // results: the registers of the variables it writes (N25)
@@ -2318,7 +2317,7 @@ function callToWat(expr: AST.CallExpr, ctx: CodegenContext): string {
   // called, Vec(u32)(p, 0, cap), compiles as the struct of its arguments.
   const lowered = ctx.calls.get(expr)
   if (lowered) return lowered.kind === 'CallExpr' ? callToWat(lowered, ctx) : tupleToWat(lowered, ctx)
-  // A call of a nested function, or of an instance that takes captures
+  // A call of a nested function
   const nested = ctx.nestedCalls.get(expr)
   if (nested) return nestedCallToWat(expr, nested, ctx, false)
 
@@ -2740,7 +2739,7 @@ function captureRegsOf(v: CapturedVar, ctx: CodegenContext): string[] {
   return regs
 }
 
-// A call of a function that takes captured variables (N23): its arguments,
+// A call of a nested function (N23): its arguments,
 // then the registers of what it captures, the call, and the registers of
 // what it writes assigned back from its last results, last first. In the
 // middle of an expression that is a block whose value is the call's own
@@ -5503,8 +5502,8 @@ function funcToWatOnce(
   const name = checkResult.funcNames.get(decl) ?? decl.ident ?? 'anonymous'
 
   // Get function type from checker. A nested function's is its own, and it
-  // and an instance given functions that capture take captured variables
-  // after their parameters and give back those they write (N21, N22, N30).
+  // takes the variables it captures after its parameters and gives back those
+  // it writes (N21, N22, N30).
   const nestedInfo = checkResult.nested.get(decl)
   // A function is the one it declares, not the last of its name (funcSyms)
   const funcType = nestedInfo ? nestedInfo.sym : checkResult.funcSyms?.get(decl) ?? checkResult.symbols.get(name)
@@ -5531,9 +5530,7 @@ function funcToWatOnce(
     ctx.params.set(paramName, names)
   }
   // A parameter for each register of each captured variable, named as the
-  // variable's locals are. The body names it as the variable it is; one that
-  // reaches it through an instance's comptime parameter has no name there.
-  // Each is its own owner (the variable's identity, N30): a variable of the
+  // variable's locals are. The body names it as the variable it is. Each is its own owner (the variable's identity, N30): a variable of the
   // same name in the body (a generic's parameter, let or loop
   // variable, or another function's capture) never shares its register, and
   // the later claim takes a prefixed name (`$_1_n`).
@@ -5546,8 +5543,7 @@ function funcToWatOnce(
     ctx.params.set(v.name, names)
   }
 
-  // Flatten returns. The variables written
-  // are results after its own.
+  // Flatten returns. The variables written are results after its own.
   const ownReturnTypes = funcType.type.returns.flatMap((r) => typeToWasm(r.type))
   const writes = captured?.writes ?? []
   const returnTypes = [...ownReturnTypes, ...writes.flatMap((v) => typeToWasm(v.type))]
@@ -6427,12 +6423,11 @@ function inlineOwners(decls: AST.Declaration[], checkResult: TypeCheckResult, sp
 // The instances of each module (by path) that are left out of the build:
 // those that only tests outside it asked for (`tested`: the modules whose
 // tests are in it), and the instances only those ask for, however deep. An
-// instance given a function a test declares, or imports, or a nested
-// function of one, is asked for by that test alone, and one given a nested
-// function of an instance by that instance; an imported module's tests are
-// checked with the program's and not built (12.4, 12.5). `withoutTests`: the
-// build without tests, which has no module only tests import, and so none
-// of the instances only those modules' code asks for (askedBy.program).
+// instance given a function a test imports is asked for by that test alone;
+// an imported module's tests are checked with the program's and not built
+// (12.4, 12.5). `withoutTests`: the build without tests, which has no module
+// only tests import, and so none of the instances only those modules' code
+// asks for (askedBy.program).
 // `spliced`: the inline functions the build puts in somewhere, whose bodies
 // ask for instances as the code they are put in does (inlineBuild).
 function untestedInstances(checkResults: ReadonlyMap<string, TypeCheckResult>, tested: ReadonlySet<string>, spliced: ReadonlySet<AST.FuncDecl>, withoutTests = false): Map<string, Set<string>> {

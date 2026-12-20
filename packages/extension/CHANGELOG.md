@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `lib/stack.ents` has typed allocators: `alloc_one(T)` and `zeroed_one(T)`, a `*mut T`, and `alloc_n(T, n)` and `zeroed_n(T, n)`, a `[]mut T`. `zeroed_one([4]i32)` is as small as `zeroed(16) as *mut [4]i32`, 7 bytes less than a fill of what `alloc_one` gave where the program calls `zeroed` elsewhere. A program that uses none of them is the same bytes (#645).
+- Hover on a nested function of a generic says once what it captures, which is the same in every instance, and lists its signature in each instance where those differ. `hover --json` gives these as `captures` and `instances`, where it gave `capturesIn` (#402).
 - A pattern assigns each variable its field as `=` would: with `total: i64`, `(total, _) = pair()` takes an `i32` field, where it was refused and `total = pair().0` was not (#444).
 - **Breaking:** a variable that two parts of a pattern assign is an error, `(a, a) = (x, y)`: it kept the first value, and lost the second (#444).
 - Fixed: the array of `&arr()[n]` is evaluated where the index is out of range too, as that of `arr()[n]` is. `if let p = &arr()[n]` didn't make the call then (#715).
