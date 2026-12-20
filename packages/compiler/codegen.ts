@@ -3186,12 +3186,9 @@ function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
   const resultType = lookupExprType(expr, ctx)
   const range = rangeParts(expr, ctx)
   const { setup, count } = range
-  const slice = rangeSlice(range, count, resultType?.kind === 'slice' && !!resultType.optional)
-  // A range of a slice that comparisons proved starts where the same range
-  // tested does, also an empty one of a slice at address 0: it is never none.
   const object = lookupExprType(expr.object, ctx)
-  const whole = !expr.end && (!expr.start || range.at === range.first)
-  if (!slice.test && !whole && object && unwrap(object).kind === 'slice') slice.ptr = range.present
+  const part = object !== undefined && unwrap(object).kind === 'slice' && (!!expr.end || WAT.known(range.start) !== 0n)
+  const slice = rangeSlice(range, count, resultType?.kind === 'slice' && !!resultType.optional, part)
   const value = slice.test ? `(if (result i32 i32) ${slice.test} (then ${slice.ptr} ${count}) (else (i32.const 0) (i32.const 0)))` : `${slice.ptr} ${count}`
   if (setup.length === 0) return value
   return `(block (result i32 i32)\n${setup.join('\n')}\n${value})`

@@ -121,7 +121,10 @@ export function rangeOf<W>(w: Words<W>, parts: { ptr: W; len: W | null; start: W
 }
 
 // The slice a range is, of its type: its address and count, and the test
-// that it has them, where a ?[]T is none, (0, 0), if it fails.
-export function rangeSlice<W>(range: ReturnType<typeof rangeOf<W>>, count: W, optional: boolean): { test: W | null; ptr: W; count: W } {
-  return optional && range.fits !== null ? { test: range.fits, ptr: range.present, count } : { test: null, ptr: range.first, count }
+// that it has them, where a ?[]T is none, (0, 0), if it fails. A part of a
+// slice (s[..b], s[a..b], and s[a..] but for s[0..], which is s) that is
+// proven starts where it does tested, also an empty one of a slice at
+// address 0: it is never none.
+export function rangeSlice<W>(range: ReturnType<typeof rangeOf<W>>, count: W, optional: boolean, part: boolean): { test: W | null; ptr: W; count: W } {
+  return optional && range.fits !== null ? { test: range.fits, ptr: range.present, count } : { test: null, ptr: part ? range.present : range.first, count }
 }
