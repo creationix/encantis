@@ -6,9 +6,13 @@ import { describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type CompletionItem, CompletionItemKind, type Connection, type DocumentSymbol, type SignatureHelp, type WorkspaceEdit } from 'vscode-languageserver/lib/common/api'
+import { type CodeAction, type CompletionItem, CompletionItemKind, type Connection, type DocumentSymbol, type SignatureHelp, type WorkspaceEdit } from 'vscode-languageserver/lib/common/api'
 import { posix, win32 } from 'node:path'
-import { pathFor, pathOf, type ServerOptions, startServer, uriFor, uriOf } from './serve'
+import type { Module } from '@encantis/compiler/ast'
+import { typecheck } from '@encantis/compiler/checker'
+import { parse } from '@encantis/compiler/parser'
+import { pathFor, pathOf, uriFor, uriOf } from './paths'
+import { type ServerOptions, startServer } from './serve'
 
 type Handler = (params: unknown) => unknown
 
@@ -797,10 +801,75 @@ describe('highlights', () => {
     expect(s.at<{ contents: { value: string } }>('onHover', uri, text, target)?.contents.value).toBe('```encantis\nlet q: u32\n```')
   })
 
-  test('a field and a builtin have none', async () => {
+  test('a builtin has none', async () => {
     const s = server()
-    await s.open(uri, SHAPES)
-    expect(s.at('onDocumentHighlight', uri, SHAPES, SHAPES.indexOf('p.x') + 2)).toBeNull()
+    const text = 'func f(x: f32) -> f32 => sqrt(x)\n'
+    await s.open(uri, text)
+    expect(s.at('onDocumentHighlight', uri, text, text.indexOf('sqrt'))).toBeNull()
+  })
+})
+
+// A struct's field has references and highlights, from where it is declared
+// and from each place that names it (#734)
+describe("a struct's field: references and highlights", () => {
+  type Place = { uri: string; range: { start: { line: number; character: number } }; kind?: number }
+  const at = (p: Place) => `${p.range.start.line}:${p.range.start.character}`
+  const marked = (p: Place) => `${at(p)}${p.kind === 3 ? ' write' : ''}`
+  const text = `type P = (x: i32, y: i32)
+type Q = (x: i32, y: i32)
+export func f(p: *mut P, q: Q) -> i32 {
+  p.x = q.x
+  p.x += 1
+  let (x:, y: b) = p.*
+  let r = P(x: x, y: b)
+  return r.x + b
+}
+func split(n: u32) -> (tens: u32, ones: u32) {
+  tens = n / 10
+  ones = n % 10
+}
+export func g() -> u32 => split(42).ones
+`
+  async function open() {
+    const s = server()
+    await s.open(uri, text)
+    expect(s.sent.get(uri)).toEqual([])
+    const ask = (name: string, find: string, plus: number, includeDeclaration = true) => s.at<Place[] | null>(name, uri, text, text.indexOf(find) + plus, { context: { includeDeclaration } })
+    return { s, references: (find: string, plus: number, all = true) => ask('onReferences', find, plus, all)?.map(at), highlights: (find: string, plus: number) => ask('onDocumentHighlight', find, plus)?.map(marked) }
+  }
+
+  test('every place that names it, and none of another struct', async () => {
+    const { references, highlights } = await open()
+    const X = ['0:10', '3:4', '4:4', '5:7', '6:12', '7:11']
+    for (const [find, plus] of [['x: i32', 0], ['p.x =', 2], ['p.x +=', 2], ['x: x', 0], ['r.x', 2]] as const) {
+      expect(references(find, plus)).toEqual(X)
+      expect(references(find, plus, false)).toEqual(X.slice(1))
+      expect(highlights(find, plus)).toEqual(['0:10 write', '3:4 write', '4:4 write', '5:7', '6:12', '7:11'])
+    }
+    expect(references('q.x', 2)).toEqual(['1:10', '3:10'])
+    // A shorthand is its variable's too, which is what it is asked as
+    expect(references('x:, y: b', 0)).toEqual(['5:7', '6:15'])
+  })
+
+  test('a named result is a variable of its function and a field of its calls', async () => {
+    const { references, highlights } = await open()
+    for (const [find, plus] of [['ones: u32', 0], ['ones = n', 0], [').ones', 2]] as const) {
+      expect(references(find, plus)).toEqual(['9:34', '11:2', '13:36'])
+      expect(references(find, plus, false)).toEqual(['11:2', '13:36'])
+      expect(highlights(find, plus)).toEqual(['9:34 write', '11:2 write', '13:36'])
+    }
+  })
+
+  test("another file's field: this file's uses, and where it is declared", async () => {
+    const lib = 'export func split(n: u32) -> (tens: u32, ones: u32) {\n  tens = n / 10\n  ones = n % 10\n}\n'
+    const main = 'import "./lib" "split" func split(n: u32) -> (tens: u32, ones: u32)\nfunc g(n: u32) -> u32 {\n  let s = split(n)\n  return s.ones + split(7).ones\n}\nexport func go() -> u32 => g(5)\n'
+    const s = server({ readFile: async (path) => (path === pathOf('file:///project/lib.ents') ? lib : null) })
+    await s.open(uri, main)
+    expect(s.sent.get(uri)).toEqual([])
+    const ask = (includeDeclaration: boolean) => s.at<Place[]>('onReferences', uri, main, main.indexOf('s.ones') + 2, { context: { includeDeclaration } }).map((p) => `${p.uri.replace(/^.*\//, '')} ${at(p)}`)
+    const uses = ['shapes.ents 3:11', 'shapes.ents 3:27']
+    expect(ask(false)).toEqual(uses)
+    expect(ask(true)).toEqual(['lib.ents 0:41', ...uses])
   })
 })
 
@@ -1326,6 +1395,96 @@ func f(g: *Grid, m: *mut Grid, v: Grid, gs: []mut Grid, i: u32#2) {
 
   test.each(['v.a', 'v.a[1]', 'v.inn.w', 'm.inn', 'm.n'])('%s has no views', async (chain) => {
     expect(await views(chain)).toEqual([undefined, undefined])
+  })
+})
+
+// After a range, what the slice has is offered, not what an element has, and
+// what the checker takes there: nothing is read of a range that may be none,
+// nor of any other optional (#736)
+describe('a range after a point', () => {
+  const before = `import "./lib" "half" func half(n: u32) -> u32
+type P = (x: i32, y: i32)
+type Grid = (rows: [4][3]u8, n: u32)
+func count(ps: []P) -> u32 => ps.len
+func wipe(ps: []mut P) { ps[..] = (0, 0) }
+func first(ps: ?[]P) -> i32 => if let p = (ps ?? [])[0] { p.x } else { 0 }
+func top(comptime T: type, xs: ?[]T) -> u32 => (xs ?? []).len
+func f(s: []P, p: *mut [8]P, m: [*]P, w: *[8]u32, g: *mut Grid, z: *[!]u8, o: ?*P, i: u32, j: u32, k: u32#4) {
+`
+  const CHAINS = ['p[1..3]', 'p[..]', 's[..]', 'm[..i]', 'p[k..]', 'p[..k]', 'w[1..3]', 'g.rows[1..]', 'g.rows[1][..2]', 's[i..]', 's[..4]', 's[i..j]', 'p[i..]', 'p[k..3]', 's[s[..2 - 2].len..]', 's', 'o', 'p[1]', 'p[1].x', 'z[..2]']
+  const METHODS = ['count', 'wipe', 'first']
+  const MEMBERS = ['x', 'y', '*', 'len', 'ptr', 'u8', 'u32', ...METHODS]
+
+  async function offered(line: string, chain: string, parsedFirst = true) {
+    const s = server()
+    const whole = (l: string) => `${before}${line}${l}\n}\n`
+    await s.open(uri, parsedFirst ? whole(chain) : whole(''))
+    const text = whole(`${chain}.`)
+    await s.change(uri, text)
+    return s.at<CompletionItem[]>('onCompletion', uri, text, text.lastIndexOf(`${chain}.\n`) + chain.length + 1)
+  }
+  // (a method is written as a call)
+  const taken = (line: string, chain: string) =>
+    MEMBERS.filter((m) => {
+      const source = `${before}${line}  let q = ${chain}.${m}${METHODS.includes(m) ? '()' : ''}\n}\n`.replace('let q = ' + chain + '.wipe', chain + '.wipe')
+      return typecheck(parse(source).module as Module, { source }).errors.length === 0
+    })
+
+  test.each(CHAINS)('%s. offers what the checker takes', async (chain) => {
+    for (const parsedFirst of [true, false]) {
+      const items = (await offered('', chain, parsedFirst)).map((i) => i.label)
+      expect(MEMBERS.filter((m) => items.includes(m))).toEqual(taken('', chain))
+    }
+  })
+
+  // (this pins that the cases above are of both kinds)
+  test('a range has the members of a slice, and one that may be none only what takes that', async () => {
+    const labels = async (line: string, chain: string) => (await offered(line, chain)).filter((i) => MEMBERS.includes(i.label)).map((i) => i.label).sort()
+    expect(await labels('', 'p[1..3]')).toEqual(['count', 'first', 'len', 'ptr', 'u32', 'u8', 'wipe'])
+    expect(await labels('', 's[i..j]')).toEqual(['first'])
+    expect(await labels('', 'o')).toEqual([])
+    // What was compared before it says that it fits
+    expect(await labels('  assert i <= j && j <= s.len\n  ', 's[i..j]')).toEqual(['count', 'first', 'len', 'ptr', 'u32', 'u8'])
+    const views = (await offered('', 'g.rows[1..]')).find((i) => i.label === 'u8')
+    expect(views?.detail).toStartWith('[]mut u8')
+  })
+})
+
+// A function of a slice is a method of what is given as one: a slice, and
+// the array a pointer reaches. One of any element, `xs: []T`, is where the
+// elements are of T's class
+describe('the functions that take a slice, after a point', () => {
+  const head = `type P = (x: i32, y: i32)
+func top(comptime T: type, xs: []T) -> u32 => xs.len
+func wipe(comptime T: type, xs: []mut T) -> u32 => xs.len
+func big(comptime T: ord, xs: []T) -> u32 => xs.len
+func sum(comptime T: int, xs: []T) -> u32 => xs.len
+func opt(comptime T: type, xs: ?[]T) -> u32 => (xs ?? []).len
+func by(comptime T: type, xs: []T, n: u32) -> u32 => xs.len + n
+func nest(comptime T: type, xs: [][]T) -> u32 => xs.len
+func plain(xs: []P) -> u32 => xs.len
+func change(xs: []mut P) -> u32 => xs.len
+`
+  const METHODS = ['top', 'wipe', 'big', 'sum', 'opt', 'by', 'plain', 'change']
+  const TYPES = ['[]P', '[]mut P', '?[]P', '*[8]P', '*mut [8]P', '*[4][3]u8', '[]u32', '[]mut f32', '*[4]u32', '[]bool', '[]*P', '[][]u8', '[4]u32', '[*]P', '*[!]u8', '*P', '?*[8]P', 'P']
+
+  test.each(TYPES)('a %s has those the checker takes', async (type) => {
+    const whole = (line: string) => `${head}func f(v: ${type}) {\n  ${line}\n}\n`
+    const s = server()
+    await s.open(uri, whole(''))
+    const text = whole('v.')
+    await s.change(uri, text)
+    const items = s.at<CompletionItem[]>('onCompletion', uri, text, text.indexOf('  v.') + 4).map((i) => i.label)
+    const taken = METHODS.filter((m) => {
+      const source = whole(`let q = v.${m}(${m === 'by' ? '1' : ''})`)
+      return typecheck(parse(source).module as Module, { source }).errors.length === 0
+    })
+    expect(METHODS.filter((m) => items.includes(m))).toEqual(taken)
+    // (this pins that some of each are taken)
+    if (type === '*mut [8]P') expect(taken).toEqual(['top', 'wipe', 'opt', 'by', 'plain', 'change'])
+    if (type === '[]u32') expect(taken).toEqual(['top', 'big', 'sum', 'opt', 'by'])
+    if (type === '?[]P') expect(taken).toEqual(['opt'])
+    if (type === '*P') expect(taken).toEqual([])
   })
 })
 
@@ -1942,5 +2101,46 @@ export func f(cells: *mut Vec(Pt), b: *Board) -> u32 {
     expect(at(await s.at<Promise<Place>>('onDefinition', main, text, text.indexOf('l.x') + 2))).toBe('main.ents:1:14')
     expect(at(await s.at<Promise<Place>>('onDefinition', main, text, text.indexOf('p.q') + 2))).toBe(`/lib.ents:0:${libText.indexOf('q:')}`)
     expect(at(await s.at<Promise<Place>>('onDefinition', main, text, text.indexOf('./lib') + 3))).toBe('/lib.ents:0:0')
+  })
+})
+
+describe('quick fixes', () => {
+  const file = 'file:///project/wide.ents'
+  const text = 'export func area(w: i32, h: i32) -> i64 => w * h\nexport func sum(a: i64, b: i64) -> i64 => a + b\n'
+  const actions = (s: ReturnType<typeof server>, offset: number, of = text) => {
+    const at = s.at<{ range: unknown }>('onCodeAction', file, of, offset, {
+      range: { start: { line: 0, character: offset }, end: { line: 0, character: offset } },
+      context: { diagnostics: s.sent.get(file) ?? [] },
+    })
+    return at as unknown as CodeAction[]
+  }
+
+  test('a warning that says what to write offers it', async () => {
+    const s = server()
+    await s.open(file, text)
+    expect(s.ask<{ capabilities: { codeActionProvider: unknown } }>('onInitialize', { capabilities: {} }).capabilities.codeActionProvider).toEqual({ codeActionKinds: ['quickfix'] })
+    const found = actions(s, text.indexOf('* h'))
+    expect(found.map((a) => [a.title, a.kind, a.isPreferred, a.diagnostics?.length])).toEqual([
+      ['Widen to i64 first', 'quickfix', true, 1],
+      ['Keep the wrap, as i32', 'quickfix', undefined, 1],
+    ])
+    expect(found.map((a) => applied(text, a.edit as WorkspaceEdit, file).split('\n')[0])).toEqual([
+      'export func area(w: i32, h: i32) -> i64 => (w as i64) * h',
+      'export func area(w: i32, h: i32) -> i64 => (w * h) as i32',
+    ])
+    // Nothing is offered elsewhere, nor once it is done
+    expect(actions(s, text.indexOf('area'))).toEqual([])
+    const fixed = applied(text, found[0].edit as WorkspaceEdit, file)
+    await s.change(file, fixed)
+    expect(actions(s, fixed.indexOf('* h'), fixed)).toEqual([])
+  })
+
+  test('a client that is told versions gets the edit at one', async () => {
+    const s = server()
+    s.ask('onInitialize', { capabilities: { workspace: { workspaceEdit: { documentChanges: true } } } })
+    await s.open(file, text)
+    const [first] = actions(s, text.indexOf('* h'))
+    expect(first.edit?.changes).toBeUndefined()
+    expect(first.edit?.documentChanges).toHaveLength(1)
   })
 })

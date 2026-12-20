@@ -8,7 +8,7 @@ import { BuildError, type HostItem, moduleToWat, programToWat, programToWatWithT
 import { getSourceImports, loadModule } from '@encantis/compiler/loader'
 import { bigintReplacer } from '@encantis/compiler/utils'
 import { formatEncantis } from '@encantis/compiler/formatter'
-import { gotoDefinition, hover, hoverText, findReferences, documentSymbols, signatureHelp, workspaceSymbols, rename } from '@encantis/compiler/queries'
+import { gotoDefinition, hover, hoverText, documentSymbols, signatureHelp, workspaceSymbols } from '@encantis/compiler/queries'
 import { LineMap } from '@encantis/compiler/position'
 import { inCommentOrQuote } from '@encantis/compiler/comments'
 import { wholeName } from '@encantis/compiler/scan'
@@ -18,6 +18,8 @@ import { basename, join, relative, resolve } from 'node:path'
 import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
 import { BINARYEN_VERSION, brotliSize, gzipSize, messageOf, OptimizeError, type OptimizeMode, optimizeByPlan, type Plan, watToWasm } from './wasm'
 import { type Mapped, withSourceMap } from './sourcemap'
+import { uriOf } from '@encantis/lsp/src/paths'
+import { type Checked, type Place, placesIn, referencesAcross, renameAcross } from './across'
 
 const args = process.argv.slice(2)
 
@@ -42,10 +44,14 @@ Commands:
                                   (installed separately)
   definition <file>:<line>:<col|name>  Go to definition of symbol
   hover <file>:<line>:<col|name>       Show type info for symbol
-  references <file>:<line>:<col|name>  Find all references to symbol
+  references <file>:<line>:<col|name>  Find all uses of a symbol. A name files share, an export or an
+                                  import of it, is looked for in the .ents files of the git
+                                  repository that holds the file, or without one, of the file's folder
   symbols [<file|dir>]                 List document or workspace symbols
   signature <file>:<line>:<col|name>   Show function signature
-  rename <file>:<line>:<col|name>      Find all locations for rename
+  rename <file>:<line>:<col|name>      List the edits of a rename, and make none. For an exported name,
+                                  also those in the files that import it by the same name, looked
+                                  for as references does
   run [--check-host] <file> [args...]  Compile and run with WASI (the args after the file are the program's)
   test <file>                          Run inline tests
   fmt <file...>                        Format source files in place
@@ -552,7 +558,7 @@ switch (command) {
       console.error(qResult.errors[0].message)
       process.exit(1)
     }
-    const { module: qModule, check: qCheck } = await checkedInProgram(pos.file, qResult.module!)
+    const { module: qModule, check: qCheck, sources } = await checkedInProgram(pos.file, qResult.module!)
     qResult.module = qModule
     const lineMap = new LineMap(qSource)
     const offset = lineMap.positionToOffset({ line: pos.line, col: pos.col })
@@ -560,12 +566,8 @@ switch (command) {
     if (command === 'definition') {
       const r = gotoDefinition(qSource, qResult.module!, qCheck, offset)
       if (!r) { console.log('No definition found'); process.exit(1) }
-      const defPos = lineMap.offsetToPosition(r.location.offset)
-      if (jsonOutput) {
-        console.log(JSON.stringify({ name: r.name, file: pos.file, line: defPos.line + 1, col: defPos.col + 1 }))
-      } else {
-        console.log(`${pos.file}:${defPos.line + 1}:${defPos.col + 1} ${r.name}`)
-      }
+      const place = placesIn(uriOf(resolve(r.file ?? pos.file)), r.file === undefined ? qSource : sources?.get(r.file) ?? '', pos.file)(r.location.offset)
+      console.log(jsonOutput ? JSON.stringify({ name: r.name, ...place }) : `${placeText(place)} ${r.name}`)
     } else if (command === 'hover') {
       const r = hover(qSource, qResult.module!, qCheck, offset)
       if (!r) { console.log('No info'); process.exit(1) }
@@ -575,20 +577,10 @@ switch (command) {
         console.log(hoverText(r))
       }
     } else if (command === 'references') {
-      const r = findReferences(qSource, qResult.module!, qCheck, offset)
-      if (!r) { console.log('No references found'); process.exit(1) }
-      if (jsonOutput) {
-        const locs = r.references.map(ref => {
-          const p = lineMap.offsetToPosition(ref.offset)
-          return { file: pos.file, line: p.line + 1, col: p.col + 1 }
-        })
-        console.log(JSON.stringify(locs))
-      } else {
-        for (const ref of r.references) {
-          const p = lineMap.offsetToPosition(ref.offset)
-          console.log(`${pos.file}:${p.line + 1}:${p.col + 1}`)
-        }
-      }
+      const found = await referencesAcross(pos.file, qSource, { module: qModule, check: qCheck }, offset, notAllLooked)
+      if (!found) { console.log('No references found'); process.exit(1) }
+      if (jsonOutput) console.log(JSON.stringify(found.map(({ file, line, col }) => ({ file, line, col }))))
+      else for (const place of found) console.log(placeText(place))
     } else if (command === 'signature') {
       const r = signatureHelp(qSource, qResult.module!, qCheck, offset)
       if (!r) { console.log('No signature found'); process.exit(1) }
@@ -599,23 +591,16 @@ switch (command) {
         console.log(`${r.name}(${params}) -> ${r.returnType}`)
       }
     } else if (command === 'rename') {
-      const r = rename(qSource, qResult.module!, qCheck, offset)
+      const r = await renameAcross(pos.file, qSource, { module: qModule, check: qCheck }, offset, checkedInProgram, notAllLooked)
       if (!r) { console.log('No symbol found'); process.exit(1) }
-      if (r.refused) { console.error(r.refused); process.exit(1) }
+      if ('refused' in r) { console.error(r.refused); process.exit(1) }
+      const { oldName, locations, exports } = r
       if (jsonOutput) {
-        const locs = r.locations.map(loc => {
-          const p = lineMap.offsetToPosition(loc.offset)
-          // A field's name: a shorthand there,
-          // `x:`, is written out so that its variable keeps its name
-          return { file: pos.file, line: p.line + 1, col: p.col + 1, length: loc.length, ...(loc.field ? { field: true } : {}) }
-        })
-        console.log(JSON.stringify({ oldName: r.oldName, locations: locs }))
+        console.log(JSON.stringify({ oldName, locations, ...(exports.length > 0 ? { exports } : {}) }))
       } else {
-        console.log(`${r.oldName}: ${r.locations.length} locations`)
-        for (const loc of r.locations) {
-          const p = lineMap.offsetToPosition(loc.offset)
-          console.log(`  ${pos.file}:${p.line + 1}:${p.col + 1}`)
-        }
+        console.log(`${oldName}: ${locations.length} locations`)
+        for (const place of locations) console.log(`  ${placeText(place)}`)
+        for (const place of exports) console.log(`  ${placeText(place)} write ${place.insert.trim()} here, to export it by the name it has`)
       }
     }
     break
@@ -998,7 +983,7 @@ function printCheckWarnings(check: ProgramCheckResult, modules: Map<string, { so
 async function checkedInProgram(
   file: string,
   parsed: Module,
-): Promise<{ module: Module; check: TypeCheckResult; sources?: Map<string, string> }> {
+): Promise<Checked & { sources?: Map<string, string> }> {
   if (getSourceImports(parsed, true).length > 0) {
     const load = await loadModule(file, { includeTests: true })
     const check = load.errors.length === 0 ? typecheckProgram(load.modules, load.entry.path, { includeTests: true }) : null
@@ -1006,6 +991,14 @@ async function checkedInProgram(
     if (result) return { module: load.entry.module, check: result, sources: new Map([...load.modules].map(([path, loaded]) => [path, loaded.source])) }
   }
   return { module: parsed, check: typecheck(parsed) }
+}
+
+function placeText({ file, line, col }: Place): string {
+  return `${file}:${line}:${col}`
+}
+
+function notAllLooked(why: string): void {
+  console.error(`Warning: there may be more, as not every file was looked in: ${why}`)
 }
 
 // What a test that trapped (divide by zero, out of bounds, unreachable) says

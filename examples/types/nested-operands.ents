@@ -31,9 +31,10 @@ test "remainder and shift on the right keep their sign" {
   assert shifted_is(-2, -8, 2)          // -8 >> 2 is -2
 }
 
-// A narrower operation inside a wider one is done in its own type, then widened.
-func add_product(a: i64, b: i32, c: i32) -> i64 => a + b * c
-func below_sum(a: i64, b: i32, c: i32) -> bool => a < b + c
+// A narrower operation inside a wider one is done in its own type, then
+// widened. Where it can wrap, its type written after it says that is meant.
+func add_product(a: i64, b: i32, c: i32) -> i64 => a + (b * c) as i32
+func below_sum(a: i64, b: i32, c: i32) -> bool => a < (b + c) as i32
 
 test "an i32 product wraps before it widens to i64" {
   assert add_product(1, 65536, 65536) == 1          // 2^32 wraps to 0 in i32

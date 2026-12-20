@@ -19,7 +19,8 @@ import { parse } from '@encantis/compiler/parser'
 import { codeAfter, nameAfter } from '@encantis/compiler/scan'
 import { wasmOfWat } from '@encantis/compiler/test-utils'
 import { type Connection, type InlayHint, InlayHintKind } from 'vscode-languageserver/lib/common/api'
-import { startServer, uriOf } from './serve'
+import { uriOf } from './paths'
+import { startServer } from './serve'
 
 type Handler = (params: unknown) => unknown
 
