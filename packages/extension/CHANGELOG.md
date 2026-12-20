@@ -88,6 +88,9 @@
 - The `data` suggested for a writable cell has its type written wherever the literal alone would have another, as in `data name: *mut u32 = mut 1:u16` (#433).
 - A module `wabt` has no memory to assemble is an error that says so (#688).
 - Fixed: a module checked and compiled twice from one parse could differ the second time, a string copied into data being read from address 0. What is parsed is no longer written to: `TypeCheckResult.writable` has the literals that are writable data with no `mut` written (#691).
+- `none` given for a generic's type parameter takes the type the other arguments give it: `choose(none, p)` and `choose(p, none)` with `p: ?*u8` have `T = ?*u8`, where they were refused (#410).
+- The error for an index that isn't known to be in range says what to write, `(as in xs[i] ?? v, or if let x = xs[i] { ... })`, where it said `(no optional type for u8)` (#427).
+- `=>` in place of a block is told from a lambda by the `if` or loop it belongs to, also after a condition with blocks in it and on the next line (#396), `memory 0x1 0x2` says that `memory` takes one size (#398), and a `def` refused for the type written on its value has that one error (#397).
 
 ## 0.8.1
 

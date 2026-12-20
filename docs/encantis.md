@@ -1588,7 +1588,7 @@ func f(x: u32) -> u8 {
 ```
 
 ```errors
-runtime index on *[16]u8 requires 'if let' or '??' (no optional type for u8): 'p' has the plain type of its value; to keep the range, write its type, p: *[2]u32#16
+runtime index on *[16]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }): 'p' has the plain type of its value; to keep the range, write its type, p: *[2]u32#16
 ```
 
 <!-- spec:end -->
@@ -1688,13 +1688,13 @@ func letter(u: u32) -> u8 {
 ```
 
 ```errors
-runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
-runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
+runtime index on *[8]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[8]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 index type u32#9 may exceed *[8]u32 bounds
-runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
+runtime index on *[8]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 index type u32#9 may exceed *[8]u32 bounds
-runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
-runtime index on *[8]u32 requires 'if let' or '??' (no optional type for u32)
+runtime index on *[8]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[8]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 cannot assign u32 to u8: a range bounds a value from above only, so '-' drops it; write the constant part first, 0x37 + x
 ```
 
@@ -2000,7 +2000,7 @@ func named(x: u32, n: u32) {
 ```
 
 ```errors
-runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 cannot assign u32 to u32#8
 cannot assign u32 to u32#8
 ```
@@ -2124,16 +2124,16 @@ func n(x: u32) -> u8 {
 ```
 
 ```errors
-runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 writing to an element needs an index known to be in range
-runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
-runtime index on *mut [12]u8 requires 'if let' or '??' (no optional type for u8)
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 argument 1: cannot assign u32 to u32#12
 ```
 
@@ -2670,7 +2670,7 @@ A pointer and a slice can be **optional**: it then holds a value or none. Addres
 
 **A plain pointer is never 0.** So a `*T` passes for a `?*T` as it is, the same word, and is present there; a `?*T` is the one word a C `T *` that may be `NULL` is, and in the C library `encantis lib` writes it is one `uint32_t`, 0 for none. A slice may still be at address 0 where it is empty, `(0, 0)`: such a `[]T` passes for a `?[]T` as none. A literal, a string `""` too, is laid out above address 0, so it is present.
 
-**None** is the literal `none`, which takes its type from where it is used: a `let` or a result of an optional type, an argument, a field, a global, an element of a literal or of `data`, the other side of `==`, or a cast, `none as ?*u8`. `0` is always a number, never none: `let p: ?*u32 = 0` is `cannot assign int(0) to ?*u32: none is written none, and 0 is a number`, and `p == 0` is `'==' cannot be applied to ?*u32 and int(0): none is written none, as in x == none`. A `none` with nothing to give it a type (`let x = none`) is `none takes its type from where it is used: give it one, as in let p: ?*u8 = none`, and one where no optional is wanted is `cannot assign none to u32: only an optional (?*T, ?[]T) has a none`. An array literal of `none` and other values is of the type the others settle on: `[none, p]` is a `[2]?*u8` for `p: ?*u8`.
+**None** is the literal `none`, which takes its type from where it is used: a `let` or a result of an optional type, an argument, a field, a global, an element of a literal or of `data`, the other side of `==`, or a cast, `none as ?*u8`. `0` is always a number, never none: `let p: ?*u32 = 0` is `cannot assign int(0) to ?*u32: none is written none, and 0 is a number`, and `p == 0` is `'==' cannot be applied to ?*u32 and int(0): none is written none, as in x == none`. A `none` with nothing to give it a type (`let x = none`) is `none takes its type from where it is used: give it one, as in let p: ?*u8 = none`, and one where no optional is wanted is `cannot assign none to u32: only an optional (?*T, ?[]T) has a none`. Beside other values, `none` takes the type they settle on, and has no say in it: `[none, p]` is a `[2]?*u8` for `p: ?*u8`, `if c { p } else { none }` a `?*u8`, and `choose(none, p)` calls the generic `choose` with the `T` that `p` gives ([8.2](#how-type-parameters-are-inferred)). Where that type has no none, it is refused: `if c { q } else { none }` with `q: *u8` is `cannot assign none to *u8: only an optional (?*T, ?[]T) has a none`.
 
 - `x == none` and `x != none` ask whether it is none. Two optionals of one type compare with `==` and `!=` only: two `?*T`s are equal where they are the one address (none is 0), two `?[]T`s where both are none, whatever their lengths, or both are the same slice (its address and length, [2.6](#26-slices)). An optional compares with nothing else, and has no arithmetic.
 - A plain value widens to an optional implicitly, as an argument or a result too, and keeps its bits: a `*T` passes for a `?*T`, a `[]T` for a `?[]T`. One conversion may also make it less writable: a `*mut T` passes for a `?*T`, a `[]mut T` for a `?[]T`.
@@ -2701,6 +2701,11 @@ func keep(comptime T: type, x: ?[]T) -> ?[]T => x
 func Box(comptime T: type) -> type => *T
 func open(b: ?Box(u32)) -> u32 => if let p = b { p.* } else { 0 }   // a ?*u32
 func untold() -> ?[]u8 => none
+func choose(comptime T: type, c: bool, a: T, b: T) -> T => if c { a } else { b }
+func kept(c: bool, p: ?*u8) -> ?*u8 {
+  let q = if c { p } else { none }                         // a ?*u8, as p is
+  return choose(c, q, none)                                // T = ?*u8, from q
+}
 
 test "none is written none" {
   assert open(none) == 0
@@ -2717,6 +2722,8 @@ test "none is written none" {
   assert size("") == 0
   assert last == none
   assert untold() == none
+  assert kept(true, &5) != none
+  assert kept(false, &5) == none
   assert cell(none) == 0
   assert unnamed().name == none
   assert sizeof(?*u32) == 4 && sizeof(?[]u8) == 8
@@ -2731,6 +2738,9 @@ func d() -> u32 => none
 func e() {
   let x = none
 }
+func f(c: bool, q: *u8) {
+  let x = if c { q } else { none }
+}
 ```
 
 ```errors
@@ -2739,6 +2749,7 @@ func e() {
 cannot assign int(0) to ?[]u8: none is written none, and 0 is a number
 cannot assign none to u32: only an optional (?*T, ?[]T) has a none
 none takes its type from where it is used
+cannot assign none to *u8: only an optional (?*T, ?[]T) has a none
 ```
 
 <!-- spec:end -->
@@ -3008,7 +3019,7 @@ func first(xs: []u32) -> u32 => xs[0]
 
 ```errors
 cannot assign [*]u32 to []u32
-index 0 on []u32 requires 'if let' or '??': a slice's length is only known at run time (no optional type for u32)
+index 0 on []u32 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
 <!-- spec:end -->
@@ -5157,7 +5168,7 @@ unknown identifier 'step'
 
 `def name = value` names a compile-time constant. Each use of the name is the value, as if it were written there in parentheses: a `def` takes no memory, has no address and is no wasm global, and each use compiles as the value written there would. `def mask = 0xff:u32` is `(i32.const 255)` wherever it is used, and `def page = 64 * 1024` used as a `u64` is `(i64.mul (i64.const 64) (i64.const 1024))`, which an optimizer such as `wasm-opt` folds.
 
-The value is one scalar: an integer, a float, `true` or `false`, a codepoint (`'a'`), or an expression of these and of other defs with `+ - * / %`, `& | ^`, the shifts `<<` and `>>`, unary `-` and `~`, `abs`, `min` and `max` of these (`def top = max(3, 7)`), `sizeof(T)`, and the `.len` of `data` or of a range of it with constant bounds (`table[1..3].len`). A rotate, a comparison, `&&`, `||`, `!`, an `if`, any other call (of a builtin too), an integer division by zero, a global and a variable are not constants (`def value must be a compile-time constant`). An enum's variant is no scalar: `def c = Red` is `def value must be a number or a bool: Red is a value of the enum Color; use a global` ([2.9](#29-enum-types-algebraic-data-types)). A literal divisor that can be zero is an error. An address is no number the program is compiled with, so none is a `def`'s value ([Addresses in Static Storage](#addresses-in-static-storage)): `def d = table` and `def at = table as u32` are the same error. A `def` is a name and a value, and no type is written on the name: `def buf: [4096]u8` is a syntax error. A type is given on the value, `def mask = 0xff:u32`.
+The value is one scalar: an integer, a float, `true` or `false`, a codepoint (`'a'`), or an expression of these and of other defs with `+ - * / %`, `& | ^`, the shifts `<<` and `>>`, unary `-` and `~`, `abs`, `min` and `max` of these (`def top = max(3, 7)`), `sizeof(T)`, and the `.len` of `data` or of a range of it with constant bounds (`table[1..3].len`). A rotate, a comparison, `&&`, `||`, `!`, an `if`, any other call (of a builtin too), an integer division by zero, a global and a variable are not constants (`def value must be a compile-time constant`). An enum's variant is no scalar: `def c = Red` is `def value must be a number or a bool: Red is a value of the enum Color; use a global` ([2.9](#29-enum-types-algebraic-data-types)). A literal divisor that can be zero is an error. An address is no number the program is compiled with, so none is a `def`'s value ([Addresses in Static Storage](#addresses-in-static-storage)): `def d = table` and `def at = table as u32` are the same error. A value refused for the type written on it, or that it is cast to, has that one error: `def c = Red:u32` is `cannot assign Color to u32`. A `def` is a name and a value, and no type is written on the name: `def buf: [4096]u8` is a syntax error. A type is given on the value, `def mask = 0xff:u32`.
 
 The value is found where the `def` is declared, so the names in it mean what they mean there: after `def rows = table.len`, `rows` is the length of the module's `table` also in a function with a parameter `table`. What a `def` names or measures is not part of a use, which is the number: `rows` compiles as `8:u32` does, and the string of `def digits = "0123".len` is laid out nowhere.
 
@@ -8164,7 +8175,7 @@ Expected "}": the body that starts at line 1 does not end before this declaratio
 0. `pos` is at the end of the input (nothing but whitespace after it), or at the first character of a line that starts with one of the keywords `func`, `export`, `import`, `global`, `type`, `def`, `data`, `memory`, `enum` or `test`; and a line at or before `pos` starts, at its first character, with the whole word `func` or `export` inside a `{` that is not closed before that line (braces counted outside comments and string literals). The error is then reported at the first such line, as `Expected "}": the body that starts at line L does not end before this declaration`, where L is the line of the outermost `{` open there. A body left open would otherwise take in the functions after it as nested ones, and the error would stand at the end of the file.
 1. `fn` (the whole word) stands on the line, at or before `pos`, as the first token of the line, right after `{`, `;`, `(` or `,`, and is followed by `(` or by whitespace, a name and `(`, in a file that declares no function named `fn` (`func fn(`, where `fn(x)` is a call): `a function is declared with func`.
 2. Where `"=>"` is not among what was expected there: at `||`, or at a `|` that begins a parameter list closed by `|`, one or more names, each with an optional `: Type`, separated by commas (the regular expression `^\|\s*[a-z_]\w*(\s*:\s*[^|,\n]+)?(\s*,\s*[a-z_]\w*(\s*:\s*[^|,\n]+)?)*\s*\|` on the text from `pos`): `there are no lambdas`. 
-3. At `=>`, right after `)` or after a name, whitespace between allowed: `there are no lambdas`.
+3. At `=>`: where an `if`, `elif`, `else`, `while`, `for` or `loop` before it, in the same parentheses, brackets and braces and after the last `=>` there, has no block yet: `the body of an if, elif, else or loop is a block: write { ... } in place of => ...`. Otherwise, right after `)` or after a name, whitespace between allowed: `there are no lambdas`.
 4. At a `>` right after a `-` (the `>` of `->`, where the `-` was read as a minus: `(x: u32) -> u32 => ...`): `there are no lambdas`.
 5. At the keyword `func`, where an expression was wanted: `a function is not a value`.
 6. At the keyword `export` followed by a function (`func`, with or without a quoted export name before it), where `"}"` is among what was expected (inside a body or a test): `export is written at module level`. An `export` before anything else there keeps the parser's list.
@@ -9564,7 +9575,7 @@ test "a run-time index is resolved with ?? or if let" {
 
 <!-- spec:end -->
 
-**Elements of numbers** are resolved the same way, where they are written, by `??` or `if let` (no value of a `u8` or an `i32` is left over to mean none, so the message says there is no optional type for one):
+**Elements of numbers** are resolved the same way, where they are written, by `??` or `if let` (no value of a `u8` or an `i32` is left over to mean none, so the element can't be taken first and tested after):
 
 <!-- spec:begin compile -->
 
@@ -9594,7 +9605,7 @@ func get(i: u32) -> i32 => values[i]
 ```
 
 ```errors
-runtime index on *[4]i32 requires 'if let' or '??' (no optional type for i32)
+runtime index on *[4]i32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
 <!-- spec:end -->
@@ -9634,7 +9645,7 @@ func held(i: u32) -> u32 {
 ```
 
 ```errors
-index 0 on []u8 requires 'if let' or '??': a slice's length is only known at run time (no optional type for u8)
+index 0 on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
 runtime index on [][]u8 requires 'if let' or '??'
 runtime index on [][]u8 requires 'if let' or '??'
 ```
@@ -9687,7 +9698,7 @@ func rest(buf: []mut u8, i: u32) -> []mut u8 => buf[i..] ?? ""
 ```
 
 ```errors
-runtime index on *[4]u32 requires 'if let' or '??' (no optional type for u32)
+runtime index on *[4]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ?? requires an optional expression or bounds-checked index
 cannot assign bool to u32
 cannot assign u32 to bool
@@ -13099,6 +13110,7 @@ test "inferred calls" {
    | `*Vec(T)` | a pointer to a struct of `Vec`'s shape | `T` from the field that is made of it ([8.5](#85-generic-types)) |
    | `(T) -> T` | a function, `inc` | `T` from its parameter, or else its result |
    | `(T, T)` | a tuple with a literal in it, `(i, 1)` with `i: u32` | `T = u32`, from its typed part |
+   | `T`, `?*T`, `?[]T` | `none` | nothing: the other arguments decide `T`, and `none` is checked against the parameter's type then |
 
    Type aliases are transparent, as everywhere.
 3. **Literal arguments take the type they meet.** With `a: u8`, `larger(a, 1000)` is an error. Write `larger(a as u16, 1000)`. For arguments given directly for `T`, the types agree as in [3.3](#33-variables), field by field for tuples and element by element for array literals. The remaining literal types take their defaults. Thus `larger(1, 2)` uses `i32` and `larger(1.0, 2.5)` uses `f64`. For `p: (T, T)`, both fields join the other arguments for `T`. Thus `keep((i, 1))` for `i: u32` gives `T = u32`, and `keep((1, 2))` gives `T = i32`. With `xs: []T, alt: T`, an array literal for `xs` can take the element type determined by `alt`. An empty array has no element to decide `T`. For `[]` given for `[0]T` or `&[]` given for `[]T`, another argument must decide `T` or the caller must write it.
@@ -14299,7 +14311,7 @@ export func z() -> u32 => sum(nothing)
 ```
 
 ```errors
-runtime index on *[0]u32 requires 'if let' or '??' (no optional type for u32), in sum(n = 0)
+runtime index on *[0]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in sum(n = 0)
 ```
 
 A generic that is meant to work for 0 is written so that no index needs a proof: `for x in xs` loops over the `*[n]u32` itself and works for every `n`. A test of `n` does not help, since both branches are in every instance: `if n == 0 { 0 } else { xs[n - 1] }` is still `index -1 out of bounds for *[0]u32, in last(n = 0)`.
