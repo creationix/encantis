@@ -19,6 +19,7 @@ import {
   memberTypeAt,
   bindingTypeAt,
   type PerInstance,
+  builtinAt,
 } from './instances'
 import { labelAt } from './branches'
 import { resolve } from 'path'
@@ -985,7 +986,9 @@ export function signatureHelp(
   if (!name) return null
 
   const start = wordStart(source, offset)
-  const sym = checkResult.symbols.get(name)
+  // A builtin has the signature of its operands' types in this call
+  const builtin = builtinAt(module, checkResult, start)?.type
+  const sym = builtin ? undefined : checkResult.symbols.get(name)
   // A generic has the signature of the instance this call uses, which the
   // checker recorded as the type of the callee; of functions that share a
   // name, the call uses the one recorded there.
@@ -998,7 +1001,7 @@ export function signatureHelp(
   const imported = def === undefined || nested ? undefined : calledDecl(module, checkResult, start)
   const importedSym = imported ? checkResult.funcSyms.get(imported) : undefined
   const own = nested?.type ?? (importedSym?.kind === 'func' ? importedSym.type : undefined)
-  const ft = called ?? (sym?.kind === 'func' ? sym.type : own ?? null)
+  const ft = builtin ?? called ?? (sym?.kind === 'func' ? sym.type : own ?? null)
   if (ft?.kind !== 'func') return null
 
   // A parameter or a result of a type that did not resolve is shown as its

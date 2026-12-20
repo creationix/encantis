@@ -298,8 +298,8 @@ export func f(xs: []u8) -> u32 => xs.slot(4) + hash(xs)`
     const at = (key: string) => `${built.types[built.hints[key].type].type} @${built.symbols[built.hints[key].symbol ?? -1]?.def}`
     expect(at('6:37')).toBe('(k:[]u8,n:u32)->u32 @2:5')
     expect(at('3:12')).toBe('(k:[]u8)->u32 @1:5')
-    // A builtin called that way has the builtin's.
-    expect(at('4:25')).toBe('(a:i32,b:i32)->i32 @undefined')
+    // A builtin called that way has the builtin's, of its operands' type.
+    expect(at('4:25')).toBe('(a:u32,b:u32)->u32 @undefined')
     // The receiver keeps its own.
     expect(at('6:34')).toBe('[]u8 @6:14')
   })

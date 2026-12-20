@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Call hierarchy** (Show Call Hierarchy in VS Code, and an agent's LSP tool): the functions and tests that call a function, in every file of the workspace that imports it, and the functions it calls. A method call is a call, and so is a function given to a generic, `sort(xs, less)` (#312).
+- Hover and signature help show a builtin with the types it has in the call: `cstr(z: *[!]u32) -> []u32` for a `*[!]u32`, where every call showed one fixed signature, often of another type (#420).
+- Completion offers the views of a fixed array that lies in memory, `grid.a.` → `u8: *mut [12]u8`, as writable as the array is there (#434).
 - A pattern assigns each variable its field as `=` would: with `total: i64`, `(total, _) = pair()` takes an `i32` field, where it was refused and `total = pair().0` was not (#444).
 - **Breaking:** a variable that two parts of a pattern assign is an error, `(a, a) = (x, y)`: it kept the first value, and lost the second (#444).
 - Fixed: the array of `&arr()[n]` is evaluated where the index is out of range too, as that of `arr()[n]` is. `if let p = &arr()[n]` didn't make the call then (#715).

@@ -26,7 +26,7 @@ import {
   type ComptimeValue,
   type Application,
 } from './checker'
-import { typeToString, unwrap, named, canonicalKey, type ResolvedType, type ResolvedField } from './types'
+import { typeToString, unwrap, named, canonicalKey, array, func, pointer, primitive, slice, type FuncRT, type ResolvedType, type ResolvedField } from './types'
 
 // How many instances (or applications) are listed; past that they are counted
 export const MAX_LISTED = 12
@@ -78,6 +78,7 @@ const caches = new WeakMap<TypeCheckResult, {
   idents: Map<number, ResolvedType>
   members: Map<number, ResolvedType>
   calls: Map<number, AST.CallExpr>
+  builtins: Map<number, AST.CallExpr>
 }>()
 
 // The tables the editor asks of one check, made once: the checker records the
@@ -87,7 +88,10 @@ function cache(check: TypeCheckResult) {
   if (found) return found
   const idents = new Map<number, ResolvedType>()
   const members = new Map<number, ResolvedType>()
+  // The calls of builtins, by where the builtin's name is written
+  const builtins = new Map<number, AST.CallExpr>()
   for (const [expr, type] of check.exprTypes) {
+    if (expr.kind === 'CallExpr' && check.types.has(typeKey(expr.span.start, 'BuiltinCall'))) builtins.set(expr.span.start, expr)
     // The first one recorded at an offset is the one found: a def's value is
     // pasted at each use with its offsets.
     if (expr.kind === 'IdentExpr' && !idents.has(expr.span.start)) idents.set(expr.span.start, type)
@@ -107,7 +111,7 @@ function cache(check: TypeCheckResult) {
   for (const call of check.calls.keys()) {
     if (call.callee.kind === 'IdentExpr' && !calls.has(call.callee.span.start)) calls.set(call.callee.span.start, call)
   }
-  found = { views: new Map(), nodes: new Map(), idents, members, calls }
+  found = { views: new Map(), nodes: new Map(), idents, members, calls, builtins }
   caches.set(check, found)
   return found
 }
@@ -540,6 +544,69 @@ export function callOf(
     result.calls = first.calls
   }
   return Object.keys(result).length > 0 ? result : null
+}
+
+// The builtins' signatures for any operand: T is the type the operands are,
+// or meet at, and what it may be BUILTIN_DOCS of the language server says
+const T = named('T', primitive('i32'))
+const unary = (result: ResolvedType) => func([{ name: 'x', type: T }], [{ name: null, type: result }])
+const binary = (x: string, y: string, type: ResolvedType) => func([{ name: x, type }, { name: y, type }], [{ name: null, type }])
+const terminated = (result: ResolvedType) => func([{ name: 'z', type: pointer(array(T, ['!'])) }], [{ name: null, type: result }])
+export const BUILTIN_SIGNATURES: Readonly<Record<string, FuncRT>> = {
+  view: func([{ name: null, type: T }, { name: 'p', type: slice(named('U', primitive('i32'))) }], [{ name: null, type: slice(T) }]),
+  sqrt: unary(T),
+  abs: unary(T),
+  ceil: unary(T),
+  floor: unary(T),
+  trunc: unary(T),
+  nearest: unary(T),
+  copysign: binary('x', 'y', T),
+  min: binary('a', 'b', T),
+  max: binary('a', 'b', T),
+  clz: unary(primitive('u8')),
+  ctz: unary(primitive('u8')),
+  popcnt: unary(primitive('u8')),
+  mul_hi: binary('a', 'b', primitive('u64')),
+  cstr_len: terminated(primitive('u32')),
+  cstr: terminated(slice(T)),
+}
+
+// The signature a builtin has in the call whose name is at `offset`, of the
+// types the checker gave its operands and its result. In a generic's body,
+// in terms of the type parameters, or where no one signature says what it is
+// in each instance, the one for any operand, with each instance's. Null where
+// no call of a builtin was checked there.
+export function builtinAt(module: AST.Module, check: TypeCheckResult, offset: number): { name: string; type: FuncRT; instances?: PerInstance[]; more?: number } | null {
+  const signatureAt = (at: number): { name: string; type: FuncRT } | null => {
+    const call = cache(check).builtins.get(at)
+    const operand = check.types.get(typeKey(at, 'BuiltinCall'))
+    const result = call && check.exprTypes.get(call)
+    const name = call?.callee.kind === 'IdentExpr' ? call.callee.name : ''
+    const model = BUILTIN_SIGNATURES[name]
+    if (!call || !operand || !result || !model) return null
+    const types = name === 'view' ? call.args.map((arg, i) => (i === 0 ? elementOf(result) : arg.value && check.exprTypes.get(arg.value))) : model.params.map(() => operand)
+    if (types.some((t) => !t)) return null
+    return { name, type: func(model.params.map((p, i) => ({ ...p, type: types[i] as ResolvedType })), [{ name: null, type: result }]) }
+  }
+  const generic = genericAt(module, offset)
+  if (!generic) return signatureAt(offset)
+  const views = instancesOf(check, generic)
+  const each = views.flatMap((view) => {
+    const signature = signatureAt(offset + view.shift)
+    return signature ? [{ view, signature }] : []
+  })
+  if (each.length === 0) return null
+  const { name } = each[0].signature
+  const type = generalize(each.map((e) => e.signature.type), each.map((e) => e.view))
+  if (type?.kind === 'func') return { name, type }
+  return { name, type: BUILTIN_SIGNATURES[name], ...listed(listing(each, (e) => e.view.info.label, (e) => signed(name, e.signature.type))) }
+}
+
+// The type a view counts in: T of a []T, a [*]T or a *[N]T
+function elementOf(view: ResolvedType): ResolvedType | undefined {
+  const u = unwrap(view)
+  const of = u.kind === 'pointer' ? unwrap(u.pointee) : u
+  return of.kind === 'slice' || of.kind === 'array' ? of.element : undefined
 }
 
 // What a field named after a point (`p.x`) in a generic's body is in each
