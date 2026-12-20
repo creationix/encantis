@@ -89,6 +89,7 @@
 - The `data` suggested for a writable cell has its type written wherever the literal alone would have another, as in `data name: *mut u32 = mut 1:u16` (#433).
 - A module `wabt` has no memory to assemble is an error that says so (#688).
 - Fixed: a module checked and compiled twice from one parse could differ the second time, a string copied into data being read from address 0. What is parsed is no longer written to: `TypeCheckResult.writable` has the literals that are writable data with no `mut` written (#691).
+- A large value in registers is compiled in time linear in its size: `x = [1; 16000]` of a `[16000]u8` took over a minute, and a struct of thousands of fields, written by name or used field by field, many seconds (#702).
 
 ## 0.8.1
 
