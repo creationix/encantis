@@ -17,7 +17,7 @@ import type { Place } from '@encantis/compiler/marks'
 import { type CompiledProgram, type ProgramFunction, programFunctions } from '@encantis/compiler/places'
 import wabt from 'wabt'
 import { ELSE, END, type FunctionCode, functionsOf } from './instructions'
-import { type Binaryen, type Plan, traceWasm, WABT_FEATURES } from './wasm'
+import { type Binaryen, type Plan, traceWasm, WABT_FEATURES } from './optimize'
 
 // A program as it was compiled, and what was made of it
 export interface Build extends CompiledProgram {
@@ -161,7 +161,7 @@ const TYPED = new Set([0x02, 0x03, 0x04, 0x11])
 // binaryen gives in another order to a module it reads as text.
 function sameCode(a: Uint8Array, inA: FunctionCode, b: Uint8Array, inB: FunctionCode): boolean {
   const [p, q] = [inA.instructions, inB.instructions]
-  const sameBytes = (from: number, to: number, fromB: number, toB: number) => Buffer.compare(a.subarray(from, to), b.subarray(fromB, toB)) === 0
+  const sameBytes = (from: number, to: number, fromB: number, toB: number) => to - from === toB - fromB && a.subarray(from, to).every((byte, i) => byte === b[fromB + i])
   // (what is before the first instruction is the locals)
   return p.length === q.length && sameBytes(inA.start, p[0].at, inB.start, q[0].at) &&
     p.every((i, k) => i.opcode === q[k].opcode && (TYPED.has(i.opcode) || sameBytes(i.at, i.end, q[k].at, q[k].end)))

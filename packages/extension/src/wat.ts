@@ -3,11 +3,11 @@
 // shown as the compiler wrote it or as wabt reads it back (flat or folded),
 // optionally optimized as `encantis wasm -O` or `--release` optimizes it.
 // Nothing here needs Node or VS Code: the desktop and web extensions share it,
-// and each gives it how files are read and (desktop only) how to optimize.
+// and each gives it how files are read and how binaryen is loaded.
 // =============================================================================
 
 import type { Build, MappedFunction } from '@encantis/cli/src/sourcemap';
-import type { Plan } from '@encantis/cli/src/wasm';
+import type { Plan } from '@encantis/cli/src/optimize';
 import { typecheckProgram } from '@encantis/compiler/checker';
 import { BuildError, programToWat, programToWatWithTests } from '@encantis/compiler/codegen';
 import { loadModule } from '@encantis/compiler/loader';
@@ -23,6 +23,8 @@ export type OptLevel = 'none' | 'optimize' | 'release';
 // How a preview is optimized: the CLI's optimizeByPlan, and mappedFunctions,
 // which gives the places of the instructions of what that made
 export interface Optimizer {
+  // Loads binaryen, 14 MB of script, where it is not loaded yet
+  load(): Promise<void>;
   optimize(wasm: Uint8Array, level: Exclude<OptLevel, 'none'>): Promise<{ wasm: Uint8Array; plan: Plan | null }>;
   places(build: Build): Promise<MappedFunction[]>;
 }

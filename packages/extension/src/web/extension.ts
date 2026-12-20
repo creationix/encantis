@@ -6,6 +6,8 @@
 import * as vscode from 'vscode';
 import { LanguageClient, type LanguageClientOptions } from 'vscode-languageclient/browser';
 
+import type { Binaryen } from '@encantis/cli/src/optimize';
+import { optimizerWith } from '../optimizer';
 import { registerWatPreview } from '../watPreviewProvider';
 
 let client: LanguageClient;
@@ -42,10 +44,30 @@ export function activate(context: vscode.ExtensionContext): void {
   client.start();
 
   // -------------------------------------------------------------------------
-  // WAT Preview Feature (not optimized: binaryen is for the desktop)
+  // WAT Preview Feature
   // -------------------------------------------------------------------------
 
-  registerWatPreview(context);
+  registerWatPreview(context, optimizerWith(() => importBinaryen(context.extensionUri)));
+}
+
+// binaryen, from the copy the desktop extension uses: about 2.7 MB to
+// download, the first time the preview is optimized. It is a module with a
+// top-level await, imported by the URL the extension is served at, or where
+// that is refused, read as any file of the extension and imported as a blob.
+async function importBinaryen(extension: vscode.Uri): Promise<Binaryen> {
+  const uri = vscode.Uri.joinPath(extension, 'dist/node/binaryen.mjs');
+  try {
+    return (await import(uri.toString(true))).default;
+  } catch (refused) {
+    console.warn(`encantis: binaryen is read as a file, as it could not be imported: ${refused}`);
+  }
+  const script = new TextDecoder().decode(await vscode.workspace.fs.readFile(uri));
+  const url = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }));
+  try {
+    return (await import(url)).default;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 export function deactivate(): Thenable<void> | undefined {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The WAT preview optimizes in VS Code for the Web too, as `encantis wasm -O` and `--release` do. The optimizer is loaded the first time it is used, from the copy the extension already has for the desktop. Until it is there, or where it can't be loaded, the preview shows the code not optimized, and says so (#340).
 - Find All References goes across files: on a name a file exports, or one it imports, it lists the uses in every file of the workspace that has it (#184).
 - Rename of an exported name renames it in the files that import it under the same name: `"add" func add` becomes `"add" func plus`. The name it is exported by stays. A file where the new name is taken keeps the old one, and the editor says so (#184).
 - The WAT preview is linked to the source: **Reveal in WAT Preview** selects the code the selected lines compile to, and Go to Definition in the preview goes to the source an instruction or a function comes from, in every display mode and where it is optimized (#187).
