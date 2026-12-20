@@ -38,8 +38,8 @@ test "each kind of string has its length" {
   assert cstr_len(return_cstr()) == 14
   let both = return_slice_of_slices()
   assert both.len == 2
-  assert (both[0] ?? "").len == 5
-  assert (both[1] ?? "").len == 5
+  assert both[0].len == 5
+  assert both[1].len == 5
   let rows = return_nested_cstr()
   assert rows.len == 2
   assert cstr_len(rows[1]) == 5
@@ -49,14 +49,14 @@ test "each kind of string has its length" {
 test "a table of strings holds the ones given at run time" {
   let parts = greeting("Ann", "red")
   assert parts.len == 5
-  assert (parts[0] ?? "").len == 8     // "Welcome "
-  assert (parts[1] ?? "").len == 3     // name
-  assert (parts[2] ?? "").len == 11    // " who likes "
-  assert (parts[3] ?? "").len == 3     // color
-  assert (parts[4] ?? "").len == 1     // "."
+  assert parts[0].len == 8     // "Welcome "
+  assert parts[1].len == 3     // name
+  assert parts[2].len == 11    // " who likes "
+  assert parts[3].len == 3     // color
+  assert parts[4].len == 1     // "."
   let texts = greeting_cstr("Ann", "red")
   assert texts.len == 5
-  let name = cstr(texts[1] ?? "?")
+  let name = cstr(texts[1])
   assert name.len == 3
-  assert (name[0] ?? 0) == 'A'
+  assert name[0] == 'A'
 }

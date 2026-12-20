@@ -147,6 +147,7 @@ global gu: u32 = 0
 global gi: i32 = 0
 global gr: R = (0, 0)
 func tick() { }
+func tenth(i: u32#10) -> u32 => xs[i]
 `
   const SETUP = `  let s = x as i32
   let t = (x as i32, 1)
@@ -185,7 +186,10 @@ func tick() { }
             const typed = pairs.length % 5 === 0 && signed
             const compared = (p: string, type: string) => comparison.replace('@', p).replace(/\b(10|9)\b/, typed ? `$1:${type}` : '$1')
             const body = (c: string, use: string, before = '') => `{\n${SETUP}${form.replaceAll('C', () => c).replace('B', () => between.replace('W', `${place} = ${place} + 1`)).replace('U', () => use).replace('#', () => before)}\n}`
-            const source = body(compared(place, 'i32'), `xs[${place}]`)
+            // (what is in memory and unsigned is proven to be an index, not
+            // to be of a ranged type)
+            const use = (p: string) => (where === 'memory' && !signed ? `tenth(${p})` : `xs[${p}]`)
+            const source = body(compared(place, 'i32'), use(place))
             const said = messages(`${PRELUDE}func f(x: u32) -> u32 ${source}`)
             const hint = said.find((m) => m.includes("doesn't narrow")) ?? ''
             // Another value since, or maybe so: nothing is said of it. (What
@@ -199,7 +203,7 @@ func tick() { }
             if (!name) continue
             pairs.push({
               name: source,
-              fixed: body(compared(name, 'u32'), `xs[${name}]`, `let ${name} = ${value}\n`),
+              fixed: body(compared(name, 'u32'), use(name), `let ${name} = ${value}\n`),
               meant: body(compared(place, 'i32'), `(xs[${place}${signed ? ' as u32' : ''}] ?? 77)`),
             })
           }
@@ -394,8 +398,9 @@ describe('what is refused does not depend on what is said', () => {
   // so a generic with a number refuses what the function without one does
   const pinned: [string, string][] = [
     ['comptime n: u32, x: u32 -> f32', '101111111111111111111111111111'],
-    ['comptime n: u32, x: u32 -> u32', '010001011111111111111111000101'],
-    ['comptime n: u32, x: u32 -> u64', '010001011111111111111111000101'],
+    // (d is n there, and some n is an index of xs)
+    ['comptime n: u32, x: u32 -> u32', '010001011111111111111111000001'],
+    ['comptime n: u32, x: u32 -> u64', '010001011111111111111111000001'],
     ['comptime T: float, comptime n: u32, x: T -> T', '101111111111111111111111111101'],
     ['comptime T: int, comptime n: u32, x: T -> T', '011101111111111111111111100101'],
     ['comptime T: type, comptime n: u32, x: T -> T', '111111111111111111111111111101'],
