@@ -2074,12 +2074,25 @@ func first(s: []u8) -> u8 {
   assert s.len > 0
   return s[0]
 }
+func total(s: []u8) -> u32 {
+  let (t, i) = (0:u32, 0:u32)
+  while i < s.len {
+    if s[i] == 2 {
+      i += 1
+      continue                              // goes to the next pass
+    }
+    t += s[i]                               // so i is as it was compared
+    i += 1
+  }
+  return t
+}
 
 test "what a loop or a return compares proves an index" {
   add(word, 1)
   assert first_above(word, 1) == 0 && first_above(word, 9) == 3
   assert at_or(word, 2, 0) == 3 && at_or(word, 3, 7) == 7
   assert halved(word, 9).len == 2 && first(word) == 4
+  assert total(word) == 7
 }
 ```
 
@@ -2136,11 +2149,12 @@ runtime index on []u8 requires 'if let' or '??'
 
 Nothing else narrows: a signed variable, a field or an element in memory (`p.at < 12`, `ids[1] < 12`), a global or a part of one, and a comparison with a value that has no range. What lies in memory and a global aren't narrowed since a call, or a write through any pointer that reaches it, could change them between the comparison and the use: copy one to a local before the comparison (`let i = row.n`) and compare that. (An unsigned field or element in memory has facts all the same: after `assert p.at < 12`, `buf[p.at]` is proven up to the next write to memory or call, and only where a `u32#12` is wanted does `p.at` need the local.) A signed number may be negative: cast it before the comparison to the unsigned type of its width (`let i = s as u32` for an `i32`, `as u64` for an `i64`), which makes a negative one too large, and compare that with a number of that type. An error at a use that the comparison would have proven of a variable says so, up to a write that may be of the place, and writes out the `let` where it is sure to fit. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
-**How long it lasts.** What a comparison says of a value is so when it runs, and what a `let` gives is so when it is given, so each lasts up to the first write that can have run since. A variable is written where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in. What can have run since is what the order the code runs in says:
+**How long it lasts.** What a comparison says of a value is so when it runs, and what a `let` gives is so when it is given, so each lasts up to the first write that can have run since. A variable is written where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the block the assignment is in, or the branch, where that can go on there. What can have run since is what the order the code runs in says:
 
 - `return v when c` runs `c` before `v`, so a write in `c` has run, and `v` is read after it: with `g` a nested function that writes `x`, `return x when g()` reads a plain `x`;
 - of the branches of an `if` only one runs, so a write in one ends nothing in the others: after `assert b < 16`, `if c { b += 20 } else { return row[b] }` has no check in its `else`, and after the `if` `b` is a plain `u32`;
-- a loop runs its body again, so a write anywhere in it can have run since a comparison made before it, the one a `for` makes where it starts among them: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused. A comparison in the body is made again on each pass, and a `while`'s condition before each, so only what is written after it counts: in `loop { m += k  break when m >= 12  buf[m] = 1 }`, `m` is narrowed at `buf[m]`, and in `while i < s.len { s[i] = 0  i += 1 }`, `s[i]` is proven. A repeat `[v; N]` computes `v` N times, and is a loop of its own;
+- a branch that always leaves, by a `return`, `break`, `continue` or `unreachable`, never goes on to the code after it, so a write in it ends nothing there: after `assert x < 12`, `if c { x += 100  return }` leaves `buf[x]` proven. The write counts in the rest of the branch and where the branch goes: for a `continue` the next pass, and for a `break` what is after the loop or the `do`;
+- a loop runs its body again, so a write anywhere in it that a later pass can follow can have run since a comparison made before it, the one a `for` makes where it starts among them: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused. A comparison in the body is made again on each pass, and a `while`'s condition before each, so only what is written after it counts: in `loop { m += k  break when m >= 12  buf[m] = 1 }`, `m` is narrowed at `buf[m]`, and in `while i < s.len { s[i] = 0  i += 1 }`, `s[i]` is proven. A repeat `[v; N]` computes `v` N times, and is a loop of its own;
 - a nested function may be called after any write, and a deferred call runs at the end of its block ([Defer](#defer)): in either, what was compared outside it holds only where nothing the comparison covers writes it at all. And a block's nested functions, where one of them writes the variable, count as written at the first nested function of the block, even one declared before the one that writes it.
 
 What a comparison covers starts with the conditions it is in, since code later in a condition runs after it: for a branch, its own condition and the conditions before it in the chain; for the rest of a block, the guard's condition or the whole `if`. So the loop that tests, indexes and then steps, `loop { break when i >= buf.len  buf[i] = 1  i += 1 }`, is proven, as the `while` is, and so is a step known only at run time, `m += k`, after the index. Where the program's own logic keeps an index in range, say so this way, or with an `assert`, which traps where it does not, rather than with an `if let` that has no `else`, which skips the write silently.

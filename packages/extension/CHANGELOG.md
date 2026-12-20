@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A write in a branch that always leaves, by a `return`, `break`, `continue` or `unreachable`, no longer ends what a comparison said for the code after the branch: in `while i < s.len { if s[i] == 0 { i += 1  continue }  t += s[i]  i += 1 }` both reads are plain loads. It still counts where the branch goes, in the next pass or after the loop (#747).
+- A write at a constant index that isn't written as a number, `lens[n] = 9` with `n` a comptime parameter or a `def`, ends what was compared of that element only, as `lens[1] = 9` did. An instance was refused where the same function written by hand wasn't (#751).
 - References and rename of a struct's field find it in every file of the workspace that names it, from any of them: in the editor, `encantis references` and `encantis rename`. A struct that a file writes again for an import (`"mk" func mk() -> Q` with `type Q = (x: u32)`) is the exported one, and so are the result names an import writes. A field of another file's struct is no longer refused.
 - A call of a generic that another module declares wrongly is an error too, where it is called: `last is refused where it is declared (lib.ents:1:57): cannot assign u8 to bool`. Only the module that declares it had one, so an editor showed nothing wrong in the file with the call (#738).
 - `encantis test <file> --only "<name>"` runs one test, by its name as the report prints it (`rectangles > one row`), or the tests of a group (`rectangles`). A name that no test has is an error that lists the near ones (#749).
