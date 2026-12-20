@@ -541,15 +541,25 @@ export const INTEGER_LITERAL_RANGE = (() => {
   }
 })()
 
+// The most values an operator's literal operands and its result have: it is
+// evaluated for each combination.
+export const LITERAL_LIMIT = 256
+export const TOO_MANY_VALUES = 'too many values: write a type'
+
 // Set uses SameValueZero, but wasm distinguishes -0 from +0.
+const literalKey = (v: LiteralValue): LiteralValue | '-0' => (Object.is(v, -0) ? '-0' : v)
+
 // Unions retain each leaf's direct f32 rounding, including where different
 // decimal spellings have the same f64 value.
+// What an operator gives has at most LITERAL_LIMIT values. The members of a
+// set (`members`: an array's elements, the branches of an if) are written out,
+// so their union has no limit.
 export function literalType(values: Iterable<LiteralValue>, members?: LiteralType[]): LiteralType | string {
   const unique = new Set<LiteralValue | '-0'>()
   for (const v of values) {
     if (typeof v === 'bigint' && (v < INTEGER_LITERAL_RANGE.min || v > INTEGER_LITERAL_RANGE.max)) return INTEGER_LITERAL_RANGE.message
-    unique.add(Object.is(v, -0) ? '-0' : v)
-    if (unique.size > 256) return 'too many values: write a type'
+    unique.add(literalKey(v))
+    if (!members && unique.size > LITERAL_LIMIT) return TOO_MANY_VALUES
   }
   const all = Array.from(unique, v => v === '-0' ? -0 : v)
   if (all.every(v => typeof v === 'bigint')) return { kind: 'comptime_int', values: all }
@@ -742,7 +752,9 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
     case 'comptime_int':
     case 'comptime_float': {
       const other = b as typeof a
-      return a.values.length === other.values.length && a.values.every(v => other.values.some(w => Object.is(v, w)))
+      if (a.values.length !== other.values.length) return false
+      const values = new Set(other.values.map(literalKey))
+      return a.values.every(v => values.has(literalKey(v)))
     }
 
     case 'forward_ref':
@@ -1164,6 +1176,13 @@ function sizesToString(sizes: ArraySize[] | null): string {
 // name of its own to show.
 export const writtenAs = new WeakMap<ResolvedType, string>()
 
+// The values of a literal type, as a message gives them: a table's thousands
+// are its first few and how many they are
+function valuesText<T>(values: T[], show: (value: T) => string = String): string {
+  if (values.length <= LITERAL_LIMIT) return values.map(show).join('|')
+  return `${values.slice(0, 8).map(show).join('|')}|... ${values.length} values`
+}
+
 // A float as it is written in a program: 0.0, 2.5, 1.0e300
 export function floatText(value: number): string {
   const text = Object.is(value, -0) ? '-0' : String(value).replace('e+', 'e')
@@ -1235,10 +1254,10 @@ export function typeToString(t: ResolvedType, opts?: { compact?: boolean; writte
       return '()'
 
     case 'comptime_int':
-      return compact ? t.values.join('|') : `int(${t.values.join('|')})`
+      return compact ? valuesText(t.values) : `int(${valuesText(t.values)})`
 
     case 'comptime_float':
-      return compact ? t.values.map(floatText).join('|') : `float(${t.values.join('|')})`
+      return compact ? valuesText(t.values, floatText) : `float(${valuesText(t.values)})`
 
     case 'named':
       // Just show the alias name

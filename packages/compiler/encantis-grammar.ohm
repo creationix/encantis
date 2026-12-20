@@ -432,7 +432,7 @@ Encantis {
   PrimaryExpr = IfExpr
               | ArrayLiteral
               | sizeof "(" Type ")"  -- sizeof
-              | "(" ArgList ")"      -- tupleOrStruct
+              | TupleLiteral
               | "(" Expr ")"         -- group
               | "(" ")"              -- unit
               | typeIdent ~#(parenOnNextLine) "(" ArgList? ")"  -- constructor
@@ -442,9 +442,45 @@ Encantis {
               | literal
               | ident
 
+  // A tuple or a struct: (a, b), (x: a, y: b)
+  TupleLiteral = "(" ArgList ")"
+
   // Array literal: [expr, expr, ...] or [expr; count]
   ArrayLiteral = "[" Expr ";" Expr "]"          -- repeat
-               | "[" ListOf<Expr, ","> ","? "]" -- list
+               | "[" ListOf<Element, ","> ","? "]" -- list
+
+  // An element, an argument and the value of a named one are each an Expr,
+  // and docs/grammar.md has just that. The alternatives before it are there
+  // for speed only: a table of numbers, of tuples or of rows is read without
+  // trying every level of operators at each, nor every kind of literal at a
+  // number. What they read is what Expr reads, as the list goes on or ends
+  // right after it.
+  Element = &numberStart elementNumbers  -- numbers
+          | Atom &("," | "]")            -- atom
+          | Expr
+  ArgValue = &numberStart oneNumber      -- number
+           | Atom &("," | ")")           -- atom
+           | Expr
+  Atom = TupleLiteral | ArrayLiteral | SignedLiteral
+  SignedLiteral = "-" ~"-" literal  -- neg
+                | literal
+
+  // Numbers as a table has them, 1, -2, 0x1F, 0.5, each of them all that
+  // stands between its commas. They are read as characters, and their actions
+  // give each what numberLiteral gives it. Anything else ends them, a comment
+  // and a malformed number too. The rules named "a number" keep these
+  // characters out of what an error says is expected.
+  numberStart = "-" | digit
+  elementNumbers (a number) = elementNumber ((" " | "\t" | "\r" | "\n")* "," (" " | "\t" | "\r" | "\n")* elementNumber)*
+  argNumbers (a number) = argNumber ((" " | "\t" | "\r" | "\n")* "," (" " | "\t" | "\r" | "\n")* argNumber)*
+  oneNumber (a number) = argNumber
+  elementNumber = "-"? "0".."9"+ &((" " | "\t" | "\r" | "\n")* ("," | "]"))
+                | "-"? (plainFloat | plainHex | plainBinary) &((" " | "\t" | "\r" | "\n")* ("," | "]"))
+  argNumber = "-"? "0".."9"+ &((" " | "\t" | "\r" | "\n")* ("," | ")"))
+            | "-"? (plainFloat | plainHex | plainBinary) &((" " | "\t" | "\r" | "\n")* ("," | ")"))
+  plainFloat = "0".."9"+ "." "0".."9"+ (("e" | "E") ("+" | "-")? "0".."9"+)?
+  plainHex = "0x" ("0".."9" | "a".."f" | "A".."F")+
+  plainBinary = "0b" ("0" | "1")+
 
   // ============================================================================
   // If Expression / Branches
@@ -492,9 +528,11 @@ Encantis {
   // or (q: i32, r: i32), stays an expression, which the checker reads as a
   // type where the parameter is one. The last alternative is there for the
   // error after an expression that is followed by something else.
-  Arg = ident ":" Expr            -- named
+  Arg = &numberStart argNumbers   -- numbers
+      | ident ":" ArgValue        -- named
       | ident ":"                 -- shorthand
       | TypeLit &("," | ")")      -- type
+      | Atom &("," | ")")         -- atom
       | Expr &("," | ")")         -- positional
       | Type &("," | ")")         -- otherType
       | Expr                      -- unfinished
@@ -603,19 +641,21 @@ Encantis {
   upperStart = "A".."Z"
 
   // A name is ASCII: a wasm name takes nothing else.
-  identChar = asciiLetter | digit | "_"
-
-  asciiLetter = "a".."z" | "A".."Z"
+  identChar = "a".."z" | "A".."Z" | digit | "_"
 
   // hexDigit is built-in, but we need these custom ones
   binaryDigit = "0" | "1"
 
   // Keywords
-  keyword = (if | elif | else | while | for | in | loop | do | match
-           | break | continue | return | when | defer
-           | func | let | set | global | data | def | type | enum
-           | import | export | memory | inline | mut | extern
-           | conversion | true | false | none | sizeof | comptime) ~identChar
+  // Each is also a rule, below. They are written out here, as every name is
+  // first tried as each of them, with the longer of two that start alike
+  // before the other.
+  keyword = ("if" | "elif" | "else" | "while" | "for" | "inline" | "in" | "loop" | "do" | "match"
+           | "break" | "continue" | "return" | "when" | "defer"
+           | "func" | "let" | "set" | "global" | "data" | "def" | "type" | "enum"
+           | "import" | "export" | "memory" | "mut" | "extern"
+           | "asbits" | "as" | "to" | "within"
+           | "true" | "false" | "none" | "sizeof" | "comptime") ~identChar
 
   if = "if" ~identChar
   elif = "elif" ~identChar
@@ -668,5 +708,6 @@ Encantis {
   blockComment = "/*" (~"*/" any)* "*/"
 
   // Whitespace (override to include comments)
-  space := " " | "\t" | "\n" | "\r" | comment
+  // (a comment starts with a /, and is looked for nowhere else)
+  space := " " | "\t" | "\n" | "\r" | ~("!".."." | "0".."~") comment
 }

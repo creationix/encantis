@@ -466,7 +466,7 @@ describe('parser', () => {
       const grammar = await Bun.file(new URL('./encantis-grammar.ohm', import.meta.url)).text()
       const rule = grammar.slice(grammar.indexOf('\n  Arg = '), grammar.indexOf('\n  TypeLit = '))
       expect([...rule.matchAll(/-- (\w+)/g)].map(m => m[1])).toEqual([
-        'named', 'shorthand', 'type', 'positional', 'otherType', 'unfinished',
+        'numbers', 'named', 'shorthand', 'type', 'atom', 'positional', 'otherType', 'unfinished',
       ])
     })
 
