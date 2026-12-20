@@ -102,6 +102,8 @@ import {
   viewable,
   viewOf,
   fieldByteOffset,
+  fieldIndex,
+  fieldNamed,
 } from './types'
 import type { ParamRT, TypeClass } from './types'
 import { elementAt, NUMBERS, rangeCount, rangeOf, rangeSlice, strideOf, viewCount } from './ranges'
@@ -5806,7 +5808,7 @@ class CheckContext {
     if (given && d.kind === 'tuple' && given.length === d.fields.length) {
       for (const [i, arg] of given.entries()) {
         const part = argValue(arg)
-        const at = arg.name ? d.fields.findIndex((f) => f.name === arg.name) : -1
+        const at = arg.name ? fieldIndex(d.fields, arg.name) : -1
         if (part) this.valueRanges(d.fields[at >= 0 ? at : i].type, part, `${key}.${at >= 0 ? at : i}`, add)
       }
     } else if (e.kind === 'ArrayExpr' && d.kind === 'array' && isValueArray(d)) {
@@ -5945,7 +5947,7 @@ class CheckContext {
             if (varName !== '_') this.recordReference(varName, namedPartAt(element))
             // As in a let: a part names a field the value has, or nothing
             // would be assigned to its variable
-            const field = unwrappedType.fields.find(f => f.name === element.field)
+            const field = fieldNamed(unwrappedType.fields, element.field)
             if (!field) this.error(pattern.span.start, `field '${element.field}' not found in ${typeToString(type)}`)
             else this.usedField(field, element.span.start)
             fits(varName, field?.type)
@@ -6104,7 +6106,7 @@ class CheckContext {
         for (const element of pattern.elements) {
           if (element.kind === 'named') {
             // Named pattern: (x: a, y: b) or shorthand (x:, y:)
-            const tupleField = unwrappedType.fields.find((f) => f.name === element.field)
+            const tupleField = fieldNamed(unwrappedType.fields, element.field)
             if (!tupleField) {
               this.error(pattern.span.start, `field '${element.field}' not found in ${typeToString(type)}`)
               this.bindNamedPart(pattern, element, RECOVERY)
@@ -6146,7 +6148,7 @@ class CheckContext {
     }
     const taken = new Set<number>()
     for (const [i, element] of pattern.elements.entries()) {
-      const index = element.kind === 'named' ? fields.findIndex((f) => f.name === element.field) : i
+      const index = element.kind === 'named' ? fieldIndex(fields, element.field) : i
       if (index < 0) continue
       if (taken.has(index)) {
         const name = fields[index].name
@@ -8305,8 +8307,8 @@ class CheckContext {
     const given = new Map<ResolvedField, AST.Arg[]>()
     if (args.length !== struct.fields.length) {
       // Too few: the fields that no value is for are named.
-      const meant = args.map((arg, i) => (arg.name ? struct.fields.find((f) => f.name === arg.name) : struct.fields[i]))
-      const missing = struct.fields.filter((f) => !meant.includes(f)).map((f) => f.name)
+      const meant = new Set(args.map((arg, i) => (arg.name ? fieldNamed(struct.fields, arg.name) : struct.fields[i])))
+      const missing = struct.fields.filter((f) => !meant.has(f)).map((f) => f.name)
       const unnamed = missing.some((name) => name === null)
       const hint = args.length < struct.fields.length && missing.length > 0 && !unnamed ? `: no value for ${spoken(missing as string[])}` : ''
       this.error(
@@ -8318,7 +8320,7 @@ class CheckContext {
       // `x:` is shorthand for `x: x`: check the variable it names.
       const value = argValue(arg)
       if (!value) return
-      const field = arg.name ? struct.fields.find((f) => f.name === arg.name) : struct.fields[i]
+      const field = arg.name ? fieldNamed(struct.fields, arg.name) : struct.fields[i]
       if (field) {
         if (arg.name) this.usedField(field, arg.span.start)
         given.set(field, [...(given.get(field) ?? []), arg])
@@ -8352,7 +8354,8 @@ class CheckContext {
   // place (fieldOrder). The elements are computed in the order they are
   // written, and each value goes to its field.
   private recordFieldOrder(tuple: AST.TupleExpr, given: AST.Arg[][]): void {
-    const order = given.every((args) => args.length === 1) ? given.map(([arg]) => tuple.elements.indexOf(arg)) : null
+    const places = new Map(tuple.elements.map((arg, i) => [arg, i]))
+    const order = given.every((args) => args.length === 1) ? given.map(([arg]) => places.get(arg) ?? -1) : null
     // Keep the order for the final layout after agreement.
     if (order && order.some((element, field) => element !== field)) this.fieldOrder.set(tuple, order)
     else this.fieldOrder.delete(tuple)
@@ -10263,14 +10266,14 @@ class CheckContext {
         // Look up field in tuple/struct
         const nameAt = expr.span.end - fieldName.length
         if (unwrappedType.kind === 'tuple') {
-          const f = unwrappedType.fields.find((f) => f.name === fieldName)
+          const f = fieldNamed(unwrappedType.fields, fieldName)
           if (f) return this.usedField(f, nameAt).type
         }
         // Auto-deref: pointer to tuple allows field access (loads from memory)
         if (unwrappedType.kind === 'pointer') {
           const pointeeType = unwrap(unwrappedType.pointee)
           if (pointeeType.kind === 'tuple') {
-            const f = pointeeType.fields.find((f) => f.name === fieldName)
+            const f = fieldNamed(pointeeType.fields, fieldName)
             if (f) return this.usedField(f, nameAt).type
           }
         }
@@ -11334,7 +11337,7 @@ class CheckContext {
           const field = t.fields[i]
           if (!fixed || !f.name) return field.name === f.name ? field : undefined
           if (!byName[j] && (written?.kind === 'tuple' || literals[j])) return field
-          if (byName[j] || !isConcreteType(t)) return t.fields.find(g => g.name === f.name)
+          if (byName[j] || !isConcreteType(t)) return fieldNamed(t.fields, f.name)
           return field.name === f.name ? field : undefined
         })
         if (!column.every(f => f !== undefined)) return null
@@ -11439,7 +11442,7 @@ class CheckContext {
     // (a named type whose parts all keep their ranges is still that type)
     if (own.kind === 'tuple' && given.kind === 'tuple') {
       const fields = own.fields.map((f, i) => {
-        const part = given.fields.find(g => g.name !== null && g.name === f.name) ?? given.fields[i]
+        const part = (f.name === null ? undefined : fieldNamed(given.fields, f.name)) ?? given.fields[i]
         return { ...f, type: part ? fieldSites(site, given, part, this).reduce((t, value) => this.joinBounds(t, part.type, value), f.type) : plainParts(f.type) }
       })
       return fields.every((f, i) => f.type === own.fields[i].type) ? type : tuple(fields, own.extern)
@@ -11763,7 +11766,7 @@ class CheckContext {
     const taken = new Set<number>()
     for (const part of parts) {
       if (part.kind === 'positional') continue
-      const j = fields.findIndex((f) => f.name === part.field)
+      const j = fieldIndex(fields, part.field)
       if (j < 0) {
         const names = fields.map((f) => f.name)
         const hint = names.every((n) => n === null) ? ', whose fields have no names: give the parts by position'
@@ -17848,7 +17851,7 @@ function rowOf(type: ResolvedType): { element: ResolvedType; length?: number } |
 // The field of `to` that a literal's field is given for: by its name, or by
 // its place where it has none
 function fieldFor(from: TupleRT, field: ResolvedField, to: TupleRT): ResolvedField {
-  return (field.name !== null && to.fields.find(f => f.name === field.name)) || to.fields[from.fields.indexOf(field)]
+  return (field.name !== null && fieldNamed(to.fields, field.name)) || to.fields[from.fields.indexOf(field)]
 }
 
 // Whether a literal of type `from`, with the cells it leads to, can be laid
@@ -18069,7 +18072,7 @@ function stepName(step: AST.MemberExpr): string | null {
 function partNamed(type: ResolvedType, step: string): { type: ResolvedType; names: string[] } | null {
   const u = unwrap(type)
   if (u.kind === 'tuple' && step[0] === '.') {
-    const named = u.fields.findIndex((f) => `.${f.name}` === step)
+    const named = fieldIndex(u.fields, step.slice(1))
     const i = named >= 0 ? named : /^\.\d+$/.test(step) ? Number(step.slice(1)) : -1
     const f = u.fields[i]
     return f ? { type: f.type, names: f.name ? [`.${i}`, `.${f.name}`] : [`.${i}`] } : null
@@ -18168,7 +18171,7 @@ function partRanges(declared: ResolvedType, value: ResolvedType, key: string, ad
   } else if (d.kind === 'tuple' && v.kind === 'tuple' && d.fields.length === v.fields.length) {
     for (const [i, f] of d.fields.entries()) {
       const given = v.fields[i]
-      const same = !f.name || !given.name || f.name === given.name ? given : v.fields.find((g) => g.name === f.name)
+      const same = !f.name || !given.name || f.name === given.name ? given : fieldNamed(v.fields, f.name)
       if (same) partRanges(f.type, same.type, `${key}.${i}`, add)
     }
   } else if (d.kind === 'array' && v.kind === 'array' && isValueArray(d) && isValueArray(v) && d.sizes?.[0] === v.sizes?.[0]) {
@@ -18808,7 +18811,7 @@ function floatDestination(layout?: Layout): PrimitiveRT | undefined {
 
 function fieldLayout(layout: Layout | undefined, name: string | null, index: number): Layout | undefined {
   if (layout?.kind === 'projection') return layout.at === index || (name && layout.at === name) ? layout.layout : undefined
-  const part = layout?.kind === 'tuple' ? (name ? layout.fields.find(f => f.name === name) : layout.fields[index]) : undefined
+  const part = layout?.kind === 'tuple' ? (name ? fieldNamed(layout.fields, name) : layout.fields[index]) : undefined
   return part ? unwrap(part.type) : layout && RECOVERY
 }
 
