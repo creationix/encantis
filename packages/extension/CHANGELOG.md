@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Call hierarchy** (Show Call Hierarchy in VS Code, and an agent's LSP tool): the functions and tests that call a function, in every file of the workspace that imports it, and the functions it calls. A method call is a call, and so is a function given to a generic, `sort(xs, less)` (#312).
+- Hover and signature help show a builtin with the types it has in the call: `cstr(z: *[!]u32) -> []u32` for a `*[!]u32`, where every call showed one fixed signature, often of another type (#420).
+- Completion offers the views of a fixed array that lies in memory, `grid.a.` → `u8: *mut [12]u8`, as writable as the array is there (#434).
 - `lib/stack.ents` has typed allocators: `alloc_one(T)` and `zeroed_one(T)`, a `*mut T`, and `alloc_n(T, n)` and `zeroed_n(T, n)`, a `[]mut T`. `zeroed_one([4]i32)` is as small as `zeroed(16) as *mut [4]i32`, 7 bytes less than a fill of what `alloc_one` gave where the program calls `zeroed` elsewhere. A program that uses none of them is the same bytes (#645).
 - Hover on a nested function of a generic says once what it captures, which is the same in every instance, and lists its signature in each instance where those differ. `hover --json` gives these as `captures` and `instances`, where it gave `capturesIn` (#402).
 - `xs[n] ?? ys[i]` of rows, structs or slices in memory loads the one it gives, where it had the loads of both: `(p.rows[n] ?? p.rows[i])[1]` is one load, not 2,000 for rows of 1,000, and `p.rows[j] = p.rows[n] ?? p.rows[i]` is one `memory.copy` (#711).
