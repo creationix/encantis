@@ -2380,7 +2380,7 @@ describe('structs in memory', () => {
     const wat = modWat(`${SPOT}
       func copy(p: *mut Spot, q: *Spot) { p.* = q.* }
     `)
-    expect(wat).toContain('(local.get $p) (i32.load (local.get $q))\n    (local.get $p) (i32.load offset=4 (local.get $q))\n    (local.get $p) (i32.load offset=8 (local.get $q))')
+    expect(wat).toContain('(local.get $p) (i64.load (local.get $q))\n    (local.get $p) (i32.load offset=8 (local.get $q))')
     expect(wat).not.toContain('$__tmp')
   })
 
@@ -2458,17 +2458,15 @@ describe('structs in memory', () => {
     ])
   })
 
-  test('a copy reads every field before it stores any', () => {
+  test('a copy reads all of its value before it stores any', () => {
     const body = bodyOf(`${SPOT}
       func copy(a: [*]mut Spot, i: u32, j: u32) { a[i] = a[j] }
     `, 'copy')
     expect(body).toEqual([
-      '(local.tee $__tmp_1 (i32.add (local.get $a) (i32.mul (local.get $i) (i32.const 12)))) (i32.load (local.tee $__tmp_0 (i32.add (local.get $a) (i32.mul (local.get $j) (i32.const 12)))))',
-      '(local.get $__tmp_1) (i32.load offset=4 (local.get $__tmp_0))',
+      '(local.tee $__tmp_1 (i32.add (local.get $a) (i32.mul (local.get $i) (i32.const 12)))) (i64.load (local.tee $__tmp_0 (i32.add (local.get $a) (i32.mul (local.get $j) (i32.const 12)))))',
       '(local.get $__tmp_1) (i32.load offset=8 (local.get $__tmp_0))',
       '(i32.store offset=8)',
-      '(i32.store offset=4)',
-      '(i32.store)',
+      '(i64.store)',
     ])
   })
 
@@ -2674,22 +2672,18 @@ describe('structs in memory', () => {
     expect(wat).toContain(`(i32.add (i32.load offset=4 ${lists}) (local.get $t_len))`)
     // A wide integer is one scalar: limb by limb, in order, also for a copy.
     expect(wat).toContain(`(i64.store offset=0 ${ws} (local.get $w_0))\n    (i64.store offset=8 ${ws} (local.get $w_1))`)
-    expect(wat).toContain(`(i64.store offset=0 ${after} (i64.load offset=0 ${ws}))\n    (i64.store offset=8 ${after} (i64.load offset=8 ${ws}))`)
+    // (a wide integer is read whole before it is written)
+    expect(wat).toContain(`${after} (i64.load offset=0 ${ws})\n    ${after} (i64.load offset=8 ${ws})\n    (i64.store offset=8)\n    (i64.store offset=0)`)
     expect(wat).not.toContain('$__tmp')
   })
 
-  test('a slice copied from memory is read whole before it is stored', () => {
+  test('a slice copied from memory to memory is one load and store', () => {
     const body = bodyOf(`${SPOT}
       func f(lists: [*]mut []i32, i: u32) { lists[i + 1] = lists[i] }
     `, 'f')
     const lists = '(i32.add (local.get $lists) (i32.mul (local.get $i) (i32.const 8)))'
     const after = '(i32.add (local.get $lists) (i32.mul (i32.add (local.get $i) (i32.const 1)) (i32.const 8)))'
-    expect(body).toEqual([
-      `${after} (i32.load ${lists})`,
-      `${after} (i32.load offset=4 ${lists})`,
-      '(i32.store offset=4)',
-      '(i32.store)',
-    ])
+    expect(body).toEqual([`(i64.store ${after} (i64.load ${lists}))`])
   })
 
   test('an element loop loads each struct into its binding', () => {

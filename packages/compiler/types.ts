@@ -1732,6 +1732,41 @@ export function structLayout(t: TupleRT): StructLayout | null {
   return { offsets, size: t.extern ? alignUp(offset, alignOf(t)) : offset }
 }
 
+// Whether a value of type `from` in memory is, byte for byte, the same value
+// of type `to`, and every byte is part of it: what can be copied as bytes.
+// The same parts at the same offsets, whatever their ranges and the mut of
+// their pointers; not where fields are in another order, a number is widened,
+// or there is padding, which a store never writes (an extern struct's, or an
+// enum's whose payloads differ in size).
+export function wholeBytes(from: ResolvedType, to: ResolvedType): boolean {
+  const a = unwrap(from)
+  const b = unwrap(to)
+  if (a.kind !== b.kind) return false
+  switch (a.kind) {
+    case 'primitive':
+      return byteSize(a) !== null && byteSize(a) === byteSize(b) && a.name.startsWith('f') === (b as PrimitiveRT).name.startsWith('f')
+    case 'pointer':
+    case 'slice':
+      return true
+    case 'array': {
+      return isValueArray(a) && a.sizes[0] === (b as ArrayRT).sizes?.[0] && wholeBytes(a.element, (b as ArrayRT).element)
+    }
+    case 'tuple': {
+      const { fields } = b as TupleRT
+      const [x, y] = [structLayout(a), structLayout(b as TupleRT)]
+      const packed = a.fields.reduce((n, f) => n + (byteSize(f.type) ?? 0), 0)
+      return !!x && !!y && packed === x.size && packed === y.size && a.fields.length === fields.length && a.fields.every((f, i) =>
+        (f.name === fields[i].name || f.name === null || fields[i].name === null) && x.offsets[i] === y.offsets[i] && wholeBytes(f.type, fields[i].type))
+    }
+    case 'enum': {
+      const payload = (v: EnumVariantRT) => (v.fields ?? []).reduce((n, f) => n + (byteSize(f.type) ?? 0), 0)
+      return typeEquals(a, b) && a.variants.every((v) => payload(v) === payload(a.variants[0]) && (v.fields ?? []).every((f) => wholeBytes(f.type, f.type)))
+    }
+    default:
+      return false
+  }
+}
+
 // Whether a type has a layout C gives it too, and so can be a field of an
 // extern struct: a number up to 64 bits or a bool, a pointer that is one
 // address (*T, ?*T, [*]T, *[N]T, *[!]T), a slice (an address and a u32
