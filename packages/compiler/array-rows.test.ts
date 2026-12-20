@@ -99,16 +99,32 @@ test('every row takes every row, and the check and the compiler agree', () => {
   const places = (a: string, b: string) => [`p.rows[${a}]`, `m[${a}]`, `here.rows[${a}]`, `bs[${b}].rows[${a}]`, `p.*.rows[${a}]`, `(&bs[${b}]).rows[${a}]`, `(p.rows[${a}])`]
   const indexes = ['i', '1', '(i + j)', 'n', '9']
   const proven = (text: string) => !/\bn\b|9/.test(text)
+  // All that one target is given, in one module: a function for each, told
+  // apart by where the errors are
+  const refused = (bodies: string[]) => {
+    let text = HEAD
+    const ends = bodies.map((body, i) => {
+      text += `func f${i}(${ARGS}) { ${body} }\n`
+      return text.length
+    })
+    const parsed = parse(text)
+    expect(parsed.errors).toEqual([])
+    const check = typecheck(parsed.module!, { includeTests: false })
+    if (check.errors.length === 0) moduleToWat(parsed.module!, check)
+    return new Set(check.errors.map((e) => ends.findIndex((end) => e.offset < end)))
+  }
   let compiled = 0
   for (const a of indexes) {
     for (const target of places(a, 'j')) {
       if (target.startsWith('(')) continue // (a target starts with a name)
-      for (const value of [...places('j', 'i'), ...places('2', '1'), 'v', 'row()', '[0; 7]', 'p.rows[n] ?? v', 'p.rows[n]', '5', '[1, 2]', 'p.cube[i]', '&p.rows[i]']) {
-        const good = proven(target) && (value.includes('??') || proven(value)) && !['5', '[1, 2]', 'p.cube[i]', '&p.rows[i]'].includes(value)
-        const got = told(`${target} = ${value}`)
-        expect([target, value, got === 'ok']).toEqual([target, value, good])
-        if (good) compiled++
-      }
+      const values = [...places('j', 'i'), ...places('2', '1'), 'v', 'row()', '[0; 7]', 'p.rows[n] ?? v', 'p.rows[n]', '5', '[1, 2]', 'p.cube[i]', '&p.rows[i]']
+      const good = (value: string) => proven(target) && (value.includes('??') || proven(value)) && !['5', '[1, 2]', 'p.cube[i]', '&p.rows[i]'].includes(value)
+      const assign = (value: string) => `${target} = ${value}`
+      const told = refused(values.map(assign))
+      expect([target, values.filter((_, i) => !told.has(i))]).toEqual([target, values.filter(good)])
+      // The accepted ones compile
+      expect(refused(values.filter(good).map(assign)).size).toBe(0)
+      compiled += values.filter(good).length
     }
   }
   expect(compiled).toBe(270)
