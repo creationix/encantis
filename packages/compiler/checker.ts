@@ -5887,12 +5887,16 @@ class CheckContext {
   }
 
   checkPatternAssign(stmt: AST.PatternAssign): void {
-    // Each variable is assigned one part: of two, one would be lost
-    const assigned = new Set<string>()
+    // Each variable is assigned one part: of two, one would be lost. A global
+    // imported under two names is one variable.
+    const assigned = new Map<string, string>()
     for (const { name, at } of setPatternNames(stmt.pattern)) {
       const variable = this.variableNamed(name)
-      if (name !== '_' && assigned.has(variable)) this.error(at, `'${declaredName(name)}' is assigned by two parts of the pattern`)
-      assigned.add(variable)
+      const first = assigned.get(variable)
+      if (name !== '_' && first !== undefined) {
+        this.error(at, `'${declaredName(name)}' is assigned by two parts of the pattern${first === name ? '' : `: it is the same variable as '${declaredName(first)}'`}`)
+      }
+      assigned.set(variable, first ?? name)
       const sym = this.lookup(name)
       if (sym) this.initialRanges.get(sym)?.writes.push({ key: name, text: name, type: null })
     }
