@@ -48,6 +48,24 @@ func trace(comptime n: u32, m: *[n][n]i32) -> i32 {
 // n zeroed bytes on the stack of lib/stack.ents, typed by their number.
 func zeros(comptime n: u32) -> *mut [n]u8 => zeroed_one([n]u8)
 
+// A type may take numbers too: the last n values given, and where the next one
+// goes. at is below n, so it is an index of kept with no check.
+func Window(comptime n: u32) -> type => (at: u32#n, kept: [n]f64)
+
+// Puts x in place of the oldest value.
+func add(comptime n: u32, w: *mut Window(n), x: f64) {
+  w.kept[w.at] = x
+  w.at = (w.at + 1) % n
+}
+
+func mean(comptime n: u32, w: *Window(n)) -> f64 {
+  let total = 0.0
+  for x in w.kept { total += x }
+  return total / n to f64
+}
+
+data recent: *mut Window(4) = mut (0, [0.0; 4])
+
 data primes = [2:u32, 3, 5, 7]
 data squares = [1:u32, 4, 9, 16, 25, 36, 49, 64]
 data widths = [3:u16, 1, 4, 1, 5, 9, 2, 6]
@@ -92,6 +110,15 @@ test "an index proven by its range" {
 
 test "an array of arrays" {
   assert diagonal() == 15
+}
+
+test "a window holds the last values" {
+  for i in 6 { recent.add(i to f64) }
+  assert recent.mean() == 3.5          // of 2, 3, 4 and 5
+  assert recent.at == 2
+  data three: *mut Window(3) = mut (0, [0.0; 3])
+  three.add(1.5)
+  assert three.mean() == 0.5
 }
 
 test "a buffer of each size" {

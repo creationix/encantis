@@ -1,5 +1,6 @@
 // Converts a point from cartesian to polar coordinates and back, with the
-// host's trigonometry, and prints it in both forms.
+// host's trigonometry, and prints it in both forms. A builtin may be called as
+// a method: x.sqrt() is sqrt(x).
 
 import "math" (
   "sin" func sin(x: f64) -> f64
@@ -26,7 +27,7 @@ type PolarPoint = (d: f64, a: f64)
 // A point as its x and y coordinates
 type CartesianPoint = (x: f64, y: f64)
 
-export func to_polar(c: CartesianPoint) -> PolarPoint => (d: sqrt(c.x * c.x + c.y * c.y), a: atan2(c.y, c.x))
+export func to_polar(c: CartesianPoint) -> PolarPoint => (d: (c.x * c.x + c.y * c.y).sqrt(), a: atan2(c.y, c.x))
 
 export func from_polar(p: PolarPoint) -> CartesianPoint => (x: cos(p.a) * p.d, y: sin(p.a) * p.d)
 

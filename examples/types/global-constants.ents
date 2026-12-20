@@ -35,6 +35,12 @@ global pairs: i32 = 7 / 2
 global bytes: i32 = 200:u8 + 55:u8
 global shifted: u32 = 1:u32 << 31
 
+// A global of the host's has the value the host gives when it starts the
+// module. It is no constant here, and read-only. (In a test it is 0.)
+import "env" "verbosity" global verbosity: u32
+
+export func is_shown(level: u32) -> bool => level <= verbosity
+
 // The same casts and operations, done at run time.
 func cut(n: i32) -> u8 => n as u8
 func signed(n: i32) -> i8 => n as i8
@@ -48,6 +54,11 @@ test "a constant expression starts a global with its value" {
   assert ratio == 1.5
   assert third == 1.0:f32 / 3.0:f32
   assert low == -128
+}
+
+test "a global of the host's is read as any global" {
+  assert is_shown(0)
+  assert !is_shown(1)
 }
 
 test "a constant widens to the global's type" {
