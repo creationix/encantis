@@ -76,6 +76,27 @@ export func zeroed(n: u32) -> u32 {
   return p
 }
 
+// Room for one T, 8-byte aligned: write it before reading it. Inline, as it
+// is a call of alloc and nothing else.
+export inline func alloc_one(comptime T: type) -> *mut T => alloc(sizeof(T)) as *mut T
+
+// One T, all zero: a call of zeroed, which has the fill, where alloc_one and
+// then a fill of the T has one for each T.
+export inline func zeroed_one(comptime T: type) -> *mut T => zeroed(sizeof(T)) as *mut T
+
+// Room for n Ts, 8-byte aligned: write each before reading it. Traps when
+// they do not fit, also when their bytes are more than a u32 counts.
+export func alloc_n(comptime T: type, n: u32) -> []mut T {
+  assert n <= 0xFFFFFFFF / max(1, sizeof(T))
+  return (alloc(n * sizeof(T)) as [*]mut T)[..n]
+}
+
+// n Ts, all zero. Traps as alloc_n does.
+export func zeroed_n(comptime T: type, n: u32) -> []mut T {
+  assert n <= 0xFFFFFFFF / max(1, sizeof(T))
+  return (zeroed(n * sizeof(T)) as [*]mut T)[..n]
+}
+
 // Fills the bytes from one address up to another with junk: F0 at an even
 // address and 7F at an odd one. Read at an even address, a u16 is 0x7FF0, a u32
 // 0x7FF07FF0 and an f32 or f64 NaN. 0x7FF07FF0 is past the end of a memory
@@ -169,6 +190,26 @@ test "zeroed memory reads as zero after other use" {
   assert fresh[0] == 0
   assert fresh[1] == 0
   reset(base)
+}
+
+test "one value or many, of a type" {
+  let start = checks_on()
+  defer all_freed(start)
+  let scope = mark()
+  defer reset(scope)
+  extend(3)
+  let p = alloc_one((x: u32, y: u8))
+  assert p as u32 % 8 == 0 && mark() == p as u32 + 5
+  assert p.x == 0x7FF07FF0               // not written yet
+  let counts = zeroed_one([4]u32)
+  counts[2] += 1
+  assert counts[0] == 0 && counts[2] == 1 && counts[3] == 0
+  let words = alloc_n(u16, 3)
+  assert words.len == 3 && mark() == words.ptr as u32 + 6
+  for w in zeroed_n(u64, 9) {
+    assert w == 0
+  }
+  assert alloc_n(u32, 0).len == 0
 }
 
 test "with the checks on, what was freed or never written reads as junk" {

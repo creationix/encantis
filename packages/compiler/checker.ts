@@ -151,11 +151,11 @@ export type Symbol =
   // for the function of that name, and `shown`, how its label shows that
   // function (ComptimeValue). `host`: imported from the host, whose
   // results come in from outside the module.
-  // `nested`: a function declared in a body (reference 3.4). `sets`: what a
+  // `nested`: a function declared in a body (reference 3.4), with what a
   // call of it captures and writes (N13). `inline`: declared `inline func`,
   // each call of it compiled as its body put in at the call (3.5), here or
   // in a module that imports it.
-  | { kind: 'func'; type: ResolvedType & { kind: 'func' }; alias?: string; host?: true; nested?: NestedFunc; sets?: CaptureSets; shown?: string; inline?: true }
+  | { kind: 'func'; type: ResolvedType & { kind: 'func' }; alias?: string; host?: true; nested?: NestedFunc; shown?: string; inline?: true }
   // `fromHost`: imported from the host, which gives its value once: an
   // immutable wasm global, read-only here
   | { kind: 'global'; type: ResolvedType; fromHost?: true }
@@ -378,8 +378,7 @@ export interface Scope {
 // === Nested functions (reference 3.4) ===
 
 // A variable of a function as a nested function captures it, by an id of
-// its own in the program: a variable of an instance and one of the function
-// that gave it a nested function are two, whatever their names.
+// its own: two variables of one name are two.
 export interface CapturedVar {
   id: number
   name: string
@@ -422,7 +421,7 @@ export interface NestedFunc extends CaptureSets {
 // What a nested function's body uses by itself, before the functions it
 // calls are known in full (see Checker.captureUses): the variables it names
 // (with the offsets of the names) and assigns, and the capture sets of the
-// functions it calls or gives
+// functions it calls
 interface CaptureUses {
   used: Map<number, CapturedVar>
   named: Map<number, number[]>
@@ -430,8 +429,7 @@ interface CaptureUses {
   called: CaptureSets[]
 }
 
-// A call of a nested function, or of an instance that threads captures:
-// the name it calls, and the variables it passes after its arguments and
+// A call of a nested function: the name it calls, and the variables it passes after its arguments and
 // assigns back from its results (N23)
 export interface NestedCall extends Omit<CaptureSets, 'parts'> {
   callee: string
@@ -540,8 +538,7 @@ interface InitialRanges {
 }
 interface PartWrite { key: string; text: string; type: ResolvedType | null }
 
-// Ids of captured variables, unique in a process: modules are checked
-// apart, and an instance's hidden captures can be another module's
+// Ids of captured variables, unique in a process
 let nextVarId = 1
 
 // What declared a variable that a body alone sees (see bindName).
@@ -732,8 +729,8 @@ export interface TypeCheckResult {
   // what hover says a nested function captures it from. Code outside a
   // generic's body only.
   varFrames: Map<number, string>
-  // The calls of nested functions, and of instances that take captured
-  // variables, by the call that is compiled (see NestedCall)
+  // The calls of nested functions, by the call that is compiled (see
+  // NestedCall)
   nestedCalls: Map<AST.CallExpr, NestedCall>
   // What each function the module or a test declares or imports is, by its
   // declaration: by name, a test's function of a module function's name, or
@@ -928,7 +925,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
 
   warnings.push(...ctx.lostWrites())
 
-  // A nested function nothing calls or gives (N20). In a generic's body the
+  // A nested function nothing calls (N20). In a generic's body the
   // first instance stands for the generic, as it does for the editor.
   for (const nested of ctx.nestedFuncs.values()) {
     if (nested.decl.span.start >= INSTANCE_STRIDE) {
@@ -8025,8 +8022,7 @@ class CheckContext {
         return sym.type
 
       case 'func':
-        // A nested function is called, or given at compile time, and never
-        // a value (N39).
+        // A nested function is only called, never a value (N39).
         if (sym.nested) {
           this.error(expr.span.start, `'${expr.name}' is a nested function: it can only be called`)
           return RECOVERY
@@ -15143,8 +15139,8 @@ class CheckContext {
 
   // The variables a nested function captures and writes, and the uses of
   // each in its body, computed where it is declared (N13): the variables seen
-  // there that its body names, and the captures of the nested functions and
-  // comptime function parameters seen there that it calls or gives.
+  // there that its body names, and the captures of the nested functions seen
+  // there that it calls.
   private captureSets(decl: AST.FuncDecl): CaptureSets {
     return this.orderCaptures(this.captureUses(decl))
   }
@@ -15171,14 +15167,14 @@ class CheckContext {
       if (info) {
         used.set(info.v.id, info.v)
         named.set(info.v.id, offsets)
-      } else if (sym.kind === 'func' && sym.sets) {
-        called.push(sym.sets)
+      } else if (sym.kind === 'func' && sym.nested) {
+        called.push(sym.nested)
       }
     }
     for (const name of names.methods) {
       if (!free.has(name)) continue
       const sym = this.lookup(name)
-      if (sym?.kind === 'func' && sym.sets) called.push(sym.sets)
+      if (sym?.kind === 'func' && sym.nested) called.push(sym.nested)
     }
     for (const { root, target } of names.targets) {
       if (!free.has(root)) continue
@@ -15272,7 +15268,6 @@ class CheckContext {
       captures: sets.captures, writes: sets.writes, parts: sets.parts, parent: frame.owner, nameAt, sym,
     }
     sym.nested = nested
-    sym.sets = nested
     this.nestedFuncs.set(decl, nested)
     const siblings = this.nestedOf.get(frame.owner) ?? []
     siblings.push(decl)
@@ -15471,8 +15466,8 @@ class CheckContext {
         if (local) for (const path of local) write(path, n.span.end)
         else {
           const g = this.lookup(name)
-          if (g?.kind === 'func' && g.sets) {
-            for (const v of g.sets.writes) for (const path of g.sets.parts.get(v.id)?.values() ?? [[]]) write([v.name, ...path], n.span.end)
+          if (g?.kind === 'func' && g.nested) {
+            for (const v of g.nested.writes) for (const path of g.nested.parts.get(v.id)?.values() ?? [[]]) write([v.name, ...path], n.span.end)
           }
         }
       }

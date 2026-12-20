@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `lib/stack.ents` has typed allocators: `alloc_one(T)` and `zeroed_one(T)`, a `*mut T`, and `alloc_n(T, n)` and `zeroed_n(T, n)`, a `[]mut T`. `zeroed_one([4]i32)` is as small as `zeroed(16) as *mut [4]i32`, 7 bytes less than a fill of what `alloc_one` gave where the program calls `zeroed` elsewhere. A program that uses none of them is the same bytes (#645).
+- Hover on a nested function of a generic says once what it captures, which is the same in every instance, and lists its signature in each instance where those differ. `hover --json` gives these as `captures` and `instances`, where it gave `capturesIn` (#402).
 - `xs[n] ?? ys[i]` of rows, structs or slices in memory loads the one it gives, where it had the loads of both: `(p.rows[n] ?? p.rows[i])[1]` is one load, not 2,000 for rows of 1,000, and `p.rows[j] = p.rows[n] ?? p.rows[i]` is one `memory.copy` (#711).
 - What the host gives for an enum is checked once where several variants hold the same at the same registers. The checks doubled with each enum in an enum: eight of them around a `*u8`, two variants each, took 8,264 bytes and take 102, or 10,559 and 174 with `--check-host`. The same values trap as before (#713).
 - The editor names an imported type that refers to itself by this module's name for it: `let v = get(x)` shows `: *Local`, where it spelled the type out with the name it has in the other module (#472).
