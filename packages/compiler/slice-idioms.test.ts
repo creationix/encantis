@@ -229,6 +229,98 @@ export func again(a: u32, b: u32) -> u32 {
   })
 })
 
+// A range that is proven needs no fallback: one that is written costs nothing,
+// and an `if let` of it no more than that of a range that is tested (#693).
+describe('a proven range is as small with a fallback or an if let', () => {
+  const FACTS = [['assert s.len >= 4', '4..'], ['assert s.len >= 4', '1..4'], ['let n = s.len\nassert a <= n', 'a..'], ['assert a <= s.len', '..a'], ['assert a <= b && b <= s.len', 'a..b'], ['assert a + 1 <= s.len', 'a + 1..']]
+  // A function for each body, f0, f1, ..., after the same fact
+  const source = (fact: string, ...bodies: string[]) => `func keep(x: []u8) -> u32 => x.len * 1000 + (x.ptr as u32)
+${bodies.map((body, i) => `export func f${i}(s: []u8, a: u32, b: u32) -> u32 {\nlet z = 0:u32\n${fact}\n${body}\n}`).join('\n')}`
+  // The sizes of a module's functions, as its code section gives them
+  const codeSizes = (wasm: Uint8Array) => {
+    let at = 8
+    const number = () => {
+      let n = 0
+      for (let shift = 0; ; shift += 7) {
+        const byte = wasm[at++]
+        n |= (byte & 127) << shift
+        if (byte < 128) return n
+      }
+    }
+    // (a size is read first: reading it moves `at`)
+    const skip = () => {
+      const size = number()
+      at += size
+      return size
+    }
+    while (wasm[at++] !== 10) skip()
+    number()
+    return Array.from({ length: number() }, skip)
+  }
+  // The bytes of each body, without those of what comes before it
+  const bytes = async (fact: string, bodies: string[]) => {
+    // (after each function is the one its export calls it through)
+    const all = codeSizes(await wasmOfSource(source(fact, 'return 0', ...bodies))).slice(-2 * (bodies.length + 1))
+    const [none, ...sizes] = all.filter((_, i) => i % 2 === 0)
+    return sizes.map((size) => size - none)
+  }
+
+  test('and is the same slice, however it is used', async () => {
+    const cells = Array.from({ length: 12 }, (_, i) => i * 3 + 1)
+    const at = 256
+    const BOUNDS: Record<string, (n: number, a: number, b: number) => [number, number]> = {
+      '4..': (n) => [4, n], '1..4': () => [1, 4], 'a..': (n, a) => [a, n], '..a': (_, a) => [0, a], 'a..b': (_, a, b) => [a, b], 'a + 1..': (n, a) => [a + 1, n],
+      'a + b..': (n, a, b) => [a + b, n], '..a + b': (_, a, b) => [0, a + b], 'a..b + 1': (_, a, b) => [a, b + 1],
+    }
+    const facts = [...FACTS, ['assert a + b <= s.len', 'a + b..'], ['assert a + b <= s.len', '..a + b'], ['assert a <= b + 1 && b + 1 <= s.len', 'a..b + 1']]
+    const loop = (xs: number[]) => xs.reduce((z, x, i) => z + i * x, 0)
+    const uses: [string, (xs: number[], start: number) => number][] = [
+      ['for i, x in R ?? [] { z += i * x }\nreturn z', loop],
+      ['for i in R ?? "" { return i }\nreturn 0', (xs) => xs[0] ?? 0],
+      ['return (R ?? []).len', (xs) => xs.length],
+      ['return keep(R ?? [])', (xs, start) => xs.length * 1000 + start],
+      ['let r = R ?? []\nfor i, x in r { z += i * x }\nreturn z', loop],
+      ['return if let t = R { t.len } else { 99 }', (xs) => xs.length],
+      ['return if let t = R { keep(t) } else { 99 }', (xs, start) => xs.length * 1000 + start],
+      ['if let t = R { for i, x in t { z += i * x } } else { z = 99 }\nreturn z', loop],
+      ['if let t = R { s = ""\nfor i, x in t { z += i * x } }\nreturn z', loop],
+      ['return if a > 99 { 98 } elif let t = R { t.len } else { 99 }', (xs) => xs.length],
+      ['return if let _ = R { 1 } else { 0 }', () => 1],
+      ['return if R == none { 1 } else { 0 }', () => 0],
+    ]
+    for (const [fact, range] of facts) {
+      const e = await run(`export memory\n${source(fact, ...uses.map(([use]) => use.replace('R', `s[${range}]`)))}`)
+      new Uint8Array((e as unknown as { memory: WebAssembly.Memory }).memory.buffer).set(cells, at)
+      for (const [i, [use, value]] of uses.entries()) for (const n of [4, 5, 12]) for (const a of [0, 1, 3, 4]) for (const b of [0, 1, 3]) {
+        const [start, end] = BOUNDS[range](n, a, b)
+        if (start > end || end > n) continue
+        expect({ fact, range, use, n, a, b, gives: e[`f${i}`](at, n, a, b) >>> 0 }).toEqual({ fact, range, use, n, a, b, gives: value(cells.slice(start, end), at + start) })
+      }
+    }
+  })
+
+  test('?? [] and ?? "" give the bytes of the range alone', async () => {
+    const uses = ['for i in R { return i }\nreturn 0', 'for i in R { z += i }\nreturn z', 'for i, x in R { z += i * x }\nreturn z', 'return (R).len', 'return (R)[0] ?? 7', 'return keep(R)', 'let r = R\nfor i in r { z += i }\nreturn z', 'let r = R\nreturn r.len', 'let r = R\nreturn keep(r)']
+    for (const [fact, range] of FACTS) {
+      const whole = (value: string) => wasmOfSource(source(fact, ...uses.map((use) => use.replace('R', value))))
+      const alone = await whole(`s[${range}]`)
+      for (const none of ['[]', '""', '(s[..0] ?? [])']) {
+        const written = await whole(`s[${range}] ?? ${none}`)
+        expect({ range, none, same: Buffer.from(written).equals(Buffer.from(alone)) }).toEqual({ range, none, same: true })
+      }
+    }
+  })
+
+  test('an if let, a _ and a comparison with none are no larger than where it is tested', async () => {
+    const uses = ['return if let t = R { t.len } else { 0 }', 'if let t = R { for i in t { return i } }\nreturn 0', 'if let t = R { for i, x in t { z += i * x } } else { z = 9 }\nreturn z', 'if let t = R { s = ""\nfor i in t { z += i } }\nreturn z', 'return if let t = R { keep(t) } else { 0 }', 'return if let _ = R { 1 } else { 0 }', 'return if R == none { 1 } else { 0 }']
+    for (const [fact, range] of FACTS) {
+      const bodies = uses.map((use) => use.replace('R', `s[${range}]`))
+      const [proven, tested] = [await bytes(fact, bodies), await bytes('', bodies)]
+      expect({ range, larger: bodies.filter((_, i) => proven[i] > tested[i]), count: proven.length }).toEqual({ range, larger: [], count: uses.length })
+    }
+  })
+})
+
 // Programs of random loops over ranges, each with a twin whose ranges come
 // from a function, so that nothing is known of them where they are used: they
 // do the same, of none, empty and full ranges.
