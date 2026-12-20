@@ -187,6 +187,28 @@ describe('a branch that always leaves ends nothing after it', () => {
       else expect(errors.join('\n')).toMatch(/requires 'if let' or '\?\?'|an index known to be in range/)
     })
   }
+  // Whether a branch leaves is what checking it found: a local named
+  // unreachable is no trap, wherever it is declared
+  const UNREACHABLE: [string, string, boolean][] = [
+    ['a local in the branch, before the write', 'if c { let unreachable: u32 = 1  b += 100  unreachable }', false],
+    ['a local in the branch, after the write', 'if c { b += 100  let unreachable: u32 = 1  unreachable }', false],
+    ['a local in a block in the branch', 'if c { b += 100  do { let unreachable: u32 = 1  unreachable } }', false],
+    ['a local in the branch, in a loop', 'for k in 3 { t += s[b]  if c { let unreachable: u32 = 1  b += 100  unreachable } }', false],
+    ['a parameter', 'if c { b += 100  unreachable }', false],
+    ['an earlier local', 'let unreachable: u32 = 1  if c { b += 100  unreachable }', false],
+    ['a loop variable', 'for unreachable in 2 { if c { b += 100  unreachable } }', false],
+    ['an if let', 'if let unreachable = s[0] { if c { b += 100  unreachable } }', false],
+    ['the trap', 'if c { b += 100  unreachable }', true],
+    ['the trap, in a block', 'if c { b += 100  do { unreachable } }', true],
+  ]
+  for (const [name, body, proven] of UNREACHABLE) {
+    test(`unreachable, ${name}: ${proven ? 'proven' : 'refused'}`, () => {
+      const given = name === 'a parameter' ? ', unreachable: u32' : ''
+      const errors = errorsOf(`func f(s: []u8, b: u32, c: bool${given}) -> u32 {  assert b < s.len  let t: u32 = 0  ${body}  return t + s[b] as u32  }`)
+      if (proven) expect(errors).toEqual([])
+      else expect(errors.join('\n')).toMatch(/requires 'if let' or '\?\?'/)
+    })
+  }
   test('a write that a break carries on is said to be where it is', () => {
     const source = 'func f(s: []u8, i: u32) -> []u8 {\n  assert i <= s.len\n  loop {\n    if s.len == 3 {\n      i = 9\n      break\n    }\n    break\n  }\n  return s[..i]\n}'
     expect(errorsOf(source).join('\n')).toContain("'i' is assigned on line 5")

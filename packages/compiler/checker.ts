@@ -15948,15 +15948,15 @@ class CheckContext {
     // Where a break's write is recorded, where it isn't written
     const landed = new Map<Point, Point>()
     let into: Part = whole
-    // An if with no else that takes every variant is known for one once it is
-    // checked, so a branch that ends in an if may be found to leave later on.
-    // An unreachable is one by its name.
-    const traps = { has: (node: AST.Statement | AST.Expr) => this.traps.has(node) || (node.kind === 'ExpressionStmt' && this.isUnreachable(node)) }
-    const info: FlowInfo = { exprTypes: this.exprTypes, constants: this.constants, exitingCondition: this.exitingCondition, exhaustive: this.exhaustive, traps }
+    // Whether a branch leaves is what checking it found. One that isn't
+    // checked yet, and could leave by an unreachable or by an if with no
+    // else that takes every variant, is asked again once a use is past it.
+    const info: FlowInfo = this
+    const may: FlowInfo = { ...info, exhaustive: { has: () => true }, traps: { has: (node) => this.traps.has(node) || (node.kind === 'ExpressionStmt' && node.expr.kind === 'IdentExpr' && node.expr.name === 'unreachable') } }
     const open: AST.Block[] = []
     const branch = (block: AST.Block, write: Write): void => {
       if (!leaving || !blockTerminates(block.stmts, info)) {
-        if (leaving && blockTerminates(block.stmts, { ...info, exhaustive: { has: () => true } })) open.push(block)
+        if (leaving && blockTerminates(block.stmts, may)) open.push(block)
         walk(block, write)
         return
       }
