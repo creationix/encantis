@@ -11048,7 +11048,7 @@ test "element loops" {
 
 <!-- spec:end -->
 
-A terminated `*[!]T` is looped over up to its first zero element, each tested before its pass ([2.5](#25-pointer-types)).
+A terminated `*[!]T` is looped over up to its first zero element, each tested before its pass ([2.5](#25-pointer-types)). An element is loaded once: the value that is tested is the one the variable gets.
 
 Nothing else is looped over, and each has its way:
 
