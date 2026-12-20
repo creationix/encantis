@@ -536,7 +536,6 @@ export interface LiteralExpr extends BaseNode {
   // particular: a function, as a copy of the literal has the same.
   amount?: () => Amount
   mut?: boolean  // mutable data, skip deduplication in data section
-  dataId?: number  // ID for data section lookup (survives def substitution cloning)
 }
 
 export type LiteralValue =
@@ -562,7 +561,6 @@ export interface ArrayExpr extends BaseNode {
   kind: 'ArrayExpr'
   elements: Expr[]
   mut?: boolean  // mutable data, skip deduplication in data section
-  dataId?: number  // ID for data section lookup (survives def substitution cloning)
 }
 
 // [expr; count] - repeat value count times
@@ -571,7 +569,6 @@ export interface RepeatExpr extends BaseNode {
   value: Expr
   count: Expr
   mut?: boolean  // mutable data, skip deduplication in data section
-  dataId?: number  // ID for data section lookup (survives def substitution cloning)
 }
 
 // if expr { ... } elif ... else ...

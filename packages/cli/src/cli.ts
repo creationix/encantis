@@ -15,12 +15,9 @@ import { wholeName } from '@encantis/compiler/scan'
 import { createTestHost } from '@encantis/compiler/test-host'
 import { unlink } from 'node:fs/promises'
 import { basename, join, relative, resolve } from 'node:path'
-import wabt from 'wabt'
 import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
 import { BINARYEN_VERSION, brotliSize, gzipSize, messageOf, OptimizeError, type OptimizeMode, optimizeByPlan, type Plan, watToWasm } from './wasm'
 import { type Mapped, withSourceMap } from './sourcemap'
-
-type WabtModule = ReturnType<Awaited<ReturnType<typeof wabt>>['parseWat']>
 
 const args = process.argv.slice(2)
 
@@ -698,17 +695,12 @@ switch (command) {
       }
       const wat = orBuildError(() => programToWat(load.modules, check.results, entryPath, { checkHost }), load.modules, entryPath)
       if (wat === null) process.exit(1)
-      const w = await wabt()
-      const wasmModule = w.parseWat(inputFile, wat, { simd: true, multi_value: true, bulk_memory: true })
       try {
-        wasmModule.validate()
+        buffer = await watToWasm(inputFile, wat)
       } catch (e: unknown) {
         console.error(`WAT error: ${(e as Error).message}`)
-        wasmModule.destroy()
         process.exit(1)
       }
-      buffer = wasmModule.toBinary({}).buffer
-      wasmModule.destroy()
     }
 
     const { WASI } = await import('node:wasi')
@@ -810,18 +802,14 @@ switch (command) {
       const { wat, testExports, testTitles, assertSites } = program
       if (testExports.length === 0) continue
 
-      const w = await wabt()
-      let wasmModule: WabtModule | undefined
+      let buffer: Uint8Array
       try {
-        wasmModule = w.parseWat(testFile, wat, { simd: true, multi_value: true, bulk_memory: true })
-        wasmModule.validate()
+        buffer = await watToWasm(testFile, wat)
       } catch (e: any) {
         console.error(`${testFile}: WAT error: ${e.message}`)
         totalFailed += testExports.length
         continue
       }
-      const { buffer } = wasmModule.toBinary({})
-      wasmModule.destroy()
 
       const mod = await WebAssembly.compile(buffer)
       const source = entryMod?.source ?? ''

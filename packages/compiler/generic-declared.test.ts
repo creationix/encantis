@@ -6,11 +6,10 @@
 import { describe, expect, test } from 'bun:test'
 import { resolve } from 'node:path'
 import type * as AST from './ast'
-import { typecheckProgram } from './checker'
+import { lookChecks, typecheckProgram } from './checker'
 import { programToWat } from './codegen'
 import { rolls } from './generic-variants'
 import { parse } from './parser'
-import { granted } from './types'
 
 interface Said {
   line: number
@@ -43,19 +42,12 @@ function program(files: Record<string, string>): { said: Said[]; wat: () => stri
 }
 const errorsOf = (source: string) => program({ main: source }).said.map((e) => e.message)
 
-// Without the sample numbers of the check each question has to be there
-// (types.ts, `granted.alone`)
-function withoutSamples<T>(check: () => T): T {
-  granted.alone = true
-  try {
-    return check()
-  } finally {
-    granted.alone = false
-  }
-}
+// An error is the declaration's with every number, so a look at it with another
+// one has the same (checker.ts, `lookChecks.ofOne`)
 function declared(source: string): string[] {
+  const before = lookChecks.ofOne
   const said = errorsOf(source)
-  expect(withoutSamples(() => errorsOf(source))).toEqual(said)
+  expect([source, lookChecks.ofOne]).toEqual([source, before])
   return said
 }
 
@@ -84,7 +76,14 @@ describe('a value no number has a place for is refused where the generic is decl
     ['a u8', 'func f(comptime n: u8, x: u8) -> u32#n => x', 'cannot assign u8 to u32#n'],
     ['a number with a range', 'func f(comptime n: u32#17, x: u8) -> u32#(n * 15) => x', 'cannot assign u8 to u32#(n * 15)'],
     ['a range wider than its place', 'func f(comptime n: u32, x: u32#(n + 257)) -> u8 => x', 'cannot assign u32#(n + 257) to u8'],
-    ['one of two applications', 'func R(comptime n: u32) -> type => (at: u32#n)\nfunc f(comptime n: u32, p: *mut R(8), q: *mut R(n)) { q.at = 100\np.at = 100 }', 'cannot assign int(100) to u32#n'],
+    ['a number whose type names another', 'func f(comptime n: u8, comptime m: u32#(n + 1), x: u8) -> u32#m => x', 'cannot assign u8 to u32#m'],
+    ['a number of a generic type, which the error gives in those of the function', 'func W(comptime k: u16) -> type => (a: u32#(k + 1))\nfunc f(comptime n: u16, p: *mut W(n)) { p.a = 70000 }', 'cannot assign int(70000) to u32#(n + 1)'],
+    ['a computed one', 'func W(comptime k: u16) -> type => (a: u32#(k + 1))\nfunc f(comptime n: u16, x: u32, p: *mut W(n / 2)) { p.a = x }', 'cannot assign u32 to u32#((n / 2) + 1)'],
+    ['a range past every length', 'func f(comptime n: u8, p: *[n]u8) -> []u8 => p[0..300]', 'range 0..300 is out of bounds for *[n]u8'],
+    ['one that nothing uses as a []u8', 'func f(comptime n: u8, p: *[n]u8) { let r = p[..256] }', 'range 0..256 is out of bounds for *[n]u8'],
+    ['more bits than are left of the largest u512', 'func f(comptime n: u512, x: u32) -> u32#(((n * n * n) >> 511) >> 489) => x', 'cannot assign u32 to u32#(((n * n * n) >> 511) >> 489)'],
+    ['an i32 given for a u32', 'func W(comptime k: u32) -> type => (a: [k]u8)\nfunc f(comptime n: u32, p: *W(1 << n)) -> u32 => p.a.len', "argument 1 of 'W': cannot assign i32 to u32: type the literal, (1:u32) << n"],
+    ['one of two applications', 'func R(comptime n: u32) -> type => (at: u32#n)\nfunc f(comptime n: u32, p: *mut R(8), q: *mut R(n)) { q.at = 100\np.at = 100 }', 'cannot assign int(100) to u32#8'],
   ]
   for (const [name, source, message] of wrong) test(name, () => expect(declared(source)).toEqual([message]))
 
@@ -101,12 +100,28 @@ describe('a value no number has a place for is refused where the generic is decl
     ['the whole u32', 'func f(comptime n: u32, x: u32) -> u32#((n as u64) + 1) => x', `export func g(x: u32) -> u32 => f(${MAX}, x)`],
     ['a constant past the range of a parameter it meets', 'func f(comptime n: u32#17, a: u32) -> u32#((n as u64) + 4294967291) => max(4294967295, n) + a', 'export func g(a: u32) -> u32 => f(5, a)'],
     ['the same in a length', 'func f(comptime n: u32#17, p: *[max(4294967295, n) >> 1]u8) -> u32 => p.len', 'export func g(p: *[2147483647]u8) -> u32 => f(5, p)'],
+    ['a number whose type names another', 'func f(comptime n: u32, comptime m: u32#(n + 1), x: u16) -> u32#(m + 1) => x', 'export func g(x: u16) -> u32 => f(65535, 65535, x)'],
+    ['one that names a later one', 'func f(comptime m: u32#(n + 1), comptime n: u32, x: u16) -> u32#(m + 1) => x', 'export func g(x: u16) -> u32 => f(65535, 65536, x)'],
     ['a type that holds itself', 'func L(comptime n: u32) -> type => (next: ?*L(n), a: [n]u8)\nfunc f(comptime n: u32, p: *L(n), q: *L(n + 1)) -> u32 => p.a.len + q.a.len', 'export func g(p: *L(3), q: *L(4)) -> u32 => f(3, p, q)'],
   ]
   for (const [name, source, use] of right) {
     test(`accepted: ${name}`, () => {
       expect(declared(source)).toEqual([])
       expect(declared(`${source}\n${use}`)).toEqual([])
+    })
+  }
+
+  // Each number is one, however often it is written: a type that doubles its
+  // own at each level is as many types as it has levels
+  for (const k of ['k + k', 'k * 2 + k', 'max(k, k + 1)', '(k + 1) * (k + 1)', '2 * k']) {
+    test(`twenty generic types, each applied to ${k}`, () => {
+      const levels = (count: number, body: (next: string) => string) => Array.from({ length: count }, (_, i) => `func T${i}(comptime k: u32) -> type => ${body(`T${i + 1}`)}`).join('\n')
+      const source = `${levels(20, (next) => `(x: *${next}(${k}), y: *${next}(${k}))`)}\nfunc T20(comptime k: u32) -> type => (z: u32#(k + 1))`
+      const started = performance.now()
+      // (in a pointer to one: written out, the whole type has 2^20 parts)
+      declared(`${source}\nfunc f(comptime n: u32, p: *T8(n)) -> u32 => 1`)
+      declared(`${source.replace(/y: \*T\d+\(.*\)\)$/gm, 'y: u8)')}\nfunc f(comptime n: u32, p: *T0(n)) -> u32 => 1\nexport func g(p: *T0(0)) -> u32 => f(0, p)`)
+      expect(performance.now() - started).toBeLessThan(2000)
     })
   }
 
@@ -169,15 +184,24 @@ describe('random generics', () => {
   function made(seed: number) {
     const roll = rolls(seed)
     const pick = <T>(from: readonly T[]): T => from[roll(from.length)]
-    const [N, M, C] = [pick(Object.keys(TYPES)), pick(Object.keys(TYPES)), pick(Object.keys(CLASSES))]
+    const [N, M, C] = [roll(8) === 0 ? 'u512' : pick(Object.keys(TYPES)), pick(Object.keys(TYPES)), pick(Object.keys(CLASSES))]
+    const most = N === 'u512' ? (1n << 512n) - 1n : TYPES[N]
+    // The type of m may name n, and then m is at most n
+    const within = N !== 'u512' && roll(4) === 0
+    const typeM: Text = (by) => (within ? `u32#(${by ? `(${by.n}:${N})` : 'n'} + 1)` : M)
     const used: bigint[] = []
     const constant = (): string => {
       const c = pick([0, 1, 2, 3, 4, 8, 15, 16, 17, 63, 100, 254, 255, 256, 257, 300, 65535, 65536, MAX - 5, MAX - 4, MAX - 1, MAX])
       used.push(BigInt(c))
       return String(c)
     }
-    const name = (of: 'n' | 'm'): Text => (by) => (by ? `(${by[of]}:${of === 'n' ? N : M})` : of)
+    const name = (of: 'n' | 'm'): Text => (by) => (by ? `(${by[of]}:${of === 'n' ? N : typeM(by)})` : of)
     const number = (depth = 2): Text => {
+      // (a product past every type, and some bits of it)
+      if (depth > 0 && roll(N === 'u512' ? 2 : 16) === 0) {
+        const [of, times, down] = [name('n'), 2 + roll(5), [roll(512), roll(512)]]
+        return (by) => `(((${Array.from({ length: times }, () => of(by)).join(' * ')}) >> ${down[0]}) >> ${down[1]})`
+      }
       const kind = roll(depth === 0 ? 4 : 11)
       if (kind < 3) return name(roll(4) === 0 ? 'm' : 'n')
       if (kind === 3) {
@@ -259,8 +283,8 @@ describe('random generics', () => {
     const body = Array.from({ length: 1 + roll(3) }, () => statement())
     const typed: Text = (by) => params.map(([p, type]) => `${p}: ${type(by)}`).join(', ')
     const text = (by: By, extra = ''): string => {
-      const type = applied && !by ? `func S(comptime n: ${N}, comptime m: ${M}, comptime T: type) -> type => (${fields.map((f) => f(null)).join(', ')})\n` : ''
-      const comptime = by ? '' : `comptime n: ${N}, comptime m: ${M}, comptime T: ${C}, `
+      const type = applied && !by ? `func S(comptime n: ${N}, comptime m: ${typeM(null)}, comptime T: type) -> type => (${fields.map((f) => f(null)).join(', ')})\n` : ''
+      const comptime = by ? '' : `comptime n: ${N}, comptime m: ${typeM(null)}, comptime T: ${C}, `
       return `func take(x: u32, s: []u8) -> u32 => x\n${type}func f(${comptime}${typed(by)}) {\n${extra}${body.map((s) => s(by)).join('\n')}\n}`
     }
     const used_ = (by: Exclude<By, null>, extra: string) =>
@@ -268,11 +292,15 @@ describe('random generics', () => {
     // Every small number, and those around each edge: of the parameter's
     // type, of each constant, and of what memory holds
     const around = (most: bigint) => {
-      const near = [0n, most, 4294967295n, 4294967291n, 4294967287n, 2147483648n, 1073741824n, 256n, 65536n, ...used].flatMap((c) => [c - 1n, c, c + 1n, c / 2n, most - c])
+      const powers = most < 1n << 64n ? [] : Array.from({ length: 64 }, (_, k) => 1n << BigInt(k * 8))
+      const near = [...powers, 0n, most, 4294967295n, 4294967291n, 4294967287n, 2147483648n, 1073741824n, 256n, 65536n, ...used].flatMap((c) => [c - 1n, c, c + 1n, c / 2n, most - c])
       return [...new Set([...Array.from({ length: 10 }, (_, k) => BigInt(k)), ...near])].filter((c) => c >= 0n && c <= most)
     }
-    const [ns, ms] = [around(TYPES[N]), around(TYPES[M])]
-    const tries = ns.flatMap((n) => [n <= TYPES[M] ? n : ms[0], ms[roll(ms.length)]].map((m) => ({ n, m, T: pick(CLASSES[C]) })))
+    const ns = around(most)
+    const tries = ns.flatMap((n) => {
+      const [top, ms] = within ? [n, [n, n / 2n, 0n]] : [TYPES[M], around(TYPES[M])]
+      return [n <= top ? n : ms[0], ms[roll(ms.length)]].map((m) => ({ n, m, T: pick(CLASSES[C]) }))
+    })
     return { text, use: used_, tries, roll }
   }
 
@@ -283,9 +311,7 @@ describe('random generics', () => {
     for (let seed = first; seed < first + count; seed++) {
       const { text, tries } = made(seed)
       const source = text(null)
-      const said = withoutSamples(() => errorsOf(source))
-      // (with the sample numbers it says no more than without them)
-      expect(errorsOf(source).filter((e) => !said.includes(e))).toEqual([])
+      const said = declared(source)
       if (said.length === 0) continue
       refused++
       for (const by of tries) {
@@ -335,6 +361,12 @@ describe('an instance of a refused generic says what its arguments make wrong (#
     expect(said).toEqual([{ file: 'main', line: 2, message: 'g(T = u8) cannot be instantiated: cannot assign *[4]u8 to *[1]u8 (lib.ents:3:25)', from: [] }, { file: 'lib', line: 2, ...nope, from: [] }, { file: 'lib', line: 3, ...length, from: ['main:2'] }])
   })
 
+  // (7.1: what the declaration says is its module's alone)
+  test('a module that asks for an instance of one is told nothing', () => {
+    const { said } = program({ main: 'import "./lib" "g" func g(comptime n: u8, p: *[n]u8) -> u8\nexport func f(p: *[5]u8) -> u8 => g(5, p)', lib: 'export func g(comptime n: u8, p: *[n]u8) -> u8 => p[300]' })
+    expect(said).toEqual([{ file: 'lib', line: 1, message: 'index 300 out of bounds for *[n]u8', from: [] }])
+  })
+
   test('and nothing more of a statement that is refused', () => {
     expect(errorsOf('func f(comptime n: u32, p: *[n]u32) -> bool => p[4]\nexport func g(p: *[2]u32) -> bool => f(p)')).toEqual(['cannot assign u32 to bool'])
   })
@@ -342,6 +374,24 @@ describe('an instance of a refused generic says what its arguments make wrong (#
   test('nor what its types make wrong, which the declaration is asked', () => {
     expect(errorsOf('func f(comptime T: type, x: T, y: u64) -> u32 {\nlet z = nope\nreturn y\n}\nexport func g(y: u64) -> u32 => f(1:u8, y)')).toEqual(["unknown identifier 'nope'", 'cannot assign u64 to u32'])
   })
+})
+
+describe('the type of a comptime parameter may name the others (8.7)', () => {
+  const f = 'func f(comptime n: u32, comptime m: u32#(n + 1), x: u16) -> u32 => x + m\n'
+  const G = 'func G(comptime n: u32, comptime m: u32#(n + 1)) -> type => (a: [n]u8, b: [m]u8)\n'
+  for (const [name, source, errors] of [
+    ['written', `${f}export func g(x: u16) -> u32 => f(300, 200, x)`, []],
+    ['past it', `${f}export func g(x: u16) -> u32 => f(100, 200, x)`, ['argument 2: cannot assign int(200) to u32#101']],
+    ['a later one', 'func f(comptime m: u32#(n + 1), comptime n: u32, x: u16) -> u32 => x + m\nexport func g(x: u16) -> u32 => f(200, 300, x)', []],
+    ['found from arguments', 'func f(comptime n: u32, comptime m: u32#(n + 1), p: *[n]u8, q: *[m]u8) -> u32 => p.len + q.len\nexport func g(p: *[300]u8, q: *[200]u8) -> u32 => f(p, q)', []],
+    ['found, and past it', 'func f(comptime n: u32, comptime m: u32#(n + 1), p: *[n]u8, q: *[m]u8) -> u32 => p.len + q.len\nexport func g(p: *[300]u8, q: *[200]u8) -> u32 => f(q, p)', ["cannot infer m for 'f': the argument gives 300, which is not a u32#201"]],
+    ['the size of a type', 'func f(comptime T: type, comptime m: u32#(sizeof(T) + 1), x: T) -> u32 => m\nexport func g(x: u64) -> u32 => f(u64, 8, x)', []],
+    ['from a generic', `${f}func h(comptime k: u32, x: u16) -> u32 => f(k, k, x) + f(k + 200, 200, x)\nexport func g(x: u16) -> u32 => h(300, x)`, []],
+    ['of a generic type', `${G}export func g(p: *G(300, 200)) -> u32 => p.a.len`, []],
+    ['of a generic type, past it', `${G}export func g(p: *G(200, 300)) -> u32 => p.a.len`, ["argument 2 of 'G': cannot assign int(300) to u32#201"]],
+    ['its own', 'func f(comptime m: u32#(m + 1), x: u16) -> u32 => x + m', ["the type of comptime parameter 'm' needs its own number"]],
+    ['round', 'func G(comptime m: u32#(n + 1), comptime n: u32#(m + 1)) -> type => (a: [n]u8, b: [m]u8)', ["the type of comptime parameter 'm' needs its own number", "the type of comptime parameter 'n' needs its own number"]],
+  ] as [string, string, string[]][]) test(name, () => expect(declared(source)).toEqual(errors))
 })
 
 describe('an error of a signature that waits for its types says what it is required from (#386)', () => {

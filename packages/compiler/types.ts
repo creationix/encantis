@@ -669,10 +669,8 @@ function sizesCompatible(target: ArraySize[] | null, source: ArraySize[] | null)
 // make it so, and what is refused all the same is refused for every number.
 // 0: no number is granted, as in every other check. 1: the lengths and the
 // ranges of types are. 2: so is what the value itself is known to be: it may
-// be a constant, or have a range, that fits. `alone` is for tests: an error is
-// said without asking whether sample numbers have it too, which would hide a
-// question that is missing here.
-export const granted: { level: 0 | 1 | 2; alone: boolean } = { level: 0, alone: false }
+// be a constant, or have a range, that fits.
+export const granted: { level: 0 | 1 | 2 } = { level: 0 }
 
 // Whether two lengths are one, or may be
 export function sameLength(a: ArraySize | undefined, b: ArraySize | undefined): boolean {
