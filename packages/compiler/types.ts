@@ -399,22 +399,34 @@ export function holdsPlainPointer(type: ResolvedType): boolean {
 }
 
 // What is written for a value of the type that stands for nothing yet: 0,
-// `none`, `&[]`, or the first variant of an enum that holds nothing. Null
-// where there is none (a function, a plain pointer).
+// `none`, `&[]`, or the first variant of an enum that holds nothing, else the
+// first that holds such values. Null where there is none (a function, a plain
+// pointer).
 export function emptyText(type: ResolvedType): string | null {
   const t = unwrap(type)
   if (isBool(t)) return 'false'
   if (t.kind === 'primitive') return isFloat(t) ? '0.0' : '0'
   if (isOptional(t)) return 'none'
   if (t.kind === 'slice') return '&[]'
-  if (t.kind === 'enum') return t.variants.find((v) => v.fields === null)?.name ?? null
+  if (t.kind === 'enum') {
+    const bare = t.variants.find((v) => v.fields === null)
+    if (bare) return bare.name
+    for (const v of t.variants) {
+      const parts = (v.fields ?? []).map((f) => emptyText(f.type))
+      if (!parts.includes(null)) return `${v.name}(${parts.join(', ')})`
+    }
+    return null
+  }
   if (t.kind === 'array' && isValueArray(t)) {
+    if (t.sizes[0] === 0) return '[]'
     const each = emptyText(t.element)
     return each && `[${each}; ${t.sizes[0]}]`
   }
-  if (t.kind !== 'tuple' || t.fields.length === 0) return null
+  if (t.kind !== 'tuple') return null
   const parts = t.fields.map((f) => emptyText(f.type))
-  return parts.includes(null) ? null : `(${parts.join(', ')})`
+  if (parts.includes(null)) return null
+  // (0) is a 0 in parentheses: a struct of one field names it
+  return parts.length === 1 ? `(${t.fields[0].name}: ${parts[0]})` : `(${parts.join(', ')})`
 }
 
 export function unwrapOptional(written: ResolvedType): ResolvedType {

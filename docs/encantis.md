@@ -2544,7 +2544,7 @@ func get(p: *u32) -> u32 => 1 + *p
 
 <!-- spec:end -->
 
-**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and making one from a number takes a cast. Use `as` for a constant (`0x100 as *u8`) or an integer of up to 32 bits (`x as *u32`). A wider integer needs `to` to drop its high bits ([2.10](#explicit-casts)). For example, `let p: *u8 = 256` is `cannot assign int(256) to *u8: an address needs an explicit cast (256 as *u8)`. A slice is never a number: `cannot assign int(0) to []u8`. Address 0 is null, so no plain pointer is 0: the compiler places no data there ([9.0](#90-data-layout)), `data x @ 0` is refused ([3.2](#32-data-declarations-data)), and a host that gives 0 for a plain pointer traps where it comes in ([9.7](#97-traps)). Nor is a constant 0 cast to one: `0 as *u8` is an error wherever the number is known when the program is compiled, as a literal, a `def`, constant arithmetic or a comptime number in an instance ([8.4](#84-instances)). Some ways still make one, and nothing refuses or checks them yet: a cast of an integer that is 0 when it runs; many-pointer arithmetic that reaches 0, `p - 1` with `p` at address 1; the `.ptr` of an empty slice, which may be 0; and a plain pointer in a global imported from the host, which is trusted to be one ([7.1](#host-imports)). A global declared with no value holds 0 until the program sets it, which `encantis test` checks ([3.3](#globals-with-no-value)). Such a pointer passes for a `?*T` as none. So a program with a pointer or slice has at least 1 page of memory: `memory 0` is refused there ([7.3](#73-memory-declarations)). Where "no pointer" is one of the values, the type is an optional, `?*T`, whose none is 0 (below). A global that is always set before it is read is declared with no value instead, `global words: [*]mut u32`.
+**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and making one from a number takes a cast. Use `as` for a constant (`0x100 as *u8`) or an integer of up to 32 bits (`x as *u32`). A wider integer needs `to` to drop its high bits ([2.10](#explicit-casts)). For example, `let p: *u8 = 256` is `cannot assign int(256) to *u8: an address needs an explicit cast (256 as *u8)`. A slice is never a number: `cannot assign int(0) to []u8`. Address 0 is null, so no plain pointer is 0: the compiler places no data there ([9.0](#90-data-layout)), `data x @ 0` is refused ([3.2](#32-data-declarations-data)), and a host that gives 0 for a plain pointer traps where it comes in ([9.7](#97-traps)). Nor is a constant 0 cast to one: `0 as *u8` is an error wherever the number is known when the program is compiled, as a literal, a `def`, constant arithmetic or a comptime number in an instance ([8.4](#84-instances)). A generic itself is refused only where every number gives 0: `(n * 0) as *u8`, but not `(n % 2) as *u8`. Some ways still make one, and nothing refuses or checks them yet: a cast of an integer that is 0 when it runs; many-pointer arithmetic that reaches 0, `p - 1` with `p` at address 1; the `.ptr` of an empty slice, which may be 0; and a plain pointer in a global imported from the host, which is trusted to be one ([7.1](#host-imports)). A global declared with no value holds 0 until the program sets it, which `encantis test` checks ([3.3](#globals-with-no-value)). Such a pointer passes for a `?*T` as none. So a program with a pointer or slice has at least 1 page of memory: `memory 0` is refused there ([7.3](#73-memory-declarations)). Where "no pointer" is one of the values, the type is an optional, `?*T`, whose none is 0 (below). A global that is always set before it is read is declared with no value instead, `global words: [*]mut u32`.
 
 <!-- spec:begin compile -->
 
@@ -2595,6 +2595,8 @@ func wide() -> *u8 => (0x100000000:u64) to *u8        // its low 32 bits are 0
 func at(comptime n: u32) -> *u8 => n as *u8
 func first() -> *u8 => at(0)
 func second() -> *u8 => at(1)
+func odd(comptime n: u32) -> *u8 => (n % 2) as *u8   // 0 for some numbers, which an instance refuses
+func third() -> *u8 => odd(3)
 func runs(n: u32) -> *u8 => n as *u8                  // not checked, also where n is 0
 ```
 
@@ -6969,7 +6971,7 @@ Each wasm global of one starts at 0, so a part that is no plain pointer is its 0
 
 - `heap.len` reads no pointer, and `heap.items` reads that one alone, whatever else is set.
 - `let h = heap`, a copy of the whole, reads each of its parts, so it traps while any plain pointer in it is not set. So does giving the whole to a function, or comparing it.
-- Of an enum in it, the pointers are those of the variant it is.
+- Of an enum in it, the pointers checked are those of its first variant, the one that all zeros are, while the enum is that variant. Any other variant is one that the program gave it, with its pointers.
 - An assignment reads nothing: `heap.items = cells` sets that part alone.
 
 <!-- spec:begin compile -->

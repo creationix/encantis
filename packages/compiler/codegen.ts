@@ -2876,35 +2876,34 @@ interface Registers {
 interface UnsetPart {
   // `gen`, `heap.items`
   shown: string
-  // Where the value is a slot of an enum: the tags with which it is a plain
-  // pointer's, any one of the lists, each all of its tags
-  when: { name: string; type: string; tag: number }[][]
+  // Where the value is a slot of an enum: the tags, each of which is 0 where
+  // it is the pointer
+  tags: { name: string; type: string }[]
   // The wasm type it is held in
   slot: string
 }
 
-// Which of the values of a global of this type are plain pointers', by the
-// names of its wasm globals
+// Which of the values of a global of this type are plain pointers that may not
+// be set yet, by the names of its wasm globals. Of an enum these are its first
+// variant's, which all zeros stand for: any other value of it is one the program
+// gave it, pointers and all.
 function unsetParts(type: ResolvedType, shown: string, names: string[]): (UnsetPart | null)[] {
   const types = typeToWasm(type)
   const parts: (UnsetPart | null)[] = names.map(() => null)
-  const walk = (written: ResolvedType, at: number, path: string, when: UnsetPart['when'][number]): void => {
+  const walk = (written: ResolvedType, at: number, path: string, tags: UnsetPart['tags']): void => {
     const t = unwrap(written)
     if (t.kind === 'pointer' && !t.optional) {
-      const part = parts[at] ?? { shown: path, when: [], slot: types[at] }
-      part.when.push(when)
-      parts[at] = part
+      parts[at] = { shown: path, tags, slot: types[at] }
     } else if (t.kind === 'tuple') {
       const starts = fieldStarts(t.fields)
-      for (const [i, f] of t.fields.entries()) walk(f.type, at + starts[i], `${path}.${f.name ?? i}`, when)
+      for (const [i, f] of t.fields.entries()) walk(f.type, at + starts[i], `${path}.${f.name ?? i}`, tags)
     } else if (t.kind === 'array' && RT.isValueArray(t)) {
       const width = typeToWasm(t.element).length
-      for (let i = 0; i < t.sizes[0]; i++) walk(t.element, at + i * width, `${path}[${i}]`, when)
+      for (let i = 0; i < t.sizes[0]; i++) walk(t.element, at + i * width, `${path}[${i}]`, tags)
     } else if (t.kind === 'enum') {
-      for (const [tag, v] of t.variants.entries()) {
-        const starts = fieldStarts(v.fields ?? [])
-        for (const [i, f] of (v.fields ?? []).entries()) walk(f.type, at + 1 + starts[i], path, [...when, { name: names[at], type: types[at], tag }])
-      }
+      const fields = t.variants[0].fields ?? []
+      const starts = fieldStarts(fields)
+      for (const [i, f] of fields.entries()) walk(f.type, at + 1 + starts[i], path, [...tags, { name: names[at], type: types[at] }])
     }
   }
   walk(type, 0, shown, [])
@@ -3006,14 +3005,10 @@ function registersToWat(regs: Registers, at: number): string {
 
 function checkedSet(get: string, part: UnsetPart, at: number): string {
   // A slot of an enum may be an i64, which holds the pointer extended
-  const tags = part.when.map((all) => all.map(({ name, type, tag }) => `(${type}.eq (global.get $${name}) (${type}.const ${tag}))`))
-  const always = tags.some((all) => all.length === 0)
-  const joined = (op: string, tests: string[]) => tests.reduce((a, b) => `(i32.${op} ${a} ${b})`)
-  const type = always ? 'i32' : part.slot
-  const zero = `(${type}.eqz ${get})`
-  const test = always ? zero : joined('and', [joined('or', tags.map((all) => joined('and', all))), zero])
+  const test = [...part.tags.map(({ name, type }) => `(${type}.eqz (global.get $${name}))`), `(${part.slot}.eqz ${get})`]
+    .reduce((a, b) => `(i32.and ${a} ${b})`)
   const site = -failureSites.push({ path: modulePath, offset: at % INSTANCE_STRIDE, unset: part.shown })
-  return `(block (result ${type}) (if ${test} (then (call $__assert_fail (i32.const ${site})) (unreachable))) ${get})`
+  return `(block (result ${part.slot}) (if ${test} (then (call $__assert_fail (i32.const ${site})) (unreachable))) ${get})`
 }
 
 // Assigns a value to registers. A value of several parts is set part by part

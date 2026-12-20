@@ -4874,7 +4874,8 @@ class CheckContext {
     }
     const type = this.resolveType(decl.type)
     if (type !== RECOVERY && !unresolved(type) && !holdsPlainPointer(type)) {
-      this.error(decl.pattern.span.start, `a global takes a value: global ${name}: ${typeText(decl.type)} = ${emptyText(type) ?? 'v'} (only one that holds a plain pointer may be set later)`)
+      const empty = emptyText(type)
+      this.error(decl.pattern.span.start, `a global takes a value${empty === null ? '' : `: global ${name}: ${typeText(decl.type)} = ${empty}`} (only one that holds a plain pointer may be set later)`)
     }
     return type
   }
@@ -9922,6 +9923,10 @@ class CheckContext {
     // instance it is a number only that instance has
     const range = expr.op === 'within' && this.source ? this.source.slice(expr.type.span.start % INSTANCE_STRIDE).slice(0, expr.type.span.end - expr.type.span.start) : ''
     const written = /^u\d+#[(a-z]/.test(range) ? range : undefined
+    // (an address is made a plain pointer, but 0 is none)
+    if (isOptional(to) && isInteger(from) && this.isZero(operand)) {
+      return `cannot cast ${name || typeToString(from)} to ${typeToString(to)}: none is written none`
+    }
     const found = castProblem(filled, fillRefused(to, filled), expr.op, name, written)
     // Said of the types as they are
     const problem = found && (castProblem(from, to, expr.op, name, written) ?? found)
@@ -9944,9 +9949,20 @@ class CheckContext {
   private castsNull(expr: AST.CastExpr, to: ResolvedType): boolean {
     const t = unwrap(to)
     if (t.kind !== 'pointer' || t.optional) return false
-    const value = this.knownValue(expr.expr)
-    // (an address is the low 32 bits of a wider number)
-    return value?.kind === 'bool' ? !value.value : value?.kind === 'int' && BigInt.asUintN(32, value.value) === 0n
+    return this.isZero(expr.expr)
+  }
+
+  // Whether a constant is the address 0 (the low 32 bits of a wider number):
+  // in the look at a generic's body, whether it is for every number the generic
+  // may be given, as the one it is looked at with is only one of them
+  private isZero(expr: AST.Expr): boolean {
+    const zero = (n: bigint) => BigInt.asUintN(32, n) === 0n
+    if (sampledLook && this.reach(expr) > 0) {
+      const amount = this.amountIn(expr)
+      return amount.least() === amount.most() && zero(amount.least())
+    }
+    const value = this.knownValue(expr)
+    return value?.kind === 'bool' ? !value.value : value?.kind === 'int' && zero(value.value)
   }
 
   private checkCondition(expr: AST.Expr): void {
@@ -10216,7 +10232,7 @@ class CheckContext {
     if ((rows || fields || address) && this.emitLiteral(expr, expected, prefix, exact)) return
     // No number is an optional. An address needs an explicit cast.
     if (isOptional(to) && from.kind === 'comptime_int') {
-      const why = this.writtenZero(expr) ? `: none is written none, and 0 is a number`
+      const why = this.writtenZero(expr) || (to.kind === 'pointer' && this.isZero(expr)) ? `: none is written none, and 0 is a number`
         : to.kind === 'pointer' ? `: an address needs an explicit cast (${addressCast(expr, from.values[0], this.source)} as ${typeToString(unwrapOptional(to))})`
         : ''
       this.error(expr.span.start, `${prefix}cannot assign ${typeToString(actual)} to ${typeToString(expected)}${why}`)
@@ -10236,10 +10252,7 @@ class CheckContext {
       return
     }
     if (!typeAssignable(expected, fitting) && !this.constantFits(expr, from, expected)) {
-      const constant = to.kind === 'pointer' && isInteger(from) ? this.evalComptimeExpr(expr) : null
-      const zero = to.kind === 'pointer' && !isOptional(to) && (from.kind === 'comptime_int'
-        ? from.values.every(value => value === 0n)
-        : constant?.kind === 'int' && constant.value === 0n)
+      const zero = to.kind === 'pointer' && !isOptional(to) && (from.kind === 'comptime_int' || isInteger(from)) && (this.writtenZero(expr) || this.isZero(expr))
       const why = zero ? `: ${this.nullHint(expected)}`
         : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: an address needs an explicit cast (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
         : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}${this.endedAt.get(expr.span.start) ?? ''}`
@@ -11167,13 +11180,13 @@ class CheckContext {
     if (isScalar) {
       // A number fills no pointers: `t[..] = 0` would point every element
       // at the address 0. A plain pointer element still takes an address
-      // written as one (`0 as *u8`), and an optional one takes 0 as none.
+      // written as one (`0x100 as *u8`), and an optional one takes none.
       // Nor does it fill rows, which are arrays: each row is filled.
       const ptr = unwrap(cell)
       const t = exprText(target.object) ?? 't'
       const n = exprText(value) ?? 'n'
       if (valueType.kind === 'comptime_int' && ptr.kind === 'pointer' && !isOptional(ptr)) {
-        this.error(value.span.start, `a fill of pointers takes a pointer, not a number: ${this.writtenZero(value) ? this.nullHint(cell) : `for an address, write ${n} as ${typeToString(cell)}`}`)
+        this.error(value.span.start, `a fill of pointers takes a pointer, not a number: ${this.writtenZero(value) || this.isZero(value) ? this.nullHint(cell) : `for an address, write ${n} as ${typeToString(cell)}`}`)
         return
       }
       if (ptr.kind === 'array' && isValueArray(ptr)) {

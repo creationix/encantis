@@ -44,15 +44,24 @@ describe('a global declared with no value', () => {
   })
 
   test('any other takes a value, and the one the error writes is taken', () => {
-    for (const type of ['u8', 'i64', 'u256', 'f32', 'bool', '?*u8', '?[*]u8', '[]u8', '[]*u8', '?[]*u8', 'Shape', '(a: u8, b: [2]?*u8, c: []u8)', '[2][3]f64', 'u32#6', '(u8, (f64, bool))']) {
-      const [message, ...more] = errs(`${TYPES}global g: ${type}`)
+    // enums with no variant that holds nothing: the first that holds no pointer
+    const ENUMS = `enum One { Of(n: u8) }
+enum Two { Ptr(p: *u8), Both(o: One, b: (c: f32)) }
+enum Unit { Empty(u: ()) }
+func Box(comptime T: type) -> type => (v: T)
+`
+    for (const type of ['u8', 'i64', 'u256', 'f32', 'bool', '?*u8', '?[*]u8', '[]u8', '[]*u8', '?[]*u8', 'Shape', '(a: u8, b: [2]?*u8, c: []u8)', '[2][3]f64', 'u32#6', '(u8, (f64, bool))',
+      '(b: u8)', '(a: (b: u8))', '(a: (b: (c: ?*u8)))', '[2](a: (b: bool))', '(a: [2](b: f32))', '()', '(a: ())', '[2]()', '[0]u8', '[0]*u8', '(a: [0]*u8, n: u8)',
+      'One', '[2]One', '(o: One, s: Shape)', 'Two', '(t: Two)', 'Unit', 'Box(u8)', 'Box(Box(Shape))', '[]Heap', '?[]Heap']) {
+      const [message, ...more] = errs(`${TYPES}${ENUMS}global g: ${type}`)
       expect([type, more]).toEqual([type, []])
       const written = /^a global takes a value: (global g: .*) \(only one that holds a plain pointer may be set later\)$/.exec(message)?.[1]
-      expect([type, errs(`${TYPES}${written}`)]).toEqual([type, []])
+      expect([type, errs(`${TYPES}${ENUMS}${written}`)]).toEqual([type, []])
     }
-    // Those with no such value are told that one is wanted
-    expect(errs('enum F { One(p: *u8) }\nglobal g: F')[0]).toStartWith('a global takes a value: global g: F = v')
-    expect(errs('global g: (i32) -> i32')[0]).toStartWith('a global takes a value: global g: (i32) -> i32 = v')
+    // Those with no such value are told only that one is wanted
+    for (const source of ['enum F { One(p: *u8) }\nglobal g: F', 'global g: (i32) -> i32']) {
+      expect(errs(source)).toEqual(['a global takes a value (only one that holds a plain pointer may be set later)'])
+    }
     // and a type that did not resolve has its own error alone
     expect(errs('global g: Nope')).toEqual(["unknown type 'Nope'"])
   })
@@ -172,6 +181,25 @@ test "set" { g.o = One(P(one))  let o = g.o  assert if let One(i) = o { if let P
     })).toEqual({ unset: 'g.o at main.ents:5' })
   })
 
+  test('is one test of the tags for each pointer, however many variants hold one', async () => {
+    const all = (n: number, variant: (i: number) => string) => Array.from({ length: n }, (_, i) => variant(i)).join(', ')
+    // Each variant of each level holds the enum below it
+    const nested = `enum E0 { P(p: *[1]u32), ${all(5, (i) => `N${i}(n: u32)`)} }
+${[1, 2, 3].map((d) => `enum E${d} { ${all(6, (i) => `V${d}_${i}(e: E${d - 1})`)} }`).join('\n')}
+enum Wide { ${all(600, (i) => `W${i}(e: E1)`)} }
+`
+    // and the first one alone does, deeper than code may nest
+    const deep = `enum D0 { P0(p: *[1]u32) }\n${Array.from({ length: 150 }, (_, i) => `enum D${i + 1} { Q${i + 1}(d: D${i}), R${i + 1}(n: u32) }\n`).join('')}`
+    for (const [types, type, other] of [[nested, 'E3', 'V3_5(V2_5(V1_5(N4(1))))'], [nested, 'Wide', 'W599(V1_5(N4(1)))'], [deep, 'D150', 'R150(1)']]) {
+      expect([type, await failures({
+        'main.ents': `${types}global g: (e: ${type}, q: *u8)
+test "unset" { let e = g.e }
+test "another" { g.e = ${other}  let e = g.e }
+`,
+      })]).toEqual([type, { unset: `g.e at main.ents:${types.split('\n').length + 1}` }])
+    }
+  })
+
   test('in another module, an inline function and an instance, at their own lines', async () => {
     expect(await failures({
       'lib.ents': `export global gen: *mut u32
@@ -220,6 +248,52 @@ describe('a constant 0 cast to a plain pointer', () => {
     expect(errs(`${at}func f() -> *u8 => at(8)`)).toEqual([])
     expect(errs(`${at}func f() -> *u8 => at(0)`)).toEqual([expect.stringContaining(`cannot cast n to *u8: ${hint('*u8')}, in at(n = 0)`)])
     expect(errs('func at(comptime n: u32) -> *u8 => (n - n) as *u8')).toEqual([`cannot cast (n - n) to *u8: ${hint('*u8')}`])
+  })
+
+  // What the body is looked at with is one number of many
+  test('is not in a generic where some number gives an address, and is in the instance that gives 0', async () => {
+    const values: [value: string, good: number, is: number, zero: number][] = [['n % 2', 3, 1, 2], ['n & 4', 4, 4, 3], ['n >> 3', 8, 1, 7], ['n / 100', 200, 2, 8], ['n - 8', 9, 1, 8], ['n - 3', 4, 1, 3], ['n * 8', 1, 8, 0], ['n', 1, 1, 0]]
+    for (const [value, good, is, zero] of values) {
+      const f = `func f(comptime n: u32) -> u32 => ((${value}) as *u8) as u32\n`
+      expect([value, errs(f)]).toEqual([value, []])
+      expect([value, (await runTestsOfFiles({ 'main.ents': `${f}test "t" { assert f(${good}) == ${is} }` })).failed]).toEqual([value, []])
+      expect([value, errs(`${f}func g() -> u32 => f(${zero})`)]).toEqual([value, [expect.stringContaining(`${hint('*u8')}, in f(n = ${zero})`)]])
+    }
+    for (const value of ['n > 8', 'n == 8', 'n - m', 'p.len % 2', 'sizeof(T) % 2', 'sizeof(T) - 4', 'if n > 3 { 0 } else { 1 }', '(n % 2) to u64']) {
+      const op = value.endsWith('u64') ? 'to' : 'as'
+      expect([value, errs(`func f(comptime T: type, comptime n: u32, comptime m: u32, x: T, p: *[n]u8) -> *u8 => (${value}) ${op} *u8`)]).toEqual([value, []])
+    }
+    // Where every number gives 0 no instance is needed
+    for (const value of ['0', 'n * 0', 'n - n', 'n % 1', 'n & 0', 'min(n, 0)', 'false']) {
+      expect([value, errs(`func f(comptime n: u32) -> *u8 => (${value}) as *u8`)]).toEqual([value, [`cannot cast (${value}) to *u8: ${hint('*u8')}`]])
+    }
+    // and what is said of a sample is said of no other number
+    expect(errs('func f(comptime n: u32) -> ?*u8 => (n % 2) as ?*u8')).toEqual(['cannot cast u32#2 to ?*u8: none is written none, and an address is made a plain pointer, (n % 2) as *u8'])
+  })
+
+  test('is never what another error says to write', () => {
+    for (const value of ['0', '2 - 2', '(0:u32)', '(0:u64)', 'zero', 'zero * 8']) {
+      for (const source of [
+        `func f() -> ?*u8 => (${value}) as ?*u8`,
+        `func f() -> ?[*]u8 => (${value}) to ?[*]u8`,
+        `func f() -> ?*u8 => ${value}`,
+        `func f() -> *u8 => ${value}`,
+        `func f(p: *u8) {}\nfunc g() { f(${value}) }`,
+        `func f(p: ?*u8, q: *u8) -> *u8 => p ?? ${value}`,
+        `func f(t: []mut *u8) { t[..] = ${value} }`,
+        `func f(t: []mut ?*u8) { t[..] = ${value} }`,
+        `func f() -> []u8 => (${value}, 0)`,
+        `data d: *[1]*u8 = [${value}]`,
+        `global g: *u8 = ${value}`,
+        `global g: ?*u8 = ${value}`,
+      ]) {
+        const said = errs(`def zero = 0\n${source}`)
+        expect([source, said.length]).toEqual([source, 1])
+        expect([source, said[0].replace(/^(argument 1: |fill value: |slice pointer: )?cannot (cast|assign) .*? to [^:]*/, '')]).toEqual([source, expect.not.stringMatching(/ (as|to) [*[]/)])
+      }
+    }
+    expect(errs('func f() -> ?*u8 => 0 as ?*u8')).toEqual(['cannot cast 0 to ?*u8: none is written none'])
+    expect(errs('func f() -> ?*u8 => 5 as ?*u8')).toEqual(['cannot cast i32 to ?*u8: none is written none, and an address is made a plain pointer, 5 as *u8'])
   })
 
   test('is not where the number is known only when the program runs, or is not 0', () => {
