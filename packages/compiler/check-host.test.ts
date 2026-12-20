@@ -146,6 +146,74 @@ describe('the values --check-host checks', () => {
   })
 })
 
+// Where several variants hold the same at the same registers, it is checked
+// once (#713), and as strictly as each of them apart: every combination of
+// small values against what the reference says traps (What the host sees).
+describe('the checks of an enum are those of the variant its tag names', () => {
+  type Rule = (regs: number[], checkHost: boolean) => boolean
+  const pointer: Rule = ([p]) => p > 0 && p < 65536
+  const byte: Rule = ([b], on) => !on || (b >= 0 && b <= 255)
+  const any: Rule = () => true
+  const both = (a: Rule, b: Rule): Rule => (regs, on) => a(regs, on) && b(regs.slice(1), on)
+  // Without --check-host a tag no variant has names none, but for the second
+  // of an enum of two
+  const variants = (...of: Rule[]): Rule => ([tag, ...regs], on) => {
+    if (tag >= of.length || tag < 0) return !on && (of.length !== 2 || of[1](regs, on))
+    return of[tag](regs, on)
+  }
+  const inner = variants(pointer, pointer)
+  const cases: [string, string, number, Rule][] = [
+    ['two alike', 'enum E { A(p: *u8), B(q: *u8) }', 2, inner],
+    ['one', 'enum E { A(p: *u8) }', 2, variants(pointer)],
+    ['three alike', 'enum E { A(p: *u8), B(q: *u8), C(r: *u8) }', 2, variants(pointer, pointer, pointer)],
+    ['all but the first', 'enum E { U, A(p: *u8), B(q: *u8) }', 2, variants(any, pointer, pointer)],
+    ['all but one within', 'enum E { A(p: *u8), U, B(q: *u8), C(r: *u8) }', 2, variants(pointer, any, pointer, pointer)],
+    ['a run of them', 'enum E { U, A(p: *u8), B(q: *u8), C(r: *u8), V }', 2, variants(any, pointer, pointer, pointer, any)],
+    ['every other', 'enum E { A(p: *u8), U, B(q: *u8), V, C(r: *u8) }', 2, variants(pointer, any, pointer, any, pointer)],
+    ['alike in part', 'enum E { A(p: *u8, n: u8), B(q: *u8), C(r: *u8, m: *u8) }', 3, variants(both(pointer, byte), pointer, both(pointer, pointer))],
+    ['nested', 'enum I { A(p: *u8), B(q: *u8) }\nenum E { C(i: I), D(j: I) }', 3, variants(inner, inner)],
+    ['nested, and more', 'enum I { A(p: *u8), B(q: *u8) }\nenum E { C(i: I, n: u8), D(j: I), U }', 4, variants((r, on) => inner(r, on) && byte(r.slice(2), on), inner, any)],
+    ['nested at other depths', 'enum I { A(p: *u8), B(n: u8) }\nenum J { C(i: I), D(j: I) }\nenum E { F(i: I), G(j: J) }', 4, variants(variants(pointer, byte), variants(variants(pointer, byte), variants(pointer, byte)))],
+  ]
+  const values = [0, 1, 2, 3, 4, 5, 6, 255, 256, 65535, 65536, -1]
+  for (const [name, type, registers, passes] of cases) {
+    for (const checkHost of [false, true]) {
+      test(`${name}${checkHost ? ', --check-host' : ''}`, async () => {
+        const bytes = await wasmOfSource(`export memory 1\n${type}\nimport "env" "give" func give() -> E\nexport func f(e: E) -> u32 => 1\nexport func g() -> u32 { let e = give()  return 1 }`, { checkHost })
+        let regs: number[] = []
+        const { instance } = await WebAssembly.instantiate(bytes, { env: { give: () => regs } })
+        const { f, g } = instance.exports as Record<string, (...args: number[]) => number>
+        const traps = (call: () => number) => {
+          try {
+            return call() !== 1
+          } catch {
+            return true
+          }
+        }
+        const wrong: unknown[] = []
+        for (let i = 0; i < values.length ** registers; i++) {
+          regs = Array.from({ length: registers }, (_, k) => values[Math.floor(i / values.length ** k) % values.length])
+          const expected = !passes(regs, checkHost)
+          if (traps(() => f(...regs)) !== expected || traps(g) !== expected) wrong.push({ regs, expected })
+        }
+        expect(wrong.slice(0, 3)).toEqual([])
+      })
+    }
+  }
+
+  test('a chain of enums is checked in bytes that grow with its length', async () => {
+    const chain = (n: number) =>
+      wasmOfSource(`export memory 1\nenum E0 { A0(p: *u8), B0(q: *u8) }\n${Array.from({ length: n }, (_, i) => `enum E${i + 1} { A${i + 1}(a: E${i}), B${i + 1}(b: E${i}) }\n`).join('')}export func f(x: E${n}) -> u32 => 1\n`, ON)
+    const sizes = await Promise.all([1, 4, 7, 10].map(async (n) => (await chain(n)).length))
+    expect(sizes[3] - sizes[0]).toBeLessThan(9 * 16)
+  })
+
+  test('an address given to an import is checked once for the variants that hold it', () => {
+    const wat = watOfSource('export memory 1\ntype X = extern (a: u32)\nenum E { A(p: *X), U, B(q: *X) }\nimport "env" "take" func take(e: E)\nexport func f(x: *X) { take(A(x)) }')
+    expect(funcOf(wat, 'take')?.match(/i32\.const 3\)/g)).toHaveLength(1)
+  })
+})
+
 describe('a module built with --check-host, called from JavaScript', () => {
   const SOURCE = `memory 1
 data table = mut [0:u32; 256]

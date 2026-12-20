@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `xs[n] ?? ys[i]` of rows, structs or slices in memory loads the one it gives, where it had the loads of both: `(p.rows[n] ?? p.rows[i])[1]` is one load, not 2,000 for rows of 1,000, and `p.rows[j] = p.rows[n] ?? p.rows[i]` is one `memory.copy` (#711).
+- What the host gives for an enum is checked once where several variants hold the same at the same registers. The checks doubled with each enum in an enum: eight of them around a `*u8`, two variants each, took 8,264 bytes and take 102, or 10,559 and 174 with `--check-host`. The same values trap as before (#713).
+- The editor names an imported type that refers to itself by this module's name for it: `let v = get(x)` shows `: *Local`, where it spelled the type out with the name it has in the other module (#472).
 - A pattern assigns each variable its field as `=` would: with `total: i64`, `(total, _) = pair()` takes an `i32` field, where it was refused and `total = pair().0` was not (#444).
 - **Breaking:** a variable that two parts of a pattern assign is an error, `(a, a) = (x, y)`: it kept the first value, and lost the second (#444).
 - Fixed: the array of `&arr()[n]` is evaluated where the index is out of range too, as that of `arr()[n]` is. `if let p = &arr()[n]` didn't make the call then (#715).
