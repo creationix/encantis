@@ -95,6 +95,21 @@ export func count(p: u32, n: u32, a: u32, b: u32) -> (u32, u32) {
     expect(f('let r = s[a..b] ?? s\nfor x in r { t += x }').match(loop)).toBe(null)
   })
 
+  test('a variable given one keeps the bounds and the length it was tested with', async () => {
+    const loops = (write: string) => `export func f(a: u32, b: u32) -> u32 {
+  let s: []u8 = "abcdefgh"
+  let t: u32 = 0
+  let r = s[a..b] ?? []
+  ${write}
+  for i, x in r { t = t * 10 + x - 'a' + i }
+  return t
+}`
+    for (const write of ['', 's.len = 0', 's = "zz"', 's.len = 100', 'a = 0', 'b = 0', 'a = b']) {
+      const e = await run(loops(write))
+      expect([write, e.f(1, 4), e.f(0, 8) >>> 0, e.f(2, 9), e.f(4, 1), e.f(3, 3)]).toEqual([write, 135, 2469134, 0, 0, 0])
+    }
+  })
+
   // What is no variable's name is no use of the variable, and every use is
   // seen: an empty range starts where its elements would only where nothing
   // reads where it starts.
