@@ -1417,6 +1417,26 @@ export function isFloatIntConversion(from: PrimitiveName, to: PrimitiveName): bo
   return (fromIsFloat && toIsInt) || (fromIsInt && toIsFloat)
 }
 
+// The place of the field of a name among a struct's fields, -1 where none
+// has it. The names of a struct of many fields are indexed once: to use each
+// of its fields takes time linear in their count.
+const fieldPlaces = new WeakMap<readonly ResolvedField[], Map<string | null, number>>()
+
+export function fieldIndex(fields: readonly ResolvedField[], name: string): number {
+  if (fields.length <= 16) return fields.findIndex((f) => f.name === name)
+  let places = fieldPlaces.get(fields)
+  if (!places) {
+    places = new Map()
+    for (const [i, f] of fields.entries()) if (!places.has(f.name)) places.set(f.name, i)
+    fieldPlaces.set(fields, places)
+  }
+  return places.get(name) ?? -1
+}
+
+export function fieldNamed(fields: readonly ResolvedField[], name: string): ResolvedField | undefined {
+  return fields[fieldIndex(fields, name)]
+}
+
 // Get byte offset of a field within a compound type stored in memory. A field
 // is found by name, or by position for a number (t.0, t.1).
 export function fieldByteOffset(t: ResolvedType, field: string | number): number | null {
@@ -1427,7 +1447,7 @@ export function fieldByteOffset(t: ResolvedType, field: string | number): number
     return null
   }
   if (u.kind === 'tuple') {
-    const i = typeof field === 'number' ? (field < u.fields.length ? field : -1) : u.fields.findIndex((f) => f.name === field)
+    const i = typeof field === 'number' ? (field < u.fields.length ? field : -1) : fieldIndex(u.fields, field)
     if (i < 0) return null
     return structLayout(u)?.offsets[i] ?? null
   }
@@ -1733,12 +1753,12 @@ export function structLayout(t: TupleRT): StructLayout | null {
 }
 
 // Whether a value of type `from` in memory is, byte for byte, the same value
-// of type `to`, and every byte is part of it: what can be copied as bytes.
-// The same parts at the same offsets, whatever their ranges and the mut of
-// their pointers; not where fields are in another order, a number is widened,
-// or there is padding, which a store never writes (an extern struct's, or an
-// enum's whose payloads differ in size).
-export function wholeBytes(from: ResolvedType, to: ResolvedType): boolean {
+// of type `to`: what is copied as bytes. The same parts at the same offsets,
+// whatever their ranges and the mut of their pointers; not where fields are
+// in another order or a number is widened. Padding (an extern struct's, an
+// enum's whose payloads differ in size) is no part of a value, and is moved
+// along with it.
+export function sameInMemory(from: ResolvedType, to: ResolvedType): boolean {
   const a = unwrap(from)
   const b = unwrap(to)
   if (a.kind !== b.kind) return false
@@ -1749,19 +1769,16 @@ export function wholeBytes(from: ResolvedType, to: ResolvedType): boolean {
     case 'slice':
       return true
     case 'array': {
-      return isValueArray(a) && a.sizes[0] === (b as ArrayRT).sizes?.[0] && wholeBytes(a.element, (b as ArrayRT).element)
+      return isValueArray(a) && a.sizes[0] === (b as ArrayRT).sizes?.[0] && sameInMemory(a.element, (b as ArrayRT).element)
     }
     case 'tuple': {
       const { fields } = b as TupleRT
       const [x, y] = [structLayout(a), structLayout(b as TupleRT)]
-      const packed = a.fields.reduce((n, f) => n + (byteSize(f.type) ?? 0), 0)
-      return !!x && !!y && packed === x.size && packed === y.size && a.fields.length === fields.length && a.fields.every((f, i) =>
-        (f.name === fields[i].name || f.name === null || fields[i].name === null) && x.offsets[i] === y.offsets[i] && wholeBytes(f.type, fields[i].type))
+      return !!x && !!y && x.size === y.size && a.fields.length === fields.length && a.fields.every((f, i) =>
+        (f.name === fields[i].name || f.name === null || fields[i].name === null) && x.offsets[i] === y.offsets[i] && sameInMemory(f.type, fields[i].type))
     }
-    case 'enum': {
-      const payload = (v: EnumVariantRT) => (v.fields ?? []).reduce((n, f) => n + (byteSize(f.type) ?? 0), 0)
-      return typeEquals(a, b) && a.variants.every((v) => payload(v) === payload(a.variants[0]) && (v.fields ?? []).every((f) => wholeBytes(f.type, f.type)))
-    }
+    case 'enum':
+      return typeEquals(a, b) && byteSize(a) !== null
     default:
       return false
   }

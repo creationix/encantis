@@ -1106,7 +1106,7 @@ A literal laid out apart from the one it is in, an element of a slice of slices 
 
 #### The `mut` Keyword on Literals
 
-A literal is constant. **Only `data` declares a writable cell** ([3.2](#32-data-declarations-data)): its literal is written with `mut`, `data buf = mut [0:u8; 1024]`, and `mut` before a literal is written nowhere else, neither in a function, nor in a global's value, nor in a test's statements. Memory a function writes is a `data` cell, one for the whole program and kept from call to call, or memory it allocates (the library's `stack`, [13.4](#134-stack-a-bump-allocator)). So what a literal in a function lays out is always constant, and `mut` there is an error that says what to write instead: `let a = mut [1, 2]` in a function is ``` `mut [1, 2]` would be a writable cell, which only `data` declares: declare `data name = mut [1, 2]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it ```. Where the literal holds values known only at run time (`mut (x, 2)`), no `data` can hold it as written, and the error says to ``declare a `data` cell, store the values into it and use its name``.
+A literal is constant. **Only `data` declares a writable cell** ([3.2](#32-data-declarations-data)): its literal is written with `mut`, `data buf = mut [0:u8; 1024]`, and `mut` before a literal is written nowhere else, neither in a function, nor in a global's value, nor in a test's statements. Memory a function writes is a `data` cell, one for the whole program and kept from call to call, or memory it allocates (the library's `stack`, [13.4](#134-stack-a-bump-allocator)). So what a literal in a function lays out is always constant, and `mut` there is an error that says what to write instead: `let a = mut [1, 2]` in a function is ``` `mut [1, 2]` would be a writable cell, which only `data` declares: declare `data name = mut [1, 2]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it ```. Where the literal holds values known only at run time (`mut (x, 2)`), no `data` can hold it as written, and the error says to ``declare a `data` cell, store the values into it and use its name``. What is suggested is what was wanted: where a `data` of the literal alone would have another type, the type is written, `data name: *mut u32 = mut 1:u16`.
 
 Where a mutable pointer or slice is wanted, a literal without `mut` is an error. In a data's value the fix is the keyword: `data s: []mut i32 = [20, 8]` is ``a literal is constant: write `mut [20, 8]` for a []mut i32``; the same goes for an element of a slice of mutable slices (`data q: *[2][]mut u8 = [mut "ab", mut "cd"]`), the literal of a `*mut [N][M]T` and a list of slices for a `[]mut []u8`. Elsewhere the fix is a cell: `let buf: []mut u8 = [0:u8; 20]` in a function, an argument `"abc"` for a `[]mut u8` parameter and a receiver `"ab".fill()` are ``a literal is constant, and a []mut u8 is writable: declare a cell, `data name = mut [0:u8; 20]`, and use its name, or allocate the memory (lib/stack.ents)`` (an argument's error starts with `argument 1: `, a receiver's with `receiver: `). `mut "abc".fill()` would be `mut` of the call, and is a syntax error that says so. The empty literal `[]` has nothing to write, so it is the empty slice for a `[]mut T` as for a `[]T`, anywhere; the empty string `""` for one is ``a literal is constant: write `[]` for an empty []mut u8``. Only where a mutable pointer or slice is wanted: the fallback of `??` is given for what the whole is given for ([4.7](#the--operator)), so in `println(digits[i..] ?? "")`, with `digits` a `*mut [24]u8` and `println` taking a `[]u8`, `""` is fine.
 
@@ -1242,6 +1242,7 @@ test "a test declares its cells with data" {
   data mine = mut 0:u32
   mine.* += 1
   let other = mut 0:u32
+  let wide: *mut u32 = mut 1:u16
 }
 ```
 
@@ -1250,6 +1251,7 @@ test "a test declares its cells with data" {
 `mut [1:u32, 2]` would be a writable cell, which only `data` declares: declare `data name = mut [1:u32, 2]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
 `mut Point(x, 2)` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
 `mut 0:u32` would be a writable cell, which only `data` declares: declare `data name = mut 0:u32` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut 1:u16` would be a writable cell, which only `data` declares: declare `data name: *mut u32 = mut 1:u16` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
 ```
 
 A literal after `&` is constant, as any literal is:
@@ -2566,6 +2568,8 @@ cannot assign int(256) to *u8: an address needs an explicit cast (256 as *u8)
 - `for x in z` (and `for i, x in z`) reads its elements up to the zero, testing each before its pass.
 - `cstr_len(z)` scans for the zero and gives the number of elements before it, a `u32`; `cstr(z)` gives the `[]T` of them, which is indexed, ranged and passed as any slice. Each call scans again: keep the slice where it is used more than once.
 
+That there is a zero is what the type says, and nothing checks it: memory is typed and a cast is trusted. Where there is none, the loop and the scan read on through what follows, and trap where the memory ends ([9.7](#97-traps)). Only in a memory of the whole 4 GiB (65536 pages) with no zero up to its last byte do they not trap: the address wraps to 0 and they go on from there, as a loop over a slice or a `*[N]T` that reaches past the end does ([Elements](#elements)).
+
 `z.len`, an index `z[i]`, the address of an element `&z[i]` and a range of one are errors that say which to write (`*[!]u8 has no .len: its length is found by a scan for its zero, cstr_len(z)`, `cannot index *[!]u8: loop over it (for x in z), or make it a slice with cstr(z)`). `z.ptr` is its address as a `[*]T`, and a `*[!]T` passes where a `[*]T` is wanted. A `*[!]T` is no slice, and passing one where a `[]u8` is wanted is an error.
 
 **Written with its pointer.** A terminated array is held as its pointer, so it is written right after the `*` that says so: `*[!]u8`, `*[!]u32`. Anywhere else (a parameter's or a field's type, an element of a slice or an array, a type argument, `sizeof`) the type without its `*` is an error that says to write it, and the type is taken as the pointer meant, so its uses say nothing more. An array of them is an array of their pointers: `*[N]*[!]T`, `[]*[!]T`.
@@ -3638,11 +3642,12 @@ type 'I' is too large: written out in full it has more than 65536 parts
 ```ents
 enum Blob { Small(u32), Big(bytes: [60000]u8) }
 
-func copy(p: *mut Blob, q: *Blob) { p.* = q.* }
+func copy(p: *mut Blob, q: *Blob) { p.* = q.* }              // its bytes, in no registers
+func small(p: *Blob) -> bool => if let Small(_) = p.* { true } else { false }
 ```
 
 ```errors
-function 'copy' needs more than 50000 registers, the most a wasm function has (here Blob is 60001) — an enum is held whole in registers wherever its value is used (a load, a store, an if let): keep a large payload behind a pointer (a field *[N]T, not [N]T)
+function 'small' needs more than 50000 registers, the most a wasm function has (here Blob is 60001) — an enum is held whole in registers wherever its value is used (a load, a store, an if let): keep a large payload behind a pointer (a field *[N]T, not [N]T)
 ```
 
 <!-- spec:end -->
@@ -3794,9 +3799,9 @@ Grey:   [5][b][__][__][__]      Object:  [5][ptr ptr ptr ptr][len len len len]
 Darker: [6][ptr ptr ptr ptr]
 ```
 
-**Loads.** An enum is loaded by reading its tag, then the fields of the variant the tag names into their slots, the other slots 0: the tag's load, then one `if` for each payload variant, each in the `else` of the one before (with more than 64 payload variants, or where they would nest too deep, these are flat, [11.3](#113-control-flow-instructions)). The address is evaluated once. A tag no variant has is not checked by a load; an `if let` chain that names every variant traps on it, but for an enum of two variants, whose tag is a bool, and to which it is the second variant ([Variant Patterns](#variant-patterns)). Every read of an enum in memory as a value is this load, but for a copy to another place of one that has no padding, below: `let c = p.*`, `for c in xs`, an argument, an `if let` on a place in memory.
+**Loads.** An enum is loaded by reading its tag, then the fields of the variant the tag names into their slots, the other slots 0: the tag's load, then one `if` for each payload variant, each in the `else` of the one before (with more than 64 payload variants, or where they would nest too deep, these are flat, [11.3](#113-control-flow-instructions)). The address is evaluated once. A tag no variant has is not checked by a load; an `if let` chain that names every variant traps on it, but for an enum of two variants, whose tag is a bool, and to which it is the second variant ([Variant Patterns](#variant-patterns)). Every read of an enum in memory as a value is this load, but for a copy to another place in memory, below: `let c = p.*`, `for c in xs`, an argument, an `if let` on a place in memory.
 
-**Stores.** A variant written there (`p.* = Grey(k)`) is stored as the struct of its tag and its fields; any other value (a variable, a call, a load) is computed whole, then its tag is stored, then one `if` for each payload variant stores that variant's fields from its slots (flat for more than 64, or where they would nest too deep, [11.3](#113-control-flow-instructions)). **The padding is never written**: not by a store, not by a range fill (which for elements that hold an enum is the fill loop, never one `memory.fill`, [Filling and Copying](#filling-and-copying)), not by the store of a struct that holds an enum. Only a fill of bytes and a range copy move it, as bytes. An enum whose variants' fields all take as many bytes has none, so a copy of it from one place in memory to another (`p.* = q.*`) moves its bytes as that of a struct does, whatever its tag ([11.4](#114-memory-access)). A tag is stored in its width: a tag no variant has that comes from a host is stored truncated to its low 8 or 16 bits, and where those are a variant's tag the place then holds that variant, with whatever bytes its fields held before ([What the host sees](#what-the-host-sees)).
+**Stores.** A variant written there (`p.* = Grey(k)`) is stored as the struct of its tag and its fields; any other value (a variable, a call, a load) is computed whole, then its tag is stored, then one `if` for each payload variant stores that variant's fields from its slots (flat for more than 64, or where they would nest too deep, [11.3](#113-control-flow-instructions)). The padding is left as it was. A copy from one place in memory to another (`p.* = q.*`) moves all the bytes of the enum, as it does those of any value, whatever its tag ([11.4](#114-memory-access)), and a range filled with a variant whose tag and fields are zeros is one `memory.fill` ([Filling and Copying](#filling-and-copying)): both write the padding too, so keep nothing there. A tag is stored in its width: a tag no variant has that comes from a host is stored truncated to its low 8 or 16 bits, and where those are a variant's tag the place then holds that variant, with whatever bytes its fields held before ([What the host sees](#what-the-host-sees)).
 
 A struct, tuple or fixed array that holds an enum is loaded and stored part by part, in field order, its enum parts as above. A literal laid out in memory lays a variant out as its tag, its fields and zeros for the padding; a part only known when it runs is stored each time it runs. A variant is no literal by itself: one enum in `data` is written with its type, `data spot: *Color = Red`, or, to be written to, as the one-element array `data spot = mut [Red]`.
 
@@ -3822,14 +3827,14 @@ test "the bytes of variants in data" {
   assert if let String(s) = doc[0] { s.len == 2 && (s[1] ?? 0) == 'i' } else { false }
 }
 
-test "a store leaves the padding; a struct that holds an enum is stored part by part" {
+test "a struct that holds an enum is stored part by part" {
   room[..] = 0xff
   let cells = room as *mut [4]Color
   cells[0..1] = Red
-  assert room[1] == 0xff && room[4] == 0xff && room[0] == 0
+  assert room[0] == 0 && room[5] == 0xff
   let px = room as *mut Pixel
   px.* = Pixel(Grey(9), 4)
-  assert room[0] == 5 && room[1] == 9 && room[2] == 0xff && room[5] == 4
+  assert room[0] == 5 && room[1] == 9 && room[5] == 4
   assert level(px) == 9
 }
 ```
@@ -5006,7 +5011,7 @@ A function is one wasm function, and every engine takes a wasm function of at mo
 - The parameters of a function are at most 1000 registers, and so are its results; so are those of an imported function and of a function type wherever it is written. It is said at the parameter or the result that goes over.
 - A nested function's parameters count, after its own, the registers of each variable it captures, and its results, after its own, the registers of each variable it writes ([Nested Functions](#nested-functions)). Going over is said at its name: `the parameters are 1001 registers with the variables 'g' captures, more than the 1000 a wasm function takes — pass a large value by pointer`, and `the results are 1001 registers with the variables 'h' writes, more than the 1000 a wasm function gives back — give a large value back through a pointer`. An instance of a generic given functions that capture counts the same way the variables it takes for them, after its own parameters and results ([8.6](#86-comptime-function-parameters)), and going over is said at the call that asks for the instance: `the parameters are 1001 registers with the variables the functions given capture, more than the 1000 a wasm function takes — pass a large value by pointer, in apply(k = ask.plus)`, and `the results are N registers with the variables the functions given write, more than the 1000 a wasm function gives back — give a large value back through a pointer, in <the instance>`.
 - The value an `if`, an `if let` or a `??` gives is at most 1000 registers: it is the results of a wasm block.
-- A function needs at most 50000 registers in all: those of its parameters and of its variables (what a `let`, a `for` or an `if let` binds), and those of each value its code computes. Each expression counts its registers, one at least, as often as its code is written out: a fill `[x; N]` writes `x` out N times and a deferred call is written at the end of its block and at each `return`, `break` and `continue` after it. A literal is its elements, of which the constant ones are data where the literal is laid out in memory; and a place read only in part, written, or copied as bytes to another place in memory ([11.4](#114-memory-access)), is not computed: `p.*` in `p.*[3]`, `p.*.len` and `p.* = v`, both sides of `p.* = q.*`, `rect` and `rect.origin` in `rect.origin.x`. Nor are the name of a function that is called, a type argument and the count of a fill. A value computes about as much code as it has registers, so this keeps the body within its limit as well. Going over is one error, at the value or variable that goes over, and none is said of a function with an error of its own. A test is a function of its own here, and so is each instance of a generic.
+- A function needs at most 50000 registers in all: those of its parameters and of its variables (what a `let`, a `for` or an `if let` binds), and those of each value its code computes. Each expression counts its registers, one at least, as often as its code is written out: a fill `[x; N]` writes `x` out N times and a deferred call is written at the end of its block and at each `return`, `break` and `continue` after it. What a `let` is given is computed into its variables, which are counted once: `let x: [49998]u8 = [0; 49998]` fits. A literal is its elements, of which the constant ones are data where the literal is laid out in memory; and a place read only in part, written, or copied as bytes to another place in memory ([11.4](#114-memory-access)), is not computed: `p.*` in `p.*[3]`, `p.*.len` and `p.* = v`, both sides of `p.* = q.*`, `rect` and `rect.origin` in `rect.origin.x`. Nor is a literal of one byte that is written to memory as one `memory.fill`: `p.* = [0; 60000]` fits, and `p.* = [1:u32; 60000]` does not. Nor are the name of a function that is called, a type argument and the count of a fill. A value computes about as much code as it has registers, so this keeps the body within its limit as well. Going over is one error, at the value or variable that goes over, and none is said of a function with an error of its own. A test is a function of its own here, and so is each instance of a generic.
 
 A literal laid out in memory is as many bytes as its type says, whatever it takes to write: `[1:u8; 4000000000]` is 4 GB. A module holds the bytes of each of its literals up to the last that is not zero, as one data segment, and a mutable cell in a literal (`mut 7`) is a segment of its own in each copy of a repeat, where zeros are none ([9.0](#90-data-layout)). A literal that is over a limit by itself is an error where it is written. All of a program's data together is counted where the program is built (`encantis compile`, `test`, `wasm`), not by `encantis check`: more than a limit is an error at the literal that goes over. What the error says is the least there can be, as equal bytes in two constant literals are there once. An array of pointers to cells is the cells and one segment more, the pointers. Below these limits the compiler can still run out: it writes the module as text, with a byte that is no printable character as three, in one string of at most 2147483647 characters, and wabt, which assembles it, has 2 GiB for the text and what it makes of it, which takes about 200 MB of such bytes. Both are errors that say so. Load larger data at run time.
 
@@ -5046,7 +5051,8 @@ func first(p: *[65536]u8) -> u8 => p.*[0]                                  // on
 
 ```ents
 func hold(p: *mut [60000]u8, q: *[60000]u8) { let v = q.*  p.* = v }
-func fill(p: *mut [60000]u8) { p.* = [0; 60000] }
+func clear(p: *mut [60000]u8) { p.* = [0; 60000] }                        // one memory.fill
+func fill(p: *mut [60000]u32) { p.* = [1; 60000] }
 func pick(c: bool, p: *[1001]u8, q: *[1001]u8) -> u8 => (if c { p.* } else { q.* })[0]
 func pass(x: [1000]u8, n: u32) -> u8 => x[0]
 func back() -> (a: [500]u128, b: bool) => ([0:u128; 500], false)          // a u128 is two registers
@@ -5056,7 +5062,7 @@ func back() -> (a: [500]u128, b: bool) => ([0:u128; 500], false)          // a u
 the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer
 the results are 1001 registers, more than the 1000 a wasm function gives back — give a large value back through a pointer
 function 'hold' needs more than 50000 registers, the most a wasm function has (here v: [60000]u8 is 60000)
-function 'fill' needs more than 50000 registers, the most a wasm function has (here u8, written out 60000 times, is 60000)
+function 'fill' needs more than 50000 registers, the most a wasm function has (here u32, written out 60000 times, is 60000)
 an if that gives [1001]u8 gives 1001 registers, more than the 1000 a wasm block gives back
 ```
 
@@ -10182,7 +10188,9 @@ for one that may be none, write let r: ?[]mut u8 = ...
 
 <!-- spec:end -->
 
-An empty range at the end of something that ends at the last byte of memory would start at 2³², which no `u32` holds: its address is `0xFFFFFFFF` instead, so each range of a slice or a `*[N]T` starts where its elements are and lies inside the 4 GiB. A many-pointer has no end, and a range of it starts where its start computes, wrapping, as the pointer arithmetic `p + a` does. So with `a` and `n` of 32 bits, `w[a..a + n]` is `(w + a)[..n]`: the same slice, and in a release build the same code ([4.6](#46-pointer-operations)); a debug build may hold `w + a` in a local for one and not the other. With narrower ones, `a, n: u8`, they differ: `a + n` wraps at 256 first, and the end can then be before the start. A checked range, a `?[]T`, that would start at address 0, an empty range of the empty slice `(0, 0)`, starts at address 8 instead, the end of the null page ([9.0](#90-data-layout)), which lies in memory: a range that fits is never none, `(s[..n] ?? "x").len` is 0 for an empty `s` and `n` 0, and a copy or fill of it, of no bytes, is valid. So `r ?? d`, with `r` a range tested where it is read, is one test, the one `if let` makes, and then `r` or `d`. Where a range is only walked by a `for`, nothing reads where an empty one starts, and it starts where its elements would, with neither address chosen; a fill or copy is at the range's own address, so an empty one at `0xFFFFFFFF` traps, as `memory.fill` and `memory.copy` do past the end of memory. Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`), and so is a literal laid out in memory whose elements have none, whose type is inferred (`data a = [(), ()]`, `&[(), ()]`), where an array held by value is not (`let v = [(), ()]`).
+An empty range at the end of something that ends at the last byte of memory would start at 2³², which no `u32` holds: its address is `0xFFFFFFFF` instead, so each range of a slice or a `*[N]T` starts where its elements are and lies inside the 4 GiB. A many-pointer has no end, and a range of it starts where its start computes, wrapping, as the pointer arithmetic `p + a` does. So with `a` and `n` of 32 bits, `w[a..a + n]` is `(w + a)[..n]`: the same slice, and in a release build the same code ([4.6](#46-pointer-operations)); a debug build may hold `w + a` in a local for one and not the other. With narrower ones, `a, n: u8`, they differ: `a + n` wraps at 256 first, and the end can then be before the start. A checked range, a `?[]T`, that would start at address 0, an empty range of the empty slice `(0, 0)`, starts at address 8 instead, the end of the null page ([9.0](#90-data-layout)), which lies in memory: a range that fits is never none, `(s[..n] ?? "x").len` is 0 for an empty `s` and `n` 0, and a copy or fill of it, of no bytes, is valid. A range tested where it is read, by `if let`, `??` or a comparison with `none`, is there where it fits: that is one test, and its address is not asked. (A slice with elements is never at address 0, as no plain pointer is. One that a program states there, or past the end of the 4 GiB, is ranged as any other, but a range of it that starts at 0 is none once it is held in a `?[]T`.)
+
+Where nothing can see where an empty range starts, it starts where its elements would, with neither address chosen: in a `for` over the range, or over `r ?? d`; in its `.len`; and in a variable that a `let` or an `if let` gives it, where the code that sees the variable only loops over it, reads its `.len` (assigning it is another matter) or indexes it. A loop over a range goes from its start to its end, and makes no slice ([Elements](#elements)). So a loop over a range costs what the same loop over the bounds does, written by hand. A fill or copy is at the range's own address, so an empty one at `0xFFFFFFFF` traps, as `memory.fill` and `memory.copy` do past the end of memory. Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`), and so is a literal laid out in memory whose elements have none, whose type is inferred (`data a = [(), ()]`, `&[(), ()]`), where an array held by value is not (`let v = [(), ()]`).
 
 <!-- spec:begin compile -->
 
@@ -10229,7 +10237,7 @@ Assigning to a range fills it or copies into it: `buffer[..] = 0` gives every el
 
 What is assigned says which. A value that can be assigned to one element is a fill, whatever the element is, and even where it is an array of elements as well (a `Node` of `type Node = *[2]Node`): a number, a struct (`points[0..n] = origin`), a slice (`names[0..3] = "?"` makes each of three `[]u8` the same one-byte string), a pointer, and in an array of arrays a row, copied into each row of the range. A number fills no pointers: where the elements are plain pointers, a number is refused as their fill, as it is in an assignment of one ([An address from a number](#25-pointer-types)). On an array of arrays it is the rows' elements that were meant, so `board[..] = 0` on a `*mut [2][3]i32` is `a fill of board's rows takes a row, [3]i32, not a number: to fill each row, write for i in board.len { board[i][..] = 0 }`; on another array of pointers it is `a fill of pointers takes a pointer, not a number: for an address, write 0 as *[4]u8`, and the cast is the way to write one. An optional pointer takes `0` as its none. Anything else is the elements to copy: a slice or a pointer to an array of the element type, or of a type whose values pass for it with their bytes as they are (a `[]T` copied into a range of `?[]T`s, a `*mut T` into `*T`s, a `u8#4` into `u8`s: still one `memory.copy`; a `u8` into `u32`s widens each, and is refused; each part has to lie where it does in the other, of the same type, so a `(u32#256, u8)` is not copied into `(u8, u32#256)`s, though each passes for the other and both are five bytes), an array literal (`buf[0..2] = [1, 2]`, laid out as the range's elements are), an array that is part of a value in memory (`buf[..] = p.items`), copied from where it lies, or an array held in registers, which is stored element by element. An array of arrays copies its rows' elements: `board[..] = grid` with both `*[2][3]i32` copies six. A value that is neither is refused as the one it was meant as: a value of the element type as written as a fill (`fill value: cannot assign int(0) to Pt: a fill takes a Pt, such as (0, 0)`: a struct's zero is the literal of its zeros, which is one `memory.fill` all the same), anything else as a copy (`cannot copy []u8 into a range of []i32`).
 
-A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, and so does any fill of elements that hold an enum or an `extern` struct with padding, whose padding is never written ([Memory Representation](#memory-representation), [C Layout](#c-layout-extern)). A copy is one `memory.copy`, or the stores of an array held in registers.
+A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, where an element's parts are stored one by one. A copy is one `memory.copy`, or the stores of an array held in registers. Either can write the padding of an element ([11.4](#114-memory-access)).
 
 The bounds of a range that is assigned to, or copied from, can be known only at run time. Where they are not proven as for a range that is read (constant, ranged or compared bounds, the whole of a slice `s[..]`, any range of a many-pointer), the range is not an optional: it is checked when the assignment runs, `start <= end <= len`, and a range that does not fit traps (`unreachable`) before anything is written. A copy's two lengths must be equal: where both are known when the program is compiled, a difference is an error (`cannot copy 3 elements into a range of 4`); otherwise they are compared when it runs, and a difference traps, before anything is written. Two lengths that are the same sum are not compared. The length of a range is its end minus its start, and an expression made of `+`, `-`, a product with a constant and the casts between 32-bit integers is a sum of values, each with a constant factor, and a constant. So `d[at..at + s.len] = s` is one length, `s.len`, and `t[at..n - 1] = b[at + 1..n]` is `n - at - 1` on both sides. Sums are the same however they are written, and whatever they wrap to. Arithmetic on narrower numbers, which wraps at their own width, makes no sum. A value is a variable or a part of one, the `len` of a slice, or a field or an element in memory, and it is one value up to the first thing that could write it: for a variable its assignment, as for a narrowing ([Ranged Integers](#ranged-integers)), and for what lies in memory any write to memory and any call. A global is one value only within a statement, where nothing in the statement assigns or calls: to use it longer, copy it to a local first, as for a narrowing. A variable a `let` or an assignment gives a sum is that sum, as long as neither is written: after `let end = at + s.len`, `d[at..end] = s` compares nothing. This proves lengths equal, and never that a range fits: `at + n` can wrap to less than `at`.
 
@@ -10911,7 +10919,7 @@ cannot assign to 'i': a loop variable is read-only: copy it into a let to change
 - a pointer to a fixed array, `*[N]T` or `*mut [N]T`: a `data` block, a string literal, or a fixed array that lies in memory, such as the field `p.cells` of the struct a pointer `p` points to;
 - a pointer to an array of arrays, `*[N][M]T`, whose elements are its rows, each a `[M]T` value loaded whole ([Nesting](#nesting)); to walk the elements of each row, take each row's address, `for &row in m { for x in row { ... } }` ([Element Addresses](#element-addresses)). An array of pointers to rows, `*[N]*[M]T` or `*[N]*[!]T`, is a pointer to a fixed array too, each element a row pointer.
 
-The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). With an index, `for i, x`, the index is what counts the passes, as in `for i in N` or `for i in xs.len`, and each element is read at the first one's address plus `i` times its size, the same address the pointer would be at: the loop is the index loop written by hand, and keeps no pointer. A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. A loop whose element is `_` loads nothing, so it runs its passes without that trap. (In a memory of 65536 pages, which every 32-bit address is in, the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register. The variable is a copy, and read-only: to change it, copy it into a `let`.
+The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). With an index, `for i, x`, the index is what counts the passes, as in `for i in N` or `for i in xs.len`, and each element is read at the first one's address plus `i` times its size, the same address the pointer would be at: the loop is the index loop written by hand, and keeps no pointer. A loop over a range `s[a..b]` whose start isn't 0 is the loop over its bounds: what counts the passes goes from `a` to `b`, each element is read from `s` at it, and the index `i` is how far it is from `a`, so `a + i` is the count itself. So is one over `s[a..b] ?? []`, which has no pass where the range doesn't fit, with one test of `a < b && b <= s.len` before it; one over `s[1..] ?? s`, as an `s` that has no second part has no elements; and one over a variable that a `let` or an `if let` gives such a range, where only loops read the variable. A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0:u32 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. A loop whose element is `_` loads nothing, so it runs its passes without that trap. (In a memory of 65536 pages, the whole 4 GiB, every 32-bit address is in it: the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps. So does the walk of a `*[!]T` with no terminator.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register. The variable is a copy, and read-only: to change it, copy it into a `let`.
 
 <!-- spec:begin compile -->
 
@@ -10979,6 +10987,27 @@ func dot(xs: *[3]u32) -> u32 {
   return t
 }
 
+// The index in xs of the first x from a place on: a loop over a range of xs,
+// with one test, from < xs.len, before it.
+func index_from(xs: []i32, x: i32, from: u32) -> i32 {
+  if let rest = xs[from..] {
+    for i, y in rest {
+      return (from + i) as i32 when y == x
+    }
+  }
+  return -1
+}
+
+// No pass where lo..hi doesn't fit; the bounds are read once, before the loop.
+func span_sum(xs: []i32, lo: u32, hi: u32) -> i32 {
+  let t = 0
+  for i, x in xs[lo..hi] ?? [] {
+    lo = 0
+    t += x * 10 + i as i32
+  }
+  return t
+}
+
 data nothing: *[0]u32 = []
 
 func empty() -> u32 {
@@ -10997,6 +11026,10 @@ test "element loops" {
   assert find("hello", 'z') == 5
   assert rises(&[1, 3, 2, 5]) == 2
   assert rises(&[]) == 0
+  assert index_from(&[7, 8, 7], 7, 1) == 2 && index_from(&[7, 8, 7], 8, 2) == -1
+  assert index_from(&[7], 7, 1) == -1 && index_from(&[7], 7, 2) == -1
+  assert span_sum(&[1, 2, 3, 4], 1, 3) == 51
+  assert span_sum(&[1, 2], 1, 1) == 0 && span_sum(&[1, 2], 1, 3) == 0
   assert grid_sum() == 21
   assert name_len() == 12
 }
@@ -14190,6 +14223,7 @@ The two forms of [8.2](#82-calling-a-generic-function) hold, with value paramete
 | `*Ring(n, T)` | a pointer to a struct of `Ring`'s shape | `n` from the field `items: *mut [n]T` |
 | `(*[n]u8, u32)` | a tuple `(buf, 1)` | `n` from its typed part |
 | `comptime f: (*[n]u8) -> u32` | a function `g(p: *[8]u8) -> u32` | `n = 8`: a function argument decides as any argument does ([8.6](#86-comptime-function-parameters)) |
+| `*[n]u8` | `&["ab"; 2]`, `&["ab", "cd"]` | `n = 4`: a string among bytes is its bytes |
 | `*[n]T` | a slice `[]u32`, a `[*]u32`, a `*[!]u32` | nothing: there is no length in the type, or not one of that shape |
 | `*[n]T` | a `[4]u32` held in registers | nothing: it has no address ([2.4](#24-fixed-arrays-value-type)), so it matches no pointer, as for `T`; written out, `sum(4, v)` is `argument 2: cannot assign [4]u32 to *[4]u32` |
 | `*[n * 2]u8` | `*[8]u8` | nothing: only a length that is the name alone decides (`[n * 2] does not decide n`, or, for a length in a generic type's body, `'Grid(n, T)' has no length that is n alone`) |
@@ -15105,7 +15139,7 @@ type Fdstat = extern (filetype: u8, flags: u16, rights_base: u64, rights_inherit
 
 `extern` is written only before the parentheses of a `type` declaration's body, which it is all of ([2.11](#211-type-names)); a generic type's body and a struct written in place are packed. `extern (u32)` is a struct of one field, not a `u32`. A field of an extern struct has a C layout of its own: a number up to 64 bits or a `bool`, a pointer that is one address (`*T`, `?*T`, `[*]T`, `*[N]T`, `*[!]T`; a `?*T` is C's pointer that may be `NULL`), a slice (an address and a `u32` length, C's `(T *ptr, size_t len)`), also an optional one (`?[]T`, the same two words, the address 0 for none), another extern struct, or a fixed array of these. Anything else is an error where the field is written: `field shape: Shape has no C layout: an extern struct holds numbers up to 64 bits, bools, pointers, slices, extern structs and fixed arrays of them` for an enum, and the same for a packed struct, or a `u128` and wider.
 
-In registers an extern struct is a struct like any other: its fields, and nothing for its padding. A value converts between it and a packed struct of the same fields, as any struct value does ([Structural Coercion](#structural-coercion)), and a literal of the fields makes one where one is wanted. In memory they are laid out apart, so they are two types: a `*Fdstat` is no pointer to the packed struct of its fields (`cannot assign *Fdstat to *(filetype: u8, ...)`). Its padding is zero in `data` and in a literal cell, and a store writes its fields and never its padding. `sizeof` counts the padding.
+In registers an extern struct is a struct like any other: its fields, and nothing for its padding. A value converts between it and a packed struct of the same fields, as any struct value does ([Structural Coercion](#structural-coercion)), and a literal of the fields makes one where one is wanted. In memory they are laid out apart, so they are two types: a `*Fdstat` is no pointer to the packed struct of its fields (`cannot assign *Fdstat to *(filetype: u8, ...)`). Its padding is zero in `data` and in a literal cell. Writing the struct may write its padding, as in C: a copy from memory to memory moves it along ([11.4](#114-memory-access)), so nothing should be kept there. Writing a field writes the field only. `sizeof` counts the padding.
 
 <!-- spec:begin compile -->
 
@@ -15321,7 +15355,7 @@ These trap:
 | integer `/` and `%` by zero | `a / b` or `a % b` with `b` zero: signed or unsigned, any width |
 | signed `/` that overflows | the most negative value divided by -1, `-2147483648 / -1` (its `%` is 0, no trap) |
 | a float cast to an integer that cannot hold it | `x to i32` with `x` NaN, infinite or out of the range of the 32- or 64-bit integer it is truncated to: `(1.0e30:f64) to i32`, `(-1.0:f32) to u8` (a narrower type is truncated to 32 bits first, then masked, so `(300.0:f32) to u8` is 44) |
-| a load or a store past the end of memory | a many-pointer indexed far past its data, a pointer cast from a number, a `*[!]T` length scan that finds no terminator before the end, an element loop over a slice or `*[N]T` that reaches past the end, at the first element past it (one whose element is `_` loads none) ([Elements](#elements)) |
+| a load or a store past the end of memory | a many-pointer indexed far past its data, a pointer cast from a number, a `*[!]T` length scan or element loop that finds no terminator before the end, an element loop over a slice or `*[N]T` that reaches past the end, at the first element past it (one whose element is `_` loads none) ([Elements](#elements)). In a memory of the whole 4 GiB (65536 pages) these scans and loops go on from the last address to 0 instead |
 | a range fill or a range copy that does not fit | a range assigned to or copied from whose bounds are not `start <= end <= len`, or a copy whose two lengths differ, checked before anything is written; through a many-pointer, past the end of memory ([Filling and Copying](#filling-and-copying)) |
 | an `if let` chain with no `else` that names every variant of an enum of more than two, whose value has a tag no variant has (an enum of two tests its tag as a bool: any tag but 0 is its second variant) | [Variant Patterns](#variant-patterns) |
 | a plain pointer from the host that is 0, or a pointer or slice from the host that points past the end of memory | where it comes in, an exported function's parameter or an imported function's result: a `*T`, `*[N]T`, `*[!]T` or `[*]T` that is 0, a `*T` or `*[N]T` whose value or values, a `[]T` whose elements (more than 4 GiB − 1 bytes of them too); a `?*T` or `?[]T` is checked so where it is not none ([What the host sees](#what-the-host-sees)) |
@@ -15763,13 +15797,14 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 | `for x in s { ... }`, `s` a slice | `s` (its address and length) `(local.set $left) (local.set $p) (if $break (local.get $left) (then (loop $__next X (block $continue ...) (local.set $p (i32.add (local.get $p) (i32.const W))) (br_if $__next (local.tee $left (i32.sub (local.get $left) (i32.const 1)))))))`, where `W` is the element's size and `X` loads the element at `$p` into `x` ([11.4](#114-memory-access)) |
 | `for x in p { ... }`, `p` a `*[N]T` | `(local.set $p p) (local.set $end (i32.add (local.get $p) (i32.const N*W))) (block $break (loop $__next X (block $continue ...) (br_if $__next (i32.ne (local.tee $p (i32.add (local.get $p) (i32.const W))) (local.get $end)))))`; for `N` = 0, `(drop p)` and no loop |
 | `for i, x in ...` | `(local.set $i (i32.const 0))`, which comes before the slice or pointer is evaluated, and then the count loop `for i in n` over the length `n` (`N`, or the slice's length), whose pass sets `x` from the element at `(i32.add P (i32.mul (local.get $i) (i32.const W)))`, `P` the address: the slice's or pointer's parts are read where they are when each is a constant or a variable the body doesn't change, and else set to `$p` and `$left` first. A `*[0]T` is `(drop p)` after `$i` is set, and a `*[!]T` and an array whose elements have no bytes are walked as without `i`, with `(local.set $i (i32.add (local.get $i) (i32.const 1)))` after each pass |
+| `for x in s[a..b] { ... }`, `a` not 0 | `(if $break (i32.ne a b) (then (local.set $p a) (loop $__next X (block $continue ...) (br_if $__next (i32.ne (local.tee $p (i32.add (local.get $p) (i32.const 1))) b)))))`, where `X` loads the element at `(i32.add S (i32.mul (local.get $p) (i32.const W)))`, `S` the address of `s`; with an index, `(local.set $i (i32.sub (local.get $p) a))` comes first in each pass. Over `s[a..b] ?? []` the guard is `(i32.and (i32.lt_u a b) (i32.le_u b len))`, and where `b` is the length `(i32.lt_u a len)`. A bound the body changes is held in a local of its own. A range `w[a..a + n]` is walked as any slice, by its count `n` |
 | `break`, `break when c` | `br` and `br_if` to the end of the innermost loop or `do`: `$break`, `$do` |
 | `break name`, `break name when c` | `br $name`, `br_if $name c` for a `do`; `$name.break` for a `loop` |
 | `continue`, `continue when c` | `br` and `br_if` to the loop's head, or in a `for` to its step |
 | `continue name`, `continue name when c` | `br $name`, `br_if $name c` |
 | `return`, `return x when c` | `return`, `(if c (then x (return)))` |
 | `a && b`, `a \|\| b` | `(if (result i32) a (then b) (else (i32.const 0)))`, `(if (result i32) a (then (i32.const 1)) (else b))` |
-| `if let`, `??` | an `if` on the check: the index against the length, the pointer against 0 |
+| `if let`, `??` | an `if` on the check: the index against the length, the range against its bounds, the pointer against 0 |
 | `defer e` | `e` written out at each exit from its block, after any return value is computed ([Defer](#defer)) |
 | `assert c` | `(if (i32.eqz c) (then (unreachable)))` |
 
@@ -15802,9 +15837,9 @@ A constant offset is the instruction's `offset=` immediate: `p.y` of a `*Point` 
 
 All of the value is read before any of it is written, so the places may overlap. The target's address is evaluated first, then the source's. A `memory.copy`, or one store, that doesn't fit in memory traps before it writes anything; of several stores, those before the one that traps have written.
 
-The bytes have to be the same value at both places: the same parts at the same offsets, and no padding. So an `extern` struct with padding, an enum with padding, a value that meets a struct type with its fields in another order, and one converted on its way (`p[..] = q.* : [2]u32#256` with `q` a `*[2]u8`) are loaded and stored part by part. So is a value held in registers: a parameter, a `let`, a call's result.
+Where the two places have the same layout, the same parts at the same offsets, the bytes move, whatever they are: `p.* = q.*`, `p[..] = q.*` and `p[..] = q[..]` do the same. So the padding of an `extern` struct, and that of an enum, whose parts are its tag and the fields of each variant, is moved along with the value. **Padding holds nothing:** it is no part of a value, whatever writes the value may write it, and nothing should be kept there. A value that meets a struct type with its fields in another order, and one converted on its way (`p[..] = q.* : [2]u32#256` with `q` a `*[2]u8`), are loaded and stored part by part. So is a value held in registers: a parameter, a `let`, a call's result.
 
-**Literals of one byte.** A literal of several parts that are constants and whose bytes are all the same (`p.v = (0.0, 0.0, 0.0)`, `p.* = [0; 100]`, `p.* = [7:u8; 20]`) is written by the same rule: up to five parts in stores as wide as the size allows, six or more as one `memory.fill`, or one store where they are 8 bytes of zeros or ones. Any other literal is a store for each part.
+**Literals of one byte.** A literal of several parts that are constants and whose bytes are all the same (`p.v = (0.0, 0.0, 0.0)`, `p.* = [0; 100]`, `p.* = [7:u8; 20]`) is written by the same rule: up to five parts in stores as wide as the size allows, six or more as one `memory.fill`, or one store where they are 8 bytes of zeros or ones. Padding in it is written with it. Any other literal is a store for each part, which leaves the padding as it was.
 
 <!-- spec:begin compile -->
 
@@ -15858,10 +15893,10 @@ test "a copy gives the target what the source held" {
   assert next[0] == 1 && next[5] == 6
 }
 
-test "padding is no part of a value" {
+test "a copy moves the padding too" {
   let bytes = ports as [*]mut u8
-  bytes[9] = 7                                  // between a and b of the second
-  ports[1] = ports[0]
+  bytes[1] = 7                                  // between a and b of the first
+  ports[1] = ports[0]                           // one i64
   assert ports[1].a == 1 && ports[1].b == 2
   assert bytes[9] == 7
 }

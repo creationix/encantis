@@ -86,9 +86,8 @@ export function rangeCount<W>(w: Words<W>, start: W, end: W): W {
 
 // What a range items[start..end] is, from the address and length of its
 // object (no length for a many-pointer), its bounds and its count.
-// `bulk`: it is only walked, so no address of an empty one is seen.
-export function rangeOf<W>(w: Words<W>, parts: { ptr: W; len: W | null; start: W; end: W; count: W; stride: number; bulk?: boolean }) {
-  const { ptr, len, start, end, count, stride, bulk } = parts
+export function rangeOf<W>(w: Words<W>, parts: { ptr: W; len: W | null; start: W; end: W; count: W; stride: number }) {
+  const { ptr, len, start, end, count, stride } = parts
   const a = w.known(start)
   const zero = w.num(0n)
   // A constant offset wraps as the i32.mul would: in 32 bits, every bit kept
@@ -99,9 +98,8 @@ export function rangeOf<W>(w: Words<W>, parts: { ptr: W; len: W | null; start: W
   // memory would start at 2^32: it starts at 0xFFFFFFFF instead (9.4),
   // which only that range can compute as 0 with a start that isn't. A range
   // of a many-pointer, which has no length, starts where it computes, as
-  // (w + a)[..n] does; and where the range is only walked (`bulk`), no
-  // address of an empty one is seen, and none is chosen.
-  const first = a === 0n || len === null || bulk ? at
+  // (w + a)[..n] does.
+  const first = a === 0n || len === null ? at
     : w.select(w.last, at, w.and(w.eqz(at), a !== null ? empty : w.and(empty, w.ne(start, zero))))
   // start <= end <= length, with no test of what holds for any value: a
   // start of 0, an end that is the length

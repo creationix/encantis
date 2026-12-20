@@ -747,13 +747,11 @@ func middle(s: []u8, a: u32, b: u32) -> []u8 => s[a..b] ?? s
   (i32.sub (i32.const 8) (local.get $a)))
 (func $middle (param $s_ptr i32) (param $s_len i32) (param $a i32) (param $b i32) (result i32 i32)
   (if (result i32 i32)
-      (select (i32.or (i32.add (local.get $s_ptr) (local.get $a)) (i32.eqz (i32.sub (local.get $b) (local.get $a))))
-              (i32.const 0)
-              (i32.and (i32.le_u (local.get $a) (local.get $b)) (i32.le_u (local.get $b) (local.get $s_len))))
+      (i32.and (i32.le_u (local.get $a) (local.get $b)) (i32.le_u (local.get $b) (local.get $s_len)))
     (then
       (select (select (i32.const -1) (i32.const 8) (local.get $a))
               (i32.add (local.get $s_ptr) (local.get $a))
-              (i32.eqz (i32.add (local.get $s_ptr) (local.get $a))))
+              (i32.eqz (i32.or (i32.add (local.get $s_ptr) (local.get $a)) (i32.sub (local.get $b) (local.get $a)))))
       (i32.sub (local.get $b) (local.get $a)))
     (else (local.get $s_ptr) (local.get $s_len))))
 ```
@@ -772,7 +770,7 @@ func first(p: *[4]u32, n: u32#5) -> []u32 => p[..n]
   (local.get $p) (local.get $n))
 ```
 
-In `tail` and `middle`, the `select`s are about address 0, which is none: an empty range that ends exactly at the top of memory would start at address 0 after wrapping, so it gets -1 instead, and a range of a slice that is present but empty at 0 gets 8. Most of the time neither fires, and a release build folds what it can. In `middle` the `??` is the range's own test, the one `if let` makes (it fits, and it isn't a range of elements at address 0), with nothing held in locals. A range of a many-pointer needs neither `select`: `w[a..a + n]` starts where `w + a` is, as `(w + a)[..n]` does, and a range that is only walked by a `for` needs none either, as nothing reads the address of an empty one.
+In `tail` and `middle`, the `select`s are about address 0, which is none: an empty range that ends exactly at the top of memory would start at address 0 after wrapping, so it gets -1 instead, and a range of a slice that is present but empty at 0 gets 8. Most of the time neither fires, and a release build folds what it can. In `middle` the `??` is the range's own test, the one `if let` makes (it fits), with nothing held in locals. A range of a many-pointer needs neither `select`: `w[a..a + n]` starts where `w + a` is, as `(w + a)[..n]` does, and nor does a range that nothing sees the address of: one that a `for` walks, or in a variable that's only looped over, measured or indexed.
 
 ### Copying and filling
 
