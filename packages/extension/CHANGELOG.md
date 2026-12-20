@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A loop over a range is the loop over its bounds, so it's no bigger than one written by hand (#584). `for i, u in units[lo..hi] ?? []` is 189 bytes, where it was 241; a loop over `rest` in `if let rest = xs[from..]` 154, from 217; `for c in track[from..end]` of a many-pointer 126, from 136; and `for i, x in xs[1..] ?? xs` 165, from 210. `if let`, `??` and `== none` test only whether a range fits, and the address of an empty range is worked out only where something can see it. A slice that isn't in memory, stated at address 0 or past 4 GiB, has ranges like any other there, where one that started at address 0 was none.
 - **Breaking:** a comparison of two variables proves the range between them: after `assert from <= end && end <= row.len`, `row[from..end]` is a `[]T` with no check, up to the first assignment of either, and so is `s[from..end]` of a slice after `assert from <= end && end <= s.len`. It was a `?[]T`, so `let r = row[from..end]` can no longer be assigned a range that may be none, or `none`, later: write the type, `let r: ?[]mut u8 = row[from..end]`, as the error says. The same goes for a part of a tuple, `let t = (row[from..end], 1:u32)` and then `t.0 = …`, and for the result of a generic, `let g = pick(row[from..end])`. Where a bound was assigned after its comparison, the error for the range says which, and on what line (#657).
 - The two lengths of a copy are not compared where they are one sum of the same values, however it is written: `t[at..n - 1] = b[at + 1..n]`, `s.pool[s.used..s.used + key.len] = key`, `d[..s.ids.len] = s.ids`, and `d[at..end] = s` after `let end = at + s.len` (#642).
 - **Breaking:** a fill or copy no longer tests that the bytes of a slice fit in 32 bits: a slice is a view of memory that is there. Whoever states a length vouches for it: a many-pointer range, a pair `(p, n)`, `s.len = n`, or a slice in memory that a cast or the host made (one the host passes or returns is checked where it comes in, as before). One too large trapped with nothing written. Now a copy, or a fill that is one `memory.fill`, moves its bytes modulo 2^32, and a fill with another value writes elements up to the end of memory, then traps. A count that is no slice's length, `p[..n]` of a many-pointer, is tested as before (#642).
@@ -93,6 +94,7 @@
 - The `data` suggested for a writable cell has its type written wherever the literal alone would have another, as in `data name: *mut u32 = mut 1:u16` (#433).
 - A module `wabt` has no memory to assemble is an error that says so (#688).
 - Fixed: a module checked and compiled twice from one parse could differ the second time, a string copied into data being read from address 0. What is parsed is no longer written to: `TypeCheckResult.writable` has the literals that are writable data with no `mut` written (#691).
+- A large value in registers is compiled in time linear in its size: `x = [1; 16000]` of a `[16000]u8` took over a minute, and a struct of thousands of fields, written by name or used field by field, many seconds (#702).
 
 ## 0.8.1
 
