@@ -4588,6 +4588,72 @@ describe('an address of an element that is tested where it is read (#706)', () =
       }
     `)).toEqual({ ran: ['order'], failed: [] })
   })
+
+  // Each object with each index in each form, in a debug build: the object is
+  // evaluated once, then the index, whatever the test says, then the default
+  // or the body, each a digit of the log.
+  test('the object and the index are evaluated once, in order, in range or not', async () => {
+    const objects: [object: string, calls: string, values: number[], moves?: string][] = [
+      ['arr()', '1', [1, 2, 3, 4]],
+      ['q', '', [1, 2, 3, 4], 'q = b'],
+      ['ga', '', [1, 2, 3, 4], 'ga = b'],
+      ['st.ap', '', [1, 2, 3, 4], 'st.ap = b'],
+      ['str().ap', '1', [1, 2, 3, 4], 'st.ap = b'],
+      ['str().row', '1', [5, 6, 7, 8]],
+      ['sl()', '1', [1, 2, 3, 4]],
+      ['gs', '', [1, 2, 3, 4], 'gs = b'],
+      ['str().s', '1', [1, 2, 3, 4], 'st.s = b'],
+      ['sl()[..]', '1', [1, 2, 3, 4]],
+    ]
+    const forms: [form: (x: string) => string, inside: string, outside: string][] = [
+      [(x) => `let v = ${x} ?? other().*\n return (log, v)`, '', '3'],
+      [(x) => `let p = (&${x}) ?? other()\n return (log, p.*)`, '', '3'],
+      [(x) => `if let v = ${x} { note(4)  return (log, v) }\n return (log, 99)`, '4', ''],
+      [(x) => `if let p = &${x} { note(4)  return (log, p.*) }\n return (log, 99)`, '4', ''],
+      [(x) => `return (log * 0 + (if (&${x}) != none { log * 10 + 4 } else { log }), 99)`, '4', ''],
+      [(x) => `let p = &${x}\n if p == none { return (log, 99) }\n note(4)  return (log, 99)`, '4', ''],
+    ]
+    const cases: { text: string; log: (n: number) => number; value: (n: number) => number }[] = []
+    for (const [object, calls, values, moves] of objects) {
+      for (const [index, indexed] of [['n', ''], ['idx(n)', '2'], ...(moves ? [[`if idx(1) == 1 { ${moves}  n } else { n }`, '2']] : [])]) {
+        for (const [f, [form, inside, outside]] of forms.entries()) {
+          cases.push({
+            text: `export func run${cases.length}(n: u32) -> (u32, u8) {\n st.ap = a  st.s = a  ga = a  gs = a  log = 0\n let q: *mut [4]u8 = a\n ${form(`${object}[${index}]`)}\n}`,
+            log: (n) => Number(`0${calls}${indexed}${n < 4 ? inside : outside}`),
+            value: (n) => (n < 4 && f < 4 ? values[n] : 99),
+          })
+        }
+      }
+    }
+    const x = await run(`
+      export memory 1
+      type S = (row: [4]u8, ap: *mut [4]u8, s: []mut u8)
+      data a = mut [1:u8, 2, 3, 4]
+      data b = mut [11:u8, 12, 13, 14]
+      data none99 = mut [99:u8]
+      data st: *mut S = mut ([5, 6, 7, 8], a, a)
+      global log: u32 = 0
+      global ga: *mut [4]u8 = a
+      global gs: []mut u8 = a
+      func note(k: u32) { log = log * 10 + k }
+      func arr() -> *mut [4]u8 { note(1)  return a }
+      func sl() -> []mut u8 { note(1)  return a }
+      func str() -> *mut S { note(1)  return st }
+      func idx(n: u32) -> u32 { note(2)  return n }
+      func other() -> *mut u8 { note(3)  return &none99[0] }
+      ${cases.map((c) => c.text).join('\n')}
+    `)
+    const at = (n: number, i: number) => `${n}: ${cases[i].text.split('\n').slice(3).join(' ')}`
+    const got: unknown[] = []
+    const wanted: unknown[] = []
+    for (const [i, c] of cases.entries()) {
+      for (const n of [0, 3, 4, 70000]) {
+        got.push([at(n, i), ...x[`run${i}`](n)])
+        wanted.push([at(n, i), c.log(n), c.value(n)])
+      }
+    }
+    expect(got).toEqual(wanted)
+  })
 })
 
 describe('arguments by place and by name', () => {

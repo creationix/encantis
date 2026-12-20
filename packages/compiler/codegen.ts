@@ -3181,46 +3181,19 @@ function indexToWat(expr: AST.IndexExpr, ctx: CodegenContext): string {
 
 // xs[i] with an index not known to be in range, on a slice or a *[N]T of
 // pointers or slices: the element, an optional, is none (0) when i is out of
-// range. The container and the index are evaluated once, in that order; parts
-// that are locals or constants are used as they are.
+// range.
 function checkedIndexToWat(expr: AST.IndexExpr, type: ResolvedType, ctx: CodegenContext): string {
-  const objType = lookupExprType(expr.object, ctx)
-  const u = objType && unwrap(objType)
-  const setup: string[] = []
-  const keep = (wat: string): string => {
-    if (isSimple(wat)) return wat
-    const local = scratchLocal(ctx, 'i32')
-    setup.push(`(local.set ${local} ${wat})`)
-    return `(local.get ${local})`
-  }
-  const obj = exprToWat(expr.object, ctx)
-  let base: string
-  let len: string
-  if (u?.kind === 'slice') {
-    const parts = trySplitMultiValue(obj, 2)
-    if (parts) {
-      base = keep(parts[0])
-      len = keep(parts[1])
-    } else {
-      const [ptr, length] = [scratchLocal(ctx, 'i32'), scratchLocal(ctx, 'i32')]
-      setup.push(obj, `(local.set ${length})`, `(local.set ${ptr})`)
-      base = `(local.get ${ptr})`
-      len = `(local.get ${length})`
-    }
-  } else if (u?.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && typeof (unwrap(u.pointee) as RT.ArrayRT).sizes?.[0] === 'number') {
-    base = keep(obj)
-    len = `(i32.const ${(unwrap(u.pointee) as RT.ArrayRT).sizes?.[0]})`
-  } else {
-    throw new Error(`Cannot check this index at offset ${expr.span.start}`)
-  }
-  const index = keep(exprToWat(expr.index, ctx))
+  const at = checkedIndex(expr.object, expr.index, () => scratchLocal(ctx, 'i32'), ctx)
+  const u = unwrap(lookupExprType(expr.object, ctx) ?? type)
+  if (!at) throw new Error(`Cannot check this index at offset ${expr.span.start}`)
+  const { setup, fits } = at
   const results = typeToWasm(type).join(' ')
-  const offset = indexedAddress(expr.object, base, index, ctx)
+  const offset = indexedAddress(expr.object, at.ptr, at.idx, ctx)
   // The element as it lies there, made the optional the index reads
   const pointee = u.kind === 'pointer' ? unwrap(u.pointee) : null
   const element = u.kind === 'slice' ? u.element : pointee?.kind === 'array' ? pointee.element : type
   const loaded = emitConversion(loadFromMemory(element, offset, ctx), element, type, ctx)
-  const value = `(if (result ${results}) (i32.lt_u ${index} ${len}) (then ${loaded}) (else ${noneOf(type)}))`
+  const value = `(if (result ${results}) ${fits} (then ${loaded}) (else ${noneOf(type)}))`
   return setup.length === 0 ? value : `(block (result ${results})\n${setup.join('\n')}\n${value})`
 }
 
@@ -3574,54 +3547,28 @@ function addressOfIndex(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Codegen
   const resultType = lookupExprType(expr, ctx)
   const objType = lookupExprType(target.object, ctx)
   if (resultType?.kind !== 'pointer' || !objType) return null
+  if (resultType.optional) {
+    const at = checkedIndex(target.object, target.index, namedParts('addr', scratchId(expr.span.start)), ctx)
+    return at && { setup: at.setup.map((wat) => `${wat} `).join(''), fits: at.fits, address: indexedAddress(target.object, at.ptr, at.idx, ctx) }
+  }
+  // An index in range, or one of a many-pointer, which has no length
   const u = unwrap(objType)
+  if (u.kind !== 'slice' && !(u.kind === 'pointer' && unwrap(u.pointee).kind === 'array')) return null
   let base = exprToWat(target.object, ctx)
-  let len: string
-  // A slice that is computed (a call, a ??) is evaluated once, first, into
-  // two scratch locals (#68)
-  let computed = ''
+  let setup = ''
   if (u.kind === 'slice') {
     const parts = trySplitMultiValue(base, 2)
     if (parts) {
-      ;[base, len] = parts
+      // The length isn't used, but still runs if it could trap or has effects.
+      base = isDroppable(parts[1]) ? parts[0] : `(block (result i32) ${parts[0]} ${parts[1]} (drop))`
     } else {
+      // A slice that is computed (a call, a ??) is evaluated once, first (#68)
       const ptr = scratchLocal(ctx, 'i32')
-      const length = scratchLocal(ctx, 'i32')
-      computed = `${base} (local.set ${length}) (local.set ${ptr}) `
+      setup = `${base} (drop) (local.set ${ptr}) `
       base = `(local.get ${ptr})`
-      len = `(local.get ${length})`
-    }
-  } else if (u.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && typeof (unwrap(u.pointee) as RT.ArrayRT).sizes?.[0] === 'number') {
-    len = `(i32.const ${(unwrap(u.pointee) as RT.ArrayRT).sizes?.[0]})`
-  } else if (u.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && (unwrap(u.pointee) as RT.ArrayRT).sizes === null) {
-    // A many-pointer's element: its address, unchecked.
-    return { setup: '', fits: null, address: indexedAddress(target.object, base, exprToWat(target.index, ctx), ctx) }
-  } else {
-    return null
-  }
-  if (!resultType.optional) {
-    // The length isn't used, but still runs if it could trap or has effects.
-    if (u.kind === 'slice' && !isDroppable(len)) base = `(block (result i32) ${base} ${len} (drop))`
-    return { setup: computed, fits: null, address: indexedAddress(target.object, base, exprToWat(target.index, ctx), ctx) }
-  }
-  const uid = scratchId(expr.span.start)
-  const idx = `$__addr_idx_${uid}`
-  // The object, then the index (N16), where the two orders can differ
-  const indexWat = exprToWat(target.index, ctx)
-  const obj = u.kind === 'slice' ? `${base} ${len}` : base
-  if (isSimple(indexWat) && !setsLocalOf(obj, indexWat)) {
-    return { setup: computed, fits: `(i32.lt_u ${indexWat} ${len})`, address: indexedAddress(target.object, base, indexWat, ctx) }
-  }
-  let setup = computed
-  if (!commutes(obj, indexWat) && !commutes(indexWat, obj)) {
-    setup += `(local.set $__addr_ptr_${uid} ${base}) `
-    base = `(local.get $__addr_ptr_${uid})`
-    if (u.kind === 'slice') {
-      setup += `(local.set $__addr_len_${uid} ${len}) `
-      len = `(local.get $__addr_len_${uid})`
     }
   }
-  return { setup, fits: `(i32.lt_u (local.tee ${idx} ${indexWat}) ${len})`, address: indexedAddress(target.object, base, `(local.get ${idx})`, ctx) }
+  return { setup, fits: null, address: indexedAddress(target.object, base, exprToWat(target.index, ctx), ctx) }
 }
 
 // How an element of a terminated *[!]T is read to see whether it is its
@@ -3852,7 +3799,7 @@ function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
   // Check if this is a bounds-checked index expression
   const index = ungroup(expr.expr)
   if (index.kind === 'IndexExpr' && !holdsOptionals(index, ctx)) {
-    const { setup, fits, element } = checkedElement(index, elemType, '__coal', scratchId(expr.span.start), ctx)
+    const { setup, fits, element } = checkedElement(index, elemType, 'coal', scratchId(expr.span.start), ctx)
     return [...setup, `(if ${resultStr} ${fits} (then ${element}) (else ${fallbackVal}))`].join('\n')
   }
 
@@ -3882,64 +3829,71 @@ function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
   return `(local.set $${ptrLocal} ${leftWat})\n(if ${resultStr} (local.get $${ptrLocal}) (then (local.get $${ptrLocal})) (else ${fallbackVal}))`
 }
 
-// An index that is checked where its element is read (`??`, `if let`): what
-// runs first, whether the index is in range, and the element, or a row's
-// address, read once that is known. What is held is in the locals named
-// `${local}_ptr_`, `_len_` and `_idx_` and `uid`.
-function checkedElement(expr: AST.IndexExpr, elemType: ResolvedType, local: string, uid: number, ctx: CodegenContext): { setup: string[]; fits: string; element: string } {
-  const [ptrLocal, lenLocal, idxLocal] = ['ptr', 'len', 'idx'].map((part) => `$${local}_${part}_${uid}`)
-  const objType = lookupExprType(expr.object, ctx)
+// An index tested against a length: what runs first, whether it is in range,
+// and the array's address and the index, read once that is known.
+interface CheckedIndex {
+  setup: string[]
+  fits: string
+  ptr: string
+  idx: string
+}
+
+// object[index] with an index not known to be in range; null for a many-
+// pointer, which has no length. The object and the index are each evaluated
+// once, in that order (N16), whatever the test says. A part is read where it
+// is used, the address after the test, where that changes nothing: it has no
+// effects and cannot trap (isDroppable, so a load is not left out), and what
+// runs before it there sets nothing it reads. Any other is held in a local,
+// of `held`'s name.
+function checkedIndex(object: AST.Expr, index: AST.Expr, held: (part: 'ptr' | 'len' | 'idx') => string, ctx: CodegenContext): CheckedIndex | null {
+  const objType = lookupExprType(object, ctx)
+  const u = objType && unwrap(objType)
+  const array = u?.kind === 'pointer' ? unwrap(u.pointee) : null
+  const size = array?.kind === 'array' ? array.sizes?.[0] : undefined
+  if (u?.kind !== 'slice' && typeof size !== 'number') return null
+  const indexWat = exprToWat(index, ctx)
+  const obj = exprToWat(object, ctx)
   const setup: string[] = []
-  // The object, then the index (N16), where the two orders can differ
-  const indexWat = exprToWat(expr.index, ctx)
-  const obj = exprToWat(expr.object, ctx)
-  const at = (ptr: string, idx: string) => {
-    const address = indexedAddress(expr.object, ptr, idx, ctx)
-    return isRowIndex(expr, ctx) ? address : loadFromMemory(elemType, address, ctx)
+  const hold = (wat: string, part: 'ptr' | 'len') => {
+    const local = held(part)
+    setup.push(`(local.set ${local} ${wat})`)
+    return `(local.get ${local})`
   }
 
-  // A slice or a pointer to an array of a known length: its parts and the
-  // index are read where they are used, in their order, where that reads
-  // the same values (a local or a constant nothing after it sets, a length
-  // read right after the address), and are held in locals only otherwise.
-  const sliceParts = objType?.kind === 'slice' ? trySplitMultiValue(obj, 2) : null
-  const arrayType = objType?.kind === 'pointer' && unwrap(objType.pointee).kind === 'array' ? unwrap(objType.pointee) as RT.ArrayRT : null
-  const knownLength = arrayType?.sizes && typeof arrayType.sizes[0] === 'number' ? `(i32.const ${arrayType.sizes[0]})` : null
-  if (sliceParts || knownLength) {
-    const [p, l] = sliceParts ?? [obj, knownLength!]
-    const steady = (wat: string, later: string) => isSimple(wat) && !setsLocalOf(later, wat)
-    const hold = (wat: string, held: string) => {
-      setup.push(`(local.set ${held} ${wat})`)
-      return `(local.get ${held})`
-    }
-    const indexSimple = steady(indexWat, obj)
-    // The address is read in the arm that loads, after the length and the
-    // index; the length in the test, before (a simple index) or after the
-    // index, which is then set where the test reads it. One in memory is
-    // beside its length, so reading that traps where reading it would.
+  const parts = u?.kind === 'slice' ? trySplitMultiValue(obj, 2) : [obj, `(i32.const ${size})`]
+  let ptr: string
+  let len: string
+  if (parts) {
+    const [p, l] = parts
+    // One in memory is beside its length, so reading that traps where
+    // reading it would
     const beside = isSliceInMemory(p, l) && isRepeatable(indexWat)
-    const ptr = beside || steady(p, l + indexWat) ? p : hold(p, ptrLocal)
-    const len = indexSimple || beside || steady(l, indexWat) ? l : hold(l, lenLocal)
-    const idx = indexSimple ? indexWat : `(local.get ${idxLocal})`
-    const fits = indexSimple ? `(i32.lt_u ${indexWat} ${len})` : `(i32.lt_u (local.tee ${idxLocal} ${indexWat}) ${len})`
-    return { setup, fits, element: at(ptr, idx) }
-  }
-
-  // A slice held on the stack, or a terminated *[!]T, whose length is
-  // scanned for: the object and the index each held.
-  const indexFirst = commutes(obj, indexWat) || commutes(indexWat, obj)
-  const setIndex = `(local.set ${idxLocal} ${indexWat})`
-  if (indexFirst) setup.push(setIndex)
-  if (objType?.kind === 'slice') {
-    setup.push(`${obj}\n(local.set ${lenLocal})\n(local.set ${ptrLocal})`)
-  } else if (objType && RT.framedArray(objType)) {
-    setup.push(`(local.set ${ptrLocal} ${obj})`)
-    setup.push(`(local.set ${lenLocal} ${scannedLength(`(local.get ${ptrLocal})`, objType, ctx)})`)
+    ptr = beside || commutes(p, l + indexWat) ? p : hold(p, 'ptr')
+    len = commutes(l, indexWat) || commutes(indexWat, l) || (isRepeatable(l) && isRepeatable(indexWat)) ? l : hold(l, 'len')
   } else {
-    throw new Error(`No length to check the index at offset ${expr.span.start} against`)
+    // A slice that is computed (a call, a ??), on the stack
+    const [ptrLocal, lenLocal] = [held('ptr'), held('len')]
+    setup.push(obj, `(local.set ${lenLocal})`, `(local.set ${ptrLocal})`)
+    ptr = `(local.get ${ptrLocal})`
+    len = `(local.get ${lenLocal})`
   }
-  if (!indexFirst) setup.push(setIndex)
-  return { setup, fits: `(i32.lt_u (local.get ${idxLocal}) (local.get ${lenLocal}))`, element: at(`(local.get ${ptrLocal})`, `(local.get ${idxLocal})`) }
+  // A local or a constant is read again for the address; any other index is
+  // set where the test reads it
+  if (isSimple(indexWat) && !setsLocalOf(obj, indexWat)) return { setup, fits: `(i32.lt_u ${indexWat} ${len})`, ptr, idx: indexWat }
+  const idx = held('idx')
+  return { setup, fits: `(i32.lt_u (local.tee ${idx} ${indexWat}) ${len})`, ptr, idx: `(local.get ${idx})` }
+}
+
+// The locals of a checked index that are declared for it (collectLocals)
+const namedParts = (name: string, uid: number) => (part: string) => `$__${name}_${part}_${uid}`
+
+// The same with the element, or a row's address, where its index is checked
+// where it is read (`??`, `if let`).
+function checkedElement(expr: AST.IndexExpr, elemType: ResolvedType, name: string, uid: number, ctx: CodegenContext): { setup: string[]; fits: string; element: string } {
+  const at = checkedIndex(expr.object, expr.index, namedParts(name, uid), ctx)
+  if (!at) throw new Error(`No length to check the index at offset ${expr.span.start} against`)
+  const address = indexedAddress(expr.object, at.ptr, at.idx, ctx)
+  return { setup: at.setup, fits: at.fits, element: isRowIndex(expr, ctx) ? address : loadFromMemory(elemType, address, ctx) }
 }
 
 // Whether a slice's two values are read from one place in memory, its address
@@ -4030,7 +3984,7 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
   // Index expression: bounds check
   const indexExpr = ungroup(arm.condition)
   if (indexExpr.kind === 'IndexExpr' && !holdsOptionals(indexExpr, ctx)) {
-    const { setup, fits, element } = checkedElement(indexExpr, elemType, '__iflet', scratchId(arm.span.start), ctx)
+    const { setup, fits, element } = checkedElement(indexExpr, elemType, 'iflet', scratchId(arm.span.start), ctx)
     return { setup: setup.join('\n'), test: fits, body: `${makeBind(element)}\n${thenBody}` }
   }
 
