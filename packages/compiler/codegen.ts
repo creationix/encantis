@@ -4780,9 +4780,9 @@ function tuplePatternSets(
   ctx: CodegenContext,
   // `at`: where the name is written, which the checker found it from
   registers: (name: string, at: number) => Registers | null = (name) => ({ names: ctx.locals.get(name) ?? [name], global: false }),
-  // The value's own type, where a variable of a number is wider than its
-  // field: the field is converted as it is set (an inferred variable)
-  from?: RT.TupleRT,
+  // The value's own type, where a variable's is wider than its field's: the
+  // field is converted on the stack, as it is set
+  from = tupleType,
 ): string {
   const partFor = new Map<number, AST.Pattern>()
   pattern.elements.forEach((elem, position) => {
@@ -4798,25 +4798,19 @@ function tuplePatternSets(
     const fieldType = tupleType.fields[i].type
     const part = partFor.get(i)
     const inner = unwrap(fieldType)
+    const own = from.fields[i].type
+    const held = unwrap(own)
     if (part?.kind === 'TuplePattern' && inner.kind === 'tuple') {
-      sets.push(tuplePatternSets(part, inner, ctx, registers))
+      sets.push(tuplePatternSets(part, inner, ctx, registers, held.kind === 'tuple' ? held : inner))
       continue
     }
-    const slots = typeToWasm(fieldType).length
     // _ binds nothing: its field is dropped, as a field no part takes is
     const regs = part?.kind === 'IdentPattern' && part.name !== '_' ? registers(part.name, part.span.start) : null
-    const own = from?.fields[i]?.type
-    if (regs && own && !RT.typeEquals(own, fieldType)) {
-      // The field's values off the stack, last first, converted, and set
-      // last first, as the stack holds them (a wide one is several values)
-      const tmps = typeToWasm(own).map((wt) => scratchLocal(ctx, wt))
-      const kind = regs.global ? 'global' : 'local'
-      const takes = [...tmps].reverse().map((t) => `(local.set ${t})`).join(' ')
-      const value = tmps.map((t) => `(local.get ${t})`).join(' ')
-      const sets_ = regs.names.slice(0, slots).map((n) => `(${kind}.set $${n})`).reverse().join(' ')
-      sets.push(`${takes} ${emitConversion(value, own, fieldType, ctx)} ${sets_}`)
-      continue
-    }
+    const wasm = typeToWasm(regs ? fieldType : own)
+    const slots = wasm.length
+    // The field is at the top of the stack when its set is reached, so it is
+    // converted there: the instruction's operand is not written
+    if (regs && wasm.join() !== typeToWasm(own).join()) sets.push(emitConversion('', own, fieldType, ctx).trim().replaceAll(' )', ')'))
     for (let k = slots - 1; k >= 0; k--) {
       const name = regs?.names[k]
       sets.push(regs && name ? `(${regs.global ? 'global' : 'local'}.set $${name})` : '(drop)')
@@ -4939,11 +4933,12 @@ function patternAssignToWat(stmt: AST.PatternAssign, ctx: CodegenContext): strin
   // declaration)
   const registers = (name: string, at: number) => registersOf({ kind: 'IdentExpr', name, span: { start: at, end: at + name.length } }, ctx)
   const valueType = lookupExprType(stmt.value, ctx)
-  const tupleType = valueType && unwrap(valueType)
-  if (!tupleType || tupleType.kind !== 'tuple') {
+  const own = valueType && unwrap(valueType)
+  const held = ctx.types.get(typeKey(stmt.pattern.span.start, stmt.pattern.kind))
+  if (own?.kind !== 'tuple' || held?.kind !== 'tuple') {
     throw new Error(`Missing tuple type for the pattern at offset ${stmt.pattern.span.start}`)
   }
-  return `${value}\n${tuplePatternSets(stmt.pattern, tupleType, ctx, registers)}`
+  return `${value}\n${tuplePatternSets(stmt.pattern, held, ctx, registers, own)}`
 }
 
 function coerceWasmType(wat: string, fromWt: string, toWt: string, signed: boolean): string {

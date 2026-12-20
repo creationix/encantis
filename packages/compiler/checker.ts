@@ -3840,7 +3840,7 @@ class CheckContext {
     const e = ungrouped(expr)
     if (e.kind !== 'IndexExpr' && e.kind !== 'MemberExpr') return null
     const held = unwrap(this.exprTypes.get(e.object) ?? VOID)
-    const inPlace = held.kind === 'tuple' || (held.kind === 'array' && isValueArray(held))
+    const inPlace = isAggregate(held)
     if (!inPlace && held.kind !== 'pointer' && held.kind !== 'slice') return null
     const base = inPlace ? this.placeValue(e.object) : this.addressOf(e.object)
     if (!base) return null
@@ -5861,18 +5861,22 @@ class CheckContext {
       this.emitLiteral(stmt.value, target, '')
     }
     const checked = this.exprTypes.get(stmt.value) ?? own
+    // What each part is set as, for codegen to convert its field to
+    const held = unwrap(checked)
+    if (held.kind === 'tuple') this.types.set(typeKey(stmt.pattern.span.start, stmt.pattern.kind), this.setTarget(stmt.pattern, held))
     this.validatePatternBindingsExist(stmt.pattern, this.errorsReported > before ? RECOVERY : checked)
   }
 
   // Each variable is the destination of what is written for it. A tuple that
-  // is a value already, in a branch or a field too, keeps its own type.
-  private setTarget(pattern: AST.Pattern, own: ResolvedType, sites: (AST.Expr | undefined)[]): ResolvedType {
+  // is a value already, in a branch or a field too, keeps its own type: with
+  // no `sites`, the type is what the parts of such a value are set as.
+  private setTarget(pattern: AST.Pattern, own: ResolvedType, sites?: (AST.Expr | undefined)[]): ResolvedType {
     if (pattern.kind === 'IdentPattern') {
       const sym = pattern.name !== '_' && this.lookup(pattern.name)
       return sym && isVariable(sym) ? sym.type : this.defaultType(own)
     }
     const t = unwrap(own)
-    if (t.kind !== 'tuple' || !sites.every(site => tupleLiterals(site, this))) return this.defaultType(own)
+    if (t.kind !== 'tuple' || sites?.some(site => !tupleLiterals(site, this))) return this.defaultType(own)
     return tuple(t.fields.map((f, i) => {
       const named = pattern.elements.find(e => e.kind === 'named' && e.field === f.name)
       const positional = pattern.elements[i]
@@ -5881,7 +5885,7 @@ class CheckContext {
       const dest: AST.Pattern = part.kind === 'named'
         ? { kind: 'IdentPattern', name: part.binding ?? part.field, span: pattern.span }
         : part.pattern
-      return { ...f, type: this.setTarget(dest, f.type, sites.flatMap(site => fieldSites(site, t, f, this))) }
+      return { ...f, type: this.setTarget(dest, f.type, sites?.flatMap(site => fieldSites(site, t, f, this))) }
     }))
   }
 
@@ -5915,17 +5919,12 @@ class CheckContext {
           }
           break
         }
-        // A field goes from the stack straight into its variable, so it has
-        // to be held the way the variable is: nothing widens it on the way.
+        // Each variable is assigned its field: (t, _) = v is t = v.0, with
+        // the conversions that has and no others.
         const fits = (varName: string, fieldType: ResolvedType | undefined) => {
           const sym = this.lookup(varName)
           if (!sym || !fieldType || !isVariable(sym)) return
-          const [to, from] = [unwrap(sym.type), unwrap(fieldType)]
-          const aggregate = (t: ResolvedType) => t.kind === 'tuple' || (t.kind === 'array' && isValueArray(t))
-          // (a struct, tuple or array value is not widened: its fields match)
-          // (names drop, #624)
-          const widened = aggregate(to) && aggregate(from) && !typeEquals(to, namesDropped(from, to))
-          if (widened || !typeAssignable(sym.type, fieldType) || !sameRepresentation(fieldType, sym.type)) {
+          if (!typeAssignable(sym.type, fieldType) || !valueConverts(fieldType, sym.type)) {
             this.error(pattern.span.start, `cannot assign to '${varName}' (${typeToString(sym.type)}) from a field of type ${typeToString(fieldType)}`)
           }
         }
@@ -9907,8 +9906,7 @@ class CheckContext {
       // A pointer to an array is a slice of its length, wherever it meets
       // one: an argument, an initializer, a returned value, a branch, a field.
       this.coercions.set(expr, expected)
-    } else if ((from.kind === 'tuple' || (from.kind === 'array' && isValueArray(from))) && (to.kind === 'tuple' || (to.kind === 'array' && isValueArray(to))) && !typeAssignable(namesDropped(fitting, to), expected)
-      && !typeEquals(plainParts(namesDropped(fitting, to), true), plainParts(expected, true))) {
+    } else if (!fieldsKept(fitting, expected)) {
       // A struct, tuple or array value is not widened (type-system.md
       // §5.2): its fields are its type's, exactly, but for a range, which is
       // nothing in a register. A literal is converted element by element
@@ -17731,6 +17729,27 @@ function sameLayout(from: ResolvedType, to: ResolvedType): boolean {
   }
   if (a.kind === 'array' || b.kind === 'array') return a.kind === 'array' && b.kind === 'array' && sameLayout(a.element, b.element)
   return sameRepresentation(a, b)
+}
+
+const isAggregate = (t: ResolvedType): boolean => t.kind === 'tuple' || (t.kind === 'array' && isValueArray(t))
+
+// Whether a struct, tuple or array value is one of type `to` as it is: each of
+// its fields is the field there, but for a range. Anything else is not
+// looked at.
+function fieldsKept(from: ResolvedType, to: ResolvedType): boolean {
+  if (!isAggregate(unwrap(from)) || !isAggregate(unwrap(to))) return true
+  const value = namesDropped(from, to)
+  return typeAssignable(value, to) || typeEquals(plainParts(value, true), plainParts(to, true))
+}
+
+// Whether a value that exists, of a type `to` takes, converts to it where it
+// is assigned: a number widens, but an integer is no float, and a pointer to an
+// array is a slice of its length. Anything else is held as it is.
+function valueConverts(from: ResolvedType, to: ResolvedType): boolean {
+  const [f, t] = [unwrap(from), unwrap(to)]
+  if (f.kind === 'primitive' && t.kind === 'primitive') return !(isInteger(f) && isFloat(t))
+  if (t.kind === 'slice' && arrayLength(f) !== null) return true
+  return fieldsKept(from, to) && sameRepresentation(f, t)
 }
 
 function sameRepresentation(from: ResolvedType, to: ResolvedType): boolean {

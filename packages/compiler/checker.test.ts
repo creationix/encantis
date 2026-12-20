@@ -2648,10 +2648,16 @@ describe('values meeting an expected type', () => {
       type Big = (a: i64, b: i64)
       func f(s: Small) -> Big => s
     `)).toEqual(['cannot convert Small to Big implicitly: convert its fields'])
-    expect(errs(`
-      func two() -> (i32, i32) => (1, 2)
-      func f() { let a: i64 = 0\n let b: i64 = 0\n (a, b) = two() }
-    `)).toEqual(["cannot assign to 'a' (i64) from a field of type i32", "cannot assign to 'b' (i64) from a field of type i32"])
+  })
+
+  test('a variable of a pattern is assigned its field as by =, with the same conversions (#444)', () => {
+    const types = ['bool', 'i8', 'u8', 'i32', 'u32', 'u32#9', 'i64', 'u64', 'u128', 'f32', 'f64', '*u8', '*mut u8', '?*u8', '[*]u8', '[]u8', '?[]u8', '*[4]u8', '(u8, u8)', '(u8#4, u8)', '(u32, u32)', '(x: u8, y: u8)', '(*u8, u8)', '(*mut u8, u8)', '[2]u8', '[2]u32']
+    const refuses = (from: string, to: string, set: string) => errs(`func f(v: (${from}, u8), t: ${to}) {\n ${set}\n}`).length > 0
+    const apart = types.flatMap((from) => types.filter((to) => refuses(from, to, '(t, _) = v') !== refuses(from, to, 't = v.0')).map((to) => `${from} to ${to}`))
+    expect(apart).toEqual([])
+    expect(refuses('i32', 'i64', '(t, _) = v')).toBe(false)
+    expect(refuses('u32', 'u8', '(t, _) = v')).toBe(true)
+    expect(refuses('i32', 'f64', '(t, _) = v')).toBe(true)
   })
 })
 

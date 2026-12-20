@@ -246,6 +246,8 @@ So W2 is narrowed to what it's needed for:
 
 **Struct values (decided).** Today a struct value widens field by field when no wasm value changes (`(x: i8, y: i8)` to `(x: i32, y: i32)`). The owner decided: **a field declared with a concrete type never widens,** so struct, tuple and array values unify exactly. Two things stay abstract until their uses decide them: a generic type's fields (`Pair(T)`, with `T` inferred from uses), and a literal with no declared type, whose fields are each typed by their uses (L2), element by element.
 
+Taking a struct value apart is no conversion of it: each name of a pattern is a destination of its own, and destinations widen. `(a, b) = v` is `a = v.0` and `b = v.1`, with exactly the conversions those have (#444), so an `i32` field sets an `i64` variable, and a field that is a tuple itself sets only a variable of its type.
+
 ### 5.3 Overloading (functions that share a name)
 
 **Today:** any functions may share a name if their parameter types differ. A call picks one by argument types, with literals adapting, and refuses ambiguity. Generic bodies also find functions at the instance's *call site*. That's how `Set(K)` finds `hash(k: Cell)` in Monkey Fist's `mech.ents`.

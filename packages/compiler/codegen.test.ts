@@ -4466,16 +4466,52 @@ describe('set takes the types of the variables it sets', () => {
     expect(x.nested()).toBe(123456)
   })
 
-  test('a value that is already on the stack is not widened field by field', () => {
-    const errs = typecheck(parse(`
-      func pair() -> (i32, i32) => (1, 2)
-      func f() {
-        let a: i64 = 0
-        let b: i32 = 0
-        (a, b) = pair()
+  test('a field of a value is converted on the stack, just before its variable is set (#444)', async () => {
+    const pair = 'func pair(y: i32) -> (i32, u8) => (y, 7)\n'
+    const wat = watOfSource(`${pair}export func f(x: i32) -> i64 {\n let a: i64 = 0\n (a, _) = pair(x)\n return a\n}`)
+    expect(wat.replace(/\s+/g, ' ')).toContain('(call $pair (local.get $x)) (drop) (i64.extend_i32_s) (local.set $a)')
+    // No instruction where the variable holds the field as it is
+    const same = watOfSource(`${pair}export func f(x: i32) -> u32 {\n let a: u32 = 0\n (_, a) = pair(x)\n return a\n}`)
+    expect(same.replace(/\s+/g, ' ')).toContain('(call $pair (local.get $x)) (local.set $a) (drop)')
+  })
+
+  test('named and nested parts, globals, wide integers, slices and branches convert as their fields do', async () => {
+    expect(await runTestsOfSource(`
+      type In = (a: i8, b: f32)
+      type Out = (p: In, q: u32, r: u64)
+      data bytes: *[3]u8 = [1, 2, 3]
+      global g: i64 = 0
+      global h: f64 = 0.0
+      global w: u256 = 0
+      func make(a: i8, q: u32) -> Out => ((a, 1.5), q, 5000000000)
+      func cell() -> (*[3]u8, i32) => (bytes, -7)
+      func two(y: i32) -> (i32, i32) => (y, y + 1)
+      func pick(p: bool) -> i64 {
+        let (a, b) = (0:i64, 0:i64)
+        (a, b) = if p { two(-5) } else { (3, 4) }
+        return a * 10 + b
       }
-    `).module as AST.Module).errors.map((e) => e.message)
-    expect(errs).toEqual(["cannot assign to 'a' (i64) from a field of type i32"])
+      test "named, nested, global and wide" {
+        let z: u128 = 0
+        let k: u32 = 0
+        ((a: g, b: h), z, w) = make(-100, 4000000000)
+        assert g == -100 && h == 1.5 && z == 4000000000 && w == 5000000000
+        g = 0
+        (p: _, q: w, r: z) = make(-3, 4000000001)
+        assert g == 0 && w == 4000000001 && z == 5000000000
+        (k, _) = (7:u8, 0)
+        assert k == 7
+      }
+      test "slices" {
+        let s: []u8 = ""
+        let o: ?[]u8 = none
+        let n: i64 = 0
+        (s, n) = cell()
+        (o, _) = cell()
+        assert s.len == 3 && n == -7 && (s[2] ?? 0) == 3 && (o ?? "").len == 3
+      }
+      test "branches" { assert pick(true) == -54 && pick(false) == 34 }
+    `)).toEqual({ ran: ['named, nested, global and wide', 'slices', 'branches'], failed: [] })
   })
 })
 
