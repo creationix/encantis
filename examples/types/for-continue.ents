@@ -1,4 +1,5 @@
-// continue in a count loop moves on to the next number.
+// continue in a count loop moves on to the next number, and a label says
+// which of the loops around it a break or continue is for.
 
 // The sum of the numbers below n, skipping the multiples of three.
 export func skip_threes(n: u32) -> u32 {
@@ -23,9 +24,50 @@ export func pairs(n: u32) -> u32 {
   return count
 }
 
+// The first prime above n. The outer loop has a label, so the inner one can go
+// on to the next candidate.
+export func next_prime(n: u32) -> u32 {
+  loop candidate {
+    n += 1
+    continue when n < 2
+    let d: u32 = 2
+    while d <= n / d {
+      continue candidate when n % d == 0
+      d += 1
+    }
+    return n
+  }
+}
+
+// How many of the rows have no zero. A for has no label: the do around its
+// body has one, and breaking out of it goes on to the next row.
+export func full_rows(rows: [][3]u8) -> u32 {
+  let count: u32 = 0
+  for &row in rows {
+    do next_row {
+      for x in row {
+        break next_row when x == 0
+      }
+      count += 1
+    }
+  }
+  return count
+}
+
 test "continue in a count loop reaches the increment" {
   assert skip_threes(10) == 27
   assert skip_threes(0) == 0
+}
+
+test "continue with a label goes on with an outer loop" {
+  assert next_prime(0) == 2
+  assert next_prime(7) == 11
+  assert next_prime(113) == 127
+}
+
+test "break with a label leaves the do around an inner loop" {
+  assert full_rows(&[[1, 2, 3], [4, 0, 6], [0, 8, 9], [7, 7, 7]]) == 2
+  assert full_rows(&[]) == 0
 }
 
 test "continue in a nested count loop continues the inner loop" {

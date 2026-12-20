@@ -1,5 +1,5 @@
 // Multiple values bind by position, in parentheses:
-//   let (a, b) = f()    (a, b) = f()
+//   let (a, b) = f()    (a, b) = f()    let (a, (b, c)) = g()
 
 export func pair(n: u32) -> (count: u32, clipped: bool) => (n + 1, n > 5)
 
@@ -22,6 +22,16 @@ export func reassigned(n: u32) -> u32 {
   return if b { a + 100 } else { a }
 }
 
+// A pattern may hold patterns: each takes apart the part in its place.
+// The minutes and seconds of n seconds, and whether they are an hour or more.
+func clock(n: u32) -> ((u32, u32), bool) => (divmod(n, 60), n >= 3600)
+
+// n seconds as mmss, read as a decimal number; 5959 from an hour on
+export func display(n: u32) -> u32 {
+  let ((minutes, seconds), over) = clock(n)
+  return if over { 5959 } else { minutes * 100 + seconds }
+}
+
 test "let (a, b) binds by position" {
   assert bound(3) == 4
   assert bound(9) == 110
@@ -29,6 +39,12 @@ test "let (a, b) binds by position" {
 
 test "positional binding works for a tuple without field names" {
   assert unnamed(17, 5) == 32
+}
+
+test "a pattern in a pattern binds the parts of a part" {
+  assert display(0) == 0
+  assert display(754) == 1234          // 12 minutes and 34 seconds
+  assert display(3600) == 5959
 }
 
 test "(a, b) = v assigns existing variables" {
