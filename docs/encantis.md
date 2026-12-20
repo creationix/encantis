@@ -2063,7 +2063,7 @@ cannot assign ?[]u8 to []u8
 
 Nothing else narrows: a signed variable, a field or an element in memory (`p.at < 12`, `ids[1] < 12`), a global or a part of one, a comparison with a value that has no range, and a `while` condition past the condition itself. What lies in memory and a global aren't narrowed since a call, or a write through any pointer that reaches it, could change them between the comparison and the use: copy one to a local before the comparison (`let i = row.n`) and compare that. A signed number may be negative: cast it before the comparison to the unsigned type of its width (`let i = s as u32` for an `i32`, `as u64` for an `i64`), which makes a negative one too large, and compare that with a number of that type. An error at a use that the comparison would have proven of a variable says so, up to a write that may be of the place, and writes out the `let` where it is sure to fit. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
-**How long it lasts.** A narrowing lasts from the comparison, or the `let`, up to the variable's first assignment after it, in the order the code runs, which is the order it is written but for `return v when c`, whose `c` runs before `v`. A variable is assigned where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in, and in the branches written after it. Four places end it earlier:
+**How long it lasts.** A narrowing lasts from the comparison, or the `let`, up to the variable's first assignment after it, in the order the code runs, which is the order it is written but for `return v when c`, whose `c` runs before `v`. A variable is assigned where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in. Of the branches of an `if` only one runs, so an assignment in one ends nothing in the others: after `assert b < 16`, `if c { b += 20 } else { return row[b] }` has no check in its `else`, and after the `if` `b` is a plain `u32`. A loop around the `if`, after the comparison, runs it again, so there it does. Four places end it earlier:
 
 - a loop that assigns the variable anywhere in it ends the narrowing where the loop starts, since a later pass reads what an earlier one wrote: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused. A repeat `[v; N]` computes `v` N times, and is a loop of its own;
 - `return v when c` whose `c` assigns the variable ends the narrowing where the statement starts, since `v` is read after `c` runs: with `g` a nested function that writes `x`, `return x when g()` reads a plain `x`;
@@ -10398,7 +10398,7 @@ Assigning to a range fills it or copies into it: `buffer[..] = 0` gives every el
 
 What is assigned says which. A value that can be assigned to one element is a fill, whatever the element is, and even where it is an array of elements as well (a `Node` of `type Node = *[2]Node`): a number, a struct (`points[0..n] = origin`), a slice (`names[0..3] = "?"` makes each of three `[]u8` the same one-byte string), a pointer, and in an array of arrays a row, copied into each row of the range. A number fills no pointers: where the elements are plain pointers, a number is refused as their fill, as it is in an assignment of one ([An address from a number](#25-pointer-types)). On an array of arrays it is the rows' elements that were meant, so `board[..] = 0` on a `*mut [2][3]i32` is `a fill of board's rows takes a row, [3]i32, not a number: to fill each row, write for i in board.len { board[i][..] = 0 }`; on another array of pointers it is `a fill of pointers takes a pointer, not a number: for an address, write 0 as *[4]u8`, and the cast is the way to write one. An optional pointer takes `0` as its none. Anything else is the elements to copy: a slice or a pointer to an array of the element type, or of a type whose values pass for it with their bytes as they are (a `[]T` copied into a range of `?[]T`s, a `*mut T` into `*T`s, a `u8#4` into `u8`s: still one `memory.copy`; a `u8` into `u32`s widens each, and is refused; each part has to lie where it does in the other, of the same type, so a `(u32#256, u8)` is not copied into `(u8, u32#256)`s, though each passes for the other and both are five bytes), an array literal (`buf[0..2] = [1, 2]`, laid out as the range's elements are), an array that is part of a value in memory (`buf[..] = p.items`), copied from where it lies, or an array held in registers, which is stored element by element. An array of arrays copies its rows' elements: `board[..] = grid` with both `*[2][3]i32` copies six. A value that is neither is refused as the one it was meant as: a value of the element type as written as a fill (`fill value: cannot assign int(0) to Pt: a fill takes a Pt, such as (0, 0)`: a struct's zero is the literal of its zeros, which is one `memory.fill` all the same), anything else as a copy (`cannot copy []u8 into a range of []i32`).
 
-A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, where an element's parts are stored one by one. A copy is one `memory.copy`, or the stores of an array held in registers. Either can write the padding of an element ([11.4](#114-memory-access)).
+A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, the one `for i in n { p[i] = v }` is, where an element's parts are stored one by one. A copy is one `memory.copy`, or the stores of an array held in registers. Either can write the padding of an element ([11.4](#114-memory-access)).
 
 The bounds of a range that is assigned to, or copied from, can be known only at run time. Where they are not proven as for a range that is read (constant, ranged or compared bounds, the whole of a slice `s[..]`, any range of a many-pointer), the range is not an optional: it is checked when the assignment runs, `start <= end <= len`, and a range that does not fit traps (`unreachable`) before anything is written. A copy's two lengths must be equal: where both are known when the program is compiled, a difference is an error (`cannot copy 3 elements into a range of 4`); otherwise they are compared when it runs, and a difference traps, before anything is written. Two lengths that are the same sum are not compared. The length of a range is its end minus its start, and an expression made of `+`, `-`, a product with a constant and the casts between 32-bit integers is a sum of values, each with a constant factor, and a constant. So `d[at..at + s.len] = s` is one length, `s.len`, and `t[at..n - 1] = b[at + 1..n]` is `n - at - 1` on both sides. Sums are the same however they are written, and whatever they wrap to. Arithmetic on narrower numbers, which wraps at their own width, makes no sum. A value is a variable or a part of one, the `len` of a slice, or a field or an element in memory, and it is one value up to the first thing that could write it: for a variable its assignment, as for a narrowing ([Ranged Integers](#ranged-integers)), and for what lies in memory any write to memory and any call. A global is one value only within a statement, where nothing in the statement assigns or calls: to use it longer, copy it to a local first, as for a narrowing. A variable a `let` or an assignment gives a sum is that sum, as long as neither is written: after `let end = at + s.len`, `d[at..end] = s` compares nothing. This proves lengths equal, and never that a range fits: `at + n` can wrap to less than `at`, so only a comparison of the two says which is larger ([Two values](#ranged-integers)).
 
@@ -10482,8 +10482,35 @@ func wipe(all: [*]mut Lord, n: u32) { all[..n] = (0, 0) }               // teste
   (local.set $__sl_b_209 (i32.load (local.get $h)))
   (memory.fill (local.get $all) (i32.const 0) (i32.mul (local.get $__sl_b_209) (i32.const 8))))
 (func $wipe (param $all i32) (param $n i32)
-  (if (i32.eqz (i32.le_u (local.get $n) (i32.const 536870911))) (then (unreachable)))
+  (if (i32.shr_u (local.get $n) (i32.const 29)) (then (unreachable)))
   (memory.fill (local.get $all) (i32.const 0) (i32.mul (local.get $n) (i32.const 8))))
+```
+
+A fill with a value that is no one byte is a loop, after the same test:
+
+```ents
+func sevens(p: [*]mut u32, n: u32) { p[..n] = 7 }
+func eights(p: *mut [16]u32) { p[..] = 8 }
+```
+
+```wat
+(func $sevens (param $p i32) (param $n i32)
+  (local $__bulk_p_37 i32)
+  (local $__bulk_n_37 i32)
+  (local.set $__bulk_p_37 (local.get $p))
+  (local.set $__bulk_n_37 (local.get $n))
+  (if (i32.shr_u (local.get $__bulk_n_37) (i32.const 30)) (then (unreachable)))
+  (if (local.get $__bulk_n_37) (then
+    (loop $__fill_next_37
+      (i32.store (local.get $__bulk_p_37) (i32.const 7))
+      (local.set $__bulk_p_37 (i32.add (local.get $__bulk_p_37) (i32.const 4)))
+      (br_if $__fill_next_37 (local.tee $__bulk_n_37 (i32.sub (local.get $__bulk_n_37) (i32.const 1))))))))
+(func $eights (param $p i32)
+  (local $__bulk_n_81 i32)
+  (local.set $__bulk_n_81 (i32.const 0))
+  (loop $__fill_next_81
+    (i32.store (i32.add (local.get $p) (i32.mul (local.get $__bulk_n_81) (i32.const 4))) (i32.const 8))
+    (br_if $__fill_next_81 (i32.lt_u (local.tee $__bulk_n_81 (i32.add (local.get $__bulk_n_81) (i32.const 1))) (i32.const 16)))))
 ```
 
 A count tested once is not tested again while it is the same. A count that is a slice's length is not tested, and two lengths that are one sum are not compared:
@@ -10503,7 +10530,7 @@ func drop(p: [*]mut u8, at: u32, n: u32) {
 
 ```wat
 (func $twice (param $a i32) (param $b i32) (param $n i32)
-  (if (i32.eqz (i32.le_u (local.get $n) (i32.const 1073741823))) (then (unreachable)))
+  (if (i32.shr_u (local.get $n) (i32.const 30)) (then (unreachable)))
   (memory.fill (local.get $a) (i32.const 0) (i32.mul (local.get $n) (i32.const 4)))
   (memory.fill (local.get $b) (i32.const 0) (i32.mul (local.get $n) (i32.const 4))))
 (func $put (param $p i32) (param $at i32) (param $s_ptr i32) (param $s_len i32)

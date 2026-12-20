@@ -17,6 +17,28 @@ function body(source: string, name: string): string {
   return wat.slice(start, end < 0 ? undefined : end)
 }
 
+// The sizes of a module's functions, as its code section gives them
+const codeSizes = (wasm: Uint8Array) => {
+  let at = 8
+  const number = () => {
+    let n = 0
+    for (let shift = 0; ; shift += 7) {
+      const byte = wasm[at++]
+      n |= (byte & 127) << shift
+      if (byte < 128) return n
+    }
+  }
+  // (a size is read first: reading it moves `at`)
+  const skip = () => {
+    const size = number()
+    at += size
+    return size
+  }
+  while (wasm[at++] !== 10) skip()
+  number()
+  return Array.from({ length: number() }, skip)
+}
+
 describe('a range that is tested where it is read', () => {
   const SEEN = `export memory
 type Cell = (x: u32, y: u32)
@@ -236,27 +258,6 @@ describe('a proven range is as small with a fallback or an if let', () => {
   // A function for each body, f0, f1, ..., after the same fact
   const source = (fact: string, ...bodies: string[]) => `func keep(x: []u8) -> u32 => x.len * 1000 + (x.ptr as u32)
 ${bodies.map((body, i) => `export func f${i}(s: []u8, a: u32, b: u32) -> u32 {\nlet z = 0:u32\n${fact}\n${body}\n}`).join('\n')}`
-  // The sizes of a module's functions, as its code section gives them
-  const codeSizes = (wasm: Uint8Array) => {
-    let at = 8
-    const number = () => {
-      let n = 0
-      for (let shift = 0; ; shift += 7) {
-        const byte = wasm[at++]
-        n |= (byte & 127) << shift
-        if (byte < 128) return n
-      }
-    }
-    // (a size is read first: reading it moves `at`)
-    const skip = () => {
-      const size = number()
-      at += size
-      return size
-    }
-    while (wasm[at++] !== 10) skip()
-    number()
-    return Array.from({ length: number() }, skip)
-  }
   // The bytes of each body, without those of what comes before it
   const bytes = async (fact: string, bodies: string[]) => {
     // (after each function is the one its export calls it through)
@@ -530,5 +531,67 @@ export func leaves(stop: i8) -> u32 {
     expect(e.nested()).toBe(((1 + 97 + 98) * 10 + 1) * 10 + 1 + 120 + 121 + 122)
     expect(e.empty()).toBe(7)
     expect([e.leaves(9), e.leaves(-128), e.leaves(-1)]).toEqual([8, 1, 0])
+  })
+})
+
+describe('a fill is the loop it stands for (#615, #625)', () => {
+  // An element type, and values that are no one byte: a constant, a local, a
+  // sum, what a call gives, and what lies in the range that is filled
+  const TYPES: Record<string, string[]> = {
+    u8: ['7', 'x as u8', '(x + 1) as u8', 'next() as u8', 'p[1]'],
+    u16: ['7', 'x as u16', 'next() as u16', 'p[1]'],
+    u32: ['7', 'x', 'x + 1', 'next()', 'p[1]', 'g'],
+    i64: ['7', '(x as i64) << 33', 'next() as i64', 'p[1]'],
+    f32: ['1.5', 'x to f32', 'p[1]'],
+    f64: ['1.5', 'x to f64', 'p[1]'],
+    u128: ['7', 'x as u128', 'p[1]'],
+    '(a: u8, b: u32)': ['(1, 2)', '(x as u8, x)', '(3, next())', 'p[1]'],
+    '[3]u16': ['[1, 2, 3]', '[x as u16, 7, x as u16]', 'p[1]'],
+    '[]u8': ['"ab"', 'name', 'p[1]'],
+  }
+  const WIDTHS: Record<string, number> = { u8: 1, u16: 2, u32: 4, i64: 8, f32: 4, f64: 8, u128: 16, '(a: u8, b: u32)': 5, '[3]u16': 6, '[]u8': 8 }
+  // The range, the parameters it takes, and how many elements it has
+  const RANGES: [range: string, count: string][] = [['p[..n]', 'n'], ['p[..k]', 'k'], ['p[..n & 3]', 'n & 3'], ['p[0..3]', '3'], ['p[..1]', '1'], ['p[..0]', '0'], ['all[..]', '4'], ['s[..]', 's.len'], ['s[..n]', 'n']]
+  const forms = Object.entries(TYPES).flatMap(([type, values]) => values.flatMap((value) => RANGES.map(([range, count]) => {
+    const [object] = range.split('[')
+    const params = `p: [*]mut ${type}, n: u32, x: u32, k: u32#5${value === 'name' ? ', name: []u8' : ''}${object === 'all' ? `, all: *mut [4]${type}` : ''}${object === 's' ? `, s: []mut ${type}` : ''}`
+    // (what the fill tests too: that the range fits, or that the bytes of a
+    // count that nothing bounds do)
+    const width = WIDTHS[type]
+    const fits = range === 's[..n]' ? 'assert n <= s.len\n' : range === 'p[..n]' && width > 1 ? `if n > ${Math.floor(0xffffffff / width)} { unreachable }\n` : ''
+    const at = object === 's' ? 's.ptr[i]' : `${object}[i]`
+    return { what: `${range} = ${value} of ${type}`, args: { name: value === 'name', all: object === 'all', s: object === 's' },
+      fill: `(${params}) { ${range} = ${value} }`, loop: `(${params}) {\n${fits}let v: ${type} = ${value}\nfor i in ${count} { ${at} = v }\n}` }
+  })))
+  const source = `export memory
+global g: u32 = 5
+func next() -> u32 { g += 1  return g }
+export func start() { g = 5 }
+${forms.flatMap(({ fill, loop }, i) => [`export func fill${i}${fill}`, `export func loop${i}${loop}`]).join('\n')}`
+
+  test('it writes what the loop writes, whatever is filled, with what, and however many', async () => {
+    const e = await run(source)
+    const memory = new Uint8Array((e.memory as unknown as WebAssembly.Memory).buffer)
+    const made = (f: string, args: number[]) => {
+      for (let i = 0; i < 512; i++) memory[i] = i * 37 + 11
+      e.start()
+      let trapped = false
+      try { e[f](...args) } catch { trapped = true }
+      return `${trapped} ${memory.slice(0, 512).join()}`
+    }
+    forms.forEach(({ what, args }, i) => {
+      for (const n of [0, 1, 4, 5]) {
+        const given = [64, n, 0xfffe, Math.min(n, 4), ...(args.name ? [8, 3] : []), ...(args.all ? [64] : []), ...(args.s ? [64, 4] : [])]
+        expect([what, n, made(`fill${i}`, given)]).toEqual([what, n, made(`loop${i}`, given)])
+      }
+    })
+  })
+
+  test('it is no bigger than the loop, with the test of a count that nothing bounds', async () => {
+    // (after each function is the one its export calls it through)
+    const sizes = codeSizes(await wasmOfSource(source)).slice(-4 * forms.length).filter((_, i) => i % 2 === 0)
+    // (a debug build of a range written with no elements stores nothing, and
+    // still sets the locals it would store from)
+    expect(forms.flatMap(({ what }, i) => (!what.startsWith('p[..0]') && sizes[2 * i] > sizes[2 * i + 1] ? [`${what}: ${sizes[2 * i]} > ${sizes[2 * i + 1]}`] : []))).toEqual([])
   })
 })

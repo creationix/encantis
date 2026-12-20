@@ -3,7 +3,7 @@
 This plugin gives Claude Code's LSP tool the [Encantis](https://github.com/creationix/encantis) language server for `.ents` files:
 
 - After each edit Claude makes to a `.ents` file, it sees the errors and warnings the compiler finds, without running a build.
-- It can go to a definition, find references, get the type at a position, list a file's declarations, and search the workspace for a declaration by name.
+- It can go to a definition, find references, get the type at a position, list a file's declarations, list a function's callers and what it calls, and search the workspace for a declaration by name.
 
 The plugin runs `encantis lsp`, the same language server as the [VS Code extension](https://marketplace.visualstudio.com/items?itemName=creationix.encantis-vscode-ext).
 

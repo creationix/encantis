@@ -4,59 +4,13 @@
 import type * as AST from './ast'
 import { argValue, partBinding } from './ast'
 import { typecheck, typeKey, instanceNodes, forNames, namedPartAt, genericDeclaring, isGenericDecl, readAsModuleName, isRefusedType, foreignVariantAt, type TypeCheckResult } from './checker'
-import { ownName, callOf, memberIn, instancesListed, applicationsListed, genericAround, type GenericInfo } from './instances'
+import { ownName, callOf, memberIn, instancesListed, applicationsListed, genericAround, builtinAt, BUILTIN_SIGNATURES, type GenericInfo } from './instances'
 import { type ResolvedType, typeToString, isLiteralType, byteSize, func, manyPointer, pointer, array, primitive, slice, VOID, unwrap, enumText, variantSignature } from './types'
 import { LineMap } from './position'
 import { extractComments, findDocComment, type Comment } from './comments'
 import { pieces } from './scan'
 import { buildDataSection, type DataRef } from './data-pack'
 import { calledDecl, writtenParam, writtenResult } from './queries'
-
-// === Builtin Function Signatures ===
-// Note: Many builtins are polymorphic. These signatures are for LSP display.
-// Actual type checking happens in checker.ts inferBuiltin.
-
-const BUILTIN_SIGNATURES: Record<string, ResolvedType> = {
-  // Float math (f32/f64) - shown as f64, actual type inferred from argument
-  sqrt: func([{ name: 'x', type: primitive('f64') }], [{ name: null, type: primitive('f64') }]),
-  abs: func([{ name: 'x', type: primitive('f64') }], [{ name: null, type: primitive('f64') }]),
-  ceil: func([{ name: 'x', type: primitive('f64') }], [{ name: null, type: primitive('f64') }]),
-  floor: func([{ name: 'x', type: primitive('f64') }], [{ name: null, type: primitive('f64') }]),
-  trunc: func([{ name: 'x', type: primitive('f64') }], [{ name: null, type: primitive('f64') }]),
-  nearest: func([{ name: 'x', type: primitive('f64') }], [{ name: null, type: primitive('f64') }]),
-  copysign: func(
-    [
-      { name: 'x', type: primitive('f64') },
-      { name: 'y', type: primitive('f64') },
-    ],
-    [{ name: null, type: primitive('f64') }],
-  ),
-
-  // Min/max (all numeric types)
-  min: func(
-    [
-      { name: 'a', type: primitive('i32') },
-      { name: 'b', type: primitive('i32') },
-    ],
-    [{ name: null, type: primitive('i32') }],
-  ),
-  max: func(
-    [
-      { name: 'a', type: primitive('i32') },
-      { name: 'b', type: primitive('i32') },
-    ],
-    [{ name: null, type: primitive('i32') }],
-  ),
-
-  // Integer bit operations (i32/i64/u32/u64): the count is a u8
-  clz: func([{ name: 'x', type: primitive('i32') }], [{ name: null, type: primitive('u8') }]),
-  ctz: func([{ name: 'x', type: primitive('i32') }], [{ name: null, type: primitive('u8') }]),
-  popcnt: func([{ name: 'x', type: primitive('i32') }], [{ name: null, type: primitive('u8') }]),
-
-  // A terminated array scanned for its zero: its length, or the slice of it
-  cstr_len: func([{ name: 'z', type: pointer(array(primitive('u8'), ['!'])) }], [{ name: null, type: primitive('u32') }]),
-  cstr: func([{ name: 'z', type: pointer(array(primitive('u8'), ['!'])) }], [{ name: null, type: slice(primitive('u8')) }]),
-}
 
 // Build a simplified expression string for hover hints
 // Uses source text directly to handle def-substituted expressions correctly
@@ -125,6 +79,8 @@ export interface MetaHint {
   // The name of a struct's field where it is declared: a field named like a
   // builtin (max: (i32) -> bool) is the field, not the builtin
   field?: boolean
+  // The name of a builtin where it is called: `type` is its signature there
+  builtin?: boolean
   // The function a call at this name calls, where the name alone does not
   // say it: an instance of a generic (index_of(T = u32)), the function a
   // comptime function parameter stands for
@@ -1455,11 +1411,9 @@ class MetaBuilder {
           this.addHint(expr.span.start, expr.name.length, this.symbols[symbolIndex].type, symbolIndex)
           break
         }
-        // Check for builtin functions when no symbol is found
-        const effectiveType = type ?? BUILTIN_SIGNATURES[expr.name]
-        if (effectiveType) {
-          const typeIndex = this.typeRegistry.register(effectiveType)
-          this.addHint(expr.span.start, expr.name.length, typeIndex, symbolIndex)
+        if (this.builtinHint(expr.span.start, expr.name, symbolIndex !== undefined || type !== undefined)) break
+        if (type) {
+          this.addHint(expr.span.start, expr.name.length, this.typeRegistry.register(type), symbolIndex)
         } else if (symbolIndex !== undefined && ['type', 'unique'].includes(this.symbols[symbolIndex].kind)) {
           // A type's name given for a comptime type parameter, size-of(Point),
           // has no type of its own: it is the type, shown as its symbol is.
@@ -1728,12 +1682,29 @@ class MetaBuilder {
     const recorded = this.checkResult.symbolRefs.get(at - this.shift)
     const symbolIndex = (recorded !== undefined ? this.symbolIndexByDef.get(recorded) : undefined) ?? this.symbolIndexByName.get(called) ?? this.symbolIndexByName.get(name)
     if (method !== null) this.generateHintsForExpr((callee as AST.MemberExpr).object)
+    if (this.builtinHint(callee.span.end - name.length, name, symbolIndex !== undefined)) return true
     // The checker typed the callee it resolved: f of f(x, a), or the name as written.
-    const type = this.checkResult.exprTypes.get(method !== null ? meant.callee : this.checked(callee)) ?? BUILTIN_SIGNATURES[name]
+    const type = this.checkResult.exprTypes.get(method !== null ? meant.callee : this.checked(callee))
     if (type) {
       const offset = method !== null ? callee.span.end - name.length : callee.span.start
       this.addHint(offset, name.length, this.writtenCall(offset, type) ?? this.typeRegistry.register(type), symbolIndex)
     }
+    return true
+  }
+
+  // The hint for a builtin where its name is called: its signature there
+  // (builtinAt), or the one for any operand where the checker has none, for a
+  // name that is no other thing's (`taken`). Whether it is a builtin's.
+  private builtinHint(offset: number, name: string, taken: boolean): boolean {
+    if (!Object.hasOwn(BUILTIN_SIGNATURES, name)) return false
+    const found = builtinAt(this.module, this.checkResult, offset)
+    if (!found && taken) return false
+    this.addHint(offset, name.length, this.typeRegistry.register(found?.type ?? BUILTIN_SIGNATURES[name]))
+    const hint = this.hints[this.lineMap.positionKey(offset)]
+    if (!hint) return true
+    hint.builtin = true
+    if (found?.instances) hint.instances = found.instances.map((i) => ({ in: i.in, type: this.typeRegistry.registerText(i.type) }))
+    if (found?.more !== undefined) hint.more = found.more
     return true
   }
 
