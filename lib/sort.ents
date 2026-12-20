@@ -92,9 +92,8 @@ export func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool)
 
 // Whether no element of xs must come before the one ahead of it.
 export func is_sorted(comptime T: type, xs: []T, comptime before: (T, T) -> bool) -> bool {
-  let p = xs.ptr
-  for i in xs.len {
-    return false when i > 0 && before(p[i], p[i - 1])
+  for i, x in xs[1..] ?? xs {
+    return false when before(x, xs.ptr[i])
   }
   return true
 }
