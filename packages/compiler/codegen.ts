@@ -3451,7 +3451,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const all = () => tests().reduce((a, c) => `(i32.and ${a} ${c})`)
   const trap = () => {
     if (tests().length === 0) return ''
-    const fails = /^\(i32\.eqz ([^]*)\)$/.exec(all())?.[1] ?? `(i32.eqz ${all()})`
+    const fails = /^\(i32\.eqz (.*)\)$/s.exec(all())?.[1] ?? `(i32.eqz ${all()})`
     return `\n(if ${fails} (then (unreachable)))`
   }
 
