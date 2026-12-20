@@ -4,7 +4,7 @@
 
 import type { Module } from '@encantis/compiler/ast';
 import { BUILTIN_NAMES, type TypeCheckResult } from '@encantis/compiler/checker';
-import { rename } from '@encantis/compiler/queries';
+import { rename, type RenameLocation } from '@encantis/compiler/queries';
 import { PRIMITIVE_NAMES } from '@encantis/compiler/types';
 import { nameAfter } from './scan';
 import { KEYWORDS } from './words';
@@ -22,9 +22,9 @@ export interface RenamePlan {
   // func add`): there the name it is exported by is written, so that the
   // module's exports stay as they are (`export "add" func plus`).
   exports: number[];
-  // Where the name is a field's, where the
-  // module declares it: other modules may name it too
-  field: number | null;
+  // Where the name is a field's, where it is declared, in this module (`file`
+  // null) or another: other modules may name it too
+  declared: { file: string | null; offset: number }[] | null;
 }
 
 export type Planned = RenamePlan | { refused: string } | null;
@@ -57,7 +57,13 @@ export function planRename(text: string, module: Module, check: TypeCheckResult,
           : null;
     if (own === found.oldName && places.includes(nameAfter(text, own, item.span.start))) exports.push(item.span.start);
   }
-  return { name: found.oldName, places, fields, both, exports, field: found.field ?? null };
+  return { name: found.oldName, places, fields, both, exports, declared: found.declared ?? null };
+}
+
+// The same of a field in another file of its program, at these places
+export function planOfField(name: string, locations: RenameLocation[]): RenamePlan {
+  const at = (only: (l: RenameLocation) => boolean | undefined) => locations.filter(only).map((l) => l.offset);
+  return { name, places: at(() => true), fields: at((l) => l.field), both: at((l) => l.both), exports: [], declared: null };
 }
 
 // Why a name cannot take the place of another, or null where it can: a value

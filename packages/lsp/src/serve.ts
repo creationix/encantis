@@ -72,11 +72,11 @@ import { BUILTIN_DOCS, BUILTINS, builtinText, CONVERSIONS, TYPE_DOCS } from './w
 import { complete, signatureHelp } from './complete';
 import { type Call, callsOf, type Holder, holderNamedAt, holdersOf, type Target } from './calls';
 import { bindingShown, inlayHints } from './hints';
-import { applyRename, planRename, type RenamePlan, refusedName } from './rename';
-import { fieldDeclared, fieldReferences, payloadFieldNamed, rename, resultReferences, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
+import { applyRename, planOfField, planRename, type RenamePlan, refusedName } from './rename';
+import { fieldAt, fieldDeclared, fieldLocations, fieldReferences, payloadFieldNamed, rename, resultReferences, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
 import { fileOf, pathFor, pathOf, sameFileSystem, uriFor, uriOf } from './paths';
 import { literalAt, nameAfter, pieceAt } from './scan';
-import { checkedAlone, exportedAt, type Files, importedIn, importersOf, referencesTo, sameNameIn, type SharedName, sharedNamed, sharedNames } from './shared';
+import { checkedAlone, exportedAt, type FieldFound, type FileFields, fieldsOf, fieldsTo, type Files, importedIn, importersOf, referencesTo, sameNameIn, type SharedName, sharedNamed, sharedNames } from './shared';
 import { typeToString } from '@encantis/compiler/types';
 import { branchGroupAt, branchHoverAt, labelAt, type BranchGroup } from '@encantis/compiler/branches';
 
@@ -451,8 +451,8 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     });
   }
 
-  // `instead`: the texts of other files, by path, to check the program with
-  // in place of theirs. `read`: given the path of each file the program asks
+  // `instead`: the texts of other files, by path or by file (fileOf), to check
+  // the program with in place of theirs. `read`: given the path of each file the program asks
   // for, also where it does not load (one missing, one that does not parse).
   async function programOf(
     uri: string,
@@ -465,7 +465,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const readFile = async (file: string): Promise<string | null> => {
       if (file === path) return text;
       read?.add(file);
-      const given = instead.get(file);
+      const given = instead.get(file) ?? (instead.size > 0 ? instead.get(fileOf(uriFor(file, uri))) : undefined);
       if (given !== undefined) return given;
       const open = documentAt(file, uri);
       if (open) return open.getText();
@@ -1239,11 +1239,14 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // an error, or the new name is not, at each place, what the old one was
   // (another name of that spelling is seen there instead, or hides it).
   // `alone`: the analysis is of the text on its own, not in its program.
-  async function renameProblem(uri: string, analysis: Pick<Analysis, 'check'>, renamed: { text: string; places: number[]; edits: TextEdit[] }, name: string, oldName: string, alone = false): Promise<string | null> {
+  // `instead`: the renamed texts of other files (see programOf). `places`:
+  // whether the places are checked here (a field's are, across files, by
+  // fieldRenamed).
+  async function renameProblem(uri: string, analysis: Pick<Analysis, 'check'>, renamed: { text: string; places: number[]; edits: TextEdit[] }, name: string, oldName: string, alone = false, instead?: ReadonlyMap<string, string>, places = true): Promise<string | null> {
     const parsed = parse(renamed.text);
     let module = parsed.module ?? recoverParse(renamed.text, parse, parsed)?.module;
     if (!module) return 'the renamed text does not parse';
-    const program = !alone && parsed.module && getSourceImports(module, true).length > 0 ? await programOf(uri, renamed.text) : null;
+    const program = !alone && parsed.module && getSourceImports(module, true).length > 0 ? await programOf(uri, renamed.text, instead) : null;
     if (program) module = program.module;
     const check = program?.checkResult ?? typecheck(module, { source: renamed.text });
     // An error the program has already may say where something is (`first
@@ -1267,9 +1270,8 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     if (check.errors.length > analysis.check.errors.length || added.length > 0) {
       return `renamed to '${name}', the program would not check: ${added[0]?.message ?? check.errors[0]?.message}`;
     }
-    const found = renamed.places.length > 0 ? rename(renamed.text, module, check, renamed.places[0]) : null;
-    const places = (found?.locations ?? []).map((l) => l.offset).sort((a, b) => a - b);
-    if (places.join() !== renamed.places.join()) {
+    const found = places && renamed.places.length > 0 ? rename(renamed.text, module, check, renamed.places[0]) : null;
+    if (places && (found?.locations ?? []).map((l) => l.offset).sort((a, b) => a - b).join() !== renamed.places.join()) {
       return `'${name}' is a name here already: renamed to it, some of its uses would mean another thing`;
     }
     return null;
@@ -1285,18 +1287,23 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // read, one that does not parse and imports it (as far as it parses), one
   // that imports it whose program does not load. The files are listed afresh;
   // where they cannot all be, that is said, as nothing could be checked.
-  async function dependentProblem(uri: string, renamed: string, name: string): Promise<string | null> {
+  // `edited`: the renamed text of each file the rename edits, by its file
+  // (fileOf), the document's among them; `listed`: the workspace's files,
+  // where they are listed already.
+  async function dependentProblem(uri: string, edited: ReadonlyMap<string, string>, name: string, listed?: string[]): Promise<string | null> {
     const own = pathFor(uri);
     if (!own) return null;
     const file = (path: string) => path.replace(/^.*[\\/]/, '');
-    const ownName = file(own).replace(/\.ents$/, '');
+    const isEdited = (path: string, near: string) => edited.has(fileOf(uriFor(path, near)));
+    const editedNames = [...edited.keys()].map((f) => file(pathFor(f) ?? f).replace(/\.ents$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     // A path that names this file: its own, or for a file of this
     // computer's, one with the same real path (an import through a link,
     // which a program reads first)
     const ownReal = uri.startsWith('file:') ? realPathOf(own) ?? own : null;
     const isOwn = (path: string) => path === own || (ownReal !== null && (realPathOf(path) ?? path) === ownReal);
     const holdsOwn = (sources: ReadonlyMap<string, string> | undefined) => [...(sources?.keys() ?? [])].find(isOwn);
-    const others = new Set([...documents.all().map((d) => d.uri), ...(await workspaceFiles(true))]);
+    const holdsEdited = (sources: ReadonlyMap<string, string> | undefined, near: string) => [...(sources?.keys() ?? [])].some((p) => isEdited(p, near));
+    const others = new Set([...documents.all().map((d) => d.uri), ...(listed ?? (await workspaceFiles(true)))]);
     for (const other of others) {
       const path = pathFor(other);
       if (!path || isOwn(path) || !sameFileSystem(other, uri)) continue;
@@ -1309,44 +1316,44 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       const module = parsed.module ?? recovered?.module;
       if (!module) {
         // Nothing of it parses: whether it imports this module is not known
-        if (new RegExp(`"[^"]*\\b${ownName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\.ents)?"`).test(text)) {
+        if (editedNames.some((n) => new RegExp(`"[^"]*\\b${n}(?:\\.ents)?"`).test(text))) {
           return `${file(path)} may use this module and does not parse, so it could not be checked`;
         }
         continue;
       }
       const imports = getSourceImports(module, true);
-      const direct = imports.some((decl) => isOwn(resolveModulePath(decl.module, path)));
+      const direct = imports.some((decl) => isEdited(resolveModulePath(decl.module, path), other));
       if (recovered) {
         // What recovery left out may import it too: a test whose brace is not
         // closed yet, an import being written. Its imports are read from the
         // text left out, and a module one of them names holds it where that
         // module's program does.
         const omitted = recovered.leftOut.flatMap((span) => importedIn(text.slice(span.start, span.end))).map((spec) => resolveModulePath(spec, path));
-        let holds = direct || omitted.some(isOwn) || (imports.length > 0 && holdsOwn((await programOf(other, recovered.text))?.sources) !== undefined);
+        let holds = direct || omitted.some((p) => isEdited(p, other)) || (imports.length > 0 && holdsEdited((await programOf(other, recovered.text))?.sources, other));
         for (const dep of omitted) {
           if (holds) break;
           const depText = await textOf(uriFor(dep, other));
-          holds = depText !== null && holdsOwn((await programOf(uriFor(dep, other), depText))?.sources) !== undefined;
+          holds = depText !== null && holdsEdited((await programOf(uriFor(dep, other), depText))?.sources, other);
         }
         if (holds) return `${file(path)}, which uses this module, does not parse yet, so it could not be checked`;
         continue;
       }
-      if (imports.length === 0) continue;
+      const renamedHere = edited.get(fileOf(other));
+      if (imports.length === 0 && renamedHere === undefined) continue;
       const now = await programOf(other, text);
       if (!now) {
         if (direct) return `${file(path)}, which imports this module, could not be checked: its program does not load`;
         continue;
       }
-      // The renamed text in place of the file, by the path the program reads it by
-      const read = holdsOwn(now.sources);
-      if (read === undefined) continue;
-      const then = await programOf(other, text, new Map([[read, renamed]]));
+      // The renamed texts in place of the files'
+      if (!holdsEdited(now.sources, other)) continue;
+      const then = await programOf(other, renamedHere ?? text, edited);
       const errors = (program: ProgramCheckResult) => [...program.results.values()].flatMap((r) => r.errors.map((e) => e.message));
       const before = errors(now.program).map(withoutPlaces);
       const after = then ? errors(then.program) : ['the renamed program does not load'];
       const added = after.filter((message) => !before.includes(withoutPlaces(message)));
       if (after.length > before.length || added.length > 0) {
-        return `renamed to '${name}', ${file(path)}, which uses this module, would not check: ${added[0] ?? after[0]}`;
+        return `renamed to '${name}', ${file(path)}${holdsOwn(now.sources) !== undefined ? ', which uses this module,' : ''} would not check: ${added[0] ?? after[0]}`;
       }
     }
     return null;
@@ -1372,24 +1379,37 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const why = refusedName(plan.name, params.newName);
     if (why) throw refuse(why);
     if (params.newName === plan.name) return { changes: {} };
-    const renamed = applyRename(analysis.text, plan, params.newName);
-    const at = (offset: number) => offsetToPosition(analysis.text, offset);
-    const edits = renamed.edits.map((e) => ({ range: { start: at(e.start), end: at(e.end) }, newText: e.newText }));
-    const problem = await renameProblem(uri, analysis, renamed, params.newName, plan.name);
-    if (problem) throw refuse(problem);
-    // A field is named by other modules, which rename does not edit, and so
-    // is a variant, by a pattern on a value of its enum that another module
-    // takes apart: also one whose name an earlier declaration has, which is
-    // no symbol of the module (clashingVariantAt)
-    const variant = analysis.check.symbols.get(plan.name)?.kind === 'variant' || clashingVariantAt(analysis.module, analysis.check, found.start) !== null;
-    if (plan.field !== null || variant) {
-      const elsewhere = await dependentProblem(uri, renamed.text, params.newName).catch((e: unknown) => {
-        throw refuse(`the workspace's files could not all be listed, so the modules that use this one could not be checked: ${(e as Error)?.message ?? e}`);
-      });
+    const listed = (): Promise<string[]> => workspaceFiles(true).catch((e: unknown) => {
+      throw refuse(`the workspace's files could not all be listed, so the modules that use this one could not be checked: ${(e as Error)?.message ?? e}`);
+    });
+    const editsOf = (text: string, renamed: ReturnType<typeof applyRename>) => {
+      const at = (offset: number) => offsetToPosition(text, offset);
+      return renamed.edits.map((e) => ({ range: { start: at(e.start), end: at(e.end) }, newText: e.newText }));
+    };
+    let changes: TextDocumentEdit[];
+    if (plan.declared !== null) {
+      // A field: in every file that names it, each checked with the others renamed
+      const uris = await listed();
+      const files = await fieldRenamed(uri, analysis, plan, params.newName, uris);
+      if ('refused' in files) throw refuse(files.refused);
+      const edited = new Map(files.map((f) => [fileOf(f.uri), f.renamed.text]));
+      const elsewhere = await dependentProblem(uri, edited, params.newName, uris);
       if (elsewhere) throw refuse(elsewhere);
+      changes = files.map((f) => ({ textDocument: { uri: f.uri, version: f.version }, edits: editsOf(f.text, f.renamed) }));
+    } else {
+      const renamed = applyRename(analysis.text, plan, params.newName);
+      const problem = await renameProblem(uri, analysis, renamed, params.newName, plan.name);
+      if (problem) throw refuse(problem);
+      // A variant is named by a pattern on a value of its enum that another
+      // module takes apart: also one whose name an earlier declaration has,
+      // which is no symbol of the module (clashingVariantAt)
+      if (analysis.check.symbols.get(plan.name)?.kind === 'variant' || clashingVariantAt(analysis.module, analysis.check, found.start) !== null) {
+        const elsewhere = await dependentProblem(uri, new Map([[fileOf(uri), renamed.text]]), params.newName, await listed());
+        if (elsewhere) throw refuse(elsewhere);
+      }
+      changes = [{ textDocument: { uri, version: version as number | null }, edits: editsOf(analysis.text, renamed) }, ...(await importersRenamed(uri, found.start, plan.name, params.newName))];
     }
     if (documents.get(uri)?.version !== version) throw refuse('The file changed while the rename was checked: try again');
-    const changes = [{ textDocument: { uri, version: version as number | null }, edits }, ...(await importersRenamed(uri, found.start, plan.name, params.newName))];
     if (changes.some(({ textDocument: t }) => (documents.get(t.uri)?.version ?? null) !== t.version)) throw refuse('A file changed while the rename was checked: try again');
     return versionedEdits ? { documentChanges: changes } : { changes: Object.fromEntries(changes.map((c) => [c.textDocument.uri, c.edits])) };
   }));
@@ -1420,6 +1440,42 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       });
     });
   }));
+
+  // A field renamed in every file that names it (fieldsTo), each with the text
+  // and the version of its document it was planned from, or why not: a file of
+  // them would mean something else, or check where it does not now (the
+  // others are dependentProblem's). The places are checked across the files:
+  // renamed, the field's name is where the field is, and nowhere else.
+  async function fieldRenamed(uri: string, analysis: Analysis, plan: RenamePlan, newName: string, listed: string[]): Promise<{ uri: string; text: string; version: number | null; renamed: ReturnType<typeof applyRename> }[] | { refused: string }> {
+    const read = reader();
+    const files: Files = { ...filesBy(read), list: async () => [...new Set([...documents.all().map((d) => d.uri), ...listed])] };
+    const declared = (plan.declared ?? []).map((d) => ({ uri: d.file === null ? uri : documentAt(d.file, uri)?.uri ?? uriFor(d.file, uri), offset: d.offset }));
+    const { found } = await fieldsTo(files, declared, plan.name);
+    const own = found.find((f) => fileOf(f.uri) === fileOf(uri));
+    if (own && own.text !== analysis.text) return { refused: 'The file changed while the rename was checked: try again' };
+    const planned = [{ uri, text: analysis.text, plan: own ? planOfField(plan.name, own.places) : plan, declared: own?.declared ?? [] }, ...found.filter((f) => f !== own).map((f) => ({ uri: f.uri, text: f.text, plan: planOfField(plan.name, f.places), declared: f.declared }))];
+    const renamed = planned.map((p) => ({ ...p, version: documents.get(p.uri)?.version ?? null, renamed: applyRename(p.text, p.plan, newName) }));
+    const edited = new Map(renamed.map((r) => [fileOf(r.uri), r.renamed.text]));
+    const problem = await renameProblem(uri, analysis, renamed[0].renamed, newName, plan.name, false, edited, !own);
+    if (problem) return { refused: problem };
+    if (own) {
+      // Where each declaration is once renamed: after the edits before it
+      const moved = (edits: TextEdit[], offset: number) => offset + edits.filter((e) => e.start < offset).reduce((n, e) => n + e.newText.length - (e.end - e.start), 0);
+      const after: Files = { ...files, read: async (u) => edited.get(fileOf(u)) ?? read(u), fields: (u) => fieldsIn(u, async (v) => edited.get(fileOf(v)) ?? read(v), edited) };
+      const then = await fieldsTo(after, renamed.flatMap((r) => r.declared.map((offset) => ({ uri: r.uri, offset: moved(r.renamed.edits, offset) }))), newName);
+      for (const f of then.found) {
+        const was = renamed.find((r) => fileOf(r.uri) === fileOf(f.uri));
+        if (was?.renamed.places.join() === f.places.map((l) => l.offset).join()) continue;
+        const where = fileOf(f.uri) === fileOf(uri) ? '' : `, in ${decodeURIComponent(f.uri.replace(/^.*\//, ''))}`;
+        return { refused: `'${newName}' is a name here already${where}: renamed to it, some of its uses would mean another thing` };
+      }
+    }
+    for (const r of renamed) {
+      const open = documents.get(r.uri);
+      if (open && open.getText() !== r.text) return { refused: 'A file changed while the rename was checked: try again' };
+    }
+    return renamed;
+  }
 
   // The edits of the files that import what is renamed in the file that
   // exports it, and name it the same: there it is renamed too. An importer
@@ -1676,6 +1732,12 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         found.flatMap(({ uri, text, places }) => locationsOf(uri, text, places)),
       );
     }
+    // A field, in every file that names it
+    const field = fieldHere(params);
+    if (field) {
+      const all = params.context?.includeDeclaration === true;
+      return field.then((found) => found.flatMap(({ uri, text, places, declared }) => locationsOf(uri, text, places.filter((l) => all || !declared.includes(l.offset)).map((l) => ({ at: l.offset, length: l.length })))));
+    }
     const found = symbolAt(params);
     if (!found) {
       const member = memberAt(params);
@@ -1691,6 +1753,25 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     if (analysis.recovered?.unseenNames.has(symbol.name)) return null;
     return placesOf(found).slice(params.context?.includeDeclaration ? 0 : 1);
   }));
+
+  // The places of the field a position of an open document names, in every
+  // file that names it (fieldsTo), and in the document where its program does
+  // not load
+  function fieldHere(params: TextDocumentPositionParams): Promise<FieldFound[]> | null {
+    const { uri } = params.textDocument;
+    const document = documents.get(uri);
+    const analysis = document && analysisOf(uri, document.getText());
+    const word = analysis && getWordAtOffset(analysis.text, document.offsetAt(params.position));
+    if (!word || !answersAt(analysis, word.start) || analysis.recovered?.unseenNames.has(word.word)) return null;
+    const field = fieldAt(analysis.text, analysis.module, analysis.check, word.start);
+    if (!field) return null;
+    const declared = field.declared.map((d) => ({ uri: d.file === null ? uri : documentAt(d.file, uri)?.uri ?? uriFor(d.file, uri), offset: d.offset }));
+    return fieldsTo(filesBy(reader()), declared, field.name).then(({ found }) => {
+      if (found.some((f) => fileOf(f.uri) === fileOf(uri))) return found;
+      const places = fieldLocations(analysis.check, field.declared, field.name.length).filter((l) => answersAt(analysis, l.offset));
+      return [{ uri, text: analysis.text, places, declared: field.declared.flatMap((d) => (d.file === null ? [d.offset] : [])) }, ...found];
+    });
+  }
 
   // The name files share that is written at a position of an open document
   function sharedAt(params: TextDocumentPositionParams): SharedName | null {
@@ -1779,7 +1860,26 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     return analysis ? sharedOfAnalysis(uri, analysis) : [];
   }
 
-  const filesBy = (read: Read): Files => ({ list: sourceUris, read, shared: (uri) => sharedIn(uri, read) });
+  const filesBy = (read: Read): Files => ({ list: sourceUris, read, shared: (uri) => sharedIn(uri, read), fields: (uri) => fieldsIn(uri, read) });
+
+  // What a file's program says of the fields its files name, kept by the URI of
+  // the file while the text of each file of the program is the same. With
+  // `instead` (see programOf), checked again and not kept.
+  const programFields = new Map<string, FileFields[]>();
+  async function fieldsIn(uri: string, read: Read, instead?: ReadonlyMap<string, string>): Promise<FileFields[] | null> {
+    const kept = instead ? undefined : programFields.get(uri);
+    if (kept) {
+      let same = true;
+      for (const t of kept) if ((await read(uriFor(t.path, uri))) !== t.text) same = false;
+      if (same) return kept;
+    }
+    const text = await read(uri);
+    const program = text === null ? null : await programOf(uri, text, instead);
+    if (!program?.sources) return null;
+    const tables = fieldsOf(program.program, program.sources);
+    if (!instead) programFields.set(uri, tables);
+    return tables;
+  }
 
   async function fileCalls(uri: string, read: Read): Promise<FileCalls | null> {
     const open = documents.get(uri);

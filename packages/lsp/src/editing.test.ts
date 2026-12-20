@@ -390,7 +390,7 @@ export func f(p: Point) -> i32 {
     expect(await refused(text, text.indexOf('x: i32'), 'left')).toContain("renamed to 'left', the program would not check")
   })
 
-  test('a field another module of the workspace names is not renamed', async () => {
+  test('a field is renamed in each module of the workspace that names it, the results its import writes too', async () => {
     const lib = 'file:///ws/lib.ents'
     const main = 'file:///ws/main.ents'
     const libText = 'export func pair(n: u32) -> (count: u32, clipped: bool) => (count: n, clipped: n > 9)\n'
@@ -401,13 +401,17 @@ export func f(p: Point) -> i32 {
     await s.open(lib, libText)
     const rename = (offset: number, newName: string) => s.at<Promise<WorkspaceEdit>>('onRenameRequest', lib, libText, offset, { newName })
     // main.ents reads count
-    await expect(rename(libText.indexOf('count:'), 'total')).rejects.toThrow(
-      "renamed to 'total', main.ents, which uses this module, would not check: no field 'count' on type (total: u32, clipped: bool)",
-    )
-    // It names clipped only in its import, which is not where it reads it
-    expect(applied(libText, await rename(libText.indexOf('clipped:'), 'cut'), lib)).toBe(
-      'export func pair(n: u32) -> (count: u32, cut: bool) => (count: n, cut: n > 9)\n',
-    )
+    const edit = await rename(libText.indexOf('count:'), 'total')
+    expect(applied(libText, edit, lib)).toBe('export func pair(n: u32) -> (total: u32, clipped: bool) => (total: n, clipped: n > 9)\n')
+    expect(applied(mainText, edit, main)).toBe(mainText.replace('(count: u32', '(total: u32').replace('.count', '.total'))
+    // and from there, the same
+    await s.open(main, mainText)
+    const there = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', main, mainText, mainText.indexOf('.count') + 1, { newName: 'total' })
+    expect([applied(libText, there, lib), applied(mainText, there, main)]).toEqual([applied(libText, edit, lib), applied(mainText, edit, main)])
+    // It names clipped only in its import
+    const cut = await rename(libText.indexOf('clipped:'), 'cut')
+    expect(applied(libText, cut, lib)).toBe('export func pair(n: u32) -> (count: u32, cut: bool) => (count: n, cut: n > 9)\n')
+    expect(applied(mainText, cut, main)).toContain('(count: u32, cut: bool)')
   })
 
   // A module that never writes pair(n).count still needs count, where it
@@ -429,6 +433,36 @@ export func f() -> u32 => take(pair(3))
     }
     // A struct no other module gives elsewhere
     expect(applied(libText, await rename(libText.indexOf('left:'), 'first'), lib)).toContain('-> (first: u32, right: u32) => (first: 1, right: 2)')
+  })
+
+  // A struct is not imported: a module that uses another's declares it again,
+  // and what its import writes ties the two (#739)
+  test('a struct each module declares, tied by an import, is renamed in both, and in a third that names it', async () => {
+    const texts: Record<string, string> = {
+      'lib.ents': 'type P = (xx: u32, yy: u32)\nexport func mk() -> P => P(1, 2)\nexport func half(comptime n: u32) -> (low: u32, high: u32) => (low: n / 2, high: n - n / 2)\n',
+      'mid.ents': 'import "./lib" (\n  "mk" func mk() -> Q\n  "half" func half(comptime n: u32) -> (low: u32, high: u32)\n)\ntype Q = (xx: u32, yy: u32)\nexport func two() -> u32 { let q: Q = mk()  return q.xx + mk().xx + half(9).low }\n',
+      'top.ents': 'import "./mid" "two" func two() -> u32\ntype R = (xx: u32)\nexport func top() -> u32 => two() + R(1).xx\n',
+    }
+    const s = serverOf(texts)
+    const lib = `${ws}lib.ents`
+    const mid = `${ws}mid.ents`
+    await s.open(mid, texts['mid.ents'])
+    const shown = async (find: string, includeDeclaration: boolean) => (await s.at<Promise<{ uri: string; range: { start: { line: number; character: number } } }[]>>('onReferences', mid, texts['mid.ents'], texts['mid.ents'].indexOf(find), { context: { includeDeclaration } })).map((p) => `${p.uri.slice(ws.length)} ${p.range.start.line}:${p.range.start.character}`)
+    // The type of each module, and the reads of either
+    expect(await shown('xx + mk', false)).toEqual(['mid.ents 5:53', 'mid.ents 5:63'])
+    // (the file that declares the field named first: mid.ents's own, then lib.ents's)
+    expect(await shown('xx + mk', true)).toEqual(['mid.ents 4:10', 'mid.ents 5:53', 'mid.ents 5:63', 'lib.ents 0:10'])
+    expect(await shown('low }', true)).toEqual(['lib.ents 2:38', 'lib.ents 2:63', 'mid.ents 2:40', 'mid.ents 5:76'])
+    const edit = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', mid, texts['mid.ents'], texts['mid.ents'].indexOf('xx: u32'), { newName: 'wide' })
+    expect(applied(texts['lib.ents'], edit, lib)).toStartWith('type P = (wide: u32, yy: u32)\n')
+    expect(applied(texts['mid.ents'], edit, mid)).toContain('type Q = (wide: u32, yy: u32)\nexport func two() -> u32 { let q: Q = mk()  return q.wide + mk().wide + half(9).low }')
+    // top.ents's R is a struct of its own
+    expect(edit.changes?.[`${ws}top.ents`]).toBeUndefined()
+    // A result of a generic, which its import writes too
+    const low = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', mid, texts['mid.ents'], texts['mid.ents'].indexOf('low }'), { newName: 'small' })
+    expect(applied(texts['lib.ents'], low, lib)).toContain('-> (small: u32, high: u32) => (small: n / 2,')
+    expect(applied(texts['mid.ents'], low, mid)).toContain('-> (small: u32, high: u32)\n)')
+    expect(applied(texts['mid.ents'], low, mid)).toContain('half(9).small }')
   })
 
   test('a file that changes while the rename is checked is not edited, and an edit says its version', async () => {
@@ -482,7 +516,7 @@ export func f() -> u32 => take(pair(3))
     await s.ask<Promise<unknown>>('onWorkspaceSymbol', { query: '' })
     files.set(pathOf(main) as string, 'import "./lib" "pair" func pair(n: u32) -> (count: u32, clipped: bool)\nexport func f() -> u32 => pair(3).count\n')
     found = async () => [lib, main]
-    await expect(rename()).rejects.toThrow('main.ents, which uses this module, would not check')
+    expect(applied(files.get(pathOf(main) as string) as string, await rename(), main)).toContain('pair(3).total')
   })
 
   test('a field is not renamed where a module that may use it cannot be checked', async () => {
@@ -520,7 +554,7 @@ export func f() -> u32 => take(pair(3))
     await expect(rename()).rejects.toThrow('main.ents, which imports this module, could not be checked: its program does not load')
     // Once it parses and loads, it is checked
     files.set(pathOf(main) as string, uses)
-    await expect(rename()).rejects.toThrow("main.ents, which uses this module, would not check: no field 'count'")
+    expect(applied(uses, await rename(), main)).toBe(uses.replace('(count:', '(total:').replace('.count', '.total'))
     // An import that is commented out is none
     files.set(pathOf(main) as string, 'export func g() -> u32 => 1\ntest "t" {\n  // import "./lib" "pair" func pair(n: u32) -> (count: u32, clipped: bool)\n  assert true\n')
     expect(applied(libText, await rename(), lib)).toContain('-> (total: u32, clipped: bool) => (total: n,')
@@ -572,7 +606,7 @@ func g() -> u8 => f(mk(1)) + f(gl) + f(Red)
       for (let n = 0; n < places.length; n++) {
         const offset = nth(word, n)
         expect(at(s.at<Place>('onDefinition', uri, COLORS, offset))).toBe(places[0])
-        expect(s.at<Place[]>('onReferences', uri, COLORS, offset, { context: { includeDeclaration: true } }).map(at)).toEqual(places)
+        expect((await s.at<Place[] | Promise<Place[]>>('onReferences', uri, COLORS, offset, { context: { includeDeclaration: true } })).map(at)).toEqual(places)
         // The declaration is a write. (A use followed by `=` is one too, as
         // the highlight of any name has it: `gl: Color = ...`.)
         const highlights = s.at<Place[]>('onDocumentHighlight', uri, COLORS, offset)
@@ -740,9 +774,9 @@ describe('an enum: what the editor says where names meet', () => {
       "renamed to 'Txt', main.ents, which uses this module, would not check: Json has no variant 'Text'",
     )
     await s.open(main, mainText)
-    await expect(s.at<Promise<WorkspaceEdit>>('onRenameRequest', main, mainText, mainText.indexOf('s: t'), { newName: 'q' })).rejects.toThrow(
-      "'s' is a field of an enum that json.ents declares: rename it there",
-    )
+    // A payload's field is renamed where its enum declares it too
+    const edit = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', main, mainText, mainText.indexOf('s: t'), { newName: 'q' })
+    expect([applied(jsonText, edit, json), applied(mainText, edit, main)]).toEqual([jsonText.replace('Text(s:', 'Text(q:'), mainText.replace('Text(s: t)', 'Text(q: t)')])
   })
 
   test("in a generic's body: a shorthand argument, a comptime value parameter given as one, a pattern on another module's enum", async () => {
@@ -834,42 +868,43 @@ export func g() -> u32 => split(42).ones
     const s = server()
     await s.open(uri, text)
     expect(s.sent.get(uri)).toEqual([])
-    const ask = (name: string, find: string, plus: number, includeDeclaration = true) => s.at<Place[] | null>(name, uri, text, text.indexOf(find) + plus, { context: { includeDeclaration } })
-    return { s, references: (find: string, plus: number, all = true) => ask('onReferences', find, plus, all)?.map(at), highlights: (find: string, plus: number) => ask('onDocumentHighlight', find, plus)?.map(marked) }
+    const ask = (name: string, find: string, plus: number, includeDeclaration = true) => s.at<Place[] | null | Promise<Place[]>>(name, uri, text, text.indexOf(find) + plus, { context: { includeDeclaration } })
+    return { s, references: async (find: string, plus: number, all = true) => (await ask('onReferences', find, plus, all))?.map(at), highlights: (find: string, plus: number) => (ask('onDocumentHighlight', find, plus) as Place[] | null)?.map(marked) }
   }
 
   test('every place that names it, and none of another struct', async () => {
     const { references, highlights } = await open()
     const X = ['0:10', '3:4', '4:4', '5:7', '6:12', '7:11']
     for (const [find, plus] of [['x: i32', 0], ['p.x =', 2], ['p.x +=', 2], ['x: x', 0], ['r.x', 2]] as const) {
-      expect(references(find, plus)).toEqual(X)
-      expect(references(find, plus, false)).toEqual(X.slice(1))
+      expect(await references(find, plus)).toEqual(X)
+      expect(await references(find, plus, false)).toEqual(X.slice(1))
       expect(highlights(find, plus)).toEqual(['0:10 write', '3:4 write', '4:4 write', '5:7', '6:12', '7:11'])
     }
-    expect(references('q.x', 2)).toEqual(['1:10', '3:10'])
+    expect(await references('q.x', 2)).toEqual(['1:10', '3:10'])
     // A shorthand is its variable's too, which is what it is asked as
-    expect(references('x:, y: b', 0)).toEqual(['5:7', '6:15'])
+    expect(await references('x:, y: b', 0)).toEqual(['5:7', '6:15'])
   })
 
   test('a named result is a variable of its function and a field of its calls', async () => {
     const { references, highlights } = await open()
     for (const [find, plus] of [['ones: u32', 0], ['ones = n', 0], [').ones', 2]] as const) {
-      expect(references(find, plus)).toEqual(['9:34', '11:2', '13:36'])
-      expect(references(find, plus, false)).toEqual(['11:2', '13:36'])
+      expect(await references(find, plus)).toEqual(['9:34', '11:2', '13:36'])
+      expect(await references(find, plus, false)).toEqual(['11:2', '13:36'])
       expect(highlights(find, plus)).toEqual(['9:34 write', '11:2 write', '13:36'])
     }
   })
 
-  test("another file's field: this file's uses, and where it is declared", async () => {
+  test("another file's field: its places in every file, and where each declares it", async () => {
     const lib = 'export func split(n: u32) -> (tens: u32, ones: u32) {\n  tens = n / 10\n  ones = n % 10\n}\n'
     const main = 'import "./lib" "split" func split(n: u32) -> (tens: u32, ones: u32)\nfunc g(n: u32) -> u32 {\n  let s = split(n)\n  return s.ones + split(7).ones\n}\nexport func go() -> u32 => g(5)\n'
     const s = server({ readFile: async (path) => (path === pathOf('file:///project/lib.ents') ? lib : null) })
     await s.open(uri, main)
     expect(s.sent.get(uri)).toEqual([])
-    const ask = (includeDeclaration: boolean) => s.at<Place[]>('onReferences', uri, main, main.indexOf('s.ones') + 2, { context: { includeDeclaration } }).map((p) => `${p.uri.replace(/^.*\//, '')} ${at(p)}`)
-    const uses = ['shapes.ents 3:11', 'shapes.ents 3:27']
-    expect(ask(false)).toEqual(uses)
-    expect(ask(true)).toEqual(['lib.ents 0:41', ...uses])
+    const ask = async (includeDeclaration: boolean) => (await s.at<Promise<Place[]>>('onReferences', uri, main, main.indexOf('s.ones') + 2, { context: { includeDeclaration } })).map((p) => `${p.uri.replace(/^.*\//, '')} ${at(p)}`)
+    // lib.ents's use too, and the import that writes it (#739)
+    const uses = ['lib.ents 2:2', 'shapes.ents 3:11', 'shapes.ents 3:27']
+    expect(await ask(false)).toEqual(uses)
+    expect(await ask(true)).toEqual(['lib.ents 0:41', 'lib.ents 2:2', 'shapes.ents 0:57', 'shapes.ents 3:11', 'shapes.ents 3:27'])
   })
 })
 
@@ -2042,8 +2077,7 @@ describe('the program as it is', () => {
       const s = server({ findFiles: async () => [lib, main], readFile: (path) => readFile(path, 'utf8').catch(() => null) })
       await s.open(lib, libText)
       const rename = (offset: number, newName: string) => s.at<Promise<WorkspaceEdit>>('onRenameRequest', lib, libText, offset, { newName })
-      await expect(rename(libText.indexOf('count:'), 'total')).rejects.toThrow("renamed to 'total', main.ents, which uses this module, would not check")
-      // A field main.ents only names in its import is renamed
+      expect(applied(mainText, await rename(libText.indexOf('count:'), 'total'), main)).toContain('func pair(n: u32) -> (total: u32, clipped: bool)\nimport "./lib" "one" func one() -> u32\nexport func f() -> u32 => pair(3).total + one()')
       expect(applied(libText, await rename(libText.indexOf('clipped:'), 'cut'), lib)).toContain('(count: u32, cut: bool)')
     } finally {
       await rm(dir, { recursive: true })
