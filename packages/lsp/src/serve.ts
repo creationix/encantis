@@ -210,9 +210,10 @@ function nestedDetails(analysis: Analysis, offset: number): string {
     ...(found?.captures !== undefined ? [`captures ${found.captures}`] : []),
     ...(found?.capturedFrom !== undefined ? [`captured from ${codeSpan(found.capturedFrom)}`] : []),
   ];
-  // One in a generic's body: its signature, as code, and what it captures
-  // in each instance
-  const listed = (found?.capturesIn ?? []).map((i) => `- in ${i.in.map((n) => codeSpan(n)).join(', ')}: ${i.signature ? `${codeSpan(i.signature)}, ` : ''}captures ${i.type}`);
+  // One in a generic's body: its signature in each instance, as code, where
+  // they differ
+  const listed = (found?.nestedIn === undefined ? [] : (found.instances ?? [])).map((i) => `- in ${i.in.map((n) => codeSpan(n)).join(', ')}: ${codeSpan(i.type)}`);
+  if (found?.nestedIn !== undefined && found.more !== undefined) listed.push(`- and ${found.more} more instance${found.more === 1 ? '' : 's'}`);
   return (parts.length > 0 ? `\n\n${parts.join('; ')}` : '') + (listed.length > 0 ? `\n\n${listed.join('\n')}` : '');
 }
 

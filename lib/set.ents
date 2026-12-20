@@ -25,7 +25,7 @@
 import "./stack" (
   "checks_on" func checks_on() -> u32
   "reset" func reset(m: u32)
-  "alloc" func alloc(n: u32) -> u32
+  "alloc_one" func alloc_one(comptime T: type) -> *mut T
   "zeroed" func zeroed(n: u32) -> u32
 )
 
@@ -45,7 +45,7 @@ func table(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> b
 // keys with these. Traps for a bits of 32 or more.
 export func hashset(comptime K: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Set(K, hash, eq) {
   assert bits < 32
-  let s = alloc(sizeof(Set(K, hash, eq))) as *mut Set(K, hash, eq)
+  let s = alloc_one(Set(K, hash, eq))
   s.table(1:u32 << bits)
   return s
 }

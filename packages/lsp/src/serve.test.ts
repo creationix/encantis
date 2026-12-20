@@ -925,8 +925,8 @@ test "exprs" {
   })
 
   // A nested function in a generic's body is one in each instance: hover
-  // names the generic and what it captures in each
-  test('hover at a nested function of a generic lists what it captures in each instance', () => {
+  // names the generic and what it captures, the same in each
+  test('hover at a nested function of a generic says once what it captures', () => {
     const generic = `func gapply(comptime f: (u32) -> u32, x: u32) -> u32 {
   let v: u32 = x
   func gh(y: u32) -> u32 => f(y + v)
@@ -938,8 +938,7 @@ export func usemod(n: u32) -> u32 => gapply(dbl, n) + gapply(modf, 2)
 `
     const hover = hoverIn(generic)
     const shown = hover(generic.indexOf('gh(y'))
-    expect(shown).toContain('nested in `gapply`')
-    expect(shown).toContain('- in `gapply(f = dbl)`, `gapply(f = modf)`: captures v')
+    expect(shown).toEndWith('nested in `gapply`; captures v')
   })
 
   // A name only a test declares, given for a comptime function parameter
@@ -1046,8 +1045,7 @@ export func m() -> u32 => gapply(u32, modf, 2) + gapply(u64, bf, 3) to u32
 `
     const shown = hoverIn(typed)(typed.indexOf('gh(y'))
     expect(shown).toContain('func gh(y: u32) -> u32')
-    expect(shown).toContain('- in `gapply(T = u32, f = modf)`: `func(y: u32) -> u32`, captures v')
-    expect(shown).toContain('- in `gapply(T = u64, f = bf)`: `func(y: u64) -> u64`, captures v')
+    expect(shown).toEndWith('nested in `gapply`; captures v\n\n- in `gapply(T = u32, f = modf)`: `func(y: u32) -> u32`\n- in `gapply(T = u64, f = bf)`: `func(y: u64) -> u64`')
   })
 
   // A generic's call is the generic the checker found, also where a second
@@ -1078,7 +1076,7 @@ export func m() -> u32 => apply(one)
 export func agree2() -> u32 => gapply(u32, 2) + gapply(u64, 3)
 `
     const shown = hoverIn(pointers)(pointers.indexOf('gh(a'))
-    expect(shown).toContain('- in `gapply(T = u32)`: `func(a: [*]u32, b: [*]u32) -> u32`, captures nothing')
+    expect(shown).toContain('- in `gapply(T = u32)`: `func(a: [*]u32, b: [*]u32) -> u32`')
   })
 
   // A method call x.f() is the function the checker found for the call

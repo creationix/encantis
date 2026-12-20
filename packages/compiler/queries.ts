@@ -14,6 +14,7 @@ import {
   callOf,
   memberIn,
   instancesListed,
+  listing,
   applicationsListed,
   identTypeAt,
   memberTypeAt,
@@ -52,17 +53,11 @@ export interface HoverResult {
   // are listed together, and `more` counts those past the ones listed.
   instances?: PerInstance[]
   more?: number
-  // A nested function: the function whose body declares it, and what it
-  // captures, with what of that it writes (reference 3.4)
+  // A nested function: the function whose body declares it (the generic,
+  // for one in a generic's body), and what it captures, with what of that it
+  // writes (reference 3.4)
   nestedIn?: string
   captures?: string
-  // A nested function in a generic's body, which is nested in each of its
-  // instances, is nested in the generic, its type written in the generic's
-  // terms, and has in each instance that one's signature and captures what
-  // that one's functions capture: listed per instance, those alike together
-  // (the instance labels, what they capture, and their signature where it
-  // is not the one the generic writes)
-  capturesIn?: (PerInstance & { signature?: string })[]
   // A variable a nested function uses, where it is used there: the function
   // that declares it
   capturedFrom?: string
@@ -156,7 +151,6 @@ export function hoverText(r: HoverResult): string {
   const parts = [
     ...(r.nestedIn !== undefined ? [`nested in ${r.nestedIn}`] : []),
     ...(r.captures !== undefined ? [`captures ${r.captures}`] : []),
-    ...(r.capturesIn ?? []).map((i) => `in ${i.in.join(', ')}: ${i.signature ? `${i.signature}, ` : ''}captures ${i.type}`),
     ...(r.capturedFrom !== undefined ? [`captured from ${r.capturedFrom}`] : []),
     ...(r.as !== undefined ? [r.as] : []),
     ...(r.calls !== undefined ? [`calls ${r.calls}`] : []),
@@ -393,38 +387,27 @@ function nestedDefinedAt(checkResult: TypeCheckResult, defined: number): NestedF
 
 // What hover says of a nested function where it is declared, called or given:
 // its type, the function it is nested in, and what it captures. One in a
-// generic's body is one in each instance: its type as the generic writes it,
-// nested in the generic (its path with the generic's name for the
-// instance's label), and its signature and what it captures in each, those
-// alike listed together.
-function nestedHover(module: AST.Module, checkResult: TypeCheckResult, defined: number, nested: NestedFunc): Pick<HoverResult, 'type' | 'nestedIn' | 'captures' | 'capturesIn'> {
+// generic's body is one in each instance: nested in the generic (its path
+// with the generic's name for the instance's label), capturing the same
+// variables in each, with its type as the generic writes it and, where the
+// instances' differ, the type in each, those alike listed together.
+function nestedHover(module: AST.Module, checkResult: TypeCheckResult, defined: number, nested: NestedFunc): Pick<HoverResult, 'type' | 'nestedIn' | 'captures' | 'instances' | 'more'> {
+  const captured = capturesText(nested)
+  const captures = captured === undefined ? {} : { captures: captured }
   const copies = [...checkResult.nested.values()].filter((n) => n.nameAt >= INSTANCE_STRIDE && n.nameAt % INSTANCE_STRIDE === defined)
   const generic = genericAround(module, defined)
   if (copies.length < 2 || !generic?.ident) {
-    const captures = capturesText(nested)
-    return { type: typeToString(nested.type), nestedIn: nestedParent(nested), ...(captures ? { captures } : {}) }
+    return { type: typeToString(nested.type), nestedIn: nestedParent(nested), ...captures }
   }
   const labelOf = (n: NestedFunc) => checkResult.instances[Math.floor(n.nameAt / INSTANCE_STRIDE) - 1]?.label ?? ''
   const label = labelOf(nested)
   const parent = nestedParent(nested)
   const nestedIn = label && parent.startsWith(label) ? `${generic.ident}${parent.slice(label.length)}` : parent
-  // Where the instances' signatures differ (one written in terms of T), the
-  // signature the generic writes, as a type is shown, from its own
-  // declaration (an instance's copy has T replaced), and each instance's;
-  // otherwise the one they all have
+  if (new Set(copies.map((n) => typeToString(n.type))).size === 1) return { type: typeToString(nested.type), nestedIn, ...captures }
+  // Written in terms of T: the signature the generic writes, as a type is
+  // shown, from its own declaration (an instance's copy has T replaced)
   const { input, output, span } = (declStartingAt(generic.body, nested.decl.span.start % INSTANCE_STRIDE) ?? nested.decl).signature
-  const signed = new Set(copies.map((n) => typeToString(n.type))).size > 1
-  const type = signed ? shownTypeText({ kind: 'FuncType', input, output, span }) : typeToString(nested.type)
-  const groups = new Map<string, { in: string[]; type: string; signature?: string }>()
-  for (const n of copies) {
-    const captures = capturesText(n) ?? 'nothing'
-    const signature = signed ? typeToString(n.type) : undefined
-    const key = `${signature ?? ''}\n${captures}`
-    const group = groups.get(key) ?? { in: [], type: captures, ...(signature ? { signature } : {}) }
-    group.in.push(labelOf(n))
-    groups.set(key, group)
-  }
-  return { type, nestedIn, capturesIn: [...groups.values()] }
+  return { type: shownTypeText({ kind: 'FuncType', input, output, span }), nestedIn, ...captures, ...listing(copies, labelOf, (n) => typeToString(n.type)) }
 }
 
 // The function declared in `node` (a generic's body) that starts at `start`

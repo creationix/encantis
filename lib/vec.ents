@@ -22,6 +22,7 @@ import "./stack" (
   "checks_on" func checks_on() -> u32
   "reset" func reset(m: u32)
   "alloc" func alloc(n: u32) -> u32
+  "alloc_one" func alloc_one(comptime T: type) -> *mut T
   "extend" func extend(n: u32) -> u32
 )
 
@@ -32,7 +33,7 @@ export func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 export func vec(comptime T: type, cap: u32) -> *mut Vec(T) {
   let room = max(cap, 1)
   assert room <= 0xFFFFFFFF / max(1, sizeof(T))
-  let v = alloc(sizeof(Vec(T))) as *mut Vec(T)
+  let v = alloc_one(Vec(T))
   v.* = Vec(T)(alloc(room * sizeof(T)) as [*]mut T, 0, room)
   return v
 }
