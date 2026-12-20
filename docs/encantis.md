@@ -74,7 +74,7 @@ The compiler's command-line tool is `encantis`:
 
 A syntax error stops the program at its file. The commands report the first one only, as `file: Line L, col C:` followed by the source line, a caret under the place, and what could have stood there (`Expected "}"`). Function syntax Encantis does not have (a lambda, `fn`, `func` where an expression is wanted, `export` in a body) gets a sentence that says what to write instead ([Nested Functions](#nested-functions)), and so do mistakes carried over from other languages: `let mut`, a capitalised name or a keyword where a name is declared, a C dereference `*p`, a function without a body, and `if let &a`. Nothing of the program is then checked, the modules that import the file included. An `errors` block shows a syntax error by that position, `Line 2, col 44`, or by the start of what it expected, `Expected "}"`.
 
-Besides errors, the checker gives warnings, which never stop a build: `'f' is never used` ([3](#3-declarations), also for a nested function nothing calls or gives), `'r' is a copy of p.rows[i], and what is written to it is never read: to change it in memory, write let r = &p.rows[i]` ([9.6](#96-structs-and-slices-in-memory)), `'max' replaces the builtin max in the body of 'f'` (a nested function named like a builtin, [Nested Functions](#nested-functions)), `'max' replaces the builtin max in this module` ([10](#10-builtin-functions)), `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API` ([7.2](#what-the-host-sees)) and `imported generic types are resolved only when the program is checked` ([7.1](#source-modules)). The editor and `meta` show them, and `check`, `compile`, `wasm`, `lib`, `run` and `test` print them to standard error as `file:line:col: warning: message`, in the order of the source, when the program has no error. `check --json` gives them as `warnings`.
+Besides errors, the checker gives warnings, which never stop a build: `'f' is never used` ([3](#3-declarations), also for a nested function nothing calls or gives), `'r' is a copy of p.rows[i], and what is written to it is never read: to change it in memory, write let r = &p.rows[i]` ([9.6](#96-structs-and-slices-in-memory)), `a * a is computed as u8 and can wrap before it widens to u32: write (a as u32) * a, or (a * a) as u8 if the wrap is meant` ([2.10](#implicit-widening)), `'max' replaces the builtin max in the body of 'f'` (a nested function named like a builtin, [Nested Functions](#nested-functions)), `'max' replaces the builtin max in this module` ([10](#10-builtin-functions)), `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API` ([7.2](#what-the-host-sees)) and `imported generic types are resolved only when the program is checked` ([7.1](#source-modules)). The editor and `meta` show them, and `check`, `compile`, `wasm`, `lib`, `run` and `test` print them to standard error as `file:line:col: warning: message`, in the order of the source, when the program has no error. `check --json` gives them as `warnings`.
 
 ### A First Program
 
@@ -4068,6 +4068,41 @@ test "an operator works in its operands' type" {
   assert triple(100) == 44                     // 300 wraps to 44 as a u8
   assert triple16(100) == 300
   assert mean(200, 100) == 150
+}
+```
+
+<!-- spec:end -->
+
+**The compiler warns where arithmetic is widened too late**: where `+`, `-`, `*`, `<<` or the negation of an unsigned value may give a number that the type it is computed in does not hold, and the type it is then widened to would. For `triple` it says `a * 3 is computed as u8 and can wrap before it widens to u16: write (a as u16) * 3, or (a * 3) as u8 if the wrap is meant`, and the editor offers both as quick fixes. The second compiles to the same bytes, and any conversion or type written on the result says the same.
+
+There is no warning where:
+
+- What is known of the operands rules the wrap out: their ranges ([Ranged Integers](#ranged-integers)), the types they were cast from, and for `a - b` of unsigned values a comparison that says `b` is at most `a`.
+- A constant is added or subtracted, as in `i + 1`: only the numbers at the very end of the type pass it.
+- The wider type would not hold the number either: an unsigned `a - b` or `-a` that goes to an unsigned type. An unsigned type has no number below 0, however wide it is.
+- Nothing is widened: arithmetic that stays in its type wraps, as hashes and checksums mean it to, and so does what a variable is given (`let v = a * a`, a `u8`).
+
+A generic's body is asked once, where it is declared, and gets the warning where no number it could be given rules the wrap out.
+
+<!-- spec:begin compile -->
+
+```ents
+func area(w: i32, h: i32) -> i64 => (w as i64) * h          // an i64 product
+func low_byte(a: u8, b: u8) -> u32 => (a * b) as u8         // wraps, and says so
+func cells(w: u32#1000, h: u32#1000) -> u64 => w * h        // at most 998001: never wraps
+func change(old: u8, new: u8) -> i32 => (new as i32) - old  // new - old would be 246 for -10
+
+func gap(low: u32, high: u32) -> i64 {
+  return 0 when high < low
+  return high - low                                         // never below 0 here
+}
+
+test "a product or a difference is widened before it is computed" {
+  assert area(100000, 100000) == 10000000000
+  assert low_byte(16, 17) == 16                             // 272 wraps to 16
+  assert cells(999, 999) == 998001
+  assert change(20, 10) == -10
+  assert gap(3, 10) == 7 && gap(10, 3) == 0
 }
 ```
 
@@ -14561,13 +14596,14 @@ argument 1 of 'sum' must be a compile-time constant: n is a comptime value param
 
 #### Arithmetic in types, and when two types are the same
 
-A length or a bound may be any compile-time constant (as for an explicit argument, above). It is computed in each instance, as any constant is: each step is exact and has to fit its type ([4.1](#constants-do-not-wrap)), and `sizeof(T)` is a `u32`, as a parameter `comptime n: u32` is. That is one rule for a signature, a body, a generic type, its arguments and a function's: with `n` 0, `[n - 1]u8`, `Buf(n - 1, u8)` and `pow(x, n - 1)` are each `-1 does not fit u32`. With `n` 4294967295, `u32#(n + 1)` is an error in the same way, and the whole `u32` is written `u32#((n as u64) + 1)`. Two types are the same when they are the same with their lengths computed, as types always are: in an instance where `n` is 4, `[n * 2]u8`, `[2 * n]u8`, `[n + n]u8` and `[8]u8` are one type. Nothing about lengths is compared before they are numbers. Where a generic's body is checked once ([8.3](#83-requirements)), a value parameter, and the size of a type parameter, may be any number, and a question about one is answered yes where some number may make it so: that an index or a range fits a length (`x[i]` of a `*[n]u32`), that two lengths or two ranges agree (`[a + b]u8` and `[b + a]u8`), that a length is legal, that a constant or a step of it fits a type (`n - 5`), that a divisor is not 0 (`x / (n / 3)`). Each instance answers it with its numbers. What is wrong all the same is wrong for every number, and is the declaration's error, whether or not anything calls the generic:
+A length or a bound may be any compile-time constant (as for an explicit argument, above). It is computed in each instance, as any constant is: each step is exact and has to fit its type ([4.1](#constants-do-not-wrap)), and `sizeof(T)` is a `u32`, as a parameter `comptime n: u32` is. That is one rule for a signature, a body, a generic type, its arguments and a function's: with `n` 0, `[n - 1]u8`, `Buf(n - 1, u8)` and `pow(x, n - 1)` are each `-1 does not fit u32`. With `n` 4294967295, `u32#(n + 1)` is an error in the same way, and the whole `u32` is written `u32#((n as u64) + 1)`. Two types are the same when they are the same with their lengths computed, as types always are: in an instance where `n` is 4, `[n * 2]u8`, `[2 * n]u8`, `[n + n]u8` and `[8]u8` are one type. Where a generic's body is checked once ([8.3](#83-requirements)), a value parameter, and the size of a type parameter, may be any number, and a question about one is answered yes where some number may make it so: that an index or a range fits a length (`x[i]` of a `*[n]u32`), that two lengths or two ranges agree (`[a + b]u8` and `[b + a]u8`), that a length is legal, that a constant or a step of it fits a type (`n - 5`), that a divisor is not 0 (`x / (n / 3)`). Each instance answers it with its numbers. What is wrong all the same is wrong for every number, and is the declaration's error, whether or not anything calls the generic:
 
 ```ents
 func clear(comptime n: u32, v: *mut u32#n) { v.* = true }
 func same(comptime n: u32, a: *[4]bool) -> *[4]u32 => a
 func last(comptime n: u32, comptime T: type, p: *[n]T, len: u32) -> T => p[len - 1]
 func first(comptime n: u32, p: *[0]u32) -> u32 => p[0]
+func end(comptime n: u32, p: *[n]u8) -> u8 => p[n]
 func fifth(comptime n: u32, p: *[n]u32) -> u32 => p[4]
 ```
 
@@ -14576,6 +14612,7 @@ cannot assign bool to u32#n
 cannot assign *[4]bool to *[4]u32
 runtime index on *[n]T requires 'if let' or '??'
 index 0 out of bounds for *[0]u32
+index n out of bounds for *[n]u8
 ```
 
 `len` in `last` is any `u32`, and no length is past that, so no `n` proves the index. `fifth` is right for an `n` of 5 or more, and says nothing here. A type has its base type for every number, and only its range may be one's: `x & n` fits a `u8` for an `n` below 256, and `x - n` is a plain `u32`, whatever `n` is.
@@ -14601,7 +14638,45 @@ this is at least 5000000000 for every number it can be given, which does not fit
 
 `s.len - 1` wraps at 0, so it is any `u32`, and `n + 1` is at most 4294967295. `all` is right for one number, 4294967295, and that is enough: a declaration is refused only where no number makes it right, since a refusal would take the right instances with it. It stays accepted whether or not a call uses that number, and each other instance is refused where it is called.
 
-The declaration errs on the side of saying nothing. Each number is taken by itself: `[n]u8` is taken for an `[n + 1]u8`, which no `n` makes it, as both may be 5. What a cast or a call gives, and a size of a `T` of no number class, may be any number, and so may be what the body computes from `n`. Such an error is each instance's. A number in an error that the source doesn't write is shown as `_`, with what it depends on: `cannot assign u32#_ to T (_ depends on n)`. (Comparing lengths as sums of the parameters times constants, so that the body alone decides them, is planned: [type-system.md §5.5](design/type-system.md#55-generics-checked-once-or-per-instance).)
+Two numbers are compared by how much the one is more than the other, where what both are computed from cancels: `n + 1` is 1 more than `n`, whatever `n` is. So an index of `n` is past the end of an `[n]T`, a `u32#(n + 1)` is no `u32#n`, and no `[n]u8` is an `[n + 1]u8`. A sum, a difference, and a product with a constant are compared so; anything else computed from `n`, such as `n / 2`, is a number of its own, the same wherever it's written the same.
+
+```ents
+func Ring(comptime n: u32) -> type => (head: u32#n, items: [n]u8)
+
+func sum(comptime n: u32, p: *[n]u8) -> u32 {
+  let total: u32 = 0
+  for i in n + 1 { total += p[i] }
+  return total
+}
+func all(comptime n: u32, p: *[n]u8) -> []u8 => p[0..n + 1]
+func grow(comptime n: u32, p: *[n]u8) -> *[n + 1]u8 => p
+func next(comptime n: u32, r: *mut Ring(n)) { r.head = r.head + 1 }
+func step(comptime n: u32, r: *mut Ring(n)) { r.head = (r.head + 1) % n }
+func half(comptime n: u32, p: *[n]u8) -> u8 => p[n / 2]
+```
+
+```errors
+index type u32#(n + 1) may exceed *[n]u8 bounds — narrow the index range to fit, or use '??'
+range 0..n + 1 is out of bounds for *[n]u8
+cannot assign *[n]u8 to *[n + 1]u8
+cannot assign u32#(n + 1) to u32#n
+```
+
+`step` is right for every `n`, and `half` for every `n` but 0, so nothing is said of them. What a comparison narrows is the less of two numbers: after `if x < n`, `p[x + 1]` of a `*[n]u8` is past the end for an `x` of `n - 1`, and is an error, while after `if x < m` some `m` makes it right.
+
+The declaration errs on the side of saying nothing. An element that a number picks may be any of them: in `let a = [i, j]`, where `i` and `j` have ranges of their own, `a[n % 2]` is taken to have the one that makes its use right. `n / 2` and `n` are taken apart, so `p[n]` of a `*[n / 2]u8` is each instance's error. What a cast or a call gives, and a size of a `T` of no number class, may be any number, and so may be what the body computes from `n`. Such an error is each instance's. A number in an error that the source doesn't write is shown in the function's parameters where it is short, `cannot assign u32#(n + 1) to T`, and otherwise as `_`, with what it depends on: `(_ depends on n)`.
+
+An array held by value has at most 65536 parts ([2.12](#212-limits)), also where a number decides its length. A declaration is refused for that only where the least length is too many, as `[n + 70000]u8` is; its uses are checked for every other:
+
+```ents
+func few(comptime n: u32, a: [n * 10000]u8) -> bool => a[0]
+func many(comptime n: u32, a: [n + 70000]u8) -> u8 => a[0]
+```
+
+```errors
+cannot assign u8 to bool
+type '[n + 70000]u8' is too large: written out in full it has more than 65536 parts
+```
 
 ```ents
 func join(comptime a: u32, comptime b: u32, x: *[a]u8, y: *[b]u8, out: *mut [a + b]u8) {

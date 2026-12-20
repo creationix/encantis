@@ -74,7 +74,7 @@ describe('what no number makes right is said at the declaration', () => {
       'cannot assign *[sizeof(T)]bool to *[sizeof(T)]u8'],
     ['a number the type of an expression has, which the source does not write',
       'func f(comptime n: u32, comptime T: type, i: u32#n) -> T => i + 1',
-      'cannot assign u32#_ to T (_ depends on n)'],
+      'cannot assign u32#(n + 1) to T'],
     ['two numbers, and the size of a type',
       'func f(comptime n: u32, comptime m: u32, comptime T: type, i: u32#n, j: u32#m) -> T { let a = i + j + sizeof(T)\nreturn a }',
       'cannot assign u32#_ to T (_ depends on n or m or sizeof(T))'],

@@ -25,6 +25,14 @@ function setup(code: string) {
   return { source: code, module: result.module!, check }
 }
 
+const offsetsOf = (locations: { offset: number }[]) => locations.map((l) => l.offset).sort((a, b) => a - b)
+
+// Where a field is declared, and the places that name it
+function fieldPlaces(...at: Parameters<typeof findReferences>): number[] {
+  const found = findReferences(...at)
+  return offsetsOf([...(found?.definition ? [found.definition] : []), ...(found?.references ?? [])])
+}
+
 describe('gotoDefinition', () => {
   test('finds function definition', () => {
     const code = `func add(a: i32, b: i32) -> i32 => a + b\nfunc test() -> i32 => add(1, 2)`
@@ -267,8 +275,9 @@ func open(comptime T: type, b: Box(T)) -> T => b.v
       instances: [{ in: ['Two(i64, u8)'], type: '?*Two(u8, i64)' }, { in: ['Two(u8, i64)'], type: '?*Two(i64, u8)' }],
     })
     for (const field of [program.indexOf('len: u32)'), program.indexOf('b: ?*Two')]) {
-      expect(gotoDefinition(source, module, check, field)).toBeNull()
-      expect(findReferences(source, module, check, field)).toBeNull()
+      expect(gotoDefinition(source, module, check, field)?.location.offset).toBe(rename(source, module, check, field)!.field!)
+      // Its references are the field's own places, those rename has
+      expect(fieldPlaces(source, module, check, field)).toEqual(offsetsOf(rename(source, module, check, field)!.locations))
     }
     // Renamed, a field is renamed where its generic type declares it and where
     // an application's is named: the global len and the parameters b stay.
@@ -1271,16 +1280,18 @@ test "two" {
   })
 
   test('a field is not a name of the module or a parameter spelled the same', () => {
-    // In the type, in a named argument, in a pattern: no answer
+    // In the type, in a named argument, in a pattern: no type, and defined
+    // where its struct declares it
     for (const field of [at(2, 'x: i32'), at(2, 'y: i32'), at(5, 'x: 1'), at(5, 'y: 2'), at(18, 'x: a')]) {
       expect(hover(source, module, check, field)).toBeNull()
-      expect(gotoDefinition(source, module, check, field)).toBeNull()
-      expect(findReferences(source, module, check, field)).toBeNull()
+      expect(gotoDefinition(source, module, check, field)?.location.offset).toBe(rename(source, module, check, field)!.field!)
+      // Its references are the field's own places, those rename has
+      expect(fieldPlaces(source, module, check, field)).toEqual(offsetsOf(rename(source, module, check, field)!.locations))
     }
-    // After a point: the member's type, and nothing to go to
+    // After a point: the member's type, and where its struct declares it
     expect(hover(source, module, check, at(5, 'p.x', 'x'))).toEqual({ name: 'x', type: 'i32', kind: 'field' })
     expect(hover(source, module, check, at(5, ').y', 'y'))).toEqual({ name: 'y', type: 'i32', kind: 'field' })
-    expect(gotoDefinition(source, module, check, at(5, 'p.x', 'x'))).toBeNull()
+    expect(gotoDefinition(source, module, check, at(5, 'p.x', 'x'))?.location.offset).toBe(at(2, 'x: i32'))
     // Renamed, a field is renamed where Pt declares it and where it is named,
     // and the global x and the parameter y are not. (The shorthand y: in the
     // pattern names the field too: renamed from there, it is the variable.)

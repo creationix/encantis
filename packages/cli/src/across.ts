@@ -1,0 +1,97 @@
+// `encantis references` and `encantis rename`: a name's places in its file,
+// and where files share it (an export, or an import of one), in the files
+// that have it, found as the language server finds them (lsp/src/shared.ts).
+
+import { isAbsolute, relative, resolve } from 'node:path'
+import type { Module } from '@encantis/compiler/ast'
+import type { TypeCheckResult } from '@encantis/compiler/checker'
+import { LineMap } from '@encantis/compiler/position'
+import { findReferences, rename, type RenameLocation, wordStart } from '@encantis/compiler/queries'
+import { filesAround, sharedOnDisk } from '@encantis/lsp/src/disk'
+import { fileOf, pathFor, uriOf } from '@encantis/lsp/src/paths'
+import { planRename } from '@encantis/lsp/src/rename'
+import { checkedAlone, referencesTo, sameNameIn, type SharedName, sharedNamed } from '@encantis/lsp/src/shared'
+
+export interface Checked {
+  module: Module
+  check: TypeCheckResult
+}
+
+// A place as it is printed, from 1
+export interface Place {
+  file: string
+  line: number
+  col: number
+}
+
+type Told = (why: string) => void
+
+// The places of a text of the file a URI names: printed by the path the
+// command was given, for the file it was given, and else as that is
+// written, absolute or from the current directory
+export function placesIn(uri: string, text: string, given: string): (at: number) => Place {
+  const path = pathFor(uri) ?? uri
+  const own = fileOf(uri) === fileOf(uriOf(resolve(given)))
+  const file = own ? given : isAbsolute(given) ? path : relative(process.cwd(), path)
+  const lines = new LineMap(text)
+  return (at) => {
+    const { line, col } = lines.offsetToPosition(at)
+    return { file, line: line + 1, col: col + 1 }
+  }
+}
+
+function sharedHere(file: string, source: string, { module, check }: Checked, offset: number): SharedName | null {
+  const start = wordStart(source, offset)
+  // (the name an import writes in quotes is known by its quote)
+  return sharedNamed(sharedOnDisk(module, check, source, resolve(file)), source[start - 1] === '"' ? start - 1 : start)
+}
+
+// The uses of the name at an offset of a file, but for where it is declared
+export async function referencesAcross(file: string, source: string, checked: Checked, offset: number, told: Told): Promise<Place[] | null> {
+  const shared = sharedHere(file, source, checked, offset)
+  if (shared) {
+    const found = await referencesTo(filesAround(file, told), shared, false)
+    return found.flatMap(({ uri, text, places }) => places.map(({ at }) => at).map(placesIn(uri, text, file)))
+  }
+  const found = findReferences(source, checked.module, checked.check, offset)
+  return found && found.references.map((r) => r.offset).map(placesIn(uriOf(resolve(file)), source, file))
+}
+
+type Edited = Place & Pick<RenameLocation, 'length' | 'field' | 'both'>
+
+// The edits that rename the name at an offset of a file: each location is
+// the name, to be written as the new one, and each of `exports` is where an
+// export is given the name it has, which it keeps
+export async function renameAcross(
+  file: string,
+  source: string,
+  checked: Checked,
+  offset: number,
+  inProgram: (file: string, module: Module) => Promise<Checked>,
+  told: Told,
+): Promise<{ oldName: string; locations: Edited[]; exports: (Place & { insert: string })[] } | { refused: string } | null> {
+  const locations: Edited[] = []
+  const exports: (Place & { insert: string })[] = []
+  const add = (uri: string, text: string, { module, check }: Checked, at: number) => {
+    const found = rename(text, module, check, at)
+    if (!found || found.refused) return found
+    const place = placesIn(uri, text, file)
+    for (const { offset, length, field, both } of found.locations) locations.push({ ...place(offset), length, ...(field ? { field } : {}), ...(both ? { both } : {}) })
+    const plan = planRename(text, module, check, at)
+    for (const start of plan && 'exports' in plan ? plan.exports : []) exports.push({ ...place(start), insert: `"${found.oldName}" ` })
+    return found
+  }
+  const own = uriOf(resolve(file))
+  const found = add(own, source, checked, offset)
+  if (!found) return null
+  if (found.refused) return { refused: found.refused }
+  const shared = sharedHere(file, source, checked, offset)
+  if (shared?.uri === own) {
+    for (const { uri, text, at } of await sameNameIn(filesAround(file, told), shared)) {
+      const alone = checkedAlone(text)
+      // (where it imports a generic type, its program says what that is)
+      if (alone) add(uri, text, alone.check.partial ? await inProgram(pathFor(uri)!, alone.module) : alone, at)
+    }
+  }
+  return { oldName: found.oldName, locations, exports }
+}
