@@ -585,6 +585,15 @@ export interface TypeError {
   // in, and so on outwards. A call in another module of the program has that
   // module's path; the others are in the module that has the error.
   notes?: { offset: number; message: string; path?: string }[]
+  // What the editor offers to write instead, the likeliest first
+  fixes?: Fix[]
+}
+
+// A change of the module's source that answers an error or a warning: each
+// edit puts `text` in the place of what is from `start` to `end`.
+export interface Fix {
+  title: string
+  edits: { start: number; end: number; text: string }[]
 }
 
 // Pending literal for data section serialization (handled by codegen, not checker)
@@ -936,7 +945,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     }
   }
 
-  warnings.push(...ctx.lostWrites())
+  warnings.push(...ctx.lostWrites(), ...ctx.lostInWidening())
 
   // A nested function nothing calls (N20). In a generic's body the
   // first instance stands for the generic, as it does for the editor.
@@ -10197,11 +10206,13 @@ class CheckContext {
     // It converts from its own type, whatever it met before: an element that
     // was widened to agree with the others is given as it is written (#649).
     this.coercions.delete(expr)
+    this.widened.delete(expr)
     if (isLiteralType(from)) {
       this.emitLiteral(expr, expected, prefix, exact)
     } else if (to.kind === 'primitive' && from.kind === 'primitive') {
       if (from.name !== to.name) {
         this.exprTypes.set(expr, actual)
+        this.noteWidened(expr, from, to)
         this.coercions.set(expr, expected)
       }
     } else if (to.kind === 'slice' && arrayLength(from) !== null) {
@@ -10223,6 +10234,172 @@ class CheckContext {
         : 'convert its fields'
       this.error(expr.span.start, `${prefix}cannot convert ${typeToString(actual)} to ${typeToString(expected)} implicitly: ${why}`)
     }
+  }
+
+  // === Widened too late (2.10) ===
+
+  // Arithmetic is computed in the type of its operands and widened after it:
+  // `a * a` of a u8, given to a u32, has lost what the u32 had room for. Each
+  // such value is noted where it is widened, as what comparisons say is known
+  // there, with the warning it gets if it is still widened in the end. The
+  // body of a generic is asked where it is declared, and not in its instances.
+  private widened = new Map<AST.Expr, TypeError[]>()
+  private askingGeneric = false
+  // The warnings of the generics' bodies (checkGenericBody)
+  private readonly widenedInGenerics: TypeError[] = []
+
+  // Whether what is taken away is known to be at most what it is taken from,
+  // and the differences in a block's value of which it was known there: the
+  // value widens after the block, where a comparison in it holds no more.
+  private readonly ordered = new WeakSet<AST.Expr>()
+  private inOrder({ left, right, span }: AST.BinaryExpr): boolean {
+    return this.atMost(this.unsignedSums(right), this.unsignedSums(left), this.mostOfType(right), span.start)
+  }
+  // (False where one is not: what is taken away from that is not asked of.)
+  private noteOrdered(tail: AST.Expr): boolean {
+    const e = ungrouped(tail)
+    if (e.kind !== 'BinaryExpr' || !GROWING_OPS.has(e.op)) return true
+    const known = this.noteOrdered(e.left)
+    if (!this.noteOrdered(e.right) || !known) return false
+    if (e.op !== '-') return true
+    if (this.inOrder(e)) this.ordered.add(e)
+    return this.ordered.has(e)
+  }
+
+  lostInWidening(): TypeError[] {
+    return [...this.widenedInGenerics, ...this.stillWidened()]
+  }
+
+  private stillWidened(): TypeError[] {
+    return [...this.widened].flatMap(([expr, warnings]) => (this.coercions.has(expr) ? warnings : []))
+  }
+
+  private noteWidened(expr: AST.Expr, from: PrimitiveRT, to: PrimitiveRT): void {
+    if (!isInteger(from) || !isInteger(to) || (expr.span.start >= INSTANCE_STRIDE && !this.askingGeneric)) return
+    const lost = producers(expr, this).filter((made) => this.losesIn(made, from, to))
+    if (lost.length > 0) this.widened.set(expr, lost.map((made) => this.widenedLate(made, from, to)))
+  }
+
+  // Whether an operation may give a number its type has no room for, and the
+  // wider one has. A difference below 0 fits a wider unsigned type no more.
+  private losesIn(expr: AST.Expr, from: PrimitiveRT, to: PrimitiveRT): boolean {
+    const [own, wide] = [integerBounds(from), integerBounds(to)]
+    if (!own || !wide || wide.max <= own.max || !this.computedIn(expr, from)) return false
+    const { min, max } = this.exactBounds(expr, from, to)
+    return max > own.max || (min < own.min && wide.min < own.min)
+  }
+
+  // Whether an expression is run-time arithmetic, done in the type given
+  private computedIn(expr: AST.Expr, type: PrimitiveRT): expr is AST.BinaryExpr | AST.UnaryExpr {
+    const e = ungrouped(expr)
+    if (e.kind === 'UnaryExpr' ? e.op !== '-' : e.kind !== 'BinaryExpr' || !GROWING_OPS.has(e.op)) return false
+    const is = this.exprTypes.get(e)
+    const own = is && unwrap(is)
+    return own?.kind === 'primitive' && own.name === type.name && !this.coercions.has(expr) && this.evalComptimeExpr(e) === null
+  }
+
+  // The values of the branches of an `if`, where one is arithmetic done in the
+  // type given: it is a part of the arithmetic the `if` is an operand of
+  private computedInBranches(expr: AST.Expr, type: PrimitiveRT): AST.Expr[] | null {
+    const e = ungrouped(expr)
+    if (e.kind !== 'IfExpr') return null
+    const made = producers(e, this)
+    return !made.includes(e) && made.some((x) => this.computedIn(x, type)) ? made : null
+  }
+
+  // The least and the most that arithmetic in a type would give if it had room
+  // for all of it, from what is known of its operands. A step by a constant
+  // (n + 1) leaves that as it is: only the numbers at the very end of the type
+  // pass it, and most comparisons that rule those out (i < n) are of no constant.
+  private exactBounds(expr: AST.Expr, from: PrimitiveRT, to: PrimitiveRT): { min: bigint; max: bigint } {
+    const own = integerBounds(from) as { min: bigint; max: bigint }
+    const within = (b: { min: bigint; max: bigint }) => ({ min: b.min < own.min ? own.min : b.min, max: b.max > own.max ? own.max : b.max })
+    if (!this.computedIn(expr, from)) {
+      const each = this.computedInBranches(expr, from)?.map((made) => this.exactBounds(made, from, to))
+      return each ? each.reduce((a, b) => ({ min: a.min < b.min ? a.min : b.min, max: a.max > b.max ? a.max : b.max })) : within(this.valueBounds(expr) ?? own)
+    }
+    const e = ungrouped(expr) as AST.BinaryExpr | AST.UnaryExpr
+    if (e.kind === 'UnaryExpr') {
+      const { min, max } = this.exactBounds(e.operand, from, to)
+      const negated = { min: -max, max: -min }
+      // (of what a signed type holds, only its least number has no negation in it)
+      return own.min < 0n && min >= own.min && max <= own.max ? within(negated) : negated
+    }
+    const { op, left, right } = e
+    const step = this.evalComptimeExpr(right)?.kind === 'int'
+    if ((op === '+' || op === '-') && step) return this.exactBounds(left, from, to)
+    if (op === '+' && this.evalComptimeExpr(left)?.kind === 'int') return this.exactBounds(right, from, to)
+    const a = this.exactBounds(left, from, to)
+    let ends: bigint[]
+    if (op === '<<') {
+      const most = this.valueBounds(right)?.max ?? 0n
+      const last = BigInt((byteSize(to) ?? 4) * 8 - 1)
+      const by = most < last ? most : last
+      ends = [a.min, a.max, a.min << by, a.max << by]
+    } else {
+      const b = this.exactBounds(right, from, to)
+      ends = op === '+' ? [a.min + b.min, a.max + b.max]
+        : op === '-' ? [a.min - b.max, a.max - b.min]
+        : [a.min * b.min, a.min * b.max, a.max * b.min, a.max * b.max]
+      if (op === '-' && own.min === 0n && a.min >= 0n && ends[0] < 0n && (this.ordered.has(e) || this.inOrder(e))) ends[0] = 0n
+    }
+    const exact = ends.reduce((r, n) => ({ min: n < r.min ? n : r.min, max: n > r.max ? n : r.max }), { min: ends[0], max: ends[0] })
+    // Some number a generic is given may rule it out
+    return this.decided(e) ? within(exact) : exact
+  }
+
+  // What a value may be: the number it is, or any its type has, or had before
+  // a cast to a type with room for all of them
+  private valueBounds(expr: AST.Expr): { min: bigint; max: bigint } | null {
+    const known = this.evalComptimeExpr(expr)
+    if (known?.kind === 'int') return { min: known.value, max: known.value }
+    const type = this.exprTypes.get(expr)
+    const own = type ? integerBounds(unwrap(type)) : null
+    if (!own) return null
+    const most = this.mostOfType(expr)
+    const bounds = most === null ? own : { min: own.min, max: most }
+    const e = ungrouped(expr)
+    const before = e.kind === 'CastExpr' && e.op !== 'asbits' ? this.valueBounds(e.expr) : null
+    return before && before.min >= bounds.min && before.max <= bounds.max ? before : bounds
+  }
+
+  private widenedLate(expr: AST.Expr, from: PrimitiveRT, to: PrimitiveRT): TypeError {
+    const { start, end } = expr.span
+    const first = this.widenedFirst(expr, from, to)
+    const kept = [{ start, end: start, text: '(' }, { start: end, end, text: `) as ${from.name}` }]
+    const fixes = [
+      { title: `Widen to ${to.name} first`, edits: first },
+      { title: `Keep the wrap, as ${from.name}`, edits: kept },
+    ].map((fix) => ({ ...fix, edits: fix.edits.map((e) => ({ ...e, start: e.start % INSTANCE_STRIDE, end: e.end % INSTANCE_STRIDE })) }))
+    const text = this.textOf(expr)
+    const short = text !== null && text !== undefined && text.length <= 60 && !text.includes('\n')
+    const written = ({ edits }: Fix) => [...edits].reverse().reduce((t, e) => t.slice(0, e.start - start % INSTANCE_STRIDE) + e.text + t.slice(e.end - start % INSTANCE_STRIDE), text as string)
+    const why = `computed as ${from.name} and can wrap before it widens to ${to.name}`
+    const message = short ? `${text} is ${why}: write ${written(fixes[0])}, or ${written(fixes[1])} if the wrap is meant`
+      : `this is ${why}: widen its operands first, or write as ${from.name} after it if the wrap is meant`
+    return { ...this.atSource(start, message), fixes }
+  }
+
+  // The edits that widen arithmetic before it is computed: an operand of each
+  // operation that has no other operation in it, as the rest then follows
+  private widenedFirst(expr: AST.Expr, from: PrimitiveRT, to: PrimitiveRT): Fix['edits'] {
+    const e = ungrouped(expr)
+    if (!this.computedIn(expr, from)) {
+      const branches = this.computedInBranches(expr, from)?.filter((x) => this.computedIn(x, from))
+      if (branches) return branches.flatMap((x) => this.widenedFirst(x, from, to))
+      const { start, end } = expr.span
+      // (a number written with its type takes the other)
+      if (e.kind === 'LiteralExpr') return [{ start: end, end, text: `:${to.name}` }]
+      if (e.kind === 'AnnotationExpr' && e.expr.kind === 'LiteralExpr') return [{ start: e.expr.span.end, end: e.span.end, text: `:${to.name}` }]
+      const one = e !== expr || ['IdentExpr', 'MemberExpr', 'IndexExpr', 'CallExpr'].includes(e.kind)
+      return [{ start, end: start, text: one ? '(' : '((' }, { start: end, end, text: `${one ? '' : ')'} as ${to.name})` }]
+    }
+    if (e.kind === 'UnaryExpr') return this.widenedFirst(e.operand, from, to)
+    const { op, left, right } = e as AST.BinaryExpr
+    const operands = op === '<<' ? [left] : [left, right]
+    const inner = operands.filter((x) => this.computedIn(x, from) || this.computedInBranches(x, from))
+    const one = operands.find((x) => this.evalComptimeExpr(x) === null) ?? left
+    return (inner.length > 0 ? inner : [one]).flatMap((x) => this.widenedFirst(x, from, to))
   }
 
   // Give a literal its representation once, following only the parts
@@ -12045,6 +12222,7 @@ class CheckContext {
             this.inferExpr(tail, layout)
           } else this.checkStmt(stmt, true)
           result = this.exprTypes.get(tail) ?? VOID
+          this.noteOrdered(tail)
         }
         if (result && exprTerminates(tail, this)) this.defaultOperand(tail, result)
       })
@@ -14155,6 +14333,7 @@ class CheckContext {
     const numbered = genericParams(of).some((p) => p.comptime && isValueParam(p)) || sizesSampled(of)
     // What the last look marked as said
     let marks: Mark[] = []
+    let late: TypeError[] = []
     const errorsOf = (value: bigint, grant: boolean): LookError[] => {
       this.probed.add(of)
       const index = MAX_INSTANCES - this.probed.size - this.bodyChecks++
@@ -14162,7 +14341,9 @@ class CheckContext {
       this.bodyCheckFrom = this.errors.length
       sampling.size = value
       let found: LookError[] = []
-      const outer = { sampledLook, lookErrors, lookMarks, level: granted.level, numbersIn: this.numbersIn }
+      const outer = { sampledLook, lookErrors, lookMarks, level: granted.level, numbersIn: this.numbersIn, widened: this.widened, asking: this.askingGeneric }
+      this.widened = new Map()
+      this.askingGeneric = true
       const made: LookError[] = []
       lookErrors = made
       // What it marks as said is taken back with its errors, so that every
@@ -14177,6 +14358,7 @@ class CheckContext {
           this.probe(of, index, value)
           // (without what a look inside it took back)
           found = made.filter((e) => e.in.errors.includes(e.error))
+          late = this.stillWidened()
         })
       } finally {
         sampledLook = outer.sampledLook
@@ -14185,6 +14367,8 @@ class CheckContext {
         for (const { undo } of [...marks].reverse()) undo()
         granted.level = outer.level
         this.numbersIn = outer.numbersIn
+        this.widened = outer.widened
+        this.askingGeneric = outer.asking
       }
       this.probed.delete(of)
       return found
@@ -14208,7 +14392,10 @@ class CheckContext {
       })
       if (errors.length !== others.length) lookChecks.ofOne++
     }
-    if (errors.length === 0) return
+    if (errors.length === 0) {
+      this.widenedInGenerics.push(...late)
+      return
+    }
     this.refusedBodies.set(of, new Set(errors.flatMap((e) => (e.in === this ? [e.error.offset] : []))))
     for (const { in: at, error } of errors) at.error(error.offset, error.message, error.notes)
     for (const { undo, again } of said) {
@@ -17808,6 +17995,8 @@ function article(name: string): string {
 const MIXING_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '/', ...COMPARISON_OPS])
 const SHIFT_OPS: ReadonlySet<string> = new Set(['<<', '>>', '<<<', '>>>'])
 const BITWISE_OPS: ReadonlySet<string> = new Set(['&', '|', '^'])
+// Those that may give a number their type has no room for, and wrap
+const GROWING_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '<<'])
 
 // A single number or bool: what the arithmetic, bitwise and comparison
 // operators work on.

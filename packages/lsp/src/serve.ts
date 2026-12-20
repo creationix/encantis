@@ -50,6 +50,9 @@ import {
   type CallHierarchyItem,
   type CallHierarchyIncomingCall,
   type CallHierarchyOutgoingCall,
+  type CodeAction,
+  CodeActionKind,
+  type CodeActionParams,
   MessageType,
   ShowMessageNotification,
   type TextDocumentEdit,
@@ -519,6 +522,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         referencesProvider: true,
         callHierarchyProvider: true,
         documentFormattingProvider: true,
+        codeActionProvider: { codeActionKinds: [CodeActionKind.QuickFix] },
         semanticTokensProvider: {
           legend: tokenLegend,
           full: true,
@@ -1390,6 +1394,33 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const changes = [{ textDocument: { uri, version: version as number | null }, edits }, ...(await importersRenamed(uri, found.start, plan.name, params.newName))];
     if (changes.some(({ textDocument: t }) => (documents.get(t.uri)?.version ?? null) !== t.version)) throw refuse('A file changed while the rename was checked: try again');
     return versionedEdits ? { documentChanges: changes } : { changes: Object.fromEntries(changes.map((c) => [c.textDocument.uri, c.edits])) };
+  }));
+
+  // What can be written instead, where an error or a warning says (Fix), for
+  // those the range asked for touches. An editor asks again as the text
+  // changes, so the edits are of the text as it is.
+  connection.onCodeAction(whenChecked((params: CodeActionParams): CodeAction[] => {
+    const { uri } = params.textDocument;
+    const document = documents.get(uri);
+    const analysis = document && analysisOf(uri, document.getText());
+    if (!analysis || analysis.recovered || (params.context.only && !params.context.only.includes(CodeActionKind.QuickFix))) return [];
+    const [from, to] = [document.offsetAt(params.range.start), document.offsetAt(params.range.end)];
+    return [...analysis.check.errors, ...analysis.check.warnings].flatMap((said) => {
+      const fixes = said.fixes ?? [];
+      const end = Math.max(said.offset, ...fixes.flatMap((fix) => fix.edits.map((e) => e.end)));
+      if (from > end || to < said.offset) return [];
+      const diagnostics = params.context.diagnostics.filter((d) => d.message === said.message && document.offsetAt(d.range.start) === said.offset);
+      return fixes.map((fix, i): CodeAction => {
+        const edits = fix.edits.map((e) => ({ range: { start: document.positionAt(e.start), end: document.positionAt(e.end) }, newText: e.text }));
+        return {
+          title: fix.title,
+          kind: CodeActionKind.QuickFix,
+          diagnostics,
+          ...(i === 0 ? { isPreferred: true } : {}),
+          edit: versionedEdits ? { documentChanges: [{ textDocument: { uri, version: document.version }, edits }] } : { changes: { [uri]: edits } },
+        };
+      });
+    });
   }));
 
   // The edits of the files that import what is renamed in the file that
