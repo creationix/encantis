@@ -2,6 +2,7 @@
 // to, and the check of each read in the build of the tests.
 
 import { describe, expect, test } from 'bun:test'
+import { basename } from 'node:path'
 import { typecheck, typecheckProgram } from './checker'
 import { programToWat, programToWatWithTests } from './codegen'
 import { parse } from './parser'
@@ -99,7 +100,7 @@ describe('a read of a global before it is set, in a test', () => {
       } catch {
         const site = at === null || at >= 0 ? undefined : failureSites[-at - 1]
         const source = site && load.modules.get(site.path)?.source
-        said[testTitles[i]] = site && source ? `${site.unset} at ${site.path.split('/').at(-1)}:${source.slice(0, site.offset).split('\n').length}` : 'other'
+        said[testTitles[i]] = site && source ? `${site.unset} at ${basename(site.path)}:${source.slice(0, site.offset).split('\n').length}` : 'other'
       }
     }
     return said
