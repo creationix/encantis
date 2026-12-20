@@ -513,11 +513,12 @@ interface Compared extends Held {
 }
 
 // What a comparison says of two sums (linear.ts): that one is at most the
-// other. `said` is how the program wrote them.
+// other. `said` is how the program wrote them, or the range whose fill or
+// copy limited its count.
 interface Order {
   low: Linear
   high: Linear
-  said: [string, string]
+  said: { compared: [string | null, string | null] } | { filled: string | null }
 }
 interface Ordered extends Order, Held {
   // All that the two sums read
@@ -5697,19 +5698,24 @@ class CheckContext {
   // can reach its end, its condition and the earlier ones' being false known
   // there. Without an else, the if ends where every condition is false.
   private boundsAfterIf(expr: AST.IfExpr): Bounds {
-    const ends: Bounds[] = []
-    const seen: AST.Expr[] = []
+    // What the conditions so far say where they are false, and what holds
+    // where one of the branches so far ends
+    const seen = new Bounds()
+    let after: Bounds | null = null
+    const ends = (here: Bounds) => {
+      after = after ? after.or(seen, here) : here.and(seen)
+    }
     const exit = this.exitingCondition.get(expr)
     for (const [i, arm] of [expr, ...expr.elifs].entries()) {
       if (i === exit) break
       if (!bodyTerminates(arm.thenBranch, this)) {
         if (arm.pattern) return new Bounds()
-        ends.push(this.boundsAfterAllFalse(seen).and(this.boundsFrom(arm.condition, true)))
+        ends(this.boundsFrom(arm.condition, true))
       }
-      if (!arm.pattern) seen.push(arm.condition)
+      if (!arm.pattern) this.boundsFrom(arm.condition, false, seen)
     }
-    if (exit === undefined && (!expr.else_ || !bodyTerminates(expr.else_, this))) ends.push(this.boundsAfterAllFalse(seen))
-    return Bounds.either(ends)
+    if (exit === undefined && (!expr.else_ || !bodyTerminates(expr.else_, this))) ends(new Bounds())
+    return after ?? new Bounds()
   }
 
   // Why a variable whose type is that of its value (placedBy), or a part of
@@ -11496,11 +11502,11 @@ class CheckContext {
     // write in the branch, or a call of a nested function that writes it in
     // the branch, in its condition or binding, or in a condition or value
     // before it (N18).
-    const seen: AST.Expr[] = []
+    const seen = new Bounds()
     const ran: unknown[] = []
     for (const [i, arm] of arms.entries()) {
       const region = [...ran, arm.pattern, arm.condition, arm.thenBranch]
-      this.withNarrowing(this.boundsAfterAllFalse(seen), region, expr.span.start, () => {
+      this.withNarrowing(seen, region, expr.span.start, () => {
         if (arm.pattern) {
           bound = this.ifLetArm(arm, () => branch(arm.thenBranch, i)) && bound
           return
@@ -11508,11 +11514,12 @@ class CheckContext {
         this.checkCondition(arm.condition)
         this.withNarrowing(this.boundsFrom(arm.condition, true), region, expr.span.start, () => branch(arm.thenBranch, i))
       })
-      if (!arm.pattern) seen.push(arm.condition)
-      ran.push(arm.pattern, arm.condition)
+      if (!arm.pattern) this.boundsFrom(arm.condition, false, seen)
+      // (one that writes nothing ends nothing)
+      if (arm.pattern || mayWrite(arm.condition)) ran.push(arm.pattern, arm.condition)
     }
     const else_ = expr.else_
-    if (else_) this.withNarrowing(this.boundsAfterAllFalse(seen), [...ran, else_], expr.span.start, () => branch(else_))
+    if (else_) this.withNarrowing(seen, [...ran, else_], expr.span.start, () => branch(else_))
     // A chain of if lets that takes every variant of an enum apart always
     // runs one of its branches, as an if with an else does
     const chain = bound ? this.variantChain(expr) : null
@@ -14007,7 +14014,7 @@ class CheckContext {
   // What comparisons order, by the sums of both sides (orderKey), and the sum
   // each variable holds, by its place's key (placeOf): each lasts as a
   // narrowing does, up to the first write of what it is of (firstWrite)
-  private orders: Map<string, Ordered>[] = []
+  private orders: Orders[] = []
   private givens: Map<string, Given>[] = []
 
   // The deferred expressions being checked, one inside another
@@ -14112,7 +14119,7 @@ class CheckContext {
   // bound needs them.
   private inFlow<T>(region: unknown, check: (after: (from: { span: { start: number } }, bounds: Bounds) => void, given: (stmt: AST.TestItem) => void) => T): T {
     const ranges = new Map<string, Narrowed>()
-    const orders = new Map<string, Ordered>()
+    const orders = new Orders()
     const givens = new Map<string, Given>()
     const compared = new Map<string, Compared>()
     let next: ReturnType<CheckContext['writes']> | undefined
@@ -14147,17 +14154,15 @@ class CheckContext {
     return (sym?.kind === 'global' && this.globalNamed.get(sym)) || name
   }
 
-  private narrow({ ranges: types, compared, orders }: { ranges: Map<string, Narrowed>; compared: Map<string, Compared>; orders: Map<string, Ordered> }, bounds: Bounds, at: number, next: ReturnType<CheckContext['writes']>): void {
+  private narrow({ ranges: types, compared, orders }: { ranges: Map<string, Narrowed>; compared: Map<string, Compared>; orders: Orders }, bounds: Bounds, at: number, next: ReturnType<CheckContext['writes']>): void {
     const inside = { frame: this.frame, deferDepth: this.deferDepth }
-    for (const [key, order] of bounds.orders) {
-      const known = orders.get(key)
-      if (known && saysAsMuch(known, order) && this.holdsAt(known, at)) continue
+    orders.add(bounds, (order) => {
       const reads = addSums(order.low, order.high)
       // (a global can be written under another name: it is one value only
       // within a statement)
-      if (!reads || reads.global) continue
-      orders.set(key, held({ ...order, reads, next, from: at, sym: undefined, ...inside }, () => this.firstWrite(reads, at, next)))
-    }
+      if (!reads || reads.global) return null
+      return held({ ...order, reads, next, from: at, sym: undefined, ...inside }, () => this.firstWrite(reads, at, next))
+    }, (known) => this.holdsAt(known, at))
     for (const [key, bound] of bounds.below) {
       const [name, ...steps] = keySteps(key)
       const sym = this.lookup(name)
@@ -14195,8 +14200,15 @@ class CheckContext {
     if (e.kind === 'UnaryExpr' && e.op === '!') return this.boundsFrom(e.operand, !truth, out)
     if (e.kind !== 'BinaryExpr') return out
     if ((e.op === '&&' && truth) || (e.op === '||' && !truth)) {
-      this.boundsFrom(e.left, truth, out)
-      return this.boundsFrom(e.right, truth, out)
+      // (a long chain nests in its left side: a loop, as deep as one part)
+      const parts = [e.right]
+      let first = e.left
+      while (first.kind === 'BinaryExpr' && first.op === e.op) {
+        parts.push(first.right)
+        first = first.left
+      }
+      for (const part of [...parts, first].reverse()) this.boundsFrom(part, truth, out)
+      return out
     }
     const holds = truth ? e.op : NEGATED[e.op]
     if (!holds || holds === '!=') return out
@@ -14225,7 +14237,7 @@ class CheckContext {
     // Of two unsigned numbers, it says that one is at most the other
     const order = (low: AST.Expr, op: string, high: AST.Expr) => {
       if (op !== '<' && op !== '<=' && op !== '==') return
-      const said: [string, string] = [this.textOf(low) ?? '', this.textOf(high) ?? '']
+      const said = { compared: [this.textOf(low), this.textOf(high)] } satisfies Order['said']
       for (const a of this.unsignedSums(low)) {
         for (const b of this.unsignedSums(high)) {
           if (isNumber(a) && isNumber(b)) continue
@@ -14272,7 +14284,7 @@ class CheckContext {
   // they are, or the most the one can be (its type's range, `most`, or a
   // number it was compared with) is at most the least the other can.
   private atMost(low: Linear[], high: Linear[], most: bigint | null, at: number): boolean {
-    if (low.some((a) => high.some((b) => sameSum(a, b) || (!isNumber(a) && !isNumber(b) && this.orderedAs(a, b, at).length > 0)))) return true
+    if (low.some((a) => high.some((b) => sameSum(a, b) || (!isNumber(a) && !isNumber(b) && this.ordersOf(a, b).some((known) => this.holdsAt(known, at)))))) return true
     let most_ = most
     for (const a of low) {
       const known = this.mostOf(a, at)
@@ -14281,19 +14293,28 @@ class CheckContext {
     return most_ !== null && high.map((b) => this.leastOf(b, at)).concat(0n).some((least) => most_! <= least)
   }
 
-  // What is known at `at` of two sums, or of one and any number (null)
-  private orderedAs(low: Linear | null, high: Linear | null, at: number): Ordered[] {
+  // What was said of two sums, or of one and any number (null), the innermost
+  // first. Where each ends is for a lookup to ask, of as few as it can: the
+  // first to ask it of a block or a branch walks all of that for its writes.
+  private ordersOf(low: Linear | null, high: Linear | null): Ordered[] {
     if ((!low || isNumber(low)) && (!high || isNumber(high))) return []
     const key = orderKey(low, high)
-    return this.orders.map((orders) => orders.get(key)).filter((known): known is Ordered => !!known && this.holdsAt(known, at))
+    const known: Ordered[] = []
+    for (let i = this.orders.length - 1; i >= 0; i--) {
+      const order = this.orders[i].get(key)
+      if (order) known.push(order)
+    }
+    return known
   }
   private mostOf(sum: Linear, at: number): bigint | null {
     if (isNumber(sum)) return sum.constant
-    return this.orderedAs(sum, null, at).reduce<bigint | null>((most, { high: { constant } }) => (most === null || constant < most ? constant : most), null)
+    const known = this.ordersOf(sum, null).sort((a, b) => Number(a.high.constant - b.high.constant))
+    return known.find((k) => this.holdsAt(k, at))?.high.constant ?? null
   }
   private leastOf(sum: Linear, at: number): bigint {
     if (isNumber(sum)) return sum.constant
-    return this.orderedAs(null, sum, at).reduce((least, { low: { constant } }) => (constant > least ? constant : least), 0n)
+    const known = this.ordersOf(null, sum).sort((a, b) => Number(b.low.constant - a.low.constant))
+    return known.find((k) => this.holdsAt(k, at))?.low.constant ?? 0n
   }
 
   // Where a range may be none only because a bound was assigned after the
@@ -14325,7 +14346,9 @@ class CheckContext {
     const name = written?.map((names) => names.at(-1)).join('')
     const how = name === undefined ? `${loop ? 'the loop' : 'what is'}${line} may write what is in memory`
       : loop ? `the loop${line} assigns '${name}'` : `'${name}' is assigned${line}`
-    return `. '${said[0]}' and '${said[1]}' were compared, but ${how}: compare them again before this range`
+    if ('filled' in said) return `. The fill or copy of ${said.filled === null ? 'a range' : `'${said.filled}'`} limited its count, but ${how}: compare the bounds before this range`
+    const [low, high] = said.compared
+    return `. ${low === null || high === null ? 'Its bounds' : `'${low}' and '${high}'`} were compared, but ${how}: compare them again before this range`
   }
 
   // === Sums (linear.ts) ===
@@ -14551,7 +14574,7 @@ class CheckContext {
     if (width <= 1) return out
     const high = constantSum(mostElements(width))
     for (const low of this.sumsOf((asGiven) => this.lengthSum(target, asGiven))) {
-      if (!isNumber(low)) out.order({ low, high, said: ['', ''] })
+      if (!isNumber(low)) out.order({ low, high, said: { filled: this.textOf(target) } })
     }
     return out
   }
@@ -14687,13 +14710,6 @@ class CheckContext {
     let local = [field, 'i', 'at', 'copy'].find((name) => name && free(name)) ?? 'copy2'
     for (let n = 3; !free(local); n++) local = `copy${n}`
     return ` (let ${local} = ${value})`
-  }
-
-  // Bounds that hold after each of these conditions was false.
-  private boundsAfterAllFalse(conds: AST.Expr[]): Bounds {
-    const out = new Bounds()
-    for (const c of conds) this.boundsFrom(c, false, out)
-    return out
   }
 
   // === Nested functions (reference 3.4) ===
@@ -18094,6 +18110,16 @@ function statedComparisons(stmt: AST.TestItem): [AST.Expr, boolean][] {
   return found
 }
 
+// Whether a part of the code can write a variable or memory: what
+// CheckContext.writes looks for is in it.
+function mayWrite(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false
+  if (Array.isArray(node)) return node.some(mayWrite)
+  const { kind } = node as AST.TestItem | AST.Expr
+  if (kind === 'CallExpr' || kind === 'AssignmentStmt' || kind === 'PatternAssign' || kind === 'FuncDecl') return true
+  return codeEntries(node).some(mayWrite)
+}
+
 function codeEntries(node: object): unknown[] {
   if (ArrayBuffer.isView(node)) return []
   return Object.entries(node).flatMap(([k, v]) => (NOT_CODE.has(k) || !v || typeof v !== 'object' ? [] : [v]))
@@ -18197,20 +18223,23 @@ class Bounds {
     return this
   }
 
-  // What holds where one of some does: the weakest of what each says
-  static either([first, ...others]: Bounds[]): Bounds {
-    const out = new Bounds()
-    if (!first) return out
-    for (const [key, most] of first.below) {
-      const all = [most, ...others.map((b) => b.below.get(key))]
-      if (all.every((n) => n !== undefined)) out.below.set(key, (all as bigint[]).reduce((m, n) => (n > m ? n : m)))
+  // What holds where this does and where all of some others do: of what this
+  // says, the weakest that each of the two does
+  or(...others: Bounds[]): this {
+    for (const [key, most] of this.below) {
+      const all = others.map((b) => b.below.get(key)).filter((n) => n !== undefined)
+      const other = all.reduce<bigint | null>((m, n) => (m === null || n < m ? n : m), null)
+      if (other === null) this.below.delete(key)
+      else if (other > most) this.below.set(key, other)
     }
-    for (const [key, order] of first.orders) {
-      let weakest: Order | null = order
-      for (const other of others) weakest = weakest && weaker(weakest, other.orders.get(key))
-      if (weakest) out.orders.set(key, weakest)
+    for (const [key, order] of this.orders) {
+      const all = others.map((b) => b.orders.get(key)).filter((o) => o !== undefined)
+      const other = all.reduce<Order | null>((m, o) => (m && saysAsMuch(m, o) ? m : o), null)
+      const both = other && weaker(order, other)
+      if (both) this.orders.set(key, both)
+      else this.orders.delete(key)
     }
-    return out
+    return this
   }
 }
 
@@ -18224,9 +18253,40 @@ const orderKey = (low: Linear | null, high: Linear | null) =>
 const saysAsMuch = (a: Order, b: Order) =>
   (!isNumber(a.low) || a.low.constant >= b.low.constant) && (!isNumber(a.high) || a.high.constant <= b.high.constant)
 
+// The orders that hold in a part of the program, by their keys. Those of the
+// conditions before a branch are made as they are asked for: a chain of elifs
+// has the conditions of all the branches before it at each.
+class Orders {
+  private readonly made = new Map<string, Ordered | null>()
+  private before: { orders: ReadonlyMap<string, Order>; make: (order: Order) => Ordered | null } | null = null
+
+  // `holds`: whether one that is there still does, where the new one starts
+  add(bounds: Bounds, make: (order: Order) => Ordered | null, holds: (known: Ordered) => boolean): void {
+    if (!this.before && this.made.size === 0) {
+      this.before = { orders: bounds.orders, make }
+      return
+    }
+    for (const [key, order] of bounds.orders) {
+      const known = this.get(key)
+      if (known && saysAsMuch(known, order) && holds(known)) continue
+      const made = make(order)
+      if (made) this.made.set(key, made)
+    }
+  }
+
+  get(key: string): Ordered | undefined {
+    let known = this.made.get(key)
+    const order = known === undefined ? this.before?.orders.get(key) : undefined
+    if (order && this.before) {
+      known = this.before.make(order)
+      this.made.set(key, known)
+    }
+    return known ?? undefined
+  }
+}
+
 // What both of two orders of a key say, written of all that either reads
-function weaker(a: Order, b: Order | undefined): Order | null {
-  if (!b) return null
+function weaker(a: Order, b: Order): Order | null {
   const said = saysAsMuch(a, b) ? b : a
   const [low, high] = [addSums(a.low, b.low, 0n), addSums(a.high, b.high, 0n)]
   return low && high && { ...said, low: { ...low, constant: said.low.constant }, high: { ...high, constant: said.high.constant } }

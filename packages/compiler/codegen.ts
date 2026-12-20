@@ -3640,6 +3640,14 @@ function testedRange(expr: AST.Expr, ctx: CodegenContext): (RangeParts & { fits:
   return parts.fits === null ? null : { ...parts, fits: parts.fits }
 }
 
+// A value with no `??` whose left side is always there: its fallback is
+// never used, so the value is its left side's, as if it were written alone.
+function withoutFallback(expr: AST.Expr, ctx: CodegenContext): AST.Expr {
+  let e = ungroup(expr)
+  while (e.kind === 'CoalesceExpr' && alwaysPresent(e.expr, ctx)) e = ungroup(e.expr)
+  return e
+}
+
 // A slice of which only the elements and their number are read, as a loop
 // reads one: where an empty one starts is never seen (emptySeen), so none
 // of the addresses a range chooses for one is chosen.
@@ -3651,14 +3659,14 @@ function elementsToWat(expr: AST.Expr, ctx: CodegenContext): string {
 // The same, with what is computed first apart, and the range where the slice
 // is one, or is one where it fits and else has no elements (`tested`).
 function elementsOf(expr: AST.Expr, ctx: CodegenContext): { setup: string[]; pair: string; range?: RangeParts; tested: boolean } {
-  const e = ungroup(expr)
+  const e = withoutFallback(expr, ctx)
   const type = lookupExprType(e, ctx)
   if (e.kind === 'SliceExpr' && type?.kind === 'slice' && !type.optional) {
     const range = rangeParts(e, ctx)
     return { setup: range.setup, pair: `${range.at} ${range.count}`, range, tested: false }
   }
   const range = e.kind === 'CoalesceExpr' ? testedRange(e.expr, ctx) : null
-  if (e.kind !== 'CoalesceExpr' || !range) return { setup: [], pair: exprToWat(expr, ctx), tested: false }
+  if (e.kind !== 'CoalesceExpr' || !range) return { setup: [], pair: exprToWat(e, ctx), tested: false }
   const { setup, at, count, fits } = range
   const fallback = elementsToWat(e.fallback, ctx)
   const other = trySplitMultiValue(fallback, 2)
@@ -3901,12 +3909,16 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
   // _ binds nothing: the test alone is made, and nothing is loaded
   const discards = pattern.name === '_'
   const branch = () => withBinding(ctx, pattern.name, bindingNames, () => bodyToWat(arm.thenBranch, ctx, hasResult))
-  // A range tested where it is read is bound where it fits
-  const range = testedRange(arm.condition, ctx)
-  if (range) {
-    const test = { setup: range.setup.join('\n'), test: range.fits }
+  // A range tested where it is read is bound where it fits, and one that is
+  // proven always, with no test
+  const condition = withoutFallback(arm.condition, ctx)
+  const tested = testedRange(condition, ctx)
+  const reads = discards ? Reads.None : readsOf(pattern.name, arm.thenBranch)
+  const proven = condition.kind === 'SliceExpr' && !discards && reads !== Reads.All && alwaysPresent(condition, ctx)
+  if (tested || proven) {
+    const range = tested ?? rangeParts(condition as AST.SliceExpr, ctx)
+    const test = { setup: range.setup.join('\n'), test: tested && tested.fits }
     if (discards) return { ...test, body: branch() }
-    const reads = readsOf(pattern.name, arm.thenBranch)
     const value = `${reads === Reads.All ? range.present : range.at} ${range.count}`
     // Loops over it read the range's parts where they are, unless something
     // in the branch sets one: it is then written again, with them held, and
@@ -3915,7 +3927,7 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
       const bound = setToRange(bindingNames, range, value, reads, ctx, { held: false })
       const body = branch()
       if (![range.ptr, range.start, range.end].some((wat) => setsLocalOf(body, wat))) {
-        return bindingNames.some((n) => body.includes(`$${n}`)) ? { ...test, body: `${bound}\n${body}` } : { ...test, body, range }
+        return bindingNames.some((n) => body.includes(`$${n}`)) ? { ...test, body: `${bound}\n${body}` } : { ...test, body, range: tested ? range : undefined }
       }
     }
     const holds = ctx.holds
@@ -4819,7 +4831,11 @@ function effectsOf(value: string): string {
 // loaded where `unloaded`, or where it is data's own, which a load of cannot
 // trap. Its address is computed, for its effects.
 function discardedElement(expr: AST.Expr, ctx: CodegenContext, unloaded = false): string | null {
-  const element = ungroup(expr)
+  const element = withoutFallback(expr, ctx)
+  // Of a proven range, what its slice and its bounds do: no more is read
+  if (element.kind === 'SliceExpr' && alwaysPresent(element, ctx)) {
+    return [element.object, element.start, element.end].map((e) => (e ? discardedExprToWat(e, ctx) : '')).filter(Boolean).join('\n')
+  }
   if (element.kind !== 'IndexExpr' || !ctx.proven.has(element)) return null
   const place = unloaded || isData(ungroup(element.object), ctx) ? memoryPlace(element, ctx) : null
   return place && effectsOf(place.base())

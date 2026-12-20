@@ -229,6 +229,40 @@ export func again(a: u32, b: u32) -> u32 {
   })
 })
 
+// A range that is proven needs no fallback: one that is written costs nothing,
+// and an `if let` of it no more than that of a range that is tested (#693).
+describe('a proven range is as small with a fallback or an if let', () => {
+  const FACTS = [['assert s.len >= 4', '4..'], ['assert s.len >= 4', '1..4'], ['let n = s.len\nassert a <= n', 'a..'], ['assert a <= s.len', '..a'], ['assert a <= b && b <= s.len', 'a..b'], ['assert a + 1 <= s.len', 'a + 1..']]
+  const source = (fact: string, body: string) => `func keep(x: []u8) -> u32 => x.len + (x.ptr as u32)
+export func f(s: []u8, a: u32, b: u32) -> u32 {
+let z = 0:u32
+${fact}
+${body}
+}`
+  // The bytes of a body, without those of what comes before it
+  const bytes = async (fact: string, body: string) => (await wasmOfSource(source(fact, body))).length - (await wasmOfSource(source(fact, 'return 0'))).length
+
+  test('?? [] and ?? "" give the bytes of the range alone', async () => {
+    const uses = ['for i in R { return i }\nreturn 0', 'for i in R { z += i }\nreturn z', 'for i, x in R { z += i * x }\nreturn z', 'return (R).len', 'return (R)[0] ?? 7', 'return keep(R)', 'let r = R\nfor i in r { z += i }\nreturn z', 'let r = R\nreturn r.len', 'let r = R\nreturn keep(r)']
+    for (const [fact, range] of FACTS) for (const use of uses) {
+      const alone = await wasmOfSource(source(fact, use.replace('R', `s[${range}]`)))
+      for (const none of ['[]', '""', '(s[..0] ?? [])']) {
+        const written = await wasmOfSource(source(fact, use.replace('R', `s[${range}] ?? ${none}`)))
+        expect({ range, use, none, same: Buffer.from(written).equals(Buffer.from(alone)) }).toEqual({ range, use, none, same: true })
+      }
+    }
+  })
+
+  test('an if let, a _ and a comparison with none are no larger than where it is tested', async () => {
+    const uses = ['return if let t = R { t.len } else { 0 }', 'if let t = R { for i in t { return i } }\nreturn 0', 'if let t = R { for i, x in t { z += i * x } } else { z = 9 }\nreturn z', 'if let t = R { s = ""\nfor i in t { z += i } }\nreturn z', 'return if let t = R { keep(t) } else { 0 }', 'return if let _ = R { 1 } else { 0 }', 'return if R == none { 1 } else { 0 }']
+    for (const [fact, range] of FACTS) for (const use of uses) {
+      const body = use.replace('R', `s[${range}]`)
+      const [proven, tested] = [await bytes(fact, body), await bytes('', body)]
+      expect({ range, use, larger: Math.max(0, proven - tested) }).toEqual({ range, use, larger: 0 })
+    }
+  })
+})
+
 // Programs of random loops over ranges, each with a twin whose ranges come
 // from a function, so that nothing is known of them where they are used: they
 // do the same, of none, empty and full ranges.

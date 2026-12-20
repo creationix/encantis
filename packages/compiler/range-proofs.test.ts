@@ -62,6 +62,11 @@ describe('two compared variables prove the range between them (#657)', () => {
     expect(said('assert a <= b && b <= 16', 'a += 1', 'return row[a..b]')).toEqual([expect.stringContaining(`'a' and 'b' were compared, but 'a' is assigned on line ${first + 1}: compare them again before this range`)])
     expect(said('assert b <= s.len', 's.len = 2', 'return s[b..]')).toEqual([expect.stringContaining(`'b' and 's.len' were compared, but 's.len' is assigned on line ${first + 1}`)])
     expect(said('assert a <= b && b <= 16', 'loop { return row[a..b] when c > 1  b += c }', 'return row')).toEqual([expect.stringContaining(`the loop on line ${first + 1} assigns 'b'`)])
+    // a fill or a copy limits its count with nothing compared
+    const big = 'let all = 65536 as *mut [1073741823]u8 let wide = d as [*]mut u32'
+    for (const value of ['0', '(q as [*]u32)[..a]']) {
+      expect(said(big, `wide[..a] = ${value}`, 'a += 1', 'return all[..a]')).toEqual([expect.stringContaining(`The fill or copy of 'wide[..a]' limited its count, but 'a' is assigned on line ${first + 2}: compare the bounds before this range`)])
+    }
     // nothing of a comparison that was never made, or holds
     expect(said('assert a <= b', 'return row[a..b]')[0]).not.toContain('compared')
     expect(said('a += 1', 'return row[a..b]')[0]).not.toContain('compared')
@@ -228,6 +233,40 @@ export func f(p: u32, n: u32, a: u32) -> u32 {
   return gone(s[..a]) + gone(r) + gone(t.0) + gone(s[a..]) + gone(s[..a] ?? "") + gone(s[a..a] ?? "")
 }`)
     expect([e.f(0, 0, 0), e.f(64, 0, 0), e.f(64, 4, 4), e.f(4294967295, 1, 1)]).toEqual([0, 0, 0, 0])
+  })
+})
+
+describe('what the conditions of a chain say (#693)', () => {
+  // Whether the ranges of a body are plain slices, in their order
+  const plain = (body: string) => {
+    const { source, check } = checked(`export func f(${PARAMS}) {\nfunc bump() -> bool { b += 1 return b > 3 }\n${body}\n}`)
+    expect(check.errors.map((e) => e.message)).toEqual([])
+    return [...check.exprTypes].filter(([e]) => e.kind === 'SliceExpr' && source.slice(e.span.start).startsWith('row['))
+      .sort(([a], [b]) => a.span.start - b.span.start).map(([, type]) => type.kind === 'slice' && !type.optional)
+  }
+
+  test('a later branch has what each condition before it said, until one of them writes', () => {
+    expect(plain('if a > b { } elif b > 16 { } elif c > 1 { let _ = row[a..b] } else { let _ = row[a..b] }')).toEqual([true, true])
+    expect(plain('if a > b || b > 16 { } elif bump() { let _ = row[a..b] } else { let _ = row[a..b] }')).toEqual([false, false])
+    expect(plain('if a > b || b > 16 { let _ = row[a..b] } elif c > 1 { let _ = row[a..b] } elif c > bump() as u32 { } else { let _ = row[a..b] }')).toEqual([false, true, false])
+    expect(plain('if a > b || b > 16 { } elif let x = s[if bump() { 1 } else { 0 }] { let _ = row[a..b] } else { let _ = row[a..b] }')).toEqual([false, false])
+    // a write in a branch is none of the next one's
+    expect(plain('if a > b || b > 16 { b += 1 } elif c > 1 { let _ = row[a..b] b += 1 let _ = row[a..b] } else { let _ = row[a..b] }')).toEqual([true, false, true])
+  })
+
+  test('a block has what those around it said, the innermost that still holds', () => {
+    expect(plain('if a <= b && b <= 16 { if a <= b && b <= 9 { if c > 1 { let _ = row[a..b] } let _ = row[a..b] } let _ = row[a..b] }')).toEqual([true, true, true])
+    expect(plain('if a <= b && b <= 16 { if a <= b && b <= 9 { b += 1 let _ = row[a..b] } let _ = row[a..b] }')).toEqual([false, false])
+    expect(plain('if a <= b && b <= 16 { if c > 1 { b += 1 if a <= b && b <= 9 { let _ = row[a..b] } let _ = row[a..b] } }')).toEqual([true, false])
+  })
+
+  test('after a chain, what every branch that ends says holds', () => {
+    const after = (chain: string) => plain(`${chain}\nlet _ = row[a..b]`)
+    expect(after('if a > b { return } elif b > 16 { return } elif c > 1 { call() } elif c > 2 { call() }')).toEqual([true])
+    expect(after('if a > b { return } elif b > 16 { call() } elif c > 1 { return }')).toEqual([false])
+    expect(after('if a <= b && b <= 4 { } elif a <= b && b <= 9 { } elif a <= b && b <= 16 { } else { return }')).toEqual([true])
+    expect(after('if a <= b && b <= 4 { } elif a <= b && b <= 17 { } elif a <= b && b <= 9 { } else { return }')).toEqual([false])
+    expect(after('if a <= b && b <= 16 { } elif c > 1 { } else { return }')).toEqual([false])
   })
 })
 
