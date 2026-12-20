@@ -907,8 +907,8 @@ export memory 1
     const clear = watOf(SOURCE, '(func $clear')
     expect(clear).toContain('(memory.fill (local.get $xs) (i32.const 0) (i32.const 20))')
     const greys = watOf(SOURCE, '(func $greys')
-    expect(greys).toMatch(/\(local\.get \$k\)\n\(local\.set \$__tmp_0\)\n\(block/)
-    expect(greys).toMatch(/\(i32\.store8 \(local\.get \$__bulk_p_\d+\) \(i32\.const 5\)\)\n\(i32\.store8 offset=1 \(local\.get \$__bulk_p_\d+\) \(local\.get \$__tmp_0\)\)/)
+    expect(greys).not.toContain('$__tmp')
+    expect(greys).toMatch(/\(i32\.store8 \(local\.get \$__bulk_p_\d+\) \(i32\.const 5\)\)\n\(i32\.store8 offset=1 \(local\.get \$__bulk_p_\d+\) \(local\.get \$k\)\)/)
   })
 
   test('the bytes a store leaves, and a tag stored in its width', async () => {
