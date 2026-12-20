@@ -694,7 +694,7 @@ func param(b: i8) -> i64 => b
 
 ### Indexes: proven or checked
 
-An index the compiler can prove in range is a plain load: a constant into a `*[N]T`, or a ranged integer like the `u32#4` above. Any other index into a slice or an array pointer gives an optional, which `??` or `if let` resolves, and that check is an `i32.lt_u` against the length and an `if` ([4.7](../docs/encantis.md#47-bounds-checked-indexing)). A write needs a proven index, or the checked address `&s[i]`, which is 0 (none) when `i` is out of range.
+An index the compiler can prove in range is a plain load: a constant into a `*[N]T`, or a ranged integer like the `u32#4` above. Any other index into a slice or an array pointer gives an optional, which `??` or `if let` resolves, and that check is an `i32.lt_u` against the length and an `if` ([4.7](../docs/encantis.md#47-bounds-checked-indexing)). A write needs a proven index, or the checked address `&s[i]`, which is none when `i` is out of range: `if let` tests the index alone, as no element is at address 0.
 
 ```ents
 func at(s: []u32, i: u32) -> u32 => s[i] ?? 0
@@ -711,14 +711,8 @@ func put(s: []mut u32, i: u32, v: u32) {
     (else (i32.const 0))))
 (func $put (param $s_ptr i32) (param $s_len i32) (param $i i32) (param $v i32)
   (local $p i32)
-  (local $__iflet_ptr_90 i32)
-  (local $__addr_idx_101 i32)
-  (local.set $__iflet_ptr_90
-    (if (result i32) (i32.lt_u (local.tee $__addr_idx_101 (local.get $i)) (local.get $s_len))
-      (then (i32.add (local.get $s_ptr) (i32.mul (local.get $__addr_idx_101) (i32.const 4))))
-      (else (i32.const 0))))
-  (if (local.get $__iflet_ptr_90)
-    (then (local.set $p (local.get $__iflet_ptr_90))
+  (if (i32.lt_u (local.get $i) (local.get $s_len))
+    (then (local.set $p (i32.add (local.get $s_ptr) (i32.mul (local.get $i) (i32.const 4))))
           (i32.store (local.get $p) (local.get $v)))))
 ```
 

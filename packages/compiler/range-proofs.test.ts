@@ -1,5 +1,5 @@
-// A comparison of two variables proves the range between them (#657), and two
-// lengths that are one sum of the same values are not compared (#642). A
+// A comparison of two sums proves the range between them (#657, #693), and
+// two lengths that are one sum of the same values are not compared (#642). A
 // wrong proof reads or writes outside an array without a trap, so most of
 // these are about what must not be proven, and the last is random programs,
 // each run beside a twin that checks every range and every copy by hand.
@@ -17,6 +17,8 @@ data row = mut [0:u8; 16]
 data other = mut R(0, 0, row, (0, 0))
 global count: u32 = 0
 func call() { }
+def k8 = 8
+def t8 = 8:u32
 `
 
 function checked(body: string) {
@@ -60,6 +62,11 @@ describe('two compared variables prove the range between them (#657)', () => {
     expect(said('assert a <= b && b <= 16', 'a += 1', 'return row[a..b]')).toEqual([expect.stringContaining(`'a' and 'b' were compared, but 'a' is assigned on line ${first + 1}: compare them again before this range`)])
     expect(said('assert b <= s.len', 's.len = 2', 'return s[b..]')).toEqual([expect.stringContaining(`'b' and 's.len' were compared, but 's.len' is assigned on line ${first + 1}`)])
     expect(said('assert a <= b && b <= 16', 'loop { return row[a..b] when c > 1  b += c }', 'return row')).toEqual([expect.stringContaining(`the loop on line ${first + 1} assigns 'b'`)])
+    // a fill or a copy limits its count with nothing compared
+    const big = 'let all = 65536 as *mut [1073741823]u8 let wide = d as [*]mut u32'
+    for (const value of ['0', '(q as [*]u32)[..a]']) {
+      expect(said(big, `wide[..a] = ${value}`, 'a += 1', 'return all[..a]')).toEqual([expect.stringContaining(`The fill or copy of 'wide[..a]' limited its count, but 'a' is assigned on line ${first + 2}: compare the bounds before this range`)])
+    }
     // nothing of a comparison that was never made, or holds
     expect(said('assert a <= b', 'return row[a..b]')[0]).not.toContain('compared')
     expect(said('a += 1', 'return row[a..b]')[0]).not.toContain('compared')
@@ -97,11 +104,81 @@ describe('two compared variables prove the range between them (#657)', () => {
     expect(proves('row[a..b]', 'let e = a + c', 'assert b <= 16', 'assert a <= e && e <= b')).toBe(false)
   })
 
-  test('not signed ones, a global, or what is in memory', () => {
+  test('not signed ones, or a global', () => {
     expect(proves('row[a..i]', 'assert a as i32 <= i && i <= 16')).toBe(false)
     expect(proves('row[a..count]', 'assert a <= count && count <= 16')).toBe(false)
-    expect(proves('row[p.used..b]', 'assert p.used <= b && b <= 16')).toBe(false)
-    expect(proves('p.ids[..b]', 'assert b <= p.ids.len')).toBe(false)
+  })
+
+  test('what is in memory, up to the first write to memory or call', () => {
+    expect(proves('row[p.used..b]', 'assert p.used <= b && b <= 16')).toBe(true)
+    expect(proves('p.ids[a..p.used]', 'assert a <= p.used && p.used <= p.ids.len')).toBe(true)
+    expect(proves('p.ids[a..]', 'let n = p.ids.len', 'assert a <= n')).toBe(true)
+    expect(proves('p.ids[..b]', 'assert b <= p.ids.len', 'a = 1  s.len = 2')).toBe(true)
+    for (const write of ['p.used = 3', 'p.ids = row', 'd[0] = 1', 'd[..4] = 0', 'call()', 'p = other', 'b = 1', 'for &x in row { x.* = 1 }', 'if a == 1 { call() }']) {
+      expect([write, proves('p.ids[..b]', 'assert b <= p.ids.len', write)]).toEqual([write, false])
+    }
+    // also between the parts of the range, of which the slice is read first
+    expect(proves('p.ids[g()..p.used]', 'func g() -> u8 { p.used = 400  return 1 }', 'assert p.used >= 255 && p.used <= p.ids.len')).toBe(false)
+    expect(proves('p.ids[0..g()]', 'func g() -> u8 { p.ids.len = 4  return 9 }', 'assert p.ids.len >= 255')).toBe(false)
+    expect(proves('s[0..g()]', 'func g() -> u8 { s = row  return 99 }', 'assert s.len >= 255')).toBe(false)
+  })
+
+  test('a sum, as it was compared: never rearranged, as it may wrap', () => {
+    expect(proves('s[a..a + 4]', 'assert a <= a + 4 && a + 4 <= s.len')).toBe(true)
+    expect(proves('s[a + 1..]', 'assert 1 + a <= s.len')).toBe(true)
+    expect(proves('s[a..e]', 'let e = a + b', 'assert a <= a + b && a + b <= s.len')).toBe(true)
+    expect(proves('s[..b - a]', 'assert b - a <= s.len')).toBe(true)
+    for (const [range, c] of [
+      ['s[a..a + 4]', 'a + 4 <= s.len'], ['s[a..]', 'a + 1 <= s.len'], ['s[a..]', 'a + 1 < s.len'], ['s[a..]', 'a - 1 < s.len'], ['s[a..b]', 'a + 1 <= b && b <= s.len'],
+      ['s[a + 1..]', 'a < s.len'], ['s[a + 1..]', 'a <= s.len - 1'], ['s[a..]', 'a + b <= s.len'], ['s[..b - a]', 'a <= b && b <= s.len'], ['s[a..]', '0 <= s.len - a'], ['s[w..w + v]', 'w <= w + v && w + v <= s.len'],
+      ['row[a..]', 'a + 1 <= 16'],
+    ]) expect([range, c, proves(range, `assert ${c}`)]).toEqual([range, c, false])
+  })
+
+  test('a number on either side', () => {
+    for (const [range, c] of [
+      ['s[a..8]', 'a <= 8 && 8 <= s.len'], ['s[a..8:u32]', 'a < 9:u32 && s.len > 7'], ['s[a..k8]', 'a <= k8 && s.len >= t8'], ['s[2..6]', 's.len >= 8'], ['s[1..]', 's.len > 0'], ['s[a..]', 'a <= 4 && 4 <= s.len'],
+      ['s[a..4 + 4]', 'a <= 8 && 8 == s.len'], ['s[..w]', 's.len >= 255'], ['s[a..b]', 'a <= 4 && 4 <= b && b <= s.len'], ['row[a..b]', 'a <= 4 && b >= 4 && b <= 16'], ['s[a..]', '!(a > 4 || s.len < 4)'],
+    ]) expect([range, c, proves(range, `assert ${c}`)]).toEqual([range, c, true])
+    for (const [range, c] of [
+      ['s[a..8]', 'a <= 9 && 8 <= s.len'], ['s[a..8]', 'a <= 8 && 7 <= s.len'], ['s[a..8]', 'a <= 8 && 7 < s.len && s.len < 8 || a < 99'], ['s[a..8]', 'a <= 8 || 8 <= s.len'], ['s[6..2]', 's.len >= 8'], ['s[..w]', 's.len >= 254'],
+      ['s[..i]', 'i <= 8 && s.len >= 8'], ['s[..b]', 'b as u64 <= 4294967304 && s.len >= 8'], ['s[a..8]', 'a <= 8 && 8 != s.len'], ['s[a..b]', 'a <= 5 && b >= 4 && b <= s.len'],
+    ]) expect([range, c, proves(range, `assert ${c}`)]).toEqual([range, c, false])
+    expect(proves('s[a..8]', 'if b == 1 { assert a <= 8 && 8 <= s.len } else { assert a <= 4 && 9 <= s.len }')).toBe(false)
+    expect(proves('s[a..8]', 'if a <= 8 && 8 <= s.len { call() } elif a <= 4 && s.len >= 9 { } else { return }')).toBe(true)
+    expect(proves('s[a..8]', 'if a <= 8 && 8 <= s.len { } elif a <= 4 && s.len >= 7 { } else { return }')).toBe(false)
+    expect(proves('s[..8]', 'assert 8 <= s.len', 's = p.ids')).toBe(false)
+    expect(proves('s[..8]', 's = row')).toBe(true)
+  })
+
+  test('a number a generic is given: the instance is the function written by hand', async () => {
+    const f = (head: string, n: string) => `${PRELUDE}func cut(${head}s: []u8, a: u32) -> u32 {\n  assert a <= ${n} && s.len >= ${n}\n  return s[a..${n}].len + s[..${n}].len\n}\nexport func f(a: u32) -> u32 => cut(${head ? '8, ' : ''}row, a)`
+    const [generic, byHand] = [f('comptime n: u32, ', 'n'), f('', '8')]
+    expect(await wasmOfSource(generic)).toEqual(await wasmOfSource(byHand))
+    expect(errs(f('comptime n: u32, ', 'n').slice(PRELUDE.length))).toEqual([])
+    expect((await run(generic.replace('export memory\n', ''))).f(3)).toBe(13)
+    // what a number decides is asked of each instance
+    const past = 'func cut(comptime n: u32, s: []u8) -> u32 {\n  assert s.len >= n\n  return s[..n + 1].len\n}\n'
+    expect(errs(past)).toEqual([])
+    expect(errs(`${past}func g() -> u32 => cut(4, row)`)).toEqual([expect.stringContaining('cannot use .len on ?[]u8')])
+  })
+
+  test('a variable given a length is that length, until either is written', () => {
+    const n = 'let n = s.len'
+    const writes = ['s = row', 's.len = 2', 'n = 9', 'n += 1', 'if b == 1 { n = 9 }', 'if b == 1 { s.len = 1 }', 'loop { s.len = 1  break }', 'func g() { s.len = 1 }\ng()']
+    for (const [range, c] of [['s[a..n]', 'a <= n'], ['s[a..]', 'a <= n'], ['s[a..n]', 'a <= s.len'], ['s[a..b]', 'a <= b && b <= n']]) {
+      expect([range, c, proves(range, n, `assert ${c}`)]).toEqual([range, c, true])
+      // written before the comparison, they are two values
+      for (const write of writes) expect([range, c, write, proves(range, n, write, `assert ${c}`)]).toEqual([range, c, write, false])
+      // and after it, what it said of the two holds for neither's new value
+      for (const write of writes) {
+        const unread = /\bn \+?=/.test(write) && !range.includes('n')
+        expect([range, c, write, proves(range, n, `assert ${c}`, write)]).toEqual([range, c, write, unread])
+      }
+    }
+    // what was compared is also of the variable itself, which lasts
+    expect(proves('row[a..n]', n, 'assert a <= n && n <= 16', 's = row')).toBe(true)
+    expect(proves('row[a..n]', n, 'assert a <= n && n <= 16', 'n = 20')).toBe(false)
   })
 
   test('where a narrowing holds, and up to the first assignment of either', () => {
@@ -156,6 +233,121 @@ export func f(p: u32, n: u32, a: u32) -> u32 {
   return gone(s[..a]) + gone(r) + gone(t.0) + gone(s[a..]) + gone(s[..a] ?? "") + gone(s[a..a] ?? "")
 }`)
     expect([e.f(0, 0, 0), e.f(64, 0, 0), e.f(64, 4, 4), e.f(4294967295, 1, 1)]).toEqual([0, 0, 0, 0])
+  })
+})
+
+// A row of an array of arrays is a value, and &p.rows[i] its address (#707)
+describe('rows and elements of arrays in memory (#693)', () => {
+  // Whether the range written last is a plain slice
+  const plain = (...lines: string[]) => {
+    const source = `type P = (n: u32, rows: [4][8]u8, names: [4][]u8, grid: [2][3][]u8, recs: [4](n: u32, ids: []u8, row: [8]u8))
+func call() { }
+func f(p: *mut P, q: *mut P, m: *mut [4][8]u8, g: *mut [2][3][]u8, i: u32#4, j: u32#3, k: u32#2, a: u32, b: u32) {\n${lines.join('\n')}\n}`
+    const parsed = parse(source)
+    expect(parsed.errors).toEqual([])
+    const check = typecheck(parsed.module!, { source })
+    expect({ lines, errors: check.errors.map((e) => e.message) }).toEqual({ lines, errors: [] })
+    const last = [...check.exprTypes].filter(([e]) => e.kind === 'SliceExpr').sort(([a], [b]) => b.span.start - a.span.start)[0][1]
+    return last.kind === 'slice' && !last.optional
+  }
+  const proven = (...lines: string[]) => expect({ lines, proven: plain(...lines) }).toEqual({ lines, proven: true })
+  const tested = (...lines: string[]) => expect({ lines, proven: plain(...lines) }).toEqual({ lines, proven: false })
+
+  test('a range of a row is proven by its length, as a value, by its address and in a variable', () => {
+    const fits = 'assert a <= b && b <= 8'
+    for (const row of ['p.rows[i]', 'm[i]', 'p.recs[i].row', 'p.rows[1]']) {
+      proven(fits, `let _ = ${row}[a..b]`)
+      proven(fits, `let _ = (&${row})[a..b]`)
+      proven(fits, `let r = &${row}`, 'let _ = r[a..b]')
+      proven(fits, `if let r = &${row} { let _ = r[a..b] }`)
+      // what is in the row is no bound of it
+      proven(fits, `${row}[0] = 9`, `${row} = q.rows[j]`, 'call()', `let _ = ${row}[a..b]`)
+      tested(fits, 'a += 1', `let _ = ${row}[a..b]`)
+      tested('assert a <= b && b <= 9', `let _ = ${row}[a..b]`)
+    }
+  })
+
+  test('the length of a slice in an array in memory is one number up to a write or a call', () => {
+    for (const s of ['p.names[i]', 'p.grid[k][j]', 'g[k][j]', 'p.recs[i].ids', 'p.names[1]', 'p.grid[1][j]', 'g[1][2]']) {
+      const fits = `assert a <= b && b <= ${s}.len`
+      const range = `let _ = ${s}[a..b]`
+      proven(fits, range)
+      proven(`let n = ${s}.len`, 'assert a <= b && b <= n', range)
+      for (const write of ['q.n = 1', 'call()', 'm[0] = [1; 8]', `${s} = ""`, 'q.rows[i] = p.rows[j]', 'q.grid[k] = p.grid[0]', 'b += 1', 'p = q\ng = &q.grid']) tested(fits, write, range)
+      proven(`let s = ${s}`, 'assert a <= b && b <= s.len', 'q.n = 1', 'let _ = s[a..b]')
+    }
+    tested('assert b <= p.names[i].len', 'i = 0', 'let _ = p.names[i][..b]')
+    for (const write of ['k = 0', 'j = 0']) for (const g of ['g', 'p.grid']) tested(`assert b <= ${g}[k][j].len`, write, `let _ = ${g}[k][j][..b]`)
+    for (const [one, other] of [['p.names[i]', 'p.names[j]'], ['p.names[i]', 'q.names[i]'], ['p.grid[k][j]', 'p.grid[k][i % 3]'], ['p.grid[0][j]', 'p.grid[1][j]'], ['p.grid[k][1]', 'p.grid[1][k]'], ['g[k][j]', 'p.grid[k][j]']]) {
+      tested(`assert b <= ${other}.len`, `let _ = ${one}[..b]`)
+    }
+  })
+
+  test('a row that is copied is its own, and one by its address is in memory', () => {
+    const write = 'p.n = 1'
+    proven('let r = p.grid[k]', 'assert b <= r[1].len', write, 'let _ = r[1][..b]')
+    tested('let r = p.grid[k]', 'assert b <= r[1].len', 'r[1] = ""', 'let _ = r[1][..b]')
+    tested('let r = p.grid[k]', 'assert b <= r[1].len', 'r = p.grid[0]', 'let _ = r[1][..b]')
+    proven('let r = &p.grid[k]', 'assert b <= r[j].len', 'let _ = r[j][..b]')
+    tested('let r = &p.grid[k]', 'assert b <= r[j].len', write, 'let _ = r[j][..b]')
+    proven('for r in p.grid {', 'assert b <= r[0].len', write, 'let _ = r[0][..b] }')
+    proven('for &r in p.grid {', 'assert b <= r[0].len', 'let _ = r[0][..b] }')
+    tested('for &r in p.grid {', 'assert b <= r[0].len', write, 'let _ = r[0][..b] }')
+  })
+})
+
+describe('what the conditions of a chain say (#693)', () => {
+  // Whether the ranges of a body are plain slices, in their order
+  const plain = (body: string) => {
+    const { source, check } = checked(`export func f(${PARAMS}) {\nfunc bump() -> bool { b += 1 return b > 3 }\n${body}\n}`)
+    expect(check.errors.map((e) => e.message)).toEqual([])
+    return [...check.exprTypes].filter(([e]) => e.kind === 'SliceExpr' && source.slice(e.span.start).startsWith('row['))
+      .sort(([a], [b]) => a.span.start - b.span.start).map(([, type]) => type.kind === 'slice' && !type.optional)
+  }
+
+  test('a later branch has what each condition before it said, until one of them writes', () => {
+    expect(plain('if a > b { } elif b > 16 { } elif c > 1 { let _ = row[a..b] } else { let _ = row[a..b] }')).toEqual([true, true])
+    expect(plain('if a > b || b > 16 { } elif bump() { let _ = row[a..b] } else { let _ = row[a..b] }')).toEqual([false, false])
+    expect(plain('if a > b || b > 16 { let _ = row[a..b] } elif c > 1 { let _ = row[a..b] } elif c > bump() as u32 { } else { let _ = row[a..b] }')).toEqual([false, true, false])
+    expect(plain('if a > b || b > 16 { } elif let x = s[if bump() { 1 } else { 0 }] { let _ = row[a..b] } else { let _ = row[a..b] }')).toEqual([false, false])
+    // a write in a branch is none of the next one's
+    expect(plain('if a > b || b > 16 { b += 1 } elif c > 1 { let _ = row[a..b] b += 1 let _ = row[a..b] } else { let _ = row[a..b] }')).toEqual([true, false, true])
+  })
+
+  test('a block has what those around it said, the innermost that still holds', () => {
+    expect(plain('if a <= b && b <= 16 { if a <= b && b <= 9 { if c > 1 { let _ = row[a..b] } let _ = row[a..b] } let _ = row[a..b] }')).toEqual([true, true, true])
+    expect(plain('if a <= b && b <= 16 { if a <= b && b <= 9 { b += 1 let _ = row[a..b] } let _ = row[a..b] }')).toEqual([false, false])
+    expect(plain('if a <= b && b <= 16 { if c > 1 { b += 1 if a <= b && b <= 9 { let _ = row[a..b] } let _ = row[a..b] } }')).toEqual([true, false])
+  })
+
+  test('a comparison made again after a write holds again', () => {
+    const fits = 'assert a <= b && b <= 16'
+    expect(plain(`${fits}\nlet _ = row[a..b]\na += 1\nlet _ = row[a..b]\n${fits}\nlet _ = row[a..b]`)).toEqual([true, false, true])
+    expect(plain(`let n = c + 1\nassert a <= n && n <= 16\na += 1\nassert a <= n\nlet _ = row[a..n]`)).toEqual([true])
+  })
+
+  test('a condition of many parts is read whole', () => {
+    expect(plain(`assert ${'c <= 9 && '.repeat(2000)}a <= b && b <= 16\nlet _ = row[a..b]`)).toEqual([true])
+    expect(plain(`assert ${'c <= 9 && '.repeat(1000)}a <= b && b <= 16 ${'&& c <= 8 '.repeat(1000)}&& bump()\nlet _ = row[a..b]`)).toEqual([false])
+  })
+
+  test('after a chain, what every branch that ends says holds', () => {
+    const after = (chain: string) => plain(`${chain}\nlet _ = row[a..b]`)
+    expect(after('if a > b { return } elif b > 16 { return } elif c > 1 { call() } elif c > 2 { call() }')).toEqual([true])
+    expect(after('if a > b { return } elif b > 16 { call() } elif c > 1 { return }')).toEqual([false])
+    expect(after('if a <= b && b <= 4 { } elif a <= b && b <= 9 { } elif a <= b && b <= 16 { } else { return }')).toEqual([true])
+    expect(after('if a <= b && b <= 4 { } elif a <= b && b <= 17 { } elif a <= b && b <= 9 { } else { return }')).toEqual([false])
+    expect(after('if a <= b && b <= 16 { } elif c > 1 { } else { return }')).toEqual([false])
+    // the same of the most a variable can be, and of an index
+    const most = (chain: string) => plain(`${chain}\nlet _ = row[..b]\nlet _ = row[b..16]`)
+    expect(most('if b <= 4 { } elif b <= 9 { } elif b <= 16 { } else { return }')).toEqual([true, true])
+    expect(most('if b <= 4 { } elif c > 1 { } else { return }')).toEqual([false, false])
+    expect(most('if b <= 4 { } elif b <= 17 { } elif b <= 9 { } else { return }')).toEqual([false, false])
+    expect(most('if b <= 4 { } elif b <= 9 { } else { }')).toEqual([false, false])
+    expect(most('if b > 16 { return } elif b > 9 { } elif c > 1 { }')).toEqual([true, true])
+    expect(errs(`export func f(${PARAMS}) -> u8 {\nif b < 4 { } elif b < 9 { } else { return 0 }\nreturn row[b]\n}`)).toEqual([])
+    expect(errs(`export func f(${PARAMS}) -> u8 {\nif b < 4 { } elif b < 19 { } else { return 0 }\nreturn row[b]\n}`)).toEqual([expect.stringContaining('index type u32#19 may exceed')])
+    expect(errs(`export func f(${PARAMS}) -> u8 {\nif b < 4 { } elif c < 9 { } else { return 0 }\nreturn row[b]\n}`)).toEqual([expect.stringContaining('runtime index')])
   })
 })
 
@@ -341,6 +533,26 @@ describe('a count that is the length of a slice has its bytes in memory (#642)',
 
   // A def is an exact number in a length (#687), and in a bound the value of
   // its type, which is what runs
+  test('none where the count is known to be few, by its type, a comparison or an earlier test', () => {
+    expect(tests('d[..n] = 0')).toBe(1)
+    expect(tests('assert n <= 100\nd[..n] = 0')).toBe(0)
+    expect(tests('assert at <= n && n <= 100\nd[at..n] = 0')).toBe(0)
+    expect(tests('assert n <= 100\nd[at..n] = 0')).toBe(1)
+    expect(tests('assert at + n <= 100\nd[at..at + n] = 0')).toBe(1)
+    expect(tests('assert n <= 100\nd[at..at + n] = 0')).toBe(0)
+    // (the assert's own comparison is the one that is left)
+    expect(tests('assert n <= 1073741823\nd[..n] = 0')).toBe(1)
+    expect(tests('assert n <= 1073741824\nd[..n] = 0')).toBe(2)
+    expect(tests('d[..n] = 0\nd[..n] = 1')).toBe(1)
+    expect(tests('d[..n] = 0\nif at == 1 { d[at..at + n] = 1 }')).toBe(1)
+    expect(tests('d[at..at + n] = 0\nfor i in 3 { d[..n] = 1 }')).toBe(1)
+    expect(tests('d[..n] = 0\nn += 1\nd[..n] = 1')).toBe(2)
+    expect(tests('if at == 1 { d[..n] = 0 }\nd[..n] = 1')).toBe(2)
+    expect(tests('d[..n] = 0\nw[..n] = 1')).toBe(2)
+    expect(tests('w[..n] = 0\nd[..n] = 1')).toBe(1)
+    expect(tests('z[..n] = 0\nd[..n] = 1')).toBe(2)
+  })
+
   test('a def of typed arithmetic is its value in a bound', () => {
     const copy = (n: string) => {
       const { check } = checked(`def large = 4294967291:u32\ndef half = (4294967295:u32 - 4) / 2\nexport func f(${PARAMS}) {\n${n} = q[..2147483645]\n}`)
@@ -473,7 +685,17 @@ describe('every range and length proven in a random program holds when it runs',
     const see = (view: string) => `h = h * 31 + ${view}.len`
 
     // A copy of as many elements as often as not, in two spellings
+    // A fill of 4-byte elements, whose count must be one memory holds
+    const wide = (): string => {
+      const word = () => pick(u32s())
+      const [x, y] = [pick([word(), word(), '0']), random() < 0.5 ? word() : `${word()} ${pick(['+', '-'])} ${word()}`]
+      const c = pick([`${y} - ${x} <= 6`, `${x} <= ${y} && ${y} <= 6`, `${y} <= 6`, `${y} <= 2000000000`, `${y} - ${x} < 1073741824`])
+      const [from, to] = pick([[x, y], [x, y], [x, `${x} + ${y}`]])
+      const fill = () => site(`qw[${from}..${to}] = 9`, (k) => `fill(${k}, ${from}, ${to})`)
+      return pick([fill, () => `assert ${c}\n${fill()}`, () => `if ${c} {\n${fill()}\n}`, () => `${fill()}\n${random() < 0.4 ? `${write()}\n` : ''}${fill()}`])()
+    }
     const copy = (): string => {
+      if (random() < 0.12) return wide()
       const known = sums.length > 0 && random() < 0.6 ? pick(sums) : null
       const count = known ? known[2] : term()
       const spell = (start: string): [string, string] => [start, known && start === known[1] ? known[0] : pick([`${start} + ${count}`, `${count} + ${start}`, `(${start} + 1 + ${count}) - 1`, `${start} - n + ${count} + n`])]
@@ -502,22 +724,34 @@ describe('every range and length proven in a random program holds when it runs',
     // A comparison that proves the range it guards, unless what is written
     // on the way there undoes it
     const guarded = (loop: boolean): string => {
-      const array = random() < 0.4
-      const o = array ? 'arr' : 's'
-      const len = array ? pick(['arr.len', '8']) : 's.len'
-      const VARS = [...scope, 'w', 's.len', 'g', 'g2']
-      const [x, y] = [pick(VARS), pick(VARS)]
+      const array = random() < 0.35
+      const o = array ? 'arr' : pick(['s', 's', 'p.ids', 'cell.ids'])
+      // (the length by the name of a variable that was given it, where it is
+      // compared, where it is an end, or both)
+      const named = !array && random() < 0.4 ? fresh() : null
+      const len = array ? pick(['arr.len', '8']) : named && random() < 0.7 ? named : `${o}.len`
+      const VARS = [...scope, 'w', 's.len', 'g', 'g2', ...(named ? [named, named, named] : []), 'p.used', 'cell.used', 'p.ids.len']
+      const part = () => {
+        const v = pick(VARS)
+        return random() < 0.25 && v !== 'w' ? pick([() => `${v} + ${1 + below(3)}`, () => `${v} - ${1 + below(3)}`, () => `${v} + ${pick(u32s())}`])() : random() < 0.2 ? pick(['0', '1', '2', '4', '6', '8']) : v
+      }
+      const [x, y] = [part(), part()]
       const form = array ? 0 : below(4)
+      if (named) scope = [...scope, named]
+      const held = named ? `let ${named}: u32 = ${o}.len\n${random() < 0.25 ? `${write()}\n` : ''}` : ''
+      // (a range of a bound near the one compared, which says nothing of it)
+      const near = (v: string) => (random() < 0.06 ? v.replace(/ [+-] \S+$/, '') : random() < 0.06 && v !== 'w' ? `${v} + 1` : v)
       const le = (l: string, h: string) => pick([`${l} <= ${h}`, `${h} >= ${l}`, `${l} < ${h}`, `!(${l} > ${h})`, `${h} > ${l}`])
       // (now and then the bounds the other way round, both within the length)
       const swapped = (form === 0 || form === 3) && random() < 0.15
       const c = form === 1 ? le(y, len) : form === 2 ? le(x, len) : `${le(x, y)} && ${le(y, len)}${swapped ? ` && ${le(x, len)}` : ''}`
       const use = () => {
-        const range = swapped ? look(o, o, y, x) : form === 1 ? look(o, o, '0', y) : form === 2 ? site(`(s[${x}..] ?? zs)`, (k) => `look(${k}, s, ${x}, s.len)`) : look(o, o, x, y)
+        const [x_, y_] = [near(x), near(y)]
+        const range = swapped ? look(o, o, y, x) : form === 1 ? look(o, o, '0', y_) : form === 2 ? site(`(${o}[${x_}..] ?? zs)`, (k) => `look(${k}, ${o}, ${x_}, ${o}.len)`) : look(o, o, x_, y_)
         const step = random() < 0.35 ? `${random() < 0.7 ? write() : copy()}\n` : ''
         return `${step}${pick([() => see(range), () => see(range), () => see(range), () => `defer note(${range}.len)`, () => `for el in ${range}[..2] ?? zs { h += el }`])()}`
       }
-      return pick([
+      return held + pick([
         () => `if ${c} {\n${use()}\n}`, () => `assert ${c}\n${use()}`, () => `return when !(${c})\n${use()}`, () => `if !(${c}) { ${pick(['return', write()])} } else {\n${use()}\n}`,
         () => `if !(${c}) { return }\n${use()}\n${use()}`, () => `if ${compare()} && ${c} {\n${use()}\n}`, () => `if ${c} && ${look(o, o, x, y)}.len != 5 { ${write()} }`,
         () => (loop ? `break when !(${c})\n${use()}` : `do { break when !(${c})\n${use()} }`),
@@ -599,6 +833,7 @@ data buf = mut [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
 data pool = mut [3:u8; 64]
 data arr = mut [4:u8; 8]
 data zs = mut [0:u8; 1]
+data qwords = mut [1:u32; 64]
 data cell = mut R(3, 5, buf, (1, 2))
 data other = mut R(2, 9, arr, (0, 4))
 inline func reset() { g2 = 4  gs2.len = 1 }
@@ -620,6 +855,11 @@ func copy(k: u32, d: []mut u8, many: bool, x: u32, y: u32, s: []mut u8, from_man
   let (to_, from_) = (d.ptr + x, s.ptr + z)
   to_[..y - x] = from_[..y - x]
 }
+func fill(k: u32, x: u32, y: u32) {
+  if y - x > 1073741823 { failed(k, 3)  unreachable }
+  let to_ = qwords.ptr + x
+  to_[..y - x] = 9
+}
 func copy_all(k: u32, d: []mut u8, many: bool, x: u32, y: u32, s: []mut u8) {
   fits(k, d, many, x, y)
   if y - x != s.len { failed(k, 2)  unreachable }
@@ -634,6 +874,7 @@ let m: u32 = 9
 let j = 3:i32
 let s: []mut u8 = (buf, if n < 12 { n } else { 12 })
 let q: [*]mut u8 = pool
+let qw: [*]mut u32 = qwords
 let p: *mut R = cell
 ${body}
 }`
@@ -642,7 +883,7 @@ ${body}
   const count = Number(process.env.PROOF_PROGRAMS ?? 120)
   test('random programs', async () => {
     const first = Number(process.env.PROOF_SEED ?? 1)
-    const totals = { ran: 0, ranges: 0, lengths: 0, reached: 0 }
+    const totals = { ran: 0, ranges: 0, lengths: 0, held: 0, reached: 0 }
     for (let seed = first; seed < first + count; seed++) {
       const { body, sites } = program(seed)
       const fill = (which: 'plain' | 'twin') => {
@@ -675,10 +916,11 @@ ${body}
           const type = range && check.exprTypes.get(range)
           return { range, fits: !type || (type.kind === 'slice' && !type.optional) }
         }
-        if (!copies) return { fits: of(plain.at[k] + 1).fits, same: false }
+        if (!copies) return { fits: of(plain.at[k] + 1).fits, same: false, held: false }
         const target = of(plain.at[k])
+        if (s.plain.startsWith('qw')) return { fits: false, same: false, held: !!target.range && check.countFits.has(target.range) }
         const from = of(plain.at[k] + s.plain.lastIndexOf('] = ') + 4)
-        return { fits: target.fits && from.fits, same: !!target.range && !check.lengthChecked.has(target.range) }
+        return { fits: target.fits && from.fits, same: !!target.range && !check.lengthChecked.has(target.range), held: false }
       })
       const twin = fill('twin').source
       const start = async (source: string) => {
@@ -691,6 +933,7 @@ ${body}
       totals.ran++
       totals.ranges += proven.filter((p) => p.fits).length
       totals.lengths += proven.filter((p) => p.same).length
+      totals.held += proven.filter((p) => p.held).length
       const random = rng(seed * 7919)
       const value = () => [0, 0, 1, 1, 2, 3, 4, 5, 8, 12, 2 ** 31 - 1, 2 ** 31, 2 ** 32 - 2, 2 ** 32 - 1][Math.floor(random() * 14)]
       for (let run = 0; run < 24; run++) {
@@ -712,6 +955,7 @@ ${body}
         const said = () => `seed ${seed}, f(${args.join(', ')})`
         results[1].fails.forEach((why, k) => {
           if (why === 1 && proven[k].fits) throw new Error(`${said()}: ${sites[k].plain} was proven to fit\n${plain.source}`)
+          if (why === 3 && proven[k].held) throw new Error(`${said()}: ${sites[k].plain} was proven to have its bytes in memory\n${plain.source}`)
           if (why === 2 && proven[k].same) throw new Error(`${said()}: ${sites[k].plain} was proven of one length\n${plain.source}`)
         })
         const [x, y] = results
@@ -723,6 +967,7 @@ ${body}
     expect(totals.ran).toBeGreaterThan(count * 0.8)
     expect(totals.ranges).toBeGreaterThan(count)
     expect(totals.lengths).toBeGreaterThan(count)
+    expect(totals.held).toBeGreaterThan(count / 8)
     expect(totals.reached).toBeGreaterThan(count * 2)
   }, 60_000 + count * 400)
 })

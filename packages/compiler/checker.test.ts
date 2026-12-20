@@ -2652,10 +2652,31 @@ describe('values meeting an expected type', () => {
       type Big = (a: i64, b: i64)
       func f(s: Small) -> Big => s
     `)).toEqual(['cannot convert Small to Big implicitly: convert its fields'])
-    expect(errs(`
-      func two() -> (i32, i32) => (1, 2)
-      func f() { let a: i64 = 0\n let b: i64 = 0\n (a, b) = two() }
-    `)).toEqual(["cannot assign to 'a' (i64) from a field of type i32", "cannot assign to 'b' (i64) from a field of type i32"])
+  })
+
+  test('a variable is assigned by one part of a pattern', () => {
+    const twice = (name: string) => [`'${name}' is assigned by two parts of the pattern`]
+    expect(errs('func f(x: i32) { let a: i32 = 0\n (a, a) = (x, x + 1) }')).toEqual(twice('a'))
+    expect(errs('func f(v: ((i32, i32), i32)) { let a: i32 = 0\n let b: i32 = 0\n ((a, b), a) = v }')).toEqual(twice('a'))
+    expect(errs('global g: i32 = 0\nfunc f(v: (x: i32, y: i32)) { (x: g, y: g) = v }')).toEqual(twice('g'))
+    expect(errs('func f(v: (i32, i32, i32)) { let a: i32 = 0\n (_, a, _) = v }')).toEqual([])
+  })
+
+  test('a variable of a pattern is assigned its field as by =, with the same conversions (#444)', () => {
+    const types = ['bool', 'i8', 'u8', 'i32', 'u32', 'u32#9', 'i64', 'u64', 'u128', 'f32', 'f64', '*u8', '*mut u8', '?*u8', '[*]u8', '[]u8', '?[]u8', '*[4]u8', '(u8, u8)', '(u8#4, u8)', '(u32, u32)', '(x: u8, y: u8)', '(*u8, u8)', '(*mut u8, u8)', '[2]u8', '[2]u32']
+    const pairs = types.flatMap((from) => types.map((to) => [from, to]))
+    // The pairs refused, each in a function on a line of its own
+    const refused = (set: string) => {
+      const source = pairs.map(([from, to], i) => `func f${i}(v: (${from}, u8), t: ${to}) { ${set} }`).join('\n')
+      const lines = new Set(checkModule(source).errors.map((e) => source.slice(0, e.offset).split('\n').length - 1))
+      return pairs.filter((_, i) => lines.has(i)).map(([from, to]) => `${from} to ${to}`)
+    }
+    const apart = refused('(t, _) = v')
+    expect(apart).toEqual(refused('t = v.0'))
+    expect(apart).toContain('u32 to u8')
+    expect(apart).toContain('i32 to f64')
+    expect(apart).not.toContain('i32 to i64')
+    expect(apart.length).toBeLessThan(pairs.length)
   })
 })
 
