@@ -169,7 +169,8 @@ export func f() -> u32 => size(E(1, 2)) * 10 + size(E, E(1, 2))`)
     expect((exports.f as () => number)()).toBe(88)
   })
 
-  test('filling a range with zeros leaves the padding', async () => {
+  // One memory.fill: the padding holds nothing (reference 11.4)
+  test('filling a range with zeros writes the padding', async () => {
     const { exports } = await compileAndInstantiate(`type E = extern (a: u8, b: u32)
 data e: *mut [2]E = mut [(1, 2), (3, 4)]
 export func f() -> u32 {
@@ -178,7 +179,7 @@ export func f() -> u32 {
   e[..] = E(0, 0)
   return (bytes[1] as u32) * 1000 + e[1].b
 }`)
-    expect((exports.f as () => number)()).toBe(77000)
+    expect((exports.f as () => number)()).toBe(0)
   })
 
   test('a pointer to an extern struct is checked for alignment where it is given to the host', async () => {

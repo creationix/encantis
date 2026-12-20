@@ -1199,7 +1199,7 @@ describe('arrays of arrays', () => {
     const source = (body: string) => `${nested}\n${fns}func f() {\n${body}\n}`
     expect(checkModule(source('let a = sum(&grid[1]) + total(&grid[1])\nlet v = grid.*\nlet w = (&grid[1]).*')).errors.map(e => e.message)).toEqual([])
     expect(checkModule(source('let a = sum(grid[1])')).errors.map(e => e.message)).toEqual([
-      'argument 1: cannot assign [3]i32 to *[3]i32',
+      'argument 1: cannot assign [3]i32 to *[3]i32: write &grid[1] for its address',
     ])
   })
 })
@@ -3453,21 +3453,24 @@ describe('the size of a function', () => {
   const block = (what: string, type: string, n: number) =>
     `${what} that gives ${type} gives ${n} registers, more than the 1000 a wasm block gives back — let it give a pointer to the value instead`
 
-  test('a value no variable holds counts: a copy, a value statement, a fill', () => {
-    // p and q are a register each, the copy of q.* 49998: 50000 in all
-    expect(errs('func f(p: *mut [49998]u8, q: *[49998]u8) { p.* = q.* }')).toEqual([])
-    expect(at('func f(p: *mut [49999]u8, q: *[49999]u8) { p.* = q.* }')).toEqual([`q.*: ${over('[49999]u8 is 49999')}`])
+  test('a value no variable holds counts: a value statement, a fill, but not a copy from memory to memory', () => {
+    // p is a register, and the value of p.* 49999: 50000 in all
+    expect(errs('func f(p: *[49999]u8) { p.* }')).toEqual([])
+    expect(at('func f(p: *[50000]u8) { p.* }')).toEqual([`p.*: ${over('[50000]u8 is 50000')}`])
+    // A copy moves bytes, in no registers
+    expect(errs('func f(p: *mut [1073741824]u8, q: *[1073741824]u8) { p.* = q.* }')).toEqual([])
+    expect(errs('type S = (b: u8, a: [1073741824]u8)\nfunc f(p: *mut S, q: *S) {\n  p.a = q.a\n  p.* = q.*\n  p.a[..] = q.a\n}')).toEqual([])
+    // but not where the two hold the value in other ways
+    expect(errs('type S = (b: u8, a: [60000]u8)\ntype T = (a: [60000]u8, b: u8)\nfunc f(p: *mut S, q: *T) { p.* = (q.b, q.a) }').length).toBe(1)
     // A whole value 2^30 bytes long: compiling it ran out of memory
-    expect(errs('func f(p: *mut [1073741824]u8, q: *[1073741824]u8) { p.* = q.* }')).toEqual([over('[1073741824]u8 is 1073741824')])
     expect(errs('func f(p: *[1073741824]u8) { p.* }')).toEqual([over('[1073741824]u8 is 1073741824')])
-    expect(errs('type S = (b: u8, a: [1073741824]u8)\nfunc f(p: *mut S, q: *S) { p.a = q.a }')).toEqual([over('[1073741824]u8 is 1073741824')])
-    expect(errs('type S = (n: u32, body: [1073741824]u8)\nfunc f(p: *mut S, q: *S) { p.* = q.* }')).toEqual([over('S is 1073741825')])
-    // A fill writes its value out once for each element
-    expect(errs('func f(p: *mut [1073741824]u8) { p.* = [0:u8; 1073741824] }')).toEqual([over('u8, written out 1073741824 times, is 1073741824')])
+    // A fill writes its value out once for each element, but for one that is one memory.fill
+    expect(errs('func f(p: *mut [1073741824]u8) { p.* = [0:u8; 1073741824] }')).toEqual([])
+    expect(errs('func f(p: *mut [1000000]u32) { p.* = [1:u32; 1000000] }')).toEqual([over('u32, written out 1000000 times, is 1000000')])
     expect(errs('func f(p: *mut [49998]u8) { p.* = [0; 49998] }')).toEqual([])
     expect(errs('func k(x: u32) -> u8 => x as u8\nfunc f(p: *mut [25000]u8, a: u32) { p.* = [k(a); 25000] }')).toEqual([over('u32, written out 25000 times, is 25000')])
     // The values of a function add up, the variables with them
-    expect(at('func f(p: *mut [20000]u8, q: *[20000]u8) {\n  p.* = q.*\n  p.* = q.*\n  p.* = q.* // the third\n}')).toEqual([`q.*: ${over('[20000]u8 is 20000')}`])
+    expect(at('func f(q: *[20000]u8) {\n  q.*\n  q.*\n  q.* // the third\n}')).toEqual([`q.*: ${over('[20000]u8 is 20000')}`])
     expect(at('func f(p: *[30000]u8) -> u8 {\n  let x: [30000]u8 = p.*\n  return x[1]\n}')).toEqual([])
     // What a let computes is in the variable's own registers (#401), also part by part
     expect(errs('func f() -> u8 {\n  let x: [49998]u8 = [0; 49998]\n  return x[2]\n}')).toEqual([])
@@ -3550,10 +3553,10 @@ describe('the size of a function', () => {
   })
 
   test('a test is a function, and so is an instance', () => {
-    expect(errs('test "big" {\n  let p = 0 as *mut [60000]u8\n  p.* = [0; 60000]\n}')).toEqual([over('u8, written out 60000 times, is 60000', 'test "big"')])
-    const copy = 'func copy(comptime T: type, p: *mut T, q: *T) { p.* = q.* }\n'
+    expect(errs('test "big" {\n  let p = 0 as *mut [60000]u8\n  p[..] = [0; 60000]\n}')).toEqual([over('u8, written out 60000 times, is 60000', 'test "big"')])
+    const copy = 'func copy(comptime T: type, p: *mut T, q: *T) { let v = q.*  p.* = v }\n'
     expect(errs(`${copy}func f(p: *mut [600]u8, q: *[600]u8) { copy(p, q) }`)).toEqual([])
-    expect(errs(`${copy}func f(p: *mut [60000]u8, q: *[60000]u8) { copy(p, q) }`)).toEqual([`${over('[60000]u8 is 60000', "function 'copy'")}, in copy(T = [60000]u8)`])
+    expect(errs(`${copy}func f(p: *mut [60000]u8, q: *[60000]u8) { copy(p, q) }`)).toEqual([`${over('v: [60000]u8 is 60000', "function 'copy'")}, in copy(T = [60000]u8)`])
   })
 })
 

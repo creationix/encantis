@@ -60,6 +60,7 @@ Most constructs are one instruction. The rest fall into three kinds, marked in t
 | `u128` `u256` `u512` arithmetic | a call of a `$__w…` helper the compiler adds | several |
 | an enum value, `if let` on a variant | a tag and its slots; a tag comparison | several |
 | a range of a `*[N]T` from a start known only at run time, `p[a..8]` | the address, with a `select` that keeps an empty one from being 0, and the length | several |
+| a value copied from one place in memory to another, `p.* = q.*`, `p.items = q.items` | its bytes: up to five parts in loads and stores as wide as they can be, six or more in one `memory.copy` | several |
 | a fill or copy of a fixed array in memory, `bytes[..] = 7` | `memory.fill` where every byte of the value is the same (`7:u8`, `0xffffffff:u32`), else a store loop; one store per element of an array held in registers | several |
 | `for x in s` | a loop that walks a pointer and counts down | several |
 | `s[i] ?? v`, `if let x = s[i]`, `&s[i]` | an `i32.lt_u` against the length and an `if` | check |
@@ -766,6 +767,8 @@ func first(p: *[4]u32, n: u32#5) -> []u32 => p[..n]
 In `tail` and `middle`, the `select`s are about address 0, which is none: an empty range that ends exactly at the top of memory would start at address 0 after wrapping, so it gets -1 instead, and a range of a slice that is present but empty at 0 gets 8. Most of the time neither fires, and a release build folds what it can. In `middle` the `??` is the range's own test, the one `if let` makes (it fits), with nothing held in locals. A range of a many-pointer needs neither `select`: `w[a..a + n]` starts where `w + a` is, as `(w + a)[..n]` does, and nor does a range that nothing sees the address of: one that a `for` walks, or in a variable that's only looped over, measured or indexed.
 
 ### Copying and filling
+
+A value assigned from one place in memory to another, `p.* = q.*` or `p.items = q.items`, is moved as its bytes: a struct of three `f32`s is an `i64` and an `i32`, loaded and stored, and a value of six parts or more is one `memory.copy` ([Memory Access](../docs/encantis.md#114-memory-access)).
 
 There's no `memcpy`: a range assignment is one. Copying a range is `memory.copy`, and filling one with a value is `memory.fill` (for bytes, or zeros of any type) or a loop. The bounds are checked first, and a range that doesn't fit traps before anything is written ([Filling and Copying](../docs/encantis.md#filling-and-copying)).
 
