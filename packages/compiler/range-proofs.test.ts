@@ -817,8 +817,8 @@ describe('every range and length proven in a random program holds when it runs',
         () => `if ${c} {\n${use()}\n}`, () => `assert ${c}\n${use()}`, () => `return when !(${c})\n${use()}`, () => `if !(${c}) { ${pick(['return', write()])} } else {\n${use()}\n}`,
         () => `if !(${c}) { return }\n${use()}\n${use()}`, () => `if ${compare()} && ${c} {\n${use()}\n}`, () => `if ${c} && ${look(o, o, x, y)}.len != 5 { ${write()} }`,
         () => (loop ? `break when !(${c})\n${use()}` : `do { break when !(${c})\n${use()} }`),
-        () => `assert ${c}\n${leaving(loop, use)}\n${use()}`,
-        () => `assert ${c}\n${pick(['do', 'for _ in 2', 'loop'])} {\n${leaving(true, use).replace(/continue/g, 'break')}\n${use()}\n${pick(['', use()])}\nbreak\n}\n${pick(['', use()])}`,
+        () => `assert ${c}\n${leaving(loop, use, [x, y, len])}\n${use()}`,
+        () => `assert ${c}\n${pick(['do', 'for _ in 2', 'loop'])} {\n${leaving(true, use, [x, y, len]).replace(/continue/g, 'break')}\n${use()}\n${pick(['', use()])}\nbreak\n}\n${pick(['', use()])}`,
         // (a branch of a chain that writes, beside others that use what was
         // compared before it, also in a loop around it and after it)
         () => `assert ${c}\n${pick(['', '', write()])}\nif ${compare()} { ${write()} } elif ${pick([compare, () => `take() ${pick(['<', '>'])} ${atom()}`])()} {\n${use()}\n} else {\n${use()}\n}`,
@@ -827,15 +827,23 @@ describe('every range and length proven in a random program holds when it runs',
       ])()
     }
     // A branch that writes and always leaves, whose write has run for nothing
-    // after it but where it goes
-    const leaving = (loop: boolean, use: () => string): string => {
-      const go = () => pick(['return', 'return', random() < 0.3 ? 'unreachable' : 'return', ...(loop ? ['continue', 'continue', 'break', 'break'] : [])])
-      const then = () => `${write()}\n${random() < 0.3 ? `${use()}\n` : ''}${go()}`
+    // after it but where it goes. Mostly it writes one of what was compared,
+    // out of range
+    const leaving = (loop: boolean, use: () => string, compared: string[] = []): string => {
+      const places = compared.filter((v) => /^(?!w$|m$|arr\b)[a-z]\w*(\.\w+)?$/.test(v))
+      const put = () => {
+        if (!places.length || random() < 0.3) return write()
+        const place = pick(places)
+        return place.endsWith('.len') ? `${place} = ${below(3)}` : `${place} ${pick(['=', '+='])} ${pick([7, 9, 40])}`
+      }
+      const go = () => pick(['return', 'return', random() < 0.3 ? 'unreachable' : 'return', ...(loop ? ['continue', 'continue', 'continue', 'break', 'break', 'break'] : [])])
+      const then = () => `${put()}\n${random() < 0.3 ? `${use()}\n` : ''}${go()}`
       return pick([
         () => `if ${compare()} {\n${then()}\n}`, () => `if ${compare()} {\n${then()}\n}`, () => `if ${compare()} { h += 1 } else {\n${then()}\n}`,
         () => `if ${compare()} {\n${then()}\n} elif ${compare()} { h += 2 }`, () => `if ${compare()} {\nif ${compare()} {\n${then()}\n} else {\n${then()}\n}\n}`,
-        // (one that may go on)
-        () => `if ${compare()} {\n${write()}\nif ${compare()} { ${go()} }\n}`,
+        // (one that goes to one of two places, and one that may go on)
+        () => `if ${compare()} {\n${put()}\nif ${compare()} { ${go()} }\n${then()}\n}`,
+        () => `if ${compare()} {\n${put()}\nif ${compare()} { ${go()} }\n}`,
       ])()
     }
     // An element that is read or written, by a comparison of its index with a
@@ -887,11 +895,11 @@ describe('every range and length proven in a random program holds when it runs',
         },
         () => `${before}\nwhile ${c}${pick(['', '', ` && ${compare()}`, ' && take() > 0'])} {\n${pass}\n${use()}\n${next && random() < 0.8 ? `${next} += ${1 + below(2)}` : write()}\n${pick(['', `continue when ${compare()}`, `break when ${compare()}`, use()])}\n}`,
         () => `${before}\nwhile !(${c})${pick(['', '', '', ` || take() > 1`])} {\n${pass}\n${next ? `${next} = ${next} / ${2 + below(9)}` : write()}\n${pick(['', '', '', `break when ${compare()}`, 'do { break }'])}\n}\n${use()}`,
-        () => `assert ${c}\n${leaving(loop, use)}\n${use()}`,
+        () => `assert ${c}\n${leaving(loop, use, [x, len])}\n${use()}`,
         // (a return in a function that's called goes back to the call)
-        () => inside ? `assert ${c}\n${use()}` : `assert ${c}\nfunc in${names}() {\n${leaving(false, () => 'h += 1')}\nh += 1\n}\nin${names}()\n${use()}`,
-        () => `${before}\nwhile ${c} {\n${pass}\n${leaving(true, use)}\n${use()}\n${next ? `${next} += ${1 + below(2)}` : write()}\n}\n${pick(['', use()])}`,
-        () => `${before}\nassert ${c}\n${pick(['for _ in 3', 'loop', 'loop'])} {\n${pass}\n${pick(['', use()])}\n${leaving(true, use)}\n${use()}\n${pick(['', `break when ${compare()}`])}\n}\n${pick(['', use()])}`,
+        () => inside ? `assert ${c}\n${use()}` : `assert ${c}\nfunc in${names}() {\n${leaving(false, () => 'h += 1', [x, len])}\nh += 1\n}\nin${names}()\n${use()}`,
+        () => `${before}\nwhile ${c} {\n${pass}\n${leaving(true, use, [x, len])}\n${use()}\n${next ? `${next} += ${1 + below(2)}` : write()}\n}\n${pick(['', use()])}`,
+        () => `${before}\nassert ${c}\n${pick(['for _ in 3', 'loop', 'loop'])} {\n${pass}\n${pick(['', use()])}\n${leaving(true, use, [x, len])}\n${use()}\n${pick(['', `break when ${compare()}`])}\n}\n${pick(['', use()])}`,
         () => `${before}\nwhile ${c} {\n${pass}\nfor _ in 2 {\n${use()}\n}\n${pick(['', inside ? '' : `func in${names}() { ${element(o, at)} }\nin${names}()`, `do { defer note(${site(`(${o}[${at}] ?? 99)`, (k) => `at(${k}, ${o}, ${at})`)})\n${step(0.4)}}`])}\n${next ?? 'a'} += 1\n}`,
       ])()
     }
