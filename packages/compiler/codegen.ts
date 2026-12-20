@@ -1264,7 +1264,7 @@ function addressOf(place: MemoryPlace): string {
 function copiedFrom(type: ResolvedType, expr: AST.Expr, ctx: CodegenContext): { place: MemoryPlace; source: AST.Expr } | null {
   let source = ungroup(expr)
   while (source.kind === 'AnnotationExpr') source = ungroup(source.expr)
-  if (source.kind !== 'MemberExpr' && source.kind !== 'IndexExpr') return null
+  if (source.kind !== 'MemberExpr' && source.kind !== 'IndexExpr' && source.kind !== 'CoalesceExpr') return null
   // (xs[i] with an index to be tested is an optional, none where it fails)
   if (source.kind === 'IndexExpr' && ctx.unproven.has(source)) return null
   const from = lookupExprType(source, ctx)
@@ -2674,9 +2674,20 @@ function hostAddressChecks(type: ResolvedType, at: (i: number) => Slot, from = 0
       const held = at(from + 1 + j)
       return { wat: held.wat, wide: held.wide || slots[j] === 'i64' }
     }
-    return u.variants.flatMap((v, k) => {
-      if (!v.fields || v.fields.length === 0) return []
-      return hostAddressChecks(RT.tuple(v.fields), slot).map((c) => ({ ...c, when: [tagIs(word(from), k, u.variants.length), ...c.when] }))
+    // One that several variants have is made once
+    const found = new Map<string, { check: AddressCheck; ks: number[] }>()
+    u.variants.forEach((v, k) => {
+      if (!v.fields || v.fields.length === 0) return
+      for (const check of hostAddressChecks(RT.tuple(v.fields), slot)) {
+        const key = JSON.stringify(check)
+        const same = found.get(key)
+        if (same) same.ks.push(k)
+        else found.set(key, { check, ks: [k] })
+      }
+    })
+    return [...found.values()].map(({ check, ks }) => {
+      const test = tagIn(word(from), ks, u.variants.length, false)
+      return test === null ? check : { ...check, when: [test, ...check.when] }
     })
   }
   return []
@@ -2995,7 +3006,8 @@ function elementAddress(expr: AST.IndexExpr, ctx: CodegenContext): string {
 // Where an expression's value lies in memory, when it names a place there: an
 // indexed element (xs[i]), a dereference (p.*), a field reached through a
 // pointer (p.x reads the struct p points to), or a member of any of those
-// (xs[i].b.c). The address is `base`, made when asked for, plus a constant.
+// (xs[i].b.c), or the one of two such places that a `??` gives. The address is
+// `base`, made when asked for, plus a constant.
 interface MemoryPlace {
   base: () => string
   offset: number
@@ -3003,6 +3015,7 @@ interface MemoryPlace {
 
 function memoryPlace(expr: AST.Expr, ctx: CodegenContext): MemoryPlace | null {
   expr = ungroup(expr)
+  if (expr.kind === 'CoalesceExpr') return coalescedPlace(expr, ctx)
   if (expr.kind !== 'MemberExpr' && expr.kind !== 'IndexExpr') return null
   const object = ungroup(expr.object)
   const objType = lookupExprType(object, ctx)
@@ -3032,6 +3045,30 @@ function memoryPlace(expr: AST.Expr, ctx: CodegenContext): MemoryPlace | null {
   const offset = fieldOffset(u, field)
   const struct = offset === null ? null : memoryPlace(object, ctx)
   return struct && offset !== null ? { base: struct.base, offset: struct.offset + offset } : null
+}
+
+// Where the value of xs[i] ?? other lies, where both lie in memory as what the
+// `??` gives: so a part of it is read alone, and it is copied as any place is.
+function coalescedPlace(expr: AST.CoalesceExpr, ctx: CodegenContext): MemoryPlace | null {
+  const index = ungroup(expr.expr)
+  const type = ctx.types.get(typeKey(expr.span.start, 'CoalesceBinding'))
+  if (!type || index.kind !== 'IndexExpr' || holdsOptionals(index, ctx)) return null
+  if (alwaysPresent(index, ctx)) return memoryPlace(index, ctx)
+  const same = (e: AST.Expr) => {
+    const t = lookupExprType(ungroup(e), ctx)
+    return !!t && RT.sameInMemory(t, type)
+  }
+  if (!same(index) || !same(expr.fallback) || !memoryPlace(expr.fallback, ctx)) return null
+  return {
+    offset: 0,
+    base: () => {
+      const uid = scratchId(expr.span.start)
+      const at = checkedIndex(index.object, index.index, namedParts('coal', uid), ctx)
+      if (!at) throw new Error(`No length to check the index at offset ${index.span.start} against`)
+      const address = `(if (result i32) ${at.fits} (then ${indexedAddress(index.object, at.ptr, at.idx, ctx)}) (else ${lvalueAddressOf(expr.fallback, ctx)}))`
+      return at.setup.length === 0 ? address : `(block (result i32) ${at.setup.join(' ')} ${address})`
+    },
+  }
 }
 
 function lvalueAddressOf(expr: AST.Expr, ctx: CodegenContext): string | null {
@@ -3863,6 +3900,11 @@ function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
   const leftType = lookupExprType(expr.expr, ctx)
   if (alwaysPresent(expr.expr, ctx)) return exprToWat(expr.expr, ctx)
 
+  // A value of several parts that lies in one of two places is loaded once,
+  // from the one it is in
+  const place = partsUpTo(elemType, 2) > 1 ? coalescedPlace(expr, ctx) : null
+  if (place) return loadFromMemory(elemType, place.base(), ctx)
+
   // Check if this is a bounds-checked index expression
   const index = ungroup(expr.expr)
   if (index.kind === 'IndexExpr' && !holdsOptionals(index, ctx)) {
@@ -4603,6 +4645,67 @@ function variantTest(pattern: AST.LetPattern, tag: string, e: RT.EnumRT, ctx: Co
 function tagIs(tag: string, k: number, variants: number): string {
   if (variants === 2) return k === 0 ? `(i32.eqz ${tag})` : tag
   return `(i32.eq ${tag} (i32.const ${k}))`
+}
+
+// The test that a tag is one of these variants' (by index, in order), or null
+// where it always is. `known`: the tag is one the enum has. Where it may be
+// another (a host's), that one is no variant's, but for an enum of two, whose
+// tag is tested as a bool.
+function tagIn(tag: string, ks: number[], variants: number, known: boolean): string | null {
+  if (ks.length === variants && (known || variants === 2)) return null
+  if (ks.length === 1) return tagIs(tag, ks[0], variants)
+  if (known && ks.length === variants - 1) {
+    const other = ks.findIndex((k, i) => k !== i)
+    if (other === 0) return tag
+    if (other > 0) return `(i32.ne ${tag} (i32.const ${other}))`
+  }
+  const tests: string[] = []
+  for (let i = 0; i < ks.length; ) {
+    let n = 1
+    while (ks[i + n] === ks[i] + n) n++
+    const from = ks[i] === 0 ? tag : `(i32.sub ${tag} (i32.const ${ks[i]}))`
+    tests.push(n === 1 ? tagIs(tag, ks[i], variants) : `(i32.lt_u ${from} (i32.const ${n}))`)
+    i += n
+  }
+  return tests.reduce((a, b) => `(i32.or ${a} ${b})`)
+}
+
+// What is done for each variant of an enum (each[k], for the one that tag k
+// names), where the order of it does not matter, as traps alone have none:
+// what several variants do alike is written once, under one test of the tag,
+// unless that takes more bytes than apart. So an enum in several payloads, at
+// the same registers, is checked once, however deep they nest.
+function byVariant(each: string[][], tag: string, known: boolean): string[] {
+  const under = (parts: string[][]): string[] => {
+    const variantsOf = new Map<string, number[]>()
+    parts.forEach((of, k) => {
+      for (const part of new Set(of)) variantsOf.set(part, [...(variantsOf.get(part) ?? []), k])
+    })
+    const groups = new Map<string, { ks: number[]; parts: string[] }>()
+    for (const [part, ks] of variantsOf) {
+      const group = groups.get(ks.join())
+      if (group) group.parts.push(part)
+      else groups.set(ks.join(), { ks, parts: [part] })
+    }
+    return [...groups.values()].flatMap(({ ks, parts }) => {
+      const test = tagIn(tag, ks, each.length, known)
+      return test === null ? parts : [`(if ${test} (then ${parts.join(' ')}))`]
+    })
+  }
+  const shared = under(each)
+  const whole = under(each.map((of) => (of.length ? [of.join(' ')] : [])))
+  return aboutBytes(shared) <= aboutBytes(whole) ? shared : whole
+}
+
+// About how many bytes folded instructions take in a module: one for each, two
+// more for the type and the end of an `if`, and their constants and locals
+function aboutBytes(wat: string[]): number {
+  let bytes = 0
+  for (const [, op, constant] of wat.join(' ').matchAll(/\(([a-z0-9._]+)(?: (-?\w+)\))?/g)) {
+    if (op === 'then' || op === 'else') continue
+    bytes += op === 'if' ? 3 : op.includes('.const') ? 2 + Math.floor(BigInt(constant).toString(2).length / 7) : /^(local|memory)/.test(op) ? 2 : 1
+  }
+  return bytes
 }
 
 // The sets of the names a variant pattern binds, each from its slots
@@ -5627,8 +5730,9 @@ let hostEntered = new WeakSet<AST.FuncDecl>()
 // the tag names: another variant's values may be anything there. Its slot
 // may be an i64 one, the i32 extended. With --check-host (checkHost) each
 // value is also checked to be of its type (outOfType), and an enum's tag to
-// be one of its variants'.
-function hostChecks(type: ResolvedType, names: string[], kinds: string[] = typeToWasm(type)): string[] {
+// be one of its variants'. `made`: the checks of each enum whose tag is in a
+// local, as several variants may hold it there.
+function hostChecks(type: ResolvedType, names: string[], kinds: string[] = typeToWasm(type), made = new Map<string, Map<RT.EnumRT, string[]>>()): string[] {
   const out: string[] = []
   let at = 0
   const get = (i: number): string => (kinds[i] === 'i64' ? `(i32.wrap_i64 (local.get ${names[i]}))` : `(local.get ${names[i]})`)
@@ -5645,16 +5749,22 @@ function hostChecks(type: ResolvedType, names: string[], kinds: string[] = typeT
       const slots = RT.enumSlots(u)
       const rest = names.slice(at + 1, at + 1 + slots.length)
       const restKinds = kinds.slice(at + 1, at + 1 + slots.length)
+      const here = made.get(names[at]) ?? new Map<RT.EnumRT, string[]>()
+      made.set(names[at], here)
+      const before = here.get(u)
+      if (before) {
+        out.push(...before)
+        at += 1 + slots.length
+        return
+      }
       // With --check-host its tag is one a variant has, and the payload of
       // that variant is checked as any value is: the one variant's of an
       // enum of one, with no compare, its tag being 0 once checked
-      if (checkHost) out.push(trap(u.variants.length === 1 ? get(at) : `(i32.ge_u ${get(at)} (i32.const ${u.variants.length}))`))
-      u.variants.forEach((v, k) => {
-        const inner = hostChecks(RT.tuple((v.fields ?? []).map((f) => ({ ...f }))), rest, restKinds)
-        if (inner.length === 0) return
-        if (checkHost && u.variants.length === 1) out.push(...inner)
-        else out.push(`(if ${tagIs(get(at), k, u.variants.length)} (then ${inner.join(' ')}))`)
-      })
+      const tag = checkHost ? [trap(u.variants.length === 1 ? get(at) : `(i32.ge_u ${get(at)} (i32.const ${u.variants.length}))`)] : []
+      const each = u.variants.map((v) => hostChecks(RT.tuple((v.fields ?? []).map((f) => ({ ...f }))), rest, restKinds, made))
+      const checks = [...tag, ...byVariant(each, get(at), checkHost)]
+      here.set(u, checks)
+      out.push(...checks)
       at += 1 + slots.length
       return
     }
