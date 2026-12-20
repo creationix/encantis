@@ -4134,7 +4134,7 @@ describe('module codegen', () => {
       global ratio: f32 = 1.0 / 4.0
       global count: i64 = table.len
       global wide: f64 = 5.0:f32
-      global mask: u8 = 255 & (~0:u8 << 4)
+      global mask: u8 = 255 & ~0xf:u8
       global ones: u64 = ~0:u64
     `)
     expect(wat).toContain('(global $zero (mut i32) (i32.const 0))')
@@ -4460,16 +4460,221 @@ describe('set takes the types of the variables it sets', () => {
     expect(x.nested()).toBe(123456)
   })
 
-  test('a value that is already on the stack is not widened field by field', () => {
-    const errs = typecheck(parse(`
-      func pair() -> (i32, i32) => (1, 2)
-      func f() {
-        let a: i64 = 0
-        let b: i32 = 0
-        (a, b) = pair()
+  test('a field of a value is converted on the stack, just before its variable is set (#444)', async () => {
+    const pair = 'func pair(y: i32) -> (i32, u8) => (y, 7)\n'
+    const wat = watOfSource(`${pair}export func f(x: i32) -> i64 {\n let a: i64 = 0\n (a, _) = pair(x)\n return a\n}`)
+    expect(wat.replace(/\s+/g, ' ')).toContain('(call $pair (local.get $x)) (drop) (i64.extend_i32_s) (local.set $a)')
+    // No instruction where the variable holds the field as it is
+    const same = watOfSource(`${pair}export func f(x: i32) -> u32 {\n let a: u32 = 0\n (_, a) = pair(x)\n return a\n}`)
+    expect(same.replace(/\s+/g, ' ')).toContain('(call $pair (local.get $x)) (local.set $a) (drop)')
+  })
+
+  test('named and nested parts, globals, wide integers, slices and branches convert as their fields do', async () => {
+    expect(await runTestsOfSource(`
+      type In = (a: i8, b: f32)
+      type Out = (p: In, q: u32, r: u64)
+      data bytes: *[3]u8 = [1, 2, 3]
+      global g: i64 = 0
+      global h: f64 = 0.0
+      global w: u256 = 0
+      func make(a: i8, q: u32) -> Out => ((a, 1.5), q, 5000000000)
+      func cell() -> (*[3]u8, i32) => (bytes, -7)
+      func two(y: i32) -> (i32, i32) => (y, y + 1)
+      func pick(p: bool) -> i64 {
+        let (a, b) = (0:i64, 0:i64)
+        (a, b) = if p { two(-5) } else { (3, 4) }
+        return a * 10 + b
       }
-    `).module as AST.Module).errors.map((e) => e.message)
-    expect(errs).toEqual(["cannot assign to 'a' (i64) from a field of type i32"])
+      test "named, nested, global and wide" {
+        let z: u128 = 0
+        let k: u32 = 0
+        ((a: g, b: h), z, w) = make(-100, 4000000000)
+        assert g == -100 && h == 1.5 && z == 4000000000 && w == 5000000000
+        g = 0
+        (p: _, q: w, r: z) = make(-3, 4000000001)
+        assert g == 0 && w == 4000000001 && z == 5000000000
+        (k, _) = (7:u8, 0)
+        assert k == 7
+      }
+      test "slices" {
+        let s: []u8 = ""
+        let o: ?[]u8 = none
+        let n: i64 = 0
+        (s, n) = cell()
+        (o, _) = cell()
+        assert s.len == 3 && n == -7 && (s[2] ?? 0) == 3 && (o ?? "").len == 3
+      }
+      test "branches" { assert pick(true) == -54 && pick(false) == 34 }
+    `)).toEqual({ ran: ['named, nested, global and wide', 'slices', 'branches'], failed: [] })
+  })
+})
+
+describe('an address of an element that is tested where it is read (#706)', () => {
+  const body = (wat: string) => wat.replace(/\s+/g, ' ')
+
+  test('if let, ?? and a comparison with none test the index alone', () => {
+    const at = '(i32.lt_u (local.get $n) (local.get $xs_len))'
+    for (const [source, test] of [
+      ['func f(xs: []mut u32, n: u32) { if let p = &xs[n] { p.* = 1 } }', `(if ${at}`],
+      ['func f(xs: []mut u32, n: u32) { if let _ = &xs[n] { xs.ptr[0] = 1 } }', `(if ${at}`],
+      ['func f(xs: []u32, n: u32, d: *u32) -> *u32 => (&xs[n]) ?? d', `(if (result i32) ${at}`],
+      ['func f(xs: []u32, n: u32) -> bool => n > 3 && (&xs[n]) != none', `(then ${at}`],
+      ['func f(xs: []u32, n: u32) -> bool => (&xs[n]) == none', `(i32.eqz ${at}`],
+    ]) {
+      const wat = body(watOfSource(source))
+      expect(wat).toContain(test)
+      expect(wat.match(/i32\.(lt_u|ne)/g)).toEqual(['i32.lt_u'])
+    }
+    // One that is held is none in its register
+    expect(body(watOfSource('func f(xs: []u32, n: u32) -> ?*u32 => &xs[n]'))).toContain('(else (i32.const 0))')
+  })
+
+  test('a checked index holds only what it would read otherwise after a change', async () => {
+    // A slice in memory: its length in the test, its address in the arm
+    const s = 'type S = (s: []i32, k: u32)\n'
+    for (const [source, read] of [
+      ['func f(p: *S, k: u32) -> i32 => p.s[k] ?? -1', '(local.get $k)'],
+      ['func f(p: *S) -> i32 { if let x = p.s[p.k] { return x }\n return -1 }', null],
+    ] as const) {
+      const wat = body(watOfSource(s + source))
+      expect(wat).not.toMatch(/\$__(coal|iflet)_(ptr|len)/)
+      if (read) expect(wat).toContain(`(if (result i32) (i32.lt_u ${read} (i32.load offset=4 (local.get $p))) (then (i32.load (i32.add (i32.load (local.get $p)) (i32.mul ${read} (i32.const 4)))))`)
+    }
+    expect(await runTestsOfSource(`
+      type S = (s: []mut u8, k: u32)
+      data a: *mut [3]u8 = mut [1, 2, 3]
+      data b: *mut [4]u8 = mut [5, 6, 7, 8]
+      data cell: *mut S = mut (a, 0)
+      func swap(i: u32) -> u32 { cell.s = b\n return i }
+      test "the slice is read before an index that writes it" {
+        cell.s = a
+        assert (cell.s[swap(1)] ?? 0) == 2
+        cell.s = a
+        assert (cell.s[swap(3)] ?? 0) == 0
+        assert (cell.s[3] ?? 0) == 8
+        cell.s = a
+        if let x = cell.s[swap(2)] { assert x == 3 } else { assert false }
+        cell.s = a
+        if let p = &cell.s[swap(3)] { assert p.* == 0 }
+        let i: u32 = 2
+        let s: []u8 = a
+        if let x = s[if cell.k == 0 { i = 1\n 0:u32 } else { i }] { assert x == 1 && i == 1 } else { assert false }
+        if let p = &s[if cell.k == 0 { i = 0\n 2:u32 } else { i }] { assert p.* == 3 && i == 0 } else { assert false }
+      }
+    `)).toEqual({ ran: ['the slice is read before an index that writes it'], failed: [] })
+  })
+
+  test('what the slice and the index do runs once, in order', async () => {
+    expect(await runTestsOfSource(`
+      global calls: u32 = 0
+      func get(xs: []u32) -> []u32 { calls += 1\n return xs }
+      func at() -> u32 { calls *= 2\n return calls }
+      test "order" {
+        let one: *u32 = &9
+        let a = (&get(&[1, 2, 3])[at()]) ?? one
+        assert a.* == 3 && calls == 2
+        calls = 0
+        let b = (&get(&[1, 2])[at()]) ?? one
+        assert b.* == 9 && calls == 2
+        calls = 0
+        if let p = &get(&[5, 6, 7])[at()] { assert p.* == 7 } else { assert false }
+        assert (&get(&[5, 6, 7])[at()]) == none && calls == 6
+      }
+    `)).toEqual({ ran: ['order'], failed: [] })
+  })
+
+  test('a row of an array field is an element like any other', async () => {
+    const p = 'type P = (rows: [4][7]u8, k: u32)\n'
+    for (const source of [
+      'func f(p: *P, n: u32) -> u8 { if let r = &p.rows[n] { return r[3] }\n return 9 }',
+      'func f(p: *P, n: u32, i: u32#4) -> *[7]u8 => (&p.rows[n]) ?? (&p.rows[i])',
+      'func f(p: *P, n: u32) -> bool => (&p.rows[n]) != none',
+    ]) {
+      const wat = body(watOfSource(p + source))
+      expect(wat).toContain('(i32.lt_u (local.get $n) (i32.const 4))')
+      expect(wat.match(/\(if |i32\.ne/g)?.length ?? 0).toBeLessThan(2)
+      expect(wat).not.toContain('i32.ne')
+    }
+    const x = await run(`
+      export memory 1
+      type S = (pad: u32, grid: [4][3]u8)
+      data st: *mut S = mut (0, [[5, 1, 1], [6, 1, 1], [7, 1, 1], [8, 1, 1]])
+      global log: u32 = 0
+      func str() -> *mut S { log = log * 10 + 1  return st }
+      func idx(n: u32) -> u32 { log = log * 10 + 2  return n }
+      export func bound(n: u32) -> (u32, u8) { log = 0\n if let r = &str().grid[n] { return (log, r[0]) }\n return (log, 99) }
+      export func other(n: u32) -> (u32, u8) { log = 0\n let r = (&str().grid[n]) ?? (&st.grid[0])\n return (log, r[0]) }
+      export func there(n: u32) -> (u32, bool) { log = 0\n let t = (&str().grid[n]) != none\n return (log, t) }
+      export func value(n: u32) -> (u32, u8) { log = 0\n if let r = str().grid[idx(n)] { return (log, r[0]) }\n return (log, 99) }
+    `)
+    expect([x.bound(2), x.bound(9), x.other(2), x.other(9), x.there(2), x.there(9), x.value(2), x.value(9)])
+      .toEqual([[1, 7], [1, 99], [1, 7], [1, 5], [1, 1], [1, 0], [12, 7], [12, 99]])
+  })
+
+  // Each object with each index in each form, in a debug build: the object is
+  // evaluated once, then the index, whatever the test says, then the default
+  // or the body, each a digit of the log.
+  test('the object and the index are evaluated once, in order, in range or not', async () => {
+    const objects: [object: string, calls: string, values: number[], moves?: string][] = [
+      ['arr()', '1', [1, 2, 3, 4]],
+      ['q', '', [1, 2, 3, 4], 'q = b'],
+      ['ga', '', [1, 2, 3, 4], 'ga = b'],
+      ['st.ap', '', [1, 2, 3, 4], 'st.ap = b'],
+      ['str().ap', '1', [1, 2, 3, 4], 'st.ap = b'],
+      ['str().row', '1', [5, 6, 7, 8]],
+      ['sl()', '1', [1, 2, 3, 4]],
+      ['gs', '', [1, 2, 3, 4], 'gs = b'],
+      ['str().s', '1', [1, 2, 3, 4], 'st.s = b'],
+      ['sl()[..]', '1', [1, 2, 3, 4]],
+    ]
+    const forms: [form: (x: string) => string, inside: string, outside: string][] = [
+      [(x) => `let v = ${x} ?? other().*\n return (log, v)`, '', '3'],
+      [(x) => `let p = (&${x}) ?? other()\n return (log, p.*)`, '', '3'],
+      [(x) => `if let v = ${x} { note(4)  return (log, v) }\n return (log, 99)`, '4', ''],
+      [(x) => `if let p = &${x} { note(4)  return (log, p.*) }\n return (log, 99)`, '4', ''],
+      [(x) => `return (log * 0 + (if (&${x}) != none { log * 10 + 4 } else { log }), 99)`, '4', ''],
+      [(x) => `let p = &${x}\n if p == none { return (log, 99) }\n note(4)  return (log, 99)`, '4', ''],
+    ]
+    const cases: { text: string; log: (n: number) => number; value: (n: number) => number }[] = []
+    for (const [object, calls, values, moves] of objects) {
+      for (const [index, indexed] of [['n', ''], ['idx(n)', '2'], ...(moves ? [[`if idx(1) == 1 { ${moves}  n } else { n }`, '2']] : [])]) {
+        for (const [f, [form, inside, outside]] of forms.entries()) {
+          cases.push({
+            text: `export func run${cases.length}(n: u32) -> (u32, u8) {\n st.ap = a  st.s = a  ga = a  gs = a  log = 0\n let q: *mut [4]u8 = a\n ${form(`${object}[${index}]`)}\n}`,
+            log: (n) => Number(`0${calls}${indexed}${n < 4 ? inside : outside}`),
+            value: (n) => (n < 4 && f < 4 ? values[n] : 99),
+          })
+        }
+      }
+    }
+    const x = await run(`
+      export memory 1
+      type S = (row: [4]u8, ap: *mut [4]u8, s: []mut u8)
+      data a = mut [1:u8, 2, 3, 4]
+      data b = mut [11:u8, 12, 13, 14]
+      data none99 = mut [99:u8]
+      data st: *mut S = mut ([5, 6, 7, 8], a, a)
+      global log: u32 = 0
+      global ga: *mut [4]u8 = a
+      global gs: []mut u8 = a
+      func note(k: u32) { log = log * 10 + k }
+      func arr() -> *mut [4]u8 { note(1)  return a }
+      func sl() -> []mut u8 { note(1)  return a }
+      func str() -> *mut S { note(1)  return st }
+      func idx(n: u32) -> u32 { note(2)  return n }
+      func other() -> *mut u8 { note(3)  return &none99[0] }
+      ${cases.map((c) => c.text).join('\n')}
+    `)
+    const at = (n: number, i: number) => `${n}: ${cases[i].text.split('\n').slice(3).join(' ')}`
+    const got: unknown[] = []
+    const wanted: unknown[] = []
+    for (const [i, c] of cases.entries()) {
+      for (const n of [0, 3, 4, 70000]) {
+        got.push([at(n, i), ...x[`run${i}`](n)])
+        wanted.push([at(n, i), c.log(n), c.value(n)])
+      }
+    }
+    expect(got).toEqual(wanted)
   })
 })
 

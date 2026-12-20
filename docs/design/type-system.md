@@ -59,7 +59,7 @@ These hold today and are not up for change here. They are the constraints any de
 1. **Every function signature is written.** Exports become wasm signatures, so a function's parameter and result types are part of its ABI, and today every function declares them. Inference is needed *inside* function bodies.
 2. **Zero cost, little magic** (CLAUDE.md). A type exists only at compile time. Generics are monomorphized: each instance is the function written by hand, byte for byte. No type information exists at run time, and there are no vtables or boxing.
 3. **Widening without casts.** A `u8` is used as a `u32`, an `f32` as an `f64`, a `*mut T` as a `*T`, a `*T` as a `?*T`, and a `*[4]u8` as a `[]u8`. Anything that loses information needs an explicit conversion.
-4. **Untyped constants are exact.** `255` is a `u8` and `256` is not. `16777217` is not an `f32`, and untyped constants never overflow (an operator of typed literals is computed in their type and wraps, §5.21).
+4. **Constants are exact.** `255` is a `u8` and `256` is not. `16777217` is not an `f32`, and constants never overflow: an operator of typed ones is computed in their type (§5.21), and is an error where the result doesn't fit it (#692).
 5. **Compile-time parameters**, `comptime T: type`, `comptime n: u32` and `comptime f: (T, T) -> bool`, put values into types: `[n]T`, `u32#n`, `*[a + b]u8`.
 6. **Ranged integers**, such as `u32#8`, prove indexes in bounds with no run-time check.
 7. **Flow facts:** `if let` resolves an optional, `x < 12` narrows a range, and an assignment ends narrowing.
@@ -245,6 +245,8 @@ So W2 is narrowed to what it's needed for:
 - **Method receivers are fixed where the call stands** (§5.4): once a receiver's type is used to resolve `x.f`, later bounds can't widen it.
 
 **Struct values (decided).** Today a struct value widens field by field when no wasm value changes (`(x: i8, y: i8)` to `(x: i32, y: i32)`). The owner decided: **a field declared with a concrete type never widens,** so struct, tuple and array values unify exactly. Two things stay abstract until their uses decide them: a generic type's fields (`Pair(T)`, with `T` inferred from uses), and a literal with no declared type, whose fields are each typed by their uses (L2), element by element.
+
+Taking a struct value apart is no conversion of it: each name of a pattern is a destination of its own, and destinations widen. `(a, b) = v` is `a = v.0` and `b = v.1`, with exactly the conversions those have (#444), so an `i32` field sets an `i64` variable, and a field that is a tuple itself sets only a variable of its type.
 
 ### 5.3 Overloading (functions that share a name)
 

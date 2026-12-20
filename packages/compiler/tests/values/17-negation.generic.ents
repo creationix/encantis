@@ -1,13 +1,14 @@
 // -k is the negation of k, the typed constant 3:i32, folded to the
 // constant -3 as -(3:i32) is: through an annotation, and twice for --k.
-// Negation is in k's type: an unsigned k has no negative number.
+// Negation is in k's type: the negative of an unsigned k is made in a wider
+// one, as a constant does not wrap.
 func f(comptime k: i32, x: i32) -> i32 => x * -k
 func g(comptime k: i32, x: i32) -> i32 => x - --k
 func c(comptime k: i32, x: i32) -> i32 => x + -k:i32
 func h(comptime k: i64, x: i64) -> i64 => x * -k
 func d(comptime k: i32, x: f64) -> f64 => x * (-k to f64)
 func b(comptime k: u8) -> u8 {
-  let y = -k
+  let y = (-(k as i32)) to u8
   return y
 }
 

@@ -28,7 +28,9 @@ export class SharedBytes {
   // The longest run of data with no gap
   longest = 0
 
-  // Data at a higher address than all the data before it
+  // Data at a higher address than all the data before it: internBytes places
+  // from currentOffset on, which only grows. Data placed with @, which may lie
+  // below data already laid out, is shared with nothing and never comes here.
   add(from: number, length: number, head: Uint8Array): void {
     if (length === 0) return
     const before = this.parts.at(-1)

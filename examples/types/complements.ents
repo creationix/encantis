@@ -9,7 +9,7 @@ func align_down(n: u32) -> u32 => n & ~7:u32
 func align_up(n: u32) -> u32 => (n + 7) & ~7:u32
 func with_def(n: u32) -> u32 => n & high
 func clear_byte(x: u64) -> u64 => x & ~0xff:u64
-func low_byte(x: u64) -> u64 => x & ~(~0:u64 << 8)
+func low_byte(x: u64) -> u64 => x & 0xff:u64
 func even(x: u8) -> u8 => x & ~1:u8
 func is_max(x: u32) -> bool => x == ~0:u32
 func is_max_byte(x: u8) -> bool => x == ~0:u8
@@ -29,7 +29,7 @@ func high_nibble() -> u8 {
 
 func masked(x: u32) -> u32 {
   x &= ~7:u32
-  x |= ~0:u32 << 28
+  x |= 0xf:u32 << 28
   return x
 }
 

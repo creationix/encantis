@@ -334,6 +334,61 @@ type PatternWithType = {
   span: Span
 }
 
+// The digits of an integer: 12, 0x1F, 0b101
+function intOf(text: string, at: Span): AST.LiteralExpr {
+  const radix = text.startsWith('0x') ? 16 : text.startsWith('0b') ? 2 : 10
+  return { kind: 'LiteralExpr', value: { kind: 'int', value: BigInt(text), radix }, span: at }
+}
+
+function floatOf(text: string, at: Span): AST.LiteralExpr {
+  const value = parseFloat(text)
+  // Past the largest finite f64 a literal is no value of any type
+  if (!Number.isFinite(value)) {
+    throw new LiteralError(`${text} is no number: it is beyond the largest finite f64, about 1.8e308`, at)
+  }
+  // Its f32, where rounding the f64 it is read as would land on another
+  // (decimalF32)
+  const f32 = decimalF32(text)
+  return { kind: 'LiteralExpr', value: f32 === undefined ? { kind: 'float', value } : { kind: 'float', value, f32 }, span: at }
+}
+
+// The numbers of a table, as the grammar's elementNumbers and argNumbers read
+// them: each is what numberLiteral gives, and a sign before it negates that.
+function plainNumbers(node: ohm.Node): AST.LiteralExpr[] {
+  const from = node.source.startIdx
+  const numbers: AST.LiteralExpr[] = []
+  for (const { 0: written, index } of node.sourceString.matchAll(/[^\s,]+/g)) {
+    const signed = written.startsWith('-')
+    const text = signed ? written.slice(1) : written
+    const at = { start: from + index, end: from + index + written.length }
+    const number = text.includes('.') ? floatOf(text, signed ? { start: at.start + 1, end: at.end } : at) : intOf(text, at)
+    numbers.push(signed ? { ...number, value: negatedLiteral(number.value), span: at } : number)
+  }
+  return numbers
+}
+
+// -operand, for a sign at s
+function negated(operand: ohm.Node, s: Span): AST.Expr {
+  const inner = operand.toAST()
+  // Only a written number takes the sign before a cast or annotation.
+  // An inlined def can also look like a literal here, but -name negates
+  // the result, just as -(expr) does.
+  const wrapped = inner.kind === 'AnnotationExpr' || inner.kind === 'CastExpr'
+  const lit = wrapped && /^[0-9]/.test(operand.sourceString) ? inner.expr : inner
+  if (lit.kind === 'LiteralExpr' && (lit.value.kind === 'int' || lit.value.kind === 'float')) {
+    lit.value = negatedLiteral(lit.value)
+    lit.span = { start: s.start, end: lit.span.end }
+    inner.span = s
+    return inner
+  }
+  return {
+    kind: 'UnaryExpr',
+    op: '-',
+    operand: inner,
+    span: s,
+  } as AST.UnaryExpr
+}
+
 // Semantics operations object with typed handlers
 // Each method corresponds to a grammar rule and transforms Ohm nodes to AST nodes
 export const semanticsActions: Record<string, SemanticAction> = {
@@ -1524,25 +1579,35 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   UnaryExpr_neg(_op, operand) {
-    const inner = operand.toAST()
-    const s = span(this)
-    // Only a written number takes the sign before a cast or annotation.
-    // An inlined def can also look like a literal here, but -name negates
-    // the result, just as -(expr) does.
-    const wrapped = inner.kind === 'AnnotationExpr' || inner.kind === 'CastExpr'
-    const lit = wrapped && /^[0-9]/.test(operand.sourceString) ? inner.expr : inner
-    if (lit.kind === 'LiteralExpr' && (lit.value.kind === 'int' || lit.value.kind === 'float')) {
-      lit.value = negatedLiteral(lit.value)
-      lit.span = { start: s.start, end: lit.span.end }
-      inner.span = s
-      return inner
-    }
-    return {
-      kind: 'UnaryExpr',
-      op: '-',
-      operand: inner,
-      span: s,
-    } as AST.UnaryExpr
+    return negated(operand, span(this))
+  },
+
+  SignedLiteral_neg(_op, operand) {
+    return negated(operand, span(this))
+  },
+
+  Element_numbers(_start, numbers) {
+    return plainNumbers(numbers)
+  },
+
+  Element_atom(atom, _ahead) {
+    return atom.toAST()
+  },
+
+  ArgValue_number(_start, number) {
+    return plainNumbers(number)[0]
+  },
+
+  ArgValue_atom(atom, _ahead) {
+    return atom.toAST()
+  },
+
+  Arg_numbers(_start, numbers) {
+    return plainNumbers(numbers).map((value): AST.Arg => ({ kind: 'Arg', name: null, value, span: value.span }))
+  },
+
+  Arg_atom(atom, _ahead) {
+    return { kind: 'Arg', name: null, value: atom.toAST(), span: span(atom) } as AST.Arg
   },
 
   UnaryExpr_complement(_op, operand) {
@@ -1665,7 +1730,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
     return expr.toAST()
   },
 
-  PrimaryExpr_tupleOrStruct(_lp, args, _rp) {
+  TupleLiteral(_lp, args, _rp) {
     return {
       kind: 'TupleExpr',
       elements: args.toAST(),
@@ -1825,7 +1890,8 @@ export const semanticsActions: Record<string, SemanticAction> = {
   // ============================================================================
 
   ArgList(list) {
-    return list.asIteration().children.map((a: ohm.Node) => a.toAST())
+    // (an Arg may be several numbers)
+    return list.asIteration().children.flatMap((a: ohm.Node) => a.toAST())
   },
 
   Arg_named(name, _colon, expr) {
@@ -1887,7 +1953,8 @@ export const semanticsActions: Record<string, SemanticAction> = {
   ArrayLiteral_list(_lb, elements, _trailing, _rb) {
     return {
       kind: 'ArrayExpr',
-      elements: elements.asIteration().children.map((e: ohm.Node) => e.toAST()),
+      // (an Element may be several numbers)
+      elements: elements.asIteration().children.flatMap((e: ohm.Node) => e.toAST()),
       span: span(this),
     } as AST.ArrayExpr
   },
@@ -1929,42 +1996,19 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   decimalLiteral(_digits) {
-    return {
-      kind: 'LiteralExpr',
-      value: { kind: 'int', value: BigInt(this.sourceString), radix: 10 },
-      span: span(this),
-    } as AST.LiteralExpr
+    return intOf(this.sourceString, span(this))
   },
 
   hexLiteral(_prefix, _digits) {
-    return {
-      kind: 'LiteralExpr',
-      value: { kind: 'int', value: BigInt(this.sourceString), radix: 16 },
-      span: span(this),
-    } as AST.LiteralExpr
+    return intOf(this.sourceString, span(this))
   },
 
   binaryLiteral(_prefix, _digits) {
-    return {
-      kind: 'LiteralExpr',
-      value: { kind: 'int', value: BigInt(this.sourceString), radix: 2 },
-      span: span(this),
-    } as AST.LiteralExpr
+    return intOf(this.sourceString, span(this))
   },
 
   floatLiteral(_neg, _int, _dot, _frac, _exp) {
-    // Its f32, where rounding the f64 it is read as would land on another
-    // (decimalF32)
-    const f32 = decimalF32(this.sourceString)
-    // Past the largest finite f64 a literal is no value of any type
-    if (!Number.isFinite(parseFloat(this.sourceString))) {
-      throw new LiteralError(`${this.sourceString} is no number: it is beyond the largest finite f64, about 1.8e308`, span(this))
-    }
-    return {
-      kind: 'LiteralExpr',
-      value: f32 === undefined ? { kind: 'float', value: parseFloat(this.sourceString) } : { kind: 'float', value: parseFloat(this.sourceString), f32 },
-      span: span(this),
-    } as AST.LiteralExpr
+    return floatOf(this.sourceString, span(this))
   },
 
   stringLiteral(str) {

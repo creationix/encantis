@@ -997,7 +997,7 @@ global mask: u8 = 0xF << 4
 global base: [*]u8 = table
 ```
 
-Integer division gives an integer. An explicit cast converts the result to a float. A sum of concrete bytes wraps before reaching its destination.
+Integer division gives an integer. An explicit cast converts the result to a float. A sum of typed bytes is computed as a byte before it reaches its destination, and has to be one. A cast wraps.
 
 <!-- spec:begin compile -->
 
@@ -1005,12 +1005,11 @@ Integer division gives an integer. An explicit cast converts the result to a flo
 global halves: f64 = (7 / 2) to f64
 global pairs: i32 = 7 / 2
 global bytes: i32 = 200:u8 + 55:u8
-global wrapped: i32 = 200:u8 + 100:u8
-global zero: u8 = 255:u8 + 1
+global wrapped: i32 = 300 as u8
 
-test "typed operands wrap" {
+test "typed operands keep their type" {
   assert halves == 3.0 && pairs == 3 && bytes == 255
-  assert wrapped == 44 && zero == 0
+  assert wrapped == 44
 }
 ```
 
@@ -1018,10 +1017,14 @@ test "typed operands wrap" {
 
 ```ents
 global over: u8 = 200 + 100
+global typed: i32 = 200:u8 + 100:u8
+global zero: u8 = 255:u8 + 1
 ```
 
 ```errors
 cannot assign int(300) to u8
+300 does not fit u8: a constant does not wrap. To wrap, write 44:u8
+256 does not fit u8: a constant does not wrap. To wrap, write 0:u8
 ```
 
 A numeric cast of a constant gives the value the cast gives at run time. A global can also start with an address held as another pointer type or as a 32-bit integer.
@@ -2099,7 +2102,7 @@ writing to an element needs an index known to be in range
 index type u32#4294967281 may exceed *mut [16]u8 bounds
 ```
 
-A literal shift count must be nonnegative and below the width of the shifted value when there is one. The shifts `65535 >> 32` and `16 >> 32` on literal types are exactly zero. A concrete count uses the low bits even if its value is known, so `x >> (32:u32)` leaves a `u32` unchanged and `x >> (60:u32)` bounds it to 16 values.
+A constant shift count, typed or not, must be nonnegative and below the width of the shifted value when there is one. The shifts `65535 >> 32` and `16 >> 32` on literal types are exactly zero. A count known only at run time uses the low bits, and bounds nothing.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -2121,6 +2124,7 @@ shift count 32 is not below the width of u32, 32 bits
 shift count 32 is not below the width of u32, 32 bits
 shift count 36 is not below the width of u8, 8 bits
 writing to an element needs an index known to be in range
+shift count 60 is not below the width of u32, 32 bits
 ```
 
 A literal index defaults to `i32`, which holds the intermediate -1 in `(0 - 1) / 268435455`. In a mask for a `u32`, that same -1 is out of range.

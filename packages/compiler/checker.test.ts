@@ -821,7 +821,7 @@ describe('globals', () => {
       global ratio: f64 = 3.0 / 2.0
       global count: i64 = table.len
       global wide: f64 = 5.0:f32
-      global mask: u8 = 255 & (~0:u8 << 4)
+      global mask: u8 = 255 & ~0xf:u8
       global base: [*]u8 = table
       global name: [*]u8 = "name"
     `)
@@ -873,15 +873,19 @@ describe('globals', () => {
 
   test('an operator of typed constants is computed in their type, as at run time (2.10)', () => {
     const values = (src: string) => [...checkModule(src).constants.values()]
-    expect(values(`global byte: i32 = 200:u8 + 100:u8`)).toContainEqual({ kind: 'int', value: 44n })
-    expect(values(`global word: u64 = 0xFFFFFFFF:u32 + 1`)).toContainEqual({ kind: 'int', value: 0n })
-    expect(values(`global under: u32 = (7:u32 - 9:u32) / 2`)).toContainEqual({ kind: 'int', value: 2147483647n })
+    expect(values(`global byte: i32 = 200:u8 + 55:u8`)).toContainEqual({ kind: 'int', value: 255n })
+    expect(values(`global under: i32 = (7:i32 - 9:i32) / 2`)).toContainEqual({ kind: 'int', value: -1n })
+    // and each step has to fit it
+    expect(errs(`global byte: i32 = 200:u8 + 100:u8`)).toEqual(['300 does not fit u8: a constant does not wrap. To wrap, write 44:u8'])
+    expect(errs(`global word: u64 = 0xFFFFFFFF:u32 + 1`)).toEqual(['4294967296 does not fit u32: a constant does not wrap. To wrap, write 0:u32'])
+    expect(errs(`global under: u32 = (7:u32 - 9:u32) / 2`)).toEqual(['-2 does not fit u32: a constant does not wrap. To wrap, write 4294967294:u32'])
     expect(errs(`global ones: u32 = ~0:u32\nglobal top: u32 = 1:u32 << 31`)).toEqual([])
   })
 
   test('a division that traps at run time is not a constant', () => {
     const message = 'global initializer must be a compile-time constant'
-    expect(errs(`global g: i32 = (-2147483648):i32 / -1`)).toEqual([message])
+    expect(errs(`global g: i32 = (-2147483648):i32 / -1`)).toEqual(['2147483648 does not fit i32: a constant does not wrap'])
+    expect(errs(`global g: i32 = 1 / (0:i32)`)).toEqual([message])
     expect(errs(`global g: i32 = 1 / 0`)).toEqual(["integer '/' by zero: it always traps"])
     expect(errs(`global g: i32 = (-2147483648):i32 % -1`)).toEqual([])
   })
@@ -2093,7 +2097,7 @@ describe('operand types', () => {
       let b: u32 = ~0:u32
       let c = y & ~1:u8
       let d = z & ~0xff:u64
-      let e: u8 = ~0:u8 << 4
+      let e: u8 = ~0xf:u8
       let g = x == ~0:u32
       let h = w ^ ~0:u128
       x &= ~7:u32
@@ -2648,10 +2652,31 @@ describe('values meeting an expected type', () => {
       type Big = (a: i64, b: i64)
       func f(s: Small) -> Big => s
     `)).toEqual(['cannot convert Small to Big implicitly: convert its fields'])
-    expect(errs(`
-      func two() -> (i32, i32) => (1, 2)
-      func f() { let a: i64 = 0\n let b: i64 = 0\n (a, b) = two() }
-    `)).toEqual(["cannot assign to 'a' (i64) from a field of type i32", "cannot assign to 'b' (i64) from a field of type i32"])
+  })
+
+  test('a variable is assigned by one part of a pattern', () => {
+    const twice = (name: string) => [`'${name}' is assigned by two parts of the pattern`]
+    expect(errs('func f(x: i32) { let a: i32 = 0\n (a, a) = (x, x + 1) }')).toEqual(twice('a'))
+    expect(errs('func f(v: ((i32, i32), i32)) { let a: i32 = 0\n let b: i32 = 0\n ((a, b), a) = v }')).toEqual(twice('a'))
+    expect(errs('global g: i32 = 0\nfunc f(v: (x: i32, y: i32)) { (x: g, y: g) = v }')).toEqual(twice('g'))
+    expect(errs('func f(v: (i32, i32, i32)) { let a: i32 = 0\n (_, a, _) = v }')).toEqual([])
+  })
+
+  test('a variable of a pattern is assigned its field as by =, with the same conversions (#444)', () => {
+    const types = ['bool', 'i8', 'u8', 'i32', 'u32', 'u32#9', 'i64', 'u64', 'u128', 'f32', 'f64', '*u8', '*mut u8', '?*u8', '[*]u8', '[]u8', '?[]u8', '*[4]u8', '(u8, u8)', '(u8#4, u8)', '(u32, u32)', '(x: u8, y: u8)', '(*u8, u8)', '(*mut u8, u8)', '[2]u8', '[2]u32']
+    const pairs = types.flatMap((from) => types.map((to) => [from, to]))
+    // The pairs refused, each in a function on a line of its own
+    const refused = (set: string) => {
+      const source = pairs.map(([from, to], i) => `func f${i}(v: (${from}, u8), t: ${to}) { ${set} }`).join('\n')
+      const lines = new Set(checkModule(source).errors.map((e) => source.slice(0, e.offset).split('\n').length - 1))
+      return pairs.filter((_, i) => lines.has(i)).map(([from, to]) => `${from} to ${to}`)
+    }
+    const apart = refused('(t, _) = v')
+    expect(apart).toEqual(refused('t = v.0'))
+    expect(apart).toContain('u32 to u8')
+    expect(apart).toContain('i32 to f64')
+    expect(apart).not.toContain('i32 to i64')
+    expect(apart.length).toBeLessThan(pairs.length)
   })
 })
 
@@ -4851,15 +4876,16 @@ describe('typed constants give a range (#194)', () => {
     expect(errs('def mask = 7:u32\nfunc f(x: u32) -> u32 {\n  let k = x & mask\n  return sq[k]\n}')).toEqual([])
   })
 
-  test('a typed shift count gives the range of the actual wasm shift', () => {
-    expect(errs('data one = [5:u8]\nfunc f(x: u32) -> u8 => one[x >> 32:u32]')[0]).toContain('runtime index on *[1]u8')
-    expect(errs('func f(x: u32) -> u32 => x << 40:u32')).toEqual([])
-    expect(errs('func f(x: u32) -> u32#2 => x >> 63:u32')).toEqual([])
-    expect(errs('func f(x: u32) -> u32#2 => x >> (-1:i32)')).toEqual([])
+  test('a typed shift count is in range, and gives the range of the shift', () => {
+    const past = (n: number) => `shift count ${n} is not below the width of u32, 32 bits`
+    expect(errs('data one = [5:u8]\nfunc f(x: u32) -> u8 => one[x >> 32:u32]')).toEqual([past(32)])
+    expect(errs('func f(x: u32) -> u32 => x << 40:u32')).toEqual([past(40)])
+    expect(errs('func f(x: u32) -> u32#2 => x >> 31:u32')).toEqual([])
+    expect(errs('func f(x: u32) -> u32#2 => x >> (-1:i32)')).toEqual(['shift count -1 is negative'])
   })
 
-  test('an operator of typed constants is computed in their type, and wraps', () => {
-    expect(errs('func f(x: u32) {\n  let k: u32#1 = x % ((0:u8 - 1:u8) + 2:u32)\n}')).toEqual(['cannot assign u32#257 to u32#1'])
+  test('an operator of typed constants is computed in their type', () => {
+    expect(errs('func f(x: u32) {\n  let k: u32#1 = x % (~0:u8 + 2:u32)\n}')).toEqual(['cannot assign u32#257 to u32#1'])
     const big = '((255:u8 + 0:u8) + 2:u32)'
     expect(errs(`func f(x: u32) {\n  let k: u32#1 = x % ${big}\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
     expect(errs(`func f() {\n  for i in ${big} {\n    let k: u32#1 = i\n  }\n}`)).toEqual(['cannot assign u32#257 to u32#1'])
@@ -5069,8 +5095,11 @@ describe('a variable with no type written', () => {
     expect(errs('func sh(comptime T: int, comptime U: int, x: T, n: U) -> T => x >>> n\nexport func e(x: u8, n: u64) -> u8 => sh(x, n)')).toEqual([])
     expect(errs('func sh(comptime T: int, x: T, n: u32) -> T {\n let y = x\n y <<= n\n return y\n}\nexport func e(x: u16, n: u32) -> u16 => sh(x, n)')).toEqual([])
     expect(errs('func sh(comptime T: int, comptime U: int, x: T, n: U) -> T {\n let y = x\n y >>= n\n return y\n}\nexport func e(x: u16, n: i8) -> u16 => sh(x, n)')).toEqual([])
-    expect(errs('func t(comptime T: int, x: T) -> T => x << (8:u32)')).toEqual([])
-    expect(errs('func s(comptime T: int, x: T) -> T {\n let y = x\n y <<= (8:u32)\n return y\n}')).toEqual([])
+    const past = ['shift count 8 is not below the width of every type T: int may be, which is 8 bits at least']
+    for (const [count, said] of [['7:u32', []], ['8:u32', past]] as const) {
+      expect(errs(`func t(comptime T: int, x: T) -> T => x << (${count})`)).toEqual(said)
+      expect(errs(`func s(comptime T: int, x: T) -> T {\n let y = x\n y <<= (${count})\n return y\n}`)).toEqual(said)
+    }
     expect(errs('func sh(comptime T: ord, x: T, n: u32) -> T => x << n')).toEqual(["'<<' needs T to be int, and T is ord: declare comptime T: int"])
   })
 
