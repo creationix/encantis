@@ -171,7 +171,7 @@ exports.run = async function run() {
   await vscode.commands.executeCommand('encantis.cycleWatOpt');
   await vscode.commands.executeCommand('encantis.cycleWatOpt');
   const read = async (name) => new TextDecoder().decode(await vscode.workspace.fs.readFile(at(`optimized/${name}`)));
-  for (const program of ['arithmetic', 'sort', 'starter']) {
+  for (const program of ['sort', 'starter', 'lantern']) {
     const source = await vscode.workspace.openTextDocument(at(`optimized/${program}.ents`));
     await vscode.window.showTextDocument(source, vscode.ViewColumn.One);
     await vscode.commands.executeCommand('encantis.openWatPreviewSide');

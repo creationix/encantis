@@ -10,7 +10,7 @@ import { optimizerWith } from '../src/optimizer';
 import { compileToWat, renderWat } from '../src/wat';
 
 const examples = resolve(import.meta.dir, '../../../examples');
-const programs = ['math/arithmetic.ents', 'generics/sort.ents', 'browser/starter.ents'];
+const programs = ['generics/sort.ents', 'browser/starter.ents', 'browser/lantern.ents'];
 const optimizer = optimizerWith(async () => (await import('binaryen')).default);
 
 const folder = resolve(process.argv[2]);
@@ -22,7 +22,7 @@ for (const program of programs) {
   writeFileSync(join(folder, basename(program)), source);
   for (const level of ['optimize', 'release'] as const) {
     const { text, wasmSize } = await renderWat(compiled.wat, 'folded', level, optimizer);
-    if (wasmSize === null) throw new Error(`${program} at ${level}: ${text.split('\n').at(-1)}`);
+    if (wasmSize === null || !text.includes('(func ')) throw new Error(`${program} at ${level}: ${text.split('\n').at(-1)}`);
     writeFileSync(join(folder, `${basename(program, '.ents')}.${level}.wat`), text);
   }
 }
