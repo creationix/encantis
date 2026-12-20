@@ -2544,18 +2544,19 @@ func get(p: *u32) -> u32 => 1 + *p
 
 <!-- spec:end -->
 
-**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and making one from a number takes a cast. Use `as` for a constant (`0x100 as *u8`) or an integer of up to 32 bits (`x as *u32`). A wider integer needs `to` to drop its high bits ([2.10](#explicit-casts)). For example, `let p: *u8 = 256` is `cannot assign int(256) to *u8: an address needs an explicit cast (256 as *u8)`. A slice is never a number: `cannot assign int(0) to []u8`. Address 0 is null, so no plain pointer is 0: the compiler places no data there ([9.0](#90-data-layout)), `data x @ 0` is refused ([3.2](#32-data-declarations-data)), and a host that gives 0 for a plain pointer traps where it comes in ([9.7](#97-traps)). Some ways still make one, and nothing refuses or checks them yet: a cast of 0, `0 as *T` or an integer that is 0 when it runs; many-pointer arithmetic that reaches 0, `p - 1` with `p` at address 1; the `.ptr` of an empty slice, which may be 0, as `(0, 0)` is; and a plain pointer in a global imported from the host, which is trusted to be one ([7.1](#host-imports)). Such a pointer passes for a `?*T` as none. So a program with a pointer or slice has at least 1 page of memory: `memory 0` is refused there ([7.3](#73-memory-declarations)). Where "no pointer" is meant, as for a global that is set before it is used, the type is an optional, `?*T`, whose none is 0 (below).
+**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and making one from a number takes a cast. Use `as` for a constant (`0x100 as *u8`) or an integer of up to 32 bits (`x as *u32`). A wider integer needs `to` to drop its high bits ([2.10](#explicit-casts)). For example, `let p: *u8 = 256` is `cannot assign int(256) to *u8: an address needs an explicit cast (256 as *u8)`. A slice is never a number: `cannot assign int(0) to []u8`. Address 0 is null, so no plain pointer is 0: the compiler places no data there ([9.0](#90-data-layout)), `data x @ 0` is refused ([3.2](#32-data-declarations-data)), and a host that gives 0 for a plain pointer traps where it comes in ([9.7](#97-traps)). Nor is a constant 0 cast to one: `0 as *u8` is an error wherever the number is known when the program is compiled, as a literal, a `def`, constant arithmetic or a comptime number in an instance ([8.4](#84-instances)). Some ways still make one, and nothing refuses or checks them yet: a cast of an integer that is 0 when it runs; many-pointer arithmetic that reaches 0, `p - 1` with `p` at address 1; the `.ptr` of an empty slice, which may be 0; and a plain pointer in a global imported from the host, which is trusted to be one ([7.1](#host-imports)). A global declared with no value holds 0 until the program sets it, which `encantis test` checks ([3.3](#globals-with-no-value)). Such a pointer passes for a `?*T` as none. So a program with a pointer or slice has at least 1 page of memory: `memory 0` is refused there ([7.3](#73-memory-declarations)). Where "no pointer" is one of the values, the type is an optional, `?*T`, whose none is 0 (below). A global that is always set before it is read is declared with no value instead, `global words: [*]mut u32`.
 
 <!-- spec:begin compile -->
 
 ```ents
 data space = mut [0:u32; 4]
 
-global words: ?[*]mut u32 = none              // set before it is used
+global words: ?[*]mut u32 = none              // a program may run without it
 
 func setup() { words = space }                 // *mut [4]u32 to ?[*]mut u32
 
-test "a global pointer set before it is used" {
+test "a global pointer that may be none" {
+  assert words == none
   setup()
   if let w = words { w[1] = 5 }
   assert space[1] == 5
@@ -2579,6 +2580,31 @@ func g() -> *u8 => 256 as *u8
 
 ```errors
 cannot assign int(256) to *u8: an address needs an explicit cast (256 as *u8)
+```
+
+```ents
+def base = 0x40
+type Rng = (state: u32)
+
+global gen: *mut Rng = 0 as *mut Rng
+global bytes: []u8 = (0 as [*]u8, 0)
+
+func literal() -> *u8 => 0 as *u8
+func computed() -> *u8 => (base - 64) as *u8
+func wide() -> *u8 => (0x100000000:u64) to *u8        // its low 32 bits are 0
+func at(comptime n: u32) -> *u8 => n as *u8
+func first() -> *u8 => at(0)
+func second() -> *u8 => at(1)
+func runs(n: u32) -> *u8 => n as *u8                  // not checked, also where n is 0
+```
+
+```errors
+cannot cast 0 to *mut Rng: a plain pointer is never 0: declare the global with no value, global gen: *mut Rng, and set it before it is read
+cannot cast 0 to [*]u8: a plain pointer is never 0: use ?[*]u8 with none, or a real address such as a data cell (an empty slice is &[])
+cannot cast 0 to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell
+cannot cast (base - 64) to *u8: a plain pointer is never 0
+cannot cast (0x100000000:u64) to *u8: a plain pointer is never 0
+cannot cast n to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell, in at(n = 0)
 ```
 
 <!-- spec:end -->
@@ -2889,12 +2915,11 @@ test "a mutable pointer passes where a const one is wanted" {
 type Heap = (len: u32, items: [*]mut u32)
 
 data cells = mut [0:u32; 4]
-data heap: *mut Heap = mut (0, 0 as [*]mut u32)
+data heap: *mut Heap = mut (0, cells)
 
 func clear_top(h: *Heap) { h.items[3] = 0 }    // h is read-only; h.items is not
 
 test "mut belongs to one pointer" {
-  heap.items = cells
   cells[3] = 9
   clear_top(heap)
   assert cells[3] == 0
@@ -5759,7 +5784,7 @@ A `let` declares a variable of a function; a `global` declares a variable of the
 | `(a, b) = v`, `(x:, y:) = v` | without `let`: assigns variables that exist, with the same patterns ([4.5](#assigning-several-variables)) |
 | `global x: T = v`, `global x = v` | a variable of the module |
 
-**Every local has a type at its declaration and a value before its first read.** Write the type, give a value from which the compiler can infer it, or do both. With just the type, each path that reaches a read must first assign the variable. This is checked at compile time, and a variable that may be unassigned is said once, at its first such read: the later reads are the same mistake. A declaration without a value declares one name: `let (p, q): (u32, u32)` is `a declaration without a value needs one variable name`; declare each, `let p: u32` and `let q: u32`. There is no default value, run-time flag or extra storage. A global still needs an initializer.
+**Every local has a type at its declaration and a value before its first read.** Write the type, give a value from which the compiler can infer it, or do both. With just the type, each path that reaches a read must first assign the variable. This is checked at compile time, and a variable that may be unassigned is said once, at its first such read: the later reads are the same mistake. A declaration without a value declares one name: `let (p, q): (u32, u32)` is `a declaration without a value needs one variable name`; declare each, `let p: u32` and `let q: u32`. There is no default value, run-time flag or extra storage. A global is read by any function, in an order the compiler doesn't know, so it takes a value, except where its type holds a plain pointer ([Globals with No Value](#globals-with-no-value)).
 
 A pattern by position has a part for each element of the value, `_` for one it does not bind ([6.4](#64-let-destructuring)): `let (a, _, c) = (1, 2, 3)`; more parts than elements is an error (`tuple has 2 fields, but pattern has 3`), and so are fewer (`let (a, b) = (1, 2, 3)` is `tuple has 3 fields, but pattern has 2`). A named part binds a plain name, not a pattern. Several names are written in parentheses: `let a, b = v` is a syntax error, `a let takes several names in parentheses: let (a, b) = v`. A variable a `let` declares can be assigned, and there is no `let mut`: `let mut x = 0` is a syntax error, `there is no 'let mut': every let can be assigned; remove 'mut'`, and so is `mut` before a name in a pattern or a parameter list (`there is no 'mut' before a name: every variable can be assigned; remove 'mut'`). A loop's variable is read-only, and `for mut i in n` is `a loop variable is read-only and takes no 'mut': remove it, and copy the variable into a let to change it` ([Loop Variables](#loop-variables)). A global binds one name. **Not implemented:** destructuring a global, `global (lo, hi) = (1:u32, 2:u32)`: it is refused (`global destructuring is not supported yet`). Declare a global for each part.
 
@@ -5840,10 +5865,12 @@ a declaration needs a type or a value
 
 ```ents
 global spare: u32
+global later
 ```
 
 ```errors
-a global takes a value: global x: T = v
+a global takes a value: global spare: u32 = 0
+a global needs a type or a value
 ```
 
 ```ents
@@ -6776,7 +6803,7 @@ test "a global keeps its value between calls" {
 
 A `global` follows the same defaults as a `let`. Write `global big: i64 = 2147483648` or `let t = (3000000000:i64, 1)`. The latter is an `(i64, i32)`.
 
-A global's initializer is a constant: its value is known when the module is laid out, so each wasm global starts as one `const` instruction. That is an expression of literals, defs, `sizeof(T)` and lengths (as for a `def`, [3.1](#31-definitions-def): `global n: u32 = table.len`), and of the [addresses of data](#addresses-in-static-storage) below. For a global of several values it's a constructor, tuple or array of those, or a string, a `data` array or a range of one for a slice. It sees only the defs and data declared above it, and never another global (`global initializer must be a compile-time constant`). The compiler works out each value, so it can be written as it's meant:
+A global's initializer is a constant: its value is known when the module is laid out, so each wasm global starts as one `const` instruction. That is an expression of literals, defs, `sizeof(T)` and lengths (as for a `def`, [3.1](#31-definitions-def): `global n: u32 = table.len`), and of the [addresses of data](#addresses-in-static-storage) below. For a global of several values it's a constructor, tuple or array of those, or a string, a `data` array or a range of one for a slice. It sees only the defs and data declared above it, and never another global (`global initializer must be a compile-time constant`, and for one [with no value](#globals-with-no-value) also why: `'gen' has no value until the program sets it`). The compiler works out each value, so it can be written as it's meant:
 
 <!-- spec:begin compile -->
 
@@ -6905,6 +6932,105 @@ def value must be a compile-time constant
 <!-- spec:end -->
 
 What reads memory is no constant, also where the data never changes: an element (`a[1]`), a field, `p.*`. Nor is a call, another global, an integer division by an address or of one by -1, a shift by an address (`1 << (a as u32)`), or a float made from one converted to an integer (`((a as u32) to f64) to u32`): what these give, or whether they trap, depends on where the data lies. Assign such a value in a function. A `def` is a number the program is compiled with, before anything is laid out, so no address is one ([3.1](#31-definitions-def)).
+
+#### Globals with No Value
+
+A global whose type holds a plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) may be declared without a value. It is for what an init call sets before anything reads it:
+
+<!-- spec:begin compile -->
+
+```ents
+type Rng = (state: u32)
+
+global gen: *mut Rng              // set by init, before anything reads it
+
+export func init(p: *mut Rng) { gen = p }
+
+func draw() -> u32 {
+  gen.state = gen.state * 1103515245 + 12345
+  return gen.state >> 16
+}
+
+data own: *mut Rng = mut (state: 1)
+
+test "a generator that is made" {
+  init(own)
+  assert draw() == 16838
+}
+```
+
+<!-- spec:end -->
+
+No number stands for "no pointer yet": a plain pointer is never 0 ([2.5](#25-pointer-types)), so `0 as *mut Rng` is an error. Where the program can run with no pointer, the type is `?*mut Rng`, and each use says what happens then. Where there is a real first value, write it: `global gen: *mut Rng = own`.
+
+The pointer is the type itself or a part of it, in a struct, a tuple or a fixed array: `global heap: (len: u32, items: [*]mut u32)`, `global ends: [2]*Node`. Any other type has a value for "nothing yet", and takes one, which the error writes: `0`, `0.0`, `false`, `none` for an optional, `&[]` for a slice (of pointers too), a variant for an enum.
+
+Each wasm global of one starts at 0, so a part that is no plain pointer is its 0: a number 0, a bool `false`, an optional none, a slice empty, an enum its first variant. Nothing else is emitted, and the compiler doesn't check that it is set: a read of the pointer before that gives the address 0. **Only `encantis test` checks it.** There each read of a plain pointer in such a global traps while it is 0, and the report names the global and the place ([12.5](#125-running-tests)). What is checked is what is read:
+
+- `heap.len` reads no pointer, and `heap.items` reads that one alone, whatever else is set.
+- `let h = heap`, a copy of the whole, reads each of its parts, so it traps while any plain pointer in it is not set. So does giving the whole to a function, or comparing it.
+- Of an enum in it, the pointers are those of the variant it is.
+- An assignment reads nothing: `heap.items = cells` sets that part alone.
+
+<!-- spec:begin compile -->
+
+```ents
+type Heap = (len: u32, items: [*]mut u32)
+enum Shape { Dot, Line(end: *u32) }
+
+global heap: Heap                        // two wasm globals, each 0
+global ends: [2]*u32
+global mark: (shape: Shape, at: *u32)
+
+data cells = mut [0:u32; 4]
+data end = 7:u32
+
+test "each part is set by itself" {
+  heap.len = 1                           // reads no pointer
+  assert heap.len == 1
+  heap.items = cells
+  let whole = heap                       // each plain pointer in it is set
+  assert whole.len == 1
+  ends[1] = end                          // ends[0] is not set, and not read
+  assert ends[1].* == 7
+  assert if let Dot = mark.shape { true } else { false }
+}
+
+test "each test starts with them unset" {
+  assert heap.len == 0
+}
+```
+
+```ents
+enum Shape { Line(end: *u8), Dot }
+
+global count: u32
+global ratio: f64
+global last: ?*u8
+global order: []*u8
+global shape: Shape
+global size: (w: u32, name: []u8, row: [2]bool)
+global later
+global gen: *mut u32
+global same: *mut u32 = gen
+data list: *[1]*mut u32 = [gen]
+```
+
+```errors
+a global takes a value: global count: u32 = 0 (only one that holds a plain pointer may be set later)
+a global takes a value: global ratio: f64 = 0.0
+a global takes a value: global last: ?*u8 = none
+a global takes a value: global order: []*u8 = &[]
+a global takes a value: global shape: Shape = Dot
+a global takes a value: global size: (w: u32, name: []u8, row: [2]bool) = (0, &[], [false; 2])
+a global needs a type or a value
+global initializer must be a compile-time constant: 'gen' has no value until the program sets it
+data 'list' is laid out at compile time: its values must be constants: 'gen' has no value until the program sets it
+```
+
+<!-- spec:end -->
+
+An exported one is the same, and a host that reads it sees 0 until it is set.
 
 ### 3.4 Functions
 
@@ -10431,7 +10557,7 @@ a range on a many-pointer needs an end: it has no length
 
 Assigning to a range fills it or copies into it: `buffer[..] = 0` gives every element the value, and `cv[0..8] = hs[0..8]` copies 8 elements. A range takes `=` only: `buf[0..4] += 1` is `a range can only be assigned with =`.
 
-What is assigned says which. A value that can be assigned to one element is a fill, whatever the element is, and even where it is an array of elements as well (a `Node` of `type Node = *[2]Node`): a number, a struct (`points[0..n] = origin`), a slice (`names[0..3] = "?"` makes each of three `[]u8` the same one-byte string), a pointer, and in an array of arrays a row, copied into each row of the range. A number fills no pointers: where the elements are plain pointers, a number is refused as their fill, as it is in an assignment of one ([An address from a number](#25-pointer-types)). On an array of arrays it is the rows' elements that were meant, so `board[..] = 0` on a `*mut [2][3]i32` is `a fill of board's rows takes a row, [3]i32, not a number: to fill each row, write for i in board.len { board[i][..] = 0 }`; on another array of pointers it is `a fill of pointers takes a pointer, not a number: for an address, write 0 as *[4]u8`, and the cast is the way to write one. An optional pointer takes `0` as its none. Anything else is the elements to copy: a slice or a pointer to an array of the element type, or of a type whose values pass for it with their bytes as they are (a `[]T` copied into a range of `?[]T`s, a `*mut T` into `*T`s, a `u8#4` into `u8`s: still one `memory.copy`; a `u8` into `u32`s widens each, and is refused; each part has to lie where it does in the other, of the same type, so a `(u32#256, u8)` is not copied into `(u8, u32#256)`s, though each passes for the other and both are five bytes), an array literal (`buf[0..2] = [1, 2]`, laid out as the range's elements are), an array that is part of a value in memory (`buf[..] = p.items`), copied from where it lies, or an array held in registers, which is stored element by element. An array of arrays copies its rows' elements: `board[..] = grid` with both `*[2][3]i32` copies six. A value that is neither is refused as the one it was meant as: a value of the element type as written as a fill (`fill value: cannot assign int(0) to Pt: a fill takes a Pt, such as (0, 0)`: a struct's zero is the literal of its zeros, which is one `memory.fill` all the same), anything else as a copy (`cannot copy []u8 into a range of []i32`).
+What is assigned says which. A value that can be assigned to one element is a fill, whatever the element is, and even where it is an array of elements as well (a `Node` of `type Node = *[2]Node`): a number, a struct (`points[0..n] = origin`), a slice (`names[0..3] = "?"` makes each of three `[]u8` the same one-byte string), a pointer, and in an array of arrays a row, copied into each row of the range. A number fills no pointers: where the elements are plain pointers, a number is refused as their fill, as it is in an assignment of one ([An address from a number](#25-pointer-types)). On an array of arrays it is the rows' elements that were meant, so `board[..] = 0` on a `*mut [2][3]i32` is `a fill of board's rows takes a row, [3]i32, not a number: to fill each row, write for i in board.len { board[i][..] = 0 }`; on another array of pointers it is `a fill of pointers takes a pointer, not a number: a plain pointer is never 0: use ?*[4]u8 with none, or a real address such as a data cell`, and the cast is the way to write one. An optional pointer takes `0` as its none. Anything else is the elements to copy: a slice or a pointer to an array of the element type, or of a type whose values pass for it with their bytes as they are (a `[]T` copied into a range of `?[]T`s, a `*mut T` into `*T`s, a `u8#4` into `u8`s: still one `memory.copy`; a `u8` into `u32`s widens each, and is refused; each part has to lie where it does in the other, of the same type, so a `(u32#256, u8)` is not copied into `(u8, u32#256)`s, though each passes for the other and both are five bytes), an array literal (`buf[0..2] = [1, 2]`, laid out as the range's elements are), an array that is part of a value in memory (`buf[..] = p.items`), copied from where it lies, or an array held in registers, which is stored element by element. An array of arrays copies its rows' elements: `board[..] = grid` with both `*[2][3]i32` copies six. A value that is neither is refused as the one it was meant as: a value of the element type as written as a fill (`fill value: cannot assign int(0) to Pt: a fill takes a Pt, such as (0, 0)`: a struct's zero is the literal of its zeros, which is one `memory.fill` all the same), anything else as a copy (`cannot copy []u8 into a range of []i32`).
 
 A fill of bytes, or of zeros of any element (a struct of zeros, a wide integer 0, none for an optional slice), is one `memory.fill`; any other fill computes the value once and stores it into each element in a loop, the one `for i in n { p[i] = v }` is, where an element's parts are stored one by one. A copy is one `memory.copy`, or the stores of an array held in registers. Either can write the padding of an element ([11.4](#114-memory-access)).
 
@@ -10609,7 +10735,7 @@ func forget() { names[..] = 0 }
 
 ```errors
 a fill of board's rows takes a row, [3]i32, not a number: to fill each row, write for i in board.len { board[i][..] = 0 }
-a fill of pointers takes a pointer, not a number: for an address, write 0 as *[4]u8
+a fill of pointers takes a pointer, not a number: a plain pointer is never 0: use ?*[4]u8 with none, or a real address such as a data cell
 ```
 
 <!-- spec:end -->
@@ -15672,7 +15798,7 @@ These never trap:
 - Integer `+`, `-`, `*`, `<<`, negation and `abs` wrap around in their type: a `u8` variable of 255 plus 1 is 0, and `abs` of the most negative value is that value. (Of constants alone, this is an error when the program is compiled: [4.1](#constants-do-not-wrap).) A shift count known only then is taken modulo the width ([4.2](#42-bitwise-operators)).
 - Float arithmetic follows IEEE 754: `1.0 / 0.0` is infinity and `0.0 / 0.0` is NaN.
 - A checked index or range that is out of range gives none, which `if let` or `??` resolves ([4.7](#47-bounds-checked-indexing)). A write into an array or a slice needs an index proven in range at compile time, or goes through `&s[i]`, which is checked the same way, so no such write is out of range at run time.
-- A load or a store at any address inside memory. Inside the module nothing tests for address 0: no plain pointer the program makes is 0 (a cast of 0 and many-pointer arithmetic that reaches 0, which nothing refuses yet, are the exceptions, and read what lies at 0), and one from the host is checked where it comes in.
+- A load or a store at any address inside memory. Inside the module nothing tests for address 0: no plain pointer the program makes is 0 (a cast of a number that is 0 when it runs, many-pointer arithmetic that reaches 0 and a global read before it is set are the exceptions, and read what lies at 0), and one from the host is checked where it comes in.
 - An index into a many-pointer, which is checked against nothing: inside memory it reads or writes whatever is there.
 
 <!-- spec:begin compile -->
@@ -16215,7 +16341,7 @@ A few operations are calls of a function that the compiler adds to the module, o
 - `$__mul_hi`, for `mul_hi` ([10.2](#102-integer-builtins));
 - `$__w…`, one for each operation on a wide integer (`u128` to `u512`) that the program uses: arithmetic, shifts and rotations, the comparisons `<`, `<=`, `>` and `>=`, negation, `min`, `max`, `abs`, sign extension, and the store of one into an array literal. `&`, `|`, `^`, `~`, `==` and `!=` are written in place, one `i64` instruction for each limb (`==` joins the limbs' `i64.eq`s with `i32.and`), where each operand is a variable, a field or a constant; with an operand that is a call or another computed value they are a `$__w…` call too;
 
-`encantis test` compiles each `test` block as a function of its own, and imports `__assert_fail` from the module `test`: there a false `assert` calls it with the source position before it traps, so the runner can say where. The position is the offset of the `assert` in its file, passed as a constant: nothing is laid out for it. A program built otherwise has neither.
+`encantis test` compiles each `test` block as a function of its own, and imports `__assert_fail` from the module `test`: there a false `assert` calls it with the source position before it traps, so the runner can say where. The position is the offset of the `assert` in its file, passed as a constant: nothing is laid out for it. There too, each read of a plain pointer in a global that has no value ([3.3](#globals-with-no-value)) is tested for 0 first, and calls it with a negative number, which says which read it is. A program built otherwise has none of this.
 
 ---
 
@@ -16541,7 +16667,7 @@ argument 1 of 'apply' must be the name of a function: k is a comptime function p
 
 `encantis test file.ents` checks the module with its tests, compiles it, starts one instance of it and runs its tests in the order they are written. Given a directory, it does this for every `.ents` file under it, each the entry of a program of its own: a module that two of them import starts afresh for each, and the files run in no set order. Only the tests of the files named are run, not those of the modules they import.
 
-A test passes when its statements run to their end (or to a `return`). It fails when an `assert` in it is false or when anything it calls traps: a false `assert` in a function, an import the test host does not provide (below), a division by zero, an access past the end of memory. Each test is reported on a line of its own, a failing `assert` of the test's own statements with its file, line and source, any other trap with what the engine says of it (`RuntimeError: Division by zero`), and a summary follows. Were the last `assert` of `no rows` above `assert strip(0) == 1`, in a file `area.ents`, `encantis test area.ents` would print:
+A test passes when its statements run to their end (or to a `return`). It fails when an `assert` in it is false or when anything it calls traps: a false `assert` in a function, an import the test host does not provide (below), a division by zero, an access past the end of memory, a read of a global that is not set (below). Each test is reported on a line of its own, a failing `assert` of the test's own statements with its file, line and source, such a read with these and the global's name, any other trap with what the engine says of it (`RuntimeError: Division by zero`), and a summary follows. Were the last `assert` of `no rows` above `assert strip(0) == 1`, in a file `area.ents`, `encantis test area.ents` would print:
 
 ```text
   pass: a square
@@ -16554,6 +16680,16 @@ A test passes when its statements run to their end (or to a `return`). It fails 
 ```
 
 The exit status is 1 when a test fails and 0 otherwise. A file that does not check prints its errors and counts as one failure. A module that does not start (its start function traps, or its data does not fit its memory) fails each of its tests with `the module did not start: ...`. `--json` adds a last line with the counts and, for each test, its file, its name, whether it passed and the error it failed with. A file with no tests is still checked: if it has errors they are printed and it counts as one failure, as any file that does not check; if not, it is skipped. When no file has any tests the command says `No tests found`.
+
+**Globals that are not set.** A read of a plain pointer in a global that has no value ([3.3](#globals-with-no-value)) traps while it is not set, and the report names the global, or the part of it that was read, and the place of the read:
+
+```text
+  pass: a generator that is made
+  FAIL: a draw before any generator
+         rng.ents:8: 'gen' is read before it is set: gen.state = gen.state * 1103515245 + 12345
+```
+
+Such a global is unset again as each test starts, though the rest of what a test leaves is there for the next ([12.3](#123-groups)). So a test that needs `init()` and doesn't call it fails, also after one that does: no test hides the missing call of another. Each test's function does this itself, first of all, so it is the same where another host calls the tests.
 
 ### 12.6 The Test Host
 

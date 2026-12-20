@@ -840,7 +840,7 @@ describe('removed forms', () => {
     ['match', 'func f(a: u32) -> u32 => match a { 1 => 2, _ => 3 }', 'match was removed: write if, elif and else, and take an enum apart with if let and elif let'],
     ['a match statement', 'func f(a: u32) {\n  match a {\n    _ => {}\n  }\n}', 'match was removed'],
     ['let a, b', 'func f() {\n  let a, b = (1, 2)\n}', 'a let takes several names in parentheses: let (a, b) = v'],
-    ['a global without a value', 'global g: u32\nfunc f() {}', 'a global takes a value: global x: T = v'],
+    ['a global without a type or a value', 'global g\n)', 'a global needs a type or a value'],
   ]
   for (const [name, source, message] of cases) {
     test(name, () => {
@@ -849,9 +849,9 @@ describe('removed forms', () => {
   }
 
   test('a type that does not parse is no missing value', () => {
-    expect(said('func f() {\n  let x: )\n}')).not.toContain('takes a value')
-    expect(said('global g:')).not.toContain('takes a value')
-    expect(said('global (a, b')).not.toContain('takes a value')
+    for (const source of ['func f() {\n  let x: )\n}', 'global g:', 'global (a, b', 'func f() {\n  let x: u32\n  )\n}', 'global g: *u8\n)']) {
+      expect([source, said(source)]).toEqual([source, expect.not.stringContaining('needs a type or a value')])
+    }
   })
 
   test('a ( after a block comment that holds a line break starts a statement', () => {

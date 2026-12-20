@@ -2886,14 +2886,14 @@ func f(a: *Vec(u32), b: *Vec(Meters)) -> u32 {
   test('is written wherever a type is: parameter, result, field, cast, sizeof, let, another generic type, type argument', async () => {
     const source = `${VEC}${PAIR}func Table(comptime K: type, comptime V: type) -> type => (keys: Vec(K), rows: [*]mut Pair(K, Vec(V)), n: u32)
 type Named = (name: Vec(u8), id: u32)
-global shelf: Vec(u16) = (0 as [*]mut u16, 0, 0)
+global shelf: Vec(u16) = (8 as [*]mut u16, 0, 0)
 func id(comptime T: type, x: T) -> T => x
 func keys(comptime K: type, comptime V: type, t: *Table(K, V)) -> Vec(K) => t.keys
 export func f(t: *Table(u8, f64), n: Named, a: u32) -> u32 {
   let k: Vec(u8) = keys(t)
   let p = a as *mut Vec(Pair(u8, u8))
   let v = id(Vec(u8), n.name)
-  let w = id(*Vec(u16), 0 as *Vec(u16))
+  let w = id(*Vec(u16), 8 as *Vec(u16))
   return k.len + v.cap + shelf.len + sizeof(Table(u8, Vec(u64))) + sizeof(?*Vec(u8)) + (p as u32) + (w as u32)
 }`
     expect(instancesOf(source)).toEqual(["id<*<ptr:'*'mut.u16|len:u32|cap:u32>>", "id<<ptr:'*'mut.u8|len:u32|cap:u32>>", 'keys<u8|f64>'])
@@ -2904,7 +2904,7 @@ export func f(t: *Table(u8, f64), n: Named, a: u32) -> u32 {
   // declared with the struct written out does: read off the syntax, the
   // applied type was no parameter and no result at all.
   test('in the signature of a host import it is the struct written out', async () => {
-    const use = (vec: string) => `export func go() -> u32 => draw((1, 2), 3) + make(4).second + far(0 as *mut ${vec})`
+    const use = (vec: string) => `export func go() -> u32 => draw((1, 2), 3) + make(4).second + far(8 as *mut ${vec})`
     const applied = `import "env" "draw" func draw(p: Pair(u8, u32), n: u32) -> u32
 import "env" "make" func make(n: u32) -> Pair(u8, u32)
 import "env" "far" func far(v: *mut Vec(u8)) -> (u32)
@@ -3133,7 +3133,7 @@ export func last(g: *G0(u8)) -> u8 => g.t`
     const source = `${VEC}func a(v: *Vec(Vec)) -> u32 => v.len
 func b(v: *Vex(u8), w: []Vec(u8, u8)) -> u32 => v.ptr[0] + w[0].len + w.len
 func c() -> u32 {
-  let v: Vec = (0 as [*]mut u8, 1, 2)
+  let v: Vec = (8 as [*]mut u8, 1, 2)
   return v.len
 }`
     expect(errorsOf(source)).toEqual([
@@ -3152,7 +3152,7 @@ func f(v: *V) -> u32 => v.len
 func g(v: V, vs: []V) -> u32 => v.len + vs[0].cap
 func h(l: *L) -> u32 => l.head
 func k() -> u32 {
-  let v: V = (0 as [*]mut u32, 1, 2)
+  let v: V = (8 as [*]mut u32, 1, 2)
   return v.len
 }`
     expect(errorsOf(source)).toEqual([
@@ -3212,7 +3212,7 @@ export func f(p: u32, c: u32) -> u32 {
 func Two(comptime T: type) -> type => (q: T, r: T)
 func make(comptime T: int, x: T) -> Two(T) => Two(T)(x, x + 1)
 func named(comptime T: int, x: T) -> Two(T) => Two(T)(r: x, q: x + 1)
-func empty(comptime T: type) -> Vec(T) => Vec(T)(ptr: 0 as [*]mut T, cap: 4, len: 0)
+func empty(comptime T: type) -> Vec(T) => Vec(T)(ptr: 8 as [*]mut T, cap: 4, len: 0)
 func three(comptime T: type, x: T) -> (T, T, T) => (T, T, T)(x, x, x)
 export func a() -> i32 => make(10:i32).r * 100 + make(20:i32).q
 export func b() -> i32 => named(10:i32).q
@@ -3265,7 +3265,7 @@ export func a() -> i32 => make(Pt, 10).r`)).toEqual(['T is not a struct or tuple
     const use = `data table = [PP(1, 2), QQ(second: 4, first: 3)]
 global origin: PP = PP(0, 0)
 func take(p: PP) -> u32 => p.second
-export func go() -> u32 => take(PP(1, 5)) + take(QQ(second: 7, first: 2)) + IntVec(0 as [*]mut u32, 3, 4).cap + (table as [*]PP)[1].second + origin.second`
+export func go() -> u32 => take(PP(1, 5)) + take(QQ(second: 7, first: 2)) + IntVec(8 as [*]mut u32, 3, 4).cap + (table as [*]PP)[1].second + origin.second`
     const generic = `${PAIR}${VEC}type PP = Pair(u8, u32)
 type QQ = PP
 type IntVec = Vec(u32)
@@ -3840,7 +3840,7 @@ func at(comptime T: type, s: *[2]T) -> T {
 func addr(comptime T: type, p: [*]T, i: u32) -> *T => &p[i]
 data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
 data cells = mut [[7:i32, 8, 9], [10, 11, 12]]
-data vec: *mut Vec([3]i32) = mut (0 as [*]mut [3]i32, 2, 2)
+data vec: *mut Vec([3]i32) = mut (8 as [*]mut [3]i32, 2, 2)
 export func a() -> i32 {
   vec.ptr = cells as [*]mut [3]i32
   return get(vec, 1)[1] * 100 + pass(vec)[0]
@@ -5043,7 +5043,7 @@ export func f(v: ?*Vec(u8)) -> u32 => bad(v, 0.5)`)).toEqual(['an integer never 
 
   test('a Vec(T) stored through its pointer is computed whole, and goes where the target pointed', async () => {
     const generic = `${VEC_AT}func later(comptime T: type, v: *mut Vec(T), c: bool) -> u32 {
-  v.* = Vec(T)(0 as [*]mut T, 1, if c {
+  v.* = Vec(T)(16 as [*]mut T, 1, if c {
     v.len = 8
     v.ptr = 64 as [*]mut T
     2
@@ -5051,7 +5051,7 @@ export func f(v: ?*Vec(u8)) -> u32 => bad(v, 0.5)`)).toEqual(['an integer never 
   return (v.ptr as u32) * 100 + v.len * 10 + v.cap
 }
 func grown(comptime T: type, v: *mut Vec(T), comptime grow: (*mut Vec(T)) -> u32) -> u32 {
-  v.* = Vec(T)(0 as [*]mut T, 1, grow(v))
+  v.* = Vec(T)(16 as [*]mut T, 1, grow(v))
   return (v.ptr as u32) * 100 + v.len * 10 + v.cap
 }
 func double(v: *mut Vec(u16)) -> u32 {
@@ -5063,14 +5063,14 @@ func moved(comptime T: type, p: *mut Vec(T), q: *mut Vec(T), c: bool) -> u32 {
   let cur = p
   cur.* = if c {
     cur = q
-    Vec(T)(0 as [*]mut T, 1, 2)
-  } else { Vec(T)(0 as [*]mut T, 3, 4) }
+    Vec(T)(16 as [*]mut T, 1, 2)
+  } else { Vec(T)(16 as [*]mut T, 3, 4) }
   return p.len * 1000 + p.cap * 100 + q.len * 10 + q.cap
 }
 export func f(c: bool) -> u32 => later(make(u16, 0, 0), c) * 1000000 + grown(make(u16, 64, 0), double) * 10000 + moved(make(u16, 128, 0), make(u16, 192, 0), c)
 `
     const byHand = `${VEC_AT_BY_HAND}func later(v: *mut Vec, c: bool) -> u32 {
-  v.* = Vec(0 as [*]mut u16, 1, if c {
+  v.* = Vec(16 as [*]mut u16, 1, if c {
     v.len = 8
     v.ptr = 64 as [*]mut u16
     2
@@ -5078,7 +5078,7 @@ export func f(c: bool) -> u32 => later(make(u16, 0, 0), c) * 1000000 + grown(mak
   return (v.ptr as u32) * 100 + v.len * 10 + v.cap
 }
 func grown(v: *mut Vec) -> u32 {
-  v.* = Vec(0 as [*]mut u16, 1, double(v))
+  v.* = Vec(16 as [*]mut u16, 1, double(v))
   return (v.ptr as u32) * 100 + v.len * 10 + v.cap
 }
 func double(v: *mut Vec) -> u32 {
@@ -5090,8 +5090,8 @@ func moved(p: *mut Vec, q: *mut Vec, c: bool) -> u32 {
   let cur = p
   cur.* = if c {
     cur = q
-    Vec(0 as [*]mut u16, 1, 2)
-  } else { Vec(0 as [*]mut u16, 3, 4) }
+    Vec(16 as [*]mut u16, 1, 2)
+  } else { Vec(16 as [*]mut u16, 3, 4) }
   return p.len * 1000 + p.cap * 100 + q.len * 10 + q.cap
 }
 export func f(c: bool) -> u32 => later(make(0, 0), c) * 1000000 + grown(make(64, 0)) * 10000 + moved(make(128, 0), make(192, 0), c)

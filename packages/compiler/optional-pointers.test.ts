@@ -166,7 +166,8 @@ describe('a ?[]T', () => {
       memory 1
       export func none_words() -> ?[]u8 => none
       export func is_none(s: ?[]u8) -> bool => s == none
-      export func named() -> (s: ?[]u8, t: []u8) => (none, (0 as [*]u8, 0))
+      export func named() -> (s: ?[]u8, t: []u8) => (none, (null as [*]u8, 0))
+      global null: u32 = 0
       export func same(a: ?[]u8, b: ?[]u8) -> bool => a == b
     `)
     expect(x.none_words()).toEqual([0, 0])
@@ -625,7 +626,7 @@ describe('the pointer model, found in review', () => {
       type S = (s: []mut u8, n: u32)
       type Q = (p: *mut u8, n: u32)
       data b: *[2]S = [(s: mut ["ab", "cd"], n: 0); 2]
-      data q: *[1000]Q = [(p: 0 as *mut u8, n: 0); 1000]
+      data q: *[1000]Q = [(p: 8 as *mut u8, n: 0); 1000]
       export func f() -> u32 => b[0].s.len * 10 + b[1].s.len + q[999].n
     `)
     expect(u.f()).toBe(44)

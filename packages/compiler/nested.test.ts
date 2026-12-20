@@ -3246,7 +3246,7 @@ export func agree(n: u32) -> u32 => gapply(modf, 2) + gapply(bf, 3)
     const typed = `func gapply(comptime T: type, x: T) -> u32 {
   func gh(a: [*]T, // first
           b: [*]T /* second */) -> T => 1 as T
-  return gh(0 as [*]T, 0 as [*]T) as u32
+  return gh(8 as [*]T, 8 as [*]T) as u32
 }
 export func two() -> u32 => gapply(u32, 2) + gapply(u64, 3)
 `
@@ -3351,7 +3351,7 @@ export func m() -> u32 {
   let v: T = x
   func gh(a: [4:u32]T, b: ?  *T, c: *  T) -> T => v
   let arr: [4]T = [x, x, x, x]
-  return gh(arr, 0 as ?*T, 0 as *T) as u32
+  return gh(arr, none, 8 as *T) as u32
 }
 export func two() -> u32 => gapply(u32, 2) + gapply(u64, 3)
 `

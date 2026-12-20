@@ -374,7 +374,7 @@ data screen @ 0x10000 = mut [0:u8; 4096]  // placed at that address
 ### Globals
 
 ```ebnf
-GlobalDecl      = "global" PatternWithType "=" Expr
+GlobalDecl      = "global" PatternWithType ("=" Expr)?
 PatternWithType = Pattern TypeAnnotation?
 ```
 
@@ -383,9 +383,10 @@ global counter: i32 = 0
 global limit: u32 = 100
 global origin = 0:u32               // the type from the value
 global name: []u8 = "default"
+global gen: *mut Rng                // set before it is read
 ```
 
-Every global takes a value: `global counter: i32` is an error that says to write one. A global holds one variable. The grammar takes a pattern, `global (a, b) = (1, 2)`, which the compiler refuses (`global destructuring is not supported yet`).
+Without a value a global needs a type that holds a plain pointer: `global counter: i32` is an error that says to write `= 0`. A global holds one variable. The grammar takes a pattern, `global (a, b) = (1, 2)`, which the compiler refuses (`global destructuring is not supported yet`).
 
 ### Memory
 

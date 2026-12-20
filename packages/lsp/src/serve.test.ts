@@ -1074,7 +1074,7 @@ export func m() -> u32 => apply(one)
   test('the signatures hover lists for instances are code', () => {
     const pointers = `func gapply(comptime T: type, x: T) -> u32 {
   func gh(a: [*]T, b: [*]T) -> u32 => 1
-  return gh(0 as [*]T, 0 as [*]T)
+  return gh(8 as [*]T, 8 as [*]T)
 }
 export func agree2() -> u32 => gapply(u32, 2) + gapply(u64, 3)
 `

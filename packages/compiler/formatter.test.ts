@@ -54,7 +54,7 @@ func Pair(comptime A: type, comptime B: type) -> type => (first: A, second: B)
 export func Slot(comptime K: type) -> type => (used: bool, key: K)
 
 type Bytes = Vec(u8)
-global shelf: Vec(u16) = (0 as [*]mut u16, 0, 0)
+global shelf: Vec(u16)
 
 func last(comptime T: type, v: *Vec(T)) -> T => v.ptr[v.len - 1]
 func swapped(comptime A: type, comptime B: type, p: Pair(A, B)) -> Pair(B, A) => Pair(B, A)(p.second, p.first)
@@ -71,7 +71,7 @@ func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
 func ascending(a: i32, b: i32) -> bool => a < b
 
 export func f(v: *mut Vec(u32), p: Pair(u8, Vec(u8)), xs: []mut i32) -> u32 {
-  let w: Vec(u8) = Vec(u8)(0 as [*]mut u8, 0, 0)
+  let w: Vec(u8) = Vec(u8)(8 as [*]mut u8, 0, 0)
   let q = Pair(u8, u16)(first: 1, second: 2)
   let r = swapped(Pair(u8, u16)(1, 2))
   sort(xs, ascending)

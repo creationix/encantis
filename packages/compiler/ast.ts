@@ -191,12 +191,12 @@ export interface DataDecl extends BaseNode {
   value: Expr
 }
 
-// global name: type = expr
+// global name: type = expr, or global name: type, which is set before it is read
 export interface GlobalDecl extends BaseNode {
   kind: 'GlobalDecl'
   pattern: Pattern
   type: Type | null
-  value: Expr
+  value: Expr | null
 }
 
 // memory, or memory min

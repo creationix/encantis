@@ -353,12 +353,12 @@ function excerpt(source: string, at: number): string {
   return out.join('\n')
 }
 
-// The sentence for a let or a global that ends where its value would start:
-// a global still requires an initializer. Null for any other syntax error.
+// The sentence for a let or a global that ends after its name, with no type
+// and no value. Null for any other syntax error.
 function missingValue(source: string, pos: number): { sentence: string; at: number } | null {
   const before = source.slice(0, pos).trimEnd()
   const line = before.slice(before.lastIndexOf('\n') + 1)
-  const declared = /^\s*(let|global)\s+[^=]*$/.exec(line)
+  const declared = /^\s*(?:export\s+)?(let|global)\s+[^=:]*$/.exec(line)
   if (!declared) return null
   // The declaration ends with its line: the parser stopped on a later one,
   // or at the end of the line. Stopped inside it, it could not read the
@@ -366,7 +366,7 @@ function missingValue(source: string, pos: number): { sentence: string; at: numb
   const rest = source.slice(pos).split('\n')[0]
   const sameLine = !source.slice(before.length, pos).includes('\n')
   if (sameLine && rest.trim() !== '') return null
-  const sentence = declared[1] === 'let' ? 'a declaration needs a type or a value' : 'a global takes a value: global x: T = v'
+  const sentence = `a ${declared[1] === 'let' ? 'declaration' : 'global'} needs a type or a value`
   return { sentence, at: before.length }
 }
 

@@ -779,12 +779,11 @@ export const semanticsActions: Record<string, SemanticAction> = {
 
   GlobalDecl(_global, patternWithType, assign) {
     const pwt = patternWithType.toAST() as PatternWithType
-    const value = assign.toAST() as AST.Expr
     return {
       kind: 'GlobalDecl',
       pattern: pwt.pattern,
       type: pwt.type,
-      value,
+      value: first<AST.Expr>(assign),
       span: span(this),
     } as AST.GlobalDecl
   },

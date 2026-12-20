@@ -138,7 +138,7 @@ Encantis {
   // Globals
   // ============================================================================
 
-  GlobalDecl = global PatternWithType Assign
+  GlobalDecl = global PatternWithType Assign?
 
   // ============================================================================
   // Memory

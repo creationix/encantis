@@ -958,7 +958,7 @@ describe('globals', () => {
   test('a tuple or struct of constants is a constant too', () => {
     const size = 'type Size = (w: i32, h: i32)\n'
     const message = 'global initializer must be a compile-time constant'
-    expect(errs(`${size}global size: Size = Size(3, 4)\nglobal span: (i32, i32) = (1 + 2, 4)\nglobal view: []u8 = (0 as [*]u8, 0)`)).toEqual([])
+    expect(errs(`${size}global size: Size = Size(3, 4)\nglobal span: (i32, i32) = (1 + 2, 4)\nglobal view: []u8 = (8 as [*]u8, 0)`)).toEqual([])
     expect(errs(`${size}func one() -> i32 => 1\nglobal size: Size = Size(one(), 4)`)).toEqual([message])
     expect(errs(`global a: i32 = 1\nglobal pair: (i32, i32) = (a, 2)`)).toEqual([message])
   })
@@ -1781,8 +1781,8 @@ describe('a slice from a pointer and a length', () => {
     const result = checkModule(`
       type Spot = (c: i32, di: i32)
       type Lane = (cells: []i32, at: Spot)
-      global lanes: []Lane = (0 as [*]Lane, 0)
-      global rows: [][]i32 = (0 as [*][]i32, 0)
+      global lanes: []Lane = (8 as [*]Lane, 0)
+      global rows: [][]i32 = (8 as [*][]i32, 0)
       func f(p: [*]u8, q: [*][]i32, n: u32) -> u32 {
         let s: []u8 = (p, n)
         let all: [][]i32 = (q, n)
@@ -1796,7 +1796,7 @@ describe('a slice from a pointer and a length', () => {
   test('its parts are a pointer to the elements and a length an i32 holds', () => {
     const errs = (body: string) =>
       checkModule(`func f(p: [*]i32, m: [*]mut i32, n: u32, w: u64, b: u8, i: i32) {\n${body}\n}`).errors.map(e => e.message)
-    expect(errs('let s: []i32 = (p, n)\nlet t: []i32 = (m, b)\nlet u: []mut i32 = (m, i)\nlet z: []i32 = (0 as [*]i32, 0)')).toEqual([])
+    expect(errs('let s: []i32 = (p, n)\nlet t: []i32 = (m, b)\nlet u: []mut i32 = (m, i)\nlet z: []i32 = (8 as [*]i32, 0)')).toEqual([])
     // Only as makes an address of a number.
     expect(errs('let z: []i32 = (64, 2)')).toEqual(["slice pointer: cannot assign int(64) to [*]i32: an address needs an explicit cast (64 as [*]i32)"])
     expect(errs('let s: []mut i32 = (p, n)')).toEqual(['slice pointer: cannot assign [*]i32 to [*]mut i32'])
@@ -1831,7 +1831,7 @@ describe('a slice from a pointer and a length', () => {
 
   test('an element of an array of slices is checked as a slice too', () => {
     const errs = (source: string) => checkModule(source).errors.map(e => e.message)
-    expect(errs('data lists: [][]i32 = [(64 as [*]i32, 3), [1, 2], ((0 as [*]i32, 0))]')).toEqual([])
+    expect(errs('data lists: [][]i32 = [(64 as [*]i32, 3), [1, 2], ((8 as [*]i32, 0))]')).toEqual([])
     expect(errs('data lists: [][]i32 = [(1.5, 2.5)]')).toEqual([
       'slice pointer: cannot assign float(1.5) to [*]i32',
       'slice length: cannot assign float(2.5) to u32',
@@ -3386,7 +3386,7 @@ describe('types too large to write out', () => {
     expect(errs(`${doubling(15)}func f(p: *D15) -> u32 {\n  let q = p as *(${many})\n  return 1\n}`)).toEqual([large(`*(${many})`)])
     // As a type argument, and inside a generic, once for each instance it is in
     expect(errs(`${doubling(15)}func id(comptime T: type, p: *T) -> u32 => 1\nfunc f(p: *D15) -> u32 => id((D15, D15), p)`)).toEqual([large('(D15, D15)')])
-    expect(errs(`${doubling(15)}func g(comptime T: type, x: *T) -> u32 {\n  let q = 0 as *(a: T, b: T)\n  return 1\n}\nfunc f(d: *D15) -> u32 => g(D15, d)`)).toEqual([`${large('*(a: D15, b: D15)')}, in g(T = D15)`])
+    expect(errs(`${doubling(15)}func g(comptime T: type, x: *T) -> u32 {\n  let q = 8 as *(a: T, b: T)\n  return 1\n}\nfunc f(d: *D15) -> u32 => g(D15, d)`)).toEqual([`${large('*(a: D15, b: D15)')}, in g(T = D15)`])
   })
 
   // [2][2]...[2]u8, thirty deep: 61 parts written once, 2^30 values held by value
@@ -3557,7 +3557,7 @@ describe('the size of a function', () => {
   })
 
   test('a test is a function, and so is an instance', () => {
-    expect(errs('test "big" {\n  let p = 0 as *mut [60000]u8\n  p[..] = [0; 60000]\n}')).toEqual([over('u8, written out 60000 times, is 60000', 'test "big"')])
+    expect(errs('test "big" {\n  let p = 8 as *mut [60000]u8\n  p[..] = [0; 60000]\n}')).toEqual([over('u8, written out 60000 times, is 60000', 'test "big"')])
     const copy = 'func copy(comptime T: type, p: *mut T, q: *T) { let v = q.*  p.* = v }\n'
     expect(errs(`${copy}func f(p: *mut [600]u8, q: *[600]u8) { copy(p, q) }`)).toEqual([])
     expect(errs(`${copy}func f(p: *mut [60000]u8, q: *[60000]u8) { copy(p, q) }`)).toEqual([`${over('v: [60000]u8 is 60000', "function 'copy'")}, in copy(T = [60000]u8)`])
@@ -4965,16 +4965,16 @@ describe('an address from a number', () => {
   const errs = (source: string) => typecheck(parse(source).module!, { source }).errors.map(e => e.message)
 
   test('a literal zero needs an optional pointer or a real address', () => {
-    expect(errs('type Rng = (seed: u32)\nglobal w: [*]mut i32 = 0\nglobal gen: *mut Rng = 0')).toEqual([
-      'cannot assign int(0) to [*]mut i32: a plain pointer is never 0: use ?[*]mut i32 with none, or a real address such as a data cell',
-      'cannot assign int(0) to *mut Rng: a plain pointer is never 0: use ?*mut Rng with none, or a real address such as a data cell',
+    expect(errs('func f() {\n  let w: [*]mut i32 = 0\n  let gen: *u8 = 0\n}')).toEqual([
+      'cannot assign int(0) to [*]mut i32: a plain pointer is never 0: use ?[*]mut i32 with none, or a real address such as a data cell (an empty slice is &[])',
+      'cannot assign int(0) to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell',
     ])
   })
 
   test('a constant zero never suggests casting it to a plain pointer', () => {
     const hint = 'a plain pointer is never 0: use ?*mut u8 with none, or a real address such as a data cell'
-    expect(errs('global w: *mut u8 = 1 - 1')).toEqual([`cannot assign int(0) to *mut u8: ${hint}`])
-    expect(errs('global w: *mut u8 = 1:u32 - 1')).toEqual([`cannot assign u32 to *mut u8: ${hint}`])
+    expect(errs('func f() { let w: *mut u8 = 1 - 1 }')).toEqual([`cannot assign int(0) to *mut u8: ${hint}`])
+    expect(errs('func f() { let w: *mut u8 = 1:u32 - 1 }')).toEqual([`cannot assign u32 to *mut u8: ${hint}`])
   })
 
   test('is made with as, which a message writes around the whole constant', () => {

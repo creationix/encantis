@@ -1410,7 +1410,8 @@ export func m() -> u32 => if let s = maybe() { s.len } else { 9 }`), { multi_val
     const e = await run(`memory 1
 export func or_x(s: []u8, n: u32) -> u32 => (s[..n] ?? "x").len
 export func found(s: []u8, n: u32) -> u32 => if let r = s[..n] { r.len + 1 } else { 0 }
-func empty() -> []u8 => (0 as [*]u8, 0)
+global null: u32 = 0
+func empty() -> []u8 => (null as [*]u8, 0)
 export func default_or_x(n: u32) -> u32 => (empty()[..n] ?? "x").len
 export func default_found(n: u32) -> u32 => if let r = empty()[..n] { r.len + 1 } else { 0 }`)
     expect([e.or_x(0, 0, 0), e.found(0, 0, 0), e.default_or_x(0), e.default_found(0)]).toEqual([0, 1, 0, 1])
@@ -1461,7 +1462,8 @@ export func f(o: Outer) -> u32 => if let X(i) = o { if let A(xs) = i { xs.len } 
   test('is checked only where the host calls: a call from inside checks nothing', async () => {
     const e = await run(`memory 1
 export func count(xs: []u64) -> u32 => xs.len
-export func inside() -> u32 => count((0 as [*]u64, 0x10000000))`)
+export func inside() -> u32 => count((null as [*]u64, 0x10000000))
+global null: u32 = 0`)
     expect(() => e.count(0, 0x10000000)).toThrow()
     expect(e.inside()).toBe(0x10000000)
   })
@@ -3016,18 +3018,18 @@ describe('globals of several wasm values', () => {
   const GLOBALS = `
     type Spot = (c: i32, di: i32, room: i32)
     type Lane = (cells: []i32, free: i32)
-    global order: []i32 = (0 as [*]i32, 0)
+    global order: []i32 = (8 as [*]i32, 0)
     global here: Spot = Spot(1, 2, 3)
-    global lane: Lane = Lane((0 as [*]i32, 0), 0)
+    global lane: Lane = Lane((8 as [*]i32, 0), 0)
     global wide: u128 = 5
     global count: u32 = 7
   `
 
   test('each value is its own wasm global, with its part of the initializer', () => {
     const wat = modWat(GLOBALS)
-    expect(wat).toContain('(global $order_ptr (mut i32) (i32.const 0))\n  (global $order_len (mut i32) (i32.const 0))')
+    expect(wat).toContain('(global $order_ptr (mut i32) (i32.const 8))\n  (global $order_len (mut i32) (i32.const 0))')
     expect(wat).toContain('(global $here_c (mut i32) (i32.const 1))\n  (global $here_di (mut i32) (i32.const 2))\n  (global $here_room (mut i32) (i32.const 3))')
-    expect(wat).toContain('(global $lane_cells_ptr (mut i32) (i32.const 0))\n  (global $lane_cells_len (mut i32) (i32.const 0))\n  (global $lane_free (mut i32) (i32.const 0))')
+    expect(wat).toContain('(global $lane_cells_ptr (mut i32) (i32.const 8))\n  (global $lane_cells_len (mut i32) (i32.const 0))\n  (global $lane_free (mut i32) (i32.const 0))')
     expect(wat).toContain('(global $wide_0 (mut i64) (i64.const 5))\n  (global $wide_1 (mut i64) (i64.const 0))')
     // A global of one value is declared as before.
     expect(wat).toContain('(global $count (mut i32) (i32.const 7))')
@@ -3117,7 +3119,7 @@ describe('globals of several wasm values', () => {
     const wat = modWat(`
       import "env" "limit" global limit: (lo: i32, hi: i32)
       import "env" "base" global base: u32
-      export global seen: []i32 = (0 as [*]i32, 0)
+      export global seen: []i32 = &[]
       export "n" global count: u32 = 0
       func f() -> i32 => limit.hi
     `)
@@ -3313,7 +3315,7 @@ describe('indexes not known to be in range', () => {
     const code = `
       data names: [][]u8 = ["Alice", "Bob", "Charlie"]
       data numbers: *[2]i32 = [7, 8]
-      data cells: *mut [2]*i32 = mut [0 as *i32, 0 as *i32]
+      data cells: *mut [2]*i32 = mut [numbers as *i32, numbers as *i32]
       export func setup() {
         cells[0] = numbers.ptr as *i32
         cells[1] = (numbers.ptr + 1) as *i32
@@ -3333,7 +3335,7 @@ describe('indexes not known to be in range', () => {
   test('an index whose range may pass N is checked at run time', async () => {
     const { cell, byte } = await run(`
       data numbers: *[2]i32 = [7, 8]
-      data cells: *mut [2]*i32 = mut [0 as *i32, 0 as *i32]
+      data cells: *mut [2]*i32 = mut [numbers as *i32, numbers as *i32]
       data bytes: *[2]u8 = [5, 6]
       export func cell(j: u32#3) -> i32 {
         cells[0] = numbers.ptr as *i32
@@ -3563,7 +3565,7 @@ describe('structs in data arrays', () => {
     const { field, local, slices, mixed } = await run(`
       type Row = (s: []i32, tag: u8)
       type Outer = (row: Row, name: ?[]u8)
-      data rows: *[2]Row = [((64 as [*]i32, 3), 7), Row((0 as [*]i32, 4), 8)]
+      data rows: *[2]Row = [((64 as [*]i32, 3), 7), Row((0x10000 as [*]i32, 4), 8)]
       data outer: *Outer = (((128 as [*]i32, 5), 6), ("abc", 2))
       data lists: [][]i32 = [(64 as [*]i32, 3), [1, 2], ((128 as [*]i32, 4))]
       export func field() -> u32 {
@@ -3572,7 +3574,7 @@ describe('structs in data arrays', () => {
         return both + outer.row.s.len * 10 + name.len
       }
       export func local() -> u32 {
-        let two: []Row = &[((64 as [*]i32, 3), 7), Row((0 as [*]i32, 4), 8)]
+        let two: []Row = &[((64 as [*]i32, 3), 7), Row((0x10000 as [*]i32, 4), 8)]
         return two.ptr[0].s.len * 1000 + (two.ptr[0].tag as u32) * 100 + two.ptr[1].s.len * 10 + (two.ptr[1].tag as u32)
       }
       export func slices() -> u32 => (lists.ptr[0].ptr as u32) * 1000 + lists.ptr[0].len * 100 + lists.ptr[1].len * 10 + lists.ptr[2].len
@@ -3758,8 +3760,8 @@ describe('a slice from a pointer and a length', () => {
       data space = mut [0:u8; 64]
       type Lane = (cells: []i32, free: i32)
       type Option = (d: i32, lane: Lane)
-      global opts: []Option = (0 as [*]Option, 0)
-      global rows: [][]i32 = (0 as [*][]i32, 0)
+      global opts: []Option = &[]
+      global rows: [][]i32 = &[]
       export func f() -> u32 {
         let lists = space as [*]mut []i32
         lists[1] = ((space as [*]i32), 5:u32)
@@ -5442,7 +5444,7 @@ describe('the address of an element, where a pointer is expected', () => {
       export func store(n: u32, v: u32) -> u32 {
         let cell = link(n as *mut Node)
         cell.* = v as *Node
-        return ((n as *Node).next ?? (0 as *Node)) as u32
+        return ((n as *Node).next ?? (8 as *Node)) as u32
       }
     `)
     expect(x.next_at(64)).toBe(68)

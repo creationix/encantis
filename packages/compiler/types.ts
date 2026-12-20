@@ -387,6 +387,36 @@ export function isOptional(type: ResolvedType): boolean {
   return (u.kind === 'pointer' || u.kind === 'slice') && !!u.optional
 }
 
+// Whether a value of the type holds a plain pointer (*T, *[N]T, *[!]T, [*]T):
+// by itself, or as a part of a struct, tuple or fixed array. A global of such a
+// type may be declared without a value (reference, Globals): no number says
+// "not set yet" for it, as `none` or `&[]` does for an optional or a slice.
+export function holdsPlainPointer(type: ResolvedType): boolean {
+  const t = unwrap(type)
+  if (t.kind === 'pointer') return !t.optional
+  if (t.kind === 'tuple') return t.fields.some((f) => holdsPlainPointer(f.type))
+  return t.kind === 'array' && isValueArray(t) && t.sizes[0] > 0 && holdsPlainPointer(t.element)
+}
+
+// What is written for a value of the type that stands for nothing yet: 0,
+// `none`, `&[]`, or the first variant of an enum that holds nothing. Null
+// where there is none (a function, a plain pointer).
+export function emptyText(type: ResolvedType): string | null {
+  const t = unwrap(type)
+  if (isBool(t)) return 'false'
+  if (t.kind === 'primitive') return isFloat(t) ? '0.0' : '0'
+  if (isOptional(t)) return 'none'
+  if (t.kind === 'slice') return '&[]'
+  if (t.kind === 'enum') return t.variants.find((v) => v.fields === null)?.name ?? null
+  if (t.kind === 'array' && isValueArray(t)) {
+    const each = emptyText(t.element)
+    return each && `[${each}; ${t.sizes[0]}]`
+  }
+  if (t.kind !== 'tuple' || t.fields.length === 0) return null
+  const parts = t.fields.map((f) => emptyText(f.type))
+  return parts.includes(null) ? null : `(${parts.join(', ')})`
+}
+
 export function unwrapOptional(written: ResolvedType): ResolvedType {
   const brand = isOptional(written) ? brandOf(written) : undefined
   if (brand) {

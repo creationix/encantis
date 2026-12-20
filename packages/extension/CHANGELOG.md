@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A global that holds a plain pointer may be declared without a value**, `global gen: *mut Rng`, to be set by an init call before anything reads it. It compiles to the bytes of `= 0 as *mut Rng`. `encantis test` traps where one is read before it is set, and names it and the line; each test starts with them unset. Other builds check nothing. Every other type still takes a value, which the error writes: `0`, `none`, `&[]` (#579).
+- **Breaking:** a constant 0 cast to a plain pointer is an error, `0 as *T`, also through a `def`, constant arithmetic or a comptime number. For a global that is set before it is read, leave the value out: `global gen: *mut Rng = 0 as *mut Rng` is now `global gen: *mut Rng`. Where there may be no pointer, write `?*T` and `none`. An empty slice, `(0 as [*]T, 0)`, is `&[]` (#579).
 - `encantis references`, `encantis rename` and `encantis lsp` leave out the files git ignores, such as a build's output: in a git repository they ask git for its files. Elsewhere they look in the folders, as before (#742).
 - `encantis definition` on a struct's field goes to where its struct declares it, also in another file, as Go to Definition does.
 - Completion offers a generic function of a slice, `func sum(comptime T: int, xs: []T)`, as a method of a slice whose elements are of its class, and the functions that take a slice on a pointer to an array too.

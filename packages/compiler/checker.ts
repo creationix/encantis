@@ -92,6 +92,8 @@ import {
   isValueArray,
   framedArray,
   optionalOf,
+  holdsPlainPointer,
+  emptyText,
   isOptional,
   unwrapOptional,
   PRIMITIVE_NAMES,
@@ -158,8 +160,8 @@ export type Symbol =
   // in a module that imports it.
   | { kind: 'func'; type: ResolvedType & { kind: 'func' }; alias?: string; host?: true; nested?: NestedFunc; shown?: string; inline?: true }
   // `fromHost`: imported from the host, which gives its value once: an
-  // immutable wasm global, read-only here
-  | { kind: 'global'; type: ResolvedType; fromHost?: true }
+  // immutable wasm global, read-only here. `unset`: declared with no value
+  | { kind: 'global'; type: ResolvedType; fromHost?: true; unset?: true }
   // `valueParam`: a comptime value parameter's name inside an instance (see
   // bindComptimeValues)
   | { kind: 'def'; type: ResolvedType; value: StoredValue; valueParam?: true }
@@ -2519,7 +2521,7 @@ class CheckContext {
               break
             }
             this.writtenAsExported(item, decl.module, exported.type, () => this.resolveHeld(writtenType))
-            sym = { kind: 'global', type: exported.type }
+            sym = exported.unset ? { kind: 'global', type: exported.type, unset: true } : { kind: 'global', type: exported.type }
           } else {
             const type = this.resolveHeld(item.item.type)
             sym = isSource ? { kind: 'global', type } : { kind: 'global', type, fromHost: true }
@@ -3484,7 +3486,7 @@ class CheckContext {
     if (!value && !refused) {
       this.error(decl.span.start, variant !== null
         ? `def value must be a number or a bool: ${variant} is a value of the enum ${typeToString(inferredType)}; use a global`
-        : `def value must be a compile-time constant`)
+        : `def value must be a compile-time constant${this.unsetHint(decl.value)}`)
     }
     // A refused def has no type of its own to show, whatever is written
     // (`def dv = Red:u32` hovers as `def dv`), as its uses have none.
@@ -3985,7 +3987,7 @@ class CheckContext {
       // A refused value (a type's name, a refused operator) has its error
       if (this.refusedValue(leaf)) continue
       if (!this.storedValue(leaf)) {
-        this.error(leaf.span.start, `data '${name}' is laid out at compile time: its values must be constants`)
+        this.error(leaf.span.start, `data '${name}' is laid out at compile time: its values must be constants${this.unsetHint(leaf)}`)
       }
     }
   }
@@ -4827,31 +4829,79 @@ class CheckContext {
     if (this.takenByAnother(name, decl.span.start, 'value')) return
 
     let type: ResolvedType
-    if (decl.type) {
+    if (!decl.value) {
+      type = this.unsetGlobal(decl, name)
+    } else if (decl.type) {
       type = this.resolveType(decl.type)
       // As in checkLetStmt: the value is checked against the annotation, which
       // stands, so `global p: ?*i32 = 0` is a pointer, not the literal's i32.
+      this.valueOfGlobal = { name, value: decl.value, type, written: typeText(decl.type) }
       this.checkExpr(decl.value, type)
     } else {
+      this.valueOfGlobal = { name, value: decl.value }
       const source = this.inferExpr(decl.value)
       type = this.placeType(this.defaultOperand(decl.value, source, 'any'), decl.value)
       if (emptyArrayIn(source)) this.error(decl.value.span.start, 'cannot infer element type of empty array literal')
     }
 
+    this.valueOfGlobal = null
+
     // A global's value is a constant, and what it holds the address of is
     // laid out where the global is declared.
-    this.dropMeasured(decl.value)
-    this.settleLiterals()
-    if (!this.isConstantInitializer(decl.value)) {
-      this.error(decl.value.span.start, `global initializer must be a compile-time constant`)
+    if (decl.value) {
+      this.dropMeasured(decl.value)
+      this.settleLiterals()
+      if (!this.isConstantInitializer(decl.value)) {
+        this.error(decl.value.span.start, `global initializer must be a compile-time constant${this.unsetHint(decl.value)}`)
+      }
     }
     const written = decl.type
     const held = type
     type = this.heldByValue(type, (written ?? decl.pattern).span.start, () => (written ? typeText(written) : typeToString(held)))
-    this.moduleScope.symbols.set(name, { kind: 'global', type })
+    this.moduleScope.symbols.set(name, decl.value ? { kind: 'global', type } : { kind: 'global', type, unset: true })
     this.types.set(typeKey(decl.pattern.span.start, decl.pattern.kind), type)
     this.recordDefinition(name, decl.pattern.span.start)
-    if (!written) this.placedBy(name, decl.value)
+    if (!written && decl.value) this.placedBy(name, decl.value)
+  }
+
+  // The type of a global declared with no value, which the program sets before
+  // it reads it: one that holds a plain pointer. Any other type has a value
+  // for "nothing yet", which the error writes.
+  private unsetGlobal(decl: AST.GlobalDecl, name: string): ResolvedType {
+    if (!decl.type) {
+      this.error(decl.pattern.span.start, 'a global needs a type or a value')
+      return RECOVERY
+    }
+    const type = this.resolveType(decl.type)
+    if (type !== RECOVERY && !unresolved(type) && !holdsPlainPointer(type)) {
+      this.error(decl.pattern.span.start, `a global takes a value: global ${name}: ${typeText(decl.type)} = ${emptyText(type) ?? 'v'} (only one that holds a plain pointer may be set later)`)
+    }
+    return type
+  }
+
+  // The global whose value is being checked
+  private valueOfGlobal: { name: string; value: AST.Expr; type?: ResolvedType; written?: string } | null = null
+
+  // What a constant that has to be known when the program is laid out reads
+  // and cannot: a global that has no value yet
+  private unsetHint(value: AST.Expr): string {
+    const read = unknownNames(value).find((e) => {
+      const sym = this.lookup(e.name)
+      return sym?.kind === 'global' && sym.unset
+    })
+    return read ? `: '${read.name}' has no value until the program sets it` : ''
+  }
+
+  // What to write instead of the address 0, where a plain pointer is wanted
+  private nullHint(type: ResolvedType, cast?: AST.Expr): string {
+    const global = this.valueOfGlobal
+    const held = global && (global.type ?? (cast && ungrouped(global.value) === cast ? type : null))
+    if (global && held && holdsPlainPointer(held)) {
+      return `a plain pointer is never 0: declare the global with no value, global ${global.name}: ${global.written ?? typeToString(held)}, and set it before it is read`
+    }
+    const p = unwrap(type)
+    const many = p.kind === 'pointer' && p.pointee.kind === 'array' && p.pointee.sizes === null
+    return `a plain pointer is never 0: use ${typeToString(optionalOf(type))} with none, or a real address such as a data cell${many ? ' (an empty slice is &[])' : ''}`
   }
 
   // Parts of a value refused where they are, whatever their type: an element
@@ -9875,6 +9925,9 @@ class CheckContext {
     const found = castProblem(filled, fillRefused(to, filled), expr.op, name, written)
     // Said of the types as they are
     const problem = found && (castProblem(from, to, expr.op, name, written) ?? found)
+    if (!problem && this.castsNull(expr, to)) {
+      return `cannot cast ${name || typeToString(from)} to ${typeToString(to)}: ${this.nullHint(to, expr)}`
+    }
     if (problem && unwrap(from).kind === 'array') {
       const casts = (address: ResolvedType) => !castProblem(address, to, expr.op, name)
       const address = this.addressWritten(operand, from)
@@ -9884,6 +9937,16 @@ class CheckContext {
     }
     const none = problem && !problem.includes(': ') ? unresolvedOptional(from, to) : null
     return none ? `${problem}: ${none}` : problem
+  }
+
+  // Whether a cast gives a plain pointer the address 0, as far as the value is
+  // known here: a constant, or a comptime number in an instance
+  private castsNull(expr: AST.CastExpr, to: ResolvedType): boolean {
+    const t = unwrap(to)
+    if (t.kind !== 'pointer' || t.optional) return false
+    const value = this.knownValue(expr.expr)
+    // (an address is the low 32 bits of a wider number)
+    return value?.kind === 'bool' ? !value.value : value?.kind === 'int' && BigInt.asUintN(32, value.value) === 0n
   }
 
   private checkCondition(expr: AST.Expr): void {
@@ -10177,7 +10240,7 @@ class CheckContext {
       const zero = to.kind === 'pointer' && !isOptional(to) && (from.kind === 'comptime_int'
         ? from.values.every(value => value === 0n)
         : constant?.kind === 'int' && constant.value === 0n)
-      const why = zero ? `: a plain pointer is never 0: use ${typeToString(optionalOf(expected))} with none, or a real address such as a data cell`
+      const why = zero ? `: ${this.nullHint(expected)}`
         : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: an address needs an explicit cast (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
         : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}${this.endedAt.get(expr.span.start) ?? ''}`
         : this.shiftHint(expr, from, to) ?? this.constantFirstHint(expr, to) ?? this.layoutHint(expr, actual, to) ?? this.addressHint(expr, actual, (address) => typeAssignable(expected, address), prefix.startsWith('receiver')) ?? reordered(from, to, typeToString(expected))
@@ -11110,7 +11173,7 @@ class CheckContext {
       const t = exprText(target.object) ?? 't'
       const n = exprText(value) ?? 'n'
       if (valueType.kind === 'comptime_int' && ptr.kind === 'pointer' && !isOptional(ptr)) {
-        this.error(value.span.start, `a fill of pointers takes a pointer, not a number: for an address, write ${n} as ${typeToString(cell)}`)
+        this.error(value.span.start, `a fill of pointers takes a pointer, not a number: ${this.writtenZero(value) ? this.nullHint(cell) : `for an address, write ${n} as ${typeToString(cell)}`}`)
         return
       }
       if (ptr.kind === 'array' && isValueArray(ptr)) {

@@ -148,22 +148,23 @@ export func count(p: u32, n: u32, a: u32, b: u32) -> (u32, u32) {
   })
 
   test('a length stated of an empty one is of the elements where a function\'s result has them', async () => {
-    const e = await run(`func cut(s: []u32, a: u32, b: u32) -> []u32 => s[a..b] ?? []
+    const e = await run(`global null: u32 = 0
+func cut(s: []u32, a: u32, b: u32) -> []u32 => s[a..b] ?? []
 func lay() {
-  let at = 0 as [*]mut u32
+  let at = null as [*]mut u32
   at[1] = 9
   at[3] = 5
 }
 export func here(a: u32) -> u32 {
   lay()
-  let s: []u32 = (0 as [*]u32, 0:u32)
+  let s: []u32 = (null as [*]u32, 0:u32)
   let r = s[a..0] ?? []
   r.len = 2
   return r[1] ?? 77
 }
 export func twin(a: u32) -> u32 {
   lay()
-  let s: []u32 = (0 as [*]u32, 0:u32)
+  let s: []u32 = (null as [*]u32, 0:u32)
   let r = cut(s, a, 0)
   r.len = 2
   return r[1] ?? 77
@@ -424,13 +425,14 @@ data more = [70:u32, 80]
 data grid = [21:u32, 22, 23, 24]
 data cell = mut (xs: (xs, 6:u32): []u32, at: 2:u32)
 export global h: u32 = 7
+global null: u32 = 0
 func cut(s: []u32, a: u32, b: u32) -> ?[]u32 => s[a..b]
 func span(p: [*]u32, a: u32, b: u32) -> []u32 => p[a..b]
 func size(s: []u32) -> u32 => s.len * 7 + (s.ptr as u32)
 func note(s: []u32) { h = h * 33 + s.len }
 func note_count(n: u32) { h = h * 35 + n }
 export func f(a: u32, b: u32, c: u32, n: u32, w: u8, empty: bool) {
-let s: []u32 = if empty { (0 as [*]u32, 0) } else { (xs, min(n, 8)) }
+let s: []u32 = if empty { (null as [*]u32, 0) } else { (xs, min(n, 8)) }
 let spare: []u32 = more
 let whole: []u32 = grid
 let q: [*]u32 = xs

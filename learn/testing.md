@@ -59,7 +59,7 @@ test "the tests share one instance of the module" {
 }
 ```
 
-The tests of a file run in the order they're written, on one instance of the module, so what one test leaves in a global or in memory is there for the next. The nested tests are reported as `rectangles > one row` and `rectangles > no rows`.
+The tests of a file run in the order they're written, on one instance of the module, so what one test leaves in a global or in memory is there for the next. The exception is a global declared with no value, `global gen: *mut Rng`: each test starts with it unset, and one that reads it before setting it fails, with the global's name. The nested tests are reported as `rectangles > one row` and `rectangles > no rows`.
 
 An `assert` can also go in ordinary code. There it traps when it fails, which is how a function states what it requires of its arguments.
 
