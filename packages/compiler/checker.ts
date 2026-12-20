@@ -2031,13 +2031,22 @@ class CheckContext {
   // a literal that alone is more than a program's data can be is refused here
   // (2.12), and all of the data together where it is built.
   private refuseOversized(literals: PendingLiteral[]): void {
-    const repeats = literals.some(({ expr }) => {
+    const counts = literals.flatMap(({ expr }) => {
       const parts = new Set([expr])
       literalParts(expr, parts)
-      return [...parts].some((part) => part.kind === 'RepeatExpr')
+      return [...parts].flatMap((part) => (part.kind === 'RepeatExpr' ? [part.count] : []))
     })
-    if (!repeats) return
-    const refused = oversized({ literals, types: this.types }, this.layoutTables())
+    if (counts.length === 0) return
+    // (for a number of a generic, as many as it is at least)
+    const least = new Map(!sampledLook ? [] : counts.map((count): [AST.Expr, StoredValue] => {
+      const least = this.amountIn(count).least()
+      return [count, numberValue(least > 0n ? least : 0n)]
+    }))
+    const { constants, ...tables } = this.layoutTables()
+    const refused = oversized({ literals, types: this.types }, {
+      ...tables,
+      constants: { get: (expr) => least.get(expr) ?? constants.get(expr), has: (expr) => least.has(expr) || constants.has(expr) },
+    })
     for (const { id, expr } of literals) {
       const message = refused.get(id)
       if (message) this.error(expr.span.start, message)
@@ -13778,6 +13787,7 @@ class CheckContext {
     }
     let changed: string | null = null
     const outer = probeMarks
+    const settled = this.literalsSettled
     probeMarks = []
     try {
       look()
@@ -13787,6 +13797,7 @@ class CheckContext {
       probeMarks = outer
       for (const undo of marks.reverse()) undo()
       lookChecks.taken += marks.length
+      this.literalsSettled = settled // (the literals it added are taken out)
       for (const { name, table, size, added, before, own } of tables) {
         const method = table instanceof Map ? 'set' : 'add'
         if (!Array.isArray(table)) {

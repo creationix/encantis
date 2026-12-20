@@ -82,6 +82,7 @@ describe('a value no number has a place for is refused where the generic is decl
     ['a range past every length', 'func f(comptime n: u8, p: *[n]u8) -> []u8 => p[0..300]', 'range 0..300 is out of bounds for *[n]u8'],
     ['one that nothing uses as a []u8', 'func f(comptime n: u8, p: *[n]u8) { let r = p[..256] }', 'range 0..256 is out of bounds for *[n]u8'],
     ['more bits than are left of the largest u512', 'func f(comptime n: u512, x: u32) -> u32#(((n * n * n) >> 511) >> 489) => x', 'cannot assign u32 to u32#(((n * n * n) >> 511) >> 489)'],
+    ['a literal larger than a module', 'func f(comptime n: u32) -> u32 { let x = &[1:u8; n + 2000000000]\nreturn x.len }', 'the module would hold at least 2000000000 bytes of data, more than the 1073741824 (1 GiB) a wasm module can be'],
     ['an i32 given for a u32', 'func W(comptime k: u32) -> type => (a: [k]u8)\nfunc f(comptime n: u32, p: *W(1 << n)) -> u32 => p.a.len', "argument 1 of 'W': cannot assign i32 to u32: type the literal, (1:u32) << n"],
     ['one of two applications', 'func R(comptime n: u32) -> type => (at: u32#n)\nfunc f(comptime n: u32, p: *mut R(8), q: *mut R(n)) { q.at = 100\np.at = 100 }', 'cannot assign int(100) to u32#8'],
   ]
@@ -102,6 +103,8 @@ describe('a value no number has a place for is refused where the generic is decl
     ['the same in a length', 'func f(comptime n: u32#17, p: *[max(4294967295, n) >> 1]u8) -> u32 => p.len', 'export func g(p: *[2147483647]u8) -> u32 => f(5, p)'],
     ['a number whose type names another', 'func f(comptime n: u32, comptime m: u32#(n + 1), x: u16) -> u32#(m + 1) => x', 'export func g(x: u16) -> u32 => f(65535, 65535, x)'],
     ['one that names a later one', 'func f(comptime m: u32#(n + 1), comptime n: u32, x: u16) -> u32#(m + 1) => x', 'export func g(x: u16) -> u32 => f(65535, 65536, x)'],
+    ['a literal of so many elements', 'func f(comptime n: u32) -> u32 { let x = &[1:u8; n * 300000000]\nreturn x.len }', 'export func g() -> u32 => f(0)'],
+    ['one of fewer', 'func f(comptime n: u32) -> u32 { let x = &[1:u8; n - 1000]\nreturn x.len }', 'export func g() -> u32 => f(1001)'],
     ['a type that holds itself', 'func L(comptime n: u32) -> type => (next: ?*L(n), a: [n]u8)\nfunc f(comptime n: u32, p: *L(n), q: *L(n + 1)) -> u32 => p.a.len + q.a.len', 'export func g(p: *L(3), q: *L(4)) -> u32 => f(3, p, q)'],
   ]
   for (const [name, source, use] of right) {
@@ -110,6 +113,10 @@ describe('a value no number has a place for is refused where the generic is decl
       expect(declared(`${source}\n${use}`)).toEqual([])
     })
   }
+
+  test('the look leaves the literals of the next function to be checked', () => {
+    expect(errorsOf('func g(comptime n: u32) -> u32 { let x = &[1:u8; 3]\nreturn x.len + n }\nexport func f() -> u32 { let x = &[1:u8; 2000000000]\nreturn x.len }')).toEqual(['the module would hold at least 2000000000 bytes of data, more than the 1073741824 (1 GiB) a wasm module can be'])
+  })
 
   // Each number is one, however often it is written: a type that doubles its
   // own at each level is as many types as it has levels
