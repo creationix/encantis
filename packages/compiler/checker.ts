@@ -499,10 +499,25 @@ interface VarInfo {
 interface Held {
   sym: Symbol | undefined
   from: Point
-  first: (from: Point) => Point
+  first: (from: Point, use?: Point) => Point
   cut: Point
   frame: FuncFrame | null
   deferDepth: number
+}
+
+// The writes of a region (CheckContext.writes): the first from some place on
+// of a part, that a use can have seen, and where one was written that is
+// counted somewhere else
+interface Writes {
+  first: (part: readonly string[][], from: Point, how?: { within?: boolean; use?: Point }) => Point
+  written: (at: Point) => Point
+}
+interface WriteIndex {
+  first: (part: readonly string[][], from: Point, within: boolean, use: Point | undefined) => Point
+  // Whether a branch before a use is now known to leave, as it wasn't when
+  // the index was made
+  outdated: (use: Point) => boolean
+  written: (at: Point) => Point | undefined
 }
 
 // A variable's range where a comparison narrows it (Ranged Integers)
@@ -532,7 +547,7 @@ interface Order {
 interface Ordered extends Order, Held {
   // All that the two sums read
   reads: Linear
-  next: (part: readonly string[][], at: Point, within?: boolean) => Point
+  next: Writes
 }
 // What a variable was last given, where that is a sum
 interface Given extends Held {
@@ -14742,12 +14757,12 @@ class CheckContext {
     for (const arm of this.arms) {
       if (arm.frame !== held.frame || arm.start < held.from || at < arm.at) continue
       for (const part of [{ start: from, end: arm.start }, ...arm.ran]) {
-        const write = held.first(part.start)
+        const write = held.first(part.start, at)
         if (write <= earliest(part.end, at)) return write
       }
       from = arm.at
     }
-    const write = held.first(from)
+    const write = held.first(from, at)
     return write <= at ? write : NEVER
   }
   private readonly arms: Arm[] = []
@@ -14849,23 +14864,13 @@ class CheckContext {
     const orders = new Orders()
     const givens = new Map<string, Given>()
     const compared = new Map<string, Compared>()
-    let next: ReturnType<CheckContext['writes']> | undefined
-    const scope = this.currentScope
-    const cutOf: ReturnType<CheckContext['writes']> = (part, at, within) => {
-      // (names are what they are where the region is, also when the first to
-      // ask is inside it)
-      const inner = this.currentScope
-      this.currentScope = scope
-      next ??= this.writes(region)
-      this.currentScope = inner
-      return next(part, at, within)
-    }
+    const next = this.writes(region)
     this.narrowings.push(ranges)
     this.comparisons.push(compared)
     this.orders.push(orders)
     this.givens.push(givens)
     try {
-      return check((from, bounds) => this.narrow({ ranges, compared, orders }, bounds, startAt(from.span.start), cutOf), (stmt) => this.give(givens, stmt, cutOf))
+      return check((from, bounds) => this.narrow({ ranges, compared, orders }, bounds, startAt(from.span.start), next), (stmt) => this.give(givens, stmt, next))
     } finally {
       this.narrowings.pop()
       this.comparisons.pop()
@@ -14881,14 +14886,14 @@ class CheckContext {
     return (sym?.kind === 'global' && this.globalNamed.get(sym)) || name
   }
 
-  private narrow({ ranges: types, compared, orders }: { ranges: Map<string, Narrowed>; compared: Map<string, Compared>; orders: Orders }, bounds: Bounds, at: Point, next: ReturnType<CheckContext['writes']>): void {
+  private narrow({ ranges: types, compared, orders }: { ranges: Map<string, Narrowed>; compared: Map<string, Compared>; orders: Orders }, bounds: Bounds, at: Point, next: Writes): void {
     const inside = { frame: this.frame, deferDepth: this.deferDepth }
     orders.add(bounds, (order) => {
       const reads = addSums(order.low, order.high)
       // (a global can be written under another name: it is one value only
       // within a statement)
       if (!reads || reads.global) return null
-      return held({ ...order, reads, next, from: at, sym: undefined, ...inside, first: (from) => this.firstWrite(reads, from, next) })
+      return held({ ...order, reads, next, from: at, sym: undefined, ...inside, first: (from, use) => this.firstWrite(reads, from, next, use) })
     }, (known) => this.holdsAt(known, at))
     for (const [key, bound] of bounds.below) {
       const [name, ...steps] = keySteps(key)
@@ -14905,11 +14910,11 @@ class CheckContext {
         if (steps.length === 0 && sym?.kind !== 'global') continue
         const global = sym?.kind === 'global' && partAt(name, sym.type, steps)
         const parts = global ? [[[this.variableNamed(name)], ...global.names.slice(1)]] : namesInText(key).map((n) => [[this.variableNamed(n)]])
-        const first = (from: Point) => earliest(global ? NEVER : next([[IN_MEMORY]], from), ...parts.map((part) => next(part, from, true)))
-        compared.set(key, held({ sym, bound: told, from: at, first, called: next([[CALLED]], at), ...inside }))
+        const first = (from: Point, use?: Point) => earliest(global ? NEVER : next.first([[IN_MEMORY]], from, { use }), ...parts.map((part) => next.first(part, from, { within: true, use })))
+        compared.set(key, held({ sym, bound: told, from: at, first, called: next.first([[CALLED]], at), ...inside }))
         continue
       }
-      const first = (from: Point) => next(part.names, from)
+      const first = (from: Point, use?: Point) => next.first(part.names, from, { use })
       const base = unwrap(this.narrowedType(key, sym, at) ?? part.type)
       if (isSigned(base)) compared.set(key, held({ sym, bound: told, from: at, first, called: NEVER, ...inside }))
       if (base.kind !== 'primitive' || !isUnsignedName(base.name)) continue
@@ -15110,16 +15115,16 @@ class CheckContext {
         for (const high of highs) {
           const known = [...this.orders].reverse().flatMap((orders) => [orders.get(orderKey(low, high)), isNumber(low) ? undefined : orders.get(orderKey(low, null)), isNumber(high) ? undefined : orders.get(orderKey(null, high))])
             .find((k) => ended(k) && (!strict || k.strict || isNumber(k.low) || isNumber(k.high)) && (!isNumber(k.low) || (isNumber(low) && low.constant + step <= k.low.constant)) && (!isNumber(k.high) || (isNumber(high) && high.constant >= k.high.constant + step)))
-          if (known) return this.endedText(known, this.endOf(known, from), strict ? 'index' : 'range')
+          if (known) return this.endedText(known, this.endOf(known, from), from, strict ? 'index' : 'range')
         }
       }
     }
     return ''
   }
-  private endedText({ said, reads, next }: Ordered, end: Point, use: 'range' | 'index'): string {
-    const at = offsetOf(end) % INSTANCE_STRIDE
+  private endedText({ said, reads, next }: Ordered, end: Point, from: Point, use: 'range' | 'index'): string {
+    const at = offsetOf(next.written(end)) % INSTANCE_STRIDE
     const line = this.source ? ` on line ${lineAndColumn(this.source, at).split(':')[0]}` : ''
-    const written = reads.paths.find((path) => next(path, end, reads.shared) === end)
+    const written = reads.paths.find((path) => next.first(path, end, { within: reads.shared, use: from }) === end)
     // (what a loop writes is written from its start)
     const loop = isStart(end) && /^(loop|while|for)\b/.test(this.source?.slice(at) ?? '')
     const name = written?.map((names) => names.at(-1)).join('')
@@ -15302,7 +15307,7 @@ class CheckContext {
   // Notes the sum a let or an assignment gives a variable, or the length of
   // the slice it gives it, up to the first write of it or of what the sum
   // reads: a call can write what is in memory.
-  private give(givens: Map<string, Given>, stmt: AST.TestItem, next: ReturnType<CheckContext['writes']>): void {
+  private give(givens: Map<string, Given>, stmt: AST.TestItem, next: Writes): void {
     const target = stmt.kind === 'LetStmt' ? stmt.pattern : stmt.kind === 'AssignmentStmt' && stmt.op === '=' ? stmt.target : null
     if ((stmt.kind !== 'LetStmt' && stmt.kind !== 'AssignmentStmt') || !stmt.value || (target?.kind !== 'IdentPattern' && target?.kind !== 'IdentExpr')) return
     const { name } = target
@@ -15321,16 +15326,16 @@ class CheckContext {
     // (past the write the statement itself is)
     const at = startAt(stmt.span.end)
     const place = sliced ? [[name], ['.len']] : [[name]]
-    givens.set(key, held<Omit<Given, 'cut'>>({ sum, sym, frame: this.frame, deferDepth: this.deferDepth, from: at, first: (from) => earliest(next(place, from), this.firstWrite(sum, from, next)) }))
+    givens.set(key, held<Omit<Given, 'cut'>>({ sum, sym, frame: this.frame, deferDepth: this.deferDepth, from: at, first: (from, use) => earliest(next.first(place, from, { use }), this.firstWrite(sum, from, next, use)) }))
   }
 
   // Where something that a sum reads is first written
-  private firstWrite(sum: Linear, at: Point, next: ReturnType<CheckContext['writes']>): Point {
+  private firstWrite(sum: Linear, at: Point, next: Writes, use?: Point): Point {
     // (a place reached through a variable is changed by a write of any part)
-    const cuts = sum.paths.map((path) => next(path, at, sum.shared))
-    if (sum.shared) cuts.push(next([[IN_MEMORY]], at), next([[CALLED]], at))
+    const cuts = sum.paths.map((path) => next.first(path, at, { within: sum.shared, use }))
+    if (sum.shared) cuts.push(next.first([[IN_MEMORY]], at, { use }), next.first([[CALLED]], at, { use }))
     // (a global has any name: any write, or call, is one of it)
-    if (sum.global) cuts.push(next([], at, true))
+    if (sum.global) cuts.push(next.first([], at, { within: true, use }))
     return earliest(...cuts)
   }
 
@@ -15703,7 +15708,7 @@ class CheckContext {
       if (!free.has(root)) continue
       const sym = this.lookup(root)
       const info = sym && this.varInfo.get(sym)
-      if (info && (target === null || assignsItsRoot(target, info.v.type))) addPart(written, info.v.id, (target && writtenPath(target)?.slice(1)) ?? [])
+      if (info && (target === null || assignsItsRoot(target, info.v.type))) addPart(written, info.v.id, (target && this.writtenPart(target)?.slice(1)) ?? [])
     }
     return { used, named, written, called }
   }
@@ -15908,12 +15913,55 @@ class CheckContext {
   // and a part is written where it or anything it is a part of is.
   // A write to memory is one of IN_MEMORY, and a call one of CALLED. With
   // `within`, a write of a part of the part counts as well.
-  private writes(region: unknown): (part: readonly string[][], at: Point, within?: boolean) => Point {
+  // With `use`, only those count that can have run by then. What a branch that
+  // always leaves writes has run only for what is in the branch, and for what
+  // runs where it goes: the start of the loop that a continue goes on with,
+  // the end of the loop or do that a break leaves, and nothing where it
+  // returns or is unreachable. Without it, where something may be used that runs at
+  // any time, every write counts where it is written.
+  private writes(region: unknown): Writes {
+    // (names are what they are where the region is, also when the first to
+    // ask is inside it)
+    const scope = this.currentScope
+    const indexed = (leaving: boolean) => {
+      const inner = this.currentScope
+      this.currentScope = scope
+      const index = this.indexWrites(region, leaving)
+      this.currentScope = inner
+      return index
+    }
+    let any: WriteIndex | undefined
+    let seen: WriteIndex | undefined
+    return {
+      first: (part, from, { within = false, use } = {}) => {
+        if (use === undefined) return (any ??= indexed(false)).first(part, from, within, use)
+        if (!seen || seen.outdated(use)) seen = indexed(true)
+        return seen.first(part, from, within, use)
+      },
+      written: (at) => seen?.written(at) ?? at,
+    }
+  }
+  // The variable and the part of it that a target assigns (writtenPath),
+  // where an index is any constant. (No name is another's where one is in
+  // scope, so a constant is the same before its statement is checked.)
+  private writtenPart(target: AST.LValue): string[] | null {
+    return writtenPath(target, (index) => {
+      const value = this.evalComptimeExpr(index)
+      return value?.kind === 'int' ? value.value : null
+    })
+  }
+  private indexWrites(region: unknown, leaving: boolean): WriteIndex {
     // `last`: where the last function of the region that writes it is declared
     interface Written { at: Point[]; last: Point | null; parts: Map<string, Written> }
-    const written: Written = { at: [], last: null, parts: new Map() }
+    // The writes of the region, or of a branch of it that leaves, by where it
+    // starts: those only what is in the branch can have seen
+    interface Part { written: Written; branches: Map<number, Branch>; sorted?: Branch[] }
+    interface Branch extends Part { start: Point; end: Point }
+    const part = (): Part => ({ written: { at: [], last: null, parts: new Map() }, branches: new Map() })
+    const whole = part()
+    const { written } = whole
     const declarations: Point[] = []
-    const placeOf = (path: readonly string[]) => {
+    const placeOf = (path: readonly string[], written = whole.written) => {
       let place = written
       for (const name of path) {
         const part: Written = place.parts.get(name) ?? { at: [], last: null, parts: new Map() }
@@ -15922,8 +15970,8 @@ class CheckContext {
       }
       return place
     }
-    const record = (path: readonly string[], at: Point) => {
-      const list = placeOf(path).at
+    const recordIn = ({ written }: Part) => (path: readonly string[], at: Point) => {
+      const list = placeOf(path, written).at
       // Inside a sub-block a later declaration can move the cut back to
       // the first declaration. No query from outside starts between them.
       while (list.length && list[list.length - 1] >= at) list.pop()
@@ -15933,6 +15981,44 @@ class CheckContext {
     // Functions in this block may not have been checked yet. Collect their
     // writes as we pass them, including calls of earlier nested functions.
     const locals = new Map<string, Iterable<string[]>>()
+    // The loops and dos the walk is in, with what a continue and a break of
+    // each does with a write before it, and the branches it is in that leave,
+    // with where each goes: to one of the first `outer` of these
+    interface Target { kind: string; label: string | null; again: Write; after: Write }
+    const targets: Target[] = []
+    const leavers: { outer: number; goes: Set<Write> }[] = []
+    // Where a break's write is recorded, where it isn't written
+    const landed = new Map<Point, Point>()
+    let into: Part = whole
+    // Whether a branch leaves is what checking it found. One that isn't
+    // checked yet, and could leave by an unreachable or by an if with no
+    // else that takes every variant, is asked again once a use is past it.
+    const info: FlowInfo = this
+    const may: FlowInfo = { exprTypes: this.exprTypes, constants: this.constants, exitingCondition: this.exitingCondition, exhaustive: { has: () => true }, traps: { has: (node) => this.traps.has(node) || (node.kind === 'ExpressionStmt' && node.expr.kind === 'IdentExpr' && node.expr.name === 'unreachable') } }
+    const open: AST.Block[] = []
+    const branch = (block: AST.Block, write: Write): void => {
+      if (!leaving || !blockTerminates(block.stmts, info)) {
+        if (leaving && blockTerminates(block.stmts, may)) open.push(block)
+        walk(block, write)
+        return
+      }
+      const outer = into
+      const own: Branch = { ...part(), start: startAt(block.span.start), end: endAt(block.span.end) }
+      outer.branches.set(block.span.start, own)
+      const leaver = { outer: targets.length, goes: new Set<Write>() }
+      const record = recordIn(own)
+      const paths = new Map<string, [string[], Point]>()
+      leavers.push(leaver)
+      into = own
+      walk(block, (path, at) => {
+        record(path, at)
+        const key = path.join('')
+        if (!paths.has(key)) paths.set(key, [path, at])
+      })
+      into = outer
+      leavers.pop()
+      for (const go of leaver.goes) for (const [path, at] of paths.values()) go(path, at)
+    }
     const walk = (node: unknown, write: Write): void => {
       if (!node || typeof node !== 'object') return
       if (Array.isArray(node)) {
@@ -15942,7 +16028,11 @@ class CheckContext {
           if (n?.kind !== 'FuncDecl') { walk(n, write); continue }
           first ??= startAt(n.span.start)
           const found = new Map<string, string[]>()
+          // (a return in it goes back to what called it, which sees its writes)
+          const outer = leaving
+          leaving = false
           walk(n.body, (path) => found.set(path.join(''), path))
+          leaving = outer
           const paths = [...found.values()]
           if (node === region) {
             declarations.push(startAt(n.span.start))
@@ -15970,13 +16060,34 @@ class CheckContext {
       // writes is written where the statement starts, and again where it
       // is, for what its being false narrows after it
       if (n.kind === 'ReturnStmt' && n.when && n.value) walk(n.when, path => inside(path, startAt(n.span.start)))
-      for (const child of codeEntries(node)) walk(child, inside)
+      if (n.kind === 'BreakStmt' || n.kind === 'ContinueStmt') {
+        const label = n.label?.name
+        let to = targets.length - 1
+        while (to >= 0 && (label ? targets[to].label !== label : n.kind === 'ContinueStmt' && targets[to].kind === 'DoStmt')) to--
+        for (const { outer, goes } of leavers) if (to >= 0 && to < outer) goes.add(n.kind === 'BreakStmt' ? targets[to].after : targets[to].again)
+      }
+      const isTarget = n.kind === 'LoopStmt' || n.kind === 'WhileStmt' || n.kind === 'ForStmt' || n.kind === 'DoStmt'
+      const broken = new Map<string, [string[], Point]>()
+      if (isTarget) targets.push({ kind: n.kind, label: n.kind === 'LoopStmt' || n.kind === 'DoStmt' ? n.label?.name ?? null : null, again: inside, after: (path, at) => { broken.set(path.join(''), [path, at]) } })
+      if (n.kind === 'IfExpr') {
+        for (const arm of [n, ...n.elifs]) {
+          walk(arm.condition, write)
+          branch(arm.thenBranch, write)
+        }
+        if (n.else_) branch(n.else_, write)
+      } else for (const child of codeEntries(node)) walk(child, inside)
       // The last thing a while that ends does is compute its condition
       if (n.kind === 'WhileStmt') walk(n.condition, write)
+      if (isTarget) targets.pop()
+      for (const [path, at] of broken.values()) {
+        const end = endAt(n.span.end)
+        if (!landed.has(end)) landed.set(end, at)
+        write(path, end)
+      }
       // A write through a pointer writes no variable but memory. (A variable
       // this region declares is not known yet: its write counts either way.)
       if (n.kind === 'AssignmentStmt') {
-        const path = writtenPath(n.target)
+        const path = this.writtenPart(n.target)
         const sym = path && this.lookup(path[0])
         if (path && !(sym && (sym.kind === 'local' || sym.kind === 'param') && !assignsItsRoot(n.target, sym.type))) write([this.variableNamed(path[0]), ...path.slice(1)], endAt(n.span.end))
         const known = sym && (sym.kind === 'local' || sym.kind === 'param' || sym.kind === 'global') ? sym.type : null
@@ -16000,7 +16111,7 @@ class CheckContext {
       if (n.callee.kind === 'MemberExpr' && n.callee.member.kind === 'field') call(n.callee.member.name)
       for (const arg of n.args) if (arg.value?.kind === 'IdentExpr') call(arg.value.name)
     }
-    walk(region, record)
+    walk(region, recordIn(whole))
     // The first of some offsets, in order, that is not before `at`
     const firstFrom = (list: readonly Point[], at: Point): Point | undefined => {
       let [low, high] = [0, list.length]
@@ -16011,7 +16122,7 @@ class CheckContext {
       }
       return list[low]
     }
-    return (part, at, within) => {
+    const firstIn = (written: Written, part: readonly string[][], at: Point, within: boolean): Point => {
       let cut = NEVER
       let last = null as Point | null
       let places = [written]
@@ -16031,6 +16142,35 @@ class CheckContext {
       // ahead of it count, starting at the first of those.
       const first = last && last >= at ? firstFrom(declarations, at) : undefined
       return earliest(first ?? NEVER, cut)
+    }
+    // The branch that leaves with a place in it
+    const branchAt = (of: Part, at: Point): Branch | undefined => {
+      of.sorted ??= [...of.branches.values()].sort((a, b) => (a.start < b.start ? -1 : 1))
+      let [low, high] = [0, of.sorted.length]
+      while (low < high) {
+        const middle = (low + high) >> 1
+        if (of.sorted[middle].end < at) low = middle + 1
+        else high = middle
+      }
+      const found = of.sorted[low]
+      return found && found.start <= at ? found : undefined
+    }
+    return {
+      first: (path, from, within, use) => {
+        let cut = firstIn(written, path, from, within)
+        for (let of = use && branchAt(whole, use); use && of; of = branchAt(of, use)) cut = earliest(cut, firstIn(of.written, path, from, within))
+        return cut
+      },
+      outdated: (use) => {
+        let known = false
+        for (let i = open.length - 1; i >= 0; i--) {
+          if (endAt(open[i].span.end) > use) continue
+          if (blockTerminates(open[i].stmts, info)) known = true
+          open.splice(i, 1)
+        }
+        return known
+      },
+      written: (at) => landed.get(at),
     }
   }
 
@@ -19396,16 +19536,22 @@ function withRange(type: ResolvedType, steps: string[], max: bigint): ResolvedTy
   return part && tuple(type.fields.map((f, i) => (i === at ? { ...f, type: part } : f)), type.extern)
 }
 
+// The number an index is written as
+function literalInt(index: AST.Expr): bigint | null {
+  const e = ungrouped(index)
+  return e.kind === 'LiteralExpr' && e.value.kind === 'int' ? e.value.value : null
+}
+
 // The variable and the part of it that a target may assign, by what is
 // written alone: up to the first step that names no one part, so what is
 // given is the part or what it is in.
-function writtenPath(target: AST.LValue): string[] | null {
+function writtenPath(target: AST.LValue, constant: (index: AST.Expr) => bigint | null = literalInt): string[] | null {
   let path: string[] = []
   let t = target as AST.Expr | AST.Pattern
   while (t.kind === 'MemberExpr' || t.kind === 'IndexExpr' || t.kind === 'SliceExpr' || t.kind === 'GroupExpr') {
     if (t.kind !== 'GroupExpr') {
-      const index = t.kind === 'IndexExpr' ? ungrouped(t.index) : null
-      const step = t.kind === 'MemberExpr' ? stepName(t) : index?.kind === 'LiteralExpr' && index.value.kind === 'int' ? `[${index.value.value}]` : null
+      const index = t.kind === 'IndexExpr' ? constant(t.index) : null
+      const step = t.kind === 'MemberExpr' ? stepName(t) : index !== null ? `[${index}]` : null
       if (step === null) path = []
       else path.push(step)
     }
