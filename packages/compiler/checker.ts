@@ -15258,6 +15258,9 @@ class CheckContext {
       const of = this.lengthSum(source, asGiven)
       const [from, to] = [source, e].map((x) => strideOf(unwrap(this.exprTypes.get(x) ?? VOID)))
       if (!of || !from || !to) return null
+      // (of a number of elements, it is as many as fit, and else a term of
+      // its own)
+      if (!of.terms.size) return { ...constantSum((of.constant * BigInt(from)) / BigInt(to), reached || of.amount ? anyAmount : undefined), picked: of.picked }
       const sum = { ...valueSum(`(${sumKey(of)})*${from}/${to}`, of), picked: reached || !!of.amount || of.picked }
       return { ...sum, lengths: new Map([[sumKey(sum), to]]) }
     }
