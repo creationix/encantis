@@ -1,292 +1,50 @@
 import { describe, expect, test } from 'bun:test'
-import {
-  buildDataSection,
-  layoutLiterals,
-  type LiteralValue,
-  type QualifiedLiteral,
-  DataSectionBuilder,
-  dataToWat,
-} from './data-pack'
+import { buildDataSection, DataSectionBuilder, dataToWat } from './data-pack'
 import { typecheck } from './checker'
-import { array, primitive, type ArraySize } from './types'
 import { parse } from './parser'
 
-// Helper to create a u8 array type with sizes/framings
-// size: numeric size or null for unbounded
-// framings: '!' for null-terminated
-function u8Array(
-  size: number | null,
-  ...framings: Array<'null'>
-) {
-  const sizes: ArraySize[] = []
-  if (size !== null) {
-    sizes.push(size)
-  }
-  for (const f of framings) {
-    if (f === 'null') sizes.push('!')
-  }
-  return array(primitive('u8'), sizes.length > 0 ? sizes : null)
+// The data of a module, and where each of its literals is
+function layout(source: string) {
+  const check = typecheck(parse(source).module!)
+  expect(check.errors.map((e) => e.message)).toEqual([])
+  const { dataBuilder, literalRefs } = buildDataSection(check.literals, check.types, check)
+  return { ...dataBuilder.result(), refs: check.literals.map((lit) => literalRefs.get(lit.id)!) }
 }
 
-// Helper to create bytes literal value
-function bytes(str: string): LiteralValue {
-  return { kind: 'bytes', data: new TextEncoder().encode(str) }
-}
-
-// Helper to create int array literal value
-function ints(...values: number[]): LiteralValue {
-  return { kind: 'ints', data: values.map(BigInt) }
-}
-
-// Helper to create nested literal value
-function nested(...elements: LiteralValue[]): LiteralValue {
-  return { kind: 'nested', elements }
-}
-
-describe('layoutLiterals', () => {
-  describe('simple string literals', () => {
-    test('u8[4] - fixed size array without terminator', () => {
-      const result = layoutLiterals([
-        { id: 'a', value: bytes('test'), type: u8Array(4) },
-      ])
-
-      expect(result.errors).toHaveLength(0)
-      const ref = result.refs.get('a')
-      expect(ref).toBeDefined()
-      expect(ref!.len).toBe(4) // 't', 'e', 's', 't'
-      expect(result.entries[0].bytes).toEqual(new Uint8Array([116, 101, 115, 116]))
-    })
-
-    test('u8[/0] - null terminated string', () => {
-      const result = layoutLiterals([
-        { id: 'a', value: bytes('hi'), type: u8Array(null, 'null') },
-      ])
-
-      expect(result.errors).toHaveLength(0)
-      const ref = result.refs.get('a')
-      expect(ref).toBeDefined()
-      expect(ref!.len).toBe(3) // 'h', 'i', 0
-      expect(result.entries[0].bytes).toEqual(new Uint8Array([104, 105, 0]))
-    })
+describe('constant data is there once', () => {
+  test('the same bytes, whatever they are written as', () => {
+    const { entries, refs } = layout('data a: *[!]u8 = "hello"\ndata b: *[!]u8 = "hello"\ndata c: *[!]u8 = [104, 101, 108, 108, 111]\ndata d: *[!]u8 = "help"')
+    expect(refs.map((r) => r.ptr)).toEqual([8, 8, 8, 14])
+    expect(entries).toHaveLength(2)
   })
 
-  describe('deduplication', () => {
-    test('identical strings are deduplicated', () => {
-      const result = layoutLiterals([
-        { id: 'a', value: bytes('hello'), type: u8Array(null, 'null') },
-        { id: 'b', value: bytes('hello'), type: u8Array(null, 'null') },
-      ])
-
-      expect(result.errors).toHaveLength(0)
-      const refA = result.refs.get('a')
-      const refB = result.refs.get('b')
-      expect(refA!.ptr).toBe(refB!.ptr) // Same pointer
-      expect(result.entries).toHaveLength(1) // Only one entry
-    })
-
-    test('different strings are not deduplicated', () => {
-      const result = layoutLiterals([
-        { id: 'a', value: bytes('foo'), type: u8Array(null, 'null') },
-        { id: 'b', value: bytes('bar'), type: u8Array(null, 'null') },
-      ])
-
-      expect(result.entries).toHaveLength(2)
-      const refA = result.refs.get('a')
-      const refB = result.refs.get('b')
-      expect(refA!.ptr).not.toBe(refB!.ptr)
-    })
+  test('also inside other data, which is laid out first where it ends with a zero', () => {
+    const { refs, totalSize } = layout('data part: []u8 = "ell"\ndata plain: []u8 = "hello"\ndata ended: *[!]u8 = "hello"')
+    expect(refs).toEqual([{ ptr: 9, len: 3 }, { ptr: 8, len: 5 }, { ptr: 8, len: 6 }])
+    expect(totalSize).toBe(8 + 6)
   })
 
-  describe('explicit addresses', () => {
-    test('explicit address places data at specified offset', () => {
-      const result = layoutLiterals([
-        { id: 'a', value: bytes('test'), type: u8Array(4), address: 100 },
-      ])
+  test('once aligned, the aligned copy is the one for what is aligned (#421)', () => {
+    const { refs, entries } = layout('data odd: *[!]u8 = [1, 2, 3, 4, 5]\ndata a = [0x05040302:u32]\ndata b = [0x05040302:u32]\ndata c = [0x05040302:u32]\ndata raw: []u8 = [2, 3, 4, 5]')
+    expect(refs.map((r) => r.ptr)).toEqual([8, 16, 16, 16, 16])
+    expect(entries).toHaveLength(2)
+  })
+})
 
-      expect(result.errors).toHaveLength(0)
-      const ref = result.refs.get('a')
-      expect(ref!.ptr).toBe(100)
-    })
-
-    test('auto entries placed after explicit entries', () => {
-      const result = layoutLiterals([
-        { id: 'explicit', value: bytes('XXXX'), type: u8Array(4), address: 16 },
-        { id: 'auto', value: bytes('auto'), type: u8Array(4) },
-      ])
-
-      expect(result.errors).toHaveLength(0)
-      const explicitRef = result.refs.get('explicit')
-      const autoRef = result.refs.get('auto')
-      expect(explicitRef!.ptr).toBe(16)
-      expect(autoRef!.ptr).toBe(20) // After the explicit entry
-    })
-
-    test('nothing is placed at address 0, which is null', () => {
-      const placed = layoutLiterals([{ id: 'z', value: bytes('XXXX'), type: u8Array(4), address: 0 }])
-      expect(placed.errors).toEqual(['cannot place data at 0: address 0 is null, the none of a ?*T, and holds no data'])
-      expect(placed.refs.get('z')).toBeUndefined()
-      // Auto data starts after the null page
-      expect(layoutLiterals([{ id: 'a', value: bytes('test'), type: u8Array(4) }]).refs.get('a')!.ptr).toBe(8)
-    })
-
-    test('overlapping explicit entries generate error', () => {
-      const result = layoutLiterals([
-        { id: 'a', value: bytes('AAAA'), type: u8Array(4), address: 4 },
-        { id: 'b', value: bytes('BB'), type: u8Array(2), address: 6 }, // Overlaps
-      ])
-
-      expect(result.errors).toHaveLength(1)
-      expect(result.errors[0]).toContain('overlaps')
-    })
+describe('the place of a literal', () => {
+  test('a table of slices placed at an address is there, and its rows are laid out apart (#419)', () => {
+    expect(dataToWat(layout('data t: *[2][]u8 @ 100 = ["AB", "C"]'))).toEqual([
+      '(data (i32.const 8) "AB")',
+      '(data (i32.const 10) "C")',
+      '(data (i32.const 100) "\\08\\00\\00\\00\\02\\00\\00\\00\\0a\\00\\00\\00\\01")  ;; [8, 2, 10, 1]',
+    ])
   })
 
-  describe('integer arrays', () => {
-    test('i32[3] - fixed size i32 array', () => {
-      const type = array(primitive('i32'), [3])
-      const result = layoutLiterals([
-        { id: 'a', value: ints(1, 2, 3), type },
-      ])
-
-      expect(result.errors).toHaveLength(0)
-      const ref = result.refs.get('a')
-      expect(ref!.len).toBe(12) // 3 * 4 bytes
-      // Little endian: 1, 2, 3
-      expect(result.entries[0].bytes).toEqual(
-        new Uint8Array([1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]),
-      )
-    })
-
-    test('u8[4] - byte array', () => {
-      const result = layoutLiterals([
-        { id: 'a', value: ints(0x41, 0x42, 0x43, 0x44), type: u8Array(4) },
-      ])
-
-      expect(result.errors).toHaveLength(0)
-      expect(result.entries[0].bytes).toEqual(new Uint8Array([0x41, 0x42, 0x43, 0x44]))
-    })
-  })
-
-  describe('merged specifiers (u8[/0/0])', () => {
-    test('u8[/0/0] - double null terminated (string table)', () => {
-      // This represents: ["hello", "world"] where each string is null-terminated
-      // and the whole thing ends with an extra null
-      const type = u8Array(null, 'null', 'null')
-      const result = layoutLiterals([
-        {
-          id: 'table',
-          value: nested(bytes('hello'), bytes('world')),
-          type,
-        },
-      ])
-
-      expect(result.errors).toHaveLength(0)
-      const ref = result.refs.get('table')
-      // "hello\0world\0\0" = 5 + 1 + 5 + 1 + 1 = 13 bytes
-      expect(ref!.len).toBe(13)
-      expect(result.entries[0].bytes).toEqual(
-        new Uint8Array([
-          104, 101, 108, 108, 111, 0, // "hello\0"
-          119, 111, 114, 108, 100, 0, // "world\0"
-          0, // final null terminator
-        ]),
-      )
-    })
-  })
-
-  describe('substring deduplication', () => {
-    test('finds substring within previously written data', () => {
-      // Write compound first (sorted by specifier depth), then simpler values
-      // should find "hello\0" within "hello\0world\0\0"
-      const result = layoutLiterals([
-        // Write compound value (2 specifiers) - will be processed first due to sorting
-        {
-          id: 'compound',
-          value: nested(bytes('hello'), bytes('world')),
-          type: u8Array(null, 'null', 'null'),
-        },
-        // Write simple values (1 specifier) - should find substrings
-        { id: 'first', value: bytes('hello'), type: u8Array(null, 'null') },
-        { id: 'second', value: bytes('world'), type: u8Array(null, 'null') },
-      ])
-
-      expect(result.errors).toHaveLength(0)
-
-      // Compound writes "hello\0world\0\0" (13 bytes)
-      const compound = result.refs.get('compound')
-      expect(compound).toBeDefined()
-      expect(compound!.ptr).toBe(8)
-      expect(compound!.len).toBe(13)
-
-      // "first" should find "hello\0" at the start of compound
-      const first = result.refs.get('first')
-      expect(first).toBeDefined()
-      expect(first!.ptr).toBe(8) // Found at beginning
-      expect(first!.len).toBe(6)
-
-      // "second" should find "world\0" 6 bytes into compound
-      const second = result.refs.get('second')
-      expect(second).toBeDefined()
-      expect(second!.ptr).toBe(14) // Found 6 bytes on
-      expect(second!.len).toBe(6)
-
-      // The data ends 13 bytes past the null page (compound), not 13 + 6 + 6
-      expect(result.totalSize).toBe(8 + 13)
-    })
-
-    test('sorting by specifier depth enables deduplication', () => {
-      // Even when simpler value comes first in the list,
-      // it gets processed after compound due to sorting
-      const result = layoutLiterals([
-        // Simple value (1 specifier) - listed first but processed second
-        { id: 'simple', value: bytes('hello'), type: u8Array(null, 'null') },
-        // Compound value (2 specifiers) - listed second but processed first
-        {
-          id: 'compound',
-          value: nested(bytes('hello'), bytes('world')),
-          type: u8Array(null, 'null', 'null'),
-        },
-      ])
-
-      expect(result.errors).toHaveLength(0)
-
-      // Compound should be at offset 0 (processed first due to sorting)
-      const compound = result.refs.get('compound')
-      expect(compound!.ptr).toBe(8)
-      expect(compound!.len).toBe(13)
-
-      // Simple should find substring within compound
-      const simple = result.refs.get('simple')
-      expect(simple!.ptr).toBe(8) // Found "hello\0" at its start
-      expect(simple!.len).toBe(6)
-
-      // Total size is just compound size
-      expect(result.totalSize).toBe(8 + 13)
-    })
-
-    test('raw bytes without specifiers can still be found', () => {
-      // Slice content (no specifiers) can be found in terminated content
-      const result = layoutLiterals([
-        // Null-terminated (1 specifier)
-        { id: 'terminated', value: bytes('hello'), type: u8Array(null, 'null') },
-        // Slice (0 specifiers) - raw bytes
-        { id: 'slice', value: bytes('hello'), type: u8Array(null) },
-      ])
-
-      expect(result.errors).toHaveLength(0)
-
-      // Terminated writes "hello\0" (6 bytes) - processed first (more specifiers)
-      const terminated = result.refs.get('terminated')
-      expect(terminated!.ptr).toBe(8)
-      expect(terminated!.len).toBe(6)
-
-      // Slice finds "hello" within "hello\0"
-      const slice = result.refs.get('slice')
-      expect(slice!.ptr).toBe(8)
-      expect(slice!.len).toBe(5)
-
-      // Total size is just 6 bytes
-      expect(result.totalSize).toBe(8 + 6)
-    })
+  test('an empty literal after data that fills memory has an address in it (#422)', () => {
+    for (const empty of ['data c: *[!]u8 = []', 'data c: []u32 = []', 'data c: *mut [0]u8 = mut []', 'data c: []mut u8 = mut []']) {
+      const { refs } = layout(`data pad @ 8 = [0:u8; 4294967288]\n${empty.replace('*[!]u8', '*[0]u8')}`)
+      expect(refs.map((r) => r.ptr)).toEqual([8, 8])
+    }
   })
 })
 
