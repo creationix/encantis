@@ -2134,6 +2134,10 @@ export function canonicalKey(t: ResolvedType, open: readonly { name: string; dep
   switch (t.kind) {
     case 'named':
     case 'forward_ref': {
+      // (a name around the same name is that name, used where it is
+      // declared: RopeId as a parameter's type is the brand RopeId, no
+      // reference to itself)
+      if (t.kind === 'named' && !t.brand && t.type.kind === 'named' && t.type.name === t.name) return canonicalKey(t.type, open, depth)
       const back = open.find((o) => o.name === t.name)
       if (back) return `@${back.depth}`
       // A resolved forward reference is the type it names: its target is

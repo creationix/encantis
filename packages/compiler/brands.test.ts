@@ -330,3 +330,14 @@ export func f(t: Ropes, r: RopeId, s: Slots, k: Slot) -> u32 => (t[r] ?? 0) + s[
 `)).toEqual(['1:20 [Self]u32 is no type: Self is no brand: a table is indexed by one, type Self = brand u32'])
   })
 })
+
+describe('a generic brand of brands', () => {
+  test('is one brand for each brand it is given', async () => {
+    expect(await said(`type RopeId = brand u32
+type CellId = brand u32
+func Ids(comptime T: type) -> type => brand []T
+func first(ropes: Ids(RopeId)) -> RopeId => ropes[0] ?? 0
+export func f(cells: Ids(CellId)) -> u32 => first(cells) as u32
+`)).toEqual(['5:51 argument 1: cannot assign Ids(CellId) to Ids(RopeId)'])
+  })
+})
