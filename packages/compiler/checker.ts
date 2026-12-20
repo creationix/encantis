@@ -13350,6 +13350,7 @@ class CheckContext {
         // function makes one instance.
         return { ...given, name: sym.owner.externFunc(this, given.name) }
       })
+    if (sym.owner !== this) this.sayRefused(sym, expr.span.start)
     // A look at a generic's body makes no instance: what it calls is known
     // by the signature, for the arguments and the result to be checked
     const looking = this.currentInstance?.probe ? this.currentInstance : null
@@ -13955,6 +13956,16 @@ class CheckContext {
     return inst
   }
 
+  // A generic that is refused where it is declared is an error of each call of
+  // it in another module too, whose author may see only that module
+  private sayRefused(sym: Symbol & { kind: 'generic' }, at: number): void {
+    const first = sym.owner.refusedBodies.get(sym.decl)?.first
+    if (!first) return
+    const file = first.in.filePath && this.shownFile(first.in.filePath)
+    const where = first.in.source && file ? ` (${file}:${lineAndColumn(first.in.source, first.error.offset)})` : ''
+    this.error(at, `${sym.decl.ident} is refused where it is declared${where}: ${inFile(first.error.message, file)}`)
+  }
+
   // The type of each name bound, by its offset, with the functions its
   // types are given (`types` keeps it with none), and the scope it is bound
   // in: what the names a hint writes are there (writtenTypes)
@@ -14397,8 +14408,9 @@ class CheckContext {
   // The generics probeGenerics has looked at
   private probed = new Set<AST.FuncDecl>()
 
-  // The generics whose body was refused where it is declared, and where
-  private refusedBodies = new Map<AST.FuncDecl, Set<number>>()
+  // The generics whose body was refused where it is declared: where in this
+  // module, and the first error, which may be in another's generic type
+  private refusedBodies = new Map<AST.FuncDecl, { at: Set<number>; first: LookError }>()
 
   // A generic's body is checked once, where it is declared, for every type
   // it could be given (reference 8.3): each type parameter is a type of its
@@ -14494,7 +14506,7 @@ class CheckContext {
       this.widenedInGenerics.push(...late)
       return
     }
-    this.refusedBodies.set(of, new Set(errors.flatMap((e) => (e.in === this ? [e.error.offset] : []))))
+    this.refusedBodies.set(of, { at: new Set(errors.flatMap((e) => (e.in === this ? [e.error.offset] : []))), first: errors[0] })
     for (const { in: at, error } of errors) at.error(error.offset, error.message, error.notes)
     for (const { undo, again } of said) {
       again()
@@ -16161,7 +16173,7 @@ class CheckContext {
   // the functions it is given decide (reach.ts), as what its types decide is
   // asked at the declaration, of every type of the class.
   private saidByDeclaration(inst: Instance, offset: number): boolean {
-    const said = this.refusedBodies.get(inst.of)
+    const said = this.refusedBodies.get(inst.of)?.at
     if (!said) return false
     if (said.has(offset % INSTANCE_STRIDE)) return true
     const statement = statementAt(inst.decl, offset)

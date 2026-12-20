@@ -3,6 +3,7 @@
 ## Unreleased
 
 - References and rename of a struct's field find it in every file of the workspace that names it, from any of them: in the editor, `encantis references` and `encantis rename`. A struct that a file writes again for an import (`"mk" func mk() -> Q` with `type Q = (x: u32)`) is the exported one, and so are the result names an import writes. A field of another file's struct is no longer refused.
+- A call of a generic that another module declares wrongly is an error too, where it is called: `last is refused where it is declared (lib.ents:1:57): cannot assign u8 to bool`. Only the module that declares it had one, so an editor showed nothing wrong in the file with the call (#738).
 - `encantis test <file> --only "<name>"` runs one test, by its name as the report prints it (`rectangles > one row`), or the tests of a group (`rectangles`). A name that no test has is an error that lists the near ones (#749).
 - Fixed: the error of a cast in a generic gave its reason cut at the wrong place where the operand or its type is written with a `:`, as `(0:T) as *u8` is (#750).
 - What a comparison says holds wherever it must have been true, up to the first write that can have run since. So it now holds in the value of `return v when c`, in the body of `while c { … }` and after that loop where no `break` leaves it, and in the body of `for k in n`, where `k < n` (#693, #615).
