@@ -14,7 +14,8 @@ import {
   TransportKind,
 } from 'vscode-languageclient/node';
 
-import { type Binaryen, optimizeWasm } from '@encantis/cli/src/wasm';
+import { mappedFunctions } from '@encantis/cli/src/sourcemap';
+import { type Binaryen, optimizeByPlan } from '@encantis/cli/src/wasm';
 import { registerWatPreview } from './watPreviewProvider';
 
 let client: LanguageClient;
@@ -71,7 +72,10 @@ export function activate(context: ExtensionContext): void {
     binaryen ??= import(binaryenUrl).then((m: { default: Binaryen }) => m.default);
     return binaryen;
   };
-  registerWatPreview(context, (wasm, level) => optimizeWasm(wasm, level, loadBinaryen));
+  registerWatPreview(context, {
+    optimize: (wasm, level) => optimizeByPlan(wasm, level, loadBinaryen),
+    places: async (build) => (await mappedFunctions(build, loadBinaryen)).functions,
+  });
 }
 
 export function deactivate(): Thenable<void> | undefined {

@@ -159,7 +159,7 @@ describe('the preview', () => {
   })
 
   test('shows its status bar while a preview is visible, with that preview size', async () => {
-    const provider = new WatPreviewProvider(async wasm => wasm)
+    const provider = new WatPreviewProvider({ optimize: async wasm => ({ wasm, plan: null }), places: async () => [] })
     const [mode, opt, tests, size] = statusItems
     const small = await preview(provider, 'small.ents', 'export func one() -> i32 => 1\n')
     const big = await preview(provider, 'big.ents', 'export func one() -> i32 => 1\nexport func two(a: i32, b: i32) -> i32 => a * b + 2\n')

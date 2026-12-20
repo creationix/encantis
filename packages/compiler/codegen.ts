@@ -7741,7 +7741,7 @@ export function programToWatWithTests(
   checkResults: Map<string, TypeCheckResult>,
   entryPath: string,
   testFiles?: string[],
-  options?: { checkHost?: boolean },
+  options?: { checkHost?: boolean; marks?: Marks },
 ): { wat: string; testExports: string[]; testTitles: string[]; assertSites: { path: string; offset: number }[] } {
   // testExports are the names the tests are exported under (test:<name>), in
   // the order to run them; testTitles are the names as written, nested ones
@@ -7755,6 +7755,6 @@ export function programToWatWithTests(
     testTitles.push(title)
   }
   assertSites = []
-  const wat = programToWat(modules, checkResults, entryPath, { includeTests: true, testFiles: filesToTest, checkHost: options?.checkHost })
+  const wat = programToWat(modules, checkResults, entryPath, { includeTests: true, testFiles: filesToTest, ...options })
   return { wat, testExports, testTitles, assertSites }
 }

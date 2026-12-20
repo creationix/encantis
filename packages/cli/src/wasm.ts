@@ -103,8 +103,8 @@ export interface Traced {
   functions: string[]
 }
 
-export async function traceWasm(text: string, plan: Plan): Promise<Traced> {
-  const binaryen = await loadBinaryen()
+export async function traceWasm(text: string, plan: Plan, load: () => Promise<Binaryen> = loadBinaryen): Promise<Traced> {
+  const binaryen = await load()
   const module = binaryen.parseText(text)
   module.setFeatures(features(binaryen))
   return runPlan(binaryen, module, plan, (from) => {

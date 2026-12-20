@@ -2,14 +2,16 @@
 // mode, and measured as the CLI would write it.
 
 import { describe, expect, test } from 'bun:test'
-import { optimizeWasm, watToWasm } from '@encantis/cli/src/wasm'
+import { mappedFunctions } from '@encantis/cli/src/sourcemap'
+import { optimizeByPlan, optimizeWasm, watToWasm } from '@encantis/cli/src/wasm'
 import { readFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
-import { compileToWat, renderWat, type ReadFile } from './wat'
+import { basename, join, resolve } from 'node:path'
+import { compileToWat, type OptLevel, type Optimizer, renderWat, type ReadFile, type WatDisplayMode } from './wat'
+import { linesOf, linksOf, sourceOf } from './watLinks'
 
 const examples = resolve(import.meta.dir, '../../../examples')
 const fromDisk: ReadFile = path => readFile(path, 'utf8').catch(() => null)
-const optimize = (wasm: Uint8Array, level: 'optimize' | 'release') => optimizeWasm(wasm, level)
+const optimizer: Optimizer = { optimize: optimizeByPlan, places: async build => (await mappedFunctions(build)).functions }
 
 async function watOf(path: string, read: ReadFile = fromDisk, withTests = false): Promise<string> {
   const compiled = await compileToWat(path, read, withTests)
@@ -82,7 +84,7 @@ describe('renderWat', () => {
     const wat = await watOf(file)
     const wasm = await watToWasm(file, wat)
     for (const level of ['optimize', 'release'] as const) {
-      const { text, wasmSize } = await renderWat(wat, 'folded', level, optimize)
+      const { text, wasmSize } = await renderWat(wat, 'folded', level, optimizer)
       expect(wasmSize).toBe((await optimizeWasm(wasm, level)).length)
       expect(text).toContain('(module')
     }
@@ -96,8 +98,91 @@ describe('renderWat', () => {
 
   test('says why the optimizer failed', async () => {
     const wat = await watOf(file)
-    const { text, wasmSize } = await renderWat(wat, 'folded', 'optimize', () => Promise.reject(new Error('no binaryen')))
+    const { text, wasmSize } = await renderWat(wat, 'folded', 'optimize', { ...optimizer, optimize: () => Promise.reject(new Error('no binaryen')) })
     expect(wasmSize).toBeNull()
     expect(text).toContain(';; optimization error: no binaryen')
+  })
+})
+
+describe('the links of the preview and its source', () => {
+  const MAIN = `import "./lib" "half" func half(x: i32) -> i32
+global count: u32 = 0
+export func f(a: i32, n: u32) -> i32 {
+  let s: i32 = 0
+  for i in n {
+    if a > 3 { s += a / (s + 2) }
+  }
+  count += 1
+  while s > 9 {
+    s -= half(s)
+  }
+  return s
+}
+// wabt writes the value of a float in a comment
+export func scaled(x: f32) -> f32 => x * 0.5
+test "f" {
+  assert f(1, 2) == 0
+}
+`
+  const LIB = 'export func half(x: i32) -> i32 {\n  return x / 2\n}\n'
+  // (with the platform's own paths, as the loader makes them)
+  const [main, lib, other] = ['main', 'lib', 'other'].map(name => resolve(`/w/${name}.ents`))
+  const files: Record<string, string> = { [main]: MAIN, [lib]: LIB }
+  const lineOf = (text: string, find: string) => text.slice(0, text.indexOf(find)).split('\n').length - 1
+
+  async function linked(mode: WatDisplayMode, level: OptLevel, withTests = false) {
+    const program = await compileToWat(main, async path => files[path] ?? null, withTests)
+    if ('error' in program) throw new Error(program.error)
+    const rendered = await renderWat(program.wat, mode, level, optimizer)
+    const links = await linksOf(program, rendered, mode, optimizer)
+    const { text } = rendered
+    const from = (offset: number) => {
+      const place = sourceOf(links, text, offset)
+      return place && `${basename(place.path)}:${place.line + 1}`
+    }
+    const shown = (path: string, line: number) => linesOf(links, text, p => p === path, line, line).flatMap(([a, b]) => text.split('\n').slice(a, b + 1)).join('\n')
+    return { text, links, from, shown }
+  }
+
+  const forms: [WatDisplayMode, OptLevel][] = [['raw', 'none'], ['flat', 'none'], ['folded', 'none'], ['flat', 'optimize'], ['folded', 'optimize'], ['folded', 'release']]
+  for (const [mode, level] of forms) {
+    test(`${mode}, ${level === 'none' ? 'not optimized' : level}`, async () => {
+      const { text, links, from, shown } = await linked(mode, level)
+      // Each function's instructions are linked, and most have a place
+      expect(links.length).toBeGreaterThan(0)
+      for (const f of links) {
+        expect(f.instructions.length).toBeGreaterThan(0)
+        expect(f.instructions.filter(i => i.place).length).toBeGreaterThan(f.instructions.length * 0.9)
+      }
+      // From the code to its source, and from the source to its code
+      expect(from(text.indexOf('i32.div_s'))).toBe('main.ents:6')
+      expect(from(text.indexOf('global.set'))).toBe('main.ents:8')
+      expect(shown(main, lineOf(MAIN, 'a / '))).toContain('i32.div_s')
+      expect(shown(main, lineOf(MAIN, 'count += 1'))).toContain('global.set')
+      expect(shown(main, lineOf(MAIN, 'count += 1'))).not.toContain('i32.div_s')
+      // Nothing comes from the line of the global, or of another file's name
+      expect(shown(main, lineOf(MAIN, 'global count'))).toBe('')
+      expect(shown(other, 5)).toBe('')
+    })
+  }
+
+  test('a function goes to its declaration, from its name and from a call of it', async () => {
+    for (const mode of ['raw', 'flat', 'folded'] as const) {
+      const { text, from, shown } = await linked(mode, 'none')
+      expect(from(text.indexOf('(func $f') + 7)).toBe('main.ents:3')
+      const call = /call (\$[\w$]*half)/.exec(text)
+      expect(from((call?.index ?? 0) + 8)).toBe('lib.ents:1')
+      expect(from(text.indexOf('(func $lib$half') + 7)).toBe('lib.ents:1')
+      // The line a function is declared on, which no instruction is of
+      expect(shown(lib, 0)).toContain('(func $lib$half')
+      expect(from(text.indexOf('(memory'))).toBeNull()
+    }
+  })
+
+  test('with the tests in it', async () => {
+    const { text, links, from, shown } = await linked('folded', 'none', true)
+    expect(links.every(f => f.instructions.length > 0)).toBe(true)
+    expect(shown(main, lineOf(MAIN, 'assert f'))).toContain('(call $f')
+    expect(from(text.indexOf('(call $f') + 1)).toBe('main.ents:3')
   })
 })
