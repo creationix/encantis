@@ -260,6 +260,11 @@ describe('an index a comparison proves for some number', () => {
     'let r = s[..N] ?? t\nlet x = r[N]', 'let r = p[0..N]\nlet x = r[N]', 'let r = p[0..N]\nassert i < N\nlet x = r[i]', 'let k = s.len\nassert i + N < k\nlet x = s[i]',
     'if i + j < N || i + j < 3 { let x = p[i + j] }', 'if i + j < N + 1 || i + j < N + 2 { let x = p[i + j] }', 'if i < s.len || i + N < s.len { let x = s[i] }', 'if i < s.len && i + N < t.len { let x = t[i] }', 'if i < s.len || j < s.len { let x = s[i + N] }',
     'while i + N < s.len {\nlet x = s[i + 2]\ni += 1\n}', 'for k in N {\nassert k < s.len\nlet x = s[k + N]\n}', 'for k in s.len { let x = s[k + N] }', 'for k in s.len { let x = s[k + N + 1] }', 'return when i + j >= N\nlet x = p[i + j]', 'return when i + j > N\nlet x = p[i + j]',
+    // (what each branch that ends says, so the weakest of them)
+    ...['3', 'N - 1', 'N + 1', 'N'].map((most) => `if i + j < N { c += 1 } elif i + j < ${most} { c += 1 } else { return }\nlet x = p[i + j]`),
+    // (one past it, in each place a comparison holds: #704)
+    ...['i', 'i + 1', 'N'].flatMap((x) => [`if i < N { let x = p[${x}] }`, `while i < N {\nlet x = p[${x}]\ni += 1\n}`, `for i in N { let x = p[${x}] }`]),
+    ...['i', 'i + 1', 'N'].map((x) => `return when i >= N\nlet x = p[${x}]`),
     'let a = [s, t]\nassert i < a[N % 2].len\nlet x = a[1][i]', 'let a = [s, t]\nassert i < a[0].len\nlet x = a[N % 2][i]', 'let a = [s, t]\nassert i < a[0].len\nlet x = a[N % 2][i + 1]', 'assert i < s.len\ni += N\nlet x = s[i]',
   ]
   for (const body of BODIES) {
