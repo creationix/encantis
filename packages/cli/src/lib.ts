@@ -572,8 +572,24 @@ export function ffiFiles(name: string, header: string, threads = true, hosts: re
   if (imports) return null
   const n = name
   const T = (t: string) => FFI_TYPES[t]
-  const args = (e: FfiExport) => e.params.map((p, i) => `, ${T(p)} a${i}`).join('')
-  const sig = (e: FfiExport) => `${T(e.result)} ${n}_${e.c}(${n}_ffi* p${args(e)})`
+  // A brand is a C type of its own name (reference 2.13): <n>_RopeId, a
+  // typedef of the type it is of, which nothing checks
+  const named = exports.some((e) => e.wasm)
+  const brandsOf = new Map(hosts.flatMap((item) => {
+    if (!item.brands || item.dir !== 'export' || item.kind !== 'func') return []
+    const e = named ? exports.find((x) => x.wasm?.includes(item.name)) : inFfi(item) ? exports.find((x) => x.c === item.name) : undefined
+    return e ? [[e, item.brands] as const] : []
+  }))
+  const typedefs = new Map<string, string>()
+  const C = (e: FfiExport, t: string, brand: string | null | undefined) => {
+    if (!brand) return T(t)
+    typedefs.set(`${n}_${brand}`, T(t))
+    return `${n}_${brand}`
+  }
+  const args = (e: FfiExport) => e.params.map((p, i) => `, ${C(e, p, brandsOf.get(e)?.params[i])} a${i}`).join('')
+  const sig = (e: FfiExport) => `${C(e, e.result, brandsOf.get(e)?.results[0])} ${n}_${e.c}(${n}_ffi* p${args(e)})`
+  const signatures = exports.map((e) => `${n.toUpperCase()}_FFI_API ${sig(e)};`)
+  const declarations = `${[...typedefs].map(([name, base]) => `typedef ${base} ${name};\n`).join('')}${signatures.join('\n')}`
   for (const e of exports) {
     // ${n}_ffi is the instance's type, and ${n}_ffi_<own> its functions
     if (e.c === 'ffi' || FFI_OWN.some((o) => `ffi_${o}` === e.c)) {
@@ -629,7 +645,7 @@ ${memory ? `/* The program's memory: pointers and slices it gives are offsets in
 ${n.toUpperCase()}_FFI_API uint8_t* ${n}_ffi_memory(${n}_ffi* p);
 ${n.toUpperCase()}_FFI_API uint64_t ${n}_ffi_memory_size(${n}_ffi* p);
 ` : ''}
-${exports.map((e) => `${n.toUpperCase()}_FFI_API ${sig(e)};`).join('\n')}
+${declarations}
 
 #ifdef __cplusplus
 }

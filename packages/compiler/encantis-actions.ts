@@ -516,6 +516,18 @@ export const semanticsActions: Record<string, SemanticAction> = {
     return item.toAST()
   },
 
+  // func Set(...) -> type => brand (...): each application a brand
+  FuncDecl_typeFuncBrand(_func, name, params, _arrow, _type, _fatArrow, _brand, body): AST.TypeFuncDecl {
+    return {
+      kind: 'TypeFuncDecl',
+      ident: name.sourceString,
+      params: (params.toAST() as AST.CompositeType).fields,
+      body: body.toAST(),
+      brand: true,
+      span: span(this),
+    } as AST.TypeFuncDecl
+  },
+
   FuncDecl_typeFunc(_func, name, params, _arrow, _type, _fatArrow, body): AST.TypeFuncDecl {
     return {
       kind: 'TypeFuncDecl',
@@ -685,6 +697,17 @@ export const semanticsActions: Record<string, SemanticAction> = {
       stmts: stmts.children.map((s: ohm.Node) => s.toAST()),
       span: span(this),
     } as AST.Block
+  },
+
+  // type RopeId = brand u32
+  TypeDecl_brand(_type, ident, _eq, _brand, type) {
+    return {
+      kind: 'TypeDecl',
+      ident: ident.toAST(),
+      type: type.toAST(),
+      brand: true,
+      span: span(this),
+    } as AST.TypeDecl
   },
 
   TypeDecl_plain(_type, ident, _eq, type) {
@@ -1022,7 +1045,9 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   // [n]mut T, [k * 2]mut T: a length that is a constant expression
-  BaseType_lengthMut(lb, _length, _rb, mut, _element) {
+  BaseType_lengthMut(lb, length, rb, mut, element) {
+    // [RopeId]mut Rope: a table, as BaseType_lengthUpperMut
+    if (/^[A-Z][A-Za-z0-9_]*$/.test(length.sourceString)) return semanticsActions.BaseType_lengthUpperMut.call(this, lb, length, rb, mut, element)
     return refusedArrayMut(this, lb, mut)
   },
 
@@ -1040,8 +1065,18 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   // [N]T: a near miss of [n]T, read as the name
-  BaseType_lengthUpperMut(lb, _name, _rb, mut, _element) {
-    return refusedArrayMut(this, lb, mut)
+  // [RopeId]mut Rope: a table of a brand of u32, which is a slice; the
+  // checker refuses it for any other name, as [n]mut T is refused here
+  BaseType_lengthUpperMut(_lb, name, _rb, _mut, element) {
+    return {
+      kind: 'IndexedType',
+      element: element.toAST(),
+      size: 'expr',
+      length: { kind: 'IdentExpr', name: name.sourceString, span: span(name) },
+      specifiers: [],
+      mutable: true,
+      span: span(this),
+    } as AST.IndexedType
   },
 
 

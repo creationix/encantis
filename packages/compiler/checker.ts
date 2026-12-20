@@ -102,6 +102,9 @@ import {
   type Brand,
   type BrandFunc,
   brandOf,
+  opaqueBrand,
+  brandBase,
+  claimedIndex,
   inClass,
   including,
   classNumbers,
@@ -149,7 +152,7 @@ export type StoredValue = ComptimeValue | AddressValue
 type ConstantPart = StoredValue | ConstantPart[]
 
 export type Symbol =
-  | { kind: 'type'; type: ResolvedType; unique: boolean }
+  | { kind: 'type'; type: ResolvedType }
   // `alias`: a comptime function parameter inside an instance, which stands
   // for the function of that name, and `shown`, how its label shows that
   // function (ComptimeValue). `host`: imported from the host, whose
@@ -3240,7 +3243,7 @@ class CheckContext {
       this.error(decl.span.start, `type '${name}' contains itself: a type can only refer to itself through a pointer or a slice`)
       resolved = RECOVERY
     }
-    this.moduleScope.symbols.set(name, { kind: 'type', type: resolved, unique: false })
+    this.moduleScope.symbols.set(name, { kind: 'type', type: resolved })
     this.typeCache.set(name, resolved)
     this.recordDefinition(name, decl.identSpan.start)
     this.typeDeclaredAt.set(name, decl.span.start)
@@ -3280,13 +3283,54 @@ class CheckContext {
     this.payloadChecks = []
   }
 
+  // Whether an expression is an untyped constant, or a tuple or an array of
+  // them: a number, a string, or what is computed of them alone
+  private untypedConstant(expr: AST.Expr): boolean {
+    const e = ungrouped(expr)
+    if (e.kind === 'TupleExpr') return e.elements.every((element) => element.value !== null && this.untypedConstant(element.value))
+    if (e.kind === 'ArrayExpr') return e.elements.every((element) => this.untypedConstant(element))
+    if (e.kind === 'RepeatExpr') return this.untypedConstant(e.value)
+    if (e.kind === 'LiteralExpr') return e.value.kind !== 'bool' && e.value.kind !== 'none'
+    const type = this.exprTypes.get(e) ?? this.inferExpr(e)
+    return isLiteralType(unwrap(type)) && !brandOf(type)
+  }
+
+  // A table, [B]T: the slice of a brand of u32, or the array of a brand of a
+  // ranged u32, u32#N, with N elements, which claims the brand: only it, or
+  // an untyped constant, indexes it (reference 2.13)
+  private resolveTable(type: AST.IndexedType, name: AST.IdentExpr, element: ResolvedType): ResolvedType {
+    const index = this.resolveType({ kind: 'TypeRef', name: name.name, span: name.span })
+    if (index === RECOVERY) return RECOVERY
+    const written = `[${name.name}]${type.mutable ? 'mut ' : ''}${typeToString(element)}`
+    const brand = opaqueBrand(index)
+    const base = unwrap(brandBase(index))
+    if (!brand || base.kind !== 'primitive' || base.name !== 'u32') {
+      const why = brand ? `${name.name} is a brand of ${typeToString(brandBase(index))}: only a brand of u32 or u32#N indexes a table`
+        : `${name.name} is no brand: a table is indexed by one, type ${name.name} = brand u32`
+      this.error(type.span.start, `${written} is no type: ${why}`)
+      return RECOVERY
+    }
+    if (base.max !== undefined && type.mutable) {
+      this.error(type.span.start, `${written} is no type: [${name.name}]${typeToString(element)} is an array of ${base.max} elements, and mut is written after *, [] or [*], as in *mut [${name.name}]${typeToString(element)}`)
+      return RECOVERY
+    }
+    const table = base.max === undefined ? slice(element, type.mutable, type.optional) : array(element, [Number(base.max)])
+    if (table.kind === 'array') {
+      const bytes = arrayBytes(table)
+      if (bytes !== null && bytes > MAX_ARRAY_BYTES) {
+        this.error(type.span.start, arrayTooLarge(table, bytes))
+        return RECOVERY
+      }
+      if (bytes === null && this.arrayChecks) this.arrayChecks.push({ type: table, at: type.span.start, applied: [...this.applyStack] })
+    }
+    return named(written, table, { key: `[${brand.key}]`, funcs: [], opaque: true, claims: index })
+  }
+
   collectTypeDecl(decl: AST.TypeDecl): void {
     const name = decl.ident.name
     // One declared second is refused (checkCapitalisedNames): the first
     // stands, and nothing of this one is checked.
     if (this.declaredSecond.has(decl)) return
-    // Types with @ prefix are unique/nominal, others are structural aliases
-    const unique = name.startsWith('@')
     this.declaringType = true
     let resolved: ResolvedType
     try {
@@ -3300,7 +3344,11 @@ class CheckContext {
       this.error(decl.span.start, `type '${name}' contains itself: a type can only refer to itself through a pointer or a slice`)
       resolved = RECOVERY
     }
-    this.moduleScope.symbols.set(name, { kind: 'type', type: resolved, unique })
+    // A brand is a type of its own, known by its name (reference 2.13): the
+    // type it is of under the brand. A module that uses another's declares it
+    // again, as it does any type, with the name and the type it is of.
+    if (decl.brand && resolved !== RECOVERY) resolved = named(name, resolved, { key: name, funcs: [], opaque: true })
+    this.moduleScope.symbols.set(name, { kind: 'type', type: resolved })
     this.typeCache.set(name, resolved)
     if (holdsBrand(resolved)) this.brandedTypes.set(name, resolved)
     this.recordDefinition(name, decl.ident.span.start)
@@ -5606,7 +5654,8 @@ class CheckContext {
       case 'ForStmt': {
         // A fixed array in memory is looped over where it is there, as a
         // *[N]T: one in registers is no loop's.
-        const iterated = this.reachInPlace(stmt.iterable, this.receiver(stmt.iterable))
+        const looped = this.receiver(stmt.iterable)
+        const iterated = this.reachInPlace(stmt.iterable, looped)
         const iterableType = unwrap(this.resolvedFirst(stmt.iterable.span.start, iterated, 'iterate over'))
         // Determine element type from iterable
         let elemType: ResolvedType = primitive('u32') // default: unsigned index
@@ -5625,6 +5674,9 @@ class CheckContext {
           const rangeMax = iterableType.values.reduce((max, n) => (n > max ? n : max), 0n)
           elemType = primitive('u32', rangeMax > 0n ? rangeMax : undefined)
           this.defaultOperand(stmt.iterable, iterableType, '32 bits')
+        } else if (opaqueBrand(iterated) && iterableType.kind === 'primitive') {
+          // A count that is a brand is an id, not a count (reference 2.13)
+          this.error(stmt.iterable.span.start, `cannot iterate over ${typeToString(iterated)}: a brand is an id, not a count; ${this.textOf(stmt.iterable) ?? 'n'} as ${typeToString(brandBase(iterated))} reads it as a number`)
         } else if (iterableType.kind === 'slice') {
           elemType = iterableType.element
         } else if (pointee?.kind === 'array' && isValueArray(pointee)) {
@@ -5654,6 +5706,9 @@ class CheckContext {
           // The loop variable is a u32 compared with the count.
           this.error(stmt.iterable.span.start, `a loop count must be an integer of at most 32 bits, not ${typeToString(iterableType)}`)
         }
+        // A table's index is the brand it claims (reference 2.13)
+        const claims = tableClaim(looped)
+        if (claims) indexType = claims
         // The value of each element is held by value in the variable; with
         // &, its address is, as &xs[i] is: writable where the sequence is,
         // and never into a terminated array (5.19)
@@ -5706,6 +5761,13 @@ class CheckContext {
   // to apply to x's type, and v has to widen to it (x can't widen to v's).
   private checkCompoundAssignment(stmt: AST.AssignmentStmt, targetType: ResolvedType): void {
     const op = stmt.op.slice(0, -1)
+    // Nothing computes with a brand (reference 2.13)
+    if (opaqueBrand(targetType)) {
+      const valueType = this.inferExpr(stmt.value)
+      const text = this.source?.slice(stmt.target.span.start, stmt.target.span.end) ?? 'id'
+      this.error(stmt.span.start, `${noOperator(stmt.op, targetType, valueType)}: a brand is compared, never computed with; write ${text} = (${text} as ${typeToString(brandBase(targetType))} ${op} …) as ${typeToString(targetType)}`)
+      return
+    }
     const target = unwrap(this.resolvedFirst(stmt.span.start, targetType, `use '${stmt.op}' on`))
     // A variable of a type parameter: as its operator does (paramOperands)
     if (target.kind === 'param') {
@@ -6479,6 +6541,16 @@ class CheckContext {
 
         // Its length, or the ! of a terminated array, which has none
         let length: ArraySize = '!'
+
+        // A table, [RopeId]T: the brand it is indexed by (reference 2.13)
+        // (a name that is no type, a variant's, is a length as it was written)
+        const upper = type.size === 'expr' && type.length?.kind === 'IdentExpr' && /^[A-Z]/.test(type.length.name) ? type.length : null
+        const claimed = upper && (this.typeFuncNamed(upper.name)?.kind === 'type' || this.pendingTypeNames.has(upper.name)) ? upper : null
+        if (claimed) return this.resolveTable(type, claimed, element)
+        if (type.mutable) {
+          this.error(type.span.start, `${typeText(type)} is no type: mut is written after *, [] or [*], as in *mut ${typeText({ ...type, mutable: false })}`)
+          return RECOVERY
+        }
 
         // A length written as a constant expression ([n]T, [k * 2]T) is
         // computed here, exactly: in an instance [n * 2]u8 is [8]u8.
@@ -7452,6 +7524,17 @@ class CheckContext {
   // Apply the destination to the recorded value. This may be after leaving
   // the scope in which it was checked.
   private receive(expr: AST.Expr, expected: ResolvedType, errorContext?: string): ResolvedType {
+    // A tuple or an array written out is a value of a brand only where each
+    // part of it is an untyped constant: one of typed values is made one
+    // with as (reference 2.13). A table is its elements, and takes any.
+    const written = ungrouped(expr)
+    if ((written.kind === 'TupleExpr' || written.kind === 'ArrayExpr' || written.kind === 'RepeatExpr') && opaqueBrand(expected) && !claimedIndex(expected) && !this.untypedConstant(written)) {
+      this.inferExpr(expr)
+      const given = typeToString(this.exprTypes.get(expr) ?? RECOVERY)
+      this.error(expr.span.start, `${errorContext ? `${errorContext}: ` : ''}cannot assign ${given} to ${typeToString(expected)}: a brand is made from typed values with as, (…) as ${typeToString(expected)}`)
+      this.exprTypes.set(expr, expected)
+      return expected
+    }
     // (x) is x, and meets the type as x does: it has one element whatever
     // the type of x is, so nothing below may take it for a tuple of x's fields.
     const grouped = groupedExpr(expr)
@@ -7987,8 +8070,15 @@ class CheckContext {
           }
           return this.meetNone(named, to, '') === RECOVERY ? RECOVERY : to
         }
+        // A tuple written for a brand of a struct is that struct, made one
+        // (reference 2.13): (items, 0) as Set(K)
+        const made = expr.op === 'as' && ungrouped(expr.expr).kind === 'TupleExpr' ? this.resolveType(expr.type) : null
+        if (made && opaqueBrand(made) && unwrap(brandBase(made)).kind === 'tuple') {
+          this.checkExpr(expr.expr, brandBase(made))
+          return made
+        }
         const inferred = this.inferExpr(expr.expr)
-        const to = this.resolveType(expr.type)
+        const to = made ?? this.resolveType(expr.type)
         // (a cast of a constant that is refused is no number either)
         if (inferred === RECOVERY && this.holdsRefused && holdsNode(expr.expr, (node) => this.refusedParts.has(node))) return RECOVERY
         const reported = this.errorsReported
@@ -9413,6 +9503,29 @@ class CheckContext {
   // The left side being checked of an && or || of the same operator
   private conditions: { expr: AST.Expr; after: (from: AST.Expr) => void } | null = null
 
+  // A brand compares with its own brand or an untyped constant, as what it
+  // is of does, and nothing computes with it (reference 2.13): the type of
+  // an operator a brand refuses, or null where its operands' types decide.
+  private brandOperands(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType, destination?: Layout): ResolvedType | null {
+    const [l, r] = [opaqueBrand(leftType), opaqueBrand(rightType)]
+    if (!l && !r) return null
+    const op = expr.op
+    const [brandSide, brandType] = l ? [expr.left, leftType] : [expr.right, rightType]
+    const text = this.textOf(ungrouped(brandSide)) ?? 'id'
+    const read = `${needsParens(text) ? `(${text})` : text} as ${typeToString(brandBase(brandType))}`
+    if (!COMPARISON_OPS.has(op)) {
+      this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: a brand is compared, never computed with; ${read} reads it as a number, and as ${typeToString(brandType)} makes one`)
+      return RECOVERY
+    }
+    const [otherSide, otherType, otherBrand] = l ? [expr.right, rightType, r] : [expr.left, leftType, l]
+    // (compared as what each is of, with the range it has here)
+    if (otherBrand ? otherBrand.key === (l ?? r)?.key : isLiteralType(unwrap(otherType))) return this.inferBinaryOf(expr, brandBase(leftType), brandBase(rightType), destination)
+    const other = this.textOf(ungrouped(otherSide))
+    const plain = !otherBrand && isInteger(unwrap(otherType)) && other
+    this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: a brand compares with its own brand or a constant${plain ? `; ${needsParens(other) ? `(${other})` : other} as ${typeToString(brandType)} makes one` : ''}`)
+    return primitive('bool')
+  }
+
   // A binary operator on operands of the types given
   private inferBinaryOf(expr: AST.BinaryExpr, leftType: ResolvedType, rightType: ResolvedType, destination?: Layout): ResolvedType {
     const op = expr.op
@@ -9423,6 +9536,8 @@ class CheckContext {
       return primitive('bool')
     }
 
+    const branded = this.brandOperands(expr, leftType, rightType, destination)
+    if (branded) return branded
     const left = unwrap(leftType)
     const right = unwrap(rightType)
     if (SHIFT_OPS.has(op) && isLiteralType(left) && (!isLiteralType(right) || op === '<<<' || op === '>>>')) {
@@ -10592,6 +10707,11 @@ class CheckContext {
       ? cell && cell.kind !== 'projection' ? this.layOut(() => this.inferExpr(expr.operand, cell)) : this.placeType(this.layOut(() => this.inferExpr(expr.operand, cell)), addressed)
       : this.inferExpr(expr.operand, expr.op === '-' ? floatDestination(layout) : undefined))
     const operand = unwrap(operandType)
+    // Nothing computes with a brand (reference 2.13)
+    if ((expr.op === '-' || expr.op === '~' || expr.op === '!') && opaqueBrand(operandType)) {
+      this.error(expr.span.start, `'${expr.op}' cannot be applied to ${typeToString(operandType)}: a brand is compared, never computed with`)
+      return RECOVERY
+    }
 
     switch (expr.op) {
       case '!':
@@ -11006,7 +11126,7 @@ class CheckContext {
       } finally {
         this.insideIfLetCondition = resolvable
       }
-      if (type === RECOVERY) refusedBound = true
+      if (type === RECOVERY || this.brandIndexProblem(e, object, type)) refusedBound = true
       const t = unwrap(type)
       const c = this.evalComptimeExpr(e)
       if (c?.kind === 'int') return { value: c.value, max: c.value + 1n }
@@ -11088,6 +11208,11 @@ class CheckContext {
     if (byNumber && !this.isThere(expr, proven)) proven = false
     if (proven) this.endedAt.delete(expr.span.start)
     else this.noteEnded(expr, [ends[0] ?? [constantSum(0n)], ...(ends[1] ? [ends[1]] : []), length])
+    // A part of a brand of a slice keeps the brand, and the whole of a table
+    // is the table; a part of one starts again at 0, and is a plain slice
+    // (reference 2.13)
+    const kept = objType.kind === 'slice' && opaqueBrand(object) && (!claimedIndex(object) || (!expr.start && !expr.end)) ? object : null
+    if (kept) return proven ? unwrapOptional(kept) : optionalOf(kept)
     return slice(elem, mutable, !proven)
   }
 
@@ -11396,6 +11521,28 @@ class CheckContext {
 
 
 
+  // A table, [RopeId]T, is indexed by the brand it claims or an untyped
+  // constant, and a brand indexes only a table that claims it (reference
+  // 2.13). Whether an index breaks that, said where it does.
+  private brandIndexProblem(at: AST.Expr, indexed: ResolvedType, index: ResolvedType): boolean {
+    const claims = tableClaim(indexed)
+    const brand = opaqueBrand(index)
+    const shown = typeToString(index)
+    if (claims) {
+      if (isLiteralType(unwrap(index)) && !brandOf(index)) return false
+      if (brand && brand.key === opaqueBrand(claims)?.key) return false
+      const of = typeToString(tableOf(indexed) ?? indexed)
+      const text = this.textOf(ungrouped(at)) ?? 'i'
+      const plain = !brand && isInteger(unwrap(index))
+      this.error(at.span.start, `${of} is indexed by ${typeToString(claims)}, not ${shown}${plain ? `: ${needsParens(text) ? `(${text})` : text} as ${typeToString(claims)} makes one` : ''}`)
+      return true
+    }
+    if (!brand) return false
+    const text = this.textOf(ungrouped(at)) ?? 'id'
+    this.error(at.span.start, `${shown} indexes only a table that claims it, [${shown}]T: ${needsParens(text) ? `(${text})` : text} as ${typeToString(brandBase(index))} reads it as a number`)
+    return true
+  }
+
   inferIndex(expr: AST.IndexExpr, layout?: Layout, object?: ResolvedType): ResolvedType {
     // if let and ?? resolve the index they are given, not one it is taken
     // from: in m[i][j] ?? 0 the row m[i] still has to be in range.
@@ -11411,6 +11558,7 @@ class CheckContext {
     // elements whose type did not resolve is checked as an array: its length
     // and how it is held are known.
     if (unresolvedKind(indexed) || unresolved(index)) return RECOVERY
+    if (this.brandIndexProblem(expr.index, indexed, index)) return RECOVERY
     // A fixed array that lies in memory is indexed at run time through its
     // address, as the *[N]T it is there. A constant index picks the element
     // where it is, as in an array held in registers.
@@ -13029,6 +13177,12 @@ class CheckContext {
     owner.applyError = null
     const resolved = named(shown, owner.resolveType(body))
     if (brand) resolved.brand = brand
+    // A brand's application is a brand of its own, one for its arguments as
+    // they are, whoever writes them (reference 2.13)
+    if (typefunc.decl.brand) {
+      const of = args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? brandKeyOf(a) : canonicalKey(a))).join('|')
+      resolved.brand = { key: `${owner.filePath ?? ''}:${name}(${of})`, funcs: brand?.funcs ?? [], opaque: true }
+    }
     applicationOf.set(resolved, { generic: typefunc, args })
     // (Set by error() while the body was resolved, which the compiler cannot see)
     const bodyError = owner.applyError as CheckContext['applyError']
@@ -14756,7 +14910,12 @@ class CheckContext {
   // `at`: a number with the range it has there, and a tuple or an array with
   // each of its parts so. A named type is itself, whatever its parts hold.
   private narrowedParts(type: ResolvedType, key: string, sym: Symbol, at: Point): ResolvedType {
-    if (unwrap(type).kind === 'primitive') return this.narrowedType(key, sym, at) ?? type
+    if (unwrap(type).kind === 'primitive') {
+      // (a brand keeps its brand, the range under it: reference 2.13)
+      const narrowed = this.narrowedType(key, sym, at)
+      const brand = narrowed && opaqueBrand(type)
+      return brand && narrowed ? named(typeToString(type), brandBase(narrowed), brand) : narrowed ?? type
+    }
     if (!this.partsNarrowed.has(sym)) return type
     if (type.kind === 'tuple') {
       const fields = type.fields.map((f, i) => {
@@ -16575,6 +16734,24 @@ function isBrandFunc(a: unknown): a is BrandFunc {
   return typeof a === 'object' && a !== null && 'origin' in a && 'param' in a
 }
 
+// The table a type is, or a pointer points to ([RopeId]T, *[Slot]u32)
+function tableOf(t: ResolvedType): ResolvedType | undefined {
+  if (claimedIndex(t)) return t
+  const u = unwrap(t)
+  return u.kind === 'pointer' && claimedIndex(u.pointee) ? u.pointee : undefined
+}
+
+// The brand that indexes it
+function tableClaim(t: ResolvedType): ResolvedType | undefined {
+  const table = tableOf(t)
+  return table && claimedIndex(table)
+}
+
+// Whether an expression written before ` as T` needs parentheses around it
+function needsParens(text: string): boolean {
+  return !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(text)
+}
+
 // A function given to a generic type, program-wide: its module and its name
 // there
 function brandKeyOf(f: BrandFunc): string {
@@ -18355,6 +18532,13 @@ function castRefused(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
   const source = typeToString(from)
   const target = typeToString(to)
   const cannot = `cannot cast ${source} to ${target}`
+  // A brand is made and read with as, as the type it is of (reference 2.13)
+  if (opaqueBrand(from) || opaqueBrand(to)) {
+    if (op !== 'as') return refused(`${cannot} with ${op}`, `a brand is made and read with as`)
+    if (typeEquals(from, to)) return null
+    const problem = castRefused(brandBase(from), brandBase(to), op, written, writtenTarget, forClass)
+    return problem && { ...problem, said: cannot }
+  }
   if (op === 'to' && !isNumeric(t) && t.kind !== 'pointer' && !(t.kind === 'param' && classNumbers(t.class))) {
     return refused(`the target of 'to' must be a number or pointer type, got ${target}`)
   }

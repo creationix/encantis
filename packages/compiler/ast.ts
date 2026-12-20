@@ -111,6 +111,8 @@ export interface TypeFuncDecl extends BaseNode {
   ident: string
   params: Field[]
   body: Type
+  // `-> type => brand (...)`: each application is a brand (reference 2.13)
+  brand?: true
 }
 
 // A signature declares its parameters and gives a result type.
@@ -156,6 +158,9 @@ export interface TypeDecl extends BaseNode {
   kind: 'TypeDecl'
   ident: TypeRef
   type: Type
+  // `type RopeId = brand u32`: a type of its own, which only itself, an
+  // untyped constant and `as` give a value of (reference 2.13)
+  brand?: true
 }
 
 // enum Name { Variant1, Variant2(payload), ... }

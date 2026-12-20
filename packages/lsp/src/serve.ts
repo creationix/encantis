@@ -158,8 +158,6 @@ function formatSymbolDisplay(symbol: MetaSymbol, typeStr: string): string {
     }
     case 'type':
       return `type ${symbol.name} = ${typeStr}`;
-    case 'unique':
-      return `type ${symbol.name}@ = ${typeStr}`;
     case 'data':
       return symbol.value
         ? `data ${symbol.name}: ${typeStr} = ${symbol.value}`
@@ -298,7 +296,6 @@ const tokenLegend: SemanticTokensLegend = {
 function symbolKindToTokenType(kind: MetaSymbol['kind']): number {
   switch (kind) {
     case 'type':
-    case 'unique':
     case 'typeparam':
       return 0; // type
     case 'func':

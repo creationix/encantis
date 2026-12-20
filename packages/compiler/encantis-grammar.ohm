@@ -31,6 +31,7 @@ Encantis {
   // `extern` lays a struct out as wasm32's C does: each field aligned, the
   // size a multiple of its alignment (reference 9.6)
   TypeDecl = type typeIdent "=" extern "(" FieldList ")"  -- extern
+           | type typeIdent "=" brand Type               -- brand
            | type typeIdent "=" Type                     -- plain
 
   // ============================================================================
@@ -80,7 +81,8 @@ Encantis {
   // its name in lower case. A function without a name parses so that the
   // checker can say it needs one. `inline` makes each call of the function
   // its body, put in at the call (reference 3.5).
-  FuncDecl = func typeIdent ParamList "->" type "=>" Type  -- typeFunc
+  FuncDecl = func typeIdent ParamList "->" type "=>" brand Type  -- typeFuncBrand
+           | func typeIdent ParamList "->" type "=>" Type  -- typeFunc
            | func typeIdent ParamList ("->" Type)? Body  -- upperName
            | inline? func ident? FuncSignature Body        -- func
 
@@ -686,6 +688,9 @@ Encantis {
   inline = "inline" ~identChar
   mut = "mut" ~identChar
   extern = "extern" ~identChar
+  // `type RopeId = brand u32`: a type of its own (reference 2.13). Not a
+  // keyword: only a type declaration's body starts with it.
+  brand = "brand" ~identChar
   as = "as" ~identChar
   to = "to" ~identChar
   asbits = "asbits" ~identChar

@@ -29,13 +29,12 @@ export interface Source {
   meta: MetaOutput;
 }
 
-const MODULE_KINDS: MetaSymbol['kind'][] = ['func', 'type', 'unique', 'global', 'data', 'def', 'variant'];
+const MODULE_KINDS: MetaSymbol['kind'][] = ['func', 'type', 'global', 'data', 'def', 'variant'];
 const OWN_KINDS: MetaSymbol['kind'][] = ['param', 'local', 'typeparam', 'comptime'];
 
 const ITEM_KIND: Record<MetaSymbol['kind'], CompletionItemKind> = {
   func: CompletionItemKind.Function,
   type: CompletionItemKind.Struct,
-  unique: CompletionItemKind.Struct,
   global: CompletionItemKind.Variable,
   local: CompletionItemKind.Variable,
   param: CompletionItemKind.Variable,

@@ -52,7 +52,7 @@ export interface MetaSymbol {
   // typeparam: a generic's `comptime T: type`; comptime: a generic
   // function's comptime function parameter, `comptime before: (T, T) -> bool`
   // variant: a variant of an enum, whose value is its tag
-  kind: 'func' | 'type' | 'unique' | 'global' | 'local' | 'param' | 'data' | 'def' | 'typeparam' | 'comptime' | 'variant'
+  kind: 'func' | 'type' | 'global' | 'local' | 'param' | 'data' | 'def' | 'typeparam' | 'comptime' | 'variant'
   type: number // Index into types array
   def: string // "line:col" (0-indexed)
   refs: string[] // ["line:col", ...]
@@ -883,7 +883,7 @@ class MetaBuilder {
 
     // Get doc comment - only for module-level declarations
     let doc: string | null = null
-    if (kind === 'func' || kind === 'type' || kind === 'unique' || kind === 'global' || kind === 'data' || kind === 'def' || kind === 'variant') {
+    if (kind === 'func' || kind === 'type' || kind === 'global' || kind === 'data' || kind === 'def' || kind === 'variant') {
       const declLine = this.lineMap.offsetToPosition(offset).line
       doc = findDocComment(this.comments, declLine)
     }
@@ -1414,7 +1414,7 @@ class MetaBuilder {
         if (this.builtinHint(expr.span.start, expr.name, symbolIndex !== undefined || type !== undefined)) break
         if (type) {
           this.addHint(expr.span.start, expr.name.length, this.typeRegistry.register(type), symbolIndex)
-        } else if (symbolIndex !== undefined && ['type', 'unique'].includes(this.symbols[symbolIndex].kind)) {
+        } else if (symbolIndex !== undefined && this.symbols[symbolIndex].kind === 'type') {
           // A type's name given for a comptime type parameter, size-of(Point),
           // has no type of its own: it is the type, shown as its symbol is.
           this.addHint(expr.span.start, expr.name.length, this.symbols[symbolIndex].type, symbolIndex)
