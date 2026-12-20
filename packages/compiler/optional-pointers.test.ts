@@ -82,6 +82,22 @@ describe('removed forms', () => {
   })
 })
 
+describe('none cast to an optional is constant, as none is (#407)', () => {
+  test('in data', () => {
+    const forms = (none: (type: string) => string) => watOfSource(`
+      type P = (p: ?*u8, s: ?[]u8, n: u8)
+      data byte = 5:u8
+      data a: *[2]?*u8 = [${none('?*u8')}, byte]
+      data b: *[3]?[]u8 = [${none('?[]u8')}; 3]
+      data c = P(${none('?*u8')}, ${none('?[]u8')}, 7)
+      data d: *?*u8 = ${none('?*u8')}
+      export func f() -> u32 => (a as u32) + (b as u32) + (c as u32) + (d as u32)`).replace(/;;.*/g, '')
+    const written = forms(() => 'none')
+    expect(forms((type) => `none as ${type}`)).toBe(written)
+    expect(forms((type) => `(none as ${type}) as ${type}`)).toBe(written)
+  })
+})
+
 describe('a ?[]T', () => {
   test('is none where its address is 0', async () => {
     const x = await run(`
