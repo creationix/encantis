@@ -5,10 +5,11 @@ import { execFile } from 'node:child_process';
 import { type Dirent, existsSync, lstatSync, statSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { resolveModulePath } from '@encantis/compiler/loader';
+import { typecheckProgram } from '@encantis/compiler/checker';
+import { loadModule, resolveModulePath } from '@encantis/compiler/loader';
 import { pathFor, uriOf } from './paths';
 import type { FoundFiles } from './serve';
-import { checkedAlone, type Files, type SharedName, sharedNames } from './shared';
+import { checkedAlone, type Files, fieldsOf, type SharedName, sharedNames } from './shared';
 
 // More files than a workspace of source has: past this many, the rest are
 // not looked for.
@@ -169,6 +170,12 @@ export function filesAround(file: string, incomplete: (why: string) => void): Fi
       const [path, text] = [pathFor(uri), await read(uri)];
       const alone = text === null ? null : checkedAlone(text);
       return path && text !== null && alone ? sharedOnDisk(alone.module, alone.check, text, path) : [];
+    },
+    async fields(uri) {
+      const path = pathFor(uri);
+      const load = path ? await loadModule(path, { includeTests: true, readFile: (p) => read(uriOf(p)) }) : null;
+      if (!load || load.errors.length > 0) return null;
+      return fieldsOf(typecheckProgram(load.modules, load.entry.path, { includeTests: true }), new Map([...load.modules].map(([p, m]) => [p, m.source])));
     },
   };
 }

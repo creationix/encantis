@@ -410,6 +410,47 @@ export func three() -> u32 => add(1, 2)
   })
 })
 
+// A field is named in the files whose programs hold the file that declares it,
+// and in those that declare its struct again behind an import (#739)
+describe("a struct's field across files", () => {
+  const FIELDS = {
+    'lib.ents': 'type P = (xx: u32, yy: u32)\nexport func mk() -> P => P(1, 2)\nexport func pair(n: u32) -> (tens: u32, ones: u32) => (tens: n / 10, ones: n % 10)\n',
+    'app/mid.ents': 'import "../lib" (\n  "mk" func mk() -> Q\n  "pair" func pair(n: u32) -> (tens: u32, ones: u32)\n)\ntype Q = (xx: u32, yy: u32)\nexport func two() -> u32 { let q: Q = mk()  return q.xx + pair(42).ones }\n',
+    'top.ents': 'import "./app/mid" "two" func two() -> u32\ntype R = (xx: u32)\nexport func top() -> u32 => two() + R(1).xx\n',
+    'broken.ents': 'import "./lib" "pair" func pair(n: u32) -> (tens: u32, ones: u32)\nimport "./gone" "g" func g() -> u32\nexport func f() -> u32 => pair(1).ones + g()\n',
+  }
+  test('references and rename in every file that names it, and a warning for a file that does not load', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+    try {
+      for (const [name, text] of Object.entries(FIELDS)) {
+        await mkdir(join(dir, name, '..'), { recursive: true })
+        await writeFile(join(dir, name), text)
+      }
+      await mkdir(join(dir, '.git'))
+      await writeFile(join(dir, '.git/HEAD'), 'ref: refs/heads/main\n')
+      const ask = (...args: string[]) => {
+        const run = Bun.spawnSync([process.execPath, CLI, ...args], { cwd: dir, timeout: 60000 })
+        return { lines: run.stdout.toString().trim().replaceAll('\\', '/').split('\n'), stderr: run.stderr.toString() }
+      }
+      const unloaded = 'Warning: there may be more, as not every file was looked in:'
+      // From lib.ents, its own use and mid.ents's (the import's is a declaration)
+      const ones = ask('references', 'lib.ents:3:ones')
+      expect(ones.lines).toEqual(['lib.ents:3:70', 'app/mid.ents:6:68'])
+      expect(ones.stderr).toContain(`${unloaded} `)
+      expect(ones.stderr).toContain('broken.ents does not load with the files it imports')
+      // mid.ents's Q is lib.ents's P, which mk gives; top.ents's R is another
+      for (const at of ['lib.ents:1:xx', 'app/mid.ents:5:xx', 'app/mid.ents:6:xx']) {
+        expect(ask('references', at).lines).toEqual(['app/mid.ents:6:54'])
+      }
+      expect(ask('rename', 'app/mid.ents:6:xx').lines).toEqual(['xx: 3 locations', '  app/mid.ents:5:11', '  app/mid.ents:6:54', '  lib.ents:1:11'])
+      // Nothing is written
+      for (const [name, text] of Object.entries(FIELDS)) expect(await readFile(join(dir, name), 'utf8')).toBe(text)
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+})
+
 // In a generic's body a name is what it is in each instance: hover prints the
 // type it is declared with and its type in each instance, and references
 // from one of several functions of a name list the calls that call it.

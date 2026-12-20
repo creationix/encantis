@@ -275,7 +275,7 @@ func open(comptime T: type, b: Box(T)) -> T => b.v
       instances: [{ in: ['Two(i64, u8)'], type: '?*Two(u8, i64)' }, { in: ['Two(u8, i64)'], type: '?*Two(i64, u8)' }],
     })
     for (const field of [program.indexOf('len: u32)'), program.indexOf('b: ?*Two')]) {
-      expect(gotoDefinition(source, module, check, field)?.location.offset).toBe(rename(source, module, check, field)!.field!)
+      expect(gotoDefinition(source, module, check, field)?.location.offset).toBe(rename(source, module, check, field)!.declared![0].offset)
       // Its references are the field's own places, those rename has
       expect(fieldPlaces(source, module, check, field)).toEqual(offsetsOf(rename(source, module, check, field)!.locations))
     }
@@ -1090,7 +1090,7 @@ export func f() -> u32 {
     for (const at of [declared, code.indexOf('.count') + 1]) {
       const found = rename(source, module, check, at)
       expect(places(found)).toEqual(expected)
-      expect(found?.field).toBe(declared)
+      expect(found?.declared).toEqual([{ file: null, offset: declared }])
     }
     // At the shorthand the name is the variable it binds
     expect(places(rename(source, module, check, code.lastIndexOf('count:,')))).toEqual([`${code.lastIndexOf('count:,')}`, `${code.lastIndexOf('count')}`])
@@ -1115,14 +1115,18 @@ export func f(v: *Vec(u8), w: *Vec(u32), a: A) -> u32 => size(v) + size(w) + a.c
     expect(places(rename(source, module, check, code.indexOf('a.at') + 2))).toEqual([`${code.indexOf('at: u32')}f`, `${code.indexOf('a.at') + 2}f`])
   })
 
-  test("a field of another module's struct is renamed there", async () => {
+  test("a field of another module's struct is renamed there and here", async () => {
     const lib = 'export func pair(n: u32) -> (count: u32, clipped: bool) => (count: n, clipped: n > 9)\n'
     const main = 'import "./lib" "pair" func pair(n: u32) -> (count: u32, clipped: bool)\nexport func f() -> u32 => pair(3).count\n'
     const files = new Map([[resolve('/q/lib.ents'), lib], [resolve('/q/main.ents'), main]])
     const load = await loadModule('/q/main.ents', { readFile: async path => files.get(path) ?? null })
     const results = typecheckProgram(load.modules, load.entry.path).results
     const check = results.get(load.entry.path)!
-    expect(rename(main, load.entry.module, check, main.indexOf('.count') + 1)?.refused).toBe("'count' is a field of a struct that lib.ents declares: rename it there")
+    // From main.ents: its places, and where lib.ents declares it, which is
+    // renamed there (#739)
+    const here = rename(main, load.entry.module, check, main.indexOf('.count') + 1)
+    expect([here?.refused, places(here)]).toEqual([undefined, [`${main.indexOf('count:')}f`, `${main.indexOf('.count') + 1}f`]])
+    expect(here?.declared).toEqual([{ file: resolve('/q/lib.ents'), offset: lib.indexOf('count:') }])
     // lib.ents names it where it declares it and where its literal gives it
     const own = load.modules.get(resolve('/q/lib.ents'))!
     const there = rename(lib, own.module, results.get(resolve('/q/lib.ents'))!, lib.indexOf('count:'))
@@ -1284,7 +1288,7 @@ test "two" {
     // where its struct declares it
     for (const field of [at(2, 'x: i32'), at(2, 'y: i32'), at(5, 'x: 1'), at(5, 'y: 2'), at(18, 'x: a')]) {
       expect(hover(source, module, check, field)).toBeNull()
-      expect(gotoDefinition(source, module, check, field)?.location.offset).toBe(rename(source, module, check, field)!.field!)
+      expect(gotoDefinition(source, module, check, field)?.location.offset).toBe(rename(source, module, check, field)!.declared![0].offset)
       // Its references are the field's own places, those rename has
       expect(fieldPlaces(source, module, check, field)).toEqual(offsetsOf(rename(source, module, check, field)!.locations))
     }
@@ -1301,7 +1305,7 @@ test "two" {
       for (const offset of from) {
         const found = rename(source, module, check, offset)
         expect(offsets(found)).toEqual(places)
-        expect(found?.field).toBe(places[0])
+        expect(found?.declared).toEqual([{ file: null, offset: places[0] }])
         expect(found?.locations.every((l) => l.field)).toBe(true)
       }
     }

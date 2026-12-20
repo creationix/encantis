@@ -5,11 +5,10 @@
 // =============================================================================
 
 import type { ExportDecl, Module } from '@encantis/compiler/ast';
-import type { TypeCheckResult } from '@encantis/compiler/checker';
-import { typecheck } from '@encantis/compiler/checker';
+import { type ProgramCheckResult, type TypeCheckResult, typecheck } from '@encantis/compiler/checker';
 import { getSourceImports, isSourceImport, resolveModulePath } from '@encantis/compiler/loader';
 import { parse } from '@encantis/compiler/parser';
-import { findReferences } from '@encantis/compiler/queries';
+import { fieldLocations, findReferences, type RenameLocation } from '@encantis/compiler/queries';
 import { fileOf, pathFor, sameFileSystem, uriFor } from './paths';
 import { recoverParse } from './recover';
 import { nameAfter, pieces } from './scan';
@@ -116,6 +115,19 @@ export interface Files {
   list(): Promise<string[]>;
   read(uri: string): Promise<string | null>;
   shared(uri: string): Promise<SharedName[]>;
+  // What names fields in each file of the program of a file, or null where
+  // the program does not load
+  fields(uri: string): Promise<FileFields[] | null>;
+}
+
+// A file of a program, by the path the program has for it, and what the
+// program's check knows of the fields it names
+export interface FileFields extends Pick<TypeCheckResult, 'fieldNames' | 'references' | 'sameFields'> {
+  path: string;
+  text: string;
+}
+export function fieldsOf(program: ProgramCheckResult, sources: ReadonlyMap<string, string>): FileFields[] {
+  return [...program.results].map(([path, { fieldNames, references, sameFields }]) => ({ path, text: sources.get(path) ?? '', fieldNames, references, sameFields }));
 }
 
 // The files that import a file and what it exports by a name, or may
@@ -150,6 +162,119 @@ export async function referencesTo(files: Files, { uri, exported }: SharedName, 
     found.push({ uri: file, text, places: [...places].sort(([a], [b]) => a - b).map(([at, length]) => ({ at, length })) });
   }
   return found;
+}
+
+// A field's places in each file that names it, each as rename gives it, and
+// where the file declares it. A field is named by a file whose program holds
+// the file that declares it, also where it imports that file through others,
+// and no import names it: the file's program says which fields it names (see
+// TypeCheckResult.fieldNames). A struct is not imported, so a file that uses
+// another's declares it again, and its import ties the two: a field is
+// declared in each of them (sameFields), whose files are looked in too. One
+// check of a program answers for every file in it: they are checked from the
+// one that imports the most, and only where the field's name is written and
+// the imports lead to a file that declares it. `unchecked`: the files of those
+// whose program does not load.
+export interface FieldFound {
+  uri: string;
+  text: string;
+  places: RenameLocation[];
+  declared: number[];
+}
+export async function fieldsTo(files: Files, declared: readonly { uri: string; offset: number }[], name: string): Promise<{ found: FieldFound[]; unchecked: string[] }> {
+  const listed = await files.list();
+  const uris = new Map<string, string>();
+  for (const uri of [...declared.map((d) => d.uri), ...listed]) if (!uris.has(fileOf(uri))) uris.set(fileOf(uri), uri);
+  // Where each file declares it
+  const declaring = new Map<string, Set<number>>();
+  const declare = (file: string, offset: number) => {
+    const at = declaring.get(file) ?? new Set();
+    if (at.has(offset)) return false;
+    declaring.set(file, at.add(offset));
+    return true;
+  };
+  for (const { uri, offset } of declared) declare(fileOf(uri), offset);
+  const imports = new Map<string, Promise<string[]>>();
+  const importsOf = (uri: string): Promise<string[]> => {
+    let found = imports.get(uri);
+    if (!found) {
+      const path = pathFor(uri);
+      found = path === null ? Promise.resolve([]) : files.read(uri).then((text) => importedIn(text ?? '').map((spec) => uriFor(resolveModulePath(spec, path), uri)));
+      imports.set(uri, found);
+    }
+    return found;
+  };
+  const reached = new Map<string, Promise<Set<string>>>();
+  const reachedFrom = (uri: string): Promise<Set<string>> => {
+    let found = reached.get(uri);
+    if (!found) {
+      found = (async () => {
+        const all = new Set([uri]);
+        for (const from of all) for (const to of await importsOf(from)) all.add(to);
+        return new Set([...all].map(fileOf));
+      })();
+      reached.set(uri, found);
+    }
+    return found;
+  };
+  const written = new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`);
+  // What each program said of each file it holds that writes the name
+  const known = new Map<string, { tables: FileFields[]; files: Map<string, string> }[]>();
+  const unchecked = new Set<string>();
+  for (let more = true; more; ) {
+    more = false;
+    const asked: { uri: string; file: string; size: number }[] = [];
+    for (const [file, uri] of uris) {
+      if (known.has(file) || unchecked.has(file) || !written.test((await files.read(uri)) ?? '')) continue;
+      const reach = await reachedFrom(uri);
+      if ([...reach].some((f) => declaring.has(f))) asked.push({ uri, file, size: reach.size });
+    }
+    for (const { uri, file } of asked.sort((a, b) => b.size - a.size)) {
+      if (known.has(file)) continue;
+      const program = await files.fields(uri);
+      if (!program) {
+        unchecked.add(file);
+        continue;
+      }
+      const fileAt = new Map(program.map((m) => [m.path, fileOf(uriFor(m.path, uri))]));
+      for (const tables of program) {
+        const own = fileAt.get(tables.path) as string;
+        if (!written.test(tables.text)) continue;
+        if (!uris.has(own)) uris.set(own, uriFor(tables.path, uri));
+        known.set(own, [...(known.get(own) ?? []), { tables: [tables], files: fileAt }]);
+      }
+      more = true;
+    }
+    // A field one file declares again is the other's too
+    for (let grown = true; grown; ) {
+      grown = false;
+      for (const [own, checks] of known) {
+        for (const { tables, files: fileAt } of checks) {
+          for (const { sameFields } of tables) {
+            for (const [offset, theirs] of sameFields) {
+              const tied = [{ file: own, offset }, ...theirs.map((t) => ({ file: fileAt.get(t.file) ?? fileOf(uriFor(t.file, uris.get(own) as string)), offset: t.offset }))];
+              if (!tied.some((t) => declaring.get(t.file)?.has(t.offset))) continue;
+              for (const t of tied) if (declare(t.file, t.offset)) grown = more = true;
+            }
+          }
+        }
+      }
+    }
+  }
+  const found: FieldFound[] = [];
+  for (const [file, uri] of uris) {
+    const checks = known.get(file);
+    if (!checks) continue;
+    const places = new Map<number, RenameLocation>();
+    for (const { tables, files: fileAt } of checks) {
+      for (const t of tables) {
+        const at = [...fileAt].flatMap(([path, f]) => [...(declaring.get(f) ?? [])].map((offset) => ({ file: f === file ? null : path, offset })));
+        for (const l of fieldLocations(t, at, name.length)) places.set(l.offset, l);
+      }
+    }
+    if (places.size > 0) found.push({ uri, text: checks[0].tables[0].text, places: [...places.values()].sort((a, b) => a.offset - b.offset), declared: [...(declaring.get(file) ?? [])].sort((a, b) => a - b) });
+  }
+  return { found, unchecked: [...unchecked].map((file) => uris.get(file) as string) };
 }
 
 // The files that import a name and call it what the file that exports it
