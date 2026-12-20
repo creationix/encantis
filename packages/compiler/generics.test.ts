@@ -710,6 +710,7 @@ export func c(x: i32) -> i32 => clamp(x, 0, 10)`
     expect(instancesOf(source)).toEqual(['clamp<i32>', 'even<u32>', 'fact<u64>', 'max<i32>', 'min<i32>', 'odd<u32>'])
   })
 
+  const said = (source: string) => typecheck(parse(source).module as AST.Module, { source }).errors.map((e) => e.message)
   describe('a generic that never stops instantiating itself is one error', () => {
     test('when each instance asks for one more', () => {
       const source = `func deep(comptime T: type, n: u32) -> u32 => if n == 0 { sizeof(T) } else { deep(*T, n - 1) }
@@ -743,40 +744,25 @@ export func f() -> u32 => deep(u8, 1)`
       expect(errors[0].length).toBeLessThan(260)
     })
 
-    // (with the source, which the message quotes)
-    const said = (source: string) => typecheck(parse(source).module as AST.Module, { source }).errors.map((e) => e.message)
-
-    // Where arithmetic on a number wraps on the way, that is where it was
-    // meant to end (#638)
-    test('says the first call whose argument wrapped', () => {
-      const pow = 'func pow(comptime e: u32, x: u64) -> u64 => if e == 0 { 1 } else { x * pow(e - 1, x) }\n'
-      const at = (of: string) => said(`${pow}export func f(x: u64) -> u64 => pow(${of}, x)`)
-      const wrapped = 'pow(e = 0), where e - 1 = 4294967295 (wrapped in u32) → …'
-      const limit = "too many nested instantiations (64) while instantiating 'pow': "
-      expect(at('2')).toEqual([`${limit}pow(e = 2) → pow(e = 1) → ${wrapped}, in pow(e = 4294967235)`])
-      expect(at('30')).toEqual([`${limit}pow(e = 30) → pow(e = 29) → … → ${wrapped}, in pow(e = 4294967263)`])
-      // (the last one that may be made is the one that wraps)
-      expect(at('63')).toEqual([`${limit}pow(e = 63) → pow(e = 62) → … → ${wrapped}, in pow(e = 0)`])
-      // None wrapped yet
-      expect(at('64')).toEqual([`${limit}pow(e = 64) → pow(e = 63) → pow(e = 62) → …, in pow(e = 1)`])
+    test('when a number grows', () => {
+      const count = 'func count(comptime n: u32, x: u32) -> u32 => if x == 0 { n } else { count(n + 1, x - 1) }\n'
+      expect(said(`${count}export func f(x: u32) -> u32 => count(0, x)`)).toEqual(["too many nested instantiations (64) while instantiating 'count': count(n = 0) → count(n = 1) → count(n = 2) → …, in count(n = 63)"])
     })
+  })
 
-    test('also in parentheses, and with a type', () => {
-      for (const arg of ['(n - 1)', '(n - 1):u32', '((n - 1):u32)', '(n) - 1:u32', 'n - (2 - 1)']) {
-        expect(said(`func an(comptime n: u32) -> u32 => if n == 0 { 1 } else { an(${arg}) }
-export func f() -> u32 => an(1)`)).toEqual([
-          `too many nested instantiations (64) while instantiating 'an': an(n = 1) → an(n = 0), where ${arg} = 4294967295 (wrapped in u32) → …, in an(n = 4294967234)`,
-        ])
-      }
-    })
-
-    test('through several generics', () => {
-      expect(said(`func even(comptime n: u8, x: u32) -> u32 => odd((n - 1), x)
+  // One that counts down ends where the number is no longer one of its type,
+  // in the branch that a number of 0 never takes (#638, #692)
+  test('a generic that counts down past 0 is refused at 0', () => {
+    const past = (type: string, of: string) => `-1 does not fit ${type}: a constant does not wrap. To wrap, compute it in i64 and write to ${type} after it, in ${of}`
+    const pow = 'func pow(comptime e: u32, x: u64) -> u64 => if e == 0 { 1 } else { x * pow(e - 1, x) }\n'
+    for (const of of ['2', '30', '63']) expect(said(`${pow}export func f(x: u64) -> u64 => pow(${of}, x)`)).toEqual([past('u32', 'pow(e = 0)')])
+    expect(said(`${pow}export func f(x: u64) -> u64 => pow(64, x)`)).toEqual(["too many nested instantiations (64) while instantiating 'pow': pow(e = 64) → pow(e = 63) → pow(e = 62) → …, in pow(e = 1)"])
+    for (const arg of ['(n - 1)', '(n - 1):u32', '((n - 1):u32)', '(n) - 1:u32', 'n - (2 - 1)']) {
+      expect(said(`func an(comptime n: u32) -> u32 => if n == 0 { 1 } else { an(${arg}) }\nexport func f() -> u32 => an(1)`)).toEqual([past('u32', 'an(n = 0)')])
+    }
+    expect(said(`func even(comptime n: u8, x: u32) -> u32 => odd((n - 1), x)
 func odd(comptime n: u8, x: u32) -> u32 => even(n - 1:u8, x)
-export func f(x: u32) -> u32 => even(1, x)`)).toEqual([
-        "too many nested instantiations (64) while instantiating 'even': even(n = 1) → odd(n = 0), where n - 1:u8 = 255 (wrapped in u8) → …, in odd(n = 194)",
-      ])
-    })
+export func f(x: u32) -> u32 => even(1, x)`)).toEqual([past('u8', 'odd(n = 0)')])
   })
 
   test('a type argument may be as large as the program makes it', () => {

@@ -1416,20 +1416,38 @@ cannot assign u8 to u32#n
 cannot assign *[256]u8 to *[n]u8
 ```
 
-One number further each is right for one: `pop` for 4294967295 elements of no bytes, the others for 255.
+A step that fits its type for no number is refused at the declaration too. So is `pop` for elements of any type: `n + 1` is no `u32` for 4294967295, the only `n` that would make the place of `len` a whole `u32`.
 
 ```ents
 func Vec(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
 
 func pop(comptime n: u32, comptime T: type, v: *mut Vec(n, T)) { v.len = v.len - 1 }
+func far(comptime n: u32) -> u32 => (n + 5000000) * 1000
+func under(comptime n: u8) -> u8 => 0:u8 - n - 1
+```
+
+```errors
+cannot assign u32 to u32#(n + 1)
+this is at least 5000000000 for every number it can be given, which does not fit u32
+this is at most -1 for every number it can be given, which does not fit u8
+```
+
+One number further each is right for one, and so the declaration is accepted: `pop` for 4294967295 elements of no bytes, with `n + 1` in a type that holds it, `least` and `zero` for that number alone, the others for 255.
+
+```ents
+func Vec(comptime n: u32, comptime T: type) -> type => (len: u32#((n as u64) + 1), items: [n]T)
+
+func pop(comptime n: u32, comptime T: type, v: *mut Vec(n, T)) { v.len = v.len - 1 }
+func least(comptime n: u32) -> u32 => n - 4294967295
+func zero(comptime n: u32) -> u32 => -(n - 4294967295)
 func at(comptime n: u8, p: *[n]u8) -> u8 => p[254]
 func below(comptime n: u8) -> u32#n => 254
-func byte(comptime n: u8, x: u8) -> u32#(n + 1) => x
+func byte(comptime n: u8, x: u8) -> u32#((n as u32) + 1) => x
 func longer(comptime n: u8, p: *[255]u8) -> *[n]u8 => p
 
 export func f(v: *mut Vec(4294967295, [0]u8), p: *[255]u8, x: u8) -> u32 {
   pop(v)
-  return at(p) + below(255) + byte(255, x) + longer(255, p)[0]
+  return at(p) + below(255) + byte(255, x) + longer(255, p)[0] + least(4294967295) + zero(4294967295)
 }
 ```
 
@@ -1466,7 +1484,7 @@ cannot assign u16 to u32#(m + 1)
 argument 2: cannot assign int(301) to u32#301
 ```
 
-A number worked out past those of every type may be any: a shift of it has no most. And an error in a generic type's length or bound gives it in the parameters of the function.
+An error in a generic type's length or bound gives it in the parameters of the function. A step fits its type, so what is left of one is at most what is left of the type's largest number.
 
 ```ents
 func W(comptime k: u16) -> type => (a: u32#(k + 1))
@@ -1478,6 +1496,7 @@ func cut(comptime n: u8, p: *[n]u8) -> []u8 => p[0..300]
 ```
 
 ```errors
+cannot assign u32 to u32#(((n * n * n) >> 511) >> 489)
 cannot assign int(70000) to u32#(n + 1)
 cannot assign u32 to u32#((n / 2) + 1)
 range 0..300 is out of bounds for *[n]u8
@@ -1588,14 +1607,14 @@ data two: *[2]u8 = [1, 2]
 export func k() -> u8 => f2(2, two, first)
 ```
 
-An annotation or cast to the type parameter gives a concrete value. Only the literal in `s7` needs to fit the class.
+An annotation or cast to the type parameter gives a concrete value, which is a constant where every type of the class holds it. Only the literal in `s7` needs to fit the class, and the count in `s9` is below the width of no `u8`.
 
 ```ents
-func s1(comptime T: int, x: T) -> T => x << (8 as T)
+func s1(comptime T: int, x: T) -> T => x << (7 as T)
 func s2(comptime T: int, x: T) -> T => x / (0.5 to T)
 func s3(comptime T: int, x: T) -> T {
   let y = x
-  y <<= (8 as T)
+  y <<= (7 as T)
   return y
 }
 func s4(comptime T: int, x: T) -> T => x << ((0x100000000:i64) to T)
@@ -1603,10 +1622,12 @@ func s5(comptime T: int, x: T) -> T => x / 0:T
 func s6(comptime T: int, x: T) -> T => x / ((0x100000000:i64) to T)
 func s7(comptime T: float, x: T) -> T => x / 0
 func s8(comptime T: int) -> T => 1 / (0 as T)
+func s9(comptime T: int, x: T) -> T => x << (8 as T)
 ```
 
 ```errors
 integer literal at the type parameter T: write 0.0
+shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
 ```
 
 A constant shifted by such a count is an `i32` shift, as with any typed count, whatever it is given to: the constant's type is written.
@@ -3985,14 +4006,14 @@ Substitution keeps a prefix minus outside the conversion. The conversion decides
 func neg(comptime n: i32) -> f32 => -n asbits f32
 func negative_zero(comptime n: i32) -> f32 => -n to f32
 func widen(comptime n: i32) -> i64 => -n as i64
-func annotated(comptime n: u8) -> u8 => -n:u8
+func annotated(comptime n: i8) -> i8 => -n:i8
 func literal(comptime n: i32) -> u32 => -1.5 within u32
 
 test "negate after converting" {
   assert neg(1065353216) == -1.0
   assert negative_zero(0) asbits u32 == 0x80000000
   assert widen(-2147483648) == 2147483648
-  assert annotated(5) == 251
+  assert annotated(5) == -5
   assert literal(1) == 0
 }
 ```
@@ -4353,7 +4374,7 @@ export func z() -> u32 => sum(nothing)
 runtime index on *[0]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in sum(n = 0)
 ```
 
-Recursion on a value that changes: with no compile-time `if`, each instance asks for the next, until the limit of nested instantiations. `e - 1` is `u32` arithmetic on the constant `0:u32` in `pow(e = 0)`, and wraps, as it does written by hand. The error shows how the chain began and the argument that wrapped.
+Recursion on a value that changes: with no compile-time `if`, each instance asks for the next, until the limit of nested instantiations. The error shows how the chain began. One that counts down ends at `pow(e = 0)`, where `e - 1` is `0:u32 - 1`, which is no `u32`, as written by hand.
 
 ```ents
 func pow(comptime e: u32, x: u64) -> u64 => if e == 0 { 1 } else { x * pow(e - 1, x) }
@@ -4364,7 +4385,7 @@ export func g(x: u32) -> u32 => count(0, x)
 ```
 
 ```errors
-too many nested instantiations (64) while instantiating 'pow': pow(e = 3) → pow(e = 2) → pow(e = 1) → pow(e = 0), where e - 1 = 4294967295 (wrapped in u32) → …, in pow(e = 4294967236)
+-1 does not fit u32: a constant does not wrap. To wrap, compute it in i64 and write to u32 after it, in pow(e = 0)
 too many nested instantiations (64) while instantiating 'count': count(n = 0) → count(n = 1) → count(n = 2) → …, in count(n = 63)
 ```
 
@@ -4383,7 +4404,7 @@ export func g() -> u8 => f(300)
 cannot assign u32 to u8: 300 does not fit, in f(n = 300)
 ```
 
-An error a number makes in the body of a generic type is the application's, reported once for each, with the use it was required from: `Ring(0, u32)` and `Ring(0, u8)` are two. What is made of it says nothing more. A body that applies its type to numbers that grow is stopped at once: by the parameter's type here, or at 1000 levels.
+An error a number makes in the body of a generic type is the application's, reported once for each, with the use it was required from: `Ring(0, u32)` and `Ring(0, u8)` are two. What is made of it says nothing more. A body that applies its type to numbers that grow is stopped at once: where one no longer fits its type here, or at 1000 levels.
 
 ```ents
 func Ring(comptime n: u32, comptime T: type) -> type => (head: u32#n, count: u32, items: *mut [n]T)
@@ -4397,7 +4418,7 @@ export func h(t: *T2(1)) -> u32 => 0
 ```errors
 range bound must be at least 1: u32#0 has no values, in Ring(0, u32)
 range bound must be at least 1: u32#0 has no values, in Ring(0, u8)
-argument 1 of 'T2': cannot assign int(4294967296) to u32, in T2(2147483648)
+4294967296 does not fit u32: a constant does not wrap. To wrap, compute it in u64 and write to u32 after it, in T2(2147483648)
 ```
 
 A length that divides by zero.

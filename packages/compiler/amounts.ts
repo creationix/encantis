@@ -59,6 +59,18 @@ export function givenAmount(name: string, least: bigint, most: bigint): Amount {
   }
 }
 
+// A number that is refused where it is not from `least` to `most`
+export function amountWithin(of: Amount, least: bigint, most: bigint): Amount {
+  if (of.key[0] !== '#') return rangeAmount(of.least() > least ? of.least() : least, of.most() < most ? of.most() : most, of.shown)
+  return once(of, `${of.key} in ${least}..${most}`, (key) => ({
+    least: () => (of.least() > least ? of.least() : least),
+    most: () => (of.most() < most ? of.most() : most),
+    atMost: (limit) => of.atMost(limit < most ? limit : most),
+    key,
+    shown: of.shown,
+  }))
+}
+
 // What an operator (or min, max, abs; `neg` is a unary -) gives on whole
 // numbers. One operation on one number is one amount, so that a type that
 // doubles its number at each of twenty levels has twenty of them.

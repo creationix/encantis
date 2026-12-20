@@ -4134,7 +4134,7 @@ describe('module codegen', () => {
       global ratio: f32 = 1.0 / 4.0
       global count: i64 = table.len
       global wide: f64 = 5.0:f32
-      global mask: u8 = 255 & (~0:u8 << 4)
+      global mask: u8 = 255 & ~0xf:u8
       global ones: u64 = ~0:u64
     `)
     expect(wat).toContain('(global $zero (mut i32) (i32.const 0))')

@@ -553,15 +553,15 @@ describe('a count that is the length of a slice has its bytes in memory (#642)',
     expect(tests('z[..n] = 0\nd[..n] = 1')).toBe(2)
   })
 
-  test('a def that wraps in its type is that value in a bound', () => {
+  test('a def of typed arithmetic is its value in a bound', () => {
     const copy = (n: string) => {
-      const { check } = checked(`def wrapped = (4:u32) - 9\ndef half = ((4:u32) - 9) / 2\nexport func f(${PARAMS}) {\n${n} = q[..2147483645]\n}`)
+      const { check } = checked(`def large = 4294967291:u32\ndef half = (4294967295:u32 - 4) / 2\nexport func f(${PARAMS}) {\n${n} = q[..2147483645]\n}`)
       expect(check.errors.map((e) => e.message)).toEqual([])
       return check.lengthChecked.size === 0
     }
     expect(copy('d[a..a + half]')).toBe(true)
-    expect(copy('d[a..a + (wrapped / 2)]')).toBe(true)
-    expect(copy('d[a..a + wrapped]')).toBe(false)
+    expect(copy('d[a..a + (large / 2)]')).toBe(true)
+    expect(copy('d[a..a + large]')).toBe(false)
   })
 
   // A fill with a value that is no one byte is a loop, up to the end of
@@ -902,8 +902,9 @@ ${body}
       if (parsed.errors.length > 0) throw new Error(`seed ${seed}: ${parsed.errors[0].message}\n${plain.source}`)
       const compiled = await wasmOfFiles({ '/main.ents': plain.source, '/g.ents': GLOBALS })
       const { check } = compiled
-      // (constant bounds past an array's end, or of two lengths, are refused)
-      if (check.errors.length > 0 && check.errors.every((e) => /out of bounds|cannot copy \d+ elements/.test(e.message))) continue
+      // (constant bounds past an array's end, or of two lengths, are refused,
+      // and so is a sum of constants that does not fit its type)
+      if (check.errors.length > 0 && check.errors.every((e) => /out of bounds|cannot copy \d+ elements|does not fit u32: a constant does not wrap/.test(e.message))) continue
       if (check.errors.length > 0) throw new Error(`seed ${seed}: ${check.errors[0].message} at ${plain.source.slice(check.errors[0].offset, check.errors[0].offset + 60)}\n${plain.source}`)
       const ranges = new Map<number, AST.SliceExpr>()
       for (const e of check.exprTypes.keys()) if (e.kind === 'SliceExpr') ranges.set(e.span.start, e)

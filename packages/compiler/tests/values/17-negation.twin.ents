@@ -1,6 +1,7 @@
 // -k is the negation of k, the typed constant 3:i32, folded to the
 // constant -3 as -(3:i32) is: through an annotation, and twice for --k.
-// Negation is in k's type: an unsigned k has no negative number.
+// Negation is in k's type: the negative of an unsigned k is made in a wider
+// one, as a constant does not wrap.
 func f_m3(x:i32) -> i32 => x * 3
 func f_3(x:i32) -> i32 => x * -3
 func g_5(x:i32) -> i32 => x - 5
