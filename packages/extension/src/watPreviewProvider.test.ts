@@ -102,6 +102,7 @@ const workspace = {
 mock.module('vscode', () => ({ Uri, EventEmitter, window, workspace, StatusBarAlignment: { Left: 1, Right: 2 } }))
 const { WatPreviewProvider, WAT_SCHEME } = await import('./watPreviewProvider')
 
+const noOptimizer = { load: async () => {}, optimize: async (wasm: Uint8Array) => ({ wasm, plan: null }), places: async () => [] }
 const dir = mkdtempSync(join(tmpdir(), 'encantis-preview-'))
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -137,14 +138,14 @@ describe('the preview', () => {
   })
 
   test('of a file with a # in its name compiles', async () => {
-    const provider = new WatPreviewProvider()
+    const provider = new WatPreviewProvider(noOptimizer)
     const { doc } = await preview(provider, 'odd #1.ents', 'export func one() -> i32 => 1\n')
     expect(doc.getText()).toContain('(export "one"')
     provider.dispose()
   })
 
   test('refreshes once edits stop, not on each one', async () => {
-    const provider = new WatPreviewProvider()
+    const provider = new WatPreviewProvider(noOptimizer)
     const { path, doc } = await preview(provider, 'typed.ents', 'export func one() -> i32 => 1\n')
     const fired: string[] = []
     provider.onDidChange(uri => fired.push(uri.toString()))
@@ -159,7 +160,7 @@ describe('the preview', () => {
   })
 
   test('shows its status bar while a preview is visible, with that preview size', async () => {
-    const provider = new WatPreviewProvider(async wasm => wasm)
+    const provider = new WatPreviewProvider(noOptimizer)
     const [mode, opt, tests, size] = statusItems
     const small = await preview(provider, 'small.ents', 'export func one() -> i32 => 1\n')
     const big = await preview(provider, 'big.ents', 'export func one() -> i32 => 1\nexport func two(a: i32, b: i32) -> i32 => a * b + 2\n')
@@ -190,13 +191,46 @@ describe('the preview', () => {
     provider.dispose()
   })
 
-  test('without an optimizer shows no optimization item', async () => {
-    const provider = new WatPreviewProvider()
+  test('is shown not optimized while binaryen loads and where it fails to, and tried again after', async () => {
+    const loads: { resolve(): void; reject(e: Error): void }[] = []
+    const levels: string[] = []
+    const provider = new WatPreviewProvider({
+      ...noOptimizer,
+      load: () => new Promise((resolve, reject) => loads.push({ resolve, reject })),
+      optimize: async (wasm, level) => {
+        levels.push(level)
+        return { wasm, plan: null }
+      },
+    })
     const [, opt] = statusItems
-    const { doc } = await preview(provider, 'web.ents', 'export func one() -> i32 => 1\n')
-    window.visibleTextEditors = [{ document: doc }]
-    provider.syncStatusBar()
-    expect(opt.visible).toBe(false)
+    const { doc } = await preview(provider, 'slow.ents', 'export func one() -> i32 => 1\n')
+    const plain = doc.getText()
+    let fired = 0
+    provider.onDidChange(() => fired++)
+    const text = async () => provider.provideTextDocumentContent(doc.uri as never)
+    // Nothing is loaded until it is used
+    expect(loads.length).toBe(0)
+    provider.cycleOpt()
+    expect([loads.length, opt.text]).toEqual([1, '$(loading~spin) opt: -O'])
+    expect(await text()).toBe(`;; Not optimized yet: loading binaryen\n${plain}`)
+    // Used meanwhile: one load, and the level last chosen
+    provider.cycleOpt()
+    expect(loads.length).toBe(1)
+    fired = 0
+    loads[0].reject(new Error('offline'))
+    await sleep(0)
+    expect([fired, opt.text]).toEqual([1, 'opt: release'])
+    expect(await text()).toBe(`;; Not optimized: binaryen could not be loaded: offline\n${plain}`)
+    expect(levels).toEqual([])
+    // Off, and on again: loaded this time
+    provider.cycleOpt()
+    expect(await text()).toBe(plain)
+    provider.cycleOpt()
+    expect(loads.length).toBe(2)
+    loads[1].resolve()
+    await sleep(0)
+    expect(await text()).not.toContain('Not optimized')
+    expect([levels, opt.text]).toEqual([['optimize'], 'opt: -O'])
     provider.dispose()
   })
 })

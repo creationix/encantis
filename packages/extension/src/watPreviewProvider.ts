@@ -1,11 +1,12 @@
 // =============================================================================
 // WAT Preview
 // A read-only document beside an Encantis file with the WAT it compiles to.
-// Shared by the desktop and web extensions; only the desktop one can optimize.
+// Shared by the desktop and web extensions.
 // =============================================================================
 
 import * as vscode from 'vscode';
-import { compileToWat, type OptLevel, type Optimize, renderWat, type WatDisplayMode } from './wat';
+import { compileToWat, type OptLevel, type Optimizer, type RenderedWat, renderWat, type WatDisplayMode } from './wat';
+import { linesOf, linksOf, sourceOf, type WatLinks } from './watLinks';
 
 export const WAT_SCHEME = 'encantis-wat';
 
@@ -27,11 +28,14 @@ function uriOf(path: string, entry: vscode.Uri): vscode.Uri {
   return entry.scheme === 'file' ? vscode.Uri.file(path) : entry.with({ path });
 }
 
-export class WatPreviewProvider implements vscode.TextDocumentContentProvider {
+export class WatPreviewProvider implements vscode.TextDocumentContentProvider, vscode.DefinitionProvider {
   private _onDidChange = new vscode.EventEmitter<vscode.Uri>();
   readonly onDidChange = this._onDidChange.event;
 
   private _cache = new Map<string, string>();
+  // The links of each preview's text to its sources, found when first asked
+  // for, as they take codegen a second run
+  private _links = new Map<string, { text: string; find: () => Promise<WatLinks> }>();
   // The files each preview's program was read from, by the preview's URI:
   // a change to any of them changes the preview.
   private _programFiles = new Map<string, Set<string>>();
@@ -46,8 +50,11 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider {
   private _testsBar: vscode.StatusBarItem;
   private _sizeBar: vscode.StatusBarItem;
 
-  // Without `optimize` (the web extension) the preview is never optimized.
-  constructor(private readonly _optimize?: Optimize) {
+  // The optimizer is loaded the first time it is used. Until then, and where
+  // it could not be, the preview is shown not optimized, and says why.
+  private _optimizerIs: 'unloaded' | 'loading' | 'loaded' | { failed: string } = 'unloaded';
+
+  constructor(private readonly _optimizer: Optimizer) {
     this._modeBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 103);
     this._modeBar.command = 'encantis.cycleWatMode';
     this._optBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 102);
@@ -67,14 +74,32 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider {
   }
 
   cycleOpt(): void {
-    if (!this._optimize) {
-      vscode.window.showInformationMessage('Optimizing the WAT preview needs the desktop version of VS Code.');
-      return;
-    }
     this._optLevel = OPT_LEVELS[(OPT_LEVELS.indexOf(this._optLevel) + 1) % OPT_LEVELS.length];
     if (this._optLevel !== 'none' && this._mode === 'raw') this._mode = 'folded';
+    if (this._optLevel !== 'none') this._loadOptimizer();
     this._updateStatusBar();
     this._refreshAll();
+  }
+
+  private _loadOptimizer(): void {
+    if (this._optimizerIs === 'loading' || this._optimizerIs === 'loaded') return;
+    this._optimizerIs = 'loading';
+    const done = (is: 'loaded' | { failed: string }) => {
+      this._optimizerIs = is;
+      this._updateStatusBar();
+      if (this._optLevel !== 'none') this._refreshAll();
+    };
+    this._optimizer.load().then(
+      () => done('loaded'),
+      (e) => done({ failed: e instanceof Error ? e.message : String(e) }),
+    );
+  }
+
+  // What a preview that should be optimized and is not yet says first
+  private _notOptimized(): string | null {
+    const is = this._optimizerIs;
+    if (is === 'loaded') return null;
+    return typeof is === 'object' ? `;; Not optimized: binaryen could not be loaded: ${is.failed.split('\n')[0]}` : ';; Not optimized yet: loading binaryen';
   }
 
   toggleTests(): void {
@@ -98,7 +123,8 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider {
     this._modeBar.text = `WAT: ${this._mode}`;
     this._modeBar.tooltip = 'Click to cycle display mode (raw / flat / folded)';
     const optLabels: Record<OptLevel, string> = { none: 'opt: off', optimize: 'opt: -O', release: 'opt: release' };
-    this._optBar.text = optLabels[this._optLevel];
+    const loading = this._optimizerIs === 'loading' && this._optLevel !== 'none';
+    this._optBar.text = `${loading ? '$(loading~spin) ' : ''}${optLabels[this._optLevel]}`;
     this._optBar.tooltip = 'Click to cycle optimization (off / -O as `encantis wasm -O` / release as `encantis wasm --release`)';
     this._testsBar.text = this._withTests ? '$(beaker) tests' : '$(beaker)';
     this._testsBar.tooltip = this._withTests ? 'Tests included — click to hide' : 'Tests hidden — click to show';
@@ -132,9 +158,7 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider {
       this._sizeBar.text = size < 1024 ? `${size} B` : `${(size / 1024).toFixed(1)} KB`;
       this._sizeBar.tooltip = `WASM binary size: ${size.toLocaleString()} bytes`;
     }
-    for (const item of items) {
-      if (item !== this._optBar || this._optimize) item.show();
-    }
+    for (const item of items) item.show();
   }
 
   // The source's path and URI are kept as they are: a # or a ? in a file's
@@ -197,12 +221,24 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider {
     const entryPath = pathOf(entry.uri);
     let text: string;
     let wasmSize: number | null = null;
+    const mode = this._mode;
+    const unoptimized = this._optLevel === 'none' ? null : this._notOptimized();
+    const optLevel = unoptimized === null ? this._optLevel : 'none';
+    this._links.delete(cacheKey);
     try {
       const compiled = await compileToWat(entryPath, path => (path === entryPath ? Promise.resolve(entry.getText()) : readFile(path)), this._withTests);
       if ('error' in compiled) {
         text = compiled.error;
       } else {
-        ({ text, wasmSize } = await renderWat(compiled.wat, this._mode, this._optLevel, this._optimize));
+        const rendered: RenderedWat = await renderWat(compiled.wat, mode, optLevel, this._optimizer);
+        if (unoptimized !== null) rendered.text = `${unoptimized}\n${rendered.text}`;
+        ({ text, wasmSize } = rendered);
+        let links: Promise<WatLinks> | undefined;
+        const find = () => {
+          links ??= linksOf(compiled, rendered, mode, this._optimizer);
+          return links;
+        };
+        this._links.set(cacheKey, { text, find });
       }
     } catch (e) {
       text = `;; Internal compiler error: ${e instanceof Error ? e.message : String(e)}`;
@@ -215,12 +251,41 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider {
     return text;
   }
 
+  // The links of a preview's text, or null for a text that has none
+  private async _linksOf(doc: vscode.TextDocument): Promise<WatLinks | null> {
+    const found = this._links.get(doc.uri.toString());
+    return found && found.text === doc.getText() ? found.find() : null;
+  }
+
+  // Go to Definition in a preview: the source of the code at a position
+  async provideDefinition(doc: vscode.TextDocument, position: vscode.Position): Promise<vscode.Location | null> {
+    const links = await this._linksOf(doc);
+    const place = links && sourceOf(links, doc.getText(), doc.offsetAt(position));
+    if (!place) return null;
+    return new vscode.Location(uriOf(place.path, WatPreviewProvider.decodeUri(doc.uri)), new vscode.Position(place.line, place.column));
+  }
+
+  // The preview in which the code of a source is to be shown: the one in
+  // front, where the source is of its program, or else the source's own
+  previewFor(source: vscode.Uri): vscode.Uri {
+    const shown = this._shownPreview();
+    return shown && this._programFiles.get(shown.toString())?.has(source.toString()) ? shown : WatPreviewProvider.encodeUri(source);
+  }
+
+  // The lines of a preview whose code comes from lines of a source
+  async linesOf(doc: vscode.TextDocument, source: vscode.Uri, first: number, last: number): Promise<[number, number][]> {
+    const links = await this._linksOf(doc);
+    const entry = WatPreviewProvider.decodeUri(doc.uri);
+    return links ? linesOf(links, doc.getText(), (path) => uriOf(path, entry).toString() === source.toString(), first, last) : [];
+  }
+
   // A preview was closed: what it was of is forgotten.
   forget(watUri: vscode.Uri): void {
     const key = watUri.toString();
     clearTimeout(this._pending.get(key));
     this._pending.delete(key);
     this._cache.delete(key);
+    this._links.delete(key);
     this._programFiles.delete(key);
     this._sizes.delete(key);
   }
@@ -234,14 +299,15 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider {
     for (const timer of this._pending.values()) clearTimeout(timer);
     this._pending.clear();
     this._cache.clear();
+    this._links.clear();
     this._programFiles.clear();
     this._sizes.clear();
   }
 }
 
 // The preview's commands and events, as both extensions register them
-export function registerWatPreview(context: vscode.ExtensionContext, optimize?: Optimize): void {
-  const watProvider = new WatPreviewProvider(optimize);
+export function registerWatPreview(context: vscode.ExtensionContext, optimizer: Optimizer): void {
+  const watProvider = new WatPreviewProvider(optimizer);
 
   const open = (beside: boolean) => {
     const editor = vscode.window.activeTextEditor;
@@ -258,9 +324,32 @@ export function registerWatPreview(context: vscode.ExtensionContext, optimize?: 
     });
   };
 
+  // Selects the code of the selected lines in the preview, which is opened
+  // where there is none
+  const reveal = async () => {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.document.languageId !== 'encantis') {
+      vscode.window.showErrorMessage('Open an Encantis (.ents) file first');
+      return;
+    }
+    const { document, selection } = editor;
+    const doc = await vscode.workspace.openTextDocument(watProvider.previewFor(document.uri));
+    const open = vscode.window.visibleTextEditors.find(e => e.document.uri.toString() === doc.uri.toString());
+    const shown = await vscode.window.showTextDocument(doc, { viewColumn: open?.viewColumn ?? vscode.ViewColumn.Beside, preview: false, preserveFocus: true });
+    const lines = await watProvider.linesOf(doc, document.uri, selection.start.line, selection.end.line);
+    if (lines.length === 0) {
+      vscode.window.showInformationMessage('No code in the WAT preview comes from here.');
+      return;
+    }
+    shown.selections = lines.map(([first, last]) => new vscode.Selection(first, 0, last, doc.lineAt(last).text.length));
+    shown.revealRange(shown.selections[0], vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  };
+
   context.subscriptions.push(
     watProvider,
     vscode.workspace.registerTextDocumentContentProvider(WAT_SCHEME, watProvider),
+    vscode.languages.registerDefinitionProvider({ scheme: WAT_SCHEME }, watProvider),
+    vscode.commands.registerCommand('encantis.revealInWat', reveal),
     vscode.commands.registerCommand('encantis.openWatPreview', () => open(false)),
     vscode.commands.registerCommand('encantis.openWatPreviewSide', () => open(true)),
     vscode.commands.registerCommand('encantis.cycleWatMode', () => watProvider.cycleMode()),

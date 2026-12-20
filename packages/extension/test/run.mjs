@@ -40,6 +40,8 @@ cpSync(join(here, 'vscode', 'runner.js'), runner);
 // The files it is tried on: its own, as the runner counts what is in them
 const workspace = join(work, 'workspace');
 cpSync(join(here, 'vscode', 'workspace'), workspace, { recursive: true });
+// and programs with what the preview must show for each, optimized
+execFileSync('bun', [join(here, 'optimized.ts'), join(workspace, 'optimized')], { stdio: 'inherit' });
 
 const cache = process.env.VSCODE_TEST_CACHE;
 try {

@@ -12,21 +12,15 @@
 // a function where they don't hold is left out of the map.
 
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
-import type { TypeCheckResult } from '@encantis/compiler/checker'
-import { programToWat, SPLICE } from '@encantis/compiler/codegen'
 import type { LoadedModule } from '@encantis/compiler/loader'
-import { Marks, type Place, Places, type WatInstruction, watFunctions } from '@encantis/compiler/marks'
+import type { Place } from '@encantis/compiler/marks'
+import { type CompiledProgram, type ProgramFunction, programFunctions } from '@encantis/compiler/places'
 import wabt from 'wabt'
 import { ELSE, END, type FunctionCode, functionsOf } from './instructions'
-import { type Plan, traceWasm, WABT_FEATURES } from './wasm'
+import { type Binaryen, type Plan, traceWasm, WABT_FEATURES } from './optimize'
 
 // A program as it was compiled, and what was made of it
-export interface Build {
-  modules: Map<string, LoadedModule>
-  checked: Map<string, TypeCheckResult>
-  entry: string
-  checkHost?: boolean
-  wat: string
+export interface Build extends CompiledProgram {
   unoptimized: Uint8Array // What wabt made of the WAT
   wasm: Uint8Array // What is written
   plan: Plan | null // What made `wasm` of `unoptimized`, null where it is the same
@@ -44,12 +38,10 @@ export interface Mapped {
 // is the file beside it named `output` and `.map`. What can't be matched is
 // left out of the map; it throws where there is nothing to match at all.
 export async function withSourceMap(build: Build, output: string): Promise<Mapped> {
-  const program = programFunctions(build)
-  const { flat, functions } = await flatText(build.unoptimized, program.functions)
-  const made = build.plan ? await optimizedCode(build, { ...program, functions }, flat) : { imports: program.imports, functions }
+  const made = await mappedFunctions(build)
   const code = functionsOf(build.wasm)
   if (code.length !== made.functions.length) throw new Error(`the module has ${code.length} functions, and ${made.functions.length} were found`)
-  const partial = new Set([...program.partial, ...functions.filter((f) => !f.places).map((f) => f.name)])
+  const partial = new Set(made.partial)
   const segments = code.flatMap((f, n): Segment[] => {
     const { name, declared, places } = made.functions[n]
     const instructions = named(f)
@@ -66,18 +58,21 @@ export async function withSourceMap(build: Build, output: string): Promise<Mappe
   return { wasm, map, partial: [...partial] }
 }
 
+// The functions of the module a build writes, in its order, with the place of
+// each instruction (but `else` and `end`)
+export async function mappedFunctions(build: Build, load?: () => Promise<Binaryen>): Promise<Program<MappedFunction> & { partial: string[] }> {
+  const program = programFunctions(build)
+  const { flat, functions } = await flatText(build.unoptimized, program.functions)
+  const made = build.plan ? await optimizedCode(build, { ...program, functions }, flat, load) : { imports: program.imports, functions }
+  return { ...made, partial: [...program.partial, ...functions.filter((f) => !f.places).map((f) => f.name)] }
+}
+
 // === The program's WAT ===
 
-interface MappedFunction {
+export interface MappedFunction {
   name: string | null // null for one that isn't known
   declared: Place | null
   places: (Place | null)[] | null // Of each instruction; null where they can't be told
-}
-
-interface ProgramFunction extends MappedFunction {
-  name: string
-  texts: string[] // Its instructions
-  places: (Place | null)[]
 }
 
 interface FlatFunction extends MappedFunction {
@@ -88,39 +83,6 @@ interface FlatFunction extends MappedFunction {
 interface Program<F> {
   imports: (string | null)[] // The names of its imported functions
   functions: F[]
-}
-
-function programFunctions({ modules, checked, entry, checkHost, wat }: Build): Program<ProgramFunction> & { partial: string[] } {
-  const marks = new Marks()
-  const marked = new Map(watFunctions(programToWat(modules, checked, entry, { checkHost, marks }), SPLICE).map((f) => [f.name, f]))
-  const places = new Places(marks.list, new Map([...modules].map(([path, { source }]) => [path, source])))
-  const partial: string[] = []
-  const functions = watFunctions(wat, SPLICE).map(({ name, instructions }) => {
-    const twin = marked.get(name)
-    const of = twin?.instructions ?? []
-    if (!sameText(instructions, of)) partial.push(name)
-    const declared = twin && twin.mark !== null ? places.place(twin.mark) : null
-    return { name, declared, texts: instructions.map((i) => i.text), places: places.of(withMarksOf(instructions, of)) }
-  })
-  const imports = [...wat.matchAll(/^\s*\(import "(?:[^"\\]|\\.)*" "(?:[^"\\]|\\.)*" \(func \$([^\s()]+)/gm)].map((m) => m[1])
-  return { functions, imports, partial }
-}
-
-const sameText = (a: readonly WatInstruction[], b: readonly WatInstruction[]) => a.length === b.length && a.every((x, i) => x.text === b[i].text)
-
-// The instructions with the marks of the marked ones: one for one where the
-// two are the same, as they are unless a mark got in codegen's way; where
-// they are not, those before and after what differs, which has no place.
-function withMarksOf(instructions: WatInstruction[], marked: WatInstruction[]): WatInstruction[] {
-  let before = 0
-  while (before < instructions.length && instructions[before].text === marked[before]?.text) before++
-  let after = 0
-  const most = Math.min(instructions.length, marked.length) - before
-  while (after < most && instructions.at(-1 - after)?.text === marked.at(-1 - after)?.text) after++
-  return instructions.map(({ text }, i) => {
-    const from = i < before ? i : i >= instructions.length - after ? marked.length - (instructions.length - i) : -1
-    return { text, marks: from < 0 ? [] : marked[from].marks }
-  })
 }
 
 // The instructions of a module's functions that a text names too: all but
@@ -150,8 +112,8 @@ async function flatText(wasm: Uint8Array, functions: ProgramFunction[]): Promise
   if (found.length !== functions.length) throw new Error(`the module has ${found.length} functions and its WAT ${functions.length}`)
   return {
     flat: lines.join('\n'),
-    functions: functions.map(({ name, declared, texts, places }, f) => {
-      const same = texts.length === found[f].length && texts.every((t, i) => t.split(' ', 1)[0] === found[f][i])
+    functions: functions.map(({ name, declared, instructions, places }, f) => {
+      const same = instructions.length === found[f].length && instructions.every(({ text }, i) => text.split(' ', 1)[0] === found[f][i])
       return { name, declared, places: same ? places : null, count: found[f].length }
     }),
   }
@@ -163,8 +125,8 @@ async function flatText(wasm: Uint8Array, functions: ProgramFunction[]): Promise
 // instruction, from a module traced through the same plan. One whose code
 // isn't the traced one's is not known, not even by its name. The imports are
 // those the optimized module still has: binaryen removes what nothing uses.
-async function optimizedCode(build: Build, program: Program<FlatFunction>, flat: string): Promise<Program<MappedFunction>> {
-  const traced = await traceWasm(flat, build.plan as Plan)
+async function optimizedCode(build: Build, program: Program<FlatFunction>, flat: string, load?: () => Promise<Binaryen>): Promise<Program<MappedFunction>> {
+  const traced = await traceWasm(flat, build.plan as Plan, load)
   const code = functionsOf(traced.wasm)
   const written = functionsOf(build.wasm)
   const places = program.functions.flatMap((f) => f.places ?? Array<null>(f.count).fill(null))
@@ -199,7 +161,7 @@ const TYPED = new Set([0x02, 0x03, 0x04, 0x11])
 // binaryen gives in another order to a module it reads as text.
 function sameCode(a: Uint8Array, inA: FunctionCode, b: Uint8Array, inB: FunctionCode): boolean {
   const [p, q] = [inA.instructions, inB.instructions]
-  const sameBytes = (from: number, to: number, fromB: number, toB: number) => Buffer.compare(a.subarray(from, to), b.subarray(fromB, toB)) === 0
+  const sameBytes = (from: number, to: number, fromB: number, toB: number) => to - from === toB - fromB && a.subarray(from, to).every((byte, i) => byte === b[fromB + i])
   // (what is before the first instruction is the locals)
   return p.length === q.length && sameBytes(inA.start, p[0].at, inB.start, q[0].at) &&
     p.every((i, k) => i.opcode === q[k].opcode && (TYPED.has(i.opcode) || sameBytes(i.at, i.end, q[k].at, q[k].end)))

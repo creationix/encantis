@@ -16,12 +16,14 @@ function server(options: ServerOptions = {}) {
   const handlers = new Map<string, Handler>()
   const sent = new Map<string, { message: string }[]>()
   const registered: unknown[] = []
+  const notified: unknown[] = []
   const connection = new Proxy({}, {
     get(_target, name: string) {
       if (name === 'client') return { register: async (type: { method: string }, options: unknown) => registered.push([type.method, options]) }
       if (name === 'languages') return { semanticTokens: { on: (h: Handler) => handlers.set('tokens', h) }, inlayHint: { on: (h: Handler) => handlers.set('onInlayHint', h) }, callHierarchy: { onPrepare: (h: Handler) => handlers.set('prepare', h), onIncomingCalls: (h: Handler) => handlers.set('incoming', h), onOutgoingCalls: (h: Handler) => handlers.set('outgoing', h) } }
       if (name === 'listen') return () => {}
       if (name === 'sendDiagnostics') return (p: { uri: string; diagnostics: { message: string }[] }) => sent.set(p.uri, p.diagnostics)
+      if (name === 'sendNotification') return (_type: unknown, params: unknown) => notified.push(params)
       return (handler: Handler) => {
         handlers.set(name, handler)
         return { dispose() {} }
@@ -37,6 +39,7 @@ function server(options: ServerOptions = {}) {
   return {
     sent,
     registered,
+    notified,
     async open(uri: string, text: string) {
       sent.delete(uri)
       handlers.get('onDidOpenTextDocument')?.({ textDocument: { uri, languageId: 'encantis', version: version++, text } })
@@ -1523,6 +1526,133 @@ func plain(n: u32) -> bool => n.less(3)
     texts['more/third.ents'] = 'import "../lib" ("less" func lt(a: u32, b: u32) -> bool)\n\nfunc now() -> bool => lt(1, 2)\n'
     const callers = await s.ask<Promise<{ from: Item }[]>>('incoming', { item })
     expect(callers.map((c) => shown(c.from))).toEqual(['main.ents:7 outer', 'main.ents:12 go', 'more/third.ents:3 now'])
+  })
+})
+
+describe('a name files share', () => {
+  const texts: Record<string, string> = {
+    'lib.ents': `export func add(a: u32, b: u32) -> u32 => a + b
+export func Box(comptime T: type) -> type => (v: T)
+export global limit: u32 = 9
+func twice(a: u32) -> u32 => add(a, a)
+`,
+    'one.ents': `import "./lib" (
+  "add" func add(a: u32, b: u32) -> u32
+  "Box" func Box(comptime T: type) -> type
+  "limit" global limit: u32
+)
+func f(b: *Box(u32)) -> u32 => add(b.v, limit).add(1)
+`,
+    // Another name for it, and the new name taken
+    'sub/two.ents': 'import "../lib" ("add" func plus2(a: u32, b: u32) -> u32)\nfunc g() -> u32 => plus2(1, 2)\n',
+    'three.ents': 'import "./lib" ("add" func add(a: u32, b: u32) -> u32)\nfunc sum(n: u32) -> u32 => add(n, n)\n',
+    // Its own add, of another file
+    'four.ents': 'import "./other" ("add" func add(a: u32) -> u32)\nfunc h() -> u32 => add(1)\n',
+    'other.ents': 'export func add(a: u32) -> u32 => a\n',
+    // Imported again in a test
+    // A method of a value whose type is another file's: known in its program
+    'six.ents': `import "./lib" (
+  "add" func add(a: u32, b: u32) -> u32
+  "Box" func Box(comptime T: type) -> type
+)
+func k(b: *Box(u32)) -> u32 => b.v.add(2)
+`,
+    'five.ents': 'import "./lib" ("add" func add(a: u32, b: u32) -> u32)\ntest "t" {\n  import "./lib" ("add" func add(a: u32, b: u32) -> u32)\n  assert add(1, 2) == 3\n}\n',
+  }
+  const open = async (...names: string[]) => {
+    const s = serverOf(texts)
+    for (const name of names) await s.open(`${ws}${name}`, texts[name])
+    const ask = (name: string, find: string, request: string, more: object) => {
+      const text = texts[name]
+      return s.at<Promise<unknown>>(request, `${ws}${name}`, text, text.indexOf(find), more)
+    }
+    const references = async (name: string, find: string, includeDeclaration = true) => {
+      const found = (await ask(name, find, 'onReferences', { context: { includeDeclaration } })) as { uri: string; range: { start: { line: number; character: number }; end: { character: number } } }[]
+      const by: Record<string, string[]> = {}
+      for (const { uri, range: { start, end } } of found) {
+        const file = uri.slice(ws.length)
+        by[file] = [...(by[file] ?? []), `${start.line + 1}:${start.character + 1}`]
+        expect(texts[file].split('\n')[start.line].slice(start.character, end.character)).toMatch(/^(add|Box|limit|plus2)$/)
+      }
+      return by
+    }
+    const renamed = async (name: string, find: string, newName: string) => {
+      const edit = (await ask(name, find, 'onRenameRequest', { newName })) as WorkspaceEdit
+      return Object.fromEntries(Object.keys(edit.changes ?? {}).map((uri) => [uri.slice(ws.length), applied(texts[uri.slice(ws.length)], edit, uri)]))
+    }
+    return { s, references, renamed }
+  }
+
+  const ADD = {
+    'lib.ents': ['1:13', '4:30'],
+    'one.ents': ['2:14', '6:32', '6:48'],
+    'sub/two.ents': ['1:29', '2:20'],
+    'three.ents': ['1:28', '2:28'],
+    'six.ents': ['2:14', '5:36'],
+    'five.ents': ['1:28', '3:30', '4:10'],
+  }
+
+  test('its references are those of every file that has it, asked from any', async () => {
+    const { references } = await open('lib.ents', 'one.ents')
+    expect(await references('lib.ents', 'add(')).toEqual(ADD)
+    expect(await references('lib.ents', 'add(a, a)')).toEqual(ADD)
+    for (const at of ['add"', 'add(a:', 'add(b', 'add(1)']) expect(await references('one.ents', at)).toEqual(ADD)
+    // Without the declaration: an import is a use of it
+    expect(await references('one.ents', 'add(b', false)).toEqual({ ...ADD, 'lib.ents': ['4:30'] })
+  })
+
+  test('of a generic type and a global, and of a file that is not open', async () => {
+    const { references } = await open('one.ents')
+    expect(await references('one.ents', 'Box(u32)')).toEqual({ 'lib.ents': ['2:13'], 'one.ents': ['3:14', '6:12'], 'six.ents': ['3:14', '5:12'] })
+    expect(await references('one.ents', 'limit)')).toEqual({ 'lib.ents': ['3:15'], 'one.ents': ['4:18', '6:41'] })
+  })
+
+  test('renamed where it is declared, it is renamed where an import gives it the same name', async () => {
+    const { renamed } = await open('lib.ents', 'three.ents')
+    const all = await renamed('lib.ents', 'add(', 'total')
+    expect(Object.keys(all).sort()).toEqual(['five.ents', 'lib.ents', 'one.ents', 'six.ents', 'three.ents'])
+    expect(all['six.ents']).toContain('=> b.v.total(2)')
+    expect(all['lib.ents']).toContain('export "add" func total(a: u32, b: u32) -> u32 => a + b')
+    expect(all['lib.ents']).toContain('func twice(a: u32) -> u32 => total(a, a)')
+    expect(all['one.ents']).toContain('"add" func total(a: u32, b: u32) -> u32')
+    expect(all['one.ents']).toContain('=> total(b.v, limit).total(1)')
+    expect(all['five.ents']).toContain('  import "./lib" ("add" func total(a: u32, b: u32) -> u32)\n  assert total(1, 2) == 3')
+    expect((await renamed('lib.ents', 'Box(', 'Crate'))['one.ents']).toContain('"Box" func Crate(comptime T: type) -> type')
+    expect((await renamed('lib.ents', 'limit', 'most'))['one.ents']).toContain('"limit" global most: u32')
+  })
+
+  test('an importer where the new name is taken keeps the old one, and that is said', async () => {
+    const { s, renamed } = await open('lib.ents')
+    const all = await renamed('lib.ents', 'add(', 'sum')
+    expect(Object.keys(all).sort()).toEqual(['five.ents', 'lib.ents', 'one.ents', 'six.ents'])
+    expect(s.notified).toEqual([{ type: 3, message: "'add' keeps its name in three.ents, where it could not be renamed to 'sum'" }])
+  })
+
+  // As in the call hierarchy: the client's addresses are not written as the
+  // server's are
+  for (const open of [['lib.ents'], ['one.ents', 'lib.ents', 'three.ents']]) {
+    test(`with a client that writes its addresses its own way, with ${open.join(', ')} open`, async () => {
+      const root = `${uriOf(pathOf('file:///w(x)') as string)}/`
+      const asClient = (uri: string) => uri.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/(?<=\/[a-z]):/, '%3A')
+      const at = new Map(Object.entries(texts).map(([name, text]) => [pathOf(`${root}${name}`) as string, text]))
+      const s = server({ readFile: async (path) => at.get(path) ?? null, findFiles: async () => Object.keys(texts).map((name) => asClient(`${root}${name}`)) })
+      for (const name of open) await s.open(asClient(`${root}${name}`), texts[name])
+      const places = async (name: string, find: string) => {
+        const found = await s.at<Promise<{ uri: string }[]>>('onReferences', asClient(`${root}${name}`), texts[name], texts[name].indexOf(find), { context: { includeDeclaration: true } })
+        const by: Record<string, number> = {}
+        for (const { uri } of found) by[asClient(uri).slice(asClient(root).length)] = (by[asClient(uri).slice(asClient(root).length)] ?? 0) + 1
+        return by
+      }
+      const all = Object.fromEntries(Object.entries(ADD).map(([name, list]) => [name, list.length]))
+      for (const name of open) expect(await places(name, 'add(')).toEqual(all)
+      const edit = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', asClient(`${root}lib.ents`), texts['lib.ents'], texts['lib.ents'].indexOf('add('), { newName: 'total' })
+      expect(Object.keys(edit.changes ?? {}).map((uri) => asClient(uri).slice(asClient(root).length)).sort()).toEqual(['five.ents', 'lib.ents', 'one.ents', 'six.ents', 'three.ents'])
+    })
+  }
+
+  test('renamed in a file that imports it, its name is that file\'s own', async () => {
+    const { renamed } = await open('one.ents')
+    expect(Object.keys(await renamed('one.ents', 'add(b', 'total'))).toEqual(['one.ents'])
   })
 })
 

@@ -4005,7 +4005,7 @@ test "an operator works in its operands' type" {
 
 **The compiler warns where arithmetic is widened too late**: where `+`, `-`, `*`, `<<` or the negation of an unsigned value may give a number that the type it is computed in does not hold, and the type it is then widened to would. For `triple` it says `a * 3 is computed as u8 and can wrap before it widens to u16: write (a as u16) * 3, or (a * 3) as u8 if the wrap is meant`, and the editor offers both as quick fixes. The second compiles to the same bytes, and any conversion or type written on the result says the same.
 
-There is no warning where nothing is lost:
+There is no warning where:
 
 - What is known of the operands rules the wrap out: their ranges ([Ranged Integers](#ranged-integers)), the types they were cast from, and for `a - b` of unsigned values a comparison that says `b` is at most `a`.
 - A constant is added or subtracted, as in `i + 1`: only the numbers at the very end of the type pass it.
@@ -4022,9 +4022,9 @@ func low_byte(a: u8, b: u8) -> u32 => (a * b) as u8         // wraps, and says s
 func cells(w: u32#1000, h: u32#1000) -> u64 => w * h        // at most 998001: never wraps
 func change(old: u8, new: u8) -> i32 => (new as i32) - old  // new - old would be 246 for -10
 
-func gap(from: u32, to: u32) -> i64 {
-  return 0 when to < from
-  return to - from                                          // never below 0 here
+func gap(low: u32, high: u32) -> i64 {
+  return 0 when high < low
+  return high - low                                         // never below 0 here
 }
 
 test "a product or a difference is widened before it is computed" {
