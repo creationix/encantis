@@ -14,7 +14,8 @@ import {
   TransportKind,
 } from 'vscode-languageclient/node';
 
-import { type Binaryen, optimizeWasm } from '@encantis/cli/src/wasm';
+import type { Binaryen } from '@encantis/cli/src/optimize';
+import { optimizerWith } from './optimizer';
 import { registerWatPreview } from './watPreviewProvider';
 
 let client: LanguageClient;
@@ -66,12 +67,7 @@ export function activate(context: ExtensionContext): void {
   // cannot hold: a copy of the CLI's pinned binaryen is shipped beside it
   // and imported the first time the preview is optimized.
   const binaryenUrl = pathToFileURL(context.asAbsolutePath(path.join('dist', 'node', 'binaryen.mjs'))).href;
-  let binaryen: Promise<Binaryen> | undefined;
-  const loadBinaryen = () => {
-    binaryen ??= import(binaryenUrl).then((m: { default: Binaryen }) => m.default);
-    return binaryen;
-  };
-  registerWatPreview(context, (wasm, level) => optimizeWasm(wasm, level, loadBinaryen));
+  registerWatPreview(context, optimizerWith(() => import(binaryenUrl).then((m: { default: Binaryen }) => m.default)));
 }
 
 export function deactivate(): Thenable<void> | undefined {

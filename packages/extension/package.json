@@ -82,6 +82,11 @@
         "icon": "$(open-preview)"
       },
       {
+        "command": "encantis.revealInWat",
+        "title": "Reveal in WAT Preview",
+        "category": "Encantis"
+      },
+      {
         "command": "encantis.cycleWatMode",
         "title": "Cycle WAT Display Mode",
         "category": "Encantis"
@@ -105,7 +110,18 @@
           "group": "navigation"
         }
       ],
+      "editor/context": [
+        {
+          "command": "encantis.revealInWat",
+          "when": "editorLangId == encantis",
+          "group": "navigation@9"
+        }
+      ],
       "commandPalette": [
+        {
+          "command": "encantis.revealInWat",
+          "when": "editorLangId == encantis"
+        },
         {
           "command": "encantis.openWatPreview",
           "when": "editorLangId == encantis"
