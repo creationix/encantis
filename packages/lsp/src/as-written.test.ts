@@ -6,8 +6,9 @@
 // compiled with, fails it; hover has to say the type its hint does.
 
 import { describe, expect, test } from 'bun:test'
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type * as AST from '@encantis/compiler/ast'
 import { partBinding } from '@encantis/compiler/ast'
@@ -263,6 +264,23 @@ describe('types are solved as if written: each program, with its inlay hints wri
     // (hover still says what the type is called in the module)
     expect([...new Set(wrong)]).toEqual(["no hint for 'a' at 5:8", "'a' at 5: hint ?, hover let a: Box(u32, hash)"])
     expect(await watOf(path, text)).toContain('func')
+  })
+
+  // A type that refers to itself, from a module that calls it something else
+  // (#472): the module's own name for it is the one it can write
+  test('recursive', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'as-written-'))
+    try {
+      writeFileSync(join(dir, 'lib.ents'), 'type Secret = (next: ?*Secret, n: u32)\nexport func get(v: *Secret) -> *Secret => v\n')
+      const path = join(dir, 'main.ents')
+      const text = 'type Local = (next: ?*Local, n: u32)\ntype Secret = i32\nimport "./lib.ents" "get" func get(v: *Local) -> *Local\nexport func f(x: *Local) -> u32 {\n  let v = get(x)\n  let w = [v, x]\n  let s = v.*\n  return w[0].n + s.n\n}\n'
+      writeFileSync(path, text)
+      const { written } = await asWritten(path, text)
+      expect(written.split('\n').slice(4, 7)).toEqual(['  let v: *Local = get(x)', '  let w: [2]*Local = [v, x]', '  let s: Local = v.*'])
+      await expectAsWritten(path, text)
+    } finally {
+      rmSync(dir, { recursive: true })
+    }
   })
 
   // Every program of lib/ and examples/
