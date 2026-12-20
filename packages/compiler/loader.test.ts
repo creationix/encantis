@@ -3,7 +3,7 @@ import { loadModule, isSourceImport, resolveModulePath } from './loader'
 import { typecheckProgram } from './checker'
 import { programToWat, programToWatWithTests } from './codegen'
 import { resolve } from 'path'
-import { compileToWasm, instantiate } from './test-utils'
+import { compileToWasm, instantiate, loadFiles } from './test-utils'
 import { createTestHost } from './test-host'
 import wabt from 'wabt'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
@@ -436,6 +436,44 @@ export func up(xs: []mut i32) { xs.sort(ascending) }
       expect(errors('a.ents')).toEqual([])
       expect(errors('main.ents')).toEqual(['f(n = 2) cannot be instantiated: index 2 out of bounds for *[2]u32, in g(n = 2) (b.ents:1:58)'])
     })
+  })
+
+  // A generic refused where it is declared is an error of each call of it in
+  // another module, and once: nothing is said of the instances (#738)
+  test('a generic that another module refuses is an error where it is called', async () => {
+    const errors = async (files: Record<string, string>): Promise<string[]> => {
+      const { load, path } = await loadFiles(files, { includeTests: true }, 'main.ents')
+      const check = typecheckProgram(load.modules, path, { includeTests: true })
+      return [...check.results].flatMap(([file, r]) => r.errors.map((e) => `${file.replace(/^.*[\\/]/, '')}:${load.modules.get(file)?.source?.slice(0, e.offset).split('\n').length}: ${e.message}`))
+    }
+    const lib = 'export func last(comptime n: u32, p: *[n]u8) -> bool => p[0]\n'
+    const last = 'import "./lib" "last" func last(comptime n: u32, p: *[n]u8) -> bool\n'
+    const why = 'cannot assign u8 to bool'
+    const refused = `last is refused where it is declared (lib.ents:1:57): ${why}`
+    // At each call, one after another too, and in a test
+    expect(await errors({
+      'lib.ents': lib,
+      'main.ents': `${last}export func g(p: *[4]u8) -> bool => last(4, p)
+export func h(p: *[4]u8) -> bool => last(p) || p.last()
+test "t" { assert last(cells) }
+data cells = [1:u8, 2, 3, 4]
+`,
+    })).toEqual([`lib.ents:1: ${why}`, ...[2, 3, 3, 4].map((line) => `main.ents:${line}: ${refused}`)])
+    // where nothing calls it there is none
+    expect(await errors({ 'lib.ents': lib, 'main.ents': `${last}export func g() -> u32 => 1` })).toEqual([`lib.ents:1: ${why}`])
+    // What else is wrong in the instance is the generic's module's
+    expect(await errors({
+      'lib.ents': 'export func last(comptime n: u32, p: *[n]u8) -> bool {\n  let a = p[3]\n  return p[0]\n}\n',
+      'main.ents': `${last}export func g(p: *[2]u8) -> bool => last(p)`,
+    })).toEqual([`lib.ents:3: ${why}`, 'lib.ents:2: index 3 out of bounds for *[2]u8, in last(n = 2)', `main.ents:2: last is refused where it is declared (lib.ents:3:10): ${why}`])
+    // A call in a generic refuses that one, whether anything calls it or not
+    const mid = `${last}export func outer(comptime n: u32, p: *[n]u8) -> bool => !last(p)\n`
+    expect(await errors({ 'lib.ents': lib, 'main.ents': mid })).toEqual([`lib.ents:1: ${why}`, `main.ents:2: ${refused}`])
+    expect(await errors({
+      'lib.ents': lib,
+      'mid.ents': mid,
+      'main.ents': 'import "./mid" "outer" func outer(comptime n: u32, p: *[n]u8) -> bool\nexport func g(p: *[4]u8) -> bool => outer(p)',
+    })).toEqual([`lib.ents:1: ${why}`, `mid.ents:2: ${refused}`, `main.ents:2: outer is refused where it is declared (mid.ents:2:59): ${refused}`])
   })
 
   // Messages name a function given for a comptime parameter as its module

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A call of a generic that another module declares wrongly is an error too, where it is called: `last is refused where it is declared (lib.ents:1:57): cannot assign u8 to bool`. Only the module that declares it had one, so an editor showed nothing wrong in the file with the call (#738).
 - `encantis references`, `encantis rename` and `encantis lsp` leave out the files git ignores, such as a build's output: in a git repository they ask git for its files. Elsewhere they look in the folders, as before (#742).
 - `encantis definition` on a struct's field goes to where its struct declares it, also in another file, as Go to Definition does.
 - Completion offers a generic function of a slice, `func sum(comptime T: int, xs: []T)`, as a method of a slice whose elements are of its class, and the functions that take a slice on a pointer to an array too.
