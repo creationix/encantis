@@ -1468,6 +1468,23 @@ test "t" {
     expect((await at('n: u32')).item).toBeUndefined()
   })
 
+  test('a method of a value whose type another file declares', async () => {
+    const texts = {
+      '/w/main.ents': 'export func less(a: u32, b: u32) -> bool => a < b\n',
+      '/w/box.ents': 'export func Box(comptime T: type) -> type => (v: T)\nexport func open(comptime T: type, b: *Box(T)) -> T => b.v\n',
+      '/w/use.ents': `import "./main" ("less" func less(a: u32, b: u32) -> bool)
+import "./box" (
+  "Box" func Box(comptime T: type) -> type
+  "open" func open(comptime T: type, b: *Box(T)) -> T
+)
+func field(b: *Box(u32)) -> bool => b.v.less(1)
+func result(b: *Box(u32)) -> bool => b.open().less(2)
+func plain(n: u32) -> bool => n.less(3)
+`,
+    }
+    expect((await at('less(a', texts)).incoming).toEqual(['use.ents:6 field at 6:41', 'use.ents:7 result at 7:47', 'use.ents:8 plain at 8:33'])
+  })
+
   test('a file changed since is read again', async () => {
     const texts = { ...files }
     const { s, item } = await at('less, 2', texts)

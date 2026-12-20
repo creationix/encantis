@@ -65,7 +65,7 @@ import { namesIn, recoverParse, untrusted } from './recover';
 import { leftOutSymbols, outline } from './outline';
 import { BUILTIN_DOCS, BUILTINS, builtinText, CONVERSIONS, TYPE_DOCS } from './words';
 import { complete, signatureHelp } from './complete';
-import { type Call, callsOf, type Holder, holderNamedAt, holdersOf, type Target } from './calls';
+import { type Call, callsOf, type Holder, holderNamedAt, holdersOf, missesMethodCall, type Target } from './calls';
 import { bindingShown, inlayHints } from './hints';
 import { applyRename, planRename, type RenamePlan, refusedName } from './rename';
 import { payloadFieldNamed, rename, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
@@ -1733,7 +1733,8 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     return found;
   }
 
-  function callsIn(document: TextDocument, module: Module, check: TypeCheckResult, holders = holdersOf(module, document.getText())): FileCalls {
+  function callsIn(document: TextDocument, module: Module, check: TypeCheckResult): FileCalls {
+    const holders = holdersOf(module, document.getText());
     const path = pathFor(document.uri);
     const imported = (spec: string) => {
       const target = path === null ? null : resolveModulePath(spec, path);
@@ -1770,12 +1771,15 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     if (!module) return null;
     // An import writes the signature of what it imports, so a file says by
     // itself what it calls, but for one that imports a generic type: what a
-    // value of it has is known in its program alone.
+    // value of it has, and so a method of that, is known in its program alone.
     const source = recovered?.text ?? text;
     const alone = typecheck(module, { source });
-    const program = alone.partial ? await programOf(uri, source) : null;
     const document = TextDocument.create(uri, 'encantis', 0, text);
-    const found = { ...callsIn(document, program?.module ?? module, program?.checkResult ?? alone), sources: program?.sources };
+    let found: FileCalls & { sources?: ReadonlyMap<string, string> } = callsIn(document, module, alone);
+    if (alone.partial && missesMethodCall(text, found.holders, found.calls)) {
+      const program = await programOf(uri, source);
+      if (program?.checkResult) found = { ...callsIn(document, program.module, program.checkResult), sources: program.sources };
+    }
     callsOfFile.set(uri, found);
     return found;
   }
