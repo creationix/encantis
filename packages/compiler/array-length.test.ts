@@ -185,7 +185,7 @@ describe('each step of a constant is exact, and fits its type (#692)', () => {
       ['a value in an instance', (e) => `func g(${n}) -> u32 => (${e}) as u32\nexport func f() -> u32 => g(4)`],
       ['a count in an instance', (e) => `func g(${n}) -> u32 => [1:u8; ${e}].len\nexport func f() -> u32 => g(4)`],
       ['an argument in an instance', (e) => `${G}func g(${n}) -> u32 { let p = 64 as G(${e})\nreturn p.len }\nexport func f() -> u32 => g(4)`],
-      ['a bound in an instance', (e) => `func g(${n}) -> u32#(n - 3) { let p = 64 as *u32#(${e})\nreturn p.* }\nexport func f() -> u32 => g(4)`],
+      ['a bound in an instance', (e) => `func g(${n}) -> u32#(n / 4) { let p = 64 as *u32#(${e})\nreturn p.* }\nexport func f() -> u32 => g(4)`],
     ]
     // What a program says its number is: what its code, its data or its one
     // error has

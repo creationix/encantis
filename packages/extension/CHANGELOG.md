@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An off-by-one in a generic is an error where the generic is declared, also where nothing calls it: `p[n]` of a `*[n]u8`, `for i in n + 1 { p[i] }`, `p[0..n + 1]`, a `*[n]u8` given for a `*[n + 1]u8`, and `r.head + 1` for a `u32#n`. Each was an error of every instance, and of nothing else. Two numbers are compared by their difference, in which `n` cancels; what some number makes right is accepted as before (#704).
+- Fixed: what a generic does with a large array held by value is checked where the generic is declared. `let x: bool = a[0]` with `a: [n * 10000]u8` was an error in an instance only (#720).
 - Find All References and the highlights of a name answer on a struct's field, in its file: where the struct declares it and each place that names it. On a named result they include the calls that read it, `split(n).rest`. `encantis references` answers the same (#734).
 - `encantis references` and `encantis rename` go across files as the editor does, for a name a file exports or imports. They look in the git repository that holds the file, or without one, in the file's folder. `rename` still only lists the edits: its `--json` has `exports`, where to write the name a function is exported by, so that it stays (#735).
 - Fixed: after a range, `p[1..3].`, completion offers what the slice has, `len`, `ptr`, the views and the functions that take one, where it offered the members of an element. After one that may be none, and any other optional, it offers only functions that take an optional. A function of a `[]T` is offered on a `[]mut T` too (#736).

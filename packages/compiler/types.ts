@@ -1,7 +1,7 @@
 // Resolved types for type inference
 // These are semantic types with no source spans and all TypeRefs resolved
 
-import { type Amount, amountOf, fixedAmount } from './amounts'
+import { type Amount, amountOf, fixedAmount, leastMore, mayMeet } from './amounts'
 
 // Primitive type names
 export type PrimitiveName =
@@ -669,16 +669,13 @@ export function sameLength(a: ArraySize | undefined, b: ArraySize | undefined): 
 // each other, and two integer types of one name the same (amounts.ts). A plain
 // u32 is the u32 under 4294967296.
 function mayBeAsLong(a: ArrayRT, b: ArrayRT): boolean {
-  return granted.level === 0 || meet(amountOf(a), amountOf(b))
+  return granted.level === 0 || mayMeet(amountOf(a), amountOf(b))
 }
 function mayBeBound(a: PrimitiveRT, b: PrimitiveRT): boolean {
-  return meet(boundOf(a), boundOf(b))
-}
-function meet(a: Amount, b: Amount): boolean {
-  return a.least() <= b.most() && b.least() <= a.most()
+  return mayMeet(boundAmount(a), boundAmount(b))
 }
 // How many values an integer type has from 0 on, which a value of it is below
-function boundOf(t: PrimitiveRT): Amount {
+export function boundAmount(t: PrimitiveRT): Amount {
   const all = INT_BOUNDS[t.name]
   return t.max === undefined && all ? fixedAmount(all[1] + 1n) : amountOf(t)
 }
@@ -706,7 +703,8 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
 
   switch (a.kind) {
     case 'primitive':
-      return a.name === (b as PrimitiveRT).name && (a.max === (b as PrimitiveRT).max || (granted.level > 0 && mayBeBound(a, b as PrimitiveRT)))
+      // (one bound by the numbers of a look may be two by any others)
+      return a.name === (b as PrimitiveRT).name && (granted.level === 0 ? a.max === (b as PrimitiveRT).max : mayBeBound(a, b as PrimitiveRT))
 
     case 'param':
       return a.name === (b as ParamRT).name && a.of === (b as ParamRT).of
@@ -820,7 +818,7 @@ function fitsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
   if (t.max === undefined) return true
   const bounds = INT_BOUNDS[s.name]
   const bound = s.max !== undefined ? BigInt(s.max) : bounds && bounds[0] === 0n ? bounds[1] + 1n : null
-  return bound !== null && (granted.level > 0 ? boundOf(s).least() <= amountOf(t).most() : bound <= BigInt(t.max))
+  return bound !== null && (granted.level > 0 ? leastMore(boundAmount(s), amountOf(t)) <= 0n : bound <= BigInt(t.max))
 }
 
 // Whether every value of a ranged type is a value of an integer type of
@@ -828,7 +826,7 @@ function fitsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
 // u32#128 an i8. A ranged target holds its own range, a plain one its type's
 // nonnegative values. A float holds none: it is never one.
 export function holdsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
-  if (granted.level > 0) return isInteger(t) && s.max !== undefined && boundOf(s).least() <= boundOf(t).most()
+  if (granted.level > 0) return isInteger(t) && s.max !== undefined && leastMore(boundAmount(s), boundAmount(t)) <= 0n
   if (s.max === undefined || !isInteger(t)) return false
   const most = INT_BOUNDS[t.name]?.[1]
   if (most === undefined) return false

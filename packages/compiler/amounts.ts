@@ -5,9 +5,14 @@
 // the least and the most it may be say where none does. A u32 is no u32#(n +
 // 1) with n: u16, and is one for the largest n where n: u32.
 //
-// Each bound errs on the side of more numbers: two uses of one parameter are
-// taken apart (n - n may be anything), and an operation not known here may
-// give any number. So no number that is right is ever left out.
+// Two amounts are compared by how much the one is more than the other
+// (`leastMore`), in which what both are computed from cancels: n + 1 is 1 more
+// than n, whatever n is, so no u32#(n + 1) is a u32#n. A sum, a difference or
+// a product with a constant is known so (`Form`); anything else (n / 2, n % 4)
+// is a number of its own there, as a parameter is.
+//
+// Each bound errs on the side of more numbers: what is not known here may be
+// any number. So no number that is right is ever left out.
 //
 // A type no memory can hold is an error in every instance that has it, so the
 // numbers that make one are none the body is for (`atMost`): the length of an
@@ -24,6 +29,64 @@ export interface Amount {
   // It, written in the parameters of the generic being looked at, where it
   // is short and nothing else is in it
   readonly shown?: string
+  // It, as a sum, where all it is computed from is known: undefined where it
+  // is some number of a range, which another of that range need not be
+  readonly form?: Form
+}
+
+// The sum of a constant and of numbers, each as many times as it says. A
+// number of it is a parameter, or an operation on them that is no sum.
+interface Form {
+  readonly terms: ReadonlyMap<Amount, bigint>
+  readonly constant: bigint
+}
+// (a longer one is a number of its own)
+const MAX_TERMS = 8
+
+// `a` and `times` as many of `b`
+function plus(a: Form, b: Form, times: bigint): Form | undefined {
+  const terms = new Map(a.terms)
+  for (const [of, n] of b.terms) {
+    const sum = (terms.get(of) ?? 0n) + n * times
+    if (sum === 0n) terms.delete(of)
+    else terms.set(of, sum)
+  }
+  return terms.size > MAX_TERMS ? undefined : { terms, constant: a.constant + b.constant * times }
+}
+const NO_TERMS: ReadonlyMap<Amount, bigint> = new Map()
+const NOTHING: Form = { terms: NO_TERMS, constant: 0n }
+
+function sumOf(op: string, a: Form, b: Form): Form | undefined {
+  if (op === '+') return plus(a, b, 1n)
+  if (op === '-') return plus(a, b, -1n)
+  if (op === 'neg') return plus(NOTHING, a, -1n)
+  if (op === '*' && b.terms.size === 0) return plus(NOTHING, a, b.constant)
+  if (op === '*' && a.terms.size === 0) return plus(NOTHING, b, a.constant)
+  return undefined
+}
+
+// The least and the most a sum may be
+function rangeOf(form: Form): [bigint, bigint] {
+  let [least, most] = [form.constant, form.constant]
+  for (const [of, n] of form.terms) {
+    const [low, high] = n > 0n ? [of.least(), of.most()] : [of.most(), of.least()]
+    least = least <= -ANY || low <= -ANY || low >= ANY ? -ANY : least + low * n
+    most = most >= ANY || high <= -ANY || high >= ANY ? ANY : most + high * n
+  }
+  return [least, most]
+}
+
+// The least that `a` is more than `b` by, for any number: more than 0 where it
+// is more for every one
+export function leastMore(a: Amount, b: Amount): bigint {
+  const apart = a.least() <= -ANY || b.most() >= ANY ? -ANY : a.least() - b.most()
+  const form = a.form && b.form && plus(a.form, b.form, -1n)
+  const least = form ? rangeOf(form)[0] : -ANY
+  return least > apart ? least : apart
+}
+// Whether some number may make them one
+export function mayMeet(a: Amount, b: Amount): boolean {
+  return leastMore(a, b) <= 0n && leastMore(b, a) <= 0n
 }
 
 // Past every number a type can have in it: a bound this far out is none, and
@@ -34,7 +97,7 @@ const ANY = 1n << 1024n
 let narrowed = 0
 
 function rangeAmount(least: bigint, most: bigint, shown?: string): Amount {
-  return { least: () => least, most: () => most, atMost: () => {}, key: least === most ? `${least}` : `${least}..${most}`, shown }
+  return { least: () => least, most: () => most, atMost: () => {}, key: least === most ? `${least}` : `${least}..${most}`, shown, form: least === most ? { terms: NO_TERMS, constant: least } : undefined }
 }
 
 export const anyAmount: Amount = { ...rangeAmount(-ANY, ANY), key: 'any' }
@@ -46,7 +109,7 @@ export function fixedAmount(value: bigint): Amount {
 // The number a parameter is given: `least` to `most`
 let given = 0
 export function givenAmount(name: string, least: bigint, most: bigint): Amount {
-  return {
+  const amount: Amount = {
     least: () => least,
     most: () => most,
     atMost(limit) {
@@ -56,7 +119,9 @@ export function givenAmount(name: string, least: bigint, most: bigint): Amount {
     },
     key: `#${++given}`,
     shown: name,
+    form: { terms: new Map([[{ least: () => least, most: () => most, atMost: () => {}, key: name }, 1n]]), constant: 0n },
   }
+  return amount
 }
 
 // A number that is refused where it is not from `least` to `most`
@@ -68,6 +133,7 @@ export function amountWithin(of: Amount, least: bigint, most: bigint): Amount {
     atMost: (limit) => of.atMost(limit < most ? limit : most),
     key,
     shown: of.shown,
+    form: of.form,
   }))
 }
 
@@ -76,6 +142,14 @@ export function amountWithin(of: Amount, least: bigint, most: bigint): Amount {
 // doubles its number at each of twenty levels has twenty of them.
 export function computedAmount(op: string, [a, b = anyAmount]: readonly Amount[]): Amount {
   const unary = op === 'neg' || op === 'abs'
+  // (the one that is less, or more, for every number)
+  if (op === 'min' || op === 'max') {
+    if (leastMore(b, a) >= 0n) return op === 'min' ? a : b
+    if (leastMore(a, b) >= 0n) return op === 'min' ? b : a
+  }
+  // (a step on numbers of the source is the number it gives)
+  const fixed = !unary && a.form?.terms.size === 0 && b.form?.terms.size === 0 ? sumOf(op, a.form, b.form) : undefined
+  if (fixed) return fixedAmount(fixed.constant)
   const shown = shownOf(op, a.shown, unary ? '' : b.shown)
   // (of no parameter, it is what it is)
   const of = a.key[0] === '#' ? a : b
@@ -112,17 +186,25 @@ function operation(op: string, a: Amount, b: Amount, key: string, shown: string 
   let range: readonly [bigint, bigint] = [0n, 0n]
   // Each is worked out once for what is known, and asked to be less only
   // once for a limit
+  const unary = op === 'neg' || op === 'abs'
+  const whole = a.form && (unary || b.form) ? a.form : undefined
+  const sum = whole && sumOf(op, whole, unary ? NOTHING : (b.form as Form))
   const known = () => {
     if (at !== narrowed) {
       range = within(op, a.least(), a.most(), b.least(), b.most())
+      if (sum) {
+        const [least, most] = rangeOf(sum)
+        range = [least > range[0] ? least : range[0], most < range[1] ? most : range[1]]
+      }
       at = narrowed
     }
     return range
   }
   let limited = ANY
+  const [least, most] = [() => known()[0], () => known()[1]]
   return {
-    least: () => known()[0],
-    most: () => known()[1],
+    least,
+    most,
     atMost(limit) {
       if (limit >= limited || limit < 0n) return
       limited = limit
@@ -137,6 +219,7 @@ function operation(op: string, a: Amount, b: Amount, key: string, shown: string 
     },
     key,
     shown,
+    form: sum ?? (whole && { terms: new Map([[{ least, most, atMost: () => {}, key }, 1n]]), constant: 0n }),
   }
 }
 
