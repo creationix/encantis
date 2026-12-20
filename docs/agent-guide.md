@@ -222,7 +222,7 @@ export func mesh_side(side: u32) {
 - **An array of structs for records.** One `assert` covers the vertex, where four float indexes took four.
 - **A tuple or a struct for values that travel together.** One `if` gives all three steps, in three locals, as the three `let`s were.
 - **Rows and the whole grid are ranges.** `chunk[z][y][..] = 0` clears a row and `chunk.u8[..] = 0` the chunk, each with one `memory.fill`.
-- **One `assert` for a run of a row.** `assert from <= end && end <= row.len` proves `row[from..end]` after it, for a loop, a fill or a copy, up to the first assignment of `from` or `end`. Don't write `row[from..end] ?? []`, whose fallback never runs, or a many-pointer cast. Compare the two variables the range has: `from <= end` says nothing of `from + 1`, and `at <= n` nothing of `at + 4`, which can wrap.
+- **One `assert` for a run of a row.** `assert from <= end && end <= row.len` proves `row[from..end]` after it, for a loop, a fill or a copy, up to the first assignment of `from` or `end`. A constant is a side too (`assert s.len >= 4`, then `s[..4]`), and so is a name for a length (`let n = s.len`). Don't write `row[from..end] ?? []`, whose fallback never runs, or a many-pointer cast. Compare the bounds the range has, as they are written there: `at + 4 <= s.len` alone says nothing of `at`, as `at + 4` can wrap, so `s[at..at + 4]` takes `assert at <= at + 4 && at + 4 <= s.len`.
 
 [`examples/data/mesher/mesher.ents`](../examples/data/mesher/mesher.ents) is a whole program laid out this way: a greedy mesher.
 

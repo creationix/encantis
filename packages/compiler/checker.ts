@@ -510,13 +510,20 @@ interface Compared extends Held {
   called: number
 }
 
-// What a comparison of two variables says of them, `a < b` or `a <= b`,
-// and what a variable was last given, where that is a sum (linear.ts)
-interface Ordered extends Held {
-  than: Symbol
-  // Where each is first assigned after it, by name
-  assigned: () => [name: string, at: number][]
+// What a comparison says of two sums (linear.ts): that one is at most the
+// other. `said` is how the program wrote them.
+interface Order {
+  low: Linear
+  high: Linear
+  said: [string, string]
 }
+interface Ordered extends Order, Held {
+  // All that the two sums read
+  reads: Linear
+  next: (part: readonly string[][], at: number, within?: boolean) => number
+  from: number
+}
+// What a variable was last given, where that is a sum
 interface Given extends Held {
   sum: Linear
 }
@@ -5669,7 +5676,10 @@ class CheckContext {
           after(stmt.expr, this.boundsFrom(stmt.expr, true))
         } else if (stmt.kind === 'LetStmt') {
           const bounds = this.letBounds.get(stmt)
-          if (bounds && stmt.value) after(stmt.value, bounds)
+          if (bounds && stmt.value) after(stmt.value, new Bounds(bounds))
+        } else if (stmt.kind === 'AssignmentStmt' && stmt.target.kind === 'SliceExpr') {
+          // A fill or a copy that ran has tested its bytes (countIsHeld)
+          after(stmt.target, this.boundsOfCount(stmt.target))
         }
         given(stmt)
       }
@@ -5683,36 +5693,20 @@ class CheckContext {
   // The bounds that hold after an if: those that hold in every branch that
   // can reach its end, its condition and the earlier ones' being false known
   // there. Without an else, the if ends where every condition is false.
-  private boundsAfterIf(expr: AST.IfExpr): Map<string, bigint> {
-    const ends: Map<string, bigint>[] = []
+  private boundsAfterIf(expr: AST.IfExpr): Bounds {
+    const ends: Bounds[] = []
     const seen: AST.Expr[] = []
     const exit = this.exitingCondition.get(expr)
     for (const [i, arm] of [expr, ...expr.elifs].entries()) {
       if (i === exit) break
       if (!bodyTerminates(arm.thenBranch, this)) {
-        if (arm.pattern) return new Map()
-        const holds = this.boundsAfterAllFalse(seen)
-        for (const [k, v] of this.boundsFrom(arm.condition, true)) {
-          const prev = holds.get(k)
-          if (prev === undefined || v < prev) holds.set(k, v)
-        }
-        ends.push(holds)
+        if (arm.pattern) return new Bounds()
+        ends.push(this.boundsAfterAllFalse(seen).and(this.boundsFrom(arm.condition, true)))
       }
       if (!arm.pattern) seen.push(arm.condition)
     }
     if (exit === undefined && (!expr.else_ || !bodyTerminates(expr.else_, this))) ends.push(this.boundsAfterAllFalse(seen))
-    const out = new Map<string, bigint>()
-    if (ends.length === 0) return out
-    for (const [k, v] of ends[0]) {
-      let most = v
-      for (const other of ends.slice(1)) {
-        const w = other.get(k)
-        if (w === undefined) { most = -1n; break }
-        if (w > most) most = w
-      }
-      if (most >= 0n) out.set(k, most)
-    }
-    return out
+    return Bounds.either(ends)
   }
 
   // Why a variable whose type is that of its value (placedBy), or a part of
@@ -10496,17 +10490,22 @@ class CheckContext {
     let mutable: boolean
     let proven: boolean
     const pointee = objType.kind === 'pointer' ? unwrap(objType.pointee) : null
+    // A range fits where its start is known to be at most its end, and its
+    // end at most the length, if it isn't that
+    let length: Linear[] = []
+    const ends = [expr.start, expr.end].map((e) => (e ? this.sumsOf((asGiven) => this.sumOf(e, asGiven)) : null))
+    const fits = (length: Linear[]) => {
+      // (with no write after the first of it is read, by a call in a bound)
+      const at = expr.span.end - 1
+      const [low, high] = [ends[0] ?? [constantSum(0n)], ends[1] ?? length]
+      const most = (of: typeof start) => (of.value === null && of.max !== null ? of.max - 1n : null)
+      return this.numbersReach(expr) || (this.atMost(low, high, most(start), at) && (!expr.end || this.atMost(high, length, most(end), at)))
+    }
     if (objType.kind === 'slice') {
       elem = objType.element
       mutable = !!objType.mutable
-      // The whole slice is known to fit, and a range whose bounds were
-      // compared with each other and with its length.
-      const len = this.lenPart(expr.object)
-      const proves = (low: AST.Expr, high: AST.Expr | null) => this.atMost(this.partOf(low), high ? this.partOf(high) : len, (high ?? low).span.start)
-      const fromStart = expr.start === null || start.value === 0n
-      proven = (fromStart && (!expr.end || proves(expr.end, null))) ||
-        (!!expr.start && proves(expr.start, expr.end) && (!expr.end || proves(expr.end, null))) ||
-        this.numbersReach(expr)
+      length = this.sumsOf((asGiven) => this.lengthSum(expr.object, asGiven))
+      proven = fits(length)
     } else if (pointee?.kind === 'array' && pointee.sizes === null) {
       elem = pointee.element
       mutable = !!(objType as { mutable?: boolean }).mutable
@@ -10520,15 +10519,11 @@ class CheckContext {
       elem = pointee.element
       mutable = !!(objType as { mutable?: boolean }).mutable
       const n = BigInt(pointee.sizes[0])
-      const s = expr.start ? start : { value: 0n, max: 1n }
-      const e = expr.end ? end : { value: n, max: n + 1n }
-      // Proven when the end can't pass n and the start can't pass the end.
-      const endFits = e.max !== null && e.max <= n + 1n
-      const startFits = s.value === 0n || (e.value !== null && s.max !== null && s.max <= e.value + 1n) ||
-        (!!expr.start && !!expr.end && this.atMost(this.partOf(expr.start), this.partOf(expr.end), expr.end.span.start))
-      proven = (endFits && startFits) || this.numbersReach(expr)
-      if (!this.numbersReach(expr) && s.value !== null && e.value !== null && (s.value < 0n || s.value > e.value || e.value > n)) {
-        this.error(expr.span.start, `range ${s.value}..${e.value} is out of bounds for ${typeToString(objType)}`)
+      length = [constantSum(n)]
+      proven = fits(length)
+      const [s, e] = [expr.start ? start.value : 0n, expr.end ? end.value : n]
+      if (!this.numbersReach(expr) && s !== null && e !== null && (s < 0n || s > e || e > n)) {
+        this.error(expr.span.start, `range ${s}..${e} is out of bounds for ${typeToString(objType)}`)
         proven = true // already reported; don't add a second error
       }
     } else {
@@ -10539,7 +10534,7 @@ class CheckContext {
     // is not asked as well.
     if (refusedBound || [expr.start, expr.end].some((e) => e !== null && this.exprTypes.get(e) === RECOVERY)) return RECOVERY
     if (proven) this.endedAt.delete(expr.span.start)
-    else this.noteEnded(expr, [expr.start && this.partOf(expr.start), ...(expr.end ? [this.partOf(expr.end)] : []), objType.kind === 'slice' ? this.lenPart(expr.object) : null])
+    else this.noteEnded(expr, [ends[0] ?? [constantSum(0n)], ...(ends[1] ? [ends[1]] : []), length])
     return slice(elem, mutable, !proven)
   }
 
@@ -14005,9 +14000,9 @@ class CheckContext {
   private narrowings: Map<string, Narrowed>[] = []
   private comparisons: Map<string, Compared>[] = []
 
-  // What a comparison of two variables orders, by the keys of both (ORDER),
-  // and the sum each variable holds, by its place's key (placeOf): each lasts
-  // as a narrowing does, up to the first assignment of what it is of
+  // What comparisons order, by the sums of both sides (orderKey), and the sum
+  // each variable holds, by its place's key (placeOf): each lasts as a
+  // narrowing does, up to the first write of what it is of (firstWrite)
   private orders: Map<string, Ordered>[] = []
   private givens: Map<string, Given>[] = []
 
@@ -14099,8 +14094,8 @@ class CheckContext {
   // up to each variable's first assignment in region. The region is the code
   // narrowed and every condition the bounds come from (N18): code later in a
   // condition runs after the comparison.
-  private withNarrowing<T>(bounds: Map<string, bigint>, region: unknown, at: number, check: () => T): T {
-    if (!bounds.size) return check()
+  private withNarrowing<T>(bounds: Bounds, region: unknown, at: number, check: () => T): T {
+    if (bounds.empty) return check()
     return this.inFlow(region, (after) => {
       after({ span: { start: at } }, bounds)
       return check()
@@ -14111,7 +14106,7 @@ class CheckContext {
   // gives in effect for those after it: `after` adds the bounds that hold
   // from `from` on. The region's writes are indexed once, when the first
   // bound needs them.
-  private inFlow<T>(region: unknown, check: (after: (from: { span: { start: number } }, bounds: Map<string, bigint>) => void, given: (stmt: AST.TestItem) => void) => T): T {
+  private inFlow<T>(region: unknown, check: (after: (from: { span: { start: number } }, bounds: Bounds) => void, given: (stmt: AST.TestItem) => void) => T): T {
     const ranges = new Map<string, Narrowed>()
     const orders = new Map<string, Ordered>()
     const givens = new Map<string, Given>()
@@ -14148,23 +14143,18 @@ class CheckContext {
     return (sym?.kind === 'global' && this.globalNamed.get(sym)) || name
   }
 
-  private narrow({ ranges: types, compared, orders }: { ranges: Map<string, Narrowed>; compared: Map<string, Compared>; orders: Map<string, Ordered> }, bounds: Map<string, bigint>, at: number, next: ReturnType<CheckContext['writes']>): void {
+  private narrow({ ranges: types, compared, orders }: { ranges: Map<string, Narrowed>; compared: Map<string, Compared>; orders: Map<string, Ordered> }, bounds: Bounds, at: number, next: ReturnType<CheckContext['writes']>): void {
     const inside = { frame: this.frame, deferDepth: this.deferDepth }
-    for (const [key, bound] of bounds) {
-      const pair = key.split(ORDER)
-      if (pair.length === 2) {
-        const [a, b] = pair.map((k) => {
-          const [name, ...steps] = keySteps(k)
-          const sym = this.lookup(name)
-          const part = sym && (sym.kind === 'local' || sym.kind === 'param') ? partAt(name, sym.type, steps) : null
-          return sym && part && { sym, names: part.names }
-        })
-        if (a && b) {
-          const assigned = (): [string, number][] => [[pair[0], next(a.names, at)], [pair[1], next(b.names, at)]]
-          orders.set(key, held({ sym: a.sym, than: b.sym, assigned, ...inside }, () => Math.min(...assigned().map(([, cut]) => cut))))
-        }
-        continue
-      }
+    for (const [key, order] of bounds.orders) {
+      const known = orders.get(key)
+      if (known && saysAsMuch(known, order) && this.holdsAt(known, at)) continue
+      const reads = addSums(order.low, order.high)
+      // (a global can be written under another name: it is one value only
+      // within a statement)
+      if (!reads || reads.global) continue
+      orders.set(key, held({ ...order, reads, next, from: at, sym: undefined, ...inside }, () => this.firstWrite(reads, at, next)))
+    }
+    for (const [key, bound] of bounds.below) {
       const [name, ...steps] = keySteps(key)
       const sym = this.lookup(name)
       const part = sym && (sym.kind === 'local' || sym.kind === 'param') ? partAt(name, sym.type, steps) : null
@@ -14195,11 +14185,7 @@ class CheckContext {
 
   // Upper bounds (exclusive) that hold for variables when cond is true (or false).
   // They are added to `out`, one map for a whole chain of && or ||.
-  private boundsFrom(cond: AST.Expr, truth: boolean, out = new Map<string, bigint>()): Map<string, bigint> {
-    const add = (name: string, bound: bigint) => {
-      const prev = out.get(name)
-      if (prev === undefined || bound < prev) out.set(name, bound)
-    }
+  private boundsFrom(cond: AST.Expr, truth: boolean, out = new Bounds()): Bounds {
     let e = cond
     while (e.kind === 'TupleExpr' && e.elements.length === 1 && e.elements[0].value && !e.elements[0].name) e = e.elements[0].value
     if (e.kind === 'UnaryExpr' && e.op === '!') return this.boundsFrom(e.operand, !truth, out)
@@ -14228,66 +14214,114 @@ class CheckContext {
       // never runs, and a range has one value at least.
       const most = op === '<' && limit > 1n ? limit - 1n : limit
       const current = this.limitOfType(type)
-      if (current === null || most < current) add(key, most)
+      if (current === null || most < current) out.limit(key, most)
     }
     bound(e.left, holds, e.right)
     bound(e.right, FLIPPED[holds], e.left)
-    // Of two unsigned variables, it says that one is at most the other:
-    // below it and 1, or below it, kept as a bound is, so the weaker of two
-    // holds after an if that either leads to.
+    // Of two unsigned numbers, it says that one is at most the other
     const order = (low: AST.Expr, op: string, high: AST.Expr) => {
       if (op !== '<' && op !== '<=' && op !== '==') return
-      const [a, b] = [low, high].map((side) => {
-        const part = this.partOf(side)
-        const type = part && this.exprTypes.get(side)
-        const u = type && unwrap(type)
-        return part && u?.kind === 'primitive' && isUnsignedName(u.name) ? part : null
-      })
-      if (a && b) add(a.key + ORDER + b.key, op === '<' ? 0n : 1n)
+      const said: [string, string] = [this.textOf(low) ?? '', this.textOf(high) ?? '']
+      for (const a of this.unsignedSums(low)) {
+        for (const b of this.unsignedSums(high)) {
+          if (isNumber(a) && isNumber(b)) continue
+          // Below a number is at most the one before it
+          const step = (n: Linear, by: bigint, last: bigint) => (op === '<' && isNumber(n) && n.constant !== last ? { ...n, constant: n.constant + by } : n)
+          out.order({ low: this.grantedNumber(low, step(a, 1n, MOST_U32), MOST_U32), high: this.grantedNumber(high, step(b, -1n, 0n), 0n), said })
+        }
+      }
     }
     order(e.left, holds, e.right)
     order(e.right, FLIPPED[holds], e.left)
     return out
   }
 
-  // Whether the value `low` is known to be at most `high`, two variables or
-  // parts of them as read at `at`: one variable, or two that a comparison
-  // ordered. Nothing is worked out from two comparisons.
-  private atMost(low: ReturnType<CheckContext['partOf']>, high: ReturnType<CheckContext['partOf']>, at: number): boolean {
-    if (!low || !high) return false
-    if (low.sym === high.sym && low.key === high.key) return true
-    const key = low.key + ORDER + high.key
-    return this.orders.some((orders) => {
-      const known = orders.get(key)
-      return !!known && known.sym === low.sym && known.than === high.sym && this.holdsAt(known, at)
-    })
+  // A number of an order, or where the numbers a generic's body is looked at
+  // with decide it, the one that says the most (checkGenericBody)
+  private grantedNumber(expr: AST.Expr, sum: Linear, most: bigint): Linear {
+    return isNumber(sum) && this.decided(expr) ? { ...sum, constant: most } : sum
+  }
+
+  // The sums a side of a comparison of unsigned numbers is (sumsOf): none
+  // for a signed one, whose order is another
+  private unsignedSums(side: AST.Expr): Linear[] {
+    const value = this.evalComptimeExpr(side)
+    if (value?.kind === 'int') return value.value >= 0n && value.value <= MOST_U32 ? [constantSum(value.value)] : []
+    const type = this.exprTypes.get(side)
+    const u = type && unwrap(type)
+    return u?.kind === 'primitive' && isUnsignedName(u.name) ? this.sumsOf((asGiven) => this.sumOf(side, asGiven)) : []
+  }
+
+  // An expression as a sum, of what its variables were given, and, where that
+  // is another, of the variables as they are named: what is known of `n`
+  // after `let n = s.len` is known of both, each for as long as it lasts.
+  private sumsOf(sum: (asGiven: boolean) => Linear | null): Linear[] {
+    const read = this.givensRead
+    const given = sum(true)
+    const named = this.givensRead === read ? null : sum(false)
+    return [given, named].filter((x): x is Linear => x !== null)
+  }
+  private givensRead = 0
+
+  // Whether the value `low` is, as read at `at`, is known to be at most the
+  // value `high` is: they are one sum, or a comparison said so of the two as
+  // they are, or the most the one can be (its type's range, `most`, or a
+  // number it was compared with) is at most the least the other can.
+  private atMost(low: Linear[], high: Linear[], most: bigint | null, at: number): boolean {
+    if (low.some((a) => high.some((b) => sameSum(a, b) || (!isNumber(a) && !isNumber(b) && this.orderedAs(a, b, at).length > 0)))) return true
+    let most_ = most
+    for (const a of low) {
+      const known = this.mostOf(a, at)
+      if (known !== null && (most_ === null || known < most_)) most_ = known
+    }
+    return most_ !== null && high.map((b) => this.leastOf(b, at)).concat(0n).some((least) => most_! <= least)
+  }
+
+  // What is known at `at` of two sums, or of one and any number (null)
+  private orderedAs(low: Linear | null, high: Linear | null, at: number): Ordered[] {
+    if ((!low || isNumber(low)) && (!high || isNumber(high))) return []
+    const key = orderKey(low, high)
+    return this.orders.map((orders) => orders.get(key)).filter((known): known is Ordered => !!known && this.holdsAt(known, at))
+  }
+  private mostOf(sum: Linear, at: number): bigint | null {
+    if (isNumber(sum)) return sum.constant
+    return this.orderedAs(sum, null, at).reduce<bigint | null>((most, { high: { constant } }) => (most === null || constant < most ? constant : most), null)
+  }
+  private leastOf(sum: Linear, at: number): bigint {
+    if (isNumber(sum)) return sum.constant
+    return this.orderedAs(null, sum, at).reduce((least, { low: { constant } }) => (constant > least ? constant : least), 0n)
   }
 
   // Where a range may be none only because a bound was assigned after the
   // comparison that would prove it, by the offset the range starts at: what
   // an error for it adds
   private readonly endedAt = new Map<number, string>()
-  private noteEnded(expr: AST.SliceExpr, sides: ReturnType<CheckContext['partOf']>[]): void {
+  private noteEnded(expr: AST.SliceExpr, sides: Linear[][]): void {
     this.endedAt.delete(expr.span.start)
-    for (const [i, high] of sides.entries()) {
-      const low = sides[i - 1]
-      if (!low || !high) continue
-      const known = this.orders.map((orders) => orders.get(low.key + ORDER + high.key)).reverse().find((k) => k?.sym === low.sym && k.than === high.sym)
-      if (!known || known.frame !== this.frame || known.deferDepth !== this.deferDepth || known.cut > expr.span.start) continue
-      const at = known.cut % INSTANCE_STRIDE
-      const name = known.assigned().find(([, cut]) => cut === known.cut)?.[0]
-      const line = this.source ? ` on line ${lineAndColumn(this.source, at).split(':')[0]}` : ''
-      // (what a loop writes is written from its start)
-      const loop = /^(loop|while|for)\b/.test(this.source?.slice(at) ?? '')
-      this.endedAt.set(expr.span.start, `. '${low.key}' and '${high.key}' were compared, but ${loop ? `the loop${line} assigns '${name}'` : `'${name}' is assigned${line}`}: compare them again before this range`)
-      return
+    const from = expr.span.start
+    const ended = (known: Ordered | undefined): known is Ordered => !!known && known.frame === this.frame && known.deferDepth === this.deferDepth && known.cut <= from
+    for (const [i, highs] of sides.entries()) {
+      for (const low of sides[i - 1] ?? []) {
+        for (const high of highs) {
+          const known = [...this.orders].reverse().flatMap((orders) => [orders.get(orderKey(low, high)), isNumber(low) ? undefined : orders.get(orderKey(low, null)), isNumber(high) ? undefined : orders.get(orderKey(null, high))])
+            .find((k) => ended(k) && (!isNumber(k.low) || (isNumber(low) && low.constant <= k.low.constant)) && (!isNumber(k.high) || (isNumber(high) && high.constant >= k.high.constant)))
+          if (!known) continue
+          this.endedAt.set(from, this.endedText(known))
+          return
+        }
+      }
     }
   }
-
-  // The length of a slice in a variable or a part of one, as a part
-  private lenPart(slice: AST.Expr): ReturnType<CheckContext['partOf']> {
-    const part = this.partOf(slice)
-    return part && { ...part, key: `${part.key}.len` }
+  private endedText({ said, cut, reads, next, from }: Ordered): string {
+    const at = cut % INSTANCE_STRIDE
+    const line = this.source ? ` on line ${lineAndColumn(this.source, at).split(':')[0]}` : ''
+    const written = reads.paths.find((path) => next(path, from, reads.shared) === cut)
+    // (what a loop writes is written from its start)
+    const loop = /^(loop|while|for)\b/.test(this.source?.slice(at) ?? '')
+    const name = written?.map((names) => names.at(-1)).join('')
+    const how = name === undefined ? `${loop ? 'the loop' : 'what is'}${line} may write what is in memory`
+      : loop ? `the loop${line} assigns '${name}'` : `'${name}' is assigned${line}`
+    return `. '${said[0]}' and '${said[1]}' were compared, but ${how}: compare them again before this range`
   }
 
   // === Sums (linear.ts) ===
@@ -14305,7 +14339,7 @@ class CheckContext {
   // value until something writes it: a variable, a part of one, or a field
   // or an element reached from one. Its key is the same however the place is
   // written, and `paths` and `shared` are what a write of it could write.
-  private placeOf(expr: AST.Expr): (Reads & { key: string; type: ResolvedType }) | null {
+  private placeOf(expr: AST.Expr, asGiven = true): (Reads & { key: string; type: ResolvedType }) | null {
     const e = ungrouped(expr)
     if (e.kind === 'IdentExpr') {
       const sym = this.readAs.get(e) ?? this.lookup(e.name)
@@ -14315,10 +14349,10 @@ class CheckContext {
       return { key: named ? `@${named}` : `${this.symId(sym)}`, type: sym.type, paths: sym.kind === 'def' ? [] : [[[this.variableNamed(e.name)]]], shared: false, global: sym.kind === 'global' }
     }
     if (e.kind !== 'MemberExpr' && e.kind !== 'IndexExpr') return null
-    let object = this.placeOf(e.object)
+    let object = this.placeOf(e.object, asGiven)
     if (!object) return null
     const held = unwrap(object.type)
-    const index = e.kind === 'IndexExpr' ? this.sumOf(e.index) : null
+    const index = e.kind === 'IndexExpr' ? this.sumOf(e.index, asGiven) : null
     if (e.kind === 'IndexExpr') {
       if (!index) return null
       const element = held.kind === 'slice' ? held.element : held.kind === 'pointer' ? pointeeArray(held) : null
@@ -14339,7 +14373,7 @@ class CheckContext {
   // The sum a 32-bit integer expression is, or null. A value narrower than
   // 32 bits is a term as it is held, but arithmetic on two of them wraps at
   // their own width, and is none.
-  private sumOf(expr: AST.Expr): Linear | null {
+  private sumOf(expr: AST.Expr, asGiven = true): Linear | null {
     const e = ungrouped(expr)
     const width = (x: AST.Expr) => {
       const type = this.exprTypes.get(x)
@@ -14347,62 +14381,65 @@ class CheckContext {
     }
     const sums = e.kind === 'BinaryExpr' && (e.op === '+' || e.op === '-' || e.op === '*') && width(e) === 4 && (width(e.left) === 4 || width(e.right) === 4)
     if (sums) {
-      const left = this.sumOf(e.left)
-      const right = left && this.sumOf(e.right)
+      const left = this.sumOf(e.left, asGiven)
+      const right = left && this.sumOf(e.right, asGiven)
       return right && (e.op === '*' ? mulSums(left, right) : addSums(left, right, e.op === '-' ? -1n : 1n))
     }
     const value = this.evalComptimeExpr(e)
     if (value?.kind === 'int') return constantSum(value.value)
     if (width(e) > 4 || e.kind === 'BinaryExpr') return null
-    if (e.kind === 'AnnotationExpr') return this.sumOf(e.expr)
+    if (e.kind === 'AnnotationExpr') return this.sumOf(e.expr, asGiven)
     if (e.kind === 'CastExpr') {
       const from = this.exprTypes.get(e.expr)
-      return (e.op === 'as' || e.op === 'to') && width(e) === 4 && from && (width(e.expr) === 4 || (width(e.expr) < 4 && !isSigned(from))) ? this.sumOf(e.expr) : null
+      return (e.op === 'as' || e.op === 'to') && width(e) === 4 && from && (width(e.expr) === 4 || (width(e.expr) < 4 && !isSigned(from))) ? this.sumOf(e.expr, asGiven) : null
     }
     if (e.kind === 'UnaryExpr' && e.op === '-' && width(e) === 4 && width(e.operand) === 4) {
-      const of = this.sumOf(e.operand)
+      const of = this.sumOf(e.operand, asGiven)
       return of && addSums(constantSum(0n), of, -1n)
     }
     if (e.kind === 'MemberExpr' && e.member.kind === 'field' && e.member.name === 'len') {
       const object = this.exprTypes.get(e.object)
-      if (object && unwrap(object).kind === 'slice') return this.lengthSum(e.object)
+      if (object && unwrap(object).kind === 'slice') return this.lengthSum(e.object, asGiven)
     }
-    const place = this.placeOf(e)
-    return place && this.held(place.key, place, e.span.start)
+    const place = this.placeOf(e, asGiven)
+    return place && this.held(place.key, place, e.span.start, asGiven)
   }
 
   // The number of elements of a slice, of a range as it is written, or of a
   // pointer to an array
-  private lengthSum(expr: AST.Expr): Linear | null {
+  private lengthSum(expr: AST.Expr, asGiven = true): Linear | null {
     const e = ungrouped(expr)
     if (e.kind === 'SliceExpr') {
-      const end = e.end ? this.sumOf(e.end) : this.lengthSum(e.object)
-      const start = e.start ? this.sumOf(e.start) : constantSum(0n)
+      const end = e.end ? this.sumOf(e.end, asGiven) : this.lengthSum(e.object, asGiven)
+      const start = e.start ? this.sumOf(e.start, asGiven) : constantSum(0n)
       return start && end && addSums(end, start, -1n)
     }
     const type = this.exprTypes.get(e)
     const t = type && unwrap(type)
     const array = t?.kind === 'array' ? t : t?.kind === 'pointer' ? pointeeArray(t) : null
     if (array) return array.sizes?.length === 1 && typeof array.sizes[0] === 'number' ? constantSum(BigInt(array.sizes[0])) : null
-    const place = t?.kind === 'slice' ? this.placeOf(e) : null
+    const place = t?.kind === 'slice' ? this.placeOf(e, asGiven) : null
     if (!place || t?.kind !== 'slice') return null
-    const sum = this.held(`${place.key}.len`, { paths: partPaths(place, ['.len']), shared: place.shared, global: place.global }, e.span.start)
+    const sum = this.held(`${place.key}.len`, { paths: partPaths(place, ['.len']), shared: place.shared, global: place.global }, e.span.start, asGiven)
     return { ...sum, lengths: new Map(sum.lengths).set(sumKey(sum), byteSize(t.element) ?? 0) }
   }
 
   // The value of a place as read at `at`: the sum it was given, where it has
   // been given one and nothing has written either since, or else itself
-  private held(key: string, reads: Reads, at: number): Linear {
-    for (let i = this.givens.length - 1; i >= 0; i--) {
+  // (and always itself where it is not asked `asGiven`)
+  private held(key: string, reads: Reads, at: number, asGiven: boolean): Linear {
+    for (let i = this.givens.length - 1; asGiven && i >= 0; i--) {
       const given = this.givens[i].get(key)
-      if (given && this.holdsAt(given, at)) return given.sum
+      if (!given || !this.holdsAt(given, at)) continue
+      this.givensRead++
+      return given.sum
     }
     return valueSum(key, reads)
   }
 
-  // The variables whose sums a fill or a copy in the function being checked
-  // can ask for, by where the function is written: its instances name the
-  // same ones. One with no range has none.
+  // The variables whose sums a range or a comparison in the function being
+  // checked can ask for, by where the function is written: its instances name
+  // the same ones. One with no range has none.
   private readonly summed = new Map<number, Set<string>>()
   private summedNames(): Set<string> {
     if (!this.frame) return new Set()
@@ -14462,15 +14499,15 @@ class CheckContext {
   }
 
   // Whether the elements of a fill or a copy are no more bytes than memory
-  // holds, since they are as many as a slice or an array has, or fewer: the
-  // length of one is what memory was given for (reference 9.4). A count that
-  // is the length of another slice is one where that slice's elements are as
-  // wide. A range of a many-pointer is as long as it says. Of elements of one
-  // byte any count is one of bytes, and it is not asked.
+  // holds, which nothing then tests: they are as many as a slice or an array
+  // has, or fewer, and the length of one is what memory was given for
+  // (reference 9.4); or their number is known to be at most what it holds. A
+  // count that is the length of another slice is one where that slice's
+  // elements are as wide. A range of a many-pointer is as long as it says. Of
+  // elements of one byte any count is one of bytes, and it is not asked.
   private countIsHeld(target: AST.SliceExpr, value: AST.Expr | null): boolean {
-    const type = this.exprTypes.get(target)
-    const width = (type?.kind === 'slice' && byteSize(type.element)) || 0
-    if (width === 1) return false
+    const width = this.elementWidth(target)
+    if (width <= 1) return false
     const many = (range: AST.SliceExpr) => {
       const type = this.exprTypes.get(range.object)
       const t = type && unwrap(type)
@@ -14478,8 +14515,41 @@ class CheckContext {
     }
     const source = value && ungrouped(value)
     if (!many(target) || (source && !(source.kind === 'SliceExpr' && many(source)))) return true
-    const sum = this.lengthSum(target)
-    return !!sum && (sum.lengths.get(sumKey(sum)) ?? 0) >= width
+    const at = (target.end ?? target).span.start
+    const counts = this.sumsOf((asGiven) => this.lengthSum(target, asGiven))
+    if (counts.some((sum) => (sum.lengths.get(sumKey(sum)) ?? 0) >= width)) return true
+    const limit = [constantSum(mostElements(width))]
+    if (this.atMost(counts, limit, null, at)) return true
+    // No more than the end, which the start is not past
+    const { start, end } = target
+    if (!end) return false
+    const [low, high] = [start, end].map((e) => (e ? this.sumsOf((asGiven) => this.sumOf(e, asGiven)) : [constantSum(0n)]))
+    return this.atMost(high, limit, this.mostOfType(end), at) && this.atMost(low, high, start && this.mostOfType(start), at)
+  }
+
+  private elementWidth(range: AST.SliceExpr): number {
+    const type = this.exprTypes.get(range)
+    return (type?.kind === 'slice' && byteSize(type.element)) || 0
+  }
+
+  // The largest value of an unsigned expression's type
+  private mostOfType(expr: AST.Expr): bigint | null {
+    const type = this.exprTypes.get(expr)
+    const limit = type && !isSigned(unwrap(type)) ? this.limitOfType(type) : null
+    return limit === null ? null : limit - 1n
+  }
+
+  // What is known of the count of a fill or a copy once it has run: its bytes
+  // are held, as that was known or tested (countIsHeld)
+  private boundsOfCount(target: AST.SliceExpr): Bounds {
+    const out = new Bounds()
+    const width = this.elementWidth(target)
+    if (width <= 1) return out
+    const high = constantSum(mostElements(width))
+    for (const low of this.sumsOf((asGiven) => this.lengthSum(target, asGiven))) {
+      if (!isNumber(low)) out.order({ low, high, said: ['', ''] })
+    }
+    return out
   }
 
   // What the bounds of a side of a comparison are kept by: the key of a
@@ -14616,14 +14686,9 @@ class CheckContext {
   }
 
   // Bounds that hold after each of these conditions was false.
-  private boundsAfterAllFalse(conds: AST.Expr[]): Map<string, bigint> {
-    const out = new Map<string, bigint>()
-    for (const c of conds) {
-      for (const [k, v] of this.boundsFrom(c, false)) {
-        const prev = out.get(k)
-        if (prev === undefined || v < prev) out.set(k, v)
-      }
-    }
+  private boundsAfterAllFalse(conds: AST.Expr[]): Bounds {
+    const out = new Bounds()
+    for (const c of conds) this.boundsFrom(c, false, out)
     return out
   }
 
@@ -17939,21 +18004,26 @@ function eachNode(node: object, each: (node: object) => void): void {
   }
 }
 
-// The names in the fills and copies of ranges in a body, and in what a let or
+// The names in the ranges, copies and comparisons of a body, and in what a let or
 // an assignment before one gives a variable named so: no other sum is asked
 // for. From the last such statement to the first, one look at each finds them.
 function sumNames(body: object): Set<string> {
   const names = new Set<string>()
-  const given: { name: string | null; node: object }[] = []
-  let ranges = false
-  eachNode(body, (node) => {
-    const n = node as AST.TestItem
+  const given: { name: string; node: object }[] = []
+  const walk = (node: object, asked: boolean): void => {
+    const n = node as AST.TestItem | AST.Expr
+    if (asked && n.kind === 'IdentExpr') names.add(n.name)
     const set = n.kind === 'LetStmt' ? n.pattern : n.kind === 'AssignmentStmt' ? n.target : null
-    if (set?.kind === 'SliceExpr') ranges = true
-    if (set?.kind === 'SliceExpr' || set?.kind === 'IdentPattern' || set?.kind === 'IdentExpr') given.push({ name: set.kind === 'SliceExpr' ? null : set.name, node })
-  })
-  for (const { name, node } of ranges ? given.reverse() : []) {
-    if (name !== null && !names.has(name)) continue
+    if (set?.kind === 'IdentPattern' || set?.kind === 'IdentExpr') given.push({ name: set.name, node })
+    const asks = asked || n.kind === 'SliceExpr' || (n.kind === 'BinaryExpr' && n.op in FLIPPED) || (n.kind === 'AssignmentStmt' && n.target.kind === 'SliceExpr')
+    for (const key in node) {
+      const part = (node as Record<string, unknown>)[key]
+      if (part && typeof part === 'object' && key !== 'span' && !ArrayBuffer.isView(part)) walk(part, asks)
+    }
+  }
+  walk(body, false)
+  for (const { name, node } of given.reverse()) {
+    if (!names.has(name)) continue
     eachNode(node, (part) => {
       if ((part as AST.Expr).kind === 'IdentExpr') names.add((part as AST.IdentExpr).name)
     })
@@ -17961,7 +18031,11 @@ function sumNames(body: object): Set<string> {
   return names
 }
 
-// What is between the keys of two variables a comparison orders
+// The most elements of a width that 32 bits count the bytes of
+const MOST_U32 = 0xffffffffn
+const mostElements = (width: number) => MOST_U32 / BigInt(width)
+
+// What is between the sums of an order in its key
 const ORDER = '\0'
 
 // What a write of a part of a place could write: in a variable, only this
@@ -18089,6 +18163,69 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
     type = part.type
   }
   return { type, names }
+}
+
+// What holds where some conditions do: the number each variable or part of
+// one is below, by its key (partOf), and what they order, by the sums
+// (orderKey).
+class Bounds {
+  readonly orders = new Map<string, Order>()
+  constructor(readonly below = new Map<string, bigint>()) {}
+
+  get empty(): boolean {
+    return this.below.size === 0 && this.orders.size === 0
+  }
+
+  limit(key: string, most: bigint): void {
+    const known = this.below.get(key)
+    if (known === undefined || most < known) this.below.set(key, most)
+  }
+
+  order(order: Order): void {
+    const key = orderKey(order.low, order.high)
+    const known = this.orders.get(key)
+    if (!known || !saysAsMuch(known, order)) this.orders.set(key, order)
+  }
+
+  and(other: Bounds): this {
+    for (const [key, most] of other.below) this.limit(key, most)
+    for (const order of other.orders.values()) this.order(order)
+    return this
+  }
+
+  // What holds where one of some does: the weakest of what each says
+  static either([first, ...others]: Bounds[]): Bounds {
+    const out = new Bounds()
+    if (!first) return out
+    for (const [key, most] of first.below) {
+      const all = [most, ...others.map((b) => b.below.get(key))]
+      if (all.every((n) => n !== undefined)) out.below.set(key, (all as bigint[]).reduce((m, n) => (n > m ? n : m)))
+    }
+    for (const [key, order] of first.orders) {
+      let weakest: Order | null = order
+      for (const other of others) weakest = weakest && weaker(weakest, other.orders.get(key))
+      if (weakest) out.orders.set(key, weakest)
+    }
+    return out
+  }
+}
+
+// What an order is kept by: its sums, but for a side that is a number, of
+// which it is known by the other that it is at least or at most one.
+const isNumber = (sum: Linear) => sum.terms.size === 0
+const orderKey = (low: Linear | null, high: Linear | null) =>
+  `${!low || isNumber(low) ? '' : sumKey(low)}${ORDER}${!high || isNumber(high) ? '' : sumKey(high)}`
+
+// Whether one order says what another of its key does, or more
+const saysAsMuch = (a: Order, b: Order) =>
+  (!isNumber(a.low) || a.low.constant >= b.low.constant) && (!isNumber(a.high) || a.high.constant <= b.high.constant)
+
+// What both of two orders of a key say, written of all that either reads
+function weaker(a: Order, b: Order | undefined): Order | null {
+  if (!b) return null
+  const said = saysAsMuch(a, b) ? b : a
+  const [low, high] = [addSums(a.low, b.low, 0n), addSums(a.high, b.high, 0n)]
+  return low && high && { ...said, low: { ...low, constant: said.low.constant }, high: { ...high, constant: said.high.constant } }
 }
 
 // The variable and the steps of a part's key (CheckContext.partOf)

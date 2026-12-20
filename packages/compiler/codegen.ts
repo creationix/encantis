@@ -30,11 +30,6 @@ import { type Marks, putMark } from './marks'
 // === Context ===
 
 export interface CodegenContext {
-  // The statement being written in the innermost list of statements, and
-  // the locals that statements of that list before it have tested to be no
-  // more than a number (unsigned), and that nothing has set since: a later
-  // fill or copy of the list needs no test of its bytes for such a count.
-  facts?: { stmt: AST.Statement; bounded: Map<string, number> }
   // Types of bindings and declarations from the checker ("offset:kind" keys)
   types: Map<string, ResolvedType>
   // Types of expressions from the checker, by AST node
@@ -3171,10 +3166,9 @@ function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
 // more than a plain read or a part after it (or `later`, code that runs
 // after the range) sets a local it reads, through a named scratch local;
 // the address of its first element and how many it has (and that number,
-// where both bounds are constants); the test that start <= end <=
-// length, null for a many-pointer, which has no length; and the most
-// elements it can have where it fits, where something bounds that.
-function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = [], bulk = false): { setup: string[]; range: ReturnType<typeof rangeOf<string>>; first: string; count: string; known: number | null; fits: string | null; most: bigint | null; present: string; some: string; kept: string } {
+// where both bounds are constants); and the test that start <= end <=
+// length, null for a many-pointer, which has no length.
+function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = [], bulk = false): { setup: string[]; range: ReturnType<typeof rangeOf<string>>; first: string; count: string; known: number | null; fits: string | null; present: string; some: string; kept: string } {
   const resultType = lookupExprType(expr, ctx)
   const objType = lookupExprType(expr.object, ctx)
   if (resultType?.kind !== 'slice' || !objType) throw new Error(`Missing types for range at offset ${expr.span.start}`)
@@ -3234,24 +3228,12 @@ function finishRange(expr: AST.SliceExpr, ctx: CodegenContext, parts: { setup: s
   const range = rangeOf(WAT, parts)
   const { at, first, fits, present, nowhere } = range
   const known = a !== null && b !== null && b >= a ? Number(b - a) : null
-  // The most elements it can have where it fits (proven, or tested where it
-  // is written): no more than an array's length, nor than the end's largest
-  // value (its range, Ranged Integers) where the start can't pass the end.
-  const endType = expr.end ? lookupExprType(expr.end, ctx) : undefined
-  const endMost = endType?.kind === 'primitive' && !isSigned(endType)
-    ? (endType.max !== undefined ? endType.max - 1n : RT.integerBounds(endType)?.max ?? null) : null
-  const lengths = [
-    known === null ? null : BigInt(known),
-    len === null ? null : WAT.known(len),
-    a === 0n || len !== null ? endMost : null,
-  ].filter((m): m is bigint => m !== null)
-  const most = lengths.length === 0 ? null : lengths.reduce((m, x) => (x < m ? x : m))
   // Whether it has a value, as `if let` tests it: it fits, and its address
   // is not 0 (which only a range of elements at address 0 has)
   const some = `(select (i32.or ${at} (i32.eqz ${count})) (i32.const 0) ${fits ?? '(i32.const 1)'})`
   // The range where it has one: an address of 0 is then an empty range's
   const kept = `(select ${nowhere} ${at} (i32.eqz ${at}))`
-  return { setup, range, first, count, known, fits, most, present, some, kept }
+  return { setup, range, first, count, known, fits, present, some, kept }
 }
 
 // dst[a..b] = v (fill) or dst[a..b] = src (copy), as memory.fill/memory.copy.
@@ -3310,33 +3292,11 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
     ...(count === dst.count ? [] : [`(local.set ${n} ${dst.count})`]),
   ].join('\n')
   // What is tested when it runs: the bytes of a count of wider elements
-  // too, which must not pass 32 bits (§5.18), unless the count can't be
-  // that many: a constant, which the checker has seen fit, or one bounded
-  // by the length of a slice or an array (countFits) or by the range of its
-  // end (Ranged Integers).
+  // too, which must not pass 32 bits (§5.18), unless the checker knows that
+  // they don't (countFits).
   const limit = Math.floor(0xffffffff / stride)
-  let wide = stride > 1 && !ctx.countFits.has(target) && (dst.most === null || dst.most > BigInt(limit))
-  // A count that a statement before this one in its list tested for as
-  // many elements or fewer, and that nothing has set since (bodyToWat), is
-  // not tested again; one tested here is noted for the statements after.
-  const mine = ctx.facts?.stmt.kind === 'AssignmentStmt' && ctx.facts.stmt.target === target ? ctx.facts : null
-  const facts = mine?.bounded ?? null
-  const before = new Map(facts ?? [])
-  // What this statement evaluates before its tests: the range, and the
-  // source of a copy. A fact of the statements before holds of a local
-  // that none of it sets.
-  const evaluated = () => [setDst(), ...(srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : [src])].join('\n')
-  const local = () => /^\(local\.get (\$[\w-]+)\)$/.exec(count)?.[1]
-  const bounded = () => {
-    const name = local()
-    return !!name && (before.get(name) ?? Infinity) <= limit && !setsLocalOf(evaluated(), count)
-  }
-  const tests = () => {
-    const tested = wide && !bounded()
-    const name = local()
-    if ((tested || ctx.countFits.has(target)) && stride > 1 && name && facts) facts.set(name, Math.min(limit, facts.get(name) ?? Infinity))
-    return tested ? [...checks, `(i32.le_u ${count} (i32.const ${limit}))`] : checks
-  }
+  let wide = stride > 1 && !ctx.countFits.has(target)
+  const tests = () => (wide ? [...checks, `(i32.le_u ${count} (i32.const ${limit}))`] : checks)
   const all = () => tests().reduce((a, c) => `(i32.and ${a} ${c})`)
   const trap = () => (tests().length === 0 ? '' : `\n(if (i32.eqz ${all()}) (then (unreachable)))`)
 
@@ -5123,21 +5083,7 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     }
     // A terminating prefix has no tail value, even with more source
     // statements after it. Mark that stack polymorphism for wasm as well.
-    // Each statement is written knowing what the ones before it tested
-    // (CodegenContext.facts), less what it sets.
-    const bounded = new Map<string, number>()
-    const written = (s: AST.Statement, c: CodegenContext): string => {
-      const outer = c.facts
-      c.facts = { stmt: s, bounded }
-      try {
-        const wat = stmtToWat(s, c)
-        const sets = (name: string) => setsLocalOf(wat, `(local.get ${name})`)
-        for (const name of [...bounded.keys()]) if (sets(name)) bounded.delete(name)
-        return marked(wat, s)
-      } finally {
-        c.facts = outer
-      }
-    }
+    const written = (s: AST.Statement, c: CodegenContext): string => marked(stmtToWat(s, c), s)
     if (valueContext && blockTerminates(body.stmts, ctx)) {
       return [...body.stmts.map(s => written(s, ctx)), '(unreachable)'].join('\n')
     }
