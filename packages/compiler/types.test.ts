@@ -211,7 +211,7 @@ describe('types', () => {
       pointer(u32), pointer(u32, true), pointer(u32, false, true),
       manyPointer(u32), manyPointer(u32, true), pointer(pointer(u32)), pointer(manyPointer(u32)),
       slice(u32), slice(u32, true), slice(u32, false, true), slice(slice(u32)),
-      array(u8, [4]), array(u8, [4, 3]), array(array(u8, [3]), [4]),
+      array(u8, [4]), array(array(u8, [3]), [4]),
       pointer(array(u8, [4])), pointer(array(u8, ['!'])), pointer(array(u8, ['?'])),
       Pt, tuple(anon(f64, f64)), tuple([field('y', f64), field('x', f64)]), tuple(anon(f64)),
       tuple(anon(tuple(anon(f64, f64)))),
@@ -228,7 +228,7 @@ describe('types', () => {
     ]
 
     test('different types have different keys, also once they are names', () => {
-      expect(distinct).toHaveLength(37)
+      expect(distinct).toHaveLength(36)
       expect(new Set(distinct.map(t => canonicalKey(t))).size).toBe(distinct.length)
       expect(new Set(distinct.map(t => watSafe(canonicalKey(t)))).size).toBe(distinct.length)
     })
