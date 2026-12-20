@@ -13710,11 +13710,7 @@ class CheckContext {
     decl.ident = `${of.ident}<>`
     if (granted.level > 0) {
       const values = valueParams.filter(isValueParam).map((p) => p.ident as string)
-      let reach: ((node: unknown) => Reach) | null = null
-      this.numbersIn = (node) => {
-        reach ??= numberReach(decl, comptimeParams, values, (name) => this.resultSized(name))
-        return reach(node)
-      }
+      this.numbersIn = numberReach(decl, comptimeParams, values, (name) => this.resultSized(name))
     }
     const inst: Instance = {
       name: decl.ident,
@@ -13906,7 +13902,7 @@ class CheckContext {
     }
   }
 
-  // What the numbers reach in the body being looked at
+  // What the numbers reach in the body being looked at with them granted
   // (reach.ts). Of what is looked at in another module, it is not known.
   private numbersIn: ((node: unknown) => Reach) | null = null
   private reach(node: object): Reach {
