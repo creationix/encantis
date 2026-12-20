@@ -4189,7 +4189,7 @@ describe('zero cost, generic types and comptime function parameters', () => {
   // The size is that of the hand-written side compiled by the branch this one
   // stands on.
   test('a vector for two element types and a sort with three comparators are the module written by hand', async () => {
-    expect(await expectSameWasm(ZC2_GENERIC, ZC2_BY_HAND)).toHaveLength(1290)
+    expect(await expectSameWasm(ZC2_GENERIC, ZC2_BY_HAND)).toHaveLength(1240)
     const wat = watOfSource(ZC2_GENERIC)
     expect(funcs(wat)).toEqual([
       'alloc', "vec<''u8>", 'vec<u64>', "push<''u8>", 'push<u64>', "items<''u8>", 'items<u64>',
@@ -4201,7 +4201,7 @@ describe('zero cost, generic types and comptime function parameters', () => {
   })
 
   test('with fields through the pointer, the header stored and loaded whole, and struct elements', async () => {
-    expect(await expectSameWasm(NATURAL_GENERIC, NATURAL_BY_HAND)).toHaveLength(915)
+    expect(await expectSameWasm(NATURAL_GENERIC, NATURAL_BY_HAND)).toHaveLength(890)
     const { slots } = await run(NATURAL_GENERIC)
     // The fifth slot is used: its hash, 4 * 7, and the capacity grown to 8.
     expect(slots(5)).toBe(28 + 8)
@@ -4754,7 +4754,7 @@ describe('zero cost, method calls', () => {
   test('the stage 2 program written with method calls is the same module written by hand', async () => {
     expect(ZC2_METHODS).not.toBe(ZC2_GENERIC)
     expect(ZC2_METHODS.match(/\.(push|items|sort)\(/g)).toHaveLength(9)
-    expect(await expectSameWasm(ZC2_METHODS, ZC2_BY_HAND)).toHaveLength(1290)
+    expect(await expectSameWasm(ZC2_METHODS, ZC2_BY_HAND)).toHaveLength(1240)
   })
 
   test('x.f(a) and f(x, a) are the same code', async () => {
