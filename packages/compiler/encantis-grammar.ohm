@@ -205,8 +205,11 @@ Encantis {
   // line can start with one.
   typeApplyHead = typeIdent "("
 
-  // lengthUpper is a near miss of length, [N]T with a value parameter named
-  // as a type would be: it parses so that the checker can say to write n.
+  // lengthUpper is a table, [RopeId]T, where the name is a brand (reference
+  // 2.13), and otherwise a near miss of length, [N]T with a value parameter
+  // named as a type would be: it parses so that the checker can say to write
+  // n. [RopeId]mut T is a writable table; lengthMut takes it too, and gives
+  // it to lengthUpperMut.
 
   // What starts a bracket form of the types of before ([*]T, [!]T)
   // starts no length: `!u8` or `#x` is no number. A near miss of one of

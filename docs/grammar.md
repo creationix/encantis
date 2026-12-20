@@ -226,7 +226,8 @@ An export without a string takes the declaration's name. A function without a na
 ### Functions
 
 ```ebnf
-FuncDecl      = "func" typeIdent ParamList "->" "type" "=>" Type   -- typeFunc: a generic type
+FuncDecl      = "func" typeIdent ParamList "->" "type" "=>" brand Type -- typeFuncBrand: a generic brand
+              | "func" typeIdent ParamList "->" "type" "=>" Type   -- typeFunc: a generic type
               | "func" typeIdent ParamList ("->" Type)? Body       -- upperName: a near miss
               | "inline"? "func" ident? FuncSignature Body        -- func
 FuncSignature = ParamList ("->" Type)?                             -- params
@@ -309,8 +310,12 @@ The name is upper-case, the result is the keyword `type`, and the body is one ty
 
 ```ebnf
 TypeDecl = "type" typeIdent "=" "extern" "(" FieldList ")"
+         | "type" typeIdent "=" brand Type                -- brand
          | "type" typeIdent "=" Type
+brand    = "brand" ~identChar
 ```
+
+`brand` before a type's body makes it a brand, a type of its own ([reference 2.13](encantis.md#213-brands)): `type RopeId = brand u32`, `func Set(comptime K: type) -> type => brand (items: []K, n: u32)`. It is no keyword: anywhere else `brand` is a name.
 
 ```encantis
 type Point = (x: f64, y: f64)        // a struct
@@ -441,10 +446,10 @@ BaseType = "?" "[*]" "mut" Type                          -- optManyPointerMut
          | "?" typeIdent                                 -- optNamed
          | "[" arrayFraming "]" "mut" Type               -- arrayMut: an error
          | "[" arrayFraming "]" Type                     -- array
-         | ~BracketForm "[" Expr "]" "mut" Type          -- lengthMut: an error
+         | ~BracketForm "[" Expr "]" "mut" Type          -- lengthMut: an error, or a writable table
          | ~BracketForm "[" Expr "]" Type                -- length
-         | ~BracketForm "[" typeIdent "]" "mut" Type     -- lengthUpperMut: an error
-         | ~BracketForm "[" typeIdent "]" Type           -- lengthUpper: a near miss
+         | ~BracketForm "[" typeIdent "]" "mut" Type     -- lengthUpperMut: a writable table
+         | ~BracketForm "[" typeIdent "]" Type           -- lengthUpper: a table, or a near miss
          | "[*]" "mut" Type                              -- manyPointerMut
          | "[*]" Type                                    -- manyPointer
          | "[]" "mut" Type                               -- sliceMut

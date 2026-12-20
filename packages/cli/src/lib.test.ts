@@ -7,6 +7,9 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CHECKS, type Checks, checksDefines, ffiExports, ffiFiles, findWasm2c, LibError, libName, sources, uncheckMemory } from './lib'
+import { programToWat, type HostItem } from '@encantis/compiler/codegen'
+import { typecheckProgram } from '@encantis/compiler/checker'
+import { loadFiles } from '@encantis/compiler/test-utils'
 
 const CLI = join(import.meta.dir, 'cli.ts')
 
@@ -272,6 +275,28 @@ u32 w2c_demo_long0x2Dname(w2c_demo*, u64);
     expect(files?.h).toContain('DEMO_FFI_API double demo_scale(demo_ffi* p, double a0, uint32_t a1);')
     expect(files?.h).toContain('result): canvas, draw.')
     expect(files?.c).toContain('if (p->trap == WASM_RT_TRAP_NONE) r = w2c_demo_scale(&p->m, a0, a1);')
+  })
+
+  test('a brand of a number is a C type of its name, which nothing checks (reference 2.13)', async () => {
+    const source = `type RopeId = brand u32
+type Ids = brand []u32
+export func rope_len(id: RopeId, n: u32) -> RopeId => id
+export func first(ids: Ids) -> u32 => ids.len
+`
+    const { load, path } = await loadFiles({ 'main.ents': source }, { includeTests: false })
+    const { results } = typecheckProgram(load.modules, path)
+    const hosts: HostItem[] = []
+    programToWat(load.modules, results, path, { hosts })
+    const header = `void wasm2c_demo_instantiate(w2c_demo*);
+u32 w2c_demo_rope_len(w2c_demo*, u32, u32);
+u32 w2c_demo_first(w2c_demo*, u32, u32);
+`
+    const files = ffiFiles('demo', header, true, hosts)
+    expect(files?.h).toContain('typedef uint32_t demo_RopeId;')
+    expect(files?.h).toContain('DEMO_FFI_API demo_RopeId demo_rope_len(demo_ffi* p, demo_RopeId a0, uint32_t a1);')
+    // (a brand of a slice is two numbers: no one C type names it)
+    expect(files?.h).toContain('DEMO_FFI_API uint32_t demo_first(demo_ffi* p, uint32_t a0, uint32_t a1);')
+    expect(files?.c).toContain('demo_RopeId demo_rope_len(demo_ffi* p, demo_RopeId a0, uint32_t a1)')
   })
 
   test("a wabt without wasm_rt_init_thread is set up on the first thread only", () => {

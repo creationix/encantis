@@ -5,7 +5,9 @@
 // brands is the bytes of the same program with each brand its type.
 
 import { describe, expect, test } from 'bun:test'
-import { typecheckProgram } from './checker'
+import { parse } from './parser'
+import { typecheck, typecheckProgram } from './checker'
+import { hover, hoverText, type HoverResult } from './queries'
 import { loadFiles, runTestsOfSource, wasmOfSource } from './test-utils'
 
 // What the checker says of a program of these files, `line:col message`, by
@@ -298,4 +300,17 @@ export func f(a: RopeId, b: RopeId) -> RopeId => larger(a, b)
       expect(await wasmOfSource(source)).toEqual(await wasmOfSource(unbranded(source)))
     })
   }
+})
+
+describe('the editor', () => {
+  test('shows a brand as it is declared, and a value of it by its name', () => {
+    const source = `type RopeId = brand u32
+func rope(id: RopeId) -> u32 => id as u32
+`
+    const { module } = parse(source)
+    const result = typecheck(module!, { source })
+    const at = (text: string) => hoverText(hover(source, module!, result, source.indexOf(text)) as HoverResult)
+    expect(at('RopeId =')).toContain('type RopeId: brand u32')
+    expect(at('id: RopeId')).toContain('id: RopeId')
+  })
 })
