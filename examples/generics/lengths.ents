@@ -6,7 +6,7 @@
 import "../../lib/stack" (
   "checks_on" func checks_on() -> u32
   "reset" func reset(m: u32)
-  "zeroed" func zeroed(n: u32) -> u32
+  "zeroed_one" func zeroed_one(comptime T: type) -> *mut T
 )
 
 // n is inferred from the length of the array, or written.
@@ -46,7 +46,7 @@ func trace(comptime n: u32, m: *[n][n]i32) -> i32 {
 }
 
 // n zeroed bytes on the stack of lib/stack.ents, typed by their number.
-func zeros(comptime n: u32) -> *mut [n]u8 => zeroed(n) as *mut [n]u8
+func zeros(comptime n: u32) -> *mut [n]u8 => zeroed_one([n]u8)
 
 data primes = [2:u32, 3, 5, 7]
 data squares = [1:u32, 4, 9, 16, 25, 36, 49, 64]

@@ -14616,7 +14616,7 @@ test "an array held in place" {
 - **Identity.** Value arguments are equal when they are the same number in the parameter's type: `sum(primes)`, `sum(4, primes)` and `sum(2 + 2, primes)` share `sum<4>`.
 - **Names.** In WAT a value argument is written in decimal among the others, in the order of the comptime parameters: `$sum<4>`, `$push<8|u32>`, `$shift<-3>`. Instances take the generic's place in the order of their names as text, so `$rotl<13>` comes before `$rotl<7>`. In messages an instance reads `push(n = 8, T = u32)`.
 - **Zero cost.** An instance is the generic with each value parameter replaced by its number, and it compiles to the bytes of that function written by hand. Nothing of `n` exists at run time beyond the constants the hand-written function would have, and none is folded that the hand-written one would not fold: `32 - k` in `rotl<7>` is `(i32.sub (i32.const 32) (i32.const 7))` as `32 - 7` is.
-- **Statics.** A literal in the body belongs to each instance, as for type parameters: `func zeros(comptime n: u32) -> *[n]u8 => &[0:u8; n]` is one constant cell of `n` bytes for each `n`, laid out once. A buffer of `n` bytes to write is allocated: `zeroed(n) as *mut [n]u8` with the library's stack ([13.4](#134-stack-a-bump-allocator)), as `examples/generics/lengths.ents` does.
+- **Statics.** A literal in the body belongs to each instance, as for type parameters: `func zeros(comptime n: u32) -> *[n]u8 => &[0:u8; n]` is one constant cell of `n` bytes for each `n`, laid out once. A buffer of `n` bytes to write is allocated: `zeroed_one([n]u8)`, a `*mut [n]u8`, with the library's stack ([13.4](#134-stack-a-bump-allocator)), as `examples/generics/lengths.ents` does.
 - **One copy per number.** Each value is a function of its own, as each type is: `sum` over arrays of five lengths is five functions. A long body that needs the length only for a few proofs can take a slice in a plain function and keep the generic a short wrapper.
 - **Recursion.** A generic may call itself with the same arguments; that is run-time recursion in one instance. A recursion on a value parameter that changes does not end: an `if` keeps both of its branches in every instance, so each instance asks for the next. Recurse on a plain parameter instead:
 
@@ -16696,13 +16696,53 @@ A stack of 256 KiB in the module's memory. Allocating moves its top up; nothing 
 | `reset(m: u32)` | Frees everything allocated since the mark `m` was taken. Traps for an address below the stack, which no mark is, and for one above the top: no mark either, or one whose memory is freed already, as the mark of an inner scope is once an outer one is reset |
 | `alloc(n: u32) -> u32` | The address of `n` bytes, a multiple of 8 wherever the stack starts (data laid out before it, such as a `*[!]T`, can leave its start at any address). Traps when they do not fit in the room left, for any `n`: an `n` near 2^32 traps too, and the stack is left as it was, but for the padding to 8 |
 | `zeroed(n: u32) -> u32` | The same, the bytes set to zero |
+| `alloc_one(comptime T: type) -> *mut T`, `zeroed_one(comptime T: type) -> *mut T` | Room for one `T`, as `alloc(sizeof(T))` or `zeroed(sizeof(T))`: `zeroed_one([4]i32)` is four zeros. Inline ([3.5](#35-inlining)), so a call is the call of `alloc` or `zeroed` |
+| `alloc_n(comptime T: type, n: u32) -> []mut T`, `zeroed_n(comptime T: type, n: u32) -> []mut T` | Room for `n` of them, as a slice. Traps when they do not fit, also when their bytes are more than a `u32` counts |
 | `extend(n: u32) -> u32` | `n` more bytes right after the top, not aligned: grows the topmost allocation in place. Traps when they do not fit, as `alloc` does |
 | `checks_on() -> u32` | For tests: turns the checks below on, and gives the mark |
 | `all_freed(start: u32)` | For tests: asserts that the top is back at the mark `start` |
 
-An address is cast to the pointer it is used as: `alloc(sizeof(Pt) * 4) as [*]mut Pt`. A program that needs a larger stack copies the file and makes its `space` larger, keeping its length a multiple of 8.
+What `alloc` and `alloc_n` give is not written yet, and holds what was there before. To start from zeros, call `zeroed_one(T)` or `zeroed_n(T, n)` rather than fill what `alloc_one` gave: the fill is then in the program once, in `zeroed`, and not at each place. The address that `alloc` gives is a number, to cast to the pointer it is used as, `alloc(n) as [*]mut u8`.
 
-`n` is checked against the room left, the length of the stack less its top, which does not wrap, since the top is never past the end; the top plus `n` could. A size that a caller works out, such as a count times `sizeof(T)`, can wrap before `alloc` sees it: `alloc` then gets the wrapped size, which may fit, so it is for the caller to check the count. The containers of the library do: `vec(u64, 0x20000000)`, whose 2^32 bytes a `u32` does not count, traps, as does a `push` that would double its storage past that, and so does a set or a map whose table, 2^`bits` slots times the size of a slot, would be 2^32 bytes or more, or whose `bits` is 32 or more.
+<!-- spec:begin compile -->
+
+```ents
+// beside lib/
+import "./lib/stack" (
+  "mark" func mark() -> u32
+  "reset" func reset(m: u32)
+  "zeroed_one" func zeroed_one(comptime T: type) -> *mut T
+  "alloc_n" func alloc_n(comptime T: type, n: u32) -> []mut T
+)
+
+// The bits set at each of the four low places, over all of the bytes
+func count(bits: []u8) -> [4]u32 {
+  let scope = mark()
+  defer reset(scope)
+  let c = zeroed_one([4]u32)
+  for u in bits {
+    for b in 4 {
+      c[b] += (u >> b as u8) & 1
+    }
+  }
+  return c.*
+}
+
+test "counts" {
+  let scope = mark()
+  defer reset(scope)
+  let bytes = alloc_n(u8, 3)       // a []mut u8 of 3
+  bytes[..] = 5
+  let c = count(bytes)
+  assert c[0] == 3 && c[1] == 0 && c[2] == 3
+}
+```
+
+<!-- spec:end -->
+
+A program that needs a larger stack copies the file and makes its `space` larger, keeping its length a multiple of 8.
+
+`n` is checked against the room left, the length of the stack less its top, which does not wrap, since the top is never past the end; the top plus `n` could. A size that a caller works out, such as a count times `sizeof(T)`, can wrap before `alloc` sees it: `alloc` then gets the wrapped size, which may fit, so it is for the caller to check the count, as `alloc_n` and `zeroed_n` do. The containers of the library do: `vec(u64, 0x20000000)`, whose 2^32 bytes a `u32` does not count, traps, as does a `push` that would double its storage past that, and so does a set or a map whose table, 2^`bits` slots times the size of a slot, would be 2^32 bytes or more, or whose `bits` is 32 or more.
 
 #### Checking a Program's Use of the Stack
 
