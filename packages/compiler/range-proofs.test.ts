@@ -567,7 +567,8 @@ describe('every range and length proven in a random program holds when it runs',
     // A copy of as many elements as often as not, in two spellings
     // A fill of 4-byte elements, whose count must be one memory holds
     const wide = (): string => {
-      const [x, y] = [pick([atom(), '0']), random() < 0.5 ? atom() : sum()]
+      const word = () => pick(u32s())
+      const [x, y] = [pick([word(), word(), '0']), random() < 0.5 ? word() : `${word()} ${pick(['+', '-'])} ${word()}`]
       const c = pick([`${y} - ${x} <= 6`, `${x} <= ${y} && ${y} <= 6`, `${y} <= 6`, `${y} <= 2000000000`, `${y} - ${x} < 1073741824`])
       const [from, to] = pick([[x, y], [x, y], [x, `${x} + ${y}`]])
       const fill = () => site(`qw[${from}..${to}] = 9`, (k) => `fill(${k}, ${from}, ${to})`)

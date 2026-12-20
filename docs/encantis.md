@@ -10205,7 +10205,9 @@ for one that may be none, write let r: ?[]mut u8 = ...
 
 <!-- spec:end -->
 
-An empty range at the end of something that ends at the last byte of memory would start at 2³², which no `u32` holds: its address is `0xFFFFFFFF` instead, so each range of a slice or a `*[N]T` starts where its elements are and lies inside the 4 GiB. A many-pointer has no end, and a range of it starts where its start computes, wrapping, as the pointer arithmetic `p + a` does. So with `a` and `n` of 32 bits, `w[a..a + n]` is `(w + a)[..n]`: the same slice, and in a release build the same code ([4.6](#46-pointer-operations)); a debug build may hold `w + a` in a local for one and not the other. With narrower ones, `a, n: u8`, they differ: `a + n` wraps at 256 first, and the end can then be before the start. A checked range, a `?[]T`, that would start at address 0, an empty range of the empty slice `(0, 0)`, starts at address 8 instead, the end of the null page ([9.0](#90-data-layout)), which lies in memory: a range that fits is never none, `(s[..n] ?? "x").len` is 0 for an empty `s` and `n` 0, and a copy or fill of it, of no bytes, is valid. So `r ?? d`, with `r` a range tested where it is read, is one test, the one `if let` makes, and then `r` or `d`. Where a range is only walked by a `for`, nothing reads where an empty one starts, and it starts where its elements would, with neither address chosen; a fill or copy is at the range's own address, so an empty one at `0xFFFFFFFF` traps, as `memory.fill` and `memory.copy` do past the end of memory. Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`), and so is a literal laid out in memory whose elements have none, whose type is inferred (`data a = [(), ()]`, `&[(), ()]`), where an array held by value is not (`let v = [(), ()]`).
+An empty range at the end of something that ends at the last byte of memory would start at 2³², which no `u32` holds: its address is `0xFFFFFFFF` instead, so each range of a slice or a `*[N]T` starts where its elements are and lies inside the 4 GiB. A many-pointer has no end, and a range of it starts where its start computes, wrapping, as the pointer arithmetic `p + a` does. So with `a` and `n` of 32 bits, `w[a..a + n]` is `(w + a)[..n]`: the same slice, and in a release build the same code ([4.6](#46-pointer-operations)); a debug build may hold `w + a` in a local for one and not the other. With narrower ones, `a, n: u8`, they differ: `a + n` wraps at 256 first, and the end can then be before the start. A checked range, a `?[]T`, that would start at address 0, an empty range of the empty slice `(0, 0)`, starts at address 8 instead, the end of the null page ([9.0](#90-data-layout)), which lies in memory: a range that fits is never none, `(s[..n] ?? "x").len` is 0 for an empty `s` and `n` 0, and a copy or fill of it, of no bytes, is valid. A range tested where it is read, by `if let`, `??` or a comparison with `none`, is there where it fits: that is one test, and its address is not asked. (A slice with elements is never at address 0, as no plain pointer is. One that a program states there, or past the end of the 4 GiB, is ranged as any other, but a range of it that starts at 0 is none once it is held in a `?[]T`.)
+
+Where nothing can see where an empty range starts, it starts where its elements would, with neither address chosen: in a `for` over the range, or over `r ?? d`; in its `.len`; and in a variable that a `let` or an `if let` gives it, where the code that sees the variable only loops over it, reads its `.len` (assigning it is another matter) or indexes it. A loop over a range goes from its start to its end, and makes no slice ([Elements](#elements)). So a loop over a range costs what the same loop over the bounds does, written by hand. A fill or copy is at the range's own address, so an empty one at `0xFFFFFFFF` traps, as `memory.fill` and `memory.copy` do past the end of memory. Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`), and so is a literal laid out in memory whose elements have none, whose type is inferred (`data a = [(), ()]`, `&[(), ()]`), where an array held by value is not (`let v = [(), ()]`).
 
 <!-- spec:begin compile -->
 
@@ -10934,7 +10936,7 @@ cannot assign to 'i': a loop variable is read-only: copy it into a let to change
 - a pointer to a fixed array, `*[N]T` or `*mut [N]T`: a `data` block, a string literal, or a fixed array that lies in memory, such as the field `p.cells` of the struct a pointer `p` points to;
 - a pointer to an array of arrays, `*[N][M]T`, whose elements are its rows, each a `[M]T` value loaded whole ([Nesting](#nesting)); to walk the elements of each row, take each row's address, `for &row in m { for x in row { ... } }` ([Element Addresses](#element-addresses)). An array of pointers to rows, `*[N]*[M]T` or `*[N]*[!]T`, is a pointer to a fixed array too, each element a row pointer.
 
-The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). With an index, `for i, x`, the index is what counts the passes, as in `for i in N` or `for i in xs.len`, and each element is read at the first one's address plus `i` times its size, the same address the pointer would be at: the loop is the index loop written by hand, and keeps no pointer. A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0:u32 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. A loop whose element is `_` loads nothing, so it runs its passes without that trap. (In a memory of 65536 pages, the whole 4 GiB, every 32-bit address is in it: the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps. So does the walk of a `*[!]T` with no terminator.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register. The variable is a copy, and read-only: to change it, copy it into a `let`.
+The loop walks a pointer from the first element to the end of the array, loading each element into the variable as it gets there, so it needs no bounds checks. It runs one pass for each element, `N` for a `*[N]T` and `len` for a slice, from whatever address it starts at: a `*[N]T` walk stops when the pointer reaches the address `N` elements past its start, and a slice walk counts the elements it has left ([11.3](#113-control-flow-instructions)). With an index, `for i, x`, the index is what counts the passes, as in `for i in N` or `for i in xs.len`, and each element is read at the first one's address plus `i` times its size, the same address the pointer would be at: the loop is the index loop written by hand, and keeps no pointer. A loop over a range `s[a..b]` whose start isn't 0 is the loop over its bounds: what counts the passes goes from `a` to `b`, each element is read from `s` at it, and the index `i` is how far it is from `a`, so `a + i` is the count itself. So is one over `s[a..b] ?? []`, which has no pass where the range doesn't fit, with one test of `a < b && b <= s.len` before it; one over `s[1..] ?? s`, as an `s` that has no second part has no elements; and one over a variable that a `let` or an `if let` gives such a range, where only loops read the variable. A slice or array pointer is not checked against memory, so one that reaches past the end of memory, made from a number (`(0xFFFFFFF0:u32 as [*]u8, 32)`, `4096 as *[1073741823]u32`) or with a length too large for its address, traps at the first element past the end, as a load there does ([9.7](#97-traps)), after the passes over the elements before it. A loop whose element is `_` loads nothing, so it runs its passes without that trap. (In a memory of 65536 pages, the whole 4 GiB, every 32-bit address is in it: the pointer goes on from the last address to 0 instead, and only an element that straddles 2^32 traps. So does the walk of a `*[!]T` with no terminator.) The slice or pointer is evaluated once, before the loop: assigning another slice to the variable it came from changes nothing about the loop. The elements are read one pass at a time, so a write to a later element in the body is what the loop reads when it gets there. An element can be of any type: a struct or a slice is loaded whole, each of its values into a register. The variable is a copy, and read-only: to change it, copy it into a `let`.
 
 <!-- spec:begin compile -->
 
@@ -11002,6 +11004,27 @@ func dot(xs: *[3]u32) -> u32 {
   return t
 }
 
+// The index in xs of the first x from a place on: a loop over a range of xs,
+// with one test, from < xs.len, before it.
+func index_from(xs: []i32, x: i32, from: u32) -> i32 {
+  if let rest = xs[from..] {
+    for i, y in rest {
+      return (from + i) as i32 when y == x
+    }
+  }
+  return -1
+}
+
+// No pass where lo..hi doesn't fit; the bounds are read once, before the loop.
+func span_sum(xs: []i32, lo: u32, hi: u32) -> i32 {
+  let t = 0
+  for i, x in xs[lo..hi] ?? [] {
+    lo = 0
+    t += x * 10 + i as i32
+  }
+  return t
+}
+
 data nothing: *[0]u32 = []
 
 func empty() -> u32 {
@@ -11020,6 +11043,10 @@ test "element loops" {
   assert find("hello", 'z') == 5
   assert rises(&[1, 3, 2, 5]) == 2
   assert rises(&[]) == 0
+  assert index_from(&[7, 8, 7], 7, 1) == 2 && index_from(&[7, 8, 7], 8, 2) == -1
+  assert index_from(&[7], 7, 1) == -1 && index_from(&[7], 7, 2) == -1
+  assert span_sum(&[1, 2, 3, 4], 1, 3) == 51
+  assert span_sum(&[1, 2], 1, 1) == 0 && span_sum(&[1, 2], 1, 3) == 0
   assert grid_sum() == 21
   assert name_len() == 12
 }
@@ -15773,13 +15800,14 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 | `for x in s { ... }`, `s` a slice | `s` (its address and length) `(local.set $left) (local.set $p) (if $break (local.get $left) (then (loop $__next X (block $continue ...) (local.set $p (i32.add (local.get $p) (i32.const W))) (br_if $__next (local.tee $left (i32.sub (local.get $left) (i32.const 1)))))))`, where `W` is the element's size and `X` loads the element at `$p` into `x` ([11.4](#114-memory-access)) |
 | `for x in p { ... }`, `p` a `*[N]T` | `(local.set $p p) (local.set $end (i32.add (local.get $p) (i32.const N*W))) (block $break (loop $__next X (block $continue ...) (br_if $__next (i32.ne (local.tee $p (i32.add (local.get $p) (i32.const W))) (local.get $end)))))`; for `N` = 0, `(drop p)` and no loop |
 | `for i, x in ...` | `(local.set $i (i32.const 0))`, which comes before the slice or pointer is evaluated, and then the count loop `for i in n` over the length `n` (`N`, or the slice's length), whose pass sets `x` from the element at `(i32.add P (i32.mul (local.get $i) (i32.const W)))`, `P` the address: the slice's or pointer's parts are read where they are when each is a constant or a variable the body doesn't change, and else set to `$p` and `$left` first. A `*[0]T` is `(drop p)` after `$i` is set, and a `*[!]T` and a packed `*[NxM]T` of rows of no bytes are walked as without `i`, with `(local.set $i (i32.add (local.get $i) (i32.const 1)))` after each pass |
+| `for x in s[a..b] { ... }`, `a` not 0 | `(if $break (i32.ne a b) (then (local.set $p a) (loop $__next X (block $continue ...) (br_if $__next (i32.ne (local.tee $p (i32.add (local.get $p) (i32.const 1))) b)))))`, where `X` loads the element at `(i32.add S (i32.mul (local.get $p) (i32.const W)))`, `S` the address of `s`; with an index, `(local.set $i (i32.sub (local.get $p) a))` comes first in each pass. Over `s[a..b] ?? []` the guard is `(i32.and (i32.lt_u a b) (i32.le_u b len))`, and where `b` is the length `(i32.lt_u a len)`. A bound the body changes is held in a local of its own. A range `w[a..a + n]` is walked as any slice, by its count `n` |
 | `break`, `break when c` | `br` and `br_if` to the end of the innermost loop or `do`: `$break`, `$do` |
 | `break name`, `break name when c` | `br $name`, `br_if $name c` for a `do`; `$name.break` for a `loop` |
 | `continue`, `continue when c` | `br` and `br_if` to the loop's head, or in a `for` to its step |
 | `continue name`, `continue name when c` | `br $name`, `br_if $name c` |
 | `return`, `return x when c` | `return`, `(if c (then x (return)))` |
 | `a && b`, `a \|\| b` | `(if (result i32) a (then b) (else (i32.const 0)))`, `(if (result i32) a (then (i32.const 1)) (else b))` |
-| `if let`, `??` | an `if` on the check: the index against the length, the pointer against 0 |
+| `if let`, `??` | an `if` on the check: the index against the length, the range against its bounds, the pointer against 0 |
 | `defer e` | `e` written out at each exit from its block, after any return value is computed ([Defer](#defer)) |
 | `assert c` | `(if (i32.eqz c) (then (unreachable)))` |
 
