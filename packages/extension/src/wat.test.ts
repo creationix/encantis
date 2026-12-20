@@ -2,16 +2,16 @@
 // mode, and measured as the CLI would write it.
 
 import { describe, expect, test } from 'bun:test'
-import { mappedFunctions } from '@encantis/cli/src/sourcemap'
-import { optimizeByPlan, optimizeWasm, watToWasm } from '@encantis/cli/src/wasm'
+import { optimizeWasm, watToWasm } from '@encantis/cli/src/wasm'
 import { readFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
-import { compileToWat, type OptLevel, type Optimizer, renderWat, type ReadFile, type WatDisplayMode } from './wat'
+import { optimizerWith } from './optimizer'
+import { compileToWat, type OptLevel, renderWat, type ReadFile, type WatDisplayMode } from './wat'
 import { linesOf, linksOf, sourceOf } from './watLinks'
 
 const examples = resolve(import.meta.dir, '../../../examples')
 const fromDisk: ReadFile = path => readFile(path, 'utf8').catch(() => null)
-const optimizer: Optimizer = { optimize: optimizeByPlan, places: async build => (await mappedFunctions(build)).functions }
+const optimizer = optimizerWith(async () => (await import('binaryen')).default)
 
 async function watOf(path: string, read: ReadFile = fromDisk, withTests = false): Promise<string> {
   const compiled = await compileToWat(path, read, withTests)
@@ -90,7 +90,7 @@ describe('renderWat', () => {
     }
   })
 
-  test('without an optimizer (the web) is never optimized', async () => {
+  test('without an optimizer is never optimized', async () => {
     const wat = await watOf(file)
     const { wasmSize } = await renderWat(wat, 'folded', 'release')
     expect(wasmSize).toBe((await watToWasm(file, wat)).length)

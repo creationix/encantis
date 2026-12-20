@@ -160,15 +160,29 @@ exports.run = async function run() {
   }, 5000);
   check('Reveal in WAT Preview selects the code of a line', !!selected, previewEditor?.selections.map((r) => `${r.start.line}-${r.end.line}`).join(' '));
 
-  if (!web) {
-    // Optimized by binaryen, which the desktop extension loads from its
-    // package (dist/node/binaryen.mjs) the first time
-    await vscode.commands.executeCommand('encantis.cycleWatOpt');
-    const optimized = await previewText(folded, (t) => t.includes('(module'));
-    check('the WAT preview optimizes (-O)', !!optimized && !optimized.includes('error'), optimized?.split('\n').slice(-2).join(' '));
-    await vscode.commands.executeCommand('encantis.cycleWatOpt');
-    await sleep(1500);
-    check('the WAT preview optimizes (release)', !preview()?.getText().includes('error'), preview()?.getText().slice(0, 80));
+  // Optimized by binaryen, which both extensions load from the .vsix's
+  // dist/node/binaryen.mjs the first time: what it shows is what the CLI's
+  // optimizer makes of the program (../optimized.ts)
+  const loaded = (t) => !t.startsWith(';; Not optimized yet');
+  const started = Date.now();
+  await vscode.commands.executeCommand('encantis.cycleWatOpt');
+  const first = await previewText(folded, loaded);
+  check('the WAT preview optimizes (-O)', !!first && first.includes('(module') && !first.includes(';; '), `${Date.now() - started} ms; ${first?.split('\n')[0]}`);
+  await vscode.commands.executeCommand('encantis.cycleWatOpt');
+  await vscode.commands.executeCommand('encantis.cycleWatOpt');
+  const read = async (name) => new TextDecoder().decode(await vscode.workspace.fs.readFile(at(`optimized/${name}`)));
+  for (const program of ['sort', 'starter', 'lantern']) {
+    const source = await vscode.workspace.openTextDocument(at(`optimized/${program}.ents`));
+    await vscode.window.showTextDocument(source, vscode.ViewColumn.One);
+    await vscode.commands.executeCommand('encantis.openWatPreviewSide');
+    const shown = () => vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'encantis-wat' && d.uri.path.endsWith(`/${program}.ents.wat`))?.getText();
+    await until(() => shown()?.includes('(module'));
+    for (const level of ['optimize', 'release']) {
+      const expected = await read(`${program}.${level}.wat`);
+      await vscode.commands.executeCommand('encantis.cycleWatOpt');
+      const same = await until(() => shown() === expected, 20000);
+      check(`${program}.ents optimized (${level}) is what the CLI makes of it`, same, `${shown()?.length} characters, ${expected.length} expected`);
+    }
     await vscode.commands.executeCommand('encantis.cycleWatOpt');
   }
 

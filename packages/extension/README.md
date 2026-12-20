@@ -43,7 +43,7 @@ The extension runs the Encantis compiler itself, so what it reports is what `enc
 
   **Encantis: Reveal in WAT Preview**, also in the editor's context menu, selects the code the selected lines compile to. In the preview, **Go to Definition** goes from an instruction to its place in the source, and from a function's name to its declaration, also in an imported file and where the code is optimized.
 
-The extension also works in VS Code for the Web (vscode.dev, github.dev), where it reads a file's imports from the workspace as the desktop does. There the WAT preview is not optimized.
+The extension also works in VS Code for the Web (vscode.dev, github.dev), where it reads a file's imports from the workspace as the desktop does. There too the WAT preview is optimized as the CLI does it: the first time, the optimizer is downloaded, about 2.7 MB, and the preview shows the code not optimized until it is there.
 
 ## The compiler
 

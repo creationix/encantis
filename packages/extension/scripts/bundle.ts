@@ -2,9 +2,10 @@
 // server (Node, CommonJS) in dist/node, the web extension and its worker in
 // dist/web. Run with `bun scripts/bundle.ts [node|web]` (both by default).
 //
-// binaryen, which the desktop WAT preview optimizes with, is a module with a
+// binaryen, which the WAT preview optimizes with, is a module with a
 // top-level await, which a CommonJS bundle cannot hold. Its one file is copied
-// beside the bundle as dist/node/binaryen.mjs and imported from there; only
+// beside the bundle as dist/node/binaryen.mjs, and both extensions import it
+// from there the first time it is used; only
 // the bare import of `binaryen` is left out of the bundle (its package.json,
 // which names the version, is bundled).
 
@@ -67,6 +68,7 @@ if (want('web')) {
     format: 'cjs',
     minify: true,
     external: ['vscode'],
+    plugins: [binaryenExternal],
   });
   await bundle('web', {
     entrypoints: [join(root, 'src/web/server.ts')],

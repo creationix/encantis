@@ -1,7 +1,7 @@
 // =============================================================================
 // WAT Preview
 // A read-only document beside an Encantis file with the WAT it compiles to.
-// Shared by the desktop and web extensions; only the desktop one can optimize.
+// Shared by the desktop and web extensions.
 // =============================================================================
 
 import * as vscode from 'vscode';
@@ -50,8 +50,11 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider, v
   private _testsBar: vscode.StatusBarItem;
   private _sizeBar: vscode.StatusBarItem;
 
-  // Without an optimizer (the web extension) the preview is never optimized.
-  constructor(private readonly _optimizer?: Optimizer) {
+  // The optimizer is loaded the first time it is used. Until then, and where
+  // it could not be, the preview is shown not optimized, and says why.
+  private _optimizerIs: 'unloaded' | 'loading' | 'loaded' | { failed: string } = 'unloaded';
+
+  constructor(private readonly _optimizer: Optimizer) {
     this._modeBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 103);
     this._modeBar.command = 'encantis.cycleWatMode';
     this._optBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 102);
@@ -71,14 +74,32 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider, v
   }
 
   cycleOpt(): void {
-    if (!this._optimizer) {
-      vscode.window.showInformationMessage('Optimizing the WAT preview needs the desktop version of VS Code.');
-      return;
-    }
     this._optLevel = OPT_LEVELS[(OPT_LEVELS.indexOf(this._optLevel) + 1) % OPT_LEVELS.length];
     if (this._optLevel !== 'none' && this._mode === 'raw') this._mode = 'folded';
+    if (this._optLevel !== 'none') this._loadOptimizer();
     this._updateStatusBar();
     this._refreshAll();
+  }
+
+  private _loadOptimizer(): void {
+    if (this._optimizerIs === 'loading' || this._optimizerIs === 'loaded') return;
+    this._optimizerIs = 'loading';
+    const done = (is: 'loaded' | { failed: string }) => {
+      this._optimizerIs = is;
+      this._updateStatusBar();
+      if (this._optLevel !== 'none') this._refreshAll();
+    };
+    this._optimizer.load().then(
+      () => done('loaded'),
+      (e) => done({ failed: e instanceof Error ? e.message : String(e) }),
+    );
+  }
+
+  // What a preview that should be optimized and is not yet says first
+  private _notOptimized(): string | null {
+    const is = this._optimizerIs;
+    if (is === 'loaded') return null;
+    return typeof is === 'object' ? `;; Not optimized: binaryen could not be loaded: ${is.failed.split('\n')[0]}` : ';; Not optimized yet: loading binaryen';
   }
 
   toggleTests(): void {
@@ -102,7 +123,8 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider, v
     this._modeBar.text = `WAT: ${this._mode}`;
     this._modeBar.tooltip = 'Click to cycle display mode (raw / flat / folded)';
     const optLabels: Record<OptLevel, string> = { none: 'opt: off', optimize: 'opt: -O', release: 'opt: release' };
-    this._optBar.text = optLabels[this._optLevel];
+    const loading = this._optimizerIs === 'loading' && this._optLevel !== 'none';
+    this._optBar.text = `${loading ? '$(loading~spin) ' : ''}${optLabels[this._optLevel]}`;
     this._optBar.tooltip = 'Click to cycle optimization (off / -O as `encantis wasm -O` / release as `encantis wasm --release`)';
     this._testsBar.text = this._withTests ? '$(beaker) tests' : '$(beaker)';
     this._testsBar.tooltip = this._withTests ? 'Tests included — click to hide' : 'Tests hidden — click to show';
@@ -136,9 +158,7 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider, v
       this._sizeBar.text = size < 1024 ? `${size} B` : `${(size / 1024).toFixed(1)} KB`;
       this._sizeBar.tooltip = `WASM binary size: ${size.toLocaleString()} bytes`;
     }
-    for (const item of items) {
-      if (item !== this._optBar || this._optimizer) item.show();
-    }
+    for (const item of items) item.show();
   }
 
   // The source's path and URI are kept as they are: a # or a ? in a file's
@@ -201,7 +221,9 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider, v
     const entryPath = pathOf(entry.uri);
     let text: string;
     let wasmSize: number | null = null;
-    const [mode, optLevel] = [this._mode, this._optLevel];
+    const mode = this._mode;
+    const unoptimized = this._optLevel === 'none' ? null : this._notOptimized();
+    const optLevel = unoptimized === null ? this._optLevel : 'none';
     this._links.delete(cacheKey);
     try {
       const compiled = await compileToWat(entryPath, path => (path === entryPath ? Promise.resolve(entry.getText()) : readFile(path)), this._withTests);
@@ -209,6 +231,7 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider, v
         text = compiled.error;
       } else {
         const rendered: RenderedWat = await renderWat(compiled.wat, mode, optLevel, this._optimizer);
+        if (unoptimized !== null) rendered.text = `${unoptimized}\n${rendered.text}`;
         ({ text, wasmSize } = rendered);
         let links: Promise<WatLinks> | undefined;
         const find = () => {
@@ -283,7 +306,7 @@ export class WatPreviewProvider implements vscode.TextDocumentContentProvider, v
 }
 
 // The preview's commands and events, as both extensions register them
-export function registerWatPreview(context: vscode.ExtensionContext, optimizer?: Optimizer): void {
+export function registerWatPreview(context: vscode.ExtensionContext, optimizer: Optimizer): void {
   const watProvider = new WatPreviewProvider(optimizer);
 
   const open = (beside: boolean) => {
