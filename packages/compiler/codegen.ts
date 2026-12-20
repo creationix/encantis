@@ -30,12 +30,8 @@ import { type Marks, putMark } from './marks'
 // === Context ===
 
 export interface CodegenContext {
-  // The statement being written in the innermost list of statements, and
-  // the locals that statements of that list before it have tested to be no
-  // more than a number (unsigned), and that nothing has set since: a later
-  // fill or copy of the list needs no test of its bytes for such a count.
-  facts?: { stmt: AST.Statement; bounded: Map<string, number> }
-  // The statements after that one in its list: all that see its variable
+  // The statements after the one being written in its list: all that see
+  // the variable it declares
   after?: () => AST.Statement[]
   // The range that a slice variable read only by loops is, by the registers
   // it has, each part a constant or in a local of its own (setToRange); and
@@ -3295,12 +3291,9 @@ function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
   const resultType = lookupExprType(expr, ctx)
   const range = rangeParts(expr, ctx)
   const { setup, count } = range
-  const slice = rangeSlice(range, count, resultType?.kind === 'slice' && !!resultType.optional)
-  // A range of a slice that comparisons proved starts where the same range
-  // tested does, also an empty one of a slice at address 0: it is never none.
   const object = lookupExprType(expr.object, ctx)
-  const whole = !expr.end && (!expr.start || range.at === range.first)
-  if (!slice.test && !whole && object && unwrap(object).kind === 'slice') slice.ptr = range.present
+  const part = object !== undefined && unwrap(object).kind === 'slice' && (!!expr.end || WAT.known(range.start) !== 0n)
+  const slice = rangeSlice(range, count, resultType?.kind === 'slice' && !!resultType.optional, part)
   const value = slice.test ? `(if (result i32 i32) ${slice.test} (then ${slice.ptr} ${count}) (else (i32.const 0) (i32.const 0)))` : `${slice.ptr} ${count}`
   if (setup.length === 0) return value
   return `(block (result i32 i32)\n${setup.join('\n')}\n${value})`
@@ -3311,9 +3304,8 @@ function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
 // more than a plain read or a part after it (or `later`, code that runs
 // after the range) sets a local it reads, through a named scratch local;
 // the address of its first element and how many it has (and that number,
-// where both bounds are constants); the test that start <= end <=
-// length, null for a many-pointer, which has no length; and the most
-// elements it can have where it fits, where something bounds that.
+// where both bounds are constants); and the test that start <= end <=
+// length, null for a many-pointer, which has no length.
 interface RangeParts extends ReturnType<typeof rangeOf<string>> {
   setup: string[]
   ptr: string
@@ -3322,7 +3314,6 @@ interface RangeParts extends ReturnType<typeof rangeOf<string>> {
   end: string
   count: string
   known: number | null
-  most: bigint | null
 }
 
 function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = []): RangeParts {
@@ -3384,19 +3375,7 @@ function finishRange(expr: AST.SliceExpr, ctx: CodegenContext, parts: { setup: s
   const [a, b] = [WAT.known(start), WAT.known(end)]
   const range = rangeOf(WAT, parts)
   const known = a !== null && b !== null && b >= a ? Number(b - a) : null
-  // The most elements it can have where it fits (proven, or tested where it
-  // is written): no more than an array's length, nor than the end's largest
-  // value (its range, Ranged Integers) where the start can't pass the end.
-  const endType = expr.end ? lookupExprType(expr.end, ctx) : undefined
-  const endMost = endType?.kind === 'primitive' && !isSigned(endType)
-    ? (endType.max !== undefined ? endType.max - 1n : RT.integerBounds(endType)?.max ?? null) : null
-  const lengths = [
-    known === null ? null : BigInt(known),
-    len === null ? null : WAT.known(len),
-    a === 0n || len !== null ? endMost : null,
-  ].filter((m): m is bigint => m !== null)
-  const most = lengths.length === 0 ? null : lengths.reduce((m, x) => (x < m ? x : m))
-  return { ...parts, ...range, known, most }
+  return { ...parts, ...range, known }
 }
 
 // dst[a..b] = v (fill) or dst[a..b] = src (copy), as memory.fill/memory.copy.
@@ -3458,33 +3437,11 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
     ...(count === dst.count ? [] : [`(local.set ${n} ${dst.count})`]),
   ].join('\n')
   // What is tested when it runs: the bytes of a count of wider elements
-  // too, which must not pass 32 bits (§5.18), unless the count can't be
-  // that many: a constant, which the checker has seen fit, or one bounded
-  // by the length of a slice or an array (countFits) or by the range of its
-  // end (Ranged Integers).
+  // too, which must not pass 32 bits (§5.18), unless the checker knows that
+  // they don't (countFits).
   const limit = Math.floor(0xffffffff / stride)
-  let wide = stride > 1 && !ctx.countFits.has(target) && (dst.most === null || dst.most > BigInt(limit))
-  // A count that a statement before this one in its list tested for as
-  // many elements or fewer, and that nothing has set since (bodyToWat), is
-  // not tested again; one tested here is noted for the statements after.
-  const mine = ctx.facts?.stmt.kind === 'AssignmentStmt' && ctx.facts.stmt.target === target ? ctx.facts : null
-  const facts = mine?.bounded ?? null
-  const before = new Map(facts ?? [])
-  // What this statement evaluates before its tests: the range, and the
-  // source of a copy. A fact of the statements before holds of a local
-  // that none of it sets.
-  const evaluated = () => [setDst(), ...(srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : [src])].join('\n')
-  const local = () => /^\(local\.get (\$[\w-]+)\)$/.exec(count)?.[1]
-  const bounded = () => {
-    const name = local()
-    return !!name && (before.get(name) ?? Infinity) <= limit && !setsLocalOf(evaluated(), count)
-  }
-  const tests = () => {
-    const tested = wide && !bounded()
-    const name = local()
-    if ((tested || ctx.countFits.has(target)) && stride > 1 && name && facts) facts.set(name, Math.min(limit, facts.get(name) ?? Infinity))
-    return tested ? [...checks, `(i32.le_u ${count} (i32.const ${limit}))`] : checks
-  }
+  let wide = stride > 1 && !ctx.countFits.has(target)
+  const tests = () => (wide ? [...checks, `(i32.le_u ${count} (i32.const ${limit}))`] : checks)
   const all = () => tests().reduce((a, c) => `(i32.and ${a} ${c})`)
   const trap = () => (tests().length === 0 ? '' : `\n(if (i32.eqz ${all()}) (then (unreachable)))`)
 
@@ -3760,6 +3717,14 @@ function testedAddress(expr: AST.Expr, ctx: CodegenContext): { setup: string; fi
   return place?.fits ? { ...place, fits: place.fits } : null
 }
 
+// A value with no `??` whose left side is always there: its fallback is
+// never used, so the value is its left side's, as if it were written alone.
+function withoutFallback(expr: AST.Expr, ctx: CodegenContext): AST.Expr {
+  let e = ungroup(expr)
+  while (e.kind === 'CoalesceExpr' && alwaysPresent(e.expr, ctx)) e = ungroup(e.expr)
+  return e
+}
+
 // A slice of which only the elements and their number are read, as a loop
 // reads one: where an empty one starts is never seen (emptySeen), so none
 // of the addresses a range chooses for one is chosen.
@@ -3771,14 +3736,14 @@ function elementsToWat(expr: AST.Expr, ctx: CodegenContext): string {
 // The same, with what is computed first apart, and the range where the slice
 // is one, or is one where it fits and else has no elements (`tested`).
 function elementsOf(expr: AST.Expr, ctx: CodegenContext): { setup: string[]; pair: string; range?: RangeParts; tested: boolean } {
-  const e = ungroup(expr)
+  const e = withoutFallback(expr, ctx)
   const type = lookupExprType(e, ctx)
   if (e.kind === 'SliceExpr' && type?.kind === 'slice' && !type.optional) {
     const range = rangeParts(e, ctx)
     return { setup: range.setup, pair: `${range.at} ${range.count}`, range, tested: false }
   }
   const range = e.kind === 'CoalesceExpr' ? testedRange(e.expr, ctx) : null
-  if (e.kind !== 'CoalesceExpr' || !range) return { setup: [], pair: exprToWat(expr, ctx), tested: false }
+  if (e.kind !== 'CoalesceExpr' || !range) return { setup: [], pair: exprToWat(e, ctx), tested: false }
   const { setup, at, count, fits } = range
   const fallback = elementsToWat(e.fallback, ctx)
   const other = trySplitMultiValue(fallback, 2)
@@ -4040,12 +4005,16 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
   // _ binds nothing: the test alone is made, and nothing is loaded
   const discards = pattern.name === '_'
   const branch = () => withBinding(ctx, pattern.name, bindingNames, () => bodyToWat(arm.thenBranch, ctx, hasResult))
-  // A range tested where it is read is bound where it fits
-  const range = testedRange(arm.condition, ctx)
-  if (range) {
-    const test = { setup: range.setup.join('\n'), test: range.fits }
+  // A range tested where it is read is bound where it fits, and one that is
+  // proven always, with no test
+  const condition = withoutFallback(arm.condition, ctx)
+  const tested = testedRange(condition, ctx)
+  const reads = discards ? Reads.None : readsOf(pattern.name, arm.thenBranch)
+  const proven = condition.kind === 'SliceExpr' && !discards && reads !== Reads.All && alwaysPresent(condition, ctx)
+  if (tested || proven) {
+    const range = tested ?? rangeParts(condition as AST.SliceExpr, ctx)
+    const test = { setup: range.setup.join('\n'), test: tested && tested.fits }
     if (discards) return { ...test, body: branch() }
-    const reads = readsOf(pattern.name, arm.thenBranch)
     const value = `${reads === Reads.All ? range.present : range.at} ${range.count}`
     // Loops over it read the range's parts where they are, unless something
     // in the branch sets one: it is then written again, with them held, and
@@ -4054,7 +4023,7 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
       const bound = setToRange(bindingNames, range, value, reads, ctx, { held: false })
       const body = branch()
       if (![range.ptr, range.start, range.end].some((wat) => setsLocalOf(body, wat))) {
-        return bindingNames.some((n) => body.includes(`$${n}`)) ? { ...test, body: `${bound}\n${body}` } : { ...test, body, range }
+        return bindingNames.some((n) => body.includes(`$${n}`)) ? { ...test, body: `${bound}\n${body}` } : { ...test, body, range: tested ? range : undefined }
       }
     }
     const holds = ctx.holds
@@ -4166,7 +4135,10 @@ function ifExprToWat(expr: AST.IfExpr, ctx: CodegenContext): string {
   }
   // A branch always taken is the else of those before it
   const always = arms.findIndex((arm) => arm.test === null)
-  if (always >= 0) otherwise = arms.splice(always)[0].body
+  if (always >= 0) {
+    const { setup, body } = arms.splice(always)[0]
+    otherwise = setup ? `${setup}\n${body}` : body
+  }
   return testChain(
     arms.map((arm): ChainTest => [arm.test as string, arm.body, arm.setup]),
     otherwise,
@@ -4903,7 +4875,11 @@ function effectsOf(value: string): string {
 // loaded where `unloaded`, or where it is data's own, which a load of cannot
 // trap. Its address is computed, for its effects.
 function discardedElement(expr: AST.Expr, ctx: CodegenContext, unloaded = false): string | null {
-  const element = ungroup(expr)
+  const element = withoutFallback(expr, ctx)
+  // Of a proven range, what its slice and its bounds do: no more is read
+  if (element.kind === 'SliceExpr' && alwaysPresent(element, ctx)) {
+    return [element.object, element.start, element.end].map((e) => (e ? discardedExprToWat(e, ctx) : '')).filter(Boolean).join('\n')
+  }
   if (element.kind !== 'IndexExpr' || !ctx.proven.has(element)) return null
   const place = unloaded || isData(ungroup(element.object), ctx) ? memoryPlace(element, ctx) : null
   return place && effectsOf(place.base())
@@ -5440,21 +5416,12 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     }
     // A terminating prefix has no tail value, even with more source
     // statements after it. Mark that stack polymorphism for wasm as well.
-    // Each statement is written knowing what the ones before it tested
-    // (CodegenContext.facts), less what it sets.
-    const bounded = new Map<string, number>()
     const written = (s: AST.Statement, c: CodegenContext): string => {
-      const outer = c.facts
       const after = c.after
-      c.facts = { stmt: s, bounded }
       c.after = () => body.stmts.slice(body.stmts.indexOf(s) + 1)
       try {
-        const wat = stmtToWat(s, c)
-        const sets = (name: string) => setsLocalOf(wat, `(local.get ${name})`)
-        for (const name of [...bounded.keys()]) if (sets(name)) bounded.delete(name)
-        return marked(wat, s)
+        return marked(stmtToWat(s, c), s)
       } finally {
-        c.facts = outer
         c.after = after
       }
     }
