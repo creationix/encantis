@@ -47,6 +47,13 @@ const LOST: [signature: string, body: string, first: string, kept: string][] = [
   ['(a: i32, b: i32) -> i64', '(a + b) * (a - b)', '((a as i64) + b) * ((a as i64) - b)', '((a + b) * (a - b)) as i32'],
   ['(a: i32, b: i32) -> i64', 'a * b + 1', '(a as i64) * b + 1', '(a * b + 1) as i32'],
   ['(a: i32, b: i32) -> i64', 'a / b * a', '((a / b) as i64) * a', '(a / b * a) as i32'],
+  // Under a negation, which changes nothing of what its operand lost
+  ['(a: i32, b: i32) -> i64', '-(a + b)', '-((a as i64) + b)', '(-(a + b)) as i32'],
+  ['(a: i8) -> i16', '-(a << 1)', '-((a as i16) << 1)', '(-(a << 1)) as i8'],
+  ['(a: i16, b: i16) -> i64', '-(if a > 3 { b * a } else { a + a })', '-(if a > 3 { (b as i64) * a } else { (a as i64) + a })', '(-(if a > 3 { b * a } else { a + a })) as i16'],
+  // In a branch of an operand
+  ['(c: bool, a: i32, b: i32) -> i64', '(if c { a * b } else { 1 }) + b', '(if c { (a as i64) * b } else { 1 }) + b', '((if c { a * b } else { 1 }) + b) as i32'],
+  ['(c: bool, a: i32, b: i32) -> i64', '(if c { a * b } else { b }) + 1', '(if c { (a as i64) * b } else { b }) + 1', '((if c { a * b } else { b }) + 1) as i32'],
   // In a branch, and in parentheses
   ['(c: bool, a: u8) -> u32', 'if c { a * a } else { 7 }', 'if c { (a as u32) * a } else { 7 }', 'if c { (a * a) as u8 } else { 7 }'],
   ['(a: u8) -> u32', '(a * a)', '((a as u32) * a)', '((a * a) as u8)'],
@@ -118,6 +125,8 @@ describe('arithmetic widened after it can wrap', () => {
       '(a: u8) -> u32 => -a',
       // Only the least number of a signed type has no negation in it
       '(a: i32) -> i64 => -a',
+      '(a: i32, c: bool) -> i64 => -(if c { a } else { -a })',
+      '(a: i32) -> i64 => -(a + 1)',
       // What is no growing operation
       '(a: u8, b: u8) -> u32 => a / b + (a ^ b)',
       '(a: u8) -> u32 => ~a',

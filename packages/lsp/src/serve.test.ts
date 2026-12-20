@@ -4,7 +4,8 @@
 import { describe, expect, test } from 'bun:test'
 import type { Connection, Hover, Location, MarkupContent } from 'vscode-languageserver/lib/common/api'
 import { posix, win32 } from 'node:path'
-import { pathOf, startServer, uriOf } from './serve'
+import { pathOf, uriOf } from './paths'
+import { startServer } from './serve'
 
 type Handler = (params: unknown) => unknown
 

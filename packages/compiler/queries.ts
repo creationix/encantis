@@ -92,6 +92,30 @@ export function payloadFieldNamed(module: AST.Module, checkResult: TypeCheckResu
   return { field, declared, uses: uses.includes(declared) ? uses : [declared, ...uses].sort((a, b) => a - b) }
 }
 
+// The field the name at `start` declares or names, a struct's or an enum's
+// payload's (in a generic's body, the one of each instance's struct): where
+// each is declared, in this module (`file` null) or another, and every place
+// the module names one, its declarations among them, in order. A named
+// result is a variable of its function too, whose uses there are the field's.
+export function fieldReferences(module: AST.Module, checkResult: TypeCheckResult, start: number): { declared: { file: string | null; offset: number }[]; uses: number[] } | null {
+  const payload = payloadFieldNamed(module, checkResult, start)
+  const declared = payload ? [{ file: null, offset: payload.declared }] : checkResult.fieldNames.get(start) ?? []
+  if (declared.length === 0) return null
+  const uses = new Set(payload?.uses)
+  for (const [at, fields] of checkResult.fieldNames) {
+    if (fields.some((f) => declared.some((d) => d.file === f.file && d.offset === f.offset))) uses.add(at)
+  }
+  for (const { file, offset } of declared) if (file === null) for (const at of [offset, ...(checkResult.references.get(offset) ?? [])]) uses.add(at)
+  return { declared, uses: [...uses].sort((a, b) => a - b) }
+}
+
+// The same for a name defined at `defined`, where that declares a field: a
+// named result
+export function resultReferences(module: AST.Module, checkResult: TypeCheckResult, defined: number): number[] | null {
+  const own = checkResult.fieldNames.get(defined)?.some((f) => f.file === null && f.offset === defined)
+  return own ? fieldReferences(module, checkResult, defined)?.uses ?? null : null
+}
+
 // Whether the name written at `start` is a shorthand, `r:` in Rgb(r:, ...):
 // the field of its name given the variable of its name, which is what it
 // reads.
@@ -171,7 +195,8 @@ export interface SymbolInfo {
 }
 
 export interface ReferenceResult {
-  definition: Location
+  // Null where another module declares it: a field
+  definition: Location | null
   references: Location[]
 }
 
@@ -204,7 +229,7 @@ const DECLARATION_KEYWORDS: ReadonlySet<string> = new Set(['func', 'inline', 'ex
 
 // The offset at which the identifier around `offset` begins. A name starts
 // with a letter: a minus before it negates it (-k).
-function wordStart(source: string, offset: number): number {
+export function wordStart(source: string, offset: number): number {
   let start = offset
   while (start > 0 && /[a-zA-Z0-9_]/.test(source[start - 1])) start--
   while (source[start] === '-' && /[a-zA-Z_]/.test(source[start + 1] ?? '')) start++
@@ -663,16 +688,18 @@ export function findReferences(
 
   const defOffset = definitionOf(source, module, checkResult, offset, name)
   if (defOffset === undefined) {
-    // A field: its declaration, and every place the module names it
-    const field = payloadFieldNamed(module, checkResult, wordStart(source, offset))
+    // A field: where its struct declares it, and every place the module
+    // names it
+    const field = fieldReferences(module, checkResult, wordStart(source, offset))
     if (!field) return null
+    const own = field.declared.filter((d) => d.file === null).map((d) => d.offset)
     return {
-      definition: { offset: field.declared, length: name.length },
-      references: field.uses.filter((at) => at !== field.declared).map((r) => ({ offset: r, length: name.length })),
+      definition: own.length > 0 ? { offset: own[0], length: name.length } : null,
+      references: field.uses.filter((at) => !own.includes(at)).map((r) => ({ offset: r, length: name.length })),
     }
   }
 
-  const refs = checkResult.references.get(defOffset) ?? []
+  const refs = resultReferences(module, checkResult, defOffset)?.filter((at) => at !== defOffset) ?? checkResult.references.get(defOffset) ?? []
   return {
     definition: { offset: defOffset, length: name.length },
     references: refs.map(r => ({ offset: r, length: name.length })),

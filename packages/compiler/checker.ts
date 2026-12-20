@@ -10268,6 +10268,15 @@ class CheckContext {
     return own?.kind === 'primitive' && own.name === type.name && !this.coercions.has(expr) && this.evalComptimeExpr(e) === null
   }
 
+  // The values of the branches of an `if`, where one is arithmetic done in the
+  // type given: it is a part of the arithmetic the `if` is an operand of
+  private computedInBranches(expr: AST.Expr, type: PrimitiveRT): AST.Expr[] | null {
+    const e = ungrouped(expr)
+    if (e.kind !== 'IfExpr') return null
+    const made = producers(e, this)
+    return !made.includes(e) && made.some((x) => this.computedIn(x, type)) ? made : null
+  }
+
   // The least and the most that arithmetic in a type would give if it had room
   // for all of it, from what is known of its operands. A step by a constant
   // (n + 1) leaves that as it is: only the numbers at the very end of the type
@@ -10275,12 +10284,16 @@ class CheckContext {
   private exactBounds(expr: AST.Expr, from: PrimitiveRT, to: PrimitiveRT): { min: bigint; max: bigint } {
     const own = integerBounds(from) as { min: bigint; max: bigint }
     const within = (b: { min: bigint; max: bigint }) => ({ min: b.min < own.min ? own.min : b.min, max: b.max > own.max ? own.max : b.max })
-    if (!this.computedIn(expr, from)) return within(this.valueBounds(expr) ?? own)
+    if (!this.computedIn(expr, from)) {
+      const each = this.computedInBranches(expr, from)?.map((made) => this.exactBounds(made, from, to))
+      return each ? each.reduce((a, b) => ({ min: a.min < b.min ? a.min : b.min, max: a.max > b.max ? a.max : b.max })) : within(this.valueBounds(expr) ?? own)
+    }
     const e = ungrouped(expr) as AST.BinaryExpr | AST.UnaryExpr
     if (e.kind === 'UnaryExpr') {
       const { min, max } = this.exactBounds(e.operand, from, to)
-      // (of a signed type, only the least number has no negation in it)
-      return own.min < 0n ? within({ min: -max, max: -min }) : { min: -max, max: -min }
+      const negated = { min: -max, max: -min }
+      // (of what a signed type holds, only its least number has no negation in it)
+      return own.min < 0n && min >= own.min && max <= own.max ? within(negated) : negated
     }
     const { op, left, right } = e
     const step = this.evalComptimeExpr(right)?.kind === 'int'
@@ -10342,6 +10355,8 @@ class CheckContext {
   private widenedFirst(expr: AST.Expr, from: PrimitiveRT, to: PrimitiveRT): Fix['edits'] {
     const e = ungrouped(expr)
     if (!this.computedIn(expr, from)) {
+      const branches = this.computedInBranches(expr, from)?.filter((x) => this.computedIn(x, from))
+      if (branches) return branches.flatMap((x) => this.widenedFirst(x, from, to))
       const { start, end } = expr.span
       // (a number written with its type takes the other)
       if (e.kind === 'LiteralExpr') return [{ start: end, end, text: `:${to.name}` }]
@@ -10352,7 +10367,7 @@ class CheckContext {
     if (e.kind === 'UnaryExpr') return this.widenedFirst(e.operand, from, to)
     const { op, left, right } = e as AST.BinaryExpr
     const operands = op === '<<' ? [left] : [left, right]
-    const inner = operands.filter((x) => this.computedIn(x, from))
+    const inner = operands.filter((x) => this.computedIn(x, from) || this.computedInBranches(x, from))
     const one = operands.find((x) => this.evalComptimeExpr(x) === null) ?? left
     return (inner.length > 0 ? inner : [one]).flatMap((x) => this.widenedFirst(x, from, to))
   }

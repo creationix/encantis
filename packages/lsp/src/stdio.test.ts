@@ -6,8 +6,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { pathFor, uriOf } from './serve'
-import { sourceFiles } from './stdio'
+import { sourceFiles } from './disk'
+import { pathFor, uriOf } from './paths'
 
 describe('the files encantis lsp finds', () => {
   async function workspace(files: string[]) {
