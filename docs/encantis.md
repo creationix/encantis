@@ -8525,7 +8525,7 @@ func between(a: u32, b: u32, c: u32) -> bool => a < b < c
 
 #### Evaluation Order
 
-An expression is evaluated left to right, and each of its parts exactly once: the left operand of an operator before the right one, whatever the precedence of the operators around them, and the arguments of a call in the order written (the receiver of a method call first, [4.9](#49-method-call-syntax), and the named fields of a constructor in the order written too, [2.8](#struct-constructors)). Every operand is computed before its operator applies. Only these evaluate a part when it is needed and not otherwise: `&&` and `||` their right side, `??` its fallback, and `if` the branch it takes. An assignment computes the address of its target first, then the value, then stores it ([4.5](#45-assignment-and-compound-assignment)). The object of an index or a range is evaluated before the index and the bounds, also in `xs[i] ?? d`, `if let v = xs[i]` and `&xs[i]`. A nested function's captured variables are read after its arguments, and those it assigns are assigned back before the expression goes on ([Nested Functions](#nested-functions)).
+An expression is evaluated left to right, and each of its parts exactly once: the left operand of an operator before the right one, whatever the precedence of the operators around them, and the arguments of a call in the order written (the receiver of a method call first, [4.9](#49-method-call-syntax), and the named fields of a constructor in the order written too, [2.8](#struct-constructors)). Every operand is computed before its operator applies. Only these evaluate a part when it is needed and not otherwise: `&&` and `||` their right side, `??` its fallback, and `if` the branch it takes. An assignment computes the address of its target first, then the value, then stores it ([4.5](#45-assignment-and-compound-assignment)). The object of an index or a range is evaluated before the index and the bounds, also in `xs[i] ?? d`, `if let v = xs[i]` and `&xs[i]`, and both are evaluated where the index is out of range too: `(&next()[n]) != none` calls `next` whatever `n` is. A nested function's captured variables are read after its arguments, and those it assigns are assigned back before the expression goes on ([Nested Functions](#nested-functions)).
 
 <!-- spec:begin compile -->
 
@@ -9134,7 +9134,7 @@ test "a pattern checks a literal against its variables" {
 
 <!-- spec:end -->
 
-Any other value is already computed, in its own types, also where it is the value of a branch or a part of a tuple literal (`(a, b) = if p { v } else { (3, 4) }` is as `(a, b) = v`), and goes from the stack straight into the variables, so each field has to convert to its variable's type with no instruction: a `u8` or a `u32#4` field sets a `u32` variable, while an `i32` field sets neither an `i64` (that takes `i64.extend_i32_s`) nor a `u32`. A named part names a field the value has, and every variable has to exist:
+Any other value is already computed, in its own types, also where it is the value of a branch or a part of a tuple literal (`(a, b) = if p { v } else { (3, 4) }` is as `(a, b) = v`), and each variable is assigned its field: `(a, b) = v` is `a = v.0` and `b = v.1`, with the conversions those have and no others. So a number widens ([2.10](#210-type-coercion)), and a pointer to an array is a slice of its length, but nothing narrows, no integer becomes a float, and a field that is a struct or tuple itself sets only a variable of its type. Each field is converted on the stack, just before its variable is set: `(total, _) = pair()` with `total: i64` and an `i32` field is `call $pair`, `drop`, `i64.extend_i32_s`, `local.set $total`. A named part names a field the value has, and every variable has to exist:
 
 <!-- spec:begin compile -->
 
@@ -9144,16 +9144,20 @@ type Point = (x: f64, y: f64)
 func pair() -> (i32, f32) => (1, 2.0)
 
 func f(p: Point) {
-  let wide: i64 = 0
-  let ratio: f32 = 0.0
-  (wide, ratio) = pair()
+  let small: u8 = 0
+  let ratio: f64 = 0.0
+  (small, ratio) = pair()      // the f32 widens, the i32 fits no u8
+  (ratio, _) = pair()
+  (small, small) = (1, 2)
   (z: ratio) = p
   (sum, ratio) = (1, 2.0)
 }
 ```
 
 ```errors
-cannot assign to 'wide' (i64) from a field of type i32
+cannot assign to 'small' (u8) from a field of type i32
+cannot assign to 'ratio' (f64) from a field of type i32
+'small' is assigned by two parts of the pattern
 field 'z' not found in Point
 cannot assign to 'sum': not defined
 ```
@@ -9172,6 +9176,23 @@ func pick(p: bool, v: (u8, u8)) -> u32 {
 test "a value in a branch is taken apart as it is by itself" {
   assert pick(true, (1, 2)) == 12 && pick(false, (1, 2)) == 12
 }
+
+data bytes: *[3]u8 = [1, 2, 3]
+global total: i64 = 0
+
+func counted(n: i32) -> (*[3]u8, (i32, f32)) => (bytes, (n, 0.5))
+
+func take(n: i32) -> f64 {
+  let s: []u8 = ""
+  let half: f64 = 0.0
+  (s, (total, half)) = counted(n)            // s = v.0, total = v.1.0, half = v.1.1
+  return half + (s.len to f64)
+}
+
+test "each variable is assigned its field, which widens" {
+  assert take(-7) == 3.5
+  assert total == -7
+}
 ```
 
 ```ents
@@ -9188,7 +9209,7 @@ a pattern assigns variables only, not fields or elements: write 'let (a_owner, b
 
 <!-- spec:end -->
 
-A pattern by position has exactly one part for each field of the value, `_` for a field it leaves ([6.4](#64-let-destructuring)): `(a, _, c) = f()`. More parts or fewer are an error, as for a `let` (`tuple has 2 fields, but pattern has 3`, `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`).
+A pattern by position has exactly one part for each field of the value, `_` for a field it leaves ([6.4](#64-let-destructuring)): `(a, _, c) = f()`. More parts or fewer are an error, as for a `let` (`tuple has 2 fields, but pattern has 3`, `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`). A variable is assigned by one part only, nested parts and globals included, as one of two values would be lost: `(a, a) = (x, y)` is `'a' is assigned by two parts of the pattern`.
 
 #### Compound Assignment
 

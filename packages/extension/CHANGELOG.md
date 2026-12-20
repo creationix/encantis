@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A pattern assigns each variable its field as `=` would: with `total: i64`, `(total, _) = pair()` takes an `i32` field, where it was refused and `total = pair().0` was not (#444).
+- **Breaking:** a variable that two parts of a pattern assign is an error, `(a, a) = (x, y)`: it kept the first value, and lost the second (#444).
+- Fixed: the array of `&arr()[n]` is evaluated where the index is out of range too, as that of `arr()[n]` is. `if let p = &arr()[n]` didn't make the call then (#715).
+- `if let p = &xs[n]`, `(&xs[n]) ?? q` and `(&xs[n]) != none` test the index alone, where they tested the address made from it too: 7 bytes and a branch less, 12 to 14 for the comparison, also for a row, `&p.rows[n]` (#706).
+- `xs[n] ?? v` and `if let x = xs[n]` read the index and the slice where they use them, also a slice in memory: `p.s[k] ?? -1` is as small as `if k < p.s.len { p.s.ptr[k] } else { -1 }` written by hand, 98 bytes where it was 104 (#625).
 - A table of written numbers compiles in a fraction of the time and memory: 100,000 numbers in one `data` took 2.9 GB and now take under 0.5 GB, tables of tuples and of rows likewise. Other programs parse faster too (#697).
 - A table may hold any number of different numbers. One of more than 256 was refused with `too many values: write a type`, also where its type was written. The limit is now only for what an arithmetic, bitwise or unary operator, `abs`, `min` or `max` computes on literals (#697).
 - A table of many strings, or of many `&[…]` rows, compiles in time that grows with its size, not with the square of it: 20,000 strings took about a minute and take half a second (#718).

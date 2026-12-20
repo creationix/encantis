@@ -54,7 +54,6 @@ const second: Record<string, string> = { n: 'm', s: 's2', z: 'z2', w: 'w2', p: '
 function source(body: string, both: boolean): string {
   const imports = Object.entries(types).flatMap(([name, type]) => [name, ...(both ? [second[name]] : [])].map((local) => `import "./g" "${name}" global ${local}: ${type}`))
   const code = `func setm() { m = 1 }
-func pair() -> (a: u32, b: u32) => (1, 2)
 export func go() -> u32 {
 ${body}
 }`
@@ -108,15 +107,17 @@ describe('a global imported under two names is one variable', () => {
     'while': 'let t: u32 = 0\nwhile t < n { m = 2\nt += 1 }\nreturn t',
     'defer': 'defer setm()\nlet t: u32 = 0\nfor _ in n { defer setm()\nt += 1 }\nreturn t * 10 + n',
     'nested function': 'func one() { m = 1 }\nlet t: u32 = 0\nfor _ in n { one()\nt += 1 }\nreturn t',
-    'twice in a pattern': '(n, m) = (1, 2)\nreturn n',
-    'twice in a pattern, called': '(n, m) = pair()\nreturn n',
-    'twice in a pattern, read': '(n, m) = (m + 1, n + 2)\nreturn n',
     'wide in a loop': 'let t: u128 = 0\nfor _ in n { t = t * t + w\nw2 = 1 }\nreturn t to u32',
     'nested loops': 'let t: u32 = 0\nfor _ in n { for _ in m { n = 2\nt += 1 } }\nreturn t',
     'repeat': 'let a = [n; 3]\nm = 1\nreturn a[2]',
     'coalesce': 'return (s[9] ?? n) + (s[8] ?? (if n == 4 { m = 1\n30:u32 } else { 2 })) * n',
     'when': 'let t: u32 = 0\nfor i in n { m = 1\ncontinue when i == 1\nt += i }\nreturn t',
   }
+  test('a pattern assigns it by one part', () => {
+    const { errors } = program([['g', g, []], ['h', h, ['g']], ['main', source('(n, m) = (1, 2)\nreturn n', true), ['g', 'h']]])
+    expect(errors).toEqual(["'m' is assigned by two parts of the pattern: it is the same variable as 'n'"])
+  })
+
   for (const [name, body] of Object.entries(cases)) {
     test(name, async () => {
       const gives = async (both: boolean) => {
