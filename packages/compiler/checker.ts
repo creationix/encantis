@@ -276,8 +276,9 @@ const RECOVERY: ResolvedType = primitive('i32')
 // instantiates (onlyNames) adds to the checker's tables and changes nothing
 // they held, so taking back what it added takes back all it did. taken:
 // the entries such looks have taken back, counted for a test that they
-// grow with the look and not with the module.
-export const lookChecks = { appendOnly: false, taken: 0 }
+// grow with the look and not with the module. ofOne: how often the look at a
+// generic's declaration had an error with one number that it had not with another.
+export const lookChecks = { appendOnly: false, taken: 0, ofOne: 0 }
 
 // What the looks being made have marked as said, as a way to take each mark
 // back (see unsaid): null outside a look.
@@ -299,11 +300,10 @@ let probeMarks: (() => void)[] | null = null
 let sampledLook = false
 
 // The look at a generic's body being made (probe): whether there is one, the
-// size it gives a type parameter, whether that size was used, and whether a
-// number it gave made a type illegal. The generics and generic types of other
-// modules the body uses are resolved in those modules, so this is the look's
-// and not a module's (#671).
-const sampling = { on: false, size: 1n, used: false, illegal: false }
+// size it gives a type parameter, and whether that size was used. The generics
+// and generic types of other modules the body uses are resolved in those
+// modules, so this is the look's and not a module's (#671).
+const sampling = { on: false, size: 1n, used: false }
 
 // An error of the look a declaration check makes, and the module it is in:
 // that of a generic the body uses, for one in its signature (#671)
@@ -6254,7 +6254,7 @@ class CheckContext {
     }
     if (resolved !== RECOVERY && typeParts(resolved) > MAX_TYPE_PARTS) {
       if (granted.level === 0) this.error(type.span.start, tooLarge(typeText(type)))
-      return this.illegal()
+      return RECOVERY
     }
     // A tuple field can fail on a length or bound without naming a type.
     // Keep the whole tuple for display, including a single result field.
@@ -6266,13 +6266,6 @@ class CheckContext {
     return resolved
   }
 
-  // A type a number makes illegal. A sample that does is none the body is for
-  // (checkGenericBody).
-  private illegal(): typeof RECOVERY {
-    sampling.illegal = true
-    return RECOVERY
-  }
-
   // resolveType, for each part of a type written in place
   private resolveTypeParts(type: AST.Type): ResolvedType {
     switch (type.kind) {
@@ -6280,7 +6273,7 @@ class CheckContext {
         // A bound written as a name or an expression is computed here: u32#n
         // in an instance is u32#8.
         let bound = type.bound ? this.typeNumber(type.bound, 'range bound') : type.max === undefined ? undefined : BigInt(type.max)
-        if (bound === null) return this.illegal()
+        if (bound === null) return RECOVERY
         if (bound === undefined) return primitive(type.name)
         const amount = granted.level === 0 ? null : type.bound ? this.amountIn(type.bound) : fixedAmount(bound)
         amount?.atMost(unsignedLimit(primitive(type.name)) ?? 0n)
@@ -6288,7 +6281,7 @@ class CheckContext {
         if (problem) {
           if (granted.level === 0) {
             this.error((type.bound ?? type).span.start, problem)
-            return this.illegal()
+            return RECOVERY
           }
           bound = 1n // granted to be legal, so it is one that is
         }
@@ -6356,12 +6349,12 @@ class CheckContext {
         // computed here, exactly: in an instance [n * 2]u8 is [8]u8.
         if (type.size === 'expr') {
           let length = this.typeNumber(type.length as AST.Expr, 'array length')
-          if (length === null) return this.illegal()
+          if (length === null) return RECOVERY
           const problem = lengthProblem(length)
           if (problem) {
             if (granted.level === 0) {
               this.error((type.length as AST.Expr).span.start, problem)
-              return this.illegal()
+              return RECOVERY
             }
             length = 1n
           }
@@ -6387,7 +6380,7 @@ class CheckContext {
         if (bytes !== null && bytes > MAX_ARRAY_BYTES) {
           if (granted.level === 0) {
             this.error(type.span.start, arrayTooLarge(result, bytes))
-            return this.illegal()
+            return RECOVERY
           }
           result = array(element, [1])
         }
@@ -6801,7 +6794,7 @@ class CheckContext {
   private heldByValue(type: ResolvedType, at: number, shown: () => string): ResolvedType {
     if (type === RECOVERY || typeParts(type, new Map(), true) <= MAX_TYPE_PARTS) return type
     if (granted.level === 0) this.error(at, tooLarge(shown()))
-    return this.illegal()
+    return RECOVERY
   }
 
   // === The size of a function ===
@@ -10549,7 +10542,8 @@ class CheckContext {
       // length the array may have)
       const past = granted.level > 0 && expr.end !== null && this.reach(expr.end) === 0 && (e.max === null || e.max > this.lengthMost(pointee) + 1n)
       proven = (endFits && startFits) || (this.numbersReach(expr) && !past)
-      if (!this.numbersReach(expr) && s.value !== null && e.value !== null && (s.value < 0n || s.value > e.value || e.value > n)) {
+      const out = past ? e.value !== null : !this.numbersReach(expr) && e.value !== null && e.value > n
+      if (s.value !== null && e.value !== null && (out || (!this.numbersReach(expr) && (s.value < 0n || s.value > e.value)))) {
         this.error(expr.span.start, `range ${s.value}..${e.value} is out of bounds for ${typeToString(objType)}`)
         proven = true // already reported; don't add a second error
       }
@@ -11210,7 +11204,7 @@ class CheckContext {
     if (tooLong || (bytes !== null && bytes > MAX_ARRAY_BYTES)) {
       if (granted.level === 0) {
         this.error(expr.count.span.start, tooLong ?? arrayTooLarge(array(valueType, [count]), bytes as number))
-        return this.illegal()
+        return RECOVERY
       }
       count = 1
     }
@@ -11916,6 +11910,7 @@ class CheckContext {
     // The parser puts a def's value in for its name, so the body would never
     // read the parameter.
     if (this.defNames.has(name)) return `comptime parameter '${name}' has the name of a def declared in this module`
+    if (!inTypeOrder(others).includes(p)) return `the type of comptime parameter '${name}' needs its own number`
     return null
   }
 
@@ -12198,7 +12193,7 @@ class CheckContext {
       }
       const inCopy = BOUND_FUNC_ARGS.get(a.funcArg)
       if (!inCopy && a.funcArg.kind === 'IdentExpr') this.collectFuncEarly(a.funcArg.name)
-      const value = inCopy ?? this.evalComptimeArg(name, p, a.funcArg, a.place.replace(/ of '.*'$/, ''), owner)
+      const value = inCopy ?? this.evalComptimeArg(name, p, a.funcArg, a.place.replace(/ of '.*'$/, ''), () => owner.resolveParam(p, params, bound))
       if (value?.kind !== 'func') return null
       // (in a look at a generic's body, its function parameter stands for one)
       if (value.shown && !sampling.on) {
@@ -12226,38 +12221,46 @@ class CheckContext {
   private typeFuncArgs(type: AST.TypeApply, params: readonly AST.Field[], owner: CheckContext): (ResolvedType | bigint | FuncArgAt)[] | null {
     const args: (ResolvedType | bigint | FuncArgAt)[] = []
     let ok = true
-    type.args.forEach((arg, i) => {
-      const param = params[i]
+    // The numbers and types so far, which the type of another may name
+    const bound = new Map<string, ResolvedType>()
+    for (const param of inTypeOrder(params)) {
+      const i = params.indexOf(param)
+      const arg = type.args[i]
       const place = `argument ${i + 1} of '${type.name}'`
       // A function, found once the types it is checked against are known
-      if (param && isTypeFuncFunc(param)) {
-        if (arg.kind === 'ValueArg') args.push({ funcArg: arg.value, place })
+      if (isTypeFuncFunc(param)) {
+        if (arg.kind === 'ValueArg') args[i] = { funcArg: arg.value, place }
         else {
           this.error(arg.span.start, `${place} must be the name of a function: ${param.ident} is a comptime function parameter`)
           ok = false
         }
-        return
+        continue
       }
-      if (param && !isTypeParam(param)) {
-        const value = this.typeFuncValue(arg, param, owner, place)
+      if (!isTypeParam(param)) {
+        const value = this.typeFuncValue(arg, param, () => owner.resolveParam(param, params, bound), place)
         if (value === null) ok = false
-        else args.push(value)
-        return
+        else {
+          args[i] = value
+          bound.set(param.ident as string, comptimeInt(value))
+        }
+        continue
       }
       if (arg.kind === 'ValueArg') {
         // A name of a value or a number, where a type is wanted
-        this.error(arg.span.start, param ? `${place} must be a type: ${param.ident} is a type parameter` : `${place} must be a type`)
+        this.error(arg.span.start, `${place} must be a type: ${param.ident} is a type parameter`)
         ok = false
-        return
+        continue
       }
-      args.push(this.resolveType(arg))
-    })
+      const given = this.resolveType(arg)
+      args[i] = given
+      bound.set(param.ident as string, given)
+    }
     return ok ? args : null
   }
 
   // The number given to a value parameter of a generic type: a compile-time
   // constant that the parameter's type holds.
-  private typeFuncValue(arg: AST.Type | AST.ValueArg, param: AST.Field, owner: CheckContext, place: string): bigint | null {
+  private typeFuncValue(arg: AST.Type | AST.ValueArg, param: AST.Field, declared: () => ResolvedType, place: string): bigint | null {
     const fail = (message: string): null => {
       this.error(arg.span.start, message)
       return null
@@ -12292,7 +12295,7 @@ class CheckContext {
       }
       return fail(`${place} must be a compile-time constant: ${param.ident} is a comptime value parameter`)
     }
-    const wanted = owner.resolveType(param.type)
+    const wanted = declared()
     if (value.kind !== 'int') return fail(`${place}: cannot assign ${value.kind === 'float' ? `float(${value.value})` : value.kind === 'bool' ? 'bool' : 'a value'} to ${typeToString(wanted)}`)
     // Checked as the argument of a generic function's value parameter is: a
     // typed constant by its type (4:u32 and sizeof(u64) are no u8), an
@@ -12370,7 +12373,7 @@ class CheckContext {
     // 8 that stands for n is not the 8 of a Ring(8).)
     const numbers = `${args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? brandKeyOf(a) : canonicalKey(a))).join('|')} ${shown}`
     let may = granted.level === 0 ? [] : type.args.map((a) => (a.kind === 'ValueArg' ? this.amountIn(a.value) : null))
-    const keyed = () => numbers + may.map((a) => (a ? `~${amountKey(a)}` : '')).join('')
+    const keyed = () => numbers + may.map((a) => (a ? `~${a.key}` : '')).join('')
     let key = keyed()
     // A body that applies its type to a number computed from its own, L(n % 8)
     // in L(n), comes back to the same number, but to another amount each time.
@@ -12417,7 +12420,7 @@ class CheckContext {
     }
     const bound = new Map(params.flatMap((p, i): [string, ResolvedType][] => {
       const a = args[i]
-      return isBrandFunc(a) ? [] : [[p.ident as string, typeof a === 'bigint' ? setAmount(comptimeInt(a), may[i] ?? anyAmount) : a]]
+      return isBrandFunc(a) ? [] : [[p.ident as string, typeof a === 'bigint' ? setAmount(comptimeInt(a), may[i] ?? fixedAmount(a)) : a]]
     }))
     const body = cloneAst(typefunc.decl.body, 0, boundParams(params, bound)) as AST.Type
     owner.applyDepth++
@@ -12651,7 +12654,7 @@ class CheckContext {
     const funcs = new Map<AST.Field, ComptimeValue & { kind: 'func' }>()
     for (const { param, arg, index } of pairs) {
       if (!param.comptime || isInferable(param)) continue
-      const value = this.evalComptimeArg(name, param, arg, this.place(expr, index), sym.owner)
+      const value = this.evalComptimeArg(name, param, arg, this.place(expr, index), () => sym.owner.resolveType(param.type))
       if (value?.kind !== 'func') return fail()
       funcs.set(param, value)
     }
@@ -12661,9 +12664,10 @@ class CheckContext {
     // Where a function found through an argument's type is checked: that argument
     const foundIn = new Map<AST.Field, AST.Expr>()
     if (explicit) {
-      for (const { param, arg, index } of pairs) {
-        if (!isInferable(param)) continue
-        const value = this.evalComptimeArg(name, param, arg, this.place(expr, index), sym.owner)
+      for (const param of inTypeOrder(params)) {
+        const pair = pairs.find((p) => p.param === param)
+        if (!pair || !isInferable(param)) continue
+        const value = this.evalComptimeArg(name, param, pair.arg, this.place(expr, pair.index), () => sym.owner.resolveParam(param, params, bound))
         if (value?.kind === 'type') bound.set(param.ident as string, value.type)
         else if (value?.kind === 'int') bound.set(param.ident as string, comptimeInt(value.value))
         else return fail()
@@ -12947,7 +12951,7 @@ class CheckContext {
     for (const p of params) {
       const found = p.ident && values.has(p.ident) ? bound.get(p.ident) : undefined
       if (found?.kind !== 'comptime_int') continue
-      const wanted = owner.resolveType(p.type)
+      const wanted = owner.resolveParam(p, params, bound)
       if (!typeAssignable(wanted, found)) {
         this.error(expr.span.start, `cannot infer ${p.ident} for '${name}': the argument gives ${found.values[0]}, which is not a ${typeToString(wanted)}`)
         return false
@@ -13125,7 +13129,7 @@ class CheckContext {
   // The one place a comptime argument is evaluated. A type argument is read as
   // a type because of where it stands, as after a colon, and resolved in the
   // calling module.
-  private evalComptimeArg(callee: string, param: AST.Field, arg: AST.Expr, place: string, owner: CheckContext): ComptimeValue | null {
+  private evalComptimeArg(callee: string, param: AST.Field, arg: AST.Expr, place: string, declared: () => ResolvedType): ComptimeValue | null {
     if (isValueParam(param)) {
       // A number known at compile time, evaluated here, in the calling
       // module, and checked against the parameter's type as any argument
@@ -13164,7 +13168,7 @@ class CheckContext {
         this.error(arg.span.start, `${place} of '${callee}' must be a compile-time constant: ${param.ident} is a comptime value parameter`)
         return null
       }
-      const wanted = owner.resolveType(param.type)
+      const wanted = declared()
       const before = this.errorsReported
       this.checkExpr(arg, wanted, place)
       if (this.errorsReported > before) return null
@@ -13547,6 +13551,12 @@ class CheckContext {
     return this.resolveType(cloneAst(type, 0, boundSubst(bound)) as AST.Type)
   }
 
+  // The type a comptime parameter declares, with what the others it names are
+  // given: u32#(n + 1)
+  resolveParam(param: AST.Field, params: readonly AST.Field[], bound: ReadonlyMap<string, ResolvedType>): ResolvedType {
+    return this.resolveType(cloneAst(param.type, 0, boundParams(params, bound)) as AST.Type)
+  }
+
   // Inside an instance a comptime function parameter is the function it was
   // given, under the parameter's name: the body then needs no rule of its
   // own to call it.
@@ -13620,39 +13630,30 @@ class CheckContext {
 
   private probeBody(of: AST.FuncDecl, index: number, value: bigint): void {
     const comptimeParams = genericParams(of).filter((p) => p.comptime)
-    const params = new Map(comptimeParams.filter(isTypeParam).map((p) => [p.ident as string, paramType(p, of)]))
-    const typeParams = new Map<string, Symbol>([...params].map(([name, type]) => [name, { kind: 'type', type, unique: false }]))
-    // A function parameter's type may name a value parameter, (*[n]u8) -> u8:
-    // the sample number there too
-    // Each value parameter has a sample of its own (sampleOf)
+    // Each value parameter has a sample of its own (sampleOf), and the types of
+    // the others may name it, as a function parameter's may: (*[n]u8) -> u8
     const valueParams = comptimeParams.filter((p) => !isTypeParam(p))
-    const samples = valueParams.map((_, j) => sampleOf(value, j))
-    const outer = this.currentScope
-    this.currentScope = { parent: this.moduleScope, symbols: typeParams }
-    let held: ComptimeValue[]
-    try {
-      for (const [j, p] of valueParams.entries()) {
-        // (a number of the parameter's own type: 300 is no u8)
-        const own = isValueParam(p) ? unwrap(this.resolveType(p.type)) : null
-        const bounds = own && integerBounds(own)
-        if (own?.kind === 'primitive' && bounds) samples[j] %= own.max ?? bounds.max + 1n
-        if (p.ident && /^[a-z]/.test(p.ident)) {
-          const n: ComptimeValue = { kind: 'int', value: samples[j] }
-          typeParams.set(p.ident, { kind: 'def', type: comptimeInt(n.value), value: n, valueParam: true })
-        }
+    const bound = new Map<string, ResolvedType>(comptimeParams.filter(isTypeParam).map((p) => [p.ident as string, paramType(p, of)]))
+    for (const p of inTypeOrder(comptimeParams)) {
+      if (!isValueParam(p)) continue
+      const own = unwrap(this.resolveParam(p, comptimeParams, bound))
+      const bounds = own.kind === 'primitive' ? integerBounds(own) : null
+      let sample = sampleOf(value, valueParams.indexOf(p))
+      if (own.kind !== 'primitive' || !bounds) {
+        bound.set(p.ident as string, comptimeInt(sample))
+        continue
       }
-      held = comptimeParams.map((p): ComptimeValue => {
-        if (isTypeParam(p)) return { kind: 'type', type: params.get(p.ident as string) as ResolvedType }
-        const type = this.resolveType(p.type)
-        const fn = unwrap(type)
-        if (fn.kind === 'func') return { kind: 'func', name: p.ident as string, type: fn, shown: p.ident ?? undefined }
-        const bounds = fn.kind === 'primitive' ? integerBounds(fn) : null
-        const amount = bounds ? givenAmount(bounds.min, fn.kind === 'primitive' && fn.max !== undefined ? fn.max - 1n : bounds.max) : anyAmount
-        return setAmount({ kind: 'int', value: samples[valueParams.indexOf(p)] }, amount)
-      })
-    } finally {
-      this.currentScope = outer
+      // (a number of the parameter's own type: 300 is no u8)
+      sample %= own.max ?? bounds.max + 1n
+      const most = own.max === undefined ? bounds.max : granted.level > 0 ? amountOf(own).most() - 1n : own.max - 1n
+      bound.set(p.ident as string, setAmount(comptimeInt(sample), givenAmount(p.ident as string, bounds.min, most)))
     }
+    const held = comptimeParams.map((p): ComptimeValue => {
+      const is = bound.get(p.ident as string)
+      if (is?.kind === 'comptime_int') return sameAmount({ kind: 'int' as const, value: is.values[0] }, is)
+      if (is) return { kind: 'type', type: is }
+      return { kind: 'func', name: p.ident as string, type: unwrap(this.resolveParam(p, comptimeParams, bound)) as FuncRT, shown: p.ident ?? undefined }
+    })
     const decl = bindTypes(of, comptimeParams, held, index * INSTANCE_STRIDE)
     decl.ident = `${of.ident}<>`
     if (granted.level > 0) {
@@ -13781,10 +13782,8 @@ class CheckContext {
   // (`granted`, reach.ts): knowing more of a number never makes a program
   // wrong, so what is refused all the same is wrong for every number. The
   // numbers still have to be some (a length is one), and one that isn't the
-  // same for another is shown as `_`. An answer of yes to everything is none of
-  // any one number's, so an error is kept only where the body has it with each
-  // of SAMPLES as well, with nothing granted; not with one that makes a type
-  // illegal, which no instance has.
+  // same for another is shown as `_`. What a length or a bound may be, over
+  // every number, is worked out from the least to the most (amounts.ts).
   private checkGenericBody(of: AST.FuncDecl): void {
     if (of.span.end >= INSTANCE_STRIDE) return
     const numbered = genericParams(of).some((p) => p.comptime && isValueParam(p)) || sizesSampled(of)
@@ -13805,7 +13804,7 @@ class CheckContext {
       // would else be one that only the first look has
       marks = []
       lookMarks = marks
-      sampledLook = numbered || grant
+      sampledLook = grant
       granted.level = grant ? 2 : 0
       try {
         this.withoutNames(() => {
@@ -13828,28 +13827,20 @@ class CheckContext {
     let errors = errorsOf(GRANTED[0], numbered)
     // (the body of a generic type it applies may take the size of a type)
     if (!numbered && sampling.used && errors.length > 0) errors = errorsOf(GRANTED[0], true)
-    let said = marks
+    const said = marks
     if ((numbered || sampling.used) && errors.length > 0) {
       const numbers = [
         ...genericParams(of).filter((p) => p.comptime && isValueParam(p)).map((p) => p.ident as string),
         ...(sampling.used ? genericParams(of).filter((p) => p.comptime && isTypeParam(p)).map((p) => `sizeof(${p.ident})`) : []),
       ]
-      const found = errors.length
-      const other = errorsOf(GRANTED[1], true)
-      const looks = [other]
-      for (const value of granted.alone ? [] : SAMPLES) {
-        sampling.illegal = false
-        const look = errorsOf(value, false)
-        if (!sampling.illegal) looks.push(look)
-        if (look.length === 0) break
-      }
-      errors = errors.flatMap(({ in: at, error: e }) => {
-        const [shown, ...rest] = looks.map((look) => look.find((f) => f.in === at && f.error.offset === e.offset && withoutNumbers(f.error.message) === withoutNumbers(e.message))?.error)
-        if (!granted.alone && !(shown && rest.every(Boolean))) return []
-        return [{ in: at, error: { ...e, message: numbersOfOne(e.message, shown?.message ?? e.message, numbers) } }]
+      const others = errorsOf(GRANTED[1], true)
+      errors = errors.map(({ in: at, error: e }) => {
+        const other = others.find((f) => f.in === at && f.error.offset === e.offset && withoutNumbers(f.error.message) === withoutNumbers(e.message))?.error
+        // (a question the numbers given decide is one that is not asked of amounts)
+        if (!other) lookChecks.ofOne++
+        return { in: at, error: { ...e, message: numbersOfOne(e.message, other?.message ?? e.message, numbers) } }
       })
-      // (of one that is dropped, an instance has yet to say it)
-      if (errors.length < found) said = []
+      if (errors.length !== others.length) lookChecks.ofOne++
     }
     if (errors.length === 0) return
     this.refusedBodies.set(of, new Set(errors.flatMap((e) => (e.in === this ? [e.error.offset] : []))))
@@ -15513,10 +15504,9 @@ export function isGenericDecl(decl: AST.FuncDecl): boolean {
 const OWN_TYPED: ReadonlySet<string> = new Set(['CallExpr', 'BinaryExpr', 'IndexExpr', 'MemberExpr', 'CastExpr'])
 
 // The numbers the declaration check of a generic gives a value parameter
-// and a type parameter's size (checkGenericBody): with the numbers granted,
-// and then with nothing granted
+// and a type parameter's size, and those it gives in another look, for what
+// differs in a message (checkGenericBody)
 const GRANTED = [8n, 3n]
-const SAMPLES = [1n, 2n, 3n, 5n, 8n, 64n, 1000n]
 
 // How a chain of instantiations that does not end goes: its first instances,
 // and the first call on the way whose argument wrapped, which is most often
@@ -15962,17 +15952,23 @@ function castText(e: AST.Expr): string | null {
   return inner === null ? null : `${inner} ${e.op} ${typeText(e.type)}`
 }
 
+// A value parameter as a look shows it: in the parameters of the generic whose
+// body is looked at, where it is a generic type's and so given one of them
+function paramText(literal: AST.LiteralExpr): string {
+  return literal.amount?.().shown ?? '_'
+}
+
 function exprText(expr: AST.Expr): string | null {
   const all = (parts: (string | null)[]) => (parts.every((p) => p !== null) ? parts.join('') : null)
   switch (expr.kind) {
     case 'IdentExpr':
       return expr.name
     case 'LiteralExpr':
-      if (sampledLook && expr.param) return expr.param
+      if (sampledLook && expr.param) return paramText(expr)
       return expr.value.kind === 'int' && expr.value.radix === 10 ? String(expr.value.value) : null
     case 'AnnotationExpr': {
       // A value parameter, by its name in a look
-      if (sampledLook && expr.expr.kind === 'LiteralExpr' && expr.expr.param) return expr.expr.param
+      if (sampledLook && expr.expr.kind === 'LiteralExpr' && expr.expr.param) return paramText(expr.expr)
       const inner = exprText(expr.expr)
       return inner === null ? null : `${inner}:${typeText(expr.type)}`
     }
@@ -16007,7 +16003,7 @@ type ApplyOf = (call: AST.CallExpr) => AST.Type | null | undefined
 function lengthText(expr: AST.Expr): string {
   switch (expr.kind) {
     case 'LiteralExpr':
-      if (sampledLook && expr.param) return expr.param
+      if (sampledLook && expr.param) return paramText(expr)
       return expr.value.kind === 'int' ? String(expr.value.value) : exprText(expr) ?? '...'
     case 'BinaryExpr':
       return `${lengthText(expr.left)} ${expr.op} ${lengthText(expr.right)}`
@@ -16022,7 +16018,7 @@ function lengthText(expr: AST.Expr): string {
       return `sizeof(${typeText(expr.type)})`
     case 'AnnotationExpr':
       // A value parameter, by its name in a look
-      if (sampledLook && expr.expr.kind === 'LiteralExpr' && expr.expr.param) return expr.expr.param
+      if (sampledLook && expr.expr.kind === 'LiteralExpr' && expr.expr.param) return paramText(expr.expr)
       return `${lengthText(expr.expr)}:${typeText(expr.type)}`
     default:
       return exprText(expr) ?? '...'
@@ -17081,7 +17077,7 @@ function isTypeNode(node: AST.Type | AST.Expr | AST.ValueArg): node is AST.Type 
 // number alone.
 function valueLiteral(name: string, value: bigint, type: AST.Type | undefined, amount: Amount): AST.Expr {
   const span = { start: 0, end: 0 }
-  const literal: AST.LiteralExpr = { kind: 'LiteralExpr', value: { kind: 'int', value, radix: 10 }, param: name, ...(amount !== anyAmount && { amount: () => amount }), span }
+  const literal: AST.LiteralExpr = { kind: 'LiteralExpr', value: { kind: 'int', value, radix: 10 }, param: name, amount: () => amount, span }
   return type ? { kind: 'AnnotationExpr', expr: literal, type, span } : literal
 }
 
@@ -17111,19 +17107,6 @@ function fitsIn(type: ResolvedType, most: bigint): void {
   }
 }
 
-// An amount as a key: the number where it is one, and else one of its own,
-// as two that are the same now may not be once more is known
-const amountKeys = new WeakMap<Amount, number>()
-let amountsKeyed = 0
-function amountKey(amount: Amount): number | string {
-  const [least, most] = [amount.least(), amount.most()]
-  if (least === most) return `=${least}`
-  const known = amountKeys.get(amount)
-  if (known !== undefined) return known
-  amountKeys.set(amount, ++amountsKeyed)
-  return amountsKeyed
-}
-
 // What a comptime parameter's name is replaced by, for what is bound to it:
 // a type is put in as itself, a number (held as an int(N) type while a call's
 // arguments are found) as its literal.
@@ -17139,11 +17122,31 @@ function boundSubst(bound: ReadonlyMap<string, ResolvedType>, types?: ReadonlyMa
 // The same for the parameters of a generic function or type: a value parameter
 // is the typed literal of its number, with its declared type as the parameter
 // list writes it, type parameters bound (8.7)
-function boundParams(params: AST.Field[], bound: ReadonlyMap<string, ResolvedType>): Subst {
-  const typeSubst = boundSubst(new Map([...bound].filter(([, t]) => t.kind !== 'comptime_int')))
-  const types = new Map(params.flatMap((p): [string, AST.Type][] =>
-    bound.get(p.ident as string)?.kind === 'comptime_int' ? [[p.ident as string, cloneAst(p.type, 0, typeSubst) as AST.Type]] : []))
-  return boundSubst(bound, types)
+function boundParams(params: readonly AST.Field[], bound: ReadonlyMap<string, ResolvedType>): Subst {
+  const types = new Map<string, AST.Type>()
+  const subst = boundSubst(bound, types)
+  for (const p of inTypeOrder(params)) {
+    if (bound.get(p.ident as string)?.kind === 'comptime_int') types.set(p.ident as string, cloneAst(p.type, 0, subst) as AST.Type)
+  }
+  return subst
+}
+
+// Parameters in an order in which the type of each names only ones before it
+// (`comptime m: u32#(n + 1)`, 8.7), and else as they are declared. Those whose
+// types go round are left out (comptimeParamProblem refuses them).
+function inTypeOrder(params: readonly AST.Field[]): AST.Field[] {
+  const names = (p: AST.Field, of: readonly AST.Field[]) => !isTypeParam(p) && of.some((other) => other.comptime && holdsNode(p.type, (n) => namesParam(n, other.ident)))
+  const ordered: AST.Field[] = []
+  for (let left = [...params]; left.length > 0; ) {
+    const next = left.filter((p) => !names(p, left))
+    if (next.length === 0) break
+    ordered.push(...next)
+    left = left.filter((p) => !next.includes(p))
+  }
+  return ordered
+}
+function namesParam(node: { kind?: string; name?: unknown }, name: string | null): boolean {
+  return (node.kind === 'IdentExpr' || node.kind === 'TypeRef') && node.name === name
 }
 
 // The generic types applied in the body of another one, as expandTypeApply

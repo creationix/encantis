@@ -19,22 +19,33 @@ export interface Amount {
   most(): bigint
   // Leaves out what would make it more than `limit`
   atMost(limit: bigint): void
+  // What it is computed from: two with one key are one number
+  readonly key: string
+  // It, written in the parameters of the generic being looked at, where it
+  // is short and nothing else is in it
+  readonly shown?: string
 }
 
-// Past every number a type can have in it
+// Past every number a type can have in it: a bound this far out is none, and
+// one computed from it is none either
 const ANY = 1n << 1024n
 
 // How often a parameter was narrowed: what was worked out before is old
 let narrowed = 0
 
-export const anyAmount: Amount = { least: () => -ANY, most: () => ANY, atMost: () => {} }
-
-export function fixedAmount(value: bigint): Amount {
-  return { least: () => value, most: () => value, atMost: () => {} }
+function rangeAmount(least: bigint, most: bigint, shown?: string): Amount {
+  return { least: () => least, most: () => most, atMost: () => {}, key: least === most ? `${least}` : `${least}..${most}`, shown }
 }
 
-// A number a parameter is given: `least` to `most`
-export function givenAmount(least: bigint, most: bigint): Amount {
+export const anyAmount: Amount = { ...rangeAmount(-ANY, ANY), key: 'any' }
+
+export function fixedAmount(value: bigint): Amount {
+  return rangeAmount(value, value, value < 0n ? `(${value})` : `${value}`)
+}
+
+// The number a parameter is given: `least` to `most`
+let given = 0
+export function givenAmount(name: string, least: bigint, most: bigint): Amount {
   return {
     least: () => least,
     most: () => most,
@@ -43,16 +54,52 @@ export function givenAmount(least: bigint, most: bigint): Amount {
       most = limit
       narrowed++
     },
+    key: `#${++given}`,
+    shown: name,
   }
 }
 
 // What an operator (or min, max, abs; `neg` is a unary -) gives on whole
-// numbers
+// numbers. One operation on one number is one amount, so that a type that
+// doubles its number at each of twenty levels has twenty of them.
 export function computedAmount(op: string, [a, b = anyAmount]: readonly Amount[]): Amount {
+  const unary = op === 'neg' || op === 'abs'
+  const shown = shownOf(op, a.shown, unary ? '' : b.shown)
+  // (of no parameter, it is what it is)
+  const of = a.key[0] === '#' ? a : b
+  if (of.key[0] !== '#') return rangeAmount(...within(op, a.least(), a.most(), b.least(), b.most()), shown)
+  return once(of, unary ? `${op} ${a.key}` : `${a.key} ${op} ${b.key}`, (key) => operation(op, a, b, key, shown))
+}
+
+// The one amount of a form that has `of` in it
+const computed = new WeakMap<Amount, Map<string, Amount>>()
+function once(of: Amount, form: string, make: (key: string) => Amount): Amount {
+  let made = computed.get(of)
+  if (!made) {
+    made = new Map()
+    computed.set(of, made)
+  }
+  let amount = made.get(form)
+  if (!amount) {
+    amount = make(`#${++given}`)
+    made.set(form, amount)
+  }
+  return amount
+}
+
+// (as it stands in a longer one)
+const SHOWN = 24
+function shownOf(op: string, a: string | undefined, b: string | undefined): string | undefined {
+  if (a === undefined || b === undefined) return undefined
+  const text = op === 'neg' ? `(-${a})` : op === 'abs' ? `abs(${a})` : op === 'min' || op === 'max' ? `${op}(${a}, ${b})` : `(${a} ${op} ${b})`
+  return text.length > SHOWN ? undefined : text
+}
+
+function operation(op: string, a: Amount, b: Amount, key: string, shown: string | undefined): Amount {
   let at = -1
   let range: readonly [bigint, bigint] = [0n, 0n]
-  // An amount can be used twice in each of a chain of sums: each is worked out
-  // once for what is known, and asked to be less only once for a limit
+  // Each is worked out once for what is known, and asked to be less only
+  // once for a limit
   const known = () => {
     if (at !== narrowed) {
       range = within(op, a.least(), a.most(), b.least(), b.most())
@@ -76,40 +123,51 @@ export function computedAmount(op: string, [a, b = anyAmount]: readonly Amount[]
         if (a.least() > 0n) b.atMost(limit / a.least())
       }
     },
+    key,
+    shown,
   }
 }
 
-function within(op: string, a: bigint, A: bigint, b: bigint, B: bigint): readonly [bigint, bigint] {
+const UNKNOWN: [bigint, bigint] = [-ANY, ANY]
+
+// The least and the most of an operation on a number from `a` to `A` and one
+// from `b` to `B`. A least of -ANY and a most of ANY are none: nothing is
+// computed with them.
+function within(op: string, a: bigint, A: bigint, b: bigint, B: bigint): [bigint, bigint] {
   const clamp = (n: bigint) => (n > ANY ? ANY : n < -ANY ? -ANY : n)
-  const of = (...all: bigint[]): [bigint, bigint] => [clamp(all.reduce((x, y) => (y < x ? y : x))), clamp(all.reduce((x, y) => (y > x ? y : x)))]
+  const range = (least: bigint | null, most: bigint | null): [bigint, bigint] => [least === null ? -ANY : clamp(least), most === null ? ANY : clamp(most)]
+  const bounded = a > -ANY && A < ANY && b > -ANY && B < ANY
+  const of = (...all: bigint[]) => (bounded ? range(all.reduce((x, y) => (y < x ? y : x)), all.reduce((x, y) => (y > x ? y : x))) : UNKNOWN)
+  const positive = a >= 0n && b >= 0n
   const few = 4096n
   switch (op) {
     case '+':
-      return of(a + b, A + B)
+      return range(a === -ANY || b === -ANY ? null : a + b, A === ANY || B === ANY ? null : A + B)
     case '-':
-      return of(a - B, A - b)
+      return within('+', a, A, -B, -b)
     case 'neg':
       return [-A, -a]
     case 'abs':
       return a >= 0n ? [a, A] : [0n, A > -a ? A : -a]
     case '*':
-      return of(a * b, a * B, A * b, A * B)
+      return positive ? range(a * b, A === ANY || B === ANY ? null : A * B) : of(a * b, a * B, A * b, A * B)
     case '/':
-      return b > 0n ? of(a / b, a / B, A / b, A / B) : [-ANY, ANY]
+      if (b <= 0n) return UNKNOWN
+      return positive ? range(B === ANY ? 0n : a / B, A === ANY ? null : A / b) : of(a / b, a / B, A / b, A / B)
     case '%':
-      return a >= 0n && b > 0n ? [0n, A < B ? A : B - 1n] : [-ANY, ANY]
+      return positive && b > 0n ? [0n, B === ANY || A < B ? A : B - 1n] : UNKNOWN
     case '<<':
-      return a >= 0n && b >= 0n && B <= few ? of(a << b, A << B) : [-ANY, ANY]
+      return positive ? range(b <= few ? a << b : a, A === ANY || B > few ? null : A << B) : UNKNOWN
     case '>>':
-      return a >= 0n && b >= 0n ? [B <= few ? a >> B : 0n, b <= few ? A >> b : 0n] : [-ANY, ANY]
+      return positive ? range(B <= few ? a >> B : 0n, A === ANY ? null : b <= few ? A >> b : 0n) : UNKNOWN
     case '&':
-      return a >= 0n && b >= 0n ? [0n, A < B ? A : B] : [-ANY, ANY]
+      return positive ? [0n, A < B ? A : B] : UNKNOWN
     case 'min':
       return [a < b ? a : b, A < B ? A : B]
     case 'max':
       return [a > b ? a : b, A > B ? A : B]
     default:
-      return [-ANY, ANY]
+      return UNKNOWN
   }
 }
 

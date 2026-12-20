@@ -192,7 +192,7 @@ describe('a length, a bound and a count are computed exactly', () => {
       ['~n & 255', '251'],
       ['n - 9', 'negative'],
       ['(n - 9) / 2', 'negative'],
-      ['1 << (n - 5)', 'shift count -1 is negative'],
+      ['(1:u32) << (n - 5)', 'shift count -1 is negative'],
       ['2 + ((1:u32) << (n - 5))', 'shift count -1 is negative'],
       ['64 / (max(n - 9, 3) - 3)', 'divides by zero'],
     ]) {

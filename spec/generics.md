@@ -1433,6 +1433,56 @@ export func f(v: *mut Vec(4294967295, [0]u8), p: *[255]u8, x: u8) -> u32 {
 }
 ```
 
+The type of a value parameter may name the others, of a function and of a generic type, in any order but a circle: an `m` of type `u32#(n + 1)` is at most `n`.
+
+```ents
+func Window(comptime cap: u32, comptime used: u32#(cap + 1)) -> type => (items: [cap]u8, at: u32#(used + 1))
+
+func start(comptime m: u32#(n + 1), comptime n: u32, w: *mut Window(n, m)) { w.at = m }
+func most(comptime n: u32, comptime m: u32#(n + 1), x: u16) -> u32#(m + 1) => x
+
+export func f(w: *mut Window(8, 8), x: u16) -> u32 {
+  start(8, 8, w)
+  return most(65535, 65535, x)
+}
+```
+
+```ents
+func Window(comptime cap: u32, comptime used: u32#(cap + 1)) -> type => (items: [cap]u8, at: u32#(used + 1))
+func most(comptime n: u8, comptime m: u32#(n + 1), x: u16) -> u32#(m + 1) => x
+func least(comptime n: u32, comptime m: u32#(n + 1), x: u32#n) -> u32 => x + m
+func own(comptime m: u32#(m + 1), x: u32) -> u32 => x
+func round(comptime a: u32#(b + 1), comptime b: u32#(a + 1), x: u32) -> u32 => x
+
+export func f(w: *Window(8, 9), x: u32) -> u32 => least(300, 301, 7) + x
+```
+
+```errors
+the type of comptime parameter 'm' needs its own number
+the type of comptime parameter 'a' needs its own number
+the type of comptime parameter 'b' needs its own number
+argument 2 of 'Window': cannot assign int(9) to u32#9
+cannot assign u16 to u32#(m + 1)
+argument 2: cannot assign int(301) to u32#301
+```
+
+A number worked out past those of every type may be any: a shift of it has no most. And an error in a generic type's length or bound gives it in the parameters of the function.
+
+```ents
+func W(comptime k: u16) -> type => (a: u32#(k + 1))
+
+func top(comptime n: u512, x: u32) -> u32#(((n * n * n) >> 511) >> 489) => x
+func put(comptime n: u16, w: *mut W(n)) { w.a = 70000 }
+func half(comptime n: u16, w: *mut W(n / 2), x: u32) { w.a = x }
+func cut(comptime n: u8, p: *[n]u8) -> []u8 => p[0..300]
+```
+
+```errors
+cannot assign int(70000) to u32#(n + 1)
+cannot assign u32 to u32#((n / 2) + 1)
+range 0..300 is out of bounds for *[n]u8
+```
+
 A mistake of a body hides nothing of what an instance's numbers make wrong in another statement, and is said once.
 
 ```ents
