@@ -314,3 +314,19 @@ func rope(id: RopeId) -> u32 => id as u32
     expect(at('id: RopeId')).toContain('id: RopeId')
   })
 })
+
+describe('a table of a brand declared further down', () => {
+  test('is the table, as where the brand is declared first', async () => {
+    expect(await said(`type Ropes = [RopeId]u32
+type Slots = *[Slot]u8
+type RopeId = brand u32
+type Slot = brand u32#4
+export func f(t: Ropes, r: RopeId, s: Slots, k: Slot) -> u32 => (t[r] ?? 0) + s[k] as u32
+`)).toEqual([])
+  })
+
+  test('is refused where the brand is a table of itself', async () => {
+    expect(await said(`type Self = brand *[Self]u32
+`)).toEqual(['1:20 [Self]u32 is no type: Self is no brand: a table is indexed by one, type Self = brand u32'])
+  })
+})

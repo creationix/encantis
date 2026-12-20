@@ -272,18 +272,6 @@ export function brandOf(t: ResolvedType): Brand | undefined {
   return undefined
 }
 
-// Whether a type is a name not yet resolved, through its names
-function pendingName(t: ResolvedType): boolean {
-  for (let seen = 0; seen < 64; seen++) {
-    if (t.kind === 'named') t = t.type
-    else if (t.kind === 'forward_ref') {
-      if (!t.target) return true
-      t = t.target
-    } else return false
-  }
-  return false
-}
-
 // A brand (Brand.opaque) a type is, through its names
 export function opaqueBrand(t: ResolvedType): Brand | undefined {
   const brand = brandOf(t)
@@ -313,8 +301,6 @@ export function brandBase(t: ResolvedType): ResolvedType {
 function brandsApart(a: ResolvedType, b: ResolvedType): boolean {
   const named = (t: ResolvedType) => t.kind === 'named' || t.kind === 'forward_ref'
   if (!named(a) && !named(b)) return false
-  // (a type named before it is declared is compared once it is)
-  if (pendingName(a) || pendingName(b)) return false
   const x = brandOf(a)
   const y = brandOf(b)
   if (x?.opaque || y?.opaque) return x?.key !== y?.key

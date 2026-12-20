@@ -1479,6 +1479,11 @@ class CheckContext {
   // What each `type` of the module is declared as, as written: whether a
   // name stands for a function type is asked before any type is resolved.
   typeBodies = new Map<string, AST.Type>()
+  // The declaration of each type not yet declared, and those declared early,
+  // ahead of their place, for a table that names them (resolveTable)
+  private readonly pendingTypeDecls = new Map<string, AST.TypeDecl>()
+  private readonly typesDeclaredEarly = new Set<AST.TypeDecl>()
+  private readonly typesDeclaring = new Set<AST.TypeDecl>()
   // The names of the module's defs, wherever they are declared: a comptime
   // value parameter cannot have one (the parser puts a def in for its name)
   defNames = new Set<string>()
@@ -2296,6 +2301,7 @@ class CheckContext {
     if (decl.kind === 'TypeDecl' && !this.declaredSecond.has(decl)) {
       this.pendingTypeNames.add(decl.ident.name)
       this.typeBodies.set(decl.ident.name, decl.type)
+      this.pendingTypeDecls.set(decl.ident.name, decl)
     }
     if (decl.kind === 'EnumDecl' && !this.declaredSecond.has(decl)) this.pendingTypeNames.add(decl.ident)
     // A generic type needs nothing resolved to be declared, so every
@@ -3314,6 +3320,19 @@ class CheckContext {
   // ranged u32, u32#N, with N elements, which claims the brand: only it, or
   // an untyped constant, indexes it (reference 2.13)
   private resolveTable(type: AST.IndexedType, name: AST.IdentExpr, element: ResolvedType): ResolvedType {
+    // A brand declared further down is declared now: what the table is, a
+    // slice or an array, is what the brand is of. (One whose own type
+    // names a table of it is no brand yet, and refused.)
+    const later = this.pendingTypeNames.has(name.name) ? this.pendingTypeDecls.get(name.name) : undefined
+    if (later?.brand && !this.typesDeclaring.has(later)) {
+      const saved = this.declaringType
+      try {
+        this.collectTypeDecl(later)
+      } finally {
+        this.declaringType = saved
+      }
+      this.typesDeclaredEarly.add(later)
+    }
     const index = this.resolveType({ kind: 'TypeRef', name: name.name, span: name.span })
     if (index === RECOVERY) return RECOVERY
     const written = `[${name.name}]${type.mutable ? 'mut ' : ''}${typeToString(element)}`
@@ -3345,8 +3364,9 @@ class CheckContext {
     const name = decl.ident.name
     // One declared second is refused (checkCapitalisedNames): the first
     // stands, and nothing of this one is checked.
-    if (this.declaredSecond.has(decl)) return
+    if (this.declaredSecond.has(decl) || this.typesDeclaredEarly.has(decl)) return
     this.declaringType = true
+    this.typesDeclaring.add(decl)
     let resolved: ResolvedType
     try {
       resolved = this.resolveType(decl.type)
