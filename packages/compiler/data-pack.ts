@@ -3,6 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue } from './ast'
+import { SharedBytes } from './shared-bytes'
 import { alignUp, dataAlign, byteSize, structLayout, enumLayout, isOptional, isValueArray, manyPointer, primitive, unwrap, type ArrayRT, type ArraySize, type PointerRT, type ResolvedType, type SliceRT, type TupleRT } from './types'
 import {
   bytesToHex,
@@ -440,6 +441,8 @@ export class DataSectionBuilder {
   /** What was laid out so far takes */
   taken = { bytes: 0, segments: 0, text: 0 }
   private internedMap = new Map<string, DataEntry>()
+  /** The bytes of the interned entries, to find others in */
+  private readonly shared = new SharedBytes()
   /** Mutable entries that skip deduplication */
   private mutEntries: DataEntry[] = []
   /** The cells of zeros the copies of a repeated value have */
@@ -590,7 +593,7 @@ export class DataSectionBuilder {
     // Bytes over a limit are written only to find them in other data, which
     // is at least as long
     const over = this.over(bytes, ptr + size)
-    if (over && (skipDedup || !this.immutableRegions().some((r) => r.at(-1)!.offset + r.at(-1)!.length - r[0].offset >= size))) throw over
+    if (over && (skipDedup || size > this.shared.longest)) throw over
     const head = headOf(bytes)
     const key = skipDedup ? '' : this.keyOf(head, size)
     const known = skipDedup ? undefined : this.internedMap.get(key)
@@ -601,7 +604,7 @@ export class DataSectionBuilder {
       if (copy) return { ptr: copy.offset, len: copy.length }
 
       // 2. Scan existing data for substring match
-      const existingOffset = this.findSubstring(head, size, align)
+      const existingOffset = this.shared.find(head, size, align)
       if (existingOffset !== -1) {
         // Found! Return ref without adding to entries (we're reusing, not writing)
         return { ptr: existingOffset, len: size }
@@ -624,7 +627,7 @@ export class DataSectionBuilder {
       // aligned, where the same bytes lie unaligned, are kept under a key of
       // their own: the others stay where they are, for what points at them.
       this.internedMap.set(known ? `${key}@${align}` : key, entry)
-      this.regions = null
+      this.shared.add(ptr, size, head)
     }
     return { ptr: entry.offset, len: entry.length }
   }
@@ -639,105 +642,12 @@ export class DataSectionBuilder {
     for (let entry = this.internedMap.get(key); entry && !sameBytes(entry.head, head); entry = this.internedMap.get(key)) key += "'"
     return key
   }
-
-  // The immutable data written so far, as runs of entries that follow each
-  // other with no gap, in the order of their addresses.
-  private regions: DataEntry[][] | null = null
-
-  private immutableRegions(): DataEntry[][] {
-    if (this.regions) return this.regions
-    const entries = [...this.internedMap.values()].filter((e) => e.length > 0).sort((a, b) => a.offset - b.offset)
-    const regions: DataEntry[][] = []
-    for (const entry of entries) {
-      const last = regions.at(-1)
-      const end = last ? last.at(-1)! : null
-      if (last && end && end.offset + end.length === entry.offset) last.push(entry)
-      else regions.push([entry])
-    }
-    this.regions = regions
-    return regions
-  }
-
-  // Search the immutable data written so far for needle, returning its offset
-  // or -1. Matches must lie entirely inside immutable entries: mutable data
-  // can change at runtime, and the gaps it leaves would otherwise read as zeros
-  // and match any run of zero bytes. The first match in address order, as a
-  // scan of every byte would find it, but the zeros an entry ends with are
-  // only counted, never visited. Only a match at a multiple of align counts.
-  private findSubstring(needle: Uint8Array, size: number, align = 1): number {
-    if (this.currentOffset < size) return -1
-    if (size === 0) return 0
-    for (const region of this.immutableRegions()) {
-      const at = findIn(region, needle, size, align)
-      if (at !== -1) return at
-    }
-    return -1
-  }
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
   return true
-}
-
-// The first place in a run of entries with no gap between them where the
-// needle's bytes are, at a multiple of align, or -1.
-function findIn(region: DataEntry[], needle: Uint8Array, size: number, align = 1): number {
-  const start = region[0].offset
-  const end = region.at(-1)!.offset + region.at(-1)!.length
-  if (end - start < size) return -1
-  // The byte at an address of the region: past an entry's head, zero.
-  const heads = region.map((e) => ({ from: e.offset, head: e.head }))
-  const byteAt = (address: number): number => {
-    let lo = 0
-    let hi = heads.length - 1
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1
-      if (heads[mid].from <= address) lo = mid
-      else hi = mid - 1
-    }
-    const h = heads[lo]
-    const i = address - h.from
-    return i < h.head.length ? h.head[i] : 0
-  }
-  // Whether nothing but zeros lies in [from, to).
-  const zerosIn = (from: number, to: number): boolean => {
-    for (const h of heads) {
-      const lo = Math.max(from, h.from)
-      const hi = Math.min(to, h.from + h.head.length)
-      for (let a = lo; a < hi; a++) if (h.head[a - h.from] !== 0) return false
-    }
-    return true
-  }
-  const matchesAt = (p: number): boolean => {
-    if (p < start || p + size > end || p % align !== 0) return false
-    for (let k = 0; k < needle.length; k++) if (byteAt(p + k) !== needle[k]) return false
-    return zerosIn(p + needle.length, p + size)
-  }
-  if (needle.length === 0) {
-    // All zeros: the first run of `size` of them from a multiple of align.
-    let runStart = start
-    const fits = (runEnd: number) => runEnd - alignUp(runStart, align) >= size
-    for (const entry of region) {
-      for (let i = 0; i < entry.head.length; i++) {
-        if (entry.head[i] !== 0) runStart = entry.offset + i + 1
-        else if (fits(entry.offset + i + 1)) return alignUp(runStart, align)
-      }
-      if (fits(entry.offset + entry.length)) return alignUp(runStart, align)
-    }
-    return -1
-  }
-  // The needle's first byte that isn't zero lies in some entry's head: each
-  // place a byte there equals it is where a match could be.
-  const first = needle.findIndex((b) => b !== 0)
-  const wanted = needle[first]
-  for (const h of heads) {
-    for (let i = 0; i < h.head.length; i++) {
-      if (h.head[i] === wanted && matchesAt(h.from + i - first)) return h.from + i - first
-    }
-  }
-  return -1
 }
 
 /**
