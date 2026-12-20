@@ -3839,10 +3839,10 @@ class CheckContext {
       }
       case 'SliceExpr':
         return this.rangedValue(expr)
-      case 'CallExpr':
-        // view(T, p), as p.T
-        return expr.callee.kind === 'IdentExpr' && expr.callee.name === 'view' && !this.lookup('view') && expr.args[1]?.value
-          ? this.viewedValue(expr, expr.args[1].value) : undefined
+      case 'CallExpr': {
+        const source = this.viewedBy(expr)
+        return source ? this.viewedValue(expr, source) : undefined
+      }
       case 'MemberExpr': {
         const { object, member } = expr
         if (member.kind === 'type') return this.viewedValue(expr, object)
@@ -14993,9 +14993,9 @@ class CheckContext {
   // can be (its type's range, `most`, or a number it was compared with) is at
   // most the least the other can.
   private isBelow(low: Linear[], high: Linear[], most: Most | null, at: Point, strict = false): boolean {
-    if (sampledLook) return this.mayBeBelow(low, high, most, at, strict)
     const compared = (a: Linear, b: Linear) => !isNumber(a) && !isNumber(b) && this.ordersOf(a, b).some((known) => (known.strict || !strict) && this.holdsAt(known, at))
     if (low.some((a) => high.some((b) => (!strict && sameSum(a, b)) || compared(a, b)))) return true
+    if (sampledLook) return this.mayBeBelow(low, high, most, at, strict)
     let most_ = most && most.value
     for (const a of low) {
       const known = this.mostOf(a, at)
@@ -15004,14 +15004,14 @@ class CheckContext {
     return most_ !== null && high.map((b) => this.leastOf(b, at)).concat(0n).some((least) => (strict ? most_! < least : most_! <= least))
   }
 
-  // The same in the look at a generic's declaration: whether some number makes
-  // it so. A sum is another for another number, so each comparison is asked.
+  // The same in the look at a generic's declaration, where no comparison of
+  // the two as they are says so: whether some number makes it so.
   private mayBeBelow(low: Linear[], high: Linear[], most: Most | null, at: Point, strict: boolean): boolean {
     const isOne = (a: Linear, b: Linear) => !isNumber(a) && !isNumber(b) && mayBeOne(a, b)
     if (!strict && low.some((a) => high.some((b) => isOne(a, b)))) return true
     const mosts = [...(most ? [most.amount()] : []), ...low.filter(isNumber).map(constantOf)]
     const leasts = [fixedAmount(0n), ...high.filter(isNumber).map(constantOf)]
-    for (const known of this.orders.flatMap((orders) => orders.all())) {
+    for (const known of this.orders.flatMap((orders) => orders.alike(low, high))) {
       const [isLow, isHigh] = [low.some((a) => isOne(a, known.low)), high.some((b) => isOne(b, known.high))]
       const says = isLow && isHigh ? known.strict || !strict : isLow ? isNumber(known.high) : isHigh && isNumber(known.low)
       // (what ends it for the place a number of the look picks may be no end)
@@ -15205,10 +15205,25 @@ class CheckContext {
     const value = this.storedValue(e)
     const laid = value && isStoredNumber(value) ? this.withLength(value, e) : null
     if (laid?.kind === 'laid' && laid.len !== undefined) return constantSum(laid.len, reached ? anyAmount : undefined)
+    const source = this.viewedBy(e)
+    if (source) {
+      // (a view's is a quotient: it is that of the same view of as many)
+      const of = this.lengthSum(source, asGiven)
+      const [from, to] = [source, e].map((x) => strideOf(unwrap(this.exprTypes.get(x) ?? VOID)))
+      if (!of || !from || !to) return null
+      const sum = { ...valueSum(`(${sumKey(of)})*${from}/${to}`, of), picked: reached || !!of.amount || of.picked }
+      return { ...sum, lengths: new Map([[sumKey(sum), to]]) }
+    }
     const place = this.placeOf(e, asGiven)
     if (!place) return null
     const sum = this.held(`${place.key}.len`, { paths: partPaths(place, ['.len']), shared: place.shared, global: place.global }, startAt(e.span.start), asGiven, place.picked)
     return { ...sum, lengths: new Map(sum.lengths).set(sumKey(sum), byteSize(t.element) ?? 0) }
+  }
+
+  // What a view is of, p.T or view(T, p)
+  private viewedBy(e: AST.Expr): AST.Expr | null {
+    if (e.kind === 'MemberExpr') return e.member.kind === 'type' ? e.object : null
+    return e.kind === 'CallExpr' && e.callee.kind === 'IdentExpr' && e.callee.name === 'view' && !this.lookup('view') ? e.args[1]?.value ?? null : null
   }
 
   // The value of a place as read at `at`: the sum it was given, where it has
@@ -19169,6 +19184,8 @@ function anyRanges(type: ResolvedType): ResolvedType {
 // (orderKey).
 class Bounds {
   readonly orders = new Map<string, Order>()
+  // Whether a sum of one is another for another number
+  loose = false
   readonly below = new Map<string, bigint>()
   // What each is for any number, in the look at a generic's declaration
   readonly amounts = new Map<string, Amount>()
@@ -19186,7 +19203,14 @@ class Bounds {
   order(order: Order): void {
     const key = orderKey(order.low, order.high)
     const known = this.orders.get(key)
-    if (!known || !saysAsMuch(known, order)) this.orders.set(key, order)
+    this.orders.set(key, known ? stronger(known, order) : order)
+    this.loose ||= isLoose(order.low) || isLoose(order.high)
+  }
+
+  // The orders of the same sums as one, for some number
+  private alike(order: Order): Order[] {
+    if (this.loose || isLoose(order.low) || isLoose(order.high)) return [...this.orders.values()].filter((o) => sameSides(order, o))
+    return [this.orders.get(orderKey(order.low, order.high)) ?? []].flat()
   }
 
   and(other: Bounds): this {
@@ -19208,15 +19232,8 @@ class Bounds {
       if (theirs?.length) this.amounts.set(key, computedAmount('max', [own as Amount, theirs.reduce((a, b) => computedAmount('min', [a, b]))]))
     }
     for (const [key, order] of this.orders) {
-      const all = sampledLook ? others.flatMap((b) => [...b.orders.values()].filter((o) => sameSides(order, o))) : others.map((b) => b.orders.get(key)).filter((o) => o !== undefined)
-      const other = all.reduce<Order | null>((m, o) => (m && saysAsMuch(m, o) ? m : o), null)
-      const both = other && weaker(order, other)
-      if (both && sampledLook) {
-        // (the weaker is another for another number)
-        const weakest = (side: 'low' | 'high', strong: string, weak: string) => ({ ...both[side], amount: computedAmount(weak, [constantOf(order[side]), all.map((o) => constantOf(o[side])).reduce((a, b) => computedAmount(strong, [a, b]))]) })
-        if (isNumber(both.low)) both.low = weakest('low', 'max', 'min')
-        if (isNumber(both.high)) both.high = weakest('high', 'min', 'max')
-      }
+      const all = others.flatMap((b) => b.alike(order))
+      const both = all.length > 0 && weaker(order, all.reduce(stronger))
       if (both) this.orders.set(key, both)
       else this.orders.delete(key)
     }
@@ -19226,13 +19243,11 @@ class Bounds {
 
 // What an order is kept by: its sums, but for a side that is a number, of
 // which it is known by the other that it is at least or at most one.
-// (In the look at a generic's declaration each such number is kept, as which
-// says more is another for another number.)
 const isNumber = (sum: Linear) => sum.terms.size === 0 && !sum.picked
-const orderKey = (low: Linear | null, high: Linear | null) => {
-  const side = (sum: Linear | null) => (!sum ? '' : !isNumber(sum) ? sumKey(sum) : sum.amount ? `(${sum.amount.key})` : '')
-  return `${side(low)}${ORDER}${side(high)}`
-}
+const orderKey = (low: Linear | null, high: Linear | null) =>
+  `${!low || isNumber(low) ? '' : sumKey(low)}${ORDER}${!high || isNumber(high) ? '' : sumKey(high)}`
+// Whether a sum is another for another number of a generic (mayBeOne)
+const isLoose = (sum: Linear) => !isNumber(sum) && !!(sum.amount || sum.picked)
 // Whether two orders are of the same sums, for some number
 const sameSides = (a: Order, b: Order) => ([[a.low, b.low], [a.high, b.high]] as const).every(([x, y]) => (isNumber(x) || isNumber(y) ? isNumber(x) && isNumber(y) : mayBeOne(x, y)))
 
@@ -19246,25 +19261,34 @@ const saysAsMuch = (a: Order, b: Order) =>
 // has the conditions of all the branches before it at each.
 class Orders {
   private readonly made = new Map<string, Ordered | null>()
+  private loose = false
   private before: { orders: ReadonlyMap<string, Order>; make: (order: Order) => Ordered | null } | null = null
 
   // `holds`: whether one that is there still does, where the new one starts
   add(bounds: Bounds, make: (order: Order) => Ordered | null, holds: (known: Ordered) => boolean): void {
     if (!this.before && this.made.size === 0) {
       this.before = { orders: bounds.orders, make }
+      this.loose = bounds.loose
       return
     }
+    this.loose ||= bounds.loose
     for (const [key, order] of bounds.orders) {
       const known = this.get(key)
-      if (known && saysAsMuch(known, order) && holds(known)) continue
-      const made = make(order)
+      const all = known && holds(known) ? stronger(known, order) : order
+      if (all === known) continue
+      const made = make(all)
       if (made) this.made.set(key, made)
     }
   }
 
-  all(): Ordered[] {
-    const keys = new Set([...this.made.keys(), ...(this.before?.orders.keys() ?? [])])
-    return [...keys].flatMap((key) => this.get(key) ?? [])
+  // What is known of sums that some number makes these, or of one of them and
+  // any number. Only where a number is in one is there more than its key says.
+  alike(low: Linear[], high: Linear[]): Ordered[] {
+    const is = (sums: Linear[], of: Linear) => isNumber(of) || sums.some((sum) => !isNumber(sum) && mayBeOne(sum, of))
+    const keys = this.loose || [...low, ...high].some(isLoose)
+      ? [...this.before?.orders ?? [], ...this.made].flatMap(([key, o]) => (o && is(low, o.low) && is(high, o.high) ? key : []))
+      : [...low, null].flatMap((a) => [...high, null].map((b) => orderKey(a, b)))
+    return [...new Set(keys)].flatMap((key) => this.get(key) ?? [])
   }
 
   get(key: string): Ordered | undefined {
@@ -19278,11 +19302,28 @@ class Orders {
   }
 }
 
+// A side of an order, where it is a number the `most` or the least of two,
+// for any number of a generic where one is in either
+const numberOf = (said: Linear, [a, b]: [Linear, Linear], which: 'min' | 'max'): Linear =>
+  isNumber(said) && (a.amount || b.amount) ? { ...said, amount: a.amount?.key === b.amount?.key ? a.amount : computedAmount(which, [constantOf(a), constantOf(b)]) } : said
+
+// What two orders of a key say together: the first where it says it all
+function stronger(a: Order, b: Order): Order {
+  const said = saysAsMuch(a, b) ? a : b
+  const [low, high] = [numberOf(said.low, [a.low, b.low], 'max'), numberOf(said.high, [a.high, b.high], 'min')]
+  return low.amount?.key === said.low.amount?.key && high.amount?.key === said.high.amount?.key ? said : { ...said, low, high }
+}
+
 // What both of two orders of a key say, written of all that either reads
 function weaker(a: Order, b: Order): Order | null {
   const said = saysAsMuch(a, b) ? b : a
-  const [low, high] = [addSums(a.low, b.low, 0n), addSums(a.high, b.high, 0n)]
-  return low && high && { ...said, low: { ...low, constant: said.low.constant }, high: { ...high, constant: said.high.constant } }
+  const side = (x: Linear, y: Linear, { constant }: Linear, which: 'min' | 'max') => {
+    const reads = addSums(x, y, 0n)
+    // (a sum is the first's, where a number makes the two one)
+    return reads && numberOf({ ...reads, constant: isNumber(x) ? constant : x.constant, amount: x.amount }, [x, y], which)
+  }
+  const [low, high] = [side(a.low, b.low, said.low, 'min'), side(a.high, b.high, said.high, 'max')]
+  return low && high && { ...said, low, high }
 }
 
 // The variable and the steps of a part's key (CheckContext.partOf)

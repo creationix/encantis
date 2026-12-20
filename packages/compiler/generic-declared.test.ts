@@ -262,6 +262,11 @@ describe('an index a comparison proves for some number', () => {
     'while i + N < s.len {\nlet x = s[i + 2]\ni += 1\n}', 'for k in N {\nassert k < s.len\nlet x = s[k + N]\n}', 'for k in s.len { let x = s[k + N] }', 'for k in s.len { let x = s[k + N + 1] }', 'return when i + j >= N\nlet x = p[i + j]', 'return when i + j > N\nlet x = p[i + j]',
     // (what each branch that ends says, so the weakest of them)
     ...['3', 'N - 1', 'N + 1', 'N'].map((most) => `if i + j < N { c += 1 } elif i + j < ${most} { c += 1 } else { return }\nlet x = p[i + j]`),
+    ...['i + 2', 'i + N', 'i + 2 + N'].map((x) => `if i + N < s.len { c += 1 } elif i + 2 < s.len { c += 1 } else { return }\nlet x = s[${x}]`),
+    ...['i + 2', 'i + N', 'i + 8', 'i + 3'].map((x) => `if i + 2 < s.len { c += 1 } elif i + N < s.len { c += 1 } else { return }\nlet x = s[${x}]`),
+    'assert i + j < N && i + j < 3\nlet x = p[i + j]', 'assert i + j < N + 1 && i + j < N\nlet x = p[i + j]', 'assert i + j < N && i + j < N + 1\nlet x = p[i + j]', 'assert i + j < N + 1 && i + j < N + 2\nlet x = p[i + j]',
+    'assert i < N + 2\nassert i < N\nlet x = p[i]', 'assert i + j < N\nassert i + j < N + 2\nlet x = p[i + j]', 'assert i + N < t.len && i + 1 < s.len\nlet x = s[i + N]', 'assert i < s.len && i + N < t.len\nlet x = t[i + 3]',
+    'assert i < s.u32.len\nlet x = s.u32[i + N]', 'assert i < s.u32.len\nlet x = s.u32[i + N + 1]', 'let a = [s, t]\nassert i < a[0].u32.len\nlet x = a[N % 2].u32[i]',
     // (one past it, in each place a comparison holds: #704)
     ...['i', 'i + 1', 'N'].flatMap((x) => [`if i < N { let x = p[${x}] }`, `while i < N {\nlet x = p[${x}]\ni += 1\n}`, `for i in N { let x = p[${x}] }`]),
     ...['i', 'i + 1', 'N'].map((x) => `return when i >= N\nlet x = p[${x}]`),

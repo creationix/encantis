@@ -786,7 +786,8 @@ describe('every range and length proven in a random program holds when it runs',
     // on the way there undoes it
     const guarded = (loop: boolean): string => {
       const array = random() < 0.35
-      const o = array ? 'arr' : pick(['s', 's', 'p.ids', 'cell.ids'])
+      // (a view's length is its source's rounded down, and no other's)
+      const o = array ? 'arr' : pick(['s', 's', 's', 'p.ids', 'p.ids', 'cell.ids', 's.u16.u8', 'p.ids.u32.u8'])
       // (the length by the name of a variable that was given it, where it is
       // compared, where it is an end, or both)
       const named = !array && random() < 0.4 ? fresh() : null
@@ -835,9 +836,9 @@ describe('every range and length proven in a random program holds when it runs',
       return [`let ${name}: u32 = 0`, `${name} += 1\nif ${name} > 24 { unreachable }`]
     }
     const indexed = (loop: boolean): string => {
-      const o = pick(['s', 's', 's', 'arr', 'p.ids', 'cell.ids'])
+      const o = pick(['s', 's', 's', 's', 'arr', 'p.ids', 'cell.ids', 's.u16.u8', 'p.ids.u32.u8'])
       const named = o !== 'arr' && random() < 0.4 ? fresh() : null
-      const len = o === 'arr' ? pick(['arr.len', '8']) : named && random() < 0.7 ? named : `${o}.len`
+      const len = o === 'arr' ? pick(['arr.len', '8']) : named && random() < 0.7 ? named : o.endsWith('.u8') && random() < 0.2 ? pick(['s.len', 's.u16.len', 's.u32.u8.len']) : `${o}.len`
       const [before, pass] = fuel()
       if (named) scope = [...scope, named]
       const held = named ? `let ${named}: u32 = ${o}.len\n${random() < 0.2 ? `${write()}\n` : ''}` : ''

@@ -34,7 +34,7 @@ const word = (n: bigint) => BigInt.asUintN(32, n)
 
 export const constantSum = (n: bigint, amount?: Amount): Linear => ({ constant: word(n), terms: new Map(), lengths: new Map(), paths: [], shared: false, global: false, amount })
 
-export const valueSum = (key: string, reads: Reads): Linear => ({ constant: 0n, terms: new Map([[key, 1n]]), lengths: new Map(), ...reads })
+export const valueSum = (key: string, { paths, shared, global }: Reads): Linear => ({ constant: 0n, terms: new Map([[key, 1n]]), lengths: new Map(), paths, shared, global })
 
 // The most places a sum reads. A variable given a sum of others given sums
 // could otherwise read ever more of them.
@@ -84,5 +84,5 @@ export function mayBeOne(a: Linear, b: Linear): boolean {
 
 // A sum as text, the same for the same sum: the index in a place's key
 export function sumKey(a: Linear): string {
-  return [...[...a.terms].sort(([x], [y]) => (x < y ? -1 : 1)).map(([key, n]) => `${n}*${key}`), a.amount ? `(${a.amount.key})` : a.constant].join('+')
+  return [...[...a.terms].sort(([x], [y]) => (x < y ? -1 : 1)).map(([key, n]) => `${n}*${key}`), a.amount ? `(${a.amount.key})` : a.constant, ...(a.picked ? ['?'] : [])].join('+')
 }
