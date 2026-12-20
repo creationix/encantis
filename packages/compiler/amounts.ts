@@ -32,6 +32,8 @@ export interface Amount {
   // It, as a sum, where all it is computed from is known: undefined where it
   // is some number of a range, which another of that range need not be
   readonly form?: Form
+  // The amounts computed from it, by what was done (once)
+  computed?: Map<string, Amount>
 }
 
 // The sum of a constant and of numbers, each as many times as it says. A
@@ -157,14 +159,12 @@ export function computedAmount(op: string, [a, b = anyAmount]: readonly Amount[]
   return once(of, unary ? `${op} ${a.key}` : `${a.key} ${op} ${b.key}`, (key) => operation(op, a, b, key, shown))
 }
 
-// The one amount of a form that has `of` in it
-const computed = new WeakMap<Amount, Map<string, Amount>>()
+// The one amount of a form that has `of` in it. `of` itself holds it: a long
+// sum is a chain of amounts, and through a WeakMap the garbage collector would
+// go over all of them again for each link of it.
 function once(of: Amount, form: string, make: (key: string) => Amount): Amount {
-  let made = computed.get(of)
-  if (!made) {
-    made = new Map()
-    computed.set(of, made)
-  }
+  of.computed ??= new Map()
+  const made = of.computed
   let amount = made.get(form)
   if (!amount) {
     amount = make(`#${++given}`)
