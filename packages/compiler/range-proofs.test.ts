@@ -314,6 +314,46 @@ describe('what the conditions of a chain say (#693)', () => {
     expect(plain('if a > b || b > 16 { b += 1 } elif c > 1 { let _ = row[a..b] b += 1 let _ = row[a..b] } else { let _ = row[a..b] }')).toEqual([true, false, true])
   })
 
+  // #717: the branches of a chain run one instead of another
+  test('a fact from before a chain outlasts a write in a branch that did not run', () => {
+    const FITS = 'assert a <= b && b <= 16\n'
+    const use = 'let _ = row[a..b]'
+    const cases: [string, boolean[]][] = [
+      [`if c > 1 { b += 1 } else { ${use} }`, [true]],
+      [`if c > 1 { ${use} } else { b += 1 }`, [true]],
+      [`if c > 1 { b += 1 } elif c > 0 { ${use} a += 1 ${use} } else { ${use} }`, [true, false, true]],
+      [`if c > 1 { b += 1 } elif row[a..b].len == 1 { ${use} } else { ${use} }`, [true, true, true]],
+      [`if c > 1 { b += 1 } else { if c > 0 { a += 1 } else { ${use} } }`, [true]],
+      [`if c > 1 { b += 1 } elif let x = s[c] { if x > 1 { b += 1 } else { ${use} } } else { ${use} }`, [true, true]],
+      [`if c > 1 { b += 1 } else { loop { ${use} break } }`, [true]],
+      [`loop { assert a <= b && b <= 16 if c > 1 { b += 1 } else { ${use} } }`, [true]],
+      // after the chain, either may have run
+      [`if c > 1 { b += 1 }\n${use}`, [false]],
+      [`if c > 1 { b += 1 } else { }\n${use}`, [false]],
+      // in the branch itself, and in one around it
+      [`if c > 1 { b += 1 } else { b += 1 ${use} }`, [false]],
+      [`if c > 1 { b += 1 } else { a += 1 if c > 0 { b += 1 } else { ${use} } }`, [false]],
+      [`if c > 1 { b += 1 } else { if c > 0 { b += 1 } ${use} }`, [false]],
+      [`if c > 1 { b += 1 } else { if c > 0 { b += 1 } if c < 1 { } else { ${use} } }`, [false]],
+      // a loop runs the chain again, and its other branch before this one
+      [`loop { if c > 1 { b += 1 } else { ${use} } }`, [false]],
+      [`if c > 2 { b += 1 } else { while c > 1 { if c > 3 { b += 1 } else { ${use} } } }`, [false]],
+      [`if c > 2 { b += 1 } else { loop { ${use} b += 1 } }`, [false]],
+      // the conditions before a branch have run
+      [`func put() -> bool { b += 1 return true }\n${FITS}if put() { } else { ${use} }`, [false]],
+      [`func put() -> bool { b += 1 return true }\n${FITS}if c > 1 { b = 1 } elif put() { ${use} } else { ${use} }`, [false, false]],
+      [`func put() -> bool { b += 1 return true }\n${FITS}if c > 1 { put() } else { ${use} }`, [true]],
+      // a nested function may run after any of them
+      [`if c > 1 { b += 1 } else { func get() { ${use} } get() }`, [false]],
+    ]
+    for (const [code, proven] of cases) expect([code, ...plain(FITS + code)]).toEqual([code, ...proven])
+    // an index, and what a let gives, as well as a range
+    expect(errs(`export func f(${PARAMS}) -> u8 {\nassert b < 16\nif c > 1 { b += 20 } else { return row[b] }\nreturn 0\n}`)).toEqual([])
+    expect(errs(`export func f(${PARAMS}) -> u8 {\nassert b < 16\nlet y = if c > 1 { b += 20  0 } else { row[b] }\nreturn y\n}`)).toEqual([])
+    expect(proves('s[a..n]', 'let n = s.len', 'assert a <= n', 'if c > 1 { n = 99 } else { }')).toBe(false)
+    expect(errs(`export func f(${PARAMS}) -> []mut u8 {\nlet n = s.len\nassert a <= s.len\nif c > 1 { n = 99 } else { return s[a..n] }\nreturn s\n}`)).toEqual([])
+  })
+
   test('a block has what those around it said, the innermost that still holds', () => {
     expect(plain('if a <= b && b <= 16 { if a <= b && b <= 9 { if c > 1 { let _ = row[a..b] } let _ = row[a..b] } let _ = row[a..b] }')).toEqual([true, true, true])
     expect(plain('if a <= b && b <= 16 { if a <= b && b <= 9 { b += 1 let _ = row[a..b] } let _ = row[a..b] }')).toEqual([false, false])
