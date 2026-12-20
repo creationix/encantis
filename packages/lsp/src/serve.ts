@@ -47,6 +47,9 @@ import {
   DidChangeWatchedFilesNotification,
   FileChangeType,
   type DidChangeWatchedFilesParams,
+  type CallHierarchyItem,
+  type CallHierarchyIncomingCall,
+  type CallHierarchyOutgoingCall,
 } from 'vscode-languageserver/lib/common/api';
 
 import { TextDocument } from 'vscode-languageserver-textdocument';
@@ -60,8 +63,9 @@ import { formatEncantis, formatLine } from '@encantis/compiler/formatter';
 import * as nodePath from 'path';
 import { namesIn, recoverParse, untrusted } from './recover';
 import { leftOutSymbols, outline } from './outline';
-import { BUILTIN_DOCS, BUILTIN_SIGNATURES, CONVERSIONS, TYPE_DOCS } from './words';
+import { BUILTIN_DOCS, BUILTINS, builtinText, CONVERSIONS, TYPE_DOCS } from './words';
 import { complete, signatureHelp } from './complete';
+import { type Call, callsOf, type Holder, holderNamedAt, holdersOf, type Target } from './calls';
 import { bindingShown, inlayHints } from './hints';
 import { applyRename, planRename, type RenamePlan, refusedName } from './rename';
 import { payloadFieldNamed, rename, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
@@ -627,6 +631,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         completionProvider: { triggerCharacters: ['.'] },
         signatureHelpProvider: { triggerCharacters: ['(', ','], retriggerCharacters: [','] },
         referencesProvider: true,
+        callHierarchyProvider: true,
         documentFormattingProvider: true,
         semanticTokensProvider: {
           legend: tokenLegend,
@@ -962,17 +967,10 @@ export function startServer(connection: Connection, options: ServerOptions = {})
           return { contents: { kind: MarkupKind.Markdown, value }, range };
         }
 
-        // Check for builtin functions: a call of one has a function's type.
-        // A field or a member named like one (`min: T`, `r.max`) is not it.
-        const builtinSig = BUILTIN_SIGNATURES[word];
-        if (builtinSig && typeStr.includes('->') && hint.expr === undefined && !hint.field) {
-          return {
-            contents: {
-              kind: MarkupKind.Markdown,
-              value: `\`\`\`encantis\n${builtinSig}\n\`\`\``,
-            },
-            range,
-          };
+        // A builtin, with the signature it has in this call
+        if (hint.builtin) {
+          const value = `\`\`\`encantis\n${builtinText(word, formatLine(typeStr))}\n\`\`\`${hintDetails(hint, meta)}\n\n${BUILTIN_DOCS[word]}`;
+          return { contents: { kind: MarkupKind.Markdown, value }, range };
         }
 
         // Just type, no symbol - use expr if available for full context.
@@ -1071,7 +1069,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       // Check for builtin function signature first: only where an analysis
       // of the text as it is now has no other thing of the name (a function
       // or a local can take a builtin's name).
-      const builtinSig = known ? BUILTIN_SIGNATURES[word] : undefined;
+      const builtinSig = known && Object.hasOwn(BUILTINS, word) ? BUILTINS[word] : undefined;
       if (builtinSig) {
         const doc = BUILTIN_DOCS[word];
         const value = doc
@@ -1080,7 +1078,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         return { contents: { kind: MarkupKind.Markdown, value }, range };
       }
 
-      const doc = TYPE_DOCS[word];
+      const doc = Object.hasOwn(TYPE_DOCS, word) ? TYPE_DOCS[word] : undefined;
       if (doc) {
         return { contents: { kind: MarkupKind.Markdown, value: doc }, range };
       }
@@ -1537,6 +1535,20 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     return options.readUri ? options.readUri(uri).catch(() => null) : null;
   }
 
+  // A file by its real path, its symbolic links resolved; a document of no
+  // file by its URI
+  function fileOf(uri: string): string {
+    const path = pathFor(uri);
+    return path ? (realPathOf(path) ?? path) : uri;
+  }
+
+  // The open documents, and the workspace's files that are not open
+  async function sourceUris(): Promise<string[]> {
+    const open = documents.all().map((d) => d.uri);
+    const opened = new Set(open.map(fileOf));
+    return [...open, ...(await workspaceFiles()).filter((uri) => !opened.has(fileOf(uri)))];
+  }
+
   function symbolsOfFile(uri: string, text: string): SymbolInformation[] {
     const known = declaredIn.get(uri);
     if (known && known.text === text) return known.symbols;
@@ -1560,15 +1572,9 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     // write its URI another way: a file is known by its real path, its
     // symbolic links resolved (an open file reached through a link to the
     // workspace's folder, or the folder through one).
-    const fileOf = (uri: string) => {
-      const path = pathFor(uri);
-      return path ? (realPathOf(path) ?? path) : uri;
-    };
-    const open = documents.all().map((d) => d.uri);
-    const opened = new Set(open.map(fileOf));
-    const uris = [...open, ...(await workspaceFiles()).filter((uri) => !opened.has(fileOf(uri)))];
+    const uris = await sourceUris();
     // What the open documents answer from is checked first
-    await Promise.all(open.map((uri) => checking.get(uri)?.done));
+    await Promise.all(uris.map((uri) => checking.get(uri)?.done));
     // The letters of the query, in order, in the name (as the editor matches)
     const query = params.query.toLowerCase();
     const matches = (name: string) => {
@@ -1681,6 +1687,186 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const keys = params.context?.includeDeclaration ? [symbol.def, ...symbol.refs] : symbol.refs;
     return keys.map(key => locationOf(uri, symbol, key));
   }));
+
+  // -----------------------------------------------------------------------------
+  // Call hierarchy
+  // -----------------------------------------------------------------------------
+
+  // The calls of a file, and what can call or be called in it
+  interface FileCalls {
+    document: TextDocument;
+    holders: Holder[];
+    calls: Call[];
+  }
+  // Those of an open document are kept with its analysis. Those of another
+  // file are kept while its text is the same, and its check is not.
+  // `declared` has the holders of each file, for one that is only called.
+  const callsOfAnalysis = new WeakMap<Analysis, FileCalls>();
+  const callsOfFile = new Map<string, FileCalls>();
+  const declared = new Map<string, Omit<FileCalls, 'calls'>>();
+
+  // Each file's text as it is now, read once for a request
+  type Read = (uri: string) => Promise<string | null>;
+  function reader(): Read {
+    const texts = new Map<string, Promise<string | null>>();
+    return (uri) => {
+      let text = texts.get(uri);
+      if (!text) {
+        const path = pathFor(uri);
+        const open = path === null ? undefined : documentAt(path, uri);
+        text = open ? Promise.resolve(open.getText()) : textOf(uri);
+        texts.set(uri, text);
+      }
+      return text;
+    };
+  }
+
+  async function declaredBy(uri: string, read: Read): Promise<Omit<FileCalls, 'calls'> | null> {
+    const text = await read(uri);
+    const known = declared.get(uri);
+    if (text === null || known?.document.getText() === text) return known ?? null;
+    const parsed = parse(text);
+    const module = parsed.module ?? recoverParse(text, parse, parsed)?.module;
+    if (!module) return null;
+    const found = { document: TextDocument.create(uri, 'encantis', 0, text), holders: holdersOf(module, text) };
+    declared.set(uri, found);
+    return found;
+  }
+
+  function callsIn(document: TextDocument, module: Module, check: TypeCheckResult): FileCalls {
+    const holders = holdersOf(module, document.getText());
+    const path = pathFor(document.uri);
+    const imported = (spec: string) => {
+      const target = path === null ? null : resolveModulePath(spec, path);
+      return target && (documentAt(target, document.uri)?.uri ?? uriFor(target, document.uri));
+    };
+    return { document, holders, calls: callsOf(module, check, document.getText(), holders, imported) };
+  }
+
+  async function fileCalls(uri: string, read: Read): Promise<FileCalls | null> {
+    const open = documents.get(uri);
+    if (open) {
+      await checking.get(uri)?.done;
+      const analysis = analysisOf(uri, open.getText());
+      if (!analysis) return null;
+      let found = callsOfAnalysis.get(analysis);
+      if (!found) {
+        // (a copy: an open document's text changes in place)
+        found = callsIn(TextDocument.create(uri, 'encantis', open.version, analysis.text), analysis.module, analysis.check);
+        found.calls = found.calls.filter((call) => answersAt(analysis, call.at));
+        callsOfAnalysis.set(analysis, found);
+      }
+      return found;
+    }
+    const text = await read(uri);
+    if (text === null) return null;
+    const known = callsOfFile.get(uri);
+    if (known?.document.getText() === text) return known;
+    const parsed = parse(text);
+    const recovered = parsed.module ? null : recoverParse(text, parse, parsed);
+    const module = parsed.module ?? recovered?.module;
+    if (!module) return null;
+    // Checked on its own, not in its program: an import names what it imports,
+    // and a method call names its function also where the type of its receiver
+    // is another file's, and not known here
+    const check = typecheck(module, { source: recovered?.text ?? text });
+    const found = callsIn(TextDocument.create(uri, 'encantis', 0, text), module, check);
+    callsOfFile.set(uri, found);
+    return found;
+  }
+
+  function callItem(document: TextDocument, holder: Holder): CallHierarchyItem {
+    const range = (start: number, end: number): Range => ({ start: document.positionAt(start), end: document.positionAt(end) });
+    const { name, kind, detail } = holder;
+    return { name, kind, ...(detail ? { detail } : {}), uri: document.uri, range: range(holder.start, holder.end), selectionRange: range(holder.nameAt, holder.nameEnd) };
+  }
+
+  // The function a call in a file calls, as an item where it is declared
+  async function targetItem({ document, holders }: FileCalls, to: Target, read: Read): Promise<CallHierarchyItem | null> {
+    if ('at' in to) {
+      const holder = holderNamedAt(holders, to.at);
+      return holder ? callItem(document, holder) : null;
+    }
+    const there = await declaredBy(to.uri, read);
+    const holder = there?.holders.find((h) => h.exported === to.name);
+    return there && holder ? callItem(there.document, holder) : null;
+  }
+
+  // At a function's name, where it is declared, imported, called or given,
+  // the function: the one another source file exports, for an import of it.
+  // (A test calls functions, and is called by none.)
+  const CALLABLE: ReadonlySet<SymbolKind> = new Set([SymbolKind.Function, SymbolKind.Namespace]);
+  connection.languages.callHierarchy.onPrepare(whenChecked(async (params: TextDocumentPositionParams): Promise<CallHierarchyItem[] | null> => {
+    const document = documents.get(params.textDocument.uri);
+    const word = document && getWordAtOffset(document.getText(), document.offsetAt(params.position));
+    const read = reader();
+    const file = document && (await fileCalls(document.uri, read));
+    if (!word || !file) return null;
+    const call = file.calls.find((c) => c.at === word.start);
+    const called = call && (await targetItem(file, call.to, read));
+    if (called) return [called];
+    // (the item of a function imported again is at the first import)
+    const exported = exportAt(params);
+    const there = exported ? await declaredBy(exported.uri, read) : file;
+    const at = exported && there ? there.document.offsetAt(exported.range.start) : word.start;
+    const holder = there && holderNamedAt(there.holders, at);
+    return holder && CALLABLE.has(holder.kind) ? [callItem(there.document, holder)] : null;
+  }));
+
+  // The calls of a function, by what holds them: in its own file, and in the
+  // files of the workspace that import it by the name it is exported by
+  connection.languages.callHierarchy.onIncomingCalls(async ({ item }): Promise<CallHierarchyIncomingCall[] | null> => {
+    const read = reader();
+    const there = await declaredBy(item.uri, read);
+    const holder = there && holderNamedAt(there.holders, there.document.offsetAt(item.selectionRange.start));
+    if (!holder) return null;
+    const own = fileOf(item.uri);
+    const found: CallHierarchyIncomingCall[] = [];
+    const add = async (uri: string, calls: (to: Target) => boolean) => {
+      const file = await fileCalls(uri, read);
+      const by = new Map<Holder, Range[]>();
+      for (const { to, from, at, length } of file?.calls ?? []) {
+        if (file && calls(to)) by.set(from, [...(by.get(from) ?? []), { start: file.document.positionAt(at), end: file.document.positionAt(at + length) }]);
+      }
+      for (const [from, fromRanges] of by) if (file) found.push({ from: callItem(file.document, from), fromRanges });
+    };
+    await add(item.uri, (to) => 'at' in to && to.at === holder.nameAt);
+    if (holder.exported === undefined) return found;
+    const isOwn = (uri: string) => uri === item.uri || fileOf(uri) === own;
+    for (const uri of await sourceUris()) {
+      const path = pathFor(uri);
+      if (path === null || !sameFileSystem(uri, item.uri) || isOwn(uri)) continue;
+      const text = await read(uri);
+      // (a name written with an escape is not seen in the text)
+      if (text === null || !(text.includes(`"${holder.exported}"`) || text.includes('\\'))) continue;
+      if (!importedIn(text).some((spec) => isOwn(uriFor(resolveModulePath(spec, path), uri)))) continue;
+      await add(uri, (to) => 'uri' in to && to.name === holder.exported && isOwn(to.uri));
+    }
+    return found;
+  });
+
+  // The functions a function calls, each with where it calls them. A nested
+  // function's calls are its own.
+  connection.languages.callHierarchy.onOutgoingCalls(async ({ item }): Promise<CallHierarchyOutgoingCall[] | null> => {
+    const read = reader();
+    const file = await fileCalls(item.uri, read);
+    if (!file) return null;
+    const caller = file.document.offsetAt(item.selectionRange.start);
+    const by = new Map<string, { to: Target; fromRanges: Range[] }>();
+    for (const { from, to, at, length } of file.calls) {
+      if (from.nameAt !== caller) continue;
+      const key = JSON.stringify(to);
+      const group = by.get(key) ?? { to, fromRanges: [] };
+      group.fromRanges.push({ start: file.document.positionAt(at), end: file.document.positionAt(at + length) });
+      by.set(key, group);
+    }
+    const found: CallHierarchyOutgoingCall[] = [];
+    for (const { to, fromRanges } of by.values()) {
+      const called = await targetItem(file, to, read);
+      if (called) found.push({ to: called, fromRanges });
+    }
+    return found;
+  });
 
   // -----------------------------------------------------------------------------
   // Semantic Tokens Handler
@@ -1821,6 +2007,8 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     for (const change of params.changes) {
       if (documents.get(change.uri)) continue;
       declaredIn.delete(change.uri);
+      declared.delete(change.uri);
+      callsOfFile.delete(change.uri);
       for (const document of documents.all()) {
         const reads = change.type !== FileChangeType.Changed ? sameFileSystem(document.uri, change.uri) : readsFile(document.uri, change.uri);
         if (reads) again.add(document);

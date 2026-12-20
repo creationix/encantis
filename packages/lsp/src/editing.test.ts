@@ -19,7 +19,7 @@ function server(options: ServerOptions = {}) {
   const connection = new Proxy({}, {
     get(_target, name: string) {
       if (name === 'client') return { register: async (type: { method: string }, options: unknown) => registered.push([type.method, options]) }
-      if (name === 'languages') return { semanticTokens: { on: (h: Handler) => handlers.set('tokens', h) }, inlayHint: { on: (h: Handler) => handlers.set('onInlayHint', h) } }
+      if (name === 'languages') return { semanticTokens: { on: (h: Handler) => handlers.set('tokens', h) }, inlayHint: { on: (h: Handler) => handlers.set('onInlayHint', h) }, callHierarchy: { onPrepare: (h: Handler) => handlers.set('prepare', h), onIncomingCalls: (h: Handler) => handlers.set('incoming', h), onOutgoingCalls: (h: Handler) => handlers.set('outgoing', h) } }
       if (name === 'listen') return () => {}
       if (name === 'sendDiagnostics') return (p: { uri: string; diagnostics: { message: string }[] }) => sent.set(p.uri, p.diagnostics)
       return (handler: Handler) => {
@@ -1285,6 +1285,213 @@ export func f(n: u32, t: (i32, i32), q: *mut A) -> u32 {
     expect(method.signature?.activeParameter).toBe(1)
     const builtin = await complete(SHAPES.replace('  return w * h', '  let m = min(w, |\n  return w * h'))
     expect(builtin.signature?.signatures[0].label).toBe('min(a: T, b: T) -> T')
+  })
+})
+
+describe('a fixed array after a point', () => {
+  const head = `type In = (w: [4]u8, z: u32)
+type Grid = (n: u32, a: [2][3]u16, inn: In, b: [2]In, flags: [4]bool, p: *[4]u32)
+func f(g: *Grid, m: *mut Grid, v: Grid, gs: []mut Grid, i: u32#2) {
+`
+  // The u8 and u32 views offered after a chain
+  async function views(chain: string): Promise<(string | undefined)[]> {
+    const s = server()
+    await s.open(uri, `${head}  \n}\n`)
+    const text = `${head}  ${chain}.\n}\n`
+    await s.change(uri, text)
+    const items = s.at<CompletionItem[]>('onCompletion', uri, text, text.indexOf(`${chain}.\n`) + chain.length + 1)
+    return ['u8', 'u32'].map((name) => items.find((i) => i.label === name)?.detail?.split(':')[0])
+  }
+
+  // In memory it is viewed through its address, as writable as it is there (#434)
+  test.each([
+    ['g.a', '*[12]u8', '*[3]u32'],
+    ['m.a', '*mut [12]u8', '*mut [3]u32'],
+    ['m.a[1]', '*mut [6]u8', '*mut [1]u32'],
+    ['m.a[i]', '*mut [6]u8', '*mut [1]u32'],
+    ['m.inn.w', '*mut [4]u8', '*mut [1]u32'],
+    ['g.b[i].w', '*[4]u8', '*[1]u32'],
+    ['gs[0].a', '*mut [12]u8', '*mut [3]u32'],
+    ['m.*.a', '*mut [12]u8', '*mut [3]u32'],
+    // (bools are read as bytes, and not written)
+    ['m.flags', '*[4]u8', '*[1]u32'],
+    ['m.p', '*[16]u8', '*[4]u32'],
+    ['m.p.*', '*[16]u8', '*[4]u32'],
+  ])('%s is viewed where it lies', async (chain, u8, u32) => {
+    expect(await views(chain)).toEqual([u8, u32])
+  })
+
+  test.each(['v.a', 'v.a[1]', 'v.inn.w', 'm.inn', 'm.n'])('%s has no views', async (chain) => {
+    expect(await views(chain)).toEqual([undefined, undefined])
+  })
+})
+
+describe('a builtin where it is called', () => {
+  const source = `func text(s: *[!]u32) -> []u32 => cstr(s)
+func size(s: *[!]u16) -> u32 => cstr_len(s)
+func bits(x: u64, y: u8) -> u32 => (clz(x) as u32) + popcnt(y)
+func wide(x: f32, y: f64) -> f64 => max(x, y)
+func least(a: u32, b: u32#8) -> u32 => min(a, b)
+func seen(p: *mut [8]u8) -> *mut [2]u32 => view(u32, p)
+func chain(x: f32) -> f32 => x.sqrt()
+func root(comptime T: float, x: T) -> T => trunc(x)
+func alone(comptime T: float, x: T) -> T => ceil(x)
+export func go(a: f32, b: f64) -> f64 => root(a) + root(b)
+`
+  // Its signature is that of the operands' types, not one for all (#420)
+  test.each([
+    ['cstr(', '(z: *[!]u32) -> []u32'],
+    ['cstr_len(', '(z: *[!]u16) -> u32'],
+    ['clz(', '(x: u64) -> u8'],
+    ['popcnt(', '(x: u8) -> u8'],
+    ['max(', '(a: f64, b: f64) -> f64'],
+    ['min(', '(a: u32, b: u32) -> u32#8'],
+    ['view(', '(u32, p: *mut [8]u8) -> *mut [2]u32'],
+    ['sqrt(', '(x: f32) -> f32'],
+    ['trunc(', '(x: T) -> T'],
+    ['ceil(', '(x: T) -> T'],
+  ])('%s', async (call, signature) => {
+    const s = server()
+    await s.open(uri, source)
+    expect(s.sent.get(uri)?.filter((d) => !d.message.includes('never used'))).toEqual([])
+    const name = call.slice(0, -1)
+    const hover = s.at<{ contents: { value: string } }>('onHover', uri, source, source.indexOf(call))
+    expect(hover.contents.value).toContain(`builtin ${name}${signature}\n`)
+    const help = s.at<SignatureHelp>('onSignatureHelp', uri, source, source.indexOf(call) + call.length)
+    expect(help.signatures[0].label).toBe(`${name}${signature}`)
+  })
+
+  test('while the call is written, the signature for any operand', async () => {
+    const s = server()
+    await s.open(uri, source)
+    const text = `${source}func next(x: u64) -> u8 => clz(`
+    await s.change(uri, text)
+    expect(s.at<SignatureHelp>('onSignatureHelp', uri, text, text.length).signatures[0].label).toBe('clz(x: T) -> u8')
+  })
+
+  test('a name every object has is no builtin', async () => {
+    const s = server()
+    const text = 'func go() -> u32 => constructor(1)\n'
+    await s.open(uri, text)
+    expect(s.at<SignatureHelp | null>('onSignatureHelp', uri, text, text.indexOf('1)'))).toBeNull()
+    expect(s.at<unknown>('onHover', uri, text, text.indexOf('constructor'))).toBeNull()
+  })
+
+  test('a function of the name is that function', async () => {
+    const s = server()
+    const own = 'func sqrt(n: u32) -> u32 => n\nexport func go() -> u32 => sqrt(4)\n'
+    await s.open(uri, own)
+    expect(s.at<{ contents: { value: string } }>('onHover', uri, own, own.indexOf('sqrt(4')).contents.value).toContain('func sqrt(n: u32) -> u32')
+    expect(s.at<SignatureHelp>('onSignatureHelp', uri, own, own.indexOf('4)')).signatures[0].label).toBe('sqrt(n: u32) -> u32')
+  })
+})
+
+describe('call hierarchy', () => {
+  const files: Record<string, string> = {
+    '/w/lib.ents': `export func twice(comptime T: ord, x: T, y: T) -> T => if x > y { x } else { y }
+export func pick(comptime T: type, comptime before: (T, T) -> bool, a: T, b: T) -> T {
+  func of(first: bool) -> T => if first { a } else { b }
+  return of(before(a, b))
+}
+export func less(a: u32, b: u32) -> bool => small(a) && a < b
+func small(a: u32) -> bool => a < 9
+`,
+    '/w/main.ents': `import "env" ("log" func log(x: i32))
+import "./lib" (
+  "twice" func larger(comptime T: ord, x: T, y: T) -> T
+  "pick" func pick(comptime T: type, comptime before: (T, T) -> bool, a: T, b: T) -> T
+  "less" func less(a: u32, b: u32) -> bool
+)
+func outer(n: u32) -> u32 {
+  func inner(k: u32) -> u32 => if k == 0 { n } else { inner(k - 1) }
+  log(1)
+  return inner(n).larger(3).pick(less, 2)
+}
+export func go() -> u32 => pick(u32, less, outer(1), outer(2))
+test "t" {
+  func helper() -> u32 => go()
+  assert helper() == go()
+}
+`,
+    // A name of its own for the import, and a declaration that does not parse yet
+    '/w/more/third.ents': 'import "../lib" ("less" func lt(a: u32, b: u32) -> bool)\nfunc has(k: u32) -> bool => lt(k, 1) || k.lt(2)\nfunc bad( {\n',
+    // A less of its own, and an import of a file that is not lib
+    '/w/other.ents': 'import "./main" ("go" func go() -> u32)\nfunc less() -> u32 => go()\nfunc more() -> u32 => less()\n',
+  }
+  type Item = { name: string; detail?: string; uri: string; selectionRange: { start: { line: number; character: number } } }
+  const shown = (i: Item) => `${i.uri.slice('file:///w/'.length)}:${i.selectionRange.start.line + 1} ${i.name}`
+  const main = 'file:///w/main.ents'
+
+  async function at(name: string, texts = files) {
+    const s = server({ readFile: async (path) => texts[path] ?? null, findFiles: async () => Object.keys(texts).map((path) => `file://${path}`) })
+    const text = texts['/w/main.ents']
+    await s.open(main, text)
+    const items = await s.at<Promise<Item[] | null>>('prepare', main, text, text.indexOf(name))
+    const item = items?.[0]
+    type Calls = Promise<{ from: Item; to: Item; fromRanges: { start: { line: number; character: number } }[] }[]>
+    const list = async (way: 'incoming' | 'outgoing') => item && (await s.ask<Calls>(way, { item })).map((c) => `${shown(c.from ?? c.to)} at ${c.fromRanges.map((r) => `${r.start.line + 1}:${r.start.character + 1}`).join(' ')}`)
+    return { s, item, incoming: await list('incoming'), outgoing: await list('outgoing') }
+  }
+
+  test("a function's callers and what it calls, its nested function's calls apart", async () => {
+    const { item, incoming, outgoing } = await at('outer(n')
+    expect(item && [shown(item), item.detail]).toEqual(['main.ents:7 outer', '(n: u32) -> u32'])
+    expect(incoming).toEqual(['main.ents:12 go at 12:44 12:54'])
+    expect(outgoing).toEqual(['main.ents:1 log at 9:3', 'main.ents:8 inner at 10:10', 'lib.ents:1 twice at 10:19', 'lib.ents:2 pick at 10:29', 'lib.ents:6 less at 10:34'])
+    const inner = await at('inner(k:')
+    expect(inner.incoming).toEqual(['main.ents:8 inner at 8:55', 'main.ents:7 outer at 10:10'])
+  })
+
+  test('the callers of a function in every file that imports it, also those that give it to a generic', async () => {
+    const { item, incoming, outgoing } = await at('less, 2')
+    expect(item && shown(item)).toBe('lib.ents:6 less')
+    expect(incoming).toEqual(['main.ents:7 outer at 10:34', 'main.ents:12 go at 12:38', 'more/third.ents:2 has at 2:29 2:43'])
+    expect(outgoing).toEqual(['lib.ents:7 small at 6:45'])
+    // The same from the import, by the name exported and the name it has here
+    expect((await at('"less"')).incoming).toEqual(incoming)
+    expect((await at('less(a')).incoming).toEqual(incoming)
+  })
+
+  test("a generic's callers, also as a method, and the calls in its body", async () => {
+    expect((await at('larger(3)')).incoming).toEqual(['main.ents:7 outer at 10:19'])
+    expect((await at('pick(u32')).outgoing).toEqual(['lib.ents:3 of at 4:10'])
+  })
+
+  test('a test calls functions, and is called by none', async () => {
+    expect((await at('go() -> u32 =>')).incoming).toEqual(['main.ents:14 helper at 14:27', 'main.ents:13 test "t" at 15:22', 'other.ents:2 less at 2:23'])
+    const { incoming, outgoing } = await at('"t"')
+    expect([incoming, outgoing]).toEqual([[], ['main.ents:14 helper at 15:10', 'main.ents:12 go at 15:22']])
+  })
+
+  test('a host function is the import; what is no function has none', async () => {
+    expect((await at('log(1)')).incoming).toEqual(['main.ents:7 outer at 9:3'])
+    expect((await at('n: u32')).item).toBeUndefined()
+  })
+
+  test('a method of a value whose type another file declares', async () => {
+    const texts = {
+      '/w/main.ents': 'export func less(comptime T: ord, a: T, b: T) -> bool => a < b\n',
+      '/w/box.ents': 'export func Box(comptime T: type) -> type => (v: T)\nexport func open(comptime T: type, b: *Box(T)) -> T => b.v\n',
+      '/w/use.ents': `import "./main" ("less" func less(comptime T: ord, a: T, b: T) -> bool)
+import "./box" (
+  "Box" func Box(comptime T: type) -> type
+  "open" func open(comptime T: type, b: *Box(T)) -> T
+)
+func field(b: *Box(u32)) -> bool => b.v.less(1)
+func result(b: *Box(u32)) -> bool => b.open().less(2)
+func plain(n: u32) -> bool => n.less(3)
+`,
+    }
+    // (use.ents is checked on its own, which does not say what b.v is)
+    expect((await at('less(comptime', texts)).incoming).toEqual(['use.ents:6 field at 6:41', 'use.ents:7 result at 7:47', 'use.ents:8 plain at 8:33'])
+  })
+
+  test('a file changed since is read again', async () => {
+    const texts = { ...files }
+    const { s, item } = await at('less, 2', texts)
+    texts['/w/more/third.ents'] = 'import "../lib" ("less" func lt(a: u32, b: u32) -> bool)\n\nfunc now() -> bool => lt(1, 2)\n'
+    const callers = await s.ask<Promise<{ from: Item }[]>>('incoming', { item })
+    expect(callers.map((c) => shown(c.from))).toEqual(['main.ents:7 outer', 'main.ents:12 go', 'more/third.ents:3 now'])
   })
 })
 
