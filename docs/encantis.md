@@ -14838,7 +14838,7 @@ lib.ents:1:62: index 2 out of bounds for *[2]u32, in third(n = 2)
 main.ents:3:27: third(n = 2) cannot be instantiated: index 2 out of bounds for *[2]u32 (lib.ents:1:62)
 ```
 
-An error of the generic's body where it is declared is the generic's module's, and every call of the generic in another module is told of it, with nothing more of the instance. So is a call in the body of another generic, which is refused where it is declared in turn. For a `lib.ents` whose `last(comptime n: u32, p: *[n]u8) -> bool => p[0]` gives a byte for a bool:
+An error of the generic's body where it is declared is the generic's module's, and every call of the generic in another module is told of it. (What the arguments of a call make wrong beside it is told as above.) So is a call in the body of another generic, which is refused where it is declared in turn. For a `lib.ents` whose `last(comptime n: u32, p: *[n]u8) -> bool => p[0]` gives a byte for a bool:
 
 ```text
 lib.ents:1:57: cannot assign u8 to bool

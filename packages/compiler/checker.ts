@@ -16032,8 +16032,6 @@ class CheckContext {
   reportToRequesters(): void {
     for (const [asked, request] of this.asked) {
       if (request.told) continue
-      // (the call says that the generic is refused, sayRefused)
-      if (asked.owner !== this && asked.owner.refusedBodies.has(asked.of)) continue
       const seen = new Set<Instance>([asked])
       const queue = [asked]
       let found: { inst: Instance; error: TypeError; message: string } | undefined

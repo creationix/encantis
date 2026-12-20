@@ -775,14 +775,17 @@ describe('an instance of a refused generic says what its arguments make wrong (#
 
   test('across modules', () => {
     const { said } = program({ main: `import "./lib" "g" func g(comptime T: type, x: u32) -> u32\n${use}`, lib: `export ${g}` })
-    // (and in the file that asks, where an editor shows it)
-    expect(said).toEqual([{ file: 'main', line: 2, message: 'g(T = u8) cannot be instantiated: cannot assign *[4]u8 to *[1]u8 (lib.ents:3:25)', from: [] }, { file: 'lib', line: 2, ...nope, from: [] }, { file: 'lib', line: 3, ...length, from: ['main:2'] }])
+    // (and in the file that asks, where an editor shows it: at each call that
+    // the generic is refused, and at the one whose argument is wrong, that)
+    const refused = { file: 'main', line: 2, message: "g is refused where it is declared (lib.ents:2:9): unknown identifier 'nope'", from: [] }
+    expect(said).toEqual([refused, refused, { file: 'main', line: 2, message: 'g(T = u8) cannot be instantiated: cannot assign *[4]u8 to *[1]u8 (lib.ents:3:25)', from: [] }, { file: 'lib', line: 2, ...nope, from: [] }, { file: 'lib', line: 3, ...length, from: ['main:2'] }])
   })
 
-  // (7.1: what the declaration says is its module's alone)
-  test('a module that asks for an instance of one is told nothing', () => {
+  // (#738: the call is all its author may see)
+  test('a module that asks for an instance of one is told that it is refused', () => {
     const { said } = program({ main: 'import "./lib" "g" func g(comptime n: u8, p: *[n]u8) -> u8\nexport func f(p: *[5]u8) -> u8 => g(5, p)', lib: 'export func g(comptime n: u8, p: *[n]u8) -> u8 => p[300]' })
-    expect(said).toEqual([{ file: 'lib', line: 1, message: 'index 300 out of bounds for *[n]u8', from: [] }])
+    const why = 'index 300 out of bounds for *[n]u8'
+    expect(said).toEqual([{ file: 'main', line: 2, message: `g is refused where it is declared (lib.ents:1:53): ${why}`, from: [] }, { file: 'lib', line: 1, message: why, from: [] }])
   })
 
   test('and nothing more of a statement that is refused', () => {
