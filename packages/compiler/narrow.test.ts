@@ -30,6 +30,14 @@ function step(t: Ty, src: string, exact: (env: bigint[]) => bigint, ...of: Expr[
   return { src: wraps ? `(${norm(exact([]), t)}:${t})` : src, ev: (env) => norm(exact(env), t), constant }
 }
 
+// A constant count that is no count of a shift in `t`, as one that is
+const isCount = (t: Ty, e: Expr) => !e.constant || (e.ev([]) >= 0n && e.ev([]) < BigInt(BITS[t]))
+function countIn(t: Ty, e: Expr): Expr {
+  if (isCount(t, e)) return e
+  const k = BigInt.asUintN(32, e.ev([])) % BigInt(BITS[t])
+  return { src: `(${k}:${t})`, ev: () => k, constant: true }
+}
+
 function rng(seed: number) {
   let x = seed >>> 0 || 1
   return (n: number) => {
@@ -93,11 +101,12 @@ function generator(random: (n: number) => number) {
         return { src: `((${l.src} ${op} ${r.src}) as ${t})`, ev: (env) => (f(l.ev(env), r.ev(env)) ? 1n : 0n), constant: l.constant && r.constant }
       }
       case 8: case 9: {
-        // A shift: wasm takes the count mod 32
+        // A shift: wasm takes a count known at run time mod 32, and a
+        // constant one is below the width (reference 4.2)
         const op = pick(['<<', '>>'] as const)
         const l = sub()
         const literal = random(2) === 0
-        const r = literal ? (() => { const k = BigInt(random(BITS[t])); return { src: `${k}`, ev: () => k, constant: true } })() : sub()
+        const r = literal ? (() => { const k = BigInt(random(BITS[t])); return { src: `${k}`, ev: () => k, constant: true } })() : countIn(t, sub())
         const count = (env: bigint[]) => BigInt.asUintN(32, r.ev(env)) % 32n
         return step(t, `(${l.src} ${op} ${r.src})`, (env) => (op === '<<' ? l.ev(env) << count(env) : l.ev(env) >> count(env)), l, r)
       }
@@ -133,9 +142,9 @@ function moduleOf(t: Ty, exprs: Expr[]): string {
     lines.push(`export func cmp${i}(${params}, k: ${t}) -> i32 => ((${e.src} == k) as i32) + ((${e.src} < k) as i32) * 2`)
     lines.push(`export func arg${i}(${params}) -> i64 => take(${e.src})`)
     lines.push(`export func local${i}(${params}) -> i64 {\n  let x = ${e.src}\n  return x\n}`)
-    lines.push(`export func step${i}(${params}) -> i64 {\n  let x = a\n  x ${stepOf(i)}= ${e.src}\n  return x\n}`)
+    lines.push(`export func step${i}(${params}) -> i64 {\n  let x = a\n  x ${stepOf(i, e, t)}= ${e.src}\n  return x\n}`)
     lines.push(`export func store${i}(${params}) -> i64 {\n  let p = (${CELL_AT}:u32) as [*]mut ${t}\n  p[0] = ${e.src}\n  return p[0]\n}`)
-    lines.push(`export func add${i}(${params}) -> i64 {\n  let p = (${CELL_AT}:u32) as [*]mut ${t}\n  p[0] = a\n  p[0] ${stepOf(i)}= ${e.src}\n  return p[0]\n}`)
+    lines.push(`export func add${i}(${params}) -> i64 {\n  let p = (${CELL_AT}:u32) as [*]mut ${t}\n  p[0] = a\n  p[0] ${stepOf(i, e, t)}= ${e.src}\n  return p[0]\n}`)
     if (!signed(t)) lines.push(`export func index${i}(${params}) -> u8 {\n  let p = (${INDEX_AT}:u32) as [*]u8\n  return p[${e.src}]\n}`)
   })
   return lines.join('\n')
@@ -143,12 +152,13 @@ function moduleOf(t: Ty, exprs: Expr[]): string {
 
 const pattern = (i: number) => (i * 7 + 3) & 255
 
-// The compound assignment each expression is given to, in turn
+// The compound assignment each expression is given to, in turn (not a
+// shift for a constant that is no count of one)
 const STEPS = ['+', '-', '*', '&', '|', '^', '<<', '>>'] as const
-const stepOf = (i: number) => STEPS[i % STEPS.length]
-function stepped(i: number, x: bigint, v: bigint, t: Ty): bigint {
+const stepOf = (i: number, e: Expr, t: Ty) => (isCount(t, e) ? STEPS[i % STEPS.length] : STEPS[i % 6])
+function stepped(op: (typeof STEPS)[number], x: bigint, v: bigint, t: Ty): bigint {
   const count = BigInt.asUintN(32, v) % 32n
-  switch (stepOf(i)) {
+  switch (op) {
     case '+': return norm(x + v, t)
     case '-': return norm(x - v, t)
     case '*': return norm(x * v, t)
@@ -195,9 +205,9 @@ for (const t of NARROW) {
           }
           check('arg', call(`arg${i}`, env), v)
           check('local', call(`local${i}`, env), v)
-          check('step', call(`step${i}`, env), stepped(i, env[0], v, t))
+          check('step', call(`step${i}`, env), stepped(stepOf(i, e, t), env[0], v, t))
           check('store', call(`store${i}`, env), v)
-          check('add', call(`add${i}`, env), stepped(i, env[0], v, t))
+          check('add', call(`add${i}`, env), stepped(stepOf(i, e, t), env[0], v, t))
           if (!signed(t)) check('index', call(`index${i}`, env), pattern(Number(v)))
         }
       })
