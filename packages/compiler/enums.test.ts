@@ -903,10 +903,9 @@ export memory 1
     ))
   })
 
-  test('a range fill of enums is a loop of stores, never one memory.fill', () => {
+  test('a range fill of enums is a loop of stores, or one memory.fill for a variant of zeros', () => {
     const clear = watOf(SOURCE, '(func $clear')
-    expect(clear).not.toContain('memory.fill')
-    expect(clear).toContain('(i32.store8 (local.get $__bulk_p_')
+    expect(clear).toContain('(memory.fill (local.get $xs) (i32.const 0) (i32.const 20))')
     const greys = watOf(SOURCE, '(func $greys')
     expect(greys).toMatch(/\(local\.get \$k\)\n\(local\.set \$__tmp_0\)\n\(block/)
     expect(greys).toMatch(/\(i32\.store8 \(local\.get \$__bulk_p_\d+\) \(i32\.const 5\)\)\n\(i32\.store8 offset=1 \(local\.get \$__bulk_p_\d+\) \(local\.get \$__tmp_0\)\)/)
@@ -925,10 +924,11 @@ export memory 1
     memory.set([9, 7, 7, 7, 7], 200)
     call('copy', 200, 259, 1, 2, 3)
     expect([...memory.slice(200, 205)]).toEqual([3, 7, 7, 7, 7])
-    // A fill over 0xff bytes leaves their padding.
+    // A fill of zeros writes the padding, and any other leaves it.
     memory.fill(0xff, 300, 320)
     call('clear', 300)
-    expect([...memory.slice(300, 310)]).toEqual([0, 0xff, 0xff, 0xff, 0xff, 0, 0xff, 0xff, 0xff, 0xff])
+    expect([...memory.slice(300, 310)]).toEqual(Array(10).fill(0))
+    memory.fill(0xff, 300, 320)
     call('greys', 300, 7)
     expect([...memory.slice(300, 305)]).toEqual([5, 7, 0xff, 0xff, 0xff])
     call('fill', 300, 3, 1, 2, 3)

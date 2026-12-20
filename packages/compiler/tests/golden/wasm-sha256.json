@@ -7,7 +7,7 @@
   "examples/browser/lantern.ents": "da9165836ec43133f894b8c449daedb59031549a9ab50e58517ac81647d5b895",
   "examples/browser/starter.ents": "08b5608f059a439477306b6bbc3292968acca34c6760e616af2cad234e6be2c1",
   "examples/containers/fixed.ents": "d0a9d66365348337a9d30927ae2b1fa96ad14c84a02ee1f58f65735e956f9f5b",
-  "examples/containers/main.ents": "a5a4bc35e906f7a4c810902dbbf41303d4ad49e57830589705a70fd6e0025823",
+  "examples/containers/main.ents": "989442bae7740879952c0aa85875ef0c97eaa87d75c1d0a9f5204f6cb3515fab",
   "examples/crypto/base64url/base64url.ents": "914a643910dea7416ad42c687f2fb8d3fc013ce42aa1f6f88ef718995daba88d",
   "examples/crypto/blake2b.ents": "fc787aa042309fd4e02aff62f4aba595b08b61ef42be8e122f91f076dd828335",
   "examples/crypto/ed25519/ed25519.ents": "9311c30988dda6e90f794ada2be021fd8b27d255b2e7ae57ed218996b427e23c",

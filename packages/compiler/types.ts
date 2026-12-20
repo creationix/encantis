@@ -1778,12 +1778,12 @@ export function structLayout(t: TupleRT): StructLayout | null {
 }
 
 // Whether a value of type `from` in memory is, byte for byte, the same value
-// of type `to`, and every byte is part of it: what can be copied as bytes.
-// The same parts at the same offsets, whatever their ranges and the mut of
-// their pointers; not where fields are in another order, a number is widened,
-// or there is padding, which a store never writes (an extern struct's, or an
-// enum's whose payloads differ in size).
-export function wholeBytes(from: ResolvedType, to: ResolvedType): boolean {
+// of type `to`: what is copied as bytes. The same parts at the same offsets,
+// whatever their ranges and the mut of their pointers; not where fields are
+// in another order or a number is widened. Padding (an extern struct's, an
+// enum's whose payloads differ in size) is no part of a value, and is moved
+// along with it.
+export function sameInMemory(from: ResolvedType, to: ResolvedType): boolean {
   const a = unwrap(from)
   const b = unwrap(to)
   if (a.kind !== b.kind) return false
@@ -1796,19 +1796,16 @@ export function wholeBytes(from: ResolvedType, to: ResolvedType): boolean {
     case 'array': {
       const sizes = (b as ArrayRT).sizes
       return isValueArray(a) && isValueArray(b as ArrayRT) && a.sizes?.length === sizes?.length &&
-        !!a.sizes?.every((n, i) => n === sizes?.[i]) && wholeBytes(a.element, (b as ArrayRT).element)
+        !!a.sizes?.every((n, i) => n === sizes?.[i]) && sameInMemory(a.element, (b as ArrayRT).element)
     }
     case 'tuple': {
       const { fields } = b as TupleRT
       const [x, y] = [structLayout(a), structLayout(b as TupleRT)]
-      const packed = a.fields.reduce((n, f) => n + (byteSize(f.type) ?? 0), 0)
-      return !!x && !!y && packed === x.size && packed === y.size && a.fields.length === fields.length && a.fields.every((f, i) =>
-        (f.name === fields[i].name || f.name === null || fields[i].name === null) && x.offsets[i] === y.offsets[i] && wholeBytes(f.type, fields[i].type))
+      return !!x && !!y && x.size === y.size && a.fields.length === fields.length && a.fields.every((f, i) =>
+        (f.name === fields[i].name || f.name === null || fields[i].name === null) && x.offsets[i] === y.offsets[i] && sameInMemory(f.type, fields[i].type))
     }
-    case 'enum': {
-      const payload = (v: EnumVariantRT) => (v.fields ?? []).reduce((n, f) => n + (byteSize(f.type) ?? 0), 0)
-      return typeEquals(a, b) && a.variants.every((v) => payload(v) === payload(a.variants[0]) && (v.fields ?? []).every((f) => wholeBytes(f.type, f.type)))
-    }
+    case 'enum':
+      return typeEquals(a, b) && byteSize(a) !== null
     default:
       return false
   }

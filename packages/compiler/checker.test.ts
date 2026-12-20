@@ -3442,8 +3442,9 @@ describe('the size of a function', () => {
     expect(errs('type S = (b: u8, a: [60000]u8)\ntype T = (a: [60000]u8, b: u8)\nfunc f(p: *mut S, q: *T) { p.* = (q.b, q.a) }').length).toBe(1)
     // A whole value 2^30 bytes long: compiling it ran out of memory
     expect(errs('func f(p: *[1073741824]u8) { p.* }')).toEqual([over('[1073741824]u8 is 1073741824')])
-    // A fill writes its value out once for each element
-    expect(errs('func f(p: *mut [1073741824]u8) { p.* = [0:u8; 1073741824] }')).toEqual([over('u8, written out 1073741824 times, is 1073741824')])
+    // A fill writes its value out once for each element, but for one that is one memory.fill
+    expect(errs('func f(p: *mut [1073741824]u8) { p.* = [0:u8; 1073741824] }')).toEqual([])
+    expect(errs('func f(p: *mut [1000000]u32) { p.* = [1:u32; 1000000] }')).toEqual([over('u32, written out 1000000 times, is 1000000')])
     expect(errs('func f(p: *mut [49998]u8) { p.* = [0; 49998] }')).toEqual([])
     expect(errs('func k(x: u32) -> u8 => x as u8\nfunc f(p: *mut [25000]u8, a: u32) { p.* = [k(a); 25000] }')).toEqual([over('u32, written out 25000 times, is 25000')])
     // The values of a function add up, the variables with them
@@ -3530,7 +3531,7 @@ describe('the size of a function', () => {
   })
 
   test('a test is a function, and so is an instance', () => {
-    expect(errs('test "big" {\n  let p = 0 as *mut [60000]u8\n  p.* = [0; 60000]\n}')).toEqual([over('u8, written out 60000 times, is 60000', 'test "big"')])
+    expect(errs('test "big" {\n  let p = 0 as *mut [60000]u8\n  p[..] = [0; 60000]\n}')).toEqual([over('u8, written out 60000 times, is 60000', 'test "big"')])
     const copy = 'func copy(comptime T: type, p: *mut T, q: *T) { let v = q.*  p.* = v }\n'
     expect(errs(`${copy}func f(p: *mut [600]u8, q: *[600]u8) { copy(p, q) }`)).toEqual([])
     expect(errs(`${copy}func f(p: *mut [60000]u8, q: *[60000]u8) { copy(p, q) }`)).toEqual([`${over('v: [60000]u8 is 60000', "function 'copy'")}, in copy(T = [60000]u8)`])

@@ -2670,11 +2670,11 @@ describe('structs in memory', () => {
     expect(wat).toContain(`(i32.store ${lists} (local.get $s_ptr))\n    (i32.store offset=4 ${lists} (local.get $s_len))`)
     expect(wat).toContain(`(local.set $t_ptr (i32.load ${lists}))\n    (local.set $t_len (i32.load offset=4 ${lists}))`)
     expect(wat).toContain(`(i32.add (i32.load offset=4 ${lists}) (local.get $t_len))`)
-    // A wide integer is one scalar: limb by limb, in order, also for a copy.
+    // A wide integer is stored limb by limb, in order.
     expect(wat).toContain(`(i64.store offset=0 ${ws} (local.get $w_0))\n    (i64.store offset=8 ${ws} (local.get $w_1))`)
-    // (a wide integer is read whole before it is written)
-    expect(wat).toContain(`${after} (i64.load offset=0 ${ws})\n    ${after} (i64.load offset=8 ${ws})\n    (i64.store offset=8)\n    (i64.store offset=0)`)
-    expect(wat).not.toContain('$__tmp')
+    // A copy of one is its bytes, all read before any is written
+    const [p, q] = ['(local.get $__tmp_1)', '(local.get $__tmp_0)']
+    expect(wat).toContain(`(local.tee $__tmp_1 ${after}) (i64.load (local.tee $__tmp_0 ${ws}))\n    ${p} (i64.load offset=8 ${q})\n    (i64.store offset=8)\n    (i64.store)`)
   })
 
   test('a slice copied from memory to memory is one load and store', () => {

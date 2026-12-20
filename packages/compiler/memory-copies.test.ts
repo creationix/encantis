@@ -1,5 +1,5 @@
-// A value copied from one place in memory to another is moved as its bytes
-// where it is all its bytes (reference 11.4, #690).
+// A value copied from one place in memory to another is moved as its bytes,
+// padding and all (reference 11.4, #690).
 
 import { describe, expect, test } from 'bun:test'
 import { typecheck } from './checker'
@@ -13,6 +13,8 @@ type Tail = extern (a: u64, b: u8)
 enum Dir { North, East, South, West }
 enum Same { A(x: u32, y: u32, z: u32), B(f: f32, g: f32, h: f32) }
 type Other = (z: f32, y: f32, x: f32)
+enum Color { Red, Grey(b: u8), Rgb(r: u8, g: u8, b: u8) }
+enum Json { Null, Boolean(bool), Number(f64), Text([]u8) }
 `
 
 async function run(source: string, imports: WebAssembly.Imports = {}) {
@@ -25,29 +27,30 @@ async function run(source: string, imports: WebAssembly.Imports = {}) {
 const body = (wat: string, name: string) => new RegExp(`\\(func \\$${name} [\\s\\S]*?\\n  \\)`).exec(wat)?.[0] ?? ''
 
 describe('a copy from memory to memory', () => {
-  // Each type's size, and the bytes of its value as [offset, size] where it
-  // has padding
-  const cases: [type: string, size: number, parts?: [number, number][]][] = [
+  const cases: [type: string, size: number][] = [
     ...[1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 64, 200].map((n): [string, number] => [`[${n}]u8`, n]),
     ['V3', 12], ['Name', 22], ['(a: u8, b: u32, c: bool)', 6], ['[]u8', 8], ['(a: []u8, b: u8)', 9], ['[3][5]i16', 30],
     ['[4]V3', 48], ['[5]Dir', 5], ['(d: Dir, e: u64)', 9], ['[2]?*u32', 8], ['[3](u8, f64)', 27],
     ['u128', 16], ['u256', 32], ['u512', 64], ['[2]u128', 32], ['(a: u8, b: u256)', 33],
-    ['C', 12, [[0, 1], [4, 4], [8, 2]]], ['[2]Tail', 32, [[0, 9], [16, 9]]],
+    // With padding
+    ['C', 12], ['Tail', 16], ['[2]Tail', 32], ['[5]C', 60], ['(a: u8, c: C, t: Tail)', 29], ['Color', 4], ['[3]Color', 12], ['(a: u8, c: Color)', 5], ['Json', 9],
   ]
-  for (const [type, size, parts = [[0, size]] as [number, number][]] of cases) {
-    test(`${type} is its value as it was, wherever the two lie`, async () => {
+  for (const [type, size] of cases) {
+    test(`${type} is the bytes there were, wherever the two lie`, async () => {
       const { exports, bytes } = await run(`${TYPES}type Box = (before: u32, v: ${type}, after: u8)
 export memory 1
 export func whole(p: *mut ${type}, q: *${type}) { p.* = q.* }
 export func field(p: *mut Box, q: *Box) { p.v = q.v }
 export func item(p: [*]mut ${type}, i: u32, j: u32) { p[i] = p[j] }
 export func range(p: *mut [2]${type}, q: *(u8, [2]${type})) { p[..] = q.1 }
+export func ranges(p: *mut [2]${type}, q: *[2]${type}) { p[..] = q[..] }
+export func array(p: *mut [2]${type}, q: *[2]${type}) { p[..] = q.* }
 `)
       const check = (call: () => void, moves: [target: number, source: number][]) => {
         for (let i = 0; i < 4096; i++) bytes[i] = (i * 89 + (i >> 8) * 7 + 13) & 255
         const was = bytes.slice(0, 4096)
         const want = was.slice()
-        for (const [t, s] of moves) for (const [at, n] of parts) want.set(was.subarray(s + at, s + at + n), t + at)
+        for (const [t, s] of moves) want.set(was.subarray(s, s + size), t)
         call()
         expect(Buffer.compare(bytes.slice(0, 4096), want)).toBe(0)
       }
@@ -56,6 +59,11 @@ export func range(p: *mut [2]${type}, q: *(u8, [2]${type})) { p[..] = q.1 }
         check(() => exports.whole(1024, 1024 + by), [[1024, 1024 + by]])
         check(() => exports.field(1024 + by, 1024), [[1028 + by, 1028]])
         check(() => exports.field(1024, 1024 + by), [[1028, 1028 + by]])
+        // Each way to write it does the same
+        for (const name of ['ranges', 'array']) {
+          check(() => exports[name](1024 + by, 1024), [[1024 + by, 1024], [1024 + by + size, 1024 + size]])
+          check(() => exports[name](1024, 1024 + by), [[1024, 1024 + by], [1024 + size, 1024 + size + by]])
+        }
       }
       check(() => exports.item(512, 2, 1), [[512 + 2 * size, 512 + size]])
       check(() => exports.range(512, 601), [[512, 602], [512 + size, 602 + size]])
@@ -65,28 +73,11 @@ export func range(p: *mut [2]${type}, q: *(u8, [2]${type})) { p[..] = q.1 }
         bytes.fill(0, 65536 - 400)
         for (let i = 0; i < size; i++) bytes[q + i] = 1
         exports.whole(p, q)
-        for (const [at, n] of parts) expect(bytes.subarray(p + at, p + at + n).every((b) => b === 1)).toBe(true)
+        expect(bytes.subarray(p, p + size).every((b) => b === 1)).toBe(true)
         expect(() => exports.whole(p === 64 ? 64 : p + size, q === 64 ? 64 : q + size)).toThrow()
       }
     })
   }
-
-  test('an enum moves as its bytes only where it has no padding', async () => {
-    const source = `${TYPES}enum Color { Red, Grey(b: u8), Rgb(r: u8, g: u8, b: u8) }
-export memory 1
-export func color(p: *mut Color, q: *Color) { p.* = q.* }
-export func same(p: *mut Same, q: *Same) { p.* = q.* }
-`
-    const { exports, bytes } = await run(source)
-    bytes.fill(0xee, 0, 64)
-    bytes.set([1, 7, 8, 9], 16)
-    exports.color(8, 16)
-    expect([...bytes.subarray(8, 12)]).toEqual([1, 7, 0xee, 0xee])
-    expect(body(watOfSource(source), 'color')).not.toContain('memory.copy')
-    bytes.set([1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 16)
-    exports.same(1, 16)
-    expect([...bytes.subarray(1, 14)]).toEqual([1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
-  })
 
   test('the target is evaluated before the source, each once', async () => {
     const log: string[] = []
@@ -157,12 +148,12 @@ export func go(p: *mut Box) { p.v = ${value} }
       expect(Buffer.compare(bytes.slice(0, 4096), want)).toBe(0)
     })
   }
-  // Values that are not one byte over and over, or have padding
+  // Values that are not one byte over and over
   test('any other literal is stored as its parts', async () => {
     const { exports, bytes } = await run(`${TYPES}export memory 1
 export func a(p: *mut [20]u32) { p.* = [1; 20] }
 export func b(p: *mut V3) { p.* = (-0.0, 0.0, 0.0) }
-export func c(p: *mut C) { p.* = (0, 0, 0) }
+export func c(p: *mut C) { p.* = (1, 0, 0) }
 `)
     exports.a(8)
     expect([...bytes.subarray(8, 16)]).toEqual([1, 0, 0, 0, 1, 0, 0, 0])
@@ -170,7 +161,7 @@ export func c(p: *mut C) { p.* = (0, 0, 0) }
     expect([...bytes.subarray(200, 206)]).toEqual([0, 0, 0, 0x80, 0, 0])
     bytes.fill(0xee, 300, 312)
     exports.c(300)
-    expect([...bytes.subarray(300, 312)]).toEqual([0, 0xee, 0xee, 0xee, 0, 0, 0, 0, 0, 0, 0xee, 0xee])
+    expect([...bytes.subarray(300, 312)]).toEqual([1, 0xee, 0xee, 0xee, 0, 0, 0, 0, 0, 0, 0xee, 0xee])
   })
 })
 
@@ -188,7 +179,11 @@ describe('the instructions of a copy', () => {
     expect(copy('[6]u8')).toBe('memory.copy')
     expect(copy('[8]u8')).toBe('i64.load i64.store')
     expect(copy('[3]u128')).toBe('memory.copy')
-    expect(copy('C')).toBe('i32.load i32.load16_u i32.load8_u i32.store i32.store16 i32.store8')
+    // Padding is moved with what it is in
+    expect(copy('C')).toBe('i32.load i32.store i64.load i64.store')
+    expect(copy('Tail')).toBe('i64.load i64.load i64.store i64.store')
+    expect(copy('Color')).toBe('i32.load i32.store')
+    expect(copy('[1000]C')).toBe('memory.copy')
   })
 
   test('a zero of six parts is a memory.fill, and of fewer wide stores', () => {
@@ -196,10 +191,21 @@ describe('the instructions of a copy', () => {
     expect(zero('V3', '(0.0, 0.0, 0.0)')).toBe('i32.store i64.store')
     expect(zero('[6]u32', '[0; 6]')).toBe('memory.fill')
     expect(zero('[8]u8', '[0; 8]')).toBe('i64.store')
+    expect(zero('C', '(0, 0, 0)')).toBe('i32.store i64.store')
+    expect(zero('[9]C', '[(0, 0, 0); 9]')).toBe('memory.fill')
     expect(zero('V3', '(0.0, 1.0, 0.0)')).toBe('f32.store f32.store f32.store')
   })
 
-  test('any place that is all of its bytes is copied so', () => {
+  test('a fill of zeros is a memory.fill, also of elements with padding', () => {
+    const fill = (type: string, value: string) => ops(`${TYPES}func f(p: *mut [9]${type}) { p[..] = ${value} }`)
+    expect(fill('C', '(0, 0, 0)')).toBe('memory.fill')
+    expect(fill('Color', 'Red')).toBe('memory.fill')
+    expect(fill('(c: Color, n: u32)', '(Red, 0)')).toBe('memory.fill')
+    expect(fill('C', '(1, 0, 0)')).toBe('i32.store i32.store16 i32.store8')
+    expect(fill('Color', 'Grey(0)')).toBe('i32.store8 i32.store8')
+  })
+
+  test('any place is copied so', () => {
     const b = `${TYPES}type Box = (id: u8, v: V3, rows: [4][7]u8, names: [2]Name)
 data here: *mut Box = mut (1, (0.0, 0.0, 0.0), [[0; 7]; 4], [(0, "a", (0.0, 0.0, 0.0)), (1, "b", (0.0, 0.0, 0.0))])
 `
@@ -243,7 +249,7 @@ export func shift(p: *mut [3]V3) { p.* = [p[1], p[2], p[0]] }
   })
 })
 
-// What a copy is has one answer (wholeBytes): what is converted on its way,
+// What a copy is has one answer (sameInMemory): what is converted on its way,
 // or lies in another way there, is never moved as bytes, however it is written
 describe('a value that changes on its way', () => {
   // Each two types with their sizes, the same registers and other bytes
@@ -280,6 +286,22 @@ export func field(p: *mut B, q: *S) { p.v = (q.v) : [${n}]${as} }
 // Codegen holds in registers what the checker counted, so a function that
 // passes the check is one an engine takes
 describe('a module that passes the check loads in an engine', () => {
+  // A literal that is one memory.fill takes no registers, and any other its own
+  test('a literal of one byte can be of any size', async () => {
+    for (const [type, value, fits] of [
+      ['[60000]u8', '[0; 60000]', true], ['[60000]u32', '[(0xffffffff); 60000]', true], ['[60000]f32', '[0.0; 60000]', true], ['[300][300]bool', '[[true; 300]; 300]', true], ['[60000]C', '[(0, 0, 0); 60000]', true],
+      ['Big', '(0, [0; 60000])', true], ['Big', 'Big(0, [0; 60000])', true], ['Big', '(items: [0; 60000], id: 0)', true], ['Big', '([0; 60000], 0)', false], ['Big', '(1, [0; 60000])', false],
+      ['[60000]u32', '[1; 60000]', false], ['[60000]f32', '[-0.0; 60000]', false], ['[60000]f32', '[1.0; 60000]', false],
+    ] as const) {
+      const source = `${TYPES}type Big = (id: u32, items: [60000]u8)\nexport memory 1\nexport func f(p: *mut ${type}) { p.* = ${value} }\n`
+      const parsed = parse(source)
+      expect([value, typecheck(parsed.module!).errors.length === 0]).toEqual([value, fits])
+      if (!fits) continue
+      const wasm = new Uint8Array(await wasmOfSource(source))
+      expect(wasm.length).toBeLessThan(200)
+      new WebAssembly.Module(wasm)
+    }
+  })
   const N = 50001
   const types = [
     `[${N}]u8`, `[${N}]u32`, `[${N}]C`, `[${N}]Tail`, `[2][${N}]u8`, `[${N}]Color`, `[${N}]Same`, `(a: [${N}]u8, b: u8)`, `[${N}](x: u8, y: u32)`, `[${N - 2}]u8`, '[300]C', '[6]u8',
@@ -301,8 +323,7 @@ describe('a module that passes the check loads in an engine', () => {
     test(type, async () => {
       let loaded = 0
       for (const [name, args, code] of bodies) {
-        const source = `${TYPES}enum Color { Red, Grey(b: u8), Rgb(r: u8, g: u8, b: u8) }
-type Held = (id: u8, v: ${type})
+        const source = `${TYPES}type Held = (id: u8, v: ${type})
 export memory 1
 export func f(${args(type)}) {
   ${code(type)}
