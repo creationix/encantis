@@ -267,6 +267,7 @@ describe('an index a comparison proves for some number', () => {
     'assert i + j < N && i + j < 3\nlet x = p[i + j]', 'assert i + j < N + 1 && i + j < N\nlet x = p[i + j]', 'assert i + j < N && i + j < N + 1\nlet x = p[i + j]', 'assert i + j < N + 1 && i + j < N + 2\nlet x = p[i + j]',
     'assert i < N + 2\nassert i < N\nlet x = p[i]', 'assert i + j < N\nassert i + j < N + 2\nlet x = p[i + j]', 'assert i + N < t.len && i + 1 < s.len\nlet x = s[i + N]', 'assert i < s.len && i + N < t.len\nlet x = t[i + 3]',
     'assert i < s.u32.len\nlet x = s.u32[i + N]', 'assert i < s.u32.len\nlet x = s.u32[i + N + 1]', 'let a = [s, t]\nassert i < a[0].u32.len\nlet x = a[N % 2].u32[i]',
+    ...['0', 'N % 2'].map((k) => `let a = [s, t]\nassert i < a[${k}].len\nassert i < a[${k === '0' ? 'N % 2' : '0'}].len\nlet x = a[1][i]`),
     // (one past it, in each place a comparison holds: #704)
     ...['i', 'i + 1', 'N'].flatMap((x) => [`if i < N { let x = p[${x}] }`, `while i < N {\nlet x = p[${x}]\ni += 1\n}`, `for i in N { let x = p[${x}] }`]),
     ...['i', 'i + 1', 'N'].map((x) => `return when i >= N\nlet x = p[${x}]`),

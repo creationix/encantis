@@ -99,6 +99,8 @@ describe('a comparison holds up to the first write that can have run since', () 
     ['compound', 'func f(s: []mut u32) { for k in s.len { s[k] += 1 } }', true],
     ['2d', 'func f(s: []mut *mut [3]u32) { for k in s.len { for j in 3 { s[k][j] = 1 } } }', true],
     ['2d slices', 'func f(s: [][]mut u32) { for k in s.len { for j in s[k].len { s[k][j] = 1 } } }', false],
+    ['a weaker one after it', 'func f(s: []u8, i: u32, j: u32) -> u8 { assert i + j < s.len  assert i + j <= s.len  return s[i + j] }', true],
+    ['a weaker number after it', 'func f(p: *[4]u8, i: u32, j: u32) -> u8 { return 0 when i + j >= 4  return 0 when i + j >= 9  return p[i + j] }', true],
     ['view', 'func f(s: []u8, b: u32) -> u32 { assert b < s.u32.len return s.u32[b] }', true],
     ['view, view()', 'func f(s: []u8, b: u32) -> u32 { assert b < view(u32, s).len return s.u32[b] }', true],
     ['view, for', 'func f(s: []mut u8) { for k in s.u32.len { s.u32[k] = 1 } }', true],
