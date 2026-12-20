@@ -700,9 +700,6 @@ export interface TypeCheckResult {
   // Range assignments whose count is no more than the length of a slice of
   // elements as wide, or of an array: memory holds its bytes
   countFits: Set<AST.SliceExpr>
-  // Range assignments after which the count is taken to be one whose bytes
-  // memory holds: each tests it, whatever instructions it becomes
-  countStated: Set<AST.SliceExpr>
   // The if let chains with no else that take every variant of an enum
   // apart: a tag none of them names traps
   exhaustive: { has(chain: AST.IfExpr): boolean }
@@ -989,7 +986,6 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     fills: ctx.fills,
     lengthChecked: ctx.lengthChecked,
     countFits: ctx.countFits,
-    countStated: ctx.countStated,
     exhaustive: ctx.exhaustive,
     traps: ctx.traps,
     exitingCondition: ctx.exitingCondition,
@@ -1402,8 +1398,6 @@ class CheckContext {
   lengthChecked = new Set<AST.SliceExpr>()
   // Range assignments whose bytes fit (see TypeCheckResult.countFits)
   countFits = new Set<AST.SliceExpr>()
-  // Range assignments that a count's fact is of (see TypeCheckResult.countStated)
-  countStated = new Set<AST.SliceExpr>()
   // The element an assignment writes to, while its target is inferred: an
   // index into it that isn't known to be in range is reported as a write.
   writingTo: AST.IndexExpr | null = null
@@ -5767,7 +5761,7 @@ class CheckContext {
           if (bounds && stmt.value) after(stmt.value, new Bounds(bounds))
         } else if (stmt.kind === 'AssignmentStmt' && stmt.target.kind === 'SliceExpr') {
           // A fill or a copy that ran has tested its bytes (countIsHeld)
-          after(stmt.target, this.boundsOfCount(stmt.target, stmt.value))
+          after(stmt.target, this.boundsOfCount(stmt.target))
         }
         given(stmt)
       }
@@ -14924,26 +14918,15 @@ class CheckContext {
 
   // What is known of the count of a fill or a copy once it has run: its bytes
   // are held, as that was known or tested (countIsHeld)
-  private boundsOfCount(target: AST.SliceExpr, value: AST.Expr): Bounds {
+  private boundsOfCount(target: AST.SliceExpr): Bounds {
     const out = new Bounds()
     const width = this.elementWidth(target)
-    if (width <= 1 || (this.fills.has(target) && !this.sameBytes(value))) return out
-    this.countStated.add(target)
+    if (width <= 1) return out
     const high = constantSum(mostElements(width))
     for (const low of this.sumsOf((asGiven) => this.lengthSum(target, asGiven))) {
       if (!isNumber(low)) out.order({ low, high, said: { filled: this.textOf(target) } })
     }
     return out
-  }
-  // Whether a fill with a value is one memory.fill: zeros, or ones. One of
-  // any other value is a loop, which counts elements and tests no bytes.
-  private sameBytes(value: AST.Expr): boolean {
-    const e = ungrouped(value)
-    const literal = this.calls.get(e as AST.CallExpr) ?? e
-    if (literal.kind === 'TupleExpr') return literal.elements.every((arg) => !!arg.value && this.sameBytes(arg.value))
-    if (literal.kind === 'LiteralExpr' && (literal.value.kind === 'none' || literal.value.kind === 'bool')) return literal.value.kind === 'none' || !literal.value.value
-    const known = this.evalComptimeExpr(e)
-    return (known?.kind === 'int' && [0n, -1n, 0xffffffffn, 0xffffffffffffffffn].includes(known.value)) || (known?.kind === 'float' && Object.is(known.value, 0))
   }
 
   // What the bounds of a side of a comparison are kept by: the key of a

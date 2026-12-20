@@ -549,12 +549,16 @@ describe('a fill is the loop it stands for (#615, #625)', () => {
     '[3]u16': ['[1, 2, 3]', '[x as u16, 7, x as u16]', 'p[1]'],
     '[]u8': ['"ab"', 'name', 'p[1]'],
   }
+  const WIDTHS: Record<string, number> = { u8: 1, u16: 2, u32: 4, i64: 8, f32: 4, f64: 8, u128: 16, '(a: u8, b: u32)': 5, '[3]u16': 6, '[]u8': 8 }
   // The range, the parameters it takes, and how many elements it has
   const RANGES: [range: string, count: string][] = [['p[..n]', 'n'], ['p[..k]', 'k'], ['p[..n & 3]', 'n & 3'], ['p[0..3]', '3'], ['p[..1]', '1'], ['p[..0]', '0'], ['all[..]', '4'], ['s[..]', 's.len'], ['s[..n]', 'n']]
   const forms = Object.entries(TYPES).flatMap(([type, values]) => values.flatMap((value) => RANGES.map(([range, count]) => {
     const [object] = range.split('[')
     const params = `p: [*]mut ${type}, n: u32, x: u32, k: u32#5${value === 'name' ? ', name: []u8' : ''}${object === 'all' ? `, all: *mut [4]${type}` : ''}${object === 's' ? `, s: []mut ${type}` : ''}`
-    const fits = range === 's[..n]' ? 'assert n <= s.len\n' : ''
+    // (what the fill tests too: that the range fits, or that the bytes of a
+    // count that nothing bounds do)
+    const width = WIDTHS[type]
+    const fits = range === 's[..n]' ? 'assert n <= s.len\n' : range === 'p[..n]' && width > 1 ? `if n > ${Math.floor(0xffffffff / width)} { unreachable }\n` : ''
     const at = object === 's' ? 's.ptr[i]' : `${object}[i]`
     return { what: `${range} = ${value} of ${type}`, args: { name: value === 'name', all: object === 'all', s: object === 's' },
       fill: `(${params}) { ${range} = ${value} }`, loop: `(${params}) {\n${fits}let v: ${type} = ${value}\nfor i in ${count} { ${at} = v }\n}` }
@@ -583,7 +587,7 @@ ${forms.flatMap(({ fill, loop }, i) => [`export func fill${i}${fill}`, `export f
     })
   })
 
-  test('it is no bigger than the loop', async () => {
+  test('it is no bigger than the loop, with the test of a count that nothing bounds', async () => {
     // (after each function is the one its export calls it through)
     const sizes = codeSizes(await wasmOfSource(source)).slice(-4 * forms.length).filter((_, i) => i % 2 === 0)
     // (a debug build of a range written with no elements stores nothing, and

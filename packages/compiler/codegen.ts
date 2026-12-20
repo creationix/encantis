@@ -114,8 +114,6 @@ export interface CodegenContext {
   lengthChecked: Set<AST.SliceExpr>
   // Range assignments whose bytes memory holds (see TypeCheckResult.countFits)
   countFits: Set<AST.SliceExpr>
-  // Range assignments that test their count (see TypeCheckResult.countStated)
-  countStated: Set<AST.SliceExpr>
   // The if let chains that take every variant apart (TypeCheckResult.exhaustive)
   exhaustive: TypeCheckResult['exhaustive']
   traps: TypeCheckResult['traps']
@@ -188,7 +186,6 @@ function createContext(checkResult: TypeCheckResult, literalRefs: Map<number, { 
     fills: checkResult.fills,
     lengthChecked: checkResult.lengthChecked,
     countFits: checkResult.countFits,
-    countStated: checkResult.countStated,
     exhaustive: checkResult.exhaustive,
     traps: checkResult.traps,
     exitingCondition: checkResult.exitingCondition,
@@ -3483,7 +3480,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   let wide = stride > 1 && !ctx.countFits.has(target)
   // (elements of 2^k bytes: below 2^(32 - k), so no bit from there up is set)
   const shift = 32 - Math.log2(stride)
-  const bytesFit = () => (Number.isInteger(shift) ? `(i32.eqz (i32.shr_u ${count} (i32.const ${shift})))` : `(i32.le_u ${count} (i32.const ${limit}))`)
+  const bytesFit = () => (Number.isInteger(shift) ? `(i32.eqz (i32.shr_u ${count} (i32.const ${shift})))` : `(i32.eqz (i32.gt_u ${count} (i32.const ${limit})))`)
   const tests = () => (wide ? [...checks, bytesFit()] : checks)
   const all = () => tests().reduce((a, c) => `(i32.and ${a} ${c})`)
   const trap = () => {
@@ -3563,9 +3560,6 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // an element of one value is stored at an index; else a pointer steps from
   // one element to the next, and what is left is counted down.
   const fill = (set: string, store: (at: string) => string) => {
-    // It counts elements, so no count of them wraps: one that memory doesn't
-    // hold stops at the end of memory, as in any loop.
-    wide &&= ctx.countStated.has(target)
     const passes = /^\(i32\.const (\d+)\)$/.exec(dst.count)?.[1]
     const next = `$__fill_next_${uid}`
     if (passes === '0') return tested(set)

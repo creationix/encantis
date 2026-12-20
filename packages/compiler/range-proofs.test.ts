@@ -583,26 +583,22 @@ describe('a count that is the length of a slice has its bytes in memory (#642)',
     // (the assert's own comparison is the one that is left)
     expect(tests('assert n <= 1073741823\nd[..n] = 0')).toBe(1)
     expect(tests('assert n <= 1073741824\nd[..n] = 0')).toBe(2)
-    expect(tests('d[..n] = 0\nd[..n] = 0')).toBe(1)
-    expect(tests('d[..n] = 0\nif at == 1 { d[at..at + n] = 0 }')).toBe(1)
-    expect(tests('d[at..at + n] = 0\nfor i in 3 { d[..n] = 0 }')).toBe(1)
-    expect(tests('d[..n] = 0\nn += 1\nd[..n] = 0')).toBe(2)
-    expect(tests('if at == 1 { d[..n] = 0 }\nd[..n] = 0')).toBe(2)
-    expect(tests('d[..n] = 0\nw[..n] = 0')).toBe(2)
-    expect(tests('w[..n] = 0\nd[..n] = 0')).toBe(1)
-    expect(tests('z[..n] = 0\nd[..n] = 0')).toBe(2)
-    // A fill with any other value is a loop, which counts no bytes: it has no
-    // test, and says nothing of the count to the next
-    expect(tests('d[..n] = 7')).toBe(0)
-    expect(tests('d[..n] = at')).toBe(0)
-    expect(tests('d[..n] = 7\nw[..n] = 7')).toBe(0)
+    expect(tests('d[..n] = 0\nd[..n] = 1')).toBe(1)
+    expect(tests('d[..n] = 0\nif at == 1 { d[at..at + n] = 1 }')).toBe(1)
+    expect(tests('d[at..at + n] = 0\nfor i in 3 { d[..n] = 1 }')).toBe(1)
+    expect(tests('d[..n] = 0\nn += 1\nd[..n] = 1')).toBe(2)
+    expect(tests('if at == 1 { d[..n] = 0 }\nd[..n] = 1')).toBe(2)
+    expect(tests('d[..n] = 0\nw[..n] = 1')).toBe(2)
+    expect(tests('w[..n] = 0\nd[..n] = 1')).toBe(1)
+    expect(tests('z[..n] = 0\nd[..n] = 1')).toBe(2)
+    // whatever the fill is: one memory.fill, or a loop
+    expect(tests('d[..n] = 7')).toBe(1)
+    expect(tests('d[..n] = at')).toBe(1)
+    expect(tests('d[..n] = 7\nd[..n] = at')).toBe(1)
     expect(tests('d[..n] = 7\nd[..n] = 0')).toBe(1)
     expect(tests('d[..n] = 0\nd[..n] = 7')).toBe(1)
-    expect(tests('d[..n] = 0xffffffff\nd[..n] = 0')).toBe(1)
-    // (of u64s that is a loop too, and one test is left for both: the fill
-    // after it relies on its count)
-    expect(tests('w[..n] = 0xffffffff\nw[..n] = 0')).toBe(1)
-    expect(tests('w[..n] = 0xffffffffffffffff\nw[..n] = 0')).toBe(1)
+    expect(tests('w[..n] = 7\nd[..n] = 7')).toBe(1)
+    expect(tests('d[..n] = 7\nw[..n] = 7')).toBe(2)
   })
 
   test('a def of typed arithmetic is its value in a bound', () => {
@@ -743,12 +739,11 @@ describe('every range and length proven in a random program holds when it runs',
       const [x, y] = [pick([word(), word(), '0']), random() < 0.5 ? word() : `${word()} ${pick(['+', '-'])} ${word()}`]
       const c = pick([`${y} - ${x} <= 6`, `${x} <= ${y} && ${y} <= 6`, `${y} <= 6`, `${y} <= 2000000000`, `${y} - ${x} < 1073741824`])
       const [from, to] = pick([[x, y], [x, y], [x, `${x} + ${y}`]])
-      // (zeros are one memory.fill, whose bytes are tested, and nines a loop)
-      const fill = () => (random() < 0.7 ? site(`qw[${from}..${to}] = 0`, (k) => `fill(${k}, ${from}, ${to})`) : site(`qw[${from}..${to}] = 9`, (k) => `nines(${k}, ${from}, ${to})`))
+      const fill = () => site(`qw[${from}..${to}] = 9`, (k) => `fill(${k}, ${from}, ${to})`)
       return pick([fill, () => `assert ${c}\n${fill()}`, () => `if ${c} {\n${fill()}\n}`, () => `${fill()}\n${random() < 0.4 ? `${write()}\n` : ''}${fill()}`])()
     }
     const copy = (): string => {
-      if (random() < 0.2) return wide()
+      if (random() < 0.12) return wide()
       const known = sums.length > 0 && random() < 0.6 ? pick(sums) : null
       const count = known ? known[2] : term()
       const spell = (start: string): [string, string] => [start, known && start === known[1] ? known[0] : pick([`${start} + ${count}`, `${count} + ${start}`, `(${start} + 1 + ${count}) - 1`, `${start} - n + ${count} + n`])]
@@ -915,10 +910,6 @@ func copy(k: u32, d: []mut u8, many: bool, x: u32, y: u32, s: []mut u8, from_man
 }
 func fill(k: u32, x: u32, y: u32) {
   if y - x > 1073741823 { failed(k, 3)  unreachable }
-  let to_ = qwords.ptr + x
-  to_[..y - x] = 0
-}
-func nines(k: u32, x: u32, y: u32) {
   let to_ = qwords.ptr + x
   for i in y - x { to_[i] = 9 }
 }

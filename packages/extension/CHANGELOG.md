@@ -2,9 +2,8 @@
 
 ## Unreleased
 
-- A range fill is never bigger than the loop written by hand: `p[..n] = v` on a `[*]mut i32` is 86 bytes where it was 99, and the loop is 90; a whole `*mut [16]i32` 98, from 105. The test of a count's bytes is smaller too, so `p[..n] = 0` is 75, from 79 (#615, #625).
+- A range fill is smaller: `p[..n] = v` on a `[*]mut i32` is 95 bytes, from 99, and a whole `*mut [16]i32` 98, from 105, as small as the loop written by hand. Only the test that a count's bytes fit in 32 bits, 9 bytes now, makes a fill of a plain `n` bigger than a loop without it (90). `p[..n] = 0` is 75, from 79, where the loop is 89 (#615, #625).
 - An assignment in one branch of an `if` no longer ends in the others what a comparison before the `if` said: after `assert b < 16`, `if c { b += 20 } else { return row[b] }` needs no check, whichever branch is written first (#717).
-- **Breaking:** a fill that is a loop, `p[..n] = 7` of elements wider than a byte, no longer tests that its bytes fit in 32 bits. With 2^30 `u32`s or more it trapped before anything was written, and now writes up to the end of memory and traps there, as the loop by hand does. A fill with zeros and a copy still trap first (#625).
 - `xs[n] ?? ys[i]` of rows, structs or slices in memory loads the one it gives, where it had the loads of both: `(p.rows[n] ?? p.rows[i])[1]` is one load, not 2,000 for rows of 1,000, and `p.rows[j] = p.rows[n] ?? p.rows[i]` is one `memory.copy` (#711).
 - What the host gives for an enum is checked once where several variants hold the same at the same registers. The checks doubled with each enum in an enum: eight of them around a `*u8`, two variants each, took 8,264 bytes and take 102, or 10,559 and 174 with `--check-host`. The same values trap as before (#713).
 - The editor names an imported type that refers to itself by this module's name for it: `let v = get(x)` shows `: *Local`, where it spelled the type out with the name it has in the other module (#472).
