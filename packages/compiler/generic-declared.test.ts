@@ -454,6 +454,8 @@ describe('what another number picks, or makes nothing of, refuses no right one (
     ['a: [n]u32#1, p: *[1]u8', 'let b = a\nreturn p[b[100]]', 101],
     ['a: [n - 8]u32#1, p: *[1]u8', 'let b: [n - 8]u32 = a\nreturn p[b[1]]', 10],
     ['t: (a: [2]u32#1, b: u32#n), p: *[1]u8', 'let s: (a: [n]u32, b: u32) = t\nreturn p[s.a[0]]', 2],
+    ['x: u8#(n * 32), p: *[128]u8', 'return p[x]', 4], ['x: u8#(n * 32), p: *[128]u8', 'return p[max(x, 3)]', 4], ['x: u16#(n * 8192), p: *[4]u8', 'return p[x >> 13]', 4],
+    ['x: u8#(n * 32), p: *[1]u8', 'let z: u8#128 = x\nreturn z', 4], ['a: *[2]u8#(n * 32), p: *[1]u8', 'let z: *[2]u8#100 = a\nreturn z[0]', 3],
     ['t: [n]u32, p: *[1]u8', 'let a = t\nif a[0] < 1 { let b: [n]u32#1 = a }\nreturn 0', 1],
     ['t: [n - 8]u32, p: *[1]u8', 'let a = t\nif a[0] < 1 && a[1] < 1 { let b: [n - 8]u32#1 = a }\nreturn 0', 10],
   ] as [string, string, number][]) {
@@ -463,6 +465,12 @@ describe('what another number picks, or makes nothing of, refuses no right one (
       expect(errorsOf(`func f(${params.replace(/\bn\b/g, String(n))}) -> u8 {\n${of(String(n))}`)).toEqual([])
     })
   }
+  test('a length that only 0 makes legal is 0, whatever the numbers looked at', () => {
+    expect(declared('func f(comptime n: u8, comptime m: u32#n, q: *[(-(m & n))]u8, c: u8) {\nlet x: []u8 = q[0..c]\n}')).toHaveLength(1)
+  })
+  test('a range that is all of its type for the numbers looked at proves nothing', () => {
+    expect(declared('func f(comptime n: u32, q: *[9]u8, i: u16#((n as u64) * 8192)) {\nlet x: []u8 = q[0..i]\n}')).toHaveLength(1)
+  })
   test('an element that may be none, for a variable of a range that n gives', () => {
     const f = 'func f(comptime n: u32#6, b: u32#n, i: u32#2, j: u32#1) -> u32 {\nlet t = [i, j, b]\nlet r: u32#n = 0\nr = t[8 / n] ?? j\nreturn r\n}\n'
     expect(declared(f)).toEqual([])
@@ -520,8 +528,10 @@ describe('random generics', () => {
     const T: Text = (by) => by?.T ?? 'T'
     const size = (): Text => (roll(4) === 0 ? (by) => `sizeof(${T(by)})` : number())
     const element = (): Text => pick<Text>([T, () => 'u8', () => 'u32', (by) => `*${T(by)}`, (by) => `(${T(by)}, u8)`])
-    const [len, bound, of, other] = [size(), number(), element(), number()]
     const wide = pick(['u8', 'u16', 'u32', 'u64'])
+    // (a range that is all of its type where n is 8, and not where it is less)
+    const eighth = wide === 'u64' || roll(4) > 0 ? 0 : { u8: 5, u16: 13, u32: 29 }[wide as 'u8']
+    const [len, bound, of, other] = [size(), eighth ? (by: By) => `((${name('n')(by)} as u64) * ${2 ** eighth})` : number(), element(), number()]
     // The struct, whose other fields leave its lengths less room
     const fields = pick<Text[]>([
       [(by) => `len: ${wide}#(${bound(by)})`, (by) => `items: [${len(by)}]${of(by)}`],
@@ -563,7 +573,7 @@ describe('random generics', () => {
       const kind = roll(depth === 0 ? 4 : 8)
       if (kind < 2) return picked()
       if (kind < 4) {
-        const is = pick(['a', '(c & 1)', '(a & 3)', 'i', '(b % 2)'])
+        const is = pick(['a', '(c & 1)', '(a & 3)', eighth ? `(i >> ${eighth})` : 'i', '(b % 2)'])
         return () => is
       }
       const x = small(depth - 1)
@@ -593,8 +603,18 @@ describe('random generics', () => {
       return (by) => (op.length === 3 ? `${op}(${x(by)}, ${y(by)})` : `(${x(by)} ${op} ${y(by)})`)
     }
     let fresh = 0
+    // An array held by value as long as a number says: its elements are in the
+    // ranges of what it is given, or of what a condition says
+    const array = (): Text => {
+      const [local, long, less, form] = [`x${fresh++}`, name(roll(4) ? 'n' : 'm'), pick(['', '', ' - 8', ' - 2', ' + 1', ' / 2']), roll(4)]
+      const [value, at, z] = [pick(held), pick(['0', '1', '2', '40']), number(0)]
+      const length: Text = (by) => `${long(by)}${less}`
+      if (form === 0) return (by) => `let ${local}: [${length(by)}]u32 = [a; ${length(by)}]\nif ${local}[0] < 1${at === '1' ? ` && ${local}[1] < 1` : ''} {\nlet y${local}: [${length(by)}]u32#1 = ${local}\n}`
+      const given: Text = form === 1 ? () => 'vs' : (by) => `[${value}; ${length(by)}]`
+      return (by) => `let ${local}: [${length(by)}]u32 = ${given(by)}\nlet y${local}: u8 = w[${local}[${form === 3 ? `${z(by)} % 3` : at}]]`
+    }
     const statement = (depth = 1): Text => {
-      const kind = roll(depth === 0 ? 12 : 17)
+      const kind = roll(depth === 0 ? 13 : 18)
       const [x, y, z] = [value(), value(), roll(3) === 0 ? beside() : number(1)]
       const local = `x${fresh++}`
       const to = pick(['u8', 'u16', 'u32', 'u64'])
@@ -609,7 +629,7 @@ describe('random generics', () => {
       if (kind === 6) return (by) => `let ${local}: *[${z(by)}]u8 = q`
       if (kind === 7) return (by) => `let ${local}: *[${z(by)}]${of(by)} = p`
       if (kind === 8) return (by) => `let ${local} = take(${x(by)} as u32, q[0..${y(by)}])`
-      if (kind === 9 || kind === 16) {
+      if (kind === 9 || kind === 17) {
         const at = small()
         return (by) => `let ${local}: u8 = w[${at(by)}]`
       }
@@ -622,14 +642,15 @@ describe('random generics', () => {
         const [put, range, first] = [small(), roll(2) ? nothing() : number(0), roll(2)]
         return (by) => (first ? `let ${local}: u32#(${range(by)}) = ${put(by)}` : `let ${local}: u32#(${range(by)}) = 0\n${local} = ${put(by)}`)
       }
+      if (kind === 12) return array()
       const inner = statement(depth - 1)
-      if (kind === 12 || kind === 13) {
+      if (kind === 13 || kind === 14) {
         const [side, than, op, also] = [small(1), roll(3) ? nothing() : number(0), pick(['<', '<', '<=', '==']), pick(['', '', ' && a < 3', ' && i < b'])]
         const form = roll(3)
         return (by) => (form === 0 ? `assert ${side(by)} ${op} ${than(by)}\n${inner(by)}` : `if ${side(by)} ${op} ${than(by)}${also} {\n${inner(by)}\n}`)
       }
-      if (kind === 14) return (by) => `if ${x(by)} < ${y(by)} {\n${inner(by)}\n}`
-      if (kind === 15) return (by) => `for k${local} in ${z(by)} {\nlet y${local}: u8 = q[k${local}]\n${inner(by)}\n}`
+      if (kind === 15) return (by) => `if ${x(by)} < ${y(by)} {\n${inner(by)}\n}`
+      if (kind === 16) return (by) => `for k${local} in ${z(by)} {\nlet y${local}: u8 = q[k${local}]\n${inner(by)}\n}`
       return (by) => `assert ${x(by)} <= ${y(by)}\n${inner(by)}`
     }
     const body = Array.from({ length: 1 + roll(3) }, () => statement())

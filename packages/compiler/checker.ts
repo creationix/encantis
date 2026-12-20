@@ -6369,8 +6369,7 @@ class CheckContext {
           }
           bound = 1n // granted to be legal, so it is one that is
         }
-        const result = primitive(type.name, bound)
-        if (amount) setAmount(result, amount)
+        const result = this.rangeType(type.name, bound, () => amount ?? fixedAmount(bound as bigint)) ?? primitive(type.name)
         // Keep the computed bound for checking, but show the declaration's
         // expression in diagnostics. A sample must never supply a number
         // in a suggested edit, even when the bound is a calculation.
@@ -6593,7 +6592,12 @@ class CheckContext {
     // The value of a refused def has its error at the def.
     if (this.refusedDefUse(ungrouped(expr))) return null
     this.collectDefsIn(expr)
-    return this.withBelow(expr, () => this.unlaid(() => this.knownNumber(expr, what)))
+    const given = this.withBelow(expr, () => this.unlaid(() => this.knownNumber(expr, what)))
+    if (given === null || !sampledLook || this.reach(expr) === 0) return given
+    // (a step may have none that fits its type for the numbers of the look: it
+    // is then one it has for others)
+    const amount = this.amountIn(expr)
+    return given < amount.least() ? amount.least() : given > amount.most() ? amount.most() : given
   }
 
   private knownNumber(expr: AST.Expr, what: 'array length' | 'range bound' | 'data address'): bigint | null {
@@ -9602,7 +9606,7 @@ class CheckContext {
       const common = unwrap(type)
       if (typeEquals(unwrap(stripMax(t)), common)) return own
       const keeps = own.kind === 'primitive' && own.max !== undefined && common.kind === 'primitive' && isUnsignedName(own.name) && isUnsignedName(common.name)
-      return keeps ? sameAmount(primitive(common.name, own.max), own) : common
+      return keeps ? this.rangeType(common.name, own.max as bigint, () => boundAmount(own)) ?? common : common
     }
     const ranged = (r: ResolvedType) => (r.kind === 'primitive' && r.max !== undefined ? r : null)
     // Each side can supply a bound. operatorRange knows which side
@@ -10802,7 +10806,8 @@ class CheckContext {
       // (with no write after the first of it is read, by a call in a bound)
       const at = expr.span.end - 1
       const [low, high] = [ends[0] ?? [constantSum(0n)], ends[1] ?? length]
-      const most = (of: typeof start) => (of.value === null && of.max !== null ? of.max - 1n : null)
+      // (a range that a number decides is asked by its amount, below)
+      const most = (of: typeof start) => (of.value === null && of.max !== null && !this.numbersReach(expr) ? of.max - 1n : null)
       return this.atMost(low, high, most(start), at) && (!expr.end || this.atMost(high, length, most(end), at))
     }
     if (objType.kind === 'slice') {
@@ -11063,14 +11068,13 @@ class CheckContext {
   // `bound` is one the numbers of the look give, and others may give less: what
   // it is for any number, its `amount`, decides, and the range made has it.
   private rangeType(name: PrimitiveRT['name'], bound: bigint, amount: () => Amount): PrimitiveRT | null {
-    const type = primitive(name)
-    const width = unsignedLimit(type)
+    const width = unsignedLimit(primitive(name))
     if (granted.level === 0) return width !== null && bound >= width ? null : primitive(name, bound)
     const of = width === null ? amount() : computedAmount('min', [amount(), fixedAmount(width)])
     if (width !== null && of.least() >= width) return null
-    type.max = bound < 1n || (width !== null && bound >= width) ? sampling.size + 1n : bound
+    const type = lookRange(name, bound, of)
     if (sampledLook) writtenAs.set(type, of.shown ? `${name}#${of.shown}` : of === anyAmount ? name : typeToString(type))
-    return setAmount(type, of)
+    return type
   }
   // What a constant is below: one more than it
   private pastAmount(constant: AST.Expr): Amount {
@@ -14614,16 +14618,11 @@ class CheckContext {
       const own = sampledLook ? boundAmount(base) : null
       const least = own && computedAmount('min', [own, bounds.amounts.get(key) ?? anyAmount])
       if (least ? least === own : current !== null && current <= bound) continue
-      const type = primitive(base.name, bound)
+      const type = least ? lookRange(base.name, current !== null && current < bound ? current : bound, least) : primitive(base.name, bound)
       const narrowed = held({ sym, type, from: at, first, ...inside })
       if (narrowed.cut <= at) continue
       if (steps.length > 0) this.partsNarrowed.add(sym)
-      if (least) {
-        // (every value of the type, for the number looked at: for another some)
-        type.max = current !== null && current < bound ? current : bound
-        if (least.shown) writtenAs.set(type, `${type.name}#${least.shown}`)
-        setAmount(type, least)
-      }
+      if (least?.shown) writtenAs.set(type, `${type.name}#${least.shown}`)
       types.set(key, narrowed)
     }
   }
@@ -18791,15 +18790,24 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
 // A part of a local variable held in registers (CheckContext.partOf)
 interface Part { sym: Symbol; root: AST.IdentExpr; key: string; picked: boolean }
 
+// A range as a look makes one: a range for some number, so a legal one here,
+// also where the numbers of the look give nothing or all of the type. `primitive`
+// makes the plain type of the latter, and what it is for another number is lost.
+function lookRange(name: PrimitiveRT['name'], bound: bigint, amount: Amount): PrimitiveRT {
+  const type = primitive(name)
+  const width = unsignedLimit(type)
+  type.max = bound < 1n || (width !== null && bound >= width) ? sampling.size + 1n : bound
+  return setAmount(type, amount)
+}
+
 // `type` with each number in it that has a range, or may have a narrower one,
 // of some range: which is another for another number (a look's only)
 function anyRanges(type: ResolvedType): ResolvedType {
   const t = unwrap(type)
   if (t.kind === 'primitive' && isUnsignedName(t.name)) {
-    const any = primitive(t.name, t.max)
-    any.max ??= unsignedLimit(t) ?? undefined
+    const any = lookRange(t.name, t.max ?? (unsignedLimit(t) as bigint), anyAmount)
     writtenAs.set(any, typeToString(type))
-    return setAmount(any, anyAmount)
+    return any
   }
   if (t.kind === 'tuple') return tuple(t.fields.map((f) => ({ ...f, type: anyRanges(f.type) })), t.extern)
   return t.kind === 'array' && isValueArray(t) ? { ...t, element: anyRanges(t.element) } : type
