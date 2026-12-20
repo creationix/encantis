@@ -28,24 +28,39 @@ test "constant ranges on a fixed array" {
   assert text[..].len == 12
   assert sum(nums[1..4]) == 9
 }
+// A range of bounds known only at run time is optional: ?? or if let says
+// what there is instead where it doesn't fit.
+func after(i: u32) -> []u8 => text[i..] ?? "none"
+func between(i: u32, j: u32) -> []u8 => text[i..j] ?? "none"
+func ends_with(s: []u8, i: u32, word: []u8) -> bool {
+  return if let end = s[i..] { eq(end, word) } else { false }
+}
 test "runtime ranges are optional" {
-  let i: u32 = 7
-  let world = text[i..] ?? ""
-  assert eq(world, "world")
-  let k: u32 = 13
-  let bad = text[k..] ?? "none"
-  assert eq(bad, "none")
-  let j: u32 = 3
-  assert eq(text[j..i] ?? "x", "lo, ")
-  assert eq(text[i..j] ?? "x", "x")
+  assert eq(after(7), "world")
+  assert eq(after(13), "none")
+  assert eq(between(3, 7), "lo, ")
+  assert eq(between(7, 3), "none")
 }
 test "ranges of slices" {
   let s: []u8 = text
   assert s[..].len == 12
-  let i: u32 = 7
-  let found = if let w = s[i..] { eq(w, "world") } else { false }
-  assert found
+  assert ends_with(s, 7, "world") && !ends_with(s, 13, "world")
   assert eq(s[0..20] ?? "too far", "too far")
+}
+
+// After a comparison of its bounds, or of the length with a constant, it is
+// a plain slice.
+func word(s: []u8, i: u32, j: u32) -> []u8 {
+  assert i <= j && j <= s.len
+  return s[i..j]
+}
+func initials(s: []u8) -> []u8 {
+  return s when s.len < 2
+  return s[..2]
+}
+test "compared bounds are proven" {
+  assert eq(word(text, 3, 7), "lo, ")
+  assert eq(initials(text), "he") && eq(initials("h"), "h")
 }
 test "writing through a mutable range" {
   let part = nums[0..2]            // a []mut u32 over the first two of nums
