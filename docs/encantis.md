@@ -8504,7 +8504,7 @@ func between(a: u32, b: u32, c: u32) -> bool => a < b < c
 
 #### Evaluation Order
 
-An expression is evaluated left to right, and each of its parts exactly once: the left operand of an operator before the right one, whatever the precedence of the operators around them, and the arguments of a call in the order written (the receiver of a method call first, [4.9](#49-method-call-syntax), and the named fields of a constructor in the order written too, [2.8](#struct-constructors)). Every operand is computed before its operator applies. Only these evaluate a part when it is needed and not otherwise: `&&` and `||` their right side, `??` its fallback, and `if` the branch it takes. An assignment computes the address of its target first, then the value, then stores it ([4.5](#45-assignment-and-compound-assignment)). The object of an index or a range is evaluated before the index and the bounds, also in `xs[i] ?? d`, `if let v = xs[i]` and `&xs[i]`. A nested function's captured variables are read after its arguments, and those it assigns are assigned back before the expression goes on ([Nested Functions](#nested-functions)).
+An expression is evaluated left to right, and each of its parts exactly once: the left operand of an operator before the right one, whatever the precedence of the operators around them, and the arguments of a call in the order written (the receiver of a method call first, [4.9](#49-method-call-syntax), and the named fields of a constructor in the order written too, [2.8](#struct-constructors)). Every operand is computed before its operator applies. Only these evaluate a part when it is needed and not otherwise: `&&` and `||` their right side, `??` its fallback, and `if` the branch it takes. An assignment computes the address of its target first, then the value, then stores it ([4.5](#45-assignment-and-compound-assignment)). The object of an index or a range is evaluated before the index and the bounds, also in `xs[i] ?? d`, `if let v = xs[i]` and `&xs[i]`, and both are evaluated where the index is out of range too: `(&next()[n]) != none` calls `next` whatever `n` is. A nested function's captured variables are read after its arguments, and those it assigns are assigned back before the expression goes on ([Nested Functions](#nested-functions)).
 
 <!-- spec:begin compile -->
 
@@ -9127,6 +9127,7 @@ func f(p: Point) {
   let ratio: f64 = 0.0
   (small, ratio) = pair()      // the f32 widens, the i32 fits no u8
   (ratio, _) = pair()
+  (small, small) = (1, 2)
   (z: ratio) = p
   (sum, ratio) = (1, 2.0)
 }
@@ -9135,6 +9136,7 @@ func f(p: Point) {
 ```errors
 cannot assign to 'small' (u8) from a field of type i32
 cannot assign to 'ratio' (f64) from a field of type i32
+'small' is assigned by two parts of the pattern
 field 'z' not found in Point
 cannot assign to 'sum': not defined
 ```
@@ -9186,7 +9188,7 @@ a pattern assigns variables only, not fields or elements: write 'let (a_owner, b
 
 <!-- spec:end -->
 
-A pattern by position has exactly one part for each field of the value, `_` for a field it leaves ([6.4](#64-let-destructuring)): `(a, _, c) = f()`. More parts or fewer are an error, as for a `let` (`tuple has 2 fields, but pattern has 3`, `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`).
+A pattern by position has exactly one part for each field of the value, `_` for a field it leaves ([6.4](#64-let-destructuring)): `(a, _, c) = f()`. More parts or fewer are an error, as for a `let` (`tuple has 2 fields, but pattern has 3`, `tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips`). A variable is assigned by one part only, nested parts and globals included, as one of two values would be lost: `(a, a) = (x, y)` is `'a' is assigned by two parts of the pattern`.
 
 #### Compound Assignment
 

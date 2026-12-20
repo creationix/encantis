@@ -5887,7 +5887,12 @@ class CheckContext {
   }
 
   checkPatternAssign(stmt: AST.PatternAssign): void {
-    for (const { name } of setPatternNames(stmt.pattern)) {
+    // Each variable is assigned one part: of two, one would be lost
+    const assigned = new Set<string>()
+    for (const { name, at } of setPatternNames(stmt.pattern)) {
+      const variable = this.variableNamed(name)
+      if (name !== '_' && assigned.has(variable)) this.error(at, `'${declaredName(name)}' is assigned by two parts of the pattern`)
+      assigned.add(variable)
       const sym = this.lookup(name)
       if (sym) this.initialRanges.get(sym)?.writes.push({ key: name, text: name, type: null })
     }

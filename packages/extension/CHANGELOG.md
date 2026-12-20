@@ -3,6 +3,8 @@
 ## Unreleased
 
 - A pattern assigns each variable its field as `=` would: with `total: i64`, `(total, _) = pair()` takes an `i32` field, where it was refused and `total = pair().0` was not (#444).
+- **Breaking:** a variable that two parts of a pattern assign is an error, `(a, a) = (x, y)`: it kept the first value, and lost the second (#444).
+- Fixed: the array of `&arr()[n]` is evaluated where the index is out of range too, as that of `arr()[n]` is. `if let p = &arr()[n]` didn't make the call then (#715).
 - `if let p = &xs[n]`, `(&xs[n]) ?? q` and `(&xs[n]) != none` test the index alone, where they tested the address made from it too: 7 bytes and a branch less, 12 to 14 for the comparison (#706).
 - `xs[n] ?? v` and `if let x = xs[n]` read the index and the slice where they use them, also a slice in memory: `p.s[k] ?? -1` is as small as `if k < p.s.len { p.s.ptr[k] } else { -1 }` written by hand, 98 bytes where it was 104 (#625).
 - A loop over a range is the loop over its bounds, so it's no bigger than one written by hand (#584). `for i, u in units[lo..hi] ?? []` is 189 bytes, where it was 241; a loop over `rest` in `if let rest = xs[from..]` 154, from 217; `for c in track[from..end]` of a many-pointer 126, from 136; and `for i, x in xs[1..] ?? xs` 165, from 210. `if let`, `??` and `== none` test only whether a range fits, and the address of an empty range is worked out only where something can see it. A slice that isn't in memory, stated at address 0 or past 4 GiB, has ranges like any other there, where one that started at address 0 was none.
