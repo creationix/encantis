@@ -65,7 +65,7 @@ import { namesIn, recoverParse, untrusted } from './recover';
 import { leftOutSymbols, outline } from './outline';
 import { BUILTIN_DOCS, BUILTINS, builtinText, CONVERSIONS, TYPE_DOCS } from './words';
 import { complete, signatureHelp } from './complete';
-import { type Call, callsOf, type Holder, holderNamedAt, holdersOf, missesMethodCall, type Target } from './calls';
+import { type Call, callsOf, type Holder, holderNamedAt, holdersOf, type Target } from './calls';
 import { bindingShown, inlayHints } from './hints';
 import { applyRename, planRename, type RenamePlan, refusedName } from './rename';
 import { payloadFieldNamed, rename, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
@@ -1698,11 +1698,10 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     calls: Call[];
   }
   // Those of an open document are kept with its analysis. Those of another
-  // file are kept while its text, and the text of each file its check read,
-  // are the same: the check itself is not kept. `declared` has the holders of
-  // each file, for one that is only called.
+  // file are kept while its text is the same, and its check is not.
+  // `declared` has the holders of each file, for one that is only called.
   const callsOfAnalysis = new WeakMap<Analysis, FileCalls>();
-  const callsOfFile = new Map<string, FileCalls & { sources?: ReadonlyMap<string, string> }>();
+  const callsOfFile = new Map<string, FileCalls>();
   const declared = new Map<string, Omit<FileCalls, 'calls'>>();
 
   // Each file's text as it is now, read once for a request
@@ -1761,25 +1760,16 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const text = await read(uri);
     if (text === null) return null;
     const known = callsOfFile.get(uri);
-    if (known && known.document.getText() === text) {
-      const same = await Promise.all([...(known.sources ?? [])].map(async ([path, source]) => (await read(uriFor(path, uri))) === source));
-      if (same.every(Boolean)) return known;
-    }
+    if (known?.document.getText() === text) return known;
     const parsed = parse(text);
     const recovered = parsed.module ? null : recoverParse(text, parse, parsed);
     const module = parsed.module ?? recovered?.module;
     if (!module) return null;
-    // An import writes the signature of what it imports, so a file says by
-    // itself what it calls, but for one that imports a generic type: what a
-    // value of it has, and so a method of that, is known in its program alone.
-    const source = recovered?.text ?? text;
-    const alone = typecheck(module, { source });
-    const document = TextDocument.create(uri, 'encantis', 0, text);
-    let found: FileCalls & { sources?: ReadonlyMap<string, string> } = callsIn(document, module, alone);
-    if (alone.partial && missesMethodCall(text, found.holders, found.calls)) {
-      const program = await programOf(uri, source);
-      if (program?.checkResult) found = { ...callsIn(document, program.module, program.checkResult), sources: program.sources };
-    }
+    // Checked on its own, not in its program: an import names what it imports,
+    // and a method call names its function also where the type of its receiver
+    // is another file's, and not known here
+    const check = typecheck(module, { source: recovered?.text ?? text });
+    const found = callsIn(TextDocument.create(uri, 'encantis', 0, text), module, check);
     callsOfFile.set(uri, found);
     return found;
   }

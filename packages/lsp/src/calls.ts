@@ -12,7 +12,6 @@ import type { TypeCheckResult } from '@encantis/compiler/checker';
 import { isSourceImport } from '@encantis/compiler/loader';
 import { type DocumentSymbol, SymbolKind } from 'vscode-languageserver/lib/common/api';
 import { outline } from './outline';
-import { pieceAt } from './scan';
 
 // What can call or be called: its declaration and its name, by offsets
 export interface Holder {
@@ -110,15 +109,6 @@ function targetsOf(module: Module, holders: Holder[], uriOf: (path: string) => s
   // A nested function is recorded where its name is
   for (const h of holders) if (h.kind === SymbolKind.Function && !targets.has(h.nameAt)) targets.set(h.nameAt, { at: h.nameAt });
   return targets;
-}
-
-// Whether a method call in the text names a function of the module and is not
-// among the calls found: one of a value whose type the check did not know
-export function missesMethodCall(text: string, holders: Holder[], calls: Call[]): boolean {
-  const names = new Set(holders.filter((h) => h.kind === SymbolKind.Function).map((h) => h.name));
-  const found = new Set(calls.map((call) => call.at));
-  for (const m of text.matchAll(/(?<=\.\s*)([a-z_]\w*)\s*\(/g)) if (names.has(m[1]) && !found.has(m.index) && !pieceAt(text, m.index)) return true;
-  return false;
 }
 
 // The calls in a module, in the order they are written
