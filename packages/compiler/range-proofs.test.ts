@@ -902,8 +902,9 @@ ${body}
       if (parsed.errors.length > 0) throw new Error(`seed ${seed}: ${parsed.errors[0].message}\n${plain.source}`)
       const compiled = await wasmOfFiles({ '/main.ents': plain.source, '/g.ents': GLOBALS })
       const { check } = compiled
-      // (constant bounds past an array's end, or of two lengths, are refused)
-      if (check.errors.length > 0 && check.errors.every((e) => /out of bounds|cannot copy \d+ elements/.test(e.message))) continue
+      // (constant bounds past an array's end, or of two lengths, are refused,
+      // and so is a sum of constants that does not fit its type)
+      if (check.errors.length > 0 && check.errors.every((e) => /out of bounds|cannot copy \d+ elements|does not fit u32: a constant does not wrap/.test(e.message))) continue
       if (check.errors.length > 0) throw new Error(`seed ${seed}: ${check.errors[0].message} at ${plain.source.slice(check.errors[0].offset, check.errors[0].offset + 60)}\n${plain.source}`)
       const ranges = new Map<number, AST.SliceExpr>()
       for (const e of check.exprTypes.keys()) if (e.kind === 'SliceExpr') ranges.set(e.span.start, e)
