@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A view of a slice whose length is a number has a length that is a number: with `let v = a[..]` on a `*mut [8]u8`, `v.u32` has 2 elements, so `v.u32[1]` is proven, as `a.u32[1]` was. **Breaking**, as for #693: what is proven is no optional, so `&v.u32[1]` is a `*mut u32` and `v.u32[..2]` a `[]mut u32`, where they were a `?*mut u32` and a `?[]mut u32` (#752).
 - References and rename of a struct's field find it in every file of the workspace that names it, from any of them: in the editor, `encantis references` and `encantis rename`. A struct that a file writes again for an import (`"mk" func mk() -> Q` with `type Q = (x: u32)`) is the exported one, and so are the result names an import writes. A field of another file's struct is no longer refused.
 - A call of a generic that another module declares wrongly is an error too, where it is called: `last is refused where it is declared (lib.ents:1:57): cannot assign u8 to bool`. Only the module that declares it had one, so an editor showed nothing wrong in the file with the call (#738).
 - `encantis test <file> --only "<name>"` runs one test, by its name as the report prints it (`rectangles > one row`), or the tests of a group (`rectangles`). A name that no test has is an error that lists the near ones (#749).

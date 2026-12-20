@@ -782,12 +782,23 @@ describe('every range and length proven in a random program holds when it runs',
     ])()
     const compare = (): string => `${atom()} ${pick(['<', '<=', '>', '>=', '==', '!='])} ${random() < 0.7 ? atom() : pick(CONSTANTS)}`
 
+    // A view of a range whose length is a number, which is a number too:
+    // rounded down at each step (#752), and the let it is of, if any
+    const knownView = (): [string, string] => {
+      const range = pick(['arr[..]', 'arr[..5]', 'arr[3..]', 'arr[1..7]', 'buf[..]', 'buf[1..]', 'buf[2..11]', 'buf[3..6]'])
+      const views = pick(['.u16.u8', '.u32.u8', '.u32.u16.u8', '.u16.u32.u8', '.u16.u16.u8'])
+      if (inside || random() < 0.4) return ['', `${range}${views}`]
+      const name = `v${names++}`
+      return [`let ${name} = ${range}\n`, `${name}${views}`]
+    }
+
     // A comparison that proves the range it guards, unless what is written
     // on the way there undoes it
     const guarded = (loop: boolean): string => {
       const array = random() < 0.35
       // (a view's length is its source's rounded down, and no other's)
-      const o = array ? 'arr' : pick(['s', 's', 's', 'p.ids', 'p.ids', 'cell.ids', 's.u16.u8', 'p.ids.u32.u8'])
+      const [viewed, known] = !array && random() < 0.2 ? knownView() : ['', null]
+      const o = array ? 'arr' : known ?? pick(['s', 's', 's', 'p.ids', 'p.ids', 'cell.ids', 's.u16.u8', 'p.ids.u32.u8'])
       // (the length by the name of a variable that was given it, where it is
       // compared, where it is an end, or both)
       const named = !array && random() < 0.4 ? fresh() : null
@@ -800,7 +811,7 @@ describe('every range and length proven in a random program holds when it runs',
       const [x, y] = [part(), part()]
       const form = array ? 0 : below(4)
       if (named) scope = [...scope, named]
-      const held = named ? `let ${named}: u32 = ${o}.len\n${random() < 0.25 ? `${write()}\n` : ''}` : ''
+      const held = viewed + (named ? `let ${named}: u32 = ${o}.len\n${random() < 0.25 ? `${write()}\n` : ''}` : '')
       // (a range of a bound near the one compared, which says nothing of it)
       const near = (v: string) => (random() < 0.06 ? v.replace(/ [+-] \S+$/, '') : random() < 0.06 && v !== 'w' ? `${v} + 1` : v)
       const le = (l: string, h: string) => pick([`${l} <= ${h}`, `${h} >= ${l}`, `${l} < ${h}`, `!(${l} > ${h})`, `${h} > ${l}`])
@@ -836,12 +847,13 @@ describe('every range and length proven in a random program holds when it runs',
       return [`let ${name}: u32 = 0`, `${name} += 1\nif ${name} > 24 { unreachable }`]
     }
     const indexed = (loop: boolean): string => {
-      const o = pick(['s', 's', 's', 's', 'arr', 'p.ids', 'cell.ids', 's.u16.u8', 'p.ids.u32.u8'])
+      const [viewed, known] = random() < 0.2 ? knownView() : ['', null]
+      const o = known ?? pick(['s', 's', 's', 's', 'arr', 'p.ids', 'cell.ids', 's.u16.u8', 'p.ids.u32.u8'])
       const named = o !== 'arr' && random() < 0.4 ? fresh() : null
       const len = o === 'arr' ? pick(['arr.len', '8']) : named && random() < 0.7 ? named : o.endsWith('.u8') && random() < 0.2 ? pick(['s.len', 's.u16.len', 's.u32.u8.len']) : `${o}.len`
       const [before, pass] = fuel()
       if (named) scope = [...scope, named]
-      const held = named ? `let ${named}: u32 = ${o}.len\n${random() < 0.2 ? `${write()}\n` : ''}` : ''
+      const held = viewed + (named ? `let ${named}: u32 = ${o}.len\n${random() < 0.2 ? `${write()}\n` : ''}` : '')
       const step = (odds: number) => (random() < odds ? `${write()}\n` : '')
       if (random() < 0.3) {
         const i = `i${names++}`
@@ -1040,14 +1052,18 @@ ${body}
       if (check.errors.length > 0) throw new Error(`seed ${seed}: ${check.errors[0].message} at ${plain.source.slice(check.errors[0].offset, check.errors[0].offset + 60)}\n${plain.source}`)
       const ranges = new Map<number, AST.SliceExpr>()
       const indexes = new Map<number, AST.IndexExpr>()
+      // (of those that start at one place, the outermost: arr[..5].u16[i..j]
+      // starts where arr[..5] does)
+      const outer = <T extends AST.Expr>(map: Map<number, T>, e: T) => { if ((map.get(e.span.start)?.span.end ?? -1) < e.span.end) map.set(e.span.start, e) }
       for (const e of check.exprTypes.keys()) {
-        if (e.kind === 'SliceExpr') ranges.set(e.span.start, e)
-        if (e.kind === 'IndexExpr') indexes.set(e.span.start, e)
+        if (e.kind === 'SliceExpr') outer(ranges, e)
+        if (e.kind === 'IndexExpr') outer(indexes, e)
       }
       // What was proven at each site: 1, that the range is in bounds, and 2,
       // that the lengths are equal
       const proven = sites.map((s, k) => {
-        const element = /^(\(|if let slot = &)[\w.]+\[(?!.*\.\.)/.exec(s.plain)
+        // (an element is read or written by at or set_at in the twin)
+        const element = /^(at|set_at)\(/.test(s.twin) ? /^(\(|if let slot = &)/.exec(s.plain) : null
         if (element) {
           // (one that the program was written without is none of its)
           if (plain.at[k] === undefined) return { fits: false, same: false, held: false }
