@@ -2254,8 +2254,8 @@ func c(i: u32#3, j: u32#3) -> i32 => grid[i][j]
 ```
 
 ```errors
-runtime index on *[2][3]i32 requires 'if let' or '??' (no optional type for [3]i32)
-runtime index on [][2]i32 requires 'if let' or '??' (no optional type for [2]i32)
+runtime index on *[2][3]i32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on [][2]i32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 index type u32#3 may exceed *[2][3]i32 bounds (max index 2 >= 2)
 ```
 
