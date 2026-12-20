@@ -6,11 +6,11 @@ import { isAbsolute, relative, resolve } from 'node:path'
 import type { Module } from '@encantis/compiler/ast'
 import type { TypeCheckResult } from '@encantis/compiler/checker'
 import { LineMap } from '@encantis/compiler/position'
-import { findReferences, rename, type RenameLocation, wordStart } from '@encantis/compiler/queries'
+import { fieldAt, fieldLocations, findReferences, rename, type RenameLocation, wordStart } from '@encantis/compiler/queries'
 import { filesAround, sharedOnDisk } from '@encantis/lsp/src/disk'
 import { fileOf, pathFor, uriOf } from '@encantis/lsp/src/paths'
 import { planRename } from '@encantis/lsp/src/rename'
-import { checkedAlone, referencesTo, sameNameIn, type SharedName, sharedNamed } from '@encantis/lsp/src/shared'
+import { checkedAlone, type FieldFound, fieldsTo, referencesTo, sameNameIn, type SharedName, sharedNamed } from '@encantis/lsp/src/shared'
 
 export interface Checked {
   module: Module
@@ -46,12 +46,29 @@ function sharedHere(file: string, source: string, { module, check }: Checked, of
   return sharedNamed(sharedOnDisk(module, check, source, resolve(file)), source[start - 1] === '"' ? start - 1 : start)
 }
 
+// A field's places in every file of the folder that names it (shared.ts,
+// fieldsTo), and in this file where its program does not load
+async function fieldAcross(file: string, source: string, { check }: Checked, declared: { file: string | null; offset: number }[], name: string, told: Told): Promise<FieldFound[]> {
+  const own = uriOf(resolve(file))
+  const at = declared.map((d) => ({ uri: d.file === null ? own : uriOf(d.file), offset: d.offset }))
+  const { found, unchecked } = await fieldsTo(filesAround(file, told), at, name)
+  for (const uri of unchecked) told(`${pathFor(uri) ?? uri} does not load with the files it imports`)
+  if (found.some((f) => fileOf(f.uri) === fileOf(own))) return found
+  const places = fieldLocations(check, declared, name.length)
+  return [{ uri: own, text: source, places, declared: declared.flatMap((d) => (d.file === null ? [d.offset] : [])) }, ...found]
+}
+
 // The uses of the name at an offset of a file, but for where it is declared
 export async function referencesAcross(file: string, source: string, checked: Checked, offset: number, told: Told): Promise<Place[] | null> {
   const shared = sharedHere(file, source, checked, offset)
   if (shared) {
     const found = await referencesTo(filesAround(file, told), shared, false)
     return found.flatMap(({ uri, text, places }) => places.map(({ at }) => at).map(placesIn(uri, text, file)))
+  }
+  const field = fieldAt(source, checked.module, checked.check, offset)
+  if (field) {
+    const found = await fieldAcross(file, source, checked, field.declared, field.name, told)
+    return found.flatMap(({ uri, text, places, declared }) => places.filter((l) => !declared.includes(l.offset)).map((l) => placesIn(uri, text, file)(l.offset)))
   }
   const found = findReferences(source, checked.module, checked.check, offset)
   return found && found.references.map((r) => r.offset).map(placesIn(uriOf(resolve(file)), source, file))
@@ -82,9 +99,18 @@ export async function renameAcross(
     return found
   }
   const own = uriOf(resolve(file))
-  const found = add(own, source, checked, offset)
+  const found = rename(source, checked.module, checked.check, offset)
   if (!found) return null
   if (found.refused) return { refused: found.refused }
+  // A field: in every file that names it
+  if (found.declared) {
+    for (const { uri, text, places } of await fieldAcross(file, source, checked, found.declared, found.oldName, told)) {
+      const place = placesIn(uri, text, file)
+      for (const { offset, length, field, both } of places) locations.push({ ...place(offset), length, ...(field ? { field } : {}), ...(both ? { both } : {}) })
+    }
+    return { oldName: found.oldName, locations, exports }
+  }
+  add(own, source, checked, offset)
   const shared = sharedHere(file, source, checked, offset)
   if (shared?.uri === own) {
     for (const { uri, text, at } of await sameNameIn(filesAround(file, told), shared)) {

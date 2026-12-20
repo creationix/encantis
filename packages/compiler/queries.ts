@@ -103,12 +103,50 @@ export function fieldReferences(module: AST.Module, checkResult: TypeCheckResult
   const payload = payloadFieldNamed(module, checkResult, start)
   const declared = payload ? [{ file: null, offset: payload.declared }] : checkResult.fieldNames.get(start) ?? []
   if (declared.length === 0) return null
-  const uses = new Set(payload?.uses)
-  for (const [at, fields] of checkResult.fieldNames) {
-    if (fields.some((f) => declared.some((d) => d.file === f.file && d.offset === f.offset))) uses.add(at)
+  return { declared, uses: fieldPlaces(checkResult, declared) }
+}
+
+// Every place a module names one of the fields declared at these places, in
+// this module (`file` null) or another, its declarations among them, in order
+export function fieldPlaces(check: FieldTables, declared: readonly { file: string | null; offset: number }[]): number[] {
+  return fieldLocations(check, declared, 0).map((l) => l.offset)
+}
+export type FieldTables = Pick<TypeCheckResult, 'fieldNames' | 'references'> & Partial<Pick<TypeCheckResult, 'sameFields'>>
+
+// The same, each as rename gives it: a result is a variable of its function
+// too, and where a name is that alone it is no field. A field the module
+// declares again, tied to another's by an import (sameFields), is the same.
+export function fieldLocations(check: FieldTables, given: readonly { file: string | null; offset: number }[], length: number): RenameLocation[] {
+  const declared = [...given]
+  for (const [offset, theirs] of check.sameFields ?? []) {
+    const tied = [{ file: null, offset }, ...theirs]
+    if (tied.some((t) => declared.some((d) => d.file === t.file && d.offset === t.offset))) declared.push(...tied)
   }
-  for (const { file, offset } of declared) if (file === null) for (const at of [offset, ...(checkResult.references.get(offset) ?? [])]) uses.add(at)
-  return { declared, uses: [...uses].sort((a, b) => a - b) }
+  const own = declared.flatMap(({ file, offset }) => (file === null ? [offset] : []))
+  const results = own.filter((at) => check.references.has(at))
+  const variable = new Set(results.flatMap((at) => [at, ...(check.references.get(at) ?? [])]))
+  const named = new Set(own.filter((at) => !variable.has(at)))
+  for (const [at, fields] of check.fieldNames) {
+    if (fields.some((f) => declared.some((d) => d.file === f.file && d.offset === f.offset))) named.add(at)
+  }
+  return [...new Set([...variable, ...named])].sort((a, b) => a - b).map((offset) => ({
+    offset,
+    length,
+    ...(!variable.has(offset) ? { field: true as const } : named.has(offset) && !results.includes(offset) ? { both: true as const } : {}),
+  }))
+}
+
+// Where the field the name at an offset declares or names is declared: a
+// struct's, an enum's payload's, or a named result where its function declares
+// or uses it. Null for any other name, a shorthand's (`x:`, the variable's) too.
+export function fieldAt(source: string, module: AST.Module, checkResult: TypeCheckResult, offset: number): { name: string; declared: { file: string | null; offset: number }[] } | null {
+  const name = identAtOffset(source, offset)
+  const start = wordStart(source, offset)
+  if (!name || leftOutNameAt(module, checkResult, start) || clashingVariantAt(module, checkResult, start) || labelAt(module, start)) return null
+  const defined = definitionOf(source, module, checkResult, offset, name)
+  if (defined !== undefined) return resultReferences(module, checkResult, defined) ? { name, declared: [{ file: null, offset: defined }] } : null
+  const field = fieldReferences(module, checkResult, start)
+  return field && { name, declared: field.declared }
 }
 
 // The same for a name defined at `defined`, where that declares a field: a
@@ -719,8 +757,10 @@ export interface RenameResult {
   locations: RenameLocation[]
   // Why the name cannot be renamed here, where it cannot
   refused?: string
-  // A field's declaration offset, which other modules may name it by too
-  field?: number  // The name is a label's (labels are a namespace of their own)
+  // Where a field is declared, in this module (`file` null) or another: other
+  // modules may name it too
+  declared?: { file: string | null; offset: number }[]
+  // The name is a label's (labels are a namespace of their own)
   label?: true
 }
 
@@ -769,7 +809,7 @@ export function rename(
     if (!local) locations.push({ offset, length: name.length, field: true })
     else if (offset !== defOffset) local.both = true
   }
-  return { oldName: name, locations, ...(uses.length ? { field: defOffset } : {}) }
+  return { oldName: name, locations, ...(uses.length ? { declared: [{ file: null, offset: defOffset }] } : {}) }
 }
 
 // The places that name the field this module declares where its name is
@@ -781,9 +821,9 @@ function fieldUses(checkResult: TypeCheckResult, declared: number): number[] {
     .sort((a, b) => a - b)
 }
 
-// Renaming the field named at `start`: where its struct declares it and
-// everywhere the module names it. Refused for a foreign field, or where
-// the name in a generic body refers to different fields in each instance.
+// Renaming the field named at `start`: where its struct declares it, in this
+// module or another, and everywhere this module names it. Refused where the
+// name in a generic body refers to different fields in each instance.
 function renameField(source: string, module: AST.Module, checkResult: TypeCheckResult, start: number, name: string): RenameResult | null {
   const fields = checkResult.fieldNames.get(start)
   if (!fields || fields.length === 0) return null
@@ -791,14 +831,8 @@ function renameField(source: string, module: AST.Module, checkResult: TypeCheckR
     return { oldName: name, locations: [], refused: `'${name}' here is a field of a different struct in each instance of the generic: rename it where each struct is declared` }
   }
   const [field] = fields
-  if (field.file !== null) {
-    // A part of a variant pattern names a field of an enum's payload
-    const ofEnum = [...checkResult.patternVariants.keys()].some((p) => p.kind === 'constructor' && p.elements.some((part) => part.kind !== 'positional' && part.span.start === start))
-    return { oldName: name, locations: [], refused: `'${name}' is a field of ${ofEnum ? 'an enum' : 'a struct'} that ${field.file.replace(/^.*[\\/]/, '')} declares: rename it there` }
-  }
-  if (checkResult.references.has(field.offset) && field.offset !== start) return rename(source, module, checkResult, field.offset)
-  const locations = fieldUses(checkResult, field.offset).map(at => ({ offset: at, length: name.length, field: true as const }))
-  return { oldName: name, locations, field: field.offset }
+  if (field.file === null && checkResult.references.has(field.offset) && field.offset !== start) return rename(source, module, checkResult, field.offset)
+  return { oldName: name, locations: fieldLocations(checkResult, fields, name.length), declared: fields }
 }
 
 // Where a name is written at a definition: a function's is recorded where its
