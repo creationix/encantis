@@ -37,8 +37,8 @@ function errorsOf(source: string): number {
 
 // What a program says in the module of the generics and in that of their
 // callers. The module of a call is also told of an error of another module's
-// instance (8.8), which one module says once.
-const TOLD = /cannot be (instantiated|applied): /
+// generic or instance (8.8), which one module says once.
+const TOLD = /cannot be (instantiated|applied): | is refused where it is declared /
 function saidSplit(lib: string, main: string): { lib: string[]; main: string[]; checked: Checked } | null {
   const checked = program({ lib, main })
   if (!checked) return null

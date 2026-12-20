@@ -73,7 +73,7 @@ encantis compile <file> [-o out]   Compile to WAT text
 encantis wasm <file> [-o out] [-O] Compile to a wasm binary, by default a.wasm for a.ents (-O optimizes with binaryen)
 encantis wasm <file> --release     Compile to the smallest wasm binary, or fail
 encantis wasm <file> --source-map  Also write a source map, for a browser's DevTools
-encantis test <file>               Run inline tests
+encantis test <file>               Run inline tests (--only "<name>" runs one, or a group)
 encantis run <file> [args...]      Compile and run with WASI
 encantis fmt <file...>             Format source files in place
 encantis lsp                       Language server on stdin and stdout, for editors and agents

@@ -4114,10 +4114,10 @@ describe('a name declared again says where the first declaration is', () => {
     // and the module that calls it has nothing of its own to say.
     const program = typecheckProgram(modules, main)
     expect(program.results.get(lib)!.errors.map((e) => e.message)).toEqual(["'t' is already declared in this scope (first declared at 2:7)"])
-    expect(program.results.get(main)!.errors.map((e) => e.message)).toEqual([])
+    expect(program.results.get(main)!.errors.map((e) => e.message)).toEqual(["each is refused where it is declared (x/lib.ents:4:9): 't' is already declared in this scope (first declared at x/lib.ents:2:7)"])
   })
 
-  test('in a generic another module calls, it is said in the generic\'s module alone', () => {
+  test('in a generic another module calls, it is said in the generic\'s module, with its file at the call', () => {
     const [lib, main] = [resolve('/p/lib.ents'), resolve('/p/main.ents')]
     const modules = new Map([
       [lib, 'export func each(comptime T: type, xs: []T) -> u32 {\n  let t: u32 = 0\n  for x in xs {\n    let t: u32 = 1\n  }\n  return t\n}\n'],
@@ -4125,7 +4125,7 @@ describe('a name declared again says where the first declaration is', () => {
     ].map(([path, src]) => [path, { module: parse(src).module!, source: src }]))
     const program = typecheckProgram(modules, main)
     expect(program.results.get(lib)!.errors.map((e) => e.message)).toEqual(["'t' is already declared in this scope (first declared at 2:7)"])
-    expect(program.results.get(main)!.errors.map((e) => e.message)).toEqual([])
+    expect(program.results.get(main)!.errors.map((e) => e.message)).toEqual(["each is refused where it is declared (lib.ents:4:9): 't' is already declared in this scope (first declared at lib.ents:2:7)"])
   })
 
   test('without the module\'s text it is not said', () => {
@@ -5448,6 +5448,10 @@ describe('conversions left from the review of #598 (#600)', () => {
     expect(f('func g(comptime T: int, x: T) -> bool => x as bool')).toEqual(['cannot cast T to bool: compare it instead (x != 0)'])
     expect(f('func g(comptime T: float, x: T) -> bool => x as bool')).toEqual(['cannot cast T to bool: compare it instead (x != 0.0)'])
     expect(f('func g(comptime T: int, x: T) -> ?*u8 => x to ?*u8')).toEqual(['cannot cast T to ?*u8 where T is i8: none is written none, and an address is made a plain pointer, x to *u8'])
+    // (what a colon of the operand or of a type cut the reason at, #750)
+    expect(f('func g(comptime T: int, x: T) -> *u8 => (0:T) as *u8')).toEqual(['cannot cast T to *u8 where T is i64: write (0:T) to *u8'])
+    expect(f('func g(comptime T: float, p: *(a: u8, b: u8)) -> T => p to T')).toEqual(['cannot cast *(a: u8, b: u8) to T where T is f32: an address is no float — cast through u32, (p as u32) to T'])
+    expect(f('func g(comptime T: float, x: T) -> *(a: u8, b: u8) => x to *(a: u8, b: u8)')).toEqual(['cannot cast T to *(a: u8, b: u8) where T is f32: an address is no float — cast through u32, (x to u32) as *(a: u8, b: u8)'])
     expect(f('func g(comptime T: float, p: *u8) -> T => p to T')).toEqual(['cannot cast *u8 to T where T is f32: an address is no float — cast through u32, (p as u32) to T'])
     expect(f('func g(p: *u8) -> f32 => p to f32')).toEqual(['cannot cast *u8 to f32: an address is no float — cast through u32, (p as u32) to f32'])
   })
