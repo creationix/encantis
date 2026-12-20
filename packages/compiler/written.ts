@@ -4,6 +4,7 @@
 // same type
 // =============================================================================
 
+import { isConcreteType } from './checker'
 import { brandOf, canonicalKey, isOptional, named, type ResolvedType, typeToString, unwrap, unwrapOptional } from './types'
 
 // What a module has names for: the types it declares or imports, as they
@@ -38,7 +39,7 @@ export function writer(module: ModuleNames): (type: ResolvedType) => string {
     }
     const shape = unwrap(type)
     if (shape.kind !== 'tuple' && shape.kind !== 'enum') return
-    const key = typeToString(structure(shape))
+    const key = shapeKey(shape)
     names.set(key, (names.get(key) ?? new Set()).add(name))
   }
   for (const [name, type] of module.types) add(name, type)
@@ -59,7 +60,7 @@ export function writer(module: ModuleNames): (type: ResolvedType) => string {
       if (of) return named(`?${of[0]}`, unwrap(type))
     }
     const shape = unwrap(type)
-    const candidates = brand ? [] : [...(names.get(typeToString(structure(shape))) ?? [])].filter((c) => !branded.has(c))
+    const candidates = brand ? [] : [...(names.get(shapeKey(shape)) ?? [])].filter((c) => !branded.has(c))
     const own = type.kind === 'named' && candidates.includes(type.name) ? type.name : candidates[0]
     if (own) return named(own, shape)
     const applied = module.application(type, write)
@@ -102,8 +103,14 @@ export function holdsBrand(type: ResolvedType, seen = new Set<ResolvedType>()): 
   return u.kind === 'tuple' && u.fields.some((f) => holdsBrand(f.type, seen))
 }
 
-// A type with no names left in it, at any depth: what two types that are
-// the same are written as alike. A type that refers to itself (type Node =
+// The same for two types that are one type, whatever they are called, also
+// where they refer to themselves ((next: ?*Node) and (next: ?*Link)). A
+// literal's type has no key, and is none that a name is for.
+function shapeKey(shape: ResolvedType): string {
+  return isConcreteType(shape) ? canonicalKey(shape) : typeToString(structure(shape))
+}
+
+// A type with no names left in it, at any depth. A type that refers to itself (type Node =
 // (next: ?*Node)) keeps the reference, which is written by its name.
 function structure(type: ResolvedType, seen = new Set<ResolvedType>()): ResolvedType {
   let t = type
