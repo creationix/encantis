@@ -711,6 +711,8 @@ describe('every range and length proven in a random program holds when it runs',
     let sums: [name: string, start: string, count: string][] = []
     let funcs = ['put']
     let names = 0
+    // In a nested function, which declares none
+    let inside = false
     const SHARED = ['g', 'g2', 'gs.len', 'cell.used', 'p.used', 'p.ids.len', 'cell.inner.at']
     // (one global has two names, and is written by the other as well)
     const OTHER: Record<string, string> = { g: 'g2', g2: 'g', 'gs.len': 'gs2.len', 'p.used': 'cell.used', 'cell.used': 'p.used' }
@@ -810,6 +812,50 @@ describe('every range and length proven in a random program holds when it runs',
         () => `assert ${c}\nif ${compare()} { ${write()} } else {\n${pick(['', write()])}\nif ${compare()} { ${write()} } else {\n${use()}\n}\n${pick(['', use()])}\n}`,
       ])()
     }
+    // An element that is read or written, by a comparison of its index with a
+    // length: in what it guards, in the value of a return, in a while and
+    // after one, and in a loop that counts to the length
+    const element = (o: string, x: string): string => random() < 0.65
+      ? `h = h * 31 + ${site(`(${o}[${x}] ?? 99)`, (k) => `at(${k}, ${o}, ${x})`)}`
+      : site(`if let slot = &${o}[${x}] { slot.* = 5 }`, (k) => `set_at(${k}, ${o}, ${x})`)
+    // (a loop that goes on traps, as its twin does)
+    const fuel = (): [before: string, pass: string] => {
+      const name = `fuel${names++}`
+      return [`let ${name}: u32 = 0`, `${name} += 1\nif ${name} > 24 { unreachable }`]
+    }
+    const indexed = (loop: boolean): string => {
+      const o = pick(['s', 's', 's', 'arr', 'p.ids', 'cell.ids'])
+      const named = o !== 'arr' && random() < 0.4 ? fresh() : null
+      const len = o === 'arr' ? pick(['arr.len', '8']) : named && random() < 0.7 ? named : `${o}.len`
+      const [before, pass] = fuel()
+      if (named) scope = [...scope, named]
+      const held = named ? `let ${named}: u32 = ${o}.len\n${random() < 0.2 ? `${write()}\n` : ''}` : ''
+      const step = (odds: number) => (random() < odds ? `${write()}\n` : '')
+      if (random() < 0.3) {
+        const i = `i${names++}`
+        const [head, index] = pick([[`${i} in ${len}`, i], [`${i} in ${len}`, i], [`${i}, el${i} in ${o}`, i], [`${i}, _ in ${o}`, `${i}${random() < 0.1 ? ' + 1' : ''}`], [`${i} in ${pick(u32s())}`, i]])
+        const use = () => (random() < 0.8 ? element(o, index) : see(look(o, o, ...pick<[string, string]>([['0', index], [index, len]]))))
+        return `${held}${before}\nfor ${head} {\n${pass}\n${step(0.15)}${use()}\n${pick(['', step(0.3), `continue when ${compare()}\n${use()}`, `for _ in 2 {\n${use()}\n${step(0.3)}}`])}\n}`
+      }
+      const x = pick([() => pick([...scope, ...scope, 'w', 'p.used', 'cell.used', 'g']), () => `${pick(scope)} + ${1 + below(3)}`, () => `${pick(scope)} - ${1 + below(3)}`, () => pick(['0', '1', '3', '7', '8'])])()
+      const at = random() < 0.08 ? (/ [+-] /.test(x) ? x.replace(/ [+-] \S+$/, '') : /^\d$/.test(x) ? String(below(9)) : `${x} + 1`) : x
+      const c = random() < 0.08 ? `${x} <= ${len}` : pick([`${x} < ${len}`, `${len} > ${x}`, `!(${x} >= ${len})`, `!(${len} <= ${x})`])
+      const use = () => `${step(0.25)}${random() < 0.1 ? see(look(o, o, '0', x)) : element(o, at)}`
+      const next = /^(?!g$|w$)[\w.]+$/.test(x) && !/^\d/.test(x) && x !== 'm' ? x : null
+      return held + pick([
+        () => `if ${c} {\n${use()}\n}`, () => `assert ${c}\n${use()}\n${use()}`, () => `return when !(${c})\n${use()}`, () => `if !(${c}) { return }\n${use()}`, () => `if ${compare()} && ${c} {\n${use()}\n}`,
+        () => (loop ? `break when !(${c})\n${use()}` : `do { break when !(${c})\n${use()} }`),
+        () => {
+          if (inside) return `if ${c} { ${use()} }`
+          const name = `r${names++}`
+          const value = site(`(${o}[${at}] ?? 99)`, (k) => `at(${k}, ${o}, ${at})`)
+          return `func ${name}() -> u32 {\n${step(0.2)}return ${pick(['', '', 'take() + '])}${value} when ${c}${pick(['', '', ' && take() > 0'])}\nreturn 7\n}\nh += ${name}()`
+        },
+        () => `${before}\nwhile ${c}${pick(['', '', ` && ${compare()}`, ' && take() > 0'])} {\n${pass}\n${use()}\n${next && random() < 0.8 ? `${next} += ${1 + below(2)}` : write()}\n${pick(['', `continue when ${compare()}`, `break when ${compare()}`, use()])}\n}`,
+        () => `${before}\nwhile !(${c})${pick(['', '', '', ` || take() > 1`])} {\n${pass}\n${next ? `${next} = ${next} / ${2 + below(9)}` : write()}\n${pick(['', '', '', `break when ${compare()}`, 'do { break }'])}\n}\n${use()}`,
+        () => `${before}\nwhile ${c} {\n${pass}\nfor _ in 2 {\n${use()}\n}\n${pick(['', inside ? '' : `func in${names}() { ${element(o, at)} }\nin${names}()`, `do { defer note(${site(`(${o}[${at}] ?? 99)`, (k) => `at(${k}, ${o}, ${at})`)})\n${step(0.4)}}`])}\n${next ?? 'a'} += 1\n}`,
+      ])()
+    }
     const block = (depth: number, loop: boolean): string => {
       const [outer, outerSums, outerFuncs] = [scope, sums, funcs]
       ;[scope, sums, funcs] = [[...scope], [...sums], [...funcs]]
@@ -835,6 +881,7 @@ describe('every range and length proven in a random program holds when it runs',
     const statement = (depth: number, loop: boolean): string => {
       if (random() < 0.08) return shared()
       const r = random()
+      if (r < 0.14) return indexed(loop)
       if (r < 0.28) return guarded(loop)
       if (r < 0.5) return copy()
       if (r < 0.62) return write()
@@ -860,7 +907,9 @@ describe('every range and length proven in a random program holds when it runs',
       if (r < 0.87) return `do ${block(depth - 1, true).replace(/continue/g, 'break')}`
       if (r < 0.9) {
         const name = `f${names++}`
+        inside = true
         const text = `func ${name}() ${block(0, false)}`
+        inside = false
         funcs = [...funcs, name]
         return `${text}\n${random() < 0.7 ? `${name}()` : `defer ${name}()`}`
       }
@@ -901,6 +950,15 @@ func look(k: u32, s: []mut u8, x: u32, y: u32) -> []mut u8 {
   if x > y || y > s.len { failed(k, 1)  return zs }
   return s.ptr[x..y]
 }
+func at(k: u32, s: []u8, x: u32) -> u8 {
+  if x >= s.len { failed(k, 1)  return 99 }
+  return s.ptr[x]
+}
+func set_at(k: u32, s: []mut u8, x: u32) {
+  if x >= s.len { failed(k, 1)  return }
+  let to_ = s.ptr
+  to_[x] = 5
+}
 func copy(k: u32, d: []mut u8, many: bool, x: u32, y: u32, s: []mut u8, from_many: bool, z: u32, w: u32) {
   fits(k, d, many, x, y)
   fits(k, s, from_many, z, w)
@@ -936,7 +994,7 @@ ${body}
   const count = Number(process.env.PROOF_PROGRAMS ?? 120)
   test('random programs', async () => {
     const first = Number(process.env.PROOF_SEED ?? 1)
-    const totals = { ran: 0, ranges: 0, lengths: 0, held: 0, reached: 0 }
+    const totals = { ran: 0, ranges: 0, indexes: 0, lengths: 0, held: 0, reached: 0 }
     for (let seed = first; seed < first + count; seed++) {
       const { body, sites } = program(seed)
       const fill = (which: 'plain' | 'twin') => {
@@ -960,10 +1018,24 @@ ${body}
       if (check.errors.length > 0 && check.errors.every((e) => /out of bounds|cannot copy \d+ elements|does not fit u32: a constant does not wrap/.test(e.message))) continue
       if (check.errors.length > 0) throw new Error(`seed ${seed}: ${check.errors[0].message} at ${plain.source.slice(check.errors[0].offset, check.errors[0].offset + 60)}\n${plain.source}`)
       const ranges = new Map<number, AST.SliceExpr>()
-      for (const e of check.exprTypes.keys()) if (e.kind === 'SliceExpr') ranges.set(e.span.start, e)
+      const indexes = new Map<number, AST.IndexExpr>()
+      for (const e of check.exprTypes.keys()) {
+        if (e.kind === 'SliceExpr') ranges.set(e.span.start, e)
+        if (e.kind === 'IndexExpr') indexes.set(e.span.start, e)
+      }
       // What was proven at each site: 1, that the range is in bounds, and 2,
       // that the lengths are equal
       const proven = sites.map((s, k) => {
+        const element = /^(\(|if let slot = &)[\w.]+\[(?!.*\.\.)/.exec(s.plain)
+        if (element) {
+          // (one that the program was written without is none of its)
+          if (plain.at[k] === undefined) return { fits: false, same: false, held: false }
+          const index = indexes.get(plain.at[k] + element[1].length)
+          if (!index) throw new Error(`seed ${seed}: no index at ${s.plain}\n${plain.source}`)
+          const fits = check.proven.has(index)
+          if (fits) totals.indexes++
+          return { fits, same: false, held: false }
+        }
         const copies = !s.plain.startsWith('(') || s.plain.includes('] = ')
         const of = (start: number) => {
           const range = ranges.get(start)
@@ -985,7 +1057,7 @@ ${body}
       }
       const modules = [await start(plain.source), await start(twin)]
       totals.ran++
-      totals.ranges += proven.filter((p) => p.fits).length
+      totals.ranges += proven.filter((p, k) => p.fits && sites[k].plain.includes('..')).length
       totals.lengths += proven.filter((p) => p.same).length
       totals.held += proven.filter((p) => p.held).length
       const random = rng(seed * 7919)
@@ -1020,6 +1092,7 @@ ${body}
     if (process.env.PROOF_PROGRAMS) console.log(totals)
     expect(totals.ran).toBeGreaterThan(count * 0.8)
     expect(totals.ranges).toBeGreaterThan(count)
+    expect(totals.indexes).toBeGreaterThan(count)
     expect(totals.lengths).toBeGreaterThan(count)
     expect(totals.held).toBeGreaterThan(count / 8)
     expect(totals.reached).toBeGreaterThan(count * 2)

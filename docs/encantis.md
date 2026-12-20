@@ -1817,10 +1817,13 @@ cannot assign u32#257 to u8
 
 Compared with any other value, a variable is bounded by the most that value can be, which its type says: with `n: u32#11`, at most 10, `x < n` makes `x` a `u32#10`, and `x <= n` and `x == n` a `u32#11`. `n` may be anything with a range: a global, a field in memory, a parameter, a call's result, a variable narrowed before. Its type is also enough where it is narrower than `x`'s (with `n: u8`, `x < n` makes a `x: u32` a `u32#255`); with a plain `n: u32` there is nothing to know. What `x` gets is a number, found from `n`'s type when they are compared, and it is a fact about `x` alone: it holds however `n` is assigned afterwards. Where both sides are variables each is bounded by the other: after `assert x >= y` with `x: u32#10`, `y` is a `u32#10`. Where `n` can only be 0 (a `u32#1`), `x < n` never holds, and `x` is a `u32#1` in the code that never runs.
 
-A condition is known to hold, or to be false, in these places and in the blocks nested in them, loop bodies too:
+**Where a comparison holds.** What a comparison says holds wherever it must have been true, up to the first write that can have run since of anything it is about. That is one rule, for the range of a variable and for what is known of two values (**Two values**, below). A condition must have been true, or false, in these places and in the blocks nested in them:
 
 - on the right of `&&`, where the left side holds, and on the right of `||`, where the left side is false, since the right side runs only there: `x < 12 && buf[x] == 0` needs no check. So a chain bounds each variable by the one before it: `n <= 10 && x < n` makes `n` a `u32#11` and then `x` a `u32#10`, and so does `return when n > 10 || x >= n` for the rest of the block. Written the other way round, `x < n && n <= 10`, `x` is compared with an `n` that may be anything, and only `n` is narrowed;
 - inside an `if` or `elif` branch (it holds), and in the later `elif` and `else` branches (the earlier conditions are false), also in an `if` with `if let` or `elif let` branches, whose values are no conditions and narrow nothing;
+- in the value of `return v when c`, which is computed only where `c` holds: `return buf[x] when x < 12` needs no check;
+- in the body of `while c { ... }`, as each pass starts where `c` has just held; and in the rest of the block after the loop, where `c` is false, unless a `break` leaves the loop;
+- in the body of a `for`, which compares as it counts: in `for k in n`, `k < n`, and in `for i, x in s` over a slice, `i < s.len`, with the `n` and the `s` there were where the loop started;
 - in the rest of a block after `return ... when c`, `break when c` or `continue when c` (`c` is false), and after `assert c` (`c` holds): an `assert` is `if !c { unreachable }`, so `assert i < 6` makes `i` a `u32#6` for what follows, with the same wasm;
 - in the rest of a block after an `if`, where it holds in every branch of the `if` that can reach its end. A branch that always exits (its last statement is a `return`, `break` or `continue` with no `when`, or a trap: `unreachable` or `assert false`) reaches no end. One that does knows its own condition and the earlier ones' being false, and an `if` with no `else` also ends where all its conditions are false. So `c` is false after `if c { return 0 }`, `x` is a `u32#12` after `if x < 12 { ... } else { return 0 }`, and after `if x < 4 { ... } elif x < 8 { ... } else { return 0 }` it is a `u32#8`, the wider of the two that end. A branch of an `if let` or `elif let` that can reach the end narrows nothing after the `if`;
 
@@ -2005,9 +2008,9 @@ cannot assign u32 to u32#8
 cannot assign u32 to u32#8
 ```
 
-**Two values.** A comparison of two unsigned numbers is also a fact about the pair: after `assert from <= end && end <= row.len`, `from` is at most `end`, so `row[from..end]` is proven. `<`, `<=` and `==` say it, with `>` and `>=` the other way round, and so do their opposites where they are false. Each side is a constant or a sum: a variable or a part of one, the `len` of a slice, a field or an element in memory, or what `+`, `-` and a product with a constant make of them ([Filling and Copying](#filling-and-copying)). A variable that a `let` gives a sum is that sum, so after `let n = s.len`, `at <= n` and `at <= s.len` are one fact.
+**Two values.** A comparison of two unsigned numbers is also a fact about the pair: after `assert from <= end && end <= row.len`, `from` is at most `end`, so `row[from..end]` is proven, and after `assert i < s.len`, `i` is below the length of `s`, so `s[i]` is. `<`, `<=` and `==` say it, with `>` and `>=` the other way round, and so do their opposites where they are false. Each side is a constant or a sum: a variable or a part of one, the `len` of a slice, a field or an element in memory, or what `+`, `-` and a product with a constant make of them ([Filling and Copying](#filling-and-copying)). A variable that a `let` gives a sum is that sum, so after `let n = s.len`, `at <= n` and `at <= s.len` are one fact.
 
-A fact is used as it was compared, and never rearranged, as a sum may wrap: `at + 4 <= s.len` says nothing of `at`, which may be the largest number, so a range `s[at..at + 4]` needs `at <= at + 4` as well. Nor are two facts put together, but through a number: from `a <= b` and `b <= c` nothing is known of `a` and `c`, and from `a <= 8` and `8 <= c`, `a <= c` is. A fact holds where a narrowing does and lasts as long, up to the first write of anything it reads: what lies in memory is written by any write to memory and any call. A global may be written under another name, and makes no fact: copy it to a local first. Facts are used for two things: the bounds of a range ([4.8](#48-slicerange-syntax)), and whether the bytes of a fill or copy fit in 32 bits.
+A fact is used as it was compared, and never rearranged, as a sum may wrap: `at + 4 <= s.len` says nothing of `at`, which may be the largest number, so a range `s[at..at + 4]` needs `at <= at + 4` as well. Nor are two facts put together, but through a number: from `a <= b` and `b <= c` nothing is known of `a` and `c`, and from `a <= 8` and `8 <= c`, `a <= c` is. A fact holds where a narrowing does and lasts as long, up to the first write of anything it reads: what lies in memory is written by any write to memory and any call. A global may be written under another name, and makes no fact: copy it to a local first. Facts are used for three things: whether an index is below the length of what it is into ([4.7](#47-bounds-checked-indexing)), which takes a `<`, as `i <= s.len` is not enough; the bounds of a range ([4.8](#48-slicerange-syntax)); and whether the bytes of a fill or copy fit in 32 bits. A fact gives no variable a type: only a range does, and a ranged parameter or field takes only that.
 
 ```ents
 data row = mut [0:u8; 16]
@@ -2037,6 +2040,43 @@ test "a comparison of two values proves the range between them" {
 }
 ```
 
+Loops and a `return` with a condition say as much, so an index loop over a slice has no check of its own:
+
+```ents
+data word = mut [3:u8, 1, 2]
+
+func add(s: []mut u8, n: u8) {
+  for k in s.len { s[k] += n }              // k < s.len
+}
+func first_above(s: []u8, n: u8) -> u32 {
+  let i: u32 = 0
+  while i < s.len {
+    return i when s[i] > n                  // i < s.len, until the step
+    i += 1
+  }
+  return i                                  // and here i >= s.len
+}
+func at_or(s: []u8, i: u32, other: u8) -> u8 {
+  return s[i] when i < s.len
+  return other
+}
+func halved(s: []u8, n: u32) -> []u8 {
+  while n > s.len { n /= 2 }
+  return s[..n]                             // the loop ended, so n <= s.len
+}
+func first(s: []u8) -> u8 {
+  assert s.len > 0
+  return s[0]
+}
+
+test "what a loop or a return compares proves an index" {
+  add(word, 1)
+  assert first_above(word, 1) == 0 && first_above(word, 9) == 3
+  assert at_or(word, 2, 0) == 3 && at_or(word, 3, 7) == 7
+  assert halved(word, 9).len == 2 && first(word) == 4
+}
+```
+
 ```ents
 data row = mut [0:u8; 16]
 
@@ -2053,24 +2093,51 @@ func wraps(s: []u8, at: u32) -> []u8 {
   assert at + 4 <= s.len
   return s[at..at + 4]                      // at may be 0xFFFFFFFF, and at + 4 3
 }
+func stepped(s: []mut u8, i: u32) {
+  while i < s.len {
+    i += 1
+    s[i] = 0                                // it may be s.len now
+  }
+}
+func shrunk(s: []mut u8) {
+  for k in s.len {
+    s[k] = 0                                // a later pass has another s
+    s = s[..1] ?? s
+  }
+}
+func left(s: []u8, n: u32) -> []u8 {
+  while n > s.len {
+    break when n == 9                       // leaves with n > s.len
+    n /= 2
+  }
+  return s[..n]
+}
+func end(s: []u8, i: u32) -> u8 {
+  assert i <= s.len
+  return s[i]                               // i may be s.len
+}
 ```
 
 ```errors
 'from' and 'end' were compared, but 'from' is assigned on line 5: compare them again before this range
 cannot assign ?[]mut u8 to []mut u8
 cannot assign ?[]u8 to []u8
+'i' and 's.len' were compared, but 'i' is assigned on line 18: compare them again before this index
+'k' and 's.len' were compared, but the loop on line 23 assigns 's.len': compare them again before this index
+cannot assign ?[]u8 to []u8
+runtime index on []u8 requires 'if let' or '??'
 ```
 
-Nothing else narrows: a signed variable, a field or an element in memory (`p.at < 12`, `ids[1] < 12`), a global or a part of one, a comparison with a value that has no range, and a `while` condition past the condition itself. What lies in memory and a global aren't narrowed since a call, or a write through any pointer that reaches it, could change them between the comparison and the use: copy one to a local before the comparison (`let i = row.n`) and compare that. A signed number may be negative: cast it before the comparison to the unsigned type of its width (`let i = s as u32` for an `i32`, `as u64` for an `i64`), which makes a negative one too large, and compare that with a number of that type. An error at a use that the comparison would have proven of a variable says so, up to a write that may be of the place, and writes out the `let` where it is sure to fit. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
+Nothing else narrows: a signed variable, a field or an element in memory (`p.at < 12`, `ids[1] < 12`), a global or a part of one, and a comparison with a value that has no range. What lies in memory and a global aren't narrowed since a call, or a write through any pointer that reaches it, could change them between the comparison and the use: copy one to a local before the comparison (`let i = row.n`) and compare that. (An unsigned field or element in memory has facts all the same: after `assert p.at < 12`, `buf[p.at]` is proven up to the next write to memory or call, and only where a `u32#12` is wanted does `p.at` need the local.) A signed number may be negative: cast it before the comparison to the unsigned type of its width (`let i = s as u32` for an `i32`, `as u64` for an `i64`), which makes a negative one too large, and compare that with a number of that type. An error at a use that the comparison would have proven of a variable says so, up to a write that may be of the place, and writes out the `let` where it is sure to fit. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
-**How long it lasts.** A narrowing lasts from the comparison, or the `let`, up to the variable's first assignment after it, in the order the code runs, which is the order it is written but for `return v when c`, whose `c` runs before `v`. A variable is assigned where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in. Of the branches of an `if` only one runs, so an assignment in one ends nothing in the others: after `assert b < 16`, `if c { b += 20 } else { return row[b] }` has no check in its `else`, and after the `if` `b` is a plain `u32`. A loop around the `if`, after the comparison, runs it again, so there it does. Four places end it earlier:
+**How long it lasts.** What a comparison says of a value is so when it runs, and what a `let` gives is so when it is given, so each lasts up to the first write that can have run since. A variable is written where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in. What can have run since is what the order the code runs in says:
 
-- a loop that assigns the variable anywhere in it ends the narrowing where the loop starts, since a later pass reads what an earlier one wrote: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused. A repeat `[v; N]` computes `v` N times, and is a loop of its own;
-- `return v when c` whose `c` assigns the variable ends the narrowing where the statement starts, since `v` is read after `c` runs: with `g` a nested function that writes `x`, `return x when g()` reads a plain `x`;
-- a block's nested functions, where one of them writes the variable, end it at the first nested function of the block, even one declared before the one that writes it;
-- code that may run later than it is written, the body of a nested function declared where the variable is narrowed and a deferred call ([Defer](#defer)), is narrowed only where nothing the comparison narrows assigns the variable at all.
+- `return v when c` runs `c` before `v`, so a write in `c` has run, and `v` is read after it: with `g` a nested function that writes `x`, `return x when g()` reads a plain `x`;
+- of the branches of an `if` only one runs, so a write in one ends nothing in the others: after `assert b < 16`, `if c { b += 20 } else { return row[b] }` has no check in its `else`, and after the `if` `b` is a plain `u32`;
+- a loop runs its body again, so a write anywhere in it can have run since a comparison made before it, the one a `for` makes where it starts among them: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused. A comparison in the body is made again on each pass, and a `while`'s condition before each, so only what is written after it counts: in `loop { m += k  break when m >= 12  buf[m] = 1 }`, `m` is narrowed at `buf[m]`, and in `while i < s.len { s[i] = 0  i += 1 }`, `s[i]` is proven. A repeat `[v; N]` computes `v` N times, and is a loop of its own;
+- a nested function may be called after any write, and a deferred call runs at the end of its block ([Defer](#defer)): in either, what was compared outside it holds only where nothing the comparison covers writes it at all. And a block's nested functions, where one of them writes the variable, count as written at the first nested function of the block, even one declared before the one that writes it.
 
-What the comparison narrows starts with the conditions the bounds come from, since code later in a condition runs after the comparison: for a branch, its own condition and the conditions before it in the chain; for the rest of a block, the guard's condition or the whole `if`. An assignment before the comparison does not count, even one earlier in the same loop body, since the comparison runs again on each pass: in `loop { m += k  break when m >= 12  buf[m] = 1 }`, `m` is narrowed at `buf[m]`. So the loop that tests, indexes and then steps, `loop { break when i >= buf.len  buf[i] = 1  i += 1 }`, is proven, and so is a step known only at run time, `m += k`, after the index. Where the program's own logic keeps an index in range, say so this way, or with an `assert`, which traps where it does not, rather than with an `if let` that has no `else`, which skips the write silently.
+What a comparison covers starts with the conditions it is in, since code later in a condition runs after it: for a branch, its own condition and the conditions before it in the chain; for the rest of a block, the guard's condition or the whole `if`. So the loop that tests, indexes and then steps, `loop { break when i >= buf.len  buf[i] = 1  i += 1 }`, is proven, as the `while` is, and so is a step known only at run time, `m += k`, after the index. Where the program's own logic keeps an index in range, say so this way, or with an `assert`, which traps where it does not, rather than with an `if let` that has no `else`, which skips the write silently.
 
 ```ents
 data buf = mut [0:u8; 12]
@@ -2082,6 +2149,7 @@ func a(x: i32) -> u8 {
 }
 func b(c: *Cursor) -> u8 {
   return 0 when c.at >= 12
+  buf[0] = 1                     // a write to memory, which may be to c.at
   return buf[c.at]
 }
 func c(x: u32, n: u32) -> u8 {
@@ -2186,16 +2254,18 @@ func d(i: u32, count: u32) {
   assert i < count && count <= 10    // i first: count may be anything there
   xs[i] = 1
 }
-func e() {
-  assert row.n < 10              // a field in memory
-  xs[row.n] = 1
+func ten(i: u32#10) -> u32 => xs[i]
+func e() -> u32 {
+  assert row.n < 10              // a field in memory: an index, and no u32#10
+  return xs[row.n] + ten(row.n)
 }
 func f() -> u32 {
   assert total < 10              // a global
   return xs[total]
 }
 func g(ids: *[4]u32) -> u32 {
-  assert ids[1] < 10             // an element in memory
+  assert ids[1] < 10             // an element in memory, which the write may be to
+  xs[0] = 1
   return xs[ids[1]]
 }
 func h(s: i32) -> u32 {
@@ -2209,9 +2279,9 @@ writing to an element needs an index known to be in range
 writing to an element needs an index known to be in range
 writing to an element needs an index known to be in range
 writing to an element needs an index known to be in range
-a comparison doesn't narrow row.n, a field in memory, since a call or a write through a pointer could change it: copy it to a local before the comparison (let n = row.n), and compare that
+cannot assign u32 to u32#10: a comparison doesn't narrow row.n, a field in memory, since a call or a write through a pointer could change it: copy it to a local before the comparison (let n = row.n), and compare that
 a comparison doesn't narrow 'total', a global, since a call could change it: copy it to a local before the comparison (let i = total), and compare that
-a comparison doesn't narrow ids[1], an element in memory, since a call or a write through a pointer could change it: copy it to a local before the comparison (let i = ids[1]), and compare that
+runtime index on *mut [10]u32 requires 'if let' or '??'
 a comparison doesn't narrow 's', of type i32: only an unsigned number has a range: cast it to a u32 before the comparison (let i = s as u32), and compare that with a u32
 ```
 
@@ -2999,7 +3069,7 @@ A generic type that puts a type parameter behind a pointer puts a fixed array th
 - `s.ptr` is the pointer, a `[*]T` (a `[*]mut T` for a `[]mut T`), and `s.len` the number of elements, a `u32`.
 - A `*[N]T` becomes a slice of its N elements wherever a slice is wanted, and so does a string or an array literal; a range `p[a..b]` is a slice of part of an array or of another slice ([4.8](#48-slicerange-syntax)).
 - A tuple of a pointer and a length is a slice wherever a slice is wanted: `(p, n)`, or `(ptr: p, len: n)` in either order. A many-pointer alone is not a slice, since it has no length (`cannot assign [*]u32 to []u32`), nor is a `*[!]T` until its length is scanned, `cstr(z)`, nor any number. A length given this way, or by an assignment (`s.len = n`), is taken on trust ([9.4](#94-slice-construction)).
-- The length is known only at run time, so no index into a slice is proven when the program is compiled, a constant one either: every element read is checked against `.len` and resolved with `if let` or `??` ([4.7](#47-bounds-checked-indexing)), and an element is written through its address, `if let p = &s[i] { p.* = v }`.
+- The length is known only at run time, so an index into a slice, a constant one too, is in range only where a comparison with the length says so: `for k in s.len { s[k] = 0 }`, or `s[i]` after `assert i < s.len` ([4.7](#47-bounds-checked-indexing)). Any other element read is checked against `.len` and resolved with `if let` or `??`, and is written through its address, `if let p = &s[i] { p.* = v }`.
 - `for x in s` loads each element in turn, and `for i, x in s` gives its index too ([5.2](#52-loops)).
 - A slice is a value: passing or assigning one copies the pointer and the length, and the elements are shared. Writing through a `[]mut T` changes the memory every slice of it sees.
 
@@ -9698,7 +9768,46 @@ test "a proven range is taken by ?? and if let" {
 <!-- spec:end -->
 
 
-A slice's length is only known at run time, so a constant index into a slice is checked like any run-time one: `s[0] ?? 0`, or `if let`. A ranged index whose range may pass `N` proves nothing, and is checked like any run-time index: `if let` or `??` resolves it, and anywhere else it is an error.
+A slice's length is only known at run time, so no type proves an index into one, and a constant index is checked like any run-time one, `s[0] ?? 0` or `if let`, where nothing is known of the length. A comparison of the two proves it, wherever it holds ([Where a comparison holds](#ranged-integers)): `s[i]` after `assert i < s.len`, `s[0]` in `while s.len > 0 { … }`, `s[k]` in `for k in s.len` and in `for k, x in s`, and `s[i]` in `return s[i] when i < s.len`. It is then a plain load or store, as into a `*[N]T`. The length of data is a number, so `names[1]` is proven for a `data names: [][]u8` of three, and `s[a..b][0]` is for constants `a` and `b` that fit.
+
+<!-- spec:begin compile -->
+
+```ents
+data names: [][]u8 = ["Alice", "Bob", "Charlie"]
+data nums = mut [4:u32, 8, 15, 16]
+
+func swap(s: []mut u32, a: u32, b: u32) {
+  assert a < s.len && b < s.len
+  let t = s[a]
+  s[a] = s[b]
+  s[b] = t
+}
+func last(s: []u32) -> u32 {
+  let i = s.len - 1              // 0 - 1 wraps, past any length
+  return s[i] when i < s.len
+  return 0
+}
+func total(s: []u32) -> u32 {
+  let t: u32 = 0
+  while s.len > 0 {
+    t += s[0]
+    s = s[1..]
+  }
+  return t
+}
+
+test "a comparison with the length proves an index into a slice" {
+  swap(nums, 0, 3)
+  assert nums[0] == 16 && nums[3] == 4
+  assert last(nums) == 4 && last(nums[..0]) == 0
+  assert total(nums) == 43
+  assert names[1].len == 3
+}
+```
+
+<!-- spec:end -->
+
+A ranged index whose range may pass `N` proves nothing, and is checked like any run-time index: `if let` or `??` resolves it, and anywhere else it is an error.
 
 **A run-time index** is checked when the program runs, by `??` or `if let`, and only there: anywhere else an index that isn't proven is an error, `runtime index on [][]u8 requires 'if let' or '??'`. `??` gives a fallback for an index out of range, and `if let` branches on it:
 
@@ -10064,7 +10173,7 @@ test "elif let binds as an if let does" {
 
 #### Element Addresses and Writes
 
-Writing `items[i] = v` into a `*[N]T` or a slice follows the same rules as reading: the index must be proven in range (a constant or a ranged index into a `*[N]T`), or the write is an error, whatever the element is. A plain run-time index is `writing to an element needs an index known to be in range` (on a slice, where no index is proven, `writing to an element of a slice needs its index checked`), also where a read of the element would be an optional, as `ps[i] = q` with a `*mut [4]*u8` and `i: u32` is; a ranged index whose range may pass `N` gets the message a read gets, `index type u32#5 may exceed *[4]u32 bounds`. A write through a many-pointer, `p[i] = v` with `p: [*]mut T`, is never checked (below). For an index that can't be proven, take the element's address: `&items[i]` on a slice or `*[N]T` is `?*T` (`?*mut T` on a `[]mut T` or a `*mut [N]T`), none when `i` is out of range, so the check is visible in the code. A ranged index whose bound may pass the length is such an index too: with `i: u32#8`, `&slots[i + 1]` into a `*mut [8]Slot` is a `?*mut Slot`, none for `i = 7`:
+Writing `items[i] = v` into a `*[N]T` or a slice follows the same rules as reading: the index must be proven in range (a constant or a ranged index into a `*[N]T`, or one that a comparison says is below the length), or the write is an error, whatever the element is. A plain run-time index is `writing to an element needs an index known to be in range` (on a slice, `writing to an element of a slice needs its index checked`), also where a read of the element would be an optional, as `ps[i] = q` with a `*mut [4]*u8` and `i: u32` is; a ranged index whose range may pass `N` gets the message a read gets, `index type u32#5 may exceed *[4]u32 bounds`. A write through a many-pointer, `p[i] = v` with `p: [*]mut T`, is never checked (below). For an index that can't be proven, take the element's address: `&items[i]` on a slice or `*[N]T` is `?*T` (`?*mut T` on a `[]mut T` or a `*mut [N]T`), none when `i` is out of range, so the check is visible in the code. A ranged index whose bound may pass the length is such an index too: with `i: u32#8`, `&slots[i + 1]` into a `*mut [8]Slot` is a `?*mut Slot`, none for `i = 7`:
 
 <!-- spec:begin compile -->
 
@@ -11101,7 +11210,7 @@ cannot assign to 'i': a loop variable is read-only: copy it into a let to change
 
 #### Elements
 
-`for x in xs` runs its body once for each element of `xs`, first to last, with `x` a copy of the element; `for i, x in xs` also gives the element's index `i`, a `u32` from 0. Over a `*[N]T` the index is a `u32#N`, as a loop's own variables are read-only ([Loop Variables](#loop-variables)), so it proves an index into another array of N elements: over `xs: *[3]u32`, `ys[i]` needs no check for `ys: *[3]u32`. Over a slice it is a plain `u32`. These have elements a loop walks:
+`for x in xs` runs its body once for each element of `xs`, first to last, with `x` a copy of the element; `for i, x in xs` also gives the element's index `i`, a `u32` from 0. Over a `*[N]T` the index is a `u32#N`, as a loop's own variables are read-only ([Loop Variables](#loop-variables)), so it proves an index into another array of N elements: over `xs: *[3]u32`, `ys[i]` needs no check for `ys: *[3]u32`. Over a slice it is a plain `u32` that is below the slice's length, so `xs[i] = 0` in `for i, x in xs` needs no check ([Ranged Integers](#ranged-integers)). These have elements a loop walks:
 
 - a slice, `[]T` or `[]mut T`;
 - a pointer to a fixed array, `*[N]T` or `*mut [N]T`: a `data` block, a string literal, or a fixed array that lies in memory, such as the field `p.cells` of the struct a pointer `p` points to;

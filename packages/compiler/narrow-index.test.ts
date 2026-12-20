@@ -1,0 +1,202 @@
+// What a comparison says holds wherever it must have been true, up to the
+// first write that can have run since (#693): in the value of a
+// `return v when c`, the body of a `while` and after it, the body of a `for`,
+// and at an index, which is proven where it is below the length.
+
+import { describe, expect, test } from 'bun:test'
+import { typecheck } from './checker'
+import { parse } from './parser'
+import { runTestsOfSource, wasmOfSource, watOfSource } from './test-utils'
+
+const errorsOf = (source: string) => {
+  const parsed = parse(source)
+  expect(parsed.errors).toEqual([])
+  return typecheck(parsed.module!, { source }).errors.map((e) => e.message)
+}
+
+describe('a comparison holds up to the first write that can have run since', () => {
+  // What it is, the program, and whether each index and range in it is proven
+  const CASES: [string, string, boolean][] = [
+    ['while, after step', 'func f(s: []mut u8, b: u32) { while b < s.len { b += 1  s[b] = 1 } }', false],
+    ['while, continue', 'func f(s: []mut u8, b: u32) { while b < s.len { s[b] = 1  b += 1  continue when b > 3  b += 1 } }', true],
+    ['while, c writes', 'func f(s: []mut u8, b: u32) { func g() -> bool { b += 1  return true }  while b < s.len && g() { s[b] = 1 } }', false],
+    ['while, c writes first', 'func f(s: []mut u8, b: u32) { func g() -> bool { b += 1  return true }  while g() && b < s.len { s[b] = 1 } }', false],
+    ['while, nested writer called in body', 'func f(s: []mut u8, b: u32) { func g() { b += 1 }  while b < s.len { g()  s[b] = 1 } }', false],
+    ['while, nested writer after use', 'func f(s: []mut u8, b: u32) { func g() { b += 1 }  while b < s.len { s[b] = 1  g() } }', true],
+    ['while, inner loop steps', 'func f(s: []mut u8, b: u32) { while b < s.len { loop { break when b > 9  s[b] = 1  b += 1 } } }', false],
+    ['while, inner for steps after', 'func f(s: []mut u8, b: u32) { while b < s.len { for k in 3 { s[b] = 1 }  b += 1 } }', true],
+    ['while, s replaced', 'func f(s: []mut u8, b: u32) { while b < s.len { s = s[1..] ?? s  s[b] = 1 } }', false],
+    ['while in a loop', 'func f(s: []mut u8, b: u32) { for j in 3 { while b < s.len { s[b] = 1  b += 1 }  b = 0 } }', true],
+    ['while, memory write', 'type T = (n: u32)  func f(s: []mut u8, t: *mut T) { while t.n < s.len { s[0:u32*t.n + t.n] = 1  s[t.n] = 1 } }', false],
+    ['while, memory', 'type T = (n: u32)  func f(s: []mut u8, t: *mut T) { while t.n < s.len { s[t.n] = 1  t.n += 1 } }', true],
+    ['after while', 'func f(s: []mut u8, b: u32) -> []mut u8 { while b > s.len { b -= 1 } return s[b..] }', true],
+    ['after while, break', 'func f(s: []mut u8, b: u32) -> []mut u8 { while b > s.len { b -= 1  break when b == 9 } return s[b..] }', false],
+    ['after while, inner break', 'func f(s: []mut u8, b: u32) -> []mut u8 { while b > s.len { b -= 1  loop { break } } return s[b..] }', true],
+    ['after while, outer break', 'func f(s: []mut u8, b: u32) -> []mut u8 { do o { while b > s.len { b -= 1  break o } return s[b..] } return s }', true],
+    ['after while, outer break, outside', 'func f(s: []mut u8, b: u32) -> []mut u8 { do o { while b > s.len { b -= 1  break o } } return s[b..] }', false],
+    ['after while, c writes', 'func f(s: []mut u8, b: u32) -> []mut u8 { func g() -> bool { b += 1  return false } while b > s.len || g() { b -= 1 } return s[b..] }', false],
+    ['after while, then written', 'func f(s: []mut u8, b: u32) -> []mut u8 { while b > s.len { b -= 1 } b += 1 return s[b..] }', false],
+    ['after while, &&', 'func f(s: []mut u8, b: u32, c: bool) -> []mut u8 { while b > s.len && c { b -= 1 } return s[b..] }', false],
+    ['for, n written', 'func f(s: []mut u8) { for k in s.len { s[k] = 1  s = s[..1] ?? s } }', false],
+    ['for, n written before', 'func f(s: []mut u8) { for k in s.len { s = s[..1] ?? s  s[k] = 1 } }', false],
+    ['for, copy of n', 'func f(s: []mut u8) { let n = s.len for k in n { s[k] = 1  n = 0 } }', false],
+    ['for, n written by nested', 'func f(s: []mut u8) { func g() { s = s[..1] ?? s } for k in s.len { s[k] = 1  g() } }', false],
+    ['for, other', 'func f(s: []mut u8, t: []u8) { for k in t.len { s[k] = 1 } }', false],
+    ['for, inner', 'func f(s: []mut u8, t: []mut u8) { for k in t.len { for j in s.len { s[j] = t[k] } } }', true],
+    ['for, shadow', 'func f(s: []mut u8, n: u32) { for k in s.len { s[k] = 1 } for k in n { s[k] = 1 } }', false],
+    ['for element index', 'func f(s: []mut u8) { for k, v in s { s[k] = v } }', true],
+    ['for range element index', 'func f(s: []mut u8) { for k, v in s[1..] ?? [] { s[k] = v } }', false],
+    ['for signed count', 'func f(s: []mut u8, n: i32) { assert n as u32 < s.len for k in n { s[k] = 1 } }', false],
+    ['for, <= is not <', 'func f(s: []mut u8, b: u32) { assert b <= s.len  s[b] = 1 }', false],
+    ['==', 'func f(s: []mut u8, b: u32) { assert b == s.len  s[b] = 1 }', false],
+    ['or keeps the weaker', 'func f(s: []mut u8, b: u32, c: bool) { if (c && b < s.len) || (!c && b <= s.len) { s[b] = 1 } }', false],
+    ['if or', 'func f(s: []mut u8, b: u32, c: bool) { if b >= s.len { if c { return } else { return } } s[b] = 1 }', true],
+    ['after elifs, the weaker', 'func f(s: []mut u8, b: u32, c: bool) { if c && b < s.len {} elif !c && b <= s.len {} else { return } s[b] = 1 }', false],
+    ['after elifs, both strict', 'func f(s: []mut u8, b: u32, c: bool) { if c && b < s.len {} elif !c && b < s.len {} else { return } s[b] = 1 }', true],
+    ['or, both strict', 'func f(s: []mut u8, b: u32, c: bool) { return when b >= s.len || (c && b > 3)  s[b] = 1 }', true],
+    ['return when, c writes after', 'func f(s: []mut u8, b: u32) -> u8 { func g() -> bool { b += 1  return true } return s[b] when b < s.len && g()  return 0 }', false],
+    ['return when, v writes first', 'func f(s: []mut u8, b: u32) -> u8 { func g() -> u8 { b += 1  return 1 } return g() + s[b] when b < s.len  return 0 }', false],
+    ['return when, v writes after', 'func f(s: []mut u8, b: u32) -> u8 { func g() -> u8 { b += 1  return 1 } return s[b] + g() when b < s.len  return 0 }', true],
+    ['return when, range', 'func f(s: []u8, a: u32, b: u32) -> []u8 { return s[a..b] when a <= b && b <= s.len  return "" }', true],
+    ['return when, type', 'func f(p: *[8]u8, b: u32) -> u8 { return p[b] when b < 8  return 0 }', true],
+    ['defer in while', 'func k(x: u8) {}  func f(s: []mut u8, b: u32) { while b < s.len { defer k(s[b])  b += 1 } }', false],
+    ['defer in while, no write', 'func k(x: u8) {}  func f(s: []mut u8, b: u32) { while b < s.len { do { defer k(s[b]) } break } }', true],
+    ['defer in for', 'func k(x: u8) {}  func f(s: []mut u8) { for b in s.len { defer k(s[b]) } }', true],
+    ['a deferred write', 'func f(s: []mut u8, b: u32) { func g() { b += 1 } while b < s.len { do { defer g() } s[b] = 1 } }', false],
+    ['nested fn body', 'func f(s: []mut u8, b: u32) { while b < s.len { func g() -> u8 { return s[b] } let x = g() b += 1 } }', false],
+    ['nested fn body in for', 'func f(s: []mut u8) { for b in s.len { func g() -> u8 { return s[b] } let x = g() } }', true],
+    ['index by a sum', 'func f(s: []u8, b: u32) -> u8 { assert b + 1 < s.len return s[b + 1] + s[b] }', false],
+    ['index by a sum ok', 'func f(s: []u8, b: u32) -> u8 { assert b + 1 < s.len return s[1 + b] }', true],
+    ['constant', 'func f(s: []u8) -> u8 { assert s.len > 2 return s[2] }', true],
+    ['constant past', 'func f(s: []u8) -> u8 { assert s.len > 2 return s[3] }', false],
+    ['negative', 'func f(s: []u8, b: i32) -> u8 { assert b < s.len as i32 return s[b] }', false],
+    ['u8 sums', 'func f(s: []u8, a: u8, b: u8) -> u8 { assert (a + b) as u32 < s.len return s[a as u32 + b as u32] }', false],
+    ['a literal view', 'func f(s: []u8, b: u32) -> u32 { assert b < s.len return s.u32[b] }', false],
+    ['address', 'func f(s: []mut u8, b: u32) -> *mut u8 { assert b < s.len return &s[b] }', true],
+    ['generic, no numbers', 'func f(comptime T: type, s: []T, b: u32) -> T { return s[b] }', false],
+    ['generic, proven', 'func f(comptime T: type, s: []T, b: u32) -> T { assert b < s.len return s[b] }', true],
+    ['generic, number', 'func f(comptime n: u32, s: []u8) -> u8 { assert n < s.len return s[n] }', true],
+    ['generic, number used', 'func f(comptime n: u32, s: []u8) -> u8 { assert n < s.len return s[n] } func g(s: []u8) -> u8 => f(3, s)', true],
+    ['generic, less than number', 'func f(comptime n: u32, s: []u8) -> u8 { assert n < s.len return s[n - 1] + s[2] } func g(s: []u8) -> u8 => f(3, s)', true],
+    ['generic, some number only', 'func f(comptime n: u32, s: []u8, i: u32) -> u8 { assert i + n < s.len return s[i + 4] } func g(s: []u8) -> u8 => f(4, s, 1)', true],
+    ['generic, not that number', 'func f(comptime n: u32, s: []u8, i: u32) -> u8 { assert i + n < s.len return s[i + 4] } func g(s: []u8) -> u8 => f(5, s, 1)', false],
+    ['generic, number, not compared', 'func f(comptime n: u32, s: []u8) -> u8 { return s[n] }', false],
+    ['generic while', 'func f(comptime n: u32, p: *mut [n]u8) { let i: u32 = 0  while i < n { p[i] = 1  i += 1 } } func g(p: *mut [4]u8) { f(p) }', true],
+    ['generic array sum', 'func f(comptime n: u32, p: *[n]u8, i: u32) -> u8 { assert i + 1 < n return p[i + 1] } func g(p: *[4]u8) -> u8 => f(p, 1)', true],
+    ['generic array sum, less', 'func f(comptime n: u32, p: *[4]u8, i: u32) -> u8 { assert i + 1 < n return p[i + 1] } func g(p: *[4]u8) -> u8 => f(4, p, 1)', true],
+    ['generic array sum, more', 'func f(comptime n: u32, p: *[4]u8, i: u32) -> u8 { assert i + 1 < n return p[i + 1] } func g(p: *[4]u8) -> u8 => f(5, p, 1)', false],
+    ['generic for', 'func f(comptime T: type, s: []mut T, v: T) { for k in s.len { s[k] = v } }', true],
+    ['global', 'global n: u32 = 0  func f(s: []u8) -> u8 { assert n < s.len return s[n] }', false],
+    ['struct el', 'type P = (x: u32, y: u32)  func f(s: []mut P) { for k in s.len { s[k].x = s[k].y } }', true],
+    ['compound', 'func f(s: []mut u32) { for k in s.len { s[k] += 1 } }', true],
+    ['2d', 'func f(s: []mut *mut [3]u32) { for k in s.len { for j in 3 { s[k][j] = 1 } } }', true],
+    ['2d slices', 'func f(s: [][]mut u32) { for k in s.len { for j in s[k].len { s[k][j] = 1 } } }', false],
+    ['2d slices, held', 'func f(s: [][]mut u32) { for k in s.len { let r = s[k] for j in r.len { r[j] = 1 } } }', true],
+  ]
+  for (const [name, source, proven] of CASES) {
+    test(`${name}: ${proven ? 'proven' : 'refused'}`, () => {
+      const errors = errorsOf(source)
+      if (proven) expect(errors).toEqual([])
+      else expect(errors.join('\n')).toMatch(/needs its index checked|requires 'if let' or '\?\?'|it may be none|an index known to be in range/)
+    })
+  }
+})
+
+describe('an index that was compared, and is written since, says so', () => {
+  const said = (source: string) => errorsOf(source).join('\n')
+  test('by the body, before it', () => {
+    expect(said('func f(s: []mut u8, b: u32) {\nwhile b < s.len {\nb += 1\ns[b] = 1\n}\n}')).toContain("'b' and 's.len' were compared, but 'b' is assigned on line 3: compare them again before this index")
+  })
+  test('by a loop around it', () => {
+    expect(said('func f(s: []mut u8) {\nfor k in s.len {\ns[k] = 1\ns = s[..1] ?? s\n}\n}')).toContain("'k' and 's.len' were compared, but the loop on line 2 assigns 's.len': compare them again before this index")
+  })
+  test('in memory, by a write', () => {
+    expect(said('func f(p: *(at: u32), s: []mut u8) -> u8 {\nassert p.at < s.len\ns[0] = 1\nreturn s[p.at]\n}')).toContain("were compared, but what is on line 3 may write what is in memory")
+  })
+  test('and nothing where <= is all that was said', () => {
+    expect(said('func f(s: []u8, b: u32) -> u8 {\nassert b <= s.len\nb += 1\nreturn s[b]\n}')).not.toContain('were compared')
+  })
+})
+
+describe('a proven index is the load or store it is by hand', () => {
+  const PAIRS: [string, string, string][] = [
+    ['for, a store', '(s: []mut u32) { for k in s.len { s[k] = 1 } }', '(s: []mut u32) { for k in s.len { s.ptr[k] = 1 } }'],
+    ['while', '(s: []mut u8, b: u32) { while b < s.len { s[b] = 1  b += 2 } }', '(s: []mut u8, b: u32) { while b < s.len { s.ptr[b] = 1  b += 2 } }'],
+    ['return when', '(s: []u8, b: u32) -> u8 { return s[b] when b < s.len  return 0 }', '(s: []u8, b: u32) -> u8 { return s.ptr[b] when b < s.len  return 0 }'],
+    ['assert', '(s: []u8, b: u32) -> u8 { assert b < s.len  return s[b] }', '(s: []u8, b: u32) -> u8 { assert b < s.len  return s.ptr[b] }'],
+    ['an address', '(s: []u32, b: u32) -> *u32 { assert b < s.len  return &s[b] }', '(s: []u32, b: u32) -> *u32 { assert b < s.len  return &s.ptr[b] }'],
+    ['with a ??', '(s: []u8, b: u32) -> u8 { assert b < s.len  return s[b] ?? 9 }', '(s: []u8, b: u32) -> u8 { assert b < s.len  return s.ptr[b] }'],
+    ['after a while', '(s: []u8, b: u32) -> u8 { while b >= s.len { b /= 2 }  return s[b] }', '(s: []u8, b: u32) -> u8 { while b >= s.len { b /= 2 }  return s.ptr[b] }'],
+  ]
+  for (const [name, proven, byHand] of PAIRS) {
+    test(name, async () => {
+      const [a, b] = await Promise.all([proven, byHand].map((f) => wasmOfSource(`export memory\nexport func f${f}`)))
+      expect(a).toEqual(b)
+    })
+  }
+})
+
+// The count is limited by the loop's own condition (#615)
+test('a fill in a while tests no count that the condition limits', () => {
+  const fill = (loop: string) => watOfSource(`export memory\ndata d: [*]mut u32 = mut [0:u32; 8]\nexport func f(k: u32) { ${loop} }`)
+  expect(fill('while k < 8 { d[..k] = 0  k += 1 }')).not.toContain('unreachable')
+  expect(fill('while k < 8 { k += 1  d[..k] = 0 }')).toContain('unreachable')
+})
+
+// An index is read before what is stored, proven or not
+test('a store at a proven index writes where the index was', async () => {
+  const result = await runTestsOfSource(`export memory
+type P = (x: u32, y: u64)
+enum E { A, B(u32) }
+data buf = mut [1:u32, 2, 3, 4]
+data ps = mut [P(1, 2), P(3, 4), P(5, 6)]
+data names: [][]u8 = ["ab", "cde"]
+data opt = mut [none:?*u32, none]
+
+func order(s: []mut u32, i: u32) -> u32 {
+  func bump() -> u32 { i += 100  return 9 }
+  assert i < s.len
+  s[i] = bump()
+  return i
+}
+func order2(s: []mut P, i: u32) -> u32 {
+  func bump() -> P { i += 100  return P(7, 8) }
+  assert i < s.len
+  s[i] = bump()
+  return i
+}
+func order3(s: []mut u32, i: u32) -> u32 {
+  func bump() -> u32 { i += 100  return 9 }
+  assert i < s.len
+  s[i] += bump()
+  return i
+}
+func order4(s: []mut u32, i: u32) -> u32 {
+  func bump() -> []mut u32 { s = s[..0]  return s }
+  assert i < s.len
+  s[i] = bump().len + 5
+  return s.len
+}
+func pick(s: []mut u32) -> []mut u32 { buf[0] += 1  return s }
+func name(v: [][]u8, i: u32) -> []u8 { assert i < v.len  return v[i] }
+func opts(s: []?*u32, i: u32) -> u32 { assert i < s.len  if let p = s[i] { return p.* } return if s[i] == none { 1 } else { 0 } }
+func swap(s: []mut u32, a: u32, b: u32) { assert a < s.len && b < s.len  let t = s[a]  s[a] = s[b]  s[b] = t }
+func rev(s: []mut u32) { let i: u32 = 0  let j = s.len  while i < j { j -= 1  if i < s.len && j < s.len { swap(s, i, j) } i += 1 } }
+
+test "stores" {
+  assert order(buf, 1) == 101 && buf[1] == 9
+  assert order2(ps, 1) == 101 && ps[1].x == 7 && ps[1].y == 8
+  assert order3(buf, 2) == 102 && buf[2] == 12
+  assert order4(buf, 3) == 0 && buf[3] == 5
+  assert name(names, 1).len == 3
+  assert opts(opt, 1) == 1
+  opt[1] = &buf[3]
+  assert opts(opt, 1) == 5
+  buf[..] = [1, 2, 3, 4]
+  rev(buf)
+  assert buf[0] == 4 && buf[3] == 1 && buf[1] == 3
+}
+`)
+  expect(result.failed).toEqual([])
+  expect(result.ran).toEqual(['stores'])
+})

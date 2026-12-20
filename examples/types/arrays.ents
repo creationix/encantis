@@ -84,7 +84,7 @@ test "mutable data" {
 
 test "slices" {
   assert as_slice.len == 12
-  assert (as_slice[7] ?? 0) == 'w'     // a slice's index is checked at run time
+  assert as_slice[7] == 'w'            // proven: the line above says that 7 is below its length
 }
 
 test "null-terminated" {
@@ -114,7 +114,7 @@ test "ranged grid" {
 
 test "nested string arrays" {
   assert names.len == 3
-  assert (names[1] ?? "").len == 3
+  assert names[1].len == 3
   assert c_names.len == 3
-  assert cstr_len(c_names[2] ?? "") == 7    // scanned for its zero byte
+  assert cstr_len(c_names[2]) == 7    // scanned for its zero byte
 }

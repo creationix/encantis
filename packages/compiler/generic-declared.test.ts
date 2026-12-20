@@ -283,6 +283,7 @@ describe('random generics', () => {
       ['c', () => 'u8'],
       ['d', () => 'i32'],
       ['s', () => '[]u8'],
+      ['t', () => '[]u8'],
     ]
     const value = (depth = 1): Text => {
       const kind = roll(depth === 0 ? 8 : 12)
@@ -296,7 +297,7 @@ describe('random generics', () => {
     }
     let fresh = 0
     const statement = (depth = 1): Text => {
-      const kind = roll(depth === 0 ? 9 : 12)
+      const kind = roll(depth === 0 ? 11 : 17)
       const [x, y, z] = [value(), value(), number(1)]
       const local = `x${fresh++}`
       const to = pick(['u8', 'u16', 'u32', 'u64'])
@@ -311,9 +312,26 @@ describe('random generics', () => {
       if (kind === 6) return (by) => `let ${local}: *[${z(by)}]u8 = q`
       if (kind === 7) return (by) => `let ${local}: *[${z(by)}]${of(by)} = p`
       if (kind === 8) return (by) => `let ${local} = take(${x(by)} as u32, q[0..${y(by)}])`
+      // An element of a slice, or of an array, whose index is compared with
+      // its length, or with a number (#693)
+      const list = pick(['s', 's', 'q', 'r'])
+      const at = pick<Text>([x, x, x, z, (by) => `${x(by)} + 1`])
+      const read: Text = (by) => `let ${local}: u8 = ${list}[${at(by)}]`
+      if (kind === 9) return read
+      if (kind === 10) {
+        const most = pick<Text>([() => `${list}.len`, () => `${list}.len`, () => `${list}.len`, z])
+        const c: Text = (by) => `${x(by)} ${op} ${most(by)}`
+        const op = pick(['<', '<', '<', '<='])
+        const form = pick<Text>([(by) => `assert ${c(by)}\n${read(by)}`, (by) => `while ${c(by)} {\n${read(by)}\nbreak\n}`, (by) => `return when !(${c(by)})\n${read(by)}`, (by) => `if ${c(by)} { ${read(by)} }`, (by) => `if true { for k${local} in ${most(by)} { let ${local}: u8 = ${list}[k${local}] } }`])
+        return form
+      }
       const inner = statement(depth - 1)
-      if (kind === 9) return (by) => `if ${x(by)} < ${y(by)} {\n${inner(by)}\n}`
-      if (kind === 10) return (by) => `for k${local} in ${z(by)} {\nlet y${local}: u8 = q[k${local}]\n${inner(by)}\n}`
+      if (kind === 13) return (by) => `while ${x(by)} < ${y(by)} {\n${inner(by)}\nbreak\n}`
+      if (kind === 14) return (by) => `for k${local}, _ in s {\nlet y${local}: u8 = s[k${local}]\n${inner(by)}\n}`
+      if (kind === 15) return (by) => `assert ${x(by)} < ${y(by)}\n${inner(by)}`
+      if (kind === 16) return (by) => `while ${x(by)} >= ${y(by)} {\na += 1\n}\n${inner(by)}`
+      if (kind === 11) return (by) => `if ${x(by)} < ${y(by)} {\n${inner(by)}\n}`
+      if (kind === 12) return (by) => `for k${local} in ${z(by)} {\nlet y${local}: u8 = q[k${local}]\n${inner(by)}\n}`
       return (by) => `assert ${x(by)} <= ${y(by)}\n${inner(by)}`
     }
     const body = Array.from({ length: 1 + roll(3) }, () => statement())
@@ -321,7 +339,7 @@ describe('random generics', () => {
     const text = (by: By, extra = ''): string => {
       const type = applied && !by ? `func S(comptime n: ${N}, comptime m: ${typeM(null)}, comptime T: type) -> type => (${fields.map((f) => f(null)).join(', ')})\n` : ''
       const comptime = by ? '' : `comptime n: ${N}, comptime m: ${typeM(null)}, comptime T: ${C}, `
-      return `func take(x: u32, s: []u8) -> u32 => x\n${type}func f(${comptime}${typed(by)}) {\n${extra}${body.map((s) => s(by)).join('\n')}\n}`
+      return `func take(x: u32, s: []u8) -> u32 => x\n${type}func f(${comptime}${typed(by)}) {\n${extra}let r: []u8 = t[..${other(by)}] ?? t\n${body.map((s) => s(by)).join('\n')}\n}`
     }
     const used_ = (by: Exclude<By, null>, extra: string) =>
       `${text(null, extra)}\nexport func run(${typed(by)}) { f(${by.n}, ${by.m}, ${by.T}, ${params.map(([p]) => p).join(', ')}) }`

@@ -1289,13 +1289,17 @@ describe('indexes not known to be in range', () => {
     expect(errs('if let p = &s[i] { p.* = 1 }\nb[i & 15] = 1', 's: []mut u8, b: *mut [16]u8, i: u32')).toEqual([])
   })
 
-  test("a slice's length is only known at run time: a constant index is not proven either", () => {
+  test("a slice's length is only known at run time: a constant index is not proven either, but by a comparison with it", () => {
     const constant = (k: number, type: string) =>
       `index ${k} on ${type} requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })`
     expect(errs('let a = s[0]', 's: []u8')).toEqual([constant(0, '[]u8')])
     expect(errs('let a = rows[1][0]', 'rows: [][2]i32')).toEqual([constant(1, '[][2]i32')])
     expect(errs('s[0] = 1', 's: []mut u8')).toEqual(['writing to an element of a slice needs its index checked: use if let on its address (&s[i])'])
-    expect(errs('let a = names[0]')).toEqual([constant(0, '[][]u8')])
+    expect(errs('let a = s[0]  let b = s[4]', 's: []u8').length).toBe(2)
+    expect(errs('assert s.len > 4\nlet a = s[0]  let b = s[4]  let c = s[5]', 's: []u8')).toEqual([constant(5, '[]u8')])
+    // the length of data is a number
+    expect(errs('let a = names[0]')).toEqual([])
+    expect(errs('let a = names[9]')).toEqual([constant(9, '[][]u8')])
     expect(errs('let a = s[0] ?? 0\nif let b = s[2] { }\nlet c = s.ptr[0]', 's: []u8')).toEqual([])
   })
 
