@@ -1264,7 +1264,7 @@ function addressOf(place: MemoryPlace): string {
 function copiedFrom(type: ResolvedType, expr: AST.Expr, ctx: CodegenContext): { place: MemoryPlace; source: AST.Expr } | null {
   let source = ungroup(expr)
   while (source.kind === 'AnnotationExpr') source = ungroup(source.expr)
-  if (source.kind !== 'MemberExpr' && source.kind !== 'IndexExpr') return null
+  if (source.kind !== 'MemberExpr' && source.kind !== 'IndexExpr' && source.kind !== 'CoalesceExpr') return null
   // (xs[i] with an index to be tested is an optional, none where it fails)
   if (source.kind === 'IndexExpr' && ctx.unproven.has(source)) return null
   const from = lookupExprType(source, ctx)
@@ -3006,7 +3006,8 @@ function elementAddress(expr: AST.IndexExpr, ctx: CodegenContext): string {
 // Where an expression's value lies in memory, when it names a place there: an
 // indexed element (xs[i]), a dereference (p.*), a field reached through a
 // pointer (p.x reads the struct p points to), or a member of any of those
-// (xs[i].b.c). The address is `base`, made when asked for, plus a constant.
+// (xs[i].b.c), or the one of two such places that a `??` gives. The address is
+// `base`, made when asked for, plus a constant.
 interface MemoryPlace {
   base: () => string
   offset: number
@@ -3014,6 +3015,7 @@ interface MemoryPlace {
 
 function memoryPlace(expr: AST.Expr, ctx: CodegenContext): MemoryPlace | null {
   expr = ungroup(expr)
+  if (expr.kind === 'CoalesceExpr') return coalescedPlace(expr, ctx)
   if (expr.kind !== 'MemberExpr' && expr.kind !== 'IndexExpr') return null
   const object = ungroup(expr.object)
   const objType = lookupExprType(object, ctx)
@@ -3043,6 +3045,30 @@ function memoryPlace(expr: AST.Expr, ctx: CodegenContext): MemoryPlace | null {
   const offset = fieldOffset(u, field)
   const struct = offset === null ? null : memoryPlace(object, ctx)
   return struct && offset !== null ? { base: struct.base, offset: struct.offset + offset } : null
+}
+
+// Where the value of xs[i] ?? other lies, where both lie in memory as what the
+// `??` gives: so a part of it is read alone, and it is copied as any place is.
+function coalescedPlace(expr: AST.CoalesceExpr, ctx: CodegenContext): MemoryPlace | null {
+  const index = ungroup(expr.expr)
+  const type = ctx.types.get(typeKey(expr.span.start, 'CoalesceBinding'))
+  if (!type || index.kind !== 'IndexExpr' || holdsOptionals(index, ctx)) return null
+  if (alwaysPresent(index, ctx)) return memoryPlace(index, ctx)
+  const same = (e: AST.Expr) => {
+    const t = lookupExprType(ungroup(e), ctx)
+    return !!t && RT.sameInMemory(t, type)
+  }
+  if (!same(index) || !same(expr.fallback) || !memoryPlace(expr.fallback, ctx)) return null
+  return {
+    offset: 0,
+    base: () => {
+      const uid = scratchId(expr.span.start)
+      const at = checkedIndex(index.object, index.index, namedParts('coal', uid), ctx)
+      if (!at) throw new Error(`No length to check the index at offset ${index.span.start} against`)
+      const address = `(if (result i32) ${at.fits} (then ${indexedAddress(index.object, at.ptr, at.idx, ctx)}) (else ${lvalueAddressOf(expr.fallback, ctx)}))`
+      return at.setup.length === 0 ? address : `(block (result i32) ${at.setup.join(' ')} ${address})`
+    },
+  }
 }
 
 function lvalueAddressOf(expr: AST.Expr, ctx: CodegenContext): string | null {
@@ -3873,6 +3899,11 @@ function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
   // With nothing to check, the fallback is never used.
   const leftType = lookupExprType(expr.expr, ctx)
   if (alwaysPresent(expr.expr, ctx)) return exprToWat(expr.expr, ctx)
+
+  // A value of several parts that lies in one of two places is loaded once,
+  // from the one it is in
+  const place = partsUpTo(elemType, 2) > 1 ? coalescedPlace(expr, ctx) : null
+  if (place) return loadFromMemory(elemType, place.base(), ctx)
 
   // Check if this is a bounds-checked index expression
   const index = ungroup(expr.expr)

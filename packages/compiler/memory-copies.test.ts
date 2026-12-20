@@ -225,6 +225,56 @@ data here: *mut Box = mut (1, (0.0, 0.0, 0.0), [[0; 7]; 4], [(0, "a", (0.0, 0.0,
   })
 })
 
+// The value of a `??` whose sides both lie in memory lies in one of the two
+// places: one address is picked, and what is read is read there (#711).
+describe('the one of two places that a ?? gives', () => {
+  const HEAD = `export memory 1
+type P = (a: u8, b: u32, c: u16)
+type B = (rows: [4][8]u8, ps: [4]P, ss: [4][]u8, ptrs: [4]*u8, wide: [4][8]u16)
+global calls: u32 = 0
+func next() -> u32#4 { calls += 1  return calls & 3 }
+`
+  const bodyOf = (body: string) => {
+    const wat = watOfSource(`${HEAD}export func f(p: *mut B, q: *B, xs: []P, n: u32, i: u32#4) -> u32 { ${body} }`)
+    return wat.slice(wat.indexOf('(func $f '), wat.indexOf('\n)', wat.indexOf('(func $f ')))
+  }
+  const count = (text: string, what: RegExp) => text.match(what)?.length ?? 0
+  for (const [body, loads, copies] of [
+    ['return (p.rows[n] ?? p.rows[i])[1]', 1, 0],
+    ['return (p.ps[n] ?? p.ps[i]).c', 1, 0],
+    ['return (p.ps[n] ?? (q.ps[n] ?? p.ps[i])).c', 1, 0],
+    ['return (xs[n] ?? q.ps[0]).b', 1, 0],
+    ['return (p.ss[n] ?? p.ss[i]).len', 1, 0],
+    ['let r = p.ps[n] ?? p.ps[i]  return r.b + r.a', 3, 0],
+    ['p.rows[i] = p.rows[n] ?? q.rows[0]  return 0', 1, 0],
+    ['p.wide[i] = p.wide[n] ?? q.wide[0]  return 0', 0, 1],
+    // A side that is a literal, a call or of another type is in no such place
+    ['return (p.rows[n] ?? [0; 8])[1]', 8, 0],
+  ] as const) {
+    test(body, () => {
+      const text = bodyOf(body)
+      expect([count(text, /\.load/g), count(text, /memory\.copy/g)]).toEqual([loads, copies])
+    })
+  }
+
+  test('what it reads, and which side runs', async () => {
+    const bytes = await wasmOfSource(`${HEAD}export func part(p: *B, n: u32, i: u32#4) -> u32 => (p.rows[n] ?? p.rows[i])[7]
+export func lazy(p: *B, n: u32) -> u32 { let r = p.rows[n] ?? p.rows[next()]  return r[0] + calls * 1000 }
+export func copy(p: *mut B, n: u32) { p.rows[1] = p.rows[n] ?? p.rows[0] }
+`)
+    const e = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(bytes))).exports as Record<string, (...args: number[]) => number> & { memory: WebAssembly.Memory }
+    const memory = new Uint8Array(e.memory.buffer)
+    for (let k = 0; k < 32; k++) memory[64 + k] = k
+    expect([e.part(64, 2, 1), e.part(64, 4, 1), e.part(64, -1, 3)]).toEqual([23, 15, 31])
+    // The fallback's call is made only where the index is out of range
+    expect([e.lazy(64, 3), e.lazy(64, 9), e.lazy(64, 0)]).toEqual([24, 1008, 1000])
+    e.copy(64, 3)
+    expect([...memory.subarray(72, 80)]).toEqual([24, 25, 26, 27, 28, 29, 30, 31])
+    e.copy(64, 4)
+    expect([...memory.subarray(72, 80)]).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+  })
+})
+
 describe('a literal with parts that are copied', () => {
   test('reads all of them before it writes any', async () => {
     const { exports, bytes } = await run(`${TYPES}type Two = (a: V3, n: u8, b: V3)
