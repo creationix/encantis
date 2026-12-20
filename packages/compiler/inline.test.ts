@@ -525,6 +525,31 @@ export func run() -> u32 => used()
     expect(program).not.toContain('dead')
   })
 
+  test('a function in a type an instance is given leads to no call of the instance', async () => {
+    const set = 'func Set(comptime K: type, comptime hash: (K) -> u32) -> type => (key: K)\nfunc hash(x: u32) -> u32 => x\n'
+    // main's call of tagged, reached through hash from size's instance, is main's
+    const wat = await programWat({
+      'lib.ents': `
+func count(x: u32, s: []u8) -> u32 => x + s.len
+func same(comptime T: type, x: T) -> T => x
+export func size(comptime T: type) -> u32 => sizeof(T)
+export inline func tagged(x: u32) -> u32 => count(same(x), "tag")
+`,
+      'main.ents': `
+import "./lib" ( "size" func size(comptime T: type) -> u32  "tagged" func put(x: u32) -> u32 )
+${set}export func run() -> u32 => size(Set(u32, hash)) + put(1)
+`,
+    })
+    const { instance } = await WebAssembly.instantiate(await wasmOfWat(wat))
+    expect((instance.exports.run as () => unknown)()).toBe(8)
+    // and an inline instance's body is looked through for its own calls alone
+    const source = `${set}inline func size(comptime T: type) -> u32 => sizeof(T)
+inline func of(x: u32) -> u32 => size(Set(u32, hash)) + x
+export func run() -> u32 => of(2)
+`
+    expect((await exportsOf(source)).run()).toBe(6)
+  })
+
   test("an inline function a test imports is put in the test, with its data and the functions its body declares", async () => {
     for (const inline of ['inline ', '']) {
       const lib = `

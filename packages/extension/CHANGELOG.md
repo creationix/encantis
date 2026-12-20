@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: a program with a `Set(K, hash, eq)`, or another type given functions, builds where it calls an `inline func` of another module. Its data or the generics it calls could be left out, so the module didn't validate, and an inline function that calls an inline generic on such a type ran the compiler out of stack (#727).
 - `lib/stack.ents` has typed allocators: `alloc_one(T)` and `zeroed_one(T)`, a `*mut T`, and `alloc_n(T, n)` and `zeroed_n(T, n)`, a `[]mut T`. `zeroed_one([4]i32)` is as small as `zeroed(16) as *mut [4]i32`, 7 bytes less than a fill of what `alloc_one` gave where the program calls `zeroed` elsewhere. A program that uses none of them is the same bytes (#645).
 - Hover on a nested function of a generic says once what it captures, which is the same in every instance, and lists its signature in each instance where those differ. `hover --json` gives these as `captures` and `instances`, where it gave `capturesIn` (#402).
 - `xs[n] ?? ys[i]` of rows, structs or slices in memory loads the one it gives, where it had the loads of both: `(p.rows[n] ?? p.rows[i])[1]` is one load, not 2,000 for rows of 1,000, and `p.rows[j] = p.rows[n] ?? p.rows[i]` is one `memory.copy` (#711).

@@ -2448,8 +2448,9 @@ function splicedInline(roots: readonly InlineRoot[], targets: ReadonlyMap<string
       if (!n || typeof n !== 'object' || seen.has(n)) return
       seen.add(n)
       const kind = (n as { kind?: unknown }).kind
-      // (a test in a test is a root of its own, with its own imports)
-      if (kind === 'TypeFuncDecl' || kind === 'TestDecl') return
+      // (a test in a test is a root of its own, with its own imports; a type
+      // an instance is given is no code, and leads to the functions it names)
+      if (kind === 'TypeFuncDecl' || kind === 'TestDecl' || kind === 'BoundType') return
       if (kind === 'CallExpr') {
         const call = n as AST.CallExpr
         const lowered = checkResult.calls.get(call)
