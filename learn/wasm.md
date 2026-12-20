@@ -788,7 +788,7 @@ func clear(p: [*]mut u32, n: u32) { p[..n] = 0 }
   (if (i32.eqz (i32.eq (local.get $dst_len) (local.get $src_len))) (then (unreachable)))
   (memory.copy (local.get $dst_ptr) (local.get $src_ptr) (local.get $dst_len)))
 (func $clear (param $p i32) (param $n i32)
-  (if (i32.eqz (i32.le_u (local.get $n) (i32.const 1073741823))) (then (unreachable)))
+  (if (i32.shr_u (local.get $n) (i32.const 30)) (then (unreachable)))
   (memory.fill (local.get $p) (i32.const 0) (i32.mul (local.get $n) (i32.const 4))))
 ```
 
@@ -827,19 +827,11 @@ func fill(v: u32) { words[..] = v }
 
 ```wat
 (func $fill (param $v i32)
-  (local $__bulk_p_55 i32)
   (local $__bulk_n_55 i32)
-  (local $__bulk_v_55 i32)
-  (local.set $__bulk_p_55 (i32.const 8))
-  (local.set $__bulk_n_55 (i32.const 4))
-  (local.set $__bulk_v_55 (local.get $v))
-  (block $__fill_55
-    (loop $__fill_next_55
-      (br_if $__fill_55 (i32.eqz (local.get $__bulk_n_55)))
-      (i32.store (local.get $__bulk_p_55) (local.get $__bulk_v_55))
-      (local.set $__bulk_p_55 (i32.add (local.get $__bulk_p_55) (i32.const 4)))
-      (local.set $__bulk_n_55 (i32.sub (local.get $__bulk_n_55) (i32.const 1)))
-      (br $__fill_next_55))))
+  (local.set $__bulk_n_55 (i32.const 0))
+  (loop $__fill_next_55
+    (i32.store (i32.add (i32.const 8) (i32.mul (local.get $__bulk_n_55) (i32.const 4))) (local.get $v))
+    (br_if $__fill_next_55 (i32.lt_u (local.tee $__bulk_n_55 (i32.add (local.get $__bulk_n_55) (i32.const 1))) (i32.const 4)))))
 ```
 
 ### Type views

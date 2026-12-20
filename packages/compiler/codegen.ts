@@ -114,6 +114,8 @@ export interface CodegenContext {
   lengthChecked: Set<AST.SliceExpr>
   // Range assignments whose bytes memory holds (see TypeCheckResult.countFits)
   countFits: Set<AST.SliceExpr>
+  // Range assignments that test their count (see TypeCheckResult.countStated)
+  countStated: Set<AST.SliceExpr>
   // The if let chains that take every variant apart (TypeCheckResult.exhaustive)
   exhaustive: TypeCheckResult['exhaustive']
   traps: TypeCheckResult['traps']
@@ -186,6 +188,7 @@ function createContext(checkResult: TypeCheckResult, literalRefs: Map<number, { 
     fills: checkResult.fills,
     lengthChecked: checkResult.lengthChecked,
     countFits: checkResult.countFits,
+    countStated: checkResult.countStated,
     exhaustive: checkResult.exhaustive,
     traps: checkResult.traps,
     exitingCondition: checkResult.exitingCondition,
@@ -3467,9 +3470,16 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // they don't (countFits).
   const limit = Math.floor(0xffffffff / stride)
   let wide = stride > 1 && !ctx.countFits.has(target)
-  const tests = () => (wide ? [...checks, `(i32.le_u ${count} (i32.const ${limit}))`] : checks)
+  // (elements of 2^k bytes: below 2^(32 - k), so no bit from there up is set)
+  const shift = 32 - Math.log2(stride)
+  const bytesFit = () => (Number.isInteger(shift) ? `(i32.eqz (i32.shr_u ${count} (i32.const ${shift})))` : `(i32.le_u ${count} (i32.const ${limit}))`)
+  const tests = () => (wide ? [...checks, bytesFit()] : checks)
   const all = () => tests().reduce((a, c) => `(i32.and ${a} ${c})`)
-  const trap = () => (tests().length === 0 ? '' : `\n(if (i32.eqz ${all()}) (then (unreachable)))`)
+  const trap = () => {
+    if (tests().length === 0) return ''
+    const fails = /^\(i32\.eqz ([^]*)\)$/.exec(all())?.[1] ?? `(i32.eqz ${all()})`
+    return `\n(if ${fails} (then (unreachable)))`
+  }
 
   if (copy) {
     direct(srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : [src])
@@ -3533,18 +3543,35 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   // range is tested. Whether it fits is computed with the range, before the
   // value can change what its bounds read, and trapped on after.
   const tested = (set: string) => {
-    if (tests().length === 0) return `${setDst()}\n${set}`
+    if (tests().length === 0 || !set) return `${setDst()}${trap()}\n${set}`
     const ok = scratchLocal(ctx, 'i32')
     return `${setDst()}\n(local.set ${ok} ${all()})\n${set}\n(if (i32.eqz (local.get ${ok})) (then (unreachable)))`
   }
-  const fill = (set: string, store: string) => `${tested(set)}
-(block $__fill_${uid}
-  (loop $__fill_next_${uid}
-    (br_if $__fill_${uid} (i32.eqz (local.get ${n})))
-    ${store}
+  // The loop written by hand. Of a constant count it has a pass at least, and
+  // an element of one value is stored at an index; else a pointer steps from
+  // one element to the next, and what is left is counted down.
+  const fill = (set: string, store: (at: string) => string) => {
+    // It counts elements, so no count of them wraps: one that memory doesn't
+    // hold stops at the end of memory, as in any loop.
+    wide &&= ctx.countStated.has(target)
+    const passes = /^\(i32\.const (\d+)\)$/.exec(dst.count)?.[1]
+    const next = `$__fill_next_${uid}`
+    if (passes === '0') return tested(set)
+    if (passes !== undefined && typeToWasm(cell).length === 1) {
+      if (isSimple(dst.first) && !setsLocalOf(set, dst.first)) at = dst.first
+      count = dst.count
+      return `${tested(set)}
+(local.set ${n} (i32.const 0))
+(loop ${next}
+  ${store(`(i32.add ${at} (i32.mul (local.get ${n}) (i32.const ${stride})))`)}
+  (br_if ${next} (i32.lt_u (local.tee ${n} (i32.add (local.get ${n}) (i32.const 1))) ${count})))`
+    }
+    const loop = `(loop ${next}
+    ${store(`(local.get ${p})`)}
     (local.set ${p} (i32.add (local.get ${p}) (i32.const ${stride})))
-    (local.set ${n} (i32.sub (local.get ${n}) (i32.const 1)))
-    (br $__fill_next_${uid})))`
+    (br_if ${next} (local.tee ${n} (i32.sub (local.get ${n}) (i32.const 1)))))`
+    return `${tested(set)}\n${passes === undefined ? `(if (local.get ${n}) (then\n  ${loop}))` : loop}`
+  }
 
   // An element that holds an enum is stored as an assignment stores it, from
   // what is computed once before the loop: the values of the parts of a value
@@ -3559,17 +3586,17 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
     if (fixed) {
       const sets: string[] = []
       const held = fixed.map((part) => {
-        if (CONSTANT.test(part.value)) return part
+        if (CONSTANT.test(part.value) || isSimple(part.value)) return part
         const t = scratchLocal(ctx, typeToWasmSingle(part.type))
         sets.push(`${part.value}\n(local.set ${t})`)
         return { ...part, value: `(local.get ${t})` }
       })
-      return fill(sets.join('\n'), storeParts(held, `(local.get ${p})`, ctx))
+      return fill(sets.join('\n'), (at) => storeParts(held, at, ctx))
     }
     const v = exprToWat(value, ctx)
     const temps = typeToWasm(cell).map((type) => scratchLocal(ctx, type))
     const set = [v, ...[...temps].reverse().map((t) => `(local.set ${t})`)].join('\n')
-    return fill(set, storeRegsAt(cell, `(local.get ${p})`, 0, temps.map((t) => `(local.get ${t})`), { next: 0 }, ctx))
+    return fill(set, (at) => storeRegsAt(cell, at, 0, temps.map((t) => `(local.get ${t})`), { next: 0 }, ctx))
   }
 
   const v = exprToWat(value, ctx)
@@ -3596,18 +3623,11 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   }
   // Wider elements, and elements of several values (a struct, a slice, a
   // wide integer): the value is computed once, and stored into each one.
-  let set: string
-  let held: string
-  if (wasm.length === 1) {
-    const t = `$__bulk_v_${uid}`
-    set = `(local.set ${t} ${v})`
-    held = `(local.get ${t})`
-  } else {
-    const temps = wasm.map((type) => scratchLocal(ctx, type))
-    set = [v, ...[...temps].reverse().map((t) => `(local.set ${t})`)].join('\n')
-    held = temps.map((t) => `(local.get ${t})`).join(' ')
-  }
-  return fill(set, storeToMemory(cell, `(local.get ${p})`, held, ctx))
+  // (read where it is stored, if each part is a constant or a local)
+  const temps = parts?.every((part) => isSimple(part) || CONSTANT.test(part)) ? null : wasm.length === 1 ? [`$__bulk_v_${uid}`] : wasm.map((type) => scratchLocal(ctx, type))
+  const set = temps ? [v, ...[...temps].reverse().map((t) => `(local.set ${t})`)].join('\n') : ''
+  const held = temps ? temps.map((t) => `(local.get ${t})`).join(' ') : v
+  return fill(set, (at) => storeToMemory(cell, at, held, ctx))
 }
 
 // &items[i]: the element's address. For an optional result (?*T, when the

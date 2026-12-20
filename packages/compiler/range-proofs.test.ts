@@ -517,7 +517,7 @@ export func f(a: u32, b: u32, n: u32) -> u32 {
 })
 
 describe('a count that is the length of a slice has its bytes in memory (#642)', () => {
-  const tests = (code: string) => watOfSource(`export memory\ntype P = (a: u32, b: u32, c: u32)\nexport func f(s: []mut u32, r: []u32, d: [*]mut u32, q: [*]u32, w: [*]mut u64, z: [*]mut u16, n: u32, at: u32) {\n${code}\n}`).match(/i32\.le_u \S+ \S+ \(i32\.const \d{6,}\)/g)?.length ?? 0
+  const tests = (code: string) => watOfSource(`export memory\ntype P = (a: u32, b: u32, c: u32)\nexport func f(s: []mut u32, r: []u32, d: [*]mut u32, q: [*]u32, w: [*]mut u64, z: [*]mut u16, n: u32, at: u32) {\n${code}\n}`).match(/i32\.le_u \S+ \S+ \(i32\.const \d{6,}\)|i32\.shr_u \S+ \S+ \(i32\.const (29|30|31)\)/g)?.length ?? 0
 
   test('no test of one, nor of a range of one', () => {
     for (const code of ['s[..] = 0', 'd[..s.len] = 0', 'd[at..at + s.len] = 0', 's[..] = r', 'd[..n] = r', 's[..n] = q[..n]', 's[at..n] = 0', 'let k = s.len\nd[..k] = 0', 'let x = q[..n]\nd[..x.len] = 0', 'z[..s.len] = 0', 'd[..r.len] = r\nd[..r.len] = 0']) {
@@ -543,14 +543,22 @@ describe('a count that is the length of a slice has its bytes in memory (#642)',
     // (the assert's own comparison is the one that is left)
     expect(tests('assert n <= 1073741823\nd[..n] = 0')).toBe(1)
     expect(tests('assert n <= 1073741824\nd[..n] = 0')).toBe(2)
-    expect(tests('d[..n] = 0\nd[..n] = 1')).toBe(1)
-    expect(tests('d[..n] = 0\nif at == 1 { d[at..at + n] = 1 }')).toBe(1)
-    expect(tests('d[at..at + n] = 0\nfor i in 3 { d[..n] = 1 }')).toBe(1)
-    expect(tests('d[..n] = 0\nn += 1\nd[..n] = 1')).toBe(2)
-    expect(tests('if at == 1 { d[..n] = 0 }\nd[..n] = 1')).toBe(2)
-    expect(tests('d[..n] = 0\nw[..n] = 1')).toBe(2)
-    expect(tests('w[..n] = 0\nd[..n] = 1')).toBe(1)
-    expect(tests('z[..n] = 0\nd[..n] = 1')).toBe(2)
+    expect(tests('d[..n] = 0\nd[..n] = 0')).toBe(1)
+    expect(tests('d[..n] = 0\nif at == 1 { d[at..at + n] = 0 }')).toBe(1)
+    expect(tests('d[at..at + n] = 0\nfor i in 3 { d[..n] = 0 }')).toBe(1)
+    expect(tests('d[..n] = 0\nn += 1\nd[..n] = 0')).toBe(2)
+    expect(tests('if at == 1 { d[..n] = 0 }\nd[..n] = 0')).toBe(2)
+    expect(tests('d[..n] = 0\nw[..n] = 0')).toBe(2)
+    expect(tests('w[..n] = 0\nd[..n] = 0')).toBe(1)
+    expect(tests('z[..n] = 0\nd[..n] = 0')).toBe(2)
+    // A fill with any other value is a loop, which counts no bytes: it has no
+    // test, and says nothing of the count to the next
+    expect(tests('d[..n] = 7')).toBe(0)
+    expect(tests('d[..n] = at')).toBe(0)
+    expect(tests('d[..n] = 7\nw[..n] = 7')).toBe(0)
+    expect(tests('d[..n] = 7\nd[..n] = 0')).toBe(1)
+    expect(tests('d[..n] = 0\nd[..n] = 7')).toBe(1)
+    expect(tests('d[..n] = 0xffffffff\nd[..n] = 0')).toBe(1)
   })
 
   test('a def that wraps in its type is that value in a bound', () => {
@@ -691,7 +699,8 @@ describe('every range and length proven in a random program holds when it runs',
       const [x, y] = [pick([word(), word(), '0']), random() < 0.5 ? word() : `${word()} ${pick(['+', '-'])} ${word()}`]
       const c = pick([`${y} - ${x} <= 6`, `${x} <= ${y} && ${y} <= 6`, `${y} <= 6`, `${y} <= 2000000000`, `${y} - ${x} < 1073741824`])
       const [from, to] = pick([[x, y], [x, y], [x, `${x} + ${y}`]])
-      const fill = () => site(`qw[${from}..${to}] = 9`, (k) => `fill(${k}, ${from}, ${to})`)
+      // (zeros are one memory.fill, whose bytes are tested, and nines a loop)
+      const fill = () => (random() < 0.7 ? site(`qw[${from}..${to}] = 0`, (k) => `fill(${k}, ${from}, ${to})`) : site(`qw[${from}..${to}] = 9`, (k) => `nines(${k}, ${from}, ${to})`))
       return pick([fill, () => `assert ${c}\n${fill()}`, () => `if ${c} {\n${fill()}\n}`, () => `${fill()}\n${random() < 0.4 ? `${write()}\n` : ''}${fill()}`])()
     }
     const copy = (): string => {
@@ -858,7 +867,11 @@ func copy(k: u32, d: []mut u8, many: bool, x: u32, y: u32, s: []mut u8, from_man
 func fill(k: u32, x: u32, y: u32) {
   if y - x > 1073741823 { failed(k, 3)  unreachable }
   let to_ = qwords.ptr + x
-  to_[..y - x] = 9
+  to_[..y - x] = 0
+}
+func nines(k: u32, x: u32, y: u32) {
+  let to_ = qwords.ptr + x
+  for i in y - x { to_[i] = 9 }
 }
 func copy_all(k: u32, d: []mut u8, many: bool, x: u32, y: u32, s: []mut u8) {
   fits(k, d, many, x, y)
