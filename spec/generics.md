@@ -1405,7 +1405,7 @@ export func next(comptime n: u32, comptime T: type, i: u32#n) -> T => i + 1
 ```errors
 cannot assign bool to u32#n
 cannot assign u32#n to T
-runtime index on *[n]T requires 'if let' or '??' (no optional type for T)
+runtime index on *[n]T requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 cannot assign *[4]bool to *[4]u32
 cannot assign u32 to u8
 cannot assign *[sizeof(T)]bool to *[sizeof(T)]u8
@@ -4241,7 +4241,7 @@ export func z() -> u32 => sum(nothing)
 ```
 
 ```errors
-runtime index on *[0]u32 requires 'if let' or '??' (no optional type for u32), in sum(n = 0)
+runtime index on *[0]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in sum(n = 0)
 ```
 
 Recursion on a value that changes: with no compile-time `if`, each instance asks for the next, until the limit of nested instantiations. `e - 1` is `u32` arithmetic on the constant `0:u32` in `pow(e = 0)`, and wraps, as it does written by hand. The error shows how the chain began and the argument that wrapped.
