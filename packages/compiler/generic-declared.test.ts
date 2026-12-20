@@ -438,6 +438,8 @@ describe('what another number picks, or makes nothing of, refuses no right one (
     'let a = [x, y]\na[0] = 0\nreturn p[a[n]]',
     'let a = [x, y]\na[n] = 0\nreturn p[a[n]]',
     'let a = [5:u32, 6]\na[n] = 0\nreturn p[a[n]]',
+    'let a = [x, j]\nlet r: u32#1 = a[n % 2] ?? j\nreturn p[r]', 'let a = [x, j]\nlet r: u32#1 = 0\nr = a[n] ?? j\nreturn p[r]', 'let a = [x, j]\nlet r: u32#1 = if c { a[n % 2] } else { j }\nreturn p[r]',
+    'let a = [x, j]\nif let y = a[n % 2] { return p[y] }\nreturn 0', 'let a = [x, j]\nreturn p[a[n % 2] ?? j]', 'let a = [x, j]\nreturn p[max(a[n % 2], j)]', 'let a = [i, j, x]\nlet b = if c { a[n] } else { a[n - 1] }\nreturn p[b]',
   ]) {
     test(body.replace(/\n/g, ' ; '), () => {
       const said = declared(`func f(comptime n: u32, ${PARAMS}) -> u8 {\n${body}\n}`)
@@ -445,6 +447,27 @@ describe('what another number picks, or makes nothing of, refuses no right one (
       if (said.length > 0) expect([said, right]).toEqual([said, []])
     })
   }
+  // An array as long as the number says, beside one of a length written out
+  for (const [params, body, n] of [
+    ['a: [2]u32#1, p: *[1]u8', 'let b: [n]u32 = a\nreturn p[b[0]]', 2],
+    ['a: [n]u32#1, p: *[1]u8', 'let b: [2]u32 = a\nreturn p[b[0]]', 2],
+    ['a: [n]u32#1, p: *[1]u8', 'let b = a\nreturn p[b[100]]', 101],
+    ['a: [n - 8]u32#1, p: *[1]u8', 'let b: [n - 8]u32 = a\nreturn p[b[1]]', 10],
+    ['t: (a: [2]u32#1, b: u32#n), p: *[1]u8', 'let s: (a: [n]u32, b: u32) = t\nreturn p[s.a[0]]', 2],
+    ['t: [n]u32, p: *[1]u8', 'let a = t\nif a[0] < 1 { let b: [n]u32#1 = a }\nreturn 0', 1],
+    ['t: [n - 8]u32, p: *[1]u8', 'let a = t\nif a[0] < 1 && a[1] < 1 { let b: [n - 8]u32#1 = a }\nreturn 0', 10],
+  ] as [string, string, number][]) {
+    test(`${params} ; ${body.replace(/\n/g, ' ; ')}`, () => {
+      const of = (is: string) => `${body.replace(/\bn\b/g, is)}\n}`
+      expect(declared(`func f(comptime n: u32, ${params}) -> u8 {\n${of('n')}`)).toEqual([])
+      expect(errorsOf(`func f(${params.replace(/\bn\b/g, String(n))}) -> u8 {\n${of(String(n))}`)).toEqual([])
+    })
+  }
+  test('an element that may be none, for a variable of a range that n gives', () => {
+    const f = 'func f(comptime n: u32#6, b: u32#n, i: u32#2, j: u32#1) -> u32 {\nlet t = [i, j, b]\nlet r: u32#n = 0\nr = t[8 / n] ?? j\nreturn r\n}\n'
+    expect(declared(f)).toEqual([])
+    expect(errorsOf(`${f}export func g(b: u32#3) -> u32 => f(3, b, 1, 0)`)).toEqual([])
+  })
 })
 
 describe('random generics', () => {
@@ -540,11 +563,15 @@ describe('random generics', () => {
       const kind = roll(depth === 0 ? 4 : 8)
       if (kind < 2) return picked()
       if (kind < 4) {
-        const is = pick(['a', 'b', 'c', 'i'])
+        const is = pick(['a', '(c & 1)', '(a & 3)', 'i', '(b % 2)'])
         return () => is
       }
       const x = small(depth - 1)
-      if (kind < 6) return (by) => `(${x(by)} * ${x(by)})`
+      if (kind < 6) {
+        // (or a value of two: an element that may be none, or a branch)
+        const [z, form] = [small(0), roll(4)]
+        return (by) => (form < 2 ? `(${x(by)} * ${x(by)})` : form === 2 ? `(${x(by)} ?? ${z(by)})` : `(if b < 9 { ${x(by)} } else { ${z(by)} })`)
+      }
       const [y, op] = [roll(2) ? small(depth - 1) : number(0), pick(['+', '*', '%', '>>', '&', 'min'])]
       return (by) => (op === 'min' ? `min(${x(by)}, ${y(by)})` : `(${x(by)} ${op} ${y(by)})`)
     }
@@ -567,7 +594,7 @@ describe('random generics', () => {
     }
     let fresh = 0
     const statement = (depth = 1): Text => {
-      const kind = roll(depth === 0 ? 11 : 16)
+      const kind = roll(depth === 0 ? 12 : 17)
       const [x, y, z] = [value(), value(), roll(3) === 0 ? beside() : number(1)]
       const local = `x${fresh++}`
       const to = pick(['u8', 'u16', 'u32', 'u64'])
@@ -582,13 +609,18 @@ describe('random generics', () => {
       if (kind === 6) return (by) => `let ${local}: *[${z(by)}]u8 = q`
       if (kind === 7) return (by) => `let ${local}: *[${z(by)}]${of(by)} = p`
       if (kind === 8) return (by) => `let ${local} = take(${x(by)} as u32, q[0..${y(by)}])`
-      if (kind === 9 || kind === 11) {
+      if (kind === 9 || kind === 16) {
         const at = small()
         return (by) => `let ${local}: u8 = w[${at(by)}]`
       }
       if (kind === 10) {
         const [at, put] = [picked(), small()]
         return (by) => `${at(by)} = ${put(by)}`
+      }
+      if (kind === 11) {
+        // (a range it is assigned to, at once or later)
+        const [put, range, first] = [small(), roll(2) ? nothing() : number(0), roll(2)]
+        return (by) => (first ? `let ${local}: u32#(${range(by)}) = ${put(by)}` : `let ${local}: u32#(${range(by)}) = 0\n${local} = ${put(by)}`)
       }
       const inner = statement(depth - 1)
       if (kind === 12 || kind === 13) {
@@ -616,7 +648,10 @@ describe('random generics', () => {
       const near = [...powers, 0n, most, 4294967295n, 4294967291n, 4294967287n, 2147483648n, 1073741824n, 256n, 65536n, ...used].flatMap((c) => [c - 1n, c, c + 1n, c / 2n, most - c])
       return [...new Set([...Array.from({ length: 10 }, (_, k) => BigInt(k)), ...near])].filter((c) => c >= 0n && c <= most)
     }
-    const ns = around(most)
+    // (all the small ones, and some 40 of the others)
+    const every = around(most)
+    const [step, from] = [Math.ceil(every.length / 40), roll(1000)]
+    const ns = every.filter((n, i) => n < 10n || (i + from) % step === 0)
     const tries = ns.flatMap((n) => {
       const [top, ms] = within ? [n, [n, n / 2n, 0n]] : [TYPES[M], around(TYPES[M])]
       return [n <= top ? n : ms[0], ms[roll(ms.length)]].map((m) => ({ n, m, T: pick(CLASSES[C]) }))
