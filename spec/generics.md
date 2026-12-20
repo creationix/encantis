@@ -1390,6 +1390,115 @@ cannot assign T to u32
 
 `n` is a `u32` constant in each instance ([8.7](../docs/encantis.md#inside-the-function)), so `x + n` adds a `u32` to a `T`, and `128 >> (n / 1024)` shifts an untyped `128` by a typed count, which makes it the `i32` it defaults to: neither depends on the number.
 
+What a number may be is worked out from the types of the parameters, and from what memory holds. The declaration is refused where no number in it is right, and not where the largest or the smallest one is.
+
+```ents
+func Vec(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+func count(xs: []u32) -> u32 => xs.len
+
+func pop(comptime n: u32, comptime T: int, v: *mut Vec(n, T)) { v.len = v.len - 1 }
+func part(comptime n: u32, xs: *[n]u32, a: u32, b: u32) -> u32 {
+  assert a <= b
+  return count(xs[a..b])
+}
+func at(comptime n: u8, p: *[n]u8) -> u8 => p[255]
+func below(comptime n: u8) -> u32#n => 255
+func byte(comptime n: u8, x: u8) -> u32#n => x
+func longer(comptime n: u8, p: *[256]u8) -> *[n]u8 => p
+```
+
+```errors
+cannot assign u32 to u32#(n + 1)
+no function 'count' accepts (?[]u32)
+index 255 out of bounds for *[n]u8
+cannot assign int(255) to u32#n
+cannot assign u8 to u32#n
+cannot assign *[256]u8 to *[n]u8
+```
+
+One number further each is right for one: `pop` for 4294967295 elements of no bytes, the others for 255.
+
+```ents
+func Vec(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+
+func pop(comptime n: u32, comptime T: type, v: *mut Vec(n, T)) { v.len = v.len - 1 }
+func at(comptime n: u8, p: *[n]u8) -> u8 => p[254]
+func below(comptime n: u8) -> u32#n => 254
+func byte(comptime n: u8, x: u8) -> u32#(n + 1) => x
+func longer(comptime n: u8, p: *[255]u8) -> *[n]u8 => p
+
+export func f(v: *mut Vec(4294967295, [0]u8), p: *[255]u8, x: u8) -> u32 {
+  pop(v)
+  return at(p) + below(255) + byte(255, x) + longer(255, p)[0]
+}
+```
+
+The type of a value parameter may name the others, of a function and of a generic type, in any order but a circle: an `m` of type `u32#(n + 1)` is at most `n`.
+
+```ents
+func Window(comptime cap: u32, comptime used: u32#(cap + 1)) -> type => (items: [cap]u8, at: u32#(used + 1))
+
+func start(comptime m: u32#(n + 1), comptime n: u32, w: *mut Window(n, m)) { w.at = m }
+func most(comptime n: u32, comptime m: u32#(n + 1), x: u16) -> u32#(m + 1) => x
+
+export func f(w: *mut Window(8, 8), x: u16) -> u32 {
+  start(8, 8, w)
+  return most(65535, 65535, x)
+}
+```
+
+```ents
+func Window(comptime cap: u32, comptime used: u32#(cap + 1)) -> type => (items: [cap]u8, at: u32#(used + 1))
+func most(comptime n: u8, comptime m: u32#(n + 1), x: u16) -> u32#(m + 1) => x
+func least(comptime n: u32, comptime m: u32#(n + 1), x: u32#n) -> u32 => x + m
+func own(comptime m: u32#(m + 1), x: u32) -> u32 => x
+func round(comptime a: u32#(b + 1), comptime b: u32#(a + 1), x: u32) -> u32 => x
+
+export func f(w: *Window(8, 9), x: u32) -> u32 => least(300, 301, 7) + x
+```
+
+```errors
+the type of comptime parameter 'm' needs its own number
+the type of comptime parameter 'a' needs its own number
+the type of comptime parameter 'b' needs its own number
+argument 2 of 'Window': cannot assign int(9) to u32#9
+cannot assign u16 to u32#(m + 1)
+argument 2: cannot assign int(301) to u32#301
+```
+
+A number worked out past those of every type may be any: a shift of it has no most. And an error in a generic type's length or bound gives it in the parameters of the function.
+
+```ents
+func W(comptime k: u16) -> type => (a: u32#(k + 1))
+
+func top(comptime n: u512, x: u32) -> u32#(((n * n * n) >> 511) >> 489) => x
+func put(comptime n: u16, w: *mut W(n)) { w.a = 70000 }
+func half(comptime n: u16, w: *mut W(n / 2), x: u32) { w.a = x }
+func cut(comptime n: u8, p: *[n]u8) -> []u8 => p[0..300]
+```
+
+```errors
+cannot assign int(70000) to u32#(n + 1)
+cannot assign u32 to u32#((n / 2) + 1)
+range 0..300 is out of bounds for *[n]u8
+```
+
+A mistake of a body hides nothing of what an instance's numbers make wrong in another statement, and is said once.
+
+```ents
+func g(comptime T: type, x: u32) -> u32 {
+  let y = nope
+  let a: *[sizeof(T)]u8 = 64 as *[4]u8
+  return x
+}
+export func f(x: u32) -> u32 => g(u8, x) + g(u32, x)
+```
+
+```errors
+unknown identifier 'nope'
+cannot assign *[4]u8 to *[1]u8, in g(T = u8)
+```
+
 A generic nothing calls is not left to its instances: a value of another kind, elements of another type, and an index that no length proves are wrong for every number.
 
 ```ents
@@ -1405,7 +1514,7 @@ export func next(comptime n: u32, comptime T: type, i: u32#n) -> T => i + 1
 ```errors
 cannot assign bool to u32#n
 cannot assign u32#n to T
-runtime index on *[n]T requires 'if let' or '??' (no optional type for T)
+runtime index on *[n]T requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 cannot assign *[4]bool to *[4]u32
 cannot assign u32 to u8
 cannot assign *[sizeof(T)]bool to *[sizeof(T)]u8
@@ -4241,7 +4350,7 @@ export func z() -> u32 => sum(nothing)
 ```
 
 ```errors
-runtime index on *[0]u32 requires 'if let' or '??' (no optional type for u32), in sum(n = 0)
+runtime index on *[0]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in sum(n = 0)
 ```
 
 Recursion on a value that changes: with no compile-time `if`, each instance asks for the next, until the limit of nested instantiations. `e - 1` is `u32` arithmetic on the constant `0:u32` in `pow(e = 0)`, and wraps, as it does written by hand. The error shows how the chain began and the argument that wrapped.

@@ -73,6 +73,68 @@ describe('a ?*T', () => {
   })
 })
 
+describe('a none beside other values', () => {
+  test('has the type of the other branches of an if, in either order', async () => {
+    expect(await runTestsOfSource(`
+      func last(b: bool, p: ?*u8) -> bool { let q = if b { p } else { none }  return q == none }
+      func first(b: bool, p: ?*u8) -> bool { let q = if b { none } else { p }  return q == none }
+      func middle(n: u32, s: ?[]u8) -> bool { let q = if n == 0 { none } elif n == 1 { s } else { none }  return q == none }
+      test "branches" {
+        assert !last(true, &1) && last(false, &1)
+        assert first(true, &1) && !first(false, &1)
+        assert middle(0, "a") && !middle(1, "a") && middle(2, "a")
+      }
+    `)).toEqual({ ran: ['branches'], failed: [] })
+  })
+
+  test('takes the type the other arguments give a type parameter, in either order', async () => {
+    expect(await runTestsOfSource(`
+      func choose(comptime T: type, first: bool, a: T, b: T) -> T => if first { a } else { b }
+      func or(comptime T: type, p: ?*T, x: T) -> T => if let q = p { q.* } else { x }
+      func head(comptime T: type, s: ?[]T, x: T) -> T => if let q = s { q[0] ?? x } else { x }
+      func pick(p: ?*u8) -> u32 {
+        let n: u32 = 0
+        if choose(true, none, p) == none { n += 1 }
+        if choose(false, none, p) == none { n += 2 }
+        if choose(true, p, none) == none { n += 4 }
+        if p.choose2(none) == none { n += 8 }
+        return n
+      }
+      func choose2(comptime T: type, a: T, b: T) -> T => b
+      test "arguments" {
+        assert pick(&1) == 1 + 8
+        assert or(none, 5:u8) == 5 && or(&6, 5:u8) == 6
+        assert head(none, 5:u8) == 5
+      }
+    `)).toEqual({ ran: ['arguments'], failed: [] })
+  })
+
+  test('decides no type parameter, and is refused where they give a type with no none', () => {
+    const none = 'none takes its type from where it is used: give it one, as in let p: ?*u8 = none'
+    const generics = 'func id(comptime T: type, a: T) -> T => a\nfunc choose(comptime T: type, a: T, b: T) -> T => a\n'
+    expect(errorsOf(`${generics}func f() { id(none) }`)).toEqual([none])
+    expect(errorsOf(`${generics}func f() { choose(none, none) }`)).toEqual([none, none])
+    expect(errorsOf(`${generics}func f(p: *u8) { choose(none, p) }`)).toEqual(['argument 1: cannot assign none to *u8: only an optional (?*T, ?[]T) has a none'])
+    expect(errorsOf(`${generics}func f() { choose(1, none) }`)).toEqual(['argument 2: cannot assign none to i32: only an optional (?*T, ?[]T) has a none'])
+    expect(errorsOf(`${generics}func f() -> ?*u8 => choose(?*u8, none, none)`)).toEqual([])
+  })
+})
+
+describe('a cast of an optional', () => {
+  test('may be one the value gets implicitly anyway, and keeps none', async () => {
+    expect(await runTestsOfSource(`
+      func slice(p: ?*[2]u8) -> ?[]u8 => p as ?[]u8
+      func many(p: ?*mut [2]u8) -> ?[*]u8 => p as ?[*]u8
+      test "casts" {
+        let p: ?*[2]u8 = none
+        assert slice(p) == none && many(none) == none
+        let s = slice("ab") ?? ""
+        assert s.len == 2
+      }
+    `)).toEqual({ ran: ['casts'], failed: [] })
+  })
+})
+
 describe('removed forms', () => {
   test('nullable(p) and data at address 0 say what to write instead', () => {
     expect(errorsOf('func f(p: *u32) -> ?*u32 => nullable(p)\ndata x @ 0 = 7:u32')).toEqual([
@@ -304,6 +366,12 @@ export func q(p: [*]u8, n: u32, a: u32) -> []u8 => range((p, n), a)`)
       'cannot place b at 13: it overlaps a, at 8 to 14',
       'cannot place d at 21: it overlaps c, at 16 to 22',
     ])
+  })
+
+  test('a literal placed for a many-pointer has the size of what is written', async () => {
+    const x = await run('data a: [*]u32 @ 20 = [1, 2]\ndata b: [*]u8 @ 64 = "hi"\nexport func f() -> u32 => a[1] * 1000 + b[1]')
+    expect(x.f()).toBe(2105)
+    expect(errorsOf('data a: [*]u32 @ 20 = [1, 2]\ndata b @ 24 = 9:u8')).toEqual(['cannot place b at 24: it overlaps a, at 20 to 28'])
   })
 
   test('an imported ?*T global is one word, none where it is 0', async () => {
