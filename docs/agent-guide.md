@@ -35,7 +35,7 @@ encantis symbols src/sha512.ents               # list all declarations in file
 encantis symbols src/                          # find symbols across all files in directory
 ```
 
-`references` on a name files share, one a file exports or imports, lists its uses in every file that has it, and the import in each that imports it. It looks in the `.ents` files of the git repository that holds the file, or without one, of the file's own folder, and the folders in it. Hidden folders and `node_modules` are left out. Where a file's folder could not all be read, it says so on stderr.
+`references` on a name files share, one a file exports or imports, lists its uses in every file that has it, and the import in each that imports it. It looks in the `.ents` files of the git repository that holds the file, or without one, of the file's own folder, and the folders in it. Files that git ignores, hidden folders and `node_modules` are left out. Where a file's folder could not all be read, it says so on stderr.
 
 If the same name appears multiple times on a line, the first occurrence is used. You can still use `file:line:col` (1-indexed) when you need precision.
 
@@ -54,7 +54,7 @@ Each parameter, local, loop variable and `if let` binding is its own name, found
 
 A struct's field is renamed too, from where its struct declares it (a `type`, a generic type, a function's result type) or from any place that names it: `p.x`, `p.x = v`, `Pt(x: 1)`, a literal given for `Pt`, `let (x: a) = p`. Rename lists the declaration and the places where a value of *that* struct names the field. Another struct with the same fields is another struct: where a value of one is given to the other, renaming the field of one leaves the program unchecked, so check after renaming. Renaming a named result also renames its uses in the function body and any uses as a tuple field by callers.
 
-With `--json`, a field use is marked `"field": true`. A named result used as both field and value is marked `"both": true` and keeps its shorthand. At such a place a shorthand `x:` (followed by `,` or `)`) stands for the field and a variable of its name: write it out as `left: x`, so that the variable keeps its name. From a shorthand itself, rename renames the variable; then write `x: left`. A field of a struct another module declares is refused: rename it in that module, and in each module that names it. On a field's name `references` lists the places of this file that name the field, as rename does, and not those of other files. `definition` finds nothing there, and `hover` after a point shows the member's type.
+With `--json`, a field use is marked `"field": true`. A named result used as both field and value is marked `"both": true` and keeps its shorthand. At such a place a shorthand `x:` (followed by `,` or `)`) stands for the field and a variable of its name: write it out as `left: x`, so that the variable keeps its name. From a shorthand itself, rename renames the variable; then write `x: left`. A field of a struct another module declares is refused: rename it in that module, and in each module that names it. On a field's name `references` lists the places of this file that name the field, as rename does, and not those of other files. `definition` goes to where its struct declares it, also in another file, and `hover` after a point shows the member's type.
 
 ## Queries inside generics
 

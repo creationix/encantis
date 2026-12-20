@@ -29,7 +29,7 @@ type Told = (why: string) => void
 // The places of a text of the file a URI names: printed by the path the
 // command was given, for the file it was given, and else as that is
 // written, absolute or from the current directory
-function placesIn(uri: string, text: string, given: string): (at: number) => Place {
+export function placesIn(uri: string, text: string, given: string): (at: number) => Place {
   const path = pathFor(uri) ?? uri
   const own = fileOf(uri) === fileOf(uriOf(resolve(given)))
   const file = own ? given : isAbsolute(given) ? path : relative(process.cwd(), path)

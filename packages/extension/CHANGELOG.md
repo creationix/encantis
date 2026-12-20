@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `encantis references`, `encantis rename` and `encantis lsp` leave out the files git ignores, such as a build's output: in a git repository they ask git for its files. Elsewhere they look in the folders, as before (#742).
+- `encantis definition` on a struct's field goes to where its struct declares it, also in another file, as Go to Definition does.
+- Completion offers a generic function of a slice, `func sum(comptime T: int, xs: []T)`, as a method of a slice whose elements are of its class, and the functions that take a slice on a pointer to an array too.
 - **A warning where arithmetic is widened too late**: `func area(w: i32, h: i32) -> i64 => w * h` computes an `i32`, which can wrap before it widens. The warning says what to write, `(w as i64) * h`, or `(w * h) as i32` where the wrap is meant, and the editor offers both as quick fixes. It says nothing where ranges or a comparison rule the wrap out, or where a constant is added or subtracted (#535).
 - An off-by-one in a generic is an error where the generic is declared, also where nothing calls it: `p[n]` of a `*[n]u8`, `for i in n + 1 { p[i] }`, `p[0..n + 1]`, a `*[n]u8` given for a `*[n + 1]u8`, and `r.head + 1` for a `u32#n`. Each was an error of every instance, and of nothing else. Two numbers are compared by their difference, in which `n` cancels; what some number makes right is accepted as before (#704).
 - Fixed: what a generic does with a large array held by value is checked where the generic is declared. `let x: bool = a[0]` with `a: [n * 10000]u8` was an error in an instance only (#720).
