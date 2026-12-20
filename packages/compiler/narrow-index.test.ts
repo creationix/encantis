@@ -127,6 +127,115 @@ describe('a comparison holds up to the first write that can have run since', () 
   }
 })
 
+// A write in a branch that always leaves has run only for what is in it, and
+// where the branch goes (#747)
+describe('a branch that always leaves ends nothing after it', () => {
+  const CASES: [string, string, boolean][] = [
+    ['continue, the issue', 'while i < s.len {  if s[i] == 0 { i += 1  continue }  s[i] = 1  i += 1  }', true],
+    ['return', 'assert x < 12  if c { x += 100  return }  b[x] = 1', true],
+    ['trap', 'assert x < 12  if c { x += 100  unreachable }  b[x] = 1', true],
+    ['else leaves', 'assert x < 12  if c { i = 0 } else { x = 99  return }  b[x] = 1', true],
+    ['elif leaves', 'assert x < 12  if c { i = 0 } elif i > 3 { x = 99  return }  b[x] = 1', true],
+    ['break, in the loop', 'assert x < 12  loop {  if c { x = 99  break }  b[x] = 1  }', true],
+    ['return in a loop', 'assert x < 12  for k in 3 {  b[x] = 1  if c { x = 99  return }  b[x] = 1  }  b[x] = 1', true],
+    ['do break, before its end', 'assert x < 12  do {  if c { x = 99  break }  b[x] = 1  }', true],
+    ['nested leave', 'assert x < 12  if c { if i > 3 { x = 99  return }  b[x] = 2 }  b[x] = 1', true],
+    ['both leave', 'assert x < 12  loop {  if c { if i == 1 { x = 99  break } else { x = 98  return } }  b[x] = 1  }', true],
+    ['s written', 'while i < s.len {  if c { s = s[..i]  continue }  s[i] = 1  i += 1  }', true],
+    ['range', 'assert i <= s.len  if c { i = 99  return }  let r: []mut u8 = s[..i]', true],
+    ['in the branch, before', 'assert x < 12  if c { b[x] = 1  x = 99  return }', true],
+    ['after a while', 'while i > s.len {  if c { i /= 3  continue }  i /= 2  }  let r: []mut u8 = s[..i]', true],
+    ['labelled continue', 'loop outer {  assert x < 12  for k in 3 { if c { x = 99  continue outer } }  b[x] = 1  }', true],
+    ['continue, next pass', 'assert x < 12  loop {  b[x] = 1  if c { x = 99  continue }  break  }', false],
+    ['continue, after the if too', 'assert x < 12  loop {  if c { x = 99  continue }  b[x] = 1  break  }', false],
+    ['break, after the loop', 'assert x < 12  loop {  if c { x = 99  break }  break when i > 3  }  b[x] = 1', false],
+    ['do break, after it', 'assert x < 12  do {  if c { x = 99  break }  b[x] = 1  }  b[x] = 1', false],
+    ['may not leave', 'assert x < 12  if c { x = 99  return when i > 3 }  b[x] = 1', false],
+    ['in the branch, after', 'assert x < 12  if c { x = 99  b[x] = 1  return }', false],
+    ['break in a do in a loop', 'assert x < 12  for k in 3 {  do { if c { x = 99  break }  b[x] = 1 }  }', false],
+    ['labelled break, after', 'assert x < 12  do out {  for k in 3 { if c { x = 99  break out }  b[x] = 1 }  }  b[x] = 1', false],
+    ['one of two goes on', 'assert x < 12  loop {  if c { x = 99  if i > 3 { return }  continue }  b[x] = 1  }', false],
+    ['the else goes on', 'assert x < 12  if c { return } else { x = 99 }  b[x] = 1', false],
+    ['a called function returns', 'assert x < 12  func g() { if c { x = 99  return }  i = 1 }  g()  b[x] = 1', false],
+    ['a do in a loop, compared in it', 'for k in 3 {  assert x < 12  do { if c { x = 99  break } }  b[x] = 1  }', false],
+    ['a do in the branch is left', 'assert x < 12  if c { do { x = 99  break } }  b[x] = 1', false],
+    ['a named do in the branch is left, and the branch after it', 'assert x < 12  if c { do out { if i > 3 { x = 99  break out }  return }  return }  b[x] = 1', true],
+    ['a named do in the branch is left, and used after it', 'assert x < 12  if c { do out { if i > 3 { x = 99  break out }  return }  b[x] = 1  return }', false],
+    ['continue, in the condition', 'assert x < 12  while b[x] == 0 { if c { x = 99  continue }  i += 1 }', false],
+    ['a loop in the branch goes on', 'assert x < 12  if c { loop { if i > 3 { x = 99  continue }  b[x] = 1  return } }', false],
+    ['a value of a branch', 'assert x < 12  let w = if c { x = 99  return } else { 1 }  b[x] = 1', true],
+    ['two traps, one after a use', 'assert x < 12 && i < 12  if c { i = 99  unreachable }  b[i] = 1  if c { x = 99  unreachable }  b[x] = 1', true],
+    ['every variant leaves, after a use', 'assert x < 12 && i < 12  if c { i = 99  return }  b[i] = 1  if c { x = 99  if let Round(r) = v { return } elif let Square(w) = v { return } }  b[x] = 1', true],
+    ['a branch in it goes on, after the write', 'assert x < 12  loop { b[x] = 1  if c { x = 99  if i > 3 { continue }  return } }', false],
+    ['a branch in it breaks, after the write', 'assert x < 12  loop { if c { x = 99  if i > 3 { break }  return } }  b[x] = 1', false],
+    ['in a branch of the branch, after', 'assert x < 12  if c { if i > 3 { x = 99  b[x] = 1  return }  return }', false],
+    ['continue out of a do, used after the do', 'loop { assert x < 12  do { if c { x = 99  continue } }  b[x] = 1 }', true],
+    ['a loop in the branch goes on, before the write', 'assert x < 12  if c { for k in 3 { continue when i > 3 }  b[x] = 1  x = 99  return }', true],
+    ['a loop in the branch goes on in a branch, before', 'assert x < 12  if c { for k in 3 { if i > 3 { continue } }  b[x] = 1  x = 99  return }', true],
+    ['a variant is left out', 'assert x < 12 && i < 12  if c { i = 99  return }  b[i] = 1  if c { x = 99  if let Round(r) = v { return } }  b[x] = 1', false],
+    ['a called function returns, in a block', 'assert x < 12  do { func g() { if c { x = 99  return }  i = 1 }  g() }  b[x] = 1', false],
+    ['nested function', 'assert x < 12  func g() { b[x] = 1 }  if c { x = 99  g()  return }', false],
+    ['defer', 'assert x < 12  func w() { x = 99 }  loop {  if c { defer w()  break }  break  }  b[x] = 1', false],
+    ['deferred use', 'assert x < 12  func g(v: u8) { i += v as u32 }  defer g(b[x])  if c { x = 99  return }', false],
+    ['labelled continue, outer fact', 'assert x < 12  loop outer {  for k in 3 { if c { x = 99  continue outer } }  b[x] = 1  }', false],
+    ['inner break of inner loop', 'assert x < 12  for k in 3 {  for j in 3 { if c { x = 99  break } }  b[x] = 1  }', false],
+  ]
+  for (const [name, body, proven] of CASES) {
+    test(`${name}: ${proven ? 'proven' : 'refused'}`, () => {
+      const errors = errorsOf(`enum Shape { Round(r: u32), Square(w: u32) }  func f(s: []mut u8, b: *mut [12]u8, x: u32, i: u32, c: bool, v: Shape) { ${body} }`)
+      if (proven) expect(errors).toEqual([])
+      else expect(errors.join('\n')).toMatch(/requires 'if let' or '\?\?'|an index known to be in range/)
+    })
+  }
+  // Whether a branch leaves is what checking it found: a local named
+  // unreachable is no trap, wherever it is declared
+  const UNREACHABLE: [string, string, boolean][] = [
+    ['a local in the branch, before the write', 'if c { let unreachable: u32 = 1  b += 100  unreachable }', false],
+    ['a local in the branch, after the write', 'if c { b += 100  let unreachable: u32 = 1  unreachable }', false],
+    ['a local in a block in the branch', 'if c { b += 100  do { let unreachable: u32 = 1  unreachable } }', false],
+    ['a local in the branch, in a loop', 'for k in 3 { t += s[b]  if c { let unreachable: u32 = 1  b += 100  unreachable } }', false],
+    ['a parameter', 'if c { b += 100  unreachable }', false],
+    ['an earlier local', 'let unreachable: u32 = 1  if c { b += 100  unreachable }', false],
+    ['a loop variable', 'for unreachable in 2 { if c { b += 100  unreachable } }', false],
+    ['an if let', 'if let unreachable = s[0] { if c { b += 100  unreachable } }', false],
+    ['the trap', 'if c { b += 100  unreachable }', true],
+    ['the trap, in a block', 'if c { b += 100  do { unreachable } }', true],
+  ]
+  for (const [name, body, proven] of UNREACHABLE) {
+    test(`unreachable, ${name}: ${proven ? 'proven' : 'refused'}`, () => {
+      const given = name === 'a parameter' ? ', unreachable: u32' : ''
+      const errors = errorsOf(`func f(s: []u8, b: u32, c: bool${given}) -> u32 {  assert b < s.len  let t: u32 = 0  ${body}  return t + s[b] as u32  }`)
+      if (proven) expect(errors).toEqual([])
+      else expect(errors.join('\n')).toMatch(/requires 'if let' or '\?\?'/)
+    })
+  }
+  test('a write that a break carries on is said to be where it is', () => {
+    const source = 'func f(s: []u8, i: u32) -> []u8 {\n  assert i <= s.len\n  loop {\n    if s.len == 3 {\n      i = 9\n      break\n    }\n    break\n  }\n  return s[..i]\n}'
+    expect(errorsOf(source).join('\n')).toContain("'i' is assigned on line 5")
+  })
+})
+
+// A write at a constant index is of that element, also where the constant is
+// a comptime parameter's (#751)
+describe('a write at a constant index ends what was said of that element', () => {
+  const lens = (write: string) => `let lens = [i, j, 9]  assert lens[0] < s.len  ${write}  return s[lens[0]] as u32 }`
+  const CASES: [write: string, right: number[]][] = [['lens[N] = 9', [1, 2]], ['lens[N + 1] = 9', [0, 1]], ['lens[2 - N] = 9', [0, 1]], ['for k in 2 { lens[N] = k }', [1, 2]], ['func g() { lens[N] = 9 }  g()', [1, 2]]]
+  for (const [write, right] of CASES) {
+    for (const n of [0, 1, 2]) {
+      if (write.includes('N + 1') && n === 2) continue
+      test(`${write}, N = ${n}`, () => {
+        const given = 's: []u8, i: u32, j: u32'
+        const sources = [
+          `func f(${given}) -> u32 { ${lens(write.replaceAll('N', `(${n}:u32)`))}`,
+          `def n = ${n}:u32  func f(${given}) -> u32 { ${lens(write.replaceAll('N', 'n'))}`,
+          `func f(comptime n: u32, ${given}) -> u32 { ${lens(write.replaceAll('N', 'n'))}  export func run(${given}) -> u32 => f(${n}, s, i, j)`,
+        ]
+        expect(sources.map((source) => errorsOf(source).length === 0)).toEqual(sources.map(() => right.includes(n)))
+      })
+    }
+  }
+})
+
 describe('an index that was compared, and is written since, says so', () => {
   const said = (source: string) => errorsOf(source).join('\n')
   test('by the body, before it', () => {
