@@ -2008,7 +2008,7 @@ cannot assign u32 to u32#8
 cannot assign u32 to u32#8
 ```
 
-**Two values.** A comparison of two unsigned numbers is also a fact about the pair: after `assert from <= end && end <= row.len`, `from` is at most `end`, so `row[from..end]` is proven, and after `assert i < s.len`, `i` is below the length of `s`, so `s[i]` is. `<`, `<=` and `==` say it, with `>` and `>=` the other way round, and so do their opposites where they are false. Each side is a constant or a sum: a variable or a part of one, the `len` of a slice, a field or an element in memory, or what `+`, `-` and a product with a constant make of them ([Filling and Copying](#filling-and-copying)). The `len` of a type view is its own: `b < s.u32.len` proves `s.u32[b]`, and `b < s.len` doesn't, as `s.u32` has fewer elements. A variable that a `let` gives a sum is that sum, so after `let n = s.len`, `at <= n` and `at <= s.len` are one fact.
+**Two values.** A comparison of two unsigned numbers is also a fact about the pair: after `assert from <= end && end <= row.len`, `from` is at most `end`, so `row[from..end]` is proven, and after `assert i < s.len`, `i` is below the length of `s`, so `s[i]` is. `<`, `<=` and `==` say it, with `>` and `>=` the other way round, and so do their opposites where they are false. Each side is a constant or a sum: a variable or a part of one, the `len` of a slice, a field or an element in memory, or what `+`, `-` and a product with a constant make of them ([Filling and Copying](#filling-and-copying)). The `len` of a type view is its own: `b < s.u32.len` proves `s.u32[b]`, and `b < s.len` doesn't, as `s.u32` has fewer elements. Where the length of the source is a number, so is the view's: that many bytes over the width of the view's element, rounded down. `let v = row[..8]` has 8 elements, so `v.u32` has 2 and `v.u32[1]` is proven. A variable that a `let` gives a sum is that sum, so after `let n = s.len`, `at <= n` and `at <= s.len` are one fact.
 
 A fact is used as it was compared, and never rearranged, as a sum may wrap: `at + 4 <= s.len` says nothing of `at`, which may be the largest number, so a range `s[at..at + 4]` needs `at <= at + 4` as well. Nor are two facts put together, but through a number: from `a <= b` and `b <= c` nothing is known of `a` and `c`, and from `a <= 8` and `8 <= c`, `a <= c` is. A fact holds where a narrowing does and lasts as long, up to the first write of anything it reads: what lies in memory is written by any write to memory and any call. A global may be written under another name, and makes no fact: copy it to a local first. Facts are used for three things: whether an index is below the length of what it is into ([4.7](#47-bounds-checked-indexing)), which takes a `<`, as `i <= s.len` is not enough; the bounds of a range ([4.8](#48-slicerange-syntax)); and whether the bytes of a fill or copy fit in 32 bits. A fact gives no variable a type: only a range does, and a ranged parameter or field takes only that.
 
@@ -2036,13 +2036,17 @@ func words(s: []u8) -> u32 {
   for k in s.u32.len { t += s.u32[k] }      // k < s.u32.len
   return t
 }
+func second() -> u32 {
+  let v = row[..8]
+  return v.u32[1]                           // v.u32 has 8 / 4 elements
+}
 
 test "a comparison of two values proves the range between them" {
   row[3] = 5
   row[4] = 6
   assert sum(3, 5) == 11 && sum(16, 16) == 0
   assert four("a range", 3).len == 4 && start("a range").len == 4
-  assert words(row[4..8]) == 6
+  assert words(row[4..8]) == 6 && second() == 6
 }
 ```
 

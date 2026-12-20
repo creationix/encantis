@@ -127,6 +127,43 @@ describe('a comparison holds up to the first write that can have run since', () 
   }
 })
 
+// A view of a range whose length is a number has a length that is a number:
+// that many bytes over the width of its element, rounded down (#752)
+describe('a view of a known length has a known length', () => {
+  const CASES: [string, string, boolean][] = [
+    ['the issue', 'func f(a: *mut [8]u8) -> u32 { let v = a[..]  return v.u32[1] }', true],
+    ['past it', 'func f(a: *mut [8]u8) -> u32 { let v = a[..]  return v.u32[2] }', false],
+    ['rounded down', 'func f(a: *mut [7]u8) -> u32 { let v = a[..]  return v.u32[1] }', false],
+    ['rounded down, first', 'func f(a: *mut [7]u8) -> u32 { let v = a[..]  return v.u32[0] }', true],
+    ['a range of it', 'func f(a: *mut [8]u8) -> u32 { let v = a[2..6]  return v.u16[1] }', true],
+    ['a range of it, past', 'func f(a: *mut [8]u8) -> u32 { let v = a[2..6]  return v.u16[2] }', false],
+    ['data', 'data text = "abcdefgh"\nfunc f() -> u32 { return text.u32[1] }', true],
+    ['data, past', 'data text = "abcdefgh"\nfunc f() -> u32 { return text.u32[2] }', false],
+    ['a view of a view', 'func f(a: *mut [8]u8) -> u32 { let v = a[..]  return v.u16.u32[1] }', true],
+    ['a view of a view, past', 'func f(a: *mut [8]u8) -> u32 { let v = a[..]  return v.u16.u32[2] }', false],
+    ['narrowing views', 'func f(a: *mut [8]u32) -> u32 { let v = a[..]  return v.u8[31] as u32 }', true],
+    ['narrowing views, past', 'func f(a: *mut [8]u32) -> u32 { let v = a[..]  return v.u8[32] as u32 }', false],
+    ['written since', 'func f(a: *mut [8]u8, s: []mut u8) -> u32 { let v = a[..]  v = s  return v.u32[1] }', false],
+    ['a run-time index', 'func f(a: *mut [8]u8, i: u32) -> u32 { let v = a[..]  return v.u32[i % 2] }', true],
+    ['a run-time index, past', 'func f(a: *mut [8]u8, i: u32) -> u32 { let v = a[..]  return v.u32[i % 3] }', false],
+    ['a range of the view', 'func f(a: *mut [8]u8) -> u32 { let v = a[..]  let w = v.u16[1..4]  return w.len }', true],
+    ['a range of the view, past', 'func f(a: *mut [8]u8) -> u32 { let v = a[..]  let w = v.u16[1..5]  return w.len }', false],
+    ['a loop over it', 'func f(a: *mut [8]u8) -> u32 { let v = a[..]  let t: u32 = 0  for k in 2 { t += v.u32[k] }  return t }', true],
+    ['a loop over it, past', 'func f(a: *mut [8]u8) -> u32 { let v = a[..]  let t: u32 = 0  for k in 3 { t += v.u32[k] }  return t }', false],
+    ['a generic', 'func f(comptime n: u32, a: *mut [n]u8) -> u32 { let v = a[..]  return v.u32[1] }\nexport func g(a: *mut [8]u8) -> u32 => f(8, a)', true],
+    ['a generic, of an index some number proves', 'func f(comptime n: u32, a: *mut [n]u8) -> u32 { let v = a[..]  return v.u32[5] }\nexport func g(a: *mut [24]u8) -> u32 => f(24, a)', true],
+    ['a generic, declared alone', 'func f(comptime n: u32, a: *mut [n]u8) -> u32 { let v = a[..]  return v.u32[5] }', true],
+    ['a generic, too short', 'func f(comptime n: u32, a: *mut [n]u8) -> u32 { let v = a[..]  return v.u32[1] }\nexport func g(a: *mut [7]u8) -> u32 => f(7, a)', false],
+  ]
+  for (const [name, source, proven] of CASES) {
+    test(`${name}: ${proven ? 'proven' : 'refused'}`, () => {
+      const errors = errorsOf(source)
+      if (proven) expect(errors).toEqual([])
+      else expect(errors.length).toBeGreaterThan(0)
+    })
+  }
+})
+
 // A write in a branch that always leaves has run only for what is in it, and
 // where the branch goes (#747)
 describe('a branch that always leaves ends nothing after it', () => {
