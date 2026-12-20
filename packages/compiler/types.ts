@@ -252,6 +252,9 @@ export interface Brand {
   funcs: readonly BrandFunc[]
   opaque?: true
   claims?: ResolvedType
+  // What an opaque brand is of, as declared (Slot's u32#8): a range found
+  // under it later (a narrowed RopeId's u32#9) is dropped back to this
+  of?: ResolvedType
 }
 export interface BrandFunc {
   param: string
@@ -276,6 +279,16 @@ export function brandOf(t: ResolvedType): Brand | undefined {
 export function opaqueBrand(t: ResolvedType): Brand | undefined {
   const brand = brandOf(t)
   return brand?.opaque ? brand : undefined
+}
+
+// Whether a value of a type is, or has as a field or an element, a brand
+export function holdsOpaqueBrand(t: ResolvedType, seen = new Set<ResolvedType>()): boolean {
+  if (seen.has(t)) return false
+  seen.add(t)
+  if (opaqueBrand(t)) return true
+  const u = unwrap(t)
+  if (u.kind === 'tuple') return u.fields.some((f) => holdsOpaqueBrand(f.type, seen))
+  return u.kind === 'array' && isValueArray(u) && holdsOpaqueBrand(u.element, seen)
 }
 
 // The table a type is, and the brand it claims ([RopeId]Rope)
@@ -908,6 +921,8 @@ export function typeAssignResult(target: ResolvedType, source: ResolvedType): As
 // array it names (2.11): the rules below read what a pointer points to.
 function pointingThroughName(t: ResolvedType): ResolvedType {
   if (t.kind !== 'pointer' || (t.pointee.kind !== 'named' && t.pointee.kind !== 'forward_ref')) return t
+  // (*[Slot]u8 points at a table, not at the [8]u8 it is: reference 2.13)
+  if (opaqueBrand(t.pointee)) return t
   const pointee = unwrap(t.pointee)
   return pointee.kind === 'array' ? { ...t, pointee } : t
 }

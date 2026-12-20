@@ -341,3 +341,195 @@ export func f(cells: Ids(CellId)) -> u32 => first(cells) as u32
 `)).toEqual(['5:51 argument 1: cannot assign Ids(CellId) to Ids(RopeId)'])
   })
 })
+
+// The review of #759: each place a brand was lost, or computed with
+const KINDS = `type RopeId = brand u32
+type CellId = brand u32
+type Slot = brand u32#8
+type Flag = brand bool
+type Pair = brand (a: u32, b: u32)
+def four = 4 as RopeId
+`
+
+describe('a brand is kept', () => {
+  test('by a let with no type, with what it is declared of', async () => {
+    expect(await said(`${KINDS}export func f(r: RopeId, t: *[Slot]u8, n: Slot) -> u32 {
+  if r < 9 {
+    let s = r
+    let k = s + 1
+  }
+  let c = 4 as Slot
+  let d = c + 1
+  let e = n
+  return t[e] as u32
+}
+`)).toEqual([
+      "10:13 '+' cannot be applied to RopeId and int(1): a brand is compared, never computed with; s as u32 reads it as a number, and as RopeId makes one",
+      "13:11 '+' cannot be applied to Slot and int(1): a brand is compared, never computed with; c as u32#8 reads it as a number, and as Slot makes one",
+    ])
+  })
+
+  test('by the address of an element, which follows the index rule', async () => {
+    expect(await said(`${KINDS}export func f(t: [RopeId]mut u8, s: *[Slot]u8, plain: []u8, i: u32, c: CellId, r: RopeId) {
+  if let p = &t[i] { p.* = 1 }
+  if let p = &t[c] { p.* = 1 }
+  if let p = &s[i] { }
+  if let p = &s[r] { }
+  if let p = &plain[r] { }
+  if let p = &t[r] { p.* = 1 }
+}
+`)).toEqual([
+      '8:17 [RopeId]mut u8 is indexed by RopeId, not u32: i as RopeId makes one',
+      '9:17 [RopeId]mut u8 is indexed by RopeId, not CellId',
+      '10:17 [Slot]u8 is indexed by Slot, not u32: i as Slot makes one',
+      '11:17 [Slot]u8 is indexed by Slot, not RopeId',
+      '12:21 RopeId indexes only a table that claims it, [RopeId]T: r as u32 reads it as a number',
+    ])
+  })
+
+  test('by a pointer to a table, which is no pointer to its array', async () => {
+    expect(await said(`${KINDS}type Other = brand u32#8
+data plain: *[8]u8 = [0; 8]
+func a(p: *[8]u8) -> *[Slot]u8 => p
+func b(p: *[Slot]u8) -> *[8]u8 => p
+func c(p: *[Slot]u8) -> *[Other]u8 => p
+func d() -> *[Slot]u8 => plain
+func e(p: *mut [Slot]u8) -> ?*[Slot]u8 => p
+`)).toEqual([
+      '9:35 cannot assign *[8]u8 to *[Slot]u8',
+      '10:35 cannot assign *[Slot]u8 to *[8]u8',
+      '11:39 cannot assign *[Slot]u8 to *[Other]u8',
+      '12:26 cannot assign *[8]u8 to *[Slot]u8',
+    ])
+  })
+})
+
+describe('a value of a brand is no number', () => {
+  test('whatever its value, also as a constant or a def', async () => {
+    expect(await said(`${KINDS}func g(comptime n: u32) -> u32 => n
+global h: u32 = four
+data d = mut [0:u8; four]
+data e: *[four]u8 = [0; 4]
+export func f(s: []u8) -> u32 {
+  let x: u32 = 4 as RopeId
+  let c: CellId = 4 as RopeId
+  let y = g(four)
+  return x
+}
+`)).toEqual([
+      '8:17 cannot assign RopeId to u32',
+      '9:21 repeat count must be a number, not RopeId: four as u32 reads it as one',
+      '10:11 array length must be a number, not RopeId: four as u32 reads it as one',
+      '12:16 cannot assign RopeId to u32',
+      '13:19 cannot assign RopeId to CellId',
+      '14:13 argument 1: cannot assign RopeId to u32',
+    ])
+  })
+
+  test('nor a count, an operand of a compound assignment, or of a builtin but min and max', async () => {
+    expect(await said(`${KINDS}type Real = brand f32
+export func f(n: u32, r: RopeId, p: [*]u8, x: Real, c: CellId) -> RopeId {
+  n <<= r
+  n >>= r
+  p += r
+  let a = clz(r)
+  let b = popcnt(r)
+  let e = sqrt(x)
+  let g = abs(x)
+  let k = max(r, c)
+  return min(r, 3)
+}
+`)).toEqual([
+      "9:3 '<<=' cannot be applied to u32 and RopeId: a brand is compared, never computed with; r as u32 reads it as a number",
+      "10:3 '>>=' cannot be applied to u32 and RopeId: a brand is compared, never computed with; r as u32 reads it as a number",
+      "11:3 '+=' cannot be applied to [*]u8 and RopeId: a brand is compared, never computed with; r as u32 reads it as a number",
+      '12:15 clz cannot be applied to RopeId: a brand is compared, never computed with; r as u32 reads it as a number',
+      '13:18 popcnt cannot be applied to RopeId: a brand is compared, never computed with; r as u32 reads it as a number',
+      '14:16 sqrt cannot be applied to Real: a brand is compared, never computed with; x as f32 reads it as a number',
+      '15:15 abs cannot be applied to Real: a brand is compared, never computed with; x as f32 reads it as a number',
+      '16:11 max cannot be applied to RopeId and CellId: a brand compares with its own brand or a constant',
+    ])
+  })
+
+  test('nor is a copy of brands one of numbers, or of another brand', async () => {
+    expect(await said(`${KINDS}export func f(p: []mut RopeId, q: []u32, c: []CellId, o: []mut u32, r: []RopeId) {
+  p[..] = q
+  o[..] = r
+  p[..] = c
+  p[..] = r
+}
+`)).toEqual([
+      '8:11 cannot copy []u32 into a range of RopeId',
+      '9:11 cannot copy []RopeId into a range of u32',
+      '10:11 cannot copy []CellId into a range of RopeId',
+    ])
+  })
+})
+
+describe('a brand of bool', () => {
+  test('is no condition and no operand of && or ||; true and false are values of it', async () => {
+    expect(await said(`${KINDS}export func f(g: Flag, h: bool) -> bool {
+  let x: Flag = true
+  if g { return true }
+  while g { }
+  assert g
+  let y = g && h
+  return x == true && g != false
+}
+`)).toEqual([
+      '9:6 condition must be bool, not Flag: a brand is compared, never tested; g == true tests it',
+      '10:9 condition must be bool, not Flag: a brand is compared, never tested; g == true tests it',
+      '11:10 condition must be bool, not Flag: a brand is compared, never tested; g == true tests it',
+      "12:11 operand of '&&' must be bool, not Flag: a brand is compared, never tested; g == true tests it",
+    ])
+  })
+})
+
+describe('a brand is made and read by naming it', () => {
+  test('in a view, view(T, s), and not by .u32 of brands', async () => {
+    expect(await said(`${KINDS}export func f(bytes: []u8, ids: []RopeId) -> u32 {
+  let made = view(RopeId, bytes)
+  let read = view(u32, ids)
+  return made.len + read.len + ids.u8.len
+}
+`)).toEqual(['10:32 .u8 of []RopeId is no view: it reads RopeId as numbers, naming neither; view(u8, ids) names them'])
+  })
+
+  test('with as, never by a constructor', async () => {
+    expect(await said(`${KINDS}func Set(comptime K: type) -> type => brand (items: []K, n: u32)
+export func f(a: u32, i: []u32) -> u32 {
+  let p = Pair(a, a)
+  let s = Set(u32)(i, 0)
+  let q = (a, a) as Pair
+  return q.b
+}
+`)).toEqual([
+      '9:11 Pair is a brand, which has no constructor: it is made with as, (a, a) as Pair',
+      '10:11 Set(u32) is a brand, which has no constructor: it is made with as, (i, 0) as Set(u32)',
+    ])
+  })
+})
+
+describe('what is said of a brand', () => {
+  test('makes one where it can be made, and names the brand', async () => {
+    expect(await said(`${KINDS}export func f(r: RopeId, n: u64) -> bool {
+  let s: Slot = 9
+  let a = r == n
+  let b = r == 1.5
+  return r == -1
+}
+`)).toEqual([
+      '8:17 cannot assign int(9) to Slot',
+      "9:11 '==' cannot be applied to RopeId and u64: a brand compares with its own brand or a constant; (n to u32) as RopeId makes one",
+      "10:11 '==' cannot be applied to RopeId and float(1.5): 1.5 is no u32, which RopeId is a brand of",
+      "11:10 '==' cannot be applied to RopeId and int(-1): -1 is no u32, which RopeId is a brand of",
+    ])
+  })
+
+  test('of an import, says what each brand is of where both read the same', async () => {
+    expect(await said({
+      'main.ents': 'type RopeId = brand u64\nimport "./ropes" "length" func length(id: RopeId) -> u32\n',
+      'ropes.ents': 'type RopeId = brand u32\nexport func length(id: RopeId) -> u32 => id as u32\n',
+    })).toEqual(["main.ents:2:18 import 'length' of './ropes' writes func(id: RopeId) -> u32, but the module exports func(id: RopeId) -> u32: RopeId is a brand of u64 here, and of u32 there"])
+  })
+})

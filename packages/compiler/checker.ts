@@ -105,6 +105,7 @@ import {
   opaqueBrand,
   brandBase,
   claimedIndex,
+  holdsOpaqueBrand,
   inClass,
   including,
   classNumbers,
@@ -2597,8 +2598,11 @@ class CheckContext {
       for (const [own, theirs] of fieldPairs(written, exported)) if (own.name === theirs.name && own.at && theirs.at) this.sameField(own.at.offset, theirs.at)
       return exported
     }
-    // Each import that writes it is a site of its own (#595)
-    this.error(item.span.start, `import '${item.name}' of '${module}' writes ${typeToString(written)}, but the module exports ${typeToString(exported)}`)
+    // Each import that writes it is a site of its own (#595). Brands of one
+    // name of other types read the same: what each is a brand of is said.
+    const [mine, theirs] = [typeToString(written), typeToString(exported)]
+    const apart = mine === theirs ? brandsOfOtherTypes(written, exported) : ''
+    this.error(item.span.start, `import '${item.name}' of '${module}' writes ${mine}, but the module exports ${theirs}${apart}`)
     return written
   }
 
@@ -3339,7 +3343,7 @@ class CheckContext {
     const brand = opaqueBrand(index)
     const base = unwrap(brandBase(index))
     if (!brand || base.kind !== 'primitive' || base.name !== 'u32') {
-      const why = brand ? `${name.name} is a brand of ${typeToString(brandBase(index))}: only a brand of u32 or u32#N indexes a table`
+      const why = brand ? `${name.name} is a brand of ${typeToString(shownBase(index))}: only a brand of u32 or u32#N indexes a table`
         : `${name.name} is no brand: a table is indexed by one, type ${name.name} = brand u32`
       this.error(type.span.start, `${written} is no type: ${why}`)
       return RECOVERY
@@ -3382,7 +3386,7 @@ class CheckContext {
     // A brand is a type of its own, known by its name (reference 2.13): the
     // type it is of under the brand. A module that uses another's declares it
     // again, as it does any type, with the name and the type it is of.
-    if (decl.brand && resolved !== RECOVERY) resolved = named(name, resolved, { key: name, funcs: [], opaque: true })
+    if (decl.brand && resolved !== RECOVERY) resolved = named(name, resolved, { key: name, funcs: [], opaque: true, of: resolved })
     this.moduleScope.symbols.set(name, { kind: 'type', type: resolved })
     this.typeCache.set(name, resolved)
     if (holdsBrand(resolved)) this.brandedTypes.set(name, resolved)
@@ -5711,7 +5715,7 @@ class CheckContext {
           this.defaultOperand(stmt.iterable, iterableType, '32 bits')
         } else if (opaqueBrand(iterated) && iterableType.kind === 'primitive') {
           // A count that is a brand is an id, not a count (reference 2.13)
-          this.error(stmt.iterable.span.start, `cannot iterate over ${typeToString(iterated)}: a brand is an id, not a count; ${this.textOf(stmt.iterable) ?? 'n'} as ${typeToString(brandBase(iterated))} reads it as a number`)
+          this.error(stmt.iterable.span.start, `cannot iterate over ${typeToString(iterated)}: a brand is an id, not a count; ${this.textOf(stmt.iterable) ?? 'n'} as ${typeToString(shownBase(iterated))} reads it as a number`)
         } else if (iterableType.kind === 'slice') {
           elemType = iterableType.element
         } else if (pointee?.kind === 'array' && isValueArray(pointee)) {
@@ -5795,12 +5799,22 @@ class CheckContext {
   // x op= v is x = x op v with the result stored back in x: the operator has
   // to apply to x's type, and v has to widen to it (x can't widen to v's).
   private checkCompoundAssignment(stmt: AST.AssignmentStmt, targetType: ResolvedType): void {
+    const before = this.errorsReported
+    this.compoundAssignment(stmt, targetType)
+    // A brand on the right computes with nothing either: n <<= r, p += r
+    const value = this.exprTypes.get(stmt.value)
+    if (this.errorsReported > before || !value || !opaqueBrand(value)) return
+    const text = this.textOf(ungrouped(stmt.value)) ?? 'id'
+    this.error(stmt.span.start, `${noOperator(stmt.op, targetType, value)}: a brand is compared, never computed with; ${needsParens(text) ? `(${text})` : text} as ${typeToString(shownBase(value))} reads it as a number`)
+  }
+
+  private compoundAssignment(stmt: AST.AssignmentStmt, targetType: ResolvedType): void {
     const op = stmt.op.slice(0, -1)
     // Nothing computes with a brand (reference 2.13)
     if (opaqueBrand(targetType)) {
       const valueType = this.inferExpr(stmt.value)
       const text = this.source?.slice(stmt.target.span.start, stmt.target.span.end) ?? 'id'
-      this.error(stmt.span.start, `${noOperator(stmt.op, targetType, valueType)}: a brand is compared, never computed with; write ${text} = (${text} as ${typeToString(brandBase(targetType))} ${op} …) as ${typeToString(targetType)}`)
+      this.error(stmt.span.start, `${noOperator(stmt.op, targetType, valueType)}: a brand is compared, never computed with; write ${text} = (${text} as ${typeToString(shownBase(targetType))} ${op} …) as ${typeToString(targetType)}`)
       return
     }
     const target = unwrap(this.resolvedFirst(stmt.span.start, targetType, `use '${stmt.op}' on`))
@@ -6759,6 +6773,16 @@ class CheckContext {
     return given < amount.least() ? amount.least() : given > amount.most() ? amount.most() : given
   }
 
+  // Whether a value given where a number is wanted is one of a brand, which
+  // is no number (reference 2.13): said where it is
+  private brandForNumber(expr: AST.Expr, what: string): boolean {
+    const given = this.exprTypes.get(expr)
+    if (!given || !opaqueBrand(given)) return false
+    const text = this.textOf(ungrouped(expr)) ?? 'n'
+    this.error(expr.span.start, `${what} must be a number, not ${typeToString(given)}: ${needsParens(text) ? `(${text})` : text} as ${typeToString(shownBase(given))} reads it as one`)
+    return true
+  }
+
   private knownNumber(expr: AST.Expr, what: 'array length' | 'range bound' | 'data address'): bigint | null {
     // A typed constant is what it is in any expression: 300:u8 is an error,
     // and ~0:u8 is 255 (4.1).
@@ -6773,6 +6797,7 @@ class CheckContext {
       }
     }
     if (this.errorsReported > before) return null
+    if (this.brandForNumber(expr, what)) return null
     const value = this.evalComptimeExpr(expr)
     if (value?.kind === 'int') return value.value
     if (value?.kind === 'float' || value?.kind === 'bool') {
@@ -7563,6 +7588,11 @@ class CheckContext {
     // part of it is an untyped constant: one of typed values is made one
     // with as (reference 2.13). A table is its elements, and takes any.
     const written = ungrouped(expr)
+    if (written.kind === 'LiteralExpr' && written.value.kind === 'bool' && opaqueBrand(expected) && isBool(brandBase(expected))) {
+      this.inferExpr(expr)
+      this.exprTypes.set(expr, expected)
+      return expected
+    }
     if ((written.kind === 'TupleExpr' || written.kind === 'ArrayExpr' || written.kind === 'RepeatExpr') && opaqueBrand(expected) && !claimedIndex(expected) && !this.untypedConstant(written)) {
       this.inferExpr(expr)
       const given = typeToString(this.exprTypes.get(expr) ?? RECOVERY)
@@ -8367,6 +8397,12 @@ class CheckContext {
         this.inferArgsOfRefused(expr)
         return RECOVERY
       }
+      if (sym?.kind === 'type' && unwrap(sym.type).kind === 'tuple' && opaqueBrand(sym.type)) {
+        this.recordReference(name, expr.callee.span.start)
+        this.error(expr.span.start, this.brandConstructed(expr, sym.type))
+        this.inferArgsOfRefused(expr)
+        return RECOVERY
+      }
       if (sym?.kind === 'func' && sym.alias) {
         // A comptime function parameter, in an instance, is the function it
         // was given: the call compiles as a direct call of that one.
@@ -8664,6 +8700,13 @@ class CheckContext {
   // callee is, built from its fields by position or by name. It compiles as
   // the tuple of its arguments, each going to its field, which is what the
   // same struct written out as a literal compiles as.
+  // A brand is made with as, a struct too (reference 2.13): Pair(a, b) is
+  // (a, b) as Pair
+  private brandConstructed(expr: AST.CallExpr, type: ResolvedType): string {
+    const given = expr.args.length > 0 && this.source ? this.source.slice(expr.args[0].span.start, expr.args[expr.args.length - 1].span.end) : ''
+    return `${typeToString(type)} is a brand, which has no constructor: it is made with as, (${given}) as ${typeToString(type)}`
+  }
+
   private inferConstructor(expr: AST.CallExpr, built: AST.Type): ResolvedType {
     const fail = (message?: string): ResolvedType => {
       if (message) this.error(expr.span.start, message)
@@ -8682,6 +8725,7 @@ class CheckContext {
     if (struct.kind !== 'tuple') {
       return fail(`${typeToString(type)} is not a struct or tuple type: it has no constructor; to convert a number write x as ${typeToString(type)}`)
     }
+    if (opaqueBrand(type)) return fail(this.brandConstructed(expr, type))
     this.constructAsTuple(expr, this.checkFieldArgs(expr.args, expr.span.start, struct, () => typeToString(type)))
     return type
   }
@@ -9146,6 +9190,29 @@ class CheckContext {
   // A narrower operand is marked to be widened like any other value (coerce).
   // Records the type the builtin computes in for codegen and returns the type
   // of its result, for a builtin that returns one of its operands.
+  // A builtin given a brand (reference 2.13): min and max compare, which a
+  // brand does, with its own brand or a constant; nothing else applies
+  private brandBuiltin(expr: AST.CallExpr, name: string, args: { value: AST.Expr }[], types: ResolvedType[], at: number): ResolvedType {
+    const brand = types[at]
+    const key = opaqueBrand(brand)?.key
+    const text = this.textOf(ungrouped(args[at].value)) ?? 'id'
+    const read = `${needsParens(text) ? `(${text})` : text} as ${typeToString(shownBase(brand))}`
+    if (name !== 'min' && name !== 'max') {
+      this.error(args[at].value.span.start, `${name} cannot be applied to ${typeToString(brand)}: a brand is compared, never computed with; ${read} reads it as a number`)
+      return RECOVERY
+    }
+    for (const [i, type] of types.entries()) {
+      if (opaqueBrand(type)?.key === key) continue
+      if (isLiteralType(unwrap(type)) && !brandOf(type)) {
+        this.coerce(args[i].value, type, stripMax(brand))
+        continue
+      }
+      this.error(expr.span.start, `${name} cannot be applied to ${typeToString(brand)} and ${typeToString(type)}: a brand compares with its own brand or a constant`)
+      return RECOVERY
+    }
+    return stripMax(brand)
+  }
+
   private builtinOperandType(
     expr: AST.CallExpr,
     name: string,
@@ -9162,6 +9229,8 @@ class CheckContext {
     const types = args.map((arg) => this.inferExpr(arg.value, hint))
     // A refused operand has its error: what the builtin makes of it says nothing more.
     if (types.some(t => t === RECOVERY)) return RECOVERY
+    const branded = types.findIndex((t) => opaqueBrand(t))
+    if (branded >= 0) return this.brandBuiltin(expr, name, args, types, branded)
     if (kind === 'numeric' && types.every(isLiteralType)) return this.lift(expr, name, types)
     for (const [i, type] of types.entries()) {
       const param = unwrap(type)
@@ -9547,17 +9616,29 @@ class CheckContext {
     const op = expr.op
     const [brandSide, brandType] = l ? [expr.left, leftType] : [expr.right, rightType]
     const text = this.textOf(ungrouped(brandSide)) ?? 'id'
-    const read = `${needsParens(text) ? `(${text})` : text} as ${typeToString(brandBase(brandType))}`
+    const read = `${needsParens(text) ? `(${text})` : text} as ${typeToString(shownBase(brandType))}`
     if (!COMPARISON_OPS.has(op)) {
       this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: a brand is compared, never computed with; ${read} reads it as a number, and as ${typeToString(brandType)} makes one`)
       return RECOVERY
     }
     const [otherSide, otherType, otherBrand] = l ? [expr.right, rightType, r] : [expr.left, leftType, l]
+    const base = brandBase(brandType)
     // (compared as what each is of, with the range it has here)
-    if (otherBrand ? otherBrand.key === (l ?? r)?.key : isLiteralType(unwrap(otherType))) return this.inferBinaryOf(expr, brandBase(leftType), brandBase(rightType), destination)
-    const other = this.textOf(ungrouped(otherSide))
-    const plain = !otherBrand && isInteger(unwrap(otherType)) && other
-    this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: a brand compares with its own brand or a constant${plain ? `; ${needsParens(other) ? `(${other})` : other} as ${typeToString(brandType)} makes one` : ''}`)
+    if (otherBrand?.key === (l ?? r)?.key) return this.inferBinaryOf(expr, brandBase(leftType), brandBase(rightType), destination)
+    // A constant is compared as one of what the brand is of, where it is one
+    const literal = ungrouped(otherSide)
+    const constant = !otherBrand && (isLiteralType(unwrap(otherType)) || (literal.kind === 'LiteralExpr' && literal.value.kind === 'bool'))
+    if (constant && typeAssignable(stripMax(base), otherType)) return this.inferBinaryOf(expr, brandBase(leftType), brandBase(rightType), destination)
+    const other = this.textOf(literal)
+    if (constant) {
+      this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: ${other ?? typeToString(otherType)} is no ${typeToString(stripMax(base))}, which ${typeToString(brandType)} is a brand of`)
+      return primitive('bool')
+    }
+    // (made one where that cast is one, or through its type where only that is)
+    const shown = other && (needsParens(other) ? `(${other})` : other)
+    const made = !otherBrand && shown ? (!castProblem(otherType, brandType, 'as', '') ? `${shown} as ${typeToString(brandType)}`
+      : !castProblem(otherType, stripMax(base), 'to', '') ? `(${shown} to ${typeToString(stripMax(base))}) as ${typeToString(brandType)}` : null) : null
+    this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: a brand compares with its own brand or a constant${made ? `; ${made} makes one` : ''}`)
     return primitive('bool')
   }
 
@@ -10086,7 +10167,11 @@ class CheckContext {
   // Report a condition or logical operand that isn't a bool: there is no
   // implicit truthiness.
   private requireBool(expr: AST.Expr, type: ResolvedType, what: string): void {
-    if (type !== RECOVERY && !isBool(type)) {
+    if (type !== RECOVERY && opaqueBrand(type)) {
+      // (a brand of bool is compared, never tested: reference 2.13)
+      const text = this.textOf(ungrouped(expr)) ?? 'b'
+      this.error(expr.span.start, `${what} must be bool, not ${typeToString(type)}: a brand is compared, never tested; ${needsParens(text) ? `(${text})` : text} == true tests it`)
+    } else if (type !== RECOVERY && !isBool(type)) {
       this.error(expr.span.start, `${what} must be bool, not ${typeToString(type)}`)
     }
   }
@@ -10371,7 +10456,9 @@ class CheckContext {
       this.error(expr.span.start, `${prefix}${this.integerLiteralAt(expr, from, expected)}`)
       return
     }
-    if (!typeAssignable(expected, fitting) && !this.constantFits(expr, from, expected)) {
+    // (a value of a brand is no number, whatever its value: reference 2.13)
+    const branded = !!opaqueBrand(actual) || !!opaqueBrand(expected)
+    if (!typeAssignable(expected, fitting) && (branded || !this.constantFits(expr, from, expected))) {
       const constant = to.kind === 'pointer' && isInteger(from) ? this.evalComptimeExpr(expr) : null
       const zero = to.kind === 'pointer' && !isOptional(to) && (from.kind === 'comptime_int'
         ? from.values.every(value => value === 0n)
@@ -10396,7 +10483,7 @@ class CheckContext {
         return
       }
       // A typed unsigned constant too large for it says its value
-      const known = !why && from.kind === 'primitive' && isUnsignedName(from.name) && to.kind === 'primitive' && isInteger(to) ? this.evalComptimeExpr(expr) : null
+      const known = !why && !branded && from.kind === 'primitive' && isUnsignedName(from.name) && to.kind === 'primitive' && isInteger(to) ? this.evalComptimeExpr(expr) : null
       const message = `${prefix}cannot assign ${shownActual} to ${shownExpected}${known?.kind === 'int' ? `: ${(this.numbersReach(expr) && amountText(this.amountIn(expr))) || known.value} does not fit` : why}`
       if (from.kind === 'primitive' && from.max === undefined && to.kind === 'primitive' && to.max !== undefined) this.rangeError(expr, message, to.max)
       else this.error(expr.span.start, message)
@@ -11083,6 +11170,15 @@ class CheckContext {
         // a type every bit pattern of which is a value is viewed: not a
         // bool.
         const punType = this.resolveType(expr.member.type)
+        // (one of brands would read them as numbers naming neither: view()
+        // names the type, as as does: reference 2.13)
+        const source = unwrap(objType)
+        const held = source.kind === 'slice' ? source.element : source.kind === 'pointer' ? pointeeArray(source)?.element ?? source.pointee : null
+        if (held && holdsOpaqueBrand(held)) {
+          const text = this.textOf(ungrouped(expr.object)) ?? 'xs'
+          this.error(expr.span.start, `.${typeToString(punType)} of ${typeToString(objType)} is no view: it reads ${typeToString(held)} as numbers, naming neither; view(${typeToString(punType)}, ${text}) names them`)
+          return RECOVERY
+        }
         if (!viewable(punType) || !sizeOfElement(this.bytesOf(punType))) {
           this.error(expr.span.start, `.${typeToString(punType)} is no view: a ${typeToString(punType)} has bit patterns that are no ${typeToString(punType)}; read the bytes, .u8, and compare them (b != 0)`)
           return RECOVERY
@@ -11364,7 +11460,7 @@ class CheckContext {
     const source = pointeeArray(valueType)
     if (source && freshCells(value, this)) {
       this.meet(value, valueType, pointer(array(cell, source.sizes)))
-    } else if (!unresolved(srcElem) && !typeEquals(unwrap(srcElem), unwrap(cell)) && !sameBytes(srcElem, cell)) {
+    } else if (!unresolved(srcElem) && (holdsOpaqueBrand(srcElem) || holdsOpaqueBrand(cell) ? !typeEquals(srcElem, cell) : !typeEquals(unwrap(srcElem), unwrap(cell)) && !sameBytes(srcElem, cell))) {
       this.error(value.span.start, `cannot copy ${typeToString(valueType)} into a range of ${typeToString(cell)}`)
       return
     }
@@ -11419,13 +11515,14 @@ class CheckContext {
       // A many-pointer has no length: its element's address is never
       // checked, as reading the element is not (4.7).
       const element = arr.element
-      this.inferIndexValue(expr.index)
+      if (this.brandIndexProblem(expr.index, indexed, this.inferIndexValue(expr.index))) return RECOVERY
       this.exprTypes.set(expr, element)
       return pointer(element, !!objType.mutable)
     } else {
       return null
     }
-    this.inferIndexValue(expr.index)
+    // (as reading the element is: reference 2.13)
+    if (this.brandIndexProblem(expr.index, indexed, this.inferIndexValue(expr.index))) return RECOVERY
     this.exprTypes.set(expr, elem)
     const idx = this.evalComptimeExpr(expr.index)
     let proven = false
@@ -11574,7 +11671,7 @@ class CheckContext {
     }
     if (!brand) return false
     const text = this.textOf(ungrouped(at)) ?? 'id'
-    this.error(at.span.start, `${shown} indexes only a table that claims it, [${shown}]T: ${needsParens(text) ? `(${text})` : text} as ${typeToString(brandBase(index))} reads it as a number`)
+    this.error(at.span.start, `${shown} indexes only a table that claims it, [${shown}]T: ${needsParens(text) ? `(${text})` : text} as ${typeToString(shownBase(index))} reads it as a number`)
     return true
   }
 
@@ -11934,6 +12031,7 @@ class CheckContext {
     const valueType = this.inferExpr(expr.value, element)
     const before = this.errorsReported
     this.inferExpr(expr.count) // Type check the count expression
+    if (this.brandForNumber(expr.count, 'repeat count')) return RECOVERY
 
     // Count should be a compile-time integer; a refused one has its error
     const countValue = this.evalComptimeExpr(expr.count)
@@ -13216,7 +13314,7 @@ class CheckContext {
     // they are, whoever writes them (reference 2.13)
     if (typefunc.decl.brand) {
       const of = args.map((a) => (typeof a === 'bigint' ? String(a) : isBrandFunc(a) ? brandKeyOf(a) : canonicalKey(a))).join('|')
-      resolved.brand = { key: `${owner.filePath ?? ''}:${name}(${of})`, funcs: brand?.funcs ?? [], opaque: true }
+      resolved.brand = { key: `${owner.filePath ?? ''}:${name}(${of})`, funcs: brand?.funcs ?? [], opaque: true, of: resolved.type }
     }
     applicationOf.set(resolved, { generic: typefunc, args })
     // (Set by error() while the body was resolved, which the compiler cannot see)
@@ -16910,6 +17008,29 @@ function tableClaim(t: ResolvedType): ResolvedType | undefined {
   return table && claimedIndex(table)
 }
 
+// What a brand is of, as it is declared, to say in a message: a narrowed
+// RopeId is read as a u32, not as the u32#9 it has under it there
+function shownBase(t: ResolvedType): ResolvedType {
+  return opaqueBrand(t)?.of ?? brandBase(t)
+}
+
+// What brands of one name are of, where an import writes one and the module
+// exports another (reference 2.13): one text for both says nothing
+function brandsOfOtherTypes(written: ResolvedType, exported: ResolvedType): string {
+  const fields = (t: ResolvedType) => {
+    const u = unwrap(t)
+    return u.kind === 'func' ? [...u.params, ...u.returns].map((f) => f.type) : [t]
+  }
+  const [mine, theirs] = [fields(written), fields(exported)]
+  for (const [i, a] of mine.entries()) {
+    const b = theirs[i]
+    if (b && opaqueBrand(a) && opaqueBrand(b) && !typeEquals(brandBase(a), brandBase(b))) {
+      return `: ${typeToString(a)} is a brand of ${typeToString(shownBase(a))} here, and of ${typeToString(shownBase(b))} there`
+    }
+  }
+  return ''
+}
+
 // Whether an expression written before ` as T` needs parentheses around it
 function needsParens(text: string): boolean {
   return !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(text)
@@ -18630,7 +18751,12 @@ function mismatch(types: ResolvedType[], other = 'cast one side explicitly'): st
 // A name for a ranged integer is the range it names: without it, the type.
 function stripMax(t: ResolvedType): ResolvedType {
   const u = unwrap(t)
-  return u.kind === 'primitive' && u.max !== undefined ? primitive(u.name) : t
+  if (u.kind !== 'primitive' || u.max === undefined) return t
+  // A brand is kept, with what it is declared of: a RopeId narrowed to
+  // u32#9 is a RopeId, and a Slot a Slot (reference 2.13)
+  const brand = opaqueBrand(t)
+  if (brand?.of) return unwrap(brand.of) === u ? t : named(typeToString(t), brand.of, brand)
+  return primitive(u.name)
 }
 
 // What an operator or a compound assignment is told when it has no meaning

@@ -5279,7 +5279,8 @@ A brand costs nothing. It is checked and then gone: its wasm is its type's, and 
 **A value of a brand** comes from three places: a value of the brand, an untyped constant, or `as`.
 
 - An untyped constant is a value of a brand as of the type it is of: `rope(0)`, `let r: RopeId = 3`, a `def`, a constant expression (`2 * first + 1`), and a string for a brand of `[]u8` (`let who: Name = "rope"`). So is a tuple or an array written out whose every part is one.
-- A typed value, such as a `u32` variable, a value of another brand or a call's result, is made one only with `as`: `n as RopeId`, `c as RopeId`. A tuple or an array written with a typed part is made one with `as` too: `(items, 0) as Set(K)`. `to` and `asbits` don't make a brand or read one.
+- A typed value, such as a `u32` variable, a value of another brand or a call's result, is made one only with `as`: `n as RopeId`, `c as RopeId`. A tuple or an array written with a typed part is made one with `as` too: `(items, 0) as Set(K)`. `to` and `asbits` don't make a brand or read one, and a brand has no constructor: `Pair(a, b)` for `type Pair = brand (a: u32, b: u32)`, and `Set(u32)(items, 0)`, are errors that say to write `(a, b) as Pair`.
+- A view names its type, as `as` does, so it makes and reads brands: `view(RopeId, bytes)` reads bytes as ids, and `view(u32, ids)` ids as numbers. `ids.u32` of a slice of ids reads them as numbers naming neither, and is an error.
 - A brand is read as its type only with `as`, too: `r as u32`. Nothing turns it into its type without one.
 
 <!-- spec:begin compile -->
@@ -5322,7 +5323,13 @@ cannot assign RopeId to u32
 
 <!-- spec:end -->
 
-**A brand is compared, never computed with.** It compares with a value of its own brand or an untyped constant, with the comparisons of the type it is of (all six for a number, `==` and `!=` for a pointer, [4.3](#43-comparison-operators)), and the result is a `bool`. Nothing else applies to it: no arithmetic, no bitwise operator, no shift, no `-`, `~` or `!`, no `+=`, and no count for a loop (`for i in r`). What is computed is computed with the number and made a brand again: `(r as u32 + 1) as RopeId`. `r + 1` for a `Slot = brand u32#8` could be 8, which is no `Slot`, and that `as` is where the program says it is one. Compared with a typed value of another type, or of another brand, it is an error that says how to make one of the other.
+**A brand is compared, never computed with.** It compares with a value of its own brand or an untyped constant, with the comparisons of the type it is of (all six for a number, `==` and `!=` for a pointer, [4.3](#43-comparison-operators)), and the result is a `bool`. Nothing else applies to it: no arithmetic, no bitwise operator, no shift, no `-`, `~` or `!`, no `+=`, and no count for a loop (`for i in r`). What is computed is computed with the number and made a brand again: `(r as u32 + 1) as RopeId`. `r + 1` for a `Slot = brand u32#8` could be 8, which is no `Slot`, and that `as` is where the program says it is one. Compared with a typed value of another type, or of another brand, it is an error that says how to make one of the other. A constant it is compared with is one of the type it is of: `r == -1` and `r == 1.5` are errors for a `RopeId`.
+
+Nor is a brand an operand of a builtin, but `min` and `max`, which compare: of values of one brand, or of one and constants, they are that brand. `clz(r)`, `popcnt(r)`, `abs(x)` and `sqrt(x)` of a brand are errors. On the right of a compound assignment it computes with nothing either: `n <<= r` and `p += r` are errors, as `n = n << r` is.
+
+**A value of a brand is no number**, whatever its value: `4 as RopeId` is a `RopeId`, which no `u32` takes, and a `def` of it is a `RopeId` constant, which is no array length, repeat count, range bound, loop count or comptime argument.
+
+**A brand of `bool`**, `type Flag = brand bool`, follows the same rule: it is no condition (of an `if`, a `while`, an `assert` or a `when`) and no operand of `&&`, `||` or `!`. It is compared: `g == true` tests it. `true` and `false` written where one is wanted are values of it, as constants are of a brand of a number: `let g: Flag = true`, `return false`. An `if` that gives one of them is a `bool`, which `as` makes one: `(if c { true } else { false }) as Flag`.
 
 <!-- spec:begin compile -->
 
@@ -5359,6 +5366,48 @@ export func f(r: RopeId, c: CellId, n: u32) -> bool {
 
 <!-- spec:end -->
 
+<!-- spec:begin compile -->
+
+```ents
+type RopeId = brand u32
+type Flag = brand bool
+type Real = brand f32
+def four = 4 as RopeId
+
+export func f(n: u32, r: RopeId, x: Real, g: Flag) -> RopeId {
+  let a = clz(r)
+  let b = sqrt(x)
+  n <<= r
+  let c: u32 = four
+  if g { return 0 }
+  return min(r, 3)                   // min and max compare: a RopeId
+}
+```
+
+```errors
+clz cannot be applied to RopeId: a brand is compared, never computed with; r as u32 reads it as a number
+sqrt cannot be applied to Real: a brand is compared, never computed with; x as f32 reads it as a number
+'<<=' cannot be applied to u32 and RopeId
+cannot assign RopeId to u32
+condition must be bool, not Flag: a brand is compared, never tested; g == true tests it
+```
+
+```ents
+type Flag = brand bool
+
+func flipped(g: Flag) -> Flag {
+  return false when g == true
+  return true
+}
+
+test "a flag is compared" {
+  let g: Flag = true
+  assert flipped(g) == false
+}
+```
+
+<!-- spec:end -->
+
 A brand is in the classes `eq` and `ord` of [8.3](#83-requirements) where the type it is of is, and in none of `num`, `int` and `float`: a generic compares ids, and does no arithmetic on them. What it reads of a brand is the brand's: `larger(a, b)` of two `RopeId`s is a `RopeId`.
 
 **What a brand holds is read as its type holds it.** A brand of a slice has its `.len`, its elements and its loop; a brand of a struct its fields; a brand of a pointer what it points to. A part of a brand of a slice keeps the brand: with `type Name = brand []u8`, `name[0..4]` is a `Name` (a `?Name` where the range is not known to fit, as any range is, [2.6](#26-slices)). It is still no `[]u8` without `as`, and a `[]u8` no `Name`.
@@ -5386,6 +5435,28 @@ test "a name is read as its bytes" {
 
 <!-- spec:end -->
 
+<!-- spec:begin compile -->
+
+```ents
+type RopeId = brand u32
+type Pair = brand (a: u32, b: u32)
+
+export func f(a: u32, bytes: []u8, ids: []RopeId) -> u32 {
+  let made = view(RopeId, bytes)     // bytes read as ids: named
+  let read = view(u32, ids)          // ids read as numbers: named
+  let p = Pair(a, a)
+  let q = (a, a) as Pair
+  return made.len + read.len + ids.u8.len + q.b
+}
+```
+
+```errors
+Pair is a brand, which has no constructor: it is made with as, (a, a) as Pair
+.u8 of []RopeId is no view: it reads RopeId as numbers, naming neither; view(u8, ids) names them
+```
+
+<!-- spec:end -->
+
 #### Tables
 
 A brand of `u32` is an index, and a table *claims* it: `[RopeId]T` is a table of `T` indexed by `RopeId`.
@@ -5395,6 +5466,8 @@ A brand of `u32` is an index, and a table *claims* it: `[RopeId]T` is a table of
 - **Its loop gives the brand**: `for id, x in ropes` has `id: RopeId`, so a loop over a table needs no arithmetic on ids.
 - **A range of a table starts again at 0, and is a plain slice**: `ropes[2..5]` is a `[]T`, since keeping the brand would give old ids new meanings. The whole of it, `ropes[..]`, is the table.
 - **A table is made, and read as its slice or array, with `as`**: `cells as [RopeId]mut u32`, `ropes as []u32`. A literal laid out for one is its elements, as for any slice or array: `data squares: *[Slot]u32 = [0, 1, 4, 9, 16, 25, 36, 49]`.
+- **A pointer to an array table is no pointer to the array**: a `*[Slot]u8` is no `*[8]u8`, nor the reverse, nor a `*[Other]u8` of another brand of `u32#8`, without `as`. The address of an element, `&ropes[r]`, is indexed as reading the element is.
+- **A copy of a range is of the same elements, brands and all**: `ids[..] = numbers` for `ids: []mut RopeId` and `numbers: []u32` is an error, as `numbers[..] = ids` and a copy of `CellId`s are.
 
 A branded index says which kind of table it is for, not which table it came from: two `[RopeId]Rope` are indexed by one brand.
 
@@ -5447,6 +5520,28 @@ RopeId indexes only a table that claims it, [RopeId]T: r as u32 reads it as a nu
 
 <!-- spec:end -->
 
+<!-- spec:begin compile -->
+
+```ents
+type RopeId = brand u32
+type Slot = brand u32#8
+
+func array(p: *[Slot]u8) -> *[8]u8 => p
+export func f(ids: []mut RopeId, numbers: []u32, t: [RopeId]u8, i: u32) -> u8 {
+  ids[..] = numbers
+  if let e = &t[i] { return e.* }
+  return 0
+}
+```
+
+```errors
+cannot assign *[Slot]u8 to *[8]u8
+cannot copy []u32 into a range of RopeId
+[RopeId]u8 is indexed by RopeId, not u32: i as RopeId makes one
+```
+
+<!-- spec:end -->
+
 #### Generic Brands
 
 A generic type's body can be a brand, `func Set(comptime K: type) -> type => brand (items: []K, n: u32)`: each application is a brand of its own, one for each list of arguments, however they are written. A struct with the same fields is no `Set(u32)` without `as`, so a set can't be made by accident from its parts, though a deliberate `as` still makes one. Its fields are read as any struct's are.
@@ -5470,6 +5565,8 @@ test "a set is made with as, and read as its struct" {
 #### Across Modules and at the Host
 
 A brand is known by its name, with the type it is of. Types are not imported ([2.11](#211-type-names)): a module that uses another's brand declares it again, `type RopeId = brand u32`, and its import writes it, `"length" func length(id: RopeId) -> u32`. An import that writes `u32` for it is refused, as an import that writes another type is.
+
+So brands of one name and one type in two modules are one brand. Within a module a brand is sound; across modules it is not: where two modules each declare `type RopeId = brand u32` for ids of their own, a module that imports from both can give one's id where the other's is wanted. Importing a brand, as a generic type is imported, would tell them apart: [#760](https://github.com/creationix/encantis/issues/760).
 
 The host sees the type a brand is of: an exported `func rope_len(id: RopeId) -> u32` takes an `i32`. Nothing checks that what the host gives is one, but for the range of a brand of a ranged type, which is checked as any range is ([7.2](#72-exports)). `encantis lib`'s FFI header names it, `typedef uint32_t lib_RopeId;`, so the intent reaches C, and uses the name for its parameters and results.
 
