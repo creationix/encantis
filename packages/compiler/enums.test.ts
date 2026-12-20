@@ -619,7 +619,7 @@ func f(c: Color, x: u32, p: P) -> u32 {
   return 0
 }
 `
-    expect(errors(source)).toEqual(["11:23 runtime index on []Color requires 'if let' or '??' (no optional type for Color)"])
+    expect(errors(source)).toEqual(["11:23 runtime index on []Color requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"])
   })
 })
 

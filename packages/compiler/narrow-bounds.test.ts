@@ -266,7 +266,7 @@ describe('each part of a variable is a variable (#641)', () => {
   })
 
   test('the type that would keep a range an assignment ends is said, where it fits', () => {
-    const read = "runtime index on *mut [10]u32 requires 'if let' or '??' (no optional type for u32)"
+    const read = "runtime index on *mut [10]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"
     const use = (...lines: string[]) => errs(`func f(x: u32, n: u32) -> u32 {\n  ${lines.join('\n  ')}\n}`)
     const ring = 'let c = (head: x & 7, count: n)'
     const hint = (place: string, written: string) => `${read}: assigning '${place}' ends its initial range: write let c: ${written} = ... to keep it`
@@ -427,7 +427,7 @@ describe('a place that a comparison does not narrow says so (#641)', () => {
   const memory = (name: string, local: string) => `: a comparison doesn't narrow ${name}, a field in memory, since a call or a write through a pointer could change it: copy it to a local before the comparison${local && ` (let ${local} = ${name})`}, and compare that`
   const signed = (name: string, local = 'i') => `cannot assign i32 to u32#10: a comparison doesn't narrow ${name}, of type i32: only an unsigned number has a range: cast it to a u32 before the comparison (let ${local} = ${name.replace(/'/g, '')} as u32), and compare that with a u32`
   const write = 'writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])'
-  const read = "runtime index on *mut [10]u32 requires 'if let' or '??' (no optional type for u32)"
+  const read = "runtime index on *mut [10]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"
 
   test('a field in memory', () => {
     expect(errs(`${row}func f() { assert row.n < 10  xs[row.n] = 1 }`)).toEqual([write + memory('row.n', 'i')])

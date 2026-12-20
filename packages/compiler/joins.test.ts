@@ -122,7 +122,7 @@ describe('every join keeps the larger of its bounds (#649)', () => {
     await valid(body('let v: *[2]u32#16 = &[j & 15, 3]\n  let s1 = &R(j & 15, 1)\n  let x = t16[v[0]] + t16[s1.a]', before))
     // An index into one that its value's range would have proven says so
     const refused = (index: string, hint: string, statement = '') => {
-      const said = `runtime index on *[16]u8 requires 'if let' or '??' (no optional type for u8)`
+      const said = `runtime index on *[16]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })`
       expect({ index, errors: errorsOf(body(`${statement}let x = t16[${index}]`, before)) }).toEqual({ index, errors: [said + hint] })
     }
     const write1 = (name: string, type: string) => `: '${name}' has the plain type of its value; to keep the range, write its type, ${name}: ${type}`
