@@ -599,6 +599,10 @@ describe('a count that is the length of a slice has its bytes in memory (#642)',
     expect(tests('d[..n] = 7\nd[..n] = 0')).toBe(1)
     expect(tests('d[..n] = 0\nd[..n] = 7')).toBe(1)
     expect(tests('d[..n] = 0xffffffff\nd[..n] = 0')).toBe(1)
+    // (of u64s that is a loop too, and one test is left for both: the fill
+    // after it relies on its count)
+    expect(tests('w[..n] = 0xffffffff\nw[..n] = 0')).toBe(1)
+    expect(tests('w[..n] = 0xffffffffffffffff\nw[..n] = 0')).toBe(1)
   })
 
   test('a def of typed arithmetic is its value in a bound', () => {
@@ -744,7 +748,7 @@ describe('every range and length proven in a random program holds when it runs',
       return pick([fill, () => `assert ${c}\n${fill()}`, () => `if ${c} {\n${fill()}\n}`, () => `${fill()}\n${random() < 0.4 ? `${write()}\n` : ''}${fill()}`])()
     }
     const copy = (): string => {
-      if (random() < 0.12) return wide()
+      if (random() < 0.2) return wide()
       const known = sums.length > 0 && random() < 0.6 ? pick(sums) : null
       const count = known ? known[2] : term()
       const spell = (start: string): [string, string] => [start, known && start === known[1] ? known[0] : pick([`${start} + ${count}`, `${count} + ${start}`, `(${start} + 1 + ${count}) - 1`, `${start} - n + ${count} + n`])]
@@ -806,7 +810,7 @@ describe('every range and length proven in a random program holds when it runs',
         () => (loop ? `break when !(${c})\n${use()}` : `do { break when !(${c})\n${use()} }`),
         // (a branch of a chain that writes, beside others that use what was
         // compared before it, also in a loop around it and after it)
-        () => `assert ${c}\nif ${compare()} { ${write()} } elif ${pick([compare, () => `take() ${pick(['<', '>'])} ${atom()}`])()} {\n${use()}\n} else {\n${use()}\n}`,
+        () => `assert ${c}\n${pick(['', '', write()])}\nif ${compare()} { ${write()} } elif ${pick([compare, () => `take() ${pick(['<', '>'])} ${atom()}`])()} {\n${use()}\n} else {\n${use()}\n}`,
         () => `assert ${c}\n${pick(['do', 'for _ in 2'])} {\nif ${compare()} { ${write()} } else {\n${use()}\n}\n${pick(['', use()])}\n}`,
         () => `assert ${c}\nif ${compare()} { ${write()} } else {\n${pick(['', write()])}\nif ${compare()} { ${write()} } else {\n${use()}\n}\n${pick(['', use()])}\n}`,
       ])()
