@@ -472,6 +472,10 @@ describe('what another number picks, or makes nothing of, refuses no right one (
   test('a range that is all of its type for the numbers looked at proves nothing', () => {
     expect(declared('func f(comptime n: u32, q: *[9]u8, i: u16#(n * 8192 + 8192)) {\nlet x: []u8 = q[0..i]\n}')).toHaveLength(1)
   })
+  test('an element that an array has for some numbers only is the same whatever the numbers looked at', () => {
+    const f = 'func f(comptime n: u32#17, a: u32, c: u8, w: *[1]u8) {\nlet vs: [3]u32 = [c >> 7, min(a, 0), min(a, 0)]\nif (vs[(-n) % 3] ?? (c & 1)) == 1 {\nlet x: [n - 8]u32 = vs\nlet y = w[x[1]]\n}\nlet z: bool = a\n}'
+    expect(declared(f)).toEqual(['cannot assign u32 to bool'])
+  })
   test('an element that may be none, for a variable of a range that n gives', () => {
     const f = 'func f(comptime n: u32#6, b: u32#n, i: u32#2, j: u32#1) -> u32 {\nlet t = [i, j, b]\nlet r: u32#n = 0\nr = t[8 / n] ?? j\nreturn r\n}\n'
     expect(declared(f)).toEqual([])

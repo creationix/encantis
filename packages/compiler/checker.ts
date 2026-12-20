@@ -14514,8 +14514,8 @@ class CheckContext {
       const u = unwrap(type)
       if (u.kind !== 'tuple' && u.kind !== 'slice' && !(u.kind === 'array' && isValueArray(u))) return null
       const index = step.kind === 'IndexExpr' ? this.evalComptimeExpr(step.index) : null
-      // (or an array has for another number, past those it has in the look)
-      const past = index?.kind === 'int' && sampledLook && u.kind === 'array' && index.value >= BigInt(u.sizes?.[0] as number) && leastMore(fixedAmount(index.value), amountOf(u)) < 0n
+      // (or an array has for some numbers only, past the least it has)
+      const past = index?.kind === 'int' && sampledLook && u.kind === 'array' && index.value > 0n && index.value >= amountOf(u).least()
       const any = step.kind === 'IndexExpr' && (this.decided(step.index) || past)
       const name = step.kind === 'MemberExpr' ? stepName(step) : any ? '[0]' : index?.kind === 'int' ? `[${index.value}]` : null
       picked ||= any
