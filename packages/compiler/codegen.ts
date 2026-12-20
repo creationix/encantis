@@ -5317,13 +5317,14 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
 
   if (RT.framedArray(u)) {
     // A terminated array is walked up to its first zero element, tested
-    // before each pass.
+    // before each pass, where the variable is set: each element is loaded
+    // once, and the zero it has at the end is read by nothing.
     const { load: word, zero } = terminator(u)
+    const tested = bind && !address ? `(local.tee $${valueLocals[0]} ${load})` : `(${word} (local.get ${ptr}))`
     return `${startIndex}(local.set ${ptr} ${iterWat})
 (block $break
   (loop $__next
-    (br_if $break (${zero} (${word} (local.get ${ptr}))))
-    ${bind}
+    (br_if $break (${zero} ${tested}))${bind && address ? `\n    ${bind}` : ''}
     (block $continue
       ${body}
     )
