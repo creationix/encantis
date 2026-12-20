@@ -30,6 +30,8 @@ When an `assert` fails, the test fails and the report shows its file, line and s
 
 `encantis test` takes a file or a directory, and exits with status 1 when a test fails, so it fits in CI as it is.
 
+To run one test alone, give its name as the report prints it: `encantis test clamp.ents --only "clamp keeps a value in range"`. A name that no test has is an error that lists the near ones.
+
 ### Groups
 
 A test can hold other tests. What it declares before them, such as constants, data or helper functions, is shared by the tests inside it.
@@ -59,9 +61,9 @@ test "the tests share one instance of the module" {
 }
 ```
 
-The tests of a file run in the order they're written, on one instance of the module, so what one test leaves in a global or in memory is there for the next. The nested tests are reported as `rectangles > one row` and `rectangles > no rows`.
+The tests of a file run in the order they're written, on one instance of the module, so what one test leaves in a global or in memory is there for the next. The nested tests are reported as `rectangles > one row` and `rectangles > no rows`, and `--only "rectangles"` runs both. A test that fails when it's run alone depends on one before it: here the last one does, as `calls` is then 0.
 
-A global declared with no value, `global gen: *mut Rng`, is set by the program before anything reads it. A test that reads it too early fails, with the global's name and the line. Once one test sets it, it stays set for the next ones of the file, as everything else does. So a test that forgets to call `init()` passes after one that calls it: to see that a test does its own, put it first in its file, or in a file of its own.
+A global declared with no value, `global gen: *mut Rng`, is set by the program before anything reads it. A test that reads it too early fails, with the global's name and the line. Once one test sets it, it stays set for the next ones of the file, as everything else does. So a test that forgets to call `init()` passes after one that calls it: to see that a test does its own, run it alone, with `encantis test <file> --only "<name>"`.
 
 An `assert` can also go in ordinary code. There it traps when it fails, which is how a function states what it requires of its arguments.
 

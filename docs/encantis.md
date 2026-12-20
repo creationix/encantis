@@ -58,7 +58,7 @@ The compiler's command-line tool is `encantis`:
 | `encantis wasm <file> [-o out.wasm]` | Writes the binary module, without `-o` next to the source (`a.wasm` for `a.ents`); `-O` also optimizes it with binaryen, `--release` optimizes harder for size |
 | `encantis lib <file> [-o dir] [--checks auto\|guard\|bounds\|none] [--debug]` | Writes the program as a C library for a native program to link (an Android or iOS app, a desktop program): wabt's `wasm2c`, installed separately, translates the release build of the binary module (as `encantis wasm --release` writes it), and the directory gets its C, its header, wasm2c's runtime, an FFI layer (`<name>-ffi.h` and `<name>-ffi.c`: each export as a plain C function that catches its own trap, for dart:ffi, JNI, Swift or C, written for a program that takes no imports) and a README that shows how to call it and build it for each platform |
 | `encantis run <file> [args...]` | Compiles a WASI program, or takes a `.wasm` file as it is, and runs its `_start` export with standard input and output, the arguments after the file as the program's arguments and the environment as its own |
-| `encantis test <file or directory>` | Runs the `test` blocks of each file ([Tests](#12-tests)) |
+| `encantis test <file or directory>` | Runs the `test` blocks of each file ([Tests](#12-tests)); `--only "<name>"` runs one of them, or a group |
 | `encantis fmt <file...>` | Formats source files in place; `fmt --check` only reports the files that need it, and `fmt <file> -o <out>` writes one file formatted to `out` (`-o -` to stdout), leaving it as it is |
 | `encantis ast <file>` | Prints the syntax tree as JSON |
 
@@ -16822,7 +16822,7 @@ The exit status is 1 when a test fails and 0 otherwise. A file that does not che
   pass: a generator that is made
 ```
 
-A global that one test sets stays set for the next ones of the file, as everything else a test leaves does ([12.3](#123-groups)). So a test that needs `init()` and doesn't call it fails only where no test before it has called it. To see that a test does its own `init()`, put it first in its file, or in a file of its own. What the program sets once, at its first use, is set once for all the tests:
+A global that one test sets stays set for the next ones of the file, as everything else a test leaves does ([12.3](#123-groups)). So a test that needs `init()` and doesn't call it fails only where no test before it has called it. To see that a test does its own `init()`, run it alone, with `encantis test rng.ents --only "<name>"` (below). What the program sets once, at its first use, is set once for all the tests:
 
 <!-- spec:begin compile -->
 
@@ -16853,6 +16853,25 @@ test "second" {
 ```
 
 <!-- spec:end -->
+
+**One test alone.** `--only "<name>"` runs one test, by its name as the report prints it, or the tests of a group, by the group's: `encantis test area.ents --only "rectangles > one row"`, `encantis test area.ents --only "rectangles"`. The rest of the module is as ever, and the tests that run share its one instance. So a test that passes after the others and fails alone depends on what one of them left:
+
+```text
+$ encantis test area.ents --only "the tests share one instance of the module"
+  FAIL: the tests share one instance of the module
+         area.ents:25: assert calls == 3
+
+0 passed, 1 failed
+```
+
+Given more than once, it runs the tests of each name. Of a directory's files, those that have none of the tests are left out. A name that no test has is an error, with the names that are near it, and the exit status is 1:
+
+```text
+$ encantis test area.ents --only "one rows"
+Error: no test is named 'one rows'. Near it:
+  rectangles > one row
+  rectangles > no rows
+```
 
 ### 12.6 The Test Host
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 
 import { parse } from '@encantis/compiler/parser'
-import { editDistance, typecheck, typecheckProgram, type ProgramCheckResult, type TypeCheckResult } from '@encantis/compiler/checker'
+import { editDistance, testsToRun, typecheck, typecheckProgram, type ProgramCheckResult, type TypeCheckResult } from '@encantis/compiler/checker'
 import type { Module } from '@encantis/compiler/ast'
 import { buildMeta } from '@encantis/compiler/meta'
 import { BuildError, type HostItem, moduleToWat, programToWat, programToWatWithTests } from '@encantis/compiler/codegen'
@@ -53,7 +53,7 @@ Commands:
                                   also those in the files that import it by the same name, looked
                                   for as references does
   run [--check-host] <file> [args...]  Compile and run with WASI (the args after the file are the program's)
-  test <file>                          Run inline tests
+  test <file|dir> [--only <name>]      Run inline tests, all of them or those of one name
   fmt <file...>                        Format source files in place
   fmt <file> -o <out|->                Write one file formatted to out (- for stdout)
   fmt --check <file...>                Check formatting without changing
@@ -78,6 +78,8 @@ Options:
   --json          Output as JSON (for query commands and --size)
   --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
                   on 64-bit, else bounds checks; none checks no load or store)
+  --only <name>   With test: run only the test of this name, as the report prints it, or the
+                  tests of the group of this name ('rectangles > one row', 'rectangles')
   --name <name>   With lib: the module's C name (default: the file's name)
   --debug         With lib: translate the unoptimized module, not the release build
   --wasm2c <path>, --wasm2c-runtime <dir>
@@ -106,6 +108,7 @@ let debugBuild = false
 let sizeReport = false
 let checks: Checks = 'auto'
 let libNameGiven: string | undefined
+const only: string[] = []
 let wasm2cGiven: string | undefined
 let wasm2cRuntimeGiven: string | undefined
 let checkHost = false
@@ -124,7 +127,7 @@ function flagValue(flag: string, i: number): string {
   return value
 }
 
-const FLAGS = [...(command === 'fmt' ? ['--check'] : []), '--check-host', '--checks', '--debug', '--help', '--json', '--name', '--optimize', '--release',
+const FLAGS = [...(command === 'fmt' ? ['--check'] : []), '--check-host', '--checks', '--debug', '--help', '--json', '--name', '--only', '--optimize', '--release',
   '--size', '--source-map', '--start', '--strict-opt', '--wasm2c', '--wasm2c-runtime', '-O', '-o', '-s']
 
 // Ends with an error for a flag there is none of, which names the nearest
@@ -134,7 +137,7 @@ function unknownFlag(flag: string): never {
   const nearest = FLAGS.reduce((a, b) => (distance(b) < distance(a) ? b : a))
   // (any two short ones are near)
   const near = distance(nearest) <= (name.length > 3 ? 2 : 0)
-  const takes = ['--checks', '--name', '--start', '--wasm2c', '--wasm2c-runtime', '-o', '-s'].includes(nearest)
+  const takes = ['--checks', '--name', '--only', '--start', '--wasm2c', '--wasm2c-runtime', '-o', '-s'].includes(nearest)
   const hint = near ? `did you mean ${nearest}${value && takes ? ` ${value}` : ''}?` : 'encantis --help lists them'
   console.error(`Error: there is no flag ${flag}: ${hint}`)
   process.exit(1)
@@ -182,6 +185,14 @@ for (let i = 1; i < args.length; i++) {
     checks = mode as Checks
   } else if (args[i] === '--name') {
     libNameGiven = flagValue('--name', ++i)
+  } else if (args[i] === '--only') {
+    // (any text can be a test's name, also one that begins with -)
+    const name = args[++i]
+    if (name === undefined) {
+      console.error("Error: --only requires a test's name")
+      process.exit(1)
+    }
+    only.push(name)
   } else if (args[i] === '--wasm2c') {
     wasm2cGiven = flagValue('--wasm2c', ++i)
   } else if (args[i] === '--wasm2c-runtime') {
@@ -209,6 +220,11 @@ if (command === 'lsp') {
   const { serveStdio } = await import('@encantis/lsp/src/stdio')
   serveStdio()
   await new Promise(() => {})
+}
+
+if (only.length > 0 && command !== 'test') {
+  console.error('Error: --only is for test')
+  process.exit(1)
 }
 
 // --strict-opt is a request to optimize; a release build is always strict.
@@ -727,7 +743,7 @@ switch (command) {
 
   case 'test': {
     if (!inputFile) { console.error('Error: test requires a file or directory'); process.exit(2) }
-    let testFileArgs = args.slice(1).filter(a => !a.startsWith('-'))
+    let testFileArgs = args.slice(1).filter((a, k, all) => !a.startsWith('-') && all[k - 1] !== '--only')
 
     // Expand directories to .ents files
     const expanded: string[] = []
@@ -752,6 +768,22 @@ switch (command) {
       }
     }
     testFileArgs = expanded
+
+    // With --only, the files that have a test of a name given, and those that
+    // do not parse: what they have is not known, and they fail as ever
+    const unfound = new Set(only)
+    const titles: string[] = []
+    if (only.length > 0) {
+      const having: string[] = []
+      for (const file of testFileArgs) {
+        const module = (await Bun.file(file).exists()) ? parse(await Bun.file(file).text()).module : null
+        const own = module && testsToRun(module.decls).map((t) => t.title)
+        if (!own || own.some((title) => only.some((name) => isNamed(title, name)))) having.push(file)
+        titles.push(...(own ?? []))
+      }
+      for (const name of only) if (titles.some((title) => isNamed(title, name))) unfound.delete(name)
+      testFileArgs = having
+    }
 
     let totalPassed = 0
     let totalFailed = 0
@@ -807,14 +839,16 @@ switch (command) {
         instance = await WebAssembly.instantiate(mod, host.imports)
       } catch (e: any) {
         console.error(`${testFile}: the module did not start: ${e.message}`)
-        totalFailed += testExports.length
-        for (const title of testTitles) allResults.push({ file: testFile, name: title, pass: false, error: `the module did not start: ${e.message}` })
+        const asked = testTitles.filter((title) => only.length === 0 || only.some((n) => isNamed(title, n)))
+        totalFailed += asked.length
+        for (const title of asked) allResults.push({ file: testFile, name: title, pass: false, error: `the module did not start: ${e.message}` })
         continue
       }
       host.attach(instance)
 
       for (const [t, name] of testExports.entries()) {
         const title = testTitles[t]
+        if (only.length > 0 && !only.some((n) => isNamed(title, n))) continue
         const fn = instance.exports[name] as Function
         try {
           failedOffset = null
@@ -846,6 +880,11 @@ switch (command) {
       }
     }
 
+    for (const name of unfound) {
+      const near = nearTitles(name, titles)
+      console.error(`Error: no test is named '${name}'${near.length > 0 ? `. Near it:\n${near.map((title) => `  ${title}`).join('\n')}` : ': without --only, every test is run and listed'}`)
+    }
+    if (unfound.size > 0 && totalPassed + totalFailed === 0) process.exit(1)
     if (totalPassed + totalFailed === 0) {
       console.log('No tests found')
     } else {
@@ -854,7 +893,7 @@ switch (command) {
     if (jsonOutput) {
       console.log(JSON.stringify({ passed: totalPassed, failed: totalFailed, results: allResults }))
     }
-    if (totalFailed > 0) process.exit(1)
+    if (totalFailed > 0 || unfound.size > 0) process.exit(1)
     break
   }
 
@@ -912,6 +951,27 @@ switch (command) {
     console.error(`Error: Unknown command: ${command}`)
     usage()
     process.exit(1)
+}
+
+// Whether the test of a title is the one a name is given for, or in the group
+// it is given for
+function isNamed(title: string, name: string): boolean {
+  return title === name || title.startsWith(`${name} > `)
+}
+
+// The tests and groups with a name near one there is none of, nearest first
+function nearTitles(name: string, titles: string[]): string[] {
+  const all = new Set(titles.flatMap((title) => title.split(' > ').map((_, i, parts) => parts.slice(0, i + 1).join(' > '))))
+  const asked = name.toLowerCase()
+  const far = (title: string) => {
+    const whole = title.toLowerCase()
+    if (asked !== '' && whole.includes(asked)) return 0
+    return Math.min(...[whole, whole.split(' > ').at(-1) as string].map((t) => editDistance(asked, t)))
+  }
+  return [...all].map((title) => ({ title, far: far(title) }))
+    .filter((t) => t.far <= Math.max(2, asked.length / 3))
+    .sort((a, b) => a.far - b.far)
+    .slice(0, 5).map((t) => t.title)
 }
 
 interface CheckDiagnostic {
