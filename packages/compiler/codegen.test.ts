@@ -4583,6 +4583,34 @@ describe('an address of an element that is tested where it is read (#706)', () =
     `)).toEqual({ ran: ['order'], failed: [] })
   })
 
+  test('a row of an array field is an element like any other', async () => {
+    const p = 'type P = (rows: [4][7]u8, k: u32)\n'
+    for (const source of [
+      'func f(p: *P, n: u32) -> u8 { if let r = &p.rows[n] { return r[3] }\n return 9 }',
+      'func f(p: *P, n: u32, i: u32#4) -> *[7]u8 => (&p.rows[n]) ?? (&p.rows[i])',
+      'func f(p: *P, n: u32) -> bool => (&p.rows[n]) != none',
+    ]) {
+      const wat = body(watOfSource(p + source))
+      expect(wat).toContain('(i32.lt_u (local.get $n) (i32.const 4))')
+      expect(wat.match(/\(if |i32\.ne/g)?.length ?? 0).toBeLessThan(2)
+      expect(wat).not.toContain('i32.ne')
+    }
+    const x = await run(`
+      export memory 1
+      type S = (pad: u32, grid: [4][3]u8)
+      data st: *mut S = mut (0, [[5, 1, 1], [6, 1, 1], [7, 1, 1], [8, 1, 1]])
+      global log: u32 = 0
+      func str() -> *mut S { log = log * 10 + 1  return st }
+      func idx(n: u32) -> u32 { log = log * 10 + 2  return n }
+      export func bound(n: u32) -> (u32, u8) { log = 0\n if let r = &str().grid[n] { return (log, r[0]) }\n return (log, 99) }
+      export func other(n: u32) -> (u32, u8) { log = 0\n let r = (&str().grid[n]) ?? (&st.grid[0])\n return (log, r[0]) }
+      export func there(n: u32) -> (u32, bool) { log = 0\n let t = (&str().grid[n]) != none\n return (log, t) }
+      export func value(n: u32) -> (u32, u8) { log = 0\n if let r = str().grid[idx(n)] { return (log, r[0]) }\n return (log, 99) }
+    `)
+    expect([x.bound(2), x.bound(9), x.other(2), x.other(9), x.there(2), x.there(9), x.value(2), x.value(9)])
+      .toEqual([[1, 7], [1, 99], [1, 7], [1, 5], [1, 1], [1, 0], [12, 7], [12, 99]])
+  })
+
   // Each object with each index in each form, in a debug build: the object is
   // evaluated once, then the index, whatever the test says, then the default
   // or the body, each a digit of the log.
