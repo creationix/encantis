@@ -50,6 +50,9 @@ import {
   type CallHierarchyItem,
   type CallHierarchyIncomingCall,
   type CallHierarchyOutgoingCall,
+  type CodeAction,
+  CodeActionKind,
+  type CodeActionParams,
 } from 'vscode-languageserver/lib/common/api';
 
 import { TextDocument } from 'vscode-languageserver-textdocument';
@@ -633,6 +636,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         referencesProvider: true,
         callHierarchyProvider: true,
         documentFormattingProvider: true,
+        codeActionProvider: { codeActionKinds: [CodeActionKind.QuickFix] },
         semanticTokensProvider: {
           legend: tokenLegend,
           full: true,
@@ -1463,6 +1467,33 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     }
     if (documents.get(uri)?.version !== version) throw refuse('The file changed while the rename was checked: try again');
     return versionedEdits ? { documentChanges: [{ textDocument: { uri, version }, edits }] } : { changes: { [uri]: edits } };
+  }));
+
+  // What can be written instead, where an error or a warning says (Fix), for
+  // those the range asked for touches. An editor asks again as the text
+  // changes, so the edits are of the text as it is.
+  connection.onCodeAction(whenChecked((params: CodeActionParams): CodeAction[] => {
+    const { uri } = params.textDocument;
+    const document = documents.get(uri);
+    const analysis = document && analysisOf(uri, document.getText());
+    if (!analysis || analysis.recovered || (params.context.only && !params.context.only.includes(CodeActionKind.QuickFix))) return [];
+    const [from, to] = [document.offsetAt(params.range.start), document.offsetAt(params.range.end)];
+    return [...analysis.check.errors, ...analysis.check.warnings].flatMap((said) => {
+      const fixes = said.fixes ?? [];
+      const end = Math.max(said.offset, ...fixes.flatMap((fix) => fix.edits.map((e) => e.end)));
+      if (from > end || to < said.offset) return [];
+      const diagnostics = params.context.diagnostics.filter((d) => d.message === said.message && document.offsetAt(d.range.start) === said.offset);
+      return fixes.map((fix, i): CodeAction => {
+        const edits = fix.edits.map((e) => ({ range: { start: document.positionAt(e.start), end: document.positionAt(e.end) }, newText: e.text }));
+        return {
+          title: fix.title,
+          kind: CodeActionKind.QuickFix,
+          diagnostics,
+          ...(i === 0 ? { isPreferred: true } : {}),
+          edit: versionedEdits ? { documentChanges: [{ textDocument: { uri, version: document.version }, edits }] } : { changes: { [uri]: edits } },
+        };
+      });
+    });
   }));
 
   // The declarations of the document, for the outline, the breadcrumbs and

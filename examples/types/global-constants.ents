@@ -46,7 +46,7 @@ func cut(n: i32) -> u8 => n as u8
 func signed(n: i32) -> i8 => n as i8
 func truncate(x: f64) -> i32 => x to i32
 func rounded(x: f64) -> f64 => (x to f32) as f64
-func sum(a: u8, b: u8) -> i32 => a + b
+func sum(a: u8, b: u8) -> i32 => (a + b) as u8
 func shift(n: u32, by: u32) -> u32 => n << by
 
 test "a constant expression starts a global with its value" {

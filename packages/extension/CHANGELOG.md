@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **A warning where arithmetic is widened too late**: `func area(w: i32, h: i32) -> i64 => w * h` computes an `i32`, which can wrap before it widens. The warning says what to write, `(w as i64) * h`, or `(w * h) as i32` where the wrap is meant, and the editor offers both as quick fixes. It says nothing where ranges or a comparison rule the wrap out, or where a constant is added or subtracted (#535).
 - Fixed: a program with a `Set(K, hash, eq)`, or another type given functions, builds where it calls an `inline func` of another module. Its data or the generics it calls could be left out, so the module didn't validate, and an inline function that calls an inline generic on such a type ran the compiler out of stack (#727).
 - A range fill is smaller: `p[..n] = v` on a `[*]mut i32` is 95 bytes, from 99, and a whole `*mut [16]i32` 98, from 105, as small as the loop written by hand. Only the test that a count's bytes fit in 32 bits, 9 bytes now, makes a fill of a plain `n` bigger than a loop without it (90). `p[..n] = 0` is 75, from 79, where the loop is 89 (#615, #625).
 - An assignment in one branch of an `if` no longer ends in the others what a comparison before the `if` said: after `assert b < 16`, `if c { b += 20 } else { return row[b] }` needs no check, whichever branch is written first (#717).

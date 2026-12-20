@@ -74,7 +74,7 @@ The compiler's command-line tool is `encantis`:
 
 A syntax error stops the program at its file. The commands report the first one only, as `file: Line L, col C:` followed by the source line, a caret under the place, and what could have stood there (`Expected "}"`). Function syntax Encantis does not have (a lambda, `fn`, `func` where an expression is wanted, `export` in a body) gets a sentence that says what to write instead ([Nested Functions](#nested-functions)), and so do mistakes carried over from other languages: `let mut`, a capitalised name or a keyword where a name is declared, a C dereference `*p`, a function without a body, and `if let &a`. Nothing of the program is then checked, the modules that import the file included. An `errors` block shows a syntax error by that position, `Line 2, col 44`, or by the start of what it expected, `Expected "}"`.
 
-Besides errors, the checker gives warnings, which never stop a build: `'f' is never used` ([3](#3-declarations), also for a nested function nothing calls or gives), `'r' is a copy of p.rows[i], and what is written to it is never read: to change it in memory, write let r = &p.rows[i]` ([9.6](#96-structs-and-slices-in-memory)), `'max' replaces the builtin max in the body of 'f'` (a nested function named like a builtin, [Nested Functions](#nested-functions)), `'max' replaces the builtin max in this module` ([10](#10-builtin-functions)), `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API` ([7.2](#what-the-host-sees)) and `imported generic types are resolved only when the program is checked` ([7.1](#source-modules)). The editor and `meta` show them, and `check`, `compile`, `wasm`, `lib`, `run` and `test` print them to standard error as `file:line:col: warning: message`, in the order of the source, when the program has no error. `check --json` gives them as `warnings`.
+Besides errors, the checker gives warnings, which never stop a build: `'f' is never used` ([3](#3-declarations), also for a nested function nothing calls or gives), `'r' is a copy of p.rows[i], and what is written to it is never read: to change it in memory, write let r = &p.rows[i]` ([9.6](#96-structs-and-slices-in-memory)), `a * a is computed as u8 and can wrap before it widens to u32: write (a as u32) * a, or (a * a) as u8 if the wrap is meant` ([2.10](#implicit-widening)), `'max' replaces the builtin max in the body of 'f'` (a nested function named like a builtin, [Nested Functions](#nested-functions)), `'max' replaces the builtin max in this module` ([10](#10-builtin-functions)), `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API` ([7.2](#what-the-host-sees)) and `imported generic types are resolved only when the program is checked` ([7.1](#source-modules)). The editor and `meta` show them, and `check`, `compile`, `wasm`, `lib`, `run` and `test` print them to standard error as `file:line:col: warning: message`, in the order of the source, when the program has no error. `check --json` gives them as `warnings`.
 
 ### A First Program
 
@@ -3998,6 +3998,41 @@ test "an operator works in its operands' type" {
   assert triple(100) == 44                     // 300 wraps to 44 as a u8
   assert triple16(100) == 300
   assert mean(200, 100) == 150
+}
+```
+
+<!-- spec:end -->
+
+**The compiler warns where arithmetic is widened too late**: where `+`, `-`, `*`, `<<` or the negation of an unsigned value may give a number that the type it is computed in does not hold, and the type it is then widened to would. For `triple` it says `a * 3 is computed as u8 and can wrap before it widens to u16: write (a as u16) * 3, or (a * 3) as u8 if the wrap is meant`, and the editor offers both as quick fixes. The second compiles to the same bytes, and any conversion or type written on the result says the same.
+
+There is no warning where nothing is lost:
+
+- What is known of the operands rules the wrap out: their ranges ([Ranged Integers](#ranged-integers)), the types they were cast from, and for `a - b` of unsigned values a comparison that says `b` is at most `a`.
+- A constant is added or subtracted, as in `i + 1`: only the numbers at the very end of the type pass it.
+- The wider type would not hold the number either: an unsigned `a - b` or `-a` that goes to an unsigned type. An unsigned type has no number below 0, however wide it is.
+- Nothing is widened: arithmetic that stays in its type wraps, as hashes and checksums mean it to, and so does what a variable is given (`let v = a * a`, a `u8`).
+
+A generic's body is asked once, where it is declared, and gets the warning where no number it could be given rules the wrap out.
+
+<!-- spec:begin compile -->
+
+```ents
+func area(w: i32, h: i32) -> i64 => (w as i64) * h          // an i64 product
+func low_byte(a: u8, b: u8) -> u32 => (a * b) as u8         // wraps, and says so
+func cells(w: u32#1000, h: u32#1000) -> u64 => w * h        // at most 998001: never wraps
+func change(old: u8, new: u8) -> i32 => (new as i32) - old  // new - old would be 246 for -10
+
+func gap(from: u32, to: u32) -> i64 {
+  return 0 when to < from
+  return to - from                                          // never below 0 here
+}
+
+test "a product or a difference is widened before it is computed" {
+  assert area(100000, 100000) == 10000000000
+  assert low_byte(16, 17) == 16                             // 272 wraps to 16
+  assert cells(999, 999) == 998001
+  assert change(20, 10) == -10
+  assert gap(3, 10) == 7 && gap(10, 3) == 0
 }
 ```
 
