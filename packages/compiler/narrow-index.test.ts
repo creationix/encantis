@@ -127,6 +127,75 @@ describe('a comparison holds up to the first write that can have run since', () 
   }
 })
 
+// A write in a branch that always leaves has run only for what is in it, and
+// where the branch goes (#747)
+describe('a branch that always leaves ends nothing after it', () => {
+  const CASES: [string, string, boolean][] = [
+    ['continue, the issue', 'while i < s.len {  if s[i] == 0 { i += 1  continue }  s[i] = 1  i += 1  }', true],
+    ['return', 'assert x < 12  if c { x += 100  return }  b[x] = 1', true],
+    ['trap', 'assert x < 12  if c { x += 100  unreachable }  b[x] = 1', true],
+    ['else leaves', 'assert x < 12  if c { i = 0 } else { x = 99  return }  b[x] = 1', true],
+    ['elif leaves', 'assert x < 12  if c { i = 0 } elif i > 3 { x = 99  return }  b[x] = 1', true],
+    ['break, in the loop', 'assert x < 12  loop {  if c { x = 99  break }  b[x] = 1  }', true],
+    ['return in a loop', 'assert x < 12  for k in 3 {  b[x] = 1  if c { x = 99  return }  b[x] = 1  }  b[x] = 1', true],
+    ['do break, before its end', 'assert x < 12  do {  if c { x = 99  break }  b[x] = 1  }', true],
+    ['nested leave', 'assert x < 12  if c { if i > 3 { x = 99  return }  b[x] = 2 }  b[x] = 1', true],
+    ['both leave', 'assert x < 12  loop {  if c { if i == 1 { x = 99  break } else { x = 98  return } }  b[x] = 1  }', true],
+    ['s written', 'while i < s.len {  if c { s = s[..i]  continue }  s[i] = 1  i += 1  }', true],
+    ['range', 'assert i <= s.len  if c { i = 99  return }  let r: []mut u8 = s[..i]', true],
+    ['in the branch, before', 'assert x < 12  if c { b[x] = 1  x = 99  return }', true],
+    ['after a while', 'while i > s.len {  if c { i /= 3  continue }  i /= 2  }  let r: []mut u8 = s[..i]', true],
+    ['labelled continue', 'loop outer {  assert x < 12  for k in 3 { if c { x = 99  continue outer } }  b[x] = 1  }', true],
+    ['continue, next pass', 'assert x < 12  loop {  b[x] = 1  if c { x = 99  continue }  break  }', false],
+    ['continue, after the if too', 'assert x < 12  loop {  if c { x = 99  continue }  b[x] = 1  break  }', false],
+    ['break, after the loop', 'assert x < 12  loop {  if c { x = 99  break }  break when i > 3  }  b[x] = 1', false],
+    ['do break, after it', 'assert x < 12  do {  if c { x = 99  break }  b[x] = 1  }  b[x] = 1', false],
+    ['may not leave', 'assert x < 12  if c { x = 99  return when i > 3 }  b[x] = 1', false],
+    ['in the branch, after', 'assert x < 12  if c { x = 99  b[x] = 1  return }', false],
+    ['break in a do in a loop', 'assert x < 12  for k in 3 {  do { if c { x = 99  break }  b[x] = 1 }  }', false],
+    ['labelled break, after', 'assert x < 12  do out {  for k in 3 { if c { x = 99  break out }  b[x] = 1 }  }  b[x] = 1', false],
+    ['one of two goes on', 'assert x < 12  loop {  if c { x = 99  if i > 3 { return }  continue }  b[x] = 1  }', false],
+    ['the else goes on', 'assert x < 12  if c { return } else { x = 99 }  b[x] = 1', false],
+    ['nested function', 'assert x < 12  func g() { b[x] = 1 }  if c { x = 99  g()  return }', false],
+    ['defer', 'assert x < 12  func w() { x = 99 }  loop {  if c { defer w()  break }  break  }  b[x] = 1', false],
+    ['deferred use', 'assert x < 12  func g(v: u8) { i += v as u32 }  defer g(b[x])  if c { x = 99  return }', false],
+    ['labelled continue, outer fact', 'assert x < 12  loop outer {  for k in 3 { if c { x = 99  continue outer } }  b[x] = 1  }', false],
+    ['inner break of inner loop', 'assert x < 12  for k in 3 {  for j in 3 { if c { x = 99  break } }  b[x] = 1  }', false],
+  ]
+  for (const [name, body, proven] of CASES) {
+    test(`${name}: ${proven ? 'proven' : 'refused'}`, () => {
+      const errors = errorsOf(`func f(s: []mut u8, b: *mut [12]u8, x: u32, i: u32, c: bool) { ${body} }`)
+      if (proven) expect(errors).toEqual([])
+      else expect(errors.join('\n')).toMatch(/requires 'if let' or '\?\?'|an index known to be in range/)
+    })
+  }
+  test('a write that a break carries on is said to be where it is', () => {
+    const source = 'func f(s: []u8, i: u32) -> []u8 {\n  assert i <= s.len\n  loop {\n    if s.len == 3 {\n      i = 9\n      break\n    }\n    break\n  }\n  return s[..i]\n}'
+    expect(errorsOf(source).join('\n')).toContain("'i' is assigned on line 5")
+  })
+})
+
+// A write at a constant index is of that element, also where the constant is
+// a comptime parameter's (#751)
+describe('a write at a constant index ends what was said of that element', () => {
+  const lens = (write: string) => `let lens = [i, j, 9]  assert lens[0] < s.len  ${write}  return s[lens[0]] as u32 }`
+  const CASES: [write: string, right: number[]][] = [['lens[N] = 9', [1, 2]], ['lens[N + 1] = 9', [0, 1]], ['lens[2 - N] = 9', [0, 1]], ['for k in 2 { lens[N] = k }', [1, 2]], ['func g() { lens[N] = 9 }  g()', [1, 2]]]
+  for (const [write, right] of CASES) {
+    for (const n of [0, 1, 2]) {
+      if (write.includes('N + 1') && n === 2) continue
+      test(`${write}, N = ${n}`, () => {
+        const given = 's: []u8, i: u32, j: u32'
+        const sources = [
+          `func f(${given}) -> u32 { ${lens(write.replaceAll('N', `(${n}:u32)`))}`,
+          `def n = ${n}:u32  func f(${given}) -> u32 { ${lens(write.replaceAll('N', 'n'))}`,
+          `func f(comptime n: u32, ${given}) -> u32 { ${lens(write.replaceAll('N', 'n'))}  export func run(${given}) -> u32 => f(${n}, s, i, j)`,
+        ]
+        expect(sources.map((source) => errorsOf(source).length === 0)).toEqual(sources.map(() => right.includes(n)))
+      })
+    }
+  }
+})
+
 describe('an index that was compared, and is written since, says so', () => {
   const said = (source: string) => errorsOf(source).join('\n')
   test('by the body, before it', () => {
