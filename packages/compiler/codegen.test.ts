@@ -3298,8 +3298,8 @@ describe('filling a range', () => {
     // of them. It is an element, so every element of the range is other.
     const code = `
       type Node = *[2]Node
-      data cells: *mut [2]Node = mut [0 as Node; 2]
-      data other: *mut [2]Node = mut [0 as Node; 2]
+      data cells: *mut [2]Node = mut [8 as Node; 2]
+      data other: *mut [2]Node = mut [8 as Node; 2]
       export func fill() -> i32 {
         cells[0..2] = other
         return if cells[0] == other && cells[1] == other { 1 } else { 0 }

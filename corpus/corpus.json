@@ -44,11 +44,13 @@
       "repo": "creationix/monkey-fist",
       "previous": {
         "commit": "c30f1d52e1d79c53dd28c8b25a4ac57b7ffec31f",
-        "encantis": "0.8.0"
+        "encantis": "0.8.0",
+        "breaks": "`0 as *T` is an error: a global set before it is read has no value"
       },
       "current": {
         "commit": "75523a28bca07cadf7974331fb807b830f315223",
-        "encantis": "0.8.1"
+        "encantis": "0.8.1",
+        "breaks": "`0 as *T` is an error: a global set before it is read has no value"
       },
       "files": [
         "/encantis/",

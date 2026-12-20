@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { typecheck, typecheckProgram } from './checker'
-import { programToWatWithTests } from './codegen'
+import { programToWat, programToWatWithTests } from './codegen'
 import { parse } from './parser'
 import { loadFiles, runTestsOfFiles, wasmOfSource, wasmOfWat, watOfSource } from './test-utils'
 
@@ -56,11 +56,25 @@ describe('a global declared with no value', () => {
     expect(errs('global g: Nope')).toEqual(["unknown type 'Nope'"])
   })
 
+  test('is no constant for another value to be worked out from', () => {
+    const why = ": 'g' has no value until the program sets it"
+    expect(errs('global g: *u8\nglobal h: *u8 = g\ndata d: *[1]*u8 = [g]\ndef n = g as u32')).toEqual([
+      `global initializer must be a compile-time constant${why}`,
+      `data 'd' is laid out at compile time: its values must be constants${why}`,
+      `def value must be a compile-time constant${why}`,
+    ])
+  })
+
   test('only the build of the tests checks a read', async () => {
     const source = `${TYPES}export global g: Heap\nexport func f() -> u32 => g.items[0]\ntest "t" { assert f() == 0 }`
     const plain = watOfSource(source.slice(0, source.indexOf('test "t"')))
     expect(plain).toContain('(i32.load (global.get $g_items))')
     expect(plain).not.toContain('__assert_fail')
+    // and the program's, which encantis wasm and lib build
+    const { load, path } = await loadFiles({ 'main.ents': source }, { includeTests: false })
+    const program = programToWat(load.modules, typecheckProgram(load.modules, path, { includeTests: false }).results, path)
+    expect(program).toContain('(i32.load (global.get $g_items))')
+    expect(program).not.toContain('__assert_fail')
     const { wat } = await runTestsOfFiles({ 'main.ents': source })
     expect(wat).toContain('(call $__assert_fail (i32.const -1))')
     // A program with none has nothing of it in its tests

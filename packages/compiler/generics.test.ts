@@ -3619,7 +3619,7 @@ func h2(k: u32) -> u32 => k + 1
 func opt(p: ?Ptr(u32, h1)) -> ?Ptr(u32, h2) => p
 func unopt(p: ?Ptr(u32, h1)) -> Ptr(u32, h2) {
   if let q = p { return q }
-  return 0 as Ptr(u32, h2)
+  return 8 as Ptr(u32, h2)
 }`
     expect(errorsOf(source)).toEqual(['cannot assign ?Ptr(u32, h1) to ?Ptr(u32, h2)', 'cannot assign Ptr(u32, h1) to Ptr(u32, h2)'])
   })
@@ -5100,8 +5100,9 @@ export func f(c: bool) -> u32 => later(make(0, 0), c) * 1000000 + grown(make(64,
     const { f } = await run(generic)
     // What a later field wrote on its way is overwritten by the store, and
     // the store goes to the Vec the target named before the value moved it.
-    expect(f(1)).toBe(12 * 1000000 + 14 * 10000 + 1208)
-    expect(f(0)).toBe(12 * 1000000 + 14 * 10000 + 3408)
+    // (the address stored is 16, and counts 100 times)
+    expect(f(1)).toBe(1612 * 1000000 + 1614 * 10000 + 1208)
+    expect(f(0)).toBe(1612 * 1000000 + 1614 * 10000 + 3408)
   })
 
   test('a comparator given at compile time runs once where it is called', async () => {
