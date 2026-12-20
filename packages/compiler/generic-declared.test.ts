@@ -469,7 +469,7 @@ describe('what another number picks, or makes nothing of, refuses no right one (
     expect(declared('func f(comptime n: u8, comptime m: u32#n, q: *[(-(m & n))]u8, c: u8) {\nlet x: []u8 = q[0..c]\n}')).toHaveLength(1)
   })
   test('a range that is all of its type for the numbers looked at proves nothing', () => {
-    expect(declared('func f(comptime n: u32, q: *[9]u8, i: u16#((n as u64) * 8192)) {\nlet x: []u8 = q[0..i]\n}')).toHaveLength(1)
+    expect(declared('func f(comptime n: u32, q: *[9]u8, i: u16#(n * 8192 + 8192)) {\nlet x: []u8 = q[0..i]\n}')).toHaveLength(1)
   })
   test('an element that may be none, for a variable of a range that n gives', () => {
     const f = 'func f(comptime n: u32#6, b: u32#n, i: u32#2, j: u32#1) -> u32 {\nlet t = [i, j, b]\nlet r: u32#n = 0\nr = t[8 / n] ?? j\nreturn r\n}\n'
