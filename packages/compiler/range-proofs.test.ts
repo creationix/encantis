@@ -888,6 +888,8 @@ describe('every range and length proven in a random program holds when it runs',
         () => `${before}\nwhile ${c}${pick(['', '', ` && ${compare()}`, ' && take() > 0'])} {\n${pass}\n${use()}\n${next && random() < 0.8 ? `${next} += ${1 + below(2)}` : write()}\n${pick(['', `continue when ${compare()}`, `break when ${compare()}`, use()])}\n}`,
         () => `${before}\nwhile !(${c})${pick(['', '', '', ` || take() > 1`])} {\n${pass}\n${next ? `${next} = ${next} / ${2 + below(9)}` : write()}\n${pick(['', '', '', `break when ${compare()}`, 'do { break }'])}\n}\n${use()}`,
         () => `assert ${c}\n${leaving(loop, use)}\n${use()}`,
+        // (a return in a function that's called goes back to the call)
+        () => inside ? `assert ${c}\n${use()}` : `assert ${c}\nfunc in${names}() {\n${leaving(false, () => 'h += 1')}\nh += 1\n}\nin${names}()\n${use()}`,
         () => `${before}\nwhile ${c} {\n${pass}\n${leaving(true, use)}\n${use()}\n${next ? `${next} += ${1 + below(2)}` : write()}\n}\n${pick(['', use()])}`,
         () => `${before}\nassert ${c}\n${pick(['for _ in 3', 'loop', 'loop'])} {\n${pass}\n${pick(['', use()])}\n${leaving(true, use)}\n${use()}\n${pick(['', `break when ${compare()}`])}\n}\n${pick(['', use()])}`,
         () => `${before}\nwhile ${c} {\n${pass}\nfor _ in 2 {\n${use()}\n}\n${pick(['', inside ? '' : `func in${names}() { ${element(o, at)} }\nin${names}()`, `do { defer note(${site(`(${o}[${at}] ?? 99)`, (k) => `at(${k}, ${o}, ${at})`)})\n${step(0.4)}}`])}\n${next ?? 'a'} += 1\n}`,

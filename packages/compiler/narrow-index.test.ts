@@ -156,6 +156,18 @@ describe('a branch that always leaves ends nothing after it', () => {
     ['labelled break, after', 'assert x < 12  do out {  for k in 3 { if c { x = 99  break out }  b[x] = 1 }  }  b[x] = 1', false],
     ['one of two goes on', 'assert x < 12  loop {  if c { x = 99  if i > 3 { return }  continue }  b[x] = 1  }', false],
     ['the else goes on', 'assert x < 12  if c { return } else { x = 99 }  b[x] = 1', false],
+    ['a called function returns', 'assert x < 12  func g() { if c { x = 99  return }  i = 1 }  g()  b[x] = 1', false],
+    ['a do in a loop, compared in it', 'for k in 3 {  assert x < 12  do { if c { x = 99  break } }  b[x] = 1  }', false],
+    ['a do in the branch is left', 'assert x < 12  if c { do { x = 99  break } }  b[x] = 1', false],
+    ['a named do in the branch is left, and the branch after it', 'assert x < 12  if c { do out { if i > 3 { x = 99  break out }  return }  return }  b[x] = 1', true],
+    ['a named do in the branch is left, and used after it', 'assert x < 12  if c { do out { if i > 3 { x = 99  break out }  return }  b[x] = 1  return }', false],
+    ['continue, in the condition', 'assert x < 12  while b[x] == 0 { if c { x = 99  continue }  i += 1 }', false],
+    ['a loop in the branch goes on', 'assert x < 12  if c { loop { if i > 3 { x = 99  continue }  b[x] = 1  return } }', false],
+    ['a value of a branch', 'assert x < 12  let w = if c { x = 99  return } else { 1 }  b[x] = 1', true],
+    ['two traps, one after a use', 'assert x < 12 && i < 12  if c { i = 99  unreachable }  b[i] = 1  if c { x = 99  unreachable }  b[x] = 1', true],
+    ['every variant leaves, after a use', 'assert x < 12 && i < 12  if c { i = 99  return }  b[i] = 1  if c { x = 99  if let Round(r) = v { return } elif let Square(w) = v { return } }  b[x] = 1', true],
+    ['a variant is left out', 'assert x < 12 && i < 12  if c { i = 99  return }  b[i] = 1  if c { x = 99  if let Round(r) = v { return } }  b[x] = 1', false],
+    ['a called function returns, in a block', 'assert x < 12  do { func g() { if c { x = 99  return }  i = 1 }  g() }  b[x] = 1', false],
     ['nested function', 'assert x < 12  func g() { b[x] = 1 }  if c { x = 99  g()  return }', false],
     ['defer', 'assert x < 12  func w() { x = 99 }  loop {  if c { defer w()  break }  break  }  b[x] = 1', false],
     ['deferred use', 'assert x < 12  func g(v: u8) { i += v as u32 }  defer g(b[x])  if c { x = 99  return }', false],
@@ -164,7 +176,7 @@ describe('a branch that always leaves ends nothing after it', () => {
   ]
   for (const [name, body, proven] of CASES) {
     test(`${name}: ${proven ? 'proven' : 'refused'}`, () => {
-      const errors = errorsOf(`func f(s: []mut u8, b: *mut [12]u8, x: u32, i: u32, c: bool) { ${body} }`)
+      const errors = errorsOf(`enum Shape { Round(r: u32), Square(w: u32) }  func f(s: []mut u8, b: *mut [12]u8, x: u32, i: u32, c: bool, v: Shape) { ${body} }`)
       if (proven) expect(errors).toEqual([])
       else expect(errors.join('\n')).toMatch(/requires 'if let' or '\?\?'|an index known to be in range/)
     })

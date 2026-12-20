@@ -513,6 +513,9 @@ interface Writes {
 }
 interface WriteIndex {
   first: (part: readonly string[][], from: Point, within: boolean, use: Point | undefined) => Point
+  // Whether a branch before a use is now known to leave, as it wasn't when
+  // the index was made
+  outdated: (use: Point) => boolean
   written: (at: Point) => Point | undefined
 }
 
@@ -15872,7 +15875,7 @@ class CheckContext {
   // always leaves writes has run only for what is in the branch, and for what
   // runs where it goes: the start of the loop that a continue goes on with,
   // the end of the loop or do that a break leaves, and nothing where it
-  // returns or traps. Without it, where something may be used that runs at
+  // returns or is unreachable. Without it, where something may be used that runs at
   // any time, every write counts where it is written.
   private writes(region: unknown): Writes {
     // (names are what they are where the region is, also when the first to
@@ -15888,7 +15891,11 @@ class CheckContext {
     let any: WriteIndex | undefined
     let seen: WriteIndex | undefined
     return {
-      first: (part, from, { within = false, use } = {}) => (use === undefined ? (any ??= indexed(false)) : (seen ??= indexed(true))).first(part, from, within, use),
+      first: (part, from, { within = false, use } = {}) => {
+        if (use === undefined) return (any ??= indexed(false)).first(part, from, within, use)
+        if (!seen || seen.outdated(use)) seen = indexed(true)
+        return seen.first(part, from, within, use)
+      },
       written: (at) => seen?.written(at) ?? at,
     }
   }
@@ -15941,8 +15948,18 @@ class CheckContext {
     // Where a break's write is recorded, where it isn't written
     const landed = new Map<Point, Point>()
     let into: Part = whole
+    // An if with no else that takes every variant is known for one once it is
+    // checked, so a branch that ends in an if may be found to leave later on.
+    // An unreachable is one by its name.
+    const traps = { has: (node: AST.Statement | AST.Expr) => this.traps.has(node) || (node.kind === 'ExpressionStmt' && this.isUnreachable(node)) }
+    const info: FlowInfo = { exprTypes: this.exprTypes, constants: this.constants, exitingCondition: this.exitingCondition, exhaustive: this.exhaustive, traps }
+    const open: AST.Block[] = []
     const branch = (block: AST.Block, write: Write): void => {
-      if (!leaving || !blockTerminates(block.stmts, this)) { walk(block, write); return }
+      if (!leaving || !blockTerminates(block.stmts, info)) {
+        if (leaving && blockTerminates(block.stmts, { ...info, exhaustive: { has: () => true } })) open.push(block)
+        walk(block, write)
+        return
+      }
       const outer = into
       const own: Branch = { ...part(), start: startAt(block.span.start), end: endAt(block.span.end) }
       outer.branches.set(block.span.start, own)
@@ -15969,7 +15986,11 @@ class CheckContext {
           if (n?.kind !== 'FuncDecl') { walk(n, write); continue }
           first ??= startAt(n.span.start)
           const found = new Map<string, string[]>()
+          // (a return in it goes back to what called it, which sees its writes)
+          const outer = leaving
+          leaving = false
           walk(n.body, (path) => found.set(path.join(''), path))
+          leaving = outer
           const paths = [...found.values()]
           if (node === region) {
             declarations.push(startAt(n.span.start))
@@ -16097,6 +16118,15 @@ class CheckContext {
         let cut = firstIn(written, path, from, within)
         for (let of = use && branchAt(whole, use); use && of; of = branchAt(of, use)) cut = earliest(cut, firstIn(of.written, path, from, within))
         return cut
+      },
+      outdated: (use) => {
+        let known = false
+        for (let i = open.length - 1; i >= 0; i--) {
+          if (endAt(open[i].span.end) > use) continue
+          if (blockTerminates(open[i].stmts, info)) known = true
+          open.splice(i, 1)
+        }
+        return known
       },
       written: (at) => landed.get(at),
     }
