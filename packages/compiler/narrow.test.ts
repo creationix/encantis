@@ -5,7 +5,14 @@
 // call argument, a store and its load, a compound assignment, an index), and
 // compared with the same computed in BigInt, normalized after every step.
 import { describe, expect, test } from 'bun:test'
+import { typecheck } from './checker'
+import { parse } from './parser'
 import { wasmOfSource, wasmOfWat, watOfSource } from './test-utils'
+
+const errorsOf = (source: string) => {
+  const { module, errors } = parse(source)
+  return module && errors.length === 0 ? typecheck(module).errors.map((e) => e.message) : errors.map((e) => e.message)
+}
 
 type Ty = 'u8' | 'i8' | 'u16' | 'i16' | 'u32' | 'i32' | 'u64' | 'i64'
 const NARROW: Ty[] = ['u8', 'i8', 'u16', 'i16']
@@ -30,12 +37,19 @@ function step(t: Ty, src: string, exact: (env: bigint[]) => bigint, ...of: Expr[
   return { src: wraps ? `(${norm(exact([]), t)}:${t})` : src, ev: (env) => norm(exact(env), t), constant }
 }
 
-// A constant count that is no count of a shift in `t`, as one that is
+// A constant count that is negative, or not below the width of `t`, is refused
+// (reference 4.2). Known only at run time it is taken by its low bits: so it
+// is given through `z`, a parameter that is 0, and the constant is kept among
+// the `refused`.
 const isCount = (t: Ty, e: Expr) => !e.constant || (e.ev([]) >= 0n && e.ev([]) < BigInt(BITS[t]))
-function countIn(t: Ty, e: Expr): Expr {
-  if (isCount(t, e)) return e
-  const k = BigInt.asUintN(32, e.ev([])) % BigInt(BITS[t])
-  return { src: `(${k}:${t})`, ev: () => k, constant: true }
+const conversion = (from: Ty, to: Ty) => (BITS[from] === 64 && BITS[to] < 64 ? 'to' : 'as')
+const atRunTime = (t: Ty, e: Expr, home: Ty): Expr =>
+  isCount(t, e) ? e : { src: `(${e.src} | ${t === home ? 'z' : `(z ${conversion(home, t)} ${t})`})`, ev: () => e.ev([]) }
+const refusal = (t: Ty, count: bigint) =>
+  `shift count ${count} is ${count < 0n ? 'negative' : `not below the width of ${t}, ${BITS[t]} bits`}`
+interface Refused {
+  src: string
+  count: bigint
 }
 
 function rng(seed: number) {
@@ -48,7 +62,7 @@ function rng(seed: number) {
   }
 }
 
-function generator(random: (n: number) => number) {
+function generator(random: (n: number) => number, refused: Map<Ty, Refused[]>) {
   const pick = <T>(xs: readonly T[]): T => xs[random(xs.length)]
   const constant = (t: Ty): Expr => {
     const bits = BITS[t]
@@ -57,7 +71,6 @@ function generator(random: (n: number) => number) {
     const v = norm(pick(choices), t)
     return { src: `(${v}:${t})`, ev: () => v, constant: true }
   }
-  const conversion = (from: Ty, to: Ty) => BITS[from] === 64 && BITS[to] < 64 ? 'to' : 'as'
   const leaf = (t: Ty, home: Ty): Expr => {
     if (random(4) === 0) return constant(t)
     const i = random(3)
@@ -106,9 +119,11 @@ function generator(random: (n: number) => number) {
         const op = pick(['<<', '>>'] as const)
         const l = sub()
         const literal = random(2) === 0
-        const r = literal ? (() => { const k = BigInt(random(BITS[t])); return { src: `${k}`, ev: () => k, constant: true } })() : countIn(t, sub())
+        const r = literal ? (() => { const k = BigInt(random(BITS[t])); return { src: `${k}`, ev: () => k, constant: true } })() : sub()
+        const given = atRunTime(t, r, home)
+        if (given !== r) refused.set(t, [...(refused.get(t) ?? []), { src: `${l.src} ${op} ${r.src}`, count: r.ev([]) }])
         const count = (env: bigint[]) => BigInt.asUintN(32, r.ev(env)) % 32n
-        return step(t, `(${l.src} ${op} ${r.src})`, (env) => (op === '<<' ? l.ev(env) << count(env) : l.ev(env) >> count(env)), l, r)
+        return step(t, `(${l.src} ${op} ${given.src})`, (env) => (op === '<<' ? l.ev(env) << count(env) : l.ev(env) >> count(env)), l, given)
       }
       default: {
         // Division and remainder, by a divisor that is never zero
@@ -127,14 +142,17 @@ const COUNT = 40
 const INDEX_AT = 4096
 const CELL_AT = 64
 
+const paramsOf = (t: Ty) => `a: ${t}, b: ${t}, c: ${t}, z: ${t}`
+
 // A module of COUNT random expressions in `t`, each behind every observer
 function moduleOf(t: Ty, exprs: Expr[]): string {
   const wide = signed(t) ? 'i32' : 'u32'
-  const params = `a: ${t}, b: ${t}, c: ${t}`
+  const params = paramsOf(t)
   const lines = [
     'export "mem" memory 2',
     `func take(x: ${t}) -> i64 => x`,
   ]
+  const steps = (i: number, e: Expr) => (isShift(i) ? atRunTime(t, e, t) : e).src
   exprs.forEach((e, i) => {
     lines.push(`export func ret${i}(${params}) -> ${t} => ${e.src}`)
     lines.push(`export func wide${i}(${params}) -> ${wide} => ${e.src}`)
@@ -142,9 +160,9 @@ function moduleOf(t: Ty, exprs: Expr[]): string {
     lines.push(`export func cmp${i}(${params}, k: ${t}) -> i32 => ((${e.src} == k) as i32) + ((${e.src} < k) as i32) * 2`)
     lines.push(`export func arg${i}(${params}) -> i64 => take(${e.src})`)
     lines.push(`export func local${i}(${params}) -> i64 {\n  let x = ${e.src}\n  return x\n}`)
-    lines.push(`export func step${i}(${params}) -> i64 {\n  let x = a\n  x ${stepOf(i, e, t)}= ${e.src}\n  return x\n}`)
+    lines.push(`export func step${i}(${params}) -> i64 {\n  let x = a\n  x ${stepOf(i)}= ${steps(i, e)}\n  return x\n}`)
     lines.push(`export func store${i}(${params}) -> i64 {\n  let p = (${CELL_AT}:u32) as [*]mut ${t}\n  p[0] = ${e.src}\n  return p[0]\n}`)
-    lines.push(`export func add${i}(${params}) -> i64 {\n  let p = (${CELL_AT}:u32) as [*]mut ${t}\n  p[0] = a\n  p[0] ${stepOf(i, e, t)}= ${e.src}\n  return p[0]\n}`)
+    lines.push(`export func add${i}(${params}) -> i64 {\n  let p = (${CELL_AT}:u32) as [*]mut ${t}\n  p[0] = a\n  p[0] ${stepOf(i)}= ${steps(i, e)}\n  return p[0]\n}`)
     if (!signed(t)) lines.push(`export func index${i}(${params}) -> u8 {\n  let p = (${INDEX_AT}:u32) as [*]u8\n  return p[${e.src}]\n}`)
   })
   return lines.join('\n')
@@ -152,13 +170,13 @@ function moduleOf(t: Ty, exprs: Expr[]): string {
 
 const pattern = (i: number) => (i * 7 + 3) & 255
 
-// The compound assignment each expression is given to, in turn (not a
-// shift for a constant that is no count of one)
+// The compound assignment each expression is given to, in turn
 const STEPS = ['+', '-', '*', '&', '|', '^', '<<', '>>'] as const
-const stepOf = (i: number, e: Expr, t: Ty) => (isCount(t, e) ? STEPS[i % STEPS.length] : STEPS[i % 6])
-function stepped(op: (typeof STEPS)[number], x: bigint, v: bigint, t: Ty): bigint {
+const stepOf = (i: number) => STEPS[i % STEPS.length]
+const isShift = (i: number) => stepOf(i) === '<<' || stepOf(i) === '>>'
+function stepped(i: number, x: bigint, v: bigint, t: Ty): bigint {
   const count = BigInt.asUintN(32, v) % 32n
-  switch (op) {
+  switch (stepOf(i)) {
     case '+': return norm(x + v, t)
     case '-': return norm(x - v, t)
     case '*': return norm(x * v, t)
@@ -173,7 +191,8 @@ function stepped(op: (typeof STEPS)[number], x: bigint, v: bigint, t: Ty): bigin
 for (const t of NARROW) {
   describe(`${t} expressions`, async () => {
     const random = rng(BITS[t] * 31 + (signed(t) ? 7 : 0))
-    const gen = generator(random)
+    const refused = new Map<Ty, Refused[]>()
+    const gen = generator(random, refused)
     const exprs = Array.from({ length: COUNT }, () => gen(t, 4, t))
     const { instance } = await WebAssembly.instantiate(await wasmOfSource(moduleOf(t, exprs)))
     const { exports } = instance
@@ -185,8 +204,25 @@ for (const t of NARROW) {
     const bits = BITS[t]
     const edges = [0n, 1n, -1n, (1n << BigInt(bits - 1)) - 1n, 1n << BigInt(bits - 1), (1n << BigInt(bits)) - 1n, 2n, 3n]
     const inputs: bigint[][] = []
-    for (const a of edges) for (const b of [0n, 1n, -1n, 3n]) inputs.push([a, b, -1n].map((v) => norm(v, t)))
-    for (let n = 0; n < 60; n++) inputs.push([0, 1, 2].map(() => norm(BigInt(random(1 << 16)), t)))
+    for (const a of edges) for (const b of [0n, 1n, -1n, 3n]) inputs.push([a, b, -1n, 0n].map((v) => norm(v, t)))
+    for (let n = 0; n < 60; n++) inputs.push([...[0, 1, 2].map(() => norm(BigInt(random(1 << 16)), t)), 0n])
+
+    test('a constant shift count out of range is refused', () => {
+      // The counts met in the expressions, then each kind in this type
+      const all = [...refused].flatMap(([of, uses]) => uses.map((use) => ({ of, ...use })))
+      for (const count of [BigInt(bits), BigInt(bits + 1), 32n, norm(-1n, t), norm(1n << BigInt(bits - 1), t)]) {
+        for (const op of ['<<', '>>']) all.push({ of: t, src: `a ${op} (${count}:${t})`, count })
+      }
+      for (const { of, src, count } of all) {
+        expect({ src, errors: errorsOf(`export func f(${paramsOf(t)}) -> ${of} => ${src}`) }).toEqual({ src, errors: [refusal(of, count)] })
+      }
+      for (const e of exprs) {
+        if (isCount(t, e)) continue
+        for (const op of ['<<', '>>']) {
+          expect(errorsOf(`export func f(${paramsOf(t)}) -> ${t} {\n  let x = a\n  x ${op}= ${e.src}\n  return x\n}`)).toEqual([refusal(t, e.ev([]))])
+        }
+      }
+    })
 
     test('each expression gives its value wherever it is read', () => {
       const failures: string[] = []
@@ -205,9 +241,9 @@ for (const t of NARROW) {
           }
           check('arg', call(`arg${i}`, env), v)
           check('local', call(`local${i}`, env), v)
-          check('step', call(`step${i}`, env), stepped(stepOf(i, e, t), env[0], v, t))
+          check('step', call(`step${i}`, env), stepped(i, env[0], v, t))
           check('store', call(`store${i}`, env), v)
-          check('add', call(`add${i}`, env), stepped(stepOf(i, e, t), env[0], v, t))
+          check('add', call(`add${i}`, env), stepped(i, env[0], v, t))
           if (!signed(t)) check('index', call(`index${i}`, env), pattern(Number(v)))
         }
       })
