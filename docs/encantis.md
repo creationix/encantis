@@ -6996,8 +6996,8 @@ test "each part is set by itself" {
   assert if let Dot = mark.shape { true } else { false }
 }
 
-test "each test starts with them unset" {
-  assert heap.len == 0
+test "what one test sets stays set for the next" {
+  assert heap.items[0] == 0 && ends[1].* == 7
 }
 ```
 
@@ -16684,12 +16684,42 @@ The exit status is 1 when a test fails and 0 otherwise. A file that does not che
 **Globals that are not set.** A read of a plain pointer in a global that has no value ([3.3](#globals-with-no-value)) traps while it is not set, and the report names the global, or the part of it that was read, and the place of the read:
 
 ```text
-  pass: a generator that is made
   FAIL: a draw before any generator
          rng.ents:8: 'gen' is read before it is set: gen.state = gen.state * 1103515245 + 12345
+  pass: a generator that is made
 ```
 
-Such a global is unset again as each test starts, though the rest of what a test leaves is there for the next ([12.3](#123-groups)). So a test that needs `init()` and doesn't call it fails, also after one that does: no test hides the missing call of another. Each test's function does this itself, first of all, so it is the same where another host calls the tests.
+A global that one test sets stays set for the next ones of the file, as everything else a test leaves does ([12.3](#123-groups)). So a test that needs `init()` and doesn't call it fails only where no test before it has called it. To see that a test does its own `init()`, put it first in its file, or in a file of its own. What the program sets once, at its first use, is set once for all the tests:
+
+<!-- spec:begin compile -->
+
+```ents
+type Rng = (a: u32)
+
+global ready = false
+global gen: *mut Rng
+
+data cell: *mut Rng = mut (a: 7)
+
+func next() -> u32 {
+  if !ready {
+    gen = cell
+    ready = true
+  }
+  gen.a += 1
+  return gen.a
+}
+
+test "first" {
+  assert next() == 8
+}
+
+test "second" {
+  assert next() == 9      // ready is true, and gen is still set
+}
+```
+
+<!-- spec:end -->
 
 ### 12.6 The Test Host
 

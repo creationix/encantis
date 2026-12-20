@@ -6866,10 +6866,6 @@ function testImportNames(decl: AST.ImportDecl, names: TestBuildNames): [string, 
   })
 }
 
-// The function each test calls first where the program has a global with no
-// value (no name of a program holds a %)
-const UNSET_AGAIN = 'test%start'
-
 function emitTestDecl(
   decl: AST.TestDecl,
   ctx: CodegenContext,
@@ -6877,7 +6873,6 @@ function emitTestDecl(
   literalRefs: Map<number, { ptr: number; len: number }>,
   names: TestBuildNames,
   parts: string[],
-  unsets: boolean,
 ): void {
   const watId = names.ids.get(decl) as string
 
@@ -6904,7 +6899,7 @@ function emitTestDecl(
     // Group: recurse into nested tests
     for (const item of decl.children) {
       if (item.kind === 'TestDecl') {
-        emitTestDecl(item, ctx, checkResult, literalRefs, names, parts, unsets)
+        emitTestDecl(item, ctx, checkResult, literalRefs, names, parts)
       }
     }
   } else if (decl.name) {
@@ -6939,7 +6934,7 @@ function emitTestDecl(
     const localStr = declareUsedLocals(locals, body, ' ')
     // The name as a string literal would be written: a comment ends at a line end.
     const testLabel = ` ;; test ${JSON.stringify(decl.name)}`
-    parts.push(`(func $${watId} ${localStr}${testLabel}\n  ${unsets ? `(call $${UNSET_AGAIN})\n  ` : ''}${body}\n)`)
+    parts.push(`(func $${watId} ${localStr}${testLabel}\n  ${body}\n)`)
     parts.push(`  (export "${names.exports.get(decl)}" (func $${watId}))`)
   }
   // The nested functions of the test's statements, after its function. A
@@ -7757,9 +7752,7 @@ export function programToWat(
     }
   }
 
-  // Emit globals from all modules, and for the tests the names of those
-  // declared with no value
-  const unset: { name: string; type: string }[] = []
+  // Emit globals from all modules
   for (const [path, loaded] of modules) {
     const result = checkResults.get(path)
     if (!result) continue
@@ -7767,13 +7760,7 @@ export function programToWat(
     const ctx = createContext(result, refsOf(path), modNameMap, dataSection.totalSize)
     for (const decl of loaded.module.decls) {
       const item = decl.kind === 'ExportDecl' ? decl.item : decl
-      if (item.kind !== 'GlobalDecl') continue
-      parts.push(globalToWat(item, ctx))
-      const name = patternIdent(item.pattern)
-      const sym = item.value ? undefined : result.symbols.get(name ?? '')
-      if (!name || sym?.kind !== 'global') continue
-      const types = typeToWasm(sym.type)
-      unset.push(...globalNames(name, sym.type, ctx).map((n, i) => ({ name: n, type: types[i] })))
+      if (item.kind === 'GlobalDecl') parts.push(globalToWat(item, ctx))
     }
   }
 
@@ -7792,9 +7779,6 @@ export function programToWat(
 
   // Test functions (only in test mode)
   if (options?.includeTests) {
-    // A global declared with no value has none again as each test starts, so
-    // that none passes by what an earlier one set (reference 12.5)
-    if (unset.length > 0) parts.push(`(func $${UNSET_AGAIN}\n  ${unset.map(({ name, type }) => `(global.set $${name} ${zeroOf(type)})`).join('\n  ')}\n)`)
     for (const testFilePath of tested) {
       const testModule = modules.get(testFilePath)
       const testResult = checkResults.get(testFilePath)
@@ -7802,7 +7786,7 @@ export function programToWat(
       const ctx = createContext(testResult, refsOf(testFilePath), buildFullNameMap(testFilePath), dataSection.totalSize)
       for (const decl of testModule.module.decls) {
         if (decl.kind !== 'TestDecl') continue
-        inModule(testFilePath, () => emitTestDecl(decl, ctx, testResult, refsOf(testFilePath), testNames, parts, unset.length > 0))
+        inModule(testFilePath, () => emitTestDecl(decl, ctx, testResult, refsOf(testFilePath), testNames, parts))
       }
     }
   }

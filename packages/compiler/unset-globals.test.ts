@@ -78,13 +78,12 @@ describe('a global declared with no value', () => {
     expect(program).not.toContain('__assert_fail')
     const { wat } = await runTestsOfFiles({ 'main.ents': source })
     expect(wat).toContain('(call $__assert_fail (i32.const -1))')
-    // A program with none has nothing of it in its tests
-    expect((await runTestsOfFiles({ 'main.ents': 'global n: u32 = 0\ntest "t" { assert n == 0 }' })).wat).not.toContain('test%start')
   })
 })
 
 describe('a read of a global before it is set, in a test', () => {
-  // The titles of the tests that fail, and what the build says each is
+  // The titles of the tests that fail, each run on an instance of its own, and
+  // what the build says each is
   const failures = async (files: Record<string, string>): Promise<Record<string, string>> => {
     const { load, path } = await loadFiles(files, { includeTests: true })
     const check = typecheckProgram(load.modules, path, { includeTests: true })
@@ -92,9 +91,10 @@ describe('a read of a global before it is set, in a test', () => {
     const { testExports, testTitles, failureSites, wat } = programToWatWithTests(load.modules, check.results, path)
     const said: Record<string, string> = {}
     let at: number | null = null
-    const { instance } = await WebAssembly.instantiate(await wasmOfWat(wat) as unknown as ArrayBuffer, { test: { __assert_fail: (n: number) => { at = n } } }) as unknown as WebAssembly.WebAssemblyInstantiatedSource
+    const module = new WebAssembly.Module(await wasmOfWat(wat))
     for (const [i, name] of testExports.entries()) {
       at = null
+      const instance = new WebAssembly.Instance(module, { test: { __assert_fail: (n: number) => { at = n } } })
       try {
         ;(instance.exports[name] as () => void)()
       } catch {
@@ -117,7 +117,7 @@ data cells = mut [0:u32; 4]
 data own: *mut Rng = mut (7, none)
 func same(h: Heap) -> bool => h.len == 0
 test "set" { gen = own  assert gen.state == 7 }
-test "not set, after one that did" { assert gen.state == 7 }
+test "not set" { assert gen.state == 7 }
 test "written through" { gen.state = 1 }
 test "compound" { gen.state += 1 }
 test "a part that is no pointer" { heap.len += 1  assert heap.len == 1 && heap.name.len == 0 }
@@ -133,7 +133,7 @@ test "a variant with no pointer, all zeros" { both.s = At(0.0)  assert if let At
 test "a variant with a pointer" { both.s = Line(one, 1)  assert if let Line(end, n) = both.s { end[0] == 3 && n == 1 } else { false } }
 `.replace('Line(end: *u32', 'Line(end: *[1]u32'),
     })).toEqual({
-      'not set, after one that did': 'gen at main.ents:14',
+      'not set': 'gen at main.ents:14',
       'written through': 'gen at main.ents:15',
       compound: 'gen at main.ents:16',
       'one that is': 'heap.items at main.ents:18',
@@ -142,6 +142,20 @@ test "a variant with a pointer" { both.s = Line(one, 1)  assert if let Line(end,
       'the other element': 'ends[1] at main.ents:23',
       'the array': 'ends[0] at main.ents:24',
     })
+  })
+
+  test('is not one once an earlier test has set it: the tests share one instance', async () => {
+    const { ran, failed } = await runTestsOfFiles({
+      'main.ents': `type Rng = (a: u32)
+global ready = false
+global gen: *mut Rng
+data cell: *mut Rng = mut (a: 7)
+func next() -> u32 { if !ready { gen = cell  ready = true }  gen.a += 1  return gen.a }
+test "first" { assert next() == 8 }
+test "second" { assert next() == 9 }
+`,
+    })
+    expect({ ran, failed }).toEqual({ ran: ['first', 'second'], failed: [] })
   })
 
   test('in an enum whose first variant holds a pointer, at any depth and in a wide slot', async () => {
