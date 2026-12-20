@@ -1689,11 +1689,11 @@ func copied(n: u32#8, s: [*]Lord) {
 }
 func array(n: u32) { words[..n] = 0 }
 func largest(d: [*]mut Lord, n: u32#536870912) { d[..n] = (0, 0) }`)
-    expect(wat).not.toMatch(/i32\.le_u \(local\.get \$[\w]+\) \(i32\.const (536870911|1073741823)\)/)
+    expect(wat).not.toContain('i32.shr_u')
   })
 
   test('a count nothing bounds below the limit still tests its bytes', () => {
-    const limit = /i32\.le_u \(local\.get \$[\w]+\) \(i32\.const 536870911\)/
+    const limit = /i32\.shr_u \(local\.get \$[\w]+\) \(i32\.const 29\)/
     const tested = (code: string) => expect(modWat(`${LORDS}\n${code}`)).toMatch(limit)
     tested('func plain(d: [*]mut Lord, n: u32) { d[..n] = (0, 0) }')
     tested('func past(d: [*]mut Lord, n: u32#536870913) { d[..n] = (0, 0) }')
@@ -6742,7 +6742,7 @@ func nested(a: [*]mut u32, n: u32, k: u32) {
     n = 0
   }
 }`)
-    const guards = (name: string) => (funcBody(wat, name).match(/i32\.const 1073741823/g) ?? []).length
+    const guards = (name: string) => (funcBody(wat, name).match(/i32\.shr_u/g) ?? []).length
     expect(guards('clear')).toBe(1)
     // n assigned between the two: each is tested
     expect(guards('reset')).toBe(2)

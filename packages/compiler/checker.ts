@@ -487,10 +487,14 @@ interface VarInfo {
 }
 
 // Where what a comparison says of a variable holds: before `cut`, its first
-// assignment after the comparison, in the function and deferred expression
-// the comparison is in
+// assignment after the comparison at `from`, in the function and deferred
+// expression the comparison is in, and after that in a branch that runs
+// instead of the one the assignment is in (endOf). `first` gives the first
+// assignment from any offset on.
 interface Held {
   sym: Symbol | undefined
+  from: number
+  first: (from: number) => number
   cut: number
   frame: FuncFrame | null
   deferDepth: number
@@ -523,11 +527,19 @@ interface Ordered extends Order, Held {
   // All that the two sums read
   reads: Linear
   next: (part: readonly string[][], at: number, within?: boolean) => number
-  from: number
 }
 // What a variable was last given, where that is a sum
 interface Given extends Held {
   sum: Linear
+}
+
+// An if chain being checked: where it starts, where its conditions that have
+// run and may write something are, and where the part being checked starts
+interface Arm {
+  frame: FuncFrame | null
+  start: number
+  ran: { start: number; end: number }[]
+  at: number
 }
 
 interface InitialRanges {
@@ -11746,8 +11758,10 @@ class CheckContext {
     const choice: Choice = { branches: [], nodes: [] }
     const { branches, nodes } = choice
     const arms = [expr, ...expr.elifs]
+    const place: Arm = { frame: this.frame, start: expr.span.start, ran: [], at: 0 }
     this.exitingCondition.delete(expr)
     const branch = (body: AST.Block, i?: number) => {
+      place.at = body.span.start
       // Check the condition before asking about flow, so repeats and
       // exhaustive matches in it are known. Still check unreachable code.
       if (i !== undefined && !this.exitingCondition.has(expr) && exprTerminates(arms[i].condition, this)) {
@@ -11770,9 +11784,13 @@ class CheckContext {
     // before it (N18).
     const seen = new Bounds()
     const ran: unknown[] = []
+    this.arms.push(place)
     for (const [i, arm] of arms.entries()) {
       const region = [...ran, arm.pattern, arm.condition, arm.thenBranch]
+      const writes = mayWrite(arm.condition)
       this.withNarrowing(seen, region, expr.span.start, () => {
+        place.at = arm.condition.span.start
+        if (writes) place.ran.push(arm.condition.span)
         if (arm.pattern) {
           bound = this.ifLetArm(arm, () => branch(arm.thenBranch, i)) && bound
           return
@@ -11782,10 +11800,11 @@ class CheckContext {
       })
       if (!arm.pattern) this.boundsFrom(arm.condition, false, seen)
       // (one that writes nothing ends nothing)
-      if (arm.pattern || mayWrite(arm.condition)) ran.push(arm.pattern, arm.condition)
+      if (arm.pattern || writes) ran.push(arm.pattern, arm.condition)
     }
     const else_ = expr.else_
     if (else_) this.withNarrowing(seen, [...ran, else_], expr.span.start, () => branch(else_))
+    this.arms.pop()
     // A chain of if lets that takes every variant of an enum apart always
     // runs one of its branches, as an if with an else does
     const chain = bound ? this.variantChain(expr) : null
@@ -14342,8 +14361,27 @@ class CheckContext {
 
   private holdsAt(held: Held, at: number): boolean {
     const elsewhere = held.frame !== this.frame || held.deferDepth !== this.deferDepth
-    return elsewhere ? held.cut === Infinity : at < held.cut
+    return elsewhere ? held.cut === Infinity : this.endOf(held, at) === Infinity
   }
+
+  // The write that ends what is held for a use at `at`, or Infinity where none
+  // does: the first one of what runs from the comparison to the use. The
+  // branches before the one the use is in did not run.
+  private endOf(held: Held, at: number): number {
+    if (at < held.cut) return Infinity
+    let from = held.from
+    for (const arm of this.arms) {
+      if (arm.frame !== held.frame || arm.start < held.from || at < arm.at) continue
+      for (const part of [{ start: from, end: arm.start }, ...arm.ran]) {
+        const write = held.first(part.start)
+        if (write <= Math.min(part.end, at)) return write
+      }
+      from = arm.at
+    }
+    const write = held.first(from)
+    return write <= at ? write : Infinity
+  }
+  private readonly arms: Arm[] = []
 
   // `type`, that of the part `key` names of the variable `sym`, as read at
   // `at`: a number with the range it has there, and a tuple or an array with
@@ -14467,7 +14505,7 @@ class CheckContext {
       // (a global can be written under another name: it is one value only
       // within a statement)
       if (!reads || reads.global) return null
-      return held({ ...order, reads, next, from: at, sym: undefined, ...inside }, () => this.firstWrite(reads, at, next))
+      return held({ ...order, reads, next, from: at, sym: undefined, ...inside, first: (from) => this.firstWrite(reads, from, next) })
     }, (known) => this.holdsAt(known, at))
     for (const [key, bound] of bounds.below) {
       const [name, ...steps] = keySteps(key)
@@ -14481,20 +14519,21 @@ class CheckContext {
         // text has (the i of p[i]).
         if (steps.length === 0 && sym?.kind !== 'global') continue
         const global = sym?.kind === 'global' && partAt(name, sym.type, steps)
-        const cuts = global ? [next([[this.variableNamed(name)], ...global.names.slice(1)], at, true)]
-          : [next([[IN_MEMORY]], at), ...namesInText(key).map((n) => next([[this.variableNamed(n)]], at, true))]
-        compared.set(key, { sym, bound, cut: Math.min(...cuts), called: next([[CALLED]], at), ...inside })
+        const parts = global ? [[[this.variableNamed(name)], ...global.names.slice(1)]] : namesInText(key).map((n) => [[this.variableNamed(n)]])
+        const first = (from: number) => Math.min(global ? Infinity : next([[IN_MEMORY]], from), ...parts.map((part) => next(part, from, true)))
+        compared.set(key, held({ sym, bound, from: at, first, called: next([[CALLED]], at), ...inside }))
         continue
       }
+      const first = (from: number) => next(part.names, from)
       const base = unwrap(this.narrowedType(key, sym, at) ?? part.type)
-      if (isSigned(base)) compared.set(key, { sym, bound, cut: next(part.names, at), called: Infinity, ...inside })
+      if (isSigned(base)) compared.set(key, held({ sym, bound, from: at, first, called: Infinity, ...inside }))
       if (base.kind !== 'primitive' || !isUnsignedName(base.name)) continue
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
       if (current !== null && current <= bound) continue
-      const cut = next(part.names, at)
-      if (cut <= at) continue
+      const narrowed = held({ sym, type: primitive(base.name, bound), from: at, first, ...inside })
+      if (narrowed.cut <= at) continue
       if (steps.length > 0) this.partsNarrowed.add(sym)
-      types.set(key, { sym, type: primitive(base.name, bound), cut, ...inside })
+      types.set(key, narrowed)
     }
   }
 
@@ -14630,23 +14669,23 @@ class CheckContext {
   private noteEnded(expr: AST.SliceExpr, sides: Linear[][]): void {
     this.endedAt.delete(expr.span.start)
     const from = expr.span.start
-    const ended = (known: Ordered | undefined): known is Ordered => !!known && known.frame === this.frame && known.deferDepth === this.deferDepth && known.cut <= from
+    const ended = (known: Ordered | undefined): known is Ordered => !!known && known.frame === this.frame && known.deferDepth === this.deferDepth && this.endOf(known, from) <= from
     for (const [i, highs] of sides.entries()) {
       for (const low of sides[i - 1] ?? []) {
         for (const high of highs) {
           const known = [...this.orders].reverse().flatMap((orders) => [orders.get(orderKey(low, high)), isNumber(low) ? undefined : orders.get(orderKey(low, null)), isNumber(high) ? undefined : orders.get(orderKey(null, high))])
             .find((k) => ended(k) && (!isNumber(k.low) || (isNumber(low) && low.constant <= k.low.constant)) && (!isNumber(k.high) || (isNumber(high) && high.constant >= k.high.constant)))
           if (!known) continue
-          this.endedAt.set(from, this.endedText(known))
+          this.endedAt.set(from, this.endedText(known, this.endOf(known, from)))
           return
         }
       }
     }
   }
-  private endedText({ said, cut, reads, next, from }: Ordered): string {
-    const at = cut % INSTANCE_STRIDE
+  private endedText({ said, reads, next }: Ordered, end: number): string {
+    const at = end % INSTANCE_STRIDE
     const line = this.source ? ` on line ${lineAndColumn(this.source, at).split(':')[0]}` : ''
-    const written = reads.paths.find((path) => next(path, from, reads.shared) === cut)
+    const written = reads.paths.find((path) => next(path, end, reads.shared) === end)
     // (what a loop writes is written from its start)
     const loop = /^(loop|while|for)\b/.test(this.source?.slice(at) ?? '')
     const name = written?.map((names) => names.at(-1)).join('')
@@ -14809,7 +14848,7 @@ class CheckContext {
     if (!sum || sum.global || (stmt.kind === 'AssignmentStmt' && sum.paths.some((path) => path[0][0] === name))) return
     const at = stmt.span.end + 1
     const place = sliced ? [[name], ['.len']] : [[name]]
-    givens.set(key, held({ sum, sym, frame: this.frame, deferDepth: this.deferDepth }, () => Math.min(next(place, at), this.firstWrite(sum, at, next))))
+    givens.set(key, held<Omit<Given, 'cut'>>({ sum, sym, frame: this.frame, deferDepth: this.deferDepth, from: at, first: (from) => Math.min(next(place, from), this.firstWrite(sum, from, next)) }))
   }
 
   // Where something that a sum reads is first written
@@ -18429,12 +18468,12 @@ const CALLED = '()'
 
 // What holds up to a cut that is worked out where it is first asked for:
 // most comparisons and lets are of nothing that a range or a copy asks
-function held<T extends Omit<Held, 'cut'>>(fact: T, cutOf: () => number): T & Held {
+function held<T extends Omit<Held, 'cut'>>(fact: T): T & Held {
   let cut: number | undefined
   return {
     ...fact,
     get cut() {
-      cut ??= cutOf()
+      cut ??= fact.first(fact.from)
       return cut
     },
   }

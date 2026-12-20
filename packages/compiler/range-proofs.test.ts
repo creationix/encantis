@@ -314,6 +314,46 @@ describe('what the conditions of a chain say (#693)', () => {
     expect(plain('if a > b || b > 16 { b += 1 } elif c > 1 { let _ = row[a..b] b += 1 let _ = row[a..b] } else { let _ = row[a..b] }')).toEqual([true, false, true])
   })
 
+  // #717: the branches of a chain run one instead of another
+  test('a fact from before a chain outlasts a write in a branch that did not run', () => {
+    const FITS = 'assert a <= b && b <= 16\n'
+    const use = 'let _ = row[a..b]'
+    const cases: [string, boolean[]][] = [
+      [`if c > 1 { b += 1 } else { ${use} }`, [true]],
+      [`if c > 1 { ${use} } else { b += 1 }`, [true]],
+      [`if c > 1 { b += 1 } elif c > 0 { ${use} a += 1 ${use} } else { ${use} }`, [true, false, true]],
+      [`if c > 1 { b += 1 } elif row[a..b].len == 1 { ${use} } else { ${use} }`, [true, true, true]],
+      [`if c > 1 { b += 1 } else { if c > 0 { a += 1 } else { ${use} } }`, [true]],
+      [`if c > 1 { b += 1 } elif let x = s[c] { if x > 1 { b += 1 } else { ${use} } } else { ${use} }`, [true, true]],
+      [`if c > 1 { b += 1 } else { loop { ${use} break } }`, [true]],
+      [`loop { assert a <= b && b <= 16 if c > 1 { b += 1 } else { ${use} } }`, [true]],
+      // after the chain, either may have run
+      [`if c > 1 { b += 1 }\n${use}`, [false]],
+      [`if c > 1 { b += 1 } else { }\n${use}`, [false]],
+      // in the branch itself, and in one around it
+      [`if c > 1 { b += 1 } else { b += 1 ${use} }`, [false]],
+      [`if c > 1 { b += 1 } else { a += 1 if c > 0 { b += 1 } else { ${use} } }`, [false]],
+      [`if c > 1 { b += 1 } else { if c > 0 { b += 1 } ${use} }`, [false]],
+      [`if c > 1 { b += 1 } else { if c > 0 { b += 1 } if c < 1 { } else { ${use} } }`, [false]],
+      // a loop runs the chain again, and its other branch before this one
+      [`loop { if c > 1 { b += 1 } else { ${use} } }`, [false]],
+      [`if c > 2 { b += 1 } else { while c > 1 { if c > 3 { b += 1 } else { ${use} } } }`, [false]],
+      [`if c > 2 { b += 1 } else { loop { ${use} b += 1 } }`, [false]],
+      // the conditions before a branch have run
+      [`func put() -> bool { b += 1 return true }\n${FITS}if put() { } else { ${use} }`, [false]],
+      [`func put() -> bool { b += 1 return true }\n${FITS}if c > 1 { b = 1 } elif put() { ${use} } else { ${use} }`, [false, false]],
+      [`func put() -> bool { b += 1 return true }\n${FITS}if c > 1 { put() } else { ${use} }`, [true]],
+      // a nested function may run after any of them
+      [`if c > 1 { b += 1 } else { func get() { ${use} } get() }`, [false]],
+    ]
+    for (const [code, proven] of cases) expect([code, ...plain(FITS + code)]).toEqual([code, ...proven])
+    // an index, and what a let gives, as well as a range
+    expect(errs(`export func f(${PARAMS}) -> u8 {\nassert b < 16\nif c > 1 { b += 20 } else { return row[b] }\nreturn 0\n}`)).toEqual([])
+    expect(errs(`export func f(${PARAMS}) -> u8 {\nassert b < 16\nlet y = if c > 1 { b += 20  0 } else { row[b] }\nreturn y\n}`)).toEqual([])
+    expect(proves('s[a..n]', 'let n = s.len', 'assert a <= n', 'if c > 1 { n = 99 } else { }')).toBe(false)
+    expect(errs(`export func f(${PARAMS}) -> []mut u8 {\nlet n = s.len\nassert a <= s.len\nif c > 1 { n = 99 } else { return s[a..n] }\nreturn s\n}`)).toEqual([])
+  })
+
   test('a block has what those around it said, the innermost that still holds', () => {
     expect(plain('if a <= b && b <= 16 { if a <= b && b <= 9 { if c > 1 { let _ = row[a..b] } let _ = row[a..b] } let _ = row[a..b] }')).toEqual([true, true, true])
     expect(plain('if a <= b && b <= 16 { if a <= b && b <= 9 { b += 1 let _ = row[a..b] } let _ = row[a..b] }')).toEqual([false, false])
@@ -517,7 +557,7 @@ export func f(a: u32, b: u32, n: u32) -> u32 {
 })
 
 describe('a count that is the length of a slice has its bytes in memory (#642)', () => {
-  const tests = (code: string) => watOfSource(`export memory\ntype P = (a: u32, b: u32, c: u32)\nexport func f(s: []mut u32, r: []u32, d: [*]mut u32, q: [*]u32, w: [*]mut u64, z: [*]mut u16, n: u32, at: u32) {\n${code}\n}`).match(/i32\.le_u \S+ \S+ \(i32\.const \d{6,}\)/g)?.length ?? 0
+  const tests = (code: string) => watOfSource(`export memory\ntype P = (a: u32, b: u32, c: u32)\nexport func f(s: []mut u32, r: []u32, d: [*]mut u32, q: [*]u32, w: [*]mut u64, z: [*]mut u16, n: u32, at: u32) {\n${code}\n}`).match(/i32\.le_u \S+ \S+ \(i32\.const \d{6,}\)|i32\.shr_u \S+ \S+ \(i32\.const (29|30|31)\)/g)?.length ?? 0
 
   test('no test of one, nor of a range of one', () => {
     for (const code of ['s[..] = 0', 'd[..s.len] = 0', 'd[at..at + s.len] = 0', 's[..] = r', 'd[..n] = r', 's[..n] = q[..n]', 's[at..n] = 0', 'let k = s.len\nd[..k] = 0', 'let x = q[..n]\nd[..x.len] = 0', 'z[..s.len] = 0', 'd[..r.len] = r\nd[..r.len] = 0']) {
@@ -551,6 +591,14 @@ describe('a count that is the length of a slice has its bytes in memory (#642)',
     expect(tests('d[..n] = 0\nw[..n] = 1')).toBe(2)
     expect(tests('w[..n] = 0\nd[..n] = 1')).toBe(1)
     expect(tests('z[..n] = 0\nd[..n] = 1')).toBe(2)
+    // whatever the fill is: one memory.fill, or a loop
+    expect(tests('d[..n] = 7')).toBe(1)
+    expect(tests('d[..n] = at')).toBe(1)
+    expect(tests('d[..n] = 7\nd[..n] = at')).toBe(1)
+    expect(tests('d[..n] = 7\nd[..n] = 0')).toBe(1)
+    expect(tests('d[..n] = 0\nd[..n] = 7')).toBe(1)
+    expect(tests('w[..n] = 7\nd[..n] = 7')).toBe(1)
+    expect(tests('d[..n] = 7\nw[..n] = 7')).toBe(2)
   })
 
   test('a def of typed arithmetic is its value in a bound', () => {
@@ -755,6 +803,11 @@ describe('every range and length proven in a random program holds when it runs',
         () => `if ${c} {\n${use()}\n}`, () => `assert ${c}\n${use()}`, () => `return when !(${c})\n${use()}`, () => `if !(${c}) { ${pick(['return', write()])} } else {\n${use()}\n}`,
         () => `if !(${c}) { return }\n${use()}\n${use()}`, () => `if ${compare()} && ${c} {\n${use()}\n}`, () => `if ${c} && ${look(o, o, x, y)}.len != 5 { ${write()} }`,
         () => (loop ? `break when !(${c})\n${use()}` : `do { break when !(${c})\n${use()} }`),
+        // (a branch of a chain that writes, beside others that use what was
+        // compared before it, also in a loop around it and after it)
+        () => `assert ${c}\n${pick(['', '', write()])}\nif ${compare()} { ${write()} } elif ${pick([compare, () => `take() ${pick(['<', '>'])} ${atom()}`])()} {\n${use()}\n} else {\n${use()}\n}`,
+        () => `assert ${c}\n${pick(['do', 'for _ in 2'])} {\nif ${compare()} { ${write()} } else {\n${use()}\n}\n${pick(['', use()])}\n}`,
+        () => `assert ${c}\nif ${compare()} { ${write()} } else {\n${pick(['', write()])}\nif ${compare()} { ${write()} } else {\n${use()}\n}\n${pick(['', use()])}\n}`,
       ])()
     }
     const block = (depth: number, loop: boolean): string => {
@@ -858,7 +911,7 @@ func copy(k: u32, d: []mut u8, many: bool, x: u32, y: u32, s: []mut u8, from_man
 func fill(k: u32, x: u32, y: u32) {
   if y - x > 1073741823 { failed(k, 3)  unreachable }
   let to_ = qwords.ptr + x
-  to_[..y - x] = 9
+  for i in y - x { to_[i] = 9 }
 }
 func copy_all(k: u32, d: []mut u8, many: bool, x: u32, y: u32, s: []mut u8) {
   fits(k, d, many, x, y)
