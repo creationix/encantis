@@ -14534,9 +14534,10 @@ class CheckContext {
     const index = e.kind === 'IndexExpr' ? this.sumOf(e.index, asGiven) : null
     if (e.kind === 'IndexExpr') {
       if (!index) return null
-      const element = held.kind === 'slice' ? held.element : held.kind === 'pointer' ? pointeeArray(held) : null
-      const type = element?.kind === 'array' && held.kind === 'pointer' ? element.element : element
-      if (type) return { key: `${object.key}[${sumKey(index)}]`, type, paths: [...object.paths, ...index.paths], shared: true, global: object.global || index.global }
+      // An element in memory, of an array that lies there too
+      const element = held.kind === 'slice' ? held.element : held.kind === 'pointer' ? pointeeArray(held)?.element
+        : held.kind === 'array' && object.shared && index.terms.size > 0 ? held.element : null
+      if (element) return { key: `${object.key}[${sumKey(index)}]`, type: element, paths: [...object.paths, ...index.paths], shared: true, global: object.global || index.global }
       // An element of an array in registers, at a constant index
       if (held.kind !== 'array' || index.terms.size > 0) return null
     } else if (held.kind === 'pointer') {

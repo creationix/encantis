@@ -236,6 +236,66 @@ export func f(p: u32, n: u32, a: u32) -> u32 {
   })
 })
 
+// A row of an array of arrays is a value, and &p.rows[i] its address (#707)
+describe('rows and elements of arrays in memory (#693)', () => {
+  // Whether the range written last is a plain slice
+  const plain = (...lines: string[]) => {
+    const source = `type P = (n: u32, rows: [4][8]u8, names: [4][]u8, grid: [2][3][]u8, recs: [4](n: u32, ids: []u8, row: [8]u8))
+func call() { }
+func f(p: *mut P, q: *mut P, m: *mut [4][8]u8, g: *mut [2][3][]u8, i: u32#4, j: u32#3, k: u32#2, a: u32, b: u32) {\n${lines.join('\n')}\n}`
+    const parsed = parse(source)
+    expect(parsed.errors).toEqual([])
+    const check = typecheck(parsed.module!, { source })
+    expect({ lines, errors: check.errors.map((e) => e.message) }).toEqual({ lines, errors: [] })
+    const last = [...check.exprTypes].filter(([e]) => e.kind === 'SliceExpr').sort(([a], [b]) => b.span.start - a.span.start)[0][1]
+    return last.kind === 'slice' && !last.optional
+  }
+  const proven = (...lines: string[]) => expect({ lines, proven: plain(...lines) }).toEqual({ lines, proven: true })
+  const tested = (...lines: string[]) => expect({ lines, proven: plain(...lines) }).toEqual({ lines, proven: false })
+
+  test('a range of a row is proven by its length, as a value, by its address and in a variable', () => {
+    const fits = 'assert a <= b && b <= 8'
+    for (const row of ['p.rows[i]', 'm[i]', 'p.recs[i].row', 'p.rows[1]']) {
+      proven(fits, `let _ = ${row}[a..b]`)
+      proven(fits, `let _ = (&${row})[a..b]`)
+      proven(fits, `let r = &${row}`, 'let _ = r[a..b]')
+      proven(fits, `if let r = &${row} { let _ = r[a..b] }`)
+      // what is in the row is no bound of it
+      proven(fits, `${row}[0] = 9`, `${row} = q.rows[j]`, 'call()', `let _ = ${row}[a..b]`)
+      tested(fits, 'a += 1', `let _ = ${row}[a..b]`)
+      tested('assert a <= b && b <= 9', `let _ = ${row}[a..b]`)
+    }
+  })
+
+  test('the length of a slice in an array in memory is one number up to a write or a call', () => {
+    for (const s of ['p.names[i]', 'p.grid[k][j]', 'g[k][j]', 'p.recs[i].ids', 'p.names[1]', 'p.grid[1][j]', 'g[1][2]']) {
+      const fits = `assert a <= b && b <= ${s}.len`
+      const range = `let _ = ${s}[a..b]`
+      proven(fits, range)
+      proven(`let n = ${s}.len`, 'assert a <= b && b <= n', range)
+      for (const write of ['q.n = 1', 'call()', 'm[0] = [1; 8]', `${s} = ""`, 'q.rows[i] = p.rows[j]', 'q.grid[k] = p.grid[0]', 'b += 1', 'p = q\ng = &q.grid']) tested(fits, write, range)
+      proven(`let s = ${s}`, 'assert a <= b && b <= s.len', 'q.n = 1', 'let _ = s[a..b]')
+    }
+    tested('assert b <= p.names[i].len', 'i = 0', 'let _ = p.names[i][..b]')
+    for (const write of ['k = 0', 'j = 0']) for (const g of ['g', 'p.grid']) tested(`assert b <= ${g}[k][j].len`, write, `let _ = ${g}[k][j][..b]`)
+    for (const [one, other] of [['p.names[i]', 'p.names[j]'], ['p.names[i]', 'q.names[i]'], ['p.grid[k][j]', 'p.grid[k][i % 3]'], ['p.grid[0][j]', 'p.grid[1][j]'], ['p.grid[k][1]', 'p.grid[1][k]'], ['g[k][j]', 'p.grid[k][j]']]) {
+      tested(`assert b <= ${other}.len`, `let _ = ${one}[..b]`)
+    }
+  })
+
+  test('a row that is copied is its own, and one by its address is in memory', () => {
+    const write = 'p.n = 1'
+    proven('let r = p.grid[k]', 'assert b <= r[1].len', write, 'let _ = r[1][..b]')
+    tested('let r = p.grid[k]', 'assert b <= r[1].len', 'r[1] = ""', 'let _ = r[1][..b]')
+    tested('let r = p.grid[k]', 'assert b <= r[1].len', 'r = p.grid[0]', 'let _ = r[1][..b]')
+    proven('let r = &p.grid[k]', 'assert b <= r[j].len', 'let _ = r[j][..b]')
+    tested('let r = &p.grid[k]', 'assert b <= r[j].len', write, 'let _ = r[j][..b]')
+    proven('for r in p.grid {', 'assert b <= r[0].len', write, 'let _ = r[0][..b] }')
+    proven('for &r in p.grid {', 'assert b <= r[0].len', 'let _ = r[0][..b] }')
+    tested('for &r in p.grid {', 'assert b <= r[0].len', write, 'let _ = r[0][..b] }')
+  })
+})
+
 describe('what the conditions of a chain say (#693)', () => {
   // Whether the ranges of a body are plain slices, in their order
   const plain = (body: string) => {
@@ -258,6 +318,12 @@ describe('what the conditions of a chain say (#693)', () => {
     expect(plain('if a <= b && b <= 16 { if a <= b && b <= 9 { if c > 1 { let _ = row[a..b] } let _ = row[a..b] } let _ = row[a..b] }')).toEqual([true, true, true])
     expect(plain('if a <= b && b <= 16 { if a <= b && b <= 9 { b += 1 let _ = row[a..b] } let _ = row[a..b] }')).toEqual([false, false])
     expect(plain('if a <= b && b <= 16 { if c > 1 { b += 1 if a <= b && b <= 9 { let _ = row[a..b] } let _ = row[a..b] } }')).toEqual([true, false])
+  })
+
+  test('a comparison made again after a write holds again', () => {
+    const fits = 'assert a <= b && b <= 16'
+    expect(plain(`${fits}\nlet _ = row[a..b]\na += 1\nlet _ = row[a..b]\n${fits}\nlet _ = row[a..b]`)).toEqual([true, false, true])
+    expect(plain(`let n = c + 1\nassert a <= n && n <= 16\na += 1\nassert a <= n\nlet _ = row[a..n]`)).toEqual([true])
   })
 
   test('a condition of many parts is read whole', () => {
