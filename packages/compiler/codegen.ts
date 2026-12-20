@@ -4080,7 +4080,10 @@ function ifExprToWat(expr: AST.IfExpr, ctx: CodegenContext): string {
   }
   // A branch always taken is the else of those before it
   const always = arms.findIndex((arm) => arm.test === null)
-  if (always >= 0) otherwise = arms.splice(always)[0].body
+  if (always >= 0) {
+    const { setup, body } = arms.splice(always)[0]
+    otherwise = setup ? `${setup}\n${body}` : body
+  }
   return testChain(
     arms.map((arm): ChainTest => [arm.test as string, arm.body, arm.setup]),
     otherwise,

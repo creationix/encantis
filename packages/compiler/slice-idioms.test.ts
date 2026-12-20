@@ -242,6 +242,40 @@ ${body}
   // The bytes of a body, without those of what comes before it
   const bytes = async (fact: string, body: string) => (await wasmOfSource(source(fact, body))).length - (await wasmOfSource(source(fact, 'return 0'))).length
 
+  test('and is the same slice, however it is used', async () => {
+    const cells = Array.from({ length: 12 }, (_, i) => i * 3 + 1)
+    const at = 256
+    const BOUNDS: Record<string, (n: number, a: number, b: number) => [number, number]> = {
+      '4..': (n) => [4, n], '1..4': () => [1, 4], 'a..': (n, a) => [a, n], '..a': (_, a) => [0, a], 'a..b': (_, a, b) => [a, b], 'a + 1..': (n, a) => [a + 1, n],
+      'a + b..': (n, a, b) => [a + b, n], '..a + b': (_, a, b) => [0, a + b], 'a..b + 1': (_, a, b) => [a, b + 1],
+    }
+    const facts = [...FACTS, ['assert a + b <= s.len', 'a + b..'], ['assert a + b <= s.len', '..a + b'], ['assert a <= b + 1 && b + 1 <= s.len', 'a..b + 1']]
+    const loop = (xs: number[]) => xs.reduce((z, x, i) => z + i * x, 0)
+    const uses: [string, (xs: number[], start: number) => number][] = [
+      ['for i, x in R ?? [] { z += i * x }\nreturn z', loop],
+      ['for i in R ?? "" { return i }\nreturn 0', (xs) => xs[0] ?? 0],
+      ['return (R ?? []).len', (xs) => xs.length],
+      ['return keep(R ?? [])', (xs, start) => xs.length * 1000 + start],
+      ['let r = R ?? []\nfor i, x in r { z += i * x }\nreturn z', loop],
+      ['return if let t = R { t.len } else { 99 }', (xs) => xs.length],
+      ['return if let t = R { keep(t) } else { 99 }', (xs, start) => xs.length * 1000 + start],
+      ['if let t = R { for i, x in t { z += i * x } } else { z = 99 }\nreturn z', loop],
+      ['if let t = R { s = ""\nfor i, x in t { z += i * x } }\nreturn z', loop],
+      ['return if a > 99 { 98 } elif let t = R { t.len } else { 99 }', (xs) => xs.length],
+      ['return if let _ = R { 1 } else { 0 }', () => 1],
+      ['return if R == none { 1 } else { 0 }', () => 0],
+    ]
+    for (const [fact, range] of facts) for (const [use, value] of uses) {
+      const e = await run(`export memory\n${source(fact, use.replace('R', `s[${range}]`)).replace('=> x.len + ', '=> x.len * 1000 + ')}`)
+      new Uint8Array((e as unknown as { memory: WebAssembly.Memory }).memory.buffer).set(cells, at)
+      for (const n of [4, 5, 12]) for (const a of [0, 1, 3, 4]) for (const b of [0, 1, 3]) {
+        const [start, end] = BOUNDS[range](n, a, b)
+        if (start > end || end > n) continue
+        expect({ fact, range, use, n, a, b, gives: e.f(at, n, a, b) >>> 0 }).toEqual({ fact, range, use, n, a, b, gives: value(cells.slice(start, end), at + start) })
+      }
+    }
+  })
+
   test('?? [] and ?? "" give the bytes of the range alone', async () => {
     const uses = ['for i in R { return i }\nreturn 0', 'for i in R { z += i }\nreturn z', 'for i, x in R { z += i * x }\nreturn z', 'return (R).len', 'return (R)[0] ?? 7', 'return keep(R)', 'let r = R\nfor i in r { z += i }\nreturn z', 'let r = R\nreturn r.len', 'let r = R\nreturn keep(r)']
     for (const [fact, range] of FACTS) for (const use of uses) {
