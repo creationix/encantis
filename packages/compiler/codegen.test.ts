@@ -5326,14 +5326,55 @@ describe('the wasm names of variables', () => {
     const wat = modWat(`
       global g: [65535]u8 = [0; 65535]
       export func f() -> u8 {
-        let x: [24990]u8 = [0; 24990]
-        x[24989] = g[65534]
-        return x[24989]
+        let x: [49990]u8 = [0; 49990]
+        x[49989] = g[65534]
+        return x[49989]
       }
     `)
     expect(wat).toContain('(global $g_65534 (mut i32) (i32.const 0))')
-    expect(wat).toContain('(local.set $x_24989 (global.get $g_65534))')
+    expect(wat).toContain('(local.set $x_49989 (global.get $g_65534))')
   }, 4000)
+
+  // Assigning a value set each part after a look for every register before it:
+  // one of 8000 bytes took 22 seconds.
+  test('a large value is assigned as fast as there are many registers', () => {
+    const wat = modWat(`
+      global g: [8000]u8 = [0; 8000]
+      export func f(c: u8) -> u8 {
+        let x: [8000]u8 = [0; 8000]
+        x = [c & 7; 8000]
+        g = x
+        return x[7999]
+      }
+    `)
+    expect(wat).toContain('(global.set $g_7999 (local.get $x_7999))')
+  }, 4000)
+
+  test('a value whose later part reads an earlier register is computed whole before it is assigned', async () => {
+    const source = `
+      type Row = (a1: i32, a: i32, a10: i32)
+      func next(n: i32) -> i32 { g.1 += n  return n + 1 }
+      global g: (i32, i32) = (1, 2)
+      export func turn(r: Row) -> i32 {
+        r = (a1: r.a, a: r.a10, a10: r.a1)
+        return r.a1 * 100 + r.a * 10 + r.a10
+      }
+      export func later(r: Row) -> i32 {
+        r = (a1: r.a, a: r.a, a10: r.a10)
+        return r.a1 * 100 + r.a * 10 + r.a10
+      }
+      export func calls() -> i32 {
+        g = (5, next(g.1))
+        return g.0 * 10 + g.1
+      }
+    `
+    expect(modWat(source)).toContain('(local.set $r_a1 (local.get $r_a))\n')
+    const { instance } = await WebAssembly.instantiate(await wasmOfSource(source) as BufferSource)
+    const x = instance.exports as Record<string, (...args: number[]) => number>
+    expect(x.turn(1, 2, 3)).toBe(231)
+    expect(x.later(1, 2, 3)).toBe(223)
+    expect(x.calls()).toBe(53)
+  })
 
   test('a name goes to the first variable that asks, and another gets it with a prefix', () => {
     const wat = modWat(`
@@ -6670,8 +6711,9 @@ export func both(p: u32, n: u32, a: u32) -> u32 {
   let empty = if let z = s[a..n] { 0:u32 } else { 1 }
   return fell * 10 + empty
 }`)
-    // s[1..3] of 3 bytes at 0xFFFFFFFF has its elements at address 0: none
-    expect(e.both(4294967295, 3, 1)).toBe(11)
+    // s[1..3] of 3 bytes at 0xFFFFFFFF, which no memory holds, fits: it is
+    // there, at address 0
+    expect(e.both(4294967295, 3, 1)).toBe(0)
     expect(e.both(64, 3, 1)).toBe(0)
     expect(e.both(64, 3, 4)).toBe(11)
   })

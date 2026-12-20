@@ -35,6 +35,14 @@ export interface CodegenContext {
   // more than a number (unsigned), and that nothing has set since: a later
   // fill or copy of the list needs no test of its bytes for such a count.
   facts?: { stmt: AST.Statement; bounded: Map<string, number> }
+  // The statements after that one in its list: all that see its variable
+  after?: () => AST.Statement[]
+  // The range that a slice variable read only by loops is, by the registers
+  // it has, each part a constant or in a local of its own (setToRange); and
+  // whether a loop has yet to test that it fits
+  ranges?: WeakMap<string[], { range: RangeParts; tested: boolean }>
+  // In a branch written again, where an `if let` holds its range (ifLetArm)
+  holds?: boolean
   // Types of bindings and declarations from the checker ("offset:kind" keys)
   types: Map<string, ResolvedType>
   // Types of expressions from the checker, by AST node
@@ -306,7 +314,7 @@ function exprWithoutMark(expr: AST.Expr, ctx: CodegenContext): string {
   return widenedValue(expr, ctx).wat
 }
 
-const CONSTANT = /^\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\)$/
+const CONSTANT = /^\((?:[if](?:32|64)\.const|ref\.func) [^\s()]+\s*\)$/
 
 // Every implicit widening happens here: the checker says which expressions
 // meet a wider type (as an operand, an argument, an initializer, a branch).
@@ -1079,7 +1087,7 @@ function testChain(
 
 // A local or a constant: free to repeat, and nothing that runs in between
 // changes it.
-const isSimple = (wat: string) => /^\((local\.get \$[\w-]+|i32\.const -?\d+)\)$/.test(wat)
+const isSimple = (wat: string) => /^\((local\.get \$[\w-]+|i32\.const -?\d+)\s*\)$/.test(wat)
 
 // Whether an address used `uses` times is written out at each: a local's read
 // is, and a constant that takes no more bytes so than in a local, which is
@@ -1533,9 +1541,29 @@ function loadAt(type: ResolvedType, addr: () => string, offset: number, ctx: Cod
 
 // Where each field of a struct lies in memory, from the struct's start
 function fieldOffsets(u: RT.TupleRT): number[] {
-  const layout = RT.structLayout(u)
+  const layout = layoutOf(u)
   if (!layout) throw new Error(`${RT.typeToString(u)} has no fixed size in memory`)
   return layout.offsets
+}
+
+// A struct's layout, worked out once for each struct
+const layouts = new WeakMap<RT.TupleRT, RT.StructLayout | null>()
+
+function layoutOf(u: RT.TupleRT): RT.StructLayout | null {
+  let layout = layouts.get(u)
+  if (layout === undefined) {
+    layout = RT.structLayout(u)
+    layouts.set(u, layout)
+  }
+  return layout
+}
+
+// Where a field, by its name or its place, lies in memory from the start of
+// what has it
+function fieldOffset(t: ResolvedType, field: string | number): number | null {
+  const u = unwrap(t)
+  if (u.kind !== 'tuple') return RT.fieldByteOffset(u, field)
+  return layoutOf(u)?.offsets[typeof field === 'number' ? field : RT.fieldIndex(u.fields, field)] ?? null
 }
 
 // An enum in memory: its tag's load, then one if for each payload variant in
@@ -1777,7 +1805,7 @@ function callWat(name: string, operands: string, results: number | undefined): s
 // gives one value. Anything else (a statement, a call that gives no value or
 // several, a block of several results, an instruction this does not know)
 // is not known to, and is never taken for a value.
-const LEAF_VALUE = /^\((?:(?:[if](?:32|64)\.const|local\.get|global\.get|ref\.func)\s+[^\s()]+|memory\.size)\)$/
+const LEAF_VALUE = /^\((?:(?:[if](?:32|64)\.const|local\.get|global\.get|ref\.func)\s+[^\s()]+|memory\.size)\s*\)$/
 const OPERATOR = /^\((?:local\.tee\s+[^\s()]+|select|memory\.grow|[if](?:32|64)\.(?!store|const)[a-z0-9_]+(?:\s+(?:offset|align)=\d+)*)\s*\(/
 const ONE_RESULT = /^\((?:block|loop|if)(?:\s+\$[^\s()]+)?\s+\(result\s+[a-z0-9]+\s*\)/
 const CALL = /^\(call\s+\$([^\s()]+)/
@@ -1919,8 +1947,24 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   // Arithmetic on narrow integers is normalized once, at the end.
   const low = lowBitsBinary(expr, ctx)
   if (low) return settle(low, lookupExprType(expr, ctx)!)
-  const left = exprToWat(expr.left, ctx)
   const op = expr.op
+
+  // x == none: whether an optional holds no value
+  const noneLeft = isNoneLiteral(expr.left)
+  if ((op === '==' || op === '!=') && (noneLeft || isNoneLiteral(expr.right))) {
+    const value = noneLeft ? expr.right : expr.left
+    const type = valueType(value, ctx)
+    if (!type) throw new Error(`Missing type for a comparison with none at offset ${expr.span.start}`)
+    if (!RT.isOptional(type)) {
+      const effects = discardedExprToWat(value, ctx)
+      const answer = `(i32.const ${op === '!=' ? 1 : 0})`
+      return effects ? `${effects}\n${answer}` : answer
+    }
+    const range = testedRange(value, ctx)
+    const present = range ? [...range.setup, range.fits].join('\n') : presentToWat(type, exprToWat(value, ctx))
+    return op === '!=' ? present : `(i32.eqz ${present})`
+  }
+  const left = exprToWat(expr.left, ctx)
   const shifted = SHIFT_OPS.has(op) ? lookupExprType(expr, ctx) : undefined
   let right = shifted
     ? countToWat(expr.right, shifted, op === '>>' && ctx.types.has(typeKey(expr.right.span.start, 'ExactShift')), ctx)
@@ -1930,19 +1974,6 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   if (op === '&&') return `(if (result i32) ${left} (then ${right}) (else (i32.const 0)))`
   if (op === '||') return `(if (result i32) ${left} (then (i32.const 1)) (else ${right}))`
 
-  // x == none: whether an optional holds no value
-  const noneLeft = isNoneLiteral(expr.left)
-  if ((op === '==' || op === '!=') && (noneLeft || isNoneLiteral(expr.right))) {
-    const type = valueType(noneLeft ? expr.right : expr.left, ctx)
-    if (!type) throw new Error(`Missing type for a comparison with none at offset ${expr.span.start}`)
-    if (!RT.isOptional(type)) {
-      const value = discardedExprToWat(noneLeft ? expr.right : expr.left, ctx)
-      const answer = `(i32.const ${op === '!=' ? 1 : 0})`
-      return isDroppable(noneLeft ? right : left) ? answer : `${value}\n${answer}`
-    }
-    const present = presentToWat(type, noneLeft ? right : left)
-    return op === '!=' ? present : `(i32.eqz ${present})`
-  }
   // Two slices, by their address and length, are equal where both words
   // are; where either is optional, as optionals: two nones are equal,
   // whatever their lengths, in either order
@@ -2127,7 +2158,7 @@ function cellStores(expr: AST.Expr, type: ResolvedType, at: number, ctx: Codegen
   for (const [k, element] of literal.elements.entries()) {
     const value = argValue(element)
     if (!value || !isRuntimeField(value, ctx)) continue
-    const i = element.name ? u.fields.findIndex((f) => f.name === element.name) : k
+    const i = element.name ? RT.fieldIndex(u.fields, element.name) : k
     if (i < 0) return null
     const field = u.fields[i].type
     stores.push(partStores(value, field, at + offsets[i], ctx))
@@ -2835,12 +2866,30 @@ function memberOf(expr: AST.Expr, ctx: CodegenContext): { object: AST.Expr; valu
     return { object, values: () => ({ start: member.name === 'ptr' ? 0 : 1, count: 1 }) }
   }
   if (u.kind !== 'tuple' || (member.kind !== 'field' && member.kind !== 'index')) return null
-  const index = member.kind === 'index' ? member.value : u.fields.findIndex((f) => f.name === member.name)
+  const index = member.kind === 'index' ? member.value : RT.fieldIndex(u.fields, member.name)
   if (index < 0 || index >= u.fields.length) return null
   return {
     object,
-    values: () => ({ start: u.fields.slice(0, index).reduce((n, f) => n + width(f.type), 0), count: width(u.fields[index].type) }),
+    values: () => ({ start: fieldStarts(u.fields)[index], count: width(u.fields[index].type) }),
   }
+}
+
+// Where the wasm values of each field of a struct or tuple start among its
+// own, worked out once for its fields
+const startsOf = new WeakMap<readonly RT.ResolvedField[], number[]>()
+
+function fieldStarts(fields: readonly RT.ResolvedField[]): number[] {
+  let starts = startsOf.get(fields)
+  if (!starts) {
+    let at = 0
+    starts = fields.map((f) => {
+      const start = at
+      at += typeToWasm(f.type).length
+      return start
+    })
+    startsOf.set(fields, starts)
+  }
+  return starts
 }
 
 interface Registers {
@@ -2932,23 +2981,49 @@ function registersToWat(regs: Registers): string {
 // when it is written out that way. If a later part reads a register that an
 // earlier part sets (p = Point(p.y, p.x)) it would see the new value, so then,
 // as for a value that arrives in one piece, the whole value goes on the stack
-// first.
-function setRegisters(regs: Registers, value: string): string {
+// first. Nothing reads the registers of a variable that is new.
+function setRegisters(regs: Registers, value: string, isNew = false): string {
   const { names } = regs
   const set = regs.global ? 'global.set' : 'local.set'
   if (names.length === 1) return `(${set} $${names[0]} ${value})`
   const parts = trySplitMultiValue(value, names.length)
   // A read is a get, a tee or a set of the register (a later part that sets
   // one would see its value replaced), the name a whole token: the
-  // same name elsewhere, such as a label's (br $p_x), is no read.
-  const scope = regs.global ? 'global' : 'local'
-  const reads = (part: string, name: string) =>
-    ['get', 'tee', 'set'].some((op) => part.split(`(${scope}.${op} $${name}`).slice(1).some((after) => /^[\s)]/.test(after))) ||
-    (regs.global && /\((?:call|call_indirect)\b/.test(part))
-  if (parts && !parts.some((part, i) => names.slice(0, i).some((name) => reads(part, name)))) {
+  // same name elsewhere, such as a label's (br $p_x), is no read. A call may
+  // read any global. Each part is gone through once and the names it reads
+  // are looked up, so the time is linear in the parts.
+  const order = new Map(names.map((name, i) => [name, i]))
+  const access = regs.global ? /\(global\.(?:get|tee|set) \$([^\s()]+)(?=[\s)])/g : /\(local\.(?:get|tee|set) \$([^\s()]+)(?=[\s)])/g
+  const readsEarlier = (part: string, i: number) =>
+    (regs.global && i > 0 && /\((?:call|call_indirect)\b/.test(part)) ||
+    [...part.matchAll(access)].some(([, name]) => (order.get(name) ?? i) < i)
+  if (parts && (isNew || !parts.some(readsEarlier))) {
     return names.map((n, i) => `(${set} $${n} ${parts[i]})`).join('\n')
   }
+  // An if that gives two sets them in its arms, not over the stack, where an
+  // arm computes one: two sets more, for which wasm-opt knows what each is.
+  const last = names.length === 2 && value.endsWith(')') ? topParts(value).at(-1) ?? '' : ''
+  const arms = /^\(if\s+\(result\s+\w+\s+\w+\s*\)/.test(last) ? topParts(last.slice(last.indexOf(')') + 1, last.lastIndexOf(')'))) : []
+  if (arms.length === 3) {
+    const [yes, no] = arms.slice(1).map((arm) => arm.slice('(then '.length, arm.lastIndexOf(')')).trim())
+    const reads = (arm: string) => !!trySplitMultiValue(arm, 2)?.every(isSimple)
+    if (!reads(yes) || !reads(no)) {
+      return `${value.slice(0, value.length - last.length)}(if ${arms[0]} (then ${setRegisters(regs, yes, isNew)}) (else ${setRegisters(regs, no, isNew)}))`
+    }
+  }
   return [value, ...[...names].reverse().map((n) => `(${set} $${n})`)].join('\n')
+}
+
+// The parts of some WAT, one after another
+function topParts(wat: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < wat.length; i++) {
+    if (wat[i] === '(' && depth++ === 0) start = i
+    else if (wat[i] === ')' && --depth === 0) parts.push(wat.slice(start, i + 1))
+  }
+  return parts
 }
 
 // A slice's pointer, from the (ptr, len) pair. The length is still computed
@@ -3012,10 +3087,10 @@ function memoryPlace(expr: AST.Expr, ctx: CodegenContext): MemoryPlace | null {
   if (member.kind !== 'field' && member.kind !== 'index') return null
   const field = member.kind === 'field' ? member.name : member.value
   if (u.kind === 'pointer') {
-    const offset = RT.fieldByteOffset(u.pointee, field)
+    const offset = fieldOffset(u.pointee, field)
     return offset === null ? null : { base: () => exprToWat(object, ctx), offset }
   }
-  const offset = RT.fieldByteOffset(u, field)
+  const offset = fieldOffset(u, field)
   const struct = offset === null ? null : memoryPlace(object, ctx)
   return struct && offset !== null ? { base: struct.base, offset: struct.offset + offset } : null
 }
@@ -3072,7 +3147,7 @@ function slicePartToWat(expr: AST.MemberExpr, idx: 0 | 1, ctx: CodegenContext): 
   // A slice in memory: load the one part.
   const place = memoryPlace(expr.object, ctx)
   if (place) return `(i32.load${atOffset(place.offset + idx * 4)} ${place.base()})`
-  const full = exprToWat(expr.object, ctx)
+  const full = idx === 0 ? exprToWat(expr.object, ctx) : elementsToWat(expr.object, ctx)
   const parts = trySplitMultiValue(full, 2)
   if (parts && isDroppable(parts[1 - idx])) return parts[idx]
   // A slice that comes off the stack (a call, a ?? fallback), or whose
@@ -3304,7 +3379,8 @@ function checkedIndexToWat(expr: AST.IndexExpr, type: ResolvedType, ctx: Codegen
 // optional result (?[]T) is none, (0, 0), unless start <= end <= length.
 function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
   const resultType = lookupExprType(expr, ctx)
-  const { setup, range, count } = rangeParts(expr, ctx)
+  const range = rangeParts(expr, ctx)
+  const { setup, count } = range
   const slice = rangeSlice(range, count, resultType?.kind === 'slice' && !!resultType.optional)
   // A range of a slice that comparisons proved starts where the same range
   // tested does, also an empty one of a slice at address 0: it is never none.
@@ -3324,7 +3400,18 @@ function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
 // where both bounds are constants); the test that start <= end <=
 // length, null for a many-pointer, which has no length; and the most
 // elements it can have where it fits, where something bounds that.
-function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = [], bulk = false): { setup: string[]; range: ReturnType<typeof rangeOf<string>>; first: string; count: string; known: number | null; fits: string | null; most: bigint | null; present: string; some: string; kept: string } {
+interface RangeParts extends ReturnType<typeof rangeOf<string>> {
+  setup: string[]
+  ptr: string
+  len: string | null
+  start: string
+  end: string
+  count: string
+  known: number | null
+  most: bigint | null
+}
+
+function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = []): RangeParts {
   const resultType = lookupExprType(expr, ctx)
   const objType = lookupExprType(expr.object, ctx)
   if (resultType?.kind !== 'slice' || !objType) throw new Error(`Missing types for range at offset ${expr.span.start}`)
@@ -3371,18 +3458,17 @@ function rangeParts(expr: AST.SliceExpr, ctx: CodegenContext, later: string[] = 
   const added = sum && (sum[0] === start ? sum[1] : sum[1] === start && !setsLocalOf(sum[0], start) ? sum[0] : null)
   if (added) {
     const n = keep(added, 'b', after())
-    return finishRange(expr, ctx, { setup, ptr, len, start, end: `(i32.add ${start} ${n})`, count: n, stride, bulk })
+    return finishRange(expr, ctx, { setup, ptr, len, start, end: `(i32.add ${start} ${n})`, count: n, stride })
   }
   const end = keep(endWat, 'b', after())
-  return finishRange(expr, ctx, { setup, ptr, len, start, end, count: rangeCount(WAT, start, end), stride, bulk })
+  return finishRange(expr, ctx, { setup, ptr, len, start, end, count: rangeCount(WAT, start, end), stride })
 }
 
 // The rest of rangeParts, from its parts read where they are.
-function finishRange(expr: AST.SliceExpr, ctx: CodegenContext, parts: { setup: string[]; ptr: string; len: string | null; start: string; end: string; count: string; stride: number; bulk: boolean }): ReturnType<typeof rangeParts> {
-  const { setup, len, start, end, count } = parts
+function finishRange(expr: AST.SliceExpr, ctx: CodegenContext, parts: { setup: string[]; ptr: string; len: string | null; start: string; end: string; count: string; stride: number }): RangeParts {
+  const { len, start, end } = parts
   const [a, b] = [WAT.known(start), WAT.known(end)]
   const range = rangeOf(WAT, parts)
-  const { at, first, fits, present, nowhere } = range
   const known = a !== null && b !== null && b >= a ? Number(b - a) : null
   // The most elements it can have where it fits (proven, or tested where it
   // is written): no more than an array's length, nor than the end's largest
@@ -3396,12 +3482,7 @@ function finishRange(expr: AST.SliceExpr, ctx: CodegenContext, parts: { setup: s
     a === 0n || len !== null ? endMost : null,
   ].filter((m): m is bigint => m !== null)
   const most = lengths.length === 0 ? null : lengths.reduce((m, x) => (x < m ? x : m))
-  // Whether it has a value, as `if let` tests it: it fits, and its address
-  // is not 0 (which only a range of elements at address 0 has)
-  const some = `(select (i32.or ${at} (i32.eqz ${count})) (i32.const 0) ${fits ?? '(i32.const 1)'})`
-  // The range where it has one: an address of 0 is then an empty range's
-  const kept = `(select ${nowhere} ${at} (i32.eqz ${at}))`
-  return { setup, range, first, count, known, fits, most, present, some, kept }
+  return { ...parts, ...range, known, most }
 }
 
 // dst[a..b] = v (fill) or dst[a..b] = src (copy), as memory.fill/memory.copy.
@@ -3751,6 +3832,143 @@ function alwaysPresent(expr: AST.Expr, ctx: CodegenContext): boolean {
   return e.kind !== 'IndexExpr' || ctx.proven.has(e)
 }
 
+// A range that is none where it doesn't fit, as what reads it there and then
+// tests it (`if let`, `??`, `== none`): whether it fits is whether it is
+// there, with its address never asked.
+function testedRange(expr: AST.Expr, ctx: CodegenContext): (RangeParts & { fits: string }) | null {
+  const range = ungroup(expr)
+  const type = range.kind === 'SliceExpr' ? lookupExprType(range, ctx) : undefined
+  if (range.kind !== 'SliceExpr' || type?.kind !== 'slice' || !type.optional) return null
+  const parts = rangeParts(range, ctx)
+  return parts.fits === null ? null : { ...parts, fits: parts.fits }
+}
+
+// A slice of which only the elements and their number are read, as a loop
+// reads one: where an empty one starts is never seen (emptySeen), so none
+// of the addresses a range chooses for one is chosen.
+function elementsToWat(expr: AST.Expr, ctx: CodegenContext): string {
+  const { setup, pair } = elementsOf(expr, ctx)
+  return setup.length === 0 ? pair : `(block (result i32 i32)\n${setup.join('\n')}\n${pair})`
+}
+
+// The same, with what is computed first apart, and the range where the slice
+// is one, or is one where it fits and else has no elements (`tested`).
+function elementsOf(expr: AST.Expr, ctx: CodegenContext): { setup: string[]; pair: string; range?: RangeParts; tested: boolean } {
+  const e = ungroup(expr)
+  const type = lookupExprType(e, ctx)
+  if (e.kind === 'SliceExpr' && type?.kind === 'slice' && !type.optional) {
+    const range = rangeParts(e, ctx)
+    return { setup: range.setup, pair: `${range.at} ${range.count}`, range, tested: false }
+  }
+  const range = e.kind === 'CoalesceExpr' ? testedRange(e.expr, ctx) : null
+  if (e.kind !== 'CoalesceExpr' || !range) return { setup: [], pair: exprToWat(expr, ctx), tested: false }
+  const { setup, at, count, fits } = range
+  const fallback = elementsToWat(e.fallback, ctx)
+  const other = trySplitMultiValue(fallback, 2)
+  // A fallback of no elements, whatever its address: a length of 0, or that
+  // of the slice itself, which xs[1..] doesn't fit only where it has none
+  const none = other && isDroppable(other[0]) &&
+    (WAT.known(other[1]) === 0n || (WAT.known(range.start) === 1n && other[1] === range.len && range.end === range.len))
+  return none
+    ? { setup, pair: `${at} (select ${count} (i32.const 0) ${fits})`, range, tested: true }
+    : { setup, pair: `(if (result i32 i32) ${fits} (then ${at} ${count}) (else ${fallback}))`, tested: false }
+}
+
+// What a part of the program reads of the slice a variable holds: nothing,
+// only what a loop over it does, its elements (its length, and an index, which
+// is tested or proven), or anything, such as where it starts when it is empty.
+enum Reads { None, Loops, Elements, All }
+
+// What statements in the variable's scope read of it. Nothing there declares
+// its name again (3.3), so the name is the variable, but for what is no
+// variable's name: a member, the name of an argument or a field given a value,
+// a label, a literal. A name anywhere else reads all of it.
+function readsOf(name: string, node: object): Reads {
+  if (!mayName(name, node)) return Reads.None
+  const n = node as AST.Statement | AST.Expr | AST.Arg | AST.PatternElement
+  const is = (e: AST.Expr) => {
+    const named = ungroup(e)
+    return named.kind === 'IdentExpr' && named.name === name
+  }
+  let reads = Reads.None
+  // The parts of the node that have been looked at
+  const seen: unknown[] = []
+  if ('kind' in n) {
+    const measured = (e: object) => (e as AST.Expr).kind === 'MemberExpr' && (e as AST.MemberExpr).member.kind === 'field' && ((e as AST.MemberExpr).member as { name: string }).name === 'len'
+    if (n.kind === 'LiteralExpr') return Reads.None
+    if (n.kind === 'ForStmt' && is(n.iterable)) [reads, seen[0]] = [Reads.Loops, n.iterable]
+    else if ((n.kind === 'IndexExpr' || (n.kind === 'MemberExpr' && measured(n))) && is(n.object)) [reads, seen[0]] = [Reads.Elements, n.object]
+    // A length that is assigned shows elements past the range's, from where
+    // it starts
+    if (n.kind === 'AssignmentStmt' && measured(n.target) && is((n.target as AST.MemberExpr).object)) return Reads.All
+    if (n.kind === 'MemberExpr') seen.push(n.member)
+    if ('label' in n) seen.push(n.label)
+  }
+  for (const key in node) {
+    const part = (node as Record<string, unknown>)[key]
+    if (part === name) {
+      // (f(r: 1) and (r: x) = v name a field, and (r:) the variable)
+      if ('kind' in n && ((key === 'name' && n.kind === 'Arg' && n.value) || (key === 'field' && n.kind === 'named'))) continue
+      return Reads.All
+    }
+    if (part && typeof part === 'object' && key !== 'span' && !seen.includes(part)) reads = Math.max(reads, readsOf(name, part))
+    if (reads === Reads.All) break
+  }
+  return reads
+}
+
+// Whether a word of a statement is this name: asked of each let of a range
+// for the statements after it, so the words of each are kept. Of anything but
+// a statement it is not known.
+const WORDS = new WeakMap<object, Set<string>>()
+function mayName(name: string, node: object): boolean {
+  const kind = (node as { kind?: string }).kind
+  if (!kind?.endsWith('Stmt') && kind !== 'FuncDecl') return true
+  let words = WORDS.get(node)
+  if (!words) {
+    const found = new Set<string>()
+    const walk = (part: object): void => {
+      for (const [key, value] of Object.entries(part)) {
+        if (typeof value === 'string') found.add(value)
+        else if (value && typeof value === 'object' && key !== 'span' && !ArrayBuffer.isView(value)) walk(value)
+      }
+    }
+    walk(node)
+    words = found
+    WORDS.set(node, found)
+  }
+  return words.has(name)
+}
+
+// Sets a slice variable to a range that fits, as far as what sees it reads
+// it: where only loops do, they walk the range itself (forToWat), by its
+// parts as they are here, `held` in locals that nothing after sets.
+function setToRange(names: string[], range: RangeParts, value: string, reads: Reads, ctx: CodegenContext, { held = true, tested = false } = {}): string {
+  const sets = [setRegisters({ names, global: false }, value, true)]
+  if (reads === Reads.Loops && walksBounds(range)) {
+    const hold = (wat: string) => {
+      if (!held || CONSTANT.test(wat)) return wat
+      const local = scratchLocal(ctx, 'i32')
+      sets.push(`(local.set ${local} ${wat})`)
+      return `(local.get ${local})`
+    }
+    ctx.ranges ??= new WeakMap()
+    const [ptr, start, end] = [hold(range.ptr), hold(range.start), hold(range.end)]
+    ctx.ranges.set(names, { range: { ...range, ptr, start, end, len: !tested || range.len === null ? null : range.len === range.end ? end : hold(range.len) }, tested })
+  }
+  return sets.join('\n')
+}
+
+// Whether a loop over a range goes from its start to its end: one from 0, or
+// of a count that is at hand (w[a..a + n]), is walked as any slice is.
+const walksBounds = (range: RangeParts) => WAT.known(range.start) !== 0n && isSimple(range.end)
+
+// Whether such a loop has a pass: its start is not its end, and where the
+// range is tested, it fits and is not empty
+const isWalked = ({ start, end }: RangeParts) => `(i32.ne ${start} ${end})`
+const fitsWalked = ({ start, end, len }: RangeParts) =>
+  end === len ? `(i32.lt_u ${start} ${end})` : `(i32.and (i32.lt_u ${start} ${end}) (i32.le_u ${end} ${len}))`
+
 function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
   const elemType = ctx.types.get(typeKey(expr.span.start, 'CoalesceBinding'))
   if (!elemType) throw new Error('Missing element type for coalesce')
@@ -3769,16 +3987,11 @@ function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
     return coalesceIndexToWat(index, elemType, fallbackVal, resultStr, scratchId(expr.span.start), ctx)
   }
 
-  // A range tested where it is read is the range where it has a value, as
-  // `if let` tests it, and else the fallback: one test, with nothing held.
-  const range = ungroup(expr.expr)
-  if (range.kind === 'SliceExpr') {
-    const rangeType = lookupExprType(range, ctx)
-    const parts = rangeType?.kind === 'slice' && rangeType.optional ? rangeParts(range, ctx) : null
-    if (parts?.fits) {
-      const value = `(if ${resultStr} ${parts.some} (then ${parts.kept} ${parts.count}) (else ${fallbackVal}))`
-      return parts.setup.length === 0 ? value : `${parts.setup.join('\n')}\n${value}`
-    }
+  // A range tested where it is read is the range where it fits, and else the
+  // fallback: one test, with nothing held.
+  const parts = testedRange(expr.expr, ctx)
+  if (parts) {
+    return [...parts.setup, `(if ${resultStr} ${parts.fits} (then ${parts.present} ${parts.count}) (else ${fallbackVal}))`].join('\n')
   }
 
   // An optional: its value held, then tested (presentToWat)
@@ -3864,6 +4077,7 @@ interface Arm {
   setup: string
   test: string | null // none for a branch always taken where it is come to
   body: string
+  range?: RangeParts // what an `if let` tests, where loops in `body` are all that read it
 }
 
 function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResult: boolean): Arm {
@@ -3889,7 +4103,34 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
   const bindingNames = found
   // _ binds nothing: the test alone is made, and nothing is loaded
   const discards = pattern.name === '_'
-  const thenBody = withBinding(ctx, pattern.name, bindingNames, () => bodyToWat(arm.thenBranch, ctx, hasResult))
+  const branch = () => withBinding(ctx, pattern.name, bindingNames, () => bodyToWat(arm.thenBranch, ctx, hasResult))
+  // A range tested where it is read is bound where it fits
+  const range = testedRange(arm.condition, ctx)
+  if (range) {
+    const test = { setup: range.setup.join('\n'), test: range.fits }
+    if (discards) return { ...test, body: branch() }
+    const reads = readsOf(pattern.name, arm.thenBranch)
+    const value = `${reads === Reads.All ? range.present : range.at} ${range.count}`
+    // Loops over it read the range's parts where they are, unless something
+    // in the branch sets one: it is then written again, with them held, and
+    // so is what is in it.
+    if (reads === Reads.Loops && walksBounds(range) && !ctx.holds) {
+      const bound = setToRange(bindingNames, range, value, reads, ctx, { held: false })
+      const body = branch()
+      if (![range.ptr, range.start, range.end].some((wat) => setsLocalOf(body, wat))) {
+        return bindingNames.some((n) => body.includes(`$${n}`)) ? { ...test, body: `${bound}\n${body}` } : { ...test, body, range }
+      }
+    }
+    const holds = ctx.holds
+    ctx.holds = true
+    try {
+      const bound = setToRange(bindingNames, range, value, reads, ctx)
+      return { ...test, body: `${bound}\n${branch()}` }
+    } finally {
+      ctx.holds = holds
+    }
+  }
+  const thenBody = branch()
   function makeBind(loadVal: string): string {
     if (discards) return ''
     if (bindingNames.length === 1) {
@@ -3903,6 +4144,7 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
   if (alwaysPresent(arm.condition, ctx)) {
     return { setup: '', test: null, body: `${discards ? discardedElement(arm.condition, ctx, true) ?? dropped(exprToWat(arm.condition, ctx), condType) : makeBind(exprToWat(arm.condition, ctx))}\n${thenBody}` }
   }
+
 
   // Index expression: bounds check
   const indexExpr = ungroup(arm.condition)
@@ -3977,8 +4219,8 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
 
 function ifArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResult: boolean): Arm {
   if (arm.pattern) {
-    const { setup, test, body } = ifLetArm(arm, ctx, hasResult)
-    return { setup: marked(setup, arm.condition), test: test && marked(test, arm.condition), body }
+    const { setup, test, body, range } = ifLetArm(arm, ctx, hasResult)
+    return { setup: marked(setup, arm.condition), test: test && marked(test, arm.condition), body, range }
   }
   const test = marked(exprToWat(arm.condition, ctx), arm.condition)
   return { setup: '', test, body: bodyToWat(arm.thenBranch, ctx, hasResult) }
@@ -4020,6 +4262,13 @@ function ifExprToWat(expr: AST.IfExpr, ctx: CodegenContext): string {
   }
   for (let i = count - 1; i >= 0; i--) elifs.unshift(ifArm(expr.elifs[i], ctx, hasResult))
   const arms = [first, ...elifs]
+  // A branch that is one loop over the range it is for is that loop, with the
+  // range tested once: there is no pass where it is none or empty.
+  if (first.range && arms.length === 1 && !otherwise) {
+    const loop = `(if $break ${isWalked(first.range)} (then`
+    const body = first.body.trim()
+    if (body.startsWith(loop) && isSingleExpr(body)) return `${first.setup}\n(if $break ${fitsWalked(first.range)} (then${body.slice(loop.length)}`
+  }
   // A branch always taken is the else of those before it
   const always = arms.findIndex((arm) => arm.test === null)
   if (always >= 0) otherwise = arms.splice(always)[0].body
@@ -4056,15 +4305,20 @@ function tupleToWat(expr: AST.TupleExpr, ctx: CodegenContext): string {
 // set before an element written after it runs. An order that needs no wait is
 // the same instructions as the elements written in the fields' order.
 function inFieldOrder(expr: AST.TupleExpr, parts: string[], order: number[], ctx: CodegenContext): string {
-  const free = parts.map((wat, i) =>
-    isDroppable(wat) && !readsGlobal(wat) && !parts.some((other, j) => j !== i && setsLocalOf(other, wat)))
+  // (what has no effects sets no local: one that is set, another element sets)
+  const set = new Set(parts.flatMap((wat) => [...wat.matchAll(/\(local\.(?:set|tee) (\$[^\s()]+)/g)].map(([, name]) => name)))
+  const free = parts.map((wat) =>
+    isDroppable(wat) && !readsGlobal(wat) && ![...wat.matchAll(/\(local\.get (\$[^\s()]+)/g)].some(([, name]) => set.has(name)))
   const waiting = new Map<number, string[]>()
   const computed = new Set<number>()
   const out: string[] = []
+  // Every element before this one is free or computed
+  let reached = 0
   for (const element of order) {
     // The elements written before this one that are not free go first, in
     // the order written, each into scratch locals of its own.
-    for (let earlier = 0; earlier < element && !free[element]; earlier++) {
+    for (; reached < element && !free[element]; reached++) {
+      const earlier = reached
       if (free[earlier] || computed.has(earlier)) continue
       const value = argValue(expr.elements[earlier])
       const type = value && valueType(value, ctx)
@@ -4521,7 +4775,7 @@ function patternBindingsToWat(pattern: AST.LetPattern, e: RT.EnumRT, regs: strin
       if (part.pattern.kind === 'binding') bind(position, part.pattern.span.start)
       return
     }
-    const j = fields.findIndex((f) => f.name === part.field)
+    const j = RT.fieldIndex(fields, part.field)
     if (part.kind === 'namedShort') bind(j, part.span.start)
     else if (part.pattern.kind === 'binding') bind(j, part.pattern.span.start)
   })
@@ -4693,7 +4947,7 @@ function tuplePatternSets(
   const partFor = new Map<number, AST.Pattern>()
   pattern.elements.forEach((elem, position) => {
     if (elem.kind === 'named') {
-      const index = tupleType.fields.findIndex((f) => f.name === elem.field)
+      const index = RT.fieldIndex(tupleType.fields, elem.field)
       if (index >= 0) partFor.set(index, { kind: 'IdentPattern', name: elem.binding ?? elem.field, span: { ...elem.span, start: namedPartAt(elem) } })
     } else {
       partFor.set(position, elem.pattern)
@@ -4801,7 +5055,10 @@ function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
     return discardedElement(stmt.value, ctx) ?? dropped(exprToWat(stmt.value, ctx), type)
   }
   // The value is computed before the variable is there.
-  const valueWat = exprToWat(stmt.value, ctx)
+  const ranged = ['SliceExpr', 'CoalesceExpr'].includes(ungroup(stmt.value).kind) && lookupExprType(stmt.value, ctx)?.kind === 'slice'
+  const reads = ranged && stmt.pattern.kind === 'IdentPattern' && ctx.after ? readsOf(stmt.pattern.name, ctx.after()) : Reads.All
+  const elements = reads === Reads.All ? null : elementsOf(stmt.value, ctx)
+  const valueWat = elements ? [...elements.setup, elements.pair].join('\n') : exprToWat(stmt.value, ctx)
   enterDeclared(stmt, ctx)
 
   if (stmt.pattern.kind === 'IdentPattern') {
@@ -4816,19 +5073,8 @@ function letToWat(stmt: AST.LetStmt, ctx: CodegenContext): string {
     // The locals collectLocals gave the variable.
     const names = ctx.locals.get(name)
     if (!names) throw new Error(`Missing locals for '${name}' at offset ${stmt.pattern.span.start}`)
-    if (names.length === 1) return `(local.set $${names[0]} ${value})`
-    // If value is a single expression producing multiple results (e.g. a function call),
-    // emit the call then assign from the stack in reverse order
-    // Try to split value into components (works for multi-expression values)
-    try {
-      const topLevelParts = splitMultiValue(value, names.length)
-      return names.map((n, i) => `(local.set $${n} ${topLevelParts[i]})`).join('\n')
-    } catch {
-      // Single expression producing multiple stack values (e.g. function call)
-      // Assign from stack in reverse order
-      const assigns = [...names].reverse().map(n => `(local.set $${n})`).join('\n')
-      return `${value}\n${assigns}`
-    }
+    if (elements?.range) return [...elements.setup, setToRange(names, elements.range, elements.pair, reads, ctx, { tested: elements.tested })].join('\n')
+    return setRegisters({ names, global: false }, value, true)
   }
 
   if (stmt.pattern.kind === 'TuplePattern') {
@@ -5042,14 +5288,11 @@ function forToWat(stmt: AST.ForStmt, ctx: CodegenContext): string {
   const scope = ctx.targets?.at(-1)
   if (!scope || !iterType) throw new Error('for loop without scope or iterable type')
   scope.iterable = { breaks: false, continues: false }
-  // A range walked is only read at its elements, so the address of an empty
-  // one is never seen (rangeParts' `bulk`).
-  const range = ungroup(stmt.iterable)
-  const rangeType = range.kind === 'SliceExpr' ? lookupExprType(range, ctx) : undefined
-  const ranged = rangeType?.kind === 'slice' && !rangeType.optional ? rangeParts(range as AST.SliceExpr, ctx, [], true) : null
-  const value = !ranged ? exprToWat(stmt.iterable, ctx)
-    : ranged.setup.length === 0 ? `${ranged.first} ${ranged.count}`
-    : `(block (result i32 i32)\n${ranged.setup.join('\n')}\n${ranged.first} ${ranged.count})`
+  // A loop reads only the elements there are, and their number
+  const named = ungroup(stmt.iterable)
+  const known = named.kind === 'IdentExpr' ? ctx.ranges?.get(ctx.locals.get(named.name) ?? []) : undefined
+  const elements = known ? { setup: [], pair: exprToWat(stmt.iterable, ctx), ...known } : elementsOf(stmt.iterable, ctx)
+  const value = elements.setup.length === 0 ? elements.pair : `(block (result i32 i32)\n${elements.setup.join('\n')}\n${elements.pair})`
   const iterWat = scope.iterable.continues ? `(loop $continue (result ${typeToWasm(iterType).join(' ')}) ${value})` : value
 
   if (iterType.kind === 'primitive' || iterType.kind === 'comptime_int') {
@@ -5132,6 +5375,41 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
   const step = `(i32.add (local.get ${ptr}) (i32.const ${stride}))`
   const pointee = u.kind === 'pointer' ? unwrap(u.pointee) : null
   const size = pointee?.kind === 'array' ? pointee.sizes?.[0] : null
+
+  // A range is walked from its start to its end, by what they are in its
+  // slice: the element at each is at the slice's address plus it times its
+  // size, and the index is how far it is from the start. There is a pass
+  // where the start is before the end and, where the range is tested, it
+  // fits. What the body changes is held from before it.
+  const { range, tested } = elements
+  if (range && !scope.iterable.continues && walksBounds(range)) {
+    const own = [indexName, ...valueLocals].map((n) => `(local.set $${n} )`).join('')
+    const holds: string[] = []
+    const hold = (wat: string) => {
+      if (CONSTANT.test(wat) || steadyRead(wat, own + body)) return wat
+      const local = scratchLocal(ctx, 'i32')
+      holds.push(`(local.set ${local} ${wat})`)
+      return `(local.get ${local})`
+    }
+    const [base, last, start] = [hold(range.ptr), hold(range.end), index ? hold(range.start) : range.start]
+    const at = elementAt(WAT, base, `(local.get ${ptr})`, stride)
+    const element = packed || address ? at : loadFromMemory(elemType, at, ctx)
+    // The index and the start, summed, are the place in the slice
+    const [i, from] = [`(local.get ${index})`, start].map((wat) => wat.replace(/[$().]/g, '\\$&'))
+    const pass = !index ? body : body.replace(new RegExp(`\\(i32\\.add (?:${i} ${from}|${from} ${i})[\\u2000-\\u2008]*\\)`, 'g'), () => `(local.get ${ptr})`)
+    return `${elements.setup.map((wat) => `${wat}\n`).join('')}(if $break ${tested ? fitsWalked(range) : isWalked(range)} (then
+  ${holds.join('\n')}
+  (local.set ${ptr} ${range.start})
+  (loop $__next
+    ${index ? `(local.set ${index} (i32.sub (local.get ${ptr}) ${start}))` : ''}
+    ${stmt.binding.value === '_' ? '' : setRegisters({ names: valueLocals, global: false }, element)}
+    (block $continue
+      ${pass}
+    )
+    (br_if $__next (i32.ne (local.tee ${ptr} (i32.add (local.get ${ptr}) (i32.const 1))) ${last}))
+  )
+))`
+  }
 
   // With an index, which the body cannot assign (Loop Variables), the walk
   // is the count loop over the index, each element at the first one's
@@ -5288,7 +5566,9 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
     const bounded = new Map<string, number>()
     const written = (s: AST.Statement, c: CodegenContext): string => {
       const outer = c.facts
+      const after = c.after
       c.facts = { stmt: s, bounded }
+      c.after = () => body.stmts.slice(body.stmts.indexOf(s) + 1)
       try {
         const wat = stmtToWat(s, c)
         const sets = (name: string) => setsLocalOf(wat, `(local.get ${name})`)
@@ -5296,6 +5576,7 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
         return marked(wat, s)
       } finally {
         c.facts = outer
+        c.after = after
       }
     }
     if (valueContext && blockTerminates(body.stmts, ctx)) {
@@ -5818,7 +6099,9 @@ function collectLocals(
   // and after the loop the name can be a `let`'s or another loop's.
   function declare(stmt: AST.LetStmt | AST.ForStmt, name: string, names: string[]) {
     ctx.declared ??= new Map()
-    ctx.declared.set(stmt, [...(ctx.declared.get(stmt) ?? []), [name, names]])
+    const declared = ctx.declared.get(stmt)
+    if (declared) declared.push([name, names])
+    else ctx.declared.set(stmt, [[name, names]])
     if (stmt.kind === 'LetStmt') ctx.locals.set(name, names)
   }
 
@@ -5828,7 +6111,7 @@ function collectLocals(
     for (const [position, elem] of pattern.elements.entries()) {
       // Named elements find their field by name, positional ones by position.
       const field = elem.kind === 'named'
-        ? tupleType.fields.find((f) => f.name === elem.field)
+        ? RT.fieldNamed(tupleType.fields, elem.field)
         : tupleType.fields[position]
       if (!field) continue
       if (elem.kind === 'positional' && elem.pattern.kind === 'TuplePattern') {
