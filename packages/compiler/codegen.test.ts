@@ -4519,7 +4519,7 @@ describe('an address of an element that is tested where it is read (#706)', () =
   const body = (wat: string) => wat.replace(/\s+/g, ' ')
 
   test('if let, ?? and a comparison with none test the index alone', () => {
-    const at = '(i32.lt_u (local.tee $__addr_idx_'
+    const at = '(i32.lt_u (local.get $n) (local.get $xs_len))'
     for (const [source, test] of [
       ['func f(xs: []mut u32, n: u32) { if let p = &xs[n] { p.* = 1 } }', `(if ${at}`],
       ['func f(xs: []mut u32, n: u32) { if let _ = &xs[n] { xs.ptr[0] = 1 } }', `(if ${at}`],
@@ -4533,6 +4533,41 @@ describe('an address of an element that is tested where it is read (#706)', () =
     }
     // One that is held is none in its register
     expect(body(watOfSource('func f(xs: []u32, n: u32) -> ?*u32 => &xs[n]'))).toContain('(else (i32.const 0))')
+  })
+
+  test('a checked index holds only what it would read otherwise after a change', async () => {
+    // A slice in memory: its length in the test, its address in the arm
+    const s = 'type S = (s: []i32, k: u32)\n'
+    for (const [source, read] of [
+      ['func f(p: *S, k: u32) -> i32 => p.s[k] ?? -1', '(local.get $k)'],
+      ['func f(p: *S) -> i32 { if let x = p.s[p.k] { return x }\n return -1 }', null],
+    ] as const) {
+      const wat = body(watOfSource(s + source))
+      expect(wat).not.toMatch(/\$__(coal|iflet)_(ptr|len)/)
+      if (read) expect(wat).toContain(`(if (result i32) (i32.lt_u ${read} (i32.load offset=4 (local.get $p))) (then (i32.load (i32.add (i32.load (local.get $p)) (i32.mul ${read} (i32.const 4)))))`)
+    }
+    expect(await runTestsOfSource(`
+      type S = (s: []mut u8, k: u32)
+      data a: *mut [3]u8 = mut [1, 2, 3]
+      data b: *mut [4]u8 = mut [5, 6, 7, 8]
+      data cell: *mut S = mut (a, 0)
+      func swap(i: u32) -> u32 { cell.s = b\n return i }
+      test "the slice is read before an index that writes it" {
+        cell.s = a
+        assert (cell.s[swap(1)] ?? 0) == 2
+        cell.s = a
+        assert (cell.s[swap(3)] ?? 0) == 0
+        assert (cell.s[3] ?? 0) == 8
+        cell.s = a
+        if let x = cell.s[swap(2)] { assert x == 3 } else { assert false }
+        cell.s = a
+        if let p = &cell.s[swap(3)] { assert p.* == 0 }
+        let i: u32 = 2
+        let s: []u8 = a
+        if let x = s[if cell.k == 0 { i = 1\n 0:u32 } else { i }] { assert x == 1 && i == 1 } else { assert false }
+        if let p = &s[if cell.k == 0 { i = 0\n 2:u32 } else { i }] { assert p.* == 3 && i == 0 } else { assert false }
+      }
+    `)).toEqual({ ran: ['the slice is read before an index that writes it'], failed: [] })
   })
 
   test('what the slice and the index do runs once, in order', async () => {
