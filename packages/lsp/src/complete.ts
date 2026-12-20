@@ -9,12 +9,13 @@
 // =============================================================================
 
 import type { Field, FuncDecl, Module, Type } from '@encantis/compiler/ast';
-import { BUILTIN_NAMES, declaredName, isRefusedType, type TypeCheckResult, typeText } from '@encantis/compiler/checker';
+import { BUILTIN_NAMES, declaredName, INSTANCE_STRIDE, isRefusedType, type TypeCheckResult, typecheck, typeText } from '@encantis/compiler/checker';
 import { formatLine } from '@encantis/compiler/formatter';
 import { bindingTypeAt, BUILTIN_SIGNATURES } from '@encantis/compiler/instances';
 import type { MetaOutput, MetaSymbol } from '@encantis/compiler/meta';
+import { parse } from '@encantis/compiler/parser';
 import { signatureHelp as calledSignature } from '@encantis/compiler/queries';
-import { isValueArray, pointer, primitive, PRIMITIVE_NAMES, type ResolvedType, typeToString, unwrap, viewable, viewOf } from '@encantis/compiler/types';
+import { isOptional, isValueArray, pointer, primitive, PRIMITIVE_NAMES, type ResolvedType, slice, typeToString, unwrap, viewable, viewOf } from '@encantis/compiler/types';
 import { type CompletionItem, CompletionItemKind, MarkupKind, type SignatureHelp } from 'vscode-languageserver/lib/common/api';
 import { pieceAt } from './scan';
 import { BUILTIN_DOCS, BUILTINS, CONVERSIONS, KEYWORDS, REMOVED, TYPE_DOCS } from './words';
@@ -260,23 +261,26 @@ function genericSignature(decl: FuncDecl): string {
 }
 
 // The steps from a name to the point before what is completed:
-// `a.b[i].` is a, then .b, then an index
-type Step = { field: string } | { index: true } | { deref: true };
+// `a.b[i].` is a, then .b, then an index, and `a[i..j].` a, then a range,
+// with where its brackets end and whether it has a bound
+type Step = { field: string } | { index: true } | { range: { end: number; bound: boolean } } | { deref: true };
 
 function chainBefore(text: string, dot: number): { head: string; at: number; steps: Step[] } | null {
   const steps: Step[] = [];
   let i = dot;
   for (;;) {
     if (text[i - 1] === ']') {
-      // An index, its brackets balanced
+      // An index, its brackets balanced, or a range where it has its own ..
       let depth = 0;
+      let ranged = false;
       let j = i - 1;
       for (; j >= 0; j--) {
         if (text[j] === ']') depth++;
         else if (text[j] === '[' && --depth === 0) break;
+        else if (depth === 1 && text[j] === '.' && text[j - 1] === '.' && !pieceAt(text, j)) ranged = true;
       }
       if (j < 0) return null;
-      steps.unshift({ index: true });
+      steps.unshift(ranged ? { range: { end: i, bound: text.slice(j + 1, i - 1).trim() !== '..' } } : { index: true });
       i = j;
       continue;
     }
@@ -310,6 +314,7 @@ function heldAfter(type: ResolvedType, held: { mutable: boolean } | null): { mut
 function step(type: ResolvedType, by: Step): ResolvedType | null {
   const t = unwrap(type);
   if ('deref' in by) return t.kind === 'pointer' ? t.pointee : null;
+  if ('range' in by) return null;
   if ('index' in by) {
     const of = t.kind === 'pointer' ? unwrap(t.pointee) : t;
     if (of.kind === 'array' || of.kind === 'slice') return of.element;
@@ -318,6 +323,40 @@ function step(type: ResolvedType, by: Step): ResolvedType | null {
   const inner = t.kind === 'pointer' ? unwrap(t.pointee) : t;
   if (inner.kind === 'tuple') return inner.fields.find((f) => f.name === by.field)?.type ?? null;
   return null;
+}
+
+// What a range of a slice, or of an array or many-pointer a pointer reaches,
+// is: a slice, or an optional one where it may be none (reference 4.8). One
+// of a value held in registers is an error, and so is one of a *[!]T.
+function rangeOf(type: ResolvedType, held: { mutable: boolean } | null, mayBeNone: () => boolean): ResolvedType | null {
+  const t = unwrap(type);
+  if (isOptional(type)) return null;
+  if (t.kind === 'slice') return slice(t.element, t.mutable, mayBeNone());
+  const of = t.kind === 'pointer' ? unwrap(t.pointee) : t;
+  const mutable = t.kind === 'pointer' ? !!t.mutable : held?.mutable;
+  if (of.kind !== 'array' || mutable === undefined) return null;
+  if (of.sizes === null) return slice(of.element, mutable);
+  return isValueArray(of) ? slice(of.element, mutable, mayBeNone()) : null;
+}
+
+// Whether the range from `at` to `end` of the text may be none, which what
+// the code before it compared decides: as the checker finds it in the text
+// without the point being written and the name after it. That is the last
+// text that parsed, where the point is the first edit since. Where the
+// checker has no answer (the text does not parse, or a generic's body that
+// nothing instantiates), it is taken to fit.
+function rangeMayBeNone(text: string, dot: number, at: number, end: number, parsed: Source | null): boolean {
+  const without = text.slice(0, dot) + text.slice(dot).replace(/^\.[A-Za-z0-9_]*/, '');
+  let check = parsed?.text === without ? parsed.check : null;
+  if (!check) {
+    const { module } = parse(without);
+    if (!module) return false;
+    check = typecheck(module, { source: without });
+  }
+  for (const [node, type] of check.exprTypes) {
+    if (node.kind === 'SliceExpr' && node.span.start % INSTANCE_STRIDE === at && node.span.end % INSTANCE_STRIDE === end) return isOptional(type);
+  }
+  return false;
 }
 
 // The type a name has at an offset of the text: a parameter or local
@@ -478,9 +517,16 @@ function writtenAsType(type: Type, given: Map<string, string>, check: TypeCheckR
   }
 }
 
-// A type as written, past pointers and optionals
+// A type as written, past pointers and optionals, and whether its elements
+// can be written (see takesWritten)
 function shape(written: string): string {
-  return written.replace(/^(?:\?|\*mut\s+|\*)+/, '');
+  return written.replace(/^(?:\?|\*mut\s+|\*)+/, '').replace(/^(\[\*?\])mut\s+/, '$1');
+}
+
+// A function that writes a slice's elements takes no slice of constant ones
+function takesWritten(param: ResolvedType, receiver: ResolvedType): boolean {
+  const [to, from] = [unwrap(param), unwrap(receiver)];
+  return to.kind !== 'slice' || from.kind !== 'slice' || !to.mutable || !!from.mutable;
 }
 
 function members(text: string, dot: number, current: Source | null, parsed: Source | null, answers: (offset: number) => boolean): CompletionItem[] {
@@ -493,36 +539,43 @@ function members(text: string, dot: number, current: Source | null, parsed: Sour
   let held: { mutable: boolean } | null = null;
   for (const by of chain.steps) {
     if (!type) return [];
-    held = heldAfter(type, held);
-    type = step(type, by);
+    const of: ResolvedType = type;
+    const within = held;
+    held = heldAfter(of, within);
+    type = 'range' in by ? rangeOf(of, within, () => by.range.bound && rangeMayBeNone(text, dot, chain.at, by.range.end, parsed)) : step(of, by);
   }
   if (!type) return [];
+  // Of what may be none nothing is read: it is only given to a function that
+  // takes it so
+  const optional = isOptional(type);
 
   const items: CompletionItem[] = [];
   const field = (label: string, detail: string, sort = '0') => {
     items.push({ label, kind: CompletionItemKind.Field, detail, sortText: `${sort}${label}` });
   };
-  const t = unwrap(type);
-  const inner = t.kind === 'pointer' ? unwrap(t.pointee) : t;
-  if (inner.kind === 'tuple') {
-    for (const [i, f] of inner.fields.entries()) field(f.name ?? String(i), typeToString(f.type));
-  }
-  // .* on a pointer to one value (a many-pointer is indexed instead), and
-  // the memory of a pointer, a slice or an array read as another type
-  if (t.kind === 'pointer' && !(inner.kind === 'array' && inner.sizes === null)) {
-    items.push({ label: '*', kind: CompletionItemKind.Operator, detail: typeToString(t.pointee), sortText: '1*' });
-  }
-  // (a view keeps its source's extent; what has none to keep offers none)
-  // A fixed array that lies in memory is viewed as the pointer to it.
-  const viewedFrom = held && t.kind === 'array' && isValueArray(t) ? pointer(type, held.mutable) : type;
-  for (const name of PRIMITIVE_NAMES) {
-    const as = primitive(name as Parameters<typeof primitive>[0])
-    const viewed = viewable(as) ? viewOf(viewedFrom, as) : null
-    if (viewed) items.push({ label: name, kind: CompletionItemKind.TypeParameter, detail: `${typeToString(viewed)}: the memory read as ${name}`, sortText: `3${name}` });
-  }
-  if (inner.kind === 'slice' || inner.kind === 'array') {
-    if (inner.kind === 'slice' || inner.sizes !== null) field('len', 'u32', '1');
-    if (inner.kind === 'slice' || t.kind === 'pointer' || !isValueArray(inner)) field('ptr', `[*]${typeToString(inner.element)}`, '1');
+  if (!optional) {
+    const t = unwrap(type);
+    const inner = t.kind === 'pointer' ? unwrap(t.pointee) : t;
+    if (inner.kind === 'tuple') {
+      for (const [i, f] of inner.fields.entries()) field(f.name ?? String(i), typeToString(f.type));
+    }
+    // .* on a pointer to one value (a many-pointer is indexed instead), and
+    // the memory of a pointer, a slice or an array read as another type
+    if (t.kind === 'pointer' && !(inner.kind === 'array' && inner.sizes === null)) {
+      items.push({ label: '*', kind: CompletionItemKind.Operator, detail: typeToString(t.pointee), sortText: '1*' });
+    }
+    // (a view keeps its source's extent; what has none to keep offers none)
+    // A fixed array that lies in memory is viewed as the pointer to it.
+    const viewedFrom = held && t.kind === 'array' && isValueArray(t) ? pointer(type, held.mutable) : type;
+    for (const name of PRIMITIVE_NAMES) {
+      const as = primitive(name as Parameters<typeof primitive>[0])
+      const viewed = viewable(as) ? viewOf(viewedFrom, as) : null
+      if (viewed) items.push({ label: name, kind: CompletionItemKind.TypeParameter, detail: `${typeToString(viewed)}: the memory read as ${name}`, sortText: `3${name}` });
+    }
+    if (inner.kind === 'slice' || inner.kind === 'array') {
+      if (inner.kind === 'slice' || inner.sizes !== null) field('len', 'u32', '1');
+      if (inner.kind === 'slice' || t.kind === 'pointer' || !isValueArray(inner)) field('ptr', `[*]${typeToString(inner.element)}`, '1');
+    }
   }
 
   // Functions called as methods: x.f(a) is f(x, a), for an f whose first
@@ -538,11 +591,11 @@ function members(text: string, dot: number, current: Source | null, parsed: Sour
     let signature = '';
     if (symbol.kind === 'func' && !symbol.alias) {
       const param = symbol.type.params[0];
-      matches = !!param && receiverKey(param.type) === receiver;
+      matches = !!param && receiverKey(param.type) === receiver && takesWritten(param.type, type) && (!optional || isOptional(param.type));
       signature = typeToString(symbol.type).replace(/^func/, '');
     } else if (symbol.kind === 'generic') {
       const param = runtimeParams(symbol.decl)[0];
-      matches = !!param && writtenKey(param.type, source.check) === byNames;
+      matches = !!param && writtenKey(param.type, source.check) === byNames && (!optional || param.type.kind === 'OptionalType');
       signature = genericSignature(symbol.decl);
     }
     if (!matches) continue;

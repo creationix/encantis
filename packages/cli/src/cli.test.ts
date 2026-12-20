@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -271,6 +271,120 @@ export func f(p: Pt, xs: []u32, o: ?*u32) -> u32 {
     expect((await query('hover', 4, 13)).stdout).toBe('field x: i32\n')
     const global = await query('rename', 1, 8)
     expect(global.stdout).toBe(`x: 2 locations\n  ${global.file}:1:8\n  ${global.file}:14:14\n`)
+  })
+})
+
+// A name files share has its places in each of them, as the language server
+// finds them (#735): in the repository that holds the file, or without one,
+// in the file's folder
+describe('references and rename across files', () => {
+  const FILES = {
+    'lib.ents': `export func add(a: u32, b: u32) -> u32 => a + b
+func twice(a: u32) -> u32 => add(a, a)
+export func go() -> u32 => twice(2) + split(13).r
+func split(n: u32) -> (q: u32, r: u32) {
+  q = n / 10
+  r = n % 10
+}
+`,
+    'app/one.ents': `import "../lib" (
+  "add" func add(a: u32, b: u32) -> u32
+)
+export func one() -> u32 => add(1, 2)
+`,
+    'app/deep/two.ents': `import "../../lib" "add" func plus(a: u32, b: u32) -> u32
+export func two() -> u32 => plus(1, 2)
+`,
+    'top.ents': `import "./lib" "add" func more(a: u32, b: u32) -> u32
+export func top() -> u32 => more(1, 2)
+`,
+    'node_modules/three.ents': `import "../lib" "add" func add(a: u32, b: u32) -> u32
+export func three() -> u32 => add(1, 2)
+`,
+  }
+  // A repository has a .git with a HEAD, or in a worktree a file; an empty
+  // folder of that name makes none
+  async function inFiles(repository: 'folder' | 'worktree' | null, run: (ask: (cwd: string, ...args: string[]) => Promise<{ exitCode: number; lines: string[]; stderr: string }>, dir: string) => Promise<void>) {
+    const dir = await mkdtemp(join(tmpdir(), 'encantis-cli-'))
+    try {
+      for (const [name, text] of Object.entries(FILES)) {
+        await mkdir(join(dir, name, '..'), { recursive: true })
+        await writeFile(join(dir, name), text)
+      }
+      if (repository === 'worktree') await writeFile(join(dir, '.git'), 'gitdir: elsewhere\n')
+      else await mkdir(join(dir, '.git'))
+      if (repository === 'folder') await writeFile(join(dir, '.git/HEAD'), 'ref: refs/heads/main\n')
+      await run(async (cwd, ...args) => {
+        const found = Bun.spawnSync([process.execPath, CLI, ...args], { cwd: join(dir, cwd), timeout: 60000 })
+        // (a path with Windows' separators is the same path; in JSON each is escaped)
+        const out = found.stdout.toString().trim().replaceAll(args.includes('--json') ? '\\\\' : '\\', '/')
+        return { exitCode: found.exitCode, lines: out.split('\n'), stderr: found.stderr.toString() }
+      }, dir)
+      // Neither writes a file
+      for (const [name, text] of Object.entries(FILES)) expect(await readFile(join(dir, name), 'utf8')).toBe(text)
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  }
+
+  test('the uses of an export, asked from any file that has it', async () => {
+    await inFiles('folder', async (ask) => {
+      const ADD = ['lib.ents:2:30', 'app/deep/two.ents:1:31', 'app/deep/two.ents:2:29', 'app/one.ents:2:14', 'app/one.ents:4:29', 'top.ents:1:27', 'top.ents:2:29']
+      for (const at of ['lib.ents:1:add', 'lib.ents:2:add', 'app/one.ents:4:add', 'app/one.ents:2:5', 'app/deep/two.ents:2:plus']) {
+        expect(await ask('.', 'references', at)).toEqual({ exitCode: 0, lines: ADD, stderr: '' })
+      }
+      // (the paths are from where it is run)
+      expect((await ask('app', 'references', 'one.ents:4:add')).lines).toEqual(['../lib.ents:2:30', 'deep/two.ents:1:31', 'deep/two.ents:2:29', 'one.ents:2:14', 'one.ents:4:29', '../top.ents:1:27', '../top.ents:2:29'])
+      expect(JSON.parse((await ask('.', 'references', 'lib.ents:1:add', '--json')).lines[0])).toEqual(ADD.map((place) => {
+        const [file, line, col] = place.split(':')
+        return { file, line: Number(line), col: Number(col) }
+      }))
+    })
+  })
+
+  test('without a repository, the folder of the file is looked in', async () => {
+    await inFiles(null, async (ask) => {
+      expect((await ask('.', 'references', 'lib.ents:1:add')).lines).toHaveLength(7)
+      // (top.ents is outside it)
+      expect((await ask('.', 'references', 'app/one.ents:4:add')).lines).toEqual(['lib.ents:2:30', 'app/deep/two.ents:1:31', 'app/deep/two.ents:2:29', 'app/one.ents:2:14', 'app/one.ents:4:29'])
+    })
+  })
+
+  test('a worktree is a repository', async () => {
+    await inFiles('worktree', async (ask) => {
+      expect((await ask('.', 'references', 'app/one.ents:4:add')).lines).toContain('top.ents:2:29')
+    })
+  })
+
+  test("a struct's field, and a named result", async () => {
+    await inFiles('folder', async (ask) => {
+      expect((await ask('.', 'references', 'lib.ents:3:r')).lines).toEqual(['lib.ents:3:49', 'lib.ents:6:3'])
+      expect((await ask('.', 'references', 'lib.ents:4:r')).lines).toEqual(['lib.ents:3:49', 'lib.ents:6:3'])
+    })
+  })
+
+  test('an export is renamed where files import it by the same name, and the edits made check', async () => {
+    await inFiles('folder', async (ask, dir) => {
+      const found = JSON.parse((await ask('.', 'rename', 'lib.ents:1:add', '--json')).lines[0]) as { locations: { file: string; line: number; col: number; length: number }[]; exports: { file: string; line: number; col: number; insert: string }[] }
+      const at = (p: { file: string; line: number; col: number }) => `${p.file}:${p.line}:${p.col}`
+      expect(found.locations.map(at)).toEqual(['lib.ents:1:13', 'lib.ents:2:30', 'app/one.ents:2:14', 'app/one.ents:4:29'])
+      expect(found.exports).toEqual([{ file: 'lib.ents', line: 1, col: 8, insert: '"add" ' }])
+      expect((await ask('.', 'rename', 'lib.ents:1:add')).lines).toEqual(['add: 4 locations', ...found.locations.map((p) => `  ${at(p)}`), '  lib.ents:1:8 write "add" here, to export it by the name it has'])
+      // In a file that imports it, it is that file's name alone
+      expect((await ask('.', 'rename', 'app/one.ents:4:add')).lines).toEqual(['add: 2 locations', '  app/one.ents:2:14', '  app/one.ents:4:29'])
+      // The edits, made from the last to the first
+      const edits = [...found.locations.map((p) => ({ ...p, text: 'sum' })), ...found.exports.map((p) => ({ ...p, length: 0, text: p.insert }))]
+      const texts: Record<string, string> = { ...FILES }
+      for (const { file, line, col, length, text } of edits.sort((a, b) => b.line - a.line || b.col - a.col)) {
+        const lines = texts[file].split('\n')
+        lines[line - 1] = lines[line - 1].slice(0, col - 1) + text + lines[line - 1].slice(col - 1 + length)
+        texts[file] = lines.join('\n')
+      }
+      expect(texts['lib.ents']).toStartWith('export "add" func sum(')
+      for (const name of ['lib.ents', 'app/one.ents']) await writeFile(join(dir, name), texts[name])
+      for (const name of ['app/one.ents', 'app/deep/two.ents', 'top.ents']) expect((await ask('.', 'check', name)).exitCode).toBe(0)
+      for (const name of ['lib.ents', 'app/one.ents'] as const) await writeFile(join(dir, name), FILES[name])
+    })
   })
 })
 
