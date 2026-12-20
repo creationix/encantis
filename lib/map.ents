@@ -13,7 +13,7 @@
 import "./stack" (
   "checks_on" func checks_on() -> u32
   "reset" func reset(m: u32)
-  "alloc" func alloc(n: u32) -> u32
+  "alloc_one" func alloc_one(comptime T: type) -> *mut T
   "zeroed" func zeroed(n: u32) -> u32
 )
 
@@ -42,7 +42,7 @@ func retable(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comp
 // keys with these. Traps for a bits of 32 or more.
 export func map(comptime K: type, comptime V: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Map(K, V, hash, eq) {
   assert bits < 32
-  let m = alloc(sizeof(Map(K, V, hash, eq))) as *mut Map(K, V, hash, eq)
+  let m = alloc_one(Map(K, V, hash, eq))
   m.retable(1:u32 << bits)
   return m
 }
