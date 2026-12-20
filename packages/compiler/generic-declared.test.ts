@@ -455,6 +455,7 @@ describe('what another number picks, or makes nothing of, refuses no right one (
     ['a: [n - 8]u32#1, p: *[1]u8', 'let b: [n - 8]u32 = a\nreturn p[b[1]]', 10],
     ['t: (a: [2]u32#1, b: u32#n), p: *[1]u8', 'let s: (a: [n]u32, b: u32) = t\nreturn p[s.a[0]]', 2],
     ['x: u8#(n * 32), p: *[128]u8', 'return p[x]', 4], ['x: u8#(n * 32), p: *[128]u8', 'return p[max(x, 3)]', 4], ['x: u16#(n * 8192), p: *[4]u8', 'return p[x >> 13]', 4],
+    ['x: u32, p: *[536870919]u8', 'return p[min(x, n * 536870911 + 7)]', 1], ['x: u32, p: *[536870919]u8', 'return p[x & (n * 536870911 + 7)]', 1],
     ['x: u8#(n * 32), p: *[1]u8', 'let z: u8#128 = x\nreturn z', 4], ['a: *[2]u8#(n * 32), p: *[1]u8', 'let z: *[2]u8#100 = a\nreturn z[0]', 3],
     ['t: [n]u32, p: *[1]u8', 'let a = t\nif a[0] < 1 { let b: [n]u32#1 = a }\nreturn 0', 1],
     ['t: [n - 8]u32, p: *[1]u8', 'let a = t\nif a[0] < 1 && a[1] < 1 { let b: [n - 8]u32#1 = a }\nreturn 0', 10],
