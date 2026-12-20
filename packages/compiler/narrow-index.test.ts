@@ -54,6 +54,8 @@ describe('a comparison holds up to the first write that can have run since', () 
     ['after elifs, the weaker', 'func f(s: []mut u8, b: u32, c: bool) { if c && b < s.len {} elif !c && b <= s.len {} else { return } s[b] = 1 }', false],
     ['after elifs, both strict', 'func f(s: []mut u8, b: u32, c: bool) { if c && b < s.len {} elif !c && b < s.len {} else { return } s[b] = 1 }', true],
     ['or, both strict', 'func f(s: []mut u8, b: u32, c: bool) { return when b >= s.len || (c && b > 3)  s[b] = 1 }', true],
+    ['compared in a branch, used in an inner one', 'func f(s: []mut u8, b: u32, c: bool) { if c { b = b / 2  assert b < s.len  if b > 3 { b = 0 } else { s[b] = 1 } } }', true],
+    ['compared in a branch, written in the inner one', 'func f(s: []mut u8, b: u32, c: bool) { if c { b = b / 2  assert b < s.len  if b > 3 { b = 0 } else { b += 1  s[b] = 1 } } }', false],
     ['return when, c writes after', 'func f(s: []mut u8, b: u32) -> u8 { func g() -> bool { b += 1  return true } return s[b] when b < s.len && g()  return 0 }', false],
     ['return when, v writes first', 'func f(s: []mut u8, b: u32) -> u8 { func g() -> u8 { b += 1  return 1 } return g() + s[b] when b < s.len  return 0 }', false],
     ['return when, v writes after', 'func f(s: []mut u8, b: u32) -> u8 { func g() -> u8 { b += 1  return 1 } return s[b] + g() when b < s.len  return 0 }', true],
