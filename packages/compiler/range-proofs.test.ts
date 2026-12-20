@@ -260,6 +260,11 @@ describe('what the conditions of a chain say (#693)', () => {
     expect(plain('if a <= b && b <= 16 { if c > 1 { b += 1 if a <= b && b <= 9 { let _ = row[a..b] } let _ = row[a..b] } }')).toEqual([true, false])
   })
 
+  test('a condition of many parts is read whole', () => {
+    expect(plain(`assert ${'c <= 9 && '.repeat(2000)}a <= b && b <= 16\nlet _ = row[a..b]`)).toEqual([true])
+    expect(plain(`assert ${'c <= 9 && '.repeat(1000)}a <= b && b <= 16 ${'&& c <= 8 '.repeat(1000)}&& bump()\nlet _ = row[a..b]`)).toEqual([false])
+  })
+
   test('after a chain, what every branch that ends says holds', () => {
     const after = (chain: string) => plain(`${chain}\nlet _ = row[a..b]`)
     expect(after('if a > b { return } elif b > 16 { return } elif c > 1 { call() } elif c > 2 { call() }')).toEqual([true])

@@ -15211,6 +15211,14 @@ class CheckContext {
         return
       }
       const n = node as AST.TestItem | AST.Expr
+      // (a long chain nests in its left side: a loop, as deep as one part)
+      if (n.kind === 'BinaryExpr') {
+        const parts = [n.right]
+        let first = n.left
+        for (; first.kind === 'BinaryExpr'; first = first.left) parts.push(first.right)
+        for (const part of [...parts, first].reverse()) walk(part, write)
+        return
+      }
       // What runs more than once is a loop: [v; N] evaluates v N times
       const loop = n.kind === 'LoopStmt' || n.kind === 'WhileStmt' || n.kind === 'ForStmt' || n.kind === 'RepeatExpr'
       const inside: Write = loop ? path => write(path, n.span.start) : write
