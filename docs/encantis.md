@@ -13478,7 +13478,7 @@ With `a: u32#8`, `twice(a)` infers `twice(u32, a)` and succeeds ([3.3](#33-varia
 
 #### Errors in an instance
 
-A body that checks where it is declared checks in every instance, but for what depends on the numbers an instance is given ([8.7](#87-comptime-value-parameters)): that an index or a range is proven by a length, that a length is legal ([2.12](#212-limits)), and that comptime arithmetic has a value (an integer division by a constant 0). The declaration says what is wrong for every number, also where nothing calls the generic ([8.7](#87-comptime-value-parameters)), and these are checked in each instance. An instance of a body refused where it is declared says nothing more: its errors are the declaration's. Such an error is reported at the line of the generic's body where it occurs, with the types and numbers as they are in that instance, followed by the instance:
+A body that checks where it is declared checks in every instance, but for what depends on the numbers an instance is given ([8.7](#87-comptime-value-parameters)): that an index or a range is proven by a length, that a length is legal ([2.12](#212-limits)), and that comptime arithmetic has a value (an integer division by a constant 0). The declaration says what is wrong for every number, also where nothing calls the generic ([8.7](#87-comptime-value-parameters)), and these are checked in each instance. Such an error is reported at the line of the generic's body where it occurs, with the types and numbers as they are in that instance, followed by the instance:
 
 ```ents
 func third(comptime n: u32, xs: *[n]u32) -> u32 => xs[2]
@@ -13502,7 +13502,22 @@ lengths.ents:1:53: index 2 out of bounds for *[2]u32, in third(n = 2)
   required from lengths.ents:6:41
 ```
 
-A generic whose body has an error where it is declared says nothing more in its instances: the error is said once, there.
+A mistake of the body is said once, where it is declared, and hides none of what an instance's arguments make wrong in another statement. An instance says nothing more of a statement that is refused at the declaration, where its error is the same one or waits for it:
+
+```ents
+func head(comptime T: type, x: *T) -> *[4]u8 {
+  let size = siz                                 // the declaration's
+  return x as *[sizeof(T)]u8                     // an instance's: right for a u32
+}
+
+export func a(x: *u32) -> u8 => head(x)[0]
+export func b(x: *u16) -> u8 => head(x)[0]
+```
+
+```errors
+unknown identifier 'siz'
+cannot assign *[2]u8 to *[4]u8, in head(T = u16)
+```
 
 ### 8.4 Instances
 
@@ -14119,7 +14134,7 @@ Rules:
 1. A value parameter is written `comptime n: u32` in the parameter list of a module-level `func`, as every comptime parameter is ([8.1](#81-compile-time-parameters)). Its type is an integer type, `i8` to `i64` or `u8` to `u512`, written out or named, and may carry a range: `comptime n: u32#65` takes the numbers below 65. The type says which numbers the parameter takes, and in the body `n` is the typed literal of the number with that type ([below](#inside-the-function)).
 2. Its name starts with a lower-case letter, as every value's does (`a value parameter's name starts with a lower-case letter: write 'comptime n: u32'`). A type parameter's starts with an upper-case one.
 3. A function with a value parameter is a generic function: it can only be called, its body is checked where it is declared and what its numbers decide in each instance ([8.3](#83-requirements)), and nothing of it is emitted until it is called.
-4. Comptime parameters may stand anywhere in the list, and a parameter's type may use any of them. By convention they come first, in the order a type writes them: `n` before `T`, as in `[n]T`.
+4. Comptime parameters may stand anywhere in the list, and a parameter's type may use any of them. By convention they come first, in the order a type writes them: `n` before `T`, as in `[n]T`. The type of a value parameter may use the others too, in a function and in a generic type: `comptime n: u32, comptime m: u32#(n + 1)` takes an `m` of at most `n`, so `f(300, 301, x)` is `argument 2: cannot assign int(301) to u32#301`. One whose own number its type would need, itself or through another's, is refused (`the type of comptime parameter 'm' needs its own number`).
 5. A value parameter's name is not the name of another parameter (`parameter 'n' is declared twice`), nor of a `def` of the module (`comptime parameter 'n' has the name of a def declared in this module`; a `def` a `test` declares is not one), and the body does not bind it again (`let n`, `for n in`, an `if let n`), as for any parameter. It may have the name of a global or a function of the module, which it hides in the body, as any parameter does.
 6. A parameter that is not `comptime` cannot size a type: `func f(len: u32, p: *[len]u8)` is `array length must be a compile-time constant: 'len' is a parameter; to give it at compile time, write comptime len: u32`.
 
@@ -14265,7 +14280,7 @@ argument 1 of 'sum' must be a compile-time constant: n is a comptime value param
 
 #### Arithmetic in types, and when two types are the same
 
-A length or a bound may be any compile-time constant (as for an explicit argument, above). It is computed in each instance, as any constant is ([Comptime Literal Promotion](#comptime-literal-promotion)); a length is used as no type, so it is computed exactly, with nothing to wrap in, even where a part of it is typed (`sizeof(T)` is a `u32`, and so is a parameter `comptime n: u32`), and the type then has that number in it. That is one rule for a signature, a body and a generic type: `u32#(n + 1)` is the whole `u32` where `n` is 4294967295, and `[n - 1]u8` is an error where `n` is 0. So is an argument of a generic type, which its parameter's type then has to hold: `Buf(n - 1, u8)` is an error where `n` is 0 (`argument 1 of 'Buf': cannot assign int(-1) to u32`). An argument of a function is a value, computed in its type: `pow(x, n - 1)` with `n` 0 is given 4294967295. Two types are the same when they are the same with their lengths computed, as types always are: in an instance where `n` is 4, `[n * 2]u8`, `[2 * n]u8`, `[n + n]u8` and `[8]u8` are one type. Nothing about lengths is compared before they are numbers. Where a generic's body is checked once ([8.3](#83-requirements)), a value parameter, and the size of a type parameter, may be any number, and a question about one is taken to be answered yes: that an index or a range fits a length (`x[i]` of a `*[n]u32`), that two lengths or two ranges agree (`[a + b]u8` and `[b + a]u8`), that a length is legal, that a constant fits a type, that a divisor is not 0 (`x / (n / 3)`). Each instance answers it with its numbers. What is wrong all the same is wrong for every number, and is the declaration's error, whether or not anything calls the generic:
+A length or a bound may be any compile-time constant (as for an explicit argument, above). It is computed in each instance, as any constant is ([Comptime Literal Promotion](#comptime-literal-promotion)); a length is used as no type, so it is computed exactly, with nothing to wrap in, even where a part of it is typed (`sizeof(T)` is a `u32`, and so is a parameter `comptime n: u32`), and the type then has that number in it. That is one rule for a signature, a body and a generic type: `u32#(n + 1)` is the whole `u32` where `n` is 4294967295, and `[n - 1]u8` is an error where `n` is 0. So is an argument of a generic type, which its parameter's type then has to hold: `Buf(n - 1, u8)` is an error where `n` is 0 (`argument 1 of 'Buf': cannot assign int(-1) to u32`). An argument of a function is a value, computed in its type: `pow(x, n - 1)` with `n` 0 is given 4294967295. Two types are the same when they are the same with their lengths computed, as types always are: in an instance where `n` is 4, `[n * 2]u8`, `[2 * n]u8`, `[n + n]u8` and `[8]u8` are one type. Nothing about lengths is compared before they are numbers. Where a generic's body is checked once ([8.3](#83-requirements)), a value parameter, and the size of a type parameter, may be any number, and a question about one is answered yes where some number may make it so: that an index or a range fits a length (`x[i]` of a `*[n]u32`), that two lengths or two ranges agree (`[a + b]u8` and `[b + a]u8`), that a length is legal, that a constant fits a type, that a divisor is not 0 (`x / (n / 3)`). Each instance answers it with its numbers. What is wrong all the same is wrong for every number, and is the declaration's error, whether or not anything calls the generic:
 
 ```ents
 func clear(comptime n: u32, v: *mut u32#n) { v.* = true }
@@ -14282,7 +14297,28 @@ runtime index on *[n]T requires 'if let' or '??'
 index 0 out of bounds for *[0]u32
 ```
 
-`len` in `last` is any `u32`, and no length is past that, so no `n` proves the index. `fifth` is right for an `n` of 5 or more, and says nothing here. A type has its base type for every number, and only its range may be one's: `x & n` fits a `u8` for an `n` below 256, and `x - n` is a plain `u32`, whatever `n` is. The declaration errs on the side of saying nothing: a plain `u32` is taken for a `u32#(n + 1)`, and `[n]u8` for `[n + 1]u8`, which no number makes them; such an error is each instance's. A number in an error that the source doesn't write is shown as `_`, with what it depends on: `cannot assign u32#_ to T (_ depends on n)`. (Comparing lengths as sums of the parameters times constants, so that the body alone decides them, is planned: [type-system.md §5.5](design/type-system.md#55-generics-checked-once-or-per-instance).)
+`len` in `last` is any `u32`, and no length is past that, so no `n` proves the index. `fifth` is right for an `n` of 5 or more, and says nothing here. A type has its base type for every number, and only its range may be one's: `x & n` fits a `u8` for an `n` below 256, and `x - n` is a plain `u32`, whatever `n` is.
+
+What a number in a type may be is worked out from the least to the most, from the type of each parameter: with `comptime n: u16`, `n + 1` is 1 to 65536, so no `u32` is a `u32#(n + 1)`, while with `comptime n: u32` it may be 4294967296, and then every `u32` is one. A type that no memory holds is an error in every instance that has it, so its numbers are none: in a struct with an `[n]u32` in it, `n` is at most 1073741823. What is worked out past every type's numbers is taken for any number. An error gives a length or a bound of a generic type in the function's own parameters: `u32#(k + 1)` of a `W(comptime k: u16)` is `u32#(n + 1)` for a `W(n)`.
+
+```ents
+func Stack(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+
+func drop(comptime n: u32, s: *mut Stack(n, u8)) { s.len = s.len - 1 }
+func byte(comptime n: u16, p: *[n]u8) -> u8 => p[65535]
+func all(comptime n: u32, x: u32) -> u32#(n + 1) => x
+
+export func f(x: u32) -> u32 => all(4294967295, x)
+```
+
+```errors
+cannot assign u32 to u32#(n + 1)
+index 65535 out of bounds for *[n]u8
+```
+
+`s.len - 1` wraps at 0, so it is any `u32`. `n + 1` would have to be 4294967296, and a struct of so many `u8`s and its `len` is past what memory holds. (With `comptime T: type` in place of `u8` the declaration says nothing: 4294967295 elements of a `[0]u8` take no memory, and that instance is right.)
+
+The declaration errs on the side of saying nothing. Each number is taken by itself: `[n]u8` is taken for an `[n + 1]u8`, which no `n` makes it, as both may be 5. What a cast or a call gives, and a size of a `T` of no number class, may be any number, and so may be what the body computes from `n`. Such an error is each instance's. A number in an error that the source doesn't write is shown as `_`, with what it depends on: `cannot assign u32#_ to T (_ depends on n)`. (Comparing lengths as sums of the parameters times constants, so that the body alone decides them, is planned: [type-system.md §5.5](design/type-system.md#55-generics-checked-once-or-per-instance).)
 
 ```ents
 func join(comptime a: u32, comptime b: u32, x: *[a]u8, y: *[b]u8, out: *mut [a + b]u8) {
