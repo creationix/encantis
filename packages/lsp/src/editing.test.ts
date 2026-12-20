@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type CompletionItem, CompletionItemKind, type Connection, type DocumentSymbol, type SignatureHelp, type WorkspaceEdit } from 'vscode-languageserver/lib/common/api'
+import { type CodeAction, type CompletionItem, CompletionItemKind, type Connection, type DocumentSymbol, type SignatureHelp, type WorkspaceEdit } from 'vscode-languageserver/lib/common/api'
 import { posix, win32 } from 'node:path'
 import type { Module } from '@encantis/compiler/ast'
 import { typecheck } from '@encantis/compiler/checker'
@@ -2101,5 +2101,46 @@ export func f(cells: *mut Vec(Pt), b: *Board) -> u32 {
     expect(at(await s.at<Promise<Place>>('onDefinition', main, text, text.indexOf('l.x') + 2))).toBe('main.ents:1:14')
     expect(at(await s.at<Promise<Place>>('onDefinition', main, text, text.indexOf('p.q') + 2))).toBe(`/lib.ents:0:${libText.indexOf('q:')}`)
     expect(at(await s.at<Promise<Place>>('onDefinition', main, text, text.indexOf('./lib') + 3))).toBe('/lib.ents:0:0')
+  })
+})
+
+describe('quick fixes', () => {
+  const file = 'file:///project/wide.ents'
+  const text = 'export func area(w: i32, h: i32) -> i64 => w * h\nexport func sum(a: i64, b: i64) -> i64 => a + b\n'
+  const actions = (s: ReturnType<typeof server>, offset: number, of = text) => {
+    const at = s.at<{ range: unknown }>('onCodeAction', file, of, offset, {
+      range: { start: { line: 0, character: offset }, end: { line: 0, character: offset } },
+      context: { diagnostics: s.sent.get(file) ?? [] },
+    })
+    return at as unknown as CodeAction[]
+  }
+
+  test('a warning that says what to write offers it', async () => {
+    const s = server()
+    await s.open(file, text)
+    expect(s.ask<{ capabilities: { codeActionProvider: unknown } }>('onInitialize', { capabilities: {} }).capabilities.codeActionProvider).toEqual({ codeActionKinds: ['quickfix'] })
+    const found = actions(s, text.indexOf('* h'))
+    expect(found.map((a) => [a.title, a.kind, a.isPreferred, a.diagnostics?.length])).toEqual([
+      ['Widen to i64 first', 'quickfix', true, 1],
+      ['Keep the wrap, as i32', 'quickfix', undefined, 1],
+    ])
+    expect(found.map((a) => applied(text, a.edit as WorkspaceEdit, file).split('\n')[0])).toEqual([
+      'export func area(w: i32, h: i32) -> i64 => (w as i64) * h',
+      'export func area(w: i32, h: i32) -> i64 => (w * h) as i32',
+    ])
+    // Nothing is offered elsewhere, nor once it is done
+    expect(actions(s, text.indexOf('area'))).toEqual([])
+    const fixed = applied(text, found[0].edit as WorkspaceEdit, file)
+    await s.change(file, fixed)
+    expect(actions(s, fixed.indexOf('* h'), fixed)).toEqual([])
+  })
+
+  test('a client that is told versions gets the edit at one', async () => {
+    const s = server()
+    s.ask('onInitialize', { capabilities: { workspace: { workspaceEdit: { documentChanges: true } } } })
+    await s.open(file, text)
+    const [first] = actions(s, text.indexOf('* h'))
+    expect(first.edit?.changes).toBeUndefined()
+    expect(first.edit?.documentChanges).toHaveLength(1)
   })
 })

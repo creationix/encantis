@@ -7,7 +7,7 @@ type Sample = (count: i64, mean: f64)
 // Operands of arithmetic and comparisons.
 func scale(r: f64, n: i32) -> f64 => r * n to f64
 func ratio(n: i32, d: u32) -> f64 => n to f64 / d to f64
-func total(a: u8, b: i16, c: i32, d: i64) -> i64 => a + b + c + d
+func total(a: u8, b: i16, c: i32, d: i64) -> i64 => ((a + b) as i16 + c) as i32 + d
 func above(covered: i32, goal: f64) -> bool => covered to f64 >= goal
 func below(goal: f64, covered: i32) -> bool => goal < covered to f64
 func halves(n: i32) -> f64 => n to f64 * 0.5
@@ -24,7 +24,8 @@ test "an integer operand is cast to the float beside it" {
 
 test "each operator widens its narrower operand, keeping its sign" {
   assert total(200, -300, -70000, 5000000000) == 4999929900
-  // a + b is an i16 sum: it wraps before it meets c.
+  // a + b is an i16 sum: it wraps before it meets c. The casts say that each
+  // sum is meant in the type its operands have.
   assert total(255, 32767, 0, 0) == -32514
 }
 
@@ -145,7 +146,7 @@ test "a constant expression takes the type it meets" {
 func shifted(x: i64, n: u8) -> i64 => x << n
 func arithmetic(x: i32, n: u32) -> i32 => x >> n
 func counted(x: u32, n: u64) -> u64 => (x as u64) << n
-func narrow(x: u32, n: u64) -> u64 => x << n
+func narrow(x: u32, n: u64) -> u64 => (x << n) as u32
 
 test "a shift takes a count of any integer type" {
   assert shifted(-1, 40) == -1099511627776
