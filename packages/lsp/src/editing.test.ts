@@ -1497,6 +1497,29 @@ func plain(n: u32) -> bool => n.less(3)
     expect((await at('less(comptime', texts)).incoming).toEqual(['use.ents:6 field at 6:41', 'use.ents:7 result at 7:47', 'use.ents:8 plain at 8:33'])
   })
 
+  // VS Code writes %28 for a parenthesis and %3A for a drive's colon, where
+  // the server writes them as they are: the file is the same one
+  for (const open of [['main.ents'], ['main.ents', 'lib.ents', 'more/third.ents']]) {
+    test(`a client that writes its addresses its own way, with ${open.join(', ')} open`, async () => {
+      const root = `${uriOf(pathOf('file:///w(x)') as string)}/`
+      const asClient = (uri: string) => uri.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/(?<=\/[a-z]):/, '%3A')
+      expect(asClient(root)).not.toBe(root)
+      const at = new Map(Object.entries(files).map(([name, text]) => [pathOf(`${root}${name}`) as string, text]))
+      const s = server({ readFile: async (path) => at.get(path) ?? null, findFiles: async () => Object.keys(files).map((name) => asClient(`${root}${name}`)) })
+      for (const name of open) await s.open(asClient(`${root}${name}`), files[name as keyof typeof files])
+      const text = files['main.ents']
+      const prepare = async (find: string) => {
+        const [item] = (await s.at<Promise<Item[]>>('prepare', asClient(`${root}main.ents`), text, text.indexOf(find))) ?? []
+        return { ...item, uri: asClient(item.uri) }
+      }
+      const calls = async (way: 'incoming' | 'outgoing', item: Item) =>
+        (await s.ask<Promise<{ from?: Item; to?: Item }[]>>(way, { item })).map((c) => (c.from ?? c.to) as Item).map((i) => `${asClient(i.uri).slice(asClient(root).length)} ${i.name}`)
+      expect(await calls('incoming', await prepare('less, 2'))).toEqual(['main.ents outer', 'main.ents go', 'more/third.ents has'])
+      expect(await calls('outgoing', await prepare('less, 2'))).toEqual(['lib.ents small'])
+      expect(await calls('outgoing', await prepare('outer(n'))).toEqual(['main.ents log', 'main.ents inner', 'lib.ents twice', 'lib.ents pick', 'lib.ents less'])
+    })
+  }
+
   test('a file changed since is read again', async () => {
     const texts = { ...files }
     const { s, item } = await at('less, 2', texts)
