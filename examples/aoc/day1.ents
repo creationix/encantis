@@ -8,6 +8,8 @@
 
 import "../../lib/io" (
   "read_all" func read_all(buf: []mut u8) -> []u8
+  "print" func print(s: []u8)
+  "println" func println(s: []u8)
   "print_u64" func print_u64(n: u64)
 )
 import "../../lib/text" (
@@ -51,6 +53,11 @@ func total(text: []u8) -> u64 {
 export "_start" func main() {
   let text = read_all(input)
   assert text.len < input.len   // a full buffer may not be all of the input
+  if text.len == 0 {
+    println("No input: give the puzzle's, as in < input.txt")
+    return
+  }
+  print("The sum is ")
   print_u64(total(text))
 }
 

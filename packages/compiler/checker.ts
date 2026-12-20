@@ -20192,7 +20192,8 @@ function inlineCallsOf(body: InlineBody, bodiesOf: (ctx: CheckContext) => Map<st
       for (const n of node) findNested(n)
       return
     }
-    if (!node || typeof node !== 'object') return
+    // (a type an instance is given is no code, and leads to other functions)
+    if (!node || typeof node !== 'object' || (node as { kind?: unknown }).kind === 'BoundType') return
     if ((node as { kind?: unknown }).kind === 'FuncDecl' && (node as AST.FuncDecl).ident) hidden.add((node as AST.FuncDecl).ident as string)
     for (const [key, value] of Object.entries(node)) if (key !== 'span' && typeof value === 'object') findNested(value)
   }
@@ -20213,7 +20214,7 @@ function inlineCallsOf(body: InlineBody, bodiesOf: (ctx: CheckContext) => Map<st
     if (!node || typeof node !== 'object' || seen.has(node)) return
     seen.add(node)
     const kind = (node as { kind?: unknown }).kind
-    if (kind === 'FuncDecl' || kind === 'TypeFuncDecl') return
+    if (kind === 'FuncDecl' || kind === 'TypeFuncDecl' || kind === 'BoundType') return
     if (kind === 'CallExpr') {
       const call = node as AST.CallExpr
       let made: AST.CallExpr | AST.TupleExpr = call

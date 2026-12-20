@@ -31,6 +31,7 @@ import "../../lib/map" (
 
 import "../../lib/sort" (
   "sort" func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool)
+  "lower_bound" func lower_bound(comptime T: type, xs: []T, x: T, comptime before: (T, T) -> bool) -> u32
 )
 
 type Cell = (x: i32, y: i32)
@@ -80,27 +81,39 @@ export func busiest(n: u32) -> u32 {
   return most
 }
 
-// The first cell of the walk of n steps from step 7, in reading order, as
-// y * columns + x; columns * rows, past the board, for an empty walk. The walk
-// and the copy that sort makes of it share lib/stack's 256 KiB, which holds a
-// walk of 16382 steps (a count that follows from lib/stack's size and
-// lib/vec's doubling). A longer walk would trap for want of space with the
-// space taken, since a trap runs no defer, and every later call would trap
-// too: so it traps before it takes any.
+// The cells of the walk of n steps from step 7, in reading order, on the
+// caller's scope of lib/stack. The walk and the copy that sort makes of it
+// share lib/stack's 256 KiB, which holds a walk of 16382 steps (a count that
+// follows from lib/stack's size and lib/vec's doubling). A longer walk would
+// trap for want of space with the space taken, since a trap runs no defer, and
+// every later call would trap too: so it traps before it takes any.
 def longest_reading_walk = 16382
 
-export func first_in_reading_order(n: u32) -> u32 {
-  return columns * rows when n == 0
+func reading_walk(n: u32) -> []Cell {
   assert n <= longest_reading_walk
-  let scope = mark()
-  defer reset(scope)
   let path = vec(Cell, 4)
   for i in n {
     path.push(step(i + 7))
   }
   path.items_mut().sort(reading_order)
-  let first = path.items().ptr[0]          // the walk has a cell: n is not 0
+  return path.items()
+}
+
+// The first cell of that walk, as y * columns + x; columns * rows, past the
+// board, for an empty walk
+export func first_in_reading_order(n: u32) -> u32 {
+  let scope = mark()
+  defer reset(scope)
+  let first = reading_walk(n)[0] ?? Cell(0, rows)
   return (first.y * columns + first.x) as u32
+}
+
+// How many of that walk's steps are at a cell before (x, y) in reading order:
+// where the cell would go in the sorted walk, found by halving it
+export func steps_before(n: u32, x: i32, y: i32) -> u32 {
+  let scope = mark()
+  defer reset(scope)
+  return reading_walk(n).lower_bound(Cell(x, y), reading_order)
 }
 
 // With lib/stack's checks on, what a function frees is filled with junk, and
@@ -120,4 +133,17 @@ test "the containers, for this module's cell" {
   assert first_in_reading_order(1) == 7
   assert first_in_reading_order(15) == 0
   assert first_in_reading_order(0) == columns * rows
+  assert steps_before(15, 0, 1) == 5         // each cell once: the first row
+  assert steps_before(30, 0, 1) == 10
+  assert steps_before(1, 0, 0) == 0
+  assert steps_before(1, 4, 2) == 1
+}
+
+test "the sorted walk is in reading order" {
+  import "../../lib/sort" "is_sorted" func is_sorted(comptime T: type, xs: []T, comptime before: (T, T) -> bool) -> bool
+  let scope = mark()
+  defer reset(scope)
+  let path = reading_walk(40)
+  assert path.len == 40
+  assert path.is_sorted(reading_order)
 }

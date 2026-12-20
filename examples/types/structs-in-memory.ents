@@ -10,6 +10,10 @@ type Choice = (d: i32, lane: Lane)
 type Mixed = (a: u8, b: i16, c: u64, d: f32)
 type Row = (tag: u8, v: [3]i32)
 
+// What the host or C reads in place is laid out as C lays it out, each field
+// at a multiple of its size: WASI's record of a directory's entry
+type Dirent = extern (next: u64, inode: u64, name_len: u32, kind: u8)
+
 global calls: u32 = 0
 
 // An index with an effect: every use below must evaluate it exactly once.
@@ -265,6 +269,17 @@ test "a tuple with a wide integer" {
   assert small == 4
   assert list[1].0 == 5
   assert list[1].1 == 4
+}
+
+test "an extern struct is laid out as C lays it out" {
+  assert sizeof(Dirent) == 24          // 21 bytes of fields, and 3 of padding
+  let entries = space as [*]mut Dirent
+  entries[1] = Dirent(2, 1001, 5, 4)
+  assert space.u64[3] == 2             // at 24, so every field is aligned
+  assert space.u64[4] == 1001
+  assert space.u32[10] == 5
+  assert space[44] == 4
+  assert entries[1].name_len == 5
 }
 
 // === Bools ===

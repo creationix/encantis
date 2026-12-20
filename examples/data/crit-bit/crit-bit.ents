@@ -98,16 +98,18 @@ func alloc(comptime T: type) -> ?*mut T {
   return at as *mut T
 }
 
-func is_leaf(node: u32) -> bool => node & 1 == 1
-func branch(node: u32) -> *mut Branch => node as *mut Branch
+// Each of these is three instructions at most, so it is inline: a call of it
+// is its body, put in at the call.
+inline func is_leaf(node: u32) -> bool => node & 1 == 1
+inline func branch(node: u32) -> *mut Branch => node as *mut Branch
 func key_of(leaf: u32) -> []u8 => ((leaf ^ 1) as *Leaf).key
-func leaf_ref(leaf: *Leaf) -> u32 => (leaf as u32) | 1
+inline func leaf_ref(leaf: *Leaf) -> u32 => (leaf as u32) | 1
 
 // Symbol i of a key: 0x100 | key[i], or 0 past the end.
 func symbol(key: []u8, i: u32) -> u32 => if let b = key[i] { 0x100 | b:u32 } else { 0 }
 
 // otherbits | c is at most 0x1FF, so the direction is 0 or 1.
-func direction(otherbits: u32, c: u32) -> u32#2 => ((1 + (otherbits | c)) >> 9) as u32#2
+inline func direction(otherbits: u32, c: u32) -> u32#2 => ((1 + (otherbits | c)) >> 9) as u32#2
 
 // The first index at which the symbols of two keys differ: at most the longer
 // length, where only one of them, or for equal keys neither, has a byte.
