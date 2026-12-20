@@ -1628,6 +1628,28 @@ func k(b: *Box(u32)) -> u32 => b.v.add(2)
     expect(s.notified).toEqual([{ type: 3, message: "'add' keeps its name in three.ents, where it could not be renamed to 'sum'" }])
   })
 
+  // As in the call hierarchy: the client's addresses are not written as the
+  // server's are
+  for (const open of [['lib.ents'], ['one.ents', 'lib.ents', 'three.ents']]) {
+    test(`with a client that writes its addresses its own way, with ${open.join(', ')} open`, async () => {
+      const root = `${uriOf(pathOf('file:///w(x)') as string)}/`
+      const asClient = (uri: string) => uri.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/(?<=\/[a-z]):/, '%3A')
+      const at = new Map(Object.entries(texts).map(([name, text]) => [pathOf(`${root}${name}`) as string, text]))
+      const s = server({ readFile: async (path) => at.get(path) ?? null, findFiles: async () => Object.keys(texts).map((name) => asClient(`${root}${name}`)) })
+      for (const name of open) await s.open(asClient(`${root}${name}`), texts[name])
+      const places = async (name: string, find: string) => {
+        const found = await s.at<Promise<{ uri: string }[]>>('onReferences', asClient(`${root}${name}`), texts[name], texts[name].indexOf(find), { context: { includeDeclaration: true } })
+        const by: Record<string, number> = {}
+        for (const { uri } of found) by[asClient(uri).slice(asClient(root).length)] = (by[asClient(uri).slice(asClient(root).length)] ?? 0) + 1
+        return by
+      }
+      const all = Object.fromEntries(Object.entries(ADD).map(([name, list]) => [name, list.length]))
+      for (const name of open) expect(await places(name, 'add(')).toEqual(all)
+      const edit = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', asClient(`${root}lib.ents`), texts['lib.ents'], texts['lib.ents'].indexOf('add('), { newName: 'total' })
+      expect(Object.keys(edit.changes ?? {}).map((uri) => asClient(uri).slice(asClient(root).length)).sort()).toEqual(['five.ents', 'lib.ents', 'one.ents', 'six.ents', 'three.ents'])
+    })
+  }
+
   test('renamed in a file that imports it, its name is that file\'s own', async () => {
     const { renamed } = await open('one.ents')
     expect(Object.keys(await renamed('one.ents', 'add(b', 'total'))).toEqual(['one.ents'])
