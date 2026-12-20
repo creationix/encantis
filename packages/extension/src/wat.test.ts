@@ -5,7 +5,7 @@ import { describe, expect, test } from 'bun:test'
 import { mappedFunctions } from '@encantis/cli/src/sourcemap'
 import { optimizeByPlan, optimizeWasm, watToWasm } from '@encantis/cli/src/wasm'
 import { readFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { compileToWat, type OptLevel, type Optimizer, renderWat, type ReadFile, type WatDisplayMode } from './wat'
 import { linesOf, linksOf, sourceOf } from './watLinks'
 
@@ -125,18 +125,20 @@ test "f" {
 }
 `
   const LIB = 'export func half(x: i32) -> i32 {\n  return x / 2\n}\n'
-  const files: Record<string, string> = { '/w/main.ents': MAIN, '/w/lib.ents': LIB }
+  // (with the platform's own paths, as the loader makes them)
+  const [main, lib, other] = ['main', 'lib', 'other'].map(name => resolve(`/w/${name}.ents`))
+  const files: Record<string, string> = { [main]: MAIN, [lib]: LIB }
   const lineOf = (text: string, find: string) => text.slice(0, text.indexOf(find)).split('\n').length - 1
 
   async function linked(mode: WatDisplayMode, level: OptLevel, withTests = false) {
-    const program = await compileToWat('/w/main.ents', async path => files[path] ?? null, withTests)
+    const program = await compileToWat(main, async path => files[path] ?? null, withTests)
     if ('error' in program) throw new Error(program.error)
     const rendered = await renderWat(program.wat, mode, level, optimizer)
     const links = await linksOf(program, rendered, mode, optimizer)
     const { text } = rendered
     const from = (offset: number) => {
       const place = sourceOf(links, text, offset)
-      return place && `${place.path.slice(3)}:${place.line + 1}`
+      return place && `${basename(place.path)}:${place.line + 1}`
     }
     const shown = (path: string, line: number) => linesOf(links, text, p => p === path, line, line).flatMap(([a, b]) => text.split('\n').slice(a, b + 1)).join('\n')
     return { text, links, from, shown }
@@ -155,12 +157,12 @@ test "f" {
       // From the code to its source, and from the source to its code
       expect(from(text.indexOf('i32.div_s'))).toBe('main.ents:6')
       expect(from(text.indexOf('global.set'))).toBe('main.ents:8')
-      expect(shown('/w/main.ents', lineOf(MAIN, 'a / '))).toContain('i32.div_s')
-      expect(shown('/w/main.ents', lineOf(MAIN, 'count += 1'))).toContain('global.set')
-      expect(shown('/w/main.ents', lineOf(MAIN, 'count += 1'))).not.toContain('i32.div_s')
+      expect(shown(main, lineOf(MAIN, 'a / '))).toContain('i32.div_s')
+      expect(shown(main, lineOf(MAIN, 'count += 1'))).toContain('global.set')
+      expect(shown(main, lineOf(MAIN, 'count += 1'))).not.toContain('i32.div_s')
       // Nothing comes from the line of the global, or of another file's name
-      expect(shown('/w/main.ents', lineOf(MAIN, 'global count'))).toBe('')
-      expect(shown('/w/other.ents', 5)).toBe('')
+      expect(shown(main, lineOf(MAIN, 'global count'))).toBe('')
+      expect(shown(other, 5)).toBe('')
     })
   }
 
@@ -172,7 +174,7 @@ test "f" {
       expect(from((call?.index ?? 0) + 8)).toBe('lib.ents:1')
       expect(from(text.indexOf('(func $lib$half') + 7)).toBe('lib.ents:1')
       // The line a function is declared on, which no instruction is of
-      expect(shown('/w/lib.ents', 0)).toContain('(func $lib$half')
+      expect(shown(lib, 0)).toContain('(func $lib$half')
       expect(from(text.indexOf('(memory'))).toBeNull()
     }
   })
@@ -180,7 +182,7 @@ test "f" {
   test('with the tests in it', async () => {
     const { text, links, from, shown } = await linked('folded', 'none', true)
     expect(links.every(f => f.instructions.length > 0)).toBe(true)
-    expect(shown('/w/main.ents', lineOf(MAIN, 'assert f'))).toContain('(call $f')
+    expect(shown(main, lineOf(MAIN, 'assert f'))).toContain('(call $f')
     expect(from(text.indexOf('(call $f') + 1)).toBe('main.ents:3')
   })
 })

@@ -1508,12 +1508,12 @@ func plain(n: u32) -> bool => n.less(3)
 
 describe('a name files share', () => {
   const texts: Record<string, string> = {
-    '/w/lib.ents': `export func add(a: u32, b: u32) -> u32 => a + b
+    'lib.ents': `export func add(a: u32, b: u32) -> u32 => a + b
 export func Box(comptime T: type) -> type => (v: T)
 export global limit: u32 = 9
 func twice(a: u32) -> u32 => add(a, a)
 `,
-    '/w/one.ents': `import "./lib" (
+    'one.ents': `import "./lib" (
   "add" func add(a: u32, b: u32) -> u32
   "Box" func Box(comptime T: type) -> type
   "limit" global limit: u32
@@ -1521,41 +1521,41 @@ func twice(a: u32) -> u32 => add(a, a)
 func f(b: *Box(u32)) -> u32 => add(b.v, limit).add(1)
 `,
     // Another name for it, and the new name taken
-    '/w/sub/two.ents': 'import "../lib" ("add" func plus2(a: u32, b: u32) -> u32)\nfunc g() -> u32 => plus2(1, 2)\n',
-    '/w/three.ents': 'import "./lib" ("add" func add(a: u32, b: u32) -> u32)\nfunc sum(n: u32) -> u32 => add(n, n)\n',
+    'sub/two.ents': 'import "../lib" ("add" func plus2(a: u32, b: u32) -> u32)\nfunc g() -> u32 => plus2(1, 2)\n',
+    'three.ents': 'import "./lib" ("add" func add(a: u32, b: u32) -> u32)\nfunc sum(n: u32) -> u32 => add(n, n)\n',
     // Its own add, of another file
-    '/w/four.ents': 'import "./other" ("add" func add(a: u32) -> u32)\nfunc h() -> u32 => add(1)\n',
-    '/w/other.ents': 'export func add(a: u32) -> u32 => a\n',
+    'four.ents': 'import "./other" ("add" func add(a: u32) -> u32)\nfunc h() -> u32 => add(1)\n',
+    'other.ents': 'export func add(a: u32) -> u32 => a\n',
     // Imported again in a test
     // A method of a value whose type is another file's: known in its program
-    '/w/six.ents': `import "./lib" (
+    'six.ents': `import "./lib" (
   "add" func add(a: u32, b: u32) -> u32
   "Box" func Box(comptime T: type) -> type
 )
 func k(b: *Box(u32)) -> u32 => b.v.add(2)
 `,
-    '/w/five.ents': 'import "./lib" ("add" func add(a: u32, b: u32) -> u32)\ntest "t" {\n  import "./lib" ("add" func add(a: u32, b: u32) -> u32)\n  assert add(1, 2) == 3\n}\n',
+    'five.ents': 'import "./lib" ("add" func add(a: u32, b: u32) -> u32)\ntest "t" {\n  import "./lib" ("add" func add(a: u32, b: u32) -> u32)\n  assert add(1, 2) == 3\n}\n',
   }
   const open = async (...names: string[]) => {
-    const s = server({ readFile: async (path) => texts[path] ?? null, findFiles: async () => Object.keys(texts).map((path) => `file://${path}`) })
-    for (const name of names) await s.open(`file:///w/${name}`, texts[`/w/${name}`])
+    const s = serverOf(texts)
+    for (const name of names) await s.open(`${ws}${name}`, texts[name])
     const ask = (name: string, find: string, request: string, more: object) => {
-      const text = texts[`/w/${name}`]
-      return s.at<Promise<unknown>>(request, `file:///w/${name}`, text, text.indexOf(find), more)
+      const text = texts[name]
+      return s.at<Promise<unknown>>(request, `${ws}${name}`, text, text.indexOf(find), more)
     }
     const references = async (name: string, find: string, includeDeclaration = true) => {
       const found = (await ask(name, find, 'onReferences', { context: { includeDeclaration } })) as { uri: string; range: { start: { line: number; character: number }; end: { character: number } } }[]
       const by: Record<string, string[]> = {}
       for (const { uri, range: { start, end } } of found) {
-        const file = uri.slice('file:///w/'.length)
+        const file = uri.slice(ws.length)
         by[file] = [...(by[file] ?? []), `${start.line + 1}:${start.character + 1}`]
-        expect(texts[`/w/${file}`].split('\n')[start.line].slice(start.character, end.character)).toMatch(/^(add|Box|limit|plus2)$/)
+        expect(texts[file].split('\n')[start.line].slice(start.character, end.character)).toMatch(/^(add|Box|limit|plus2)$/)
       }
       return by
     }
     const renamed = async (name: string, find: string, newName: string) => {
       const edit = (await ask(name, find, 'onRenameRequest', { newName })) as WorkspaceEdit
-      return Object.fromEntries(Object.keys(edit.changes ?? {}).map((uri) => [uri.slice('file:///w/'.length), applied(texts[uri.slice('file://'.length)], edit, uri)]))
+      return Object.fromEntries(Object.keys(edit.changes ?? {}).map((uri) => [uri.slice(ws.length), applied(texts[uri.slice(ws.length)], edit, uri)]))
     }
     return { s, references, renamed }
   }
