@@ -58,7 +58,7 @@ The compiler's command-line tool is `encantis`:
 | `encantis wasm <file> [-o out.wasm]` | Writes the binary module, without `-o` next to the source (`a.wasm` for `a.ents`); `-O` also optimizes it with binaryen, `--release` optimizes harder for size |
 | `encantis lib <file> [-o dir] [--checks auto\|guard\|bounds\|none] [--debug]` | Writes the program as a C library for a native program to link (an Android or iOS app, a desktop program): wabt's `wasm2c`, installed separately, translates the release build of the binary module (as `encantis wasm --release` writes it), and the directory gets its C, its header, wasm2c's runtime, an FFI layer (`<name>-ffi.h` and `<name>-ffi.c`: each export as a plain C function that catches its own trap, for dart:ffi, JNI, Swift or C, written for a program that takes no imports) and a README that shows how to call it and build it for each platform |
 | `encantis run <file> [args...]` | Compiles a WASI program, or takes a `.wasm` file as it is, and runs its `_start` export with standard input and output, the arguments after the file as the program's arguments and the environment as its own |
-| `encantis test <file or directory>` | Runs the `test` blocks of each file ([Tests](#12-tests)) |
+| `encantis test <file or directory>` | Runs the `test` blocks of each file ([Tests](#12-tests)); `--only "<name>"` runs one of them, or a group |
 | `encantis fmt <file...>` | Formats source files in place; `fmt --check` only reports the files that need it, and `fmt <file> -o <out>` writes one file formatted to `out` (`-o -` to stdout), leaving it as it is |
 | `encantis ast <file>` | Prints the syntax tree as JSON |
 
@@ -16554,6 +16554,25 @@ A test passes when its statements run to their end (or to a `return`). It fails 
 ```
 
 The exit status is 1 when a test fails and 0 otherwise. A file that does not check prints its errors and counts as one failure. A module that does not start (its start function traps, or its data does not fit its memory) fails each of its tests with `the module did not start: ...`. `--json` adds a last line with the counts and, for each test, its file, its name, whether it passed and the error it failed with. A file with no tests is still checked: if it has errors they are printed and it counts as one failure, as any file that does not check; if not, it is skipped. When no file has any tests the command says `No tests found`.
+
+**One test alone.** `--only "<name>"` runs one test, by its name as the report prints it, or the tests of a group, by the group's: `encantis test area.ents --only "rectangles > one row"`, `encantis test area.ents --only "rectangles"`. The rest of the module is as ever, and the tests that run share its one instance. So a test that passes after the others and fails alone depends on what one of them left:
+
+```text
+$ encantis test area.ents --only "the tests share one instance of the module"
+  FAIL: the tests share one instance of the module
+         area.ents:25: assert calls == 3
+
+0 passed, 1 failed
+```
+
+Given more than once, it runs the tests of each name. Of a directory's files, those that have none of the tests are left out. A name that no test has is an error, with the names that are near it, and the exit status is 1:
+
+```text
+$ encantis test area.ents --only "one rows"
+Error: no test is named 'one rows'. Near it:
+  rectangles > one row
+  rectangles > no rows
+```
 
 ### 12.6 The Test Host
 

@@ -18146,7 +18146,14 @@ function valueConversion(from: ResolvedType, to: ResolvedType): boolean {
 // then said in words, and an example stands for it with x.
 // `forClass`: the types are those of a type parameter's class, and a fix
 // is one that holds for each of them.
-function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, written: string, writtenTarget = typeToString(to), forClass = false): string | null {
+function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, written: string, writtenTarget = typeToString(to)): string | null {
+  const refused = castRefused(from, to, op, written, writtenTarget, false)
+  return refused && (refused.why ? `${refused.said}: ${refused.why}` : refused.said)
+}
+// The same as what is refused, and why or what to write instead (or ''): a
+// type and the operand have colons of their own, so it is not cut out of the text
+function castRefused(from: ResolvedType, to: ResolvedType, op: AST.Conversion, written: string, writtenTarget: string, forClass: boolean): { said: string; why: string } | null {
+  const refused = (said: string, why = '') => ({ said, why })
   const x = written || 'x'
   const f = unwrap(from)
   const t = unwrap(to)
@@ -18155,35 +18162,33 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
   const target = typeToString(to)
   const cannot = `cannot cast ${source} to ${target}`
   if (op === 'to' && !isNumeric(t) && t.kind !== 'pointer' && !(t.kind === 'param' && classNumbers(t.class))) {
-    return `the target of 'to' must be a number or pointer type, got ${target}`
+    return refused(`the target of 'to' must be a number or pointer type, got ${target}`)
   }
   // One keyword must work for the entire class (8.3).
   if (f.kind === 'param' || t.kind === 'param') {
     if (typeEquals(f, t) && (op === 'as' || op === 'to')) return null
     const numbered = (x: ResolvedType) => (x.kind === 'param' ? classNumbers(x.class) !== null : x.kind === 'primitive' && !isBool(x))
     // A number of the class is no bool: what test is meant is the program's
-    if (f.kind === 'param' && numbered(f) && isBool(t)) return `${cannot}: compare it instead (${asOperand(x)} != ${f.class === 'float' ? '0.0' : '0'})`
+    if (f.kind === 'param' && numbered(f) && isBool(t)) return refused(cannot, `compare it instead (${asOperand(x)} != ${f.class === 'float' ? '0.0' : '0'})`)
     // A function type's value is an i32, as an address is
     const address = (x: ResolvedType) => x.kind === 'pointer' || x.kind === 'func'
     if ((numbered(f) || isBool(f) || address(f)) && (numbered(t) || address(t))) {
       const each = (x: ResolvedType): ResolvedType[] => (x.kind === 'param' ? (classNumbers(x.class) ?? []) : [x])
       for (const a of each(f)) {
         for (const b of each(t)) {
-          const problem = castProblem(a, b, op, written, writtenTarget, true)
-          if (!problem) continue
-          const why = problem.includes(':') ? problem.slice(problem.indexOf(':')) : ''
-          return `${cannot} where ${f.kind === 'param' ? f.name : (t as ParamRT).name} is ${typeToString(f.kind === 'param' ? a : b)}${why}`
+          const problem = castRefused(a, b, op, written, writtenTarget, true)
+          if (problem) return refused(`${cannot} where ${f.kind === 'param' ? f.name : (t as ParamRT).name} is ${typeToString(f.kind === 'param' ? a : b)}`, problem.why)
         }
       }
       return null
     }
     const param = (f.kind === 'param' ? f : t) as ParamRT
-    return `${cannot}: a type parameter casts to and from a number where it is int or float${classNumbers(param.class) === null ? `: ${arithmeticHint(param.name)}` : ''}`
+    return refused(cannot, `a type parameter casts to and from a number where it is int or float${classNumbers(param.class) === null ? `: ${arithmeticHint(param.name)}` : ''}`)
   }
   const what = `${written ? `${written} ${op} ${target}` : `'${op} ${target}'`} on ${article(source)} ${source}`
   if (op === 'asbits') {
     if (((isFloat(f) && isInteger(t)) || (isInteger(f) && isFloat(t))) && byteSize(f) === byteSize(t)) return null
-    return `${cannot} with asbits: asbits needs a float and an integer of the same width`
+    return refused(`${cannot} with asbits`, 'asbits needs a float and an integer of the same width')
   }
   if (op === 'within') {
     if (isFloat(f) && isInteger(t)) {
@@ -18195,7 +18200,7 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
         const wide = size === 8 ? 'u64' : 'u32'
         const bound = /^u\d+#([(a-z].*)$/s.exec(writtenTarget)?.[1]
         const saturated = `min(${x} within ${wide}, ${bound ? `${bound} - 1` : max - 1n})${size < 4 ? ` as ${writtenTarget}` : ''}`
-        return `${what} has no wasm instruction: saturate to ${wide}, then to ${target}'s range, ${saturated}`
+        return refused(`${what} has no wasm instruction`, `saturate to ${wide}, then to ${target}'s range, ${saturated}`)
       }
       if (size === 4 || size === 8) return null
       if (size && size < 4) {
@@ -18205,10 +18210,10 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
         const saturated = isSigned(t)
           ? `max(min(${x} within i32, ${2 ** (bits - 1) - 1}), ${-(2 ** (bits - 1))})`
           : `min(${x} within u32, ${2 ** bits - 1})`
-        return `${what} has no wasm instruction: saturate to 32 bits, then to ${target}'s range, ${saturated} as ${target}`
+        return refused(`${what} has no wasm instruction`, `saturate to 32 bits, then to ${target}'s range, ${saturated} as ${target}`)
       }
     }
-    return `${what} is invalid: within takes a float to i32, u32, i64 or u64`
+    return refused(`${what} is invalid`, `within takes a float to i32, u32, i64 or u64`)
   }
   // A pointer to a fixed array supplies the length of a slice just as
   // it does implicitly. Other aggregates must already have the same shape.
@@ -18217,38 +18222,38 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
   // is one of its values.
   if (f.kind === 'enum' || t.kind === 'enum') {
     if (f.kind === 'enum' && t.kind === 'enum' && typeEquals(f, t)) return null
-    return f.kind === 'enum' ? `${cannot}: an enum is no number; take it apart with if let` : `${cannot}: an enum value is made by naming its variant`
+    return refused(cannot, f.kind === 'enum' ? 'an enum is no number; take it apart with if let' : 'an enum value is made by naming its variant')
   }
   // No number is an optional: none is written none (reference 2.5)
   if (isOptional(t) && f.kind !== 'pointer' && f.kind !== 'slice') {
     // (to makes an address of every integer: of a class's, of each)
     const cast = forClass || valueConversion(f, t) ? 'to' : 'as'
-    return `${cannot}: none is written none${t.kind === 'pointer' && isInteger(f) ? `, and an address is made a plain pointer, ${x} ${cast} ${typeToString(unwrapOptional(t))}` : ''}`
+    return refused(cannot, `none is written none${t.kind === 'pointer' && isInteger(f) ? `, and an address is made a plain pointer, ${x} ${cast} ${typeToString(unwrapOptional(t))}` : ''}`)
   }
   // A ?*T is no number: whether it is none is part of it
-  if (f.kind === 'pointer' && isOptional(f) && isBool(t)) return `${cannot}: compare it with none instead (${x} != none)`
-  if (f.kind === 'pointer' && isOptional(f) && t.kind !== 'pointer') return `${cannot}: it may be none — resolve it with 'if let' or '??' first`
+  if (f.kind === 'pointer' && isOptional(f) && isBool(t)) return refused(cannot, `compare it with none instead (${x} != none)`)
+  if (f.kind === 'pointer' && isOptional(f) && t.kind !== 'pointer') return refused(cannot, `it may be none — resolve it with 'if let' or '??' first`)
   if (!single(f) || !single(t)) {
     const same = !single(f) && !single(t) && typeAssignable(to, from) && sameRepresentation(f, t)
-    return same ? null : cannot
+    return same ? null : refused(cannot)
   }
   const wide = (x: ResolvedType) => x.kind === 'primitive' && (byteSize(x) ?? 0) >= 16
-  if ((wide(f) && isFloat(t)) || (isFloat(f) && wide(t))) return `${cannot}: not supported yet`
+  if ((wide(f) && isFloat(t)) || (isFloat(f) && wide(t))) return refused(cannot, 'not supported yet')
   // An address is no float (#200), and an optional pointer may be none (#199)
-  if (f.kind === 'pointer' && isFloat(t)) return `${cannot}: an address is no float — cast through u32, (${x} as u32) to ${writtenTarget}`
-  if (isFloat(f) && t.kind === 'pointer') return `${cannot}: an address is no float — cast through u32, (${x} to u32) as ${writtenTarget}`
+  if (f.kind === 'pointer' && isFloat(t)) return refused(cannot, `an address is no float — cast through u32, (${x} as u32) to ${writtenTarget}`)
+  if (isFloat(f) && t.kind === 'pointer') return refused(cannot, `an address is no float — cast through u32, (${x} to u32) as ${writtenTarget}`)
   // A function type's value is an i32 as an address is: no float either
-  if (f.kind === 'func' && isFloat(t)) return `${cannot}: a function type's value is no float — cast through u32, (${x} as u32) to ${writtenTarget}`
-  if (isFloat(f) && t.kind === 'func') return `${cannot}: a function type's value is no float — cast through u32, (${x} to u32) as ${writtenTarget}`
+  if (f.kind === 'func' && isFloat(t)) return refused(cannot, `a function type's value is no float — cast through u32, (${x} as u32) to ${writtenTarget}`)
+  if (isFloat(f) && t.kind === 'func') return refused(cannot, `a function type's value is no float — cast through u32, (${x} to u32) as ${writtenTarget}`)
   if (f.kind === 'pointer' && isOptional(f) && t.kind === 'pointer' && !isOptional(t)) {
-    return `${cannot}: it may be none — resolve it with 'if let' or '??' first`
+    return refused(cannot, `it may be none — resolve it with 'if let' or '??' first`)
   }
   // A bool is 0 or 1. Cutting a number down to its low bits doesn't make one
   // (256 isn't false), and which test is meant is for the program to say.
   // (an address compares with 0 as the number it is)
   const operand = asOperand(x)
-  if (isBool(t) && (f.kind === 'pointer' || f.kind === 'func')) return `${cannot}: compare its address instead ((${x} as u32) != 0)`
-  if (isBool(t) && !isBool(f)) return `${cannot}: compare it instead (${operand} != ${isFloat(f) ? '0.0' : '0'})`
+  if (isBool(t) && (f.kind === 'pointer' || f.kind === 'func')) return refused(cannot, `compare its address instead ((${x} as u32) != 0)`)
+  if (isBool(t) && !isBool(f)) return refused(cannot, `compare it instead (${operand} != ${isFloat(f) ? '0.0' : '0'})`)
   if (op === 'as' && valueConversion(f, t)) {
     // A function type occupies an i32, but cannot itself follow to.
     const fix = !written ? `write 'to' instead of 'as'${t.kind === 'func' ? ', to u32, then as the function type' : ''}`
@@ -18258,7 +18263,7 @@ function castProblem(from: ResolvedType, to: ResolvedType, op: AST.Conversion, w
     const why = isInteger(f) && !isFloat(t)
       ? `drops its high ${8 * ((byteSize(f) ?? 0) - Math.max(4, byteSize(t) ?? 0))} bits`
       : isFloat(f) && isFloat(t) ? 'rounds to f32' : 'changes the kind of number'
-    return `${what} ${why}: ${fix}`
+    return refused(`${what} ${why}`, fix)
   }
   return null
 }

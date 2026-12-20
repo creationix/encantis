@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `encantis test <file> --only "<name>"` runs one test, by its name as the report prints it (`rectangles > one row`), or the tests of a group (`rectangles`). A name that no test has is an error that lists the near ones (#749).
+- Fixed: the error of a cast in a generic gave its reason cut at the wrong place where the operand or its type is written with a `:`, as `(0:T) as *u8` is (#750).
 - `encantis references`, `encantis rename` and `encantis lsp` leave out the files git ignores, such as a build's output: in a git repository they ask git for its files. Elsewhere they look in the folders, as before (#742).
 - `encantis definition` on a struct's field goes to where its struct declares it, also in another file, as Go to Definition does.
 - Completion offers a generic function of a slice, `func sum(comptime T: int, xs: []T)`, as a method of a slice whose elements are of its class, and the functions that take a slice on a pointer to an array too.
