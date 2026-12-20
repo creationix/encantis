@@ -852,6 +852,14 @@ describe('every range and length proven in a random program holds when it runs',
       const at = random() < 0.08 ? (/ [+-] /.test(x) ? x.replace(/ [+-] \S+$/, '') : /^\d$/.test(x) ? String(below(9)) : `${x} + 1`) : x
       const c = random() < 0.08 ? `${x} <= ${len}` : pick([`${x} < ${len}`, `${len} > ${x}`, `!(${x} >= ${len})`, `!(${len} <= ${x})`])
       const use = () => `${step(0.25)}${random() < 0.1 ? see(look(o, o, '0', x)) : element(o, at)}`
+      // (a variable that starts in range, and is stepped past it by a loop)
+      if (random() < 0.2) {
+        const i = `i${names++}`
+        const from = below(2)
+        const head = pick([`while ${i} < ${pick(['9', 'n'])} {`, `loop {\nbreak when ${i} > 9`, 'for _ in 4 {'])
+        const used = () => (random() < 0.7 ? element(o, i) : see(look(o, o, ...pick<[string, string]>([['0', i], [i, len]]))))
+        return `${held}${before}\nlet ${i}: u32 = ${from}\n${head}\n${pass}\nassert ${len} > ${from}\n${step(0.1)}${used()}\n${i} += ${pick([1, 3, 5])}\n${pick(['', '', used()])}\n}`
+      }
       const next = /^(?!g$|w$)[\w.]+$/.test(x) && !/^\d/.test(x) && x !== 'm' ? x : null
       return held + pick([
         () => `if ${c} {\n${use()}\n}`, () => `assert ${c}\n${use()}\n${use()}`, () => `return when !(${c})\n${use()}`, () => `if !(${c}) { return }\n${use()}`, () => `if ${compare()} && ${c} {\n${use()}\n}`,
