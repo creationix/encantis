@@ -259,7 +259,9 @@ ${bodies.map((body, i) => `export func f${i}(s: []u8, a: u32, b: u32) -> u32 {\n
   }
   // The bytes of each body, without those of what comes before it
   const bytes = async (fact: string, bodies: string[]) => {
-    const [none, ...sizes] = codeSizes(await wasmOfSource(source(fact, 'return 0', ...bodies))).slice(-1 - bodies.length)
+    // (after each function is the one its export calls it through)
+    const all = codeSizes(await wasmOfSource(source(fact, 'return 0', ...bodies))).slice(-2 * (bodies.length + 1))
+    const [none, ...sizes] = all.filter((_, i) => i % 2 === 0)
     return sizes.map((size) => size - none)
   }
 
