@@ -167,15 +167,15 @@ test('concrete float divisors can round to zero', async () => {
   expect(f(1)).toBe(Infinity)
 })
 
-test('concrete shift counts use the same low bits in constants and wasm', async () => {
-  const f = await run(`def same = 7:u32 >> (32:u32)
-    global top: u32 = 1:u32 << (-1:i32)
-    export func f(d: u32) -> (u32, u32, u32, u32) {
+test('a shift count known only at run time is taken by its low bits', async () => {
+  const f = await run(`def seven = 7:u32 >> (0:u32)
+    global top: u32 = 1:u32 << (31:i32)
+    export func f(d: u32, n: u32) -> (u32, u32, u32, u32) {
       let x = d
-      x >>= 33:u32
-      return (d >> (32:u32), x, same, top)
+      x >>= n + 1
+      return (d >> n, x, seven, top)
     }`)
-  expect(f(7)).toEqual([7, 3, 7, -2147483648])
+  expect(f(7, 32)).toEqual([7, 3, 7, -2147483648])
 })
 
 test('literal shifts have no machine width', async () => {
