@@ -39,6 +39,8 @@ import {
   VOID,
   comptimeInt,
   literalType,
+  LITERAL_LIMIT,
+  TOO_MANY_VALUES,
   INTEGER_LITERAL_RANGE,
   literalFits,
   comptimeFloat,
@@ -8233,7 +8235,7 @@ class CheckContext {
     const namesType = expr.callee.kind === 'IdentExpr' && this.lookup(expr.callee.name)?.kind === 'type'
     const struct = unwrap(calleeType)
     if (namesType && struct.kind === 'tuple') {
-      const given = this.checkFieldArgs(expr.args, expr.span.start, struct, (expr.callee as AST.IdentExpr).name)
+      const given = this.checkFieldArgs(expr.args, expr.span.start, struct, () => (expr.callee as AST.IdentExpr).name)
       // With names among the arguments, it compiles as the tuple of its
       // arguments, each going to its field, as a generic type's does.
       if (expr.args.some((a) => a.name !== null)) this.constructAsTuple(expr, given)
@@ -8289,7 +8291,7 @@ class CheckContext {
       return RECOVERY
     }
     const payload = tuple(variant.fields)
-    const given = this.checkFieldArgs(expr.args, expr.span.start, payload, name)
+    const given = this.checkFieldArgs(expr.args, expr.span.start, payload, () => name)
     const args: AST.TupleExpr = { kind: 'TupleExpr', elements: expr.args, span: expr.span }
     this.payloads.set(expr, args)
     this.exprTypes.set(args, payload)
@@ -8340,8 +8342,10 @@ class CheckContext {
   // its place. Gives the arguments each field was given, in the order of the
   // fields. `at` is where a count that is not the struct's is reported. A
   // constructor's arguments say which field they are checked for; a
-  // literal's elements are checked as they are where the literal is.
-  private checkFieldArgs(args: AST.Arg[], at: number, struct: TupleRT, shown: string, prefix = '', literal = false): AST.Arg[][] {
+  // literal's elements are checked as they are where the literal is. `shown`
+  // is the type's name in an error, made there only: a table's has every value
+  // of a column in it, and is asked for at each row.
+  private checkFieldArgs(args: AST.Arg[], at: number, struct: TupleRT, shown: () => string, prefix = '', literal = false): AST.Arg[][] {
     const before = this.errorsReported
     const given = new Map<ResolvedField, AST.Arg[]>()
     if (args.length !== struct.fields.length) {
@@ -8352,7 +8356,7 @@ class CheckContext {
       const hint = args.length < struct.fields.length && missing.length > 0 && !unnamed ? `: no value for ${spoken(missing as string[])}` : ''
       this.error(
         at,
-        `${prefix}${shown} expects ${struct.fields.length} field${struct.fields.length === 1 ? '' : 's'}, got ${args.length}${hint}`,
+        `${prefix}${shown()} expects ${struct.fields.length} field${struct.fields.length === 1 ? '' : 's'}, got ${args.length}${hint}`,
       )
     }
     args.forEach((arg, i) => {
@@ -8373,7 +8377,7 @@ class CheckContext {
         const hint = names.every((name) => name === null) ? ', whose fields have no names: give the values by position'
           : names.length === 1 ? `, whose only field is ${names[0]}`
           : names.every((name) => name !== null) ? `, whose fields are ${spoken(names as string[])}` : ''
-        if (arg.name) this.error(arg.span.start, `${prefix}field '${arg.name}' not found in ${shown}${hint}`)
+        if (arg.name) this.error(arg.span.start, `${prefix}field '${arg.name}' not found in ${shown()}${hint}`)
         if (!literal) this.inferExpr(value)
       }
     })
@@ -8382,7 +8386,7 @@ class CheckContext {
     // field has two of them, Pt(1, q: 2), and another none.
     const twice = fields.findIndex((args) => args.length > 1)
     if (twice >= 0 && this.errorsReported === before) {
-      this.error(fields[twice][1].span.start, `${prefix}${shown}: field '${struct.fields[twice].name ?? twice}' is given twice`)
+      this.error(fields[twice][1].span.start, `${prefix}${shown()}: field '${struct.fields[twice].name ?? twice}' is given twice`)
     }
     return fields
   }
@@ -8429,7 +8433,7 @@ class CheckContext {
     if (struct.kind !== 'tuple') {
       return fail(`${typeToString(type)} is not a struct or tuple type: it has no constructor; to convert a number write x as ${typeToString(type)}`)
     }
-    this.constructAsTuple(expr, this.checkFieldArgs(expr.args, expr.span.start, struct, typeToString(type)))
+    this.constructAsTuple(expr, this.checkFieldArgs(expr.args, expr.span.start, struct, () => typeToString(type)))
     return type
   }
 
@@ -8978,6 +8982,10 @@ class CheckContext {
     if (right && this.mixedLiterals([left, right], args)) return RECOVERY
     if (op === '<<' && left.values.some(Boolean) && right.values.some(n => n >= INTEGER_LITERAL_RANGE.bits)) {
       this.error(expr.span.start, INTEGER_LITERAL_RANGE.message)
+      return RECOVERY
+    }
+    if (left.values.length > LITERAL_LIMIT || (right && right.values.length > LITERAL_LIMIT)) {
+      this.error(expr.span.start, TOO_MANY_VALUES)
       return RECOVERY
     }
     function* results() {
@@ -10106,7 +10114,7 @@ class CheckContext {
         for (const arg of expr.args) if (arg.value) part(arg.value, base, true)
       }
     } else if (expr.kind === 'TupleExpr' && to.kind === 'tuple' && namedLiteral(expr)) {
-      const given = this.checkFieldArgs(expr.elements, expr.span.start, to, typeToString(type), prefix, true)
+      const given = this.checkFieldArgs(expr.elements, expr.span.start, to, () => typeToString(type), prefix, true)
       this.recordFieldOrder(expr, given)
     } else if (expr.kind === 'TupleExpr' && to.kind === 'tuple') {
       for (const [i, arg] of expr.elements.entries()) {
@@ -11389,7 +11397,9 @@ class CheckContext {
     }
     if (types.every(isLiteralType)) {
       if (this.mixedLiterals(types, sites)) return RECOVERY
-      return this.literalSet(types.flatMap<LiteralValue>(t => t.values), sites[0]?.span.start, types)
+      // (the elements of a literal share one type, which has all their values)
+      const each = [...new Set(types)]
+      return each.length === 1 ? each[0] : this.literalSet(each.flatMap<LiteralValue>(t => t.values), sites[0]?.span.start, each)
     }
     // Unwrapping the members to agree on fields would erase their function arguments.
     let brand: string | undefined
