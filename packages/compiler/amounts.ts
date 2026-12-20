@@ -160,8 +160,8 @@ export function computedAmount(op: string, [a, b = anyAmount]: readonly Amount[]
 }
 
 // The one amount of a form that has `of` in it. `of` itself holds it: a long
-// sum is a chain of amounts, and through a WeakMap the garbage collector would
-// go over all of them again for each link of it.
+// sum is a chain of amounts, and with a WeakMap for each link the garbage
+// collector took seconds over one of 1,600.
 function once(of: Amount, form: string, make: (key: string) => Amount): Amount {
   of.computed ??= new Map()
   const made = of.computed
