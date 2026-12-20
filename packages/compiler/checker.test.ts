@@ -1199,7 +1199,7 @@ describe('arrays of arrays', () => {
     const source = (body: string) => `${nested}\n${fns}func f() {\n${body}\n}`
     expect(checkModule(source('let a = sum(&grid[1]) + total(&grid[1])\nlet v = grid.*\nlet w = (&grid[1]).*')).errors.map(e => e.message)).toEqual([])
     expect(checkModule(source('let a = sum(grid[1])')).errors.map(e => e.message)).toEqual([
-      'argument 1: cannot assign [3]i32 to *[3]i32',
+      'argument 1: cannot assign [3]i32 to *[3]i32: write &grid[1] for its address',
     ])
   })
 })

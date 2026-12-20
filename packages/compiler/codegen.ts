@@ -16,7 +16,6 @@ import {
   unwrap,
   primitiveByteSize,
   byteSize,
-  totalElements,
   wasmTypes,
   flattenType,
   flatSuffixes,
@@ -1286,7 +1285,7 @@ function partsUpTo(type: ResolvedType, most: number): number {
   if (u.kind === 'primitive') return Math.max(1, (byteSize(u) ?? 0) / 8)
   if (u.kind === 'array') {
     const each = partsUpTo(u.element, most)
-    return Math.min(most, each * (RT.totalElements(u.sizes) ?? 0))
+    return Math.min(most, each * (RT.isValueArray(u) ? u.sizes[0] : 0))
   }
   const fields = u.kind === 'tuple' ? u.fields : u.kind === 'enum' ? u.variants.flatMap((v) => v.fields ?? []) : []
   return Math.min(most, fields.reduce((n, f) => n + partsUpTo(f.type, most), u.kind === 'enum' ? 1 : 0))
@@ -2986,15 +2985,6 @@ function slicePointer(slice: string): string {
   return parts && isDroppable(parts[1]) ? parts[0] : `(block (result i32) ${slice} (drop))`
 }
 
-// Indexing a packed *[N,M]T once gives the address of a row, a *[M]T, and
-// not a value.
-function isRowIndex(expr: AST.IndexExpr, ctx: CodegenContext): boolean {
-  const objType = lookupExprType(expr.object, ctx)
-  const u = objType && unwrap(objType)
-  const array = u?.kind === 'pointer' ? unwrap(u.pointee) : u
-  return array?.kind === 'array' && array.sizes !== null && array.sizes.length > 1
-}
-
 // The address of the element an index expression names: base + index * stride.
 function elementAddress(expr: AST.IndexExpr, ctx: CodegenContext): string {
   const objType = lookupExprType(expr.object, ctx)
@@ -3031,7 +3021,6 @@ function memoryPlace(expr: AST.Expr, ctx: CodegenContext): MemoryPlace | null {
       if (index === null || stride === null || !array) return null
       return { base: array.base, offset: array.offset + index * stride }
     }
-    if (isRowIndex(expr, ctx)) return null
     return { base: () => elementAddress(expr, ctx), offset: 0 }
   }
 
@@ -3273,8 +3262,6 @@ function indexToWat(expr: AST.IndexExpr, ctx: CodegenContext): string {
   if (!type) {
     throw new Error(`Missing type for index expression at offset ${expr.span.start}`)
   }
-  // Multi-dim indexing returns a pointer — just compute address, don't load
-  if (isRowIndex(expr, ctx)) return elementAddress(expr, ctx)
   if (ctx.unproven.has(expr)) return checkedIndexToWat(expr, type, ctx)
   const place = memoryPlace(expr, ctx)
   if (!place) throw new Error(`Cannot index this expression at offset ${expr.span.start}`)
@@ -3976,10 +3963,7 @@ function coalesceIndexToWat(indexExpr: AST.IndexExpr, elemType: ResolvedType, fa
   // The object, then the index (N16), where the two orders can differ
   const indexWat = exprToWat(indexExpr.index, ctx)
   const obj = exprToWat(indexExpr.object, ctx)
-  const at = (ptr: string, idx: string) => {
-    const address = indexedAddress(indexExpr.object, ptr, idx, ctx)
-    return isRowIndex(indexExpr, ctx) ? address : loadFromMemory(elemType, address, ctx)
-  }
+  const at = (ptr: string, idx: string) => loadFromMemory(elemType, indexedAddress(indexExpr.object, ptr, idx, ctx), ctx)
 
   // A slice or a pointer to an array of a known length: its parts and the
   // index are read where they are used, in their order, where that reads
@@ -4124,7 +4108,6 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
     } else if (objType?.kind === 'pointer' && unwrap(objType.pointee).kind === 'array') {
       parts.push(`(local.set $${ptrLocal} ${obj})`)
       const arrayType = unwrap(objType.pointee) as RT.ArrayRT
-      // N, also of a packed *[NxM]T, whose rows are counted the same way
       if (arrayType.sizes && typeof arrayType.sizes[0] === 'number') {
         parts.push(`(local.set $${lenLocal} (i32.const ${arrayType.sizes[0]}))`)
       } else if (RT.framedArray(objType)) {
@@ -4146,9 +4129,7 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
     const offset = elemSize === 1
       ? `(i32.add (local.get $${ptrLocal}) (local.get $${idxLocal}))`
       : `(i32.add (local.get $${ptrLocal}) (i32.mul (local.get $${idxLocal}) (i32.const ${elemSize})))`
-    const loadVal = isRowIndex(indexExpr, ctx)
-      ? indexedAddress(indexExpr.object, `(local.get $${ptrLocal})`, `(local.get $${idxLocal})`, ctx)
-      : loadFromMemory(elemType, offset, ctx)
+    const loadVal = loadFromMemory(elemType, offset, ctx)
     return { setup: parts.join('\n'), test: boundsCheck, body: `${makeBind(loadVal)}\n${thenBody}` }
   }
 
@@ -4531,7 +4512,7 @@ function emitRuntimeSlots(expr: AST.ArrayExpr | AST.RepeatExpr, ref: { ptr: numb
   if (!type) return ''
   // Get the element type to determine stride
   const elemType = type.kind === 'slice' ? type.element
-    : type.kind === 'pointer' && unwrap(type.pointee).kind === 'array' ? packedRow(unwrap(type.pointee) as RT.ArrayRT)
+    : type.kind === 'pointer' && unwrap(type.pointee).kind === 'array' ? (unwrap(type.pointee) as RT.ArrayRT).element
     : null
   if (!elemType) return ''
   const parts: string[] = []
@@ -4539,22 +4520,14 @@ function emitRuntimeSlots(expr: AST.ArrayExpr | AST.RepeatExpr, ref: { ptr: numb
   return parts.length > 0 ? parts.join('\n') + '\n' : ''
 }
 
-// What one element of an array literal is: a row of [NxM]T is a [M]T, which
-// lies in place.
 // The names a block's end has put back, and the prefixes claimLocals has
 // tried, counted for a test that they grow with the blocks and not with the
 // function.
 export const blockWork = { restored: 0, probes: 0 }
 
-function packedRow(t: RT.ArrayRT): ResolvedType {
-  const sizes = t.sizes
-  if (sizes && sizes.length > 1 && sizes.every((s) => typeof s === 'number')) return { kind: 'array', element: t.element, sizes: sizes.slice(1) }
-  return t.element
-}
-
 // The stores of the values of a literal that are only known when the program
 // runs, each at its place from `base`. A row written out in place (in a
-// [NxM]T) has its own, at their places in the row.
+// [N][M]T) has its own, at their places in the row.
 function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedType, base: number, ctx: CodegenContext, parts: string[]): void {
   const elemSize = byteSize(elemType) ?? 0
   if (elemSize === 0) return
@@ -4562,7 +4535,7 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
   const inPlace = (elem: AST.Expr): AST.ArrayExpr | AST.RepeatExpr | null => {
     let inner = ungroup(elem)
     while (inner.kind === 'AnnotationExpr') inner = ungroup(inner.expr)
-    const row = u.kind === 'array' && u.sizes !== null && u.sizes.every((s) => typeof s === 'number')
+    const row = u.kind === 'array' && RT.isValueArray(u)
     return row && (inner.kind === 'ArrayExpr' || inner.kind === 'RepeatExpr') ? inner : null
   }
   // A repeat literal has its value in every slot, computed once per slot as
@@ -4598,7 +4571,7 @@ function runtimeStores(expr: AST.ArrayExpr | AST.RepeatExpr, elemType: ResolvedT
     const at = base + (expr.kind === 'ArrayExpr' ? starts[i] : i * each) * elemSize
     const row = inPlace(elem)
     if (row && u.kind === 'array') {
-      runtimeStores(row, packedRow(u), at, ctx, parts)
+      runtimeStores(row, u.element, at, ctx, parts)
     } else if (isRuntimeExpr(elem, ctx)) {
       if (u.kind === 'slice') {
         const value = exprToWat(elem, ctx)
@@ -5309,16 +5282,12 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
   const u = unwrap(iterType)
   const elemType = ctx.types.get(typeKey(stmt.binding.span.start, stmt.binding.kind))
   if (!elemType) throw new Error('for loop over an untyped iterable')
-  // A packed *[NxM]T is walked by its rows: each is the *[M]T where it is,
-  // nothing loaded, the next M elements on.
-  const walked = u.kind === 'pointer' ? unwrap(u.pointee) : null
-  const packed = walked?.kind === 'array' && (walked.sizes?.length ?? 0) > 1 && elemType.kind === 'pointer'
   // for &x in xs binds the address the walk is at: &xs[i], nothing loaded
   const address = !!stmt.binding.address && elemType.kind === 'pointer'
-  const stride = packed || address ? byteSize((elemType as RT.PointerRT).pointee) : byteSize(elemType)
+  const stride = address ? byteSize((elemType as RT.PointerRT).pointee) : byteSize(elemType)
   if (stride === null) throw new Error(`for loop over elements of unknown size: ${RT.typeToString(elemType)}`)
   const [ptr, end] = forLocals(stmt, ctx).map((name) => `$${name}`)
-  const load = packed || address ? `(local.get ${ptr})` : loadFromMemory(elemType, `(local.get ${ptr})`, ctx)
+  const load = address ? `(local.get ${ptr})` : loadFromMemory(elemType, `(local.get ${ptr})`, ctx)
   const bind = stmt.binding.value === '_' ? ''
     : valueLocals.length === 1
     ? `(local.set $${valueLocals[0]} ${load})`
@@ -5348,7 +5317,7 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
     }
     const [base, last, start] = [hold(range.ptr), hold(range.end), index ? hold(range.start) : range.start]
     const at = elementAt(WAT, base, `(local.get ${ptr})`, stride)
-    const element = packed || address ? at : loadFromMemory(elemType, at, ctx)
+    const element = address ? at : loadFromMemory(elemType, at, ctx)
     // The index and the start, summed, are the place in the slice
     const [i, from] = [`(local.get ${index})`, start].map((wat) => wat.replace(/[$().]/g, '\\$&'))
     const pass = !index ? body : body.replace(new RegExp(`\\(i32\\.add (?:${i} ${from}|${from} ${i})[\\u2000-\\u2008]*\\)`, 'g'), () => `(local.get ${ptr})`)
@@ -5390,7 +5359,7 @@ ${breaks ? `(block $break\n  ${loop}\n)` : loop}`
       if (n !== undefined && count !== n) sets.push(`(local.set ${end} ${n})`)
     }
     const at = stride === 1 ? `(i32.add ${base} (local.get ${index}))` : `(i32.add ${base} (i32.mul (local.get ${index}) (i32.const ${stride})))`
-    const element = packed || address ? at : loadFromMemory(elemType, at, ctx)
+    const element = address ? at : loadFromMemory(elemType, at, ctx)
     const bindAt = stmt.binding.value === '_' ? ''
       : valueLocals.length === 1 ? `(local.set $${valueLocals[0]} ${element})`
       : `${element}\n${[...valueLocals].reverse().map(n => `(local.set $${n})`).join('\n')}`
@@ -7102,7 +7071,7 @@ function rangesIn(type: ResolvedType, path: string, first: number, memory: numbe
       out.push(...elements)
       return
     }
-    const count = (t.sizes as number[]).reduce((n, s) => n * s, 1)
+    const count = t.sizes?.[0] as number
     const per = width(t.element)
     const total = width(t)
     for (const r of elements) {
@@ -7232,8 +7201,7 @@ function resolveAstType(type: AST.Type): ResolvedType {
         return { kind: 'slice', element }
       }
       // Array: [N]T, or [*]T with no sizes
-      const sizes: RT.ArraySize[] | null = typeof type.size === 'number' ? [type.size] : null
-      return { kind: 'array', element, sizes }
+      return { kind: 'array', element, sizes: typeof type.size === 'number' ? [type.size] : null }
     }
     case 'CompositeType':
       // (u32) is u32

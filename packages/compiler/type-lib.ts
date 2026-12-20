@@ -54,19 +54,10 @@ export function astToResolved(ast: AST.Type): ResolvedType {
         return slice(element, ast.mutable, ast.optional)
       }
 
-      // Build sizes array from size and specifiers
-      const sizes: ArraySize[] = []
-
       // A length written as an expression needs the checker.
       if (ast.size === 'expr') throw new Error(`an array length written as an expression cannot be resolved without context`)
-      if (ast.size !== null) sizes.push(ast.size)
-
-      // Add framing specifiers (! for terminated)
-      for (const spec of ast.specifiers) {
-        sizes.push('!')
-      }
-
-      return array(element, sizes.length > 0 ? sizes : null)
+      // (a ! has no length: the array ends at its zero)
+      return array(element, [ast.size ?? '!'])
     }
 
     case 'CompositeType':

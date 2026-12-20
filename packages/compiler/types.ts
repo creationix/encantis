@@ -174,16 +174,16 @@ export interface SliceRT {
 // - "!" = terminated: ends at its first zero element (*[!]T)
 export type ArraySize = number | '_' | '!'
 
-// Array type: [N]T, [N,M]T, [_]T, [!]T, [?]T
+// Array type: [N]T, [_]T, [!]T. An array of arrays, [N][M]T, is nested: its
+// element is an array.
 // This is a value type (not a pointer). Use *[N]T (PointerRT wrapping ArrayRT) for pointer-to-array.
 // sizes=null means unbounded/unknown count (many-pointer [*]T)
 export interface ArrayRT {
   kind: 'array'
   element: ResolvedType
-  // sizes can be:
-  // - ArraySize[]: one or more dimensions/framings like [N], [N,M], [!], [!,!]
-  // - null: unbounded/unknown count (for [*]T many-pointer)
-  sizes: ArraySize[] | null
+  // Its one length or framing, or null for an unknown count (what a
+  // many-pointer, [*]T, points to)
+  sizes: [ArraySize] | null
 }
 
 // Tuple/struct type: (T, T) or (x: T, y: T)
@@ -336,8 +336,6 @@ export interface FieldPlace {
   *[N]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: [N] } }
   *[_]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: ["_"] } }
   *[!]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: ["!"] } }
-*[N,M]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: [N,M] } }
-*[!,!]T → { kind: 'pointer', pointee: { kind: 'array', element: T, sizes: ["!","!"] } }
 
 */
 
@@ -418,7 +416,7 @@ export function pointeeArray(t: ResolvedType): ArrayRT | null {
   return pointee.kind === 'array' ? pointee : null
 }
 
-export function array(element: ResolvedType, sizes: ArraySize[] | null): ArrayRT {
+export function array(element: ResolvedType, sizes: [ArraySize] | null): ArrayRT {
   return { kind: 'array', element, sizes }
 }
 
@@ -440,8 +438,7 @@ export function viewable(t: ResolvedType): boolean {
   if (u.kind === 'param') return classNumbers(u.class) !== null
   if (u.kind === 'primitive') return u.name !== 'bool' && (u.max === undefined || granted.level > 0)
   if (u.kind === 'tuple') return u.fields.every((f) => viewable(f.type))
-  // (an array in place may be several fixed dimensions at once, [2][3]u16)
-  if (u.kind === 'array') return u.sizes !== null && u.sizes.length > 0 && u.sizes.every((n) => typeof n === 'number') && viewable(u.element)
+  if (u.kind === 'array') return isValueArray(u) && viewable(u.element)
   return false
 }
 
@@ -463,7 +460,7 @@ export function viewOf(source: ResolvedType, view: ResolvedType, bytes = byteSiz
   if (u.kind !== 'pointer' || u.optional) return null
   const pointee = unwrap(u.pointee)
   if (pointee.kind === 'array' && pointee.sizes === null) return elementSize(pointee.element) ? manyPointer(view, u.mutable && viewable(pointee.element)) : null
-  if (pointee.kind === 'array' && pointee.sizes?.some((s) => typeof s !== 'number')) return null
+  if (pointee.kind === 'array' && !isValueArray(pointee)) return null
   const held = bytes(pointee)
   return held === null ? null : pointer(array(view, [Math.floor(held / size)]), u.mutable && viewable(pointee))
 }
@@ -473,26 +470,9 @@ export function ptrArray(element: ResolvedType, size: number): PointerRT {
   return pointer(array(element, [size]))
 }
 
-// Pointer to multi-dimensional array: *[N,M]T
-export function ptrPackedArray(element: ResolvedType, sizes: ArraySize[]): PointerRT {
-  return pointer(array(element, sizes))
-}
-
-// Helper to check if sizes are all fixed numbers
-export function isFixedSizes(sizes: ArraySize[] | null): sizes is number[] {
-  if (sizes === null) return false
-  return sizes.every(s => typeof s === 'number')
-}
-
-// Helper to get total element count from sizes
-export function totalElements(sizes: ArraySize[] | null): number | null {
-  if (!isFixedSizes(sizes)) return null
-  return sizes.reduce((a, b) => a * b, 1)
-}
-
-// Check if an array type is a value type: [N]T with fixed 1D size, no framing
-export function isValueArray(t: ArrayRT): boolean {
-  return t.sizes !== null && t.sizes.length === 1 && typeof t.sizes[0] === 'number'
+// Whether an array type is a value type: [N]T, of a fixed length
+export function isValueArray(t: ArrayRT): t is ArrayRT & { sizes: [number] } {
+  return typeof t.sizes?.[0] === 'number'
 }
 
 
@@ -502,7 +482,7 @@ export function isValueArray(t: ArrayRT): boolean {
 export function framedArray(t: ResolvedType): ArrayRT | null {
   const u = unwrap(t)
   const array = u.kind === 'pointer' ? unwrap(u.pointee) : u
-  return array.kind === 'array' && array.sizes?.length === 1 && array.sizes[0] === '!' ? array : null
+  return array.kind === 'array' && array.sizes?.[0] === '!' ? array : null
 }
 
 // Helper to check if a size is a framing specifier
@@ -638,25 +618,23 @@ export function field(
 
 // === Type Equality ===
 
-// Compare array sizes (handles multi-dimensional arrays)
-function sizesEqual(a: ArraySize[] | null, b: ArraySize[] | null): boolean {
-  if (a === b) return true // handles null
-  if (a === null || b === null) return false
-  if (a.length !== b.length) return false
-  return a.every((v, i) => sameLength(v, b[i]))
+// Compare array sizes
+function sizesEqual(a: [ArraySize] | null, b: [ArraySize] | null): boolean {
+  if (a === null || b === null) return a === b
+  return sameLength(a[0], b[0])
 }
 
 // Check if source sizes are compatible with target sizes for coercion
 // - Comptime sizes ('_') can coerce to any framing
 // - Fixed sizes must match
-function sizesCompatible(target: ArraySize[] | null, source: ArraySize[] | null): boolean {
+function sizesCompatible(target: [ArraySize] | null, source: [ArraySize] | null): boolean {
   // Unbounded target accepts anything
   if (target === null) return true
   // Unbounded source can't satisfy bounded target
   if (source === null) return false
 
   // Comptime source ('_') can coerce to any framing
-  if (source.length === 1 && source[0] === '_') return true
+  if (source[0] === '_') return true
 
   // Otherwise sizes must match exactly
   return sizesEqual(target, source)
@@ -938,7 +916,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   }
 
   // No array without its pointer coerces to a slice: a [N]T is a value, and
-  // one held as its pointer ([!]T, [?]T, a packed [NxM]T) has no length to
+  // one held as its pointer ([!]T) has no length to
   // give it here: (s.ptr, s.len) is the slice (9.5). A pointer to it does.
 
   // Fixed array coerces to many-pointer: [N]T → [*]T
@@ -1048,7 +1026,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     const tp = unwrap(t.pointee)
     const sp = unwrap(s.pointee)
     const alike = tp.kind === sp.kind && (tp.kind === 'pointer' || tp.kind === 'primitive' || tp.kind === 'tuple'
-      || (tp.kind === 'array' && isFixedSizes(tp.sizes) && sp.kind === 'array' && isFixedSizes(sp.sizes)))
+      || (tp.kind === 'array' && isValueArray(tp) && sp.kind === 'array' && isValueArray(sp)))
     if (alike) {
       const inner = throughMemory(t.pointee, s.pointee)
       if (inner.compatible && inner.lossiness === 'lossless' && inner.reinterpret) return lossless(true)
@@ -1061,7 +1039,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   // Pointer-to-array can coerce to slice: *[N]T -> []T (respects mutability).
   // The slice's length is N: a many-pointer [*]T has none to give, and a
   // *[!]T would have to be scanned for it.
-  if (t.kind === 'slice' && s.kind === 'pointer' && sPointee?.kind === 'array' && isFixedSizes(sPointee.sizes)) {
+  if (t.kind === 'slice' && s.kind === 'pointer' && sPointee?.kind === 'array' && isValueArray(sPointee)) {
     if (isOptional(s) && !t.optional) return INCOMPATIBLE
     if (!mutCompatible(t.mutable, s.mutable)) return INCOMPATIBLE
     if (t.mutable && !typeEquals(t.element, sPointee.element)) return INCOMPATIBLE
@@ -1074,7 +1052,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   }
 
   // Pointer-to-array can coerce to framed array: *[N]T -> [!]T
-  if (t.kind === 'array' && t.sizes?.some(s => s === '!') &&
+  if (t.kind === 'array' && t.sizes?.[0] === '!' &&
       sPointee?.kind === 'array') {
     const elemResult = throughMemory(t.element, sPointee.element)
     if (elemResult.compatible && elemResult.lossiness === 'lossless' && elemResult.reinterpret) {
@@ -1172,9 +1150,8 @@ export function typeAssignable(target: ResolvedType, source: ResolvedType): bool
 // === Type Formatting ===
 
 // Format array sizes for display
-function sizesToString(sizes: ArraySize[] | null): string {
-  if (sizes === null) return '*'  // unbounded [*]T
-  return sizes.map(s => typeof s === 'number' ? String(s) : s).join('x')
+function sizesToString(sizes: [ArraySize] | null): string {
+  return sizes === null ? '*' : String(sizes[0])  // unbounded [*]T
 }
 
 // A type that holds a part that did not resolve (*[4]Nope), as it was
@@ -1574,7 +1551,7 @@ export function wasmTypes(t: ResolvedType): string[] {
     case 'slice':
       return ['i32', 'i32']
     case 'array':
-      if (u.sizes && u.sizes.length === 1 && typeof u.sizes[0] === 'number') {
+      if (isValueArray(u)) {
         const elemTypes = wasmTypes(u.element)
         return Array(u.sizes[0]).fill(elemTypes).flat()
       }
@@ -1707,11 +1684,9 @@ export function byteSize(t: ResolvedType): number | null {
 
     case 'array': {
       // Only fixed arrays have known size
-      const total = totalElements(u.sizes)
-      if (total === null) return null
+      if (!isValueArray(u)) return null
       const elemSize = byteSize(u.element)
-      if (elemSize === null) return null
-      return total * elemSize
+      return elemSize === null ? null : u.sizes[0] * elemSize
     }
 
     case 'tuple':
@@ -1813,9 +1788,7 @@ export function sameInMemory(from: ResolvedType, to: ResolvedType): boolean {
     case 'slice':
       return true
     case 'array': {
-      const sizes = (b as ArrayRT).sizes
-      return isValueArray(a) && isValueArray(b as ArrayRT) && a.sizes?.length === sizes?.length &&
-        !!a.sizes?.every((n, i) => n === sizes?.[i]) && sameInMemory(a.element, (b as ArrayRT).element)
+      return isValueArray(a) && a.sizes[0] === (b as ArrayRT).sizes?.[0] && sameInMemory(a.element, (b as ArrayRT).element)
     }
     case 'tuple': {
       const { fields } = b as TupleRT
@@ -1858,7 +1831,7 @@ export function hasCLayout(t: ResolvedType): boolean {
 export function arrayLength(type: ResolvedType): number | null {
   const t = unwrap(type)
   const array = t.kind === 'pointer' ? unwrap(t.pointee) : null
-  return array?.kind === 'array' && isFixedSizes(array.sizes) ? totalElements(array.sizes) : null
+  return array?.kind === 'array' && isValueArray(array) ? array.sizes[0] : null
 }
 
 // === Size of a type written out ===
@@ -1948,7 +1921,7 @@ function partsOf(t: ResolvedType, byValue: boolean): [readonly Part[], number] {
     case 'array': {
       // Held by value, an array of one known length is its elements (none
       // still writes its element out once). Any other is held as a pointer.
-      const length = t.sizes?.length === 1 && typeof t.sizes[0] === 'number' ? t.sizes[0] : null
+      const length = isValueArray(t) ? t.sizes[0] : null
       return [[byValue && length !== null ? at(t.element, true, Math.max(length, 1)) : at(t.element, false)], 1]
     }
     case 'tuple':
@@ -2010,7 +1983,7 @@ export function typeRegisters(t: ResolvedType, memo: Map<ResolvedType, number> =
       break
     case 'array':
       // A value array is its elements; any other is held as a pointer.
-      n = t.sizes?.length === 1 && typeof t.sizes[0] === 'number' ? times(t.sizes[0], of(t.element)) : 1
+      n = isValueArray(t) ? times(t.sizes[0], of(t.element)) : 1
       break
     case 'tuple':
       n = t.fields.reduce((sum, f) => Math.min(sum + of(f.type), Number.MAX_SAFE_INTEGER), 0)
@@ -2089,7 +2062,7 @@ export function canonicalKey(t: ResolvedType, open: readonly { name: string; dep
     case 'array':
       // An array of unknown length is only ever what a many-pointer points to,
       // and is written with it above. By itself it must not read as one.
-      return `[${t.sizes === null ? '...' : t.sizes.join('x')}]${inner(t.element)}`
+      return `[${t.sizes === null ? '...' : t.sizes[0]}]${inner(t.element)}`
     case 'tuple': {
       return unrolled(t, open, depth) ?? `${t.extern ? 'extern' : ''}(${fields(t.fields, true)})`
     }
@@ -2175,7 +2148,7 @@ export function flattenType(t: ResolvedType): Array<{ suffix: string; wasmType: 
       ]
 
     case 'array':
-      if (u.sizes && u.sizes.length === 1 && typeof u.sizes[0] === 'number') {
+      if (isValueArray(u)) {
         const n = u.sizes[0]
         const nested = flattenType(u.element)
         return Array.from({ length: n }, (_, i) => {

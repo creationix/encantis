@@ -1134,7 +1134,7 @@ function fieldPlan(expr: AST.Expr, fieldType: ResolvedType, builder: DataSection
     }
     if (t.kind === 'pointer' && pointee?.kind === 'array') {
       // A many-pointer has no count of its own: the literal's.
-      const target = pointee.sizes === null ? { ...pointee, sizes: [count] } : pointee
+      const target: ArrayRT = pointee.sizes === null ? { ...pointee, sizes: [count] } : pointee
       return addressOf(literalEntry(lit, target, builder, t.mutable ?? false), !!t.mutable, null, builder, id)
     }
   }

@@ -5151,7 +5151,7 @@ describe('the address of an element, where a pointer is expected', () => {
       '& requires a literal, a value in memory, or an element of an array, slice or many-pointer (a cast binds tighter than &: for the address of p[1], write (&p[1]) as u32)',
       '& requires a literal, a value in memory, or an element of an array, slice or many-pointer (a cast binds tighter than &: for the address of pp.*, write (&pp.*) as u32)',
       "'p.x as *u8' is already a pointer (*u8): drop the & (a cast binds tighter than &: for the address of p.x, write (&p.x) as *u8)",
-      "'g.m[k] as [*]u8' is already a pointer ([*]u8): drop the & (a cast binds tighter than &: for the address of g.m[k], write (&g.m[k]) as [*]u8)",
+      "cannot cast [4]u8 to [*]u8: take the array's address first, (&g.m[k]) as [*]u8",
       "'s.x as *u8' is already a pointer (*u8): drop the &",
       "'a[1] as *u8' is already a pointer (*u8): drop the &",
       "'(p.x as *u8)' is already a pointer (*u8): drop the &",
