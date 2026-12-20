@@ -169,7 +169,7 @@ describe('a length, a bound and a count are computed exactly', () => {
       ['the body of an instance', (e) => `func g(${n}) -> u32 { let p = 64 as *[${e}]u8\nreturn p.len }\nexport func f() -> u32 => g(4)`],
       ['a count in an instance', (e) => `func g(${n}) -> u32 => [1:u8; ${e}].len\nexport func f() -> u32 => g(4)`],
       ['an argument in an instance', (e) => `${G}func g(${n}) -> u32 { let p = 64 as G(${e})\nreturn p.len }\nexport func f() -> u32 => g(4)`],
-      ['a bound in an instance', (e) => `func g(${n}) -> u32#1 { let p = 64 as *u32#(${e})\nreturn p.* }\nexport func f() -> u32 => g(4)`],
+      ['a bound in an instance', (e) => `func g(${n}) -> u32#(n - 3) { let p = 64 as *u32#(${e})\nreturn p.* }\nexport func f() -> u32 => g(4)`],
     ]
     // What a program says its number is: what its code or its one error has
     const said = (source: string): string => {
@@ -192,7 +192,7 @@ describe('a length, a bound and a count are computed exactly', () => {
       ['~n & 255', '251'],
       ['n - 9', 'negative'],
       ['(n - 9) / 2', 'negative'],
-      ['1 << (n - 5)', 'shift count -1 is negative'],
+      ['(1:u32) << (n - 5)', 'shift count -1 is negative'],
       ['2 + ((1:u32) << (n - 5))', 'shift count -1 is negative'],
       ['64 / (max(n - 9, 3) - 3)', 'divides by zero'],
     ]) {
