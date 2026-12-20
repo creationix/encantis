@@ -4114,10 +4114,10 @@ describe('a name declared again says where the first declaration is', () => {
     // and the module that calls it has nothing of its own to say.
     const program = typecheckProgram(modules, main)
     expect(program.results.get(lib)!.errors.map((e) => e.message)).toEqual(["'t' is already declared in this scope (first declared at 2:7)"])
-    expect(program.results.get(main)!.errors.map((e) => e.message)).toEqual([])
+    expect(program.results.get(main)!.errors.map((e) => e.message)).toEqual(["each is refused where it is declared (x/lib.ents:4:9): 't' is already declared in this scope (first declared at x/lib.ents:2:7)"])
   })
 
-  test('in a generic another module calls, it is said in the generic\'s module alone', () => {
+  test('in a generic another module calls, it is said in the generic\'s module, with its file at the call', () => {
     const [lib, main] = [resolve('/p/lib.ents'), resolve('/p/main.ents')]
     const modules = new Map([
       [lib, 'export func each(comptime T: type, xs: []T) -> u32 {\n  let t: u32 = 0\n  for x in xs {\n    let t: u32 = 1\n  }\n  return t\n}\n'],
@@ -4125,7 +4125,7 @@ describe('a name declared again says where the first declaration is', () => {
     ].map(([path, src]) => [path, { module: parse(src).module!, source: src }]))
     const program = typecheckProgram(modules, main)
     expect(program.results.get(lib)!.errors.map((e) => e.message)).toEqual(["'t' is already declared in this scope (first declared at 2:7)"])
-    expect(program.results.get(main)!.errors.map((e) => e.message)).toEqual([])
+    expect(program.results.get(main)!.errors.map((e) => e.message)).toEqual(["each is refused where it is declared (lib.ents:4:9): 't' is already declared in this scope (first declared at lib.ents:2:7)"])
   })
 
   test('without the module\'s text it is not said', () => {
