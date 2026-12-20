@@ -1094,7 +1094,7 @@ test "-x: a \\"name\\"" { assert true }
 
   const none = (name: string, ...near: string[]) => ({ exitCode: 1, stdout: '', stderr: `Error: no test is named '${name}'${near.length > 0 ? `. Near it:\n${near.map((t) => `  ${t}\n`).join('')}` : ': without --only, every test is run and listed\n'}` })
   expect(await only('area.ents', '--only', 'a sqare')).toEqual(none('a sqare', 'a square'))
-  expect(await only('area.ents', '--only', 'one row')).toEqual(none('one row', ...ROWS))
+  expect(await only('area.ents', '--only', 'one rows')).toEqual(none('one rows', ...ROWS))
   expect(await only('area.ents', '--only', 'Rectangles')).toEqual(none('Rectangles', 'rectangles', ...ROWS, 'rectangles too'))
   expect(await only('area.ents', '--only', 'nothing like any of them')).toEqual(none('nothing like any of them'))
   expect(await only('area.ents', '--only', '')).toEqual(none(''))
@@ -1102,9 +1102,9 @@ test "-x: a \\"name\\"" { assert true }
   const beside = await only('area.ents', '--only', 'a square', '--only', 'a sqare')
   expect(beside).toEqual({ ...passed('a square'), ...none('a sqare', 'a square'), stdout: passed('a square').stdout })
   // A file that does not parse says why
-  const broken = await inDir({ 'b.ents': 'test "t" { assert }\n' }, 'test', 'b.ents', '--only', 't')
+  const broken = await inDir({ 'b.ents': 'test "t" { ( }\n' }, 'test', 'b.ents', '--only', 't')
   expect(broken.exitCode).toBe(1)
-  expect(broken.stderr).toContain('b.ents: Line 1, col 19')
+  expect(broken.stderr).toContain('b.ents: Line 1, col 14')
   expect(await only('area.ents', '--only')).toEqual({ exitCode: 1, stdout: '', stderr: "Error: --only requires a test's name\n" })
   expect((await inDir(files, 'check', 'area.ents', '--only', 'x')).stderr).toBe('Error: --only is for test\n')
 }, 60_000)
