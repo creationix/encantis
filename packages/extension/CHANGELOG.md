@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A range fill is smaller: `p[..n] = v` on a `[*]mut i32` is 95 bytes, from 99, and a whole `*mut [16]i32` 98, from 105, as small as the loop written by hand. Only the test that a count's bytes fit in 32 bits, 9 bytes now, makes a fill of a plain `n` bigger than a loop without it (90). `p[..n] = 0` is 75, from 79, where the loop is 89 (#615, #625).
+- An assignment in one branch of an `if` no longer ends in the others what a comparison before the `if` said: after `assert b < 16`, `if c { b += 20 } else { return row[b] }` needs no check, whichever branch is written first (#717).
 - **Call hierarchy** (Show Call Hierarchy in VS Code, and an agent's LSP tool): the functions and tests that call a function, in every file of the workspace that imports it, and the functions it calls. A method call is a call, and so is a function given to a generic, `sort(xs, less)` (#312).
 - Hover and signature help show a builtin with the types it has in the call: `cstr(z: *[!]u32) -> []u32` for a `*[!]u32`, where every call showed one fixed signature, often of another type (#420).
 - Completion offers the views of a fixed array that lies in memory, `grid.a.` → `u8: *mut [12]u8`, as writable as the array is there (#434).
