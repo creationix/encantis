@@ -1796,6 +1796,40 @@ export function structLayout(t: TupleRT): StructLayout | null {
   return { offsets, size: t.extern ? alignUp(offset, alignOf(t)) : offset }
 }
 
+// Whether a value of type `from` in memory is, byte for byte, the same value
+// of type `to`: what is copied as bytes. The same parts at the same offsets,
+// whatever their ranges and the mut of their pointers; not where fields are
+// in another order or a number is widened. Padding (an extern struct's, an
+// enum's whose payloads differ in size) is no part of a value, and is moved
+// along with it.
+export function sameInMemory(from: ResolvedType, to: ResolvedType): boolean {
+  const a = unwrap(from)
+  const b = unwrap(to)
+  if (a.kind !== b.kind) return false
+  switch (a.kind) {
+    case 'primitive':
+      return byteSize(a) !== null && byteSize(a) === byteSize(b) && a.name.startsWith('f') === (b as PrimitiveRT).name.startsWith('f')
+    case 'pointer':
+    case 'slice':
+      return true
+    case 'array': {
+      const sizes = (b as ArrayRT).sizes
+      return isValueArray(a) && isValueArray(b as ArrayRT) && a.sizes?.length === sizes?.length &&
+        !!a.sizes?.every((n, i) => n === sizes?.[i]) && sameInMemory(a.element, (b as ArrayRT).element)
+    }
+    case 'tuple': {
+      const { fields } = b as TupleRT
+      const [x, y] = [structLayout(a), structLayout(b as TupleRT)]
+      return !!x && !!y && x.size === y.size && a.fields.length === fields.length && a.fields.every((f, i) =>
+        (f.name === fields[i].name || f.name === null || fields[i].name === null) && x.offsets[i] === y.offsets[i] && sameInMemory(f.type, fields[i].type))
+    }
+    case 'enum':
+      return typeEquals(a, b) && byteSize(a) !== null
+    default:
+      return false
+  }
+}
+
 // Whether a type has a layout C gives it too, and so can be a field of an
 // extern struct: a number up to 64 bits or a bool, a pointer that is one
 // address (*T, ?*T, [*]T, *[N]T, *[!]T), a slice (an address and a u32

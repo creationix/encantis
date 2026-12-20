@@ -1,6 +1,7 @@
 // Type checker for Encantis
 // Produces a TypeCheckResult with concrete types attached to all AST nodes
 
+import { literalByte, MOST_MOVED } from './literal-byte'
 import { type Amount, amountOf, anyAmount, computedAmount, fixedAmount, givenAmount, sameAmount, setAmount } from './amounts'
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType, walkExpr } from './ast'
@@ -27,6 +28,7 @@ import {
   type FuncRT,
   primitive,
   pointer,
+  sameInMemory,
   slice,
   array,
   ptrArray,
@@ -6908,6 +6910,22 @@ class CheckContext {
     return false
   }
 
+  // Whether an assignment copies its value from one place in memory to
+  // another as bytes, so that it is never held in registers
+  private movesBytes(target: AST.LValue, written: AST.Expr): boolean {
+    let source = written
+    while (source.kind === 'AnnotationExpr') source = ungrouped(source.expr)
+    if (target.kind === 'IdentPattern' || target.kind === 'TuplePattern' || !this.inMemory(target) || !this.inMemory(source)) return false
+    const to = this.exprTypes.get(target)
+    const from = this.exprTypes.get(source)
+    if (!to || !from) return false
+    if (target.kind !== 'SliceExpr') return sameInMemory(from, to)
+    // A range takes as many elements as the array it is copied from has; a
+    // fill computes its value
+    const [range, held] = [unwrap(to), unwrap(from)]
+    return !this.fills.has(target) && range.kind === 'slice' && held.kind === 'array' && sameInMemory(from, array(range.element, held.sizes))
+  }
+
   // A function is one wasm function, and an engine takes one of at most
   // 50000 locals and a body of at most 7654321 bytes (MAX_FUNCTION_REGISTERS).
   // What a function holds and computes is counted in registers, the wasm
@@ -6996,6 +7014,18 @@ class CheckContext {
       const u = type && unwrap(type)
       const array = u?.kind === 'pointer' ? unwrap(u.pointee) : u
       return array?.kind === 'array' && typeof array.sizes?.[0] === 'number' ? array.sizes[0] : 1
+    }
+    // Whether a literal written to memory is one memory.fill: more parts than
+    // are stored by themselves, and all the same byte
+    const fills = (target: AST.LValue, literal: AST.Expr): boolean => {
+      if (target.kind === 'IdentPattern' || target.kind === 'TuplePattern' || target.kind === 'SliceExpr' || !this.inMemory(target)) return false
+      const type = this.exprTypes.get(target)
+      const fieldsOf = (call: AST.CallExpr) => {
+        const built = this.calls.get(call)
+        if (built) return built.kind === 'TupleExpr' ? built.elements : null
+        return call.callee.kind === 'IdentExpr' && this.isConstructor(call) && this.moduleScope.symbols.get(call.callee.name)?.kind === 'type' ? call.args : null
+      }
+      return !!type && registers(type) > MOST_MOVED && literalByte(literal, type, { constants: this.constants, repeats, fieldsOf }) !== null
     }
     // An element of a literal laid out in memory: a constant one is data,
     // and only one known when the program runs is stored, by code.
@@ -7150,7 +7180,7 @@ class CheckContext {
             const written = ungrouped(stmt.value)
             const payload = written.kind === 'CallExpr' && this.inMemory(stmt.target) ? this.payloads.get(written) : undefined
             if (payload) value(payload, n, false)
-            else if (!(this.variants.has(written) && this.inMemory(stmt.target))) value(stmt.value, n, false)
+            else if (!(this.variants.has(written) && this.inMemory(stmt.target)) && !fills(stmt.target, stmt.value)) value(stmt.value, n, this.movesBytes(stmt.target, written))
             return
           }
           case 'ExpressionStmt':
