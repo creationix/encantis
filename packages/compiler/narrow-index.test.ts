@@ -206,3 +206,44 @@ test "stores" {
   expect(result.failed).toEqual([])
   expect(result.ran).toEqual(['stores'])
 })
+
+// Nothing need stand between two statements, nor between a condition and its
+// block: what ends where the next thing starts has still run before it (#737)
+describe('what touches runs in the order it is written', () => {
+  // What it is, the body of a function of a slice of 1 byte, `a`, with ~ where
+  // a space may be left out, and what it gives
+  const CASES: [string, string, number][] = [
+    ['let, while', 'let i = (0:u32)~while i < 2 { assert s.len > 0  let v = (s[i] ?? 99) as u32  return v when i > 0  i += 1 } return 0', 99],
+    ['let, while, a range', 'let i = (1:u32)~while i < 6 { assert s.len >= 1  let v = (s[..i] ?? "").len  return v when i > 1  i += 4 } return 1', 0],
+    ['let, loop', 'let i = (0:u32)~loop { assert s.len > 0  let v = (s[i] ?? 99) as u32  return v when i > 0  i += 1 } return 0', 99],
+    ['let, for', 'let i = (0:u32)~for k in 2 { assert s.len > 0  let v = (s[i] ?? 99) as u32  return v when i > 0  i += 1 } return 0', 99],
+    ['=, loop', 'let i: u32 = 7  i = (0)~loop { assert s.len > 0  let v = (s[i] ?? 99) as u32  return v when i > 0  i += 1 } return 0', 99],
+    ['(_, _) =, loop', 'let i: u32 = 7  let k = i + (0)\n(i, k) = (0, 1)~loop { assert s.len > 0  let v = (s[i] ?? 99) as u32  return v when i > 0  i += 1 } return 0', 99],
+    ['let of a length, loop', 'let n = (s.len)~loop { let v = (s[..n] ?? "").len  return v + n when n > 1  n += 1 } return 0', 2],
+    ['=, return when', 'let i: u32 = 3  func g() -> bool { i = 5  return true }  assert s.len > 0  i = (0)~return (s[i] ?? 99) as u32 when g()  return 0', 99],
+    ['=, func that writes', 'let i: u32 = 3  assert s.len > 0  i = (0)~func h() { i = 5 } h()  return (s[i] ?? 99) as u32', 99],
+    ['=, func that reads', 'let i: u32 = 3  assert s.len > 0  i = (0)~func g() -> u32 { return (s[i] ?? 99) as u32 } i = 5  return g()', 99],
+    ['assert, =', 'let i: u32 = 0  assert (i < s.len)~i = (5)~return (s[i] ?? 99) as u32', 99],
+    ['assert, loop', 'let i: u32 = 0  assert (i < s.len)~loop { let v = (s[i] ?? 99) as u32  return v when i > 0  i += 5 } return 0', 99],
+    ['assert, a repeat', 'let i: u32 = 0  func g() -> u32 { i += 5  return i }  assert (i < s.len)~let a = [g(); 2]  return (s[i] ?? 99) as u32', 99],
+    ['assert, return when', 'let i: u32 = 0  func g() -> bool { i = 5  return true }  assert (i < s.len)~return (s[i] ?? 99) as u32 when g()  return 0', 99],
+    ['if, +=', 'let i: u32 = 0  if (i >= s.len)~{ return 0 }~i += (5)~return (s[i] ?? 99) as u32', 99],
+    ['a condition that writes, its block', 'let i: u32 = 0  func g() -> bool { i = 5  return true }  if i < s.len && g()~{~return (s[i] ?? 99) as u32~}~return 0', 99],
+    ['a condition that writes, else', 'let i: u32 = 0  func g() -> bool { i = 5  return false }  if i >= s.len || g()~{~return 0~}~else~{~return (s[i] ?? 99) as u32~}', 99],
+    ['a condition that writes, elif', 'let i: u32 = 0  func g() -> bool { i = 5  return false }  if i >= s.len || g()~{~return 0~}~elif (i < 9)~{~return (s[i] ?? 99) as u32~}~return 0', 99],
+    ['a while whose condition writes', 'let i: u32 = 0  func g() -> bool { i += 5  return true }  while i < s.len && g()~{~return (s[i] ?? 99) as u32~}~return 0', 99],
+    ['after a while, loop', 'let i: u32 = 0  while (i >= s.len)~{ i = 0 }~loop { let v = (s[i] ?? 99) as u32  return v when i > 0  i += 5 } return 0', 99],
+    ['in a for, =', 'for k in s.len~{~s = (s[..0])~loop { return (s[k] ?? 99) as u32 } } return 0', 99],
+    ['in range', 'let i = (0:u32)~while (i < s.len)~{~let v = (s[i]) as u32  i += (1)~return v when v > 96~}~return 0', 97],
+  ]
+  for (const [what, body, gives] of CASES) {
+    test(what, async () => {
+      for (const between of ['', ' ', '\n']) {
+        const source = `data m = "abcdef"\nfunc of(s: []u8) -> u32 { ${body.replaceAll('~', between)} }\nexport func f() -> u32 => of(m[..1])`
+        expect(errorsOf(source)).toEqual([])
+        const { instance } = (await WebAssembly.instantiate(await wasmOfSource(source) as BufferSource, {})) as unknown as WebAssembly.WebAssemblyInstantiatedSource
+        expect([between, (instance.exports.f as () => number)()]).toEqual([between, gives])
+      }
+    })
+  }
+})

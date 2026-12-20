@@ -208,6 +208,45 @@ describe('a value no number has a place for is refused where the generic is decl
   })
 })
 
+// A number decides whether an address or a range is an optional, so what is
+// wrong only of the one is said by the instances that have it (#693)
+describe('an address or a range that a number proves', () => {
+  const ps = 's: []mut u8, r: *mut [8]u8, i: u32'
+  // What the body does, and the numbers it is right for, of 2 and 9
+  const CASES: [string, number[]][] = [
+    ['assert s.len > 4  let p = &s[N]  p = none', [9]],
+    ['assert s.len > 4  let p = s[N..]  p = none', [9]],
+    ['assert i < 4  let p = &r[i + N]  p = none', [9]],
+    ['assert i < 4  let p = r[..i + N]  p = none', [9]],
+    ['assert s.len > 4  let p = if i == 1 { &s[N] } else { none }', [9]],
+    ['assert s.len > 4  let t = (&s[N], i)  t.0 = none', [9]],
+    ['assert s.len > 4  let p = &s[N]  p.* = 1', [2]],
+    ['assert s.len > 4  let p = s[N..]  p[..] = 1', [2]],
+    // (the number is below the length, and nothing says that i is)
+    ['assert N < s.len  let p = &s[i]  p = none', [2, 9]],
+    ['assert N < s.len && i < 4  let p = &s[i]  p = none', [2]],
+  ]
+  for (const [body, right] of CASES) {
+    test(body, () => {
+      const by = (n: string) => body.replaceAll('N', n)
+      const f = `func f(comptime n: u32, ${ps}) {\n${by('n')}\n}`
+      expect(declared(f)).toEqual([])
+      for (const n of [2, 9]) {
+        const instance = errorsOf(`${f}\nexport func run(${ps}) { f(${n}, s, r, i) }`)
+        expect({ n, right: instance.length === 0 }).toEqual({ n, right: right.includes(n) })
+        expect({ n, right: errorsOf(`func f(${ps}) {\n${by(`${n}`)}\n}`).length === 0 }).toEqual({ n, right: right.includes(n) })
+      }
+    })
+  }
+  test('an index that no number bounds is the declaration\'s', () => {
+    expect(declared(`func f(comptime n: u32, ${ps}) {\nassert n < s.len\ns[i] = 1\n}`).length).toBe(1)
+    expect(declared(`func f(comptime n: u32, ${ps}) {\nassert n < s.len && i < 4\ns[i] = 1\n}`)).toEqual([])
+  })
+  test('what is wrong of both is the declaration\'s', () => {
+    expect(declared(`func f(comptime n: u32, ${ps}) {\nassert s.len > 4\nlet p = &s[n]\np = none\nlet q: u32 = &s[n]\n}`).length).toBe(1)
+  })
+})
+
 // Random bodies over a few parameters: where the declaration is refused, every
 // instance is, its function written by hand, over the small numbers and those
 // around every edge. GENERIC_DECLARED sets how many.
@@ -316,7 +355,13 @@ describe('random generics', () => {
       // its length, or with a number (#693)
       const list = pick(['s', 's', 'q', 'r'])
       const at = pick<Text>([x, x, x, z, (by) => `${x(by)} + 1`])
-      const read: Text = (by) => `let ${local}: u8 = ${list}[${at(by)}]`
+      // (an address or a range is an optional where no number proves it)
+      const read = pick<Text>([
+        (by) => `let ${local}: u8 = ${list}[${at(by)}]`,
+        (by) => `let ${local}: u8 = ${list}[${at(by)}]`,
+        (by) => `let ${local} = &${list}[${at(by)}]\n${local} = none`,
+        (by) => `let ${local} = ${list}[${at(by)}..]\n${local} = none`,
+      ])
       if (kind === 9) return read
       if (kind === 10) {
         const most = pick<Text>([() => `${list}.len`, () => `${list}.len`, () => `${list}.len`, z])

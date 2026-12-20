@@ -13759,7 +13759,7 @@ With `a: u32#8`, `twice(a)` infers `twice(u32, a)` and succeeds ([3.3](#33-varia
 
 #### Errors in an instance
 
-A body that checks where it is declared checks in every instance, but for what depends on the numbers an instance is given ([8.7](#87-comptime-value-parameters)): that an index or a range is proven by a length, that a length is legal ([2.12](#212-limits)), and that comptime arithmetic has a value (an integer division by a constant 0). The declaration says what is wrong for every number, also where nothing calls the generic ([8.7](#87-comptime-value-parameters)), and these are checked in each instance. Such an error is reported at the line of the generic's body where it occurs, with the types and numbers as they are in that instance, followed by the instance:
+A body that checks where it is declared checks in every instance, but for what depends on the numbers an instance is given ([8.7](#87-comptime-value-parameters)): that an index or a range is proven by a length, that a length is legal ([2.12](#212-limits)), and that comptime arithmetic has a value (an integer division by a constant 0). The declaration says what is wrong for every number, also where nothing calls the generic ([8.7](#87-comptime-value-parameters)), and these are checked in each instance. So is what follows from a proof: after `assert s.len > 4`, `&s[n]` is a `*T` for an `n` of 2 and a `?*T` for one of 9, so `let p = &s[n]` and then `p = none` is an error in the first instance and none in the second. Such an error is reported at the line of the generic's body where it occurs, with the types and numbers as they are in that instance, followed by the instance:
 
 ```ents
 func third(comptime n: u32, xs: *[n]u32) -> u32 => xs[2]

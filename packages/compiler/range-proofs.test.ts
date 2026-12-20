@@ -695,6 +695,17 @@ describe('every range and length proven in a random program holds when it runs',
   }
   const CONSTANTS = ['0', '1', '1', '2', '3', '2147483648', '4294967295'].map((n) => `${n}:u32`)
 
+  // A program with nothing between most of its statements, or a condition and
+  // its block: what a let or an assignment gives is in parentheses, so that
+  // the next word may touch it (#737)
+  const packed = (body: string, sites: readonly Site[], random: () => number): string => {
+    const closed = (line: string) => /[)}\]{]$/.test(line.replace(/@(\d+)@$/, (_, k) => sites[Number(k)].plain))
+    const whole = (value: string) => value.split('{').length === value.split('}').length
+    return body.split('\n')
+      .map((line) => line.replace(/^(let \w+: u32 =|\w+ \+?=) (.+)$/, (all, start, value) => (whole(value) ? `${start} (${value})` : all)).replace(/\) \{/g, '){').replace(/\) when /g, ')when '))
+      .reduce((out, line) => `${out}${closed(out) && /^[a-z}]/.test(line) && random() < 0.9 ? '' : '\n'}${line}`)
+  }
+
   // A program, with @k where its site k is: a range that is read, or a copy
   interface Site { plain: string; twin: string }
   function program(seed: number): { body: string; sites: Site[] } {
@@ -915,7 +926,8 @@ describe('every range and length proven in a random program holds when it runs',
       }
       return `if ${compare()} ${block(depth - 1, loop)}${random() < 0.5 ? ` else ${block(depth - 1, loop)}` : ''}`
     }
-    const body = Array.from({ length: 8 }, () => statement(2, false)).join('\n')
+    const lines = Array.from({ length: 8 }, () => statement(2, false)).join('\n')
+    const body = seed % 2 === 0 ? packed(lines, sites, rng(seed * 31)) : lines
     return { body: `func put() { ${pick(['a', 'b', 'c', 'n', 't.x', 's.len', 'g', 'cell.used'])} = ${pick([...CONSTANTS, 'a', 'b', 'n'])} }
 func take() -> u32 { ${random() < 0.6 ? `${pick(['a', 'b', 'c', 'n', 't.x', 's.len', 'g', 'p.used'])} = ${pick([...CONSTANTS, 'b', 'n'])}  ` : ''}return ${pick(['1', '2', 'a', 'n'])} }
 ${body}`, sites }
