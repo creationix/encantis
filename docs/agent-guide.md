@@ -35,6 +35,8 @@ encantis symbols src/sha512.ents               # list all declarations in file
 encantis symbols src/                          # find symbols across all files in directory
 ```
 
+`references` on a name files share, one a file exports or imports, lists its uses in every file that has it, and the import in each that imports it. It looks in the `.ents` files of the git repository that holds the file, or without one, of the file's own folder, and the folders in it. Hidden folders and `node_modules` are left out. Where a file's folder could not all be read, it says so on stderr.
+
 If the same name appears multiple times on a line, the first occurrence is used. You can still use `file:line:col` (1-indexed) when you need precision.
 
 ## Rename refactoring
@@ -44,13 +46,15 @@ encantis rename src/sha512.ents:12:compress         # list all locations
 encantis rename src/sha512.ents:12:compress --json   # structured for automated edits
 ```
 
-Returns every location (definition + all references) so you can do a precise rename without regex search-and-replace.
+Returns every location (definition + all references) so you can do a precise rename without regex search-and-replace. It only lists the edits: no file is written.
+
+An exported name is renamed in the files that import it by the same name too, in the files `references` looks in. The name it is exported by stays, so a file that imports it by another name needs no edit. For that, `--json` has `exports`: `{"file": "lib.ents", "line": 1, "col": 8, "insert": "\"add\" "}` says to insert `"add" ` there, which makes `export func add` `export "add" func plus`. Leave it out and the files that import `"add"` no longer check. From a file that imports the name, only that file's own name for it is renamed.
 
 Each parameter, local, loop variable and `if let` binding is its own name, found from where it is defined and from each use: two loops that both use `i`, and a parameter named like a global, are renamed apart. A `data` or `def` a test declares is that test's own.
 
 A struct's field is renamed too, from where its struct declares it (a `type`, a generic type, a function's result type) or from any place that names it: `p.x`, `p.x = v`, `Pt(x: 1)`, a literal given for `Pt`, `let (x: a) = p`. Rename lists the declaration and the places where a value of *that* struct names the field. Another struct with the same fields is another struct: where a value of one is given to the other, renaming the field of one leaves the program unchecked, so check after renaming. Renaming a named result also renames its uses in the function body and any uses as a tuple field by callers.
 
-With `--json`, a field use is marked `"field": true`. A named result used as both field and value is marked `"both": true` and keeps its shorthand. At such a place a shorthand `x:` (followed by `,` or `)`) stands for the field and a variable of its name: write it out as `left: x`, so that the variable keeps its name. From a shorthand itself, rename renames the variable; then write `x: left`. A field of a struct another module declares is refused: rename it in that module, and in each module that names it. On a field's name `definition` and `references` find nothing, and `hover` after a point shows the member's type.
+With `--json`, a field use is marked `"field": true`. A named result used as both field and value is marked `"both": true` and keeps its shorthand. At such a place a shorthand `x:` (followed by `,` or `)`) stands for the field and a variable of its name: write it out as `left: x`, so that the variable keeps its name. From a shorthand itself, rename renames the variable; then write `x: left`. A field of a struct another module declares is refused: rename it in that module, and in each module that names it. On a field's name `references` lists the places of this file that name the field, as rename does, and not those of other files. `definition` finds nothing there, and `hover` after a point shows the member's type.
 
 ## Queries inside generics
 
@@ -305,8 +309,8 @@ Each of these is a syntax error whose message says what to write:
 | `wasm <file> [-o out]` | Emit WASM binary, without `-o` next to the source |
 | `hover <file>:<line>:<name>` | Show type info |
 | `definition <file>:<line>:<name>` | Go to definition |
-| `references <file>:<line>:<name>` | Find all usages |
-| `rename <file>:<line>:<name>` | All locations for rename |
+| `references <file>:<line>:<name>` | Find all uses, across the files of the repository (or folder) that holds the file |
+| `rename <file>:<line>:<name>` | All locations for rename, in the same files; writes none |
 | `symbols <file\|dir>` | List declarations |
 | `signature <file>:<line>:<name>` | Function signature |
 | `fmt <files...> [--check]` | Auto-format |

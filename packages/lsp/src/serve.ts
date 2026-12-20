@@ -60,10 +60,9 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { parse } from '@encantis/compiler/parser';
 import { type ImportDecl, type ImportItem, type Module, type Pattern, type Span, walkModule } from '@encantis/compiler/ast';
 import { BUILTIN_NAMES, fieldNamedAt, genericDeclaring, namedPartAt, type ProgramCheckResult, type TypeCheckResult, typecheck, typecheckProgram } from '@encantis/compiler/checker';
-import { getSourceImports, isSourceImport, loadModule, realPathOf, resolveModulePath } from '@encantis/compiler/loader';
+import { getSourceImports, loadModule, realPathOf, resolveModulePath } from '@encantis/compiler/loader';
 import { buildMeta, type MetaError, type MetaHint, type MetaOptions, type MetaOutput, type MetaSymbol } from '@encantis/compiler/meta';
 import { formatEncantis, formatLine } from '@encantis/compiler/formatter';
-import * as nodePath from 'path';
 import { namesIn, recoverParse, untrusted } from './recover';
 import { leftOutSymbols, outline } from './outline';
 import { BUILTIN_DOCS, BUILTINS, builtinText, CONVERSIONS, TYPE_DOCS } from './words';
@@ -71,9 +70,10 @@ import { complete, signatureHelp } from './complete';
 import { type Call, callsOf, type Holder, holderNamedAt, holdersOf, type Target } from './calls';
 import { bindingShown, inlayHints } from './hints';
 import { applyRename, planRename, type RenamePlan, refusedName } from './rename';
-import { payloadFieldNamed, rename, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
-import { literalAt, nameAfter, pieceAt, pieces } from './scan';
-import { exportedAt, type SharedName, sharedNames } from './shared';
+import { fieldReferences, payloadFieldNamed, rename, resultReferences, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
+import { fileOf, pathFor, pathOf, sameFileSystem, uriFor, uriOf } from './paths';
+import { literalAt, nameAfter, pieceAt } from './scan';
+import { checkedAlone, exportedAt, type Files, importedIn, importersOf, referencesTo, sameNameIn, type SharedName, sharedNamed, sharedNames } from './shared';
 import { typeToString } from '@encantis/compiler/types';
 import { branchGroupAt, branchHoverAt, labelAt, type BranchGroup } from '@encantis/compiler/branches';
 
@@ -359,108 +359,6 @@ export interface ServerOptions {
 export interface FoundFiles {
   uris: string[];
   incomplete?: string;
-}
-
-// The source files a text that does not parse imports, as far as an import
-// of one can be read in it: a module's path in double quotes after `import`,
-// with nothing but space and comments between. An import in a comment is
-// none. (Part of a module that recovery left out, where nothing else says
-// what it imports.)
-function importedIn(text: string): string[] {
-  const found: string[] = [];
-  // The code before the next piece, its comments left out
-  let code = '';
-  let at = 0;
-  for (const piece of pieces(text, text.length)) {
-    code += text.slice(at, piece.start);
-    at = piece.end;
-    if (piece.kind === 'comment') continue;
-    if (piece.kind === 'quoted' && !piece.open && text[piece.start] === '"' && /(?<![A-Za-z0-9_])import\s*$/.test(code)) {
-      const spec = text.slice(piece.start + 1, piece.end - 1);
-      if (isSourceImport(spec)) found.push(spec);
-    }
-    code = '';
-  }
-  return found;
-}
-
-// The path the loader names a document's file by: a file's path (pathOf),
-// or for a document of another file system (a web editor's, vscode-vfs://),
-// the path of its URI, where the URI has one. Null for a document of no
-// file (untitled:).
-// It is resolved, as the loader resolves the paths it is given and those it
-// makes: on Windows it gets the drive of the current directory, which the
-// URI made from it again does not have.
-export function pathFor(uri: string, paths: Paths = nodePath): string | null {
-  if (uri.startsWith('file:')) return pathOf(uri, paths);
-  try {
-    const url = new URL(uri);
-    return url.pathname.startsWith('/') ? paths.resolve(decodeURIComponent(url.pathname)) : null;
-  } catch {
-    return null;
-  }
-}
-
-// The URI of a path the loader made, on the file system of a document
-export function uriFor(path: string, near: string, paths: Paths = nodePath): string {
-  if (near.startsWith('file:')) return uriOf(path, paths);
-  const url = new URL(near);
-  const slashed = paths.sep === '\\' ? path.replace(/^[A-Za-z]:/, '').replace(/\\/g, '/') : path;
-  return `${url.protocol}//${url.host}${slashed.split('/').map(encodeURIComponent).join('/')}`;
-}
-
-// Whether two documents are on one file system: of the same scheme and host
-function sameFileSystem(a: string, b: string): boolean {
-  if (a.startsWith('file:') || b.startsWith('file:')) return a.startsWith('file:') && b.startsWith('file:');
-  try {
-    const x = new URL(a);
-    const y = new URL(b);
-    return x.protocol === y.protocol && x.host === y.host;
-  } catch {
-    return false;
-  }
-}
-
-// What the paths of files are on the platform the server runs on: path's
-// own, or path.win32 or path.posix to see what they are on another.
-type Paths = Pick<typeof nodePath, 'resolve' | 'sep'>;
-
-// The path of the file a file: URI names, as the loader names that file
-// (path.resolve), or null for a document that is no file. Compared with the
-// paths the loader asks for and names modules by, it is the same string for
-// the same file. On Windows it has its drive, and the drive letter is in
-// lower case, as VS Code writes it (file:///d%3A/...), whichever case the
-// URI has; a URI with a host is a UNC path.
-export function pathOf(uri: string, paths: Paths = nodePath): string | null {
-  if (!uri.startsWith('file://')) return null;
-  let path: string;
-  let host: string;
-  try {
-    const url = new URL(uri);
-    path = decodeURIComponent(url.pathname);
-    host = url.host === 'localhost' ? '' : url.host;
-  } catch {
-    return null;
-  }
-  if (paths.sep === '\\') {
-    if (host) path = `//${host}${path}`;
-    else if (/^\/[A-Za-z]:/.test(path)) path = path.slice(1);
-  } else if (host) {
-    return null;
-  }
-  return paths.resolve(path).replace(/^[A-Z]:/, drive => drive.toLowerCase());
-}
-
-// The file: URI of a path the loader made, each part of it encoded (a # or
-// a ? is part of a name, not the start of a fragment or a query)
-export function uriOf(path: string, paths: Paths = nodePath): string {
-  const slashed = paths.sep === '\\' ? path.replace(/\\/g, '/') : path;
-  const encode = (parts: string[]) => parts.map(part => (/^[A-Za-z]:$/.test(part) ? part : encodeURIComponent(part))).join('/');
-  if (paths.sep === '\\' && slashed.startsWith('//')) {
-    const [host, ...rest] = slashed.slice(2).split('/');
-    return `file://${host}/${encode(rest)}`;
-  }
-  return `file://${slashed.startsWith('/') ? '' : '/'}${encode(slashed.split('/'))}`;
 }
 
 // An error message with the places it says (`first declared at 1:15`, `at
@@ -1122,6 +1020,17 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     return symbol && answersFor(cached, document, symbol) ? { symbol, uri: params.textDocument.uri, analysis: cached } : null;
   }
 
+  // Where a symbol is declared, and then its uses: a named result's are also
+  // those of the field it is, where a caller names it
+  function placesOf({ symbol, uri, analysis }: NonNullable<ReturnType<typeof symbolAt>>): Location[] {
+    const def = locationOf(uri, symbol, symbol.def);
+    const defined = offsetAt(analysis.text, def.range.start);
+    const result = symbol.kind === 'local' || symbol.kind === 'param' ? resultReferences(analysis.module, analysis.check, defined) : null;
+    if (!result) return [def, ...symbol.refs.map((key) => locationOf(uri, symbol, key))];
+    const uses = result.filter((at) => at !== defined && answersAt(analysis, at));
+    return [def, ...locationsOf(uri, analysis.text, uses.map((at) => ({ at, length: symbol.name.length })))];
+  }
+
   function locationOf(uri: string, symbol: MetaSymbol, key: string): Location {
     const [line, character] = key.split(':').map(Number);
     return { uri, range: { start: { line, character }, end: { line, character: character + symbol.name.length } } };
@@ -1192,6 +1101,12 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     return { start: offsetToPosition(text, offset), end: offsetToPosition(text, offset + length) };
   }
 
+  // Many places of one text
+  function locationsOf(uri: string, text: string, places: { at: number; length: number }[]): Location[] {
+    const document = TextDocument.create(uri, 'encantis', 0, text);
+    return places.map(({ at, length }) => ({ uri, range: { start: document.positionAt(at), end: document.positionAt(at + length) } }));
+  }
+
   connection.onDefinition(whenChecked((params: TextDocumentPositionParams): Location | null => {
     const exported = exportAt(params);
     if (exported) return exported;
@@ -1217,14 +1132,35 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const word = getWordAtOffset(text, document.offsetAt(params.position));
     if (!analysis || !word || !answersAt(analysis, word.start)) return null;
     const places = analysis.check.fieldNames.get(word.start) ?? [];
-    if (places.length !== 1) return null;
-    const [{ file, offset }] = places;
-    const length = word.end - word.start;
-    if (file === null) return { uri: params.textDocument.uri, range: rangeAt(text, offset, length) };
-    const open = documentAt(file, params.textDocument.uri);
+    return places.length === 1 ? declaredPlace(params.textDocument.uri, analysis, places[0], word.end - word.start) : null;
+  }
+
+  // Where a field is declared, in a document or a file of its program
+  function declaredPlace(uri: string, analysis: Analysis, { file, offset }: { file: string | null; offset: number }, length: number): Location | null {
+    if (file === null) return { uri, range: rangeAt(analysis.text, offset, length) };
+    const open = documentAt(file, uri);
     const source = open?.getText() ?? analysis.sources?.get(file);
-    if (source === undefined) return null;
-    return { uri: open?.uri ?? uriFor(file, params.textDocument.uri), range: rangeAt(source, offset, length) };
+    return source === undefined ? null : { uri: open?.uri ?? uriFor(file, uri), range: rangeAt(source, offset, length) };
+  }
+
+  // What is no symbol of the module, at a position that declares or names
+  // it, for its references: a field of a struct or an enum's payload, or a
+  // variant whose name is an earlier declaration's (clashAt). `own` is where
+  // this document declares it, `elsewhere` where another file does.
+  function memberAt(params: TextDocumentPositionParams): { own: number[]; elsewhere: Location[]; uses: number[]; length: number; analysis: Analysis } | null {
+    const { uri } = params.textDocument;
+    const document = documents.get(uri);
+    const analysis = document && analysisOf(uri, document.getText());
+    const word = analysis && getWordAtOffset(analysis.text, document.offsetAt(params.position));
+    if (!word || !answersAt(analysis, word.start)) return null;
+    const length = word.end - word.start;
+    const clash = clashAt(params);
+    const found = clash ? { declared: [{ file: null, offset: clash.found.declared }], uses: clash.found.uses } : fieldReferences(analysis.module, analysis.check, word.start);
+    if (!found || analysis.recovered?.unseenNames.has(word.word)) return null;
+    const own = found.declared.filter((d) => d.file === null).map((d) => d.offset);
+    if (!own.every((at) => answersAt(analysis, at))) return null;
+    const elsewhere = found.declared.filter((d) => d.file !== null).flatMap((d) => declaredPlace(uri, analysis, d, length) ?? []);
+    return { own, elsewhere, uses: found.uses.filter((at) => answersAt(analysis, at)), length, analysis };
   }
 
   // The file an import's path names, where the position is in the path
@@ -1463,18 +1399,15 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // Each goes on working, as the name exported stays, and which ones keep
   // the old name is said.
   async function importersRenamed(uri: string, start: number, name: string, newName: string): Promise<TextDocumentEdit[]> {
-    const read = reader();
-    const renamed = (await sharedIn(uri, read)).find((s) => s.uri === uri && (s.at === start || s.uses.includes(start)));
+    const files = filesBy(reader());
+    const renamed = (await files.shared(uri)).find((s) => s.uri === uri && (s.at === start || s.uses.includes(start)));
     if (!renamed) return [];
     const changes: TextDocumentEdit[] = [];
     const left: string[] = [];
-    for (const other of await importersOf(uri, renamed.exported, read)) {
+    for (const { uri: other, text, at: imported } of await sameNameIn(files, renamed)) {
       const document = documents.get(other);
-      const text = await read(other);
-      const same = (await sharedIn(other, read)).find((s) => s.exported === renamed.exported && s.name === name && fileOf(s.uri) === fileOf(uri));
-      if (text === null || !same) continue;
       const analysis: Awaited<ReturnType<typeof closedAnalysis>> = document ? analysisOf(other, text) : await closedAnalysis(other, text);
-      const plan = analysis && !analysis.recovered?.unseenNames.has(name) ? planRename(text, analysis.module, analysis.check, same.at) : null;
+      const plan = analysis && !analysis.recovered?.unseenNames.has(name) ? planRename(text, analysis.module, analysis.check, imported) : null;
       const edited = plan && !('refused' in plan) ? applyRename(text, plan, newName) : null;
       if (!analysis || !edited || (await renameProblem(other, analysis, edited, newName, name, analysis.alone))) {
         left.push(other.replace(/^.*\//, ''));
@@ -1575,13 +1508,6 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     return options.readUri ? options.readUri(uri).catch(() => null) : null;
   }
 
-  // A file by its real path, its symbolic links resolved; a document of no
-  // file by its URI
-  function fileOf(uri: string): string {
-    const path = pathFor(uri);
-    return path ? (realPathOf(path) ?? path) : uri;
-  }
-
   // The open documents, and the workspace's files that are not open
   async function sourceUris(): Promise<string[]> {
     const open = documents.all().map((d) => d.uri);
@@ -1658,23 +1584,24 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       return group.places.map((p) => ({ range: rangeAt(text, p.offset, p.length), kind: DocumentHighlightKind.Text }));
     }
     const found = symbolAt(params);
-    if (!found) {
-      const field = payloadFieldAt(params) ?? clashAt(params);
-      if (!field) return null;
-      const { declared, uses } = field.found;
-      return uses.map((at) => ({ range: rangeAt(field.analysis.text, at, field.length), kind: at === declared ? DocumentHighlightKind.Write : DocumentHighlightKind.Read }));
-    }
-    const { symbol, uri, analysis } = found;
-    if (analysis.recovered?.unseenNames.has(symbol.name)) return null;
     // An assignment's =, not == or a match arm's =>, and each name a set
     // assigns. Only a variable is assigned: a type's name before an = is in
     // an annotation (let p: Point = ...).
     const assigned = /^\s*(?:[-+*/%&|^]\|?|<<<?|>>>?)?=(?![=>])/;
+    if (!found) {
+      const member = memberAt(params);
+      if (!member) return null;
+      const { own, uses, length, analysis } = member;
+      const { text } = analysis;
+      const ranges = locationsOf(params.textDocument.uri, text, uses.map((at) => ({ at, length })));
+      return uses.map((at, i) => ({ range: ranges[i].range, kind: own.includes(at) || assigned.test(text.slice(at + length, at + length + 80)) ? DocumentHighlightKind.Write : DocumentHighlightKind.Read }));
+    }
+    const { symbol, analysis } = found;
+    if (analysis.recovered?.unseenNames.has(symbol.name)) return null;
     const variable = symbol.kind === 'local' || symbol.kind === 'param' || symbol.kind === 'global';
     const set = variable ? setTargets(analysis.module) : new Set<number>();
     const lines = analysis.text.split('\n');
-    return [symbol.def, ...symbol.refs].map((key, i) => {
-      const { range } = locationOf(uri, symbol, key);
+    return placesOf(found).map(({ range }, i) => {
       const after = lines[range.end.line]?.slice(range.end.character) ?? '';
       const write = i === 0 || (variable && (assigned.test(after) || set.has(offsetAt(analysis.text, range.start))));
       return { range, kind: write ? DocumentHighlightKind.Write : DocumentHighlightKind.Read };
@@ -1715,21 +1642,25 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       return keys.map((at) => ({ uri: params.textDocument.uri, range: rangeAt(branches.text, at, label.name.length) }));
     }
     const shared = sharedAt(params);
-    if (shared) return referencesTo(shared, params.context?.includeDeclaration === true);
+    if (shared) {
+      return referencesTo(filesBy(reader()), shared, params.context?.includeDeclaration === true).then((found) =>
+        found.flatMap(({ uri, text, places }) => locationsOf(uri, text, places)),
+      );
+    }
     const found = symbolAt(params);
     if (!found) {
-      const field = payloadFieldAt(params) ?? clashAt(params);
-      if (!field) return null;
-      const { declared, uses } = field.found;
-      const keys = params.context?.includeDeclaration ? uses : uses.filter((at) => at !== declared);
-      return keys.map((at) => ({ uri: field.uri, range: rangeAt(field.analysis.text, at, field.length) }));
+      const member = memberAt(params);
+      if (!member) return null;
+      const { own, elsewhere, uses, length, analysis } = member;
+      const { uri } = params.textDocument;
+      const all = params.context?.includeDeclaration === true;
+      return [...(all ? elsewhere : []), ...locationsOf(uri, analysis.text, uses.filter((at) => all || !own.includes(at)).map((at) => ({ at, length })))];
     }
-    const { symbol, uri, analysis } = found;
+    const { symbol, analysis } = found;
     // A use in what was left out, or in a declaration that can differ once
     // that is written again, may not be listed.
     if (analysis.recovered?.unseenNames.has(symbol.name)) return null;
-    const keys = params.context?.includeDeclaration ? [symbol.def, ...symbol.refs] : symbol.refs;
-    return keys.map(key => locationOf(uri, symbol, key));
+    return placesOf(found).slice(params.context?.includeDeclaration ? 0 : 1);
   }));
 
   // The name files share that is written at a position of an open document
@@ -1738,32 +1669,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const analysis = document && analysisOf(document.uri, document.getText());
     const word = analysis && getWordAtOffset(analysis.text, document.offsetAt(params.position));
     if (!word || !answersAt(analysis, word.start) || analysis.recovered?.unseenNames.has(word.word)) return null;
-    const { start } = word;
-    return sharedOfAnalysis(document.uri, analysis).find((s) => s.at === start || s.quoted === start || s.uses.includes(start)) ?? null;
-  }
-
-  // Where a name files share is written: where it is declared, its uses
-  // there, and in each file that imports it the import and its uses
-  async function referencesTo({ uri, exported }: SharedName, includeDeclaration: boolean): Promise<Location[]> {
-    const read = reader();
-    const found: Location[] = [];
-    const add = async (file: string, isDeclared: boolean) => {
-      const text = await read(file);
-      if (text === null) return;
-      const places = new Map<number, number>();
-      for (const s of await sharedIn(file, read)) {
-        if (s.exported !== exported || fileOf(s.uri) !== fileOf(uri)) continue;
-        if (!isDeclared || includeDeclaration) places.set(s.at, s.name.length);
-        for (const at of s.uses) places.set(at, s.name.length);
-      }
-      const document = TextDocument.create(file, 'encantis', 0, text);
-      for (const [at, length] of [...places].sort(([a], [b]) => a - b)) {
-        found.push({ uri: file, range: { start: document.positionAt(at), end: document.positionAt(at + length) } });
-      }
-    };
-    await add(uri, true);
-    for (const file of await importersOf(uri, exported, read)) await add(file, false);
-    return found;
+    return sharedNamed(sharedOfAnalysis(document.uri, analysis), word.start);
   }
 
   // -----------------------------------------------------------------------------
@@ -1844,22 +1750,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     return analysis ? sharedOfAnalysis(uri, analysis) : [];
   }
 
-  // The files of the workspace that import a file and what it exports by a
-  // name, or may
-  async function importersOf(uri: string, exported: string, read: Read): Promise<string[]> {
-    const own = fileOf(uri);
-    const isOwn = (other: string) => other === uri || fileOf(other) === own;
-    const found: string[] = [];
-    for (const other of await sourceUris()) {
-      const path = pathFor(other);
-      if (path === null || !sameFileSystem(other, uri) || isOwn(other)) continue;
-      const text = await read(other);
-      // (a name written with an escape is not seen in the text)
-      if (text === null || !(text.includes(`"${exported}"`) || text.includes('\\'))) continue;
-      if (importedIn(text).some((spec) => isOwn(uriFor(resolveModulePath(spec, path), other)))) found.push(other);
-    }
-    return found;
-  }
+  const filesBy = (read: Read): Files => ({ list: sourceUris, read, shared: (uri) => sharedIn(uri, read) });
 
   async function fileCalls(uri: string, read: Read): Promise<FileCalls | null> {
     const open = documents.get(uri);
@@ -1880,14 +1771,9 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     if (text === null) return null;
     const known = callsOfFile.get(uri);
     if (known?.document.getText() === text) return known;
-    const parsed = parse(text);
-    const recovered = parsed.module ? null : recoverParse(text, parse, parsed);
-    const module = parsed.module ?? recovered?.module;
-    if (!module) return null;
-    // Checked on its own, not in its program: an import names what it imports,
-    // and a method call names its function also where the type of its receiver
-    // is another file's, and not known here
-    const check = typecheck(module, { source: recovered?.text ?? text });
+    const alone = checkedAlone(text);
+    if (!alone) return null;
+    const { module, check } = alone;
     const found = { ...callsIn(TextDocument.create(uri, 'encantis', 0, text), module, check), shared: sharedNames(module, check, text, uri, importedBy(uri)) };
     callsOfFile.set(uri, found);
     return found;
@@ -1950,7 +1836,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     };
     await add(item.uri, (to) => 'at' in to && to.at === holder.nameAt);
     if (holder.exported === undefined) return found;
-    for (const uri of await importersOf(item.uri, holder.exported, read)) {
+    for (const uri of await importersOf(filesBy(read), item.uri, holder.exported)) {
       await add(uri, (to) => 'uri' in to && to.name === holder.exported && fileOf(to.uri) === own);
     }
     return found;
