@@ -6,9 +6,12 @@
 // and each gives it how files are read and (desktop only) how to optimize.
 // =============================================================================
 
+import type { Build, MappedFunction } from '@encantis/cli/src/sourcemap';
+import type { Plan } from '@encantis/cli/src/wasm';
 import { typecheckProgram } from '@encantis/compiler/checker';
 import { BuildError, programToWat, programToWatWithTests } from '@encantis/compiler/codegen';
 import { loadModule } from '@encantis/compiler/loader';
+import type { CompiledProgram } from '@encantis/compiler/places';
 import wabt from 'wabt';
 
 export type WatDisplayMode = 'raw' | 'flat' | 'folded';
@@ -17,7 +20,12 @@ export type WatDisplayMode = 'raw' | 'flat' | 'folded';
 // (the smallest of several tries)
 export type OptLevel = 'none' | 'optimize' | 'release';
 
-export type Optimize = (wasm: Uint8Array, level: Exclude<OptLevel, 'none'>) => Promise<Uint8Array>;
+// How a preview is optimized: the CLI's optimizeByPlan, and mappedFunctions,
+// which gives the places of the instructions of what that made
+export interface Optimizer {
+  optimize(wasm: Uint8Array, level: Exclude<OptLevel, 'none'>): Promise<{ wasm: Uint8Array; plan: Plan | null }>;
+  places(build: Build): Promise<MappedFunction[]>;
+}
 
 // Reads a source file by the path the loader names it by: its text, or null.
 export type ReadFile = (path: string) => Promise<string | null>;
@@ -27,11 +35,13 @@ export type ReadFile = (path: string) => Promise<string | null>;
 export interface RenderedWat {
   text: string;
   wasmSize: number | null;
+  // The modules the text was made of, by which its links are found
+  build?: Pick<Build, 'unoptimized' | 'wasm' | 'plan'>;
 }
 
 // The program a file is the entry of, compiled to WAT, or why it is not: the
 // text of a WAT comment.
-export async function compileToWat(path: string, readFile: ReadFile, withTests: boolean): Promise<{ wat: string } | { error: string }> {
+export async function compileToWat(path: string, readFile: ReadFile, withTests: boolean): Promise<CompiledProgram | { error: string }> {
   const load = await loadModule(path, { includeTests: withTests, readFile });
   if (load.errors.length > 0) {
     return { error: load.errors.map(e => `;; ${e.filePath}: ${firstLine(e.message)}`).join('\n') };
@@ -50,7 +60,7 @@ export async function compileToWat(path: string, readFile: ReadFile, withTests: 
     const wat = withTests
       ? programToWatWithTests(load.modules, check.results, load.entry.path).wat
       : programToWat(load.modules, check.results, load.entry.path);
-    return { wat };
+    return { modules: load.modules, checked: check.results, entry: load.entry.path, withTests, wat };
   } catch (e) {
     if (e instanceof BuildError) return { error: `;; ${firstLine(e.message)}` };
     throw e;
@@ -86,37 +96,38 @@ export async function renderWat(
   rawWat: string,
   mode: WatDisplayMode,
   optLevel: OptLevel,
-  optimize?: Optimize,
+  optimizer?: Optimizer,
 ): Promise<RenderedWat> {
   const w = await getWabt();
   // The size is of the module `encantis wasm` writes, which has no names.
-  let binary: Uint8Array;
+  let unoptimized: Uint8Array;
   try {
-    binary = assemble(w, rawWat, false);
+    unoptimized = assemble(w, rawWat, false);
   } catch (e) {
     return { text: `${rawWat}\n\n;; wabt: ${messageOf(e)}`, wasmSize: null };
   }
 
-  if (optLevel !== 'none' && optimize) {
+  let wasm = unoptimized;
+  let plan: Plan | null = null;
+  if (optLevel !== 'none' && optimizer) {
     try {
-      binary = await optimize(binary, optLevel);
+      ({ wasm, plan } = await optimizer.optimize(unoptimized, optLevel));
     } catch (e) {
       return { text: `${rawWat}\n\n;; optimization error: ${messageOf(e)}`, wasmSize: null };
     }
   } else if (mode === 'raw') {
-    return { text: rawWat, wasmSize: binary.length };
+    return { text: rawWat, wasmSize: wasm.length, build: { unoptimized, wasm, plan } };
   }
 
-  const wasmSize = binary.length;
   // Unoptimized, the module is shown with the compiler's names. binaryen
   // keeps none, and wabt makes up names for what has none.
-  const shown = optLevel === 'none' || !optimize ? assemble(w, rawWat, true) : binary;
+  const shown = optLevel === 'none' || !optimizer ? assemble(w, rawWat, true) : wasm;
   const mod = w.readWasm(shown, { readDebugNames: true, simd: true, multi_value: true, bulk_memory: true });
   try {
     mod.generateNames();
     mod.applyNames();
     const text = mod.toText({ foldExprs: mode === 'folded', inlineExport: true });
-    return { text: tidyWat(text, rawWat), wasmSize };
+    return { text: tidyWat(text, rawWat), wasmSize: wasm.length, build: { unoptimized, wasm, plan } };
   } finally {
     mod.destroy();
   }

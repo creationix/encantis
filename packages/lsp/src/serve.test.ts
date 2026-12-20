@@ -355,9 +355,10 @@ describe('a document with source imports', () => {
     const files = new Map([[pathOf(libUri), 'export func dbl(x: u32) -> u32 => x * 2\n']])
     const { diagnostics, at, handlers } = await open([[mainUri, twice]], async (path) => files.get(path) ?? null)
     expect(diagnostics).toEqual([])
-    const refs = (offset: number) => (handlers.get('onReferences')?.({ ...at(offset), context: { includeDeclaration: true } }) as Location[]).map((l) => l.range.start.line)
-    expect(refs(twice.indexOf('dbl(x'))).toEqual([0, 1, 2])
-    expect(refs(twice.lastIndexOf('dbl(x'))).toEqual([0, 1, 2])
+    const refs = async (offset: number) =>
+      ((await handlers.get('onReferences')?.({ ...at(offset), context: { includeDeclaration: true } })) as Location[]).filter((l) => l.uri === mainUri).map((l) => l.range.start.line)
+    expect(await refs(twice.indexOf('dbl(x'))).toEqual([0, 1, 2])
+    expect(await refs(twice.lastIndexOf('dbl(x'))).toEqual([0, 1, 2])
     expect((handlers.get('onDefinition')?.(at(twice.indexOf('dbl(1'))) as Location).range.start.line).toBe(0)
   })
 
@@ -371,8 +372,9 @@ describe('a document with source imports', () => {
     const call = MAIN.lastIndexOf('bucket(')
     const line = (location: Location) => `${location.range.start.line}:${location.range.start.character}`
     expect(line(handlers.get('onDefinition')?.(at(call)) as Location)).toBe('0:29')
-    const references = handlers.get('onReferences')?.({ ...at(call), context: { includeDeclaration: false } }) as Location[]
-    expect(references.map(line)).toEqual(['1:32', '2:32'])
+    const references = (await handlers.get('onReferences')?.({ ...at(call), context: { includeDeclaration: false } })) as Location[]
+    // (declared in the other file: the import is a use of it)
+    expect(references.map(line)).toEqual(['0:29', '1:32', '2:32'])
   })
 
   // From the import, the next step: what the other file exports, from the
