@@ -15169,7 +15169,7 @@ WASI's calls take such structs: `fd_write` reads a list of `ciovec`s, each an ad
 
 A fixed array that is a field of a struct in memory lies there in place, its elements one after another at the field's offset. There it has an address, and wherever an index is not a constant it is reached through that address, as the `*[N]T` it is: `p.items[i]` with `p` a `*mut Pool` is `p.items` seen as a `*mut [64]Entity`, indexed. Nothing is loaded but the element, and the rules are a `*[N]T`'s ([4.7](#47-bounds-checked-indexing)): a constant or ranged index is proven and needs no check, any other is resolved with `if let` or `??`, and a write with one goes through the element's address, `&p.items[i]`, a `?*mut Entity`. The pointer is as mutable as the place: through a `*Pool` it is a `*[64]Entity`, and a write is refused as any write through a const pointer is. A loop, a range and `&` reach the array the same way: `for e in p.items`, `p.items[a..b]`, and `&p.items`, which is the `*mut [64]Entity` itself, to pass where a pointer or a slice is wanted. Any other value in memory has its address too: `&p.count` is a `*mut u32`. A constant index picks the element where it lies: `p.items[2].x` is one load at a constant offset. Read whole, with no index, range, loop or `&`, the field is the array's value: `let c = p.items` loads its N elements into registers (`p.items` and `p.*.items` are the same), and a later write to `p.items[0]` does not change `c`. That value is no slice: with `bag.items` a `[3]u32` (below), `sum(bag.items)` for a `[]u32` is `argument 1: cannot assign [3]u32 to []u32`, so pass the place, `sum(&bag.items)`.
 
-An array of fixed arrays lies there nested, row after row (`sizeof([N][M]T)` is `N × M × sizeof(T)`), as it does everywhere ([Nesting](#nesting)): `m.tiles[r][c]` is the byte `r × M + c` from the start of the field, with the row index checked against N and the column against M. A row reached by a run-time index, `m.tiles[r]` with `r` ranged or resolved, is a `*[M]T`: it passes where a `[]T` is wanted, and `m.tiles[r][..] = src` with `src` a `*[M]T` copies the M elements with one `memory.copy`. A constant index picks the row where it lies, as it picks any element. Indexed, ranged, looped over, stored to or given to `&`, that row is reached in place: `m.tiles[0][2]`, `m.tiles[0][..] = src`, `for t in m.tiles[1]`, `m.tiles[0] = src.*`, `&m.tiles[0]`. Read whole, it is the row's value, a `[M]T` loaded into registers, so with `sum(s: []u8)`, `sum(m.tiles[0])` is `argument 1: cannot assign [4]u8 to []u8`: pass `&m.tiles[0]`.
+An array of fixed arrays lies there nested, row after row (`sizeof([N][M]T)` is `N × M × sizeof(T)`), as it does everywhere ([Nesting](#nesting)): `m.tiles[r][c]` is the byte `r × M + c` from the start of the field, with the row index checked against N and the column against M. `m.tiles[r]` is the row's value, a `[M]T`, whatever the index is, and `&m.tiles[r]` its address, a `*[M]T`, as for any element ([Nesting](#nesting)). Indexed, ranged, looped over, stored to or given to `&`, the row is reached in place, and no more of it is loaded: `m.tiles[r][2]`, `m.tiles[r][..] = src`, `for t in m.tiles[r]`, `m.tiles[r] = m.tiles[0]`, `&m.tiles[r]`. Read whole, it is loaded into registers, so with `sum(s: []u8)`, `sum(m.tiles[r])` is `argument 1: cannot assign [4]u8 to []u8: write &m.tiles[r] for its address`. The same goes for a loop: `for row in m.tiles` copies each row, and `for &row in m.tiles` gives its address, to loop over or index at run time.
 
 Only a value in memory has an address. A struct in a variable, a parameter or a call's result is held in registers ([9.2](#92-by-value-vs-by-reference-passing)), and so is each field of it: indexing its array at run time is an error, as for any fixed array in registers, and so is `&` of it.
 
@@ -15212,7 +15212,12 @@ func sum(s: []u8) -> u32 {
   for x in s { t += x }
   return t
 }
-func row_sum(r: u32#3) -> u32 => sum(map.tiles[r])   // a run-time row: a *mut [4]u8
+func row_sum(r: u32#3) -> u32 => sum(&map.tiles[r])  // a row is passed by its address
+func swap_rows(a: u32#3, b: u32#3) {
+  let row = map.tiles[a]                              // a copy, in registers
+  map.tiles[a] = map.tiles[b]                         // from one place to the other
+  map.tiles[b] = row
+}
 
 test "an array field in memory is indexed there" {
   assert spawn(3, 4) != none
@@ -15224,7 +15229,11 @@ test "an array field in memory is indexed there" {
   assert all()[0].y == 4
   set_tile(2, 3, 9)
   assert map.tiles[2][3] == 9
-  assert row_sum(2) == 9 && sum(&map.tiles[2]) == 9   // a constant row is passed by &
+  assert row_sum(2) == 9
+  swap_rows(0, 2)
+  assert row_sum(0) == 9 && row_sum(2) == 0
+  for &row in map.tiles { row[0] += 1 }               // each row where it lies
+  assert sum(&map.tiles[0]) == 10 && map.tiles[2][0] == 1
   for i in 70 { spawn(1, 1) }
   assert pool.count == 64
   let n = count_cell()
@@ -15747,7 +15756,7 @@ A float truncates toward zero, and the `trunc` instructions trap on NaN, an infi
 | `for i in n { ... }` | `(local.set $i (i32.const 0)) (if $break G (then (loop $__next (block $continue ...) (br_if $__next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) n)))))`. The guard `G` is `n` for an unsigned count, and `(i32.gt_s n (i32.const 0))` for a signed one. A constant count has no guard: above 0 it is `(local.set $i (i32.const 0))` and the `loop` alone, in a `(block $break ...)` where the body breaks, and 0 or a negative one is nothing at all. `n` is read where it is written when it is a number (a literal, a `def` of one, the `.len` of a fixed array, `*[N]T` or `[N]T`), or a variable or a field of one, held in a local or a global, that the body does not change (a global only when the body calls nothing); anything else is evaluated once, into a local of its own, before `$i` is set |
 | `for x in s { ... }`, `s` a slice | `s` (its address and length) `(local.set $left) (local.set $p) (if $break (local.get $left) (then (loop $__next X (block $continue ...) (local.set $p (i32.add (local.get $p) (i32.const W))) (br_if $__next (local.tee $left (i32.sub (local.get $left) (i32.const 1)))))))`, where `W` is the element's size and `X` loads the element at `$p` into `x` ([11.4](#114-memory-access)) |
 | `for x in p { ... }`, `p` a `*[N]T` | `(local.set $p p) (local.set $end (i32.add (local.get $p) (i32.const N*W))) (block $break (loop $__next X (block $continue ...) (br_if $__next (i32.ne (local.tee $p (i32.add (local.get $p) (i32.const W))) (local.get $end)))))`; for `N` = 0, `(drop p)` and no loop |
-| `for i, x in ...` | `(local.set $i (i32.const 0))`, which comes before the slice or pointer is evaluated, and then the count loop `for i in n` over the length `n` (`N`, or the slice's length), whose pass sets `x` from the element at `(i32.add P (i32.mul (local.get $i) (i32.const W)))`, `P` the address: the slice's or pointer's parts are read where they are when each is a constant or a variable the body doesn't change, and else set to `$p` and `$left` first. A `*[0]T` is `(drop p)` after `$i` is set, and a `*[!]T` and a packed `*[NxM]T` of rows of no bytes are walked as without `i`, with `(local.set $i (i32.add (local.get $i) (i32.const 1)))` after each pass |
+| `for i, x in ...` | `(local.set $i (i32.const 0))`, which comes before the slice or pointer is evaluated, and then the count loop `for i in n` over the length `n` (`N`, or the slice's length), whose pass sets `x` from the element at `(i32.add P (i32.mul (local.get $i) (i32.const W)))`, `P` the address: the slice's or pointer's parts are read where they are when each is a constant or a variable the body doesn't change, and else set to `$p` and `$left` first. A `*[0]T` is `(drop p)` after `$i` is set, and a `*[!]T` and an array whose elements have no bytes are walked as without `i`, with `(local.set $i (i32.add (local.get $i) (i32.const 1)))` after each pass |
 | `break`, `break when c` | `br` and `br_if` to the end of the innermost loop or `do`: `$break`, `$do` |
 | `break name`, `break name when c` | `br $name`, `br_if $name c` for a `do`; `$name.break` for a `loop` |
 | `continue`, `continue when c` | `br` and `br_if` to the loop's head, or in a `for` to its step |

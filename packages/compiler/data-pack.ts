@@ -973,7 +973,7 @@ function serializeSortedParts(
       // Check if INNER type (children) are slices - determines if we store (ptr,len) pairs
       const innerType = part.type.element
       const childrenAreSlices = innerType.kind === 'slice' ||
-        (innerType.kind === 'array' && (innerType.sizes === null || innerType.sizes.length === 0))
+        (innerType.kind === 'array' && innerType.sizes === null)
       const pointerBytes = encodePointerArray(childRefs, getFramings(part.type.sizes), childrenAreSlices)
       const ref = builder.internBytes(pointerBytes, skipDedup, undefined, 4)
       refMap.set(part.id, ref)
@@ -1281,7 +1281,7 @@ function fieldPlan(expr: AST.Expr, fieldType: ResolvedType, builder: DataSection
     }
     if (t.kind === 'pointer' && pointee?.kind === 'array') {
       // A many-pointer has no count of its own: the literal's.
-      const target = pointee.sizes === null ? { ...pointee, sizes: [count] } : pointee
+      const target: ArrayRT = pointee.sizes === null ? { ...pointee, sizes: [count] } : pointee
       return addressOf(literalEntry(lit, target, builder, t.mutable ?? false), !!t.mutable, null, builder, id)
     }
   }

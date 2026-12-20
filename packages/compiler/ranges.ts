@@ -53,15 +53,11 @@ export const NUMBERS: Words<bigint> = {
   select: (yes, no, test) => (test !== 0n ? yes : no),
 }
 
-// The bytes from one element to the next of what an index reads: a row of a
-// packed *[NxM]T is its M elements.
+// The bytes from one element to the next of what an index reads
 export function strideOf(held: ResolvedType): number | null {
   if (held.kind === 'slice' || held.kind === 'array') return byteSize(held.element)
   if (held.kind !== 'pointer') return null
-  const array = pointeeArray(held)
-  if (!array) return byteSize(held.pointee)
-  const element = byteSize(array.element)
-  return element && (array.sizes ?? []).slice(1).reduce<number>((n, size) => n * (typeof size === 'number' ? size : 1), element)
+  return byteSize(pointeeArray(held)?.element ?? held.pointee)
 }
 
 // The address of an element. A known index is a known number of bytes on, and
