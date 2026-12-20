@@ -5,14 +5,13 @@
 // short the text is cut off at its end. The whole part is converted to a u64,
 // so an infinity, NaN or a value of 2^64 or more traps.
 export func write_float(buf: []mut u8, val: f64) -> []u8 {
+  // How many bytes are written. Each write comes after a comparison of i with
+  // buf.len, which is its bounds check.
   let i: u32 = 0
-  // Each write through the many-pointer comes after a check of i against
-  // buf.len.
-  let ptr = buf.ptr
 
   if val < 0.0 {
-    return ptr[..0] when buf.len == 0
-    ptr[i] = '-'
+    return buf when i >= buf.len
+    buf[i] = '-'
     i += 1
     val = -val
   }
@@ -22,8 +21,8 @@ export func write_float(buf: []mut u8, val: f64) -> []u8 {
 
   // The whole part
   if whole == 0 {
-    return ptr[..i] when i >= buf.len
-    ptr[i] = '0'
+    return buf when i >= buf.len
+    buf[i] = '0'
     i += 1
   } else {
     // The highest power of 10 in whole, to write its digits first to last
@@ -34,8 +33,8 @@ export func write_float(buf: []mut u8, val: f64) -> []u8 {
       tmp /= 10
     }
     while pow > 0 {
-      return ptr[..i] when i >= buf.len
-      ptr[i] = (whole / pow) to u8 + '0'
+      return buf when i >= buf.len
+      buf[i] = (whole / pow) to u8 + '0'
       i += 1
       whole %= pow
       pow /= 10
@@ -44,26 +43,26 @@ export func write_float(buf: []mut u8, val: f64) -> []u8 {
 
   // The fraction
   if frac > 0.0 {
-    return ptr[..i] when i >= buf.len
+    return buf when i >= buf.len
     // The smallest fraction the room after the '.' can show: 10^-digits
     let precision = 1.0
     for _ in buf.len - i - 1 {
       precision *= 0.1
     }
     if frac >= precision {
-      ptr[i] = '.'
+      buf[i] = '.'
       i += 1
       while i < buf.len && frac >= precision {
         frac *= 10.0
         let d = floor(frac) to u8
-        ptr[i] = d + '0'
+        buf[i] = d + '0'
         i += 1
         frac -= d to f64
       }
     }
   }
 
-  return ptr[..i]
+  return buf.ptr[..i]                      // i is never past buf.len
 }
 
 test "write-float" {

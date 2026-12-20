@@ -1261,12 +1261,12 @@ describe('indexes not known to be in range', () => {
     ])
     expect(errs('ps[i] = q\nps[1] = q\nif let p = &ps[j] { p.* = q }', 'i: u32#2, j: u32, q: *i32')).toEqual([])
     expect(errs('s[i] = t', 's: []mut []u8, i: u32, t: []u8')).toEqual([
-      'writing to an element of a slice needs its index checked: use if let on its address (&s[i])',
+      'writing to an element of a slice needs its index checked: use if let on its address (&s[i]), or compare it with the length first (assert i < s.len)',
     ])
     expect(errs('if let p = &s[i] { p.* = t }', 's: []mut []u8, i: u32, t: []u8')).toEqual([])
     // An element of numbers, which has no none, is written the same way: the
     // message is about the write, which no ?? can resolve.
-    const slice = 'writing to an element of a slice needs its index checked: use if let on its address (&s[i])'
+    const slice = 'writing to an element of a slice needs its index checked: use if let on its address (&s[i]), or compare it with the length first (assert i < s.len)'
     expect(errs('s[0] = 1\ns[i] = 2\ns[i] += 3', 's: []mut u8, i: u32')).toEqual([slice, slice, slice])
     expect(errs('b[i] = 1\nb[i] |= 2', 'b: *mut [16]u8, i: u32')).toEqual([
       'writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])',
@@ -1289,13 +1289,17 @@ describe('indexes not known to be in range', () => {
     expect(errs('if let p = &s[i] { p.* = 1 }\nb[i & 15] = 1', 's: []mut u8, b: *mut [16]u8, i: u32')).toEqual([])
   })
 
-  test("a slice's length is only known at run time: a constant index is not proven either", () => {
+  test("a slice's length is only known at run time: a constant index is not proven either, but by a comparison with it", () => {
     const constant = (k: number, type: string) =>
       `index ${k} on ${type} requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })`
     expect(errs('let a = s[0]', 's: []u8')).toEqual([constant(0, '[]u8')])
     expect(errs('let a = rows[1][0]', 'rows: [][2]i32')).toEqual([constant(1, '[][2]i32')])
-    expect(errs('s[0] = 1', 's: []mut u8')).toEqual(['writing to an element of a slice needs its index checked: use if let on its address (&s[i])'])
-    expect(errs('let a = names[0]')).toEqual([constant(0, '[][]u8')])
+    expect(errs('s[0] = 1', 's: []mut u8')).toEqual(['writing to an element of a slice needs its index checked: use if let on its address (&s[i]), or compare it with the length first (assert i < s.len)'])
+    expect(errs('let a = s[0]  let b = s[4]', 's: []u8').length).toBe(2)
+    expect(errs('assert s.len > 4\nlet a = s[0]  let b = s[4]  let c = s[5]', 's: []u8')).toEqual([constant(5, '[]u8')])
+    // the length of data is a number
+    expect(errs('let a = names[0]')).toEqual([])
+    expect(errs('let a = names[9]')).toEqual([constant(9, '[][]u8')])
     expect(errs('let a = s[0] ?? 0\nif let b = s[2] { }\nlet c = s.ptr[0]', 's: []u8')).toEqual([])
   })
 
@@ -4804,14 +4808,14 @@ func f(x: u32) -> u32#6 {
   }, 30_000)
 
   test('an assignment reads a narrowed variable, and ends the narrowing', () => {
-    expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  x = buf[x]\n  return buf[x]\n}')).toEqual([unproven])
+    expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  x = buf[x]\n  return buf[x]\n}')).toEqual([unproven + ". 'x' and '12' were compared, but 'x' is assigned: compare them again before this index"])
     expect(errs('func f(x: u32) {\n  return when x >= 12\n  x += buf[x]\n}')).toEqual([])
   })
 
   test('a nested function narrows only where nothing after the comparison assigns', () => {
     expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  func get() -> u8 => buf[x]\n  return get()\n}')).toEqual([])
     expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  func get() -> u8 => buf[x]\n  x = 40\n  return get()\n}')).toEqual([unproven])
-    expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  func bump() { x = 40 }\n  bump()\n  return buf[x]\n}')).toEqual([unproven])
+    expect(errs('func f(x: u32) -> u8 {\n  return 0 when x >= 12\n  func bump() { x = 40 }\n  bump()\n  return buf[x]\n}')).toEqual([unproven + ". 'x' and '12' were compared, but 'x' is assigned: compare them again before this index"])
   })
 
   test('a bound between nested declarations lasts up to the first remaining declaration if any writes', () => {
@@ -4823,7 +4827,7 @@ func f(x: u32) -> u32#6 {
   let b = buf[x]
   func bump() { x = 40 }
   return a + b + read()
-}`)).toEqual([unproven, unproven])
+}`)).toEqual([unproven, unproven + ". 'x' and '12' were compared, but 'x' is assigned: compare them again before this index"])
   })
 
   test('after an if, what holds in every branch that ends', () => {
@@ -5386,7 +5390,7 @@ describe('if let and ?? check the index they are given', () => {
 describe('from the Monkey Fist 0.8 idiom pass (#624)', () => {
   // With the module's text, as the command line and the editor check it
   const errs = (src: string) => typecheck(parse(src).module!, { source: src }).errors.map(e => e.message)
-  const unchecked = 'writing to an element of a slice needs its index checked: use if let on its address (&s[i])'
+  const unchecked = 'writing to an element of a slice needs its index checked: use if let on its address (&s[i]), or compare it with the length first (assert i < s.len)'
 
   test('a write to an unchecked element of optionals says only that', () => {
     expect(errs('export func f(s: []mut ?[]u8, i: u32) { s[i] = none }')).toEqual([unchecked])
@@ -5467,7 +5471,7 @@ describe('assert narrows as if !c { trap } does (#581)', () => {
   test('only what holds, up to an assignment', () => {
     const index = "runtime index on *mut [6]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"
     expect(errs(module('func f(i: u32, c: bool) -> u32 {\n  assert i < 6 || c\n  return xs[i]\n}'))).toEqual([index])
-    expect(errs(module('func f(i: u32) -> u32 {\n  assert i < 6\n  i += 1\n  return xs[i]\n}'))).toEqual([index])
+    expect(errs(module('func f(i: u32) -> u32 {\n  assert i < 6\n  i += 1\n  return xs[i]\n}'))).toEqual([index + ". 'i' and '6' were compared, but 'i' is assigned on line 5: compare them again before this index"])
     expect(errs(module('func f(i: u32) -> u32 {\n  assert i < 7\n  return xs[i]\n}'))).toEqual(['index type u32#7 may exceed *mut [6]u32 bounds (max index 6 >= 6) — narrow the index range to fit, or use \'??\''])
   })
 
