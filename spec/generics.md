@@ -1537,7 +1537,7 @@ runtime index on *[n]T requires 'if let' or '??' (as in xs[i] ?? v, or if let x 
 cannot assign *[4]bool to *[4]u32
 cannot assign u32 to u8
 cannot assign *[sizeof(T)]bool to *[sizeof(T)]u8
-cannot assign u32#_ to T (_ depends on n)
+cannot assign u32#(n + 1) to T
 ```
 
 A number decides the range of a value, and never its base type: a difference has no range, and a value or a type that the number is not in is checked as in any function. The value parameter may be of any unsigned type, and of one with a range.
@@ -1559,6 +1559,111 @@ cannot assign u32 to u8
 cannot assign *[4]u8 to *[5]u8
 cannot assign u8 to bool
 cannot assign u32#n to bool
+```
+
+Two numbers are compared by their difference, in which what both are computed from cancels: an index of `n` is past an `[n]T` for every `n`, in each kind of place.
+
+```ents
+func Ring(comptime n: u32) -> type => (head: u32#n, items: [n]u8)
+
+func last(comptime n: u32, p: *[n]u8) -> u8 => p[n]
+func len(comptime n: u32, p: *[n]u8) -> u8 => p[p.len]
+func held(comptime n: u32, v: [n]u8) -> u8 => v[n]
+func put(comptime n: u32, p: *mut [n * 2]u8) { p[n * 2 + 1] = 1 }
+func at(comptime n: u32, p: *[n]u8) -> *u8 => &p[n]
+func two(comptime a: u32, comptime b: u32, p: *[a + b]u8) -> u8 => p[b + a]
+func half(comptime n: u32, p: *[n / 2]u8) -> u8 => p[n / 2]
+func shift(comptime n: u32, p: *mut [n]u8) { for i in n { p[i + 1] = p[i] } }
+func each(comptime n: u32, p: *[n]u8, q: *[n + 2]u8) -> u32 {
+  let t: u32 = 0
+  for i, x in q { t += p[i] + x }
+  return t
+}
+func rest(comptime n: u32, p: *[n]u8, x: u32) -> u8 => p[x % (n + 1)]
+func all(comptime n: u32, p: *[n]u8) -> []u8 => p[0..n + 1]
+func from(comptime n: u32, p: *[n]u8) -> []u8 => p[n + 1..]
+func grow(comptime n: u32, p: *[n]u8) -> *[n + 1]u8 => p
+func narrow(comptime n: u32, x: u32#(n + 1)) -> u32#n => x
+func next(comptime n: u32, r: *mut Ring(n)) { r.head = r.head + 1 }
+func more(comptime n: u32, r: *mut Ring(n)) { r.head += 1 }
+func number(comptime n: u32) -> u32#n => n
+func below(comptime n: u32, p: *mut [n]u8, x: u32) { if x < n { p[x + 1] = 1 } }
+func upto(comptime n: u32, p: *[n]u8, x: u32) -> u8 => if x <= p.len { p[x] } else { 0 }
+func pair(comptime n: u32, p: *[n]u8, i: u32#n) -> u8 {
+  let (a, b) = (i, i + 1)
+  return p[a] + p[b]
+}
+func less(comptime n: u32) -> u32 => (n - 1) - n
+```
+
+```errors
+index n out of bounds for *[n]u8
+index n out of bounds for *[n]u8
+index n out of bounds for [n]u8
+index (n * 2) + 1 out of bounds for *mut [n * 2]u8
+index n out of bounds for *[n]u8
+index b + a out of bounds for *[a + b]u8
+index n / 2 out of bounds for *[n / 2]u8
+index type u32#(n + 1) may exceed *mut [n]u8 bounds — narrow the index range to fit, or use if let on its address (&xs[i])
+index type u32#(n + 2) may exceed *[n]u8 bounds — narrow the index range to fit, or use '??'
+index type u32#(n + 1) may exceed *[n]u8 bounds — narrow the index range to fit, or use '??'
+range 0..n + 1 is out of bounds for *[n]u8
+range n + 1..n is out of bounds for *[n]u8
+cannot assign *[n]u8 to *[n + 1]u8
+cannot assign u32#(n + 1) to u32#n
+cannot assign u32#(n + 1) to u32#n
+cannot assign u32#(n + 1) to u32#n (the result of '+=')
+cannot assign u32 to u32#n: n does not fit
+index type u32#(n + 1) may exceed *mut [n]u8 bounds — narrow the index range to fit, or use if let on its address (&xs[i])
+index type u32#(n + 1) may exceed *[n]u8 bounds — narrow the index range to fit, or use '??'
+index type u32#(n + 1) may exceed *[n]u8 bounds — narrow the index range to fit, or use '??'
+this is at most -1 for every number it can be given, which does not fit u32
+```
+
+What some number makes right is none of these: another parameter, a number computed another way, and a variable that a comparison narrows by one.
+
+```ents
+func Ring(comptime n: u32) -> type => (head: u32#n, items: [n]u8)
+
+func last(comptime n: u32, p: *[n]u8) -> u8 => p[n - 1]
+func other(comptime n: u32, comptime m: u32, p: *[n]u8) -> u8 => p[m]
+func half(comptime n: u32, p: *[n]u8) -> u8 => p[n / 2]
+func shift(comptime n: u32, p: *mut [n]u8) { for i in n - 1 { p[i + 1] = p[i] } }
+func empty(comptime n: u32, p: *[n]u8) -> []u8 => p[n..n]
+func next(comptime n: u32, r: *mut Ring(n)) { r.head = (r.head + 1) % n }
+func checked(comptime n: u32, p: *[n]u8, i: u32#(n + 1)) -> u8 => p[i] ?? 0
+func below(comptime n: u32, comptime m: u32, x: u32#(n + 1)) -> u32#n {
+  if x < m { return x }
+  return 0
+}
+func under(comptime n: u32, comptime m: u32, x: u32#(n + 1), y: u32#m) -> u32#n => if x < y { x } else { 0 }
+func either(comptime n: u32, comptime m: u32, c: bool, x: u32#(n + 1), y: u32#m) -> u32#(n + 1) => if c { x } else { y }
+
+export func a(x: u32#9) -> u32 => below(8, 8, x) + under(8, 8, x, 3)
+```
+
+An array held by value is too large for a declaration only where it is with the least length; its uses are checked where it may be.
+
+```ents
+func few(comptime n: u32, a: [n * 10000]u8) -> bool => a[0]
+func part(comptime n: u32, a: (u8, [n * 10000]u16)) -> u8 {
+  let (x, y) = a
+  return y[n]
+}
+func copy(comptime n: u32, p: *[n * 400000000]u8) -> bool {
+  let x = p.*
+  let y = [0:u8; n * 400000000]
+  return x[0] + y[0]
+}
+func fine(comptime n: u32, a: [n * 10000]u8) -> u8 => a[n]
+func many(comptime n: u32, a: [n + 70000]u8) -> u8 => a[0]
+```
+
+```errors
+cannot assign u8 to bool
+cannot assign u16 to u8
+cannot assign u8 to bool
+type '[n + 70000]u8' is too large: written out in full it has more than 65536 parts
 ```
 
 A range that some number gives is left to the instances.

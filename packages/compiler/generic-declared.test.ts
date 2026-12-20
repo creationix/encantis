@@ -211,6 +211,119 @@ describe('a value no number has a place for is refused where the generic is decl
 // Random bodies over a few parameters: where the declaration is refused, every
 // instance is, its function written by hand, over the small numbers and those
 // around every edge. GENERIC_DECLARED sets how many.
+describe('what is compared with a number is computed from it (#704)', () => {
+  // Each is refused where the generic is declared just where no small n and m
+  // make it right written by hand
+  const BODIES = [
+    'for i in n { p[i + 1] = 0 }',
+    'for i in n { p[i] = q[i + 1] }',
+    'for i, x in p { let y = p[i + 1] }',
+    'for i in n - 1 { p[i + 2] = 0 }',
+    'for i, x in q { p[i] = x }',
+    'for i in n / 2 { let y: u32#(n / 2) = i + 1 }',
+    'for i in n * 2 { p[i] = 0 }',
+    'for i in n + 1 { p[i] = 0 }',
+    'for i in n { if i < m { p[i + 1] = 0 } }',
+    'for i, x in p { if i < m { p[i + 1] = x } }',
+    'for i in min(n, m) { p[i + 1] = 0 }',
+    'let i: u32#(n + 1) = j\np[i] = 0',
+    'let i: u32#(m + 1) = j\np[i] = 0',
+    'let i = j\np[i] = 0',
+    'p[j + 1] = 0',
+    'p[(j as u64) as u32] = 0',
+    'p[j * 2] = 0',
+    'p[j * n] = 0',
+    'p[n - 1 - j] = 0',
+    'p[n - j] = 0',
+    'p[j >> 1] = 0',
+    'p[j & n] = 0',
+    'p[x & n] = 0',
+    'p[x % n] = 0',
+    'p[x % (n + m)] = 0',
+    'p[x % max(n, 1)] = 0',
+    'p[x & (n - 1)] = 0',
+    'let s = p[j..n + 1]',
+    'let s = p[j + 1..n]',
+    'let s = p[n..]',
+    'let s = p[n + 1..]',
+    'let s = p[m..n]',
+    'let s = p[..j + 1]',
+    'let s = p[..j + 2]',
+    'let s = p[n..n - 1]',
+    'let v: [n]u8 = p.*\nlet y = v[n]',
+    'let v: *[n + 1]u8 = p',
+    'let v: *[n * 2]u8 = p',
+    'let v: *[m]u8 = p',
+    'let v: *[n + m]u8 = p',
+    'let v: *[n * 1]u8 = p',
+    'let v: *[n - m]u8 = p',
+    'let v: u32#n = if x < n { x } else { n }',
+    'let v: u32#n = if x < n { x } else { j }',
+    'let v: u32#n = if x == 0 { m } else { j }',
+    'if j < m { let v: u32#(n - 1) = j }',
+    'if j + 1 < n { let v: u32#(n - 1) = j }',
+    'if j + 1 < n { let v: u32#(n - 1) = j + 1 }',
+    'if x < n - 1 { p[x + 1] = 0 }',
+    'if x < n { p[x + 1] = 0 }',
+    'if x < n && x < m { p[x + 1] = 0 }',
+    'if x <= n { p[x] = 0 }',
+    'if x <= n && x != n { p[x] = 0 }',
+    'if x < p.len { p[x] = 0 }',
+    'if x <= p.len { p[x] = 0 }',
+    'assert x <= n\np[x] = 0',
+    'let h = j\nh += 1\np[h] = 0',
+    'let h: u32#n = j\nh += 1',
+    'let h: u32#n = j\nh += m',
+    'let h: u32#n = j\nh *= 2',
+    'let h: u32#n = j\nh %= n + 1',
+    'let h: u32#n = j\nh >>= 1',
+    'let h: u32#n = j\nh &= n',
+    'let h: u32#n = 0\nh = n',
+    'let h: u32#n = n - 1',
+    'let h: u32#n = n - 1\np[h] = 0',
+    'let h: u32#n = p.len - 1',
+    'let h: u32#n = p.len',
+    'let y = p[n] ?? 0',
+    'if let y = p[n] { p[0] = y }',
+    'if let y = p[j + 1] { p[0] = y }',
+    'let y: [n]u8 = [0; n + 1]',
+    'let y: [n + 1]u8 = [0; n]',
+    'let y = &p[n]',
+    'let (a, b) = (j + 1, j)\np[a] = 0',
+    'let r: u32#n = (j + 1) % n',
+    'let r: u32#n = max(j, m)',
+    'let r: u32#n = max(j, n)',
+    'let r: u32#n = min(x, n)',
+    'let r: u32#n = min(x, n - 1)',
+    'let r: u8 = n + 256',
+    'let r: u8 = n - n',
+    'let r: u32#1 = n - n',
+    'let r: u32#1 = n / (n + 1)',
+    'let r: i32 = n - (n + 1)',
+    'let r: u32 = m - (m + 1)',
+  ]
+  // (no number makes these right, and each is an instance's to refuse: a
+  // value that wraps, and a literal's length)
+  const LEFT = ['for i in n * 2 { p[i] = 0 }', 'let h: u32#n = j\nh *= 2', 'let y: [n]u8 = [0; n + 1]', 'let y: [n + 1]u8 = [0; n]']
+  const PARAMS = 'p: *mut [n]u8, q: *[n + 1]u8, j: u32#n, x: u32'
+  const right = (body: string): boolean => {
+    for (let n = 0; n < 6; n++) {
+      for (let m = 0; m < 6; m++) {
+        const by = (text: string) => text.replace(/\bn\b/g, `(${n}:u32)`).replace(/\bm\b/g, `(${m}:u32)`)
+        // (u32#0 has no values: n is at least 1 in it)
+        if (errorsOf(`func f(${by(PARAMS.replace('u32#n', `u32#${n || 1}`))}) {\n${by(body)}\n}`).length === 0) return true
+      }
+    }
+    return false
+  }
+  for (const body of BODIES) {
+    test(body.replace(/\n/g, ' ; '), () => {
+      const said = declared(`func f(comptime n: u32, comptime m: u32, ${PARAMS}) {\n${body}\n}`)
+      expect(said.length === 0).toBe(right(body) || LEFT.includes(body))
+    })
+  }
+})
+
 describe('random generics', () => {
   type By = { n: bigint; m: bigint; T: string } | null
   type Text = (by: By) => string
@@ -284,8 +397,15 @@ describe('random generics', () => {
       ['d', () => 'i32'],
       ['s', () => '[]u8'],
     ]
+    // A number written in the types, a little more or less: what it is
+    // compared with is the same number (#704)
+    const beside = (): Text => {
+      const [is, by_] = [pick([len, bound, other, bound]), pick(['', ' + 1', ' + 1', ' - 1', ' + 2', ' * 2'])]
+      return (by) => `(${is(by)}${by_})`
+    }
     const value = (depth = 1): Text => {
-      const kind = roll(depth === 0 ? 8 : 12)
+      const kind = roll(depth === 0 ? 8 : 13)
+      if (kind === 12) return beside()
       if (kind < 6) {
         const is = pick(['a', 'b', 'c', 'i', 'v.len', 'd', 'a', 'q.len', 'p.len', 'i'])
         return () => is
@@ -297,7 +417,7 @@ describe('random generics', () => {
     let fresh = 0
     const statement = (depth = 1): Text => {
       const kind = roll(depth === 0 ? 9 : 12)
-      const [x, y, z] = [value(), value(), number(1)]
+      const [x, y, z] = [value(), value(), roll(3) === 0 ? beside() : number(1)]
       const local = `x${fresh++}`
       const to = pick(['u8', 'u16', 'u32', 'u64'])
       if (kind < 2) return (by) => `v.len = ${x(by)}`

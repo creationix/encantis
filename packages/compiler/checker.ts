@@ -1,7 +1,7 @@
 // Type checker for Encantis
 // Produces a TypeCheckResult with concrete types attached to all AST nodes
 
-import { type Amount, amountOf, amountWithin, anyAmount, computedAmount, fixedAmount, givenAmount, sameAmount, setAmount } from './amounts'
+import { type Amount, amountOf, amountWithin, anyAmount, computedAmount, fixedAmount, givenAmount, leastMore, sameAmount, setAmount } from './amounts'
 import { literalByte, MOST_MOVED } from './literal-byte'
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType, walkExpr } from './ast'
@@ -85,6 +85,7 @@ import {
   isLiteralType,
   intBitWidth,
   isBool,
+  boundAmount,
   byteSize,
   alignOf,
   hasCLayout,
@@ -4632,6 +4633,13 @@ class CheckContext {
     }
     if (parts.length > 0) return this.amountIn(parts[0])
     if (expr.kind === 'LiteralExpr' && expr.param !== undefined) return expr.amount?.() ?? anyAmount
+    // (the length a type gives is the one written in it)
+    if (expr.kind === 'MemberExpr' && expr.member.kind === 'field' && expr.member.name === 'len') {
+      const object = this.exprTypes.get(expr.object)
+      const held = object && unwrap(object)
+      const array = held && (held.kind === 'array' ? held : pointeeArray(held))
+      if (array && isValueArray(array)) return amountOf(array)
+    }
     // Anything else is what it is where no number reaches it
     const value = expr.kind === 'LiteralExpr' || this.reach(expr) === 0 ? this.knownValue(expr) : null
     return value?.kind === 'int' ? fixedAmount(value.value) : anyAmount
@@ -5563,7 +5571,7 @@ class CheckContext {
           elemType = iterableType.element
         } else if (pointee?.kind === 'array' && isValueArray(pointee)) {
           elemType = pointee.element
-          if (pointee.sizes[0] > 0 || granted.level > 0) indexType = primitive('u32', pointee.sizes[0] || 1)
+          if (pointee.sizes[0] > 0 || granted.level > 0) indexType = this.ofAmount(primitive('u32', pointee.sizes[0] || 1), () => amountOf(pointee))
         } else if (pointee?.kind === 'array' && framedArray(iterableType)) {
           // A terminated array is read up to its zero (5.16)
           elemType = pointee.element
@@ -5573,7 +5581,9 @@ class CheckContext {
           const known = this.knownValue(stmt.iterable)
           const most = known?.kind === 'int' ? known.value : iterableType.max !== undefined ? iterableType.max - 1n : 0n
           const bound = known || iterableType.max !== undefined ? this.rangeBound(most, 1n << 32n, granted.level > 0 && this.reach(stmt.iterable) > 0) : most
-          if (bound > 0n && bound <= 0xFFFFFFFFn) elemType = primitive('u32', bound)
+          if (bound > 0n && bound <= 0xFFFFFFFFn) {
+            elemType = this.ofAmount(primitive('u32', bound), () => (known ? this.amountIn(stmt.iterable) : computedAmount('-', [boundAmount(iterableType), fixedAmount(1n)])))
+          }
         } else if (iterableType.kind !== 'primitive') {
           // An array held in registers, in a variable or written out where it
           // is looped over; its body says nothing more of it.
@@ -5723,7 +5733,7 @@ class CheckContext {
     const read = unwrap((place && this.narrowedType(place.key, place.sym, stmt.target.span.start)) ?? target)
     const result = constant?.kind === 'int' ? this.operatorRange(op, read, stmt.value, true)
       : this.rangedOperands(op, read, this.exprTypes.get(stmt.value) ?? RECOVERY, target) ?? stripMax(target)
-    if (granted.level > 0 || (result.kind === 'primitive' && result.max !== undefined && result.max <= target.max)) return
+    if (typeAssignable(target, result)) return
     this.error(stmt.span.start, `cannot assign ${typeToString(result)} to ${typeToString(targetType)} (the result of '${stmt.op}')`)
   }
 
@@ -5746,7 +5756,7 @@ class CheckContext {
           after(stmt.expr, this.boundsFrom(stmt.expr, true))
         } else if (stmt.kind === 'LetStmt') {
           const bounds = this.letBounds.get(stmt)
-          if (bounds && stmt.value) after(stmt.value, new Bounds(bounds))
+          if (bounds && stmt.value) after(stmt.value, bounds)
         } else if (stmt.kind === 'AssignmentStmt' && stmt.target.kind === 'SliceExpr') {
           // A fill or a copy that ran has tested its bytes (countIsHeld)
           after(stmt.target, this.boundsOfCount(stmt.target))
@@ -5845,16 +5855,13 @@ class CheckContext {
       // Each part held in registers is a variable: what it starts with is a
       // range it has up to its own first assignment.
       const declared = stmt.type ? field : plainParts(field)
-      const bounds = this.letBounds.get(stmt) ?? new Map<string, bigint>()
       // (a part of an array literal has its own range where that is less
       // than the one its elements agreed on)
-      const add = (key: string, max: bigint) => {
-        const known = bounds.get(key)
-        if (known === undefined || max < known) bounds.set(key, max)
-      }
+      const bounds = this.letBounds.get(stmt) ?? new Bounds()
+      const add: AddRange = (key, type) => bounds.limit(key, type.max as bigint, sampledLook ? amountOf(type) : undefined)
       if (stmt.value && stmt.pattern.kind === 'IdentPattern') this.valueRanges(declared, stmt.value, name, add)
       else partRanges(declared, field, name, add)
-      if (bounds.size > 0) this.letBounds.set(stmt, bounds)
+      if (!bounds.empty) this.letBounds.set(stmt, bounds)
       return declared
     })
     if (!stmt.type && stmt.value && stmt.pattern.kind === 'IdentPattern') this.placedBy(stmt.pattern.name, stmt.value)
@@ -5863,14 +5870,14 @@ class CheckContext {
     const ranges = this.letBounds.get(stmt)
     if (!stmt.type && stmt.pattern.kind === 'IdentPattern' && ranges) {
       const sym = this.lookup(stmt.pattern.name)
-      if (sym?.kind === 'local') this.initialRanges.set(sym, { declared: sym.type, value: type, ranges, writes: [] })
+      if (sym?.kind === 'local') this.initialRanges.set(sym, { declared: sym.type, value: type, ranges: ranges.below, writes: [] })
     }
   }
 
   // The ranges a variable of type `declared` starts with, given `value`: each
   // part's is that of the value written for it, or of the part of a value's
   // type (partRanges).
-  private valueRanges(declared: ResolvedType, value: AST.Expr, key: string, add: (key: string, max: bigint) => void): void {
+  private valueRanges(declared: ResolvedType, value: AST.Expr, key: string, add: AddRange): void {
     const e = ungrouped(value)
     const d = unwrap(declared)
     const given = e.kind === 'TupleExpr' ? e.elements : e.kind === 'CallExpr' && this.isConstructor(e) ? e.args : null
@@ -6056,7 +6063,7 @@ class CheckContext {
   }
 
   // The initial bounds of the variables a let binds, up to their first writes.
-  private letBounds = new WeakMap<AST.LetStmt, Map<string, bigint>>()
+  private letBounds = new WeakMap<AST.LetStmt, Bounds>()
   // What a let with no type written started with, for messages after a write:
   // the type it has, its value's, the ranges of its parts, and each write of
   // a part, with the type of what is written (null where the operator's is
@@ -6864,9 +6871,21 @@ class CheckContext {
   // fine as what a pointer points to, and too large to pass. One error where
   // the type is written, or where the value is held when it is not written;
   // then it is the recovery type, which nothing lays out.
+  //
+  // Where a number decides its size, it is too large only if it is with every
+  // such length the least it may be; and it is looked at with those, as the
+  // numbers a look is made with may be too large for what some others fit.
   private heldByValue(type: ResolvedType, at: number, shown: () => string): ResolvedType {
-    if (type === RECOVERY || typeParts(type, new Map(), true) <= MAX_TYPE_PARTS) return type
-    if (granted.level === 0) this.error(at, tooLarge(shown()))
+    const fits = (t: ResolvedType) => typeParts(t, new Map(), true) <= MAX_TYPE_PARTS
+    if (type === RECOVERY || fits(type)) return type
+    if (granted.level > 0) {
+      const least = heldLeast(type, 0)
+      if (fits(least)) {
+        const held = heldLeast(type, 1)
+        return fits(held) ? held : RECOVERY
+      }
+    }
+    this.error(at, tooLarge(shown()))
     return RECOVERY
   }
 
@@ -8987,17 +9006,19 @@ class CheckContext {
     if (name === 'min' && plain.kind === 'primitive' && isUnsignedName(plain.name)) {
       // An operand's bound: its range, or a constant's own #(K + 1), the
       // tighter where it has both (`2:u32#8` is at most 2)
-      const bounds = args.flatMap((arg, i) => {
+      const bounds = args.flatMap((arg, i): [bigint, () => Amount][] => {
         const own = unwrap(types[i])
         const value = this.knownValue(arg.value)
         return [
-          own.kind === 'primitive' && own.max !== undefined ? BigInt(own.max) : null,
-          value?.kind === 'int' && value.value >= 0n ? value.value + 1n : null,
-        ].filter((b): b is bigint => b !== null)
+          ...(own.kind === 'primitive' && own.max !== undefined ? [[BigInt(own.max), () => boundAmount(own)] as [bigint, () => Amount]] : []),
+          ...(value?.kind === 'int' && value.value >= 0n ? [[value.value + 1n, () => this.pastAmount(arg.value)] as [bigint, () => Amount]] : []),
+        ]
       })
-      const least = bounds.length === 0 ? null : bounds.reduce((m, b) => (b < m ? b : m))
+      const least = bounds.length === 0 ? null : bounds.map(([b]) => b).reduce((m, b) => (b < m ? b : m))
       const width = unsignedLimit(plain)
-      if (least !== null && (width === null || least <= width)) return primitive(plain.name, this.rangeBound(least, width))
+      if (least !== null && (width === null || least <= width)) {
+        return this.ofAmount(primitive(plain.name, this.rangeBound(least, width)), () => bounds.map(([, amount]) => amount()).reduce((a, b) => computedAmount('min', [a, b])))
+      }
     }
 
     return common
@@ -9556,7 +9577,10 @@ class CheckContext {
     const width = unsignedLimit(common)
     if (width === null || a.max === undefined || b.max === undefined) return null
     const most = this.rangeBound((op === '+' ? a.max - 1n + (b.max - 1n) : (a.max - 1n) * (b.max - 1n)) + 1n, width)
-    return most <= width ? primitive(common.name, most) : null
+    return most <= width ? this.ofAmount(primitive(common.name, most), () => {
+      const [x, y] = [a, b].map((t) => (op === '+' ? boundAmount(t) : computedAmount('-', [boundAmount(t), fixedAmount(1n)])))
+      return computedAmount(op === '+' ? '-' : '+', [computedAmount(op, [x, y]), fixedAmount(1n)])
+    }) : null
   }
 
   // The range of an operator with a constant that has a type of its own, a
@@ -9570,14 +9594,16 @@ class CheckContext {
       const common = unwrap(type)
       if (typeEquals(unwrap(stripMax(t)), common)) return own
       const keeps = own.kind === 'primitive' && own.max !== undefined && common.kind === 'primitive' && isUnsignedName(own.name) && isUnsignedName(common.name)
-      return keeps ? primitive(common.name, own.max) : common
+      return keeps ? sameAmount(primitive(common.name, own.max), own) : common
     }
     const ranged = (r: ResolvedType) => (r.kind === 'primitive' && r.max !== undefined ? r : null)
     // Each side can supply a bound. operatorRange knows which side
     // may be constant for an operation such as remainder.
     const right = ranged(this.operatorRange(expr.op, base(leftType), expr.right, true))
     const left = ranged(this.operatorRange(expr.op, base(rightType), expr.left, false))
-    return left && (!right || left.max! < right.max!) ? left : right
+    const less = left && (!right || left.max! < right.max!) ? left : right
+    // (where a number decides either, which is less is one number's)
+    return less && left && right ? this.ofAmount(primitive(less.name, less.max), () => computedAmount('min', [boundAmount(left), boundAmount(right)])) : less
   }
 
   // Whether a shift's count is one it may have, the shift refused where not
@@ -9645,29 +9671,32 @@ class CheckContext {
     if (value?.kind !== 'int') return stripMax(written)
     const operand = value.value
     if (operand < 0n) return stripMax(written)
-    const limit = (bound: bigint): ResolvedType => {
+    // (each with what it is over every number, where one decides it)
+    const [own, by, one] = granted.level > 0 ? [boundAmount(base), this.amountIn(constant), fixedAmount(1n)] : []
+    const amount = (op: string, a = own, b = one) => computedAmount(op, [a as Amount, b as Amount])
+    const limit = (bound: bigint, of: () => Amount): ResolvedType => {
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
       const next = current !== null && current < bound ? current : bound
-      return primitive(base.name, this.rangeBound(next, unsignedLimit(base), decided))
+      return this.ofAmount(primitive(base.name, this.rangeBound(next, unsignedLimit(base), decided)), () => amount('min', own, of()))
     }
     const decided = this.decided(constant) // a number decides which
-    if (op === '&') return limit(operand + 1n)
-    if (remainder && (operand > 0n || decided)) return limit(operand)
+    if (op === '&') return limit(operand + 1n, () => amount('+', by))
+    if (remainder && (operand > 0n || decided)) return limit(operand, () => by as Amount)
     if (shift) {
       const max = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
-      if (max !== null) return limit(((max - 1n) >> operand) + 1n)
+      if (max !== null) return limit(((max - 1n) >> operand) + 1n, () => amount('+', amount('>>', amount('-'), by)))
     }
     if (base.max === undefined) return stripMax(written)
     // A sum or a product that may pass the type's width wraps, and is then
     // any value of the type: a u8#200 + 100 is a u8, never a u8#300.
-    const within = (bound: bigint): ResolvedType => {
+    const within = (bound: bigint, of: () => Amount): ResolvedType => {
       const width = unsignedLimit(base)
       bound = this.rangeBound(bound, width)
-      return width !== null && bound > width ? primitive(base.name) : primitive(base.name, bound)
+      return width !== null && bound > width ? primitive(base.name) : this.ofAmount(primitive(base.name, bound), of)
     }
-    if (reversed) return operand >= BigInt(base.max) - 1n || granted.level === 2 ? within(operand + 1n) : stripMax(written)
-    if (op === '+') return within(BigInt(base.max) + operand)
-    if (op === '*' && (operand > 0n || decided)) return within((base.max - 1n) * operand + 1n)
+    if (reversed) return operand >= BigInt(base.max) - 1n || granted.level === 2 ? within(operand + 1n, () => amount('+', by)) : stripMax(written)
+    if (op === '+') return within(BigInt(base.max) + operand, () => amount('+', own, by))
+    if (op === '*' && (operand > 0n || decided)) return within((base.max - 1n) * operand + 1n, () => amount('+', amount('*', amount('-'), by)))
     return stripMax(written)
   }
 
@@ -9961,7 +9990,7 @@ class CheckContext {
     if (from.kind !== 'primitive' || !isUnsignedName(from.name) || to.kind !== 'primitive' || !isInteger(to)) return false
     const value = this.knownValue(expr)
     if (value?.kind !== 'int' || value.value < 0n) return false
-    return typeAssignable(expected, primitive(from.name, this.rangeBound(value.value + 1n, unsignedLimit(from))))
+    return typeAssignable(expected, this.ofAmount(primitive(from.name, this.rangeBound(value.value + 1n, unsignedLimit(from))), () => this.pastAmount(expr)))
   }
 
   // What an integer constant is told where a float is wanted
@@ -10151,7 +10180,7 @@ class CheckContext {
       }
       // A typed unsigned constant too large for it says its value
       const known = !why && from.kind === 'primitive' && isUnsignedName(from.name) && to.kind === 'primitive' && isInteger(to) ? this.evalComptimeExpr(expr) : null
-      const message = `${prefix}cannot assign ${shownActual} to ${shownExpected}${known?.kind === 'int' ? `: ${known.value} does not fit` : why}`
+      const message = `${prefix}cannot assign ${shownActual} to ${shownExpected}${known?.kind === 'int' ? `: ${(this.numbersReach(expr) && amountText(this.amountIn(expr))) || known.value} does not fit` : why}`
       if (from.kind === 'primitive' && from.max === undefined && to.kind === 'primitive' && to.max !== undefined) this.rangeError(expr, message, to.max)
       else this.error(expr.span.start, message)
       return
@@ -10792,13 +10821,18 @@ class CheckContext {
       length = [constantSum(n)]
       const s = expr.start ? start.value : 0n
       const e = expr.end ? end.value : n
-      // (some number may prove it, unless the end is known and is past any
-      // length the array may have)
-      const past = granted.level > 0 && expr.end !== null && this.reach(expr.end) === 0 && (end.max === null || end.max > this.lengthMost(pointee) + 1n)
-      proven = fits(length) || (this.numbersReach(expr) && !past)
-      const out = past ? e !== null : !this.numbersReach(expr) && e !== null && e > n
-      if (s !== null && e !== null && (out || (!this.numbersReach(expr) && (s < 0n || s > e)))) {
-        this.error(expr.span.start, `range ${s}..${e} is out of bounds for ${typeToString(objType)}`)
+      // (where a number decides it, some number may prove it, unless for each
+      // one the end is past the length, or the start past the end)
+      const reached = this.numbersReach(expr)
+      const [from, to] = !reached ? [] : [
+        expr.start && s !== null ? this.amountIn(expr.start) : undefined,
+        !expr.end ? amountOf(pointee) : e !== null ? this.amountIn(expr.end) : end.max === null ? anyAmount : computedAmount('-', [this.boundAmountOf(this.exprTypes.get(expr.end) ?? RECOVERY), fixedAmount(1n)]),
+      ]
+      const never = !!to && (leastMore(to, amountOf(pointee)) > 0n || (end.max === null && !!expr.end && this.reach(expr.end) === 0)
+        || (e !== null && !!from && (from.most() < 0n || leastMore(from, to) > 0n)))
+      proven = fits(length) || (reached && !never)
+      if (s !== null && e !== null && (reached ? never : s < 0n || s > e || e > n)) {
+        this.error(expr.span.start, `range ${amountText(from) ?? s}..${amountText(to) ?? e} is out of bounds for ${typeToString(objType)}`)
         proven = true // already reported; don't add a second error
       }
     } else {
@@ -10994,12 +11028,12 @@ class CheckContext {
     if (size !== null) {
       if (idx && idx.kind === 'int') {
         if (this.outOf(expr, idx.value, arr as ArrayRT)) {
-          this.error(expr.index.span.start, `index ${idx.value} out of bounds for ${typeToString(objType)}`)
+          this.error(expr.index.span.start, this.outText(expr, idx.value, objType))
           this.refusePart(expr)
         }
         proven = true
       } else {
-        proven = this.indexInRange(expr, size)
+        proven = this.indexInRange(expr, arr as ArrayRT)
       }
     }
     if (proven) this.proven.add(expr)
@@ -11011,22 +11045,38 @@ class CheckContext {
   // number decides the one or the other, it is where no number is right.
   private outOf(expr: AST.IndexExpr, at: bigint, array: ArrayRT): boolean {
     if (!this.numbersReach(expr)) return at < 0n || at >= BigInt(array.sizes?.[0] as number)
-    return this.reach(expr.index) === 0 && (at < 0n || at >= this.lengthMost(array))
+    const index = this.amountIn(expr.index)
+    return index.most() < 0n || leastMore(index, amountOf(array)) >= 0n
+  }
+  private outText(expr: AST.IndexExpr, at: bigint, of: ResolvedType): string {
+    return `index ${(this.numbersReach(expr) && amountText(this.amountIn(expr.index))) || at} out of bounds for ${typeToString(of)}`
   }
 
-  // The most elements an array may have, for any number
-  private lengthMost(array: ArrayRT): bigint {
-    return amountOf(array).most()
+  // The range a value of type `type` has, over every number, where the
+  // numbers are granted: a range computed from one has its amount
+  private ofAmount<T extends PrimitiveRT>(type: T, amount: () => Amount): T {
+    if (granted.level === 0 || type.max === undefined) return type
+    const width = unsignedLimit(type)
+    const of = width === null ? amount() : computedAmount('min', [amount(), fixedAmount(width)])
+    if (sampledLook && of.shown) writtenAs.set(type, `${type.name}#${of.shown}`)
+    return setAmount(type, of)
+  }
+  // What a constant is below: one more than it
+  private pastAmount(constant: AST.Expr): Amount {
+    return computedAmount('+', [this.amountIn(constant), fixedAmount(1n)])
   }
 
-  private indexInRange(expr: AST.IndexExpr, arraySize: number): boolean {
+  private indexInRange(expr: AST.IndexExpr, array: ArrayRT): boolean {
+    const arraySize = array.sizes?.[0] as number
     // A name for a ranged integer proves what its range does
     const idxType = this.exprTypes.has(expr.index) ? unwrap(this.exprTypes.get(expr.index) as ResolvedType) : undefined
     if (idxType?.kind !== 'primitive') return false
     const limit = unsignedLimit(idxType)
-    // Some number may prove any index with a range, and any that the numbers
-    // reach. No length is past a plain u32, which no other number changes.
-    if (limit !== null && this.numbersReach(expr)) return idxType.max !== undefined || limit <= 65536n
+    // Where the numbers reach it, some number may prove an index with a
+    // range, or of a type as narrow as one. No length is past a plain u32.
+    if (limit !== null && this.numbersReach(expr)) {
+      return (idxType.max !== undefined || limit <= 65536n) && leastMore(boundAmount(idxType), amountOf(array)) <= 0n
+    }
     if (idxType.max !== undefined) return idxType.max <= arraySize
     // A u8 or u16 can't exceed its width: a u8 always indexes a *[256]T.
     return limit !== null && limit <= 65536n && limit <= BigInt(arraySize)
@@ -11144,7 +11194,7 @@ class CheckContext {
         if (idx === null || idx.kind !== 'int') {
           this.error(expr.index.span.start, `dynamic index on value type ${typeToString(objType)}${this.addressHint(expr.object, objType) ?? ' — use a pointer or slice for dynamic access'}`)
         } else if (this.outOf(expr, idx.value, objType)) {
-          this.error(expr.index.span.start, `index ${idx.value} out of bounds for ${typeToString(objType)}`)
+          this.error(expr.index.span.start, this.outText(expr, idx.value, objType))
           this.refusePart(expr)
         } else if (expr.index.kind !== 'LiteralExpr') {
           // Codegen picks the element by the index's value, which only a
@@ -11171,7 +11221,7 @@ class CheckContext {
           const idx = this.evalComptimeExpr(expr.index)
           if (idx === null || idx.kind !== 'int') {
             // Ranged index: statically safe if max <= array size
-            if (!this.indexInRange(expr, n)) {
+            if (!this.indexInRange(expr, arrayType)) {
               const written = this.exprTypes.get(expr.index)
               const idxType = written && unwrap(written)
               // A range that may pass N proves nothing, so the index is
@@ -11180,14 +11230,14 @@ class CheckContext {
               // was meant to prove it, and is reported.
               const canBeOptional = unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice'
               if (idxType?.kind === 'primitive' && idxType.max !== undefined && !canBeOptional && !this.insideIfLetCondition) {
-                this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds (max index ${idxType.max - 1n} >= ${n}) — narrow the index range to fit, or use ${this.writingTo === expr ? 'if let on its address (&xs[i])' : "'??'"}${this.rangeHint(expr.index, BigInt(n))}`)
+                this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds${this.numbersReach(expr) ? '' : ` (max index ${idxType.max - 1n} >= ${n})`} — narrow the index range to fit, or use ${this.writingTo === expr ? 'if let on its address (&xs[i])' : "'??'"}${this.rangeHint(expr.index, BigInt(n))}`)
               } else {
                 const bound = idxType?.kind === 'primitive' && idxType.max === undefined ? BigInt(n) : undefined
                 return unproven(elem, `runtime index on ${shown}`, '', bound)
               }
             }
           } else if (this.outOf(expr, idx.value, arrayType)) {
-            this.error(expr.index.span.start, `index ${idx.value} out of bounds for ${shown}`)
+            this.error(expr.index.span.start, this.outText(expr, idx.value, objType))
             this.refusePart(expr)
           }
           this.proven.add(expr)
@@ -11699,7 +11749,8 @@ class CheckContext {
     }
     // (a bound a number decides is only one it may be, not that of `type`)
     const decided = sites.some((site) => site && this.decided(site))
-    return most === 0n || (most === plain.max && !decided) ? type : primitive(plain.name, most)
+    if (most === 0n || (most === plain.max && !decided && granted.level === 0)) return type
+    return this.ofAmount(primitive(plain.name, most), () => members.map((member, i) => this.boundAmountOf(member, sites[i])).reduce((a, b) => computedAmount('max', [a, b])))
   }
 
   // The type of a value of type `type`, with the bounds that hold for `other`
@@ -11738,6 +11789,14 @@ class CheckContext {
     if (width === null || own.kind !== 'primitive') return null
     const value = site && this.knownValue(site)
     return value?.kind === 'int' && value.value >= 0n ? this.rangeBound(value.value + 1n, width, !!site && this.decided(site)) : own.max ?? width
+  }
+
+  // boundOf, over every number
+  private boundAmountOf(type: ResolvedType, site?: AST.Expr): Amount {
+    const own = unwrap(type)
+    if (own.kind === 'comptime_int') return fixedAmount(own.values.reduce((most, v) => (v >= most ? v + 1n : most), 0n))
+    if (site && this.knownValue(site)?.kind === 'int') return this.pastAmount(site)
+    return own.kind === 'primitive' ? boundAmount(own) : anyAmount
   }
 
   // An if, its elif branches and its else: the branches are tried in order,
@@ -14494,11 +14553,22 @@ class CheckContext {
       if (isSigned(base)) compared.set(key, { sym, bound, cut: next(part.names, at), called: Infinity, ...inside })
       if (base.kind !== 'primitive' || !isUnsignedName(base.name)) continue
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
-      if (current !== null && current <= bound) continue
+      // Where a number decides either, the less of the two is another for
+      // another number
+      const own = sampledLook ? boundAmount(base) : null
+      const least = own && computedAmount('min', [own, bounds.amounts.get(key) ?? anyAmount])
+      if (least ? least === own : current !== null && current <= bound) continue
       const cut = next(part.names, at)
       if (cut <= at) continue
       if (steps.length > 0) this.partsNarrowed.add(sym)
-      types.set(key, { sym, type: primitive(base.name, bound), cut, ...inside })
+      const type = primitive(base.name, bound)
+      if (least) {
+        // (every value of the type, for the number looked at: for another some)
+        type.max = current !== null && current < bound ? current : bound
+        if (least.shown) writtenAs.set(type, `${type.name}#${least.shown}`)
+        setAmount(type, least)
+      }
+      types.set(key, { sym, type, cut, ...inside })
     }
   }
 
@@ -14540,7 +14610,8 @@ class CheckContext {
       // never runs, and a range has one value at least.
       const most = op === '<' && limit > 1n ? limit - 1n : limit
       const current = this.limitOfType(type)
-      if (current === null || most < current) out.limit(key, most)
+      if (current !== null && most >= current && !(sampledLook && this.reach(e) > 0)) return
+      out.limit(key, most, sampledLook ? this.sideAmount(other, op === '<') : undefined)
     }
     bound(e.left, holds, e.right)
     bound(e.right, FLIPPED[holds], e.left)
@@ -14916,6 +14987,14 @@ class CheckContext {
     const width = compared && unsignedLimit(unwrap(compared))
     const limit = unsignedLimit(t)
     return t.max ?? (limit !== null && width != null && limit < width ? limit : null)
+  }
+
+  // That number over every number, for a variable that is at most such a value,
+  // or below it
+  private sideAmount(expr: AST.Expr, below: boolean): Amount {
+    if (below && this.knownValue(expr)?.kind === 'int') return this.amountIn(expr)
+    const past = this.boundAmountOf(this.exprTypes.get(expr) ?? RECOVERY, expr)
+    return below ? computedAmount('-', [past, fixedAmount(1n)]) : past
   }
 
   private limitOfType(type: ResolvedType | undefined): bigint | null {
@@ -15877,6 +15956,9 @@ const OWN_TYPED: ReadonlySet<string> = new Set(['CallExpr', 'BinaryExpr', 'Index
 // and a type parameter's size, and those it gives in another look, for what
 // differs in a message (checkGenericBody)
 const GRANTED = [8n, 3n]
+
+// An amount as an error shows it, where it is short
+const amountText = (of: Amount | undefined): string | undefined => of?.shown?.replace(/^\((.*)\)$/, '$1')
 
 // How a chain of instantiations that does not end goes: its first instances,
 // up to `last`, which asked for one more
@@ -17478,6 +17560,25 @@ function fitsIn(type: ResolvedType, most: bigint): void {
   }
 }
 
+// `type`, held by value, with each length in it that a number decides the
+// least it may be, and `few` at least. It is of the amount it was.
+function heldLeast(type: ResolvedType, few: number): ResolvedType {
+  const t = unwrap(type)
+  const as = <T extends ResolvedType>(made: T): T => {
+    const written = writtenAs.get(type) ?? writtenAs.get(t)
+    if (written !== undefined) writtenAs.set(made, written)
+    return made
+  }
+  if (t.kind === 'array' && isValueArray(t)) {
+    const amount = amountOf(t)
+    const least = amount.least() > BigInt(few) ? amount.least() : BigInt(few)
+    const length = least === amount.most() ? t.sizes[0] : Number(least)
+    return as(sameAmount(array(heldLeast(t.element, few), [length]), t))
+  }
+  if (t.kind === 'tuple') return as(tuple(t.fields.map((f) => ({ ...f, type: heldLeast(f.type, few) })), t.extern))
+  return type
+}
+
 // What a comptime parameter's name is replaced by, for what is bound to it:
 // a type is put in as itself, a number (held as an int(N) type while a call's
 // arguments are found) as its literal.
@@ -18630,15 +18731,18 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
 // (orderKey).
 class Bounds {
   readonly orders = new Map<string, Order>()
-  constructor(readonly below = new Map<string, bigint>()) {}
+  readonly below = new Map<string, bigint>()
+  // What each is for any number, in the look at a generic's declaration
+  readonly amounts = new Map<string, Amount>()
 
   get empty(): boolean {
     return this.below.size === 0 && this.orders.size === 0
   }
 
-  limit(key: string, most: bigint): void {
+  limit(key: string, most: bigint, amount: Amount | undefined): void {
     const known = this.below.get(key)
     if (known === undefined || most < known) this.below.set(key, most)
+    if (amount) this.amounts.set(key, known === undefined ? amount : computedAmount('min', [this.amounts.get(key) ?? anyAmount, amount]))
   }
 
   order(order: Order): void {
@@ -18648,7 +18752,7 @@ class Bounds {
   }
 
   and(other: Bounds): this {
-    for (const [key, most] of other.below) this.limit(key, most)
+    for (const [key, most] of other.below) this.limit(key, most, other.amounts.get(key))
     for (const order of other.orders.values()) this.order(order)
     return this
   }
@@ -18661,6 +18765,9 @@ class Bounds {
       const other = all.reduce<bigint | null>((m, n) => (m === null || n < m ? n : m), null)
       if (other === null) this.below.delete(key)
       else if (other > most) this.below.set(key, other)
+      const own = this.amounts.get(key)
+      const theirs = own && others.flatMap((b) => b.amounts.get(key) ?? [])
+      if (theirs?.length) this.amounts.set(key, computedAmount('max', [own as Amount, theirs.reduce((a, b) => computedAmount('min', [a, b]))]))
     }
     for (const [key, order] of this.orders) {
       const all = others.map((b) => b.orders.get(key)).filter((o) => o !== undefined)
@@ -18791,11 +18898,12 @@ function plainParts(type: ResolvedType, names = false): ResolvedType {
 
 // The ranges of the parts of `value`, a value a variable of type `declared`
 // starts with, each by the key of the part (CheckContext.partOf).
-function partRanges(declared: ResolvedType, value: ResolvedType, key: string, add: (key: string, max: bigint) => void): void {
+type AddRange = (key: string, ranged: PrimitiveRT) => void
+function partRanges(declared: ResolvedType, value: ResolvedType, key: string, add: AddRange): void {
   const d = unwrap(declared)
   const v = unwrap(value)
   if (v.kind === 'primitive') {
-    if (v.max !== undefined) add(key, v.max)
+    if (v.max !== undefined) add(key, v)
   } else if (d.kind === 'tuple' && v.kind === 'tuple' && d.fields.length === v.fields.length) {
     for (const [i, f] of d.fields.entries()) {
       const given = v.fields[i]
@@ -18803,9 +18911,9 @@ function partRanges(declared: ResolvedType, value: ResolvedType, key: string, ad
       if (same) partRanges(f.type, same.type, `${key}.${i}`, add)
     }
   } else if (d.kind === 'array' && v.kind === 'array' && isValueArray(d) && isValueArray(v) && d.sizes?.[0] === v.sizes?.[0]) {
-    const ranged: [string, bigint][] = []
-    partRanges(d.element, v.element, '', (part, max) => ranged.push([part, max]))
-    for (let i = 0; ranged.length > 0 && i < (d.sizes?.[0] as number); i++) for (const [part, max] of ranged) add(`${key}[${i}]${part}`, max)
+    const ranged: [string, PrimitiveRT][] = []
+    partRanges(d.element, v.element, '', (part, of) => ranged.push([part, of]))
+    for (let i = 0; ranged.length > 0 && i < (d.sizes?.[0] as number); i++) for (const [part, of] of ranged) add(`${key}[${i}]${part}`, of)
   }
 }
 

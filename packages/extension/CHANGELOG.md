@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An off-by-one in a generic is an error where the generic is declared, also where nothing calls it: `p[n]` of a `*[n]u8`, `for i in n + 1 { p[i] }`, `p[0..n + 1]`, a `*[n]u8` given for a `*[n + 1]u8`, and `r.head + 1` for a `u32#n`. Each was an error of every instance, and of nothing else. Two numbers are compared by their difference, in which `n` cancels; what some number makes right is accepted as before (#704).
+- Fixed: what a generic does with a large array held by value is checked where the generic is declared. `let x: bool = a[0]` with `a: [n * 10000]u8` was an error in an instance only (#720).
 - A pattern assigns each variable its field as `=` would: with `total: i64`, `(total, _) = pair()` takes an `i32` field, where it was refused and `total = pair().0` was not (#444).
 - **Breaking:** a variable that two parts of a pattern assign is an error, `(a, a) = (x, y)`: it kept the first value, and lost the second (#444).
 - Fixed: the array of `&arr()[n]` is evaluated where the index is out of range too, as that of `arr()[n]` is. `if let p = &arr()[n]` didn't make the call then (#715).
