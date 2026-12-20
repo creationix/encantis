@@ -9,6 +9,7 @@ import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import { laidOutElements, oversized, placedSizes } from './data-pack'
 import { posix } from 'path'
 import { BUILTIN_NAMES, f32Of, nanBitsAt } from './utils'
+import { earliest, endAt, isStart, NEVER, offsetOf, type Point, startAt } from './point'
 import { numberReach, type Reach } from './reach'
 import { holdsBrand, writer } from './written'
 import {
@@ -113,7 +114,7 @@ import {
 } from './types'
 import type { ParamRT, TypeClass } from './types'
 import { elementAt, NUMBERS, rangeCount, rangeOf, rangeSlice, strideOf, viewCount } from './ranges'
-import { addSums, constantSum, mulSums, sameSum, sumKey, valueSum, type Linear, type Reads } from './linear'
+import { addSums, constantOf, constantSum, mayBeOne, mulSums, sameSum, sumKey, valueSum, type Linear, type Reads } from './linear'
 
 // === Symbol Table ===
 
@@ -446,6 +447,8 @@ export interface NestedCall extends Omit<CaptureSets, 'parts'> {
 interface BranchTarget {
   kind: 'loop' | 'do'
   label: AST.Label | null
+  // Whether a break leaves it
+  left: boolean
 }
 
 interface FuncFrame {
@@ -496,9 +499,9 @@ interface VarInfo {
 // assignment from any offset on.
 interface Held {
   sym: Symbol | undefined
-  from: number
-  first: (from: number) => number
-  cut: number
+  from: Point
+  first: (from: Point) => Point
+  cut: Point
   frame: FuncFrame | null
   deferDepth: number
 }
@@ -515,21 +518,22 @@ interface Compared extends Held {
   bound: bigint
   // The first call after the comparison, which may change what is in memory
   // or a global
-  called: number
+  called: Point
 }
 
 // What a comparison says of two sums (linear.ts): that one is at most the
-// other. `said` is how the program wrote them, or the range whose fill or
-// copy limited its count.
+// other, or, where it is `strict`, below it. `said` is how the program wrote
+// them, or the range whose fill or copy limited its count.
 interface Order {
   low: Linear
   high: Linear
+  strict: boolean
   said: { compared: [string | null, string | null] } | { filled: string | null }
 }
 interface Ordered extends Order, Held {
   // All that the two sums read
   reads: Linear
-  next: (part: readonly string[][], at: number, within?: boolean) => number
+  next: (part: readonly string[][], at: Point, within?: boolean) => Point
 }
 // What a variable was last given, where that is a sum
 interface Given extends Held {
@@ -540,9 +544,9 @@ interface Given extends Held {
 // run and may write something are, and where the part being checked starts
 interface Arm {
   frame: FuncFrame | null
-  start: number
-  ran: { start: number; end: number }[]
-  at: number
+  start: Point
+  ran: { start: Point; end: Point }[]
+  at: Point
 }
 
 interface InitialRanges {
@@ -3837,10 +3841,10 @@ class CheckContext {
       }
       case 'SliceExpr':
         return this.rangedValue(expr)
-      case 'CallExpr':
-        // view(T, p), as p.T
-        return expr.callee.kind === 'IdentExpr' && expr.callee.name === 'view' && !this.lookup('view') && expr.args[1]?.value
-          ? this.viewedValue(expr, expr.args[1].value) : undefined
+      case 'CallExpr': {
+        const source = this.viewedBy(expr)
+        return source ? this.viewedValue(expr, source) : undefined
+      }
       case 'MemberExpr': {
         const { object, member } = expr
         if (member.kind === 'type') return this.viewedValue(expr, object)
@@ -5397,7 +5401,7 @@ class CheckContext {
       if (label && this.targets.some((t) => t.label?.name === label.name)) {
         this.error(label.span.start, `'${label.name}' already names a do or loop around this one: give this one another name`)
       }
-      this.targets.push({ kind: loop ? 'loop' : 'do', label })
+      this.targets.push({ kind: loop ? 'loop' : 'do', label, left: false })
     }
     try {
       // A statement that no number reaches is checked as any is. (What a
@@ -5410,9 +5414,11 @@ class CheckContext {
         granted.level = level
       }
     } finally {
-      if (target) this.targets.pop()
+      if (target && this.targets.pop()?.left) this.left.add(stmt)
     }
   }
+  // The loops and dos that a break leaves
+  private readonly left = new WeakSet<AST.Statement>()
 
   // The loop or do a break or continue goes to, with any error it has: a
   // named one goes to the loop or do of that name, an unnamed break leaves
@@ -5439,7 +5445,7 @@ class CheckContext {
       this.error(label!.span.start, `'${label!.name}' is a do, which has no head to continue to: break ${label!.name} leaves it, and continue goes to the head of a loop`)
     } else if (this.deferTargets !== null && at < this.deferTargets) {
       this.error(stmt.span.start, `cannot ${what} out of a deferred expression`)
-    }
+    } else if (what === 'break') this.targets[at].left = true
   }
 
   private checkStatement(stmt: AST.Statement, valueUsed: boolean): void {
@@ -5492,15 +5498,18 @@ class CheckContext {
         if (this.deferTargets !== null) {
           this.error(stmt.span.start, `cannot return from inside a deferred expression`)
         }
+        // The condition runs first, and holds where the value is computed
+        if (stmt.when) this.checkCondition(stmt.when)
         if (stmt.value) {
-          this.checkReturnValue(stmt.value)
+          const { value } = stmt
+          const holds = stmt.when ? this.boundsFrom(stmt.when, true) : new Bounds()
+          this.withNarrowing(holds, stmt, stmt.span.start, () => this.checkReturnValue(value))
         } else {
           const type = this.currentReturnType
           if (!this.namedResults.length && type && type.kind !== 'void' && !(type.kind === 'tuple' && type.fields.length === 0)) {
             this.error(stmt.span.start, `return needs a value: the function returns ${typeToString(type)}`)
           }
         }
-        if (stmt.when) this.checkCondition(stmt.when)
         break
       case 'AssignmentStmt': {
         if (stmt.target.kind === 'SliceExpr') {
@@ -5607,8 +5616,9 @@ class CheckContext {
         break
       }
       case 'WhileStmt':
+        // Each pass starts where the condition has just been true
         this.checkCondition(stmt.condition)
-        this.checkBody(stmt.body)
+        this.withNarrowing(this.boundsFrom(stmt.condition, true), [stmt.condition, stmt.body], stmt.condition.span.start, () => this.checkBody(stmt.body))
         break
       case 'LoopStmt':
       case 'DoStmt':
@@ -5693,7 +5703,7 @@ class CheckContext {
           this.copies.set(held, { name: binding.value, of: 'the element', type: pointer(elemType, writable), write: `loop with for ${binding.index ? `${binding.index}, ` : ''}&${binding.value}` })
         }
         try {
-          this.checkBody(stmt.body)
+          this.withNarrowing(this.boundsOfLoop(stmt, count), stmt, stmt.span.start, () => this.checkBody(stmt.body))
         } finally {
           this.currentScope = scope
         }
@@ -5799,7 +5809,7 @@ class CheckContext {
     const constant = this.evalComptimeExpr(stmt.value)
     // x on the right of x = x op v is read, with the range it has there
     const place = this.partOf(stmt.target as AST.Expr)
-    const read = unwrap(place ? this.partType(place, target, stmt.target.span.start) : target)
+    const read = unwrap(place ? this.partType(place, target, startAt(stmt.target.span.start)) : target)
     const result = constant?.kind === 'int' ? this.operatorRange(op, read, stmt.value, true)
       : this.rangedOperands(op, read, this.exprTypes.get(stmt.value) ?? RECOVERY, target) ?? stripMax(target)
     if (typeAssignable(target, result)) return
@@ -5823,6 +5833,9 @@ class CheckContext {
         } else if (stmt.kind === 'AssertStmt') {
           // assert c is if !c { trap }: after it c holds (#581)
           after(stmt.expr, this.boundsFrom(stmt.expr, true))
+        } else if (stmt.kind === 'WhileStmt' && !this.left.has(stmt)) {
+          // It ends where its condition is false, unless a break leaves it
+          after(stmt.condition, this.boundsFrom(stmt.condition, false))
         } else if (stmt.kind === 'LetStmt') {
           const bounds = this.letBounds.get(stmt)
           if (bounds && stmt.value) after(stmt.value, bounds)
@@ -8111,7 +8124,7 @@ class CheckContext {
       case 'param':
         // A variable assigned is given a value of its own type, not of a
         // range a comparison narrowed it to
-        return this.assignedRoots.has(expr) || whole !== expr ? sym.type : this.narrowedParts(sym.type, expr.name, sym, expr.span.start)
+        return this.assignedRoots.has(expr) || whole !== expr ? sym.type : this.narrowedParts(sym.type, expr.name, sym, startAt(expr.span.start))
       case 'global':
       case 'def':
         return sym.type
@@ -10008,6 +10021,12 @@ class CheckContext {
   // Wait for all writes before suggesting an annotation at that use.
   private rangeHints: { error: TypeError; initial: InitialRanges; key: string; max: bigint; text: string }[] = []
 
+  // (of an index that was compared, and is written since, only that is said)
+  private indexError(expr: AST.IndexExpr, message: string, bound?: bigint): void {
+    const ended = this.endedSince(expr, this.indexSides(expr))
+    if (ended) this.error(expr.index.span.start, message + ended)
+    else this.rangeError(expr.index, message, bound)
+  }
   private rangeError(expr: AST.Expr, message: string, bound?: bigint): void {
     const before = this.errors.length
     this.error(expr.span.start, message + this.rangeHint(expr, bound))
@@ -10329,7 +10348,7 @@ class CheckContext {
   // value widens after the block, where a comparison in it holds no more.
   private readonly ordered = new WeakSet<AST.Expr>()
   private inOrder({ left, right, span }: AST.BinaryExpr): boolean {
-    return this.atMost(this.unsignedSums(right), this.unsignedSums(left), this.mostOfType(right), span.start)
+    return this.isBelow(this.unsignedSums(right), this.unsignedSums(left), this.mostOfType(right), startAt(span.start))
   }
   // (False where one is not: what is taken away from that is not asked of.)
   private noteOrdered(tail: AST.Expr): boolean {
@@ -10433,7 +10452,7 @@ class CheckContext {
     const own = type ? integerBounds(unwrap(type)) : null
     if (!own) return null
     const most = this.mostOfType(expr)
-    const bounds = most === null ? own : { min: own.min, max: most }
+    const bounds = most === null ? own : { min: own.min, max: most.value }
     const e = ungrouped(expr)
     const before = e.kind === 'CastExpr' && e.op !== 'asbits' ? this.valueBounds(e.expr) : null
     return before && before.min >= bounds.min && before.max <= bounds.max ? before : bounds
@@ -11050,6 +11069,7 @@ class CheckContext {
     let elem: ResolvedType
     let mutable: boolean
     let proven: boolean
+    let byNumber = true
     const pointee = objType.kind === 'pointer' ? unwrap(objType.pointee) : null
     // A range fits where its start is known to be at most its end, and its
     // end at most the length, if it isn't that
@@ -11057,11 +11077,15 @@ class CheckContext {
     const ends = [expr.start, expr.end].map((e) => (e ? this.sumsOf((asGiven) => this.sumOf(e, asGiven)) : null))
     const fits = (length: Linear[]) => {
       // (with no write after the first of it is read, by a call in a bound)
-      const at = expr.span.end - 1
+      const at = startAt(expr.span.end - 1)
       const [low, high] = [ends[0] ?? [constantSum(0n)], ends[1] ?? length]
       // (a range that a number decides is asked by its amount, below)
-      const most = (of: typeof start) => (of.value === null && of.max !== null && !this.numbersReach(expr) ? of.max - 1n : null)
-      return this.atMost(low, high, most(start), at) && (!expr.end || this.atMost(high, length, most(end), at))
+      const most = (of: typeof start): Most | null => {
+        if (of.value !== null || of.max === null || this.numbersReach(expr)) return null
+        const value = of.max - 1n
+        return { value, amount: () => fixedAmount(value) }
+      }
+      return this.isBelow(low, high, most(start), at) && (!expr.end || this.isBelow(high, length, most(end), at))
     }
     if (objType.kind === 'slice') {
       elem = objType.element
@@ -11098,6 +11122,8 @@ class CheckContext {
         this.error(expr.span.start, `range ${amountText(from) ?? s}..${amountText(to) ?? e} is out of bounds for ${typeToString(objType)}`)
         proven = true // already reported; don't add a second error
       }
+      // (one of two constants is in range or an error, and never an optional)
+      byNumber = s === null || e === null
     } else {
       this.error(expr.span.start, `cannot take a range of ${typeToString(objType)}${this.addressHint(expr.object, objType) ?? ': use a slice or a pointer to an array of N elements, *[N]T'}`)
       return RECOVERY
@@ -11105,6 +11131,7 @@ class CheckContext {
     // A refused bound (a type's name) has its error: whether the range fits
     // is not asked as well.
     if (refusedBound || [expr.start, expr.end].some((e) => e !== null && this.exprTypes.get(e) === RECOVERY)) return RECOVERY
+    if (byNumber && !this.isThere(expr, proven)) proven = false
     if (proven) this.endedAt.delete(expr.span.start)
     else this.noteEnded(expr, [ends[0] ?? [constantSum(0n)], ...(ends[1] ? [ends[1]] : []), length])
     return slice(elem, mutable, !proven)
@@ -11288,7 +11315,8 @@ class CheckContext {
     this.exprTypes.set(expr, elem)
     const idx = this.evalComptimeExpr(expr.index)
     let proven = false
-    if (size !== null) {
+    if (size === null) proven = this.isThere(expr, this.indexHeld(expr))
+    else {
       if (idx && idx.kind === 'int') {
         if (this.outOf(expr, idx.value, arr as ArrayRT)) {
           this.error(expr.index.span.start, this.outText(expr, idx.value, objType))
@@ -11296,13 +11324,24 @@ class CheckContext {
         }
         proven = true
       } else {
-        proven = this.indexInRange(expr, arr as ArrayRT)
+        proven = this.isThere(expr, this.indexInRange(expr, arr as ArrayRT) || this.indexHeld(expr))
       }
     }
     if (proven) this.proven.add(expr)
     else this.proven.delete(expr)
     return pointer(elem, mutable, !proven)
   }
+
+  // Whether an element's address or a range is there, and so no optional.
+  // Where the numbers of a generic's body decide it, a look at the body can be
+  // made with either answer (checkGenericBody).
+  private isThere(expr: AST.IndexExpr | AST.SliceExpr, proven: boolean): boolean {
+    if (!proven || granted.level === 0 || !this.numbersReach(expr)) return proven
+    this.typedByNumber = true
+    return !this.mayBeNone
+  }
+  private typedByNumber = false
+  private mayBeNone = false
 
   // Whether the constant an index is is past the end of an array. Where a
   // number decides the one or the other, it is where no number is right.
@@ -11350,6 +11389,19 @@ class CheckContext {
     return limit !== null && limit <= 65536n && limit <= BigInt(arraySize)
   }
 
+  // An index and the length of what it is into, as sums
+  private indexSides(expr: AST.IndexExpr): [index: Linear[], length: Linear[]] {
+    return [this.sumsOf((asGiven) => this.sumOf(expr.index, asGiven)), this.sumsOf((asGiven) => this.lengthSum(expr.object, asGiven))]
+  }
+
+  // Whether a comparison says that an index is below the length of what it is
+  // into (Two values)
+  private indexHeld(expr: AST.IndexExpr): boolean {
+    const [index, length] = this.indexSides(expr)
+    // (with no write after the first of it is read, by a call in the index)
+    return this.isBelow(index, length, this.mostOfType(expr.index), startAt(expr.span.end - 1), true)
+  }
+
   // An index is an offset in 32-bit memory: an integer no wider than that.
   // A range's bounds are the same.
   private inferIndexValue(index: AST.Expr, what = 'an index'): ResolvedType {
@@ -11371,8 +11423,8 @@ class CheckContext {
     const container = this.exprTypes.get(target.object)
     const length = container && pointeeArray(unwrap(container))?.sizes?.[0]
     this.error(target.index.span.start, container && unwrap(container).kind === 'slice'
-      ? `writing to an element of a slice needs its index checked: use if let on its address (&s[i])`
-      : `writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])${this.rangeHint(target.index, typeof length === 'number' ? BigInt(length) : undefined)}`)
+      ? `writing to an element of a slice needs its index checked: use if let on its address (&s[i]), or compare it with the length first (assert i < s.len)${this.endedSince(target, this.indexSides(target))}`
+      : `writing to an element needs an index known to be in range: use a constant or ranged index, or if let on its address (&xs[i])${this.endedSince(target, this.indexSides(target)) || this.rangeHint(target.index, typeof length === 'number' ? BigInt(length) : undefined)}`)
   }
 
   // An index into a null-terminated *[!]T (or [!]T): its length is only
@@ -11431,20 +11483,25 @@ class CheckContext {
         return optionalOf(elem)
       }
       if (unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice') {
-        if (this.runTimeArgument === 0 && !unresolved(elem)) this.rangeError(expr.index, `${problem} requires 'if let' or '??'${why} ${ways}`, bound)
+        if (this.runTimeArgument === 0 && !unresolved(elem)) this.indexError(expr, `${problem} requires 'if let' or '??'${why} ${ways}`, bound)
         return elem
       }
       if (this.writingTo === expr) this.unprovenWrite(expr)
       else if (!this.insideIfLetCondition && this.runTimeArgument === 0) {
-        this.rangeError(expr.index, `${problem} requires 'if let' or '??'${why} ${ways}`, bound)
+        this.indexError(expr, `${problem} requires 'if let' or '??'${why} ${ways}`, bound)
       }
       return elem
     }
 
     if (objType.kind === 'slice') {
-      // A slice's length is a run-time value, so no index is known to be in
-      // range, a constant one either.
+      // A slice's length is a run-time value: only a comparison with it says
+      // that an index is in range, a constant one too.
       const elem = objType.element
+      if (this.indexHeld(expr)) {
+        this.proven.add(expr)
+        this.unproven.delete(expr)
+        return elem
+      }
       const idx = this.evalComptimeExpr(expr.index)
       const shown = typeToString(objType)
       return idx?.kind === 'int'
@@ -11489,7 +11546,7 @@ class CheckContext {
           const idx = this.evalComptimeExpr(expr.index)
           if (idx === null || idx.kind !== 'int') {
             // Ranged index: statically safe if max <= array size
-            if (!this.indexInRange(expr, arrayType)) {
+            if (!this.indexInRange(expr, arrayType) && !this.indexHeld(expr)) {
               const written = this.exprTypes.get(expr.index)
               const idxType = written && unwrap(written)
               // A range that may pass N proves nothing, so the index is
@@ -11498,7 +11555,7 @@ class CheckContext {
               // was meant to prove it, and is reported.
               const canBeOptional = unwrap(elem).kind === 'pointer' || unwrap(elem).kind === 'slice'
               if (idxType?.kind === 'primitive' && idxType.max !== undefined && !canBeOptional && !this.insideIfLetCondition) {
-                this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds${this.numbersReach(expr) ? '' : ` (max index ${idxType.max - 1n} >= ${n})`} — narrow the index range to fit, or use ${this.writingTo === expr ? 'if let on its address (&xs[i])' : "'??'"}${this.rangeHint(expr.index, BigInt(n))}`)
+                this.error(expr.index.span.start, `index type ${typeToString(idxType)} may exceed ${shown} bounds${this.numbersReach(expr) ? '' : ` (max index ${idxType.max - 1n} >= ${n})`} — narrow the index range to fit, or use ${this.writingTo === expr ? 'if let on its address (&xs[i])' : "'??'"}${this.endedSince(expr, this.indexSides(expr)) || this.rangeHint(expr.index, BigInt(n))}`)
               } else {
                 const bound = idxType?.kind === 'primitive' && idxType.max === undefined ? BigInt(n) : undefined
                 return unproven(elem, `runtime index on ${shown}`, '', bound)
@@ -12078,10 +12135,10 @@ class CheckContext {
     const choice: Choice = { branches: [], nodes: [] }
     const { branches, nodes } = choice
     const arms = [expr, ...expr.elifs]
-    const place: Arm = { frame: this.frame, start: expr.span.start, ran: [], at: 0 }
+    const place: Arm = { frame: this.frame, start: startAt(expr.span.start), ran: [], at: startAt(expr.span.start) }
     this.exitingCondition.delete(expr)
     const branch = (body: AST.Block, i?: number) => {
-      place.at = body.span.start
+      place.at = startAt(body.span.start)
       // Check the condition before asking about flow, so repeats and
       // exhaustive matches in it are known. Still check unreachable code.
       if (i !== undefined && !this.exitingCondition.has(expr) && exprTerminates(arms[i].condition, this)) {
@@ -12109,8 +12166,8 @@ class CheckContext {
       const region = [...ran, arm.pattern, arm.condition, arm.thenBranch]
       const writes = mayWrite(arm.condition)
       this.withNarrowing(seen, region, expr.span.start, () => {
-        place.at = arm.condition.span.start
-        if (writes) place.ran.push(arm.condition.span)
+        place.at = startAt(arm.condition.span.start)
+        if (writes) place.ran.push({ start: startAt(arm.condition.span.start), end: endAt(arm.condition.span.end) })
         if (arm.pattern) {
           bound = this.ifLetArm(arm, () => branch(arm.thenBranch, i)) && bound
           return
@@ -14400,7 +14457,9 @@ class CheckContext {
   // error of the declaration's, as some number may make it right. So the body
   // is looked at with every question about a number it reaches answered yes
   // (`granted`, reach.ts): knowing more of a number never makes a program
-  // wrong, so what is refused all the same is wrong for every number. The
+  // wrong, so what is refused all the same is wrong for every number. (But an
+  // address or a range is an optional for one number and none for another: an
+  // error that isn't there with it an optional is for the instances to say.) The
   // numbers still have to be some (a length is one), and one that isn't the
   // same for another is shown as `_`. What a length or a bound may be, over
   // every number, is worked out from the least to the most (amounts.ts).
@@ -14450,16 +14509,25 @@ class CheckContext {
       return found
     }
     sampling.used = false
+    this.typedByNumber = false
     let errors = errorsOf(GRANTED[0], numbered)
     // (the body of a generic type it applies may take the size of a type)
     if (!numbered && sampling.used && errors.length > 0) errors = errorsOf(GRANTED[0], true)
     const said = marks
+    let ofEvery = (found: LookError[]) => found
+    if (errors.length > 0 && this.typedByNumber) {
+      this.mayBeNone = true
+      const optional = errorsOf(GRANTED[0], true)
+      this.mayBeNone = false
+      ofEvery = (found) => found.filter(({ in: at, error: e }) => optional.some((o) => o.in === at && o.error.offset === e.offset))
+      errors = ofEvery(errors)
+    }
     if ((numbered || sampling.used) && errors.length > 0) {
       const numbers = [
         ...genericParams(of).filter((p) => p.comptime && isValueParam(p)).map((p) => p.ident as string),
         ...(sampling.used ? genericParams(of).filter((p) => p.comptime && isTypeParam(p)).map((p) => `sizeof(${p.ident})`) : []),
       ]
-      const others = errorsOf(GRANTED[1], true)
+      const others = ofEvery(errorsOf(GRANTED[1], true))
       errors = errors.map(({ in: at, error: e }) => {
         const other = others.find((f) => f.in === at && f.error.offset === e.offset && withoutNumbers(f.error.message) === withoutNumbers(e.message))?.error
         // (a question the numbers given decide is one that is not asked of amounts)
@@ -14686,7 +14754,7 @@ class CheckContext {
   // The narrowed type of a variable read at `at`. Read in a nested function
   // or a deferred expression, which may run after any assignment, a
   // narrowing holds only where nothing in its region assigns the variable.
-  private narrowedType(name: string, sym: Symbol, at: number): ResolvedType | undefined {
+  private narrowedType(name: string, sym: Symbol, at: Point): ResolvedType | undefined {
     for (let i = this.narrowings.length - 1; i >= 0; i--) {
       const n = this.narrowings[i].get(name)
       if (n && n.sym === sym && this.holdsAt(n, at)) return n.type
@@ -14694,34 +14762,34 @@ class CheckContext {
     return undefined
   }
 
-  private holdsAt(held: Held, at: number): boolean {
+  private holdsAt(held: Held, at: Point): boolean {
     const elsewhere = held.frame !== this.frame || held.deferDepth !== this.deferDepth
-    return elsewhere ? held.cut === Infinity : this.endOf(held, at) === Infinity
+    return (elsewhere ? held.cut : this.endOf(held, at)) === NEVER
   }
 
-  // The write that ends what is held for a use at `at`, or Infinity where none
+  // The write that ends what is held for a use at `at`, or NEVER where none
   // does: the first one of what runs from the comparison to the use. The
   // branches before the one the use is in did not run.
-  private endOf(held: Held, at: number): number {
-    if (at < held.cut) return Infinity
+  private endOf(held: Held, at: Point): Point {
+    if (at < held.cut) return NEVER
     let from = held.from
     for (const arm of this.arms) {
       if (arm.frame !== held.frame || arm.start < held.from || at < arm.at) continue
       for (const part of [{ start: from, end: arm.start }, ...arm.ran]) {
         const write = held.first(part.start)
-        if (write <= Math.min(part.end, at)) return write
+        if (write <= earliest(part.end, at)) return write
       }
       from = arm.at
     }
     const write = held.first(from)
-    return write <= at ? write : Infinity
+    return write <= at ? write : NEVER
   }
   private readonly arms: Arm[] = []
 
   // `type`, that of the part `key` names of the variable `sym`, as read at
   // `at`: a number with the range it has there, and a tuple or an array with
   // each of its parts so. A named type is itself, whatever its parts hold.
-  private narrowedParts(type: ResolvedType, key: string, sym: Symbol, at: number): ResolvedType {
+  private narrowedParts(type: ResolvedType, key: string, sym: Symbol, at: Point): ResolvedType {
     if (unwrap(type).kind === 'primitive') return this.narrowedType(key, sym, at) ?? type
     if (!this.partsNarrowed.has(sym)) return type
     if (type.kind === 'tuple') {
@@ -14752,9 +14820,9 @@ class CheckContext {
   // narrower range it has there. What is assigned is of its own type.
   private readPart(expr: AST.Expr, type: ResolvedType): ResolvedType {
     const part = this.partOf(expr)
-    return !part || this.assignedRoots.has(part.root) ? type : this.partType(part, type, expr.span.start)
+    return !part || this.assignedRoots.has(part.root) ? type : this.partType(part, type, startAt(expr.span.start))
   }
-  private partType(part: Part, type: ResolvedType, at: number): ResolvedType {
+  private partType(part: Part, type: ResolvedType, at: Point): ResolvedType {
     const any = sampledLook && (this.partsPicked.has(part.sym) || (part.picked && this.partsNarrowed.has(part.sym)))
     return any ? anyRanges(type) : this.narrowedParts(type, part.key, part.sym, at)
   }
@@ -14831,7 +14899,7 @@ class CheckContext {
     this.orders.push(orders)
     this.givens.push(givens)
     try {
-      return check((from, bounds) => this.narrow({ ranges, compared, orders }, bounds, from.span.start, cutOf), (stmt) => this.give(givens, stmt, cutOf))
+      return check((from, bounds) => this.narrow({ ranges, compared, orders }, bounds, startAt(from.span.start), cutOf), (stmt) => this.give(givens, stmt, cutOf))
     } finally {
       this.narrowings.pop()
       this.comparisons.pop()
@@ -14847,7 +14915,7 @@ class CheckContext {
     return (sym?.kind === 'global' && this.globalNamed.get(sym)) || name
   }
 
-  private narrow({ ranges: types, compared, orders }: { ranges: Map<string, Narrowed>; compared: Map<string, Compared>; orders: Orders }, bounds: Bounds, at: number, next: ReturnType<CheckContext['writes']>): void {
+  private narrow({ ranges: types, compared, orders }: { ranges: Map<string, Narrowed>; compared: Map<string, Compared>; orders: Orders }, bounds: Bounds, at: Point, next: ReturnType<CheckContext['writes']>): void {
     const inside = { frame: this.frame, deferDepth: this.deferDepth }
     orders.add(bounds, (order) => {
       const reads = addSums(order.low, order.high)
@@ -14871,13 +14939,13 @@ class CheckContext {
         if (steps.length === 0 && sym?.kind !== 'global') continue
         const global = sym?.kind === 'global' && partAt(name, sym.type, steps)
         const parts = global ? [[[this.variableNamed(name)], ...global.names.slice(1)]] : namesInText(key).map((n) => [[this.variableNamed(n)]])
-        const first = (from: number) => Math.min(global ? Infinity : next([[IN_MEMORY]], from), ...parts.map((part) => next(part, from, true)))
+        const first = (from: Point) => earliest(global ? NEVER : next([[IN_MEMORY]], from), ...parts.map((part) => next(part, from, true)))
         compared.set(key, held({ sym, bound: told, from: at, first, called: next([[CALLED]], at), ...inside }))
         continue
       }
-      const first = (from: number) => next(part.names, from)
+      const first = (from: Point) => next(part.names, from)
       const base = unwrap(this.narrowedType(key, sym, at) ?? part.type)
-      if (isSigned(base)) compared.set(key, held({ sym, bound: told, from: at, first, called: Infinity, ...inside }))
+      if (isSigned(base)) compared.set(key, held({ sym, bound: told, from: at, first, called: NEVER, ...inside }))
       if (base.kind !== 'primitive' || !isUnsignedName(base.name)) continue
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
       // Where a number decides either, the less of the two is another for
@@ -14943,12 +15011,13 @@ class CheckContext {
     const order = (low: AST.Expr, op: string, high: AST.Expr) => {
       if (op !== '<' && op !== '<=' && op !== '==') return
       const said = { compared: [this.textOf(low), this.textOf(high)] } satisfies Order['said']
+      const strict = op === '<'
       for (const a of this.unsignedSums(low)) {
         for (const b of this.unsignedSums(high)) {
           if (isNumber(a) && isNumber(b)) continue
           // Below a number is at most the one before it
-          const step = (n: Linear, by: bigint, last: bigint) => (op === '<' && isNumber(n) && n.constant !== last ? { ...n, constant: n.constant + by } : n)
-          out.order({ low: this.grantedNumber(low, step(a, 1n, MOST_U32), MOST_U32), high: this.grantedNumber(high, step(b, -1n, 0n), 0n), said })
+          const step = (n: Linear, by: bigint, last: bigint) => (strict && isNumber(n) && n.constant !== last ? { ...n, constant: n.constant + by, amount: n.amount && amountWithin(computedAmount('+', [n.amount, fixedAmount(by)]), 0n, MOST_U32) } : n)
+          out.order({ low: step(a, 1n, MOST_U32), high: step(b, -1n, 0n), strict: strict && !isNumber(a) && !isNumber(b), said })
         }
       }
     }
@@ -14957,17 +15026,27 @@ class CheckContext {
     return out
   }
 
-  // A number of an order, or where the numbers a generic's body is looked at
-  // with decide it, the one that says the most (checkGenericBody)
-  private grantedNumber(expr: AST.Expr, sum: Linear, most: bigint): Linear {
-    return isNumber(sum) && this.decided(expr) ? { ...sum, constant: most } : sum
+  // What a for says of the number it counts: that it is below the count, or
+  // the length of what it walks, as that was where the loop started
+  private boundsOfLoop({ binding, iterable }: AST.ForStmt, count: boolean): Bounds {
+    const out = new Bounds()
+    const name = count ? binding.value : binding.index
+    const sym = name && this.lookup(name)
+    if (!sym || sym.kind !== 'local') return out
+    const low = valueSum(`${this.symId(sym)}`, { paths: [[[name]]], shared: false, global: false })
+    const text = this.textOf(iterable)
+    const said = { compared: [name, text && !count ? `${text}.len` : text] } satisfies Order['said']
+    for (const high of count ? this.unsignedSums(iterable) : this.sumsOf((asGiven) => this.lengthSum(iterable, asGiven))) {
+      if (!isNumber(high)) out.order({ low, high, strict: true, said })
+    }
+    return out
   }
 
   // The sums a side of a comparison of unsigned numbers is (sumsOf): none
   // for a signed one, whose order is another
   private unsignedSums(side: AST.Expr): Linear[] {
     const value = this.evalComptimeExpr(side)
-    if (value?.kind === 'int') return value.value >= 0n && value.value <= MOST_U32 ? [constantSum(value.value)] : []
+    if (value?.kind === 'int') return value.value >= 0n && value.value <= MOST_U32 ? [this.numberSum(value.value, side)] : []
     const type = this.exprTypes.get(side)
     const u = type && unwrap(type)
     return u?.kind === 'primitive' && isUnsignedName(u.name) ? this.sumsOf((asGiven) => this.sumOf(side, asGiven)) : []
@@ -14985,17 +15064,39 @@ class CheckContext {
   private givensRead = 0
 
   // Whether the value `low` is, as read at `at`, is known to be at most the
-  // value `high` is: they are one sum, or a comparison said so of the two as
-  // they are, or the most the one can be (its type's range, `most`, or a
-  // number it was compared with) is at most the least the other can.
-  private atMost(low: Linear[], high: Linear[], most: bigint | null, at: number): boolean {
-    if (low.some((a) => high.some((b) => sameSum(a, b) || (!isNumber(a) && !isNumber(b) && this.ordersOf(a, b).some((known) => this.holdsAt(known, at)))))) return true
-    let most_ = most
+  // value `high` is, or where it is asked `strict`, below it: they are one
+  // sum, or a comparison said so of the two as they are, or the most the one
+  // can be (its type's range, `most`, or a number it was compared with) is at
+  // most the least the other can.
+  private isBelow(low: Linear[], high: Linear[], most: Most | null, at: Point, strict = false): boolean {
+    const compared = (a: Linear, b: Linear) => !isNumber(a) && !isNumber(b) && this.ordersOf(a, b).some((known) => (known.strict || !strict) && this.holdsAt(known, at))
+    if (low.some((a) => high.some((b) => (!strict && sameSum(a, b)) || compared(a, b)))) return true
+    if (sampledLook) return this.mayBeBelow(low, high, most, at, strict)
+    let most_ = most && most.value
     for (const a of low) {
       const known = this.mostOf(a, at)
       if (known !== null && (most_ === null || known < most_)) most_ = known
     }
-    return most_ !== null && high.map((b) => this.leastOf(b, at)).concat(0n).some((least) => most_! <= least)
+    return most_ !== null && high.map((b) => this.leastOf(b, at)).concat(0n).some((least) => (strict ? most_! < least : most_! <= least))
+  }
+
+  // The same in the look at a generic's declaration, where no comparison of
+  // the two as they are says so: whether some number makes it so.
+  private mayBeBelow(low: Linear[], high: Linear[], most: Most | null, at: Point, strict: boolean): boolean {
+    const isOne = (a: Linear, b: Linear) => !isNumber(a) && !isNumber(b) && mayBeOne(a, b)
+    if (!strict && low.some((a) => high.some((b) => isOne(a, b)))) return true
+    const mosts = [...(most ? [most.amount()] : []), ...low.filter(isNumber).map(constantOf)]
+    const leasts = [fixedAmount(0n), ...high.filter(isNumber).map(constantOf)]
+    for (const known of this.orders.flatMap((orders) => orders.alike(low, high))) {
+      const [isLow, isHigh] = [low.some((a) => isOne(a, known.low)), high.some((b) => isOne(b, known.high))]
+      const says = isLow && isHigh ? known.strict || !strict : isLow ? isNumber(known.high) : isHigh && isNumber(known.low)
+      // (what ends it for the place a number of the look picks may be no end)
+      if (!says || !(known.low.picked || known.high.picked || this.holdsAt(known, at))) continue
+      if (isLow && isHigh) return true
+      if (isLow) mosts.push(constantOf(known.high))
+      else leasts.push(constantOf(known.low))
+    }
+    return mosts.some((a) => leasts.some((b) => leastMore(a, b) <= (strict ? -1n : 0n)))
   }
 
   // What was said of two sums, or of one and any number (null), the innermost
@@ -15011,12 +15112,12 @@ class CheckContext {
     }
     return known
   }
-  private mostOf(sum: Linear, at: number): bigint | null {
+  private mostOf(sum: Linear, at: Point): bigint | null {
     if (isNumber(sum)) return sum.constant
     const known = this.ordersOf(sum, null).sort((a, b) => Number(a.high.constant - b.high.constant))
     return known.find((k) => this.holdsAt(k, at))?.high.constant ?? null
   }
-  private leastOf(sum: Linear, at: number): bigint {
+  private leastOf(sum: Linear, at: Point): bigint {
     if (isNumber(sum)) return sum.constant
     const known = this.ordersOf(null, sum).sort((a, b) => Number(b.low.constant - a.low.constant))
     return known.find((k) => this.holdsAt(k, at))?.low.constant ?? 0n
@@ -15028,32 +15129,39 @@ class CheckContext {
   private readonly endedAt = new Map<number, string>()
   private noteEnded(expr: AST.SliceExpr, sides: Linear[][]): void {
     this.endedAt.delete(expr.span.start)
-    const from = expr.span.start
+    const said = this.endedSince(expr, sides)
+    if (said) this.endedAt.set(expr.span.start, said)
+  }
+  // What would have proven that each side is at most the next, or that an
+  // index is below a length, and how it ended
+  private endedSince(expr: AST.SliceExpr | AST.IndexExpr, sides: Linear[][]): string {
+    const from = startAt(expr.span.start)
+    const strict = expr.kind === 'IndexExpr'
+    const step = strict ? 1n : 0n
     const ended = (known: Ordered | undefined): known is Ordered => !!known && known.frame === this.frame && known.deferDepth === this.deferDepth && this.endOf(known, from) <= from
     for (const [i, highs] of sides.entries()) {
       for (const low of sides[i - 1] ?? []) {
         for (const high of highs) {
           const known = [...this.orders].reverse().flatMap((orders) => [orders.get(orderKey(low, high)), isNumber(low) ? undefined : orders.get(orderKey(low, null)), isNumber(high) ? undefined : orders.get(orderKey(null, high))])
-            .find((k) => ended(k) && (!isNumber(k.low) || (isNumber(low) && low.constant <= k.low.constant)) && (!isNumber(k.high) || (isNumber(high) && high.constant >= k.high.constant)))
-          if (!known) continue
-          this.endedAt.set(from, this.endedText(known, this.endOf(known, from)))
-          return
+            .find((k) => ended(k) && (!strict || k.strict || isNumber(k.low) || isNumber(k.high)) && (!isNumber(k.low) || (isNumber(low) && low.constant + step <= k.low.constant)) && (!isNumber(k.high) || (isNumber(high) && high.constant >= k.high.constant + step)))
+          if (known) return this.endedText(known, this.endOf(known, from), strict ? 'index' : 'range')
         }
       }
     }
+    return ''
   }
-  private endedText({ said, reads, next }: Ordered, end: number): string {
-    const at = end % INSTANCE_STRIDE
+  private endedText({ said, reads, next }: Ordered, end: Point, use: 'range' | 'index'): string {
+    const at = offsetOf(end) % INSTANCE_STRIDE
     const line = this.source ? ` on line ${lineAndColumn(this.source, at).split(':')[0]}` : ''
     const written = reads.paths.find((path) => next(path, end, reads.shared) === end)
     // (what a loop writes is written from its start)
-    const loop = /^(loop|while|for)\b/.test(this.source?.slice(at) ?? '')
+    const loop = isStart(end) && /^(loop|while|for)\b/.test(this.source?.slice(at) ?? '')
     const name = written?.map((names) => names.at(-1)).join('')
     const how = name === undefined ? `${loop ? 'the loop' : 'what is'}${line} may write what is in memory`
       : loop ? `the loop${line} assigns '${name}'` : `'${name}' is assigned${line}`
-    if ('filled' in said) return `. The fill or copy of ${said.filled === null ? 'a range' : `'${said.filled}'`} limited its count, but ${how}: compare the bounds before this range`
+    if ('filled' in said) return `. The fill or copy of ${said.filled === null ? 'a range' : `'${said.filled}'`} limited its count, but ${how}: compare ${use === 'index' ? 'the index' : 'the bounds'} before this ${use}`
     const [low, high] = said.compared
-    return `. ${low === null || high === null ? 'Its bounds' : `'${low}' and '${high}'`} were compared, but ${how}: compare them again before this range`
+    return `. ${low === null || high === null ? 'Its bounds' : `'${low}' and '${high}'`} were compared, but ${how}: compare them again before this ${use}`
   }
 
   // === Sums (linear.ts) ===
@@ -15071,7 +15179,8 @@ class CheckContext {
   // value until something writes it: a variable, a part of one, or a field
   // or an element reached from one. Its key is the same however the place is
   // written, and `paths` and `shared` are what a write of it could write.
-  private placeOf(expr: AST.Expr, asGiven = true): (Reads & { key: string; type: ResolvedType }) | null {
+  // (`picked`: where a number of a generic says which element, as in partOf)
+  private placeOf(expr: AST.Expr, asGiven = true): (Reads & { key: string; type: ResolvedType; picked?: boolean }) | null {
     const e = ungrouped(expr)
     if (e.kind === 'IdentExpr') {
       const sym = this.readAs.get(e) ?? this.lookup(e.name)
@@ -15087,20 +15196,26 @@ class CheckContext {
     const index = e.kind === 'IndexExpr' ? this.sumOf(e.index, asGiven) : null
     if (e.kind === 'IndexExpr') {
       if (!index) return null
+      if (index.amount || index.picked) object = { ...object, picked: true }
       // An element in memory, of an array that lies there too
       const element = held.kind === 'slice' ? held.element : held.kind === 'pointer' ? pointeeArray(held)?.element
         : held.kind === 'array' && object.shared && index.terms.size > 0 ? held.element : null
-      if (element) return { key: `${object.key}[${sumKey(index)}]`, type: element, paths: [...object.paths, ...index.paths], shared: true, global: object.global || index.global }
+      if (element) return { key: `${object.key}[${sumKey(index)}]`, type: element, paths: [...object.paths, ...index.paths], shared: true, global: object.global || index.global, picked: object.picked }
       // An element of an array in registers, at a constant index
       if (held.kind !== 'array' || index.terms.size > 0) return null
     } else if (held.kind === 'pointer') {
       object = { ...object, key: `${object.key}.*`, type: held.pointee, shared: true }
       if (e.member.kind === 'deref') return object
     }
-    const step = e.kind === 'MemberExpr' ? stepName(e) : `[${index?.constant}]`
+    const step = e.kind === 'MemberExpr' ? stepName(e) : `[${index?.amount ? 0 : index?.constant}]`
     const part = step === null ? null : partNamed(object.type, step)
     if (!part) return null
     return { ...object, key: object.key + part.names[0], type: part.type, paths: partPaths(object, part.names) }
+  }
+
+  // A constant as a sum
+  private numberSum(value: bigint, e: AST.Expr): Linear {
+    return constantSum(value, sampledLook && this.reach(e) > 0 ? this.amountIn(e) : undefined)
   }
 
   // The sum a 32-bit integer expression is, or null. A value narrower than
@@ -15119,7 +15234,7 @@ class CheckContext {
       return right && (e.op === '*' ? mulSums(left, right) : addSums(left, right, e.op === '-' ? -1n : 1n))
     }
     const value = this.evalComptimeExpr(e)
-    if (value?.kind === 'int') return constantSum(value.value)
+    if (value?.kind === 'int') return this.numberSum(value.value, e)
     if (width(e) > 4 || e.kind === 'BinaryExpr') return null
     if (e.kind === 'AnnotationExpr') return this.sumOf(e.expr, asGiven)
     if (e.kind === 'CastExpr') {
@@ -15135,13 +15250,22 @@ class CheckContext {
       if (object && unwrap(object).kind === 'slice') return this.lengthSum(e.object, asGiven)
     }
     const place = this.placeOf(e, asGiven)
-    return place && this.held(place.key, place, e.span.start, asGiven)
+    return place && this.held(place.key, place, startAt(e.span.start), asGiven, place.picked)
+  }
+
+  // Whether ?? has nothing to test: a proven range or index, or a plain value
+  private alwaysPresent(expr: AST.Expr): boolean {
+    const type = this.exprTypes.get(expr)
+    const e = ungrouped(expr)
+    return !!type && type !== RECOVERY && !isOptional(type) && (e.kind !== 'IndexExpr' || this.proven.has(e))
   }
 
   // The number of elements of a slice, of a range as it is written, or of a
   // pointer to an array
   private lengthSum(expr: AST.Expr, asGiven = true): Linear | null {
-    const e = ungrouped(expr)
+    let e = ungrouped(expr)
+    // (a fallback that is never used is none of its length)
+    while (e.kind === 'CoalesceExpr' && this.alwaysPresent(e.expr)) e = ungrouped(e.expr)
     if (e.kind === 'SliceExpr') {
       const end = e.end ? this.sumOf(e.end, asGiven) : this.lengthSum(e.object, asGiven)
       const start = e.start ? this.sumOf(e.start, asGiven) : constantSum(0n)
@@ -15150,17 +15274,39 @@ class CheckContext {
     const type = this.exprTypes.get(e)
     const t = type && unwrap(type)
     const array = t?.kind === 'array' ? t : t?.kind === 'pointer' ? pointeeArray(t) : null
-    if (array) return isValueArray(array) ? constantSum(BigInt(array.sizes[0])) : null
-    const place = t?.kind === 'slice' ? this.placeOf(e, asGiven) : null
-    if (!place || t?.kind !== 'slice') return null
-    const sum = this.held(`${place.key}.len`, { paths: partPaths(place, ['.len']), shared: place.shared, global: place.global }, e.span.start, asGiven)
+    const reached = sampledLook && this.reach(e) > 0
+    if (array) return isValueArray(array) ? constantSum(BigInt(array.sizes[0]), reached ? amountOf(array) : undefined) : null
+    if (t?.kind !== 'slice') return null
+    // (the length of data is a number)
+    const value = this.storedValue(e)
+    const laid = value && isStoredNumber(value) ? this.withLength(value, e) : null
+    if (laid?.kind === 'laid' && laid.len !== undefined) return constantSum(laid.len, reached ? anyAmount : undefined)
+    const source = this.viewedBy(e)
+    if (source) {
+      // (a view's is a quotient: it is that of the same view of as many)
+      const of = this.lengthSum(source, asGiven)
+      const [from, to] = [source, e].map((x) => strideOf(unwrap(this.exprTypes.get(x) ?? VOID)))
+      if (!of || !from || !to) return null
+      const sum = { ...valueSum(`(${sumKey(of)})*${from}/${to}`, of), picked: reached || !!of.amount || of.picked }
+      return { ...sum, lengths: new Map([[sumKey(sum), to]]) }
+    }
+    const place = this.placeOf(e, asGiven)
+    if (!place) return null
+    const sum = this.held(`${place.key}.len`, { paths: partPaths(place, ['.len']), shared: place.shared, global: place.global }, startAt(e.span.start), asGiven, place.picked)
     return { ...sum, lengths: new Map(sum.lengths).set(sumKey(sum), byteSize(t.element) ?? 0) }
+  }
+
+  // What a view is of, p.T or view(T, p)
+  private viewedBy(e: AST.Expr): AST.Expr | null {
+    if (e.kind === 'MemberExpr') return e.member.kind === 'type' ? e.object : null
+    return e.kind === 'CallExpr' && e.callee.kind === 'IdentExpr' && e.callee.name === 'view' && !this.lookup('view') ? e.args[1]?.value ?? null : null
   }
 
   // The value of a place as read at `at`: the sum it was given, where it has
   // been given one and nothing has written either since, or else itself
   // (and always itself where it is not asked `asGiven`)
-  private held(key: string, reads: Reads, at: number, asGiven: boolean): Linear {
+  private held(key: string, reads: Reads, at: Point, asGiven: boolean, picked = false): Linear {
+    if (picked) return { ...valueSum(key, reads), picked }
     for (let i = this.givens.length - 1; asGiven && i >= 0; i--) {
       const given = this.givens[i].get(key)
       if (!given || !this.holdsAt(given, at)) continue
@@ -15172,7 +15318,7 @@ class CheckContext {
 
   // The variables whose sums a range or a comparison in the function being
   // checked can ask for, by where the function is written: its instances name
-  // the same ones. One with no range has none.
+  // the same ones. One with no range and no index has none.
   private readonly summed = new Map<number, Set<string>>()
   private summedNames(): Set<string> {
     if (!this.frame) return new Set()
@@ -15181,7 +15327,7 @@ class CheckContext {
     let names = this.summed.get(start)
     if (!names) {
       const text = this.source?.slice(start, start + span.end - span.start)
-      names = !text || text.includes('..') ? sumNames(body) : new Set()
+      names = !text || /\.\.|\[/.test(text) ? sumNames(body) : new Set()
       this.summed.set(start, names)
     }
     return names
@@ -15206,19 +15352,20 @@ class CheckContext {
     // global can be written under another name, by whoever imports it twice:
     // what it is now is not known after this statement.
     if (!sum || sum.global || (stmt.kind === 'AssignmentStmt' && sum.paths.some((path) => path[0][0] === name))) return
-    const at = stmt.span.end + 1
+    // (past the write the statement itself is)
+    const at = startAt(stmt.span.end)
     const place = sliced ? [[name], ['.len']] : [[name]]
-    givens.set(key, held<Omit<Given, 'cut'>>({ sum, sym, frame: this.frame, deferDepth: this.deferDepth, from: at, first: (from) => Math.min(next(place, from), this.firstWrite(sum, from, next)) }))
+    givens.set(key, held<Omit<Given, 'cut'>>({ sum, sym, frame: this.frame, deferDepth: this.deferDepth, from: at, first: (from) => earliest(next(place, from), this.firstWrite(sum, from, next)) }))
   }
 
   // Where something that a sum reads is first written
-  private firstWrite(sum: Linear, at: number, next: ReturnType<CheckContext['writes']>): number {
+  private firstWrite(sum: Linear, at: Point, next: ReturnType<CheckContext['writes']>): Point {
     // (a place reached through a variable is changed by a write of any part)
     const cuts = sum.paths.map((path) => next(path, at, sum.shared))
     if (sum.shared) cuts.push(next([[IN_MEMORY]], at), next([[CALLED]], at))
     // (a global has any name: any write, or call, is one of it)
     if (sum.global) cuts.push(next([], at, true))
-    return Math.min(Infinity, ...cuts)
+    return earliest(...cuts)
   }
 
   // Whether the source of a copy has as many elements as the range it is
@@ -15228,7 +15375,7 @@ class CheckContext {
     const to = this.lengthSum(target)
     const from = to && this.lengthSum(value)
     const both = from && sameSum(to, from) && addSums(to, from)
-    return !!both && this.firstWrite(both, target.span.start, this.writes([target, value])) === Infinity
+    return !!both && this.firstWrite(both, startAt(target.span.start), this.writes([target, value])) === NEVER
   }
 
   // Whether the elements of a fill or a copy are no more bytes than memory
@@ -15248,16 +15395,16 @@ class CheckContext {
     }
     const source = value && ungrouped(value)
     if (!many(target) || (source && !(source.kind === 'SliceExpr' && many(source)))) return true
-    const at = (target.end ?? target).span.start
+    const at = startAt((target.end ?? target).span.start)
     const counts = this.sumsOf((asGiven) => this.lengthSum(target, asGiven))
     if (counts.some((sum) => (sum.lengths.get(sumKey(sum)) ?? 0) >= width)) return true
     const limit = [constantSum(mostElements(width))]
-    if (this.atMost(counts, limit, null, at)) return true
+    if (this.isBelow(counts, limit, null, at)) return true
     // No more than the end, which the start is not past
     const { start, end } = target
     if (!end) return false
     const [low, high] = [start, end].map((e) => (e ? this.sumsOf((asGiven) => this.sumOf(e, asGiven)) : [constantSum(0n)]))
-    return this.atMost(high, limit, this.mostOfType(end), at) && this.atMost(low, high, start && this.mostOfType(start), at)
+    return this.isBelow(high, limit, this.mostOfType(end), at) && this.isBelow(low, high, start && this.mostOfType(start), at)
   }
 
   private elementWidth(range: AST.SliceExpr): number {
@@ -15266,10 +15413,13 @@ class CheckContext {
   }
 
   // The largest value of an unsigned expression's type
-  private mostOfType(expr: AST.Expr): bigint | null {
+  private mostOfType(expr: AST.Expr): Most | null {
     const type = this.exprTypes.get(expr)
     const limit = type && !isSigned(unwrap(type)) ? this.limitOfType(type) : null
-    return limit === null ? null : limit - 1n
+    if (!type || limit === null) return null
+    // (a type of no values says nothing of an index: 0 is below no length)
+    const value = limit > 0n ? limit - 1n : 0n
+    return { value, amount: () => (this.reach(expr) > 0 ? computedAmount('max', [computedAmount('-', [this.boundAmountOf(type), fixedAmount(1n)]), fixedAmount(0n)]) : fixedAmount(value)) }
   }
 
   // What is known of the count of a fill or a copy once it has run: its bytes
@@ -15280,7 +15430,7 @@ class CheckContext {
     if (width <= 1) return out
     const high = constantSum(mostElements(width))
     for (const low of this.sumsOf((asGiven) => this.lengthSum(target, asGiven))) {
-      if (!isNumber(low)) out.order({ low, high, said: { filled: this.textOf(target) } })
+      if (!isNumber(low)) out.order({ low, high, strict: false, said: { filled: this.textOf(target) } })
     }
     return out
   }
@@ -15388,7 +15538,7 @@ class CheckContext {
     let found: Compared | undefined
     for (const m of this.comparisons) {
       const c = m.get(key)
-      if (c && c.sym === sym && c.bound <= needed && this.holdsAt(c, e.span.start)) found = c
+      if (c && c.sym === sym && c.bound <= needed && this.holdsAt(c, startAt(e.span.start))) found = c
     }
     if (!found) return ''
     const text = this.textOf(e) ?? key
@@ -15415,7 +15565,7 @@ class CheckContext {
     const [compared, ...more] = frame?.compared?.get(key) ?? []
     const first = compared && this.stated.get(compared)
     const fits = first || (first === false && !value.includes('['))
-    if (!frame || !compared || more.length > 0 || !fits || called <= e.span.start || value.includes('\n')) return ''
+    if (!frame || !compared || more.length > 0 || !fits || called <= startAt(e.span.start) || value.includes('\n')) return ''
     let outer = frame
     while (outer.parent) outer = outer.parent
     const names = everyName(outer.owner)
@@ -15784,7 +15934,7 @@ class CheckContext {
   }
 
   // Index writes in the order they run (N18), which is the source's but for
-  // return v when c, where c runs first. Reads in an assignment or call
+  // return v when c, where c runs first, and a while, where c runs last. Reads in an assignment or call
   // precede the write. A loop or a repeat [v; N] can run its code again,
   // and any nested function can run after a later write, so these end
   // ranges at their entry instead.
@@ -15792,28 +15942,28 @@ class CheckContext {
   // and a part is written where it or anything it is a part of is.
   // A write to memory is one of IN_MEMORY, and a call one of CALLED. With
   // `within`, a write of a part of the part counts as well.
-  private writes(region: unknown): (part: readonly string[][], at: number, within?: boolean) => number {
+  private writes(region: unknown): (part: readonly string[][], at: Point, within?: boolean) => Point {
     // `last`: where the last function of the region that writes it is declared
-    interface Written { at: number[]; last: number; parts: Map<string, Written> }
-    const written: Written = { at: [], last: -1, parts: new Map() }
-    const declarations: number[] = []
+    interface Written { at: Point[]; last: Point | null; parts: Map<string, Written> }
+    const written: Written = { at: [], last: null, parts: new Map() }
+    const declarations: Point[] = []
     const placeOf = (path: readonly string[]) => {
       let place = written
       for (const name of path) {
-        const part: Written = place.parts.get(name) ?? { at: [], last: -1, parts: new Map() }
+        const part: Written = place.parts.get(name) ?? { at: [], last: null, parts: new Map() }
         place.parts.set(name, part)
         place = part
       }
       return place
     }
-    const record = (path: readonly string[], at: number) => {
+    const record = (path: readonly string[], at: Point) => {
       const list = placeOf(path).at
       // Inside a sub-block a later declaration can move the cut back to
       // the first declaration. No query from outside starts between them.
       while (list.length && list[list.length - 1] >= at) list.pop()
       list.push(at)
     }
-    type Write = (path: string[], at: number) => void
+    type Write = (path: string[], at: Point) => void
     // Functions in this block may not have been checked yet. Collect their
     // writes as we pass them, including calls of earlier nested functions.
     const locals = new Map<string, Iterable<string[]>>()
@@ -15821,16 +15971,16 @@ class CheckContext {
       if (!node || typeof node !== 'object') return
       if (Array.isArray(node)) {
         const declared: string[] = []
-        let first: number | undefined
+        let first: Point | undefined
         for (const n of node) {
           if (n?.kind !== 'FuncDecl') { walk(n, write); continue }
-          first ??= n.span.start
+          first ??= startAt(n.span.start)
           const found = new Map<string, string[]>()
           walk(n.body, (path) => found.set(path.join(''), path))
           const paths = [...found.values()]
           if (node === region) {
-            declarations.push(n.span.start)
-            for (const path of paths) placeOf(path).last = n.span.start
+            declarations.push(startAt(n.span.start))
+            for (const path of paths) placeOf(path).last = startAt(n.span.start)
           } else for (const path of paths) write(path, first!)
           declared.push(n.ident)
           locals.set(n.ident, paths)
@@ -15849,32 +15999,34 @@ class CheckContext {
       }
       // What runs more than once is a loop: [v; N] evaluates v N times
       const loop = n.kind === 'LoopStmt' || n.kind === 'WhileStmt' || n.kind === 'ForStmt' || n.kind === 'RepeatExpr'
-      const inside: Write = loop ? path => write(path, n.span.start) : write
+      const inside: Write = loop ? path => write(path, startAt(n.span.start)) : write
       // return v when c runs c before v, which is written first: what c
       // writes is written where the statement starts, and again where it
       // is, for what its being false narrows after it
-      if (n.kind === 'ReturnStmt' && n.when && n.value) walk(n.when, path => inside(path, n.span.start))
+      if (n.kind === 'ReturnStmt' && n.when && n.value) walk(n.when, path => inside(path, startAt(n.span.start)))
       for (const child of codeEntries(node)) walk(child, inside)
+      // The last thing a while that ends does is compute its condition
+      if (n.kind === 'WhileStmt') walk(n.condition, write)
       // A write through a pointer writes no variable but memory. (A variable
       // this region declares is not known yet: its write counts either way.)
       if (n.kind === 'AssignmentStmt') {
         const path = writtenPath(n.target)
         const sym = path && this.lookup(path[0])
-        if (path && !(sym && (sym.kind === 'local' || sym.kind === 'param') && !assignsItsRoot(n.target, sym.type))) write([this.variableNamed(path[0]), ...path.slice(1)], n.span.end)
+        if (path && !(sym && (sym.kind === 'local' || sym.kind === 'param') && !assignsItsRoot(n.target, sym.type))) write([this.variableNamed(path[0]), ...path.slice(1)], endAt(n.span.end))
         const known = sym && (sym.kind === 'local' || sym.kind === 'param' || sym.kind === 'global') ? sym.type : null
-        if (n.target.kind !== 'IdentPattern' && n.target.kind !== 'TuplePattern' && targetRoot(n.target) !== n.target && !(known && assignsItsRoot(n.target, known))) write([IN_MEMORY], n.span.end)
+        if (n.target.kind !== 'IdentPattern' && n.target.kind !== 'TuplePattern' && targetRoot(n.target) !== n.target && !(known && assignsItsRoot(n.target, known))) write([IN_MEMORY], endAt(n.span.end))
       }
-      if (n.kind === 'PatternAssign') for (const p of setPatternNames(n.pattern)) write([this.variableNamed(p.name)], n.span.end)
+      if (n.kind === 'PatternAssign') for (const p of setPatternNames(n.pattern)) write([this.variableNamed(p.name)], endAt(n.span.end))
       if (n.kind !== 'CallExpr') return
       const callee = n.callee.kind === 'IdentExpr' ? n.callee.name : n.callee.kind === 'MemberExpr' && n.callee.member.kind === 'field' ? n.callee.member.name : ''
-      if (!/^[A-Z]/.test(callee) && (!BUILTIN_NAMES.has(callee) || this.lookup(callee))) write([CALLED], n.span.end)
+      if (!/^[A-Z]/.test(callee) && (!BUILTIN_NAMES.has(callee) || this.lookup(callee))) write([CALLED], endAt(n.span.end))
       const call = (name: string) => {
         const local = locals.get(name)
-        if (local) for (const path of local) write(path, n.span.end)
+        if (local) for (const path of local) write(path, endAt(n.span.end))
         else {
           const g = this.lookup(name)
           if (g?.kind === 'func' && g.nested) {
-            for (const v of g.nested.writes) for (const path of g.nested.parts.get(v.id)?.values() ?? [[]]) write([v.name, ...path], n.span.end)
+            for (const v of g.nested.writes) for (const path of g.nested.parts.get(v.id)?.values() ?? [[]]) write([v.name, ...path], endAt(n.span.end))
           }
         }
       }
@@ -15884,7 +16036,7 @@ class CheckContext {
     }
     walk(region, record)
     // The first of some offsets, in order, that is not before `at`
-    const firstFrom = (list: readonly number[], at: number): number | undefined => {
+    const firstFrom = (list: readonly Point[], at: Point): Point | undefined => {
       let [low, high] = [0, list.length]
       while (low < high) {
         const middle = (low + high) >> 1
@@ -15894,12 +16046,12 @@ class CheckContext {
       return list[low]
     }
     return (part, at, within) => {
-      let cut = Infinity
-      let last = -1
+      let cut = NEVER
+      let last = null as Point | null
       let places = [written]
       const meet = ({ at: list, last: declared }: Written) => {
-        last = Math.max(last, declared)
-        cut = Math.min(cut, firstFrom(list, at) ?? Infinity)
+        if (declared && (!last || last < declared)) last = declared
+        cut = earliest(cut, firstFrom(list, at) ?? NEVER)
       }
       for (const names of part) {
         places = places.flatMap((place) => names.flatMap((name) => place.parts.get(name) ?? []))
@@ -15911,8 +16063,8 @@ class CheckContext {
       }
       // A guard can occur between declarations. Only the functions still
       // ahead of it count, starting at the first of those.
-      const first = last >= at ? firstFrom(declarations, at) ?? Infinity : Infinity
-      return Math.min(first, cut)
+      const first = last && last >= at ? firstFrom(declarations, at) : undefined
+      return earliest(first ?? NEVER, cut)
     }
   }
 
@@ -18877,7 +19029,7 @@ const CALLED = '()'
 // What holds up to a cut that is worked out where it is first asked for:
 // most comparisons and lets are of nothing that a range or a copy asks
 function held<T extends Omit<Held, 'cut'>>(fact: T): T & Held {
-  let cut: number | undefined
+  let cut: Point | undefined
   return {
     ...fact,
     get cut() {
@@ -18896,8 +19048,8 @@ function eachNode(node: object, each: (node: object) => void): void {
   }
 }
 
-// The names in the ranges, copies and comparisons of a body, and in what a let or
-// an assignment before one gives a variable named so: no other sum is asked
+// The names in the indexes, ranges, copies, comparisons and counts of a body, and
+// in what a let or an assignment before one gives a variable named so: no other sum is asked
 // for. From the last such statement to the first, one look at each finds them.
 function sumNames(body: object): Set<string> {
   const names = new Set<string>()
@@ -18907,10 +19059,10 @@ function sumNames(body: object): Set<string> {
     if (asked && n.kind === 'IdentExpr') names.add(n.name)
     const set = n.kind === 'LetStmt' ? n.pattern : n.kind === 'AssignmentStmt' ? n.target : null
     if (set?.kind === 'IdentPattern' || set?.kind === 'IdentExpr') given.push({ name: set.name, node })
-    const asks = asked || n.kind === 'SliceExpr' || (n.kind === 'BinaryExpr' && n.op in FLIPPED) || (n.kind === 'AssignmentStmt' && n.target.kind === 'SliceExpr')
+    const asks = asked || n.kind === 'SliceExpr' || n.kind === 'IndexExpr' || (n.kind === 'BinaryExpr' && n.op in FLIPPED) || (n.kind === 'AssignmentStmt' && n.target.kind === 'SliceExpr')
     for (const key in node) {
       const part = (node as Record<string, unknown>)[key]
-      if (part && typeof part === 'object' && key !== 'span' && !ArrayBuffer.isView(part)) walk(part, asks)
+      if (part && typeof part === 'object' && key !== 'span' && !ArrayBuffer.isView(part)) walk(part, asks || (n.kind === 'ForStmt' && key === 'iterable'))
     }
   }
   walk(body, false)
@@ -19068,6 +19220,8 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
 }
 
 // A part of a local variable held in registers (CheckContext.partOf)
+// The most a value is by its type, and what that is for any number of a generic
+interface Most { value: bigint; amount: () => Amount }
 interface Part { sym: Symbol; root: AST.IdentExpr; key: string; picked: boolean }
 
 // How many elements an array has, and where the numbers are granted, how many it
@@ -19106,6 +19260,8 @@ function anyRanges(type: ResolvedType): ResolvedType {
 // (orderKey).
 class Bounds {
   readonly orders = new Map<string, Order>()
+  // Whether a sum of one is another for another number
+  loose = false
   readonly below = new Map<string, bigint>()
   // What each is for any number, in the look at a generic's declaration
   readonly amounts = new Map<string, Amount>()
@@ -19123,7 +19279,14 @@ class Bounds {
   order(order: Order): void {
     const key = orderKey(order.low, order.high)
     const known = this.orders.get(key)
-    if (!known || !saysAsMuch(known, order)) this.orders.set(key, order)
+    this.orders.set(key, known ? stronger(known, order) : order)
+    this.loose ||= isLoose(order.low) || isLoose(order.high)
+  }
+
+  // The orders of the same sums as one, for some number
+  private alike(order: Order): Order[] {
+    if (this.loose || isLoose(order.low) || isLoose(order.high)) return [...this.orders.values()].filter((o) => sameSides(order, o))
+    return [this.orders.get(orderKey(order.low, order.high)) ?? []].flat()
   }
 
   and(other: Bounds): this {
@@ -19145,9 +19308,8 @@ class Bounds {
       if (theirs?.length) this.amounts.set(key, computedAmount('max', [own as Amount, theirs.reduce((a, b) => computedAmount('min', [a, b]))]))
     }
     for (const [key, order] of this.orders) {
-      const all = others.map((b) => b.orders.get(key)).filter((o) => o !== undefined)
-      const other = all.reduce<Order | null>((m, o) => (m && saysAsMuch(m, o) ? m : o), null)
-      const both = other && weaker(order, other)
+      const all = others.flatMap((b) => b.alike(order))
+      const both = all.length > 0 && weaker(order, all.reduce(stronger))
       if (both) this.orders.set(key, both)
       else this.orders.delete(key)
     }
@@ -19157,12 +19319,17 @@ class Bounds {
 
 // What an order is kept by: its sums, but for a side that is a number, of
 // which it is known by the other that it is at least or at most one.
-const isNumber = (sum: Linear) => sum.terms.size === 0
+const isNumber = (sum: Linear) => sum.terms.size === 0 && !sum.picked
 const orderKey = (low: Linear | null, high: Linear | null) =>
   `${!low || isNumber(low) ? '' : sumKey(low)}${ORDER}${!high || isNumber(high) ? '' : sumKey(high)}`
+// Whether a sum is another for another number of a generic (mayBeOne)
+const isLoose = (sum: Linear) => !isNumber(sum) && !!(sum.amount || sum.picked)
+// Whether two orders are of the same sums, for some number
+const sameSides = (a: Order, b: Order) => ([[a.low, b.low], [a.high, b.high]] as const).every(([x, y]) => (isNumber(x) || isNumber(y) ? isNumber(x) && isNumber(y) : mayBeOne(x, y)))
 
 // Whether one order says what another of its key does, or more
 const saysAsMuch = (a: Order, b: Order) =>
+  (a.strict || !b.strict) &&
   (!isNumber(a.low) || a.low.constant >= b.low.constant) && (!isNumber(a.high) || a.high.constant <= b.high.constant)
 
 // The orders that hold in a part of the program, by their keys. Those of the
@@ -19170,20 +19337,34 @@ const saysAsMuch = (a: Order, b: Order) =>
 // has the conditions of all the branches before it at each.
 class Orders {
   private readonly made = new Map<string, Ordered | null>()
+  private loose = false
   private before: { orders: ReadonlyMap<string, Order>; make: (order: Order) => Ordered | null } | null = null
 
   // `holds`: whether one that is there still does, where the new one starts
   add(bounds: Bounds, make: (order: Order) => Ordered | null, holds: (known: Ordered) => boolean): void {
     if (!this.before && this.made.size === 0) {
       this.before = { orders: bounds.orders, make }
+      this.loose = bounds.loose
       return
     }
+    this.loose ||= bounds.loose
     for (const [key, order] of bounds.orders) {
       const known = this.get(key)
-      if (known && saysAsMuch(known, order) && holds(known)) continue
-      const made = make(order)
+      const all = known && holds(known) ? stronger(known, order) : order
+      if (all === known) continue
+      const made = make(all)
       if (made) this.made.set(key, made)
     }
+  }
+
+  // What is known of sums that some number makes these, or of one of them and
+  // any number. Only where a number is in one is there more than its key says.
+  alike(low: Linear[], high: Linear[]): Ordered[] {
+    const is = (sums: Linear[], of: Linear) => isNumber(of) || sums.some((sum) => !isNumber(sum) && mayBeOne(sum, of))
+    const keys = this.loose || [...low, ...high].some(isLoose)
+      ? [...this.before?.orders ?? [], ...this.made].flatMap(([key, o]) => (o && is(low, o.low) && is(high, o.high) ? key : []))
+      : [...low, null].flatMap((a) => [...high, null].map((b) => orderKey(a, b)))
+    return [...new Set(keys)].flatMap((key) => this.get(key) ?? [])
   }
 
   get(key: string): Ordered | undefined {
@@ -19197,11 +19378,28 @@ class Orders {
   }
 }
 
+// A side of an order, where it is a number the `most` or the least of two,
+// for any number of a generic where one is in either
+const numberOf = (said: Linear, [a, b]: [Linear, Linear], which: 'min' | 'max'): Linear =>
+  isNumber(said) && (a.amount || b.amount) ? { ...said, amount: a.amount?.key === b.amount?.key ? a.amount : computedAmount(which, [constantOf(a), constantOf(b)]) } : said
+
+// What two orders of a key say together: the first where it says it all
+function stronger(a: Order, b: Order): Order {
+  const said = saysAsMuch(a, b) ? a : b
+  const [low, high] = [numberOf(said.low, [a.low, b.low], 'max'), numberOf(said.high, [a.high, b.high], 'min')]
+  return low.amount?.key === said.low.amount?.key && high.amount?.key === said.high.amount?.key ? said : { ...said, low, high }
+}
+
 // What both of two orders of a key say, written of all that either reads
 function weaker(a: Order, b: Order): Order | null {
   const said = saysAsMuch(a, b) ? b : a
-  const [low, high] = [addSums(a.low, b.low, 0n), addSums(a.high, b.high, 0n)]
-  return low && high && { ...said, low: { ...low, constant: said.low.constant }, high: { ...high, constant: said.high.constant } }
+  const side = (x: Linear, y: Linear, { constant }: Linear, which: 'min' | 'max') => {
+    const reads = addSums(x, y, 0n)
+    // (a sum is the first's, where a number makes the two one)
+    return reads && numberOf({ ...reads, constant: isNumber(x) ? constant : x.constant, amount: x.amount }, [x, y], which)
+  }
+  const [low, high] = [side(a.low, b.low, said.low, 'min'), side(a.high, b.high, said.high, 'max')]
+  return low && high && { ...said, low, high }
 }
 
 // The variable and the steps of a part's key (CheckContext.partOf)
