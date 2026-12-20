@@ -883,7 +883,7 @@ describe('globals', () => {
 
   test('a division that traps at run time is not a constant', () => {
     const message = 'global initializer must be a compile-time constant'
-    expect(errs(`global g: i32 = (-2147483648):i32 / -1`)).toEqual(['2147483648 does not fit i32: a constant does not wrap. To wrap, write -2147483648:i32'])
+    expect(errs(`global g: i32 = (-2147483648):i32 / -1`)).toEqual(['2147483648 does not fit i32: a constant does not wrap'])
     expect(errs(`global g: i32 = 1 / (0:i32)`)).toEqual([message])
     expect(errs(`global g: i32 = 1 / 0`)).toEqual(["integer '/' by zero: it always traps"])
     expect(errs(`global g: i32 = (-2147483648):i32 % -1`)).toEqual([])
@@ -4840,11 +4840,12 @@ describe('typed constants give a range (#194)', () => {
     expect(errs('def mask = 7:u32\nfunc f(x: u32) -> u32 {\n  let k = x & mask\n  return sq[k]\n}')).toEqual([])
   })
 
-  test('a typed shift count gives the range of the actual wasm shift', () => {
-    expect(errs('data one = [5:u8]\nfunc f(x: u32) -> u8 => one[x >> 32:u32]')[0]).toContain('runtime index on *[1]u8')
-    expect(errs('func f(x: u32) -> u32 => x << 40:u32')).toEqual([])
-    expect(errs('func f(x: u32) -> u32#2 => x >> 63:u32')).toEqual([])
-    expect(errs('func f(x: u32) -> u32#2 => x >> (-1:i32)')).toEqual([])
+  test('a typed shift count is in range, and gives the range of the shift', () => {
+    const past = (n: number) => `shift count ${n} is not below the width of u32, 32 bits`
+    expect(errs('data one = [5:u8]\nfunc f(x: u32) -> u8 => one[x >> 32:u32]')).toEqual([past(32)])
+    expect(errs('func f(x: u32) -> u32 => x << 40:u32')).toEqual([past(40)])
+    expect(errs('func f(x: u32) -> u32#2 => x >> 31:u32')).toEqual([])
+    expect(errs('func f(x: u32) -> u32#2 => x >> (-1:i32)')).toEqual(['shift count -1 is negative'])
   })
 
   test('an operator of typed constants is computed in their type', () => {
@@ -5058,8 +5059,11 @@ describe('a variable with no type written', () => {
     expect(errs('func sh(comptime T: int, comptime U: int, x: T, n: U) -> T => x >>> n\nexport func e(x: u8, n: u64) -> u8 => sh(x, n)')).toEqual([])
     expect(errs('func sh(comptime T: int, x: T, n: u32) -> T {\n let y = x\n y <<= n\n return y\n}\nexport func e(x: u16, n: u32) -> u16 => sh(x, n)')).toEqual([])
     expect(errs('func sh(comptime T: int, comptime U: int, x: T, n: U) -> T {\n let y = x\n y >>= n\n return y\n}\nexport func e(x: u16, n: i8) -> u16 => sh(x, n)')).toEqual([])
-    expect(errs('func t(comptime T: int, x: T) -> T => x << (8:u32)')).toEqual([])
-    expect(errs('func s(comptime T: int, x: T) -> T {\n let y = x\n y <<= (8:u32)\n return y\n}')).toEqual([])
+    const past = ['shift count 8 is not below the width of every type T: int may be, which is 8 bits at least']
+    for (const [count, said] of [['7:u32', []], ['8:u32', past]] as const) {
+      expect(errs(`func t(comptime T: int, x: T) -> T => x << (${count})`)).toEqual(said)
+      expect(errs(`func s(comptime T: int, x: T) -> T {\n let y = x\n y <<= (${count})\n return y\n}`)).toEqual(said)
+    }
     expect(errs('func sh(comptime T: ord, x: T, n: u32) -> T => x << n')).toEqual(["'<<' needs T to be int, and T is ord: declare comptime T: int"])
   })
 

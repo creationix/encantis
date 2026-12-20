@@ -149,6 +149,9 @@ describe('a value no number has a place for is refused where the generic is decl
     ['(0:u8 - b - 1)', 'this is at most -1 for every number it can be given, which does not fit u8'],
     ['(b * 2 + 255 + 1)', 'this is at least 256 for every number it can be given, which does not fit u8'],
     ['((1:u32) << 31 << (n / 4294967295 + 1))', 'this is at least 4294967296 for every number it can be given, which does not fit u32'],
+    ['((1:u32) << (n + 32))', 'shift count is at least 32 for every number it can be given, which is not below the width of u32, 32 bits'],
+    ['((n >> 32:u32) - 1)', 'shift count 32 is not below the width of u32, 32 bits'],
+    ['(b << (-1 - abs(k / 2)))', 'shift count is at most -1 for every number it can be given, which is negative'],
   ] as const) {
     test(`no number gives ${e} one of its type`, () => expect(declared(step(e))).toEqual([message]))
   }
@@ -161,6 +164,9 @@ describe('a value no number has a place for is refused where the generic is decl
     ['(-b)', '0, 0, 0, u8'],
     ['(b + 255)', '0, 0, 0, u8'],
     ['((1:u32) << n << 30)', '1, 0, 0, u8'],
+    ['(b >> (n + 7))', '0, 1, 0, u8'],
+    ['(b << (k - 100))', '0, 0, 107, u8'],
+    ['(n >> sizeof(T))', '9, 0, 0, u16'],
     ['(abs(k * 64 - 64) as u8)', '1, 0, 0, u8'],
     ['(sizeof(T) + 4294967295)', '1, 0, 0, [0]u8'],
     ['(sizeof(T) - 5000)', '1, 0, 0, [5000]u8'],
@@ -171,6 +177,29 @@ describe('a value no number has a place for is refused where the generic is decl
       expect(declared(step(e, use))).toEqual([])
     })
   }
+
+  test('a value of a type parameter is shifted by what some type of its class has bits for', () => {
+    const shift = (count: string, use = '') => declared(`func f(comptime T: int, comptime n: u32, x: T) -> T => x << (${count})${use}`)
+    expect(shift('n + 8', '\nexport func g(x: u64) -> u64 => f(u64, 50, x)')).toEqual([])
+    expect(shift('sizeof(T) * 8 - 1', '\nexport func g(x: u8) -> u8 => f(u8, 0, x)')).toEqual([])
+    expect(shift('n + 64')).toEqual(['shift count is at least 64 for every number it can be given, which is not below the width of any type T: int may be, 64 bits at most'])
+    expect(shift('(300:i32) to T')).toEqual([])
+  })
+
+  test('the type of a parameter that another decides is told to the module that gives it', () => {
+    const params = 'comptime n: u32, comptime m: u32#(n - 1)'
+    const is = (of: string) => `-1 does not fit u32: a constant does not wrap. To wrap, compute it in i64 and write to u32 after it${of}`
+    const { said } = program({
+      main: `import "./a" (\n  "f" func f(${params}) -> u32\n  "G" func G(${params}) -> type\n)\nexport func g() -> u32 => f(0, 0)\nexport func h(p: *G(0, 0)) {}`,
+      a: `export func f(${params}) -> u32 => m\nexport func G(${params}) -> type => [m]u8`,
+    })
+    expect(said.toSorted((x, y) => (x.file + x.line < y.file + y.line ? -1 : 1))).toEqual([
+      { file: 'a', line: 1, message: is(', in f(n = 0)'), from: ['main:5'] },
+      { file: 'a', line: 2, message: is(', in G(n = 0)'), from: ['main:6'] },
+      { file: 'main', line: 5, message: `f(n = 0) cannot be instantiated: ${is('')} (a.ents:1:49)`, from: [] },
+      { file: 'main', line: 6, message: `G(n = 0) cannot be applied: ${is('')} (a.ents:2:49)`, from: [] },
+    ])
+  })
 
   // Every u32 is an end within 4294967295 elements, so a checker that proves
   // ranges may take this one

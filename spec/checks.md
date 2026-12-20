@@ -2102,7 +2102,7 @@ writing to an element needs an index known to be in range
 index type u32#4294967281 may exceed *mut [16]u8 bounds
 ```
 
-A literal shift count must be nonnegative and below the width of the shifted value when there is one. The shifts `65535 >> 32` and `16 >> 32` on literal types are exactly zero. A concrete count uses the low bits even if its value is known, so `x >> (32:u32)` leaves a `u32` unchanged and `x >> (60:u32)` bounds it to 16 values.
+A constant shift count, typed or not, must be nonnegative and below the width of the shifted value when there is one. The shifts `65535 >> 32` and `16 >> 32` on literal types are exactly zero. A count known only at run time uses the low bits, and bounds nothing.
 
 ```ents
 data buf = mut [0:u8; 16]
@@ -2124,6 +2124,7 @@ shift count 32 is not below the width of u32, 32 bits
 shift count 32 is not below the width of u32, 32 bits
 shift count 36 is not below the width of u8, 8 bits
 writing to an element needs an index known to be in range
+shift count 60 is not below the width of u32, 32 bits
 ```
 
 A literal index defaults to `i32`, which holds the intermediate -1 in `(0 - 1) / 268435455`. In a mask for a `u32`, that same -1 is out of range.

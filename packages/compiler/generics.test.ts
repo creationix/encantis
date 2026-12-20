@@ -753,7 +753,7 @@ export func f() -> u32 => deep(u8, 1)`
   // One that counts down ends where the number is no longer one of its type,
   // in the branch that a number of 0 never takes (#638, #692)
   test('a generic that counts down past 0 is refused at 0', () => {
-    const past = (type: string, of: string) => `-1 does not fit ${type}: a constant does not wrap. To wrap, compute it in a wider type and write to ${type} after it, in ${of}`
+    const past = (type: string, of: string) => `-1 does not fit ${type}: a constant does not wrap. To wrap, compute it in i64 and write to ${type} after it, in ${of}`
     const pow = 'func pow(comptime e: u32, x: u64) -> u64 => if e == 0 { 1 } else { x * pow(e - 1, x) }\n'
     for (const of of ['2', '30', '63']) expect(said(`${pow}export func f(x: u64) -> u64 => pow(${of}, x)`)).toEqual([past('u32', 'pow(e = 0)')])
     expect(said(`${pow}export func f(x: u64) -> u64 => pow(64, x)`)).toEqual(["too many nested instantiations (64) while instantiating 'pow': pow(e = 64) → pow(e = 63) → pow(e = 62) → …, in pow(e = 1)"])

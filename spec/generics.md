@@ -1607,14 +1607,14 @@ data two: *[2]u8 = [1, 2]
 export func k() -> u8 => f2(2, two, first)
 ```
 
-An annotation or cast to the type parameter gives a concrete value. Only the literal in `s7` needs to fit the class.
+An annotation or cast to the type parameter gives a concrete value, which is a constant where every type of the class holds it. Only the literal in `s7` needs to fit the class, and the count in `s9` is below the width of no `u8`.
 
 ```ents
-func s1(comptime T: int, x: T) -> T => x << (8 as T)
+func s1(comptime T: int, x: T) -> T => x << (7 as T)
 func s2(comptime T: int, x: T) -> T => x / (0.5 to T)
 func s3(comptime T: int, x: T) -> T {
   let y = x
-  y <<= (8 as T)
+  y <<= (7 as T)
   return y
 }
 func s4(comptime T: int, x: T) -> T => x << ((0x100000000:i64) to T)
@@ -1622,10 +1622,12 @@ func s5(comptime T: int, x: T) -> T => x / 0:T
 func s6(comptime T: int, x: T) -> T => x / ((0x100000000:i64) to T)
 func s7(comptime T: float, x: T) -> T => x / 0
 func s8(comptime T: int) -> T => 1 / (0 as T)
+func s9(comptime T: int, x: T) -> T => x << (8 as T)
 ```
 
 ```errors
 integer literal at the type parameter T: write 0.0
+shift count 8 is not below the width of every type T: int may be, which is 8 bits at least
 ```
 
 A constant shifted by such a count is an `i32` shift, as with any typed count, whatever it is given to: the constant's type is written.
@@ -4383,7 +4385,7 @@ export func g(x: u32) -> u32 => count(0, x)
 ```
 
 ```errors
--1 does not fit u32: a constant does not wrap. To wrap, compute it in a wider type and write to u32 after it, in pow(e = 0)
+-1 does not fit u32: a constant does not wrap. To wrap, compute it in i64 and write to u32 after it, in pow(e = 0)
 too many nested instantiations (64) while instantiating 'count': count(n = 0) → count(n = 1) → count(n = 2) → …, in count(n = 63)
 ```
 
@@ -4416,7 +4418,7 @@ export func h(t: *T2(1)) -> u32 => 0
 ```errors
 range bound must be at least 1: u32#0 has no values, in Ring(0, u32)
 range bound must be at least 1: u32#0 has no values, in Ring(0, u8)
-4294967296 does not fit u32: a constant does not wrap. To wrap, compute it in a wider type and write to u32 after it, in T2(2147483648)
+4294967296 does not fit u32: a constant does not wrap. To wrap, compute it in u64 and write to u32 after it, in T2(2147483648)
 ```
 
 A length that divides by zero.
