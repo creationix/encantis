@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- What the host gives for an enum is checked once where several variants hold the same at the same registers. The checks doubled with each enum in an enum: eight of them around a `*u8`, two variants each, took 8,264 bytes and take 102, or 10,559 and 174 with `--check-host`. The same values trap as before (#713).
+- The editor names an imported type that refers to itself by this module's name for it: `let v = get(x)` shows `: *Local`, where it spelled the type out with the name it has in the other module (#472).
 - A table of written numbers compiles in a fraction of the time and memory: 100,000 numbers in one `data` took 2.9 GB and now take under 0.5 GB, tables of tuples and of rows likewise. Other programs parse faster too (#697).
 - A table may hold any number of different numbers. One of more than 256 was refused with `too many values: write a type`, also where its type was written. The limit is now only for what an arithmetic, bitwise or unary operator, `abs`, `min` or `max` computes on literals (#697).
 - A table of many strings, or of many `&[…]` rows, compiles in time that grows with its size, not with the square of it: 20,000 strings took about a minute and take half a second (#718).
