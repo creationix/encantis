@@ -1565,14 +1565,12 @@ class CheckContext {
         if (this.errors.some((e) => e.offset >= expr.span.start && e.offset < expr.span.end)) return
         const shown = this.textOf(expr) ?? writtenLiteral(expr, (e) => this.exprTypes.get(e))
         const text = shown.startsWith('mut ') ? shown : `mut ${shown}`
-        const held = this.exprTypes.get(expr)
-        const cellType = untypedNumber(expr) || laidWithFrame(held) ? held : undefined
-        const cell = cellType && cellType !== RECOVERY ? (['pointer', 'slice'].includes(unwrap(cellType).kind) ? cellType : pointer(cellType, true)) : undefined
-        const named = cell && (!defaultNumbers(cell) || laidWithFrame(cell)) ? `: ${typeToString(cell)}` : '' 
+        const held = this.cells.get(expr) ?? this.exprTypes.get(expr)
+        const wanted = held && held !== RECOVERY ? (['pointer', 'slice'].includes(unwrap(held).kind) ? held : pointer(held, true)) : undefined
         // (in a generic's body the type its numbers take is the instance's:
         // no one data declares it)
-        const verbatim = constantLiteral(expr, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) && !(untypedNumber(expr) && !cellType)
-        const declare = verbatim ? `declare \`data name${named} = ${text}\` and use its name` : 'declare a `data` cell, store the values into it and use its name'
+        const verbatim = constantLiteral(expr, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) && (held || !untypedNumber(expr))
+        const declare = verbatim ? `declare \`data name${this.dataTypeFor(expr, wanted)} = ${text}\` and use its name` : 'declare a `data` cell, store the values into it and use its name'
         this.error(expr.span.start, `\`${text}\` would be a writable cell, which only \`data\` declares: ${declare}, allocate the memory (lib/stack.ents), or drop \`mut\` where nothing writes it`)
         return
       }
@@ -3787,6 +3785,8 @@ class CheckContext {
       case 'CastExpr': {
         const from = typeOf(expr.expr)
         const to = typeOf(expr)
+        // none, cast to an optional, is that one's none: 0, and a length of 0
+        if (isOptional(to) && isNoneValue(expr)) return to.kind === 'slice' ? { kind: 'laid', at: () => NO_ADDRESS, len: 0n } : NO_ADDRESS
         if (to.kind !== 'pointer' && to.kind !== 'slice' && from.kind !== 'pointer') return undefined
         const value = this.addressOf(expr.expr)
         if (!value || to.kind === 'slice') return value
@@ -4407,7 +4407,7 @@ class CheckContext {
     const written = `${writable ? 'mut ' : '&'}${writtenLiteral(expr, (e) => this.exprTypes.get(e))}`
     // Only data declares a writable cell
     if (writable && !this.inDataValue(expr.span.start)) {
-      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${declaredCell(expr, written, (e) => this.textOf(e), expected, (n) => this.moduleScope.symbols.has(n))}, or allocate the memory (lib/stack.ents)`)
+      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${this.declaredCell(expr, written, expected)}, or allocate the memory (lib/stack.ents)`)
       return
     }
     const fix = prefix === 'receiver: ' ? `(${written})` : written
@@ -4449,6 +4449,28 @@ class CheckContext {
     this.error(ref.span.start, `${prefix}\`${text}\` is a writable cell of its own${typed}`)
   }
 
+  // What to declare for a writable cell outside data: the data of the literal
+  // written, where it is constants, or a cell its values are stored into.
+  private declaredCell(expr: AST.Expr, written: string, wanted: ResolvedType): string {
+    return constantLiteral(expr, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n))
+      ? `declare a cell, \`data name${this.dataTypeFor(expr, wanted)} = ${written}\`, and use its name`
+      : 'declare a `data` cell, store the values into it and use its name'
+  }
+
+  // The type to write for a data of a literal that is given for `wanted`:
+  // none where the type the data has of the literal alone is given for it too
+  private dataTypeFor(expr: AST.Expr, wanted: ResolvedType | undefined): string {
+    if (!wanted) return ''
+    // (a data is never none: its type is the plain pointer or slice)
+    const u = unwrap(wanted)
+    const plain = (u.kind === 'pointer' || u.kind === 'slice') && u.optional ? { ...u, optional: false } as ResolvedType : wanted
+    const type = this.alone(expr)
+    const own = type && this.placeType(this.defaultType(type), expr)
+    const o = own && unwrap(own)
+    const cell = own && (o?.kind === 'pointer' || o?.kind === 'slice' ? { ...o, mutable: true } as ResolvedType : pointer(own, true))
+    return cell && typeAssignable(plain, cell) ? '' : `: ${typeToString(plain)}`
+  }
+
   private requireMutLiteral(expr: AST.Expr, expected: ResolvedType, prefix: string): void {
     if (this.mutLiterals > 0 || this.attempting > 0 || writtenMut(expr) || this.mutRequired.has(expr)) return
     // [] has no element to write: it is the empty slice, writable or not
@@ -4464,7 +4486,7 @@ class CheckContext {
       return
     }
     if (!this.inDataValue(expr.span.start)) {
-      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${declaredCell(expr, written, (e) => this.textOf(e), expected, (n) => this.moduleScope.symbols.has(n))}, or allocate the memory (lib/stack.ents)`)
+      this.error(expr.span.start, `${prefix}a literal is constant, and a ${typeToString(expected)} is writable: ${this.declaredCell(expr, written, expected)}, or allocate the memory (lib/stack.ents)`)
       return
     }
     const fix = prefix === 'receiver: ' ? `(${written})` : written
@@ -4886,10 +4908,8 @@ class CheckContext {
     if (inner && !this.isConstantInitializer(inner)) return false
     // A refused value has its error
     if (!inner && this.refusedValue(expr)) return true
-    // none is constants, 0s, also cast to an optional
-    let bare = expr
-    while (bare.kind === 'CastExpr') bare = ungrouped(bare.expr)
-    if (isNoneLiteral(bare)) return true
+    // none is constants, 0s
+    if (isNoneLiteral(expr)) return true
     const value = this.storedValue(expr)
     if (value) {
       this.constants.set(expr, value)
@@ -6985,15 +7005,16 @@ class CheckContext {
     }
     // An expression, its code written out `n` times; `part` when only part
     // of it is used (an object of a member or an index, what & takes the
-    // address of, where an assignment stores)
-    const value = (written: AST.Expr, n: number, part: boolean): void => {
+    // address of, where an assignment stores), and `held` when it is computed
+    // into the registers of a variable a let makes, which are counted there
+    const value = (written: AST.Expr, n: number, part: boolean, held = false): void => {
       // (x) and x: T are x
       let expr = ungrouped(written)
       while (expr.kind === 'AnnotationExpr') expr = ungrouped(expr.expr)
       if (expr.span.start >= span.start && expr.span.start < span.end) site = expr.span.start
       const type = this.exprTypes.get(expr)
       const own = () => {
-        if (!(part && isPlace(expr))) count(expr, Math.max(1, registers(type)), n)
+        if (!held && !(part && isPlace(expr))) count(expr, Math.max(1, registers(type)), n)
       }
       switch (expr.kind) {
         case 'BinaryExpr':
@@ -7012,7 +7033,7 @@ class CheckContext {
         case 'CallExpr': {
           const { call, callee } = this.compiledCall(expr)
           if (call.kind === 'TupleExpr') {
-            value(call, n, false)
+            value(call, n, false, held)
             return
           }
           own()
@@ -7053,7 +7074,7 @@ class CheckContext {
           // A literal is its elements.
           for (const e of expr.elements) {
             const v = argValue(e)
-            if (v) value(v, n, false)
+            if (v) value(v, n, false, held)
           }
           return
         case 'ArrayExpr':
@@ -7063,9 +7084,9 @@ class CheckContext {
             own()
             inMemory(expr, n)
           } else if (expr.kind === 'ArrayExpr') {
-            for (const e of expr.elements) value(e, n, false)
+            for (const e of expr.elements) value(e, n, false, held)
           } else {
-            value(expr.value, times(n, repeats(expr)), false)
+            value(expr.value, times(n, repeats(expr)), false, held)
           }
           return
         }
@@ -7105,7 +7126,7 @@ class CheckContext {
       stmts.forEach((stmt, i) => {
         switch (stmt.kind) {
           case 'LetStmt':
-            if (stmt.value) value(stmt.value, n, false)
+            if (stmt.value) value(stmt.value, n, false, true)
             return
           case 'PatternAssign':
             value(stmt.value, n, false)
@@ -9687,7 +9708,7 @@ class CheckContext {
     const bare = text?.replace(/^mut /, '')
     if (!bare) return null
     // Only data declares a writable cell
-    if (to.mutable && !this.inDataValue(expr.span.start)) return `: a writable cell is ${constantLiteral(literal, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) ? `declared, \`data name = mut ${bare}\`, and used by its name` : 'a `data` cell the values are stored into, used by its name'}`
+    if (to.mutable && !this.inDataValue(expr.span.start)) return `: a writable cell is ${constantLiteral(literal, (e) => this.textOf(e), (n) => this.moduleScope.symbols.has(n)) ? `declared, \`data name${this.dataTypeFor(literal, to)} = mut ${bare}\`, and used by its name` : 'a `data` cell the values are stored into, used by its name'}`
     return `: write \`${to.mutable ? 'mut ' : '&'}${bare}\` to lay it out in memory`
   }
 
@@ -12826,6 +12847,12 @@ class CheckContext {
         const list = operands.get(name) ?? []
         list.push({ type, site })
         operands.set(name, list)
+      },
+      // (strings among one-byte numbers are their bytes: ["ab", "c"] is three)
+      length: (element: AST.Type, site?: AST.Expr): number | null => {
+        const literal = site && bareLiteral(site)
+        if ((literal?.kind !== 'ArrayExpr' && literal?.kind !== 'RepeatExpr') || mentions(element, [...typeParams, ...values])) return null
+        return laidOutElements(literal, owner.resolveType(element), (repeat) => this.repeatTimes(repeat))
       },
     }
     const argTypes = new Map<AST.Field, ResolvedType>()
@@ -16503,7 +16530,12 @@ function matchType(
   bound: Map<string, ResolvedType>,
   expand?: ExpandTypeApply,
   expanding: readonly string[] = [],
-  collect?: { flow: FlowInfo; add(name: string, type: ResolvedType, site?: AST.Expr): void },
+  collect?: {
+    flow: FlowInfo
+    add(name: string, type: ResolvedType, site?: AST.Expr): void
+    // The elements a literal for elements of the type written lays out
+    length(element: AST.Type, site?: AST.Expr): number | null
+  },
   site?: AST.Expr,
 ): void {
   const u = unwrap(actual)
@@ -16536,7 +16568,7 @@ function matchType(
       // framed or packed array has no such length.
       const length = lengthName(pattern)
       if (length !== null && typeParams.includes(length) && !bound.has(length) && u.kind === 'array' && u.sizes?.length === 1 && typeof u.sizes[0] === 'number') {
-        bound.set(length, comptimeInt(BigInt(u.sizes[0])))
+        bound.set(length, comptimeInt(BigInt(collect?.length(pattern.element, site) ?? u.sizes[0])))
       }
       const element =
         u.kind === 'slice' || u.kind === 'array' ? u.element
@@ -17625,6 +17657,16 @@ export function isAddress(value: StoredValue): value is AddressValue {
 }
 
 type StoredNumber = NumericValue | AddressValue
+
+// The address of none
+const NO_ADDRESS: NumericValue = { kind: 'int', value: 0n }
+
+// Whether an expression is none, whatever it is cast to
+function isNoneValue(expr: AST.Expr): boolean {
+  let e = ungrouped(expr)
+  while (e.kind === 'CastExpr' || e.kind === 'AnnotationExpr') e = ungrouped(e.expr)
+  return isNoneLiteral(e)
+}
 
 function isStoredNumber(value: StoredValue): value is StoredNumber {
   return value.kind === 'int' || value.kind === 'float' || isAddress(value)
@@ -19055,29 +19097,6 @@ function variantNames(type: ResolvedType): string {
   return t.kind === 'enum' ? t.variants.slice(0, 2).map((v) => v.fields?.length ? `${v.name}(...)` : v.name).join(', ') : ''
 }
 
-// Whether every number in a type is the one a literal alone is (i32, f64),
-// so that a data of the literal alone has the type
-// (a type that holds a pointer to itself is walked once: type Node =
-// (v: i32, next: ?*Node))
-function defaultNumbers(type: ResolvedType, seen = new Set<ResolvedType>()): boolean {
-  const t = unwrap(type)
-  if (seen.has(t)) return true
-  seen.add(t)
-  switch (t.kind) {
-    case 'primitive':
-      return t.max === undefined && ['i32', 'f64', 'bool'].includes(t.name)
-    case 'pointer':
-      return defaultNumbers(t.pointee, seen)
-    case 'slice':
-    case 'array':
-      return defaultNumbers(t.element, seen)
-    case 'tuple':
-      return t.fields.every((f) => defaultNumbers(f.type, seen))
-    default:
-      return false
-  }
-}
-
 // Whether a literal holds a number with no type written on it, which a data
 // declared of the literal alone would give a type of its own
 function untypedNumber(expr: AST.Expr): boolean {
@@ -19101,13 +19120,6 @@ function untypedNumber(expr: AST.Expr): boolean {
   }
 }
 
-// Whether a type is laid out with a count or a terminator, which a data
-// of the literal alone is not: its type is written for it
-function laidWithFrame(type: ResolvedType | undefined): boolean {
-  const u = type && unwrap(type)
-  return !!u && u.kind === 'pointer' && framedArray(u) !== null
-}
-
 // The names a type written in the source refers to (Point, T)
 function writtenTypeNames(type: unknown): string[] {
   if (!type || typeof type !== 'object') return []
@@ -19115,18 +19127,6 @@ function writtenTypeNames(type: unknown): string[] {
   const t = type as { kind?: unknown; name?: unknown }
   const own = t.kind === 'TypeRef' && typeof t.name === 'string' ? [t.name] : []
   return [...own, ...Object.entries(type).flatMap(([k, v]) => (k === 'span' ? [] : writtenTypeNames(v)))]
-}
-
-// What to declare for a writable cell outside data: the data of the literal
-// written, where it is constants, or a cell its values are stored into.
-function declaredCell(expr: AST.Expr, written: string, text?: (e: AST.Expr) => string | null, type?: ResolvedType, atModule?: (name: string) => boolean): string {
-  // (a data is never none: its type is the plain pointer or slice)
-  const u = type && unwrap(type)
-  const plain = u && (u.kind === 'pointer' || u.kind === 'slice') && u.optional
-    ? { ...u, optional: false } as ResolvedType
-    : type
-  const typed = plain && (untypedNumber(expr) || laidWithFrame(plain)) ? `: ${typeToString(plain)}` : ''
-  return constantLiteral(expr, text, atModule) ? `declare a cell, \`data name${typed} = ${written}\`, and use its name` : 'declare a `data` cell, store the values into it and use its name'
 }
 
 // Whether a value of a type held in memory has a bool in it: a bool, or an
