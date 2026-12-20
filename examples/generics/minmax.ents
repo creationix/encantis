@@ -1,7 +1,7 @@
-// Generic functions: max, min, clamp, swap. `comptime T: ord` lets the body
+// Generic functions: max, min, clamp, lerp, swap. `comptime T: ord` lets the body
 // compare two Ts, and each instance compiles `a > b` for its type: i32.gt_u
-// for u32, i32.gt_s for i32, f64.gt for f64. swap needs no class: it only
-// moves values.
+// for u32, i32.gt_s for i32, f64.gt for f64. lerp is for floats alone, whose
+// class has fractions too. swap needs no class: it only moves values.
 // clamp is a generic calling generics; swap infers T through `*mut T`.
 // Declared here, max and min take the place of the builtins of those names in
 // this module (reference 10): every call of them is a call of an instance.
@@ -9,6 +9,9 @@
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 func min(comptime T: ord, a: T, b: T) -> T => if a < b { a } else { b }
 func clamp(comptime T: ord, x: T, lo: T, hi: T) -> T => min(max(x, lo), hi)
+
+// The value t of the way from a to b: a at 0, b at 1
+func lerp(comptime T: float, a: T, b: T, t: T) -> T => a + (b - a) * t
 
 func swap(comptime T: type, a: *mut T, b: *mut T) {
   let tmp = a.*
@@ -41,6 +44,12 @@ test "clamp calls max and min for its own T" {
   assert clamp(i32, -5, 0, 10) == 0
   let x: f64 = 0.25
   assert clamp(x, 0.0, 1.0) == 0.25
+}
+
+test "lerp is for f32 and f64" {
+  let cold: f32 = 10.0
+  assert lerp(cold, 30.0, 0.25) == 15.0
+  assert lerp(f64, -1.0, 1.0, 0.5) == 0.0
 }
 
 test "swap exchanges two cells" {

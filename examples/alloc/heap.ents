@@ -19,8 +19,9 @@ def no_room = 0xFFFFFFFF:u32
 
 global ready = false
 
-// The header at an offset into heap.
-func header(at: u32) -> *mut Header => ((heap as [*]mut u8) + at) as *mut Header
+// The header at an offset into heap. A call of an inline function is its body,
+// put in at the call: a sum here, which the code around it folds into its own.
+inline func header(at: u32) -> *mut Header => ((heap as [*]mut u8) + at) as *mut Header
 
 // Makes the whole heap one free block, the first time it is used.
 func init() {
