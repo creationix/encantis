@@ -83,7 +83,7 @@ describe('a row is the value of the array there', () => {
     ['for r in p.rows { sum(r) }', 'argument 1: cannot assign [7]u8 to []u8: r is a copy of the element; for its address, loop with for &r'],
     ['for r in p.rows { for x in r { } }', 'cannot iterate over [7]u8: r is a copy of the element; for its address, loop with for &r'],
     ['for r in m { let x = r[i] }', 'dynamic index on value type [7]u8: r is a copy of the element; for its address, loop with for &r'],
-    ['if let r = p.rows[n] { for x in r { } }', 'cannot iterate over [7]u8: r is a copy of the element; for its address, write & before it, if let r = &xs[i]'],
+    ['if let r = p.rows[n] { for x in r { } }', 'cannot iterate over [7]u8: r is a copy of p.rows[n]; for its address, write if let r = &p.rows[n]'],
   ] as [string, string?][]) {
     test(body, () => {
       const got = told(body)
@@ -91,6 +91,134 @@ describe('a row is the value of the array there', () => {
       else expect(got).toBe(want ?? 'ok')
     })
   }
+})
+
+// Programs that did something to a row through r, when it was the row's
+// address, with what they gave and left in memory then. Each is told what to
+// write, and what it is told, written there, does the same as it did.
+describe('what is advised is right', () => {
+  const module = (body: string) => `export memory 1
+type B = (rows: [2][3]u8)
+func length(s: []u8) -> u32 => s.len
+func first(comptime T: type, comptime k: u32, s: *[k]T) -> T => s[0]
+export func f(p: *mut B, i: u32#2, j: u32#2, n: u32) -> u32 {
+  ${body.replace(/; (?!\d)/g, '\n  ')}
+}
+`
+  const checked = (body: string) => {
+    const text = module(body)
+    const parsed = parse(text)
+    expect(parsed.errors).toEqual([])
+    const result = typecheck(parsed.module!, { source: text, includeTests: false })
+    return { errors: result.errors.map((e) => e.message), warnings: result.warnings.map((w) => w.message).filter((m) => m.includes('copy')) }
+  }
+  // The body with what a message says to write put where it says
+  const advised = (body: string, message: string): string => {
+    const declared = /write ((?:if )?let r = .*)$/.exec(message)
+    if (declared) return body.replace(/(?:if )?let r = .*?(?=;| \{)/, () => declared[1])
+    const loop = /loop with (for .*)$/.exec(message)
+    if (loop) return body.replace(/for (k, )?r(?= in)/, loop[1])
+    const cast = /address first, (.*)$/.exec(message)
+    if (cast) return body.replace(/p\.rows\[i\] as [^ )]+/, () => cast[1])
+    const pointer = /in memory, (.*) is its address/.exec(message)
+    if (pointer) return body.replace('p.rows[i].ptr', () => pointer[1])
+    if (message.endsWith('drop the .*')) return body.replace('].*', ']')
+    const place = /write (\(?)(.*?)(\)?) for its address$/.exec(message)
+    if (!place) throw new Error(`nothing advised: ${message}`)
+    const address = place[1] && !place[2].includes('??') ? `(${place[2]})` : message.slice(message.indexOf('write ') + 6, -' for its address'.length)
+    const value = address.replace(/^\(&(p\.rows\[[^\]]+\])\)$/, '$1').replace(/\(&([^()]*)\)/g, '$1').replace(/^&/, '')
+    return body.replace(value, () => address)
+  }
+  const END = '; return p.rows[i][0]'
+  const uses: [string, number, number[]][] = [
+    ['r[i] = 9', 4, [1, 2, 3, 4, 9, 6]], ['r.* = [9; 3]', 9, [1, 2, 3, 9, 9, 9]], ['r[..] = 9', 9, [1, 2, 3, 9, 9, 9]],
+    ...['length(r)', 'r.first()', 'first(r)', 'r.ptr', 'r as u32', 'r as *u8', '&r[0]', 'r.u8[0]'].map((use): [string, number, number[]] => [`let t = ${use}`, 4, [1, 2, 3, 4, 5, 6]]),
+    ['for x in r { assert x > 3 }', 4, [1, 2, 3, 4, 5, 6]],
+  ]
+  const cases: [string, number, number[]][] = [
+    ...uses.flatMap(([use, gives, left]): [string, number, number[]][] => [
+      [`let r = p.rows[i]; ${use}${END}`, gives, left],
+      [`if let r = p.rows[n] { ${use} }${END}`, gives, left],
+    ]),
+    ['let r = p.rows[n % 2]; r[i] = 9; return p.rows[i][0]', 4, [1, 2, 3, 4, 9, 6]],
+    ['let r = p.rows[n] ?? p.rows[j]; r[i] = 9; return p.rows[i][0]', 4, [1, 2, 3, 4, 9, 6]],
+    // Each row, in a loop
+    ['for r in p.rows { r[0] = 9 }; return p.rows[i][0]', 9, [9, 2, 3, 9, 5, 6]],
+    ['for r in p.rows { r[0] += 1 }; return p.rows[i][0]', 5, [2, 2, 3, 5, 5, 6]],
+    ['for k, r in p.rows { r[0] = 9 }; return p.rows[i][0]', 9, [9, 2, 3, 9, 5, 6]],
+    ['for r in p.rows { r.* = [9; 3] }; return p.rows[i][0]', 9, [9, 9, 9, 9, 9, 9]],
+    ['for r in p.rows { r[..] = 9 }; return p.rows[i][0]', 9, [9, 9, 9, 9, 9, 9]],
+    ['for r in p.rows { let t = length(r) }; return p.rows[i][0]', 4, [1, 2, 3, 4, 5, 6]],
+    // Without a variable
+    ['return length(p.rows[i])', 3, [1, 2, 3, 4, 5, 6]], ['return p.rows[i].length()', 3, [1, 2, 3, 4, 5, 6]], ['return p.rows[i].first()', 4, [1, 2, 3, 4, 5, 6]],
+    ['return length(p.rows[n % 2])', 3, [1, 2, 3, 4, 5, 6]], ['return length(p.rows[n] ?? p.rows[j])', 3, [1, 2, 3, 4, 5, 6]], ['return (p.rows[n] ?? p.rows[j])[i]', 5, [1, 2, 3, 4, 5, 6]],
+    ['return p.rows[i] as u32', 35, [1, 2, 3, 4, 5, 6]], ['return (p.rows[i] as *u8).*', 4, [1, 2, 3, 4, 5, 6]], ['return (p.rows[i] as []u8).len', 3, [1, 2, 3, 4, 5, 6]],
+    ['return p.rows[i].ptr[0]', 4, [1, 2, 3, 4, 5, 6]], ['return p.rows[i].*[0]', 4, [1, 2, 3, 4, 5, 6]],
+    // A write that changes the copy, and is lost: a warning
+    ['let r = p.rows[i]; r[0] = 9; return p.rows[i][0]', 9, [1, 2, 3, 9, 5, 6]], ['let r = p.rows[1]; r[0] += 5; return p.rows[i][0]', 9, [1, 2, 3, 9, 5, 6]],
+    ['let r = p.rows[n] ?? p.rows[j]; r[0] = 9; return p.rows[i][0]', 9, [1, 2, 3, 9, 5, 6]],
+    ['if let r = p.rows[n] { r[0] = 9 }; return p.rows[i][0]', 9, [1, 2, 3, 9, 5, 6]],
+    ['for r in p.rows { let t = r; t[0] = 9 }; return p.rows[i][0]', 9, [9, 2, 3, 9, 5, 6]],
+  ]
+  for (const [body, gives, left] of cases) {
+    test(body, async () => {
+      const said = checked(body)
+      const rewritten = advised(body, [...said.errors, ...said.warnings][0] ?? 'nothing')
+      expect(checked(rewritten)).toEqual({ errors: [], warnings: [] })
+      const { memory, f } = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(await wasmOfSource(module(rewritten))))).exports as { memory: WebAssembly.Memory; f: (...args: number[]) => number }
+      const bytes = new Uint8Array(memory.buffer)
+      bytes.set([1, 2, 3, 4, 5, 6], 32)
+      expect([f(32, 1, 0, 1), [...bytes.slice(32, 38)]]).toEqual([gives, left])
+    })
+  }
+
+  // Nothing is advised that would be refused too
+  test('an address that would be refused is not advised', () => {
+    for (const [body, want] of [
+      ['mutlen(q.rows[i])', 'argument 1: cannot assign [7]u8 to []mut T'], ['four(p.rows[i])', 'argument 1: cannot assign [7]u8 to *[4]T'],
+      ['four(v)', "cannot infer T for 'four': write the type argument, as in four(u32, ...)"],
+    ]) {
+      const text = `${source(body)}func mutlen(comptime T: type, s: []mut T) -> u32 => s.len\nfunc four(comptime T: type, s: *[4]T) -> u32 => 4\n`
+      expect(typecheck(parse(text).module!, { source: text }).errors.map((e) => e.message)).toEqual([want])
+    }
+    // A const place can't be written through its address either
+    expect(told('for r in q.rows { r[0] = 1 }')).toBe("cannot assign to 'r': a loop variable is read-only: copy it into a let to change it")
+    expect(told('for b in bs { b.id = 1 }')).toBe("cannot assign to 'b': a loop variable is a copy of the element: to change it in memory, loop with for &b")
+    expect(told('for b in bs { b = bs[0] }')).toBe("cannot assign to 'b': a loop variable is read-only: copy it into a let to change it")
+    // and a variable given another value is no copy of the first
+    expect(told('let r = p.rows[1]; r = v; r[j] = 1')).not.toContain('copy')
+  })
+
+  // Only a copy that is written and never read
+  test('a copy that is read, or whole, or of nothing in memory has no warning', () => {
+    for (const body of [
+      'let r = p.rows[i]; r[0] = 9; p.rows[j] = r', 'let r = p.rows[i]; r[0] = 9; return r[0]', 'let r = p.rows[i]; r[0] = r[1]', 'let r = p.rows[i]; r[r[0] & 1] = 1',
+      'let r = p.rows[i]', 'let r = [1:u8, 2, 3]; r[0] = 9', 'let r = p.rows[i]; r = p.rows[j]; r[0] = 9', 'let r = &p.rows[i]; r[0] = 9',
+      'let r = p.rows[i]; for k in 3 { r[0] += 1; assert r[0] > 0 }', 'let r = p.rows[i]; func g() -> u8 => r[0]; r[0] = 9; return g()',
+    ]) expect([body, checked(body).warnings]).toEqual([body, []])
+    // A struct is one too, and once for each place, also in a generic
+    const text = `type P = (x: i32, y: i32)
+func f(ps: []mut P) { if let s = ps[0] { s.x = 1 } }
+func g(comptime T: type, ps: *mut [4](T, T), v: T) {
+  let s = ps[0]
+  s.0 = v
+}
+func h(ps: *mut [4](u8, u8), qs: *mut [4](u32, u32)) {
+  g(ps, 1)
+  g(qs, 1)
+}
+export func all(ps: *mut [4](u8, u8), qs: *mut [4](u32, u32), rs: []mut P) {
+  h(ps, qs)
+  f(rs)
+}
+`
+    const result = typecheck(parse(text).module!, { source: text })
+    expect(result.errors).toEqual([])
+    expect(result.warnings.map((w) => w.message).filter((m) => m.includes('copy'))).toEqual([
+      "'s' is a copy of ps[0], and what is written to it is never read: to change it in memory, write if let s = &ps[0]",
+      "'s' is a copy of ps[0], and what is written to it is never read: to change it in memory, write let s = &ps[0]",
+    ])
+  })
 })
 
 // Every place a row can be, given every way a row can be had: accepted, and

@@ -914,6 +914,8 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     }
   }
 
+  warnings.push(...ctx.lostWrites())
+
   // A nested function nothing calls or gives (N20). In a generic's body the
   // first instance stands for the generic, as it does for the editor.
   for (const nested of ctx.nestedFuncs.values()) {
@@ -5350,8 +5352,13 @@ class CheckContext {
           const rootSym = root && this.lookup(root.name)
           if (root && rootSym && isVariable(rootSym) && assignsItsRoot(stmt.target, rootSym.type)) {
             this.assignedRoots.add(root)
+            if (stmt.target !== root) this.partWrites.add(root.span.start % INSTANCE_STRIDE)
+            else if (rootSym) this.copies.delete(rootSym)
             if (isLoopVariable(rootSym)) {
-              this.error(stmt.target.span.start, `cannot assign to '${root.name}': ${READ_ONLY_LOOP}`)
+              const copy = stmt.target === root ? undefined : this.copies.get(rootSym)
+              this.error(stmt.target.span.start, `cannot assign to '${root.name}': ${copy?.type.mutable
+                ? `a loop variable is a copy of the element: to change it in memory, ${copy.write}`
+                : READ_ONLY_LOOP}`)
               this.writingTo = null
               this.inferExpr(stmt.target)
               this.inferExpr(stmt.value)
@@ -5504,6 +5511,11 @@ class CheckContext {
         }
         this.declare(binding)
         this.currentScope = loop
+        const held = this.lookup(binding.value)
+        if (!binding.address && held && holdsParts(elemType) && (iterableType.kind === 'slice' || iterableType.kind === 'pointer')) {
+          const writable = !!iterableType.mutable && !framedArray(iterableType)
+          this.copies.set(held, { name: binding.value, of: 'the element', type: pointer(elemType, writable), write: `loop with for ${binding.index ? `${binding.index}, ` : ''}&${binding.value}` })
+        }
         try {
           this.checkBody(stmt.body)
         } finally {
@@ -5757,6 +5769,8 @@ class CheckContext {
       return declared
     })
     if (!stmt.type && stmt.value && stmt.pattern.kind === 'IdentPattern') this.placedBy(stmt.pattern.name, stmt.value)
+    const { pattern } = stmt
+    if (stmt.value && pattern.kind === 'IdentPattern') this.copied(pattern.name, stmt.value, type, (address) => `write let ${pattern.name} = ${address}`)
     const ranges = this.letBounds.get(stmt)
     if (!stmt.type && stmt.pattern.kind === 'IdentPattern' && ranges) {
       const sym = this.lookup(stmt.pattern.name)
@@ -8538,7 +8552,7 @@ class CheckContext {
       const pointer = sym && type ? this.pointerWanted(sym, name, expr.args, receiver, type) : null
       if (pointer && type) {
         this.recordReference(name, at)
-        return fail(`${name} takes ${pointer} first; the receiver is a ${typeToString(type)}${this.addressHint(receiver, type, null, 'receiver') ?? ', which is held in registers and has no address'}`)
+        return fail(`${name} takes ${typeToString(pointer)} first; the receiver is a ${typeToString(type)}${this.addressHint(receiver, type, (address) => typeAssignable(pointer, address), true) ?? ', which is held in registers and has no address'}`)
       }
       this.methodCalls.set(expr, call)
     }
@@ -8552,13 +8566,22 @@ class CheckContext {
     return result
   }
 
+  // A type that resolves without a word, or null: this only asks.
+  private quietly(resolve: () => ResolvedType): ResolvedType | null {
+    return this.attempt(() => {
+      const reported = this.errorsReported
+      const type = resolve()
+      return this.errorsReported === reported ? type : null
+    })
+  }
+
   // The pointer type a function takes as its first argument, where the
   // receiver of a method call is a value of what that pointer points to.
   // A literal is no such value: passed for a pointer it is data in memory,
   // as it is when it is written as the first argument. An array written out
   // is one even where it can't be laid out (a row of a table known only at
   // run time): what is wrong with it is said as it is of the argument.
-  private pointerWanted(sym: Symbol, name: string, args: AST.Arg[], value: AST.Expr, receiver: ResolvedType): string | null {
+  private pointerWanted(sym: Symbol, name: string, args: AST.Arg[], value: AST.Expr, receiver: ResolvedType): ResolvedType | null {
     if (unwrap(receiver).kind === 'pointer' || isArrayLiteral(value)) return null
     const pointsTo = (type: ResolvedType): boolean => {
       const u = unwrap(type)
@@ -8566,7 +8589,7 @@ class CheckContext {
     }
     if (sym.kind === 'func') {
       const first = sym.type.params[0]?.type
-      return first && pointsTo(first) ? typeToString(first) : null
+      return first && pointsTo(first) ? first : null
     }
     if (sym.kind !== 'generic' || !sym.valid) return null
     const params = genericParams(sym.decl)
@@ -8575,19 +8598,12 @@ class CheckContext {
     const typeParams = params.filter(isInferable).map((p) => p.ident as string)
     const expand = (applied: AST.TypeApply) => sym.owner.expandTypeApply(applied)
     const bound = new Map<string, ResolvedType>()
-    // A type that resolves without a word, or null: this only asks.
-    const quietly = (owner: CheckContext, resolve: () => ResolvedType) =>
-      owner.attempt(() => {
-        const reported = owner.errorsReported
-        const type = resolve()
-        return owner.errorsReported === reported ? type : null
-      })
     if (args.length + 1 === params.length) {
       // The type arguments are written, after the receiver.
       params.filter((p) => p !== first).forEach((p, i) => {
         const value = args[i].value
         const written = isTypeParam(p) && value ? this.typeApplied(value) : null
-        const type = written && quietly(this, () => this.resolveType(written))
+        const type = written && this.quietly(() => this.resolveType(written))
         if (type) bound.set(p.ident as string, type)
         const number = isValueParam(p) && value ? this.evalComptimeExpr(value) : null
         if (number?.kind === 'int') bound.set(p.ident as string, comptimeInt(number.value))
@@ -8597,8 +8613,8 @@ class CheckContext {
       matchType(first.type.pointee, receiver, typeParams, bound, expand)
     }
     if (mentionsUnbound(first.type, typeParams, bound, expand)) return null
-    const wanted = quietly(sym.owner, () => sym.owner.resolveBound(first.type, bound))
-    return wanted && pointsTo(wanted) ? typeToString(wanted) : null
+    const wanted = sym.owner.quietly(() => sym.owner.resolveBound(first.type, bound))
+    return wanted && pointsTo(wanted) ? wanted : null
   }
 
   // Handle builtin functions: sqrt, min, ...
@@ -9575,10 +9591,12 @@ class CheckContext {
     const found = castProblem(filled, fillRefused(to, filled), expr.op, name, written)
     // Said of the types as they are
     const problem = found && (castProblem(from, to, expr.op, name, written) ?? found)
-    if (problem && unwrap(from).kind === 'array' && this.isManyPointer(unwrap(to))) {
-      const address = this.placeAddress(operand, from)
-      const text = this.textOf(operand)
-      if (address && text && !castProblem(address, to, expr.op, name)) return `${problem}: take the array's address first, (&${text}) as ${typeToString(to)}`
+    if (problem && unwrap(from).kind === 'array') {
+      const casts = (address: ResolvedType) => !castProblem(address, to, expr.op, name)
+      const address = this.addressWritten(operand, from)
+      if (address?.text && casts(address.type)) return `${problem}: take the array's address first, (${address.text}) as ${typeToString(to)}`
+      const copy = this.addressHint(operand, from, casts)
+      if (copy) return `${problem}${copy}`
     }
     const none = problem && !problem.includes(': ') ? unresolvedOptional(from, to) : null
     return none ? `${problem}: ${none}` : problem
@@ -9745,22 +9763,75 @@ class CheckContext {
     return right && /^-?[0-9]/.test(value) ? `: type the literal, (${value}:${to.name}) ${e.op} ${right}` : null
   }
 
-  // How to have the address of an array that was read whole (a row
-  // xs[i], a field p.items), after a message that refuses its value: one that
-  // lies in memory, or an element a loop or an if let copied. Nothing where the
-  // address is not what `wanted` takes either.
-  private addressHint(expr: AST.Expr, type: ResolvedType, wanted: ResolvedType | null = null, prefix = ''): string | null {
+  // The variables that hold a copy of a place in memory, by what `let`, `if
+  // let` and `for` gave them: what it is a copy of, the address they would
+  // hold with a & written there, and where that is.
+  private copies = new Map<Symbol, Copied>()
+
+  private copied(name: string, value: AST.Expr, type: ResolvedType, write: (address: string) => string): void {
+    const sym = this.lookup(name)
+    if (!sym || !holdsParts(type)) return
+    // A copy of a copy has its address where the first was made
+    const e = ungrouped(value)
+    const from = e.kind === 'IdentExpr' && this.lookup(e.name)
+    const first = from && this.copies.get(from)
+    const address = first ? null : this.addressWritten(value, type)
+    if (first && e.kind === 'IdentExpr') this.copies.set(sym, { ...first, name, of: e.name })
+    else if (address) this.copies.set(sym, { name, of: this.shortText(value) ?? 'a value in memory', type: address.type, write: write(address.text ?? '&xs[i]') })
+  }
+
+  // The address of a value that lies in memory, as it is written for it: &xs[i]
+  // for xs[i], p for p.*, and (&a) ?? (&b) for a ?? b. Null for any other.
+  private addressWritten(expr: AST.Expr, type: ResolvedType | undefined = this.exprTypes.get(expr)): { type: PointerRT; text: string | null } | null {
+    const e = ungrouped(expr)
+    if (e.kind === 'CoalesceExpr') {
+      const [a, b] = [this.addressWritten(e.expr), this.addressWritten(e.fallback)]
+      if (!a || !b) return null
+      return { type: a.type.mutable ? b.type : a.type, text: a.text && b.text && `(${a.text}) ?? (${b.text})` }
+    }
+    const address = type ? this.placeAddress(e, type) : null
+    if (!address) return null
+    if (e.kind === 'MemberExpr' && e.member.kind === 'deref') return { type: address, text: this.shortText(e.object) }
+    const text = this.shortText(e)
+    return { type: address, text: text && `&${text}` }
+  }
+
+  private shortText(expr: AST.Expr): string | null {
+    const text = this.textOf(expr)
+    return text && text.length <= 60 && !text.includes('\n') ? text : null
+  }
+
+  // How to have the address of an array that was read whole (a row xs[i], a
+  // field p.items, a variable that copied one), after a message that refuses
+  // its value. Nothing where `takes` refuses the address too.
+  private addressHint(expr: AST.Expr, type: ResolvedType, takes: (address: ResolvedType) => boolean = () => true, receiver = false): string | null {
     const e = ungrouped(expr)
     if (unwrap(type).kind !== 'array') return null
-    const place = this.placeAddress(e, type)
     const sym = e.kind === 'IdentExpr' ? this.lookup(e.name) : undefined
-    const copied = sym?.kind === 'local' && (sym.binding === 'loop' || sym.binding === 'if let') ? sym.binding : null
-    if ((!place && !copied) || (wanted && !typeAssignable(wanted, place ?? pointer(type, true)))) return null
-    const text = exprText(e)
-    if (!text) return null
-    if (copied) return `: ${text} is a copy of the element; for its address, ${copied === 'loop' ? `loop with for &${text}` : `write & before it, if let ${text} = &xs[i]`}`
-    return `: write ${prefix.startsWith('receiver') ? `(&${text})` : `&${text}`} for its address`
+    const copy = sym && this.copies.get(sym)
+    if (copy) return takes(copy.type) ? `: ${(e as AST.IdentExpr).name} is a copy of ${copy.of}; for its address, ${copy.write}` : null
+    const address = this.addressWritten(e, type)
+    if (!address?.text || !takes(address.type)) return null
+    return `: write ${receiver ? `(${address.text})` : address.text} for its address`
   }
+
+  // Warns of a copy of a place in memory that is written in part and never
+  // read: what it was written for is lost, and is nearly always meant for the
+  // place. (With an error, not every use may have been seen.)
+  lostWrites(): { offset: number; message: string }[] {
+    if (this.errors.length > 0) return []
+    const found = new Map<number, string>()
+    for (const [sym, copy] of this.copies) {
+      const at = this.localDefs.get(sym)
+      const uses = at === undefined ? undefined : this.references.get(at)
+      if (at === undefined || !uses || !copy.type.mutable || uses.length === 0) continue
+      if (!uses.every((use) => this.partWrites.has(use))) continue
+      found.set(at, `'${copy.name}' is a copy of ${copy.of}, and what is written to it is never read: to change it in memory, ${copy.write}`)
+    }
+    return [...found].map(([offset, message]) => ({ offset, message }))
+  }
+  // Where a part of a variable is written, r[0] = 9, by the place of its name
+  private partWrites = new Set<number>()
 
   private coerce(expr: AST.Expr, actual: ResolvedType, expected: ResolvedType, prefix = '', exact = false): void {
     this.grantedTo(expr, () => this.coerceValue(expr, actual, expected, prefix, exact))
@@ -9824,7 +9895,7 @@ class CheckContext {
       const why = zero ? `: a plain pointer is never 0: use ${typeToString(optionalOf(expected))} with none, or a real address such as a data cell`
         : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: an address needs an explicit cast (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
         : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}${this.endedAt.get(expr.span.start) ?? ''}`
-        : this.shiftHint(expr, from, to) ?? this.constantFirstHint(expr, to) ?? this.layoutHint(expr, actual, to) ?? this.addressHint(expr, actual, expected, prefix) ?? reordered(from, to, typeToString(expected))
+        : this.shiftHint(expr, from, to) ?? this.constantFirstHint(expr, to) ?? this.layoutHint(expr, actual, to) ?? this.addressHint(expr, actual, (address) => typeAssignable(expected, address), prefix.startsWith('receiver')) ?? reordered(from, to, typeToString(expected))
       const [shownActual, shownExpected] = shownApart(actual, expected)
       if (from.kind === 'comptime_int' && to.kind === 'primitive' && to.name === 'i32') {
         // Point at the literal to annotate, even if the failing result
@@ -10118,7 +10189,9 @@ class CheckContext {
           // `&p[1] as u32` is `&(p[1] as u32)`: where that is said (see
           // castPrecedence), the & is taken as meant, its value the cast's.
           const hint = this.castPrecedence(innerExpr)
-          this.error(expr.span.start, `& requires a literal, a value in memory, or an element of an array, slice or many-pointer${hint}`)
+          const array = held.kind === 'IndexExpr' ? this.exprTypes.get(held.object) : undefined
+          const copy = array && held.kind === 'IndexExpr' ? this.addressHint(held.object, array) : null
+          this.error(expr.span.start, `& requires a literal, a value in memory, or an element of an array, slice or many-pointer${hint || (copy ?? '')}`)
           if (hint) return operandType
         }
         return RECOVERY
@@ -10251,7 +10324,7 @@ class CheckContext {
             // in memory has the address of the place, given with &.
             if (isValueArray(unwrappedType)) {
               const text = exprText(expr.object)
-              const place = text && this.placeAddress(expr.object, objType) ? ` (where it lies in memory, (&${text}).ptr is its address)` : ''
+              const place = text && this.placeAddress(expr.object, objType) ? ` (where it lies in memory, (&${text}).ptr is its address)` : this.addressHint(expr.object, objType) ?? ''
               this.error(expr.span.start, `cannot take .ptr of ${typeToString(objType)}: a fixed array held by value has no address${place}`)
               return RECOVERY
             }
@@ -10332,8 +10405,11 @@ class CheckContext {
           return unwrappedType.pointee
         }
         if (unwrappedType.kind === 'array' && isValueArray(unwrappedType)) {
+          // (a variable that copied a place: the .* is of the place, and to
+          // drop it would write the copy)
+          const copy = ungrouped(expr.object).kind === 'IdentExpr' ? this.addressHint(expr.object, objType) : null
           const text = exprText(expr.object)
-          this.error(expr.span.start, `cannot use .* on ${typeToString(objType)}: ${text ? `${text} is` : 'this is'} the array's value already, so drop the .*`)
+          this.error(expr.span.start, `cannot use .* on ${typeToString(objType)}${copy ?? `: ${text ? `${text} is` : 'this is'} the array's value already, so drop the .*`}`)
           return RECOVERY
         }
         if (unwrappedType.kind === 'array' || unwrappedType.kind === 'slice') {
@@ -10374,7 +10450,7 @@ class CheckContext {
           const text = exprText(expr.object) ?? 'it'
           const held = unwrappedType.kind === 'array' ? 'held by value' : 'held in a register'
           const convert = isNumeric(unwrappedType) ? ` (write ${text} ${valueConversion(unwrappedType, punType) ? 'to' : 'as'} ${view} to convert it)` : ''
-          this.error(expr.span.start, `.${view} views memory through a pointer: '${text}' is a ${typeToString(objType)} ${held}${convert}`)
+          this.error(expr.span.start, `.${view} views memory through a pointer: '${text}' is a ${typeToString(objType)} ${held}${convert}${this.addressHint(expr.object, objType) ?? ''}`)
         }
         return RECOVERY
       }
@@ -10482,7 +10558,7 @@ class CheckContext {
         proven = true // already reported; don't add a second error
       }
     } else {
-      this.error(expr.span.start, `cannot take a range of ${typeToString(objType)}: use a slice or a pointer to an array of N elements, *[N]T`)
+      this.error(expr.span.start, `cannot take a range of ${typeToString(objType)}${this.addressHint(expr.object, objType) ?? ': use a slice or a pointer to an array of N elements, *[N]T'}`)
       return RECOVERY
     }
     // A refused bound (a type's name) has its error: whether the range fits
@@ -11558,6 +11634,7 @@ class CheckContext {
     this.declare(arm)
     this.types.set(typeKey(arm.condition.span.start, 'IfLetBinding'), elemType)
     this.currentScope = then
+    this.copied(pattern.name, arm.condition, elemType, (address) => `write if let ${pattern.name} = ${address}`)
     try {
       branch()
     } finally {
@@ -12783,9 +12860,18 @@ class CheckContext {
       const type = argTypes.get(param)
       if (!type || !mentions(param.type, [missing])) continue
       const place = this.place(expr, index)
-      const hint = param.type.kind === 'PointerType' || (param.type.kind === 'IndexedType' && param.type.size === null) ? this.addressHint(arg, type, null, place) : null
-      if (!hint) continue
-      this.error(arg.span.start, `${place}: cannot assign ${typeToString(type)} to ${typeText(param.type)}${hint}`)
+      // (the address is one that the parameter takes)
+      const hint = this.addressHint(arg, type, (address) => {
+        const found = new Map(bound)
+        match(param.type, address, found)
+        if (mentionsUnbound(param.type, typeParams, found, expand)) return false
+        const wanted = owner.quietly(() => owner.resolveBound(param.type, found))
+        return !!wanted && typeAssignable(wanted, address)
+      }, place.startsWith('receiver'))
+      // (nothing it could be given would be taken: the type argument, written,
+      // would not help)
+      if (!hint && !this.addressWritten(arg, type)) continue
+      this.error(arg.span.start, `${place}: cannot assign ${typeToString(type)} to ${typeText(param.type)}${hint ?? ''}`)
       return null
     }
     if (values.has(missing)) {
@@ -18507,6 +18593,22 @@ const READ_ONLY_IMPORT = 'a global imported from the host is read-only (its valu
 function isLoopVariable(sym: Symbol | undefined): boolean {
   return sym?.kind === 'local' && sym.binding === 'loop'
 }
+
+// A variable that holds a copy of a place in memory: of what, the address it
+// would hold instead, and what to write for that
+interface Copied {
+  name: string
+  of: string
+  type: PointerRT
+  write: string
+}
+
+// A value made of parts, each of which can be written by itself
+function holdsParts(type: ResolvedType): boolean {
+  const u = unwrap(type)
+  return u.kind === 'tuple' || (u.kind === 'array' && isValueArray(u))
+}
+
 const READ_ONLY_LOOP = 'a loop variable is read-only: copy it into a let to change it'
 
 // Why a name cannot be assigned to: what it is, where that is not plain

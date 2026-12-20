@@ -74,7 +74,7 @@ The compiler's command-line tool is `encantis`:
 
 A syntax error stops the program at its file. The commands report the first one only, as `file: Line L, col C:` followed by the source line, a caret under the place, and what could have stood there (`Expected "}"`). Function syntax Encantis does not have (a lambda, `fn`, `func` where an expression is wanted, `export` in a body) gets a sentence that says what to write instead ([Nested Functions](#nested-functions)), and so do mistakes carried over from other languages: `let mut`, a capitalised name or a keyword where a name is declared, a C dereference `*p`, a function without a body, and `if let &a`. Nothing of the program is then checked, the modules that import the file included. An `errors` block shows a syntax error by that position, `Line 2, col 44`, or by the start of what it expected, `Expected "}"`.
 
-Besides errors, the checker gives warnings, which never stop a build: `'f' is never used` ([3](#3-declarations), also for a nested function nothing calls or gives), `'max' replaces the builtin max in the body of 'f'` (a nested function named like a builtin, [Nested Functions](#nested-functions)), `'max' replaces the builtin max in this module` ([10](#10-builtin-functions)), `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API` ([7.2](#what-the-host-sees)) and `imported generic types are resolved only when the program is checked` ([7.1](#source-modules)). The editor and `meta` show them, and `check`, `compile`, `wasm`, `lib`, `run` and `test` print them to standard error as `file:line:col: warning: message`, in the order of the source, when the program has no error. `check --json` gives them as `warnings`.
+Besides errors, the checker gives warnings, which never stop a build: `'f' is never used` ([3](#3-declarations), also for a nested function nothing calls or gives), `'r' is a copy of p.rows[i], and what is written to it is never read: to change it in memory, write let r = &p.rows[i]` ([9.6](#96-structs-and-slices-in-memory)), `'max' replaces the builtin max in the body of 'f'` (a nested function named like a builtin, [Nested Functions](#nested-functions)), `'max' replaces the builtin max in this module` ([10](#10-builtin-functions)), `exported function parameter 'p' uses [*] many-pointer — consider []u8 slice for a safe API` ([7.2](#what-the-host-sees)) and `imported generic types are resolved only when the program is checked` ([7.1](#source-modules)). The editor and `meta` show them, and `check`, `compile`, `wasm`, `lib`, `run` and `test` print them to standard error as `file:line:col: warning: message`, in the order of the source, when the program has no error. `check --json` gives them as `warnings`.
 
 ### A First Program
 
@@ -11267,7 +11267,7 @@ test "a loop's variables are its body's" {
 
 <!-- spec:end -->
 
-A loop's variables are read-only: its counter, its index and its element. Assigning one, with `=`, a compound assignment or a pattern, in the body or in a nested function the body declares, is `cannot assign to 'i': a loop variable is read-only: copy it into a let to change it` (`cannot assign to 'i': ...` in a pattern). So a count's variable is the pass's number, an index is the element's position, and each is in its range ([Counting](#counting), [Elements](#elements)). A loop is steered with `break`, `continue` and `break when`; a value that changes is a `let`, before the loop or in its body, which may start as a copy of a loop variable:
+A loop's variables are read-only: its counter, its index and its element. Assigning one, with `=`, a compound assignment or a pattern, in the body or in a nested function the body declares, is `cannot assign to 'i': a loop variable is read-only: copy it into a let to change it` (`cannot assign to 'i': ...` in a pattern). Where a part of an element that lies in writable memory is assigned, `for e in pool.items { e.x = 1 }`, the error says how to change it there: `cannot assign to 'e': a loop variable is a copy of the element: to change it in memory, loop with for &e`. So a count's variable is the pass's number, an index is the element's position, and each is in its range ([Counting](#counting), [Elements](#elements)). A loop is steered with `break`, `continue` and `break when`; a value that changes is a `let`, before the loop or in its body, which may start as a copy of a loop variable:
 
 <!-- spec:begin compile -->
 
@@ -15172,6 +15172,8 @@ A fixed array that is a field of a struct in memory lies there in place, its ele
 
 An array of fixed arrays lies there nested, row after row (`sizeof([N][M]T)` is `N × M × sizeof(T)`), as it does everywhere ([Nesting](#nesting)): `m.tiles[r][c]` is the byte `r × M + c` from the start of the field, with the row index checked against N and the column against M. `m.tiles[r]` is the row's value, a `[M]T`, whatever the index is, and `&m.tiles[r]` its address, a `*[M]T`, as for any element ([Nesting](#nesting)). Indexed, ranged, looped over, stored to or given to `&`, the row is reached in place, and no more of it is loaded: `m.tiles[r][2]`, `m.tiles[r][..] = src`, `for t in m.tiles[r]`, `m.tiles[r] = m.tiles[0]`, `&m.tiles[r]`. Read whole, it is loaded into registers, so with `sum(s: []u8)`, `sum(m.tiles[r])` is `argument 1: cannot assign [4]u8 to []u8: write &m.tiles[r] for its address`. The same goes for a loop: `for row in m.tiles` copies each row, and `for &row in m.tiles` gives its address, to loop over or index at run time.
 
+A variable that is given a struct or an array out of memory, `let row = m.tiles[r]`, `if let e = pool.items[i]` or the variable of a loop, is a copy of it, and writing a part of it, `row[0] = 9`, changes the copy only. To change what is in memory, take its address: `let row = &m.tiles[r]`, `if let e = &pool.items[i]`, `for &row in m.tiles`. Where every use of such a variable writes a part of it, so that nothing reads what was written, the compiler warns: `'row' is a copy of m.tiles[r], and what is written to it is never read: to change it in memory, write let row = &m.tiles[r]`.
+
 Only a value in memory has an address. A struct in a variable, a parameter or a call's result is held in registers ([9.2](#92-by-value-vs-by-reference-passing)), and so is each field of it: indexing its array at run time is an error, as for any fixed array in registers, and so is `&` of it.
 
 <!-- spec:begin compile -->
@@ -15235,6 +15237,9 @@ test "an array field in memory is indexed there" {
   assert row_sum(0) == 9 && row_sum(2) == 0
   for &row in map.tiles { row[0] += 1 }               // each row where it lies
   assert sum(&map.tiles[0]) == 10 && map.tiles[2][0] == 1
+  let copy = map.tiles[2]
+  copy[0] = 9                                         // the copy changes, the map does not
+  assert copy[0] == 9 && map.tiles[2][0] == 1
   for i in 70 { spawn(1, 1) }
   assert pool.count == 64
   let n = count_cell()
