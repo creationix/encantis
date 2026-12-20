@@ -5332,13 +5332,13 @@ describe('the wasm names of variables', () => {
     const wat = modWat(`
       global g: [65535]u8 = [0; 65535]
       export func f() -> u8 {
-        let x: [24990]u8 = [0; 24990]
-        x[24989] = g[65534]
-        return x[24989]
+        let x: [49990]u8 = [0; 49990]
+        x[49989] = g[65534]
+        return x[49989]
       }
     `)
     expect(wat).toContain('(global $g_65534 (mut i32) (i32.const 0))')
-    expect(wat).toContain('(local.set $x_24989 (global.get $g_65534))')
+    expect(wat).toContain('(local.set $x_49989 (global.get $g_65534))')
   }, 4000)
 
   test('a name goes to the first variable that asks, and another gets it with a prefix', () => {

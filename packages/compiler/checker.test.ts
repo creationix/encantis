@@ -1366,6 +1366,9 @@ func f(board: ${param}) -> [*]i32 => ${expr} as [*]i32`).errors.map(e => e.messa
     expect(errs('func f(z: [!]u8) -> u32 => cstr_len(z)')).toEqual([
       '[!]u8 is a terminated array, held as its pointer: write *[!]u8',
     ])
+    expect(errs('func f() -> [!]u16 => "abcd"\nfunc h(p: [!]u16) -> u32 => 1')).toEqual(Array(2).fill(
+      '[!]u16 is a terminated array, held as its pointer: write *[!]u16',
+    ))
     expect(errs('type E = (name: [!]u8, n: u32)\ndata t: *[2][!]u8 = ["a", "b"]\nfunc f() -> u32 => sizeof([!]u8)')).toEqual([
       '[!]u8 is a terminated array, held as its pointer: write *[!]u8',
       '[!]u8 is a terminated array, held as its pointer: write *[!]u8',
@@ -1416,7 +1419,7 @@ describe('struct elements of an array literal', () => {
 describe('a literal for a mutable pointer or slice', () => {
   const errs = (source: string) => checkModule(source).errors.map(e => e.message)
   const constant = (literal: string, type: string) => `a literal is constant: write \`mut ${literal}\` for a ${type}`
-  // (a literal whose numbers have no type names the type wanted, typed)
+  // (typed: a data of the literal alone is not what is wanted)
   const cell = (literal: string, type: string, typed = false) =>
     `a literal is constant, and a ${type} is writable: declare a cell, \`data name${typed ? `: ${type}` : ''} = mut ${literal}\`, and use its name, or allocate the memory (lib/stack.ents)`
   // (with the type of the cell where the literal alone would be another)
@@ -1459,7 +1462,7 @@ describe('a literal for a mutable pointer or slice', () => {
     // [] has nothing to write: it is the empty slice, writable or not; a
     // pointer has no length that keeps it empty
     expect(errs('func fill(b: []mut u8) -> u32 => b.len\nfunc f() -> u32 => fill([])')).toEqual([])
-    expect(errs('func f() -> [*]mut u8 => &[]')).toEqual([cell('[]', '[*]mut u8')])
+    expect(errs('func f() -> [*]mut u8 => &[]')).toEqual([cell('[]', '[*]mut u8', true)])
     // A comptime parameter's name is no constant a module's data sees
     expect(errs('func zeros(comptime n: u32) -> *mut [n]u8 => mut [0:u8; n]\nfunc f() -> u32 => zeros(4).len')).toEqual([
       expect.stringContaining('declare a `data` cell, store the values into it and use its name'),
@@ -1491,6 +1494,18 @@ describe('a literal for a mutable pointer or slice', () => {
       .toEqual(['`mut P(1, 2)` would be a writable cell, which only `data` declares: declare `data name = mut P(1, 2)` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it'])
     expect(errs('func k(x: u32) -> u32 => x\nfunc j() -> u32 => mut k(1)'))
       .toEqual(['mut goes before a literal (an array, a string, a tuple or a constructor), not before k(1)'])
+    // The type is written where a data of the literal alone has another that
+    // is not given for it: what is declared as told is what was wanted (#433)
+    for (const [type, literal, typed] of [
+      ['*mut u32', '1:u16', true], ['*mut u32', '1:u32', false], ['*mut u32', '1', true], ['*mut i32', '1', false], ['*mut f32', '1.5', true],
+      ['[]mut u32', '[1:u16, 2]', true], ['[]mut u32', '[1:u32, 2]', false], ['*mut [2]u16', '[1:u8; 2]', true],
+      ['*mut Pt', 'Pt(1:u8, 2)', false], ['*mut Pt', '(1:u32, 2:u32)', true], ['[]mut u8', '"ab"', false], ['*mut ?*u8', 'none', true],
+    ] as [string, string, boolean][]) {
+      const told = errs(`type Pt = (x: u32, y: u32)\nfunc f() -> ${type} => mut ${literal}`)
+      expect(told).toEqual([mutCell(`mut ${literal}`, typed ? type : undefined)])
+      const data = /`(data name.*?)` and/.exec(told[0])?.[1]
+      expect(errs(`type Pt = (x: u32, y: u32)\n${data}\nfunc f() -> ${type} => name`)).toEqual([])
+    }
     // Where the literal's numbers have no type, the cell is given the one wanted
     expect(errs('func f() -> []mut u8 => [0; 8]')).toEqual([
       'a literal is constant, and a []mut u8 is writable: declare a cell, `data name: []mut u8 = mut [0; 8]`, and use its name, or allocate the memory (lib/stack.ents)',
@@ -1509,11 +1524,11 @@ describe('a literal for a mutable pointer or slice', () => {
     const cells = 'data a: *mut [2]i32 = mut [1, 2]\ndata b: *mut [2]i32 = mut [3; 2]\ndata c: *mut [1]Pt = mut [(y: 5, x: 6)]\ndata d: *mut [1][]mut u8 = mut [mut [1:u8, 2]]\ndata e: *mut Pt = mut (1, 2)\ndata g: *mut Pt = mut Pt(1, 2)\ndata h: *mut u32 = mut 1\n'
     expect(errs(`${put}${cells}func f() -> i32 => put(a) + put(b) + pts(c) + rows(d) as i32 + one(e) + one(g) + cell(h) as i32`)).toEqual([])
     expect(errs(`${put}func f() -> i32 => put(&[1, 2]) + one(&(1, 2)) + cell(&1) as i32 + put([1, 2]) + one((1, 2))`)).toEqual([
-      `argument 1: ${cell('[1, 2]', '*mut [2]i32', true)}`,
+      `argument 1: ${cell('[1, 2]', '*mut [2]i32')}`,
       `argument 1: ${cell('(1, 2)', '*mut Pt', true)}`,
       `argument 1: ${cell('1', '*mut u32', true)}`,
-      `argument 1: ${cell('[1, 2]', '*mut [2]i32', true)}`,
-      'argument 1: cannot assign (int(1), int(2)) to *mut Pt: a writable cell is declared, `data name = mut (1, 2)`, and used by its name',
+      `argument 1: ${cell('[1, 2]', '*mut [2]i32')}`,
+      'argument 1: cannot assign (int(1), int(2)) to *mut Pt: a writable cell is declared, `data name: *mut Pt = mut (1, 2)`, and used by its name',
     ])
     // In data, the fix is the keyword.
     expect(errs(`${put}data a: *mut [2]i32 = [1, 2]\ndata e: *mut [1]*mut Pt = mut [(1, 2)]`)).toEqual([
@@ -1539,7 +1554,7 @@ describe('a literal for a mutable pointer or slice', () => {
 
 describe('what a literal error says, wherever the literal is', () => {
   const errs = (source: string) => checkModule(source).errors.map(e => e.message)
-  // (a literal whose numbers have no type names the type wanted, typed)
+  // (typed: a data of the literal alone is not what is wanted)
   const cell = (literal: string, type: string, typed = false) =>
     `a literal is constant, and a ${type} is writable: declare a cell, \`data name${typed ? `: ${type}` : ''} = mut ${literal}\`, and use its name, or allocate the memory (lib/stack.ents)`
   const empty = (type: string) => `a literal is constant: write \`[]\` for an empty ${type}`
@@ -3431,8 +3446,13 @@ describe('the size of a function', () => {
     expect(errs('func k(x: u32) -> u8 => x as u8\nfunc f(p: *mut [25000]u8, a: u32) { p.* = [k(a); 25000] }')).toEqual([over('u32, written out 25000 times, is 25000')])
     // The values of a function add up, the variables with them
     expect(at('func f(p: *mut [20000]u8, q: *[20000]u8) {\n  p.* = q.*\n  p.* = q.*\n  p.* = q.* // the third\n}')).toEqual([`q.*: ${over('[20000]u8 is 20000')}`])
-    expect(at('func f(p: *[30000]u8) -> u8 {\n  let x: [30000]u8 = p.*\n  return x[1]\n}')).toEqual([`p.*: ${over('[30000]u8 is 30000')}`])
-    expect(at('func f(p: *[30000]u8) -> u8 {\n  let x: [30000]u8 = p.*\n  let y: [30000]u8 = p.*\n  return x[1] + y[1]\n}')).toEqual([`p.*: ${over('[30000]u8 is 30000')}`])
+    expect(at('func f(p: *[30000]u8) -> u8 {\n  let x: [30000]u8 = p.*\n  return x[1]\n}')).toEqual([])
+    // What a let computes is in the variable's own registers (#401), also part by part
+    expect(errs('func f() -> u8 {\n  let x: [49998]u8 = [0; 49998]\n  return x[2]\n}')).toEqual([])
+    expect(errs('func f(a: u8) -> u8 {\n  let (x, y) = ([a; 24997], [(a); 24997])\n  return x[2] + y[3]\n}')).toEqual([])
+    expect(errs('func f(a: u32) -> u32 {\n  let x: [9999]u32 = [a * 3 + 1; 9999]\n  return x[2]\n}')).toEqual([])
+    expect(errs('func f(a: u32) -> u32 {\n  let x: [10001]u32 = [a * 3 + 1; 10001]\n  return x[2]\n}')).toHaveLength(1)
+    expect(at('func f(p: *[30000]u8) -> u8 {\n  let x: [30000]u8 = p.*\n  let y: [30000]u8 = p.*\n  return x[1] + y[1]\n}')).toEqual([`y: : ${over('y: [30000]u8 is 30000')}`])
   })
 
   test('a place read in part is not computed, nor one written', () => {
