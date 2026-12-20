@@ -208,6 +208,81 @@ describe('a value no number has a place for is refused where the generic is decl
   })
 })
 
+// A number decides whether an address or a range is an optional, so what is
+// wrong only of the one is said by the instances that have it (#693)
+describe('an address or a range that a number proves', () => {
+  const ps = 's: []mut u8, r: *mut [8]u8, i: u32'
+  // What the body does, and the numbers it is right for, of 2 and 9
+  const CASES: [string, number[]][] = [
+    ['assert s.len > 4  let p = &s[N]  p = none', [9]],
+    ['assert s.len > 4  let p = s[N..]  p = none', [9]],
+    ['assert i < 4  let p = &r[i + N]  p = none', [9]],
+    ['assert i < 4  let p = r[..i + N]  p = none', [9]],
+    ['assert s.len > 4  let p = if i == 1 { &s[N] } else { none }', [9]],
+    ['assert s.len > 4  let t = (&s[N], i)  t.0 = none', [9]],
+    ['assert s.len > 4  let p = &s[N]  p.* = 1', [2]],
+    ['assert s.len > 4  let p = s[N..]  p[..] = 1', [2]],
+    // (the number is below the length, and nothing says that i is)
+    ['assert N < s.len  let p = &s[i]  p = none', [2, 9]],
+    ['assert N < s.len && i < 4  let p = &s[i]  p = none', [2]],
+  ]
+  for (const [body, right] of CASES) {
+    test(body, () => {
+      const by = (n: string) => body.replaceAll('N', n)
+      const f = `func f(comptime n: u32, ${ps}) {\n${by('n')}\n}`
+      expect(declared(f)).toEqual([])
+      for (const n of [2, 9]) {
+        const instance = errorsOf(`${f}\nexport func run(${ps}) { f(${n}, s, r, i) }`)
+        expect({ n, right: instance.length === 0 }).toEqual({ n, right: right.includes(n) })
+        expect({ n, right: errorsOf(`func f(${ps}) {\n${by(`${n}`)}\n}`).length === 0 }).toEqual({ n, right: right.includes(n) })
+      }
+    })
+  }
+  test('an index that no number bounds is the declaration\'s', () => {
+    expect(declared(`func f(comptime n: u32, ${ps}) {\nassert n < s.len\ns[i] = 1\n}`).length).toBe(1)
+    expect(declared(`func f(comptime n: u32, ${ps}) {\nassert n < s.len && i < 4\ns[i] = 1\n}`)).toEqual([])
+  })
+  test('what is wrong of both is the declaration\'s', () => {
+    expect(declared(`func f(comptime n: u32, ${ps}) {\nassert s.len > 4\nlet p = &s[n]\np = none\nlet q: u32 = &s[n]\n}`).length).toBe(1)
+  })
+})
+
+// Whether a comparison proves an index is asked of any number: the generic is
+// refused where it's declared just where no number makes it right by hand (#693)
+describe('an index a comparison proves for some number', () => {
+  const ps = 's: []u8, t: []u8, p: *[N]u8, h: *(at: u32), i: u32, j: u32, c: u8'
+  const BODIES = [
+    'assert N < s.len\nlet x = s[i]', 'assert N < s.len\nlet x = s[c]', 'assert N < s.len\nlet x = s[N]', 'assert N < s.len\nlet x = s[N + 1]', 'assert N < s.len\nlet x = s[N - 1]', 'assert N < s.len\nlet x = s[2]',
+    'assert N <= s.len\nlet x = s[N]', 'assert N <= s.len\nlet x = s[0]', 'assert N < s.len\nlet x = t[N]', 'let x = s[N]', 'let x = s[N - N]',
+    'assert i < s.len\nlet x = s[i + N]', 'assert i < s.len\nlet x = s[i + N + 1]', 'assert i < s.len\nlet x = s[i * N]', 'assert i + N < s.len\nlet x = s[i + 2]', 'assert i + 1 < s.len\nlet x = s[i + N - N]', 'assert i <= s.len\nlet x = s[i + N]',
+    'assert i + j < N\nlet x = p[i + j]', 'assert i + j <= N\nlet x = p[i + j]', 'assert i + j < N\nlet x = p[i + j + 1]', 'assert i + j < N + 1\nlet x = p[i + j]', 'assert i + j < N - 1\nlet x = p[i + j]', 'assert i + j < 4\nlet x = p[i + j]', 'assert i + j < N\nlet x = p[j + i]', 'assert i + j < p.len\nlet x = p[i + j]',
+    'assert h.at < N\nlet x = p[h.at]', 'assert h.at <= N\nlet x = p[h.at]', 'assert h.at < N\nlet x = p[h.at + 1]', 'assert h.at < s.len\nlet x = s[h.at + N]',
+    'let r = s[..N] ?? t\nlet x = r[N]', 'let r = p[0..N]\nlet x = r[N]', 'let r = p[0..N]\nassert i < N\nlet x = r[i]', 'let k = s.len\nassert i + N < k\nlet x = s[i]',
+    'if i + j < N || i + j < 3 { let x = p[i + j] }', 'if i + j < N + 1 || i + j < N + 2 { let x = p[i + j] }', 'if i < s.len || i + N < s.len { let x = s[i] }', 'if i < s.len && i + N < t.len { let x = t[i] }', 'if i < s.len || j < s.len { let x = s[i + N] }',
+    'while i + N < s.len {\nlet x = s[i + 2]\ni += 1\n}', 'for k in N {\nassert k < s.len\nlet x = s[k + N]\n}', 'for k in s.len { let x = s[k + N] }', 'for k in s.len { let x = s[k + N + 1] }', 'return when i + j >= N\nlet x = p[i + j]', 'return when i + j > N\nlet x = p[i + j]',
+    // (what each branch that ends says, so the weakest of them)
+    ...['3', 'N - 1', 'N + 1', 'N'].map((most) => `if i + j < N { c += 1 } elif i + j < ${most} { c += 1 } else { return }\nlet x = p[i + j]`),
+    ...['i + 2', 'i + N', 'i + 2 + N'].map((x) => `if i + N < s.len { c += 1 } elif i + 2 < s.len { c += 1 } else { return }\nlet x = s[${x}]`),
+    ...['i + 2', 'i + N', 'i + 8', 'i + 3'].map((x) => `if i + 2 < s.len { c += 1 } elif i + N < s.len { c += 1 } else { return }\nlet x = s[${x}]`),
+    'assert i + j < N && i + j < 3\nlet x = p[i + j]', 'assert i + j < N + 1 && i + j < N\nlet x = p[i + j]', 'assert i + j < N && i + j < N + 1\nlet x = p[i + j]', 'assert i + j < N + 1 && i + j < N + 2\nlet x = p[i + j]',
+    'assert i < N + 2\nassert i < N\nlet x = p[i]', 'assert i + j < N\nassert i + j < N + 2\nlet x = p[i + j]', 'assert i + N < t.len && i + 1 < s.len\nlet x = s[i + N]', 'assert i < s.len && i + N < t.len\nlet x = t[i + 3]',
+    'assert i < s.u32.len\nlet x = s.u32[i + N]', 'assert i < s.u32.len\nlet x = s.u32[i + N + 1]', 'let a = [s, t]\nassert i < a[0].u32.len\nlet x = a[N % 2].u32[i]',
+    ...['0', 'N % 2'].map((k) => `let a = [s, t]\nassert i < a[${k}].len\nassert i < a[${k === '0' ? 'N % 2' : '0'}].len\nlet x = a[1][i]`),
+    // (one past it, in each place a comparison holds: #704)
+    ...['i', 'i + 1', 'N'].flatMap((x) => [`if i < N { let x = p[${x}] }`, `while i < N {\nlet x = p[${x}]\ni += 1\n}`, `for i in N { let x = p[${x}] }`]),
+    ...['i', 'i + 1', 'N'].map((x) => `return when i >= N\nlet x = p[${x}]`),
+    'let a = [s, t]\nassert i < a[N % 2].len\nlet x = a[1][i]', 'let a = [s, t]\nassert i < a[0].len\nlet x = a[N % 2][i]', 'let a = [s, t]\nassert i < a[0].len\nlet x = a[N % 2][i + 1]', 'assert i < s.len\ni += N\nlet x = s[i]',
+  ]
+  for (const body of BODIES) {
+    test(body.replaceAll('\n', '; '), () => {
+      const of = (n: string) => `${body.replaceAll('N', n)}\n}`
+      const refused = declared(`func f(comptime n: u32, ${ps.replaceAll('N', 'n')}) {\n${of('n')}`).length > 0
+      const hand = [0, 1, 2, 3, 4, 8, 255, 4294967295].filter((n) => errorsOf(`func f(${ps.replaceAll('N', `${n}`)}) {\n${of(`(${n}:u32)`)}`).length === 0)
+      expect({ refused, hand }).toEqual({ refused: hand.length === 0, hand })
+    })
+  }
+})
+
 // Random bodies over a few parameters: where the declaration is refused, every
 // instance is, its function written by hand, over the small numbers and those
 // around every edge. GENERIC_DECLARED sets how many.
@@ -593,6 +668,7 @@ describe('random generics', () => {
       ['c', () => 'u8'],
       ['d', () => 'i32'],
       ['s', () => '[]u8'],
+      ['t', () => '[]u8'],
       ['w', () => `*[${short}]u8`],
     ]
     // (the type of m is legal, which by hand nothing else would ask)
@@ -656,7 +732,7 @@ describe('random generics', () => {
       return (by) => `let ${local}: [${length(by)}]u32 = ${given(by)}\nlet y${local}: u8 = w[${local}[${form === 3 ? `${z(by)} % 3` : at}]]`
     }
     const statement = (depth = 1): Text => {
-      const kind = roll(depth === 0 ? 13 : 18)
+      const kind = roll(depth === 0 ? 15 : 24)
       const [x, y, z] = [value(), value(), roll(3) === 0 ? beside() : number(1)]
       const local = `x${fresh++}`
       const to = pick(['u8', 'u16', 'u32', 'u64'])
@@ -671,7 +747,7 @@ describe('random generics', () => {
       if (kind === 6) return (by) => `let ${local}: *[${z(by)}]u8 = q`
       if (kind === 7) return (by) => `let ${local}: *[${z(by)}]${of(by)} = p`
       if (kind === 8) return (by) => `let ${local} = take(${x(by)} as u32, q[0..${y(by)}])`
-      if (kind === 9 || kind === 17) {
+      if (kind === 9 || kind === 20) {
         const at = small()
         return (by) => `let ${local}: u8 = w[${at(by)}]`
       }
@@ -685,14 +761,36 @@ describe('random generics', () => {
         return (by) => (first ? `let ${local}: u32#(${range(by)}) = ${put(by)}` : `let ${local}: u32#(${range(by)}) = 0\n${local} = ${put(by)}`)
       }
       if (kind === 12) return array()
+      // An element of a slice, or of an array, whose index is compared with
+      // its length, or with a number (#693)
+      const list = pick(['s', 's', 'q', 'r'])
+      const at = pick<Text>([x, x, x, z, (by) => `${x(by)} + 1`])
+      // (an address or a range is an optional where no number proves it)
+      const read = pick<Text>([
+        (by) => `let ${local}: u8 = ${list}[${at(by)}]`,
+        (by) => `let ${local}: u8 = ${list}[${at(by)}]`,
+        (by) => `let ${local} = &${list}[${at(by)}]\n${local} = none`,
+        (by) => `let ${local} = ${list}[${at(by)}..]\n${local} = none`,
+      ])
+      if (kind === 13) return read
+      if (kind === 14) {
+        const most = pick<Text>([() => `${list}.len`, () => `${list}.len`, () => `${list}.len`, z])
+        const c: Text = (by) => `${x(by)} ${op} ${most(by)}`
+        const op = pick(['<', '<', '<', '<='])
+        const form = pick<Text>([(by) => `assert ${c(by)}\n${read(by)}`, (by) => `while ${c(by)} {\n${read(by)}\nbreak\n}`, (by) => `return when !(${c(by)})\n${read(by)}`, (by) => `if ${c(by)} { ${read(by)} }`, (by) => `if true { for k${local} in ${most(by)} { let ${local}: u8 = ${list}[k${local}] } }`])
+        return form
+      }
       const inner = statement(depth - 1)
-      if (kind === 13 || kind === 14) {
+      if (kind === 15 || kind === 16) {
         const [side, than, op, also] = [small(1), roll(3) ? nothing() : number(0), pick(['<', '<', '<=', '==']), pick(['', '', ' && a < 3', ' && i < b'])]
         const form = roll(3)
         return (by) => (form === 0 ? `assert ${side(by)} ${op} ${than(by)}\n${inner(by)}` : `if ${side(by)} ${op} ${than(by)}${also} {\n${inner(by)}\n}`)
       }
-      if (kind === 15) return (by) => `if ${x(by)} < ${y(by)} {\n${inner(by)}\n}`
-      if (kind === 16) return (by) => `for k${local} in ${z(by)} {\nlet y${local}: u8 = q[k${local}]\n${inner(by)}\n}`
+      if (kind === 17) return (by) => `if ${x(by)} < ${y(by)} {\n${inner(by)}\n}`
+      if (kind === 18) return (by) => `for k${local} in ${z(by)} {\nlet y${local}: u8 = q[k${local}]\n${inner(by)}\n}`
+      if (kind === 21) return (by) => `while ${x(by)} < ${y(by)} {\n${inner(by)}\nbreak\n}`
+      if (kind === 22) return (by) => `for k${local}, _ in s {\nlet y${local}: u8 = s[k${local}]\n${inner(by)}\n}`
+      if (kind === 23) return (by) => `while ${x(by)} >= ${y(by)} {\na += 1\n}\n${inner(by)}`
       return (by) => `assert ${x(by)} <= ${y(by)}\n${inner(by)}`
     }
     const body = Array.from({ length: 1 + roll(3) }, () => statement())
@@ -700,7 +798,7 @@ describe('random generics', () => {
     const text = (by: By, extra = ''): string => {
       const type = applied && !by ? `func S(comptime n: ${N}, comptime m: ${typeM(null)}, comptime T: type) -> type => (${fields.map((f) => f(null)).join(', ')})\n` : ''
       const comptime = by ? '' : `comptime n: ${N}, comptime m: ${typeM(null)}, comptime T: ${C}, `
-      return `func take(x: u32, s: []u8) -> u32 => x\n${type}func f(${comptime}${typed(by)}) {\nlet vs: [3]u32 = [${held.join(', ')}]\n${extra}${body.map((s) => s(by)).join('\n')}\n}`
+      return `func take(x: u32, s: []u8) -> u32 => x\n${type}func f(${comptime}${typed(by)}) {\nlet vs: [3]u32 = [${held.join(', ')}]\n${extra}let r: []u8 = t[..${other(by)}] ?? t\n${body.map((s) => s(by)).join('\n')}\n}`
     }
     const used_ = (by: Exclude<By, null>, extra: string) =>
       `${text(null, extra)}\nexport func run(${typed(by)}) { f(${by.n}, ${by.m}, ${by.T}, ${params.map(([p]) => p).join(', ')}) }`

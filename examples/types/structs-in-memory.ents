@@ -85,16 +85,17 @@ test "elements of a pointer to a fixed array" {
 }
 
 test "elements of a slice are bounds-checked" {
+  // Nothing compares i with the length, so each is checked where it is read
+  func spot_at(list: []Spot, i: u32) -> Spot => list[i] ?? Spot(-1, -1, -1)
+  func room_at(list: []Spot, i: u32) -> i32 => if let s = list[i] { s.room } else { 0 }
+
   let all = spots()
   all[1] = Spot(4, 5, 6)
   let list = all[..2]
-  let found = list[1] ?? Spot(0, 0, 0)
-  let missing = list[2] ?? Spot(-1, -1, -1)
-  assert sum(found) == 654
-  assert missing.c == -1
-  let seen = 0
-  if let s = list[1] { seen = s.room }
-  assert seen == 6
+  assert sum(spot_at(list, 1)) == 654
+  assert spot_at(list, 2).c == -1
+  assert room_at(list, 1) == 6
+  assert room_at(list, 2) == 0
 }
 
 // === Through a pointer to one struct ===
@@ -219,7 +220,7 @@ test "a returned slice is stored directly" {
   let lists = spots() as [*]mut []i32
   lists[1] = pair()
   assert lists[1].len == 2
-  assert (lists[1][1] ?? 0) == 22
+  assert lists[1][1] == 22
   let picks = choices()
   picks[3].lane.cells = pair()
   assert picks[3].lane.cells.len == 2

@@ -716,8 +716,8 @@ test "a frame's text lives in the arena until the next frame" {
   scratch.used = 0
   let a = digits(407)
   let b = digits(0)
-  assert a.len == 3 && (a[0] ?? 0) == '4' && (a[2] ?? 0) == '7'
-  assert b.len == 1 && (b[0] ?? 0) == '0'
+  assert a.len == 3 && a[0] == '4' && a[2] == '7'
+  assert b.len == 1 && b[0] == '0'
   assert scratch.used == 4
   scratch.used = arena_bytes - 2           // room for two digits, not five
   assert digits(12345).len == 0

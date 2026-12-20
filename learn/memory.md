@@ -139,7 +139,7 @@ test "proven indexes" {
 }
 ```
 
-When the compiler can't prove an index is in range, like any index into a slice, whose length is only known at run time, the code says what happens when it misses. `??` gives the value to use then, and `if let` runs code only when it hits.
+When the compiler can't prove an index is in range, like an index into a slice that nothing has compared with the slice's length, the code says what happens when it misses. `??` gives the value to use then, and `if let` runs code only when it hits.
 
 ```ents
 func at(xs: []u32, i: u32) -> u32 => xs[i] ?? 0
