@@ -1,10 +1,8 @@
-import { loadModule } from './loader'
+import { loadModule, type LoadResult } from './loader'
 import { typecheck, typecheckProgram } from './checker'
 import { moduleToWat, programToWat, programToWatWithTests } from './codegen'
 import { parse } from './parser'
 import { createTestHost } from './test-host'
-import { mkdtemp, rm, writeFile } from 'fs/promises'
-import { tmpdir } from 'os'
 import { join, resolve } from 'path'
 import wabt from 'wabt'
 
@@ -39,38 +37,55 @@ export async function wasmOfSource(source: string, options?: { checkHost?: boole
   return wasmOfWat(watOfSource(source, options))
 }
 
-// Builds one module given as source text with its tests and runs them, as
-// `encantis test` does. Returns the titles of the tests that ran and of those
-// that failed. Throws when the module does not load, check or validate.
-// `others` are files beside it, by name (`lib.ents`), that it can import.
-export async function runTestsOfSource(source: string, others: Record<string, string> = {}, options?: { checkHost?: boolean }): Promise<{ ran: string[]; failed: string[] }> {
-  const dir = await mkdtemp(join(tmpdir(), 'encantis-tests-'))
-  try {
-    const path = join(dir, 'module.ents')
-    await writeFile(path, source)
-    for (const [name, text] of Object.entries(others)) await writeFile(join(dir, name), text)
-    const load = await loadModule(path, { includeTests: true })
-    if (load.errors.length > 0) throw new Error(`Load errors:\n${load.errors.map(e => e.message).join('\n')}`)
-    const check = typecheckProgram(load.modules, path, { includeTests: true })
-    if (check.errors.length > 0) throw new Error(`Type errors:\n${check.errors.map(e => e.message).join('\n')}`)
-    const { wat, testExports, testTitles } = programToWatWithTests(load.modules, check.results, path, undefined, options)
-    const bytes = await wasmOfWat(wat)
-    const module = await WebAssembly.compile(bytes)
-    const host = createTestHost(module, () => {}, undefined, bytes)
-    const instance = await WebAssembly.instantiate(module, host.imports)
-    host.attach(instance)
-    const failed: string[] = []
-    for (const [i, name] of testExports.entries()) {
-      try {
-        ;(instance.exports[name] as () => void)()
-      } catch {
-        failed.push(testTitles[i])
-      }
+// Where the files that a test gives as text are, though none is written
+const FILES = resolve('/encantis-test')
+
+// Loads the program of `entry` among files given as text, by name
+// (`lib.ents`, `x/lib.ents`), as `encantis` loads one from the disk. Nothing
+// is written or read there, so a test has no file operation to wait for: one
+// waited past its time limit with nothing running (#674).
+export async function loadFiles(files: Record<string, string>, options: { includeTests: boolean }, entry = 'main.ents'): Promise<{ load: LoadResult; path: string }> {
+  const texts = new Map(Object.entries(files).map(([name, text]) => [join(FILES, name), text]))
+  const path = join(FILES, entry)
+  const load = await loadModule(path, {
+    ...options,
+    readFile: async (file) => texts.get(file) ?? null,
+    realPath: (file) => (texts.has(file) ? file : null),
+  })
+  if (load.errors.length > 0) throw new Error(`Load errors:\n${load.errors.map((e) => e.message).join('\n')}`)
+  return { load, path }
+}
+
+// Builds the program of `entry` among files given as text, with its tests,
+// and runs them, as `encantis test` does. Returns the titles of the tests that
+// ran and of those that failed, and the WAT. Throws when a module does not
+// load, check or validate.
+export async function runTestsOfFiles(files: Record<string, string>, options?: { checkHost?: boolean }, entry?: string): Promise<{ ran: string[]; failed: string[]; wat: string }> {
+  const { load, path } = await loadFiles(files, { includeTests: true }, entry)
+  const check = typecheckProgram(load.modules, path, { includeTests: true })
+  if (check.errors.length > 0) throw new Error(`Type errors:\n${check.errors.map((e) => e.message).join('\n')}`)
+  const { wat, testExports, testTitles } = programToWatWithTests(load.modules, check.results, path, undefined, options)
+  const bytes = await wasmOfWat(wat)
+  const module = new WebAssembly.Module(bytes)
+  const host = createTestHost(module, () => {}, undefined, bytes)
+  const instance = new WebAssembly.Instance(module, host.imports as Bun.WebAssembly.Imports)
+  host.attach(instance)
+  const failed: string[] = []
+  for (const [i, name] of testExports.entries()) {
+    try {
+      ;(instance.exports[name] as () => void)()
+    } catch {
+      failed.push(testTitles[i])
     }
-    return { ran: testTitles, failed }
-  } finally {
-    await rm(dir, { recursive: true })
   }
+  return { ran: testTitles, failed, wat }
+}
+
+// The same for one module given as source text. `others` are files beside it,
+// by name, that it can import.
+export async function runTestsOfSource(source: string, others: Record<string, string> = {}, options?: { checkHost?: boolean }): Promise<{ ran: string[]; failed: string[] }> {
+  const { ran, failed } = await runTestsOfFiles({ ...others, 'module.ents': source }, options, 'module.ents')
+  return { ran, failed }
 }
 
 export async function compileToWasm(entryPath: string): Promise<Uint8Array> {

@@ -2,17 +2,12 @@
 // Nested functions (reference 3.4, Nested Functions): what the checker says
 // of them, what they capture and write, and how they compile.
 import { describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
 import { typecheck, typecheckProgram, type TypeCheckResult } from './checker'
-import { programToWat, programToWatWithTests } from './codegen'
-import { loadModule } from './loader'
-import { createTestHost } from './test-host'
+import { programToWat } from './codegen'
 import { buildMeta } from './meta'
 import { documentSymbols, findReferences, gotoDefinition, hover, hoverText, rename } from './queries'
 import { parse } from './parser'
-import { runTestsOfSource, wasmOfWat, watOfSource } from './test-utils'
+import { loadFiles, runTestsOfFiles, runTestsOfSource, wasmOfWat, watOfSource } from './test-utils'
 
 function check(source: string): TypeCheckResult {
   const parsed = parse(source, { filePath: 'test.ents' })
@@ -1618,40 +1613,6 @@ test "left to right" {
   expect(failed).toEqual([])
 })
 
-// Builds the program of `main.ents` among `files`, with its tests, and runs
-// them, as `encantis test` does
-async function runProgram(files: Record<string, string>): Promise<{ ran: string[]; failed: string[]; wat: string }> {
-  const dir = await mkdtemp(join(tmpdir(), 'encantis-nested-'))
-  try {
-    for (const [name, source] of Object.entries(files)) {
-      await mkdir(dirname(join(dir, name)), { recursive: true })
-      await writeFile(join(dir, name), source)
-    }
-    const path = join(dir, 'main.ents')
-    const load = await loadModule(path, { includeTests: true })
-    if (load.errors.length > 0) throw new Error(load.errors.map((e) => e.message).join('\n'))
-    const check = typecheckProgram(load.modules, path, { includeTests: true })
-    if (check.errors.length > 0) throw new Error(check.errors.map((e) => e.message).join('\n'))
-    const { wat, testExports, testTitles } = programToWatWithTests(load.modules, check.results, path)
-    const bytes = await wasmOfWat(wat)
-    const module = await WebAssembly.compile(bytes)
-    const host = createTestHost(module, () => {}, undefined, bytes)
-    const instance = await WebAssembly.instantiate(module, host.imports)
-    host.attach(instance)
-    const failed: string[] = []
-    for (const [i, name] of testExports.entries()) {
-      try {
-        ;(instance.exports[name] as () => void)()
-      } catch {
-        failed.push(testTitles[i])
-      }
-    }
-    return { ran: testTitles, failed, wat }
-  } finally {
-    await rm(dir, { recursive: true })
-  }
-}
-
 const SORT = `func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
   let p = xs.ptr
   for i in xs.len {
@@ -1745,7 +1706,7 @@ test "gives a source import" {
   import "./slib.ents" ("g" func tri(x: u32) -> u32)
   assert apply(tri, 2) == 6
 }`
-    const { ran, failed, wat } = await runProgram({ 'main.ents': source, 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })
+    const { ran, failed, wat } = await runTestsOfFiles({ 'main.ents': source, 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })
     expect(wat).toContain('(call $__test1.f (local.get $x))')
     expect(wat).toContain('(call $slib$g (local.get $x))')
     expect(ran).toEqual(['gives a host import', 'gives a source import'])
@@ -1776,7 +1737,7 @@ test "after them" {
   assert wrap(2:u32) == 3
   assert apply(helper, 2) == 3
 }`
-    const { ran, failed, wat } = await runProgram({ 'main.ents': source, 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })
+    const { ran, failed, wat } = await runTestsOfFiles({ 'main.ents': source, 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })
     expect(failed).toEqual([])
     expect(ran.length).toBe(4)
     expect(wat.match(/\(func \$apply<[^ ]*/g)).toEqual(['(func $apply<__test3.ask>', '(func $apply<g@slib>', '(func $apply<helper>'])
@@ -1797,7 +1758,7 @@ test "b" {
   assert apply(tri, 3) == 9
 }
 export func later(x: u32) -> u32 => apply(g, x) + 1`
-    const { failed, wat } = await runProgram({ 'main.ents': source, 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })
+    const { failed, wat } = await runTestsOfFiles({ 'main.ents': source, 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })
     expect(failed).toEqual([])
     expect(wat.match(/\(func \$apply<[^ ]*/g)).toEqual(['(func $apply<g@slib>'])
   })
@@ -1813,7 +1774,7 @@ export func later(x: u32) -> u32 => apply(helper, x)
 test "after them" { assert later(2) == 3 }`
     const main = `import "./lib.ents" ("later" func later(x: u32) -> u32)
 test "main" { assert later(2) == 3 }`
-    const { ran, failed } = await runProgram({ 'main.ents': main, 'lib.ents': lib, 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })
+    const { ran, failed } = await runTestsOfFiles({ 'main.ents': main, 'lib.ents': lib, 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })
     expect(ran).toEqual(['main'])
     expect(failed).toEqual([])
     expect(await runTestsOfSource(lib, { 'slib.ents': 'export func g(x: u32) -> u32 => x * 3' })).toEqual({ ran: ['imports', 'after them'], failed: [] })
@@ -1838,7 +1799,7 @@ func inc(x: u32) -> u32 => x + 1
 test "main's" {
   assert apply(inc, 1) == 4 && twice(3) == 12
 }`
-    const { ran, failed, wat } = await runProgram({ 'main.ents': main, 'lib.ents': lib, 'other.ents': other })
+    const { ran, failed, wat } = await runTestsOfFiles({ 'main.ents': main, 'lib.ents': lib, 'other.ents': other })
     expect(ran).toEqual(["main's"])
     expect(failed).toEqual([])
     expect(wat).not.toContain('tri')
@@ -2077,22 +2038,15 @@ test "later" {
   })
 
   test('a source function only a test imports is not given in module code', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'encantis-nested-'))
-    try {
-      await writeFile(join(dir, 'slib.ents'), 'export func g() -> u32 => 3')
-      await writeFile(join(dir, 'main.ents'), `func apply(comptime k: () -> u32) -> u32 => k()
+    const main = `func apply(comptime k: () -> u32) -> u32 => k()
 test "imports" {
   import "./slib.ents" ("g" func tri() -> u32)
   assert apply(tri) == 3
 }
-export func later() -> u32 => apply(tri)`)
-      const path = join(dir, 'main.ents')
-      const load = await loadModule(path, { includeTests: true })
-      const checked = typecheckProgram(load.modules, path, { includeTests: true })
-      expect(checked.errors.map((e) => e.message)).toEqual(["argument 1 of 'apply' must be the name of a function: k is a comptime function parameter"])
-    } finally {
-      await rm(dir, { recursive: true })
-    }
+export func later() -> u32 => apply(tri)`
+    const { load, path } = await loadFiles({ 'main.ents': main, 'slib.ents': 'export func g() -> u32 => 3' }, { includeTests: true })
+    const checked = typecheckProgram(load.modules, path, { includeTests: true })
+    expect(checked.errors.map((e) => e.message)).toEqual(["argument 1 of 'apply' must be the name of a function: k is a comptime function parameter"])
   })
 
   // lib's own test imports ./s and gives its function to lib's generic: the
@@ -2109,11 +2063,11 @@ test "lib test imports s.x" {
     const main = `import "./lib.ents" ("apply" func apply(comptime k: () -> u32) -> u32 "one" func one() -> u32)
 export func m() -> u32 => apply(one)
 test "main" { assert m() == 1 }`
-    const { ran, failed, wat } = await runProgram({ 'main.ents': main, 'lib.ents': lib, 's.ents': s })
+    const { ran, failed, wat } = await runTestsOfFiles({ 'main.ents': main, 'lib.ents': lib, 's.ents': s })
     expect({ ran, failed }).toEqual({ ran: ['main'], failed: [] })
     expect(wat.match(/\(func \$lib\$apply<[^ ]*/g)).toEqual(['(func $lib$apply<one>'])
     // lib's own test build has it
-    const own = await runProgram({ 'main.ents': lib, 's.ents': s })
+    const own = await runTestsOfFiles({ 'main.ents': lib, 's.ents': s })
     expect(own).toMatchObject({ ran: ['lib test imports s.x'], failed: [] })
     expect(own.wat).toContain('(func $apply<x@s>')
   })
@@ -2149,12 +2103,12 @@ test "lib's tests lay out nothing here" {
 test "an instance only this test asks for comes after" {
   assert tag(dbl).len == 40 && where_mine() == 8
 }`
-    const { ran, failed, wat } = await runProgram({ 'main.ents': main, 'lib.ents': lib, 'gen.ents': gen })
+    const { ran, failed, wat } = await runTestsOfFiles({ 'main.ents': main, 'lib.ents': lib, 'gen.ents': gen })
     expect({ ran, failed }).toEqual({ ran: ["above the program's data", "lib's tests lay out nothing here", 'an instance only this test asks for comes after'], failed: [] })
     expect(wat).not.toContain('lib test data')
     expect(wat.match(/a literal of the instance/g)).toHaveLength(1)
     // Without that test the build lays out the program's data alone
-    const plain = await runProgram({ 'main.ents': main.slice(0, main.indexOf('test "an instance')), 'lib.ents': lib, 'gen.ents': gen })
+    const plain = await runTestsOfFiles({ 'main.ents': main.slice(0, main.indexOf('test "an instance')), 'lib.ents': lib, 'gen.ents': gen })
     expect(plain.wat).not.toContain('a literal of the instance')
   })
 
@@ -2450,7 +2404,7 @@ test "another" {
   // A function of another source module imported again under its name is
   // that one again (3.4), in a test too
   test('a test imports the module\'s function of another source module again', async () => {
-    const { ran, failed } = await runProgram({
+    const { ran, failed } = await runTestsOfFiles({
       'slib.ents': 'export func g() -> u32 => 3\nexport global gl: u32 = 7',
       'main.ents': `import "./slib.ents" ("g" func g() -> u32 "gl" global sg: u32)
 export func m() -> u32 => g()
@@ -2479,25 +2433,14 @@ test "with a statement" {
 // the host, the exports of an instance of it
 // (`env`: the host's functions, where it imports some)
 async function buildPlain(files: Record<string, string>, env?: Record<string, unknown>): Promise<{ wat: string; exports?: Record<string, () => number> }> {
-  const dir = await mkdtemp(join(tmpdir(), 'encantis-nested-'))
-  try {
-    for (const [name, source] of Object.entries(files)) {
-      await mkdir(dirname(join(dir, name)), { recursive: true })
-      await writeFile(join(dir, name), source)
-    }
-    const path = join(dir, 'main.ents')
-    const load = await loadModule(path, { includeTests: false })
-    if (load.errors.length > 0) throw new Error(load.errors.map((e) => e.message).join('\n'))
-    const checked = typecheckProgram(load.modules, path, { includeTests: false })
-    if (checked.errors.length > 0) throw new Error(checked.errors.map((e) => e.message).join('\n'))
-    const wat = programToWat(load.modules, checked.results, path)
-    const bytes = await wasmOfWat(wat)
-    if (wat.includes('(import "env"') && !env) return { wat }
-    const instance = await WebAssembly.instantiate(await WebAssembly.compile(bytes), env ? { env } : {})
-    return { wat, exports: instance.exports as Record<string, () => number> }
-  } finally {
-    await rm(dir, { recursive: true })
-  }
+  const { load, path } = await loadFiles(files, { includeTests: false })
+  const checked = typecheckProgram(load.modules, path, { includeTests: false })
+  if (checked.errors.length > 0) throw new Error(checked.errors.map((e) => e.message).join('\n'))
+  const wat = programToWat(load.modules, checked.results, path)
+  const bytes = await wasmOfWat(wat)
+  if (wat.includes('(import "env"') && !env) return { wat }
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), (env ? { env } : {}) as Bun.WebAssembly.Imports)
+  return { wat, exports: instance.exports as Record<string, () => number> }
 }
 
 describe('nested functions: test builds, names and the editor (fifth review)', () => {
@@ -2522,7 +2465,7 @@ test "a test that imports a module of its own" {
 }`,
     }
     expect((await buildPlain(onlyTests)).exports?.where_mine()).toBe(11)
-    expect(await runProgram(onlyTests)).toMatchObject({ failed: [] })
+    expect(await runTestsOfFiles(onlyTests)).toMatchObject({ failed: [] })
     // A test above the module's imports, which imports one of them
     const both = {
       'a.ents': a,
@@ -2538,7 +2481,7 @@ export func where_b() -> u32 => addr_b()`,
     }
     const plain = (await buildPlain(both)).exports
     expect([plain?.where_a(), plain?.where_b()]).toEqual([8, 16])
-    expect(await runProgram(both)).toMatchObject({ failed: [] })
+    expect(await runTestsOfFiles(both)).toMatchObject({ failed: [] })
     // An imported module's test, checked and not built, imports a module the
     // program imports
     const imported = {
@@ -2558,7 +2501,7 @@ test "the program's data keeps its addresses" {
 }`,
     }
     expect((await buildPlain(imported)).exports?.where()).toBe(81119)
-    expect(await runProgram(imported)).toMatchObject({ failed: [] })
+    expect(await runTestsOfFiles(imported)).toMatchObject({ failed: [] })
   })
 
   // A host import without a local name that is an identifier cannot be
@@ -2578,7 +2521,7 @@ export func console(msg: []u8) -> u32 {
     expect(entry.wat).toContain('(func $%console.log ')
     // A space, and the names of a test's functions
     expect((await buildPlain({ 'main.ents': 'import "env" "two words" func(x: u32)\nexport func m() -> u32 => 1' })).wat).toContain('$%two%20words')
-    expect(await runProgram({
+    expect(await runTestsOfFiles({
       'main.ents': `import "env" "__test1" func()
 import "env" "__test2.helper" func()
 export func m() -> u32 => 1
@@ -2597,7 +2540,7 @@ test "two" {
   // that of the last one of its name (12.4: another test can declare its own
   // of the name)
   test('two tests each declare a function of one name, with other parameters', async () => {
-    expect(await runProgram({
+    expect(await runTestsOfFiles({
       'main.ents': `type P = (x: u32, y: u32)
 export func size(s: []u8) -> u32 => s.len
 export func m() -> u32 => size("abc")
@@ -2681,10 +2624,7 @@ export func k(x: u32) -> u32 {
   // A test's import from another module is an import, and a group's function
   // refused the name of its import leaves the name with the import
   test('a capturing function named like its group\'s import is told the import', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'encantis-nested-'))
-    try {
-      await writeFile(join(dir, 'lib.ents'), 'export func dbl(x: u32) -> u32 => x * 2')
-      const source = `test "grp" {
+    const source = `test "grp" {
   import "./lib.ents" "dbl" func dbl(x: u32) -> u32
   func dbl(x: u32) -> u32 => x
   test "inner" {
@@ -2701,17 +2641,12 @@ test "grp2" {
     assert v == 1
   }
 }`
-      const path = join(dir, 'main.ents')
-      await writeFile(path, source)
-      const load = await loadModule(path, { includeTests: true })
-      expect(typecheckProgram(load.modules, path, { includeTests: true }).errors.map((e) => e.message)).toEqual([
-        "'dbl' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 2:34)",
-        "'dbl' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 2:34)",
-        "'dbl' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 11:34)",
-      ])
-    } finally {
-      await rm(dir, { recursive: true })
-    }
+    const { load, path } = await loadFiles({ 'main.ents': source, 'lib.ents': 'export func dbl(x: u32) -> u32 => x * 2' }, { includeTests: true })
+    expect(typecheckProgram(load.modules, path, { includeTests: true }).errors.map((e) => e.message)).toEqual([
+      "'dbl' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 2:34)",
+      "'dbl' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 2:34)",
+      "'dbl' is already declared: a function declared in a test cannot reuse the name of an import (first declared at 11:34)",
+    ])
   })
 
   // The editor at a name that is none where it is used, a function only a
@@ -2828,22 +2763,14 @@ export func usemod(n: u32) -> u32 {
   // A function of another module given for a comptime parameter is named by
   // its name there and its file, as the instance's label names it
   test('hover names a function of another module given to a generic by its name and file', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'encantis-nested-'))
-    try {
-      await writeFile(join(dir, 'lib.ents'), 'export func g(x: u32) -> u32 => x + 1')
-      const source = `import "./lib.ents" ("g" func mg(x: u32) -> u32)
+    const source = `import "./lib.ents" ("g" func mg(x: u32) -> u32)
 func gapply(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
 export func m() -> u32 => gapply(mg, 1)
 `
-      const path = join(dir, 'main.ents')
-      await writeFile(path, source)
-      const load = await loadModule(path, { includeTests: true })
-      const result = typecheckProgram(load.modules, path, { includeTests: true }).results.get(path)!
-      const module = load.modules.get(path)!.module
-      expect(hover(source, module, result, source.indexOf('f(x)'))?.instances).toEqual([{ in: ['gapply(f = g (lib.ents))'], type: 'g (lib.ents)(x: u32) -> u32' }])
-    } finally {
-      await rm(dir, { recursive: true })
-    }
+    const { load, path } = await loadFiles({ 'main.ents': source, 'lib.ents': 'export func g(x: u32) -> u32 => x + 1' }, { includeTests: true })
+    const result = typecheckProgram(load.modules, path, { includeTests: true }).results.get(path)!
+    const module = load.modules.get(path)!.module
+    expect(hover(source, module, result, source.indexOf('f(x)'))?.instances).toEqual([{ in: ['gapply(f = g (lib.ents))'], type: 'g (lib.ents)(x: u32) -> u32' }])
   })
 })
 
@@ -2868,7 +2795,7 @@ test "the program's data keeps its addresses" {
     }
     const plain = (await buildPlain(files)).exports
     expect([plain?.addr_cell(), plain?.addr_mine()]).toEqual([8, 12])
-    expect(await runProgram(files)).toMatchObject({ failed: [] })
+    expect(await runTestsOfFiles(files)).toMatchObject({ failed: [] })
   })
 
   // Files of one name are numbered in the order the program has them, a
@@ -2896,7 +2823,7 @@ test "the program's cells keep their addresses" {
     expect([built.exports?.addr_x(), built.exports?.addr_y()]).toEqual([8, 12])
     expect(built.wat).toContain('$gen$apply<inc@s>')
     expect(built.wat).toContain('$gen$apply<inc@s~2>')
-    expect(await runProgram(files)).toMatchObject({ failed: [] })
+    expect(await runTestsOfFiles(files)).toMatchObject({ failed: [] })
   })
 
   // An import that cannot be called (7.1) is no name a call or an instance
@@ -2927,14 +2854,14 @@ test "t" {
 }`,
     }
     expect((await buildPlain(files)).exports?.console(5)).toBe(6)
-    expect(await runProgram(files)).toMatchObject({ ran: ['t'], failed: [] })
+    expect(await runTestsOfFiles(files)).toMatchObject({ ran: ['t'], failed: [] })
   })
 
   // A function a test imports keeps its own signature, and a call is
   // checked as the function it calls gives back: neither is the last of its
   // name (12.4)
   test('a test\'s import keeps its own signature, and module code\'s call its own function', async () => {
-    expect(await runProgram({
+    expect(await runTestsOfFiles({
       'main.ents': `global no: bool = false
 test "t1 imports f" {
   import "env" "f" func f(x: u64) -> u64
@@ -2945,7 +2872,7 @@ test "t2 declares f" {
   assert f(5:i32) == 4:i32
 }`,
     })).toMatchObject({ ran: ['t1 imports f', 't2 declares f'], failed: [] })
-    expect(await runProgram({
+    expect(await runTestsOfFiles({
       'main.ents': `export func f() -> u32 => 1
 export func callf() -> u32 => f()
 test "t" {
@@ -3095,29 +3022,19 @@ test "t" {
   // Two functions of one name from two files of one name, given to a
   // generic, are told apart by the files' paths (8.4)
   test('functions of two files of one name are named by the files\' paths', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'encantis-nested-'))
-    try {
-      await mkdir(join(dir, 'a'))
-      await mkdir(join(dir, 'b'))
-      await writeFile(join(dir, 'a/lib.ents'), 'export func g(x: u32) -> u32 => x + 1')
-      await writeFile(join(dir, 'b/lib.ents'), 'export func g(x: u32) -> u32 => x + 2')
-      const source = `import "./a/lib" "g" func g(x: u32) -> u32
+    const lib = (n: number) => `export func g(x: u32) -> u32 => x + ${n}`
+    const source = `import "./a/lib" "g" func g(x: u32) -> u32
 import "./b/lib" "g" func h(x: u32) -> u32
 func local(comptime f: (u32) -> u32, x: u32) -> u32 => f(x)
 export func m() -> u32 => local(g, 1) + local(h, 2)
 `
-      const path = join(dir, 'main.ents')
-      await writeFile(path, source)
-      const load = await loadModule(path, { includeTests: true })
-      const result = typecheckProgram(load.modules, path, { includeTests: true }).results.get(path)!
-      const module = load.modules.get(path)!.module
-      expect(hover(source, module, result, source.indexOf('f(x)'))?.instances).toEqual([
-        { in: ['local(f = g (a/lib.ents))'], type: 'g (a/lib.ents)(x: u32) -> u32' },
-        { in: ['local(f = g (b/lib.ents))'], type: 'g (b/lib.ents)(x: u32) -> u32' },
-      ])
-    } finally {
-      await rm(dir, { recursive: true })
-    }
+    const { load, path } = await loadFiles({ 'main.ents': source, 'a/lib.ents': lib(1), 'b/lib.ents': lib(2) }, { includeTests: true })
+    const result = typecheckProgram(load.modules, path, { includeTests: true }).results.get(path)!
+    const module = load.modules.get(path)!.module
+    expect(hover(source, module, result, source.indexOf('f(x)'))?.instances).toEqual([
+      { in: ['local(f = g (a/lib.ents))'], type: 'g (a/lib.ents)(x: u32) -> u32' },
+      { in: ['local(f = g (b/lib.ents))'], type: 'g (b/lib.ents)(x: u32) -> u32' },
+    ])
   })
 
   // An import's and an export's names are any text: written as WAT strings,
