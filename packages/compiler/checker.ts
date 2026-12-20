@@ -15952,7 +15952,7 @@ class CheckContext {
     // checked yet, and could leave by an unreachable or by an if with no
     // else that takes every variant, is asked again once a use is past it.
     const info: FlowInfo = this
-    const may: FlowInfo = { ...info, exhaustive: { has: () => true }, traps: { has: (node) => this.traps.has(node) || (node.kind === 'ExpressionStmt' && node.expr.kind === 'IdentExpr' && node.expr.name === 'unreachable') } }
+    const may: FlowInfo = { exprTypes: this.exprTypes, constants: this.constants, exitingCondition: this.exitingCondition, exhaustive: { has: () => true }, traps: { has: (node) => this.traps.has(node) || (node.kind === 'ExpressionStmt' && node.expr.kind === 'IdentExpr' && node.expr.name === 'unreachable') } }
     const open: AST.Block[] = []
     const branch = (block: AST.Block, write: Write): void => {
       if (!leaving || !blockTerminates(block.stmts, info)) {
