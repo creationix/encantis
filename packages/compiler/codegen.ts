@@ -1811,7 +1811,8 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
       return effects ? `${effects}\n${answer}` : answer
     }
     const range = testedRange(value, ctx)
-    const present = range ? [...range.setup, range.fits].join('\n') : presentToWat(type, exprToWat(value, ctx))
+    const element = range ? null : testedAddress(value, ctx)
+    const present = range ? [...range.setup, range.fits].join('\n') : element ? `${element.setup}${element.fits}` : presentToWat(type, exprToWat(value, ctx))
     return op === '!=' ? present : `(i32.eqz ${present})`
   }
   const left = exprToWat(expr.left, ctx)
@@ -3554,6 +3555,22 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
 // &items[i]: the element's address. For an optional result (?*T, when the
 // index isn't known to be in range) it's none when i is out of range.
 function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: CodegenContext): string | null {
+  const place = addressOfIndex(expr, target, ctx)
+  if (!place) return null
+  const { setup, fits, address } = place
+  const wat = fits ? `(if (result i32) ${fits} (then ${address}) (else (i32.const 0)))` : address
+  return setup ? `(block (result i32) ${setup}${wat})` : wat
+}
+
+// The same by its parts: what runs first, whether the index is in range (null
+// where that is known), and the address, read after the test.
+interface ElementAddress {
+  setup: string
+  fits: string | null
+  address: string
+}
+
+function addressOfIndex(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: CodegenContext): ElementAddress | null {
   const resultType = lookupExprType(expr, ctx)
   const objType = lookupExprType(target.object, ctx)
   if (resultType?.kind !== 'pointer' || !objType) return null
@@ -3578,34 +3595,30 @@ function addressOfIndexToWat(expr: AST.UnaryExpr, target: AST.IndexExpr, ctx: Co
     len = `(i32.const ${(unwrap(u.pointee) as RT.ArrayRT).sizes?.[0]})`
   } else if (u.kind === 'pointer' && unwrap(u.pointee).kind === 'array' && (unwrap(u.pointee) as RT.ArrayRT).sizes === null) {
     // A many-pointer's element: its address, unchecked.
-    return indexedAddress(target.object, base, exprToWat(target.index, ctx), ctx)
+    return { setup: '', fits: null, address: indexedAddress(target.object, base, exprToWat(target.index, ctx), ctx) }
   } else {
     return null
   }
-  const first = (wat: string) => (computed ? `(block (result i32) ${computed}${wat})` : wat)
   if (!resultType.optional) {
     // The length isn't used, but still runs if it could trap or has effects.
     if (u.kind === 'slice' && !isDroppable(len)) base = `(block (result i32) ${base} ${len} (drop))`
-    return first(indexedAddress(target.object, base, exprToWat(target.index, ctx), ctx))
+    return { setup: computed, fits: null, address: indexedAddress(target.object, base, exprToWat(target.index, ctx), ctx) }
   }
   const uid = scratchId(expr.span.start)
   const idx = `$__addr_idx_${uid}`
   // The object, then the index (N16), where the two orders can differ
   const indexWat = exprToWat(target.index, ctx)
   const obj = u.kind === 'slice' ? `${base} ${len}` : base
-  let setup = ''
+  let setup = computed
   if (!commutes(obj, indexWat) && !commutes(indexWat, obj)) {
-    setup = `(local.set $__addr_ptr_${uid} ${base}) `
+    setup += `(local.set $__addr_ptr_${uid} ${base}) `
     base = `(local.get $__addr_ptr_${uid})`
     if (u.kind === 'slice') {
       setup += `(local.set $__addr_len_${uid} ${len}) `
       len = `(local.get $__addr_len_${uid})`
     }
   }
-  const offset = indexedAddress(target.object, base, `(local.get ${idx})`, ctx)
-  const check = `(if (result i32) (i32.lt_u (local.tee ${idx} ${indexWat}) ${len}) (then ${offset}) (else (i32.const 0)))`
-  const whole = setup ? `(block (result i32) ${setup}${check})` : check
-  return computed ? `(block (result i32) ${computed}${whole})` : whole
+  return { setup, fits: `(i32.lt_u (local.tee ${idx} ${indexWat}) ${len})`, address: indexedAddress(target.object, base, `(local.get ${idx})`, ctx) }
 }
 
 // How an element of a terminated *[!]T is read to see whether it is its
@@ -3681,6 +3694,18 @@ function testedRange(expr: AST.Expr, ctx: CodegenContext): (RangeParts & { fits:
   if (range.kind !== 'SliceExpr' || type?.kind !== 'slice' || !type.optional) return null
   const parts = rangeParts(range, ctx)
   return parts.fits === null ? null : { ...parts, fits: parts.fits }
+}
+
+// An element's address that is none where its index is out of range, read and
+// tested in one place too: no element is at address 0, so whether the index is
+// in range is whether the address is there.
+function testedAddress(expr: AST.Expr, ctx: CodegenContext): { setup: string; fits: string; address: string } | null {
+  const e = ungroup(expr)
+  if (e.kind !== 'UnaryExpr' || e.op !== '&' || e.operand.kind !== 'IndexExpr') return null
+  const type = lookupExprType(e, ctx)
+  if (!type || !RT.isOptional(type)) return null
+  const place = addressOfIndex(e, e.operand, ctx)
+  return place?.fits ? { ...place, fits: place.fits } : null
 }
 
 // A slice of which only the elements and their number are read, as a loop
@@ -3833,6 +3858,9 @@ function coalesceToWat(expr: AST.CoalesceExpr, ctx: CodegenContext): string {
   if (parts) {
     return [...parts.setup, `(if ${resultStr} ${parts.fits} (then ${parts.present} ${parts.count}) (else ${fallbackVal}))`].join('\n')
   }
+
+  const element = testedAddress(expr.expr, ctx)
+  if (element) return `${element.setup}(if ${resultStr} ${element.fits} (then ${element.address}) (else ${fallbackVal}))`
 
   // An optional: its value held, then tested (presentToWat)
   const uid = scratchId(expr.span.start)
@@ -4036,6 +4064,9 @@ function ifLetArm(arm: AST.IfExpr | AST.ElifBranch, ctx: CodegenContext, hasResu
       : loadFromMemory(elemType, offset, ctx)
     return { setup: parts.join('\n'), test: boundsCheck, body: `${makeBind(loadVal)}\n${thenBody}` }
   }
+
+  const element = testedAddress(arm.condition, ctx)
+  if (element) return { setup: element.setup, test: element.fits, body: `${makeBind(element.address)}\n${thenBody}` }
 
   // An optional: its value held, then tested (presentToWat)
   const uid = scratchId(arm.span.start)

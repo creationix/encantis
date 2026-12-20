@@ -4515,6 +4515,46 @@ describe('set takes the types of the variables it sets', () => {
   })
 })
 
+describe('an address of an element that is tested where it is read (#706)', () => {
+  const body = (wat: string) => wat.replace(/\s+/g, ' ')
+
+  test('if let, ?? and a comparison with none test the index alone', () => {
+    const at = '(i32.lt_u (local.tee $__addr_idx_'
+    for (const [source, test] of [
+      ['func f(xs: []mut u32, n: u32) { if let p = &xs[n] { p.* = 1 } }', `(if ${at}`],
+      ['func f(xs: []mut u32, n: u32) { if let _ = &xs[n] { xs.ptr[0] = 1 } }', `(if ${at}`],
+      ['func f(xs: []u32, n: u32, d: *u32) -> *u32 => (&xs[n]) ?? d', `(if (result i32) ${at}`],
+      ['func f(xs: []u32, n: u32) -> bool => n > 3 && (&xs[n]) != none', `(then ${at}`],
+      ['func f(xs: []u32, n: u32) -> bool => (&xs[n]) == none', `(i32.eqz ${at}`],
+    ]) {
+      const wat = body(watOfSource(source))
+      expect(wat).toContain(test)
+      expect(wat.match(/i32\.(lt_u|ne)/g)).toEqual(['i32.lt_u'])
+    }
+    // One that is held is none in its register
+    expect(body(watOfSource('func f(xs: []u32, n: u32) -> ?*u32 => &xs[n]'))).toContain('(else (i32.const 0))')
+  })
+
+  test('what the slice and the index do runs once, in order', async () => {
+    expect(await runTestsOfSource(`
+      global calls: u32 = 0
+      func get(xs: []u32) -> []u32 { calls += 1\n return xs }
+      func at() -> u32 { calls *= 2\n return calls }
+      test "order" {
+        let one: *u32 = &9
+        let a = (&get(&[1, 2, 3])[at()]) ?? one
+        assert a.* == 3 && calls == 2
+        calls = 0
+        let b = (&get(&[1, 2])[at()]) ?? one
+        assert b.* == 9 && calls == 2
+        calls = 0
+        if let p = &get(&[5, 6, 7])[at()] { assert p.* == 7 } else { assert false }
+        assert (&get(&[5, 6, 7])[at()]) == none && calls == 6
+      }
+    `)).toEqual({ ran: ['order'], failed: [] })
+  })
+})
+
 describe('arguments by place and by name', () => {
   test('a constructor takes each named argument for its field, and the others by place', async () => {
     const x = await run(`
