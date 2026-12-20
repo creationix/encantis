@@ -9,7 +9,6 @@ import { typecheck, typecheckProgram } from './checker'
 import { programToWat } from './codegen'
 import { NAME, repositoryFunctions, rolls, SIZED, variant } from './generic-variants'
 import { parse } from './parser'
-import { granted } from './types'
 import { wasmOfWat } from './test-utils'
 
 type Checked = { errors: { path: string; offset: number; message: string }[]; wat: () => string }
@@ -164,13 +163,6 @@ describe('a generic given the parameters of a generic of another module', () => 
   for (const [name, lib, imports, callers, { lib: inLib = [], main: inMain = [] } = {}] of cases) {
     test(name, async () => {
       const says = () => [saidSplit(lib, `import "./lib" (\n${imports}\n)\n${callers}`), saidWhole(lib.replace(/^export /gm, ''), callers)]
-      // (and without the sample numbers, as generic-numbers.test.ts does)
-      granted.alone = true
-      try {
-        for (const said of says()) expect([said?.lib, said?.main]).toEqual([inLib, inMain])
-      } finally {
-        granted.alone = false
-      }
       const [two, one] = says()
       expect([two?.lib, two?.main]).toEqual([inLib, inMain])
       expect([one?.lib, one?.main]).toEqual([inLib, inMain])

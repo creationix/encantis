@@ -6,11 +6,10 @@
 
 import { describe, expect, test } from 'bun:test'
 import type * as AST from './ast'
-import { typecheck } from './checker'
+import { lookChecks, typecheck } from './checker'
 import { repositoryFunctions, rolls, variant } from './generic-variants'
 import { parse } from './parser'
 import { wasmOfSource } from './test-utils'
-import { granted } from './types'
 
 function errorsOf(source: string): string[] {
   const parsed = parse(source)
@@ -18,20 +17,12 @@ function errorsOf(source: string): string[] {
   return typecheck(parsed.module as AST.Module, { source }).errors.map((e) => e.message)
 }
 
-// Every case holds with the sample numbers and without: they are asked only to
-// hide an error a missing question would make (checkGenericBody), so without
-// them each question has to be there (types.ts, `granted.alone`).
-function withoutSamples<T>(check: () => T): T {
-  granted.alone = true
-  try {
-    return check()
-  } finally {
-    granted.alone = false
-  }
-}
+// An error is the declaration's with every number, so a look at it with another
+// one has the same (checker.ts, `lookChecks.ofOne`)
 function declared(source: string): string[] {
+  const before = lookChecks.ofOne
   const said = errorsOf(source)
-  expect(withoutSamples(() => errorsOf(source))).toEqual(said)
+  expect([source, lookChecks.ofOne]).toEqual([source, before])
   return said
 }
 
@@ -46,10 +37,10 @@ describe('what no number makes right is said at the declaration', () => {
       'cannot assign u32#n to T'],
     ['a runtime index that no length proves (#646)',
       'export func last(comptime n: u32, comptime T: type, p: *[n]T, len: u32) -> T { return p[len - 1] }',
-      "runtime index on *[n]T requires 'if let' or '??' (no optional type for T)"],
+      "runtime index on *[n]T requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"],
     ['an i32 index, which has no range',
       'func f(comptime n: u32, p: *[n]u8, i: i32) -> u8 => p[i]',
-      "runtime index on *[n]u8 requires 'if let' or '??' (no optional type for u8)"],
+      "runtime index on *[n]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"],
     ['a field of a struct with a length in it (#646)',
       `func FixedVec(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), buf: *mut [n]T)
        func pop(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T)) -> T { v.len = true\n return v.buf[0] }`,
@@ -74,7 +65,7 @@ describe('what no number makes right is said at the declaration', () => {
       'cannot write through const pointer — use *mut for mutable access'],
     ['an index of a slice, whose length no number is',
       'func f(comptime n: u32, s: []u32, i: u32#n) -> u32 => s[i]',
-      "runtime index on []u32 requires 'if let' or '??' (no optional type for u32)"],
+      "runtime index on []u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"],
     ['a constant index past a length the number is not in',
       'func f(comptime n: u32, p: *[1]u32) -> u32 => p[4]',
       'index 4 out of bounds for *[1]u32'],
@@ -633,8 +624,7 @@ func both(comptime I: int, x: I, y: I) -> I => x + y
     let [refused, held] = [0, 0]
     for (let seed = first; seed < first + count; seed++) {
       const { generic, byHand, used } = program(seed)
-      // (with the samples it says no more than without them)
-      const said = withoutSamples(() => errorsOf(generic))
+      const said = declared(generic)
       if (said.length === 0) continue
       expect(errorsOf(generic).filter((e) => !said.includes(e))).toEqual([])
       refused++
@@ -683,7 +673,7 @@ describe('a function of the repository with a number for a constant', () => {
         misses++
         continue
       }
-      const said = withoutSamples(() => within(made.generic, made.start, made.end))
+      const said = within(made.generic, made.start, made.end)
       if (said === null) {
         misses++
         continue
