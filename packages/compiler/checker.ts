@@ -5727,7 +5727,7 @@ class CheckContext {
     const constant = this.evalComptimeExpr(stmt.value)
     // x on the right of x = x op v is read, with the range it has there
     const place = this.partOf(stmt.target as AST.Expr)
-    const read = unwrap((place && this.narrowedType(place.key, place.sym, stmt.target.span.start)) ?? target)
+    const read = unwrap(place ? this.partType(place, target, stmt.target.span.start) : target)
     const result = constant?.kind === 'int' ? this.operatorRange(op, read, stmt.value, true)
       : this.rangedOperands(op, read, this.exprTypes.get(stmt.value) ?? RECOVERY, target) ?? stripMax(target)
     if (typeAssignable(target, result)) return
@@ -9574,7 +9574,7 @@ class CheckContext {
     if (width === null || a.max === undefined || b.max === undefined) return null
     const most = this.rangeBound((op === '+' ? a.max - 1n + (b.max - 1n) : (a.max - 1n) * (b.max - 1n)) + 1n, width)
     return most <= width ? this.ofAmount(primitive(common.name, most), () => {
-      const [x, y] = [a, b].map((t) => (op === '+' ? boundAmount(t) : computedAmount('-', [boundAmount(t), fixedAmount(1n)])))
+      const [x, y] = [a, b].map((t) => (op === '+' ? boundAmount(t) : mostOf(t)))
       return computedAmount(op === '+' ? '-' : '+', [computedAmount(op, [x, y]), fixedAmount(1n)])
     }) : null
   }
@@ -9913,7 +9913,7 @@ class CheckContext {
     this.error(expr.span.start, message + this.rangeHint(expr, bound))
     const error = this.errors[before]
     const place = error && bound !== undefined ? this.partOf(expr) : null
-    const initial = place && this.initialRanges.get(place.sym)
+    const initial = place && !place.picked ? this.initialRanges.get(place.sym) : null
     const max = place && initial?.ranges.get(place.key)
     if (place && initial && max != null && max <= (bound as bigint)) {
       this.rangeHints.push({ error, initial, key: place.key, max, text: this.textOf(ungrouped(expr)) ?? place.key })
@@ -14437,14 +14437,22 @@ class CheckContext {
   // narrower range it has there. What is assigned is of its own type.
   private readPart(expr: AST.Expr, type: ResolvedType): ResolvedType {
     const part = this.partOf(expr)
-    return !part || this.assignedRoots.has(part.root) ? type : this.narrowedParts(type, part.key, part.sym, expr.span.start)
+    return !part || this.assignedRoots.has(part.root) ? type : this.partType(part, type, expr.span.start)
   }
+  private partType(part: Part, type: ResolvedType, at: number): ResolvedType {
+    const any = sampledLook && (this.partsPicked.has(part.sym) || (part.picked && this.partsNarrowed.has(part.sym)))
+    return any ? anyRanges(type) : this.narrowedParts(type, part.key, part.sym, at)
+  }
+  // The variables a comparison narrows a part of that a number picks
+  private readonly partsPicked = new WeakSet<Symbol>()
 
   // The part of a local variable held in registers that an expression names
   // (t, t.0, t.at.x, a[1], the len of a slice), with the key its narrowing
   // is kept by, the same however the part is written. Null for any other
   // expression, a place in memory or a part of a global among them.
-  private partOf(expr: AST.Expr): { sym: Symbol; root: AST.IdentExpr; key: string } | null {
+  // Where a number of a generic picks an element of it (`picked`), another
+  // number picks another, with a range of its own: its key says nothing.
+  private partOf(expr: AST.Expr): Part | null {
     const steps: (AST.MemberExpr | AST.IndexExpr)[] = []
     let e = ungrouped(expr)
     for (; e.kind === 'MemberExpr' || e.kind === 'IndexExpr'; e = ungrouped(e.object)) steps.push(e)
@@ -14453,17 +14461,20 @@ class CheckContext {
     if (!sym || (sym.kind !== 'local' && sym.kind !== 'param')) return null
     let key = e.name
     let type = sym.type
+    let picked = false
     for (const step of steps.reverse()) {
       const u = unwrap(type)
       if (u.kind !== 'tuple' && u.kind !== 'slice' && !(u.kind === 'array' && isValueArray(u))) return null
-      const index = step.kind === 'IndexExpr' ? this.evalComptimeExpr(step.index) : null
-      const name = step.kind === 'MemberExpr' ? stepName(step) : index?.kind === 'int' ? `[${index.value}]` : null
+      const any = step.kind === 'IndexExpr' && this.decided(step.index)
+      const index = step.kind === 'IndexExpr' && !any ? this.evalComptimeExpr(step.index) : null
+      const name = step.kind === 'MemberExpr' ? stepName(step) : any ? '[0]' : index?.kind === 'int' ? `[${index.value}]` : null
+      picked ||= any
       const part = name === null ? null : partNamed(type, name)
       if (!part) return null
       key += part.names[0]
       type = part.type
     }
-    return { sym, root: e, key }
+    return { sym, root: e, key, picked }
   }
 
   // Run check with the given bounds in effect, from the comparison at `at`
@@ -14530,6 +14541,8 @@ class CheckContext {
     }, (known) => this.holdsAt(known, at))
     for (const [key, bound] of bounds.below) {
       const [name, ...steps] = keySteps(key)
+      // (a hint is right where some number makes it so)
+      const told = sampledLook ? bounds.amounts.get(key)?.least() ?? bound : bound
       const sym = this.lookup(name)
       const part = sym && (sym.kind === 'local' || sym.kind === 'param') ? partAt(name, sym.type, steps) : null
       if (!sym || !part) {
@@ -14542,11 +14555,11 @@ class CheckContext {
         const global = sym?.kind === 'global' && partAt(name, sym.type, steps)
         const cuts = global ? [next([[this.variableNamed(name)], ...global.names.slice(1)], at, true)]
           : [next([[IN_MEMORY]], at), ...namesInText(key).map((n) => next([[this.variableNamed(n)]], at, true))]
-        compared.set(key, { sym, bound, cut: Math.min(...cuts), called: next([[CALLED]], at), ...inside })
+        compared.set(key, { sym, bound: told, cut: Math.min(...cuts), called: next([[CALLED]], at), ...inside })
         continue
       }
       const base = unwrap(this.narrowedType(key, sym, at) ?? part.type)
-      if (isSigned(base)) compared.set(key, { sym, bound, cut: next(part.names, at), called: Infinity, ...inside })
+      if (isSigned(base)) compared.set(key, { sym, bound: told, cut: next(part.names, at), called: Infinity, ...inside })
       if (base.kind !== 'primitive' || !isUnsignedName(base.name)) continue
       const current = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
       // Where a number decides either, the less of the two is another for
@@ -14598,6 +14611,8 @@ class CheckContext {
       const type = this.exprTypes.get(side)
       const limit = key === null ? null : this.limitOf(other, type)
       if (key === null || limit === null) return
+      const part = sampledLook && this.partOf(side)
+      if (part && part.picked) this.partsPicked.add(part.sym)
       if (this.frame) {
         this.frame.compared ??= new Map()
         this.frame.compared.set(key, (this.frame.compared.get(key) ?? new Set()).add(e))
@@ -15951,6 +15966,11 @@ const OWN_TYPED: ReadonlySet<string> = new Set(['CallExpr', 'BinaryExpr', 'Index
 // and a type parameter's size, and those it gives in another look, for what
 // differs in a message (checkGenericBody)
 const GRANTED = [8n, 3n]
+
+// The most a value of a range is, over every number. It has one value at
+// least, also where what its bound is computed from is 0 (x < n - n), so it
+// is never below 0.
+const mostOf = (t: PrimitiveRT): Amount => computedAmount('max', [computedAmount('-', [boundAmount(t), fixedAmount(1n)]), fixedAmount(0n)])
 
 // An amount as an error shows it, where it is short
 const amountText = (of: Amount | undefined): string | undefined => of?.shown?.replace(/^\((.*)\)$/, '$1')
@@ -18719,6 +18739,23 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
     type = part.type
   }
   return { type, names }
+}
+
+// A part of a local variable held in registers (CheckContext.partOf)
+interface Part { sym: Symbol; root: AST.IdentExpr; key: string; picked: boolean }
+
+// `type` with each number in it that has a range, or may have a narrower one,
+// of some range: which is another for another number (a look's only)
+function anyRanges(type: ResolvedType): ResolvedType {
+  const t = unwrap(type)
+  if (t.kind === 'primitive' && isUnsignedName(t.name)) {
+    const any = primitive(t.name, t.max)
+    any.max ??= unsignedLimit(t) ?? undefined
+    writtenAs.set(any, typeToString(type))
+    return setAmount(any, anyAmount)
+  }
+  if (t.kind === 'tuple') return tuple(t.fields.map((f) => ({ ...f, type: anyRanges(f.type) })), t.extern)
+  return t.kind === 'array' && isValueArray(t) ? { ...t, element: anyRanges(t.element) } : type
 }
 
 // What holds where some conditions do: the number each variable or part of

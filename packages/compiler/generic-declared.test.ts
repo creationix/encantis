@@ -324,6 +324,129 @@ describe('what is compared with a number is computed from it (#704)', () => {
   }
 })
 
+// An element in registers that a number picks has the range of one element, and
+// a bound of 0 is that of a range with one value
+describe('what another number picks, or makes nothing of, refuses no right one (#704)', () => {
+  const PARAMS = 'i: u32#2, j: u32#1, x: u32, y: u32, p: *[1]u8, s: []u8, t: (u32#2, u32#1), c: bool'
+  for (const body of [
+    'let a = [i, j]\nreturn p[a[n % 2]]',
+    'let a: [2]u32 = [i, j]\nreturn p[a[n % 2]]',
+    'let a: [2]u32 = [x, j]\nreturn p[a[n % 2]]',
+    'let a = [x, j]\nreturn p[a[n % 2]]',
+    'return p[[i, j][n % 2]]',
+    'let a = [i, j]\na[n % 2] = x\nreturn p[a[1]]',
+    'let a = [i, j]\na[n % 2 + 1 - 1] = 0\nreturn p[a[0]]',
+    'let a = [x, x]\nif a[n % 2] < 1 { return p[a[1]] }\nreturn 0',
+    'let a = [x, x]\nif a[1] < 1 { return p[a[n % 2]] }\nreturn 0',
+    'let a = [x, x]\nif a[n % 2] < 1 { return p[a[n % 2]] }\nreturn 0',
+    'let a = [x, x]\nif a[n % 2] <= 1 { return p[a[n % 2]] }\nreturn 0',
+    'let a = [(i, 1), (j, 2)]\nreturn p[a[n % 2].0]',
+    'let a = [[i, x], [x, j]]\nreturn p[a[n % 2][n % 2]]',
+    'let a = [i, j]\nlet b = a[n % 2]\nreturn p[b]',
+    'let a = [i, j]\nlet (b, d) = (a[n % 2], 1)\nreturn p[b]',
+    'let b = if c { i } else { j }\nreturn p[b]',
+    'let b = if n == 1 { j } else { i }\nreturn p[b]',
+    'if n == 1 { return p[j] }\nreturn 0',
+    'if n != 1 { return 0 }\nreturn p[i]',
+    'let a = [i, j]\nreturn p[a[n % 2] * 1]',
+    'let a = [i, j]\nreturn p[min(a[n % 2], 5)]',
+    'let a = [i, j]\na[n % 2] += 0\nreturn p[0]',
+    'let a = [i, j]\na[0] = x\nreturn p[a[n % 2]]',
+    'let a = (i, [j, i])\nreturn p[a.1[n % 2]]',
+    'let a: [2]u32 = [i, j]\na[n % 2] = 0\nif a[0] < 1 { return p[a[0]] }\nreturn 0',
+    'let a = [i, j]\nlet b: [2]u32#1 = [a[n % 2], 0]\nreturn 0',
+    'let a = [i, j]\nlet b: u32#1 = a[n % 2]\nreturn 0',
+    'let a = [x, j]\nlet b: u32#1 = a[n % 2]\nreturn 0',
+    'let a = [x, j]\nlet b: u8 = a[n % 2]\nreturn 0',
+    'let a = [x, j]\nfor q in a[n % 2] { return p[q + 1] }\nreturn 0',
+    'let a = [p[0..i], p[0..j]]\nreturn p[a[n % 2].len]',
+    'if x < n - n { return p[x * x] }\nreturn 0',
+    'if x < n * 0 { return p[x * x] }\nreturn 0',
+    'assert x < n - n\nreturn p[x * x]',
+    'if x >= n - n || x >= n { return 0 }\nreturn p[x * x]',
+    'if x < n - n && x < n { return p[x * x] }\nreturn 0',
+    'if x < n - n { return p[x + x] }\nreturn 0',
+    'if x < n - n { return p[x >> 1] }\nreturn 0',
+    'if x < n - n { return p[x * 3] }\nreturn 0',
+    'if x < n - n { return p[x * n] }\nreturn 0',
+    'if x < n - n { return p[x - x] }\nreturn 0',
+    'if x < n - n { return p[(n - n) - x] }\nreturn 0',
+    'if x < n - n { return p[1 - x] }\nreturn 0',
+    'for q in n - n { return p[q * q] }\nreturn 0',
+    'for q in n - n { return p[q + 1] }\nreturn 0',
+    'for q in n - n { return p[x] }\nreturn 0',
+    'return p[x % (n - n + 1)]',
+    'if x < n - n { let y = x * x\nreturn p[y * y] }\nreturn 0',
+    'if x <= n - n { return p[x * x] }\nreturn 0',
+    'if x == n - n { return p[x * x] }\nreturn 0',
+    'if x < n - n { return p[(x + 1) * (x + 1) - 1] }\nreturn 0',
+    'if x < n - n { let y: u32#1 = x * x }\nreturn 0',
+    'if x < i { return p[x * x] }\nreturn 0',
+    'if x < j { return p[x * x] }\nreturn 0',
+    'if i < n && x < n - i { return p[x * x] }\nreturn 0',
+    'if x < n - n { return p[(x & 7) * (x & 7)] }\nreturn 0',
+    'if x < n - n { return p[min(x, 3) * max(x, 0)] }\nreturn 0',
+    'for q in min(x, n - n) { return p[q * q] }\nreturn 0',
+    'let s = p[0..n - n]\nfor q in s.len { return p[q * q] }\nreturn 0',
+    'if x < 1 { for q in x { return p[q * q] } }\nreturn 0',
+    'if x < n - n { for q in x { return p[q * q] } }\nreturn 0',
+    'if x < n - n { for q in x { return p[q] } }\nreturn 0',
+    'for q in j { return p[q * q] }\nreturn 0',
+    'for q in j { for r in q { return p[r * r] } }\nreturn 0',
+    'let a = [x, y]\nif a[n % 2] < s.len { return s[a[1]] }\nreturn 0',
+    'let a = [x, y]\nif a[1] < s.len { return s[a[n % 2]] }\nreturn 0',
+    'let a = [x, y]\nif a[n % 2] < s.len { return s[a[n % 2]] }\nreturn 0',
+    'let a = [x, j]\nif a[n] < s.len { return s[a[1]] }\nreturn 0',
+    'let a = [x, j]\nreturn p[a[n]]',
+    'let a = [j, j]\na[n] = x\nreturn p[a[1]]',
+    'let a = [j, j]\na[n] = x\nreturn p[a[0]]',
+    'let a = [x, x]\na[n] = 0\nreturn p[a[1]]',
+    'let a = [j, j]\na[1] = x\nreturn p[a[n]]',
+    'let a = [j, j]\na[n] += x\nreturn p[a[0]]',
+    'let a = [[j, j], [j, j]]\na[n][0] = x\nreturn p[a[1][0]]',
+    'let a = [x, y]\nif a[n] < 1 { let b = a\nreturn p[b[1]] }\nreturn 0',
+    'let a = [x, y]\nif a[0] < 1 { let b = a\nreturn p[b[n]] }\nreturn 0',
+    'let a = [s, s]\nif x < a[n].len { return a[1][x] }\nreturn 0',
+    'let a = [s, s]\nif x < a[1].len { return a[n][x] }\nreturn 0',
+    'let a = [s, s]\nif x < a[n].len { return a[n][x] }\nreturn 0',
+    'let a = [s, s]\na[n] = s[1..] ?? s\nif x < a[1].len { return a[1][x] }\nreturn 0',
+    'let a = [s, s]\nif x < a[1].len { a[n] = s[1..] ?? s\nreturn a[1][x] }\nreturn 0',
+    'let a = [x, y]\nif a[1] < s.len { a[n] = 5\nreturn s[a[1]] }\nreturn 0',
+    'let a = [x, y]\nif a[1] < 1 { a[n] = 5\nreturn p[a[1]] }\nreturn 0',
+    'let a = [x, y]\nif a[1] < 1 { a[n % 2] = 5\nreturn p[a[1]] }\nreturn 0',
+    'let a = [x, y]\na[n] = min(a[n], 0)\nreturn p[a[1]]',
+    'let a = ([x, y], 1)\nif a.0[n] < 1 { return p[a.0[0]] }\nreturn 0',
+    'let a = [x, y]\nassert a[n] < 1 && a[0] < 2\nreturn p[a[1]]',
+    'let a = [x, y]\nif a[n] == 0 { return p[a[0]] }\nreturn 0',
+    'let a = [p[0..n], p[0..1]]\nif a[n].len > 0 { return a[n][0] }\nreturn 0',
+    'let a = [x, j]\nfor k in a[n] { return s[k] ?? 0 }\nreturn 0',
+    'let a = [x, j]\nlet q = [a[n], a[n]]\nreturn p[q[n]]',
+    'let a = [(x, j), (j, x)]\nlet t = a[n]\nreturn p[t.0]',
+    'let a = [(x, j), (j, x)]\nlet (t, u) = a[n]\nreturn p[t]',
+    'let a = [x, j]\nfunc g() -> u32 => a[n]\nreturn p[a[n]]',
+    'let a = [x, j]\nfunc g() -> u8 => p[a[n]]\nreturn g()',
+    'let a = [x, j]\nwhile c { if a[n] < 1 { return p[a[0]] } }\nreturn 0',
+    'let a = [x, y]\nif x < s.len { if a[n] < x { return s[a[1]] } }\nreturn 0',
+    'let a = [x, y]\nif a[n] < 2 { return p[a[0] >> 1] }\nreturn 0',
+    'let a = [x, y]\nif a[n] < s.len { return s[a[0] - 0] }\nreturn 0',
+    'let a = [x, y]\nlet r: []u8 = s[a[0]..]\nreturn 0',
+    'let a = [x, y]\nif a[n] <= s.len { let r: []u8 = s[a[0]..]\nreturn 1 }\nreturn 0',
+    'let a = [x, y]\nif a[0] <= s.len { let r: []u8 = s[a[n]..]\nreturn 1 }\nreturn 0',
+    'let a = [x, y]\nif a[0] <= a[1] && a[1] <= s.len { let r: []u8 = s[a[0]..a[n]]\nreturn 1 }\nreturn 0',
+    'let k = [0:u32, 1]\nreturn p[k[n]]',
+    'let a = [x, y]\na[0] = 0\na[1] = 0\nreturn p[a[n]]',
+    'let a = [x, y]\na[0] = 0\nreturn p[a[n]]',
+    'let a = [x, y]\na[n] = 0\nreturn p[a[n]]',
+    'let a = [5:u32, 6]\na[n] = 0\nreturn p[a[n]]',
+  ]) {
+    test(body.replace(/\n/g, ' ; '), () => {
+      const said = declared(`func f(comptime n: u32, ${PARAMS}) -> u8 {\n${body}\n}`)
+      const right = [0, 1, 2, 3].filter((n) => errorsOf(`func f(${PARAMS}) -> u8 {\n${body.replace(/\bn\b/g, `(${n}:u32)`)}\n}`).length === 0)
+      if (said.length > 0) expect([said, right]).toEqual([said, []])
+    })
+  }
+})
+
 describe('random generics', () => {
   type By = { n: bigint; m: bigint; T: string } | null
   type Text = (by: By) => string
@@ -386,6 +509,7 @@ describe('random generics', () => {
     // Written in place, or as a generic type of its own
     const applied = roll(2) === 0
     const struct: Text = (by) => (applied && !by ? 'S(n, m, T)' : `(${fields.map((f) => f(by)).join(', ')})`)
+    const short = 1 + roll(3)
     const params: [string, Text][] = [
       ['v', (by) => `*mut ${struct(by)}`],
       ['p', (by) => `*mut [${len(by)}]${of(by)}`],
@@ -396,7 +520,34 @@ describe('random generics', () => {
       ['c', () => 'u8'],
       ['d', () => 'i32'],
       ['s', () => '[]u8'],
+      ['w', () => `*[${short}]u8`],
     ]
+    // An array of values each with a range of its own, one picked by a
+    // number, and a bound that cancels, mostly to 0
+    const ranged = () => pick(['c', 'a', 'c & 1', 'min(a, 0)', 'b % 2', 'min(b, 1)', 'a & 3', '0', 'c >> 7'])
+    const held = [ranged(), ranged(), ranged()]
+    const picked = (): Text => {
+      const [z, at] = [number(1), roll(12)]
+      return (by) => (at < 3 ? `vs[${at}]` : `vs[${z(by)} % 3]`)
+    }
+    const nothing = (): Text => {
+      const z = number(roll(2))
+      const form = roll(4)
+      return (by) => (form === 0 ? `(${z(by)} * 0)` : `(${z(by)} - ${z(by)}${form === 1 ? ' + 1' : ''})`)
+    }
+    // An index as small as `w` is long, for some numbers
+    const small = (depth = 2): Text => {
+      const kind = roll(depth === 0 ? 4 : 8)
+      if (kind < 2) return picked()
+      if (kind < 4) {
+        const is = pick(['a', 'b', 'c', 'i'])
+        return () => is
+      }
+      const x = small(depth - 1)
+      if (kind < 6) return (by) => `(${x(by)} * ${x(by)})`
+      const [y, op] = [roll(2) ? small(depth - 1) : number(0), pick(['+', '*', '%', '>>', '&', 'min'])]
+      return (by) => (op === 'min' ? `min(${x(by)}, ${y(by)})` : `(${x(by)} ${op} ${y(by)})`)
+    }
     // A number written in the types, a little more or less: what it is
     // compared with is the same number (#704)
     const beside = (): Text => {
@@ -416,7 +567,7 @@ describe('random generics', () => {
     }
     let fresh = 0
     const statement = (depth = 1): Text => {
-      const kind = roll(depth === 0 ? 9 : 12)
+      const kind = roll(depth === 0 ? 11 : 16)
       const [x, y, z] = [value(), value(), roll(3) === 0 ? beside() : number(1)]
       const local = `x${fresh++}`
       const to = pick(['u8', 'u16', 'u32', 'u64'])
@@ -431,9 +582,22 @@ describe('random generics', () => {
       if (kind === 6) return (by) => `let ${local}: *[${z(by)}]u8 = q`
       if (kind === 7) return (by) => `let ${local}: *[${z(by)}]${of(by)} = p`
       if (kind === 8) return (by) => `let ${local} = take(${x(by)} as u32, q[0..${y(by)}])`
+      if (kind === 9 || kind === 11) {
+        const at = small()
+        return (by) => `let ${local}: u8 = w[${at(by)}]`
+      }
+      if (kind === 10) {
+        const [at, put] = [picked(), small()]
+        return (by) => `${at(by)} = ${put(by)}`
+      }
       const inner = statement(depth - 1)
-      if (kind === 9) return (by) => `if ${x(by)} < ${y(by)} {\n${inner(by)}\n}`
-      if (kind === 10) return (by) => `for k${local} in ${z(by)} {\nlet y${local}: u8 = q[k${local}]\n${inner(by)}\n}`
+      if (kind === 12 || kind === 13) {
+        const [side, than, op, also] = [small(1), roll(3) ? nothing() : number(0), pick(['<', '<', '<=', '==']), pick(['', '', ' && a < 3', ' && i < b'])]
+        const form = roll(3)
+        return (by) => (form === 0 ? `assert ${side(by)} ${op} ${than(by)}\n${inner(by)}` : `if ${side(by)} ${op} ${than(by)}${also} {\n${inner(by)}\n}`)
+      }
+      if (kind === 14) return (by) => `if ${x(by)} < ${y(by)} {\n${inner(by)}\n}`
+      if (kind === 15) return (by) => `for k${local} in ${z(by)} {\nlet y${local}: u8 = q[k${local}]\n${inner(by)}\n}`
       return (by) => `assert ${x(by)} <= ${y(by)}\n${inner(by)}`
     }
     const body = Array.from({ length: 1 + roll(3) }, () => statement())
@@ -441,7 +605,7 @@ describe('random generics', () => {
     const text = (by: By, extra = ''): string => {
       const type = applied && !by ? `func S(comptime n: ${N}, comptime m: ${typeM(null)}, comptime T: type) -> type => (${fields.map((f) => f(null)).join(', ')})\n` : ''
       const comptime = by ? '' : `comptime n: ${N}, comptime m: ${typeM(null)}, comptime T: ${C}, `
-      return `func take(x: u32, s: []u8) -> u32 => x\n${type}func f(${comptime}${typed(by)}) {\n${extra}${body.map((s) => s(by)).join('\n')}\n}`
+      return `func take(x: u32, s: []u8) -> u32 => x\n${type}func f(${comptime}${typed(by)}) {\nlet vs: [3]u32 = [${held.join(', ')}]\n${extra}${body.map((s) => s(by)).join('\n')}\n}`
     }
     const used_ = (by: Exclude<By, null>, extra: string) =>
       `${text(null, extra)}\nexport func run(${typed(by)}) { f(${by.n}, ${by.m}, ${by.T}, ${params.map(([p]) => p).join(', ')}) }`

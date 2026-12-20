@@ -1620,7 +1620,7 @@ index type u32#(n + 1) may exceed *[n]u8 bounds — narrow the index range to fi
 this is at most -1 for every number it can be given, which does not fit u32
 ```
 
-What some number makes right is none of these: another parameter, a number computed another way, and a variable that a comparison narrows by one.
+What some number makes right is none of these: another parameter, a number computed another way, a variable that a comparison narrows by one, and an element that a number picks, which is any of them.
 
 ```ents
 func Ring(comptime n: u32) -> type => (head: u32#n, items: [n]u8)
@@ -1637,9 +1637,19 @@ func below(comptime n: u32, comptime m: u32, x: u32#(n + 1)) -> u32#n {
   return 0
 }
 func under(comptime n: u32, comptime m: u32, x: u32#(n + 1), y: u32#m) -> u32#n => if x < y { x } else { 0 }
+func one(comptime n: u32, i: u32#2, j: u32#1, p: *[1]u8) -> u8 {
+  let a = [i, j]
+  return p[a[n % 2]]
+}
+func compared(comptime n: u32, x: u32, y: u32, p: *[1]u8) -> u8 {
+  let a = [x, y]
+  return if a[n % 2] < 1 { p[a[1]] } else { 0 }
+}
+func nothing(comptime n: u32, x: u32, p: *[1]u8) -> u8 => if x < n - n { p[x * x] } else { 0 }
 func either(comptime n: u32, comptime m: u32, c: bool, x: u32#(n + 1), y: u32#m) -> u32#(n + 1) => if c { x } else { y }
 
 export func a(x: u32#9) -> u32 => below(8, 8, x) + under(8, 8, x, 3)
+export func b(x: u32, p: *[1]u8) -> u8 => one(1, 1, 0, p) + compared(1, x, x, p) + nothing(7, x, p)
 ```
 
 An array held by value is too large for a declaration only where it is with the least length; its uses are checked where it may be.

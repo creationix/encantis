@@ -703,7 +703,8 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
 
   switch (a.kind) {
     case 'primitive':
-      return a.name === (b as PrimitiveRT).name && (a.max === (b as PrimitiveRT).max || (granted.level > 0 && mayBeBound(a, b as PrimitiveRT)))
+      // (one bound by the numbers of a look may be two by any others)
+      return a.name === (b as PrimitiveRT).name && (granted.level === 0 ? a.max === (b as PrimitiveRT).max : mayBeBound(a, b as PrimitiveRT))
 
     case 'param':
       return a.name === (b as ParamRT).name && a.of === (b as ParamRT).of
