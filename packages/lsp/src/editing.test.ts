@@ -1450,6 +1450,44 @@ func f(s: []P, p: *mut [8]P, m: [*]P, w: *[8]u32, g: *mut Grid, z: *[!]u8, o: ?*
   })
 })
 
+// A function of a slice is a method of what is given as one: a slice, and
+// the array a pointer reaches. One of any element, `xs: []T`, is where the
+// elements are of T's class
+describe('the functions that take a slice, after a point', () => {
+  const head = `type P = (x: i32, y: i32)
+func top(comptime T: type, xs: []T) -> u32 => xs.len
+func wipe(comptime T: type, xs: []mut T) -> u32 => xs.len
+func big(comptime T: ord, xs: []T) -> u32 => xs.len
+func sum(comptime T: int, xs: []T) -> u32 => xs.len
+func opt(comptime T: type, xs: ?[]T) -> u32 => (xs ?? []).len
+func by(comptime T: type, xs: []T, n: u32) -> u32 => xs.len + n
+func nest(comptime T: type, xs: [][]T) -> u32 => xs.len
+func plain(xs: []P) -> u32 => xs.len
+func change(xs: []mut P) -> u32 => xs.len
+`
+  const METHODS = ['top', 'wipe', 'big', 'sum', 'opt', 'by', 'plain', 'change']
+  const TYPES = ['[]P', '[]mut P', '?[]P', '*[8]P', '*mut [8]P', '*[4][3]u8', '[]u32', '[]mut f32', '*[4]u32', '[]bool', '[]*P', '[][]u8', '[4]u32', '[*]P', '*[!]u8', '*P', '?*[8]P', 'P']
+
+  test.each(TYPES)('a %s has those the checker takes', async (type) => {
+    const whole = (line: string) => `${head}func f(v: ${type}) {\n  ${line}\n}\n`
+    const s = server()
+    await s.open(uri, whole(''))
+    const text = whole('v.')
+    await s.change(uri, text)
+    const items = s.at<CompletionItem[]>('onCompletion', uri, text, text.indexOf('  v.') + 4).map((i) => i.label)
+    const taken = METHODS.filter((m) => {
+      const source = whole(`let q = v.${m}(${m === 'by' ? '1' : ''})`)
+      return typecheck(parse(source).module as Module, { source }).errors.length === 0
+    })
+    expect(METHODS.filter((m) => items.includes(m))).toEqual(taken)
+    // (this pins that some of each are taken)
+    if (type === '*mut [8]P') expect(taken).toEqual(['top', 'wipe', 'opt', 'by', 'plain', 'change'])
+    if (type === '[]u32') expect(taken).toEqual(['top', 'big', 'sum', 'opt', 'by'])
+    if (type === '?[]P') expect(taken).toEqual(['opt'])
+    if (type === '*P') expect(taken).toEqual([])
+  })
+})
+
 describe('a builtin where it is called', () => {
   const source = `func text(s: *[!]u32) -> []u32 => cstr(s)
 func size(s: *[!]u16) -> u32 => cstr_len(s)

@@ -15,7 +15,7 @@ import { bindingTypeAt, BUILTIN_SIGNATURES } from '@encantis/compiler/instances'
 import type { MetaOutput, MetaSymbol } from '@encantis/compiler/meta';
 import { parse } from '@encantis/compiler/parser';
 import { signatureHelp as calledSignature } from '@encantis/compiler/queries';
-import { isOptional, isValueArray, pointer, primitive, PRIMITIVE_NAMES, type ResolvedType, slice, typeToString, unwrap, viewable, viewOf } from '@encantis/compiler/types';
+import { inClass, isOptional, isValueArray, pointer, primitive, PRIMITIVE_NAMES, type ResolvedType, slice, typeToString, unwrap, viewable, viewOf } from '@encantis/compiler/types';
 import { type CompletionItem, CompletionItemKind, MarkupKind, type SignatureHelp } from 'vscode-languageserver/lib/common/api';
 import { pieceAt } from './scan';
 import { BUILTIN_DOCS, BUILTINS, CONVERSIONS, KEYWORDS, REMOVED, TYPE_DOCS } from './words';
@@ -523,9 +523,31 @@ function shape(written: string): string {
   return written.replace(/^(?:\?|\*mut\s+|\*)+/, '').replace(/^(\[\*?\])mut\s+/, '$1');
 }
 
+// The slice a receiver is given as, where a slice is taken: itself, or that
+// of the array a pointer reaches
+function asSlice(type: ResolvedType): ResolvedType {
+  const t = unwrap(type);
+  const of = t.kind === 'pointer' ? unwrap(t.pointee) : null;
+  return t.kind === 'pointer' && of?.kind === 'array' && isValueArray(of) ? slice(of.element, t.mutable, t.optional) : type;
+}
+
+// Whether a generic's parameter that is a slice of any element, `xs: []T`,
+// takes a receiver: one whose elements are of T's class, and written to
+// where the parameter writes them
+function takesSliceOfAny(decl: FuncDecl, param: Field, receiver: ResolvedType): boolean {
+  const type = param.type.kind === 'OptionalType' ? param.type.type : param.type;
+  if (type.kind !== 'IndexedType' || type.size !== null || type.manyPointer || type.specifiers.length > 0 || type.element.kind !== 'TypeRef') return false;
+  const { name } = type.element;
+  const input = decl.signature.input;
+  const of = input.kind === 'CompositeType' ? input.fields.find((f) => f.comptime && f.ident === name)?.type : undefined;
+  const given = unwrap(asSlice(receiver));
+  if (of?.kind !== 'TypeType' || of.joined || given.kind !== 'slice') return false;
+  return (!of.class || inClass(given.element, of.class)) && (!type.mutable || !!given.mutable) && (!given.optional || !!type.optional || param.type.kind === 'OptionalType');
+}
+
 // A function that writes a slice's elements takes no slice of constant ones
 function takesWritten(param: ResolvedType, receiver: ResolvedType): boolean {
-  const [to, from] = [unwrap(param), unwrap(receiver)];
+  const [to, from] = [unwrap(param), unwrap(asSlice(receiver))];
   return to.kind !== 'slice' || from.kind !== 'slice' || !to.mutable || !!from.mutable;
 }
 
@@ -581,6 +603,7 @@ function members(text: string, dot: number, current: Source | null, parsed: Sour
   // Functions called as methods: x.f(a) is f(x, a), for an f whose first
   // parameter (past its comptime ones) takes what x is
   const receiver = receiverKey(type);
+  const ranged = receiverKey(asSlice(type));
   const byNames = receiverKey(type, false);
   const seen = new Set(items.map((i) => i.label));
   for (const [key, symbol] of source.check.symbols) {
@@ -591,11 +614,11 @@ function members(text: string, dot: number, current: Source | null, parsed: Sour
     let signature = '';
     if (symbol.kind === 'func' && !symbol.alias) {
       const param = symbol.type.params[0];
-      matches = !!param && receiverKey(param.type) === receiver && takesWritten(param.type, type) && (!optional || isOptional(param.type));
+      matches = !!param && receiverKey(param.type) === (unwrap(param.type).kind === 'slice' ? ranged : receiver) && takesWritten(param.type, type) && (!optional || isOptional(param.type));
       signature = typeToString(symbol.type).replace(/^func/, '');
     } else if (symbol.kind === 'generic') {
       const param = runtimeParams(symbol.decl)[0];
-      matches = !!param && writtenKey(param.type, source.check) === byNames && (!optional || param.type.kind === 'OptionalType');
+      matches = !!param && ((writtenKey(param.type, source.check) === byNames && (!optional || param.type.kind === 'OptionalType')) || takesSliceOfAny(symbol.decl, param, type));
       signature = genericSignature(symbol.decl);
     }
     if (!matches) continue;

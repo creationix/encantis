@@ -70,7 +70,7 @@ import { complete, signatureHelp } from './complete';
 import { type Call, callsOf, type Holder, holderNamedAt, holdersOf, type Target } from './calls';
 import { bindingShown, inlayHints } from './hints';
 import { applyRename, planRename, type RenamePlan, refusedName } from './rename';
-import { fieldReferences, payloadFieldNamed, rename, resultReferences, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
+import { fieldDeclared, fieldReferences, payloadFieldNamed, rename, resultReferences, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
 import { fileOf, pathFor, pathOf, sameFileSystem, uriFor, uriOf } from './paths';
 import { literalAt, nameAfter, pieceAt } from './scan';
 import { checkedAlone, exportedAt, type Files, importedIn, importersOf, referencesTo, sameNameIn, type SharedName, sharedNamed, sharedNames } from './shared';
@@ -1120,10 +1120,8 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     return structFieldAt(params) ?? importedFileAt(params);
   }));
 
-  // Where the struct field a name at a position names is declared (`p.q`, a
-  // field given by name, a part of a pattern), in this file or the one that
-  // declares the struct; null where it is a field of a different struct in
-  // each instance of a generic
+  // Where the struct field a name at a position names is declared, in this
+  // file or the one that declares the struct (see fieldDeclared)
   function structFieldAt(params: TextDocumentPositionParams): Location | null {
     const document = documents.get(params.textDocument.uri);
     if (!document) return null;
@@ -1131,8 +1129,8 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const analysis = analysisOf(params.textDocument.uri, text);
     const word = getWordAtOffset(text, document.offsetAt(params.position));
     if (!analysis || !word || !answersAt(analysis, word.start)) return null;
-    const places = analysis.check.fieldNames.get(word.start) ?? [];
-    return places.length === 1 ? declaredPlace(params.textDocument.uri, analysis, places[0], word.end - word.start) : null;
+    const declared = fieldDeclared(analysis.check, word.start);
+    return declared && declaredPlace(params.textDocument.uri, analysis, declared, word.end - word.start);
   }
 
   // Where a field is declared, in a document or a file of its program

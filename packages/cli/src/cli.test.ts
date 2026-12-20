@@ -356,6 +356,28 @@ export func three() -> u32 => add(1, 2)
     })
   })
 
+  test('files git ignores are left out, and no edit is made of them', async () => {
+    await inFiles(null, async (ask, dir) => {
+      await rm(join(dir, '.git'), { recursive: true })
+      expect(Bun.spawnSync(['git', '-C', dir, 'init', '-q']).exitCode).toBe(0)
+      await writeFile(join(dir, '.gitignore'), 'app/deep/\n')
+      expect((await ask('.', 'references', 'lib.ents:1:add')).lines).toEqual(['lib.ents:2:30', 'app/one.ents:2:14', 'app/one.ents:4:29', 'top.ents:1:27', 'top.ents:2:29'])
+      await writeFile(join(dir, '.gitignore'), 'app/\n')
+      expect((await ask('.', 'rename', 'lib.ents:1:add')).lines).toEqual(['add: 2 locations', '  lib.ents:1:13', '  lib.ents:2:30', '  lib.ents:1:8 write "add" here, to export it by the name it has'])
+    })
+  })
+
+  test("a struct's field is defined where its struct declares it, also in another file", async () => {
+    await inFiles('folder', async (ask, dir) => {
+      const at = async (...args: string[]) => (await ask('.', 'definition', ...args)).lines
+      expect(await at('lib.ents:3:r')).toEqual(['lib.ents:4:32 r'])
+      await writeFile(join(dir, 'app/pair.ents'), 'export func pair(n: u32) -> (low: u32, high: u32) => (n, n + 1)\n')
+      await writeFile(join(dir, 'uses.ents'), 'import "./app/pair" "pair" func pair(n: u32) -> (low: u32, high: u32)\nexport func go(n: u32) -> u32 => pair(n).high\n')
+      expect(await at('uses.ents:2:high')).toEqual(['app/pair.ents:1:40 high'])
+      expect(JSON.parse((await at('uses.ents:2:high', '--json'))[0])).toEqual({ name: 'high', file: 'app/pair.ents', line: 1, col: 40 })
+    })
+  })
+
   test("a struct's field, and a named result", async () => {
     await inFiles('folder', async (ask) => {
       expect((await ask('.', 'references', 'lib.ents:3:r')).lines).toEqual(['lib.ents:3:49', 'lib.ents:6:3'])

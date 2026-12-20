@@ -34,6 +34,8 @@ export interface Location {
 export interface DefinitionResult {
   name: string
   location: Location
+  // The file it is in, where that is another: a struct's field
+  file?: string
 }
 
 export interface HoverResult {
@@ -362,12 +364,18 @@ export function gotoDefinition(
   const label = labelAt(module, wordStart(source, offset))
   if (label) return { name, location: { offset: label.declared, length: name.length } }
   const defOffset = definitionOf(source, module, checkResult, offset, name) ?? payloadFieldNamed(module, checkResult, wordStart(source, offset))?.declared
-  if (defOffset === undefined) return null
+  if (defOffset !== undefined) return { name, location: { offset: defOffset, length: name.length } }
+  const field = fieldDeclared(checkResult, wordStart(source, offset))
+  return field && { name, location: { offset: field.offset, length: name.length }, ...(field.file !== null ? { file: field.file } : {}) }
+}
 
-  return {
-    name,
-    location: { offset: defOffset, length: name.length },
-  }
+// Where the struct field a name at `start` names is declared (`p.q`, a field
+// given by name, a part of a pattern), in this module (`file` null) or the
+// one that declares the struct; null where it is a field of a different
+// struct in each instance of a generic
+export function fieldDeclared(checkResult: TypeCheckResult, start: number): { file: string | null; offset: number } | null {
+  const places = checkResult.fieldNames.get(start)
+  return places?.length === 1 ? places[0] : null
 }
 
 // The type of the identifier used (not declared) at an offset.

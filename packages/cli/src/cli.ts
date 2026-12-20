@@ -18,7 +18,8 @@ import { basename, join, relative, resolve } from 'node:path'
 import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
 import { BINARYEN_VERSION, brotliSize, gzipSize, messageOf, OptimizeError, type OptimizeMode, optimizeByPlan, type Plan, watToWasm } from './wasm'
 import { type Mapped, withSourceMap } from './sourcemap'
-import { type Checked, type Place, referencesAcross, renameAcross } from './across'
+import { uriOf } from '@encantis/lsp/src/paths'
+import { type Checked, type Place, placesIn, referencesAcross, renameAcross } from './across'
 
 const args = process.argv.slice(2)
 
@@ -557,7 +558,7 @@ switch (command) {
       console.error(qResult.errors[0].message)
       process.exit(1)
     }
-    const { module: qModule, check: qCheck } = await checkedInProgram(pos.file, qResult.module!)
+    const { module: qModule, check: qCheck, sources } = await checkedInProgram(pos.file, qResult.module!)
     qResult.module = qModule
     const lineMap = new LineMap(qSource)
     const offset = lineMap.positionToOffset({ line: pos.line, col: pos.col })
@@ -565,12 +566,8 @@ switch (command) {
     if (command === 'definition') {
       const r = gotoDefinition(qSource, qResult.module!, qCheck, offset)
       if (!r) { console.log('No definition found'); process.exit(1) }
-      const defPos = lineMap.offsetToPosition(r.location.offset)
-      if (jsonOutput) {
-        console.log(JSON.stringify({ name: r.name, file: pos.file, line: defPos.line + 1, col: defPos.col + 1 }))
-      } else {
-        console.log(`${pos.file}:${defPos.line + 1}:${defPos.col + 1} ${r.name}`)
-      }
+      const place = placesIn(uriOf(resolve(r.file ?? pos.file)), r.file === undefined ? qSource : sources?.get(r.file) ?? '', pos.file)(r.location.offset)
+      console.log(jsonOutput ? JSON.stringify({ name: r.name, ...place }) : `${placeText(place)} ${r.name}`)
     } else if (command === 'hover') {
       const r = hover(qSource, qResult.module!, qCheck, offset)
       if (!r) { console.log('No info'); process.exit(1) }
