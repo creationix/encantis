@@ -1,6 +1,8 @@
 // Resolved types for type inference
 // These are semantic types with no source spans and all TypeRefs resolved
 
+import { type Amount, amountOf, fixedAmount } from './amounts'
+
 // Primitive type names
 export type PrimitiveName =
   | 'i8'
@@ -645,14 +647,30 @@ function sizesCompatible(target: [ArraySize] | null, source: [ArraySize] | null)
 // make it so, and what is refused all the same is refused for every number.
 // 0: no number is granted, as in every other check. 1: the lengths and the
 // ranges of types are. 2: so is what the value itself is known to be: it may
-// be a constant, or have a range, that fits. `alone` is for tests: an error is
-// said without asking whether sample numbers have it too, which would hide a
-// question that is missing here.
-export const granted: { level: 0 | 1 | 2; alone: boolean } = { level: 0, alone: false }
+// be a constant, or have a range, that fits.
+export const granted: { level: 0 | 1 | 2 } = { level: 0 }
 
 // Whether two lengths are one, or may be
 export function sameLength(a: ArraySize | undefined, b: ArraySize | undefined): boolean {
   return a === b || (granted.level > 0 && typeof a === 'number' && typeof b === 'number')
+}
+
+// Where the numbers are granted: whether one may make two arrays as long as
+// each other, and two integer types of one name the same (amounts.ts). A plain
+// u32 is the u32 under 4294967296.
+function mayBeAsLong(a: ArrayRT, b: ArrayRT): boolean {
+  return granted.level === 0 || meet(amountOf(a), amountOf(b))
+}
+function mayBeBound(a: PrimitiveRT, b: PrimitiveRT): boolean {
+  return meet(boundOf(a), boundOf(b))
+}
+function meet(a: Amount, b: Amount): boolean {
+  return a.least() <= b.most() && b.least() <= a.most()
+}
+// How many values an integer type has from 0 on, which a value of it is below
+function boundOf(t: PrimitiveRT): Amount {
+  const all = INT_BOUNDS[t.name]
+  return t.max === undefined && all ? fixedAmount(all[1] + 1n) : amountOf(t)
 }
 
 // Whether one of two types is a pointer to an array that may be a slice, as a
@@ -678,7 +696,7 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
 
   switch (a.kind) {
     case 'primitive':
-      return a.name === (b as PrimitiveRT).name && (a.max === (b as PrimitiveRT).max || granted.level > 0)
+      return a.name === (b as PrimitiveRT).name && (a.max === (b as PrimitiveRT).max || (granted.level > 0 && mayBeBound(a, b as PrimitiveRT)))
 
     case 'param':
       return a.name === (b as ParamRT).name && a.of === (b as ParamRT).of
@@ -695,7 +713,7 @@ export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed):
 
     case 'array': {
       const bArr = b as ArrayRT
-      return sizesEqual(a.sizes, bArr.sizes) && typeEquals(a.element, bArr.element, assumed)
+      return sizesEqual(a.sizes, bArr.sizes) && mayBeAsLong(a, bArr) && typeEquals(a.element, bArr.element, assumed)
     }
 
     case 'tuple': {
@@ -790,7 +808,7 @@ function fitsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
   if (t.max === undefined) return true
   const bounds = INT_BOUNDS[s.name]
   const bound = s.max !== undefined ? BigInt(s.max) : bounds && bounds[0] === 0n ? bounds[1] + 1n : null
-  return bound !== null && (granted.level > 0 || bound <= BigInt(t.max))
+  return bound !== null && (granted.level > 0 ? boundOf(s).least() <= amountOf(t).most() : bound <= BigInt(t.max))
 }
 
 // Whether every value of a ranged type is a value of an integer type of
@@ -798,7 +816,7 @@ function fitsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
 // u32#128 an i8. A ranged target holds its own range, a plain one its type's
 // nonnegative values. A float holds none: it is never one.
 export function holdsRange(t: PrimitiveRT, s: PrimitiveRT): boolean {
-  if (granted.level > 0) return isInteger(t) && s.max !== undefined
+  if (granted.level > 0) return isInteger(t) && s.max !== undefined && boundOf(s).least() <= boundOf(t).most()
   if (s.max === undefined || !isInteger(t)) return false
   const most = INT_BOUNDS[t.name]?.[1]
   if (most === undefined) return false
@@ -892,7 +910,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     if (!s.sizes?.includes('_')) {
       const elemResult = throughMemory(t.pointee.element, s.element)
       if (elemResult.compatible && elemResult.lossiness === 'lossless') {
-        if (sizesCompatible(t.pointee.sizes, s.sizes)) return lossless(false)
+        if (sizesCompatible(t.pointee.sizes, s.sizes) && mayBeAsLong(t.pointee, s)) return lossless(false)
       }
     }
   }
@@ -958,7 +976,7 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
     if (!elemResult.compatible || elemResult.lossiness !== 'lossless') return INCOMPATIBLE
 
     // Check sizes compatibility
-    if (!sizesCompatible(t.sizes, s.sizes)) return INCOMPATIBLE
+    if (!sizesCompatible(t.sizes, s.sizes) || !mayBeAsLong(t, s)) return INCOMPATIBLE
 
     return lossless(elemResult.reinterpret)
   }
@@ -1634,7 +1652,8 @@ function comptimeIntFits(value: bigint, target: PrimitiveRT): boolean {
   const bounds = INT_BOUNDS[target.name]
   if (!bounds) return false
   if (value < bounds[0] || value > bounds[1]) return false
-  if (target.max !== undefined && value >= BigInt(target.max) && granted.level === 0) return false
+  // (where a number decides the value too, level 2, it may be another)
+  if (target.max !== undefined && value >= (granted.level === 0 ? BigInt(target.max) : granted.level === 1 ? amountOf(target).most() : value + 1n)) return false
   return true
 }
 

@@ -411,7 +411,7 @@ export class DataSectionBuilder {
   built?: ReadonlyMap<AST.CallExpr, AST.Expr>
   /** The values the checker worked out for the parts of literals that are
    *  not literals themselves (1 + 1, sizeof(u64), a def, the name of data). */
-  constants?: ReadonlyMap<AST.Expr, StoredValue>
+  constants?: Pick<ReadonlyMap<AST.Expr, StoredValue>, 'get' | 'has'>
   /** Where the literal of the module being laid out with this id is, laying
    *  it out first if it isn't yet: the place a data_ptr constant names. */
   dataRef?: (id: number) => DataRef | null
@@ -1417,7 +1417,7 @@ export interface LiteralSource {
 interface DataSectionOptions {
   tolerant?: boolean
   calls?: ReadonlyMap<AST.CallExpr, AST.Expr>
-  constants?: ReadonlyMap<AST.Expr, StoredValue>
+  constants?: Pick<ReadonlyMap<AST.Expr, StoredValue>, 'get' | 'has'>
   fieldOrder?: ReadonlyMap<AST.TupleExpr, number[]>
   // Whether a literal, by its source and its id, is laid out after all the
   // others: in a test build, what only the tests use (see literalFates)

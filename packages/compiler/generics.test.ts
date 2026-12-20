@@ -3678,7 +3678,7 @@ func hash(x: A) -> u32 => x
 type A = u32
 export func f(a: W1, b: W2) {}
 `
-    const wrong = ["'hash' is (A) -> u32, but 'Box' needs hash: (u64) -> u32"]
+    const wrong = ["'hash' is (A) -> u32, but 'Box' needs hash: (u64) -> u32, in Wrap(u64)"]
     expect(errorsOf(`type W1 = Wrap(u64)\ntype W2 = Wrap(u32)\n${below}`)).toEqual(wrong)
     expect(errorsOf(`type W1 = Wrap(u32)\ntype W2 = Wrap(u64)\n${below}`)).toEqual(wrong)
   })
