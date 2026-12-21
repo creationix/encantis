@@ -8,7 +8,8 @@ import { describe, expect, test } from 'bun:test'
 import { parse } from './parser'
 import { typecheck, typecheckProgram } from './checker'
 import { hover, hoverText, type HoverResult } from './queries'
-import { loadFiles, runTestsOfSource, wasmOfSource } from './test-utils'
+import { loadFiles, runTestsOfSource, wasmOfSource, wasmOfWat } from './test-utils'
+import { programToWat } from './codegen'
 
 // What the checker says of a program of these files, `line:col message`, by
 // file where there are several
@@ -247,24 +248,158 @@ export func f(items: []u32) -> u32 => size(u32, (items, 0))
 `)).toEqual(['3:49 argument 2: cannot assign ([]u32, int(0)) to Set(u32): a brand is made from typed values with as, (…) as Set(u32)'])
   })
 
-  test('again by each module that uses it, with its name and its type', async () => {
-    expect(await said({
-      'main.ents': `type RopeId = brand u32
-import "./ropes" "length" func length(id: RopeId) -> u32
-export func f() -> u32 => length(2)
-`,
-      'ropes.ents': `type RopeId = brand u32
+  test('by its module, whose own it is: another module uses it by importing it', async () => {
+    const ropes = `export type RopeId = brand u32
+export func new_rope() -> RopeId => 7
 export func length(id: RopeId) -> u32 => id as u32
+`
+    expect(await said({
+      'main.ents': `import "./ropes" (
+  "RopeId" type RopeId = brand u32
+  "new_rope" func new_rope() -> RopeId
+  "length" func length(id: RopeId) -> u32
+)
+export func f() -> u32 => length(new_rope()) + length(2)
 `,
+      'ropes.ents': ropes,
+    })).toEqual([])
+    // Under another name it is the same brand
+    expect(await said({
+      'main.ents': `import "./ropes" "RopeId" type Rope = brand u32
+import "./ropes" "new_rope" func new_rope() -> Rope
+import "./ropes" "length" func length(id: Rope) -> u32
+export func f() -> u32 {
+  let r: Rope = new_rope()
+  return length(r)
+}
+`,
+      'ropes.ents': ropes,
     })).toEqual([])
     expect(await said({
       'main.ents': `import "./ropes" "length" func length(id: u32) -> u32
 export func f() -> u32 => length(2)
 `,
-      'ropes.ents': `type RopeId = brand u32
-export func length(id: RopeId) -> u32 => id as u32
-`,
+      'ropes.ents': ropes,
     })).toEqual(["main.ents:1:18 import 'length' of './ropes' writes func(id: u32) -> u32, but the module exports func(id: RopeId) -> u32"])
+  })
+
+  test('so that two modules\' brands of one name and type are apart', async () => {
+    // Each of ropes and cells declares a RopeId of its own: main cannot give
+    // the one to the other, by declaring a third or by importing one
+    const ropes = 'export type RopeId = brand u32\nexport func new_rope() -> RopeId => 7\n'
+    const cells = 'export type RopeId = brand u32\nexport func area(id: RopeId) -> u32 => id as u32\n'
+    expect(await said({
+      'main.ents': `type RopeId = brand u32
+import "./ropes" "new_rope" func new_rope() -> RopeId
+import "./cells" "area" func area(id: RopeId) -> u32
+export func f() -> u32 => area(new_rope())
+`,
+      'ropes.ents': ropes,
+      'cells.ents': cells,
+    })).toEqual([
+      "main.ents:2:18 import 'new_rope' of './ropes' writes func() -> RopeId, but the module exports func() -> RopeId: the RopeId written here is main.ents's, and the one it exports is ropes.ents's. A brand is its module's own, and another module uses it by importing it, as in \"RopeId\" type RopeId = brand u32",
+      "main.ents:3:18 import 'area' of './cells' writes func(id: RopeId) -> u32, but the module exports func(id: RopeId) -> u32: the RopeId written here is main.ents's, and the one it exports is cells.ents's. A brand is its module's own, and another module uses it by importing it, as in \"RopeId\" type RopeId = brand u32",
+    ])
+    expect(await said({
+      'main.ents': `import "./ropes" "RopeId" type RopeId = brand u32
+import "./ropes" "new_rope" func new_rope() -> RopeId
+import "./cells" "area" func area(id: RopeId) -> u32
+export func f() -> u32 => area(new_rope())
+`,
+      'ropes.ents': ropes,
+      'cells.ents': cells,
+    })).toEqual([
+      "main.ents:3:18 import 'area' of './cells' writes func(id: RopeId) -> u32, but the module exports func(id: RopeId) -> u32: the RopeId written here is ropes.ents's, and the one it exports is cells.ents's. A brand is its module's own, and another module uses it by importing it, as in \"RopeId\" type RopeId = brand u32",
+    ])
+  })
+
+  test('the same in its module and every module that imports it, through others', async () => {
+    // shelf imports ropes' brand and exports a function of it; main imports
+    // both, and each value is the one brand
+    expect(await said({
+      'ropes.ents': 'export type RopeId = brand u32\nexport func new_rope() -> RopeId => 7\n',
+      'shelf.ents': `import "./ropes" "RopeId" type RopeId = brand u32
+export func shelve(id: RopeId) -> RopeId => id
+export func first() -> RopeId => 0
+`,
+      'main.ents': `import "./ropes" (
+  "RopeId" type Rope = brand u32
+  "new_rope" func new_rope() -> Rope
+)
+import "./shelf" (
+  "shelve" func shelve(id: Rope) -> Rope
+  "first" func first() -> Rope
+)
+export func f() -> bool => shelve(new_rope()) == first()
+`,
+    })).toEqual([])
+    // A module exports only the brands it declares: one it imports is
+    // imported from its own module
+    expect(await said({
+      'ropes.ents': 'export type RopeId = brand u32\n',
+      'shelf.ents': 'import "./ropes" "RopeId" type RopeId = brand u32\nexport func shelve(id: RopeId) -> RopeId => id\n',
+      'main.ents': 'import "./shelf" "RopeId" type RopeId = brand u32\nimport "./shelf" "shelve" func shelve(id: RopeId) -> RopeId\n',
+    })).toEqual(["main.ents:1:18 'RopeId' is not exported from './shelf'"])
+  })
+
+  test('imported as it is declared: a brand, of the type it is of', async () => {
+    const ropes = 'export type RopeId = brand u32\nexport func length(id: RopeId) -> u32 => id as u32\n'
+    expect(await said({
+      'main.ents': `import "./ropes" (
+  "RopeId" type RopeId = brand u64
+  "length" func length(id: RopeId) -> u32
+)
+import "./ropes" "length" type Length = brand u32
+import "./ropes" "Nope" type Nope = brand u32
+import "./ropes" "RopeId" type Plain = u32
+export func f() -> u32 => length(2)
+`,
+      'ropes.ents': ropes,
+    })).toEqual([
+      "main.ents:2:3 import 'RopeId' of './ropes' writes type RopeId = brand u64, but the module exports a brand of u32",
+      "main.ents:5:18 'length' in './ropes' is not a brand",
+      "main.ents:6:18 'Nope' is not exported from './ropes'",
+      "main.ents:7:18 an import of a type imports a brand: type Plain = ... is no brand. A type that is not a brand is the type it names, and is written as it is (reference 2.13)",
+    ])
+    // Its name is one of the module's types, declared once
+    expect(await said({
+      'main.ents': 'import "./ropes" "RopeId" type RopeId = brand u32\ntype RopeId = u32\nexport func f(r: RopeId) -> u32 => length(r)\nimport "./ropes" "length" func length(id: RopeId) -> u32\n',
+      'ropes.ents': ropes,
+    })).toEqual(["main.ents:2:6 'RopeId' is already declared (first declared at 1:32)"])
+    expect(await said('import "env" "RopeId" type RopeId = brand u32\nexport func f(r: RopeId) -> u32 => r as u32\n')).toEqual([
+      "1:14 a brand is imported from a source module, and 'env' is the host's: the host knows no brand",
+    ])
+  })
+
+  test('exported only where it is a brand, by its name, which no other export has', async () => {
+    expect(await said('export type Count = u32\nexport type Point = extern (x: u32, y: u32)\nexport func f(c: Count, p: Point) -> u32 => c + p.x\n')).toEqual([
+      '1:1 only a brand is exported: type Count is the type it names, which every module can write as it is, so it needs no export. Write export type Count = brand T for a type of its own',
+      '2:1 only a brand is exported: type Point is the type it names, which every module can write as it is, so it needs no export. Write export type Point = brand T for a type of its own',
+    ])
+    expect(await said('export "RopeId" func f() -> u32 => 1\nexport type RopeId = brand u32\n')).toEqual([
+      "1:1 export name 'RopeId' is used twice: give one an explicit name, as in export \"RopeId_2\" func f(...)",
+    ])
+    // A test imports no brand: the module does, for its tests too
+    expect(await said({
+      'ropes.ents': 'export type RopeId = brand u32\n',
+      'main.ents': 'test "t" {\n  import "./ropes" "RopeId" type RopeId = brand u32\n  assert true\n}\n',
+    })).toEqual(['main.ents:2:20 a test imports no type: import RopeId at the top of the module'])
+  })
+
+  test('as a generic type, whose applications are its module\'s, also where another module imports it', async () => {
+    const ids = `export func Id(comptime T: type) -> type => brand u32
+export func id_of(comptime T: type, n: u32) -> Id(T) => n as Id(T)
+`
+    expect(await said({
+      'ids.ents': ids,
+      'main.ents': `import "./ids" (
+  "Id" func Id(comptime T: type) -> type
+  "id_of" func id_of(comptime T: type, n: u32) -> Id(T)
+)
+export func f() -> bool => id_of(u8, 1) == id_of(u8, 2)
+export func g(a: Id(u8)) -> Id(u16) => a
+`,
+    })).toEqual(['main.ents:6:40 cannot assign Id(u8) to Id(u16)'])
   })
 })
 
@@ -300,6 +435,24 @@ export func f(a: RopeId, b: RopeId) -> RopeId => larger(a, b)
       expect(await wasmOfSource(source)).toEqual(await wasmOfSource(unbranded(source)))
     })
   }
+
+  // The same where a module imports another's brand: each module of the
+  // program without declares the type itself
+  test('of several modules', async () => {
+    const wasmOf = async (files: Record<string, string>) => {
+      const { load, path } = await loadFiles(files, { includeTests: false })
+      const { results, errors } = typecheckProgram(load.modules, path)
+      expect(errors).toEqual([])
+      return wasmOfWat(programToWat(load.modules, results, path))
+    }
+    const ropes = 'type RopeId = u32\nexport func new_rope() -> RopeId => 7\nexport func length(xs: [RopeId]u32, id: RopeId) -> u32 => xs[id] ?? 0\n'
+    const main = 'type Rope = u32\nimport "./ropes" (\n  "new_rope" func new_rope() -> Rope\n  "length" func length(xs: [Rope]u32, id: Rope) -> u32\n)\nexport func f(xs: [Rope]u32) -> u32 => length(xs, new_rope()) + length(xs, 2)\n'
+    const plain = (text: string) => text.replace(/\[(RopeId|Rope)\]/g, '[]')
+    expect(await wasmOf({
+      'ropes.ents': ropes.replace('type RopeId = u32', 'export type RopeId = brand u32'),
+      'main.ents': main.replace('type Rope = u32\nimport "./ropes" (\n', 'import "./ropes" (\n  "RopeId" type Rope = brand u32\n'),
+    })).toEqual(await wasmOf({ 'ropes.ents': plain(ropes), 'main.ents': plain(main) }))
+  })
 })
 
 describe('the editor', () => {

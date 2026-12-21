@@ -7086,17 +7086,26 @@ export interface HostItem {
   ranges: HostRange[]
   // The brand of each wasm value of params and results, where one is a
   // number of a brand (reference 2.13): the host sees it under its name
-  brands?: { params: (string | null)[]; results: (string | null)[] }
+  brands?: { params: (HostBrand | null)[]; results: (HostBrand | null)[] }
+}
+
+// A brand the host sees: its name in the module that declares it, and that
+// module's file, which tells brands of one name apart
+export interface HostBrand {
+  name: string
+  home: string
 }
 
 // The brand each wasm value of these fields is, where a field is a number of
-// a brand whose name is a C name; null for any other
-function brandNames(fields: readonly RT.ResolvedField[]): (string | null)[] {
+// a declared brand; null for any other. (A generic type's application has no
+// name of its own.)
+function brandNames(fields: readonly RT.ResolvedField[]): (HostBrand | null)[] {
   return fields.flatMap((f) => {
     const values = flattenType(f.type)
-    const name = RT.typeToString(f.type)
-    const brand = RT.opaqueBrand(f.type) && !RT.claimedIndex(f.type) && values.length === 1 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && RT.unwrap(RT.brandBase(f.type)).kind === 'primitive'
-    return values.map(() => (brand ? name : null))
+    const brand = RT.opaqueBrand(f.type)
+    const home = brand?.home
+    const own = brand && home !== undefined && !RT.claimedIndex(f.type) && values.length === 1 && RT.unwrap(RT.brandBase(f.type)).kind === 'primitive'
+    return values.map(() => (own ? { name: brand.key.slice(home.length + 1), home } : null))
   })
 }
 

@@ -177,6 +177,7 @@ ImportGroupItem = stringLiteral ImportItem
 ImportItem      = "func" typeIdent ParamList "->" "type"            -- typeFunc: a generic type
                 | "func" ident? FuncSignature                       -- func
                 | "global" ident TypeAnnotation                     -- global
+                | TypeDecl                                          -- type: a brand
 ```
 
 The first string names the module: a host module (`"env"`, `"wasi_snapshot_preview1"`), or another source file when it starts with `./`, `../` or `/`. The second names what is imported, and the declaration after it gives the name it is known by here and its signature:
@@ -204,10 +205,20 @@ import "./containers" (
 
 An imported function may be written without a name, but then nothing can call it.
 
+**A brand from another source module** is imported by writing its declaration again, under the name it has here (the reference, 2.13). Any other type declaration parses as an import item, so that the checker can say that only a brand is imported.
+
+```encantis
+import "./ropes" (
+  "RopeId" type Rope = brand u32
+  "length" func length(id: Rope) -> u32
+)
+```
+
 ### Exports
 
 ```ebnf
-ExportDecl = "export" stringLiteral Exportable   -- named
+ExportDecl = "export" TypeDecl                   -- type: a brand, by its name
+           | "export" stringLiteral Exportable   -- named
            | "export" Exportable                 -- unnamed
 Exportable = FuncDecl | GlobalDecl | MemoryDecl
 ```
@@ -219,9 +230,10 @@ export global counter: i32 = 0
 export memory                                      // exported as "memory"
 export memory 8
 export "mem" memory 8
+export type RopeId = brand u32                     // exported as "RopeId"
 ```
 
-An export without a string takes the declaration's name. A function without a name, and one named with a capital (`func Area(w: u32) -> u32`, `upperName`), parse so that the checker can say what is wrong: a function has a lower-case name (the reference, 3.4).
+An export without a string takes the declaration's name. A type is exported only so, and only a brand: any other type declaration parses after `export`, so that the checker can say so. A function without a name, and one named with a capital (`func Area(w: u32) -> u32`, `upperName`), parse so that the checker can say what is wrong: a function has a lower-case name (the reference, 3.4).
 
 ### Functions
 

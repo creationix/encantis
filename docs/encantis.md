@@ -5013,7 +5013,7 @@ a value takes one conversion: write the first in parentheses, (-1:i32) as u32
 
 ### 2.11 Type Names
 
-`type Name = Type` gives a type a name. A `type` declaration stands at module level (in a function body it is a syntax error), and the name is a type identifier, which starts with a capital letter ([1.3](#13-type-identifiers)). The declarations of a module come in any order: a name can be used above the line that declares it, and names can refer to each other, also round to themselves through a pointer or a slice ([Types That Refer to Themselves](#types-that-refer-to-themselves)). A name is declared once in its module: a second `type` of the same name is refused (`'P' is already declared (first declared at 4:6)`), and the first stands ([How variants are named](#how-variants-are-named)). A name is not exported or imported: a module that needs the type declares it again or writes it out ([7.1](#71-imports)). `type Name = extern (fields)` declares a struct with C's layout in memory ([C Layout](#c-layout-extern)); it can only be declared so, by name, and a module that needs it declares it again, `extern` too.
+`type Name = Type` gives a type a name. A `type` declaration stands at module level (in a function body it is a syntax error), and the name is a type identifier, which starts with a capital letter ([1.3](#13-type-identifiers)). The declarations of a module come in any order: a name can be used above the line that declares it, and names can refer to each other, also round to themselves through a pointer or a slice ([Types That Refer to Themselves](#types-that-refer-to-themselves)). A name is declared once in its module: a second `type` of the same name is refused (`'P' is already declared (first declared at 4:6)`), and the first stands ([How variants are named](#how-variants-are-named)). A name is not exported or imported: a module that needs the type declares it again or writes it out ([7.1](#71-imports)). A brand is the one type that is, as it is its module's own ([Across Modules and at the Host](#across-modules-and-at-the-host)). `type Name = extern (fields)` declares a struct with C's layout in memory ([C Layout](#c-layout-extern)); it can only be declared so, by name, and a module that needs it declares it again, `extern` too.
 
 A name is not a new type (a brand is one, [2.13](#213-brands)). It is the type it names, wherever it is used: `type Meters = u32` and `type Feet = u32` are both `u32`, so a `Meters` passes where a `Feet` is wanted, and either is a `u32` in arithmetic. Messages say the name that was written (`cannot assign int(8) to Small`). Any type can be named: a number, a ranged integer (`type Small = u32#8`), a pointer, a slice, an array, an optional, a tuple or struct, a function type (`type Scale = (u32) -> u32`), a generic type applied (`type Bytes = Vec(u8)`, [8.5](#85-generic-types)), or a name (`type Pt = Point`). A name in parentheses is the name, as any type is ([2.7](#27-tuple-types)).
 
@@ -5564,11 +5564,50 @@ test "a set is made with as, and read as its struct" {
 
 #### Across Modules and at the Host
 
-A brand is known by its name, with the type it is of. Types are not imported ([2.11](#211-type-names)): a module that uses another's brand declares it again, `type RopeId = brand u32`, and its import writes it, `"length" func length(id: RopeId) -> u32`. An import that writes `u32` for it is refused, as an import that writes another type is.
+**A brand belongs to the module that declares it.** It is known by that module and its name there, so two modules' brands of one name and one type are two brands: where `ropes.ents` and `cells.ents` each declare `type RopeId = brand u32`, an id of one is no id of the other, and a module that declares a `RopeId` of its own has neither.
 
-So brands of one name and one type in two modules are one brand. Within a module a brand is sound; across modules it is not: where two modules each declare `type RopeId = brand u32` for ids of their own, a module that imports from both can give one's id where the other's is wanted. Importing a brand, as a generic type is imported, would tell them apart: [#760](https://github.com/creationix/encantis/issues/760).
+A module exports a brand with `export type RopeId = brand u32`, by its name, and another module uses it only by importing it. The import writes the declaration again, as a function's import writes its signature ([7.1](#71-imports)), alone or in a group, and under the name of the module's choosing: `import "./ropes" "RopeId" type Rope = brand u32` is `ropes.ents`'s `RopeId`, called `Rope` here. A module imports a brand from the module that declares it, which every module that imports it agrees on, through any number of modules between: a module that imports `RopeId` and exports `func shelve(id: RopeId) -> RopeId` gives and takes `ropes.ents`'s ids. A module exports only the brands it declares.
 
-The host sees the type a brand is of: an exported `func rope_len(id: RopeId) -> u32` takes an `i32`. Nothing checks that what the host gives is one, but for the range of a brand of a ranged type, which is checked as any range is ([7.2](#72-exports)). `encantis lib`'s FFI header names it, `typedef uint32_t lib_RopeId;`, so the intent reaches C, and uses the name for its parameters and results.
+<!-- spec:begin compile -->
+
+```ents
+// ropes.ents
+export type RopeId = brand u32
+
+export func new_rope() -> RopeId => 7
+export func length(id: RopeId) -> u32 => id as u32
+```
+
+```ents
+// main.ents
+import "./ropes" (
+  "RopeId" type Rope = brand u32
+  "new_rope" func new_rope() -> Rope
+  "length" func length(id: Rope) -> u32
+)
+
+export func f() -> u32 {
+  let r: Rope = new_rope()
+  return length(r) + length(2)
+}
+```
+
+<!-- spec:end -->
+
+When the program is checked, what an import writes is compared with the export, as it is for a function:
+
+| Mistake | Error |
+|---|---|
+| Another type under the brand | `import 'RopeId' of './ropes' writes type RopeId = brand u64, but the module exports a brand of u32` |
+| A name that is no brand | `'length' in './ropes' is not a brand` |
+| A type that is no brand | `an import of a type imports a brand: type Plain = ... is no brand` |
+| A brand of a host import | `a brand is imported from a source module, and 'env' is the host's: the host knows no brand` |
+| An import of a function that writes the module's own `RopeId` for another module's | `import 'new_rope' of './ropes' writes func() -> RopeId, but the module exports func() -> RopeId: the RopeId written here is main.ents's, and the one it exports is ropes.ents's. A brand is its module's own, and another module uses it by importing it, as in "RopeId" type RopeId = brand u32` |
+| `export type` of a type that is no brand | `only a brand is exported: type Count is the type it names, which every module can write as it is, so it needs no export` |
+
+Only a brand is exported or imported as a type: any other type is the type it names, which every module writes as it is ([2.11](#211-type-names)). A test block imports no brand; the module imports it, for its tests too. A generic brand is imported as any generic type is, `"Id" func Id(comptime T: type) -> type` ([8.5](#85-generic-types)), and its applications are the declaring module's, whichever module applies it.
+
+The host sees the type a brand is of: an exported `func rope_len(id: RopeId) -> u32` takes an `i32`. Nothing checks that what the host gives is one, but for the range of a brand of a ranged type, which is checked as any range is ([7.2](#72-exports)). `encantis lib`'s FFI header names each brand of the program once, `typedef uint32_t lib_RopeId;`, by its name in the module that declares it, whatever an importer calls it, so the intent reaches C, and uses the name for its parameters and results. Brands of one name of several modules are each named with their module's file too: `lib_ropes_RopeId`, `lib_cells_RopeId`.
 
 <!-- spec:begin compile -->
 
@@ -13214,7 +13253,7 @@ The declaration an import writes is what a reader of the importing file sees, an
 
 The source modules of a program form a graph without cycles: when two modules need each other, what both need goes into a third that each imports.
 
-Types are structural, so a struct type that two modules share is declared again (or written out) in each; a `type` is not imported.
+Types are structural, so a struct type that two modules share is declared again (or written out) in each; a `type` is not imported. A brand is: it is its module's own, and an import writes its declaration again, `"RopeId" type RopeId = brand u32` ([2.13](#across-modules-and-at-the-host)).
 
 Two imports under one local name are an error, also where the functions they import take different parameters:
 
@@ -13281,7 +13320,7 @@ When a file is checked without the files it imports (the editor's web worker, a 
 
 ### 7.2 Exports
 
-`export` before a declaration gives it a name outside the module. What can be exported is a function, a global, the memory ([7.3](#73-memory-declarations)), and a generic function or generic type, which other source modules can then import. `data`, `def`, `type` and an import cannot be exported (a syntax error): a module shares data through a function or a global that holds its address.
+`export` before a declaration gives it a name outside the module. What can be exported is a function, a global, the memory ([7.3](#73-memory-declarations)), a generic function or generic type, and a brand (`export type RopeId = brand u32`, by its own name, [2.13](#across-modules-and-at-the-host)), which other source modules can then import. `data`, `def` and an import cannot be exported (a syntax error), nor a `type` that is no brand (an error that says so): a module shares data through a function or a global that holds its address.
 
 The export name is the declaration's own name, and `"memory"` for the memory. `export "name"` before the declaration gives another name, any string, also one with a double quote, a backslash or a character outside ASCII (so can the names an import writes), as long as it is UTF-8 text: a byte that is part of no character is refused (`export "a\x80"`: ``an export's name is UTF-8 text: \x80 is no character of it``); the declaration keeps its own name in the module. Each export name is used once in a module. Any two exports of one name are refused at the second, as where `export "f"` gives a function another one's name (``export name 'f' is used twice: give one an explicit name, as in export "f_2" func k(...)``). An exported global of several values is exported under the name of each part (`size_w` and `size_h` for `size` below), and those names count as its exports: beside it, `export func size_w()` is `export name 'size_w' is used twice`:
 

@@ -9,7 +9,7 @@
 // what was left out.
 // =============================================================================
 
-import type { Module, Span } from '@encantis/compiler/ast';
+import { importedLocal, type Module, type Span } from '@encantis/compiler/ast';
 import { isGenericDecl } from '@encantis/compiler/checker';
 import type { ParseResult } from '@encantis/compiler/parser';
 import { pieces } from './scan';
@@ -201,7 +201,7 @@ export function untrusted(module: Module, text: string, leftOut: Span[], errors:
       case 'EnumDecl':
         return of(decl.span, [item.ident, ...item.variants.map((variant) => variant.name)]);
       case 'ImportDecl':
-        return of(decl.span, item.items.flatMap(({ item: imported }) => (imported.ident ? [imported.ident] : [])));
+        return of(decl.span, item.items.flatMap(({ item: imported }) => importedLocal(imported) ?? []));
       default:
         // A test's names are its own; a memory has none.
         return of(decl.span, []);

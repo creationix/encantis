@@ -3,7 +3,7 @@
 // breadcrumbs and in Go to Symbol (Ctrl+Shift+O)
 // =============================================================================
 
-import type { Declaration, Field, ImportDecl, Module, Pattern, Span, TestItem, Type } from '@encantis/compiler/ast';
+import { type Declaration, type Field, type ImportDecl, importedLocal, type Module, type Pattern, type Span, type TestItem, type Type } from '@encantis/compiler/ast';
 import { type DocumentSymbol, type Range, SymbolKind } from 'vscode-languageserver/lib/common/api';
 import { spellString } from '@encantis/compiler/checker';
 import { nameAfter } from './scan';
@@ -44,8 +44,9 @@ export function outline(module: Module, text: string, positionAt: (offset: numbe
   function imported(decl: ImportDecl): DocumentSymbol {
     const items = decl.items.map((item) => {
       const inner = item.item;
-      const name = inner.ident ?? item.name;
-      const kind = inner.kind === 'ImportGlobal' ? SymbolKind.Variable : inner.kind === 'ImportTypeFunc' ? SymbolKind.Struct : SymbolKind.Function;
+      const name = importedLocal(inner) ?? item.name;
+      const kind =
+        inner.kind === 'ImportGlobal' ? SymbolKind.Variable : inner.kind === 'ImportTypeFunc' ? SymbolKind.Struct : inner.kind === 'TypeDecl' ? typeKind(inner.type) : SymbolKind.Function;
       return named(name, kind, item.span, inner.span.start);
     });
     const name = `import "${decl.module}"`;

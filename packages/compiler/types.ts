@@ -255,6 +255,9 @@ export interface Brand {
   // What an opaque brand is of, as declared (Slot's u32#8): a range found
   // under it later (a narrowed RopeId's u32#9) is dropped back to this
   of?: ResolvedType
+  // The file of the module that declares a declared brand, for messages:
+  // its key is that file and the brand's name there
+  home?: string
 }
 export interface BrandFunc {
   param: string

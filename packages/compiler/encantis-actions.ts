@@ -471,6 +471,11 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.ImportFunc
   },
 
+  // "RopeId" type RopeId = brand u32: a brand of the module imported from
+  ImportItem_type(decl): AST.TypeDecl {
+    return decl.toAST() as AST.TypeDecl
+  },
+
   ImportItem_global(_global, ident, typeAnnotation): AST.ImportGlobal {
     return {
       kind: 'ImportGlobal',
@@ -478,6 +483,11 @@ export const semanticsActions: Record<string, SemanticAction> = {
       type: typeAnnotation.toAST(),
       span: span(this),
     } as AST.ImportGlobal
+  },
+
+  // export type RopeId = brand u32: the module's declaration, exported
+  ExportDecl_type(_export, decl): AST.TypeDecl {
+    return { ...(decl.toAST() as AST.TypeDecl), exported: true, span: span(this) }
   },
 
   ExportDecl_named(_export, name, item): AST.ExportDecl {

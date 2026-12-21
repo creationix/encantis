@@ -62,7 +62,15 @@ export interface ImportDecl extends BaseNode {
 export interface ImportItem extends BaseNode {
   kind: 'ImportItem'
   name: string
-  item: ImportFunc | ImportTypeFunc | ImportGlobal
+  // A brand of another module, its declaration written again: type RopeId =
+  // brand u32 (reference 2.13)
+  item: ImportFunc | ImportTypeFunc | ImportGlobal | TypeDecl
+}
+
+// The name an import item has in the module, where it writes one: a
+// function's or global's own, a generic type's, a brand's
+export function importedLocal(item: ImportItem['item']): string | null {
+  return item.kind === 'TypeDecl' ? item.ident.name : item.ident
 }
 
 export interface ImportFunc extends BaseNode {
@@ -161,6 +169,9 @@ export interface TypeDecl extends BaseNode {
   // `type RopeId = brand u32`: a type of its own, which only itself, an
   // untyped constant and `as` give a value of (reference 2.13)
   brand?: true
+  // `export type RopeId = brand u32`: other modules import it by its name.
+  // The declaration stays one of the module; its span starts at `export`.
+  exported?: true
 }
 
 // enum Name { Variant1, Variant2(payload), ... }

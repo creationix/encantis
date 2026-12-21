@@ -54,15 +54,22 @@ Encantis {
   // A generic type is imported as the function it is, and that is the only
   // import item a capitalised name can have. It comes first for the reason
   // FuncDecl_typeFunc does.
+  // A brand of another module is imported by writing its declaration again,
+  // `"RopeId" type RopeId = brand u32`, as a function's signature is. Any
+  // other type declaration parses here, for the checker to refuse.
   ImportItem = func typeIdent ParamList "->" type  -- typeFunc
              | func ident? FuncSignature           -- func
              | global ident TypeAnnotation         -- global
+             | TypeDecl                            -- type
 
   // ============================================================================
   // Exports
   // ============================================================================
 
-  ExportDecl = export stringLiteral Exportable  -- named
+  // `export type RopeId = brand u32` exports a brand, by its name. Any
+  // other type declaration parses here, for the checker to refuse.
+  ExportDecl = export TypeDecl                   -- type
+             | export stringLiteral Exportable  -- named
              | export Exportable                 -- unnamed
 
   Exportable = FuncDecl

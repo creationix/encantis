@@ -1,0 +1,33 @@
+// Brands across modules: a brand belongs to the module that declares it, and
+// another module uses it by importing it, writing its declaration again as an
+// import writes a function's signature. The ids new_rope hands out are
+// ropes.ents's RopeId here too, whatever this module calls the brand.
+
+import "./ropes" (
+  "RopeId" type Rope = brand u32
+  "new_rope" func new_rope(length: u32) -> Rope
+  "longest" func longest() -> Rope
+  "length_of" func length_of(id: Rope) -> u32
+)
+
+type Colour = brand u32#4               // an index proven by its type: 4 colours
+
+data palette: *[Colour]u32 = [0xff0000ff, 0x00ff00ff, 0x0000ffff, 0xffffffff]
+
+// The colour as RGBA: a load with no check, as a Colour is one of 4
+export func rgba(c: Colour) -> u32 => palette[c]
+
+// The length of the longest rope
+export func longest_length() -> u32 => length_of(longest())
+
+test "a rope's id is the brand of the module that hands it out" {
+  let short = new_rope(3)
+  let long = new_rope(12)
+  assert longest() == long
+  assert length_of(short) == 3
+  assert longest_length() == 12
+  assert rgba(2) == 0x0000ffff
+  // palette[short] is an error: a rope is no colour. So would a RopeId this
+  // module declared itself be no Rope: an import that wrote it for
+  // new_rope's result would be refused.
+}

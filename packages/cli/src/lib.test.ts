@@ -299,6 +299,37 @@ u32 w2c_demo_first(w2c_demo*, u32, u32);
     expect(files?.c).toContain('demo_RopeId demo_rope_len(demo_ffi* p, demo_RopeId a0, uint32_t a1)')
   })
 
+  test('each brand of the program is one C type, by its name where it is declared, with its module where two share a name', async () => {
+    const { load, path } = await loadFiles({
+      'main.ents': `import "./ropes" (
+  "RopeId" type Rope = brand u32
+  "new_rope" func new_rope() -> Rope
+)
+import "./cells" "CellId" type CellId = brand u32
+import "./cells" "RopeId" type CellRope = brand u32
+export func make() -> Rope => new_rope()
+export func keep(r: Rope, c: CellId) -> Rope => r
+export func cell(r: CellRope) -> CellRope => r
+`,
+      'ropes.ents': 'export type RopeId = brand u32\nexport func new_rope() -> RopeId => 7\n',
+      'cells.ents': 'export type RopeId = brand u32\nexport type CellId = brand u32\n',
+    }, { includeTests: false })
+    const { results, errors } = typecheckProgram(load.modules, path)
+    expect(errors).toEqual([])
+    const hosts: HostItem[] = []
+    programToWat(load.modules, results, path, { hosts })
+    const header = `void wasm2c_demo_instantiate(w2c_demo*);
+u32 w2c_demo_make(w2c_demo*);
+u32 w2c_demo_keep(w2c_demo*, u32, u32);
+u32 w2c_demo_cell(w2c_demo*, u32);
+`
+    const h = ffiFiles('demo', header, true, hosts)?.h ?? ''
+    expect(h.match(/typedef uint32_t .*;/g)).toEqual(['typedef uint32_t demo_ropes_RopeId;', 'typedef uint32_t demo_CellId;', 'typedef uint32_t demo_cells_RopeId;'])
+    expect(h).toContain('DEMO_FFI_API demo_ropes_RopeId demo_make(demo_ffi* p);')
+    expect(h).toContain('DEMO_FFI_API demo_ropes_RopeId demo_keep(demo_ffi* p, demo_ropes_RopeId a0, demo_CellId a1);')
+    expect(h).toContain('DEMO_FFI_API demo_cells_RopeId demo_cell(demo_ffi* p, demo_cells_RopeId a0);')
+  })
+
   test("a wabt without wasm_rt_init_thread is set up on the first thread only", () => {
     const files = ffiFiles('demo', HEADER, false)
     expect(files?.c).not.toContain('wasm_rt_init_thread')

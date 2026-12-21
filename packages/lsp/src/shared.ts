@@ -4,7 +4,7 @@
 // renames that go from one file to another are found by them.
 // =============================================================================
 
-import type { ExportDecl, Module } from '@encantis/compiler/ast';
+import { type ExportDecl, importedLocal, type Module, type TypeDecl } from '@encantis/compiler/ast';
 import { type ProgramCheckResult, type TypeCheckResult, typecheck } from '@encantis/compiler/checker';
 import { getSourceImports, isSourceImport, resolveModulePath } from '@encantis/compiler/loader';
 import { parse } from '@encantis/compiler/parser';
@@ -26,11 +26,17 @@ export interface SharedName {
   uses: number[];
   // Where an import writes the name it is exported by: at its quote
   quoted?: number;
+  // A brand is exported by its own name, which a rename where it is declared
+  // renames in every import of it too (export type RopeId = brand u32)
+  byOwnName?: true;
 }
 
 // Where a module's export of a name declares its name: the offset and the
 // name, or the export's start for one with no name of its own (a memory).
 export function exportedAt(module: Module, text: string, name: string): { offset: number; length: number } | null {
+  // A brand is exported by its name (export type RopeId = brand u32)
+  const brand = module.decls.find((d): d is TypeDecl => d.kind === 'TypeDecl' && !!d.exported && d.ident.name === name);
+  if (brand) return { offset: brand.ident.span.start, length: name.length };
   const decl = module.decls.find((d): d is ExportDecl => d.kind === 'ExportDecl' && d.name === name);
   if (!decl) return null;
   const item = decl.item;
@@ -56,15 +62,21 @@ export function sharedNames(module: Module, check: TypeCheckResult, text: string
     const { offset: at, length } = found;
     shared.push({ uri, exported: decl.name, name: text.slice(at, at + length), at, uses: usesOf(at) });
   }
+  for (const decl of module.decls) {
+    if (decl.kind !== 'TypeDecl' || !decl.exported) continue;
+    const at = decl.ident.span.start;
+    shared.push({ uri, exported: decl.ident.name, name: decl.ident.name, at, uses: usesOf(at), byOwnName: true });
+  }
   for (const decl of getSourceImports(module, true)) {
     const from = uriOf(decl.module);
     if (from === null) continue;
     for (const { name: exported, item, span } of decl.items) {
       const quoted = span.start;
       // (an import with no name here is at the name it is exported by)
-      const name = item.ident ?? /^"[^"]*"/.exec(text.slice(quoted, quoted + 300))?.[0] ?? '';
-      const at = item.ident ? nameAfter(text, item.ident, item.span.start) : quoted;
-      shared.push({ uri: from, exported, name, at, uses: item.ident ? usesOf(at) : [], quoted });
+      const local = importedLocal(item);
+      const name = local ?? /^"[^"]*"/.exec(text.slice(quoted, quoted + 300))?.[0] ?? '';
+      const at = item.kind === 'TypeDecl' ? item.ident.span.start : local ? nameAfter(text, local, item.span.start) : quoted;
+      shared.push({ uri: from, exported, name, at, uses: local ? usesOf(at) : [], quoted });
     }
   }
   return shared;

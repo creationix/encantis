@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
-import type { HostItem, HostRange } from '@encantis/compiler/codegen'
+import type { HostBrand, HostItem, HostRange } from '@encantis/compiler/codegen'
 
 // How the library checks the module's memory accesses (each load and store).
 // auto:   wasm2c's own choice: guard pages where they work (64-bit, mmap,
@@ -573,18 +573,25 @@ export function ffiFiles(name: string, header: string, threads = true, hosts: re
   const n = name
   const T = (t: string) => FFI_TYPES[t]
   // A brand is a C type of its own name (reference 2.13): <n>_RopeId, a
-  // typedef of the type it is of, which nothing checks
+  // typedef of the type it is of, which nothing checks. Each brand of the
+  // program is one, whatever an importer calls it; brands of one name, of
+  // several modules, are each named with their module too: <n>_ropes_RopeId.
   const named = exports.some((e) => e.wasm)
   const brandsOf = new Map(hosts.flatMap((item) => {
     if (!item.brands || item.dir !== 'export' || item.kind !== 'func') return []
     const e = named ? exports.find((x) => x.wasm?.includes(item.name)) : inFfi(item) ? exports.find((x) => x.c === item.name) : undefined
     return e ? [[e, item.brands] as const] : []
   }))
+  const homes = new Map<string, Set<string>>()
+  for (const b of [...brandsOf.values()].flatMap((bs) => [...bs.params, ...bs.results])) if (b) homes.set(b.name, (homes.get(b.name) ?? new Set()).add(b.home))
+  const cName = (s: string) => s.replace(/[^A-Za-z0-9_]/g, '_')
   const typedefs = new Map<string, string>()
-  const C = (e: FfiExport, t: string, brand: string | null | undefined) => {
+  const C = (e: FfiExport, t: string, brand: HostBrand | null | undefined) => {
     if (!brand) return T(t)
-    typedefs.set(`${n}_${brand}`, T(t))
-    return `${n}_${brand}`
+    const file = brand.home.slice(brand.home.lastIndexOf('/') + 1).replace(/\.ents$/, '')
+    const own = (homes.get(brand.name)?.size ?? 1) > 1 ? `${n}_${cName(file)}_${cName(brand.name)}` : `${n}_${cName(brand.name)}`
+    typedefs.set(own, T(t))
+    return own
   }
   const args = (e: FfiExport) => e.params.map((p, i) => `, ${C(e, p, brandsOf.get(e)?.params[i])} a${i}`).join('')
   const sig = (e: FfiExport) => `${C(e, e.result, brandsOf.get(e)?.results[0])} ${n}_${e.c}(${n}_ffi* p${args(e)})`

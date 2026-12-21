@@ -360,6 +360,9 @@ class MetaBuilder {
         if (!scoped && this.checkResult.symbols.get(name)?.kind !== 'typefunc') continue
         const offset = this.findImportFuncOffset(item, name)
         this.addSymbol(name, 'type', this.source.slice(offset + name.length, item.item.span.end), offset, undefined, name, scoped ? item.span.start : undefined)
+      } else if (item.item.kind === 'TypeDecl') {
+        // A brand of another module is a type of this one, declared here
+        this.collectTypeDecl(item.item)
       }
     }
   }
@@ -367,6 +370,7 @@ class MetaBuilder {
   private findImportFuncOffset(item: AST.ImportItem, name: string): number {
     // If ident is specified, use its position in the item
     // Otherwise, the name comes from item.name
+    if (item.item.kind === 'TypeDecl') return item.item.ident.span.start
     const ident = item.item.kind === 'ImportGlobal' ? undefined : item.item.ident
     if (ident) {
       // Search for the ident after "func" keyword
@@ -708,7 +712,8 @@ class MetaBuilder {
     const sym = this.checkResult.symbols.get(decl.ident.name)
     if (!sym || sym.kind !== 'type') return
 
-    const declared = this.shownType(decl.type, sym.type)
+    // A brand is shown as it is declared, a brand of its type (reference 2.13)
+    const declared = decl.brand ? `brand ${writtenText(this.source, decl.type.span.start, decl.type.span.end)}` : this.shownType(decl.type, sym.type)
     const symbolIndex = this.addSymbol(decl.ident.name, 'type', declared, decl.ident.span.start)
     this.typeRegistry.registerWithSymbol(sym.type, symbolIndex)
   }
