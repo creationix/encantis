@@ -1495,6 +1495,9 @@ class CheckContext {
   private readonly importedBrands = new Map<AST.TypeDecl, { decl: AST.ImportDecl; item: AST.ImportItem }>()
   // Those whose import failed, and was said
   private readonly refusedBrands = new Set<Brand>()
+  // The name each brand has in this module, by its key: its own, or the one
+  // its import gives it (`"RopeId" type Rope = brand u32`)
+  private readonly brandNames = new Map<string, string>()
   private readonly typesDeclaring = new Set<AST.TypeDecl>()
   // The names of the module's defs, wherever they are declared: a comptime
   // value parameter cannot have one (the parser puts a def in for its name)
@@ -2869,6 +2872,30 @@ class CheckContext {
     return theirs
   }
 
+  // Two types that read alike for brands of two modules that read alike, each
+  // as this module knows it, with whose it is (reference 2.13): RopeId
+  // (ok.ents's) and Rope (ropes.ents's RopeId). A brand of a part is said
+  // after the types: *RopeId and *RopeId, then whose each RopeId is.
+  private brandsShown(a: ResolvedType, b: ResolvedType): [string, string] | undefined {
+    const [sa, sb] = [typeToString(a), typeToString(b)]
+    if (sa !== sb) return undefined
+    const pair = brandsReadAlike(a, b)
+    if (!pair) return undefined
+    const [own, other] = pair.map((t) => this.brandShown(t))
+    if (pair[0] === a && pair[1] === b) return [`${own.here} (${own.whose})`, `${other.here} (${other.whose})`]
+    return [sa, `${sb}: the ${typeToString(pair[0])} here is ${own.whose}, and the one wanted is ${other.here === typeToString(pair[1]) ? other.whose : `${other.here} (${other.whose})`}`]
+  }
+
+  // A brand as this module knows it, and whose it is: the module that
+  // declares it, with its name there where that is another
+  private brandShown(t: ResolvedType): { here: string; whose: string } {
+    const brand = opaqueBrand(t) as Brand
+    const here = this.brandNames.get(brand.key) ?? typeToString(t)
+    const home = brand.home as string
+    const declared = brand.key.slice(home.length + 1)
+    return { here, whose: `${moduleShown(home)}'s${declared === here ? '' : ` ${declared}`}` }
+  }
+
   // A generic type of which only the name is known: its uses say nothing.
   private unknownTypeFunc(imported: AST.ImportTypeFunc, at: number, inTest = false): void {
     const name = imported.ident
@@ -3464,6 +3491,8 @@ class CheckContext {
     const imported = this.importedBrands.get(decl)
     if (imported) resolved = this.importBrand(imported.decl, imported.item, decl, resolved)
     else if (decl.brand && resolved !== RECOVERY) resolved = named(name, resolved, { key: `${this.filePath ?? ''}:${name}`, funcs: [], opaque: true, of: resolved, home: this.filePath ?? '' })
+    const brand = opaqueBrand(resolved)
+    if (brand && !this.brandNames.has(brand.key)) this.brandNames.set(brand.key, name)
     this.moduleScope.symbols.set(name, { kind: 'type', type: resolved })
     this.typeCache.set(name, resolved)
     if (holdsBrand(resolved)) this.brandedTypes.set(name, resolved)
@@ -10544,7 +10573,7 @@ class CheckContext {
         : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: an address needs an explicit cast (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
         : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}${this.endedAt.get(expr.span.start) ?? ''}`
         : this.shiftHint(expr, from, to) ?? this.constantFirstHint(expr, to) ?? this.layoutHint(expr, actual, to) ?? this.addressHint(expr, actual, (address) => typeAssignable(expected, address), prefix.startsWith('receiver')) ?? reordered(from, to, typeToString(expected))
-      const [shownActual, shownExpected] = shownApart(actual, expected)
+      const [shownActual, shownExpected] = this.brandsShown(actual, expected) ?? shownApart(actual, expected)
       if (from.kind === 'comptime_int' && to.kind === 'primitive' && to.name === 'i32') {
         // Point at the literal to annotate, even if the failing result
         // is a whole set or an intermediate value such as a quotient.
@@ -17114,6 +17143,28 @@ function brandsOfOtherTypes(written: ResolvedType, exported: ResolvedType): stri
     }
   }
   return ''
+}
+
+// The first two declared brands, at one place in two types, that are apart
+// and read alike: two modules' RopeId
+function brandsReadAlike(a: ResolvedType, b: ResolvedType, depth = 0): [ResolvedType, ResolvedType] | undefined {
+  if (depth > 16) return undefined
+  const [x, y] = [opaqueBrand(a), opaqueBrand(b)]
+  if (x && y && x.key !== y.key && x.home !== undefined && y.home !== undefined && typeToString(a) === typeToString(b)) return [a, b]
+  if (x || y) return undefined
+  const [u, v] = [unwrap(a), unwrap(b)]
+  const pairs: [ResolvedType, ResolvedType][] =
+    u.kind === 'pointer' && v.kind === 'pointer' ? [[u.pointee, v.pointee]]
+    : (u.kind === 'slice' || u.kind === 'array') && u.kind === v.kind ? [[u.element, (v as typeof u).element]]
+    : u.kind === 'tuple' && v.kind === 'tuple' && u.fields.length === v.fields.length ? u.fields.map((f, i) => [f.type, v.fields[i].type])
+    : u.kind === 'func' && v.kind === 'func' && u.params.length === v.params.length && u.returns.length === v.returns.length
+      ? [...u.params.map((p, i): [ResolvedType, ResolvedType] => [p.type, v.params[i].type]), ...u.returns.map((r, i): [ResolvedType, ResolvedType] => [r.type, v.returns[i].type])]
+    : []
+  for (const [p, q] of pairs) {
+    const found = brandsReadAlike(p, q, depth + 1)
+    if (found) return found
+  }
+  return undefined
 }
 
 // Whether a type is, or holds, one of these brands

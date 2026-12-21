@@ -13,9 +13,9 @@ import { programToWat } from './codegen'
 
 // What the checker says of a program of these files, `line:col message`, by
 // file where there are several
-async function said(files: Record<string, string> | string): Promise<string[]> {
+async function said(files: Record<string, string> | string, entry = 'main.ents'): Promise<string[]> {
   const given = typeof files === 'string' ? { 'main.ents': files } : files
-  const { load, path } = await loadFiles(given, { includeTests: true })
+  const { load, path } = await loadFiles(given, { includeTests: true }, entry)
   const { results } = typecheckProgram(load.modules, path, { includeTests: true })
   const several = Object.keys(given).length > 1
   return [...results].flatMap(([at, result]) => result.errors.map((e) => {
@@ -311,6 +311,35 @@ export func f() -> u32 => area(new_rope())
     })).toEqual([
       "main.ents:3:18 import 'area' of './cells' writes func(id: RopeId) -> u32, but the module exports func(id: RopeId) -> u32: the RopeId written here is ropes.ents's, and the one it exports is cells.ents's. A brand is its module's own, and another module uses it by importing it, as in \"RopeId\" type RopeId = brand u32",
     ])
+  })
+
+  test('of two modules, named in a message as the module knows each, and whose each is, where they read alike', async () => {
+    const ropes = 'export type RopeId = brand u32\nexport func length(id: RopeId) -> u32 => id as u32\nexport func lengths(ids: *RopeId) -> u32 => 0\n'
+    expect(await said({
+      'ok.ents': `import "./ropes" (
+  "RopeId" type Rope = brand u32
+  "length" func length(id: Rope) -> u32
+  "lengths" func lengths(ids: *Rope) -> u32
+)
+type RopeId = brand u32
+export func g(x: RopeId) -> u32 => length(x)
+export func h(xs: *RopeId) -> u32 => lengths(xs)
+export func k(r: Rope) -> RopeId {
+  let mine: RopeId = r
+  return mine
+}
+`,
+      'ropes.ents': ropes,
+    }, 'ok.ents')).toEqual([
+      "ok.ents:7:43 argument 1: cannot assign RopeId (ok.ents's) to Rope (ropes.ents's RopeId)",
+      "ok.ents:8:46 argument 1: cannot assign *RopeId to *RopeId: the RopeId here is ok.ents's, and the one wanted is Rope (ropes.ents's RopeId)",
+      // (these read apart, and are named as they read)
+      'ok.ents:10:22 cannot assign Rope to RopeId',
+    ])
+    expect(await said({
+      'ok.ents': 'import "./ropes" "RopeId" type Rope = brand u32\ntype CellId = brand u32\nexport func g(c: CellId) -> Rope => c\n',
+      'ropes.ents': ropes,
+    }, 'ok.ents')).toEqual(['ok.ents:3:37 cannot assign CellId to Rope'])
   })
 
   test('the same in its module and every module that imports it, through others', async () => {
