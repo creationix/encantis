@@ -61,7 +61,7 @@ import {
 import { TextDocument } from 'vscode-languageserver-textdocument';
 
 import { parse } from '@encantis/compiler/parser';
-import { type ImportDecl, type ImportItem, type Module, type Pattern, type Span, walkModule } from '@encantis/compiler/ast';
+import { type ImportDecl, type ImportItem, importedLocal, type Module, type Pattern, type Span, walkModule } from '@encantis/compiler/ast';
 import { BUILTIN_NAMES, fieldNamedAt, genericDeclaring, namedPartAt, type ProgramCheckResult, type TypeCheckResult, typecheck, typecheckProgram } from '@encantis/compiler/checker';
 import { getSourceImports, loadModule, realPathOf, resolveModulePath } from '@encantis/compiler/loader';
 import { buildMeta, type MetaError, type MetaHint, type MetaOptions, type MetaOutput, type MetaSymbol } from '@encantis/compiler/meta';
@@ -158,8 +158,6 @@ function formatSymbolDisplay(symbol: MetaSymbol, typeStr: string): string {
     }
     case 'type':
       return `type ${symbol.name} = ${typeStr}`;
-    case 'unique':
-      return `type ${symbol.name}@ = ${typeStr}`;
     case 'data':
       return symbol.value
         ? `data ${symbol.name}: ${typeStr} = ${symbol.value}`
@@ -298,7 +296,6 @@ const tokenLegend: SemanticTokensLegend = {
 function symbolKindToTokenType(kind: MetaSymbol['kind']): number {
   switch (kind) {
     case 'type':
-    case 'unique':
     case 'typeparam':
       return 0; // type
     case 'func':
@@ -1054,9 +1051,9 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const found = importItemAt(analysis.module, word.start);
     if (!found) return null;
     const { decl, item } = found;
-    const local = item.item.ident;
+    const local = importedLocal(item.item);
     const onName = word.start === item.span.start;
-    const onLocal = local !== null && word.start === nameAfter(text, local, item.item.span.start);
+    const onLocal = local !== null && word.start === (item.item.kind === 'TypeDecl' ? item.item.ident.span.start : nameAfter(text, local, item.item.span.start));
     if (!onName && !onLocal) return null;
     const target = resolveModulePath(decl.module, path, analysis.aliases);
     const open = documentAt(target, params.textDocument.uri);
@@ -1489,6 +1486,19 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     if (!renamed) return [];
     const changes: TextDocumentEdit[] = [];
     const left: string[] = [];
+    // A brand is exported by its own name: each import of it names it anew,
+    // after its own name there is renamed, where that is the same, below
+    const quotes = new Map<string, TextDocumentEdit['edits']>();
+    if (renamed.byOwnName) {
+      for (const other of await importersOf(files, uri, renamed.exported)) {
+        const text = await files.read(other);
+        if (text === null) continue;
+        const at = (offset: number) => offsetToPosition(text, offset);
+        const imports = (await files.shared(other)).filter((s) => s.exported === renamed.exported && fileOf(s.uri) === fileOf(uri) && s.quoted !== undefined);
+        const edits = imports.map((s) => ({ range: { start: at((s.quoted as number) + 1), end: at((s.quoted as number) + 1 + name.length) }, newText: newName }));
+        if (edits.length > 0) quotes.set(other, edits);
+      }
+    }
     for (const { uri: other, text, at: imported } of await sameNameIn(files, renamed)) {
       const document = documents.get(other);
       const analysis: Awaited<ReturnType<typeof closedAnalysis>> = document ? analysisOf(other, text) : await closedAnalysis(other, text);
@@ -1501,9 +1511,11 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       const at = (offset: number) => offsetToPosition(text, offset);
       changes.push({
         textDocument: { uri: other, version: document?.version ?? null },
-        edits: edited.edits.map((e) => ({ range: { start: at(e.start), end: at(e.end) }, newText: e.newText })),
+        edits: [...(quotes.get(other) ?? []), ...edited.edits.map((e) => ({ range: { start: at(e.start), end: at(e.end) }, newText: e.newText }))],
       });
+      quotes.delete(other);
     }
+    for (const [other, edits] of quotes) changes.push({ textDocument: { uri: other, version: documents.get(other)?.version ?? null }, edits });
     if (left.length > 0) {
       const message = `'${name}' keeps its name in ${left.map(decodeURIComponent).join(', ')}, where it could not be renamed to '${newName}'`;
       connection.sendNotification(ShowMessageNotification.type, { type: MessageType.Info, message });

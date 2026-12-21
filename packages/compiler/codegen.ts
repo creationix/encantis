@@ -7084,6 +7084,29 @@ export interface HostItem {
   results: string[]
   globals: string[]
   ranges: HostRange[]
+  // The brand of each wasm value of params and results, where one is a
+  // number of a brand (reference 2.13): the host sees it under its name
+  brands?: { params: (HostBrand | null)[]; results: (HostBrand | null)[] }
+}
+
+// A brand the host sees: its name in the module that declares it, and that
+// module's file, which tells brands of one name apart
+export interface HostBrand {
+  name: string
+  home: string
+}
+
+// The brand each wasm value of these fields is, where a field is a number of
+// a declared brand; null for any other. (A generic type's application has no
+// name of its own.)
+function brandNames(fields: readonly RT.ResolvedField[]): (HostBrand | null)[] {
+  return fields.flatMap((f) => {
+    const values = flattenType(f.type)
+    const brand = RT.opaqueBrand(f.type)
+    const home = brand?.home
+    const own = brand && home !== undefined && !RT.claimedIndex(f.type) && values.length === 1 && RT.unwrap(RT.brandBase(f.type)).kind === 'primitive'
+    return values.map(() => (own ? { name: brand.key.slice(home.length + 1), home } : null))
+  })
 }
 
 // The ranges in a value of `type` that crosses at wasm value `first` (or,
@@ -7201,7 +7224,9 @@ function exportToWat(decl: AST.ExportDecl, ctx: CodegenContext, hosts?: HostItem
     const sym = ctx.funcSyms?.get(item) ?? ctx.symbols.get(funcName)
     const checked = sym?.kind === 'func' && entryWrapper(watName, sym.type.params.map((p) => p.type), []) !== null
     const ranges = sym?.kind === 'func' ? funcRanges('export', sym.type) : []
-    if (sym?.kind === 'func' && ranges.length > 0) hosts?.push({ dir: 'export', name, kind: 'func', ...wasmSignature(sym.type), globals: [], ranges })
+    const brands = sym?.kind === 'func' ? { params: brandNames(sym.type.params), results: brandNames(sym.type.returns) } : null
+    const branded = !!brands && [...brands.params, ...brands.results].some((b) => b !== null)
+    if (sym?.kind === 'func' && (ranges.length > 0 || branded)) hosts?.push({ dir: 'export', name, kind: 'func', ...wasmSignature(sym.type), globals: [], ranges, ...(branded && { brands: brands ?? undefined }) })
     return `  (export ${watString(name)} (func $${watName}${checked ? '%entry' : ''}))${rangesNote(ranges)}`
   }
 
