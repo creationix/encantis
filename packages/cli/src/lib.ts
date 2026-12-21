@@ -588,7 +588,7 @@ export function ffiFiles(name: string, header: string, threads = true, hosts: re
   const typedefs = new Map<string, string>()
   const C = (e: FfiExport, t: string, brand: HostBrand | null | undefined) => {
     if (!brand) return T(t)
-    const file = brand.home.slice(brand.home.lastIndexOf('/') + 1).replace(/\.ents$/, '')
+    const file = brand.home.replace(/^.*[\\/]/, '').replace(/\.ents$/, '')
     const own = (homes.get(brand.name)?.size ?? 1) > 1 ? `${n}_${cName(file)}_${cName(brand.name)}` : `${n}_${cName(brand.name)}`
     typedefs.set(own, T(t))
     return own

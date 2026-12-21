@@ -17131,7 +17131,7 @@ function holdsBrandOf(t: ResolvedType, brands: ReadonlySet<Brand>, seen = new Se
 
 // A module, by its file's name, in a message: ropes.ents
 function moduleShown(file: string): string {
-  return file === '' ? 'this module' : file.slice(file.lastIndexOf('/') + 1)
+  return file === '' ? 'this module' : file.replace(/^.*[\\/]/, '')
 }
 
 // Whether an expression written before ` as T` needs parentheses around it
