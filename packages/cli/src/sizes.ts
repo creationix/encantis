@@ -207,6 +207,7 @@ export interface Comparison {
   removed: Sized[] // Only in the module before
   added: Sized[] // Only in the one after
   functions: { before: number; after: number } // How many each has
+  // (a part of another size is not the same, also where only the size the code section states of itself grew a byte)
   parts: Record<Part | 'total', { before: number; after: number; same: boolean }>
 }
 
@@ -224,7 +225,7 @@ export function compare(before: Measured, after: Measured): Comparison {
     added: only(1),
     functions: { before: before.functions.length, after: after.functions.length },
     parts: {
-      ...(Object.fromEntries(PARTS.map((p) => [p, { before: partSize(before, p), after: partSize(after, p), same: sameBytes(before.parts[p], after.parts[p]) }])) as Record<Part, Comparison['parts'][Part]>),
+      ...(Object.fromEntries(PARTS.map((p) => [p, { before: partSize(before, p), after: partSize(after, p), same: partSize(before, p) === partSize(after, p) && sameBytes(before.parts[p], after.parts[p]) }])) as Record<Part, Comparison['parts'][Part]>),
       total: { before: before.wasm.length, after: after.wasm.length, same: sameBytes(before.wasm, after.wasm) },
     },
   }
