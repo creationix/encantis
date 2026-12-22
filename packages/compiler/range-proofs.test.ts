@@ -98,7 +98,7 @@ describe('two compared variables prove the range between them (#657)', () => {
 
   test('only the two compared: nothing is worked out, and nothing that wraps', () => {
     expect(proves('row[a..c]', 'assert a <= b && b <= c && c <= 16')).toBe(false)
-    expect(proves('row[a..a + 4]', 'assert a <= 12')).toBe(false)
+    expect(proves('row[a..b]', 'assert a + 4 <= b && b <= 16')).toBe(false)
     expect(proves('row[a..a + c]', 'assert a + c <= 16')).toBe(false)
     expect(proves('row[a + 1..b]', 'assert a < b && b <= 16')).toBe(false)
     expect(proves('row[a..b]', 'let e = a + c', 'assert b <= 16', 'assert a <= e && e <= b')).toBe(false)
@@ -133,6 +133,34 @@ describe('two compared variables prove the range between them (#657)', () => {
       ['s[a + 1..]', 'a < s.len'], ['s[a + 1..]', 'a <= s.len - 1'], ['s[a..]', 'a + b <= s.len'], ['s[..b - a]', 'a <= b && b <= s.len'], ['s[a..]', '0 <= s.len - a'], ['s[w..w + v]', 'w <= w + v && w + v <= s.len'],
       ['row[a..]', 'a + 1 <= 16'],
     ]) expect([range, c, proves(range, `assert ${c}`)]).toEqual([range, c, false])
+  })
+
+  // (#763)
+  test('a number taken from a sum that is at least it, or added to one with room, cannot wrap', () => {
+    for (const [range, c] of [
+      ['s[a - 1..b]', 'a >= 1 && a <= b && b <= s.len'], ['s[..b - 1]', 'b > 0 && b <= s.len'], ['s[..s.len - 1]', 's.len != 0'], ['s[b - 2..b]', '2 <= b && b <= s.len'], ['s[a..b - 1]', 'a <= b - 1 && 0 != b && b <= s.len'],
+      ['s[a - b - 1..]', 'a - b > 0 && a - b <= s.len'], ['p.ids[p.used - 1..]', 'p.used > 0 && p.used <= p.ids.len'], ['row[a - 3..]', 'a > 2 && a < 17'], ['s[t.x - 1..]', 't.0 != 0 && t.x <= s.len'],
+      ['row[a..a + 4]', 'a <= 12'], ['s[a..a + 4]', 'a <= 1000 && a + 4 <= s.len'], ['s[a..a + k8]', 'a < 9 && a + 8 <= s.len'], ['s[a - 1..a + 1]', 'a > 0 && a < 99 && a + 1 <= s.len'], ['s[a..a + 4]', 'a <= 4294967291 && a + 4 <= s.len'],
+      ['s[a + b..a + b + 2]', 'a + b <= 5 && a + b + 2 <= s.len'],
+    ]) expect([range, c, proves(range, `assert ${c}`)]).toEqual([range, c, true])
+    for (const [range, c] of [
+      ['s[a - 1..b]', 'a <= b && b <= s.len'], ['s[a - 2..b]', 'a >= 1 && a <= b && b <= s.len'], ['s[..b - 1]', 'b != 1 && b <= s.len'], ['s[..b - 1]', 'b > 0'], ['s[a..b - 1]', 'a <= b && 0 != b && b <= s.len'],
+      ['s[a - 1..]', 'a - 1 > 0 && a <= s.len'], ['s[1 - a..]', 'a > 0 && a <= s.len'], ['s[i as u32 - 1..]', 'i > 0 && i as u32 <= s.len'], ['s[w - 1..]', 'w > 0 && w <= s.len'], ['s[count - 1..]', 'count > 0 && count <= s.len'],
+      ['row[a..a + 4]', 'a <= 13'], ['s[a..a + 4]', 'a <= 4294967292 && a + 4 <= s.len'], ['s[a..a + c]', 'a <= 9 && a + c <= s.len'], ['s[a..]', 'a <= 9 && a + 1 <= s.len'], ['s[a + 1..a + 4]', 'a <= 9 && a + 4 <= s.len'],
+      ['s[w..w + 4]', 'w <= 9 && w + 4 <= s.len'],
+    ]) expect([range, c, proves(range, `assert ${c}`)]).toEqual([range, c, false])
+    // up to the first write of what it reads
+    for (const write of ['a = 0', 'a += 1', 's = p.ids', 's.len = 0', 'loop { break when c == 1  a -= 1  c = 1 }']) {
+      expect([write, proves('s[a - 1..]', 'assert a > 0 && a <= s.len', write)]).toEqual([write, false])
+      expect([write, proves('s[a..a + 4]', 'assert a < 9 && a + 4 <= s.len', write)]).toEqual([write, false])
+    }
+    for (const write of ['p.used = 3', 'd[0] = 1', 'call()', 'p = other']) expect([write, proves('p.ids[p.used - 1..]', 'assert p.used > 0 && p.used <= p.ids.len', write)]).toEqual([write, false])
+    expect(proves('s[a - 1..]', 'assert a > 0 && a <= s.len', 'b = 0  c = 1')).toBe(true)
+    // and where each of the two comparisons holds
+    expect(proves('s[a - 1..]', 'assert a <= s.len', 'if a > 0 { call() }')).toBe(false)
+    expect(proves('s[a - 1..]', 'assert a <= s.len', 'if a == 0 { return }')).toBe(true)
+    expect(proves('s[a - 1..]', 'if a > 1 { call() } elif a > 0 { } else { return }', 'assert a <= s.len')).toBe(true)
+    expect(proves('s[a - 2..]', 'if a > 1 { call() } elif a > 0 { } else { return }', 'assert a <= s.len')).toBe(false)
   })
 
   test('a number on either side', () => {
@@ -707,7 +735,7 @@ describe('every range and length proven in a random program holds when it runs',
   }
 
   // A program, with @k where its site k is: a range that is read, or a copy
-  interface Site { plain: string; twin: string }
+  interface Site { plain: string; twin: string; away?: boolean }
   function program(seed: number): { body: string; sites: Site[] } {
     const random = rng(seed)
     const below = (k: number) => Math.floor(random() * k)
@@ -915,6 +943,37 @@ describe('every range and length proven in a random program holds when it runs',
         () => `${before}\nwhile ${c} {\n${pass}\nfor _ in 2 {\n${use()}\n}\n${pick(['', inside ? '' : `func in${names}() { ${element(o, at)} }\nin${names}()`, `do { defer note(${site(`(${o}[${at}] ?? 99)`, (k) => `at(${k}, ${o}, ${at})`)})\n${step(0.4)}}`])}\n${next ?? 'a'} += 1\n}`,
       ])()
     }
+    // A bound or an index a number away from a value: what is taken from it
+    // may be more than it is known to be, and what is added more than it has
+    // room for (#763). What the value is at most is compared, or as often as
+    // not left to its type: `r` is at most 8, and `w` at most 255.
+    const away = (loop: boolean): string => {
+      const o = pick(['s', 's', 'arr', 'arr', 'p.ids'])
+      const len = o === 'arr' ? pick(['arr.len', '8']) : `${o}.len`
+      const v = pick([...u32s(), ...u32s(), 'p.used', 's.len', `${o}.len`, `(${pick(u32s())} - ${pick(u32s())})`, 'r', 'r', 'r', '(w as u32)'])
+      const [j, k] = [1 + below(3), below(4)]
+      const taken = random() < 0.6
+      const typed = /^r$|^\(w/.test(v) && random() < 0.6
+      const least = pick([`${v} > ${k}`, `${v} >= ${k}`, `${v} != ${k}`, `${k} < ${v}`, `!(${v} == ${k})`, `!(${v} < ${k})`])
+      const most = `${v} ${pick(['<=', '<'])} ${pick(['3', '9', `${4294967295 - j}`, `${4294967296 - j}`, '4294967295'])}`
+      const end = `${taken ? v : `${v} + ${j}`} ${pick(['<=', '<=', '<'])} ${len}`
+      const c = typed ? (taken ? least : end) : `${taken ? least : most} && ${end}`
+      const use = () => {
+        const step = random() < 0.3 ? `${write()}\n` : ''
+        if (!taken) return step + see(look(o, o, v, `${v} + ${j}`))
+        return step + pick([() => element(o, `${v} - ${j}`), () => element(o, `${v} - ${j}`), () => see(look(o, o, `${v} - ${j}`, pick([v, len]))), () => see(look(o, o, '0', `${v} - ${j}`))])()
+      }
+      const [before, pass] = fuel()
+      const first = sites.length
+      const text = pick([
+        () => `if ${c} {\n${use()}\n}`, () => `assert ${c}\n${use()}\n${use()}`, () => `return when !(${c})\n${use()}`, () => `if !(${c}) { return }\n${use()}`,
+        () => (loop ? `break when !(${c})\n${use()}` : `do { break when !(${c})\n${use()} }`),
+        () => `${before}\nwhile ${c} {\n${pass}\n${use()}\n${write()}\n}`,
+        () => `assert ${c}\n${leaving(loop, use, [v, len])}\n${use()}`,
+      ])()
+      for (const made of sites.slice(first)) made.away = true
+      return text
+    }
     const block = (depth: number, loop: boolean): string => {
       const [outer, outerSums, outerFuncs] = [scope, sums, funcs]
       ;[scope, sums, funcs] = [[...scope], [...sums], [...funcs]]
@@ -939,6 +998,7 @@ describe('every range and length proven in a random program holds when it runs',
     }
     const statement = (depth: number, loop: boolean): string => {
       if (random() < 0.08) return shared()
+      if (random() < 0.08) return away(loop)
       const r = random()
       if (r < 0.14) return indexed(loop)
       if (r < 0.28) return guarded(loop)
@@ -1043,6 +1103,7 @@ export func hash() -> u32 => h
 export func f(a: u32, b: u32, c: u32, n: u32, w: u8, v: u8) {
 let t = (x: c, y: a)
 let m: u32 = 9
+let r = n % 9
 let j = 3:i32
 let s: []mut u8 = (buf, if n < 12 { n } else { 12 })
 let q: [*]mut u8 = pool
@@ -1055,7 +1116,7 @@ ${body}
   const count = Number(process.env.PROOF_PROGRAMS ?? 120)
   test('random programs', async () => {
     const first = Number(process.env.PROOF_SEED ?? 1)
-    const totals = { ran: 0, ranges: 0, indexes: 0, lengths: 0, held: 0, reached: 0 }
+    const totals = { ran: 0, ranges: 0, indexes: 0, lengths: 0, held: 0, away: 0, reached: 0 }
     for (let seed = first; seed < first + count; seed++) {
       const { body, sites } = program(seed)
       const fill = (which: 'plain' | 'twin') => {
@@ -1125,6 +1186,7 @@ ${body}
       totals.ranges += proven.filter((p, k) => p.fits && sites[k].plain.includes('..')).length
       totals.lengths += proven.filter((p) => p.same).length
       totals.held += proven.filter((p) => p.held).length
+      totals.away += proven.filter((p, k) => p.fits && sites[k].away).length
       const random = rng(seed * 7919)
       const value = () => [0, 0, 1, 1, 2, 3, 4, 5, 8, 12, 2 ** 31 - 1, 2 ** 31, 2 ** 32 - 2, 2 ** 32 - 1][Math.floor(random() * 14)]
       for (let run = 0; run < 24; run++) {
@@ -1160,6 +1222,7 @@ ${body}
     expect(totals.indexes).toBeGreaterThan(count)
     expect(totals.lengths).toBeGreaterThan(count)
     expect(totals.held).toBeGreaterThan(count / 8)
+    expect(totals.away).toBeGreaterThan(count / 8)
     expect(totals.reached).toBeGreaterThan(count * 2)
   }, 60_000 + count * 400)
 })

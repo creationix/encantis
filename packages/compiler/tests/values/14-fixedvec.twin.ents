@@ -17,7 +17,7 @@ func pop_4_u64(v: *mut FixedVec4) -> u64 {
 }
 func last_4_u64(v: *FixedVec4) -> u64 {
   assert v.len > 0
-  return v.buf[(v.len - 1) as u32#4]
+  return v.buf[v.len - 1]
 }
 func items_4_u64(v: *FixedVec4) -> []u64 => v.buf[0..v.len]
 func items_mut_4_u64(v: *mut FixedVec4) -> []mut u64 => v.buf[0..v.len]

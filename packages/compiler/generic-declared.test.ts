@@ -272,6 +272,12 @@ describe('an index a comparison proves for some number', () => {
     ...['i', 'i + 1', 'N'].flatMap((x) => [`if i < N { let x = p[${x}] }`, `while i < N {\nlet x = p[${x}]\ni += 1\n}`, `for i in N { let x = p[${x}] }`]),
     ...['i', 'i + 1', 'N'].map((x) => `return when i >= N\nlet x = p[${x}]`),
     'let a = [s, t]\nassert i < a[N % 2].len\nlet x = a[1][i]', 'let a = [s, t]\nassert i < a[0].len\nlet x = a[N % 2][i]', 'let a = [s, t]\nassert i < a[0].len\nlet x = a[N % 2][i + 1]', 'assert i < s.len\ni += N\nlet x = s[i]',
+    // (a number taken from a value that is at least it, which cannot wrap: #763)
+    'assert s.len > 0\nlet x = s[s.len - 1]', 'assert s.len > 0\nlet x = s[s.len - 2]', 'assert s.len >= N\nlet x = s[s.len - N]', 'assert s.len > N\nlet x = s[s.len - N]', 'assert s.len > N\nlet x = s[s.len - N - 1]', 'assert s.len > N\nlet x = s[s.len - N - 2]',
+    'let x = s[s.len - N]', 'let x = s[s.len - N - 1]', 'assert s.len != N\nlet x = s[s.len - 1]', 'assert s.len != N\nlet x = s[s.len - 2]', 'assert s.len != N + 1\nlet x = s[s.len - 1]', 'assert s.len >= 2\nlet x = s[s.len - N]', 'assert s.len >= 2\nlet x = s[s.len + N]',
+    'assert i > N && i <= s.len\nlet x = s[i - N - 1]', 'assert i >= N && i <= s.len\nlet x = s[i - N]', 'assert i > N && i <= s.len\nlet x = s[i - N - 2]', 'assert i > 0 && i <= s.len\nlet x = s[i + N]', 'assert i > 0 && i <= s.len\nlet x = s[i - N + N]',
+    'assert i >= N && i <= N\nlet x = p[i - 1]', 'assert i > 0 && i <= N\nlet x = p[i - 1]', 'assert i > 0 && i < N\nlet x = p[i - 2]', 'assert i >= N && i <= s.len\nlet x = t[i - N]', 'assert h.at > 0 && h.at <= s.len\nlet x = s[h.at - 1]', 'assert c > 0 && c <= s.len\nlet x = s[c - 1]',
+    'if i > N && i <= s.len || i < s.len { let x = s[i - 1] }', 'while i > N && i <= s.len {\nlet x = s[i - 1]\ni -= 1\n}', 'return when i <= N || i > s.len\nlet x = s[i - 1]', 'for k in N {\nassert k < s.len\nlet x = s[s.len - N]\n}',
   ]
   for (const body of BODIES) {
     test(body.replaceAll('\n', '; '), () => {
@@ -764,7 +770,7 @@ describe('random generics', () => {
       // An element of a slice, or of an array, whose index is compared with
       // its length, or with a number (#693)
       const list = pick(['s', 's', 'q', 'r'])
-      const at = pick<Text>([x, x, x, z, (by) => `${x(by)} + 1`])
+      const at = pick<Text>([x, x, x, z, (by) => `${x(by)} + 1`, (by) => `${x(by)} - 1`, (by) => `${x(by)} - ${z(by)}`])
       // (an address or a range is an optional where no number proves it)
       const read = pick<Text>([
         (by) => `let ${local}: u8 = ${list}[${at(by)}]`,
@@ -775,7 +781,9 @@ describe('random generics', () => {
       if (kind === 13) return read
       if (kind === 14) {
         const most = pick<Text>([() => `${list}.len`, () => `${list}.len`, () => `${list}.len`, z])
-        const c: Text = (by) => `${x(by)} ${op} ${most(by)}`
+        // (and what a number says of it, which lets one a number below it be proven: #763)
+        const least = pick<Text>([() => '', () => '', (by) => ` && ${x(by)} > 0`, (by) => ` && ${x(by)} >= ${z(by)}`, (by) => ` && ${x(by)} != 0`])
+        const c: Text = (by) => `${x(by)} ${op} ${most(by)}${least(by)}`
         const op = pick(['<', '<', '<', '<='])
         const form = pick<Text>([(by) => `assert ${c(by)}\n${read(by)}`, (by) => `while ${c(by)} {\n${read(by)}\nbreak\n}`, (by) => `return when !(${c(by)})\n${read(by)}`, (by) => `if ${c(by)} { ${read(by)} }`, (by) => `if true { for k${local} in ${most(by)} { let ${local}: u8 = ${list}[k${local}] } }`])
         return form

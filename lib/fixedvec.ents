@@ -49,7 +49,7 @@ export func pop(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T)) -> T 
 // The last element. Traps when there is none.
 export func last(comptime n: u32, comptime T: type, v: *FixedVec(n, T)) -> T {
   assert v.len > 0
-  return v.buf[(v.len - 1) as u32#n]
+  return v.buf[v.len - 1]  // len is above 0 and at most n: one less is below n
 }
 
 // The elements, in the order they were pushed: a slice of proven bounds.

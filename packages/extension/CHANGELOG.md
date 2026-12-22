@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+
+- A number taken from a value that is known to be at least it is below that value, as the difference cannot wrap: `v[v.len - 1]` is proven after `assert v.len > 0` or `if v.len == 0 { return 0 }`, `v[n - 1]` after `assert n > 0 && n <= v.len`, and `buf[len - 1]` on a `*[n]T` with `len: u32#(n + 1)` after `assert len > 0`. Each is a plain load, where it needed an `if let`, a `??` or a cast. The same holds the other way, for a number added to a value with room for it: `s[at..at + 4]` after `assert at <= 1000 && at + 4 <= s.len`, and `row[i..i + 4]` on a `*[16]u8` with `i: u32#13`. `x != 0` now says of an unsigned `x` what `x > 0` does, so after `return 0 when s.len == 0`, or in `while s.len != 0`, `s[0]` and `s[1..]` are proven too. **Breaking**, as for #693: what is proven is no optional, so after `assert n > 0 && n <= s.len`, `&s[n - 1]` is a `*u8` and `s[n - 1..]` a `[]u8`, where they were a `?*u8` and a `?[]u8`, and so are `&s[0]` and `s[1..]` after `s.len != 0`. A `let` with no type that such a value gives a variable makes it a plain one, and what is assigned to it later may not be an optional: `none`, or an address or range that is not proven (`rest = s[i..]`). The error says to write the type, `let rest: ?[]u8 = s[1..]`. In a generic that is per instance, where the proof depends on a number (#763).
+
 ### Editor and tools
 
 - `encantis wasm --functions` prints the bytes of each function of the module, by its name in the source, largest first, and those of the data, the imports, the exports and the rest, which add up to the file. `--compare old.wasm` lists the functions that differ from another build, with their bytes before and after, and `--expect old.wasm` does the same and exits with 1 unless the build is exactly those bytes. A build without names, as a committed release build is, is matched by its exports, its bytes and their order. All three take `--json`, and write no file without `-o` (#767).
