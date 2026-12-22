@@ -4133,6 +4133,53 @@ describe('a name declared again says where the first declaration is', () => {
   })
 })
 
+describe('a let with no type that a value is refused for', () => {
+  const errorsOf = (source: string) => typecheck(parse(source).module!, { source }).errors.map((e) => e.message)
+  const said = (name: string, type: string, wanted: string, value: string) => `'${name}' is an ${type}, as its let writes no type: write let ${name}: ${wanted} = ${value}`
+
+  test('says the let to write where the value is assigned, given or returned', () => {
+    expect(errorsOf('func f(x: f32) -> f32 {\n  let k = 0.5\n  return x * k\n}')).toEqual([`cannot assign f64 to f32: ${said('k', 'f64', 'f32', '0.5')}`])
+    expect(errorsOf('func f(x: f32) -> f32 {\n  let k = 0.5\n  let y: f32 = k\n  return x + y\n}')).toEqual([`cannot assign f64 to f32: ${said('k', 'f64', 'f32', '0.5')}`])
+    expect(errorsOf('func g(x: u8) -> u8 => x\nfunc f() -> u8 {\n  let n = 2 * 3 + 1\n  return g(n)\n}')).toEqual([`argument 1: cannot assign i32 to u8: ${said('n', 'i32', 'u8', '2 * 3 + 1')}`])
+    expect(errorsOf('func f(x: u16, n: u32) -> u16 {\n  let k = 3\n  return (x << n) | k\n}')).toEqual([`cannot assign i32 to u16: ${said('k', 'i32', 'u16', '3')}`])
+  })
+
+  test('says it of a variable among other operands', () => {
+    expect(errorsOf('func f(x: f32) -> f32 {\n  let k = 0.5\n  return k * 2.0 + x\n}')).toEqual([`cannot assign f64 to f32: ${said('k', 'f64', 'f32', '0.5')}`])
+    expect(errorsOf('func f(x: u8) -> u8 {\n  let a = 1\n  let b = 2\n  return x + a * b\n}')).toEqual([`cannot assign i32 to u8: ${said('a', 'i32', 'u8', '1')}`])
+  })
+
+  test('says it where the variable meets an operand of another type', () => {
+    expect(errorsOf('func f(n: u32) -> u32 {\n  let k = 1\n  return n + k\n}')).toEqual([`mismatched operands for '+': i32 and u32 (${said('k', 'i32', 'u32', '1')})`])
+    expect(errorsOf('func f(n: u32#8, m: u64) -> bool {\n  let k = 1\n  return k < n && m > k\n}')).toEqual([
+      `mismatched operands for '<': i32 and u32#8 (${said('k', 'i32', 'u32', '1')})`,
+      `mismatched operands for '>': i32 and u64 (${said('k', 'i32', 'u64', '1')})`,
+    ])
+  })
+
+  test('says it in a generic, of the type parameter', () => {
+    expect(errorsOf('func half(comptime T: float, x: T) -> T {\n  let k = 0.5\n  return x * k\n}')).toEqual([`'*' cannot be applied to T and f64: ${said('k', 'f64', 'T', '0.5')}`])
+  })
+
+  test('says nothing where the let is not what refuses it', () => {
+    // the constant is no value of the type wanted
+    expect(errorsOf('func f() -> u8 {\n  let k = 300\n  return k\n}')).toEqual(['cannot assign i32 to u8'])
+    expect(errorsOf('func f(n: u32) -> u32 {\n  let k = -1\n  return n + k\n}')).toEqual(["mismatched operands for '+': i32 and u32 (write a cast, as in x as T)"])
+    // the value refused is of another type than the variable
+    expect(errorsOf('func f(x: u8, big: i64) -> u8 {\n  let k = 3\n  return x + k + big\n}')).toEqual(['cannot assign i64 to u8'])
+    // the variable was given a value, not a constant, or has a type written
+    expect(errorsOf('func f(x: f32) -> f32 {\n  let k = 0.5\n  let t = k * 2.0\n  return x * t\n}')).toEqual(['cannot assign f64 to f32'])
+    expect(errorsOf('func f(x: f32) -> f32 {\n  let k: f64 = 0.5\n  return x * k\n}')).toEqual(['cannot assign f64 to f32'])
+    // a range or a brand is wanted, which arithmetic with the variable does not give
+    expect(errorsOf('func f(x: u8#3) -> u8#3 {\n  let k = 1\n  return x + k\n}')).toEqual(['cannot assign i32 to u8#3'])
+    expect(errorsOf('type Id = brand u32\nfunc f() -> Id {\n  let k = 1\n  return k\n}')[0]).not.toContain('its let')
+    // the operator is not one of the type parameter's class
+    expect(errorsOf('func f(comptime T: float, x: T) -> T {\n  let k = 1.0\n  return x & k\n}')[0]).not.toContain('its let')
+    // an integer never becomes a float: that error has its own fix
+    expect(errorsOf('func f(x: f32) -> f32 {\n  let k = 2\n  return x * k\n}')).toEqual(['an integer never becomes a float implicitly: write k to f32'])
+  })
+})
+
 describe('the variables of a for or an if let', () => {
   const errs = (src: string) => checkModule(src).errors.map(e => e.message)
   const loop = (name: string, what: string) => `'${name}' is already declared: a loop variable cannot reuse the name of ${what}`
@@ -5156,14 +5203,14 @@ describe('a variable with no type written', () => {
   // value, a constant's its default, and nothing later changes it
   test('a let is the type of its value, fixed where it is declared', () => {
     const n = 'func f8(x: u8) -> u8 => x\nfunc f(big: u64) -> u8 {\n let n = 1\n return f8(n)\n}'
-    expect([typeOf(n, 'n'), errs(n)]).toEqual(['i32', ['argument 1: cannot assign i32 to u8']])
+    expect([typeOf(n, 'n'), errs(n)]).toEqual(['i32', ["argument 1: cannot assign i32 to u8: 'n' is an i32, as its let writes no type: write let n: u8 = 1"]])
     expect(errs('func f(big: u64) -> i32 {\n let n = 1\n n = big\n return n\n}')).toEqual(['cannot assign u64 to i32'])
     expect(errs(`${fns}func f() -> u8 {\n let n: u8 = 1\n let x: u8 = 100 + 50\n return f8(n) + x\n}`)).toEqual([])
     // what is assigned later widens into it, or is refused
     expect(errs('func f(a: u8, b: u16) -> u16 {\n let v = b\n v = a\n return v\n}')).toEqual([])
     expect(errs('func f(a: u8, b: u16) -> u16 {\n let v = a\n v = b\n return v\n}')).toEqual(['cannot assign u16 to u8'])
     // a counter of a u32 bound has its type written
-    expect(errs('func f(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}')).toEqual(["mismatched operands for '<': i32 and u32 (write a cast, as in x as T)", 'cannot assign i32 to u32'])
+    expect(errs('func f(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}')).toEqual(["mismatched operands for '<': i32 and u32 ('i' is an i32, as its let writes no type: write let i: u32 = 0)", "cannot assign i32 to u32: 'i' is an i32, as its let writes no type: write let i: u32 = 0"])
     expect(errs('func f(n: u32) -> u32 {\n let i: u32 = 0\n while i < n { i += 1 }\n return i\n}')).toEqual([])
     expect(typeOf('func f() {\n let x = 1:i64 << 40\n}', 'x')).toBe('i64')
     expect(typeOf('func f() {\n let x = 18446744073709551615:u64\n}', 'x')).toBe('u64')
