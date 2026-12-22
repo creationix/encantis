@@ -324,8 +324,9 @@ func area(s: Shape) -> f32 => if let Circle(r) = s {
       </div>
       <div class="principle">
         <h3>The host is a first-class citizen</h3>
-        <p>Imports and exports are declarations, and the host's objects are typed references that are never null unless you say so. The same module runs in a browser, on a server, or natively as a C library.</p>
-<pre><code class="language-ents">type Canvas = host
+        <p>Imports and exports are declarations, and the host's objects are handles with a type of their own: a brand, which costs nothing and no other number passes for. The same module runs in a browser, on a server, or natively as a C library.</p>
+<pre><code class="language-ents">// The host's handle for a canvas: a u32 in wasm.
+type Canvas = brand u32
 
 import "canvas" (
   "fill_rect" func fill_rect(c: Canvas, x: f32, y: f32,
@@ -333,7 +334,7 @@ import "canvas" (
 )
 
 export func draw(c: Canvas, t: f32) {
-  fill_rect(c, t * 10, 20, 32, 32)
+  fill_rect(c, t * 10.0, 20.0, 32.0, 32.0)
 }</code></pre>
       </div>
     </div>
