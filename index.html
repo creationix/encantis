@@ -100,7 +100,10 @@ section > .wrap > .lede { max-width: 40rem; margin-bottom: 3rem; }
     <div>
       <p class="kicker">A systems language for WebAssembly</p>
       <h1>The module you would have <em>written by hand</em>.</h1>
-      <p class="lede">Encantis gives WebAssembly the types, tests and tools of a real language, and keeps nothing between your code and the machine: no runtime, no garbage collector, no hidden allocation.</p>
+      <p class="lede">Add up a buffer of 16-bit samples in WebAssembly. The addition is one instruction. Most of what you write is the loop.</p>
+      <p>In WebAssembly text (WAT), you branch out of a <code>block</code> to stop and back to a <code>loop</code> to keep going. Both the address and the count are <code>i32</code>. You have to remember that one goes up by two bytes while the other goes down by one sample.</p>
+      <p>In Encantis, <code>[]u16</code> pairs the address with the sample count. Change it to <code>[]u8</code> and the compiler changes both the load and the step. The loop stays the same.</p>
+      <p>Encantis compiles directly to WebAssembly with no runtime, garbage collector or hidden allocation.</p>
       <div class="actions">
         <a class="button primary" href="/learn/">Learn Encantis</a>
         <a class="button" href="#install">Install</a>
@@ -111,41 +114,34 @@ section > .wrap > .lede { max-width: 40rem; margin-bottom: 3rem; }
     </div>
     <figure class="listing tabs">
       <div class="tablist" role="tablist" aria-label="Examples">
-        <button role="tab" aria-selected="true" aria-controls="ex-hello">Hello, WASI</button>
+        <button role="tab" aria-selected="true" aria-controls="ex-sum">A loop</button>
         <button role="tab" aria-selected="false" aria-controls="ex-proof">Proofs</button>
         <button role="tab" aria-selected="false" aria-controls="ex-regs">Registers</button>
         <button role="tab" aria-selected="false" aria-controls="ex-gen">Comptime</button>
         <button role="tab" aria-selected="false" aria-controls="ex-opt">Optionals</button>
       </div>
 
-      <div class="panel" id="ex-hello" role="tabpanel">
-        <header><b>hello.ents</b><span><code>encantis run hello.ents</code> → Hello, world!</span></header>
-<pre><code class="language-ents">import "wasi_snapshot_preview1" (
-  "fd_write" func fd_write(fd: i32, iovs: [][]u8,
-                           written: *mut u32) -> i32
-)
-export memory
-
-// A [][]u8 is a list of (pointer, length) pairs: WASI's iovecs.
-// The strings and the list are packed into memory as it compiles.
-export "_start" func main() {
-  fd_write(1, ["Hello, ", "world!\n"], &amp;mut 0)
-}</code></pre>
+      <div class="panel" id="ex-sum" role="tabpanel">
+        <header><b>sum.wat</b><span>By hand in WebAssembly text</span></header>
+<pre><code class="language-wat">(func $sum (param $p i32) (param $n i32) (result i32)
+  (local $total i32)
+  (block $done
+    (loop $next
+      (br_if $done (i32.eqz (local.get $n)))
+      (local.set $total
+        (i32.add (local.get $total)
+          (i32.load16_u (local.get $p))))
+      (local.set $p (i32.add (local.get $p) (i32.const 2)))
+      (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+      (br $next)))
+  (local.get $total))</code></pre>
         <div class="out">
-          <header><b>hello.wasm</b><span>→ 151 bytes with <code>--release</code>, names restored</span></header>
-<pre><code class="language-wat">(module
-  (import "wasi_snapshot_preview1" "fd_write"
-    (func $fd_write (param $fd i32)
-      (param $iovs_ptr i32) (param $iovs_len i32)
-      (param $written i32) (result i32)))
-  (memory (export "memory") 1)
-  (func $main (export "_start")
-    (drop (call $fd_write (i32.const 1) (i32.const 22) (i32.const 2)
-                          (i32.const 38))))
-  (data (i32.const 8) "Hello, ")
-  (data (i32.const 15) "world!\0a")
-  ;; the iovecs: (8, 7) and (15, 7)
-  (data (i32.const 22) "\08\00\00\00\07\00\00\00\0f\00\00\00\07"))</code></pre>
+          <header><b>sum.ents</b><span>The same loop in Encantis</span></header>
+<pre><code class="language-ents">func sum(samples: []u16) -> u32 {
+  let total: u32 = 0
+  for sample in samples { total += sample }
+  return total
+}</code></pre>
         </div>
       </div>
 
@@ -190,7 +186,7 @@ func dot(comptime n: u32, a: *[n]f32, b: *[n]f32) -> (sum: f32) {
 // A Point is two f32s: passed as two parameters,
 // returned as two results. No memory, no pointer.
 export func midpoint(a: Point, b: Point) -> Point =>
-  Point((a.x + b.x) / 2, (a.y + b.y) / 2)</code></pre>
+  Point((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)</code></pre>
         <div class="out">
           <header><b>midpoint</b><span>→ 66 bytes with <code>--release</code>, names restored</span></header>
 <pre><code class="language-wat">(func $midpoint (export "midpoint")
@@ -207,7 +203,7 @@ export func midpoint(a: Point, b: Point) -> Point =>
 func Pair(comptime T: type) -> type => (lo: T, hi: T)
 
 // T is a type and n a size, both known as it compiles.
-func bounds(comptime T: type, comptime n: u32, xs: *[n]T) -> Pair(T) {
+func bounds(comptime T: float, comptime n: u32, xs: *[n]T) -> Pair(T) {
   let lo = xs[0]
   let hi = xs[0]
   for x in xs {
