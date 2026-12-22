@@ -5200,7 +5200,7 @@ describe('a variable with no type written', () => {
     expect(errs('func f(a: u8, b: u16) -> u16 {\n let v = b\n v = a\n return v\n}')).toEqual([])
     expect(errs('func f(a: u8, b: u16) -> u16 {\n let v = a\n v = b\n return v\n}')).toEqual(['cannot assign u16 to u8'])
     // a counter of a u32 bound has its type written
-    expect(errs('func f(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}')).toEqual(["mismatched operands for '<': i32 and u32 (write a cast, as in x as T)", 'cannot assign i32 to u32'])
+    expect(errs('func f(n: u32) -> u32 {\n let i = 0\n while i < n { i += 1 }\n return i\n}')).toEqual(["mismatched operands for '<': i32 and u32 ('i' is an i32, as its let writes no type: write let i: u32 = 0)", "cannot assign i32 to u32: 'i' is an i32, as its let writes no type: write let i: u32 = 0"])
     expect(errs('func f(n: u32) -> u32 {\n let i: u32 = 0\n while i < n { i += 1 }\n return i\n}')).toEqual([])
     expect(typeOf('func f() {\n let x = 1:i64 << 40\n}', 'x')).toBe('i64')
     expect(typeOf('func f() {\n let x = 18446744073709551615:u64\n}', 'x')).toBe('u64')
