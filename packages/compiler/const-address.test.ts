@@ -133,12 +133,12 @@ describe('an address in data is a constant initializer', () => {
     ])
   })
 
-  test('the empty range at the end of memory starts at its last byte', () => {
+  test('the empty range at the end of memory starts where its start computes, at 2^32, which wraps to 0', () => {
     expect(globals(`
       data a @ 0xFFFFFFF8 = [1:u8, 2, 3, 4, 5, 6, 7, 8]
       global end = a[8..]
       global next: i64 = (a as i32) + 1
-    `)).toEqual(['end_ptr i32 4294967295', 'end_len i32 0', 'next i64 -7'])
+    `)).toEqual(['end_ptr i32 0', 'end_len i32 0', 'next i64 -7'])
   })
 
   test('the module is the one with the addresses written as numbers', async () => {
@@ -256,14 +256,14 @@ const placed = (source: string) => [...watOfSource(source).matchAll(/\(data \(i3
 
 describe('what a range, a view and an empty slice are, they are in storage too', () => {
   // (the address 0 is worked out from one: a cast of 0 is refused, #579)
-  test('an empty range at address 0 is present, at 8', () => {
-    expect(globals('global g = ((1 as [*]u8) - 1)[..0][..0]')).toEqual(['g_ptr i32 8', 'g_len i32 0'])
-    expect(placed('data d: *[1]?[]u8 = [((1 as [*]u8) - 1)[..0][..0]]')).toEqual(['8 "\\08"'])
-    // proven or not: the first is, as the length is known, and is there
-    // where its type says it may not be too
-    expect(globals('global g: ?[]u8 = ((1 as [*]u8) - 1)[..0][..0]')).toEqual(['g_ptr i32 8', 'g_len i32 0'])
+  test('an empty proven range at address 0 is the empty slice there', () => {
+    expect(globals('global g = ((1 as [*]u8) - 1)[..0][..0]')).toEqual(['g_ptr i32 0', 'g_len i32 0'])
+    // none where its type says it may be, as any plain slice at address 0
+    // is: memory starts as zeros, so nothing is laid out
+    expect(placed('data d: *[1]?[]u8 = [((1 as [*]u8) - 1)[..0][..0]]')).toEqual([])
+    expect(globals('global g: ?[]u8 = ((1 as [*]u8) - 1)[..0][..0]')).toEqual(['g_ptr i32 0', 'g_len i32 0'])
     expect(globals('global g: ?[]u8 = ((1 as [*]u8) - 1)[..4][..2][4..]')).toEqual(['g_ptr i32 0', 'g_len i32 0'])
-    // the whole of a slice is that slice
+    // as the whole of a slice is that slice
     expect(globals('global g = ((1 as [*]u8) - 1)[..0][0..]')).toEqual(['g_ptr i32 0', 'g_len i32 0'])
     expect(globals('global g = ((1 as [*]u8) - 1)[..0][..]')).toEqual(['g_ptr i32 0', 'g_len i32 0'])
   })

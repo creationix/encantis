@@ -6862,7 +6862,7 @@ export func half() -> u64 => (b.h as u16) to u64`)
 })
 
 describe('ranges at the null address, after review of #633', () => {
-  test('an empty range of a slice that wraps past 2^32 still starts at 0xFFFFFFFF, and a fill there traps', async () => {
+  test('a fill or copy of an empty range that wraps past 2^32 is at address 0, and writes nothing', async () => {
     const e = await run(`export func fill(p: u32, n: u32, a: u32) -> u32 {
   let s: []mut u8 = (p as [*]mut u8, n)
   s[a..a] = 7
@@ -6875,9 +6875,13 @@ export func copy(p: u32, n: u32, a: u32) -> u32 {
   return 1
 }`)
     expect(e.fill(64, 4, 2)).toBe(1)
-    expect(() => e.fill(4294967295, 1, 1)).toThrow()
+    expect(e.fill(4294967295, 1, 1)).toBe(1)
     expect(e.copy(64, 4, 2)).toBe(1)
-    expect(() => e.copy(4294967295, 1, 1)).toThrow()
+    expect(e.copy(4294967295, 1, 1)).toBe(1)
+    // One that starts past the end of memory traps, as memory.fill does there
+    expect(() => e.fill(4294967295, 1, 0)).toThrow()
+    // and one that does not fit, before anything is written
+    expect(() => e.fill(64, 4, 5)).toThrow()
   })
 
   test('a range of a many-pointer starts where it computes, in either spelling', async () => {
@@ -6931,6 +6935,104 @@ func pos(f: Found) -> u32 => if let At(i) = f { i } else { 99 }
 func gone(f: Found) -> u32 => if let Missing = f { 1 } else { 0 }`)
     expect(funcBody(wat, 'pos')).toContain('(if (result i32) (local.get $f_tag)')
     expect(funcBody(wat, 'gone')).toContain('(i32.eqz (local.get $f_tag))')
+  })
+})
+
+// A range that needs no test is (base + start * size, end - start), as a
+// many-pointer's is: only a range tested when it runs, a ?[]T, chooses the
+// address of an empty one (#764).
+describe('a proven range starts where its start computes (#764)', () => {
+  const source = `global kept: []u8 = &[]
+func take(s: []u8) -> u32 => s.len
+func part(row: []u8, from: u32, end: u32) -> []u8 {
+  assert from <= end && end <= row.len
+  return row[from..end]
+}
+func keep(row: []u8, from: u32, end: u32) {
+  assert from <= end && end <= row.len
+  kept = row[from..end]
+}
+func pass(row: []u8, from: u32, end: u32) -> u32 {
+  assert from <= end && end <= row.len
+  return take(row[from..end])
+}
+func clear(row: []mut u8, from: u32, end: u32) {
+  assert from <= end && end <= row.len
+  row[from..end] = 0
+}
+func move(row: []mut u8, src: []u8, from: u32, end: u32) {
+  assert from <= end && end <= row.len && end <= src.len
+  row[from..end] = src[from..end]
+}
+func tail(p: *[8]u8, a: u32#9) -> []u8 => p[a..]
+func words(row: []u32, from: u32, end: u32) -> []u32 {
+  assert from <= end && end <= row.len
+  return row[from..end]
+}
+func checked(row: []u8, from: u32, end: u32) -> ?[]u8 => row[from..end]
+func wipe(row: []mut u8, from: u32, end: u32) { row[from..end] = 0 }`
+  const at = '(i32.add (local.get $row_ptr) (local.get $from))'
+  const count = '(i32.sub (local.get $end) (local.get $from))'
+
+  test('returned, stored, passed, filled and copied, it is the pair, with no select', () => {
+    const wat = modWat(source)
+    for (const name of ['part', 'keep', 'pass', 'clear', 'move', 'tail', 'words', 'wipe']) expect(funcBody(wat, name)).not.toContain('select')
+    expect(funcBody(wat, 'part')).toContain(`${at} ${count}\n`)
+    expect(funcBody(wat, 'keep')).toContain(`(global.set $kept_ptr ${at})`)
+    expect(funcBody(wat, 'keep')).toContain(`(global.set $kept_len ${count})`)
+    expect(funcBody(wat, 'pass')).toContain(`(call $take ${at} ${count})`)
+    expect(funcBody(wat, 'clear')).toContain(`(memory.fill ${at} (i32.const 0) `)
+    expect(funcBody(wat, 'move')).toContain(`(memory.copy ${at} (i32.add (local.get $src_ptr) (local.get $from)) `)
+    expect(funcBody(wat, 'tail')).toContain('(i32.add (local.get $p) (local.get $a)) (i32.sub (i32.const 8) (local.get $a))')
+    expect(funcBody(wat, 'words')).toContain(`(i32.add (local.get $row_ptr) (i32.mul (local.get $from) (i32.const 4))) ${count}`)
+  })
+
+  test('a range tested when it runs still chooses the address of an empty one, and a fill that traps does not', () => {
+    const wat = modWat(source)
+    expect(funcBody(wat, 'checked')).toContain(`(then (select (select (i32.const -1) (i32.const 8) (local.get $from)) ${at} (i32.eqz (i32.or ${at} ${count}))) ${count}) (else (i32.const 0) (i32.const 0))`)
+    expect(funcBody(wat, 'wipe')).toContain('(if (i32.eqz (i32.and (i32.le_u (local.get $from) (local.get $end)) (i32.le_u (local.get $end) (local.get $row_len)))) (then (unreachable)))')
+    expect(funcBody(wat, 'wipe')).toContain(`(memory.fill ${at} (i32.const 0) `)
+  })
+
+  test('an empty proven range at address 0 is the empty slice there, none where a ?[]T is wanted', async () => {
+    const e = await run(`func gone(r: ?[]u8) -> u32 => if r == none { 1 } else { 0 }
+func proven(s: []u8, a: u32) -> ?[]u8 {
+  assert a <= s.len
+  return s[a..]
+}
+func tested(s: []u8, a: u32) -> ?[]u8 => s[a..]
+export func at(p: u32, n: u32, a: u32) -> u32 {
+  let s: []u8 = (p as [*]u8, n)
+  assert a <= s.len
+  let r = s[a..]
+  return r.ptr as u32
+}
+export func tested_at(p: u32, n: u32, a: u32) -> u32 => (tested((p as [*]u8, n), a) ?? "x").ptr as u32
+export func nones(p: u32, n: u32, a: u32) -> u32 {
+  let s: []u8 = (p as [*]u8, n)
+  assert a <= s.len
+  let r: ?[]u8 = s[a..]
+  // Read where it is written, a proven range is there, as any plain slice is
+  let here = (if s[a..] == none { 1:u32 } else { 0 }) + (if let x = s[a..] { 0:u32 } else { 1 }) + (s[a..] ?? "x").len
+  return gone(r) * 100 + gone(proven(s, a)) * 10 + gone(tested(s, a)) + here * 1000
+}
+export func loops(p: u32, n: u32, a: u32) -> u32 {
+  let s: []mut u8 = (p as [*]mut u8, n)
+  assert a <= s.len
+  let passes = 0:u32
+  for b in s[a..] { passes += 1 }
+  s[a..] = 0
+  s[a..] = s[a..]
+  return passes
+}`)
+    // An empty range of the empty slice (0, 0), and one at the end of what
+    // ends at 2^32: at address 0, where the same range tested is at 8 and at
+    // 0xFFFFFFFF
+    expect([e.at(0, 0, 0), e.at(4294967295, 1, 1), e.at(64, 4, 4), e.at(64, 4, 1)]).toEqual([0, 0, 68, 65])
+    expect([e.tested_at(0, 0, 0), e.tested_at(4294967295, 1, 1), e.tested_at(64, 4, 4)].map((n) => (n as number) >>> 0)).toEqual([8, 4294967295, 68])
+    expect([e.nones(0, 0, 0), e.nones(4294967295, 1, 1), e.nones(64, 4, 4), e.nones(64, 0, 0)]).toEqual([110, 110, 0, 0])
+    // A loop over it has no pass, and a fill or copy of it writes nothing
+    expect([e.loops(0, 0, 0), e.loops(4294967295, 1, 1), e.loops(64, 4, 1)]).toEqual([0, 0, 3])
   })
 })
 

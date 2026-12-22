@@ -4167,9 +4167,8 @@ class CheckContext {
     const end = bound(expr.end, length)
     if (start === null || end === null) return null
     const count = rangeCount(NUMBERS, start, end)
-    const part = held.kind === 'slice' && (!!expr.end || start !== 0n)
     const at = (ptr: bigint) => {
-      const { test, ...slice } = rangeSlice(rangeOf(NUMBERS, { ptr, len: length, start, end, count, stride }), count, !!type.optional, part)
+      const { test, ...slice } = rangeSlice(rangeOf(NUMBERS, { ptr, len: length, start, end, count, stride }), count, !!type.optional)
       return test === 0n ? { ptr: 0n, count: 0n } : slice
     }
     return { ...addressWith(base, (ptr) => at(ptr).ptr), len: at(0n).count }

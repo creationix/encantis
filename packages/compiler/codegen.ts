@@ -3320,7 +3320,6 @@ const WAT: Words<string> = {
     return n === undefined ? null : BigInt(n)
   },
   same: (a, b) => a === b,
-  simple: isSimple,
   add: (a, b) => `(i32.add ${a} ${b})`,
   sub: (a, b) => `(i32.sub ${a} ${b})`,
   mul: (a, b) => `(i32.mul ${a} ${b})`,
@@ -3328,8 +3327,6 @@ const WAT: Words<string> = {
   scale: (a, by, per) => `(i32.wrap_i64 (i64.div_u (i64.mul (i64.extend_i32_u ${a}) (i64.const ${by})) (i64.const ${per})))`,
   and: (a, b) => `(i32.and ${a} ${b})`,
   or: (a, b) => `(i32.or ${a} ${b})`,
-  eq: (a, b) => `(i32.eq ${a} ${b})`,
-  ne: (a, b) => `(i32.ne ${a} ${b})`,
   le: (a, b) => `(i32.le_u ${a} ${b})`,
   eqz: (a) => `(i32.eqz ${a})`,
   select: (yes, no, test) => `(select ${yes} ${no} ${test})`,
@@ -3397,14 +3394,13 @@ function checkedIndexToWat(expr: AST.IndexExpr, type: ResolvedType, ctx: Codegen
 // items[start..end]: (ptr + start * stride, end - start). Parts that are
 // locals or constants are used directly, so a proven range stays two plain
 // values; anything else goes through a scratch local, evaluated once. An
-// optional result (?[]T) is none, (0, 0), unless start <= end <= length.
+// optional result (?[]T) is none, (0, 0), unless start <= end <= length,
+// and is the only range whose address is chosen (rangeOf).
 function sliceToWat(expr: AST.SliceExpr, ctx: CodegenContext): string {
   const resultType = lookupExprType(expr, ctx)
   const range = rangeParts(expr, ctx)
   const { setup, count } = range
-  const object = lookupExprType(expr.object, ctx)
-  const part = object !== undefined && unwrap(object).kind === 'slice' && (!!expr.end || WAT.known(range.start) !== 0n)
-  const slice = rangeSlice(range, count, resultType?.kind === 'slice' && !!resultType.optional, part)
+  const slice = rangeSlice(range, count, resultType?.kind === 'slice' && !!resultType.optional)
   const value = slice.test ? `(if (result i32 i32) ${slice.test} (then ${slice.ptr} ${count}) (else (i32.const 0) (i32.const 0)))` : `${slice.ptr} ${count}`
   if (setup.length === 0) return value
   return `(block (result i32 i32)\n${setup.join('\n')}\n${value})`
@@ -3517,7 +3513,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const elements = copy && vu?.kind === 'array' ? RT.array(cell, [vu.sizes?.[0] ?? 0]) : null
   const lies = elements && copiedFrom(elements, value, ctx)
   const src = lies ? lies.place.base() : copy && !srcRange ? exprToWat(value, ctx) : ''
-  const dst = rangeParts(target, ctx, srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : copy ? [src] : [])
+  const dst = rangeParts(target, ctx, srcRange ? [...srcRange.setup, srcRange.at, srcRange.count] : copy ? [src] : [])
   const checks: string[] = []
   const fitTest = (fits: string | null) => fits !== null && fits !== '(i32.const 1)'
   if (dstType.optional && fitTest(dst.fits)) checks.push(dst.fits!)
@@ -3532,7 +3528,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   const moved = (wat: string, later: string[]) => isDroppable(wat) && !later.some((w) => changes(w, wat))
   const direct = (later: string[]) => {
     const kept = (wat: string) => isSimple(wat) && !later.some((w) => setsLocalOf(w, wat))
-    if (kept(dst.first) || moved(dst.first, later)) at = dst.first
+    if (kept(dst.at) || moved(dst.at, later)) at = dst.at
     if (kept(dst.count)) count = dst.count
   }
   const bytes = () => {
@@ -3544,7 +3540,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   }
   const setDst = () => [
     ...dst.setup,
-    ...(at === dst.first ? [] : [`(local.set ${p} ${dst.first})`]),
+    ...(at === dst.at ? [] : [`(local.set ${p} ${dst.at})`]),
     ...(count === dst.count ? [] : [`(local.set ${n} ${dst.count})`]),
   ].join('\n')
   // What is tested when it runs: the bytes of a count of wider elements
@@ -3564,7 +3560,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
   }
 
   if (copy) {
-    direct(srcRange ? [...srcRange.setup, srcRange.first, srcRange.count] : [src])
+    direct(srcRange ? [...srcRange.setup, srcRange.at, srcRange.count] : [src])
     // An array in memory is copied as any value there is, and one held in
     // registers is stored, element by element, from where it is held, once
     // the tests have passed.
@@ -3596,8 +3592,8 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
     }
     if (srcRange) {
       if (fromType?.kind === 'slice' && fromType.optional && fitTest(srcRange.fits)) checks.push(srcRange.fits!)
-      const s = source(srcRange.first, srcRange.count)
-      const setSrc = [...srcRange.setup, ...(s.spSet ? [`(local.set ${s.spSet} ${srcRange.first})`] : []), ...(s.snSet ? [`(local.set ${s.snSet} ${srcRange.count})`] : [])].join('\n')
+      const s = source(srcRange.at, srcRange.count)
+      const setSrc = [...srcRange.setup, ...(s.spSet ? [`(local.set ${s.spSet} ${srcRange.at})`] : []), ...(s.snSet ? [`(local.set ${s.snSet} ${srcRange.count})`] : [])].join('\n')
       return `${setDst()}${setSrc ? `\n${setSrc}` : ''}${trap()}\n(memory.copy ${at} ${s.sp} ${bytes()})`
     }
     // A slice's pointer, or a pointer to an array (of the range's length,
@@ -3638,7 +3634,7 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
     const next = `$__fill_next_${uid}`
     if (passes === '0') return tested(set)
     if (passes !== undefined && typeToWasm(cell).length === 1) {
-      if (isSimple(dst.first) && !setsLocalOf(set, dst.first)) at = dst.first
+      if (isSimple(dst.at) && !setsLocalOf(set, dst.at)) at = dst.at
       count = dst.count
       return `${tested(set)}
 (local.set ${n} (i32.const 0))
@@ -3649,8 +3645,8 @@ function rangeAssignToWat(target: AST.SliceExpr, value: AST.Expr, ctx: CodegenCo
     // (the address and the count are stepped where the range holds them, if
     // in locals of its own)
     const own = (wat: string) => /^\(local\.get (\$__sl_\w+)\)$/.exec(wat)?.[1]
-    const [to, left] = [own(dst.first) ?? p, own(dst.count) ?? n]
-    if (to !== p) at = dst.first
+    const [to, left] = [own(dst.at) ?? p, own(dst.count) ?? n]
+    if (to !== p) at = dst.at
     if (left !== n) count = dst.count
     const loop = `(loop ${next}
     ${store(`(local.get ${to})`)}

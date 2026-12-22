@@ -2921,7 +2921,7 @@ A pointer and a slice can be **optional**: it then holds a value or none. Addres
 
 `?` is written directly before `*`, `[]`, `[*]` or a type name: `?*T`, `?*mut T`, `?*[N]T`, `?*[!]T`, `?[*]T`, `?[]T`, `?[]mut T`, `?Name`. Anything else after `?` is a syntax error: `?u32`, `?[4]u8`, `?[!]u8`, `?(*u8)`, `??*u8`. A number has no none, since every bit pattern of a `u8` is a value, and neither has a tuple, a struct or a fixed array. A name is made optional when it names a pointer or a slice: with `type P = *u8`, `?P` is a `?*u8`, and with `type Count = u32`, `?Count` is `cannot make Count optional: only a pointer or a slice has a none`. An applied generic type is made optional the same way: with `func Box(comptime T: type) -> type => *T`, `?Box(u32)` is a `?*u32`, as `?B` is for `type B = Box(u32)`. A type parameter has no none whatever it is given (`cannot make T optional`, [8.3](#83-requirements)): a generic writes `?*T` or `?[]T`.
 
-**A plain pointer is never 0.** So a `*T` passes for a `?*T` as it is, the same word, and is present there; a `?*T` is the one word a C `T *` that may be `NULL` is, and in the C library `encantis lib` writes it is one `uint32_t`, 0 for none. A slice may still be at address 0 where it is empty, `(0, 0)`: such a `[]T` passes for a `?[]T` as none. A literal, a string `""` too, is laid out above address 0, so it is present.
+**A plain pointer is never 0.** So a `*T` passes for a `?*T` as it is, the same word, and is present there; a `?*T` is the one word a C `T *` that may be `NULL` is, and in the C library `encantis lib` writes it is one `uint32_t`, 0 for none. A slice may still be at address 0 where it is empty, `(0, 0)`: such a `[]T` passes for a `?[]T` as none. An empty range that is proven is that slice where its start computes 0 ([4.8](#48-slicerange-syntax)). A literal, a string `""` too, is laid out above address 0, so it is present.
 
 **None** is the literal `none`, which takes its type from where it is used: a `let` or a result of an optional type, an argument, a field, a global, an element of a literal or of `data`, the other side of `==`, or a cast, `none as ?*u8`. `0` is always a number, never none: `let p: ?*u32 = 0` is `cannot assign int(0) to ?*u32: none is written none, and 0 is a number`, and `p == 0` is `'==' cannot be applied to ?*u32 and int(0): none is written none, as in x == none`. A `none` with nothing to give it a type (`let x = none`) is `none takes its type from where it is used: give it one, as in let p: ?*u8 = none`, and one where no optional is wanted is `cannot assign none to u32: only an optional (?*T, ?[]T) has a none`. Beside other values, `none` takes the type they settle on, and has no say in it: `[none, p]` is a `[2]?*u8` for `p: ?*u8`, `if c { p } else { none }` a `?*u8`, and `choose(none, p)` calls the generic `choose` with the `T` that `p` gives ([8.2](#how-type-parameters-are-inferred)). Where that type has no none, it is refused: `if c { q } else { none }` with `q: *u8` is `cannot assign none to *u8: only an optional (?*T, ?[]T) has a none`.
 
@@ -3076,7 +3076,7 @@ cannot cast ?*u8 to u32: it may be none — resolve it with 'if let' or '??' fir
 
 <!-- spec:end -->
 
-**Plain types and 0.** A plain pointer or slice is never none, and what resolves an optional takes it as well, with nothing to test: `if let q = p` always binds, `p ?? q` is `p`, and `p == none` is `false` (what `p` computes is still computed). So whether `&buf[i]` is a `*u8` or a `?*u8`, which depends on what is known of `i`, decides what is tested and never whether a program is right, wherever the address is kept, in a `let`, a tuple or a branch of an `if`. That holds for an empty slice too, also one at address 0, which is none once it is given for a `?[]T`. Any other type is refused: `n == none` for an `n: u32` is `'==' cannot be applied to u32 and none: u32 is no optional, and is never none`. A plain pointer must be given a value, including when it is returned as a field of a tuple.
+**Plain types and 0.** A plain pointer or slice is never none, and what resolves an optional takes it as well, with nothing to test: `if let q = p` always binds, `p ?? q` is `p`, and `p == none` is `false` (what `p` computes is still computed). So whether `&buf[i]` is a `*u8` or a `?*u8`, which depends on what is known of `i`, decides what is tested and never whether a program is right, wherever the address is kept, in a `let`, a tuple or a branch of an `if`. That holds for an empty slice too, also one at address 0, which is none once it is given for a `?[]T`. A range has one corner of its own: an empty one that would start at address 0 is kept from there where it is tested, and not where it is proven, so given for a `?[]T` the first is there and the second none ([4.8](#48-slicerange-syntax)). Any other type is refused: `n == none` for an `n: u32` is `'==' cannot be applied to u32 and none: u32 is no optional, and is never none`. A plain pointer must be given a value, including when it is returned as a field of a tuple.
 
 #### Mutability
 
@@ -9664,7 +9664,7 @@ A comparison gives a `bool`. What it compares:
 - **Numbers** agree as for [arithmetic](#41-arithmetic-operators). An `i32` and a `u32` need a cast. Two literal operands take their common default.
 - **Bools**, with `==` and `!=` only (`'<' cannot be applied to bool: cast it to an integer first`).
 - **Pointers**, by identity, with a pointer of the same type alone: `==` and `!=` for every pointer, and all six, as unsigned addresses, for two many-pointers (`[*]T`). A mutable pointer compares with a read-only one of its type, as it converts to one, and a plain one with an optional one of its type (`?*[2]u8` with `*[2]u8`, not with `[*]u8`). A pointer is no slice: `p == s` for a `*[2]u8` and a `[]u8` is `'==' cannot be applied to *[2]u8 and []u8: a pointer is no slice: compare p[..] == s`. Anything else compares addresses as numbers, through `as u32`: `p == 8` is `'==' cannot be applied to *u8 and int(8): a pointer compares with a pointer of its type: compare addresses as numbers, (p as u32) == n`, `p < q` for two `*[4]u8`s is `'<' cannot be applied to *[4]u8 and *[4]u8: only a many-pointer ([*]T) is ordered: compare addresses as numbers, (p as u32) < (q as u32)`, and a `*u8` and a `*u16` are `'==' cannot be applied to *u8 and *u16: pointers of two types compare as numbers, (p as u32) == (q as u32)`. Whether two equal literals share an address is unspecified, so `==` on their addresses is too. An addressed literal compared with a pointer to one value or to an array of a known length is laid out as a `let` of that type would be: `&["ab"]` beside a `*[2]u8` is one. Beside a slice or any other pointer its elements agree with the ones there, and it stays the kind of pointer it is in a `let` with no type: with `p: [*]i64`, `&[1, 2]` in `p < &[1, 2]` is a `*[2]i64`, which is no `[*]i64`.
-- **Slices**, by identity, with `==` and `!=` only: two slices of one type are equal where they have the same address and the same length, whatever their elements hold (`'<' cannot be applied to []u8 and []u8: a slice compares with == and != only`). So two empty slices are equal only at the same address: with `s` the empty `(0, 0)`, `(s[..0] ?? "x") == s` is false, as that range starts at 8 ([4.8](#48-slicerange-syntax)). Comparing contents is a loop, or a library function.
+- **Slices**, by identity, with `==` and `!=` only: two slices of one type are equal where they have the same address and the same length, whatever their elements hold (`'<' cannot be applied to []u8 and []u8: a slice compares with == and != only`). So two empty slices are equal only at the same address: with `s` the empty `(0, 0)` and an `n` of 0 that nothing proves, `(s[..n] ?? "x") == s` is false, as that range, tested, starts at 8, and `s[..0] == s` is true, as that one, proven, starts where `s` does ([4.8](#48-slicerange-syntax)). Comparing contents is a loop, or a library function.
 - **Optionals** (`?*T`, `?[]T`), with `==` and `!=` only: with `none`, which asks whether it is none, and with another of the same type ([Optional Types](#optional-types)).
 
 Nothing else compares: a struct, a tuple or an array is no operand (`'==' cannot be applied to Point and Point`). Compare them part by part: the fields, or the elements.
@@ -9686,6 +9686,8 @@ func inside(lo: u32, x: u32, hi: u32) -> bool => lo <= x && x < hi
 func is_nan(x: f64) -> bool => x != x
 func before(p: [*]u8, q: [*]u8) -> bool => p < q
 func alike(s: []u8, t: []u8) -> bool => s == t           // the same address and length
+func tested(s: []u8, n: u32) -> bool => (s[..n] ?? "x") == s   // of (0, 0) and n 0: at 8, tested
+func proven(s: []u8) -> bool => s[..0] == s                    // where s is, proven
 
 test "comparisons" {
   assert same(Point(1, 2), Point(1, 2))
@@ -9698,6 +9700,8 @@ test "comparisons" {
   assert before(8 as [*]u8, (0x80000000:u32) as [*]u8)       // unsigned addresses
   let s = "abcabc"
   assert alike(s[0..3], s[0..3]) && !alike(s[0..3], s[3..6]) && !alike(s[0..3], s[0..2])
+  let e: []u8 = ((1 as [*]u8) - 1, 0)                        // the empty slice (0, 0)
+  assert !tested(e, 0) && proven(e) && tested("", 0) && proven("")
 }
 ```
 
@@ -11137,9 +11141,100 @@ for one that may be none, write let r: ?[]mut u8 = ...
 
 <!-- spec:end -->
 
-An empty range at the end of something that ends at the last byte of memory would start at 2³², which no `u32` holds: its address is `0xFFFFFFFF` instead, so each range of a slice or a `*[N]T` starts where its elements are and lies inside the 4 GiB. A many-pointer has no end, and a range of it starts where its start computes, wrapping, as the pointer arithmetic `p + a` does. So with `a` and `n` of 32 bits, `w[a..a + n]` is `(w + a)[..n]`: the same slice, and in a release build the same code ([4.6](#46-pointer-operations)); a debug build may hold `w + a` in a local for one and not the other. With narrower ones, `a, n: u8`, they differ: `a + n` wraps at 256 first, and the end can then be before the start. A checked range, a `?[]T`, that would start at address 0, an empty range of the empty slice `(0, 0)`, starts at address 8 instead, the end of the null page ([9.0](#90-data-layout)), which lies in memory: a range that fits is never none, `(s[..n] ?? "x").len` is 0 for an empty `s` and `n` 0, and a copy or fill of it, of no bytes, is valid. A range tested where it is read, by `if let`, `??` or a comparison with `none`, is there where it fits: that is one test, and its address is not asked. (A slice with elements is never at address 0, as no plain pointer is. One that a program states there, or past the end of the 4 GiB, is ranged as any other, but a range of it that starts at 0 is none once it is held in a `?[]T`.)
+**A proven range starts where its start computes.** A range that needs no test, a `[]T`, is two values and nothing more: the address of what it is taken of plus the bytes of its start, and its end minus its start. That is so for a slice, a `*[N]T` and a many-pointer alike, and the address wraps at 32 bits as the pointer arithmetic `p + a` does. So `row[from..end]`, proven, is `(row.ptr + from, end - from)`, the pair written by hand, and with `a` and `n` of 32 bits `w[a..a + n]` of a many-pointer is `(w + a)[..n]`: the same slice, and in a release build the same code ([4.6](#46-pointer-operations)); a debug build may hold `w + a` in a local for one and not the other. With narrower ones, `a, n: u8`, they differ: `a + n` wraps at 256 first, and the end can then be before the start.
 
-Where nothing can see where an empty range starts, it starts where its elements would, with neither address chosen: in a `for` over the range, or over `r ?? d`; in its `.len`; and in a variable that a `let` or an `if let` gives it, where the code that sees the variable only loops over it, reads its `.len` (assigning it is another matter) or indexes it. A loop over a range goes from its start to its end, and makes no slice ([Elements](#elements)). So a loop over a range costs what the same loop over the bounds does, written by hand. A fill or copy is at the range's own address, so an empty one at `0xFFFFFFFF` traps, as `memory.fill` and `memory.copy` do past the end of memory. Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`), and so is a literal laid out in memory whose elements have none, whose type is inferred (`data a = [(), ()]`, `&[(), ()]`), where an array held by value is not (`let v = [(), ()]`).
+An empty proven range is where that address is, also where it is 0. There are two such ranges: an empty range of the empty slice `(0, 0)`, and an empty range at the end of something that ends at the last byte of a memory of 4 GiB, whose start, 2³², wraps to 0. Each is the empty slice `(0, 0)`, which is a `[]T` as any other: a loop over it has no pass, its `.len` is 0, and `if let`, `??` and `== none` take it as there, as they take every plain slice ([Plain types and 0](#optional-types)). Given for a `?[]T` (a `let` or a result of that type, an argument, a field) it is none, as every plain slice at address 0 is ([Optional Types](#optional-types)).
+
+**A checked range chooses the address of an empty one.** A range tested when it runs is a `?[]T`, where the address 0 is none, so a range that fits must not be there. An empty one that fits and would start at address 0 starts at address 8 instead where its start is 0, an empty range of the empty slice `(0, 0)`: that is the end of the null page ([9.0](#90-data-layout)), which lies in memory. Where its start is not 0, the end of something that ends at the last byte of memory, it starts at `0xFFFFFFFF`. So a checked range that fits is never none: with `n` not known to fit, `(s[..n] ?? "x").len` is 0 for an empty `s` and `n` 0. These two addresses are chosen nowhere else. A range tested where it is read, by `if let`, `??` or a comparison with `none`, is there where it fits: that is one test, and its address is not asked. (A slice with elements is never at address 0, as no plain pointer is. One that a program states there, or past the end of the 4 GiB, is ranged as any other, but a range of it that starts at 0 is none once it is held in a `?[]T`.)
+
+So what is known of the bounds decides what is tested, and where an empty range at one of those two places starts: `s[a..]` of the empty slice `(0, 0)` with `a` 0 is at address 8 where `a` is tested and at 0 after `assert a <= s.len`. Read where it is written, it is there either way. Kept in a `?[]T` first, the tested one is there and the proven one is none: to keep an empty range apart from none, test it where it is read, or keep it as a `[]T`.
+
+Where nothing can see where an empty checked range starts, it starts where its start computes too, with neither address chosen: in a `for` over `r ?? d`; in its `.len`; and in a variable that a `let` or an `if let` gives it, where the code that sees the variable only loops over it, reads its `.len` (assigning it is another matter) or indexes it. A loop over a range goes from its start to its end, and makes no slice ([Elements](#elements)). So a loop over a range costs what the same loop over the bounds does, written by hand. A fill or copy makes no optional, whether its range is proven or tested where the assignment runs ([Filling and Copying](#filling-and-copying)): it is the `memory.fill` or `memory.copy` at the address the start computes, of the range's count, so an empty one writes nothing, and traps only where those instructions do, at an address past the end of memory.
+
+<!-- spec:begin compile -->
+
+```ents
+export memory
+
+func part(row: []u8, from: u32, end: u32) -> []u8 {
+  assert from <= end && end <= row.len
+  return row[from..end]                       // proven: the pair
+}
+func by_hand(row: []u8, from: u32, end: u32) -> []u8 {
+  assert from <= end && end <= row.len
+  return (row.ptr + from, end - from)
+}
+func clear(row: []mut u8, from: u32, end: u32) {
+  assert from <= end && end <= row.len
+  row[from..end] = 0                          // proven: the fill alone
+}
+func wipe(row: []mut u8, from: u32, end: u32) {
+  row[from..end] = 0                          // tested, and trapped on: no optional, no address chosen
+}
+func checked(row: []u8, from: u32, end: u32) -> ?[]u8 => row[from..end]
+
+func gone(r: ?[]u8) -> bool => r == none
+func empty() -> []u8 => ((1 as [*]u8) - 1, 0)           // the empty slice (0, 0)
+func kept(s: []u8, a: u32) -> ?[]u8 {
+  assert a <= s.len
+  return s[a..]                                         // proven: a plain slice, given for a ?[]u8
+}
+
+test "an empty proven range is where its start computes, and a checked one is never none" {
+  let s = empty()
+  let n: u32 = 0
+  assert part(s, n, n).ptr as u32 == 0                  // the empty slice (0, 0)
+  assert part("hello", 5, 5).len == 0 && part("hello", 1, 3).len == 2
+  assert !gone(checked(s, n, n))                        // tested: it fits, so it is there,
+  assert (checked(s, n, n) ?? "x").ptr as u32 == 8      // at the end of the null page
+  assert gone(checked(s, 1, 0))
+  assert gone(kept(s, n)) && !gone(kept("hello", 5))    // (0, 0) is none in a ?[]u8, as s is
+  assert gone(s)
+  assert !(s[n..] == none) && (s[n..] ?? "x").len == 0  // read where it is written, it is there
+  let passes = 0
+  for b in part(s, n, n) { passes += 1 }
+  assert passes == 0
+}
+```
+
+```wat
+(func $part (param $row_ptr i32) (param $row_len i32) (param $from i32) (param $end i32) (result i32 i32)
+  (if (i32.eqz (if (result i32) (i32.le_u (local.get $from) (local.get $end))
+                 (then (i32.le_u (local.get $end) (local.get $row_len))) (else (i32.const 0))))
+    (then (unreachable)))
+  (i32.add (local.get $row_ptr) (local.get $from)) (i32.sub (local.get $end) (local.get $from)))
+(func $by_hand (param $row_ptr i32) (param $row_len i32) (param $from i32) (param $end i32) (result i32 i32)
+  (if (i32.eqz (if (result i32) (i32.le_u (local.get $from) (local.get $end))
+                 (then (i32.le_u (local.get $end) (local.get $row_len))) (else (i32.const 0))))
+    (then (unreachable)))
+  (i32.add (local.get $row_ptr) (local.get $from)) (i32.sub (local.get $end) (local.get $from)))
+(func $clear (param $row_ptr i32) (param $row_len i32) (param $from i32) (param $end i32)
+  (local $__bulk_n_398 i32)
+  (if (i32.eqz (if (result i32) (i32.le_u (local.get $from) (local.get $end))
+                 (then (i32.le_u (local.get $end) (local.get $row_len))) (else (i32.const 0))))
+    (then (unreachable)))
+  (local.set $__bulk_n_398 (i32.sub (local.get $end) (local.get $from)))
+  (memory.fill (i32.add (local.get $row_ptr) (local.get $from)) (i32.const 0) (local.get $__bulk_n_398)))
+(func $wipe (param $row_ptr i32) (param $row_len i32) (param $from i32) (param $end i32)
+  (local $__bulk_n_520 i32)
+  (local.set $__bulk_n_520 (i32.sub (local.get $end) (local.get $from)))
+  (if (i32.eqz (i32.and (i32.le_u (local.get $from) (local.get $end)) (i32.le_u (local.get $end) (local.get $row_len))))
+    (then (unreachable)))
+  (memory.fill (i32.add (local.get $row_ptr) (local.get $from)) (i32.const 0) (local.get $__bulk_n_520)))
+(func $checked (param $row_ptr i32) (param $row_len i32) (param $from i32) (param $end i32) (result i32 i32)
+  (if (result i32 i32)
+      (i32.and (i32.le_u (local.get $from) (local.get $end)) (i32.le_u (local.get $end) (local.get $row_len)))
+    (then
+      (select (select (i32.const -1) (i32.const 8) (local.get $from))
+              (i32.add (local.get $row_ptr) (local.get $from))
+              (i32.eqz (i32.or (i32.add (local.get $row_ptr) (local.get $from)) (i32.sub (local.get $end) (local.get $from)))))
+      (i32.sub (local.get $end) (local.get $from)))
+    (else (i32.const 0) (i32.const 0))))
+```
+
+<!-- spec:end -->
+
+Elements with no size are kept out of memory, so that each element of a slice has an address of its own: a slice, a many-pointer or a pointer to an array of a type of no size (`()`, `[0]u8`) is an error (`[]() is a sequence in memory of (), which has no size: its elements would have no addresses of their own`), and so is a literal laid out in memory whose elements have none, whose type is inferred (`data a = [(), ()]`, `&[(), ()]`), where an array held by value is not (`let v = [(), ()]`).
 
 <!-- spec:begin compile -->
 
@@ -16430,7 +16525,7 @@ These never trap:
 - Integer `+`, `-`, `*`, `<<`, negation and `abs` wrap around in their type: a `u8` variable of 255 plus 1 is 0, and `abs` of the most negative value is that value. (Of constants alone, this is an error when the program is compiled: [4.1](#constants-do-not-wrap).) A shift count known only then is taken modulo the width ([4.2](#42-bitwise-operators)).
 - Float arithmetic follows IEEE 754: `1.0 / 0.0` is infinity and `0.0 / 0.0` is NaN.
 - A checked index or range that is out of range gives none, which `if let` or `??` resolves ([4.7](#47-bounds-checked-indexing)). A write into an array or a slice needs an index proven in range at compile time, or goes through `&s[i]`, which is checked the same way, so no such write is out of range at run time.
-- A load or a store at any address inside memory. Inside the module nothing tests for address 0: no plain pointer the program makes is 0 (a cast of a number that is 0 when it runs, many-pointer arithmetic that reaches 0 and a global read before it is set are the exceptions, and read what lies at 0), and one from the host is checked where it comes in.
+- A load or a store at any address inside memory. Inside the module nothing tests for address 0: no plain pointer the program makes is 0 (a cast of a number that is 0 when it runs, many-pointer arithmetic that reaches 0, the `.ptr` of an empty slice at address 0 and a global read before it is set are the exceptions, and read what lies at 0), and one from the host is checked where it comes in.
 - An index into a many-pointer, which is checked against nothing: inside memory it reads or writes whatever is there.
 
 <!-- spec:begin compile -->
