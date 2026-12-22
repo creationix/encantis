@@ -4133,6 +4133,43 @@ describe('a name declared again says where the first declaration is', () => {
   })
 })
 
+describe('a let with no type that a value is refused for', () => {
+  const errorsOf = (source: string) => typecheck(parse(source).module!, { source }).errors.map((e) => e.message)
+  const said = (name: string, type: string, wanted: string, value: string) => `'${name}' is an ${type}, as its let writes no type: write let ${name}: ${wanted} = ${value}`
+
+  test('says the let to write where the value is assigned, given or returned', () => {
+    expect(errorsOf('func f(x: f32) -> f32 {\n  let k = 0.5\n  return x * k\n}')).toEqual([`cannot assign f64 to f32: ${said('k', 'f64', 'f32', '0.5')}`])
+    expect(errorsOf('func f(x: f32) -> f32 {\n  let k = 0.5\n  let y: f32 = k\n  return x + y\n}')).toEqual([`cannot assign f64 to f32: ${said('k', 'f64', 'f32', '0.5')}`])
+    expect(errorsOf('func g(x: u8) -> u8 => x\nfunc f() -> u8 {\n  let n = 2 * 3 + 1\n  return g(n)\n}')).toEqual([`argument 1: cannot assign i32 to u8: ${said('n', 'i32', 'u8', '2 * 3 + 1')}`])
+    expect(errorsOf('func f(x: u16, n: u32) -> u16 {\n  let k = 3\n  return (x << n) | k\n}')).toEqual([`cannot assign i32 to u16: ${said('k', 'i32', 'u16', '3')}`])
+  })
+
+  test('says it where the variable meets an operand of another type', () => {
+    expect(errorsOf('func f(n: u32) -> u32 {\n  let k = 1\n  return n + k\n}')).toEqual([`mismatched operands for '+': i32 and u32 (${said('k', 'i32', 'u32', '1')})`])
+    expect(errorsOf('func f(n: u32#8, m: u64) -> bool {\n  let k = 1\n  return k < n && m > k\n}')).toEqual([
+      `mismatched operands for '<': i32 and u32#8 (${said('k', 'i32', 'u32', '1')})`,
+      `mismatched operands for '>': i32 and u64 (${said('k', 'i32', 'u64', '1')})`,
+    ])
+  })
+
+  test('says it in a generic, of the type parameter', () => {
+    expect(errorsOf('func half(comptime T: float, x: T) -> T {\n  let k = 0.5\n  return x * k\n}')).toEqual([`'*' cannot be applied to T and f64: ${said('k', 'f64', 'T', '0.5')}`])
+  })
+
+  test('says nothing where the let is not what refuses it', () => {
+    // the constant is no value of the type wanted
+    expect(errorsOf('func f() -> u8 {\n  let k = 300\n  return k\n}')).toEqual(['cannot assign i32 to u8'])
+    expect(errorsOf('func f(n: u32) -> u32 {\n  let k = -1\n  return n + k\n}')).toEqual(["mismatched operands for '+': i32 and u32 (write a cast, as in x as T)"])
+    // another operand is of another type too
+    expect(errorsOf('func f(x: u8, big: i64) -> u8 {\n  let k = 3\n  return x + k + big\n}')).toEqual(['cannot assign i64 to u8'])
+    // the variable was given a value, not a constant, or has a type written
+    expect(errorsOf('func f(x: f32) -> f32 {\n  let k = 0.5\n  let t = k * 2.0\n  return x * t\n}')).toEqual(['cannot assign f64 to f32'])
+    expect(errorsOf('func f(x: f32) -> f32 {\n  let k: f64 = 0.5\n  return x * k\n}')).toEqual(['cannot assign f64 to f32'])
+    // an integer never becomes a float: that error has its own fix
+    expect(errorsOf('func f(x: f32) -> f32 {\n  let k = 2\n  return x * k\n}')).toEqual(['an integer never becomes a float implicitly: write k to f32'])
+  })
+})
+
 describe('the variables of a for or an if let', () => {
   const errs = (src: string) => checkModule(src).errors.map(e => e.message)
   const loop = (name: string, what: string) => `'${name}' is already declared: a loop variable cannot reuse the name of ${what}`
