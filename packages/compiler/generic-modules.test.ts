@@ -64,8 +64,8 @@ function edited(source: string, edits: { from: number; to: number; text: string 
 function split(source: string, name: string, given: Map<string, string>, inferred: boolean): { lib: string; whole: string; imports: string; callers: string } | null {
   const module = parse(source).module as AST.Module
   const items = module.decls.map((d) => ({ decl: d, item: (d.kind === 'ExportDecl' ? d.item : d) as AST.Declaration }))
-  // (an enum is its module's own, and a type is not imported)
-  if (items.some(({ item }) => item.kind === 'EnumDecl')) return null
+  // (an enum is its module's own, and so is a brand; a type is not imported)
+  if (items.some(({ item }) => item.kind === 'EnumDecl' || (item.kind === 'TypeDecl' && item.brand))) return null
   const found = items.find(({ item }) => item.kind === 'FuncDecl' && item.ident === name)
   if (!found) return null
   const decl = found.item as AST.FuncDecl
