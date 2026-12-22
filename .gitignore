@@ -11,3 +11,5 @@ release/
 *.orig
 *.rej
 agent.mjs
+# a session's lock for its scheduled tasks
+.claude/scheduled_tasks.lock
