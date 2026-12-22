@@ -5193,7 +5193,7 @@ describe('a variable with no type written', () => {
   // value, a constant's its default, and nothing later changes it
   test('a let is the type of its value, fixed where it is declared', () => {
     const n = 'func f8(x: u8) -> u8 => x\nfunc f(big: u64) -> u8 {\n let n = 1\n return f8(n)\n}'
-    expect([typeOf(n, 'n'), errs(n)]).toEqual(['i32', ['argument 1: cannot assign i32 to u8']])
+    expect([typeOf(n, 'n'), errs(n)]).toEqual(['i32', ["argument 1: cannot assign i32 to u8: 'n' is an i32, as its let writes no type: write let n: u8 = 1"]])
     expect(errs('func f(big: u64) -> i32 {\n let n = 1\n n = big\n return n\n}')).toEqual(['cannot assign u64 to i32'])
     expect(errs(`${fns}func f() -> u8 {\n let n: u8 = 1\n let x: u8 = 100 + 50\n return f8(n) + x\n}`)).toEqual([])
     // what is assigned later widens into it, or is refused
