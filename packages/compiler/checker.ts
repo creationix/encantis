@@ -119,7 +119,7 @@ import {
 } from './types'
 import type { ParamRT, TypeClass } from './types'
 import { elementAt, NUMBERS, rangeCount, rangeOf, rangeSlice, strideOf, viewCount } from './ranges'
-import { addSums, constantOf, constantSum, mayBeOne, mulSums, sameSum, sumKey, valueSum, type Linear, type Reads } from './linear'
+import { addSums, constantOf, constantSum, isNumber, mayBeOne, mulSums, sameSum, sumKey, valueSum, type Linear, type Most, type Reads } from './linear'
 
 // === Symbol Table ===
 
@@ -15439,7 +15439,7 @@ class CheckContext {
       return out
     }
     const holds = truth ? e.op : NEGATED[e.op]
-    if (!holds || holds === '!=') return out
+    if (!holds) return out
     // Each side that is a variable is at most what the other side can be
     // (#120, #641): below it for `<`, where `>` is `<` the other way round.
     // A bound is a number, found where the comparison is made, so it holds
@@ -15465,12 +15465,15 @@ class CheckContext {
     }
     bound(e.left, holds, e.right)
     bound(e.right, FLIPPED[holds], e.left)
-    // Of two unsigned numbers, it says that one is at most the other
+    // Of two unsigned numbers, it says that one is at most the other. One
+    // that is not 0 is above 0, and != says nothing else.
     const order = (low: AST.Expr, op: string, high: AST.Expr) => {
-      if (op !== '<' && op !== '<=' && op !== '==') return
+      if (op !== '<' && op !== '<=' && op !== '==' && op !== '!=') return
       const said = { compared: [this.textOf(low), this.textOf(high)] } satisfies Order['said']
-      const strict = op === '<'
-      for (const a of this.unsignedSums(low)) {
+      const strict = op === '<' || op === '!='
+      const lows = this.unsignedSums(low)
+      const zero = lows.some((n) => isNumber(n) && constantOf(n).least() <= 0n) ? [constantSum(0n)] : []
+      for (const a of op === '!=' ? zero : lows) {
         for (const b of this.unsignedSums(high)) {
           if (isNumber(a) && isNumber(b)) continue
           // Below a number is at most the one before it
@@ -15525,10 +15528,22 @@ class CheckContext {
   // value `high` is, or where it is asked `strict`, below it: they are one
   // sum, or a comparison said so of the two as they are, or the most the one
   // can be (its type's range, `most`, or a number it was compared with) is at
-  // most the least the other can.
+  // most the least the other can. And a constant moves a sum the way it says
+  // where the sum cannot wrap (valuesOf): x - K, where K is known to be at
+  // most x, is below all that x is at most, and x + K, where x is known to be
+  // at most the largest number less K, is above all that is at most x.
   private isBelow(low: Linear[], high: Linear[], most: Most | null, at: Point, strict = false): boolean {
     const compared = (a: Linear, b: Linear) => !isNumber(a) && !isNumber(b) && this.ordersOf(a, b).some((known) => (known.strict || !strict) && this.holdsAt(known, at))
     if (low.some((a) => high.some((b) => (!strict && sameSum(a, b)) || compared(a, b)))) return true
+    const taken = (a: Linear) => {
+      const [x, k] = valuesOf(a, true)
+      return x && this.isBelow([k], [x], null, at) && this.isBelow([x], high, null, at)
+    }
+    const added = (b: Linear) => {
+      const [x, room] = valuesOf(b, false)
+      return x && this.isBelow([x], [room], null, at) && this.isBelow(low, [x], most, at)
+    }
+    if (low.some(taken) || high.some(added)) return true
     if (sampledLook) return this.mayBeBelow(low, high, most, at, strict)
     let most_ = most && most.value
     for (const a of low) {
@@ -15543,7 +15558,7 @@ class CheckContext {
   private mayBeBelow(low: Linear[], high: Linear[], most: Most | null, at: Point, strict: boolean): boolean {
     const isOne = (a: Linear, b: Linear) => !isNumber(a) && !isNumber(b) && mayBeOne(a, b)
     if (!strict && low.some((a) => high.some((b) => isOne(a, b)))) return true
-    const mosts = [...(most ? [most.amount()] : []), ...low.filter(isNumber).map(constantOf)]
+    const mosts = [...(most ? [most.amount()] : []), ...low.flatMap((a) => (isNumber(a) ? constantOf(a) : isValues(a) && a.most ? a.most.amount() : []))]
     const leasts = [fixedAmount(0n), ...high.filter(isNumber).map(constantOf)]
     for (const known of this.orders.flatMap((orders) => orders.alike(low, high))) {
       const [isLow, isHigh] = [low.some((a) => isOne(a, known.low)), high.some((b) => isOne(b, known.high))]
@@ -15573,7 +15588,10 @@ class CheckContext {
   private mostOf(sum: Linear, at: Point): bigint | null {
     if (isNumber(sum)) return sum.constant
     const known = this.ordersOf(sum, null).sort((a, b) => Number(a.high.constant - b.high.constant))
-    return known.find((k) => this.holdsAt(k, at))?.high.constant ?? null
+    const said = known.find((k) => this.holdsAt(k, at))?.high.constant ?? null
+    // (or what the type of its values says, where it is those alone)
+    const typed = isValues(sum) && sum.most ? sum.most.value : null
+    return said === null || (typed !== null && typed < said) ? typed : said
   }
   private leastOf(sum: Linear, at: Point): bigint {
     if (isNumber(sum)) return sum.constant
@@ -15708,7 +15726,9 @@ class CheckContext {
       if (object && unwrap(object).kind === 'slice') return this.lengthSum(e.object, asGiven)
     }
     const place = this.placeOf(e, asGiven)
-    return place && this.held(place.key, place, startAt(e.span.start), asGiven, place.picked)
+    const sum = place && this.held(place.key, place, startAt(e.span.start), asGiven, place.picked)
+    // (the value read is at most what its type says)
+    return sum && isValues(sum) ? { ...sum, most: this.mostOfType(e) ?? sum.most } : sum
   }
 
   // Whether ?? has nothing to test: a proven range or index, or a plain value
@@ -18859,7 +18879,7 @@ export function editDistance(a: string, b: string): number {
 // The comparison that holds where another is false, and the one that holds
 // with its sides exchanged
 const NEGATED: Readonly<Record<string, string>> = { '<': '>=', '<=': '>', '>': '<=', '>=': '<', '==': '!=', '!=': '==' }
-const FLIPPED: Readonly<Record<string, string>> = { '<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==' }
+const FLIPPED: Readonly<Record<string, string>> = { '<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!=' }
 const COMPARISON_OPS: ReadonlySet<string> = new Set(['==', '!=', '<', '>', '<=', '>='])
 // The literal of a value of the type whose every number is zero, where its
 // leaves are all numbers: (0, 0) for (x: i32, y: i32), 0.0 for an f64.
@@ -19922,8 +19942,6 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
 }
 
 // A part of a local variable held in registers (CheckContext.partOf)
-// The most a value is by its type, and what that is for any number of a generic
-interface Most { value: bigint; amount: () => Amount }
 interface Part { sym: Symbol; root: AST.IdentExpr; key: string; picked: boolean }
 
 // How many elements an array has, and where the numbers are granted, how many it
@@ -20019,9 +20037,28 @@ class Bounds {
   }
 }
 
+// Whether a sum is its values alone, with no constant
+const isValues = (sum: Linear) => !sum.constant && !sum.amount
+
+// A sum as its values, without its constant, and that as a number of 1 or
+// more: the one it takes from them (a constant wraps, so one of 4294967295 is
+// 1 taken), or where it is asked as one added to them, the most they can be
+// for the sum not to wrap. Nulls where the constant is 0 for every number.
+function valuesOf(sum: Linear, taken: boolean): [Linear, Linear] | [null, null] {
+  const of = sum.amount
+  const [first, last] = taken ? [1n, MOST_U32] : [0n, MOST_U32 - 1n]
+  // (for the numbers of a generic it is a sum of them where the constant has
+  // wrapped as often for each, and else any number)
+  const [least, most] = !of ? [0n, 0n] : taken ? [-of.most(), -of.least()] : [of.least(), of.most()]
+  const turns = (least >> 32n) << 32n
+  const amount = of && amountWithin(most - turns <= MOST_U32 ? computedAmount('-', [fixedAmount(taken ? -turns : MOST_U32 + turns), of]) : anyAmount, first, last)
+  const n = constantSum(taken ? -sum.constant : MOST_U32 - sum.constant, amount)
+  const moved = taken ? constantOf(n).most() > 0n : constantOf(n).least() < MOST_U32
+  return isNumber(sum) || !moved ? [null, null] : [{ ...sum, constant: 0n, amount: undefined }, n]
+}
+
 // What an order is kept by: its sums, but for a side that is a number, of
 // which it is known by the other that it is at least or at most one.
-const isNumber = (sum: Linear) => sum.terms.size === 0 && !sum.picked
 const orderKey = (low: Linear | null, high: Linear | null) =>
   `${!low || isNumber(low) ? '' : sumKey(low)}${ORDER}${!high || isNumber(high) ? '' : sumKey(high)}`
 // Whether a sum is another for another number of a generic (mayBeOne)

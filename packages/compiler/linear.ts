@@ -28,7 +28,16 @@ export interface Linear extends Reads {
   // (which place a value is read from, or its factor)
   amount?: Amount
   picked?: boolean
+  // The most its values are, without the constant, by the type of the one
+  // place they are read from
+  most?: Most
 }
+
+// The most a value is by its type, and what that is for any number of a generic
+export interface Most { value: bigint; amount: () => Amount }
+
+// Whether a sum is a number, whatever its values are
+export const isNumber = (sum: Linear) => sum.terms.size === 0 && !sum.picked
 
 const word = (n: bigint) => BigInt.asUintN(32, n)
 
@@ -55,7 +64,9 @@ export function addSums(a: Linear, b: Linear, factor = 1n): Linear | null {
   const lengths = new Map([...a.lengths, ...b.lengths])
   for (const [key, width] of a.lengths) lengths.set(key, Math.max(width, lengths.get(key) ?? 0))
   const amount = a.amount || b.amount ? computedAmount('+', [constantOf(a), computedAmount('*', [constantOf(b), fixedAmount(factor)])]) : undefined
-  return { constant: word(a.constant + b.constant * factor), terms, lengths, paths, shared: a.shared || b.shared, global: a.global || b.global, amount, picked: a.picked || b.picked }
+  // (a number added leaves the values what they were)
+  const most = isNumber(b) ? a.most : isNumber(a) && factor === 1n ? b.most : undefined
+  return { constant: word(a.constant + b.constant * factor), terms, lengths, paths, shared: a.shared || b.shared, global: a.global || b.global, amount, picked: a.picked || b.picked, most }
 }
 // What the constant of a sum is, for any number
 export const constantOf = (a: Linear): Amount => a.amount ?? fixedAmount(a.constant)

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- A number taken from a value that is known to be at least it is below that value, as the difference cannot wrap: `v[v.len - 1]` is proven after `assert v.len > 0` or `if v.len == 0 { return 0 }`, `v[n - 1]` after `assert n > 0 && n <= v.len`, and `buf[len - 1]` on a `*[n]T` with `len: u32#(n + 1)` after `assert len > 0`. Each is a plain load, where it needed an `if let`, a `??` or a cast. The same holds the other way, for a number added to a value with room for it: `s[at..at + 4]` after `assert at <= 1000 && at + 4 <= s.len`, and `row[i..i + 4]` on a `*[16]u8` with `i: u32#13`. `x != 0` now says of an unsigned `x` what `x > 0` does. **Breaking**, as for #693: what is proven is no optional, so after `assert n > 0 && n <= s.len`, `&s[n - 1]` is a `*u8` and `s[n - 1..]` a `[]u8`, where they were a `?*u8` and a `?[]u8`; a `let` that is later assigned `none` says to write its type (#763).
+
 ## 0.9.0
 
 0.9 makes a comparison the proof of the index after it, adds brands, globals that wait for their value and source maps, copies values in memory as bytes, and refuses constants that wrap. [The 0.9 devlog post](https://encantis.revision.site/devlog/0.9.md) explains the changes, with a breaking changes list to migrate by.
