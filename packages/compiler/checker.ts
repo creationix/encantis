@@ -6175,6 +6175,7 @@ class CheckContext {
 
   checkLetStmt(stmt: AST.LetStmt): void {
     let type: ResolvedType
+    let constant: LiteralType | null = null
     if (stmt.type) {
       type = this.resolveType(stmt.type)
       // The annotation stands,
@@ -6191,6 +6192,7 @@ class CheckContext {
       // default), and nothing later changes it
       const before = this.errorsReported
       const valueType = this.inferExpr(stmt.value)
+      if (isLiteralType(valueType)) constant = valueType
       // An empty array literal has no type to write: also its address, `&[]`,
       // and either in a tuple, `(&[], 1)`
       if (before === this.errorsReported && emptyArrayIn(valueType)) {
@@ -6226,6 +6228,10 @@ class CheckContext {
     if (!stmt.type && stmt.pattern.kind === 'IdentPattern' && ranges) {
       const sym = this.lookup(stmt.pattern.name)
       if (sym?.kind === 'local') this.initialRanges.set(sym, { declared: sym.type, value: type, ranges: ranges.below, writes: [] })
+    }
+    if (constant && stmt.value && stmt.pattern.kind === 'IdentPattern') {
+      const sym = this.lookup(stmt.pattern.name)
+      if (sym?.kind === 'local') this.untypedLets.set(sym, { constant, value: stmt.value })
     }
   }
 
@@ -9678,7 +9684,7 @@ class CheckContext {
         this.coerce(otherExpr, otherSide, paramSide)
       }
     } else {
-      this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: a value of the type parameter ${param.name} meets one of ${param.name} or a constant`)
+      this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: ${(meetsRequirement(param, needed) ? this.untypedLet(otherExpr, paramSide) : null) ?? `a value of the type parameter ${param.name} meets one of ${param.name} or a constant`}`)
       return comparison ? result : RECOVERY
     }
     return this.checkDivisor(op, expr, rightType, param) ? result : RECOVERY
@@ -9946,7 +9952,8 @@ class CheckContext {
     }
     const type = agreed && plainParts(this.defaultType(agreed))
     if (!type) {
-      this.error(expr.span.start, `mismatched operands for '${op}': ${mismatch(operands)}`)
+      const let_ = this.untypedLet(expr.left, stripMax(rightType)) ?? this.untypedLet(expr.right, stripMax(leftType))
+      this.error(expr.span.start, `mismatched operands for '${op}': ${mismatch(operands, undefined, let_)}`)
       return comparison ? fallback : RECOVERY
     }
     const before = this.errorsReported
@@ -10468,6 +10475,39 @@ class CheckContext {
     this.rangeHints.length = 0
   }
 
+  // The constant a `let` with no type gave its variable, which is of the
+  // constant's default type, i32 or f64, whatever it is used with (3.3)
+  private untypedLets = new WeakMap<Symbol, { constant: LiteralType; value: AST.Expr }>()
+
+  // What says so of an operand that is such a variable, where a value of
+  // the type `wanted` is: the let to write, if its constant is one of them
+  private untypedLet(operand: AST.Expr, wanted: ResolvedType): string | null {
+    const e = ungrouped(operand)
+    const sym = e.kind === 'IdentExpr' ? this.lookup(e.name) : null
+    const given = sym && this.untypedLets.get(sym)
+    if (e.kind !== 'IdentExpr' || sym?.kind !== 'local' || !given || !typeAssignable(wanted, given.constant)) return null
+    // (a range or a brand is not what arithmetic with the variable gives)
+    const to = unwrap(wanted)
+    if (opaqueBrand(wanted) || (to.kind === 'primitive' && to.max !== undefined)) return null
+    const [shown, value] = [typeToString(sym.type), this.textOf(given.value)]
+    return `'${e.name}' is ${article(shown)} ${shown}, as its let writes no type: write let ${e.name}: ${typeToString(wanted)} = ${value && value.length <= 40 && !value.includes('\n') ? value : '...'}`
+  }
+
+  // A value refused for the type such a variable gave it: the variable is
+  // an operand of it, of the type refused
+  private untypedLetHint(expr: AST.Expr, from: ResolvedType, expected: ResolvedType): string | null {
+    const operands = (of: AST.Expr): AST.Expr[] => {
+      const e = ungrouped(of)
+      return e.kind !== 'BinaryExpr' ? [e] : SHIFT_OPS.has(e.op) ? operands(e.left) : OPERAND_TYPED_OPS.has(e.op) ? [...operands(e.left), ...operands(e.right)] : [e]
+    }
+    for (const e of operands(expr)) {
+      const type = this.exprTypes.get(e)
+      const said = type && typeEquals(type, from) ? this.untypedLet(e, expected) : null
+      if (said) return `: ${said}`
+    }
+    return null
+  }
+
   // (K1 + x) - K2 that would fit as (K1 - K2) + x: a range bounds a value
   // from above only, so the subtraction drops it, and the constant part
   // written first keeps it (#624).
@@ -10676,7 +10716,7 @@ class CheckContext {
       const why = zero ? `: ${this.nullHint(expected)}`
         : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: an address needs an explicit cast (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
         : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}${this.endedAt.get(expr.span.start) ?? ''}`
-        : this.shiftHint(expr, from, to) ?? this.constantFirstHint(expr, to) ?? this.layoutHint(expr, actual, to) ?? this.addressHint(expr, actual, (address) => typeAssignable(expected, address), prefix.startsWith('receiver')) ?? reordered(from, to, typeToString(expected))
+        : this.shiftHint(expr, from, to) ?? this.constantFirstHint(expr, to) ?? this.untypedLetHint(expr, from, expected) ?? this.layoutHint(expr, actual, to) ?? this.addressHint(expr, actual, (address) => typeAssignable(expected, address), prefix.startsWith('receiver')) ?? reordered(from, to, typeToString(expected))
       const [shownActual, shownExpected] = this.brandsShown(actual, expected) ?? shownApart(actual, expected)
       if (from.kind === 'comptime_int' && to.kind === 'primitive' && to.name === 'i32') {
         // Point at the literal to annotate, even if the failing result
@@ -18907,6 +18947,8 @@ function article(name: string): string {
 // The operators whose operands meet at one number type, a float's included
 const MIXING_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '/', ...COMPARISON_OPS])
 const SHIFT_OPS: ReadonlySet<string> = new Set(['<<', '>>', '<<<', '>>>'])
+// The operators whose value is of the type their operands meet at
+const OPERAND_TYPED_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '/', '%', '&', '|', '^'])
 const BITWISE_OPS: ReadonlySet<string> = new Set(['&', '|', '^'])
 // Those that may give a number their type has no room for, and wrap
 const GROWING_OPS: ReadonlySet<string> = new Set(['+', '-', '*', '<<'])
@@ -19000,9 +19042,9 @@ function typeNames(names: string[]): string {
   return unique.length ? `${unique.join(', ')} and ${last}` : last ?? ''
 }
 
-function mismatch(types: ResolvedType[], other = 'cast one side explicitly'): string {
+function mismatch(types: ResolvedType[], other = 'cast one side explicitly', let_: string | null = null): string {
   const numbers = types.every(t => isNumeric(t) || isLiteralType(t))
-  const fix = numbers ? 'write a cast, as in x as T' : other
+  const fix = let_ ?? (numbers ? 'write a cast, as in x as T' : other)
   return `${typeNames(types.map(t => typeToString(t)))} (${fix})`
 }
 

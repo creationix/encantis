@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Messages
+
+- A value refused for the default type a `let` with no type gave its variable says so, and the `let` to write: with `x: f32`, `let k = 0.5` and `return x * k` is `cannot assign f64 to f32: 'k' is an f64, as its let writes no type: write let k: f32 = 0.5`. The same is said where the variable meets an operand of another type (`i + step` for a `u32` and `let step = 1`), and in a generic where it meets a value of a type parameter.
+
 ## 0.9.0
 
 0.9 makes a comparison the proof of the index after it, adds brands, globals that wait for their value and source maps, copies values in memory as bytes, and refuses constants that wrap. [The 0.9 devlog post](https://encantis.revision.site/devlog/0.9.md) explains the changes, with a breaking changes list to migrate by.
