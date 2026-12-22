@@ -55,7 +55,7 @@ The compiler's command-line tool is `encantis`:
 |---|---|
 | `encantis check <file>` | Parses and checks a program, its `test` blocks included; prints each error as `file:line:col: message` |
 | `encantis compile <file> [-o out.wat]` | Writes the program as WebAssembly text (WAT) |
-| `encantis wasm <file> [-o out.wasm]` | Writes the binary module, without `-o` next to the source (`a.wasm` for `a.ents`); `-O` also optimizes it with binaryen, `--release` optimizes harder for size |
+| `encantis wasm <file> [-o out.wasm]` | Writes the binary module, without `-o` next to the source (`a.wasm` for `a.ents`); `-O` also optimizes it with binaryen, `--release` optimizes harder for size; `--size`, `--functions`, `--compare old.wasm` and `--expect old.wasm` say what its bytes are |
 | `encantis lib <file> [-o dir] [--checks auto\|guard\|bounds\|none] [--debug]` | Writes the program as a C library for a native program to link (an Android or iOS app, a desktop program): wabt's `wasm2c`, installed separately, translates the release build of the binary module (as `encantis wasm --release` writes it), and the directory gets its C, its header, wasm2c's runtime, an FFI layer (`<name>-ffi.h` and `<name>-ffi.c`: each export as a plain C function that catches its own trap, for dart:ffi, JNI, Swift or C, written for a program that takes no imports) and a README that shows how to call it and build it for each platform |
 | `encantis run <file> [args...]` | Compiles a WASI program, or takes a `.wasm` file as it is, and runs its `_start` export with standard input and output, the arguments after the file as the program's arguments and the environment as its own |
 | `encantis test <file or directory>` | Runs the `test` blocks of each file ([Tests](#12-tests)); `--only "<name>"` runs one of them, or a group |
@@ -69,6 +69,49 @@ The compiler's command-line tool is `encantis`:
 `wasm --source-map` also writes a source map next to the module, `a.wasm.map` for `a.wasm`, with which a browser's DevTools show the `.ents` source, step through it and break in it. The code is the same as without it, byte for byte, with `-O` and `--release` too; the module gets two more sections after it, its functions' names and the map's address, which `--size` counts apart (`mapped`). Where no map can be made or written, a warning says why, and the module is written without one. Each statement, call, condition and instruction that can trap has its line and column, an instance of a generic the generic's, and the body of an inline function its own. The README's "Debugging in Chrome" says how to use it.
 
 `wasm --size` prints the module's size before and after optimizing, compressed too (without `-o` it only measures, and writes no file), `-O --strict-opt` fails rather than write an unoptimized module, and `encantis --version` prints the compiler's version. `run` refuses a module that exports no `_start` function (`a.ents exports no _start function to run: write export "_start" func main()`) or does not export its memory as `memory` (`b.ents does not export its memory as "memory", which WASI reads: write export memory`); a trap is printed as `c.ents trapped: RuntimeError: Division by zero`, and each exits with 1, as does `proc_exit` with its own status.
+
+`wasm --functions` prints the bytes of each function of the module, the largest first, and then those of the rest of the file, which add up to its size:
+
+```text
+bytes  function
+  552  frame
+   96  emit
+   74  init
+   57  rand01
+    5  commands
+
+  784  functions (5)
+   70  data
+    0  imports
+   38  exports
+    0  custom sections
+   66  the rest
+  958  total
+```
+
+A function's bytes are its entry in the module's code section: its locals and its instructions, with the count of their bytes before them. Its name is the one it has in the program's WAT (`encantis compile`), which `--source-map` also gives the module: a function of an imported source file is `module$name`, a nested one `outer.inner`. The functions are those the module has, so the report is of the build asked for: without `-O` or `--release` they are the ones the compiler wrote, and an optimized build has those binaryen left. A function it inlined is not listed, and its bytes are counted in its callers. One it made of several that were alike is `name%shared`, after the first of them. The custom sections are the names and the map's address that `--source-map` adds. The rest is the types, the globals, the memory, the table, and what the file and the code section start with.
+
+`wasm --compare old.wasm` prints what differs from another build, such as the one before a change: each function whose size is another, with its bytes before and after, the one that grew most first, then the functions only in one of the two, and the parts.
+
+```text
+before  after  change  function
+   552    560      +8  frame
+    57     65      +8  rand01
+
+   784    800     +16  functions (5)
+    70     70       0  data
+     0      0       0  imports
+    38     38       0  exports
+     0      0       0  custom sections
+    66     66       0  the rest
+   958    974     +16  total
+```
+
+A function whose bytes differ and whose size does not is named in a line after these (`Of other bytes and the same size (2): draw, step`), and so is a part (`data (other bytes)`). There are often many: a call names a function by its number, so one function more changes the bytes of every caller of those after it. Functions are matched by name where both modules have names. A module has them only if it was built with `--source-map`. Where the other file has none, as a release build that was committed has none, its functions are matched as `diff` matches lines, and the report says so: a function exported by the same name in both is the same function, then one of the same bytes, then one of the same length, each kept only where the order is the same in both; what lies between two of these is taken in order where both modules have as many functions there, and is listed as only in one of the two where they do not. Such a function of the other file is `function 12`, by its number.
+
+`wasm --expect old.wasm` is `--compare` that exits with 1 unless the module is exactly those bytes. Where it is, it prints `The same bytes as old.wasm: 958`. It is the check that a change of the source, or a new compiler, left the output as it was.
+
+As with `--size`, none of the three writes a file without `-o`, and with `--json` what was asked for is one JSON object: `functions` (each with its `name` and `bytes`) and `parts` for `--functions`, and `compare` for the other two, with `same`, `changed`, `sameSize`, `removed`, `added` and `parts`. With `-o` and `--source-map`, the module measured and compared is the one written, names included.
 
 `<file>` is the program's entry module: the files it imports are found from it ([7.1](#71-imports)). The commands `hover`, `definition`, `references`, `symbols`, `signature` and `rename` answer an editor's questions (`hover` on a nested function says where it is declared and what it captures, `func closer: func(a: i32, b: i32) -> bool — nested in by_distance; captures center, compared (writes compared)`, and `--json` gives those as `nestedIn` and `captures`; on a variable a nested function captures, used in it, `captured from by_distance`), `meta` prints what the editor is told about a file (its symbols, types, hints and warnings) as JSON, and the VS Code extension in `packages/extension` uses the same compiler for its diagnostics and hovers.
 
@@ -4729,7 +4772,7 @@ cannot assign int(18446744073709551616) to i32
 
 <!-- spec:end -->
 
-Once a value has a type, it converts only as values do. A `let` without a type gives a constant its default type ([3.3](#33-variables)), and from then on it is a value of that type, whatever it is used as: `let z = 1.3` is an `f64`, which no `f32` holds, and `let n = 1` an `i32`, which is no `u8`. Write the type, `let z: f32 = 1.3`, or name the constant with a `def`, which keeps it a constant:
+Once a value has a type, it converts only as values do. A `let` without a type gives a constant its default type ([3.3](#33-variables)), and from then on it is a value of that type, whatever it is used as: `let z = 1.3` is an `f64`, which no `f32` holds, and `let n = 1` an `i32`, which is no `u8`. Write the type, `let z: f32 = 1.3`, or name the constant with a `def`, which keeps it a constant. Where a value is refused for the type such a variable gave it, the error names the variable and the `let` to write: where it is assigned, given as an argument or returned, alone or in arithmetic; where it meets an operand of another type; and in a generic, where it meets a value of a type parameter.
 
 <!-- spec:begin compile -->
 
@@ -4746,12 +4789,32 @@ func g() -> u8 {
   let n = 1              // an i32
   return narrow(n)
 }
+
+func scale(x: f32) -> f32 {
+  let k = 0.5            // an f64, so x * k is one
+  return x * k
+}
+
+func next(i: u32) -> u32 {
+  let step = 1           // an i32, which meets a u32
+  return i + step
+}
+
+func half(comptime T: float, x: T) -> T {
+  let k = 0.5            // an f64, which is no T
+  return x * k
+}
 ```
 
 ```errors
-cannot assign f64 to f32
-argument 1: cannot assign i32 to u8
+cannot assign f64 to f32: 'z' is an f64, as its let writes no type: write let z: f32 = 1.3
+argument 1: cannot assign i32 to u8: 'n' is an i32, as its let writes no type: write let n: u8 = 1
+cannot assign f64 to f32: 'k' is an f64, as its let writes no type: write let k: f32 = 0.5
+mismatched operands for '+': i32 and u32 ('step' is an i32, as its let writes no type: write let step: u32 = 1)
+'*' cannot be applied to T and f64: 'k' is an f64, as its let writes no type: write let k: T = 0.5
 ```
+
+The error says nothing of a `let` whose constant is no value of the type wanted (`let n = 300` for a `u8`), nor where the value refused is of another type than the variable, nor where a range or a brand is wanted. It names what gave the value its type: what else the `let` written so asks for, an assignment of a larger number or a shift by more than its width, is said once it is written.
 
 ```ents
 def one = 1

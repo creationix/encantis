@@ -73,6 +73,7 @@ encantis compile <file> [-o out]   Compile to WAT text
 encantis wasm <file> [-o out] [-O] Compile to a wasm binary, by default a.wasm for a.ents (-O optimizes with binaryen)
 encantis wasm <file> --release     Compile to the smallest wasm binary, or fail
 encantis wasm <file> --source-map  Also write a source map, for a browser's DevTools
+encantis wasm <file> --functions   Print the bytes of each function (--compare old.wasm: what differs from another build)
 encantis test <file>               Run inline tests (--only "<name>" runs one, or a group)
 encantis run <file> [args...]      Compile and run with WASI
 encantis fmt <file...>             Format source files in place
@@ -118,6 +119,32 @@ optimized    2242  -33.6%
 gzip         1074
 brotli       986
 ```
+
+`--functions` prints the bytes of each function of the module, largest first, by its name in the source, and then the bytes of the data, the imports, the exports and the rest, which add up to the file. A function that binaryen inlined is counted in its callers.
+
+```sh
+encantis wasm app.ents --release --functions
+encantis wasm app.ents --release --compare old.wasm   # what differs from another build
+encantis wasm app.ents --release --expect old.wasm    # and exit 1 unless the bytes are the same
+```
+
+`--compare` lists each function whose size changed, with its bytes before and after, then the functions only in one of the two builds, and the totals:
+
+```
+before  after  change  function
+   552    560      +8  frame
+    57     65      +8  rand01
+
+   784    800     +16  functions (5)
+    70     70       0  data
+     0      0       0  imports
+    38     38       0  exports
+     0      0       0  custom sections
+    66     66       0  the rest
+   958    974     +16  total
+```
+
+Functions are matched by name. A build has its functions' names in it only with `--source-map`; one without is matched by its exports, its bytes and their order, and the report says so. `--expect` is the check that a change left the output as it was: it prints `The same bytes as old.wasm: 958`, or the same listing and exits with 1. The reference's [Tools](docs/encantis.md#tools) section has the details.
 
 Thirteen examples, the browser games among them, and `lib/text.ents` have size budgets in [`scripts/size-budgets.json`](scripts/size-budgets.json): the most bytes each one's release build may take. `bun test` (and so CI) fails when one is over. `bun run size` prints each one's sizes next to its budget. When one grows on purpose, `bun run size --update` sets every budget to the current size plus 2%.
 

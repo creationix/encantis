@@ -20,7 +20,7 @@ export const ELSE = 0x05
 export const END = 0x0b
 
 // A reader of a module's bytes
-class Reader {
+export class Reader {
   constructor(readonly bytes: Uint8Array, public at = 0) {}
   byte(): number {
     if (this.at >= this.bytes.length) throw new Error('the wasm module ends in the middle of something')
