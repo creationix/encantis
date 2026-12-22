@@ -442,6 +442,51 @@ export function isOptional(type: ResolvedType): boolean {
   return (u.kind === 'pointer' || u.kind === 'slice') && !!u.optional
 }
 
+// Whether no value of the type can be written without an address: each holds a
+// plain pointer (*T, *[N]T, *[!]T, [*]T), as the value itself, in any part of a
+// struct, tuple or fixed array, or in every variant of an enum. A global of such
+// a type may be declared without a value (reference, Globals): nothing written
+// says "not set yet" for it, as `none` or `&[]` does for an optional or a slice.
+export function holdsPlainPointer(type: ResolvedType): boolean {
+  const t = unwrap(type)
+  const among = (fields: ResolvedField[] | null) => fields?.some((f) => holdsPlainPointer(f.type)) ?? false
+  if (t.kind === 'pointer') return !t.optional
+  if (t.kind === 'tuple') return among(t.fields)
+  if (t.kind === 'enum') return t.variants.every((v) => among(v.fields))
+  return t.kind === 'array' && isValueArray(t) && t.sizes[0] > 0 && holdsPlainPointer(t.element)
+}
+
+// What is written for a value of the type that stands for nothing yet: 0,
+// `none`, `&[]`, or the first variant of an enum that holds nothing, else the
+// first that holds such values. Null where there is none (a function, a plain
+// pointer).
+export function emptyText(type: ResolvedType): string | null {
+  const t = unwrap(type)
+  if (isBool(t)) return 'false'
+  if (t.kind === 'primitive') return isFloat(t) ? '0.0' : '0'
+  if (isOptional(t)) return 'none'
+  if (t.kind === 'slice') return '&[]'
+  if (t.kind === 'enum') {
+    const bare = t.variants.find((v) => v.fields === null)
+    if (bare) return bare.name
+    for (const v of t.variants) {
+      const parts = (v.fields ?? []).map((f) => emptyText(f.type))
+      if (!parts.includes(null)) return `${v.name}(${parts.join(', ')})`
+    }
+    return null
+  }
+  if (t.kind === 'array' && isValueArray(t)) {
+    if (t.sizes[0] === 0) return '[]'
+    const each = emptyText(t.element)
+    return each && `[${each}; ${t.sizes[0]}]`
+  }
+  if (t.kind !== 'tuple') return null
+  const parts = t.fields.map((f) => emptyText(f.type))
+  if (parts.includes(null)) return null
+  // (0) is a 0 in parentheses: a struct of one field names it
+  return parts.length === 1 ? `(${t.fields[0].name}: ${parts[0]})` : `(${parts.join(', ')})`
+}
+
 export function unwrapOptional(written: ResolvedType): ResolvedType {
   const brand = isOptional(written) ? brandOf(written) : undefined
   if (brand) {

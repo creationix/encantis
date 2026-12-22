@@ -816,7 +816,7 @@ switch (command) {
         totalFailed++
         continue
       }
-      const { wat, testExports, testTitles, assertSites } = program
+      const { wat, testExports, testTitles, failureSites } = program
       if (testExports.length === 0) continue
 
       let buffer: Uint8Array
@@ -859,19 +859,22 @@ switch (command) {
         } catch (e: any) {
           totalFailed++
           let detail = ''
+          // What it says of itself: a trap's, what the engine says of it
+          let error = failedOffset !== null ? e.message : trapMessage(e)
           if (failedOffset !== null) {
-            // An assert of another module's inline function is one of the
-            // build's list, by -(its place + 1)
-            const site = failedOffset < 0 ? assertSites[-failedOffset - 1] : undefined
+            // The read of a global that is not set, and an assert of another
+            // module's inline function, are of the build's list, by -(its
+            // place + 1)
+            const site = failedOffset < 0 ? failureSites[-failedOffset - 1] : undefined
             const text = site ? load.modules.get(site.path)?.source ?? '' : source
             const loc = offsetToLineCol(text, site ? site.offset : failedOffset)
             const line = text.split('\n')[loc.line - 1]?.trim() ?? ''
-            detail = `\n         ${site ? relative(process.cwd(), site.path) : testFile}:${loc.line}: ${line}`
+            if (site?.unset !== undefined) error = `'${site.unset}' is read before it is set`
+            detail = `\n         ${site ? relative(process.cwd(), site.path) : testFile}:${loc.line}: ${site?.unset !== undefined ? `${error}: ` : ''}${line}`
           } else {
-            // A trap: what the engine says of it
-            detail = `\n         ${trapMessage(e)}`
+            detail = `\n         ${error}`
           }
-          allResults.push({ file: testFile, name: title, pass: false, error: failedOffset !== null ? e.message : trapMessage(e) })
+          allResults.push({ file: testFile, name: title, pass: false, error })
           console.log(`  FAIL: ${title}${detail}`)
         }
       }

@@ -322,7 +322,7 @@ export async function readsBack(declaration: string): Promise<string[] | Uint8Ar
   ;(instance.exports.f as () => void)()
   const value = program.kind === 'let'
     ? module.decls.flatMap((d) => d.kind === 'ExportDecl' && d.item.kind === 'FuncDecl' && d.item.body.kind === 'Block' ? d.item.body.stmts : []).flatMap((s) => s.kind === 'LetStmt' && s.value ? [s.value] : [])[0]
-    : module.decls.flatMap((d) => (d.kind === 'DataDecl' && d.ident === 'a') || (d.kind === 'GlobalDecl') ? [d.value] : [])[0]
+    : module.decls.flatMap((d) => (d.kind === 'DataDecl' && d.ident === 'a') || d.kind === 'GlobalDecl' ? d.value ?? [] : [])[0]
   readBack((instance.exports.memory as WebAssembly.Memory).buffer, shapeOf(program.type), AT, value, program.kind === 'data' ? 'data' : 'value')
   return wasm
 }

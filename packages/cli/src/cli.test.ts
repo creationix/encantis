@@ -708,7 +708,8 @@ Bun.plugin({
   test('an empty range of the empty slice at address 0 is copied and filled as one at 8, in a release build too', async () => {
     const source = `export memory 1
 data buf = mut [0:u8; 16]
-func empty() -> []mut u8 => (0 as [*]mut u8, 0)
+global null: u32 = 0
+func empty() -> []mut u8 => (null as [*]mut u8, 0)
 export func cpfrom(s: []u8, n: u32) -> u32 {
   let r = s[..n] ?? "x"
   buf[0..r.len] = r

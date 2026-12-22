@@ -255,16 +255,17 @@ describe('an address in data as a value in data', () => {
 const placed = (source: string) => [...watOfSource(source).matchAll(/\(data \(i32\.const (\d+)\) ("[^"]*")\)/g)].map(([, at, bytes]) => `${at} ${bytes}`)
 
 describe('what a range, a view and an empty slice are, they are in storage too', () => {
+  // (the address 0 is worked out from one: a cast of 0 is refused, #579)
   test('an empty range at address 0 is present, at 8', () => {
-    expect(globals('global g = (0 as [*]u8)[..0][..0]')).toEqual(['g_ptr i32 8', 'g_len i32 0'])
-    expect(placed('data d: *[1]?[]u8 = [(0 as [*]u8)[..0][..0]]')).toEqual(['8 "\\08"'])
+    expect(globals('global g = ((1 as [*]u8) - 1)[..0][..0]')).toEqual(['g_ptr i32 8', 'g_len i32 0'])
+    expect(placed('data d: *[1]?[]u8 = [((1 as [*]u8) - 1)[..0][..0]]')).toEqual(['8 "\\08"'])
     // proven or not: the first is, as the length is known, and is there
     // where its type says it may not be too
-    expect(globals('global g: ?[]u8 = (0 as [*]u8)[..0][..0]')).toEqual(['g_ptr i32 8', 'g_len i32 0'])
-    expect(globals('global g: ?[]u8 = (0 as [*]u8)[..4][..2][4..]')).toEqual(['g_ptr i32 0', 'g_len i32 0'])
+    expect(globals('global g: ?[]u8 = ((1 as [*]u8) - 1)[..0][..0]')).toEqual(['g_ptr i32 8', 'g_len i32 0'])
+    expect(globals('global g: ?[]u8 = ((1 as [*]u8) - 1)[..4][..2][4..]')).toEqual(['g_ptr i32 0', 'g_len i32 0'])
     // the whole of a slice is that slice
-    expect(globals('global g = (0 as [*]u8)[..0][0..]')).toEqual(['g_ptr i32 0', 'g_len i32 0'])
-    expect(globals('global g = (0 as [*]u8)[..0][..]')).toEqual(['g_ptr i32 0', 'g_len i32 0'])
+    expect(globals('global g = ((1 as [*]u8) - 1)[..0][0..]')).toEqual(['g_ptr i32 0', 'g_len i32 0'])
+    expect(globals('global g = ((1 as [*]u8) - 1)[..0][..]')).toEqual(['g_ptr i32 0', 'g_len i32 0'])
   })
 
   test('a length wraps in 32 bits', () => {

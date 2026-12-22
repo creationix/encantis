@@ -2554,14 +2554,16 @@ func Pair(comptime T: type) -> type => (q: T, r: T)
 
 func make(comptime T: int, x: T) -> Pair(T) => Pair(T)(x, x + 1)
 func named(comptime T: int, x: T) -> Pair(T) => Pair(T)(r: x, q: x + 1)
-func empty(comptime T: type) -> Vec(T) => Vec(T)(cap: 4, ptr: 0 as [*]mut T, len: 0)
+func over(comptime T: type, space: []mut T) -> Vec(T) => Vec(T)(cap: space.len, ptr: space.ptr, len: 0)
 func three(comptime T: type, x: T) -> (T, T, T) => (T, T, T)(x, x, x)
+
+data space = mut [0:u8; 4]
 
 test "constructors" {
   assert make(10:i32).r == 11
   assert make(20:u8).q == 20
   assert named(10:i32).q == 11
-  assert empty(u8).cap == 4
+  assert over(u8, space).cap == 4
   assert three(7:u32).2 == 7
 }
 ```

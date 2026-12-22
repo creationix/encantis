@@ -67,7 +67,7 @@ export interface CodegenContext {
   // When true, asserts call $__assert_fail with source offset
   testMode?: boolean
   // In a test, in the body of another module's inline function put in at a
-  // call: that module's path, where its asserts are (assertSites)
+  // call: that module's path, where its asserts are (failureSites)
   assertPath?: string
   deferFrames?: { defers: AST.Expr[] }[]
   // The loops and dos open around the code being emitted, innermost last
@@ -639,7 +639,7 @@ function identToWat(expr: AST.IdentExpr, ctx: CodegenContext): string {
       return `(ref.func $${watName})`
     }
     if (sym.kind === 'global') {
-      return globalNames(name, sym.type, ctx).map((n) => `(global.get $${n})`).join(' ')
+      return registersToWat(registersOf(expr, ctx) as Registers, expr.span.start)
     }
     if (sym.kind === 'def') {
       // Compile-time constant - inline the value
@@ -997,13 +997,16 @@ function checkNesting(wat: string, what: string, offset: number): void {
 // Codegen of the module at `path`, which a NestingLimitError says it is in.
 function inModule<T>(path: string, write: () => T): T {
   const outer = marks?.path
+  const outerModule = modulePath
   if (marks) marks.path = path
+  modulePath = path
   try {
     return write()
   } catch (e) {
     if (e instanceof BuildError && e.path === undefined) e.path = path
     throw e
   } finally {
+    modulePath = outerModule
     if (marks && outer !== undefined) marks.path = outer
   }
 }
@@ -2398,11 +2401,19 @@ function inlineTargetsOf(
   return inlineBuilds.get(checkResult) ?? inlineTargets(checkResult, literalRefs, nameMap, dataSectionSize)
 }
 
-// The asserts of the build's tests that are in other modules, in inline
-// functions put in at the tests' calls: `__assert_fail` is given -(i + 1)
-// for the i-th, and the offset in the test's own file for any other
-// (programToWatWithTests). Set anew for each build.
-let assertSites: { path: string; offset: number }[] = []
+// What can fail in a test build besides the asserts of a test's own file:
+// `__assert_fail` is given -(i + 1) for the i-th, and the offset in the test's
+// own file for such an assert (programToWatWithTests). Set anew for each build.
+let failureSites: FailureSite[] = []
+
+export interface FailureSite {
+  path: string
+  offset: number
+  // The read of a global that is declared with no value, by its name, or that
+  // of its part that is not set (`gen`, `heap.items`); else an assert of an
+  // inline function of another module, put in at a test's call
+  unset?: string
+}
 
 // The inline functions whose bodies are being put in, innermost last
 const splicing: AST.FuncDecl[] = []
@@ -2855,8 +2866,55 @@ function fieldStarts(fields: readonly RT.ResolvedField[]): number[] {
 interface Registers {
   names: string[]
   global: boolean
+  // In a test build, for the values of a global declared with no value: what
+  // each read of one checks, where it is a plain pointer's (unsetParts)
+  unset?: (UnsetPart | null)[]
 }
 
+// A plain pointer among the values of a global that is declared with no
+// value, which is 0 until the program sets it
+interface UnsetPart {
+  // `gen`, `heap.items`
+  shown: string
+  // Where the value is a slot of an enum: the tags, each of which is 0 where
+  // it is the pointer
+  tags: { name: string; type: string }[]
+  // The wasm type it is held in
+  slot: string
+}
+
+// Which of the values of a global of this type are plain pointers that may not
+// be set yet, by the names of its wasm globals. Of an enum these are its first
+// variant's, which all zeros stand for: any other value of it is one the program
+// gave it, pointers and all.
+function unsetParts(type: ResolvedType, shown: string, names: string[]): (UnsetPart | null)[] {
+  const types = typeToWasm(type)
+  const parts: (UnsetPart | null)[] = names.map(() => null)
+  const walk = (written: ResolvedType, at: number, path: string, tags: UnsetPart['tags']): void => {
+    const t = unwrap(written)
+    if (t.kind === 'pointer' && !t.optional) {
+      parts[at] = { shown: path, tags, slot: types[at] }
+    } else if (t.kind === 'tuple') {
+      const starts = fieldStarts(t.fields)
+      for (const [i, f] of t.fields.entries()) walk(f.type, at + starts[i], `${path}.${f.name ?? i}`, tags)
+    } else if (t.kind === 'array' && RT.isValueArray(t)) {
+      const width = typeToWasm(t.element).length
+      for (let i = 0; i < t.sizes[0]; i++) walk(t.element, at + i * width, `${path}[${i}]`, tags)
+    } else if (t.kind === 'enum') {
+      const fields = t.variants[0].fields ?? []
+      const starts = fieldStarts(fields)
+      for (const [i, f] of fields.entries()) walk(f.type, at + 1 + starts[i], path, [...tags, { name: names[at], type: types[at] }])
+    }
+  }
+  walk(type, 0, shown, [])
+  return parts
+}
+
+// Whether a read of one checks that it is set: in a test build alone
+// (reference 12.5)
+let unsetChecked = false
+// The module whose code is being written
+let modulePath = ''
 
 // The wasm globals that hold a module global: one per wasm value, so a slice
 // or struct global is several, named like a local's parts (see claimGlobals).
@@ -2921,8 +2979,9 @@ function registersOf(expr: AST.Expr, ctx: CodegenContext): Registers | null {
     const names = ctx.locals.get(expr.name) ?? ctx.params.get(expr.name)
     if (names) return { names, global: false }
     const sym = namedSymbol(expr, ctx)
-    if (sym?.kind === 'global') return { names: globalNames(expr.name, sym.type, ctx), global: true }
-    return null
+    if (sym?.kind !== 'global') return null
+    const own = globalNames(expr.name, sym.type, ctx)
+    return unsetChecked && sym.unset ? { names: own, global: true, unset: unsetParts(sym.type, expr.name, own) } : { names: own, global: true }
   }
   // The variable first: only then is the value in registers to be counted
   const of = memberOf(expr, ctx)
@@ -2930,11 +2989,26 @@ function registersOf(expr: AST.Expr, ctx: CodegenContext): Registers | null {
   if (!of || !object) return null
   const member = of.values()
   if (member.start + member.count > object.names.length) return null
-  return { names: object.names.slice(member.start, member.start + member.count), global: object.global }
+  const held = <T>(all: T[]) => all.slice(member.start, member.start + member.count)
+  return { names: held(object.names), global: object.global, unset: object.unset && held(object.unset) }
 }
 
-function registersToWat(regs: Registers): string {
-  return regs.names.map((n) => `(${regs.global ? 'global' : 'local'}.get $${n})`).join(' ')
+// The values of registers, read by the expression at `at`. In a test build a
+// plain pointer of a global declared with no value is checked to be set.
+function registersToWat(regs: Registers, at: number): string {
+  return regs.names.map((n, i) => {
+    const get = `(${regs.global ? 'global' : 'local'}.get $${n})`
+    const part = regs.unset?.[i]
+    return part ? checkedSet(get, part, at) : get
+  }).join(' ')
+}
+
+function checkedSet(get: string, part: UnsetPart, at: number): string {
+  // A slot of an enum may be an i64, which holds the pointer extended
+  const test = [...part.tags.map(({ name, type }) => `(${type}.eqz (global.get $${name}))`), `(${part.slot}.eqz ${get})`]
+    .reduce((a, b) => `(i32.and ${a} ${b})`)
+  const site = -failureSites.push({ path: modulePath, offset: at % INSTANCE_STRIDE, unset: part.shown })
+  return `(block (result ${part.slot}) (if ${test} (then (call $__assert_fail (i32.const ${site})) (unreachable))) ${get})`
 }
 
 // Assigns a value to registers. A value of several parts is set part by part
@@ -3140,7 +3214,7 @@ function memberToWat(expr: AST.MemberExpr, ctx: CodegenContext): string {
     // Struct field access: flatten to local.get with field suffix
     // Supports chained access: r.origin.x → local.get $r_origin_x
     const regs = registersOf(expr, ctx)
-    if (regs) return registersToWat(regs)
+    if (regs) return registersToWat(regs, expr.span.start)
     const picked = memberOfStackValue(expr, ctx)
     if (picked !== null) return picked
   }
@@ -3287,7 +3361,7 @@ function indexedAddress(object: AST.Expr, base: string, index: string, ctx: Code
 function indexToWat(expr: AST.IndexExpr, ctx: CodegenContext): string {
   // Value array [N]T: index with comptime constant → local.get
   const regs = registersOf(expr, ctx)
-  if (regs) return registersToWat(regs)
+  if (regs) return registersToWat(regs, expr.span.start)
   const picked = memberOfStackValue(expr, ctx)
   if (picked !== null) return picked
 
@@ -4859,7 +4933,7 @@ export function stmtToWat(stmt: AST.Statement, ctx: CodegenContext): string {
         // An instance's offsets are its generic's; one of another module is
         // a place of the build's list
         const offset = stmt.span.start % INSTANCE_STRIDE
-        const at = ctx.assertPath === undefined ? offset : -assertSites.push({ path: ctx.assertPath, offset })
+        const at = ctx.assertPath === undefined ? offset : -failureSites.push({ path: ctx.assertPath, offset })
         return `(if (i32.eqz ${exprToWat(stmt.expr, ctx)}) (then (call $__assert_fail (i32.const ${at})) (unreachable)))`
       }
       return `(if (i32.eqz ${exprToWat(stmt.expr, ctx)}) (then (unreachable)))`
@@ -6417,6 +6491,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, op
   }
   hostEntered = new WeakSet()
   checkHost = !!options?.checkHost
+  unsetChecked = false
   marks = null
   for (const decl of module.decls) if (decl.kind === 'ExportDecl' && decl.item.kind === 'FuncDecl') hostEntered.add(decl.item)
   // The inline functions this build puts in somewhere: the others are
@@ -6998,6 +7073,9 @@ function globalToWat(decl: AST.GlobalDecl, ctx: CodegenContext): string {
     throw new Error(`Missing type for global '${name}' at offset ${decl.span.start}`)
   }
   const wasmTypes = typeToWasm(type)
+  if (!decl.value) {
+    return globalNames(name, type, ctx).map((n, i) => `  (global $${n} (mut ${wasmTypes[i]}) ${zeroOf(wasmTypes[i])})`).join('\n')
+  }
   // The initializer is one constant instruction for each wasm value: exprToWat
   // emits the checker's value for each constant in it.
   // none, cast or annotated as any optional, is the global's own none
@@ -7401,6 +7479,7 @@ export function programToWat(
   const perModuleExports = new Map<string, Map<string, string>>()
   hostEntered = new WeakSet()
   checkHost = !!options?.checkHost
+  unsetChecked = !!options?.includeTests
   marks = options?.marks ?? null
   // Each module's prefix, empty for the entry's
   const prefixes = new Map<string, string>()
@@ -7700,12 +7779,8 @@ export function programToWat(
     const modNameMap = buildFullNameMap(path)
     const ctx = createContext(result, refsOf(path), modNameMap, dataSection.totalSize)
     for (const decl of loaded.module.decls) {
-      if (decl.kind === 'GlobalDecl') {
-        parts.push(globalToWat(decl, ctx))
-      }
-      if (decl.kind === 'ExportDecl' && decl.item.kind === 'GlobalDecl') {
-        parts.push(globalToWat(decl.item, ctx))
-      }
+      const item = decl.kind === 'ExportDecl' ? decl.item : decl
+      if (item.kind === 'GlobalDecl') parts.push(globalToWat(item, ctx))
     }
   }
 
@@ -7767,11 +7842,11 @@ export function programToWatWithTests(
   entryPath: string,
   testFiles?: string[],
   options?: { checkHost?: boolean; marks?: Marks },
-): { wat: string; testExports: string[]; testTitles: string[]; assertSites: { path: string; offset: number }[] } {
+): { wat: string; testExports: string[]; testTitles: string[]; failureSites: FailureSite[] } {
   // testExports are the names the tests are exported under (test:<name>), in
   // the order to run them; testTitles are the names as written, nested ones
-  // joined with ' > ', for display. assertSites: where the asserts that
-  // fail with a negative number are (see assertSites).
+  // joined with ' > ', for display. failureSites: what fails
+  // with a negative number (see failureSites).
   const testExports: string[] = []
   const testTitles: string[] = []
   const filesToTest = testFiles ?? [entryPath]
@@ -7779,7 +7854,7 @@ export function programToWatWithTests(
     testExports.push(exportName)
     testTitles.push(title)
   }
-  assertSites = []
+  failureSites = []
   const wat = programToWat(modules, checkResults, entryPath, { includeTests: true, testFiles: filesToTest, ...options })
-  return { wat, testExports, testTitles, assertSites }
+  return { wat, testExports, testTitles, failureSites }
 }

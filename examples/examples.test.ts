@@ -63,7 +63,7 @@ for (const file of entsFiles) {
     continue
   }
 
-  const { wat, testExports, testTitles } = result
+  const { wat, testExports, testTitles, failureSites } = result
   if (testExports.length === 0) continue
 
   const w = await wabt()
@@ -96,7 +96,7 @@ for (const file of entsFiles) {
     // runs them (reference 12.3): what one test leaves in a global or in
     // memory is there for the next. A `-t` filter that skips a test also
     // skips what it leaves.
-    let failedOffset = -1
+    let failedOffset: number | null = null
     let shared: WebAssembly.Instance | null = null
     const instanceOf = async () => {
       if (!shared) {
@@ -108,15 +108,17 @@ for (const file of entsFiles) {
     }
     for (const [t, name] of testExports.entries()) {
       test(testTitles[t], async () => {
-        failedOffset = -1
+        failedOffset = null
         const fn = (await instanceOf()).exports[name] as Function
         // A failed assert traps after it reports where it is
         try {
           fn()
         } catch (err) {
-          if (failedOffset < 0) throw err
+          if (failedOffset === null) throw err
         }
-        if (failedOffset >= 0) {
+        if (failedOffset !== null) {
+          const site = failedOffset < 0 ? failureSites[-failedOffset - 1] : undefined
+          if (site) throw new Error(`${site.unset === undefined ? 'Assertion failed' : `'${site.unset}' is read before it is set`} at ${site.path}:${load.modules.get(site.path)?.source.slice(0, site.offset).split('\n').length}`)
           const lines = source.split('\n')
           let line = 1
           let col = 1

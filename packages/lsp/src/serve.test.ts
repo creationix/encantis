@@ -1074,7 +1074,7 @@ export func m() -> u32 => apply(one)
   test('the signatures hover lists for instances are code', () => {
     const pointers = `func gapply(comptime T: type, x: T) -> u32 {
   func gh(a: [*]T, b: [*]T) -> u32 => 1
-  return gh(0 as [*]T, 0 as [*]T)
+  return gh(8 as [*]T, 8 as [*]T)
 }
 export func agree2() -> u32 => gapply(u32, 2) + gapply(u64, 3)
 `
@@ -1334,5 +1334,37 @@ describe('break and continue in the editor', () => {
 
   test('a name is still highlighted as a name', () => {
     expect(places(ask('onDocumentHighlight', source.indexOf('s += i')))?.length).toBeGreaterThan(2)
+  })
+})
+
+describe('a global declared with no value (#579)', () => {
+  const source = `type Rng = (state: u32)
+// set by init
+global gen: *mut Rng
+export func init(p: *mut Rng) { gen = p }
+export func draw() -> u32 {
+  let g = gen
+  return gen.state + g.state
+}
+`
+  const ask = serverFor(source)
+
+  test('hovers as it is declared, where it is declared and read', () => {
+    for (const at of ['gen: ', 'gen = p', 'gen.state']) {
+      const shown = hoverIn(source)(source.indexOf(at))
+      expect([at, shown]).toEqual([at, expect.stringContaining('global gen: *mut Rng')])
+      expect(shown).toContain('set by init')
+    }
+  })
+
+  test('is completed, and so are the fields of what it points to', () => {
+    const labels = (at: number) => (ask('onCompletion', at) as { label: string }[]).map((i) => i.label)
+    expect(labels(source.indexOf('gen.state') + 4)).toContain('state')
+    expect(labels(source.indexOf('let g = gen') + 11)).toContain('gen')
+  })
+
+  test('is found where it is used', () => {
+    const found = ask('onReferences', source.indexOf('gen: '), { context: { includeDeclaration: true } }) as { range: { start: { line: number } } }[]
+    expect(found.map((l) => l.range.start.line).sort()).toEqual([2, 3, 5, 6])
   })
 })

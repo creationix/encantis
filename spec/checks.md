@@ -971,17 +971,20 @@ a tuple pattern takes only '=': apply '+=' to each variable separately
 
 ## Globals
 
-A plain pointer is never zero. A global that starts without an address needs an optional pointer.
+A plain pointer is never zero. A global that is set before it is read is declared with no value, and one that may have no address is an optional pointer.
 
 ```ents
 global w: [*]mut i32 = 0
 global p: *mut u8 = 1 - 1
+global v: *u8 = 0 as *u8
 global pending: ?[*]mut i32 = none
+global later: [*]mut i32
 ```
 
 ```errors
-a plain pointer is never 0: use ?[*]mut i32 with none
-a plain pointer is never 0: use ?*mut u8 with none
+a plain pointer is never 0: declare the global with no value, global w: [*]mut i32, and set it before it is read
+a plain pointer is never 0: declare the global with no value, global p: *mut u8, and set it before it is read
+a plain pointer is never 0: declare the global with no value, global v: *u8, and set it before it is read
 ```
 
 A global starts as a constant: a literal, a constant expression, or the address of data. An integer literal can start an integer global. Write a float literal or a cast for a float global.
@@ -1048,7 +1051,7 @@ type Size = (w: i32, h: f64)
 
 data table = [1:i32, 2, 3]
 
-global order: []i32 = (0 as [*]i32, 0)
+global order: []i32 = &[]
 global view: []i32 = (table as [*]i32, 2:u32)
 global size: Size = Size(3, 2.0 + 2.0)
 global row: [2]i64 = [1 << 40, 5:i64]
@@ -1825,8 +1828,8 @@ A pair `(ptr, len)` where a slice is expected is that slice, whatever its elemen
 type Spot = (c: i32, di: i32)
 type Lane = (cells: []i32, at: Spot)
 
-global lanes: []Lane = (0 as [*]Lane, 0)
-global rows: [][]i32 = (0 as [*][]i32, 0)
+global lanes: []Lane = &[]
+global rows: [][]i32 = &[]
 
 func f(p: [*]Lane, q: [*][]i32, n: u32) -> u32 {
   lanes = (p, n)

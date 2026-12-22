@@ -43,12 +43,13 @@
       "name": "monkey-fist",
       "repo": "creationix/monkey-fist",
       "previous": {
-        "commit": "c30f1d52e1d79c53dd28c8b25a4ac57b7ffec31f",
-        "encantis": "0.8.0"
+        "commit": "75523a28bca07cadf7974331fb807b830f315223",
+        "encantis": "0.8.1",
+        "breaks": "`0 as *T` is an error: a global set before it is read has no value"
       },
       "current": {
-        "commit": "75523a28bca07cadf7974331fb807b830f315223",
-        "encantis": "0.8.1"
+        "commit": "c2f18d1e8a6c96e075809620deab6680270b288a",
+        "encantis": "0.9.0"
       },
       "files": [
         "/encantis/",
@@ -64,7 +65,7 @@
           "output": "encantis/dist/core.wasm",
           "baseline": {
             "previous": 79526,
-            "current": 78300
+            "current": 78079
           }
         }
       ],

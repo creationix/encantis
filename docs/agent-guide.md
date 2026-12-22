@@ -288,6 +288,7 @@ From the idiom passes over the examples and the library (#573, #587, #588) and d
 - **`def` vs `data`** — `def` is a compile-time constant with no memory (`def size = 64`). `data buf = mut [0:u8; 64]` reserves memory and names a pointer to it.
 - **Returns** — Write `func inc(x: u32) -> u32 => x + 1` or `func inc(x: u32) -> u32 { return x + 1 }`. With unnamed results, every path through a block must return or stop. In `-> (q: u32, r: u32)`, assign both locals before a bare `return` or the end of the block, or return `(a, b)` directly. A single `-> (q: u32)` returns a `u32`.
 - **Lifting a helper or writing a lambda** — there are no lambdas, but a function declared in a body shares the variables of the function around it: after `func near(x: i32) -> bool => abs(x - c) < 8`, call `near(a)`. It costs what the lifted helper with extra parameters would, so no need to pass `c` by hand or move it to a global. It is only called: a comptime function parameter, as in `xs.sort(ascending)`, takes a function declared at module level.
+- **`0 as *T`** is an error, as a plain pointer is never 0. A global that init sets before anything reads it has no value, `global gen: *mut Rng`, and `encantis test` traps where a test reads it first. Where there may be no pointer, write `?*T` and `none`; an empty slice is `&[]`.
 
 ### Syntax from other languages
 
