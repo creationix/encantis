@@ -11,9 +11,8 @@ export interface Words<W> {
   last: W
   // The number a word is, where that is known as it stands
   known(word: W): bigint | null
-  // Whether two words are the same one, and whether a word is only read
+  // Whether two words are the same one
   same(a: W, b: W): boolean
-  simple(word: W): boolean
   add(a: W, b: W): W
   sub(a: W, b: W): W
   mul(a: W, b: W): W
@@ -22,8 +21,6 @@ export interface Words<W> {
   scale(a: W, by: number, per: number): W
   and(a: W, b: W): W
   or(a: W, b: W): W
-  eq(a: W, b: W): W
-  ne(a: W, b: W): W
   le(a: W, b: W): W
   eqz(a: W): W
   select(yes: W, no: W, test: W): W
@@ -38,7 +35,6 @@ export const NUMBERS: Words<bigint> = {
   last: 0xffffffffn,
   known: (n) => n,
   same: (a, b) => a === b,
-  simple: () => true,
   add: (a, b) => word(a + b),
   sub: (a, b) => word(a - b),
   mul: (a, b) => word(a * b),
@@ -46,8 +42,6 @@ export const NUMBERS: Words<bigint> = {
   scale: (a, by, per) => word((a * BigInt(by)) / BigInt(per)),
   and: (a, b) => a & b,
   or: (a, b) => a | b,
-  eq: (a, b) => truth(a === b),
-  ne: (a, b) => truth(a !== b),
   le: (a, b) => truth(a <= b),
   eqz: (a) => truth(a === 0n),
   select: (yes, no, test) => (test !== 0n ? yes : no),
@@ -89,38 +83,29 @@ export function rangeCount<W>(w: Words<W>, start: W, end: W): W {
 export function rangeOf<W>(w: Words<W>, parts: { ptr: W; len: W | null; start: W; end: W; count: W; stride: number }) {
   const { ptr, len, start, end, count, stride } = parts
   const a = w.known(start)
-  const zero = w.num(0n)
   // A constant offset wraps as the i32.mul would: in 32 bits, every bit kept
   const offset = a !== null ? w.num(a * BigInt(stride)) : stride === 1 ? start : w.mul(start, w.num(BigInt(stride)))
   const at = a === 0n ? ptr : w.add(ptr, offset)
-  const empty = w.simple(count) ? w.eqz(count) : w.eq(start, end)
-  // The empty range at the end of an object that ends at the last byte of
-  // memory would start at 2^32: it starts at 0xFFFFFFFF instead (9.4),
-  // which only that range can compute as 0 with a start that isn't. A range
-  // of a many-pointer, which has no length, starts where it computes, as
-  // (w + a)[..n] does.
-  const first = a === 0n || len === null ? at
-    : w.select(w.last, at, w.and(w.eqz(at), a !== null ? empty : w.and(empty, w.ne(start, zero))))
   // start <= end <= length, with no test of what holds for any value: a
   // start of 0, an end that is the length
   const bounds = len === null ? [] : [...(a === 0n ? [] : [w.le(start, end)]), ...(w.same(end, len) ? [] : [w.le(end, len)])]
   const fits = len === null ? null : bounds.length === 0 ? w.num(1n) : bounds.reduce((x, y) => w.and(x, y))
   // The address of a range that fits, as a ?[]T has it: an empty range
   // that fits is not none, so one that would start at address 0 starts at
-  // 0xFFFFFFFF where its start isn't 0 (the end of memory, above), and at
-  // 8, the end of the null page, which lies in memory, where it is (an
-  // empty range of the empty slice (0, 0)), so an empty fill or copy there
-  // is one. Its parts are locals and constants, read twice.
+  // 0xFFFFFFFF where its start isn't 0 (the end of an object that ends at
+  // the last byte of memory, which would start at 2^32), and at 8, the end
+  // of the null page, which lies in memory, where it is (an empty range of
+  // the empty slice (0, 0)). Its parts are locals and constants, read twice.
   const nowhere = a === 0n ? w.num(8n) : a !== null ? w.last : w.select(w.last, w.num(8n), start)
   const present = w.select(nowhere, at, w.eqz(w.or(at, count)))
-  return { at, first, fits, present, nowhere }
+  return { at, fits, present }
 }
 
 // The slice a range is, of its type: its address and count, and the test
-// that it has them, where a ?[]T is none, (0, 0), if it fails. A part of a
-// slice (s[..b], s[a..b], and s[a..] but for s[0..], which is s) that is
-// proven starts where it does tested, also an empty one of a slice at
-// address 0: it is never none.
-export function rangeSlice<W>(range: ReturnType<typeof rangeOf<W>>, count: W, optional: boolean, part: boolean): { test: W | null; ptr: W; count: W } {
-  return optional && range.fits !== null ? { test: range.fits, ptr: range.present, count } : { test: null, ptr: part ? range.present : range.first, count }
+// that it has them, where a ?[]T is none, (0, 0), if it fails. A proven
+// range, a []T, starts where its start computes, as a many-pointer's does:
+// an empty one may be at address 0, the empty slice (0, 0). Only a range
+// that is tested chooses an address.
+export function rangeSlice<W>(range: ReturnType<typeof rangeOf<W>>, count: W, optional: boolean): { test: W | null; ptr: W; count: W } {
+  return optional && range.fits !== null ? { test: range.fits, ptr: range.present, count } : { test: null, ptr: range.at, count }
 }

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Smaller and faster
+
+- A proven range is the pair written by hand, the address plus the start and the end minus the start, wherever it is given as a value, filled or copied: `return row[from..end]` after `assert from <= end && end <= row.len` is 113 bytes where it was 130, and `row[from..end] = 0` 111 where it was 131, with or without the `assert`. Only a range tested when it runs, a `?[]T`, still chooses the address of an empty one. **Breaking:** an empty proven range of the empty slice `(0, 0)`, or at the end of what ends at the last byte of a 4 GiB memory, is at address 0, the empty slice `(0, 0)`, which is none where it is given for a `?[]T`; it was at address 8, or at `0xFFFFFFFF` (#764).
+
 ## 0.9.0
 
 0.9 makes a comparison the proof of the index after it, adds brands, globals that wait for their value and source maps, copies values in memory as bytes, and refuses constants that wrap. [The 0.9 devlog post](https://encantis.revision.site/devlog/0.9.md) explains the changes, with a breaking changes list to migrate by.

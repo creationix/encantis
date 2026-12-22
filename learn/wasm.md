@@ -59,7 +59,7 @@ Most constructs are one instruction. The rest fall into three kinds, marked in t
 | `&&` `\|\|`, an `if` that gives a value | `(if (result ...))` | several |
 | `u128` `u256` `u512` arithmetic | a call of a `$__w…` helper the compiler adds | several |
 | an enum value, `if let` on a variant | a tag and its slots; a tag comparison | several |
-| a range of a `*[N]T` from a start known only at run time, `p[a..8]` | the address, with a `select` that keeps an empty one from being 0, and the length | several |
+| a range of a `*[N]T` from a start known only at run time, `p[a..8]` | the address and the length: an `i32.add` and an `i32.sub` | one each |
 | a value copied from one place in memory to another, `p.* = q.*`, `p.items = q.items` | its bytes: up to five parts in loads and stores as wide as they can be, six or more in one `memory.copy` | several |
 | a fill or copy of a fixed array in memory, `bytes[..] = 7` | `memory.fill` where every byte of the value is the same (`7:u8`, `0xffffffff:u32`), else a store loop; one store per element of an array held in registers | several |
 | `for x in s` | a loop that walks a pointer and counts down | several |
@@ -734,10 +734,7 @@ func middle(s: []u8, a: u32, b: u32) -> []u8 => s[a..b] ?? s
 (func $low (result i32 i32)
   (i32.const 8) (i32.const 5))
 (func $tail (param $p i32) (param $a i32) (result i32 i32)
-  (select (i32.const -1)
-          (i32.add (local.get $p) (local.get $a))
-          (i32.and (i32.eqz (i32.add (local.get $p) (local.get $a)))
-                   (i32.and (i32.eq (local.get $a) (i32.const 8)) (i32.ne (local.get $a) (i32.const 0)))))
+  (i32.add (local.get $p) (local.get $a))
   (i32.sub (i32.const 8) (local.get $a)))
 (func $middle (param $s_ptr i32) (param $s_len i32) (param $a i32) (param $b i32) (result i32 i32)
   (if (result i32 i32)
@@ -764,7 +761,7 @@ func first(p: *[4]u32, n: u32#5) -> []u32 => p[..n]
   (local.get $p) (local.get $n))
 ```
 
-In `tail` and `middle`, the `select`s are about address 0, which is none: an empty range that ends exactly at the top of memory would start at address 0 after wrapping, so it gets -1 instead, and a range of a slice that is present but empty at 0 gets 8. Most of the time neither fires, and a release build folds what it can. In `middle` the `??` is the range's own test, the one `if let` makes (it fits), with nothing held in locals. A range of a many-pointer needs neither `select`: `w[a..a + n]` starts where `w + a` is, as `(w + a)[..n]` does, and nor does a range that nothing sees the address of: one that a `for` walks, or in a variable that's only looped over, measured or indexed.
+A proven range such as `tail` is the pair you would write by hand, the address plus the start and the end minus the start, and so is a range of a many-pointer: `w[a..a + n]` starts where `w + a` is, as `(w + a)[..n]` does. In `middle`, the range is tested, so it is a `?[]T`, and the `select`s are about address 0, which is none there: an empty range that ends exactly at the top of memory would start at address 0 after wrapping, so it gets -1 instead, and an empty range of a slice that is empty at 0 gets 8. Most of the time neither fires, and a release build folds what it can. The `??` is the range's own test, the one `if let` makes (it fits), with nothing held in locals. A tested range that nothing sees the address of needs neither `select`: one that a `for` walks, or in a variable that's only looped over, measured or indexed. An empty proven range may be at address 0, as the empty slice `(0, 0)`.
 
 ### Copying and filling
 
@@ -1218,7 +1215,7 @@ The other direction: every instruction family of WebAssembly 2.0, and how to wri
 | `unreachable` | `assert`, the end of an `if let` chain that names every variant, and the compiler's checks |
 | `nop` | **not reachable** |
 | `drop` | a call whose result isn't used |
-| `select` | integer `min`, `max`, `abs` ([Builtins](#builtins)); also the compiler's own, for a range's address ([Ranges](#ranges)) and a `>>` by a literal count past the width |
+| `select` | integer `min`, `max`, `abs` ([Builtins](#builtins)); also the compiler's own, for the address of a range tested when it runs ([Ranges](#ranges)) and a `>>` by a literal count past the width |
 | `select` with a type | **not reachable** |
 | `local.get` `set` | variables and parameters, and the parameters and variables of an `inline func` put in at a call |
 | `local.tee` | **not written directly**: the compiler's own, in loops and checks |

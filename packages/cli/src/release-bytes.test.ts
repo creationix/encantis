@@ -39,6 +39,24 @@ describe('release bytes', () => {
     ])
   })
 
+  // A proven range is the pair written by hand: before, it chose the address
+  // of an empty one, as a range tested when it runs still does (#764)
+  test('a proven range given as a value, filled or copied', async () => {
+    const part = (body: string, result = ' -> []u8') => `export memory
+export func part(row: []mut u8, from: u32, end: u32)${result} {
+  assert from <= end && end <= row.len
+  ${body}
+}`
+    await sizes([
+      [part('return row[from..end]'), 113, 130],
+      [part('return (row.ptr + from, end - from)'), 113, 113],
+      [part('row[from..end] = 0', ''), 111, 131],
+      [part('row[from..end] = row[..end - from]', ''), 124, 144],
+      ['export memory\nexport func part(row: []mut u8, from: u32, end: u32) { row[from..end] = 0 }', 111, 131],
+      ['export memory\nexport func part(row: []u8, from: u32, end: u32) -> ?[]u8 => row[from..end]', 133, 133],
+    ])
+  })
+
   test('a row at a placed address', async () => {
     const row = (n: number) => `data a @ 0x10000 = [[0:u8; ${n}]; 1]\nexport func f() -> [${n}]u8 => a[0]`
     await sizes([

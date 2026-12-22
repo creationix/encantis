@@ -223,16 +223,22 @@ describe('two compared variables prove the range between them (#657)', () => {
     expect(errs(body('r: ?[]mut u8'))).toEqual([])
   })
 
-  test('a range that fits is never none, also an empty one of a slice at address 0', async () => {
-    const e = await run(`func gone(r: ?[]u8) -> u32 => if r == none { 1 } else { 0 }
+  test('a proven range is a plain slice: an empty one at address 0 is none where a ?[]T is wanted (#764)', async () => {
+    const f = (proof: string) => `func gone(r: ?[]u8) -> u32 => if r == none { 1 } else { 0 }
 export func f(p: u32, n: u32, a: u32) -> u32 {
   let s: []u8 = (p as [*]u8, n)
-  assert a <= s.len
+  ${proof}
   let r: ?[]u8 = s[..a]
   let t: (?[]u8, u32) = (s[a..], 1)
   return gone(s[..a]) + gone(r) + gone(t.0) + gone(s[a..]) + gone(s[..a] ?? "") + gone(s[a..a] ?? "")
-}`)
-    expect([e.f(0, 0, 0), e.f(64, 0, 0), e.f(64, 4, 4), e.f(4294967295, 1, 1)]).toEqual([0, 0, 0, 0])
+}`
+    const proven = await run(f('assert a <= s.len'))
+    // Of the empty slice (0, 0) each of the six is it; of one that ends at
+    // 2^32, the three that start at its end are
+    expect([proven.f(0, 0, 0), proven.f(64, 0, 0), proven.f(64, 4, 4), proven.f(4294967295, 1, 1)]).toEqual([6, 0, 0, 3])
+    // Tested when it runs, a range that fits is never none
+    const tested = await run(f(''))
+    expect([tested.f(0, 0, 0), tested.f(64, 0, 0), tested.f(64, 4, 4), tested.f(4294967295, 1, 1)]).toEqual([0, 0, 0, 0])
   })
 })
 
