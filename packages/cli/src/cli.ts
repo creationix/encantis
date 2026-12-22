@@ -17,7 +17,8 @@ import { unlink } from 'node:fs/promises'
 import { basename, join, relative, resolve } from 'node:path'
 import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
 import { BINARYEN_VERSION, brotliSize, gzipSize, messageOf, OptimizeError, type OptimizeMode, optimizeByPlan, type Plan, watToWasm } from './wasm'
-import { type Mapped, withSourceMap } from './sourcemap'
+import { functionNames, type Mapped, withSourceMap } from './sourcemap'
+import { compare, comparisonText, type Measured, measure, sizesOf, sizesText } from './sizes'
 import { uriOf } from '@encantis/lsp/src/paths'
 import { type Checked, type Place, placesIn, referencesAcross, renameAcross } from './across'
 
@@ -39,6 +40,9 @@ Commands:
   compile <file> [-o out]         Compile file to WAT
   wasm <file> [-o out] [-O]       Compile file to WASM binary (-O optimizes)
   wasm <file> --release [--size]  Compile to the smallest WASM binary, or fail
+  wasm <file> --functions         List the bytes of each function of the module
+  wasm <file> --compare <old.wasm>, --expect <old.wasm>
+                                  List the functions that differ from another build's
   lib <file> [-o dir] [--checks auto|guard|bounds|none] [--debug]
                                   Compile the release build to a C library with wabt's wasm2c
                                   (installed separately)
@@ -71,11 +75,25 @@ Options:
                   above, an enum's tag no variant has. Off, the host is trusted
   --size          With wasm: print unoptimized, optimized, gzip and brotli sizes;
                   without -o, only measure and write no file
+  --functions     With wasm: print the bytes of each function of the module, by its
+                  name in the source, largest first, then those of its data, imports,
+                  exports and the rest, which add up to the file. A function binaryen
+                  inlined is counted in its callers. Without -o, write no file
+  --compare <old.wasm>
+                  With wasm: print the functions whose bytes are not those they are in
+                  another build, each with its bytes before and after, those only in
+                  one of the two, and the totals. Functions are matched by name; a
+                  build has names if it was made with --source-map, and one without
+                  is matched by its exports, its bytes and their order. Without -o,
+                  write no file
+  --expect <old.wasm>
+                  With wasm: --compare, and exit 1 unless the module is the same bytes
   --source-map    With wasm: also write a source map next to the module (a.wasm.map for
                   a.wasm), for a browser's DevTools to show, step through and break in the
                   .ents source. The code is the same as without it, in every mode; the
                   module also gets its functions' names and the map's address
-  --json          Output as JSON (for query commands and --size)
+  --json          Output as JSON (for query commands, --size, --functions, --compare
+                  and --expect)
   --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
                   on 64-bit, else bounds checks; none checks no load or store)
   --only <name>   With test: run only the test of this name, as the report prints it, or the
@@ -106,6 +124,9 @@ let optimizeMode: OptimizeMode | undefined
 let strictOpt = false
 let debugBuild = false
 let sizeReport = false
+let functionsReport = false
+// The build to compare with, of --compare or --expect
+let other: { flag: string; file: string } | undefined
 let checks: Checks = 'auto'
 let libNameGiven: string | undefined
 const only: string[] = []
@@ -127,8 +148,8 @@ function flagValue(flag: string, i: number): string {
   return value
 }
 
-const FLAGS = [...(command === 'fmt' ? ['--check'] : []), '--check-host', '--checks', '--debug', '--help', '--json', '--name', '--only', '--optimize', '--release',
-  '--size', '--source-map', '--start', '--strict-opt', '--wasm2c', '--wasm2c-runtime', '-O', '-o', '-s']
+const FLAGS = [...(command === 'fmt' ? ['--check'] : []), '--check-host', '--checks', '--compare', '--debug', '--expect', '--functions', '--help', '--json', '--name', '--only',
+  '--optimize', '--release', '--size', '--source-map', '--start', '--strict-opt', '--wasm2c', '--wasm2c-runtime', '-O', '-o', '-s']
 
 // Ends with an error for a flag there is none of, which names the nearest
 function unknownFlag(flag: string): never {
@@ -137,7 +158,7 @@ function unknownFlag(flag: string): never {
   const nearest = FLAGS.reduce((a, b) => (distance(b) < distance(a) ? b : a))
   // (any two short ones are near)
   const near = distance(nearest) <= (name.length > 3 ? 2 : 0)
-  const takes = ['--checks', '--name', '--only', '--start', '--wasm2c', '--wasm2c-runtime', '-o', '-s'].includes(nearest)
+  const takes = ['--checks', '--compare', '--expect', '--name', '--only', '--start', '--wasm2c', '--wasm2c-runtime', '-o', '-s'].includes(nearest)
   const hint = near ? `did you mean ${nearest}${value && takes ? ` ${value}` : ''}?` : 'encantis --help lists them'
   console.error(`Error: there is no flag ${flag}: ${hint}`)
   process.exit(1)
@@ -170,6 +191,14 @@ for (let i = 1; i < args.length; i++) {
     strictOpt = true
   } else if (args[i] === '--size') {
     sizeReport = true
+  } else if (args[i] === '--functions') {
+    functionsReport = true
+  } else if (args[i] === '--compare' || args[i] === '--expect') {
+    if (other) {
+      console.error(`Error: ${other.flag === args[i] ? `${args[i]} takes one file` : '--expect compares too: give one of --compare and --expect'}`)
+      process.exit(1)
+    }
+    other = { flag: args[i], file: flagValue(args[i], ++i) }
   } else if (args[i] === '--check-host') {
     checkHost = true
   } else if (args[i] === '--source-map') {
@@ -243,11 +272,19 @@ if (debugBuild) {
   optimizeMode ??= 'release'
 }
 if (optimizeMode === 'release') strictOpt = true
+// What prints something about the module: without -o, the module is only
+// measured, and no file is written
+const reports = [...(sizeReport ? ['--size'] : []), ...(functionsReport ? ['--functions'] : []), ...(other ? [other.flag] : [])]
+const reportOfWasm = reports.find((flag) => flag !== '--size')
+if (reportOfWasm && command !== 'wasm') {
+  console.error(`Error: ${reportOfWasm} is for wasm`)
+  process.exit(1)
+}
 // A map belongs to a .wasm file, and is written next to it
 if (sourceMap) {
   const why = command !== 'wasm' ? `${command} writes no .wasm file: --source-map is for wasm`
     : outputFile === '-' || outputFile === '/dev/stdout' ? '--source-map writes a file next to the module: give -o a file, not stdout'
-    : sizeReport && !outputFile ? '--size without -o writes no module for --source-map to map: give -o a file'
+    : reports.length > 0 && !outputFile ? `${reports[0]} without -o writes no module for --source-map to map: give -o a file`
     : null
   if (why) {
     console.error(`Error: ${why}`)
@@ -430,6 +467,22 @@ switch (command) {
         process.exit(1)
       }
     }
+    // The build to compare with is read before anything is written: -o may
+    // name the same file
+    let before: Measured | null = null
+    if (other) {
+      const file = Bun.file(other.file)
+      if (!(await file.exists())) {
+        console.error(`Error: ${other.flag}: File not found: ${other.file}`)
+        process.exit(1)
+      }
+      try {
+        before = measure(new Uint8Array(await file.arrayBuffer()))
+      } catch (e) {
+        console.error(`Error: ${other.flag}: ${other.file} is not a wasm module: ${messageOf(e)}`)
+        process.exit(1)
+      }
+    }
     const load = await loadModule(entryPath)
 
     if (load.errors.length > 0) {
@@ -476,8 +529,8 @@ switch (command) {
             console.error(`Nothing written: ${optimizeMode === 'release' ? '--release' : '--strict-opt'} does not fall back to the unoptimized module`)
             process.exit(1)
           }
-          // (--size without -o writes nothing, and only measures it)
-          const measured = command === 'wasm' && sizeReport && !outputFile
+          // (a report without -o writes nothing, and only measures it)
+          const measured = command === 'wasm' && reports.length > 0 && !outputFile
           console.error(`Warning: ${e.message}; ${measured ? 'measuring' : 'writing'} the unoptimized module (--strict-opt makes this an error)`)
         }
       }
@@ -501,16 +554,17 @@ switch (command) {
         break
       }
 
-      // --size without -o only measures: it writes nothing
-      const outPath = outputFile ?? (sizeReport ? null : inputFile.replace(/\.ents$/, '.wasm'))
+      // A report without -o only measures: it writes nothing
+      const outPath = outputFile ?? (reports.length > 0 ? null : inputFile.replace(/\.ents$/, '.wasm'))
       let mapped: Mapped | null = null
+      const build = { modules: load.modules, checked: check.results, entry: entryPath, checkHost, wat, unoptimized, wasm: buffer, plan }
       if (outPath && sourceMap) {
         // The module is the build without a map, so it is written also where
         // no map can be, without the map's address
         const mapPath = `${outPath}.map`
         const report = 'Please report this, with the program if you can: https://github.com/creationix/encantis/issues'
         try {
-          mapped = await withSourceMap({ modules: load.modules, checked: check.results, entry: entryPath, checkHost, wat, unoptimized, wasm: buffer, plan }, outPath)
+          mapped = await withSourceMap(build, outPath)
           if (mapped.partial.length > 0) console.error(`Warning: the source map leaves out code of ${mapped.partial.join(', ')}, which couldn't be matched with its source. ${report}`)
         } catch (e) {
           console.error(`Warning: no source map could be made, and the module is written without one: ${messageOf(e)}. ${report}`)
@@ -533,6 +587,10 @@ switch (command) {
       if (mapped) console.error(`Wrote ${mapped.wasm.length} bytes to ${outPath} (${mapped.wasm.length - buffer.length} of them function names and the map's address), and its source map to ${outPath}.map`)
       else if (outPath) console.error(`Wrote ${buffer.length} bytes to ${outPath}`)
 
+      // What is said of the module, as text one report after the other, or
+      // as one JSON object
+      const said: Record<string, unknown> = { file: outPath ?? undefined }
+      const text: string[] = []
       if (sizeReport) {
         const sizes = {
           unoptimized: unoptimized.length,
@@ -542,15 +600,45 @@ switch (command) {
           // What is written, where it is more than was measured
           ...(mapped && { mapped: mapped.wasm.length }),
         }
-        if (jsonOutput) {
-          console.log(JSON.stringify({ file: outPath ?? undefined, ...sizes }))
-        } else {
-          console.log(`unoptimized  ${sizes.unoptimized}`)
-          if (sizes.optimized !== null) console.log(`optimized    ${sizes.optimized}  ${change(sizes.unoptimized, sizes.optimized)}`)
-          console.log(`gzip         ${sizes.gzip}`)
-          console.log(`brotli       ${sizes.brotli}`)
-          if (mapped) console.log(`mapped       ${mapped.wasm.length}  written, with function names and the map's address; the sizes above are without them`)
+        Object.assign(said, sizes)
+        text.push([
+          `unoptimized  ${sizes.unoptimized}`,
+          ...(sizes.optimized !== null ? [`optimized    ${sizes.optimized}  ${change(sizes.unoptimized, sizes.optimized)}`] : []),
+          `gzip         ${sizes.gzip}`,
+          `brotli       ${sizes.brotli}`,
+          ...(mapped ? [`mapped       ${mapped.wasm.length}  written, with function names and the map's address; the sizes above are without them`] : []),
+        ].join('\n'))
+      }
+      let differs = false
+      if (functionsReport || before) {
+        // The functions of the module as it is written, by the names they
+        // have in the source: a module with a map has them in it
+        let names: (string | null)[] | null | undefined
+        if (!mapped) {
+          try {
+            names = await functionNames(build)
+          } catch (e) {
+            names = null
+            console.error(`Warning: the functions are listed by their numbers, as their names couldn't be found: ${messageOf(e)}`)
+          }
         }
+        const module = measure(mapped?.wasm ?? buffer, names)
+        if (functionsReport) {
+          const sizes = sizesOf(module)
+          Object.assign(said, sizes)
+          text.push(sizesText(sizes))
+        }
+        if (before && other) {
+          const comparison = compare(before, module)
+          said.compare = { file: other.file, ...comparison }
+          text.push(comparisonText(comparison, other.file))
+          differs = !comparison.same
+        }
+      }
+      if (reports.length > 0) console.log(jsonOutput ? JSON.stringify(said) : text.join('\n\n'))
+      if (differs && other?.flag === '--expect') {
+        console.error(`Error: the module is not the bytes of ${other.file}`)
+        process.exit(1)
       }
     } else {
       await output(wat)

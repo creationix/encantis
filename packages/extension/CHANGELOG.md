@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Editor and tools
+
+- `encantis wasm --functions` prints the bytes of each function of the module, by its name in the source, largest first, and those of the data, the imports, the exports and the rest, which add up to the file. `--compare old.wasm` lists the functions that differ from another build, with their bytes before and after, and `--expect old.wasm` does the same and exits with 1 unless the build is exactly those bytes. A build without names, as a committed release build is, is matched by its exports, its bytes and their order. All three take `--json`, and write no file without `-o` (#767).
+
 ## 0.9.0
 
 0.9 makes a comparison the proof of the index after it, adds brands, globals that wait for their value and source maps, copies values in memory as bytes, and refuses constants that wrap. [The 0.9 devlog post](https://encantis.revision.site/devlog/0.9.md) explains the changes, with a breaking changes list to migrate by.
