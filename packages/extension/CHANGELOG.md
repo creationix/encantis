@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Editor and tools
+
+- `encantis wasm --functions` prints the bytes of each function of the module, by its name in the source, largest first, and those of the data, the imports, the exports and the rest, which add up to the file. `--compare old.wasm` lists the functions that differ from another build, with their bytes before and after, and `--expect old.wasm` does the same and exits with 1 unless the build is exactly those bytes. A build without names, as a committed release build is, is matched by its exports, its bytes and their order. All three take `--json`, and write no file without `-o` (#767).
+
 ### Messages
 
 - A value refused for the default type a `let` with no type gave its variable says so, and the `let` to write: with `x: f32`, `let k = 0.5` and `return x * k` is `cannot assign f64 to f32: 'k' is an f64, as its let writes no type: write let k: f32 = 0.5`. The same is said where the variable meets an operand of another type (`i + step` for a `u32` and `let step = 1`), and in a generic where it meets a value of a type parameter.
