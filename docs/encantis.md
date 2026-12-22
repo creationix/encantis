@@ -4673,7 +4673,7 @@ cannot assign int(18446744073709551616) to i32
 
 <!-- spec:end -->
 
-Once a value has a type, it converts only as values do. A `let` without a type gives a constant its default type ([3.3](#33-variables)), and from then on it is a value of that type, whatever it is used as: `let z = 1.3` is an `f64`, which no `f32` holds, and `let n = 1` an `i32`, which is no `u8`. Write the type, `let z: f32 = 1.3`, or name the constant with a `def`, which keeps it a constant. Where a value is refused only for the type such a variable has, the error names the variable and the `let` to write: where it is assigned, given as an argument or returned, alone or in arithmetic with values of the type wanted; where it meets an operand of another type; and in a generic, where it meets a value of a type parameter.
+Once a value has a type, it converts only as values do. A `let` without a type gives a constant its default type ([3.3](#33-variables)), and from then on it is a value of that type, whatever it is used as: `let z = 1.3` is an `f64`, which no `f32` holds, and `let n = 1` an `i32`, which is no `u8`. Write the type, `let z: f32 = 1.3`, or name the constant with a `def`, which keeps it a constant. Where a value is refused for the type such a variable gave it, the error names the variable and the `let` to write: where it is assigned, given as an argument or returned, alone or in arithmetic; where it meets an operand of another type; and in a generic, where it meets a value of a type parameter.
 
 <!-- spec:begin compile -->
 
@@ -4715,7 +4715,7 @@ mismatched operands for '+': i32 and u32 ('step' is an i32, as its let writes no
 '*' cannot be applied to T and f64: 'k' is an f64, as its let writes no type: write let k: T = 0.5
 ```
 
-The error says nothing of a `let` whose constant is no value of the type wanted (`let n = 300` for a `u8`), nor where another operand is of another type too.
+The error says nothing of a `let` whose constant is no value of the type wanted (`let n = 300` for a `u8`), nor where the value refused is of another type than the variable, nor where a range or a brand is wanted. It names what gave the value its type: what else the `let` written so asks for, an assignment of a larger number or a shift by more than its width, is said once it is written.
 
 ```ents
 def one = 1

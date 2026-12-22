@@ -4,7 +4,7 @@
 
 ### Messages
 
-- A value refused only because a `let` with no type gave its variable a constant's default type says so, and the `let` to write: with `x: f32`, `let k = 0.5` and `return x * k` is `cannot assign f64 to f32: 'k' is an f64, as its let writes no type: write let k: f32 = 0.5`. The same is said where the variable meets an operand of another type (`i + step` for a `u32` and `let step = 1`), and in a generic where it meets a value of a type parameter.
+- A value refused for the default type a `let` with no type gave its variable says so, and the `let` to write: with `x: f32`, `let k = 0.5` and `return x * k` is `cannot assign f64 to f32: 'k' is an f64, as its let writes no type: write let k: f32 = 0.5`. The same is said where the variable meets an operand of another type (`i + step` for a `u32` and `let step = 1`), and in a generic where it meets a value of a type parameter.
 
 ## 0.9.0
 

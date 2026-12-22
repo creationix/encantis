@@ -10493,22 +10493,19 @@ class CheckContext {
     return `'${e.name}' is ${article(shown)} ${shown}, as its let writes no type: write let ${e.name}: ${typeToString(wanted)} = ${value && value.length <= 40 && !value.includes('\n') ? value : '...'}`
   }
 
-  // A value that is refused only for such a variable's type: every operand
-  // it is computed from is of the type wanted, a constant, or such a variable
-  private untypedLetHint(expr: AST.Expr, expected: ResolvedType): string | null {
+  // A value refused for the type such a variable gave it: the variable is
+  // an operand of it, of the type refused
+  private untypedLetHint(expr: AST.Expr, from: ResolvedType, expected: ResolvedType): string | null {
     const operands = (of: AST.Expr): AST.Expr[] => {
       const e = ungrouped(of)
       return e.kind !== 'BinaryExpr' ? [e] : SHIFT_OPS.has(e.op) ? operands(e.left) : OPERAND_TYPED_OPS.has(e.op) ? [...operands(e.left), ...operands(e.right)] : [e]
     }
-    let hint: string | null = null
     for (const e of operands(expr)) {
       const type = this.exprTypes.get(e)
-      if (type && (isLiteralType(type) || typeAssignable(expected, type))) continue
-      const said = this.untypedLet(e, expected)
-      if (!said) return null
-      hint ??= `: ${said}`
+      const said = type && typeEquals(type, from) ? this.untypedLet(e, expected) : null
+      if (said) return `: ${said}`
     }
-    return hint
+    return null
   }
 
   // (K1 + x) - K2 that would fit as (K1 - K2) + x: a range bounds a value
@@ -10719,7 +10716,7 @@ class CheckContext {
       const why = zero ? `: ${this.nullHint(expected)}`
         : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: an address needs an explicit cast (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
         : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}${this.endedAt.get(expr.span.start) ?? ''}`
-        : this.shiftHint(expr, from, to) ?? this.constantFirstHint(expr, to) ?? this.untypedLetHint(expr, expected) ?? this.layoutHint(expr, actual, to) ?? this.addressHint(expr, actual, (address) => typeAssignable(expected, address), prefix.startsWith('receiver')) ?? reordered(from, to, typeToString(expected))
+        : this.shiftHint(expr, from, to) ?? this.constantFirstHint(expr, to) ?? this.untypedLetHint(expr, from, expected) ?? this.layoutHint(expr, actual, to) ?? this.addressHint(expr, actual, (address) => typeAssignable(expected, address), prefix.startsWith('receiver')) ?? reordered(from, to, typeToString(expected))
       const [shownActual, shownExpected] = this.brandsShown(actual, expected) ?? shownApart(actual, expected)
       if (from.kind === 'comptime_int' && to.kind === 'primitive' && to.name === 'i32') {
         // Point at the literal to annotate, even if the failing result

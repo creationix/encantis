@@ -4144,6 +4144,11 @@ describe('a let with no type that a value is refused for', () => {
     expect(errorsOf('func f(x: u16, n: u32) -> u16 {\n  let k = 3\n  return (x << n) | k\n}')).toEqual([`cannot assign i32 to u16: ${said('k', 'i32', 'u16', '3')}`])
   })
 
+  test('says it of a variable among other operands', () => {
+    expect(errorsOf('func f(x: f32) -> f32 {\n  let k = 0.5\n  return k * 2.0 + x\n}')).toEqual([`cannot assign f64 to f32: ${said('k', 'f64', 'f32', '0.5')}`])
+    expect(errorsOf('func f(x: u8) -> u8 {\n  let a = 1\n  let b = 2\n  return x + a * b\n}')).toEqual([`cannot assign i32 to u8: ${said('a', 'i32', 'u8', '1')}`])
+  })
+
   test('says it where the variable meets an operand of another type', () => {
     expect(errorsOf('func f(n: u32) -> u32 {\n  let k = 1\n  return n + k\n}')).toEqual([`mismatched operands for '+': i32 and u32 (${said('k', 'i32', 'u32', '1')})`])
     expect(errorsOf('func f(n: u32#8, m: u64) -> bool {\n  let k = 1\n  return k < n && m > k\n}')).toEqual([
@@ -4160,7 +4165,7 @@ describe('a let with no type that a value is refused for', () => {
     // the constant is no value of the type wanted
     expect(errorsOf('func f() -> u8 {\n  let k = 300\n  return k\n}')).toEqual(['cannot assign i32 to u8'])
     expect(errorsOf('func f(n: u32) -> u32 {\n  let k = -1\n  return n + k\n}')).toEqual(["mismatched operands for '+': i32 and u32 (write a cast, as in x as T)"])
-    // another operand is of another type too
+    // the value refused is of another type than the variable
     expect(errorsOf('func f(x: u8, big: i64) -> u8 {\n  let k = 3\n  return x + k + big\n}')).toEqual(['cannot assign i64 to u8'])
     // the variable was given a value, not a constant, or has a type written
     expect(errorsOf('func f(x: f32) -> f32 {\n  let k = 0.5\n  let t = k * 2.0\n  return x * t\n}')).toEqual(['cannot assign f64 to f32'])
