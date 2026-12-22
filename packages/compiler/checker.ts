@@ -9684,7 +9684,7 @@ class CheckContext {
         this.coerce(otherExpr, otherSide, paramSide)
       }
     } else {
-      this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: ${this.untypedLet(otherExpr, paramSide) ?? `a value of the type parameter ${param.name} meets one of ${param.name} or a constant`}`)
+      this.error(expr.span.start, `${noOperator(op, leftType, rightType)}: ${(meetsRequirement(param, needed) ? this.untypedLet(otherExpr, paramSide) : null) ?? `a value of the type parameter ${param.name} meets one of ${param.name} or a constant`}`)
       return comparison ? result : RECOVERY
     }
     return this.checkDivisor(op, expr, rightType, param) ? result : RECOVERY
@@ -10486,6 +10486,9 @@ class CheckContext {
     const sym = e.kind === 'IdentExpr' ? this.lookup(e.name) : null
     const given = sym && this.untypedLets.get(sym)
     if (e.kind !== 'IdentExpr' || sym?.kind !== 'local' || !given || !typeAssignable(wanted, given.constant)) return null
+    // (a range or a brand is not what arithmetic with the variable gives)
+    const to = unwrap(wanted)
+    if (opaqueBrand(wanted) || (to.kind === 'primitive' && to.max !== undefined)) return null
     const [shown, value] = [typeToString(sym.type), this.textOf(given.value)]
     return `'${e.name}' is ${article(shown)} ${shown}, as its let writes no type: write let ${e.name}: ${typeToString(wanted)} = ${value && value.length <= 40 && !value.includes('\n') ? value : '...'}`
   }

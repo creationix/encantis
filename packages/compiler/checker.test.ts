@@ -4165,6 +4165,11 @@ describe('a let with no type that a value is refused for', () => {
     // the variable was given a value, not a constant, or has a type written
     expect(errorsOf('func f(x: f32) -> f32 {\n  let k = 0.5\n  let t = k * 2.0\n  return x * t\n}')).toEqual(['cannot assign f64 to f32'])
     expect(errorsOf('func f(x: f32) -> f32 {\n  let k: f64 = 0.5\n  return x * k\n}')).toEqual(['cannot assign f64 to f32'])
+    // a range or a brand is wanted, which arithmetic with the variable does not give
+    expect(errorsOf('func f(x: u8#3) -> u8#3 {\n  let k = 1\n  return x + k\n}')).toEqual(['cannot assign i32 to u8#3'])
+    expect(errorsOf('type Id = brand u32\nfunc f() -> Id {\n  let k = 1\n  return k\n}')[0]).not.toContain('its let')
+    // the operator is not one of the type parameter's class
+    expect(errorsOf('func f(comptime T: float, x: T) -> T {\n  let k = 1.0\n  return x & k\n}')[0]).not.toContain('its let')
     // an integer never becomes a float: that error has its own fix
     expect(errorsOf('func f(x: f32) -> f32 {\n  let k = 2\n  return x * k\n}')).toEqual(['an integer never becomes a float implicitly: write k to f32'])
   })
