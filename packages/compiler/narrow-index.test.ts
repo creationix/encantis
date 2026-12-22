@@ -127,6 +127,137 @@ describe('a comparison holds up to the first write that can have run since', () 
   }
 })
 
+// A sum that cannot wrap is on the side of its values that its number moves
+// it to (#763): x - K, where a comparison says that x is K or more, is below
+// what x is at most, and x + K, where one says that x is at most the largest
+// number less K, is above what is at most x.
+describe('a number taken from a value that is at least it, or added to one that has room', () => {
+  const H = 'type H = (n: u32)  func call() { }  def two = 2  data row = mut [0:u8; 16]  '
+  const CASES: [string, string, boolean][] = [
+    ['the last, >', 'func f(v: []u8) -> u8 { assert v.len > 0  return v[v.len - 1] }', true],
+    ['the last, == 0 left', 'func f(v: []u8) -> u8 { if v.len == 0 { return 0 }  return v[v.len - 1] }', true],
+    ['the last, !=', 'func f(v: []u8) -> u8 { if v.len != 0 { return v[v.len - 1] }  return 0 }', true],
+    ['the last, 0 !=', 'func f(v: []u8) -> u8 { return 0 when !(0 != v.len)  return v[v.len - 1] }', true],
+    ['the last, in a loop', 'func f(v: []u8) -> u32 { let t: u32 = 0  while v.len != 0 { t += v[v.len - 1]  v = v[..v.len - 1] }  return t }', true],
+    ['one below one that is at most the length', 'func f(v: []u8, n: u32) -> u8 { assert n > 0 && n <= v.len  return v[n - 1] }', true],
+    ['two below', 'func f(v: []u8, n: u32) -> u8 { assert 2 <= n && n <= v.len  return v[n - 2] + v[n - 1] }', true],
+    ['two below, in two steps', 'func f(v: []u8) -> u8 { assert v.len > 1  return v[v.len - 1 - 1] }', true],
+    ['a def', `${H}func f(v: []u8) -> u8 { assert v.len >= two  return v[v.len - two] }`, true],
+    ['a sizeof', 'func f(v: []u8) -> u8 { assert v.len >= sizeof(u32)  return v[v.len - sizeof(u32)] }', true],
+    ['an array', `${H}func f(n: u32) -> u8 { assert n > 0 && n <= 16  return row[n - 1] }`, true],
+    ['a sum of two', 'func f(v: []u8, n: u32, m: u32) -> u8 { assert n - m > 0 && n - m <= v.len  return v[n - m - 1] }', true],
+    ['a variable given the difference', 'func f(v: []u8) -> u8 { let n = v.len  assert n > 0  let i = n - 1  return v[i] }', true],
+    ['in memory', `${H}func f(v: []u8, h: *H) -> u8 { assert h.n > 0 && h.n <= v.len  return v[h.n - 1] }`, true],
+    ['a range from one below', `${H}func f(from: u32, end: u32) -> []mut u8 { assert from >= 1 && from <= end && end <= row.len  return row[from - 1..end] }`, true],
+    ['a range to one below', 'func f(v: []u8) -> []u8 { return v when v.len == 0  return v[..v.len - 1] }', true],
+    ['a range of one', 'func f(v: []u8, n: u32) -> []u8 { assert n != 0 && n <= v.len  return v[n - 1..n] }', true],
+    ['a u8 as a u32', 'func f(v: []u8, n: u8) -> u8 { assert n > 0 && n as u32 <= v.len  return v[n as u32 - 1] }', true],
+    ['generic, no numbers', 'func f(comptime T: type, v: []T) -> T { assert v.len > 0  return v[v.len - 1] }', true],
+    ['generic, a number', 'func f(comptime n: u32, v: []u8) -> u8 { assert v.len > 0  return v[v.len - 1] }', true],
+    ['generic, the number taken', 'func f(comptime n: u32, v: []u8) -> u8 { assert v.len >= n  return v[v.len - n] }\nexport func g(v: []u8) -> u8 => f(3, v)', true],
+    ['generic, the number taken, of 0', 'func f(comptime n: u32, v: []u8) -> u8 { assert v.len >= n  return v[v.len - n] }\nexport func g(v: []u8) -> u8 => f(0, v)', false],
+    ['generic, more than the number', 'func f(comptime n: u32, v: []u8) -> u8 { assert v.len > n  return v[v.len - n - 2] }\nexport func g(v: []u8) -> u8 => f(3, v)', false],
+    ['generic, more than the number, which wraps for the largest', 'func f(comptime n: u32, v: []u8) -> u8 { assert v.len > n  return v[v.len - n - 2] }', true],
+    ['generic, the length of an array by its type', 'func f(comptime n: u32, p: *(len: u32#(n + 1), buf: *[n]u8)) -> u8 { assert p.len > 0  return p.buf[p.len - 1] }\nexport func g(p: *(len: u32#5, buf: *[4]u8)) -> u8 => f(4, p)', true],
+    ['generic, the length of an array by its type, two below', 'func f(comptime n: u32, p: *(len: u32#(n + 1), buf: *[n]u8)) -> u8 { assert p.len > 0  return p.buf[p.len - 2] }', false],
+    ['generic, a length past the array', 'func f(comptime n: u32, p: *(len: u32#(n + 2), buf: *[n]u8)) -> u8 { assert p.len > 0  return p.buf[p.len - 1] }', false],
+    ['by its type', `${H}func f(n: u32#17) -> u8 { assert n > 0  return row[n - 1] }`, true],
+    ['by its type, past the array', `${H}func f(n: u32#18) -> u8 { assert n > 0  return row[n - 1] }`, false],
+    ['by the type of what it was compared with', `${H}func f(n: u32, m: u32#17) -> u8 { assert n > 0 && n <= m  return row[n - 1] }`, true],
+    ['by the type of a field in memory', `${H}func f(p: *(len: u32#17)) -> u8 { assert p.len > 0  return row[p.len - 1] }`, true],
+    ['by the type of a u8', 'func f(p: *[255]u8, n: u8) -> u8 { assert n > 0  return p[n as u32 - 1] }', true],
+    ['by the type of a u8, past the array', 'func f(p: *[254]u8, n: u8) -> u8 { assert n > 0  return p[n as u32 - 1] }', false],
+    ['by the type of a variable given the difference', `${H}func f(n: u32#17) -> u8 { assert n > 0  let i = n - 1  return row[i] }`, true],
+    ['by the type of what a copy was given, the copy written since', `${H}func f(n: u32#17, m: u32) -> u8 { assert n > 0  let k: u32 = n  let i = k - 1  k = m  return row[i] }`, true],
+    ['by a type, written since', `${H}func f(n: u32#17) -> u8 { assert n > 0  let i = n - 1  n = 0  return row[i] }`, false],
+    ['by a type, the difference written since', `${H}func f(n: u32#17, m: u32) -> u8 { assert n > 0  let i = n - 1  i = m  return row[i] }`, false],
+    ['by a type, in memory, after a call', `${H}func f(p: *(len: u32#17)) -> u8 { assert p.len > 0  call()  return row[p.len - 1] }`, false],
+    ['by a type, in memory, given before a call', `${H}func f(p: *(len: u32#17)) -> u8 { assert p.len > 0  let i = p.len - 1  call()  return row[i] }`, false],
+    ['added, with room by its type', `${H}func f(at: u32#13) -> []mut u8 => row[at..at + 4]`, true],
+    ['added, past the array by its type', `${H}func f(at: u32#14) -> []mut u8 => row[at..at + 4]`, false],
+    ['added, a u8 that wraps at its width', `${H}func f(at: u8) -> []mut u8 { assert at <= 12  return row[at..at + 4] }`, false],
+    ['generic, nothing compared', 'func f(comptime n: u32, v: []u8) -> u8 { return v[v.len - n] }', false],
+    ['generic, not the number', 'func f(comptime n: u32, v: []u8) -> u8 { assert v.len != n  return v[v.len - 1] }\nexport func g(v: []u8) -> u8 => f(1, v)', false],
+    ['generic, not the number, of 0', 'func f(comptime n: u32, v: []u8) -> u8 { assert v.len != n  return v[v.len - 1] }\nexport func g(v: []u8) -> u8 => f(0, v)', true],
+    ['more than is known', 'func f(v: []u8) -> u8 { assert v.len > 0  return v[v.len - 2] }', false],
+    ['nothing taken', 'func f(v: []u8) -> u8 { assert v.len > 0  return v[v.len - 0] }', false],
+    ['nothing known', 'func f(v: []u8) -> u8 { return v[v.len - 1] }', false],
+    ['not known to be at least 1', 'func f(v: []u8, n: u32) -> u8 { assert n <= v.len  return v[n - 1] }', false],
+    ['not known to be at most the length', 'func f(v: []u8, n: u32) -> u8 { assert n > 0  return v[n - 1] }', false],
+    ['!= another number', 'func f(v: []u8, n: u32) -> u8 { assert n != 1 && n <= v.len  return v[n - 1] }', false],
+    ['written since', 'func f(v: []u8, n: u32) -> u8 { assert n > 0 && n <= v.len  n = v.len + 1  return v[n - 1] }', false],
+    ['the slice written since', 'func f(v: []u8, n: u32) -> u8 { assert n > 0 && n <= v.len  v = v[..0]  return v[n - 1] }', false],
+    ['in memory, after a call', `${H}func f(v: []u8, h: *H) -> u8 { assert h.n > 0 && h.n <= v.len  call()  return v[h.n - 1] }`, false],
+    ['stepped by a loop', 'func f(v: []u8, n: u32) -> u8 { assert n > 0 && n <= v.len  while n > 0 { n -= 1 }  return v[n - 1] }', false],
+    ['a loop that counts down', 'func f(v: []u8) -> u32 { let t: u32 = 0  let n = v.len  while n != 0 { let i = n - 1  t += v[i]  n = i }  return t }', false],
+    ['signed', 'func f(v: []u8, n: i32) -> u8 { assert n > 0 && n as u32 <= v.len  return v[n - 1] }', false],
+    ['signed, != 0', 'func f(v: []u8, n: i32) -> u8 { assert n != 0 && n as u32 <= v.len  return v[n as u32 - 1] }', false],
+    ['a u8, which wraps at its width', 'func f(v: []u8, n: u8) -> u8 { assert n > 0 && n <= v.len  return v[n - 1] }', false],
+    ['a u16', 'func f(v: []u8, n: u16) -> u8 { assert n > 0 && n <= v.len  return v[n - 1] }', false],
+    ['a u64', 'func f(v: []u8, n: u64) -> u8 { assert n > 0 && n <= v.len as u64  return v[(n - 1) to u32] }', false],
+    ['taken from a number', 'func f(v: []u8, n: u32) -> u8 { assert n > 0 && n <= v.len  return v[1 - n] }', false],
+    ['of twice the value', 'func f(v: []u8, n: u32) -> u8 { assert n > 0 && n <= v.len  return v[n * 2 - 1] }', false],
+    ['one above', 'func f(v: []u8, n: u32) -> u8 { assert n > 0 && n < v.len  return v[n + 1] }', false],
+    ['one below one that is one below', 'func f(v: []u8, n: u32) -> u8 { assert n > 0 && n - 1 < v.len  return v[n - 2] }', false],
+    ['the difference of two that were compared', 'func f(v: []u8, a: u32, b: u32) -> []u8 { assert a <= b && b <= v.len  return v[..b - a] }', false],
+    ['a count less its index', 'func f(v: []u8, n: u32) -> u32 { assert n <= v.len  let t: u32 = 0  for i in n { t += v[n - 1 - i] }  return t }', false],
+    ['added, with room', 'func f(s: []u8, at: u32) -> []u8 { assert at <= 1000 && at + 4 <= s.len  return s[at..at + 4] }', true],
+    ['added, to an array', `${H}func f(a: u32) -> []mut u8 { assert a <= 12  return row[a..a + 4] }`, true],
+    ['added, to one below', 'func f(s: []u8, at: u32) -> []u8 { assert at >= 1 && at <= 1000 && at + 4 <= s.len  return s[at - 1..at + 4] }', true],
+    ['added, generic', 'func f(comptime n: u32, s: []u8, at: u32) -> []u8 { assert at <= 1000 && at + n <= s.len  return s[at..at + n] }\nexport func g(s: []u8) -> []u8 => f(4, s, 1)', true],
+    ['added, may wrap', 'func f(s: []u8, at: u32) -> []u8 { assert at + 4 <= s.len  return s[at..at + 4] }', false],
+    ['added, one too many for the room', 'func f(s: []u8, at: u32) -> []u8 { assert at <= 4294967292 && at + 4 <= s.len  return s[at..at + 4] }', false],
+    ['added, just room', 'func f(s: []u8, at: u32) -> []u8 { assert at <= 4294967291 && at + 4 <= s.len  return s[at..at + 4] }', true],
+    ['added, past the array', `${H}func f(a: u32) -> []mut u8 { assert a <= 13  return row[a..a + 4] }`, false],
+    ['added, written since', 'func f(s: []u8, at: u32) -> []u8 { assert at <= 1000 && at + 4 <= s.len  at = 4294967295  return s[at..at + 4] }', false],
+    ['added, the sum compared is not the index', 'func f(s: []u8, i: u32) -> u8 { assert i < 100 && i + 1 < s.len  return s[i] }', false],
+  ]
+  for (const [name, source, proven] of CASES) {
+    test(`${name}: ${proven ? 'proven' : 'refused'}`, () => {
+      const errors = errorsOf(source)
+      if (proven) expect(errors).toEqual([])
+      else expect(errors.join('\n')).toMatch(/requires 'if let' or '\?\?'|it may be none|cannot use .len on \?/)
+    })
+  }
+
+  test('each is the load it is by hand, with no check', async () => {
+    const PAIRS = [
+      ['(v: []u8) -> u8 { assert v.len > 0  return v[v.len - 1] }', '(v: []u8) -> u8 { assert v.len > 0  return v.ptr[v.len - 1] }'],
+      ['(v: []u8) -> u8 { if v.len == 0 { return 0 }  return v[v.len - 1] }', '(v: []u8) -> u8 { if v.len == 0 { return 0 }  return v.ptr[v.len - 1] }'],
+      ['(v: []u32, n: u32) -> u32 { assert n > 0 && n <= v.len  return v[n - 1] }', '(v: []u32, n: u32) -> u32 { assert n > 0 && n <= v.len  return v.ptr[n - 1] }'],
+      ['(v: []u8, n: u32) -> u8 { assert n > 0 && n <= v.len  return v[n - 1] ?? 9 }', '(v: []u8, n: u32) -> u8 { assert n > 0 && n <= v.len  return v.ptr[n - 1] }'],
+    ]
+    for (const [proven, byHand] of PAIRS) {
+      const [a, b] = await Promise.all([proven, byHand].map((f) => wasmOfSource(`export memory\nexport func f${f}`)))
+      expect(a).toEqual(b)
+    }
+    const wat = watOfSource('export memory\nfunc last(v: []u8) -> u8 { assert v.len > 0  return v[v.len - 1] }\nexport func f(v: []u8) -> u8 => last(v)')
+    expect(wat).toContain('(i32.load8_u (i32.add (local.get $v_ptr) (i32.sub (local.get $v_len) (i32.const 1))))')
+    expect(wat.split('(func $last ')[1].split('(func ')[0].match(/unreachable/g)?.length).toBe(1)
+  })
+
+  test('and reads what it says, at each edge', async () => {
+    const result = await runTestsOfSource(`export memory
+data row = mut [1:u8, 2, 3, 4, 5, 6, 7, 8]
+func last(v: []u8) -> u8 { return 0 when v.len == 0  return v[v.len - 1] }
+func before(v: []u8, n: u32) -> u8 { return 0 when n == 0 || n > v.len  return v[n - 1] }
+func all_but_last(v: []u8) -> []u8 { return v when v.len == 0  return v[..v.len - 1] }
+func four(v: []u8, at: u32) -> []u8 { return "" when at > 4 || at + 4 > v.len  return v[at..at + 4] }
+func total(v: []u8) -> u32 { let t: u32 = 0  while v.len != 0 { t += v[v.len - 1]  v = v[..v.len - 1] }  return t }
+
+test "edges" {
+  assert last(row) == 8 && last(row[..1]) == 1 && last(row[..0]) == 0
+  assert before(row, 1) == 1 && before(row, 8) == 8 && before(row, 9) == 0 && before(row, 0) == 0
+  assert all_but_last(row).len == 7 && all_but_last(row[..1]).len == 0 && all_but_last(row[..0]).len == 0
+  assert four(row, 4).len == 4 && (four(row, 4)[0] ?? 0) == 5 && four(row, 5).len == 0 && four(row[..7], 4).len == 0
+  assert total(row) == 36 && total(row[..0]) == 0
+}
+`)
+    expect(result.failed).toEqual([])
+    expect(result.ran).toEqual(['edges'])
+  })
+})
+
 // A view of a range whose length is a number has a length that is a number:
 // that many bytes over the width of its element, rounded down (#752)
 describe('a view of a known length has a known length', () => {

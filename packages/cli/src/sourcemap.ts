@@ -67,6 +67,16 @@ export async function mappedFunctions(build: Build, load?: () => Promise<Binarye
   return { ...made, partial: [...program.partial, ...functions.filter((f) => !f.places).map((f) => f.name)] }
 }
 
+// The names of the functions of the module a build writes, by their numbers
+// in it, the imported ones first; null for one that isn't known. They are
+// those a source map puts in the module.
+export async function functionNames(build: Build): Promise<(string | null)[]> {
+  const made = await mappedFunctions(build)
+  const count = functionsOf(build.wasm).length
+  if (count !== made.functions.length) throw new Error(`the module has ${count} functions, and ${made.functions.length} were found`)
+  return [...made.imports, ...made.functions.map((f) => f.name)]
+}
+
 // === The program's WAT ===
 
 export interface MappedFunction {

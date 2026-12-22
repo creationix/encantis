@@ -55,7 +55,7 @@ The compiler's command-line tool is `encantis`:
 |---|---|
 | `encantis check <file>` | Parses and checks a program, its `test` blocks included; prints each error as `file:line:col: message` |
 | `encantis compile <file> [-o out.wat]` | Writes the program as WebAssembly text (WAT) |
-| `encantis wasm <file> [-o out.wasm]` | Writes the binary module, without `-o` next to the source (`a.wasm` for `a.ents`); `-O` also optimizes it with binaryen, `--release` optimizes harder for size |
+| `encantis wasm <file> [-o out.wasm]` | Writes the binary module, without `-o` next to the source (`a.wasm` for `a.ents`); `-O` also optimizes it with binaryen, `--release` optimizes harder for size; `--size`, `--functions`, `--compare old.wasm` and `--expect old.wasm` say what its bytes are |
 | `encantis lib <file> [-o dir] [--checks auto\|guard\|bounds\|none] [--debug]` | Writes the program as a C library for a native program to link (an Android or iOS app, a desktop program): wabt's `wasm2c`, installed separately, translates the release build of the binary module (as `encantis wasm --release` writes it), and the directory gets its C, its header, wasm2c's runtime, an FFI layer (`<name>-ffi.h` and `<name>-ffi.c`: each export as a plain C function that catches its own trap, for dart:ffi, JNI, Swift or C, written for a program that takes no imports) and a README that shows how to call it and build it for each platform |
 | `encantis run <file> [args...]` | Compiles a WASI program, or takes a `.wasm` file as it is, and runs its `_start` export with standard input and output, the arguments after the file as the program's arguments and the environment as its own |
 | `encantis test <file or directory>` | Runs the `test` blocks of each file ([Tests](#12-tests)); `--only "<name>"` runs one of them, or a group |
@@ -69,6 +69,49 @@ The compiler's command-line tool is `encantis`:
 `wasm --source-map` also writes a source map next to the module, `a.wasm.map` for `a.wasm`, with which a browser's DevTools show the `.ents` source, step through it and break in it. The code is the same as without it, byte for byte, with `-O` and `--release` too; the module gets two more sections after it, its functions' names and the map's address, which `--size` counts apart (`mapped`). Where no map can be made or written, a warning says why, and the module is written without one. Each statement, call, condition and instruction that can trap has its line and column, an instance of a generic the generic's, and the body of an inline function its own. The README's "Debugging in Chrome" says how to use it.
 
 `wasm --size` prints the module's size before and after optimizing, compressed too (without `-o` it only measures, and writes no file), `-O --strict-opt` fails rather than write an unoptimized module, and `encantis --version` prints the compiler's version. `run` refuses a module that exports no `_start` function (`a.ents exports no _start function to run: write export "_start" func main()`) or does not export its memory as `memory` (`b.ents does not export its memory as "memory", which WASI reads: write export memory`); a trap is printed as `c.ents trapped: RuntimeError: Division by zero`, and each exits with 1, as does `proc_exit` with its own status.
+
+`wasm --functions` prints the bytes of each function of the module, the largest first, and then those of the rest of the file, which add up to its size:
+
+```text
+bytes  function
+  552  frame
+   96  emit
+   74  init
+   57  rand01
+    5  commands
+
+  784  functions (5)
+   70  data
+    0  imports
+   38  exports
+    0  custom sections
+   66  the rest
+  958  total
+```
+
+A function's bytes are its entry in the module's code section: its locals and its instructions, with the count of their bytes before them. Its name is the one it has in the program's WAT (`encantis compile`), which `--source-map` also gives the module: a function of an imported source file is `module$name`, a nested one `outer.inner`. The functions are those the module has, so the report is of the build asked for: without `-O` or `--release` they are the ones the compiler wrote, and an optimized build has those binaryen left. A function it inlined is not listed, and its bytes are counted in its callers. One it made of several that were alike is `name%shared`, after the first of them. The custom sections are the names and the map's address that `--source-map` adds. The rest is the types, the globals, the memory, the table, and what the file and the code section start with.
+
+`wasm --compare old.wasm` prints what differs from another build, such as the one before a change: each function whose size is another, with its bytes before and after, the one that grew most first, then the functions only in one of the two, and the parts.
+
+```text
+before  after  change  function
+   552    560      +8  frame
+    57     65      +8  rand01
+
+   784    800     +16  functions (5)
+    70     70       0  data
+     0      0       0  imports
+    38     38       0  exports
+     0      0       0  custom sections
+    66     66       0  the rest
+   958    974     +16  total
+```
+
+A function whose bytes differ and whose size does not is named in a line after these (`Of other bytes and the same size (2): draw, step`), and so is a part (`data (other bytes)`). There are often many: a call names a function by its number, so one function more changes the bytes of every caller of those after it. Functions are matched by name where both modules have names. A module has them only if it was built with `--source-map`. Where the other file has none, as a release build that was committed has none, its functions are matched as `diff` matches lines, and the report says so: a function exported by the same name in both is the same function, then one of the same bytes, then one of the same length, each kept only where the order is the same in both; what lies between two of these is taken in order where both modules have as many functions there, and is listed as only in one of the two where they do not. Such a function of the other file is `function 12`, by its number.
+
+`wasm --expect old.wasm` is `--compare` that exits with 1 unless the module is exactly those bytes. Where it is, it prints `The same bytes as old.wasm: 958`. It is the check that a change of the source, or a new compiler, left the output as it was.
+
+As with `--size`, none of the three writes a file without `-o`, and with `--json` what was asked for is one JSON object: `functions` (each with its `name` and `bytes`) and `parts` for `--functions`, and `compare` for the other two, with `same`, `changed`, `sameSize`, `removed`, `added` and `parts`. With `-o` and `--source-map`, the module measured and compared is the one written, names included.
 
 `<file>` is the program's entry module: the files it imports are found from it ([7.1](#71-imports)). The commands `hover`, `definition`, `references`, `symbols`, `signature` and `rename` answer an editor's questions (`hover` on a nested function says where it is declared and what it captures, `func closer: func(a: i32, b: i32) -> bool — nested in by_distance; captures center, compared (writes compared)`, and `--json` gives those as `nestedIn` and `captures`; on a variable a nested function captures, used in it, `captured from by_distance`), `meta` prints what the editor is told about a file (its symbols, types, hints and warnings) as JSON, and the VS Code extension in `packages/extension` uses the same compiler for its diagnostics and hovers.
 
@@ -2008,9 +2051,20 @@ cannot assign u32 to u32#8
 cannot assign u32 to u32#8
 ```
 
-**Two values.** A comparison of two unsigned numbers is also a fact about the pair: after `assert from <= end && end <= row.len`, `from` is at most `end`, so `row[from..end]` is proven, and after `assert i < s.len`, `i` is below the length of `s`, so `s[i]` is. `<`, `<=` and `==` say it, with `>` and `>=` the other way round, and so do their opposites where they are false. Each side is a constant or a sum: a variable or a part of one, the `len` of a slice, a field or an element in memory, or what `+`, `-` and a product with a constant make of them ([Filling and Copying](#filling-and-copying)). The `len` of a type view is its own: `b < s.u32.len` proves `s.u32[b]`, and `b < s.len` doesn't, as `s.u32` has fewer elements. Where the length of the source is a number, so is the view's: that many bytes over the width of the view's element, rounded down. `let v = row[..8]` has 8 elements, so `v.u32` has 2 and `v.u32[1]` is proven. A variable that a `let` gives a sum is that sum, so after `let n = s.len`, `at <= n` and `at <= s.len` are one fact.
+**Two values.** A comparison of two unsigned numbers is also a fact about the pair: after `assert from <= end && end <= row.len`, `from` is at most `end`, so `row[from..end]` is proven, and after `assert i < s.len`, `i` is below the length of `s`, so `s[i]` is. `<`, `<=` and `==` say it, with `>` and `>=` the other way round, and so do their opposites where they are false. `x != 0` says what `x > 0` does, that `x` is at least 1; `!=` says nothing of any other number, or of two values. Each side is a constant or a sum: a variable or a part of one, the `len` of a slice, a field or an element in memory, or what `+`, `-` and a product with a constant make of them ([Filling and Copying](#filling-and-copying)). The `len` of a type view is its own: `b < s.u32.len` proves `s.u32[b]`, and `b < s.len` doesn't, as `s.u32` has fewer elements. Where the length of the source is a number, so is the view's: that many bytes over the width of the view's element, rounded down. `let v = row[..8]` has 8 elements, so `v.u32` has 2 and `v.u32[1]` is proven. A variable that a `let` gives a sum is that sum, so after `let n = s.len`, `at <= n` and `at <= s.len` are one fact.
 
-A fact is used as it was compared, and never rearranged, as a sum may wrap: `at + 4 <= s.len` says nothing of `at`, which may be the largest number, so a range `s[at..at + 4]` needs `at <= at + 4` as well. Nor are two facts put together, but through a number: from `a <= b` and `b <= c` nothing is known of `a` and `c`, and from `a <= 8` and `8 <= c`, `a <= c` is. A fact holds where a narrowing does and lasts as long, up to the first write of anything it reads: what lies in memory is written by any write to memory and any call. A global may be written under another name, and makes no fact: copy it to a local first. Facts are used for three things: whether an index is below the length of what it is into ([4.7](#47-bounds-checked-indexing)), which takes a `<`, as `i <= s.len` is not enough; the bounds of a range ([4.8](#48-slicerange-syntax)); and whether the bytes of a fill or copy fit in 32 bits. A fact gives no variable a type: only a range does, and a ranged parameter or field takes only that.
+A fact is used as it was compared, and never rearranged, as a sum may wrap: `at + 4 <= s.len` says nothing of `at`, which may be the largest number, so a range `s[at..at + 4]` needs to know that `at + 4` did not wrap as well: `at <= at + 4`, or a number that `at` is at most (below). Nor are two facts put together, but through a number: from `a <= b` and `b <= c` nothing is known of `a` and `c`, and from `a <= 8` and `8 <= c`, `a <= c` is.
+
+**A sum that cannot wrap.** One thing is worked out, of a sum and its own constant: the constant moves the sum the way it says, where the sum cannot wrap. A sum is its values and one constant, however it is written: `n - 1 - 1` and `n + 1 - 3` are `n` less 2, and `n - m - 1` is `n - m` less 1. With `x` the values and `K` a constant of 1 or more:
+
+- `x - K` is below `x` where `x` is known to be at least `K`. A comparison of `x` with a constant says so (`x > 0`, `x >= 1` and `x != 0` say it of 1), and nothing else does. `x - K` is then below all that `x` is known to be at most. After `assert v.len > 0`, `v.len - 1` is below `v.len`, so `v[v.len - 1]`, the last element, is proven. After `assert n > 0 && n <= v.len`, `v[n - 1]` is, and `v[n - 2]` is not.
+- `x + K` is above `x` where `x` is known to be at most 4294967295 - `K`. `x + K` is then above all that is known to be at most `x`. After `assert at <= 1000 && at + 4 <= s.len`, `at` is below `at + 4`, so `s[at..at + 4]` is proven.
+
+What `x` is at most is known as it is of any value: `x` is the same sum, or a comparison said so, or the most `x` can be is at most the least the other can. The most `x` can be is a constant it was compared with, or, where `x` is one value, what the range of its type says: a `len: u32#(n + 1)` is at most `n`, so `buf[len - 1]` is proven on a `*[n]T` after `assert len > 0`, and with `at: u32#13`, `row[at..at + 4]` is proven on a `*[16]u8`. Each fact used must hold where the sum is read.
+
+Nothing else is worked out. The sum that is moved is the index or the bound itself, set against its own values: after `assert i <= 1000 && i + 1 < s.len`, `s[i]` is not proven, as `i + 1`, which was compared, is another sum than `i`. What is taken away must be a constant: `a <= b && b <= s.len` says nothing of `b - a`. And a sum of narrower numbers, which wraps at their width, is no sum here: with `n: u8`, write `n as u32 - 1`.
+
+A fact holds where a narrowing does and lasts as long, up to the first write of anything it reads: what lies in memory is written by any write to memory and any call. A global may be written under another name, and makes no fact: copy it to a local first. Facts are used for three things: whether an index is below the length of what it is into ([4.7](#47-bounds-checked-indexing)), which takes a `<`, as `i <= s.len` is not enough; the bounds of a range ([4.8](#48-slicerange-syntax)); and whether the bytes of a fill or copy fit in 32 bits. A fact gives no variable a type: only a range does, and a ranged parameter or field takes only that.
 
 ```ents
 data row = mut [0:u8; 16]
@@ -2040,6 +2094,23 @@ func second() -> u32 {
   let v = row[..8]
   return v.u32[1]                           // v.u32 has 8 / 4 elements
 }
+func last(v: []u8) -> u8 {
+  return 0 when v.len == 0
+  return v[v.len - 1]                       // v.len is 1 or more: one less is below it
+}
+func before(v: []u8, n: u32) -> u8 {
+  assert n > 0 && n <= v.len
+  return v[n - 1]                           // below n, which is at most v.len
+}
+func all_but_last(v: []u8) -> []u8 {
+  return v when v.len == 0
+  return v[..v.len - 1]
+}
+func four_at(s: []u8, at: u32) -> []u8 {
+  assert at <= 1000 && at + 4 <= s.len      // at most 1000, so at + 4 does not wrap
+  return s[at..at + 4]
+}
+func four_of(at: u32#13) -> []mut u8 => row[at..at + 4]
 
 test "a comparison of two values proves the range between them" {
   row[3] = 5
@@ -2047,6 +2118,14 @@ test "a comparison of two values proves the range between them" {
   assert sum(3, 5) == 11 && sum(16, 16) == 0
   assert four("a range", 3).len == 4 && start("a range").len == 4
   assert words(row[4..8]) == 6 && second() == 6
+}
+test "a number taken or added that cannot wrap" {
+  row[3] = 5
+  row[4] = 6
+  assert last(row[..5]) == 6 && last(row[..0]) == 0
+  assert before(row, 4) == 5 && before(row[..4], 4) == 5
+  assert all_but_last(row).len == 15 && all_but_last(row[..0]).len == 0
+  assert four_at(row, 12).len == 4 && four_of(12).len == 4
 }
 ```
 
@@ -2139,6 +2218,22 @@ func end(s: []u8, i: u32) -> u8 {
   assert i <= s.len
   return s[i]                               // i may be s.len
 }
+func second_last(v: []u8) -> u8 {
+  assert v.len > 0
+  return v[v.len - 2]                       // v.len may be 1, and 1 - 2 wraps
+}
+func below(v: []u8, n: u32) -> u8 {
+  assert n <= v.len
+  return v[n - 1]                           // n may be 0
+}
+func next(s: []u8, i: u32) -> u8 {
+  assert i <= 1000 && i + 1 < s.len
+  return s[i]                               // i + 1 was compared, and i is another sum
+}
+func narrow(v: []u8, n: u8) -> u8 {
+  assert n > 0 && n <= v.len
+  return v[n - 1]                           // a u8 less 1 wraps at 8 bits: n as u32 - 1
+}
 ```
 
 ```errors
@@ -2149,9 +2244,13 @@ cannot assign ?[]u8 to []u8
 'k' and 's.len' were compared, but the loop on line 23 assigns 's.len': compare them again before this index
 cannot assign ?[]u8 to []u8
 runtime index on []u8 requires 'if let' or '??'
+runtime index on []u8 requires 'if let' or '??'
+runtime index on []u8 requires 'if let' or '??'
+runtime index on []u8 requires 'if let' or '??'
+runtime index on []u8 requires 'if let' or '??'
 ```
 
-Nothing else narrows: a signed variable, a field or an element in memory (`p.at < 12`, `ids[1] < 12`), a global or a part of one, and a comparison with a value that has no range. What lies in memory and a global aren't narrowed since a call, or a write through any pointer that reaches it, could change them between the comparison and the use: copy one to a local before the comparison (`let i = row.n`) and compare that. (An unsigned field or element in memory has facts all the same: after `assert p.at < 12`, `buf[p.at]` is proven up to the next write to memory or call, and only where a `u32#12` is wanted does `p.at` need the local.) A signed number may be negative: cast it before the comparison to the unsigned type of its width (`let i = s as u32` for an `i32`, `as u64` for an `i64`), which makes a negative one too large, and compare that with a number of that type. An error at a use that the comparison would have proven of a variable says so, up to a write that may be of the place, and writes out the `let` where it is sure to fit. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
+Nothing else narrows: a signed variable, a field or an element in memory (`p.at < 12`, `ids[1] < 12`), a global or a part of one, and a comparison with a value that has no range. What lies in memory and a global aren't narrowed since a call, or a write through any pointer that reaches it, could change them between the comparison and the use: copy one to a local before the comparison (`let i = row.n`) and compare that. (An unsigned field or element in memory has facts all the same: after `assert p.at < 12`, `buf[p.at]` is proven up to the next write to memory or call, and only where a `u32#12` is wanted does `p.at` need the local.) A signed number may be negative: cast it before the comparison to the unsigned type of its width (`let i = s as u32` for an `i32`, `as u64` for an `i64`), which makes a negative one too large, and compare that with a number of that type. An error at a use that the comparison would have proven of a variable says so, up to a write that may be of the place, and writes out the `let` where it is sure to fit. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. It is a fact all the same: `n - 1` is then below all that `n` is at most, which proves an index or a range (**A sum that cannot wrap**, above), and gives nothing a type. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
 **How long it lasts.** What a comparison says of a value is so when it runs, and what a `let` gives is so when it is given, so each lasts up to the first write that can have run since. A variable is written where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the block the assignment is in, or the branch, where that can go on there. What can have run since is what the order the code runs in says:
 
@@ -2404,7 +2503,7 @@ test "a number counted from 1 is moved to 0, then compared" {
 
 **At the host's edge.** A range in what the host gives, an export's parameter, a host import's result, an imported global or a value the host writes in an exported global, is a promise the host keeps, and one in memory behind a pointer is a promise both sides keep; nothing checks either ([What the host sees](#what-the-host-sees)): to take a value the host can't vouch for, take the plain type and narrow it. A module built with `--check-host` checks the range of an export's parameter and of a host import's result where it comes in, and traps where the host broke it.
 
-**A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see, as `lib/fixedvec.ents` does after `assert v.len > 0` with `(v.len - 1) as u32#n`. A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. Where the fact is not certain, compare instead, and let narrowing give the range.
+**A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see, or one that gives no type: `lib/fixedvec.ents` writes `(v.len - 1) as u32#n` after `assert v.len > 0` for the length it stores back, a `u32#(n + 1)`, where the index `v.buf[v.len - 1]` needs no cast ([A sum that cannot wrap](#ranged-integers)). A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. Where the fact is not certain, compare instead, and let narrowing give the range.
 
 **Memory is typed, so a range in it holds.** A `*mut u32#8` takes only `u32#8` values (a `*mut u32#4` is no `*mut u32`, [Every Implicit Conversion](#every-implicit-conversion)), so a ranged field read through a pointer (`h.players`, with `players: u32#8`) has its range, and proves an index or bounds a fill as any ranged value does, with no check where it is loaded. What can put another value there is a pointer cast (`arena as *Header` over memory written as plain `u32`s, or an address made from a number) or the host: the cast is where the program takes the memory on trust, as `x as u32#N` takes a value, and the host keeps the ranges in what it shares ([What the host sees](#what-the-host-sees)).
 
@@ -4673,7 +4772,7 @@ cannot assign int(18446744073709551616) to i32
 
 <!-- spec:end -->
 
-Once a value has a type, it converts only as values do. A `let` without a type gives a constant its default type ([3.3](#33-variables)), and from then on it is a value of that type, whatever it is used as: `let z = 1.3` is an `f64`, which no `f32` holds, and `let n = 1` an `i32`, which is no `u8`. Write the type, `let z: f32 = 1.3`, or name the constant with a `def`, which keeps it a constant:
+Once a value has a type, it converts only as values do. A `let` without a type gives a constant its default type ([3.3](#33-variables)), and from then on it is a value of that type, whatever it is used as: `let z = 1.3` is an `f64`, which no `f32` holds, and `let n = 1` an `i32`, which is no `u8`. Write the type, `let z: f32 = 1.3`, or name the constant with a `def`, which keeps it a constant. Where a value is refused for the type such a variable gave it, the error names the variable and the `let` to write: where it is assigned, given as an argument or returned, alone or in arithmetic; where it meets an operand of another type; and in a generic, where it meets a value of a type parameter.
 
 <!-- spec:begin compile -->
 
@@ -4690,12 +4789,32 @@ func g() -> u8 {
   let n = 1              // an i32
   return narrow(n)
 }
+
+func scale(x: f32) -> f32 {
+  let k = 0.5            // an f64, so x * k is one
+  return x * k
+}
+
+func next(i: u32) -> u32 {
+  let step = 1           // an i32, which meets a u32
+  return i + step
+}
+
+func half(comptime T: float, x: T) -> T {
+  let k = 0.5            // an f64, which is no T
+  return x * k
+}
 ```
 
 ```errors
-cannot assign f64 to f32
-argument 1: cannot assign i32 to u8
+cannot assign f64 to f32: 'z' is an f64, as its let writes no type: write let z: f32 = 1.3
+argument 1: cannot assign i32 to u8: 'n' is an i32, as its let writes no type: write let n: u8 = 1
+cannot assign f64 to f32: 'k' is an f64, as its let writes no type: write let k: f32 = 0.5
+mismatched operands for '+': i32 and u32 ('step' is an i32, as its let writes no type: write let step: u32 = 1)
+'*' cannot be applied to T and f64: 'k' is an f64, as its let writes no type: write let k: T = 0.5
 ```
+
+The error says nothing of a `let` whose constant is no value of the type wanted (`let n = 300` for a `u8`), nor where the value refused is of another type than the variable, nor where a range or a brand is wanted. It names what gave the value its type: what else the `let` written so asks for, an assignment of a larger number or a shift by more than its width, is said once it is written.
 
 ```ents
 def one = 1
@@ -10332,7 +10451,7 @@ test "a proven range is taken by ?? and if let" {
 <!-- spec:end -->
 
 
-A slice's length is only known at run time, so no type proves an index into one, and a constant index is checked like any run-time one, `s[0] ?? 0` or `if let`, where nothing is known of the length. A comparison of the two proves it, wherever it holds ([Where a comparison holds](#ranged-integers)): `s[i]` after `assert i < s.len`, `s[0]` in `while s.len > 0 { … }`, `s[k]` in `for k in s.len` and in `for k, x in s`, and `s[i]` in `return s[i] when i < s.len`. It is then a plain load or store, as into a `*[N]T`. The length of data is a number, so `names[1]` is proven for a `data names: [][]u8` of three, and `s[a..b][0]` is for constants `a` and `b` that fit.
+A slice's length is only known at run time, so no type proves an index into one, and a constant index is checked like any run-time one, `s[0] ?? 0` or `if let`, where nothing is known of the length. A comparison of the two proves it, wherever it holds ([Where a comparison holds](#ranged-integers)): `s[i]` after `assert i < s.len`, `s[0]` in `while s.len > 0 { … }`, `s[k]` in `for k in s.len` and in `for k, x in s`, and `s[i]` in `return s[i] when i < s.len`. So does a comparison that says the index is a number below what is at most the length, and cannot have wrapped ([A sum that cannot wrap](#ranged-integers)): `s[s.len - 1]`, the last element, where `s.len` is not 0, and `s[n - 1]` after `assert n > 0 && n <= s.len`. It is then a plain load or store, as into a `*[N]T`. The length of data is a number, so `names[1]` is proven for a `data names: [][]u8` of three, and `s[a..b][0]` is for constants `a` and `b` that fit.
 
 <!-- spec:begin compile -->
 
@@ -10347,9 +10466,8 @@ func swap(s: []mut u32, a: u32, b: u32) {
   s[b] = t
 }
 func last(s: []u32) -> u32 {
-  let i = s.len - 1              // 0 - 1 wraps, past any length
-  return s[i] when i < s.len
-  return 0
+  return 0 when s.len == 0
+  return s[s.len - 1]            // s.len is 1 or more, so one less is below it
 }
 func total(s: []u32) -> u32 {
   let t: u32 = 0
@@ -10974,9 +11092,10 @@ A range is taken of a slice, a pointer to an array `*[N]T`, and a many-pointer `
 
 Ranges follow the same bounds rules as indexing. A bound is an integer as an index is, of at most 32 bits, signed or not (`a range bound must be an integer of at most 32 bits, not i64`), and a negative one is out of range as a negative index is: `xs[a..b]` with `a = -1` is none, and on a `*[N]T` a negative constant bound is an error (`range -1..2 is out of bounds for *[4]i32`).
 
-- Where the start is known to be at most the end, and the end at most the length, the range is proven: a `[]T`, with no check. A start not written is 0, and an end not written is the length. One number is known to be at most another where the two are the same sum, where a comparison said so ([Two values](#ranged-integers)), or where the most the one can be is at most the least the other can: a constant is itself, its type or a comparison with a constant says the most of a value, and a comparison with a constant the least, which is else 0. So, with `arr` a `*[16]u8` and `s` a slice:
+- Where the start is known to be at most the end, and the end at most the length, the range is proven: a `[]T`, with no check. A start not written is 0, and an end not written is the length. One number is known to be at most another where the two are the same sum, where a comparison said so ([Two values](#ranged-integers)), or where the most the one can be is at most the least the other can: a constant is itself, its type or a comparison with a constant says the most of a value, and a comparison with a constant the least, which is else 0. And a bound that is a constant away from a sum, and cannot have wrapped, is on that side of it ([A sum that cannot wrap](#ranged-integers)): `x - K` is at most what `x` is, where `x` is at least `K`, and `x + K` at least what `x` is, where `x` is at most 4294967295 - `K`. So, with `arr` a `*[16]u8` and `s` a slice:
   - `arr[2..8]`, `s[..]`, `arr[..i]` and `arr[i..]` with `i: u32#17`, and `arr[i..4]` with `i: u32#5`, are proven (empty where `i` is the end), and `arr[1..i]` is not, as `i` may be 0;
-  - `arr[i..j]` with both `u32#17` is proven after `assert i <= j`, `s[a..b]` after `assert a <= b && b <= s.len`, `s[a..]` after `assert a <= s.len`, `s[..4]` after `assert s.len >= 4`, and `s[a..8]` after `assert a <= 8 && 8 <= s.len`.
+  - `arr[i..j]` with both `u32#17` is proven after `assert i <= j`, `s[a..b]` after `assert a <= b && b <= s.len`, `s[a..]` after `assert a <= s.len`, `s[..4]` after `assert s.len >= 4`, and `s[a..8]` after `assert a <= 8 && 8 <= s.len`;
+  - `s[..s.len - 1]` is proven after `assert s.len > 0`, `s[a - 1..b]` after `assert a > 0 && a <= b && b <= s.len`, `arr[i..i + 4]` with `i: u32#13`, and `s[a..a + 4]` after `assert a <= 1000 && a + 4 <= s.len`.
 - On a `*[N]T`, constant bounds that don't fit are an error (`four[3..1]` is `range 3..1 is out of bounds for *[4]i32`). A bound with a range that does not prove it is no error, as it is for an index: the range is then an optional, as below (`four[..i]` with `i: u32#6` on a `*[4]i32` is a `?[]i32`).
 - Anything else is an optional `?[]T`, none unless `start <= end <= len`, checked at runtime: `s[i..] ?? ""` or `if let rest = s[i..] { ... }`. A range assigned to or copied from in a range assignment is the exception: it is checked where the assignment runs, and traps ([Filling and Copying](#filling-and-copying)). On a slice, constant bounds are not checked when the program is compiled: `s[3..1]` is accepted and is none when it runs.
 - A many-pointer (`[*]T`) has no length, so its ranges are unchecked and need an end: `p[0..n]` or `p[..n]` (`a range on a many-pointer needs an end: it has no length`).
