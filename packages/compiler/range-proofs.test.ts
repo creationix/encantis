@@ -782,12 +782,23 @@ describe('every range and length proven in a random program holds when it runs',
     ])()
     const compare = (): string => `${atom()} ${pick(['<', '<=', '>', '>=', '==', '!='])} ${random() < 0.7 ? atom() : pick(CONSTANTS)}`
 
+    // A view of a range whose length is a number, which is a number too:
+    // rounded down at each step (#752), and the let it is of, if any
+    const knownView = (): [string, string] => {
+      const range = pick(['arr[..]', 'arr[..5]', 'arr[3..]', 'arr[1..7]', 'buf[..]', 'buf[1..]', 'buf[2..11]', 'buf[3..6]'])
+      const views = pick(['.u16.u8', '.u32.u8', '.u32.u16.u8', '.u16.u32.u8', '.u16.u16.u8'])
+      if (inside || random() < 0.4) return ['', `${range}${views}`]
+      const name = `v${names++}`
+      return [`let ${name} = ${range}\n`, `${name}${views}`]
+    }
+
     // A comparison that proves the range it guards, unless what is written
     // on the way there undoes it
     const guarded = (loop: boolean): string => {
       const array = random() < 0.35
       // (a view's length is its source's rounded down, and no other's)
-      const o = array ? 'arr' : pick(['s', 's', 's', 'p.ids', 'p.ids', 'cell.ids', 's.u16.u8', 'p.ids.u32.u8'])
+      const [viewed, known] = !array && random() < 0.2 ? knownView() : ['', null]
+      const o = array ? 'arr' : known ?? pick(['s', 's', 's', 'p.ids', 'p.ids', 'cell.ids', 's.u16.u8', 'p.ids.u32.u8'])
       // (the length by the name of a variable that was given it, where it is
       // compared, where it is an end, or both)
       const named = !array && random() < 0.4 ? fresh() : null
@@ -800,7 +811,7 @@ describe('every range and length proven in a random program holds when it runs',
       const [x, y] = [part(), part()]
       const form = array ? 0 : below(4)
       if (named) scope = [...scope, named]
-      const held = named ? `let ${named}: u32 = ${o}.len\n${random() < 0.25 ? `${write()}\n` : ''}` : ''
+      const held = viewed + (named ? `let ${named}: u32 = ${o}.len\n${random() < 0.25 ? `${write()}\n` : ''}` : '')
       // (a range of a bound near the one compared, which says nothing of it)
       const near = (v: string) => (random() < 0.06 ? v.replace(/ [+-] \S+$/, '') : random() < 0.06 && v !== 'w' ? `${v} + 1` : v)
       const le = (l: string, h: string) => pick([`${l} <= ${h}`, `${h} >= ${l}`, `${l} < ${h}`, `!(${l} > ${h})`, `${h} > ${l}`])
@@ -817,11 +828,33 @@ describe('every range and length proven in a random program holds when it runs',
         () => `if ${c} {\n${use()}\n}`, () => `assert ${c}\n${use()}`, () => `return when !(${c})\n${use()}`, () => `if !(${c}) { ${pick(['return', write()])} } else {\n${use()}\n}`,
         () => `if !(${c}) { return }\n${use()}\n${use()}`, () => `if ${compare()} && ${c} {\n${use()}\n}`, () => `if ${c} && ${look(o, o, x, y)}.len != 5 { ${write()} }`,
         () => (loop ? `break when !(${c})\n${use()}` : `do { break when !(${c})\n${use()} }`),
+        () => `assert ${c}\n${leaving(loop, use, [x, y, len])}\n${use()}`,
+        () => `assert ${c}\n${pick(['do', 'for _ in 2', 'loop'])} {\n${leaving(true, use, [x, y, len]).replace(/continue/g, 'break')}\n${use()}\n${pick(['', use()])}\nbreak\n}\n${pick(['', use()])}`,
         // (a branch of a chain that writes, beside others that use what was
         // compared before it, also in a loop around it and after it)
         () => `assert ${c}\n${pick(['', '', write()])}\nif ${compare()} { ${write()} } elif ${pick([compare, () => `take() ${pick(['<', '>'])} ${atom()}`])()} {\n${use()}\n} else {\n${use()}\n}`,
         () => `assert ${c}\n${pick(['do', 'for _ in 2'])} {\nif ${compare()} { ${write()} } else {\n${use()}\n}\n${pick(['', use()])}\n}`,
         () => `assert ${c}\nif ${compare()} { ${write()} } else {\n${pick(['', write()])}\nif ${compare()} { ${write()} } else {\n${use()}\n}\n${pick(['', use()])}\n}`,
+      ])()
+    }
+    // A branch that writes and always leaves, whose write has run for nothing
+    // after it but where it goes. Mostly it writes one of what was compared,
+    // out of range
+    const leaving = (loop: boolean, use: () => string, compared: string[] = []): string => {
+      const places = compared.filter((v) => /^(?!w$|m$|arr\b)[a-z]\w*(\.\w+)?$/.test(v))
+      const put = () => {
+        if (!places.length || random() < 0.3) return write()
+        const place = pick(places)
+        return place.endsWith('.len') ? `${place} = ${below(3)}` : `${place} ${pick(['=', '+='])} ${pick([7, 9, 40])}`
+      }
+      const go = () => pick(['return', 'return', random() < 0.3 ? 'unreachable' : 'return', ...(loop ? ['continue', 'continue', 'continue', 'break', 'break', 'break'] : [])])
+      const then = () => `${put()}\n${random() < 0.3 ? `${use()}\n` : ''}${go()}`
+      return pick([
+        () => `if ${compare()} {\n${then()}\n}`, () => `if ${compare()} {\n${then()}\n}`, () => `if ${compare()} { h += 1 } else {\n${then()}\n}`,
+        () => `if ${compare()} {\n${then()}\n} elif ${compare()} { h += 2 }`, () => `if ${compare()} {\nif ${compare()} {\n${then()}\n} else {\n${then()}\n}\n}`,
+        // (one that goes to one of two places, and one that may go on)
+        () => `if ${compare()} {\n${put()}\nif ${compare()} { ${go()} }\n${then()}\n}`,
+        () => `if ${compare()} {\n${put()}\nif ${compare()} { ${go()} }\n}`,
       ])()
     }
     // An element that is read or written, by a comparison of its index with a
@@ -836,12 +869,13 @@ describe('every range and length proven in a random program holds when it runs',
       return [`let ${name}: u32 = 0`, `${name} += 1\nif ${name} > 24 { unreachable }`]
     }
     const indexed = (loop: boolean): string => {
-      const o = pick(['s', 's', 's', 's', 'arr', 'p.ids', 'cell.ids', 's.u16.u8', 'p.ids.u32.u8'])
+      const [viewed, known] = random() < 0.2 ? knownView() : ['', null]
+      const o = known ?? pick(['s', 's', 's', 's', 'arr', 'p.ids', 'cell.ids', 's.u16.u8', 'p.ids.u32.u8'])
       const named = o !== 'arr' && random() < 0.4 ? fresh() : null
       const len = o === 'arr' ? pick(['arr.len', '8']) : named && random() < 0.7 ? named : o.endsWith('.u8') && random() < 0.2 ? pick(['s.len', 's.u16.len', 's.u32.u8.len']) : `${o}.len`
       const [before, pass] = fuel()
       if (named) scope = [...scope, named]
-      const held = named ? `let ${named}: u32 = ${o}.len\n${random() < 0.2 ? `${write()}\n` : ''}` : ''
+      const held = viewed + (named ? `let ${named}: u32 = ${o}.len\n${random() < 0.2 ? `${write()}\n` : ''}` : '')
       const step = (odds: number) => (random() < odds ? `${write()}\n` : '')
       if (random() < 0.3) {
         const i = `i${names++}`
@@ -873,6 +907,11 @@ describe('every range and length proven in a random program holds when it runs',
         },
         () => `${before}\nwhile ${c}${pick(['', '', ` && ${compare()}`, ' && take() > 0'])} {\n${pass}\n${use()}\n${next && random() < 0.8 ? `${next} += ${1 + below(2)}` : write()}\n${pick(['', `continue when ${compare()}`, `break when ${compare()}`, use()])}\n}`,
         () => `${before}\nwhile !(${c})${pick(['', '', '', ` || take() > 1`])} {\n${pass}\n${next ? `${next} = ${next} / ${2 + below(9)}` : write()}\n${pick(['', '', '', `break when ${compare()}`, 'do { break }'])}\n}\n${use()}`,
+        () => `assert ${c}\n${leaving(loop, use, [x, len])}\n${use()}`,
+        // (a return in a function that's called goes back to the call)
+        () => inside ? `assert ${c}\n${use()}` : `assert ${c}\nfunc in${names}() {\n${leaving(false, () => 'h += 1', [x, len])}\nh += 1\n}\nin${names}()\n${use()}`,
+        () => `${before}\nwhile ${c} {\n${pass}\n${leaving(true, use, [x, len])}\n${use()}\n${next ? `${next} += ${1 + below(2)}` : write()}\n}\n${pick(['', use()])}`,
+        () => `${before}\nassert ${c}\n${pick(['for _ in 3', 'loop', 'loop'])} {\n${pass}\n${pick(['', use()])}\n${leaving(true, use, [x, len])}\n${use()}\n${pick(['', `break when ${compare()}`])}\n}\n${pick(['', use()])}`,
         () => `${before}\nwhile ${c} {\n${pass}\nfor _ in 2 {\n${use()}\n}\n${pick(['', inside ? '' : `func in${names}() { ${element(o, at)} }\nin${names}()`, `do { defer note(${site(`(${o}[${at}] ?? 99)`, (k) => `at(${k}, ${o}, ${at})`)})\n${step(0.4)}}`])}\n${next ?? 'a'} += 1\n}`,
       ])()
     }
@@ -913,7 +952,8 @@ describe('every range and length proven in a random program holds when it runs',
         sums = [...sums, [name, start, count]]
         return text
       }
-      if (r < 0.76) return `return when ${compare()}`
+      if (r < 0.755) return `return when ${compare()}`
+      if (r < 0.775) return leaving(loop, () => copy())
       if (loop && r < 0.8) return `${pick(['break', 'continue'])} when ${compare()}`
       if (depth === 0) return see(look('s', 's', pick(scope), pick(scope)))
       if (r < 0.84) {
@@ -1040,14 +1080,18 @@ ${body}
       if (check.errors.length > 0) throw new Error(`seed ${seed}: ${check.errors[0].message} at ${plain.source.slice(check.errors[0].offset, check.errors[0].offset + 60)}\n${plain.source}`)
       const ranges = new Map<number, AST.SliceExpr>()
       const indexes = new Map<number, AST.IndexExpr>()
+      // (of those that start at one place, the outermost: arr[..5].u16[i..j]
+      // starts where arr[..5] does)
+      const outer = <T extends AST.Expr>(map: Map<number, T>, e: T) => { if ((map.get(e.span.start)?.span.end ?? -1) < e.span.end) map.set(e.span.start, e) }
       for (const e of check.exprTypes.keys()) {
-        if (e.kind === 'SliceExpr') ranges.set(e.span.start, e)
-        if (e.kind === 'IndexExpr') indexes.set(e.span.start, e)
+        if (e.kind === 'SliceExpr') outer(ranges, e)
+        if (e.kind === 'IndexExpr') outer(indexes, e)
       }
       // What was proven at each site: 1, that the range is in bounds, and 2,
       // that the lengths are equal
       const proven = sites.map((s, k) => {
-        const element = /^(\(|if let slot = &)[\w.]+\[(?!.*\.\.)/.exec(s.plain)
+        // (an element is read or written by at or set_at in the twin)
+        const element = /^(at|set_at)\(/.test(s.twin) ? /^(\(|if let slot = &)/.exec(s.plain) : null
         if (element) {
           // (one that the program was written without is none of its)
           if (plain.at[k] === undefined) return { fits: false, same: false, held: false }

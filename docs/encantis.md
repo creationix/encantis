@@ -9,7 +9,7 @@ This reference describes the whole language: its syntax as it is written, what e
 - [About This Reference](#about-this-reference): [Examples](#examples) · [Tools](#tools) · [A First Program](#a-first-program)
 - [Implementation Status](#implementation-status)
 - [1. Lexical Structure](#1-lexical-structure): [1.1 Comments and Whitespace](#11-comments-and-whitespace) · [1.2 Identifiers](#12-identifiers) · [1.3 Type Identifiers](#13-type-identifiers) · [1.4 Reserved Keywords](#14-reserved-keywords) · [1.5 Literals](#15-literals) · [1.6 Statements and Line Breaks](#16-statements-and-line-breaks)
-- [2. Type System](#2-type-system): [2.1 Unified Value Model](#21-unified-value-model) · [2.2 Primitive Types](#22-primitive-types) · [2.3 Value vs Reference Types](#23-value-vs-reference-types) · [2.4 Fixed Arrays (Value Type)](#24-fixed-arrays-value-type) · [2.5 Pointer Types](#25-pointer-types) · [2.6 Slices](#26-slices) · [2.7 Tuple Types](#27-tuple-types) · [2.8 Struct Types](#28-struct-types) · [2.9 Enum Types (Algebraic Data Types)](#29-enum-types-algebraic-data-types) · [2.10 Type Conversions](#210-type-conversions) · [2.11 Type Names](#211-type-names) · [2.12 Limits](#212-limits)
+- [2. Type System](#2-type-system): [2.1 Unified Value Model](#21-unified-value-model) · [2.2 Primitive Types](#22-primitive-types) · [2.3 Value vs Reference Types](#23-value-vs-reference-types) · [2.4 Fixed Arrays (Value Type)](#24-fixed-arrays-value-type) · [2.5 Pointer Types](#25-pointer-types) · [2.6 Slices](#26-slices) · [2.7 Tuple Types](#27-tuple-types) · [2.8 Struct Types](#28-struct-types) · [2.9 Enum Types (Algebraic Data Types)](#29-enum-types-algebraic-data-types) · [2.10 Type Conversions](#210-type-conversions) · [2.11 Type Names](#211-type-names) · [2.12 Limits](#212-limits) · [2.13 Brands](#213-brands)
 - [3. Declarations](#3-declarations): [3.1 Definitions (`def`)](#31-definitions-def) · [3.2 Data Declarations (`data`)](#32-data-declarations-data) · [3.3 Variables](#33-variables) · [3.4 Functions](#34-functions) · [3.5 Inlining](#35-inlining)
 - [4. Expressions & Operators](#4-expressions--operators): [4.1 Arithmetic Operators](#41-arithmetic-operators) · [4.2 Bitwise Operators](#42-bitwise-operators) · [4.3 Comparison Operators](#43-comparison-operators) · [4.4 Unary Operators](#44-unary-operators) · [4.5 Assignment and Compound Assignment](#45-assignment-and-compound-assignment) · [4.6 Pointer Operations](#46-pointer-operations) · [4.7 Bounds-Checked Indexing](#47-bounds-checked-indexing) · [4.8 Slice/Range Syntax](#48-slicerange-syntax) · [4.9 Method-Call Syntax](#49-method-call-syntax)
 - [5. Statements & Control Flow](#5-statements--control-flow): [5.1 Conditionals](#51-conditionals) · [5.2 Loops](#52-loops) · [5.3 Control Statements](#53-control-statements)
@@ -2008,7 +2008,7 @@ cannot assign u32 to u32#8
 cannot assign u32 to u32#8
 ```
 
-**Two values.** A comparison of two unsigned numbers is also a fact about the pair: after `assert from <= end && end <= row.len`, `from` is at most `end`, so `row[from..end]` is proven, and after `assert i < s.len`, `i` is below the length of `s`, so `s[i]` is. `<`, `<=` and `==` say it, with `>` and `>=` the other way round, and so do their opposites where they are false. Each side is a constant or a sum: a variable or a part of one, the `len` of a slice, a field or an element in memory, or what `+`, `-` and a product with a constant make of them ([Filling and Copying](#filling-and-copying)). The `len` of a type view is its own: `b < s.u32.len` proves `s.u32[b]`, and `b < s.len` doesn't, as `s.u32` has fewer elements. A variable that a `let` gives a sum is that sum, so after `let n = s.len`, `at <= n` and `at <= s.len` are one fact.
+**Two values.** A comparison of two unsigned numbers is also a fact about the pair: after `assert from <= end && end <= row.len`, `from` is at most `end`, so `row[from..end]` is proven, and after `assert i < s.len`, `i` is below the length of `s`, so `s[i]` is. `<`, `<=` and `==` say it, with `>` and `>=` the other way round, and so do their opposites where they are false. Each side is a constant or a sum: a variable or a part of one, the `len` of a slice, a field or an element in memory, or what `+`, `-` and a product with a constant make of them ([Filling and Copying](#filling-and-copying)). The `len` of a type view is its own: `b < s.u32.len` proves `s.u32[b]`, and `b < s.len` doesn't, as `s.u32` has fewer elements. Where the length of the source is a number, so is the view's: that many bytes over the width of the view's element, rounded down. `let v = row[..8]` has 8 elements, so `v.u32` has 2 and `v.u32[1]` is proven. A variable that a `let` gives a sum is that sum, so after `let n = s.len`, `at <= n` and `at <= s.len` are one fact.
 
 A fact is used as it was compared, and never rearranged, as a sum may wrap: `at + 4 <= s.len` says nothing of `at`, which may be the largest number, so a range `s[at..at + 4]` needs `at <= at + 4` as well. Nor are two facts put together, but through a number: from `a <= b` and `b <= c` nothing is known of `a` and `c`, and from `a <= 8` and `8 <= c`, `a <= c` is. A fact holds where a narrowing does and lasts as long, up to the first write of anything it reads: what lies in memory is written by any write to memory and any call. A global may be written under another name, and makes no fact: copy it to a local first. Facts are used for three things: whether an index is below the length of what it is into ([4.7](#47-bounds-checked-indexing)), which takes a `<`, as `i <= s.len` is not enough; the bounds of a range ([4.8](#48-slicerange-syntax)); and whether the bytes of a fill or copy fit in 32 bits. A fact gives no variable a type: only a range does, and a ranged parameter or field takes only that.
 
@@ -2036,13 +2036,17 @@ func words(s: []u8) -> u32 {
   for k in s.u32.len { t += s.u32[k] }      // k < s.u32.len
   return t
 }
+func second() -> u32 {
+  let v = row[..8]
+  return v.u32[1]                           // v.u32 has 8 / 4 elements
+}
 
 test "a comparison of two values proves the range between them" {
   row[3] = 5
   row[4] = 6
   assert sum(3, 5) == 11 && sum(16, 16) == 0
   assert four("a range", 3).len == 4 && start("a range").len == 4
-  assert words(row[4..8]) == 6
+  assert words(row[4..8]) == 6 && second() == 6
 }
 ```
 
@@ -2074,12 +2078,25 @@ func first(s: []u8) -> u8 {
   assert s.len > 0
   return s[0]
 }
+func total(s: []u8) -> u32 {
+  let (t, i) = (0:u32, 0:u32)
+  while i < s.len {
+    if s[i] == 2 {
+      i += 1
+      continue                              // goes to the next pass
+    }
+    t += s[i]                               // so i is as it was compared
+    i += 1
+  }
+  return t
+}
 
 test "what a loop or a return compares proves an index" {
   add(word, 1)
   assert first_above(word, 1) == 0 && first_above(word, 9) == 3
   assert at_or(word, 2, 0) == 3 && at_or(word, 3, 7) == 7
   assert halved(word, 9).len == 2 && first(word) == 4
+  assert total(word) == 7
 }
 ```
 
@@ -2136,11 +2153,12 @@ runtime index on []u8 requires 'if let' or '??'
 
 Nothing else narrows: a signed variable, a field or an element in memory (`p.at < 12`, `ids[1] < 12`), a global or a part of one, and a comparison with a value that has no range. What lies in memory and a global aren't narrowed since a call, or a write through any pointer that reaches it, could change them between the comparison and the use: copy one to a local before the comparison (`let i = row.n`) and compare that. (An unsigned field or element in memory has facts all the same: after `assert p.at < 12`, `buf[p.at]` is proven up to the next write to memory or call, and only where a `u32#12` is wanted does `p.at` need the local.) A signed number may be negative: cast it before the comparison to the unsigned type of its width (`let i = s as u32` for an `i32`, `as u64` for an `i64`), which makes a negative one too large, and compare that with a number of that type. An error at a use that the comparison would have proven of a variable says so, up to a write that may be of the place, and writes out the `let` where it is sure to fit. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
-**How long it lasts.** What a comparison says of a value is so when it runs, and what a `let` gives is so when it is given, so each lasts up to the first write that can have run since. A variable is written where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the branch or block the assignment is in. What can have run since is what the order the code runs in says:
+**How long it lasts.** What a comparison says of a value is so when it runs, and what a `let` gives is so when it is given, so each lasts up to the first write that can have run since. A variable is written where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the block the assignment is in, or the branch, where that can go on there. What can have run since is what the order the code runs in says:
 
 - `return v when c` runs `c` before `v`, so a write in `c` has run, and `v` is read after it: with `g` a nested function that writes `x`, `return x when g()` reads a plain `x`;
 - of the branches of an `if` only one runs, so a write in one ends nothing in the others: after `assert b < 16`, `if c { b += 20 } else { return row[b] }` has no check in its `else`, and after the `if` `b` is a plain `u32`;
-- a loop runs its body again, so a write anywhere in it can have run since a comparison made before it, the one a `for` makes where it starts among them: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused. A comparison in the body is made again on each pass, and a `while`'s condition before each, so only what is written after it counts: in `loop { m += k  break when m >= 12  buf[m] = 1 }`, `m` is narrowed at `buf[m]`, and in `while i < s.len { s[i] = 0  i += 1 }`, `s[i]` is proven. A repeat `[v; N]` computes `v` N times, and is a loop of its own;
+- a branch that always leaves, by a `return`, `break`, `continue` or `unreachable`, never goes on to the code after it, so a write in it ends nothing there: after `assert x < 12`, `if c { x += 100  return }` leaves `buf[x]` proven. The write counts in the rest of the branch and where the branch goes: for a `continue` the next pass, and for a `break` what is after the loop or the `do`;
+- a loop runs its body again, so a write anywhere in it that a later pass can follow can have run since a comparison made before it, the one a `for` makes where it starts among them: after `return when x >= 12`, `loop { buf[x] = 1  x += 1 }` is refused. A comparison in the body is made again on each pass, and a `while`'s condition before each, so only what is written after it counts: in `loop { m += k  break when m >= 12  buf[m] = 1 }`, `m` is narrowed at `buf[m]`, and in `while i < s.len { s[i] = 0  i += 1 }`, `s[i]` is proven. A repeat `[v; N]` computes `v` N times, and is a loop of its own;
 - a nested function may be called after any write, and a deferred call runs at the end of its block ([Defer](#defer)): in either, what was compared outside it holds only where nothing the comparison covers writes it at all. And a block's nested functions, where one of them writes the variable, count as written at the first nested function of the block, even one declared before the one that writes it.
 
 What a comparison covers starts with the conditions it is in, since code later in a condition runs after it: for a branch, its own condition and the conditions before it in the chain; for the rest of a block, the guard's condition or the whole `if`. So the loop that tests, indexes and then steps, `loop { break when i >= buf.len  buf[i] = 1  i += 1 }`, is proven, as the `while` is, and so is a step known only at run time, `m += k`, after the index. Where the program's own logic keeps an index in range, say so this way, or with an `assert`, which traps where it does not, rather than with an `if let` that has no `else`, which skips the write silently.
@@ -5034,9 +5052,9 @@ a value takes one conversion: write the first in parentheses, (-1:i32) as u32
 
 ### 2.11 Type Names
 
-`type Name = Type` gives a type a name. A `type` declaration stands at module level (in a function body it is a syntax error), and the name is a type identifier, which starts with a capital letter ([1.3](#13-type-identifiers)). The declarations of a module come in any order: a name can be used above the line that declares it, and names can refer to each other, also round to themselves through a pointer or a slice ([Types That Refer to Themselves](#types-that-refer-to-themselves)). A name is declared once in its module: a second `type` of the same name is refused (`'P' is already declared (first declared at 4:6)`), and the first stands ([How variants are named](#how-variants-are-named)). A name is not exported or imported: a module that needs the type declares it again or writes it out ([7.1](#71-imports)). `type Name = extern (fields)` declares a struct with C's layout in memory ([C Layout](#c-layout-extern)); it can only be declared so, by name, and a module that needs it declares it again, `extern` too.
+`type Name = Type` gives a type a name. A `type` declaration stands at module level (in a function body it is a syntax error), and the name is a type identifier, which starts with a capital letter ([1.3](#13-type-identifiers)). The declarations of a module come in any order: a name can be used above the line that declares it, and names can refer to each other, also round to themselves through a pointer or a slice ([Types That Refer to Themselves](#types-that-refer-to-themselves)). A name is declared once in its module: a second `type` of the same name is refused (`'P' is already declared (first declared at 4:6)`), and the first stands ([How variants are named](#how-variants-are-named)). A name is not exported or imported: a module that needs the type declares it again or writes it out ([7.1](#71-imports)). A brand is the one type that is, as it is its module's own ([Across Modules and at the Host](#across-modules-and-at-the-host)). `type Name = extern (fields)` declares a struct with C's layout in memory ([C Layout](#c-layout-extern)); it can only be declared so, by name, and a module that needs it declares it again, `extern` too.
 
-A name is not a new type. It is the type it names, wherever it is used: `type Meters = u32` and `type Feet = u32` are both `u32`, so a `Meters` passes where a `Feet` is wanted, and either is a `u32` in arithmetic. Messages say the name that was written (`cannot assign int(8) to Small`). Any type can be named: a number, a ranged integer (`type Small = u32#8`), a pointer, a slice, an array, an optional, a tuple or struct, a function type (`type Scale = (u32) -> u32`), a generic type applied (`type Bytes = Vec(u8)`, [8.5](#85-generic-types)), or a name (`type Pt = Point`). A name in parentheses is the name, as any type is ([2.7](#27-tuple-types)).
+A name is not a new type (a brand is one, [2.13](#213-brands)). It is the type it names, wherever it is used: `type Meters = u32` and `type Feet = u32` are both `u32`, so a `Meters` passes where a `Feet` is wanted, and either is a `u32` in arithmetic. Messages say the name that was written (`cannot assign int(8) to Small`). Any type can be named: a number, a ranged integer (`type Small = u32#8`), a pointer, a slice, an array, an optional, a tuple or struct, a function type (`type Scale = (u32) -> u32`), a generic type applied (`type Bytes = Vec(u8)`, [8.5](#85-generic-types)), or a name (`type Pt = Point`). A name in parentheses is the name, as any type is ([2.7](#27-tuple-types)).
 
 <!-- spec:begin compile -->
 
@@ -5290,6 +5308,363 @@ the program exports more than 100000 wasm functions, globals and memories, the m
 Brackets, and prefixes such as `-`, `*`, `?` and `[]` before what they apply to, nest at most 128 deep: `((((x))))` is four levels, and so is `*[]?*u8`. Deeper source is one error, `nested more than 128 deep`, before it is parsed.
 
 A function's code nests in wasm as its loops, `if`s and expressions nest in its source: a `while` is a `block` and a `loop`, a `for` a `block`, a `loop` and a `block`, an `if` an `if` for each branch or one `block` ([11.3](#113-control-flow-instructions)), and an operator an instruction around its operands. wabt reads nested code on a stack of its own, and code nested deeper than that holds makes it fail, or never finish. So the deepest instruction of a function counts with each one around it, as much as wabt's stack was seen to take for it at most, with a little to spare: a `block` or a `loop` 50 and an `if` 46 (30 and 28 where they are the condition of an `if`, as each `||` of a chain `a || b || c` is), a float constant written in decimals 1200 (wabt reads one with the C library's `strtod`, whose stack frame is 8 KiB) and any other instruction 30, at most 7000 in all. That is 139 `block`s or `loop`s, 151 `if`s or 233 other instructions one inside another (the innermost counted), or a mix of them: 70 `while` loops one inside another are over the limit, 60 are not, and `x == 0 || x == 1 || ...` is within it up to 248 tests as a value, 247 as the condition of an `if` and 242 as that of a `while`. Going over is one error, at the function (or the test): `function 'run' nests its code 7620 deep in wasm, more than the 7000 that wasm text tools read`. It is found where the module is written out as wasm text (`encantis compile`, `wasm`, `run` and `test`), after the `if` chains of a function too deep have been written again in the form that nests less, so `encantis check` does not say it.
+
+### 2.13 Brands
+
+`type RopeId = brand u32` declares a *brand*: a type of its own, which no other type is a value of. A `RopeId` is no `u32` and no `CellId`, though each is a `u32` in wasm, so an id of one table can't be given for another's, and a plain number can't stand in for either. Any type can be branded: a number, a ranged integer, a slice, a pointer, a struct, an enum. A brand is declared only as the body of a type, `type B = brand T`, or of a generic type ([Generic Brands](#generic-brands)), so it is always seen where it is declared. `brand` is no keyword elsewhere: it is a name like any other.
+
+A brand costs nothing. It is checked and then gone: its wasm is its type's, and a program with brands is the bytes of the same program with each brand the type it is of.
+
+**A value of a brand** comes from three places: a value of the brand, an untyped constant, or `as`.
+
+- An untyped constant is a value of a brand as of the type it is of: `rope(0)`, `let r: RopeId = 3`, a `def`, a constant expression (`2 * first + 1`), and a string for a brand of `[]u8` (`let who: Name = "rope"`). So is a tuple or an array written out whose every part is one.
+- A typed value, such as a `u32` variable, a value of another brand or a call's result, is made one only with `as`: `n as RopeId`, `c as RopeId`. A tuple or an array written with a typed part is made one with `as` too: `(items, 0) as Set(K)`. `to` and `asbits` don't make a brand or read one, and a brand has no constructor: `Pair(a, b)` for `type Pair = brand (a: u32, b: u32)`, and `Set(u32)(items, 0)`, are errors that say to write `(a, b) as Pair`.
+- A view names its type, as `as` does, so it makes and reads brands: `view(RopeId, bytes)` reads bytes as ids, and `view(u32, ids)` ids as numbers. `ids.u32` of a slice of ids reads them as numbers naming neither, and is an error.
+- A brand is read as its type only with `as`, too: `r as u32`. Nothing turns it into its type without one.
+
+<!-- spec:begin compile -->
+
+```ents
+type RopeId = brand u32
+type CellId = brand u32
+type Name = brand []u8
+def first = 1
+
+func rope(id: RopeId) -> u32 => id as u32          // read as a number with as
+
+export func f(n: u32, c: CellId, r: RopeId) -> u32 {
+  let a: RopeId = 3                  // an untyped constant
+  let b: RopeId = 2 * first + 1      // a constant expression
+  let who: Name = "rope"             // a string, for a brand of []u8
+  return rope(r) + rope(0) + rope(a) + rope(b) + rope(n as RopeId) + rope(c as RopeId) + who.len
+}
+```
+
+```ents
+type RopeId = brand u32
+type CellId = brand u32
+
+func rope(id: RopeId) -> u32 => id as u32
+
+export func f(n: u32, c: CellId, r: RopeId) -> u32 {
+  let a = rope(c)
+  let b = rope(n)
+  let k: u32 = r
+  return 0
+}
+```
+
+```errors
+argument 1: cannot assign CellId to RopeId
+argument 1: cannot assign u32 to RopeId
+cannot assign RopeId to u32
+```
+
+<!-- spec:end -->
+
+**A brand is compared, never computed with.** It compares with a value of its own brand or an untyped constant, with the comparisons of the type it is of (all six for a number, `==` and `!=` for a pointer, [4.3](#43-comparison-operators)), and the result is a `bool`. Nothing else applies to it: no arithmetic, no bitwise operator, no shift, no `-`, `~` or `!`, no `+=`, and no count for a loop (`for i in r`). What is computed is computed with the number and made a brand again: `(r as u32 + 1) as RopeId`. `r + 1` for a `Slot = brand u32#8` could be 8, which is no `Slot`, and that `as` is where the program says it is one. Compared with a typed value of another type, or of another brand, it is an error that says how to make one of the other. A constant it is compared with is one of the type it is of: `r == -1` and `r == 1.5` are errors for a `RopeId`.
+
+Nor is a brand an operand of a builtin, but `min` and `max`, which compare: of values of one brand, or of one and constants, they are that brand. `clz(r)`, `popcnt(r)`, `abs(x)` and `sqrt(x)` of a brand are errors. On the right of a compound assignment it computes with nothing either: `n <<= r` and `p += r` are errors, as `n = n << r` is.
+
+**A value of a brand is no number**, whatever its value: `4 as RopeId` is a `RopeId`, which no `u32` takes, and a `def` of it is a `RopeId` constant, which is no array length, repeat count, range bound, loop count or comptime argument.
+
+**A brand of `bool`**, `type Flag = brand bool`, follows the same rule: it is no condition (of an `if`, a `while`, an `assert` or a `when`) and no operand of `&&`, `||` or `!`. It is compared: `g == true` tests it. `true` and `false` written where one is wanted are values of it, as constants are of a brand of a number: `let g: Flag = true`, `return false`. An `if` that gives one of them is a `bool`, which `as` makes one: `(if c { true } else { false }) as Flag`.
+
+<!-- spec:begin compile -->
+
+```ents
+type RopeId = brand u32
+
+func next(r: RopeId) -> RopeId => (r as u32 + 1) as RopeId
+
+test "ids compare" {
+  let r: RopeId = 3
+  assert r == 3
+  assert r < next(r)
+  assert next(r) != r
+}
+```
+
+```ents
+type RopeId = brand u32
+type CellId = brand u32
+
+export func f(r: RopeId, c: CellId, n: u32) -> bool {
+  let a = r + 1
+  let b = r == c
+  let d = r < n
+  return false
+}
+```
+
+```errors
+'+' cannot be applied to RopeId and int(1): a brand is compared, never computed with; r as u32 reads it as a number, and as RopeId makes one
+'==' cannot be applied to RopeId and CellId: a brand compares with its own brand or a constant
+'<' cannot be applied to RopeId and u32: a brand compares with its own brand or a constant; n as RopeId makes one
+```
+
+<!-- spec:end -->
+
+<!-- spec:begin compile -->
+
+```ents
+type RopeId = brand u32
+type Flag = brand bool
+type Real = brand f32
+def four = 4 as RopeId
+
+export func f(n: u32, r: RopeId, x: Real, g: Flag) -> RopeId {
+  let a = clz(r)
+  let b = sqrt(x)
+  n <<= r
+  let c: u32 = four
+  if g { return 0 }
+  return min(r, 3)                   // min and max compare: a RopeId
+}
+```
+
+```errors
+clz cannot be applied to RopeId: a brand is compared, never computed with; r as u32 reads it as a number
+sqrt cannot be applied to Real: a brand is compared, never computed with; x as f32 reads it as a number
+'<<=' cannot be applied to u32 and RopeId
+cannot assign RopeId to u32
+condition must be bool, not Flag: a brand is compared, never tested; g == true tests it
+```
+
+```ents
+type Flag = brand bool
+
+func flipped(g: Flag) -> Flag {
+  return false when g == true
+  return true
+}
+
+test "a flag is compared" {
+  let g: Flag = true
+  assert flipped(g) == false
+}
+```
+
+<!-- spec:end -->
+
+A brand is in the classes `eq` and `ord` of [8.3](#83-requirements) where the type it is of is, and in none of `num`, `int` and `float`: a generic compares ids, and does no arithmetic on them. What it reads of a brand is the brand's: `larger(a, b)` of two `RopeId`s is a `RopeId`.
+
+**What a brand holds is read as its type holds it.** A brand of a slice has its `.len`, its elements and its loop; a brand of a struct its fields; a brand of a pointer what it points to. A part of a brand of a slice keeps the brand: with `type Name = brand []u8`, `name[0..4]` is a `Name` (a `?Name` where the range is not known to fit, as any range is, [2.6](#26-slices)). It is still no `[]u8` without `as`, and a `[]u8` no `Name`.
+
+<!-- spec:begin compile -->
+
+```ents
+type Name = brand []u8
+
+func spaces(n: Name) -> u32 {
+  let count = 0:u32
+  for b in n { if b == ' ' { count += 1 } }
+  return count
+}
+
+test "a name is read as its bytes" {
+  let who: Name = "rope walker"
+  assert who.len == 11
+  assert (who[1] ?? 0) == 'o'
+  let short: Name = who[0..4] ?? who      // a part of a Name is a Name
+  assert short.len == 4
+  assert spaces(who) == 1
+}
+```
+
+<!-- spec:end -->
+
+<!-- spec:begin compile -->
+
+```ents
+type RopeId = brand u32
+type Pair = brand (a: u32, b: u32)
+
+export func f(a: u32, bytes: []u8, ids: []RopeId) -> u32 {
+  let made = view(RopeId, bytes)     // bytes read as ids: named
+  let read = view(u32, ids)          // ids read as numbers: named
+  let p = Pair(a, a)
+  let q = (a, a) as Pair
+  return made.len + read.len + ids.u8.len + q.b
+}
+```
+
+```errors
+Pair is a brand, which has no constructor: it is made with as, (a, a) as Pair
+.u8 of []RopeId is no view: it reads RopeId as numbers, naming neither; view(u8, ids) names them
+```
+
+<!-- spec:end -->
+
+#### Tables
+
+A brand of `u32` is an index, and a table *claims* it: `[RopeId]T` is a table of `T` indexed by `RopeId`.
+
+- **With `type RopeId = brand u32`, `[RopeId]T` is a slice**, `[]T` in wasm, and `[RopeId]mut T` a writable one, indexed with its length checked as any slice's is ([4.7](#47-bounds-checked-indexing)). **With `type Slot = brand u32#8`, `[Slot]T` is an array of 8**, `[8]T`, whose index is proven by its type: `squares[s]` for an `s: Slot` is a plain load. It is held behind a pointer, `*[Slot]T`, as any array is. No other type claims a table: not a brand of another integer (claim `brand u32#256` for one of 256), and not a name that is no brand.
+- **A table is indexed by its brand, or by an untyped constant**, and by nothing else: `ropes[c]` for a `CellId` and `ropes[n]` for a `u32` are errors, the second saying `n as RopeId makes one`. **A brand indexes only a table that claims it**: `plain[r]` into a `[]u32` is an error that says `r as u32`. The same holds for the bounds of a range.
+- **Its loop gives the brand**: `for id, x in ropes` has `id: RopeId`, so a loop over a table needs no arithmetic on ids.
+- **A range of a table starts again at 0, and is a plain slice**: `ropes[2..5]` is a `[]T`, since keeping the brand would give old ids new meanings. The whole of it, `ropes[..]`, is the table.
+- **A table is made, and read as its slice or array, with `as`**: `cells as [RopeId]mut u32`, `ropes as []u32`. A literal laid out for one is its elements, as for any slice or array: `data squares: *[Slot]u32 = [0, 1, 4, 9, 16, 25, 36, 49]`.
+- **A pointer to an array table is no pointer to the array**: a `*[Slot]u8` is no `*[8]u8`, nor the reverse, nor a `*[Other]u8` of another brand of `u32#8`, without `as`. The address of an element, `&ropes[r]`, is indexed as reading the element is.
+- **A copy of a range is of the same elements, brands and all**: `ids[..] = numbers` for `ids: []mut RopeId` and `numbers: []u32` is an error, as `numbers[..] = ids` and a copy of `CellId`s are.
+
+A branded index says which kind of table it is for, not which table it came from: two `[RopeId]Rope` are indexed by one brand.
+
+<!-- spec:begin compile -->
+
+```ents
+type RopeId = brand u32
+type Slot = brand u32#8
+
+data squares: *[Slot]u32 = [0, 1, 4, 9, 16, 25, 36, 49]
+data cells = mut [10:u32, 20, 30]
+
+func square(s: Slot) -> u32 => squares[s]          // proven by Slot's range
+func weight(xs: [RopeId]u32) -> u32 {
+  let sum = 0:u32
+  for id, x in xs { sum += x * (id as u32) }       // id: RopeId
+  return sum
+}
+func clear(xs: [RopeId]mut u32, r: RopeId) {
+  if let p = &xs[r] { p.* = 0 }
+}
+
+test "tables" {
+  assert square(3) == 9
+  let ropes = cells as [RopeId]mut u32
+  assert (ropes[1] ?? 0) == 20
+  assert weight(ropes) == 20 + 60
+  clear(ropes, 2)
+  assert weight(ropes) == 20
+}
+```
+
+```ents
+type RopeId = brand u32
+type CellId = brand u32
+
+export func f(ropes: [RopeId]u32, plain: []u32, c: CellId, r: RopeId, n: u32) -> u32 {
+  let a = ropes[c] ?? 0
+  let b = ropes[n] ?? 0
+  let d = plain[r] ?? 0
+  return 0
+}
+```
+
+```errors
+[RopeId]u32 is indexed by RopeId, not CellId
+[RopeId]u32 is indexed by RopeId, not u32: n as RopeId makes one
+RopeId indexes only a table that claims it, [RopeId]T: r as u32 reads it as a number
+```
+
+<!-- spec:end -->
+
+<!-- spec:begin compile -->
+
+```ents
+type RopeId = brand u32
+type Slot = brand u32#8
+
+func array(p: *[Slot]u8) -> *[8]u8 => p
+export func f(ids: []mut RopeId, numbers: []u32, t: [RopeId]u8, i: u32) -> u8 {
+  ids[..] = numbers
+  if let e = &t[i] { return e.* }
+  return 0
+}
+```
+
+```errors
+cannot assign *[Slot]u8 to *[8]u8
+cannot copy []u32 into a range of RopeId
+[RopeId]u8 is indexed by RopeId, not u32: i as RopeId makes one
+```
+
+<!-- spec:end -->
+
+#### Generic Brands
+
+A generic type's body can be a brand, `func Set(comptime K: type) -> type => brand (items: []K, n: u32)`: each application is a brand of its own, one for each list of arguments, however they are written. A struct with the same fields is no `Set(u32)` without `as`, so a set can't be made by accident from its parts, though a deliberate `as` still makes one. Its fields are read as any struct's are.
+
+<!-- spec:begin compile -->
+
+```ents
+func Set(comptime K: type) -> type => brand (items: []K, n: u32)
+func empty(comptime K: type, items: []K) -> Set(K) => (items, 0) as Set(K)
+func size(comptime K: type, s: Set(K)) -> u32 => s.n
+
+test "a set is made with as, and read as its struct" {
+  let s = empty(u32, &[1, 2])
+  assert size(u32, s) == 0
+  assert s.items.len == 2
+}
+```
+
+<!-- spec:end -->
+
+#### Across Modules and at the Host
+
+**A brand belongs to the module that declares it.** It is known by that module and its name there, so two modules' brands of one name and one type are two brands: where `ropes.ents` and `cells.ents` each declare `type RopeId = brand u32`, an id of one is no id of the other, and a module that declares a `RopeId` of its own has neither.
+
+A module exports a brand with `export type RopeId = brand u32`, by its name, and another module uses it only by importing it. The import writes the declaration again, as a function's import writes its signature ([7.1](#71-imports)), alone or in a group, and under the name of the module's choosing: `import "./ropes" "RopeId" type Rope = brand u32` is `ropes.ents`'s `RopeId`, called `Rope` here. A module imports a brand from the module that declares it, which every module that imports it agrees on, through any number of modules between: a module that imports `RopeId` and exports `func shelve(id: RopeId) -> RopeId` gives and takes `ropes.ents`'s ids. A module exports only the brands it declares.
+
+<!-- spec:begin compile -->
+
+```ents
+// ropes.ents
+export type RopeId = brand u32
+
+export func new_rope() -> RopeId => 7
+export func length(id: RopeId) -> u32 => id as u32
+```
+
+```ents
+// main.ents
+import "./ropes" (
+  "RopeId" type Rope = brand u32
+  "new_rope" func new_rope() -> Rope
+  "length" func length(id: Rope) -> u32
+)
+
+export func f() -> u32 {
+  let r: Rope = new_rope()
+  return length(r) + length(2)
+}
+```
+
+<!-- spec:end -->
+
+When the program is checked, what an import writes is compared with the export, as it is for a function:
+
+| Mistake | Error |
+|---|---|
+| Another type under the brand | `import 'RopeId' of './ropes' writes type RopeId = brand u64, but the module exports a brand of u32` |
+| A name that is no brand | `'length' in './ropes' is not a brand` |
+| A type that is no brand | `an import of a type imports a brand: type Plain = ... is no brand` |
+| A brand of a host import | `a brand is imported from a source module, and 'env' is the host's: the host knows no brand` |
+| An import of a function that writes the module's own `RopeId` for another module's | `import 'new_rope' of './ropes' writes func() -> RopeId, but the module exports func() -> RopeId: the RopeId written here is main.ents's, and the one it exports is ropes.ents's. A brand is its module's own, and another module uses it by importing it, as in "RopeId" type RopeId = brand u32` |
+| `export type` of a type that is no brand | `only a brand is exported: type Count is the type it names, which every module can write as it is, so it needs no export` |
+
+A message that would read two brands alike names each as the module knows it, with the module whose it is, and its name there where that is another: with `ropes.ents`'s `RopeId` imported as `Rope`, and a `RopeId` of the module's own, `length(x)` for `x: RopeId` is `argument 1: cannot assign RopeId (ok.ents's) to Rope (ropes.ents's RopeId)`. A brand inside a type is said after it: `cannot assign *RopeId to *RopeId: the RopeId here is ok.ents's, and the one wanted is Rope (ropes.ents's RopeId)`.
+
+Only a brand is exported or imported as a type: any other type is the type it names, which every module writes as it is ([2.11](#211-type-names)). A test block imports no brand; the module imports it, for its tests too. A generic brand is imported as any generic type is, `"Id" func Id(comptime T: type) -> type` ([8.5](#85-generic-types)), and its applications are the declaring module's, whichever module applies it.
+
+The host sees the type a brand is of: an exported `func rope_len(id: RopeId) -> u32` takes an `i32`. Nothing checks that what the host gives is one, but for the range of a brand of a ranged type, which is checked as any range is ([7.2](#72-exports)). `encantis lib`'s FFI header names each brand of the program once, `typedef uint32_t lib_RopeId;`, by its name in the module that declares it, whatever an importer calls it, so the intent reaches C, and uses the name for its parameters and results. Brands of one name of several modules are each named with their module's file too: `lib_ropes_RopeId`, `lib_cells_RopeId`.
+
+<!-- spec:begin compile -->
+
+```ents
+type RopeId = brand u32
+
+export func rope_len(id: RopeId) -> u32 => id as u32 + 1
+```
+
+```ents same-wasm
+type RopeId = u32
+
+export func rope_len(id: RopeId) -> u32 => id as u32 + 1
+```
+
+<!-- spec:end -->
 
 ## 3. Declarations
 
@@ -7025,7 +7400,7 @@ What reads memory is no constant, also where the data never changes: an element 
 
 #### Globals with No Value
 
-**A global may leave out its value if no value of its type can be written without an address.** That is a type that is a plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not), a struct, tuple or fixed array with one in any part, or an enum with one in every variant. It is for what an init call sets before anything reads it:
+**A global may leave out its value if no value of its type can be written without an address.** That is a type that is a plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not), a struct, tuple or fixed array with one in any part, or an enum with one in every variant. A brand of such a type is one too, `type Gen = brand *mut Rng` ([2.13](#213-brands)), and a brand of a number is not: its value is written as the number's, `global id: Id = 0`. It is for what an init call sets before anything reads it:
 
 <!-- spec:begin compile -->
 
@@ -13024,7 +13399,7 @@ The declaration an import writes is what a reader of the importing file sees, an
 
 The source modules of a program form a graph without cycles: when two modules need each other, what both need goes into a third that each imports.
 
-Types are structural, so a struct type that two modules share is declared again (or written out) in each; a `type` is not imported.
+Types are structural, so a struct type that two modules share is declared again (or written out) in each; a `type` is not imported. A brand is: it is its module's own, and an import writes its declaration again, `"RopeId" type RopeId = brand u32` ([2.13](#across-modules-and-at-the-host)).
 
 Two imports under one local name are an error, also where the functions they import take different parameters:
 
@@ -13091,7 +13466,7 @@ When a file is checked without the files it imports (the editor's web worker, a 
 
 ### 7.2 Exports
 
-`export` before a declaration gives it a name outside the module. What can be exported is a function, a global, the memory ([7.3](#73-memory-declarations)), and a generic function or generic type, which other source modules can then import. `data`, `def`, `type` and an import cannot be exported (a syntax error): a module shares data through a function or a global that holds its address.
+`export` before a declaration gives it a name outside the module. What can be exported is a function, a global, the memory ([7.3](#73-memory-declarations)), a generic function or generic type, and a brand (`export type RopeId = brand u32`, by its own name, [2.13](#across-modules-and-at-the-host)), which other source modules can then import. `data`, `def` and an import cannot be exported (a syntax error), nor a `type` that is no brand (an error that says so): a module shares data through a function or a global that holds its address.
 
 The export name is the declaration's own name, and `"memory"` for the memory. `export "name"` before the declaration gives another name, any string, also one with a double quote, a backslash or a character outside ASCII (so can the names an import writes), as long as it is UTF-8 text: a byte that is part of no character is refused (`export "a\x80"`: ``an export's name is UTF-8 text: \x80 is no character of it``); the declaration keeps its own name in the module. Each export name is used once in a module. Any two exports of one name are refused at the second, as where `export "f"` gives a function another one's name (``export name 'f' is used twice: give one an explicit name, as in export "f_2" func k(...)``). An exported global of several values is exported under the name of each part (`size_w` and `size_h` for `size` below), and those names count as its exports: beside it, `export func size_w()` is `export name 'size_w' is used twice`:
 
@@ -13992,7 +14367,7 @@ An *instance* is one generic function with all its comptime arguments fixed.
 - **Identity.** Two calls use the same instance when they name the same generic and their comptime arguments are equal. Types compare structurally, with aliases expanded: `Pt` and the struct `(q: i32, r: i32)` it names are one argument, and so are a type that refers to itself, an alias of it, and its fields written out around it (`Node` and `(next: ?*Node, v: u32)` for `type Node = (next: ?*Node, v: u32)`). The names of a function type's parameters are not part of it. A function given for a comptime function parameter is an argument like a type: two instances are one when their functions are the same function, whatever name a module imports it under (two modules that import one `dbl` as `dbl` and as `twice` share `apply<dbl>`). A nested function given for one is a function like any other: two calls that give the same nested function share an instance, and two nested functions are two instances whatever their bodies; each instance of a generic that holds a nested function has its own nested function, and so makes its own instances of the generics it gives it to ([Nested Functions](#nested-functions)). A number given for a value parameter is one too: two instances are one when theirs are the same number in the parameter's type. Explicit and inferred calls that arrive at the same arguments share the instance, and each call is still checked against the types as it wrote them.
 - **Once.** An instance is one function in the output however many calls use it.
 - **On demand.** An instance is created by the first call that needs it. A generic nobody calls has no instances; a generic used only from `test` blocks has instances only in test builds.
-- **Zero cost.** An instance is the function you would get by writing the generic out by hand for those arguments, and it compiles to the same bytes. A call compiles to one `call` of the instance with only the non-comptime arguments. Nothing exists at run time for a type parameter, for a generic type, or for a generic that is not used. No function tables and no indirect calls are involved.
+- **Zero cost.** An instance is the function you would get by writing the generic out by hand for those arguments, and it compiles to the same bytes. A call compiles to one `call` of the instance with only the non-comptime arguments. Nothing exists at run time for a type parameter, for a generic type, or for a generic that is not used. No function tables and no indirect calls are involved. A comptime value parameter is its value of its own type there: in the instance of `func f(comptime n: u32, …)` for 2, `n < 8` is `(2:u32) < 8`, an unsigned comparison as written by hand, where a `2` with no type would be an `i32`'s; a release build folds either to its result.
 - **Statics.** A literal laid out in a generic body belongs to each instance separately, as it would in hand-written copies: an `&` literal is one constant cell per instance ([Literals in Memory](#literals-in-memory)), and its run-time parts are stored into that instance's cell. A generic declares no writable cell of its own, since only `data` does and a function declares no `data`: memory an instance writes is a module's `data` or memory it is given or allocates.
 - **Recursion.** A generic may call itself or another generic. A generic that instantiates itself with a larger type each time never finishes; the compiler stops with one error after 64 nested instantiations (`too many nested instantiations (64) while instantiating 'f'`), or sooner when one call has led to 1000 instances (`too many instantiations (1000) from one call while instantiating 'f'`) or to type arguments many times the size of its own (`type arguments grow without end while instantiating 'f'`). Each shows how the chain went: its first instances, `f(T = u8) → f(T = *u8) → f(T = **u8) → …`, and the first call whose value argument wrapped, if one did ([8.7](#87-comptime-value-parameters)). A type argument written in ordinary code may be of any size.
 - **Limits.** A module has fewer than 2^24 (16777216) instances of its generics, and a generic is declared within the first 2^28 bytes (256 MiB) of its file. A call past either is `cannot instantiate 'f': the source is too large or has too many instances`.

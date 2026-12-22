@@ -5,7 +5,7 @@ import type * as AST from './ast'
 import type { NestedFunc, TypeCheckResult, Symbol as CheckSymbol } from './checker'
 import { typeKey, typecheck, declaredName, genericAround, genericDeclaring, fieldNamedAt, readAsModuleName, spellString, shownTypeText, INSTANCE_STRIDE, refusedBindingAt, isRefusedType, foreignVariantAt } from './checker'
 import { parse } from './parser'
-import { typeToString, type ResolvedType, type ResolvedField, byteSize, unwrap, isValueArray, enumText, variantSignature, typeEquals, type EnumRT } from './types'
+import { typeToString, type ResolvedType, type ResolvedField, byteSize, unwrap, isValueArray, enumText, variantSignature, typeEquals, type EnumRT, brandBase } from './types'
 import { typeToWasm } from './codegen'
 import { LineMap, type Position } from './position'
 import { inCommentOrQuote } from './comments'
@@ -1226,9 +1226,10 @@ function symbolTypeString(sym: CheckSymbol, source?: string, signature?: AST.Fun
     const e = unwrap(sym.type)
     return e.kind === 'enum' ? variantSignature(e.variants[sym.index], base) : base
   }
-  // An enum is written out
+  // An enum is written out, and a brand is the type it is of (reference 2.13)
   if (sym.kind === 'type') {
     const u = unwrap(sym.type)
+    if (sym.type.kind === 'named' && sym.type.brand?.opaque) return `brand ${u.kind === 'enum' ? enumText(u) : typeToString(brandBase(sym.type))}`
     return u.kind === 'enum' ? enumText(u) : base
   }
   return base + typeCostAnnotation(sym.type)

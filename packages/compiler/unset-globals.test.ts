@@ -356,3 +356,44 @@ describe('a constant 0 cast to a plain pointer', () => {
     expect(errs('global g: ?*u8 = 0 as *u8')).toEqual([`cannot cast 0 to *u8: ${hint('*u8')}`])
   })
 })
+
+// A brand of a plain pointer is the pointer (reference 2.13): a global of it
+// may leave its value out, and 0 is no value of it, as for the pointer
+describe('a brand of a plain pointer', () => {
+  const BRANDS = 'type P = brand *u8\ntype Rng = (seed: u32)\ntype Gen = brand *mut Rng\ntype Id = brand u32\n'
+
+  test('in a global may have no value, and is the bytes of its pointer', async () => {
+    for (const type of ['P', 'Gen', '(g: Gen, n: u32)', '[2]P']) {
+      expect([type, errs(`${BRANDS}global g: ${type}`)]).toEqual([type, []])
+      const build = (types: string) => wasmOfSource(`${types}memory 1\nexport global g: ${type}\nexport func f() -> u32 => 1`)
+      expect([type, await build(BRANDS)]).toEqual([type, await build(BRANDS.replace(/= brand /g, '= '))])
+    }
+    // a brand of a number takes a value, which the error writes
+    expect(errs(`${BRANDS}global id: Id`)).toEqual(['a global takes a value: global id: Id = 0 (it may leave it out only if no value of its type can be written without an address)'])
+    expect(errs(`${BRANDS}global id: Id = 0`)).toEqual([])
+    // set before it is read
+    const { ran, failed } = await runTestsOfFiles({
+      'main.ents': `type Buf = brand *mut [4]u8
+data cells = mut [0:u8; 4]
+global buf: Buf
+func init() { buf = cells as Buf }
+test "set, then read" {
+  init()
+  buf[1] = 7
+  assert cells[1] == 7
+}
+`,
+    })
+    expect([ran, failed]).toEqual([['set, then read'], []])
+  })
+
+  test('is never 0, written, cast or a def: an optional of it is none', () => {
+    const hint = 'a plain pointer is never 0: use ?P with none, or a real address such as a data cell'
+    expect(errs(`${BRANDS}def nothing = 0\nexport func a() -> P => 0 as P\nexport func b() -> P => 0\nexport func c() -> P => nothing as P\n`)).toEqual([
+      `cannot cast 0 to P: ${hint}`,
+      `cannot assign int(0) to P: ${hint}`,
+      `cannot cast nothing to P: ${hint}`,
+    ])
+    expect(errs(`${BRANDS}global p: ?P = none\ndata cell = [7:u8]\nexport func f() -> u8 => if let q = p { q[0] } else { 0 }\nexport func g() -> P => cell as P\n`)).toEqual([])
+  })
+})

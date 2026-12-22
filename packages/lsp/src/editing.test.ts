@@ -1591,6 +1591,42 @@ const serverOf = (texts: Record<string, string>) => {
   return server({ readFile: async (path) => texts[at.get(path) ?? ''] ?? null, findFiles: async () => Object.keys(texts).map((name) => `${ws}${name}`) })
 }
 
+// A brand is its module's own, and another module uses it by importing it,
+// writing its declaration again (reference 2.13)
+describe('a brand across modules', () => {
+  const texts: Record<string, string> = {
+    'ropes.ents': 'export type RopeId = brand u32\nexport func new_rope() -> RopeId => 7\n',
+    'main.ents': 'import "./ropes" (\n  "RopeId" type RopeId = brand u32\n  "new_rope" func new_rope() -> RopeId\n)\nexport func f() -> RopeId => new_rope()\n',
+    'other.ents': 'import "./ropes" "RopeId" type Rope = brand u32\nexport func g(r: Rope) -> Rope => r\n',
+  }
+  const [ropes, main, other] = ['ropes.ents', 'main.ents', 'other.ents'].map((name) => `${ws}${name}`)
+  const shown = (refs: { uri: string; range: { start: { line: number; character: number } } }[]) => refs.map((p) => `${p.uri.slice(ws.length)} ${p.range.start.line}:${p.range.start.character}`)
+
+  test('is renamed where it is declared, and in each import of it: the name it is exported by, and the name an importer gives it where that is the same', async () => {
+    const s = serverOf(texts)
+    await s.open(ropes, texts['ropes.ents'])
+    const edit = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', ropes, texts['ropes.ents'], texts['ropes.ents'].indexOf('RopeId'), { newName: 'Rope' })
+    expect(applied(texts['ropes.ents'], edit, ropes)).toBe('export type Rope = brand u32\nexport func new_rope() -> Rope => 7\n')
+    expect(applied(texts['main.ents'], edit, main)).toBe(texts['main.ents'].replaceAll('RopeId', 'Rope'))
+    expect(applied(texts['other.ents'], edit, other)).toBe(texts['other.ents'].replace('"RopeId"', '"Rope"'))
+  })
+
+  test('is found in each module that imports it, and defined where it is declared', async () => {
+    const s = serverOf(texts)
+    await s.open(ropes, texts['ropes.ents'])
+    const refs = await s.at<Promise<Parameters<typeof shown>[0]>>('onReferences', ropes, texts['ropes.ents'], texts['ropes.ents'].indexOf('RopeId'), { context: { includeDeclaration: true } })
+    expect(shown(refs).sort()).toEqual(['main.ents 1:16', 'main.ents 2:32', 'main.ents 4:19', 'other.ents 0:31', 'other.ents 1:17', 'other.ents 1:26', 'ropes.ents 0:12', 'ropes.ents 1:26'])
+    await s.open(main, texts['main.ents'])
+    const declared = { uri: ropes, range: { start: { line: 0, character: 12 }, end: { line: 0, character: 18 } } }
+    expect(s.at<unknown>('onDefinition', main, texts['main.ents'], texts['main.ents'].indexOf('"RopeId"'))).toEqual(declared)
+    expect(s.at<unknown>('onDefinition', main, texts['main.ents'], texts['main.ents'].indexOf('RopeId = brand'))).toEqual(declared)
+    const hover = s.at<{ contents: { value: string } } | null>('onHover', main, texts['main.ents'], texts['main.ents'].indexOf('RopeId =>'))
+    const own = s.at<{ contents: { value: string } } | null>('onHover', ropes, texts['ropes.ents'], texts['ropes.ents'].indexOf('RopeId =>'))
+    // (as it is declared, in either)
+    expect([own?.contents.value, hover?.contents.value]).toEqual(['```encantis\ntype RopeId = brand u32\n```', '```encantis\ntype RopeId = brand u32\n```'])
+  })
+})
+
 describe('call hierarchy', () => {
   const files: Record<string, string> = {
     'lib.ents': `export func twice(comptime T: ord, x: T, y: T) -> T => if x > y { x } else { y }

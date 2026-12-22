@@ -177,6 +177,7 @@ ImportGroupItem = stringLiteral ImportItem
 ImportItem      = "func" typeIdent ParamList "->" "type"            -- typeFunc: a generic type
                 | "func" ident? FuncSignature                       -- func
                 | "global" ident TypeAnnotation                     -- global
+                | TypeDecl                                          -- type: a brand
 ```
 
 The first string names the module: a host module (`"env"`, `"wasi_snapshot_preview1"`), or another source file when it starts with `./`, `../` or `/`. The second names what is imported, and the declaration after it gives the name it is known by here and its signature:
@@ -204,10 +205,20 @@ import "./containers" (
 
 An imported function may be written without a name, but then nothing can call it.
 
+**A brand from another source module** is imported by writing its declaration again, under the name it has here (the reference, 2.13). Any other type declaration parses as an import item, so that the checker can say that only a brand is imported.
+
+```encantis
+import "./ropes" (
+  "RopeId" type Rope = brand u32
+  "length" func length(id: Rope) -> u32
+)
+```
+
 ### Exports
 
 ```ebnf
-ExportDecl = "export" stringLiteral Exportable   -- named
+ExportDecl = "export" TypeDecl                   -- type: a brand, by its name
+           | "export" stringLiteral Exportable   -- named
            | "export" Exportable                 -- unnamed
 Exportable = FuncDecl | GlobalDecl | MemoryDecl
 ```
@@ -219,14 +230,16 @@ export global counter: i32 = 0
 export memory                                      // exported as "memory"
 export memory 8
 export "mem" memory 8
+export type RopeId = brand u32                     // exported as "RopeId"
 ```
 
-An export without a string takes the declaration's name. A function without a name, and one named with a capital (`func Area(w: u32) -> u32`, `upperName`), parse so that the checker can say what is wrong: a function has a lower-case name (the reference, 3.4).
+An export without a string takes the declaration's name. A type is exported only so, and only a brand: any other type declaration parses after `export`, so that the checker can say so. A function without a name, and one named with a capital (`func Area(w: u32) -> u32`, `upperName`), parse so that the checker can say what is wrong: a function has a lower-case name (the reference, 3.4).
 
 ### Functions
 
 ```ebnf
-FuncDecl      = "func" typeIdent ParamList "->" "type" "=>" Type   -- typeFunc: a generic type
+FuncDecl      = "func" typeIdent ParamList "->" "type" "=>" brand Type -- typeFuncBrand: a generic brand
+              | "func" typeIdent ParamList "->" "type" "=>" Type   -- typeFunc: a generic type
               | "func" typeIdent ParamList ("->" Type)? Body       -- upperName: a near miss
               | "inline"? "func" ident? FuncSignature Body        -- func
 FuncSignature = ParamList ("->" Type)?                             -- params
@@ -309,8 +322,12 @@ The name is upper-case, the result is the keyword `type`, and the body is one ty
 
 ```ebnf
 TypeDecl = "type" typeIdent "=" "extern" "(" FieldList ")"
+         | "type" typeIdent "=" brand Type                -- brand
          | "type" typeIdent "=" Type
+brand    = "brand" ~identChar
 ```
+
+`brand` before a type's body makes it a brand, a type of its own ([reference 2.13](encantis.md#213-brands)): `type RopeId = brand u32`, `func Set(comptime K: type) -> type => brand (items: []K, n: u32)`. It is no keyword: anywhere else `brand` is a name.
 
 ```encantis
 type Point = (x: f64, y: f64)        // a struct
@@ -442,10 +459,10 @@ BaseType = "?" "[*]" "mut" Type                          -- optManyPointerMut
          | "?" typeIdent                                 -- optNamed
          | "[" arrayFraming "]" "mut" Type               -- arrayMut: an error
          | "[" arrayFraming "]" Type                     -- array
-         | ~BracketForm "[" Expr "]" "mut" Type          -- lengthMut: an error
+         | ~BracketForm "[" Expr "]" "mut" Type          -- lengthMut: an error, or a writable table
          | ~BracketForm "[" Expr "]" Type                -- length
-         | ~BracketForm "[" typeIdent "]" "mut" Type     -- lengthUpperMut: an error
-         | ~BracketForm "[" typeIdent "]" Type           -- lengthUpper: a near miss
+         | ~BracketForm "[" typeIdent "]" "mut" Type     -- lengthUpperMut: a writable table
+         | ~BracketForm "[" typeIdent "]" Type           -- lengthUpper: a table, or a near miss
          | "[*]" "mut" Type                              -- manyPointerMut
          | "[*]" Type                                    -- manyPointer
          | "[]" "mut" Type                               -- sliceMut

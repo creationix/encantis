@@ -1,0 +1,54 @@
+// The ropes, and their ids: ids that can't be mixed up. A RopeId is a u32 in
+// wasm, but no u32 is one, and no id of another brand. It is this module's
+// own: another module that declared a RopeId of its own would have a brand
+// apart, and uses this one only by importing it (brands.ents). A table
+// claims its brand: the ropes' lengths are indexed only by a RopeId, and
+// their loop gives one. The one place an id is made from a number is where
+// it is handed out, with as.
+
+export type RopeId = brand u32
+
+def max_ropes = 8
+
+data length_cells = mut [0:u32; max_ropes]
+global rope_count: u32#9 = 0
+
+// The table of each rope's length
+func lengths() -> [RopeId]mut u32 => length_cells[0..rope_count] as [RopeId]mut u32
+
+// A new rope, and its id: the place an id is made. It traps when there are
+// max_ropes already.
+export func new_rope(length: u32) -> RopeId {
+  let n = rope_count
+  assert n < max_ropes
+  length_cells[n] = length
+  rope_count = n + 1
+  return n as RopeId
+}
+
+// The longest rope, by its id: the first of those as long; rope 0 where
+// there is none
+export func longest() -> RopeId {
+  let best: RopeId = 0
+  let most = 0:u32
+  for id, length in lengths() {         // id: RopeId
+    if length > most {
+      most = length
+      best = id
+    }
+  }
+  return best
+}
+
+export func length_of(id: RopeId) -> u32 => lengths()[id] ?? 0
+
+test "ropes are found by their ids" {
+  rope_count = 0
+  let short = new_rope(3)
+  let long = new_rope(12)
+  assert short == 0                     // 0: an untyped constant is a value of any brand
+  assert length_of(long) == 12
+  assert longest() == long
+  // length_of(5:u32) and short + 1 are errors: a number is no rope's id,
+  // and an id is compared, never computed with
+}

@@ -1798,6 +1798,27 @@ export func s3() -> *[1]i16 => scratch_i16(1:i16)
     expect(f64 < i16 && i16 < u8).toBe(true)
   })
 
+  test('a comptime number is its value of its type: the function by hand writes it typed (#746)', async () => {
+    const generic = `data m = mut [0:u8; 8]
+func take(p: *mut u8) -> u32 => p.* as u32
+func f(comptime n: u32, r: *mut [8]u8) -> u32 { if n < 8 { return take(&r[n]) }  return 0 }
+func s(comptime k: i32, x: i32) -> i32 => if k < 8 { x + k } else { x - k }
+export func g() -> u32 => f(2, m)
+export func h(x: i32) -> i32 => s(-3, x)
+`
+    const byHand = `data m = mut [0:u8; 8]
+func take(p: *mut u8) -> u32 => p.* as u32
+func f_2(r: *mut [8]u8) -> u32 { if (2:u32) < 8 { return take(&r[2:u32]) }  return 0 }
+func s_minus_3(x: i32) -> i32 => if (-3:i32) < 8 { x + (-3:i32) } else { x - (-3:i32) }
+export func g() -> u32 => f_2(m)
+export func h(x: i32) -> i32 => s_minus_3(x)
+`
+    const wat = watOfSource(generic)
+    expect(wat).toContain('(i32.lt_u (i32.const 2) (i32.const 8))')
+    expect(wat).toContain('(i32.lt_s (i32.const -3) (i32.const 8))')
+    await expectSameWasm(generic, byHand)
+  })
+
   test('a pointer or slice type that is only measured gives the module no memory', async () => {
     const generic = `func size(comptime T: type) -> u32 => sizeof(T)
 export func f() -> u32 => size(*u8) + size([]u8) + sizeof(*u32)

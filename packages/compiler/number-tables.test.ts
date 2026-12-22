@@ -56,8 +56,9 @@ describe('a literal in a list is the expression it is elsewhere', () => {
 test('the list of keywords has each rule of a keyword', () => {
   const grammar = readFileSync(new URL('./encantis-grammar.ohm', import.meta.url), 'utf8')
   const list = [...(/^  keyword = \(([^)]*)\) ~identChar$/m.exec(grammar)?.[1] ?? '').matchAll(/"(\w+)"/g)].map((m) => m[1])
-  // (assert is a name wherever it starts no statement)
-  const rules = [...grammar.matchAll(/^  (\w+) = "(\w+)" ~identChar$/gm)].map((m) => m[2]).filter((word) => word !== '_' && word !== 'assert')
+  // (assert is a name wherever it starts no statement, and brand wherever
+  // it starts no type declaration's body)
+  const rules = [...grammar.matchAll(/^  (\w+) = "(\w+)" ~identChar$/gm)].map((m) => m[2]).filter((word) => word !== '_' && word !== 'assert' && word !== 'brand')
   expect(list.length).toBeGreaterThan(30)
   expect(list.toSorted()).toEqual(rules.toSorted())
   // The first that matches is taken: `in` before `inline` would hide it

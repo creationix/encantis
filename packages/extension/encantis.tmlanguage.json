@@ -144,6 +144,11 @@
           "match": "\\b(func|inline|memory|import|export|data|def|type|enum|extern|global|let|set|as|to|asbits|within|mut|test|comptime)(?![a-zA-Z0-9_])"
         },
         {
+          "comment": "brand is a keyword only where a type's body begins (type RopeId = brand u32, -> type => brand T); elsewhere it is a name",
+          "match": "(?<==|=>)\\s*(brand)(?![a-zA-Z0-9_])",
+          "captures": { "1": { "name": "storage.type.encantis" } }
+        },
+        {
           "comment": "How the editor's hovers name a parameter, a result or a builtin (input x: T, builtin sqrt(...)); in code these are ordinary names",
           "match": "^\\s*(input|output|builtin)(?=\\s+[a-z])",
           "captures": {

@@ -125,6 +125,9 @@ const CLASS_INTEGERS: PrimitiveName[] = INTEGER.filter((n) => !['u128', 'u256', 
 export function inClass(type: ResolvedType, c: TypeClass): boolean {
   const t = unwrap(type)
   if (t.kind === 'param') return classClosure(t.class).has(c)
+  // A brand compares as what it is of, and has no arithmetic: it is in eq
+  // and ord where its type is, and in no other class (reference 2.13)
+  if (opaqueBrand(type)) return (c === 'eq' || c === 'ord') && inClass(brandBase(type), c)
   switch (c) {
     case 'int':
       // (a u8#n may be a u8#256, which is a u8)
@@ -237,9 +240,24 @@ export interface NamedRT {
 // The functions an application of a generic type was given, in the order of
 // its parameters: `key` names each program-wide (its module and its name
 // there); `funcs` are the functions, each with the parameter it is given for.
+//
+// Or a brand, `type RopeId = brand u32` (reference 2.13), `opaque`: its key
+// is its declaration's (its module and its name, and an application's
+// arguments), and a value of it is of no other type, and of it only from
+// itself, an untyped constant and `as` (brandsApart). A table, `[RopeId]T`,
+// is a brand too, of the slice or array it is, that `claims` the brand
+// that indexes it.
 export interface Brand {
   key: string
   funcs: readonly BrandFunc[]
+  opaque?: true
+  claims?: ResolvedType
+  // What an opaque brand is of, as declared (Slot's u32#8): a range found
+  // under it later (a narrowed RopeId's u32#9) is dropped back to this
+  of?: ResolvedType
+  // The file of the module that declares a declared brand, for messages:
+  // its key is that file and the brand's name there
+  home?: string
 }
 export interface BrandFunc {
   param: string
@@ -260,11 +278,48 @@ export function brandOf(t: ResolvedType): Brand | undefined {
   return undefined
 }
 
-// Two types that are both given functions, and other ones
+// A brand (Brand.opaque) a type is, through its names
+export function opaqueBrand(t: ResolvedType): Brand | undefined {
+  const brand = brandOf(t)
+  return brand?.opaque ? brand : undefined
+}
+
+// Whether a value of a type is, or has as a field or an element, a brand
+export function holdsOpaqueBrand(t: ResolvedType, seen = new Set<ResolvedType>()): boolean {
+  if (seen.has(t)) return false
+  seen.add(t)
+  if (opaqueBrand(t)) return true
+  const u = unwrap(t)
+  if (u.kind === 'tuple') return u.fields.some((f) => holdsOpaqueBrand(f.type, seen))
+  return u.kind === 'array' && isValueArray(u) && holdsOpaqueBrand(u.element, seen)
+}
+
+// The table a type is, and the brand it claims ([RopeId]Rope)
+export function claimedIndex(t: ResolvedType): ResolvedType | undefined {
+  return opaqueBrand(t)?.claims
+}
+
+// The type a brand is of, under its name: u32 for RopeId. A type that is no
+// brand is itself.
+export function brandBase(t: ResolvedType): ResolvedType {
+  for (let seen = 0; seen < 64; seen++) {
+    if (t.kind === 'named') {
+      if (t.brand?.opaque) return t.type
+      t = t.type
+    } else if (t.kind === 'forward_ref' && t.target) t = t.target
+    else return t
+  }
+  return t
+}
+
+// Two types that are both given functions, and other ones; a brand and any
+// type that is not that brand
 function brandsApart(a: ResolvedType, b: ResolvedType): boolean {
-  if ((a.kind !== 'named' && a.kind !== 'forward_ref') || (b.kind !== 'named' && b.kind !== 'forward_ref')) return false
+  const named = (t: ResolvedType) => t.kind === 'named' || t.kind === 'forward_ref'
+  if (!named(a) && !named(b)) return false
   const x = brandOf(a)
   const y = brandOf(b)
+  if (x?.opaque || y?.opaque) return x?.key !== y?.key
   return !!x && !!y && x.key !== y.key
 }
 
@@ -737,6 +792,13 @@ export function maybeSlices(a: ResolvedType, b: ResolvedType): boolean {
 export function typeEquals(a: ResolvedType, b: ResolvedType, assumed?: Assumed): boolean {
   if (a === b) return true
   if (brandsApart(a, b)) return false
+  // Two of one brand are what each is of, stripped of the brand together
+  // (one stripped alone would be a brand beside what another is of). A
+  // brand that holds itself, through a pointer, is assumed equal inside.
+  if (opaqueBrand(a) && opaqueBrand(b)) {
+    if (assumed?.some(([x, y]) => x === a && y === b)) return true
+    return typeEquals(brandBase(a), brandBase(b), [...(assumed ?? []), [a, b]])
+  }
   // Aliases are transparent on either side, at any depth (e.g. the pointee of
   // [*]mut Slot): compare the underlying types.
   if (a.kind === 'named') return typeEquals(a.type, b, assumed)
@@ -907,11 +969,16 @@ export function typeAssignResult(target: ResolvedType, source: ResolvedType): As
 // array it names (2.11): the rules below read what a pointer points to.
 function pointingThroughName(t: ResolvedType): ResolvedType {
   if (t.kind !== 'pointer' || (t.pointee.kind !== 'named' && t.pointee.kind !== 'forward_ref')) return t
+  // (*[Slot]u8 points at a table, not at the [8]u8 it is: reference 2.13)
+  if (opaqueBrand(t.pointee)) return t
   const pointee = unwrap(t.pointee)
   return pointee.kind === 'array' ? { ...t, pointee } : t
 }
 
 function assignResult(target: ResolvedType, source: ResolvedType): AssignResult {
+  // An untyped constant is a value of a brand as it is of the brand's type:
+  // `let r: RopeId = 3` (reference 2.13)
+  if (opaqueBrand(target) && !brandOf(source) && isLiteralType(unwrap(source))) return assignResult(brandBase(target), source)
   if (brandsApart(target, source)) return INCOMPATIBLE
   const t = pointingThroughName(unwrap(target))
   const s = pointingThroughName(unwrap(source))
@@ -2130,6 +2197,10 @@ export function canonicalKey(t: ResolvedType, open: readonly { name: string; dep
   switch (t.kind) {
     case 'named':
     case 'forward_ref': {
+      // (a name around the same name is that name, used where it is
+      // declared: RopeId as a parameter's type is the brand RopeId, no
+      // reference to itself)
+      if (t.kind === 'named' && !t.brand && t.type.kind === 'named' && t.type.name === t.name) return canonicalKey(t.type, open, depth)
       const back = open.find((o) => o.name === t.name)
       if (back) return `@${back.depth}`
       // A resolved forward reference is the type it names: its target is
