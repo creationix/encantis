@@ -132,6 +132,7 @@ blockquote { margin-left: 0; padding: 0.2rem 0 0.2rem 1.25rem; border-left: 3px 
 .doc aside ol, .doc aside ul { list-style: none; padding: 0; margin: 0; }
 .doc aside li { margin: 0; }
 .doc .contents ul ul { display: none; } /* {{toc}}'s parts: the outline shows those of the section being read */
+.doc .contents li:has(> a[href="#contents"]) { display: none; } /* a page's own "Contents" is under that word already */
 .doc aside a { display: block; padding: 0.28rem 0 0.28rem 0.8rem; border-left: 2px solid transparent; color: var(--ink-2); text-decoration: none; }
 .doc aside a:hover { color: var(--accent); }
 .doc aside a.here { color: var(--accent); border-left-color: var(--accent); }
@@ -145,6 +146,14 @@ blockquote { margin-left: 0; padding: 0.2rem 0 0.2rem 1.25rem; border-left: 3px 
 .doc article li > p { margin: 0; }
 .doc article li { margin: 0.25em 0; }
 .doc article img { border-radius: 8px; }
+/* A page's own table of contents (the reference's "## Contents"): each section with its parts under it, in two columns */
+.doc article #contents + ul { list-style: none; padding: 0; columns: 2 15rem; column-gap: 2.5rem; font: 0.86rem/1.4 var(--sans); font-variant-numeric: lining-nums; }
+.doc article #contents + ul li { margin: 0; }
+.doc article #contents + ul > li { break-inside: avoid; padding-bottom: 1.1rem; }
+.doc article #contents + ul ul { list-style: none; padding: 0; margin: 0.3rem 0 0; }
+.doc article #contents + ul a { display: block; padding: 0.1rem 0; color: var(--ink-2); text-decoration: none; }
+.doc article #contents + ul > li > a { font-weight: 600; font-size: 0.95rem; color: var(--ink); }
+.doc article #contents + ul a:hover { color: var(--accent); }
 .doc .pager { display: flex; justify-content: space-between; gap: 1rem; margin-top: 4rem; font: 0.95rem/1.4 var(--sans); }
 .doc .pager a { flex: 1; padding: 1rem 1.2rem; border: 1px solid var(--rule); border-radius: 10px; text-decoration: none; color: var(--ink); }
 .doc .pager a:hover { border-color: var(--accent); }

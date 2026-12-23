@@ -57,6 +57,13 @@ for (const h of article.querySelectorAll('h2[id], h3[id], h4[id]')) {
   h.prepend(a)
 }
 
+// A link written with the id GitHub gives a heading ("a--b" for "A & B") goes to the heading here ("a-b")
+for (const a of article.querySelectorAll('a[href^="#"]:not(.anchor)')) {
+  const id = decodeURIComponent(a.hash.slice(1))
+  const here = id.replace(/-{2,}/g, '-')
+  if (here !== id && !document.getElementById(id) && document.getElementById(here)) a.hash = here
+}
+
 const h2s = [...article.querySelectorAll('h2[id]')]
 const chapter = GUIDE.findIndex(([href]) => href === path)
 
@@ -113,5 +120,9 @@ addEventListener('scroll', () => {
 }, { passive: true })
 follow()
 
-// On a phone the contents start folded
-if (matchMedia('(max-width: 860px)').matches) document.querySelector('.doc .contents details').open = false
+// On a phone the contents start folded. Beside the page they are always open: there the
+// label can't be clicked, so a window made wider would otherwise keep them folded for good.
+const narrow = matchMedia('(max-width: 860px)')
+const fold = () => { document.querySelector('.doc .contents details').open = !narrow.matches }
+narrow.addEventListener('change', fold)
+fold()
