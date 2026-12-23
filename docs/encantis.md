@@ -6307,7 +6307,7 @@ Data is laid out when the program is compiled, so each value in it is known by t
 
 With a pointer to one value written, the value is laid out as the one element of an array is, and is any value an element takes. A `*[]u8` points to a cell that holds a slice, 8 bytes, and the slice's elements are laid out apart: from a string, an array literal, the address of one, or other data. So is the cell of an `&` given for a `*[]u8`. (A `*mut` needs a `mut` literal all the same.)
 
-An array literal inside an array literal is one element, and fits only where the element is an array, a slice or a pointer to an array: it is no number, struct or variant, and not what a pointer to one of them points to, and its elements are never spread among the outer array's. Only a string is, among one-byte numbers, where it is its bytes ([2.5](#what-a-literal-lays-out)). The same holds where a type is written on an element (`["ab":*[2]u8; 2]` is no `*[2][2]u32`, as `["ab"; 2]` is none), in a repeat, and behind an `&` in a function.
+An array literal inside an array literal is one element, and fits only where the element is an array, a slice or a pointer to an array: it is no number, struct or variant, and not what a pointer to one of them points to, and its elements are never spread among the outer array's. Only a string is, among one-byte numbers, where it is its bytes ([2.5](#25-pointer-types)). The same holds where a type is written on an element (`["ab":*[2]u8; 2]` is no `*[2][2]u32`, as `["ab"; 2]` is none), in a repeat, and behind an `&` in a function.
 
 <!-- spec:begin compile -->
 
@@ -10097,7 +10097,7 @@ test "a pattern checks a literal against its variables" {
 
 <!-- spec:end -->
 
-Any other value is already computed, in its own types, also where it is the value of a branch or a part of a tuple literal (`(a, b) = if p { v } else { (3, 4) }` is as `(a, b) = v`), and each variable is assigned its field: `(a, b) = v` is `a = v.0` and `b = v.1`, with the conversions those have and no others. So a number widens ([2.10](#210-type-coercion)), and a pointer to an array is a slice of its length, but nothing narrows, no integer becomes a float, and a field that is a struct or tuple itself sets only a variable of its type. Each field is converted on the stack, just before its variable is set: `(total, _) = pair()` with `total: i64` and an `i32` field is `call $pair`, `drop`, `i64.extend_i32_s`, `local.set $total`. A named part names a field the value has, and every variable has to exist:
+Any other value is already computed, in its own types, also where it is the value of a branch or a part of a tuple literal (`(a, b) = if p { v } else { (3, 4) }` is as `(a, b) = v`), and each variable is assigned its field: `(a, b) = v` is `a = v.0` and `b = v.1`, with the conversions those have and no others. So a number widens ([2.10](#210-type-conversions)), and a pointer to an array is a slice of its length, but nothing narrows, no integer becomes a float, and a field that is a struct or tuple itself sets only a variable of its type. Each field is converted on the stack, just before its variable is set: `(total, _) = pair()` with `total: i64` and an `i32` field is `call $pair`, `drop`, `i64.extend_i32_s`, `local.set $total`. A named part names a field the value has, and every variable has to exist:
 
 <!-- spec:begin compile -->
 
