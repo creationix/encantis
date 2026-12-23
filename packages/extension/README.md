@@ -6,9 +6,7 @@ Language support for [Encantis](https://github.com/creationix/encantis), a syste
 // Greatest common divisor, exported for the host to call.
 export func gcd(a: u32, b: u32) -> u32 {
   while b != 0 {
-    let t = b
-    b = a % b
-    a = t
+    (a, b) = (b, a % b)
   }
   return a
 }

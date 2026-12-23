@@ -48,12 +48,11 @@ A `comptime` parameter can be a number. That's how a function takes an array of 
 
 ```ents
 // i counts below n, so it indexes a *[n]f32 with no check.
-func dot(comptime n: u32, a: *[n]f32, b: *[n]f32) -> f32 {
-  let sum: f32 = 0.0
+func dot(comptime n: u32, a: *[n]f32, b: *[n]f32) -> (sum: f32) {
+  sum = 0.0
   for i in n {
     sum += a[i] * b[i]
   }
-  return sum
 }
 
 data x = [1.0:f32, 2.0, 3.0]
@@ -75,8 +74,7 @@ A `comptime` parameter can be a function. The copy calls it directly: no functio
 ```ents
 func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
   let p = xs.ptr
-  for i in xs.len {
-    let x = p[i]
+  for i, x in xs {
     let j = i
     while j > 0 && before(x, p[j - 1]) {
       p[j] = p[j - 1]

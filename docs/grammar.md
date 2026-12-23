@@ -292,10 +292,9 @@ There is no lambda: a function is declared at module level, in a test, or as a s
 func max(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 func scale(comptime T: int, x: T) -> T => x * 3
 func at(xs: []T, comptime T: type, i: u32) -> T => xs.ptr[i]
-func sum(comptime n: u32, xs: *[n]u32) -> u32 {
-  let s: u32 = 0
-  for x in xs { s += x }
-  return s
+func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
+  total = 0
+  for x in xs { total += x }
 }
 func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) { }
 ```
@@ -1006,8 +1005,10 @@ import "wasi_snapshot_preview1" "fd_write"
 
 export memory
 
+data written = mut 0:u32
+
 export "_start" func main() {
-  fd_write(1, ["Hello, World!\n"], &0:u32)
+  fd_write(1, &["Hello, World!\n"], written)
 }
 ```
 
@@ -1019,12 +1020,10 @@ func clamp(x: i32, lo: i32, hi: i32) -> i32 => if x < lo { lo } elif x > hi { hi
 func fibonacci(n: u32) -> u32 => if n < 2 { n } else { fibonacci(n - 1) + fibonacci(n - 2) }
 
 func gcd(a: u32, b: u32) -> u32 {
-  let x = a
-  let y = b
-  while y != 0 {
-    (x, y) = (y, x % y)
+  while b != 0 {
+    (a, b) = (b, a % b)
   }
-  return x
+  return a
 }
 ```
 
@@ -1045,19 +1044,17 @@ func to_polar(point: Point) -> Polar {
 ### Arrays and Loops
 
 ```encantis
-func sum(arr: []i32) -> i32 {
-  let total: i32 = 0
+func sum(arr: []i32) -> (total: i32) {
+  total = 0
   for value in arr {
     total += value
   }
-  return total
 }
 
-func find_max(arr: []f64) -> f64 {
-  let result = arr[0] ?? 0.0
+func find_max(arr: []f64) -> (largest: f64) {
+  largest = arr[0] ?? 0.0
   for value in arr {
-    if value > result { result = value }
+    if value > largest { largest = value }
   }
-  return result
 }
 ```
