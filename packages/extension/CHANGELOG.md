@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.1
+
+0.9.1 proves the last element from the test for an empty slice (`v[v.len - 1]`), makes a proven range the pair written by hand, adds a size report for each function (`encantis wasm --functions`, `--compare`, `--expect`), and names the `let` to write where its default type is what an error refuses. [The 0.9.1 devlog post](https://encantis.revision.site/devlog/0.9.1.md) explains the changes, with the two breaking ones to migrate by.
 
 ### Features
 
