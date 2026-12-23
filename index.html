@@ -137,10 +137,9 @@ section > .wrap > .lede { max-width: 40rem; margin-bottom: 3rem; }
   (local.get $total))</code></pre>
         <div class="out">
           <header><b>sum.ents</b><span>The same loop in Encantis</span></header>
-<pre><code class="language-ents">func sum(samples: []u16) -> u32 {
-  let total: u32 = 0
+<pre><code class="language-ents">func sum(samples: []u16) -> (total: u32) {
+  total = 0
   for sample in samples { total += sample }
-  return total
 }</code></pre>
         </div>
       </div>
