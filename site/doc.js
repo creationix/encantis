@@ -57,6 +57,13 @@ for (const h of article.querySelectorAll('h2[id], h3[id], h4[id]')) {
   h.prepend(a)
 }
 
+// A link written with the id GitHub gives a heading ("a--b" for "A & B") goes to the heading here ("a-b")
+for (const a of article.querySelectorAll('a[href^="#"]:not(.anchor)')) {
+  const id = decodeURIComponent(a.hash.slice(1))
+  const here = id.replace(/-{2,}/g, '-')
+  if (here !== id && !document.getElementById(id) && document.getElementById(here)) a.hash = here
+}
+
 const h2s = [...article.querySelectorAll('h2[id]')]
 const chapter = GUIDE.findIndex(([href]) => href === path)
 
