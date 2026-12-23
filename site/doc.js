@@ -120,5 +120,9 @@ addEventListener('scroll', () => {
 }, { passive: true })
 follow()
 
-// On a phone the contents start folded
-if (matchMedia('(max-width: 860px)').matches) document.querySelector('.doc .contents details').open = false
+// On a phone the contents start folded. Beside the page they are always open: there the
+// label can't be clicked, so a window made wider would otherwise keep them folded for good.
+const narrow = matchMedia('(max-width: 860px)')
+const fold = () => { document.querySelector('.doc .contents details').open = !narrow.matches }
+narrow.addEventListener('change', fold)
+fold()
