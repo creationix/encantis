@@ -696,10 +696,9 @@ test "every room is walled in, and starts the lantern on floor" {
 test "a game starts from the title and plays" {
   // Plays n frames of 16 ms with the buttons held, and gives the most
   // commands any of them wrote.
-  func play(n: u32, buttons: u32) -> u32 {
-    let most: u32 = 0
+  func play(n: u32, buttons: u32) -> (most: u32) {
+    most = 0
     for _ in n { most = max(most, frame(16.0, 800.0, 600.0, buttons, 0.0, 0.0)) }
-    return most
   }
 
   init(7)

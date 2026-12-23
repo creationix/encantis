@@ -28,8 +28,8 @@ export func new_rope(length: u32) -> RopeId {
 
 // The longest rope, by its id: the first of those as long; rope 0 where
 // there is none
-export func longest() -> RopeId {
-  let best: RopeId = 0
+export func longest() -> (best: RopeId) {
+  best = 0
   let most = 0:u32
   for id, length in lengths() {         // id: RopeId
     if length > most {
@@ -37,7 +37,6 @@ export func longest() -> RopeId {
       best = id
     }
   }
-  return best
 }
 
 export func length_of(id: RopeId) -> u32 => lengths()[id] ?? 0

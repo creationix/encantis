@@ -25,14 +25,13 @@ func fill() {
   }
 }
 
-export func total(n: u32) -> u32 {
-  let s: u32 = 0
+export func total(n: u32) -> (sum: u32) {
+  sum = 0
   setup(n)
   fill()
   for i in count {
-    s += words[i] + slots[i].value
+    sum += words[i] + slots[i].value
   }
-  return s
 }
 
 test "a global pointer is set in one function and indexed in others" {

@@ -86,7 +86,7 @@ data letters = "mississippi"
 // vector takes is given back on the way out. space holds the vector's
 // doublings up to 256 elements; a call that trapped for want of space would
 // run no defer and leave it taken, so a longer one traps before it takes any.
-export func sum_to(n: u32) -> u32 {
+export func sum_to(n: u32) -> (total: u32) {
   assert n <= 256
   let mark = top
   defer reset(mark)
@@ -94,11 +94,10 @@ export func sum_to(n: u32) -> u32 {
   for i in n {
     v.push(i)
   }
-  let s: u32 = 0
+  total = 0
   for x in v.items() {
-    s += x
+    total += x
   }
-  return s
 }
 
 test "the receiver decides T" {

@@ -37,7 +37,7 @@ func note(n: u32) {
 
 // The sum of 0 to n - 1, through a scratch array on the stack: nothing
 // outlives the call.
-export func sum_scratch(n: u32) -> u32 {
+export func sum_scratch(n: u32) -> (total: u32) {
   let m = mark()
   defer reset(m)
   return 0 when n == 0
@@ -48,11 +48,10 @@ export func sum_scratch(n: u32) -> u32 {
   for i in n {
     a[i] = i
   }
-  let s: u32 = 0
+  total = 0
   for i in n {
-    s += a[i]
+    total += a[i]
   }
-  return s
 }
 
 // Records the order deferred expressions run in: on every way out of a block,

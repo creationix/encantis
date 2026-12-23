@@ -38,8 +38,8 @@ data code = mut [Set(1), Add(1), Stop]
 global last: Op = Stop
 
 // Runs ops to the first Stop
-export func run(ops: []Op) -> u32 {
-  let acc: u32 = 0
+export func run(ops: []Op) -> (acc: u32) {
+  acc = 0
   for op in ops {
     last = op
     if let Set(n) = op {
@@ -52,7 +52,6 @@ export func run(ops: []Op) -> u32 {
       break
     }
   }
-  return acc
 }
 
 // What an op takes, where it takes something

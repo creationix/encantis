@@ -5,30 +5,27 @@ data nums = [3:u32, 1, 4, 1, 5]
 data words = ["ab", "cde", ""]
 data wide = [1:u64, 0xFFFFFFFFFFFFFFFF]
 
-func sum(s: []u8) -> u32 {
-  let t: u32 = 0
+func sum(s: []u8) -> (total: u32) {
+  total = 0
   for c in s {
-    t += c
+    total += c
   }
-  return t
 }
 
-func weighted(s: []u8) -> u32 {
-  let t: u32 = 0
+func weighted(s: []u8) -> (total: u32) {
+  total = 0
   for i, c in s {
-    t += c * i
+    total += c * i
   }
-  return t
 }
 
-func skip_and_stop(s: []u8) -> u32 {
-  let t: u32 = 0
+func skip_and_stop(s: []u8) -> (total: u32) {
+  total = 0
   for c in s {
     continue when c == 'b'
     break when c == 'd'
-    t += c
+    total += c
   }
-  return t
 }
 
 test "bytes of a slice" {
@@ -80,20 +77,18 @@ type Pair = (a: i32, b: i32)
 
 data lists: [][]i32 = [[1, 2], [3]]
 
-func sum_i32(s: []i32) -> i32 {
-  let t: i32 = 0
+func sum_i32(s: []i32) -> (total: i32) {
+  total = 0
   for x in s {
-    t += x
+    total += x
   }
-  return t
 }
 
-func pairs(s: []Pair) -> i32 {
-  let t: i32 = 0
+func pairs(s: []Pair) -> (total: i32) {
+  total = 0
   for p in s {
-    t += p.a * p.b
+    total += p.a * p.b
   }
-  return t
 }
 
 test "a slice literal of wider elements" {

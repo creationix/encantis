@@ -100,8 +100,8 @@ export func base_point() -> Point => (base_x(), base_y(), one(), base_x().mul(ba
 
 // scalar times the point, by doubling and adding from the top bit down.
 // scalar is 32 bytes, little-endian.
-export func scalar_mult(base: Point, scalar: *[32]u8) -> Point {
-  let acc = identity()
+export func scalar_mult(base: Point, scalar: *[32]u8) -> (acc: Point) {
+  acc = identity()
   for n in scalar.len {
     // The bytes from the last down: n is below 32, so 31 - n is too.
     let byte = scalar[31 - n]
@@ -112,7 +112,6 @@ export func scalar_mult(base: Point, scalar: *[32]u8) -> Point {
       }
     }
   }
-  return acc
 }
 
 // === Encoding (RFC 8032 5.1.2 and 5.1.3) ===

@@ -16,11 +16,11 @@ func round64(acc: u64, lane: u64) -> u64 => ((acc + lane * prime64_2) <<< 31) * 
 func merge_round64(acc: u64, value: u64) -> u64 => (acc ^ round64(0, value)) * prime64_1 + prime64_4
 
 // The xxHash64 of input, with seed
-export func xxh64(input: []u8, seed: u64) -> u64 {
+export func xxh64(input: []u8, seed: u64) -> (h64: u64) {
   let ptr = input.ptr
   let end = ptr + input.len
 
-  let h64 = if input.len >= 32 {
+  h64 = if input.len >= 32 {
     let v1 = seed + prime64_1 + prime64_2
     let v2 = seed + prime64_2
     let v3 = seed
@@ -76,7 +76,6 @@ export func xxh64(input: []u8, seed: u64) -> u64 {
   h64 ^= h64 >> 29
   h64 *= prime64_3
   h64 ^= h64 >> 32
-  return h64
 }
 
 test "xxh64" {

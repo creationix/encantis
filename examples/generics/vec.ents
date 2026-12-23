@@ -57,7 +57,7 @@ func swapped(comptime A: type, comptime B: type, p: Pair(A, B)) -> Pair(B, A) =>
 // vector takes is given back on the way out. space holds the vector's
 // doublings up to 256 elements; a call that trapped for want of space would
 // run no defer and leave it taken, so a longer one traps before it takes any.
-export func sum_to(n: u32) -> u32 {
+export func sum_to(n: u32) -> (total: u32) {
   assert n <= 256
   let mark = top
   defer reset(mark)
@@ -65,11 +65,10 @@ export func sum_to(n: u32) -> u32 {
   for i in n {
     push(v, i)
   }
-  let s: u32 = 0
+  total = 0
   for x in items(v) {
-    s += x
+    total += x
   }
-  return s
 }
 
 test "a vec grows and keeps its elements" {
