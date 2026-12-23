@@ -65,12 +65,11 @@ data menu = [
   Item("cake", 425),
 ]
 
-func total(items: *[3]Item) -> u32 {
-  let sum: u32 = 0
-  for i in 3 {
-    sum += items[i].price
+func total(items: *[3]Item) -> (sum: u32) {
+  sum = 0
+  for &item in items {
+    sum += item.price
   }
-  return sum
 }
 
 test "a table of structs" {
@@ -80,7 +79,7 @@ test "a table of structs" {
 }
 ```
 
-`items[i].price` is one 16-bit load, from the address of the element plus the offset of `price`. Only the field you read is loaded.
+`item.price` is one 16-bit load, from the address of the element plus the offset of `price`. Only the field you read is loaded.
 
 So a function that finds a record in memory returns a pointer to it, not the struct. `-> Land` would load all three fields at each call, even where the caller reads one; `-> *mut Land` is the address, and `danger` loads `incoming` alone, one `i32.load offset=5`:
 

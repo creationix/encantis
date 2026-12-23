@@ -74,7 +74,7 @@ They find only what a test runs, and only while the memory is free. They miss a 
 
 A release build (`--release`, or `-O`) has no trace of them, and the default build about 75 bytes. The stack's own file is the exception, when it is the one built: don't put your program's host exports in your copy of it, as `checks_on` is then exported to the host too, and stays.
 
-Only `data` declares a writable cell: memory a function needs afresh on each call, or sized by a comptime parameter, comes from here (`zeroed(n) as *mut [n]u8`, or a slice of `n` elements, `(zeroed(n * 8) as [*]mut u64)[0..n]`).
+Only `data` declares a writable cell: memory a function needs afresh on each call, or sized by a comptime parameter, comes from here (`zeroed_one([n]u8)`, or a slice of `n` elements, `zeroed_n(u64, n)`).
 
 ## vec.ents
 
@@ -208,18 +208,17 @@ import "../lib/vec" (
   "items" func items(comptime T: type, v: *Vec(T)) -> []T
 )
 
-export func total(n: u32) -> u32 {
+export func total(n: u32) -> (sum: u32) {
   let scope = mark()
   defer reset(scope)
   let v = vec(u32, 16)
   for i in n {
     v.push(i)
   }
-  let s: u32 = 0
+  sum = 0
   for x in v.items() {
-    s += x
+    sum += x
   }
-  return s
 }
 ```
 

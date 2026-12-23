@@ -75,10 +75,9 @@ test "through a pointer" {
 A slice, `[]T`, is a pointer and a length, held in two registers. `.len` is its length, and a pointer to an array is accepted wherever a slice is wanted. A slice is how a function takes "some bytes" or "some numbers" without caring where they came from.
 
 ```ents
-func sum(xs: []u32) -> u32 {
-  let total: u32 = 0
+func sum(xs: []u32) -> (total: u32) {
+  total = 0
   for x in xs { total += x }
-  return total
 }
 
 data weights = [3:u32, 1, 4, 1, 5]
@@ -179,7 +178,7 @@ data menu = [Item("tea", 300), Item("cake", 425)]
 
 func find(price: u16) -> ?*Item {
   for &item in menu {
-    if item.price == price { return item }
+    return item when item.price == price
   }
   return none
 }
@@ -216,14 +215,13 @@ func release(mark: u32) {
   top = mark
 }
 
-func sum_to(n: u32) -> u32 {
+func sum_to(n: u32) -> (total: u32) {
   let mark = top
   defer release(mark)
   let a = alloc(n * 4) as [*]mut u32
   for i in n { a[i] = i }
-  let s: u32 = 0
-  for i in n { s += a[i] }
-  return s
+  total = 0
+  for i in n { total += a[i] }
 }
 
 test "defer gives the memory back" {

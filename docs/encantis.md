@@ -228,12 +228,11 @@ Besides errors, the checker gives warnings, which never stop a build: `'f' is ne
 func is_vowel(c: u8) -> bool => c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u'
 
 // The number of vowels in text
-export func vowels(text: []u8) -> u32 {
-  let n: u32 = 0
+export func vowels(text: []u8) -> (count: u32) {
+  count = 0
   for c in text {
-    if is_vowel(c) { n += 1 }
+    if is_vowel(c) { count += 1 }
   }
-  return n
 }
 
 test "vowels counts a, e, i, o and u" {
@@ -244,7 +243,7 @@ test "vowels counts a, e, i, o and u" {
 
 <!-- spec:end -->
 
-A module is a list of declarations, in any order. `vowels` is exported, so the host can call it: in WebAssembly it is a function exported as `vowels` with two `i32` parameters, the address and the length of `text`, and one `i32` result. `is_vowel` is not exported, and is called directly. A slice (`[]u8`) is a view of bytes in the module's memory; `"encantis"` is laid out in memory when the program is compiled and passed as one ([2.6](#26-slices)). `'a'` is the number 97 ([Codepoint Literals](#codepoint-literals)). `vowels` counts in a local `n` and returns it with `return n` ([3.4](#34-functions)). The `test` block is compiled and run only by `encantis test`.
+A module is a list of declarations, in any order. `vowels` is exported, so the host can call it: in WebAssembly it is a function exported as `vowels` with two `i32` parameters, the address and the length of `text`, and one `i32` result. `is_vowel` is not exported, and is called directly. A slice (`[]u8`) is a view of bytes in the module's memory; `"encantis"` is laid out in memory when the program is compiled and passed as one ([2.6](#26-slices)). `'a'` is the number 97 ([Codepoint Literals](#codepoint-literals)). `vowels` names its result: `count` is a local that the function counts in and returns where its body ends ([3.4](#34-functions)). The `test` block is compiled and run only by `encantis test`.
 
 ## Implementation Status
 
@@ -805,12 +804,11 @@ Line 1, col 24
 ```ents
 data flags = [true, false, true]
 
-func count(bits: []bool) -> u32 {
-  let n: u32 = 0
+func count(bits: []bool) -> (total: u32) {
+  total = 0
   for b in bits {
-    n += b as u32
+    total += b as u32
   }
-  return n
 }
 
 test "bools" {
@@ -865,12 +863,11 @@ data hello = "Hello"
 data key = x"9d61 b19d"
 data cut: *[!]u8 = "ab\x00cd"
 
-func count(s: []u8, c: u8) -> u32 {
-  let n: u32 = 0
+func count(s: []u8, c: u8) -> (found: u32) {
+  found = 0
   for b in s {
-    if b == c { n += 1 }
+    if b == c { found += 1 }
   }
-  return n
 }
 
 test "strings" {
@@ -1086,12 +1083,11 @@ With nothing to give it a type, an array literal is a value: `[N]T` in N registe
 ```ents
 def n = 4
 
-func sum(xs: []i32) -> i32 {
-  let s: i32 = 0
+func sum(xs: []i32) -> (total: i32) {
+  total = 0
   for x in xs {
-    s += x
+    total += x
   }
-  return s
 }
 
 test "array literals" {
@@ -1158,12 +1154,11 @@ What is inside a literal that is laid out is laid out with it where its type is 
 ```ents
 type Point = (x: u32, y: u32)
 
-func sum(xs: []u32) -> u32 {
-  let total: u32 = 0
+func sum(xs: []u32) -> (total: u32) {
+  total = 0
   for x in xs {
     total += x
   }
-  return total
 }
 func norm(p: *Point) -> u32 => p.x + p.y
 
@@ -1749,10 +1744,9 @@ func masked(x: u32) -> u32 => squares[x & 7]
 func top(x: u32) -> u32 => squares[x >> 29]
 func odd(i: u32#4) -> u32 => squares[i * 2 + 1]
 func bucket(h: u32#256) -> u32 => squares[h >> 5]
-func evens() -> u32 {
-  let t: u32 = 0
-  for i in 4 { t += squares[i * 2] }
-  return t
+func evens() -> (total: u32) {
+  total = 0
+  for i in 4 { total += squares[i * 2] }
 }
 func last(i: u32#(size - 1)) -> u32 => squares[i + 1]
 func nibble(x: u32#(0x10)) -> u32 => squares[x >> 1]
@@ -1991,13 +1985,12 @@ func sum(x: u32, y: u32) -> u8 {
   if x >= buf.len || y >= buf.len { return 0 }
   return buf[x] + buf[y]         // both are below 12 where the || is false
 }
-func total(xs: []u32) -> u32 {
-  let t: u32 = 0
+func total(xs: []u32) -> (tally: u32) {
+  tally = 0
   for x in xs {
     continue when x >= buf.len
-    t += buf[x]                  // a loop's variable narrows too
+    tally += buf[x]              // a loop's variable narrows too
   }
-  return t
 }
 func first(x: u32) -> u8 {
   if x < buf.len { buf[x] += 1 } else { return 0 }
@@ -2170,11 +2163,10 @@ A fact holds where a narrowing does and lasts as long, up to the first write of 
 ```ents
 data row = mut [0:u8; 16]
 
-func sum(from: u32, end: u32) -> u32 {
+func sum(from: u32, end: u32) -> (total: u32) {
   assert from <= end && end <= row.len
-  let t: u32 = 0
-  for c in row[from..end] { t += c }        // a []mut u8, with no check of its own
-  return t
+  total = 0
+  for c in row[from..end] { total += c }    // a []mut u8, with no check of its own
 }
 
 func four(s: []u8, at: u32) -> []u8 {
@@ -2186,10 +2178,9 @@ func start(s: []u8) -> []u8 {
   return s when s.len < 4
   return s[..4]
 }
-func words(s: []u8) -> u32 {
-  let t: u32 = 0
-  for k in s.u32.len { t += s.u32[k] }      // k < s.u32.len
-  return t
+func words(s: []u8) -> (total: u32) {
+  total = 0
+  for k in s.u32.len { total += s.u32[k] }  // k < s.u32.len
 }
 func second() -> u32 {
   let v = row[..8]
@@ -2258,17 +2249,17 @@ func first(s: []u8) -> u8 {
   assert s.len > 0
   return s[0]
 }
-func total(s: []u8) -> u32 {
-  let (t, i) = (0:u32, 0:u32)
+func total(s: []u8) -> (sum: u32) {
+  sum = 0
+  let i: u32 = 0
   while i < s.len {
     if s[i] == 2 {
       i += 1
       continue                              // goes to the next pass
     }
-    t += s[i]                               // so i is as it was compared
+    sum += s[i]                             // so i is as it was compared
     i += 1
   }
-  return t
 }
 
 test "what a loop or a return compares proves an index" {
@@ -2935,15 +2926,13 @@ data name: *[!]u8 = "ada"
 data words: *[!]*[!]u8 = ["one", "two"]
 data primes: *[!]u32 = [2, 3, 5, 7]
 
-func letters(z: *[!]u8) -> u32 {
-  let n: u32 = 0
-  for c in z { n += 1 }
-  return n
+func letters(z: *[!]u8) -> (count: u32) {
+  count = 0
+  for c in z { count += 1 }
 }
-func total(s: *[!]u32) -> u32 {
-  let t: u32 = 0
-  for x in s { t += x }
-  return t
+func total(s: *[!]u32) -> (sum: u32) {
+  sum = 0
+  for x in s { sum += x }
 }
 
 test "terminated arrays" {
@@ -2991,7 +2980,7 @@ data dashes: []u8 = ["-="; 3]
 test "a literal is its elements as laid out" {
   assert words.len == 5 && dashes.len == 6
   let n: u32 = 0
-  for b in words { n += b as u32 }
+  for b in words { n += b }
   assert n == 'a' as u32 + 'b' + 'c' + 'd' + 'e'
   assert (dashes[5] ?? 0) == '='
 }
@@ -3296,12 +3285,11 @@ data words: *[2]*[!]u8 = ["one", "three"]        // a table: two pointers
 func cell(i: u32#2, j: u32#3) -> i32 => grid[i][j]
 func row_sum(i: u32) -> i32 => if let r = &grid[i] { r[0] + r[1] + r[2] } else { 0 }
 func second(i: u32) -> i32 => if let r = rows[i] { r[1] } else { -1 }
-func total(m: *[2][3]i32) -> i32 {
-  let t: i32 = 0
+func total(m: *[2][3]i32) -> (sum: i32) {
+  sum = 0
   for row in m {                                 // each row, a [3]i32 value
-    t += row[0] + row[1] + row[2]
+    sum += row[0] + row[1] + row[2]
   }
-  return t
 }
 
 test "an array of arrays is nested" {
@@ -3342,10 +3330,9 @@ A generic type that puts a type parameter behind a pointer puts a fixed array th
 data primes = [2:u32, 3, 5, 7, 11]
 data scratch = mut [1:u32, 2, 3]
 
-func sum(xs: []u32) -> u32 {
-  let t: u32 = 0
-  for x in xs { t += x }
-  return t
+func sum(xs: []u32) -> (total: u32) {
+  total = 0
+  for x in xs { total += x }
 }
 func at(xs: []u32, i: u32) -> u32 => xs[i] ?? 0
 func make(p: [*]u32, n: u32) -> []u32 => (p, n)
@@ -3388,10 +3375,9 @@ data table = [1:u64, 2, 3, 4]          // table: *[4]u64 (const)
 data key = x"9d61b19deffd5a60"          // key: *[8]u8 (const)
 data buf = mut [0:u8; 1024]             // buf: *mut [1024]u8 (mutable, its own)
 
-func sum(xs: []u64) -> u64 {
-  let t: u64 = 0
-  for x in xs { t += x }
-  return t
+func sum(xs: []u64) -> (total: u64) {
+  total = 0
+  for x in xs { total += x }
 }
 
 test "data is viewed as slices" {
@@ -3871,7 +3857,7 @@ data cells = mut [Red; 8]          // forty zero bytes
 
 test "storing the zero leaves the other bytes" {
   cell[0] = Red
-  let bytes = cell as [*]u8
+  let bytes = cell.u8
   assert bytes[0] == 0 && bytes[1] == 1 && bytes[2] == 2 && bytes[3] == 3
   assert if let Red = cell[0] { true } else { false }
 }
@@ -4109,10 +4095,9 @@ data bits = mut [0:u32]
 
 test "a slot gives back the bits that went in" {
   bits[0] = 0x7fa00001                   // a NaN with a payload
-  let x = (bits as *f32).*
+  let x = bits.f32[0]
   let back = if let F(y) = through(F(x)) { y } else { 0.0 }
-  let out = bits as *mut f32
-  out.* = back
+  bits.f32[0] = back
   assert bits[0] == 0x7fa00001
 }
 ```
@@ -4142,9 +4127,9 @@ func is_last(p: *Wide) -> bool => if let B256 = p.* { true } else { false }
 
 test "a tag is a u8 up to 256 variants, then a u16" {
   assert sizeof(Byte) == 1 && sizeof(Wide) == 2
-  let b = bytes as [*]u8
+  let b = bytes.u8
   assert b[0] == 255 && b[1] == 0
-  let w = wides as [*]u8
+  let w = wides.u8
   assert w[0] == 0 && w[1] == 1 && w[2] == 1 && w[3] == 0
   assert is_last(&wides[0]) && !is_last(&wides[1])
 }
@@ -4180,13 +4165,13 @@ data palette: *[3]Color = [Red, Rgb(10, 20, 30), Grey(7)]
 data doc: *[2]Json = [String("hi"), Number(1.5)]
 data room = mut [0:u8; 32]
 
-func bytes(p: *Color) -> [*]u8 => p as [*]u8
+func bytes(p: *Color) -> *[5]u8 => p.u8
 func level(p: *Pixel) -> u8 => if let Grey(b) = p.c { b } else { 0 }
 
 test "the bytes of variants in data" {
-  let b = palette as [*]u8
+  let b = palette.u8
   assert b[0] == 0 && b[5] == 3 && b[6] == 10 && b[8] == 30 && b[9] == 0 && b[10] == 5 && b[11] == 7
-  let d = doc as [*]u8
+  let d = doc.u8
   assert d[0] == 3 && d[5] == 2 && d[9] == 2
   assert if let String(s) = doc[0] { s.len == 2 && (s[1] ?? 0) == 'i' } else { false }
 }
@@ -4525,10 +4510,9 @@ data bytes = mut [1:u8, 2, 3, 4]
 data word: *[!]u8 = "hey"
 data shorts: *[!]u16 = [1, 2, 3]       // laid out with a zero u16 after it
 
-func sum(s: []u8) -> u32 {
-  let n: u32 = 0
-  for b in s { n += b }
-  return n
+func sum(s: []u8) -> (total: u32) {
+  total = 0
+  for b in s { total += b }
 }
 func first(p: [*]u8) -> u8 => p[0]
 func peek(p: *u8) -> u8 => p.*
@@ -4722,15 +4706,13 @@ func wraps(x: u8) -> u8 => x + 100                 // a value wraps at run time
 func typed() -> u8 => 200:u8 + 55                  // a typed constant does not: 255
 func mixed() -> u32 => 255:u8 + 2:u32              // a u32 sum: 257
 func meant() -> u8 => 300 as u8                    // a cast is how it is meant: 44
-func quarter() -> u32 {
-  let t: u32 = 0
-  for k in n / 4 { t += two[k] }        // k is a u32#2: two[k] needs no check
-  return t
+func quarter() -> (total: u32) {
+  total = 0
+  for k in n / 4 { total += two[k] }    // k is a u32#2: two[k] needs no check
 }
-func passes() -> u32 {
-  let t: u32 = 0
-  for i in 2 - 3 { t += 1 }             // the count -1: no pass
-  return t
+func passes() -> (count: u32) {
+  count = 0
+  for i in 2 - 3 { count += 1 }         // the count -1: no pass
 }
 
 test "a constant is its exact value" {
@@ -5676,10 +5658,9 @@ A brand is in the classes `eq` and `ord` of [8.3](#83-requirements) where the ty
 ```ents
 type Name = brand []u8
 
-func spaces(n: Name) -> u32 {
-  let count = 0:u32
+func spaces(n: Name) -> (count: u32) {
+  count = 0
   for b in n { if b == ' ' { count += 1 } }
-  return count
 }
 
 test "a name is read as its bytes" {
@@ -5740,10 +5721,9 @@ data squares: *[Slot]u32 = [0, 1, 4, 9, 16, 25, 36, 49]
 data cells = mut [10:u32, 20, 30]
 
 func square(s: Slot) -> u32 => squares[s]          // proven by Slot's range
-func weight(xs: [RopeId]u32) -> u32 {
-  let sum = 0:u32
+func weight(xs: [RopeId]u32) -> (sum: u32) {
+  sum = 0
   for id, x in xs { sum += x * (id as u32) }       // id: RopeId
-  return sum
 }
 func clear(xs: [RopeId]mut u32, r: RopeId) {
   if let p = &xs[r] { p.* = 0 }
@@ -6050,13 +6030,13 @@ test "an f32 def widens from its own type, in data as in code" {
   assert wides[0] != 0.1
   assert small.* == 2.5
   assert large.* == 2.5
-  assert (zeros as *[1]u32)[0] == 0x80000000
+  assert zeros.u32[0] == 0x80000000
   assert inf > 1000000.0
   assert tie[0] == tied()
   assert tied() == 1.0
-  assert (nz as *u32).* == 0x80000000
-  assert (nzs as *u32).* == 0x80000000
-  assert (nought_neg as *u64).* == 0
+  assert nz.u32[0] == 0x80000000
+  assert nzs.u32[0] == 0x80000000
+  assert nought_neg.u64[0] == 0
   let back: f64 = (-nought) to f64
   assert 1.0 / back > 0.0
   assert m > 1000000.0
@@ -6184,12 +6164,11 @@ data msg = "hello"                  // *[5]u8
 data origin = (0.0, 0.0)            // *(f64, f64)
 data corners = [(0, 0), (4, 3)]     // *[2](i32, i32)
 
-func sum(xs: []u64) -> u64 {
-  let total: u64 = 0
+func sum(xs: []u64) -> (total: u64) {
+  total = 0
   for x in xs {
     total += x
   }
-  return total
 }
 
 test "data is a pointer to its bytes" {
@@ -8017,10 +7996,9 @@ func picked(c: bool, n: u32) -> (lo: u32, hi: u32) {
   return if c { split(n) } else { (hi: 1, lo: 2) }
 }
 
-func total(xs: []u32) -> u32 {
-  let sum: u32 = 0
+func total(xs: []u32) -> (sum: u32) {
+  sum = 0
   for x in xs { sum += x }
-  return sum
 }
 
 func pair(comptime n: u32, p: *u8) -> (p: *u8, n: u32) => (p:, n:)
@@ -8510,15 +8488,14 @@ A struct, a tuple, a fixed array, a slice or a wide integer is captured as a who
 <!-- spec:begin compile -->
 
 ```ents
-func tally(xs: []u32) -> u32 {
-  let total: u32 = 0
+func tally(xs: []u32) -> (total: u32) {
+  total = 0
   func add(x: u32) { total += x }
   func add_twice(x: u32) {             // captures and writes total, through add
     add(x)
     add(x)
   }
   for x in xs { add_twice(x) }
-  return total
 }
 
 test "a nested function calls an earlier one" {
@@ -8625,15 +8602,14 @@ type Point = (x: i32, y: i32)
 data cells = [7:u32, 8, 9]
 
 // 0, 3, 6 and 9: every third index below n
-func thirds(n: u32) -> u32 {
-  let count: u32 = 0
+func thirds(n: u32) -> (count: u32) {
+  count = 0
   let i: u32 = 0
   func skip() { i += 3 }                 // assigns the function's variable
   while i < n {
     count += 1
     skip()
   }
-  return count
 }
 
 func scaled(i: u32, k: u32) -> u32 {
@@ -8644,14 +8620,13 @@ func scaled(i: u32, k: u32) -> u32 {
   return 0
 }
 
-func walk(steps: u32) -> Point {
-  let p = Point(0, 0)
+func walk(steps: u32) -> (p: Point) {
+  p = Point(0, 0)
   func step() {
     p.x += 1                             // p is captured as its two fields
     p.y -= 1
   }
   for i in steps { step() }
-  return p
 }
 
 type Box = (arr: [3]u32, k: u32)
@@ -8806,14 +8781,13 @@ runtime index on *[4]u32 requires 'if let' or '??'
 ```
 
 ```ents
-func passes(n: u32) -> u32 {
-  let runs: u32 = 0
+func passes(n: u32) -> (runs: u32) {
+  runs = 0
   func stop() { n = 0 }
   for i in n {
     runs += 1
     stop()                               // the count was read once, before the loop
   }
-  return runs
 }
 
 test "a loop's count is read once" {
@@ -10033,24 +10007,22 @@ type Point = (x: f64, y: f64)
 func divmod(a: u32, b: u32) -> (u32, u32) => (a / b, a % b)
 
 // The sum of the decimal digits of n.
-func digit_sum(n: u32) -> u32 {
-  let t: u32 = 0
+func digit_sum(n: u32) -> (total: u32) {
+  total = 0
   let d: u32 = 0
   while n != 0 {
     (n, d) = divmod(n, 10)         // n and d exist: the pattern assigns them
-    t += d
+    total += d
   }
-  return t
 }
 
 // The n-th Fibonacci number.
-func fib(n: u32) -> u64 {
-  let a: u64 = 0
+func fib(n: u32) -> (a: u64) {
+  a = 0
   let b: u64 = 1
   for i in n {
     (a, b) = (b, a + b)            // both are computed before either is assigned
   }
-  return a
 }
 
 // The highest point of ps, or (0, 0) when none is above it.
@@ -10062,7 +10034,6 @@ func highest(ps: []Point) -> (x: f64, y: f64) {
       (x:, y:) = p                 // x = p.x, y = p.y
     }
   }
-  return (x, y)
 }
 
 test "a pattern assigns variables that exist" {
@@ -10256,14 +10227,13 @@ cannot assign u32 to u32#16 (the result of '<<=')
 ```ents
 data words = [10:u32, 20, 30, 40]
 
-func sum(p: [*]u32, n: u32) -> u32 {
-  let total: u32 = 0
+func sum(p: [*]u32, n: u32) -> (total: u32) {
+  total = 0
   let end = p + n
   while p < end {
     total += p[0]
     p += 1                      // the next u32, 4 bytes on
   }
-  return total
 }
 
 func gap(p: [*]u32, q: [*]u32) -> u32 => (q as u32) - (p as u32)
@@ -10410,12 +10380,11 @@ A view of a fixed extent is a pointer to an array, so it is ranged and looped ov
 
 ```ents
 // The sum of the four bytes of x.
-func byte_sum(x: *u32) -> u32 {
-  let t: u32 = 0
+func byte_sum(x: *u32) -> (total: u32) {
+  total = 0
   for b in x.u8 {
-    t += b
+    total += b
   }
-  return t
 }
 
 data cell = mut 0:u32
@@ -10570,13 +10539,12 @@ func last(s: []u32) -> u32 {
   return 0 when s.len == 0
   return s[s.len - 1]            // s.len is 1 or more, so one less is below it
 }
-func total(s: []u32) -> u32 {
-  let t: u32 = 0
+func total(s: []u32) -> (sum: u32) {
+  sum = 0
   while s.len > 0 {
-    t += s[0]
+    sum += s[0]
     s = s[1..]
   }
-  return t
 }
 
 test "a comparison with the length proves an index into a slice" {
@@ -10765,17 +10733,16 @@ type Node = (value: u32, next: ?*Node)
 data nodes = mut [Node(1, none), Node(2, none)]
 
 // The sum of the values of a list, up to the node whose next is none.
-func total(p: ?*Node) -> u32 {
-  let t: u32 = 0
+func total(p: ?*Node) -> (sum: u32) {
+  sum = 0
   loop {
     if let n = p {              // n is a *Node: p was not none
-      t += n.value
+      sum += n.value
       p = n.next
     } else {
       break
     }
   }
-  return t
 }
 
 // Whether a and b are both indices of xs: _ binds no element
@@ -11772,12 +11739,11 @@ test "a value nothing takes is dropped" {
 ```
 
 ```ents
-func pick(k: u32) -> u32 {
-  let t: u32 = 0
+func pick(k: u32) -> (value: u32) {
+  value = 0
   {
-    t = 6
+    value = 6
   }
-  return t
 }
 ```
 
@@ -11882,13 +11848,12 @@ func pick(c: bool) -> i32 {
 func bit(c: bool) -> u32 => if c { 1 } else { 0 }   // a constant: a u32 holds 1 and 0
 
 // The number the leading digits of s spell.
-func leading(s: []u8) -> u32 {
-  let n: u32 = 0
+func leading(s: []u8) -> (number: u32) {
+  number = 0
   for c in s {
     let d = if c >= '0' && c <= '9' { c - '0' } else { break }   // a branch that exits has no value
-    n = n * 10 + d
+    number = number * 10 + d
   }
-  return n
 }
 
 test "an if with an else is a value" {
@@ -11971,7 +11936,7 @@ test "while and loop" {
 
 <!-- spec:end -->
 
-A `for` binds one variable, `for x in xs`, or two, `for i, x in xs`: the index first, then the element. Each is a plain name. A pattern is not a binding (`for (a, b) in pairs` is a syntax error): take an element apart with a `let` in the body ([3.3](#33-variables)). A loop that doesn't use its variable still names one: `_` is not a name.
+A `for` binds one variable, `for x in xs`, or two, `for i, x in xs`: the index first, then the element. Each is a plain name. A pattern is not a binding (`for (a, b) in pairs` is a syntax error): take an element apart with a `let` in the body ([3.3](#33-variables)). A loop that doesn't use its variable writes `_` in its place, which binds nothing: `for _ in n` ([6.4](#64-let-destructuring)).
 
 #### Counting
 
@@ -11985,64 +11950,57 @@ There is no range form: `for i in 2..10` is a syntax error. Count from 0 and add
 data weights = [1:u32, 10, 100]
 data counts = [4:u32, 2, 7]
 
-func total() -> u32 {
-  let t: u32 = 0
+func total() -> (sum: u32) {
+  sum = 0
   for i in weights.len {
-    t += weights[i] * counts[i]    // i is a u32#3: neither index needs a check
+    sum += weights[i] * counts[i]  // i is a u32#3: neither index needs a check
   }
-  return t
 }
 
 // The sum of the numbers from lo up to hi, hi left out.
-func span(lo: i32, hi: i32) -> i32 {
-  let t: i32 = 0
+func span(lo: i32, hi: i32) -> (sum: i32) {
+  sum = 0
   for k in hi - lo {               // a negative count runs no pass
-    t += lo + k as i32
+    sum += lo + k as i32
   }
-  return t
 }
 
-func passes(n: u32) -> u32 {
-  let t: u32 = 0
-  for i in n {
-    t += 1
+func passes(n: u32) -> (count: u32) {
+  count = 0
+  for _ in n {
+    count += 1
   }
-  return t
 }
 
-func signed_passes(n: i32) -> u32 {
-  let t: u32 = 0
-  for i in n {
-    t += 1
+func signed_passes(n: i32) -> (count: u32) {
+  count = 0
+  for _ in n {
+    count += 1
   }
-  return t
 }
 
-func nothing() -> u32 {
-  let t: u32 = 0
-  for i in -3 {
-    t += 1
+func nothing() -> (count: u32) {
+  count = 0
+  for _ in -3 {
+    count += 1
   }
-  return t
 }
 
 // The weights of the first n kinds: n is at most 3, so i is a u32#3.
-func first(n: u32#4) -> u32 {
-  let t: u32 = 0
+func first(n: u32#4) -> (sum: u32) {
+  sum = 0
   for i in n {
-    t += weights[i]
+    sum += weights[i]
   }
-  return t
 }
 
 // A u32 count past the largest i32
-func past() -> u32 {
-  let t: u32 = 0
-  for i in 3000000000:u32 {
-    t += 1
-    break when t == 4
+func past() -> (count: u32) {
+  count = 0
+  for _ in 3000000000:u32 {
+    count += 1
+    break when count == 4
   }
-  return t
 }
 
 test "counting" {
@@ -12061,18 +12019,16 @@ test "counting" {
 ```
 
 ```ents
-func pairs() -> u32 {
-  let t: u32 = 0
-  for i, j in 5 { t += j }
-  return t
+func pairs() -> (total: u32) {
+  total = 0
+  for i, j in 5 { total += j }
 }
-func skip() -> u32 {
-  let t: u32 = 0
+func skip() -> (count: u32) {
+  count = 0
   for i in 10 {
     if i == 2 { i = 7 }
-    t += 1
+    count += 1
   }
-  return t
 }
 ```
 
@@ -12100,12 +12056,11 @@ type Spot = (c: i32, di: i32, room: i32)
 
 data grid: *[2][3]u8 = [[1, 2, 3], [4, 5, 6]]
 
-func total(list: []Spot) -> i32 {
-  let t: i32 = 0
+func total(list: []Spot) -> (sum: i32) {
+  sum = 0
   for s in list {
-    t += s.c + s.di + s.room
+    sum += s.c + s.di + s.room
   }
-  return t
 }
 
 // The index of the first c in s, or s.len.
@@ -12117,8 +12072,8 @@ func find(s: []u8, c: u8) -> u32 {
 }
 
 // How many times the values rise from one element to the next.
-func rises(xs: []i32) -> u32 {
-  let count: u32 = 0
+func rises(xs: []i32) -> (count: u32) {
+  count = 0
   let prev = xs[0] ?? 0
   for x in xs[1..] ?? xs {
     if x > prev {
@@ -12126,37 +12081,33 @@ func rises(xs: []i32) -> u32 {
     }
     prev = x
   }
-  return count
 }
 
-func grid_sum() -> u32 {
-  let t: u32 = 0
+func grid_sum() -> (sum: u32) {
+  sum = 0
   for &row in grid {               // the address of each row, a *[3]u8
     for x in row {
-      t += x
+      sum += x
     }
   }
-  return t
 }
 
 data names: *[3]*[!]u8 = ["ada", "grace", "alan"]
 
-func name_len() -> u32 {
-  let t: u32 = 0
+func name_len() -> (len: u32) {
+  len = 0
   for name in names {              // each element is a *[!]u8
-    t += cstr_len(name)
+    len += cstr_len(name)
   }
-  return t
 }
 
 data weights = [1:u32, 10, 100]
 
-func dot(xs: *[3]u32) -> u32 {
-  let t: u32 = 0
+func dot(xs: *[3]u32) -> (sum: u32) {
+  sum = 0
   for i, x in xs {
-    t += x * weights[i]            // i is a u32#3: no check
+    sum += x * weights[i]          // i is a u32#3: no check
   }
-  return t
 }
 
 // The index in xs of the first x from a place on: a loop over a range of xs,
@@ -12171,23 +12122,21 @@ func index_from(xs: []i32, x: i32, from: u32) -> i32 {
 }
 
 // No pass where lo..hi doesn't fit; the bounds are read once, before the loop.
-func span_sum(xs: []i32, lo: u32, hi: u32) -> i32 {
-  let t = 0
+func span_sum(xs: []i32, lo: u32, hi: u32) -> (sum: i32) {
+  sum = 0
   for i, x in xs[lo..hi] ?? [] {
     lo = 0
-    t += x * 10 + i as i32
+    sum += x * 10 + i as i32
   }
-  return t
 }
 
 data nothing: *[0]u32 = []
 
-func empty() -> u32 {
-  let t: u32 = 0
+func empty() -> (count: u32) {
+  count = 0
   for x in nothing {               // a *[0]u32 runs no pass
-    t += 1
+    count += 1
   }
-  return t
 }
 
 test "element loops" {
@@ -12238,41 +12187,37 @@ a loop count must be an integer of at most 32 bits, not i64
 data name = "abc":*[!]u8
 data grid: *[2][3]i32 = [[1, 2, 3], [4, 5, 6]]
 
-func bytes(z: *[!]u8) -> u32 {
-  let t: u32 = 0
+func bytes(z: *[!]u8) -> (sum: u32) {
+  sum = 0
   for c in z {                     // up to its zero
-    t += c
+    sum += c
   }
-  return t
 }
 
-func cells() -> i32 {
-  let t: i32 = 0
+func cells() -> (sum: i32) {
+  sum = 0
   for &row in grid {               // the address of each row, a *[3]i32
     for x in row {
-      t += x
+      sum += x
     }
   }
-  return t
 }
 
 data samples = [1:u32, 2, 3]
 data weights = [3:u32, 2, 1]
 
-func dot() -> u32 {
-  let t: u32 = 0
+func dot() -> (sum: u32) {
+  sum = 0
   for i in samples.len {           // i is a u32#3: it indexes both
-    t += samples[i] * weights[i]
+    sum += samples[i] * weights[i]
   }
-  return t
 }
 
-func literal() -> i32 {
-  let t: i32 = 0
+func literal() -> (sum: i32) {
+  sum = 0
   for x in &[1, 2, 3] {            // & lays the literal out
-    t += x
+    sum += x
   }
-  return t
 }
 
 func first_column(p: *mut [2][3]i32) {
@@ -12316,22 +12261,20 @@ func step() {
   }
 }
 
-func weighted() -> i32 {
-  let t: i32 = 0
+func weighted() -> (sum: i32) {
+  sum = 0
   for i, &p in particles {
-    t += p.x * (i as i32 + 1)
+    sum += p.x * (i as i32 + 1)
   }
-  return t
 }
 
-func cells() -> i32 {
-  let t: i32 = 0
+func cells() -> (sum: i32) {
+  sum = 0
   for &row in grid {               // a *[3]i32
     for x in row {
-      t += x
+      sum += x
     }
   }
-  return t
 }
 
 func clear(s: []mut u8) {
@@ -12477,13 +12420,12 @@ A loop's variables are read-only: its counter, its index and its element. Assign
 <!-- spec:begin compile -->
 
 ```ents
-func steer() -> u32 {
-  let passes: u32 = 0
+func steer() -> (passes: u32) {
+  passes = 0
   for i in 10 {
     passes += 1
     if i == 2 { i = 7 }
   }
-  return passes
 }
 func shift(xs: []u32) -> u32 {
   let last: u32 = 0
@@ -12493,14 +12435,13 @@ func shift(xs: []u32) -> u32 {
   }
   return last
 }
-func zero(xs: []u32) -> u32 {
-  let t: u32 = 0
+func zero(xs: []u32) -> (total: u32) {
+  total = 0
   let y: u32 = 0
   for x in xs {
     (x, y) = (0, 1)
-    t += x
+    total += x
   }
-  return t
 }
 ```
 
@@ -12512,14 +12453,13 @@ cannot assign to 'x': a loop variable is read-only: copy it into a let to change
 
 ```ents
 // Each index plus 100: a copy changes, the index does not.
-func shifted(xs: []u32) -> u32 {
-  let t: u32 = 0
+func shifted(xs: []u32) -> (sum: u32) {
+  sum = 0
   for i, x in xs {
     let k = i
     k += 100
-    t += k
+    sum += k
   }
-  return t
 }
 
 test "a copy of a loop variable is a variable" {
@@ -12545,15 +12485,14 @@ test "a copy of a loop variable is a variable" {
 data grid: *[3][3]u8 = [[1, 2, 0], [3, 0, 4], [0, 5, 6]]
 
 // The sum of each row's cells before its first 0.
-func leading() -> u32 {
-  let t: u32 = 0
+func leading() -> (sum: u32) {
+  sum = 0
   for &row in grid {
     for c in row {
       break when c == 0            // leaves the loop over the cells
-      t += c
+      sum += c
     }                              // and the loop over the rows goes on
   }
-  return t
 }
 
 // The index of the first row of grid that holds x, or grid.len.
@@ -12642,18 +12581,17 @@ func at_least(x: i32, lo: i32) -> i32 {
 }
 
 // The sum of xs, of which a 1 counts for nothing and anything above 9 for 9.
-func capped_sum(xs: []u32) -> u32 {
-  let t: u32 = 0
+func capped_sum(xs: []u32) -> (total: u32) {
+  total = 0
   for x in xs {
     do {
       break when x > 9             // leaves the do
       continue when x == 1         // passes over the do: the next x
-      t += x
+      total += x
       continue
     }
-    t += 9
+    total += 9
   }
-  return t
 }
 
 test "break and continue go to the do or loop they name" {
@@ -12700,14 +12638,13 @@ test "break and continue go to the do or loop they name" {
 ```
 
 ```ents
-func once() -> u32 {
-  let n: u32 = 0
+func once() -> (count: u32) {
+  count = 0
   loop {
-    n += 1
+    count += 1
     break
-    n += 10                      // a statement of its own, after the break
+    count += 10                  // a statement of its own, after the break
   }
-  return n
 }
 
 test "a label is on its break's line" {
@@ -12764,14 +12701,13 @@ func price(paid: bool) -> u32 {
 }
 
 // The sum of the even numbers of xs, up to the first negative one.
-func even_sum(xs: []i32) -> i32 {
-  let t: i32 = 0
+func even_sum(xs: []i32) -> (sum: i32) {
+  sum = 0
   for x in xs {
     break when x < 0
     continue when x % 2 != 0
-    t += x
+    sum += x
   }
-  return t
 }
 
 global seen: u32 = 0
@@ -12927,19 +12863,18 @@ func alloc(n: u32) -> [*]mut u8 {
 func reset(mark: u32) { top = mark }
 
 // The sum of the squares below n, built in scratch memory.
-func sum_squares(n: u32) -> u32 {
+func sum_squares(n: u32) -> (sum: u32) {
   let mark = top
   defer reset(mark)                // frees the scratch memory on every way out
   return 0 when n == 0             // runs reset(mark) first
-  let squares = alloc(n * 4) as [*]mut u32
+  let squares = alloc(n * 4).u32
   for i in n {
     squares[i] = i * i
   }
-  let t: u32 = 0
-  for i in n {
-    t += squares[i]
+  sum = 0
+  for x in squares[..n] {
+    sum += x
   }
-  return t
 }
 
 test "defer frees on every way out" {
@@ -13474,11 +13409,9 @@ test "the other parts of an assignment keep their types" {
   assert a == 5 && w == 3
 }
 
-func either(c: bool, x: i32, y: u32) -> i64 {
-  let a: i64 = 0
+func either(c: bool, x: i32, y: u32) -> (a: i64) {
   (a, _) = if c { (x as i64, 1) } else { (y, 2) }         // y widens to the other branch's i64
   (a, _) = if c { (a, 1:u8) } else { (a, 300:u16) }
-  return a
 }
 
 func nested(c: bool, x: i32, y: u32) -> i64 {
@@ -13488,16 +13421,12 @@ func nested(c: bool, x: i32, y: u32) -> i64 {
   return a + b
 }
 
-func bound(p: ?*u8, x: i32, y: u32) -> i64 {
-  let a: i64 = 0
+func bound(p: ?*u8, x: i32, y: u32) -> (a: i64) {
   (a, _) = if let q = p { (x as i64, q.*) } else { (y, 0:u8) }       // q is seen in its branch
-  return a
 }
 
-func stops(stop: bool, c: bool, x: i32, y: u32) -> i64 {
-  let a: i64 = 0
+func stops(stop: bool, c: bool, x: i32, y: u32) -> (a: i64) {
   (a, _) = if stop { return 0 } elif c { (x as i64, 1) } else { (y, 2) }   // a branch that exits gives nothing
-  return a
 }
 
 data nine = [9:u8]
@@ -13665,13 +13594,12 @@ Each file is one module, however many modules import it and however they write i
 export global calls: u32 = 0
 
 // How many times c occurs in s
-export func count(s: []u8, c: u8) -> u32 {
-  let n: u32 = 0
+export func count(s: []u8, c: u8) -> (found: u32) {
+  found = 0
   calls += 1
   for b in s {
-    if b == c { n += 1 }
+    if b == c { found += 1 }
   }
-  return n
 }
 
 test "count" {
@@ -13907,7 +13835,6 @@ export func nearest(points: []Point, target: Point) -> (index: u32, dist: f32) {
       dist = d
     }
   }
-  return (index, dist)
 }
 
 test "nearest" {
@@ -13926,10 +13853,7 @@ A pointer or slice the host passes is checked where it comes in, once, before th
 ```ents
 memory 1
 
-export func last(xs: []u64) -> u64 {
-  if let x = xs[xs.len - 1] { return x }
-  return 0
-}
+export func last(xs: []u64) -> u64 => xs[xs.len - 1] ?? 0
 
 test "a slice that lies in memory" {
   assert last(&[1, 2, 3]) == 3
@@ -14234,7 +14158,7 @@ type Pt = (q: i32, r: i32)
 func pick(comptime T: type, first: bool, a: T, b: T) -> T => if first { a } else { b }
 func head(comptime T: type, xs: []T) -> T {
   assert xs.len > 0
-  return xs.ptr[0]
+  return xs[0]
 }
 
 export func a(c: bool, x: u8, y: u32) -> u32 => pick(u32, c, x, y)      // x is widened, as for any u32 parameter
@@ -14254,7 +14178,7 @@ In that position a name is read as a type even if a variable of the same name is
 func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }
 func head(comptime T: type, xs: []T) -> T {
   assert xs.len > 0
-  return xs.ptr[0]
+  return xs[0]
 }
 func swap(comptime T: type, a: *mut T, b: *mut T) {
   let tmp = a.*
@@ -14531,12 +14455,11 @@ A call in the body is checked once too, with the types as they are there: a func
 
 ```ents
 func hash_u32(k: u32) -> u32 => k * 0x45d9f3b
-func hash_bytes(k: []u8) -> u32 {
-  let h: u32 = 0x811c9dc5
+func hash_bytes(k: []u8) -> (h: u32) {
+  h = 0x811c9dc5
   for w in k {
     h = (h ^ w) * 0x01000193
   }
-  return h
 }
 func eq_u32(a: u32, b: u32) -> bool => a == b
 func eq_bytes(a: []u8, b: []u8) -> bool {
@@ -14557,12 +14480,11 @@ export func g(a: u32, b: u32) -> bool => same(u32, a, b, hash_u32, eq_u32)
 
 ```ents same-wasm
 func hash_u32(k: u32) -> u32 => k * 0x45d9f3b
-func hash_bytes(k: []u8) -> u32 {
-  let h: u32 = 0x811c9dc5
+func hash_bytes(k: []u8) -> (h: u32) {
+  h = 0x811c9dc5
   for w in k {
     h = (h ^ w) * 0x01000193
   }
-  return h
 }
 func eq_u32(a: u32, b: u32) -> bool => a == b
 func eq_bytes(a: []u8, b: []u8) -> bool {
@@ -14895,18 +14817,16 @@ T is not a struct or tuple type: it has no constructor; to convert a number writ
 data space = mut [0:u8; 1024]
 global top: u32 = 0
 
-func alloc(n: u32) -> u32 {
-  let p: u32 = (space as u32) + top
+func alloc(n: u32) -> (at: u32) {
+  at = (space as u32) + top
   top += n
-  return p
 }
 
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 
-func vec(comptime T: type, cap: u32) -> *mut Vec(T) {
-  let v = alloc(sizeof(Vec(T))) as *mut Vec(T)
+func vec(comptime T: type, cap: u32) -> (v: *mut Vec(T)) {
+  v = alloc(sizeof(Vec(T))) as *mut Vec(T)
   v.* = Vec(T)(alloc(cap * sizeof(T)) as [*]mut T, 0, cap)
-  return v
 }
 
 func push(comptime T: type, v: *mut Vec(T), x: T) {
@@ -15087,13 +15007,12 @@ argument 2 of 'sort' must be a function declared at module level: 'ascending' is
 Each instance of a generic has its own nested functions, `over<u32>.big` and `over<f64>.big` here:
 
 ```ents
-func over(comptime T: ord, xs: []T, limit: T) -> u32 {
-  let n: u32 = 0
+func over(comptime T: ord, xs: []T, limit: T) -> (count: u32) {
+  count = 0
   func big(x: T) -> bool => x > limit
   for x in xs {
-    if big(x) { n += 1 }
+    if big(x) { count += 1 }
   }
-  return n
 }
 
 data small = [1:u32, 5, 9]
@@ -15137,12 +15056,11 @@ A step that lists the fields of the struct it returns:
 ```ents
 type Stats = (sum: f64, n: u32)
 
-func fold(comptime step: (Stats, f64) -> Stats, xs: []f64) -> Stats {
-  let s: Stats = Stats(0.0, 0)
+func fold(comptime step: (Stats, f64) -> Stats, xs: []f64) -> (stats: Stats) {
+  stats = Stats(0.0, 0)
   for x in xs {
-    s = step(s, x)
+    stats = step(stats, x)
   }
-  return s
 }
 func add(s: Stats, x: f64) -> (sum: f64, n: u32) => (s.sum + x, s.n + 1)
 
@@ -15229,12 +15147,11 @@ export func c(x: u32) -> u32 => k(inc, x)
 A **value parameter**, `comptime n: u32`, is given a number at compile time. Inside the function `n` is that number. It can stand where a number can, and it can size a type: `[n]T` is an array of `n` elements, `*[n]T` a pointer to one, `u32#n` a number below `n`. Each number the function is called with makes an instance of its own, so a length that is a value parameter is part of the instance's types, and whatever the compiler proves from a length written as a number it proves from `n`.
 
 ```ents
-func sum(comptime n: u32, xs: *[n]u32) -> u32 {
-  let total: u32 = 0
+func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
+  total = 0
   for i in n {
     total += xs[i]
   }
-  return total
 }
 
 data primes = [2:u32, 3, 5, 7]
@@ -15254,19 +15171,17 @@ test "each length is its own function" {
 compiles to exactly the module this does:
 
 ```ents same-wasm
-func sum_4(xs: *[4]u32) -> u32 {
-  let total: u32 = 0
+func sum_4(xs: *[4]u32) -> (total: u32) {
+  total = 0
   for i in 4 {
     total += xs[i]
   }
-  return total
 }
-func sum_8(xs: *[8]u32) -> u32 {
-  let total: u32 = 0
+func sum_8(xs: *[8]u32) -> (total: u32) {
+  total = 0
   for i in 8 {
     total += xs[i]
   }
-  return total
 }
 
 data primes = [2:u32, 3, 5, 7]
@@ -15378,10 +15293,9 @@ Its range is its value, as a typed literal's is ([Ranged Integers](#ranged-integ
 ```ents
 func small(comptime n: u32) -> u8 => n
 func sign(comptime k: i8) -> u8 => k
-func count(comptime n: u64) -> u32 {
-  let t: u32 = 0
-  for i in n { t += 1 }
-  return t
+func count(comptime n: u64) -> (passes: u32) {
+  passes = 0
+  for i in n { passes += 1 }
 }
 export func a() -> u8 => small(200)
 export func b() -> u8 => small(300)
@@ -15483,10 +15397,9 @@ Two numbers are compared by how much the one is more than the other, where what 
 ```ents
 func Ring(comptime n: u32) -> type => (head: u32#n, items: [n]u8)
 
-func sum(comptime n: u32, p: *[n]u8) -> u32 {
-  let total: u32 = 0
+func sum(comptime n: u32, p: *[n]u8) -> (total: u32) {
+  total = 0
   for i in n + 1 { total += p[i] }
-  return total
 }
 func all(comptime n: u32, p: *[n]u8) -> []u8 => p[0..n + 1]
 func grow(comptime n: u32, p: *[n]u8) -> *[n + 1]u8 => p
@@ -15520,12 +15433,8 @@ type '[n + 70000]u8' is too large: written out in full it has more than 65536 pa
 
 ```ents
 func join(comptime a: u32, comptime b: u32, x: *[a]u8, y: *[b]u8, out: *mut [a + b]u8) {
-  for i in a {
-    out[i] = x[i]
-  }
-  for j in b {
-    out[a + j] = y[j]
-  }
+  out[..a] = x
+  out[a..] = y
 }
 
 data buf = mut [0:u8; 5]
@@ -15566,12 +15475,11 @@ test "indexes proven by their ranges" {
 **`n = 0`** is a number like any other, so an instance for it is refused exactly where the same function written by hand for 0 is. `u32#0` is no type, so `get` cannot be made for an empty array (`range bound must be at least 1: u32#0 has no values, in get(n = 0, T = u16)`). A loop `for i in 0` counts with a plain `u32`, since its counter has no values to range over, so nothing it indexes is proven:
 
 ```ents
-func sum(comptime n: u32, xs: *[n]u32) -> u32 {
-  let total: u32 = 0
+func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
+  total = 0
   for i in n {
     total += xs[i]
   }
-  return total
 }
 
 data nothing: *[0]u32 = []
@@ -15693,12 +15601,11 @@ export func cube(x: u64) -> u64 => pow(3, x)
 An array of arrays with value-parameter lengths is read as one written by hand: here `m[i][i]` loads the cell at `(i × n + i) × 4`, both indexes proven by `i: u32#n`.
 
 ```ents
-func trace(comptime n: u32, m: *[n][n]i32) -> i32 {
-  let t: i32 = 0
+func trace(comptime n: u32, m: *[n][n]i32) -> (total: i32) {
+  total = 0
   for i in n {
-    t += m[i][i]
+    total += m[i][i]
   }
-  return t
 }
 
 data grid: *[3][3]i32 = [[1, 2, 3], [4, 5, 6], [7, 8, 9]]
@@ -16255,10 +16162,9 @@ data three = [1, 2, 3]
 data four = [4, 5, 6, 7]
 data rows: *[2][]i32 = [[1, 2], [3, 4, 5]]
 
-func total(xs: []i32) -> i32 {
-  let t: i32 = 0
-  for x in xs { t += x }
-  return t
+func total(xs: []i32) -> (sum: i32) {
+  sum = 0
+  for x in xs { sum += x }
 }
 
 func lengths() -> u32 {
@@ -16338,7 +16244,7 @@ test "a struct in memory is its fields, packed" {
   assert sizeof(Lane) == 12
   assert sizeof(Slot) == 16
   assert sizeof(Mixed) == 11
-  let bytes = mixed as [*]u8
+  let bytes = mixed.u8                    // a *[11]u8
   assert bytes[1] == 3                    // b starts right after a, its low byte first
   assert bytes[2] == 2
   assert bytes[3] == 4                    // and c right after b
@@ -16359,17 +16265,16 @@ data one: *mut Spot = mut (0, 0, 0)
 
 func sum(s: Spot) -> i32 => s.c + s.di + s.room
 
-func demo(list: [*]mut Spot, k: u32, p: *mut Spot, all: []Spot) -> i32 {
+func demo(list: [*]mut Spot, k: u32, p: *mut Spot, all: []Spot) -> (total: i32) {
   list[k] = Spot(20, 1, 2)          // three stores
   let s = list[k]                   // three loads: s is a copy, in registers
   p.* = s                           // three stores through a pointer to one struct
   p.di += 1                         // one field through the pointer (p.* is implied)
   list[k + 1] = list[k]             // its 12 bytes: an i64 and an i32, loaded and stored
-  let t = sum(p.*) + sum(list[k])   // loaded, and passed by value
+  total = sum(p.*) + sum(list[k])   // loaded, and passed by value
   for spot in all {                 // each element in turn
-    t += spot.room
+    total += spot.room
   }
-  return t
 }
 
 test "structs in memory are loaded and stored field by field" {
@@ -16419,7 +16324,7 @@ test "an extern struct is laid out as C lays it out" {
   assert sizeof(Tail) == 16
   assert sizeof(Ciovec) == 8
   assert (stat as u32) % 8 == 0           // data starts aligned to its type
-  let bytes = stat as [*]u8
+  let bytes = stat.u8                     // a *mut [24]u8
   assert bytes[0] == 2 && bytes[1] == 0   // filetype, then a byte of padding
   assert bytes[2] == 3                    // flags at 2
   assert bytes[8] == 4                    // rights_base at 8
@@ -16428,7 +16333,7 @@ test "an extern struct is laid out as C lays it out" {
   let p: Packed = stat.*                  // the same fields, in registers
   assert p.rights_inheriting == 5
   assert bump(tails, 1) == 5
-  assert (tails as [*]u8)[24] == 5        // the second Tail's b
+  assert tails.u8[24] == 5                // the second Tail's b
 }
 ```
 
@@ -16489,21 +16394,19 @@ func spawn(x: i32, y: i32) -> ?*mut Entity {
 func x_of(i: u32) -> i32 => (pool.items[i] ?? Entity(-1, -1, false)).x
 func move(k: u32#64, dx: i32) { pool.items[k].x += dx }
 
-func alive() -> u32 {
-  let n: u32 = 0
+func alive() -> (living: u32) {
+  living = 0
   for e in pool.items {
-    if e.alive { n += 1 }
+    if e.alive { living += 1 }
   }
-  return n
 }
 
 func all() -> *mut [64]Entity => &pool.items
 func count_cell() -> *mut u32 => &pool.count
 func set_tile(r: u32#3, c: u32#4, v: u8) { map.tiles[r][c] = v }
-func sum(s: []u8) -> u32 {
-  let t: u32 = 0
-  for x in s { t += x }
-  return t
+func sum(s: []u8) -> (total: u32) {
+  total = 0
+  for x in s { total += x }
 }
 func row_sum(r: u32#3) -> u32 => sum(&map.tiles[r])  // a row is passed by its address
 func swap_rows(a: u32#3, b: u32#3) {
@@ -16547,10 +16450,9 @@ type Bag = (count: u32, items: [3]u32)
 data bag: *mut Bag = mut (0, [1, 2, 3])
 data src = [7:u32, 8, 9]
 
-func sum(xs: []u32) -> u32 {
-  let t: u32 = 0
-  for x in xs { t += x }
-  return t
+func sum(xs: []u32) -> (total: u32) {
+  total = 0
+  for x in xs { total += x }
 }
 
 test "a whole array field is its value; & is its place" {
@@ -16858,7 +16760,7 @@ test "copies and fills are range assignments" {
   assert words[2] == 3
   words[..] = 0
   assert words[3] == 0
-  clear(words.ptr as [*]mut u8, 3)     // three bytes: words[0] was 0 already
+  clear(words.u8, 3)                    // three bytes: words[0] was 0 already
   assert words[0] == 0
 }
 ```
@@ -17152,7 +17054,7 @@ test "a copy gives the target what the source held" {
 }
 
 test "a copy moves the padding too" {
-  let bytes = ports as [*]mut u8
+  let bytes = ports.u8                          // a *mut [16]u8
   bytes[1] = 7                                  // between a and b of the first
   ports[1] = ports[0]                           // one i64
   assert ports[1].a == 1 && ports[1].b == 2
@@ -17760,8 +17662,8 @@ export memory
 data input = mut [0:u8; 65536]
 
 // The sum of the numbers in text, one to a line
-func total(text: []u8) -> u64 {
-  let sum: u64 = 0
+func total(text: []u8) -> (sum: u64) {
+  sum = 0
   let rest = text
   while rest.len > 0 {
     let (line:, rest: after) = next_line(rest)
@@ -17769,7 +17671,6 @@ func total(text: []u8) -> u64 {
     sum += value
     rest = after
   }
-  return sum
 }
 
 // Prints the sum of the numbers on standard input
@@ -17837,7 +17738,7 @@ func count(bits: []u8) -> [4]u32 {
   let c = zeroed_one([4]u32)
   for u in bits {
     for b in 4 {
-      c[b] += (u >> b as u8) & 1
+      c[b] += (u >> b) & 1
     }
   }
   return c.*
@@ -18063,13 +17964,12 @@ instance.exports.main()
 export func fib(n: u32) -> u32 => if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
 
 // Iterative: the pair (a, b) steps along the sequence, both at once
-export func fib_fast(n: u32) -> u64 {
-  let a: u64 = 0
+export func fib_fast(n: u32) -> (a: u64) {
+  a = 0
   let b: u64 = 1
-  for i in n {
+  for _ in n {
     (a, b) = (b, a + b)
   }
-  return a
 }
 
 test "the two agree" {
@@ -18081,19 +17981,18 @@ test "the two agree" {
 
 <!-- spec:end -->
 
-`fib_fast` initializes `a` to zero and returns it after the loop. `(a, b) = (b, a + b)` reads the whole tuple before it assigns either variable ([4.5](#assigning-several-variables)).
+`fib_fast` names its result `a`: it sets it to zero, and the end of the body returns it ([3.4](#34-functions)). The body does not read the loop's counter, so it is written `_`. `(a, b) = (b, a + b)` reads the whole tuple before it assigns either variable ([4.5](#assigning-several-variables)).
 
 ### 14.3 Sum of a Slice
 
 <!-- spec:begin compile -->
 
 ```ents
-export func sum(xs: []i32) -> i32 {
-  let total: i32 = 0
+export func sum(xs: []i32) -> (total: i32) {
+  total = 0
   for x in xs {
     total += x
   }
-  return total
 }
 
 test "sum" {
@@ -18115,8 +18014,7 @@ data digits = "0123456789abcdef"
 
 // The 4 bytes of a word as 8 hex digits
 export func to_hex(bytes: *[4]u8, out: *mut [8]u8) {
-  for i in bytes.len {
-    let b = bytes[i]
+  for i, b in bytes {
     out[i * 2] = digits[b >> 4]
     out[i * 2 + 1] = digits[b & 15]
   }
@@ -18134,7 +18032,7 @@ test "to_hex" {
 
 <!-- spec:end -->
 
-Every index here is proven in range when the program is compiled, so each one is a plain load or store with no check ([Ranged Integers](#ranged-integers)): `i` counts to the constant `bytes.len` and is a `u32#4`, so `i * 2 + 1` is below 8, and a `u8` shifted right by 4, or masked with 15, is below 16.
+Every index here is proven in range when the program is compiled, so each one is a plain load or store with no check ([Ranged Integers](#ranged-integers)): `i` is the index of a loop over `bytes`, a `*[4]u8`, and is a `u32#4`, so `i * 2 + 1` is below 8, and a `u8` shifted right by 4, or masked with 15, is below 16.
 
 ### 14.5 Looking Up a Record
 
@@ -18172,7 +18070,7 @@ test "a planet is found by name" {
 
 <!-- spec:end -->
 
-`planets` is laid out in the data section: four structs, each a slice and a number. `&planets[i]` is the address of one, a `*Planet`, and `p.name` reads its field from memory. `find` returns an optional pointer, none (`0`) when no planet has the name, and `if let` gives the plain pointer where there is one ([Optional Types](#optional-types)). In `same`, `b[i]` is checked against `b.len` at run time, and `?? 0` gives the value to use when it is out of range ([4.7](#47-bounds-checked-indexing)).
+`planets` is laid out in the data section: four structs, each a slice and a number. `for &p in planets` gives `p` the address of each, a `*Planet`, and `p.name` reads its field from memory. `find` returns an optional pointer, none (`0`) when no planet has the name, and `if let` gives the plain pointer where there is one ([Optional Types](#optional-types)). In `same`, `b[i]` is checked against `b.len` at run time, and `?? 0` gives the value to use when it is out of range ([4.7](#47-bounds-checked-indexing)).
 
 ### 14.6 Month Names
 
@@ -18201,12 +18099,11 @@ test "month" {
 
 ```ents
 // How many elements of xs `keep` says yes to
-func count(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> u32 {
-  let n: u32 = 0
+func count(comptime T: type, xs: []T, comptime keep: (T) -> bool) -> (kept: u32) {
+  kept = 0
   for x in xs {
-    if keep(x) { n += 1 }
+    if keep(x) { kept += 1 }
   }
-  return n
 }
 
 func passing(score: u32) -> bool => score >= 50

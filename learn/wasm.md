@@ -488,19 +488,17 @@ A `return` that ends a function's body is no `return` instruction: its value is 
 ### Loops
 
 ```ents
-export func triangle(n: u32) -> u32 {
-  let total: u32 = 0
+export func triangle(n: u32) -> (total: u32) {
+  total = 0
   for i in n { total += i }
-  return total
 }
 
-export func collatz(n: u32) -> u32 {
-  let steps: u32 = 0
+export func collatz(n: u32) -> (steps: u32) {
+  steps = 0
   while n != 1 {
     n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
     steps += 1
   }
-  return steps
 }
 ```
 
@@ -535,14 +533,13 @@ export func collatz(n: u32) -> u32 {
 A `for` over a slice walks a pointer along it, counting the elements left; with an index, `for i, x`, it counts the index instead, and reads each element at the slice's address plus the index times its size. Either tests the length once, before the first pass, and then at the bottom of each. `continue when` and `break when` are each one `br_if`, and `return ... when` is an `if` around a `return`:
 
 ```ents
-func total(s: []u16) -> u32 {
-  let sum: u32 = 0
+func total(s: []u16) -> (sum: u32) {
+  sum = 0
   for x in s {
     continue when x == 0
     break when x == 0xFFFF
     sum += x
   }
-  return sum
 }
 
 func find(s: []u8, b: u8) -> u32 {
@@ -560,22 +557,22 @@ test "loops over slices" {
 (func $total (param $s_ptr i32) (param $s_len i32) (result i32)
   (local $sum i32)
   (local $x i32)
-  (local $__for_ptr_51 i32)
-  (local $__for_left_51 i32)
+  (local $__for_ptr_49 i32)
+  (local $__for_left_49 i32)
   (local.set $sum (i32.const 0))
   (local.get $s_ptr) (local.get $s_len)
-  (local.set $__for_left_51)
-  (local.set $__for_ptr_51)
-  (if $break (local.get $__for_left_51)
+  (local.set $__for_left_49)
+  (local.set $__for_ptr_49)
+  (if $break (local.get $__for_left_49)
     (then
       (loop $__next
-        (local.set $x (i32.load16_u (local.get $__for_ptr_51)))
+        (local.set $x (i32.load16_u (local.get $__for_ptr_49)))
         (block $continue
           (br_if $continue (i32.eq (local.get $x) (i32.const 0)))
           (br_if $break (i32.eq (local.get $x) (i32.const 65535)))
           (local.set $sum (i32.add (local.get $sum) (local.get $x))))
-        (local.set $__for_ptr_51 (i32.add (local.get $__for_ptr_51) (i32.const 2)))
-        (br_if $__next (local.tee $__for_left_51 (i32.sub (local.get $__for_left_51) (i32.const 1)))))))
+        (local.set $__for_ptr_49 (i32.add (local.get $__for_ptr_49) (i32.const 2)))
+        (br_if $__next (local.tee $__for_left_49 (i32.sub (local.get $__for_left_49) (i32.const 1)))))))
   (local.get $sum))
 (func $find (param $s_ptr i32) (param $s_len i32) (param $b i32) (result i32)
   (local $x i32)

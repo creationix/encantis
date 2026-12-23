@@ -55,7 +55,7 @@ No memory is involved. `divmod` returns two `i32`s on the WebAssembly stack, and
 
 A caller can use `divmod(17, 5).q`. Inside a block the names in the signature also declare local variables. In `minmax` we give both a value before the loop, so even an empty slice has an answer. Reaching the closing brace or writing a bare `return` returns them in order. A `return value` gives the answer directly. In every case the answer is saved before deferred calls run.
 
-One named result is just one value. The caller of `sum` gets a `u32`. The assignment to `total` matters because `+=` reads the old value.
+One named result is just one value. The caller of `sum` gets a `u32`. Name the result whenever a function builds it in a variable: the name takes the place of a `let` at the start and a `return total` at the end. The assignment to `total` matters because `+=` reads the old value.
 
 ```ents
 func sum(xs: []u32) -> (total: u32) {
@@ -119,13 +119,12 @@ A generic that works on several types and needs a function for each, such as a h
 A function declared inside another can read and change the variables of the function around it that are declared before it.
 
 ```ents
-func count_over(xs: []u32, limit: u32) -> u32 {
-  let n: u32 = 0
+func count_over(xs: []u32, limit: u32) -> (n: u32) {
+  n = 0
   func note(x: u32) {
     if x > limit { n += 1 }
   }
   for x in xs { note(x) }
-  return n
 }
 
 test "a nested function" {
@@ -172,13 +171,12 @@ export func dist2(a: Point, b: Point) -> f32 {
 }
 export func near(p: Point) -> bool => p.dist2(Point(0.0, 0.0)) < 1.0
 
-export func count_over(xs: []u32, limit: u32) -> u32 {
-  let n: u32 = 0
+export func count_over(xs: []u32, limit: u32) -> (n: u32) {
+  n = 0
   func note(x: u32) {
     if x > limit { n += 1 }
   }
   for x in xs { note(x) }
-  return n
 }
 ```
 
