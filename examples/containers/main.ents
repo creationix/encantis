@@ -62,11 +62,11 @@ export func visited(n: u32) -> u32 {
 }
 
 // How often the walk is at its most visited cell
-export func busiest(n: u32) -> u32 {
+export func busiest(n: u32) -> (most: u32) {
   let scope = mark()
   defer reset(scope)
   let visits = map(Cell, u32, 2, hash_cell, eq_cell)
-  let most: u32 = 0
+  most = 0
   for i in n {
     let c = step(i)
     let count = if let seen = visits.lookup(c) {
@@ -78,7 +78,6 @@ export func busiest(n: u32) -> u32 {
     }
     most = max(most, count)
   }
-  return most
 }
 
 // The cells of the walk of n steps from step 7, in reading order, on the

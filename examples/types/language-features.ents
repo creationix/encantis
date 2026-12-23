@@ -61,12 +61,11 @@ func fizzbuzz(n: u32) -> Say {
 
 // === Loops ===
 
-func sum_range(n: u32) -> u32 {
-  let total: u32 = 0
+func sum_range(n: u32) -> (total: u32) {
+  total = 0
   for i in n {
     total += i
   }
-  return total
 }
 
 func fibonacci(n: u32) -> u32 {
@@ -77,13 +76,12 @@ func fibonacci(n: u32) -> u32 {
   return a
 }
 
-func collatz_steps(n: u32) -> u32 {
-  let steps: u32 = 0
+func collatz_steps(n: u32) -> (steps: u32) {
+  steps = 0
   while n > 1 {
     n = if n % 2 == 0 { n / 2 } else { n * 3 + 1 }
     steps += 1
   }
-  return steps
 }
 
 // === Float operations ===

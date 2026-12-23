@@ -65,8 +65,8 @@ export func free(ptr: u32) {
 }
 
 // How many bytes the blocks in use hold.
-export func heap_used() -> u32 {
-  let total: u32 = 0
+export func heap_used() -> (total: u32) {
+  total = 0
   init()
   let at: u32 = 0
   while at < heap.len {
@@ -74,7 +74,6 @@ export func heap_used() -> u32 {
     if block.free == 0 { total += block.size }
     at += sizeof(Header) + block.size
   }
-  return total
 }
 
 test "malloc returns valid offsets" {

@@ -10,12 +10,11 @@ import "../../lib/stack" (
 )
 
 // n is inferred from the length of the array, or written.
-func sum(comptime n: u32, xs: *[n]u32) -> u32 {
-  let total: u32 = 0
+func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {
+  total = 0
   for i in n {
     total += xs[i]
   }
-  return total
 }
 
 // n and T from a value array held in registers: v[n - 1] is a constant index.
@@ -37,12 +36,11 @@ func join(comptime a: u32, comptime b: u32, x: *[a]u8, y: *[b]u8, out: *mut [a +
 func get(comptime n: u32, comptime T: type, xs: *[n]T, i: u32#n) -> T => xs[i]
 
 // n rows of n in place: m[i][i] is the cell (i * n + i) * 4 bytes on.
-func trace(comptime n: u32, m: *[n][n]i32) -> i32 {
-  let t: i32 = 0
+func trace(comptime n: u32, m: *[n][n]i32) -> (total: i32) {
+  total = 0
   for i in n {
-    t += m[i][i]
+    total += m[i][i]
   }
-  return t
 }
 
 // n zeroed bytes on the stack of lib/stack.ents, typed by their number.

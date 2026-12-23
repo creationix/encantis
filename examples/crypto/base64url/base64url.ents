@@ -75,8 +75,8 @@ func decoded_len(n: u32) -> u32 => n / 4 * 3 + if n % 4 < 2 { 0 } else { n % 4 -
 
 // The n characters at src as one number, 6 bits each, the first highest, or
 // `failed` when one of them is outside the alphabet
-func sextets(src: [*]u8, n: u32) -> u32 {
-  let bits: u32 = 0
+func sextets(src: [*]u8, n: u32) -> (bits: u32) {
+  bits = 0
   let seen: u8 = 0
   for k in n {
     let v = decode_table[src[k]]
@@ -84,7 +84,6 @@ func sextets(src: [*]u8, n: u32) -> u32 {
     bits = (bits << 6) | v
   }
   return failed when seen & 0x80 != 0   // invalid has the top bit set, and no value does
-  return bits
 }
 
 // Decodes input into output and returns the number of bytes written, or

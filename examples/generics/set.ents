@@ -66,12 +66,11 @@ func hash_u32(k: u32) -> u32 {
 func eq_u32(a: u32, b: u32) -> bool => a == b
 
 // FNV-1a over the words
-func hash_words(k: []u32) -> u32 {
-  let h: u32 = 0x811c9dc5
+func hash_words(k: []u32) -> (hash: u32) {
+  hash = 0x811c9dc5
   for w in k {
-    h = (h ^ w) * 0x01000193
+    hash = (hash ^ w) * 0x01000193
   }
-  return h
 }
 func eq_words(a: []u32, b: []u32) -> bool {
   return false when a.len != b.len
