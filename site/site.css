@@ -132,6 +132,7 @@ blockquote { margin-left: 0; padding: 0.2rem 0 0.2rem 1.25rem; border-left: 3px 
 .doc aside ol, .doc aside ul { list-style: none; padding: 0; margin: 0; }
 .doc aside li { margin: 0; }
 .doc .contents ul ul { display: none; } /* {{toc}}'s parts: the outline shows those of the section being read */
+.doc .contents li:has(> a[href="#contents"]) { display: none; } /* a page's own "Contents" is under that word already */
 .doc aside a { display: block; padding: 0.28rem 0 0.28rem 0.8rem; border-left: 2px solid transparent; color: var(--ink-2); text-decoration: none; }
 .doc aside a:hover { color: var(--accent); }
 .doc aside a.here { color: var(--accent); border-left-color: var(--accent); }
