@@ -1,25 +1,28 @@
 name: Release
 
 # Publishes a GitHub release with CLI binaries for each platform and the VS
-# Code extension, and publishes the extension to the VS Code Marketplace.
+# Code extension, and publishes the extension to the VS Code Marketplace and
+# to Open VSX.
 # Either push a tag like v0.2.0 that matches the root package.json version, or
 # run this workflow by hand on a branch: it then releases that branch's
 # package.json version and creates the tag itself.
 #
-# The Marketplace takes the extension by trusted publishing: GitHub vouches
+# Both registries take the extension by trusted publishing: GitHub vouches
 # for this workflow, and no token is kept that could expire. The publisher's
-# owner has a policy for it at https://marketplace.visualstudio.com/manage
-# (Trusted Publishing: this repository and the workflow release.yml, with no
-# environment), which is why this job stays in this file under this name.
+# owner has registered it with each, for this repository and the workflow
+# release.yml with no environment, which is why the job stays in this file:
+# at https://marketplace.visualstudio.com/manage (Trusted Publishing), and at
+# https://open-vsx.org/user-settings/trusted-publishers, where it is
+# registered for the extension, which has to be there already.
 # Run by hand with a version, the workflow only publishes the extension of
-# that release to the Marketplace: for one whose upload failed.
+# that release to both: for one whose upload failed.
 on:
   push:
     tags: ['v*.*.*']
   workflow_dispatch:
     inputs:
       marketplace:
-        description: Only publish the extension of this release to the Marketplace, as 0.9.1. Empty releases the branch.
+        description: Only publish the extension of this release to the Marketplace and Open VSX, as 0.9.1. Empty releases the branch.
         type: string
         default: ''
 
@@ -158,34 +161,42 @@ jobs:
   # The extension's upload is a job of its own: once the GitHub release
   # exists (it cannot be made again), a failed upload is retried by
   # re-running this job alone, or by running the workflow by hand with the
-  # version. It publishes the file of the GitHub release, so both are the
-  # same bytes, and a version already there is skipped.
+  # version. It publishes the file of the GitHub release, so all are the
+  # same bytes, and a version already there is skipped. Each registry is a
+  # job of the matrix, so one that fails doesn't keep it from the other.
   marketplace:
-    name: Marketplace
+    name: ${{ matrix.registry }}
     needs: [build, publish]
     if: ${{ !cancelled() && (inputs.marketplace || needs.publish.result == 'success') }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { registry: Marketplace, publish: '@vscode/vsce@4.1.1 publish --oidc' }
+          - { registry: Open VSX, publish: 'ovsx@1.5.0 publish --trusted-publishing' }
     permissions:
       contents: read
-      id-token: write   # GitHub's token for this run, which the Marketplace exchanges
+      id-token: write   # GitHub's token for this run, which the registry exchanges
     steps:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*   # the latest Node LTS, for every tool that runs on node (npx too)
           check-latest: true   # the newest patch, not one the runner has cached
-      - name: Publish the VS Code extension to the Marketplace
+      - name: Publish the VS Code extension to ${{ matrix.registry }}
         env:
           GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ matrix.publish }}
           VERSION: ${{ inputs.marketplace || needs.build.outputs.version }}
         run: |
           case "$VERSION" in
             *[!0-9A-Za-z.-]*|'') echo "::error::'$VERSION' is no version"; exit 1 ;;
-            # The Marketplace takes no prerelease versions.
+            # A prerelease version is for neither registry.
             *-*) echo "$VERSION is a prerelease: not published"; exit 0 ;;
           esac
           gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir release \
             --pattern "encantis-vscode-$VERSION.vsix" --pattern SHA256SUMS
           (cd release && sha256sum --check --ignore-missing SHA256SUMS)
-          # The credential lasts 15 minutes and GitHub's token is exchanged
+          # The credential lasts minutes and GitHub's token is exchanged
           # once, so it is asked for here, by the command that publishes.
-          npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath "release/encantis-vscode-$VERSION.vsix" --skip-duplicate
+          npx --yes $PUBLISH --packagePath "release/encantis-vscode-$VERSION.vsix" --skip-duplicate
