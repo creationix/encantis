@@ -51,14 +51,14 @@ Fetch only relevant guides with `curl -fsSL` before the work.
 - The site's pages share the root `_head.html` (icon, theme, `site/site.css`, the service worker) and the Markdown pages `_layout.html`.
   `examples/browser/` (the games) and `site/cards/` (the social cards, rendered to PNG) have empty ones of their own, to keep them out.
 - Main is what's deployed. The project deploys from GitHub (linked on revision's dashboard, with a push webhook), so a merge to main on
-  GitHub is live within seconds with no second push. Pushing to `revision` directly still works, as a faster sync or when GitHub is slow
-  or down, but isn't needed. After a merge, `node agent.mjs --server https://revision.studio --wait encantis <merge commit>`.
+  GitHub is live within seconds. Deploys never depend on GitHub: `git push revision` always deploys, so push main to both remotes, and
+  to `revision` alone when GitHub is slow or down. After a merge, `node agent.mjs --wait encantis <merge commit>`.
 - The one built thing served is the games' wasm. `bun examples/browser/build.ts` writes `examples/browser/lantern.wasm` and
   `starter.wasm`, which are committed; `examples/browser/game.test.ts` fails when they aren't the release build of the current source,
   so rebuild them after a compiler change that alters them.
 - The design review (`review/`) is Markdown pages whose ```` ```poll ```` blocks `site/poll.js` turns into forms. Votes go to the
   database through `_sql/actions/vote.sql`, and only main's database counts. Read them with
-  `node agent.mjs --server https://revision.studio --sql encantis results '{}'`.
+  `node agent.mjs --sql encantis results '{}'`.
 - The game page registers revision's service worker for its own directory and takes a new version only when the page is hidden.
   Zoom: like a native app (a game), so the browser never zooms it.
 - What isn't served as an app (the compiler, the tests, the tooling) is the repository's own and keeps its bun build; the "no build step"
