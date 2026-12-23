@@ -14817,16 +14817,18 @@ T is not a struct or tuple type: it has no constructor; to convert a number writ
 data space = mut [0:u8; 1024]
 global top: u32 = 0
 
-func alloc(n: u32) -> (at: u32) {
-  at = (space as u32) + top
+func alloc(n: u32) -> u32 {
+  let p: u32 = (space as u32) + top
   top += n
+  return p
 }
 
 func Vec(comptime T: type) -> type => (ptr: [*]mut T, len: u32, cap: u32)
 
-func vec(comptime T: type, cap: u32) -> (v: *mut Vec(T)) {
-  v = alloc(sizeof(Vec(T))) as *mut Vec(T)
+func vec(comptime T: type, cap: u32) -> *mut Vec(T) {
+  let v = alloc(sizeof(Vec(T))) as *mut Vec(T)
   v.* = Vec(T)(alloc(cap * sizeof(T)) as [*]mut T, 0, cap)
+  return v
 }
 
 func push(comptime T: type, v: *mut Vec(T), x: T) {
