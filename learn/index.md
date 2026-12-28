@@ -18,7 +18,7 @@ Encantis is a better wasm: a small language for writing WebAssembly modules, des
 
 Each chapter ends with what its constructs compile to, and [Encantis and wasm](wasm.md) has the whole map, both ways.
 
-It's for the code where size and speed matter and where you'd otherwise reach for C, Rust or hand-written WebAssembly text. That includes a game's inner loop, a hash or a cipher, a parser, or the compute core of an app that runs in the browser and natively. A host calls what the module exports, in JavaScript or through WASI.
+It's for the code where size and speed matter and where you'd otherwise reach for C, Rust or hand-written WebAssembly text. That includes a game's inner loop, a hash or a cipher, a parser, or the compute core of an app that runs in the browser and natively. A host calls what the module exports, in JavaScript or through WASI. [Encantis and Blood](../devlog/blood.md) compares the two, and says when a wasm module is the thing you are writing.
 
 ## How this guide works
 
