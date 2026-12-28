@@ -20060,11 +20060,15 @@ function anyRanges(type: ResolvedType): ResolvedType {
     const brand = opaqueBrand(type)
     return brand ? named(typeToString(type), any, brand) : any
   }
-  const any = t.kind === 'tuple' ? tuple(t.fields.map((f) => ({ ...f, type: anyRanges(f.type) })), t.extern)
-    : t.kind === 'array' && isValueArray(t) ? sameAmount({ ...t, element: anyRanges(t.element) }, t) : null
-  if (!any) return type
-  const brand = brandOf(type)
-  return brand ? named(typeToString(type), any, brand) : any
+  // (a named struct or array read whole is of its type: narrowedParts gives
+  // it no narrower one either)
+  if (type.kind === 'named') return type
+  if (t.kind === 'tuple') return tuple(t.fields.map((f) => ({ ...f, type: anyRanges(f.type) })), t.extern)
+  if (t.kind !== 'array' || !isValueArray(t)) return type
+  const any = sameAmount({ ...t, element: anyRanges(t.element) }, t)
+  const written = writtenAs.get(t)
+  if (written !== undefined) writtenAs.set(any, written)
+  return any
 }
 
 // What holds where some conditions do: the number each variable or part of
