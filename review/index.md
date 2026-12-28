@@ -14,3 +14,5 @@ Encantis is being reviewed feature by feature before its compiler is rewritten i
 **Every open question is decided** (2026-12-08 and 9): [gaps found by porting Monkey Fist](gaps.md), [linear marks and regions](linear.md), [pointers and slices](pointers.md), [addresses and memory](memory.md), [FFI, WASI and C](ffi.md), [inference and soundness](soundness.md), [the type system](../docs/design/type-system.md) and [the audit's removals](../docs/design/audit.md).
 
 Deferred to a later release: [branded types](brands.md). The owner's votes there are kept as the starting design.
+
+During the Rust rewrite, new questions are written from [the question template](template.md): the rewrite finds a rule worth changing, the page asks it with its options, and the decision lands with the compiler, the reference and the spec in one commit, as [the rules of the rewrite](../devlog/rewrite-rules.md) describe.
