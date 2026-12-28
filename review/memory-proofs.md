@@ -7,7 +7,7 @@ description: Eight proposals to change the language, decided on 2026-12-28, from
 
 **Decided by the owner on 2026-12-28:** `proofs-combine` B, `tests-check-casts` B, `pointer-bound` A, `facts-across-calls` A, `range-checked-cast` A, `tests-parameters` A, `return-freed-memory` A, `linear-when` A, changed later that day to not scheduled (question 8). On returning freed memory the owner wrote: "Yes, later let's see what we can do here". Recorded in [type-system.md §5.22](../docs/design/type-system.md#522-proofs-and-memory-safety). The second is in the compiler; the first is made in the Rust one.
 
-**What the votes don't show.** Four coding agents voted too, and all five voters chose the recommendation on every question. The page marked its own preference and argued for it, so that agreement says little. The agents' reports say more. They found what the page had wrong or left out, and those points are added below, each marked *After the vote*. The owner confirmed question 1 after seeing them.
+**What the votes don't show.** Four coding agents voted too, and when the owner decided, all five voters had chosen the recommendation on every question. The page marked its own preference and argued for it, so that agreement says little. The agents' reports say more. They found what the page had wrong or left out, and those points are added below, each marked *After the vote*. The owner confirmed question 1 after seeing them. One agent has since changed its vote on question 8, as that question says.
 
 On 27 and 28 December 2026 several agents compared Encantis with [Blood](https://github.com/anomalyco/blood), counted the indexes [Monkey Fist](https://monkey-fist.creationix.com/web/) leaves unchecked, and filed what they'd change. Together they make eight proposals to change the language. This page asks about each one.
 
@@ -65,7 +65,52 @@ let bb = b[..a.len]                               // proven by the line above
 for i, c in a { return false when c != bb[i] }
 ```
 
-The same agent found one for a walk from the end of a slice. So the rule is for code that reads as you'd write it, more than for bytes. Of the examples here only the loop over `min` and the insertion sort have no proven form at the unchecked size.
+The same agent found one for a walk from the end of a slice, at 136 bytes, the size with `xs.ptr[i]`:
+
+```ents
+let rest = xs
+while rest.len > 0 {
+  t = t * 3 + rest[rest.len - 1]
+  rest = rest[..rest.len - 1]
+}
+```
+
+The loop over `min` has one nearer than the table's, proven today as it has no index to check: 151 bytes, against 155 for the checked range and 147 unchecked (GLM-5.4 opencode):
+
+```ents
+for k, x in xs {
+  break when k >= count
+  t += x
+}
+```
+
+This note first said that the loop over `min` and the insertion sort have no proven form at the unchecked size. ChatGPT said that every example has one, and both do (Claude Code Fable 5.2). A `while` with both bounds is 143 bytes, 4 fewer than unchecked. It compares twice on each pass, where the `min` is worked out once:
+
+```ents
+let k = 0:u32
+while k < count && k < xs.len {
+  t += xs[k]
+  k += 1
+}
+```
+
+The sort is proven with a slice that shrinks and a pointer to the hole, in 206 bytes against 212 with `.ptr`:
+
+```ents
+for i in xs.len {
+  let x = xs[i]
+  let hole = &xs[i]
+  let w = xs[..i]
+  while w.len > 0 && w[w.len - 1] > x {
+    hole.* = w[w.len - 1]
+    hole = &w[w.len - 1]
+    w = w[..w.len - 1]
+  }
+  hole.* = x
+}
+```
+
+So every example here has a proven form today, at the unchecked size or smaller, and by these forms none of Monkey Fist's 4 sites has to stay unchecked for bytes, though they weren't tried there. The rule is for code that reads as you'd write it, and not for bytes. An index that only goes down (C) has no example left that needs it.
 
 Codex found that the rule also changes a result. A range that becomes proven is the plain pair, so an empty one at address 0, given as a `?[]T`, is none where a checked one was present. That is the corner reference [4.8](../docs/encantis.md#48-slicerange-syntax) already has for every proven range, accepted in [#764](https://github.com/creationix/encantis/issues/764).
 
@@ -210,6 +255,8 @@ return 0
 
 The proposal also needs something the language doesn't have. A number has no none, since every bit pattern is a value, so `?u32#12` isn't a type.
 
+*After the vote:* the reason given is wrong for a ranged number (ChatGPT). Every bit pattern of a `u32` is a value, but a `u32#12` uses 12 of them and has the others to spare. What stands is that only a pointer and a slice can be optional, with address 0 as none. An optional number would be a new kind of optional: a none to choose for each range, and none to be had for a number that fills its register.
+
 | | A. Nothing new | B. A cast that gives a value or none | C. A cast that traps |
 |---|---|---|---|
 | Expected bad input | `if x < 12 { ... }` | `if let m = ...` | not covered |
@@ -248,7 +295,7 @@ A loop already tries every value of a small type. What it lacks is a sample of a
 | A failure names the input | no | yes | yes, the smallest found |
 | Cost to implement | none | moderate, in the test host | high: generators and shrinking |
 
-*After the vote:* what the loop lacks can be had with no new form. A test whose `assert` fails could report the values it read, the loop's counter among them. Today it gives the line only.
+*After the vote:* part of what the loop lacks can be had with no new form. A test build already calls the host at a failing `assert` (`test.__assert_fail`, given the place), so it could be given the two values the `assert` compared as well. That names the input where the input is one of them, as `rows` is here; a counter the `assert` doesn't compare can't be had that way. Today it gives the line only.
 
 **Recommendation: A.** B adds a form for what a loop does. C is the useful half and is a project of its own.
 
@@ -285,7 +332,9 @@ func twos(n: u32) -> []u32 {
 | Refuses right code | never | never, if it keeps to #806's rule | could |
 | Cost to implement | none | high: a fact per pointer in each result, through every call | high |
 
-*After the vote:* read as a rule for every later check, #806 would also rule out full regions, which the owner had kept open. So it is adopted as the bar a partial check has to pass, and says nothing of full regions.
+*After the vote:* "when a test runs it" says more than `checks_on()` does (ChatGPT). Under `checks_on()` a test that calls `twos(3)` and asserts its length passes, and so does one that adds up what it returned and asserts the sum isn't 0. A test fails only where it compares what it reads with what should be there, as `assert (xs[0] ?? 0) == 2` does.
+
+Read as a rule for every later check, #806 would also rule out full regions, which the owner had kept open. So it is adopted as the bar a partial check has to pass, and says nothing of full regions.
 
 **Recommendation: A for now, with #806's rule adopted for whatever comes later.** The library can close part of the gap first: [#799](https://github.com/creationix/encantis/issues/799) stops tests from reusing freed memory, so more of these fail.
 
@@ -309,6 +358,8 @@ They'd find a `reset` that is forgotten or doubled. They wouldn't find `twos` ab
 | A forgotten `reset` | `all_freed` finds it in a test | an error | `all_freed` finds it in a test |
 | New syntax | later | `linear` and `consume` | none |
 | Cost to the rewrite | none | one pass, and rules for structs, generics and loops | none |
+
+*After the vote:* Claude Code Fable 5.2 changed its vote from A to `other`. It would keep the design and put it on no schedule, and ask again when a count shows scopes that a `defer reset` doesn't cover, which is the standard this page sets for [#802](https://github.com/creationix/encantis/issues/802). The 65 scopes counted are the ones a `defer reset` closes. The decision stands.
 
 **Recommendation: A.** `defer reset(scope)` on the line after the mark already prevents most of these.
 
