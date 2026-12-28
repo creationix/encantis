@@ -13,6 +13,7 @@ import { LineMap } from '@encantis/compiler/position'
 import { inCommentOrQuote } from '@encantis/compiler/comments'
 import { wholeName } from '@encantis/compiler/scan'
 import { createTestHost } from '@encantis/compiler/test-host'
+import { uncheckedPlaces } from '@encantis/compiler/unchecked'
 import { unlink } from 'node:fs/promises'
 import { basename, join, relative, resolve } from 'node:path'
 import { CHECKS, type Checks, findWasm2c, LibError, type LibOptions, libName, sourcesWritten, writeLib } from './lib'
@@ -35,6 +36,7 @@ Usage: encantis <command> [options]
 
 Commands:
   check <file>                    Parse and check file for errors
+  check <file> --unchecked        List the places where the program is taken at its word
   ast <file> [-o out]             Parse file and output AST as JSON
   meta <file> [-o out]            Generate meta.json (types, symbols, hints)
   compile <file> [-o out]         Compile file to WAT
@@ -92,7 +94,10 @@ Options:
                   a.wasm), for a browser's DevTools to show, step through and break in the
                   .ents source. The code is the same as without it, in every mode; the
                   module also gets its functions' names and the map's address
-  --json          Output as JSON (for query commands, --size, --functions, --compare
+  --unchecked     With check: list each place of the program that nothing checks, in any
+                  build: an index of a many-pointer, a length stated for a slice, a
+                  pointer made from a number or to another type, and a cast to a range
+  --json          Output as JSON (for query commands, --unchecked, --size, --functions, --compare
                   and --expect)
   --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
                   on 64-bit, else bounds checks; none checks no load or store)
@@ -125,6 +130,7 @@ let strictOpt = false
 let debugBuild = false
 let sizeReport = false
 let functionsReport = false
+let uncheckedReport = false
 // The build to compare with, of --compare or --expect
 let other: { flag: string; file: string } | undefined
 let checks: Checks = 'auto'
@@ -149,7 +155,7 @@ function flagValue(flag: string, i: number): string {
 }
 
 const FLAGS = [...(command === 'fmt' ? ['--check'] : []), '--check-host', '--checks', '--compare', '--debug', '--expect', '--functions', '--help', '--json', '--name', '--only',
-  '--optimize', '--release', '--size', '--source-map', '--start', '--strict-opt', '--wasm2c', '--wasm2c-runtime', '-O', '-o', '-s']
+  '--optimize', '--release', '--size', '--source-map', '--start', '--strict-opt', '--unchecked', '--wasm2c', '--wasm2c-runtime', '-O', '-o', '-s']
 
 // Ends with an error for a flag there is none of, which names the nearest
 function unknownFlag(flag: string): never {
@@ -193,6 +199,8 @@ for (let i = 1; i < args.length; i++) {
     sizeReport = true
   } else if (args[i] === '--functions') {
     functionsReport = true
+  } else if (args[i] === '--unchecked') {
+    uncheckedReport = true
   } else if (args[i] === '--compare' || args[i] === '--expect') {
     if (other) {
       console.error(`Error: ${other.flag === args[i] ? `${args[i]} takes one file` : '--expect compares too: give one of --compare and --expect'}`)
@@ -253,6 +261,11 @@ if (command === 'lsp') {
 
 if (only.length > 0 && command !== 'test') {
   console.error('Error: --only is for test')
+  process.exit(1)
+}
+
+if (uncheckedReport && command !== 'check') {
+  console.error('Error: --unchecked is for check')
   process.exit(1)
 }
 
@@ -388,7 +401,8 @@ switch (command) {
 
   case 'check': {
     const entryPath = resolve(inputFile)
-    const load = await loadModule(entryPath, { includeTests: true })
+    // (what a program is taken at its word for is the program's, without its tests)
+    const load = await loadModule(entryPath, { includeTests: !uncheckedReport })
 
     if (load.errors.length > 0) {
       if (jsonOutput) {
@@ -401,8 +415,8 @@ switch (command) {
       process.exit(1)
     }
 
-    const check = typecheckProgram(load.modules, entryPath, { includeTests: true })
-    if (!jsonOutput) printCheckWarnings(check, load.modules)
+    const check = typecheckProgram(load.modules, entryPath, { includeTests: !uncheckedReport })
+    if (!jsonOutput && !uncheckedReport) printCheckWarnings(check, load.modules)
 
     if (check.errors.length > 0) {
       if (jsonOutput) {
@@ -411,6 +425,29 @@ switch (command) {
         printCheckErrors(check, load.modules)
       }
       process.exit(1)
+    }
+
+    if (uncheckedReport) {
+      const modules = [...load.modules].map(([path, m]) => [path, m.module] as const)
+      const sources = new Map<string, { map: LineMap; lines: string[] }>()
+      const places = uncheckedPlaces([...modules.filter(([path]) => path === entryPath), ...modules.filter(([path]) => path !== entryPath)], check.results).map(({ path, offset, what }) => {
+        let source = sources.get(path)
+        if (!source) {
+          const text = load.modules.get(path)?.source ?? ''
+          source = { map: new LineMap(text), lines: text.split('\n') }
+          sources.set(path, source)
+        }
+        const { line, col } = source.map.offsetToPosition(offset)
+        return { file: path, line: line + 1, col: col + 1, what, text: source.lines[line].trim() }
+      })
+      if (jsonOutput) {
+        console.log(JSON.stringify(places))
+      } else {
+        for (const p of places) console.log(`${relative(process.cwd(), p.file)}:${p.line}:${p.col}: ${p.what}: ${p.text}`)
+        const files = new Set(places.map((p) => p.file)).size
+        console.log(places.length === 0 ? 'Nothing is unchecked' : `${places.length} unchecked place${places.length > 1 ? 's' : ''} in ${files} file${files > 1 ? 's' : ''}`)
+      }
+      break
     }
 
     const moduleCount = load.modules.size
