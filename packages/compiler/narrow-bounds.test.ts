@@ -405,8 +405,105 @@ describe('a sum or a product of ranged values has its range (#641)', () => {
     plain(ten('a: u32#65536, b: u32#65537', 'return a * b'), 'u32#4294901761')
     plain(ten('a: u32#4294967295, b: u32#3', 'return a + b'))
     plain(ten('a: u32#4, b: u32', 'return a + b'))
-    for (const op of ['-', '/', '|', '^', '<<']) plain(ten('a: u32#4, b: u32#4', `return a ${op} b`))
+    for (const op of ['-', '|', '^', '<<']) plain(ten('a: u32#4, b: u32#4', `return a ${op} b`))
     expect(errs('func f(a: i32, b: i32) -> u32#10 => (a + b) as u32')).toEqual(['cannot assign u32 to u32#10'])
+  })
+
+  test('a remainder is below a ranged divisor, and no more than what is divided', () => {
+    ok(ten('i: u32, m: u32#11', 'return i % m'))
+    ok(ten('i: u32, m: u32#11', 'return (i + 1) % m'))
+    plain(ten('i: u32, m: u32#12', 'return i % m'), 'u32#11')
+    plain(ten('i: u32, m: u32', 'return i % m'))
+    ok(ten('i: u32#10, m: u32', 'return i % m'))
+    ok(ten('i: u32#10, m: u32#99', 'return i % m'))
+    plain(ten('i: u32#99, m: u32#12', 'return i % m'), 'u32#11')
+    // A divisor that is only 0 traps, and a signed one gives nothing
+    plain(ten('i: u32, m: u32#1', 'return i % m'))
+    expect(errs(ten('i: i32, m: i32', 'return i % m'))).toEqual(['cannot assign i32 to u32#10'])
+    // Of two widths, by the value
+    ok('func f(i: u64, m: u32#11) -> u64#10 => i % m')
+    ok('func f(i: u8, m: u32#11) -> u8#10 => i % m')
+    ok('func f(j: u32#5) {\n  let i: u32#10 = 3\n  i %= j\n  i /= j\n}')
+  })
+
+  test('a quotient is no more than what is divided', () => {
+    ok(ten('i: u32#40, m: u32', 'return i / 4'))
+    plain(ten('i: u32#41, m: u32', 'return i / 4'), 'u32#11')
+    ok(ten('i: u32#40', 'return i / 4:u32'))
+    ok(ten('i: u32#10, m: u32', 'return i / m'))
+    ok(ten('i: u32', 'return i / 0x1999999a'))
+    plain(ten('i: u32', 'return i / 0x19999999'), 'u32#11')
+    plain(ten('i: u32, m: u32#10', 'return m / 1 + i / m'))
+    // The constant on the left divides by anything from 1 up
+    plain(ten('m: u32#4', 'return 40 / m'))
+    ok('func f(i: u8) -> u8#26 => i / 10')
+    expect(errs(ten('i: i32', 'return i / 100'))).toEqual(['cannot assign i32 to u32#10'])
+  })
+
+  test('the range of a remainder and of a quotient is exactly the most each gives', () => {
+    // (the range the error names, or 1 past the largest where there is none)
+    const range = (x: string, m: string, value: string) => {
+      const [error] = errs(`func f(x: ${x}, m: ${m}) -> u32#1 => ${value}`)
+      return error ? Number(/^cannot assign u32#(\d+) to/.exec(error)?.[1] ?? 2 ** 32) : 1
+    }
+    const most = (n: number, ms: number[], of: (x: number, m: number) => number) =>
+      1 + Math.max(...ms.flatMap((m) => Array.from({ length: n }, (_, x) => of(x, m))))
+    for (let n = 1; n <= 9; n++) {
+      for (let m = 1; m <= 9; m++) {
+        const below = Array.from({ length: m }, (_, i) => i).filter((i) => i > 0)
+        const got = ['x % m', 'x / m', `x % ${m}`, `x / ${m}`].map((value) => range(`u32#${n}`, `u32#${m}`, value))
+        // A divisor that can only be 0 traps, and x is all that is known
+        const by = (of: (x: number, m: number) => number) => (m === 1 ? n : most(n, below, of))
+        const want = [by((x, k) => x % k), by((x, k) => Math.floor(x / k)), most(n, [m], (x, k) => x % k), most(n, [m], (x, k) => Math.floor(x / k))]
+        expect({ n, m, got }).toEqual({ n, m, got: want })
+        if (m > 1) expect(range('u32', `u32#${m}`, 'x % m')).toBe(m - 1)
+      }
+    }
+  })
+
+  test('a difference that a comparison says does not wrap', () => {
+    // Less a constant, by the constant
+    ok(ten('i: u32#11', 'assert i > 0', 'return i - 1'))
+    ok(ten('i: u32#13', 'return 0 when i < 3', 'return i - 3'))
+    ok(ten('i: u32#13', 'return 0 when i < 3', 'return i - 3:u32'))
+    plain(ten('i: u32#14', 'return 0 when i < 3', 'return i - 3'), 'u32#11')
+    ok(ten('i: u32, m: u32', 'assert i >= 5 && i < 15', 'return i - 5'))
+    // Less a value, what it is taken from
+    ok(ten('i: u32#10, m: u32', 'assert m <= i', 'return i - m'))
+    ok(ten('i: u32#10, m: u32#3', 'assert i > 2', 'return i - m'))
+    plain(ten('i: u32#11, m: u32', 'assert m <= i', 'return i - m'), 'u32#11')
+    // Not where it may wrap, or a write has come between
+    for (const lines of [['return i - 1'], ['assert i > 0', 'return i - 2'], ['assert i > 0', 'i = m % 3', 'return i - 1'], ['assert i <= m', 'return i - m'], ['assert m <= i', 'm = 9', 'return i - m'], ['if i > 0 { }', 'return i - 1']]) {
+      plain(ten('i: u32#10, m: u32', ...lines))
+    }
+    plain(ten('i: u32, m: u32', 'assert m <= i', 'return i - m'))
+    expect(errs(ten('i: i32, m: i32', 'assert m <= i', 'return i - m'))).toEqual(['cannot assign i32 to u32#10'])
+    ok('func f(i: u8#11) -> u8#10 {\n  assert i > 0\n  return i - 1\n}')
+    // One that never runs has one value at least
+    ok('func f(i: u32#3) -> u32#1 {\n  assert i > 5\n  return i - 5\n}')
+    // Written with the assignment
+    ok('func f(i: u32#10) { if i > 0 { i -= 1 } }')
+    ok('func f(i: u32#10, m: u32) { if i >= m { i -= m } }')
+    ok('type R = (n: u32#10)\nfunc f(p: *mut R) { while p.n > 0 { p.n -= 1 } }')
+    expect(errs('func f(i: u32#10) { if i > 0 { i -= 2 } }')).toEqual(["cannot assign u32 to u32#10 (the result of '-=')"])
+    // (the value is read before what is assigned is written)
+    expect(errs('func f(i: u32#10, m: u32#5) {\n  assert m <= i\n  m = 3\n  i -= m\n}')).toEqual(["cannot assign u32 to u32#10 (the result of '-=')"])
+  })
+
+  test('what is above another value is above 0', () => {
+    for (const c of ['i < n', 'n > i', '!(i >= n)', 'g < n', 'next() < n', 'i * j < n']) {
+      const f = (value: string) => `func next() -> u32 => 1\nfunc f(i: u32, j: u32, n: u32#11) -> u32 {\n  assert ${c}\n  return xs[${value}]\n}`
+      ok(f('n - 1'))
+      expect(errs(f('n - 2')).length).toBe(1)
+    }
+    for (const c of ['i <= n', 'i != n', 'n < i', 's < b']) {
+      expect(errs(`func f(i: u32, s: i32, b: u8#11, n: u32#11) -> u32 {\n  assert ${c}\n  return xs[${c === 's < b' ? 'b as u32' : 'n'} - 1]\n}`).length).toBe(1)
+    }
+    ok('func f(s: []u32, i: u32) -> u32 {\n  return 0 when i >= s.len\n  return s[s.len - 1]\n}')
+    ok('func f(n: u32#11) { for _ in n { xs[n - 1] = 1 } }')
+    ok('func f(s: []mut u32) { for i, x in s { s[s.len - 1] = i } }')
+    expect(errs('func f(n: u32#11) { for _ in n { }  xs[n - 1] = 1 }').length).toBe(1)
+    for (const f of ['func f(n: u32#12) { for _ in n { xs[n - 2] = 1 } }', 'func f(s: []mut u32) { for i, x in s { s[s.len - 2] = i } }', 'func f(n: u32#11) { for _ in n { n = 0  xs[n - 1] = 1 } }']) expect(errs(f).length).toBe(1)
   })
 
   test('an assignment of one, as the operator written out', () => {
@@ -531,7 +628,8 @@ describe('every range proven in a random program holds when it runs', () => {
     const locals = ['i', 'j', 'k', 'i', 'j', 'k', ...PARTS]
     const start = () => pick(['i', 'j', 'k % 7', 'i % 3', 'j % 2 + 1', 'n'])
     const value = (): string => pick([() => pick(locals), () => String(below(14)), () => `${pick(locals)} + ${below(3)}`, () => `${pick(locals)} % 5`, () => 'n', () => 'p.n',
-      () => `(${pick(locals)} % 4) * (${pick(locals)} % 3)`, () => `${pick(locals)} % 4 + n`, () => 'top()', () => 'w'])()
+      () => `(${pick(locals)} % 4) * (${pick(locals)} % 3)`, () => `${pick(locals)} % 4 + n`, () => 'top()', () => 'w',
+      () => `${pick(locals)} % (n + 1)`, () => `${pick(locals)} / 3`, () => `${pick(locals)} / (k % 3 + 1)`])()
     // Often a variable below something with a range, so that much is proven
     const ranged = () => pick(['n', 'p.n', 'w', '9', '12', 'top()', 'i', 'j', 'k', 'k % 5'])
     const compare = (): string => random() < 0.7 ? `${pick(locals)} ${pick(['<', '<=', '==', '<'])} ${ranged()}`
@@ -553,13 +651,13 @@ describe('every range proven in a random program holds when it runs', () => {
       const first = pick([`${count} <= ${most}`, `${most} > ${count}`])
       return [pick([`${name} < ${most}`, `${most} >= ${name}`, `${first}${chained} && ${name} < ${count}`, `(${first}${chained}) && ${count} >= ${name}`, `!(${count} > 11 || ${name} >= ${count})${chained}`]), name]
     }
-    const probe = () => `see${pick(BOUNDS)}(${random() < 0.8 ? pick(locals) : `${pick(locals)} ${pick(['+', '*'])} ${pick(locals)}`})`
+    const probe = () => `see${pick(BOUNDS)}(${random() < 0.8 ? pick(locals) : pick([`${pick(locals)} ${pick(['+', '*'])} ${pick(locals)}`, `${pick(locals)} ${pick(['%', '/', '-', '-'])} ${pick(['n', 'n', '2'])}`, `${pick(locals)} - ${pick(['1', '1', '3', pick(locals)])}`])})`
     const block = (depth: number, loop: boolean): string => `{\n${Array.from({ length: 1 + below(4) }, () => statement(depth, loop)).join('\n')}\n}`
     const statement = (depth: number, loop: boolean): string => {
       const r = random()
       if (r < 0.3) {
         const [c, name] = guard()
-        const use = () => `${random() < 0.3 ? `${statement(0, loop)}\n` : ''}see1(${name})\nsee1(${name} ${pick(['+', '*'])} ${pick(locals)})`
+        const use = () => `${random() < 0.3 ? `${statement(0, loop)}\n` : ''}see1(${name})\nsee1(${name} ${pick(['+', '*'])} ${pick(locals)})\nsee1(${name} - ${pick(['1', '2', pick(locals)])})`
         return pick([() => `if ${c} {\n${use()}\n}`, () => `if !(${c}) { ${pick(['return', probe()])} } else {\n${use()}\n}`, () => `return when !(${c})\n${use()}`, () => `assert ${c}\n${use()}`, () => `if ${c} && probe(${name}) { ${use()} }`])()
       }
       if (r < 0.38) return probe()

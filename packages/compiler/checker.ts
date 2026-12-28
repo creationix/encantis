@@ -6086,7 +6086,8 @@ class CheckContext {
     // x on the right of x = x op v is read, with the range it has there
     const place = this.partOf(stmt.target as AST.Expr)
     const read = unwrap(place ? this.partType(place, target, startAt(stmt.target.span.start)) : target)
-    const result = constant?.kind === 'int' ? this.operatorRange(op, read, stmt.value, true)
+    const taken = op === '-' && this.difference(stmt.target as AST.Expr, stmt.value, read, target, startAt(stmt.value.span.start))
+    const result = taken ? taken : constant?.kind === 'int' ? this.operatorRange(op, read, stmt.value, true)
       : this.rangedOperands(op, read, this.exprTypes.get(stmt.value) ?? RECOVERY, target) ?? stripMax(target)
     if (typeAssignable(target, result)) return
     this.error(stmt.span.start, `cannot assign ${typeToString(result)} to ${typeToString(targetType)} (the result of '${stmt.op}')`)
@@ -9969,6 +9970,10 @@ class CheckContext {
       const value = this.comptimeValue(expr)
       if (value) this.constants.set(expr, value)
     }
+    if (op === '-') {
+      const range = this.difference(expr.left, expr.right, leftType, type, startAt(expr.span.end - 1))
+      if (range) return range
+    }
     return this.typedConstantRange(expr, leftType, rightType, type) ?? this.rangedOperands(op, leftType, rightType, type) ?? type
   }
 
@@ -10055,20 +10060,44 @@ class CheckContext {
     return op === '<<' || !wide ? '' : `To wrap, compute it in ${wide} and write to ${type} after it`
   }
 
-  // The range of a sum or a product of two ranged values, computed in
-  // `type`: at most the sum or the product of the most each can be (#641).
-  // Null where that may pass the type's width, and so wrap.
+  // The range of an operator on two values, computed in `type`. A sum or a
+  // product of two ranged ones is at most the sum or the product of the most
+  // each can be (#641), and null where that may pass the type's width, and so
+  // wrap. A remainder is below a ranged divisor, and neither it nor a quotient
+  // is more than a ranged dividend.
   private rangedOperands(op: string, left: ResolvedType, right: ResolvedType, type: ResolvedType): ResolvedType | null {
     const common = unwrap(type)
     const [a, b] = [unwrap(left), unwrap(right)]
-    if ((op !== '+' && op !== '*') || common.kind !== 'primitive' || a.kind !== 'primitive' || b.kind !== 'primitive') return null
+    if (common.kind !== 'primitive' || a.kind !== 'primitive' || b.kind !== 'primitive') return null
     const width = unsignedLimit(common)
-    if (width === null || a.max === undefined || b.max === undefined) return null
+    if (width === null) return null
+    if (op === '%' || op === '/') {
+      const own = a.max === undefined ? null : this.rangeType(common.name, a.max, () => boundAmount(a))
+      // (a divisor of 0 traps, so one that is only 0 gives nothing)
+      if (op === '/' || b.max === undefined || (b.max < 2n && granted.level === 0)) return own
+      const below = this.rangeType(common.name, b.max - 1n, () => mostOf(b))
+      return own && below ? this.rangeType(common.name, a.max! < b.max - 1n ? a.max! : b.max - 1n, () => computedAmount('min', [boundAmount(a), mostOf(b)])) : (below ?? own)
+    }
+    if ((op !== '+' && op !== '*') || a.max === undefined || b.max === undefined) return null
     const most = (op === '+' ? a.max - 1n + (b.max - 1n) : (a.max - 1n) * (b.max - 1n)) + 1n
     return this.rangeType(common.name, most, () => {
       const [x, y] = [a, b].map((t) => (op === '+' ? boundAmount(t) : mostOf(t)))
       return computedAmount(op === '+' ? '-' : '+', [computedAmount(op, [x, y]), fixedAmount(1n)])
     }) ?? (most === width ? primitive(common.name) : null)
+  }
+
+  // The range of `from - by`, computed in `type`, of a ranged value: where a
+  // comparison says that `by` is at most `from`, it does not wrap, and is at
+  // most what `from` is, less a constant `by`. Null where nothing says so.
+  private difference(from: AST.Expr, by: AST.Expr, fromType: ResolvedType, type: ResolvedType, at: Point): ResolvedType | null {
+    const [own, common] = [unwrap(fromType), unwrap(type)]
+    if (own.kind !== 'primitive' || own.max === undefined || common.kind !== 'primitive' || unsignedLimit(common) === null) return null
+    if (!this.isBelow(this.unsignedSums(by), this.unsignedSums(from), this.mostOfType(by), at)) return null
+    const value = this.knownValue(by)
+    const less = value?.kind === 'int' ? value.value : 0n
+    // (one that never runs has one value at least)
+    return this.rangeType(common.name, own.max > less ? own.max - less : 1n, () =>
+      computedAmount('max', [computedAmount('-', [boundAmount(own), value ? this.amountIn(by) : fixedAmount(0n)]), fixedAmount(1n)]))
   }
 
   // The range of an operator with a constant that has a type of its own, a
@@ -10151,10 +10180,11 @@ class CheckContext {
     // In x + 1 + ... the plain 1 gives no reason to re-evaluate the prefix.
     const shift = op === '>>' && constantOnRight
     const remainder = op === '%' && constantOnRight
+    const quotient = op === '/' && constantOnRight
     const arithmetic = (op === '+' || op === '*') && base.max !== undefined
     // K - x, with x below N: from K - (N - 1) up to K, where that can't wrap
     const reversed = op === '-' && !constantOnRight && base.max !== undefined
-    if (op !== '&' && !shift && !remainder && !arithmetic && !reversed) return stripMax(written)
+    if (op !== '&' && !shift && !remainder && !quotient && !arithmetic && !reversed) return stripMax(written)
     const value = this.knownValue(constant)
     if (value?.kind !== 'int') return stripMax(written)
     const operand = value.value
@@ -10170,10 +10200,9 @@ class CheckContext {
     const decided = this.decided(constant) // a number decides which
     if (op === '&') return limit(operand + 1n, () => amount('+', by))
     if (remainder && (operand > 0n || decided)) return limit(operand, () => by as Amount)
-    if (shift) {
-      const max = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
-      if (max !== null) return limit(((max - 1n) >> operand) + 1n, () => amount('+', amount('>>', amount('-'), by)))
-    }
+    const max = base.max !== undefined ? BigInt(base.max) : unsignedLimit(base)
+    if (shift && max !== null) return limit(((max - 1n) >> operand) + 1n, () => amount('+', amount('>>', amount('-'), by)))
+    if (quotient && max !== null && (operand > 0n || decided)) return limit((max - 1n) / (operand || 1n) + 1n, () => amount('+', amount('/', amount('-'), by)))
     if (base.max === undefined) return stripMax(written)
     // A sum or a product that may pass the type's width wraps, and is then
     // any value of the type: a u8#200 + 100 is a u8, never a u8#300.
@@ -15538,15 +15567,16 @@ class CheckContext {
     }
     bound(e.left, holds, e.right)
     bound(e.right, FLIPPED[holds], e.left)
-    // Of two unsigned numbers, it says that one is at most the other. One
-    // that is not 0 is above 0, and != says nothing else.
+    // Of two unsigned numbers, it says that one is at most the other, and one
+    // that is above another is above 0, whatever the other is. One that is not
+    // 0 is above 0, and != says nothing else.
     const order = (low: AST.Expr, op: string, high: AST.Expr) => {
       if (op !== '<' && op !== '<=' && op !== '==' && op !== '!=') return
       const said = { compared: [this.textOf(low), this.textOf(high)] } satisfies Order['said']
       const strict = op === '<' || op === '!='
       const lows = this.unsignedSums(low)
-      const zero = lows.some((n) => isNumber(n) && constantOf(n).least() <= 0n) ? [constantSum(0n)] : []
-      for (const a of op === '!=' ? zero : lows) {
+      const above = op === '!=' ? lows.some((n) => isNumber(n) && constantOf(n).least() <= 0n) : op === '<' && !lows.some(isNumber) && this.mostOfType(low) !== null
+      for (const a of [...(op === '!=' ? [] : lows), ...(above ? [constantSum(0n)] : [])]) {
         for (const b of this.unsignedSums(high)) {
           if (isNumber(a) && isNumber(b)) continue
           // Below a number is at most the one before it
@@ -15561,17 +15591,19 @@ class CheckContext {
   }
 
   // What a for says of the number it counts: that it is below the count, or
-  // the length of what it walks, as that was where the loop started
+  // the length of what it walks, as that was where the loop started, which is
+  // at least 1 in the body, whether or not the number has a name
   private boundsOfLoop({ binding, iterable }: AST.ForStmt, count: boolean): Bounds {
     const out = new Bounds()
     const name = count ? binding.value : binding.index
-    const sym = name && this.lookup(name)
-    if (!sym || sym.kind !== 'local') return out
-    const low = valueSum(`${this.symId(sym)}`, { paths: [[[name]]], shared: false, global: false })
+    const sym = name ? this.lookup(name) : undefined
+    const low = sym?.kind === 'local' ? valueSum(`${this.symId(sym)}`, { paths: [[[name as string]]], shared: false, global: false }) : null
     const text = this.textOf(iterable)
-    const said = { compared: [name, text && !count ? `${text}.len` : text] } satisfies Order['said']
+    const said = { compared: [name ?? '0', text && !count ? `${text}.len` : text] } satisfies Order['said']
     for (const high of count ? this.unsignedSums(iterable) : this.sumsOf((asGiven) => this.lengthSum(iterable, asGiven))) {
-      if (!isNumber(high)) out.order({ low, high, strict: true, said })
+      if (isNumber(high)) continue
+      if (low) out.order({ low, high, strict: true, said })
+      out.order({ low: constantSum(1n), high, strict: false, said })
     }
     return out
   }
