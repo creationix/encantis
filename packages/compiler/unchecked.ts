@@ -4,7 +4,7 @@
 
 import * as AST from './ast'
 import { INSTANCE_STRIDE, isGenericDecl, type TypeCheckResult } from './checker'
-import { isInteger, type ResolvedType, typeAssignable, unwrap } from './types'
+import { type ResolvedType, typeAssignable, unwrap } from './types'
 
 export interface UncheckedPlace {
   path: string
@@ -54,18 +54,18 @@ export function uncheckedPlaces(modules: Iterable<readonly [string, AST.Module]>
         if (isSlice(result.coercions.get(expr) ?? typeOf(expr)) && expr.elements.length === 2) note(expr.span.start, UNCHECKED.length)
       },
       visitAssignmentStmt({ target }) {
-        if (target.kind === 'MemberExpr' && target.member.kind === 'field' && target.member.name === 'len' && isSlice(typeOf(target.object))) note(target.span.start, UNCHECKED.length)
+        if (target.kind === 'MemberExpr' && target.member.kind === 'field' && (target.member.name === 'len' || target.member.name === 'ptr') && isSlice(typeOf(target.object))) note(target.span.start, UNCHECKED.length)
         // (the walk leaves the target out)
         if (target.kind === 'MemberExpr' || target.kind === 'IndexExpr' || target.kind === 'SliceExpr') AST.walkExpr(target, visitor)
       },
       visitCastExpr(expr) {
         const [from, to] = [typeOf(expr.expr), typeOf(expr)]
-        if (!from || !to || result.constants.has(expr)) return
+        if (!from || !to) return
         const [a, b] = [unwrap(from), unwrap(to)]
         if (b.kind === 'pointer') {
-          if (isInteger(a)) note(expr.opSpan.start, UNCHECKED.address)
+          if (a.kind === 'primitive') note(expr.opSpan.start, UNCHECKED.address)
           else if (a.kind === 'pointer' && !typeAssignable(to, from)) note(expr.opSpan.start, UNCHECKED.pointee)
-        } else if (b.kind === 'primitive' && b.max !== undefined && !(a.kind === 'primitive' && a.max !== undefined && a.max <= b.max)) {
+        } else if (b.kind === 'primitive' && b.max !== undefined && !typeAssignable(b, a) && !result.castsInRange.has(expr)) {
           note(expr.opSpan.start, UNCHECKED.range)
         }
       },

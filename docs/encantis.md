@@ -175,10 +175,10 @@ lib/stack.ents:81:78: pointer from a number: export inline func alloc_one(compti
 | What it says | The place |
 |---|---|
 | `index of a many-pointer` | `p[i]` on a `[*]T`, read, written or with its address taken: also `xs.ptr[i]`, which leaves out the check of `xs[i]` |
-| `length of a slice` | a length the program states: a range of a many-pointer `p[0..n]`, a pair `(p, n)`, and an assignment to `.len` ([9.4](#94-slice-construction)) |
+| `length of a slice` | a length the program states: a range of a many-pointer `p[0..n]`, a pair `(p, n)`, and an assignment to `.len`, or to `.ptr`, which keeps the length ([9.4](#94-slice-construction)) |
 | `pointer from a number` | `n as *T`. `encantis test` checks that it isn't 0 |
 | `pointer to another type` | `p as *u32` of a `*u8`: that the memory holds such values, and enough of them |
-| `cast to a range` | `x as u32#4`, where the type of `x` doesn't fit it. `encantis test` checks it ([12.5](#125-running-tests)) |
+| `cast to a range` | `x as u32#4`, where neither the type of `x` nor its value, if that is known, is sure to fit. `encantis test` checks it ([12.5](#125-running-tests)) |
 
 The places are those of the program's code, in all of its modules: a test block is left out, and so is a generic that nothing calls. A place in a generic is listed once, whatever it is instantiated with. With `--json` it is an array of objects with `file`, `line`, `col`, `what` and `text`. What the host gives is on trust too, and isn't listed ([What the host sees](#what-the-host-sees)).
 

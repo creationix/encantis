@@ -429,10 +429,16 @@ switch (command) {
 
     if (uncheckedReport) {
       const modules = [...load.modules].map(([path, m]) => [path, m.module] as const)
+      const sources = new Map<string, { map: LineMap; lines: string[] }>()
       const places = uncheckedPlaces([...modules.filter(([path]) => path === entryPath), ...modules.filter(([path]) => path !== entryPath)], check.results).map(({ path, offset, what }) => {
-        const text = load.modules.get(path)?.source ?? ''
-        const { line, column } = offsetToLineCol(text, offset)
-        return { file: path, line, col: column, what, text: text.split('\n')[line - 1]?.trim() ?? '' }
+        let source = sources.get(path)
+        if (!source) {
+          const text = load.modules.get(path)?.source ?? ''
+          source = { map: new LineMap(text), lines: text.split('\n') }
+          sources.set(path, source)
+        }
+        const { line, col } = source.map.offsetToPosition(offset)
+        return { file: path, line: line + 1, col: col + 1, what, text: source.lines[line].trim() }
       })
       if (jsonOutput) {
         console.log(JSON.stringify(places))
