@@ -430,6 +430,7 @@ export func g(a: u32, c: u8, w: *[2]u8) -> u8 => f(`
     const column = (read: string) => `func f(comptime n: u16, x: u32, c: u8) -> u8 {\n  let a: [2][2]u32 = [[c & 1, x], [c & 1, x]]\n  a[n % 2][0] = x\n  return ${read}\n}`
     expect(declared(column('a[1][0]'))).toEqual([])
     expect(declared(column('a[1][1]'))).toEqual(['cannot assign u32 to u8'])
+    expect(declared('func f(comptime n: u16, a: [2][2]u32, row: [2]u32) -> [3]u32 {\n  assert a[1][0] < 5\n  a[n % 2] = row\n  return a[1]\n}')).toEqual(['cannot assign [2]u32 to [3]u32'])
     const rows = (read: string) => `func f(comptime n: u16, a: u32, c: u8, w: *[2]u8) -> u8 {\n  let vs: [2][3]u32 = [[c & 1, 0, 0], [0, 0, 0]]\n  vs[0][n % 3] = a\n  vs[1][2] = a\n  return w[${read}]\n}`
     expect(declared(rows('vs[0][1]'))).toEqual([])
     expect(declared(rows('vs[1][2]'))).toEqual(["runtime index on *[2]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"])

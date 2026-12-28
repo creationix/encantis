@@ -20034,7 +20034,7 @@ function anyRanges(type: ResolvedType): ResolvedType {
     return brand ? named(typeToString(type), any, brand) : any
   }
   const any = t.kind === 'tuple' ? tuple(t.fields.map((f) => ({ ...f, type: anyRanges(f.type) })), t.extern)
-    : t.kind === 'array' && isValueArray(t) ? { ...t, element: anyRanges(t.element) } : null
+    : t.kind === 'array' && isValueArray(t) ? sameAmount({ ...t, element: anyRanges(t.element) }, t) : null
   if (!any) return type
   const brand = brandOf(type)
   return brand ? named(typeToString(type), any, brand) : any
