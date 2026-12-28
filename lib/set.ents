@@ -21,9 +21,19 @@
 //
 // Keys are copied into the set by value; a slice key is the slice, not its
 // bytes, so the bytes must stay where they are while the set is used.
+//
+// The table is on the stack, in the scope that was innermost when it was
+// allocated, and lives until that scope resets the stack. A set that
+// doubles allocates a new table, so one that doubles inside an inner scope
+// moves there, and that scope's reset frees the table while the set still
+// points to it. So a set of an outer scope needs its table before the mark
+// of any scope it grows in. A table of 2^bits slots doubles on the add that
+// would make it more than half full, so make the set with bits enough that
+// 2^bits is twice the keys it will hold.
 
 import "./stack" (
   "checks_on" func checks_on() -> u32
+  "mark" func mark() -> u32
   "reset" func reset(m: u32)
   "alloc_one" func alloc_one(comptime T: type) -> *mut T
   "zeroed" func zeroed(n: u32) -> u32
@@ -63,7 +73,9 @@ func slot(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bo
 // Whether k is in the set.
 export func has(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *Set(K, hash, eq), k: K) -> bool => s.slots[s.slot(hash(k), k)].used
 
-// Adds k. True where it was not in the set.
+// Adds k. True where it was not in the set. Doubles the table first when
+// that add would make it more than half full: in the innermost open scope
+// (above).
 export func add(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *mut Set(K, hash, eq), k: K) -> bool {
   let h = hash(k)
   let i = s.slot(h, k)
@@ -174,4 +186,20 @@ test "slices are compared by their elements" {
   assert !rows.add(words[3..5])
   assert rows.add(words[3..6])
   assert rows.count == 2
+}
+
+// A set that doubles inside an inner scope loses its table at the reset. The
+// bytes are read, not has: in the junk every slot reads as used, so a probe
+// of it never finds an empty one.
+test "a table that doubles inside an inner scope is freed with it" {
+  let start = checks_on()
+  let s = hashset(u32, 1, hash_u32, eq_u32)   // 2 slots
+  assert s.add(1)
+  let inner = mark()
+  assert s.add(2)                             // half full: the table doubles, above inner
+  assert s.mask == 3 && s.count == 2
+  reset(inner)
+  let table = s.slots as [*]u32               // the set still names the table, which is freed
+  assert table[0] == 0x7FF07FF0
+  reset(start)
 }
