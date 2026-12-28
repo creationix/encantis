@@ -85,7 +85,7 @@
   "examples/types/widening.ents": "6789bd24abb83409b8a30d5decfdedf2da6fe48b582d41eefa67314d832e3e52",
   "examples/wasi/tee/tee.ents": "922a96278da86d5db9f40cf09821bf12adf156ecb0a3709287d5e7e0e71ecd44",
   "examples/wide-int/u128ops.ents": "38dcc953754d666b7cd2f05c6b82aa6991026d58253ac9969aef1978a07a2f02",
-  "examples/wide-int/u128test.ents": "9d12ad46c2badd96aab6d5e9c4742ccd95776d4c236d992545793cd8555795b3",
+  "examples/wide-int/u128test.ents": "53cf765b8a87ba8a500bcace990385dd3572d3dbb6fb1ee53beab3192cc75c7a",
   "lib/bits.ents": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",
   "lib/fixedalloc.ents": "037a6c6af7bed92e633d2b2a308859b24a623d9a3438bf8b74a1c03dc42eaab0",
   "lib/fixedvec.ents": "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476",

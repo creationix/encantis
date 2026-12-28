@@ -2620,7 +2620,7 @@ test "a number counted from 1 is moved to 0, then compared" {
 
 **At the host's edge.** A range in what the host gives, an export's parameter, a host import's result, an imported global or a value the host writes in an exported global, is a promise the host keeps, and one in memory behind a pointer is a promise both sides keep; nothing checks either ([What the host sees](#what-the-host-sees)): to take a value the host can't vouch for, take the plain type and narrow it. A module built with `--check-host` checks the range of an export's parameter and of a host import's result where it comes in, and traps where the host broke it.
 
-**A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see, or one that gives no type: `lib/fixedvec.ents` writes `(v.len - 1) as u32#n` after `assert v.len > 0` for the length it stores back, a `u32#(n + 1)`, where the index `v.buf[v.len - 1]` needs no cast ([A sum that cannot wrap](#ranged-integers)). A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. Where the fact is not certain, compare instead, and let narrowing give the range.
+**A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see, or one that gives no type: `lib/fixedvec.ents` writes `(v.len - 1) as u32#n` after `assert v.len > 0` for the length it stores back, a `u32#(n + 1)`, where the index `v.buf[v.len - 1]` needs no cast ([A sum that cannot wrap](#ranged-integers)). A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. **Only `encantis test` checks it:** there the cast traps, and the report names its type and place ([12.5](#125-running-tests)). A constant is known when the program is compiled, so a wrong promise about one is an error in every build: `9 as u32#4` is `cannot cast 9 to u32#4: it is 9, not below 4`. In a generic a number of it is such a constant in each instance, and the generic is refused where it is declared for a cast that no number makes right, as `n as u32#n`. Where the fact is not certain, compare instead, and let narrowing give the range.
 
 **Memory is typed, so a range in it holds.** A `*mut u32#8` takes only `u32#8` values (a `*mut u32#4` is no `*mut u32`, [Every Implicit Conversion](#every-implicit-conversion)), so a ranged field read through a pointer (`h.players`, with `players: u32#8`) has its range, and proves an index or bounds a fill as any ranged value does, with no check where it is loaded. What can put another value there is a pointer cast (`arena as *Header` over memory written as plain `u32`s, or an address made from a number) or the host: the cast is where the program takes the memory on trust, as `x as u32#N` takes a value, and the host keeps the ranges in what it shares ([What the host sees](#what-the-host-sees)).
 
@@ -2854,7 +2854,7 @@ func get(p: *u32) -> u32 => 1 + *p
 
 <!-- spec:end -->
 
-**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and making one from a number takes a cast. Use `as` for a constant (`0x100 as *u8`) or an integer of up to 32 bits (`x as *u32`). A wider integer needs `to` to drop its high bits ([2.10](#explicit-casts)). For example, `let p: *u8 = 256` is `cannot assign int(256) to *u8: an address needs an explicit cast (256 as *u8)`. A slice is never a number: `cannot assign int(0) to []u8`. Address 0 is null, so no plain pointer is 0: the compiler places no data there ([9.0](#90-data-layout)), `data x @ 0` is refused ([3.2](#32-data-declarations-data)), and a host that gives 0 for a plain pointer traps where it comes in ([9.7](#97-traps)). Nor is a 0 cast to one: `0 as *u8` is an error where the compiler knows the value, as a literal, a `def`, constant arithmetic or a comptime number in an instance ([8.4](#84-instances)). It doesn't know every constant: `(1 < 0) as *u8` and `popcnt(0:u32) as *u8` are not caught. A generic is refused where it is declared only for a 0 that no number changes, and not for each of those: `(n * 0) as *u8` is refused there, `(n ^ n) as *u8` in its instances, and `(n % 2) as *u8` in an instance whose `n` is even. As with any constant, an instance is refused for one in a branch that it doesn't take: `if n == 0 { return none }`, then `return n as *u8`, is an error for an `n` of 0. A variable is not a constant, so cast a copy there: `let k = n`, then `return k as *u8`. Some ways still make one, and nothing refuses or checks them yet: a cast of an integer that is 0 when it runs; many-pointer arithmetic that reaches 0, `p - 1` with `p` at address 1; the `.ptr` of an empty slice, which may be 0; and a plain pointer in a global imported from the host, which is trusted to be one ([7.1](#host-imports)). A global declared with no value holds 0 until the program sets it, which `encantis test` checks ([3.3](#globals-with-no-value)). Such a pointer passes for a `?*T` as none. So a program with a pointer or slice has at least 1 page of memory: `memory 0` is refused there ([7.3](#73-memory-declarations)). Where "no pointer" is one of the values, the type is an optional, `?*T`, whose none is 0 (below). A global that is always set before it is read is declared with no value instead, `global words: [*]mut u32`.
+**An address from a number.** A plain pointer (`*T`, `*[N]T`, `*[!]T`, `[*]T`, mutable or not) is an address, and making one from a number takes a cast. Use `as` for a constant (`0x100 as *u8`) or an integer of up to 32 bits (`x as *u32`). A wider integer needs `to` to drop its high bits ([2.10](#explicit-casts)). For example, `let p: *u8 = 256` is `cannot assign int(256) to *u8: an address needs an explicit cast (256 as *u8)`. A slice is never a number: `cannot assign int(0) to []u8`. Address 0 is null, so no plain pointer is 0: the compiler places no data there ([9.0](#90-data-layout)), `data x @ 0` is refused ([3.2](#32-data-declarations-data)), and a host that gives 0 for a plain pointer traps where it comes in ([9.7](#97-traps)). Nor is a 0 cast to one: `0 as *u8` is an error where the compiler knows the value, as a literal, a `def`, constant arithmetic or a comptime number in an instance ([8.4](#84-instances)). It doesn't know every constant: `(1 < 0) as *u8` and `popcnt(0:u32) as *u8` are not caught. A generic is refused where it is declared only for a 0 that no number changes, and not for each of those: `(n * 0) as *u8` is refused there, `(n ^ n) as *u8` in its instances, and `(n % 2) as *u8` in an instance whose `n` is even. As with any constant, an instance is refused for one in a branch that it doesn't take: `if n == 0 { return none }`, then `return n as *u8`, is an error for an `n` of 0. A variable is not a constant, so cast a copy there: `let k = n`, then `return k as *u8`. A cast of an integer that is 0 when it runs makes one too, and only `encantis test` checks it: there it traps, at the cast ([12.5](#125-running-tests)). Some other ways still make one, and nothing refuses or checks them yet: many-pointer arithmetic that reaches 0, `p - 1` with `p` at address 1; the `.ptr` of an empty slice, which may be 0; and a plain pointer in a global imported from the host, which is trusted to be one ([7.1](#host-imports)). A global declared with no value holds 0 until the program sets it, which `encantis test` checks ([3.3](#globals-with-no-value)). Such a pointer passes for a `?*T` as none. So a program with a pointer or slice has at least 1 page of memory: `memory 0` is refused there ([7.3](#73-memory-declarations)). Where "no pointer" is one of the values, the type is an optional, `?*T`, whose none is 0 (below). A global that is always set before it is read is declared with no value instead, `global words: [*]mut u32`.
 
 <!-- spec:begin compile -->
 
@@ -5201,7 +5201,7 @@ What a cast refuses:
 - **A function's name** to a number or an address: a function has no run-time value ([Function Types and Pointers](#function-types-and-pointers)).
 - **Between a wide integer and a float**: `cannot cast u128 to f64: not supported yet`. *Not implemented.* Cast through `u64` or `i64` where the value fits one.
 
-A cast to a ranged type (`x to u32#8`) takes what a cast to its plain type takes and gives the same value: with `x: u64`, `x to u32#8` keeps the low 32 bits, as `x to u32` does. It then gives that value the range with no check. It says the value is in range, and the compiler takes the program's word for it, as it does for a many-pointer's index. An index it proves is not bounds-checked, so a wrong one reads or writes past the array. Write it only where the value is known to be in range (the library's `FixedVec` writes `(v.len - 1) as u32#n` after `assert v.len > 0`); otherwise compare, which narrows the range and is the check ([Ranged Integers](#ranged-integers)).
+A cast to a ranged type (`x to u32#8`) takes what a cast to its plain type takes and gives the same value: with `x: u64`, `x to u32#8` keeps the low 32 bits, as `x to u32` does. It then gives that value the range with no check, except in `encantis test`, which checks the value it keeps ([12.5](#125-running-tests)). It says the value is in range, and the compiler takes the program's word for it, as it does for a many-pointer's index. An index it proves is not bounds-checked, so a wrong one reads or writes past the array. Write it only where the value is known to be in range (the library's `FixedVec` writes `(v.len - 1) as u32#n` after `assert v.len > 0`); otherwise compare, which narrows the range and is the check ([Ranged Integers](#ranged-integers)).
 
 <!-- spec:begin compile -->
 
@@ -14043,7 +14043,7 @@ export func peek(p: u32) -> u32 => (p as *u32).*
 
 test "the loads read memory" {
   assert shade(Plain) == 0
-  assert peek(0) == 0
+  assert peek(8) == 0
 }
 ```
 
@@ -17100,7 +17100,7 @@ A few operations are calls of a function that the compiler adds to the module, o
 - `$__mul_hi`, for `mul_hi` ([10.2](#102-integer-builtins));
 - `$__w…`, one for each operation on a wide integer (`u128` to `u512`) that the program uses: arithmetic, shifts and rotations, the comparisons `<`, `<=`, `>` and `>=`, negation, `min`, `max`, `abs`, sign extension, and the store of one into an array literal. `&`, `|`, `^`, `~`, `==` and `!=` are written in place, one `i64` instruction for each limb (`==` joins the limbs' `i64.eq`s with `i32.and`), where each operand is a variable, a field or a constant; with an operand that is a call or another computed value they are a `$__w…` call too;
 
-`encantis test` compiles each `test` block as a function of its own, and imports `__assert_fail` from the module `test`: there a false `assert` calls it with the source position before it traps, so the runner can say where. The position is the offset of the `assert` in its file, passed as a constant: nothing is laid out for it. There too, each read of a plain pointer in a global that has no value ([3.3](#globals-with-no-value)) is tested for 0 first, and calls it with a negative number, which says which read it is. A program built otherwise has none of this.
+`encantis test` compiles each `test` block as a function of its own, and imports `__assert_fail` from the module `test`: there a false `assert` calls it with the source position before it traps, so the runner can say where. The position is the offset of the `assert` in its file, passed as a constant: nothing is laid out for it. There too, each read of a plain pointer in a global that has no value ([3.3](#globals-with-no-value)) is tested for 0 first, and calls it with a negative number, which says which read it is. So is a cast to a ranged type or of a number to a plain pointer, whose value goes through a function (`$__cast_below_i32`, `$__cast_not_0`) that tests it and gives it back. A program built otherwise has none of this.
 
 ---
 
@@ -17426,7 +17426,7 @@ argument 1 of 'apply' must be the name of a function: k is a comptime function p
 
 `encantis test file.ents` checks the module with its tests, compiles it, starts one instance of it and runs its tests in the order they are written. Given a directory, it does this for every `.ents` file under it, each the entry of a program of its own: a module that two of them import starts afresh for each, and the files run in no set order. Only the tests of the files named are run, not those of the modules they import.
 
-A test passes when its statements run to their end (or to a `return`). It fails when an `assert` in it is false or when anything it calls traps: a false `assert` in a function, an import the test host does not provide (below), a division by zero, an access past the end of memory, a read of a global that is not set (below). Each test is reported on a line of its own, a failing `assert` of the test's own statements with its file, line and source, such a read with these and the global's name, any other trap with what the engine says of it (`RuntimeError: Division by zero`), and a summary follows. Were the last `assert` of `no rows` above `assert strip(0) == 1`, in a file `area.ents`, `encantis test area.ents` would print:
+A test passes when its statements run to their end (or to a `return`). It fails when an `assert` in it is false or when anything it calls traps: a false `assert` in a function, an import the test host does not provide (below), a division by zero, an access past the end of memory, a read of a global that is not set or a cast that is not true (both below). Each test is reported on a line of its own, a failing `assert` of the test's own statements with its file, line and source, such a read with these and the global's name, such a cast with these and its type, any other trap with what the engine says of it (`RuntimeError: Division by zero`), and a summary follows. Were the last `assert` of `no rows` above `assert strip(0) == 1`, in a file `area.ents`, `encantis test area.ents` would print:
 
 ```text
   pass: a square
@@ -17476,6 +17476,40 @@ test "first" {
 test "second" {
   assert next() == 9      // ready is true, and gen is still set
 }
+```
+
+<!-- spec:end -->
+
+**Casts that are not true.** Two casts say something of their value that no other build checks: one to a ranged type, that it is in the range ([2.1](#ranged-integers)), and one of a number to a plain pointer, that it is not 0 ([2.5](#25-pointer-types)). Here each traps where that is wrong, whatever is done with the value, and the report names the cast's type and place:
+
+```text
+  FAIL: past the table
+         pick.ents:3: the cast to u32#4 is not true: the value is 4 or more: func pick(x: u32) -> u32 => table[x as u32#4]
+```
+
+What is checked is what the cast gives: `x to u32#4` keeps the low 32 bits of a `u64`, and those have to be below 4. A cast in a function, a generic's instance or an inline function is checked wherever the tests reach it, in any module of the program. A constant outside the range is an error before any test runs. A cast of one pointer to another, such as one to a `*[4]u32#4`, is not checked: it takes what is in the memory on trust.
+
+<!-- spec:begin compile -->
+
+```ents
+data table = [10:u32, 20, 30, 40]
+
+func pick(x: u32) -> u32 => table[x as u32#4]
+func low(x: u64) -> u32#4 => x to u32#4
+
+test "casts that are true" {
+  assert pick(3) == 40
+  assert low(4294967298) == 2      // the low 32 bits are 2
+}
+```
+
+```ents
+func over() -> u32#4 => 9 as u32#4
+func cut() -> u32#4 => (4294967299:u64) to u32#4      // the low 32 bits are 3
+```
+
+```errors
+cannot cast 9 to u32#4: it is 9, not below 4
 ```
 
 <!-- spec:end -->
