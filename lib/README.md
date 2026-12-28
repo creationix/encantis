@@ -144,6 +144,8 @@ A bitset of `w * 32` bits over a `*mut [w]u32`, such as `data seen = mut [0:u32;
 | `m.insert(k, v) -> bool` | Set `k`'s value (true where `k` is new) |
 | `m.lookup(k) -> ?*mut V`, `m.get_or(k, fallback) -> V` | `k`'s value, to change in place or to read |
 
+A set or a map doubles its table on the add or insert that would make it more than half full, and the new table is allocated in the innermost open scope. So one of an outer scope that doubles inside an inner one keeps its header after that scope's reset, and points into memory that is freed and used again, as a `Vec` does when a push grows it. One that will grow inside a scope needs its table before the mark: a table of `2^bits` slots holds `2^(bits - 1)` keys without doubling.
+
 `hash: (K) -> u32` and `eq: (K, K) -> bool` are comptime function parameters of the set's and the map's type: the names of the functions that hash and compare a key, from any module, given once where the set or map is made. Every operation finds them in the type, and a set made with one pair cannot be used with another. Each pair is its own copy of the functions, which call it directly. `set.ents` has them for `u32`, `u64`, `i32`, `i64`, `[]u8` and `[]u32` (`hash_u32`, `eq_u32`, ..., `hash_bytes`, `eq_bytes`, `hash_words`, `eq_words`). For a key type of your own, write them anywhere:
 
 ```text
