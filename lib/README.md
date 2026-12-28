@@ -88,7 +88,7 @@ Only `data` declares a writable cell: memory a function needs afresh on each cal
 | `v.push(x)`, `v.pop() -> T`, `v.last() -> T` | At the end. One at the top of the stack grows in place; any other is copied |
 | `v.reserve(n)` | Makes room for `n` more, so that the next `n` are pushed without allocating |
 | `v.push_within(x) -> bool` | At the end, if there is room; never allocates, and false when it is full |
-| `v.items() -> []T`, `v.items_mut() -> []mut T` | The elements, until the next push |
+| `v.items() -> []T`, `v.items_mut() -> []mut T` | The elements, until the next push or reserve, which may move them |
 | `v.clear()` | Empties it |
 
 A `push` that grows the Vec allocates at the top of the stack, in the innermost open scope, in place or by copying. So a Vec of an outer scope that a push grows inside an inner one keeps its header after that scope's reset, and points into memory that is freed and used again: every element is lost where it was copied, and the new ones where it was extended. A Vec that will be pushed to inside a scope needs its room before the mark: `vec(T, cap)` with room for all it will hold, or `v.reserve(n)`. In the scope, `assert v.push_within(x)` traps where that was not enough, where `push` would allocate.

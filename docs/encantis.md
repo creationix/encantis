@@ -17852,7 +17852,7 @@ A release build of a program that only tests with them is the build without them
 | `push_within(comptime T: type, v: *mut Vec(T), x: T) -> bool` | Adds `x` at the end if there is room, and never allocates; false, with nothing changed, when it is full |
 | `pop(comptime T: type, v: *mut Vec(T)) -> T` | Takes the last element off. Traps when there is none |
 | `last(comptime T: type, v: *Vec(T)) -> T` | The last element. Traps when there is none |
-| `items(comptime T: type, v: *Vec(T)) -> []T` | The elements, valid until the next push |
+| `items(comptime T: type, v: *Vec(T)) -> []T` | The elements, valid until the next push or reserve, which may move them |
 | `items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T` | The same, to change in place |
 | `clear(comptime T: type, v: *mut Vec(T))` | Empties it and keeps its storage |
 
