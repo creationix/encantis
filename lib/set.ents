@@ -22,13 +22,14 @@
 // Keys are copied into the set by value; a slice key is the slice, not its
 // bytes, so the bytes must stay where they are while the set is used.
 //
-// The table is on the stack, and lives until the scope that made the set
-// resets it, unless the set doubles inside a scope of its own: the new table
-// is allocated in the innermost open scope, and that scope's reset frees it
-// while the set still points there. A set of an outer scope needs its table
-// before the mark of any scope it grows in. A table of 2^bits slots doubles
-// on the add that would make it more than half full, so make the set with
-// bits enough that 2^bits is twice the keys it will hold.
+// The table is on the stack, in the scope that was innermost when it was
+// allocated, and lives until that scope resets the stack. A set that
+// doubles allocates a new table, so one that doubles inside an inner scope
+// moves there, and that scope's reset frees the table while the set still
+// points to it. So a set of an outer scope needs its table before the mark
+// of any scope it grows in. A table of 2^bits slots doubles on the add that
+// would make it more than half full, so make the set with bits enough that
+// 2^bits is twice the keys it will hold.
 
 import "./stack" (
   "checks_on" func checks_on() -> u32

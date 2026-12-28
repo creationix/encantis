@@ -10,13 +10,14 @@
 // with hash and eq for its key type, which are part of its type, those of
 // ./set for the common key types or the module's own for its key type.
 //
-// The table is on the stack, and lives until the scope that made the map
-// resets it, unless the map doubles inside a scope of its own: the new table
-// is allocated in the innermost open scope, and that scope's reset frees it
-// while the map still points there. A map of an outer scope needs its table
-// before the mark of any scope it grows in. A table of 2^bits slots doubles
-// on the insert that would make it more than half full, so make the map with
-// bits enough that 2^bits is twice the keys it will hold.
+// The table is on the stack, in the scope that was innermost when it was
+// allocated, and lives until that scope resets the stack. A map that
+// doubles allocates a new table, so one that doubles inside an inner scope
+// moves there, and that scope's reset frees the table while the map still
+// points to it. So a map of an outer scope needs its table before the mark
+// of any scope it grows in. A table of 2^bits slots doubles on the insert
+// that would make it more than half full, so make the map with bits enough
+// that 2^bits is twice the keys it will hold.
 
 import "./stack" (
   "checks_on" func checks_on() -> u32
