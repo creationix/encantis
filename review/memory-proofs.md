@@ -42,7 +42,7 @@ What code writes instead either pays for a check that can't fail, or checks noth
 | Comparing two slices | `b[i] ?? 0`, 183 bytes | 166 bytes |
 | The loop over `min` | `xs[..min(count, xs.len)] ?? &[]`, 155 bytes | 147 bytes |
 
-**The rule would be one sentence:** from `a <= b` and `b <= c`, `a <= c`, and `min(a, b)` is at most each of them. It replaces the sentence that rules it out. A proven index is the plain load, so it should match the right-hand column.
+**The rule would be one sentence:** from `a <= b` and `b <= c`, `a <= c`, and `min(a, b)` is at most each of them. It replaces the sentence that rules it out. With a draft of each half, both examples compile to the same WAT as the unchecked column.
 
 An insertion sort is another rule. Its index starts in range and only goes down, so the checker has to know that a loop's `j -= 1`, after `j > 0`, keeps what `j` was below. The sort is 212 bytes with `.ptr` and 228 with checks.
 
