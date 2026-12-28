@@ -139,6 +139,8 @@ blockquote { margin-left: 0; padding: 0.2rem 0 0.2rem 1.25rem; border-left: 3px 
 .doc aside a.here { color: var(--accent); border-left-color: var(--accent); }
 .doc aside .sub a { padding-left: 1.6rem; font-size: 0.8rem; color: var(--muted); }
 .doc aside .sub a.here { color: var(--accent); }
+/* A bare URL breaks where it must, instead of widening the page on a phone */
+.doc article { overflow-wrap: break-word; }
 .doc article h2 { padding-top: 0.6rem; border-top: 1px solid var(--rule); }
 .doc article h1 + h2, .doc article h1 + p + h2 { border-top: 0; }
 .doc article :is(h2, h3, h4) { position: relative; }
