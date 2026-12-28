@@ -63,7 +63,7 @@ export func f(at: ?*List) -> u32 => count(3, at) + count(5, at)`.replace(/func l
       ['while let x = t { }', ['while let requires an optional expression or bounds-checked index']],
       ['while let e = step(t) { }', ['while let requires an optional expression or bounds-checked index: Step is an enum, taken apart with a variant pattern, while let Go = ...']],
       ['while let t = at { }', [`'t' is already declared: a while let binding cannot reuse the name of a parameter (first declared at 7:41)`]],
-      ['while let n = at { let n = 1 }', [`'n' is already declared: a variable cannot reuse the name of a while let binding in scope (first declared at 8:13)`]],
+      ['while let n = at { for n in 3 { } }', [`'n' is already declared: a loop variable cannot reuse the name of a while let binding in scope (first declared at 8:13)`]],
       ['while let Rest(x) = step(t) { }', [`Step has no variant 'Rest': its variants are Go, Skip and Stop`]],
       ['while let x = s.ptr[0] { }', ['while let has nothing to check here: [*]mut u32 has no length, so its index is never checked — index it directly']],
     ]
