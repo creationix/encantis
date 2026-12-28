@@ -854,6 +854,7 @@ export interface ASTVisitor {
   visitReturnStmt?(node: ReturnStmt): void | false
   visitBreakStmt?(node: BreakStmt): void | false
   visitContinueStmt?(node: ContinueStmt): void | false
+  visitAssertStmt?(node: AssertStmt): void | false
   visitAssignmentStmt?(node: AssignmentStmt): void | false
   visitExpressionStmt?(node: ExpressionStmt): void | false
   visitDeferStmt?(node: DeferStmt): void | false
@@ -1011,6 +1012,11 @@ export function walkStatement(stmt: Statement, visitor: ASTVisitor): void {
     case 'ContinueStmt':
       if (visitor.visitContinueStmt?.(stmt) !== false) {
         if (stmt.when) walkExpr(stmt.when, visitor)
+      }
+      break
+    case 'AssertStmt':
+      if (visitor.visitAssertStmt?.(stmt) !== false) {
+        walkExpr(stmt.expr, visitor)
       }
       break
     case 'AssignmentStmt':

@@ -4,7 +4,7 @@
 
 import * as AST from './ast'
 import { INSTANCE_STRIDE, isGenericDecl, type TypeCheckResult } from './checker'
-import { type ResolvedType, typeAssignable, unwrap } from './types'
+import { isBool, type ResolvedType, typeAssignable, unwrap } from './types'
 
 export interface UncheckedPlace {
   path: string
@@ -27,6 +27,11 @@ function isManyPointer(type: ResolvedType | undefined): boolean {
   return to.kind === 'array' && to.sizes === null
 }
 const isSlice = (type: ResolvedType | undefined) => !!type && unwrap(type).kind === 'slice'
+// A slice, or a pointer to one, whose .len is the slice's
+function reachesSlice(type: ResolvedType | undefined): boolean {
+  const u = type && unwrap(type)
+  return isSlice(u?.kind === 'pointer' ? u.pointee : u)
+}
 
 // Each place in the code of a program, checked without its tests, once,
 // however many instances of a generic have it: the entry module's first, then
@@ -54,7 +59,7 @@ export function uncheckedPlaces(modules: Iterable<readonly [string, AST.Module]>
         if (isSlice(result.coercions.get(expr) ?? typeOf(expr)) && expr.elements.length === 2) note(expr.span.start, UNCHECKED.length)
       },
       visitAssignmentStmt({ target }) {
-        if (target.kind === 'MemberExpr' && target.member.kind === 'field' && (target.member.name === 'len' || target.member.name === 'ptr') && isSlice(typeOf(target.object))) note(target.span.start, UNCHECKED.length)
+        if (target.kind === 'MemberExpr' && target.member.kind === 'field' && (target.member.name === 'len' || target.member.name === 'ptr') && reachesSlice(typeOf(target.object))) note(target.span.start, UNCHECKED.length)
         // (the walk leaves the target out)
         if (target.kind === 'MemberExpr' || target.kind === 'IndexExpr' || target.kind === 'SliceExpr') AST.walkExpr(target, visitor)
       },
@@ -63,9 +68,9 @@ export function uncheckedPlaces(modules: Iterable<readonly [string, AST.Module]>
         if (!from || !to) return
         const [a, b] = [unwrap(from), unwrap(to)]
         if (b.kind === 'pointer') {
-          if (a.kind === 'primitive') note(expr.opSpan.start, UNCHECKED.address)
+          if (a.kind === 'primitive' || a.kind === 'func') note(expr.opSpan.start, UNCHECKED.address)
           else if (a.kind === 'pointer' && !typeAssignable(to, from)) note(expr.opSpan.start, UNCHECKED.pointee)
-        } else if (b.kind === 'primitive' && b.max !== undefined && !typeAssignable(b, a) && !result.castsInRange.has(expr)) {
+        } else if (b.kind === 'primitive' && b.max !== undefined && !(isBool(a) ? b.max >= 2n : typeAssignable(b, a)) && !result.castsInRange.has(expr)) {
           note(expr.opSpan.start, UNCHECKED.range)
         }
       },
