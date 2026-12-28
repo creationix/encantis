@@ -417,6 +417,8 @@ describe('a sum or a product of ranged values has its range (#641)', () => {
     ok(ten('i: u32#10, m: u32', 'return i % m'))
     ok(ten('i: u32#10, m: u32#99', 'return i % m'))
     plain(ten('i: u32#99, m: u32#12', 'return i % m'), 'u32#11')
+    // (and of a constant, with a type or none)
+    for (const k of ['17', '17:u32', 'k17']) ok(`def k17 = 17:u32\n${ten('m: u32#11', `return ${k} % m`)}`)
     // A divisor that is only 0 traps, and a signed one gives nothing
     plain(ten('i: u32, m: u32#1', 'return i % m'))
     expect(errs(ten('i: i32, m: i32', 'return i % m'))).toEqual(['cannot assign i32 to u32#10'])

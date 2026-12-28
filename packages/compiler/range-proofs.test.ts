@@ -61,6 +61,11 @@ describe('a call that writes what an expression reads twice', () => {
     ['an index that cancels', 'u8', 'row[2 * n - n - get()[..n].len]'],
     ['an index in a block', 'u8', 'row[n - (if n > 3 { get() } else { row.ptr })[..n].len]'],
   ]
+  test('but one in a branch that leaves, which no value is computed after', () => {
+    const range = (leaves: string) => errs(`export func f(n: u32#17, b: bool) -> u32 => row[n..(if b { n = 0  ${leaves} } else { row.ptr })[..n].len].len`)
+    expect(range('return 0')).toEqual([])
+    expect(range('row.ptr').length).toBe(1)
+  })
   for (const [name, type, value] of CASES) {
     test(name, () => {
       expect(f(type, 'n = 2', value).length).toBe(1)
