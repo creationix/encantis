@@ -31,12 +31,12 @@ Or play it at <https://encantis.revision.site/examples/browser/> (the starter at
 
 | File | Bytes | gzip | brotli |
 | --- | ---: | ---: | ---: |
-| `lantern.wasm` | 7055 | 3417 | 3183 |
-| `starter.wasm` | 966 | 586 | 551 |
+| `lantern.wasm` | 6810 | 3340 | 3131 |
+| `starter.wasm` | 958 | 582 | 545 |
 | `host.js` (minified) | 3819 | 1813 | 1623 |
-| `index.html` | 675 | 442 | 293 |
-| **Lantern, its three files** | **11549** | **5672** | **5099** |
-| **starter, its three files** | **5460** | **2841** | **2467** |
+| `index.html` | 1648 | 901 | 641 |
+| **Lantern, its three files** | **12277** | **6054** | **5395** |
+| **starter, its three files** | **6425** | **3296** | **2809** |
 
 Memory: one 64 KiB page, fixed. Lantern's data (its pools, the command list, its levels and its strings) reaches byte 37173 of it, and after an hour of play (216,000 frames, starting over each time the game ends) the memory is still that one page: the module has no `memory.grow`. The busiest frame asks for 167 of its 1024 commands.
 
