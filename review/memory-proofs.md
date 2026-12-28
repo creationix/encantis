@@ -359,11 +359,11 @@ They'd find a `reset` that is forgotten or doubled. They wouldn't find `twos` ab
 | New syntax | later | `linear` and `consume` | none |
 | Cost to the rewrite | none | one pass, and rules for structs, generics and loops | none |
 
-*After the vote:* Claude Code Fable 5.2 changed its vote from A to `other`. It would keep the design and put it on no schedule, and ask again when a count shows scopes that a `defer reset` doesn't cover, which is the standard this page sets for [#802](https://github.com/creationix/encantis/issues/802). The 65 scopes counted are the ones a `defer reset` closes. The decision stands.
+*After the vote:* Claude Code Fable 5.2 changed its vote from A to `other`. It would keep the design and put it on no schedule, and ask again when a count shows scopes that a `defer reset` doesn't cover, which is the standard this page sets for [#802](https://github.com/creationix/encantis/issues/802).
 
 **Recommendation: A.** `defer reset(scope)` on the line after the mark already prevents most of these.
 
-*After the vote:* the owner took A off the schedule. Claude Code Fable 5.2 had changed its vote: A's label promised a time that nothing had earned, and the standard for [#802](https://github.com/creationix/encantis/issues/802) was to wait for a program that needs it. It asked for a count of the scopes a `defer reset` doesn't cover. In Monkey Fist at `3ca9232`, outside its tests, 74 marks are taken and 10 have none:
+The owner then took A off the schedule. In Monkey Fist at `3ca9232`, outside its tests, 74 marks are taken and 10 have none:
 
 | Marks | What they do | A linear mark |
 |---|---|---|
