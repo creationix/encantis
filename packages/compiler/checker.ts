@@ -713,6 +713,8 @@ export interface TypeCheckResult {
   // Index expressions whose index is known to be in range of a length: if let
   // and ?? on one, or on its address, have no test to make.
   proven: Set<AST.IndexExpr>
+  // Casts to a range of a value known here, which is in it
+  castsInRange: Set<AST.CastExpr>
   // Places in memory that stand for their address, not their value: a fixed
   // array that lies in memory (a field of a struct a pointer points to, an
   // element of an array there) indexed by a run-time index, ranged, looped
@@ -1018,6 +1020,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
     funcNames: ctx.funcNames,
     unproven: ctx.unproven,
     proven: ctx.proven,
+    castsInRange: ctx.castsInRange,
     addressed: ctx.addressed,
     cells: ctx.cells,
     writable: ctx.writable,
@@ -1402,6 +1405,7 @@ class CheckContext {
   // read as its optional: an element that is an optional already is that (#624)
   private unprovenElement = new WeakMap<AST.IndexExpr, ResolvedType>()
   lookUnproven: AST.IndexExpr[] = []
+  readonly castsInRange = new Set<AST.CastExpr>()
   proven = new Set<AST.IndexExpr>()
   // Places in memory reached through their address (see
   // TypeCheckResult.addressed). Whether one is depends only on its own
@@ -10382,7 +10386,10 @@ class CheckContext {
       return leastMore(value, boundAmount(t)) >= 0n && value.most() < all.least() ? 'no value it may have is in the range' : null
     }
     const value = castConstant(known, primitive(t.name), expr.op)
-    return value?.kind === 'int' && value.value >= t.max ? `it is ${value.value}, not below ${t.max}` : null
+    if (value?.kind !== 'int') return null
+    if (value.value >= t.max) return `it is ${value.value}, not below ${t.max}`
+    this.castsInRange.add(expr)
+    return null
   }
 
   // Whether a constant is the address 0 (the low 32 bits of a wider number):

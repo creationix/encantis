@@ -154,7 +154,7 @@ The compiler's command-line tool is `encantis`:
 
 | Command | What it does |
 |---|---|
-| `encantis check <file>` | Parses and checks a program, its `test` blocks included; prints each error as `file:line:col: message` |
+| `encantis check <file>` | Parses and checks a program, its `test` blocks included; prints each error as `file:line:col: message`; `--unchecked` lists the places where the program is taken at its word |
 | `encantis compile <file> [-o out.wat]` | Writes the program as WebAssembly text (WAT) |
 | `encantis wasm <file> [-o out.wasm]` | Writes the binary module, without `-o` next to the source (`a.wasm` for `a.ents`); `-O` also optimizes it with binaryen, `--release` optimizes harder for size; `--size`, `--functions`, `--compare old.wasm` and `--expect old.wasm` say what its bytes are |
 | `encantis lib <file> [-o dir] [--checks auto\|guard\|bounds\|none] [--debug]` | Writes the program as a C library for a native program to link (an Android or iOS app, a desktop program): wabt's `wasm2c`, installed separately, translates the release build of the binary module (as `encantis wasm --release` writes it), and the directory gets its C, its header, wasm2c's runtime, an FFI layer (`<name>-ffi.h` and `<name>-ffi.c`: each export as a plain C function that catches its own trap, for dart:ffi, JNI, Swift or C, written for a program that takes no imports) and a README that shows how to call it and build it for each platform |
@@ -162,6 +162,25 @@ The compiler's command-line tool is `encantis`:
 | `encantis test <file or directory>` | Runs the `test` blocks of each file ([Tests](#12-tests)); `--only "<name>"` runs one of them, or a group |
 | `encantis fmt <file...>` | Formats source files in place; `fmt --check` only reports the files that need it, and `fmt <file> -o <out>` writes one file formatted to `out` (`-o -` to stdout), leaving it as it is |
 | `encantis ast <file>` | Prints the syntax tree as JSON |
+
+`check --unchecked` lists each place of a program that says something of an address, a length or a range that nothing checks, in any build. It refuses nothing, and changes no byte of the module: it says where to look when memory holds what it shouldn't, and a change that adds a line to it is worth a second look.
+
+```text
+$ encantis check table.ents --unchecked
+table.ents:4:33: index of a many-pointer: func at(p: [*]u32, i: u32) -> u32 => p[i]
+lib/stack.ents:81:78: pointer from a number: export inline func alloc_one(comptime T: type) -> *mut T => alloc(sizeof(T)) as *mut T
+2 unchecked places in 2 files
+```
+
+| What it says | The place |
+|---|---|
+| `index of a many-pointer` | `p[i]` on a `[*]T`, read, written or with its address taken: also `xs.ptr[i]`, which leaves out the check of `xs[i]` |
+| `length of a slice` | a length the program states: a range of a many-pointer `p[0..n]`, a pair `(p, n)`, and an assignment to `.len`, or to `.ptr`, which keeps the length ([9.4](#94-slice-construction)) |
+| `pointer from a number` | `n as *T`. `encantis test` checks that it isn't 0 |
+| `pointer to another type` | `p as *u32` of a `*u8`: that the memory holds such values, and enough of them |
+| `cast to a range` | `x as u32#4`, where neither the type of `x` nor its value, if that is known, is sure to fit. `encantis test` checks it ([12.5](#125-running-tests)) |
+
+The places are those of the program's code, in all of its modules: a test block is left out, and so is a generic that nothing calls. A place in a generic is listed once, whatever it is instantiated with. With `--json` it is an array of objects with `file`, `line`, `col`, `what` and `text`. What the host gives is on trust too, and isn't listed ([What the host sees](#what-the-host-sees)).
 
 `lib --checks` chooses how the library checks each load and store. `guard` reserves address space around the module's memory, so an access outside it faults and traps, at no cost per access (64-bit only). `bounds` checks each access and traps, on any platform, a little slower. `none` checks no load or store and does not count the call depth: an access out of bounds reads or writes the host program's own memory, and very deep recursion crashes it. `auto`, the default, is guard pages on 64-bit and bounds checks elsewhere. Every other trap stays (`unreachable`, a failed `assert`, division by zero), and a trap returns to the host's `wasm_rt_impl_try()`. `lib` translates the release build, the program a web page runs: if binaryen cannot optimize the module, it exits with an error and writes nothing. `-O` translates binaryen's `-Oz` build instead, and `--debug` the unoptimized module.
 
