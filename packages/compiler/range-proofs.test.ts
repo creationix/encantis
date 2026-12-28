@@ -47,6 +47,40 @@ function same(copy: string, ...before: string[]): boolean {
   return check.lengthChecked.size === 0
 }
 
+// What a write writes is known by the type of its variable, whenever it is
+// first asked what is written: a call before the `let` asks before the
+// variable is declared
+describe('a write through a slice declared later writes no length of it', () => {
+  const f = (...lines: string[]) => errs(`export func f(${PARAMS}) {\n${lines.join('\n')}\n}`)
+  const LOOP = 'for k in n { xs[k] = 0 }'
+  test('after a call, a reassigned count, and in a nested function', () => {
+    for (const lines of [
+      ['let n = p.used', 'call()', 'let xs = d[..n]', LOOP],
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'for k in n { call()  xs[k] = 0 }'],
+      ['let n = a', 'n += 1', 'let xs = d[..n]', LOOP],
+      ['let n = a', 'n += 1', 'let m = n', 'let xs = d[..m]', 'for k in m { xs[k] = 0 }'],
+      ['let n = p.used', 'call()', 'if a > 3 { let xs = d[..n]', `${LOOP} }`],
+      ['let n = s.len', 'let xs = d[..n]', 'func inner() -> u8 { for k in n { return xs[k] }  return 0 }', 'for k, x in s { xs[k] = x }'],
+      ['let n = p.used', 'call()', 'let r = (xs: d[..n], m: n)', 'for k in r.xs.len { r.xs[k] = 0 }'],
+    ]) expect({ lines, errors: f(...lines) }).toEqual({ lines, errors: [] })
+  })
+
+  test('and one of the slice, its length or its count still ends the proof', () => {
+    for (const lines of [
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'for k in n { xs[k] = 0  xs = s }'],
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'for k in n { xs = s  xs[k] = 0 }'],
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'n = 90', LOOP],
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'for k in n { xs[k] = 0  xs.len = 0 }'],
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'p.used = 90', 'for k in p.used { xs[k] = 0 }'],
+      ['let n = p.used', 'call()', 'let r = (xs: d[..n], m: n)', 'for k in r.xs.len { r.xs[k] = 0  r.xs = s }'],
+      ['let n = p.used', 'call()', 'let r = (xs: d[..n], m: n)', 'for k in r.xs.len { r.xs[k] = 0  r = (s, 1) }'],
+      // (an array in registers holds its elements)
+      ['let n = p.used', 'call()', 'let v = [a, b]', 'assert v[0] < s.len', 'for _ in 2 { s[v[0]] = 0  v[0] = 99 }'],
+      ['let n = p.used', 'call()', 'let xs = d[..n]', 'func swap() { xs = s }', 'for k in n { swap()  xs[k] = 0 }'],
+    ]) expect({ lines, refused: f(...lines).length > 0 }).toEqual({ lines, refused: true })
+  })
+})
+
 describe('two compared variables prove the range between them (#657)', () => {
   test('a let of a tuple or of a generic\'s result says how to hold a range that may be none', () => {
     const start = `func gen(comptime T: type, v: T) -> T => v\nexport func f(${PARAMS}) {\nassert a <= b && b <= 16\n`

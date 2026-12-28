@@ -16606,6 +16606,9 @@ class CheckContext {
     // with where each goes: to one of the first `outer` of these
     interface Target { kind: string; label: string | null; again: Write; after: Write }
     const targets: Target[] = []
+    // The writes of parts of variables declared later, by the name and the
+    // steps to the part, each with a target written so
+    const undeclared = new Map<string, Map<string, AST.LValue>>()
     const leavers: { outer: number; goes: Set<Write> }[] = []
     // Where a break's write is recorded, where it isn't written
     const landed = new Map<Point, Point>()
@@ -16705,11 +16708,18 @@ class CheckContext {
         write(path, end)
       }
       // A write through a pointer writes no variable but memory. (A variable
-      // this region declares is not known yet: its write counts either way.)
+      // this region declares is not known yet: its write is kept apart, and
+      // counts unless the variable is known by then to hold what leads there.)
       if (n.kind === 'AssignmentStmt') {
         const path = this.writtenPart(n.target)
         const sym = path && this.lookup(path[0])
-        if (path && !(sym && (sym.kind === 'local' || sym.kind === 'param') && !assignsItsRoot(n.target, sym.type))) write([this.variableNamed(path[0]), ...path.slice(1)], endAt(n.span.end))
+        const steps = sym ? null : stepsWritten(n.target)
+        if (path && steps) {
+          const key = `?${path[0]}${steps}`
+          const known = undeclared.get(path[0]) ?? new Map<string, AST.LValue>()
+          undeclared.set(path[0], known.set(key, n.target))
+          write([key, ...path.slice(1)], endAt(n.span.end))
+        } else if (path && !(sym && (sym.kind === 'local' || sym.kind === 'param') && !assignsItsRoot(n.target, sym.type))) write([this.variableNamed(path[0]), ...path.slice(1)], endAt(n.span.end))
         const known = sym && (sym.kind === 'local' || sym.kind === 'param' || sym.kind === 'global') ? sym.type : null
         if (n.target.kind !== 'IdentPattern' && n.target.kind !== 'TuplePattern' && targetRoot(n.target) !== n.target && !(known && assignsItsRoot(n.target, known))) write([IN_MEMORY], endAt(n.span.end))
       }
@@ -16732,6 +16742,16 @@ class CheckContext {
       for (const arg of n.args) if (arg.value?.kind === 'IdentExpr') call(arg.value.name)
     }
     walk(region, recordIn(whole))
+    // A path with the writes of its variable that were kept apart, but for
+    // those now known to write what it points to
+    const withUndeclared = (path: readonly string[][]): readonly string[][] => {
+      const kept = path.length === 0 ? [] : path[0].flatMap((name) => {
+        const sym = undeclared.has(name) ? this.lookup(name) : undefined
+        const type = sym?.kind === 'local' || sym?.kind === 'param' ? sym.type : null
+        return [...(undeclared.get(name) ?? [])].filter(([, target]) => !type || assignsItsRoot(target, type)).map(([key]) => key)
+      })
+      return kept.length > 0 ? [[...path[0], ...kept], ...path.slice(1)] : path
+    }
     // The first of some offsets, in order, that is not before `at`
     const firstFrom = (list: readonly Point[], at: Point): Point | undefined => {
       let [low, high] = [0, list.length]
@@ -16776,7 +16796,8 @@ class CheckContext {
       return found && found.start <= at ? found : undefined
     }
     return {
-      first: (path, from, within, use) => {
+      first: (named, from, within, use) => {
+        const path = withUndeclared(named)
         let cut = firstIn(written, path, from, within)
         for (let of = use && branchAt(whole, use); use && of; of = branchAt(of, use)) cut = earliest(cut, firstIn(of.written, path, from, within))
         return cut
@@ -20017,6 +20038,18 @@ function assignsItsRoot(target: AST.LValue, rootType: ResolvedType): boolean {
     type = part.type
   }
   return true
+}
+
+// The steps from its variable to what a target writes, as far as they decide
+// whether that is in the variable (assignsItsRoot): null where there are none
+function stepsWritten(target: AST.LValue): string | null {
+  let steps = ''
+  let t = target as AST.Expr | AST.Pattern
+  while (t.kind === 'MemberExpr' || t.kind === 'IndexExpr' || t.kind === 'SliceExpr' || t.kind === 'GroupExpr') {
+    if (t.kind !== 'GroupExpr') steps = `${(t.kind === 'MemberExpr' ? stepName(t) : t.kind === 'IndexExpr' ? '[0]' : null) ?? '.*'}${steps}`
+    t = t.kind === 'GroupExpr' ? t.expr : t.object
+  }
+  return steps || null
 }
 
 // A step from a variable to a part of it, as `.x` or `.0`; null for a step

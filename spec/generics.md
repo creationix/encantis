@@ -1540,10 +1540,10 @@ cannot assign *[sizeof(T)]bool to *[sizeof(T)]u8
 cannot assign u32#(n + 1) to T
 ```
 
-A number decides the range of a value, and never its base type: a difference has no range, and a value or a type that the number is not in is checked as in any function. The value parameter may be of any unsigned type, and of one with a range.
+A number decides the range of a value, and never its base type: a difference from a plain `u32` has no range, and a value or a type that the number is not in is checked as in any function. The value parameter may be of any unsigned type, and of one with a range.
 
 ```ents
-func d(comptime n: u32, x: u32#n, y: u32#n) -> i32 => x - y
+func d(comptime n: u32, x: u32, y: u32#n) -> i32 => x - y
 func e(comptime n: u32, x: u8) -> u8 => x + n
 func g(comptime n: u32, p: *[4]u8, q: *[n]u8) -> *[5]u8 => p
 func h(comptime n: u8, p: *[n]u8) -> bool => p[0]
