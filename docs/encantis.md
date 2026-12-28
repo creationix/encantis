@@ -12003,6 +12003,7 @@ Used as a statement, an `if` has no value to agree on: its branches can end in a
 | Loop | Runs its body |
 |---|---|
 | `while condition body` | as long as the condition holds, tested before each pass |
+| `while let pattern = value body` | as long as the value matches, computed and tested before each pass ([`while let`](#while-let)) |
 | `for x in iterable body` | once for each number of a count, or for each element of an array or slice |
 | `loop body` | until a `break` or a `return` leaves it |
 
@@ -12035,6 +12036,77 @@ test "while and loop" {
   assert digits(0) == 1
   assert digits(4096) == 4
 }
+```
+
+<!-- spec:end -->
+
+#### `while let`
+
+`while let p = value { … }` runs its body as long as an `if let p = value` would run its branch, with the same names bound: an optional that is not none, an index or a range that is in range, or a variant of an enum ([5.1](#51-conditionals)). The value is computed again before each pass, one after a `continue` too. It is exactly `loop { if let p = value { … } else { break } }`, compiles to the same wasm, and needs no rule of its own: a `break` leaves it, a `continue` goes to the next test, and a name is seen in the body alone. It has no `elif` and no `else`.
+
+Like a `while` it may run no pass, so what the body alone assigns may be unassigned after it. A plain pointer is never none, so a `while let` over one is left only by a `break` or a `return`.
+
+<!-- spec:begin compile -->
+
+```ents
+type Node = (next: ?*Node, value: u32)
+
+func sum(at: ?*Node) -> (total: u32) {
+  total = 0
+  while let node = at {
+    total += node.value
+    at = node.next
+  }
+}
+
+enum Token { Number(value: u32) Skip End }
+
+data text = "12 7"
+
+// The token at p, of one digit.
+func token(p: u32) -> Token {
+  let c = text[p] ?? 0
+  return if c == 0 { End } elif c == ' ' { Skip } else { Number(c - '0') }
+}
+
+// The digits before the first space, added up.
+func first_word() -> (total: u32) {
+  let p: u32 = 0
+  total = 0
+  while let Number(value) = token(p) {
+    total += value
+    p += 1
+  }
+}
+
+// Where x is in xs, or xs.len.
+func find(xs: []u8, x: u8) -> (i: u32) {
+  i = 0
+  while let y = xs[i] {
+    break when y == x
+    i += 1
+  }
+}
+
+test "while let" {
+  let last: *Node = &(none, 3)
+  let first: *Node = &(last, 4)
+  assert sum(first) == 7
+  assert sum(none) == 0
+  assert first_word() == 3
+  assert find("lantern", 't') == 3
+  assert find("lantern", 'z') == 7
+}
+```
+
+```ents
+func f(n: u32) {
+  while let x = n { }
+}
+```
+
+```errors
+while let requires an optional expression or bounds-checked index
 ```
 
 <!-- spec:end -->

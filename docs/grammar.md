@@ -639,7 +639,8 @@ The target of `AssignmentStmt` is a name followed by accesses. `PatternAssignStm
 ### Loops
 
 ```ebnf
-WhileStmt  = "while" Expr Block
+WhileStmt  = "while" "let" LetPattern "=" Expr Block  -- whileLet
+           | "while" Expr Block                       -- while
 ForStmt    = "for" ForBinding "in" Expr Block
 ForBinding = bindingName "," "&"? bindingName   -- withIndex
            | "&"? bindingName                   -- valueOnly
@@ -650,6 +651,10 @@ DoStmt     = "do" ident? Block
 ```encantis
 while count < 10 {
   count += 1
+}
+
+while let n = at {              // as long as the pattern of an if let matches
+  at = n.next
 }
 
 for i in 10 { total += i }       // 0 to 9
@@ -674,6 +679,8 @@ do found {                       // wasm's block: break leaves it
   missing()
 }
 ```
+
+The pattern of a `while let` is an `if let`'s ([Patterns](#patterns)). No `elif` or `else` follows its block.
 
 A label (`again`, `found`) names a `loop` or a `do` for the `break` and `continue` inside it; `while` and `for` have none. Labels are a namespace of their own (reference 5.3).
 

@@ -1238,7 +1238,32 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.PatternAssign
   },
 
-  WhileStmt(_while, condition, body): AST.WhileStmt {
+  // Its body is one if let, whose else leaves the loop
+  WhileStmt_whileLet(_while, _let, pattern, _eq, condition, body): AST.LoopStmt {
+    const block = body.toAST() as AST.Block
+    const here = { start: _let.source.startIdx, end: block.span.end }
+    const end = { start: block.span.end, end: block.span.end }
+    const leave: AST.BreakStmt = { kind: 'BreakStmt', label: null, when: null, implied: true, span: end }
+    const test: AST.IfExpr = {
+      kind: 'IfExpr',
+      whileLet: true,
+      pattern: pattern.toAST(),
+      condition: condition.toAST(),
+      thenBranch: block,
+      elifs: [],
+      else_: { kind: 'Block', stmts: [leave], span: end } as AST.Block,
+      span: here,
+    }
+    return {
+      kind: 'LoopStmt',
+      whileLet: true,
+      label: null,
+      body: { kind: 'Block', stmts: [{ kind: 'ExpressionStmt', expr: test, span: here }], span: here } as AST.Block,
+      span: span(this),
+    }
+  },
+
+  WhileStmt_while(_while, condition, body): AST.WhileStmt {
     return {
       kind: 'WhileStmt',
       condition: condition.toAST(),

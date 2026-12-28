@@ -1286,6 +1286,23 @@ describe('break and continue in the editor', () => {
     expect(hover(source.indexOf('again when'))).toBe('next pass of `loop again` (line 16)')
   })
 
+  test('a while let is one loop: the break that ends it is nobody\'s', () => {
+    const walk = `type Node = (next: ?*Node, v: u32)
+export func f(at: ?*Node) {
+  while let n = at {
+    at = n.next
+    continue when n.v == 1
+    break when n.v == 2
+  }
+}
+`
+    const wanted = ['2:2-7', '6:2-3', '4:4-12', '5:4-9']
+    for (const at of ['while', 'break', 'continue']) expect(places(serverFor(walk)('onDocumentHighlight', walk.indexOf(at)))).toEqual(wanted)
+    expect(hoverIn(walk)(walk.indexOf('break'))).toBe('leaves `while` (line 3)')
+    expect(hoverIn(walk)(walk.indexOf('n.v'))).toContain('*Node')
+    expect(hoverIn(walk)(walk.indexOf('}'))).toBeFalsy()
+  })
+
   test('a label goes to its do or loop, and is renamed with the branches that name it', () => {
     expect((ask('onDefinition', source.indexOf('inland when')) as Location | null)?.range.start).toEqual({ line: 3, character: 7 })
     expect((ask('onPrepareRename', source.indexOf('again when')) as { placeholder: string } | null)?.placeholder).toBe('again')
