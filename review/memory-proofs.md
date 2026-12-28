@@ -5,7 +5,7 @@ description: Eight proposals to change the language, from comparing Encantis wit
 
 # Proofs and memory safety
 
-On 27 and 28 December 2026 several agents compared Encantis with [Blood](https://github.com/anomalyco/blood), counted the indexes [Monkey Fist](https://monkey-fist.creationix.com/web/) leaves unchecked, and filed what they'd change. Eight of those issues would change the language. This page asks about each one.
+On 27 and 28 December 2026 several agents compared Encantis with [Blood](https://github.com/anomalyco/blood), counted the indexes [Monkey Fist](https://monkey-fist.creationix.com/web/) leaves unchecked, and filed what they'd change. Together they make eight proposals to change the language. This page asks about each one.
 
 **The recommendation is to take two of the eight:** facts that combine (question 1) and casts checked in tests (question 2). Most of the others ask for a new form where one that exists already compiles to the same bytes or fewer.
 
@@ -32,7 +32,7 @@ Sizes are whole release modules with 0.9.1, unless a line says otherwise. Counts
 return false when a.len != b.len
 for i, c in a { return false when c != b[i] }     // i < a.len, and a.len == b.len
 
-for k in min(count, xs.len) { total += xs[k] }    // k < min(count, xs.len), which is at most xs.len
+for k in min(count, xs.len) { total += xs[k] }    // min is at most xs.len
 ```
 
 What code writes instead either pays for a check that can't fail, or checks nothing:
