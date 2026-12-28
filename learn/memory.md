@@ -169,7 +169,7 @@ So every index into an array or a slice is one of two kinds: proven, and free, o
 
 ## None
 
-A pointer that may point at nothing is an optional, `?*T`, and nothing is written `none`. Since no pointer is 0, a `?*T` is one `i32`, 0 for none, as in C, but it can't be used as a pointer until it's checked. A `*T` is accepted wherever a `?*T` is wanted, and `if let` and `??` take one apart, as they do a checked index.
+A pointer that may point at nothing is an optional, `?*T`, and nothing is written `none`. Since no pointer is 0, a `?*T` is one `i32`, 0 for none, as in C, but it can't be used as a pointer until it's checked. A `*T` is accepted wherever a `?*T` is wanted, and `if let` and `??` take one apart, as they do a checked index. Comparing a local with `none` checks it too: after `return 0 when p == none`, `p` is a `*T`.
 
 ```ents
 type Item = (name: []u8, price: u16)
@@ -192,6 +192,9 @@ test "none" {
   assert find(999) == none
   assert name_of(425).len == 4
   assert (find(1) ?? &menu[0]).price == 300
+  let cake = find(425)
+  assert cake != none
+  assert cake.name.len == 4
 }
 ```
 

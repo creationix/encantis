@@ -529,6 +529,8 @@ interface WriteIndex {
 // A variable's range where a comparison narrows it (Ranged Integers)
 interface Narrowed extends Held {
   type: ResolvedType
+  // Which part of its variable an optional that is not none is
+  path?: Part['path']
 }
 
 // A comparison of a place that doesn't narrow (a global, a field or an
@@ -6155,7 +6157,11 @@ class CheckContext {
       this.error(stmt.span.start, `${noOperator(stmt.op, targetType, valueType)}: a brand is compared, never computed with; write ${text} = (${text} as ${typeToString(shownBase(targetType))} ${op} …) as ${typeToString(targetType)}`)
       return
     }
-    const target = unwrap(this.resolvedFirst(stmt.span.start, targetType, `use '${stmt.op}' on`))
+    // It reads the variable before it writes it: one compared with none is
+    // its plain form there
+    const part = isOptional(targetType) ? this.partOf(stmt.target as AST.Expr) : null
+    const read = part ? this.partType(part, targetType, startAt(stmt.target.span.start)) : targetType
+    const target = unwrap(this.resolvedFirst(stmt.span.start, read, `use '${stmt.op}' on`))
     // A variable of a type parameter: as its operator does (paramOperands)
     if (target.kind === 'param') {
       const needed = operatorRequirement(op)
@@ -6367,12 +6373,15 @@ class CheckContext {
     this.bindPattern(stmt.pattern, type, (name, field) => {
       // Each part held in registers is a variable: what it starts with is a
       // range it has up to its own first assignment.
-      const declared = stmt.type ? field : plainParts(field)
+      const plain = stmt.type ? field : plainParts(field)
+      const maybe = !stmt.type && stmt.value && stmt.pattern.kind === 'IdentPattern' && this.maybePresent.has(ungrouped(stmt.value))
+      const declared = maybe ? optionalOf(plain) : plain
       // (a part of an array literal has its own range where that is less
       // than the one its elements agreed on)
       const bounds = this.letBounds.get(stmt) ?? new Bounds()
       const add: AddRange = (key, type) => bounds.limit(key, type.max as bigint, sampledLook ? amountOf(type) : undefined)
-      if (stmt.value && stmt.pattern.kind === 'IdentPattern') this.valueRanges(declared, stmt.value, name, add)
+      if (maybe) bounds.present.set(name, { key: name, text: name, path: [] })
+      else if (stmt.value && stmt.pattern.kind === 'IdentPattern') this.valueRanges(declared, stmt.value, name, add)
       else partRanges(declared, field, name, add)
       if (!bounds.empty) this.letBounds.set(stmt, bounds)
       return declared
@@ -8435,12 +8444,12 @@ class CheckContext {
               ? f : { ...f, type: this.defaultType(f.type) })
           if (fields.some((f, i) => f.type !== object.fields[i].type)) this.meet(expr.object, object, tuple(fields))
         }
-        return partly ? type : this.readPart(expr, type)
+        return this.readPart(expr, type, partly)
       }
 
       case 'IndexExpr': {
         const type = this.inferIndex(expr, layout)
-        return partly ? type : this.readPart(expr, type)
+        return this.readPart(expr, type, partly)
       }
 
       case 'SliceExpr':
@@ -8609,7 +8618,8 @@ class CheckContext {
       case 'param':
         // A variable assigned is given a value of its own type, not of a
         // range a comparison narrowed it to
-        return this.assignedRoots.has(expr) || whole !== expr ? sym.type : this.narrowedParts(sym.type, expr.name, sym, startAt(expr.span.start))
+        // (an optional is resolved also where a part of it is read)
+        return whole === expr ? (this.assignedRoots.has(expr) ? sym.type : this.resolvedType(sym.type, expr.name, sym, startAt(expr.span.start))) : !isOptional(sym.type) ? sym.type : this.resolvedType(sym.type, expr.name, sym, startAt(expr.span.start))
       case 'global':
       case 'def':
         return sym.type
@@ -10944,7 +10954,7 @@ class CheckContext {
       const zero = to.kind === 'pointer' && !isOptional(to) && (from.kind === 'comptime_int' || isInteger(from)) && (this.writtenZero(expr) || this.isZero(expr))
       const why = zero ? `: ${this.nullHint(expected)}`
         : from.kind === 'comptime_int' && to.kind === 'pointer' ? `: an address needs an explicit cast (${addressCast(expr, from.values[0], this.source)} as ${typeToString(expected)})`
-        : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}${this.endedAt.get(expr.span.start) ?? ''}`
+        : unresolvedOptional(actual, expected) ? `: ${unresolvedOptional(actual, expected)}${this.endedAt.get(expr.span.start) ?? this.askedHint(expr.span.start)}`
         : this.shiftHint(expr, from, to) ?? this.constantFirstHint(expr, to) ?? this.untypedLetHint(expr, from, expected) ?? this.layoutHint(expr, actual, to) ?? this.addressHint(expr, actual, (address) => typeAssignable(expected, address), prefix.startsWith('receiver')) ?? reordered(from, to, typeToString(expected))
       const [shownActual, shownExpected] = this.brandsShown(actual, expected) ?? shownApart(actual, expected)
       if (from.kind === 'comptime_int' && to.kind === 'primitive' && to.name === 'i32') {
@@ -11477,7 +11487,7 @@ class CheckContext {
     const u = unwrap(type)
     if (!isOptional(u)) return type
     const done = typeof what === 'string' ? what : what()
-    this.error(offset, `cannot ${done} ${typeToString(type)}: it may be none — resolve it with 'if let' or '??' first${this.endedAt.get(offset) ?? ''}`)
+    this.error(offset, `cannot ${done} ${typeToString(type)}: it may be none — resolve it with 'if let' or '??' first${this.endedAt.get(offset) ?? this.askedHint(offset)}`)
     return unwrapOptional(u)
   }
 
@@ -15522,6 +15532,13 @@ class CheckContext {
   }
   private readonly arms: Arm[] = []
 
+  // What an optional variable or part is where it is read: its plain form
+  // where a comparison says it is not none. One read as a part of a tuple or
+  // an array stays the optional its type says: no such type widens to it.
+  private resolvedType(type: ResolvedType, key: string, sym: Symbol, at: Point): ResolvedType {
+    return isOptional(type) ? this.narrowedType(key, sym, at) ?? type : this.narrowedParts(type, key, sym, at)
+  }
+
   // `type`, that of the part `key` names of the variable `sym`, as read at
   // `at`: a number with the range it has there, and a tuple or an array with
   // each of its parts so. A named type is itself, whatever its parts hold.
@@ -15559,15 +15576,25 @@ class CheckContext {
 
   // The type of a part of a variable where it is read: its own, or the
   // narrower range it has there. What is assigned is of its own type.
-  private readPart(expr: AST.Expr, type: ResolvedType): ResolvedType {
+  // (`partly`: only a part of it is read, or assigned)
+  private readPart(expr: AST.Expr, type: ResolvedType, partly: boolean): ResolvedType {
+    if (partly && !isOptional(type)) return type
     const part = this.partOf(expr)
-    return !part || this.assignedRoots.has(part.root) ? type : this.partType(part, type, startAt(expr.span.start))
+    if (!part || (this.assignedRoots.has(part.root) && !partly)) return type
+    const read = this.partType(part, type, startAt(expr.span.start))
+    if (sampledLook && isOptional(type) && !isOptional(read)) this.maybePresent.add(expr)
+    return read
   }
   private partType(part: Part, type: ResolvedType, at: Point): ResolvedType {
     const written = () => this.partsNarrowed.has(part.sym) && this.picksWritten.get(part.sym)?.some((path) => mayMeet(path, part.path))
     const any = sampledLook && (this.partsPicked.has(part.sym) || (part.picked && this.partsNarrowed.has(part.sym)) || written())
-    return any ? anyRanges(type) : this.narrowedParts(type, part.key, part.sym, at)
+    // (a number may pick the one that was compared)
+    if (any && isOptional(type)) return this.narrowings.some((m) => [...m.values()].some((n) => n.sym === part.sym && n.path && mayMeet(n.path, part.path))) ? unwrapOptional(type) : type
+    return any ? anyRanges(type) : this.resolvedType(type, part.key, part.sym, at)
   }
+  // The optionals that a look reads as not none, which may be one for another
+  // number: a let of one is of the optional's type (checkLetStmt)
+  private readonly maybePresent = new WeakSet<AST.Expr>()
   // The variables a comparison narrows a part of that a number picks
   private readonly partsPicked = new WeakSet<Symbol>()
   // The parts of a variable that are written where a number picks an element
@@ -15630,6 +15657,7 @@ class CheckContext {
     const givens = new Map<string, Given[]>()
     const compared = new Map<string, Compared>()
     const next = this.writes(region)
+    const asked = this.askedNone.length
     this.narrowings.push(ranges)
     this.comparisons.push(compared)
     this.orders.push(orders)
@@ -15641,6 +15669,7 @@ class CheckContext {
       this.comparisons.pop()
       this.orders.pop()
       this.givens.pop()
+      this.askedNone.length = asked
     }
   }
 
@@ -15660,6 +15689,25 @@ class CheckContext {
       if (!reads || reads.global) return null
       return held({ ...order, reads, next, from: at, sym: undefined, ...inside, first: (from, use) => this.firstWrite(reads, from, next, use) })
     }, (known) => this.holdsAt(known, at))
+    for (const [id, { key, text, path }] of bounds.present) {
+      const [name, ...steps] = keySteps(key)
+      const sym = this.lookup(name)
+      const part = sym && (sym.kind === 'local' || sym.kind === 'param') ? partAt(name, sym.type, steps) : null
+      if (!sym || !part) {
+        this.askedNone.push(held({ sym, text, next, parts: null, from: at, first: this.placeWrites(key, sym, next), ...inside }))
+        continue
+      }
+      const { names } = part
+      // A slice is none by its address, which a write of its ptr changes too
+      const address = partNamed(part.type, '.ptr')
+      const parts = address ? [names, [...names, address.names]] : [names]
+      const first = (from: Point, use?: Point) => earliest(...parts.map((p) => next.first(p, from, { use })))
+      const fact = held({ sym, type: unwrapOptional(part.type), path, from: at, first, ...inside })
+      this.askedNone.push(held({ ...fact, text, next, parts }))
+      if (fact.cut <= at) continue
+      if (steps.length > 0) this.partsNarrowed.add(sym)
+      types.set(id, fact)
+    }
     for (const [key, bound] of bounds.below) {
       const [name, ...steps] = keySteps(key)
       // (a hint is right where some number makes it so)
@@ -15673,10 +15721,7 @@ class CheckContext {
         // part of a global, or of anything in memory, or of a variable its
         // text has (the i of p[i]).
         if (steps.length === 0 && sym?.kind !== 'global') continue
-        const global = sym?.kind === 'global' && partAt(name, sym.type, steps)
-        const parts = global ? [[[this.variableNamed(name)], ...global.names.slice(1)]] : namesInText(key).map((n) => [[this.variableNamed(n)]])
-        const first = (from: Point, use?: Point) => earliest(global ? NEVER : next.first([[IN_MEMORY]], from, { use }), ...parts.map((part) => next.first(part, from, { within: true, use })))
-        compared.set(key, held({ sym, bound: told, from: at, first, called: next.first([[CALLED]], at), ...inside }))
+        compared.set(key, held({ sym, bound: told, from: at, first: this.placeWrites(key, sym, next), called: next.first([[CALLED]], at), ...inside }))
         continue
       }
       const first = (from: Point, use?: Point) => next.first(part.names, from, { use })
@@ -15696,6 +15741,36 @@ class CheckContext {
       if (least?.shown) writtenAs.set(type, `${type.name}#${least.shown}`)
       types.set(key, narrowed)
     }
+  }
+
+  // The first write that may be of a place that doesn't narrow, a global or a
+  // place in memory, by its key (placeKey)
+  private placeWrites(key: string, sym: Symbol | undefined, next: Writes): Held['first'] {
+    const [name, ...steps] = keySteps(key)
+    const global = sym?.kind === 'global' && partAt(name, sym.type, steps)
+    const parts = global ? [[[this.variableNamed(name)], ...global.names.slice(1)]] : namesInText(key).map((n) => [[this.variableNamed(n)]])
+    return (from, use) => earliest(global ? NEVER : next.first([[IN_MEMORY]], from, { use }), ...parts.map((part) => next.first(part, from, { within: true, use })))
+  }
+
+  // The optionals compared with none in the regions being checked, for the
+  // message of a use that such a comparison does not resolve (askedHint):
+  // the parts of a variable that make it so, or null for a place in memory
+  // or a global, which a comparison says nothing lasting of
+  private readonly askedNone: (Held & { text: string; next: Writes; parts: string[][][] | null })[] = []
+
+  // Why the optional written at an offset may be none though it was compared
+  // with none, and what to write
+  private askedHint(offset: number): string {
+    const written = this.source?.slice(offset % INSTANCE_STRIDE) ?? ''
+    const at = startAt(offset)
+    const known = this.askedNone.filter((a) => written.startsWith(a.text) && !/^\w/.test(written.slice(a.text.length)) && a.frame === this.frame && a.deferDepth === this.deferDepth)
+      .reduce<(typeof this.askedNone)[number] | null>((found, a) => (found && found.text.length > a.text.length ? found : a), null)
+    if (!known) return ''
+    const { text, next, parts } = known
+    const ended = !this.holdsAt(known, at)
+    if (parts) return ended ? `. '${text}' was compared with none, but ${this.writtenSince(parts, next, this.endOf(known, at), at)}: compare it again before this` : ''
+    const global = known.sym?.kind === 'global'
+    return ended ? '' : `. A comparison with none doesn't resolve ${text}, ${global ? 'a global, since a call' : 'a place in memory, since a call or a write through a pointer'} could change it: copy it to a local before the comparison, and compare that`
   }
 
   // Upper bounds (exclusive) that hold for variables when cond is true (or false).
@@ -15718,6 +15793,20 @@ class CheckContext {
     }
     const holds = truth ? e.op : NEGATED[e.op]
     if (!holds) return out
+    // An optional that is not none is its plain form (reference 2.5)
+    const optional = isNoneLiteral(e.right) ? e.left : isNoneLiteral(e.left) ? e.right : null
+    if (optional) {
+      const part = this.partOf(optional)
+      // (in a generic's look an element can be taken for one compared before,
+      // where a number may pick that one)
+      const asks = isOptional(this.exprTypes.get(optional) ?? RECOVERY) || (sampledLook && part !== null)
+      const key = holds === '!=' && asks ? this.placeKey(optional) : null
+      if (key === null) return out
+      if (sampledLook && part?.picked) this.partsPicked.add(part.sym)
+      const path = part?.path ?? []
+      out.present.set(part?.picked ? `${key} ${path.map((step) => step ?? '[_]').join('')}` : key, { key, text: this.textOf(optional) ?? key, path })
+      return out
+    }
     // Each side that is a variable is at most what the other side can be
     // (#120, #641): below it for `<`, where `>` is `<` the other way round.
     // A bound is a number, found where the comparison is made, so it holds
@@ -15938,17 +16027,23 @@ class CheckContext {
     return ''
   }
   private endedText({ said, reads, next }: Ordered, end: Point, from: Point, use: 'range' | 'index'): string {
-    const at = offsetOf(next.written(end)) % INSTANCE_STRIDE
-    const line = this.source ? ` on line ${lineAndColumn(this.source, at).split(':')[0]}` : ''
-    const written = reads.paths.find((path) => next.first(path, end, { within: reads.shared, use: from }) === end)
-    // (what a loop writes is written from its start)
-    const loop = isStart(end) && /^(loop|while|for)\b/.test(this.source?.slice(at) ?? '')
-    const name = written?.map((names) => names.at(-1)).join('')
-    const how = name === undefined ? `${loop ? 'the loop' : 'what is'}${line} may write what is in memory`
-      : loop ? `the loop${line} assigns '${name}'` : `'${name}' is assigned${line}`
+    const how = this.writtenSince(reads.paths, next, end, from, reads.shared)
     if ('filled' in said) return `. The fill or copy of ${said.filled === null ? 'a range' : `'${said.filled}'`} limited its count, but ${how}: compare ${use === 'index' ? 'the index' : 'the bounds'} before this ${use}`
     const [low, high] = said.compared
     return `. ${low === null || high === null ? 'Its bounds' : `'${low}' and '${high}'`} were compared, but ${how}: compare them again before this ${use}`
+  }
+
+  // What ended a fact at `end`: which of the places it is of was written, and
+  // where, or that it was memory
+  private writtenSince(paths: readonly string[][][], next: Writes, end: Point, from: Point, within = false): string {
+    const at = offsetOf(next.written(end)) % INSTANCE_STRIDE
+    const line = this.source ? ` on line ${lineAndColumn(this.source, at).split(':')[0]}` : ''
+    const written = paths.find((path) => next.first(path, end, { within, use: from }) === end)
+    // (what a loop writes is written from its start)
+    const loop = isStart(end) && /^(loop|while|for)\b/.test(this.source?.slice(at) ?? '')
+    const name = written?.map((names) => names.at(-1)).join('')
+    return name === undefined ? `${loop ? 'the loop' : 'what is'}${line} may write what is in memory`
+      : loop ? `the loop${line} assigns '${name}'` : `'${name}' is assigned${line}`
   }
 
   // === Sums (linear.ts) ===
@@ -20342,10 +20437,16 @@ function anyRanges(type: ResolvedType): ResolvedType {
   return any
 }
 
+// An optional that a comparison says is not none: as it is written, and which
+// part of its variable it is
+interface Present { key: string; text: string; path: Part['path'] }
+
 // What holds where some conditions do: the number each variable or part of
-// one is below, by its key (partOf), and what they order, by the sums
-// (orderKey).
+// one is below, by its key (partOf), what they order, by the sums (orderKey),
+// and the optionals that are not none, by their keys (one that a number picks by
+// its path too: its key is that of the one the look picks).
 class Bounds {
+  readonly present = new Map<string, Present>()
   readonly orders = new Map<string, Order>()
   // Whether a sum of one is another for another number
   loose = false
@@ -20354,7 +20455,7 @@ class Bounds {
   readonly amounts = new Map<string, Amount>()
 
   get empty(): boolean {
-    return this.below.size === 0 && this.orders.size === 0
+    return this.below.size === 0 && this.orders.size === 0 && this.present.size === 0
   }
 
   limit(key: string, most: bigint, amount: Amount | undefined): void {
@@ -20379,6 +20480,7 @@ class Bounds {
   and(other: Bounds): this {
     for (const [key, most] of other.below) this.limit(key, most, other.amounts.get(key))
     for (const order of other.orders.values()) this.order(order)
+    for (const [key, p] of other.present) this.present.set(key, p)
     return this
   }
 
@@ -20400,6 +20502,8 @@ class Bounds {
       if (both) this.orders.set(key, both)
       else this.orders.delete(key)
     }
+    const same = (a: Present, b: Present) => a.key === b.key || (sampledLook && keySteps(a.key)[0] === keySteps(b.key)[0] && mayMeet(a.path, b.path))
+    for (const [id, p] of this.present) if (!others.some((b) => b.present.has(id) || [...b.present.values()].some((o) => same(p, o)))) this.present.delete(id)
     return this
   }
 }

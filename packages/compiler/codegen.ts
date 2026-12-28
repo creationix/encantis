@@ -1912,6 +1912,7 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
     }
     const range = testedRange(value, ctx)
     const element = range ? null : testedAddress(value, ctx)
+    if (!range && !element && op === '==') return `(i32.eqz ${optionalAddress(type, exprToWat(value, ctx))})`
     const present = range ? [...range.setup, range.fits].join('\n') : element ? `${element.setup}${element.fits}` : presentToWat(type, exprToWat(value, ctx))
     return op === '!=' ? present : `(i32.eqz ${present})`
   }
@@ -4457,11 +4458,17 @@ function heldPair(wat: string, ctx: CodegenContext): { setup: string; first: str
   return { setup: `${wat} (local.set ${b}) (local.set ${a})`, first: `(local.get ${a})`, second: `(local.get ${b})` }
 }
 
-// 1 where an optional of `type` holds a value, else 0: its address is not
-// 0 (a ?[]T's length is dropped).
+// The address of an optional of `type`, 0 for none: a ?[]T's length is
+// dropped, or not read where it is a plain read.
+function optionalAddress(type: ResolvedType, wat: string): string {
+  if (unwrap(type).kind !== 'slice') return wat
+  const parts = trySplitMultiValue(wat, 2)
+  return parts && isSimple(parts[1]) ? parts[0] : `(block (result i32) ${wat} (drop))`
+}
+
+// 1 where an optional of `type` holds a value, else 0
 function presentToWat(type: ResolvedType, wat: string): string {
-  const address = unwrap(type).kind === 'slice' ? `(block (result i32) ${wat} (drop))` : wat
-  return `(i32.ne ${address} (i32.const 0))`
+  return `(i32.ne ${optionalAddress(type, wat)} (i32.const 0))`
 }
 
 // Whether two slices are equal: both words are. Two ?[]Ts are equal where
