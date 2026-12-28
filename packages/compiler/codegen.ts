@@ -6617,7 +6617,7 @@ export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, op
 
   // Collect exports (skip memory exports as they're handled inline above)
   for (const decl of module.decls) {
-    if (decl.kind === 'ExportDecl' && decl.item.kind !== 'MemoryDecl' && !isGenericExport(decl)) {
+    if (decl.kind === 'ExportDecl' && decl.item.kind !== 'MemoryDecl' && !isSourceExport(decl)) {
       parts.push(exportToWat(decl, ctx))
     }
   }
@@ -6743,10 +6743,10 @@ function literalFates(
 }
 
 // A generic is never exported to the host: there is no one function to
-// export, and a generic type is not there at run time at all. Its `export`
-// only makes it importable by other source modules.
-function isGenericExport(decl: AST.ExportDecl): boolean {
-  return decl.item.kind === 'TypeFuncDecl' || (decl.item.kind === 'FuncDecl' && isGenericDecl(decl.item))
+// export, and a generic type is not there at run time at all, nor is a def.
+// Its `export` only makes it importable by other source modules.
+function isSourceExport(decl: AST.ExportDecl): boolean {
+  return decl.item.kind === 'DefDecl' || decl.item.kind === 'TypeFuncDecl' || (decl.item.kind === 'FuncDecl' && isGenericDecl(decl.item))
 }
 
 function tidyRawWat(wat: string): string {
@@ -7857,7 +7857,7 @@ function buildProgram(
     const entryResult = checkResults.get(entryPath)!
     const ctx = createContext(entryResult, refsOf(entryPath), entryNameMap, dataSection.totalSize)
     for (const decl of entryModule.module.decls) {
-      if (decl.kind === 'ExportDecl' && decl.item.kind !== 'MemoryDecl' && !isGenericExport(decl)) {
+      if (decl.kind === 'ExportDecl' && decl.item.kind !== 'MemoryDecl' && !isSourceExport(decl)) {
         parts.push(exportToWat(decl, ctx, options?.hosts))
       }
     }

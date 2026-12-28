@@ -360,6 +360,8 @@ class MetaBuilder {
         if (!scoped && this.checkResult.symbols.get(name)?.kind !== 'typefunc') continue
         const offset = this.findImportFuncOffset(item, name)
         this.addSymbol(name, 'type', this.source.slice(offset + name.length, item.item.span.end), offset, undefined, name, scoped ? item.span.start : undefined)
+      } else if (item.item.kind === 'ImportDef') {
+        this.collectDef(item.item)
       } else if (item.item.kind === 'TypeDecl') {
         // A brand of another module is a type of this one, declared here
         this.collectTypeDecl(item.item)
@@ -371,7 +373,7 @@ class MetaBuilder {
     // If ident is specified, use its position in the item
     // Otherwise, the name comes from item.name
     if (item.item.kind === 'TypeDecl') return item.item.ident.span.start
-    const ident = item.item.kind === 'ImportGlobal' ? undefined : item.item.ident
+    const ident = item.item.kind === 'ImportGlobal' || item.item.kind === 'ImportDef' ? undefined : item.item.ident
     if (ident) {
       // Search for the ident after "func" keyword
       const funcStart = item.item.span.start
@@ -398,6 +400,9 @@ class MetaBuilder {
         break
       case 'GlobalDecl':
         this.collectGlobal(decl.item)
+        break
+      case 'DefDecl':
+        this.collectDef(decl.item)
         break
       case 'MemoryDecl':
         // Memory declarations just specify size, no symbols to collect
@@ -750,7 +755,7 @@ class MetaBuilder {
     }
   }
 
-  private collectDef(decl: AST.DefDecl): void {
+  private collectDef(decl: AST.DefDecl | AST.ImportDef): void {
     // A test's own is under its name and place: the module's of the name,
     // where there is one, is another
     const mangledKey = `${decl.ident}$${decl.span.start}`
@@ -779,7 +784,7 @@ class MetaBuilder {
   }
 
   // Where the checker recorded a def or a data: where its declaration starts
-  private recordedAt(decl: AST.DefDecl | AST.DataDecl): number | undefined {
+  private recordedAt(decl: AST.DefDecl | AST.ImportDef | AST.DataDecl): number | undefined {
     return this.checkResult.references.has(decl.span.start) ? decl.span.start : undefined
   }
 
@@ -826,7 +831,7 @@ class MetaBuilder {
     return `0x${ref.ptr.toString(16)} (${ref.len} bytes)`
   }
 
-  private findDefIdentOffset(decl: AST.DefDecl): number {
+  private findDefIdentOffset(decl: AST.DefDecl | AST.ImportDef): number {
     return this.findKeywordIdentOffset(decl.span.start, decl.span.end, 'def')
   }
 
@@ -1053,6 +1058,8 @@ class MetaBuilder {
           this.generateHintsForFunc(decl.item)
         } else if (decl.item.kind === 'TypeFuncDecl') {
           this.generateHintsForTypeFunc(decl.item)
+        } else if (decl.item.kind === 'DefDecl') {
+          this.generateHintsForDef(decl.item)
         }
         // MemoryDecl just specifies size, no hints needed
         break
@@ -1161,6 +1168,8 @@ class MetaBuilder {
         if (symbolIndex !== undefined && this.checkResult.symbols.get(name)?.kind === 'typefunc') {
           this.addHint(this.findImportFuncOffset(item, name), name.length, this.symbols[symbolIndex].type, symbolIndex)
         }
+      } else if (item.item.kind === 'ImportDef') {
+        this.generateHintsForDef(item.item)
       }
     }
   }
@@ -1811,7 +1820,7 @@ class MetaBuilder {
     }
   }
 
-  private generateHintsForDef(decl: AST.DefDecl): void {
+  private generateHintsForDef(decl: AST.DefDecl | AST.ImportDef): void {
     // Its own symbol: a test may declare one of a name another test declares
     const symbolIndex = this.symbolIndexByDef.get(decl.span.start) ?? this.symbolIndexByName.get(decl.ident)
     if (symbolIndex !== undefined) {
@@ -1819,7 +1828,7 @@ class MetaBuilder {
       const offset = this.findDefIdentOffset(decl)
       this.addHint(offset, decl.ident.length, symbol.type, symbolIndex, symbol.value)
     }
-    this.generateHintsForExpr(decl.value)
+    if (decl.kind === 'DefDecl') this.generateHintsForExpr(decl.value)
   }
 
   private generateHintsForData(decl: AST.DataDecl): void {

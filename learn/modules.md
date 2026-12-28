@@ -39,6 +39,8 @@ test "square_sum" {
 
 `encantis compile main.ents` finds `util.ents` from the import. In the module, `add` and `mul` are ordinary functions, called directly. Only the entry file's exports reach the host: `util.ents` exports `add` so that `main.ents` can import it, and the host sees only `square_sum`.
 
+A constant is shared the same way: `export def limit = 64` in one file, and `import "./util" "limit" def limit` in another. It's a number the compiler puts in at each use, so the host sees no export of it.
+
 Write the import's types as the other file exports them: they're what a reader of this file sees, and what an editor knows of the function when it checks this file alone. The compiler checks them against what the other file really exports, and a difference is an error at the import.
 
 ## The library

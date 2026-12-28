@@ -50,7 +50,7 @@ export function planRename(text: string, module: Module, check: TypeCheckResult,
     // The name is the export's own where no string is written before the item.
     if (text.slice(decl.span.start, item.span.start).includes('"')) continue;
     const own =
-      item.kind === 'FuncDecl' || item.kind === 'TypeFuncDecl'
+      item.kind === 'FuncDecl' || item.kind === 'TypeFuncDecl' || item.kind === 'DefDecl'
         ? item.ident
         : item.kind === 'GlobalDecl' && item.pattern.kind === 'IdentPattern'
           ? item.pattern.name

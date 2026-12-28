@@ -7,6 +7,7 @@
 // operation takes points and gives a new one, and nothing is in memory.
 
 import "./field" (
+  "mask51" def mask51
   "zero" func zero() -> Fe
   "one" func one() -> Fe
   "add" func add(f: Fe, g: Fe) -> Fe
@@ -28,8 +29,6 @@ type Point = (x: Fe, y: Fe, z: Fe, t: Fe)
 
 // What point_decode gives: the point an encoding names, or that it names none
 enum Decoded { Invalid, Valid(Point) }
-
-def mask51 = 0x7FFFFFFFFFFFF:u64 // 2^51 - 1
 
 // The neutral point: x = 0, y = 1
 export func identity() -> Point => (zero(), one(), one(), zero())

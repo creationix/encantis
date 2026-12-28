@@ -321,6 +321,9 @@ function valueDeclaredAt(module: AST.Module, offset: number, name: string): numb
       } else if ((decl.kind === 'DataDecl' || decl.kind === 'DefDecl') && decl.ident === name
         && offset > decl.span.start && offset < (decl.kind === 'DataDecl' && decl.type ? decl.type : decl.value).span.start) {
         return decl.span.start
+      } else if (decl.kind === 'ImportDecl') {
+        const def = decl.items.find(({ item }) => item.kind === 'ImportDef' && item.ident === name && offset > item.span.start && offset < item.span.end)
+        if (def) return def.item.span.start
       }
     }
     return undefined
@@ -1008,6 +1011,16 @@ export function documentSymbols(
             type: sym ? symbolTypeString(sym, source) : '',
             offset: item.span.start,
             length: item.pattern.name.length,
+            exported: true,
+          })
+        } else if (item.kind === 'DefDecl') {
+          const sym = checkResult.symbols.get(item.ident)
+          symbols.push({
+            name: item.ident,
+            kind: 'def',
+            type: sym ? symbolTypeString(sym, source) : '',
+            offset: item.span.start,
+            length: item.ident.length,
             exported: true,
           })
         }

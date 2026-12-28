@@ -177,6 +177,7 @@ ImportGroupItem = stringLiteral ImportItem
 ImportItem      = "func" typeIdent ParamList "->" "type"            -- typeFunc: a generic type
                 | "func" ident? FuncSignature                       -- func
                 | "global" ident TypeAnnotation                     -- global
+                | "def" ident                                       -- def
                 | TypeDecl                                          -- type: a brand
 ```
 
@@ -220,13 +221,14 @@ import "./ropes" (
 ExportDecl = "export" TypeDecl                   -- type: a brand, by its name
            | "export" stringLiteral Exportable   -- named
            | "export" Exportable                 -- unnamed
-Exportable = FuncDecl | GlobalDecl | MemoryDecl
+Exportable = FuncDecl | GlobalDecl | DefDecl | MemoryDecl
 ```
 
 ```encantis
 export func add(a: i32, b: i32) -> i32 => a + b    // exported as "add"
 export "_start" func main() { }                    // exported as "_start"
 export global counter: i32 = 0
+export def stone = 2                               // for other source files only
 export memory                                      // exported as "memory"
 export memory 8
 export "mem" memory 8

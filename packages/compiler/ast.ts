@@ -64,11 +64,11 @@ export interface ImportItem extends BaseNode {
   name: string
   // A brand of another module, its declaration written again: type RopeId =
   // brand u32 (reference 2.13)
-  item: ImportFunc | ImportTypeFunc | ImportGlobal | TypeDecl
+  item: ImportFunc | ImportTypeFunc | ImportGlobal | ImportDef | TypeDecl
 }
 
 // The name an import item has in the module, where it writes one: a
-// function's or global's own, a generic type's, a brand's
+// function's, global's or def's own, a generic type's, a brand's
 export function importedLocal(item: ImportItem['item']): string | null {
   return item.kind === 'TypeDecl' ? item.ident.name : item.ident
 }
@@ -93,11 +93,17 @@ export interface ImportGlobal extends BaseNode {
   type: Type
 }
 
+// def stone: a constant of another source module, whose value stays there
+export interface ImportDef extends BaseNode {
+  kind: 'ImportDef'
+  ident: string
+}
+
 // export "name" ...
 export interface ExportDecl extends BaseNode {
   kind: 'ExportDecl'
   name: string
-  item: FuncDecl | TypeFuncDecl | GlobalDecl | MemoryDecl
+  item: FuncDecl | TypeFuncDecl | GlobalDecl | DefDecl | MemoryDecl
 }
 
 // func name(params) -> returns { body }

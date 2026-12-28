@@ -1627,6 +1627,41 @@ describe('a brand across modules', () => {
   })
 })
 
+// A def is imported as the constant it is where it is declared (reference 7.1)
+describe('a def across modules', () => {
+  const texts: Record<string, string> = {
+    'blocks.ents': 'func is(b: u8) -> bool => b == stone\nexport def stone = 2\n',
+    'main.ents': 'import "./blocks" (\n  "stone" def stone\n)\nexport func f() -> u8 => stone + stone\n',
+    'other.ents': 'import "./blocks" "stone" def rock\nexport def wall = rock + 1\n',
+  }
+  const [blocks, main, other] = ['blocks.ents', 'main.ents', 'other.ents'].map((name) => `${ws}${name}`)
+
+  test('is renamed where it is declared, and in each import of it', async () => {
+    const s = serverOf(texts)
+    await s.open(blocks, texts['blocks.ents'])
+    const edit = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', blocks, texts['blocks.ents'], texts['blocks.ents'].indexOf('stone = 2'), { newName: 'granite' })
+    expect(applied(texts['blocks.ents'], edit, blocks)).toBe('func is(b: u8) -> bool => b == granite\nexport "stone" def granite = 2\n')
+    expect(applied(texts['main.ents'], edit, main)).toBe(texts['main.ents'].replaceAll('stone', 'granite').replace('"granite"', '"stone"'))
+    // (exported by its old name, as a function is, so one with a name of its own stays)
+    expect(applied(texts['other.ents'], edit, other)).toBe(texts['other.ents'])
+  })
+
+  test('is found from its import and its uses, with its value', async () => {
+    const s = serverOf(texts)
+    const text = texts['main.ents']
+    await s.open(main, text)
+    const declared = { uri: blocks, range: { start: { line: 1, character: 11 }, end: { line: 1, character: 16 } } }
+    expect(s.at<unknown>('onDefinition', main, text, text.indexOf('"stone"'))).toEqual(declared)
+    expect(s.at<unknown>('onDefinition', main, text, text.indexOf('stone\n'))).toEqual(declared)
+    // (each use in its own type, as of a def of the file)
+    for (const [at, type] of [[text.indexOf('stone\n'), '2'], [text.indexOf('stone +'), 'u8'], [text.lastIndexOf('stone'), 'u8']] as const) {
+      expect(s.at<{ contents: { value: string } } | null>('onHover', main, text, at)?.contents.value).toBe(`\`\`\`encantis\ndef stone: ${type} = 2\n\`\`\``)
+    }
+    const refs = await s.at<Promise<{ uri: string; range: { start: { line: number; character: number } } }[]>>('onReferences', main, text, text.indexOf('stone +'), { context: { includeDeclaration: true } })
+    expect(refs.filter((r) => r.uri === main).map((r) => `${r.range.start.line}:${r.range.start.character}`).sort()).toEqual(['1:14', '3:25', '3:33'])
+  })
+})
+
 describe('call hierarchy', () => {
   const files: Record<string, string> = {
     'lib.ents': `export func twice(comptime T: ord, x: T, y: T) -> T => if x > y { x } else { y }

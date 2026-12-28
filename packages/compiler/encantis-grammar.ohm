@@ -60,6 +60,7 @@ Encantis {
   ImportItem = func typeIdent ParamList "->" type  -- typeFunc
              | func ident? FuncSignature           -- func
              | global ident TypeAnnotation         -- global
+             | def ident                           -- def
              | TypeDecl                            -- type
 
   // ============================================================================
@@ -74,6 +75,7 @@ Encantis {
 
   Exportable = FuncDecl
              | GlobalDecl
+             | DefDecl
              | MemoryDecl
 
   // ============================================================================
