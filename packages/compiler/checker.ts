@@ -10448,7 +10448,7 @@ class CheckContext {
   private partWritten(target: AST.Expr): PartWrite | undefined {
     const place = this.partOf(target)
     // (another number of a generic writes another part, and leaves this one)
-    if (sampledLook && place?.picked) this.partsPicked.add(place.sym)
+    if (sampledLook && place?.picked) this.picksWritten.set(place.sym, [...(this.picksWritten.get(place.sym) ?? []), place.pickedOf])
     const initial = place && this.initialRanges.get(place.sym)
     if (!place || !initial) return undefined
     const write: PartWrite = { key: place.key, text: this.textOf(ungrouped(target)) ?? place.key, type: null }
@@ -15332,11 +15332,14 @@ class CheckContext {
     return !part || this.assignedRoots.has(part.root) ? type : this.partType(part, type, startAt(expr.span.start))
   }
   private partType(part: Part, type: ResolvedType, at: Point): ResolvedType {
-    const any = sampledLook && (this.partsPicked.has(part.sym) || (part.picked && this.partsNarrowed.has(part.sym)))
+    const written = () => this.partsNarrowed.has(part.sym) && this.picksWritten.get(part.sym)?.some((array) => `${part.key}[`.startsWith(`${array}[`))
+    const any = sampledLook && (this.partsPicked.has(part.sym) || (part.picked && this.partsNarrowed.has(part.sym)) || written())
     return any ? anyRanges(type) : this.narrowedParts(type, part.key, part.sym, at)
   }
   // The variables a comparison narrows a part of that a number picks
   private readonly partsPicked = new WeakSet<Symbol>()
+  // The arrays in a variable that an element a number picks is written of
+  private readonly picksWritten = new WeakMap<Symbol, string[]>()
 
   // The part of a local variable held in registers that an expression names
   // (t, t.0, t.at.x, a[1], the len of a slice), with the key its narrowing
@@ -15354,6 +15357,7 @@ class CheckContext {
     let key = e.name
     let type = sym.type
     let picked = false
+    let pickedOf = ''
     for (const step of steps.reverse()) {
       const u = unwrap(type)
       if (u.kind !== 'tuple' && u.kind !== 'slice' && !(u.kind === 'array' && isValueArray(u))) return null
@@ -15362,13 +15366,14 @@ class CheckContext {
       const past = granted.level > 0 && index?.kind === 'int' && u.kind === 'array' && index.value >= elementsOf(u)
       const any = step.kind === 'IndexExpr' && (this.decided(step.index) || past)
       const name = step.kind === 'MemberExpr' ? stepName(step) : any ? '[0]' : index?.kind === 'int' ? `[${index.value}]` : null
+      if (any && !picked) pickedOf = key
       picked ||= any
       const part = name === null ? null : partNamed(type, name)
       if (!part) return null
       key += part.names[0]
       type = part.type
     }
-    return { sym, root: e, key, picked }
+    return { sym, root: e, key, picked, pickedOf }
   }
 
   // Run check with the given bounds in effect, from the comparison at `at`
@@ -19990,7 +19995,8 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
 }
 
 // A part of a local variable held in registers (CheckContext.partOf)
-interface Part { sym: Symbol; root: AST.IdentExpr; key: string; picked: boolean }
+// (pickedOf: the key of the array a number picks an element of)
+interface Part { sym: Symbol; root: AST.IdentExpr; key: string; picked: boolean; pickedOf: string }
 
 // How many elements an array has, and where the numbers are granted, how many it
 // has for every one of them: some number gives no more. One is always asked of.
@@ -20017,7 +20023,9 @@ function anyRanges(type: ResolvedType): ResolvedType {
   if (t.kind === 'primitive' && isUnsignedName(t.name)) {
     const any = lookRange(t.name, t.max ?? (unsignedLimit(t) as bigint), anyAmount)
     writtenAs.set(any, typeToString(type))
-    return any
+    // (a brand keeps its brand, the range under it, as in narrowedParts)
+    const brand = opaqueBrand(type)
+    return brand ? named(typeToString(type), any, brand) : any
   }
   if (t.kind === 'tuple') return tuple(t.fields.map((f) => ({ ...f, type: anyRanges(f.type) })), t.extern)
   return t.kind === 'array' && isValueArray(t) ? { ...t, element: anyRanges(t.element) } : type

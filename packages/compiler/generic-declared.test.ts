@@ -420,6 +420,13 @@ export func g(a: u32, c: u8, w: *[2]u8) -> u8 => f(`
       expect([at, declared(`${f}3, a, c, w)`)]).toEqual([at, []])
     }
   })
+  test('and keeps its brand, and the other parts of its variable are as they were', () => {
+    expect(declared('type Id = brand u32\nfunc f(comptime n: u16, a: [3]Id, x: Id) -> Id {\n  a[n % 3] = x\n  return a[1]\n}')).toEqual([])
+    expect(declared('func f(comptime n: u16, a: ([3]u32, u32), x: u32) -> u8 {\n  a.0[n % 3] = x\n  return a.1\n}')).toEqual(['cannot assign u32 to u8'])
+    const rows = (read: string) => `func f(comptime n: u16, a: u32, c: u8, w: *[2]u8) -> u8 {\n  let vs: [2][3]u32 = [[c & 1, 0, 0], [0, 0, 0]]\n  vs[0][n % 3] = a\n  vs[1][2] = a\n  return w[${read}]\n}`
+    expect(declared(rows('vs[0][1]'))).toEqual([])
+    expect(declared(rows('vs[1][2]'))).toEqual(["runtime index on *[2]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"])
+  })
   test('an index of a slice is shown as it is written, never as a number of the look (#782)', () => {
     for (const at of ['300 << m', '300 + m', 'm']) {
       expect([at, declared(`func f(comptime n: u32, comptime m: u16, r: []u8) -> u8 => r[${at}]`)]).toEqual([at, [`index ${at} on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })`]])
