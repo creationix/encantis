@@ -111,15 +111,20 @@ func f(p: ?*u8) -> Pair { assert p != none  return (p, 1) }`)).toEqual([])
 // checker resolves is given to a function that counts the nones.
 describe('what is resolved is there when it runs', () => {
   function program(seed: number): string {
-    let state = seed * 2654435761 + 1
-    const pick = (n: number) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 8) % n }
+    let state = seed
+    const pick = (n: number) => {
+      state = (state + 0x6d2b79f5) | 0
+      let t = Math.imul(state ^ (state >>> 15), 1 | state)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) % n
+    }
     const one = <T>(xs: readonly T[]) => xs[pick(xs.length)]
     const place = () => one(['p', 'q', 't.0', 't.1', 'p', 'q', 's', 't.2'])
     const slice = (at: string) => at === 's' || at === 't.2'
     const use = (at: string) => (slice(at) ? `use_slice(${at})` : `use(${at})`)
     // (an empty slice at address 0 is a none where an optional is wanted)
     const write = (at: string) => slice(at)
-      ? one([`${at} = ${one(['s', 't.2', 'none', 'full', 'empty()'])}`, `if ${at} != none { ${at}.${one(['ptr = empty().ptr', 'ptr = full.ptr', 'len = 2'])} }`])
+      ? one([`${at} = ${one(['s', 't.2', 'none', 'full', 'empty()'])}`, `if ${at} != none { ${at}.${one(['ptr = empty().ptr', 'ptr = empty().ptr', 'ptr = full.ptr', 'len = 2'])}  ${use(at)} }`, `if ${at} != none { ${at}.ptr = empty().ptr }`])
       : `${at} = ${one([one(['p', 'q', 't.0', 't.1']), 'none', 'cell', 'other(p)', 'g'])}`
     let nested = 0
     const cond = (depth = 0): string => {
@@ -133,7 +138,7 @@ describe('what is resolved is there when it runs', () => {
     const stmt = (depth: number, loop: boolean): string[] => {
       const c = pick(depth > 2 ? 9 : 20)
       // (what is compared is used, with whatever is between)
-      const known = place()
+      const known = one([place(), 's', 't.2'])
       if (c > 15) {
         const inside = [use(known), ...block(depth + 1, loop || c === 17), use(known)]
         if (c === 16) return [`if ${known} != none && ${cond(1)} {`, ...inside, '}', use(known)]
@@ -164,7 +169,8 @@ global nones: u32 = 0
 global used: u32 = 0
 data cell = 7:u32
 data full = [1:u32, 2, 3]
-func empty() -> []u32 => &[]
+data zeros = mut [0:u32; 2]
+func empty() -> []u32 => (zeros as *[]u32).*
 func use_slice(s: []u32) { used += 1  if s.ptr as u32 == 0 { nones += 1 } }
 func use(p: *u32) { used += 1  if p as u32 == 0 { nones += 1 } }
 func other(p: ?*u32) -> ?*u32 { g = p  return if coin() { cell } else { none } }
