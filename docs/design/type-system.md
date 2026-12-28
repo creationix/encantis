@@ -31,7 +31,7 @@
 | Effects (§5.11) | ~~**E1:** inferred effects with no syntax~~ Removed (§5.20) until a rule needs them |
 | Inference (§5.21) | **Literal types.** Concrete operands agree, every literal value must fit and destinations only widen. |
 | Simplification pass (§5.20) | **Address 0 is null:** `?*T` is 4 bytes with 0 for none, and `!*T`, `nullable` and the tagged `?*T` are gone. **No counted arrays** (`*[#]T`). **An unproven index traps** unless proven (still an error under `--checks none`). **Globals always take a value.** **Linear types deferred** past the Rust rewrite. **No effects** (2026-12-10) |
-| Proofs and memory safety (§5.22) | **Facts combine:** from `a <= b` and `b <= c`, `a <= c`, and `min(a, b)` is at most each. **Tests check a cast to a range.** No bound on a raw pointer, no `requires` or `ensures`, no checked cast into a range, no test parameters. Returning freed memory stays with `checks_on()` for now, and linear marks stay after the rewrite (2026-12-28) |
+| Proofs and memory safety (§5.22) | **Facts combine:** from `a <= b` and `b <= c`, `a <= c`, and `min(a, b)` is at most each. **Tests check a cast to a range.** No bound on a raw pointer, no `requires` or `ensures`, no checked cast into a range, no test parameters. Returning freed memory stays with `checks_on()` for now, and linear marks aren't scheduled (2026-12-28) |
 
 **Why it comes first:** three of the eight patterns in #367 that made the TypeScript compiler fragile are type-inference problems:
 - speculative checks that write and then undo;
@@ -965,7 +965,7 @@ The solver and alternatives below are historical. §5.21 replaces their inferenc
 
 ### 5.22 Proofs and memory safety
 
-**Decided by the owner on 2026-12-28,** on the [review page](../../review/memory-proofs.md), which has the options, the measurements and what the agents' reports corrected. Neither of the two changes is implemented yet.
+**Decided by the owner on 2026-12-28,** on the [review page](../../review/memory-proofs.md), which has the options, the measurements and what the agents' reports corrected. The second change is implemented. The first is made in the Rust compiler alone.
 
 **Two changes:**
 
@@ -983,7 +983,7 @@ The solver and alternatives below are historical. §5.21 replaces their inferenc
 
 - **An index that only goes down** ([#789](https://github.com/creationix/encantis/issues/789)) waits for the Rust checker, as it needs a fact that survives a write in a loop.
 - **Returning freed memory** ([#792](https://github.com/creationix/encantis/issues/792)) stays with `checks_on()` for now, and the owner wants to come back to it. A partial check has to refuse only what is certainly wrong ([#806](https://github.com/creationix/encantis/issues/806)). That isn't a decision against full regions (§5.9).
-- **Linear marks** ([#807](https://github.com/creationix/encantis/issues/807)) stay deferred past the rewrite (§5.20).
+- **Linear marks** ([#807](https://github.com/creationix/encantis/issues/807)) aren't scheduled. The design of §5.9 is kept, and comes back when a `reset` was forgotten in real code that `defer` couldn't have prevented. Monkey Fist has none: of its 74 marks, 10 have no `defer reset`, and none of those misses its `reset`. This replaces "past the Rust rewrite" in §5.20.
 
 
 ## 6. The chosen design, worked through
