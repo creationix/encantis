@@ -363,7 +363,7 @@ They'd find a `reset` that is forgotten or doubled. They wouldn't find `twos` ab
 
 **Recommendation: A.** `defer reset(scope)` on the line after the mark already prevents most of these.
 
-The owner then took A off the schedule. In Monkey Fist at `3ca9232`, outside its tests, 74 marks are taken and 10 have none:
+The owner then took A off the schedule. In Monkey Fist at `3ca9232`, outside its tests, 74 marks are taken and 10 have no `defer reset`:
 
 | Marks | What they do | A linear mark |
 |---|---|---|
