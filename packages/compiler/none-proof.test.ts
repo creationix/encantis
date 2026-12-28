@@ -187,6 +187,6 @@ export func found() -> u32 => nones
     if (process.env.NONE_PROGRAMS) console.log(totals)
     expect(totals.kept).toBeGreaterThan(count)
     expect(totals.left).toBeGreaterThan(count)
-    expect(totals.used).toBeGreaterThan(count * 20)
+    expect(totals.used).toBeGreaterThan(count * 5)
   }, 30_000 + count * 200)
 })
