@@ -1,6 +1,6 @@
 # Design note: the facts that would place a program's addresses
 
-**Status:** not decided. Written on the 28th of December 2026, after the comparison with Blood, from Monkey Fist at commit `3ca9232` checked with Encantis 0.9.1. It records what one real program does where the compiler can't place an address, and the fact that would let it. The features it points at are questions in the tracker, none of them decided: [#816](https://github.com/creationix/encantis/issues/816), [#817](https://github.com/creationix/encantis/issues/817), [#818](https://github.com/creationix/encantis/issues/818), [#819](https://github.com/creationix/encantis/issues/819), [#789](https://github.com/creationix/encantis/issues/789), [#790](https://github.com/creationix/encantis/issues/790) and [#808](https://github.com/creationix/encantis/issues/808). The rule every such fact should obey is [#806](https://github.com/creationix/encantis/issues/806): refuse only what is certainly wrong.
+**Status:** not decided. Written on the 28th of December 2026, after the comparison with Blood, from Monkey Fist at commit `3ca9232` checked with Encantis 0.9.1. It records what one real program does where the compiler can't place an address, and the fact that would let it. The features it points at are questions in the tracker, none of them decided: [#816](https://github.com/creationix/encantis/issues/816), [#817](https://github.com/creationix/encantis/issues/817), [#818](https://github.com/creationix/encantis/issues/818), [#819](https://github.com/creationix/encantis/issues/819), [#820](https://github.com/creationix/encantis/issues/820), [#789](https://github.com/creationix/encantis/issues/789), [#790](https://github.com/creationix/encantis/issues/790) and [#808](https://github.com/creationix/encantis/issues/808). The rule every such fact should obey is [#806](https://github.com/creationix/encantis/issues/806): refuse only what is certainly wrong.
 
 ## Why this matters
 
@@ -112,7 +112,7 @@ out[i] = if l == 0 { none } else { pts.ptr[at..at + l as u32] }
 
 The first is the rest of a rope from a cell to its end: the offset comes from another array, and the end is the slice's length. The second walks a slice with a running total and lengths from another slice. Both need the checker to relate a sum to a length: `o + l <= len` where `o` and `l` are values read from memory, and `at + l <= pts.len` where the total of the lengths has no bound of its own.
 
-**Needed:** the comparison with a cast length (#819) for the end, and a way to state the relation between a sum and a length. The simplest is a checked range, `?? &[]`, which compiles to one comparison. Whether a proof can do it is open.
+**Needed:** the comparison with a cast length (#819) for the end, and a way to relate a sum of values read from memory to a length (#820). The simplest answer today is a checked range, `?? &[]`, which compiles to one comparison. Whether a proof can do it is open.
 
 ### 7. The last elements, with no comparison in the function: 5 sites
 
