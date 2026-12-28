@@ -423,6 +423,13 @@ export func g(a: u32, c: u8, w: *[2]u8) -> u8 => f(`
   test('and keeps its brand, and the other parts of its variable are as they were', () => {
     expect(declared('type Id = brand u32\nfunc f(comptime n: u16, a: [3]Id, x: Id) -> Id {\n  a[n % 3] = x\n  return a[1]\n}')).toEqual([])
     expect(declared('func f(comptime n: u16, a: ([3]u32, u32), x: u32) -> u8 {\n  a.0[n % 3] = x\n  return a.1\n}')).toEqual(['cannot assign u32 to u8'])
+    for (const pair of ['brand (a: u32, b: u32)', 'brand [2]u32']) {
+      const first = pair.endsWith(')') ? 'a[1].a' : 'a[1][0]'
+      expect(declared(`type Pair = ${pair}\nfunc f(comptime n: u16, a: [2]Pair, x: Pair) -> Pair {\n  assert ${first} < 5\n  a[n % 2] = x\n  return a[1]\n}`)).toEqual([])
+    }
+    const column = (read: string) => `func f(comptime n: u16, x: u32, c: u8) -> u8 {\n  let a: [2][2]u32 = [[c & 1, x], [c & 1, x]]\n  a[n % 2][0] = x\n  return ${read}\n}`
+    expect(declared(column('a[1][0]'))).toEqual([])
+    expect(declared(column('a[1][1]'))).toEqual(['cannot assign u32 to u8'])
     const rows = (read: string) => `func f(comptime n: u16, a: u32, c: u8, w: *[2]u8) -> u8 {\n  let vs: [2][3]u32 = [[c & 1, 0, 0], [0, 0, 0]]\n  vs[0][n % 3] = a\n  vs[1][2] = a\n  return w[${read}]\n}`
     expect(declared(rows('vs[0][1]'))).toEqual([])
     expect(declared(rows('vs[1][2]'))).toEqual(["runtime index on *[2]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"])
