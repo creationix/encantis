@@ -48,8 +48,8 @@
         "breaks": "`0 as *T` is an error: a global set before it is read has no value"
       },
       "current": {
-        "commit": "c2f18d1e8a6c96e075809620deab6680270b288a",
-        "encantis": "0.9.0"
+        "commit": "3ca9232cf52f6f1118b037f98ee6e973deb0f01b",
+        "encantis": "0.9.1"
       },
       "files": [
         "/encantis/",
@@ -65,7 +65,7 @@
           "output": "encantis/dist/core.wasm",
           "baseline": {
             "previous": 79526,
-            "current": 78079
+            "current": 78064
           }
         }
       ],
