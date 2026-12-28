@@ -3,8 +3,9 @@
 
 import { describe, expect, test } from 'bun:test'
 import { basename } from 'node:path'
-import { typecheckProgram } from './checker'
-import { programToWat, programToWatWithTests } from './codegen'
+import type * as AST from './ast'
+import { type TypeCheckResult, typecheckProgram } from './checker'
+import { funcToWat, programToWat, programToWatWithTests } from './codegen'
 import { loadFiles, wasmOfWat } from './test-utils'
 
 // What each test that fails says, each run on an instance of its own: the
@@ -81,11 +82,14 @@ test "big, past" { assert big(36893488147419103232) > 0 }
       'main.ents': `memory 1
 func at(n: u32) -> *u8 => n as *u8
 func low(n: u64) -> [*]mut u32 => n to [*]mut u32
+func bit(b: bool) -> *u8 => b as *u8
 test "at" { assert at(8) as u32 == 8 }
 test "at 0" { assert at(0) as u32 == 0 }
 test "the low bits are 0" { assert low(4294967296) as u32 == 0 }
+test "true" { assert bit(true) as u32 == 1 }
+test "false" { assert bit(false) as u32 == 0 }
 `,
-    })).toEqual({ 'at 0': '*u8 at main.ents:2', 'the low bits are 0': '[*]mut u32 at main.ents:3' })
+    })).toEqual({ 'at 0': '*u8 at main.ents:2', 'the low bits are 0': '[*]mut u32 at main.ents:3', false: '*u8 at main.ents:4' })
   })
 
   test('is checked where it is written, in another module, an instance and an inline function', async () => {
@@ -110,6 +114,10 @@ test "sized, past" { assert get(three, 3) != 1 }
     })).toEqual({ inline: 'u32#4 at lib.ents:3', generic: '*u16 at lib.ents:4', 'sized, past': 'u32#3 at main.ents:6' })
   })
 
+  test('is named by no text of the program', async () => {
+    expect(await failures({ 'main.ents': 'test "calls (call $__cast_x arg)" { assert true }\n' })).toEqual({})
+  })
+
   test('is not checked in any other build', async () => {
     const source = `export memory 1
 data table = [10:u32, 20, 30, 40]
@@ -117,7 +125,14 @@ export func pick(x: u32) -> u32 => table[x as u32#4]
 export func at(n: u32) -> *u8 => n as *u8
 `
     const { load, path } = await loadFiles({ 'main.ents': source })
-    const wat = programToWat(load.modules, typecheckProgram(load.modules, path, { includeTests: false }).results, path)
+    const { results } = typecheckProgram(load.modules, path, { includeTests: false })
+    const module = load.modules.get(path)?.module
+    const pick = module?.decls.flatMap((d) => (d.kind === 'ExportDecl' ? [d.item] : [])).find((d) => d.kind === 'FuncDecl')
+    const alone = () => funcToWat(pick as AST.FuncDecl, results.get(path) as TypeCheckResult)
+    const before = alone()
+    await failures({ 'main.ents': `${source}test "t" { let n = 1:u32  assert pick(n) == 20 }` })
+    expect(alone()).toBe(before)
+    const wat = programToWat(load.modules, results, path)
     expect(wat).not.toContain('__cast')
     expect(wat).not.toContain('unreachable')
   })

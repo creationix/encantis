@@ -2916,6 +2916,8 @@ function unsetParts(type: ResolvedType, shown: string, names: string[]): (UnsetP
 // Whether what a program is trusted with is checked, the read of a global
 // that is not set and a cast's promise: in a test build alone (reference 12.5)
 let trustChecked = false
+// The functions of cast checks that the build calls, by name
+const castChecks = new Set<string>()
 // The module whose code is being written
 let modulePath = ''
 
@@ -4552,7 +4554,7 @@ function castPromise(expr: AST.CastExpr, ctx: CodegenContext): FailureSite['cast
   const to = unwrap(type)
   if (to.kind === 'primitive' && to.max !== undefined) return { type: RT.typeToString(type), limit: to.max }
   const from = lookupExprType(expr.expr, ctx)
-  return to.kind === 'pointer' && !to.optional && from && isInteger(from) ? { type: RT.typeToString(type) } : null
+  return to.kind === 'pointer' && !to.optional && from && unwrap(from).kind === 'primitive' ? { type: RT.typeToString(type) } : null
 }
 
 // A cast, whose value once converted goes through a function that checks its
@@ -4562,21 +4564,23 @@ function castToWat(expr: AST.CastExpr, ctx: CodegenContext): string {
   const cast = castPromise(expr, ctx)
   if (!cast) return value
   const site = `(i32.const ${-failureSites.push({ path: modulePath, offset: expr.span.start % INSTANCE_STRIDE, cast })})`
-  if (cast.limit === undefined) return `(call $__cast_not_0 ${value} ${site})`
+  const checked = (name: string, args: string) => {
+    castChecks.add(name)
+    return `(call ${name} ${args} ${site})`
+  }
+  if (cast.limit === undefined) return checked('$__cast_not_0', value)
   // One i32, or the i64 parts of a wider number, least significant first
   const slots = typeToWasm(lookupExprType(expr, ctx) as ResolvedType)
   const limits = slots.map((slot, i) => `(${slot}.const ${slot === 'i64' ? BigInt.asUintN(64, cast.limit! >> BigInt(i * 64)) : cast.limit})`)
-  return `(call $__cast_below_${slots.join('_')} ${value} ${limits.join(' ')} ${site})`
+  return checked(`$__cast_below_${slots.join('_')}`, `${value} ${limits.join(' ')}`)
 }
 
-// The functions of those checks that `parts` call: each fails at its site, or
-// gives the value back
-function castChecksFor(parts: string[]): string[] {
-  const called = new Set(parts.flatMap((p) => [...p.matchAll(/\(call (\$__cast_\w+) /g)].map((m) => m[1])))
+// The functions of those checks: each fails at its site, or gives the value back
+function castCheckFuncs(): string[] {
   const check = (name: string, slots: string[], limits: string[], fails: string) => `(func ${name} (param ${slots.join(' ')}${limits.map((slot) => ` ${slot}`).join('')} i32) (result ${slots.join(' ')})
   (if ${fails} (then (call $__assert_fail (local.get ${slots.length + limits.length})) (unreachable)))
   ${slots.map((_, i) => `(local.get ${i})`).join(' ')})`
-  return [...called].sort().map((name) => {
+  return [...castChecks].sort().map((name) => {
     if (name === '$__cast_not_0') return check(name, ['i32'], [], '(i32.eqz (local.get 0))')
     const slots = name.slice('$__cast_below_'.length).split('_')
     // Below: a part is, and those above it are equal
@@ -7525,6 +7529,7 @@ export function programToWat(
   hostEntered = new WeakSet()
   checkHost = !!options?.checkHost
   trustChecked = !!options?.includeTests
+  castChecks.clear()
   marks = options?.marks ?? null
   // Each module's prefix, empty for the entry's
   const prefixes = new Map<string, string>()
@@ -7867,7 +7872,7 @@ export function programToWat(
   if (parts.some(p => p.includes('$__mul_hi'))) {
     parts.push(MUL_HI_WAT)
   }
-  if (trustChecked) parts.push(...castChecksFor(parts))
+  parts.push(...castCheckFuncs())
 
   if (!hasMemory && needsMemory(parts)) parts.splice(memoryAt, 0, memoryDeclWat(memDecl, dataSection.totalSize))
   parts.push(')')
@@ -7901,6 +7906,10 @@ export function programToWatWithTests(
     testTitles.push(title)
   }
   failureSites = []
-  const wat = programToWat(modules, checkResults, entryPath, { includeTests: true, testFiles: filesToTest, ...options })
-  return { wat, testExports, testTitles, failureSites }
+  try {
+    const wat = programToWat(modules, checkResults, entryPath, { includeTests: true, testFiles: filesToTest, ...options })
+    return { wat, testExports, testTitles, failureSites }
+  } finally {
+    trustChecked = false
+  }
 }
