@@ -44,7 +44,7 @@ test "if as a value" {
 
 ## Loops
 
-There are three loops. `while` tests its condition before each pass, `loop` runs until something leaves it, and `for` counts or walks.
+There are three loops. `while` tests its condition before each pass, `loop` runs until something leaves it, and `for` counts or walks. A `while let` goes on for as long as there is a value: `while let node = at { ... at = node.next }` walks a linked list.
 
 ```ents
 func gcd(a: u32, b: u32) -> u32 {
