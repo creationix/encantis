@@ -49,6 +49,7 @@ The Rust compiler (#293) should start from an inference algorithm chosen on purp
 - [Section 7](#7-what-the-decisions-change) lists what it changes in the language.
 - [Section 9](#9-what-makes-it-sound) is the soundness argument and its rules.
 - [§5.14](#514-after-the-third-review) and [§5.15](#515-after-the-fourth-review) record the third and fourth reviews' corrections, which override earlier sections where they differ.
+- [pointer-facts.md](pointer-facts.md) counts the addresses of one real program, Monkey Fist, that the checker can't place today, and names the fact that would place each. It decides nothing.
 
 ---
 
