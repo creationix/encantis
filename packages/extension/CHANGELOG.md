@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.9.2
+
+0.9.2 has `encantis test` check what a cast promises, lists every place that nothing checks (`encantis check --unchecked`), and gives `lib/vec.ents` a `reserve`. [The 0.9.2 devlog post](https://encantis.org/devlog/0.9.2.md) explains the changes, with the two breaking ones to migrate by.
+
+### Features
+
+- `encantis test` checks a cast to a range, `x as u32#4`, and a number cast to a plain pointer, `n as *u8`, which must not be 0. A wrong one fails the test with the cast's place, where it was believed. No other build changes (#800).
+- `lib/vec.ents` has `reserve(n)`, which makes room for `n` more, and `push_within(x)`, which never allocates and gives `false` when the Vec is full: with them a scope can rely on the room made before it (#798). The library says now that a Vec, a Set or a Map that grows inside a scope loses its storage at the scope's `reset` (#796, #803).
+- A slice as long as a local copy of a field keeps its proof past a write to memory: after `let n = b.n` and `let xs = b.offsets[0..n]`, `for i in n { xs[i] = v }` is a plain store, where it was refused (#821).
+
+### Fixes
+
+- **Breaking**: a constant cast outside its range is an error, `cannot cast 9 to u32#4: it is 9, not below 4`, where it was accepted and was 9. In a generic it is one where the generic is declared, if no number makes the cast right (#826).
+- A generic that writes an element picked by a number, as `vs[n % 3] = a`, is no longer refused where it is declared for what only its sample number makes wrong (#773).
+
+### Smaller and faster
+
+- `lib/text.ents`, `lib/set.ents` and `lib/sort.ents` prove the indexes they left unchecked. `eq` and `starts_with` of `lib/text.ents` are 197 bytes where they were 212.
+
+### Editor and tools
+
+- `encantis check --unchecked` lists each place of a program that nothing checks, in any build: an index of a many-pointer, a length stated for a slice, a pointer made from a number or to another type, and a cast to a range. `--json` gives them as objects (#801).
+- A function's callers and callees include the calls in an `assert`.
+
+### Messages
+
+- An error about an index in a generic shows the expression, `index 300 << m`, where it could show a number that nobody wrote (#782).
+
 ## 0.9.1
 
 0.9.1 proves the last element from the test for an empty slice (`v[v.len - 1]`), makes a proven range the pair written by hand, adds a size report for each function (`encantis wasm --functions`, `--compare`, `--expect`), and names the `let` to write where its default type is what an error refuses. [The 0.9.1 devlog post](https://encantis.revision.site/devlog/0.9.1.md) explains the changes, with the two breaking ones to migrate by.
