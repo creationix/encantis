@@ -10346,6 +10346,8 @@ class CheckContext {
     if ((!problem || isFloat(unwrap(from))) && this.castsNull(expr, to)) {
       return `cannot cast ${name || typeToString(from)} to ${typeToString(to)}: ${this.nullHint(to, expr)}`
     }
+    const past = problem ? null : this.castPast(expr, to)
+    if (past !== null) return `cannot cast ${name || typeToString(from)} to ${typeToString(to)}: ${past}`
     if (problem && unwrap(from).kind === 'array') {
       const casts = (address: ResolvedType) => !castProblem(address, to, expr.op, name)
       const address = this.addressWritten(operand, from)
@@ -10363,6 +10365,22 @@ class CheckContext {
     const t = unwrap(to)
     if (t.kind !== 'pointer' || t.optional) return false
     return this.isZero(expr.expr)
+  }
+
+  // Why the value a cast gives is not in the range it is cast to, as far as it
+  // is known here, as castsNull asks of an address: in the look at a generic's
+  // body, whether that is so for every number the generic may be given
+  private castPast(expr: AST.CastExpr, to: ResolvedType): string | null {
+    const t = unwrap(to)
+    if (t.kind !== 'primitive' || t.max === undefined) return null
+    if (sampledLook && this.reach(expr) > 0) {
+      const value = this.amountIn(expr.expr)
+      const all = boundAmount(primitive(t.name))
+      return leastMore(value, boundAmount(t)) >= 0n && value.most() < all.least() ? 'no value it may have is in the range' : null
+    }
+    const known = this.knownValue(expr.expr)
+    const value = known && castConstant(known, primitive(t.name), expr.op)
+    return value?.kind === 'int' && value.value >= t.max ? `it is ${value.value}, not below ${t.max}` : null
   }
 
   // Whether a constant is the address 0 (the low 32 bits of a wider number):

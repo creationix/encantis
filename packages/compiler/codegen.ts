@@ -4563,7 +4563,7 @@ function castToWat(expr: AST.CastExpr, ctx: CodegenContext): string {
   const value = conversionToWat(expr, ctx)
   const cast = castPromise(expr, ctx)
   if (!cast) return value
-  const site = `(i32.const ${-failureSites.push({ path: modulePath, offset: expr.span.start % INSTANCE_STRIDE, cast })})`
+  const site = `(i32.const ${-failureSites.push({ path: modulePath, offset: expr.opSpan.start % INSTANCE_STRIDE, cast })})`
   const checked = (name: string, args: string) => {
     castChecks.add(name)
     return `(call ${name} ${args} ${site})`
@@ -7491,7 +7491,15 @@ function unnamedImportName(item: AST.ImportItem, funcNames: ReadonlyMap<AST.Func
   return prefix ? `${prefix}$${wat}` : wat
 }
 
-export function programToWat(
+export function programToWat(...build: Parameters<typeof buildProgram>): string {
+  try {
+    return buildProgram(...build)
+  } finally {
+    trustChecked = false
+  }
+}
+
+function buildProgram(
   loadedModules: Map<string, LoadedModule>,
   checkedModules: Map<string, TypeCheckResult>,
   entryPath: string,
@@ -7906,10 +7914,6 @@ export function programToWatWithTests(
     testTitles.push(title)
   }
   failureSites = []
-  try {
-    const wat = programToWat(modules, checkResults, entryPath, { includeTests: true, testFiles: filesToTest, ...options })
-    return { wat, testExports, testTitles, failureSites }
-  } finally {
-    trustChecked = false
-  }
+  const wat = programToWat(modules, checkResults, entryPath, { includeTests: true, testFiles: filesToTest, ...options })
+  return { wat, testExports, testTitles, failureSites }
 }

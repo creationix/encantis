@@ -4,8 +4,9 @@
 import { describe, expect, test } from 'bun:test'
 import { basename } from 'node:path'
 import type * as AST from './ast'
-import { type TypeCheckResult, typecheckProgram } from './checker'
+import { type TypeCheckResult, typecheck, typecheckProgram } from './checker'
 import { funcToWat, programToWat, programToWatWithTests } from './codegen'
+import { parse } from './parser'
 import { loadFiles, wasmOfWat } from './test-utils'
 
 // What each test that fails says, each run on an instance of its own: the
@@ -31,11 +32,34 @@ async function failures(files: Record<string, string>): Promise<Record<string, s
   return said
 }
 
+describe('a cast of a constant to a ranged type', () => {
+  const errs = (source: string) => typecheck(parse(source).module!, { source }).errors.map((e) => e.message.replace(/\n.*/s, ''))
+
+  test('is an error where the converted value is not below its limit', () => {
+    for (const [cast, type, value] of [['9 as', 'u32#4', 9], ['k as', 'u32#4', 9], ['(9:u32) as', 'u128#4', 9], ['true as', 'u32#1', 1], ['(2 + 3) as', 'u32#4', 5], ['-1 as', 'u32#8', 4294967295], ['7.9 to', 'u32#4', 7]] as const) {
+      expect(errs(`def k = 9:u32\nfunc f() -> ${type} => ${cast} ${type}`)).toEqual([`cannot cast ${cast.slice(0, -3)} to ${type}: it is ${value}, not below ${type.split('#')[1]}`])
+    }
+    expect(errs('func f() -> u32#4 => (4294967299:u64) to u32#4\nfunc g() -> u8#4 => 256 as u8#4\nfunc h() -> u32#4 => 3 as u32#4')).toEqual([])
+  })
+
+  test('in a generic is refused where no number makes it right, else in the instances that are wrong', () => {
+    const past = 'no value it may have is in the range'
+    expect(errs('func f(comptime n: u32) -> u32#n => n as u32#n')).toEqual([`cannot cast n to u32#n: ${past}`])
+    expect(errs('func f(comptime n: u32) -> u32#n => (n + 1) as u32#n')).toEqual([`cannot cast (n + 1) to u32#n: ${past}`])
+    const generic = 'func f(comptime n: u32) -> u32#n => 5 as u32#n\nfunc g(comptime n: u32) -> u32#n => (n - 1) as u32#n\n'
+    expect(errs(generic)).toEqual([])
+    expect(errs(`${generic}func use() -> u32 => f(6) + g(3)`)).toEqual([])
+    expect(errs(`${generic}func use() -> u32 => f(3)`)).toEqual(['cannot cast 5 to u32#3: it is 5, not below 3, in f(n = 3)'])
+  })
+})
+
 describe('a cast in a test build', () => {
   test('to a ranged type traps where the converted value is not below its limit', async () => {
     expect(await failures({
       'main.ents': `data table = [10:u32, 20, 30, 40]
-func pick(x: u32) -> u32 => table[x as u32#4]
+func pick(x: u32) -> u32 => table[(
+  x
+) as u32#4]
 func wide(x: u64) -> u32#8 => x to u32#8
 func long(x: u64) -> u64#5 => x as u64#5
 func narrow(x: u32) -> u8 { let y = x to u8#16  return y + 1 }
@@ -51,11 +75,11 @@ test "narrow, past" { assert narrow(16) == 17 }
 test "widened as it is cast" { assert again(8) == 8 }
 `,
     })).toEqual({
-      'pick, past': 'u32#4 at main.ents:2',
-      'wide, past': 'u32#8 at main.ents:3',
-      'long, past in the high half': 'u64#5 at main.ents:4',
-      'narrow, past': 'u8#16 at main.ents:5',
-      'widened as it is cast': 'u32#8 at main.ents:6',
+      'pick, past': 'u32#4 at main.ents:4',
+      'wide, past': 'u32#8 at main.ents:5',
+      'long, past in the high half': 'u64#5 at main.ents:6',
+      'narrow, past': 'u8#16 at main.ents:7',
+      'widened as it is cast': 'u32#8 at main.ents:8',
     })
   })
 

@@ -2609,7 +2609,7 @@ test "a number counted from 1 is moved to 0, then compared" {
 
 **At the host's edge.** A range in what the host gives, an export's parameter, a host import's result, an imported global or a value the host writes in an exported global, is a promise the host keeps, and one in memory behind a pointer is a promise both sides keep; nothing checks either ([What the host sees](#what-the-host-sees)): to take a value the host can't vouch for, take the plain type and narrow it. A module built with `--check-host` checks the range of an export's parameter and of a host import's result where it comes in, and traps where the host broke it.
 
-**A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see, or one that gives no type: `lib/fixedvec.ents` writes `(v.len - 1) as u32#n` after `assert v.len > 0` for the length it stores back, a `u32#(n + 1)`, where the index `v.buf[v.len - 1]` needs no cast ([A sum that cannot wrap](#ranged-integers)). A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. **Only `encantis test` checks it:** there the cast traps, and the report names its type and place ([12.5](#125-running-tests)). A constant is not checked there either: `9 as u32#4` is 9 in every build. Where the fact is not certain, compare instead, and let narrowing give the range.
+**A cast is a promise.** `x as u32#N` gives `x` the range with no check: it is how a program states a fact the compiler cannot see, or one that gives no type: `lib/fixedvec.ents` writes `(v.len - 1) as u32#n` after `assert v.len > 0` for the length it stores back, a `u32#(n + 1)`, where the index `v.buf[v.len - 1]` needs no cast ([A sum that cannot wrap](#ranged-integers)). A value outside the range is then used as if it were in it, and an index proven by it reads or writes past the array unchecked. **Only `encantis test` checks it:** there the cast traps, and the report names its type and place ([12.5](#125-running-tests)). A constant is known when the program is compiled, so a wrong promise about one is an error in every build: `9 as u32#4` is `cannot cast 9 to u32#4: it is 9, not below 4`. In a generic a number of it is such a constant in each instance, and the generic is refused where it is declared for a cast that no number makes right, as `n as u32#n`. Where the fact is not certain, compare instead, and let narrowing give the range.
 
 **Memory is typed, so a range in it holds.** A `*mut u32#8` takes only `u32#8` values (a `*mut u32#4` is no `*mut u32`, [Every Implicit Conversion](#every-implicit-conversion)), so a ranged field read through a pointer (`h.players`, with `players: u32#8`) has its range, and proves an index or bounds a fill as any ranged value does, with no check where it is loaded. What can put another value there is a pointer cast (`arena as *Header` over memory written as plain `u32`s, or an address made from a number) or the host: the cast is where the program takes the memory on trust, as `x as u32#N` takes a value, and the host keeps the ranges in what it shares ([What the host sees](#what-the-host-sees)).
 
@@ -14032,7 +14032,7 @@ export func peek(p: u32) -> u32 => (p as *u32).*
 
 test "the loads read memory" {
   assert shade(Plain) == 0
-  assert peek(0) == 0
+  assert peek(8) == 0
 }
 ```
 
@@ -17474,7 +17474,7 @@ test "second" {
          pick.ents:3: the cast to u32#4 is not true: the value is 4 or more: func pick(x: u32) -> u32 => table[x as u32#4]
 ```
 
-What is checked is what the cast gives: `x to u32#4` keeps the low 32 bits of a `u64`, and those have to be below 4. A cast in a function, a generic's instance or an inline function is checked wherever the tests reach it, in any module of the program. A cast of a constant is not checked, and neither is a cast of one pointer to another, such as one to a `*[4]u32#4`: that takes what is in the memory on trust.
+What is checked is what the cast gives: `x to u32#4` keeps the low 32 bits of a `u64`, and those have to be below 4. A cast in a function, a generic's instance or an inline function is checked wherever the tests reach it, in any module of the program. A constant outside the range is an error before any test runs. A cast of one pointer to another, such as one to a `*[4]u32#4`, is not checked: it takes what is in the memory on trust.
 
 <!-- spec:begin compile -->
 
@@ -17488,6 +17488,15 @@ test "casts that are true" {
   assert pick(3) == 40
   assert low(4294967298) == 2      // the low 32 bits are 2
 }
+```
+
+```ents
+func over() -> u32#4 => 9 as u32#4
+func cut() -> u32#4 => (4294967299:u64) to u32#4      // the low 32 bits are 3
+```
+
+```errors
+cannot cast 9 to u32#4: it is 9, not below 4
 ```
 
 <!-- spec:end -->
