@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.9.3
+
+0.9.3 fixes a proof that was wrong in 0.9.2, and keeps the ranges of remainders, quotients and guarded differences. [The 0.9.3 devlog post](https://encantis.org/devlog/0.9.3.md) explains the changes.
+
+### Features
+
+- `x % n` is below a ranged `n`, so `ring[(i + 1) % n]` is proven. `x % n` and `x / n` are at most a ranged or constant `x`, and `x / 32` has the range that `x >> 5` does (#836, #841).
+- What is above another value is at least 1: after `return when i >= n`, and in the body of a `for`, `xs[n - 1]` is proven (#836).
+- `x - y` keeps the range of `x` where a comparison says that `y` is at most `x`, also as `x -= y`: with `count: u32#49`, `if count > 0 { count -= 1 }` is accepted (#836).
+
+### Fixes
+
+- **Breaking**: a wrong proof is refused. In `row[n..f()[..n].len]`, where `f` writes `n`, the two reads of `n` were taken as one value, and the slice could be longer than memory with no trap (#836).
+- A slice made after a call, as `let xs = many(n)[..n]`, keeps its proof in a loop that writes it, and so does one whose count was reassigned before it (#836).
+
 ## 0.9.2
 
 0.9.2 has `encantis test` check what a cast promises, lists every place that nothing checks (`encantis check --unchecked`), and gives `lib/vec.ents` a `reserve`. [The 0.9.2 devlog post](https://encantis.org/devlog/0.9.2.md) explains the changes, with the two breaking ones to migrate by.

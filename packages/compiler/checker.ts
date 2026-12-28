@@ -10128,9 +10128,9 @@ class CheckContext {
     // may be constant for an operation such as remainder.
     const ranged = (r: ResolvedType) => (r.kind === 'primitive' && r.max !== undefined ? r : null)
     const right = ranged(this.operatorRange(expr.op, base(leftType), expr.right, true))
-    // (in the look at a generic, where a sample is no number of its own, a
-    // known divisor says all there is to say of what a number is divided by)
-    if (right && sampledLook && (expr.op === '/' || expr.op === '%')) return right
+    // (of a number of a generic, which a sample stands for in the look, a known
+    // divisor says all there is to say)
+    if (right && sampledLook && this.reach(expr.left) > 0 && (expr.op === '/' || expr.op === '%')) return right
     return this.tighter(right, ranged(this.operatorRange(expr.op, base(rightType), expr.left, false)))
   }
 

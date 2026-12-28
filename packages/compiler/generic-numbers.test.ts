@@ -117,6 +117,7 @@ describe('what some number makes right is accepted at the declaration', () => {
     ['a divisor that is zero for small numbers', 'func f(comptime n: u32, x: u32#8) -> u32 { let a = [1:u32; 100 / (n / 100000)]\nreturn a[0] + x }', 'x: u32#8 | f(200000, x)'],
     ['a quotient by a number large enough', 'func f(comptime n: u32, x: u32) -> u8 => x / n', 'x: u32 | f(16777216, x) as u32'],
     ['a quotient by one that is zero for small numbers', 'func f(comptime n: u32, x: u32) -> u8 => x / (n / 100)', 'x: u32 | f(1677721600, x) as u32'],
+    ['a remainder of a constant', 'func f(comptime n: u32) -> u32#10 { let k = 9:u32 % (n + 100)\nreturn k }', 'x: u32 | f(9)'],
     ['a remainder by a value of a range', 'func f(comptime n: u32, p: *[n]u32, i: u32, m: u32#(n + 1)) -> u32 => p[i % m]', 'p: *[3]u32, i: u32, m: u32#4 | f(3, p, i, m)'],
     ['a range that is all of its type', 'func g(comptime T: int, x: T) -> T => x\nfunc f(comptime n: u32, x: u8#n) -> u32 => g(u8, x) as u32', 'x: u8 | f(256, x)'],
     ['two numbers with a relation', 'func f(comptime a: u32, comptime b: u32, p: *[a]u32, q: *[b]u32, i: u32#b) -> u32 => p[i] + q[a - b - 777]', 'p: *[778]u32, q: *[1]u32, i: u32#1 | f(778, 1, p, q, i)'],
