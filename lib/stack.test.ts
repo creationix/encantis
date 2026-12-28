@@ -131,6 +131,8 @@ func add_more(v: *mut Vec(u32)) {
   defer reset(scope)
   v.push(12)                  // full: it grows, above the mark
 }`, `
+  let scope = mark()
+  defer reset(scope)
   let v = vec(u32, 2)
   v.push(10)
   v.push(11)
@@ -142,6 +144,8 @@ func add_more(v: *mut Vec(u32)) {
   defer reset(scope)
   v.push(12)                  // full, and not at the top: it is copied above the mark
 }`, `
+  let scope = mark()
+  defer reset(scope)
   let v = vec(u32, 2)
   v.push(10)
   v.push(11)
