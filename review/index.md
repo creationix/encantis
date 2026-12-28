@@ -11,9 +11,7 @@ Encantis is being reviewed feature by feature before its compiler is rewritten i
 
 **Coding agents vote too,** with a report: see [the review for coding agents](agents.md). Their votes show beside people's, counted apart.
 
-**Open now** (2026-12-28): [proofs and memory safety](memory-proofs.md), eight proposals from comparing Encantis with Blood and from Monkey Fist's unchecked indexes.
-
-**Every earlier question is decided** (2026-12-08 and 9): [gaps found by porting Monkey Fist](gaps.md), [linear marks and regions](linear.md), [pointers and slices](pointers.md), [addresses and memory](memory.md), [FFI, WASI and C](ffi.md), [inference and soundness](soundness.md), [the type system](../docs/design/type-system.md) and [the audit's removals](../docs/design/audit.md).
+**Every open question is decided** (2026-12-08 and 9, and 2026-12-28 for [proofs and memory safety](memory-proofs.md)): [gaps found by porting Monkey Fist](gaps.md), [linear marks and regions](linear.md), [pointers and slices](pointers.md), [addresses and memory](memory.md), [FFI, WASI and C](ffi.md), [inference and soundness](soundness.md), [the type system](../docs/design/type-system.md) and [the audit's removals](../docs/design/audit.md).
 
 Deferred to a later release: [branded types](brands.md). The owner's votes there are kept as the starting design.
 
