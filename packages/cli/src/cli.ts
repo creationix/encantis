@@ -950,15 +950,18 @@ switch (command) {
           // What it says of itself: a trap's, what the engine says of it
           let error = failedOffset !== null ? e.message : trapMessage(e)
           if (failedOffset !== null) {
-            // The read of a global that is not set, and an assert of another
-            // module's inline function, are of the build's list, by -(its
-            // place + 1)
+            // The read of a global that is not set, a cast that is not true and
+            // an assert of another module's inline function are of the build's
+            // list, by -(its place + 1)
             const site = failedOffset < 0 ? failureSites[-failedOffset - 1] : undefined
             const text = site ? load.modules.get(site.path)?.source ?? '' : source
             const loc = offsetToLineCol(text, site ? site.offset : failedOffset)
             const line = text.split('\n')[loc.line - 1]?.trim() ?? ''
-            if (site?.unset !== undefined) error = `'${site.unset}' is read before it is set`
-            detail = `\n         ${site ? relative(process.cwd(), site.path) : testFile}:${loc.line}: ${site?.unset !== undefined ? `${error}: ` : ''}${line}`
+            const said = site?.unset !== undefined ? `'${site.unset}' is read before it is set`
+              : site?.cast ? `the cast to ${site.cast.type} is not true: the value is ${site.cast.limit === undefined ? '0' : `${site.cast.limit} or more`}`
+              : null
+            if (said) error = said
+            detail = `\n         ${site ? relative(process.cwd(), site.path) : testFile}:${loc.line}: ${said ? `${said}: ` : ''}${line}`
           } else {
             detail = `\n         ${error}`
           }
