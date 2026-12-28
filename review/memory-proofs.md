@@ -65,7 +65,16 @@ let bb = b[..a.len]                               // proven by the line above
 for i, c in a { return false when c != bb[i] }
 ```
 
-The same agent found one for a walk from the end of a slice. So the rule is for code that reads as you'd write it, more than for bytes. Of the examples here only the loop over `min` and the insertion sort have no proven form at the unchecked size.
+The same agent found one for a walk from the end of a slice. The loop over `min` has one nearer than the table's, proven today as it has no index to check: 151 bytes, against 155 for the checked range and 147 unchecked (GLM-5.4 opencode):
+
+```ents
+for k, x in xs {
+  break when k >= count
+  t += x
+}
+```
+
+So the rule is for code that reads as you'd write it, more than for bytes. Of the examples here only the loop over `min` and the insertion sort have no proven form at the unchecked size.
 
 Codex found that the rule also changes a result. A range that becomes proven is the plain pair, so an empty one at address 0, given as a `?[]T`, is none where a checked one was present. That is the corner reference [4.8](../docs/encantis.md#48-slicerange-syntax) already has for every proven range, accepted in [#764](https://github.com/creationix/encantis/issues/764).
 
@@ -246,7 +255,7 @@ A loop already tries every value of a small type. What it lacks is a sample of a
 | A failure names the input | no | yes | yes, the smallest found |
 | Cost to implement | none | moderate, in the test host | high: generators and shrinking |
 
-*After the vote:* what the loop lacks can be had with no new form. A test whose `assert` fails could report the values it read, the loop's counter among them. Today it gives the line only.
+*After the vote:* part of what the loop lacks can be had with no new form. A test build already calls the host at a failing `assert` (`test.__assert_fail`, given the place), so it could be given the two values the `assert` compared as well. That names the input where the input is one of them, as `rows` is here; a counter the `assert` doesn't compare can't be had that way. Today it gives the line only.
 
 **Recommendation: A.** B adds a form for what a loop does. C is the useful half and is a project of its own.
 
