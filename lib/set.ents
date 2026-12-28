@@ -122,8 +122,9 @@ export func hash_bytes(k: []u8) -> (hash: u32) {
 }
 export func eq_bytes(a: []u8, b: []u8) -> bool {
   return false when a.len != b.len
-  for i in a.len {
-    return false when a.ptr[i] != b.ptr[i]
+  let other = b[..a.len]  // as long as a, so i is in it
+  for i, c in a {
+    return false when c != other[i]
   }
   return true
 }
@@ -137,8 +138,9 @@ export func hash_words(k: []u32) -> (hash: u32) {
 }
 export func eq_words(a: []u32, b: []u32) -> bool {
   return false when a.len != b.len
-  for i in a.len {
-    return false when a.ptr[i] != b.ptr[i]
+  let other = b[..a.len]  // as long as a, so i is in it
+  for i, w in a {
+    return false when w != other[i]
   }
   return true
 }

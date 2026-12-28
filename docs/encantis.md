@@ -2147,7 +2147,18 @@ cannot assign u32 to u32#8
 
 **Two values.** A comparison of two unsigned numbers is also a fact about the pair: after `assert from <= end && end <= row.len`, `from` is at most `end`, so `row[from..end]` is proven, and after `assert i < s.len`, `i` is below the length of `s`, so `s[i]` is. `<`, `<=` and `==` say it, with `>` and `>=` the other way round, and so do their opposites where they are false. `x != 0` says what `x > 0` does, that `x` is at least 1; `!=` says nothing of any other number, or of two values. Each side is a constant or a sum: a variable or a part of one, the `len` of a slice, a field or an element in memory, or what `+`, `-` and a product with a constant make of them ([Filling and Copying](#filling-and-copying)). The `len` of a type view is its own: `b < s.u32.len` proves `s.u32[b]`, and `b < s.len` doesn't, as `s.u32` has fewer elements. Where the length of the source is a number, so is the view's: that many bytes over the width of the view's element, rounded down. `let v = row[..8]` has 8 elements, so `v.u32` has 2 and `v.u32[1]` is proven. A variable that a `let` gives a sum is that sum, so after `let n = s.len`, `at <= n` and `at <= s.len` are one fact.
 
-A fact is used as it was compared, and never rearranged, as a sum may wrap: `at + 4 <= s.len` says nothing of `at`, which may be the largest number, so a range `s[at..at + 4]` needs to know that `at + 4` did not wrap as well: `at <= at + 4`, or a number that `at` is at most (below). Nor are two facts put together, but through a number: from `a <= b` and `b <= c` nothing is known of `a` and `c`, and from `a <= 8` and `8 <= c`, `a <= c` is.
+A fact is used as it was compared, and never rearranged, as a sum may wrap: `at + 4 <= s.len` says nothing of `at`, which may be the largest number, so a range `s[at..at + 4]` needs to know that `at + 4` did not wrap as well: `at <= at + 4`, or a number that `at` is at most (below). Nor are two facts put together, but through a number: from `a <= b` and `b <= c` nothing is known of `a` and `c`, and from `a <= 8` and `8 <= c`, `a <= c` is. So after `a.len == b.len`, an `i` below `a.len` proves `a[i]` and not `b[i]`. Take the slice that has the length instead: `b[..a.len]` is proven by the comparison, its length is `a.len`, and `i` is in it. The compiler keeps no length that nothing reads, so in a release build it compiles to what `b.ptr[i]` does:
+
+```ents
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when c != other[i]
+  }
+  return true
+}
+```
 
 **A sum that cannot wrap.** One thing is worked out, of a sum and its own constant: the constant moves the sum the way it says, where the sum cannot wrap. A sum is its values and one constant, however it is written: `n - 1 - 1` and `n + 1 - 3` are `n` less 2, and `n - m - 1` is `n - m` less 1. With `x` the values and `K` a constant of 1 or more:
 
@@ -14478,8 +14489,9 @@ func hash_bytes(k: []u8) -> (h: u32) {
 func eq_u32(a: u32, b: u32) -> bool => a == b
 func eq_bytes(a: []u8, b: []u8) -> bool {
   return false when a.len != b.len
+  let other = b[..a.len]
   for i, c in a {
-    return false when c != (b[i] ?? 0)
+    return false when c != other[i]
   }
   return true
 }
@@ -14503,8 +14515,9 @@ func hash_bytes(k: []u8) -> (h: u32) {
 func eq_u32(a: u32, b: u32) -> bool => a == b
 func eq_bytes(a: []u8, b: []u8) -> bool {
   return false when a.len != b.len
+  let other = b[..a.len]
   for i, c in a {
-    return false when c != (b[i] ?? 0)
+    return false when c != other[i]
   }
   return true
 }
@@ -17835,11 +17848,15 @@ A release build of a program that only tests with them is the build without them
 |---|---|
 | `vec(comptime T: type, cap: u32) -> *mut Vec(T)` | An empty Vec with room for `cap` elements (at least one) |
 | `push(comptime T: type, v: *mut Vec(T), x: T)` | Adds `x` at the end. When it is full, one at the top of the stack grows in place; any other is copied to storage twice its size |
+| `reserve(comptime T: type, v: *mut Vec(T), n: u32)` | Makes room for `n` more elements, so that the next `n` are pushed without allocating. Where there is less, it allocates just that much, in place or by copying |
+| `push_within(comptime T: type, v: *mut Vec(T), x: T) -> bool` | Adds `x` at the end if there is room, and never allocates; false, with nothing changed, when it is full |
 | `pop(comptime T: type, v: *mut Vec(T)) -> T` | Takes the last element off. Traps when there is none |
 | `last(comptime T: type, v: *Vec(T)) -> T` | The last element. Traps when there is none |
-| `items(comptime T: type, v: *Vec(T)) -> []T` | The elements, valid until the next push |
+| `items(comptime T: type, v: *Vec(T)) -> []T` | The elements, valid until the next push or reserve, which may move them |
 | `items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T` | The same, to change in place |
 | `clear(comptime T: type, v: *mut Vec(T))` | Empties it and keeps its storage |
+
+What a `push` or a `reserve` allocates is in the innermost open scope of the stack ([13.4](#134-stack-a-bump-allocator)), and is freed with it. So a Vec of an outer scope needs its room before the mark of a scope it is pushed in: `v.reserve(n)`, then `mark()`, then `assert v.push_within(x)`, which traps where the room was not enough and never allocates.
 
 An element type that is a fixed array lies in place ([Nesting](#nesting)): a `Vec([3]i32)` holds rows of three, 12 bytes each, and pushes a `[3]i32`.
 
@@ -18061,8 +18078,9 @@ data planets: *[4]Planet = [("Mercury", 0), ("Venus", 0), ("Earth", 1), ("Mars",
 
 func same(a: []u8, b: []u8) -> bool {
   return false when a.len != b.len
+  let other = b[..a.len]
   for i, c in a {
-    return false when c != (b[i] ?? 0)
+    return false when c != other[i]
   }
   return true
 }
