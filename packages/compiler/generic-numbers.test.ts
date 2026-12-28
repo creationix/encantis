@@ -82,6 +82,7 @@ describe('what no number makes right is said at the declaration', () => {
     ['a number with a range', 'func f(comptime n: u32#65, x: u64) -> bool { let y: u32#n = 0\nreturn y }', 'cannot assign u32#n to bool'],
     ['a number few are legal for', 'func f(comptime n: u32, v: *mut u8#n) { v.* = true }', 'cannot assign bool to u8#n'],
     ['a number of one value', 'func f(comptime n: u32#1, p: *[n + 1]u8) -> bool => p[n]', 'cannot assign u8 to bool'],
+    ['a quotient by a number that may be 0, which traps', 'func f(comptime n: u32#5, x: u32#100) -> u32#1 => x / n', 'cannot assign u32#((99 / max(n, 1)) + 1) to u32#1'],
     ['a difference from a plain value, which has no range', 'func f(comptime n: u32, x: u32, y: u32#n) -> i32 => x - y', 'cannot assign u32 to i32'],
     ['a sum with a wider number', 'func f(comptime n: u32, x: u8) -> u8 => x + n', 'cannot assign u32 to u8'],
     ['a variable of a plain type', 'func f(comptime n: u32, q: *mut u8) { let k = n - 5000\nq.* = k }', 'cannot assign u32 to u8'],

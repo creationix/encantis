@@ -434,8 +434,10 @@ describe('a sum or a product of ranged values has its range (#641)', () => {
     ok(ten('i: u32', 'return i / 0x1999999a'))
     plain(ten('i: u32', 'return i / 0x19999999'), 'u32#11')
     plain(ten('i: u32, m: u32#10', 'return m / 1 + i / m'))
-    // The constant on the left divides by anything from 1 up
-    plain(ten('m: u32#4', 'return 40 / m'))
+    // The constant on the left is divided by 1 or more
+    plain(ten('m: u32#4', 'return 40 / m'), 'u32#41')
+    for (const by of ['9 / m', '9 % m', '9:u32 / m', '9:u32 % m']) ok(ten('m: u32', `return ${by}`))
+    plain(ten('m: u32#99', 'return 10 % m'), 'u32#11')
     ok('func f(i: u8) -> u8#26 => i / 10')
     expect(errs(ten('i: i32', 'return i / 100'))).toEqual(['cannot assign i32 to u32#10'])
   })
@@ -479,6 +481,10 @@ describe('a sum or a product of ranged values has its range (#641)', () => {
     plain(ten('i: u32, m: u32', 'assert m <= i', 'return i - m'))
     expect(errs(ten('i: i32, m: i32', 'assert m <= i', 'return i - m'))).toEqual(['cannot assign i32 to u32#10'])
     ok('func f(i: u8#11) -> u8#10 {\n  assert i > 0\n  return i - 1\n}')
+    // Known by another name, and with the constant's own range the wider
+    ok(ten('i: u32#11', 'let m = i', 'assert m > 0', 'return i - 1'))
+    ok('func f(i: u32#32) -> u32#32 => 31:u32#100 - i')
+    ok(ten('i: u32#10', 'return i - 0'))
     // One that never runs has one value at least
     ok('func f(i: u32#3) -> u32#1 {\n  assert i > 5\n  return i - 5\n}')
     // Written with the assignment
@@ -509,7 +515,8 @@ describe('a sum or a product of ranged values has its range (#641)', () => {
   test('an assignment of one, as the operator written out', () => {
     ok('func f(j: u32#2) {\n  let i: u32#10 = 3\n  i *= j\n  i = i * j\n}')
     expect(errs('func f(j: u32#3) {\n  let i: u32#10 = 3\n  i += j\n}')).toEqual(["cannot assign u32#12 to u32#10 (the result of '+=')"])
-    expect(errs('func f(j: u32#3) {\n  let i: u32#10 = 3\n  i -= j\n}')).toEqual(["cannot assign u32 to u32#10 (the result of '-=')"])
+    ok('func f(j: u32#3) {\n  let i: u32#10 = 3\n  i -= j\n}')
+    expect(errs('func f(i: u32#10, j: u32#3) {\n  i -= j\n}')).toEqual(["cannot assign u32 to u32#10 (the result of '-=')"])
     // x on the right of x = x op v is read with the range it has there
     for (const op of ['i += j', 'i = i + j', 'i *= 2', 'i *= j', 'i += 5']) ok(`func f(i: u32#10, j: u32#2) -> u32#10 {\n  assert i < 5\n  ${op}\n  return i\n}`)
     expect(errs('func f(i: u32#10, j: u32#2) {\n  assert i < 5\n  i += 5\n  i += j\n}')).toEqual(["cannot assign u32#11 to u32#10 (the result of '+=')"])

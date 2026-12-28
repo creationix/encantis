@@ -47,6 +47,28 @@ function same(copy: string, ...before: string[]): boolean {
   return check.lengthChecked.size === 0
 }
 
+// The two are read one after the other, and a call between them may write what
+// both read: they are then not one number, though they are written alike
+describe('a call that writes what an expression reads twice', () => {
+  const f = (type: string, set: string, value: string) => errs(`export func f(n: u32#17) -> ${type} {
+    func get() -> [*]mut u8 { ${set}  return row.ptr }
+    return ${value}
+  }`)
+  const CASES: [string, string, string][] = [
+    ['a difference', 'u32#17', 'n - get()[..n].len'],
+    ['a range', 'u32', 'row[n..get()[..n].len].len'],
+    ['a range of a slice made of it', 'u32', 'row[..n][get()[..n].len..].len'],
+    ['an index that cancels', 'u8', 'row[2 * n - n - get()[..n].len]'],
+    ['an index in a block', 'u8', 'row[n - (if n > 3 { get() } else { row.ptr })[..n].len]'],
+  ]
+  for (const [name, type, value] of CASES) {
+    test(name, () => {
+      expect(f(type, 'n = 2', value).length).toBe(1)
+      expect(f(type, '', value)).toEqual([])
+    })
+  }
+})
+
 // What a write writes is known by the type of its variable, whenever it is
 // first asked what is written: a call before the `let` asks before the
 // variable is declared
