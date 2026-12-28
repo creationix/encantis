@@ -10215,7 +10215,7 @@ Compound assignment combines an operation with assignment, on any target:
 
 The target is evaluated once, so `xs[next()] += 1` calls `next` one time. The result goes back into `x`, so `n` widens to the type of `x`, never the other way: with `total: u32` and `small: u8`, `total += small` is fine and `small += total` is an error (`cannot assign u32 to u8`): write `small += total as u8`. A shift count (`x <<= n`) can be any integer type, and the shift keeps `x`'s type: with `s: u8` and `n: u32`, `s <<= n` shifts and keeps the low 8 bits, as `s = s << n` does, since `s << n` is a `u8` ([4.2](#42-bitwise-operators)). A many-pointer takes `+=` and `-=` of a count of elements ([4.6](#46-pointer-operations)).
 
-The result has to fit a range `x`'s type carries ([Ranged Integers](#ranged-integers)), as in the plain `x = x op n`, whose `x` on the right is read with the range it has there (after `assert i < 5`, an `i: u32#16` takes `i += 11`): with `let i: u32#16 = k & 15`, `i &= 7`, `i >>= 1` and `i %= 9` keep it, while `i += 1` and `i *= 3` give a range past it (`cannot assign u32#17 to u32#16 (the result of '+=')`, `cannot assign u32#46 to u32#16 (the result of '*=')`), and `i -= 1`, `i <<= 1`, `i /= 2`, `i |= 1` and `i ^= 1` give a plain `u32` (`cannot assign u32 to u32#16 (the result of '-=')`): all are errors, since `buf[i]` on a `*[16]u8` is proven by the range. With a plain variable `n`, `i += n` is refused at `n` (`cannot assign u32 to u32#16`), and with a ranged one it is checked by the range of the sum, as `i *= n` is by the product's: with `n: u32#2`, `i *= n` keeps `i` a `u32#16`, and `i += n` can be 16. Either way `i` keeps the range it is declared with: after `i &= 7` it is still a `u32#16`. To step a ranged index, bring it back into range (`i = (i + 1) & 15`) or keep it in a plain `u32`. A `let` with no type, `let i = k & 15`, is such a plain `u32`: its range lasts up to its first assignment, a compound one too, and any result can be assigned to it ([Ranged Integers](#ranged-integers)).
+The result has to fit a range `x`'s type carries ([Ranged Integers](#ranged-integers)), as in the plain `x = x op n`, whose `x` on the right is read with the range it has there (after `assert i < 5`, an `i: u32#16` takes `i += 11`): with `let i: u32#16 = k & 15`, `i &= 7`, `i >>= 1`, `i /= 2` and `i %= 9` keep it, while `i += 1` and `i *= 3` give a range past it (`cannot assign u32#17 to u32#16 (the result of '+=')`, `cannot assign u32#46 to u32#16 (the result of '*=')`), and `i -= 1` where `i` may be 0, `i <<= 1`, `i |= 1` and `i ^= 1` give a plain `u32` (`cannot assign u32 to u32#16 (the result of '-=')`): all are errors, since `buf[i]` on a `*[16]u8` is proven by the range. With a plain variable `n`, `i += n` is refused at `n` (`cannot assign u32 to u32#16`), and with a ranged one it is checked by the range of the sum, as `i *= n` is by the product's: with `n: u32#2`, `i *= n` keeps `i` a `u32#16`, and `i += n` can be 16. Either way `i` keeps the range it is declared with: after `i &= 7` it is still a `u32#16`. To step a ranged index, bring it back into range (`i = (i + 1) & 15`) or keep it in a plain `u32`. A `let` with no type, `let i = k & 15`, is such a plain `u32`: its range lasts up to its first assignment, a compound one too, and any result can be assigned to it ([Ranged Integers](#ranged-integers)).
 
 <!-- spec:begin compile -->
 
@@ -10239,11 +10239,18 @@ func mix(h: u32, b: u8) -> u32 {
   return h
 }
 
+func toward_zero(i: u32#16) -> u32 {
+  i /= 2                        // at most 7
+  if i > 0 { i -= 1 }           // i is not 0, so it does not wrap
+  return counts[i]
+}
+
 test "compound assignment" {
   tally(17, 3)
   tally(1, 4)
   assert counts[1] == 7
   assert calls == 2
+  assert toward_zero(5) == 7    // counts[1]
   assert mix(0, 1) == 0x20003260
 }
 ```

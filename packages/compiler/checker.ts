@@ -10073,17 +10073,17 @@ class CheckContext {
   private rangedOperands(op: string, left: ResolvedType, right: ResolvedType, type: ResolvedType): ResolvedType | null {
     const common = unwrap(type)
     const [a, b] = [unwrap(left), unwrap(right)]
-    if (common.kind !== 'primitive' || b.kind !== 'primitive') return null
+    if (common.kind !== 'primitive') return null
     const width = unsignedLimit(common)
     if (width === null) return null
     if (op === '%' || op === '/') {
       const own = a.kind !== 'primitive' || a.max === undefined ? null : this.rangeType(common.name, a.max, () => boundAmount(a))
       // (a divisor of 0 traps, so one that is only 0 gives nothing)
-      if (op === '/' || b.max === undefined || (b.max < 2n && granted.level === 0)) return own
+      if (op === '/' || b.kind !== 'primitive' || b.max === undefined || (b.max < 2n && granted.level === 0)) return own
       const below = this.rangeType(common.name, b.max - 1n, () => mostOf(b))
       return this.tighter(own, below)
     }
-    if ((op !== '+' && op !== '*') || a.kind !== 'primitive' || a.max === undefined || b.max === undefined) return null
+    if ((op !== '+' && op !== '*') || a.kind !== 'primitive' || a.max === undefined || b.kind !== 'primitive' || b.max === undefined) return null
     const most = (op === '+' ? a.max - 1n + (b.max - 1n) : (a.max - 1n) * (b.max - 1n)) + 1n
     return this.rangeType(common.name, most, () => {
       const [x, y] = [a, b].map((t) => (op === '+' ? boundAmount(t) : mostOf(t)))
@@ -10128,8 +10128,9 @@ class CheckContext {
     // may be constant for an operation such as remainder.
     const ranged = (r: ResolvedType) => (r.kind === 'primitive' && r.max !== undefined ? r : null)
     const right = ranged(this.operatorRange(expr.op, base(leftType), expr.right, true))
-    // (a known divisor says all there is to say of what a number is divided by)
-    if (right && (expr.op === '/' || expr.op === '%')) return right
+    // (in the look at a generic, where a sample is no number of its own, a
+    // known divisor says all there is to say of what a number is divided by)
+    if (right && sampledLook && (expr.op === '/' || expr.op === '%')) return right
     return this.tighter(right, ranged(this.operatorRange(expr.op, base(rightType), expr.left, false)))
   }
 
