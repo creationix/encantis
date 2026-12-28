@@ -2391,7 +2391,7 @@ runtime index on []u8 requires 'if let' or '??'
 runtime index on []u8 requires 'if let' or '??'
 ```
 
-Nothing else narrows: a signed variable, a field or an element in memory (`p.at < 12`, `ids[1] < 12`), a global or a part of one, and a comparison with a value that has no range. What lies in memory and a global aren't narrowed since a call, or a write through any pointer that reaches it, could change them between the comparison and the use: copy one to a local before the comparison (`let i = row.n`) and compare that. (An unsigned field or element in memory has facts all the same: after `assert p.at < 12`, `buf[p.at]` is proven up to the next write to memory or call, and only where a `u32#12` is wanted does `p.at` need the local.) A signed number may be negative: cast it before the comparison to the unsigned type of its width (`let i = s as u32` for an `i32`, `as u64` for an `i64`), which makes a negative one too large, and compare that with a number of that type. An error at a use that the comparison would have proven of a variable says so, up to a write that may be of the place, and writes out the `let` where it is sure to fit. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. It is a fact all the same: `n - 1` is then below all that `n` is at most, which proves an index or a range (**A sum that cannot wrap**, above), and gives nothing a type. Narrowing is of ranges only: neither an `if` nor an `assert` makes an optional plain (`assert p != none` leaves `p` a `?*T`: write `if let`). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
+Nothing else narrows: a signed variable, a field or an element in memory (`p.at < 12`, `ids[1] < 12`), a global or a part of one, and a comparison with a value that has no range. What lies in memory and a global aren't narrowed since a call, or a write through any pointer that reaches it, could change them between the comparison and the use: copy one to a local before the comparison (`let i = row.n`) and compare that. (An unsigned field or element in memory has facts all the same: after `assert p.at < 12`, `buf[p.at]` is proven up to the next write to memory or call, and only where a `u32#12` is wanted does `p.at` need the local.) A signed number may be negative: cast it before the comparison to the unsigned type of its width (`let i = s as u32` for an `i32`, `as u64` for an `i64`), which makes a negative one too large, and compare that with a number of that type. An error at a use that the comparison would have proven of a variable says so, up to a write that may be of the place, and writes out the `let` where it is sure to fit. A range bounds from above only, so `assert n > 0` gives `n - 1` no range. It is a fact all the same: `n - 1` is then below all that `n` is at most, which proves an index or a range (**A sum that cannot wrap**, above), and gives nothing a type. A comparison of an optional with `none` narrows by the same rule, to its plain form ([2.5](#25-pointer-types)). A `let` that copies a ranged field is a variable of the plain type, narrowed to the field's range, and narrows further like any variable: with `len: u32#(n + 1)`, `let i = b.len` and then `return false when i >= n` leaves `i` a `u32#n` ([Generic types with value parameters](#generic-types-with-value-parameters)).
 
 **How long it lasts.** What a comparison says of a value is so when it runs, and what a `let` gives is so when it is given, so each lasts up to the first write that can have run since. A variable is written where it is the root of an assignment's target that assigns it or a part of it (`x = v`, `x += v`, `t.0 = v`), a name in a pattern that is assigned (`(i, j) = ...` assigns `i` and `j`), or where the code names, as a callee, a method or a comptime argument, a nested function that writes it ([Nested Functions](#nested-functions)). What the assignment computes is read before it, so `x = buf[x]` reads a narrowed `x`; from the end of the assignment on, `x` is of its declared type again, also after the block the assignment is in, or the branch, where that can go on there. What can have run since is what the order the code runs in says:
 
@@ -3146,7 +3146,7 @@ cannot assign none to *u8: only an optional (?*T, ?[]T) has a none
 
 <!-- spec:end -->
 
-**Resolving.** An optional is used as its plain form only once it is resolved, and two things resolve one: `if let v = x { ... }`, which gives the plain value `v` in its first branch ([`if let` Bindings](#if-let-bindings)), and `x ?? fallback`, which is `x`'s value, or `fallback` where `x` is none ([The `??` Operator](#the--operator)). Until then nothing is read through it: indexing it (`q[0]`), dereferencing it (`p.*`), a member of it (`p.x`, `s.len`, `s.ptr`, a type view), a range of it, a loop over it, moving it (`p + 4`) and casting it to a number are all errors (`cannot index ?*[3]i32: it may be none — resolve it with 'if let' or '??' first`). It can be compared, as above, and passed where an optional is wanted.
+**Resolving.** An optional is used as its plain form only once it is resolved, and three things resolve one: `if let v = x { ... }`, which gives the plain value `v` in its first branch ([`if let` Bindings](#if-let-bindings)); `x ?? fallback`, which is `x`'s value, or `fallback` where `x` is none ([The `??` Operator](#the--operator)); and a comparison of a local variable with `none`, where the comparison says it is not none (below). Until then nothing is read through it: indexing it (`q[0]`), dereferencing it (`p.*`), a member of it (`p.x`, `s.len`, `s.ptr`, a type view), a range of it, a loop over it, moving it (`p + 4`) and casting it to a number are all errors (`cannot index ?*[3]i32: it may be none — resolve it with 'if let' or '??' first`). It can be compared, as above, and passed where an optional is wanted.
 
 <!-- spec:begin compile -->
 
@@ -3171,17 +3171,64 @@ test "if let and ?? give the plain pointer" {
 }
 ```
 
-A comparison with `none` asks and resolves nothing: it does not change the type of `x`, inside an `if` or after a guard, so `return 0 when p == none` leaves `p` a `?*u32`. An early exit on none is written with `if let ... else`, or with a fallback:
+A comparison with `none` resolves a local variable (a parameter, a `let`, or a part of one held in registers, `t.at` or `a[1]`) wherever `x != none` must have been true, or `x == none` false. It is the one rule by which a comparison narrows a range, with the same places and the same end (**Narrowing**, [2.2](#22-primitive-types)): on the right of an `&&`, in the branch of an `if`, in the body of a `while`, in the rest of a block after `return ... when p == none`, `if p == none { ... }` that leaves, or `assert p != none`, up to the first write of `p` that can have run since. There `p` is a `*T`, read, passed and copied as any other (`let q = p` is a `*T` too), and assigning to it still takes a `?*T`. A tuple or an array read whole keeps its type: after `assert t.at != none`, `t.at` is a `*T`, and `t` is still a `(at: ?*T, ...)`. The two have the same registers, so nothing runs but the comparison:
 
 ```ents
-func read(p: ?*u32) -> u32 {
-  return 0 when p == none
-  return p.*
+type Node = (next: ?*Node, value: u32)
+
+data tail: *Node = (none, 30)
+data head: *Node = (tail, 10)
+
+func value_of(n: ?*Node) -> u32 {
+  return 0 when n == none
+  return n.value                        // n is a *Node here
+}
+func total(first: ?*Node) -> (sum: u32) {
+  sum = 0
+  let at = first
+  while at != none {
+    sum += at.value
+    at = at.next                        // from here on at may be none again
+  }
+}
+func both(a: ?[]u8, b: ?[]u8) -> u32 {
+  assert a != none && b != none         // none is a trap
+  return a.len + b.len
+}
+func is_big(n: ?*Node) -> bool => n != none && n.value > 20
+
+test "a comparison with none" {
+  assert value_of(head) == 10 && value_of(none) == 0
+  assert total(head) == 40
+  assert both("ab", "c") == 3
+  assert is_big(tail) && !is_big(head) && !is_big(none)
+}
+```
+
+A global, and a field or an element in memory, are not resolved by a comparison, since a call or a write through a pointer could change them before they are read again: copy one to a local, or bind it with `if let`. After a write a comparison says nothing more:
+
+```ents
+type Node = (next: ?*Node, value: u32)
+
+func second(n: *Node) -> u32 {
+  return 0 when n.next == none
+  return n.next.value
+}
+func moved(n: ?*Node, other: ?*Node) -> u32 {
+  return 0 when n == none
+  n = other
+  return n.value
+}
+func either(a: ?*Node, b: ?*Node) -> u32 {
+  return 0 when a == none && b == none
+  return a.value
 }
 ```
 
 ```errors
-cannot dereference ?*u32: it may be none — resolve it with 'if let' or '??' first
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first. A comparison with none doesn't resolve n.next, a place in memory, since a call or a write through a pointer could change it: copy it to a local before the comparison, and compare that
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first. 'n' was compared with none, but 'n' is assigned on line 9: compare it again before this
+cannot use .value on ?*Node: it may be none — resolve it with 'if let' or '??' first
 ```
 
 No number is none, a plain slice has no none, and an optional is only ever equal or not to another of its type:
