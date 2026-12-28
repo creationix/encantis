@@ -2,6 +2,7 @@
 // 7.2): the constant it is where it is declared, and nothing in the wasm
 
 import { describe, expect, test } from 'bun:test'
+import { resolve } from 'node:path'
 import { typecheck, typecheckProgram } from './checker'
 import { programToWat } from './codegen'
 import { parse } from './parser'
@@ -23,10 +24,11 @@ export def big = 1 << 40 >> 38
 export func stone_of() -> u8 => if is_stone(2) { stone } else { 0 }
 `
 const blocks = parse(BLOCKS).module!
+const [MAIN, LIB, BLOCKS_AT] = ['main', 'lib', 'blocks'].map((name) => resolve(`/p/${name}.ents`))
 // The errors of a module that imports it, each where it is
 function errs(source: string): string[] {
-  const modules = new Map([['/main.ents', { module: parse(source).module!, source }], ['/blocks.ents', { module: blocks, source: BLOCKS }]])
-  return typecheckProgram(modules, '/main.ents').errors.map((e) => `${source.slice(0, e.offset).split('\n').length}: ${e.message}`)
+  const modules = new Map([[MAIN, { module: parse(source).module!, source }], [BLOCKS_AT, { module: blocks, source: BLOCKS }]])
+  return typecheckProgram(modules, MAIN).errors.map((e) => `${source.slice(0, e.offset).split('\n').length}: ${e.message}`)
 }
 
 describe('an imported def', () => {
@@ -172,8 +174,8 @@ func b() { x = 1 }`)).toEqual([
   test('whose value is refused where it is declared is that one error', () => {
     const lib = 'global g: u32 = 1\nexport def late = g\nexport def bad = 300:u8\nexport def list = [1, 2]\n'
     const main = 'import "./lib" ("bad" def bad "list" def list "late" def late)\nexport func f(w: [64 / late]u8, x: [bad]u8, y: [4 / (bad + 0)]u8, z: u32#bad) -> u8 => bad + list'
-    const modules = new Map([['/main.ents', { module: parse(main).module!, source: main }], ['/lib.ents', { module: parse(lib).module!, source: lib }]])
-    expect(typecheckProgram(modules, '/main.ents').errors.map((e) => e.message)).toEqual(['def value must be a compile-time constant', 'cannot assign int(300) to u8', `def cannot contain array/string literals — use 'data list = ...' instead`])
+    const modules = new Map([[MAIN, { module: parse(main).module!, source: main }], [LIB, { module: parse(lib).module!, source: lib }]])
+    expect(typecheckProgram(modules, MAIN).errors.map((e) => e.message)).toEqual(['def value must be a compile-time constant', 'cannot assign int(300) to u8', `def cannot contain array/string literals — use 'data list = ...' instead`])
   })
 
   test('is unknown in a file checked alone, which says so once', () => {
