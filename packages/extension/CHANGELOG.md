@@ -6,7 +6,7 @@
 
 ### Features
 
-- `x % n` is below a ranged `n`, so `ring[(i + 1) % n]` is proven. `x % n` and `x / n` are at most a ranged or constant `x`, and `x / K` keeps the range that `x >> K` does (#836, #841).
+- `x % n` is below a ranged `n`, so `ring[(i + 1) % n]` is proven. `x % n` and `x / n` are at most a ranged or constant `x`, and `x / 32` has the range that `x >> 5` does (#836, #841).
 - What is above another value is at least 1: after `return when i >= n`, and in the body of a `for`, `xs[n - 1]` is proven (#836).
 - `x - y` keeps the range of `x` where a comparison says that `y` is at most `x`, also as `x -= y`: with `count: u32#49`, `if count > 0 { count -= 1 }` is accepted (#836).
 
