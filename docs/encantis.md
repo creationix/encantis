@@ -13564,6 +13564,7 @@ import "module" (
 
 Item = func local(parameters) -> results        a function; local and -> results may be left out
      | global local: Type                       a global
+     | def local                                a def, from a source module only
      | func Name(comptime parameters) -> type   a generic type, from a source module only
 ```
 
@@ -13692,11 +13693,48 @@ The declaration an import writes is what a reader of the importing file sees, an
 | Types other than the export's | `import 'add' of './util' writes func(a: u32) -> u32, but the module exports func(a: u32, b: u32) -> u32` |
 | `func` for a global or a generic type | `'counter' in './util' is not a function` |
 | `global` for a function or a generic | `'add' in './util' is not a global` |
+| `def` for anything but a def | `'add' in './util' is not a def` |
 | `func Name(...) -> type` for anything but a generic type | `'add' in './util' is not a generic type` |
 | A path that names no file | `Module not found: /home/me/app/util.ents` |
 | Modules that import each other, directly or through others | `Import cycle detected: a.ents → b.ents → a.ents` |
 
 The source modules of a program form a graph without cycles: when two modules need each other, what both need goes into a third that each imports.
+
+A `def` is imported by its name alone, `"stone" def stone`: its value stays where it is declared, and the import is that constant. It stands wherever a def of the module can ([3.1](#31-definitions-def)), in a type above its import too, and compiles to the same constants, with nothing in the wasm for the export or the import. An untyped def takes the types its value takes where it is declared. The name is the importing module's: another declaration of it is an error, as for a def:
+
+<!-- spec:begin compile -->
+
+```ents
+// blocks.ents
+export def stone = 2
+export def width = 16
+export def cells = width * width
+export "limit" def max_items = 300
+```
+
+```ents
+// main.ents
+import "./blocks" (
+  "stone" def stone
+  "cells" def cells
+  "limit" def most
+)
+
+data map = mut [0:u8; cells]
+
+export func is_solid(i: u32#cells) -> bool => map[i] == stone
+func room(items: u16) -> u16 => most - min(items, most)
+
+test "the constants of another file" {
+  map[7] = stone
+  assert is_solid(7) && !is_solid(8)
+  assert room(298) == 2
+}
+```
+
+<!-- spec:end -->
+
+The host has no def to give: `import "env" "x" def x` is `a host import cannot be a def: its value is known only to the host, so import a global`.
 
 Types are structural, so a struct type that two modules share is declared again (or written out) in each; a `type` is not imported. A brand is: it is its module's own, and an import writes its declaration again, `"RopeId" type RopeId = brand u32` ([2.13](#across-modules-and-at-the-host)).
 
@@ -13761,11 +13799,11 @@ test "the fixed one fills up" {
 
 <!-- spec:end -->
 
-When a file is checked without the files it imports (the editor's web worker, a reference example), what an import writes is all there is of it: an imported function is the signature its import writes, and its calls are checked against that. A generic type is unknown there, and so is anything made of it: such a file lists no errors, and has one warning, `imported generic types are resolved only when the program is checked`. The command line and the desktop editor check the program, every module with the modules it imports.
+When a file is checked without the files it imports (the editor's web worker, a reference example), what an import writes is all there is of it: an imported function is the signature its import writes, and its calls are checked against that. A generic type is unknown there, and so is anything made of it, and so is a def's value: a file that imports one lists no errors, and has one warning, `imported generic types are resolved only when the program is checked` (`imported defs are ...`). The command line and the desktop editor check the program, every module with the modules it imports.
 
 ### 7.2 Exports
 
-`export` before a declaration gives it a name outside the module. What can be exported is a function, a global, the memory ([7.3](#73-memory-declarations)), a generic function or generic type, and a brand (`export type RopeId = brand u32`, by its own name, [2.13](#across-modules-and-at-the-host)), which other source modules can then import. `data`, `def` and an import cannot be exported (a syntax error), nor a `type` that is no brand (an error that says so): a module shares data through a function or a global that holds its address.
+`export` before a declaration gives it a name outside the module. What can be exported is a function, a global, the memory ([7.3](#73-memory-declarations)), a `def`, a generic function or generic type, and a brand (`export type RopeId = brand u32`, by its own name, [2.13](#across-modules-and-at-the-host)), which other source modules can then import. Defs, generics and brands are for source modules only: the wasm has no export of them. `data` and an import cannot be exported (a syntax error), nor a `type` that is no brand (an error that says so): a module shares data through a function or a global that holds its address.
 
 The export name is the declaration's own name, and `"memory"` for the memory. `export "name"` before the declaration gives another name, any string, also one with a double quote, a backslash or a character outside ASCII (so can the names an import writes), as long as it is UTF-8 text: a byte that is part of no character is refused (`export "a\x80"`: ``an export's name is UTF-8 text: \x80 is no character of it``); the declaration keeps its own name in the module. Each export name is used once in a module. Any two exports of one name are refused at the second, as where `export "f"` gives a function another one's name (``export name 'f' is used twice: give one an explicit name, as in export "f_2" func k(...)``). An exported global of several values is exported under the name of each part (`size_w` and `size_h` for `size` below), and those names count as its exports: beside it, `export func size_w()` is `export name 'size_w' is used twice`:
 

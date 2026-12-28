@@ -41,7 +41,7 @@ export function exportedAt(module: Module, text: string, name: string): { offset
   if (!decl) return null;
   const item = decl.item;
   const ident =
-    item.kind === 'FuncDecl' || item.kind === 'TypeFuncDecl'
+    item.kind === 'FuncDecl' || item.kind === 'TypeFuncDecl' || item.kind === 'DefDecl'
       ? item.ident
       : item.kind === 'GlobalDecl' && item.pattern.kind === 'IdentPattern'
         ? item.pattern.name

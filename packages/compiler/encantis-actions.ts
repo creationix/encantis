@@ -404,7 +404,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
     bodyDepth = 0
     // The module's defs first, each seeing those above it, for the bodies
     // that use one declared below them
-    for (const d of decls.children) if (d.children[0]?.ctorName === 'DefDecl') d.toAST()
+    for (const d of decls.children) {
+      const def = d.children[0]?.ctorName === 'ExportDecl' ? d.children[0].children[0]?.children.at(-1)?.children[0] : d.children[0]
+      if (def?.ctorName === 'DefDecl') def.toAST()
+    }
     moduleDefs = currentDefs
     currentDefs = new Map()
     currentDefUses = []
@@ -485,6 +488,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.ImportGlobal
   },
 
+  ImportItem_def(_def, ident): AST.ImportDef {
+    return { kind: 'ImportDef', ident: ident.toAST(), span: span(this) }
+  },
+
   // export type RopeId = brand u32: the module's declaration, exported
   ExportDecl_type(_export, decl): AST.TypeDecl {
     return { ...(decl.toAST() as AST.TypeDecl), exported: true, span: span(this) }
@@ -503,7 +510,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
   ExportDecl_unnamed(_export, item): AST.ExportDecl {
     const decl = item.toAST() as AST.ExportDecl['item']
     let exportName: string
-    if (decl.kind === 'TypeFuncDecl') {
+    if (decl.kind === 'TypeFuncDecl' || decl.kind === 'DefDecl') {
       exportName = decl.ident
     } else if (decl.kind === 'FuncDecl') {
       // A function without a name has none to export: the checker says so

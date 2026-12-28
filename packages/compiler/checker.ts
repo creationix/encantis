@@ -962,6 +962,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
       const item = decl.item
       if (item.kind === 'FuncDecl' && item.ident) exportedNames.add(ctx.funcNames.get(item) ?? item.ident)
       if (item.kind === 'GlobalDecl' && item.pattern.kind === 'IdentPattern') exportedNames.add(item.pattern.name)
+      if (item.kind === 'DefDecl') exportedNames.add(item.ident)
       if (item.kind === 'MemoryDecl') exportedNames.add('memory')
     }
   }
@@ -996,7 +997,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
   // what is wrong with it: its errors would be about types it could not
   // know. It says so once instead.
   const partial = ctx.typesFromElsewhere !== undefined
-  if (partial) warnings.unshift({ offset: ctx.typesFromElsewhere as number, message: 'imported generic types are resolved only when the program is checked' })
+  if (partial) warnings.unshift({ offset: ctx.typesFromElsewhere as number, message: `imported ${ctx.defsFromElsewhere ? 'defs' : 'generic types'} are resolved only when the program is checked` })
   return {
     partial,
     types: ctx.types,
@@ -1068,6 +1069,9 @@ function getExportedSymbols(module: AST.Module, { symbols, funcNames }: TypeChec
     } else if (item.kind === 'GlobalDecl' && item.pattern.kind === 'IdentPattern') {
       const sym = symbols.get(item.pattern.name)
       if (sym) exports.set(decl.name, sym)
+    } else if (item.kind === 'DefDecl') {
+      const sym = symbols.get(item.ident)
+      if (sym?.kind === 'def' && !isAddress(sym.value)) exports.set(decl.name, sym)
     }
   }
   // A brand is exported by its name, once its declaration is the one of the
@@ -1530,6 +1534,8 @@ class CheckContext {
   // own: what that type is, and so what anything of it is, is known only
   // when the program is checked (see finalize).
   typesFromElsewhere?: number
+  // Whether that is a def
+  defsFromElsewhere = false
   // Multi-module support
   filePath?: string
   moduleExports?: Map<string, Map<string, Symbol>>
@@ -2229,6 +2235,14 @@ class CheckContext {
       this.preRegisterTypes(decl)
     }
     this.checkTypeFuncs()
+    // The defs of other modules are known whole: every type can name one,
+    // wherever it is imported.
+    for (const decl of module.decls) {
+      if (decl.kind !== 'ImportDecl') continue
+      for (const item of decl.items) {
+        if (item.item.kind === 'ImportDef' && !this.defNames.has(item.item.ident) && !this.valueNames.has(item.item.ident)) this.importDef(decl, item, item.item, false)
+      }
+    }
 
     // First pass: collect all type aliases, function signatures, globals, defs.
     // The types come first: nothing in a type is a value, and any other
@@ -2309,11 +2323,11 @@ class CheckContext {
 
   // Pre-register type names so they can be referenced before their full definition
   preRegisterTypes(decl: AST.Declaration): void {
-    if (decl.kind === 'DefDecl') {
-      this.defNames.add(decl.ident)
-      if (!this.defDecls.has(decl.ident)) this.defDecls.set(decl.ident, decl)
-    }
     const declared = decl.kind === 'ExportDecl' ? decl.item : decl
+    if (declared.kind === 'DefDecl') {
+      this.defNames.add(declared.ident)
+      if (!this.defDecls.has(declared.ident)) this.defDecls.set(declared.ident, declared)
+    }
     if ((declared.kind === 'DataDecl' || declared.kind === 'FuncDecl') && declared.ident) this.valueNames.add(declared.ident)
     if (declared.kind === 'DataDecl' && !this.dataDecls.has(declared.ident)) this.dataDecls.set(declared.ident, declared)
     if (declared.kind === 'GlobalDecl' && declared.pattern.kind === 'IdentPattern') this.valueNames.add(declared.pattern.name)
@@ -2324,7 +2338,7 @@ class CheckContext {
           // which takes the brand of the module that declares it
           this.importedBrands.set(item.item, { decl: declared, item })
           this.preRegisterTypes(item.item)
-        } else if (item.item.kind !== 'ImportTypeFunc') this.valueNames.add(item.item.ident ?? item.name)
+        } else if (item.item.kind !== 'ImportTypeFunc' && item.item.kind !== 'ImportDef') this.valueNames.add(item.item.ident ?? item.name)
       }
     }
     if (decl.kind === 'TypeDecl' && !this.declaredSecond.has(decl)) {
@@ -2553,6 +2567,9 @@ class CheckContext {
           // preRegisterTypes); one a test imports, where the test is.
           if (inTest) this.importTypeFunc(decl, item, item.item, depExports, true)
           break
+        case 'ImportDef':
+          this.importDef(decl, item, item.item, inTest)
+          break
         case 'TypeDecl':
           // Collected with the module's types (collectTypeDecl). A test
           // declares no type, and imports none.
@@ -2611,6 +2628,46 @@ class CheckContext {
         }
       }
     }
+  }
+
+  // The defs of other modules imported already
+  private readonly importedDefs = new Set<AST.ImportDef>()
+  // The module that declares each, by its symbol, which is that module's own
+  private readonly defOwners = new WeakMap<Symbol, CheckContext>()
+  // The names of defs that could not be imported, or whose value was refused
+  // where it is declared: each use is a refused value
+  private readonly noDefs = new WeakSet<Symbol>()
+
+  // "stone" def stone: a def of another source module, under a name of this one
+  private importDef(decl: AST.ImportDecl, item: AST.ImportItem, imported: AST.ImportDef, inTest: boolean): void {
+    if (this.importedDefs.has(imported)) return
+    this.importedDefs.add(imported)
+    const { ident, span } = imported
+    if (inTest ? this.takenInTest(item, ident) : this.takenByGeneric(ident, item.span.start) || this.takenByAnother(ident, item.span.start, 'value')) return
+    const depExports = this.exportsOf(decl)
+    const exported = depExports?.get(item.name)
+    let sym: Symbol = { kind: 'def', type: RECOVERY, value: { kind: 'int', value: 0n } }
+    if (!isSourceImport(decl.module)) {
+      this.error(item.span.start, `a host import cannot be a def: its value is known only to the host, so import a global`)
+    } else if (exported?.kind === 'def') {
+      sym = exported
+      const owner = this.program?.get(resolveModulePath(decl.module, this.filePath as string, this.aliases))
+      if (owner) this.defOwners.set(sym, owner)
+    } else if (exported) {
+      this.error(item.span.start, `'${item.name}' in '${decl.module}' is not a def`)
+    } else if (depExports) {
+      this.error(item.span.start, `'${item.name}' is not exported from '${decl.module}'`)
+    } else if (!this.moduleExports) {
+      // Checked on its own, the module cannot know the value
+      this.typesFromElsewhere ??= item.span.start
+      this.defsFromElsewhere = true
+    }
+    // (a module that is not there has its error where the import is collected)
+    if (sym.type === RECOVERY) this.noDefs.add(sym)
+    if (inTest) this.moduleScope.symbols.set(`${ident}$${span.start}`, sym)
+    this.currentScope.symbols.set(ident, sym)
+    this.types.set(typeKey(this.findIdentOffset(span.start, 'def') ?? span.start, 'IdentPattern'), sym.type)
+    this.recordDeclared(ident, span.start, sym)
   }
 
   // A source import writes the export's types: a parameter's, a result's or
@@ -2942,6 +2999,9 @@ class CheckContext {
       case 'GlobalDecl':
         this.collectGlobal(decl.item)
         break
+      case 'DefDecl':
+        this.collectDef(decl.item)
+        break
       case 'MemoryDecl':
         this.collectMemory(decl.span.start, decl.item)
         break
@@ -3233,6 +3293,8 @@ class CheckContext {
       let example = `export "${decl.name}_2" memory`
       if (item.kind === 'FuncDecl') {
         example = `export "${decl.name}_2" func ${item.ident ?? ''}(...)`
+      } else if (item.kind === 'DefDecl') {
+        example = `export "${decl.name}_2" def ${item.ident} = ...`
       } else if (item.kind === 'GlobalDecl') {
         example = `export "${decl.name}_2" global ${item.pattern.kind === 'IdentPattern' ? item.pattern.name : '...'}`
       }
@@ -3642,7 +3704,7 @@ class CheckContext {
   // A def's name is the constant its value is where it is declared (3.1)
   private inferDef(expr: AST.IdentExpr, type: ResolvedType): ResolvedType {
     const sym = this.readAs.get(expr)
-    if (sym?.kind === 'def' && this.defsAsWritten.has(sym)) this.constants.set(expr, sym.value)
+    if (sym?.kind === 'def' && (this.defsAsWritten.has(sym) || this.defOwners.has(sym))) this.constants.set(expr, sym.value)
     return type
   }
 
@@ -3652,6 +3714,13 @@ class CheckContext {
   // in it is laid out or kept.
   private defTakes(expr: AST.IdentExpr, type: ResolvedType, prefix: string, exact: boolean): boolean {
     const sym = this.readAs.get(expr)
+    // One of another module is checked there, and what is wrong is said here
+    const owner = sym && this.defOwners.get(sym)
+    if (owner) {
+      const said = owner.defRefuses(sym, type, prefix, exact)
+      if (said !== null) this.error(expr.span.start, said)
+      return said === null
+    }
     const def = sym && this.defsAsWritten.get(sym)
     if (!def) return true
     const to = unwrap(type)
@@ -3678,6 +3747,19 @@ class CheckContext {
     // (a number it was granted is no fact about the type)
     if (granted.level === 0) def.fits.add(key)
     return true
+  }
+
+  // What is wrong with a def of this module taking a type in another, or null
+  private defRefuses(sym: Symbol, type: ResolvedType, prefix: string, exact: boolean): string | null {
+    const name: AST.IdentExpr = { kind: 'IdentExpr', name: '', span: { start: 0, end: 0 } }
+    this.readAs.set(name, sym)
+    const { errors } = this
+    this.errors = []
+    try {
+      return this.attempt(() => (this.defTakes(name, type, prefix, exact) ? null : this.errors.at(-1)?.message ?? null))
+    } finally {
+      this.errors = errors
+    }
   }
 
   collectDef(decl: AST.DefDecl): void {
@@ -5265,6 +5347,13 @@ class CheckContext {
   // parser where the def's name is written: a refused value, its error said
   // at the def (`def unit: u32 = Point`), and nothing said where it is used.
   private refusedDefUse(expr: AST.Expr | AST.Type): boolean {
+    if (expr.kind === 'IdentExpr') {
+      const sym = this.lookup(expr.name)
+      if (sym && this.noDefs.has(sym)) {
+        this.recordReference(expr.name, expr.span.start)
+        return true
+      }
+    }
     const at = expr.span.start % INSTANCE_STRIDE
     const decl = this.defUseAt.get(at)
     return decl !== undefined && this.refusedDefs.get(decl) === expr.span.end - expr.span.start
@@ -7311,7 +7400,7 @@ class CheckContext {
         const use = held(item.pattern.span.start, name, this.types.get(typeKey(item.pattern.span.start, item.pattern.kind)))
         uses.globals.push(use)
         if (decl.kind === 'ExportDecl' && entry) uses.exports.push(use)
-      } else if (decl.kind === 'ExportDecl' && entry && !(item.kind === 'FuncDecl' && isGenericDecl(item)) && item.kind !== 'TypeFuncDecl') {
+      } else if (decl.kind === 'ExportDecl' && entry && !(item.kind === 'FuncDecl' && isGenericDecl(item)) && item.kind !== 'TypeFuncDecl' && item.kind !== 'DefDecl') {
         uses.exports.push({ at: decl.span.start, n: 1, shown: null })
       } else if (item.kind === 'ImportDecl' && !isSourceImport(item.module)) {
         for (const imported of item.items) {
