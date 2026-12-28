@@ -10373,13 +10373,15 @@ class CheckContext {
   private castPast(expr: AST.CastExpr, to: ResolvedType): string | null {
     const t = unwrap(to)
     if (t.kind !== 'primitive' || t.max === undefined) return null
+    const known = this.knownValue(expr.expr)
+    if (!known) return null
+    // (the steps of a constant fit their types: a variable's sum may wrap)
     if (sampledLook && this.reach(expr) > 0) {
       const value = this.amountIn(expr.expr)
       const all = boundAmount(primitive(t.name))
       return leastMore(value, boundAmount(t)) >= 0n && value.most() < all.least() ? 'no value it may have is in the range' : null
     }
-    const known = this.knownValue(expr.expr)
-    const value = known && castConstant(known, primitive(t.name), expr.op)
+    const value = castConstant(known, primitive(t.name), expr.op)
     return value?.kind === 'int' && value.value >= t.max ? `it is ${value.value}, not below ${t.max}` : null
   }
 

@@ -46,6 +46,8 @@ describe('a cast of a constant to a ranged type', () => {
     const past = 'no value it may have is in the range'
     expect(errs('func f(comptime n: u32) -> u32#n => n as u32#n')).toEqual([`cannot cast n to u32#n: ${past}`])
     expect(errs('func f(comptime n: u32) -> u32#n => (n + 1) as u32#n')).toEqual([`cannot cast (n + 1) to u32#n: ${past}`])
+    // (a sum of a variable may wrap into the range)
+    expect(errs('func f(comptime n: u32, x: u32) -> u32#4 => (max(x + n, 4294967292) + 4) as u32#4')).toEqual([])
     const generic = 'func f(comptime n: u32) -> u32#n => 5 as u32#n\nfunc g(comptime n: u32) -> u32#n => (n - 1) as u32#n\n'
     expect(errs(generic)).toEqual([])
     expect(errs(`${generic}func use() -> u32 => f(6) + g(3)`)).toEqual([])
