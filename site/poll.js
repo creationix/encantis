@@ -49,7 +49,7 @@ async function main() {
   })
   const who = await api.user().catch(() => null)
   // Each address has its own database: only main's votes count. Elsewhere (a branch, a session or a
-  // commit), say so and link the same page on main.
+  // commit), say so and link the same page on main, which is encantis.org and also this address:
   const MAIN = 'encantis.revision.site'
   const preview = location.hostname !== MAIN && location.hostname.endsWith('.revision.site')
 
@@ -94,7 +94,7 @@ function formParts(poll, mine, who, api, preview) {
     : 'Sign in with GitHub or Google to vote. Votes and comments show once you have.'
   const warning = preview
     ? el('p', { className: 'poll-preview' }, 'This is a preview: votes here are kept apart and don\u2019t count. ',
-        el('a', { href: `https://encantis.revision.site${location.pathname}${location.hash}` }, 'Vote on the live site'), '.')
+        el('a', { href: `https://encantis.org${location.pathname}${location.hash}` }, 'Vote on the live site'), '.')
     : null
   return [...(warning ? [warning] : []), el('fieldset', {}, ...radios), comment,
     el('div', { className: 'poll-actions' }, action, el('span', { className: 'poll-status muted' }, note))]
