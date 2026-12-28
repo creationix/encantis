@@ -581,7 +581,13 @@ interface PartWrite { key: string; text: string; type: ResolvedType | null }
 let nextVarId = 1
 
 // What declared a variable that a body alone sees (see bindName).
-export type BindingKind = 'loop' | 'if let'
+export type BindingKind = 'loop' | 'if let' | 'while let'
+
+// What a test that binds is called: a `while let` is a loop whose body is one
+// if let
+function letWord(arm: AST.IfExpr | AST.ElifBranch): 'if let' | 'while let' {
+  return arm.kind === 'IfExpr' && arm.whileLet ? 'while let' : 'if let'
+}
 
 // What makes a declaration the checker can meet more than once: a pattern of
 // a let, a named element of one, the variables of a for, an if let or elif
@@ -6615,7 +6621,7 @@ class CheckContext {
     if (nestedFirst && this.frame) {
       if (!this.declared.has(node)) this.error(at, this.ownNameError(name, this.frame, nestedFirst))
     } else if (taken && !this.declared.has(node)) {
-      const what = kind === 'loop' ? 'a loop variable' : 'an if let binding'
+      const what = kind === 'loop' ? 'a loop variable' : kind === 'if let' ? 'an if let binding' : 'a while let binding'
       this.error(at, `'${name}' is already declared: ${what} cannot reuse the name of ${taken}${this.declaredFirst(name, existing)}`)
     }
     if (!type) {
@@ -12958,9 +12964,10 @@ class CheckContext {
   // when the pattern is not one name.
   private ifLetArm(arm: AST.IfExpr | AST.ElifBranch, branch: () => void): boolean {
     const pattern = arm.pattern
+    const word = letWord(arm)
     if (pattern && (pattern.kind === 'variant' || pattern.kind === 'constructor')) return this.ifLetVariant(arm, pattern, branch)
     if (!pattern || pattern.kind !== 'binding') {
-      this.error(arm.span.start, 'if let takes a name, or a variant pattern of an enum')
+      this.error(arm.span.start, `${word} takes a name, or a variant pattern of an enum`)
       return false
     }
     // Infer the value — allow runtime indexing for primitive elements
@@ -12968,7 +12975,7 @@ class CheckContext {
     const condType = this.defaultOperand(arm.condition)
     this.insideIfLetCondition = false
 
-    this.checksSomething(arm.condition, 'if let')
+    this.checksSomething(arm.condition, word)
     // Determine the unwrapped type
     let elemType: ResolvedType
     if (condType === RECOVERY) {
@@ -12982,9 +12989,9 @@ class CheckContext {
     } else {
       // An enum is taken apart by its variants: a name alone binds no one.
       const hint = unwrap(condType).kind === 'enum'
-        ? `: ${typeToString(condType)} is an enum, taken apart with a variant pattern, if let ${(unwrap(condType) as EnumRT).variants[0].name} = ${arm.condition.kind === 'IdentExpr' ? arm.condition.name : '...'}`
+        ? `: ${typeToString(condType)} is an enum, taken apart with a variant pattern, ${word} ${(unwrap(condType) as EnumRT).variants[0].name} = ${arm.condition.kind === 'IdentExpr' ? arm.condition.name : '...'}`
         : ''
-      this.error(arm.span.start, `if let requires an optional expression or bounds-checked index${hint}`)
+      this.error(arm.span.start, `${word} requires an optional expression or bounds-checked index${hint}`)
       elemType = condType
     }
     const unwrapped = elemType
@@ -12995,11 +13002,11 @@ class CheckContext {
     const prevScope = this.currentScope
     const then: Scope = { parent: prevScope, symbols: new Map() }
     // The binding is defined at its name, not at the value it is taken from
-    this.bindName(then, pattern.name, elemType, arm.span.start, 'if let', arm, pattern.span.start)
+    this.bindName(then, pattern.name, elemType, arm.span.start, word, arm, pattern.span.start)
     this.declare(arm)
     this.types.set(typeKey(arm.condition.span.start, 'IfLetBinding'), elemType)
     this.currentScope = then
-    this.copied(pattern.name, arm.condition, elemType, (address) => `write if let ${pattern.name} = ${address}`)
+    this.copied(pattern.name, arm.condition, elemType, (address) => `write ${word} ${pattern.name} = ${address}`)
     try {
       branch()
     } finally {
@@ -13013,6 +13020,7 @@ class CheckContext {
   // The value is a value like any other: an index into it is checked as
   // any index is, and a variant pattern tests one thing, its variant.
   private ifLetVariant(arm: AST.IfExpr | AST.ElifBranch, pattern: AST.LetPattern & { kind: 'variant' | 'constructor' }, branch: () => void): boolean {
+    const word = letWord(arm)
     const valueType = this.inferExpr(arm.condition)
     const said = this.declared.has(arm)
     const error = (message: string) => {
@@ -13027,14 +13035,14 @@ class CheckContext {
     const clashes = new Set<string>()
     for (const { name, at } of patternBindings(pattern, arm.span.start)) {
       const reported = this.errorsReported
-      this.bindName(then, name, null, arm.span.start, 'if let', arm, at)
+      this.bindName(then, name, null, arm.span.start, word, arm, at)
       if (this.errorsReported > reported) clashes.add(name)
     }
     const found = this.variantPattern(pattern, valueType, arm.condition, error)
-    const twice = found.bindings ? boundTwice(pattern, 'if let', clashes, error, (at) => this.firstDeclared(at)) : []
+    const twice = found.bindings ? boundTwice(pattern, word, clashes, error, (at) => this.firstDeclared(at)) : []
     this.declare(arm)
     const bindings = onceEach(found.bindings ?? patternBindings(pattern, arm.span.start).map((b) => ({ ...b, type: RECOVERY })), twice)
-    for (const b of bindings) this.bindName(then, b.name, b.type, arm.span.start, 'if let', arm, b.at)
+    for (const b of bindings) this.bindName(then, b.name, b.type, arm.span.start, word, arm, b.at)
     this.currentScope = then
     try {
       branch()
@@ -20925,7 +20933,7 @@ function takenName(sym: Symbol): string | null {
       return 'a global'
     case 'local':
       return sym.binding === 'loop' ? 'a loop variable in scope'
-        : sym.binding === 'if let' ? 'an if let binding in scope'
+        : sym.binding ? `${sym.binding === 'if let' ? 'an' : 'a'} ${sym.binding} binding in scope`
         : 'a variable in scope'
     case 'def':
       return sym.valueParam ? 'a comptime value parameter' : sym.value.kind === 'data_ptr' ? 'a data block' : 'a def'
@@ -20951,7 +20959,7 @@ function boundTwice(pattern: AST.LetPattern, kind: BindingKind, clashes: Set<str
     }
     if (clashes.has(name) || twice.includes(name)) continue
     twice.push(name)
-    error(`'${name}' is already declared: an if let binding cannot reuse the name of another in its pattern${where(seen)}`)
+    error(`'${name}' is already declared: ${kind === 'if let' ? 'an' : 'a'} ${kind} binding cannot reuse the name of another in its pattern${where(seen)}`)
   }
   return twice
 }

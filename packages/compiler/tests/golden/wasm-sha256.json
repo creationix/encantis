@@ -66,7 +66,7 @@
   "examples/types/if-let-values.ents": "24e3513e7383d10e0a8781c8e2caf54abcf6edd75ed50fcd0cf523debdc78d90",
   "examples/types/integers.ents": "366dd51b076c43b3fd3a2bdfacb99ea1a7965f8e9deba809fe41f9301abbe0f1",
   "examples/types/language-features.ents": "350010e5173f470c0400e95e552df115fdc3f7ef3d285a90f1e6d45b1b5fd128",
-  "examples/types/linked-list.ents": "3e8924e85a99bae289ebdf7b1a2c1697cc8d4c808a214f6a84415fe6371cba58",
+  "examples/types/linked-list.ents": "27d43d36df969584cab55fe158140cc288ed12ca36aa77dd2f45f8574f2e52e6",
   "examples/types/named-results.ents": "29861c028dbea3558d014cd3d18c8d681f2aaa5bd1af8cf65fcadb87d99ac6b5",
   "examples/types/narrowing-casts.ents": "13be815fa240ac656f888c411c61a5d4d48bf66573aa20c5d797a15b88a41cad",
   "examples/types/nested-operands.ents": "3ef23269862fc96280c47cbbba9775e93850a745f2b3679603d8e897d6ffe33d",

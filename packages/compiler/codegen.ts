@@ -5667,7 +5667,8 @@ function bodyToWat(body: AST.FuncBody, ctx: CodegenContext, valueContext = false
       const after = c.after
       c.after = () => body.stmts.slice(body.stmts.indexOf(s) + 1)
       try {
-        return marked(stmtToWat(s, c), s)
+        // (the break that ends a while let is of its test, in whose mark it is)
+        return s.kind === 'BreakStmt' && s.implied ? stmtToWat(s, c) : marked(stmtToWat(s, c), s)
       } finally {
         c.after = after
       }

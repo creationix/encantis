@@ -320,6 +320,9 @@ export interface Label {
 // loop [name] { ... }
 export interface LoopStmt extends BaseNode {
   kind: 'LoopStmt'
+  // Written `while let p = x { ... }`, which is the
+  // `loop { if let p = x { ... } else { break } }` its body holds
+  whileLet?: true
   label: Label | null
   body: Block
 }
@@ -343,6 +346,8 @@ export interface BreakStmt extends BaseNode {
   kind: 'BreakStmt'
   label: Label | null
   when: Expr | null
+  // The one that ends a `while let`, which nobody wrote
+  implied?: true
 }
 
 // defer f(x): runs the call when the enclosing block exits
@@ -597,6 +602,8 @@ export interface RepeatExpr extends BaseNode {
 // if let pattern = expr { ... } elif let ... else ...
 export interface IfExpr extends BaseNode {
   kind: 'IfExpr'
+  // The test of a `while let`
+  whileLet?: true
   pattern: LetPattern | null // non-null for if-let
   condition: Expr
   thenBranch: Block

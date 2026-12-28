@@ -289,7 +289,9 @@ Encantis {
 
   discard = "_" ~identChar
 
-  WhileStmt = while Expr Block
+  // while let p = next(at) { }: as long as the pattern matches, as in an if let
+  WhileStmt = while let LetPattern "=" Expr Block  -- whileLet
+            | while Expr Block                     -- while
 
   ForStmt = for ForBinding in Expr Block
 
