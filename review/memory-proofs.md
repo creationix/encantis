@@ -5,7 +5,7 @@ description: Eight proposals to change the language, decided on 2026-12-28, from
 
 # Proofs and memory safety
 
-**Decided by the owner on 2026-12-28:** `proofs-combine` B, `tests-check-casts` B, `pointer-bound` A, `facts-across-calls` A, `range-checked-cast` A, `tests-parameters` A, `return-freed-memory` A, `linear-when` A. On returning freed memory the owner wrote: "Yes, later let's see what we can do here". Recorded in [type-system.md §5.22](../docs/design/type-system.md#522-proofs-and-memory-safety). Neither change is in the compiler yet.
+**Decided by the owner on 2026-12-28:** `proofs-combine` B, `tests-check-casts` B, `pointer-bound` A, `facts-across-calls` A, `range-checked-cast` A, `tests-parameters` A, `return-freed-memory` A, `linear-when` A, changed later that day to not scheduled (question 8). On returning freed memory the owner wrote: "Yes, later let's see what we can do here". Recorded in [type-system.md §5.22](../docs/design/type-system.md#522-proofs-and-memory-safety). The second is in the compiler; the first is made in the Rust one.
 
 **What the votes don't show.** Four coding agents voted too, and when the owner decided, all five voters had chosen the recommendation on every question. The page marked its own preference and argued for it, so that agreement says little. The agents' reports say more. They found what the page had wrong or left out, and those points are added below, each marked *After the vote*. The owner confirmed question 1 after seeing them. One agent has since changed its vote on question 8, as that question says.
 
@@ -24,7 +24,7 @@ Sizes are whole release modules with 0.9.1, unless a line says otherwise. Counts
 | 5 | A checked way into a range | a cast that can fail | none named | no: a comparison does it |
 | 6 | Tests with parameters | a parameter list | none named | no: a loop does it |
 | 7 | Refuse returning freed memory | words on the allocator, or a block | 16 of 65 scopes to try it on | not now |
-| 8 | Linear marks | `linear`, `consume` | 65 scopes | later, as decided |
+| 8 | Linear marks | `linear`, `consume` | 65 scopes | later, as decided (*after the vote:* not scheduled) |
 
 ## 1. Do two facts combine?
 
@@ -113,6 +113,8 @@ for i in xs.len {
 So every example here has a proven form today, at the unchecked size or smaller, and by these forms none of Monkey Fist's 4 sites has to stay unchecked for bytes, though they weren't tried there. The rule is for code that reads as you'd write it, and not for bytes. An index that only goes down (C) has no example left that needs it.
 
 Codex found that the rule also changes a result. A range that becomes proven is the plain pair, so an empty one at address 0, given as a `?[]T`, is none where a checked one was present. That is the corner reference [4.8](../docs/encantis.md#48-slicerange-syntax) already has for every proven range, accepted in [#764](https://github.com/creationix/encantis/issues/764).
+
+*Later the same day* the owner decided that it is made in the Rust compiler alone. The drafts for the TypeScript one add 66 lines or more to a checker that is being replaced, and what they save is mostly one line at three sites.
 
 **Recommendation: B.** It's a simpler rule than today's, and gives the module you'd write by hand with the index proven. C can wait for the Rust checker, for one site and `lib/sort.ents`.
 
@@ -357,9 +359,19 @@ They'd find a `reset` that is forgotten or doubled. They wouldn't find `twos` ab
 | New syntax | later | `linear` and `consume` | none |
 | Cost to the rewrite | none | one pass, and rules for structs, generics and loops | none |
 
-*After the vote:* Claude Code Fable 5.2 changed its vote from A to `other`. It would keep the design and put it on no schedule, and ask again when a count shows scopes that a `defer reset` doesn't cover, which is the standard this page sets for [#802](https://github.com/creationix/encantis/issues/802). The 65 scopes counted are the ones a `defer reset` closes. The decision stands.
+*After the vote:* Claude Code Fable 5.2 changed its vote from A to `other`. It would keep the design and put it on no schedule, and ask again when a count shows scopes that a `defer reset` doesn't cover, which is the standard this page sets for [#802](https://github.com/creationix/encantis/issues/802).
 
 **Recommendation: A.** `defer reset(scope)` on the line after the mark already prevents most of these.
+
+The owner then took A off the schedule. In Monkey Fist at `3ca9232`, outside its tests, 74 marks are taken and 10 have no `defer reset`:
+
+| Marks | What they do | A linear mark |
+|---|---|---|
+| 5 | a plain `reset`, on every path when read by hand | finds nothing, and they'd be rewritten |
+| 2 | keep the scope on purpose, when what was made in it is the result | needs a `consume` where it is kept |
+| 3 | go in a global, `settled`, for an `assert` | can't be one: it never goes into memory |
+
+So the design of §5.9 is kept, on no schedule. What brings it back is a `reset` that was forgotten in real code and that `defer` couldn't have prevented.
 
 ```poll
 id: linear-when
