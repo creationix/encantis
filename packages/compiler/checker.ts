@@ -2632,13 +2632,34 @@ class CheckContext {
   private importDefNamed(name: string): void {
     const found = this.defImports.get(name)
     if (!found || this.importedDefs.has(found.imported) || this.defDecls.has(name) || this.valueNames.has(name)) return
-    const scope = this.currentScope
+    this.aheadOf(found.imported, () => this.importDef(found.decl, found.item, found.imported, false))
+  }
+
+  // Collects a def of the module, or an import of one, ahead of its turn,
+  // where a type names it. What is wrong with it is said at its turn: the
+  // type may be one a look resolves, whose errors go with it.
+  private aheadOf(node: AST.DefDecl | AST.ImportDef, collect: () => void): void {
+    const { currentScope, errors, applyStack } = this
     this.currentScope = this.moduleScope
+    this.errors = []
+    this.applyStack = []
     try {
-      this.importDef(found.decl, found.item, found.imported, false)
+      collect()
     } finally {
-      this.currentScope = scope
+      if (this.errors.length > 0) this.saidAhead.set(node, this.errors)
+      this.currentScope = currentScope
+      this.errors = errors
+      this.applyStack = applyStack
     }
+  }
+  private readonly saidAhead = new Map<AST.DefDecl | AST.ImportDef, TypeError[]>()
+  // The turn of one that was collected ahead of it
+  private wasAhead(node: AST.DefDecl | AST.ImportDef): void {
+    const said = this.saidAhead.get(node)
+    if (!said) return
+    this.saidAhead.delete(node)
+    this.errors.push(...said)
+    this.errorsReported += said.length
   }
 
   // The defs of other modules imported already
@@ -2653,15 +2674,16 @@ class CheckContext {
   private defImported(decl: AST.ImportDecl, item: AST.ImportItem): Extract<Symbol, { kind: 'def' }> | null {
     const exported = this.exportsOf(decl)?.get(item.name)
     if (exported?.kind !== 'def') return null
-    const sym = { ...exported }
     const owner = this.program?.get(resolveModulePath(decl.module, this.filePath as string, this.aliases))
+    // (one whose value was refused has none here either)
+    const sym = owner?.noDefs.has(exported) ? { ...exported, type: RECOVERY } : { ...exported }
     if (owner) this.defOwners.set(sym, { owner, sym: exported })
     return sym
   }
 
   // "stone" def stone: a def of another source module, under a name of this one
   private importDef(decl: AST.ImportDecl, item: AST.ImportItem, imported: AST.ImportDef, inTest: boolean): void {
-    if (this.importedDefs.has(imported)) return
+    if (this.importedDefs.has(imported)) return this.wasAhead(imported)
     this.importedDefs.add(imported)
     const { ident, span } = imported
     if (inTest ? this.takenInTest(item, ident) : this.takenByGeneric(ident, item.span.start) || this.takenByAnother(ident, item.span.start, 'value')) return
@@ -3769,11 +3791,18 @@ class CheckContext {
   }
 
   // Whether an expression is the name of another module's def of a written
-  // number, whose value the parser puts in for the name of one of this module
+  // number, or of a def that is another name of one: the parser puts in the
+  // value for the name of one of this module
   private importsNumber(expr: AST.Expr): boolean {
     const sym = expr.kind === 'IdentExpr' ? this.readAs.get(expr) : undefined
     const there = sym && this.defOwners.get(sym)
-    return there?.owner.defsAsWritten.get(there.sym)?.value.kind === 'LiteralExpr'
+    if (there) return there.owner.writesNumber(there.sym)
+    const alias = sym && this.defsAsWritten.get(sym)?.value
+    return alias !== undefined && this.importsNumber(alias)
+  }
+  private writesNumber(def: Symbol): boolean {
+    const value = this.defsAsWritten.get(def)?.value
+    return value !== undefined && (value.kind === 'LiteralExpr' || this.importsNumber(value))
   }
 
   // What is wrong with a def of this module taking a type in another, or null
@@ -3791,7 +3820,7 @@ class CheckContext {
 
   collectDef(decl: AST.DefDecl): void {
     // Collected already, where a type named it before its turn
-    if (this.collectedDefs.has(decl)) return
+    if (this.collectedDefs.has(decl)) return this.wasAhead(decl)
     this.collectedDefs.add(decl)
     if (this.currentScope === this.moduleScope && this.takenByGeneric(decl.ident, decl.span.start)) return
     if (this.currentScope === this.moduleScope && this.takenByAnother(decl.ident, decl.span.start, 'value')) return
@@ -3834,7 +3863,8 @@ class CheckContext {
     const sym = value
       ? { kind: 'def' as const, type, value }
       : { kind: 'def' as const, type, value: { kind: 'int' as const, value: 0n } }
-    if (value) this.defsAsWritten.set(sym, { value: decl.value, scope: this.currentScope, fits: new Set() })
+    if (!value) this.noDefs.add(sym)
+    else this.defsAsWritten.set(sym, { value: decl.value, scope: this.currentScope, fits: new Set() })
     this.moduleScope.symbols.set(defKey, sym)
     this.currentScope.symbols.set(decl.ident, sym)
     const defIdentOff = this.findIdentOffset(decl.span.start, 'def')
@@ -7181,18 +7211,19 @@ class CheckContext {
   // its declaration is collected there, ahead of its turn.
   private collectDefsIn(expr: AST.Expr): void {
     if (this.currentScope !== this.moduleScope && !this.signatureNames) return
-    for (const name of unknownNames(expr)) {
-      if (!this.lookup(name.name)) this.importDefNamed(name.name)
-      const decl = this.defDecls.get(name.name)
-      if (!decl || this.collectedDefs.has(decl) || this.lookup(name.name) || this.namesBelow(decl.value)) continue
-      const scope = this.currentScope
-      this.currentScope = this.moduleScope
-      try {
-        this.collectDef(decl)
-      } finally {
-        this.currentScope = scope
-      }
+    for (const { name } of unknownNames(expr)) this.collectDefNamed(name)
+  }
+  private collectDefNamed(name: string): void {
+    if (this.lookup(name)) return
+    this.importDefNamed(name)
+    const decl = this.defDecls.get(name)
+    if (!decl || this.collectedDefs.has(decl) || this.namesBelow(decl.value)) return
+    // (with those above it that its value names)
+    for (const { name } of unknownNames(decl.value)) {
+      const above = this.defDecls.get(name) ?? this.defImports.get(name)?.imported
+      if (above && above.span.start < decl.span.start) this.collectDefNamed(name)
     }
+    this.aheadOf(decl, () => this.collectDef(decl))
   }
 
   // The module's data by name, and the data and defs being looked at by

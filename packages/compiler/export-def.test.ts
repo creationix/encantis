@@ -114,6 +114,7 @@ func b() { x = 1 }`)).toEqual([
     const lib = 'export def n = 128\nexport def f = 0.1\nexport def sum = 100 + 28'
     const files = (body: string) => ({ 'main.ents': `import "./lib" ("n" def n "f" def f "sum" def sum)\n${body}`, 'lib.ents': lib })
     expect((await runTestsOfFiles(files('func low() -> i8 => -n\ntest "t" { let x: f32 = -f  assert low() == -128 && x == -0.1:f32 && -sum == -128 }'), undefined, 'main.ents')).failed).toEqual([])
+    expect((await runTestsOfFiles(files('def alias = n\ndef again = alias\nfunc low() -> i8 => -again\ntest "t" { assert low() == -128 && -alias == -128 }'), undefined, 'main.ents')).failed).toEqual([])
     const own = typecheck(parse('def sum = 100 + 28\nfunc low() -> i8 => -sum').module!).errors.map((e) => e.message)
     expect(own).toHaveLength(1)
   })
@@ -142,6 +143,21 @@ func b() { x = 1 }`)).toEqual([
     expect(errs('import "./blocks" ("stone" def a "stone" def b)\ntest "t" { import "./blocks" ("stone" def c "stone" def d)  assert a == b && c == d }')).toEqual([])
   })
 
+  // A look at a signature takes its errors back: what a def it collects is
+  // refused for is said at the def
+  test('refused where a type names it first is refused all the same', () => {
+    const named = (decl: string) => errs(`func Row(comptime m: u32) -> type => (a: [m]u8)\nfunc f(x: Row(sizeof([n]u8))) -> u32 => n\n${decl}`)
+    expect(named('import "env" "n" def n')).toEqual(['3: a host import cannot be a def: its value is known only to the host, so import a global'])
+    expect(named('import "./blocks" ("no" def n)')).toEqual([`3: 'no' is not exported from './blocks'`])
+    expect(named('def n = 200 + 100:u8')).toEqual(['3: 300 does not fit u8: a constant does not wrap. To wrap, write 44:u8'])
+    expect(named('import "./blocks" ("stone" def n)')).toEqual([])
+  })
+
+  test('is in the value of a def that a type above both names', () => {
+    expect(errs('type Row = [width]u8\nimport "./blocks" ("stone" def stone)\ndef next = stone + 1\ndef width = next + 1\nfunc f(x: *Row) -> u8 => x[3]')).toEqual([])
+    expect(errs('type Row = [width]u8\ndef next = sizeof(u64)\ndef width = next + 1\nfunc f(x: *Row) -> u8 => x[8]')).toEqual([])
+  })
+
   test('has its name to itself', () => {
     const taken = (rest: string) => errs(`import "./blocks" "stone" def stone\n${rest}`)
     expect(taken('def stone = 4')).toEqual([`2: 'stone' is already declared`])
@@ -154,10 +170,10 @@ func b() { x = 1 }`)).toEqual([
   })
 
   test('whose value is refused where it is declared is that one error', () => {
-    const lib = 'export def bad = 300:u8\nexport def list = [1, 2]\n'
-    const main = 'import "./lib" ("bad" def bad "list" def list)\nexport func f(x: [bad]u8, y: [4 / (bad + 0)]u8, z: u32#bad) -> u8 => bad + list'
+    const lib = 'global g: u32 = 1\nexport def late = g\nexport def bad = 300:u8\nexport def list = [1, 2]\n'
+    const main = 'import "./lib" ("bad" def bad "list" def list "late" def late)\nexport func f(w: [64 / late]u8, x: [bad]u8, y: [4 / (bad + 0)]u8, z: u32#bad) -> u8 => bad + list'
     const modules = new Map([['/main.ents', { module: parse(main).module!, source: main }], ['/lib.ents', { module: parse(lib).module!, source: lib }]])
-    expect(typecheckProgram(modules, '/main.ents').errors.map((e) => e.message)).toEqual(['cannot assign int(300) to u8', `def cannot contain array/string literals — use 'data list = ...' instead`])
+    expect(typecheckProgram(modules, '/main.ents').errors.map((e) => e.message)).toEqual(['def value must be a compile-time constant', 'cannot assign int(300) to u8', `def cannot contain array/string literals — use 'data list = ...' instead`])
   })
 
   test('is unknown in a file checked alone, which says so once', () => {
