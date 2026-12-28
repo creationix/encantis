@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -34,6 +34,25 @@ async function encantis(command: string, ...flags: string[]) {
     await rm(dir, { recursive: true })
   }
 }
+
+describe('check --unchecked', () => {
+  test('lists what nothing checks, and exits 0', async () => {
+    // (the paths printed are from the real folder, and macOS's is behind a link)
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'encantis-cli-')))
+    try {
+      const file = join(dir, 'a.ents')
+      await writeFile(file, 'export memory\nexport func f(p: [*]u32, i: u32) -> u32 {\n  return p[i]\n}\n')
+      const run = (...flags: string[]) => Bun.spawnSync([process.execPath, CLI, ...flags], { cwd: dir })
+      const plain = run('check', file, '--unchecked')
+      expect(plain.stdout.toString()).toBe('a.ents:3:12: index of a many-pointer: return p[i]\n1 unchecked place in 1 file\n')
+      expect(plain.exitCode).toBe(0)
+      expect(JSON.parse(run('check', file, '--unchecked', '--json').stdout.toString())).toEqual([{ file, line: 3, col: 12, what: 'index of a many-pointer', text: 'return p[i]' }])
+      expect(run('wasm', file, '--unchecked').stderr.toString()).toBe('Error: --unchecked is for check\n')
+    } finally {
+      await rm(dir, { recursive: true })
+    }
+  })
+})
 
 describe('check errors on the command line', () => {
   const message = 'index 2 out of bounds for *[2]u32, in third(n = 2)'
