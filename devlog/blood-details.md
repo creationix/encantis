@@ -149,7 +149,20 @@ Two kilobytes is nothing in an application. Blood's own [benchmark](https://gith
 
 ## What Encantis could learn
 
-None of this is decided.
+The test for each idea is whether you can still write the module you would have written by hand. Where the compiler can't prove something, there has to be a plain way to write it anyway, as `??` is for an index. Values would stay copies, and pointers could still alias.
+
+### A mark that has to be reset
+
+This one is [already decided](../docs/design/type-system.md#59-linear-types-allocator-marks-and-how-far-toward-regions), and [comes after the rewrite in Rust](https://github.com/creationix/encantis/issues/394). It's a smaller version of Blood's `linear`: a value that can't be copied or dropped, and lives only in registers. With it, the allocator's functions would read something like this:
+
+```text
+func mark() -> linear u32
+func reset(m: linear u32)
+```
+
+Forgetting a reset, or doing it twice, would be a compile error. In the module, the mark is still one `i32`. No other pointer or slice changes.
+
+It proves that the mark was used, and says nothing about the memory. `twos` resets its mark exactly once, and so does the next example. The rest of these ideas are open questions.
 
 ### A vector that grows in the wrong scope
 
@@ -190,6 +203,8 @@ A small step would be a push that fails when the vector is full, as [`FixedVec`]
 ### Returning memory that a scope frees
 
 [Issue 792](https://github.com/creationix/encantis/issues/792) asks whether `twos` could be a compile error. It would take one fact for each pointer in a result, worked out as Blood does, and none of the borrowing rules. It wouldn't catch the vector above.
+
+The rule could be to refuse only what is certainly wrong. In `twos`, the array is allocated after the mark, the mark is reset on the way out, and the array is returned. Where the compiler can't tell, the code would still compile, and tests with checks on would remain the way to find the mistake. Blood aims for the opposite, and refuses what it can't show to be safe.
 
 It would also reopen a decision. When Encantis [last looked at this](../docs/design/type-system.md#59-linear-types-allocator-marks-and-how-far-toward-regions), the choice was junk in freed memory for now, and later either full regions or nothing more.
 
