@@ -88,9 +88,10 @@ pre:has(> code.language-wat), pre.wat { background: var(--wash); }
 /* Header and footer */
 .site-header { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--paper) 88%, transparent); backdrop-filter: saturate(1.4) blur(10px); -webkit-backdrop-filter: saturate(1.4) blur(10px); border-bottom: 1px solid var(--rule); }
 .site-header .wrap { display: flex; align-items: center; gap: 2rem; height: 3.75rem; }
-.brand { display: flex; align-items: center; gap: 0.6rem; color: var(--ink); text-decoration: none; font: 600 1.2rem/1 var(--serif); letter-spacing: -0.01em; }
+/* The brand keeps its width: on a phone the links take what is left (.site-nav scrolls sideways, below) */
+.brand { display: flex; align-items: center; gap: 0.6rem; color: var(--ink); text-decoration: none; font: 600 1.2rem/1 var(--serif); letter-spacing: -0.01em; flex: none; }
 .brand img { width: 1.75rem; height: 1.75rem; }
-.site-nav { display: flex; gap: 1.6rem; margin-left: auto; font: 500 0.92rem/1 var(--sans); }
+.site-nav { display: flex; gap: 1.6rem; margin-left: auto; font: 500 0.92rem/1 var(--sans); min-width: 0; }
 .site-nav a { color: var(--ink-2); text-decoration: none; }
 .site-nav a:hover, .site-nav a[aria-current] { color: var(--accent); }
 /* The section a prose page is in, from its path (_layout.html), before any script runs */
