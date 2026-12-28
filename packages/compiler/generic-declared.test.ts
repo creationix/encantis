@@ -408,6 +408,23 @@ describe('what is compared with a number is computed from it (#704)', () => {
 // An element in registers that a number picks has the range of one element, and
 // a bound of 0 is that of a range with one value
 describe('what another number picks, or makes nothing of, refuses no right one (#704)', () => {
+  // The write leaves vs[1] as it was for some numbers: each instance says so
+  test('an element that a number picks to write is any element (#773)', () => {
+    for (const at of ['n % 3', '(n * n) % 3', '(n * 2) % 3', '1 + n % 2']) {
+      const f = `func f(comptime n: u16, a: u32, c: u8, w: *[2]u8) -> u8 {
+  let vs: [3]u32 = [c & 1, 0, 0]
+  vs[${at}] = a
+  return w[vs[1]]
+}
+export func g(a: u32, c: u8, w: *[2]u8) -> u8 => f(`
+      expect([at, declared(`${f}3, a, c, w)`)]).toEqual([at, []])
+    }
+  })
+  test('an index of a slice is shown as it is written, never as a number of the look (#782)', () => {
+    for (const at of ['300 << m', '300 + m', 'm']) {
+      expect([at, declared(`func f(comptime n: u32, comptime m: u16, r: []u8) -> u8 => r[${at}]`)]).toEqual([at, [`index ${at} on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })`]])
+    }
+  })
   const PARAMS = 'i: u32#2, j: u32#1, x: u32, y: u32, p: *[1]u8, s: []u8, t: (u32#2, u32#1), c: bool'
   for (const body of [
     'let a = [i, j]\nreturn p[a[n % 2]]',

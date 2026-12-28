@@ -10447,6 +10447,8 @@ class CheckContext {
   // A write of a variable or a part of one, noted for finishRangeHints
   private partWritten(target: AST.Expr): PartWrite | undefined {
     const place = this.partOf(target)
+    // (another number of a generic writes another part, and leaves this one)
+    if (sampledLook && place?.picked) this.partsPicked.add(place.sym)
     const initial = place && this.initialRanges.get(place.sym)
     if (!place || !initial) return undefined
     const write: PartWrite = { key: place.key, text: this.textOf(ungrouped(target)) ?? place.key, type: null }
@@ -11988,7 +11990,7 @@ class CheckContext {
       const idx = this.evalComptimeExpr(expr.index)
       const shown = typeToString(objType)
       return idx?.kind === 'int'
-        ? unproven(elem, `index ${idx.value} on ${shown}`, `: a slice's length is only known at run time`)
+        ? unproven(elem, `index ${(this.numbersReach(expr) && amountText(this.amountIn(expr.index))) || idx.value} on ${shown}`, `: a slice's length is only known at run time`)
         : unproven(elem, `runtime index on ${shown}`)
     }
 
