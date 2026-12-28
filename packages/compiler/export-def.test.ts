@@ -110,6 +110,38 @@ func b() { x = 1 }`)).toEqual([
     ])
   })
 
+  test('of a written number takes a sign as the number does', async () => {
+    const lib = 'export def n = 128\nexport def f = 0.1\nexport def sum = 100 + 28'
+    const files = (body: string) => ({ 'main.ents': `import "./lib" ("n" def n "f" def f "sum" def sum)\n${body}`, 'lib.ents': lib })
+    expect((await runTestsOfFiles(files('func low() -> i8 => -n\ntest "t" { let x: f32 = -f  assert low() == -128 && x == -0.1:f32 && -sum == -128 }'), undefined, 'main.ents')).failed).toEqual([])
+    const own = typecheck(parse('def sum = 100 + 28\nfunc low() -> i8 => -sum').module!).errors.map((e) => e.message)
+    expect(own).toHaveLength(1)
+  })
+
+  test('is seen by a value below its import only, as a def of the module is', () => {
+    const said = [
+      'global g: u8 = stone',
+      'def next = stone + 1',
+      'data d = [0:u8; cells]',
+      'data d = [stone:u8]',
+      'type Row = [cells]u8\nfunc f(x: *Row) -> u8 => x[0] + stone',
+      'func f(x: [table.len]u8) -> u8 => x[0]\ndata table = [0:u8; cells]',
+      'func f(comptime stone: u32) -> u32 => 1',
+      'func f(stone: u32) -> u32 => 1',
+    ].map((above) => {
+      const imported = errs(`${above}\nimport "./blocks" ("stone" def stone "cells" def cells)`)
+      const own = errs(`${above}\ndef stone = 1 + 1 def cells = 16 * 16`)
+      const plain = (errors: string[]) => errors.map((e) => e.replace(/ \(first declared.*/, ''))
+      expect([above, plain(imported)]).toEqual([above, plain(own)])
+      return own.length
+    })
+    expect(said.map((n) => n > 0)).toEqual([true, true, true, true, false, true, true, true])
+  })
+
+  test('imported twice under two names is two names of one number', () => {
+    expect(errs('import "./blocks" ("stone" def a "stone" def b)\ntest "t" { import "./blocks" ("stone" def c "stone" def d)  assert a == b && c == d }')).toEqual([])
+  })
+
   test('has its name to itself', () => {
     const taken = (rest: string) => errs(`import "./blocks" "stone" def stone\n${rest}`)
     expect(taken('def stone = 4')).toEqual([`2: 'stone' is already declared`])
@@ -117,12 +149,13 @@ func b() { x = 1 }`)).toEqual([
     expect(errs('func stone() {}\nimport "./blocks" "stone" def stone')).toEqual([`2: 'stone' is already declared`])
     expect(errs('def stone = 4\nimport "./blocks" "stone" def stone')).toEqual([`2: 'stone' is already declared`])
     expect(taken('func f(stone: u32) {}')).toEqual([`2: 'stone' is already declared: a parameter cannot reuse the name of a def (first declared at 1:31)`])
+    expect(taken('func f(comptime stone: u32) -> u32 => 1')).toEqual([`2: comptime parameter 'stone' has the name of a def declared in this module`])
     expect(taken('func f() { let stone = 1 }')).toEqual([`2: 'stone' is already declared in this scope (first declared at 1:31)`])
   })
 
   test('whose value is refused where it is declared is that one error', () => {
     const lib = 'export def bad = 300:u8\nexport def list = [1, 2]\n'
-    const main = 'import "./lib" ("bad" def bad "list" def list)\nexport func f(x: [bad]u8) -> u8 => bad + list'
+    const main = 'import "./lib" ("bad" def bad "list" def list)\nexport func f(x: [bad]u8, y: [4 / (bad + 0)]u8, z: u32#bad) -> u8 => bad + list'
     const modules = new Map([['/main.ents', { module: parse(main).module!, source: main }], ['/lib.ents', { module: parse(lib).module!, source: lib }]])
     expect(typecheckProgram(modules, '/main.ents').errors.map((e) => e.message)).toEqual(['cannot assign int(300) to u8', `def cannot contain array/string literals — use 'data list = ...' instead`])
   })

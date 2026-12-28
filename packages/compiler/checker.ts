@@ -2235,14 +2235,6 @@ class CheckContext {
       this.preRegisterTypes(decl)
     }
     this.checkTypeFuncs()
-    // The defs of other modules are known whole: every type can name one,
-    // wherever it is imported.
-    for (const decl of module.decls) {
-      if (decl.kind !== 'ImportDecl') continue
-      for (const item of decl.items) {
-        if (item.item.kind === 'ImportDef' && !this.defNames.has(item.item.ident) && !this.valueNames.has(item.item.ident)) this.importDef(decl, item, item.item, false)
-      }
-    }
 
     // First pass: collect all type aliases, function signatures, globals, defs.
     // The types come first: nothing in a type is a value, and any other
@@ -2338,7 +2330,11 @@ class CheckContext {
           // which takes the brand of the module that declares it
           this.importedBrands.set(item.item, { decl: declared, item })
           this.preRegisterTypes(item.item)
-        } else if (item.item.kind !== 'ImportTypeFunc' && item.item.kind !== 'ImportDef') this.valueNames.add(item.item.ident ?? item.name)
+        } else if (item.item.kind === 'ImportDef') {
+          const { ident } = item.item
+          this.defNames.add(ident)
+          if (!this.defImports.has(ident)) this.defImports.set(ident, { decl: declared, item, imported: item.item })
+        } else if (item.item.kind !== 'ImportTypeFunc') this.valueNames.add(item.item.ident ?? item.name)
       }
     }
     if (decl.kind === 'TypeDecl' && !this.declaredSecond.has(decl)) {
@@ -2630,13 +2626,38 @@ class CheckContext {
     }
   }
 
+  // The defs the module imports, by name, for the types that name them above
+  // the import: each is imported there, ahead of its turn (collectDefsIn)
+  private readonly defImports = new Map<string, { decl: AST.ImportDecl; item: AST.ImportItem; imported: AST.ImportDef }>()
+  private importDefNamed(name: string): void {
+    const found = this.defImports.get(name)
+    if (!found || this.importedDefs.has(found.imported) || this.defDecls.has(name) || this.valueNames.has(name)) return
+    const scope = this.currentScope
+    this.currentScope = this.moduleScope
+    try {
+      this.importDef(found.decl, found.item, found.imported, false)
+    } finally {
+      this.currentScope = scope
+    }
+  }
+
   // The defs of other modules imported already
   private readonly importedDefs = new Set<AST.ImportDef>()
-  // The module that declares each, by its symbol, which is that module's own
-  private readonly defOwners = new WeakMap<Symbol, CheckContext>()
+  // The module that declares each, and what it is there, by its symbol here
+  private readonly defOwners = new WeakMap<Symbol, { owner: CheckContext; sym: Symbol }>()
   // The names of defs that could not be imported, or whose value was refused
   // where it is declared: each use is a refused value
   private readonly noDefs = new WeakSet<Symbol>()
+
+  // A def of another module as a symbol of this one
+  private defImported(decl: AST.ImportDecl, item: AST.ImportItem): Extract<Symbol, { kind: 'def' }> | null {
+    const exported = this.exportsOf(decl)?.get(item.name)
+    if (exported?.kind !== 'def') return null
+    const sym = { ...exported }
+    const owner = this.program?.get(resolveModulePath(decl.module, this.filePath as string, this.aliases))
+    if (owner) this.defOwners.set(sym, { owner, sym: exported })
+    return sym
+  }
 
   // "stone" def stone: a def of another source module, under a name of this one
   private importDef(decl: AST.ImportDecl, item: AST.ImportItem, imported: AST.ImportDef, inTest: boolean): void {
@@ -2650,9 +2671,7 @@ class CheckContext {
     if (!isSourceImport(decl.module)) {
       this.error(item.span.start, `a host import cannot be a def: its value is known only to the host, so import a global`)
     } else if (exported?.kind === 'def') {
-      sym = exported
-      const owner = this.program?.get(resolveModulePath(decl.module, this.filePath as string, this.aliases))
-      if (owner) this.defOwners.set(sym, owner)
+      sym = this.defImported(decl, item) ?? sym
     } else if (exported) {
       this.error(item.span.start, `'${item.name}' in '${decl.module}' is not a def`)
     } else if (depExports) {
@@ -3192,7 +3211,7 @@ class CheckContext {
     // A def of the module declared after the function is not in scope
     // yet: it is found by its declaration.
     if (!this.defNames.has(field.ident)) return null
-    return { where: this.firstDeclared(this.defDecls.get(field.ident)?.span.start ?? 0) }
+    return { where: this.firstDeclared((this.defDecls.get(field.ident) ?? this.defImports.get(field.ident)?.imported)?.span.start ?? 0) }
   }
 
   // Enters a function of the module, declared or imported, under its name.
@@ -3715,9 +3734,9 @@ class CheckContext {
   private defTakes(expr: AST.IdentExpr, type: ResolvedType, prefix: string, exact: boolean): boolean {
     const sym = this.readAs.get(expr)
     // One of another module is checked there, and what is wrong is said here
-    const owner = sym && this.defOwners.get(sym)
-    if (owner) {
-      const said = owner.defRefuses(sym, type, prefix, exact)
+    const there = sym && this.defOwners.get(sym)
+    if (there) {
+      const said = there.owner.defRefuses(there.sym, type, prefix, exact)
       if (said !== null) this.error(expr.span.start, said)
       return said === null
     }
@@ -3747,6 +3766,14 @@ class CheckContext {
     // (a number it was granted is no fact about the type)
     if (granted.level === 0) def.fits.add(key)
     return true
+  }
+
+  // Whether an expression is the name of another module's def of a written
+  // number, whose value the parser puts in for the name of one of this module
+  private importsNumber(expr: AST.Expr): boolean {
+    const sym = expr.kind === 'IdentExpr' ? this.readAs.get(expr) : undefined
+    const there = sym && this.defOwners.get(sym)
+    return there?.owner.defsAsWritten.get(there.sym)?.value.kind === 'LiteralExpr'
   }
 
   // What is wrong with a def of this module taking a type in another, or null
@@ -5055,7 +5082,7 @@ class CheckContext {
     if (expr.kind === 'IdentExpr') {
       const sym = this.readAs.get(expr) ?? this.lookup(expr.name)
       if (sym?.kind === 'def') {
-        return sym.value
+        return this.noDefs.has(sym) ? null : sym.value
       }
       // A variant of an enum left out, taken for a number to see whether
       // what is around it is a constant (constantBesidesLeftOut)
@@ -7094,6 +7121,8 @@ class CheckContext {
     // of an enum left out is a refused value: the clash is its one error,
     // and what else is wrong is said.
     if (this.namesLeftOut(expr) && this.constantBesidesLeftOut(expr)) return null
+    // Nor does a def that could not be imported say more than its import
+    if (names.some((n) => this.refusedDefUse(n))) return null
     const unknown = names.find((name) => !this.lookup(name.name) && !this.isLeftOut(name.name) && !this.signatureNames?.has(name.name) && !this.valueNames.has(name.name))
     if (unknown) {
       if (!this.unknownInTypes.has(unknown.span.start)) this.error(unknown.span.start, this.unknownIdentifier(unknown.name, true))
@@ -7153,6 +7182,7 @@ class CheckContext {
   private collectDefsIn(expr: AST.Expr): void {
     if (this.currentScope !== this.moduleScope && !this.signatureNames) return
     for (const name of unknownNames(expr)) {
+      if (!this.lookup(name.name)) this.importDefNamed(name.name)
       const decl = this.defDecls.get(name.name)
       if (!decl || this.collectedDefs.has(decl) || this.lookup(name.name) || this.namesBelow(decl.value)) continue
       const scope = this.currentScope
@@ -7181,7 +7211,7 @@ class CheckContext {
       if (this.lookup(name) || seen.has(name)) return false
       seen.add(name)
       const def = this.defDecls.get(name)
-      return this.dataDecls.has(name) || (!!def && (this.lookingBelow.size > 0 || this.namesBelow(def.value, seen)))
+      return this.dataDecls.has(name) || (this.lookingBelow.size > 0 && this.defImports.has(name)) || (!!def && (this.lookingBelow.size > 0 || this.namesBelow(def.value, seen)))
     })
   }
 
@@ -7210,6 +7240,8 @@ class CheckContext {
   private symbolBelow(name: string): Symbol | null {
     const data = this.dataDecls.get(name)
     const value = data?.value ?? this.defDecls.get(name)?.value
+    const imported = value ? undefined : this.defImports.get(name)
+    if (imported) return this.defImported(imported.decl, imported.item)
     if (!value || this.lookingBelow.has(name)) return null
     this.lookingBelow.add(name)
     const outer = this.currentScope
@@ -11116,7 +11148,9 @@ class CheckContext {
     }
     if (scalar && expr.kind === 'IdentExpr' && !this.defTakes(expr, type, prefix, exact)) return true
     const targets = to.kind === 'param' ? classNumbers(to.class) ?? [] : [to]
-    if ((exact || operation) && own?.kind === 'comptime_float' && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
+    // (-f is one number for a def f of a written one)
+    const signed = expr.kind === 'UnaryExpr' && expr.op === '-' && this.importsNumber(expr.operand)
+    if ((exact || (operation && !signed)) && own?.kind === 'comptime_float' && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
       this.error(expr.span.start, `${prefix}cannot assign ${typeToString(own)} to ${typeToString(type)}: not exactly representable`)
       return true
     }
@@ -11161,7 +11195,7 @@ class CheckContext {
     } else if (expr.kind === 'UnaryExpr') {
       // A substituted number has no separate representation in a folded
       // negation. With n = 128, -n fits i8 even though n alone would not.
-      if (!(folded && expr.op === '-' && expr.operand.kind === 'LiteralExpr' && expr.operand.param !== undefined)) part(expr.operand, base, true)
+      if (!(folded && expr.op === '-' && (signed || (expr.operand.kind === 'LiteralExpr' && expr.operand.param !== undefined)))) part(expr.operand, base, true)
     } else if (scalar && expr.kind === 'CallExpr') {
       const call = this.calls.get(expr)
       if (call) part(call, base)
