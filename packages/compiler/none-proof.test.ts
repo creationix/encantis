@@ -57,9 +57,22 @@ func e(p: ?*u8, q: ?*u8) -> [2]?*u8 { assert p != none  return [p, q] }
 func f(p: ?*u8) -> Pair { assert p != none  return (p, 1) }`)).toEqual([])
   })
 
-  test('what a condition writes before the comparison is before it', () => {
-    const body = (cond: string) => errs(`func f(p: ?*u8, q: ?*u8) -> u8 { func update() -> bool { p = q  return true }  if ${cond} { return p.* }  return 0 }`).length
-    expect(['update() && p != none', 'p != none && update() && p != none', 'p != none && update()', 'p != none || (update() && p != none)'].map(body)).toEqual([0, 0, 1, 1])
+  test('what its condition writes ends it, also where the value is written first', () => {
+    const errors = (body: string) => errs(`func f(p: ?*u8, q: ?*u8) -> u8 { func update() -> bool { p = q  return true }  ${body}  return 0 }`).length
+    expect(errors('if p != none && update() { return p.* }')).toBe(1)
+    expect(errors('return p.* when p != none && update()')).toBe(1)
+    expect(errors('return 1 when p == none || !update()  return p.*')).toBe(1)
+    expect(errors('while p != none && update() { return p.* }')).toBe(1)
+    expect(errors('assert p != none && update()  return p.*')).toBe(1)
+  })
+
+  test('a write of the address of a slice ends it, and one of its length does not', () => {
+    const errors = (body: string) => errs(`func f(s: ?[]u8, e: []u8, t: (s: ?[]u8, n: u32)) -> u32 { assert s != none && t.s != none  ${body} }`)
+    expect(errors('s.len -= 1  s.len -= 1  return s.len + t.s.len')).toEqual([])
+    expect(errors('s.ptr = e.ptr  return s.len')).toEqual([refused('.len on ?[]u8', `. 's' was compared with none, but 's.ptr' is assigned on line 1: compare it again before this`)])
+    expect(errors('t.s.ptr = e.ptr  return t.s.len')).toHaveLength(1)
+    expect(errors('t.0.0 = e.ptr  return t.s.len')).toHaveLength(1)
+    expect(errors('t.n = 1  return t.s.len')).toEqual([])
   })
 
   test('an element that a number of a generic picks', () => {
@@ -70,6 +83,7 @@ func f(p: ?*u8) -> Pair { assert p != none  return (p, 1) }`)).toEqual([])
     expect(generic('return 0 when a[0] == none  return a[i].*')).toHaveLength(1)
     expect(generic('return 0 when a[0] == none  return a[1].*')).toHaveLength(1)
     expect(generic('return a[i].*')).toHaveLength(1)
+    expect(generic('assert a[0] != none  assert a[i] != none  return a[1].*')).toEqual([])
   })
 
   const REFUSED: [body: string, error: string][] = [
@@ -100,8 +114,13 @@ describe('what is resolved is there when it runs', () => {
     let state = seed * 2654435761 + 1
     const pick = (n: number) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 8) % n }
     const one = <T>(xs: readonly T[]) => xs[pick(xs.length)]
-    const place = () => one(['p', 'q', 't.0', 't.1', 'p', 'q'])
-    const value = () => one([place(), place(), 'none', 'cell', 'other(p)', 'g'])
+    const place = () => one(['p', 'q', 't.0', 't.1', 'p', 'q', 's', 't.2'])
+    const slice = (at: string) => at === 's' || at === 't.2'
+    const use = (at: string) => (slice(at) ? `use_slice(${at})` : `use(${at})`)
+    // (an empty slice at address 0 is a none where an optional is wanted)
+    const write = (at: string) => slice(at)
+      ? one([`${at} = ${one(['s', 't.2', 'none', 'full', 'empty()'])}`, `if ${at} != none { ${at}.${one(['ptr = empty().ptr', 'ptr = full.ptr', 'len = 2'])} }`])
+      : `${at} = ${one([one(['p', 'q', 't.0', 't.1']), 'none', 'cell', 'other(p)', 'g'])}`
     let nested = 0
     const cond = (depth = 0): string => {
       const c = pick(10)
@@ -112,12 +131,21 @@ describe('what is resolved is there when it runs', () => {
     }
     const block = (depth: number, loop: boolean): string[] => Array.from({ length: 2 + pick(3) }, () => stmt(depth, loop)).flat()
     const stmt = (depth: number, loop: boolean): string[] => {
-      const c = pick(depth > 2 ? 9 : 16)
-      if (c < 4) return [`use(${place()})`]
-      if (c < 6) return [`${place()} = ${value()}`]
-      if (c === 6) return [`return when ${cond()}`]
-      if (c === 7) return loop ? [`${one(['break', 'continue'])} when ${cond()}`] : [`assert coin() || ${cond()}`]
-      if (c === 8) return nested > 0 ? [`inner${pick(nested)}()`] : [`use(${place()})`]
+      const c = pick(depth > 2 ? 9 : 20)
+      // (what is compared is used, with whatever is between)
+      const known = place()
+      if (c > 15) {
+        const inside = [use(known), ...block(depth + 1, loop || c === 17), use(known)]
+        if (c === 16) return [`if ${known} != none && ${cond(1)} {`, ...inside, '}', use(known)]
+        if (c === 17) return [`while ${known} != none && tick() {`, ...inside, '}']
+        if (c === 18) return [`if ${known} == none { ${known} = ${slice(known) ? 'full' : 'cell'} }`, use(known), `if ${known} == none {`, ...block(depth + 1, loop), `} elif ${cond(1)} {`, ...inside, '}']
+        return [`if ${known} != none || ${cond(1)} {`, ...inside, `} else { ${known} = ${slice(known) ? 'full' : 'cell'} }`, `if ${known} != none { ${use(known)} }`]
+      }
+      if (c < 4) return [use(place())]
+      if (c < 6) return [write(place())]
+      if (c === 6) return [`return when coin() && ${cond()}`, `if ${known} != none { ${use(known)} }`]
+      if (c === 7) return loop ? [`${one(['break', 'continue'])} when ${cond()}`] : [`assert coin() || coin() || coin() || ${cond()}`]
+      if (c === 8) return nested > 0 ? [`inner${pick(nested)}()`] : [use(place())]
       if (c < 12) return [`if ${cond()} {`, ...block(depth + 1, loop), ...(pick(2) ? ['} else {', ...block(depth + 1, loop)] : []), '}']
       if (c === 12) return [`while ${cond()} && tick() {`, ...block(depth + 1, true), '}']
       if (c === 13) return ['loop {', 'break when !tick()', ...block(depth + 1, true), '}']
@@ -135,17 +163,20 @@ global bits: u32 = 0
 global nones: u32 = 0
 global used: u32 = 0
 data cell = 7:u32
+data full = [1:u32, 2, 3]
+func empty() -> []u32 => &[]
+func use_slice(s: []u32) { used += 1  if s.ptr as u32 == 0 { nones += 1 } }
 func use(p: *u32) { used += 1  if p as u32 == 0 { nones += 1 } }
 func other(p: ?*u32) -> ?*u32 { g = p  return if coin() { cell } else { none } }
 func coin() -> bool { bits = bits * 1103515245 + 12345  return bits >> 16 & 1 == 1 }
 func tick() -> bool { fuel -= min(fuel, 1)  return fuel > 0 }
-func body(p: ?*u32, q: ?*u32) {
-let t = (q, p)
+func body(p: ?*u32, q: ?*u32, s: ?[]u32) {
+let t = (q, p, s)
 ${body.join('\n')}
 }
 export func run(seed: u32) -> u32 {
   (bits, fuel, nones) = (seed, 40, 0)
-  body(if seed & 1 == 1 { cell } else { none }, if seed & 2 == 2 { cell } else { none })
+  body(if seed & 1 == 1 { cell } else { none }, if seed & 2 == 2 { cell } else { none }, if seed & 4 == 4 { full } else { none })
   return nones
 }
 export func uses() -> u32 => used
@@ -165,16 +196,16 @@ export func found() -> u32 => nones
       const source = lines.join('\n')
       for (const e of typecheck(parsed.module, { source }).errors) {
         const line = source.slice(0, e.offset).split('\n').length - 1
-        if (!lines[line].startsWith('use(') || !e.message.includes('cannot assign ?*u32 to *u32: it may be none')) throw new Error(`seed ${seed}: ${e.message} at ${lines[line]}\n${source}`)
+        if (!/use(_slice)?\(/.test(lines[line]) || !/cannot assign \?(\*|\[\])u32 to (\*|\[\])u32: it may be none/.test(e.message)) throw new Error(`seed ${seed}: ${e.message} at ${lines[line]}\n${source}`)
         lines[line] = ''
         totals.left++
       }
-      totals.kept += lines.filter((l) => l.startsWith('use(')).length
+      totals.kept += lines.filter((l) => /^use/.test(l)).length
       const { instance } = await WebAssembly.instantiate(await wasmOfSource(lines.join('\n')))
       const { run, uses, found } = instance.exports as { run: (seed: number) => number; uses: () => number; found: () => number }
       for (let input = 0; input < 64; input++) {
         try {
-          if (run(input * 40503 + (input & 3)) !== 0) throw new Error(`seed ${seed}, input ${input}: a none was used\n${lines.join('\n')}`)
+          if (run(input * 40503 + (input & 7)) !== 0) throw new Error(`seed ${seed}, input ${input}: a none was used\n${lines.join('\n')}`)
         } catch (e) {
           // (an assert that failed, maybe after a none was used)
           if (!(e instanceof WebAssembly.RuntimeError)) throw e
@@ -187,6 +218,6 @@ export func found() -> u32 => nones
     if (process.env.NONE_PROGRAMS) console.log(totals)
     expect(totals.kept).toBeGreaterThan(count)
     expect(totals.left).toBeGreaterThan(count)
-    expect(totals.used).toBeGreaterThan(count * 5)
+    expect(totals.used).toBeGreaterThan(count * 50)
   }, 30_000 + count * 200)
 })

@@ -15514,19 +15514,21 @@ class CheckContext {
       if (!reads || reads.global) return null
       return held({ ...order, reads, next, from: at, sym: undefined, ...inside, first: (from, use) => this.firstWrite(reads, from, next, use) })
     }, (known) => this.holdsAt(known, at))
-    for (const [key, { text, since, path }] of bounds.present) {
+    for (const [key, { text, path }] of bounds.present) {
       const [name, ...steps] = keySteps(key)
       const sym = this.lookup(name)
       const part = sym && (sym.kind === 'local' || sym.kind === 'param') ? partAt(name, sym.type, steps) : null
       if (!sym || !part) {
-        this.askedNone.push(held({ sym, text, next, names: null, from: at, first: this.placeWrites(key, sym, next), ...inside }))
+        this.askedNone.push(held({ sym, text, next, parts: null, from: at, first: this.placeWrites(key, sym, next), ...inside }))
         continue
       }
       const { names } = part
-      // (what its condition writes before the comparison is written before it)
-      const compared = startAt(since)
-      const fact = held({ sym, type: unwrapOptional(part.type), path, from: at, first: (from: Point, use?: Point) => next.first(names, from < compared ? compared : from, { use }), ...inside })
-      this.askedNone.push(held({ ...fact, text, next, names }))
+      // A slice is none by its address, which a write of its ptr changes too
+      const address = partNamed(part.type, '.ptr')
+      const parts = address ? [names, [...names, address.names]] : [names]
+      const first = (from: Point, use?: Point) => earliest(...parts.map((p) => next.first(p, from, { use })))
+      const fact = held({ sym, type: unwrapOptional(part.type), path, from: at, first, ...inside })
+      this.askedNone.push(held({ ...fact, text, next, parts }))
       if (fact.cut <= at) continue
       if (steps.length > 0) this.partsNarrowed.add(sym)
       types.set(key, fact)
@@ -15577,9 +15579,9 @@ class CheckContext {
 
   // The optionals compared with none in the regions being checked, for the
   // message of a use that such a comparison does not resolve (askedHint):
-  // the names of a variable or a part of one, or null for a place in memory
+  // the parts of a variable that make it so, or null for a place in memory
   // or a global, which a comparison says nothing lasting of
-  private readonly askedNone: (Held & { text: string; next: Writes; names: string[][] | null })[] = []
+  private readonly askedNone: (Held & { text: string; next: Writes; parts: string[][][] | null })[] = []
 
   // Why the optional written at an offset may be none though it was compared
   // with none, and what to write
@@ -15589,9 +15591,9 @@ class CheckContext {
     const known = this.askedNone.filter((a) => written.startsWith(a.text) && !/^\w/.test(written.slice(a.text.length)) && a.frame === this.frame && a.deferDepth === this.deferDepth)
       .reduce<(typeof this.askedNone)[number] | null>((found, a) => (found && found.text.length > a.text.length ? found : a), null)
     if (!known) return ''
-    const { text, next, names } = known
+    const { text, next, parts } = known
     const ended = !this.holdsAt(known, at)
-    if (names) return ended ? `. '${text}' was compared with none, but ${this.writtenSince([names], next, this.endOf(known, at), at)}: compare it again before this` : ''
+    if (parts) return ended ? `. '${text}' was compared with none, but ${this.writtenSince(parts, next, this.endOf(known, at), at)}: compare it again before this` : ''
     const global = known.sym?.kind === 'global'
     return ended ? '' : `. A comparison with none doesn't resolve ${text}, ${global ? 'a global, since a call' : 'a place in memory, since a call or a write through a pointer'} could change it: copy it to a local before the comparison, and compare that`
   }
@@ -15619,13 +15621,15 @@ class CheckContext {
     // An optional that is not none is its plain form (reference 2.5)
     const optional = isNoneLiteral(e.right) ? e.left : isNoneLiteral(e.left) ? e.right : null
     if (optional) {
-      const key = holds === '!=' && isOptional(this.exprTypes.get(optional) ?? RECOVERY) ? this.placeKey(optional) : null
-      if (key === null) return out
       const part = this.partOf(optional)
+      // (in a generic's look an element can be taken for one compared before,
+      // where a number may pick that one)
+      const asks = isOptional(this.exprTypes.get(optional) ?? RECOVERY) || (sampledLook && part !== null)
+      const key = holds === '!=' && asks ? this.placeKey(optional) : null
+      if (key === null) return out
       if (sampledLook && part?.picked) this.partsPicked.add(part.sym)
-      const said = new Bounds()
-      said.present.set(key, { text: this.textOf(optional) ?? key, since: e.span.start, path: part?.path ?? [] })
-      return out.and(said)
+      out.present.set(key, { text: this.textOf(optional) ?? key, path: part?.path ?? [] })
+      return out
     }
     // Each side that is a variable is at most what the other side can be
     // (#120, #641): below it for `<`, where `>` is `<` the other way round.
@@ -20257,9 +20261,9 @@ function anyRanges(type: ResolvedType): ResolvedType {
   return any
 }
 
-// An optional that a comparison says is not none: as it is written, where it
-// was compared, and which part of its variable it is
-interface Present { text: string; since: number; path: Part['path'] }
+// An optional that a comparison says is not none: as it is written, and which
+// part of its variable it is
+interface Present { text: string; path: Part['path'] }
 
 // What holds where some conditions do: the number each variable or part of
 // one is below, by its key (partOf), what they order, by the sums (orderKey),
@@ -20299,8 +20303,7 @@ class Bounds {
   and(other: Bounds): this {
     for (const [key, most] of other.below) this.limit(key, most, other.amounts.get(key))
     for (const order of other.orders.values()) this.order(order)
-    // (compared twice, it is so from the later one on)
-    for (const [key, p] of other.present) if (p.since >= (this.present.get(key)?.since ?? 0)) this.present.set(key, p)
+    for (const [key, p] of other.present) this.present.set(key, p)
     return this
   }
 
@@ -20322,11 +20325,7 @@ class Bounds {
       if (both) this.orders.set(key, both)
       else this.orders.delete(key)
     }
-    for (const [key, p] of this.present) {
-      const theirs = others.flatMap((b) => b.present.get(key) ?? [])
-      if (theirs.length === 0) this.present.delete(key)
-      else this.present.set(key, theirs.reduce((a, b) => (b.since < a.since ? b : a), p))
-    }
+    for (const key of this.present.keys()) if (!others.some((b) => b.present.has(key))) this.present.delete(key)
     return this
   }
 }
