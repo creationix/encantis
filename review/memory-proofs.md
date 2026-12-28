@@ -1,9 +1,13 @@
 ---
-title: "Review: proofs and memory safety"
-description: Eight proposals to change the language, from comparing Encantis with Blood and from Monkey Fist's unchecked indexes, each with what it costs and what works today.
+title: "Review: proofs and memory safety (decided)"
+description: Eight proposals to change the language, decided on 2026-12-28, from comparing Encantis with Blood and from Monkey Fist's unchecked indexes, each with what it costs and what works today.
 ---
 
 # Proofs and memory safety
+
+**Decided by the owner on 2026-12-28:** `proofs-combine` B, `tests-check-casts` B, `pointer-bound` A, `facts-across-calls` A, `range-checked-cast` A, `tests-parameters` A, `return-freed-memory` A, `linear-when` A. On returning freed memory the owner wrote: "Yes, later let's see what we can do here". Recorded in [type-system.md §5.22](../docs/design/type-system.md#522-proofs-and-memory-safety). Neither change is in the compiler yet.
+
+**What the votes don't show.** Four coding agents voted too, and all five voters chose the recommendation on every question. The page marked its own preference and argued for it, so that agreement says little. The agents' reports say more. They found what the page had wrong or left out, and those points are added below, each marked *After the vote*. The owner confirmed question 1 after seeing them.
 
 On 27 and 28 December 2026 several agents compared Encantis with [Blood](https://github.com/anomalyco/blood), counted the indexes [Monkey Fist](https://monkey-fist.creationix.com/web/) leaves unchecked, and filed what they'd change. Together they make eight proposals to change the language. This page asks about each one.
 
@@ -52,6 +56,18 @@ An insertion sort is another rule. Its index starts in range and only goes down,
 | Rules in the reference | one that says no | one that says yes | two |
 | Cost to implement | none | small: unfinished drafts of each half add 38 and 28 lines to the checker | more: a fact has to survive a write in a loop; the draft doesn't work yet |
 | Monkey Fist | 4 sites stay unchecked | 3 become proven | 4 |
+
+*After the vote:* the table above overstated what A costs. The comparison of two slices has a form that is proven today and compiles to the unchecked module, 166 bytes, byte for byte (Claude Code Fable 5.2):
+
+```ents
+return false when a.len != b.len
+let bb = b[..a.len]                               // proven by the line above
+for i, c in a { return false when c != bb[i] }
+```
+
+The same agent found one for a walk from the end of a slice. So the rule is for code that reads as you'd write it, more than for bytes. Of the examples here only the loop over `min` and the insertion sort have no proven form at the unchecked size.
+
+Codex found that the rule also changes a result. A range that becomes proven is the plain pair, so an empty one at address 0, given as a `?[]T`, is none where a checked one was present. That is the corner reference [4.8](../docs/encantis.md#48-slicerange-syntax) already has for every proven range, accepted in [#764](https://github.com/creationix/encantis/issues/764).
 
 **Recommendation: B.** It's a simpler rule than today's, and gives the module you'd write by hand with the index proven. C can wait for the Rust checker, for one site and `lib/sort.ents`.
 
@@ -230,6 +246,8 @@ A loop already tries every value of a small type. What it lacks is a sample of a
 | A failure names the input | no | yes | yes, the smallest found |
 | Cost to implement | none | moderate, in the test host | high: generators and shrinking |
 
+*After the vote:* what the loop lacks can be had with no new form. A test whose `assert` fails could report the values it read, the loop's counter among them. Today it gives the line only.
+
 **Recommendation: A.** B adds a form for what a loop does. C is the useful half and is a project of its own.
 
 ```poll
@@ -264,6 +282,8 @@ func twos(n: u32) -> []u32 {
 | New syntax | none | one or two words, in the allocator only | a block, with one allocator built in |
 | Refuses right code | never | never, if it keeps to #806's rule | could |
 | Cost to implement | none | high: a fact per pointer in each result, through every call | high |
+
+*After the vote:* read as a rule for every later check, #806 would also rule out full regions, which the owner had kept open. So it is adopted as the bar a partial check has to pass, and says nothing of full regions.
 
 **Recommendation: A for now, with #806's rule adopted for whatever comes later.** The library can close part of the gap first: [#799](https://github.com/creationix/encantis/issues/799) stops tests from reusing freed memory, so more of these fail.
 
@@ -304,7 +324,7 @@ These change the library, the tools or the guide, not the language.
 | Issue | Plan |
 |---|---|
 | [#798](https://github.com/creationix/encantis/issues/798) `reserve` and `push_within` for `Vec` | Add them. `push_within` gives a `bool`, as `FixedVec`'s push does. The `reserve` in the issue has a bug: a huge `n` wraps, and it returns as if there were room. |
-| [#799](https://github.com/creationix/encantis/issues/799) Tests don't reuse freed memory | Add the first version from its last comment. It also has to handle `Set` and `Map`, whose lookups never end on a table of junk. |
+| [#799](https://github.com/creationix/encantis/issues/799) Tests don't reuse freed memory | Add the first version from its last comment. It also has to handle `Set` and `Map`, whose lookups never end on a table of junk. *After the vote:* its `all_freed` misses a leak, as `alloc(8)  reset(start)  alloc(8)  all_freed(start)` passes (Codex), so that needs another design first. |
 | [#801](https://github.com/creationix/encantis/issues/801) A report of unchecked places | Add it beside `--functions`. |
 | [#819](https://github.com/creationix/encantis/issues/819) `gap < way.len as i32` | Answer it: write `gap as u32 < way.len`, which is proven today. The proposal is unsafe, as a negative `gap` passes the comparison. All ten sites were rewritten this way for no bytes. |
 | [#820](https://github.com/creationix/encantis/issues/820) `track.ptr[o + l..len]` | Answer it: `track[start..] ?? &[]` is checked. It cost 0 bytes at two of Monkey Fist's sites and 42 at a third. |
