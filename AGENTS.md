@@ -49,7 +49,8 @@ Fetch only relevant guides with `curl -fsSL` before the work.
 - The site is the repository as it is: the README and the docs are Markdown pages (`encantis.revision.site/docs/encantis.md`),
   and the browser games are `examples/browser/` (`encantis.revision.site/examples/browser/`). It replaced GitHub Pages and its Jekyll build.
 - The site's pages share the root `_head.html` (icon, theme, `site/site.css`, the service worker) and the Markdown pages `_layout.html`.
-  `examples/browser/` (the games) and `site/cards/` (the social cards, rendered to PNG) have empty ones of their own, to keep them out.
+  `examples/browser/` (the games) and `site/cards/` (the social cards, rendered to PNG) have an empty `_head.html` of their own, to keep
+  it out. Their READMEs still use the root `_layout.html`, which links the stylesheet itself for them.
 - Main is what's deployed. The project deploys from GitHub (linked on revision's dashboard, with a push webhook), so a merge to main on
   GitHub is live within seconds. Deploys never depend on GitHub: `git push revision` always deploys, so push main to both remotes, and
   to `revision` alone when GitHub is slow or down. After a merge, `node agent.mjs --wait encantis <merge commit>`.
