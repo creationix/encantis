@@ -104,6 +104,26 @@ describe('two compared variables prove the range between them (#657)', () => {
     expect(proves('row[a..b]', 'let e = a + c', 'assert b <= 16', 'assert a <= e && e <= b')).toBe(false)
   })
 
+  // `let n = p.used`, then a range up to `n`: its length is `n`, whatever is
+  // written to memory after
+  test('a slice as long as a local copy of what is in memory, past a write to memory', () => {
+    const lets = ['let n = p.used', 'let xs = d[0..n]']
+    for (const write of ['p.used = 3', 'd[0] = 1', 'call()', 'count = 2']) {
+      expect([write, proves('xs[..b]', ...lets, write, 'assert b <= n')]).toEqual([write, true])
+      expect([write, proves('xs[..b]', ...lets, 'assert b <= n', write)]).toEqual([write, true])
+      // (not of the place in memory, which may be another number now)
+      expect([write, proves('xs[..b]', ...lets, write, 'assert b <= p.used')]).toEqual([write, write === 'count = 2'])
+    }
+    for (const write of ['n = 40', 'xs = row', 'xs.len = 2', 'if c == 1 { n += 1 }']) {
+      expect([write, proves('xs[..b]', ...lets, write, 'assert b <= n')]).toEqual([write, false])
+    }
+    expect(proves('xs[..b]', 'let n = count', 'let xs = d[0..n]', 'call()', 'assert b <= n')).toBe(true)
+    // the loop over a table whose size is a field beside it, which it writes
+    const table = 'let n = p.used  let xs = d[0..n]  let ys = d[n..n + n]'
+    expect(errs(`export func f(${PARAMS}) { ${table}  for k in n { xs[k] = 1  p.cap = k } }`)).toEqual([])
+    expect(errs(`export func f(${PARAMS}) { ${table}  for k in n { xs[k] = 1  n += 1 } }`)).toHaveLength(1)
+  })
+
   test('not signed ones, or a global', () => {
     expect(proves('row[a..i]', 'assert a as i32 <= i && i <= 16')).toBe(false)
     expect(proves('row[a..count]', 'assert a <= count && count <= 16')).toBe(false)
@@ -457,6 +477,9 @@ describe('two lengths that are one sum are not compared (#642)', () => {
     }
     expect(same('loop { d[a..e] = s  a += 1 }', 'let e = a + s.len')).toBe(false)
     expect(same('e = e + 1\nd[..e] = q[..e + 1]', 'let e = a')).toBe(false)
+    // Also where it was given a variable that was given a sum: each lasts by itself
+    expect(same('d[n..e] = s', 'let n = p.used', 'let e = n + s.len', 'call()')).toBe(true)
+    expect(same('d[n..e] = s', 'let n = p.used', 'let e = n + s.len', 'call()', 'n = 1')).toBe(false)
     // What a slice was given
     expect(same('d[c..c + b - a] = r', 'let r = q[a..b]')).toBe(true)
     expect(same('d[c..c + b - a] = r', 'let r = q[a..b]', 'a = 1')).toBe(false)

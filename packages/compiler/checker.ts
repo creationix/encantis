@@ -15245,7 +15245,7 @@ class CheckContext {
   // each variable holds, by its place's key (placeOf): each lasts as a
   // narrowing does, up to the first write of what it is of (firstWrite)
   private orders: Orders[] = []
-  private givens: Map<string, Given>[] = []
+  private givens: Map<string, Given[]>[] = []
 
   // The deferred expressions being checked, one inside another
   private deferDepth = 0
@@ -15388,7 +15388,7 @@ class CheckContext {
   private inFlow<T>(region: unknown, check: (after: (from: { span: { start: number } }, bounds: Bounds) => void, given: (stmt: AST.TestItem) => void) => T): T {
     const ranges = new Map<string, Narrowed>()
     const orders = new Orders()
-    const givens = new Map<string, Given>()
+    const givens = new Map<string, Given[]>()
     const compared = new Map<string, Compared>()
     const next = this.writes(region)
     this.narrowings.push(ranges)
@@ -15828,8 +15828,8 @@ class CheckContext {
   private held(key: string, reads: Reads, at: Point, asGiven: boolean, picked = false): Linear {
     if (picked) return { ...valueSum(key, reads), picked }
     for (let i = this.givens.length - 1; asGiven && i >= 0; i--) {
-      const given = this.givens[i].get(key)
-      if (!given || !this.holdsAt(given, at)) continue
+      const given = this.givens[i].get(key)?.find((known) => this.holdsAt(known, at))
+      if (!given) continue
       this.givensRead++
       return given.sum
     }
@@ -15855,8 +15855,11 @@ class CheckContext {
 
   // Notes the sum a let or an assignment gives a variable, or the length of
   // the slice it gives it, up to the first write of it or of what the sum
-  // reads: a call can write what is in memory.
-  private give(givens: Map<string, Given>, stmt: AST.TestItem, next: Writes): void {
+  // reads: a call can write what is in memory. Where that sum is of what other
+  // variables were given, it is noted of the variables too, which may last
+  // longer: after `let n = p.n`, the length of `q[..n]` is `p.n` up to a write
+  // to memory, and `n` up to a write of `n`.
+  private give(givens: Map<string, Given[]>, stmt: AST.TestItem, next: Writes): void {
     const target = stmt.kind === 'LetStmt' ? stmt.pattern : stmt.kind === 'AssignmentStmt' && stmt.op === '=' ? stmt.target : null
     if ((stmt.kind !== 'LetStmt' && stmt.kind !== 'AssignmentStmt') || !stmt.value || (target?.kind !== 'IdentPattern' && target?.kind !== 'IdentExpr')) return
     const { name } = target
@@ -15865,17 +15868,19 @@ class CheckContext {
     const type = unwrap(sym.type)
     const sliced = type.kind === 'slice' && !type.optional
     if (!sliced && !(isInteger(type) && (byteSize(type) ?? 8) <= 4)) return
-    const sum = sliced ? this.lengthSum(stmt.value) : this.sumOf(stmt.value)
+    const { value } = stmt
+    const sums = this.sumsOf((asGiven) => (sliced ? this.lengthSum(value, asGiven) : this.sumOf(value, asGiven)))
     const key = sliced ? `${this.symId(sym)}.len` : `${this.symId(sym)}`
     givens.delete(key)
     // What the variable was before is gone: x = x + 1 is no sum of x. And a
     // global can be written under another name, by whoever imports it twice:
     // what it is now is not known after this statement.
-    if (!sum || sum.global || (stmt.kind === 'AssignmentStmt' && sum.paths.some((path) => path[0][0] === name))) return
+    const lasting = sums.filter((sum) => !sum.global && !(stmt.kind === 'AssignmentStmt' && sum.paths.some((path) => path[0][0] === name)))
+    if (!lasting.length) return
     // (past the write the statement itself is)
     const at = startAt(stmt.span.end)
     const place = sliced ? [[name], ['.len']] : [[name]]
-    givens.set(key, held<Omit<Given, 'cut'>>({ sum, sym, frame: this.frame, deferDepth: this.deferDepth, from: at, first: (from, use) => earliest(next.first(place, from, { use }), this.firstWrite(sum, from, next, use)) }))
+    givens.set(key, lasting.map((sum) => held<Omit<Given, 'cut'>>({ sum, sym, frame: this.frame, deferDepth: this.deferDepth, from: at, first: (from, use) => earliest(next.first(place, from, { use }), this.firstWrite(sum, from, next, use)) })))
   }
 
   // Where something that a sum reads is first written
