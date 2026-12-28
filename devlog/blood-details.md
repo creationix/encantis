@@ -169,16 +169,17 @@ import "./lib/vec" (
 )
 
 test "a vector outlives its storage" {
-  let v = vec(u32, 1)
+  let v = vec(u32, 2)
   v.push(10)
+  v.push(11)
 
   let scope = mark()
-  v.push(11)                 // full, so it grows, inside the scope
+  v.push(12)                 // full, so it grows, inside the scope
   reset(scope)
 
   let other = alloc_n(u32, 8)
   other[..] = 99
-  assert v.ptr[1] == 99      // the 11 is gone
+  assert v.ptr[2] == 99      // the 12 is gone
 }
 ```
 
