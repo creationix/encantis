@@ -57,6 +57,8 @@ let scope = mark()
 defer reset(scope)
 ```
 
+What a scope frees is everything allocated since its mark, wherever in the program it was allocated. So a container of an outer scope that grows inside an inner one moves its storage into the inner scope's memory, and loses it at the reset: a `Vec` that a push grows there does (`vec.ents`, below). Give such a container its room before the mark.
+
 Freed memory keeps what it held until it is allocated again, so a program that reads it often seems to work. In a test, turn the checks on:
 
 ```text
@@ -86,6 +88,8 @@ Only `data` declares a writable cell: memory a function needs afresh on each cal
 | `v.push(x)`, `v.pop() -> T`, `v.last() -> T` | At the end. One at the top of the stack grows in place; any other is copied |
 | `v.items() -> []T`, `v.items_mut() -> []mut T` | The elements, until the next push |
 | `v.clear()` | Empties it |
+
+A `push` that grows the Vec allocates at the top of the stack, in the innermost open scope, in place or by copying. So a Vec of an outer scope that a push grows inside an inner one keeps its header after that scope's reset, and points into memory that is freed and used again: every element is lost where it was copied, and the new ones where it was extended. A Vec that will be pushed to inside a scope needs its room before the mark: `vec(T, cap)` with room for all it will hold.
 
 An element that is a fixed array lies in place (reference 2.5): `Vec([3]i32)` holds rows of three, 12 bytes each, and pushes a `[3]i32`; so does a struct with an array field, `Vec((cells: [3]i32))`. For pointers to rows that lie elsewhere, say so: `Vec(*[3]i32)`.
 

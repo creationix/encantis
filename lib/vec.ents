@@ -6,9 +6,15 @@
 //
 // The header (ptr, len, cap) is in memory and a Vec is used through the
 // pointer vec returns, so the functions that change it take a *mut Vec(T).
-// Storage is on the stack: it lives until the scope that made the Vec resets
-// the stack. A Vec whose storage is at the top of the stack grows in place;
-// any other is copied to new storage twice its size.
+// Storage is on the stack, and lives until the scope that made the Vec
+// resets it, unless the Vec grows inside a scope of its own: a push that
+// grows allocates at the top of the stack, in the innermost open scope,
+// whether it extends the storage in place or copies it, and that scope's
+// reset frees it while the Vec still points there. So a Vec of an outer
+// scope needs its room before the mark of any scope it is pushed in: make
+// it with room for all it will hold. A Vec whose storage is at the top of
+// the stack grows in place; any other is copied to new storage twice its
+// size.
 //
 // Each element type is its own copy of each function (push<u32>,
 // push<<x:i32|y:i32>>), and a type the program never pushes costs nothing.
@@ -38,8 +44,9 @@ export func vec(comptime T: type, cap: u32) -> *mut Vec(T) {
   return v
 }
 
-// Adds x at the end, growing the storage when it is full. Traps when twice
-// the storage is more bytes than a u32 counts.
+// Adds x at the end, growing the storage when it is full: in the innermost
+// open scope (above), in place or by copying. Traps when twice the storage
+// is more bytes than a u32 counts.
 export func push(comptime T: type, v: *mut Vec(T), x: T) {
   if v.len == v.cap {
     assert v.cap <= 0x7FFFFFFF / max(1, sizeof(T))
