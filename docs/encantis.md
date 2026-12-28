@@ -2158,7 +2158,7 @@ What `x` is at most is known as it is of any value: `x` is the same sum, or a co
 
 Nothing else is worked out. The sum that is moved is the index or the bound itself, set against its own values: after `assert i <= 1000 && i + 1 < s.len`, `s[i]` is not proven, as `i + 1`, which was compared, is another sum than `i`. What is taken away must be a constant: `a <= b && b <= s.len` says nothing of `b - a`. And a sum of narrower numbers, which wraps at their width, is no sum here: with `n: u8`, write `n as u32 - 1`.
 
-A fact holds where a narrowing does and lasts as long, up to the first write of anything it reads: what lies in memory is written by any write to memory and any call. A global may be written under another name, and makes no fact: copy it to a local first. Facts are used for three things: whether an index is below the length of what it is into ([4.7](#47-bounds-checked-indexing)), which takes a `<`, as `i <= s.len` is not enough; the bounds of a range ([4.8](#48-slicerange-syntax)); and whether the bytes of a fill or copy fit in 32 bits. A fact gives no variable a type: only a range does, and a ranged parameter or field takes only that.
+A fact holds where a narrowing does and lasts as long, up to the first write of anything it reads: what lies in memory is written by any write to memory and any call. A global may be written under another name, and makes no fact: copy it to a local first. The copy is a value of its own: after `let n = t.n` and `let cells = t.cells[0..n]`, `cells` has `n` elements, whatever is then written to memory, so `for i in n` proves `cells[i]` in a loop that stores. Facts are used for three things: whether an index is below the length of what it is into ([4.7](#47-bounds-checked-indexing)), which takes a `<`, as `i <= s.len` is not enough; the bounds of a range ([4.8](#48-slicerange-syntax)); and whether the bytes of a fill or copy fit in 32 bits. A fact gives no variable a type: only a range does, and a ranged parameter or field takes only that.
 
 ```ents
 data row = mut [0:u8; 16]
@@ -2203,6 +2203,14 @@ func four_at(s: []u8, at: u32) -> []u8 {
   return s[at..at + 4]
 }
 func four_of(at: u32#13) -> []mut u8 => row[at..at + 4]
+type Table = (n: u32, cells: [*]mut u8)
+data table = mut Table(5, row)
+
+func clear(t: *mut Table) {
+  let n = t.n                               // the size is a field beside the pointer
+  let cells = t.cells[0..n]                 // n elements, also after a store
+  for i in n { cells[i] = 0 }
+}
 
 test "a comparison of two values proves the range between them" {
   row[3] = 5
@@ -2218,6 +2226,12 @@ test "a number taken or added that cannot wrap" {
   assert before(row, 4) == 5 && before(row[..4], 4) == 5
   assert all_but_last(row).len == 15 && all_but_last(row[..0]).len == 0
   assert four_at(row, 12).len == 4 && four_of(12).len == 4
+}
+test "a table as long as a field says" {
+  row[4] = 6
+  row[5] = 7
+  table.clear()
+  assert row[4] == 0 && row[5] == 7
 }
 ```
 
