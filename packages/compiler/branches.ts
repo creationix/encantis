@@ -43,7 +43,7 @@ function walked(module: AST.Module): { branches: Branch[]; targets: BranchTarget
     const kind = (node as { kind?: string }).kind
     if (kind === 'BreakStmt' || kind === 'ContinueStmt') {
       const stmt = node as BranchStmt
-      branches.push({ stmt, target: targetOf(stmt, open) })
+      if (stmt.kind === 'ContinueStmt' || !stmt.implied) branches.push({ stmt, target: targetOf(stmt, open) })
     }
     const outer = open
     if (kind === 'FuncDecl') open = []
@@ -79,7 +79,7 @@ function keywordLength(node: BranchStmt | BranchTarget): number {
     case 'BreakStmt': return 5
     case 'ContinueStmt': return 8
     case 'DoStmt': return 2
-    case 'LoopStmt': return 4
+    case 'LoopStmt': return node.whileLet ? 5 : 4
     case 'WhileStmt': return 5
     case 'ForStmt': return 3
   }
