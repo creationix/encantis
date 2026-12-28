@@ -57,6 +57,13 @@ func e(p: ?*u8, q: ?*u8) -> [2]?*u8 { assert p != none  return [p, q] }
 func f(p: ?*u8) -> Pair { assert p != none  return (p, 1) }`)).toEqual([])
   })
 
+  test('a compound assignment reads it before it writes it', () => {
+    expect(errs('func f(p: ?[*]u8, n: u32) -> ?[*]u8 { assert p != none  p += n  return p }')).toEqual([])
+    expect(errs('func f(t: (p: ?[*]u8, n: u32)) -> ?[*]u8 { assert t.p != none  t.p += 1  return t.p }')).toEqual([])
+    expect(errs('func f(p: ?[*]u8) -> ?[*]u8 { p += 1  return p }')).toHaveLength(1)
+    expect(errs('func f(p: ?[*]u8) -> u8 { assert p != none  p += 1  return p[0] }')).toHaveLength(1)
+  })
+
   test('what its condition writes ends it, also where the value is written first', () => {
     const errors = (body: string) => errs(`func f(p: ?*u8, q: ?*u8) -> u8 { func update() -> bool { p = q  return true }  ${body}  return 0 }`).length
     expect(errors('if p != none && update() { return p.* }')).toBe(1)
@@ -84,6 +91,13 @@ func f(p: ?*u8) -> Pair { assert p != none  return (p, 1) }`)).toEqual([])
     expect(generic('return 0 when a[0] == none  return a[1].*')).toHaveLength(1)
     expect(generic('return a[i].*')).toHaveLength(1)
     expect(generic('assert a[0] != none  assert a[i] != none  return a[1].*')).toEqual([])
+    expect(generic('assert a[i] != none  assert a[0] != none  return a[1].*')).toEqual([])
+    expect(generic('if a[i] != none { } elif a[1] != none { } else { return 0 }  return a[1].*')).toEqual([])
+    // what a let of one may be is an optional, for a number that picks another
+    const other = (body: string) => errs(`func f(comptime i: u32#2, a: [2]?*u8) -> u8 { ${body} }\nfunc g(a: [2]?*u8) -> u8 => f(0, a)`)
+    expect(other('assert a[i] != none  let b = a[1]  b = none  return 1 when b == none  return 0')).toEqual([])
+    expect(other('assert a[i] != none  let b = a[i]  return b.*')).toEqual([])
+    expect(other('assert a[i] != none  let b = a[1]  b = none  return b.*')).toHaveLength(1)
   })
 
   const REFUSED: [body: string, error: string][] = [
