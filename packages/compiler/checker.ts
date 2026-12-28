@@ -529,6 +529,8 @@ interface WriteIndex {
 // A variable's range where a comparison narrows it (Ranged Integers)
 interface Narrowed extends Held {
   type: ResolvedType
+  // Which part of its variable an optional that is not none is
+  path?: Part['path']
 }
 
 // A comparison of a place that doesn't narrow (a global, a field or an
@@ -8277,12 +8279,12 @@ class CheckContext {
               ? f : { ...f, type: this.defaultType(f.type) })
           if (fields.some((f, i) => f.type !== object.fields[i].type)) this.meet(expr.object, object, tuple(fields))
         }
-        return partly && !isOptional(type) ? type : this.readPart(expr, type)
+        return this.readPart(expr, type, partly)
       }
 
       case 'IndexExpr': {
         const type = this.inferIndex(expr, layout)
-        return partly && !isOptional(type) ? type : this.readPart(expr, type)
+        return this.readPart(expr, type, partly)
       }
 
       case 'SliceExpr':
@@ -8452,7 +8454,7 @@ class CheckContext {
         // A variable assigned is given a value of its own type, not of a
         // range a comparison narrowed it to
         // (an optional is resolved also where a part of it is read)
-        return this.assignedRoots.has(expr) || (whole !== expr && !isOptional(sym.type)) ? sym.type : this.narrowedParts(sym.type, expr.name, sym, startAt(expr.span.start))
+        return whole === expr ? (this.assignedRoots.has(expr) ? sym.type : this.resolvedType(sym.type, expr.name, sym, startAt(expr.span.start))) : !isOptional(sym.type) ? sym.type : this.resolvedType(sym.type, expr.name, sym, startAt(expr.span.start))
       case 'global':
       case 'def':
         return sym.type
@@ -15361,11 +15363,17 @@ class CheckContext {
   }
   private readonly arms: Arm[] = []
 
+  // What an optional variable or part is where it is read: its plain form
+  // where a comparison says it is not none. One read as a part of a tuple or
+  // an array stays the optional its type says: no such type widens to it.
+  private resolvedType(type: ResolvedType, key: string, sym: Symbol, at: Point): ResolvedType {
+    return isOptional(type) ? this.narrowedType(key, sym, at) ?? type : this.narrowedParts(type, key, sym, at)
+  }
+
   // `type`, that of the part `key` names of the variable `sym`, as read at
   // `at`: a number with the range it has there, and a tuple or an array with
   // each of its parts so. A named type is itself, whatever its parts hold.
   private narrowedParts(type: ResolvedType, key: string, sym: Symbol, at: Point): ResolvedType {
-    if (isOptional(type)) return this.narrowedType(key, sym, at) ?? type
     if (unwrap(type).kind === 'primitive') {
       // (a brand keeps its brand, the range under it: reference 2.13)
       const narrowed = this.narrowedType(key, sym, at)
@@ -15399,14 +15407,18 @@ class CheckContext {
 
   // The type of a part of a variable where it is read: its own, or the
   // narrower range it has there. What is assigned is of its own type.
-  private readPart(expr: AST.Expr, type: ResolvedType): ResolvedType {
+  // (`partly`: only a part of it is read, or assigned)
+  private readPart(expr: AST.Expr, type: ResolvedType, partly: boolean): ResolvedType {
+    if (partly && !isOptional(type)) return type
     const part = this.partOf(expr)
-    return !part || this.assignedRoots.has(part.root) ? type : this.partType(part, type, startAt(expr.span.start))
+    return !part || (this.assignedRoots.has(part.root) && !partly) ? type : this.partType(part, type, startAt(expr.span.start))
   }
   private partType(part: Part, type: ResolvedType, at: Point): ResolvedType {
     const written = () => this.partsNarrowed.has(part.sym) && this.picksWritten.get(part.sym)?.some((path) => mayMeet(path, part.path))
     const any = sampledLook && (this.partsPicked.has(part.sym) || (part.picked && this.partsNarrowed.has(part.sym)) || written())
-    return any ? anyRanges(type) : this.narrowedParts(type, part.key, part.sym, at)
+    // (a number may pick the one that was compared)
+    if (any && isOptional(type)) return this.narrowings.some((m) => [...m.values()].some((n) => n.sym === part.sym && n.path && mayMeet(n.path, part.path))) ? unwrapOptional(type) : type
+    return any ? anyRanges(type) : this.resolvedType(type, part.key, part.sym, at)
   }
   // The variables a comparison narrows a part of that a number picks
   private readonly partsPicked = new WeakSet<Symbol>()
@@ -15502,7 +15514,7 @@ class CheckContext {
       if (!reads || reads.global) return null
       return held({ ...order, reads, next, from: at, sym: undefined, ...inside, first: (from, use) => this.firstWrite(reads, from, next, use) })
     }, (known) => this.holdsAt(known, at))
-    for (const [key, text] of bounds.present) {
+    for (const [key, { text, since, path }] of bounds.present) {
       const [name, ...steps] = keySteps(key)
       const sym = this.lookup(name)
       const part = sym && (sym.kind === 'local' || sym.kind === 'param') ? partAt(name, sym.type, steps) : null
@@ -15511,7 +15523,9 @@ class CheckContext {
         continue
       }
       const { names } = part
-      const fact = held({ sym, type: unwrapOptional(part.type), from: at, first: (from: Point, use?: Point) => next.first(names, from, { use }), ...inside })
+      // (what its condition writes before the comparison is written before it)
+      const compared = startAt(since)
+      const fact = held({ sym, type: unwrapOptional(part.type), path, from: at, first: (from: Point, use?: Point) => next.first(names, from < compared ? compared : from, { use }), ...inside })
       this.askedNone.push(held({ ...fact, text, next, names }))
       if (fact.cut <= at) continue
       if (steps.length > 0) this.partsNarrowed.add(sym)
@@ -15606,8 +15620,12 @@ class CheckContext {
     const optional = isNoneLiteral(e.right) ? e.left : isNoneLiteral(e.left) ? e.right : null
     if (optional) {
       const key = holds === '!=' && isOptional(this.exprTypes.get(optional) ?? RECOVERY) ? this.placeKey(optional) : null
-      if (key !== null) out.present.set(key, this.textOf(optional) ?? key)
-      return out
+      if (key === null) return out
+      const part = this.partOf(optional)
+      if (sampledLook && part?.picked) this.partsPicked.add(part.sym)
+      const said = new Bounds()
+      said.present.set(key, { text: this.textOf(optional) ?? key, since: e.span.start, path: part?.path ?? [] })
+      return out.and(said)
     }
     // Each side that is a variable is at most what the other side can be
     // (#120, #641): below it for `<`, where `>` is `<` the other way round.
@@ -20239,11 +20257,15 @@ function anyRanges(type: ResolvedType): ResolvedType {
   return any
 }
 
+// An optional that a comparison says is not none: as it is written, where it
+// was compared, and which part of its variable it is
+interface Present { text: string; since: number; path: Part['path'] }
+
 // What holds where some conditions do: the number each variable or part of
 // one is below, by its key (partOf), what they order, by the sums (orderKey),
-// and the optionals that are not none, by their keys, as each is written.
+// and the optionals that are not none, by their keys.
 class Bounds {
-  readonly present = new Map<string, string>()
+  readonly present = new Map<string, Present>()
   readonly orders = new Map<string, Order>()
   // Whether a sum of one is another for another number
   loose = false
@@ -20277,7 +20299,8 @@ class Bounds {
   and(other: Bounds): this {
     for (const [key, most] of other.below) this.limit(key, most, other.amounts.get(key))
     for (const order of other.orders.values()) this.order(order)
-    for (const [key, text] of other.present) this.present.set(key, text)
+    // (compared twice, it is so from the later one on)
+    for (const [key, p] of other.present) if (p.since >= (this.present.get(key)?.since ?? 0)) this.present.set(key, p)
     return this
   }
 
@@ -20299,7 +20322,11 @@ class Bounds {
       if (both) this.orders.set(key, both)
       else this.orders.delete(key)
     }
-    for (const key of this.present.keys()) if (!others.some((b) => b.present.has(key))) this.present.delete(key)
+    for (const [key, p] of this.present) {
+      const theirs = others.flatMap((b) => b.present.get(key) ?? [])
+      if (theirs.length === 0) this.present.delete(key)
+      else this.present.set(key, theirs.reduce((a, b) => (b.since < a.since ? b : a), p))
+    }
     return this
   }
 }

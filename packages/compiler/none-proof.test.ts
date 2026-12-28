@@ -47,6 +47,31 @@ func e(comptime T: type, p: ?*T, d: T) -> T { return d when p == none  return p.
 func f(p: ?*u32) -> u32 => e(p, 1)`)).toEqual([])
   })
 
+  test('a part of an aggregate, which stays what it is as a whole', () => {
+    expect(errs(`type Pair = (p: ?*u8, n: u32)
+func a(t: Pair) -> Pair { assert t.p != none  let v = t.p.*  return t }
+func b(xs: [1]?*u8) -> [1]?*u8 { assert xs[0] != none  let v = xs[0].*  return xs }
+func c(t: (s: ?[]u8, n: u32)) -> u32 { return 0 when t.s == none  t.s.len = 1  return 1 }
+func d(s: ?[]u8) -> u32 { return 0 when s == none  s.len = 1  return 1 }
+func e(p: ?*u8, q: ?*u8) -> [2]?*u8 { assert p != none  return [p, q] }
+func f(p: ?*u8) -> Pair { assert p != none  return (p, 1) }`)).toEqual([])
+  })
+
+  test('what a condition writes before the comparison is before it', () => {
+    const body = (cond: string) => errs(`func f(p: ?*u8, q: ?*u8) -> u8 { func update() -> bool { p = q  return true }  if ${cond} { return p.* }  return 0 }`).length
+    expect(['update() && p != none', 'p != none && update() && p != none', 'p != none && update()', 'p != none || (update() && p != none)'].map(body)).toEqual([0, 0, 1, 1])
+  })
+
+  test('an element that a number of a generic picks', () => {
+    const generic = (body: string) => errs(`func f(comptime i: u32, a: [2]?*u8) -> u8 { ${body} }\nfunc g(a: [2]?*u8) -> u8 => f(1, a)`)
+    expect(generic('return 0 when a[i] == none  return a[i].*')).toEqual([])
+    expect(generic('return 0 when a[1] == none  return a[i].*')).toEqual([])
+    expect(generic('return 0 when a[i] == none  return a[1].*')).toEqual([])
+    expect(generic('return 0 when a[0] == none  return a[i].*')).toHaveLength(1)
+    expect(generic('return 0 when a[0] == none  return a[1].*')).toHaveLength(1)
+    expect(generic('return a[i].*')).toHaveLength(1)
+  })
+
   const REFUSED: [body: string, error: string][] = [
     ['return 0 when p != none  return p.v', refused('.v on ?*Node')],
     ['return 0 when p == none && q == none  return p.v', refused('.v on ?*Node')],
@@ -124,6 +149,7 @@ export func run(seed: u32) -> u32 {
   return nones
 }
 export func uses() -> u32 => used
+export func found() -> u32 => nones
 `
   }
 
@@ -145,13 +171,14 @@ export func uses() -> u32 => used
       }
       totals.kept += lines.filter((l) => l.startsWith('use(')).length
       const { instance } = await WebAssembly.instantiate(await wasmOfSource(lines.join('\n')))
-      const { run, uses } = instance.exports as { run: (seed: number) => number; uses: () => number }
+      const { run, uses, found } = instance.exports as { run: (seed: number) => number; uses: () => number; found: () => number }
       for (let input = 0; input < 64; input++) {
         try {
           if (run(input * 40503 + (input & 3)) !== 0) throw new Error(`seed ${seed}, input ${input}: a none was used\n${lines.join('\n')}`)
         } catch (e) {
-          // (an assert that failed)
+          // (an assert that failed, maybe after a none was used)
           if (!(e instanceof WebAssembly.RuntimeError)) throw e
+          if (found() !== 0) throw new Error(`seed ${seed}, input ${input}: a none was used\n${lines.join('\n')}`)
         }
       }
       totals.used += uses()
