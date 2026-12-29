@@ -73,6 +73,10 @@ pub(super) struct Scope {
     pub names: Vec<Binding>,
     /// The variables of the blocks that ended in this one, and where each was declared
     pub ended: Vec<(String, u32)>,
+    /// The variables the block's deferred calls read that had no value
+    /// where the `defer` is, and where each is read: they need one at
+    /// every way out of the block
+    pub deferred: Vec<(LocalId, u32)>,
 }
 
 /// Which locals are assigned at a place in a body; `None` where control
@@ -101,6 +105,9 @@ struct Frame {
     /// What is assigned at each `break` that leaves it
     breaks: Vec<Vec<bool>>,
     broke: bool,
+    /// How many blocks were open where it starts: a `break` or a
+    /// `continue` leaves the ones opened since
+    scopes: usize,
 }
 
 pub(super) struct Checker<'a> {
@@ -132,6 +139,8 @@ pub(super) struct Checker<'a> {
     /// After a condition is inferred: what is assigned where it is true and
     /// where it is false, if the two differ.
     pub branches: Option<(Assigned, Assigned)>,
+    /// In a deferred call: the reads of variables that have no value yet
+    pub pending: Option<Vec<(LocalId, u32)>>,
     result: TyId,
 }
 
@@ -156,6 +165,7 @@ impl<'a> Checker<'a> {
             frames: Vec::new(),
             state: Some(Vec::new()),
             branches: None,
+            pending: None,
             result: TyId::UNIT,
         }
     }
@@ -206,7 +216,7 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         // 1. The names of the module
         let mut funcs: Vec<(FuncId, &'a Decl, Option<String>)> = Vec::new();
-        let mut globals: Vec<(GlobalId, &'a Decl)> = Vec::new();
+        let mut globals: Vec<(GlobalId, &'a Decl, Option<String>, u32)> = Vec::new();
         let mut tests: Vec<&'a Decl> = Vec::new();
         let mut memory: Option<u32> = None;
         let mut exports: Vec<(String, u32, &'a Decl)> = Vec::new();
@@ -270,15 +280,16 @@ impl<'a> Checker<'a> {
                             continue;
                         }
                     };
-                    if export.is_some() {
-                        self.unsupported(decl.span, "an exported global");
+                    let export = export.map(|written| written.unwrap_or_else(|| name.text.clone()));
+                    if let Some(export) = &export {
+                        exports.push((export.clone(), at, decl));
                     }
                     let id = GlobalId(self.globals.len() as u32);
                     if self.declare(name, Symbol::Global(id), at).is_some() {
                         continue;
                     }
                     self.globals.push(GlobalInfo { ty: TyId::ERROR });
-                    globals.push((id, decl));
+                    globals.push((id, decl, export, at));
                 }
                 DeclKind::Def { name, value } => {
                     if export.is_some() {
@@ -301,16 +312,23 @@ impl<'a> Checker<'a> {
                     }
                     memory = Some(at);
                     let pages = match pages {
-                        None => {
-                            self.unsupported(decl.span, "a memory with no size");
-                            0
-                        }
+                        // What the data needs, which is 1 page while a program has no data
+                        None => 1,
                         Some(pages) => match &ast.expr(*pages).kind {
-                            ast::ExprKind::Int { negative: false, radix, digits } => {
-                                u32::from_str_radix(digits, *radix).ok().filter(|&p| p <= 65536).unwrap_or_else(|| {
-                                    self.unsupported(decl.span, "a memory of more than 65536 pages");
+                            ast::ExprKind::Int { negative, radix, digits } => {
+                                let size = num_bigint::BigInt::parse_bytes(digits.as_bytes(), *radix).unwrap_or_default();
+                                if *negative && size.sign() != num_bigint::Sign::NoSign {
+                                    self.error(at, format!("memory size -{size} is negative: a size is a number of pages"));
                                     0
-                                })
+                                } else if size > num_bigint::BigInt::from(65536) {
+                                    self.error(
+                                        at,
+                                        format!("memory size {size} is more than 65536 pages, the 4 GiB a 32-bit memory addresses"),
+                                    );
+                                    0
+                                } else {
+                                    num_traits::ToPrimitive::to_u32(&size).unwrap_or(0)
+                                }
                             }
                             _ => {
                                 self.unsupported(decl.span, "a memory size that is not a number");
@@ -319,6 +337,9 @@ impl<'a> Checker<'a> {
                         },
                     };
                     let export = export.map(|written| written.unwrap_or_else(|| "memory".to_string()));
+                    if let Some(export) = &export {
+                        exports.push((export.clone(), at, decl));
+                    }
                     self.program.memory = Some(hir::Memory { pages, export });
                 }
                 DeclKind::Test(_) => {
@@ -354,13 +375,14 @@ impl<'a> Checker<'a> {
                     format!("export name '{name}' begins with 'test:', which the test build gives its tests: give it another name"),
                 );
             } else if exports[..i].iter().any(|(n, _, _)| n == name) {
-                let func = match &decl.kind {
-                    DeclKind::Func(f) => f.name.as_ref().map_or(String::new(), |n| n.text.clone()),
-                    _ => String::new(),
+                let written = match &decl.kind {
+                    DeclKind::Func(f) => format!("func {}(...)", f.name.as_ref().map_or("", |n| n.text.as_str())),
+                    DeclKind::Global { pattern, .. } => format!("global {}", pattern.span.text(self.source)),
+                    _ => "memory".to_string(),
                 };
                 self.error(
                     *at,
-                    format!("export name '{name}' is used twice: give one an explicit name, as in export \"{name}_2\" func {func}(...)"),
+                    format!("export name '{name}' is used twice: give one an explicit name, as in export \"{name}_2\" {written}"),
                 );
             }
         }
@@ -404,13 +426,13 @@ impl<'a> Checker<'a> {
                     }
                 }
                 DeclKind::Global { pattern, ty, value } => {
-                    let Some(&(id, at)) = globals.get(global_at) else { continue };
-                    if !std::ptr::eq(at, decl) {
+                    let Some((id, of, export, at)) = globals.get(global_at) else { continue };
+                    if !std::ptr::eq(*of, decl) {
                         continue;
                     }
                     global_at += 1;
                     let PatternKind::Name(name) = &pattern.kind else { continue };
-                    self.global(id, name, *ty, *value, decl.span);
+                    self.global(*id, name, *ty, *value, decl.span, export.clone(), *at);
                 }
                 _ => {}
             }
@@ -572,7 +594,17 @@ impl<'a> Checker<'a> {
         value
     }
 
-    fn global(&mut self, id: GlobalId, name: &ast::Name, ty: Option<ast::TypeId>, value: Option<ExprId>, span: Span) {
+    #[allow(clippy::too_many_arguments)]
+    fn global(
+        &mut self,
+        id: GlobalId,
+        name: &ast::Name,
+        ty: Option<ast::TypeId>,
+        value: Option<ExprId>,
+        span: Span,
+        export: Option<String>,
+        at: u32,
+    ) {
         let name_at = name.span.start;
         let name = name.text.as_str();
         let declared = ty.map(|ty| self.resolve_type(ty));
@@ -620,7 +652,7 @@ impl<'a> Checker<'a> {
                     self.unsupported(span, "a global with no value");
                     return;
                 }
-                self.program.globals.push(hir::Global { name: name.to_string(), ty, value, export: None });
+                self.program.globals.push(hir::Global { name: name.to_string(), ty, value, export, at });
             }
             None => self.error(expr.span.start, "global initializer must be a compile-time constant"),
         }
@@ -753,7 +785,7 @@ impl<'a> Checker<'a> {
         self.begin_function(TyId::UNIT);
         self.scopes.push(Scope::default());
         let body = self.statements(&test.items);
-        self.scopes.pop();
+        self.end_scope();
         hir::Func {
             name: name.to_string(),
             params: 0,
@@ -815,7 +847,31 @@ impl<'a> Checker<'a> {
         stmts
     }
 
+    /// The blocks from the `from`th open one are left where `state` is
+    /// what is assigned: their deferred calls run there, and read their
+    /// variables as they are there.
+    fn leave(&mut self, from: usize, state: &Assigned) {
+        let Some(state) = state else { return };
+        let mut unassigned = Vec::new();
+        for scope in &mut self.scopes[from..] {
+            scope.deferred.retain(|&(local, at)| {
+                let assigned = state.get(local.0 as usize).copied().unwrap_or(false);
+                if !assigned {
+                    unassigned.push((local, at));
+                }
+                assigned
+            });
+        }
+        unassigned.sort_by_key(|&(_, at)| at);
+        for (local, at) in unassigned {
+            let name = self.locals[local.0 as usize].name.clone();
+            self.error(at, format!("'{name}' may be unassigned here: assign it on every path before reading it"));
+        }
+    }
+
     pub fn end_scope(&mut self) {
+        let state = self.state.clone();
+        self.leave(self.scopes.len() - 1, &state);
         let scope = self.scopes.pop().expect("a scope to end");
         if let Some(parent) = self.scopes.last_mut() {
             parent.ended.extend(scope.names.into_iter().map(|b| (b.name, b.at)));
@@ -958,7 +1014,7 @@ impl<'a> Checker<'a> {
             StmtKind::While { cond, body } => {
                 let (cond, when_true, when_false) = self.condition(cond);
                 self.state = when_true;
-                self.frames.push(Frame { kind: FrameKind::Loop, label: None, breaks: Vec::new(), broke: false });
+                self.frames.push(Frame { kind: FrameKind::Loop, label: None, breaks: Vec::new(), broke: false, scopes: self.scopes.len() });
                 let body = self.block(*body);
                 let frame = self.frames.pop().unwrap();
                 // The loop is left where the condition is false, or by a break
@@ -967,7 +1023,13 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Loop { label, body } => {
                 let label = label.as_ref().map(|l| l.text.clone());
-                self.frames.push(Frame { kind: FrameKind::Loop, label: label.clone(), breaks: Vec::new(), broke: false });
+                self.frames.push(Frame {
+                    kind: FrameKind::Loop,
+                    label: label.clone(),
+                    breaks: Vec::new(),
+                    broke: false,
+                    scopes: self.scopes.len(),
+                });
                 let body = self.block(*body);
                 let frame = self.frames.pop().unwrap();
                 self.state = frame.breaks.into_iter().fold(None, |state, at_break| Self::join(state, Some(at_break)));
@@ -975,7 +1037,13 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Do { label, body } => {
                 let label = label.as_ref().map(|l| l.text.clone());
-                self.frames.push(Frame { kind: FrameKind::Do, label: label.clone(), breaks: Vec::new(), broke: false });
+                self.frames.push(Frame {
+                    kind: FrameKind::Do,
+                    label: label.clone(),
+                    breaks: Vec::new(),
+                    broke: false,
+                    scopes: self.scopes.len(),
+                });
                 let body = self.block(*body);
                 let frame = self.frames.pop().unwrap();
                 let end = self.state.take();
@@ -996,6 +1064,11 @@ impl<'a> Checker<'a> {
                     }
                 };
                 let when = when.map(|c| self.when(c));
+                let at_return = match &when {
+                    Some((_, when_true)) => when_true.clone(),
+                    None => self.state.clone(),
+                };
+                self.leave(0, &at_return);
                 if when.is_none() {
                     self.state = None;
                 }
@@ -1021,6 +1094,7 @@ impl<'a> Checker<'a> {
                     Some((_, when_true)) => when_true.clone(),
                     None => self.state.clone(),
                 };
+                self.leave(self.frames[frame].scopes, &at_break);
                 if let Some(state) = at_break {
                     self.frames[frame].breaks.push(state);
                 }
@@ -1056,6 +1130,11 @@ impl<'a> Checker<'a> {
                         return;
                     }
                 };
+                let at_continue = match &when {
+                    Some((_, when_true)) => when_true.clone(),
+                    None => self.state.clone(),
+                };
+                self.leave(self.frames[frame].scopes, &at_continue);
                 if when.is_none() {
                     self.state = None;
                 }
@@ -1067,7 +1146,26 @@ impl<'a> Checker<'a> {
                 self.state = when_true;
                 out.push(Stmt::Assert { cond, offset: at });
             }
-            StmtKind::Defer(e) => self.unsupported(ast.expr(*e).span, "defer"),
+            StmtKind::Defer(e) => {
+                let call = ast.expr(*e);
+                if !matches!(call.kind, ast::ExprKind::Call { .. }) {
+                    self.error(call.span.start, "defer takes a call: defer f(x)");
+                    return;
+                }
+                // The call runs where its block is left, not here: what it
+                // assigns is not assigned here, and a variable it reads
+                // needs its value there
+                let before = self.state.clone();
+                let outer = self.pending.replace(Vec::new());
+                let value = self.infer(*e);
+                let value = self.defaulted(value, Taken::Nothing);
+                let reads = std::mem::replace(&mut self.pending, outer).unwrap_or_default();
+                self.state = before;
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.deferred.extend(reads);
+                }
+                out.push(Stmt::Defer(value));
+            }
             StmtKind::PatternAssign { pattern, .. } => self.unsupported(pattern.span, "an assignment to a pattern"),
         }
     }
@@ -1190,7 +1288,7 @@ impl<'a> Checker<'a> {
             self.bind(name, var, true);
         }
         let entry = self.state.clone();
-        self.frames.push(Frame { kind: FrameKind::Loop, label: None, breaks: Vec::new(), broke: false });
+        self.frames.push(Frame { kind: FrameKind::Loop, label: None, breaks: Vec::new(), broke: false, scopes: self.scopes.len() });
         let body = self.block(body);
         let frame = self.frames.pop().unwrap();
         self.end_scope();
@@ -1226,7 +1324,7 @@ fn changes(body: &[Stmt], place: Place) -> bool {
     let in_expr = |e: &hir::Expr| global && calls(e);
     body.iter().any(|stmt| match stmt {
         Stmt::Set(target, value) => *target == place || in_expr(value) || expr_changes(value, place),
-        Stmt::Expr(e) => in_expr(e) || expr_changes(e, place),
+        Stmt::Expr(e) | Stmt::Defer(e) => in_expr(e) || expr_changes(e, place),
         Stmt::If { branches, otherwise } => branches.iter().any(|(c, b)| in_expr(c) || changes(b, place)) || changes(otherwise, place),
         Stmt::While { cond, body } => in_expr(cond) || changes(body, place),
         Stmt::Loop { body, .. } | Stmt::Do { body, .. } => changes(body, place),
@@ -1271,7 +1369,7 @@ fn calls(e: &hir::Expr) -> bool {
 
 fn stmt_calls(stmt: &Stmt) -> bool {
     match stmt {
-        Stmt::Set(_, value) | Stmt::Expr(value) => calls(value),
+        Stmt::Set(_, value) | Stmt::Expr(value) | Stmt::Defer(value) => calls(value),
         Stmt::If { branches, otherwise } => {
             branches.iter().any(|(c, b)| calls(c) || b.iter().any(stmt_calls)) || otherwise.iter().any(stmt_calls)
         }

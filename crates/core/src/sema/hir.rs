@@ -37,6 +37,8 @@ pub struct Global {
     pub ty: TyId,
     pub value: Const,
     pub export: Option<String>,
+    /// Where it is declared: the exports are in the order they are written
+    pub at: u32,
 }
 
 #[derive(Debug)]
@@ -269,6 +271,8 @@ pub enum Stmt {
         frame: u32,
         when: Option<Expr>,
     },
+    /// A call that runs where its block is left, by any way out of it
+    Defer(Expr),
     /// `offset` is where the assert is written, for a test build's report.
     Assert {
         cond: Expr,

@@ -66,7 +66,12 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
         });
     }
     let imports = module.imports.len() as u32;
-    for global in &program.globals {
+    // The exports of functions and globals, in the order they are written
+    let mut exports: Vec<(u32, Export)> = Vec::new();
+    for (i, global) in program.globals.iter().enumerate() {
+        if let Some(name) = &global.export {
+            exports.push((global.at, Export { name: name.clone(), kind: ExportKind::Global(i as u32) }));
+        }
         let ty = program.types.val_type(global.ty).expect("a global has a value");
         module.globals.push(Global { name: global.name.clone(), ty, mutable: true, init: constant(program, &global.value, global.ty) });
     }
@@ -88,9 +93,11 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
         module.funcs.push(lowered);
         let export = func.export.as_ref().or(func.test.as_ref());
         if let Some(name) = export {
-            module.exports.push(Export { name: name.clone(), kind: ExportKind::Func(imports + i as u32) });
+            exports.push((func.span.start, Export { name: name.clone(), kind: ExportKind::Func(imports + i as u32) }));
         }
     }
+    exports.sort_by_key(|(at, _)| *at);
+    module.exports = exports.into_iter().map(|(_, export)| export).collect();
     for helper in helpers {
         module.funcs.push(match helper {
             Helper::MulHi => mul_hi(),
@@ -108,7 +115,7 @@ fn has_assert(body: &[Stmt]) -> bool {
         Stmt::Assert { .. } => true,
         Stmt::If { branches, otherwise } => branches.iter().any(|(c, b)| expr_has_assert(c) || has_assert(b)) || has_assert(otherwise),
         Stmt::While { body, .. } | Stmt::Loop { body, .. } | Stmt::Do { body, .. } | Stmt::For { body, .. } => has_assert(body),
-        Stmt::Set(_, e) | Stmt::Expr(e) => expr_has_assert(e),
+        Stmt::Set(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_assert(e),
         Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has_assert),
         Stmt::Break { .. } | Stmt::Continue { .. } => false,
     })
@@ -143,6 +150,9 @@ fn constant(program: &Program, value: &Const, ty: TyId) -> Instr {
 struct Frame {
     break_label: String,
     continue_label: Option<String>,
+    /// How many blocks were open where it starts: a `break` or `continue`
+    /// runs the deferred calls of the ones opened since
+    blocks: usize,
 }
 
 /// A wasm local of a function being lowered. Its number is its place in
@@ -173,6 +183,8 @@ struct FuncLower<'a> {
     kept_calls: Vec<(&'static str, u32)>,
     helpers: &'a mut Vec<Helper>,
     frames: Vec<Frame>,
+    /// The deferred calls of each open block, in the order written
+    deferred: Vec<Vec<Expr>>,
     imports: u32,
     /// A test build: a false assert reports where it is.
     asserts: bool,
@@ -202,7 +214,18 @@ impl<'a> FuncLower<'a> {
             locals[i] = Some(slots.len() as u32);
             slots.push(Slot { name: local.name.clone(), ty, order: (class, if class == 1 { local.at } else { 0 }, i as u32) });
         }
-        FuncLower { program, func, locals, slots, kept_calls: Vec::new(), helpers, frames: Vec::new(), imports, asserts }
+        FuncLower {
+            program,
+            func,
+            locals,
+            slots,
+            kept_calls: Vec::new(),
+            helpers,
+            frames: Vec::new(),
+            deferred: Vec::new(),
+            imports,
+            asserts,
+        }
     }
 
     /// A local for an operand that a builtin at `at` in the source uses
@@ -230,6 +253,7 @@ impl<'a> FuncLower<'a> {
         let results: Vec<ValType> = types.val_type(self.func.result).into_iter().collect();
         let mut body = Vec::new();
         let stmts = &self.func.body;
+        self.deferred.push(Vec::new());
         for (i, stmt) in stmts.iter().enumerate() {
             // A return that ends the body leaves its value where the body ends
             match stmt {
@@ -237,10 +261,15 @@ impl<'a> FuncLower<'a> {
                     if let Some(value) = value {
                         self.value_or_effect(value, &mut body);
                     }
+                    self.run_deferred(1, &mut body);
                 }
                 _ => self.stmt(stmt, &mut body),
             }
         }
+        if !exits(stmts) {
+            self.run_deferred(1, &mut body);
+        }
+        self.deferred.pop();
         let returned = matches!(stmts.last(), Some(Stmt::Return { when: None, .. }));
         if !results.is_empty() && !self.func.ends && !returned {
             body.push(Instr::Unreachable);
@@ -294,12 +323,30 @@ impl<'a> FuncLower<'a> {
         }
     }
 
+    /// A block's statements, and its deferred calls where control falls
+    /// off its end.
     fn block(&mut self, stmts: &[Stmt]) -> Vec<Instr> {
         let mut out = Vec::new();
+        self.deferred.push(Vec::new());
         for stmt in stmts {
             self.stmt(stmt, &mut out);
         }
+        // (a block that ends by leaving ran them there)
+        if !exits(stmts) {
+            self.run_deferred(1, &mut out);
+        }
+        self.deferred.pop();
         out
+    }
+
+    /// The deferred calls of the innermost `blocks` open blocks, the newest
+    /// first (reference 5.4): what a way out of them runs.
+    fn run_deferred(&mut self, blocks: usize, out: &mut Vec<Instr>) {
+        let open = self.deferred.len();
+        let calls: Vec<Expr> = self.deferred[open - blocks..].iter().rev().flat_map(|block| block.iter().rev().cloned()).collect();
+        for call in calls {
+            self.stmt(&Stmt::Expr(call), out);
+        }
     }
 
     fn stmt(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
@@ -320,9 +367,10 @@ impl<'a> FuncLower<'a> {
             }
             Stmt::Expr(e) => {
                 let (instr, _) = self.expr(e);
-                out.push(instr);
                 if self.val_type(e.ty()).is_some() {
-                    out.push(Instr::Drop);
+                    effects_of(instr, out);
+                } else {
+                    out.push(instr);
                 }
             }
             Stmt::If { branches, otherwise } => {
@@ -330,7 +378,11 @@ impl<'a> FuncLower<'a> {
                 out.extend(chain);
             }
             Stmt::While { cond, body } => {
-                self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()) });
+                self.frames.push(Frame {
+                    break_label: "break".into(),
+                    continue_label: Some("continue".into()),
+                    blocks: self.deferred.len(),
+                });
                 let mut inner = vec![Instr::BrIf("break".into(), Box::new(Instr::op1(Op::I32Eqz, self.kept(cond))))];
                 inner.extend(self.block(body));
                 inner.push(Instr::Br("continue".into()));
@@ -346,7 +398,11 @@ impl<'a> FuncLower<'a> {
                     Some(name) => (format!("{name}.break"), name.clone()),
                     None => ("break".to_string(), "continue".to_string()),
                 };
-                self.frames.push(Frame { break_label: break_label.clone(), continue_label: Some(continue_label.clone()) });
+                self.frames.push(Frame {
+                    break_label: break_label.clone(),
+                    continue_label: Some(continue_label.clone()),
+                    blocks: self.deferred.len(),
+                });
                 let mut inner = self.block(body);
                 inner.push(Instr::Br(continue_label.clone()));
                 self.frames.pop();
@@ -354,17 +410,21 @@ impl<'a> FuncLower<'a> {
             }
             Stmt::Do { label, body } => {
                 let label = label.clone().unwrap_or_else(|| "do".to_string());
-                self.frames.push(Frame { break_label: label.clone(), continue_label: None });
+                self.frames.push(Frame { break_label: label.clone(), continue_label: None, blocks: self.deferred.len() });
                 let body = self.block(body);
                 self.frames.pop();
                 out.push(Instr::Block { label, result: None, body });
             }
             Stmt::For { var, count, held, body, breaks } => self.count_loop(*var, count, *held, body, *breaks, out),
+            Stmt::Defer(call) => self.deferred.last_mut().expect("a statement is in a block").push(call.clone()),
             Stmt::Return { value, when } => {
+                // The value is computed, then every open block's deferred
+                // calls run, which leave it where it is
                 let mut then = Vec::new();
                 if let Some(value) = value {
                     self.value_or_effect(value, &mut then);
                 }
+                self.run_deferred(self.deferred.len(), &mut then);
                 then.push(Instr::Return);
                 match when {
                     None => out.extend(then),
@@ -374,12 +434,14 @@ impl<'a> FuncLower<'a> {
                 }
             }
             Stmt::Break { frame, when } => {
-                let label = self.frames[self.frames.len() - 1 - *frame as usize].break_label.clone();
-                out.push(self.branch(label, when));
+                let frame = &self.frames[self.frames.len() - 1 - *frame as usize];
+                let (label, blocks) = (frame.break_label.clone(), frame.blocks);
+                self.branch(label, blocks, when, out);
             }
             Stmt::Continue { frame, when } => {
-                let label = self.frames[self.frames.len() - 1 - *frame as usize].continue_label.clone().expect("continue names a loop");
-                out.push(self.branch(label, when));
+                let frame = &self.frames[self.frames.len() - 1 - *frame as usize];
+                let (label, blocks) = (frame.continue_label.clone().expect("continue names a loop"), frame.blocks);
+                self.branch(label, blocks, when, out);
             }
             Stmt::Assert { cond, offset } => {
                 let mut then = Vec::new();
@@ -393,10 +455,22 @@ impl<'a> FuncLower<'a> {
         }
     }
 
-    fn branch(&mut self, label: String, when: &Option<Expr>) -> Instr {
-        match when {
-            None => Instr::Br(label),
-            Some(cond) => Instr::BrIf(label, Box::new(self.kept(cond))),
+    /// A `break` or `continue` to `label`, out of the blocks opened since
+    /// `blocks` were open: their deferred calls run first.
+    fn branch(&mut self, label: String, blocks: usize, when: &Option<Expr>, out: &mut Vec<Instr>) {
+        let cond = when.as_ref().map(|cond| self.kept(cond));
+        let mut then = Vec::new();
+        self.run_deferred(self.deferred.len() - blocks, &mut then);
+        match cond {
+            Some(cond) if then.is_empty() => out.push(Instr::BrIf(label, Box::new(cond))),
+            Some(cond) => {
+                then.push(Instr::Br(label));
+                out.push(Instr::If { label: None, result: None, cond: Box::new(cond), then, otherwise: Vec::new() });
+            }
+            None => {
+                out.extend(then);
+                out.push(Instr::Br(label));
+            }
         }
     }
 
@@ -450,7 +524,7 @@ impl<'a> FuncLower<'a> {
             None => self.kept(count),
         };
         out.push(Instr::LocalSet(i, Box::new(Instr::I32Const(0))));
-        self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()) });
+        self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()), blocks: self.deferred.len() });
         let body = self.block(body);
         self.frames.pop();
         let step = Instr::LocalTee(i, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(i), Instr::I32Const(1))));
@@ -755,15 +829,31 @@ impl<'a> FuncLower<'a> {
     }
 
     fn value_block(&mut self, block: &hir::Block, result: Option<ValType>) -> Vec<Instr> {
-        let mut out = self.block(&block.stmts);
+        let mut out = Vec::new();
+        self.deferred.push(Vec::new());
+        for stmt in &block.stmts {
+            self.stmt(stmt, &mut out);
+        }
+        // The deferred calls run after the value, which they leave where it is
         match &block.value {
-            Some(value) if result.is_some() => out.push(self.kept(value)),
-            Some(value) => self.stmt(&Stmt::Expr((**value).clone()), &mut out),
+            Some(value) if result.is_some() => {
+                out.push(self.kept(value));
+                self.run_deferred(1, &mut out);
+            }
+            Some(value) => {
+                self.stmt(&Stmt::Expr((**value).clone()), &mut out);
+                self.run_deferred(1, &mut out);
+            }
             // Control does not reach the end of a branch that gives no
             // value where one is due: this never runs, and is for the validator
             None if result.is_some() => out.push(Instr::Unreachable),
-            None => {}
+            None => {
+                if !exits(&block.stmts) {
+                    self.run_deferred(1, &mut out);
+                }
+            }
         }
+        self.deferred.pop();
         out
     }
 
@@ -947,6 +1037,71 @@ impl<'a> FuncLower<'a> {
             },
         }
     }
+}
+
+/// What a value does where nothing takes it. A value that does nothing
+/// and cannot trap is left out, and so is an operator that cannot trap, for
+/// what its operands do, in their order.
+fn effects_of(value: Instr, out: &mut Vec<Instr>) {
+    let mut needed = false;
+    value.walk(&mut |i| {
+        needed |= match i {
+            Instr::Op(op, _) => traps(*op),
+            Instr::LocalGet(_)
+            | Instr::GlobalGet(_)
+            | Instr::I32Const(_)
+            | Instr::I64Const(_)
+            | Instr::F32Const(_)
+            | Instr::F64Const(_) => false,
+            _ => true,
+        }
+    });
+    if !needed {
+        return;
+    }
+    match value {
+        Instr::Op(op, operands) if !traps(op) => {
+            for operand in operands {
+                effects_of(operand, out);
+            }
+        }
+        value => {
+            out.push(value);
+            out.push(Instr::Drop);
+        }
+    }
+}
+
+/// Whether an operator can trap: an integer division or remainder (by
+/// zero, and the one quotient that overflows), and a float converted to an
+/// integer that cannot hold it.
+fn traps(op: Op) -> bool {
+    use Op::*;
+    matches!(
+        op,
+        I32DivS
+            | I32DivU
+            | I32RemS
+            | I32RemU
+            | I64DivS
+            | I64DivU
+            | I64RemS
+            | I64RemU
+            | I32TruncF32S
+            | I32TruncF32U
+            | I32TruncF64S
+            | I32TruncF64U
+            | I64TruncF32S
+            | I64TruncF32U
+            | I64TruncF64S
+            | I64TruncF64U
+    )
+}
+
+/// Whether statements end by leaving their block: with a `return`, a `break`
+/// or a `continue` that has no condition.
+fn exits(stmts: &[Stmt]) -> bool {
+    matches!(stmts.last(), Some(Stmt::Return { when: None, .. } | Stmt::Break { when: None, .. } | Stmt::Continue { when: None, .. }))
 }
 
 /// Whether `code` can change what the plain read `read` gives: it sets the

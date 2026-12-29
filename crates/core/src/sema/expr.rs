@@ -607,9 +607,15 @@ impl<'a> Checker<'a> {
         match place {
             Place::Local(local) => {
                 if !self.assigned(local) {
-                    let name = self.locals[local.0 as usize].name.clone();
-                    self.error(span.start, format!("'{name}' may be unassigned here: assign it on every path before reading it"));
-                    self.assign(local);
+                    match &mut self.pending {
+                        // (a deferred call reads it where its block is left)
+                        Some(pending) => pending.push((local, span.start)),
+                        None => {
+                            let name = self.locals[local.0 as usize].name.clone();
+                            self.error(span.start, format!("'{name}' may be unassigned here: assign it on every path before reading it"));
+                            self.assign(local);
+                        }
+                    }
                 }
                 Expr { kind: ExprKind::Local(local), ty: is(ty), span }
             }

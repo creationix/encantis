@@ -1,4 +1,5 @@
 devlog/0.1.md 78a41ab9582f5a26
+devlog/0.1.md f9a1dbf4fbba572a
 devlog/0.3.md b24cea0c0475ef36
 devlog/0.5.md ed83bee5f31dce3b
 devlog/0.7.md 2eda825d0eefcebe
@@ -37,19 +38,24 @@ docs/encantis.md 37e712b280ae4975
 docs/encantis.md 384d49efa54b1dec
 docs/encantis.md 395c1ed425442047
 docs/encantis.md 39e6a8c9c7293aa8
+docs/encantis.md 3a44d45a221af297
 docs/encantis.md 401cfbfe38741f0a
 docs/encantis.md 41aa1ce5d9320f86
 docs/encantis.md 4697ff0ea3f14952
 docs/encantis.md 492ee2529e4c11f2
 docs/encantis.md 4b001dfc59eb4e7c
 docs/encantis.md 4b409bf23600e3f9
+docs/encantis.md 4bcba04092e17bea
+docs/encantis.md 4c241c40932cc474
 docs/encantis.md 4d6f3f292b2eb8eb
 docs/encantis.md 53981b01cee8990d
 docs/encantis.md 5a4c77f872316354
 docs/encantis.md 5a5bd2539ecd90e2
+docs/encantis.md 5b345530c4d46a62
 docs/encantis.md 5d1be5c69edb0282
 docs/encantis.md 64bbaf2dadfda567
 docs/encantis.md 6b85c8bc6cfcbb41
+docs/encantis.md 6b9b9101ca3f0eb5
 docs/encantis.md 6bbbb67d621a6f8e
 docs/encantis.md 6f16eff4363b777d
 docs/encantis.md 701ede3322992b4b
@@ -81,6 +87,7 @@ docs/encantis.md cb748acd0464ec7b
 docs/encantis.md cf5f39c239f3dd73
 docs/encantis.md cfb291462106d694
 docs/encantis.md d1f2f53339ad7dbd
+docs/encantis.md d3b515a17f9d502a
 docs/encantis.md d9569efb5363986a
 docs/encantis.md dd6f72a19e20a15c
 docs/encantis.md e2f67b258dbc78c5
@@ -124,6 +131,7 @@ spec/checks.md 2f92782319bc1494
 spec/checks.md 32383f944824e7bd
 spec/checks.md 3803ababf8823a9c
 spec/checks.md 469461602b63a7a9
+spec/checks.md 4705a5fb6fd666dc
 spec/checks.md 4c33cb5e1a5a812c
 spec/checks.md 4f5755f149fea8c1
 spec/checks.md 5677a8c63af9333b
@@ -140,6 +148,7 @@ spec/checks.md 892be63ab93160e0
 spec/checks.md 8ea23a8a1d22851d
 spec/checks.md 94a8df346eb306d8
 spec/checks.md 9962ad64dcac43d5
+spec/checks.md 9b0738649186c364
 spec/checks.md a0aa0d282e5fb35a
 spec/checks.md a3c4e9cc914d33f9
 spec/checks.md a864b2d7c163d901
