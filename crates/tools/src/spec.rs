@@ -109,7 +109,11 @@ fn is_marker_end(line: &str) -> bool {
 fn looks_like_marker(line: &str) -> bool {
     line.strip_prefix("<!--").is_some_and(|rest| {
         let rest = rest.trim_start();
-        rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("spec") && !rest[4..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        // (by bytes: the fourth may be inside a character of several)
+        let bytes = rest.as_bytes();
+        bytes.len() >= 4
+            && bytes[..4].eq_ignore_ascii_case(b"spec")
+            && !bytes[4..].first().is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
     })
 }
 

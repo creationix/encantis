@@ -3165,6 +3165,222 @@ export func f(c: bool) -> u32 {
 cannot continue out of a deferred expression
 ```
 
+## A literal divisor, a range bound, a variable of no register in a nested function
+
+A divisor of literal type excludes zero, as the number it is in the type the division is computed in, for a compound assignment too. A range bound is at most the values of its type. A bool converted to a float is a constant in a global's value. A nested function captures a variable of type `()` in no register.
+
+```ents
+export func f(x: f32) -> f32 => x / 1.0e-60
+```
+
+```errors
+divisor of '/' may be zero
+```
+
+```ents
+export func f(x: f32) -> f32 => x / (1.0e-60 + 0.0)
+export func g(x: f32) -> f32 {
+  let d: f32 = 1.0e-60
+  return x / d
+}
+```
+
+```errors
+cannot assign float(1e-60) to f32: not exactly representable
+```
+
+```ents
+export func f(x: u8#300) -> u8 => x
+```
+
+```errors
+range bound 300 is too large for u8, which has 256 values
+```
+
+```ents
+export func f(x: u8#256) -> u8 => x
+export func g(x: u8#255) -> u8 => x
+export func h(x: u32#4294967296) -> u32 => x
+```
+
+```ents
+export func h(x: u32#4294967297) -> u32 => x
+export func i(x: u16#65537) -> u16 => x
+export func j(x: u64#18446744073709551616) -> u64 => x
+export func k(x: u64#18446744073709551617) -> u64 => x
+```
+
+```errors
+range bound 4294967297 is too large for u32, which has 4294967296 values
+range bound 65537 is too large for u16, which has 65536 values
+range bound 18446744073709551617 is too large for u64, which has 18446744073709551616 values
+```
+
+```ents
+global g: f32 = true to f32
+global h: f64 = false to f64
+def d = true to f32
+export func f() -> f32 => g + d
+export func k() -> f64 => h
+```
+
+```ents
+func noop() { }
+export func f() -> u32 {
+  let x = noop()
+  let n: u32 = 1
+  func inner() -> u32 {
+    let y = x
+    return n
+  }
+  return inner()
+}
+```
+
+```ents
+func noop() { }
+export func f() -> u32 {
+  let x = noop()
+  let n: u32 = 1
+  func inner() {
+    x = noop()
+    n = 2
+  }
+  inner()
+  return n
+}
+```
+
+```ents
+export func f(x: f32) -> f32 => x / 0.0
+export func g(x: f64) -> f64 => x / 1.0e-400
+```
+
+```errors
+divisor of '/' may be zero
+divisor of '/' may be zero
+```
+
+```ents
+export func a() -> f64 => 1.0 / 0.0
+```
+
+```errors
+divisor of '/' may be zero
+```
+
+```ents
+export func b() -> f32 => 1.0 / 1.0e-60
+```
+
+```errors
+cannot assign float(1e+60) to f32
+```
+
+```ents
+export func c(x: f64) -> f64 => x % 0.0
+```
+
+```errors
+'%' needs integer operands, not f64
+```
+
+```ents
+export func d(x: f64) -> f64 { x /= 0.0
+  return x }
+```
+
+```errors
+divisor of '/=' may be zero
+```
+
+```ents
+export func e(p: bool, x: f64) -> f64 => x / (if p { 0.0 } else { 1.0 })
+```
+
+```errors
+divisor of '/' may be zero
+```
+
+```ents
+export func f(x: f32) -> f32 { x /= 1.0e-60
+  return x }
+```
+
+```errors
+divisor of '/=' may be zero
+```
+
+```ents
+export func g(x: f32) -> f32 => x / -0.0
+```
+
+```errors
+divisor of '/' may be zero
+```
+
+```ents
+export func h() -> f64 => 1.0 / (2.0 - 2.0)
+```
+
+```errors
+divisor of '/' may be zero
+```
+
+```ents
+export func i(x: f32) -> f32 => 1.0e-60 / x
+```
+
+```ents
+export func j() -> f32 { let v: f32 = 1.0 / 1.0e-60
+  return v }
+```
+
+```errors
+cannot assign float(1e+60) to f32
+```
+
+```ents
+export func d(x: u32) -> u32 { x /= 0
+  return x }
+export func e(x: u32) -> u32 { x %= 0
+  return x }
+export func f(p: bool, x: u32) -> u32 { x /= if p { 0 } else { 1 }
+  return x }
+```
+
+```errors
+integer '/=' by zero: it always traps
+integer '%=' by zero: it always traps
+divisor of '/=' may be zero
+```
+
+```ents
+export func f(x: u8#256) -> u8 => x
+export func g(x: u64#18446744073709551616) -> u64 => x
+```
+
+```ents
+export func a() -> u8 {
+  let b: u8 = (300 + 0)
+  return b }
+export func c(x: f32) -> f32 => x * (1.0e-60 + 0.0)
+export func d(x: f32) -> f32 => x * ((0.1 + 0.2))
+export func e(x: u8) -> u8 => x + (300 + 0)
+export func f(x: f32) -> f32 { let y: f32 = (0.1 + 0.2)
+  return y }
+export func g(x: bool) -> u32 => 1 + (x)
+```
+
+```errors
+cannot assign int(300) to u8
+cannot assign float(1e-60) to f32: not exactly representable
+cannot assign float(0.30000000000000004) to f32: not exactly representable
+cannot assign int(300) to u8
+cannot assign float(0.30000000000000004) to f32: not exactly representable
+'+' cannot be applied to bool: cast it to an integer first
+```
+
 ## What a body declares
 
 A function in a body has a name and no comptime parameter, and a generic type is declared at module level. A function of the module has a name.

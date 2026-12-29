@@ -352,13 +352,14 @@ impl<'a> FuncLower<'a> {
     /// This function's local for a variable that a nested function it calls
     /// captures: its own variable where it declares that function, and its
     /// own capture of the variable where it is another nested function.
-    fn captured(&self, callee: &hir::Func, capture: &hir::Capture) -> u32 {
+    /// None for a variable with no value (`()`), which is in no local.
+    fn captured(&self, callee: &hir::Func, capture: &hir::Capture) -> Option<u32> {
         let local = if callee.nested_in == Some(self.func.id) {
             capture.outer
         } else {
             self.func.captures.iter().find(|c| c.outer == capture.outer).expect("what a nested function it calls captures").local
         };
-        self.locals[local.0 as usize].expect("a captured variable has a local")
+        self.locals[local.0 as usize]
     }
 
     /// A call of a function: its number, its arguments and, for a nested
@@ -372,7 +373,7 @@ impl<'a> FuncLower<'a> {
         let mut passed: Vec<Instr> = args.iter().map(|a| self.kept(a)).collect();
         let mut written = Vec::new();
         for capture in &callee.captures {
-            let local = self.captured(callee, capture);
+            let Some(local) = self.captured(callee, capture) else { continue };
             passed.push(Instr::LocalGet(local));
             if capture.written {
                 written.push(local);
@@ -385,7 +386,7 @@ impl<'a> FuncLower<'a> {
     /// they go back after its own results.
     fn give_back(&self, out: &mut Vec<Instr>) {
         for capture in self.func.captures.iter().filter(|c| c.written) {
-            out.push(Instr::LocalGet(self.locals[capture.local.0 as usize].expect("a captured variable has a local")));
+            out.extend(self.locals[capture.local.0 as usize].map(Instr::LocalGet));
         }
     }
 
@@ -911,7 +912,7 @@ impl<'a> FuncLower<'a> {
                     Place::Global(_) => true,
                     Place::Local(local) => {
                         let slot = self.locals[local.0 as usize];
-                        callee.captures.iter().any(|c| c.written && Some(self.captured(callee, c)) == slot)
+                        slot.is_some() && callee.captures.iter().any(|c| c.written && self.captured(callee, c) == slot)
                     }
                 };
                 writes || args.iter().any(expr)
