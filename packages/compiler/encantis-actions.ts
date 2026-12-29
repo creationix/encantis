@@ -317,6 +317,8 @@ function refusedArrayMut(node: ohm.Node, lb: ohm.Node, mut: ohm.Node): never {
 // The first `mut` before a name: an error in a module that imports no def, and
 // the checker's to judge in one that does
 let mutBeforeName: LiteralError | null = null
+// Whether what is parsed is a module: a part of one alone imports nothing
+let ofModule = false
 const mutBefore = (text: string) => `mut goes before a literal (an array, a string or a tuple), not before ${text}`
 
 // What `mut` can be written before: a literal laid out in memory.
@@ -418,10 +420,12 @@ export const semanticsActions: Record<string, SemanticAction> = {
     mutBeforeName = null
     currentDefs = new Map()
     currentDefUses = []
-    const module: AST.Module = {
-      kind: 'Module',
-      decls: decls.children.map((d: OhmNode) => d.toAST()),
-      span: span(this),
+    ofModule = true
+    const module: AST.Module = { kind: 'Module', decls: [], span: span(this) }
+    try {
+      module.decls = decls.children.map((d: OhmNode) => d.toAST())
+    } finally {
+      ofModule = false
     }
     if (currentDefUses.length > 0) module.defUses = currentDefUses
     if (mutBeforeName && importedDefNames(module.decls).size === 0) throw mutBeforeName
@@ -1745,8 +1749,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
     let named = expr.kind === 'AnnotationExpr' ? expr.expr : expr
     while (named.kind === 'UnaryExpr' && named.op === '-') named = named.operand
     if (named.kind === 'IdentExpr') {
+      const error = new LiteralError(mutBefore(operand.sourceString), span(this))
+      if (!ofModule) throw error
       named.mut = true
-      mutBeforeName ??= new LiteralError(mutBefore(operand.sourceString), span(this))
+      mutBeforeName ??= error
       return expr
     }
     // mut "ab".fill() is mut of the call: the literal it is meant for is

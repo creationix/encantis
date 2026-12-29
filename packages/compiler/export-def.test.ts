@@ -197,7 +197,7 @@ test('the names of exports are apart, a def\'s too', () => {
 // for the same, or compiles to the same bytes, with the def in the module and
 // with it imported
 describe('an imported def is what one of the module is', () => {
-  const VALUES = ['2', '-3', '128', '300', '0.5', '0.1', '1.5e30', 'true', '2:u8', '-3:i8', '0.5:f32', 'true:bool', '(7)', '1 + 1', '1.0 / 4.0', '1.0 / 3.0', '(1 + 1):u8', '2:u8 + 1', '1 << 40 >> 38', '1.5 to u32', '300 as u8', '!true', '16 * 16', '~3', '-(2 * 3)', '1 << 40', '3 as u8', 'sizeof(u64)', '2:u32#9', '2:Byte', '(2:Byte)', '0x1F', `'a'`]
+  const VALUES = ['2', '-3', '128', '300', '0.5', '0.1', '1.5e30', 'true', '2:u8', '-3:i8', '0.5:f32', 'true:bool', '(7)', '1 + 1', '1.0 / 4.0', '1.0 / 3.0', '(1 + 1):u8', '2:u8 + 1', '1 << 40 >> 38', '1.5 to u32', '300 as u8', '!true', '(300 as u8):u16', '(0.1:f32):f64', '(300 as Byte) as i32', '2:u128', '1:u128 << 100', '(1:u8 << 3) + 2', '0 - 1 >> 40', '16 * 16', '~3', '-(2 * 3)', '1 << 40', '3 as u8', 'sizeof(u64)', '2:u32#9', '2:Byte', '(2:Byte)', '0x1F', `'a'`]
   const USES = [
     'data cell = n\nexport func f() -> u32 => cell as u32',
     'data cell: *u8 = n\nexport func f() -> u8 => cell.*',
@@ -324,6 +324,8 @@ test "t" {
     expect(of('import "./lib" "n" def n\nfunc f() -> *u32 => &n', 'type Small = u32#8\nexport def n = 2:Small')).toEqual([])
     expect(of('import "./lib" "n" def n\nfunc f() -> u32 => n + n', 'export def n = 1 / 0')).toHaveLength(1)
     expect(of('import "./lib" "n" def n\nfunc f() -> u8 => n + n', 'export def n = 300:u8')).toHaveLength(1)
+    expect(of('type Row = [m]u8\nfunc f(p: *Row) -> u32 => p.len\ndef m = 1 / n\nimport "./lib" "n" def n', 'export def n = 0')).toHaveLength(1)
+    expect(of('import "./lib" "n" def n\nfunc f() -> *u32 => &n', `export def n = ${'1 + '.repeat(99)}1`)).toEqual([])
     expect(of('func f() -> *u32 => &m\ndef m = 2:u32#n\nimport "./lib" "n" def n', 'export def n = 8')).toEqual([])
   })
 
@@ -348,6 +350,9 @@ test "t" {
     expect(parse('func f(m: u32) -> u32 => mut m').errors).toHaveLength(1)
     expect(wrong('test "t" { def m = n  data cell = mut m  cell.* = 3  assert cell.* == 3 }')).toEqual([])
     expect(wrong('export func f() -> u32 { test_only()  return 1 }\nfunc test_only() { let x = mut n }')).toHaveLength(1)
+    const uses = 'func get() -> u32 => 2\nfunc use(comptime g: () -> u32) -> u32 => g()\nexport func f() -> u32 => use(mut get)'
+    expect(wrong(uses)).toEqual(['mut goes before a literal (an array, a string or a tuple), not before get'])
+    expect(parse('mut foo', { startRule: 'Expr' }).errors).toHaveLength(1)
     const late = 'export func f(n: u32) -> u32 => mut n\ntest "t" { import "./blocks" "stone" def n }'
     expect(errs(late)).toEqual(['1: mut goes before a literal (an array, a string or a tuple), not before n'])
   })

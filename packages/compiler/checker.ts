@@ -2245,10 +2245,35 @@ class CheckContext {
   withImportedDefs(module: AST.Module): AST.Module {
     return putImportedDefs(module, (decl, item) => {
       const def = this.exportsOf(decl)?.get(item.name)
-      const owner = def && this.program?.get(resolveModulePath(decl.module, this.filePath as string, this.aliases))
-      const value = def && owner?.defsAsWritten.get(def)?.value
-      return value && def.kind === 'def' ? literalOf(value, def.type, def.value) : null
-    })
+      const owner = this.program?.get(resolveModulePath(decl.module, this.filePath as string, this.aliases))
+      if (!owner || def?.kind !== 'def' || owner.noDefs.has(def)) return undefined
+      const value = owner.defsAsWritten.get(def)?.value
+      if (!value) return null
+      // (one refused where it is declared has its error there)
+      return owner.errors.some((e) => value.span.start <= e.offset && e.offset < value.span.end) ? undefined : owner.withPlainTypes(value)
+    }, ({ name, span }) => this.error(span.start, `mut goes before a literal (an array, a string or a tuple), not before ${name}`))
+  }
+
+  // A def's value with each type written in it by the name the language has for
+  // it, as a name of this module means nothing in another; null where it has
+  // none, as a brand
+  private withPlainTypes(value: AST.Expr): AST.Expr | null {
+    const plain = structuredClone(value)
+    const name = (node: unknown): boolean => {
+      if (Array.isArray(node)) return node.every(name)
+      if (node === null || typeof node !== 'object') return true
+      const e = node as AST.Expr
+      if ((e.kind === 'AnnotationExpr' || e.kind === 'CastExpr') && e.type.kind === 'TypeRef') {
+        const sym = this.moduleScope.symbols.get(e.type.name)
+        const of = sym?.kind === 'type' && !opaqueBrand(sym.type) ? unwrap(sym.type) : null
+        if (of?.kind !== 'primitive') return false
+        const { span } = e.type
+        const bound: AST.Expr | undefined = of.max === undefined ? undefined : { kind: 'LiteralExpr', value: { kind: 'int', value: BigInt(of.max), radix: 10 }, span }
+        e.type = { kind: 'PrimitiveType', name: of.name as AST.PrimitiveType['name'], ...(bound && { bound }), span }
+      }
+      return Object.values(e).every(name)
+    }
+    return name(plain) ? plain : null
   }
 
   checkModule(module: AST.Module): void {
@@ -8616,11 +8641,8 @@ class CheckContext {
     // Record this as a reference to the symbol
     this.recordReference(expr.name, expr.span.start)
     this.readAs.set(expr, sym)
-    // (an imported def that is no literal, or none that is known here)
-    if (expr.mut && !this.noDefs.has(sym)) {
-      this.error(expr.span.start, `mut goes before a literal (an array, a string or a tuple), not before ${expr.name}`)
-      return RECOVERY
-    }
+    // (refused in withImportedDefs)
+    if (expr.mut) return RECOVERY
 
     switch (sym.kind) {
       case 'local':
@@ -20398,32 +20420,6 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
 // (path: the steps from the variable to the part, null for an element that a
 // number picks)
 interface Part { sym: Symbol; root: AST.IdentExpr; key: string; picked: boolean; path: readonly (string | null)[] }
-
-// What a def was written as, for a module that imports it: its literals, what
-// computes with them, and the type written on it, by the name the language has
-// for it. Or null, for one that stays a name: of a brand or a wide integer,
-// which no literal is written in, or made of anything else, which is no literal
-// where it is declared either.
-function literalOf(value: AST.Expr, type: ResolvedType, constant: StoredValue): AST.Expr | null {
-  if (isLiteralType(type)) return isLiteralNumber(value) ? value : null
-  const { span } = value
-  let core = ungrouped(value)
-  while (core.kind === 'AnnotationExpr') core = ungrouped(core.expr)
-  const cast = core.kind === 'CastExpr' ? core : null
-  const written = cast ? cast.expr : core
-  if (!isLiteralNumber(written) && !(written.kind === 'LiteralExpr' && written.value.kind === 'bool')) return null
-  if (core === value && isBool(type)) return value
-  const of = unwrap(type)
-  if (opaqueBrand(type) || of.kind !== 'primitive' || WIDE.has(of.name)) return null
-  // (one refused where it is declared has its error there)
-  const bounds = integerBounds(of)
-  if (constant.kind === 'int' && bounds && (constant.value < bounds.min || constant.value > bounds.max || (of.max !== undefined && constant.value >= of.max))) return null
-  const bound: AST.Expr | undefined = of.max === undefined ? undefined : { kind: 'LiteralExpr', value: { kind: 'int', value: BigInt(of.max), radix: 10 }, span }
-  const typed: AST.Type = { kind: 'PrimitiveType', name: of.name as AST.PrimitiveType['name'], ...(bound && { bound }), span }
-  const literal: AST.Expr = cast ? { ...cast, type: typed } : { kind: 'AnnotationExpr', expr: core, type: typed, span }
-  return ungrouped(value) === value ? literal : { kind: 'TupleExpr', elements: [{ kind: 'Arg', name: null, value: literal, span }], span }
-}
-const WIDE: ReadonlySet<string> = new Set(['u128', 'i128', 'u256', 'i256', 'u512', 'i512'])
 
 // Whether two parts of one variable may be the same, or one in the other
 function mayMeet(a: Part['path'], b: Part['path']): boolean {

@@ -12,11 +12,13 @@ import { negatedLiteral } from './ast'
 interface Def { value: AST.Expr; decl: number; own: boolean }
 // (null: a name that is something else there, in a test that declares it)
 type Defs = Map<string, Def | null>
+type Below = 'none' | 'types' | 'all'
 
 // Gives the module itself where it imports no def, and a copy otherwise.
-// `literal`: what the def an import names was written as, or null for one
-// that stays a name.
-export function putImportedDefs(given: AST.Module, literal: (decl: AST.ImportDecl, item: AST.ImportItem) => AST.Expr | null): AST.Module {
+// `written`: what the def an import names was written as, null for one that
+// stays a name, undefined for one that is refused. `refuse`: `mut` before a name
+// that is no literal.
+export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDecl, item: AST.ImportItem) => AST.Expr | null | undefined, refuse: (name: AST.IdentExpr) => void): AST.Module {
   if (importedDefNames(given.decls).size === 0) return given
   const module = structuredClone(given)
   const uses: AST.DefUse[] = []
@@ -27,9 +29,15 @@ export function putImportedDefs(given: AST.Module, literal: (decl: AST.ImportDec
 
   let defs: Defs = new Map()
   let ofModule: Defs = new Map()
-  const defOf = (name: string, body: boolean) => {
+  // (none is known of these, and so nothing is said of them)
+  const refused = new Set<string>()
+  // The def a name is. `below`: whether one declared below it is known: 'all'
+  // are in a body, and those imported are in a type.
+  const defOf = (name: string, below: Below) => {
     const def = defs.get(name)
-    return def === undefined && body ? ofModule.get(name) : def
+    if (def !== undefined || below === 'none') return def
+    const later = ofModule.get(name)
+    return below === 'types' && later?.own ? undefined : later
   }
 
   const declare = (node: AST.ImportDecl | AST.DefDecl) => {
@@ -39,29 +47,38 @@ export function putImportedDefs(given: AST.Module, literal: (decl: AST.ImportDec
     }
     for (const item of node.items) {
       const { ident } = item.item
-      const value = item.item.kind === 'ImportDef' ? literal(node, item) : null
-      if (typeof ident === 'string') defs.set(ident, value && literals(value) <= MOST ? { value, decl: item.item.span.start, own: false } : null)
+      const value = item.item.kind === 'ImportDef' ? written(node, item) : null
+      if (typeof ident !== 'string') continue
+      if (value === undefined) refused.add(ident)
+      defs.set(ident, value && literals(value) < Infinity ? { value, decl: item.item.span.start, own: false } : null)
     }
   }
 
   // (`typed`: a type is written after it)
-  const walk = (tree: unknown, body: boolean, typed = false): void => {
+  let judging = false
+  const walk = (tree: unknown, below: Below, typed = false): void => {
     if (Array.isArray(tree)) {
-      for (const e of tree) walk(e, body)
+      for (const e of tree) walk(e, below)
       return
     }
     if (tree === null || typeof tree !== 'object' || tree instanceof Uint8Array) return
     const node = tree as AST.Expr | AST.Declaration | AST.TestItem | AST.Arg
     switch (node.kind) {
       case 'IdentExpr': {
-        const def = defOf(node.name, body)
-        if (!def) return
+        const def = defOf(node.name, below)
+        if (!def) {
+          if (node.mut && judging && !refused.has(node.name)) refuse(node)
+          return
+        }
         const value = writtenAt(def, node.span)
         if (node.mut) {
           // (mut goes on the literal itself, as the parser puts it)
-          const written = value.kind === 'AnnotationExpr' && !typed ? value.expr : value
-          if (written.kind !== 'LiteralExpr' && written.kind !== 'TupleExpr') return
-          written.mut = true
+          const literal = value.kind === 'AnnotationExpr' && !typed ? value.expr : value
+          if (literal.kind !== 'LiteralExpr' && literal.kind !== 'TupleExpr') {
+            if (judging) refuse(node)
+            return
+          }
+          literal.mut = true
         }
         uses.push({ decl: def.decl, at: node.span.start })
         change(node, value)
@@ -69,7 +86,7 @@ export function putImportedDefs(given: AST.Module, literal: (decl: AST.ImportDec
       }
       case 'Arg': {
         // The value of (n:) is the second n in (n: n)
-        const def = node.value === null && node.name ? defOf(node.name, body) : undefined
+        const def = node.value === null && node.name ? defOf(node.name, below) : undefined
         if (def) {
           uses.push({ decl: def.decl, at: node.span.start })
           const { start } = node.span
@@ -81,7 +98,7 @@ export function putImportedDefs(given: AST.Module, literal: (decl: AST.ImportDec
       case 'UnaryExpr': {
         // (a sign before a number is the number's)
         const signs = node.op === '-' && node.operand.kind !== 'LiteralExpr'
-        walk(node.operand, body)
+        walk(node.operand, below)
         const { operand } = node
         if (signs && operand.kind === 'LiteralExpr' && (operand.value.kind === 'int' || operand.value.kind === 'float')) {
           change(node, { ...operand, value: negatedLiteral(operand.value), span: { start: node.span.start, end: operand.span.end } })
@@ -89,26 +106,26 @@ export function putImportedDefs(given: AST.Module, literal: (decl: AST.ImportDec
         return
       }
       case 'AnnotationExpr':
-        walk(node.type, body)
-        walk(node.expr, body, true)
+        walk(node.type, below)
+        walk(node.expr, below, true)
         return
       case 'AssignmentStmt': {
         // What is assigned to is a place, with the name it is written with
         let place: unknown = node.target
         for (let p = place as AST.Expr; p.kind === 'MemberExpr' || p.kind === 'IndexExpr' || p.kind === 'SliceExpr'; p = p.object) {
-          walk(Object.entries(p).flatMap(([key, value]) => (key === 'object' || key === 'span' ? [] : [value])), body)
+          walk(Object.entries(p).flatMap(([key, value]) => (key === 'object' || key === 'span' ? [] : [value])), below)
           place = null
         }
-        if (place !== null && (place as AST.Expr).kind !== 'IdentExpr') walk(place, body)
-        walk(node.value, body)
+        if (place !== null && (place as AST.Expr).kind !== 'IdentExpr') walk(place, below)
+        walk(node.value, below)
         return
       }
       case 'ImportDecl':
-        walk(node.items, body)
+        walk(node.items, below)
         declare(node)
         return
       case 'DefDecl':
-        walk(node.value, body)
+        walk(node.value, below)
         declare(node)
         return
       case 'TestDecl': {
@@ -116,16 +133,15 @@ export function putImportedDefs(given: AST.Module, literal: (decl: AST.ImportDec
         const outer = defs
         defs = new Map(outer)
         for (const child of node.children) {
-          walk(child, !DECLARATIONS.has(child.kind))
+          walk(child, DECLARATIONS.has(child.kind) ? 'none' : 'all')
           if ((child.kind === 'DataDecl' || child.kind === 'FuncDecl') && child.ident) defs.set(child.ident, null)
         }
         defs = outer
         return
       }
     }
-    // (a type names a def wherever it is declared)
-    const all = body || TYPES.has(node.kind)
-    for (const [key, value] of Object.entries(node)) if (key !== 'span') walk(value, all || (node.kind === 'FuncDecl' && key === 'body'))
+    const inside = below === 'none' && TYPES.has(node.kind) ? 'types' : below
+    for (const [key, value] of Object.entries(node)) if (key !== 'span') walk(value, node.kind === 'FuncDecl' && key === 'body' ? 'all' : inside)
   }
 
   // The module's defs first, each seeing those above it, for the bodies and
@@ -135,11 +151,12 @@ export function putImportedDefs(given: AST.Module, literal: (decl: AST.ImportDec
   defs = new Map()
   for (const decl of module.decls) {
     const item = decl.kind === 'ExportDecl' ? decl.item : decl
-    if (item.kind === 'ImportDecl' || item.kind === 'DefDecl') walk(item, false)
+    if (item.kind === 'ImportDecl' || item.kind === 'DefDecl') walk(item, 'none')
   }
   ofModule = defs
   defs = new Map()
-  walk(module.decls, false)
+  judging = true
+  walk(module.decls, 'none')
   const known = new Set(module.defUses?.map((use) => use.at))
   const all = [...(module.defUses ?? []), ...uses.filter((use) => !known.has(use.at))]
   if (all.length > 0) module.defUses = all
@@ -163,8 +180,9 @@ export function importedDefNames(items: readonly (AST.Declaration | AST.TestItem
 // How many literals a def's value is made of, where it is numbers and bools,
 // operators, and types of the language's own on them; Infinity where it is
 // anything else. One that names something stays a name, whose constant the
-// checker knows, and so does one of more than MOST: each def of a chain
-// (def b = a + a, def c = b + b) may be twice the one before it.
+// checker knows, and so does one of the module that is
+// more than MOST: each def of a chain (def b = a + a, def c = b + b) may be twice
+// the one before it.
 const MOST = 64
 function literals(e: AST.Expr): number {
   switch (e.kind) {
