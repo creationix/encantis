@@ -317,6 +317,13 @@ pub(super) struct Checker<'a> {
     /// While a value given to a place is looked at: which place, as a
     /// message says it (`argument 1: `)
     pub given_as: String,
+    /// While a value given to a place of a float type is looked at: that
+    /// type, which a message that proposes a cast to a float names
+    pub float_to: Option<TyId>,
+    /// Set for the expression inferred next: it is an operand of an
+    /// operator, which holds a refused meeting of a float and an integer
+    /// to the float's type (`hir::ExprKind::AtFloat`)
+    pub operand: bool,
     /// The type each branch of an `if` had before the branches agreed,
     /// by where it is: said where an `if` among the branches of another
     /// does not agree with them
@@ -395,6 +402,9 @@ pub(super) struct Checker<'a> {
     pub flow: Vec<Vec<Diagnostic>>,
     /// Whether each def's value names something (`names_something`)
     pub(super) def_named: std::collections::HashMap<usize, bool>,
+    /// The defs whose value is refused where it is written: such a def is
+    /// refused where it is named, and no variable of its name is read
+    pub(super) def_refused: std::collections::HashSet<usize>,
     /// After a condition is inferred: what is assigned where it is true and
     /// where it is false, if the two differ.
     pub branches: Option<(Assigned, Assigned)>,
@@ -432,6 +442,8 @@ impl<'a> Checker<'a> {
             taking: super::expr::Taken::Nothing,
             bind_at: None,
             given_as: String::new(),
+            float_to: None,
+            operand: false,
             branch_types: HashMap::new(),
             branch_if: None,
             branch_ifs: Vec::new(),
@@ -470,6 +482,7 @@ impl<'a> Checker<'a> {
             nested_done: Vec::new(),
             flow: Vec::new(),
             def_named: Default::default(),
+            def_refused: Default::default(),
             refused_nested: Default::default(),
             test_paths: Default::default(),
         }
@@ -1115,7 +1128,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a constant's value holds a part refused where it is.
-    fn holds_refused(&self, value: Span) -> bool {
+    pub(super) fn holds_refused(&self, value: Span) -> bool {
         self.refused_parts.iter().any(|part| part.start >= value.start && part.end <= value.end)
     }
 
@@ -1622,6 +1635,9 @@ impl<'a> Checker<'a> {
         // is named: the def is the number it comes to
         let named = self.names_something(value);
         self.def_named.insert(id, named);
+        if expr.is_error() {
+            self.def_refused.insert(id);
+        }
         if let (true, Ty::Is(_), Some(number)) = (named, &expr.ty, self.constant_value(&expr)) {
             expr.kind = hir::ExprKind::Const(number);
         }
@@ -1686,7 +1702,10 @@ impl<'a> Checker<'a> {
             Some(ty) => {
                 // (a struct type written gives the literals of a set their layout)
                 let layout = self.is_compound(ty).then_some(ty);
+                let float = self.types().is_float(ty).then_some(ty);
+                let float_to = std::mem::replace(&mut self.float_to, float);
                 let value = self.infer_with(value, layout);
+                self.float_to = float_to;
                 runs = !value.is_error() && matches!(value.ty, Ty::Is(_)) && !self.constants_alone(&value);
                 self.coerce(value, ty, "")
             }
@@ -1697,7 +1716,9 @@ impl<'a> Checker<'a> {
         };
         let takes = std::mem::replace(&mut self.cx.takes, around);
         let ty = expr.ty();
-        self.globals[id.0 as usize].ty = declared.unwrap_or(ty);
+        // (a global with no type written is of its value's type without a
+        // range: it is assigned any value of that type)
+        self.globals[id.0 as usize].ty = declared.unwrap_or_else(|| self.program.types.base(ty));
         // (a value that takes in too much says so, and nothing more; a
         // literal that is refused is still one: nothing would run for it)
         let said = self.diagnostics.len();
@@ -2124,7 +2145,21 @@ impl<'a> Checker<'a> {
     /// it was.
     pub fn condition(&mut self, cond: &Cond) -> (hir::Expr, Assigned, Assigned) {
         match cond {
-            Cond::Expr(e) => self.bool_condition(*e),
+            Cond::Expr(e) => {
+                // (a condition is given to no place of a float type)
+                let around = self.float_to.take();
+                let (condition, when_true, when_false) = self.bool_condition(*e);
+                self.float_to = around;
+                // (past a condition that always traps nothing runs, neither
+                // what it guards nor what it does not: no variable is
+                // read unassigned there)
+                if self.trapped {
+                    let locals = self.locals.len();
+                    let all = |state: Assigned| state.map(|_| vec![true; locals]);
+                    return (condition, all(when_true), all(when_false));
+                }
+                (condition, when_true, when_false)
+            }
             Cond::Let { pattern, .. } => {
                 self.unsupported(pattern.span, "if let");
                 (hir::Expr::error(pattern.span), self.state.clone(), self.state.clone())

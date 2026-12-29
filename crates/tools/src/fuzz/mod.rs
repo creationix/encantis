@@ -271,16 +271,28 @@ fn counts_bool(source: &str) -> bool {
     })
 }
 
-/// How many constants a module converts to another type where it runs.
+/// How many `f32` constants a module widens to `f64` where it runs.
 fn converted(text: &str) -> usize {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let conversion = |line: &str| {
-        ["f64.promote_f32", "f32.demote_f64", "i32.wrap_i64", "i64.extend_i32_"].iter().any(|c| line.starts_with(c))
-            || line.contains(".convert_i")
-            || line.contains(".trunc_")
-            || line.contains(".reinterpret_")
-    };
-    lines.windows(2).filter(|w| w[0].contains(".const ") && conversion(w[1])).count()
+    lines.windows(2).filter(|w| w[0].starts_with("f32.const ") && w[1].starts_with("f64.promote_f32")).count()
+}
+
+/// Whether a def's value calls something as a method: `(1.0:f32).abs()`.
+fn def_calls_method(source: &str) -> bool {
+    source.lines().filter(|line| line.trim_start().starts_with("def ")).any(|line| {
+        let bytes = line.as_bytes();
+        (1..bytes.len()).any(|i| {
+            bytes[i] == b'.'
+                && bytes.get(i + 1).is_some_and(|c| c.is_ascii_lowercase())
+                && line[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count()
+                    == line[i + 1..].find('(').unwrap_or(usize::MAX)
+        })
+    })
+}
+
+/// How many operations on floats a module has, constants aside.
+fn float_operations(text: &str) -> usize {
+    text.lines().map(str::trim).filter(|line| (line.starts_with("f32.") || line.starts_with("f64.")) && !line.contains(".const ")).count()
 }
 
 /// A module's text without the instructions that cut an integer to 8 or 16
@@ -439,10 +451,10 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         return Verdict::Skip("not supported yet");
     }
     if ours.errors != theirs.errors {
-        // The length of a place is a constant (a decision, issue 875): the
-        // TypeScript compiler takes it for one only of a named variable
+        // The length of a place is a constant (a decision): the TypeScript
+        // compiler takes it for none of a global (issue 884)
         if source.contains(".len") && length_of_a_place(&ours.errors, &theirs.errors) {
-            return Verdict::Skip("on purpose: the length of a place is a constant (#875)");
+            return Verdict::Skip("on purpose: the length of a global is a constant (#884)");
         }
         if said_again(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: an error in a def's value is said once");
@@ -490,7 +502,18 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         let other_results = ran.starts_with("the exports give other");
         let (a, b) = (printed(ours.wasm.as_deref()), printed(theirs.wasm.as_deref()));
         if (converted(&b) > converted(&a) || counts_bool(source)) && !other_results {
-            return Verdict::Skip("on purpose: a constant converted to another type is one constant");
+            return Verdict::Skip("on purpose: a constant converted to another type is one constant (#890)");
+        }
+        // A def is the number its value comes to (a decision): the
+        // TypeScript compiler writes a float operation out where a builtin
+        // in the def's value is called as a method
+        if def_calls_method(source) && float_operations(&b) > float_operations(&a) && !other_results {
+            return Verdict::Skip("on purpose: a def is the number it comes to");
+        }
+        // A memory exported under the empty name is exported, as a function
+        // or a global is (a decision): the TypeScript compiler leaves it out
+        if source.contains("export \"\" memory") && !other_results {
+            return Verdict::Skip("on purpose: a memory exported under the empty name is exported");
         }
         // The TypeScript compiler leaves out the cut of a value to 8 or 16
         // bits where it proves the value in range (crates/tools/differs.txt)

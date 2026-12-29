@@ -56,9 +56,18 @@ impl<'a> Checker<'a> {
         // (a struct type written gives the literals of a set their layout)
         let layout = self.is_compound(want).then_some(want);
         let around = std::mem::replace(&mut self.given_as, prefix.to_string());
+        let float = self.types().is_float(want).then_some(want);
+        let float_to = std::mem::replace(&mut self.float_to, float);
         let value = self.infer_with(e, layout);
         self.given_as = around;
+        self.float_to = float_to;
         self.coerce(value, want, prefix)
+    }
+
+    /// The float a float literal that meets an integer proposes to cast
+    /// the integer to: the one the value is given to, else `f64`.
+    fn float_shown(&self) -> String {
+        self.show(self.float_to.unwrap_or(TyId::F64))
     }
 
     pub fn coerce(&mut self, mut value: Expr, want: TyId, prefix: &str) -> Expr {
@@ -486,6 +495,10 @@ impl<'a> Checker<'a> {
     /// A conversion to a type, computed where its operand is a constant.
     fn convert(&mut self, how: Conversion, mut value: Expr, ty: TyId) -> Expr {
         let span = value.span;
+        // (what is refused is refused still, of the type it is converted to)
+        if matches!(value.kind, ExprKind::Error) {
+            return Expr { kind: ExprKind::Error, ty: is(ty), span };
+        }
         // A value widened where it stands, as a member of a set is to the
         // type the set agrees on, and widened again by what the set is
         // given to, is widened once, from its own type: a u8 beside an
@@ -809,7 +822,16 @@ impl<'a> Checker<'a> {
         self.deeper(1);
         // (what is given no layout gives none of a receiver's on)
         let alone_first = std::mem::take(&mut self.alone_first);
-        let value = self.infer_unseen(id);
+        // (parentheses around an operand are around the operand still)
+        let operand = std::mem::take(&mut self.operand);
+        self.operand = operand && matches!(self.ast.expr(id).kind, ast::ExprKind::Paren(_));
+        let mut value = self.infer_unseen(id);
+        self.operand = false;
+        // Only the next operand of an operator is held to the float of a
+        // refused meeting: anywhere else it is refused, and no more
+        if !operand && matches!(value.kind, ExprKind::AtFloat) {
+            value = Expr::error(value.span);
+        }
         self.alone_first = alone_first;
         self.shallower(1);
         self.saw(id, &value);
@@ -903,7 +925,10 @@ impl<'a> Checker<'a> {
             }
             ast::ExprKind::Unary { op, operand } => self.unary(*op, *operand, span),
             ast::ExprKind::Binary { op, lhs, rhs } => {
-                let (a, b) = (self.infer(*lhs), self.infer(*rhs));
+                self.operand = true;
+                let a = self.infer(*lhs);
+                self.operand = true;
+                let b = self.infer(*rhs);
                 self.binary(*op, a, b, span)
             }
             ast::ExprKind::Cast { expr, how, ty } => self.cast(*expr, *how, *ty, span),
@@ -917,6 +942,10 @@ impl<'a> Checker<'a> {
                 if value.is_error() && ty != TyId::ERROR {
                     self.refused_parts.push(span);
                     return Expr { kind: ExprKind::Error, ty: is(ty), span };
+                }
+                // (and so is one refused before the type was written on it)
+                if value.refused() {
+                    self.refused_parts.push(span);
                 }
                 value
             }
@@ -1051,6 +1080,12 @@ impl<'a> Checker<'a> {
         if let Some(Symbol::Def(id)) = self.visible_symbol(&name.text) {
             if self.def_named.get(&id).copied().unwrap_or(true) {
                 if let Some((local, _)) = self.behind(&name.text, span.start) {
+                    // (a def whose value is refused is refused where it is
+                    // named, as its value put in would be)
+                    self.def_value(id);
+                    if self.def_refused.contains(&id) {
+                        return Expr::error(span);
+                    }
                     let ty = self.locals[local.0 as usize].ty;
                     return self.read_place(Place::Local(local), ty, span);
                 }
@@ -1289,7 +1324,11 @@ impl<'a> Checker<'a> {
             self.infer(value);
             return Expr::error(span);
         }
+        // (the value is given to the variable's type, as in `x = x op e`)
+        let float = self.types().is_float(ty).then_some(ty);
+        let float_to = std::mem::replace(&mut self.float_to, float);
         let value = self.infer(value);
+        self.float_to = float_to;
         // A struct, a tuple or an array has no operators. (One on the right
         // of a number's is a value that does not meet the number's type.)
         if !value.is_error() && self.is_compound(ty) {
@@ -1355,7 +1394,22 @@ impl<'a> Checker<'a> {
         true
     }
 
+    /// An operator on two operands. One of them that is a refused meeting
+    /// of a float and an integer is held to the float's type, and what is
+    /// computed from it is refused as it is.
     pub fn binary(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
+        let held = matches!(a.kind, ExprKind::AtFloat) || matches!(b.kind, ExprKind::AtFloat);
+        let value = self.binary_of(op, a, b, span);
+        match value.ty {
+            Ty::Is(ty) if held && !value.refused() && ty != TyId::ERROR => {
+                let kind = if ty == TyId::BOOL { ExprKind::Error } else { ExprKind::AtFloat };
+                Expr { kind, ty: is(ty), span }
+            }
+            _ => value,
+        }
+    }
+
+    fn binary_of(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
         if matches!(op, BinOp::And | BinOp::Or) {
             // Each operand is a bool, which is said of each that is not;
             // the whole is one whatever they are
@@ -1493,10 +1547,11 @@ impl<'a> Checker<'a> {
                 let ty = self.program.types.base(concrete);
                 if self.types().is_int(ty) && !set.is_int() {
                     let message = format!(
-                        "float literal {} meets {}: write {} to f64",
+                        "float literal {} meets {}: write {} to {}",
                         set.show_written(),
                         self.show(concrete),
-                        self.cast_operand(other.span)
+                        self.cast_operand(other.span),
+                        self.float_shown()
                     );
                     // (said at the integer, whichever side it is written on)
                     self.error(other.span.start, message);
@@ -1700,8 +1755,8 @@ impl<'a> Checker<'a> {
             return Expr { kind, ty: Ty::Lit(set), span };
         }
         // A literal left operand with a count that is no literal, and the
-        // operands of a rotation, default first
-        let a = self.defaulted(a, Taken::Nothing);
+        // operands of a rotation, default first, where any type would do
+        let a = self.defaulted(a, Taken::Any);
         if a.is_error() {
             return Expr::error(span);
         }
@@ -1746,7 +1801,10 @@ impl<'a> Checker<'a> {
         // type. (A tuple cast `as` a type is made one of it: the type first.)
         let made = how == ast::Conversion::As && matches!(super::check::ungrouped(self.ast, operand), ast::ExprKind::Tuple(..));
         let early = made.then(|| self.resolve_type(ty));
+        // (what is cast is given to no place of a float type)
+        let float_to = self.float_to.take();
         let value = self.infer(operand);
+        self.float_to = float_to;
         let to = early.unwrap_or_else(|| self.resolve_type(ty));
         // Every value of a float literal type, truncated, is a value of
         // the integer type it is cast to (reference 2.10): what would trap
@@ -1767,7 +1825,11 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         if value.is_error() {
-            // (a cast of what is refused is of its type all the same)
+            // (a cast of what is refused is of its type all the same,
+            // unless a constant in it is refused: that is no number)
+            if self.holds_refused(self.ast.expr(operand).span) {
+                return Expr::error(span);
+            }
             return Expr { kind: ExprKind::Error, ty: is(to), span };
         }
         let from = value.ty();
@@ -2083,7 +2145,7 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         // (of a receiver that is refused nothing more is said, though it has a type)
-        let refused = value.is_error() || value.refused();
+        let refused = value.is_error() || value.refused() || self.holds_refused(value.span);
         if refused || matches!(symbol, Some(Symbol::Other)) || (func.is_none() && builtin.is_none()) {
             let mut shown = vec![self.show_ty(&value.ty)];
             for arg in args {
@@ -2289,8 +2351,13 @@ impl<'a> Checker<'a> {
                 _ => None,
             }) {
                 let (ty, at) = concrete[0];
-                let message =
-                    format!("float literal {} meets {}: write {} to f64", float.show_written(), self.show(ty), self.cast_operand(at));
+                let message = format!(
+                    "float literal {} meets {}: write {} to {}",
+                    float.show_written(),
+                    self.show(ty),
+                    self.cast_operand(at),
+                    self.float_shown()
+                );
                 self.error(at.start, message);
                 return Expr::error(span);
             }
@@ -2623,10 +2690,11 @@ impl<'a> Checker<'a> {
                 _ => None,
             });
             let operand = self.cast_operand(integer.span);
+            let to = self.float_shown();
             let message = match (float, literal) {
                 (Some(float), _) => Some(format!("an integer never becomes a float implicitly: write {operand} to {}", types.show(float))),
                 (None, Some(set)) => {
-                    Some(format!("float literal {} meets {}: write {operand} to f64", set.show_written(), types.show(integer.ty())))
+                    Some(format!("float literal {} meets {}: write {operand} to {to}", set.show_written(), types.show(integer.ty())))
                 }
                 (None, None) => None,
             };
@@ -2828,7 +2896,10 @@ pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(Big
         ExprKind::Part { .. } | ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Size(_) | ExprKind::Known { .. } => None,
         ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Not(_) => None,
         ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Convert(..) => None,
-        ExprKind::Call(..) | ExprKind::Builtin(..) => None,
+        // (a builtin of literals is a literal: the one to give a type is
+        // among what it is computed from)
+        ExprKind::Builtin(_, args) => args.iter().find_map(|arg| large_leaf(types, arg, false)),
+        ExprKind::Call(..) => None,
     }
 }
 

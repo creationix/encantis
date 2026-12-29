@@ -14,7 +14,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use num_traits::{Signed, ToPrimitive};
+use num_bigint::BigInt;
+use num_traits::{One, Signed, ToPrimitive};
 
 use super::check::{Checker, Symbol, TypeState};
 use super::consts::{Const, LitSet};
@@ -298,19 +299,19 @@ impl<'a> Checker<'a> {
     pub fn composite_type(&mut self, fields: &[ast::Field], span: Span) -> TyId {
         let mut out = Vec::with_capacity(fields.len());
         let mut refused = false;
-        let mut names: HashSet<&str> = HashSet::new();
         for field in fields {
-            if let Some(name) = &field.name {
-                if !names.insert(name.text.as_str()) {
-                    // (the TypeScript compiler takes such a type, and its
-                    // field of that name is the first)
-                    self.unsupported(name.span, "a struct type with two fields of one name");
-                    refused = true;
-                }
-            }
             let ty = self.resolve_type(field.ty);
             refused |= ty == TyId::ERROR;
             out.push(Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
+        }
+        // Each name once, as in a literal: nothing would name the second
+        // field (issue 866). Said after what is wrong in the fields' types
+        let mut names: HashSet<&str> = HashSet::new();
+        for name in fields.iter().filter_map(|field| field.name.as_ref()) {
+            if !names.insert(name.text.as_str()) {
+                self.error(name.span.start, format!("field '{}' is declared twice", name.text));
+                refused = true;
+            }
         }
         if refused {
             return TyId::ERROR;
@@ -479,9 +480,18 @@ impl<'a> Checker<'a> {
     /// An expression that a written type may give its layout: the order of
     /// a struct's fields, for the literals of a set that agree on it.
     pub fn infer_with(&mut self, id: ExprId, layout: Option<TyId>) -> Expr {
+        let Some(layout) = layout else { return self.infer(id) };
+        // (a part of a float type is given to a place of that type)
+        let float = self.types().is_float(layout).then_some(layout);
+        let float_to = std::mem::replace(&mut self.float_to, float);
+        let value = self.infer_laid_out(id, layout);
+        self.float_to = float_to;
+        value
+    }
+
+    fn infer_laid_out(&mut self, id: ExprId, layout: TyId) -> Expr {
         let ast = self.ast;
         let e = ast.expr(id);
-        let Some(layout) = layout else { return self.infer(id) };
         if !matches!(
             e.kind,
             ast::ExprKind::Paren(_)
@@ -610,6 +620,30 @@ impl<'a> Checker<'a> {
         }
         let names = args.iter().map(|arg| arg.name.as_ref().map(|name| (name.text.clone(), arg.span.start))).collect();
         Expr { kind: ExprKind::Tuple { parts, order: None, literal: Some(names) }, ty: is(ty), span }
+    }
+
+    /// The most a constant value is, at least 0: a constant's number, the
+    /// largest value of a literal, the most of the branches of an `if`.
+    fn most_of(&self, value: &Expr) -> Option<BigInt> {
+        let least_zero = |n: BigInt| (!n.is_negative()).then_some(n);
+        if let Ty::Lit(LitSet::Ints(values)) = &value.ty {
+            return values.iter().all(|n| !n.is_negative()).then(|| values.iter().max().cloned()).flatten();
+        }
+        match &value.kind {
+            ExprKind::If { branches, otherwise } => {
+                let blocks = branches.iter().map(|(_, block)| block).chain(otherwise.iter());
+                let mut most: Option<BigInt> = None;
+                for block in blocks {
+                    let of = self.most_of(block.value.as_ref()?)?;
+                    most = Some(most.map_or(of.clone(), |so_far| so_far.max(of)));
+                }
+                most
+            }
+            _ => match value.known() {
+                Some((Const::Int(n), _)) => least_zero(n),
+                _ => None,
+            },
+        }
     }
 
     /// The parts of a literal one of whose parts is refused: each of the
@@ -786,12 +820,12 @@ impl<'a> Checker<'a> {
                     // or a part of one, is not read for it; anything else
                     // is computed first, for what it does. Of a place it
                     // is a constant wherever one is asked for; of a global
-                    // and of a part it is written out as it stands where
-                    // none is (the bytes of the TypeScript compiler, which
-                    // takes it for no constant there: issue 875)
+                    // or a part of one it is written out as it stands
+                    // where none is (the bytes of the TypeScript compiler,
+                    // which takes it for no constant there: issue 884)
                     let number = Const::Int(len.into());
                     let len = Expr { kind: ExprKind::Size(len), ty: is(TyId::U32), span };
-                    if matches!(value.kind, ExprKind::Local(_)) {
+                    if in_variable(&value) {
                         return len;
                     }
                     if is_place(&value) {
@@ -1990,9 +2024,16 @@ impl<'a> Checker<'a> {
             let peer = peer.map(|peer| peer.span);
             let mut hint: Option<String> = None;
             let mut refused = false;
-            // (in an array of constants alone, a constant that fits and is
-            // computed from one that does not says that with no hint)
-            let constants = peer.is_some() && members.iter().all(|member| self.constant_value(member).is_some());
+            // The TypeScript compiler gives no hint where the elements'
+            // type has a range that is less than its type: an unsigned
+            // type whose elements are all constants, the largest below the
+            // type's most. (That is how it finds the element to name: by a
+            // type with no range.)
+            let most = self.types().int(agreed).filter(|(_, signed)| !signed).map(|(bits, _)| (BigInt::one() << bits) - BigInt::one());
+            let ranged = match (&most, peer) {
+                (Some(most), Some(_)) => members.iter().all(|member| self.most_of(member).is_some_and(|largest| largest < *most)),
+                _ => false,
+            };
             for member in members.iter_mut() {
                 let span = member.span;
                 let value = std::mem::replace(&mut **member, Expr::error(span));
@@ -2000,7 +2041,7 @@ impl<'a> Checker<'a> {
                 // a literal does not fit it)
                 let prefix = match (peer, &value.ty) {
                     (Some(peer), Ty::Lit(set @ LitSet::Ints(_)))
-                        if !constants || self.literal_problem(&value, set, agreed, Taken::Nothing).is_some() =>
+                        if !ranged =>
                     {
                         let hint = hint.get_or_insert_with(|| {
                             let written =
@@ -2073,6 +2114,13 @@ impl<'a> Checker<'a> {
                 let index = self.types().field_named(ty, &name.text);
                 match index {
                     Some(index) => self.part_target(target, ty, index),
+                    // The length of a fixed array is a constant of its
+                    // type, and no place: nothing stores it (issue 865)
+                    None if name.text == "len" && matches!(self.types().kind(ty), TyKind::Array { .. }) => {
+                        let shown = self.show(ty);
+                        self.error(at, format!("cannot assign to .len: the length of {shown} is a constant of its type"));
+                        None
+                    }
                     None => {
                         let shown = self.show(ty);
                         self.error(at, format!("no field '{}' on type {shown}", name.text));
@@ -2600,6 +2648,15 @@ impl<'a> Checker<'a> {
 
 /// Whether an expression is a variable or a part of one: nothing is
 /// computed to reach it.
+/// Whether a value is a variable or a part of one.
+fn in_variable(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Local(_) => true,
+        ExprKind::Part { of, .. } => in_variable(of),
+        _ => false,
+    }
+}
+
 fn is_place(value: &Expr) -> bool {
     match &value.kind {
         ExprKind::Local(_) | ExprKind::Global(_) => true,
