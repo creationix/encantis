@@ -1174,6 +1174,10 @@ impl<'a> Checker<'a> {
 
     /// An operator on two operands of one concrete type.
     fn operator(&mut self, op: BinOp, a: Expr, b: Expr, ty: TyId, span: Span) -> Expr {
+        // (an integer divided by a zero of its type traps where it runs)
+        if matches!(op, BinOp::Div | BinOp::Rem) && matches!(&b.kind, ExprKind::Const(Const::Int(zero)) if zero.is_zero()) {
+            self.trapped = true;
+        }
         if op.is_comparison() {
             return Expr { kind: ExprKind::Compare(op, Box::new(a), Box::new(b)), ty: is(TyId::BOOL), span };
         }

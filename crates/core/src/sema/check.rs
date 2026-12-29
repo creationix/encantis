@@ -194,6 +194,9 @@ pub(super) struct Checker<'a> {
     /// Whether the literal being given a type is one an operation is
     /// computed from
     pub exact: bool,
+    /// Whether the statement being checked traps wherever it runs: an
+    /// integer divided by a constant zero. Nothing is reached past it.
+    pub trapped: bool,
     /// The value a `let` with no type was given, for a message about its type
     pub let_values: HashMap<LocalId, (Span, LitSet)>,
     // The function being checked
@@ -248,6 +251,7 @@ impl<'a> Checker<'a> {
             funcs_above: u32::MAX,
             refused_parts: Vec::new(),
             exact: false,
+            trapped: false,
             let_values: HashMap::new(),
             locals: Vec::new(),
             scopes: Vec::new(),
@@ -1342,7 +1346,13 @@ impl<'a> Checker<'a> {
     pub fn statements(&mut self, stmts: &[StmtId]) -> Vec<Stmt> {
         let mut out = Vec::new();
         for &stmt in stmts {
+            // (one that traps in the condition of an if traps past the if)
+            let around = std::mem::take(&mut self.trapped);
             self.statement(stmt, &mut out);
+            if self.trapped {
+                self.state = None;
+            }
+            self.trapped = around;
         }
         out
     }
@@ -1691,7 +1701,9 @@ impl<'a> Checker<'a> {
             StmtKind::Assert(cond) => {
                 // Past an assert its condition is true
                 let (cond, when_true, _) = self.bool_condition(*cond);
-                self.state = when_true;
+                // (and past one that is false as it is written, nothing runs)
+                let never = matches!(cond.kind, hir::ExprKind::Const(Const::Bool(false)));
+                self.state = if never { None } else { when_true };
                 out.push(Stmt::Assert { cond, offset: at });
             }
             StmtKind::Defer(e) => {
