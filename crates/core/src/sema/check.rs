@@ -138,6 +138,7 @@ pub struct Frame {
     /// What is assigned at each `break` that leaves it
     breaks: Vec<Vec<bool>>,
     broke: bool,
+    continued: bool,
     /// How many blocks were open where it starts: a `break` or a
     /// `continue` leaves the ones opened since
     scopes: usize,
@@ -440,8 +441,10 @@ impl<'a> Checker<'a> {
             self.collect_tests(decl, "", "", &mut test_funcs);
         }
         self.test_paths = test_funcs.iter().map(|t| t.export.clone()).collect();
-        for (i, test) in test_funcs.iter().enumerate() {
-            if let Some(first) = test_funcs[..i].iter().find(|t| t.export == test.export) {
+        // (what is wrong with a test is said where the tests are built)
+        let named = if options.tests { test_funcs.as_slice() } else { &[] };
+        for (i, test) in named.iter().enumerate() {
+            if let Some(first) = named[..i].iter().find(|t| t.export == test.export) {
                 let message = format!(
                     "tests \"{}\" and \"{}\" are both exported as '{}' in the test build: give each test a name of its own",
                     first.shown, test.shown, test.export
@@ -449,7 +452,7 @@ impl<'a> Checker<'a> {
                 self.error(test.span.start, message);
             }
         }
-        for test in &test_funcs {
+        for test in named {
             if test.test.name.bytes.is_empty() {
                 self.error(test.span.start, "a test's name is empty: give it one");
             }
@@ -503,10 +506,7 @@ impl<'a> Checker<'a> {
                 }
                 params.push(self.resolve_type(*ty));
             }
-            let result = match f.sig.result {
-                Some(ty) => self.resolve_type(ty),
-                None => TyId::UNIT,
-            };
+            let result = self.result_type(&f.sig);
             let info = &mut self.funcs[id.0 as usize];
             info.params = params;
             info.result = result;
@@ -536,6 +536,10 @@ impl<'a> Checker<'a> {
                     // What is wrong in one test declaration is said in the
                     // order it is written
                     let said = self.diagnostics.len();
+                    // (a build without the tests says nothing of them)
+                    if !options.tests {
+                        continue;
+                    }
                     // (nothing of the function checked before it is around it)
                     self.begin_function(TyId::UNIT);
                     self.scopes.clear();
@@ -780,6 +784,43 @@ impl<'a> Checker<'a> {
     // ------------------------------------------------------------------ types
 
     /// The type a type expression writes.
+    /// The one named result of a signature, `-> (total: u32)`: a variable
+    /// of a block body, which the function gives back.
+    pub fn result_name(&self, sig: &'a ast::FuncSig) -> Option<&'a ast::Field> {
+        match &self.ast.ty(sig.result?).kind {
+            TypeKind::Composite(fields) => match fields.as_slice() {
+                [one] if one.name.is_some() => Some(one),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The type a function gives: a result with a name is its type.
+    pub fn result_type(&mut self, sig: &'a ast::FuncSig) -> TyId {
+        match (self.result_name(sig), sig.result) {
+            (Some(named), _) => self.resolve_type(named.ty),
+            (None, Some(ty)) => self.resolve_type(ty),
+            (None, None) => TyId::UNIT,
+        }
+    }
+
+    /// The named result where the function returns with no value: it has
+    /// to be assigned on every path there.
+    pub fn read_result(&mut self, local: LocalId, at_return: &Assigned, at: u32) -> Option<hir::Expr> {
+        let assigned = match at_return {
+            None => true,
+            Some(state) => state.get(local.0 as usize).copied().unwrap_or(false),
+        };
+        let variable = &self.locals[local.0 as usize];
+        let ty = variable.ty;
+        if !assigned {
+            let message = format!("'{}' may be unassigned here: assign it on every path before returning", variable.name);
+            self.error(at, message);
+        }
+        (ty != TyId::UNIT).then(|| hir::Expr { kind: hir::ExprKind::Local(local), ty: Ty::Is(ty), span: Span::new(at, at) })
+    }
+
     pub fn resolve_type(&mut self, ty: ast::TypeId) -> TyId {
         let written = self.ast.ty(ty);
         match &written.kind {
@@ -1141,9 +1182,17 @@ impl<'a> Checker<'a> {
                 }
             },
             StmtKind::While { cond, body } => {
+                // A loop owns its condition: a break there leaves the loop
+                self.frames.push(Frame {
+                    kind: FrameKind::Loop,
+                    label: None,
+                    breaks: Vec::new(),
+                    broke: false,
+                    continued: false,
+                    scopes: self.scopes.len(),
+                });
                 let (cond, when_true, when_false) = self.condition(cond);
                 self.state = when_true;
-                self.frames.push(Frame { kind: FrameKind::Loop, label: None, breaks: Vec::new(), broke: false, scopes: self.scopes.len() });
                 let body = self.block(*body);
                 let frame = self.frames.pop().unwrap();
                 // The loop is left where the condition is false, or by a break
@@ -1157,6 +1206,7 @@ impl<'a> Checker<'a> {
                     label: label.clone(),
                     breaks: Vec::new(),
                     broke: false,
+                    continued: false,
                     scopes: self.scopes.len(),
                 });
                 let body = self.block(*body);
@@ -1171,6 +1221,7 @@ impl<'a> Checker<'a> {
                     label: label.clone(),
                     breaks: Vec::new(),
                     broke: false,
+                    continued: false,
                     scopes: self.scopes.len(),
                 });
                 let body = self.block(*body);
@@ -1182,10 +1233,11 @@ impl<'a> Checker<'a> {
             StmtKind::For { index, value, iter, body } => self.for_loop(index.as_ref(), value, *iter, *body, out),
             StmtKind::Return { value, when } => {
                 let result = self.result;
+                let named = self.cx.result;
                 let value = match value {
                     Some(value) => Some(self.check_to(*value, result, "")),
                     None => {
-                        if result != TyId::UNIT && result != TyId::ERROR {
+                        if result != TyId::UNIT && result != TyId::ERROR && named.is_none() {
                             let shown = self.show(result);
                             self.error(at, format!("return needs a value: the function returns {shown}"));
                         }
@@ -1196,6 +1248,11 @@ impl<'a> Checker<'a> {
                 let at_return = match &when {
                     Some((_, when_true)) => when_true.clone(),
                     None => self.state.clone(),
+                };
+                // A bare return gives the named result back, as it is there
+                let value = match (value, named) {
+                    (None, Some(local)) => self.read_result(local, &at_return, at),
+                    (value, _) => value,
                 };
                 self.leave(0, &at_return);
                 if when.is_none() {
@@ -1268,6 +1325,7 @@ impl<'a> Checker<'a> {
                     None => self.state.clone(),
                 };
                 self.leave(self.frames[frame].scopes, &at_continue);
+                self.frames[frame].continued = true;
                 if when.is_none() {
                     self.state = None;
                 }
@@ -1328,10 +1386,16 @@ impl<'a> Checker<'a> {
             }
         } else if let Some((kind, first)) = taken {
             let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
+            let result = match (self.scoped(&name.text), self.cx.result) {
+                (Some((Named::Local { local, .. }, 0, _)), Some(result)) if local == result => {
+                    format!(": '{0}' is a named result; assign it, {0} = …", name.text)
+                }
+                _ => String::new(),
+            };
             let message = if loop_var {
                 format!("'{}' is already declared: a loop variable cannot reuse the name of {kind}{first}", name.text)
             } else {
-                format!("'{}' is already declared in this scope{first}", name.text)
+                format!("'{}' is already declared in this scope{first}{result}", name.text)
             };
             self.error(name.span.start, message);
             // (the name stays what had it, unless that is a function)
@@ -1398,8 +1462,21 @@ impl<'a> Checker<'a> {
     }
 
     fn for_loop(&mut self, index: Option<&ast::ForName>, value: &ast::ForName, iter: ExprId, body: ast::BlockId, out: &mut Vec<Stmt>) {
+        // A loop owns its count: a break there leaves the loop, and a
+        // continue computes the count again
+        self.frames.push(Frame {
+            kind: FrameKind::Loop,
+            label: None,
+            breaks: Vec::new(),
+            broke: false,
+            continued: false,
+            scopes: self.scopes.len(),
+        });
         let count = self.infer(iter);
         let count = self.defaulted(count, Taken::Bits32);
+        let frame = self.frames.last_mut().unwrap();
+        let (count_breaks, count_continues) = (frame.broke, frame.continued);
+        frame.broke = false;
         let ty = count.ty();
         if ty != TyId::ERROR {
             match self.types().int(ty) {
@@ -1442,11 +1519,10 @@ impl<'a> Checker<'a> {
             self.bind(name, var, true);
         }
         let entry = self.state.clone();
-        self.frames.push(Frame { kind: FrameKind::Loop, label: None, breaks: Vec::new(), broke: false, scopes: self.scopes.len() });
         let body = self.block(body);
         let frame = self.frames.pop().unwrap();
         self.end_scope();
         self.state = frame.breaks.into_iter().fold(entry, |state, at_break| Self::join(state, Some(at_break)));
-        out.push(Stmt::For { var, count, body, breaks: frame.broke });
+        out.push(Stmt::For { var, count, body, breaks: frame.broke, count_breaks, count_continues });
     }
 }

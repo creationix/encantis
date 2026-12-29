@@ -44,6 +44,8 @@ pub struct FuncCx {
     pub test: Option<String>,
     /// A test that holds tests: its statements are never run
     pub group: bool,
+    /// The variable of its named result, `-> (total: u32)`
+    pub result: Option<LocalId>,
 }
 
 /// The function around a nested function, as it is where that one is declared.
@@ -510,10 +512,7 @@ impl<'a> Checker<'a> {
             }
             params.push(self.resolve_type(*ty));
         }
-        let result = match f.sig.result {
-            Some(ty) => self.resolve_type(ty),
-            None => TyId::UNIT,
-        };
+        let result = self.result_type(&f.sig);
         let id = FuncId(self.funcs.len() as u32);
         let path = format!("{}.{}", self.cx.path, name.text);
         let home = self.outer.len();
@@ -542,6 +541,24 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+        // Nor does its named result
+        if let Some(ast::Field { name: Some(result_name), .. }) = self.result_name(&f.sig) {
+            let is_param =
+                f.sig.params.iter().any(|p| matches!(&p.kind, ParamKind::Value { name: Some(n), .. } if n.text == result_name.text));
+            match self.taken(&result_name.text) {
+                Some((kind, first)) if !is_param && !matches!(kind, "a def" | "a global" | "a function of the module") => {
+                    let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
+                    self.error(
+                        result_name.span.start,
+                        format!(
+                            "'{}' is already declared: a result of a nested function cannot reuse the name of {kind}{first}",
+                            result_name.text
+                        ),
+                    );
+                }
+                _ => {}
+            }
+        }
         // Its body, with the function around it set aside
         let body_stmts: &[StmtId] = match &f.body {
             Body::Block(block) => &ast.block(*block).stmts,
@@ -555,6 +572,7 @@ impl<'a> Checker<'a> {
             nested: Some(at),
             test: None,
             group: false,
+            result: None,
         };
         self.enter(cx, result);
         let (count, body) = self.signature_and_body(f, &params, result, decl.span);
@@ -595,7 +613,15 @@ impl<'a> Checker<'a> {
             self.assign(local);
             if let Some(name) = name {
                 if let Some(super::check::Symbol::Def(_)) = self.lookup_symbol(&name.text) {
-                    self.error(name.span.start, format!("'{}' is already declared: a parameter cannot reuse the name of a def", name.text));
+                    // (a nested function's says where the def is)
+                    let first = match self.taken(&name.text) {
+                        Some((_, Some(first))) if self.cx.nested.is_some() => format!(" (first declared at {})", self.line_col(first)),
+                        _ => String::new(),
+                    };
+                    self.error(
+                        name.span.start,
+                        format!("'{}' is already declared: a parameter cannot reuse the name of a def{first}", name.text),
+                    );
                 }
                 self.scopes[0].names.push(Binding {
                     name: name.text.clone(),
@@ -608,11 +634,35 @@ impl<'a> Checker<'a> {
             }
         }
         let params = self.locals.len();
+        // A named result is a variable of a block body, with no value yet
+        if let (Some(ast::Field { name: Some(name), .. }), Body::Block(_)) = (self.result_name(&f.sig), &f.body) {
+            let at = name.span.start;
+            if self.scopes[0].names.iter().any(|b| b.param && b.name == name.text) {
+                self.error(at, format!("result '{}' is already a parameter", name.text));
+            } else if let Some(("a def", first)) = self.taken(&name.text) {
+                let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
+                self.error(at, format!("'{}' is already declared: a named result cannot reuse the name of a def{first}", name.text));
+            }
+            let local = self.new_local(&name.text, result, at);
+            self.scopes[0].names.push(Binding { name: name.text.clone(), local, at, loop_var: false, param: false, def: None });
+            self.cx.result = Some(local);
+        }
         let body = match &f.body {
             Body::Block(block) => {
-                let body = self.block(*block);
-                if result != TyId::UNIT && result != TyId::ERROR && self.state.is_some() {
-                    self.error(span.start, "a block body returns with 'return x'; for a single expression write '=> x'");
+                let mut body = self.block(*block);
+                match self.cx.result {
+                    // The end of the body gives the named result back
+                    Some(local) if self.state.is_some() => {
+                        let state = self.state.take();
+                        let end = self.ast.block(*block).span.end.saturating_sub(1);
+                        let value = self.read_result(local, &state, end);
+                        body.push(Stmt::Return { value, when: None });
+                    }
+                    Some(_) => {}
+                    None if result != TyId::UNIT && result != TyId::ERROR && self.state.is_some() => {
+                        self.error(span.start, "a block body returns with 'return x'; for a single expression write '=> x'");
+                    }
+                    None => {}
                 }
                 body
             }

@@ -1894,4 +1894,250 @@ test "t" {
 unknown identifier 'unknown'
 ```
 
+## A named result
+
+One named result is a variable of a block body, with no value at first. A bare `return` and the end of the body give it back, and it has to be assigned on every path there.
+
+```ents
+func f(n: u32) -> (total: u32) {
+  total = 0
+  for i in n { total += i }
+}
+func g() -> u32 => f(4)
+func h() -> u32 => f(4).total
+```
+
+```errors
+no field 'total' on type u32
+```
+
+```ents
+func f(n: u32) -> (total: u32) {
+  return 7 when n == 0
+  total = n
+  return when n == 1
+  total += 1
+}
+```
+
+```ents
+func f(n: u32) -> (total: u32) {
+  if n > 2 { total = 1 }
+}
+```
+
+```errors
+'total' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func f(n: u32) -> (total: u32) {
+  return when n > 2
+  total = 1
+}
+```
+
+```errors
+'total' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+def d = 1
+global g: u32 = 0
+func f(n: u32) -> (n: u32) { n = 1 }
+func f2(n: u32) -> (d: u32) { d = 1 }
+func f3(n: u32) -> (g: u32) { g = 1 }
+func f4(n: u32) -> (f: u32) { f = 1 }
+func f5(n: u32) -> (x: u32) {
+  let x: u32 = 2
+  x = 1
+}
+```
+
+```errors
+result 'n' is already a parameter
+'d' is already declared: a named result cannot reuse the name of a def (first declared at 1:5)
+'x' is already declared in this scope (first declared at 7:21): 'x' is a named result; assign it, x = …
+```
+
+```ents
+func f(n: u32) -> (total: u32) => n
+func g(n: u32) -> (total: u32) => total
+```
+
+```errors
+unknown identifier 'total'
+```
+
+```ents
+func f(n: u32) -> (total: u32) {
+  total = n
+  defer bump()
+  return
+}
+global c: u32 = 0
+func bump() { c += 1 }
+func g(n: u32) -> (r: f64) {
+  r = 1.5
+  while n > 0 {
+    n -= 1
+    r *= 2.0
+    return when r > 100.0
+  }
+}
+```
+
+```ents
+func f(n: u32) -> (total: u32) {
+  total = n
+  func add(k: u32) { total += k }
+  func inner() -> (v: u32) {
+    v = total
+    add(v)
+  }
+  return inner() + total
+}
+```
+
+```ents
+func f(n: u32) -> (total: u8) {
+  total = 255
+  total += n as u8
+}
+func g() -> (ok: bool) { ok = true }
+func h() -> (r: ()) { }
+func k() -> (r: u32) { loop { } }
+```
+
+```errors
+'r' may be unassigned here: assign it on every path before returning
+```
+
+## A named result's name
+
+It is no parameter's and no def's, and a nested function's is none of a variable it could use.
+
+```ents
+func f(n: u32) -> (total: u32) {
+  for total in 3 { }
+  func total() { }
+  total = 1
+}
+```
+
+```errors
+'total' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 1:20)
+'total' is already declared: a nested function cannot reuse the name of a variable in scope (first declared at 1:20)
+```
+
+```ents
+func f(n: u32) -> u32 {
+  let v: u32 = 1
+  func g(k: u32) -> (v: u32) { v = k }
+  func h(k: u32) -> (k: u32) { k = 1 }
+  func i(k: u32) -> (n: u32) { n = 1 }
+  func j(k: u32) -> (g: u32) { g = 1 }
+  return g(1)
+}
+```
+
+```errors
+'v' is already declared: a result of a nested function cannot reuse the name of a variable in scope (first declared at 2:7)
+result 'k' is already a parameter
+'n' is already declared: a result of a nested function cannot reuse the name of a parameter (first declared at 1:8)
+'g' is already declared: a result of a nested function cannot reuse the name of a nested function in scope (first declared at 3:8)
+```
+
+```ents
+func f(n: u32) -> (total: u32) {
+  total = 1
+  defer note(total)
+  total = 2
+}
+func note(x: u32) { }
+func g(n: u32) -> (total: u32) {
+  defer note(total)
+  total = 2
+}
+func h(n: u32) -> (total: u32) {
+  if n > 1 {
+    total = 2
+    return
+  }
+  return when n == 0
+  total = 3
+}
+```
+
+```errors
+'total' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+test "t" {
+  func f() -> (r: u32) { r = 1 }
+  let r: u32 = f()
+  func g() -> (r: u32) { r = 1 }
+  assert r == 1
+}
+```
+
+```errors
+'r' is already declared: a result of a nested function cannot reuse the name of a variable in scope (first declared at 3:7)
+```
+
+## A loop owns its condition and its count
+
+A `break` there leaves the loop, and a `continue` in a count computes the count again.
+
+```ents
+func condition(c: bool) -> u32 {
+  let x: u32
+  loop {
+    while if c { break } else { x = 1 false } {}
+    return 1
+  }
+  return 2
+}
+```
+
+```ents
+func iterable(c: bool) -> u32 {
+  let y: u32 = 0
+  loop {
+    for i in 1 + if c { break } else { y = 1 0 } { y += 1 }
+    return y
+  }
+  return 2
+}
+```
+
+```ents
+func iterable(c: bool, n: u32) -> u32 {
+  let y: u32 = 0
+  for i in if c { continue } else { n } { y += 1 }
+  while if c { continue } else { y < 9 } { y += 1 }
+  return y
+}
+```
+
+```ents
+func f(c: bool, n: u32) -> u32 {
+  let y: u32 = 0
+  for i in 3 {
+    for j in if c { break } else { n } { y += 1 }
+    y += 10
+  }
+  return y
+}
+```
+
+```ents
+func f(c: bool, n: u32) -> u32 {
+  let y: u32
+  for i in if c { break } else { n } { y = 1 }
+  return 1
+}
+```
+
 <!-- spec:end -->

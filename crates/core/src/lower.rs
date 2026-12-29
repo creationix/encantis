@@ -471,7 +471,7 @@ impl<'a> FuncLower<'a> {
                 out.push(Instr::Block {
                     label: "break".into(),
                     result: None,
-                    body: vec![Instr::Loop { label: "continue".into(), body: inner }],
+                    body: vec![Instr::Loop { label: "continue".into(), result: None, body: inner }],
                 });
             }
             Stmt::Loop { label, body } => {
@@ -487,7 +487,11 @@ impl<'a> FuncLower<'a> {
                 let mut inner = self.block(body);
                 inner.push(Instr::Br(continue_label.clone()));
                 self.frames.pop();
-                out.push(Instr::Block { label: break_label, result: None, body: vec![Instr::Loop { label: continue_label, body: inner }] });
+                out.push(Instr::Block {
+                    label: break_label,
+                    result: None,
+                    body: vec![Instr::Loop { label: continue_label, result: None, body: inner }],
+                });
             }
             Stmt::Do { label, body } => {
                 let label = label.clone().unwrap_or_else(|| "do".to_string());
@@ -496,7 +500,16 @@ impl<'a> FuncLower<'a> {
                 self.frames.pop();
                 out.push(Instr::Block { label, result: None, body });
             }
-            Stmt::For { var, count, body, breaks } => self.count_loop(*var, count, body, *breaks, out),
+            Stmt::For { var, count, body, breaks, count_breaks, count_continues } => {
+                // A count that leaves the loop leaves a block around all of it
+                if *count_breaks {
+                    let mut inner = Vec::new();
+                    self.count_loop(*var, count, body, *breaks, *count_continues, &mut inner);
+                    out.push(Instr::Block { label: "break".into(), result: None, body: inner });
+                } else {
+                    self.count_loop(*var, count, body, *breaks, *count_continues, out);
+                }
+            }
             Stmt::Defer(call) => self.deferred.last_mut().expect("a statement is in a block").push(call.clone()),
             Stmt::Return { value, when } => {
                 // The value is computed, then every open block's deferred
@@ -577,7 +590,7 @@ impl<'a> FuncLower<'a> {
         }
     }
 
-    fn count_loop(&mut self, var: hir::LocalId, count: &Expr, body: &[Stmt], breaks: bool, out: &mut Vec<Instr>) {
+    fn count_loop(&mut self, var: hir::LocalId, count: &Expr, body: &[Stmt], breaks: bool, again: bool, out: &mut Vec<Instr>) {
         let i = self.locals[var.0 as usize].expect("a loop variable has a local");
         let signed = matches!(self.program.types.int(count.ty()), Some((_, true)));
         let constant = match count.constant() {
@@ -594,13 +607,18 @@ impl<'a> FuncLower<'a> {
             self.slots.push(Slot { name: "__tmp".into(), ty: ValType::I32, order: (2, 0, 0) });
             self.slots.len() as u32 - 1
         });
+        // (the count's own break and continue are the loop's: a continue
+        // there computes the count again)
+        self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()), blocks: self.deferred.len() });
+        let value = self.kept(count);
+        self.frames.pop();
+        let value = if again { Instr::Loop { label: "continue".into(), result: Some(ValType::I32), body: vec![value] } } else { value };
         let n = match held {
             Some(held) => {
-                let value = Box::new(self.kept(count));
-                out.push(Instr::LocalSet(held, value));
+                out.push(Instr::LocalSet(held, Box::new(value)));
                 Instr::LocalGet(held)
             }
-            None => self.kept(count),
+            None => value,
         };
         out.push(Instr::LocalSet(i, Box::new(Instr::I32Const(0))));
         self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()), blocks: self.deferred.len() });
@@ -613,8 +631,11 @@ impl<'a> FuncLower<'a> {
         }
         let step = Instr::LocalTee(i, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(i), Instr::I32Const(1))));
         let again = Instr::BrIf("__next".into(), Box::new(Instr::op2(Op::I32LtU, step, n.clone())));
-        let the_loop =
-            Instr::Loop { label: "__next".into(), body: vec![Instr::Block { label: "continue".into(), result: None, body }, again] };
+        let the_loop = Instr::Loop {
+            label: "__next".into(),
+            result: None,
+            body: vec![Instr::Block { label: "continue".into(), result: None, body }, again],
+        };
         if constant.is_some() {
             // No guard: the loop alone, in a block where the body breaks
             out.push(if breaks { Instr::Block { label: "break".into(), result: None, body: vec![the_loop] } } else { the_loop });

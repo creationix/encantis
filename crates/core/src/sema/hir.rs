@@ -269,9 +269,12 @@ pub enum Stmt {
         body: Vec<Stmt>,
     },
     /// `for var in count`. `breaks`: the body leaves the loop with a `break`.
+    /// The count may leave it too, or go back to where the count starts.
     For {
         var: LocalId,
         count: Expr,
+        count_breaks: bool,
+        count_continues: bool,
         body: Vec<Stmt>,
         breaks: bool,
     },

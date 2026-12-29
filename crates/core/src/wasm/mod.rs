@@ -93,6 +93,8 @@ pub enum Instr {
     },
     Loop {
         label: Label,
+        /// What it gives where it is a value: a count computed again
+        result: Option<ValType>,
         body: Vec<Instr>,
     },
     If {
