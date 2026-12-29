@@ -1203,8 +1203,9 @@ function assignResult(target: ResolvedType, source: ResolvedType): AssignResult 
   }
 
   // Many-pointer [*]T can coerce to plain pointer *T
-  // This is a demotion - we lose the "multiple elements" information
-  if (t.kind === 'pointer' && s.kind === 'pointer' && s.pointee.kind === 'array' && s.pointee.sizes === null) {
+  // This is a demotion - we lose the "multiple elements" information.
+  // mut never comes back: a [*]T is no *mut T (#878).
+  if (t.kind === 'pointer' && s.kind === 'pointer' && s.pointee.kind === 'array' && s.pointee.sizes === null && mutCompatible(t.mutable, s.mutable)) {
     // Check element types match
     if (typeEquals(t.pointee, s.pointee.element)) {
       return lossless(true)
