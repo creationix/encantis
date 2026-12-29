@@ -536,6 +536,7 @@ impl<'a> Checker<'a> {
         let mut refused = false;
         let mut twice = None;
         let mut names: HashSet<&str> = HashSet::new();
+        let mut met = Vec::with_capacity(args.len());
         let wanted_named = wanted.as_deref().map(first_of_name);
         let positional = args.iter().all(|arg| arg.name.is_none());
         for (i, arg) in args.iter().enumerate() {
@@ -545,6 +546,7 @@ impl<'a> Checker<'a> {
                 None => fields.get(i),
             });
             let layout = layout.map(|f| f.ty);
+            met.push(layout);
             let value = match (arg.value, &arg.name) {
                 (Some(value), _) => self.infer_with(value, layout),
                 // `x:` is the variable of that name
@@ -576,6 +578,9 @@ impl<'a> Checker<'a> {
             parts.push(value);
         }
         if refused {
+            // A part that is refused is one mistake: each other part is
+            // still held to the field it is for
+            self.parts_alone(parts, met);
             return Expr::error(span);
         }
         let ty = self.program.types.tuple(fields);
@@ -607,6 +612,17 @@ impl<'a> Checker<'a> {
         Expr { kind: ExprKind::Tuple { parts, order: None, literal: Some(names) }, ty: is(ty), span }
     }
 
+    /// The parts of a literal one of whose parts is refused: each of the
+    /// others says what is wrong in it for the type it is to meet.
+    fn parts_alone(&mut self, parts: Vec<Expr>, met: Vec<Option<TyId>>) {
+        for (part, ty) in parts.into_iter().zip(met) {
+            if let (false, Some(ty)) = (part.is_error(), ty) {
+                let prefix = self.given_as.clone();
+                self.coerce_part(part, ty, &prefix);
+            }
+        }
+    }
+
     /// `[a, b, c]`: its elements agree on a type.
     pub fn array_literal(&mut self, elements: &[ExprId], span: Span, layout: Option<TyId>) -> Expr {
         let layout = layout.and_then(|ty| match self.types().kind(ty) {
@@ -615,6 +631,8 @@ impl<'a> Checker<'a> {
         });
         let mut parts: Vec<Expr> = elements.iter().map(|&e| self.infer_with(e, layout)).collect();
         if parts.iter().any(Expr::is_error) {
+            let met = vec![layout; parts.len()];
+            self.parts_alone(parts, met);
             return Expr::error(span);
         }
         let len = parts.len() as u32;
@@ -787,13 +805,15 @@ impl<'a> Checker<'a> {
                     if value.is_error() {
                         return Expr::error(span);
                     }
+                    // A fill of a constant number that is only measured is
+                    // not written, and counts for nothing (`size.rs`): its
+                    // length is a plain constant, which what is computed
+                    // with it folds (issue 869)
+                    if matches!(&value.kind, ExprKind::Repeat(element, _) if element.number().is_some()) {
+                        return Expr { kind: ExprKind::Const(number), ty: is(TyId::U32), span };
+                    }
                     // (a literal of numbers alone does nothing)
-                    let numbers = match &value.kind {
-                        ExprKind::Tuple { parts, literal: Some(_), .. } => parts.iter().all(|part| part.number().is_some()),
-                        ExprKind::Repeat(element, _) => element.number().is_some(),
-                        _ => false,
-                    };
-                    if numbers {
+                    if matches!(&value.kind, ExprKind::Tuple { parts, literal: Some(_), .. } if parts.iter().all(|part| part.number().is_some())) {
                         return len;
                     }
                     return Expr { kind: ExprKind::After(Box::new(value), Box::new(len)), ty: is(TyId::U32), span };
@@ -1265,8 +1285,19 @@ impl<'a> Checker<'a> {
             self.error(span.start, format!("{prefix}cannot convert {from} to {to} implicitly: convert its fields"));
         } else {
             let hint = self.reordered(have, want, &to);
-            // (what is no struct or array is said inside the parentheses around it)
-            let at = if self.is_compound(have) || self.part_of_literal { span.start } else { super::expr::ungrouped(self.source, span) };
+            // (for a type that is no number, inside the parentheses around
+            // it, where it is no part of a literal; a tuple written out
+            // starts at its own)
+            let at = if self.part_of_literal || self.types().is_number(want) {
+                span.start
+            } else {
+                let inside = super::expr::ungrouped(self.source, span);
+                let own = matches!(value.kind, ExprKind::Tuple { literal: Some(_), .. }) && self.types().fields(have).is_some();
+                match self.source[span.start as usize..inside as usize].rfind('(') {
+                    Some(paren) if own => span.start + paren as u32,
+                    _ => inside,
+                }
+            };
             self.error(at, format!("{prefix}cannot assign {from} to {to}{hint}"));
         }
         Expr::error(span)
@@ -2038,13 +2069,10 @@ impl<'a> Checker<'a> {
                 if self.part_of_function(*of) {
                     return None;
                 }
-                let (target, ty) = self.target(*of)?;
-                if ty == TyId::ERROR {
-                    return None;
-                }
+                let (target, ty) = self.target_or_type(*of)?;
                 let index = self.types().field_named(ty, &name.text);
                 match index {
-                    Some(index) => Some(self.sub_target(target, ty, index)),
+                    Some(index) => self.part_target(target, ty, index),
                     None => {
                         let shown = self.show(ty);
                         self.error(at, format!("no field '{}' on type {shown}", name.text));
@@ -2056,13 +2084,10 @@ impl<'a> Checker<'a> {
                 if self.part_of_function(*of) {
                     return None;
                 }
-                let (target, ty) = self.target(*of)?;
-                if ty == TyId::ERROR {
-                    return None;
-                }
+                let (target, ty) = self.target_or_type(*of)?;
                 let count = self.types().fields(ty).map(<[Field]>::len);
                 match (count, index.text.parse::<usize>()) {
-                    (Some(count), Ok(index)) if index < count => Some(self.sub_target(target, ty, index)),
+                    (Some(count), Ok(index)) if index < count => self.part_target(target, ty, index),
                     _ => {
                         self.error(at, "invalid tuple index");
                         None
@@ -2073,24 +2098,55 @@ impl<'a> Checker<'a> {
                 if self.part_of_function(*of) {
                     return None;
                 }
-                let (target, ty) = self.target(*of)?;
-                if ty == TyId::ERROR {
+                // (the index is something by itself, whatever is indexed)
+                let Some((target, ty)) = self.target_or_type(*of) else {
                     self.infer(*index);
                     return None;
-                }
+                };
                 // (what has elements in memory has no type here yet)
-                if !matches!(self.types().kind(ty), TyKind::Array { .. }) {
+                let TyKind::Array { elem, .. } = *self.types().kind(ty) else {
                     if self.index_alone(*index) {
                         let shown = self.show(ty);
                         self.error(at, format!("cannot index type {shown} — indexing requires an array, slice, or pointer type"));
                     }
                     return None;
-                }
-                let index = self.constant_index(ty, *index)?;
-                Some(self.sub_target(target, ty, index))
+                };
+                let Some(index) = self.constant_index(ty, *index) else {
+                    // (the element has its type, whichever it is)
+                    self.refused_target = Some(elem);
+                    return None;
+                };
+                self.part_target(target, ty, index)
             }
             _ => {
                 self.unsupported(expr.span, "an assignment to memory");
+                None
+            }
+        }
+    }
+
+    /// The target a part is picked of, and its type. A target that was
+    /// refused may have its type all the same (`refused_target`): its
+    /// parts are still looked at, for what is wrong in them.
+    fn target_or_type(&mut self, of: ExprId) -> Option<(Option<Target>, TyId)> {
+        let (target, ty) = match self.target(of) {
+            Some((target, ty)) => (Some(target), ty),
+            None => (None, self.refused_target.take()?),
+        };
+        (ty != TyId::ERROR).then_some((target, ty))
+    }
+
+    /// The part at an index of a target, or only its type where the target
+    /// was refused.
+    fn part_target(&mut self, target: Option<Target>, ty: TyId, index: usize) -> Option<(Target, TyId)> {
+        match target {
+            Some(target) => Some(self.sub_target(target, ty, index)),
+            None => {
+                self.refused_target = Some(match self.types().kind(ty) {
+                    TyKind::Tuple(fields) => fields[index].ty,
+                    TyKind::Array { elem, .. } => *elem,
+                    _ => TyId::ERROR,
+                });
                 None
             }
         }
@@ -2357,6 +2413,22 @@ impl<'a> Checker<'a> {
         self.set_pattern(pattern, ty, &mut takers);
         if !value.is_error() {
             out.push(Stmt::Unpack(takers, value));
+        }
+    }
+
+    /// What a pattern takes apart where its value is refused: a literal
+    /// written by position has as many parts as are written, so a pattern
+    /// by position is still held to their number.
+    pub fn refused_shape(&mut self, written: ExprId, pattern: &ast::Pattern) -> TyId {
+        let PatternKind::Tuple(elems) = &pattern.kind else { return TyId::ERROR };
+        match super::check::ungrouped(self.ast, written) {
+            ast::ExprKind::Tuple(args)
+                if args.iter().all(|arg| arg.name.is_none()) && elems.iter().all(|e| matches!(e, PatternElem::Positional(_))) =>
+            {
+                let fields = args.iter().map(|_| Field { name: None, ty: TyId::ERROR }).collect();
+                self.program.types.tuple(fields)
+            }
+            _ => TyId::ERROR,
         }
     }
 

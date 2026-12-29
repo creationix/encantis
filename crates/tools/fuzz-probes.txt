@@ -1233,7 +1233,7 @@ func e8(c: bool) -> i32 {
 func e7() -> u64 {
   return -(1.5 / 0.1:f64) within u64
 }
---- p-lit-wrap-2
+--- p-lit-wrap-2 on purpose: a second error that follows from the first is not said
 func f5() {
   0b100 * (-2147483649 * 1:i32)
 }
@@ -1332,7 +1332,7 @@ func f() -> u64 => -((1.5 / 0.1:f64) within u64)
 func f() -> i64 => -(1.5 / 0.1:f64) within i64
 --- r-neg-to-1
 func f() -> u64 => -(1.5 / 0.5:f64) to u64
---- r-neg-as-1
+--- r-neg-as-1 on purpose: a second error that follows from the first is not said
 func f() -> u32 => -(7:u64) as u32
 --- r-cast-or-1
 func f(a7: u8) -> u8 {
@@ -3781,3 +3781,716 @@ export func f(p: (x: [3]u8, y: u8)) -> u32 {
   return n + a + b + g.len + p.x.len * 2 + sizeof(u32)
 }
 test "written out where no constant is asked for" { assert f(([1, 2, 3], 4)) == 20 }
+--- vi-i3
+func f(a: u32, b: (u32, u32)) -> u32 {
+  nope <<= -6
+  return 1
+}
+--- vi-i4
+func f(a: u32, b: (u32, u32)) -> u32 {
+  nope <<<= -6
+  return 1
+}
+--- vi-i5
+func f(a: u32, b: (u32, u32)) -> u32 {
+  nope >>= 1.5
+  return 1
+}
+--- vi-i8
+func f(a: u32, b: (u32, u32)) -> u32 {
+  defer late() == 1
+  return 1
+}
+--- vi-i9
+func f(a: u32, b: (u32, u32)) -> u32 {
+  defer 1 + late()
+  return 1
+}
+--- vi-i13
+func f(a: u32, b: (u32, u32)) -> u32 {
+  nope[late()] = other()
+  return 1
+}
+--- vi-i17
+func f(a: u32, b: (u32, u32)) -> u32 {
+  break when late()
+  return 1
+}
+--- vi-i18
+func f(a: u32, b: (u32, u32)) -> u32 {
+  continue when late()
+  return 1
+}
+--- vi-i23
+func f(a: u32, b: (u32, u32)) -> u32 {
+  let x = late() as Nope
+  return 1
+}
+--- vi-i42
+func f(a: u32, b: (u32, u32)) -> u32 {
+  nope.0 <<= -1
+  return 1
+}
+--- vi-j7
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  nope <<= true
+  return 1
+}
+--- vi-j10
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  b.q <<= -1
+  return 1
+}
+--- vi-j11
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  b.5 <<= -1
+  return 1
+}
+--- vi-j12
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  c[9] <<= -1
+  return 1
+}
+--- vi-j13
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  c[9] /= 0
+  return 1
+}
+--- vi-j15
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  c[a] <<= -1
+  return 1
+}
+--- vi-j17
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  nope >>>= 1.5
+  return 1
+}
+--- vi-j19
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  nope <<= 2 - 8
+  return 1
+}
+--- vi-j29
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer 1 + 1.5
+  return 1
+}
+--- vi-j30
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer 99999999999
+  return 1
+}
+--- vi-j31
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer (a, late())
+  return 1
+}
+--- vi-j32
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer if a > 1 { late() }
+  return 1
+}
+--- vi-j33
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer -late()
+  return 1
+}
+--- vi-j35
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer (nope)
+  return 1
+}
+--- vi-j37
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer late().x
+  return 1
+}
+--- vi-j38
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer [late(); 2][0]
+  return 1
+}
+--- vi-j39
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  defer a as Nope
+  return 1
+}
+--- vi-j42
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  let x = late() to Nope
+  return 1
+}
+--- vi-j47
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  break late when nope
+  return 1
+}
+--- vi-j48
+func f(a: u32, b: (u32, u32), c: [2]u32) -> u32 {
+  continue late when nope
+  return 1
+}
+--- vi-j51
+func f(c: [2]u32) { c[9] = 1.5 }
+--- vi-j52
+func f(c: [2]u32, a: u32) { c[a] = 1.5 }
+--- vi-j54
+func f(c: [2](u32, [2]f32), a: u32) { c[a].1[0] /= 0
+  c[a].1[1] %= 2
+  c[a].0 /= 0
+  c[a].7 <<= -1 }
+--- vi-j55
+type P = (x: u32)
+func f() { defer (P(1)) }
+--- vi-j56
+func f(m: [2][2]u8, a: u32) { m[a] += 1 }
+--- vi-m1
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  c[a].7 <<= -1
+  return 1
+}
+--- vi-m2
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  d[a].1[0] /= 0
+  return 1
+}
+--- vi-m3
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  d[a].1[5] = late()
+  return 1
+}
+--- vi-m4
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  d[a].q = late()
+  return 1
+}
+--- vi-m5
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  d[9].0 = 1.5
+  return 1
+}
+--- vi-m6
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  d[a].1[late()] = other()
+  return 1
+}
+--- vi-m7
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  b.5.x = late()
+  return 1
+}
+--- vi-m8
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  (nope, b.5) = (late(), other())
+  return 1
+}
+--- vi-m11
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let (x, y, z) = (late(), nope)
+  return 1
+}
+--- vi-m14
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  for i in 1.5 { late() }
+  return 1
+}
+--- vi-m23
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, u8) = (late(), 300)
+  return 1
+}
+--- vi-m24
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: [2]u8 = [late(), 300]
+  return 1
+}
+--- vi-m30
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x = f(a: late(), b: 1.5, c: nope)
+  return 1
+}
+--- vi-n2
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, u8) = (late(), 1.5)
+  return 1
+}
+--- vi-n3
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (p: u8, q: u8) = (q: late(), p: 300)
+  return 1
+}
+--- vi-n7
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: ((u8, u8), u8) = ((late(), 300), 300)
+  return 1
+}
+--- vi-n8
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x = g((late(), 300))
+  return 1
+}
+--- vi-n13
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, f32) = (late(), a)
+  return 1
+}
+--- vi-n14
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, [2]u8) = (late(), 1)
+  return 1
+}
+--- vi-n15
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  b = (late(), 1.5)
+  return 1
+}
+--- vi-n16
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  b = (1.5, late())
+  return 1
+}
+--- vi-n17
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  return (late(), 300).1
+  return 1
+}
+--- vi-n18
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let (x, y) = (late(), 1, 2)
+  return 1
+}
+--- vi-n19
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let (x, y): (u8, u8) = (late(), 300)
+  return 1
+}
+--- vi-n22
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, u8) = (late(), -1)
+  return 1
+}
+--- vi-n23
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, u8) = (nope, 1.5 + true)
+  return 1
+}
+--- vi-n25
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  let x: (u8, (u8, u8)) = (late(), (300, nope))
+  return 1
+}
+--- vi-n27
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  for i in 1.5:f64 { }
+  return 1
+}
+--- vi-n28
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  for i in 5000000000 { }
+  return 1
+}
+--- vi-n29
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  min(a: late(), b: nope)
+  return 1
+}
+--- vi-n30
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  a.min(b: late())
+  return 1
+}
+--- vi-n31
+func g(p: (u8, u8)) -> u8 => p.0
+func h(a: u32, b: u32) -> u32 => a
+func f(a: u32, b: (u32, u32), c: [2]u32, d: [2](u32, [2]f32)) -> u32 {
+  a.h(b: late())
+  return 1
+}
+--- vi-n40
+func g(p: ((u8, u8), u8)) -> u8 => p.1
+func f() -> u8 => g(((late(), 300), 1))
+--- vi-n41
+func g(a: u8, p: [2]u8) -> u8 => a
+func f() -> u8 => g(1, [late(), 300])
+--- vi-n42
+type P = (x: u8, y: u8)
+func f() -> u8 => P(late(), 300).x + P(x: late(), y: 300).y
+--- vi-n43
+func f() -> (u8, u8) => (late(), 300)
+--- vi-n44
+global g: (u8, u8) = (late(), 300)
+--- vi-lp1
+func f(b: bool) {
+  for i in true { }
+  for i in b { }
+  for i in () { }
+}
+--- vj-p3
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = (300)
+  return 1
+}
+--- vj-p4
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = (300)
+  return 1
+}
+--- vj-p5
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = (300)
+  return 1
+}
+--- vj-p13
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = (a)
+  return 1
+}
+--- vj-p14
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = (a)
+  return 1
+}
+--- vj-p15
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = (a)
+  return 1
+}
+--- vj-p18
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = (true)
+  return 1
+}
+--- vj-p19
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = (true)
+  return 1
+}
+--- vj-p20
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = (true)
+  return 1
+}
+--- vj-p28
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = ((1, 2))
+  return 1
+}
+--- vj-p29
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = ((1, 2))
+  return 1
+}
+--- vj-p30
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = ((1, 2))
+  return 1
+}
+--- vj-p33
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = (t)
+  return 1
+}
+--- vj-p34
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = (t)
+  return 1
+}
+--- vj-p35
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = (t)
+  return 1
+}
+--- vj-p38
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = ([1, 2])
+  return 1
+}
+--- vj-p39
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = ([1, 2])
+  return 1
+}
+--- vj-p40
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = ([1, 2])
+  return 1
+}
+--- vj-p53
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = (if b { 1 } else { 2 })
+  return 1
+}
+--- vj-p54
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = (if b { 1 } else { 2 })
+  return 1
+}
+--- vj-p55
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = (if b { 1 } else { 2 })
+  return 1
+}
+--- vj-p73
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: bool = (f(a, b, t))
+  return 1
+}
+--- vj-p74
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: () = (f(a, b, t))
+  return 1
+}
+--- vj-p75
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: (u8, u8) = (f(a, b, t))
+  return 1
+}
+--- vj-p26
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: u8 = ((1, 2))
+  return 1
+}
+--- vj-p27
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: f32 = ((1, 2))
+  return 1
+}
+--- vj-p31
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: u8 = (t)
+  return 1
+}
+--- vj-p32
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: f32 = (t)
+  return 1
+}
+--- vj-p36
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: u8 = ([1, 2])
+  return 1
+}
+--- vj-p37
+func f(a: i32, b: bool, t: (i32, i32)) -> i32 {
+  let x: f32 = ([1, 2])
+  return 1
+}
+--- vj-o1
+func f(a: i32) => (1)
+--- vj-o2
+func f(a: i32) => ((if a > 1 { 1 } else { 2 }))
+--- vj-o3
+func f(a: i32) => (a)
+--- vj-o4
+func f(a: i32) => (a + 1)
+--- vj-o5
+func f(a: i32) { let x: bool = (if a > 1 { 1 } else { 2 }) }
+--- vj-o6
+func f(a: i32) { let x: () = (if a > 1 { 1 } else { 2 }) }
+--- vj-o7
+func f(a: i32) -> bool => (if a > 1 { 1 } else { 2 })
+--- vj-o8
+func f(a: i32) -> bool => (if a > 1 { a } else { 2 })
+--- vj-o9
+func f(a: i32) => (if a > 1 { a } else { 2 })
+--- vj-o10
+func f(a: i32) => if a > 1 { 1 } else { 2 }
+--- vj-o11
+func f(a: i32) { return (if a > 1 { 1 } else { 2 }) }
+--- vj-o12
+func f(a: i32) => (if a > 1 { 1.5 } else { 2.5 })
+--- vj-o14
+func f(a: i32) -> (u8, u8) => (if a > 1 { 1 } else { 2 })
+--- vj-o15
+func f(a: i32) => (1 + 2)
+--- vj-o16
+func f(a: i32) => ((1))
+--- vj-o18
+func f(a: i32) -> () => (if a > 1 { 1 } else { 2 })
+--- vk-r1
+test "g" {
+  let v = 1
+  test "leaf" {
+  }
+  func v() { v = 2 }
+}
+--- vk-r2
+test "g" {
+  let v = 1
+  func v() { v = 2 }
+}
+--- vk-r3
+func f() {
+  let v = 1
+  func v() { v = 2 }
+}
+--- vk-r4
+test "g" {
+  let v = 1
+  test "leaf" {
+  }
+  func v() { nope() }
+}
+--- vk-r5
+test "g" {
+  let v = 1
+  test "leaf" {
+  }
+  func w() { v = 2 }
+  func v() { late() }
+  func w() { nope() }
+}
+--- vk-r6
+test "g" {
+  let v = 1
+  func v() { nope() }
+}
+--- vk-r7
+func f() {
+  let v = 1
+  func v() { nope() }
+}
+--- vk-r8
+test "g" {
+  test "leaf" {
+  }
+  let v = 1
+  func v() { v = 2 }
+  let w = late()
+}
+--- vk-r9
+test "g" {
+  let v = 1
+  let u = 2
+  test "leaf" {
+  }
+  func w(a: u8) -> u8 { nope()
+    v = 2
+    late()
+    u = 3
+    v = u
+    return 300 }
+}
+--- vk-r10
+test "g" {
+  let v = 1
+  test "leaf" {
+    v = 2
+  }
+  func v() { v = 2 }
+  func x() { v = 3 }
+}
+--- vk-d2
+global g: u32 = 0
+inline func f(a: u32) { let t = a * 2
+  g += t }
+inline func h(a: u64) -> u32 { let t = a + 1
+  return t as u32 }
+export func e(c: bool) -> u32 {
+  defer f(1)
+  let x = h(2)
+  defer f(h(3))
+  return 7 when c
+  let y: f32 = 1.5
+  f(4)
+  return x + h(5)
+}
+test "t" { assert e(true) == 7
+  assert e(false) == 9 }
+--- vk-d3
+global g: u32 = 0
+inline func f(a: u32) { let t = a * 2
+  g += t }
+export func e(c: bool) -> u32 {
+  f(1)
+  do {
+    defer f(2)
+    let q: u64 = 5
+    break when c
+    f(3)
+  }
+  defer f(4)
+  for i in 3 {
+    defer f(5)
+    continue when c
+    f(6)
+  }
+  return g
+}
+--- vk-d4
+global g: u32 = 0
+inline func f(a: u32) { let t = a * 2
+  g += t }
+func k(a: u32) { g += a }
+inline func h(a: u64) -> u32 { let t = a + 1
+  defer f(8)
+  defer k(9)
+  return t as u32 }
+export func e(c: bool) -> u32 {
+  defer k(h(1) + h(2))
+  let z = h(3)
+  return 7 when c
+  return z
+}
+--- vi-width-unknown on purpose: what the TypeScript compiler says of a type it made up
+func f() {
+  nope <<= 40
+}
+--- vi-zero-unknown on purpose: what the TypeScript compiler says of a type it made up
+func f() {
+  nope /= 0
+}
+--- vi-refused-arg on purpose: what the TypeScript compiler says of a type it made up
+func f(a: u32) {
+  a.nope(late())
+}
+--- vi-refused-receiver on purpose: what the TypeScript compiler says of a type it made up
+func f(a: u32, b: u32) {
+  let x = late()
+  x.f()
+}
+--- vi-refused-literal on purpose: what the TypeScript compiler says of a type it made up
+func f() {
+  let x: (u8, u8) = (late(), 300, 5)
+}
+--- vi-refused-pattern on purpose: what the TypeScript compiler says of a type it made up
+func f(a: u32) {
+  (a, nope) = (1.5, late())
+}

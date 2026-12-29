@@ -335,6 +335,48 @@ fn first_difference(ours: &str, theirs: &str) -> (String, String) {
     (format!("{} / {}", line(&a, at), line(&b, at)), format!("--- rust\n{}--- ts\n{}", around(&a), around(&b)))
 }
 
+/// Whether two modules, as printed, are the same but for the numbers their
+/// functions give their locals: each local of one is one local of the other.
+fn renumbered(a: &str, b: &str) -> bool {
+    use std::collections::HashMap;
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.lines().map(str::trim).collect(), b.lines().map(str::trim).collect());
+    if a.len() != b.len() {
+        return false;
+    }
+    let local = |line: &str| -> Option<(String, String)> {
+        let (op, number) = line.split_once(' ')?;
+        (matches!(op, "local.get" | "local.set" | "local.tee") && number.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| (op.to_string(), number.to_string()))
+    };
+    let (mut to, mut back): (HashMap<String, String>, HashMap<String, String>) = (HashMap::new(), HashMap::new());
+    for (x, y) in a.iter().zip(&b) {
+        if x.starts_with("(func") {
+            to.clear();
+            back.clear();
+        }
+        match (local(x), local(y)) {
+            (Some((op, n)), Some((their_op, m))) => {
+                if op != their_op || *to.entry(n.clone()).or_insert_with(|| m.clone()) != m || *back.entry(m).or_insert(n.clone()) != n {
+                    return false;
+                }
+            }
+            (None, None) if x.starts_with("(local ") && y.starts_with("(local ") => {
+                let sorted = |line: &str| {
+                    let mut types: Vec<&str> = line.trim_end_matches(')').split(' ').skip(1).collect();
+                    types.sort_unstable();
+                    types.join(" ")
+                };
+                if sorted(x) != sorted(y) {
+                    return false;
+                }
+            }
+            (None, None) if x == y => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Whether the errors differ only by what the TypeScript compiler says of
 /// a length it takes for no constant: each error of its own is one of
 /// those, and each of ours is that an index is out of bounds.
@@ -455,6 +497,12 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         let ((plain_a, masks_a), (plain_b, masks_b)) = (without_masks(&a), without_masks(&b));
         if plain_a == plain_b && masks_a > masks_b && !other_results {
             return Verdict::Skip("until range proofs: a value proven in range is not cut to its width");
+        }
+        // The locals of calls put in are numbered in the order the calls
+        // are written out (a decision): the TypeScript compiler places a
+        // deferred call's by a local it then leaves out
+        if source.contains("defer") && source.contains("inline") && renumbered(&a, &b) && !other_results {
+            return Verdict::Skip("on purpose: the locals of a deferred call put in are numbered where it is written out");
         }
         let (kind, shown) = first_difference(&a, &b);
         let what = if other_results { "wasm, and other results" } else { "wasm" };

@@ -365,6 +365,13 @@ pub(super) struct Checker<'a> {
     /// parameter makes of it (`agree`). `met`: a set took the layout.
     pub alone_first: bool,
     pub met_layout: bool,
+    /// The type of a target that was refused, where it has one all the
+    /// same (an element at an index that is refused): what is assigned to
+    /// it is still checked against it.
+    pub refused_target: Option<TyId>,
+    /// The uses of a group's variables in the function being checked, each
+    /// with the error that says so: they are said first (`nested_function`).
+    pub group_uses: Vec<(LocalId, usize)>,
     /// Whether what is being converted is a part of a literal
     /// (`coerce_part`).
     pub part_of_literal: bool,
@@ -445,6 +452,8 @@ impl<'a> Checker<'a> {
             trapped: false,
             alone_first: false,
             met_layout: false,
+            refused_target: None,
+            group_uses: Vec::new(),
             part_of_literal: false,
             func_shown: HashMap::new(),
             let_values: HashMap::new(),
@@ -2196,6 +2205,7 @@ impl<'a> Checker<'a> {
                             self.refused_pattern(pattern);
                             return;
                         };
+                        let written = *value;
                         let value = match declared {
                             Some(ty) => self.check_to(*value, ty, ""),
                             None => {
@@ -2205,6 +2215,7 @@ impl<'a> Checker<'a> {
                         };
                         // (a `let` holds its value, whoever wrote the type)
                         let ty = match declared {
+                            _ if value.is_error() => self.refused_shape(written, pattern),
                             Some(_) => value.ty(),
                             None => self.held(value.ty(), pattern.span.start),
                         };
@@ -2289,8 +2300,24 @@ impl<'a> Checker<'a> {
             }
             StmtKind::Assign { target, op, value } => {
                 let target_expr = ast.expr(*target);
+                self.refused_target = None;
                 let Some((place, ty)) = self.target(*target) else {
-                    self.infer(*value);
+                    // The target is one mistake, and the value another: it
+                    // is checked for what it is by itself, against the
+                    // target's type where it has one all the same
+                    let known = self.refused_target.take();
+                    match (op, known) {
+                        (AssignOp::Op(op), _) => {
+                            let read = hir::Expr { kind: hir::ExprKind::Error, ty: Ty::Is(known.unwrap_or(TyId::ERROR)), span: target_expr.span };
+                            self.compound(*op, read, *value, stmt.span);
+                        }
+                        (AssignOp::Set, Some(ty)) => {
+                            self.check_to(*value, ty, "");
+                        }
+                        (AssignOp::Set, None) => {
+                            self.infer(*value);
+                        }
+                    }
                     return;
                 };
                 let part = !matches!(ungrouped(ast, *target), ast::ExprKind::Ident(_));
@@ -2467,26 +2494,29 @@ impl<'a> Checker<'a> {
                     None => self.frames.len().checked_sub(1),
                     Some(label) => self.frames.iter().rposition(|f| f.label.as_deref() == Some(&label.text)),
                 };
-                let when = when.map(|c| self.when(c));
-                let Some(frame) = frame else {
-                    match label {
-                        None if self.cx.nested.is_some() => self.error(at, "cannot break out of a nested function"),
-                        None => self.error(at, "cannot break outside a loop or do"),
-                        Some(label) if self.names_outside(&label.text) => self.error(at, "cannot break out of a nested function"),
-                        Some(label) => {
-                            self.error(label.span.start, format!("'{}' names no do block or loop around this break", label.text))
+                // (where it goes is said before what its condition is)
+                match (frame, label) {
+                    (Some(frame), _) => {
+                        if self.deferring.is_some_and(|inside| frame < inside) {
+                            // (it is no way on from here all the same)
+                            self.error(at, "cannot break out of a deferred expression");
                         }
                     }
+                    (None, None) if self.cx.nested.is_some() => self.error(at, "cannot break out of a nested function"),
+                    (None, None) => self.error(at, "cannot break outside a loop or do"),
+                    (None, Some(label)) if self.names_outside(&label.text) => self.error(at, "cannot break out of a nested function"),
+                    (None, Some(label)) => {
+                        self.error(label.span.start, format!("'{}' names no do block or loop around this break", label.text))
+                    }
+                }
+                let when = when.map(|c| self.when(c));
+                let Some(frame) = frame else {
                     // (refused, it is no way on from here all the same)
                     if when.is_none() {
                         self.state = None;
                     }
                     return;
                 };
-                if self.deferring.is_some_and(|inside| frame < inside) {
-                    // (it is no way on from here all the same)
-                    self.error(at, "cannot break out of a deferred expression");
-                }
                 // What is assigned where it breaks: where its condition is true
                 let at_break = match &when {
                     Some((_, when_true)) => when_true.clone(),
@@ -2508,9 +2538,15 @@ impl<'a> Checker<'a> {
                     None => self.frames.iter().rposition(|f| f.kind == FrameKind::Loop),
                     Some(label) => self.frames.iter().rposition(|f| f.label.as_deref() == Some(&label.text)),
                 };
-                let when = when.map(|c| self.when(c));
+                // (where it goes is said before what its condition is)
                 let frame = match frame {
-                    Some(frame) if self.frames[frame].kind == FrameKind::Loop => frame,
+                    Some(frame) if self.frames[frame].kind == FrameKind::Loop => {
+                        if self.deferring.is_some_and(|inside| frame < inside) {
+                            // (it is no way on from here all the same)
+                            self.error(at, "cannot continue out of a deferred expression");
+                        }
+                        Some(frame)
+                    }
                     Some(_) => {
                         let label = label.as_ref().expect("a do is found by its name");
                         let message = format!(
@@ -2518,10 +2554,7 @@ impl<'a> Checker<'a> {
                             label.text
                         );
                         self.error(label.span.start, message);
-                        if when.is_none() {
-                            self.state = None;
-                        }
-                        return;
+                        None
                     }
                     None => {
                         match label {
@@ -2533,16 +2566,16 @@ impl<'a> Checker<'a> {
                             None if self.frames.is_empty() => self.error(at, "cannot continue outside a loop"),
                             None => self.error(at, "cannot continue outside a loop: a do has no head to continue to, and break leaves it"),
                         }
-                        if when.is_none() {
-                            self.state = None;
-                        }
-                        return;
+                        None
                     }
                 };
-                if self.deferring.is_some_and(|inside| frame < inside) {
-                    // (it is no way on from here all the same)
-                    self.error(at, "cannot continue out of a deferred expression");
-                }
+                let when = when.map(|c| self.when(c));
+                let Some(frame) = frame else {
+                    if when.is_none() {
+                        self.state = None;
+                    }
+                    return;
+                };
                 let at_continue = match &when {
                     Some((_, when_true)) => when_true.clone(),
                     None => self.state.clone(),
@@ -2569,9 +2602,14 @@ impl<'a> Checker<'a> {
                 while let ast::ExprKind::Paren(inner) = &call.kind {
                     call = ast.expr(*inner);
                 }
-                if !matches!(call.kind, ast::ExprKind::Call { .. }) {
-                    self.error(call.span.start, "defer takes a call: defer f(x)");
-                    return;
+                // A name by itself is that one error; what else is written
+                // is checked still, for its own errors
+                let is_call = matches!(call.kind, ast::ExprKind::Call { .. });
+                if !is_call {
+                    self.error(ast.expr(*e).span.start, "defer takes a call: defer f(x)");
+                    if matches!(call.kind, ast::ExprKind::Ident(_)) {
+                        return;
+                    }
                 }
                 // The call runs where its block is left, not here: what it
                 // assigns is not assigned here, and a variable it reads
@@ -2590,6 +2628,9 @@ impl<'a> Checker<'a> {
                 self.deferring = was;
                 let reads = std::mem::replace(&mut self.pending, outer).unwrap_or_default();
                 self.state = before;
+                if !is_call {
+                    return;
+                }
                 // A constructor is written as a call, and makes a value only
                 if let ast::ExprKind::Call { callee, .. } = &call.kind {
                     let callee = ast.expr(*callee);
@@ -2598,7 +2639,7 @@ impl<'a> Checker<'a> {
                             && self.lookup_local(&name.text, name.span.start).is_none()
                         {
                             self.error(
-                                call.span.start,
+                                ast.expr(*e).span.start,
                                 format!("defer takes a call of a function: {}(...) makes a value, which nothing would take", name.text),
                             );
                             return;
@@ -2772,7 +2813,13 @@ impl<'a> Checker<'a> {
             continued: false,
             scopes: self.scopes.len(),
         });
-        let count = self.infer(iter);
+        let mut count = self.infer(iter);
+        // (a float literal is no count, and takes no type to say so)
+        if matches!(&count.ty, Ty::Lit(set) if !set.is_int()) && !count.is_error() {
+            let shown = self.show_ty(&count.ty);
+            self.error(count.span.start, format!("cannot iterate over {shown}: use a count, a slice, or a pointer to a fixed-size array"));
+            count = hir::Expr::error(count.span);
+        }
         let count = self.defaulted(count, Taken::Bits32);
         let frame = self.frames.last_mut().unwrap();
         let (count_breaks, count_continues) = (frame.broke, frame.continued);
@@ -2781,9 +2828,12 @@ impl<'a> Checker<'a> {
         if ty != TyId::ERROR {
             match self.types().int(ty) {
                 Some((bits, _)) if bits <= 32 => {}
-                _ if self.types().is_number(ty) => {
+                _ if self.types().is_number(ty) || self.types().is_bool(ty) => {
                     let shown = self.show(ty);
                     self.error(count.span.start, format!("a loop count must be an integer of at most 32 bits, not {shown}"));
+                }
+                _ if self.types().is_unit(ty) => {
+                    self.error(count.span.start, "cannot iterate over (): use a count, a slice, or a pointer to a fixed-size array");
                 }
                 _ => self.unsupported(count.span, "a loop over elements"),
             }
@@ -2834,7 +2884,7 @@ impl<'a> Checker<'a> {
 }
 
 /// What an expression is, through the parentheses around it.
-fn ungrouped(ast: &Ast, mut e: ExprId) -> &ast::ExprKind {
+pub(super) fn ungrouped(ast: &Ast, mut e: ExprId) -> &ast::ExprKind {
     while let ast::ExprKind::Paren(inner) = &ast.expr(e).kind {
         e = *inner;
     }

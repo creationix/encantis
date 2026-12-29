@@ -313,10 +313,14 @@ impl<'a> Checker<'a> {
             let group = around.cx.test.clone().unwrap_or_default();
             let user = if level == 1 && self.cx.nested.is_some() { "a function declared at its top" } else { "a test nested in it" };
             let ty = around.locals[local.0 as usize].ty;
+            let said = self.diagnostics.len();
             self.error(
                 at,
                 format!("'{name}' is a variable of the group \"{group}\", whose statements are never run (12.3): {user} cannot use it"),
             );
+            if level == 1 && self.cx.nested.is_some() && self.diagnostics.len() > said {
+                self.group_uses.push((local, said));
+            }
             let local = self.new_local(name, ty, at);
             self.assign(local);
             return Some(Found { local, loop_var, param });
@@ -510,6 +514,7 @@ impl<'a> Checker<'a> {
     pub fn nested_function(&mut self, decl: &'a Decl, f: &'a ast::FuncDecl) {
         let ast = self.ast;
         let at = decl.span.start;
+        let said_before = self.diagnostics.len();
         let in_test = self.cx.test.is_some();
         let inside = if in_test { "a test" } else { "a function" };
         if f.inline {
@@ -574,7 +579,7 @@ impl<'a> Checker<'a> {
         let several = self.several_results(&f.sig);
         // (what is said of the registers it takes with what it captures,
         // which its body tells, is said here)
-        let signature_said = self.diagnostics.len();
+        let mut signature_said = self.diagnostics.len();
         let id = FuncId(self.funcs.len() as u32);
         let path = format!("{}.{}", self.cx.path, name.text);
         let home = self.outer.len();
@@ -666,6 +671,28 @@ impl<'a> Checker<'a> {
         // (one that named a group's variable is taken to capture nothing)
         if self.cx.group {
             captures.clear();
+        }
+        // What a function at the top of a group uses of the group's
+        // variables is said first, variable by variable, before what else
+        // is wrong with the function
+        let uses = std::mem::take(&mut self.group_uses);
+        if !uses.is_empty() {
+            let mut order: Vec<LocalId> = Vec::new();
+            for (local, _) in &uses {
+                if !order.contains(local) {
+                    order.push(*local);
+                }
+            }
+            let mut rest: Vec<Option<Diagnostic>> = self.diagnostics.drain(said_before..).map(Some).collect();
+            let mut first = Vec::with_capacity(uses.len());
+            for local in order {
+                for (_, index) in uses.iter().filter(|(of, _)| *of == local) {
+                    first.extend(rest[index - said_before].take());
+                }
+            }
+            signature_said += uses.iter().filter(|(_, index)| *index >= signature_said).count();
+            self.diagnostics.extend(first);
+            self.diagnostics.extend(rest.into_iter().flatten());
         }
         captures.sort_by_key(|c| c.outer);
         // Its wasm function takes its parameters and the registers of what

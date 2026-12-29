@@ -107,7 +107,10 @@ impl<'a> Checker<'a> {
                     if self.types().is_int(have) && self.types().is_int(want) {
                         self.range_error(span.start, message);
                     } else {
-                        self.error(span.start, message);
+                        // (for a type that is no number, it is said inside
+                        // the parentheses around the value)
+                        let inside = !self.types().is_number(want) && !self.part_of_literal;
+                        self.error(if inside { ungrouped(self.source, span) } else { span.start }, message);
                     }
                 }
                 Expr::error(span)
@@ -279,8 +282,8 @@ impl<'a> Checker<'a> {
                 None
             }
             LitSet::Ints(_) if types.is_float(want) => Some((at, format!("integer literal at {to}: {}", as_floats(value)))),
-            // (a number for a struct or an array is said inside the parentheses around it)
-            _ if self.is_compound(want) && !self.part_of_literal => {
+            // (for a type that is no number, it is said inside the parentheses around it)
+            _ if !types.is_number(want) && !self.part_of_literal => {
                 Some((ungrouped(self.source, value.span), format!("cannot assign {} to {to}", set.show())))
             }
             _ => cannot(),
@@ -1319,8 +1322,37 @@ impl<'a> Checker<'a> {
             }
             _ => value,
         };
+        if target.is_error() {
+            // The variable was refused: a count is still one, and where
+            // the variable's type is not known, it is no negative one
+            if matches!(op, BinOp::Shl | BinOp::Shr | BinOp::Rotl | BinOp::Rotr) && !value.is_error() {
+                let of = (ty != TyId::ERROR).then(|| self.program.types.base(ty)).filter(|ty| self.types().is_int(*ty));
+                self.count_problem(&value, of, span.start);
+            }
+            return Expr::error(span);
+        }
         let result = self.binary(op, target, value, span);
         self.coerce(result, ty, "")
+    }
+
+    /// A constant count, typed or not, is at least 0 and below the width
+    /// of the type that is shifted, where that is known. Says so.
+    fn count_problem(&mut self, count: &Expr, of: Option<TyId>, at: u32) -> bool {
+        let counts: Vec<BigInt> = match (&count.ty, count.known()) {
+            (Ty::Lit(LitSet::Ints(counts)), _) => counts.clone(),
+            (_, Some((Const::Int(count), _))) => vec![count],
+            _ => Vec::new(),
+        };
+        let bits = of.and_then(|ty| self.types().int(ty)).map(|(bits, _)| bits);
+        let Some(count) = counts.iter().find(|c| c.is_negative() || bits.is_some_and(|bits| **c >= BigInt::from(bits))) else {
+            return false;
+        };
+        let message = match (count.is_negative(), of, bits) {
+            (false, Some(ty), Some(bits)) => format!("shift count {count} is not below the width of {}, {bits} bits", self.show(ty)),
+            _ => format!("shift count {count} is negative"),
+        };
+        self.error(at, message);
+        true
     }
 
     pub fn binary(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
@@ -1675,20 +1707,7 @@ impl<'a> Checker<'a> {
         }
         let ty = self.program.types.base(a.ty());
         let (bits, _) = self.types().int(ty).unwrap();
-        // A constant count, typed or not, is at least 0 and below the width
-        let counts: Vec<BigInt> = match (&b.ty, b.known()) {
-            (Ty::Lit(LitSet::Ints(counts)), _) => counts.clone(),
-            (_, Some((Const::Int(count), _))) => vec![count],
-            _ => Vec::new(),
-        };
-        if let Some(count) = counts.iter().find(|c| c.is_negative() || **c >= BigInt::from(bits)) {
-            let shown = self.show(ty);
-            let message = if count.is_negative() {
-                format!("shift count {count} is negative")
-            } else {
-                format!("shift count {count} is not below the width of {shown}, {bits} bits")
-            };
-            self.error(span.start, message);
+        if self.count_problem(&b, Some(ty), span.start) {
             return Expr::error(span);
         }
         let b = self.defaulted(b, Taken::Nothing);
@@ -1708,9 +1727,9 @@ impl<'a> Checker<'a> {
     }
 
     fn cast(&mut self, operand: ExprId, how: ast::Conversion, ty: ast::TypeId, span: Span) -> Expr {
-        let to = self.resolve_type(ty);
         // Not even as its own type: a function is no value to convert
         if let Some(id) = self.function_named(operand) {
+            let to = self.resolve_type(ty);
             if to == TyId::ERROR {
                 return Expr::error(span);
             }
@@ -1723,7 +1742,12 @@ impl<'a> Checker<'a> {
             self.error(span.start, message);
             return Expr { kind: ExprKind::Error, ty: is(to), span };
         }
+        // What is wrong in the operand is said before what is wrong in the
+        // type. (A tuple cast `as` a type is made one of it: the type first.)
+        let made = how == ast::Conversion::As && matches!(super::check::ungrouped(self.ast, operand), ast::ExprKind::Tuple(..));
+        let early = made.then(|| self.resolve_type(ty));
         let value = self.infer(operand);
+        let to = early.unwrap_or_else(|| self.resolve_type(ty));
         // Every value of a float literal type, truncated, is a value of
         // the integer type it is cast to (reference 2.10): what would trap
         // where it runs is known here
@@ -1883,6 +1907,7 @@ impl<'a> Checker<'a> {
                 Some(builtin) => {
                     if !positional {
                         self.error(span.start, format!("'{}' takes positional arguments", name.text));
+                        self.arguments_alone(args);
                         return Expr::error(span);
                     }
                     self.builtin(builtin, None, args, span)
@@ -1901,6 +1926,29 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The arguments of a call that is refused for how they are written:
+    /// each is still something by itself, and says what is wrong in it.
+    fn arguments_alone(&mut self, args: &[ast::Arg]) {
+        for arg in args {
+            // (but for one that is written as a type)
+            if let Some(value) = arg.value.filter(|&value| !self.reads_as_type(value)) {
+                self.infer(value);
+            }
+        }
+    }
+
+    /// Whether an expression is written as a type is: a type's name, or
+    /// types in parentheses.
+    fn reads_as_type(&self, e: ExprId) -> bool {
+        match &self.ast.expr(e).kind {
+            ast::ExprKind::TypeName(_) => true,
+            ast::ExprKind::Ident(name) => name.text.starts_with(|c: char| c.is_ascii_uppercase()) || is_primitive(&name.text),
+            ast::ExprKind::Paren(inner) => self.reads_as_type(*inner),
+            ast::ExprKind::Tuple(args) => !args.is_empty() && args.iter().all(|arg| arg.value.is_some_and(|value| self.reads_as_type(value))),
+            _ => false,
+        }
+    }
+
     /// A call of the one function of a name. `receiver`: the call is
     /// written `x.f(a)`, and `x`, which is its first argument, is checked.
     fn call_func(&mut self, id: hir::FuncId, name: &ast::Name, receiver: Option<Expr>, args: &[ast::Arg], span: Span) -> Expr {
@@ -1908,6 +1956,7 @@ impl<'a> Checker<'a> {
         let starts = receiver.as_ref().map_or(span.start, |receiver| receiver.span.start);
         if !args.iter().all(|a| a.name.is_none() && a.value.is_some()) {
             self.error(span.start, format!("'{}' takes positional arguments", name.text));
+            self.arguments_alone(args);
             return Expr::error(span);
         }
         let info = &self.funcs[id.0 as usize];
@@ -2063,6 +2112,7 @@ impl<'a> Checker<'a> {
             None => {
                 if !args.iter().all(|a| a.name.is_none() && a.value.is_some()) {
                     self.error(at, format!("'{}' takes positional arguments", name.text));
+                    self.arguments_alone(args);
                     return Expr::error(span);
                 }
                 self.builtin(builtin.expect("a builtin where there is no function"), Some(value), args, written)

@@ -431,7 +431,11 @@ impl<'a> Counter<'_, 'a> {
                 // numbers alone is that number, with or without a type:
                 // the tree has the constant in its place.)
                 let constant = self.finals.at(&spans).is_some_and(|(_, constant)| constant);
-                if !one && !constant {
+                // (the length of a fill of a constant is a constant, which
+                // what is computed with it folds: the tree then has
+                // nothing where the length stands)
+                let folded = matches!(&e.kind, ast::ExprKind::Field { name, .. } if name.text == "len") && self.finals.idle(&spans);
+                if !one && !constant && !folded {
                     self.value(*expr, n, true, false);
                 }
             }
