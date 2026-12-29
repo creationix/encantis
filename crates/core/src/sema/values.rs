@@ -730,6 +730,8 @@ impl<'a> Checker<'a> {
             TyKind::Array { elem, .. } => Some(*elem),
             _ => None,
         });
+        // (it is computed for each element: a loop of its own)
+        self.repeat_starts(value);
         self.agreeing += 1;
         let mut element = self.infer_with(value, layout);
         self.agreeing -= 1;
@@ -844,7 +846,8 @@ impl<'a> Checker<'a> {
         } else {
             of
         };
-        Expr { kind: ExprKind::Part { of: Box::new(of), index: index as u32 }, ty: self.ty_of(ty), span }
+        let part = Expr { kind: ExprKind::Part { of: Box::new(of), index: index as u32 }, ty: self.ty_of(ty), span };
+        self.narrowed(part)
     }
 
     /// Whether a value is a tuple literal of numbers that nothing runs
@@ -1831,7 +1834,7 @@ impl<'a> Checker<'a> {
         let float_literal = literals.iter().find(|set| !set.is_int());
         let integer = members.iter().find(|&&(ty, _)| types.is_int(ty));
         if let (Some(&(int_ty, Some(site))), true) = (integer, float.is_some() || float_literal.is_some()) {
-            let written = site.span.text(self.source);
+            let written = self.cast_operand(site.span);
             let message = match (float, float_literal) {
                 (Some(float), _) => format!("an integer never becomes a float implicitly: write {written} to {}", types.show(float)),
                 (None, Some(set)) => format!("float literal {} meets {}: write {written} to f64", set.show_values(), types.show(int_ty)),
@@ -2016,12 +2019,22 @@ impl<'a> Checker<'a> {
                     Some(fields) => self.program.types.tuple(fields),
                     None => agreed,
                 };
+                // (each element keeps its own bound in the type agreed on:
+                // where the array is given to a narrower type, the element
+                // that does not fit is the one that is refused)
+                let own = match (&value.ty, set) {
+                    (Ty::Is(ty), Set::Elements) if self.width(agreed).is_some() => Some(self.own_bound(agreed, *ty, &value)),
+                    _ => None,
+                };
                 let mut value = self.coerce(value, to, prefix);
                 if value.is_error() {
                     return None;
                 }
                 if to != agreed {
                     value.ty = is(agreed);
+                }
+                if let (Some(own), None) = (own, value.known()) {
+                    value.ty = is(own);
                 }
                 **member = value;
             }

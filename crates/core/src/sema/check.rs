@@ -7,16 +7,21 @@
 //! What this compiler does not do yet is said as such (`Severity::Unsupported`)
 //! and stops the build: it never gives a wrong answer for it.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use super::expr::Taken;
+use super::flow::{Facts, Flow, Value, FIRST_MADE};
+use super::hints::{Hints, Made, Shown};
 use super::nested::{own_names, FuncCx, Outer};
+use super::sums::{Side, Sums};
 use super::values::MAX_REGISTERS;
+use super::writes::{BlockAt, Capturing, Frozen, Written};
 
 use super::consts::{Const, LitSet};
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
 use super::types::{TyId, Types};
-use crate::diag::{Diagnostic, Severity};
+use crate::diag::Diagnostic;
 use crate::span::{LineIndex, Span};
 use crate::syntax::ast::{self, AssignOp, Ast, Body, Cond, Decl, DeclKind, ExprId, ParamKind, PatternKind, StmtId, StmtKind, TypeKind};
 use crate::syntax::parser::is_primitive;
@@ -164,6 +169,10 @@ pub(super) struct Scope {
     /// where the `defer` is, and where each is read: they need one at
     /// every way out of the block
     pub deferred: Vec<(LocalId, u32)>,
+    /// What its deferred calls write, where the block is left
+    pub deferred_writes: Written,
+    /// What comparisons had said where the block began
+    pub known: Option<Facts>,
 }
 
 impl Scope {
@@ -187,9 +196,9 @@ pub struct NestedName {
     pub at: u32,
 }
 
-/// Which locals are assigned at a place in a body; `None` where control
-/// does not reach it.
-pub type Assigned = Option<Vec<bool>>;
+/// Which locals are assigned at a place in a body, and what is known of
+/// their values there; `None` where control does not reach it.
+pub type Assigned = Option<Flow>;
 
 /// A `test` block that holds no other: a function of a test build.
 struct TestFunc<'a> {
@@ -211,7 +220,7 @@ pub struct Frame {
     kind: FrameKind,
     pub label: Option<String>,
     /// What is assigned at each `break` that leaves it
-    breaks: Vec<Vec<bool>>,
+    breaks: Vec<Flow>,
     broke: bool,
     continued: bool,
     /// How many blocks were open where it starts: a `break` or a
@@ -297,7 +306,44 @@ pub(super) struct Checker<'a> {
     pub deferring: Option<usize>,
     /// Which locals have a value on every path to here; None where control
     /// does not reach.
-    pub state: Option<Vec<bool>>,
+    pub state: Assigned,
+    /// The type of the last value that was given to a place of a type
+    /// written, as it was before it was given
+    pub given: Option<TyId>,
+    /// The blocks whose statements are being checked, the innermost last
+    pub blocks: Vec<BlockAt<'a>>,
+    /// In a nested function: what can have written what it takes
+    pub capturing: Option<Capturing>,
+    /// In a deferred call: what it reads where its block is left
+    pub frozen: Option<Frozen>,
+    /// What the comparison just made says where it holds, and where it
+    /// does not
+    pub said: Option<(Assigned, Assigned)>,
+    /// The operands of the comparison being checked, each as the sum it
+    /// was where it was computed
+    pub comparing: Option<(Side, Side)>,
+    /// The sums of the function being checked
+    pub sums: Sums,
+    /// The number of the last value a write or a meeting of paths made
+    pub made: Cell<Value>,
+    /// How each value that took the place of another was made, for an
+    /// error to say what ended a proof
+    pub history: RefCell<HashMap<Value, Made>>,
+    /// The statement being checked, and whether what is written now is
+    /// what a loop writes in a later pass: what a write is put down to
+    pub cause: (u32, bool),
+    pub hints: Hints,
+    /// The whole of the function being checked that is no nested one
+    pub whole: Span,
+    /// The type with its ranges of the literal last laid out that took
+    /// the plain type
+    pub laid_ranged: Option<TyId>,
+    /// The ranged type a cast is written to, while the cast to its plain
+    /// type is checked: what refuses that one names the type as written
+    pub cast_as: Option<TyId>,
+    /// The number of each register of a variable that a fact is about:
+    /// by the variable, and which of its registers
+    pub registers: HashMap<(u32, u32), u32>,
     /// After a condition is inferred: what is assigned where it is true and
     /// where it is false, if the two differ.
     pub branches: Option<(Assigned, Assigned)>,
@@ -307,7 +353,7 @@ pub(super) struct Checker<'a> {
     /// What is known of the function being checked, and the functions
     /// around it where it is a nested one
     pub cx: FuncCx,
-    pub outer: Vec<Outer>,
+    pub outer: Vec<Outer<'a>>,
     /// The nested functions checked, of the module function being checked
     pub nested_done: Vec<hir::Func>,
     /// The nested functions refused their names, by where each name is
@@ -380,7 +426,7 @@ pub(super) struct Checker<'a> {
     /// starts
     pub under_address: Option<u32>,
     /// The index of the element an assignment writes, while its place is read
-    pub writing: Option<ExprId>,
+    pub writing: Vec<ExprId>,
     /// How many turns among the data are taken
     pub data_order: u32,
     /// The addresses of literals given no type, in the function being
@@ -448,7 +494,7 @@ impl<'a> Checker<'a> {
             scopes: Vec::new(),
             frames: Vec::new(),
             deferring: None,
-            state: Some(Vec::new()),
+            state: Some(Flow::default()),
             branches: None,
             pending: None,
             result: TyId::UNIT,
@@ -464,7 +510,7 @@ impl<'a> Checker<'a> {
             strings: HashMap::new(),
             open_cells: Default::default(),
             open_shown: HashMap::new(),
-            writing: None,
+            writing: Vec::new(),
             data_order: 0,
             fresh: Vec::new(),
             waiting: HashSet::new(),
@@ -476,6 +522,21 @@ impl<'a> Checker<'a> {
             agreeing: 0,
             placing: 0,
             meeting: None,
+            given: None,
+            said: None,
+            comparing: None,
+            sums: Sums::default(),
+            blocks: Vec::new(),
+            capturing: None,
+            frozen: None,
+            made: Cell::new(FIRST_MADE),
+            history: RefCell::new(HashMap::new()),
+            cause: (u32::MAX, false),
+            hints: Hints::default(),
+            whole: Span::new(0, 0),
+            laid_ranged: None,
+            cast_as: None,
+            registers: HashMap::new(),
             tests: false,
             took: 0,
             part_at: None,
@@ -520,15 +581,6 @@ impl<'a> Checker<'a> {
     /// Says that the program uses what this compiler does not do yet.
     pub fn unsupported(&mut self, span: Span, what: &str) {
         self.diagnostics.push(Diagnostic::unsupported(span, what));
-    }
-
-    /// A refusal that range proofs may lift: until this compiler has them,
-    /// it cannot tell that the error is right, and says so.
-    pub fn range_error(&mut self, at: u32, message: impl Into<String>) {
-        self.error(at, message);
-        if !self.diagnostics.iter().any(|d| d.severity == Severity::Unsupported && d.message.starts_with("range proofs")) {
-            self.unsupported(Span::new(at, at), "range proofs: an integer that may be proven to fit a narrower type");
-        }
     }
 
     pub fn types(&self) -> &Types {
@@ -1567,7 +1619,7 @@ impl<'a> Checker<'a> {
         for local in self.cx.results.clone() {
             let assigned = match at_return {
                 None => true,
-                Some(state) => state.get(local.0 as usize).copied().unwrap_or(false),
+                Some(state) => state.assigned(local),
             };
             let variable = &self.locals[local.0 as usize];
             let ty = variable.ty;
@@ -1642,7 +1694,15 @@ impl<'a> Checker<'a> {
         self.scopes.push(Scope::default());
         self.frames.clear();
         self.deferring = None;
-        self.state = Some(Vec::new());
+        self.state = Some(Flow::default());
+        self.registers.clear();
+        self.sums = Sums::default();
+        self.history.borrow_mut().clear();
+        self.hints = Hints::default();
+        self.cause = (u32::MAX, false);
+        self.blocks.clear();
+        self.capturing = None;
+        self.frozen = None;
         self.result = result;
     }
 
@@ -1663,7 +1723,9 @@ impl<'a> Checker<'a> {
             inline: f.inline,
             ..FuncCx::default()
         };
+        self.whole = decl.span;
         let (params, body) = self.signature_and_body(f, &types, result, span);
+        self.finish_range_hints();
         let owner = format!("function '{}'", f.name.as_ref().map_or("anonymous", |n| n.text.as_str()));
         self.check_size(&owner, decl.span, self.counted(&f.body), &body, matches!(f.body, Body::Block(_)));
         hir::Func {
@@ -1709,7 +1771,9 @@ impl<'a> Checker<'a> {
         // The groups around it are set aside: it sees what they declare
         self.enter(cx, TyId::UNIT);
         self.scopes.push(Scope::default());
+        self.whole = span;
         let body = self.statements(&test.items);
+        self.finish_range_hints();
         self.end_scope();
         let ends = self.state.is_some();
         let owner = format!("test \"{}\"", String::from_utf8_lossy(&test.name.bytes));
@@ -1738,7 +1802,16 @@ impl<'a> Checker<'a> {
     pub fn new_local(&mut self, name: &str, ty: TyId, at: u32) -> LocalId {
         let id = LocalId(self.locals.len() as u32);
         self.addressed |= self.program.types.holds_address(ty);
-        self.locals.push(hir::Local { name: name.to_string(), ty, at, temp: false, result: false, plain_if_one: false, alone: false });
+        self.locals.push(hir::Local {
+            name: name.to_string(),
+            ty,
+            at,
+            temp: false,
+            result: false,
+            plain_if_one: false,
+            alone: false,
+            reads: hir::Reads::All,
+        });
         id
     }
 
@@ -1746,12 +1819,11 @@ impl<'a> Checker<'a> {
 
     pub fn assign(&mut self, local: LocalId) {
         if let Some(state) = &mut self.state {
-            let i = local.0 as usize;
-            if state.len() <= i {
-                state.resize(i + 1, false);
-            }
-            state[i] = true;
+            state.assign(local);
         }
+        // (what it held, it holds no more)
+        let count = self.types().count(self.locals[local.0 as usize].ty) as u32;
+        self.write(local, 0, count);
     }
 
     /// Whether the local has a value on every path to here.
@@ -1759,19 +1831,80 @@ impl<'a> Checker<'a> {
         match &self.state {
             None => true,
             // (a captured variable has its value from where the function is called)
-            Some(state) => state.get(local.0 as usize).copied().unwrap_or(false) || self.cx.captures.iter().any(|c| c.local == local),
+            Some(state) => state.assigned(local) || self.cx.captures.iter().any(|c| c.local == local),
         }
     }
 
     /// What is assigned where either path may have been taken.
-    pub(super) fn join(a: Option<Vec<bool>>, b: Option<Vec<bool>>) -> Option<Vec<bool>> {
+    pub(super) fn join(&self, a: Assigned, b: Assigned) -> Assigned {
         match (a, b) {
             (None, other) | (other, None) => other,
-            (Some(a), Some(b)) => {
-                let n = a.len().max(b.len());
-                Some((0..n).map(|i| a.get(i).copied().unwrap_or(false) && b.get(i).copied().unwrap_or(false)).collect())
-            }
+            (Some(a), Some(b)) => Some(a.meet(b, &|a, b| self.joined(a, b))),
         }
+    }
+
+    /// What holds where a condition is either of two that hold, or
+    /// not both of two: `||` narrows only where it is false, and `&&`
+    /// where it is true (reference, Ranged Integers), so what was said
+    /// is what had been said `before` the condition.
+    pub(super) fn either(&self, a: Assigned, b: Assigned, before: &Option<Facts>) -> Assigned {
+        let mut met = self.join(a, b);
+        if let (Some(met), Some(before)) = (&mut met, before) {
+            met.facts.known_as(before);
+        }
+        met
+    }
+
+    /// A block begins: what comparisons say in it is known to its end
+    /// (reference, Ranged Integers: Where a comparison holds).
+    pub(super) fn block_begins(&mut self) {
+        let known = self.state.as_ref().map(|state| state.facts.clone());
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.known = known;
+        }
+    }
+
+    /// A block ends: what was said in it is said no more, and its
+    /// deferred calls have run.
+    pub(super) fn block_ends(&mut self) {
+        let Some(scope) = self.scopes.last_mut() else { return };
+        let (known, written) = (scope.known.take(), std::mem::take(&mut scope.deferred_writes));
+        if let (Some(state), Some(known)) = (&mut self.state, &known) {
+            state.facts.known_as(known);
+        }
+        self.wrote_all(&written);
+        if written.memory {
+            self.memory_written();
+        }
+    }
+
+    /// What is known where a `break` goes, from `state` where it is: what
+    /// was said in the blocks it leaves is said no more, and their
+    /// deferred calls have run.
+    fn left(&mut self, from: usize, state: Assigned) -> Assigned {
+        let mut state = state?;
+        if let Some(known) = self.scopes[from..].iter().find_map(|scope| scope.known.as_ref()) {
+            state.facts.known_as(known);
+        }
+        let mut written = Written::default();
+        for scope in &self.scopes[from..] {
+            written.add(&scope.deferred_writes);
+        }
+        if written.names.is_empty() && !written.memory {
+            return Some(state);
+        }
+        let here = self.state.replace(state);
+        self.wrote_all(&written);
+        if written.memory {
+            self.memory_written();
+        }
+        std::mem::replace(&mut self.state, here)
+    }
+
+    /// The number of a new value.
+    pub(super) fn make(&self) -> Value {
+        self.made.set(self.made.get() + 1);
+        self.made.get()
     }
 
     // ------------------------------------------------------------- statements
@@ -1780,7 +1913,9 @@ impl<'a> Checker<'a> {
     pub fn block(&mut self, block: ast::BlockId) -> Vec<Stmt> {
         let ast = self.ast;
         self.scopes.push(Scope::default());
+        self.block_begins();
         let stmts = self.statements(&ast.block(block).stmts);
+        self.block_ends();
         self.end_scope();
         stmts
     }
@@ -1793,7 +1928,7 @@ impl<'a> Checker<'a> {
         let mut unassigned = Vec::new();
         for scope in &mut self.scopes[from..] {
             scope.deferred.retain(|&(local, at)| {
-                let assigned = state.get(local.0 as usize).copied().unwrap_or(false);
+                let assigned = state.assigned(local);
                 if !assigned {
                     unassigned.push((local, at));
                 }
@@ -1815,14 +1950,6 @@ impl<'a> Checker<'a> {
             parent.ended.extend(scope.names.into_iter().map(|b| (b.name, b.at)));
             parent.ended.extend(scope.ended);
         }
-    }
-
-    pub fn statements(&mut self, stmts: &[StmtId]) -> Vec<Stmt> {
-        let mut out = Vec::new();
-        for &stmt in stmts {
-            self.statement(stmt, &mut out);
-        }
-        out
     }
 
     /// A condition, with what is assigned where it is true and where it is
@@ -1849,12 +1976,16 @@ impl<'a> Checker<'a> {
         (hir::Expr::error(cond.span), when_true, when_false)
     }
 
-    fn statement(&mut self, id: StmtId, out: &mut Vec<Stmt>) {
+    pub(super) fn statement(&mut self, id: StmtId, out: &mut Vec<Stmt>) {
         let ast = self.ast;
         let stmt = ast.stmt(id);
         let at = stmt.span.start;
         let declares = if matches!(stmt.kind, StmtKind::Let { .. }) { stmt.span.end } else { at };
         self.cx.stmts.push((at, stmt.span.end, declares));
+        // (what the statement writes is put down to it, and its
+        // comparisons are the ones a `let` before it can hold a side of)
+        self.cause = (at, false);
+        self.statement_states(&stmt.kind);
         match &stmt.kind {
             StmtKind::Item(decl) => match &decl.kind {
                 DeclKind::Test(_) => {}
@@ -1924,9 +2055,19 @@ impl<'a> Checker<'a> {
                     }
                 };
                 let mut constant = None;
+                let mut given = None;
                 let value = match (declared, value) {
-                    (Some(ty), Some(value)) => Some(self.check_to(*value, ty, "")),
+                    (Some(ty), Some(value)) => {
+                        self.given = None;
+                        self.laid_ranged = None;
+                        let value = self.check_to(*value, ty, "");
+                        // (a plain type written takes the value's range as
+                        // one with no type does: a ranged one has its own)
+                        given = self.given.take().filter(|_| !value.is_error());
+                        Some(value)
+                    }
                     (None, Some(value)) => {
+                        self.laid_ranged = None;
                         let value = self.infer(*value);
                         if let Ty::Lit(set) = &value.ty {
                             constant = Some((value.span, set.clone()));
@@ -1984,6 +2125,20 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(mut value) = value {
                     self.assign(local);
+                    // (the variable has the plain type, and holds what it
+                    // is given up to its first assignment)
+                    if !value.is_error() {
+                        let most = self.let_holds(local, &value, given);
+                        // (a `let` that wrote no type: what ends a range
+                        // it gave is said where the range is missed, and
+                        // so is the type that a literal it holds had)
+                        if declared.is_none() {
+                            self.hints.let_ranges(local, most);
+                            if let Some(ranged) = self.laid_ranged.take() {
+                                self.hints.holds_ranged(local, ranged);
+                            }
+                        }
+                    }
                     if value.ty() != ty && !value.is_error() {
                         if self.is_compound(ty) || self.types().same(value.ty(), ty) {
                             value.ty = Ty::Is(ty);
@@ -1994,6 +2149,10 @@ impl<'a> Checker<'a> {
                                 kind: hir::ExprKind::Convert(hir::Conversion::Widen, Box::new(value)),
                             };
                         }
+                    }
+                    // (a range: whether anything after reads it whole)
+                    if matches!(value.kind, hir::ExprKind::Range { .. }) {
+                        self.locals[local.0 as usize].reads = self.reads_after(&name.text);
                     }
                     out.push(Stmt::Let(self.whole(Place::Local(local), ty), value));
                 }
@@ -2010,7 +2169,7 @@ impl<'a> Checker<'a> {
                         AssignOp::Set => self.check_to(*value, ty, ""),
                         AssignOp::Op(op) => {
                             let read = hir::Expr { kind: hir::ExprKind::Stored, ty: Ty::Is(ty), span: place.span };
-                            self.compound(*op, read, *value, stmt.span)
+                            self.compound(*op, read, ty, *value, stmt.span)
                         }
                     };
                     // What is stored as bytes: a literal that is one byte
@@ -2026,6 +2185,8 @@ impl<'a> Checker<'a> {
                         }
                     }
                     out.push(Stmt::Store(place, value));
+                    // (what is read from memory after it is another value)
+                    self.memory_written();
                     return;
                 }
                 let target_expr = ast.expr(*target);
@@ -2052,8 +2213,10 @@ impl<'a> Checker<'a> {
                         self.assign(local);
                     }
                 }
+                let (root, first, count) = (place.root, place.first, place.count);
                 match op {
                     AssignOp::Set => {
+                        self.given = None;
                         let value = self.check_to(*value, ty, "");
                         if let (Place::Local(local), false) = (place.root, part) {
                             self.assign(local);
@@ -2062,9 +2225,23 @@ impl<'a> Checker<'a> {
                     }
                     AssignOp::Op(op) => {
                         let read = self.infer(*target);
-                        let value = self.compound(*op, read, *value, stmt.span);
+                        let value = self.compound(*op, read, ty, *value, stmt.span);
+                        // (what an operator gives is of no type that a
+                        // range written for the variable is known to take)
+                        self.given = None;
                         out.push(Stmt::Set(place, value));
                     }
+                }
+                // (what the assignment computes is read before it: from its
+                // end on, what was known of the registers it writes is not)
+                self.cause = (at, false);
+                let given = self.given.take();
+                match root {
+                    Place::Local(local) => {
+                        self.hints.assigned(local, first, count, target_expr.span, given);
+                        self.write(local, first, count);
+                    }
+                    Place::Global(global) => self.hints.global_written(global),
                 }
             }
             StmtKind::Expr(e) => match &ast.expr(*e).kind {
@@ -2088,12 +2265,13 @@ impl<'a> Checker<'a> {
                     continued: false,
                     scopes: self.scopes.len(),
                 });
+                self.loop_starts(Some(cond), *body);
                 let (cond, when_true, when_false) = self.condition(cond);
                 self.state = when_true;
                 let body = self.block(*body);
                 let frame = self.frames.pop().unwrap();
                 // The loop is left where the condition is false, or by a break
-                self.state = frame.breaks.into_iter().fold(when_false, |state, at_break| Self::join(state, Some(at_break)));
+                self.state = frame.breaks.into_iter().fold(when_false, |state, at_break| self.join(state, Some(at_break)));
                 out.push(Stmt::While { cond, body });
             }
             StmtKind::Loop { label, body } => {
@@ -2107,9 +2285,10 @@ impl<'a> Checker<'a> {
                     continued: false,
                     scopes: self.scopes.len(),
                 });
+                self.loop_starts(None, *body);
                 let body = self.block(*body);
                 let frame = self.frames.pop().unwrap();
-                self.state = frame.breaks.into_iter().fold(None, |state, at_break| Self::join(state, Some(at_break)));
+                self.state = frame.breaks.into_iter().fold(None, |state, at_break| self.join(state, Some(at_break)));
                 out.push(Stmt::Loop { label, body });
             }
             StmtKind::Do { label, body } => {
@@ -2126,7 +2305,7 @@ impl<'a> Checker<'a> {
                 let body = self.block(*body);
                 let frame = self.frames.pop().unwrap();
                 let end = self.state.take();
-                self.state = frame.breaks.into_iter().fold(end, |state, at_break| Self::join(state, Some(at_break)));
+                self.state = frame.breaks.into_iter().fold(end, |state, at_break| self.join(state, Some(at_break)));
                 out.push(Stmt::Do { label, body });
             }
             StmtKind::For { index, value, iter, body } => self.for_loop(index.as_ref(), value, *iter, *body, at, out),
@@ -2194,6 +2373,7 @@ impl<'a> Checker<'a> {
                     None => self.state.clone(),
                 };
                 self.leave(self.frames[frame].scopes, &at_break);
+                let at_break = self.left(self.frames[frame].scopes, at_break);
                 if let Some(state) = at_break {
                     self.frames[frame].breaks.push(state);
                 }
@@ -2251,7 +2431,9 @@ impl<'a> Checker<'a> {
             StmtKind::Assert(cond) => {
                 // Past an assert its condition is true
                 let (cond, when_true, _) = self.bool_condition(*cond);
-                self.state = when_true;
+                // (one that is never true is a trap: nothing is past it)
+                let never = matches!(cond.known(), Some((Const::Bool(false), _)));
+                self.state = if never { None } else { when_true };
                 out.push(Stmt::Assert { cond, offset: at });
             }
             StmtKind::Defer(e) => {
@@ -2272,11 +2454,25 @@ impl<'a> Checker<'a> {
                 // (and nothing in it leaves it: no return, and no break or
                 // continue of a loop around the defer)
                 let was = self.deferring.replace(self.frames.len());
+                let around = self.freeze();
                 let value = self.infer(*e);
                 let value = self.defaulted(value, Taken::Nothing);
+                self.frozen = around;
+                // (what it writes is written where the block is left)
+                let written = self.expr_writes(*e);
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.deferred_writes.add(&written);
+                }
                 self.deferring = was;
                 let reads = std::mem::replace(&mut self.pending, outer).unwrap_or_default();
                 self.state = before;
+                // (and a variable is written where the code names what
+                // writes it: reference, How long it lasts)
+                self.cause = (at, false);
+                self.wrote_all(&written);
+                if written.memory {
+                    self.memory_written();
+                }
                 // A constructor is written as a call, and makes a value only
                 if let ast::ExprKind::Call { callee, .. } = &call.kind {
                     let callee = ast.expr(*callee);
@@ -2402,12 +2598,15 @@ impl<'a> Checker<'a> {
 
     fn if_statement(&mut self, branches: &[ast::IfBranch], else_block: Option<ast::BlockId>) -> Stmt {
         let mut out = Vec::new();
-        let mut after: Option<Vec<bool>> = None;
+        let mut after: super::check::Assigned = None;
         for branch in branches {
             let (cond, when_true, when_false) = self.condition(&branch.cond);
             self.state = when_true;
             let body = self.block(branch.block);
-            after = Self::join(after, self.state.take());
+            after = {
+                let here = self.state.take();
+                self.join(after, here)
+            };
             self.state = when_false;
             out.push((cond, body));
         }
@@ -2415,7 +2614,10 @@ impl<'a> Checker<'a> {
             Some(block) => self.block(block),
             None => Vec::new(),
         };
-        self.state = Self::join(after, self.state.take());
+        self.state = {
+            let here = self.state.take();
+            self.join(after, here)
+        };
         Stmt::If { branches: out, otherwise }
     }
 
@@ -2471,6 +2673,8 @@ impl<'a> Checker<'a> {
             }
             return self.each_loop((index, value), count, (elem, mutable, len), body, at, out);
         }
+        let of_count = self.side(&count);
+        let shown_count = count.span;
         let name = value.name.as_ref().map_or("_", |n| n.text.as_str());
         // A count is a number, or a bool, which is none
         let counts = !float && (self.types().is_number(ty) || ty == TyId::BOOL);
@@ -2537,11 +2741,17 @@ impl<'a> Checker<'a> {
             self.assign(local);
             self.bind(name, local, true);
         }
+        self.loop_starts(None, body);
         let entry = self.state.clone();
+        // (the loop compares as it counts: in its body the variable is
+        // below the count, as that was where the loop started)
+        if let Some(count) = &of_count {
+            self.counts_below(Some(var), count, (Shown::of(value.span), Shown::of(shown_count)));
+        }
         let body = self.block(body);
         let frame = self.frames.pop().unwrap();
         self.end_scope();
-        self.state = frame.breaks.into_iter().fold(entry, |state, at_break| Self::join(state, Some(at_break)));
+        self.state = frame.breaks.into_iter().fold(entry, |state, at_break| self.join(state, Some(at_break)));
         if var_ty == TyId::ERROR {
             return;
         }
@@ -2564,6 +2774,8 @@ impl<'a> Checker<'a> {
         if self.types().open(elem) {
             self.unsupported(of.span, "a type that names itself, read where it is declared");
         }
+        let of_len = self.length_side(&of).or(len.map(|len| Side::of_number(u64::from(len))));
+        let shown_of = of.span;
         // (a range that has a start is walked from its start to its end)
         if matches!(of.kind, hir::ExprKind::Range { start: Some(_), .. }) {
             self.unsupported(of.span, "a loop over a range that has a start");
@@ -2608,11 +2820,18 @@ impl<'a> Checker<'a> {
                 );
             }
         }
+        self.loop_starts(None, body);
         let entry = self.state.clone();
+        // (the loop compares as it counts: in its body the index is below
+        // the length the sequence had where the loop started)
+        if let Some(len) = &of_len {
+            let shown = Shown::of(index.map_or(value.span, |index| index.span));
+            self.counts_below(counter, len, (shown, Shown { span: shown_of, len: true }));
+        }
         let body = self.block(body);
         let frame = self.frames.pop().unwrap();
         self.end_scope();
-        self.state = frame.breaks.into_iter().fold(entry, |state, at_break| Self::join(state, Some(at_break)));
+        self.state = frame.breaks.into_iter().fold(entry, |state, at_break| self.join(state, Some(at_break)));
         out.push(Stmt::Each { var, index: counter, of, elem, address: value.by_ref, body, breaks: frame.broke, at, body_at });
     }
 }

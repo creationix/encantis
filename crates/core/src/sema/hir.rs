@@ -247,6 +247,19 @@ pub struct Local {
     /// A variable that shares its registers with no other of its name: a
     /// loop's `_`
     pub alone: bool,
+    /// Of a slice that a `let` gives a range: what the statements after
+    /// the `let` read of it. Of any other variable, all.
+    pub reads: Reads,
+}
+
+/// What is read of a slice variable: nothing, its elements one after
+/// another in loops, an element or its length, or the slice itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reads {
+    None,
+    Loops,
+    Elements,
+    All,
 }
 
 /// The type an expression has while it is inferred: a concrete type, or the

@@ -12,8 +12,12 @@ use std::collections::HashMap;
 
 use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, NestedName, Scope};
 use super::consts::LitSet;
+use super::flow::Flow;
+use super::hints::Hints;
 use super::hir::{self, FuncId, LocalId, Stmt};
+use super::sums::Sums;
 use super::types::TyId;
+use super::writes::{BlockAt, Capturing, Frozen};
 use crate::diag::Diagnostic;
 use crate::span::Span;
 use crate::syntax::ast::{
@@ -60,13 +64,20 @@ pub struct FuncCx {
 }
 
 /// The function around a nested function, as it is where that one is declared.
-pub struct Outer {
+pub struct Outer<'a> {
     pub locals: Vec<hir::Local>,
     let_values: HashMap<LocalId, (Span, LitSet)>,
     pub scopes: Vec<Scope>,
     frames: Vec<Frame>,
     deferring: Option<usize>,
-    state: Assigned,
+    pub(super) state: Assigned,
+    pub(super) registers: HashMap<(u32, u32), u32>,
+    pub(super) sums: Sums,
+    hints: Hints,
+    cause: (u32, bool),
+    blocks: Vec<BlockAt<'a>>,
+    capturing: Option<Capturing>,
+    frozen: Option<Frozen>,
     branches: Option<(Assigned, Assigned)>,
     pending: Option<Vec<(LocalId, u32)>>,
     result: TyId,
@@ -260,7 +271,14 @@ impl<'a> Checker<'a> {
             scopes: take(&mut self.scopes),
             frames: take(&mut self.frames),
             deferring: self.deferring.take(),
-            state: self.state.replace(Vec::new()),
+            state: self.state.replace(Flow::default()),
+            registers: take(&mut self.registers),
+            sums: take(&mut self.sums),
+            hints: take(&mut self.hints),
+            cause: self.cause,
+            blocks: take(&mut self.blocks),
+            capturing: self.capturing.take(),
+            frozen: self.frozen.take(),
             branches: self.branches.take(),
             pending: self.pending.take(),
             result: replace(&mut self.result, result),
@@ -281,6 +299,14 @@ impl<'a> Checker<'a> {
         self.frames = outer.frames;
         self.deferring = outer.deferring;
         self.state = outer.state;
+        self.registers = outer.registers;
+        self.sums = outer.sums;
+        self.finish_range_hints();
+        self.hints = outer.hints;
+        self.cause = outer.cause;
+        self.blocks = outer.blocks;
+        self.capturing = outer.capturing;
+        self.frozen = outer.frozen;
         self.branches = outer.branches;
         self.pending = outer.pending;
         self.result = outer.result;
@@ -326,12 +352,13 @@ impl<'a> Checker<'a> {
         let (name, ty) = (variable.name.clone(), variable.ty);
         let assigned = match &outer.state {
             None => true,
-            Some(state) => state.get(theirs.0 as usize).copied().unwrap_or(false),
+            Some(state) => state.assigned(theirs),
         };
         let binding = outer.scopes.iter().flat_map(|scope| &scope.names).find(|b| b.local == theirs);
         let (declared, loop_var, param) = binding.map_or((0, false, false), |b| (b.at, b.loop_var, b.param));
         let local = self.new_local(&name, ty, declared);
         self.assign(local);
+        self.captured(theirs, local);
         self.cx.captures.push(hir::Capture { outer: theirs, local, written: false });
         self.scopes[0].bind(Binding { name: name.clone(), local, at: declared, loop_var, param, def: None, first: None });
         if !assigned {
@@ -341,11 +368,7 @@ impl<'a> Checker<'a> {
             );
             // (said once: the function around it goes on as if it had a value)
             if let Some(state) = self.outer.last_mut().and_then(|outer| outer.state.as_mut()) {
-                let i = theirs.0 as usize;
-                if state.len() <= i {
-                    state.resize(i + 1, false);
-                }
-                state[i] = true;
+                state.assign(theirs);
             }
         }
         local
@@ -385,6 +408,16 @@ impl<'a> Checker<'a> {
         // Called in the function that declares it, the variables are that
         // one's own; in a function declared beside it, that one's captures
         let depth = self.outer.len();
+        if callee.home == depth {
+            // (what it writes holds what it gives back)
+            for (theirs, written) in captures {
+                if written {
+                    let count = self.types().count(self.locals[theirs.0 as usize].ty) as u32;
+                    self.write(theirs, 0, count);
+                }
+            }
+            return;
+        }
         if callee.home + 1 != depth {
             return;
         }
@@ -392,6 +425,9 @@ impl<'a> Checker<'a> {
             let local = self.capture(theirs, at);
             if written {
                 self.wrote(local);
+                // (what it held, it holds no more)
+                let count = self.types().count(self.locals[local.0 as usize].ty) as u32;
+                self.write(local, 0, count);
             }
         }
     }
@@ -642,7 +678,9 @@ impl<'a> Checker<'a> {
             loop_vars: Vec::new(),
             stmts: Vec::new(),
         };
+        let capturing = self.capturing(&f.body);
         self.enter(cx, result);
+        self.capturing = Some(capturing);
         let (count, body) = self.signature_and_body(f, &params, result, decl.span);
         let ends = self.state.is_some();
         let owner = format!("function '{}'", name.text);

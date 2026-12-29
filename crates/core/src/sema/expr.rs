@@ -75,6 +75,11 @@ impl<'a> Checker<'a> {
         // and the type of an address the branches of an `if` theirs)
         let layout = (self.is_compound(want) || self.types().is_pointer(want)).then_some(want);
         let value = self.infer_with(e, layout);
+        // (what a `let` with a type written is given, before it is that type)
+        self.given = match value.ty {
+            Ty::Is(ty) => Some(ty),
+            Ty::Lit(_) => None,
+        };
         // (a literal refused is written out again with how to lay it out)
         let around = self.coerced.replace(e);
         let value = self.coerce(value, want, prefix);
@@ -342,15 +347,28 @@ impl<'a> Checker<'a> {
                 let (from, to) = (self.show(have), self.show(want));
                 let types = self.types();
                 if types.is_int(have) && types.is_float(want) {
-                    let written = span.text(self.source);
+                    let written = self.cast_operand(span);
                     self.error(span.start, format!("{prefix}an integer never becomes a float implicitly: write {written} to {to}"));
                 } else {
-                    let hint = self.untyped_let_hint(&value, want);
+                    // What to write instead, where the source nearly says it
+                    let written = self.coerced.filter(|&written| self.ast.expr(written).span == span);
+                    let hint = match written.and_then(|written| self.shift_hint(written, have, want)) {
+                        Some(hint) => hint,
+                        None => match self.constant_first_hint(&value, want) {
+                            Some(hint) => hint,
+                            None => self.untyped_let_hint(&value, want),
+                        },
+                    };
                     let message = format!("{prefix}cannot assign {from} to {to}{hint}");
-                    if self.types().is_int(have) && self.types().is_int(want) {
-                        self.range_error(span.start, message);
-                    } else {
-                        self.error(span.start, message);
+                    // (a plain number where a range is wanted: why it has
+                    // none, where a comparison or a `let` nearly gave one)
+                    match (self.types().bound(want), self.types().int(have).is_some() && self.types().bound(have).is_none()) {
+                        (Some(needed), true) => {
+                            let why = self.range_hint(&value, needed);
+                            self.error(span.start, format!("{message}{why}"));
+                            self.range_ended(&value, needed);
+                        }
+                        _ => self.error(span.start, message),
                     }
                 }
                 Expr::error(span)
@@ -469,7 +487,7 @@ impl<'a> Checker<'a> {
                 }
                 // A float is computed from an integer by `to`
                 let op = if types.is_float(to) && how == ast::Conversion::As { ast::Conversion::To } else { how };
-                let from = candidates.iter().copied().find(|&from| cast_rule(types, from, to, op, "").is_ok());
+                let from = candidates.iter().copied().find(|&from| cast_rule(types, from, to, to, op, "").is_ok());
                 match from {
                     Some(from) if op == how || direct => {
                         if direct {
@@ -630,6 +648,20 @@ impl<'a> Checker<'a> {
         if how == Conversion::Widen && value.ty() != ty && alike(self.types()) {
             value.ty = is(ty);
             return value;
+        }
+        // (a value that was widened to agree with others, and is given to
+        // a type that it had or widens to, is given as it was: no bits
+        // are added to be taken off again)
+        if how == Conversion::Widen && value.known().is_none() {
+            if let ExprKind::Convert(Conversion::Widen, inner) = &value.kind {
+                let from = inner.ty();
+                if from != TyId::ERROR
+                    && (self.types().same(self.types().base(from), self.types().base(ty)) || self.types().widens(from, ty))
+                {
+                    let ExprKind::Convert(_, inner) = value.kind else { unreachable!() };
+                    return self.convert(Conversion::Widen, *inner, ty);
+                }
+            }
         }
         // A known number converted is known: a constant is the constant
         // of the other type, and a size or what is computed with one is
@@ -929,14 +961,18 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Binary { op: op @ (BinOp::And | BinOp::Or), lhs, rhs } => {
                 // The right side runs only where the left is true (`&&`) or
                 // false (`||`): what it assigns is assigned on that path
+                let before = self.state.as_ref().map(|state| state.facts.clone());
                 let a = self.infer(*lhs);
                 let (a_true, a_false) = self.take_branches();
                 self.state = if *op == BinOp::And { a_true.clone() } else { a_false.clone() };
                 let b = self.infer(*rhs);
                 let (b_true, b_false) = self.take_branches();
-                let (when_true, when_false) =
-                    if *op == BinOp::And { (b_true, Self::join(a_false, b_false)) } else { (Self::join(a_true, b_true), b_false) };
-                self.state = Self::join(when_true.clone(), when_false.clone());
+                let (when_true, when_false) = if *op == BinOp::And {
+                    (b_true, self.either(a_false, b_false, &before))
+                } else {
+                    (self.either(a_true, b_true, &before), b_false)
+                };
+                self.state = self.join(when_true.clone(), when_false.clone());
                 self.branches = Some((when_true, when_false));
                 return self.binary(*op, a, b, span);
             }
@@ -950,8 +986,11 @@ impl<'a> Checker<'a> {
             }
             _ => {}
         }
+        self.said = None;
         let value = self.infer_plain(id);
-        self.branches = None;
+        // (a comparison says something of its operands where it holds, and
+        // where it does not)
+        self.branches = self.said.take().filter(|_| matches!(value.kind, ExprKind::Compare(..)));
         value
     }
 
@@ -1001,7 +1040,16 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Deref(operand) => self.deref(*operand, span),
             ast::ExprKind::Binary { op: BinOp::Coalesce, lhs, rhs } => self.coalesce(*lhs, *rhs, span),
             ast::ExprKind::Binary { op, lhs, rhs } => {
-                let (a, b) = (self.infer(*lhs), self.infer(*rhs));
+                // (what is written while the operands are computed is not
+                // what was read)
+                // (each side of a comparison is the sum it is where it is
+                // computed: what the other side writes is not in it)
+                let a = self.infer(*lhs);
+                let of_a = if op.is_comparison() { self.compared_side(&a) } else { None };
+                let b = self.infer(*rhs);
+                let of_b = if op.is_comparison() { self.compared_side(&b) } else { None };
+                self.comparing = of_a.zip(of_b);
+                self.hints.comparing(id);
                 self.binary(*op, a, b, span)
             }
             ast::ExprKind::Cast { expr, how, ty } => self.cast(*expr, *how, *ty, span),
@@ -1012,7 +1060,15 @@ impl<'a> Checker<'a> {
                 value.span = span;
                 value
             }
-            ast::ExprKind::Call { callee, args } => self.call(*callee, args, span),
+            ast::ExprKind::Call { callee, args } => {
+                let value = self.call(*callee, args, span);
+                // (a call may store: only what computes a value alone does not)
+                if !matches!(value.kind, ExprKind::Builtin(..) | ExprKind::Tuple { .. } | ExprKind::Const(_) | ExprKind::Known { .. }) {
+                    self.memory_written();
+                    self.hints.called();
+                }
+                value
+            }
             ast::ExprKind::Field { expr, name } => {
                 let value = self.infer(*expr);
                 if is_primitive(&name.text) {
@@ -1128,6 +1184,7 @@ impl<'a> Checker<'a> {
     pub fn read_place(&mut self, place: Place, ty: TyId, span: Span) -> Expr {
         match place {
             Place::Local(local) => {
+                self.reads(local);
                 if !self.assigned(local) {
                     match &mut self.pending {
                         // (a deferred call reads it where its block is left)
@@ -1139,7 +1196,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                Expr { kind: ExprKind::Local(local), ty: is(ty), span }
+                self.narrowed(Expr { kind: ExprKind::Local(local), ty: is(ty), span })
             }
             Place::Global(global) => Expr { kind: ExprKind::Global(global), ty: is(ty), span },
         }
@@ -1240,8 +1297,7 @@ impl<'a> Checker<'a> {
 
     /// `x op= e`: the right side meets the type of `x`, and a shift's count
     /// keeps its own.
-    pub fn compound(&mut self, op: BinOp, target: Expr, value: ExprId, span: Span) -> Expr {
-        let ty = target.ty();
+    pub fn compound(&mut self, op: BinOp, target: Expr, ty: TyId, value: ExprId, span: Span) -> Expr {
         let value = self.infer(value);
         // A struct, a tuple or an array has no operators. (One on the right
         // of a number's is a value that does not meet the number's type.)
@@ -1294,7 +1350,7 @@ impl<'a> Checker<'a> {
         if let (Ty::Is(given), true) = (&result.ty, self.types().bound(ty).is_some()) {
             if !result.is_error() && self.types().is_int(*given) && !self.types().widens(*given, ty) {
                 let (from, to) = (self.show(*given), self.show(ty));
-                self.range_error(span.start, format!("cannot assign {from} to {to} (the result of '{}=')", op.text()));
+                self.error(span.start, format!("cannot assign {from} to {to} (the result of '{}=')", op.text()));
                 return Expr::error(span);
             }
         }
@@ -1414,7 +1470,7 @@ impl<'a> Checker<'a> {
                         let (int, float) = if types.is_int(ba) { (&a, bb) } else { (&b, ba) };
                         let message = format!(
                             "an integer never becomes a float implicitly: write {} to {}",
-                            int.span.text(self.source),
+                            self.cast_operand(int.span),
                             types.show(float)
                         );
                         self.error(int.span.start, message);
@@ -1424,10 +1480,15 @@ impl<'a> Checker<'a> {
                     }
                     let mut shown = [self.show(ta), self.show(tb)];
                     shown.sort();
-                    self.error(
-                        span.start,
-                        format!("mismatched operands for '{text}': {} and {} (write a cast, as in x as T)", shown[0], shown[1]),
-                    );
+                    // (a variable whose `let` wrote no type is of the type
+                    // its constant has by default: the `let` can write the other)
+                    let of_let = [(&a, bb), (&b, ba)]
+                        .into_iter()
+                        .filter(|(operand, _)| matches!(operand.kind, ExprKind::Local(_)))
+                        .map(|(operand, other)| self.untyped_let_hint(operand, other))
+                        .find(|hint| !hint.is_empty());
+                    let fix = of_let.as_deref().map_or("write a cast, as in x as T", |hint| hint.trim_start_matches(": "));
+                    self.error(span.start, format!("mismatched operands for '{text}': {} and {} ({fix})", shown[0], shown[1]));
                     return Expr::error(span);
                 };
                 let operands = (self.operand(&a), self.operand(&b));
@@ -1729,7 +1790,9 @@ impl<'a> Checker<'a> {
                 self.error(span.start, message);
                 return Expr::error(span);
             }
+            self.cast_as = Some(to);
             let cast = self.cast_value(value, how, base, span);
+            self.cast_as = None;
             if cast.is_error() {
                 return cast;
             }
@@ -1801,8 +1864,8 @@ impl<'a> Checker<'a> {
         // (an address is cast as the u32 it is)
         let scalar = |ty: TyId| self.types().is_number(ty) || self.types().is_bool(ty) || self.types().is_address(ty);
         if !scalar(from) || !scalar(to) {
-            let (shown_from, shown_to) = (self.show(from), self.show(to));
-            if how == ast::Conversion::To {
+            let (shown_from, shown_to) = (self.show(from), self.show(self.cast_as.unwrap_or(to)));
+            if how == ast::Conversion::To && !scalar(to) {
                 self.error(span.start, format!("the target of 'to' must be a number or pointer type, got {shown_to}"));
             } else if how == ast::Conversion::Asbits {
                 self.error(
@@ -1836,7 +1899,7 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         let written = value.span.text(self.source).to_string();
-        match cast_rule(self.types(), from, to, how, &written) {
+        match cast_rule(self.types(), from, to, self.cast_as.unwrap_or(to), how, &written) {
             Ok(Some(how)) => {
                 let at = self.cast_at(&value);
                 let mut converted = self.convert(how, value, to);
@@ -2223,7 +2286,7 @@ impl<'a> Checker<'a> {
             if let Some(float) = bases.iter().copied().find(|&ty| types.is_float(ty)) {
                 if let Some(&(_, int)) = concrete.iter().find(|&&(ty, _)| types.is_int(ty)) {
                     let message =
-                        format!("an integer never becomes a float implicitly: write {} to {}", int.text(self.source), types.show(float));
+                        format!("an integer never becomes a float implicitly: write {} to {}", self.cast_operand(int), types.show(float));
                     self.error(int.start, message);
                     return Expr::error(span);
                 }
@@ -2333,25 +2396,34 @@ impl<'a> Checker<'a> {
     ) -> Expr {
         let nested = std::mem::take(&mut self.branch_tail);
         let mut out: Vec<(Expr, hir::Block, bool)> = Vec::new();
-        let mut after: Option<Vec<bool>> = None;
+        let mut after: super::check::Assigned = None;
         for branch in branches {
             let (cond, when_true, when_false) = self.condition(&branch.cond);
             self.state = when_true;
             let block = self.value_block(branch.block, else_block.is_some(), layout);
             let completes = self.state.is_some();
-            after = Self::join(after, self.state.take());
+            after = {
+                let here = self.state.take();
+                self.join(after, here)
+            };
             self.state = when_false;
             out.push((cond, block, completes));
         }
         let Some(else_block) = else_block else {
             // With no else there is no value: the type is ()
-            self.state = Self::join(after, self.state.take());
+            self.state = {
+                let here = self.state.take();
+                self.join(after, here)
+            };
             let branches = out.into_iter().map(|(cond, block, _)| (cond, block)).collect();
             return Expr { kind: ExprKind::If { branches, otherwise: None }, ty: is(TyId::UNIT), span };
         };
         let otherwise = self.value_block(else_block, true, layout);
         let else_completes = self.state.is_some();
-        self.state = Self::join(after, self.state.take());
+        self.state = {
+            let here = self.state.take();
+            self.join(after, here)
+        };
         out.push((Expr::error(span), otherwise, else_completes));
 
         // A branch that reaches its end with no value: the `if` has none,
@@ -2422,21 +2494,20 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         let stmts = &ast.block(block).stmts;
         self.scopes.push(Default::default());
+        self.block_begins();
         let tail = match stmts.last().map(|&s| &ast.stmt(s).kind) {
             Some(ast::StmtKind::Expr(e)) if wanted => Some(*e),
             _ => None,
         };
-        let body = match tail {
-            Some(_) => &stmts[..stmts.len() - 1],
-            None => &stmts[..],
-        };
-        let stmts = self.statements(body);
+        let count = stmts.len() - usize::from(tail.is_some());
+        let stmts = self.statements_before(stmts, count);
         let value = tail.map(|e| {
             self.branch_tail = matches!(ast.expr(self.ungrouped(e)).kind, ast::ExprKind::If { .. });
             let value = self.infer_with(e, layout);
             self.branch_tail = false;
             Box::new(value)
         });
+        self.block_ends();
         self.end_scope();
         hir::Block { stmts, value }
     }
@@ -2527,12 +2598,19 @@ impl<'a> Checker<'a> {
         // The value keeps the largest of the members' bounds
         let types: Vec<TyId> = members.iter().map(|m| self.id_of(&m.ty)).collect();
         let joined = self.with_bounds(agreed, types.iter().copied().zip(members.iter().map(|m| Some(&**m))));
-        for member in members.iter_mut() {
+        // (each member keeps its own bound in the type agreed on: where
+        // the set is given to a narrower type, the member that does not
+        // fit is the one that is refused)
+        let own: Vec<TyId> = types.iter().zip(members.iter()).map(|(&ty, m)| self.own_bound(agreed, ty, m)).collect();
+        for (member, own) in members.iter_mut().zip(own) {
             let span = member.span;
             let value = std::mem::replace(&mut **member, Expr::error(span));
-            let value = self.coerce(value, agreed, "");
+            let mut value = self.coerce(value, agreed, "");
             if value.is_error() {
                 return None;
+            }
+            if value.known().is_none() {
+                value.ty = is(own);
             }
             **member = value;
         }
@@ -2681,8 +2759,15 @@ fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(BigInt, u32, b
 }
 
 /// What a cast does, or why it is refused. `Ok(None)`: not done yet.
-pub fn cast_rule(types: &Types, from: TyId, to: TyId, how: ast::Conversion, written: &str) -> Result<Option<Conversion>, String> {
-    let (shown_from, shown_to, a_from) = (types.show(from), types.show(to), types.show_a(from));
+pub fn cast_rule(
+    types: &Types,
+    from: TyId,
+    to: TyId,
+    shown: TyId,
+    how: ast::Conversion,
+    written: &str,
+) -> Result<Option<Conversion>, String> {
+    let (shown_from, shown_to, a_from) = (types.show(from), types.show(shown), types.show_a(from));
     // An address is cast, with `as` and `to`, as the u32 it is, and is no
     // float and no bool. Its bits are no float's, and no float saturates
     // to one: `asbits` and `within` take numbers alone

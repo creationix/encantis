@@ -4,12 +4,17 @@
 pub mod check;
 pub mod consts;
 mod expr;
+mod flow;
+mod hints;
 pub mod hir;
 mod memory;
 mod nested;
 mod proof;
+mod reads;
 mod size;
+mod sums;
 pub mod types;
 mod values;
+mod writes;
 
 pub use check::{check, Checked, Options};

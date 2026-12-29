@@ -1265,12 +1265,16 @@ impl<'a> FuncLower<'a> {
             Stmt::Set(target, value) | Stmt::Let(target, value) => {
                 let declares = matches!(stmt, Stmt::Let(..));
                 let regs = self.registers(target);
-                let mut value = self.values(value);
                 // (what a range keeps is kept first, and its two values set
-                // apart, where a `let` takes them or they go to globals;
-                // a local assigned takes them off the stack)
+                // apart, where they go to globals or a `let` takes them
+                // for a variable that nothing after reads whole; any other
+                // local takes them off the stack)
+                let whole = matches!(value.kind, ExprKind::Range { .. })
+                    && matches!(target.root, Place::Local(local) if self.func.locals[local.0 as usize].reads == hir::Reads::All);
+                let apart = regs.global || declares && !whole;
+                let mut value = self.values(value);
                 if let [Instr::Block { label, result, body }] = value.as_mut_slice() {
-                    if label.is_empty() && result.len() == 2 && body.len() > 2 && regs.ids.len() == 2 && (regs.global || declares) {
+                    if label.is_empty() && result.len() == 2 && body.len() > 2 && regs.ids.len() == 2 && apart {
                         let parts = body.split_off(body.len() - 2);
                         if self.split(&parts, 2) {
                             out.append(body);

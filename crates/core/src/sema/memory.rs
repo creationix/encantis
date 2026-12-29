@@ -16,6 +16,7 @@ use super::expr::Taken;
 use std::collections::HashSet;
 
 use super::hir::{DataId, Datum, Expr, ExprKind, Lay, Ty};
+use super::sums::Side;
 use super::types::{TyId, TyKind, Types};
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, TypeKind, UnOp};
@@ -41,7 +42,7 @@ pub enum Indexed {
     Element(Expr),
     /// What an index that nothing proves would read: of a slice, or of the
     /// address of an array of `len` elements
-    Unproven { of: Expr, index: Expr, len: Option<u32>, elem: TyId },
+    Unproven { of: Expr, index: Expr, len: Option<u32>, of_len: Option<Side>, elem: TyId },
 }
 
 impl<'a> Checker<'a> {
@@ -2257,18 +2258,6 @@ impl<'a> Checker<'a> {
 
     // ---------------------------------------------------------------- indexes
 
-    /// Whether an index is known to be below a length: the one place that
-    /// is asked. A constant is, and so is an integer whose type says it.
-    pub fn index_proven(&self, index: &Expr, len: u64) -> bool {
-        if let Some(Const::Int(n)) = self.index_number(index) {
-            return n.to_u64().is_some_and(|n| n < len);
-        }
-        match index.ty {
-            Ty::Is(ty) => self.types().bound(ty).is_some_and(|bound| bound <= len),
-            Ty::Lit(_) => false,
-        }
-    }
-
     /// The number an index or a bound is written as: a literal's one
     /// value, or a constant's that nothing runs for (`p.len - 1`, and not
     /// `p.*.len - 1`, which reads through the pointer).
@@ -2295,9 +2284,14 @@ impl<'a> Checker<'a> {
             shown.pop().unwrap_or_default()
         };
         let value = self.defaulted(value, Taken::Nothing);
-        // A bound is what an index is
+        // (the length a slice has where it has just been computed)
+        let of_len = self.length_side(&value);
+        // A bound is what an index is: each is the sum it is where it is
+        // computed
         let start = from.map(|bound| self.index_or_bound(bound, "a range bound"));
+        let of_start = start.iter().flatten().next().map(|bound| self.side_asked(bound));
         let end = to.map(|bound| self.index_or_bound(bound, "a range bound"));
+        let of_end = end.iter().flatten().next().map(|bound| self.side_asked(bound));
         if value.is_error() {
             return Expr::error(span);
         }
@@ -2355,11 +2349,10 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // (data that is a slice has its length where the program is compiled)
-        let proven_in = if slice { Self::data_len(&value) } else { len };
-        if !many && !self.range_proven(start.as_ref(), end.as_ref(), proven_in) {
+        let of_len = if slice { of_len } else { len.map(|len| Side::of_number(u64::from(len))) };
+        if !many && !self.range_proven(of_start.as_ref(), of_end.as_ref(), of_len.as_ref()) {
             // (else it is an optional, none where it does not fit)
-            self.unsupported(span, "range proofs: an integer that may be proven to fit a narrower type");
+            self.unsupported(span, "an optional type (a range whose bounds are not proven is one)");
             return Expr::error(span);
         }
         let size = self.types().size(elem) as u32;
@@ -2385,46 +2378,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether a range fits what it is taken of: its start is at most
-    /// its end, and its end at most the length, `len` of a `*[N]T` and
-    /// unknown of a slice. A start not written is 0 and an end not
-    /// written is the length. This is the one place that is asked: it
-    /// knows a constant, and the most a value of its type can be.
-    fn range_proven(&self, start: Option<&Expr>, end: Option<&Expr>, len: Option<u32>) -> bool {
-        // What a bound is, where it is a constant, and the most it can be
-        let amount = |bound: &Expr| -> (Option<BigInt>, BigInt) {
-            match self.index_number(bound).and_then(|c| match c {
-                Const::Int(n) => Some(n),
-                _ => None,
-            }) {
-                Some(n) => (Some(n.clone()), n),
-                None => {
-                    let ty = bound.ty();
-                    let most = match self.types().bound(ty) {
-                        Some(bound) => BigInt::from(bound) - 1,
-                        None => (BigInt::from(1) << self.types().int(ty).map_or(32, |(bits, _)| bits)) - 1,
-                    };
-                    (None, most)
-                }
-            }
-        };
-        let zero = BigInt::from(0);
-        // The least the end can be, and the most the length lets it be
-        let (least_end, ends) = match (end.map(amount), len) {
-            (None, Some(n)) => (BigInt::from(n), true),
-            (None, None) => (zero.clone(), true),
-            (Some((value, most)), len) => {
-                let limit = len.map_or(zero.clone(), BigInt::from);
-                (value.unwrap_or(zero.clone()), most <= limit)
-            }
-        };
-        let starts = match start.map(amount) {
-            None => true,
-            Some((_, most)) => most <= least_end && most >= zero,
-        };
-        starts && ends
-    }
-
     fn index_or_bound(&mut self, index: ExprId, what: &str) -> Option<Expr> {
         let at = self.ast.expr(index).span.start;
         let value = self.infer(index);
@@ -2447,19 +2400,27 @@ impl<'a> Checker<'a> {
     /// `p[i]` where `p` is an address or an array that lies in memory.
     /// The value back where it is neither: the caller says what it is.
     pub fn index_memory(&mut self, value: Expr, index: ExprId, span: Span) -> Result<Expr, Expr> {
-        let writing = self.writing == Some(index);
+        let writing = self.writing.contains(&index);
         match self.indexed(value, index, span)? {
             Indexed::Element(element) => Ok(element),
-            Indexed::Unproven { of, index, len, .. } => {
-                self.unproven(&of, &index, len, writing);
-                Ok(Expr::error(span))
+            Indexed::Unproven { of, index, len, of_len, elem } => {
+                self.unproven(&of, &index, len, of_len, writing);
+                // (the element is what it would be: what else is wrong
+                // with what is done with it is another fact)
+                let size = self.types().size(elem) as u32;
+                let address = match len {
+                    Some(_) => of,
+                    None => self.part(of, 0, span),
+                };
+                let address = self.moved(address, index, size, None, elem, span);
+                Ok(self.place_at(address, elem, span))
             }
         }
     }
 
     /// What is said of an index that nothing proves, where it is read or
     /// written with no check (reference 4.7).
-    fn unproven(&mut self, of: &Expr, index: &Expr, len: Option<u32>, writing: bool) {
+    fn unproven(&mut self, of: &Expr, index: &Expr, len: Option<u32>, of_len: Option<Side>, writing: bool) {
         let at = index.span.start;
         let shown = self.show(of.ty());
         let ways = "(as in xs[i] ?? v, or if let x = xs[i] { ... })";
@@ -2467,6 +2428,11 @@ impl<'a> Checker<'a> {
             Ty::Is(ty) => self.types().bound(ty).map(|bound| (self.show(ty), bound)),
             Ty::Lit(_) => None,
         };
+        // (where a constant is asked for, that says what is wrong)
+        if self.length_at.is_some() || self.global_value.is_some() {
+            return;
+        }
+        let too_wide = len.is_some() && ranged.is_some();
         let message = match (len, ranged) {
             (None, _) if writing => "writing to an element of a slice needs its index checked: use if let on its address (&s[i]), or compare it with the length first (assert i < s.len)".to_string(),
             (None, _) => match self.index_number(index) {
@@ -2485,7 +2451,28 @@ impl<'a> Checker<'a> {
             }
             (Some(_), None) => format!("runtime index on {shown} requires 'if let' or '??' {ways}"),
         };
-        self.range_error(at, message);
+        // (a range that is too wide is all that is said of it)
+        if too_wide {
+            self.error(at, message);
+            return;
+        }
+        // What a comparison said of the index before a write since, or
+        // why the index has no range that a comparison or a `let` nearly
+        // gave it
+        let low = self.side_asked(index);
+        let high = of_len.or(len.map(|len| Side::of_number(u64::from(len))));
+        let ended = high.map_or_else(String::new, |high| self.ended_hint(&low, &high, true, "index"));
+        match len.map(u64::from) {
+            _ if !ended.is_empty() => self.error(at, format!("{message}{ended}")),
+            Some(needed) => {
+                let why = self.range_hint(index, needed);
+                self.error(at, format!("{message}{why}"));
+                if !writing {
+                    self.range_ended(index, needed);
+                }
+            }
+            None => self.error(at, message),
+        }
     }
 
     /// The element `p[i]` of a sequence in memory, or what an index that
@@ -2495,6 +2482,11 @@ impl<'a> Checker<'a> {
         let ty = value.ty();
         let types = self.types();
         let (elem, len, shown_of) = match *types.kind(ty) {
+            // (the value of a `??` is a value, also where it is read from
+            // the place the element or the fallback lies in)
+            TyKind::Array { .. } if matches!(&value.kind, ExprKind::At { address, .. } if matches!(address.kind, ExprKind::Checked { .. })) => {
+                return Err(value)
+            }
             TyKind::Array { len, elem } if matches!(value.kind, ExprKind::At { .. }) => (elem, Some(len), types.bare(ty)),
             TyKind::Pointer { to, .. } => match *types.kind(to) {
                 TyKind::Array { len, elem } => (elem, Some(len), ty),
@@ -2514,22 +2506,28 @@ impl<'a> Checker<'a> {
             },
             TyKind::Many { to, .. } => (to, None, ty),
             TyKind::Slice { of, .. } => {
+                // (its length where it has just been computed: what the
+                // index writes is not in it)
+                let len = self.length_side(&value);
                 let Some(index) = self.index_value(index) else { return Ok(Indexed::Element(Expr::error(span))) };
                 if self.types().open(of) {
                     self.unsupported(span, "a type that names itself, read where it is declared");
                     return Ok(Indexed::Element(Expr::error(span)));
                 }
-                // Data that is a slice has its length where the program is
-                // compiled: an index below it is in range
-                if Self::data_len(&value).is_some_and(|len| self.index_proven(&index, len as u64)) {
-                    let ExprKind::Tuple { mut parts, .. } = value.kind else { unreachable!("the slice of data") };
+                // An index that is known to be below the length is in
+                // range: data that is a slice has its length where the
+                // program is compiled, and of any other slice a comparison
+                // with its length says so
+                if len.as_ref().is_some_and(|len| self.index_proven(&index, len)) {
                     let size = self.types().size(of) as u32;
-                    let address = self.moved(parts.swap_remove(0), index, size, None, of, span);
+                    let address = match (Self::data_len(&value), value.kind) {
+                        (Some(_), ExprKind::Tuple { mut parts, .. }) => parts.swap_remove(0),
+                        (_, kind) => self.part(Expr { kind, ty: value.ty, span: value.span }, 0, span),
+                    };
+                    let address = self.moved(address, index, size, None, of, span);
                     return Ok(Indexed::Element(self.place_at(address, of, span)));
                 }
-                // (of any other slice, only a comparison with its length
-                // proves an index)
-                return Ok(Indexed::Unproven { of: value, index, len: None, elem: of });
+                return Ok(Indexed::Unproven { of: value, index, len: None, of_len: len, elem: of });
             }
             _ => return Err(value),
         };
@@ -2558,8 +2556,8 @@ impl<'a> Checker<'a> {
         // (any other is reached through the array's address)
         let of = if in_place { self.address_of(value, span) } else { value };
         if let Some(len) = len {
-            if !self.index_proven(&index, len as u64) {
-                return Ok(Indexed::Unproven { of, index, len: Some(len), elem });
+            if !self.index_proven(&index, &Side::of_number(u64::from(len))) {
+                return Ok(Indexed::Unproven { of, index, len: Some(len), of_len: None, elem });
             }
         }
         let address = self.moved(of, index, size, None, elem, span);
@@ -2769,12 +2767,18 @@ impl<'a> Checker<'a> {
             Indexed::Element(value) => value.ty(),
             Indexed::Unproven { elem, .. } => *elem,
         };
+        // (what is wrong with the fallback alone leaves the value its type:
+        // what else is wrong with the expression is said too)
+        let refused = self.diagnostics.len() != said;
         // The fallback runs only where the index is out of range: what it
         // assigns is assigned on that path
         let before = self.state.clone();
         if elem == TyId::ERROR {
             self.infer(rhs);
-            self.state = Self::join(before, self.state.clone());
+            self.state = {
+                let here = self.state.clone();
+                self.join(before, here)
+            };
             return Expr::error(span);
         }
         // The fallback is given for the type without its ranges, and the
@@ -2795,8 +2799,11 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         let fallback = self.coerce(fallback, given, "");
-        self.state = Self::join(before, self.state.clone());
-        if fallback.is_error() || self.diagnostics.len() != said {
+        self.state = {
+            let here = self.state.clone();
+            self.join(before, here)
+        };
+        if fallback.is_error() || refused {
             return Expr::error(span);
         }
         let ty = match (self.types().bound(elem), bound) {
@@ -2807,11 +2814,12 @@ impl<'a> Checker<'a> {
         };
         match left {
             Indexed::Element(value) => Expr { ty: is(ty), span, ..value },
-            Indexed::Unproven { of, index, len, elem } => {
+            Indexed::Unproven { of, index, len, elem, .. } => {
                 let size = self.types().size(elem) as u32;
                 // A value of several registers that lies in memory either
                 // way is read once, from the place it is in
-                let place = self.types().count(elem) > 1 && matches!(fallback.kind, ExprKind::At { .. });
+                // (a fallback that was refused is no place)
+                let place = self.diagnostics.len() == said && self.types().count(elem) > 1 && matches!(fallback.kind, ExprKind::At { .. });
                 let (fallback, checked_ty) = if place {
                     let address = self.address_of(fallback, span);
                     let pointer = address.ty();
@@ -3088,9 +3096,12 @@ impl<'a> Checker<'a> {
     /// type, as a range is a fact about a value and other values will be
     /// written to the place (reference, Ranged Integers). A named struct
     /// is a type that was written, and keeps its ranges.
-    pub fn unranged(&self, mut value: Expr) -> Expr {
+    pub fn unranged(&mut self, mut value: Expr) -> Expr {
         if let Ty::Is(ty) = value.ty {
-            value.ty = is(self.types().base(ty));
+            let plain = self.types().base(ty);
+            // (the one with the ranges is kept for an error to name)
+            self.laid_ranged = (plain != ty).then_some(ty);
+            value.ty = is(plain);
         }
         value
     }
@@ -3139,12 +3150,33 @@ impl<'a> Checker<'a> {
             self.unsupported(span, "an assignment to a range, which fills it or copies into it");
             return Some(Expr::error(span));
         }
-        // (an element written is refused another way than one read)
-        if let ast::ExprKind::Index { index, .. } = &self.ast.expr(self.ungrouped(target)).kind {
-            self.writing = Some(*index);
+        // (an element written, or a part of one, is refused another way
+        // than one read: the last index on the way to what is written)
+        let mut on_the_way = target;
+        let mut through = "pointer — use *mut";
+        loop {
+            match &self.ast.expr(on_the_way).kind {
+                ast::ExprKind::Paren(inner) => on_the_way = *inner,
+                ast::ExprKind::Field { expr, .. } | ast::ExprKind::TupleIndex { expr, .. } => {
+                    if self.part_type(*expr).is_some_and(|ty| self.types().is_address(ty)) {
+                        break;
+                    }
+                    on_the_way = *expr;
+                }
+                // (the last index on the way: of a slice, the slice is
+                // what is written through)
+                ast::ExprKind::Index { expr, index } => {
+                    self.writing.push(*index);
+                    if self.part_type(*expr).is_some_and(|ty| matches!(self.types().kind(ty), TyKind::Slice { .. })) {
+                        through = "slice — use []mut";
+                    }
+                    break;
+                }
+                _ => break,
+            }
         }
         let place = self.infer(target);
-        self.writing = None;
+        self.writing.clear();
         if place.is_error() {
             return Some(place);
         }
@@ -3153,7 +3185,7 @@ impl<'a> Checker<'a> {
             return Some(Expr::error(place.span));
         }
         if !self.place_writable(&place) {
-            self.error(place.span.start, "cannot write through const pointer — use *mut for mutable access");
+            self.error(place.span.start, format!("cannot write through const {through} for mutable access"));
             return Some(Expr::error(place.span));
         }
         Some(place)
