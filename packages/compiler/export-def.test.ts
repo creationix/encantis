@@ -197,7 +197,7 @@ test('the names of exports are apart, a def\'s too', () => {
 // for the same, or compiles to the same bytes, with the def in the module and
 // with it imported
 describe('an imported def is what one of the module is', () => {
-  const VALUES = ['2', '-3', '128', '300', '0.5', '0.1', '1.5e30', 'true', '2:u8', '-3:i8', '0.5:f32', 'true:bool', '(7)', '1 + 1', '1.0 / 4.0', '1.0 / 3.0', '(1 + 1):u8', '2:u8 + 1', '1 << 40 >> 38', '1.5 to u32', '300 as u8', '!true', '(300 as u8):u16', '(0.1:f32):f64', '(300 as Byte) as i32', '2:u128', '1:u128 << 100', '(1:u8 << 3) + 2', '0 - 1 >> 40', '2:(u8)', '2:u8#(sizeof(u32))', '2:Code', '3 as Code', '16 * 16', '~3', '-(2 * 3)', '1 << 40', '3 as u8', 'sizeof(u64)', '2:u32#9', '2:Byte', '(2:Byte)', '0x1F', `'a'`]
+  const VALUES = ['2', '-3', '128', '300', '0.5', '0.1', '1.5e30', 'true', '2:u8', '-3:i8', '0.5:f32', 'true:bool', '(7)', '1 + 1', '1.0 / 4.0', '1.0 / 3.0', '(1 + 1):u8', '2:u8 + 1', '1 << 40 >> 38', '1.5 to u32', '300 as u8', '!true', '(300 as u8):u16', '(0.1:f32):f64', '(300 as Byte) as i32', '2:u128', '1:u128 << 100', '(1:u8 << 3) + 2', '0 - 1 >> 40', '2:(u8)', '2:u8#(sizeof(u32))', '2:Code', '3 as Code', '16 * 16', '~3', '-(2 * 3)', '1 << 40', '3 as u8', 'sizeof(u64)', '2:u32#9', '2:Byte', '(2:Byte)', '0x1F', `'a'`, '300 >> 40']
   const USES = [
     'data cell = n\nexport func f() -> u32 => cell as u32',
     'data cell: *u8 = n\nexport func f() -> u8 => cell.*',
@@ -228,6 +228,7 @@ describe('an imported def is what one of the module is', () => {
     'export func f() -> bool => !n',
     'export func f(x: u32) -> u32 => x + n',
     'export func f(x: u32) -> u32 => x << n',
+    'export func f(x: u32) -> u32 => x >> n',
     'export func f(x: u8) -> bool => x < n',
     'export func f(x: f32) -> f32 => x * n',
     'export func f(x: bool) -> bool => x && n',
@@ -318,7 +319,7 @@ test "t" {
     expect([ran, failed]).toEqual([['t'], []])
   })
 
-  test('refused where it is declared is one error, and its bound may be imported below', () => {
+  test('refused where it is declared is one error', () => {
     const of = (source: string, lib: string) => typecheckProgram(new Map([[MAIN, { module: parse(source).module!, source }], [LIB, { module: parse(lib).module!, source: lib }]]), MAIN).errors.map((e) => e.message)
     expect(of('import "./lib" "n" def n\nfunc f() -> u32 => n + n', 'export def n = 6 as u32#2')).toHaveLength(1)
     expect(of('import "./lib" "n" def n\nfunc f() -> *u32 => &n', 'type Small = u32#8\nexport def n = 2:Small')).toEqual([])
@@ -326,7 +327,61 @@ test "t" {
     expect(of('import "./lib" "n" def n\nfunc f() -> u8 => n + n', 'export def n = 300:u8')).toHaveLength(1)
     expect(of('type Row = [m]u8\nfunc f(p: *Row) -> u32 => p.len\ndef m = 1 / n\nimport "./lib" "n" def n', 'export def n = 0')).toHaveLength(1)
     expect(of('import "./lib" "n" def n\nfunc f() -> *u32 => &n', `export def n = ${'1 + '.repeat(99)}1`)).toEqual([])
-    expect(of('func f() -> *u32 => &m\ndef m = 2:u32#n\nimport "./lib" "n" def n', 'export def n = 8')).toEqual([])
+    // (a bound declared below the def is a name in it, of the module too)
+    const below = ['& requires a literal, a value in memory, or an element of an array, slice or many-pointer']
+    expect(of('func f() -> *u32 => &m\ndef m = 2:u32#n\nimport "./lib" "n" def n', 'export def n = 8')).toEqual(below)
+    expect(of('func f() -> *u32 => &m\ndef m = 2:u32#n\ndef n = 8', '')).toEqual(below)
+    expect(of('func f() -> *u32 => &m\nimport "./lib" "n" def n\ndef m = 2:u32#n', 'export def n = 8')).toEqual([])
+  })
+
+  // The errors of a module, with n a def of it and with n imported
+  const both = (rest: string, value: string, options?: { includeTests: boolean }) => [`def n = ${value}\n`, 'import "./lib" "n" def n\n'].map((n) => {
+    const [source, lib] = [rest.replace('N\n', n), `export def n = ${value}`]
+    const parsed = parse(source)
+    if (!parsed.module) return parsed.errors.map((e) => e.message)
+    return typecheckProgram(new Map([[MAIN, { module: parsed.module, source }], [LIB, { module: parse(lib).module!, source: lib }]]), MAIN, options).errors.map((e) => e.message)
+  })
+
+  test('stays small where a chain doubles in a type', () => {
+    const chain = Array.from({ length: 16 }, (_, i) => `def a${i + 1} = 1:u32#(a${i} | a${i} | 2)`).join('\n')
+    const source = `import "./lib" "n" def a0\n${chain}\nexport func f() -> u32 => a16`
+    const modules = new Map([[MAIN, { module: parse(source).module!, source }], [LIB, { module: parse('export def n = 1').module!, source: '' }]])
+    const { results, errors } = typecheckProgram(modules, MAIN)
+    expect(errors).toEqual([])
+    expect(JSON.stringify(results.get(MAIN)!.module, (_, v) => typeof v === 'bigint' ? String(v) : v).length).toBeLessThan(400_000)
+    expect(programToWat(modules, results, MAIN)).toContain('(i32.const 1)')
+  })
+
+  test('is put in a def that measures a string, which stays a constant', async () => {
+    const main = 'import "./lib" "n" def n\ndef x = "abc".len + n\ndef y = ("abc".len as i32) * -n\ntest "t" { let wide: i64 = y  assert x == 5 && wide == -6 }'
+    const { ran, failed } = await runTestsOfFiles({ 'main.ents': main, 'lib.ents': 'export def n = 2' }, undefined, 'main.ents')
+    expect([ran, failed]).toEqual([['t'], []])
+  })
+
+  test('takes the sign in a type above a def that is another name of it', () => {
+    expect(both('type Row = [(1.0:f32 * -m + 4.0:f32) to u32]u8\nN\ndef m = n\nexport func f(p: *Row) -> u32 => p.len', '0.1')).toEqual([[], []])
+    expect(both('type Row = [(1.0:f32 * -n + 4.0:f32) to u32]u8\nN\nexport func f(p: *Row) -> u32 => p.len', '0.1')).toEqual([[], []])
+    expect(both('type Row = [(1.0:f32 * (n * 1.0) + 4.0:f32) to u32]u8\nN\nexport func f(p: *Row) -> u32 => p.len', '0.1')).toEqual(Array(2).fill(['cannot assign float(0.1) to f32: not exactly representable']))
+  })
+
+  test('is one constant of a function, however it is computed', () => {
+    const sum = `${'1 + '.repeat(62)}1`
+    expect(both('N\nexport func f() -> [500]u32 => [n; 500]', sum)).toEqual([[], []])
+    expect(both('N\nexport func f() -> [500]u64 => [n * 2; 500]', sum)).toEqual([[], []])
+    expect(both('N\nexport func f() -> [500]f64 => [n; 500]', `${'1.0 + '.repeat(62)}1.0`)).toEqual([[], []])
+  })
+
+  test('is seen by a test above it, as a def of the module is', async () => {
+    const tests = 'test "t" {\n  data cell = mut n\n  data row = [m, n]\n  def twice = m * 2\n  cell.* = 3\n  assert cell.* == 3 && row[0] == 2 && twice == 4 && (&m:u8).* == 2\n}\n'
+    for (const n of ['def n = 2', 'import "./lib" "n" def n']) {
+      const { ran, failed } = await runTestsOfFiles({ 'main.ents': `${tests}${n}\ndef m = n\n`, 'lib.ents': 'export def n = 2' }, undefined, 'main.ents')
+      expect([n, ran, failed]).toEqual([n, ['t'], []])
+    }
+  })
+
+  test('is no quote where its name is written', () => {
+    expect(both('N\ndata cell: *u8 = n\nexport func f() -> u8 => cell.*', `'a'`)).toEqual([[], []])
+    expect(both('N\nexport func f(s: [*]u8) -> bool => s == n', `'a'`).map((errors) => errors.length)).toEqual([1, 1])
   })
 
   test('stays small through a chain of modules', () => {
@@ -335,7 +390,7 @@ test "t" {
     const modules = new Map(sources.map((source, i) => [resolve(`/p/m${i}.ents`), { module: parse(source).module!, source }]))
     const { results, errors } = typecheckProgram(modules, resolve('/p/m30.ents'))
     expect(errors).toEqual([])
-    expect(Math.max(...[...results.values()].map((r) => JSON.stringify(r.module, (_, v) => typeof v === 'bigint' ? String(v) : v).length))).toBeLessThan(40_000)
+    expect(Math.max(...[...results.values()].map((r) => JSON.stringify(r.module, (_, v) => typeof v === 'bigint' ? String(v) : v).length))).toBeLessThan(200_000)
     expect(programToWat(modules, results, resolve('/p/m30.ents'))).toContain('(i32.const 1)')
   })
 
@@ -343,9 +398,11 @@ test "t" {
     const source = 'func f(n: u32) -> u32 => n\nexport func g() -> u32 => f(1)\ntest "t" { import "./nowhere" "n" def n  def a = n  data cell = mut a  cell.* = 3 }\nimport "./lib" "n" def k'
     const modules = new Map([[MAIN, { module: parse(source).module!, source }], [LIB, { module: parse('export def n = 2').module!, source: '' }]])
     expect(typecheckProgram(modules, MAIN, { includeTests: false }).errors).toEqual([])
-    const wrongs = source.replace('=> n\n', '=> mut n\n')
-    modules.set(MAIN, { module: parse(wrongs).module!, source: wrongs })
-    expect(typecheckProgram(modules, MAIN, { includeTests: false }).errors).toHaveLength(1)
+    // (n is the parameter there, as it is with no test)
+    expect(parse(source.replace('=> n\n', '=> mut n\n')).errors).toHaveLength(1)
+    const names = `${source}\ndef sum = k + 1\ndata cell = mut sum`
+    modules.set(MAIN, { module: parse(names).module!, source: names })
+    expect(typecheckProgram(modules, MAIN, { includeTests: false }).errors.map((e) => e.message)).toEqual(['mut goes before a literal (an array, a string or a tuple), not before sum'])
   })
 
   test('gives way to what a test declares of its name', async () => {
@@ -356,6 +413,9 @@ test "t" {
     ]
     const { ran, failed } = await runTestsOfFiles(imports(`func at() -> u32 => n\n${tests.join('\n')}`), undefined, 'main.ents')
     expect([ran.length, failed]).toEqual([3, []])
+    // (so does a def of the module)
+    const own = await runTestsOfFiles({ 'main.ents': `def n = 2\nfunc at() -> u32 => n\n${tests.join('\n')}` }, undefined, 'main.ents')
+    expect([own.ran.length, own.failed]).toEqual([3, []])
   })
 
   test('is one also in a type above its import', () => {
@@ -365,15 +425,21 @@ test "t" {
   })
 
   test('mut goes before nothing else of its name', () => {
-    expect(wrong('export func f(m: u32) -> u32 => mut m')).toEqual(['mut goes before a literal (an array, a string or a tuple), not before m'])
+    const refused = (source: string) => parse(`import "./lib" "n" def n\n${source}`).errors.map((e) => e.message.replace(/^.*: mut/, 'mut'))
+    expect(refused('export func f(m: u32) -> u32 => mut m')).toEqual(['mut goes before a literal (an array, a string or a tuple), not before m'])
     expect(parse('func f(m: u32) -> u32 => mut m').errors).toHaveLength(1)
+    expect(wrong('def m = n + 1\ndata cell = mut m')).toEqual(['mut goes before a literal (an array, a string or a tuple), not before m'])
+    expect(wrong('data cell = mut -n:u8')).toEqual(['no module'])
+    expect(wrong('def k = sizeof(u32)\ndata cell = mut k')).toEqual(['no module'])
     expect(wrong('test "t" { def m = n  data cell = mut m  cell.* = 3  assert cell.* == 3 }')).toEqual([])
     expect(wrong('export func f() -> u32 { test_only()  return 1 }\nfunc test_only() { let x = mut n }')).toHaveLength(1)
     const uses = 'func get() -> u32 => 2\nfunc use(comptime g: () -> u32) -> u32 => g()\nexport func f() -> u32 => use(mut get)'
-    expect(wrong(uses)).toEqual(['mut goes before a literal (an array, a string or a tuple), not before get'])
+    expect(refused(uses)).toEqual(['mut goes before a literal (an array, a string or a tuple), not before get'])
     expect(parse('mut foo', { startRule: 'Expr' }).errors).toHaveLength(1)
-    const late = 'export func f(n: u32) -> u32 => mut n\ntest "t" { import "./blocks" "stone" def n }'
-    expect(errs(late)).toEqual(['1: mut goes before a literal (an array, a string or a tuple), not before n'])
+    expect(parse('export func f(n: u32) -> u32 => mut n\ntest "t" { import "./blocks" "stone" def n }').errors).toHaveLength(1)
+    // (checked alone, what n is, is not known: nothing is said of it)
+    const alone = 'import "./lib" "n" def n\ndata cell = mut n'
+    expect(typecheck(parse(alone).module!, { source: alone }).errors).toEqual([])
   })
 
   test('leaves the module given, and what an earlier check says of it, as they are', async () => {

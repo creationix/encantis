@@ -610,6 +610,15 @@ export function typeKey(offset: number, kind: string): string {
   return `${offset}:${kind}`
 }
 
+// The counts of the shifts of literals that are exact (`types`, ExactShift),
+// by node as well: the value of another module's def is all at the name it
+// stands for (putImportedDefs), where the count of a shift it is the count of
+// starts too
+const exactCounts = new WeakSet<AST.Expr>()
+export function isExactShift(expr: AST.BinaryExpr, types: Map<string, ResolvedType>): boolean {
+  return expr.op === '>>' && exactCounts.has(expr.right) && types.has(typeKey(expr.right.span.start, 'ExactShift'))
+}
+
 // === Type Check Result ===
 
 export interface TypeError {
@@ -2251,7 +2260,7 @@ class CheckContext {
       if (!value) return null
       // (one refused where it is declared has its error there)
       return owner.errors.some((e) => value.span.start <= e.offset && e.offset < value.span.end) ? undefined : owner.withTypesResolved(value)
-    }, ({ name, span }) => this.error(span.start, `mut goes before a literal (an array, a string or a tuple), not before ${name}`), this.options.includeTests !== false)
+    }, this.options.includeTests !== false)
   }
 
   // A def's value with each type written in it as what it is, since the names
@@ -3835,6 +3844,21 @@ class CheckContext {
     // (a number it was granted is no fact about the type)
     if (granted.level === 0) def.fits.add(key)
     return true
+  }
+
+  // Whether an expression is the name of a def of a written number, of this
+  // module or another, or of a def that is another name of one. The value
+  // stands for such a name where the parser or putImportedDefs put it; this
+  // is for a name that stayed one, in a type above the def or the import.
+  private namesNumber(expr: AST.Expr): boolean {
+    const sym = expr.kind === 'IdentExpr' ? this.readAs.get(expr) : undefined
+    const there = sym && this.defOwners.get(sym)
+    if (there) return there.owner.writesNumber(there.sym)
+    return sym !== undefined && this.writesNumber(sym)
+  }
+  private writesNumber(def: Symbol): boolean {
+    const value = this.defsAsWritten.get(def)?.value
+    return value !== undefined && (value.kind === 'LiteralExpr' || this.namesNumber(value))
   }
 
   // What is wrong with a def of this module taking a type in another, or null
@@ -7697,18 +7721,27 @@ class CheckContext {
       const own = () => {
         if (!held && !(part && isPlace(expr))) count(expr, Math.max(1, registers(type)), n)
       }
+      // A number the compiler worked out is written as one constant, and
+      // what it is made of is not computed (codegen's exprValueToWat): the
+      // value of a def is, at each use.
+      const constant = this.constants.get(expr)
+      const u = type && unwrap(type)
+      const folded = !!constant && !!u && (constant.kind === 'int' ? isInteger(u) || u.kind === 'comptime_int' : constant.kind === 'float' && (isFloat(u) || u.kind === 'comptime_float'))
       switch (expr.kind) {
         case 'BinaryExpr':
           own()
+          if (folded) return
           value(expr.left, n, false)
           value(expr.right, n, false)
           return
         case 'UnaryExpr':
           own()
+          if (folded) return
           value(expr.operand, n, expr.op === '&')
           return
         case 'CastExpr':
           own()
+          if (folded) return
           value(expr.expr, n, false)
           return
         case 'CallExpr': {
@@ -8636,8 +8669,12 @@ class CheckContext {
     // Record this as a reference to the symbol
     this.recordReference(expr.name, expr.span.start)
     this.readAs.set(expr, sym)
-    // (refused in withImportedDefs)
-    if (expr.mut) return RECOVERY
+    // mut n, where the def n is no literal (putImportedDefs puts mut on one
+    // that is): a refused value. Nothing is said of a def that has no value.
+    if (expr.mut !== undefined) {
+      if (!this.noDefs.has(sym)) this.error(expr.span.start, `mut goes before a literal (an array, a string or a tuple), not before ${expr.mut}`)
+      return RECOVERY
+    }
 
     switch (sym.kind) {
       case 'local':
@@ -10132,7 +10169,10 @@ class CheckContext {
     if (!comparison && isLiteralType(left) && isLiteralType(right)) {
       if (this.mixedLiterals([left, right], [expr.left, expr.right])) return RECOVERY
       if (!this.checkDivisor(op, expr, right, right)) return RECOVERY
-      if (op === '>>' && right.values.some(n => n >= 32n)) this.types.set(typeKey(expr.right.span.start, 'ExactShift'), right)
+      if (op === '>>' && right.values.some(n => n >= 32n)) {
+        this.types.set(typeKey(expr.right.span.start, 'ExactShift'), right)
+        exactCounts.add(expr.right)
+      }
       return this.lift(expr, op, [left, right])
     }
     if (op === '<<' && !this.stepFits(expr, leftType)) return RECOVERY
@@ -11221,7 +11261,9 @@ class CheckContext {
     }
     if (scalar && expr.kind === 'IdentExpr' && !this.defTakes(expr, type, prefix, exact)) return true
     const targets = to.kind === 'param' ? classNumbers(to.class) ?? [] : [to]
-    if ((exact || operation) && own?.kind === 'comptime_float' && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
+    // (-f is one number for a def f of a written one)
+    const signed = expr.kind === 'UnaryExpr' && expr.op === '-' && this.namesNumber(expr.operand)
+    if ((exact || (operation && !signed)) && own?.kind === 'comptime_float' && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
       this.error(expr.span.start, `${prefix}cannot assign ${typeToString(own)} to ${typeToString(type)}: not exactly representable`)
       return true
     }
@@ -11266,7 +11308,7 @@ class CheckContext {
     } else if (expr.kind === 'UnaryExpr') {
       // A substituted number has no separate representation in a folded
       // negation. With n = 128, -n fits i8 even though n alone would not.
-      if (!(folded && expr.op === '-' && expr.operand.kind === 'LiteralExpr' && expr.operand.param !== undefined)) part(expr.operand, base, true)
+      if (!(folded && expr.op === '-' && (signed || (expr.operand.kind === 'LiteralExpr' && expr.operand.param !== undefined)))) part(expr.operand, base, true)
     } else if (scalar && expr.kind === 'CallExpr') {
       const call = this.calls.get(expr)
       if (call) part(call, base)

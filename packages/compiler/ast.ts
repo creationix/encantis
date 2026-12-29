@@ -23,7 +23,8 @@ export interface Module extends BaseNode {
   decls: Declaration[]
   // Where a def's name is written in an expression after the def: the
   // parser puts a copy of the def's value there, and each is a use of the
-  // def. Present only where there is one.
+  // def. Where the value names something, or is another module's, the name
+  // stays, a use as well. Present only where there is one.
   defUses?: DefUse[]
 }
 
@@ -548,7 +549,9 @@ export interface CoalesceExpr extends BaseNode {
 export interface IdentExpr extends BaseNode {
   kind: 'IdentExpr'
   name: string
-  mut?: boolean  // mut n, for an imported def that is a literal (imported-defs.ts)
+  // mut n, for a def known once the module's imports are (imported-defs.ts):
+  // what `mut` is written before
+  mut?: string
 }
 
 // literal values
@@ -575,6 +578,11 @@ export type LiteralValue =
   | { kind: 'bool'; value: boolean }
   // `none`, the none of the optional its context wants
   | { kind: 'none' }
+
+// What `mut` can be written before: a literal laid out in memory.
+export function isMutLiteral(expr: Expr): expr is LiteralExpr | ArrayExpr | RepeatExpr | TupleExpr {
+  return expr.kind === 'LiteralExpr' || expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr' || expr.kind === 'TupleExpr'
+}
 
 // A number literal's value negated: a new value, its f32 too where it has
 // one of its own (utils' decimalF32)

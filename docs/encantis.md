@@ -5976,7 +5976,7 @@ Where each declaration can stand:
 
 Anything else is a syntax error at its keyword: a `def`, `data`, `global` or `type` in a function body, a `global`, `type`, `enum`, `memory` or `export` in a test. `export` before a `func` in a body is a syntax error too (`export is written at module level: a function declared in a body cannot be exported`).
 
-**Order.** The declarations of a module can stand in any order. A function body sees every name of the module, declared above it or below it, and a type sees every type and `def` of the module wherever they are declared (`type Row = [n]u8` can come before `def n = 4`). A value worked out when the program is compiled sees only what is declared above it: the value of a `def`, the values of a `data` block and the initializer of a `global` can name the defs and the data declared before them, and a name declared further down is `unknown identifier`, followed by the declaration's own error: `def value must be a compile-time constant`, `global initializer must be a compile-time constant`, or `data 'xs' is laid out at compile time: its values must be constants`.
+**Order.** The declarations of a module can stand in any order. A function body sees every name of the module, declared above it or below it, and a type sees every type and `def` of the module wherever they are declared (`type Row = [n]u8` can come before `def n = 4`). A test sees the module as a function body does, in the `def`s and the `data` it declares too ([12.4](#124-declarations-in-a-test)). A value worked out when the program is compiled sees only what is declared above it: the value of a `def`, the values of a `data` block and the initializer of a `global` can name the defs and the data declared before them, and a name declared further down is `unknown identifier`, followed by the declaration's own error: `def value must be a compile-time constant`, `global initializer must be a compile-time constant`, or `data 'xs' is laid out at compile time: its values must be constants`.
 
 <!-- spec:begin compile -->
 
@@ -6211,6 +6211,28 @@ test "a def is its value, above its declaration too" {
   assert above() == below()
   assert above() == 1.00000011920928955078125   // the f32 nearest the literal
 }
+```
+
+<!-- spec:end -->
+
+So does a test, in its statements and in what it declares, and a type, where a sign before the name of a def of a written number is the number's, as it is below the def: `-tenth` is -0.1, which an `f32` rounds. The name of a def of a codepoint is the number, and no quote written there: it fills a `*u8`, where `'a'` is refused as no string ([Codepoint Literals](#codepoint-literals)).
+
+<!-- spec:begin compile -->
+
+```ents
+type Row = [(1.0:f32 * -tenth + 4.0:f32) to u32]u8   // -0.1 as an f32
+
+test "a test and a type see the defs below them" {
+  data cell = mut size
+  data initial: *u8 = letter
+  def twice = size * 2
+  cell.* += 1
+  assert cell.* == 5 && twice == 8 && initial.* == 97 && sizeof(Row) == 3
+}
+
+def size = 4
+def tenth = 0.1
+def letter = 'a'
 ```
 
 <!-- spec:end -->
@@ -13819,7 +13841,7 @@ The declaration an import writes is what a reader of the importing file sees, an
 
 The source modules of a program form a graph without cycles: when two modules need each other, what both need goes into a third that each imports.
 
-A `def` is imported by its name alone, `"stone" def stone`: its value stays where it is declared, and the import is that constant. It stands wherever a def of the module can ([3.1](#31-definitions-def)), in a type above its import too, and where a literal is wanted if its value is one (`data top = mut stone`, `&stone`), and compiles to the same constants, with nothing in the wasm for the export or the import. An untyped def takes the types its value takes where it is declared. The name is the importing module's: another declaration of it is an error, as for a def:
+A `def` is imported by its name alone, `"stone" def stone`: its value stays where it is declared, and the import is that constant. It stands wherever a def of the module can ([3.1](#31-definitions-def)), in a type above its import too, and each use is the value, as a use of a def of the module is: a literal where one is wanted (`data top = mut stone`, `&stone`), and the same wasm, with nothing in it for the export or the import. An untyped def takes the types its value takes where it is declared. The name is the importing module's: another declaration of it is an error, as for a def:
 
 <!-- spec:begin compile -->
 

@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
-import { blockTerminates, isAddress, settled, typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, setPatternNames, isCallableName, type CapturedVar, type InstanceInfo, type StoredValue, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { blockTerminates, isAddress, settled, typeKey, isExactShift, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, setPatternNames, isCallableName, type CapturedVar, type InstanceInfo, type StoredValue, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
 import { elementAt, rangeCount, rangeOf, rangeSlice, strideOf, viewCount, type Words } from './ranges'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
@@ -1919,7 +1919,7 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   const left = exprToWat(expr.left, ctx)
   const shifted = SHIFT_OPS.has(op) ? lookupExprType(expr, ctx) : undefined
   let right = shifted
-    ? countToWat(expr.right, shifted, op === '>>' && ctx.types.has(typeKey(expr.right.span.start, 'ExactShift')), ctx)
+    ? countToWat(expr.right, shifted, isExactShift(expr, ctx.types), ctx)
     : exprToWat(expr.right, ctx)
 
   // Logical (short-circuit)
@@ -1956,7 +1956,7 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   // Literal shifts are exact. Wasm masks the count, so split an
   // oversized right shift into width - 1 and one more sign/zero fill.
   // The left operand and the count each run once, in source order.
-  if (op === '>>' && ctx.types.has(typeKey(expr.right.span.start, 'ExactShift'))) {
+  if (isExactShift(expr, ctx.types)) {
     const width = Math.max(4, byteSize(operandType) ?? 4) * 8
     const tmp = scratchLocal(ctx, 'i32')
     const count = `(local.get ${tmp})`

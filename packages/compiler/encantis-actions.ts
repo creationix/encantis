@@ -1,22 +1,29 @@
 import * as ohm from 'ohm-js'
 import type * as AST from './ast'
-import { negatedLiteral } from './ast'
-import { importedDefNames } from './imported-defs'
+import { isMutLiteral, negatedLiteral } from './ast'
 import type { Span } from './ast'
 import { decimalF32, hexToBytes } from './utils'
 
-// Per-parse defs map used to inline def values during parsing
-// Stores both the value and optional type annotation for wrapping inlined
-// expressions, and where the def's declaration starts
-let currentDefs: Map<string, { value: AST.Expr; decl: number }> = new Map()
+// A def seen so far: its value, and where its declaration starts. One a
+// module imports has no value here (null): what it is, is known once the
+// module that declares it is checked. `later`: that one, and a def of the
+// file whose value names one. Their names stay names, recorded as uses, and
+// the checker puts the values in (imported-defs.ts).
+interface Def { value: AST.Expr | null; decl: number; later: boolean }
+// Per-parse defs map used to inline def values during parsing: null for a
+// name that data of a test has taken, which is no def in the rest of the test
+let currentDefs: Map<string, Def | null> = new Map()
 // Where each def was inlined: the uses of the defs (Module.defUses)
 let currentDefUses: AST.DefUse[] = []
 // Every def of the module, for the code of a body: a body sees the defs
 // declared below it too (3), while a value worked out when the program is
 // compiled sees only those above it.
 let moduleDefs: typeof currentDefs = new Map()
-// How many bodies (a function's, a test's statements) the parse is inside
+// How many bodies (a function's, a test's items) the parse is inside
 let bodyDepth = 0
+// The names left for the checker as uses of a def known later, and how many
+let laterNames = new WeakSet<AST.Expr>()
+let laterUses = 0
 
 // Runs `parse` as the code of a body
 function inBody<T>(parse: () => T): T {
@@ -57,13 +64,19 @@ function identOrDef(name: string, at: Span): AST.Expr {
 }
 
 function inlineDef(name: string, at: Span): AST.Expr | null {
-  const def = currentDefs.get(name) ?? (bodyDepth > 0 ? moduleDefs.get(name) : undefined)
+  const def = currentDefs.has(name) ? currentDefs.get(name) : bodyDepth > 0 ? moduleDefs.get(name) : undefined
   if (!def) return null
   // Inline the def value, retargeting the span to the identifier's span, and
   // record the place as a use of the def (Module.defUses). What a name in the
   // value means is said where the def is, not here: such a def stays its name.
   currentDefUses.push({ decl: def.decl, at: at.start })
-  return holdsName(def.value) ? { kind: 'IdentExpr', name, span: at } : cloneExprWithSpan(def.value, at)
+  if (def.value !== null && !holdsName(def.value)) return cloneExprWithSpan(def.value, at)
+  const ident: AST.IdentExpr = { kind: 'IdentExpr', name, span: at }
+  if (def.later) {
+    laterUses++
+    laterNames.add(ident)
+  }
+  return ident
 }
 
 // Whether a def's value names something, or lays out a literal (to measure it)
@@ -105,11 +118,14 @@ function comptimeTypeParam(name: ohm.Node, classes: ohm.Node, at: Span): AST.Fie
   }
 }
 
-// Deep-clone an expression, overriding the top-level span
+// Deep-clone a def's value, overriding the top-level span
 function cloneExprWithSpan(expr: AST.Expr, newSpan: Span): AST.Expr {
   switch (expr.kind) {
-    case 'LiteralExpr':
-      return { ...expr, span: newSpan }
+    case 'LiteralExpr': {
+      // (a def's name is the number, and no quote written where it stands)
+      const { quoted: _, ...literal } = expr
+      return { ...literal, span: newSpan }
+    }
     case 'IdentExpr':
       return { ...expr, span: newSpan }
     case 'BinaryExpr':
@@ -314,16 +330,16 @@ function refusedArrayMut(node: ohm.Node, lb: ohm.Node, mut: ohm.Node): never {
   )
 }
 
-// The first `mut` before a name: an error in a module that imports no def, and
-// the checker's to judge in one that does
-let mutBeforeName: LiteralError | null = null
-// Whether what is parsed is a module: a part of one alone imports nothing
-let ofModule = false
-const mutBefore = (text: string) => `mut goes before a literal (an array, a string or a tuple), not before ${text}`
+// The defs an import declares: each has its value where it is exported
+function importDefs(items: AST.ImportItem[]): void {
+  for (const { item } of items) if (item.kind === 'ImportDef') currentDefs.set(item.ident, { value: null, decl: item.span.start, later: true })
+}
 
-// What `mut` can be written before: a literal laid out in memory.
-function isMutLiteral(expr: AST.Expr): boolean {
-  return expr.kind === 'LiteralExpr' || expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr' || expr.kind === 'TupleExpr'
+// The data a test declares takes its name from a def of the module, in the
+// rest of the test (12.4)
+function dataNamed(decl: AST.DataDecl): AST.DataDecl {
+  if (bodyDepth > 0) currentDefs.set(decl.ident, null)
+  return decl
 }
 
 // One codepoint of a single-quoted literal: exactly the int literal of that
@@ -410,25 +426,22 @@ export const semanticsActions: Record<string, SemanticAction> = {
     currentDefs = new Map()
     currentDefUses = []
     bodyDepth = 0
-    // The module's defs first, each seeing those above it, for the bodies
-    // that use one declared below them
+    laterNames = new WeakSet()
+    // The module's defs first, and those it imports, each seeing those above
+    // it, for the bodies and tests that use one declared below them
     for (const d of decls.children) {
       const def = d.children[0]?.ctorName === 'ExportDecl' ? d.children[0].children[0]?.children.at(-1)?.children[0] : d.children[0]
-      if (def?.ctorName === 'DefDecl') def.toAST()
+      if (def?.ctorName === 'DefDecl' || def?.ctorName === 'ImportDecl') def.toAST()
     }
     moduleDefs = currentDefs
-    mutBeforeName = null
     currentDefs = new Map()
     currentDefUses = []
-    ofModule = true
-    const module: AST.Module = { kind: 'Module', decls: [], span: span(this) }
-    try {
-      module.decls = decls.children.map((d: OhmNode) => d.toAST())
-    } finally {
-      ofModule = false
+    const module: AST.Module = {
+      kind: 'Module',
+      decls: decls.children.map((d: OhmNode) => d.toAST()),
+      span: span(this),
     }
     if (currentDefUses.length > 0) module.defUses = currentDefUses
-    if (mutBeforeName && importedDefNames(module.decls).size === 0) throw mutBeforeName
     return module
   },
 
@@ -440,22 +453,16 @@ export const semanticsActions: Record<string, SemanticAction> = {
   // ImportDecl_group(...) -> ImportDecl
   ImportDecl_group(_import, module, _lp, items, _rp): AST.ImportDecl {
     const moduleName = nameText(module.toAST(), 'a module an import names')
-    return {
-      kind: 'ImportDecl',
-      module: moduleName,
-      items: items.children.map((i: ohm.Node) => i.toAST()),
-      span: span(this),
-    } as AST.ImportDecl
+    const decl: AST.ImportDecl = { kind: 'ImportDecl', module: moduleName, items: items.children.map((i: ohm.Node) => i.toAST()), span: span(this) }
+    importDefs(decl.items)
+    return decl
   },
 
   ImportDecl_single(_import, module, item): AST.ImportDecl {
     const moduleName = nameText(module.toAST(), 'a module an import names')
-    return {
-      kind: 'ImportDecl',
-      module: moduleName,
-      items: [item.toAST()],
-      span: span(this),
-    } as AST.ImportDecl
+    const decl: AST.ImportDecl = { kind: 'ImportDecl', module: moduleName, items: [item.toAST()], span: span(this) }
+    importDefs(decl.items)
+    return decl
   },
 
   ImportGroupItem(name, item): AST.ImportItem {
@@ -787,8 +794,9 @@ export const semanticsActions: Record<string, SemanticAction> = {
   },
 
   DefDecl(_def, ident, assign) {
+    const uses = laterUses
     const value = assign.toAST() as AST.Expr
-    currentDefs.set(ident.toAST() as string, { value, decl: this.source.startIdx })
+    currentDefs.set(ident.toAST() as string, { value, decl: this.source.startIdx, later: laterUses > uses })
     return {
       kind: 'DefDecl',
       ident: ident.toAST(),
@@ -809,7 +817,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
       span: span(this),
     }
     if (place.numChildren > 0) decl.at = place.children[0].toAST()
-    return decl
+    return dataNamed(decl)
   },
 
   DataDecl_bare(_data, ident, place, assign) {
@@ -822,7 +830,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
       span: span(this),
     }
     if (place.numChildren > 0) decl.at = place.children[0].toAST()
-    return decl
+    return dataNamed(decl)
   },
 
   DataPlace(_at, expr) {
@@ -871,17 +879,18 @@ export const semanticsActions: Record<string, SemanticAction> = {
   TestBlock(_open, items, _close) {
     // A def inside a test is the test's (the checker declares it in the
     // test's scope): put in for its name there, and nowhere after the test.
+    // A test sees every def of the module, as a body does.
     const outer = currentDefs
     currentDefs = new Map(outer)
     try {
-      return items.children.map((i: any) => i.toAST())
+      return inBody(() => items.children.map((i: any) => i.toAST()))
     } finally {
       currentDefs = outer
     }
   },
 
   TestItem(item) {
-    return item.ctorName === 'Statement' ? inBody(() => item.toAST()) : item.toAST()
+    return item.toAST()
   },
 
   AssertStmt(_assert, expr): AST.AssertStmt {
@@ -1743,16 +1752,12 @@ export const semanticsActions: Record<string, SemanticAction> = {
       expr.expr.mut = true
       return expr
     }
-    // mut n: what n is, is known here for a def of the module whose value
-    // names nothing, which stands there by now. It may be one the module
-    // imports, or a def that is another name of one.
+    // mut n, where n is a def known later, which may be a literal: the name
+    // keeps what `mut` is written before, for the checker
     let named = expr.kind === 'AnnotationExpr' ? expr.expr : expr
     while (named.kind === 'UnaryExpr' && named.op === '-') named = named.operand
-    if (named.kind === 'IdentExpr') {
-      const error = new LiteralError(mutBefore(operand.sourceString), span(this))
-      if (!ofModule) throw error
-      named.mut = true
-      mutBeforeName ??= error
+    if (named.kind === 'IdentExpr' && laterNames.has(named)) {
+      named.mut = operand.sourceString
       return expr
     }
     // mut "ab".fill() is mut of the call: the literal it is meant for is
@@ -1767,7 +1772,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
       const literal = text.slice(receiver.span.start - at, receiver.span.end - at)
       throw new LiteralError(`mut goes on the literal itself: write (mut ${literal})${text.slice(receiver.span.end - at)}`, span(this))
     }
-    throw new LiteralError(mutBefore(text), span(this))
+    throw new LiteralError(`mut goes before a literal (an array, a string or a tuple), not before ${text}`, span(this))
   },
 
   UnaryExpr(expr) {
