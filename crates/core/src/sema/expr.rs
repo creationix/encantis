@@ -274,7 +274,7 @@ impl<'a> Checker<'a> {
                         value.ty = is(want);
                         return value;
                     }
-                    if let Some(string) = self.terminated_string(&value, want) {
+                    if let Some(string) = self.terminated_string(&value, want, prefix) {
                         return string;
                     }
                     let (from, to) = (self.shown_type(&value), self.show(want));
@@ -288,11 +288,30 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    if self.gives_open_cell(&value) && !self.types().holds_slice(have) {
+                    // (a string fills integers, which is said above, and
+                    // the numbers of structs)
+                    let string = matches!(&value.kind, ExprKind::Data(id) if self.strings.contains_key(id));
+                    let structs = self.types().element(want).is_some_and(|mut elem| {
+                        while let TyKind::Array { elem: inner, .. } = *self.types().kind(elem) {
+                            elem = inner;
+                        }
+                        matches!(self.types().kind(elem), TyKind::Tuple(_))
+                    });
+                    if self.gives_open_cell(&value) && !self.types().holds_slice(have) && (!string || structs) {
                         // (the literal is of the type its place asks for)
                         self.unsupported(span, "a literal in memory that takes its type from where it is given");
                     } else {
-                        self.error(span.start, format!("{prefix}cannot assign {from} to {to}"));
+                        // (inside its parentheses, where it is written in some)
+                        let at = match self.coerced {
+                            Some(written) if self.ast.expr(written).span == span => self.ast.expr(self.ungrouped(written)).span.start,
+                            _ => span.start,
+                        };
+                        // (a number known to be 0 is no plain pointer)
+                        let zero = self.types().is_address(want)
+                            && self.types().is_int(have)
+                            && matches!(value.known(), Some((Const::Int(n), _)) if n == BigInt::from(0));
+                        let hint = if zero { format!(": {}", self.null_hint(want)) } else { String::new() };
+                        self.error(at, format!("{prefix}cannot assign {from} to {to}{hint}"));
                     }
                     return Expr::error(span);
                 }
@@ -1144,7 +1163,7 @@ impl<'a> Checker<'a> {
         if a.is_error() {
             return Expr::error(span);
         }
-        let shown = self.show_ty(&a.ty);
+        let shown = self.shown_type(&a);
         match op {
             UnOp::Not => {
                 if !self.is_bool(&a.ty) {
@@ -1237,7 +1256,9 @@ impl<'a> Checker<'a> {
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor if self.types().is_bool(ty) => self.coerce(value, ty, ""),
             _ => value,
         };
+        let around = std::mem::replace(&mut self.compounding, true);
         let result = self.binary(op, target, value, span);
+        self.compounding = around;
         self.coerce(result, ty, "")
     }
 
@@ -1278,8 +1299,10 @@ impl<'a> Checker<'a> {
         let integers_only = matches!(op, BinOp::Rem | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor);
         // Two bools are compared for being equal, and take `&`, `|` and `^`
         let on_bools = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor);
-        // A struct, a tuple or an array has no operators
-        if [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.is_compound(ty))) {
+        // A struct, a tuple or an array has no operators (what is written
+        // with a plain pointer says more)
+        let address = [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.types().is_address(ty)));
+        if !address && [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.is_compound(ty))) {
             let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
             self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}"));
             return Expr::error(span);
@@ -1736,7 +1759,13 @@ impl<'a> Checker<'a> {
                 Expr::error(span)
             }
             Err(message) => {
-                self.error(span.start, message);
+                // (written right after &, of a place: the & was meant first)
+                let hint = if self.under_address == Some(span.start) && self.cast_place == Some(span.start) {
+                    self.cast_meant(span, &written)
+                } else {
+                    String::new()
+                };
+                self.error(span.start, format!("{message}{hint}"));
                 Expr::error(span)
             }
         }

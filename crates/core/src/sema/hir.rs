@@ -261,6 +261,13 @@ impl Expr {
     /// parts stored when it is evaluated: its address, or the slice of
     /// it. Among the stores of a cell it is in, it is evaluated for
     /// those stores alone: its address is in the cell already.
+    /// Whether it is a slice made of its two parts, an address and a
+    /// length.
+    pub fn is_slice_pair(&self, types: &Types) -> bool {
+        matches!(self.kind, ExprKind::Tuple { .. })
+            && matches!(self.ty, Ty::Is(ty) if matches!(types.kind(ty), super::types::TyKind::Slice { .. }))
+    }
+
     pub fn is_inner_cell(&self) -> bool {
         match &self.kind {
             ExprKind::Cell { stores, .. } => !stores.is_empty(),

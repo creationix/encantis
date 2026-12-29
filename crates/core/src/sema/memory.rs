@@ -95,7 +95,16 @@ impl<'a> Checker<'a> {
         if elem == TyId::ERROR {
             return;
         }
-        let written = span.text(self.source).to_string();
+        // (the type as it is shown: a space after `mut`, a comma and a
+        // colon, and nowhere else)
+        let mut written = String::new();
+        for word in span.text(self.source).split_whitespace() {
+            let after = written.ends_with(',') || written.ends_with(':') || written.ends_with("mut") || written.ends_with("->");
+            if after || word.starts_with("->") {
+                written.push(' ');
+            }
+            written.push_str(word);
+        }
         match &mut self.sequence_checks {
             Some(checks) if terminated || self.program.types.open(elem) => checks.push((span.start, written, elem, terminated)),
             _ => self.sequence_check(span.start, &written, elem, terminated),
@@ -189,6 +198,12 @@ impl<'a> Checker<'a> {
                 self.unsupported(span, "this dereference");
                 Expr::error(span)
             }
+            // (an array held by value is its value already)
+            TyKind::Array { .. } => {
+                let (shown, text) = (self.show(ty), self.ast.expr(operand).span.text(self.source));
+                self.error(span.start, format!("cannot use .* on {shown}: {text} is the array's value already, so drop the .*"));
+                Expr::error(span)
+            }
             _ => {
                 let shown = self.show(ty);
                 self.error(span.start, format!("cannot dereference non-pointer type {shown}"));
@@ -236,7 +251,32 @@ impl<'a> Checker<'a> {
             self.unsupported(span, "a literal in memory that takes its type from where it is given");
             return Expr::error(span);
         }
+        // `& &literal`: the address of a literal is an address already,
+        // which is said before what the literal says of itself
+        if let ast::ExprKind::Unary { op: UnOp::Ref, operand: inner } = &ast.expr(self.ungrouped(operand)).kind {
+            if self.literal_form(*inner) && !matches!(ast.expr(self.addressed(*inner)).kind, ast::ExprKind::Str(_)) {
+                let literal = self.infer(*inner);
+                if !literal.is_error() {
+                    let (text, shown) = (ast.expr(operand).span.text(self.source), self.show_ty(&literal.ty));
+                    self.error(span.start, format!("'{text}' is already a pointer (*{shown}): drop the &"));
+                    self.infer(operand);
+                    return Expr::error(span);
+                }
+            }
+        }
+        // (a cast written right after & binds tighter than it: its error
+        // says what was meant)
+        let around = self.under_address;
+        if matches!(ast.expr(operand).kind, ast::ExprKind::Cast { .. }) {
+            self.under_address = Some(ast.expr(operand).span.start);
+        }
         let mut literal_shown = None;
+        // (a cell that holds an address or a slice: of a string, or of
+        // elements laid out apart)
+        let held = match want {
+            Some(want) if self.types().is_pointer(want) => Some(want),
+            _ => None,
+        };
         let value = match want {
             Some(want) if laid && !string => {
                 let shown = shown.unwrap_or_else(|| self.program.types.pointer(false, want));
@@ -264,25 +304,44 @@ impl<'a> Checker<'a> {
                 }
             }
         };
+        self.under_address = around;
         if value.is_error() {
             return Expr::error(span);
         }
         if let ExprKind::At { .. } = value.kind {
             return self.address_of(value, span);
         }
+        // (a string for a cell that holds its address or its slice)
+        let value = match held {
+            Some(want) if laid && string => {
+                let value = self.coerce(value, want, prefix);
+                if value.is_error() {
+                    return Expr::error(span);
+                }
+                value
+            }
+            _ => value,
+        };
         let address = matches!(value.ty, Ty::Is(ty) if self.types().is_pointer(ty));
+        let held = laid && held.is_some();
         // A string literal is its own address, as it is without the &
-        if laid && !numeral && address {
+        if laid && !numeral && address && !held {
             return value;
         }
         // An address that lies nowhere in memory has no address itself
-        if address {
+        if address && !held {
             let (text, shown) = (ast.expr(operand).span.text(self.source), self.shown_type(&value));
             let hint = self.cast_precedence(operand);
             self.error(span.start, format!("'{text}' is already a pointer ({shown}): drop the &{hint}"));
             return Expr::error(span);
         }
         if laid {
+            // (a cell that holds an address is written where the & is: the
+            // literal it holds the address of has the literal's place)
+            let mut value = value;
+            if held {
+                value.span = span;
+            }
             let cell = self.cell(value, false, span);
             if let ExprKind::Data(id) | ExprKind::Cell { data: id, .. } = &cell.kind {
                 if want.is_none() {
@@ -355,7 +414,12 @@ impl<'a> Checker<'a> {
         if self.cast_place != Some(ast.expr(operand).span.start) {
             return String::new();
         }
-        let (text, inner) = (ast.expr(operand).span.text(self.source), ast.expr(*expr).span.text(self.source));
+        self.cast_meant(ast.expr(operand).span, ast.expr(*expr).span.text(self.source))
+    }
+
+    /// The same for a cast by where it is written and what it casts.
+    pub fn cast_meant(&self, cast: Span, inner: &str) -> String {
+        let text = cast.text(self.source);
         match text.strip_prefix(inner) {
             Some(rest) => format!(" (a cast binds tighter than &: for the address of {inner}, write (&{inner}) {})", rest.trim()),
             None => String::new(),
@@ -546,6 +610,15 @@ impl<'a> Checker<'a> {
                 self.bytes_value(&bytes, want, span).unwrap_or_else(|| Expr::error(span))
             }
             _ if listed && self.types().element(want).is_some() => self.laid_apart(e, want, prefix),
+            // (a string that a zero ends, as an element or the one value:
+            // it is laid out in its turn)
+            TyKind::Terminated { .. } if !cell && self.laid_in.is_some() && self.string_bytes(e).is_some() => {
+                let value = self.infer(e);
+                match self.terminated_string_at(&value, want, false, prefix) {
+                    Some(string) => string,
+                    None => self.coerce(value, want, prefix),
+                }
+            }
             // A string written `mut`: a copy of its own
             TyKind::Slice { .. } | TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. }
                 if cell && matches!(ast.expr(literal).kind, ast::ExprKind::Str(_)) =>
@@ -823,13 +896,43 @@ impl<'a> Checker<'a> {
     /// value where that is written of constants alone.
     fn needs_mut(&mut self, literal: ExprId, want: TyId, prefix: &str) {
         let at = self.ast.expr(literal).span.start;
-        let (text, shown) = (self.written_literal(literal), self.show(want));
+        let text = self.written_literal(literal);
+        let constant = self.constant_literal(literal);
+        // (the type a data of the literal alone has: what it is by itself,
+        // looked at with nothing kept of what the look says)
+        let own = if constant && !self.in_data {
+            let said = self.diagnostics.len();
+            let value = self.infer(literal);
+            let value = self.defaulted(value, Taken::Nothing);
+            self.diagnostics.truncate(said);
+            match value.ty {
+                Ty::Is(ty) if !value.is_error() => Some(match *self.types().kind(ty) {
+                    TyKind::Pointer { to, .. } => self.program.types.pointer(true, to),
+                    _ => self.program.types.pointer(true, ty),
+                }),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.needs_mut_at(at, &text, constant, own, want, prefix);
+    }
+
+    /// `own`: the type a `data` of the literal alone would have, where
+    /// that is known: the cell to declare writes no type that it has
+    /// already.
+    fn needs_mut_at(&mut self, at: u32, text: &str, constant: bool, own: Option<TyId>, want: TyId, prefix: &str) {
+        let shown = self.show(want);
         if self.in_data {
             self.error(at, format!("{prefix}a literal is constant: write `mut {text}` for a {shown}"));
             return;
         }
-        let cell = if self.constant_literal(literal) {
-            format!("declare a cell, `data name: {shown} = mut {text}`, and use its name")
+        let typed = match own {
+            Some(own) if self.types().widens(own, want) || self.types().slices(own, want).is_some() => String::new(),
+            _ => format!(": {shown}"),
+        };
+        let cell = if constant {
+            format!("declare a cell, `data name{typed} = mut {text}`, and use its name")
         } else {
             "declare a `data` cell, store the values into it and use its name".to_string()
         };
@@ -1302,6 +1405,13 @@ impl<'a> Checker<'a> {
         }
         match &value.kind {
             ExprKind::Data(id) => Some((*id, 0)),
+            // (the address of a slice that is known: of data that is one)
+            ExprKind::Part { of, index: 0 } => match &of.kind {
+                ExprKind::Tuple { parts, order: None, .. } if parts.len() == 2 && of.is_slice_pair(self.types()) => {
+                    self.static_address(&parts[0])
+                }
+                _ => None,
+            },
             ExprKind::Offset { base, offset } => {
                 let (id, more) = self.static_address(base)?;
                 Some((id, more.wrapping_add(*offset)))
@@ -1486,23 +1596,51 @@ impl<'a> Checker<'a> {
     /// other value and any other place.
     pub fn string_given(&mut self, mut value: Expr, want: TyId, prefix: &str) -> Result<Expr, Expr> {
         let ExprKind::Data(id) = value.kind else { return Err(value) };
+        // (a string written here: data that has a name is the type it has)
+        if self.program.data[id.0 as usize].name.is_some() {
+            return Err(value);
+        }
         let Some(bytes) = self.strings.get(&id).cloned() else { return Err(value) };
         let span = value.span;
+        // (the empty string has nothing to write: the empty slice is `[]`)
+        if bytes.is_empty() && matches!(self.types().kind(want), TyKind::Slice { mutable: true, .. }) {
+            let shown = self.show(want);
+            self.error(span.start, format!("{prefix}a literal is constant: write `[]` for an empty {shown}"));
+            return Ok(Expr::error(span));
+        }
         // (the integers the bytes fill: through the rows of an array)
         let (mut filled, whole) = match *self.types().kind(want) {
-            TyKind::Pointer { mutable: false, to } if self.types().is_array(to) => (to, Some(self.types().size(to))),
-            TyKind::Slice { mutable: false, of } | TyKind::Many { mutable: false, to: of } => (of, None),
+            TyKind::Pointer { to, .. } if self.types().is_array(to) => (to, Some(self.types().size(to))),
+            TyKind::Slice { of, .. } | TyKind::Many { to: of, .. } => (of, None),
             _ => return Err(value),
         };
         while let TyKind::Array { elem, .. } = *self.types().kind(filled) {
             filled = elem;
         }
-        let Some((bits, _)) = self.types().int(filled) else { return Err(value) };
         // (a slice is of bytes; a many-pointer takes whole elements)
         let slice = matches!(self.types().kind(want), TyKind::Slice { .. });
-        if slice && bits != 8 {
-            return Err(value);
-        }
+        let number = self.types().is_number(filled);
+        let bits = match self.types().int(filled) {
+            Some((bits, _)) if !slice || bits == 8 => bits,
+            _ if slice && (number || matches!(self.types().kind(filled), TyKind::Bool)) => {
+                let (to, elements) = (self.show(want), self.show(filled));
+                let example = if number { " ([1, 2, 3])" } else { "" };
+                self.error(
+                    span.start,
+                    format!("{prefix}cannot assign a string literal to {to} — a string is bytes ([]u8); write the {elements} elements as an array literal{example}"),
+                );
+                return Ok(Expr::error(span));
+            }
+            _ if self.types().is_float(filled) => {
+                let shown = self.show(filled);
+                self.error(
+                    span.start,
+                    format!("{prefix}cannot use a string literal as {shown} — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal"),
+                );
+                return Ok(Expr::error(span));
+            }
+            _ => return Err(value),
+        };
         if whole.is_none() && !(bytes.len() as u64).is_multiple_of((bits as u64 / 8).max(1)) {
             let (n, plural, to, elements) = (bytes.len(), if bytes.len() == 1 { "" } else { "s" }, self.show(want), self.show(filled));
             self.error(
@@ -1518,13 +1656,27 @@ impl<'a> Checker<'a> {
                 return Ok(Expr::error(span));
             }
         }
-        // (a byte that is no number of a ranged element)
-        if let (8, Some(bound)) = (bits, self.types().bound(filled)) {
-            if let Some((i, byte)) = bytes.iter().enumerate().find(|(_, &byte)| byte as u64 >= bound) {
-                let shown = self.show(filled);
-                self.error(span.start, format!("byte {i} value 0x{byte:x} exceeds {shown} range"));
+        // (an element that is no number of a ranged type, at its first byte)
+        if let Some(bound) = self.types().bound(filled) {
+            let each = (bits as usize / 8).max(1);
+            let over = bytes.chunks(each).position(|element| BigInt::from_bytes_le(num_bigint::Sign::Plus, element) >= BigInt::from(bound));
+            if let Some(element) = over {
+                let (i, shown) = (element * each, self.show(filled));
+                self.error(span.start, format!("byte {i} value 0x{:x} exceeds {shown} range", bytes[i]));
                 return Ok(Expr::error(span));
             }
+        }
+        // A string is constant: a place that writes through it is told
+        // to declare a cell
+        if self.types().writable(want) {
+            let text = match self.coerced {
+                Some(written) if self.ast.expr(written).span == span => self.written_literal(written),
+                _ => span.text(self.source).to_string(),
+            };
+            let array = self.program.types.array(bytes.len() as u32, TyId::U8);
+            let own = self.program.types.pointer(true, array);
+            self.needs_mut_at(span.start, &text, true, Some(own), want, prefix);
+            return Ok(Expr::error(span));
         }
         Ok(match *self.types().kind(want) {
             TyKind::Slice { of, .. } => {
@@ -1540,15 +1692,33 @@ impl<'a> Checker<'a> {
 
     /// A string given to a place that takes an array a zero ends: it is
     /// laid out with the zero after it, before the other data.
-    pub fn terminated_string(&mut self, value: &Expr, want: TyId) -> Option<Expr> {
+    pub fn terminated_string(&mut self, value: &Expr, want: TyId, prefix: &str) -> Option<Expr> {
+        self.terminated_string_at(value, want, true, prefix)
+    }
+
+    /// `first`: whether it lies before the other data. An element of an
+    /// array that is laid out, and the one value of a `data`, is laid
+    /// out in its turn.
+    fn terminated_string_at(&mut self, value: &Expr, want: TyId, first: bool, prefix: &str) -> Option<Expr> {
         let ExprKind::Data(id) = value.kind else { return None };
+        if self.program.data[id.0 as usize].name.is_some() {
+            return None;
+        }
         let TyKind::Terminated { elem } = *self.types().kind(want) else { return None };
         let bytes = self.strings.get(&id)?.clone();
         // (its bytes fill integers, and make whole elements)
         let (bits, _) = self.types().int(elem)?;
         let each = (bits as usize / 8).max(1);
-        if self.types().bound(elem).is_some() || !bytes.len().is_multiple_of(each) {
+        if self.types().bound(elem).is_some() {
             return None;
+        }
+        if !bytes.len().is_multiple_of(each) {
+            let (n, plural, to, elements) = (bytes.len(), if bytes.len() == 1 { "" } else { "s" }, self.show(want), self.show(elem));
+            self.error(
+                value.span.start,
+                format!("{prefix}cannot assign a string of {n} byte{plural} to {to}: it is no whole number of {elements} elements"),
+            );
+            return Some(Expr::error(value.span));
         }
         let mut with_zero = bytes;
         with_zero.extend(std::iter::repeat_n(0, each));
@@ -1556,7 +1726,7 @@ impl<'a> Checker<'a> {
             bytes: Lay::Bytes(with_zero),
             align: 1,
             own: false,
-            first: true,
+            first,
             late: self.cx.test.is_some(),
             at: None,
             name: None,
@@ -1646,6 +1816,16 @@ impl<'a> Checker<'a> {
                 if self.diagnostics.len() == said {
                     self.error(span.start, "data value must be a literal (array, string, tuple, or scalar)");
                 }
+                // (`mut` before a call that makes no struct)
+                if let (true, ast::ExprKind::Call { callee, .. }) = (mutable, &ast.expr(literal).kind) {
+                    if !matches!(ast.expr(*callee).kind, ast::ExprKind::TypeName(_)) {
+                        let (at, text) = (ast.expr(literal).span.start, ast.expr(literal).span.text(self.source));
+                        self.late_errors.push((
+                            at,
+                            format!("mut goes before a literal (an array, a string, a tuple or a constructor), not before {text}"),
+                        ));
+                    }
+                }
                 self.laying -= 1;
                 self.covering -= mutable as u32;
                 self.in_data = was;
@@ -1661,8 +1841,11 @@ impl<'a> Checker<'a> {
             (Some(declared), Some(TyKind::Pointer { to, .. })) if one.is_some() => match self.codepoint_as_address(written, declared, "") {
                 Some(refused) => refused,
                 None => {
+                    // (`mut` before elements or a string that the cell
+                    // holds the address of: they are written too)
+                    let apart = mutable && (listed || written_string) && self.types().is_pointer(to);
                     let around = self.laid_in.replace(declared);
-                    let value = self.laid(written, to, declared);
+                    let value = self.laid(if apart { d.value } else { written }, to, declared);
                     self.laid_in = around;
                     value
                 }
@@ -1751,6 +1934,7 @@ impl<'a> Checker<'a> {
             datum.name = Some(d.name.text.clone());
             datum.own |= mutable;
             self.datas[id] = DataState::Done(declared.unwrap_or(ty), data);
+            self.many_last(declared.unwrap_or(ty), data);
             self.place_data(id, place, &d.name.text, TyId::U8);
             return;
         }
@@ -1800,11 +1984,21 @@ impl<'a> Checker<'a> {
         });
         let pointer = declared.unwrap_or_else(|| self.program.types.pointer(mutable, ty));
         self.datas[id] = DataState::Done(pointer, data);
+        self.many_last(pointer, data);
         let element = match *self.types().kind(ty) {
             TyKind::Array { elem, .. } => elem,
             _ => ty,
         };
         self.place_data(id, place, &d.name.text, element);
+    }
+
+    /// Data declared as a many-pointer is laid out where other data
+    /// names it first, and else after all that the module lays out.
+    fn many_last(&mut self, declared: TyId, data: DataId) {
+        if matches!(self.types().kind(declared), TyKind::Many { .. }) {
+            let order = self.next_order();
+            self.program.data[data.0 as usize].order = order.saturating_add(u32::MAX / 2);
+        }
     }
 
     /// A `data` whose value is refused: the name is declared all the same,
@@ -1839,7 +2033,13 @@ impl<'a> Checker<'a> {
             return true;
         }
         let (text, shown) = (self.written_literal(written), self.show(declared));
-        self.error(self.ast.expr(written).span.start, format!("a literal is constant: write `mut {text}` for a {shown}"));
+        let at = self.ast.expr(written).span.start;
+        // (the empty string has nothing to write: the empty slice is `[]`)
+        if self.string_bytes(written).is_some_and(<[u8]>::is_empty) && matches!(self.types().kind(declared), TyKind::Slice { .. }) {
+            self.error(at, format!("a literal is constant: write `[]` for an empty {shown}"));
+        } else {
+            self.error(at, format!("a literal is constant: write `mut {text}` for a {shown}"));
+        }
         false
     }
 
@@ -1906,8 +2106,8 @@ impl<'a> Checker<'a> {
         } else if address < BigInt::from(0) || address >= limit || &address + BigInt::from(size) > limit {
             self.late_errors.push((offset, format!("cannot place {name} at {address}: its {size} bytes do not fit in a 4 GiB memory")));
         } else if &address % BigInt::from(align) != BigInt::from(0) {
-            let shown = self.types().show_a(element);
-            self.late_errors.push((offset, format!("cannot place {name} at {address}: {shown} is aligned to {align} bytes")));
+            let shown = self.show(element);
+            self.late_errors.push((offset, format!("cannot place {name} at {address}: a {shown} is aligned to {align} bytes")));
         } else {
             let start = address.to_u64().unwrap_or(0);
             let end = start + size;
@@ -2418,6 +2618,14 @@ impl<'a> Checker<'a> {
     /// `a ?? b`: the element `a` is where its index is in range, and else
     /// `b` (reference 4.7).
     pub fn coalesce(&mut self, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
+        self.coalesce_to(lhs, rhs, span, None)
+    }
+
+    /// `want`: the type of the place the value is given to. Where that
+    /// is an address or a slice the element converts to, the fallback is
+    /// given for it: a constant one will do for a place that writes
+    /// nothing.
+    pub fn coalesce_to(&mut self, lhs: ExprId, rhs: ExprId, span: Span, want: Option<TyId>) -> Expr {
         let ast = self.ast;
         let said = self.diagnostics.len();
         let inner = self.ungrouped(lhs);
@@ -2476,6 +2684,10 @@ impl<'a> Checker<'a> {
         // The fallback is given for the type without its ranges, and the
         // value keeps the larger of the two bounds, as branches do
         let given = self.types().base(elem);
+        let given = match want {
+            Some(want) if self.types().is_pointer(want) && self.types().widens(given, want) => want,
+            _ => given,
+        };
         let layout = (self.is_compound(given) || self.types().is_pointer(given)).then_some(given);
         let fallback = match self.reference_to(rhs, given, "") {
             Some(value) => value,
@@ -2494,6 +2706,7 @@ impl<'a> Checker<'a> {
         let ty = match (self.types().bound(elem), bound) {
             (Some(a), Some(b)) => self.program.types.ranged(given, a.max(b)),
             (Some(_), None) => given,
+            _ if self.types().is_pointer(given) => given,
             _ => elem,
         };
         match left {
@@ -2585,7 +2798,10 @@ impl<'a> Checker<'a> {
             }
             _ => return None,
         };
-        if !self.literal_form(*operand) || matches!(ast.expr(self.addressed(*operand)).kind, ast::ExprKind::Str(_)) {
+        // (a string is its own address, unless the cell holds its address
+        // or its slice)
+        let string = matches!(ast.expr(self.addressed(*operand)).kind, ast::ExprKind::Str(_));
+        if !self.literal_form(*operand) || (string && !self.types().is_pointer(to)) {
             return None;
         }
         let span = ast.expr(e).span;
@@ -2635,7 +2851,8 @@ impl<'a> Checker<'a> {
 
     /// `p + n`, `p - n`: a many-pointer moved by elements.
     fn pointer_arithmetic(&mut self, op: ast::BinOp, a: Expr, b: Expr, span: Span) -> Expr {
-        let text = op.text();
+        // (as it is written: `+=` where it assigns)
+        let text = if self.compounding { format!("{}=", op.text()) } else { op.text().to_string() };
         let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
         let pointer = |ty: &Ty| matches!(ty, Ty::Is(ty) if self.types().is_pointer(*ty));
         let comparison = op.is_comparison();
@@ -2705,6 +2922,21 @@ impl<'a> Checker<'a> {
                 span.start,
                 format!("'{text}' cannot be applied to {left} and {right}: only a many-pointer moves (cast it, as {shown})"),
             );
+            return Expr::error(span);
+        }
+        // What else is written with a plain pointer says why it is refused
+        let address = |ty: &Ty| matches!(ty, Ty::Is(ty) if self.types().is_address(*ty));
+        let why = match (address(&a.ty), address(&b.ty)) {
+            (true, true) if op == ast::BinOp::Sub => {
+                Some("there is no pointer difference: subtract their addresses, (q as u32) - (p as u32)")
+            }
+            (true, true) => Some("a pointer moves by a number of elements"),
+            (false, true) if op != ast::BinOp::Add => Some("a pointer moves by + and - alone"),
+            (true, false) if !matches!(op, ast::BinOp::Add | ast::BinOp::Sub) => Some("a pointer moves by + and - alone"),
+            _ => None,
+        };
+        if let Some(why) = why {
+            self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}: {why}"));
             return Expr::error(span);
         }
         self.unsupported(span, "this operator on a pointer");

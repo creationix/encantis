@@ -352,7 +352,13 @@ pub(super) struct Checker<'a> {
     /// memory has the page that address 0, null, is in
     pub addressed: bool,
     /// Where the last cast of a place in memory is written: `p[1] as u32`
+    /// While the operator of a compound assignment is checked: a message
+    /// shows it as it is written, `+=`
+    pub compounding: bool,
     pub cast_place: Option<u32>,
+    /// The cast written right after the `&` being checked, by where it
+    /// starts
+    pub under_address: Option<u32>,
     /// The index of the element an assignment writes, while its place is read
     pub writing: Option<ExprId>,
     /// How many turns among the data are taken
@@ -443,7 +449,9 @@ impl<'a> Checker<'a> {
             branch_tail: false,
             nested_branches: false,
             disagreed: None,
+            compounding: false,
             cast_place: None,
+            under_address: None,
             in_data: false,
             laid_in: None,
             coerced: None,
@@ -524,6 +532,8 @@ impl<'a> Checker<'a> {
         let mut memory: Option<u32> = None;
         let mut exports: Vec<(String, u32, &'a Decl)> = Vec::new();
         let mut datas: Vec<(usize, &'a Decl)> = Vec::new();
+        // What is said of a data whose name is declared already
+        let mut twice: HashMap<*const Decl, Vec<Diagnostic>> = HashMap::new();
         for outer in &ast.decls {
             let (decl, export) = match &outer.kind {
                 DeclKind::Export { name, item } => {
@@ -694,7 +704,11 @@ impl<'a> Checker<'a> {
                         self.unsupported(decl.span, "exported data");
                     }
                     let id = self.datas.len();
+                    let said = self.diagnostics.len();
                     if self.declare(&d.name, Symbol::Data(id), decl.span.start).is_some() {
+                        // (said in its turn among the data, after what the
+                        // first of the name says of its value)
+                        twice.insert(decl as *const Decl, self.diagnostics.split_off(said));
                         continue;
                     }
                     self.datas.push(super::memory::DataState::Pending);
@@ -793,6 +807,9 @@ impl<'a> Checker<'a> {
                     }
                 }
                 DeclKind::Data(d) => {
+                    if let Some(said) = twice.get_mut(&(decl as *const Decl)) {
+                        self.diagnostics.append(said);
+                    }
                     let Some((id, of)) = datas.get(data_at) else { continue };
                     if !std::ptr::eq(*of, decl) {
                         continue;
@@ -2395,7 +2412,17 @@ impl<'a> Checker<'a> {
             shown.pop().unwrap_or_default()
         };
         let float = matches!(&count.ty, Ty::Lit(set) if !set.is_int());
-        let count = self.defaulted(count, Taken::Bits32);
+        // (the empty literal has no elements to loop over, of any type)
+        let empty = matches!(&self.ast.expr(self.ungrouped(iter)).kind, ast::ExprKind::Array(elements) if elements.is_empty());
+        let count = if empty && !count.is_error() {
+            self.error(
+                count.span.start,
+                format!("cannot iterate over {written}: use a count, a slice, or a pointer to a fixed-size array"),
+            );
+            hir::Expr::error(count.span)
+        } else {
+            self.defaulted(count, Taken::Bits32)
+        };
         let frame = self.frames.last_mut().unwrap();
         let (count_breaks, count_continues) = (frame.broke, frame.continued);
         frame.broke = false;
@@ -2468,6 +2495,13 @@ impl<'a> Checker<'a> {
             // `_` is no name: no scope keeps a second one from being
             // declared while this one counts
             None => self.locals[var.0 as usize].alone = true,
+        }
+        // (the index of a loop that is over nothing is declared all the
+        // same: its uses say nothing more)
+        if let (TyId::ERROR, Some(ast::ForName { name: Some(name), .. })) = (var_ty, index) {
+            let local = self.new_local(&name.text, TyId::ERROR, self.ast.block(body).span.start);
+            self.assign(local);
+            self.bind(name, local, true);
         }
         let entry = self.state.clone();
         let body = self.block(body);

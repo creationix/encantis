@@ -532,6 +532,10 @@ impl<'a> Checker<'a> {
                 self.branches = None;
                 value
             }
+            // (a fallback is given for the type of the place)
+            ast::ExprKind::Binary { op: ast::BinOp::Coalesce, lhs, rhs } if self.types().is_pointer(layout) => {
+                self.coalesce_to(*lhs, *rhs, e.span, Some(layout))
+            }
             // (in a literal that is laid out, a literal that `&` lays out
             // for a part that is an address is of the type the part
             // points to, and takes its turn there)
@@ -787,6 +791,17 @@ impl<'a> Checker<'a> {
             match *self.types().kind(ty) {
                 // The address of elements whose number nothing says is
                 // their address already
+                // (and no type says how many there are)
+                TyKind::Terminated { .. } if name.text == "len" => {
+                    let (shown, text) = (self.show(ty), value.span.text(self.source));
+                    self.error(span.start, format!("{shown} has no .len: its length is found by a scan for its zero, cstr_len({text})"));
+                    return Expr::error(span);
+                }
+                TyKind::Many { .. } if name.text == "len" => {
+                    let shown = self.show(ty);
+                    self.error(span.start, format!("cannot get .len on unbounded array {shown} - length is unknown"));
+                    return Expr::error(span);
+                }
                 TyKind::Many { to, .. } | TyKind::Terminated { elem: to } if name.text == "ptr" => {
                     let mut value = value;
                     let mutable = self.types().writable(ty);
@@ -924,7 +939,16 @@ impl<'a> Checker<'a> {
                     return Expr::error(span);
                 }
                 let shown = self.show_ty(&value.ty);
-                self.error(span.start, format!("cannot index type {shown} — indexing requires an array, slice, or pointer type"));
+                // (an array that a zero ends is looped over, or scanned)
+                if matches!(value.ty, Ty::Is(ty) if matches!(self.types().kind(ty), TyKind::Terminated { .. })) {
+                    let text = value.span.text(self.source);
+                    self.error(
+                        span.start,
+                        format!("cannot index {shown}: loop over it (for x in {text}), or make it a slice with cstr({text})"),
+                    );
+                } else {
+                    self.error(span.start, format!("cannot index type {shown} — indexing requires an array, slice, or pointer type"));
+                }
                 return Expr::error(span);
             }
         };
