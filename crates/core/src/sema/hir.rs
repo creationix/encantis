@@ -350,6 +350,11 @@ impl Expr {
                     let (start, end) = (bound(start, Some(0))?, bound(end, *len)?);
                     (end >= start).then(|| (Const::Int(end - start), matches!(ranged.kind, ExprKind::Data(_))))
                 }
+                // The length of data that is a slice: the address of the
+                // data with its number of elements
+                ExprKind::Tuple { parts, literal: None, .. } if parts.len() == 2 && matches!(parts[0].kind, ExprKind::Data(_)) => {
+                    parts[1].known()
+                }
                 _ => None,
             },
             ExprKind::Error

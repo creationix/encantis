@@ -475,13 +475,6 @@ impl Laying<'_> {
         let datum = &self.program.data[id.0 as usize];
         let size = datum.bytes.size();
         let used = datum.bytes.used();
-        // (what is over a limit by itself is not written)
-        if let Some(over) = over_limit(size.saturating_add(DATA_START), used, 0) {
-            if self.errors.is_empty() {
-                self.errors.push(Diagnostic::error(crate::span::Span::new(datum.span.start, datum.span.start), over));
-            }
-            return;
-        }
         let mut head = Vec::with_capacity(used as usize);
         let mut pending = 0;
         write(&datum.bytes, &self.addresses, &mut head, &mut pending);
@@ -533,6 +526,23 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
                 laying.builder.placed_end = laying.builder.placed_end.max(at as u64 + size);
             }
         }
+    }
+    // A literal that alone is more than a program's data can be says so,
+    // each where it is written; nothing is laid out then. (Alone it lies
+    // nowhere yet: the 8 bytes before the first are counted where all of
+    // the data is laid out.)
+    let mut alone: Vec<Diagnostic> = Vec::new();
+    for (i, datum) in data.iter().enumerate() {
+        if !live[i] || (datum.late && !tests) {
+            continue;
+        }
+        if let Some(over) = over_limit(datum.bytes.size(), datum.bytes.used(), 0) {
+            alone.push(Diagnostic::error(crate::span::Span::new(datum.span.start, datum.span.start), over));
+        }
+    }
+    if !alone.is_empty() {
+        alone.sort_by_key(|error| error.span.start);
+        return Err(alone);
     }
     let mut turns: Vec<usize> = (0..data.len()).collect();
     turns.sort_by_key(|&i| data[i].order);

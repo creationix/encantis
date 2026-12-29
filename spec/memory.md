@@ -2000,6 +2000,73 @@ global g: u32 = "abc".len
 func f() -> u32 => g
 ```
 
+## Data past the limits
+
+A literal that alone is more than a program's data can be says so where it is written, each one that is. All of the data together is measured where it is laid out, from address 8, and the literal that takes it over says so.
+
+```ents
+data ones = [1:u8; 4000000000]
+data rows: *[60000][70000]u8 = [[1; 70000]; 60000]
+data zeros = mut [0:u8; 4000000000]     // no bytes in the module
+```
+
+```errors
+the module would hold at least 4000000000 bytes of data, more than the 1073741824 (1 GiB) a wasm module can be
+the module would hold at least 4200000000 bytes of data, more than the 1073741824 (1 GiB) a wasm module can be
+```
+
+```ents
+data a = [1:u8; 1073741825]
+func f() -> u8 => a[0]
+```
+
+```errors
+the module would hold at least 1073741825 bytes of data, more than the 1073741824 (1 GiB) a wasm module can be
+```
+
+```ents
+func f() -> *[1073741825]u8 => &[1:u8; 1073741825]
+```
+
+```errors
+the module would hold at least 1073741825 bytes of data, more than the 1073741824 (1 GiB) a wasm module can be
+```
+
+```ents
+data big: *(a: [4000000000]u8, b: u8) = ([1; 4000000000], 2)
+data big2: *mut (a: [4000000000]u8, b: u8) = mut ([0; 4000000000], 0)
+```
+
+```errors
+the module would hold at least 4000000001 bytes of data, more than the 1073741824 (1 GiB) a wasm module can be
+```
+
+```ents
+data a: []u8 = [1; 1073741825]
+data b: *[!]u8 = "abc"
+data c: []u16 = mut [0; 2147483648]
+```
+
+```errors
+the module would hold at least 1073741825 bytes of data, more than the 1073741824 (1 GiB) a wasm module can be
+```
+
+```ents
+data c: *mut [2147483648]u16 = mut [0; 2147483648]
+```
+
+```errors
+array [2147483648]u16 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses
+```
+
+```ents
+data c = mut [0:u16; 2147483648]
+```
+
+```errors
+array [2147483648]u16 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses
+```
+
 ## Elements with no size
 
 A sequence in memory is of elements that have a size, so that each has an address of its own, and an array a zero ends is of integers or pointers.

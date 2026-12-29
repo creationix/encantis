@@ -820,6 +820,90 @@ cannot assign to 'i': a loop variable is read-only: copy it into a let to change
 cannot assign to 'i': a loop variable is read-only: copy it into a let to change it
 ```
 
+## Data that is a slice
+
+Data written as a slice has its length where the program is compiled: it is a constant, and an index or a range that a constant or a ranged type keeps below it needs no check.
+
+```ents
+data c: []u8 = [1, 2, 3]
+func f() -> u8 => c[1]
+```
+
+```ents
+data c: []u8 = [1, 2, 3]
+func f(i: u32#3) -> u8 => c[i]
+```
+
+```ents
+data c: []u8 = [1, 2, 3]
+func f() -> []u8 => c[1..2]
+```
+
+```ents
+data c: []u8 = [1, 2, 3]
+func f() -> u32 {
+  let a: [c.len]u8 = [1, 2, 3]
+  return a[c.len - 1]
+}
+```
+
+```ents
+data c: []u8 = [1, 2, 3]
+func f() -> u8 => c[0] ?? 9
+```
+
+```ents
+data c: []u8 = [1, 2, 3]
+func f() -> u8 => c[5] ?? 9
+```
+
+```ents
+data c: []u8 = [1, 2, 3]
+func f(i: u32) -> u8 => c[i] ?? 9
+```
+
+```ents
+data c: []u8 = [1, 2, 3]
+func f() -> u32 => c.len + 1
+```
+
+```ents
+data c: []u8 = "abc"
+func f() -> (t: u32) {
+  t = 0
+  for i, x in c { t += x + i }
+}
+```
+
+```ents
+data c: []mut u8 = mut [1, 2, 3]
+func f(i: u32#3) {
+  c[i] = 7
+  c[2] += 1
+}
+```
+
+```ents
+data c: []u8 = [1, 2, 3]
+func f(i: u32#3) -> *u8 => &c[i]
+```
+
+```ents
+data c: []u8 = [1, 2, 3]
+func f(i: u32#4) -> []u8 => c[i..]
+```
+
+```ents
+data c: []u8 = [1, 2, 3]
+func a() -> []u8 => c[..]
+func b() -> []u8 => c[1..]
+func d() -> []u8 => c[..2]
+func e(i: u32#3) -> []u8 => c[i..3]
+func f(i: u32#3) -> []u8 => c[..i]
+func g() -> []u8 => c[3..]
+func h() -> u32 => c[1..3].len
+```
+
 ## What is read once, and constants at the ends
 
 A slice a loop walks is read once, before the first pass, and so is what a range or a checked index is taken of, before its bounds. A constant index of an unsigned type is the number its bits are, so the bytes it is from the address are one constant that wraps at 32 bits, and one too large for an `i32` says how to write it.

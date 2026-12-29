@@ -606,6 +606,8 @@ impl<'a> Checker<'a> {
             self.unsupported(span, "this literal in memory");
             return Expr::error(span);
         }
+        // (where the literal is written: what is too large is said there)
+        let written = value.span;
         let mut stores = Vec::new();
         let Some(bytes) = self.lay_of(value, 0, true, &mut stores) else {
             self.unsupported(span, "this literal in memory");
@@ -624,7 +626,7 @@ impl<'a> Checker<'a> {
             late: self.cx.test.is_some(),
             at: None,
             name: None,
-            span,
+            span: written,
             order: 0,
         });
         let pointer = self.program.types.pointer(mutable, ty);
@@ -919,7 +921,6 @@ impl<'a> Checker<'a> {
     /// when the program is compiled, and the name is its address.
     pub fn data_decl(&mut self, id: usize, d: &'a ast::DataDecl, span: Span) {
         let ast = self.ast;
-        let name_at = d.name.span.start;
         // (its name is an address, whatever lies there)
         self.program.uses_memory = true;
         // `mut` before the value: the cell is written when the program runs
@@ -942,6 +943,7 @@ impl<'a> Checker<'a> {
         }
         let place = d.place.map(|at| (at, self.data_address(at)));
         let literal = self.addressed(written);
+        let literal_at = ast.expr(literal).span.start;
         let arrayed = matches!(ast.expr(literal).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } | ast::ExprKind::Str(_));
         let string = matches!(ast.expr(literal).kind, ast::ExprKind::Str(_));
         // What the value is given to: what the pointer written points to
@@ -1091,7 +1093,8 @@ impl<'a> Checker<'a> {
             late: self.cx.test.is_some(),
             at: None,
             name: Some(d.name.text.clone()),
-            span: Span::new(name_at, name_at),
+            // (where its literal is written: what is too large is said there)
+            span: Span::new(literal_at, literal_at),
             order: 0,
         });
         let pointer = declared.unwrap_or_else(|| self.program.types.pointer(mutable, ty));
@@ -1346,7 +1349,9 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        if !many && !self.range_proven(start.as_ref(), end.as_ref(), if slice { None } else { len }) {
+        // (data that is a slice has its length where the program is compiled)
+        let proven_in = if slice { Self::data_len(&value) } else { len };
+        if !many && !self.range_proven(start.as_ref(), end.as_ref(), proven_in) {
             // (else it is an optional, none where it does not fit)
             self.unsupported(span, "range proofs: an integer that may be proven to fit a narrower type");
             return Expr::error(span);
@@ -1357,6 +1362,20 @@ impl<'a> Checker<'a> {
             kind: ExprKind::Range { of: Box::new(value), start: start.map(Box::new), end: end.map(Box::new), len, size },
             ty: is(ty),
             span,
+        }
+    }
+
+    /// The length of data that is a slice, which is known where the
+    /// program is compiled: the value is the data's address with it.
+    fn data_len(value: &Expr) -> Option<u32> {
+        match &value.kind {
+            ExprKind::Tuple { parts, literal: None, .. } if parts.len() == 2 && matches!(parts[0].kind, ExprKind::Data(_)) => {
+                match parts[1].number()? {
+                    Const::Int(n) => n.to_u32(),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
     }
 
@@ -1494,7 +1513,16 @@ impl<'a> Checker<'a> {
                     self.unsupported(span, "a type that names itself, read where it is declared");
                     return Ok(Indexed::Element(Expr::error(span)));
                 }
-                // (only a comparison with its length proves an index of a slice)
+                // Data that is a slice has its length where the program is
+                // compiled: an index below it is in range
+                if Self::data_len(&value).is_some_and(|len| self.index_proven(&index, len as u64)) {
+                    let ExprKind::Tuple { mut parts, .. } = value.kind else { unreachable!("the slice of data") };
+                    let size = self.types().size(of) as u32;
+                    let address = self.moved(parts.swap_remove(0), index, size, false, of, span);
+                    return Ok(Indexed::Element(self.place_at(address, of, span)));
+                }
+                // (of any other slice, only a comparison with its length
+                // proves an index)
                 return Ok(Indexed::Unproven { of: value, index, len: None, elem: of });
             }
             _ => return Err(value),
