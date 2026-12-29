@@ -272,6 +272,7 @@ spec/checks.md 049d4e64a034116e
 spec/checks.md 0b42244dc57162b3
 spec/checks.md 0c5c9fdf720d27f1
 spec/checks.md 0e281f46a9b403ba
+spec/checks.md 193182937a881db8
 spec/checks.md 1bc3d58897143894
 spec/checks.md 220d3101f5d7f15e
 spec/checks.md 2594a9983f6066cb
