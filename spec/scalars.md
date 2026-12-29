@@ -7499,4 +7499,55 @@ func f7(n: u32) -> u64 {
 }
 ```
 
+## The locals of inline calls in a chain of method calls
+
+An inline function called as a method of the result of another inline call is another call than its receiver: its locals stand after those of its arguments, as those of any call do, and not with the receiver's.
+
+```ents
+inline func f4(a5: u64, a6: u32) -> u32 => 1
+func f7() -> u32 {
+  return f4(1, 1).f4(f4(1, 1))
+}
+```
+
+```ents
+inline func add(a: u32, b: u32) -> u32 {
+  let s = a + b
+  return s
+}
+func f(n: u32) -> u32 {
+  let x = n.add(1).add(add(n, 2)).add(3)
+  return x + add(x, 1).add(4)
+}
+```
+
+```ents
+inline func twice(a: u32) -> u32 => a * 2
+func f(n: u32) -> u32 => n.twice().twice() + twice(n).twice()
+```
+
+```ents
+inline func f7(a8: u64, a9: u32, a10: u16) -> f32 {
+  return 1.0
+}
+func f4(c: bool) -> f32 {
+  let v = 1.f7(1, 2)
+  return v + 2.f7(3, 4)
+}
+```
+
+```ents
+inline func add(a: u32, b: u32) -> u32 {
+  let s = a + b
+  return s
+}
+func f(n: u32) -> u32 {
+  defer n.add(1).add(2)
+  let x = add(n, 1).add(add(2, n)).add(add(n, 3).add(4))
+  if x > 3 { return x }
+  let y = x.add(1)
+  return y
+}
+```
+
 <!-- spec:end -->

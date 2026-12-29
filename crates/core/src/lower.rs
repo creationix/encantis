@@ -368,6 +368,9 @@ impl<'a> FuncLower<'a> {
     fn call(&mut self, id: hir::FuncId, args: &[Expr], at: u32) -> (Instr, Vec<u32>) {
         let (number, callee) = self.callee(id);
         if callee.inline {
+            // (a method call is where its name is, past the receiver: it
+            // is another call than a receiver that starts where it does)
+            let at = args.first().filter(|receiver| receiver.span.start <= at).map_or(at, |receiver| receiver.span.end + 1);
             return (self.put_in(callee, args, at), Vec::new());
         }
         let mut passed: Vec<Instr> = args.iter().map(|a| self.kept(a)).collect();
