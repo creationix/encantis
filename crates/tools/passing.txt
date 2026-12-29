@@ -30,6 +30,7 @@ docs/encantis.md 0d53935de112dc85
 docs/encantis.md 106dad64c66b22a9
 docs/encantis.md 10ae9217d5462317
 docs/encantis.md 120789a995bfea09
+docs/encantis.md 1338f9b4036c3210
 docs/encantis.md 13b4b3112058e163
 docs/encantis.md 140ed77f451f08a5
 docs/encantis.md 1478d575c35dafbe
@@ -46,10 +47,12 @@ docs/encantis.md 1f6d62cc6314f2a7
 docs/encantis.md 1f9080e86d0159b8
 docs/encantis.md 1fd08e336394cff2
 docs/encantis.md 20cb15d40d456c18
+docs/encantis.md 219203c47aa6f297
 docs/encantis.md 219cc8c3ddd66e50
 docs/encantis.md 22c7ba8f458b6f2d
 docs/encantis.md 232f2c534896d252
 docs/encantis.md 23d1d8ff9033d52c
+docs/encantis.md 2416d4e6780612cb
 docs/encantis.md 244cd695c2cfa62f
 docs/encantis.md 269f20e3bc48be54
 docs/encantis.md 26f41ba8c0c397dd
@@ -98,8 +101,10 @@ docs/encantis.md 4b409bf23600e3f9
 docs/encantis.md 4bcba04092e17bea
 docs/encantis.md 4c241c40932cc474
 docs/encantis.md 4c63e80720101c03
+docs/encantis.md 4cd8251ce906d484
 docs/encantis.md 4d6f3f292b2eb8eb
 docs/encantis.md 4efbae48bb79e26a
+docs/encantis.md 5034c2067f8e89d8
 docs/encantis.md 519a2d4585f5b688
 docs/encantis.md 527efe235903cb51
 docs/encantis.md 5337058b2f7732fb
@@ -109,6 +114,7 @@ docs/encantis.md 53a19dfef743ea77
 docs/encantis.md 5525c554c17aa6da
 docs/encantis.md 55b909b26ff27a34
 docs/encantis.md 575652d5f6db36c3
+docs/encantis.md 5844c1af173fca8e
 docs/encantis.md 5a2a098d8c671244
 docs/encantis.md 5a4c77f872316354
 docs/encantis.md 5a5bd2539ecd90e2
@@ -122,6 +128,7 @@ docs/encantis.md 617de1cddf07909a
 docs/encantis.md 624b257267d13718
 docs/encantis.md 64bbaf2dadfda567
 docs/encantis.md 64db0318f62866e0
+docs/encantis.md 65cd73921a1f162b
 docs/encantis.md 664d7ab5d9ae11c0
 docs/encantis.md 6903e175487b89a3
 docs/encantis.md 6a684574b8440632
@@ -133,6 +140,7 @@ docs/encantis.md 6cb87cf01958bb83
 docs/encantis.md 6f16eff4363b777d
 docs/encantis.md 701ede3322992b4b
 docs/encantis.md 70a9575b0bc02b5b
+docs/encantis.md 7111ce5237ee3826
 docs/encantis.md 726d826d795d8429
 docs/encantis.md 727f779ecd6ac2e3
 docs/encantis.md 736f6ca471742a1d
@@ -143,6 +151,7 @@ docs/encantis.md 7876ceb82638ca41
 docs/encantis.md 7943ccde82253ae4
 docs/encantis.md 7a24a4ca1b7266ef
 docs/encantis.md 7a8f3273ee39aa85
+docs/encantis.md 7b1cfef2f7a39712
 docs/encantis.md 7cac470ffba3de20
 docs/encantis.md 7f8501415925eea7
 docs/encantis.md 7fbfa576cffd9ed3
@@ -155,6 +164,7 @@ docs/encantis.md 865e27c110f402a0
 docs/encantis.md 87cfa8f8d5d6ee8b
 docs/encantis.md 880efc683f440d77
 docs/encantis.md 88c0cc1243802bd9
+docs/encantis.md 8a776ec7427ae67b
 docs/encantis.md 8ad6f53df19b2dbc
 docs/encantis.md 8ae2ed5c291aa73d
 docs/encantis.md 8c299478e035501f
@@ -165,6 +175,7 @@ docs/encantis.md 8f5de1b52ebd6c3c
 docs/encantis.md 8ff9fd11ff6b5eca
 docs/encantis.md 93aa820d8a3acfbc
 docs/encantis.md 9592fd13ad9f4987
+docs/encantis.md 9637516280a329ee
 docs/encantis.md 965f22880e8feab8
 docs/encantis.md 980fbf4cf28d44e5
 docs/encantis.md 981a3e00438210a0
@@ -192,6 +203,7 @@ docs/encantis.md aeedc67234d517e7
 docs/encantis.md af1a8c011add97f2
 docs/encantis.md af7a95510b363728
 docs/encantis.md b1139b3aadfeeb27
+docs/encantis.md b131e7eab5e6ab56
 docs/encantis.md b1349ff969a51244
 docs/encantis.md b18d9170e784d029
 docs/encantis.md b1a7b8dfda528251
@@ -243,6 +255,7 @@ docs/encantis.md e2f67b258dbc78c5
 docs/encantis.md e30e207930702fc1
 docs/encantis.md e5d0ecabf96ce5bc
 docs/encantis.md e79590e74e5e7cab
+docs/encantis.md e991a62dc5e654a2
 docs/encantis.md ea61841a8a127970
 docs/encantis.md ec2fcfe0343a6dc7
 docs/encantis.md ef37416a39fe54a0
@@ -323,6 +336,7 @@ spec/checks.md 2a90cb653dcd6268
 spec/checks.md 2db8a86223d68109
 spec/checks.md 2f92782319bc1494
 spec/checks.md 32383f944824e7bd
+spec/checks.md 32aa5f899b91b595
 spec/checks.md 3803ababf8823a9c
 spec/checks.md 3886d839a2af6381
 spec/checks.md 42fea80ffd9fa9ff
@@ -358,6 +372,7 @@ spec/checks.md 87f5ed7897490a1e
 spec/checks.md 892be63ab93160e0
 spec/checks.md 8e6893765f7fb8d9
 spec/checks.md 8ea23a8a1d22851d
+spec/checks.md 9226ddfa11ad13c5
 spec/checks.md 94a8df346eb306d8
 spec/checks.md 9962ad64dcac43d5
 spec/checks.md 9b0738649186c364
@@ -374,12 +389,15 @@ spec/checks.md c241837b60fa1881
 spec/checks.md c32d0676ff09ff9f
 spec/checks.md c59f6cd96e277c22
 spec/checks.md c6b9aa697922e07b
+spec/checks.md c9f0ca8ad2558f37
 spec/checks.md cbbffab42ec33868
 spec/checks.md d361ed61b8e25873
 spec/checks.md d5b460a015b97c97
+spec/checks.md d6726d4949fabd47
 spec/checks.md d6f725cb82fc9142
 spec/checks.md d8ed812d74583fab
 spec/checks.md dd7258046461de44
+spec/checks.md e006e717448b918b
 spec/checks.md e6bd1eb75903724c
 spec/checks.md ed0937f2d2068143
 spec/checks.md ed492de21252f257

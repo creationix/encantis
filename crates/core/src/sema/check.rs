@@ -34,6 +34,10 @@ pub struct Checked {
 pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     let mut checker = Checker::new(ast, source);
     checker.module(options);
+    // (what is told once the whole module is checked)
+    for (at, message) in std::mem::take(&mut checker.late_errors) {
+        checker.error(at, message);
+    }
     Checked { program: checker.program, diagnostics: checker.diagnostics }
 }
 
@@ -256,6 +260,17 @@ pub(super) struct Checker<'a> {
     /// While a signature is resolved: its parameters, each with its type
     /// as written
     pub sig_params: Vec<(String, String)>,
+    /// While the elements of a literal laid out are checked: the type a
+    /// message says the literal is given to
+    pub laid_in: Option<TyId>,
+    /// While the value of a `data` is checked: a `mut` in it is no error
+    pub in_data: bool,
+    /// What `@` placed: a name, and from where to where
+    pub placed: Vec<(String, u64, u64)>,
+    /// What is told once the module is checked, with where
+    pub late_errors: Vec<(u32, String)>,
+    /// Where the last cast of a place in memory is written: `p[1] as u32`
+    pub cast_place: Option<u32>,
     /// While the length of an array type is computed: where it is written
     pub in_length: Option<u32>,
     /// The global whose value is being checked: its name and its type as written
@@ -305,6 +320,11 @@ impl<'a> Checker<'a> {
             open_cells: Default::default(),
             sig_params: Vec::new(),
             in_length: None,
+            cast_place: None,
+            in_data: false,
+            laid_in: None,
+            placed: Vec::new(),
+            late_errors: Vec::new(),
             global_value: None,
         }
     }
@@ -545,7 +565,7 @@ impl<'a> Checker<'a> {
                         self.unsupported(decl.span, "exported data");
                     }
                     let id = self.datas.len();
-                    if self.declare(&d.name, Symbol::Data(id), d.name.span.start).is_some() {
+                    if self.declare(&d.name, Symbol::Data(id), decl.span.start).is_some() {
                         continue;
                     }
                     self.datas.push(super::memory::DataState::Pending);
@@ -2065,12 +2085,8 @@ impl<'a> Checker<'a> {
         }
         match self.lookup_symbol(&name.text) {
             Some(Symbol::Global(id)) => Some((Place::Global(id), self.globals[id.0 as usize].ty)),
-            Some(Symbol::Def(_) | Symbol::Func(_) | Symbol::Type(_)) => {
+            Some(Symbol::Def(_) | Symbol::Func(_) | Symbol::Type(_) | Symbol::Data(_)) => {
                 self.error(name.span.start, format!("cannot assign to '{}': it is not a variable", name.text));
-                None
-            }
-            Some(Symbol::Data(_)) => {
-                self.unsupported(name.span, "an assignment to data's name");
                 None
             }
             Some(Symbol::Other) => None,

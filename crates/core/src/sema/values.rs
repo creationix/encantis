@@ -470,6 +470,12 @@ impl<'a> Checker<'a> {
                 self.branches = None;
                 value
             }
+            // (in a `data`, a part written `mut` for a pointer is a cell)
+            ast::ExprKind::Unary { op: ast::UnOp::Mut, .. }
+                if self.in_data && matches!(self.types().kind(layout), TyKind::Pointer { .. }) =>
+            {
+                self.laid(id, layout, layout)
+            }
             _ => self.infer(id),
         };
         self.saw(id, &value);
@@ -556,32 +562,7 @@ impl<'a> Checker<'a> {
     pub fn repeat(&mut self, value: ExprId, count: ExprId, span: Span) -> Expr {
         let mut element = self.infer(value);
         let at = self.ast.expr(count).span.start;
-        let said = self.diagnostics.len();
-        let counted = self.infer(count);
-        let number = match (&counted.ty, counted.constant()) {
-            (Ty::Lit(set), _) => set.single(),
-            (_, Some(c)) => Some(c.clone()),
-            // (a number computed with a size)
-            _ if !counted.is_error() => self.constant_value(&counted),
-            _ => None,
-        };
-        let n = match number {
-            Some(Const::Int(n)) if !counted.is_error() => n,
-            _ => {
-                if self.diagnostics.len() == said {
-                    self.error(at, "repeat count must be a compile-time integer");
-                }
-                return Expr::error(span);
-            }
-        };
-        if n.is_negative() {
-            self.error(at, "repeat count cannot be negative");
-            return Expr::error(span);
-        }
-        let Some(n) = n.to_u32() else {
-            self.error(at, format!("array length {n} is too large: an array has at most 4294967295 elements"));
-            return Expr::error(span);
-        };
+        let Some(n) = self.repeat_count(count) else { return Expr::error(span) };
         if element.is_error() {
             return Expr::error(span);
         }
@@ -597,6 +578,38 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         Expr { kind: ExprKind::Repeat(Box::new(element), n), ty: is(ty), span }
+    }
+
+    /// The count of a repeat: a constant that is a length.
+    pub fn repeat_count(&mut self, count: ExprId) -> Option<u32> {
+        let at = self.ast.expr(count).span.start;
+        let said = self.diagnostics.len();
+        let counted = self.infer(count);
+        let number = match (&counted.ty, counted.constant()) {
+            (Ty::Lit(set), _) => set.single(),
+            (_, Some(c)) => Some(c.clone()),
+            // (a number computed with a size)
+            _ if !counted.is_error() => self.constant_value(&counted),
+            _ => None,
+        };
+        let n = match number {
+            Some(Const::Int(n)) if !counted.is_error() => n,
+            _ => {
+                if self.diagnostics.len() == said {
+                    self.error(at, "repeat count must be a compile-time integer");
+                }
+                return None;
+            }
+        };
+        if n.is_negative() {
+            self.error(at, "repeat count cannot be negative");
+            return None;
+        }
+        let Some(n) = n.to_u32() else {
+            self.error(at, format!("array length {n} is too large: an array has at most 4294967295 elements"));
+            return None;
+        };
+        Some(n)
     }
 
     /// `sizeof(T)`: the bytes of the type in memory, a `u32` constant.
@@ -664,6 +677,14 @@ impl<'a> Checker<'a> {
                     let len = Expr { kind: ExprKind::Const(Const::Int(BigInt::from(*len))), ty: is(TyId::U32), span };
                     return Expr { kind: ExprKind::After(Box::new(value), Box::new(len)), ty: is(TyId::U32), span };
                 }
+                // The address of an array is the address of its elements
+                if let (TyKind::Array { elem, .. }, "ptr") = (self.types().kind(to), name.text.as_str()) {
+                    let (elem, mutable) = (*elem, self.types().writable(ty));
+                    let mut value = value;
+                    value.ty = is(self.program.types.many(mutable, elem));
+                    value.span = span;
+                    return value;
+                }
             }
             match *self.types().kind(ty) {
                 TyKind::Array { len, .. } if name.text == "len" => {
@@ -671,7 +692,11 @@ impl<'a> Checker<'a> {
                     // The length is known, and is no constant to compute
                     // with: it is read of the array, which is computed
                     // where it is no variable
-                    let value = self.defaulted(value, Taken::Nothing);
+                    // (of an array in memory, its address is)
+                    let value = match value.kind {
+                        ExprKind::At { address, .. } => *address,
+                        _ => self.defaulted(value, Taken::Nothing),
+                    };
                     if value.is_error() {
                         return Expr::error(span);
                     }
@@ -679,7 +704,13 @@ impl<'a> Checker<'a> {
                 }
                 TyKind::Array { .. } if name.text == "ptr" => {
                     let shown = self.show_ty(&value.ty);
-                    self.error(span.start, format!("cannot take .ptr of {shown}: a fixed array held by value has no address"));
+                    let place = match value.kind {
+                        ExprKind::At { .. } => {
+                            format!(" (where it lies in memory, (&{}).ptr is its address)", value.span.text(self.source))
+                        }
+                        _ => String::new(),
+                    };
+                    self.error(span.start, format!("cannot take .ptr of {shown}: a fixed array held by value has no address{place}"));
                     return Expr::error(span);
                 }
                 _ => {}
@@ -938,6 +969,12 @@ impl<'a> Checker<'a> {
                 true
             }
             ExprKind::Convert(_, inner) if matches!(e.ty, Ty::Is(ty) if self.is_compound(ty)) => self.initial_values(inner, out),
+            // (the number an address is: the address)
+            ExprKind::Convert(_, inner)
+                if self.types().is_address(inner.ty()) && self.types().int(e.ty()).is_some_and(|(bits, _)| bits == 32) =>
+            {
+                self.initial_values(inner, out)
+            }
             // The address of data is known once the data is laid out
             ExprKind::Data(id) => {
                 out.push(super::hir::Init::Address(*id, 0));

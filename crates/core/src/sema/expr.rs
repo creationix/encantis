@@ -57,6 +57,12 @@ impl<'a> Checker<'a> {
         if let Some(value) = self.reference_to(e, want, prefix) {
             return self.coerce(value, want, prefix);
         }
+        // (in a `data`, a part written `mut` for a pointer is a cell)
+        if self.in_data && matches!(self.types().kind(want), TyKind::Pointer { .. }) {
+            if let ast::ExprKind::Unary { op: UnOp::Mut, .. } = &self.ast.expr(self.ungrouped(e)).kind {
+                return self.laid(e, want, want);
+            }
+        }
         // (a struct type written gives the literals of a set their layout)
         let layout = self.is_compound(want).then_some(want);
         let value = self.infer_with(e, layout);
@@ -97,6 +103,25 @@ impl<'a> Checker<'a> {
                 if have == want {
                     return value;
                 }
+                // A tuple where a pointer to its struct is wanted is
+                // laid out only where the source says so
+                if let (ExprKind::Tuple { literal: Some(_), parts, .. }, TyKind::Pointer { mutable, to: pointee }) =
+                    (&value.kind, self.types().kind(want).clone())
+                {
+                    if self.types().fields(pointee).is_some_and(|fields| fields.len() == parts.len()) {
+                        if mutable && !self.in_data {
+                            self.unsupported(span, "a writable cell that is no data's value");
+                        } else {
+                            let (mark, text) = (if mutable { "mut " } else { "&" }, span.text(self.source));
+                            let (from, to) = (self.show(have), self.show(want));
+                            self.error(
+                                span.start,
+                                format!("{prefix}cannot assign {from} to {to}: write `{mark}{text}` to lay it out in memory"),
+                            );
+                        }
+                        return Expr::error(span);
+                    }
+                }
                 if self.is_compound(have) || self.is_compound(want) {
                     return self.coerce_compound(value, have, want, prefix);
                 }
@@ -116,6 +141,16 @@ impl<'a> Checker<'a> {
                         return string;
                     }
                     let (from, to) = (self.show(have), self.show(want));
+                    // A string of another length than the bytes asked for
+                    if let (ExprKind::Data(id), TyKind::Pointer { to: array, .. }) = (&value.kind, self.types().kind(want).clone()) {
+                        if let (Some(bytes), TyKind::Array { elem, .. }) = (self.strings.get(id), self.types().kind(array).clone()) {
+                            if self.types().same(elem, TyId::U8) {
+                                let (n, plural) = (bytes.len(), if bytes.len() == 1 { "" } else { "s" });
+                                self.error(span.start, format!("{prefix}cannot assign a string of {n} byte{plural} to {to}"));
+                                return Expr::error(span);
+                            }
+                        }
+                    }
                     if self.types().holds_slice(have) || self.types().holds_slice(want) {
                         self.unsupported(span, "a slice");
                     } else if self.gives_open_cell(&value) {
@@ -436,6 +471,10 @@ impl<'a> Checker<'a> {
     /// left to run.
     fn convert_const(&self, how: Conversion, c: &Const, from: TyId, to: TyId) -> Option<Const> {
         let types = self.types();
+        // (an address is computed where the program runs)
+        if types.is_address(from) || types.is_address(to) {
+            return None;
+        }
         let single = |ty: TyId| matches!(types.kind(ty), TyKind::F32);
         match (how, c) {
             (Conversion::Widen | Conversion::Convert, Const::Int(v)) if types.is_int(to) => {
@@ -867,6 +906,10 @@ impl<'a> Checker<'a> {
 
     fn unary(&mut self, op: UnOp, operand: ExprId, span: Span) -> Expr {
         if matches!(op, UnOp::Ref | UnOp::Mut) {
+            // (in the value of a `data`, a part written `mut` is the part)
+            if self.in_data {
+                return self.infer(operand);
+            }
             self.infer(operand);
             self.unsupported(span, "a writable cell that is no data's value");
             return Expr::error(span);
@@ -1296,6 +1339,9 @@ impl<'a> Checker<'a> {
     fn cast(&mut self, operand: ExprId, how: ast::Conversion, ty: ast::TypeId, span: Span) -> Expr {
         let to = self.resolve_type(ty);
         let value = self.infer(operand);
+        if matches!(value.kind, ExprKind::At { .. }) {
+            self.cast_place = Some(span.start);
+        }
         // Every value of a float literal type, truncated, is a value of
         // the integer type it is cast to (reference 2.10): what would trap
         // where it runs is known here
@@ -1323,7 +1369,8 @@ impl<'a> Checker<'a> {
             Ok(cast) => return cast,
             Err(value) => value,
         };
-        let scalar = |ty: TyId| self.types().is_number(ty) || self.types().is_bool(ty);
+        // (an address is cast as the u32 it is)
+        let scalar = |ty: TyId| self.types().is_number(ty) || self.types().is_bool(ty) || self.types().is_address(ty);
         if !scalar(from) || !scalar(to) {
             let (shown_from, shown_to) = (self.show(from), self.show(to));
             if how == ast::Conversion::To {
@@ -1347,7 +1394,15 @@ impl<'a> Checker<'a> {
                 value.span = span;
                 return value;
             } else {
-                self.error(span.start, format!("cannot cast {shown_from} to {shown_to}"));
+                // (an array that lies in memory has an address to cast)
+                let array = matches!(self.types().kind(from), TyKind::Array { .. });
+                let hint = match value.kind {
+                    ExprKind::At { .. } if array && self.types().is_address(to) => {
+                        format!(": take the array's address first, (&{}) as {shown_to}", value.span.text(self.source))
+                    }
+                    _ => String::new(),
+                };
+                self.error(span.start, format!("cannot cast {shown_from} to {shown_to}{hint}"));
             }
             return Expr::error(span);
         }
@@ -2076,6 +2131,24 @@ fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(BigInt, u32, b
 /// What a cast does, or why it is refused. `Ok(None)`: not done yet.
 pub fn cast_rule(types: &Types, from: TyId, to: TyId, how: ast::Conversion, written: &str) -> Result<Option<Conversion>, String> {
     let (shown_from, shown_to, a_from) = (types.show(from), types.show(to), types.show_a(from));
+    // An address is cast as the u32 it is, and is no float and no bool
+    let (from_address, to_address) = (types.is_address(from), types.is_address(to));
+    if matches!(how, ast::Conversion::As | ast::Conversion::To) {
+        if from_address && types.is_float(to) {
+            return Err(format!(
+                "cannot cast {shown_from} to {shown_to}: an address is no float — cast through u32, ({written} as u32) to {shown_to}"
+            ));
+        }
+        if to_address && types.is_float(from) {
+            return Err(format!(
+                "cannot cast {shown_from} to {shown_to}: an address is no float — cast through u32, ({written} to u32) as {shown_to}"
+            ));
+        }
+        if from_address && types.is_bool(to) && how == ast::Conversion::As {
+            return Err(format!("cannot cast {shown_from} to bool: compare its address instead (({written} as u32) != 0)"));
+        }
+    }
+    let (from, to) = (if from_address { TyId::U32 } else { from }, if to_address { TyId::U32 } else { to });
     let (from_int, to_int) = (types.int(from), types.int(to));
     let (from_float, to_float) = (types.is_float(from), types.is_float(to));
     let from_bool = types.is_bool(from);

@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use crate::diag::Diagnostic;
-use crate::sema::hir::{DataId, Datum, Lay, Program};
+use crate::sema::hir::{self, DataId, Datum, ExprKind, Lay, Program};
 
 /// The first address the compiler places data at: address 0 is null.
 pub const DATA_START: u64 = 8;
@@ -505,11 +505,29 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
         done: vec![false; data.len()],
         errors: Vec::new(),
     };
+    // What is laid out: what a `data` names, and what the program names
+    // the address of. (A literal looked at and given another type since
+    // is not.)
+    let mut live: Vec<bool> = data.iter().map(|datum| datum.name.is_some()).collect();
+    for func in &program.funcs {
+        hir::each_expr(&func.body, &mut |e| {
+            if let ExprKind::Data(id) | ExprKind::Cell { data: id, .. } = &e.kind {
+                live[id.0 as usize] = true;
+            }
+        });
+    }
+    for global in &program.globals {
+        for init in &global.value {
+            if let hir::Init::Address(id, _) = init {
+                live[id.0 as usize] = true;
+            }
+        }
+    }
     // What `@` places is kept clear of everything else
-    for datum in data {
+    for (i, datum) in data.iter().enumerate() {
         if let Some(at) = datum.at {
             let size = datum.bytes.size();
-            if size > 0 && (tests || !datum.late) {
+            if live[i] && size > 0 && (tests || !datum.late) {
                 laying.builder.reserved.push((at as u64, at as u64 + size));
                 laying.builder.placed_end = laying.builder.placed_end.max(at as u64 + size);
             }
@@ -521,7 +539,7 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
         }
         for first in [true, false] {
             for (i, datum) in data.iter().enumerate() {
-                if datum.late == late && datum.first == first && laying.errors.is_empty() {
+                if live[i] && datum.late == late && datum.first == first && laying.errors.is_empty() {
                     laying.lay(DataId(i as u32));
                 }
             }

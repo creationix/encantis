@@ -2009,7 +2009,13 @@ impl<'a> FuncLower<'a> {
                         (self.kept(a), clean)
                     }
                 }
-                (I32, I64) => (Instr::op1(if from_signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, self.kept(a)), true),
+                (I32, I64) => {
+                    // (an address written as a number is that number, wider)
+                    match self.kept(a) {
+                        Instr::I32Const(n) if !from_signed => (Instr::I64Const(n as u32 as i64), true),
+                        value => (Instr::op1(if from_signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, value), true),
+                    }
+                }
                 (I64, I32) => (Instr::op1(Op::I32WrapI64, self.kept(a)), how == Conversion::Widen || to_narrow.is_none()),
                 (I64, I64) | (F32, F32) | (F64, F64) => (self.kept(a), true),
                 (F32, F64) => (Instr::op1(Op::F64PromoteF32, self.kept(a)), true),

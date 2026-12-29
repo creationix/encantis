@@ -46,7 +46,7 @@ pub struct DataId(pub u32);
 
 /// A literal laid out in memory (reference 9.0): its bytes as they are
 /// known when the program is compiled, and what is asked of where it lies.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Datum {
     pub bytes: Lay,
     /// A multiple of this is where it starts
@@ -510,6 +510,60 @@ pub struct Taker {
     /// The type of the value's field and of the variable, where the
     /// variable's is wider: converted as it is assigned
     pub widen: Option<(TyId, TyId)>,
+}
+
+/// Every expression of statements, those of the statements in them and of
+/// the blocks of an `if` that is a value too.
+pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
+    fn of<'e>(e: &'e Expr, visit: &mut dyn FnMut(&'e Expr)) {
+        let mut blocks: Vec<&'e Block> = Vec::new();
+        e.each(&mut |inner| {
+            visit(inner);
+            if let ExprKind::If { branches, otherwise } = &inner.kind {
+                blocks.extend(branches.iter().map(|(_, block)| block).chain(otherwise.iter()));
+            }
+        });
+        for block in blocks {
+            each_expr(&block.stmts, visit);
+        }
+    }
+    for stmt in stmts {
+        match stmt {
+            Stmt::Set(_, value) | Stmt::Unpack(_, value) | Stmt::Expr(value) | Stmt::Defer(value) | Stmt::Assert { cond: value, .. } => {
+                of(value, visit)
+            }
+            Stmt::Store(place, value) => {
+                of(place, visit);
+                of(value, visit);
+            }
+            Stmt::If { branches, otherwise } => {
+                for (cond, body) in branches {
+                    of(cond, visit);
+                    each_expr(body, visit);
+                }
+                each_expr(otherwise, visit);
+            }
+            Stmt::While { cond, body } => {
+                of(cond, visit);
+                each_expr(body, visit);
+            }
+            Stmt::Loop { body, .. } | Stmt::Do { body, .. } => each_expr(body, visit),
+            Stmt::For { count, body, .. } => {
+                of(count, visit);
+                each_expr(body, visit);
+            }
+            Stmt::Return { value, when } => {
+                for e in value.iter().chain(when.iter()) {
+                    of(e, visit);
+                }
+            }
+            Stmt::Break { when, .. } | Stmt::Continue { when, .. } => {
+                for e in when.iter() {
+                    of(e, visit);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
