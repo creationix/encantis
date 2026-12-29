@@ -1611,8 +1611,16 @@ impl<'a> Checker<'a> {
                 if let Some((_, when_true, _)) = &guard {
                     self.state = when_true.clone();
                 }
+                // (a trap in the value is none where the condition does not hold)
+                let trapped = self.trapped;
                 let value = match value {
-                    Some(value) => Some(self.check_to(*value, result, "")),
+                    Some(value) => {
+                        let value = self.check_to(*value, result, "");
+                        if guard.is_some() {
+                            self.trapped = trapped;
+                        }
+                        Some(value)
+                    }
                     None => {
                         if result != TyId::UNIT && result != TyId::ERROR && named.is_none() {
                             let shown = self.show(result);

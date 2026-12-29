@@ -7499,9 +7499,9 @@ func f7(n: u32) -> u64 {
 }
 ```
 
-## The locals of inline calls in a chain of method calls
+## The locals of inline calls in a chain of method calls and in an elif chain
 
-An inline function called as a method of the result of another inline call is another call than its receiver: its locals stand after those of its arguments, as those of any call do, and not with the receiver's.
+An inline function called as a method of the result of another inline call is another call than its receiver: its locals stand after those of its arguments, as those of any call do, and not with the receiver's. The locals made for the parts of an `if` with `elif`s stand in the order the parts are written in: the first test and its branch, the `else`, then each `elif` from the last to the first. A cast that traps in the value of a `return` with a condition ends the path only where the condition holds.
 
 ```ents
 inline func f4(a5: u64, a6: u32) -> u32 => 1
@@ -7547,6 +7547,104 @@ func f(n: u32) -> u32 {
   if x > 3 { return x }
   let y = x.add(1)
   return y
+}
+```
+
+```ents
+inline func p(a: u32) -> bool => a > 1
+inline func q(b: u32) -> u32 => b + 1
+func f(n: u32) -> u32 {
+  if p(1) {
+    q(11)
+  } elif p(2) {
+    q(22)
+  } elif p(3) {
+    q(33)
+  } else {
+    q(44)
+  }
+  let v = if p(5) { q(55) } elif p(6) { q(66) } elif p(7) { q(77) } else { q(88) }
+  return v
+}
+```
+
+```ents
+def k2 = false
+inline func f3() {
+  let v4: i16 = 1
+}
+export func e8() -> f32 {
+  if k2 || k2 { } elif true {
+    f3()
+  } else {
+    f3()
+  }
+  return 1024.0
+}
+```
+
+```ents
+inline func f7(a8: u64, a9: u32, a10: u16) -> f32 {
+  return 1.0
+}
+func f4(g2: bool, c: bool) -> f32 {
+  let v20 = if c { 2.0 } elif !g2 { 1.f7(1, 2) } else { 1.f7(0x8, 5) }
+  return v20
+}
+```
+
+```ents
+func f(a: i8, b: i8, c: i8, n: u32) -> i8 {
+  if n == 1 {
+    return a / b
+  } elif n == 2 {
+    return min(b, c) / max(a, c)
+  } elif n == 3 {
+    return abs(c) % b
+  }
+  return if n == 4 { a % c } elif n == 5 { max(a, b) / c } elif n == 6 { b / abs(a) } else { c / b }
+}
+```
+
+```ents
+inline func q(b: u32) -> u32 => b + 1
+func f(n: u32) -> u32 {
+  if n == 1 {
+    q(1)
+  } elif n == 2 {
+    q(2)
+  }
+  if n == 3 { q(3) } else { q(4) }
+  return 1
+}
+```
+
+```ents
+def k1 = true
+func f11() -> (r16: u32) {
+  r16 = 2
+  return (-1024.0:f32) to u16 when k1
+}
+```
+
+```ents
+func e12(v15: bool) -> (r13: u64) {
+  r13 = 1
+  return (-1024.0:f64) to u64 when v15
+}
+```
+
+```ents
+func e12(v15: bool) -> (r13: u64) {
+  r13 = 1
+  return 1 when ((-1024.0:f64) to u64) > 1
+}
+```
+
+```ents
+func e12(v15: bool) -> u64 {
+  if v15 { return (-1024.0:f64) to u64 }
+  return 2
 }
 ```
 

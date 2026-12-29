@@ -812,9 +812,15 @@ impl<'a> FuncLower<'a> {
 
     /// `if`/`elif`/`else` as statements: an `elif` is an `if` in the `else`.
     fn if_chain(&mut self, branches: &[(Expr, Vec<Stmt>)], otherwise: &[Stmt]) -> Vec<Instr> {
-        let tests = branches.iter().map(|(cond, body)| (self.kept(cond), self.block(body))).collect();
-        let otherwise = self.block(otherwise);
-        self.test_chain(tests, otherwise, None)
+        let mut tests: Vec<Option<(Instr, Vec<Instr>)>> = branches.iter().map(|_| None).collect();
+        let mut rest = Vec::new();
+        for at in chain_order(branches.len()) {
+            match at {
+                Some(i) => tests[i] = Some((self.kept(&branches[i].0), self.block(&branches[i].1))),
+                None => rest = self.block(otherwise),
+            }
+        }
+        self.test_chain(tests.into_iter().flatten().collect(), rest, None)
     }
 
     /// Tests tried in turn, the first that holds giving its `then`, and
@@ -1268,9 +1274,15 @@ impl<'a> FuncLower<'a> {
     }
 
     fn if_value(&mut self, branches: &[(Expr, hir::Block)], otherwise: Option<&hir::Block>, result: Option<ValType>) -> Instr {
-        let tests = branches.iter().map(|(cond, block)| (self.kept(cond), self.value_block(block, result))).collect();
-        let otherwise = otherwise.map_or(Vec::new(), |block| self.value_block(block, result));
-        let mut chain = self.test_chain(tests, otherwise, result);
+        let mut tests: Vec<Option<(Instr, Vec<Instr>)>> = branches.iter().map(|_| None).collect();
+        let mut rest = Vec::new();
+        for at in chain_order(branches.len()) {
+            match at {
+                Some(i) => tests[i] = Some((self.kept(&branches[i].0), self.value_block(&branches[i].1, result))),
+                None => rest = otherwise.map_or(Vec::new(), |block| self.value_block(block, result)),
+            }
+        }
+        let mut chain = self.test_chain(tests.into_iter().flatten().collect(), rest, result);
         debug_assert!(chain.len() == 1, "a chain with a test is one instruction");
         chain.pop().unwrap()
     }
@@ -1492,6 +1504,16 @@ impl<'a> FuncLower<'a> {
             },
         }
     }
+}
+
+/// The order the parts of an `if` with `elif`s are written in, which the
+/// locals made for them stand in: the first test and its branch, the
+/// `else` (`None`), then each `elif` from the last to the first, as each
+/// is an `if` in the `else` of the one before.
+fn chain_order(branches: usize) -> Vec<Option<usize>> {
+    let mut order = vec![Some(0), None];
+    order.extend((1..branches).rev().map(Some));
+    order
 }
 
 /// What a value does where nothing takes it. A value that does nothing
