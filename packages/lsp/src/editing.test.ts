@@ -1674,6 +1674,22 @@ describe('an exported enum across modules', () => {
     await expect((async () => s.at<Promise<unknown>>('onRenameRequest', far, text, text.indexOf('Dot'), { newName: 'Other' }))()).rejects.toThrow('rename it where it is declared')
   })
 
+  test('a field is renamed where an import that does not write it ties two structs', async () => {
+    for (const tie of ['import "./b" "Q" type R = P', 'import "./b" "q" func q() -> P']) {
+      const files: Record<string, string> = {
+        'a.ents': 'export type P = (x: u32)\n',
+        'b.ents': 'export type Q = (x: u32)\nexport func q() -> Q => Q(1)\n',
+        'main.ents': `import "./a" ("P")\n${tie}\n`,
+      }
+      const s = serverOf(files)
+      for (const from of ['a.ents', 'b.ents']) {
+        await s.open(`${ws}${from}`, files[from])
+        const edit = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', `${ws}${from}`, files[from], files[from].indexOf('x:'), { newName: 'wide' })
+        for (const file of Object.keys(files)) expect(applied(files[file], edit, `${ws}${file}`)).toBe(files[file].replace('x:', 'wide:'))
+      }
+    }
+  })
+
   test('an enum that is not exported is no export of its name, nor is a variant of it', async () => {
     const files: Record<string, string> = {
       'lib.ents': 'enum Local { Dot, Path }\nexport "Local" func local() -> u32 => 2\nexport "Dot" func dot() -> u32 => 1\nexport func make() -> Local => Dot\n',

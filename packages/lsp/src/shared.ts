@@ -248,6 +248,9 @@ export async function referencesTo(files: Files, shared: SharedName, includeDecl
   return found;
 }
 
+// An import that writes the declaration of what it names
+const IMPORT_DECLARED = /(?<!\bexport\s+"[^"\n]*)"\s*(?:type|func|global)\b/;
+
 // A field's places in each file that names it, each as rename gives it, and
 // where the file declares it. A field is named by a file whose program holds
 // the file that declares it, also where it imports that file through others,
@@ -256,8 +259,9 @@ export async function referencesTo(files: Files, shared: SharedName, includeDecl
 // in an import, declares its fields too: the import ties the two
 // (sameFields), and the files of both are looked in. One
 // check of a program answers for every file in it: they are checked from the
-// one that imports the most, and only where the field's name is written and
-// the imports lead to a file that declares it. `unchecked`: the files of those
+// one that imports the most, and only where the field's name is written, or
+// an import's declaration, which can tie two structs that other files
+// declare, and the imports lead to a file that declares it. `unchecked`: the files of those
 // whose program does not load.
 export interface FieldFound {
   uri: string;
@@ -280,14 +284,15 @@ export async function fieldsTo(files: Files, declared: readonly { uri: string; o
   for (const { uri, offset } of declared) declare(fileOf(uri), offset);
   const reachedFrom = reaches(files);
   const written = new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`);
-  // What each program said of each file it holds that writes the name
+  const looked = (text: string) => written.test(text) || IMPORT_DECLARED.test(text);
+  // What each program said of each file it holds that is looked in
   const known = new Map<string, { tables: FileFields[]; files: Map<string, string> }[]>();
-  const unchecked = new Set<string>();
+  const unchecked = new Map<string, boolean>(); // whether it writes the name
   for (let more = true; more; ) {
     more = false;
     const asked: { uri: string; file: string; size: number }[] = [];
     for (const [file, uri] of uris) {
-      if (known.has(file) || unchecked.has(file) || !written.test((await files.read(uri)) ?? '')) continue;
+      if (known.has(file) || unchecked.has(file) || !looked((await files.read(uri)) ?? '')) continue;
       const reach = await reachedFrom(uri);
       if ([...reach].some((f) => declaring.has(f))) asked.push({ uri, file, size: reach.size });
     }
@@ -295,13 +300,13 @@ export async function fieldsTo(files: Files, declared: readonly { uri: string; o
       if (known.has(file)) continue;
       const program = await files.fields(uri);
       if (!program) {
-        unchecked.add(file);
+        unchecked.set(file, written.test((await files.read(uri)) ?? ''));
         continue;
       }
       const fileAt = new Map(program.map((m) => [m.path, fileOf(uriFor(m.path, uri))]));
       for (const tables of program) {
         const own = fileAt.get(tables.path) as string;
-        if (!written.test(tables.text)) continue;
+        if (!looked(tables.text)) continue;
         if (!uris.has(own)) uris.set(own, uriFor(tables.path, uri));
         known.set(own, [...(known.get(own) ?? []), { tables: [tables], files: fileAt }]);
       }
@@ -336,7 +341,7 @@ export async function fieldsTo(files: Files, declared: readonly { uri: string; o
     }
     if (places.size > 0) found.push({ uri, text: checks[0].tables[0].text, places: [...places.values()].sort((a, b) => a.offset - b.offset), declared: [...(declaring.get(file) ?? [])].sort((a, b) => a - b) });
   }
-  return { found, unchecked: [...unchecked].map((file) => uris.get(file) as string) };
+  return { found, unchecked: [...unchecked].flatMap(([file, writes]) => (writes ? [uris.get(file) as string] : [])) };
 }
 
 // The files that import a name and call it what the file that exports it
