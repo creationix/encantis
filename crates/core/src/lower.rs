@@ -578,6 +578,9 @@ impl<'a> FuncLower<'a> {
     fn call(&mut self, id: hir::FuncId, args: &[Expr], at: u32) -> (Instr, Vec<u32>) {
         let (number, callee) = self.callee(id);
         if callee.inline {
+            // (a method call is where its name is, past the receiver: it
+            // is another call than a receiver that starts where it does)
+            let at = args.first().filter(|receiver| receiver.span.start <= at).map_or(at, |receiver| receiver.span.end + 1);
             return (self.put_in(callee, args, at), Vec::new());
         }
         let mut passed: Vec<Instr> = args.iter().flat_map(|a| self.values(a)).collect();
@@ -605,7 +608,8 @@ impl<'a> FuncLower<'a> {
         for capture in self.func.captures.iter().filter(|c| c.written) {
             results.extend(self.types_of(self.func.locals[capture.local.0 as usize].ty));
         }
-        let mut body = self.body(!results.is_empty());
+        let own = !self.types_of(self.func.result).is_empty();
+        let mut body = self.body(own, !own);
         // The locals in their order, and the body with their numbers. A
         // local a builtin set aside and did not need is not one, nor is one
         // of a body put in that nothing uses.
@@ -629,10 +633,23 @@ impl<'a> FuncLower<'a> {
         let mut order: Vec<(usize, (u32, u32, u32))> = Vec::new();
         order.extend(class(0).into_iter().map(|i| (i, (0, self.slots[i].order.1, self.slots[i].order.2))));
         order.extend(declared.iter().enumerate().map(|(j, &i)| (i, (1, 2 * j as u32 + 1, 0))));
+        // (those of a call put in again, a deferred one where each way out
+        // runs it, follow those of the time before)
+        let mut first: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        for &i in &put_in {
+            let (_, call, nth) = self.slots[i].order;
+            let least = first.entry(call).or_insert(nth);
+            *least = (*least).min(nth);
+        }
+        let mut among: Vec<(u32, u32, u32, usize)> = Vec::new();
         for i in put_in {
             let (_, call, nth) = self.slots[i].order;
             let before = stamps.iter().position(|&stamp| stamp > call).unwrap_or(stamps.len());
-            order.push((i, (1, 2 * before as u32, nth)));
+            among.push((before as u32, first[&call], nth, i));
+        }
+        among.sort();
+        for (nth, (before, _, _, i)) in among.into_iter().enumerate() {
+            order.push((i, (1, 2 * before, nth as u32)));
         }
         order.extend(class(2).into_iter().map(|i| (i, (2, self.slots[i].order.1, self.slots[i].order.2))));
         order.sort_by_key(|&(_, key)| key);
@@ -686,8 +703,10 @@ impl<'a> FuncLower<'a> {
     }
 
     /// The body of the function being written: its statements, its deferred
-    /// calls where it ends, and what it gives back. `gives`: it has results.
-    fn body(&mut self, gives: bool) -> Vec<Instr> {
+    /// calls where it ends, and what it gives back. `gives`: it has results
+    /// of its own. `back`: the variables it writes go back where it ends,
+    /// though nothing reaches there (what a function with no result ends in).
+    fn body(&mut self, gives: bool, back: bool) -> Vec<Instr> {
         let func = self.func;
         let mut body = Vec::new();
         let stmts = &func.body;
@@ -696,18 +715,22 @@ impl<'a> FuncLower<'a> {
             // A return that ends the body leaves its value where the body ends
             match stmt {
                 Stmt::Return { value, when: None } if i + 1 == stmts.len() => {
+                    // (the deferred calls are written first, as for any
+                    // way out, and run after the value is computed)
+                    let mut ran = Vec::new();
+                    self.run_deferred(1, &mut ran);
                     if let Some(value) = value {
                         self.value_or_effect(value, &mut body);
                     }
-                    self.run_deferred(1, &mut body);
+                    body.extend(ran);
                     self.give_back(&mut body);
                 }
                 _ => self.stmt(stmt, &mut body),
             }
         }
-        if !exits(stmts) {
+        if !hir::exits(stmts) {
             self.run_deferred(1, &mut body);
-            if func.ends {
+            if func.ends || back {
                 self.give_back(&mut body);
             }
         }
@@ -784,7 +807,7 @@ impl<'a> FuncLower<'a> {
             }
         }
         let result = self.types_of(callee.result);
-        code.extend(self.body(!result.is_empty()));
+        code.extend(self.body(!result.is_empty(), false));
         self.depth -= 1;
         self.func = func;
         self.locals = was_locals;
@@ -1206,7 +1229,12 @@ impl<'a> FuncLower<'a> {
                 (start..start + self.program.types.count(ty) as u32).map(|n| self.global_get(n, e.span.start)).collect()
             }
             // One instruction leaves all of the value: a call, an `if`
-            ExprKind::Call(..) | ExprKind::If { .. } | ExprKind::Checked { .. } | ExprKind::Promised { .. } | ExprKind::Error => {
+            ExprKind::Call(..)
+            | ExprKind::If { .. }
+            | ExprKind::Checked { .. }
+            | ExprKind::Promised { .. }
+            | ExprKind::Error
+            | ExprKind::AtFloat => {
                 vec![self.expr(e).0]
             }
             // (an address is one register, and so is what a compound
@@ -1243,7 +1271,7 @@ impl<'a> FuncLower<'a> {
             self.stmt(stmt, &mut out);
         }
         // (a block that ends by leaving ran them there)
-        if !exits(stmts) {
+        if !hir::exits(stmts) {
             self.run_deferred(1, &mut out);
         }
         self.deferred.pop();
@@ -1406,12 +1434,17 @@ impl<'a> FuncLower<'a> {
             Stmt::Defer(call) => self.deferred.last_mut().expect("a statement is in a block").push(call.clone()),
             Stmt::Return { value, when } => {
                 // The value is computed, then every open block's deferred
-                // calls run, which leave it where it is
+                // calls run, which leave it where it is. They are written
+                // first, then the condition, then the value: the locals of
+                // the bodies put in stand in that order.
+                let mut ran = Vec::new();
+                self.run_deferred(self.deferred.len(), &mut ran);
+                let cond = when.as_ref().map(|cond| self.kept(cond));
                 let mut then = Vec::new();
                 if let Some(value) = value {
                     self.value_or_effect(value, &mut then);
                 }
-                self.run_deferred(self.deferred.len(), &mut then);
+                then.extend(ran);
                 self.give_back(&mut then);
                 // (in a body put in at a call, it leaves that body's block)
                 then.push(match &mut self.exit {
@@ -1421,15 +1454,11 @@ impl<'a> FuncLower<'a> {
                     }
                     None => Instr::Return,
                 });
-                match when {
+                match cond {
                     None => out.extend(then),
-                    Some(cond) => out.push(Instr::If {
-                        label: None,
-                        result: Vec::new(),
-                        cond: Box::new(self.kept(cond)),
-                        then,
-                        otherwise: Vec::new(),
-                    }),
+                    Some(cond) => {
+                        out.push(Instr::If { label: None, result: Vec::new(), cond: Box::new(cond), then, otherwise: Vec::new() })
+                    }
                 }
             }
             Stmt::Break { frame, when } => {
@@ -1457,11 +1486,14 @@ impl<'a> FuncLower<'a> {
     /// A `break` or `continue` to `label`, out of the blocks opened since
     /// `blocks` were open: their deferred calls run first.
     fn branch(&mut self, label: String, blocks: usize, when: &Option<Expr>, out: &mut Vec<Instr>) {
-        let cond = when.as_ref().map(|cond| self.kept(cond));
+        // (the deferred calls are written before the condition)
         let mut then = Vec::new();
+        // (two deferred calls that come to nothing are still two)
+        let several = self.deferred[blocks..].iter().flatten().count() > 1;
         self.run_deferred(self.deferred.len() - blocks, &mut then);
+        let cond = when.as_ref().map(|cond| self.kept(cond));
         match cond {
-            Some(cond) if then.is_empty() => out.push(Instr::BrIf(label, Box::new(cond))),
+            Some(cond) if then.is_empty() && !several => out.push(Instr::BrIf(label, Box::new(cond))),
             Some(cond) => {
                 then.push(Instr::Br(label));
                 out.push(Instr::If { label: None, result: Vec::new(), cond: Box::new(cond), then, otherwise: Vec::new() });
@@ -1475,9 +1507,15 @@ impl<'a> FuncLower<'a> {
 
     /// `if`/`elif`/`else` as statements: an `elif` is an `if` in the `else`.
     fn if_chain(&mut self, branches: &[(Expr, Vec<Stmt>)], otherwise: &[Stmt]) -> Vec<Instr> {
-        let tests = branches.iter().map(|(cond, body)| (self.kept(cond), self.block(body))).collect();
-        let otherwise = self.block(otherwise);
-        self.test_chain(tests, otherwise, Vec::new())
+        let mut tests: Vec<Option<(Instr, Vec<Instr>)>> = branches.iter().map(|_| None).collect();
+        let mut rest = Vec::new();
+        for at in chain_order(branches.len()) {
+            match at {
+                Some(i) => tests[i] = Some((self.kept(&branches[i].0), self.block(&branches[i].1))),
+                None => rest = self.block(otherwise),
+            }
+        }
+        self.test_chain(tests.into_iter().flatten().collect(), rest, Vec::new())
     }
 
     /// Tests tried in turn, the first that holds giving its `then`, and
@@ -1572,7 +1610,7 @@ impl<'a> FuncLower<'a> {
     /// own: anything but a number, or a variable the body does not change.
     fn count_is_held(&self, count: &Expr, body: &[Stmt]) -> bool {
         match &written(count).kind {
-            ExprKind::Const(_) | ExprKind::Size(_) | ExprKind::Error => false,
+            ExprKind::Const(_) | ExprKind::Size(_) | ExprKind::Error | ExprKind::AtFloat => false,
             ExprKind::Convert(Conversion::Widen, inner) if self.read_of(inner).is_some() => self.count_is_held(inner, body),
             // A variable or a part of one, unless the body may change the
             // registers that are read
@@ -1688,7 +1726,7 @@ impl<'a> FuncLower<'a> {
             Checked { of, index, fallback, .. } => expr(of) || expr(index) || expr(fallback),
             Range { of, start, end, .. } => expr(of) || start.iter().chain(end.iter()).any(|bound| expr(bound)),
             Cell { stores, .. } => stores.iter().any(|(_, value)| expr(value)),
-            Error | Const(_) | Local(_) | Global(_) | Size(_) | Data(_) | Stored => false,
+            Error | AtFloat | Const(_) | Local(_) | Global(_) | Size(_) | Data(_) | Stored => false,
         }
     }
 
@@ -1721,7 +1759,7 @@ impl<'a> FuncLower<'a> {
         let vt = self.val_type(ty);
         let is_narrow = narrow(self.program, ty).is_some();
         match &e.kind {
-            ExprKind::Error => unreachable!("a program with errors is not lowered"),
+            ExprKind::Error | ExprKind::AtFloat => unreachable!("a program with errors is not lowered"),
             ExprKind::Const(c) => (constant(self.program, c, ty), true),
             ExprKind::Size(bytes) => (Instr::I32Const(*bytes as i32), true),
             ExprKind::Known { .. } => unreachable!("what a known number is written as is no known number"),
@@ -1767,7 +1805,12 @@ impl<'a> FuncLower<'a> {
             },
             ExprKind::Complement(a) => match vt {
                 Some(ValType::I64) => (Instr::op2(Op::I64Xor, self.expr(a).0, Instr::I64Const(-1)), true),
-                _ => (Instr::op2(Op::I32Xor, self.expr(a).0, Instr::I32Const(-1)), !is_narrow),
+                _ => {
+                    // (of a signed value in range it is in range)
+                    let (a, clean) = self.expr(a);
+                    let signed = matches!(self.program.types.int(ty), Some((_, true)));
+                    (Instr::op2(Op::I32Xor, a, Instr::I32Const(-1)), !is_narrow || (clean && signed))
+                }
             },
             ExprKind::Not(a) => (Instr::op1(Op::I32Eqz, self.kept(a)), true),
             ExprKind::Binary(op, a, b) => self.binary(*op, a, b, ty),
@@ -2059,9 +2102,15 @@ impl<'a> FuncLower<'a> {
 
     fn if_value(&mut self, branches: &[(Expr, hir::Block)], otherwise: Option<&hir::Block>, result: Vec<ValType>) -> Instr {
         let gives = !result.is_empty();
-        let tests = branches.iter().map(|(cond, block)| (self.kept(cond), self.value_block(block, gives))).collect();
-        let otherwise = otherwise.map_or(Vec::new(), |block| self.value_block(block, gives));
-        let mut chain = self.test_chain(tests, otherwise, result);
+        let mut tests: Vec<Option<(Instr, Vec<Instr>)>> = branches.iter().map(|_| None).collect();
+        let mut rest = Vec::new();
+        for at in chain_order(branches.len()) {
+            match at {
+                Some(i) => tests[i] = Some((self.kept(&branches[i].0), self.value_block(&branches[i].1, gives))),
+                None => rest = otherwise.map_or(Vec::new(), |block| self.value_block(block, gives)),
+            }
+        }
+        let mut chain = self.test_chain(tests.into_iter().flatten().collect(), rest, result);
         debug_assert!(chain.len() == 1, "a chain with a test is one instruction");
         chain.pop().unwrap()
     }
@@ -2087,7 +2136,7 @@ impl<'a> FuncLower<'a> {
             // value where one is due: this never runs, and is for the validator
             None if gives => out.push(Instr::Unreachable),
             None => {
-                if !exits(&block.stmts) {
+                if !hir::exits(&block.stmts) {
                     self.run_deferred(1, &mut out);
                 }
             }
@@ -2139,7 +2188,14 @@ impl<'a> FuncLower<'a> {
             }
             BinOp::Div => {
                 let op = if signed { pick(Op::I32DivS, Op::I64DivS) } else { pick(Op::I32DivU, Op::I64DivU) };
-                (Instr::op2(op, self.kept(a), self.kept(b)), !(is_narrow && signed))
+                let quotient = Instr::op2(op, self.kept(a), self.kept(b));
+                // (the least value of a narrow signed type, divided by -1,
+                // is one past its range: it is brought back at once)
+                if is_narrow && signed {
+                    (self.normalize(quotient, ty), true)
+                } else {
+                    (quotient, true)
+                }
             }
             BinOp::Rem => {
                 let op = if signed { pick(Op::I32RemS, Op::I64RemS) } else { pick(Op::I32RemU, Op::I64RemU) };
@@ -2239,7 +2295,8 @@ impl<'a> FuncLower<'a> {
         let from_signed = matches!(types.int(from), Some((_, true)));
         let to_signed = matches!(types.int(to), Some((_, true)));
         let to_narrow = narrow(self.program, to);
-        let from_bits = types.int(from).map_or(32, |(bits, _)| bits);
+        // (a bool is 0 or 1: an unsigned integer of one bit)
+        let from_bits = types.int(from).map_or(if from == TyId::BOOL { 1 } else { 32 }, |(bits, _)| bits);
         let to_bits = types.int(to).map_or(32, |(bits, _)| bits);
         use ValType::*;
         match how {
@@ -2314,6 +2371,16 @@ fn extended(value: Instr, signed: bool) -> Instr {
         Instr::Mem(I32Load, offset, address) => Instr::Mem(if signed { I64Load32S } else { I64Load32U }, offset, address),
         value => Instr::op1(if signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, value),
     }
+}
+
+/// The order the parts of an `if` with `elif`s are written in, which the
+/// locals made for them stand in: the first test and its branch, the
+/// `else` (`None`), then each `elif` from the last to the first, as each
+/// is an `if` in the `else` of the one before.
+fn chain_order(branches: usize) -> Vec<Option<usize>> {
+    let mut order = vec![Some(0), None];
+    order.extend((1..branches).rev().map(Some));
+    order
 }
 
 /// What a value does where nothing takes it. A value that does nothing
@@ -2506,12 +2573,6 @@ fn traps(op: Op) -> bool {
             | I64TruncF64S
             | I64TruncF64U
     )
-}
-
-/// Whether statements end by leaving their block: with a `return`, a `break`
-/// or a `continue` that has no condition.
-fn exits(stmts: &[Stmt]) -> bool {
-    matches!(stmts.last(), Some(Stmt::Return { when: None, .. } | Stmt::Break { when: None, .. } | Stmt::Continue { when: None, .. }))
 }
 
 /// Whether `code` can change what the plain read `read` gives: it sets the

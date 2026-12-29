@@ -65,7 +65,7 @@ fn run() {
                 println!("{line}");
             }
             println!(
-                "compared {}: unsupported {}, same errors {}, other places {}, other errors {}; of the modules built: same wasm {}, other wasm {}, other on purpose {}, built here alone {}; not answered {}",
+                "compared {}: unsupported {}, same errors {}, other places {}, other errors {}; of the modules built: same wasm {}, other wasm {}, other on purpose {}, built here alone {}; not answered {}; known bugs of the TypeScript compiler {}",
                 tally.compared,
                 tally.unsupported,
                 tally.same_errors,
@@ -75,7 +75,8 @@ fn run() {
                 tally.other_wasm,
                 tally.listed,
                 tally.only_built_here,
-                tally.unanswered
+                tally.unanswered,
+                tally.known_bugs
             );
             // What differs and is not listed is a bug, or a decision to
             // record; a case with no answer is compared with nothing

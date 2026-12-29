@@ -260,6 +260,12 @@ pub struct Flow {
 }
 
 impl Flow {
+    /// Every one of so many locals assigned, and nothing known: what is
+    /// read where control does not reach.
+    pub fn all(locals: usize) -> Flow {
+        Flow { assigned: vec![true; locals], facts: Facts::default() }
+    }
+
     pub fn assigned(&self, local: LocalId) -> bool {
         self.assigned.get(local.0 as usize).copied().unwrap_or(false)
     }

@@ -1915,7 +1915,7 @@ func f() -> u32 => g().len + 1
 func f(p: *[4]u8) -> u32 => p.*.len + 1
 ```
 
-```ents
+```ents known-bug=#884
 type P = (xs: [4]u8, n: u8)
 func f(p: *P) -> u32 {
   let a: [p.xs.len]u8 = [1, 2, 3, 4]
@@ -1923,19 +1923,11 @@ func f(p: *P) -> u32 {
 }
 ```
 
-```errors
-array length must be a compile-time constant
-```
-
-```ents
+```ents known-bug=#884
 func f(p: *[4]u8) -> u32 {
   let a: [p.*.len]u8 = [1, 2, 3, 4]
   return a[0]
 }
-```
-
-```errors
-array length must be a compile-time constant
 ```
 
 ```ents

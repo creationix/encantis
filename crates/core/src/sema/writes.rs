@@ -559,7 +559,16 @@ impl<'a> Checker<'a> {
                 block.at = at;
             }
             self.first_nested(stmt, &stmts[at..]);
+            // (one that traps in the condition of an if traps past the if)
+            let around = std::mem::take(&mut self.trapped);
+            // (a statement in a receiver is no part of the receiver)
+            let alone_first = std::mem::take(&mut self.alone_first);
             self.statement(stmt, &mut out);
+            self.alone_first = alone_first;
+            if self.trapped {
+                self.state = None;
+            }
+            self.trapped = around;
         }
         self.blocks.pop();
         out

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.5
+
+0.9.5 imports what another source file exports by its name alone, and exports types and enums. [The 0.9.5 devlog post](https://encantis.org/devlog/0.9.5.md) explains the changes.
+
+### Features
+
+- `import "./stats" ("total" "most")` takes a function, a global, a def, a generic or a type as the other file declares it. A declaration after the name gives it another name, as before (#854).
+- `export type Point = ...` and `export enum Shape { ... }` are imported by name, and so is each variant that a file builds. Patterns need no import (#859).
+- Hover and completion know imported globals (#854).
+- Renaming a type or a variant where it is declared renames it in every import and pattern, and go to definition works on a variant that a pattern names (#859).
+
 ## 0.9.4
 
 0.9.4 shares constants between source files, adds `while let`, and takes a comparison with `none` as proof that an optional is there. [The 0.9.4 devlog post](https://encantis.org/devlog/0.9.4.md) explains the changes.

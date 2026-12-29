@@ -9,7 +9,7 @@
 // one, so a formula reads as a chain of method calls:
 // x.add(y).carry().square() is square(carry(add(x, y))).
 
-type Fe = (u64, u64, u64, u64, u64)
+export type Fe = (u64, u64, u64, u64, u64)
 
 export def mask51 = 0x7FFFFFFFFFFFF:u64 // 2^51 - 1
 

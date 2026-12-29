@@ -10,7 +10,7 @@ import { fieldAt, fieldLocations, findReferences, rename, renamedAlone, type Ren
 import { filesAround, sharedOnDisk } from '@encantis/lsp/src/disk'
 import { fileOf, pathFor, uriOf } from '@encantis/lsp/src/paths'
 import { planRename } from '@encantis/lsp/src/rename'
-import { checkedAlone, type FieldFound, fieldsTo, importersOf, referencesTo, sameNameIn, type SharedName, sharedNamed } from '@encantis/lsp/src/shared'
+import { checkedAlone, exportedNameIn, type FieldFound, fieldsTo, referencesTo, sameNameIn, type SharedName, sharedNamed } from '@encantis/lsp/src/shared'
 
 export interface Checked {
   module: Module
@@ -93,7 +93,7 @@ export async function renameAcross(
     const found = rename(text, module, check, at)
     if (!found || found.refused) return found
     // A name imported alone is the name exported, which stays: but for a
-    // brand's, which is exported by its own
+    // type's or a variant's, which is exported by its own
     if (found.alone && !shared?.byOwnName) return found
     const place = placesIn(uri, text, file)
     for (const { offset, length, field, both } of found.locations) locations.push({ ...place(offset), length, ...(field ? { field } : {}), ...(both ? { both } : {}) })
@@ -105,7 +105,7 @@ export async function renameAcross(
   const found = rename(source, checked.module, checked.check, offset)
   if (!found) return null
   if (found.refused) return { refused: found.refused }
-  if (found.alone) return { refused: renamedAlone(found.oldName) }
+  if (found.alone) return { refused: renamedAlone(found.oldName, found.alone) }
   // A field: in every file that names it
   if (found.declared) {
     for (const { uri, text, places } of await fieldAcross(file, source, checked, found.declared, found.oldName, told)) {
@@ -118,20 +118,16 @@ export async function renameAcross(
   add(own, source, checked, offset)
   if (shared?.uri === own) {
     const files = filesAround(file, told)
-    // A brand is exported by its own name: each import of it names it anew,
-    // in quotes, also one that gives it another name
-    for (const uri of shared.byOwnName ? await importersOf(files, own, shared.exported) : []) {
-      const text = (await files.read(uri)) ?? ''
-      const place = placesIn(uri, text, file)
-      for (const s of await files.shared(uri)) {
-        // (the name in quotes of an import of it alone is its name there, below)
-        if (s.exported === shared.exported && fileOf(s.uri) === fileOf(own) && s.quoted !== undefined && s.at !== s.quoted + 1) locations.push({ ...place(s.quoted + 1), length: shared.exported.length })
-      }
-    }
     for (const { uri, text, at } of await sameNameIn(files, shared)) {
       const alone = checkedAlone(text)
       // (where it imports a generic type, its program says what that is)
       if (alone) add(uri, text, alone.check.partial ? await inProgram(pathFor(uri)!, alone.module) : alone, at)
+    }
+    // A type's or a variant's, in the quotes of each import too, and a
+    // variant's in patterns (but where its own name there is that, above)
+    const known = new Set(locations.map((l) => `${l.file}:${l.line}:${l.col}`))
+    for (const { uri, text, at } of await exportedNameIn(files, shared)) {
+      for (const p of at.map(placesIn(uri, text, file))) if (!known.has(`${p.file}:${p.line}:${p.col}`)) locations.push({ ...p, length: shared.exported.length })
     }
   }
   return { oldName: found.oldName, locations, exports }

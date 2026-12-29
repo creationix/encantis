@@ -116,7 +116,12 @@ struct Counter<'c, 'a> {
 impl<'a> Checker<'a> {
     /// Records what an expression was inferred to be.
     pub(super) fn saw(&mut self, id: ExprId, value: &Expr) {
-        let (ty, registers, literal) = match &value.ty {
+        self.saw_type(id, &value.ty)
+    }
+
+    /// Records the type an expression was inferred to have.
+    pub(super) fn saw_type(&mut self, id: ExprId, ty: &Ty) {
+        let (ty, registers, literal) = match ty {
             Ty::Is(ty) => (*ty, self.types().count(*ty), false),
             Ty::Lit(set) => (if set.is_int() { TyId::I32 } else { TyId::F64 }, 1, set.len() == 1),
         };
@@ -131,7 +136,9 @@ impl<'a> Checker<'a> {
                         _ => None,
                     },
                 };
-                named.and_then(|id| self.def_exprs.get(id).copied())
+                // (one that has a value: what is refused is written out nowhere)
+                let valued = named.filter(|&id| matches!(self.defs[id].state, super::check::DefState::Done(Some(_))));
+                valued.and_then(|id| self.def_exprs.get(id).copied())
             }
             _ => None,
         };
@@ -147,7 +154,9 @@ impl<'a> Checker<'a> {
         // (a literal in memory with more stores than a function computes,
         // which were not written out: the count below says so)
         let unstored = std::mem::take(&mut self.unstored);
-        if has_errors(self) {
+        // (nor is a body counted that takes in too much, which is said once
+        // every body is checked: the count walks what is put in)
+        if has_errors(self) || self.cx.takes.least > super::check::MAX_TAKEN_IN {
             return;
         }
         self.count_size(owner, span, body, typed, block_body);
@@ -938,6 +947,7 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
             }
         }
         ExprKind::Error
+        | ExprKind::AtFloat
         | ExprKind::Size(_)
         | ExprKind::Const(_)
         | ExprKind::Local(_)

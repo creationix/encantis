@@ -351,6 +351,7 @@ impl Expr {
                 }
             }
             ExprKind::Error
+            | ExprKind::AtFloat
             | ExprKind::Const(_)
             | ExprKind::Local(_)
             | ExprKind::Global(_)
@@ -375,6 +376,12 @@ impl Expr {
 
     pub fn is_error(&self) -> bool {
         self.ty == Ty::Is(TyId::ERROR)
+    }
+
+    /// Whether it is refused, with what is wrong said: also one that has
+    /// the type written on it all the same.
+    pub fn refused(&self) -> bool {
+        matches!(self.kind, ExprKind::Error | ExprKind::AtFloat)
     }
 
     /// The number an expression is known to be where the program is
@@ -413,6 +420,7 @@ impl Expr {
                 _ => None,
             },
             ExprKind::Error
+            | ExprKind::AtFloat
             | ExprKind::Local(_)
             | ExprKind::Global(_)
             | ExprKind::Neg(_)
@@ -443,6 +451,11 @@ impl Expr {
         }
     }
 
+    /// Whether the length of a global or of a part is in a known number.
+    pub fn placed(&self) -> bool {
+        matches!(self.kind, ExprKind::Known { placed: true, .. })
+    }
+
     /// The number of a constant the program is compiled with: one that
     /// nothing runs for.
     pub fn number(&self) -> Option<Const> {
@@ -461,6 +474,9 @@ impl Expr {
 pub enum ExprKind {
     /// Refused: an error was reported for it.
     Error,
+    /// An operator refused for an integer at a float: the float is the type
+    /// the operand next to it meets, and no place takes it
+    AtFloat,
     Const(Const),
     Local(LocalId),
     Global(GlobalId),
@@ -530,6 +546,9 @@ pub enum ExprKind {
         /// computed from it, and is no constant to give a length, an
         /// index or a global.
         idle: bool,
+        /// The length of a global or of a part is in it: it is written
+        /// out as it stands also where a builtin picks one of constants
+        placed: bool,
         of: Box<Expr>,
     },
     /// The value in memory at `address` plus `offset` bytes, of the node's
@@ -908,4 +927,11 @@ pub fn literal_byte(types: &Types, value: &Expr) -> Option<u8> {
         }
         _ => None,
     }
+}
+
+/// Whether statements end by leaving their block: with a `return`, a `break`
+/// or a `continue` that has no condition. The block's deferred calls are
+/// written out where it is left, and not again at its end.
+pub fn exits(stmts: &[Stmt]) -> bool {
+    matches!(stmts.last(), Some(Stmt::Return { when: None, .. } | Stmt::Break { when: None, .. } | Stmt::Continue { when: None, .. }))
 }

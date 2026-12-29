@@ -2167,7 +2167,7 @@ impl<'a> Checker<'a> {
     /// The address written after `@`: a constant integer.
     fn data_address(&mut self, at: ExprId) -> Option<BigInt> {
         let value = self.infer(at);
-        if value.is_error() {
+        if value.is_error() || value.refused() {
             return None;
         }
         let start = self.ast.expr(at).span.start;
@@ -2381,7 +2381,9 @@ impl<'a> Checker<'a> {
     fn index_or_bound(&mut self, index: ExprId, what: &str) -> Option<Expr> {
         let at = self.ast.expr(index).span.start;
         let value = self.infer(index);
-        if value.is_error() {
+        // (one refused where it is has its type all the same, and is no
+        // index to ask more of)
+        if value.is_error() || value.refused() {
             return None;
         }
         let integer = match &value.ty {

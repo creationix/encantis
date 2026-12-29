@@ -226,7 +226,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The least a side can be.
-    pub(super) fn least(&self, side: &Side) -> u64 {
+    pub(super) fn least_of(&self, side: &Side) -> u64 {
         match side.number {
             Some(n) => n,
             None => self.least_said(side.id),
@@ -247,7 +247,7 @@ impl<'a> Checker<'a> {
             }
         }
         match self.most(a) {
-            Some(most) => most < self.least(b) || (!strict && most == self.least(b)),
+            Some(most) => most < self.least_of(b) || (!strict && most == self.least_of(b)),
             None => false,
         }
     }

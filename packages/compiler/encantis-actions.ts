@@ -508,7 +508,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
     } as AST.ImportFunc
   },
 
-  // "RopeId" type RopeId = brand u32: a brand of the module imported from
+  // "RopeId" type Rope = brand u32: a type of the module imported from
   ImportItem_type(decl): AST.TypeDecl {
     return decl.toAST() as AST.TypeDecl
   },
@@ -529,6 +529,11 @@ export const semanticsActions: Record<string, SemanticAction> = {
   // export type RopeId = brand u32: the module's declaration, exported
   ExportDecl_type(_export, decl): AST.TypeDecl {
     return { ...(decl.toAST() as AST.TypeDecl), exported: true, span: span(this) }
+  },
+
+  // export enum Shape { ... }: the same, with its variants
+  ExportDecl_enum(_export, decl): AST.EnumDecl {
+    return { ...(decl.toAST() as AST.EnumDecl), exported: true, span: span(this) }
   },
 
   ExportDecl_named(_export, name, item): AST.ExportDecl {

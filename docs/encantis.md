@@ -136,7 +136,7 @@ Source code is shown in `ents` code blocks. The examples that the compiler can p
 - A `test "name" { ... }` block shows results with `assert` ([Tests](#12-tests)).
 - A code block marked `errors` after an example says that the example is refused. Each of its lines is the gist of one error the compiler reports, in the order reported; the full message can say more. The checker reports in passes, each in source order:
   1. the module's capitalised names, one declared twice (a type, an enum, a variant or a generic type, [2.9](#how-variants-are-named)); then generic types: what is wrong with their parameters, then any that applies itself to a growing argument ([8.5](#85-generic-types));
-  2. `type` and `enum` declarations;
+  2. `type` and `enum` declarations and the types that imports name, then what an import writes of a type, compared with the export ([7.1](#types-of-another-file));
   3. every other declaration, whatever its kind: imports, `def`s, globals (`global initializer must be a compile-time constant`), `data` (`data value must be a literal ...`), functions' parameter and result types (of module functions; a nested function's are checked with the body that declares it, pass 6) and a generic's comptime parameters, with the limits on these, such as an array's size or the registers a signature takes ([2.12](#212-limits)); a second function of a name, and a generic that takes the name of a function, are reported at the one declared second;
   4. export names: one used twice, or one that begins with `test:` ([7.2](#72-exports));
   5. the names of tests: a test whose name is empty, and two tests exported under one name ([12.6](#126-the-test-host));
@@ -3872,7 +3872,7 @@ func h(q: Q) -> u32 => if let A = q { 1 } elif let C = q { 2 } else { 0 }
 
 <!-- spec:end -->
 
-In an expression a capitalised name is the module's: a variant, or a type (a struct's constructor). In a pattern the name is looked up among the variants of the value's enum, not in the module ([Variant Patterns](#variant-patterns)). A type is not imported ([7.1](#71-imports)), so a module that uses another module's enum declares it again with all its variants, and takes all their names: a module cannot declare two enums that share a variant name, nor an enum whose variant is named as one of its types. With `enum Token { None, Word([]u8) }` in one library and `enum Json { None, Number(f64) }` in another, a module that uses both can declare only one of them, and so can name only that one's type and build only its values; it can still take the other's values apart, since a pattern finds its names in the value's enum. A qualified form, `Color.Red`, is a syntax error today and free for a later design that lets variants of two enums share a name.
+In an expression a capitalised name is the module's: a variant, or a type (a struct's constructor). In a pattern the name is looked up among the variants of the value's enum, not in the module ([Variant Patterns](#variant-patterns)). An enum takes the names of all its variants: a module cannot declare two enums that share a variant name, nor an enum whose variant is named as one of its types. Another module's enum is imported by its name, and each variant that the module builds a value of by its own ([7.1](#types-of-another-file)); a pattern needs no import, since it finds its names in the value's enum. So with `export enum Token { None, Word([]u8) }` in one library and `export enum Json { None, Number(f64) }` in another, a module can use both types and take the values of both apart, and it can import the `None` of one of them. A qualified form, `Color.Red`, is a syntax error today and free for a later design that lets variants of two enums share a name.
 
 #### Identity
 
@@ -5350,7 +5350,7 @@ a value takes one conversion: write the first in parentheses, (-1:i32) as u32
 
 ### 2.11 Type Names
 
-`type Name = Type` gives a type a name. A `type` declaration stands at module level (in a function body it is a syntax error), and the name is a type identifier, which starts with a capital letter ([1.3](#13-type-identifiers)). The declarations of a module come in any order: a name can be used above the line that declares it, and names can refer to each other, also round to themselves through a pointer or a slice ([Types That Refer to Themselves](#types-that-refer-to-themselves)). A name is declared once in its module: a second `type` of the same name is refused (`'P' is already declared (first declared at 4:6)`), and the first stands ([How variants are named](#how-variants-are-named)). A name is not exported or imported: a module that needs the type declares it again or writes it out ([7.1](#71-imports)). A brand is the one type that is, as it is its module's own ([Across Modules and at the Host](#across-modules-and-at-the-host)). `type Name = extern (fields)` declares a struct with C's layout in memory ([C Layout](#c-layout-extern)); it can only be declared so, by name, and a module that needs it declares it again, `extern` too.
+`type Name = Type` gives a type a name. A `type` declaration stands at module level (in a function body it is a syntax error), and the name is a type identifier, which starts with a capital letter ([1.3](#13-type-identifiers)). The declarations of a module come in any order: a name can be used above the line that declares it, and names can refer to each other, also round to themselves through a pointer or a slice ([Types That Refer to Themselves](#types-that-refer-to-themselves)). A name is declared once in its module: a second `type` of the same name is refused (`'P' is already declared (first declared at 4:6)`), and the first stands ([How variants are named](#how-variants-are-named)). Another module has the name by importing it, where the declaration is exported, `export type Point = (x: f32, y: f32)` ([7.1](#types-of-another-file)). `type Name = extern (fields)` declares a struct with C's layout in memory ([C Layout](#c-layout-extern)); it can only be declared so, by name, and an import that writes it again writes `extern` too.
 
 A name is not a new type (a brand is one, [2.13](#213-brands)). It is the type it names, wherever it is used: `type Meters = u32` and `type Feet = u32` are both `u32`, so a `Meters` passes where a `Feet` is wanted, and either is a `u32` in arithmetic. Messages say the name that was written (`cannot assign int(8) to Small`). Any type can be named: a number, a ranged integer (`type Small = u32#8`), a pointer, a slice, an array, an optional, a tuple or struct, a function type (`type Scale = (u32) -> u32`), a generic type applied (`type Bytes = Vec(u8)`, [8.5](#85-generic-types)), or a name (`type Pt = Point`). A name in parentheses is the name, as any type is ([2.7](#27-tuple-types)).
 
@@ -5442,8 +5442,10 @@ A program has these limits. Each is checked when it is compiled, and going over 
 | a program's globals | 1000000 registers | the JS API's limit for a module |
 | a program's imports, and the entry module's exports | 100000 each | the same |
 | brackets and prefixes nested in source | 128 deep | the compiler's parser |
-| operators, calls, statements and blocks nested in source | 2000 deep | the compiler walks a program on its own stack. The command line released today reaches wabt's limit first (the next row) |
+| operators, calls, statements and blocks nested in source | 2000 deep | the compiler walks a program on its own stack, with what is put in (below). The command line released today reaches wabt's limit first (the next row) |
 | the code of one function, nested in wasm | 10000 `if`s, `block`s and `loop`s one inside another | the compiler's writer; no program is near it. The command line released today assembles with wabt and has wabt's limit instead: 7000, where a `block` or a `loop` counts 50 and an `if` 46, 30 and 28 in the condition of an `if`, a float constant 1200, any other instruction 30 |
+| the bodies of inline functions and the values of `def`s put in, one inside another | 100 deep | each is written out where it is called or named, with what it calls and names in turn. The command line released today has no such limit ([#864](https://github.com/creationix/encantis/issues/864)) |
+| the inline bodies and `def` values one function takes in | 10000 in all, counted through what each takes in | the same: a body that calls another twice doubles what is written out. The command line released today has no such limit ([#864](https://github.com/creationix/encantis/issues/864)) |
 | an array's length, and the size of any type in memory (an array or a struct) | 4294967295 elements, 4294967295 bytes | a 32-bit memory ([2.4](#24-fixed-arrays-value-type)) |
 | a program's data, with its zeros | 4294967296 bytes (4 GiB) | a 32-bit memory ([9.0](#90-data-layout)) |
 | a program's data segments, and the bytes in them | 100000, and 1073741824 bytes (1 GiB) | the JS API's limits for a module's data segments and for a module |
@@ -5611,6 +5613,17 @@ What needs no bracket nests too: each operand of an operator is inside it, so `a
 A function's code nests in wasm as its loops, `if`s and expressions nest in its source: a `while` is a `block` and a `loop`, a `for` a `block`, a `loop` and a `block`, an `if` an `if` for each branch ([11.3](#113-control-flow-instructions)), and an operator an instruction around its operands. A function's `if`s, `block`s and `loop`s are at most 10000 one inside another, as an `if` of 10000 `elif`s is; past it is one error, at the function (or the test): `function 'run' nests its code 12000 deep in wasm: its ifs, blocks and loops are at most 10000 one inside another`.
 
 The command line released today writes the module as text and assembles it with wabt, so until the compiler that writes the binary itself replaces it ([TS-isms](design/ts-isms.md)), its limit is wabt's and lower. wabt reads nested code on a stack of its own, and code nested deeper than that holds makes it fail, or never finish. So the deepest instruction of a function counts with each one around it, as much as wabt's stack was seen to take for it at most, with a little to spare: a `block` or a `loop` 50 and an `if` 46 (30 and 28 where they are the condition of an `if`, as each `||` of a chain `a || b || c` is), a float constant written in decimals 1200 (wabt reads one with the C library's `strtod`, whose stack frame is 8 KiB) and any other instruction 30, at most 7000 in all. That is 139 `block`s or `loop`s, 151 `if`s or 233 other instructions one inside another (the innermost counted), or a mix of them: 70 `while` loops one inside another are over the limit, 60 are not, and `x == 0 || x == 1 || ...` is within it up to 248 tests as a value, 247 as the condition of an `if` and 242 as that of a `while`. Going over is one error, at the function (or the test): `function 'run' nests its code 7620 deep in wasm, more than the 7000 that wasm text tools read`. It is found where the module is written out as wasm text (`encantis compile`, `wasm`, `run` and `test`), after the `if` chains of a function too deep have been written again in the form that nests less, so `encantis check` does not say it.
+
+The body of an inline function is put in at each call of it ([3.5](#35-inlining)), and the value of a `def` at each use of its name ([3.1](#31-definitions-def)), with the bodies and values those call and name put in in turn. So a short program can ask for far more than it writes: with `def a1 = a0 + a0`, `def a2 = a1 + a1` and so on, each value is twice the one before, and so is each body of inline functions that call the one before twice. Two limits hold that, and both are checked before anything is put in:
+
+- Bodies and values are put in at most 100 deep, one inside another. What a function calls or names is 1 deep in it, what that calls or names 2 deep, and so on. Deeper is one error at the call or the name that goes over: `inline 'a100' is put in 101 deep here: inline bodies and def values are at most 100 one inside another; declare it without inline`, and of a `def`, `def 'a100' is put in 101 deep here: inline bodies and def values are at most 100 one inside another; write the number it comes to as its value`.
+- One function takes in at most 10000 of them in all. A call of an inline function counts 1 and what its body takes in, and a use of a `def` counts 1 and what its value takes in: above, `a0` takes in nothing, `a1` 2, `a2` 6 and `a12` 8190, so `a13` is over the limit. More is one error at the call or the name that goes over: `function 'f' takes in more than 10000 inline bodies and def values, counted through what each takes in (here 'a12' is 8191 of them); declare it without inline`, and where it is a `def`, `write the number it comes to as its value`.
+
+What takes them in is whatever the call or the name is written in: a function, a nested function, a test, the value of a global, and an inline function or a `def` itself. Those two are held to the limits where they are declared, used or not, so the error is at the first that goes over, and what calls or names that one says nothing more. A deferred call counts once for each place it is written out ([Defer](#defer)): at each `return`, `break` and `continue` that leaves its block, and at the end of the block unless its last statement is one of those with no `when`. A call of an inline function in the element of a fill `[x; N]` counts `N` times, as the element's code is written out for each element: `[[g(); 100]; 100]` takes in 10000 bodies of an inline `g`. A `def` named there counts once: its value is held by the limit on registers below, which counts each expression as often as it is written out.
+
+The 2000 levels a program nests are counted through what is put in too, since the compiler walks that as it walks the source. A value is as deep as its name, a body one deeper than its call, and what is in them is deeper by that much: a body 1000 deep called 1001 deep is `inline 'g' put in here nests 2001 deep: operators, calls, statements and blocks nest 2000 deep at most, counted through the inline bodies and def values put in; declare it without inline`. A deferred call is as deep as the way out it is written at.
+
+The command line released today has none of these limits. It writes out what the program asks for, and one that asks for too much runs it out of time or memory ([#864](https://github.com/creationix/encantis/issues/864)).
 
 ### 2.13 Brands
 
@@ -5939,14 +5952,13 @@ When the program is checked, what an import writes is compared with the export, 
 |---|---|
 | Another type under the brand | `import 'RopeId' of './ropes' writes type RopeId = brand u64, but the module exports a brand of u32` |
 | A name that is no brand | `'length' in './ropes' is not a brand` |
-| A type that is no brand | `an import of a type imports a brand: type Plain = ... is no brand` |
+| The brand written as the type it is of | `import 'RopeId' of './ropes' writes type Plain = u32, but the module exports a brand of u32` |
 | A brand of a host import | `a brand is imported from a source module, and 'env' is the host's: the host knows no brand` |
 | An import of a function that writes the module's own `RopeId` for another module's | `import 'new_rope' of './ropes' writes func() -> RopeId, but the module exports func() -> RopeId: the RopeId written here is main.ents's, and the one it exports is ropes.ents's. A brand is its module's own, and another module uses it by importing it, as in "RopeId" type RopeId = brand u32` |
-| `export type` of a type that is no brand | `only a brand is exported: type Count is the type it names, which every module can write as it is, so it needs no export` |
 
 A message that would read two brands alike names each as the module knows it, with the module whose it is, and its name there where that is another: with `ropes.ents`'s `RopeId` imported as `Rope`, and a `RopeId` of the module's own, `length(x)` for `x: RopeId` is `argument 1: cannot assign RopeId (ok.ents's) to Rope (ropes.ents's RopeId)`. A brand inside a type is said after it: `cannot assign *RopeId to *RopeId: the RopeId here is ok.ents's, and the one wanted is Rope (ropes.ents's RopeId)`.
 
-Only a brand is exported or imported as a type: any other type is the type it names, which every module writes as it is ([2.11](#211-type-names)). A test block imports no brand; the module imports it, for its tests too. A generic brand is imported as any generic type is, `"Id" func Id(comptime T: type) -> type` ([8.5](#85-generic-types)), and its applications are the declaring module's, whichever module applies it.
+A type that is no brand is imported the same way ([7.1](#types-of-another-file)), but it is the type it names: a module that writes the same type itself has it too. A test block imports no type; the module imports it, for its tests too. A generic brand is imported as any generic type is, `"Id" func Id(comptime T: type) -> type` ([8.5](#85-generic-types)), and its applications are the declaring module's, whichever module applies it.
 
 The host sees the type a brand is of: an exported `func rope_len(id: RopeId) -> u32` takes an `i32`. Nothing checks that what the host gives is one, but for the range of a brand of a ranged type, which is checked as any range is ([7.2](#72-exports)). `encantis lib`'s FFI header names each brand of the program once, `typedef uint32_t lib_RopeId;`, by its name in the module that declares it, whatever an importer calls it, so the intent reaches C, and uses the name for its parameters and results. Brands of one name of several modules are each named with their module's file too: `lib_ropes_RopeId`, `lib_cells_RopeId`.
 
@@ -9379,6 +9391,8 @@ inline 'even' calls itself through 'odd'
 ```
 
 <!-- spec:end -->
+
+Inline functions that call inline functions are put in one inside another, at most 100 deep, and one function takes in at most 10000 bodies in all ([2.12](#212-limits)).
 
 An inline function differs from a `def`, which is a constant, and from an ordinary function, which is called:
 
@@ -13710,6 +13724,7 @@ import "module" (
 Item = func local(parameters) -> results        a function; local and -> results may be left out
      | global local: Type                       a global
      | def local                                a def, from a source module only
+     | type Name = Type                         a type, from a source module only
      | func Name(comptime parameters) -> type   a generic type, from a source module only
 ```
 
@@ -13790,7 +13805,7 @@ A module string that starts with `./`, `../` or `/` names another source file: a
 
 Each file is one module, however many modules import it and however they write its path, through a symbolic link too (the module is named by the path it was first read by): its globals and its data exist once in the program.
 
-An import gives the name of what it takes, in quotes. The name alone, `"calls"`, is all it needs: a function, a global, a def, a generic, a generic type or a brand is imported as the other file declares it, under its own name. A declaration after the name, as a host import has, gives it another name here:
+An import gives the name of what it takes, in quotes. The name alone, `"calls"`, is all it needs: a function, a global, a def, a generic, a type or a variant is imported as the other file declares it, under its own name. A declaration after the name, as a host import has, gives it another name here:
 
 <!-- spec:begin compile -->
 
@@ -13888,7 +13903,58 @@ test "the constants of another file" {
 
 The host has no def to give: `import "env" "x" def x` is `a host import cannot be a def: its value is known only to the host, so import a global`.
 
-Types are structural, so a struct type that two modules share is declared again (or written out) in each; a `type` is not imported. A brand is: it is its module's own, and an import writes its declaration again, `"RopeId" type RopeId = brand u32` ([2.13](#across-modules-and-at-the-host)).
+#### Types of another file
+
+An exported type is imported by its name, and is here what it is there: a struct's fields, an extern struct's layout, a slice, a number, a [brand](#across-modules-and-at-the-host). An imported type is only a name in this module: importing one compiles to nothing, and each file still exports only what it declares (`export type Spot = Point` passes an imported `Point` on, by a name of its own). A type that names others needs none of them imported: `Line` below is used without `Point`, and `line.a.x` is found.
+
+An exported enum gives its own name and each of its variants', and each is imported by itself. `"Shape"` is the type. `"Circle"` is what builds a value of it, `Circle(r: 2.0)`, so a module imports the variants it makes. A pattern finds its variants in the value's enum ([Variant Patterns](#variant-patterns)), so taking a `Shape` apart needs neither name:
+
+<!-- spec:begin compile -->
+
+```ents
+// shapes.ents
+export type Point = (x: f32, y: f32)
+export type Line = (a: Point, b: Point)
+export enum Shape { Dot, Circle(at: Point, r: f32), Path([]Point) }
+
+export func length(line: Line) -> f32 {
+  let (dx, dy) = (line.b.x - line.a.x, line.b.y - line.a.y)
+  return sqrt(dx * dx + dy * dy)
+}
+
+export func area(s: Shape) -> f32 => if let Circle(r:) = s { 3.0 * r * r } else { 0.0 }
+```
+
+```ents
+// main.ents
+import "./shapes" ("Line" "length" "Shape" "Circle" "area")
+
+func points(s: Shape) -> u32 => if let Path(ps) = s { ps.len } else { 1 }
+
+test "the types of another file" {
+  let line = Line((0.0, 0.0), (3.0, 4.0))
+  assert line.length() == 5.0 && line.b.x == 3.0
+  let c = Circle(at: line.a, r: 2.0)
+  assert area(c) == 12.0 && points(c) == 1
+}
+```
+
+<!-- spec:end -->
+
+A declaration written after the name gives the type another name here, `"Point" type Spot = (x: f32, y: f32)`, and has to be the type exported. An enum and its variants are imported by their names only: `type Form = Shape` in this module gives the enum another name, and a variant has none but its own. With `shapes.ents` as above:
+
+| Mistake | Error |
+|---|---|
+| `"Point" type Spot = (x: f32, z: f32)` | `import 'Point' of './shapes' writes type Spot = (x: f32, z: f32), but the module exports (x: f32, y: f32)` |
+| A type the file does not export | `'Hidden' is not exported from './shapes'` |
+| A name that is no type, `"area" type Area = f32` | `'area' in './shapes' is not a type` |
+| `Dot` as a value, where only `"Shape"` is imported | `unknown identifier 'Dot': it is a variant of Shape, and a variant is imported by its name too, as in import "./shapes" ("Dot")` |
+| A type of the host's, `import "env" "Size" type Size = (w: u32, h: u32)` | `a type is imported from a source module, and 'env' is the host's: declare it here, type Size = (w: u32, h: u32)` |
+| An import of a type in a `test` block | `a test imports no type: import Point at the top of the module` |
+
+An imported type's name is one of the module's, and is declared once ([2.9](#how-variants-are-named)). Types are structural, so a module can also write a type out, or declare it again, and pass its values to the other module's functions. Import it instead: when the type changes, there is one declaration to change.
+
+#### Names imported twice
 
 Two imports under one local name are an error, also where the functions they import take different parameters:
 
@@ -13948,7 +14014,7 @@ When a file is checked without the files it imports (the editor's web worker, a 
 
 ### 7.2 Exports
 
-`export` before a declaration gives it a name outside the module. What can be exported is a function, a global, the memory ([7.3](#73-memory-declarations)), a `def`, a generic function or generic type, and a brand (`export type RopeId = brand u32`, by its own name, [2.13](#across-modules-and-at-the-host)), which other source modules can then import. Defs, generics and brands are for source modules only: the wasm has no export of them. `data` and an import cannot be exported (a syntax error), nor a `type` that is no brand (an error that says so): a module shares data through a function or a global that holds its address.
+`export` before a declaration gives it a name outside the module. What can be exported is a function, a global, the memory ([7.3](#73-memory-declarations)), a `def`, a generic function or generic type, a type and an enum, which other source modules can then import. Defs, generics and types are for source modules only: the wasm has no export of them. A type is exported by its own name, and an enum by its own with each variant by its name ([7.1](#types-of-another-file)); `export "P" type Point = ...` is a syntax error. `data` and an import cannot be exported (a syntax error): a module shares data through a function or a global that holds its address.
 
 The export name is the declaration's own name, and `"memory"` for the memory. `export "name"` before the declaration gives another name, any string, also one with a double quote, a backslash or a character outside ASCII (so can the names an import writes), as long as it is UTF-8 text: a byte that is part of no character is refused (`export "a\x80"`: ``an export's name is UTF-8 text: \x80 is no character of it``); the declaration keeps its own name in the module. Each export name is used once in a module. Any two exports of one name are refused at the second, as where `export "f"` gives a function another one's name (``export name 'f' is used twice: give one an explicit name, as in export "f_2" func k(...)``). An exported global of several values is exported under the name of each part (`size_w` and `size_h` for `size` below), and those names count as its exports: beside it, `export func size_w()` is `export name 'size_w' is used twice`:
 
@@ -18365,6 +18431,7 @@ test "one count for each element type and test" {
 The directory `examples/` holds larger programs, each built and tested with the compiler:
 
 - [`examples/aoc/day1.ents`](../examples/aoc/day1.ents): a WASI program that reads its input and prints an answer, with the library's `io` and `text` ([The Library](#13-the-library)); `encantis run examples/aoc/day1.ents < input.txt`.
+- [`examples/calc/calc.ents`](../examples/calc/calc.ents): a compiler. It reads an expression and writes a wasm module that computes it, `echo "(a + b) * 2" | encantis run examples/calc/calc.ents > calc.wasm`: [`lexer.ents`](../examples/calc/lexer.ents), whose tokens are an enum it exports, a parser that emits code as it reads, and [`wasm.ents`](../examples/calc/wasm.ents), which writes the binary format into a `Vec(u8)`.
 - [`examples/containers/main.ents`](../examples/containers/main.ents): the library's Vec, Set, Map and sort used with a struct type of the program's own.
 - [`examples/data/mesher/mesher.ents`](../examples/data/mesher/mesher.ents): a greedy mesher for a chunk of 16×16×16 blocks, a grid with neighbours laid out as nested arrays.
 - [`examples/generics/`](../examples/generics): generic functions and types, method calls and comptime function and value parameters.
@@ -18419,7 +18486,7 @@ The plan is to compile such a function and run it, as the module itself would ru
 
 **Not implemented:** `module` and `use` are syntax errors.
 
-Source modules ([7.1](#71-imports)) import what another file exports by path and name, but for a type that is no brand, which is declared again where it is used. A module system would name modules, share their types, and import a module whole:
+Source modules ([7.1](#71-imports)) import what another file exports, its types too, by path and name. A module system would name modules, and import a module whole:
 
 ```ents
 // In math/vector.ents
@@ -18434,7 +18501,7 @@ use math.vector (Vec3, dot)
 use math.vector as vec
 ```
 
-**Why:** Larger projects split their code across files, and declaring the types they share again in each is what that costs without one.
+**Why:** Larger projects split their code across files, and listing each name that a file takes from another is what that costs without one.
 
 ### 15.4 Operator Overloading via Method Calls
 

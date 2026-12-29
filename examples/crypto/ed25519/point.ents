@@ -7,15 +7,15 @@
 // operation takes points and gives a new one, and nothing is in memory.
 
 import "./field" (
+  "Fe"
   "mask51" "zero" "one" "add" "sub" "negate" "mul" "square" "carry" "reduce" "invert" "equals"
   "curve_d" "pow252m2" "sqrt_m1"
 )
 
-type Fe = (u64, u64, u64, u64, u64)
-type Point = (x: Fe, y: Fe, z: Fe, t: Fe)
+export type Point = (x: Fe, y: Fe, z: Fe, t: Fe)
 
 // What point_decode gives: the point an encoding names, or that it names none
-enum Decoded { Invalid, Valid(Point) }
+export enum Decoded { Invalid, Valid(Point) }
 
 // The neutral point: x = 0, y = 1
 export func identity() -> Point => (zero(), one(), one(), zero())

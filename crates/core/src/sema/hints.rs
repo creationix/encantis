@@ -208,7 +208,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The value held where two paths meet that hold two.
-    pub(super) fn joined(&self, a: Value, b: Value) -> Value {
+    pub(super) fn joined_value(&self, a: Value, b: Value) -> Value {
         let made = self.make();
         self.history.borrow_mut().insert(made, Made::Joined(a, b));
         made
@@ -903,20 +903,6 @@ impl<'a> Checker<'a> {
             },
         }
     }
-
-    /// An integer as the operand of a cast that an error writes out: in
-    /// parentheses where a cast would bind to a part of it.
-    pub(super) fn cast_operand(&self, span: Span) -> String {
-        let text = span.text(self.source);
-        if text.len() > 40 || text.contains('\n') {
-            return "a cast, as in x".to_string();
-        }
-        if one_operand(text) {
-            text.to_string()
-        } else {
-            format!("({text})")
-        }
-    }
 }
 
 /// Whether a text runs a call or an `if`: a name before `(`, or the word.
@@ -932,25 +918,6 @@ fn runs(text: &str) -> bool {
         }
     }
     false
-}
-
-/// Whether a text is one operand of a cast: a name, a number, a path, a
-/// call or an index, or what is in parentheses.
-fn one_operand(text: &str) -> bool {
-    let mut depth = 0u32;
-    for (i, c) in text.char_indices() {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth = depth.saturating_sub(1),
-            _ if depth > 0 => {}
-            '.' | '_' => {}
-            '*' if i > 0 && text.as_bytes()[i - 1] == b'.' => {}
-            c if c.is_ascii_alphanumeric() => {}
-            _ => return false,
-        }
-    }
-    // (an `if` is its branches, and a prefix operator is not of the cast)
-    !text.starts_with("if ") && !text.starts_with("if(")
 }
 
 /// The names of the functions the language has.
