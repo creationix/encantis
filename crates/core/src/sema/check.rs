@@ -295,7 +295,12 @@ impl<'a> Checker<'a> {
             match &decl.kind {
                 DeclKind::Func(f) => {
                     let Some(name) = &f.name else {
-                        self.unsupported(decl.span, "a function with no name");
+                        // (a generic one says so with what else is wrong with it)
+                        if f.sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. })) {
+                            self.unsupported(decl.span, "a generic function");
+                        } else {
+                            self.error(decl.span.start, "a function needs a name: func name(x: T) -> R => ...");
+                        }
                         continue;
                     };
                     if is_primitive(&name.text) {
@@ -1223,6 +1228,12 @@ impl<'a> Checker<'a> {
                 }
                 DeclKind::Import(_) => self.unsupported(decl.span, "an import"),
                 DeclKind::Data(_) => self.unsupported(decl.span, "data"),
+                DeclKind::TypeFunc(f) => {
+                    let inside = if self.cx.test.is_some() { "a test" } else { "a function" };
+                    self.error(decl.span.start, format!("a generic type is declared at module level, not inside {inside}"));
+                    // Known by name all the same, so that its uses say nothing more
+                    self.scopes.last_mut().unwrap().funcs.push(NestedName { name: f.name.text.clone(), id: None, at: f.name.span.start });
+                }
                 _ => self.unsupported(decl.span, "a declaration in a body"),
             },
             StmtKind::Let { pattern, ty, value } => {

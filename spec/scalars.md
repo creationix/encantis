@@ -2817,4 +2817,43 @@ global initializer must be a compile-time constant
 unknown identifier 'nope'
 ```
 
+## What a body declares
+
+A function in a body has a name and no comptime parameter, and a generic type is declared at module level. A function of the module has a name.
+
+```ents
+func f(n: u32) -> u32 {
+  func(x: u32) -> u32 => x + 1
+  func pick(comptime T: type, a: T) -> T => a
+  func Box(comptime T: type) -> type => (v: T)
+  for i in n {
+    func stop() { break }
+  }
+  func outer() -> u32 {
+    func inner() -> u32 => 1
+    return inner()
+  }
+  return outer()
+}
+```
+
+```errors
+a function declared in a function body needs a name: func name(x: T) -> R => ...
+a generic function is declared at module level, not inside a function
+a generic type is declared at module level, not inside a function
+cannot break out of a nested function
+a nested function cannot declare a function: declare 'inner' before 'outer', in the function around it
+```
+
+```ents
+func(x: u32) -> u32 => x + 1
+export func(x: u32) -> u32 => x + 2
+func f() -> u32 => 1
+```
+
+```errors
+a function needs a name: func name(x: T) -> R => ...
+a function needs a name: func name(x: T) -> R => ...
+```
+
 <!-- spec:end -->
