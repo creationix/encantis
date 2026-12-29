@@ -11810,9 +11810,10 @@ class CheckContext {
             }
             this.defaultOperand(expr.object, objType)
             const receiver = ungrouped(expr.object)
-            // A literal of constants has nothing to run: it is not written,
-            // and its length is one constant (null where it has to run)
-            if (receiver.kind === 'RepeatExpr' || receiver.kind === 'ArrayExpr') {
+            // A fill of a constant number has nothing to run: it is not
+            // written, and its length is one constant. Any other literal is
+            // computed for what it does (a call, a check) and dropped.
+            if (receiver.kind === 'RepeatExpr' && this.evalComptimeExpr(receiver.value)) {
               const length = this.evalComptimeExpr(expr)
               if (length) this.constants.set(expr, length)
             }

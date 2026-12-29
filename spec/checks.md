@@ -2359,20 +2359,16 @@ test "the last element of a field" {
 
 <!-- spec:end -->
 
-The receiver of `.len` runs, and what it computes counts toward the 50000 registers of its function. A literal of constants has nothing to run: it is not written, its length is one constant, and it counts for nothing (#869).
+The receiver of `.len` runs, and what it computes counts toward the 50000 registers of its function. A fill of a constant number has nothing to run: it is not written, its length is one constant, and it counts for nothing (#869). Any other literal is computed, and counts as often as it is written out.
 
 ```ents
 import "env" "next" func next() -> u8
 export func constants() -> u32 => [0:u8; 100000].len
-export func nested() -> u32 => [[0:u8, 1]; 100000].len
 export func calls() -> u32 => [next(), 2].len
 ```
 
 ```wat
 (func $constants (result i32)
-  (i32.const 100000)
-)
-(func $nested (result i32)
   (i32.const 100000)
 )
 (func $calls (result i32)
@@ -2396,6 +2392,14 @@ export func reads(x: u8) -> u32 => [x; 100000].len
 
 ```errors
 function 'reads' needs more than 50000 registers
+```
+
+```ents
+export func nested() -> u32 => [[0:u8, 1]; 100000].len
+```
+
+```errors
+function 'nested' needs more than 50000 registers
 ```
 
 ## Nested arrays
