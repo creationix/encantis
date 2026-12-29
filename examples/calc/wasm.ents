@@ -3,11 +3,7 @@
 // knows the binary format, which is numbers in LEB128, names with their
 // length before them, and sections with their id and size before them.
 
-import "../../lib/vec" (
-  "Vec" func Vec(comptime T: type) -> type
-  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
-  "reserve" func reserve(comptime T: type, v: *mut Vec(T), n: u32)
-)
+import "../../lib/vec" ("Vec" "push" "reserve")
 
 // The instructions calc.ents emits, and the two bytes of a type it writes
 export def local_get = 0x20:u8
@@ -103,16 +99,9 @@ export func begin(out: *mut Vec(u8), id: u8) -> u32 {
 }
 
 test "the writer" {
-  import "../../lib/stack" (
-    "checks_on" func checks_on() -> u32
-    "reset" func reset(m: u32)
-  )
-  import "../../lib/vec" (
-    "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
-    "items" func items(comptime T: type, v: *Vec(T)) -> []T
-    "clear" func clear(comptime T: type, v: *mut Vec(T))
-  )
-  import "../../lib/text" "eq" func eq(a: []u8, b: []u8) -> bool
+  import "../../lib/stack" ("checks_on" "reset")
+  import "../../lib/vec" ("vec" "items" "clear")
+  import "../../lib/text" ("eq")
 
   test "unsigned LEB128" {
     let scope = checks_on()

@@ -23,50 +23,16 @@
 // which is the order a parser finishes them in. The writer (wasm.ents) lays
 // the module out.
 
-import "../../lib/io" (
-  "read_all" func read_all(buf: []mut u8) -> []u8
-  "print" func print(s: []u8)
-)
-import "../../lib/wasi" (
-  "write" func write(fd: u32, bytes: []u8) -> (n: u32, err: u16)
-  "exit" func exit(code: u32)
-)
-import "../../lib/text" "eq" func eq(a: []u8, b: []u8) -> bool
-import "../../lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-)
-import "../../lib/vec" (
-  "Vec" func Vec(comptime T: type) -> type
-  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
-  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
-  "push_within" func push_within(comptime T: type, v: *mut Vec(T), x: T) -> bool
-  "items" func items(comptime T: type, v: *Vec(T)) -> []T
-)
+import "../../lib/io" ("read_all" "print")
+import "../../lib/wasi" ("write" "exit")
+import "../../lib/text" ("eq")
+import "../../lib/stack" ("mark" "reset")
+import "../../lib/vec" ("Vec" "vec" "push" "push_within" "items")
 import "./wasm" (
-  "local_get" def local_get
-  "i64_const" def i64_const
-  "i64_add" def i64_add
-  "i64_sub" def i64_sub
-  "i64_mul" def i64_mul
-  "i64_div_s" def i64_div_s
-  "i64_rem_s" def i64_rem_s
-  "end" def end
-  "type_i64" def type_i64
-  "type_func" def type_func
-  "section_custom" def section_custom
-  "section_type" def section_type
-  "section_function" def section_function
-  "section_export" def section_export
-  "section_code" def section_code
-  "header" func header(out: *mut Vec(u8))
-  "uleb" func uleb(out: *mut Vec(u8), n: u32)
-  "sleb" func sleb(out: *mut Vec(u8), n: i64)
-  "bytes" func bytes(out: *mut Vec(u8), s: []u8)
-  "name" func name(out: *mut Vec(u8), s: []u8)
-  "sized" func sized(out: *mut Vec(u8)) -> u32
-  "begin" func begin(out: *mut Vec(u8), id: u8) -> u32
-  "finish" func finish(out: *mut Vec(u8), start: u32)
+  "local_get" "i64_const" "i64_add" "i64_sub" "i64_mul" "i64_div_s" "i64_rem_s" "end"
+  "type_i64" "type_func"
+  "section_custom" "section_type" "section_function" "section_export" "section_code"
+  "header" "uleb" "sleb" "bytes" "name" "sized" "begin" "finish"
 )
 
 export memory
@@ -377,7 +343,7 @@ test "the lexer" {
 }
 
 test "the compiler" {
-  import "../../lib/stack" "checks_on" func checks_on() -> u32
+  import "../../lib/stack" ("checks_on")
 
   // The instructions of source, with the function's end; none where it is wrong
   func instructions(source: []u8) -> []u8 =>
