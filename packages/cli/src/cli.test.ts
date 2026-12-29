@@ -404,6 +404,19 @@ export func three() -> u32 => add(1, 2)
     })
   })
 
+  test("an exported type and an enum's variants are renamed in every file, also in a pattern that imports none", async () => {
+    await inFiles('folder', async (ask, dir) => {
+      await writeFile(join(dir, 'shapes.ents'), 'export type Point = (x: u32)\nexport enum Shape { Dot, At(Point) }\nexport func dot() -> Shape => Dot\n')
+      await writeFile(join(dir, 'app/draw.ents'), 'import "../shapes" ("Shape" "At" "Point" type Spot = (x: u32))\nexport func at(p: Spot) -> Shape => At(p)\nexport func n(s: Shape) -> u32 => if let At(p) = s { p.x } elif let Dot = s { 1 } else { 0 }\n')
+      expect((await ask('.', 'rename', 'shapes.ents:2:Dot')).lines).toEqual(['Dot: 3 locations', '  shapes.ents:2:21', '  shapes.ents:3:31', '  app/draw.ents:3:69'])
+      expect((await ask('.', 'rename', 'shapes.ents:2:At')).lines).toEqual(['At: 4 locations', '  shapes.ents:2:26', '  app/draw.ents:1:30', '  app/draw.ents:2:37', '  app/draw.ents:3:42'])
+      expect((await ask('.', 'rename', 'shapes.ents:1:Point')).lines).toEqual(['Point: 3 locations', '  shapes.ents:1:13', '  shapes.ents:2:29', '  app/draw.ents:1:35'])
+      expect((await ask('.', 'references', 'app/draw.ents:3:Dot')).lines).toEqual(['shapes.ents:3:31', 'app/draw.ents:3:69'])
+      const refused = await ask('.', 'rename', 'app/draw.ents:2:At')
+      expect([refused.exitCode, refused.stderr.trim()]).toEqual([1, "'At' is imported by its name alone, which is the name it is exported by: rename it in the file that exports it"])
+    })
+  })
+
   test('a name imported alone is renamed where it is exported, and stays the name exported', async () => {
     await inFiles('folder', async (ask, dir) => {
       const one = 'import "../lib" ("add")\nexport func one() -> u32 => add(1, 2)\n'

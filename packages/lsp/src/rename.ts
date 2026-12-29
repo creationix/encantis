@@ -26,7 +26,7 @@ export interface RenamePlan {
   // null) or another: other modules may name it too
   declared: { file: string | null; offset: number }[] | null;
   // Whether it is imported by its name alone, one of the places in its quotes
-  alone?: true;
+  alone?: true | 'enum';
 }
 
 export type Planned = RenamePlan | { refused: string } | null;
@@ -59,7 +59,7 @@ export function planRename(text: string, module: Module, check: TypeCheckResult,
           : null;
     if (own === found.oldName && places.includes(nameAfter(text, own, item.span.start))) exports.push(item.span.start);
   }
-  return { name: found.oldName, places, fields, both, exports, declared: found.declared ?? null, ...(found.alone ? { alone: true as const } : {}) };
+  return { name: found.oldName, places, fields, both, exports, declared: found.declared ?? null, ...(found.alone ? { alone: found.alone } : {}) };
 }
 
 // The same of a field in another file of its program, at these places
@@ -93,7 +93,8 @@ export function refusedName(old: string, name: string): string | null {
 // `let (total: count, clipped:)`. Such an edit's `from` is where the
 // shorthand starts: all it writes stands for the shorthand, the field and its
 // value, which an error of either is said at.
-// `quoted`: where a brand's name is written in the quotes of its imports,
+// `quoted`: where a type's or a variant's name is written in the quotes of its
+// imports, or a variant's in a pattern of a file that has no name for it,
 // which is edited too and is no place of the name in this text, but for one
 // of the plan's (an import of the name alone).
 export function applyRename(text: string, plan: RenamePlan, name: string, quoted: number[] = []): { text: string; edits: { start: number; end: number; newText: string; from?: number }[]; places: number[] } {
