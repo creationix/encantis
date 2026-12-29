@@ -526,22 +526,23 @@ impl<'a> Checker<'a> {
         Expr { kind: ExprKind::Const(Const::Int(BigInt::from(size))), ty: is(TyId::U32), span }
     }
 
-    /// Whether an expression is a variable or a part of one: reading it
-    /// computes nothing.
-    fn is_place(value: &Expr) -> bool {
-        match &value.kind {
-            ExprKind::Local(_) | ExprKind::Global(_) => true,
-            ExprKind::Part { of, .. } => Self::is_place(of),
-            _ => false,
-        }
-    }
-
     /// Field `index` of a compound value.
     pub fn part(&mut self, of: Expr, index: usize, span: Span) -> Expr {
         let ty = match self.types().kind(of.ty()) {
             TyKind::Tuple(fields) => fields[index].ty,
             TyKind::Array { elem, .. } => *elem,
             _ => TyId::ERROR,
+        };
+        // A part that has its type of a literal that has not: the other
+        // parts are computed too, as their defaults
+        let of = if self.types().literal(of.ty()) && !self.types().literal(ty) {
+            let of = self.defaulted(of, Taken::Nothing);
+            if of.is_error() {
+                return Expr::error(span);
+            }
+            self.closed(of)
+        } else {
+            of
         };
         Expr { kind: ExprKind::Part { of: Box::new(of), index: index as u32 }, ty: self.ty_of(ty), span }
     }
@@ -561,10 +562,9 @@ impl<'a> Checker<'a> {
                 }
                 TyKind::Array { len, .. } if name.text == "len" => {
                     let len = Expr { kind: ExprKind::Const(Const::Int(BigInt::from(len))), ty: is(TyId::U32), span };
-                    if Self::is_place(&value) {
-                        return len;
-                    }
-                    // What is not a variable is still computed
+                    // The length is known, and is no constant to compute
+                    // with: it is read of the array, which is computed
+                    // where it is no variable
                     let value = self.defaulted(value, Taken::Nothing);
                     if value.is_error() {
                         return Expr::error(span);
@@ -623,6 +623,12 @@ impl<'a> Checker<'a> {
                     None
                 }
             },
+            // (a length is known where it is read of a variable, and an
+            // index computed from one is a number the checker could know)
+            _ if reads_length(&value) => {
+                self.unsupported(value.span, "an index computed from a length");
+                None
+            }
             _ => {
                 self.error(at, format!("dynamic index on value type {shown} — use a pointer or slice for dynamic access"));
                 None
@@ -1595,8 +1601,8 @@ impl<'a> Checker<'a> {
                     if field.is_none() {
                         self.error(at, format!("field '{}' not found in {shown}", name.text));
                     }
-                    let variable = binding.as_ref().unwrap_or(name);
-                    let taker = self.bind_part(variable, field.unwrap_or(TyId::ERROR));
+                    // (`f: _` takes the field and binds nothing)
+                    let taker = binding.as_ref().and_then(|variable| self.bind_part(variable, field.unwrap_or(TyId::ERROR)));
                     if let (Some(i), Some(taker)) = (*index, taker) {
                         of_field[i].get_or_insert(taker);
                     }
@@ -1639,8 +1645,10 @@ impl<'a> Checker<'a> {
             PatternKind::Tuple(elems) => {
                 for elem in elems {
                     match elem {
-                        PatternElem::Named { field, binding } => {
-                            self.bind_part(binding.as_ref().unwrap_or(field), TyId::ERROR);
+                        PatternElem::Named { binding, .. } => {
+                            if let Some(variable) = binding {
+                                self.bind_part(variable, TyId::ERROR);
+                            }
                         }
                         PatternElem::Positional(inner) => self.refused_pattern(inner),
                     }
@@ -1670,7 +1678,7 @@ impl<'a> Checker<'a> {
             PatternKind::Tuple(elems) => {
                 for elem in elems {
                     match elem {
-                        PatternElem::Named { field, binding } => out.push(binding.as_ref().unwrap_or(field)),
+                        PatternElem::Named { binding, .. } => out.extend(binding),
                         PatternElem::Positional(inner) => Self::set_names(inner, out),
                     }
                 }
@@ -1710,7 +1718,7 @@ impl<'a> Checker<'a> {
                     let part = named.or_else(|| elems.get(i).filter(|e| matches!(e, PatternElem::Positional(_))));
                     let ty = match part {
                         None => self.default_of(f.ty),
-                        Some(PatternElem::Named { field, binding }) => match variable(self, binding.as_ref().unwrap_or(field)) {
+                        Some(PatternElem::Named { binding, .. }) => match binding.as_ref().and_then(|name| variable(self, name)) {
                             Some(ty) if ty != TyId::ERROR => ty,
                             _ => self.default_of(f.ty),
                         },
@@ -1804,8 +1812,10 @@ impl<'a> Checker<'a> {
             // Only the names the pattern sets are looked at
             for elem in elems {
                 match elem {
-                    PatternElem::Named { field, binding } => {
-                        self.set_part(binding.as_ref().unwrap_or(field), None, at, true);
+                    PatternElem::Named { binding, .. } => {
+                        if let Some(variable) = binding {
+                            self.set_part(variable, None, at, true);
+                        }
                     }
                     PatternElem::Positional(inner) => match &inner.kind {
                         PatternKind::Name(name) => {
@@ -1826,8 +1836,7 @@ impl<'a> Checker<'a> {
             let field = index.map(|i| fields[i].ty);
             match elem {
                 PatternElem::Named { field: name, binding } => {
-                    let variable = binding.as_ref().unwrap_or(name);
-                    let taker = self.set_part(variable, field, at, true);
+                    let taker = binding.as_ref().and_then(|variable| self.set_part(variable, field, at, true));
                     if field.is_none() {
                         self.error(at, format!("field '{}' not found in {shown}", name.text));
                     }
@@ -1917,5 +1926,15 @@ impl<'a> Checker<'a> {
             value.ty = is(result);
         }
         value
+    }
+}
+
+/// Whether a number is computed from the length of an array (`a.len - 1`).
+fn reads_length(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::After(_, length) => length.constant().is_some(),
+        ExprKind::Binary(_, a, b) => reads_length(a) || reads_length(b),
+        ExprKind::Convert(_, a) | ExprKind::Neg(a) => reads_length(a),
+        _ => false,
     }
 }

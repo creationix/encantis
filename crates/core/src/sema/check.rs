@@ -13,7 +13,7 @@ use super::expr::Taken;
 use super::nested::{own_names, FuncCx, Outer};
 use super::values::MAX_REGISTERS;
 
-use super::consts::Const;
+use super::consts::{Const, LitSet};
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
 use super::types::{TyId, Types};
 use crate::diag::{Diagnostic, Severity};
@@ -190,8 +190,9 @@ pub(super) struct Checker<'a> {
     pub constant: bool,
     /// There too: how many of the defs are declared above it.
     pub defs_above: usize,
-    /// The value a `let` with no type was given, for a message about its type
-    pub let_values: HashMap<LocalId, Span>,
+    /// The constant a `let` with no type was given, and where it is
+    /// written, for a message about its type
+    pub let_values: HashMap<LocalId, (Span, LitSet)>,
     // The function being checked
     pub locals: Vec<hir::Local>,
     pub scopes: Vec<Scope>,
@@ -1478,10 +1479,14 @@ impl<'a> Checker<'a> {
                         return;
                     }
                 };
+                let mut constant = None;
                 let value = match (declared, value) {
                     (Some(ty), Some(value)) => Some(self.check_to(*value, ty, "")),
                     (None, Some(value)) => {
                         let value = self.infer(*value);
+                        if let Ty::Lit(set) = &value.ty {
+                            constant = Some((value.span, set.clone()));
+                        }
                         Some(self.defaulted(value, Taken::Any))
                     }
                     (Some(_), None) => None,
@@ -1518,8 +1523,8 @@ impl<'a> Checker<'a> {
                 let local = self.new_local(&name.text, ty, name.span.start);
                 self.locals[local.0 as usize].plain_if_one = true;
                 self.bind(name, local, false);
-                if let (None, Some(value)) = (declared, &value) {
-                    self.let_values.insert(local, value.span);
+                if let Some(constant) = constant {
+                    self.let_values.insert(local, constant);
                 }
                 if let Some(mut value) = value {
                     self.assign(local);

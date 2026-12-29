@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, NestedName, Scope};
+use super::consts::LitSet;
 use super::hir::{self, FuncId, LocalId, Stmt};
 use super::types::TyId;
 use crate::diag::Diagnostic;
@@ -61,7 +62,7 @@ pub struct FuncCx {
 /// The function around a nested function, as it is where that one is declared.
 pub struct Outer {
     locals: Vec<hir::Local>,
-    let_values: HashMap<LocalId, Span>,
+    let_values: HashMap<LocalId, (Span, LitSet)>,
     pub scopes: Vec<Scope>,
     frames: Vec<Frame>,
     deferring: Option<usize>,
@@ -151,7 +152,11 @@ fn pattern_names(pattern: &ast::Pattern, block: Span, names: &mut OwnNames) {
             for elem in elems {
                 match elem {
                     PatternElem::Positional(inner) => pattern_names(inner, block, names),
-                    PatternElem::Named { field, binding } => add(names, binding.as_ref().unwrap_or(field), block, false),
+                    PatternElem::Named { binding, .. } => {
+                        if let Some(name) = binding {
+                            add(names, name, block, false);
+                        }
+                    }
                 }
             }
         }
@@ -167,7 +172,11 @@ fn cond_names(ast: &Ast, cond: &Cond, block: Span, names: &mut OwnNames) {
                 LetPatternKind::Constructor { elems, .. } => {
                     for elem in elems {
                         match elem {
-                            LetPatternElem::Named { field, binding } => add(names, binding.as_ref().unwrap_or(field), block, false),
+                            LetPatternElem::Named { binding, .. } => {
+                                if let Some(name) = binding {
+                                    add(names, name, block, false);
+                                }
+                            }
                             LetPatternElem::Positional(Some(name)) => add(names, name, block, false),
                             LetPatternElem::Positional(None) => {}
                         }

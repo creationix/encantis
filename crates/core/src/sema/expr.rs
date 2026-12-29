@@ -129,7 +129,11 @@ impl<'a> Checker<'a> {
             }
         }
         let Some(local) = find(value, value.ty()) else { return String::new() };
-        let Some(written) = self.let_values.get(&local) else { return String::new() };
+        // (the let to write, if its constant is one of the type's numbers)
+        let Some((written, constant)) = self.let_values.get(&local) else { return String::new() };
+        if types.bound(want).is_some() || self.literal_problem(value, constant, want, Taken::Nothing).is_some() {
+            return String::new();
+        }
         let local = &self.locals[local.0 as usize];
         format!(
             ": '{}' is {}, as its let writes no type: write let {}: {} = {}",
