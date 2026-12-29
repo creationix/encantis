@@ -190,6 +190,8 @@ pub(super) struct Checker<'a> {
     pub constant: bool,
     /// There too: how many of the defs are declared above it.
     pub defs_above: usize,
+    /// And how many of the globals.
+    pub globals_above: u32,
     /// The constant a `let` with no type was given, and where it is
     /// written, for a message about its type
     pub let_values: HashMap<LocalId, (Span, LitSet)>,
@@ -241,6 +243,7 @@ impl<'a> Checker<'a> {
             type_decls: Vec::new(),
             constant: false,
             defs_above: 0,
+            globals_above: 0,
             let_values: HashMap::new(),
             locals: Vec::new(),
             scopes: Vec::new(),
@@ -561,7 +564,9 @@ impl<'a> Checker<'a> {
                     }
                     global_at += 1;
                     let PatternKind::Name(name) = &pattern.kind else { continue };
+                    self.globals_above = id.0;
                     self.global(*id, name, *ty, *value, decl.span, export.clone(), *at);
+                    self.globals_above = id.0 + 1;
                 }
                 DeclKind::Func(_) => {
                     if let Some((_, said)) = said_of.iter_mut().find(|(of, _)| std::ptr::eq(*of, decl)) {
@@ -573,6 +578,7 @@ impl<'a> Checker<'a> {
         }
         self.constant = false;
         self.defs_above = self.defs.len();
+        self.globals_above = u32::MAX;
 
         // Two exports of one name would be one name for two things. A
         // global of several values is exported a wasm global a value, each
@@ -624,11 +630,6 @@ impl<'a> Checker<'a> {
         // (what is wrong with a test is said where the tests are built)
         let named = if options.tests { test_funcs.as_slice() } else { &[] };
         let mut found: Vec<(u32, String)> = Vec::new();
-        for test in named {
-            if test.test.name.bytes.is_empty() {
-                found.push((test.span.start, "a test's name is empty: give it one".to_string()));
-            }
-        }
         for (i, test) in named.iter().enumerate() {
             if let Some(first) = named[..i].iter().find(|t| t.export == test.export) {
                 let message = format!(
@@ -636,6 +637,12 @@ impl<'a> Checker<'a> {
                     first.shown, test.shown, test.export
                 );
                 found.push((test.span.start, message));
+            }
+        }
+        // (a group has a name too, though it is no export)
+        if options.tests {
+            for decl in &ast.decls {
+                self.empty_test_names(decl, &mut found);
             }
         }
         found.sort_by_key(|(at, _)| *at);
@@ -758,6 +765,8 @@ impl<'a> Checker<'a> {
     pub fn visible_symbol(&self, name: &str) -> Option<Symbol> {
         self.lookup_symbol(name).filter(|symbol| match symbol {
             Symbol::Def(id) => !self.constant || *id < self.defs_above,
+            // (nor a global declared below it; one above is no constant)
+            Symbol::Global(id) => !self.constant || id.0 < self.globals_above,
             _ => true,
         })
     }
@@ -943,6 +952,19 @@ impl<'a> Checker<'a> {
     /// The leaf tests of a `test` declaration, with the names they are
     /// exported under: a group's name, `__`, and the test's. `misplaced`
     /// gets the first statement of each group that holds tests and more.
+    /// The tests with no name, groups among them, each where it is declared.
+    fn empty_test_names(&self, decl: &'a Decl, found: &mut Vec<(u32, String)>) {
+        let DeclKind::Test(test) = &decl.kind else { return };
+        if test.name.bytes.is_empty() {
+            found.push((decl.span.start, "a test's name is empty: give it one".to_string()));
+        }
+        for &item in &test.items {
+            if let StmtKind::Item(inner) = &self.ast.stmt(item).kind {
+                self.empty_test_names(inner, found);
+            }
+        }
+    }
+
     fn collect_tests(&mut self, decl: &'a Decl, prefix: &str, shown: &str, out: &mut Vec<TestFunc<'a>>) {
         let DeclKind::Test(test) = &decl.kind else { return };
         let written = String::from_utf8_lossy(&test.name.bytes).into_owned();
@@ -1787,7 +1809,11 @@ impl<'a> Checker<'a> {
                 out.push(Stmt::Assert { cond, offset: at });
             }
             StmtKind::Defer(e) => {
-                let call = ast.expr(*e);
+                // (in parentheses or not)
+                let mut call = ast.expr(*e);
+                while let ast::ExprKind::Paren(inner) = &call.kind {
+                    call = ast.expr(*inner);
+                }
                 if !matches!(call.kind, ast::ExprKind::Call { .. }) {
                     self.error(call.span.start, "defer takes a call: defer f(x)");
                     return;

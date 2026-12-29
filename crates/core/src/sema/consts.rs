@@ -200,12 +200,23 @@ pub fn float_fits(types: &Types, value: &Float, ty: TyId) -> bool {
     }
 }
 
+/// Whether a number is one an integer literal can be: in the range of the
+/// integer types together, -2^63 to 2^512 - 1 (reference 3.3).
+pub fn in_literal_range(value: &BigInt) -> bool {
+    let one = BigInt::from(1);
+    *value >= -(&one << 63u32) && *value < (&one << 512u32)
+}
+
+pub const OUT_OF_RANGE: &str = "integer literal outside the range -2^63 to 2^512-1";
+
 /// Why an operator on constants has no value.
 #[derive(Debug, PartialEq)]
 pub enum Refused {
     DivisionByZero,
-    /// A shift count below 0, or one too large to compute with
+    /// A shift count below 0
     ShiftCount,
+    /// A number no integer literal is: outside -2^63 to 2^512 - 1
+    OutOfRange,
     /// No such operator on these constants
     NotDefined,
 }
@@ -231,14 +242,19 @@ pub fn int_op(op: BinOp, a: &BigInt, b: &BigInt) -> Result<BigInt, Refused> {
         BinOp::BitOr => a | b,
         BinOp::BitXor => a ^ b,
         BinOp::Shl | BinOp::Shr => {
-            let count = b.to_u32().filter(|&c| c <= 1024).ok_or(Refused::ShiftCount)?;
             if b.is_negative() {
                 return Err(Refused::ShiftCount);
             }
-            if op == BinOp::Shl {
-                a << count
-            } else {
-                a >> count
+            // (no integer literal has more than 512 bits: a count past
+            // them leaves the sign of a right shift, and no literal of a
+            // left one)
+            match (b.to_u32().filter(|&c| c <= 1024), op == BinOp::Shl) {
+                (Some(count), true) => a << count,
+                (Some(count), false) => a >> count,
+                (None, true) if a.is_zero() => BigInt::zero(),
+                (None, true) => return Err(Refused::OutOfRange),
+                (None, false) if a.is_negative() => -BigInt::from(1),
+                (None, false) => BigInt::zero(),
             }
         }
         _ => return Err(Refused::NotDefined),
