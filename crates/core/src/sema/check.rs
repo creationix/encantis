@@ -94,6 +94,9 @@ pub(super) struct Binding {
     pub param: bool,
     /// A `def` of a test, which is no variable: `local` is none of its own
     pub def: Option<usize>,
+    /// Of a name declared again, which is refused: what had the name
+    /// first, and where
+    pub first: Option<(&'static str, Option<u32>)>,
 }
 
 /// What a name declared in a body is, where it is seen.
@@ -191,6 +194,22 @@ pub(super) struct Checker<'a> {
     /// While the value a function with several results gives back is
     /// looked at: its fields fill the results in order
     pub results_in_order: bool,
+    /// While the types of a signature are resolved: the signature. A
+    /// length there reads none of its parameters.
+    pub signature: Option<&'a ast::FuncSig>,
+    /// While the length of an array type is looked at: where it is
+    /// written. A division by zero there is said of the length.
+    pub length_at: Option<u32>,
+    /// While a length is looked at: it asked for the size of a type that
+    /// is still being resolved, which is said of it
+    pub sizeless: bool,
+    /// A parameter of the signature was named where it has no value, and
+    /// nothing is said of it yet: the length that names it says it
+    pub unsaid: bool,
+    /// The type each branch of an `if` had before the branches agreed,
+    /// by where it is: said where an `if` among the branches of another
+    /// does not agree with them
+    pub branch_types: HashMap<Span, TyId>,
     pub funcs: Vec<FuncInfo>,
     pub globals: Vec<GlobalInfo>,
     pub defs: Vec<DefState>,
@@ -250,6 +269,11 @@ impl<'a> Checker<'a> {
             symbols: Vec::new(),
             by_name: HashMap::new(),
             results_in_order: false,
+            signature: None,
+            length_at: None,
+            sizeless: false,
+            unsaid: false,
+            branch_types: HashMap::new(),
             funcs: Vec::new(),
             globals: Vec::new(),
             defs: Vec::new(),
@@ -531,6 +555,7 @@ impl<'a> Checker<'a> {
             let DeclKind::Func(f) = &decl.kind else { continue };
             let said = self.diagnostics.len();
             self.function_name(f);
+            self.signature = Some(&f.sig);
             let mut params = Vec::new();
             for (i, param) in f.sig.params.iter().enumerate() {
                 let ParamKind::Value { name, ty } = &param.kind else { continue };
@@ -546,6 +571,7 @@ impl<'a> Checker<'a> {
             }
             self.registers_of_params(&params, &f.sig);
             let result = self.result_type(&f.sig);
+            self.signature = None;
             let several = self.several_results(&f.sig);
             let info = &mut self.funcs[id.0 as usize];
             info.params = params;
@@ -1502,8 +1528,15 @@ impl<'a> Checker<'a> {
                     self.def_value(id);
                     self.defs_above = self.defs.len();
                     let local = LocalId(u32::MAX);
-                    let binding =
-                        Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: false, def: Some(id) };
+                    let binding = Binding {
+                        name: name.text.clone(),
+                        local,
+                        at: name.span.start,
+                        loop_var: false,
+                        param: false,
+                        def: Some(id),
+                        first: None,
+                    };
                     self.scopes.last_mut().unwrap().bind(binding);
                 }
                 DeclKind::Import(_) => self.unsupported(decl.span, "an import"),
@@ -1536,8 +1569,13 @@ impl<'a> Checker<'a> {
                                 self.defaulted(value, Taken::Any)
                             }
                         };
+                        // (a `let` holds its value, whoever wrote the type)
+                        let ty = match declared {
+                            Some(_) => value.ty(),
+                            None => self.held(value.ty(), pattern.span.start),
+                        };
                         let mut takers = Vec::new();
-                        self.let_pattern(pattern, value.ty(), &mut takers);
+                        self.let_pattern(pattern, ty, &mut takers);
                         if !value.is_error() {
                             out.push(Stmt::Unpack(takers, value));
                         }
@@ -1566,7 +1604,9 @@ impl<'a> Checker<'a> {
                     Some(ty) => ty,
                     None => {
                         let ty = value.as_ref().map_or(TyId::ERROR, hir::Expr::ty);
-                        self.program.types.base(ty)
+                        let ty = self.program.types.base(ty);
+                        // (a `let` holds its value, whoever wrote the type)
+                        self.held(ty, pattern.span.start)
                     }
                 };
                 // `_` is no variable: its value is computed for what it does
@@ -1579,7 +1619,13 @@ impl<'a> Checker<'a> {
                                 kind: hir::ExprKind::Convert(hir::Conversion::Widen, Box::new(value)),
                             };
                         }
-                        if !value.is_error() {
+                        // A call's value is taken and let go, as by a
+                        // pattern of `_`s: a call that is a statement is
+                        // no value (what it writes back needs no block)
+                        let count = self.types().count(value.ty()) as u32;
+                        if matches!(value.kind, hir::ExprKind::Call(..)) && count > 0 {
+                            out.push(Stmt::Unpack(vec![hir::Taker { count, to: None, widen: None }], value));
+                        } else if !value.is_error() {
                             out.push(Stmt::Expr(value));
                         }
                     }
@@ -1890,6 +1936,7 @@ impl<'a> Checker<'a> {
         // (nor has it the name of a global or a def of the module; a
         // function's name it may have, which it hides)
         let taken = self.taken(&name.text).filter(|(kind, _)| *kind != "a function of the module");
+        let mut redeclares = None;
         if let Some(nested) = self.nested_named_before(&name.text, name.span.start) {
             let message = self.own_name_error(&name.text, nested);
             self.error(name.span.start, message);
@@ -1897,8 +1944,8 @@ impl<'a> Checker<'a> {
             if self.lookup_nested(&name.text).is_some() {
                 return;
             }
-        } else if let Some((kind, first)) = taken {
-            let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
+        } else if let Some((kind, first_at)) = taken {
+            let first = first_at.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
             let result = match self.scoped(&name.text) {
                 Some((Named::Local { local, .. }, 0, _)) if self.cx.results.contains(&local) => {
                     format!(": '{0}' is a named result; assign it, {0} = …", name.text)
@@ -1911,10 +1958,18 @@ impl<'a> Checker<'a> {
                 format!("'{}' is already declared in this scope{first}{result}", name.text)
             };
             self.error(name.span.start, message);
-            // (the name stays what had it, unless that is a function)
-            if kind != "a nested function in scope" {
+            // (a def's name is its value wherever it is written)
+            if kind == "a def" {
                 return;
             }
+            // The name is the new variable from here on all the same, and
+            // a named result it had is not asked for again
+            if let Some((Named::Local { local: result, .. }, 0, _)) = self.scoped(&name.text) {
+                if self.cx.results.contains(&result) {
+                    self.assign(result);
+                }
+            }
+            redeclares = Some((kind, first_at));
         }
         self.scopes.last_mut().unwrap().bind(Binding {
             name: name.text.clone(),
@@ -1923,6 +1978,7 @@ impl<'a> Checker<'a> {
             loop_var,
             param: false,
             def: None,
+            first: redeclares,
         });
     }
 
@@ -2021,8 +2077,8 @@ impl<'a> Checker<'a> {
             self.unsupported(value.span, "a loop variable by reference");
         }
         // The variable is below the count: a constant's, or its range's
-        let below = match count.constant() {
-            Some(Const::Int(n)) => u64::try_from(n).ok(),
+        let below = match count.known() {
+            Some((Const::Int(n), _)) => u64::try_from(n).ok(),
             _ => self.types().bound(ty).map(|b| b - 1),
         };
         let var_ty = match below {

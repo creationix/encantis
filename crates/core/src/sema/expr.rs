@@ -125,7 +125,14 @@ impl<'a> Checker<'a> {
             match &value.kind {
                 ExprKind::Local(local) if value.ty() == ty => Some(*local),
                 ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) => find(a, ty).or_else(|| find(b, ty)),
-                _ => None,
+                // (a part of a variable is not the variable, and a known
+                // number is computed from none)
+                ExprKind::Part { .. } | ExprKind::After(..) | ExprKind::Tuple { .. } | ExprKind::Repeat(..) => None,
+                ExprKind::Size(_) | ExprKind::Known { .. } => None,
+                ExprKind::Error | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => None,
+                ExprKind::Neg(_) | ExprKind::Complement(_) | ExprKind::Not(_) | ExprKind::Convert(..) => None,
+                ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) => None,
+                ExprKind::Call(..) | ExprKind::Builtin(..) | ExprKind::If { .. } => None,
             }
         }
         let Some(local) = find(value, value.ty()) else { return String::new() };
@@ -294,7 +301,11 @@ impl<'a> Checker<'a> {
                 }
                 ok
             }
-            _ => true,
+            // None of these is a number with no type: a compound literal
+            // is converted part by part, and a size has its type
+            ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Size(_) | ExprKind::Known { .. } => true,
+            ExprKind::Error | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Not(_) => true,
+            ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Convert(..) | ExprKind::Call(..) => true,
         };
         value.ty = is(ty);
         if !ok {
@@ -366,12 +377,18 @@ impl<'a> Checker<'a> {
             value.ty = is(ty);
             return value;
         }
-        if let ExprKind::Const(c) = &value.kind {
-            if let Some(converted) = self.convert_const(how, c, value.ty(), ty) {
-                return Expr { kind: ExprKind::Const(converted), ty: is(ty), span };
+        // A known number converted is known: a constant is the constant
+        // of the other type, and a size or what is computed with one is
+        // converted where the program runs, as it is written
+        let converted = value.known().and_then(|(number, idle)| Some((self.convert_const(how, &number, value.ty(), ty)?, idle)));
+        match converted {
+            Some((number, _)) if matches!(value.kind, ExprKind::Const(_)) => Expr { kind: ExprKind::Const(number), ty: is(ty), span },
+            Some((number, idle)) => {
+                let of = Expr { kind: ExprKind::Convert(how, Box::new(value)), ty: is(ty), span };
+                Expr { kind: ExprKind::Known { number, idle, of: Box::new(of) }, ty: is(ty), span }
             }
+            None => Expr { kind: ExprKind::Convert(how, Box::new(value)), ty: is(ty), span },
         }
-        Expr { kind: ExprKind::Convert(how, Box::new(value)), ty: is(ty), span }
     }
 
     /// Whether an expression is a constant, as the value of a `def` is
@@ -474,30 +491,55 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// An operation whose operands are all constants is its number, which
-    /// has to be a value of its type. False where it is not, said here.
+    /// An operation whose operands are all known numbers is its number,
+    /// which has to be a value of its type. False where it is not, said
+    /// here. Of constants alone it is the constant; with a size or a
+    /// length among them the operation stays as it is written, with its
+    /// number (`ExprKind::Known`), but `min`, `max` and `abs`, which pick
+    /// a number and compute none.
     fn fold(&mut self, value: &mut Expr) -> bool {
         let ty = value.ty();
         let types = self.types();
+        let operands: Vec<&Expr> = match &value.kind {
+            ExprKind::Neg(a) | ExprKind::Complement(a) => vec![a],
+            ExprKind::ShrExact(a, b) | ExprKind::Binary(_, a, b) => vec![a, b],
+            ExprKind::Builtin(Builtin::Min | Builtin::Max | Builtin::Abs | Builtin::Copysign, operands) => operands.iter().collect(),
+            // Nothing else is computed here: a comparison, a logical
+            // operator and an `if` run, and the other calls are no
+            // operations on numbers
+            ExprKind::Error | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Not(_) => return true,
+            ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Convert(..) | ExprKind::Call(..) => return true,
+            ExprKind::Builtin(..) | ExprKind::If { .. } | ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Part { .. } => {
+                return true
+            }
+            ExprKind::After(..) | ExprKind::Size(_) | ExprKind::Known { .. } => return true,
+        };
+        let Some(numbers) = operands.iter().map(|e| e.known()).collect::<Option<Vec<(Const, bool)>>>() else { return true };
+        // (constants alone, and whether nothing runs for any of them)
+        let plain = operands.iter().all(|e| matches!(e.kind, ExprKind::Const(_)));
+        let idle = numbers.iter().all(|(_, idle)| *idle);
+        let first = &numbers[0].0;
+        let second = numbers.get(1).map(|(number, _)| number);
+        let mut picks = false;
         // The number, or the exact one that does not fit and the operator
         let folded: Option<Result<Const, (BigInt, &str)>> = match &value.kind {
-            ExprKind::Neg(a) => match a.constant() {
-                Some(Const::Int(v)) => Some(self.int_result(-v, ty, "-")),
+            ExprKind::Neg(_) => match first {
+                Const::Int(v) => Some(self.int_result(-v, ty, "-")),
                 // (a float's negation is exact: its sign alone changes)
-                Some(Const::Float(f)) => Some(Ok(Const::Float(negated(f)))),
+                Const::Float(f) => Some(Ok(Const::Float(negated(f)))),
+                Const::Bool(_) => None,
+            },
+            ExprKind::Complement(_) => match (first, types.int(ty)) {
+                (Const::Int(v), Some((bits, signed))) => Some(Ok(Const::Int(wrap(&(-v - BigInt::one()), bits, signed)))),
                 _ => None,
             },
-            ExprKind::Complement(a) => match (a.constant(), types.int(ty)) {
-                (Some(Const::Int(v)), Some((bits, signed))) => Some(Ok(Const::Int(wrap(&(-v - BigInt::one()), bits, signed)))),
+            ExprKind::ShrExact(..) => match (first, second) {
+                (Const::Int(x), Some(Const::Int(y))) => consts::int_op(BinOp::Shr, x, y).ok().map(|v| self.int_result(v, ty, ">>")),
                 _ => None,
             },
-            ExprKind::ShrExact(a, b) => match (a.constant(), b.constant()) {
-                (Some(Const::Int(x)), Some(Const::Int(y))) => consts::int_op(BinOp::Shr, x, y).ok().map(|v| self.int_result(v, ty, ">>")),
-                _ => None,
-            },
-            ExprKind::Binary(op, a, b) => match (a.constant(), b.constant()) {
+            ExprKind::Binary(op, ..) => match (first, second) {
                 // Two bools are computed where the program runs
-                (Some(Const::Int(x)), Some(Const::Int(y))) => match op {
+                (Const::Int(x), Some(Const::Int(y))) => match op {
                     // A division by a constant zero is left to trap
                     BinOp::Div | BinOp::Rem if y.is_zero() => None,
                     BinOp::Rotl | BinOp::Rotr => None,
@@ -508,40 +550,55 @@ impl<'a> Checker<'a> {
                 _ => None,
             },
             // (these pick one of their operands, or its sign: nothing is rounded)
-            ExprKind::Builtin(builtin @ (Builtin::Min | Builtin::Max), operands) => {
-                match (operands[0].constant(), operands[1].constant()) {
-                    (Some(Const::Int(x)), Some(Const::Int(y))) => {
+            ExprKind::Builtin(builtin @ (Builtin::Min | Builtin::Max), _) => {
+                picks = true;
+                match (first, second) {
+                    (Const::Int(x), Some(Const::Int(y))) => {
                         Some(Ok(Const::Int(if (*builtin == Builtin::Min) == (x < y) { x.clone() } else { y.clone() })))
                     }
-                    (Some(Const::Float(x)), Some(Const::Float(y))) => {
+                    (Const::Float(x), Some(Const::Float(y))) => {
                         Some(Ok(Const::Float(Float::computed(consts::float_min_max(*builtin == Builtin::Min, x.value, y.value)))))
                     }
                     _ => None,
                 }
             }
-            ExprKind::Builtin(Builtin::Abs, operands) => match operands[0].constant() {
-                Some(Const::Int(x)) => Some(self.int_result(x.abs(), ty, "abs")),
-                Some(Const::Float(x)) => Some(Ok(Const::Float(Float::computed(x.value.abs())))),
-                _ => None,
-            },
-            ExprKind::Builtin(Builtin::Copysign, operands) => match (operands[0].constant(), operands[1].constant()) {
-                (Some(Const::Float(x)), Some(Const::Float(y))) => Some(Ok(Const::Float(Float::computed(x.value.copysign(y.value))))),
-                _ => None,
-            },
+            ExprKind::Builtin(Builtin::Abs, _) => {
+                picks = true;
+                match first {
+                    Const::Int(x) => Some(self.int_result(x.abs(), ty, "abs")),
+                    Const::Float(x) => Some(Ok(Const::Float(Float::computed(x.value.abs())))),
+                    Const::Bool(_) => None,
+                }
+            }
+            ExprKind::Builtin(Builtin::Copysign, _) => {
+                picks = true;
+                match (first, second) {
+                    (Const::Float(x), Some(Const::Float(y))) => Some(Ok(Const::Float(Float::computed(x.value.copysign(y.value))))),
+                    _ => None,
+                }
+            }
             _ => None,
         };
         match folded {
             None => true,
             Some(Ok(c)) => {
-                value.kind = ExprKind::Const(c);
+                if plain || (picks && idle) {
+                    value.kind = ExprKind::Const(c);
+                } else {
+                    let span = value.span;
+                    let of = std::mem::replace(value, Expr::error(span));
+                    *value = Expr { kind: ExprKind::Known { number: c, idle, of: Box::new(of) }, ty: is(ty), span };
+                }
                 true
             }
             Some(Err((number, op))) => {
                 let shown = self.show(ty);
-                // How a constant that is meant to wrap is written
+                // How a constant that is meant to wrap is written. (Of what
+                // has to run there is no such constant to write.)
                 let (bits, signed) = self.types().int(ty).unwrap_or((32, true));
                 let held = wrap(&number, bits, signed);
                 let wrapping = match op {
+                    _ if !idle => String::new(),
                     "/" => String::new(),
                     "<<" if !signed => format!(". To drop the bits past it, write 0x{held:x}:{shown}"),
                     _ => format!(". To wrap, write {held}:{shown}"),
@@ -711,6 +768,12 @@ impl<'a> Checker<'a> {
         let span = name.span;
         if self.lookup_nested(&name.text).is_some() {
             self.error(span.start, format!("'{}' is a nested function: it can only be called", name.text));
+            return Expr::error(span);
+        }
+        // In a signature, a parameter of it has no value to read: what
+        // names one is no constant, which the type that reads it says
+        if self.signature_param(&name.text).is_some() {
+            self.unsaid = true;
             return Expr::error(span);
         }
         if let Some(binding) = self.lookup_local(&name.text, span.start) {
@@ -884,8 +947,9 @@ impl<'a> Checker<'a> {
     pub fn compound(&mut self, op: BinOp, target: Expr, value: ExprId, span: Span) -> Expr {
         let ty = target.ty();
         let value = self.infer(value);
-        // A struct, a tuple or an array has no operators
-        if !value.is_error() && [&target, &value].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.is_compound(ty))) {
+        // A struct, a tuple or an array has no operators. (One on the right
+        // of a number's is a value that does not meet the number's type.)
+        if !value.is_error() && self.is_compound(ty) {
             let (left, right) = (self.show_ty(&target.ty), self.show_ty(&value.ty));
             self.error(span.start, format!("'{}=' cannot be applied to {left} and {right}", op.text()));
             return Expr::error(span);
@@ -893,9 +957,36 @@ impl<'a> Checker<'a> {
         if matches!(op, BinOp::Div | BinOp::Rem) && !value.is_error() && self.zero_divisor(&format!("{}=", op.text()), &value, Some(ty)) {
             return Expr::error(span);
         }
+        // (two bools take `&`, `|` and `^`, and no other operator)
+        if self.types().is_bool(ty)
+            && !value.is_error()
+            && !matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::And | BinOp::Or)
+        {
+            self.error(span.start, format!("'{}' cannot be applied to bool: cast it to an integer first", op.text()));
+            return Expr::error(span);
+        }
         let value = match op {
-            BinOp::Shl | BinOp::Shr | BinOp::Rotl | BinOp::Rotr => value,
+            // (a shift's count is an integer, of a type of its own)
+            BinOp::Shl | BinOp::Shr | BinOp::Rotl | BinOp::Rotr => {
+                let integer = match &value.ty {
+                    Ty::Is(count) => self.types().int(*count).is_some(),
+                    Ty::Lit(set) => set.is_int(),
+                };
+                // (what is shifted is looked at first)
+                if self.types().int(ty).is_none() && !value.is_error() {
+                    let shown = self.show_ty(&target.ty);
+                    self.error(span.start, format!("'{}' needs integer operands, not {shown}", op.text()));
+                    return Expr::error(span);
+                }
+                if !integer && !value.is_error() {
+                    let shown = self.show_ty(&value.ty);
+                    self.error(value.span.start, format!("'{}=' needs an integer count, not {shown}", op.text()));
+                    return Expr::error(span);
+                }
+                value
+            }
             _ if self.types().is_number(ty) => self.coerce(value, ty, ""),
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor if self.types().is_bool(ty) => self.coerce(value, ty, ""),
             _ => value,
         };
         let result = self.binary(op, target, value, span);
@@ -1067,7 +1158,15 @@ impl<'a> Checker<'a> {
     /// that an `f64` holds.
     fn zero_divisor(&mut self, text: &str, divisor: &Expr, computed_in: Option<TyId>) -> bool {
         let message = match &divisor.ty {
-            Ty::Lit(LitSet::Ints(values)) if values.iter().all(Zero::is_zero) => format!("integer '{text}' by zero: it always traps"),
+            Ty::Lit(LitSet::Ints(values)) if values.iter().all(Zero::is_zero) => {
+                // (a length is computed where the program is compiled:
+                // nothing is there to trap)
+                if let Some(at) = self.length_at {
+                    self.error(at, "array length divides by zero");
+                    return true;
+                }
+                format!("integer '{text}' by zero: it always traps")
+            }
             Ty::Lit(LitSet::Ints(values)) if values.iter().any(Zero::is_zero) => format!("divisor of '{text}' may be zero"),
             Ty::Lit(LitSet::Floats(values)) => {
                 let single = computed_in == Some(TyId::F32);
@@ -1130,7 +1229,10 @@ impl<'a> Checker<'a> {
                                 return None;
                             }
                             Err(Refused::DivisionByZero) => {
-                                self.error(span.start, format!("integer '{}' by zero: it always traps", op.text()));
+                                match self.length_at {
+                                    Some(at) => self.error(at, "array length divides by zero"),
+                                    None => self.error(span.start, format!("integer '{}' by zero: it always traps", op.text())),
+                                }
                                 return None;
                             }
                             Err(Refused::ShiftCount) => {
@@ -1176,11 +1278,21 @@ impl<'a> Checker<'a> {
     fn shift(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
         let text = op.text();
         let rotation = matches!(op, BinOp::Rotl | BinOp::Rotr);
+        // A struct, a tuple or an array has no operators
+        if [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.is_compound(ty))) {
+            let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
+            self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}"));
+            return Expr::error(span);
+        }
         for side in [&a, &b] {
             let int = match &side.ty {
                 Ty::Is(ty) => self.types().is_int(*ty),
                 Ty::Lit(set) => set.is_int(),
             };
+            if self.is_bool(&side.ty) {
+                self.error(span.start, format!("'{text}' cannot be applied to bool: cast it to an integer first"));
+                return Expr::error(span);
+            }
             if !int {
                 let shown = self.show_ty(&side.ty);
                 self.error(span.start, format!("'{text}' needs integer operands, not {shown}"));
@@ -1212,9 +1324,9 @@ impl<'a> Checker<'a> {
         let ty = self.program.types.base(a.ty());
         let (bits, _) = self.types().int(ty).unwrap();
         // A constant count, typed or not, is at least 0 and below the width
-        let counts: Vec<BigInt> = match (&b.ty, b.constant()) {
+        let counts: Vec<BigInt> = match (&b.ty, b.known()) {
             (Ty::Lit(LitSet::Ints(counts)), _) => counts.clone(),
-            (_, Some(Const::Int(count))) => vec![count.clone()],
+            (_, Some((Const::Int(count), _))) => vec![count],
             _ => Vec::new(),
         };
         if let Some(count) = counts.iter().find(|c| c.is_negative() || **c >= BigInt::from(bits)) {
@@ -1692,8 +1804,8 @@ impl<'a> Checker<'a> {
         // What a `min` is at most: the least of what its operands are
         let mut least: Option<BigInt> = None;
         for value in &values {
-            let bound = match (&value.ty, value.constant()) {
-                (_, Some(Const::Int(n))) if !n.is_negative() => Some(n + BigInt::one()),
+            let bound = match (&value.ty, value.known()) {
+                (_, Some((Const::Int(n), _))) if !n.is_negative() => Some(n + BigInt::one()),
                 (Ty::Is(ty), _) => self.types().bound(*ty).map(BigInt::from),
                 (Ty::Lit(LitSet::Ints(all)), _) => all.iter().max().filter(|n| !n.is_negative()).map(|n| n + BigInt::one()),
                 _ => None,
@@ -1942,7 +2054,12 @@ fn literals_alone(value: &Expr) -> bool {
         ExprKind::Neg(a) | ExprKind::Complement(a) => literals_alone(a),
         ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) => literals_alone(a) && literals_alone(b),
         ExprKind::Builtin(_, operands) => operands.iter().all(literals_alone),
-        _ => false,
+        // (a part of a literal of numbers alone is its number already;
+        // any other part computes what it is a part of)
+        ExprKind::Part { .. } | ExprKind::After(..) | ExprKind::Tuple { .. } | ExprKind::Repeat(..) => false,
+        ExprKind::Size(_) | ExprKind::Known { .. } => false,
+        ExprKind::Error | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Not(_) | ExprKind::Convert(..) => false,
+        ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Call(..) | ExprKind::If { .. } => false,
     }
 }
 
@@ -1993,7 +2110,11 @@ fn operators_of(e: &Expr, out: &mut Vec<&'static str>) {
                 }
             }
         }
-        _ => {}
+        // (no operator of the value's own)
+        ExprKind::Part { .. } | ExprKind::After(..) | ExprKind::Tuple { .. } | ExprKind::Repeat(..) => {}
+        ExprKind::Size(_) | ExprKind::Known { .. } => {}
+        ExprKind::Error | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => {}
+        ExprKind::Convert(..) | ExprKind::Call(..) | ExprKind::Builtin(..) => {}
     }
 }
 
@@ -2015,7 +2136,12 @@ fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(BigInt, u32, b
             .map(|(_, block)| block)
             .chain(otherwise.iter())
             .find_map(|block| block.value.as_ref().and_then(|v| large_leaf(types, v, part))),
-        _ => None,
+        // (a literal that runs first is the number after it)
+        ExprKind::After(_, second) => large_leaf(types, second, part),
+        ExprKind::Part { .. } | ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Size(_) | ExprKind::Known { .. } => None,
+        ExprKind::Error | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Not(_) => None,
+        ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Convert(..) => None,
+        ExprKind::Call(..) | ExprKind::Builtin(..) => None,
     }
 }
 

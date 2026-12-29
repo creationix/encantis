@@ -14,7 +14,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
 use super::check::{Checker, Symbol, TypeState};
@@ -69,6 +68,21 @@ fn spoken(names: &[String]) -> String {
 }
 
 /// The types of a set that does not agree, each once, in order.
+/// The values an `if` may give: those of its branches, the `if`s among
+/// them taken apart in turn.
+fn branch_values<'e>(value: &'e Expr, out: &mut Vec<&'e Expr>) {
+    match &value.kind {
+        ExprKind::If { branches, otherwise } => {
+            for block in branches.iter().map(|(_, block)| block).chain(otherwise) {
+                if let Some(value) = &block.value {
+                    branch_values(value, out);
+                }
+            }
+        }
+        _ => out.push(value),
+    }
+}
+
 fn type_names(mut names: Vec<String>) -> String {
     names.sort();
     names.dedup();
@@ -247,7 +261,13 @@ impl<'a> Checker<'a> {
                 TypeState::Done(ty) => ty,
                 TypeState::Pending(..) => self.type_decl(id),
                 TypeState::Busy(..) => {
-                    self.contains_itself(id);
+                    // (in a length it is its size that is asked, which
+                    // the length says)
+                    if self.length_at.is_some() {
+                        self.sizeless = true;
+                    } else {
+                        self.contains_itself(id);
+                    }
                     TyId::ERROR
                 }
             },
@@ -304,18 +324,27 @@ impl<'a> Checker<'a> {
             return TyId::ERROR;
         };
         let elem = self.resolve_type(of);
-        let at = self.ast.expr(*len).span.start;
-        let said = self.diagnostics.len();
-        let value = self.infer(*len);
-        let number = match (&value.ty, value.constant()) {
-            (Ty::Lit(set), _) => set.single(),
-            (_, Some(c)) => Some(c.clone()),
-            _ => None,
-        };
-        let len = match number {
+        let written = *len;
+        let at = self.ast.expr(written).span.start;
+        let around = self.length_at.replace(at);
+        let value = self.infer(written);
+        self.length_at = around;
+        // A type whose own length asks for its size has none: said once,
+        // of the length that was looked at first
+        if self.sizeless {
+            if around.is_none() {
+                self.sizeless = false;
+                self.error(at, "sizeof: cannot compute size of dynamically sized type");
+            }
+            return TyId::ERROR;
+        }
+        let len = match Self::number_of(&value) {
             _ if value.is_error() => {
-                if self.diagnostics.len() == said {
-                    self.error(at, "array length must be a compile-time constant");
+                // (what is wrong in it is said already, but for a
+                // parameter it names)
+                if std::mem::take(&mut self.unsaid) {
+                    let hint = self.parameter_hint(written);
+                    self.error(at, format!("array length must be a compile-time constant{hint}"));
                 }
                 return TyId::ERROR;
             }
@@ -326,17 +355,18 @@ impl<'a> Checker<'a> {
             Some(Const::Int(n)) => match n.to_u32() {
                 Some(n) => n,
                 None => {
-                    self.error(at, format!("array length {n} is too large: an array has at most 4294967295 elements"));
+                    self.error(span.start, format!("array length {n} is too large: an array has at most 4294967295 elements"));
                     return TyId::ERROR;
                 }
             },
-            Some(Const::Float(_)) => {
+            Some(Const::Float(_) | Const::Bool(_)) => {
                 let shown = self.show_ty(&value.ty);
                 self.error(at, format!("array length must be an integer: it is {shown}"));
                 return TyId::ERROR;
             }
-            _ => {
-                self.error(at, "array length must be a compile-time constant");
+            None => {
+                let hint = self.parameter_hint(written);
+                self.error(at, format!("array length must be a compile-time constant{hint}"));
                 return TyId::ERROR;
             }
         };
@@ -345,6 +375,34 @@ impl<'a> Checker<'a> {
         }
         let ty = self.program.types.array(len, elem);
         self.sized(ty, span)
+    }
+
+    /// The number a length, a count or an index is written as: a literal's
+    /// one value, or a constant's that nothing runs for.
+    fn number_of(value: &Expr) -> Option<Const> {
+        match &value.ty {
+            Ty::Lit(set) => set.single(),
+            Ty::Is(_) => value.number(),
+        }
+    }
+
+    /// The parameter of the signature being resolved that has a name.
+    pub fn signature_param(&self, name: &str) -> Option<&'a ast::Param> {
+        self.signature?.params.iter().find(|p| matches!(&p.kind, ast::ParamKind::Value { name: Some(n), .. } if n.text == name))
+    }
+
+    /// For a length that is a parameter's name alone: how the parameter is
+    /// given where the program is compiled.
+    fn parameter_hint(&mut self, len: ExprId) -> String {
+        let ast::ExprKind::Ident(name) = &self.ast.expr(len).kind else { return String::new() };
+        let ty = match self.signature_param(&name.text).map(|param| &param.kind) {
+            Some(ast::ParamKind::Value { ty, .. }) => self.ast.ty(*ty).span.text(self.source).to_string(),
+            _ => match self.lookup_local(&name.text, name.span.start) {
+                Some(found) if found.param => self.show(self.locals[found.local.0 as usize].ty),
+                _ => return String::new(),
+            },
+        };
+        format!(": '{0}' is a parameter; to give it at compile time, write comptime {0}: {ty}", name.text)
     }
 
     /// A type in memory is at most 4294967295 bytes.
@@ -529,12 +587,7 @@ impl<'a> Checker<'a> {
         let at = self.ast.expr(count).span.start;
         let said = self.diagnostics.len();
         let counted = self.infer(count);
-        let number = match (&counted.ty, counted.constant()) {
-            (Ty::Lit(set), _) => set.single(),
-            (_, Some(c)) => Some(c.clone()),
-            _ => None,
-        };
-        let n = match number {
+        let n = match Self::number_of(&counted) {
             Some(Const::Int(n)) if !counted.is_error() => n,
             _ => {
                 if self.diagnostics.len() == said {
@@ -585,6 +638,17 @@ impl<'a> Checker<'a> {
             TyKind::Array { elem, .. } => *elem,
             _ => TyId::ERROR,
         };
+        // A part of a tuple literal that is numbers alone, each known with
+        // nothing to run, is that part: the others do nothing
+        if matches!(self.types().kind(of.ty()), TyKind::Tuple(_)) && self.numbers_alone(&of) {
+            if let ExprKind::Tuple { mut parts, order, .. } = of.kind {
+                let at = order.map_or(index, |order| order[index] as usize);
+                let mut picked = parts.swap_remove(at);
+                picked.span = span;
+                return picked;
+            }
+            unreachable!("a tuple literal");
+        }
         // A part that has its type of a literal that has not: the other
         // parts are computed too, as their defaults
         let of = if self.types().literal(of.ty()) && !self.types().literal(ty) {
@@ -597,6 +661,17 @@ impl<'a> Checker<'a> {
             of
         };
         Expr { kind: ExprKind::Part { of: Box::new(of), index: index as u32 }, ty: self.ty_of(ty), span }
+    }
+
+    /// Whether a value is a tuple literal of numbers that nothing runs
+    /// for, and of such literals.
+    fn numbers_alone(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::Tuple { parts, literal: Some(_), .. } if matches!(self.types().kind(value.ty()), TyKind::Tuple(_)) => {
+                parts.iter().all(|part| part.number().is_some() || self.numbers_alone(part))
+            }
+            _ => false,
+        }
     }
 
     /// `value.name`: a field of a struct, or what an array has.
@@ -612,13 +687,25 @@ impl<'a> Checker<'a> {
             }
             match *self.types().kind(ty) {
                 TyKind::Array { len, .. } if name.text == "len" => {
-                    let len = Expr { kind: ExprKind::Const(Const::Int(BigInt::from(len))), ty: is(TyId::U32), span };
-                    // The length is known, and is no constant to compute
-                    // with: it is read of the array, which is computed
-                    // where it is no variable
+                    // The length is a number the type gives. A variable,
+                    // or a part of one, is not read for it; anything else
+                    // is computed first, for what it does
+                    let len = Expr { kind: ExprKind::Size(len), ty: is(TyId::U32), span };
+                    if is_place(&value) {
+                        return len;
+                    }
                     let value = self.defaulted(value, Taken::Nothing);
                     if value.is_error() {
                         return Expr::error(span);
+                    }
+                    // (a literal of numbers alone does nothing)
+                    let numbers = match &value.kind {
+                        ExprKind::Tuple { parts, literal: Some(_), .. } => parts.iter().all(|part| part.number().is_some()),
+                        ExprKind::Repeat(element, _) => element.number().is_some(),
+                        _ => false,
+                    };
+                    if numbers {
+                        return len;
                     }
                     return Expr { kind: ExprKind::After(Box::new(value), Box::new(len)), ty: is(TyId::U32), span };
                 }
@@ -671,14 +758,8 @@ impl<'a> Checker<'a> {
             self.error(at, format!("an index must be an integer of at most 32 bits, not {shown}"));
             return None;
         }
-        let number = match (&value.ty, value.constant()) {
-            (Ty::Lit(set), _) => set.single(),
-            (_, Some(c)) => Some(c.clone()),
-            // (a number computed with a size)
-            _ => self.constant_value(&value),
-        };
         let shown = self.show(self.types().bare(of));
-        match number {
+        match Self::number_of(&value) {
             Some(Const::Int(n)) => match n.to_u32() {
                 Some(i) if i < len => Some(i as usize),
                 _ => {
@@ -686,12 +767,6 @@ impl<'a> Checker<'a> {
                     None
                 }
             },
-            // (a length is known where it is read of a variable, and an
-            // index computed from one is a number the checker could know)
-            _ if reads_length(&value) => {
-                self.unsupported(value.span, "an index computed from a length");
-                None
-            }
             _ => {
                 self.error(at, format!("dynamic index on value type {shown} — use a pointer or slice for dynamic access"));
                 None
@@ -1461,19 +1536,44 @@ impl<'a> Checker<'a> {
         };
         let agreed = match agreed {
             Ok(TyId::ERROR) => return None,
-            Ok(agreed) => agreed,
+            Ok(agreed) => {
+                if set == Set::Branches {
+                    for (&ty, member) in types.iter().zip(members.iter()) {
+                        if !matches!(member.kind, ExprKind::If { .. }) {
+                            self.branch_types.insert(member.span, ty);
+                        }
+                    }
+                }
+                agreed
+            }
             Err(()) => {
                 let shown: Vec<String> = types.iter().map(|&ty| self.show(ty)).collect();
                 let numbers = types.iter().all(|&ty| self.types().is_number(ty) || matches!(self.types().written(ty), TyKind::Lit(_)));
                 let at = members[0].span.start;
                 match set {
-                    Set::Branches => self.error(
-                        at,
-                        format!(
-                            "branches have different types: {}: give the value its type, as in let v: T = ..., and each branch is checked against T",
-                            type_names(shown)
-                        ),
-                    ),
+                    Set::Branches => {
+                        // The branches of an `if` among them are branches
+                        // too: each is said as it is written
+                        let mut leaves = Vec::new();
+                        for member in members.iter() {
+                            branch_values(member, &mut leaves);
+                        }
+                        let shown = leaves
+                            .iter()
+                            .map(|leaf| match self.branch_types.get(&leaf.span) {
+                                Some(&ty) => self.show(ty),
+                                None => self.show_ty(&leaf.ty),
+                            })
+                            .collect();
+                        let at = leaves.first().map_or(at, |leaf| leaf.span.start);
+                        self.error(
+                            at,
+                            format!(
+                                "branches have different types: {}: give the value its type, as in let v: T = ..., and each branch is checked against T",
+                                type_names(shown)
+                            ),
+                        )
+                    }
                     Set::Elements => {
                         let lengths: Option<Vec<u32>> = types
                             .iter()
@@ -1603,8 +1703,12 @@ impl<'a> Checker<'a> {
                     self.infer(*index);
                     return None;
                 }
+                // (what has elements in memory has no type here yet)
                 if !matches!(self.types().kind(ty), TyKind::Array { .. }) {
-                    self.unsupported(expr.span, "an assignment to an element in memory");
+                    if !self.infer(*index).is_error() {
+                        let shown = self.show(ty);
+                        self.error(at, format!("cannot index type {shown} — indexing requires an array, slice, or pointer type"));
+                    }
                     return None;
                 }
                 let index = self.constant_index(ty, *index)?;
@@ -2026,12 +2130,12 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// Whether a number is computed from the length of an array (`a.len - 1`).
-fn reads_length(value: &Expr) -> bool {
+/// Whether an expression is a variable or a part of one: nothing is
+/// computed to reach it.
+fn is_place(value: &Expr) -> bool {
     match &value.kind {
-        ExprKind::After(_, length) => length.constant().is_some(),
-        ExprKind::Binary(_, a, b) => reads_length(a) || reads_length(b),
-        ExprKind::Convert(_, a) | ExprKind::Neg(a) => reads_length(a),
+        ExprKind::Local(_) | ExprKind::Global(_) => true,
+        ExprKind::Part { of, .. } => is_place(of),
         _ => false,
     }
 }

@@ -139,6 +139,44 @@ impl Expr {
         self.ty == Ty::Is(TyId::ERROR)
     }
 
+    /// The number an expression is known to be where the program is
+    /// compiled, and whether nothing has to run for it (`ExprKind::Known`).
+    /// Each expression has its number at hand: none is computed again
+    /// from its operands.
+    pub fn known(&self) -> Option<(Const, bool)> {
+        match &self.kind {
+            ExprKind::Const(c) => Some((c.clone(), true)),
+            ExprKind::Size(n) => Some((Const::Int((*n).into()), true)),
+            ExprKind::Known { number, idle, .. } => Some((number.clone(), *idle)),
+            // (the length of what is computed first)
+            ExprKind::After(_, second) => second.known().map(|(number, _)| (number, false)),
+            ExprKind::Error
+            | ExprKind::Local(_)
+            | ExprKind::Global(_)
+            | ExprKind::Neg(_)
+            | ExprKind::Complement(_)
+            | ExprKind::Not(_)
+            | ExprKind::Binary(..)
+            | ExprKind::ShrExact(..)
+            | ExprKind::Compare(..)
+            | ExprKind::And(..)
+            | ExprKind::Or(..)
+            | ExprKind::Convert(..)
+            | ExprKind::Call(..)
+            | ExprKind::Builtin(..)
+            | ExprKind::If { .. }
+            | ExprKind::Tuple { .. }
+            | ExprKind::Repeat(..)
+            | ExprKind::Part { .. } => None,
+        }
+    }
+
+    /// The number of a constant the program is compiled with: one that
+    /// nothing runs for.
+    pub fn number(&self) -> Option<Const> {
+        self.known().and_then(|(number, idle)| idle.then_some(number))
+    }
+
     pub fn constant(&self) -> Option<&Const> {
         match &self.kind {
             ExprKind::Const(c) => Some(c),
@@ -203,11 +241,25 @@ pub enum ExprKind {
     /// The second, after the first is computed for what it does and
     /// dropped: `f().len`
     After(Box<Expr>, Box<Expr>),
-    /// `sizeof(T)`: the number of bytes, which the type gives. It is a
-    /// constant where one is asked for (a `def`, a global's value, an
-    /// index), and arithmetic with it is left as it is written:
-    /// `sizeof(T) + 1` is an addition.
+    /// A number the type gives: `sizeof(T)`, and the `.len` of an array
+    /// that is a variable or a part of one. Its number is known
+    /// (`Expr::known`), and what is computed with it is left as it is
+    /// written: `sizeof(T) + 1` is an addition.
     Size(u32),
+    /// An operation on numbers that are known, one of them no plain
+    /// constant (`sizeof(T) - 1`, `v.len * 2`, `sizeof(T) to f64`): the
+    /// number it comes to, which the next operation is computed from and
+    /// has to fit its type, and the operation as it is written, which is
+    /// what runs.
+    Known {
+        number: Const,
+        /// Nothing runs to know it. Not so for a length read of a value
+        /// that is computed (`h().len`): its number checks what is
+        /// computed from it, and is no constant to give a length, an
+        /// index or a global.
+        idle: bool,
+        of: Box<Expr>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

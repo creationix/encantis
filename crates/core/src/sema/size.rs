@@ -6,15 +6,22 @@
 //! fill `[x; N]` writes `x` N times, a deferred call is written at each
 //! exit). A value an `if` gives is a wasm block's results, at most 1000.
 //!
-//! The count is over the syntax, as the reference words it, with what the
-//! checker saw of each expression (`Seen`): how many registers its value
-//! is, and whether it is a constant the compiler writes as one number.
+//! The count is over the syntax, as the reference words it, with two
+//! things the syntax does not say: what the checker saw of each expression
+//! where it inferred it (`Seen`: how many registers its value is, and
+//! whether it was a number with no type yet), and what the typed tree has
+//! where the expression stands (`Finals`: the type the value has in the
+//! end, and whether it is one constant there). An expression is one number,
+//! with nothing in it to count, where both say so: it had no type of its
+//! own and the typed tree has a constant in its place. What was a number
+//! by its type alone (a part of a literal, which still computes the
+//! literal) is counted as what it is written as. The typed tree is walked
+//! once for a function, whatever is asked of it.
 //! Nothing is said of a function that has errors already.
 
 use std::collections::{HashMap, HashSet};
 
 use super::check::Checker;
-use super::consts::Const;
 use super::hir::{self, Expr, ExprKind, Stmt, Ty};
 use super::types::{TyId, TyKind};
 use super::values::MAX_REGISTERS;
@@ -27,11 +34,12 @@ const MAX_FUNCTION_REGISTERS: u64 = 50000;
 /// What the checker saw of an expression where it inferred it.
 #[derive(Clone, Copy)]
 pub(super) struct Seen {
-    /// Its type, `ERROR` for a literal that has none yet
+    /// Its type; for a number with no type yet, the one it has where
+    /// nothing gives it another
     pub ty: TyId,
     pub registers: u64,
-    /// A number the compiler worked out: written as one constant
-    pub folded: bool,
+    /// A number with no type yet, of one value
+    pub literal: bool,
     /// A name of a def: the def's value, which is counted in its place
     pub def: Option<ExprId>,
 }
@@ -48,8 +56,34 @@ enum Shown {
     Nothing,
     Variable(String, TyId),
     /// A value of so many registers, written out so many times: the spans
-    /// it may have in the typed tree, the innermost last
-    Value(Vec<Span>, TyId, u64),
+    /// it may have in the typed tree, the innermost last, and in a def's
+    /// value those of the name it stands for
+    Value(Vec<Span>, Vec<Span>, TyId, u64),
+}
+
+/// What the typed tree has at each span: the type the value has in the
+/// end (none for a number that still has no type), and whether it is one
+/// constant.
+struct Finals {
+    at: HashMap<Span, (Option<TyId>, bool)>,
+}
+
+impl Finals {
+    /// Of the innermost of the spans the tree has.
+    fn at(&self, spans: &[Span]) -> Option<(Option<TyId>, bool)> {
+        spans.iter().rev().find_map(|span| self.at.get(span).copied())
+    }
+
+    fn ty(&self, spans: &[Span]) -> Option<TyId> {
+        self.at(spans).and_then(|(ty, _)| ty).filter(|&ty| ty != TyId::ERROR)
+    }
+
+    /// Whether nothing runs where an expression of these spans stands: the
+    /// tree has one constant there, or nothing, as what is around it is
+    /// one.
+    fn idle(&self, spans: &[Span]) -> bool {
+        self.at(spans).is_none_or(|(_, constant)| constant)
+    }
 }
 
 /// What is counted: a function's body.
@@ -66,6 +100,12 @@ struct Counter<'c, 'a> {
     site: u32,
     /// In a def's value, whose places are its own
     foreign: bool,
+    /// There: the spans of the name the value stands for
+    standing: Vec<Span>,
+    /// The type a number with no type meets, where it is an operand: the
+    /// type of the operation
+    meets: Option<TyId>,
+    finals: &'c Finals,
     uses: Vec<Use>,
     /// The ifs that give a value: its spans, and where it starts
     blocks: Vec<(Vec<Span>, TyId, u64, u32)>,
@@ -75,26 +115,9 @@ struct Counter<'c, 'a> {
 impl<'a> Checker<'a> {
     /// Records what an expression was inferred to be.
     pub(super) fn saw(&mut self, id: ExprId, value: &Expr) {
-        let (ty, registers) = match &value.ty {
-            Ty::Is(ty) => (*ty, self.types().count(*ty)),
-            Ty::Lit(_) => (TyId::ERROR, 1),
-        };
-        let number = |ty: &Ty, float: bool| match ty {
-            Ty::Is(ty) => {
-                if float {
-                    self.types().is_float(*ty)
-                } else {
-                    self.types().is_int(*ty)
-                }
-            }
-            Ty::Lit(set) => set.is_int() != float && set.len() == 1,
-        };
-        let folded = match (&value.kind, &value.ty) {
-            (ExprKind::Const(Const::Int(_)), ty) => number(ty, false),
-            (ExprKind::Const(Const::Float(_)), ty) => number(ty, true),
-            (ExprKind::Const(Const::Bool(_)), _) => false,
-            (_, Ty::Lit(set)) => set.len() == 1,
-            _ => false,
+        let (ty, registers, literal) = match &value.ty {
+            Ty::Is(ty) => (*ty, self.types().count(*ty), false),
+            Ty::Lit(set) => (if set.is_int() { TyId::I32 } else { TyId::F64 }, 1, set.len() == 1),
         };
         // (a def's name is its value, written out where it is used)
         let def = match &self.ast.expr(id).kind {
@@ -112,7 +135,7 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         if let Some(seen) = self.seen.get_mut(id.0 as usize) {
-            *seen = Some(Seen { ty, registers, folded, def });
+            *seen = Some(Seen { ty, registers, literal, def });
         }
     }
 
@@ -123,8 +146,20 @@ impl<'a> Checker<'a> {
         if has_errors(self) {
             return;
         }
-        let mut counter =
-            Counter { checker: self, span, site: span.start, foreign: false, uses: Vec::new(), blocks: Vec::new(), exits: HashMap::new() };
+        // (the typed tree is looked at once: each question after is a lookup)
+        let finals = finals_of(typed);
+        let mut counter = Counter {
+            checker: self,
+            span,
+            site: span.start,
+            foreign: false,
+            standing: Vec::new(),
+            meets: None,
+            finals: &finals,
+            uses: Vec::new(),
+            blocks: Vec::new(),
+            exits: HashMap::new(),
+        };
         // Each register of its parameters and variables
         let captured: HashSet<u32> = self.cx.captures.iter().map(|c| c.local.0).collect();
         let loop_vars: HashMap<u32, u32> = self.cx.loop_vars.iter().rev().map(|(var, at)| (var.0, *at)).collect();
@@ -147,7 +182,7 @@ impl<'a> Checker<'a> {
         // A block's value, which a wasm block gives back
         let mut said = false;
         for (spans, ty, n, at) in blocks {
-            let ty = final_type(typed, &spans).unwrap_or(ty);
+            let ty = finals.ty(&spans).unwrap_or(ty);
             let n = if ty == TyId::ERROR { n } else { self.types().count(ty) };
             if n > MAX_REGISTERS {
                 let shown = self.show(ty);
@@ -174,8 +209,8 @@ impl<'a> Checker<'a> {
             let shown = match u.shown {
                 Shown::Nothing => None,
                 Shown::Variable(name, ty) => Some(format!("{name}: {} is {}", self.show(ty), u.n)),
-                Shown::Value(spans, ty, copies) => {
-                    let ty = final_type(typed, &spans).unwrap_or(ty);
+                Shown::Value(spans, standing, ty, copies) => {
+                    let ty = finals.ty(&spans).or_else(|| finals.ty(&standing)).unwrap_or(ty);
                     let times = if copies > 1 { format!(", written out {copies} times,") } else { String::new() };
                     Some(format!("{}{times} is {}", self.show(ty), u.n))
                 }
@@ -202,7 +237,7 @@ impl<'a> Checker<'a> {
 
 impl<'a> Counter<'_, 'a> {
     fn seen(&self, id: ExprId) -> Seen {
-        self.checker.seen.get(id.0 as usize).copied().flatten().unwrap_or(Seen { ty: TyId::ERROR, registers: 1, folded: false, def: None })
+        self.checker.seen.get(id.0 as usize).copied().flatten().unwrap_or(Seen { ty: TyId::ERROR, registers: 1, literal: false, def: None })
     }
 
     /// `(x)` and `x: T` are `x`. Gives the spans passed, the outermost first.
@@ -262,8 +297,25 @@ impl<'a> Counter<'_, 'a> {
     fn count(&mut self, spans: &[Span], seen: Seen, copies: u64) {
         let n = seen.registers.max(1);
         let own = n.saturating_mul(copies);
-        let shown = if n > 1 || copies > 1 { Shown::Value(spans.to_vec(), seen.ty, copies) } else { Shown::Nothing };
+        let shown = if n > 1 || copies > 1 { Shown::Value(spans.to_vec(), self.standing.clone(), seen.ty, copies) } else { Shown::Nothing };
         self.uses.push(Use { at: self.site, n: own, shown });
+    }
+
+    /// Whether an expression is one number, with nothing in it that runs:
+    /// it had no type of its own, and the typed tree has a constant where
+    /// it stands, or nothing.
+    fn one(&self, id: ExprId, spans: &[Span]) -> bool {
+        self.seen(id).literal && self.finals.idle(spans)
+    }
+
+    /// The operands of an operation, which a number with no type among
+    /// them meets the type of.
+    fn operands(&mut self, operands: &[ExprId], ty: TyId, n: u64) {
+        let number = self.checker.types().is_number(ty);
+        for &operand in operands {
+            self.meets = number.then_some(ty);
+            self.value(operand, n, false, false);
+        }
     }
 
     /// An expression, its code written out `n` times; `part` where only a
@@ -274,16 +326,34 @@ impl<'a> Counter<'_, 'a> {
         let ast = self.checker.ast;
         let (id, spans) = self.inner(written);
         let e = ast.expr(id);
-        let seen = self.seen(id);
-        if !self.foreign && e.span.start >= self.span.start && e.span.start < self.span.end {
-            self.site = e.span.start;
+        // (what is written around it may say its type: `0:u8`)
+        let mut seen = Seen { ty: self.seen(written).ty, ..self.seen(id) };
+        let one = self.one(id, &spans);
+        let here = self.finals.ty(&spans).unwrap_or(seen.ty);
+        // (a number with no type is shown as the type it meets, which is
+        // said of this expression alone)
+        let meets = self.meets.take();
+        if let (true, Some(ty)) = (seen.literal, meets) {
+            seen.ty = ty;
         }
         // A def's name is its value, put in at the name's place where it
         // is numbers alone: the value's own parts have their own places
-        if let Some(def) = seen.def.filter(|&def| !self.holds_name(def)) {
+        let def = seen.def.filter(|&def| !one && !self.holds_name(def));
+        // (a name that stands for a value with a type is no place of the
+        // function's: what is counted there is counted where the last
+        // expression before it is)
+        if !self.foreign && def.is_none() && e.span.start >= self.span.start && e.span.start < self.span.end {
+            self.site = e.span.start;
+        }
+        if let Some(def) = def {
             let foreign = std::mem::replace(&mut self.foreign, true);
+            let standing = (!foreign).then(|| std::mem::replace(&mut self.standing, spans));
+            self.meets = meets;
             self.value(def, n, part, held);
             self.foreign = foreign;
+            if let Some(standing) = standing {
+                self.standing = standing;
+            }
             return;
         }
         let own = !held && !(part && self.is_place(id));
@@ -292,17 +362,28 @@ impl<'a> Counter<'_, 'a> {
                 if own {
                     self.count(&spans, seen, n);
                 }
-                if seen.folded {
+                if one {
                     return;
                 }
-                self.value(*lhs, n, false, false);
-                self.value(*rhs, n, false, false);
+                self.operands(&[*lhs, *rhs], here, n);
             }
-            ast::ExprKind::Unary { operand, .. } | ast::ExprKind::Cast { expr: operand, .. } => {
+            ast::ExprKind::Unary { operand, .. } => {
                 if own {
                     self.count(&spans, seen, n);
                 }
-                if seen.folded {
+                if one {
+                    return;
+                }
+                self.operands(&[*operand], here, n);
+            }
+            ast::ExprKind::Cast { expr: operand, .. } => {
+                if own {
+                    self.count(&spans, seen, n);
+                }
+                // (a number with no type that is cast is that number, of
+                // the type: one constant where the cast stands)
+                let (inner, _) = self.inner(*operand);
+                if self.seen(inner).literal && self.finals.idle(&spans) {
                     return;
                 }
                 self.value(*operand, n, false, false);
@@ -318,7 +399,7 @@ impl<'a> Counter<'_, 'a> {
                 // With names among the arguments a constructor is the tuple
                 // of them
                 if constructor && args.iter().any(|a| a.name.is_some()) {
-                    self.arguments(args, n, held);
+                    self.arguments(args, n, held, None);
                     return;
                 }
                 if own {
@@ -328,14 +409,20 @@ impl<'a> Counter<'_, 'a> {
                 if let ast::ExprKind::Field { expr, .. } = &callee.kind {
                     self.value(*expr, n, false, false);
                 }
-                self.arguments(args, n, false);
+                let number = self.checker.types().is_number(here);
+                self.arguments(args, n, false, number.then_some(here));
             }
             ast::ExprKind::Field { expr, .. } | ast::ExprKind::TupleIndex { expr, .. } => {
                 if own {
                     self.count(&spans, seen, n);
                 }
-                // (the length of an array is its constant)
-                if !seen.folded {
+                // What it is read of is counted, as the reference has it,
+                // but for a variable or a part of one: `[0:u8; 9].len` is
+                // the fill and then its length. (A part of a literal of
+                // numbers alone is that number, with or without a type:
+                // the tree has the constant in its place.)
+                let constant = self.finals.at(&spans).is_some_and(|(_, constant)| constant);
+                if !one && !constant {
                     self.value(*expr, n, true, false);
                 }
             }
@@ -347,7 +434,7 @@ impl<'a> Counter<'_, 'a> {
                 self.value(*index, n, false, false);
             }
             // A literal is its elements
-            ast::ExprKind::Tuple(args) => self.arguments(args, n, held),
+            ast::ExprKind::Tuple(args) => self.arguments(args, n, held, None),
             ast::ExprKind::Array(elements) => {
                 for element in elements {
                     self.value(*element, n, false, held);
@@ -382,10 +469,14 @@ impl<'a> Counter<'_, 'a> {
         }
     }
 
-    fn arguments(&mut self, args: &[ast::Arg], n: u64, held: bool) {
+    /// `meets`: the type a number with no type among them meets.
+    fn arguments(&mut self, args: &[ast::Arg], n: u64, held: bool, meets: Option<TyId>) {
         for arg in args {
             match arg.value {
-                Some(value) => self.value(value, n, false, held),
+                Some(value) => {
+                    self.meets = meets;
+                    self.value(value, n, false, held)
+                }
                 // `x:` is the variable of that name
                 None => {
                     if arg.span.start >= self.span.start && arg.span.start < self.span.end && !self.foreign {
@@ -394,7 +485,7 @@ impl<'a> Counter<'_, 'a> {
                     if !held {
                         let ty = self.checker.shorthand.get(&arg.span.start).copied().unwrap_or(TyId::ERROR);
                         let registers = if ty == TyId::ERROR { 1 } else { self.checker.types().count(ty) };
-                        self.count(&[arg.span], Seen { ty, registers, folded: false, def: None }, n);
+                        self.count(&[arg.span], Seen { ty, registers, literal: false, def: None }, n);
                     }
                 }
             }
@@ -605,100 +696,99 @@ impl<'a> Counter<'_, 'a> {
     }
 }
 
-/// The type a value has in the typed tree: of the innermost node that has
-/// one of the spans.
-fn final_type(body: &[Stmt], spans: &[Span]) -> Option<TyId> {
-    let mut found: Option<TyId> = None;
+/// What a typed body has at each span. Of two nodes of one span the one
+/// met last is kept, which is the inner one; an implicit conversion has
+/// the span of what it converts, and says nothing of it that is known
+/// already.
+fn finals_of(body: &[Stmt]) -> Finals {
+    let mut finals = Finals { at: HashMap::new() };
     for stmt in body {
-        find_in_stmt(stmt, spans, &mut found);
+        find_in_stmt(stmt, &mut finals);
     }
-    found.filter(|&ty| ty != TyId::ERROR)
+    finals
 }
 
-fn find_in_block(block: &hir::Block, spans: &[Span], found: &mut Option<TyId>) {
+fn find_in_block(block: &hir::Block, finals: &mut Finals) {
     for stmt in &block.stmts {
-        find_in_stmt(stmt, spans, found);
+        find_in_stmt(stmt, finals);
     }
     if let Some(value) = &block.value {
-        find_in_expr(value, spans, found);
+        find_in_expr(value, finals);
     }
 }
 
-fn find_in_stmt(stmt: &Stmt, spans: &[Span], found: &mut Option<TyId>) {
-    let stmts = |body: &[Stmt], found: &mut Option<TyId>| {
+fn find_in_stmt(stmt: &Stmt, finals: &mut Finals) {
+    let stmts = |body: &[Stmt], finals: &mut Finals| {
         for stmt in body {
-            find_in_stmt(stmt, spans, found);
+            find_in_stmt(stmt, finals);
         }
     };
     match stmt {
-        Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Assert { cond: e, .. } => {
-            find_in_expr(e, spans, found)
-        }
+        Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Assert { cond: e, .. } => find_in_expr(e, finals),
         Stmt::If { branches, otherwise } => {
             for (cond, body) in branches {
-                find_in_expr(cond, spans, found);
-                stmts(body, found);
+                find_in_expr(cond, finals);
+                stmts(body, finals);
             }
-            stmts(otherwise, found);
+            stmts(otherwise, finals);
         }
         Stmt::While { cond, body } => {
-            find_in_expr(cond, spans, found);
-            stmts(body, found);
+            find_in_expr(cond, finals);
+            stmts(body, finals);
         }
-        Stmt::Loop { body, .. } | Stmt::Do { body, .. } => stmts(body, found),
+        Stmt::Loop { body, .. } | Stmt::Do { body, .. } => stmts(body, finals),
         Stmt::For { count, body, .. } => {
-            find_in_expr(count, spans, found);
-            stmts(body, found);
+            find_in_expr(count, finals);
+            stmts(body, finals);
         }
         Stmt::Return { value, when } => {
             for e in value.iter().chain(when) {
-                find_in_expr(e, spans, found);
+                find_in_expr(e, finals);
             }
         }
         Stmt::Break { when, .. } | Stmt::Continue { when, .. } => {
             if let Some(when) = when {
-                find_in_expr(when, spans, found);
+                find_in_expr(when, finals);
             }
         }
     }
 }
 
-fn find_in_expr(e: &Expr, spans: &[Span], found: &mut Option<TyId>) {
-    if spans.contains(&e.span) {
-        // (the innermost is met last)
-        if let Ty::Is(ty) = e.ty {
-            // An implicit conversion has the span of what it converts
-            if !matches!(e.kind, ExprKind::Convert(hir::Conversion::Widen, _)) || found.is_none() {
-                *found = Some(ty);
-            }
-        }
+fn find_in_expr(e: &Expr, finals: &mut Finals) {
+    let implicit = matches!(e.kind, ExprKind::Convert(hir::Conversion::Widen, _));
+    if !implicit || !finals.at.contains_key(&e.span) {
+        let ty = match e.ty {
+            Ty::Is(ty) => Some(ty),
+            Ty::Lit(_) => None,
+        };
+        finals.at.insert(e.span, (ty, matches!(e.kind, ExprKind::Const(_))));
     }
     match &e.kind {
         ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
-            find_in_expr(a, spans, found)
+            find_in_expr(a, finals)
         }
-        ExprKind::Part { of, .. } => find_in_expr(of, spans, found),
+        ExprKind::Part { of, .. } | ExprKind::Known { of, .. } => find_in_expr(of, finals),
         ExprKind::Binary(_, a, b)
         | ExprKind::ShrExact(a, b)
         | ExprKind::Compare(_, a, b)
         | ExprKind::And(a, b)
         | ExprKind::Or(a, b)
         | ExprKind::After(a, b) => {
-            find_in_expr(a, spans, found);
-            find_in_expr(b, spans, found);
+            find_in_expr(a, finals);
+            find_in_expr(b, finals);
         }
         ExprKind::Call(_, args) | ExprKind::Builtin(_, args) | ExprKind::Tuple { parts: args, .. } => {
             for arg in args {
-                find_in_expr(arg, spans, found);
+                find_in_expr(arg, finals);
             }
         }
         ExprKind::If { branches, otherwise } => {
             for (cond, block) in branches {
-                find_in_expr(cond, spans, found);
-                find_in_block(block, spans, found);
+                find_in_expr(cond, finals);
+                find_in_block(block, finals);
             }
             if let Some(block) = otherwise {
-                find_in_block(block, spans, found);
+                find_in_block(block, finals);
             }
         }
         ExprKind::Error | ExprKind::Size(_) | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => {}

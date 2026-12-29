@@ -333,7 +333,7 @@ impl<'a> Checker<'a> {
         let local = self.new_local(&name, ty, declared);
         self.assign(local);
         self.cx.captures.push(hir::Capture { outer: theirs, local, written: false });
-        self.scopes[0].bind(Binding { name: name.clone(), local, at: declared, loop_var, param, def: None });
+        self.scopes[0].bind(Binding { name: name.clone(), local, at: declared, loop_var, param, def: None, first: None });
         if !assigned {
             self.error(
                 at,
@@ -453,6 +453,10 @@ impl<'a> Checker<'a> {
             // (a group's variable is none that can be used)
             Some((Named::Local { .. }, level, _)) if level > 0 && self.outer[self.outer.len() - level].cx.group => {}
             Some((Named::Local { loop_var, param, .. }, _, at)) => {
+                // (of a name declared again: what had it first)
+                if let Some(first) = self.first_named(name) {
+                    return Some(first);
+                }
                 let kind = if param {
                     "a parameter"
                 } else if loop_var {
@@ -471,6 +475,13 @@ impl<'a> Checker<'a> {
             super::check::Symbol::Func(_) => Some(("a function of the module", at)),
             super::check::Symbol::Type(_) | super::check::Symbol::Other => None,
         }
+    }
+
+    /// What had a variable's name first, where the variable declares it
+    /// again.
+    fn first_named(&self, name: &str) -> Option<(&'static str, Option<u32>)> {
+        let levels = std::iter::once(&self.scopes).chain(self.outer.iter().rev().map(|outer| &outer.scopes));
+        levels.flat_map(|scopes| scopes.iter().rev()).find_map(|scope| scope.named(name))?.first
     }
 
     /// A `func` statement in a body.
@@ -528,6 +539,7 @@ impl<'a> Checker<'a> {
         }
         // Its signature
         self.function_name(f);
+        let around = self.signature.replace(&f.sig);
         let mut params = Vec::new();
         for (i, param) in f.sig.params.iter().enumerate() {
             let ParamKind::Value { name: param_name, ty } = &param.kind else { continue };
@@ -544,6 +556,7 @@ impl<'a> Checker<'a> {
         }
         self.registers_of_params(&params, &f.sig);
         let result = self.result_type(&f.sig);
+        self.signature = around;
         let several = self.several_results(&f.sig);
         // (what is said of the registers it takes with what it captures,
         // which its body tells, is said here)
@@ -715,6 +728,7 @@ impl<'a> Checker<'a> {
                     loop_var: false,
                     param: true,
                     def: None,
+                    first: None,
                 });
             }
         }
@@ -739,7 +753,7 @@ impl<'a> Checker<'a> {
             let local = self.new_local(&name.text, result, at);
             self.locals[local.0 as usize].result = true;
             self.locals[local.0 as usize].plain_if_one = true;
-            self.scopes[0].bind(Binding { name: name.text.clone(), local, at, loop_var: false, param: false, def: None });
+            self.scopes[0].bind(Binding { name: name.text.clone(), local, at, loop_var: false, param: false, def: None, first: None });
             self.cx.results.push(local);
         }
         let body = match &f.body {
