@@ -2273,7 +2273,8 @@ class CheckContext {
       const e = node as AST.Expr
       if (e.kind !== 'AnnotationExpr' && e.kind !== 'CastExpr') return Object.values(e).forEach(visit)
       const { type } = e
-      e.type = { kind: 'BoundType', name: typeText(type), type: this.attempt(() => this.resolveType(type)), span: type.span }
+      const is = this.attempt(() => this.resolveType(type))
+      e.type = { kind: 'BoundType', name: typeText(type), type: () => is, span: type.span }
       visit(e.expr)
     }
     visit(resolved)
@@ -3823,7 +3824,7 @@ class CheckContext {
     const to = unwrap(type)
     const key = `${typeToString(to)}:${to.kind === 'param' ? to.class : ''}:${exact}`
     if (def.fits.has(key)) return true
-    const value: AST.Expr = { ...structuredClone(def.value), span: expr.span }
+    const value: AST.Expr = { ...(cloneAst(def.value, 0, NO_SUBST) as AST.Expr), span: expr.span }
     const before = this.errorsReported
     const outer = this.currentScope
     this.currentScope = def.scope
@@ -7126,7 +7127,7 @@ class CheckContext {
       case 'BoundType':
         // Not wrapped in named(): messages then print the argument (f64), not
         // the parameter (T).
-        return type.type
+        return type.type()
 
       case 'TypeType':
         this.error(type.span.start, `a parameter of type 'type' must be comptime: write 'comptime T: type'`)
@@ -18269,7 +18270,7 @@ export function typeText(type: AST.Type): string {
     case 'TypeApply':
       return `${type.name}(${type.args.map((a) => (a.kind === 'ValueArg' ? lengthText(a.value) : typeText(a))).join(', ')})`
     case 'BoundType':
-      return typeToString(type.type)
+      return typeToString(type.type())
     case 'PointerType':
       return `${type.optional ? '?' : ''}*${type.mutable ? 'mut ' : ''}${typeText(type.pointee)}`
     case 'IndexedType': {
@@ -19281,7 +19282,7 @@ function boundSubst(bound: ReadonlyMap<string, ResolvedType>, types?: ReadonlyMa
     const to = bound.get(name)
     if (!to) return undefined
     if (to.kind === 'comptime_int') return valueLiteral(name, to.values[0], types?.get(name), amountOf(to))
-    return { kind: 'BoundType', name, type: to, span: { start: 0, end: 0 } }
+    return { kind: 'BoundType', name, type: () => to, span: { start: 0, end: 0 } }
   }
 }
 

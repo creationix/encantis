@@ -4,7 +4,7 @@
 import { describe, expect, test } from 'bun:test'
 import { resolve } from 'node:path'
 import { typecheck, typecheckProgram } from './checker'
-import { programToWat } from './codegen'
+import { moduleToWat, programToWat } from './codegen'
 import { parse } from './parser'
 import { loadFiles, runTestsOfFiles, wasmOfWat } from './test-utils'
 
@@ -382,6 +382,37 @@ test "t" {
   test('is no quote where its name is written', () => {
     expect(both('N\ndata cell: *u8 = n\nexport func f() -> u8 => cell.*', `'a'`)).toEqual([[], []])
     expect(both('N\nexport func f(s: [*]u8) -> bool => s == n', `'a'`).map((errors) => errors.length)).toEqual([1, 1])
+  })
+
+  test('has the types written in it as leaves, also one that refers to itself', async () => {
+    const lib = `type Link = (next: ?*Link, v: u32)
+func get(l: Link) -> u32 => l.v
+func Tagged(comptime T: type, comptime f: (T) -> u32) -> type => brand u32
+export def n = (4:Tagged(Link, get)) as u32
+export def shifted = 1 << (n as u8)`
+    const main = `import "./lib" ("n" def n "shifted" def shifted)
+def more = shifted + 1
+data cell = mut [n; 2]
+global total: u32 = n
+type Row = [n]u8
+func Rows(comptime T: type) -> type => (xs: [n]T, last: u32#n)
+func sum(comptime T: int, x: T) -> u32 { let y = [n; 4]  return y[0] + n + sizeof(T) }
+func plus(comptime k: u32, x: u32) -> u32 => x + k + n
+func inner(x: u32) -> u32 { func by(y: u32) -> u32 => y + n  return by(x) }
+func small() -> u32 => more as u32
+test "t" {
+  assert sum(u8, 1) == 9 && plus(n, 1) == 9 && inner(1) == 5 && small() == 17
+  assert cell.len == 2 && total == 4 && sizeof(Row) == 4 && sizeof(Rows(u16)) == 12
+}`
+    const { ran, failed } = await runTestsOfFiles({ 'main.ents': main, 'lib.ents': lib }, undefined, 'main.ents')
+    expect([ran, failed]).toEqual([['t'], []])
+  })
+
+  test('compiles from the result alone, with the module it was given', () => {
+    const source = 'import "./lib" "n" def n\nexport func f(x: u8) -> u8 => x + n'
+    const module = parse(source).module!
+    const { results } = typecheckProgram(new Map([[MAIN, { module, source }], [LIB, { module: parse('export def n = 2').module!, source: '' }]]), MAIN)
+    expect(moduleToWat(module, results.get(MAIN)!)).toContain('(i32.const 2)')
   })
 
   test('stays small through a chain of modules', () => {

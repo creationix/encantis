@@ -828,11 +828,14 @@ export interface OptionalType extends BaseNode {
 }
 
 // A type the compiler has already evaluated. Never parsed: instantiating a
-// generic puts one wherever a type parameter was named.
+// generic puts one wherever a type parameter was named, and the value of
+// another module's def has one for each type written in it. The type is behind a
+// function: it is no part of the tree, and may refer to itself, so that what
+// walks the tree ends here.
 export interface BoundType extends BaseNode {
   kind: 'BoundType'
-  name: string // the type parameter it replaced
-  type: ResolvedType
+  name: string // the type parameter it replaced, or the type as written
+  type: () => ResolvedType
 }
 
 // Function type: input -> output

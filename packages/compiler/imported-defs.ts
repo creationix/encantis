@@ -71,7 +71,7 @@ export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDec
       return
     }
     if (tree === null || typeof tree !== 'object' || tree instanceof Uint8Array) return
-    const node = tree as AST.Expr | AST.Declaration | AST.BoundType
+    const node = tree as AST.Expr | AST.Declaration
     const named = 'kind' in node && mutBefore(node as AST.Expr)
     if (named) {
       // mut n: mut goes on the literal n is, as the parser puts it on one
@@ -88,8 +88,6 @@ export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDec
       return
     }
     switch (node.kind) {
-      case 'BoundType':
-        return
       case 'TestDecl':
         if (!tests) return
         break
@@ -168,12 +166,11 @@ function madeOfLiterals(e: AST.Expr): boolean {
   }
 }
 
-// Whether a type names something (one that is resolved names nothing here)
+// Whether a type names something
 function holdsName(tree: unknown): boolean {
   if (Array.isArray(tree)) return tree.some(holdsName)
   if (tree === null || typeof tree !== 'object') return false
-  const { kind } = tree as AST.Expr | AST.Type
-  return kind !== 'BoundType' && (kind === 'IdentExpr' || Object.values(tree).some(holdsName))
+  return (tree as AST.Expr).kind === 'IdentExpr' || Object.values(tree).some(holdsName)
 }
 
 // How many nodes a value is, the types written in it too
@@ -181,7 +178,6 @@ function size(tree: unknown): number {
   if (Array.isArray(tree)) return tree.reduce((n: number, e) => n + size(e), 0)
   if (tree === null || typeof tree !== 'object' || tree instanceof Uint8Array) return 0
   const { kind } = tree as { kind?: string }
-  if (kind === 'BoundType') return 1
   return Object.values(tree).reduce((n: number, e) => n + size(e), kind === undefined ? 0 : 1)
 }
 
@@ -190,7 +186,5 @@ function size(tree: unknown): number {
 export function copyOf<T>(tree: T, span: AST.Span | null): T {
   if (Array.isArray(tree)) return tree.map((e) => copyOf(e, span)) as T
   if (tree === null || typeof tree !== 'object') return tree
-  // (a type that is resolved is one and the same everywhere)
-  if ((tree as { kind?: string }).kind === 'BoundType') return span ? { ...tree, span } : tree
   return Object.fromEntries(Object.entries(tree).flatMap(([key, value]) => (key === 'quoted' ? [] : [[key, copyOf(span && (key === 'span' || key === 'opSpan') ? span : value, span)]]))) as T
 }

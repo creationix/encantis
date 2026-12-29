@@ -6536,7 +6536,9 @@ function dataOf(sources: LiteralSource[], options: Parameters<typeof buildMemory
 }
 
 // checkHost: check that every value from the host is of its type (--check-host)
-export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, options?: { checkHost?: boolean }): string {
+export function moduleToWat(_module: AST.Module, checkResult: TypeCheckResult, options?: { checkHost?: boolean }): string {
+  // (as it was checked: the tables are keyed by the nodes of that)
+  const { module } = checkResult
   // What such a module's types are is known only in its program.
   if (checkResult.partial) {
     throw new Error('a module that imports a generic type is compiled as part of its program: compile the program from its entry module')
