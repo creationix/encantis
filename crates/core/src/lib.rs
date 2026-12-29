@@ -1,0 +1,64 @@
+//! The Encantis compiler's core: source text in, diagnostics and a wasm
+//! module out. It reads no file, starts no thread and asks no clock, so it
+//! builds for wasm32-unknown-unknown and runs in an editor as it does in the
+//! command. docs/design/rust-compiler.md says how it is laid out.
+
+pub mod diag;
+pub mod lower;
+pub mod sema;
+pub mod span;
+pub mod syntax;
+pub mod wasm;
+
+use diag::{Diagnostic, Severity};
+
+/// What compiling one module's source gives.
+pub struct Compiled {
+    /// Errors, warnings and what is not supported yet, in the order found.
+    pub diagnostics: Vec<Diagnostic>,
+    /// The module, where the source has no error and uses nothing that is
+    /// not supported yet.
+    pub module: Option<wasm::Module>,
+}
+
+impl Compiled {
+    pub fn errors(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics.iter().filter(|d| d.severity == Severity::Error)
+    }
+    pub fn unsupported(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics.iter().filter(|d| d.severity == Severity::Unsupported)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// A test build: each `test` block is a function, exported as
+    /// `test:<name>`, and a false `assert` reports where it is.
+    pub tests: bool,
+}
+
+/// Compiles one module that imports no other source.
+pub fn compile(source: &str, options: Options) -> Compiled {
+    let ast = match syntax::parse(source) {
+        Ok(ast) => ast,
+        Err(e) => {
+            let diagnostics = vec![Diagnostic::error(e.span, e.message)];
+            return Compiled { diagnostics, module: None };
+        }
+    };
+    let checked = sema::check(&ast, source, &sema::Options { tests: options.tests });
+    let stop = checked.diagnostics.iter().any(|d| d.severity != Severity::Warning);
+    let mut diagnostics = checked.diagnostics;
+    let module = if stop {
+        None
+    } else {
+        match lower::lower(&checked.program, options.tests) {
+            Ok(module) => Some(module),
+            Err(errors) => {
+                diagnostics.extend(errors);
+                None
+            }
+        }
+    };
+    Compiled { diagnostics, module }
+}

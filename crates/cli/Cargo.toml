@@ -1,0 +1,16 @@
+[package]
+name = "encantis-cli"
+description = "The Encantis command line, in Rust: check, compile, wasm and test. Its binary is `ents` until it takes the place of the TypeScript one."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ents"
+path = "src/main.rs"
+
+[dependencies]
+encantis-core = { path = "../core" }
+wasmparser = "0.264"
+wasmtime = { version = "52", default-features = false, features = ["cranelift", "runtime", "std"] }

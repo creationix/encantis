@@ -13,3 +13,5 @@ release/
 agent.mjs
 # a session's lock for its scheduled tasks
 .claude/scheduled_tasks.lock
+# the Rust compiler's build
+/target/

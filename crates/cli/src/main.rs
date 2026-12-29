@@ -1,0 +1,104 @@
+//! `ents`: the Encantis command line in Rust, while the compiler grows
+//! beside the TypeScript one.
+//!
+//!   ents check FILE          say what is wrong with a program
+//!   ents compile FILE [-o OUT.wat]   its WebAssembly text
+//!   ents wasm FILE -o OUT.wasm       its WebAssembly binary
+//!   ents test FILE           build its tests and run them
+
+use std::process::ExitCode;
+
+use encantis_core::diag::Severity;
+use encantis_core::span::LineIndex;
+use encantis_core::wasm::{emit::emit, wat};
+use encantis_core::{compile, Options};
+
+const USAGE: &str = "usage: ents check FILE | compile FILE [-o OUT.wat] | wasm FILE -o OUT.wasm | test FILE";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (Some(command), Some(file)) = (args.first(), args.get(1)) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let out = match args.get(2).map(String::as_str) {
+        Some("-o") => match args.get(3) {
+            Some(path) => Some(path.as_str()),
+            None => {
+                eprintln!("-o needs a file\n{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
+        Some(other) => {
+            eprintln!("unknown argument {other}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+        None => None,
+    };
+    let source = match std::fs::read_to_string(file) {
+        Ok(source) => source,
+        Err(e) => {
+            eprintln!("{file}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let tests = matches!(command.as_str(), "check" | "test");
+    let compiled = compile(&source, Options { tests });
+    let index = LineIndex::new(&source);
+    for d in &compiled.diagnostics {
+        eprintln!("{}", d.render(file, &source, &index));
+    }
+    let Some(module) = &compiled.module else {
+        return ExitCode::FAILURE;
+    };
+    debug_assert!(!compiled.diagnostics.iter().any(|d| d.severity == Severity::Error));
+    let write = |path: Option<&str>, bytes: &[u8]| match path {
+        Some(path) => std::fs::write(path, bytes).map_err(|e| format!("{path}: {e}")),
+        None => {
+            use std::io::Write;
+            std::io::stdout().write_all(bytes).map_err(|e| e.to_string())
+        }
+    };
+    let result = match command.as_str() {
+        "check" => {
+            println!("OK: {file}");
+            Ok(())
+        }
+        "compile" => write(out, wat::print(module).as_bytes()),
+        "wasm" => match out {
+            Some(_) => write(out, &emit(module)),
+            None => Err(format!("wasm writes a binary: give it a file with -o\n{USAGE}")),
+        },
+        "test" => {
+            let bytes = emit(module);
+            encantis_cli::validate(&bytes).and_then(|_| encantis_cli::run_tests(&bytes)).and_then(|(ran, failed)| {
+                for failure in &failed {
+                    let name = failure.test.trim_start_matches("test:");
+                    match failure.assert {
+                        Some(offset) => {
+                            let (line, col) = index.line_col(&source, offset);
+                            println!("FAIL {name}: assert at {file}:{line}:{col}");
+                        }
+                        None => println!("FAIL {name}: {}", failure.trap),
+                    }
+                }
+                println!("{} passed, {} failed", ran.len() - failed.len(), failed.len());
+                if failed.is_empty() {
+                    Ok(())
+                } else {
+                    Err(String::new())
+                }
+            })
+        }
+        other => Err(format!("unknown command {other}\n{USAGE}")),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            if !message.is_empty() {
+                eprintln!("{message}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}

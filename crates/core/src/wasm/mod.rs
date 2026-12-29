@@ -1,0 +1,171 @@
+//! A wasm module as a tree: what lowering makes of a checked program, and
+//! what is written as a binary (`emit`) or as text (`wat`). An instruction
+//! holds its operands, as folded WAT does; a label is a name, and its depth is
+//! worked out where the binary is written.
+
+pub mod emit;
+pub mod wat;
+
+pub use crate::sema::types::ValType;
+
+#[derive(Debug, Default)]
+pub struct Module {
+    pub memory: Option<Memory>,
+    pub imports: Vec<Import>,
+    pub funcs: Vec<Func>,
+    pub globals: Vec<Global>,
+    pub exports: Vec<Export>,
+}
+
+#[derive(Debug)]
+pub struct Memory {
+    pub pages: u32,
+    pub export: Option<String>,
+}
+
+/// A function the host gives. Imported functions come first in the module's
+/// numbering of functions.
+#[derive(Debug)]
+pub struct Import {
+    pub module: String,
+    pub name: String,
+    pub func: String,
+    pub params: Vec<ValType>,
+    pub results: Vec<ValType>,
+}
+
+#[derive(Debug)]
+pub struct Func {
+    pub name: String,
+    pub params: Vec<(String, ValType)>,
+    pub results: Vec<ValType>,
+    pub locals: Vec<(String, ValType)>,
+    pub body: Vec<Instr>,
+}
+
+#[derive(Debug)]
+pub struct Global {
+    pub name: String,
+    pub ty: ValType,
+    pub mutable: bool,
+    pub init: Instr,
+}
+
+#[derive(Debug)]
+pub struct Export {
+    pub name: String,
+    pub kind: ExportKind,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ExportKind {
+    /// By the function's number, imports included
+    Func(u32),
+    Global(u32),
+}
+
+/// A label's name, as the WAT shows it, without the `$`.
+pub type Label = String;
+
+#[derive(Clone, Debug)]
+pub enum Instr {
+    I32Const(i32),
+    I64Const(i64),
+    F32Const(f32),
+    F64Const(f64),
+    LocalGet(u32),
+    LocalSet(u32, Box<Instr>),
+    LocalTee(u32, Box<Instr>),
+    GlobalGet(u32),
+    GlobalSet(u32, Box<Instr>),
+    /// A numeric instruction with its operands
+    Op(Op, Vec<Instr>),
+    Call(u32, Vec<Instr>),
+    /// Drops what the instruction before it left
+    Drop,
+    Block {
+        label: Label,
+        result: Option<ValType>,
+        body: Vec<Instr>,
+    },
+    Loop {
+        label: Label,
+        body: Vec<Instr>,
+    },
+    If {
+        label: Option<Label>,
+        result: Option<ValType>,
+        cond: Box<Instr>,
+        then: Vec<Instr>,
+        otherwise: Vec<Instr>,
+    },
+    Br(Label),
+    BrIf(Label, Box<Instr>),
+    /// Returns what the instructions before it left
+    Return,
+    Unreachable,
+}
+
+macro_rules! ops {
+    ($($name:ident $text:literal),* $(,)?) => {
+        /// The numeric instructions, under wasm's names.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Op { $($name),* }
+        impl Op {
+            pub fn text(self) -> &'static str {
+                match self { $(Op::$name => $text),* }
+            }
+            pub(crate) fn instruction(self) -> wasm_encoder::Instruction<'static> {
+                match self { $(Op::$name => wasm_encoder::Instruction::$name),* }
+            }
+        }
+    };
+}
+
+ops! {
+    I32Add "i32.add", I32Sub "i32.sub", I32Mul "i32.mul", I32DivS "i32.div_s", I32DivU "i32.div_u",
+    I32RemS "i32.rem_s", I32RemU "i32.rem_u", I32And "i32.and", I32Or "i32.or", I32Xor "i32.xor",
+    I32Shl "i32.shl", I32ShrS "i32.shr_s", I32ShrU "i32.shr_u", I32Rotl "i32.rotl", I32Rotr "i32.rotr",
+    I32Eq "i32.eq", I32Ne "i32.ne", I32LtS "i32.lt_s", I32LtU "i32.lt_u", I32GtS "i32.gt_s", I32GtU "i32.gt_u",
+    I32LeS "i32.le_s", I32LeU "i32.le_u", I32GeS "i32.ge_s", I32GeU "i32.ge_u",
+    I32Eqz "i32.eqz", I32Clz "i32.clz", I32Ctz "i32.ctz", I32Popcnt "i32.popcnt",
+    I64Add "i64.add", I64Sub "i64.sub", I64Mul "i64.mul", I64DivS "i64.div_s", I64DivU "i64.div_u",
+    I64RemS "i64.rem_s", I64RemU "i64.rem_u", I64And "i64.and", I64Or "i64.or", I64Xor "i64.xor",
+    I64Shl "i64.shl", I64ShrS "i64.shr_s", I64ShrU "i64.shr_u", I64Rotl "i64.rotl", I64Rotr "i64.rotr",
+    I64Eq "i64.eq", I64Ne "i64.ne", I64LtS "i64.lt_s", I64LtU "i64.lt_u", I64GtS "i64.gt_s", I64GtU "i64.gt_u",
+    I64LeS "i64.le_s", I64LeU "i64.le_u", I64GeS "i64.ge_s", I64GeU "i64.ge_u",
+    I64Eqz "i64.eqz", I64Clz "i64.clz", I64Ctz "i64.ctz", I64Popcnt "i64.popcnt",
+    F32Add "f32.add", F32Sub "f32.sub", F32Mul "f32.mul", F32Div "f32.div",
+    F32Eq "f32.eq", F32Ne "f32.ne", F32Lt "f32.lt", F32Gt "f32.gt", F32Le "f32.le", F32Ge "f32.ge",
+    F32Neg "f32.neg", F32Abs "f32.abs", F32Sqrt "f32.sqrt", F32Ceil "f32.ceil", F32Floor "f32.floor",
+    F32Trunc "f32.trunc", F32Nearest "f32.nearest", F32Min "f32.min", F32Max "f32.max", F32Copysign "f32.copysign",
+    F64Add "f64.add", F64Sub "f64.sub", F64Mul "f64.mul", F64Div "f64.div",
+    F64Eq "f64.eq", F64Ne "f64.ne", F64Lt "f64.lt", F64Gt "f64.gt", F64Le "f64.le", F64Ge "f64.ge",
+    F64Neg "f64.neg", F64Abs "f64.abs", F64Sqrt "f64.sqrt", F64Ceil "f64.ceil", F64Floor "f64.floor",
+    F64Trunc "f64.trunc", F64Nearest "f64.nearest", F64Min "f64.min", F64Max "f64.max", F64Copysign "f64.copysign",
+    I32WrapI64 "i32.wrap_i64", I64ExtendI32S "i64.extend_i32_s", I64ExtendI32U "i64.extend_i32_u",
+    I32Extend8S "i32.extend8_s", I32Extend16S "i32.extend16_s",
+    I64Extend8S "i64.extend8_s", I64Extend16S "i64.extend16_s", I64Extend32S "i64.extend32_s",
+    F32ConvertI32S "f32.convert_i32_s", F32ConvertI32U "f32.convert_i32_u",
+    F32ConvertI64S "f32.convert_i64_s", F32ConvertI64U "f32.convert_i64_u",
+    F64ConvertI32S "f64.convert_i32_s", F64ConvertI32U "f64.convert_i32_u",
+    F64ConvertI64S "f64.convert_i64_s", F64ConvertI64U "f64.convert_i64_u",
+    F32DemoteF64 "f32.demote_f64", F64PromoteF32 "f64.promote_f32",
+    I32TruncF32S "i32.trunc_f32_s", I32TruncF32U "i32.trunc_f32_u", I32TruncF64S "i32.trunc_f64_s", I32TruncF64U "i32.trunc_f64_u",
+    I64TruncF32S "i64.trunc_f32_s", I64TruncF32U "i64.trunc_f32_u", I64TruncF64S "i64.trunc_f64_s", I64TruncF64U "i64.trunc_f64_u",
+    I32TruncSatF32S "i32.trunc_sat_f32_s", I32TruncSatF32U "i32.trunc_sat_f32_u",
+    I32TruncSatF64S "i32.trunc_sat_f64_s", I32TruncSatF64U "i32.trunc_sat_f64_u",
+    I64TruncSatF32S "i64.trunc_sat_f32_s", I64TruncSatF32U "i64.trunc_sat_f32_u",
+    I64TruncSatF64S "i64.trunc_sat_f64_s", I64TruncSatF64U "i64.trunc_sat_f64_u",
+    I32ReinterpretF32 "i32.reinterpret_f32", I64ReinterpretF64 "i64.reinterpret_f64",
+    F32ReinterpretI32 "f32.reinterpret_i32", F64ReinterpretI64 "f64.reinterpret_i64",
+}
+
+impl Instr {
+    pub fn op1(op: Op, a: Instr) -> Instr {
+        Instr::Op(op, vec![a])
+    }
+    pub fn op2(op: Op, a: Instr, b: Instr) -> Instr {
+        Instr::Op(op, vec![a, b])
+    }
+}

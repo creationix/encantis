@@ -1,0 +1,116 @@
+//! The spec runner's command.
+//!
+//!   spec                    run every case; a summary, and a table by file
+//!   spec --list             each case's outcome, one a line
+//!   spec --update           rewrite passing.txt with the cases that pass
+//!   spec --diff ORACLE      compare with the TypeScript compiler's answers
+//!   spec --cases            the cases as JSON lines, for oracle.ts
+//!   spec --parse            which sources the parser reads
+
+use std::collections::BTreeMap;
+
+use encantis_core::syntax::{parse_rule, Rule};
+use encantis_tools::diff::{diff, read_oracle};
+use encantis_tools::run::{run_case, Outcome};
+use encantis_tools::spec::{all_cases, passing_path, repo_root};
+use serde_json::json;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cases = match all_cases(&repo_root()) {
+        Ok(cases) => cases,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+    match args.first().map(String::as_str) {
+        Some("--cases") => {
+            for case in &cases {
+                let twin = case.twin().filter(|t| t.lang == "ents").map(|t| json!({ "content": t.content, "checkHost": t.check_host }));
+                println!(
+                    "{}",
+                    json!({
+                        "id": case.id(), "rule": case.rule(), "content": case.block.content,
+                        "compile": case.block.compile, "checkHost": case.block.check_host, "twin": twin,
+                    })
+                );
+            }
+        }
+        Some("--parse") => {
+            for case in &cases {
+                let Some(rule) = Rule::named(case.rule()) else {
+                    println!("{}", json!({ "id": case.id(), "rule": case.rule() }));
+                    continue;
+                };
+                let error = parse_rule(&case.block.content, rule).err().map(|e| e.render(&case.block.content));
+                println!("{}", json!({ "id": case.id(), "parse": error }));
+            }
+        }
+        Some("--diff") => {
+            let Some(path) = args.get(1) else {
+                eprintln!("usage: spec --diff oracle.jsonl");
+                std::process::exit(2);
+            };
+            let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+                eprintln!("{path}: {e}");
+                std::process::exit(1);
+            });
+            let tally = diff(&cases, &read_oracle(&text));
+            for line in &tally.lines {
+                println!("{line}");
+            }
+            println!(
+                "compared {}: unsupported {}, same errors {}, other places {}, other errors {}; of the modules built: same wasm {}, other wasm {}",
+                tally.compared, tally.unsupported, tally.same_errors, tally.other_places, tally.other_errors, tally.same_wasm, tally.other_wasm
+            );
+        }
+        None | Some("--list") | Some("--update") => {
+            let list = args.first().is_some_and(|a| a == "--list");
+            let mut by_file: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
+            let mut passing = Vec::new();
+            for case in &cases {
+                let outcome = run_case(case);
+                let counts = by_file.entry(case.file.as_str()).or_default();
+                match &outcome {
+                    Outcome::Pass => {
+                        counts[0] += 1;
+                        passing.push(case.key());
+                    }
+                    Outcome::Fail(why) => {
+                        counts[1] += 1;
+                        if list {
+                            println!("FAIL {} {why}", case.id());
+                        }
+                    }
+                    Outcome::Unsupported(what) => {
+                        counts[2] += 1;
+                        if list {
+                            println!("TODO {} {what}", case.id());
+                        }
+                    }
+                }
+            }
+            let mut total = [0; 3];
+            println!("{:<40} {:>6} {:>6} {:>6}", "file", "pass", "fail", "todo");
+            for (file, counts) in &by_file {
+                println!("{file:<40} {:>6} {:>6} {:>6}", counts[0], counts[1], counts[2]);
+                for i in 0..3 {
+                    total[i] += counts[i];
+                }
+            }
+            println!("{:<40} {:>6} {:>6} {:>6}", "all", total[0], total[1], total[2]);
+            if args.first().is_some_and(|a| a == "--update") {
+                passing.sort();
+                passing.dedup();
+                let path = passing_path();
+                std::fs::write(&path, passing.join("\n") + "\n").expect("passing.txt is written");
+                println!("wrote {} cases to {}", passing.len(), path.display());
+            }
+        }
+        _ => {
+            eprintln!("usage: spec [--list | --update | --diff oracle.jsonl | --cases | --parse]");
+            std::process::exit(2);
+        }
+    }
+}

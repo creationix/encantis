@@ -1,0 +1,273 @@
+//! A checked program: what the checker makes of the syntax tree, and all that
+//! lowering reads. Every expression has its type, every conversion the
+//! language makes implicitly is written out as a node, every name is the
+//! thing it names, and a constant is its number. Nothing here is looked up
+//! by a source offset.
+
+use super::consts::{Const, LitSet};
+use super::types::{TyId, Types};
+use crate::span::Span;
+use crate::syntax::ast::BinOp;
+
+#[derive(Debug, Default)]
+pub struct Program {
+    pub types: Types,
+    pub memory: Option<Memory>,
+    pub globals: Vec<Global>,
+    /// In source order, the tests among them where they were asked for.
+    pub funcs: Vec<Func>,
+}
+
+#[derive(Debug)]
+pub struct Memory {
+    pub pages: u32,
+    pub export: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FuncId(pub u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GlobalId(pub u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LocalId(pub u32);
+
+#[derive(Debug)]
+pub struct Global {
+    pub name: String,
+    pub ty: TyId,
+    pub value: Const,
+    pub export: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Func {
+    pub name: String,
+    /// The first `params` locals are the parameters.
+    pub params: usize,
+    pub locals: Vec<Local>,
+    pub result: TyId,
+    pub body: Vec<Stmt>,
+    /// Whether control can reach the end of the body.
+    pub ends: bool,
+    pub export: Option<String>,
+    /// A `test` block: the name it is exported under in a test build.
+    pub test: Option<String>,
+    /// What a message calls it: `function 'area'`, `test "adds"`
+    pub shown: String,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct Local {
+    pub name: String,
+    pub ty: TyId,
+    /// A local the compiler adds, to hold a value it computes once. These
+    /// come after the variables the source declares.
+    pub temp: bool,
+}
+
+/// The type an expression has while it is inferred: a concrete type, or the
+/// exact values a literal expression may be until it meets one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ty {
+    Is(TyId),
+    Lit(LitSet),
+}
+
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub ty: Ty,
+    pub span: Span,
+}
+
+impl Expr {
+    /// The concrete type: every expression has one once its statement is
+    /// checked.
+    pub fn ty(&self) -> TyId {
+        match &self.ty {
+            Ty::Is(ty) => *ty,
+            Ty::Lit(_) => TyId::ERROR,
+        }
+    }
+
+    pub fn error(span: Span) -> Expr {
+        Expr { kind: ExprKind::Error, ty: Ty::Is(TyId::ERROR), span }
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.ty == Ty::Is(TyId::ERROR)
+    }
+
+    pub fn constant(&self) -> Option<&Const> {
+        match &self.kind {
+            ExprKind::Const(c) => Some(c),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum ExprKind {
+    /// Refused: an error was reported for it.
+    Error,
+    Const(Const),
+    Local(LocalId),
+    Global(GlobalId),
+    Neg(Box<Expr>),
+    Complement(Box<Expr>),
+    Not(Box<Expr>),
+    /// Arithmetic and bitwise operators: both operands have the node's type.
+    /// A shift or rotation: the left operand has it, the count a type of its own.
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// The operands have one type; the node's is bool.
+    Compare(BinOp, Box<Expr>, Box<Expr>),
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+    /// To the node's type
+    Convert(Conversion, Box<Expr>),
+    Call(FuncId, Vec<Expr>),
+    Builtin(Builtin, Vec<Expr>),
+    /// An `if` that gives a value. With no `else` its type is `()`.
+    If {
+        branches: Vec<(Expr, Block)>,
+        otherwise: Option<Block>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conversion {
+    /// Nothing is lost: implicit, or written `as` or `to`
+    Widen,
+    /// To a number, losing what the target does not hold: `to`, or `as`
+    /// within 32 bits
+    Convert,
+    /// The same bits as the other kind of number
+    Bits,
+    /// Truncated and saturated
+    Within,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Builtin {
+    Sqrt,
+    Ceil,
+    Floor,
+    Trunc,
+    Nearest,
+    Copysign,
+    Abs,
+    Min,
+    Max,
+    Clz,
+    Ctz,
+    Popcnt,
+}
+
+impl Builtin {
+    pub fn named(name: &str) -> Option<Builtin> {
+        Some(match name {
+            "sqrt" => Builtin::Sqrt,
+            "ceil" => Builtin::Ceil,
+            "floor" => Builtin::Floor,
+            "trunc" => Builtin::Trunc,
+            "nearest" => Builtin::Nearest,
+            "copysign" => Builtin::Copysign,
+            "abs" => Builtin::Abs,
+            "min" => Builtin::Min,
+            "max" => Builtin::Max,
+            "clz" => Builtin::Clz,
+            "ctz" => Builtin::Ctz,
+            "popcnt" => Builtin::Popcnt,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Builtin::Sqrt => "sqrt",
+            Builtin::Ceil => "ceil",
+            Builtin::Floor => "floor",
+            Builtin::Trunc => "trunc",
+            Builtin::Nearest => "nearest",
+            Builtin::Copysign => "copysign",
+            Builtin::Abs => "abs",
+            Builtin::Min => "min",
+            Builtin::Max => "max",
+            Builtin::Clz => "clz",
+            Builtin::Ctz => "ctz",
+            Builtin::Popcnt => "popcnt",
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        match self {
+            Builtin::Copysign | Builtin::Min | Builtin::Max => 2,
+            _ => 1,
+        }
+    }
+}
+
+/// Statements, and the value of the last where the block gives one.
+#[derive(Clone, Debug, Default)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub value: Option<Box<Expr>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Local(LocalId),
+    Global(GlobalId),
+}
+
+#[derive(Clone, Debug)]
+pub enum Stmt {
+    Set(Place, Expr),
+    /// An expression whose value, if it has one, is dropped
+    Expr(Expr),
+    If {
+        branches: Vec<(Expr, Vec<Stmt>)>,
+        otherwise: Vec<Stmt>,
+    },
+    While {
+        cond: Expr,
+        body: Vec<Stmt>,
+    },
+    Loop {
+        label: Option<String>,
+        body: Vec<Stmt>,
+    },
+    Do {
+        label: Option<String>,
+        body: Vec<Stmt>,
+    },
+    /// `for var in count`. `held` is the local the count is kept in where it
+    /// has to be evaluated once, before the loop. `breaks`: the body leaves
+    /// the loop with a `break`.
+    For {
+        var: LocalId,
+        count: Expr,
+        held: Option<LocalId>,
+        body: Vec<Stmt>,
+        breaks: bool,
+    },
+    Return {
+        value: Option<Expr>,
+        when: Option<Expr>,
+    },
+    /// `frame` counts the loops and `do`s around the statement, 0 the innermost.
+    Break {
+        frame: u32,
+        when: Option<Expr>,
+    },
+    Continue {
+        frame: u32,
+        when: Option<Expr>,
+    },
+    /// `offset` is where the assert is written, for a test build's report.
+    Assert {
+        cond: Expr,
+        offset: u32,
+    },
+}
