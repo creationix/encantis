@@ -419,6 +419,18 @@ export func three() -> u32 => add(1, 2)
     })
   })
 
+  test('a brand is renamed in the quotes of each import of it, however it is imported', async () => {
+    await inFiles('folder', async (ask, dir) => {
+      await writeFile(join(dir, 'ids.ents'), 'export type RopeId = brand u32\n')
+      await writeFile(join(dir, 'app/alone.ents'), 'import "../ids" ("RopeId")\nexport func f(a: RopeId) -> u32 => a as u32\n')
+      await writeFile(join(dir, 'app/other.ents'), 'import "../ids" "RopeId" type Rope = brand u32\nexport func f(a: Rope) -> u32 => a as u32\n')
+      await writeFile(join(dir, 'app/written.ents'), 'import "../ids" "RopeId" type RopeId = brand u32\nexport func f(a: RopeId) -> u32 => a as u32\n')
+      const { lines } = await ask('.', 'rename', 'ids.ents:1:RopeId')
+      expect(lines[0]).toBe('RopeId: 7 locations')
+      expect(lines.slice(1).map((l) => l.trim()).sort()).toEqual(['app/alone.ents:1:19', 'app/alone.ents:2:18', 'app/other.ents:1:18', 'app/written.ents:1:18', 'app/written.ents:1:31', 'app/written.ents:2:18', 'ids.ents:1:13'])
+    })
+  })
+
   test('an export is renamed where files import it by the same name, and the edits made check', async () => {
     await inFiles('folder', async (ask, dir) => {
       const found = JSON.parse((await ask('.', 'rename', 'lib.ents:1:add', '--json')).lines[0]) as { locations: { file: string; line: number; col: number; length: number }[]; exports: { file: string; line: number; col: number; insert: string }[] }
