@@ -434,6 +434,12 @@ pub(super) struct Checker<'a> {
     /// The types of the constants of the literals a function lays out in
     /// memory, which are bytes of its data and no part of its typed tree
     pub laid_types: HashMap<Span, TyId>,
+    /// The ranged type an array literal gave an element that is a number
+    /// with no type, by where the number is
+    pub met_first: HashMap<Span, TyId>,
+    /// The lengths read of a fill of a constant number, which is not
+    /// written: the fill counts for nothing
+    pub measured: HashSet<u32>,
     /// An assignment writes a part of its variable
     pub writing_part: bool,
     /// While the types are declared: the sequences in memory to look at
@@ -695,6 +701,8 @@ impl<'a> Checker<'a> {
             laid_ranged: None,
             cast_as: None,
             cast_written: false,
+            met_first: HashMap::new(),
+            measured: HashSet::new(),
             registers: HashMap::new(),
             tests: false,
             took: 0,
@@ -1984,6 +1992,8 @@ impl<'a> Checker<'a> {
         let mut runs = false;
         let around = std::mem::take(&mut self.cx.takes);
         let expr = match declared {
+            // (an address or a slice takes a literal that is laid out for it)
+            Some(ty) if self.types().is_pointer(ty) => self.check_to(value, ty, ""),
             Some(ty) => {
                 // (a struct type written gives the literals of a set their layout)
                 let layout = self.is_compound(ty).then_some(ty);
@@ -2661,7 +2671,11 @@ impl<'a> Checker<'a> {
                         // (a `let` holds its value, whoever wrote the type)
                         let ty = match declared {
                             Some(_) => value.ty(),
-                            None => self.held(self.types().base(value.ty()), pattern.span.start),
+                            None => {
+                                let ty = if value.is_error() { TyId::ERROR } else { self.with_ranges(&value) };
+                                let ty = self.held(ty, pattern.span.start);
+                                self.program.types.base(ty)
+                            }
                         };
                         let mut takers = Vec::new();
                         self.let_pattern(pattern, ty, &mut takers);
@@ -2702,10 +2716,13 @@ impl<'a> Checker<'a> {
                 let ty = match declared {
                     Some(ty) => ty,
                     None => {
-                        let ty = value.as_ref().map_or(TyId::ERROR, hir::Expr::ty);
-                        let ty = self.program.types.base(ty);
-                        // (a `let` holds its value, whoever wrote the type)
-                        self.held(ty, pattern.span.start)
+                        // (a `let` holds its value, whoever wrote the type:
+                        // one too large is said with the ranges it has)
+                        let ty = value
+                            .as_ref()
+                            .map_or(TyId::ERROR, |value| if value.is_error() { TyId::ERROR } else { self.with_ranges(value) });
+                        let ty = self.held(ty, pattern.span.start);
+                        self.program.types.base(ty)
                     }
                 };
                 // `_` is no variable: its value is computed for what it does

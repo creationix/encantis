@@ -3182,6 +3182,35 @@ impl<'a> Checker<'a> {
         if place.is_error() {
             return Some(place);
         }
+        // The length of a fixed array is a constant of its type, and its
+        // address is where it lies: neither is stored, so neither is a
+        // place (a slice's are its two parts, which are)
+        if let ast::ExprKind::Field { expr: of, name } = &self.ast.expr(self.ungrouped(target)).kind {
+            let of = self.seen.get(of.0 as usize).copied().flatten().map(|seen| seen.ty);
+            let held = of.map(|of| match *self.types().kind(of) {
+                TyKind::Pointer { to, .. } => to,
+                _ => of,
+            });
+            let (fixed, many) = match held.map(|held| self.types().kind(held)) {
+                Some(TyKind::Array { .. }) => (true, false),
+                Some(TyKind::Many { .. } | TyKind::Terminated { .. }) => (false, true),
+                _ => (false, false),
+            };
+            let said = match (name.text.as_str(), of) {
+                ("len", Some(of)) if fixed => {
+                    Some(format!("cannot assign to .len: the length of {} is a constant of its type", self.show(of)))
+                }
+                ("ptr", Some(of)) if fixed || many => {
+                    Some(format!("cannot assign to .ptr: the address of {} is where it lies, and is not stored", self.show(of)))
+                }
+                _ => None,
+            };
+            if let Some(said) = said {
+                let span = self.ast.expr(target).span;
+                self.error(span.start, said);
+                return Some(Expr::error(span));
+            }
+        }
         if !matches!(place.kind, ExprKind::At { .. }) {
             self.unsupported(place.span, "an assignment to this place");
             return Some(Expr::error(place.span));

@@ -6187,4 +6187,230 @@ inline func first(x: u32) -> u32 {
 test "asserts of functions that hold" { assert must(2) == 2 && first(3) == 3 }
 ```
 
+## A many-pointer as a pointer
+
+A `[*]T` is a `*T` where one is wanted, the pointer to the element it points at, as writable as it was or less. `mut` never comes back by a conversion: a read-only many-pointer is no `*mut T`, in a result, a variable or an argument, since that would be a write through read-only data.
+
+```ents known-bug=#878
+memory 1
+data ro = [1:u8, 2]
+func c(p: [*]u8) -> *mut u8 => p
+func d(p: [*]u8) {
+  let w: *mut u8 = p
+  w.* = 9
+}
+func take(w: *mut u8) { w.* = 9 }
+func e(p: [*]u8) { take(p) }
+```
+
+```errors
+cannot assign [*]u8 to *mut u8
+cannot assign [*]u8 to *mut u8
+argument 1: cannot assign [*]u8 to *mut u8
+```
+
+```ents
+memory 1
+data cells = mut [1:u8, 2]
+data ro = [3:u8, 4]
+func first(p: [*]u8) -> *u8 => p
+func cell(p: [*]mut u8) -> *mut u8 => p
+func seen(p: [*]mut u8) -> *u8 => p
+test "as writable as it was, or less" {
+  let w = cell(cells)
+  w.* = 9
+  assert cells[0] == 9
+  assert seen(cells).* == 9
+  assert first(ro).* == 3
+}
+```
+
+## The length and the address of a fixed array are no places
+
+The `.len` of a fixed array is a constant of its type, and its `.ptr` is where it lies. Nothing stores either, so nothing is assigned to one: of an array held by value, of a part of one, and of one that lies in memory. The error names the type of what the length is read of. The value that was to be assigned is checked all the same.
+
+```ents known-bug=#865
+memory 1
+type S = (a: [3]u8, n: u32)
+func by_value(a: [3]u8) -> u32 {
+  a.len = 7
+  return a.len
+}
+func in_memory(p: *mut [3]u8) { p.len = 7 }
+func a_field(s: S, p: *mut S) {
+  s.a.len = 7
+  p.a.len += 1
+}
+func an_address(p: *mut [3]u8, q: [*]mut u8) { p.ptr = q }
+```
+
+```errors
+cannot assign to .len: the length of [3]u8 is a constant of its type
+cannot assign to .len: the length of *mut [3]u8 is a constant of its type
+cannot assign to .len: the length of [3]u8 is a constant of its type
+cannot assign to .len: the length of [3]u8 is a constant of its type
+cannot assign to .ptr: the address of *mut [3]u8 is where it lies, and is not stored
+```
+
+```ents known-bug=#865
+memory 1
+data d = mut [1:u8, 2, 3]
+global g: [3]u8 = [1, 2, 3]
+func f(q: [*]mut u8) {
+  let a = [1:u8, 2]
+  d.len = 2
+  d.ptr = q
+  g.len = 1
+  a.len += 1
+  q.ptr = q
+}
+```
+
+```errors
+cannot assign to .len: the length of *mut [3]u8 is a constant of its type
+cannot assign to .ptr: the address of *mut [3]u8 is where it lies, and is not stored
+cannot assign to .len: the length of [3]u8 is a constant of its type
+cannot assign to .len: the length of [2]u8 is a constant of its type
+cannot assign to .ptr: the address of [*]mut u8 is where it lies, and is not stored
+```
+
+```ents known-bug=#865
+memory 1
+data d = mut [1:u8, 2, 3]
+func f(p: *mut [3]u8) {
+  d.len = nope
+  p.len += other
+}
+```
+
+```errors
+cannot assign to .len: the length of *mut [3]u8 is a constant of its type
+unknown identifier 'nope'
+cannot assign to .len: the length of *mut [3]u8 is a constant of its type
+unknown identifier 'other'
+```
+
+The two parts of a slice are places, and so is a field a struct calls `len`.
+
+```ents
+memory 1
+type V = (ptr: [*]mut u8, len: u32)
+func parts(s: []mut u8, q: [*]mut u8, v: V, p: *mut V) -> u32 {
+  s.ptr = q
+  s.len = 1
+  v.len = 2
+  p.len = 3
+  return s.len + v.len
+}
+data cells = mut [1:u8, 2, 3]
+data held = mut (ptr: 8 as [*]mut u8, len: 0:u32)
+test "they are set" {
+  assert parts(cells, cells.ptr, (ptr: cells.ptr, len: 9), held) == 3
+  assert held.len == 3
+}
+```
+
+## The length of a place is a constant
+
+Only the type is asked for the length of an array, so the length of a field reached through a pointer, and of a global, is a constant as that of a variable is (reference 2.4). An index computed from it is a constant index, and it sizes a type.
+
+```ents known-bug=#884
+memory 1
+type P = (items: [4]u8, n: u8)
+func last(p: *P) -> u8 => p.items[p.items.len - 1]
+func sized(p: *P) -> u8 {
+  let a: [p.items.len]u8 = [1, 2, 3, 4]
+  return a[p.items.len - 1]
+}
+data d: *P = (items: [5, 6, 7, 8], n: 0)
+test "the last element" { assert last(d) == 8 && sized(d) == 4 }
+```
+
+```ents known-bug=#884
+global g: [4]u8 = [1, 2, 3, 4]
+func last() -> u8 => g[g.len - 1]
+test "the last element" { assert last() == 4 }
+```
+
+## A fill that is only measured
+
+The receiver of `.len` runs, and what it computes counts toward the registers of its function. A fill of a constant number has nothing to run: it is not written, its length is one constant, which folds with what is around it and is a constant index, and it counts for nothing, however long it is.
+
+```ents
+def k = 4:u8
+export func constants() -> u32 => [0:u8; 100000].len
+export func more() -> u32 => [1:u8; 100000].len + [0.5; 70000].len + [true; 60000].len
+export func defs() -> u32 => [k; 100000].len
+export func sums() -> u32 => [1:u8 + 2; 100000].len
+export func casts() -> u32 => [3 as u8; 100000].len
+export func sizes() -> u32 => [sizeof(u32); 100000].len
+export func folds() -> u32 => [0:u8; 4].len + 1
+export func index() -> u8 => [5:u8, 6, 7][[0:u8; 2].len]
+test "each is its count" {
+  assert constants() == 100000 && more() == 230000 && defs() == 100000
+  assert sums() == 100000 && casts() == 100000 && sizes() == 100000
+  assert folds() == 5 && index() == 7
+}
+```
+
+Any other literal that is measured is computed first, and its length is the number its type gives.
+
+```ents
+func next() -> u8 => 1
+export func calls() -> u32 => [next(), 2].len
+export func reads(x: u8) -> u32 => [x; 3].len
+export func each() -> u32 => [next(); 3].len
+export func nested() -> u32 => [[0:u8, 1]; 3].len
+export func tuples() -> u32 => [(0:u8, 1:u8); 3].len
+export func typed() -> u32 => ([0; 4]:[4]u8).len + 1
+export func listed() -> u32 => [1:u8, 2, 3].len + 1
+test "each is its count" {
+  assert calls() == 2 && reads(9) == 3 && each() == 3 && nested() == 3
+  assert tuples() == 3 && typed() == 5 && listed() == 4
+}
+```
+
+So such a literal counts as often as it is written out: a call, a read, a literal or a tuple in a fill, and a fill with a type written on it.
+
+```ents
+func next() -> u8 => 1
+export func calls() -> u32 => [next(); 100000].len
+```
+
+```errors
+function 'calls' needs more than 50000 registers
+```
+
+```ents
+export func reads(x: u8) -> u32 => [x; 100000].len
+```
+
+```errors
+function 'reads' needs more than 50000 registers
+```
+
+```ents
+export func nested() -> u32 => [[0:u8, 1]; 100000].len
+```
+
+```errors
+function 'nested' needs more than 50000 registers
+```
+
+```ents
+export func typed() -> u32 => ([0; 100000]:[100000]u8).len
+```
+
+```errors
+function 'typed' needs more than 50000 registers
+```
+
+```ents
+export func tuples() -> u32 => [(0:u8, 1:u8); 100000].len
+```
+
+```errors
+function 'tuples' needs more than 50000 registers
+```
+
 <!-- spec:end -->

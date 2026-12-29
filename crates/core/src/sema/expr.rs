@@ -196,11 +196,12 @@ impl<'a> Checker<'a> {
                 // A number is no address
                 if self.types().is_address(want) && set.is_int() {
                     let (shown, to) = (set.show(), self.show(want));
-                    let written = span.text(self.source);
-                    self.error(
-                        span.start,
-                        format!("{prefix}cannot assign {shown} to {to}: an address needs an explicit cast ({written} as {to})"),
-                    );
+                    // (the number as it is written, parentheses aside,
+                    // and in parentheses where it is more than a literal)
+                    let inner = ungrouped_span(self.source, span);
+                    let (at, written) = (inner.start, inner.text(self.source));
+                    let written = if self.written_literal_at(span) { written.to_string() } else { format!("({written})") };
+                    self.error(at, format!("{prefix}cannot assign {shown} to {to}: an address needs an explicit cast ({written} as {to})"));
                     return Expr::error(span);
                 }
                 if let Some((at, message)) = self.literal_problem(&value, &set, want, self.taking) {
@@ -1298,7 +1299,20 @@ impl<'a> Checker<'a> {
                     self.unsupported(span, "a view of memory as a type");
                     return Expr::error(span);
                 }
-                self.field(value, name, span)
+                // A fill of a constant number that is only measured has
+                // nothing to run: it is not written, and its length is one
+                // constant (any other literal is computed, then dropped)
+                let fill = name.text == "len"
+                    && matches!(self.ast.expr(self.ungrouped(*expr)).kind, ast::ExprKind::Repeat { .. })
+                    && matches!(&value.kind, ExprKind::Repeat(element, _) if element.number().is_some());
+                let value = self.field(value, name, span);
+                match value.kind {
+                    ExprKind::Size(len) if fill => {
+                        self.measured.insert(id.0);
+                        Expr { kind: ExprKind::Const(Const::Int(len.into())), ty: value.ty, span }
+                    }
+                    _ => value,
+                }
             }
             ast::ExprKind::TupleIndex { expr, index } => {
                 let value = self.infer(*expr);
@@ -3252,12 +3266,12 @@ fn settle_branches(value: &mut Expr, ty: &Ty) {
 
 /// Where an expression starts inside the parentheses around the whole of
 /// it: `((a + b))` starts at `a`, and `(a) + b` where it is written.
-pub(super) fn ungrouped(source: &str, span: Span) -> u32 {
+pub(super) fn ungrouped_span(source: &str, span: Span) -> Span {
     let bytes = source.as_bytes();
     let (mut start, mut end) = (span.start as usize, (span.end as usize).min(bytes.len()));
     loop {
         if end <= start || bytes[start] != b'(' || bytes[end - 1] != b')' {
-            return start as u32;
+            return Span { start: start as u32, end: end as u32 };
         }
         // The first parenthesis closes at the last one, and not before
         let mut depth = 0usize;
@@ -3270,7 +3284,7 @@ pub(super) fn ungrouped(source: &str, span: Span) -> u32 {
             depth == 0
         });
         if closes_at != Some(end - start - 1) {
-            return start as u32;
+            return Span { start: start as u32, end: end as u32 };
         }
         start += 1;
         end -= 1;
@@ -3281,6 +3295,11 @@ pub(super) fn ungrouped(source: &str, span: Span) -> u32 {
             end -= 1;
         }
     }
+}
+
+/// Where that is.
+pub(super) fn ungrouped(source: &str, span: Span) -> u32 {
+    ungrouped_span(source, span).start
 }
 
 /// Whether an expression is literals and operations on them alone: nothing

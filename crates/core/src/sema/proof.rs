@@ -32,7 +32,7 @@ use super::flow::{Flow, Value};
 use super::hints::{Fact, Shown};
 use super::hir::{Expr, ExprKind, LocalId, Ty};
 use super::sums::{Side, Sum};
-use super::types::{TyId, TyKind};
+use super::types::{Field, TyId, TyKind};
 use crate::syntax::ast::BinOp;
 
 /// What an operator knows of one of its operands, as a value of the type
@@ -469,6 +469,28 @@ impl<'a> Checker<'a> {
         match self.bound_of(ty, Some(site)) {
             Some(bound) if self.width(agreed).is_some() => self.below(agreed, Some(bound)),
             _ => agreed,
+        }
+    }
+
+    /// The type of a value with the range each number of a literal has:
+    /// what a `let` that writes no type is said to hold.
+    pub(super) fn with_ranges(&mut self, value: &Expr) -> TyId {
+        let ty = value.ty();
+        match &value.kind {
+            ExprKind::Repeat(element, n) => {
+                let elem = self.with_ranges(element);
+                self.program.types.array(*n, elem)
+            }
+            ExprKind::Tuple { parts, order: None, literal: Some(_) } => match self.types().kind(ty) {
+                TyKind::Tuple(fields) if fields.len() == parts.len() => {
+                    let names: Vec<_> = fields.iter().map(|field| field.name.clone()).collect();
+                    let fields = names.into_iter().zip(parts).map(|(name, part)| Field { name, ty: self.with_ranges(part) }).collect();
+                    self.program.types.tuple(fields)
+                }
+                _ => ty,
+            },
+            _ if self.width(ty).is_some() => self.own_bound(ty, ty, value),
+            _ => ty,
         }
     }
 

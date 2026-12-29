@@ -773,8 +773,17 @@ impl<'a> Checker<'a> {
         let elem = if parts.is_empty() {
             Some(self.program.types.lit(LitSet::Ints(Vec::new())))
         } else {
+            let untyped: Vec<bool> = parts.iter().map(|part| matches!(part.ty, Ty::Lit(_))).collect();
             let mut members: Vec<&mut Expr> = parts.iter_mut().collect();
-            self.agree(&mut members, Set::Elements, layout).map(|ty| self.id_of(&ty))
+            let elem = self.agree(&mut members, Set::Elements, layout).map(|ty| self.id_of(&ty));
+            // (a number with no type is of the element's type, with the
+            // range the literal has: what names it later names that)
+            if let Some(elem) = elem.filter(|&elem| self.types().bound(elem).is_some()) {
+                for (part, _) in parts.iter().zip(untyped).filter(|(part, untyped)| *untyped && part.constant().is_some()) {
+                    self.met_first.entry(part.span).or_insert(elem);
+                }
+            }
+            elem
         };
         self.agreeing -= 1;
         let Some(elem) = elem else { return Expr::error(span) };
@@ -988,8 +997,10 @@ impl<'a> Checker<'a> {
                     self.error(span.start, format!("{shown} has no .len: its length is found by a scan for its zero, cstr_len({text})"));
                     return Expr::error(span);
                 }
-                TyKind::Many { .. } if name.text == "len" => {
-                    let shown = self.show(ty);
+                TyKind::Many { to, .. } if name.text == "len" => {
+                    // (said of the elements it points at, writable or not)
+                    let unbounded = self.program.types.many(false, to);
+                    let shown = self.show(unbounded);
                     self.error(span.start, format!("cannot get .len on unbounded array {shown} - length is unknown"));
                     return Expr::error(span);
                 }
@@ -2444,6 +2455,23 @@ impl<'a> Checker<'a> {
                 let (target, ty) = self.target(*of)?;
                 if ty == TyId::ERROR {
                     return None;
+                }
+                // (the length of a fixed array is a constant of its type:
+                // nothing stores it, so it is no place. Its address is
+                // refused as where it is read.)
+                if matches!(self.types().kind(ty), TyKind::Array { .. }) {
+                    match name.text.as_str() {
+                        "len" => {
+                            let shown = self.show(ty);
+                            self.error(at, format!("cannot assign to .len: the length of {shown} is a constant of its type"));
+                            return None;
+                        }
+                        "ptr" => {
+                            self.infer(e);
+                            return None;
+                        }
+                        _ => {}
+                    }
                 }
                 let index = self.slice_part(ty, &name.text);
                 match index {

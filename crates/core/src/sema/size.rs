@@ -42,6 +42,8 @@ pub(super) struct Seen {
     pub literal: bool,
     /// A name of a def: the def's value, which is counted in its place
     pub def: Option<ExprId>,
+    /// A number that has its type written on it: `0:u8`
+    pub typed: bool,
 }
 
 /// What adds to the count, where, and what to say of it if the count goes
@@ -58,7 +60,9 @@ enum Shown {
     /// A value of so many registers, written out so many times: the spans
     /// it may have in the typed tree, the innermost last, and in a def's
     /// value those of the name it stands for
-    Value(Vec<Span>, Vec<Span>, TyId, u64),
+    /// (and what was seen of it: its type, and whether it is a number
+    /// written with none)
+    Value(Vec<Span>, Vec<Span>, TyId, u64, bool),
 }
 
 /// What the typed tree has at each span: the type the value has in the
@@ -143,7 +147,7 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         if let Some(seen) = self.seen.get_mut(id.0 as usize) {
-            *seen = Some(Seen { ty, registers, literal, def });
+            *seen = Some(Seen { ty, registers, literal, def, typed: false });
         }
     }
 
@@ -231,9 +235,20 @@ impl<'a> Checker<'a> {
             let shown = match u.shown {
                 Shown::Nothing => None,
                 Shown::Variable(name, ty) => Some(format!("{name}: {} is {}", self.show(ty), u.n)),
-                Shown::Value(spans, standing, ty, copies) => {
+                Shown::Value(spans, standing, seen, copies, untyped) => {
                     let laid = || spans.iter().rev().find_map(|span| self.laid_types.get(span).copied());
-                    let ty = finals.ty(&spans).or_else(|| finals.ty(&standing)).or_else(laid).unwrap_or(ty);
+                    let last = finals.ty(&spans).or_else(|| finals.ty(&standing)).or_else(laid).unwrap_or(seen);
+                    // (a constant is of the type it was written with, and
+                    // a number with none of the type the literal it is an
+                    // element of gave it: a set around them that agrees on
+                    // a wider range gives them no other name)
+                    let constant = finals.at(&spans).is_some_and(|(_, constant)| constant);
+                    let own = match (untyped, constant) {
+                        (true, _) => spans.iter().rev().find_map(|span| self.met_first.get(span).copied()),
+                        (false, true) => Some(seen),
+                        (false, false) => None,
+                    };
+                    let ty = own.filter(|&own| self.types().base(own) == self.types().base(last)).unwrap_or(last);
                     let times = if copies > 1 { format!(", written out {copies} times,") } else { String::new() };
                     Some(format!("{}{times} is {}", self.show(ty), u.n))
                 }
@@ -260,7 +275,13 @@ impl<'a> Checker<'a> {
 
 impl<'a> Counter<'_, 'a> {
     fn seen(&self, id: ExprId) -> Seen {
-        self.checker.seen.get(id.0 as usize).copied().flatten().unwrap_or(Seen { ty: TyId::ERROR, registers: 1, literal: false, def: None })
+        self.checker.seen.get(id.0 as usize).copied().flatten().unwrap_or(Seen {
+            ty: TyId::ERROR,
+            registers: 1,
+            literal: false,
+            def: None,
+            typed: false,
+        })
     }
 
     /// `(x)` and `x: T` are `x`. Gives the spans passed, the outermost first.
@@ -370,7 +391,11 @@ impl<'a> Counter<'_, 'a> {
     fn count(&mut self, spans: &[Span], seen: Seen, copies: u64) {
         let n = seen.registers.max(1);
         let own = n.saturating_mul(copies);
-        let shown = if n > 1 || copies > 1 { Shown::Value(spans.to_vec(), self.standing.clone(), seen.ty, copies) } else { Shown::Nothing };
+        let shown = if n > 1 || copies > 1 {
+            Shown::Value(spans.to_vec(), self.standing.clone(), seen.ty, copies, seen.literal && !seen.typed)
+        } else {
+            Shown::Nothing
+        };
         self.uses.push(Use { at: self.site, n: own, shown });
     }
 
@@ -400,7 +425,9 @@ impl<'a> Counter<'_, 'a> {
         let (id, spans) = self.inner(written);
         let e = ast.expr(id);
         // (what is written around it may say its type: `0:u8`)
-        let mut seen = Seen { ty: self.seen(written).ty, ..self.seen(id) };
+        let outer = self.seen(written);
+        let mut seen = Seen { ty: outer.ty, ..self.seen(id) };
+        seen.typed = seen.literal && !outer.literal;
         let one = self.one(id, &spans);
         let here = self.finals.ty(&spans).unwrap_or(seen.ty);
         // (a number with no type is shown as the type it meets, which is
@@ -452,7 +479,7 @@ impl<'a> Counter<'_, 'a> {
                     self.count(&spans, seen, n);
                 }
                 let (literal, literal_spans) = self.inner(*operand);
-                self.count(&literal_spans, Seen { ty: seen.ty, registers: 1, literal: false, def: None }, n);
+                self.count(&literal_spans, Seen { ty: seen.ty, registers: 1, literal: false, def: None, typed: false }, n);
                 self.in_memory(literal, n);
             }
             // What `&` takes the address of is not computed
@@ -532,7 +559,7 @@ impl<'a> Counter<'_, 'a> {
                 // numbers alone is that number, with or without a type:
                 // the tree has the constant in its place.)
                 let constant = self.finals.at(&spans).is_some_and(|(_, constant)| constant);
-                if !one && !constant {
+                if !one && !constant && !self.checker.measured.contains(&id.0) {
                     self.value(*expr, n, true, false);
                 }
             }
@@ -602,7 +629,7 @@ impl<'a> Counter<'_, 'a> {
                     if !held {
                         let ty = self.checker.shorthand.get(&arg.span.start).copied().unwrap_or(TyId::ERROR);
                         let registers = if ty == TyId::ERROR { 1 } else { self.checker.types().count(ty) };
-                        self.count(&[arg.span], Seen { ty, registers, literal: false, def: None }, n);
+                        self.count(&[arg.span], Seen { ty, registers, literal: false, def: None, typed: false }, n);
                     }
                 }
             }
