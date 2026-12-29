@@ -146,8 +146,9 @@ pub fn run_tests(bytes: &[u8]) -> Result<usize, String> {
     let (ran, failed) = encantis_cli::run_tests(bytes)?;
     match failed.first() {
         None => Ok(ran.len()),
-        Some(failure) => Err(match failure.assert {
-            Some(offset) => format!("{} failed: assert at offset {offset}", failure.test),
+        Some(failure) => Err(match failure.at {
+            Some(offset) if offset >= 0 => format!("{} failed: assert at offset {offset}", failure.test),
+            Some(site) => format!("{} failed: a check of the test build, {site}", failure.test),
             None => format!("{} failed: {}", failure.test, failure.trap),
         }),
     }

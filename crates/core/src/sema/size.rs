@@ -892,7 +892,7 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
         ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
             find_in_expr(a, finals)
         }
-        ExprKind::Part { of, .. } | ExprKind::Known { of, .. } => find_in_expr(of, finals),
+        ExprKind::Part { of, .. } | ExprKind::Known { of, .. } | ExprKind::Promised { value: of, .. } => find_in_expr(of, finals),
         ExprKind::Binary(_, a, b)
         | ExprKind::ShrExact(a, b)
         | ExprKind::Compare(_, a, b)

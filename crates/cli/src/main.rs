@@ -54,6 +54,10 @@ fn run() -> ExitCode {
         eprintln!("{}", d.render(file, &source, &index));
     }
     let Some(module) = &compiled.module else {
+        // (a file that does not check counts as one failure)
+        if command == "test" {
+            println!("\n0 passed, 1 failed");
+        }
         return ExitCode::FAILURE;
     };
     debug_assert!(!compiled.diagnostics.iter().any(|d| d.severity == Severity::Error));
@@ -77,17 +81,12 @@ fn run() -> ExitCode {
         "test" => {
             let bytes = emit(module);
             encantis_cli::validate(&bytes).and_then(|_| encantis_cli::run_tests(&bytes)).and_then(|(ran, failed)| {
-                for failure in &failed {
-                    let name = failure.test.trim_start_matches("test:");
-                    match failure.assert {
-                        Some(offset) => {
-                            let (line, col) = index.line_col(&source, offset);
-                            println!("FAIL {name}: assert at {file}:{line}:{col}");
-                        }
-                        None => println!("FAIL {name}: {}", failure.trap),
-                    }
+                if ran.is_empty() {
+                    println!("No tests found");
                 }
-                println!("{} passed, {} failed", ran.len() - failed.len(), failed.len());
+                for line in encantis_cli::report(file, &source, &module.report, &ran, &failed).iter().filter(|_| !ran.is_empty()) {
+                    println!("{line}");
+                }
                 if failed.is_empty() {
                     Ok(())
                 } else {

@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use crate::sema::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Program, Stmt, Target, Ty};
 use crate::sema::types::{TyId, TyKind, ValType};
 use crate::syntax::ast::BinOp;
-use crate::wasm::{Export, ExportKind, Func, Global, Import, Instr, Memory, Module, Op};
+use crate::wasm::{Export, ExportKind, Fault, Func, Global, Import, Instr, Memory, Module, Op, Site};
 
 mod memory;
 
@@ -84,8 +84,9 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
         module.memory = Some(Memory { pages: pages as u32, export: memory.export.clone() });
     }
     module.data = layout.segments.iter().map(|s| crate::wasm::Data { offset: s.offset, bytes: s.bytes.clone() }).collect();
-    let asserts = tests && program.funcs.iter().any(|f| has_assert(&f.body));
-    if asserts {
+    // A test build says where it fails: a false `assert` of a test, and
+    // what the program is trusted with elsewhere (reference 12.5)
+    if tests {
         module.imports.push(Import {
             module: "test".into(),
             name: ASSERT_FAIL.into(),
@@ -100,10 +101,14 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
     // A global is a wasm global for each of its registers, named and
     // exported with what tells the register apart: `size_w`, `size_h`
     let mut global_first = Vec::with_capacity(program.globals.len());
+    // (and for each wasm global: the name of a plain pointer that has no
+    // value until the program sets it)
+    let mut unset: Vec<Option<String>> = Vec::new();
     let mut global_names: HashMap<String, ()> = HashMap::new();
     for global in &program.globals {
         global_first.push(module.globals.len() as u32);
         let registers = program.types.val_types(global.ty);
+        unset.extend((0..registers.len()).map(|i| global.unset.get(i).cloned().flatten()));
         // (a name another global has already takes a prefix)
         let named = |n: u32| -> Vec<String> {
             let prefix = if n == 0 { String::new() } else { format!("_{n}_") };
@@ -154,12 +159,21 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
             gives.insert(numbers[i], (program.types.count(func.result) + back) as u32);
         }
     }
-    let known = Known { places: &places, numbers: &numbers, written, globals: &global_first, gives: &gives, data: &layout.addresses };
+    let known = Known {
+        places: &places,
+        numbers: &numbers,
+        written,
+        globals: &global_first,
+        unset: &unset,
+        gives: &gives,
+        data: &layout.addresses,
+    };
+    let mut sites: Vec<Site> = Vec::new();
     for (i, func) in program.funcs.iter().enumerate() {
         if numbers[i] == u32::MAX {
             continue;
         }
-        let lowered = FuncLower::new(program, func, known, imports, asserts, &mut helpers).lower();
+        let lowered = FuncLower::new(program, func, known, imports, tests, &mut helpers, &mut sites).lower();
         let deep = nesting(&lowered.body);
         if deep > MAX_NESTING {
             let what = match &func.test {
@@ -174,6 +188,9 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
             ));
         }
         module.funcs.push(lowered);
+        if let (Some(export), Some(title)) = (&func.test, &func.title) {
+            module.report.tests.push((export.clone(), title.clone()));
+        }
         let export = func.export.as_ref().or(func.test.as_ref());
         if let Some(name) = export {
             exports.push((func.span.start, Export { name: name.clone(), kind: ExportKind::Func(numbers[i]) }));
@@ -208,8 +225,11 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
     for helper in helpers {
         module.funcs.push(match helper {
             Helper::MulHi => mul_hi(),
+            Helper::CastNot0 => cast_check(None),
+            Helper::CastBelow(ty) => cast_check(Some(ty)),
         });
     }
+    module.report.sites = sites;
     if errors.is_empty() {
         Ok(module)
     } else {
@@ -224,48 +244,6 @@ fn written(mut e: &Expr) -> &Expr {
         e = of;
     }
     e
-}
-
-fn has_assert(body: &[Stmt]) -> bool {
-    body.iter().any(|stmt| match stmt {
-        Stmt::Assert { .. } => true,
-        Stmt::If { branches, otherwise } => branches.iter().any(|(c, b)| expr_has_assert(c) || has_assert(b)) || has_assert(otherwise),
-        Stmt::Loop { body, .. } | Stmt::Do { body, .. } => has_assert(body),
-        // (a condition and a count can hold one, in the block of an `if`)
-        Stmt::While { cond: head, body } | Stmt::For { count: head, body, .. } | Stmt::Each { of: head, body, .. } => {
-            expr_has_assert(head) || has_assert(body)
-        }
-        Stmt::Set(_, e) | Stmt::Let(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_assert(e),
-        Stmt::Store(place, value) => expr_has_assert(place) || expr_has_assert(value),
-        Stmt::Return { value, when } => value.iter().chain(when).any(expr_has_assert),
-        Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr_has_assert),
-    })
-}
-
-fn expr_has_assert(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::If { branches, otherwise } => {
-            let block = |b: &hir::Block| has_assert(&b.stmts) || b.value.as_ref().is_some_and(|v| expr_has_assert(v));
-            branches.iter().any(|(c, b)| expr_has_assert(c) || block(b)) || otherwise.as_ref().is_some_and(block)
-        }
-        ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
-            expr_has_assert(a)
-        }
-        ExprKind::Part { of, .. } | ExprKind::Known { of, .. } => expr_has_assert(of),
-        ExprKind::Tuple { parts, .. } => parts.iter().any(expr_has_assert),
-        ExprKind::After(a, b) => expr_has_assert(a) || expr_has_assert(b),
-        ExprKind::Size(_) => false,
-        ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) | ExprKind::Compare(_, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) => {
-            expr_has_assert(a) || expr_has_assert(b)
-        }
-        ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter().any(expr_has_assert),
-        ExprKind::At { address: a, .. } | ExprKind::Offset { base: a, .. } => expr_has_assert(a),
-        ExprKind::Move { base, index, .. } => expr_has_assert(base) || expr_has_assert(index),
-        ExprKind::Checked { of, index, fallback, .. } => expr_has_assert(of) || expr_has_assert(index) || expr_has_assert(fallback),
-        ExprKind::Range { of, start, end, .. } => expr_has_assert(of) || start.iter().chain(end.iter()).any(|bound| expr_has_assert(bound)),
-        ExprKind::Cell { stores, .. } => stores.iter().any(|(_, value)| expr_has_assert(value)),
-        ExprKind::Error | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Data(_) | ExprKind::Stored => false,
-    }
 }
 
 /// A constant of a type as the instruction that gives it.
@@ -319,6 +297,9 @@ struct Known<'a> {
     written: u32,
     /// The first wasm global of each global
     globals: &'a [u32],
+    /// For each wasm global: how a report names it, where it is a plain
+    /// pointer of a global declared with no value
+    unset: &'a [Option<String>],
     /// How many values a call of a function leaves, by its number
     gives: &'a HashMap<u32, u32>,
     /// The address of each literal laid out in memory
@@ -357,6 +338,12 @@ struct Exit {
 #[derive(Clone, Copy, PartialEq)]
 enum Helper {
     MulHi,
+    /// Of a test build: gives a number made a plain pointer back, or
+    /// fails where it is 0
+    CastNot0,
+    /// Of a test build: gives a number cast to a ranged type back, or
+    /// fails where it is not below the bound
+    CastBelow(ValType),
 }
 
 struct FuncLower<'a> {
@@ -370,6 +357,8 @@ struct FuncLower<'a> {
     /// written: their locals are named by it
     kept_calls: Vec<(&'static str, u32)>,
     helpers: &'a mut Vec<Helper>,
+    /// Of a test build: the places that fail with a negative number
+    sites: &'a mut Vec<Site>,
     known: Known<'a>,
     /// How many counts of loops are kept in locals so far
     counts: u32,
@@ -391,7 +380,10 @@ struct FuncLower<'a> {
     /// The deferred calls of each open block, in the order written
     deferred: Vec<Vec<Expr>>,
     imports: u32,
-    /// A test build: a false assert reports where it is.
+    /// A test build: a read of a global that may not be set is checked
+    tests: bool,
+    /// And, in a test of it: a false `assert` of the test's own
+    /// statements, or of a body put in among them, reports where it is
     asserts: bool,
     /// In the value of a store that reads its place: the address, and the
     /// bytes on from it
@@ -415,8 +407,9 @@ impl<'a> FuncLower<'a> {
         func: &'a hir::Func,
         known: Known<'a>,
         imports: u32,
-        asserts: bool,
+        tests: bool,
         helpers: &'a mut Vec<Helper>,
+        sites: &'a mut Vec<Site>,
     ) -> FuncLower<'a> {
         let mut locals = vec![Vec::new(); func.locals.len()];
         let mut slots = Vec::new();
@@ -467,6 +460,7 @@ impl<'a> FuncLower<'a> {
             slots,
             kept_calls: Vec::new(),
             helpers,
+            sites,
             known,
             counts: 0,
             exit: None,
@@ -478,7 +472,8 @@ impl<'a> FuncLower<'a> {
             frames: Vec::new(),
             deferred: Vec::new(),
             imports,
-            asserts,
+            tests,
+            asserts: tests && func.test.is_some(),
             stored: None,
             len_at: None,
         }
@@ -518,6 +513,32 @@ impl<'a> FuncLower<'a> {
             Some(n) => n as u32,
             None => self.kept_local(name, ty, at),
         }
+    }
+
+    /// A place where a test build fails: the negative number it gives
+    /// `__assert_fail` there.
+    fn site(&mut self, offset: u32, fault: Fault) -> i32 {
+        self.sites.push(Site { offset, fault });
+        -(self.sites.len() as i32)
+    }
+
+    /// A read of one wasm global, by the expression at `at`. In a test
+    /// build a plain pointer of a global declared with no value is tested
+    /// first: while it is 0 the read fails, and says which it is.
+    fn global_get(&mut self, n: u32, at: u32) -> Instr {
+        let name = match self.known.unset.get(n as usize) {
+            Some(Some(name)) if self.tests => name.clone(),
+            _ => return Instr::GlobalGet(n),
+        };
+        let site = self.site(at, Fault::Unset(name));
+        let fails = Instr::If {
+            label: None,
+            result: Vec::new(),
+            cond: Box::new(Instr::op1(Op::I32Eqz, Instr::GlobalGet(n))),
+            then: vec![Instr::Call(0, vec![Instr::I32Const(site)]), Instr::Unreachable],
+            otherwise: Vec::new(),
+        };
+        Instr::Block { label: String::new(), result: vec![ValType::I32], body: vec![fails, Instr::GlobalGet(n)] }
     }
 
     /// The number of a function the compiler adds.
@@ -1134,7 +1155,7 @@ impl<'a> FuncLower<'a> {
                     }
                     ExprKind::Global(global) => {
                         let start = self.known.globals[global.0 as usize] + first as u32;
-                        (start..start + count as u32).map(Instr::GlobalGet).collect()
+                        (start..start + count as u32).map(|n| self.global_get(n, e.span.start)).collect()
                     }
                     _ => {
                         let value = self.values(of);
@@ -1182,10 +1203,12 @@ impl<'a> FuncLower<'a> {
             ExprKind::Local(local) => self.locals[local.0 as usize].iter().map(|&slot| Instr::LocalGet(slot)).collect(),
             ExprKind::Global(global) => {
                 let start = self.known.globals[global.0 as usize];
-                (start..start + self.program.types.count(ty) as u32).map(Instr::GlobalGet).collect()
+                (start..start + self.program.types.count(ty) as u32).map(|n| self.global_get(n, e.span.start)).collect()
             }
             // One instruction leaves all of the value: a call, an `if`
-            ExprKind::Call(..) | ExprKind::If { .. } | ExprKind::Checked { .. } | ExprKind::Error => vec![self.expr(e).0],
+            ExprKind::Call(..) | ExprKind::If { .. } | ExprKind::Checked { .. } | ExprKind::Promised { .. } | ExprKind::Error => {
+                vec![self.expr(e).0]
+            }
             // (an address is one register, and so is what a compound
             // assignment reads of its place)
             ExprKind::At { .. }
@@ -1563,6 +1586,7 @@ impl<'a> FuncLower<'a> {
             | ExprKind::And(..)
             | ExprKind::Or(..)
             | ExprKind::Convert(..)
+            | ExprKind::Promised { .. }
             | ExprKind::Call(..)
             | ExprKind::Builtin(..)
             | ExprKind::If { .. }
@@ -1652,7 +1676,7 @@ impl<'a> FuncLower<'a> {
                 branches.iter().any(|(c, b)| expr(c) || block(b)) || otherwise.as_ref().is_some_and(block)
             }
             Neg(a) | Complement(a) | Not(a) | Convert(_, a) | Repeat(a, _) => expr(a),
-            Part { of, .. } | Known { of, .. } => expr(of),
+            Part { of, .. } | Known { of, .. } | Promised { value: of, .. } => expr(of),
             Tuple { parts, .. } => parts.iter().any(expr),
             Binary(_, a, b) | ShrExact(a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) | After(a, b) => expr(a) || expr(b),
             At { address: a, .. } | Offset { base: a, .. } => expr(a),
@@ -1702,7 +1726,25 @@ impl<'a> FuncLower<'a> {
             ExprKind::Local(local) => {
                 (self.locals[local.0 as usize].first().map_or(Instr::Seq(0, Vec::new()), |&slot| Instr::LocalGet(slot)), true)
             }
-            ExprKind::Global(global) => (Instr::GlobalGet(self.known.globals[global.0 as usize]), true),
+            ExprKind::Global(global) => (self.global_get(self.known.globals[global.0 as usize], e.span.start), true),
+            ExprKind::Promised { value, below, at } => {
+                // (of the typed tree of a test build alone) The value goes
+                // through a function that fails where the cast is not
+                // true, and gives it back
+                let (value, normalized) = self.expr(value);
+                let site = self.site(*at, Fault::Cast { ty: self.program.types.show(ty), below: *below });
+                let args = match (below, vt) {
+                    (None, _) => vec![value, Instr::I32Const(site)],
+                    (Some(bound), Some(ValType::I64)) => vec![value, Instr::I64Const(*bound as i64), Instr::I32Const(site)],
+                    (Some(bound), _) => vec![value, Instr::I32Const(*bound as u32 as i32), Instr::I32Const(site)],
+                };
+                let helper = match (below, vt) {
+                    (None, _) => Helper::CastNot0,
+                    (Some(_), Some(ValType::I64)) => Helper::CastBelow(ValType::I64),
+                    (Some(_), _) => Helper::CastBelow(ValType::I32),
+                };
+                (Instr::Call(self.helper(helper), args), normalized)
+            }
             ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Part { .. } | ExprKind::After(..) => {
                 let mut values = self.values(e);
                 let one = if values.len() == 1 { values.pop().unwrap() } else { Instr::Seq(self.program.types.count(ty) as u32, values) };
@@ -2494,6 +2536,36 @@ fn changes(code: &Instr, read: &Instr) -> bool {
 }
 
 /// The high 64 bits of the product of two `u64`s, from their 32-bit halves.
+/// Of a test build: the function a cast's value goes through. It gives
+/// the value back, or fails at the site it is given: where the value is 0,
+/// or with a bound of the type, where it is not below it.
+fn cast_check(bound: Option<ValType>) -> Func {
+    use Instr::LocalGet;
+    let ty = bound.unwrap_or(ValType::I32);
+    let (true_of, site) = match bound {
+        None => (LocalGet(0), 1),
+        Some(ValType::I64) => (Instr::op2(Op::I64LtU, LocalGet(0), LocalGet(1)), 2),
+        Some(_) => (Instr::op2(Op::I32LtU, LocalGet(0), LocalGet(1)), 2),
+    };
+    let fails = Instr::If {
+        label: None,
+        result: Vec::new(),
+        cond: Box::new(Instr::op1(Op::I32Eqz, true_of)),
+        then: vec![Instr::Call(0, vec![LocalGet(site)]), Instr::Unreachable],
+        otherwise: Vec::new(),
+    };
+    let mut params = vec![("value".to_string(), ty)];
+    let name = match bound {
+        None => "__cast_not_0".to_string(),
+        Some(_) => {
+            params.push(("bound".to_string(), ty));
+            format!("__cast_below_{}", if ty == ValType::I64 { "i64" } else { "i32" })
+        }
+    };
+    params.push(("site".to_string(), ValType::I32));
+    Func { name, params, results: vec![ty], locals: Vec::new(), body: vec![fails, LocalGet(0)] }
+}
+
 fn mul_hi() -> Func {
     use Instr::{I64Const, LocalGet, LocalSet};
     let (a, b, al, ah, bl, bh, t, u) = (0, 1, 2, 3, 4, 5, 6, 7);

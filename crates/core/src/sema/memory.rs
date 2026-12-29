@@ -3074,10 +3074,32 @@ impl<'a> Checker<'a> {
         if !types.is_address(to) {
             return Ok(Expr { kind: ExprKind::Convert(super::hir::Conversion::Widen, Box::new(value)), ty: is(to), span });
         }
+        let number = !types.is_address(from);
+        let at = self.cast_at(&value);
         let mut value = value;
         value.ty = is(to);
         value.span = span;
-        Ok(value)
+        Ok(if number { self.promised(value, None, at) } else { value })
+    }
+
+    /// Where the `as` or `to` of a cast is written: after its operand and
+    /// what closes it.
+    pub fn cast_at(&self, operand: &Expr) -> u32 {
+        let after = operand.span.end as usize;
+        let rest = self.source.as_bytes().get(after..).unwrap_or_default();
+        (after + rest.iter().take_while(|b| b.is_ascii_whitespace() || **b == b')').count()) as u32
+    }
+
+    /// The value of a cast that says of it what no code of the program
+    /// checks: that a number made a plain pointer is not 0 (`below` is
+    /// none), or that it is below a bound. A test build checks it where it
+    /// runs, and its typed tree alone marks it; a constant is checked here.
+    pub fn promised(&self, value: Expr, below: Option<u64>, at: u32) -> Expr {
+        if !self.tests || value.known().is_some() {
+            return value;
+        }
+        let (ty, span) = (value.ty.clone(), value.span);
+        Expr { kind: ExprKind::Promised { value: Box::new(value), below, at }, ty, span }
     }
 
     /// What to write in place of the address 0, where a plain pointer is

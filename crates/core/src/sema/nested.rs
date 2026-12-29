@@ -694,6 +694,7 @@ impl<'a> Checker<'a> {
             ends,
             export: None,
             test: None,
+            title: None,
             of_test: self.cx.test.is_some(),
             captures,
             nested_in: Some(self.cx.id),

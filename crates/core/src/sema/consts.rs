@@ -344,6 +344,7 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
             _ => None,
         },
         ExprKind::Convert(how, a) => convert(*how, &value(a)?, a.ty(), e.ty()),
+        ExprKind::Promised { value: of, .. } => value(of),
         ExprKind::Builtin(builtin @ (Builtin::Min | Builtin::Max), operands) => match (value(operands.first()?)?, value(operands.get(1)?)?)
         {
             (Const::Int(x), Const::Int(y)) => Some(Const::Int(if (*builtin == Builtin::Min) == (x < y) { x } else { y })),

@@ -175,6 +175,11 @@ pub struct Global {
     pub export: Option<String>,
     /// Where it is declared: the exports are in the order they are written
     pub at: u32,
+    /// Declared with no value: for each register that is a plain pointer,
+    /// how a report names it (`gen`, `heap.items`, `ends[1]`). It is 0
+    /// until the program sets it, and a test build checks each read of it
+    /// (reference 3.3). Empty for a global that has a value.
+    pub unset: Vec<Option<String>>,
 }
 
 /// A variable of the function around a nested function that it uses: its
@@ -210,6 +215,9 @@ pub struct Func {
     pub stmts: Vec<(u32, u32, u32)>,
     /// A `test` block: the name it is exported under in a test build.
     pub test: Option<String>,
+    /// And its name as a report shows it, after those of its groups:
+    /// `group > name`
+    pub title: Option<String>,
     /// A test, or a function declared in one
     pub of_test: bool,
     /// Of a nested function: what it captures, in the order the function
@@ -288,7 +296,7 @@ impl Expr {
             ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
                 a.each(visit)
             }
-            ExprKind::Part { of, .. } | ExprKind::Known { of, .. } => of.each(visit),
+            ExprKind::Part { of, .. } | ExprKind::Known { of, .. } | ExprKind::Promised { value: of, .. } => of.each(visit),
             ExprKind::At { address, .. } => address.each(visit),
             ExprKind::Offset { base, .. } => base.each(visit),
             ExprKind::Move { base, index, .. } => {
@@ -417,6 +425,8 @@ impl Expr {
             | ExprKind::Data(_)
             | ExprKind::Cell { .. }
             | ExprKind::Stored => None,
+            // (a constant of which a cast says something is the constant)
+            ExprKind::Promised { value, .. } => value.known(),
         }
     }
 
@@ -576,6 +586,16 @@ pub enum ExprKind {
     /// In the value of a `Stmt::Store` that reads its place (`p.x += 1`):
     /// what the place holds, read at the address the store computed.
     Stored,
+    /// `x as *u8`: the value, of which the cast says what no code of the
+    /// program checks: that a number made a plain pointer is not 0
+    /// (`below` is none), or that it is below a bound. The program is
+    /// taken at its word, and a test build alone checks it, and fails at
+    /// `at`, where the cast's `as` or `to` is written (reference 12.5).
+    Promised {
+        value: Box<Expr>,
+        below: Option<u64>,
+        at: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -17,6 +17,37 @@ pub struct Module {
     pub exports: Vec<Export>,
     /// The data segments, in the order of their addresses
     pub data: Vec<Data>,
+    /// Of a test build: what its runner says of it, which is no part of
+    /// its bytes
+    pub report: Report,
+}
+
+/// What the runner of a test build needs to say what failed (reference
+/// 12.5): the tests by the names they are exported under, with their names
+/// as they are written, and what each negative number given to
+/// `test.__assert_fail` stands for, the first for -1.
+#[derive(Debug, Default)]
+pub struct Report {
+    pub tests: Vec<(String, String)>,
+    pub sites: Vec<Site>,
+}
+
+/// A place where a test build checks what the program is trusted with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Site {
+    /// Where it is in the source
+    pub offset: u32,
+    pub fault: Fault,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fault {
+    /// A plain pointer of a global declared with no value is read before
+    /// it is set: the global, or the part of it
+    Unset(String),
+    /// A cast is not true: its type, and the bound its value is not
+    /// below, or none where the value is 0
+    Cast { ty: String, below: Option<u64> },
 }
 
 /// Bytes that are in memory when the module starts, from `offset` on.

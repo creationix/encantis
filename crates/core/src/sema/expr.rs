@@ -363,7 +363,7 @@ impl<'a> Checker<'a> {
                 ExprKind::Call(..) | ExprKind::Builtin(..) | ExprKind::If { .. } => None,
                 // (what is read of memory is no variable)
                 ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => None,
-                ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored => None,
+                ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => None,
             }
         }
         let Some(local) = find(value, value.ty()) else { return String::new() };
@@ -539,7 +539,7 @@ impl<'a> Checker<'a> {
             ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Convert(..) | ExprKind::Call(..) => true,
             // (what is read of memory, and an address, has its type)
             ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => true,
-            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored => true,
+            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => true,
         };
         value.ty = is(ty);
         if !ok {
@@ -759,7 +759,9 @@ impl<'a> Checker<'a> {
             // (what is read of memory, and an address, is known where the
             // program runs)
             ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => return true,
-            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored => return true,
+            ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => {
+                return true
+            }
         };
         let Some(numbers) = operands.iter().map(|e| e.known()).collect::<Option<Vec<(Const, bool)>>>() else { return true };
         // (constants alone, and whether nothing runs for any of them)
@@ -1763,8 +1765,12 @@ impl<'a> Checker<'a> {
         let written = value.span.text(self.source).to_string();
         match cast_rule(self.types(), from, to, how, &written) {
             Ok(Some(how)) => {
+                let at = self.cast_at(&value);
                 let mut converted = self.convert(how, value, to);
                 converted.span = span;
+                if self.types().is_address(to) && !self.types().is_address(from) {
+                    return self.promised(converted, None, at);
+                }
                 converted
             }
             Ok(None) => {
@@ -2496,7 +2502,7 @@ fn literals_alone(value: &Expr) -> bool {
         ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Call(..) | ExprKind::If { .. } => false,
         // (memory is read where the program runs)
         ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => false,
-        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored => false,
+        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => false,
     }
 }
 
@@ -2553,7 +2559,7 @@ fn operators_of(e: &Expr, out: &mut Vec<&'static str>) {
         ExprKind::Error | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => {}
         ExprKind::Convert(..) | ExprKind::Call(..) | ExprKind::Builtin(..) => {}
         ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => {}
-        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored => {}
+        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => {}
     }
 }
 
@@ -2583,7 +2589,7 @@ fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(BigInt, u32, b
         ExprKind::Call(..) | ExprKind::Builtin(..) => None,
         // (what is read of memory has its type)
         ExprKind::At { .. } | ExprKind::Move { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. } => None,
-        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored => None,
+        ExprKind::Offset { .. } | ExprKind::Data(_) | ExprKind::Cell { .. } | ExprKind::Stored | ExprKind::Promised { .. } => None,
     }
 }
 

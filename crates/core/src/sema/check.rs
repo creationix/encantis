@@ -53,6 +53,7 @@ pub struct Checked {
 
 pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     let mut checker = Checker::new(ast, source);
+    checker.tests = options.tests;
     checker.module(options);
     // (what is told once the whole module is checked)
     for (at, message) in std::mem::take(&mut checker.late_errors) {
@@ -356,6 +357,9 @@ pub(super) struct Checker<'a> {
     /// value of a repeat) the expression being checked is inside: what
     /// one lays out waits for what the set is given to
     pub agreeing: u32,
+    /// A test build: its typed tree marks what the program is trusted with
+    /// and the build checks (reference 12.5)
+    pub tests: bool,
     /// What the parts of the literal being checked laid out so far, where
     /// it is one given a type: each has its turn when the literal is read
     pub meeting: Option<Vec<hir::DataId>>,
@@ -472,6 +476,7 @@ impl<'a> Checker<'a> {
             agreeing: 0,
             placing: 0,
             meeting: None,
+            tests: false,
             took: 0,
             part_at: None,
             compounding: false,
@@ -1172,7 +1177,8 @@ impl<'a> Checker<'a> {
         if !test.items.iter().any(|&s| is_test(s)) {
             let Some(leaf) = tests.get(*next) else { return };
             *next += 1;
-            let func = self.test(&leaf.export, written, leaf.test, leaf.span);
+            let mut func = self.test(&leaf.export, written, leaf.test, leaf.span);
+            func.title = Some(leaf.shown.clone());
             self.settle_data();
             let mut nested = std::mem::take(&mut self.nested_done);
             if keep {
@@ -1350,7 +1356,9 @@ impl<'a> Checker<'a> {
                         })
                         .collect();
                     self.addressed |= self.program.types.holds_address(declared);
-                    self.program.globals.push(hir::Global { name: name.to_string(), ty: declared, value: zeros, export, at });
+                    let mut unset = Vec::new();
+                    self.unset_parts(declared, name.to_string(), &mut unset);
+                    self.program.globals.push(hir::Global { name: name.to_string(), ty: declared, value: zeros, export, at, unset });
                 }
                 (Some(written), Some(declared)) if declared != TyId::ERROR => {
                     let zero = self.empty_text(declared);
@@ -1406,9 +1414,34 @@ impl<'a> Checker<'a> {
                 return;
             }
             self.addressed |= self.program.types.holds_address(ty);
-            self.program.globals.push(hir::Global { name: name.to_string(), ty, value: values, export, at });
+            self.program.globals.push(hir::Global { name: name.to_string(), ty, value: values, export, at, unset: Vec::new() });
         } else {
             self.error(expr.span.start, "global initializer must be a compile-time constant");
+        }
+    }
+
+    /// The plain pointers of a global declared with no value, for each
+    /// register of its type: how a report names the one that is read
+    /// before it is set (`gen`, `heap.items`, `ends[1]`).
+    fn unset_parts(&self, ty: TyId, path: String, out: &mut Vec<Option<String>>) {
+        use super::types::TyKind;
+        match self.types().kind(ty).clone() {
+            TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => out.push(Some(path)),
+            TyKind::Tuple(fields) => {
+                for (i, field) in fields.iter().enumerate() {
+                    let part = match &field.name {
+                        Some(name) => format!("{path}.{name}"),
+                        None => format!("{path}.{i}"),
+                    };
+                    self.unset_parts(field.ty, part, out);
+                }
+            }
+            TyKind::Array { len, elem } if self.types().count(elem) > 0 => {
+                for i in 0..len {
+                    self.unset_parts(elem, format!("{path}[{i}]"), out);
+                }
+            }
+            _ => out.extend((0..self.types().count(ty)).map(|_| None)),
         }
     }
 
@@ -1674,6 +1707,7 @@ impl<'a> Checker<'a> {
             ends: self.state.is_some(),
             export,
             test: None,
+            title: None,
             span,
         }
     }
@@ -1722,6 +1756,7 @@ impl<'a> Checker<'a> {
             ends,
             export: None,
             test: Some(name.to_string()),
+            title: None,
             span,
         }
     }
