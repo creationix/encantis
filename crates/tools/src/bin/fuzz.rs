@@ -8,7 +8,9 @@
 //!   fuzz --file FILE...     what both compilers make of a source
 //!   fuzz --probes FILE [--all]
 //!                           the same for each `--- NAME` section of a file:
-//!                           the ones that differ, or all of them
+//!                           the ones that differ, or all of them; a
+//!                           section `--- NAME on purpose: WHY` differs by
+//!                           a decision, and is counted apart
 //!   fuzz --reduce FILE [--workers W]
 //!                           each section of such a file that differs, made
 //!                           small while it shows the same difference
@@ -95,16 +97,30 @@ fn run() {
             });
             let all = args.iter().any(|a| a == "--all");
             let mut pair = Pair::start();
-            let (mut same, mut differ) = (0, 0);
+            let (mut same, mut differ, mut decided) = (0, 0, 0);
             for part in text.split("\n--- ").map(|p| p.strip_prefix("--- ").unwrap_or(p)) {
                 let Some((name, source)) = part.split_once('\n') else { continue };
-                if show(&mut pair, name.trim(), source, all) {
-                    same += 1;
-                } else {
-                    differ += 1;
+                // A probe that differs by a decision says which, after its
+                // name: `--- name on purpose: why`. It has to differ still
+                match name.trim().split_once(" on purpose: ") {
+                    None if show(&mut pair, name.trim(), source, all) => same += 1,
+                    None => differ += 1,
+                    Some((name, why)) => match pair.verdict(source) {
+                        Verdict::Differ(_, detail) => {
+                            println!("== {name}: not compared: on purpose: {why}");
+                            if all {
+                                println!("{}", detail.trim_end());
+                            }
+                            decided += 1;
+                        }
+                        _ => {
+                            println!("== {name}: is marked on purpose and does not differ: take the mark out");
+                            differ += 1;
+                        }
+                    },
                 }
             }
-            println!("same {same}, differ {differ}");
+            println!("same {same}, differ {differ}, on purpose {decided}");
             std::process::exit(if differ == 0 { 0 } else { 1 });
         }
         Some("--reduce") => {

@@ -1496,6 +1496,8 @@ class CheckContext {
   private namedResults: string[] = []
   // Several results are filled in order, except by a literal with names.
   resultsInOrder: ResolvedType | null = null
+  // The function being checked has several results, not one
+  private severalResults = false
   // The loops and dos open around the statement being checked, innermost
   // last, and how many were open at the innermost enclosing defer (null
   // outside one). A deferred expression can't return, or break or continue
@@ -1806,8 +1808,10 @@ class CheckContext {
       case 'AnnotationExpr': {
         if (!this.foldOperation(expr.expr, none)) return false
         const t = unwrap(this.exprTypes.get(expr) ?? VOID)
-        const value = t.kind === 'primitive' && isInteger(t) ? this.evalComptimeExpr(expr) : null
-        if (value?.kind === 'int') this.constants.set(expr, value)
+        // (a float constant widened is that number in the wider type,
+        // exactly: one constant, as `to` makes it)
+        const value = t.kind === 'primitive' && isNumeric(t) ? this.evalComptimeExpr(expr) : null
+        if (value?.kind === (isFloat(t) ? 'float' : 'int')) this.constants.set(expr, value as ComptimeValue)
         return true
       }
       case 'UnaryExpr':
@@ -5307,7 +5311,13 @@ class CheckContext {
         const literal = ungrouped(expr.object)
         // A known size is a constant expression only when evaluating
         // the receiver is itself constant (see knownValue).
-        const runs = literal.kind === 'IdentExpr' ? (this.readAs.get(literal) ?? this.lookup(literal.name))?.kind === 'global' : !this.isConstantInitializer(literal)
+        // A variable is read with nothing run, and so is a part of one that
+        // lies in its registers (t.a, v[1]): a global is not.
+        const reached = stepsFromName(literal)
+        const variable = reached && (this.readAs.get(reached.root) ?? this.lookup(reached.root.name))
+        const part = !!reached && reached.steps.length > 0 && !!variable && (variable.kind === 'local' || variable.kind === 'param')
+          && partAt(reached.root.name, variable.type, reached.steps) !== null
+        const runs = literal.kind === 'IdentExpr' ? variable?.kind === 'global' : !part && !this.isConstantInitializer(literal)
         if (runs) this.lengthRuns = true
         if (runs && !this.lengthsKnown) return null
         if (literal.kind === 'ArrayExpr') return { kind: 'int', value: BigInt(literal.elements.length) }
@@ -5870,6 +5880,8 @@ class CheckContext {
     const prevNames = this.namedResults
     this.namedResults = decl.body.kind === 'Block' ? results.flatMap(r => r.name ? [r.name] : []) : []
     this.currentReturnType = results.length === 1 ? results[0].type : tuple(results)
+    const prevSeveral = this.severalResults
+    this.severalResults = results.length > 1
     if (decl.body.kind === 'Block') {
       this.checkBody(decl.body)
       if (!this.frame?.sampledRepeat) {
@@ -5889,6 +5901,7 @@ class CheckContext {
     this.namedResults = prevNames
     this.currentScope = prevScope
     this.currentReturnType = prevReturnType
+    this.severalResults = prevSeveral
     // The literals of a nested function are the outermost function's to
     // settle, at its end (they are in its body).
     if (!nested) this.settleLiterals()
@@ -5902,7 +5915,8 @@ class CheckContext {
   private checkReturnValue(expr: AST.Expr): void {
     const type = this.currentReturnType ?? tuple([])
     const prev = this.resultsInOrder
-    this.resultsInOrder = type.kind === 'tuple' && type.fields.length > 1 ? tuple(type.fields) : null
+    // (one result that is a struct is that struct, its names its own: #871)
+    this.resultsInOrder = this.severalResults && type.kind === 'tuple' ? tuple(type.fields) : null
     try {
       this.grantedUpTo(this.reach(expr) > 0 || this.resultReached() ? 2 : 0, () => this.checkExpr(expr, this.resultsInOrder ?? type))
     } finally {
@@ -6141,6 +6155,24 @@ class CheckContext {
             || (inner.kind === 'CallExpr' && inner.callee.kind === 'IdentExpr' && inner.callee.name === 'view' && !this.lookup('view'))
           if (viewed) {
             this.error(stmt.span.start, `cannot assign to a part of a type view: it is worked out from its source, not stored — write to its elements, or to the source`)
+            this.writingTo = null
+            this.inferExpr(stmt.value)
+            break
+          }
+        }
+        // The length of a fixed array is a constant of its type, and its
+        // address is where it lies: neither is stored, so neither is a place
+        // (a slice's are its two parts, which are)
+        if (stmt.target.kind === 'MemberExpr' && stmt.target.member.kind === 'field' && targetType !== RECOVERY) {
+          const name = stmt.target.member.name
+          const object = this.exprTypes.get(stmt.target.object)
+          const of = object && unwrap(object)
+          const held = of?.kind === 'pointer' ? unwrap(of.pointee) : of
+          // (one with no length has its error where the length is read)
+          if (object && held?.kind === 'array' && (name === 'ptr' || (name === 'len' && isValueArray(held)))) {
+            this.error(stmt.target.span.start, name === 'len'
+              ? `cannot assign to .len: the length of ${typeToString(object)} is a constant of its type`
+              : `cannot assign to .ptr: the address of ${typeToString(object)} is where it lies, and is not stored`)
             this.writingTo = null
             this.inferExpr(stmt.value)
             break
@@ -7176,6 +7208,13 @@ class CheckContext {
         const inner = ungroupedType(type)
         if (inner !== type) return this.resolveType(inner)
         const fields = type.fields.map((f) => this.declaredField(f, this.resolveType(f.type)))
+        // Each name once, as in a literal: nothing would name the second field
+        const seen = new Set<string>()
+        for (const f of type.fields) {
+          if (f.ident === null) continue
+          if (seen.has(f.ident)) this.error(f.identSpan?.start ?? f.span.start, `field '${f.ident}' is declared twice`)
+          seen.add(f.ident)
+        }
         const made = tuple(fields, type.extern)
         if (type.extern) for (const [i, f] of fields.entries()) this.externField(f.type, f.name ?? String(i), type.fields[i].span.start)
         // A struct has at most 4294967295 bytes, as an array has: its size
@@ -11771,6 +11810,9 @@ class CheckContext {
             }
             this.defaultOperand(expr.object, objType)
             const receiver = ungrouped(expr.object)
+            // A fill of a constant number has nothing to run: it is not
+            // written, and its length is one constant. Any other literal is
+            // computed for what it does (a call, a check) and dropped.
             if (receiver.kind === 'RepeatExpr' && this.evalComptimeExpr(receiver.value)) {
               const length = this.evalComptimeExpr(expr)
               if (length) this.constants.set(expr, length)
@@ -20596,6 +20638,20 @@ function partNamed(type: ResolvedType, step: string): { type: ResolvedType; name
   if (u.kind === 'slice' && (step === '.ptr' || step === '.len')) return { type: primitive('u32'), names: [step] }
   if (u.kind === 'array' && isValueArray(u) && step[0] === '[') return { type: u.element, names: [step] }
   return null
+}
+
+// The name an expression starts with and the steps from it, each a field or
+// an element, parentheses aside: null for anything else
+function stepsFromName(expr: AST.Expr): { root: AST.IdentExpr; steps: string[] } | null {
+  const steps: string[] = []
+  let e = ungrouped(expr)
+  while (e.kind === 'MemberExpr' || e.kind === 'IndexExpr') {
+    const step = e.kind === 'MemberExpr' ? stepName(e) : '[0]'
+    if (step === null) return null
+    steps.unshift(step)
+    e = ungrouped(e.object)
+  }
+  return e.kind === 'IdentExpr' ? { root: e, steps } : null
 }
 
 // The part of a variable that steps lead to, with every way to write each

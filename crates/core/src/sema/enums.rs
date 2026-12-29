@@ -257,7 +257,7 @@ impl<'a> Checker<'a> {
     pub fn arm(&mut self, cond: &Cond, at: u32, word: &'static str) -> Arm {
         match cond {
             Cond::Expr(e) => {
-                let (cond, when_true, when_false) = self.bool_condition(*e);
+                let (cond, when_true, when_false) = self.condition(*e);
                 Arm { cond, when_true, when_false, binds: None, unknown: false }
             }
             Cond::Let { pattern, value, .. } => match &pattern.kind {

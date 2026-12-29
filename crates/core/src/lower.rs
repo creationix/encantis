@@ -220,6 +220,41 @@ fn expr_has_assert(e: &Expr) -> bool {
     }
 }
 
+/// Whether statements hold a `return`, however deep.
+fn has_return(body: &[Stmt]) -> bool {
+    body.iter().any(|stmt| match stmt {
+        Stmt::Return { .. } => true,
+        Stmt::Assert { .. } => false,
+        Stmt::If { branches, otherwise } => branches.iter().any(|(c, b)| expr_has_return(c) || has_return(b)) || has_return(otherwise),
+        Stmt::Loop { body, .. } | Stmt::Do { body, .. } => has_return(body),
+        Stmt::While { cond: head, body } | Stmt::For { count: head, body, .. } => expr_has_return(head) || has_return(body),
+        Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Hold(_, e) => expr_has_return(e),
+        Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr_has_return),
+        Stmt::Unreachable | Stmt::NoVariant => false,
+    })
+}
+
+fn expr_has_return(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::If { branches, otherwise } => {
+            let block = |b: &hir::Block| has_return(&b.stmts) || b.value.as_ref().is_some_and(|v| expr_has_return(v));
+            branches.iter().any(|(c, b)| expr_has_return(c) || block(b)) || otherwise.as_ref().is_some_and(block)
+        }
+        ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
+            expr_has_return(a)
+        }
+        ExprKind::Part { of, .. } | ExprKind::Known { of, .. } | ExprKind::Tag(of) | ExprKind::Payload { of, .. } => expr_has_return(of),
+        ExprKind::Tuple { parts, .. } | ExprKind::Variant { parts, .. } => parts.iter().any(expr_has_return),
+        ExprKind::After(a, b) | ExprKind::Held { value: a, then: b, .. } => expr_has_return(a) || expr_has_return(b),
+        ExprKind::Size(_) => false,
+        ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) | ExprKind::Compare(_, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) => {
+            expr_has_return(a) || expr_has_return(b)
+        }
+        ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter().any(expr_has_return),
+        ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => false,
+    }
+}
+
 /// A constant of a type as the instruction that gives it.
 fn constant(program: &Program, value: &Const, ty: TyId) -> Instr {
     match program.types.val_type(ty) {
@@ -374,6 +409,13 @@ struct FuncLower<'a> {
     frames: Vec<Frame>,
     /// The deferred calls of each open block, in the order written
     deferred: Vec<Vec<Expr>>,
+    /// What each deferred call of the function's own body kept its
+    /// builtins' operands in, by where the call is: it is one call, and
+    /// each way out that writes it out keeps them in the same locals
+    kept_again: std::collections::HashMap<(u32, u32), Vec<u32>>,
+    /// While such a call is written out: what it kept the first time, how
+    /// far along this time is, and whether this is the first time
+    replay: Option<(Vec<u32>, usize, bool)>,
     imports: u32,
     /// A test build: a false assert reports where it is.
     asserts: bool,
@@ -462,6 +504,8 @@ impl<'a> FuncLower<'a> {
             inlined: Vec::new(),
             frames: Vec::new(),
             deferred: Vec::new(),
+            kept_again: Default::default(),
+            replay: None,
             imports,
             asserts,
         }
@@ -483,7 +527,11 @@ impl<'a> FuncLower<'a> {
     }
 
     fn kept_local(&mut self, name: String, ty: ValType, at: u32) -> u32 {
+        if let Some(before) = self.kept_before() {
+            return before;
+        }
         let n = self.slots.len() as u32;
+        self.keeps(n);
         if self.depth > 0 {
             // (in a body put in: among that body's own)
             self.slots.push(Slot { name, ty, order: (3, 0, 0), declared: false });
@@ -1278,8 +1326,42 @@ impl<'a> FuncLower<'a> {
         let open = self.deferred.len();
         let calls: Vec<Expr> = self.deferred[open - blocks..].iter().rev().flat_map(|block| block.iter().rev().cloned()).collect();
         for call in calls {
+            let key = (call.span.start, call.span.end);
+            let around = self.replay.take();
+            if self.depth == 0 {
+                self.replay = Some(match self.kept_again.get(&key) {
+                    Some(kept) => (kept.clone(), 0, false),
+                    None => (Vec::new(), 0, true),
+                });
+            }
             self.stmt(&Stmt::Expr(call), out);
+            if let Some((kept, _, true)) = self.replay.take() {
+                self.kept_again.insert(key, kept);
+            }
+            self.replay = around;
         }
+    }
+
+    /// What a deferred call that is written out again kept the time before.
+    fn kept_before(&mut self) -> Option<u32> {
+        if self.depth > 0 {
+            return None;
+        }
+        match &mut self.replay {
+            Some((kept, at, false)) => {
+                let before = kept.get(*at).copied();
+                *at += 1;
+                before
+            }
+            _ => None,
+        }
+    }
+
+    fn keeps(&mut self, n: u32) -> u32 {
+        if let (0, Some((kept, _, true))) = (self.depth, &mut self.replay) {
+            kept.push(n);
+        }
+        n
     }
 
     fn stmt(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
@@ -1506,6 +1588,12 @@ impl<'a> FuncLower<'a> {
             _ => false,
         };
         if nothing {
+            // (a body put in that returns from inside it has its block all
+            // the same: the return is written, and the loop that holds it
+            // is what comes to nothing)
+            if let (Some(exit), true) = (&mut self.exit, has_return(body)) {
+                exit.used = true;
+            }
             return;
         }
         // The body is written before the count, and the count's own local
@@ -1882,7 +1970,9 @@ impl<'a> FuncLower<'a> {
         let e = written(e);
         let wat = self.kept(e);
         if let ExprKind::Convert(Conversion::Widen, inner) = &e.kind {
-            if self.val_type(inner.ty()) != self.val_type(ty) {
+            // (a cast that is written is an operation, kept as any is: it
+            // is longer than what it converts)
+            if inner.span == e.span && self.val_type(inner.ty()) != self.val_type(ty) {
                 let raw = self.kept(inner);
                 // (a plain read is cheaper widened twice than kept)
                 if raw.is_plain_read() {
@@ -1907,7 +1997,10 @@ impl<'a> FuncLower<'a> {
 
     /// Counts a call of a builtin that may keep operands in locals.
     fn kept_call(&mut self, builtin: &'static str) -> u32 {
-        match self.kept_calls.iter_mut().find(|(name, _)| *name == builtin) {
+        if let Some(before) = self.kept_before() {
+            return before;
+        }
+        let call = match self.kept_calls.iter_mut().find(|(name, _)| *name == builtin) {
             Some((_, n)) => {
                 *n += 1;
                 *n
@@ -1916,7 +2009,8 @@ impl<'a> FuncLower<'a> {
                 self.kept_calls.push((builtin, 1));
                 1
             }
-        }
+        };
+        self.keeps(call)
     }
 
     /// An operand's code for its first use and for its second. A plain read
