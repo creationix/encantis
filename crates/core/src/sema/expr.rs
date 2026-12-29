@@ -280,7 +280,9 @@ impl<'a> Checker<'a> {
             }
             LitSet::Ints(_) if types.is_float(want) => Some((at, format!("integer literal at {to}: {}", as_floats(value)))),
             // (a number for a struct or an array is said inside the parentheses around it)
-            _ if self.is_compound(want) => Some((ungrouped(self.source, value.span), format!("cannot assign {} to {to}", set.show()))),
+            _ if self.is_compound(want) && !self.part_of_literal => {
+                Some((ungrouped(self.source, value.span), format!("cannot assign {} to {to}", set.show())))
+            }
             _ => cannot(),
         }
     }
@@ -1991,6 +1993,9 @@ impl<'a> Checker<'a> {
             && !value.refused()
             && match value.ty {
                 Ty::Is(ty) => match self.types().kind(ty) {
+                    // (a literal by position has the names of the first
+                    // parameter's fields, which are not its own)
+                    TyKind::Tuple(_) if first.is_some() => self.owns_field(&value, &name.text),
                     TyKind::Tuple(fields) => fields.iter().any(|f| f.name.as_deref() == Some(&name.text)),
                     TyKind::Array { .. } => name.text == "len" || name.text == "ptr",
                     _ => false,
@@ -2057,6 +2062,27 @@ impl<'a> Checker<'a> {
         };
         call.span = span;
         call
+    }
+
+    /// Whether a value has a field of a name by itself: one written in a
+    /// literal, in every branch of an `if`, or one of the type of anything
+    /// else.
+    fn owns_field(&self, value: &Expr, name: &str) -> bool {
+        match &value.kind {
+            ExprKind::Tuple { literal: Some(names), .. } => {
+                names.iter().any(|written| matches!(written, Some((written, _)) if written == name))
+            }
+            ExprKind::If { branches, otherwise } => branches
+                .iter()
+                .map(|(_, block)| block)
+                .chain(otherwise.iter())
+                .filter_map(|block| block.value.as_deref())
+                .all(|v| self.owns_field(v, name)),
+            _ => match value.ty {
+                Ty::Is(ty) => self.types().fields(ty).is_some_and(|fields| fields.iter().any(|f| f.name.as_deref() == Some(name))),
+                Ty::Lit(_) => false,
+            },
+        }
     }
 
     fn builtin(&mut self, builtin: Builtin, receiver: Option<Expr>, args: &[ast::Arg], span: Span) -> Expr {

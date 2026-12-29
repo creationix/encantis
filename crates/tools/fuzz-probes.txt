@@ -3635,3 +3635,101 @@ func f(c: bool) -> P => if c { (x: 1, x: 2) } else { (x: 3, y: 4) }
 type P = (x: i32, y: i32)
 func k(p: P) -> i32 => p.x
 func f(c: bool) -> i32 => k((x: 1, x: 2.5))
+--- vg-16r1
+func f9(a10: (hi: (x: u32, y: f32), x: u32)) -> u32 => a10.x
+func t(v19: u32, c: bool) -> u32 {
+  return (if c { ((v19, y: 1.0:f32), v19) } else { (hi: (v19, 1.0:f32), x: v19) }).f9()
+}
+--- vg-16r2
+func f9(a10: (hi: (x: u32, y: f32), x: u32)) -> u32 => a10.x
+func t(v19: u32, c: bool) -> u32 {
+  return f9(if c { ((v19, y: 1.0:f32), v19) } else { (hi: (v19, 1.0:f32), x: v19) })
+}
+--- vg-16r3
+func f9(a10: (x: u32, y: f32)) -> u32 => a10.x
+func t(v19: u32, c: bool) -> u32 {
+  return (if c { (v19, y: 1.0:f32) } else { (y: 1.0:f32, x: v19) }).f9()
+}
+--- vg-16r4
+func f9(a10: [2](x: u32, y: f32)) -> u32 => a10[0].x
+func t(v19: u32, c: bool) -> u32 {
+  return [(v19, y: 1.0:f32), (y: 1.0:f32, x: v19)].f9()
+}
+--- vg-16r5
+func f9(a10: [2](x: u32, y: f32)) -> u32 => a10[0].x
+func t(v19: u32, c: bool) -> u32 {
+  return [(v19, 1.0:f32), (y: 1.0:f32, x: v19)].f9()
+}
+test "t" { assert t(3, true) == 3 }
+--- vg-16e1
+global g4 = nope
+func f6(g2: i32) {
+  let v27: i32
+  (g4, v27, _) = (9223372036854775807, g2, 4294967295:u32)
+}
+--- vg-16e2
+global g4 = nope
+func f6(g2: i32) {
+  g4 = 9223372036854775807
+  let (a, b): (i32, T) = (1, 9223372036854775807)
+}
+--- vg-16e3
+func f6(g2: i32) {
+  let v27: i32
+  (g4, v27) = (9223372036854775807, g2)
+}
+--- vg-16a1
+func f18(a: u16) -> [2]u16 => [a, 0 * -2147483648]
+--- vg-16a2
+func f18(a: u8) -> [4]u8 => [1 % 0x7fffffff, 1, 1 + a, 4]
+--- vg-16a4
+func f18(a: u8) -> [6]u8 => [a, (1 & 1000), -(1 & 1001), 1 + (1 & 1002), (1 * 1003) & 1, 1000 >> 9]
+--- vg-16a5
+func f18(a: u8) -> [3]u8 => [a, ~1000 & 1, 1 & ~1001]
+--- vg-16v1
+global g4: (x: bool, y: (i32, u8)) = (x: true, y: (1))
+--- vg-16v2
+func f(c: bool, a: u32) -> (x: bool, y: (i32, u8)) {
+  let p: (bool, (i32, u8)) = (true, (1))
+  let q: [1](i32, u8) = [(1)]
+  let r: (bool, (i32, u8)) = (true, (a))
+  let s: [1](i32, u8) = [(a)]
+  return (x: true, y: (a))
+}
+--- vg-17b1
+func f18() -> [2]u16 => [6:u16, 0 * -2147483648]
+--- vg-17b2
+func f() -> u8 {
+  let v14 = [1 % 0x7fffffff, 1, 1 + 5:u8, 4]
+  return v14[0]
+}
+--- vg-17b3
+func f() -> u8 {
+  let v14 = [70000, 6:u16]
+  return 1
+}
+--- vg-17b4
+func f() -> u8 {
+  let v14 = [1 + 70000, 6:u16]
+  return 1
+}
+--- vg-17b5
+func f() -> u8 {
+  let v14 = [0 * 70000, 6:u16]
+  return 1
+}
+--- vg-17b6
+func f() -> u8 {
+  let v14 = [0 & 70000, 6:u16]
+  return 1
+}
+--- vg-17b7
+func f(a: u16) -> u8 {
+  let v14 = [0 & 70000, a, 0 * 70001, 6:u16]
+  return 1
+}
+--- vg-17b8
+func f(a: u16) -> u8 {
+  let v14 = [0 * 70001, 6:u16, 0 & 70000, a]
+  return 1
+}

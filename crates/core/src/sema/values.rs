@@ -569,7 +569,7 @@ impl<'a> Checker<'a> {
             // (a literal by position has the names of the fields it is for)
             let name = match (&arg.name, &wanted) {
                 (Some(name), _) => Some(name.text.clone()),
-                (None, Some(wanted)) if positional && wanted.len() == args.len() && !self.alone_first => wanted[i].name.clone(),
+                (None, Some(wanted)) if positional && wanted.len() == args.len() => wanted[i].name.clone(),
                 _ => None,
             };
             fields.push(Field { name, ty });
@@ -1030,7 +1030,7 @@ impl<'a> Checker<'a> {
             let value = match (field, arg.value) {
                 (Some(field), GivenValue::Part(value)) => {
                     of_field[field].push(i);
-                    self.coerce(*value, fields[field].ty, "")
+                    self.coerce_part(*value, fields[field].ty, "")
                 }
                 (Some(field), GivenValue::Written(value, name)) => {
                     of_field[field].push(i);
@@ -1262,7 +1262,7 @@ impl<'a> Checker<'a> {
         } else {
             let hint = self.reordered(have, want, &to);
             // (what is no struct or array is said inside the parentheses around it)
-            let at = if self.is_compound(have) { span.start } else { super::expr::ungrouped(self.source, span) };
+            let at = if self.is_compound(have) || self.part_of_literal { span.start } else { super::expr::ungrouped(self.source, span) };
             self.error(at, format!("{prefix}cannot assign {from} to {to}{hint}"));
         }
         Expr::error(span)
@@ -1313,6 +1313,15 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A part of a literal met by the type of the part: what is wrong with
+    /// it is said where the part is written, parentheses and all.
+    fn coerce_part(&mut self, part: Expr, ty: TyId, prefix: &str) -> Expr {
+        let around = std::mem::replace(&mut self.part_of_literal, true);
+        let part = self.coerce(part, ty, prefix);
+        self.part_of_literal = around;
+        part
+    }
+
     /// A literal met by a type, down to its parts: each is converted to the
     /// part of the type it is for. Gives the value back where it is no
     /// literal to follow: a variable, a call's result.
@@ -1359,7 +1368,7 @@ impl<'a> Checker<'a> {
                             return Err(Expr { kind: ExprKind::Tuple { parts, order, literal: Some(names) }, ty, span });
                         }
                         let parts: Vec<Expr> =
-                            parts.into_iter().zip(&fields).map(|(part, field)| self.coerce(part, field.ty, prefix)).collect();
+                            parts.into_iter().zip(&fields).map(|(part, field)| self.coerce_part(part, field.ty, prefix)).collect();
                         let refused = parts.iter().any(Expr::is_error);
                         done(ExprKind::Tuple { parts, order, literal: Some(names) }, refused)
                     }
@@ -1372,7 +1381,7 @@ impl<'a> Checker<'a> {
                                 out.push(Expr::error(part.span));
                                 continue;
                             }
-                            let part = self.coerce(part, elem, prefix);
+                            let part = self.coerce_part(part, elem, prefix);
                             refused = part.is_error();
                             out.push(part);
                         }
@@ -1383,7 +1392,7 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Repeat(element, n) => match *self.types().kind(want) {
                 TyKind::Array { elem, .. } => {
-                    let element = self.coerce(*element, elem, prefix);
+                    let element = self.coerce_part(*element, elem, prefix);
                     let refused = element.is_error();
                     done(ExprKind::Repeat(Box::new(element), n), refused)
                 }
@@ -1946,13 +1955,18 @@ impl<'a> Checker<'a> {
             let peer = peer.map(|peer| peer.span);
             let mut hint: Option<String> = None;
             let mut refused = false;
+            // (in an array of constants alone, a constant that fits and is
+            // computed from one that does not says that with no hint)
+            let constants = peer.is_some() && members.iter().all(|member| self.constant_value(member).is_some());
             for member in members.iter_mut() {
                 let span = member.span;
                 let value = std::mem::replace(&mut **member, Expr::error(span));
                 // (the hint names the element that decided the type, where
                 // a literal does not fit it)
                 let prefix = match (peer, &value.ty) {
-                    (Some(peer), Ty::Lit(LitSet::Ints(_))) => {
+                    (Some(peer), Ty::Lit(set @ LitSet::Ints(_)))
+                        if !constants || self.literal_problem(&value, set, agreed, Taken::Nothing).is_some() =>
+                    {
                         let hint = hint.get_or_insert_with(|| {
                             let written =
                                 self.ast.exprs.iter().position(|e| e.span == peer).and_then(|e| self.expr_text(ExprId(e as u32), 0));
@@ -2240,6 +2254,20 @@ impl<'a> Checker<'a> {
     /// (`sites`) is a literal, whose parts are still to be given their
     /// types. A part that is a value already has its type, and what takes
     /// it apart widens its fields.
+    /// The type of a part for a variable that was refused where it was
+    /// declared: of that part nothing more is said, so a whole number
+    /// takes the first type that holds it.
+    fn any_default(&mut self, own: TyId) -> TyId {
+        if let TyKind::Lit(LitSet::Ints(values)) = self.types().written(own) {
+            let types = self.types();
+            let holds = |ty: TyId| values.iter().all(|v| super::consts::int_fits(types, v, ty));
+            if let Some(ty) = [TyId::I32, TyId::I64, TyId::U64].into_iter().find(|&ty| holds(ty)) {
+                return ty;
+            }
+        }
+        self.default_of(own)
+    }
+
     fn set_type(&mut self, pattern: &ast::Pattern, own: TyId, sites: &[Option<&Expr>]) -> TyId {
         let variable = |checker: &mut Self, name: &ast::Name| -> Option<TyId> {
             if name.text == "_" {
@@ -2255,8 +2283,9 @@ impl<'a> Checker<'a> {
         };
         match &pattern.kind {
             PatternKind::Name(name) => match variable(self, name) {
-                Some(ty) if ty != TyId::ERROR => ty,
-                _ => self.default_of(own),
+                Some(TyId::ERROR) => self.any_default(own),
+                Some(ty) => ty,
+                None => self.default_of(own),
             },
             PatternKind::Discard => self.default_of(own),
             PatternKind::Tuple(elems) => {
@@ -2276,8 +2305,9 @@ impl<'a> Checker<'a> {
                     let ty = match part {
                         None => self.default_of(f.ty),
                         Some(PatternElem::Named { binding, .. }) => match binding.as_ref().and_then(|name| variable(self, name)) {
-                            Some(ty) if ty != TyId::ERROR => ty,
-                            _ => self.default_of(f.ty),
+                            Some(TyId::ERROR) => self.any_default(f.ty),
+                            Some(ty) => ty,
+                            None => self.default_of(f.ty),
                         },
                         Some(PatternElem::Positional(inner)) => {
                             let mut parts = Vec::new();

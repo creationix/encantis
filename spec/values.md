@@ -7657,197 +7657,6 @@ test "t" {
 }
 ```
 
-## Parts not picked, members shown, initializers refused
-
-A part picked of a tuple literal is its number only where the other parts have nothing to say with their default types: a literal too large for an `i32` beside it is still refused. A literal that a type does not take is shown as it is by itself: an array of literals with its own numbers, a tuple by position with no field names. A global whose value is a struct or an array that is refused says nothing more, unless the value calls a function. The hint for an element names an element with a range as any other. A struct type that takes a literal says that a field is given twice after what it says of each field.
-
-```ents
-type P2 = (w: (y: u64, w: u32, h: bool), h: [1]bool, lo: (lo: i32, hi: i8))
-global g4 = P2((y: 1, w: f, h: true))
-```
-
-```errors
-P2 expects 3 fields, got 1: no value for h and lo
-unknown identifier 'f'
-```
-
-```ents
-type P4 = (i64, i32, u32)
-global g6: P4 = P4(256:i64, k1, 10:u16)
-def k1 = 12:i32
-```
-
-```errors
-unknown identifier 'k1'
-```
-
-```ents
-type P4 = (i64, i32, u32)
-func h() -> i32 => 1
-global g6: P4 = P4(256:i64, h(), 10:u16)
-```
-
-```errors
-global initializer must be a compile-time constant
-```
-
-```ents
-type P4 = (i64, i32, u32)
-func h() -> i32 => 1
-global g6: P4 = P4(256:i64, (h(), 2).0, 10.5)
-```
-
-```errors
-field 2: cannot assign float(10.5) to u32
-global initializer must be a compile-time constant
-```
-
-```ents
-type P4 = (i64, i32, u32)
-func h() -> i32 => 1
-global g6: P4 = (256:i64, h(), 10.5)
-global g7 = [h(), 2.5]
-global g8: P4 = P4(1, 2)
-global g9: P4 = P4(1, 2.5, 3)
-```
-
-```errors
-cannot assign float(10.5) to u32
-global initializer must be a compile-time constant
-float literal 2.5 meets i32: write h() to f64
-global initializer must be a compile-time constant
-P4 expects 3 fields, got 2
-field 1: cannot assign float(2.5) to i32
-```
-
-```ents
-func f() -> u32 => (1, 4294967295).0
-```
-
-```errors
-4294967295 doesn't fit i32
-```
-
-```ents
-func f() -> u32 => (1, 2.5, 7).0
-test "t" { assert f() == 1 }
-```
-
-```ents
-func f() -> u32 => ((1, 4294967295), 2).1
-```
-
-```errors
-4294967295 doesn't fit i32
-```
-
-```ents
-func f() -> u32 => (1, 4294967295:u32).0
-test "t" { assert f() == 1 }
-```
-
-```ents
-global g: u32 = (3, 9223372036854775808).0
-```
-
-```errors
-cannot assign int(9223372036854775808) to i32: write a type
-```
-
-```ents
-func f() -> u8 {
-  let x: [2][1]u8 = [[1, 2], [3, 0]]
-  return 1
-}
-```
-
-```errors
-cannot assign [2]int(1|2) to [1]u8
-```
-
-```ents
-global g6: (i64, (h: i8, lo: i32), u64) = (1:i32, (1, 5:i32))
-```
-
-```errors
-cannot assign (i32, (int(1), i32)) to (i64, (h: i8, lo: i32), u64)
-```
-
-```ents
-func f4() {
-  for i13 in 1 {
-    let v17 = [1, i13, -2147483648, 0]
-  }
-}
-```
-
-```errors
-array elements must agree (widen i13 or give this element a type): cannot assign int(-2147483648) to u32
-```
-
-```ents
-func f4(n: u32) {
-  for i13 in n {
-    let v17 = [1, i13, -2147483648, 0]
-  }
-}
-```
-
-```errors
-array elements must agree (widen i13 or give this element a type): cannot assign int(-2147483648) to u32
-```
-
-```ents
-func f4(n: u32) {
-  for i13 in 1 {
-    let v17 = [i13, 70000, 5000000000]
-  }
-}
-```
-
-```errors
-array elements must agree (widen i13 or give this element a type): cannot assign int(5000000000) to u32
-```
-
-```ents
-func f() -> (x: bool, y: i32) => (x: 1, x: 2)
-```
-
-```errors
-cannot assign int(1) to bool
-cannot assign int(2) to bool
-```
-
-```ents
-type P2 = (f32, u32, (x: u64, y: i32))
-func f4(c: bool) {
-  let v10: P2 = if c { (1.0, 1:u16, (x: 4, y: 1, x: 4)) } else { (1.0:f32, 1, (x: 1:u32, y: 1:i32)) }
-}
-```
-
-```errors
-branches have different types: (f32, int(1), (x: u32, y: i32)) and (float(1), u16, (x: int(4), y: int(1), x: int(4))): give the value its type, as in let v: T = ..., and each branch is checked against T
-```
-
-```ents
-type P = (x: i32, y: i32)
-func f(c: bool) -> P => if c { (x: 1, x: 2) } else { (x: 3, y: 4) }
-```
-
-```errors
-branches have different types: (x: int(1), x: int(2)) and (x: int(3), y: int(4)): give the value its type, as in let v: T = ..., and each branch is checked against T
-```
-
-```ents
-type P = (x: i32, y: i32)
-func k(p: P) -> i32 => p.x
-func f(c: bool) -> i32 => k((x: 1, x: 2.5))
-```
-
-```errors
-cannot assign float(2.5) to i32
-```
-
 ## Receivers, hints and places, as the fuzzer found them
 
 The receiver of a method call that is written as a set (an array written out, an `if`) is first what it is by itself, as a member wins; where its members do not agree by themselves it is what the function's first parameter makes of it, and what is wrong with it by itself is said only where that parameter does not take it either. Each element that is a constant and does not fit the type the others agree on says so, with the element that decided the type, a def written as its value. Each branch that does not fit says so. A number for a struct or an array is said inside the parentheses around it. A literal with more fields than its type has says that before a field given twice. Of the literals in the branches of an `if` that are too large for an `i32`, the first written is named.
@@ -8555,6 +8364,440 @@ func f(r: u8, c: bool) -> u8 {
   let t: [2]P = [(r, r), (y: r, x: r)]
   return t[0].x
 }
+```
+
+## Parts not picked, members shown, initializers refused
+
+A part picked of a tuple literal is its number only where the other parts have nothing to say with their default types: a literal too large for an `i32` beside it is still refused. A literal that a type does not take is shown as it is by itself: an array of literals with its own numbers, a tuple by position with no field names. A global whose value is a struct or an array that is refused says nothing more, unless the value calls a function. The hint for an element names an element with a range as any other. A struct type that takes a literal says that a field is given twice after what it says of each field.
+
+```ents
+type P2 = (w: (y: u64, w: u32, h: bool), h: [1]bool, lo: (lo: i32, hi: i8))
+global g4 = P2((y: 1, w: f, h: true))
+```
+
+```errors
+P2 expects 3 fields, got 1: no value for h and lo
+unknown identifier 'f'
+```
+
+```ents
+type P4 = (i64, i32, u32)
+global g6: P4 = P4(256:i64, k1, 10:u16)
+def k1 = 12:i32
+```
+
+```errors
+unknown identifier 'k1'
+```
+
+```ents
+type P4 = (i64, i32, u32)
+func h() -> i32 => 1
+global g6: P4 = P4(256:i64, h(), 10:u16)
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+type P4 = (i64, i32, u32)
+func h() -> i32 => 1
+global g6: P4 = P4(256:i64, (h(), 2).0, 10.5)
+```
+
+```errors
+field 2: cannot assign float(10.5) to u32
+global initializer must be a compile-time constant
+```
+
+```ents
+type P4 = (i64, i32, u32)
+func h() -> i32 => 1
+global g6: P4 = (256:i64, h(), 10.5)
+global g7 = [h(), 2.5]
+global g8: P4 = P4(1, 2)
+global g9: P4 = P4(1, 2.5, 3)
+```
+
+```errors
+cannot assign float(10.5) to u32
+global initializer must be a compile-time constant
+float literal 2.5 meets i32: write h() to f64
+global initializer must be a compile-time constant
+P4 expects 3 fields, got 2
+field 1: cannot assign float(2.5) to i32
+```
+
+```ents
+func f() -> u32 => (1, 4294967295).0
+```
+
+```errors
+4294967295 doesn't fit i32
+```
+
+```ents
+func f() -> u32 => (1, 2.5, 7).0
+test "t" { assert f() == 1 }
+```
+
+```ents
+func f() -> u32 => ((1, 4294967295), 2).1
+```
+
+```errors
+4294967295 doesn't fit i32
+```
+
+```ents
+func f() -> u32 => (1, 4294967295:u32).0
+test "t" { assert f() == 1 }
+```
+
+```ents
+global g: u32 = (3, 9223372036854775808).0
+```
+
+```errors
+cannot assign int(9223372036854775808) to i32: write a type
+```
+
+```ents
+func f() -> u8 {
+  let x: [2][1]u8 = [[1, 2], [3, 0]]
+  return 1
+}
+```
+
+```errors
+cannot assign [2]int(1|2) to [1]u8
+```
+
+```ents
+global g6: (i64, (h: i8, lo: i32), u64) = (1:i32, (1, 5:i32))
+```
+
+```errors
+cannot assign (i32, (int(1), i32)) to (i64, (h: i8, lo: i32), u64)
+```
+
+```ents
+func f4() {
+  for i13 in 1 {
+    let v17 = [1, i13, -2147483648, 0]
+  }
+}
+```
+
+```errors
+array elements must agree (widen i13 or give this element a type): cannot assign int(-2147483648) to u32
+```
+
+```ents
+func f4(n: u32) {
+  for i13 in n {
+    let v17 = [1, i13, -2147483648, 0]
+  }
+}
+```
+
+```errors
+array elements must agree (widen i13 or give this element a type): cannot assign int(-2147483648) to u32
+```
+
+```ents
+func f4(n: u32) {
+  for i13 in 1 {
+    let v17 = [i13, 70000, 5000000000]
+  }
+}
+```
+
+```errors
+array elements must agree (widen i13 or give this element a type): cannot assign int(5000000000) to u32
+```
+
+```ents
+func f() -> (x: bool, y: i32) => (x: 1, x: 2)
+```
+
+```errors
+cannot assign int(1) to bool
+cannot assign int(2) to bool
+```
+
+```ents
+type P2 = (f32, u32, (x: u64, y: i32))
+func f4(c: bool) {
+  let v10: P2 = if c { (1.0, 1:u16, (x: 4, y: 1, x: 4)) } else { (1.0:f32, 1, (x: 1:u32, y: 1:i32)) }
+}
+```
+
+```errors
+branches have different types: (f32, int(1), (x: u32, y: i32)) and (float(1), u16, (x: int(4), y: int(1), x: int(4))): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> P => if c { (x: 1, x: 2) } else { (x: 3, y: 4) }
+```
+
+```errors
+branches have different types: (x: int(1), x: int(2)) and (x: int(3), y: int(4)): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func k(p: P) -> i32 => p.x
+func f(c: bool) -> i32 => k((x: 1, x: 2.5))
+```
+
+```errors
+cannot assign float(2.5) to i32
+```
+
+## Names in a receiver, parts in parentheses, the hint among constants
+
+A literal by position in a receiver has the field names of the first parameter as it has those of any type that lays it out, so a literal that names some of its fields and not others is refused there too; whether a member wins is asked of the names written. A part of a literal that is in parentheses says what is wrong where the parentheses start. A variable that was refused where it was declared takes any part of a pattern. In an array of constants alone, a constant that fits the type and is computed from one that does not says that with no hint.
+
+```ents
+func f9(a10: (hi: (x: u32, y: f32), x: u32)) -> u32 => a10.x
+func t(v19: u32, c: bool) -> u32 {
+  return (if c { ((v19, y: 1.0:f32), v19) } else { (hi: (v19, 1.0:f32), x: v19) }).f9()
+}
+```
+
+```errors
+branches have different types: ((u32, y: f32), u32) and (hi: (u32, f32), x: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+func f9(a10: (hi: (x: u32, y: f32), x: u32)) -> u32 => a10.x
+func t(v19: u32, c: bool) -> u32 {
+  return f9(if c { ((v19, y: 1.0:f32), v19) } else { (hi: (v19, 1.0:f32), x: v19) })
+}
+```
+
+```errors
+branches have different types: ((u32, y: f32), u32) and (hi: (u32, f32), x: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+func f9(a10: (x: u32, y: f32)) -> u32 => a10.x
+func t(v19: u32, c: bool) -> u32 {
+  return (if c { (v19, y: 1.0:f32) } else { (y: 1.0:f32, x: v19) }).f9()
+}
+```
+
+```errors
+branches have different types: (u32, y: f32) and (y: f32, x: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+func f9(a10: [2](x: u32, y: f32)) -> u32 => a10[0].x
+func t(v19: u32, c: bool) -> u32 {
+  return [(v19, y: 1.0:f32), (y: 1.0:f32, x: v19)].f9()
+}
+```
+
+```errors
+elements have different types: (u32, y: f32) and (y: f32, x: u32) (give the array its type)
+```
+
+```ents
+func f9(a10: [2](x: u32, y: f32)) -> u32 => a10[0].x
+func t(v19: u32, c: bool) -> u32 {
+  return [(v19, 1.0:f32), (y: 1.0:f32, x: v19)].f9()
+}
+test "t" { assert t(3, true) == 3 }
+```
+
+```ents
+global g4 = nope
+func f6(g2: i32) {
+  let v27: i32
+  (g4, v27, _) = (9223372036854775807, g2, 4294967295:u32)
+}
+```
+
+```errors
+unknown identifier 'nope'
+```
+
+```ents
+global g4 = nope
+func f6(g2: i32) {
+  g4 = 9223372036854775807
+  let (a, b): (i32, T) = (1, 9223372036854775807)
+}
+```
+
+```errors
+unknown identifier 'nope'
+unknown type 'T'
+```
+
+```ents
+func f6(g2: i32) {
+  let v27: i32
+  (g4, v27) = (9223372036854775807, g2)
+}
+```
+
+```errors
+9223372036854775807 doesn't fit i32
+cannot assign to 'g4': not defined (use 'let' to create a new binding)
+```
+
+```ents
+func f18(a: u16) -> [2]u16 => [a, 0 * -2147483648]
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(-2147483648) to u16
+```
+
+```ents
+func f18(a: u8) -> [4]u8 => [1 % 0x7fffffff, 1, 1 + a, 4]
+```
+
+```errors
+array elements must agree (widen the other element or give this element a type): cannot assign int(2147483647) to u8
+```
+
+```ents
+func f18(a: u8) -> [6]u8 => [a, (1 & 1000), -(1 & 1001), 1 + (1 & 1002), (1 * 1003) & 1, 1000 >> 9]
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(1000) to u8
+array elements must agree (widen a or give this element a type): cannot assign int(-1) to u8
+array elements must agree (widen a or give this element a type): cannot assign int(1002) to u8
+array elements must agree (widen a or give this element a type): cannot assign int(1003) to u8
+array elements must agree (widen a or give this element a type): cannot assign int(1000) to u8
+```
+
+```ents
+func f18(a: u8) -> [3]u8 => [a, ~1000 & 1, 1 & ~1001]
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(-1001) to u8
+array elements must agree (widen a or give this element a type): cannot assign int(-1002) to u8
+```
+
+```ents
+global g4: (x: bool, y: (i32, u8)) = (x: true, y: (1))
+```
+
+```errors
+cannot assign int(1) to (i32, u8)
+```
+
+```ents
+func f(c: bool, a: u32) -> (x: bool, y: (i32, u8)) {
+  let p: (bool, (i32, u8)) = (true, (1))
+  let q: [1](i32, u8) = [(1)]
+  let r: (bool, (i32, u8)) = (true, (a))
+  let s: [1](i32, u8) = [(a)]
+  return (x: true, y: (a))
+}
+```
+
+```errors
+cannot assign int(1) to (i32, u8)
+cannot assign int(1) to (i32, u8)
+cannot assign u32 to (i32, u8)
+cannot assign u32 to (i32, u8)
+cannot assign u32 to (i32, u8)
+```
+
+```ents
+func f18() -> [2]u16 => [6:u16, 0 * -2147483648]
+```
+
+```errors
+cannot assign int(-2147483648) to u16
+```
+
+```ents
+func f() -> u8 {
+  let v14 = [1 % 0x7fffffff, 1, 1 + 5:u8, 4]
+  return v14[0]
+}
+```
+
+```errors
+cannot assign int(2147483647) to u8
+```
+
+```ents
+func f() -> u8 {
+  let v14 = [70000, 6:u16]
+  return 1
+}
+```
+
+```errors
+array elements must agree (widen 6:u16 or give this element a type): cannot assign int(70000) to u16
+```
+
+```ents
+func f() -> u8 {
+  let v14 = [1 + 70000, 6:u16]
+  return 1
+}
+```
+
+```errors
+array elements must agree (widen 6:u16 or give this element a type): cannot assign int(70001) to u16
+```
+
+```ents
+func f() -> u8 {
+  let v14 = [0 * 70000, 6:u16]
+  return 1
+}
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+func f() -> u8 {
+  let v14 = [0 & 70000, 6:u16]
+  return 1
+}
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+func f(a: u16) -> u8 {
+  let v14 = [0 & 70000, a, 0 * 70001, 6:u16]
+  return 1
+}
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(70000) to u16
+array elements must agree (widen a or give this element a type): cannot assign int(70001) to u16
+```
+
+```ents
+func f(a: u16) -> u8 {
+  let v14 = [0 * 70001, 6:u16, 0 & 70000, a]
+  return 1
+}
+```
+
+```errors
+array elements must agree (widen 6:u16 or give this element a type): cannot assign int(70001) to u16
+array elements must agree (widen 6:u16 or give this element a type): cannot assign int(70000) to u16
 ```
 
 ## The registers of a signature

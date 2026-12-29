@@ -365,6 +365,9 @@ pub(super) struct Checker<'a> {
     /// parameter makes of it (`agree`). `met`: a set took the layout.
     pub alone_first: bool,
     pub met_layout: bool,
+    /// Whether what is being converted is a part of a literal
+    /// (`coerce_part`).
+    pub part_of_literal: bool,
     /// A function of the module as a message shows its type:
     /// `func(a: u8) -> bool`
     pub func_shown: HashMap<u32, String>,
@@ -442,6 +445,7 @@ impl<'a> Checker<'a> {
             trapped: false,
             alone_first: false,
             met_layout: false,
+            part_of_literal: false,
             func_shown: HashMap::new(),
             let_values: HashMap::new(),
             locals: Vec::new(),
