@@ -159,3 +159,117 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
     }
     tally
 }
+
+/// How the optimized modules compare with the released command's.
+#[derive(Default, Debug)]
+pub struct ReleaseTally {
+    /// Modules the released compiler builds, each optimized here from its
+    /// bytes
+    pub modules: usize,
+    pub same: usize,
+    pub other: usize,
+    /// Of them, the modules this compiler builds to the same bytes, and
+    /// those of them whose optimized bytes are the same
+    pub built_alike: usize,
+    pub built_alike_same: usize,
+    /// Of them, the modules whose test build this compiler supports too:
+    /// what `spec --diff` counts as the same wasm
+    pub built_alike_tested: usize,
+    /// Bytes of the modules as they came, and of the builds here
+    pub before: usize,
+    pub after: usize,
+    /// Builds kept as the module came, since nothing made it smaller
+    pub kept: usize,
+    /// The sizes `--size` prints, gzip's and brotli's: how many are the
+    /// released command's, how many were compared, and the bytes of all
+    /// here and there
+    pub gzip: Sizes,
+    pub brotli: Sizes,
+    pub lines: Vec<String>,
+}
+
+#[derive(Default, Debug)]
+pub struct Sizes {
+    pub compared: usize,
+    pub same: usize,
+    pub ours: usize,
+    pub theirs: usize,
+    /// The most one size is off by
+    pub most: usize,
+}
+
+impl Sizes {
+    fn add(&mut self, ours: usize, theirs: Option<u64>) {
+        let Some(theirs) = theirs.map(|t| t as usize) else { return };
+        self.compared += 1;
+        self.same += usize::from(ours == theirs);
+        self.ours += ours;
+        self.theirs += theirs;
+        self.most = self.most.max(ours.abs_diff(theirs));
+    }
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
+}
+
+/// Every module of the oracle, optimized by this command's binaryen as
+/// `mode` asks, beside what the released command's makes of the same bytes
+/// (the oracle's `optimized` or `release`, written with
+/// `oracle.ts --release`): the same bytes. A row is a case of the spec, or
+/// a program of its own (`programs.ts`). The compressed sizes of each
+/// module and of its build are compared with the released command's too.
+pub fn diff_release(cases: &[Case], oracle: &HashMap<String, Value>, mode: encantis_cli::optimize::Mode) -> ReleaseTally {
+    use encantis_cli::optimize::{optimize_by_plan, Mode};
+    use encantis_cli::sizes::{brotli_size, gzip_size};
+    let key = if mode == Mode::Release { "release" } else { "optimized" };
+    let mut tally = ReleaseTally::default();
+    let by_id: HashMap<String, &Case> = cases.iter().map(|c| (c.id(), c)).collect();
+    let mut ids: Vec<&String> = oracle.keys().collect();
+    ids.sort();
+    for id in ids {
+        let row = &oracle[id];
+        let Some(wasm) = row.get("wasm").and_then(Value::as_str).and_then(unhex) else { continue };
+        tally.modules += 1;
+        // Whether this compiler builds the module to the same bytes
+        let case = by_id.get(id).filter(|case| Rule::named(case.rule()) == Some(Rule::Module));
+        let alike = case.is_some_and(|case| {
+            let plain = compile(&case.block.content, Options { tests: false });
+            plain.module.as_ref().is_some_and(|module| emit(module) == wasm)
+        });
+        tally.built_alike += usize::from(alike);
+        tally.built_alike_tested +=
+            usize::from(alike && case.is_some_and(|case| compile(&case.block.content, Options { tests: true }).module.is_some()));
+        let size = |of: &str, i: usize| row.get("sizes").and_then(|s| s.get(of)).and_then(|s| s.get(i)).and_then(Value::as_u64);
+        if mode == Mode::Release {
+            tally.gzip.add(gzip_size(&wasm), size("wasm", 0));
+            tally.brotli.add(brotli_size(&wasm), size("wasm", 1));
+        }
+        let theirs = row.get(key);
+        match (optimize_by_plan(&wasm, mode), theirs.and_then(Value::as_str)) {
+            (Ok((made, plan)), Some(their)) if hex(&made) == their => {
+                tally.same += 1;
+                tally.built_alike_same += usize::from(alike);
+                tally.before += wasm.len();
+                tally.after += made.len();
+                tally.kept += usize::from(plan.is_none());
+                tally.gzip.add(gzip_size(&made), size(key, 0));
+                tally.brotli.add(brotli_size(&made), size(key, 1));
+            }
+            (ours, their) => {
+                tally.other += 1;
+                let ours = match ours {
+                    Ok((made, plan)) => format!("{} bytes by {plan:?}: {}", made.len(), hex(&made)),
+                    Err(why) => format!("refused: {why}"),
+                };
+                let theirs = match (their, theirs.and_then(|t| t.get("failed")).and_then(Value::as_str)) {
+                    (Some(their), _) => format!("{} bytes: {their}", their.len() / 2),
+                    (None, Some(failed)) => format!("refused: {failed}"),
+                    (None, None) => format!("the oracle has no '{key}' for it: write it with oracle.ts --release"),
+                };
+                tally.lines.push(format!("{id} {key} differs (from {} bytes)\n    rust: {ours}\n    ts:   {theirs}", wasm.len()));
+            }
+        }
+    }
+    tally
+}
