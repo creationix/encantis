@@ -647,8 +647,8 @@ describe('an enum: what the editor says where names meet', () => {
     s.at<{ contents: { value: string } } | null>('onHover', file, text, offset)?.contents.value ?? null
 
   test("a pattern on another module's enum is that enum's variant, not the module's of its name", async () => {
-    const json = 'file:///ws/json.ents'
-    const main = 'file:///ws/main.ents'
+    // (with the drive that a file has on Windows, as they are compared with the server's)
+    const [json, main] = ['json', 'main'].map((name) => uriOf(pathOf(`file:///ws/${name}.ents`) as string))
     const jsonText = 'enum Json { None, Number(f64) }\nexport func num(x: f64) -> Json => Number(x)\n'
     const mainText = 'import "./json.ents" "num" func num(x: f64) -> Json\nenum Token { None, Word([]u8) }\nexport func val(x: f64) -> f64 => if let None = num(x) {\n  0.0\n} elif let Number(n) = num(x) {\n  n\n} else { 1.0 }\nexport func k() -> Token => None\n'
     const files = new Map([[pathOf(json) as string, jsonText], [pathOf(main) as string, mainText]])
