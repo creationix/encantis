@@ -714,6 +714,7 @@ impl<'a> Checker<'a> {
                     self.globals_above = id.0;
                     self.global(*id, name, *ty, *value, decl.span, export.clone(), *at);
                     self.globals_above = id.0 + 1;
+                    self.settle_data();
                 }
                 DeclKind::Func(_) => {
                     if let Some(said) = said_of.get_mut(&(decl as *const Decl)) {
@@ -729,6 +730,7 @@ impl<'a> Checker<'a> {
                     self.globals_above = global_at as u32;
                     self.data_decl(*id, d, decl.span);
                     self.globals_above = u32::MAX;
+                    self.settle_data();
                 }
                 _ => {}
             }
