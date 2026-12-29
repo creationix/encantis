@@ -10848,7 +10848,7 @@ When the left side is mutable (a `?*mut T`, a `?[]mut T`, or an index or range o
 
 #### `if let` Bindings
 
-`if let name = value { ... }` runs its first branch when `value` has a value, with `name` bound to it, or nothing where it is `_`: an optional pointer or slice that is not none, or an index ([4.7](#47-bounds-checked-indexing)) or range ([4.8](#48-slicerange-syntax)) that is in range. Otherwise it runs its `else` branch, if it has one. The binding has the plain type: a `*T` for a `?*T`, a `[]T` for a `?[]T`, the element for an index. With a variant pattern in the place of the name, `if let Grey(b) = c`, it tests an enum value for a variant instead ([Variant Patterns](#variant-patterns)). There is no `while let`: a chain of optional pointers is walked by a `loop` whose `if let` leaves it at none:
+`if let name = value { ... }` runs its first branch when `value` has a value, with `name` bound to it, or nothing where it is `_`: an optional pointer or slice that is not none, or an index ([4.7](#47-bounds-checked-indexing)) or range ([4.8](#48-slicerange-syntax)) that is in range. Otherwise it runs its `else` branch, if it has one. The binding has the plain type: a `*T` for a `?*T`, a `[]T` for a `?[]T`, the element for an index. With a variant pattern in the place of the name, `if let Grey(b) = c`, it tests an enum value for a variant instead ([Variant Patterns](#variant-patterns)). A chain of optional pointers is walked by a [`while let`](#while-let), or by the `loop` it stands for, whose `if let` leaves it at none:
 
 <!-- spec:begin compile -->
 
