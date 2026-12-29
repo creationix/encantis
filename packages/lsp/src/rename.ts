@@ -25,6 +25,8 @@ export interface RenamePlan {
   // Where the name is a field's, where it is declared, in this module (`file`
   // null) or another: other modules may name it too
   declared: { file: string | null; offset: number }[] | null;
+  // Whether it is imported by its name alone, one of the places in its quotes
+  alone?: true;
 }
 
 export type Planned = RenamePlan | { refused: string } | null;
@@ -57,7 +59,7 @@ export function planRename(text: string, module: Module, check: TypeCheckResult,
           : null;
     if (own === found.oldName && places.includes(nameAfter(text, own, item.span.start))) exports.push(item.span.start);
   }
-  return { name: found.oldName, places, fields, both, exports, declared: found.declared ?? null };
+  return { name: found.oldName, places, fields, both, exports, declared: found.declared ?? null, ...(found.alone ? { alone: true as const } : {}) };
 }
 
 // The same of a field in another file of its program, at these places
@@ -91,7 +93,10 @@ export function refusedName(old: string, name: string): string | null {
 // `let (total: count, clipped:)`. Such an edit's `from` is where the
 // shorthand starts: all it writes stands for the shorthand, the field and its
 // value, which an error of either is said at.
-export function applyRename(text: string, plan: RenamePlan, name: string): { text: string; edits: { start: number; end: number; newText: string; from?: number }[]; places: number[] } {
+// `quoted`: where a brand's name is written in the quotes of its imports,
+// which is edited too and is no place of the name in this text, but for one
+// of the plan's (an import of the name alone).
+export function applyRename(text: string, plan: RenamePlan, name: string, quoted: number[] = []): { text: string; edits: { start: number; end: number; newText: string; from?: number }[]; places: number[] } {
   const fields = new Set(plan.fields);
   const renames = plan.places.map((start) => {
     const after = start + plan.name.length;
@@ -101,7 +106,8 @@ export function applyRename(text: string, plan: RenamePlan, name: string): { tex
       ? { start, end: after + 1, newText: `${name}: ${plan.name}`, place: 0, from: start }
       : { start: after + 1, end: after + 1, newText: ` ${name}`, place: 1, from: start };
   });
-  const edits = [...renames, ...plan.exports.map((start) => ({ start, end: start, newText: `"${plan.name}" `, place: -1 }))].sort(
+  const imports = quoted.filter((start) => !plan.places.includes(start)).map((start) => ({ start, end: start + plan.name.length, newText: name, place: -1 }));
+  const edits = [...renames, ...imports, ...plan.exports.map((start) => ({ start, end: start, newText: `"${plan.name}" `, place: -1 }))].sort(
     (a, b) => a.start - b.start || a.end - b.end,
   );
   let out = '';

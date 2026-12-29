@@ -2,13 +2,13 @@
 // Produces LSP-compatible metadata: types, symbols, hints
 
 import type * as AST from './ast'
-import { argValue, partBinding } from './ast'
+import { argValue, importedAlone, partBinding } from './ast'
 import { typecheck, typeKey, instanceNodes, forNames, namedPartAt, genericDeclaring, isGenericDecl, readAsModuleName, isRefusedType, foreignVariantAt, type TypeCheckResult } from './checker'
 import { ownName, callOf, memberIn, instancesListed, applicationsListed, genericAround, builtinAt, BUILTIN_SIGNATURES, type GenericInfo } from './instances'
 import { type ResolvedType, typeToString, isLiteralType, byteSize, func, manyPointer, pointer, array, primitive, slice, VOID, unwrap, enumText, variantSignature } from './types'
 import { LineMap } from './position'
 import { extractComments, findDocComment, type Comment } from './comments'
-import { pieces } from './scan'
+import { nameAfter, pieces } from './scan'
 import { buildDataSection, type DataRef } from './data-pack'
 import { calledDecl, writtenParam, writtenResult } from './queries'
 
@@ -125,7 +125,8 @@ export function buildMeta(
   const comments = extractComments(source)
   const checkResult = options?.checkResult ?? typecheck(module, { source })
 
-  const builder = new MetaBuilder(module, source, lineMap, comments, checkResult, options?.sources)
+  // (the checker's tables are by the nodes of the module as it checked it)
+  const builder = new MetaBuilder(checkResult.module, source, lineMap, comments, checkResult, options?.sources)
   return builder.build(options?.srcPath ?? 'file://./source.ents')
 }
 
@@ -345,11 +346,11 @@ class MetaBuilder {
           if (this.inTest && (own || refused)) this.testSymbols.set(item.item, index)
         } else if (sym?.kind === 'generic') {
           // Another module's generic is listed as one of this module's is,
-          // with the signature written here: the editor then finds its name
-          // at the import and at its calls.
+          // with the signature written here, or its own: the editor then finds
+          // its name at the import and at its calls.
           // One a test imports is defined where the test imports it
           const recorded = own ? [item.span.start, item.item.span.start].find((at) => this.checkResult.references.has(at)) : undefined
-          const index = this.addSymbol(name, 'func', this.writtenSignature(item.item.signature), this.findImportFuncOffset(item, name), undefined, name, recorded)
+          const index = this.addSymbol(name, 'func', item.item.signature ? this.writtenSignature(item.item.signature) : this.writtenSignature(sym.decl.signature, sym.owner.source), this.findImportFuncOffset(item, name), undefined, name, recorded)
           if (sym.decl.inline) this.symbols[index].inline = true
           if (this.inTest) this.testSymbols.set(item.item, index)
         }
@@ -357,9 +358,18 @@ class MetaBuilder {
         const name = item.item.ident
         // One a test imports is the test's, defined at its import
         const scoped = this.inTest && this.checkResult.references.has(item.span.start)
-        if (!scoped && this.checkResult.symbols.get(name)?.kind !== 'typefunc') continue
+        const sym = this.checkResult.symbols.get(name)
+        if (!scoped && sym?.kind !== 'typefunc') continue
         const offset = this.findImportFuncOffset(item, name)
-        this.addSymbol(name, 'type', this.source.slice(offset + name.length, item.item.span.end), offset, undefined, name, scoped ? item.span.start : undefined)
+        const own = sym?.kind === 'typefunc' ? sym.owner.source?.slice(sym.decl.span.start, sym.decl.span.end) : undefined
+        const written = item.item.params ? this.source.slice(offset + name.length, item.item.span.end) : own?.slice(own.indexOf('(')) ?? 'type'
+        this.addSymbol(name, 'type', written, offset, undefined, name, scoped ? item.span.start : undefined)
+      } else if (item.item.kind === 'ImportGlobal') {
+        // (one refused its name is recorded nowhere, and is not listed)
+        const { ident, type, span } = item.item
+        const sym = this.checkResult.symbols.get(`${ident}$${span.start}`) ?? this.checkResult.symbols.get(ident)
+        if (sym?.kind !== 'global' || !this.checkResult.references.has(span.start)) continue
+        this.addShown(ident, 'global', this.shownType(type, sym.type), sym.type, this.importedGlobalOffset(item, ident), ident, span.start)
       } else if (item.item.kind === 'ImportDef') {
         this.collectDef(item.item)
       } else if (item.item.kind === 'TypeDecl') {
@@ -369,10 +379,16 @@ class MetaBuilder {
     }
   }
 
+  private importedGlobalOffset(item: AST.ImportItem, name: string): number {
+    return importedAlone(item) ? item.item.span.start : nameAfter(this.source, name, item.item.span.start + 'global'.length)
+  }
+
   private findImportFuncOffset(item: AST.ImportItem, name: string): number {
     // If ident is specified, use its position in the item
     // Otherwise, the name comes from item.name
     if (item.item.kind === 'TypeDecl') return item.item.ident.span.start
+    // (a name alone)
+    if (importedAlone(item)) return item.item.span.start
     const ident = item.item.kind === 'ImportGlobal' || item.item.kind === 'ImportDef' ? undefined : item.item.ident
     if (ident) {
       // Search for the ident after "func" keyword
@@ -459,9 +475,10 @@ class MetaBuilder {
   }
 
   // A generic's signature as it is written, comptime parameters included
-  private writtenSignature({ input, output }: AST.FuncSignature): string {
-    const returns = output.kind === 'CompositeType' && output.fields.length === 0 ? '()' : withoutComments(this.source.slice(output.span.start, output.span.end))
-    return `${withoutComments(this.source.slice(input.span.start, input.span.end))}->${returns}`
+  // (`source`: the text it is written in, where that is another module's)
+  private writtenSignature({ input, output }: AST.FuncSignature, source = this.source): string {
+    const returns = output.kind === 'CompositeType' && output.fields.length === 0 ? '()' : withoutComments(source.slice(output.span.start, output.span.end))
+    return `${withoutComments(source.slice(input.span.start, input.span.end))}->${returns}`
   }
 
   private collectFunc(decl: AST.FuncDecl): void {
@@ -718,7 +735,7 @@ class MetaBuilder {
     if (!sym || sym.kind !== 'type') return
 
     // A brand is shown as it is declared, a brand of its type (reference 2.13)
-    const declared = decl.brand ? `brand ${writtenText(this.source, decl.type.span.start, decl.type.span.end)}` : this.shownType(decl.type, sym.type)
+    const declared = decl.brand ? `brand ${decl.type.kind === 'BoundType' ? decl.type.name : writtenText(this.source, decl.type.span.start, decl.type.span.end)}` : this.shownType(decl.type, sym.type)
     const symbolIndex = this.addSymbol(decl.ident.name, 'type', declared, decl.ident.span.start)
     this.typeRegistry.registerWithSymbol(sym.type, symbolIndex)
   }
@@ -832,6 +849,7 @@ class MetaBuilder {
   }
 
   private findDefIdentOffset(decl: AST.DefDecl | AST.ImportDef): number {
+    if (decl.kind === 'ImportDef' && decl.byName) return decl.span.start
     return this.findKeywordIdentOffset(decl.span.start, decl.span.end, 'def')
   }
 
@@ -1170,6 +1188,10 @@ class MetaBuilder {
         }
       } else if (item.item.kind === 'ImportDef') {
         this.generateHintsForDef(item.item)
+      } else if (item.item.kind === 'ImportGlobal') {
+        const symbolIndex = this.symbolIndexByDef.get(item.item.span.start)
+        if (symbolIndex !== undefined) this.addHint(this.importedGlobalOffset(item, item.item.ident), item.item.ident.length, this.symbols[symbolIndex].type, symbolIndex)
+        if (item.item.type) this.generateHintsForTypeExpr(item.item.type)
       }
     }
   }

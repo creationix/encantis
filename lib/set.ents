@@ -31,13 +31,7 @@
 // would make it more than half full, so make the set with bits enough that
 // 2^bits is twice the keys it will hold.
 
-import "./stack" (
-  "checks_on" func checks_on() -> u32
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-  "alloc_one" func alloc_one(comptime T: type) -> *mut T
-  "zeroed" func zeroed(n: u32) -> u32
-)
+import "./stack" ("checks_on" "mark" "reset" "alloc_one" "zeroed")
 
 func Slot(comptime K: type) -> type => (used: bool, hash: u32, key: K)
 export func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type => (slots: [*]mut Slot(K), mask: u32, count: u32)

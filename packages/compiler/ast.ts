@@ -23,7 +23,8 @@ export interface Module extends BaseNode {
   decls: Declaration[]
   // Where a def's name is written in an expression after the def: the
   // parser puts a copy of the def's value there, and each is a use of the
-  // def. Present only where there is one.
+  // def. Where the value names something, or is another module's, the name
+  // stays, a use as well. Present only where there is one.
   defUses?: DefUse[]
 }
 
@@ -64,7 +65,15 @@ export interface ImportItem extends BaseNode {
   name: string
   // A brand of another module, its declaration written again: type RopeId =
   // brand u32 (reference 2.13)
-  item: ImportFunc | ImportTypeFunc | ImportGlobal | ImportDef | TypeDecl
+  item: ImportFunc | ImportTypeFunc | ImportGlobal | ImportDef | TypeDecl | ImportName
+}
+
+// "stone": a name alone, which is what the other module declares by it. In
+// the module checked (TypeCheckResult.module) it is the item for that, with
+// null for what is not written here.
+export interface ImportName extends BaseNode {
+  kind: 'ImportName'
+  ident: string
 }
 
 // The name an import item has in the module, where it writes one: a
@@ -73,10 +82,16 @@ export function importedLocal(item: ImportItem['item']): string | null {
   return item.kind === 'TypeDecl' ? item.ident.name : item.ident
 }
 
+// Whether an item is a name alone, also once the checker has declared it (see
+// ImportName): its name here is the one in its quotes, where `item` starts
+export function importedAlone({ item, span }: ImportItem): boolean {
+  return item.span.start === span.start + 1
+}
+
 export interface ImportFunc extends BaseNode {
   kind: 'ImportFunc'
   ident: string | null
-  signature: FuncSignature
+  signature: FuncSignature | null // null: the other module's (ImportName)
 }
 
 // func Vec(comptime T: type) -> type: a generic type of another source
@@ -84,19 +99,21 @@ export interface ImportFunc extends BaseNode {
 export interface ImportTypeFunc extends BaseNode {
   kind: 'ImportTypeFunc'
   ident: string
-  params: Field[]
+  params: Field[] | null // null: the other module's (ImportName)
 }
 
 export interface ImportGlobal extends BaseNode {
   kind: 'ImportGlobal'
   ident: string
-  type: Type
+  type: Type | null // null: the other module's (ImportName)
 }
 
 // def stone: a constant of another source module, whose value stays there
 export interface ImportDef extends BaseNode {
   kind: 'ImportDef'
   ident: string
+  // Imported by its name alone, or a name of which nothing is known
+  byName?: true
 }
 
 // export "name" ...
@@ -548,6 +565,9 @@ export interface CoalesceExpr extends BaseNode {
 export interface IdentExpr extends BaseNode {
   kind: 'IdentExpr'
   name: string
+  // mut n, for a def known once the module's imports are (imported-defs.ts):
+  // what `mut` is written before
+  mut?: string
 }
 
 // literal values
@@ -574,6 +594,11 @@ export type LiteralValue =
   | { kind: 'bool'; value: boolean }
   // `none`, the none of the optional its context wants
   | { kind: 'none' }
+
+// What `mut` can be written before: a literal laid out in memory.
+export function isMutLiteral(expr: Expr): expr is LiteralExpr | ArrayExpr | RepeatExpr | TupleExpr {
+  return expr.kind === 'LiteralExpr' || expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr' || expr.kind === 'TupleExpr'
+}
 
 // A number literal's value negated: a new value, its f32 too where it has
 // one of its own (utils' decimalF32)
@@ -819,11 +844,14 @@ export interface OptionalType extends BaseNode {
 }
 
 // A type the compiler has already evaluated. Never parsed: instantiating a
-// generic puts one wherever a type parameter was named.
+// generic puts one wherever a type parameter was named, and the value of
+// another module's def has one for each type written in it. The type is behind a
+// function: it is no part of the tree, and may refer to itself, so that what
+// walks the tree ends here.
 export interface BoundType extends BaseNode {
   kind: 'BoundType'
-  name: string // the type parameter it replaced
-  type: ResolvedType
+  name: string // the type parameter it replaced, or the type as written
+  type: () => ResolvedType
 }
 
 // Function type: input -> output

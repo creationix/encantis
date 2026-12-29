@@ -151,6 +151,7 @@ The games that use Encantis are built and tested with each compiler change too: 
 ## Documentation
 
 - [Language reference](docs/encantis.md): semantics, the type system, and behavior.
+- [Encantis and Blood](devlog/blood.md): what each language is for, how Blood checks ownership, and when to choose Encantis.
 - [Grammar](docs/grammar.md): the formal syntax.
 - [Spec tests](spec/): how the language parses and checks, as markdown examples that run as tests.
 - [lib](lib/): helpers for reading input, parsing text and printing, and generic containers (a growable array, a hash set, a hash map, a stable sort) on a bump stack, written in Encantis.

@@ -46,7 +46,7 @@ export function outline(module: Module, text: string, positionAt: (offset: numbe
       const inner = item.item;
       const name = importedLocal(inner) ?? item.name;
       const kind =
-        inner.kind === 'ImportGlobal' ? SymbolKind.Variable : inner.kind === 'ImportDef' ? SymbolKind.Constant : inner.kind === 'ImportTypeFunc' ? SymbolKind.Struct : inner.kind === 'TypeDecl' ? typeKind(inner.type) : SymbolKind.Function;
+        inner.kind === 'ImportGlobal' ? SymbolKind.Variable : inner.kind === 'ImportDef' ? SymbolKind.Constant : inner.kind === 'ImportTypeFunc' || (inner.kind === 'ImportName' && /^[A-Z]/.test(name)) ? SymbolKind.Struct : inner.kind === 'TypeDecl' ? typeKind(inner.type) : SymbolKind.Function;
       return named(name, kind, item.span, inner.span.start);
     });
     const name = `import "${decl.module}"`;

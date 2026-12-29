@@ -11,24 +11,11 @@
 
 export memory
 
-import "../sha512/sha512" (
-  "sha512" func sha512(input: []u8, output: *mut [64]u8)
-)
+import "../sha512/sha512" ("sha512")
 
-import "./point" (
-  "base_point" func base_point() -> Point
-  "scalar_mult" func scalar_mult(base: Point, scalar: *[32]u8) -> Point
-  "point_add" func point_add(p: Point, q: Point) -> Point
-  "point_eq" func point_eq(p: Point, q: Point) -> bool
-  "point_encode" func point_encode(p: Point, out: *mut [32]u8)
-  "point_decode" func point_decode(encoded: *[32]u8) -> Decoded
-)
+import "./point" ("base_point" "scalar_mult" "point_add" "point_eq" "point_encode" "point_decode")
 
-import "./scalar" (
-  "sc_reduce" func sc_reduce(s: *mut [64]u8)
-  "sc_muladd" func sc_muladd(out: *mut [32]u8, a: *[32]u8, b: *[32]u8, c: *[32]u8)
-  "sc_is_canonical" func sc_is_canonical(s: *[32]u8) -> bool
-)
+import "./scalar" ("sc_reduce" "sc_muladd" "sc_is_canonical")
 
 type Fe = (u64, u64, u64, u64, u64)
 type Point = (x: Fe, y: Fe, z: Fe, t: Fe)

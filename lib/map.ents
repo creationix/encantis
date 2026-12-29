@@ -19,22 +19,9 @@
 // that would make it more than half full, so make the map with bits enough
 // that 2^bits is twice the keys it will hold.
 
-import "./stack" (
-  "checks_on" func checks_on() -> u32
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-  "alloc_one" func alloc_one(comptime T: type) -> *mut T
-  "zeroed" func zeroed(n: u32) -> u32
-)
+import "./stack" ("checks_on" "mark" "reset" "alloc_one" "zeroed")
 
-import "./set" (
-  "hash_u32" func hash_u32(k: u32) -> u32
-  "eq_u32" func eq_u32(a: u32, b: u32) -> bool
-  "hash_bytes" func hash_bytes(k: []u8) -> u32
-  "eq_bytes" func eq_bytes(a: []u8, b: []u8) -> bool
-  "hash_words" func hash_words(k: []u32) -> u32
-  "eq_words" func eq_words(a: []u32, b: []u32) -> bool
-)
+import "./set" ("hash_u32" "eq_u32" "hash_bytes" "eq_bytes" "hash_words" "eq_words")
 
 func Entry(comptime K: type, comptime V: type) -> type => (used: bool, hash: u32, key: K, value: V)
 export func Map(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type => (slots: [*]mut Entry(K, V), mask: u32, count: u32)

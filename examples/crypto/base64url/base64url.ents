@@ -127,7 +127,7 @@ export func decode(input: []u8, output: []mut u8) -> u32 {
 }
 
 test "base64url" {
-  import "../../../lib/text" "starts_with" func starts_with(s: []u8, prefix: []u8) -> bool
+  import "../../../lib/text" ("starts_with")
 
   data enc_buf = mut [0:u8; 4096]
   data dec_buf = mut [0:u8; 4096]

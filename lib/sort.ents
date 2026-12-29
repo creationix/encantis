@@ -14,12 +14,7 @@
 // elements of scratch as it sorts, from the bump stack of ./stack and freed
 // before it returns.
 
-import "./stack" (
-  "mark" func mark() -> u32
-  "checks_on" func checks_on() -> u32
-  "reset" func reset(m: u32)
-  "alloc" func alloc(n: u32) -> u32
-)
+import "./stack" ("mark" "checks_on" "reset" "alloc")
 
 def run = 16:u32
 

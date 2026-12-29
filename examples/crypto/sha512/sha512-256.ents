@@ -6,9 +6,7 @@
 
 export memory
 
-import "./sha512" (
-  "sha512_with_iv" func sha512_with_iv(hash_iv: *[8]u64, input: []u8, output: *mut [64]u8)
-)
+import "./sha512" ("sha512_with_iv")
 
 // The initial hash value of SHA-512/256 (FIPS 180-4 5.3.6.2)
 data iv256 = [

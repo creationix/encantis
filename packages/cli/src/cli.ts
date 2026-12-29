@@ -8,7 +8,7 @@ import { BuildError, type HostItem, moduleToWat, programToWat, programToWatWithT
 import { getSourceImports, loadModule } from '@encantis/compiler/loader'
 import { bigintReplacer } from '@encantis/compiler/utils'
 import { formatEncantis } from '@encantis/compiler/formatter'
-import { gotoDefinition, hover, hoverText, documentSymbols, signatureHelp, workspaceSymbols } from '@encantis/compiler/queries'
+import { gotoDefinition, hover, hoverText, documentSymbols, importedAloneAt, signatureHelp, workspaceSymbols } from '@encantis/compiler/queries'
 import { LineMap } from '@encantis/compiler/position'
 import { inCommentOrQuote } from '@encantis/compiler/comments'
 import { wholeName } from '@encantis/compiler/scan'
@@ -333,6 +333,13 @@ async function parseFilePos(arg: string): Promise<{ file: string; line: number; 
     if (wholeName(lineText, at, third.length) && !inCommentOrQuote(source, lineStart + at)) { nameIdx = at; break }
   }
   if (nameIdx === -1) {
+    // A name imported alone is in quotes
+    const module = lineText.includes(`"${third}"`) ? parse(source).module : null
+    for (let at = lineText.indexOf(`"${third}"`); module && at !== -1; at = lineText.indexOf(`"${third}"`, at + 1)) {
+      if (importedAloneAt(module, lineStart + at + 1) === lineStart + at + 1) { nameIdx = at + 1; break }
+    }
+  }
+  if (nameIdx === -1) {
     console.error(`'${third}' not found on line ${line + 1} of ${file}`)
     process.exit(1)
   }
@@ -428,7 +435,7 @@ switch (command) {
     }
 
     if (uncheckedReport) {
-      const modules = [...load.modules].map(([path, m]) => [path, m.module] as const)
+      const modules = [...load.modules].map(([path, m]) => [path, check.results.get(path)?.module ?? m.module] as const)
       const sources = new Map<string, { map: LineMap; lines: string[] }>()
       const places = uncheckedPlaces([...modules.filter(([path]) => path === entryPath), ...modules.filter(([path]) => path !== entryPath)], check.results).map(({ path, offset, what }) => {
         let source = sources.get(path)
@@ -1170,7 +1177,7 @@ function printCheckWarnings(check: ProgramCheckResult, modules: Map<string, { so
 // imports other source files and they can be read, so that what it imports
 // is known; else on its own, by the signatures its imports write. The
 // checker's tables are keyed by the nodes of the module it checked, which is
-// then the loader's.
+// then not the one given.
 async function checkedInProgram(
   file: string,
   parsed: Module,
@@ -1179,9 +1186,10 @@ async function checkedInProgram(
     const load = await loadModule(file, { includeTests: true })
     const check = load.errors.length === 0 ? typecheckProgram(load.modules, load.entry.path, { includeTests: true }) : null
     const result = check?.results.get(load.entry.path)
-    if (result) return { module: load.entry.module, check: result, sources: new Map([...load.modules].map(([path, loaded]) => [path, loaded.source])) }
+    if (result) return { module: result.module, check: result, sources: new Map([...load.modules].map(([path, loaded]) => [path, loaded.source])) }
   }
-  return { module: parsed, check: typecheck(parsed) }
+  const check = typecheck(parsed)
+  return { module: check.module, check }
 }
 
 function placeText({ file, line, col }: Place): string {
