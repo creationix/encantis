@@ -42,10 +42,21 @@ pub enum TyKind {
         name: String,
         of: TyId,
     },
+    /// An enum: its variants in order (reference 2.9). Two enums are one
+    /// type when their variants are written alike.
+    Enum(Vec<Variant>),
     /// The type of a literal that has met no concrete type yet, as a part
     /// of a tuple or an array (`(1, x)` is an `(int(1), u8)`). Alone it is
     /// `hir::Ty::Lit`, and no variable has it.
     Lit(LitSet),
+}
+
+/// A variant of an enum. Its tag is its place among them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Variant {
+    pub name: String,
+    /// Of a payload variant: the struct of its fields, a `Tuple`
+    pub payload: Option<TyId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -73,6 +84,8 @@ struct Facts {
     held: u64,
     /// A literal type is among its parts
     literal: bool,
+    /// Whether it holds an enum by value, at any depth
+    enums: bool,
 }
 
 /// What is asked of a struct of many fields at each use of a field: which
@@ -85,6 +98,14 @@ struct Wide {
 
 /// A struct or tuple of more fields than this has those tables.
 const WIDE: usize = 16;
+
+/// What is asked of an enum at each use of it: the wasm type of each slot
+/// (reference 2.9, Stack Representation), and which variant has a name.
+#[derive(Debug)]
+struct Layout {
+    slots: Vec<ValType>,
+    by_name: HashMap<String, u32>,
+}
 
 /// The type being interned, in what is known of it, until it has its id.
 const SELF: TyId = TyId(u32::MAX);
@@ -119,6 +140,8 @@ pub struct Types {
     ids: HashMap<TyKind, TyId>,
     /// The tables of the structs of many fields, by the struct's own id
     wide: HashMap<TyId, Wide>,
+    /// The layout of each enum, by the enum's own id
+    enums: HashMap<TyId, Layout>,
 }
 
 impl TyId {
@@ -139,7 +162,7 @@ impl TyId {
 
 impl Default for Types {
     fn default() -> Types {
-        let mut types = Types { kinds: Vec::new(), facts: Vec::new(), ids: HashMap::new(), wide: HashMap::new() };
+        let mut types = Types { kinds: Vec::new(), facts: Vec::new(), ids: HashMap::new(), wide: HashMap::new(), enums: HashMap::new() };
         let int = |bits, signed| TyKind::Int { bits, signed, bound: None };
         // In the order of the constants above
         for kind in [
@@ -190,15 +213,58 @@ impl Types {
                 self.wide.insert(id, wide);
             }
         }
+        if let TyKind::Enum(variants) = &kind {
+            let layout = self.layout_of(variants, facts.held <= MAX_PARTS);
+            self.enums.insert(id, layout);
+        }
         self.kinds.push(kind.clone());
         self.facts.push(facts);
         self.ids.insert(kind, id);
         id
     }
 
+    /// The slots of an enum (reference 2.9): as many as its longest payload
+    /// has registers, each of the one wasm type the payloads have there, or
+    /// an `i64` where one has an `i64` or an `f64`, or else an `i32`.
+    /// `held`: the enum is small enough to hold by value; one that is not is
+    /// never laid out, and has no slots here.
+    fn layout_of(&self, variants: &[Variant], held: bool) -> Layout {
+        let mut by_name = HashMap::with_capacity(variants.len());
+        for (i, variant) in variants.iter().enumerate() {
+            by_name.entry(variant.name.clone()).or_insert(i as u32);
+        }
+        // For each slot: the type of the first value there, whether a value
+        // of another type is there too, and whether one is 64 bits wide
+        let mut found: Vec<(ValType, bool, bool)> = Vec::new();
+        if held {
+            for payload in variants.iter().filter_map(|v| v.payload) {
+                for (j, ty) in self.val_types(payload).into_iter().enumerate() {
+                    let wide = matches!(ty, ValType::I64 | ValType::F64);
+                    match found.get_mut(j) {
+                        Some((first, mixed, any_wide)) => {
+                            *mixed |= *first != ty;
+                            *any_wide |= wide;
+                        }
+                        None => found.push((ty, false, wide)),
+                    }
+                }
+            }
+        }
+        let slots = found
+            .into_iter()
+            .map(|(first, mixed, wide)| match (mixed, wide) {
+                (false, _) => first,
+                (true, true) => ValType::I64,
+                (true, false) => ValType::I32,
+            })
+            .collect();
+        Layout { slots, by_name }
+    }
+
     /// What a type being interned as `id` is, from what its parts are.
     fn facts_of(&mut self, kind: &TyKind, id: TyId) -> Facts {
-        let scalar = |registers, size| Facts { bare: id, plain: id, unranged: id, registers, size, parts: 1, held: 1, literal: false };
+        let scalar =
+            |registers, size| Facts { bare: id, plain: id, unranged: id, registers, size, parts: 1, held: 1, literal: false, enums: false };
         match kind {
             TyKind::Error | TyKind::Unit => scalar(0, 0),
             TyKind::Bool => scalar(1, 1),
@@ -229,10 +295,40 @@ impl Types {
                     parts: of.parts.saturating_add(1),
                     held: of.held.saturating_mul(n.max(1)).saturating_add(1),
                     literal: of.literal,
+                    enums: of.enums,
                 }
             }
+            TyKind::Enum(variants) => {
+                // 1 for the enum, 1 for each variant, and what each field
+                // counts: a payload is a struct, which counts 1 and its fields
+                let mut facts =
+                    Facts { bare: id, plain: id, unranged: id, registers: 1, size: 0, parts: 1, held: 1, literal: false, enums: true };
+                let mut plain = Vec::with_capacity(variants.len());
+                let (mut widest, mut largest) = (0u64, 0u64);
+                for variant in variants {
+                    let of = variant.payload.map(|payload| self.facts[payload.0 as usize]);
+                    widest = widest.max(of.map_or(0, |of| of.registers));
+                    largest = largest.max(of.map_or(0, |of| of.size));
+                    facts.parts = facts.parts.saturating_add(of.map_or(1, |of| of.parts));
+                    facts.held = facts.held.saturating_add(of.map_or(1, |of| of.held));
+                    plain.push(Variant { name: variant.name.clone(), payload: of.map(|of| of.plain) });
+                }
+                facts.registers = widest.saturating_add(1);
+                // The tag is the smallest unsigned integer that counts the variants
+                let tag = match variants.len() {
+                    0..=256 => 1,
+                    257..=65536 => 2,
+                    _ => 4,
+                };
+                facts.size = largest.saturating_add(tag);
+                if plain != *variants {
+                    facts.plain = self.intern(TyKind::Enum(plain));
+                }
+                facts
+            }
             TyKind::Tuple(fields) => {
-                let mut facts = Facts { bare: id, plain: id, unranged: id, registers: 0, size: 0, parts: 1, held: 1, literal: false };
+                let mut facts =
+                    Facts { bare: id, plain: id, unranged: id, registers: 0, size: 0, parts: 1, held: 1, literal: false, enums: false };
                 let mut plain = Vec::with_capacity(fields.len());
                 let mut unranged = Vec::with_capacity(fields.len());
                 for field in fields {
@@ -242,6 +338,7 @@ impl Types {
                     facts.parts = facts.parts.saturating_add(of.parts);
                     facts.held = facts.held.saturating_add(of.held);
                     facts.literal |= of.literal;
+                    facts.enums |= of.enums;
                     plain.push(Field { name: field.name.clone(), ty: of.plain });
                     unranged.push(Field { name: field.name.clone(), ty: of.unranged });
                 }
@@ -300,6 +397,71 @@ impl Types {
     }
     pub fn lit(&mut self, set: LitSet) -> TyId {
         self.intern(TyKind::Lit(set))
+    }
+    pub fn enumeration(&mut self, variants: Vec<Variant>) -> TyId {
+        self.intern(TyKind::Enum(variants))
+    }
+
+    /// Whether a value of the type holds an enum, at any depth: such a
+    /// value is held whole in registers wherever it is used.
+    pub fn holds_enum(&self, ty: TyId) -> bool {
+        self.facts[ty.0 as usize].enums
+    }
+
+    /// The variants of an enum.
+    pub fn variants(&self, ty: TyId) -> Option<&[Variant]> {
+        match self.kind(ty) {
+            TyKind::Enum(variants) => Some(variants),
+            _ => None,
+        }
+    }
+
+    /// The variant of an enum that has the name: the first of them.
+    pub fn variant_named(&self, ty: TyId, name: &str) -> Option<usize> {
+        self.enums.get(&self.bare(ty))?.by_name.get(name).map(|&index| index as usize)
+    }
+
+    /// Whether an enum's every variant is a unit variant: such enums are
+    /// compared with `==`.
+    pub fn unit_variants(&self, ty: TyId) -> bool {
+        self.variants(ty).is_some_and(|variants| variants.iter().all(|v| v.payload.is_none()))
+    }
+
+    /// The wasm type of each slot of an enum, in order: its registers after
+    /// the tag.
+    pub fn slots(&self, ty: TyId) -> &[ValType] {
+        self.enums.get(&self.bare(ty)).map_or(&[], |layout| &layout.slots)
+    }
+
+    /// Which registers of a value of the enum are field `field` of its
+    /// variant `variant`: the first, and how many.
+    pub fn payload_field(&self, ty: TyId, variant: usize, field: usize) -> (u32, u32) {
+        match self.variants(ty).and_then(|variants| variants[variant].payload) {
+            Some(payload) => {
+                let (first, count) = self.field_registers(payload, field);
+                (first + 1, count)
+            }
+            None => (0, 0),
+        }
+    }
+
+    /// The registers of one field of a variant's payload: for each, the
+    /// wasm type its value has by itself and the type of its slot.
+    pub fn field_slots(&self, ty: TyId, variant: usize, field: usize) -> Vec<(ValType, ValType)> {
+        let payload = self.variants(ty).and_then(|variants| variants[variant].payload);
+        let Some(of) = payload.and_then(|payload| self.fields(payload)).map(|fields| fields[field].ty) else { return Vec::new() };
+        // (the payload's first register is the enum's second, after the tag)
+        let first = self.payload_field(ty, variant, field).0 as usize - 1;
+        self.val_types(of).into_iter().zip(self.slots(ty)[first..].iter().copied()).collect()
+    }
+
+    /// The registers of a variant's payload, in order: for each, the wasm
+    /// type its value has by itself and the type of the slot it is held
+    /// in. The payload's first register is the enum's second, after the tag.
+    pub fn variant_registers(&self, ty: TyId, variant: usize) -> Vec<(ValType, ValType)> {
+        let payload = self.variants(ty).and_then(|variants| variants[variant].payload);
+        let own = payload.map_or(Vec::new(), |payload| self.val_types(payload));
+        own.into_iter().zip(self.slots(ty).iter().copied()).collect()
     }
 
     /// The fields of a tuple or a struct.
@@ -385,6 +547,11 @@ impl Types {
                         todo.push((*elem, named(i.to_string()), true));
                     }
                 }
+                // (an enum of one register is named as a number is)
+                TyKind::Enum(_) if self.count(ty) > 1 => {
+                    out.push((named("tag".to_string()), ValType::I32));
+                    out.extend(self.slots(ty).iter().enumerate().map(|(j, slot)| (named(j.to_string()), *slot)));
+                }
                 _ => {
                     if let Some(val) = self.val_type(ty) {
                         out.push((prefix, val));
@@ -419,6 +586,11 @@ impl Types {
                     if self.count(*elem) > 0 {
                         todo.extend((0..*len).map(|_| *elem));
                     }
+                }
+                // The tag, then the slots
+                TyKind::Enum(_) => {
+                    out.push(ValType::I32);
+                    out.extend(self.slots(ty));
                 }
                 _ => out.extend(self.val_type(ty)),
             }
@@ -536,6 +708,8 @@ impl Types {
             }
             TyKind::F32 => ValType::F32,
             TyKind::F64 => ValType::F64,
+            // An enum that is its tag alone
+            TyKind::Enum(_) if self.count(ty) == 1 => ValType::I32,
             _ => return None,
         })
     }
@@ -574,6 +748,16 @@ impl Types {
                 TyKind::Array { len, elem } => {
                     out.push_str(&format!("[{len}]"));
                     todo.push(Piece::Type(*elem));
+                }
+                TyKind::Enum(variants) => {
+                    out.push_str("enum { ");
+                    todo.push(Piece::Text(" }".into()));
+                    for (i, variant) in variants.iter().enumerate().rev() {
+                        if let Some(payload) = variant.payload {
+                            todo.push(Piece::Type(payload));
+                        }
+                        todo.push(Piece::Text(if i > 0 { format!(", {}", variant.name) } else { variant.name.clone() }));
+                    }
                 }
                 TyKind::Tuple(fields) => {
                     out.push('(');

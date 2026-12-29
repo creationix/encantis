@@ -411,6 +411,8 @@ impl<'a> Checker<'a> {
             // None of these is a number with no type: a compound literal
             // is converted part by part, and a size has its type
             ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Size(_) | ExprKind::Known { .. } => true,
+            // (nor is a value of an enum, its tag or a field read out of it)
+            ExprKind::Variant { .. } | ExprKind::Tag(_) | ExprKind::Payload { .. } | ExprKind::Held { .. } => true,
             ExprKind::Error | ExprKind::AtFloat | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Not(_) => true,
             ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Convert(..) | ExprKind::Call(..) => true,
         };
@@ -639,6 +641,7 @@ impl<'a> Checker<'a> {
                 return true
             }
             ExprKind::After(..) | ExprKind::Size(_) | ExprKind::Known { .. } => return true,
+            ExprKind::Variant { .. } | ExprKind::Tag(_) | ExprKind::Payload { .. } | ExprKind::Held { .. } => return true,
         };
         let Some(numbers) = operands.iter().map(|e| e.known()).collect::<Option<Vec<(Const, bool)>>>() else {
             return self.fold_computed(value);
@@ -856,6 +859,18 @@ impl<'a> Checker<'a> {
         value
     }
 
+    /// A type's name where a value is written: no value, and an enum's
+    /// says what its values are.
+    fn type_as_value(&mut self, name: &ast::Name, span: Span) -> Expr {
+        let ty = self.named_type(name);
+        let message = match self.enum_as_value(ty) {
+            Some(message) => message,
+            None => format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text),
+        };
+        self.error(span.start, message);
+        Expr::error(span)
+    }
+
     /// What is assigned where the condition just inferred is true, and where
     /// it is false.
     pub fn take_branches(&mut self) -> (super::check::Assigned, super::check::Assigned) {
@@ -938,7 +953,21 @@ impl<'a> Checker<'a> {
             ast::ExprKind::Sizeof(ty) => self.sizeof(*ty, span),
             ast::ExprKind::If { branches, else_block } => self.if_value(branches, *else_block, span, None),
             ast::ExprKind::TypeName(name) if matches!(self.visible_symbol(&name.text), Some(Symbol::Type(_))) => {
-                self.error(span.start, format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text));
+                self.type_as_value(name, span)
+            }
+            ast::ExprKind::TypeName(name) if matches!(self.visible_symbol(&name.text), Some(Symbol::Variant(..))) => {
+                match self.visible_symbol(&name.text) {
+                    Some(Symbol::Variant(of, index)) => self.variant_value(of, index, span),
+                    _ => Expr::error(span),
+                }
+            }
+            // (a variant of an enum that is left out: that is its one error)
+            ast::ExprKind::TypeName(name) if self.lookup_symbol(&name.text).is_none() && self.left_out.contains(name.text.as_str()) => {
+                Expr::error(span)
+            }
+            ast::ExprKind::TypeName(name) if self.lookup_symbol(&name.text).is_none() && self.lookup_nested(&name.text).is_none() => {
+                let message = self.unknown_identifier(&name.text, span.start);
+                self.error(span.start, message);
                 Expr::error(span)
             }
             other => {
@@ -1021,7 +1050,7 @@ impl<'a> Checker<'a> {
 
     pub(super) fn name(&mut self, name: &ast::Name) -> Expr {
         let span = name.span;
-        if self.lookup_nested(&name.text).is_some() {
+        if self.lookup_nested(&name.text).is_some() && !self.bound_here(&name.text) {
             self.error(span.start, format!("'{}' is a nested function: it can only be called", name.text));
             return Expr::error(span);
         }
@@ -1083,10 +1112,8 @@ impl<'a> Checker<'a> {
                 );
                 Expr::error(span)
             }
-            Some(Symbol::Type(_)) => {
-                self.error(span.start, format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text));
-                Expr::error(span)
-            }
+            Some(Symbol::Type(_)) => self.type_as_value(name, span),
+            Some(Symbol::Variant(of, index)) => self.variant_value(of, index, span),
             Some(Symbol::Other) => Expr::error(span),
             None if is_primitive(&name.text) => {
                 self.error(span.start, format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text));
@@ -1281,7 +1308,7 @@ impl<'a> Checker<'a> {
         let value = self.infer(value);
         // A struct, a tuple or an array has no operators. (One on the right
         // of a number's is a value that does not meet the number's type.)
-        if !value.is_error() && self.is_compound(ty) {
+        if !value.is_error() && (self.is_compound(ty) || self.types().variants(ty).is_some()) {
             let (left, right) = (self.show_ty(&target.ty), self.show_ty(&value.ty));
             self.error(span.start, format!("'{}=' cannot be applied to {left} and {right}", op.text()));
             return Expr::error(span);
@@ -1356,6 +1383,21 @@ impl<'a> Checker<'a> {
         let comparison = op.is_comparison();
         // Two bools are compared for being equal, and take `&`, `|` and `^`
         let on_bools = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor);
+        // Two values of one enum whose every variant is a unit variant are
+        // compared by their tags, for being equal. An enum has no other
+        // operator, and a comparison is a bool whatever it compares.
+        let is_enum = |side: &Expr| matches!(side.ty, Ty::Is(ty) if self.types().variants(ty).is_some());
+        if is_enum(&a) || is_enum(&b) {
+            let one_enum = is_enum(&a) && is_enum(&b) && self.types().same(a.ty(), b.ty());
+            if one_enum && matches!(op, BinOp::Eq | BinOp::Ne) && self.types().unit_variants(a.ty()) {
+                return Expr { kind: ExprKind::Compare(op, Box::new(a), Box::new(b)), ty: is(TyId::BOOL), span };
+            }
+            let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
+            let hint =
+                if one_enum && matches!(op, BinOp::Eq | BinOp::Ne) { ": an enum with a payload is compared with if let" } else { "" };
+            self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}{hint}"));
+            return if comparison { Expr { kind: ExprKind::Error, ty: is(TyId::BOOL), span } } else { Expr::error(span) };
+        }
         // A struct, a tuple or an array has no operators
         if [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.is_compound(ty))) {
             let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
@@ -1623,8 +1665,8 @@ impl<'a> Checker<'a> {
     fn shift(&mut self, op: BinOp, a: Expr, b: Expr, span: Span) -> Expr {
         let text = op.text();
         let rotation = matches!(op, BinOp::Rotl | BinOp::Rotr);
-        // A struct, a tuple or an array has no operators
-        if [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.is_compound(ty))) {
+        // A struct, a tuple, an array or an enum has no operators
+        if [&a, &b].iter().any(|side| matches!(side.ty, Ty::Is(ty) if self.is_compound(ty) || self.types().variants(ty).is_some())) {
             let (left, right) = (self.show_ty(&a.ty), self.show_ty(&b.ty));
             self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}"));
             return Expr::error(span);
@@ -1767,7 +1809,15 @@ impl<'a> Checker<'a> {
                 value.span = span;
                 return value;
             } else {
-                self.error(span.start, format!("cannot cast {shown_from} to {shown_to}"));
+                // (an enum is cast to its own type alone)
+                let hint = if self.types().variants(from).is_some() {
+                    ": an enum is no number; take it apart with if let"
+                } else if self.types().variants(to).is_some() {
+                    ": an enum value is made by naming its variant"
+                } else {
+                    ""
+                };
+                self.error(span.start, format!("cannot cast {shown_from} to {shown_to}{hint}"));
             }
             return Expr::error(span);
         }
@@ -1817,7 +1867,15 @@ impl<'a> Checker<'a> {
                 if self.lookup_nested(&name.text).is_some() {
                     return Expr::error(span);
                 }
+                if let Some(Symbol::Variant(of, index)) = self.lookup_symbol(&name.text) {
+                    return self.variant_call(name, of, index, args, span);
+                }
                 if !matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_))) {
+                    // (a variant of an enum that is left out: that is its one error)
+                    if self.lookup_symbol(&name.text).is_none() && self.left_out.contains(name.text.as_str()) {
+                        self.infer_args(args);
+                        return Expr::error(span);
+                    }
                     if self.lookup_symbol(&name.text).is_none() && !is_primitive(&name.text) {
                         let message = self.unknown_identifier(&name.text, name.span.start);
                         self.error(name.span.start, message);
@@ -1862,6 +1920,7 @@ impl<'a> Checker<'a> {
                 let ty = self.named_type(name);
                 self.constructor(name, ty, args, span)
             }
+            Some(Symbol::Variant(of, index)) => self.variant_call(name, of, index, args, span),
             Some(Symbol::Other) => Expr::error(span),
             Some(Symbol::Global(_) | Symbol::Def(_)) => self.call_of_value(name, span),
             None if is_primitive(&name.text) => {
@@ -2345,26 +2404,82 @@ impl<'a> Checker<'a> {
             self.state = None;
             return value;
         }
+        // Branches that take every variant of one variable apart are a set
+        // as those of an `if` with an `else` are: one of them runs
+        let chain = self.variant_chain(branches);
+        let valued = else_block.is_some() || chain.is_some();
         let mut out: Vec<(Expr, hir::Block, bool)> = Vec::new();
         let mut after: Option<Vec<bool>> = None;
+        let mut unknown = false;
         for branch in branches {
-            let (cond, when_true, when_false) = self.condition(&branch.cond);
-            self.state = when_true;
-            let block = self.value_block(branch.block, else_block.is_some(), layout);
+            let arm = self.arm(&branch.cond, branch.at, "if let");
+            unknown |= arm.unknown;
+            self.state = arm.when_true;
+            let mut block = self.value_block(branch.block, valued, layout);
+            self.end_arm(arm.binds, &mut block.stmts);
             let completes = self.state.is_some();
             after = Self::join(after, self.state.take());
-            self.state = when_false;
-            out.push((cond, block, completes));
+            self.state = arm.when_false;
+            out.push((arm.cond, block, completes));
         }
-        let Some(else_block) = else_block else {
-            // With no else there is no value: the type is ()
-            self.state = Self::join(after, self.state.take());
-            let branches = out.into_iter().map(|(cond, block, _)| (cond, block)).collect();
-            return Expr { kind: ExprKind::If { branches, otherwise: None }, ty: is(TyId::UNIT), span };
+        self.taken_again(&chain);
+        let nothing = || hir::Block { stmts: vec![Stmt::NoVariant], value: None };
+        let gives = out.iter().any(|(_, block, completes)| *completes && block.value.as_ref().is_some_and(|v| v.ty != is(TyId::UNIT)));
+        let (otherwise, else_completes) = match (else_block, &chain) {
+            (Some(else_block), _) => {
+                let otherwise = self.value_block(else_block, true, layout);
+                let completes = self.state.is_some();
+                self.state = Self::join(after, self.state.take());
+                (otherwise, completes)
+            }
+            (None, Some(chain)) if chain.missing.is_empty() => {
+                // Nothing is reached where none runs. Of an enum of two
+                // variants the last branch is the one left, with no test.
+                self.state = after;
+                match out.pop() {
+                    Some((_, block, completes)) if chain.two => (block, completes),
+                    Some(last) => {
+                        out.push(last);
+                        (nothing(), false)
+                    }
+                    None => (nothing(), false),
+                }
+            }
+            (None, Some(chain)) if gives => {
+                // Used as a value, it has none where none of its branches
+                // runs: said once, and it has the type its branches give
+                let missing: Vec<String> = chain.missing.iter().map(|name| format!("'{name}'")).collect();
+                let each = if missing.len() == 1 { "it" } else { "each" };
+                self.error(
+                    span.start,
+                    format!(
+                        "this if has a value only where one of its branches runs, and it takes no {}: add an elif let for {each}, or an else",
+                        missing.join(", ")
+                    ),
+                );
+                self.state = Self::join(after, self.state.take());
+                (nothing(), false)
+            }
+            (None, _) => {
+                // With no else there is no value: the type is ()
+                self.state = Self::join(after, self.state.take());
+                // (unless a value taken apart is refused: whether its
+                // branches name every variant is not known, and what is
+                // wrong was said of the value)
+                if unknown {
+                    return Expr::error(span);
+                }
+                let mut branches = Vec::with_capacity(out.len());
+                for (cond, mut block, _) in out {
+                    if let Some(value) = block.value.take() {
+                        let value = self.dropped(*value);
+                        block.stmts.push(Stmt::Expr(value));
+                    }
+                    branches.push((cond, block));
+                }
+                return Expr { kind: ExprKind::If { branches, otherwise: None }, ty: is(TyId::UNIT), span };
+            }
         };
-        let otherwise = self.value_block(else_block, true, layout);
-        let else_completes = self.state.is_some();
-        self.state = Self::join(after, self.state.take());
         out.push((Expr::error(span), otherwise, else_completes));
 
         // A branch that reaches its end with no value: the `if` has none,
@@ -2451,7 +2566,8 @@ impl<'a> Checker<'a> {
         self.deeper(1);
         self.scopes.push(Default::default());
         let tail = match stmts.last().map(|&s| &ast.stmt(s).kind) {
-            Some(ast::StmtKind::Expr(e)) if wanted => Some(*e),
+            // (the trap `unreachable` is a statement, and no value)
+            Some(ast::StmtKind::Expr(e)) if wanted && !self.is_unreachable(*e) => Some(*e),
             _ => None,
         };
         let body = match tail {
@@ -2471,8 +2587,11 @@ impl<'a> Checker<'a> {
                 id = *inside;
                 around.push(id);
             }
-            if let ast::ExprKind::If { else_block: Some(_), .. } = &ast.expr(id).kind {
-                self.branch_if = Some(ast.expr(id).span);
+            // (so is one that takes every variant of a variable apart)
+            if let ast::ExprKind::If { branches, else_block } = &ast.expr(id).kind {
+                if else_block.is_some() || self.variant_chain(branches).is_some_and(|chain| chain.missing.is_empty()) {
+                    self.branch_if = Some(ast.expr(id).span);
+                }
             }
         }
         let value = tail.map(|e| Box::new(self.infer_with(e, layout)));
@@ -2687,6 +2806,7 @@ fn literals_alone(value: &Expr) -> bool {
         // any other part computes what it is a part of)
         ExprKind::Part { .. } | ExprKind::After(..) | ExprKind::Tuple { .. } | ExprKind::Repeat(..) => false,
         ExprKind::Size(_) | ExprKind::Known { .. } => false,
+        ExprKind::Variant { .. } | ExprKind::Tag(_) | ExprKind::Payload { .. } | ExprKind::Held { .. } => false,
         ExprKind::Error | ExprKind::AtFloat | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Not(_) | ExprKind::Convert(..) => false,
         ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Call(..) | ExprKind::If { .. } => false,
     }
@@ -2742,6 +2862,7 @@ fn operators_of(e: &Expr, out: &mut Vec<&'static str>) {
         // (no operator of the value's own)
         ExprKind::Part { .. } | ExprKind::After(..) | ExprKind::Tuple { .. } | ExprKind::Repeat(..) => {}
         ExprKind::Size(_) | ExprKind::Known { .. } => {}
+        ExprKind::Variant { .. } | ExprKind::Tag(_) | ExprKind::Payload { .. } | ExprKind::Held { .. } => {}
         ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => {}
         ExprKind::Convert(..) | ExprKind::Call(..) | ExprKind::Builtin(..) => {}
     }
@@ -2771,6 +2892,7 @@ pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(Big
         ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Not(_) => None,
         ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Convert(..) => None,
         ExprKind::Call(..) | ExprKind::Builtin(..) => None,
+        ExprKind::Variant { .. } | ExprKind::Tag(_) | ExprKind::Payload { .. } | ExprKind::Held { .. } => None,
     }
 }
 

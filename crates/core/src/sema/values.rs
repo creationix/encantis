@@ -16,11 +16,11 @@ use std::collections::{HashMap, HashSet};
 
 use num_traits::{Signed, ToPrimitive};
 
-use super::check::{Checker, Symbol, TypeState};
+use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::consts::{Const, LitSet};
 use super::expr::{edit_distance, Taken};
 use super::hir::{Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
-use super::types::{Field, TyId, TyKind, MAX_PARTS};
+use super::types::{Field, TyId, TyKind, Variant, MAX_PARTS};
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, PatternElem, PatternKind, TypeKind};
 
@@ -59,11 +59,16 @@ fn is(ty: TyId) -> Ty {
 }
 
 /// Names as a list is said: `x`, `x and y`, `x, y and z`.
-fn spoken(names: &[String]) -> String {
+pub(super) fn spoken(names: &[String]) -> String {
+    spoken_with(names, "and")
+}
+
+/// The same with another word before the last: `x, y or z`.
+pub(super) fn spoken_with(names: &[String], word: &str) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+        [first @ .., last] => format!("{} {word} {last}", first.join(", ")),
     }
 }
 
@@ -144,6 +149,12 @@ impl<'a> Checker<'a> {
             }
             TyKind::Array { len: 0, .. } => "[]".to_string(),
             TyKind::Array { len, elem } => format!("[{}; {len}]", self.empty_text(*elem)),
+            // (a unit variant where there is one, else the first variant)
+            TyKind::Enum(variants) => match (variants.iter().find(|v| v.payload.is_none()), variants.first()) {
+                (Some(unit), _) => unit.name.clone(),
+                (None, Some(Variant { name, payload: Some(payload) })) => format!("{name}{}", self.empty_text(*payload)),
+                _ => "0".to_string(),
+            },
             _ if self.types().is_float(ty) => "0.0".to_string(),
             _ if self.types().is_bool(ty) => "false".to_string(),
             _ => "0".to_string(),
@@ -163,8 +174,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The type a `type` declaration names. One that names itself, through
-    /// others too, is said once, where it is declared.
+    /// The type a `type` or `enum` declaration names. One that names
+    /// itself, through others too, is said once, where it is declared.
     pub fn type_decl(&mut self, id: usize) -> TyId {
         // The declarations still to resolve: one is resolved once those it
         // names are, so that none is resolved inside another
@@ -180,7 +191,14 @@ impl<'a> Checker<'a> {
             if matches!(self.type_decls[top], TypeState::Pending(..)) {
                 self.type_decls[top] = TypeState::Busy(decl, span);
                 let mut named = Vec::new();
-                self.names_in_type(decl.ty, &mut named);
+                match decl {
+                    TypeSource::Type(decl) => self.names_in_type(decl.ty, &mut named),
+                    TypeSource::Enum(decl) => {
+                        for field in decl.variants.iter().flat_map(|v| &v.fields) {
+                            self.names_in_type(field.ty, &mut named);
+                        }
+                    }
+                }
                 let mut waits = false;
                 for name in named {
                     let Some(Symbol::Type(other)) = self.by_name.get(name).map(|&i| self.symbols[i].1) else { continue };
@@ -205,7 +223,10 @@ impl<'a> Checker<'a> {
             if matches!(self.type_decls[top], TypeState::Done(_)) {
                 continue;
             }
-            let of = self.resolve_type(decl.ty);
+            let of = match decl {
+                TypeSource::Type(decl) => self.resolve_type(decl.ty),
+                TypeSource::Enum(decl) => self.enum_type(decl),
+            };
             // (said while its type was resolved: it names itself)
             if matches!(self.type_decls[top], TypeState::Done(_)) {
                 continue;
@@ -215,11 +236,11 @@ impl<'a> Checker<'a> {
             } else if self.types().parts(of, false) > MAX_PARTS {
                 self.error(
                     span.start,
-                    format!("type '{}' is too large: written out in full it has more than {MAX_PARTS} parts", decl.name.text),
+                    format!("type '{}' is too large: written out in full it has more than {MAX_PARTS} parts", decl.name().text),
                 );
                 TyId::ERROR
             } else {
-                self.program.types.named(&decl.name.text, of)
+                self.program.types.named(&decl.name().text, of)
             };
             self.type_decls[top] = TypeState::Done(ty);
         }
@@ -232,7 +253,7 @@ impl<'a> Checker<'a> {
     fn contains_itself(&mut self, id: usize) {
         if let TypeState::Busy(decl, span) = &self.type_decls[id] {
             let message =
-                format!("type '{}' contains itself: a type can only refer to itself through a pointer or a slice", decl.name.text);
+                format!("type '{}' contains itself: a type can only refer to itself through a pointer or a slice", decl.name().text);
             let at = span.start;
             self.type_decls[id] = TypeState::Done(TyId::ERROR);
             self.error(at, message);
@@ -272,6 +293,11 @@ impl<'a> Checker<'a> {
                 }
             },
             Some(Symbol::Other) => TyId::ERROR,
+            Some(Symbol::Variant(of, _)) => {
+                let of = self.type_names[of];
+                self.error(name.span.start, format!("'{}' is a variant of {of}, not a type: write {of}", name.text));
+                TyId::ERROR
+            }
             _ => {
                 let mut best: Option<&str> = None;
                 let mut best_distance = 3;
@@ -803,7 +829,12 @@ impl<'a> Checker<'a> {
             }
         }
         let shown = self.show_ty(&value.ty);
-        self.error(span.start, format!("no field '{}' on type {shown}", name.text));
+        // (an enum has no members: a value of it is read by `if let`)
+        let hint = match value.ty {
+            Ty::Is(ty) if self.types().variants(ty).is_some() => ": take a variant apart with if let",
+            _ => "",
+        };
+        self.error(span.start, format!("no field '{}' on type {shown}{hint}", name.text));
         Expr::error(span)
     }
 
@@ -964,6 +995,12 @@ impl<'a> Checker<'a> {
     /// `Point(1, 2)`, `Point(y: 2, x: 1)`: a value of a struct type, each
     /// argument for its field.
     pub fn constructor(&mut self, name: &ast::Name, ty: TyId, args: &'a [ast::Arg], span: Span) -> Expr {
+        // An enum's own name is no value, called or not
+        if let Some(message) = self.enum_as_value(ty) {
+            self.error(span.start, message);
+            self.infer_args(args);
+            return Expr::error(span);
+        }
         if !matches!(self.types().kind(ty), TyKind::Tuple(_)) {
             for arg in args {
                 if let Some(value) = arg.value {
@@ -995,7 +1032,7 @@ impl<'a> Checker<'a> {
     /// among them, each for the field it is for: one with a name for the
     /// field of that name, one without for the field at its place. A
     /// constructor's arguments say which field they are checked for.
-    fn give_fields(&mut self, given: Vec<Given<'a>>, at: u32, want: TyId, shown: &str, prefix: &str, span: Span) -> Expr {
+    pub(super) fn give_fields(&mut self, given: Vec<Given<'a>>, at: u32, want: TyId, shown: &str, prefix: &str, span: Span) -> Expr {
         let fields: Vec<Field> = self.types().fields(want).map(<[Field]>::to_vec).unwrap_or_default();
         let before = self.diagnostics.len();
         // (a field is found by its name in a table: a struct of many fields
@@ -1108,6 +1145,18 @@ impl<'a> Checker<'a> {
             }
             // (a literal given its type is the literal)
             ExprKind::Convert(_, inner) if matches!(e.ty, Ty::Is(ty) if self.is_compound(ty)) => self.constant_values(inner, out),
+            // A value of an enum: its tag, and its payload in its slots
+            ExprKind::Variant { index, parts, order } => {
+                let mut payload = Vec::new();
+                let constant = match order {
+                    None => parts.iter().all(|part| self.constant_values(part, &mut payload)),
+                    Some(order) => order.iter().all(|&part| self.constant_values(&parts[part as usize], &mut payload)),
+                };
+                if constant {
+                    self.variant_constants(e.ty(), *index, payload, out);
+                }
+                constant
+            }
             _ => match self.constant_value(e) {
                 Some(c) => {
                     out.push(c);
@@ -1124,6 +1173,7 @@ impl<'a> Checker<'a> {
         match &e.kind {
             ExprKind::Tuple { parts, .. } => parts.iter().all(|part| self.constants_alone(part)),
             ExprKind::Repeat(element, _) => self.constants_alone(element),
+            ExprKind::Variant { parts, .. } => parts.iter().all(|part| self.constants_alone(part)),
             ExprKind::Convert(_, inner) if matches!(e.ty, Ty::Is(ty) if self.is_compound(ty)) => self.constants_alone(inner),
             _ => self.constant_value(e).is_some(),
         }
@@ -2524,7 +2574,7 @@ impl<'a> Checker<'a> {
 
 /// Whether an expression is a variable or a part of one: nothing is
 /// computed to reach it.
-fn is_place(value: &Expr) -> bool {
+pub(super) fn is_place(value: &Expr) -> bool {
     match &value.kind {
         ExprKind::Local(_) | ExprKind::Global(_) => true,
         ExprKind::Part { of, .. } => is_place(of),

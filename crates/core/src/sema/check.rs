@@ -67,17 +67,36 @@ pub(super) enum Symbol {
     Func(FuncId),
     Global(GlobalId),
     Def(usize),
-    /// A `type`: its number among them
+    /// A `type` or an `enum`: its number among them
     Type(usize),
+    /// A variant of an enum: the enum's number among the types, and the
+    /// variant's among its variants
+    Variant(usize, u32),
     /// A declaration of a kind this compiler does not do yet
     Other,
 }
 
-/// A `type` declaration: resolved where it is first asked for.
+/// What declares a type of the module.
+#[derive(Clone, Copy)]
+pub(super) enum TypeSource<'a> {
+    Type(&'a ast::TypeDecl),
+    Enum(&'a ast::EnumDecl),
+}
+
+impl<'a> TypeSource<'a> {
+    pub fn name(&self) -> &'a ast::Name {
+        match self {
+            TypeSource::Type(decl) => &decl.name,
+            TypeSource::Enum(decl) => &decl.name,
+        }
+    }
+}
+
+/// A `type` or `enum` declaration: resolved where it is first asked for.
 pub(super) enum TypeState<'a> {
-    Pending(&'a ast::TypeDecl, Span),
+    Pending(TypeSource<'a>, Span),
     /// Being resolved: a use of it now is the type inside itself
-    Busy(&'a ast::TypeDecl, Span),
+    Busy(TypeSource<'a>, Span),
     Done(TyId),
 }
 
@@ -224,6 +243,9 @@ pub(super) struct Scope {
     pub deferred: Vec<(LocalId, u32)>,
     /// The block's deferred calls that take something in
     pub defers: Vec<Deferred>,
+    /// Of the scope of the names an `if let` or a `while let` binds, around
+    /// its branch: which of the two
+    pub let_word: Option<&'static str>,
 }
 
 impl Scope {
@@ -338,6 +360,13 @@ pub(super) struct Checker<'a> {
     /// The type of the variable each `x:` of a literal names, by where it is
     pub shorthand: HashMap<u32, TyId>,
     pub type_decls: Vec<TypeState<'a>>,
+    /// The name of each of them
+    pub type_names: Vec<&'a str>,
+    /// The names of the variants of the enums that are left out, their
+    /// name being another declaration's: a use of one says nothing more
+    pub left_out: HashSet<&'a str>,
+    /// The names of those enums
+    pub left_out_enums: HashSet<&'a str>,
     /// In a `def` or a global's value: functions are not declared yet.
     pub constant: bool,
     /// There too: how many of the defs are declared above it.
@@ -435,6 +464,9 @@ impl<'a> Checker<'a> {
             seen: vec![None; ast.exprs.len()],
             shorthand: HashMap::new(),
             type_decls: Vec::new(),
+            type_names: Vec::new(),
+            left_out: HashSet::new(),
+            left_out_enums: HashSet::new(),
             constant: false,
             defs_above: 0,
             globals_above: 0,
@@ -470,6 +502,11 @@ impl<'a> Checker<'a> {
 
     pub fn error(&mut self, at: u32, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic::error(Span::new(at, at), message));
+    }
+
+    /// Says what is no error: the program is built all the same.
+    pub fn warn(&mut self, at: u32, message: impl Into<String>) {
+        self.diagnostics.push(Diagnostic::warning(Span::new(at, at), message));
     }
 
     /// A function's name starts with a lower-case letter: a capitalised
@@ -748,11 +785,32 @@ impl<'a> Checker<'a> {
                         said_types.extend(self.diagnostics.split_off(said));
                         continue;
                     }
-                    self.type_decls.push(TypeState::Pending(t, decl.span));
+                    self.type_decls.push(TypeState::Pending(TypeSource::Type(t), decl.span));
+                    self.type_names.push(&t.name.text);
                 }
                 DeclKind::Enum(e) => {
-                    self.unsupported(decl.span, "an enum");
-                    self.declare(&e.name, Symbol::Other, at);
+                    if export.is_some() {
+                        self.unsupported(decl.span, "an exported enum");
+                    }
+                    let id = self.type_decls.len();
+                    let said = self.diagnostics.len();
+                    if self.declare(&e.name, Symbol::Type(id), e.name.span.start).is_some() {
+                        // (one left out declares no variants: their names
+                        // are free, and a use of one says nothing more)
+                        said_types.extend(self.diagnostics.split_off(said));
+                        self.left_out.extend(e.variants.iter().map(|v| v.name.text.as_str()));
+                        self.left_out_enums.insert(&e.name.text);
+                        continue;
+                    }
+                    self.type_decls.push(TypeState::Pending(TypeSource::Enum(e), decl.span));
+                    self.type_names.push(&e.name.text);
+                    // Its variants, after its own name: one whose name is
+                    // declared already stays in the enum's type, and the
+                    // bare name is the first declaration's
+                    for (index, variant) in e.variants.iter().enumerate() {
+                        self.declare(&variant.name, Symbol::Variant(id, index as u32), variant.name.span.start);
+                    }
+                    said_types.extend(self.diagnostics.split_off(said));
                 }
                 DeclKind::Data(d) => {
                     self.unsupported(decl.span, "data");
@@ -1055,10 +1113,14 @@ impl<'a> Checker<'a> {
                 self.symbols[first] = (name.text.clone(), symbol, name.span.start);
                 return None;
             }
-            // Two functions, or two types: the second says where the first is
-            let both_funcs =
-                matches!((self.symbols[first].1, symbol), (Symbol::Func(_), Symbol::Func(_)) | (Symbol::Type(_), Symbol::Type(_)));
-            let whence = if both_funcs { format!(" (first declared at {})", self.line_col(self.symbols[first].2)) } else { String::new() };
+            // Two functions, or two of the capitalised names (types, enums
+            // and their variants): the second says where the first is
+            let capitalised = |symbol: Symbol| matches!(symbol, Symbol::Type(_) | Symbol::Variant(..));
+            let alike = match (self.symbols[first].1, symbol) {
+                (Symbol::Func(_), Symbol::Func(_)) => true,
+                (a, b) => capitalised(a) && capitalised(b),
+            };
+            let whence = if alike { format!(" (first declared at {})", self.line_col(self.symbols[first].2)) } else { String::new() };
             self.error(at, format!("'{}' is already declared{whence}", name.text));
             return Some(first);
         }
@@ -1628,6 +1690,21 @@ impl<'a> Checker<'a> {
             // (a struct made by its constructor is computed)
             self.error(at, "def value must be a compile-time constant");
             None
+        } else if self.types().variants(expr.ty()).is_some() {
+            // A variant is no number: that is its one error, and each use
+            // of the def is a refused value
+            let written = match &self.ast.expr(value).kind {
+                ast::ExprKind::Annotation { expr, .. } => *expr,
+                _ => value,
+            };
+            match self.written_text(written) {
+                Some(text) => {
+                    let shown = self.show(expr.ty());
+                    self.error(at, format!("def value must be a number or a bool: {text} is a value of the enum {shown}; use a global"));
+                }
+                None => self.error(at, "def value must be a compile-time constant"),
+            }
+            None
         } else {
             self.unsupported(expr.span, "a def whose value is not a number");
             None
@@ -2000,7 +2077,16 @@ impl<'a> Checker<'a> {
 
     pub fn new_local(&mut self, name: &str, ty: TyId, at: u32) -> LocalId {
         let id = LocalId(self.locals.len() as u32);
-        self.locals.push(hir::Local { name: name.to_string(), ty, at, temp: false, result: false, plain_if_one: false, alone: false });
+        self.locals.push(hir::Local {
+            name: name.to_string(),
+            ty,
+            at,
+            temp: false,
+            result: false,
+            plain_if_one: false,
+            alone: false,
+            bound: false,
+        });
         id
     }
 
@@ -2087,8 +2173,11 @@ impl<'a> Checker<'a> {
             }
         }
         if let Some(parent) = self.scopes.last_mut() {
-            // (the variables of its lets: a loop's variable is none)
-            parent.ended.extend(scope.names.into_iter().filter(|b| !b.loop_var && !b.param && b.def.is_none()).map(|b| (b.name, b.at)));
+            // (the variables of its lets: a loop's variable is none, nor is
+            // a name an `if let` binds)
+            let lets = scope.let_word.is_none();
+            let ended = scope.names.into_iter().filter(|b| lets && !b.loop_var && !b.param && b.def.is_none());
+            parent.ended.extend(ended.map(|b| (b.name, b.at)));
             parent.ended.extend(scope.ended);
         }
     }
@@ -2110,20 +2199,10 @@ impl<'a> Checker<'a> {
         out
     }
 
-    /// A condition, with what is assigned where it is true and where it is
-    /// false. `self.state` is left as it is after the condition, whichever
-    /// it was.
-    pub fn condition(&mut self, cond: &Cond) -> (hir::Expr, Assigned, Assigned) {
-        match cond {
-            Cond::Expr(e) => self.bool_condition(*e),
-            Cond::Let { pattern, .. } => {
-                self.unsupported(pattern.span, "if let");
-                (hir::Expr::error(pattern.span), self.state.clone(), self.state.clone())
-            }
-        }
-    }
-
-    fn bool_condition(&mut self, e: ExprId) -> (hir::Expr, Assigned, Assigned) {
+    /// A condition that is a bool, with what is assigned where it is true
+    /// and where it is false. `self.state` is left as it is after the
+    /// condition, whichever it was.
+    pub(super) fn bool_condition(&mut self, e: ExprId) -> (hir::Expr, Assigned, Assigned) {
         let cond = self.infer(e);
         let (when_true, when_false) = self.take_branches();
         if cond.is_error() || self.is_bool(&cond.ty) {
@@ -2357,6 +2436,11 @@ impl<'a> Checker<'a> {
                         self.shallower(levels);
                         out.push(stmt);
                     }
+                    // The name alone traps, unless something declares it
+                    _ if self.is_unreachable(*e) => {
+                        out.push(Stmt::Unreachable);
+                        self.trapped = true;
+                    }
                     _ => {
                         let value = self.infer(*e);
                         let value = self.defaulted(value, Taken::Nothing);
@@ -2374,13 +2458,26 @@ impl<'a> Checker<'a> {
                     continued: false,
                     scopes: self.scopes.len(),
                 });
-                let (cond, when_true, when_false) = self.condition(cond);
-                self.state = when_true;
-                let body = self.block(*body);
+                // (what is wrong with a `while let` is said where its `let` is)
+                let branch_at = match cond {
+                    Cond::Let { at, .. } => *at,
+                    Cond::Expr(_) => at,
+                };
+                let arm = self.arm(cond, branch_at, "while let");
+                self.state = arm.when_true;
+                let mut body = self.block(*body);
+                let binds = arm.binds.is_some();
+                self.end_arm(arm.binds, &mut body);
                 let frame = self.frames.pop().unwrap();
                 // The loop is left where the condition is false, or by a break
-                self.state = frame.breaks.into_iter().fold(when_false, |state, at_break| Self::join(state, Some(at_break)));
-                out.push(Stmt::While { cond, body });
+                self.state = frame.breaks.into_iter().fold(arm.when_false, |state, at_break| Self::join(state, Some(at_break)));
+                if binds {
+                    // A `while let` is the loop whose one `if let` leaves it
+                    let leave = vec![Stmt::Break { frame: 0, when: None }];
+                    out.push(Stmt::Loop { label: None, body: vec![Stmt::If { branches: vec![(arm.cond, body)], otherwise: leave }] });
+                } else {
+                    out.push(Stmt::While { cond: arm.cond, body });
+                }
             }
             StmtKind::Loop { label, body } => {
                 self.label_is_new(label);
@@ -2614,6 +2711,17 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether an expression that is a statement is the trap `unreachable`:
+    /// the name alone, where no declaration gives it another meaning.
+    pub(super) fn is_unreachable(&self, e: ExprId) -> bool {
+        match &self.ast.expr(e).kind {
+            ast::ExprKind::Ident(name) => {
+                name.text == "unreachable" && self.scoped("unreachable").is_none() && self.lookup_symbol("unreachable").is_none()
+            }
+            _ => false,
+        }
+    }
+
     /// The condition of a `when`: the statement is left where it is true,
     /// so what follows runs where it is false. Gives what is assigned where
     /// it is true.
@@ -2729,7 +2837,7 @@ impl<'a> Checker<'a> {
         }
         match self.lookup_symbol(&name.text) {
             Some(Symbol::Global(id)) => Some((Place::Global(id), self.globals[id.0 as usize].ty)),
-            Some(Symbol::Def(_) | Symbol::Func(_) | Symbol::Type(_)) => {
+            Some(Symbol::Def(_) | Symbol::Func(_) | Symbol::Type(_) | Symbol::Variant(..)) => {
                 self.error(name.span.start, format!("cannot assign to '{}': it is not a variable", name.text));
                 None
             }
@@ -2743,19 +2851,37 @@ impl<'a> Checker<'a> {
     }
 
     fn if_statement(&mut self, branches: &[ast::IfBranch], else_block: Option<ast::BlockId>) -> Stmt {
+        // Branches that take every variant of one variable apart are an
+        // `if` with an `else`: one of them runs
+        let chain = self.variant_chain(branches);
         let mut out = Vec::new();
         let mut after: Option<Vec<bool>> = None;
         for branch in branches {
-            let (cond, when_true, when_false) = self.condition(&branch.cond);
-            self.state = when_true;
-            let body = self.block(branch.block);
+            let arm = self.arm(&branch.cond, branch.at, "if let");
+            self.state = arm.when_true;
+            let mut body = self.block(branch.block);
+            self.end_arm(arm.binds, &mut body);
             after = Self::join(after, self.state.take());
-            self.state = when_false;
-            out.push((cond, body));
+            self.state = arm.when_false;
+            out.push((arm.cond, body));
         }
-        let otherwise = match else_block {
-            Some(block) => self.block(block),
-            None => Vec::new(),
+        self.taken_again(&chain);
+        let otherwise = match (else_block, &chain) {
+            (Some(block), _) => self.block(block),
+            (None, Some(chain)) if chain.missing.is_empty() => {
+                // Nothing is reached where none runs. Of an enum of two
+                // variants the last branch is the one left, with no test.
+                self.state = None;
+                match out.pop() {
+                    Some((_, last)) if chain.two => last,
+                    Some(last) => {
+                        out.push(last);
+                        vec![Stmt::NoVariant]
+                    }
+                    None => Vec::new(),
+                }
+            }
+            (None, _) => Vec::new(),
         };
         self.state = Self::join(after, self.state.take());
         Stmt::If { branches: out, otherwise }
@@ -2784,6 +2910,13 @@ impl<'a> Checker<'a> {
                 _ if self.types().is_number(ty) => {
                     let shown = self.show(ty);
                     self.error(count.span.start, format!("a loop count must be an integer of at most 32 bits, not {shown}"));
+                }
+                _ if self.types().variants(ty).is_some() => {
+                    let shown = self.show(ty);
+                    self.error(
+                        count.span.start,
+                        format!("cannot iterate over {shown}: use a count, a slice, or a pointer to a fixed-size array"),
+                    );
                 }
                 _ => self.unsupported(count.span, "a loop over elements"),
             }
@@ -2834,7 +2967,7 @@ impl<'a> Checker<'a> {
 }
 
 /// What an expression is, through the parentheses around it.
-fn ungrouped(ast: &Ast, mut e: ExprId) -> &ast::ExprKind {
+pub(super) fn ungrouped(ast: &Ast, mut e: ExprId) -> &ast::ExprKind {
     while let ast::ExprKind::Paren(inner) = &ast.expr(e).kind {
         e = *inner;
     }

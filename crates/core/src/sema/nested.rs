@@ -175,7 +175,7 @@ fn pattern_names(pattern: &ast::Pattern, block: Span, names: &mut OwnNames) {
 fn cond_names(ast: &Ast, cond: &Cond, block: Span, names: &mut OwnNames) {
     match cond {
         Cond::Expr(e) => expr_names(ast, *e, block, names),
-        Cond::Let { pattern, value } => {
+        Cond::Let { pattern, value, .. } => {
             match &pattern.kind {
                 LetPatternKind::Binding(Some(name)) => add(names, name, block, false),
                 LetPatternKind::Constructor { elems, .. } => {
@@ -326,6 +326,20 @@ impl<'a> Checker<'a> {
         }
         let local = self.capture(local, at);
         Some(Found { local, loop_var, param })
+    }
+
+    /// The type of the variable or global a name is here, with nothing
+    /// said of it and nothing captured: what a look ahead asks.
+    pub fn type_of_name(&self, name: &str) -> Option<TyId> {
+        match self.scoped(name) {
+            Some((Named::Local { local, .. }, 0, _)) => Some(self.locals[local.0 as usize].ty),
+            Some((Named::Local { local, .. }, level, _)) => Some(self.outer[self.outer.len() - level].locals[local.0 as usize].ty),
+            Some(_) => None,
+            None => match self.visible_symbol(name) {
+                Some(super::check::Symbol::Global(id)) => Some(self.globals[id.0 as usize].ty),
+                _ => None,
+            },
+        }
     }
 
     /// The nested function's own variable for a variable of the function
@@ -484,7 +498,11 @@ impl<'a> Checker<'a> {
                 } else if loop_var {
                     "a loop variable in scope"
                 } else {
-                    "a variable in scope"
+                    match self.bound_by(name) {
+                        Some("if let") => "an if let binding in scope",
+                        Some(_) => "a while let binding in scope",
+                        None => "a variable in scope",
+                    }
                 };
                 return Some((kind, Some(at)));
             }
@@ -495,8 +513,14 @@ impl<'a> Checker<'a> {
             super::check::Symbol::Global(_) => Some(("a global", at)),
             super::check::Symbol::Def(_) => Some(("a def", at)),
             super::check::Symbol::Func(_) => Some(("a function of the module", at)),
-            super::check::Symbol::Type(_) | super::check::Symbol::Other => None,
+            super::check::Symbol::Type(_) | super::check::Symbol::Variant(..) | super::check::Symbol::Other => None,
         }
+    }
+
+    /// Of a variable an `if let` or a `while let` binds: which of the two.
+    fn bound_by(&self, name: &str) -> Option<&'static str> {
+        let levels = std::iter::once(&self.scopes).chain(self.outer.iter().rev().map(|outer| &outer.scopes));
+        levels.flat_map(|scopes| scopes.iter().rev()).find(|scope| scope.named(name).is_some())?.let_word
     }
 
     /// What had a variable's name first, where the variable declares it

@@ -7,7 +7,7 @@ use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
 use super::hir::{Builtin, Conversion, Expr, ExprKind};
-use super::types::{TyId, TyKind, Types};
+use super::types::{TyId, TyKind, Types, ValType};
 use crate::syntax::ast::BinOp;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -394,6 +394,8 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
         ExprKind::Part { .. } | ExprKind::After(..) | ExprKind::Tuple { .. } | ExprKind::Repeat(..) => None,
         ExprKind::Error | ExprKind::AtFloat | ExprKind::Local(_) | ExprKind::Global(_) => None,
         ExprKind::Call(..) | ExprKind::Builtin(..) | ExprKind::If { .. } => None,
+        // (a value of an enum is no number, and its tag is read where it runs)
+        ExprKind::Variant { .. } | ExprKind::Tag(_) | ExprKind::Payload { .. } | ExprKind::Held { .. } => None,
         // (what gives a bool is computed where the tree is made, or runs)
         ExprKind::Complement(_)
         | ExprKind::Not(_)
@@ -445,4 +447,28 @@ pub fn narrow_f64(x: f64) -> f32 {
     let bits = x.to_bits();
     let payload = ((bits >> 29) & 0x7f_ffff) as u32;
     f32::from_bits(((bits >> 63) as u32) << 31 | 0x7f80_0000 | if payload == 0 { 0x40_0000 } else { payload })
+}
+
+/// A constant of a register of an enum's payload, as the bits its slot
+/// holds (reference 2.9): an `i32` in an `i64` slot is extended with zeros,
+/// and a float in an integer slot is its bits.
+pub fn in_slot(value: &Const, own: ValType, slot: ValType) -> Const {
+    if own == slot {
+        return value.clone();
+    }
+    let bits: u64 = match (value, own) {
+        (Const::Float(f), ValType::F32) => f.to_f32().to_bits() as u64,
+        (Const::Float(f), _) => f.value.to_bits(),
+        (Const::Int(v), _) => low_bits(v) as u32 as u64,
+        (Const::Bool(b), _) => *b as u64,
+    };
+    Const::Int(BigInt::from(bits))
+}
+
+/// The zero a slot holds where its variant's payload does not reach it.
+pub fn zero_of(slot: ValType) -> Const {
+    match slot {
+        ValType::I32 | ValType::I64 => Const::Int(BigInt::from(0)),
+        ValType::F32 | ValType::F64 => Const::Float(Float::computed(0.0)),
+    }
 }

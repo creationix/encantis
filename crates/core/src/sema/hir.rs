@@ -104,6 +104,9 @@ pub struct Local {
     /// A variable that shares its registers with no other of its name: a
     /// loop's `_`
     pub alone: bool,
+    /// A name an `if let` or a `while let` gives: it shares its registers
+    /// with those of its name that are given so too, and with no `let`'s
+    pub bound: bool,
 }
 
 /// The type an expression has while it is inferred: a concrete type, or the
@@ -174,7 +177,11 @@ impl Expr {
             | ExprKind::If { .. }
             | ExprKind::Tuple { .. }
             | ExprKind::Repeat(..)
-            | ExprKind::Part { .. } => None,
+            | ExprKind::Part { .. }
+            | ExprKind::Variant { .. }
+            | ExprKind::Tag(_)
+            | ExprKind::Payload { .. }
+            | ExprKind::Held { .. } => None,
         }
     }
 
@@ -247,6 +254,34 @@ pub enum ExprKind {
     Part {
         of: Box<Expr>,
         index: u32,
+    },
+    /// A value of an enum, made of its variant's tag and payload: `Red`,
+    /// `Rgb(1, 2, 3)`. The parts are in the order written, as a tuple's
+    /// are, and `order` says which part is which field where names give
+    /// them in another order.
+    Variant {
+        index: u32,
+        parts: Vec<Expr>,
+        order: Option<Vec<u32>>,
+    },
+    /// The tag of an enum that is a place (a variable, a global, a part of
+    /// one). Its type is `u32`, or `bool` for an enum of two variants,
+    /// whose tag is tested as one.
+    Tag(Box<Expr>),
+    /// Field `field` of variant `variant`, read out of the slots of an enum
+    /// that is a place: what a pattern binds a name to
+    Payload {
+        of: Box<Expr>,
+        variant: u32,
+        field: u32,
+    },
+    /// `value` computed once into `local`, a local of the compiler's own,
+    /// then `then`, which reads it: the value of an `if let` that is no
+    /// place, with the test of its tag
+    Held {
+        local: LocalId,
+        value: Box<Expr>,
+        then: Box<Expr>,
     },
     /// The second, after the first is computed for what it does and
     /// dropped: `f().len`
@@ -439,6 +474,12 @@ pub enum Stmt {
         cond: Expr,
         offset: u32,
     },
+    /// A trap: the statement `unreachable`. The deferred calls of its block
+    /// are still written after it.
+    Unreachable,
+    /// The `else` of an `if let` chain that names every variant, where no
+    /// variant has the tag: a trap, and all there is of that branch.
+    NoVariant,
 }
 
 /// Whether statements end by leaving their block: with a `return`, a `break`

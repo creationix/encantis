@@ -547,3 +547,112 @@ fn a_constant_that_is_refused_says_what_it_did() {
     let said: Vec<String> = compile(source, Options::default()).diagnostics.into_iter().map(|d| d.message).collect();
     assert_eq!(said, ["unknown identifier 'k1'", "global initializer must be a compile-time constant"]);
 }
+
+const FOUND: &str = "enum Found { Missing, At(i: u32) }\n";
+
+/// The limits on what is put in hold through an enum: a call in a value of
+/// a variant, in the value an `if let` takes apart and in the body of an
+/// inline function that takes an enum counts as it does anywhere.
+#[test]
+fn what_is_put_in_counts_through_variants_and_patterns() {
+    // One inside another, in a variant's value that a pattern takes apart
+    let deep = |count: u32| {
+        let user = format!(
+            "{FOUND}export func f(x: u32) -> u32 => if let At(i) = At(a{}(x)) {{ i }} else {{ 0 }}\ntest \"it runs\" {{ assert f(1) == 2 }}\n",
+            count - 1
+        );
+        inline_functions(count, 1, &user)
+    };
+    assert_eq!(refused(&deep(MAX_PUT_IN)), None);
+    let over = deep(MAX_PUT_IN + 1);
+    let message = format!("inline 'a100' is put in 101 deep here: {ONE_INSIDE_ANOTHER}; {NO_INLINE}");
+    assert_eq!(refused(&over), Some((message, last(&over, "a100(x)) {"))));
+
+    // (and through an inline function that takes the enum apart)
+    let through = |count: u32| {
+        let user = format!(
+            "{FOUND}inline func at(f: Found) -> u32 => if let At(i) = f {{ i }} elif let Missing = f {{ 0 }}\nexport func f(x: u32) -> u32 => at(At(a{}(x)))\ntest \"it runs\" {{ assert f(1) == 2 }}\n",
+            count - 1
+        );
+        inline_functions(count, 1, &user)
+    };
+    assert_eq!(refused(&through(MAX_PUT_IN)), None);
+    let over = through(MAX_PUT_IN + 1);
+    let message = format!("inline 'a100' is put in 101 deep here: {ONE_INSIDE_ANOTHER}; {NO_INLINE}");
+    assert_eq!(refused(&over), Some((message, last(&over, "a100(x)))"))));
+
+    // As many as the limit in one function: a12 takes in 8190, so a call of
+    // it is 8191, and each `if let` after it takes one in
+    let many = |more: u32| {
+        let lines = "  if let At(i) = At(a0(y)) { y = i }\n".repeat(more as usize);
+        let user = format!(
+            "{FOUND}export func f(x: u32) -> u32 {{\n  let y = x\n  if let At(i) = At(a12(y)) {{ y = i }}\n{lines}  return y\n}}\ntest \"it runs\" {{ assert f(0) == {} }}\n",
+            4096 + more
+        );
+        inline_functions(13, 2, &user)
+    };
+    assert_eq!(refused(&many(MAX_TAKEN_IN - 8191)), None);
+    let over = many(MAX_TAKEN_IN - 8190);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "a0", 1, NO_INLINE), last(&over, "a0(y)"))));
+
+    // An inline function that gives an enum counts where it is called
+    let gives = |more: u32| {
+        let lines = "  if let At(i) = next(y) { y = i }\n".repeat(more as usize);
+        let user = format!(
+            "{FOUND}inline func next(x: u32) -> Found => At(x + 1)\nexport func f(x: u32) -> u32 {{\n  let y = a12(x)\n{lines}  return y\n}}\ntest \"it runs\" {{ assert f(0) == {} }}\n",
+            4096 + more
+        );
+        inline_functions(13, 2, &user)
+    };
+    assert_eq!(refused(&gives(MAX_TAKEN_IN - 8191)), None);
+    let over = gives(MAX_TAKEN_IN - 8190);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "next", 1, NO_INLINE), last(&over, "next(y)"))));
+
+    // A def in a variant's value counts in a function and in a global's value
+    let global = |uses: &str| {
+        defs(13, 2, &format!("{FOUND}global g: Found = At({uses})\nexport func f() -> u32 => if let At(i) = g {{ i }} else {{ 0 }}\n"))
+    };
+    assert_eq!(refused(&(global("a11 + a10 + a9 + a9 + a0") + "test \"it runs\" { assert f() == 4097 }\n")), None);
+    let over = global("a12 + a12");
+    assert_eq!(refused(&over), Some((takes_in_too_many("global 'g'", "a12", 8191, ITS_NUMBER), last(&over, "a12)\nexport"))));
+    let over = defs(13, 2, &format!("{FOUND}export func f() -> u32 => if let At(i) = At(a12 + a12) {{ i }} else {{ 0 }}\n"));
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "a12", 8191, ITS_NUMBER), last(&over, "a12) {"))));
+}
+
+/// An enum costs time that grows with what is written: its variants, the
+/// enums of a module and the branches of a chain each take about four
+/// times as long where there are four times as many.
+#[test]
+fn enums_take_time_that_grows_with_them() {
+    let time = |source: String| {
+        let start = std::time::Instant::now();
+        let compiled = compile(&source, Options::default());
+        assert!(compiled.module.is_some(), "{:?}", compiled.diagnostics.first());
+        start.elapsed().as_secs_f64()
+    };
+    let variants = |n: usize| {
+        let list: Vec<String> = (0..n).map(|i| format!("V{i}(n: u32)")).collect();
+        format!(
+            "enum E {{ {} }}\nfunc f(e: E) -> u32 => if let V{}(n) = e {{ n }} else {{ 0 }}\nfunc g() -> E => V{}(1)\n",
+            list.join(", "),
+            n - 1,
+            n / 2
+        )
+    };
+    let enums = |n: usize| {
+        (0..n)
+            .map(|i| format!("enum E{i} {{ A{i}, B{i}(n: u32) }}\nfunc get{i}(e: E{i}) -> u32 => if let B{i}(n) = e {{ n }} elif let A{i} = e {{ 0 }}\n"))
+            .collect::<String>()
+    };
+    let chain = |n: usize| {
+        let list: Vec<String> = (0..n).map(|i| format!("V{i}(n: u32)")).collect();
+        let branches: Vec<String> = (0..n).map(|i| format!("let V{i}(n) = e {{ n + {i} }}\n")).collect();
+        format!("enum E {{ {} }}\nfunc f(e: E) -> u32 =>\n  if {}", list.join(", "), branches.join("  elif "))
+    };
+    for (what, few, many) in
+        [("variants", variants(1250), variants(5000)), ("enums", enums(1250), enums(5000)), ("branches", chain(500), chain(2000))]
+    {
+        let (few, many) = (time(few), time(many));
+        assert!(many < 8.0 * few + 0.5, "{what}: a quarter took {few} s and the whole {many} s");
+    }
+}

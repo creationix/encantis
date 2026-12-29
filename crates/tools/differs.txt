@@ -3,3 +3,4 @@
 # A case is named by its key (its file and a hash of its source), a tab, and why.
 spec/checks.md 8155a93bca2563cc	ts-isms 1: a chain of 200 elifs is ifs in elses, with no flat form
 learn/wasm.md e6be185deab42405	until milestone 4: a range proof takes away the mask of an `as u8`
+spec/enums.md f625b38ede47653d	ts-isms 1: a chain of 70 if lets is ifs in elses, with no flat form

@@ -195,6 +195,7 @@ fn has_assert(body: &[Stmt]) -> bool {
         Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_assert(e),
         Stmt::Return { value, when } => value.iter().chain(when).any(expr_has_assert),
         Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr_has_assert),
+        Stmt::Unreachable | Stmt::NoVariant => false,
     })
 }
 
@@ -207,9 +208,9 @@ fn expr_has_assert(e: &Expr) -> bool {
         ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
             expr_has_assert(a)
         }
-        ExprKind::Part { of, .. } | ExprKind::Known { of, .. } => expr_has_assert(of),
-        ExprKind::Tuple { parts, .. } => parts.iter().any(expr_has_assert),
-        ExprKind::After(a, b) => expr_has_assert(a) || expr_has_assert(b),
+        ExprKind::Part { of, .. } | ExprKind::Known { of, .. } | ExprKind::Tag(of) | ExprKind::Payload { of, .. } => expr_has_assert(of),
+        ExprKind::Tuple { parts, .. } | ExprKind::Variant { parts, .. } => parts.iter().any(expr_has_assert),
+        ExprKind::After(a, b) | ExprKind::Held { value: a, then: b, .. } => expr_has_assert(a) || expr_has_assert(b),
         ExprKind::Size(_) => false,
         ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) | ExprKind::Compare(_, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) => {
             expr_has_assert(a) || expr_has_assert(b)
@@ -234,6 +235,40 @@ fn constant_of(value: &Const, ty: ValType) -> Instr {
         (Const::Bool(b), _) => Instr::I32Const(*b as i32),
         (Const::Float(f), Some(ValType::F32)) => Instr::F32Const(f.to_f32()),
         (Const::Float(f), _) => Instr::F64Const(f.value),
+    }
+}
+
+/// A register of a payload as its slot holds it (reference 2.9): an `i32`
+/// in an `i64` slot is extended with zeros, and a float in an integer slot
+/// is its bits. A constant is written as the constant the slot holds.
+fn into_slot(value: Instr, own: ValType, slot: ValType) -> Instr {
+    use ValType::*;
+    match (own, slot, &value) {
+        _ if own == slot => value,
+        (I32, I64, Instr::I32Const(n)) => Instr::I64Const(*n as u32 as i64),
+        (I32, I64, _) => Instr::op1(Op::I64ExtendI32U, value),
+        (F64, I64, Instr::F64Const(x)) => Instr::I64Const(x.to_bits() as i64),
+        (F64, I64, _) => Instr::op1(Op::I64ReinterpretF64, value),
+        (F32, I32, Instr::F32Const(x)) => Instr::I32Const(x.to_bits() as i32),
+        (F32, I32, _) => Instr::op1(Op::I32ReinterpretF32, value),
+        (F32, I64, Instr::F32Const(x)) => Instr::I64Const(x.to_bits() as i64),
+        (F32, I64, _) => Instr::op1(Op::I64ExtendI32U, Instr::op1(Op::I32ReinterpretF32, value)),
+        // (a slot is of its values' one type, or of the integer type that
+        // holds each of them)
+        _ => value,
+    }
+}
+
+/// A register of a payload read out of its slot: what `into_slot` did, undone.
+fn out_of_slot(value: Instr, own: ValType, slot: ValType) -> Instr {
+    use ValType::*;
+    match (slot, own) {
+        _ if own == slot => value,
+        (I64, I32) => Instr::op1(Op::I32WrapI64, value),
+        (I64, F64) => Instr::op1(Op::F64ReinterpretI64, value),
+        (I32, F32) => Instr::op1(Op::F32ReinterpretI32, value),
+        (I64, F32) => Instr::op1(Op::F32ReinterpretI32, Instr::op1(Op::I32WrapI64, value)),
+        _ => value,
     }
 }
 
@@ -380,10 +415,17 @@ impl<'a> FuncLower<'a> {
         let mut claims = Claims::default();
         for (i, class) in order {
             let local = &func.locals[i];
+            // (a local of the compiler's own gets its wasm locals where the
+            // value it holds is written: `ExprKind::Held`)
+            if local.temp {
+                continue;
+            }
             let kind = if class == 1 {
                 format!("capture{} ", i)
             } else if local.alone {
                 format!("for {} ", local.at)
+            } else if local.bound {
+                "bound ".to_string()
             } else {
                 String::new()
             };
@@ -668,7 +710,16 @@ impl<'a> FuncLower<'a> {
         let mut claims = Claims::default();
         for i in (0..callee.params).chain(rest) {
             let local = &callee.locals[i];
-            let kind = if local.alone { format!("for {} ", local.at) } else { String::new() };
+            if local.temp {
+                continue;
+            }
+            let kind = if local.alone {
+                format!("for {} ", local.at)
+            } else if local.bound {
+                "bound ".to_string()
+            } else {
+                String::new()
+            };
             let slots = &mut self.slots;
             locals[i] = claim(&mut claims, self.program, local, &kind, local.alone, &mut |name, ty| {
                 let slot = slots.len() as u32;
@@ -747,8 +798,90 @@ impl<'a> FuncLower<'a> {
         self.program.types.val_types(ty)
     }
 
+    /// Whether a value of the type is no one wasm value: a struct, a
+    /// tuple, an array, or an enum of more registers than its tag.
     fn compound(&self, ty: TyId) -> bool {
-        matches!(self.program.types.kind(ty), TyKind::Tuple(_) | TyKind::Array { .. })
+        match self.program.types.kind(ty) {
+            TyKind::Tuple(_) | TyKind::Array { .. } => true,
+            TyKind::Enum(_) => self.program.types.count(ty) != 1,
+            _ => false,
+        }
+    }
+
+    /// A value of an enum: the tag, each part of the payload put in its
+    /// slots, and a zero for each slot the payload does not reach.
+    fn variant(&mut self, ty: TyId, index: u32, parts: &[Expr], order: &Option<Vec<u32>>) -> Vec<Instr> {
+        let registers = self.program.types.variant_registers(ty, index as usize);
+        let mut out = vec![Instr::I32Const(index as i32)];
+        let values: Vec<Vec<Instr>> = parts.iter().map(|part| self.values(part)).collect();
+        match order {
+            // Each part by itself, where they are written in field order
+            None => {
+                let mut first = 0;
+                for (part, value) in parts.iter().zip(values) {
+                    let count = self.program.types.count(part.ty()) as usize;
+                    self.in_slots(value, &registers[first..first + count], &mut out);
+                    first += count;
+                }
+            }
+            // Put in field order they are one value, computed whole
+            Some(order) => {
+                let types: Vec<Vec<ValType>> = parts.iter().map(|part| self.types_of(part.ty())).collect();
+                let payload = self.in_field_order(values, order, &types);
+                self.in_slots(payload, &registers, &mut out);
+            }
+        }
+        let slots = self.program.types.slots(ty);
+        out.extend(slots[registers.len().min(slots.len())..].iter().map(|&slot| constant_of(&crate::sema::consts::zero_of(slot), slot)));
+        out
+    }
+
+    /// A value of a payload's registers, each as its slot holds it. Written
+    /// as one instruction for each register, each is converted where it
+    /// is. Computed whole, it stays as it is where no register is
+    /// converted, and else goes through locals of the compiler's own.
+    fn in_slots(&mut self, value: Vec<Instr>, registers: &[(ValType, ValType)], out: &mut Vec<Instr>) {
+        if registers.iter().all(|(own, slot)| own == slot) {
+            out.extend(value);
+            return;
+        }
+        let n = registers.len();
+        if (n == 1 && value.len() == 1) || (n != 1 && self.split(&value, n)) {
+            out.extend(value.into_iter().zip(registers).map(|(part, &(own, slot))| into_slot(part, own, slot)));
+            return;
+        }
+        let temps: Vec<u32> = registers.iter().map(|&(own, _)| self.scratch_local(own)).collect();
+        out.extend(value);
+        out.extend(temps.iter().rev().map(|&temp| Instr::LocalTake(temp)));
+        out.extend(temps.iter().zip(registers).map(|(&temp, &(own, slot))| into_slot(Instr::LocalGet(temp), own, slot)));
+    }
+
+    /// A field of a variant, read out of the slots of an enum that is a
+    /// place: one read for each register, converted back.
+    fn payload(&mut self, of: &Expr, variant: u32, field: u32) -> Vec<Instr> {
+        let types = &self.program.types;
+        let read = self.read_of(of).expect("an enum that is taken apart is a place");
+        let registers = types.field_slots(of.ty(), variant as usize, field as usize);
+        let first = (read.first + types.payload_field(of.ty(), variant as usize, field as usize).0) as usize;
+        let reads: Vec<Instr> = match read.root {
+            Place::Local(local) => {
+                self.locals[local.0 as usize][first..first + registers.len()].iter().map(|&slot| Instr::LocalGet(slot)).collect()
+            }
+            Place::Global(global) => {
+                let start = self.known.globals[global.0 as usize] + first as u32;
+                (start..start + registers.len() as u32).map(Instr::GlobalGet).collect()
+            }
+        };
+        reads.into_iter().zip(registers).map(|(read, (own, slot))| out_of_slot(read, own, slot)).collect()
+    }
+
+    /// The tag of an enum that is a place: its first register.
+    fn tag(&self, of: &Expr) -> Instr {
+        let read = self.read_of(of).expect("an enum that is taken apart is a place");
+        match read.root {
+            Place::Local(local) => Instr::LocalGet(self.locals[local.0 as usize][read.first as usize]),
+            Place::Global(global) => Instr::GlobalGet(self.known.globals[global.0 as usize] + read.first),
+        }
     }
 
     /// An expression's value where it has one; where it has none, what
@@ -1063,6 +1196,8 @@ impl<'a> FuncLower<'a> {
                     }
                 }
             }
+            ExprKind::Variant { index, parts, order } => self.variant(ty, *index, parts, order),
+            ExprKind::Payload { of, variant, field } => self.payload(of, *variant, *field),
             // (a literal given its type is the literal)
             ExprKind::Convert(_, inner) if self.compound(ty) => self.values(inner),
             ExprKind::After(first, second) => {
@@ -1103,6 +1238,8 @@ impl<'a> FuncLower<'a> {
             | ExprKind::Or(..)
             | ExprKind::Convert(..)
             | ExprKind::Builtin(..)
+            | ExprKind::Tag(_)
+            | ExprKind::Held { .. }
             | ExprKind::Size(_)
             | ExprKind::Known { .. } => vec![self.expr(e).0],
         }
@@ -1291,6 +1428,7 @@ impl<'a> FuncLower<'a> {
                 let cond = Instr::op1(Op::I32Eqz, self.kept(cond));
                 out.push(Instr::If { label: None, result: Vec::new(), cond: Box::new(cond), then, otherwise: Vec::new() });
             }
+            Stmt::Unreachable | Stmt::NoVariant => out.push(Instr::Unreachable),
         }
     }
 
@@ -1445,6 +1583,10 @@ impl<'a> FuncLower<'a> {
             | ExprKind::Tuple { .. }
             | ExprKind::Repeat(..)
             | ExprKind::After(..)
+            | ExprKind::Variant { .. }
+            | ExprKind::Tag(_)
+            | ExprKind::Payload { .. }
+            | ExprKind::Held { .. }
             | ExprKind::Known { .. } => true,
         }
     }
@@ -1487,6 +1629,7 @@ impl<'a> FuncLower<'a> {
             Stmt::Return { value, when } => value.as_ref().is_some_and(expr) || when.as_ref().is_some_and(expr),
             Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr),
             Stmt::Assert { cond, .. } => expr(cond),
+            Stmt::Unreachable | Stmt::NoVariant => false,
         })
     }
 
@@ -1512,8 +1655,9 @@ impl<'a> FuncLower<'a> {
                 branches.iter().any(|(c, b)| expr(c) || block(b)) || otherwise.as_ref().is_some_and(block)
             }
             Neg(a) | Complement(a) | Not(a) | Convert(_, a) | Repeat(a, _) => expr(a),
-            Part { of, .. } | Known { of, .. } => expr(of),
-            Tuple { parts, .. } => parts.iter().any(expr),
+            Part { of, .. } | Known { of, .. } | Tag(of) | Payload { of, .. } => expr(of),
+            Tuple { parts, .. } | Variant { parts, .. } => parts.iter().any(expr),
+            Held { value: a, then: b, .. } => expr(a) || expr(b),
             Binary(_, a, b) | ShrExact(a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) | After(a, b) => expr(a) || expr(b),
             Error | AtFloat | Const(_) | Local(_) | Global(_) | Size(_) => false,
         }
@@ -1558,7 +1702,24 @@ impl<'a> FuncLower<'a> {
                 (self.locals[local.0 as usize].first().map_or(Instr::Seq(0, Vec::new()), |&slot| Instr::LocalGet(slot)), true)
             }
             ExprKind::Global(global) => (Instr::GlobalGet(self.known.globals[global.0 as usize]), true),
-            ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Part { .. } | ExprKind::After(..) => {
+            ExprKind::Tag(of) => (self.tag(of), true),
+            // A value computed once into a local of the compiler's own,
+            // whose wasm locals are made here, and then what reads it
+            ExprKind::Held { local, value, then } => {
+                let types = self.types_of(value.ty());
+                let mut body = self.values(value);
+                let temps: Vec<u32> = types.iter().map(|&ty| self.scratch_local(ty)).collect();
+                body.extend(temps.iter().rev().map(|&temp| Instr::LocalTake(temp)));
+                self.locals[local.0 as usize] = temps;
+                body.push(self.kept(then));
+                (Instr::Seq(1, body), true)
+            }
+            ExprKind::Tuple { .. }
+            | ExprKind::Repeat(..)
+            | ExprKind::Part { .. }
+            | ExprKind::After(..)
+            | ExprKind::Variant { .. }
+            | ExprKind::Payload { .. } => {
                 let mut values = self.values(e);
                 let one = if values.len() == 1 { values.pop().unwrap() } else { Instr::Seq(self.program.types.count(ty) as u32, values) };
                 (one, true)
@@ -1873,8 +2034,14 @@ impl<'a> FuncLower<'a> {
                 self.run_deferred(1, &mut out);
             }
             // Control does not reach the end of a branch that gives no
-            // value where one is due: this never runs, and is for the validator
-            None if gives => out.push(Instr::Unreachable),
+            // value where one is due: this never runs, and is for the
+            // validator (the branch of a chain that no variant takes is
+            // its trap alone)
+            None if gives => {
+                if !matches!(block.stmts.last(), Some(Stmt::NoVariant)) {
+                    out.push(Instr::Unreachable);
+                }
+            }
             None => {
                 if !hir::exits(&block.stmts) {
                     self.run_deferred(1, &mut out);

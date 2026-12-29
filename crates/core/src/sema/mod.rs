@@ -3,6 +3,7 @@
 
 pub mod check;
 pub mod consts;
+mod enums;
 mod expr;
 pub mod hir;
 mod nested;

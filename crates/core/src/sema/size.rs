@@ -50,6 +50,9 @@ struct Use {
     at: u32,
     n: u64,
     shown: Shown,
+    /// It holds an enum, which is held whole in registers wherever its
+    /// value is used
+    enums: bool,
 }
 
 enum Shown {
@@ -107,8 +110,9 @@ struct Counter<'c, 'a> {
     meets: Option<TyId>,
     finals: &'c Finals,
     uses: Vec<Use>,
-    /// The ifs that give a value: its spans, and where it starts
-    blocks: Vec<(Vec<Span>, TyId, u64, u32)>,
+    /// The ifs that give a value: its spans, where it starts, and
+    /// whether it is an `if let`
+    blocks: Vec<(Vec<Span>, TyId, u64, u32, bool)>,
     exits: HashMap<StmtId, u64>,
 }
 
@@ -181,7 +185,7 @@ impl<'a> Checker<'a> {
             let shown = if n > 1 { Shown::Variable(local.name.clone(), local.ty) } else { Shown::Nothing };
             // (a loop's variable is declared where its name is)
             let at = loop_vars.get(&(i as u32)).copied().unwrap_or(local.at);
-            counter.uses.push(Use { at, n, shown });
+            counter.uses.push(Use { at, n, shown, enums: self.types().holds_enum(local.ty) });
         }
         match body {
             Counted::Stmts(stmts) => counter.statements(stmts, 1),
@@ -190,15 +194,16 @@ impl<'a> Checker<'a> {
         let Counter { mut uses, blocks, .. } = counter;
         // A block's value, which a wasm block gives back
         let mut said = false;
-        for (spans, ty, n, at) in blocks {
+        for (spans, ty, n, at, binds) in blocks {
             let ty = finals.ty(&spans).unwrap_or(ty);
             let n = if ty == TyId::ERROR { n } else { self.types().count(ty) };
             if n > MAX_REGISTERS {
                 let shown = self.show(ty);
+                let what = if binds { "an if let" } else { "an if" };
                 self.error(
                     at,
                     format!(
-                        "an if that gives {shown} gives {n} registers, more than the {MAX_REGISTERS} a wasm block gives back — let it give a pointer to the value instead"
+                        "{what} that gives {shown} gives {n} registers, more than the {MAX_REGISTERS} a wasm block gives back — let it give a pointer to the value instead"
                     ),
                 );
                 said = true;
@@ -225,11 +230,14 @@ impl<'a> Checker<'a> {
                 }
             };
             let here = shown.map_or(String::new(), |shown| format!(" (here {shown})"));
+            let fix = if u.enums {
+                "an enum is held whole in registers wherever its value is used (a load, a store, an if let): keep a large payload behind a pointer (a field *[N]T, not [N]T)"
+            } else {
+                "keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)"
+            };
             self.error(
                 u.at,
-                format!(
-                    "{owner} needs more than {MAX_FUNCTION_REGISTERS} registers, the most a wasm function has{here} — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)"
-                ),
+                format!("{owner} needs more than {MAX_FUNCTION_REGISTERS} registers, the most a wasm function has{here} — {fix}"),
             );
             return;
         }
@@ -307,7 +315,8 @@ impl<'a> Counter<'_, 'a> {
         let n = seen.registers.max(1);
         let own = n.saturating_mul(copies);
         let shown = if n > 1 || copies > 1 { Shown::Value(spans.to_vec(), self.standing.clone(), seen.ty, copies) } else { Shown::Nothing };
-        self.uses.push(Use { at: self.site, n: own, shown });
+        let enums = seen.ty != TyId::ERROR && self.checker.types().holds_enum(seen.ty);
+        self.uses.push(Use { at: self.site, n: own, shown, enums });
     }
 
     /// Whether an expression is one number, with nothing in it that runs:
@@ -457,11 +466,12 @@ impl<'a> Counter<'_, 'a> {
                 if own {
                     self.count(&spans, seen, n);
                 }
-                self.blocks.push((spans, seen.ty, seen.registers, e.span.start));
+                let binds = matches!(branches.first(), Some(ast::IfBranch { cond: Cond::Let { .. }, .. }));
+                self.blocks.push((spans, seen.ty, seen.registers, e.span.start, binds));
                 for branch in branches {
-                    if let Cond::Expr(cond) = &branch.cond {
-                        self.value(*cond, n, false, false);
-                    }
+                    // (the value an `if let` takes apart is a value as any other)
+                    let (Cond::Expr(cond) | Cond::Let { value: cond, .. }) = &branch.cond;
+                    self.value(*cond, n, false, false);
                     self.statements(&ast.block(branch.block).stmts, n);
                 }
                 if let Some(otherwise) = else_block {
@@ -678,9 +688,8 @@ impl<'a> Counter<'_, 'a> {
                     }
                 }
                 StmtKind::While { cond, body } => {
-                    if let Cond::Expr(cond) = cond {
-                        self.value(*cond, n, false, false);
-                    }
+                    let (Cond::Expr(cond) | Cond::Let { value: cond, .. }) = cond;
+                    self.value(*cond, n, false, false);
                     self.statements(&ast.block(*body).stmts, n);
                 }
                 StmtKind::For { iter, body, .. } => {
@@ -760,6 +769,7 @@ fn find_in_stmt(stmt: &Stmt, finals: &mut Finals) {
                 find_in_expr(when, finals);
             }
         }
+        Stmt::Unreachable | Stmt::NoVariant => {}
     }
 }
 
@@ -776,7 +786,13 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
         ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
             find_in_expr(a, finals)
         }
-        ExprKind::Part { of, .. } | ExprKind::Known { of, .. } => find_in_expr(of, finals),
+        ExprKind::Part { of, .. } | ExprKind::Known { of, .. } | ExprKind::Tag(of) | ExprKind::Payload { of, .. } => {
+            find_in_expr(of, finals)
+        }
+        ExprKind::Held { value, then, .. } => {
+            find_in_expr(value, finals);
+            find_in_expr(then, finals);
+        }
         ExprKind::Binary(_, a, b)
         | ExprKind::ShrExact(a, b)
         | ExprKind::Compare(_, a, b)
@@ -786,7 +802,10 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
             find_in_expr(a, finals);
             find_in_expr(b, finals);
         }
-        ExprKind::Call(_, args) | ExprKind::Builtin(_, args) | ExprKind::Tuple { parts: args, .. } => {
+        ExprKind::Call(_, args)
+        | ExprKind::Builtin(_, args)
+        | ExprKind::Tuple { parts: args, .. }
+        | ExprKind::Variant { parts: args, .. } => {
             for arg in args {
                 find_in_expr(arg, finals);
             }

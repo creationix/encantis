@@ -2199,10 +2199,10 @@ impl<'a> Parser<'a> {
 
     fn cond(&mut self) -> PResult<Cond> {
         if self.at_kw(Kw::Let) {
-            self.bump();
+            let at = self.bump().start;
             let pattern = self.let_pattern()?;
             self.expect_eq()?;
-            return Ok(Cond::Let { pattern, value: self.expr()? });
+            return Ok(Cond::Let { at, pattern, value: self.expr()? });
         }
         Ok(Cond::Expr(self.expr()?))
     }
@@ -3019,12 +3019,12 @@ impl<'a> Parser<'a> {
         let mut branches = Vec::new();
         let cond = self.cond()?;
         let block = self.block()?;
-        branches.push(IfBranch { cond, block });
+        branches.push(IfBranch { at: start.start, cond, block });
         while self.at_kw(Kw::Elif) {
-            self.bump();
+            let at = self.bump().start;
             let cond = self.cond()?;
             let block = self.block()?;
-            branches.push(IfBranch { cond, block });
+            branches.push(IfBranch { at, cond, block });
         }
         let else_block = if self.at_kw(Kw::Else) {
             self.bump();

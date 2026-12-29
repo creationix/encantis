@@ -25,6 +25,10 @@ impl Diagnostic {
         Diagnostic { severity: Severity::Error, span, message: message.into() }
     }
 
+    pub fn warning(span: Span, message: impl Into<String>) -> Diagnostic {
+        Diagnostic { severity: Severity::Warning, span, message: message.into() }
+    }
+
     pub fn unsupported(span: Span, what: impl AsRef<str>) -> Diagnostic {
         let message = format!("{} is not supported by the new compiler yet", what.as_ref());
         Diagnostic { severity: Severity::Unsupported, span, message }
