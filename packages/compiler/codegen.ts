@@ -6859,7 +6859,7 @@ function testBuildNames(
           const ident = imported.item.ident
           const symbols = checkResults.get(path)?.symbols
           const sym = symbols && importedGlobal(imported.item, symbols)
-          const type = sym?.kind === 'global' ? sym.type : resolveAstType(imported.item.type)
+          const type = sym?.kind === 'global' ? sym.type : resolveAstType(imported.item.type as AST.Type)
           globals.set(`${id}.${ident}`, claimGlobalNames(ident, type, claimed).map((w) => `${id}.${w}`))
           names.imports.set(imported, `${id}.${ident}`)
         }
@@ -7036,7 +7036,8 @@ function getMemoryDecl(module: AST.Module): { exportName: string | null; min: nu
 function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenContext, watName?: string, wrappers?: string[], hosts?: HostItem[]): string {
   const imp = item.item
 
-  if (imp.kind === 'ImportFunc') {
+  // (one of the host has its declaration written)
+  if (imp.kind === 'ImportFunc' && imp.signature) {
     const name = ctx.funcNames.get(imp) ?? imp.ident ?? item.name
     // Get function type from signature
     const params: string[] = []
@@ -7105,7 +7106,7 @@ function importItemToWat(moduleName: string, item: AST.ImportItem, ctx: CodegenC
     return `  (import ${watString(moduleName)} ${watString(item.name)} (func $${wrapper?.inner ?? funcName} ${paramsStr} ${resultsStr}))${rangesNote(ranges)}`
   }
 
-  if (imp.kind === 'ImportGlobal') {
+  if (imp.kind === 'ImportGlobal' && imp.type) {
     // As exported: one wasm global per value, named with its part's suffix.
     const sym = importedGlobal(imp, ctx.symbols)
     const type = sym?.kind === 'global' ? sym.type : resolveAstType(imp.type)

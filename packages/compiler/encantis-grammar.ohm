@@ -46,8 +46,14 @@ Encantis {
   // Imports
   // ============================================================================
 
-  ImportDecl = import stringLiteral "(" ImportGroupItem+ ")"  -- group
-             | import stringLiteral ImportGroupItem           -- single
+  ImportDecl = import stringLiteral "(" ImportListItem+ ")"  -- group
+             | import stringLiteral ImportGroupItem          -- single
+
+  // A name alone is imported as the other file declares it. In parentheses
+  // only: without them the module's next declaration would read as its own.
+  ImportListItem = ImportGroupItem | ImportName
+  ImportName = importedName   -- name
+             | stringLiteral  -- noName
 
   ImportGroupItem = stringLiteral ImportItem
 
@@ -649,6 +655,9 @@ Encantis {
   ident = ~keyword lowerStart identChar*
 
   // Type identifiers: must start with uppercase (e.g., Foo, Point, Color)
+  // The name an import gives, where it is one here too: "stone"
+  importedName = "\"" (ident | typeIdent) "\""
+
   typeIdent = upperStart identChar*
 
   lowerStart = "a".."z"

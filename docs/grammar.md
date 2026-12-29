@@ -171,8 +171,11 @@ A module, one source file, is a list of declarations in any order. Statements st
 ### Imports
 
 ```ebnf
-ImportDecl      = "import" stringLiteral "(" ImportGroupItem+ ")"   -- group
+ImportDecl      = "import" stringLiteral "(" ImportListItem+ ")"    -- group
                 | "import" stringLiteral ImportGroupItem            -- single
+ImportListItem  = ImportGroupItem | ImportName
+ImportName      = importedName                                      -- name
+                | stringLiteral                                     -- noName: an error
 ImportGroupItem = stringLiteral ImportItem
 ImportItem      = "func" typeIdent ParamList "->" "type"            -- typeFunc: a generic type
                 | "func" ident? FuncSignature                       -- func
@@ -181,7 +184,7 @@ ImportItem      = "func" typeIdent ParamList "->" "type"            -- typeFunc:
                 | TypeDecl                                          -- type: a brand
 ```
 
-The first string names the module: a host module (`"env"`, `"wasi_snapshot_preview1"`), or another source file when it starts with `./`, `../` or `/`. The second names what is imported, and the declaration after it gives the name it is known by here and its signature:
+The first string names the module: a host module (`"env"`, `"wasi_snapshot_preview1"`), or another source file when it starts with `./`, `../` or `/`. The second names what is imported, and the declaration after it gives the name it is known by here and its signature. In parentheses, a name of another source file may stand alone, and is then what that file declares. `importedName` is a string that holds an `ident` or a `typeIdent` and nothing else; any other string alone is an error that says to give it a name.
 
 ```encantis
 import "env" "log" func log(msg: []u8)
@@ -192,9 +195,11 @@ import "wasi_snapshot_preview1" (
 )
 
 import "env" "memory_offset" global offset: i32
+
+import "./containers" ("Vec" "vec" "push")
 ```
 
-**Generics from another source module:** a generic function is imported with its signature, comptime parameters included. A generic type is imported as the function it is, with no body: `func`, its upper-case name, its parameter list and `-> type`. This is the only import item whose name is upper-case.
+**Generics from another source module:** where its declaration is written, a generic function is imported with its signature, comptime parameters included, and a generic type as the function it is, with no body: `func`, its upper-case name, its parameter list and `-> type`. This is the only import item whose name is upper-case.
 
 ```encantis
 import "./containers" (
@@ -206,7 +211,7 @@ import "./containers" (
 
 An imported function may be written without a name, but then nothing can call it.
 
-**A brand from another source module** is imported by writing its declaration again, under the name it has here (the reference, 2.13). Any other type declaration parses as an import item, so that the checker can say that only a brand is imported.
+**A brand from another source module** is imported by its name, or by writing its declaration again, under the name it has here (the reference, 2.13). Any other type declaration parses as an import item, so that the checker can say that only a brand is imported.
 
 ```encantis
 import "./ropes" (

@@ -5901,7 +5901,7 @@ test "a set is made with as, and read as its struct" {
 
 **A brand belongs to the module that declares it.** It is known by that module and its name there, so two modules' brands of one name and one type are two brands: where `ropes.ents` and `cells.ents` each declare `type RopeId = brand u32`, an id of one is no id of the other, and a module that declares a `RopeId` of its own has neither.
 
-A module exports a brand with `export type RopeId = brand u32`, by its name, and another module uses it only by importing it. The import writes the declaration again, as a function's import writes its signature ([7.1](#71-imports)), alone or in a group, and under the name of the module's choosing: `import "./ropes" "RopeId" type Rope = brand u32` is `ropes.ents`'s `RopeId`, called `Rope` here. A module imports a brand from the module that declares it, which every module that imports it agrees on, through any number of modules between: a module that imports `RopeId` and exports `func shelve(id: RopeId) -> RopeId` gives and takes `ropes.ents`'s ids. A module exports only the brands it declares.
+A module exports a brand with `export type RopeId = brand u32`, by its name, and another module uses it only by importing it. It is imported by its name, `import "./ropes" ("RopeId")`, or, under a name of the module's choosing, with its declaration written again, as for a function ([7.1](#71-imports)): `import "./ropes" "RopeId" type Rope = brand u32` is `ropes.ents`'s `RopeId`, called `Rope` here. A module imports a brand from the module that declares it, which every module that imports it agrees on, through any number of modules between: a module that imports `RopeId` and exports `func shelve(id: RopeId) -> RopeId` gives and takes `ropes.ents`'s ids. A module exports only the brands it declares.
 
 <!-- spec:begin compile -->
 
@@ -5917,8 +5917,7 @@ export func length(id: RopeId) -> u32 => id as u32
 // main.ents
 import "./ropes" (
   "RopeId" type Rope = brand u32
-  "new_rope" func new_rope() -> Rope
-  "length" func length(id: Rope) -> u32
+  "new_rope" "length"
 )
 
 export func f() -> u32 {
@@ -13699,7 +13698,7 @@ import "module" "name" Item
 
 import "module" (
   "name" Item
-  "name" Item
+  "name"                                       its name alone, from a source module only
   ...
 )
 
@@ -13713,6 +13712,7 @@ Item = func local(parameters) -> results        a function; local and -> results
 - The second string is the name the other side exports. `local` is the name the thing has in this module. The two may differ, so an import renames. Without a local name (`"now" func() -> f64`) the local name is the import's; one that is not an identifier, such as `"console.log"`, then cannot be called, so give it a local name. In WAT such an import is named with a `%` before its name, each character a WAT name cannot hold written as `%XX` (`$%console.log`, `$%two%20words`), a name no declaration has: a nested function `log` of a function `console` is `$console.log`.
 - The declaration is written as one in the module would be, without a body: a function's parameters and results as in [3.4](#34-functions) (a host function's parameters may be types without names, `func(i32, i32)`), a global's type after a colon, with no value.
 - The grouped form takes one or more items, one after another, with no commas between them, each with its name: `import "env" (func now() -> f64)` is `an import names what it imports: write '"now" func now(…)'`. An import, like a declaration, can span lines.
+- What another source file exports is imported by its name alone, `import "./util" ("add" "limit")`: what it is and its types are what that file declares ([Source modules](#source-modules)).
 - An import stands at module level, anywhere in the file, and its names are module-level names like those the module declares: they can be used above the import, and a `let` can take an imported function's, which it hides, but not an imported global's (`'width' is already declared in this scope`). An import inside a `test` block is part of the program only when the tests are built, and only for the files whose tests are run ([Tests](#12-tests)).
 
 A local name is one function, as a name the module declares is ([One Function per Name](#one-function-per-name)): two imports under one local name are an error (`'log' is already declared`), unless they import the same function of another source module again. The same import can be taken twice under two local names.
@@ -13783,7 +13783,9 @@ cannot assign to 'width': a global imported from the host is read-only
 
 A module string that starts with `./`, `../` or `/` names another source file: a path from the directory of the importing file (`/`: from the root of the file system), to which `.ents` is added unless it ends in `.ents`. What is imported is what that file exports ([7.2](#72-exports)), and the two are compiled into one wasm module: a call of an imported function is a direct `call`, and an imported global is the other module's global itself, read and written as any global is. Imported under two names it is one variable with two names: what is assigned to one is what the other reads.
 
-Each file is one module, however many modules import it and however they write its path, through a symbolic link too (the module is named by the path it was first read by): its globals and its data exist once in the program. Two files, the second importing the first under names of its own:
+Each file is one module, however many modules import it and however they write its path, through a symbolic link too (the module is named by the path it was first read by): its globals and its data exist once in the program.
+
+An import gives the name of what it takes, in quotes. The name alone, `"calls"`, is all it needs: a function, a global, a def, a generic, a generic type or a brand is imported as the other file declares it, under its own name. A declaration after the name, as a host import has, gives it another name here:
 
 <!-- spec:begin compile -->
 
@@ -13810,7 +13812,7 @@ test "count" {
 // main.ents
 import "./stats" (
   "count" func count_of(s: []u8, c: u8) -> u32
-  "calls" global calls: u32
+  "calls"
 )
 
 export func lines(text: []u8) -> u32 => count_of(text, '\n') + 1
@@ -13826,7 +13828,9 @@ test "lines" {
 
 <!-- spec:end -->
 
-The declaration an import writes is what a reader of the importing file sees, and what an editor knows of the function when it checks that file without the other (below), so it is written as the export is. When the program is checked, the types a function's import writes (of its parameters and results) and those a global's import writes are checked against the export's, and a difference is an error at the import that shows both: an import that writes `"tally" func tally(x: u32) -> u64` for an export `tally() -> u32` is `import 'tally' of './util' writes func(x: u32) -> u64, but the module exports func() -> u32`. Parameter names are not compared. An import can write `(a: u32)` for the parameter `(x: u32)`. What is imported is the export, with its own signature. If a function's signatures disagree, the checker reports the mismatch at each import that writes it, a second import of the same function in a file or a test block included, and checks the calls of each against the signature it wrote. The signature of a generic, and the parameters of a generic type, are not compared, but for the classes of a generic function's type parameters ([8.3](#83-requirements)), which a file checked alone holds its calls to: an import that writes `comptime T: type` for an export's `comptime T: ord` is `import 'larger' of './lib' writes comptime T: type, but the module declares comptime T: ord`, and one that leaves a type parameter out, or writes no comptime parameter at all, is an error too. Otherwise one that writes `"Bag" func Bag(comptime T: type, comptime U: type) -> type` for an export with one parameter is applied as the export is, `Bag(u32)`. The kind must match, and the name must be exported:
+A name alone is exactly that import with the declaration written out: the same wasm, the same errors. It goes in the parentheses, also where it is the only one, since without them the module's next declaration would read as its own: `import "./stats" "calls"` is ``a name imported alone goes in parentheses: import "./stats" ("calls")``. It is the thing's name in this module too, so it has to be one: `"max-items"` needs a declaration (`"max-items" def max_items`), and so does a type exported by a name that starts with a lower case letter, or anything else by one with an upper case letter. An editor shows the declaration where the name is hovered. A host import always writes its declaration, since only the host knows what the name is.
+
+A declaration an import does write is written as the export is. When the program is checked, the types a function's import writes (of its parameters and results) and those a global's import writes are checked against the export's, and a difference is an error at the import that shows both: an import that writes `"tally" func tally(x: u32) -> u64` for an export `tally() -> u32` is `import 'tally' of './util' writes func(x: u32) -> u64, but the module exports func() -> u32`. Parameter names are not compared. An import can write `(a: u32)` for the parameter `(x: u32)`. What is imported is the export, with its own signature. If a function's signatures disagree, the checker reports the mismatch at each import that writes it, a second import of the same function in a file or a test block included, and checks the calls of each against the signature it wrote. The signature of a generic, and the parameters of a generic type, are not compared, but for the classes of a generic function's type parameters ([8.3](#83-requirements)), which a file checked alone holds its calls to: an import that writes `comptime T: type` for an export's `comptime T: ord` is `import 'larger' of './lib' writes comptime T: type, but the module declares comptime T: ord`, and one that leaves a type parameter out, or writes no comptime parameter at all, is an error too. Otherwise one that writes `"Bag" func Bag(comptime T: type, comptime U: type) -> type` for an export with one parameter is applied as the export is, `Bag(u32)`. The kind must match, and the name must be exported:
 
 | Mistake | Error |
 |---|---|
@@ -13836,12 +13840,14 @@ The declaration an import writes is what a reader of the importing file sees, an
 | `global` for a function or a generic | `'add' in './util' is not a global` |
 | `def` for anything but a def | `'add' in './util' is not a def` |
 | `func Name(...) -> type` for anything but a generic type | `'add' in './util' is not a generic type` |
+| A name alone that can't be one here | `"max-items" can't be a name here: give it one in its declaration, as in "max-items" def its_name` |
+| A name alone of the host | `"log" of the host needs its declaration, as in "log" func log(x: i32): only the host knows what it is` |
 | A path that names no file | `Module not found: /home/me/app/util.ents` |
 | Modules that import each other, directly or through others | `Import cycle detected: a.ents → b.ents → a.ents` |
 
 The source modules of a program form a graph without cycles: when two modules need each other, what both need goes into a third that each imports.
 
-A `def` is imported by its name alone, `"stone" def stone`: its value stays where it is declared, and the import is that constant. It stands wherever a def of the module can ([3.1](#31-definitions-def)), in a type above its import too, and each use is the value, as a use of a def of the module is: a literal where one is wanted (`data top = mut stone`, `&stone`), and the same wasm, with nothing in it for the export or the import. An untyped def takes the types its value takes where it is declared. The name is the importing module's: another declaration of it is an error, as for a def:
+A `def` is imported as `"stone"`, or as `"stone" def rock` under another name: its value stays where it is declared, and the import is that constant. It stands wherever a def of the module can ([3.1](#31-definitions-def)), in a type above its import too, and each use is the value, as a use of a def of the module is: a literal where one is wanted (`data top = mut stone`, `&stone`), and the same wasm, with nothing in it for the export or the import. An untyped def takes the types its value takes where it is declared. The name is the importing module's: another declaration of it is an error, as for a def:
 
 <!-- spec:begin compile -->
 
@@ -13856,8 +13862,7 @@ export "limit" def max_items = 300
 ```ents
 // main.ents
 import "./blocks" (
-  "stone" def stone
-  "cells" def cells
+  "stone" "cells"
   "limit" def most
 )
 
@@ -13898,30 +13903,23 @@ import "../lib/set" (
 Each takes a name of its own, which can be its export name:
 
 ```ents
-import "../lib/set" (
-  "hash_u32" func hash_u32(k: u32) -> u32
-  "hash_u64" func hash_u64(k: u64) -> u32
-  "hash_bytes" func hash_bytes(k: []u8) -> u32
-)
+import "../lib/set" ("hash_u32" "hash_u64" "hash_bytes")
 
 export func mix(id: u32, at: u64, name: []u8) -> u32 => hash_u32(id) ^ hash_u64(at) ^ hash_bytes(name)
 ```
 
 <!-- spec:end -->
 
-A generic function is imported with its signature, comptime parameters included, and a generic type as the function it is, with no body: `func`, its upper-case name, its parameters and `-> type`. Both are the generics of the module that declares them ([8.8](#88-generics-across-modules)). A generic is renamed on import as a function is, which is how two libraries' generics of one name are used in one module: `lib/vec.ents` and `lib/fixedvec.ents` both have a `push`, and a generic's name is unique in its module, so a module that uses both imports one of them under another name:
+A generic function and a generic type are imported by their names too. Where one's declaration is written, a generic function's is its signature, comptime parameters included, and a generic type's the function it is, with no body: `func`, its upper-case name, its parameters and `-> type`. Both are the generics of the module that declares them ([8.8](#88-generics-across-modules)). A generic is renamed on import as a function is, which is how two libraries' generics of one name are used in one module: `lib/vec.ents` and `lib/fixedvec.ents` both have a `push`, and a generic's name is unique in its module, so a module that uses both imports one of them under another name:
 
 <!-- spec:begin compile -->
 
 ```ents
 import "../lib/fixedvec" (
-  "FixedVec" func FixedVec(comptime n: u32, comptime T: type) -> type
+  "FixedVec"
   "push" func fixed_push(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T), x: T) -> bool
 )
-import "../lib/vec" (
-  "Vec" func Vec(comptime T: type) -> type
-  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
-)
+import "../lib/vec" ("Vec" "push")
 
 data cells = mut [0:u32; 2]
 data recent: *mut FixedVec(2, u32) = mut (0, cells)
@@ -13941,7 +13939,7 @@ test "the fixed one fills up" {
 
 <!-- spec:end -->
 
-When a file is checked without the files it imports (the editor's web worker, a reference example), what an import writes is all there is of it: an imported function is the signature its import writes, and its calls are checked against that. A generic type is unknown there, and so is anything made of it, and so is a def's value: a file that imports one lists no errors, and has one warning, `imported generic types are resolved only when the program is checked` (`imported defs are ...`). The command line and the desktop editor check the program, every module with the modules it imports.
+When a file is checked without the files it imports (the editor's web worker, a reference example), what an import writes is all there is of it: an imported function is the signature its import writes, and its calls are checked against that. A generic type is unknown there, and so is anything made of it, and so is a def's value: a file that imports one lists no errors, and has one warning, `imported generic types are resolved only when the program is checked` (`imported defs are ...`). So does a file that imports anything by its name alone (`imported names are ...`). The command line and the desktop editor check the program, every module with the modules it imports.
 
 ### 7.2 Exports
 
@@ -14351,7 +14349,7 @@ A **type parameter** is written `comptime T: type`. Its name starts with an uppe
 Rules:
 
 1. Comptime parameters may appear anywhere in the parameter list; by convention they come first, in the order a type writes them: a value parameter `n` before a type parameter `T`, as in `[n]T`. A parameter's type may mention any comptime parameter of the same function.
-2. `comptime` is only written in the parameter list of a named function declared with `func` at module level, and in the signature a source import writes for such a function ([7.1](#71-imports)). Every parameter of such a function has a name.
+2. `comptime` is only written in the parameter list of a named function declared with `func` at module level, and in the signature a source import may write for such a function ([7.1](#71-imports)). Every parameter of such a function has a name.
 3. A function with a comptime parameter is a *generic function*. It is not a value: it cannot be stored, passed as an argument, or exported to the host (`generic function 'larger' must be called`). It can only be called. Its name is unique in its module.
 4. A type parameter's name is its own: it is not the name of a type the module declares, before or after the function, and no two parameters of the function share a name.
 5. A generic function is checked where it is declared, whether or not anything calls it, and once: its parameter list by the rules above, what a comptime parameter may be (a type, an integer type or a function type, [8.9](#89-not-implemented)), the case of each comptime parameter's name ([8.6](#86-comptime-function-parameters), [8.7](#87-comptime-value-parameters)), that no parameter has a def's name ([3.4](#34-functions)), and its signature and body for every type its type parameters could be given, by what their classes allow ([8.3](#83-requirements)). One that is never called is checked all the same, and nothing is emitted for it. An instance checks only what depends on the numbers it is given: ranges, lengths and comptime arithmetic ([Errors in an instance](#errors-in-an-instance)).
@@ -15859,19 +15857,12 @@ test "trace" {
 
 ### 8.8 Generics Across Modules
 
-`export func larger(comptime T: ord, ...)` and `export func Vec(comptime T: type) -> type` make a generic importable by other source modules; to the host they give nothing. A source import names what it uses with its signature, as for any function ([7.1](#71-imports)), comptime parameters included, and a generic type as the function it is. An export name works for a generic as for any function ([7.2](#72-exports)): `export "biggest" func larger(comptime T: ord, ...)` and `export "Two" func Pair(comptime T: type) -> type` are imported as `"biggest"` and `"Two"`, under any local name the import gives, and `"larger"` is then `'larger' is not exported from './glib'`. A module beside the library of [`lib/`](../lib/README.md):
+`export func larger(comptime T: ord, ...)` and `export func Vec(comptime T: type) -> type` make a generic importable by other source modules; to the host they give nothing. A source import takes them by name, as any function, or with their declarations written ([7.1](#71-imports)). An export name works for a generic as for any function ([7.2](#72-exports)): `export "biggest" func larger(comptime T: ord, ...)` and `export "Two" func Pair(comptime T: type) -> type` are imported as `"biggest"` and `"Two"`, under those names or any the import gives, and `"larger"` is then `'larger' is not exported from './glib'`. A module beside the library of [`lib/`](../lib/README.md):
 
 ```ents
 // main.ents, next to lib/
-import "./lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-)
-import "./lib/vec" (
-  "Vec" func Vec(comptime T: type) -> type
-  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
-  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
-)
+import "./lib/stack" ("mark" "reset")
+import "./lib/vec" ("Vec" "vec" "push")
 
 // How many of 0 to n - 1 are odd.
 export func odd(n: u32) -> u32 {
@@ -15887,7 +15878,7 @@ export func odd(n: u32) -> u32 {
 }
 ```
 
-What a generic's import writes is not compared with the export, but for the classes of its type parameters: the generic is the one the other module declares, with its own signature, and calls are checked against that ([7.1](#71-imports)).
+What a generic's import writes, where it writes a declaration, is not compared with the export, but for the classes of its type parameters: the generic is the one the other module declares, with its own signature, and calls are checked against that ([7.1](#71-imports)).
 
 **An instance belongs to the module that declares the generic**, whichever module asks for it: its body's names are that module's names, its errors are reported against that module's source, and its code is emitted with that module's functions. A second module that also pushes to a `Vec(u32)` uses the same instance: the program has one `push<u32>`. A generic type applied in another module is the type its body gives, as in its own. A value argument is computed in the module that writes it, with that module's `def`s.
 
@@ -15897,15 +15888,8 @@ What a generic's import writes is not compared with the export, but for the clas
 
 ```ents
 // cells.ents, next to lib/
-import "./lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-)
-import "./lib/set" (
-  "Set" func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type
-  "hashset" func hashset(comptime K: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Set(K, hash, eq)
-  "add" func add(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *mut Set(K, hash, eq), k: K) -> bool
-)
+import "./lib/stack" ("mark" "reset")
+import "./lib/set" ("Set" "hashset" "add")
 
 type Cell = (x: i32, y: i32)
 
@@ -17844,7 +17828,7 @@ test "only declares" {
 
 ## 13. The Library
 
-The directory `lib/` holds modules written in Encantis for what most programs need: text input and output over WASI, parsing bytes, a bump allocator, and containers. They are source files: a program imports from them by relative path, restating each signature it uses ([7.1](#71-imports)), or copies a file next to its own. [`lib/README.md`](../lib/README.md) and the comments of each file give more detail.
+The directory `lib/` holds modules written in Encantis for what most programs need: text input and output over WASI, parsing bytes, a bump allocator, and containers. They are source files: a program imports what it uses of them by relative path and name ([7.1](#71-imports)), or copies a file next to its own. [`lib/README.md`](../lib/README.md) and the comments of each file give more detail.
 
 ### 13.1 Importing a Library Module
 
@@ -17853,21 +17837,10 @@ A program in a directory beside `lib/`, which reads numbers one to a line and gi
 <!-- spec:begin compile -->
 
 ```ents
-import "../lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-)
-import "../lib/vec" (
-  "Vec" func Vec(comptime T: type) -> type
-  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
-  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
-  "items_mut" func items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T
-)
-import "../lib/sort" "sort" func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool)
-import "../lib/text" (
-  "next_line" func next_line(s: []u8) -> (line: []u8, rest: []u8)
-  "parse_u64" func parse_u64(s: []u8) -> (value: u64, rest: []u8, ok: bool)
-)
+import "../lib/stack" ("mark" "reset")
+import "../lib/vec" ("Vec" "vec" "push" "items_mut")
+import "../lib/sort" ("sort")
+import "../lib/text" ("next_line" "parse_u64")
 
 func ascending(a: u64, b: u64) -> bool => a < b
 
@@ -17896,7 +17869,7 @@ test "the median of three numbers" {
 
 <!-- spec:end -->
 
-Each import names the module by its path from the importing file, without `.ents`, and lists what it uses: the name the module exports, in quotes, then the declaration. A generic function is imported with its comptime parameters, and a generic type as the function it is (`func Vec(comptime T: type) -> type`, [8.8](#88-generics-across-modules)). Each of the library's generics is compiled once for each type it is used with: `vec(u64, 16)` and `xs.push(value)` are a `vec` and a `push` for `u64`, and `sorted.sort(ascending)` a `sort` that calls `ascending` directly. `let scope = mark()` and `defer reset(scope)` free what the function allocates on the stack, on every way out of it.
+Each import names the module by its path from the importing file, without `.ents`, and lists what it uses by the names the module exports, in quotes, generics and generic types ([8.8](#88-generics-across-modules)) included. Each of the library's generics is compiled once for each type it is used with: `vec(u64, 16)` and `xs.push(value)` are a `vec` and a `push` for `u64`, and `sorted.sort(ascending)` a `sort` that calls `ascending` directly. `let scope = mark()` and `defer reset(scope)` free what the function allocates on the stack, on every way out of it.
 
 What a program gets of a library module: a generic is in the program only for the types it is used with, so a container costs what the same code written for one type would. The ordinary functions and the data of an imported module are in the program whether it uses them or not, as for any module: `stack.ents` brings its 256 KiB stack (zeros, which take no bytes in the `.wasm` file, [9.0](#90-data-layout)) and five functions, which `vec.ents`, `set.ents`, `map.ents` and `sort.ents` all import; `set.ents` brings its twelve `hash` and `eq` functions, and `map.ents` those too. `fixedvec.ents`, `ring.ents` and `bits.ents` hold generics only and import nothing. A module's tests are never part of a program that imports it.
 
@@ -17922,14 +17895,8 @@ For programs that a WASI host runs, such as `encantis run`. The program exports 
 <!-- spec:begin compile -->
 
 ```ents
-import "../lib/io" (
-  "read_all" func read_all(buf: []mut u8) -> []u8
-  "print_u64" func print_u64(n: u64)
-)
-import "../lib/text" (
-  "next_line" func next_line(s: []u8) -> (line: []u8, rest: []u8)
-  "parse_u64" func parse_u64(s: []u8) -> (value: u64, rest: []u8, ok: bool)
-)
+import "../lib/io" ("read_all" "print_u64")
+import "../lib/text" ("next_line" "parse_u64")
 
 export memory
 
@@ -17998,12 +17965,7 @@ What `alloc` and `alloc_n` give is not written yet, and holds what was there bef
 
 ```ents
 // beside lib/
-import "./lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-  "zeroed_one" func zeroed_one(comptime T: type) -> *mut T
-  "alloc_n" func alloc_n(comptime T: type, n: u32) -> []mut T
-)
+import "./lib/stack" ("mark" "reset" "zeroed_one" "alloc_n")
 
 // The bits set at each of the four low places, over all of the bytes
 func count(bits: []u8) -> [4]u32 {
@@ -18042,13 +18004,7 @@ Freed memory keeps what it held until it is allocated again, so a program that r
 
 ```ents
 // beside lib/
-import "./lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-  "alloc" func alloc(n: u32) -> u32
-  "checks_on" func checks_on() -> u32
-  "all_freed" func all_freed(start: u32)
-)
+import "./lib/stack" ("mark" "reset" "alloc" "checks_on" "all_freed")
 
 // A pointer to freed memory: a mistake.
 func half(x: f32) -> *f32 {
@@ -18459,7 +18415,7 @@ The plan is to compile such a function and run it, as the module itself would ru
 
 **Not implemented:** `module` and `use` are syntax errors.
 
-Source modules ([7.1](#71-imports)) import the functions, globals and generics another file exports, each by its signature, and a type is declared again where it is used. A module system would import a module's names without restating them:
+Source modules ([7.1](#71-imports)) import what another file exports by path and name, but for a type that is no brand, which is declared again where it is used. A module system would name modules, share their types, and import a module whole:
 
 ```ents
 // In math/vector.ents
@@ -18474,7 +18430,7 @@ use math.vector (Vec3, dot)
 use math.vector as vec
 ```
 
-**Why:** Larger projects split their code across files, and restating every signature at each import is what that costs without one.
+**Why:** Larger projects split their code across files, and declaring the types they share again in each is what that costs without one.
 
 ### 15.4 Operator Overloading via Method Calls
 

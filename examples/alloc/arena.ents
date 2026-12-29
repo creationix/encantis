@@ -2,11 +2,7 @@
 // hands out pieces of it by bumping a cursor. arena_reset frees every piece at
 // once; arena_free gives the chunk back to the heap.
 
-import "./heap" (
-  "malloc" func malloc(size: u32) -> u32
-  "free" func free(ptr: u32)
-  "heap_used" func heap_used() -> u32
-)
+import "./heap" ("malloc" "free" "heap_used")
 
 // What malloc and arena_alloc give when the bytes asked for do not fit.
 def no_room = 0xFFFFFFFF:u32

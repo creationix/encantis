@@ -5,9 +5,7 @@
 
 import "./ropes" (
   "RopeId" type Rope = brand u32
-  "new_rope" func new_rope(length: u32) -> Rope
-  "longest" func longest() -> Rope
-  "length_of" func length_of(id: Rope) -> u32
+  "new_rope" "longest" "length_of"
 )
 
 type Colour = brand u32#4               // an index proven by its type: 4 colours

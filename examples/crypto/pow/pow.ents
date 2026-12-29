@@ -17,7 +17,7 @@
 //
 // See pow-sequential.ents for a design that defeats parallelization
 
-import "../gimli/gimli" "gimli" func gimli(state: *mut [12]u32)
+import "../gimli/gimli" ("gimli")
 
 export memory
 
@@ -61,7 +61,7 @@ export func verify(challenge: *[32]u8, difficulty: u32, nonce: u32) -> bool {
 }
 
 test "pow" {
-  import "../gimli/gimli" "gimli_hash" func gimli_hash(input: []u8, output: []mut u8)
+  import "../gimli/gimli" ("gimli_hash")
 
   data challenge = mut [0:u8; 32]
   data message = mut [0:u8; 36]
