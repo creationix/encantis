@@ -48,7 +48,7 @@ encantis rename src/sha512.ents:12:compress --json   # structured for automated 
 
 Returns every location (definition + all references) so you can do a precise rename without regex search-and-replace. It only lists the edits: no file is written.
 
-An exported name is renamed in the files that import it by the same name too, in the files `references` looks in. The name it is exported by stays, so a file that imports it by another name needs no edit. For that, `--json` has `exports`: `{"file": "lib.ents", "line": 1, "col": 8, "insert": "\"add\" "}` says to insert `"add" ` there, which makes `export func add` `export "add" func plus`. Leave it out and the files that import `"add"` no longer check. From a file that imports the name, only that file's own name for it is renamed.
+An exported name is renamed in the files that import it by the same name too, in the files `references` looks in. The name it is exported by stays, so a file that imports it by another name needs no edit. For that, `--json` has `exports`: `{"file": "lib.ents", "line": 1, "col": 8, "insert": "\"add\" "}` says to insert `"add" ` there, which makes `export func add` `export "add" func plus`. Leave it out and the files that import `"add"` no longer check. From a file that imports the name, only that file's own name for it is renamed. A type, and each variant of an enum, is exported by its own name, so renaming one where it is declared also renames it in the quotes of every import and in every pattern that names it.
 
 Each parameter, local, loop variable and `if let` binding is its own name, found from where it is defined and from each use: two loops that both use `i`, and a parameter named like a global, are renamed apart. A `data` or `def` a test declares is that test's own.
 
@@ -239,7 +239,7 @@ import "./sha512" ("sha512" "sha512_init")
 import "./gimli" "hash" func gimli_hash(input: []u8) -> [32]u8   // under another name
 ```
 
-A name alone is imported as the other file declares it (`encantis hover` shows its signature). A host import, `import "env" "log" func log(msg: []u8)`, always writes the declaration.
+A name alone is imported as the other file declares it (`encantis hover` shows its signature). Share a type so too, `export type Point = ...` and `import "./shapes" ("Point")`, not by declaring it again. Import each variant of an enum that you build a value of, `("Shape" "Circle")`; patterns need none. A host import, `import "env" "log" func log(msg: []u8)`, always writes the declaration.
 
 ## Recommended development sequence
 
