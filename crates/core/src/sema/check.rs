@@ -227,6 +227,12 @@ pub(super) struct Checker<'a> {
     /// by where it is: said where an `if` among the branches of another
     /// does not agree with them
     pub branch_types: HashMap<Span, TyId>,
+    /// The `if` that is about to be read as the value of a branch of
+    /// another, by where it is
+    pub branch_if: Option<Span>,
+    /// The expressions that are such an `if`, or parentheses around one,
+    /// whose branches are not held to a type yet
+    pub branch_ifs: Vec<ExprId>,
     pub funcs: Vec<FuncInfo>,
     pub globals: Vec<GlobalInfo>,
     pub defs: Vec<DefState>,
@@ -313,6 +319,8 @@ impl<'a> Checker<'a> {
             sizeless: false,
             unsaid: false,
             branch_types: HashMap::new(),
+            branch_if: None,
+            branch_ifs: Vec::new(),
             funcs: Vec::new(),
             globals: Vec::new(),
             defs: Vec::new(),

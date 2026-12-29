@@ -2181,12 +2181,37 @@ impl<'a> Checker<'a> {
         span: Span,
         layout: Option<TyId>,
     ) -> Expr {
+        // An `if` that is the value of a branch of another is no set of
+        // its own: its branches are branches of the other, and all of them
+        // are held to one type where the outermost ends
+        let inner = self.branch_if.take() == Some(span);
+        let from = self.branch_ifs.len();
+        let value = self.if_branches(branches, else_block, span, layout, inner);
+        if !unsettled(&value) {
+            let ids = self.branch_ifs.split_off(from.min(self.branch_ifs.len()));
+            if !value.is_error() {
+                for id in ids {
+                    self.saw_type(id, &value.ty);
+                }
+            }
+        }
+        value
+    }
+
+    fn if_branches(
+        &mut self,
+        branches: &[ast::IfBranch],
+        else_block: Option<ast::BlockId>,
+        span: Span,
+        layout: Option<TyId>,
+        inner: bool,
+    ) -> Expr {
         // Where nothing is reached the branches are read as where
         // something is: one that ends gives its value, with no variable
         // asked for one
         if self.state.is_none() {
             self.state = Some(vec![true; self.locals.len()]);
-            let value = self.if_value(branches, else_block, span, layout);
+            let value = self.if_branches(branches, else_block, span, layout, inner);
             self.state = None;
             return value;
         }
@@ -2219,7 +2244,7 @@ impl<'a> Checker<'a> {
         let ty = if unit {
             for (_, block, _) in out.iter_mut() {
                 if let Some(value) = block.value.take() {
-                    let value = self.defaulted(*value, Taken::Nothing);
+                    let value = self.dropped(*value);
                     block.stmts.push(Stmt::Expr(value));
                 }
             }
@@ -2230,22 +2255,37 @@ impl<'a> Checker<'a> {
             for (_, block, completes) in out.iter_mut() {
                 if !*completes {
                     if let Some(value) = block.value.take() {
-                        let value = self.defaulted(*value, Taken::Nothing);
+                        let value = self.dropped(*value);
                         block.stmts.push(Stmt::Expr(value));
                     }
                 }
             }
-            // The set: the values of the branches control reaches the end of
-            let mut members: Vec<&mut Expr> =
-                out.iter_mut().filter(|(_, _, completes)| *completes).filter_map(|(_, block, _)| block.value.as_deref_mut()).collect();
+            // The set: the values of the branches control reaches the end
+            // of, and for one that is an `if` the values of its branches
+            let mut members: Vec<&mut Expr> = Vec::new();
+            for (_, block, completes) in out.iter_mut() {
+                if let (true, Some(value)) = (*completes, block.value.as_deref_mut()) {
+                    branch_members(value, &mut members);
+                }
+            }
             if members.iter().any(|m| m.is_error()) {
                 return Expr::error(span);
             }
             if members.is_empty() {
                 is(TyId::UNIT)
+            } else if inner {
+                // (the `if` this one is a branch of holds them to a type)
+                is(TyId::ERROR)
             } else {
                 match self.agree(&mut members, Set::Branches, layout) {
-                    Some(ty) => ty,
+                    Some(ty) => {
+                        for (_, block, _) in out.iter_mut() {
+                            if let Some(value) = block.value.as_deref_mut() {
+                                settle_branches(value, &ty);
+                            }
+                        }
+                        ty
+                    }
                     None => return Expr::error(span),
                 }
             }
@@ -2253,6 +2293,24 @@ impl<'a> Checker<'a> {
         let (_, otherwise, _) = out.pop().unwrap();
         let branches = out.into_iter().map(|(cond, block, _)| (cond, block)).collect();
         Expr { kind: ExprKind::If { branches, otherwise: Some(otherwise) }, ty, span }
+    }
+
+    /// A branch's value that is no value after all, as a statement. Of an
+    /// `if` whose branches were left to the `if` around it, each branch's.
+    fn dropped(&mut self, mut value: Expr) -> Expr {
+        if !unsettled(&value) {
+            return self.defaulted(value, Taken::Nothing);
+        }
+        if let ExprKind::If { branches, otherwise } = &mut value.kind {
+            for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
+                if let Some(member) = block.value.take() {
+                    let member = self.dropped(*member);
+                    block.stmts.push(Stmt::Expr(member));
+                }
+            }
+        }
+        value.ty = is(TyId::UNIT);
+        value
     }
 
     /// A block whose last statement, where it is an expression, is its value.
@@ -2272,7 +2330,23 @@ impl<'a> Checker<'a> {
         let stmts = self.statements(body);
         // (a trap in the value of a block is one of its branch alone)
         let trapped = self.trapped;
+        // (a value that is an `if`, in parentheses or not, is its branches)
+        let mut around = Vec::new();
+        if let Some(mut id) = tail {
+            around.push(id);
+            while let ast::ExprKind::Paren(inside) = &ast.expr(id).kind {
+                id = *inside;
+                around.push(id);
+            }
+            if let ast::ExprKind::If { else_block: Some(_), .. } = &ast.expr(id).kind {
+                self.branch_if = Some(ast.expr(id).span);
+            }
+        }
         let value = tail.map(|e| Box::new(self.infer_with(e, layout)));
+        self.branch_if = None;
+        if value.as_deref().is_some_and(unsettled) {
+            self.branch_ifs.extend(around);
+        }
         self.trapped = trapped;
         self.end_scope();
         hir::Block { stmts, value }
@@ -2384,6 +2458,43 @@ impl<'a> Checker<'a> {
             **member = value;
         }
         Some(is(agreed))
+    }
+}
+
+/// Whether a value is an `if` whose branches are not held to a type yet:
+/// the `if` it is a branch of does that.
+fn unsettled(value: &Expr) -> bool {
+    matches!(value.kind, ExprKind::If { otherwise: Some(_), .. }) && value.ty == is(TyId::ERROR)
+}
+
+/// The values of a set of branches: a value, or for an `if` left to the
+/// set the values of its branches.
+fn branch_members<'e>(value: &'e mut Expr, out: &mut Vec<&'e mut Expr>) {
+    if !unsettled(value) {
+        out.push(value);
+        return;
+    }
+    if let ExprKind::If { branches, otherwise } = &mut value.kind {
+        for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
+            if let Some(member) = block.value.as_deref_mut() {
+                branch_members(member, out);
+            }
+        }
+    }
+}
+
+/// The type its set agreed on, for each `if` that was left to the set.
+fn settle_branches(value: &mut Expr, ty: &Ty) {
+    if !unsettled(value) {
+        return;
+    }
+    value.ty = ty.clone();
+    if let ExprKind::If { branches, otherwise } = &mut value.kind {
+        for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
+            if let Some(member) = block.value.as_deref_mut() {
+                settle_branches(member, ty);
+            }
+        }
     }
 }
 

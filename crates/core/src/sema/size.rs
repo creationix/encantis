@@ -115,7 +115,12 @@ struct Counter<'c, 'a> {
 impl<'a> Checker<'a> {
     /// Records what an expression was inferred to be.
     pub(super) fn saw(&mut self, id: ExprId, value: &Expr) {
-        let (ty, registers, literal) = match &value.ty {
+        self.saw_type(id, &value.ty)
+    }
+
+    /// Records the type an expression was inferred to have.
+    pub(super) fn saw_type(&mut self, id: ExprId, ty: &Ty) {
+        let (ty, registers, literal) = match ty {
             Ty::Is(ty) => (*ty, self.types().count(*ty), false),
             Ty::Lit(set) => (if set.is_int() { TyId::I32 } else { TyId::F64 }, 1, set.len() == 1),
         };
