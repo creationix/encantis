@@ -683,7 +683,7 @@ impl<'a> Checker<'a> {
             }
             ast::ExprKind::Tuple(args) => self.tuple_literal(args, span, None),
             ast::ExprKind::Array(elements) => self.array_literal(elements, span, None),
-            ast::ExprKind::Repeat { value, count } => self.repeat(*value, *count, span),
+            ast::ExprKind::Repeat { value, count } => self.repeat(*value, *count, span, None),
             ast::ExprKind::Sizeof(ty) => self.sizeof(*ty, span),
             ast::ExprKind::If { branches, else_block } => self.if_value(branches, *else_block, span, None),
             ast::ExprKind::TypeName(name) if matches!(self.visible_symbol(&name.text), Some(Symbol::Type(_))) => {

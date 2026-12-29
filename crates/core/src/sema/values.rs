@@ -432,6 +432,11 @@ impl<'a> Checker<'a> {
                 self.branches = None;
                 value
             }
+            ast::ExprKind::Repeat { value, count } => {
+                let value = self.repeat(*value, *count, e.span, Some(layout));
+                self.branches = None;
+                value
+            }
             _ => self.infer(id),
         };
         self.saw(id, &value);
@@ -515,8 +520,12 @@ impl<'a> Checker<'a> {
     }
 
     /// `[v; N]`: the value N times, each computed.
-    pub fn repeat(&mut self, value: ExprId, count: ExprId, span: Span) -> Expr {
-        let mut element = self.infer(value);
+    pub fn repeat(&mut self, value: ExprId, count: ExprId, span: Span, layout: Option<TyId>) -> Expr {
+        let layout = layout.and_then(|ty| match self.types().kind(ty) {
+            TyKind::Array { elem, .. } => Some(*elem),
+            _ => None,
+        });
+        let mut element = self.infer_with(value, layout);
         let at = self.ast.expr(count).span.start;
         let said = self.diagnostics.len();
         let counted = self.infer(count);
@@ -547,7 +556,7 @@ impl<'a> Checker<'a> {
         }
         let elem = {
             let mut members: Vec<&mut Expr> = vec![&mut element];
-            match self.agree(&mut members, Set::Elements, None) {
+            match self.agree(&mut members, Set::Elements, layout) {
                 Some(ty) => self.id_of(&ty),
                 None => return Expr::error(span),
             }
@@ -1292,6 +1301,11 @@ impl<'a> Checker<'a> {
             for (&(_, elem), &(_, site)) in rows.iter().zip(&members) {
                 let mut sites = Vec::new();
                 Self::element_sites(site, &mut sites);
+                // (a literal of no elements has its element type all the
+                // same, which is none: it agrees with whatever the others do)
+                if sites.is_empty() {
+                    sites.push(None);
+                }
                 column.extend(sites.into_iter().map(|site| (elem, site)));
             }
             let layout = layout.and_then(|ty| match self.types().kind(ty) {
@@ -1756,9 +1770,11 @@ impl<'a> Checker<'a> {
     }
 
     /// The type a pattern without `let` gives the value it takes apart:
-    /// each variable's for the part it takes, where the value is a literal
-    /// whose parts are still to be given their types.
-    fn set_type(&mut self, pattern: &ast::Pattern, own: TyId, literal: bool) -> TyId {
+    /// each variable's for the part it takes, where what makes that part
+    /// (`sites`) is a literal, whose parts are still to be given their
+    /// types. A part that is a value already has its type, and what takes
+    /// it apart widens its fields.
+    fn set_type(&mut self, pattern: &ast::Pattern, own: TyId, sites: &[Option<&Expr>]) -> TyId {
         let variable = |checker: &mut Self, name: &ast::Name| -> Option<TyId> {
             if name.text == "_" {
                 return None;
@@ -1779,6 +1795,7 @@ impl<'a> Checker<'a> {
             PatternKind::Discard => self.default_of(own),
             PatternKind::Tuple(elems) => {
                 let fields: Option<Vec<Field>> = self.types().fields(own).map(<[Field]>::to_vec);
+                let literal = !sites.is_empty() && sites.iter().all(|site| self.tuple_literals(*site).is_some());
                 let Some(fields) = fields.filter(|_| literal) else { return self.default_of(own) };
                 let mut out = Vec::with_capacity(fields.len());
                 let mut by_name: HashMap<&str, &PatternElem> = HashMap::new();
@@ -1796,7 +1813,13 @@ impl<'a> Checker<'a> {
                             Some(ty) if ty != TyId::ERROR => ty,
                             _ => self.default_of(f.ty),
                         },
-                        Some(PatternElem::Positional(inner)) => self.set_type(inner, f.ty, literal),
+                        Some(PatternElem::Positional(inner)) => {
+                            let mut parts = Vec::new();
+                            for site in sites {
+                                Self::field_sites(*site, i, &mut parts);
+                            }
+                            self.set_type(inner, f.ty, &parts)
+                        }
                     };
                     out.push(Field { name: f.name.clone(), ty });
                 }
@@ -1820,8 +1843,7 @@ impl<'a> Checker<'a> {
         let mut value = self.infer(value);
         if let Ty::Is(own) = value.ty {
             if self.types().fields(own).is_some() {
-                let literal = self.tuple_literals(Some(&value)).is_some();
-                let want = self.set_type(pattern, own, literal);
+                let want = self.set_type(pattern, own, &[Some(&value)]);
                 value = match self.follow(value, want, "") {
                     Ok(value) => value,
                     Err(value) => self.defaulted(value, Taken::Nothing),
