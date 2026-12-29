@@ -1738,11 +1738,8 @@ impl Gen<'_> {
             }
         };
         // (a line that starts with an operator goes on the line before)
-        let text = if e.s.starts_with('-') || e.s.starts_with('\'') || e.s.starts_with("if ") || e.s.starts_with('[') {
-            paren(&e.s)
-        } else {
-            e.s
-        };
+        let text =
+            if e.s.starts_with('-') || e.s.starts_with('\'') || e.s.starts_with("if ") || e.s.starts_with('[') { paren(&e.s) } else { e.s };
         out.push(self.line(text));
     }
 
@@ -2805,7 +2802,8 @@ impl Gen<'_> {
         // `x.f(a)` is `f(x, a)`
         if !args.is_empty() && self.rng.chance(20) {
             let receiver = &args[0];
-            let plain = receiver.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && receiver.starts_with(|c: char| c.is_ascii_alphabetic());
+            let plain =
+                receiver.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && receiver.starts_with(|c: char| c.is_ascii_alphabetic());
             let receiver = if plain { receiver.clone() } else { format!("({receiver})") };
             return format!("{receiver}.{}({})", func.name, args[1..].join(", "));
         }
@@ -3156,7 +3154,9 @@ impl Gen<'_> {
         // (a result's name is no other variable's)
         let taken: Vec<String> = self.vars.iter().map(|v| v.name.clone()).chain(self.held.iter().map(|h| h.name.clone())).collect();
         let results: Option<Vec<(String, V)>> = match ret {
-            V::Fields(fields) if ret.named() && fields.len() > 1 && fields.iter().all(|(name, _)| name.as_ref().is_some_and(|n| !taken.contains(n))) => {
+            V::Fields(fields)
+                if ret.named() && fields.len() > 1 && fields.iter().all(|(name, _)| name.as_ref().is_some_and(|n| !taken.contains(n))) =>
+            {
                 Some(fields.iter().map(|(name, of)| (name.clone().unwrap_or_default(), of.clone())).collect())
             }
             _ => None,

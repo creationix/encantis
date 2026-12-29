@@ -135,7 +135,9 @@ impl<'a> Checker<'a> {
                         _ => None,
                     },
                 };
-                named.and_then(|id| self.def_exprs.get(id).copied())
+                // (one that has a value: what is refused is written out nowhere)
+                let valued = named.filter(|&id| matches!(self.defs[id].state, super::check::DefState::Done(Some(_))));
+                valued.and_then(|id| self.def_exprs.get(id).copied())
             }
             _ => None,
         };
@@ -148,7 +150,9 @@ impl<'a> Checker<'a> {
     /// which of its ifs give more than a wasm block does.
     pub(super) fn check_size(&mut self, owner: &str, span: Span, body: Counted<'a>, typed: &[Stmt], block_body: bool) {
         let has_errors = |checker: &Self| checker.diagnostics.iter().any(|d| d.span.start >= span.start && d.span.start < span.end);
-        if has_errors(self) {
+        // (nor is a body counted that takes in too much, which is said once
+        // every body is checked: the count walks what is put in)
+        if has_errors(self) || self.cx.takes.least > super::check::MAX_TAKEN_IN {
             return;
         }
         // (the typed tree is looked at once: each question after is a lookup)

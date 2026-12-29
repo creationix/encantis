@@ -2,6 +2,7 @@
 
 use encantis_cli::with_stack;
 use encantis_core::lower::MAX_NESTING;
+use encantis_core::sema::{MAX_PUT_IN, MAX_TAKEN_IN};
 use encantis_core::syntax::parser::MAX_DEPTH;
 use encantis_core::{compile, Options};
 use encantis_tools::run::{bytes_of, run_tests};
@@ -132,4 +133,417 @@ fn depth_counts_through_blocks_and_types() {
         let length = format!("func f(p: *[1{}]u8) {{ }}\n", " + 1".repeat(2100));
         assert_eq!(compile(&length, Options::default()).diagnostics[0].message, TOO_DEEP);
     });
+}
+
+// ------------------------------------------------- what a function takes in
+
+const ONE_INSIDE_ANOTHER: &str = "inline bodies and def values are at most 100 one inside another";
+const NO_INLINE: &str = "declare it without inline";
+const ITS_NUMBER: &str = "write the number it comes to as its value";
+
+fn takes_in_too_many(body: &str, name: &str, counts: u32, advice: &str) -> String {
+    format!(
+        "{body} takes in more than 10000 inline bodies and def values, counted through what each takes in (here '{name}' is {counts} of them); {advice}"
+    )
+}
+
+fn nests_too_deep(what: &str, deep: u32, advice: &str) -> String {
+    format!(
+        "{what} put in here nests {deep} deep: operators, calls, statements and blocks nest 2000 deep at most, counted through the inline bodies and def values put in; {advice}"
+    )
+}
+
+/// The one thing compiling refuses, and where: none where it gives a valid
+/// module whose tests pass.
+fn refused(source: &str) -> Option<(String, usize)> {
+    let compiled = compile(source, Options { tests: true });
+    let errors: Vec<_> = compiled.diagnostics.iter().filter(|d| d.severity != encantis_core::diag::Severity::Warning).collect();
+    match errors.as_slice() {
+        [] => {
+            let bytes = bytes_of(source, true).expect("a valid module");
+            run_tests(&bytes).expect("its tests pass");
+            None
+        }
+        [one] => Some((one.message.clone(), one.span.start as usize)),
+        several => panic!("one error, not {}: {:?}", several.len(), several.iter().map(|d| &d.message).collect::<Vec<_>>()),
+    }
+}
+
+/// How many times the function `f` of a source sets a global: once for
+/// each body of `bump` that is written out in it.
+fn bodies_written(source: &str) -> usize {
+    let module = compile(source, Options::default()).module.expect("it compiles");
+    let f = module.funcs.iter().find(|func| func.name == "f").expect("the function f");
+    let mut sets = 0;
+    for instr in &f.body {
+        instr.walk(&mut |i| sets += matches!(i, encantis_core::wasm::Instr::GlobalSet(..)) as usize);
+    }
+    sets
+}
+
+/// Where the last `part` of a source is.
+fn last(source: &str, part: &str) -> usize {
+    source.rfind(part).expect("the part is in the source")
+}
+
+/// `count` inline functions, each calling the one before `calls` times, and
+/// what `user` writes after them.
+fn inline_functions(count: u32, calls: u32, user: &str) -> String {
+    let mut source = String::from("inline func a0(x: u32) -> u32 => x + 1\n");
+    for i in 1..count {
+        let call = format!("a{}(x)", i - 1);
+        source.push_str(&format!("inline func a{i}(x: u32) -> u32 => {}\n", vec![call; calls as usize].join(" + ")));
+    }
+    source + user
+}
+
+/// The same of defs: each names the one before `uses` times.
+fn defs(count: u32, uses: u32, user: &str) -> String {
+    let mut source = String::from("def a0 = 1\n");
+    for i in 1..count {
+        source.push_str(&format!("def a{i} = {}\n", vec![format!("a{}", i - 1); uses as usize].join(" + ")));
+    }
+    source + user
+}
+
+/// Bodies and values are put in one inside another as deep as the limit
+/// and no deeper (reference 2.12), whichever of the two each is.
+#[test]
+fn bodies_and_values_are_put_in_as_deep_as_the_limit_and_no_deeper() {
+    let calls = |count: u32| {
+        let user = format!("export func f(x: u32) -> u32 => a{}(x)\ntest \"it runs\" {{ assert f(1) == 2 }}\n", count - 1);
+        inline_functions(count, 1, &user)
+    };
+    assert_eq!(refused(&calls(MAX_PUT_IN)), None);
+    let over = calls(MAX_PUT_IN + 1);
+    let message = format!("inline 'a100' is put in 101 deep here: {ONE_INSIDE_ANOTHER}; {NO_INLINE}");
+    assert_eq!(refused(&over), Some((message, last(&over, "a100(x)\ntest"))));
+
+    let names = |count: u32| defs(count, 1, &format!("export func f() -> u32 => a{}\ntest \"it runs\" {{ assert f() == 1 }}\n", count - 1));
+    assert_eq!(refused(&names(MAX_PUT_IN)), None);
+    let over = names(MAX_PUT_IN + 1);
+    let message = format!("def 'a100' is put in 101 deep here: {ONE_INSIDE_ANOTHER}; {ITS_NUMBER}");
+    assert_eq!(refused(&over), Some((message, last(&over, "a100\ntest"))));
+
+    // A body that names a def is one deeper than the def's value
+    let mixed = |count: u32| {
+        let user =
+            format!("inline func g() -> u32 => a{}\nexport func f() -> u32 => g()\ntest \"it runs\" {{ assert f() == 1 }}\n", count - 1);
+        defs(count, 1, &user)
+    };
+    assert_eq!(refused(&mixed(MAX_PUT_IN - 1)), None);
+    let over = mixed(MAX_PUT_IN);
+    let message = format!("inline 'g' is put in 101 deep here: {ONE_INSIDE_ANOTHER}; {NO_INLINE}");
+    assert_eq!(refused(&over), Some((message, last(&over, "g()\ntest"))));
+}
+
+/// One function takes in as many bodies and values as the limit and no
+/// more (reference 2.12), counted through what each takes in.
+#[test]
+fn a_function_takes_in_as_many_as_the_limit_and_no_more() {
+    // A call counts one
+    let calls = |count: u32| {
+        let lines = "  y = g(y)\n".repeat(count as usize);
+        format!(
+            "inline func g(x: u32) -> u32 => x + 1\nexport func f(x: u32) -> u32 {{\n  let y = x\n{lines}  return y\n}}\ntest \"it runs\" {{ assert f(0) == {count} }}\n"
+        )
+    };
+    assert_eq!(refused(&calls(MAX_TAKEN_IN)), None);
+    let over = calls(MAX_TAKEN_IN + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g(y)"))));
+
+    // And what its body takes in: a12 takes in 8190, so a call of it is 8191
+    let tree = |more: u32| {
+        let lines = "  y = a0(y)\n".repeat(more as usize);
+        let user = format!(
+            "export func f(x: u32) -> u32 {{\n  let y = a12(x)\n{lines}  return y\n}}\ntest \"it runs\" {{ assert f(0) == {} }}\n",
+            4096 + more
+        );
+        inline_functions(13, 2, &user)
+    };
+    assert_eq!(refused(&tree(MAX_TAKEN_IN - 8191)), None);
+    let over = tree(MAX_TAKEN_IN - 8190);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "a0", 1, NO_INLINE), last(&over, "a0(y)"))));
+    // (an inline function is held to it where it is declared, and what calls it says nothing more)
+    let over = inline_functions(14, 2, "export func f(x: u32) -> u32 => a13(x) + a13(x)\n");
+    assert_eq!(refused(&over), Some((takes_in_too_many("inline 'a13'", "a12", 8191, NO_INLINE), last(&over, "a12(x)\nexport"))));
+
+    // A name of a def counts as a call does, in a function, a test and a global's value
+    let names = |count: u32| {
+        let lines = "  y += k\n".repeat(count as usize);
+        format!(
+            "def k = 2\nexport func f() -> u32 {{\n  let y: u32 = 0\n{lines}  return y\n}}\ntest \"it runs\" {{ assert f() == {} }}\n",
+            2 * count
+        )
+    };
+    assert_eq!(refused(&names(MAX_TAKEN_IN)), None);
+    let over = names(MAX_TAKEN_IN + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "k", 1, ITS_NUMBER), last(&over, "k\n  return"))));
+    let test = |count: u32| {
+        format!("def k = 2\ntest \"sums\" {{\n  let y: u32 = 0\n{}  assert y == {}\n}}\n", "  y += k\n".repeat(count as usize), 2 * count)
+    };
+    assert_eq!(refused(&test(MAX_TAKEN_IN)), None);
+    let over = test(MAX_TAKEN_IN + 1);
+    assert_eq!(refused(&over), Some((takes_in_too_many("test 'sums'", "k", 1, ITS_NUMBER), last(&over, "k\n  assert"))));
+    // (a12 is 4096, and names 8190 values: 4095 of its own, and as many again)
+    let global = |uses: &str| defs(13, 2, &format!("global g: u32 = {uses}\nexport func f() -> u32 => g\n"));
+    assert_eq!(refused(&(global("a11 + a10 + a9 + a9 + a0") + "test \"it runs\" { assert f() == 4097 }\n")), None);
+    let over = global("a12 + a12");
+    assert_eq!(refused(&over), Some((takes_in_too_many("global 'g'", "a12", 8191, ITS_NUMBER), last(&over, "a12\nexport"))));
+    // (the second is not put in at all: the function says so once every body is checked)
+    let over = defs(13, 2, "export func f() -> u32 => a12 + a12\n");
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "a12", 8191, ITS_NUMBER), last(&over, "a12\n"))));
+    let over = defs(14, 2, "export func f() -> u32 => a13\n");
+    assert_eq!(refused(&over), Some((takes_in_too_many("def 'a13'", "a12", 8191, ITS_NUMBER), last(&over, "a12\nexport"))));
+}
+
+/// A deferred call is written out at each way out of its block (reference
+/// 5.4), and what it takes in counts at each.
+#[test]
+fn a_deferred_call_counts_where_it_is_written_out() {
+    // At each return after it, and at the end of its block
+    let returns = |count: u32| {
+        let lines: String = (0..count).map(|i| format!("  return when x == {i}\n")).collect();
+        format!(
+            "global n: u32 = 0\ninline func bump() {{ n += 1 }}\nexport func f(x: u32) {{\n  defer bump()\n{lines}}}\ntest \"it runs\" {{\n  f(0)\n  f({count})\n  assert n == 2\n}}\n"
+        )
+    };
+    assert_eq!(refused(&returns(MAX_TAKEN_IN - 1)), None);
+    // (what is counted is what is written out, one for one)
+    assert_eq!(bodies_written(&returns(MAX_TAKEN_IN - 1)), MAX_TAKEN_IN as usize);
+    let over = returns(MAX_TAKEN_IN);
+    assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "bump", 1, NO_INLINE), last(&over, "bump()\n  return"))));
+    // (a block that ends by leaving is not left twice)
+    let leaves = |count: u32| {
+        let lines: String = (0..count - 1).map(|i| format!("  return when x == {i}\n")).collect();
+        format!(
+            "global n: u32 = 0\ninline func bump() {{ n += 1 }}\nexport func f(x: u32) {{\n  defer bump()\n{lines}  return\n}}\ntest \"it runs\" {{\n  f(0)\n  f({count})\n  assert n == 2\n}}\n"
+        )
+    };
+    assert_eq!(refused(&leaves(MAX_TAKEN_IN)), None);
+    assert_eq!(bodies_written(&leaves(MAX_TAKEN_IN)), MAX_TAKEN_IN as usize);
+    assert!(refused(&leaves(MAX_TAKEN_IN + 1)).is_some());
+    // A break and a continue write out what was deferred in the loop they leave
+    let loops = |count: u32| {
+        let lines: String = (0..count / 2).map(|i| format!("    continue when i == {i}\n    break when x == {i}\n")).collect();
+        format!(
+            "global n: u32 = 0\ninline func bump() {{ n += 1 }}\nexport func f(x: u32) {{\n  for i in 3 {{\n    defer bump()\n{lines}  }}\n}}\ntest \"it runs\" {{\n  f({count})\n  assert n == 3\n}}\n"
+        )
+    };
+    assert_eq!(refused(&loops(MAX_TAKEN_IN - 2)), None);
+    assert_eq!(bodies_written(&loops(MAX_TAKEN_IN - 2)), MAX_TAKEN_IN as usize - 1);
+    assert!(refused(&loops(MAX_TAKEN_IN)).is_some());
+    // Two deferred calls, one in a block of the other's block, and a
+    // call that is not deferred: each way out writes what it leaves
+    let nested = "global n: u32 = 0\ninline func bump() { n += 1 }\nexport func f(x: u32) {\n  defer bump()\n  bump()\n  if x > 1 {\n    defer bump()\n    return when x == 2\n    bump()\n  }\n  return when x == 3\n}\n";
+    // (the return in the if: both; the end of the if: its own; the return after it and the end: the first; and the two calls)
+    assert_eq!(bodies_written(nested), 7);
+    let filled =
+        |more: u32| nested.replace("  return when x == 3\n", &format!("  return when x == 3\n{}", "  bump()\n".repeat(more as usize)));
+    assert_eq!(refused(&filled(MAX_TAKEN_IN - 7)), None);
+    assert_eq!(bodies_written(&filled(MAX_TAKEN_IN - 7)), MAX_TAKEN_IN as usize);
+    assert!(refused(&filled(MAX_TAKEN_IN - 6)).is_some());
+}
+
+/// The programs of issue 864, and chains far longer than the limit: each
+/// is refused at once, where it goes over, on a stack of any size.
+#[test]
+fn what_would_be_written_out_without_end_is_refused_at_once() {
+    let quickly = |source: &str| {
+        let started = std::time::Instant::now();
+        let said = refused(source);
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(10), "refused after {took:?}");
+        said.expect("it is refused")
+    };
+    // 2^40 terms
+    let doubling = defs(41, 2, "export func f() -> i64 => a40\n");
+    assert_eq!(quickly(&doubling), (takes_in_too_many("def 'a13'", "a12", 8191, ITS_NUMBER), last(&doubling, "a12\ndef a14")));
+    // 2^22 bodies
+    let tree = inline_functions(23, 2, "export func f(x: u32) -> u32 => a22(x)\n");
+    assert_eq!(quickly(&tree), (takes_in_too_many("inline 'a13'", "a12", 8191, NO_INLINE), last(&tree, "a12(x)\ninline func a14")));
+    let deep_call = format!("inline 'a100' is put in 101 deep here: {ONE_INSIDE_ANOTHER}; {NO_INLINE}");
+    let deep_name = format!("def 'a100' is put in 101 deep here: {ONE_INSIDE_ANOTHER}; {ITS_NUMBER}");
+    for count in [3000, 100_000] {
+        let chain = inline_functions(count, 1, &format!("export func f(x: u32) -> u32 => a{}(x)\n", count - 1));
+        assert_eq!(quickly(&chain), (deep_call.clone(), last(&chain, "a100(x)\ninline func a102")));
+        let chain = defs(count, 1, &format!("export func f() -> i64 => a{}\n", count - 1));
+        assert_eq!(quickly(&chain), (deep_name.clone(), last(&chain, "a100\ndef a102")));
+    }
+    // (each declared before the one it calls)
+    let mut backwards = String::from("export func f(x: u32) -> u32 => a99999(x)\n");
+    for i in (1..100_000).rev() {
+        backwards.push_str(&format!("inline func a{i}(x: u32) -> u32 => a{}(x)\n", i - 1));
+    }
+    backwards.push_str("inline func a0(x: u32) -> u32 => x + 1\n");
+    assert_eq!(quickly(&backwards), (deep_call, last(&backwards, "a100(x)\ninline func a100(")));
+}
+
+/// A body or a value put in nests as deep as where it is put in and its own
+/// depth together, and that is no deeper than a program nests (reference
+/// 2.12): the compiler walks what it has put in, too.
+#[test]
+fn nesting_counts_through_what_is_put_in() {
+    with_stack(|| {
+        let terms = |first: &str, more: &str, count: u32| format!("{first}{}", more.repeat(count as usize - 1));
+        // A body is one deeper than its call: 1000 and 1000
+        let call = |count: u32| {
+            format!(
+                "inline func g(x: u32) -> u32 => {}\nexport func f(x: u32) -> u32 => {}\ntest \"it runs\" {{ assert f(1) == {} }}\n",
+                terms("x", " + x", 1000),
+                terms("g(x)", " + x", count),
+                999 + count
+            )
+        };
+        assert_eq!(refused(&call(1000)), None);
+        let over = call(1001);
+        assert_eq!(refused(&over), Some((nests_too_deep("inline 'g'", 2001, NO_INLINE), last(&over, "g(x)"))));
+        // A value is as deep as its name: 1000 where the 1001st is
+        let name = |count: u32| {
+            format!(
+                "def k = {}\nexport func f() -> u32 => {}\ntest \"it runs\" {{ assert f() == {} }}\n",
+                terms("1", " + 1", 1000),
+                terms("k", " + 1", count),
+                999 + count
+            )
+        };
+        assert_eq!(refused(&name(1001)), None);
+        let over = name(1002);
+        assert_eq!(refused(&over), Some((nests_too_deep("def 'k'", 2001, ITS_NUMBER), last(&over, "k + 1"))));
+        // A hundred bodies one inside another, each 20 deep where it calls
+        // the next: 1981 below the call in f
+        let bodies = |each: u32, top: u32| {
+            let mut source = String::from("inline func a0(x: u32) -> u32 => x\n");
+            for i in 1..MAX_PUT_IN {
+                source.push_str(&format!("inline func a{i}(x: u32) -> u32 => {}\n", terms(&format!("a{}(x)", i - 1), " + x", each)));
+            }
+            let result = (MAX_PUT_IN - 1) * (each - 1) + top;
+            source
+                + &format!(
+                    "export func f(x: u32) -> u32 => {}\ntest \"it runs\" {{ assert f(1) == {result} }}\n",
+                    terms("a99(x)", " + x", top)
+                )
+        };
+        assert_eq!(refused(&bodies(20, 19)), None);
+        // (on the part of its stack the compiler is said to need for a
+        // program that nests as deep, encantis_core::STACK)
+        let part = if cfg!(debug_assertions) { 2 } else { 10 };
+        let at = bodies(20, 19);
+        let small = std::thread::Builder::new().stack_size(encantis_core::STACK / part);
+        let built = small.spawn(move || compile(&at, Options::default()).module.is_some()).expect("a thread").join();
+        assert!(matches!(built, Ok(true)));
+        let over = bodies(20, 20);
+        assert_eq!(refused(&over), Some((nests_too_deep("inline 'a99'", 2001, NO_INLINE), last(&over, "a99(x)"))));
+        // (each as deep as a program nests: the walk of what was put in
+        // would be 200000 deep, on a stack that holds 2000)
+        let over = bodies(MAX_DEPTH - 1, MAX_DEPTH - 1);
+        assert_eq!(refused(&over), Some((nests_too_deep("inline 'a1'", 3999, NO_INLINE), last(&over, "a1(x)"))));
+        // A deferred call is as deep as the way out it is written at: each
+        // `if` around the return is three (the statement, the `if`, its
+        // block), and the body is 1702 deep
+        let deferred = |ifs: u32| {
+            let open: String = (0..ifs).map(|i| format!("if x > {i} {{ ")).collect();
+            format!(
+                "global n: u32 = 0\ninline func g(x: u32) {{ n = {} }}\nexport func f(x: u32) {{\n  defer g(x)\n  {open}return{}\n}}\ntest \"it runs\" {{\n  f(1)\n  assert n == 1700\n}}\n",
+                terms("x", " + x", 1700),
+                " }".repeat(ifs as usize)
+            )
+        };
+        assert_eq!(refused(&deferred(98)), None);
+        let over = deferred(99);
+        assert_eq!(refused(&over), Some((nests_too_deep("inline 'g'", 2002, NO_INLINE), last(&over, "g(x)\n  if"))));
+    });
+}
+
+/// A def and a call of an inline function count where they are a part of a
+/// value of several registers as they do anywhere: in a tuple, a struct by
+/// position and by name, an array, a repeat and a pattern, and where a type
+/// gives a literal its layout.
+#[test]
+fn what_is_put_in_counts_in_values_of_several_registers() {
+    with_stack(|| {
+        // Two for a line: a call, then a name
+        let shapes = [
+            ("let p: (u32, u32) = (0, 0)", "p = (g(p.0), k)", "p.0"),
+            ("let p: P = P(0, 0)", "p = P(g(p.x), k)", "p.x"),
+            ("let p: P = P(0, 0)", "p = P(y: g(p.y), x: k)", "p.y"),
+            ("let p: P = (0, 0)", "p = (y: g(p.y), x: k)", "p.y"),
+            ("let p: [2]u32 = [0, 0]", "p = [g(p[0]), k]", "p[0]"),
+            ("let a: u32 = 0\n  let b: u32 = 0", "(a, b) = (g(a), k)", "a"),
+        ];
+        for (declared, line, result) in shapes {
+            let program = |lines: u32| {
+                format!(
+                    "def k = 2\ntype P = (x: u32, y: u32)\nglobal n: u32 = 0\ninline func g(x: u32) -> u32 {{\n  n += 1\n  return x + 1\n}}\nexport func f() -> u32 {{\n  {declared}\n{}  return {result}\n}}\ntest \"it runs\" {{ assert f() == {lines} }}\n",
+                    format!("  {line}\n").repeat(lines as usize)
+                )
+            };
+            let most = MAX_TAKEN_IN / 2;
+            assert_eq!(refused(&program(most)), None, "{line}");
+            // (what is counted is what is written out: the element of a repeat once)
+            assert_eq!(bodies_written(&program(most)), most as usize, "{line}");
+            let over = program(most + 1);
+            assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g("))), "{line}");
+        }
+        // A pattern in a `let` takes what its value does
+        let lets = format!(
+            "def k = 2\nglobal n: u32 = 0\ninline func g(x: u32) -> u32 {{\n  n += 1\n  return x + 1\n}}\nexport func f() -> u32 {{\n  let a: u32 = 0\n{}  return a\n}}\ntest \"it runs\" {{ assert f() == 1000 }}\n",
+            "  if true { let (c, d) = (g(a), (k):u32)\n    a = c + d - 2 }\n".repeat(1000)
+        );
+        assert_eq!(refused(&lets), None);
+        assert_eq!(bodies_written(&lets), 1000);
+        // The element of a repeat is written out for each element, and an
+        // inline body in it counts as often: 2 a line, and 1 for the name
+        let repeats = |lines: u32| {
+            format!(
+                "def k = 0\nglobal n: u32 = 0\ninline func g(x: u32) -> u32 {{\n  n += 1\n  return x + 1\n}}\nexport func f() -> u32 {{\n  let p: [2]u32 = [0; 2]\n{}  return p[1]\n}}\ntest \"it runs\" {{ assert f() == {lines} }}\n",
+                "  p = [g(p[0]) + k; 2]\n".repeat(lines as usize)
+            )
+        };
+        let most = MAX_TAKEN_IN / 3;
+        assert_eq!(refused(&repeats(most)), None);
+        assert_eq!(bodies_written(&repeats(most)), 2 * most as usize);
+        // (3333 lines are 9999, and the call of the next 2 more)
+        let over = repeats(most + 1);
+        assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g("))));
+        // (a def's value is not counted again: the registers hold it)
+        let filled = "def k = 7\nexport func f() -> u32 {\n  let p: [20000]u32 = [k; 20000]\n  return p[19999]\n}\ntest \"it runs\" { assert f() == 7 }\n";
+        assert_eq!(refused(filled), None);
+        // (a repeat in a repeat is as many times as both)
+        let squares = "global n: u32 = 0\ninline func g() -> u32 {\n  n += 1\n  return 1\n}\nexport func f() -> u32 {\n  let p = [[g(); 100]; 100]\n  return p[99][99]\n}\n";
+        assert_eq!(bodies_written(squares), 10000);
+        let over = squares.replace("[[g(); 100]; 100]", "[[g(); 100]; 101]");
+        assert_eq!(refused(&over), Some((takes_in_too_many("function 'f'", "g", 1, NO_INLINE), last(&over, "g("))));
+        // The parts of a literal nest as operators do, also where a type
+        // gives it its layout: in a literal 50 deep a body 1900 deep is put
+        // in, and one 1960 deep is not
+        let nested = |terms: usize, typed: bool| {
+            let body = format!("x{}", " + x".repeat(terms - 1));
+            let ty = format!("{}u32{}", "(".repeat(50), ", u32)".repeat(50));
+            let literal = format!("{}g(x){}", "(".repeat(50), ", 1)".repeat(50));
+            let written = if typed { format!("let v: T = {literal}") } else { format!("let v = {literal}") };
+            format!(
+                "inline func g(x: u32) -> u32 => {body}\ntype T = {ty}\nexport func f(x: u32) -> u32 {{\n  {written}\n  return x\n}}\ntest \"it runs\" {{ assert f(1) == 1 }}\n"
+            )
+        };
+        for typed in [false, true] {
+            assert_eq!(refused(&nested(1900, typed)), None);
+            let over = nested(1960, typed);
+            let (message, at) = refused(&over).expect("it nests too deep");
+            assert!(message.starts_with("inline 'g' put in here nests "), "{message}");
+            assert_eq!(at, last(&over, "g(x)"));
+        }
+    });
+}
+
+/// A call in a constant is refused as no constant, and puts nothing in: it
+/// is no call of the function by itself. And what names a def that is
+/// refused is told what it was told before there were limits.
+#[test]
+fn a_constant_that_is_refused_says_what_it_did() {
+    let source = "inline func f() -> u32 => 1\ndef g = f()\nexport func h() -> u32 => g\n";
+    assert_eq!(refused(source), Some(("def value must be a compile-time constant".to_string(), last(source, "def g"))));
+    let source = "def k2 = k1\ndef k1 = 63\nglobal g: u32 = k2 as u32 << 1\n";
+    let said: Vec<String> = compile(source, Options::default()).diagnostics.into_iter().map(|d| d.message).collect();
+    assert_eq!(said, ["unknown identifier 'k1'", "global initializer must be a compile-time constant"]);
 }

@@ -482,6 +482,18 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         let e = ast.expr(id);
         let Some(layout) = layout else { return self.infer(id) };
+        if !matches!(
+            e.kind,
+            ast::ExprKind::Paren(_)
+                | ast::ExprKind::If { .. }
+                | ast::ExprKind::Tuple(_)
+                | ast::ExprKind::Array(_)
+                | ast::ExprKind::Repeat { .. }
+        ) {
+            return self.infer(id);
+        }
+        // (one level, as any expression is: `infer`)
+        self.deeper(1);
         let value = match &e.kind {
             ast::ExprKind::Paren(inner) => {
                 let mut value = self.infer_with(*inner, Some(layout));
@@ -509,8 +521,9 @@ impl<'a> Checker<'a> {
                 self.branches = None;
                 value
             }
-            _ => self.infer(id),
+            _ => unreachable!("a literal, an if or parentheses"),
         };
+        self.shallower(1);
         self.saw(id, &value);
         value
     }
@@ -622,7 +635,9 @@ impl<'a> Checker<'a> {
             TyKind::Array { elem, .. } => Some(*elem),
             _ => None,
         });
+        let before = self.uses_so_far();
         let mut element = self.infer_with(value, layout);
+        let after = self.uses_so_far();
         let at = self.ast.expr(count).span.start;
         let said = self.diagnostics.len();
         let counted = self.infer(count);
@@ -643,6 +658,9 @@ impl<'a> Checker<'a> {
             self.error(at, format!("array length {n} is too large: an array has at most 4294967295 elements"));
             return Expr::error(span);
         };
+        // (the element is written out for each of them, with the inline
+        // bodies it takes in)
+        self.written_times(before..after, n);
         if element.is_error() {
             return Expr::error(span);
         }

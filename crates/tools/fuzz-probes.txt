@@ -2091,6 +2091,18 @@ func e12(v15: bool) -> u64 {
   if v15 { return (-1024.0:f64) to u64 }
   return 2
 }
+--- inline-called-in-a-def
+inline func f() -> u32 => 1
+def g = f()
+export func h() -> u32 => g
+--- inline-called-in-a-global
+inline func f() -> u32 => 1
+global g: u32 = f()
+export func h() -> u32 => g
+--- global-names-a-refused-def
+def k2 = k1
+def k1 = 63
+global g: u32 = k2 as u32 << 1
 --- va-p1-crash-1
 global n = sizeof(T)
 type T = [n]u8

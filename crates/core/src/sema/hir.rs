@@ -440,3 +440,10 @@ pub enum Stmt {
         offset: u32,
     },
 }
+
+/// Whether statements end by leaving their block: with a `return`, a `break`
+/// or a `continue` that has no condition. The block's deferred calls are
+/// written out where it is left, and not again at its end.
+pub fn exits(stmts: &[Stmt]) -> bool {
+    matches!(stmts.last(), Some(Stmt::Return { when: None, .. } | Stmt::Break { when: None, .. } | Stmt::Continue { when: None, .. }))
+}
