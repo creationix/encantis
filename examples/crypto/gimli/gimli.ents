@@ -85,7 +85,7 @@ export func gimli_hash(input: []u8, output: []mut u8) {
 }
 
 test "gimli" {
-  import "../../../lib/text" "starts_with" func starts_with(s: []u8, prefix: []u8) -> bool
+  import "../../../lib/text" ("starts_with")
 
   data tv_state = mut [0:u32; 12]
   data digest = mut [0:u8; 48]

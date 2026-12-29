@@ -1662,6 +1662,130 @@ describe('a def across modules', () => {
   })
 })
 
+// The name alone is what the other file exports, under its own name (7.1)
+describe('names imported alone', () => {
+  const texts: Record<string, string> = {
+    'lib.ents': 'export def stone = 2\nexport type RopeId = brand u32\nexport func new_rope(n: u32) -> RopeId => 7\nexport func larger(comptime T: ord, a: T, b: T) -> T => if a > b { a } else { b }\nexport func Vec(comptime T: type) -> type => (ptr: [*]T, len: u32)\nexport global ticks: u32 = 1\n',
+    'main.ents': 'import "./lib" ("stone" "RopeId" "new_rope" "larger" "Vec" "ticks")\nexport func f(v: *Vec(u8)) -> RopeId => new_rope(stone + larger(ticks, v.len))\n',
+  }
+  const [lib, main] = ['lib.ents', 'main.ents'].map((name) => `${ws}${name}`)
+  const text = texts['main.ents']
+  const NAMES = ['stone', 'RopeId', 'new_rope', 'larger', 'Vec', 'ticks']
+
+  test('show their declarations, in the import and at each use, and are defined where they are declared', async () => {
+    const s = serverOf(texts)
+    await s.open(main, text)
+    const shown = (at: number) => s.at<{ contents: { value: string } } | null>('onHover', main, text, at)?.contents.value.split('\n')[1]
+    expect(NAMES.map((name) => shown(text.indexOf(`"${name}"`) + 1))).toEqual([
+      'def stone: 2 = 2',
+      'type RopeId = brand u32',
+      'func new_rope(n: u32) -> RopeId',
+      'func larger(comptime T: ord, a: T, b: T) -> T',
+      'type Vec = (comptime T: type) -> type => (ptr: [*]T, len: u32)',
+      'global ticks: u32',
+    ])
+    for (const name of NAMES) {
+      const from = texts['lib.ents'].indexOf(`${name}`)
+      const line = texts['lib.ents'].slice(0, from).split('\n').length - 1
+      // (a use is defined at its import, which is defined in the other file)
+      for (const [at, uri, on] of [[text.indexOf(`"${name}"`) + 1, lib, line], [text.lastIndexOf(name), main, 0]] as const) {
+        const found = s.at<{ uri: string; range: { start: { line: number } } }>('onDefinition', main, text, at)
+        expect([name, found?.uri, found?.range.start.line]).toEqual([name, uri, on])
+      }
+      const refs = await s.at<Promise<{ uri: string; range: { start: { line: number; character: number } } }[]>>('onReferences', main, text, text.lastIndexOf(name), { context: { includeDeclaration: true } })
+      const [quoted, use] = [text.indexOf(`"${name}"`) + 1, text.lastIndexOf(name) - text.indexOf('\n') - 1]
+      expect([name, refs.filter((r) => r.uri === main).map((r) => `${r.range.start.line}:${r.range.start.character}`).sort()]).toEqual([name, [`0:${quoted}`, `1:${use}`]])
+    }
+  })
+
+  test('show what a global is, as one imported with its type does, from a source module or the host', async () => {
+    const both = 'import "./lib" ("ticks" "ticks" global count: u32)\nimport "env" "size" global size: (w: i32, h: i32)\nexport func f() -> u32 => ticks + count + (size.w as u32)\n'
+    const s = serverOf({ ...texts, 'main.ents': both })
+    await s.open(main, both)
+    const shown = (at: number) => s.at<{ contents: { value: string } } | null>('onHover', main, both, at)?.contents.value.split('\n')[1]
+    expect(['"ticks"', 'count:', 'size:', 'ticks +', 'count +', 'size.w'].map((of) => shown(both.indexOf(of) + (of.startsWith('"') ? 1 : 0)))).toEqual([
+      'global ticks: u32',
+      'global count: u32',
+      'global size: (w: i32, h: i32)',
+      'global ticks: u32',
+      'global count: u32',
+      'global size: (w: i32, h: i32)',
+    ])
+  })
+
+  test('are renamed only where they are exported: a brand everywhere, any other thing in its file', async () => {
+    const s = serverOf(texts)
+    await s.open(main, text)
+    await s.open(lib, texts['lib.ents'])
+    for (const name of NAMES) {
+      await expect((async () => s.at<Promise<unknown>>('onRenameRequest', main, text, text.lastIndexOf(name), { newName: name === name.toLowerCase() ? 'other' : 'Other' }))()).rejects.toThrow(`'${name}' is imported by its name alone`)
+    }
+    const brand = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', lib, texts['lib.ents'], texts['lib.ents'].indexOf('RopeId'), { newName: 'Rope' })
+    expect(applied(texts['lib.ents'], brand, lib)).toBe(texts['lib.ents'].replaceAll('RopeId', 'Rope'))
+    expect(applied(text, brand, main)).toBe(text.replaceAll('RopeId', 'Rope'))
+    const def = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', lib, texts['lib.ents'], texts['lib.ents'].indexOf('stone'), { newName: 'granite' })
+    expect(applied(texts['lib.ents'], def, lib)).toBe(texts['lib.ents'].replace('def stone', '"stone" def granite'))
+    expect(applied(text, def, main)).toBe(text)
+  })
+
+  test('are found in a file that is not open: its calls and uses, and none of a local of the name', async () => {
+    const files = {
+      'lib.ents': 'export func add(a: u32, b: u32) -> u32 => a + b\n',
+      'main.ents': 'import "./lib" ("add")\nfunc two() -> u32 => add(1, 1)\nfunc own(add: u32) -> u32 => add + 1\nexport func go() -> u32 { let add = 2  return own(add) + two() }\n',
+    }
+    const s = serverOf(files)
+    await s.open(lib, files['lib.ents'])
+    type Item = { name: string }
+    const [item] = await s.at<Promise<Item[]>>('prepare', lib, files['lib.ents'], files['lib.ents'].indexOf('add'))
+    const calls = async () => (await s.ask<Promise<{ from: Item; fromRanges: unknown[] }[]>>('incoming', { item })).map((c) => `${c.from.name} ${c.fromRanges.length}`)
+    expect(await calls()).toEqual(['two 1'])
+    const refs = await s.at<Promise<{ uri: string; range: { start: { line: number; character: number } } }[]>>('onReferences', lib, files['lib.ents'], files['lib.ents'].indexOf('add'), { context: { includeDeclaration: false } })
+    expect(refs.map((r) => `${r.uri.slice(ws.length)} ${r.range.start.line}:${r.range.start.character}`)).toEqual(['main.ents 0:17', 'main.ents 1:21'])
+    // (and once its text is another)
+    files['main.ents'] = files['main.ents'].replace('add(1, 1)', 'add(1, 1) + add(2, 2)')
+    expect(await calls()).toEqual(['two 2'])
+  })
+
+  test('are found once the file that broke the program is mended, and hints stay where the file is checked without the other', async () => {
+    const files: Record<string, string> = {
+      'lib.ents': 'export func add(a: u32, b: u32) -> u32 => a + b\n',
+      'broken.ents': 'export def one = \n',
+      'main.ents': 'import "./lib" ("add")\nimport "./broken" ("one")\nfunc two() -> u32 => add(1, 1)\n',
+    }
+    const s = serverOf(files)
+    await s.open(lib, files['lib.ents'])
+    const [item] = await s.at<Promise<{ name: string }[]>>('prepare', lib, files['lib.ents'], files['lib.ents'].indexOf('add'))
+    const calls = async () => (await s.ask<Promise<{ from: { name: string } }[]>>('incoming', { item })).map((c) => c.from.name)
+    expect(await calls()).toEqual([])
+    files['broken.ents'] = 'export def one = 1\n'
+    expect(await calls()).toEqual(['two'])
+    // Without the other file, what does not depend on it is known all the same
+    for (const imported of ['("stone")', '"stone" def stone']) {
+      const text = `import "./gone" ${imported}\nfunc f(p: (x: u32)) -> u32 => p.x + 1\n`
+      const lone = serverOf({ 'main.ents': text })
+      await lone.open(main, text)
+      expect(lone.at<{ contents: { value: string } } | null>('onHover', main, text, text.indexOf('x + 1'))?.contents.value).toContain('u32')
+    }
+  })
+
+  test('a brand is renamed where a file imports it alone and under another name', async () => {
+    const both = 'import "./lib" ("RopeId" type Other = brand u32 "RopeId")\nexport func f(a: RopeId) -> Other => a\n'
+    for (const open of [true, false]) {
+      const s = serverOf({ ...texts, 'main.ents': both })
+      if (open) await s.open(main, both)
+      await s.open(lib, texts['lib.ents'])
+      const brand = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', lib, texts['lib.ents'], texts['lib.ents'].indexOf('RopeId'), { newName: 'Rope' })
+      expect(applied(both, brand, main)).toBe(both.replaceAll('RopeId', 'Rope'))
+    }
+  })
+
+  test('a brand is not renamed to a name that a file importing it alone has', async () => {
+    const s = serverOf({ ...texts, 'main.ents': `${text}type Rope = u8\n` })
+    await s.open(lib, texts['lib.ents'])
+    await expect((async () => s.at<Promise<unknown>>('onRenameRequest', lib, texts['lib.ents'], texts['lib.ents'].indexOf('RopeId'), { newName: 'Rope' }))()).rejects.toThrow('main.ents imports it by its name alone')
+  })
+})
+
 describe('call hierarchy', () => {
   const files: Record<string, string> = {
     'lib.ents': `export func twice(comptime T: ord, x: T, y: T) -> T => if x > y { x } else { y }

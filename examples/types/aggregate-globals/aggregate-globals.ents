@@ -3,12 +3,7 @@
 // module can keep a list or a record in a global instead of a pointer and a
 // count kept in step by hand.
 
-import "./board" (
-  "order" global order: []mut i32
-  "size" global size: (w: i32, h: i32)
-  "ticks" global ticks: u128
-  "setup" func setup()
-)
+import "./board" ("order" "size" "ticks" "setup")
 
 data buf = mut [0:u8; 64]
 

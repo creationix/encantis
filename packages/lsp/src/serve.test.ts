@@ -1159,9 +1159,9 @@ test "t" {
     expect(at(source.indexOf('g + sg'))).toContain('g: u32')
     expect(at(source.indexOf('g + sg'))).not.toContain('func')
     expect(at(source.indexOf('sg\n'))).toContain('global sg: u32')
-    expect(at(source.indexOf('g: u32'))).toBeNull()
+    expect(at(source.indexOf('g: u32'))).toContain('global g: u32')
     const ask = serverFor(source)
-    expect(ask('onDefinition', source.indexOf('g + sg'))).toBeNull()
+    expect(ask('onDefinition', source.indexOf('g + sg'))).toMatchObject({ range: { start: { line: 0, character: 24 }, end: { line: 0, character: 25 } } })
   })
 
   // A test's function and import of one name, both refused it (a name

@@ -8,7 +8,7 @@ import { BuildError, type HostItem, moduleToWat, programToWat, programToWatWithT
 import { getSourceImports, loadModule } from '@encantis/compiler/loader'
 import { bigintReplacer } from '@encantis/compiler/utils'
 import { formatEncantis } from '@encantis/compiler/formatter'
-import { gotoDefinition, hover, hoverText, documentSymbols, signatureHelp, workspaceSymbols } from '@encantis/compiler/queries'
+import { gotoDefinition, hover, hoverText, documentSymbols, importedAloneAt, signatureHelp, workspaceSymbols } from '@encantis/compiler/queries'
 import { LineMap } from '@encantis/compiler/position'
 import { inCommentOrQuote } from '@encantis/compiler/comments'
 import { wholeName } from '@encantis/compiler/scan'
@@ -331,6 +331,13 @@ async function parseFilePos(arg: string): Promise<{ file: string; line: number; 
   let nameIdx = -1
   for (let at = lineText.indexOf(third); at !== -1; at = lineText.indexOf(third, at + 1)) {
     if (wholeName(lineText, at, third.length) && !inCommentOrQuote(source, lineStart + at)) { nameIdx = at; break }
+  }
+  if (nameIdx === -1) {
+    // A name imported alone is in quotes
+    const module = lineText.includes(`"${third}"`) ? parse(source).module : null
+    for (let at = lineText.indexOf(`"${third}"`); module && at !== -1; at = lineText.indexOf(`"${third}"`, at + 1)) {
+      if (importedAloneAt(module, lineStart + at + 1) === lineStart + at + 1) { nameIdx = at + 1; break }
+    }
   }
   if (nameIdx === -1) {
     console.error(`'${third}' not found on line ${line + 1} of ${file}`)
@@ -1181,7 +1188,8 @@ async function checkedInProgram(
     const result = check?.results.get(load.entry.path)
     if (result) return { module: result.module, check: result, sources: new Map([...load.modules].map(([path, loaded]) => [path, loaded.source])) }
   }
-  return { module: parsed, check: typecheck(parsed) }
+  const check = typecheck(parsed)
+  return { module: check.module, check }
 }
 
 function placeText({ file, line, col }: Place): string {

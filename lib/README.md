@@ -179,16 +179,11 @@ A generic is in the program only for the types it is used with, and one the prog
 
 ## Using them
 
-Source imports list the functions they use, with their signatures:
+Source imports list what they use by name:
 
 ```ents
-import "../lib/io" (
-  "read_all" func read_all(buf: []mut u8) -> []u8
-  "print_u64" func print_u64(n: u64)
-)
-import "../lib/text" (
-  "next_line" func next_line(s: []u8) -> (line: []u8, rest: []u8)
-)
+import "../lib/io" ("read_all" "print_u64")
+import "../lib/text" ("next_line")
 
 export memory
 
@@ -202,19 +197,11 @@ export "_start" func main() {
 
 `examples/aoc/day1.ents` is a complete program: `encantis run examples/aoc/day1.ents < input.txt`.
 
-The generics of the containers are imported with their signatures too, and a generic type as the function it is:
+The generics of the containers are imported the same way:
 
 ```text
-import "../lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-)
-import "../lib/vec" (
-  "Vec" func Vec(comptime T: type) -> type
-  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
-  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
-  "items" func items(comptime T: type, v: *Vec(T)) -> []T
-)
+import "../lib/stack" ("mark" "reset")
+import "../lib/vec" ("Vec" "vec" "push" "items")
 
 export func total(n: u32) -> (sum: u32) {
   let scope = mark()

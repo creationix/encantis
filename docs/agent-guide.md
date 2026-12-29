@@ -235,12 +235,11 @@ export func mesh_side(side: u32) {
 Split code across files. The first string in an import that starts with `./` or `../` is a source import — the compiler links it into one wasm module:
 
 ```encantis
-import "./sha512" "sha512" func sha512(input: []u8) -> [64]u8
-import "./sha512" (
-  "sha512" func sha512(input: []u8) -> [64]u8
-  "sha512_init" func sha512_init(state: *Sha512State)
-)
+import "./sha512" ("sha512" "sha512_init")
+import "./gimli" "hash" func gimli_hash(input: []u8) -> [32]u8   // under another name
 ```
+
+A name alone is imported as the other file declares it (`encantis hover` shows its signature). A host import, `import "env" "log" func log(msg: []u8)`, always writes the declaration.
 
 ## Recommended development sequence
 

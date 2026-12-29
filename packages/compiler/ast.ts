@@ -65,7 +65,15 @@ export interface ImportItem extends BaseNode {
   name: string
   // A brand of another module, its declaration written again: type RopeId =
   // brand u32 (reference 2.13)
-  item: ImportFunc | ImportTypeFunc | ImportGlobal | ImportDef | TypeDecl
+  item: ImportFunc | ImportTypeFunc | ImportGlobal | ImportDef | TypeDecl | ImportName
+}
+
+// "stone": a name alone, which is what the other module declares by it. In
+// the module checked (TypeCheckResult.module) it is the item for that, with
+// null for what is not written here.
+export interface ImportName extends BaseNode {
+  kind: 'ImportName'
+  ident: string
 }
 
 // The name an import item has in the module, where it writes one: a
@@ -74,10 +82,16 @@ export function importedLocal(item: ImportItem['item']): string | null {
   return item.kind === 'TypeDecl' ? item.ident.name : item.ident
 }
 
+// Whether an item is a name alone, also once the checker has declared it (see
+// ImportName): its name here is the one in its quotes, where `item` starts
+export function importedAlone({ item, span }: ImportItem): boolean {
+  return item.span.start === span.start + 1
+}
+
 export interface ImportFunc extends BaseNode {
   kind: 'ImportFunc'
   ident: string | null
-  signature: FuncSignature
+  signature: FuncSignature | null // null: the other module's (ImportName)
 }
 
 // func Vec(comptime T: type) -> type: a generic type of another source
@@ -85,19 +99,21 @@ export interface ImportFunc extends BaseNode {
 export interface ImportTypeFunc extends BaseNode {
   kind: 'ImportTypeFunc'
   ident: string
-  params: Field[]
+  params: Field[] | null // null: the other module's (ImportName)
 }
 
 export interface ImportGlobal extends BaseNode {
   kind: 'ImportGlobal'
   ident: string
-  type: Type
+  type: Type | null // null: the other module's (ImportName)
 }
 
 // def stone: a constant of another source module, whose value stays there
 export interface ImportDef extends BaseNode {
   kind: 'ImportDef'
   ident: string
+  // Imported by its name alone, or a name of which nothing is known
+  byName?: true
 }
 
 // export "name" ...

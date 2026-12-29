@@ -43,7 +43,8 @@ export interface Call {
 export function holdersOf(module: Module, text: string): Holder[] {
   const signatures = new Map<number, string>();
   const add = (at: number, { span }: FuncSignature) => signatures.set(at, text.slice(span.start, span.end).replace(/\s+/g, ' '));
-  const imported = new Map<number, FuncSignature>();
+  // (null: imported by its name alone)
+  const imported = new Map<number, FuncSignature | null>();
   const addImports = (decl: ImportDecl) => {
     for (const { span, item } of decl.items) if (item.kind === 'ImportFunc') imported.set(span.start, item.signature);
   };
@@ -69,7 +70,7 @@ export function holdersOf(module: Module, text: string): Holder[] {
       if (inImport && signature) add(nameAt, signature);
       const detail = signatures.get(nameAt);
       const exportName = exported.get(nameAt);
-      if (kind !== SymbolKind.Module && (!inImport || signature)) {
+      if (kind !== SymbolKind.Module && (!inImport || signature !== undefined)) {
         holders.push({ name, kind, ...(detail ? { detail } : {}), ...(exportName !== undefined ? { exported: exportName } : {}), start, end, nameAt, nameEnd });
       }
       flatten(children ?? [], kind === SymbolKind.Module);

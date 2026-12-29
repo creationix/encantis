@@ -3,11 +3,7 @@
 // that number, so what a length proves (an index in range) it proves in
 // every instance, and the instance's loads and stores have no checks.
 
-import "../../lib/stack" (
-  "checks_on" func checks_on() -> u32
-  "reset" func reset(m: u32)
-  "zeroed_one" func zeroed_one(comptime T: type) -> *mut T
-)
+import "../../lib/stack" ("checks_on" "reset" "zeroed_one")
 
 // n is inferred from the length of the array, or written.
 func sum(comptime n: u32, xs: *[n]u32) -> (total: u32) {

@@ -2,10 +2,7 @@
 // util.ents, and the compiler joins the two into one wasm module, where each
 // call of an imported function is a direct call.
 
-import "./util" (
-  "add" func add(a: i32, b: i32) -> i32
-  "mul" func mul(a: i32, b: i32) -> i32
-)
+import "./util" ("add" "mul")
 
 // (a + b) squared.
 export func square_sum(a: i32, b: i32) -> i32 {

@@ -886,6 +886,10 @@ function commonMistake(source: string, pos: number, expected: string): { sentenc
   // (a : before anything but a type is one of another language's, if x as u8:)
   const converted = /^(as|to|asbits|within)\s|^:[ \t]*([iuf]\d|bool(?!\w)|[A-Z(*?[])/.test(here) ? secondConversion(code, before, here) : null
   if (converted) return { sentence: converted, at: pos }
+  // A name imported alone, without its parentheses: the declaration on the
+  // next line reads as its own
+  const alone = /(?:^|\W)import\s+("(?:\.{0,2}\/)[^"\n]*")\s+"([A-Za-z]\w*)"(?:$|[ \t]*\n\s*(?:func|def|global|type)\s+(\w+)[^\n]*$)/.exec(before)
+  if (alone && alone[2] !== alone[3]) return { sentence: `a name imported alone goes in parentheses: import ${alone[1]} ("${alone[2]}")`, at: pos }
   // An import in a group names what it imports, "name" func name(...)
   const opened = opener(before)
   const unnamed = /^(func|global)\s+([A-Za-z_]\w*)/.exec(here)
