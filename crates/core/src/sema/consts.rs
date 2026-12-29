@@ -380,11 +380,15 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
     }
 }
 
-/// `min` or `max` of two floats, as the wasm instruction gives it: a NaN
+/// `min` or `max` of two floats, as the wasm instruction gives it: the NaN
 /// where either is one, and of the two zeros the negative one is less.
 pub fn float_min_max(min: bool, x: f64, y: f64) -> f64 {
-    if x.is_nan() || y.is_nan() {
-        return f64::NAN;
+    // (the NaN it is given, with its sign and its payload)
+    if x.is_nan() {
+        return x;
+    }
+    if y.is_nan() {
+        return y;
     }
     if x == y {
         // 0.0 and -0.0 compare equal

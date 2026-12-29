@@ -600,6 +600,29 @@ impl<'a> Checker<'a> {
             },
             _ => None,
         };
+        // What is computed from constants where the program runs (a cast of
+        // float arithmetic) is a number known here all the same: the step
+        // on it has to fit, and is left to run
+        let folded = match folded {
+            None if self.types().is_int(ty) => {
+                let int = |e: &Expr| match self.constant_value(e) {
+                    Some(Const::Int(v)) => Some(v),
+                    _ => None,
+                };
+                let exact = match &value.kind {
+                    ExprKind::Neg(a) => int(a).map(|v| (-v, "-")),
+                    ExprKind::Binary(op, a, b) if !matches!(op, BinOp::Rotl | BinOp::Rotr) => match (int(a), int(b)) {
+                        (Some(x), Some(y)) if !(matches!(op, BinOp::Div | BinOp::Rem) && y.is_zero()) => {
+                            consts::int_op(*op, &x, &y).ok().map(|v| (v, op.text()))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                exact.and_then(|(v, op)| self.int_result(v, ty, op).err()).map(Err)
+            }
+            folded => folded,
+        };
         match folded {
             None => true,
             Some(Ok(c)) => {
@@ -1441,6 +1464,12 @@ impl<'a> Checker<'a> {
         }
         let written = value.span.text(self.source).to_string();
         match cast_rule(self.types(), from, to, how, &written) {
+            // (a cast to the type a value has is the value as it is)
+            Ok(Some(_)) if from == to && self.types().int(to).is_some() => {
+                let mut value = value;
+                value.span = span;
+                value
+            }
             Ok(Some(how)) => {
                 let mut converted = self.convert(how, value, to);
                 converted.span = span;
@@ -1850,6 +1879,15 @@ impl<'a> Checker<'a> {
     /// An `if` whose value is used. Its branches that reach their end are a
     /// set (rule 2): their values agree on a type, or are literals together.
     fn if_value(&mut self, branches: &[ast::IfBranch], else_block: Option<ast::BlockId>, span: Span) -> Expr {
+        // Where nothing is reached the branches are read as where
+        // something is: one that ends gives its value, with no variable
+        // asked for one
+        if self.state.is_none() {
+            self.state = Some(vec![true; self.locals.len()]);
+            let value = self.if_value(branches, else_block, span);
+            self.state = None;
+            return value;
+        }
         let mut out: Vec<(Expr, hir::Block, bool)> = Vec::new();
         let mut after: Option<Vec<bool>> = None;
         for branch in branches {

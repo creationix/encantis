@@ -1405,7 +1405,8 @@ impl<'a> FuncLower<'a> {
         let from_signed = matches!(types.int(from), Some((_, true)));
         let to_signed = matches!(types.int(to), Some((_, true)));
         let to_narrow = narrow(self.program, to);
-        let from_bits = types.int(from).map_or(32, |(bits, _)| bits);
+        // (a bool is 0 or 1: an unsigned integer of one bit)
+        let from_bits = types.int(from).map_or(if from == TyId::BOOL { 1 } else { 32 }, |(bits, _)| bits);
         let to_bits = types.int(to).map_or(32, |(bits, _)| bits);
         use ValType::*;
         match how {
