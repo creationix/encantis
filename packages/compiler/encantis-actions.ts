@@ -1,6 +1,7 @@
 import * as ohm from 'ohm-js'
 import type * as AST from './ast'
 import { negatedLiteral } from './ast'
+import { importedDefNames } from './imported-defs'
 import type { Span } from './ast'
 import { decimalF32, hexToBytes } from './utils'
 
@@ -313,6 +314,10 @@ function refusedArrayMut(node: ohm.Node, lb: ohm.Node, mut: ohm.Node): never {
   )
 }
 
+// Each name `mut` is written before, and the error where it is no imported def
+let mutNames: { name: string; error: LiteralError }[] = []
+const mutBefore = (text: string) => `mut goes before a literal (an array, a string or a tuple), not before ${text}`
+
 // What `mut` can be written before: a literal laid out in memory.
 function isMutLiteral(expr: AST.Expr): boolean {
   return expr.kind === 'LiteralExpr' || expr.kind === 'ArrayExpr' || expr.kind === 'RepeatExpr' || expr.kind === 'TupleExpr'
@@ -409,6 +414,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
       if (def?.ctorName === 'DefDecl') def.toAST()
     }
     moduleDefs = currentDefs
+    mutNames = []
     currentDefs = new Map()
     currentDefUses = []
     const module: AST.Module = {
@@ -417,6 +423,10 @@ export const semanticsActions: Record<string, SemanticAction> = {
       span: span(this),
     }
     if (currentDefUses.length > 0) module.defUses = currentDefUses
+    if (mutNames.length > 0) {
+      const imported = importedDefNames(module.decls)
+      for (const { name, error } of mutNames) if (!imported.has(name)) throw error
+    }
     return module
   },
 
@@ -1731,6 +1741,14 @@ export const semanticsActions: Record<string, SemanticAction> = {
       expr.expr.mut = true
       return expr
     }
+    // mut n: what n is, is known here for a def of the module alone, whose
+    // value stands there by now. It may be one the module imports.
+    const named = expr.kind === 'AnnotationExpr' ? expr.expr : expr
+    if (named.kind === 'IdentExpr') {
+      named.mut = true
+      mutNames.push({ name: named.name, error: new LiteralError(mutBefore(operand.sourceString), span(this)) })
+      return expr
+    }
     // mut "ab".fill() is mut of the call: the literal it is meant for is
     // written in parentheses with it.
     let receiver: AST.Expr = expr
@@ -1743,7 +1761,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
       const literal = text.slice(receiver.span.start - at, receiver.span.end - at)
       throw new LiteralError(`mut goes on the literal itself: write (mut ${literal})${text.slice(receiver.span.end - at)}`, span(this))
     }
-    throw new LiteralError(`mut goes before a literal (an array, a string or a tuple), not before ${text}`, span(this))
+    throw new LiteralError(mutBefore(text), span(this))
   },
 
   UnaryExpr(expr) {

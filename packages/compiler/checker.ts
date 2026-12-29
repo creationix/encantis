@@ -12,6 +12,7 @@ import { BUILTIN_NAMES, f32Of, nanBitsAt } from './utils'
 import { earliest, endAt, isStart, NEVER, offsetOf, type Point, startAt } from './point'
 import { numberReach, type Reach } from './reach'
 import { holdsBrand, writer } from './written'
+import { putImportedDefs } from './imported-defs'
 import {
   flatSuffixes,
   funcIn,
@@ -2235,6 +2236,11 @@ class CheckContext {
 
   checkModule(module: AST.Module): void {
     this.moduleDecls = module.decls
+    putImportedDefs(module, (decl, item) => {
+      const def = this.exportsOf(decl)?.get(item.name)
+      const owner = def && this.program?.get(resolveModulePath(decl.module, this.filePath as string, this.aliases))
+      return owner?.defsAsWritten.get(def as Symbol)?.value ?? null
+    })
     for (const { decl, at } of module.defUses ?? []) this.defUseAt.set(at, decl)
     // Each capitalised name is declared once in its module: said first.
     this.checkCapitalisedNames(module)
@@ -2686,6 +2692,7 @@ class CheckContext {
     // (one whose value was refused has none here either)
     const sym = owner?.noDefs.has(exported) ? { ...exported, type: RECOVERY } : { ...exported }
     if (owner) this.defOwners.set(sym, { owner, sym: exported })
+    if (sym.type === RECOVERY) this.noDefs.add(sym)
     return sym
   }
 
@@ -3796,21 +3803,6 @@ class CheckContext {
     // (a number it was granted is no fact about the type)
     if (granted.level === 0) def.fits.add(key)
     return true
-  }
-
-  // Whether an expression is the name of another module's def of a written
-  // number, or of a def that is another name of one: the parser puts in the
-  // value for the name of one of this module
-  private importsNumber(expr: AST.Expr): boolean {
-    const sym = expr.kind === 'IdentExpr' ? this.readAs.get(expr) : undefined
-    const there = sym && this.defOwners.get(sym)
-    if (there) return there.owner.writesNumber(there.sym)
-    const alias = sym && this.defsAsWritten.get(sym)?.value
-    return alias !== undefined && this.importsNumber(alias)
-  }
-  private writesNumber(def: Symbol): boolean {
-    const value = this.defsAsWritten.get(def)?.value
-    return value !== undefined && (value.kind === 'LiteralExpr' || this.importsNumber(value))
   }
 
   // What is wrong with a def of this module taking a type in another, or null
@@ -8612,6 +8604,11 @@ class CheckContext {
     // Record this as a reference to the symbol
     this.recordReference(expr.name, expr.span.start)
     this.readAs.set(expr, sym)
+    // (an imported def that is no literal, or none that is known here)
+    if (expr.mut && sym.kind === 'def' && !this.noDefs.has(sym)) {
+      this.error(expr.span.start, `mut goes before a literal (an array, a string or a tuple), not before ${expr.name}`)
+      return RECOVERY
+    }
 
     switch (sym.kind) {
       case 'local':
@@ -11195,9 +11192,7 @@ class CheckContext {
     }
     if (scalar && expr.kind === 'IdentExpr' && !this.defTakes(expr, type, prefix, exact)) return true
     const targets = to.kind === 'param' ? classNumbers(to.class) ?? [] : [to]
-    // (-f is one number for a def f of a written one)
-    const signed = expr.kind === 'UnaryExpr' && expr.op === '-' && this.importsNumber(expr.operand)
-    if ((exact || (operation && !signed)) && own?.kind === 'comptime_float' && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
+    if ((exact || operation) && own?.kind === 'comptime_float' && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
       this.error(expr.span.start, `${prefix}cannot assign ${typeToString(own)} to ${typeToString(type)}: not exactly representable`)
       return true
     }
@@ -11242,7 +11237,7 @@ class CheckContext {
     } else if (expr.kind === 'UnaryExpr') {
       // A substituted number has no separate representation in a folded
       // negation. With n = 128, -n fits i8 even though n alone would not.
-      if (!(folded && expr.op === '-' && (signed || (expr.operand.kind === 'LiteralExpr' && expr.operand.param !== undefined)))) part(expr.operand, base, true)
+      if (!(folded && expr.op === '-' && expr.operand.kind === 'LiteralExpr' && expr.operand.param !== undefined)) part(expr.operand, base, true)
     } else if (scalar && expr.kind === 'CallExpr') {
       const call = this.calls.get(expr)
       if (call) part(call, base)

@@ -192,3 +192,110 @@ test('the names of exports are apart, a def\'s too', () => {
     `export name 'f' is used twice: give one an explicit name, as in export "f_2" def h = ...`,
   ])
 })
+
+// A def is the same wherever it is declared: each use of each value is refused
+// for the same, or compiles to the same bytes, with the def in the module and
+// with it imported
+describe('an imported def is what one of the module is', () => {
+  const VALUES = ['2', '-3', '128', '300', '0.5', '0.1', '1.5e30', 'true', '2:u8', '-3:i8', '0.5:f32', 'true:bool', '(7)', '1 + 1', '16 * 16', '~3', '-(2 * 3)', '1 << 40', '3 as u8', 'sizeof(u64)', '0x1F', `'a'`]
+  const USES = [
+    'data cell = n\nexport func f() -> u32 => cell as u32',
+    'data cell: *u8 = n\nexport func f() -> u8 => cell.*',
+    'data list = [n, n]\nexport func f() -> u32 => list.len',
+    'data list = mut [n:u8; 4]\nexport func f() -> u8 => list[0]',
+    'data row = (n, 1:u8)\nexport func f() -> u32 => row as u32',
+    'data row: *(a: u16, b: u8) = (n, 1)\nexport func f() -> u16 => row.a',
+    'export func f() -> *u8 => &n',
+    'export func f() -> *i32 => &n',
+    'export func f() -> *f32 => &n',
+    'export func f() -> *bool => &n',
+    'export func f() -> *u8 => &-n',
+    'export func f() -> *(a: u8, b: u8) => &(n, n)',
+    'export func f() -> []u8 => &[n, n]',
+    'type Flag = brand bool\nexport func f() -> Flag => n',
+    'type Flag = brand bool\nexport func f(x: Flag) -> bool => x == n',
+    'type Id = brand u32\nexport func f() -> Id => n',
+    'type Id = brand u32\nexport func f(x: Id) -> bool => x == n',
+    'export func f() -> u8 => n',
+    'export func f() -> i8 => -n',
+    'export func f() -> i64 => - n',
+    'export func f() -> f32 => -n',
+    'export func f() -> u8 => ~n',
+    'export func f() -> bool => !n',
+    'export func f(x: u32) -> u32 => x + n',
+    'export func f(x: u32) -> u32 => x << n',
+    'export func f(x: u8) -> bool => x < n',
+    'export func f(x: f32) -> f32 => x * n',
+    'export func f(x: bool) -> bool => x && n',
+    'export func f() -> u32 => n as u32',
+    'export func f() -> u32 { let x = n  return x as u32 }',
+    'export func f() -> u32 { let x = n  x = 1  return x as u32 }',
+    'data cell = mut n\nexport func f() { cell.* = 1 }',
+    'data cell: *mut u8 = mut n\nexport func f() { cell.* = 1 }',
+    'data cell = mut n:u8\nexport func f() { cell.* = 1 }',
+    'export func f() { let x = mut n }',
+    'export func f(p: *[4]u8) -> u8 => p[n]',
+    'export func f(p: *[4]u8) -> u8 { return p[n] ?? n }',
+    'export func f(p: *[n]u8) -> u32 => p.len',
+    'export func f(x: u32#n) -> u32 => x',
+    'type Row = [n]u8\nexport func f(p: *Row) -> u32 => p.len',
+    'type Point = (n: u8, m: u8)\nexport func f() -> u8 { let p: Point = (n:, m: 1)  return p.n }',
+    'func pick(comptime k: u32) -> u32 => k\nexport func f() -> u32 => pick(n)',
+    'func same(comptime T: type, x: T) -> T => x\nexport func f() -> u8 => same(u8, n)',
+    'func same(comptime T: type, x: T) -> T => x\nexport func f() -> u32 => same(n) as u32',
+    'func add(comptime T: int, x: T) -> T => x + n\nexport func f() -> u8 => add(u8, 1)',
+    'global g: u32 = n\nexport func f() -> u32 => g',
+    'global g = n\nexport func f() -> u32 { g = n  return g as u32 }',
+    'def m = n\nexport func f() -> i8 => -m',
+    'def m = n + 1\nexport func f() -> u32 => m',
+    'def m = n\ndata cell = m\nexport func f() -> *u8 => &m',
+    'export func f() { n = 1 }',
+    'export func f() { n.x = 1 }',
+    'export func f() { n[n] = 1 }',
+    'export func f() -> u32 => n()',
+    'export func f() -> u32 => n.len',
+    'export func f(x: u32) -> u32 { return n when x == n  for i in n { return i }  return 0 }',
+    'export func f(x: u32) -> u32 => if x > 1 { n } else { 3 }',
+    'export func f() -> u32 => min(n, 4)',
+    'export func f(n: u32) -> u32 => n',
+    'export func f() -> u32 { let n = 1  return n }',
+    'export func f() -> u32 { func inner() -> u32 => n  return inner() }',
+  ]
+  // What a module that starts with `head` is
+  async function compiled(head: string, use: string, value: string): Promise<string> {
+    const [main, lib] = [`${head}\nexport memory\n${use}\n`, `export def n = ${value}\n`]
+    const parsed = parse(main)
+    // (mut before what is no literal is refused by the parser, or by the checker)
+    if (!parsed.module) return use.includes('mut n') ? 'no mut' : 'syntax error'
+    const modules = new Map([[MAIN, { module: parsed.module, source: main }], [LIB, { module: parse(lib).module!, source: lib }]])
+    const check = typecheckProgram(modules, MAIN)
+    if (check.errors.some((e) => e.message.startsWith('mut goes before a literal'))) return 'no mut'
+    // (where its declaration is differs)
+    if (check.errors.length > 0) return check.errors.map((e) => `${main.slice(0, e.offset).split('\n').length}:${e.offset - main.lastIndexOf('\n', e.offset)} ${e.message.replace(/first declared at [^)]*/, '')}`).sort().join('\n')
+    return Buffer.from(await wasmOfWat(programToWat(modules, check.results, MAIN))).toString('base64')
+  }
+  // (an error in a def's parentheses is said where they are)
+  const same = (value: string, own: string, imported: string) => own === imported || (value === '(7)' && [own, imported].every((it) => it === 'no mut' || it.includes(' ')))
+  for (const value of VALUES) {
+    test(value, async () => {
+      const differ: unknown[] = []
+      for (const use of USES) {
+        const [own, imported] = [await compiled(`def n = ${value}`, use, value), await compiled('import "./lib" "n" def n', use, value)]
+        if (!same(value, own, imported)) differ.push({ use, own, imported })
+      }
+      expect(differ).toEqual([])
+    })
+  }
+
+  test('is put in anew each time the module is checked', () => {
+    const source = 'import "./lib" "n" def n\ndata cell = n\nexport func f() -> i8 => -n\n'
+    const main = { module: parse(source).module!, source }
+    const before = structuredClone(main.module)
+    const errors = (lib: string) => typecheckProgram(new Map([[MAIN, main], [LIB, { module: parse(lib).module!, source: lib }]]), MAIN).errors.map((e) => e.message)
+    expect(errors('export def n = 128')).toEqual([])
+    expect(errors('export def n = 300')).toEqual(['cannot assign int(-300) to i8'])
+    expect(errors('export def n = 1')).toEqual([])
+    expect(errors('')).toContain(`'n' is not exported from './lib'`)
+    expect(main.module).toEqual(before)
+  })
+})

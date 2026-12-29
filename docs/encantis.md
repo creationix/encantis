@@ -13819,7 +13819,7 @@ The declaration an import writes is what a reader of the importing file sees, an
 
 The source modules of a program form a graph without cycles: when two modules need each other, what both need goes into a third that each imports.
 
-A `def` is imported by its name alone, `"stone" def stone`: its value stays where it is declared, and the import is that constant. It stands wherever a def of the module can ([3.1](#31-definitions-def)), in a type above its import too, and compiles to the same constants, with nothing in the wasm for the export or the import. An untyped def takes the types its value takes where it is declared. The name is the importing module's: another declaration of it is an error, as for a def:
+A `def` is imported by its name alone, `"stone" def stone`: its value stays where it is declared, and the import is that constant. It stands wherever a def of the module can ([3.1](#31-definitions-def)), in a type above its import too, and where a literal is wanted if its value is one (`data top = mut stone`, `&stone`), and compiles to the same constants, with nothing in the wasm for the export or the import. An untyped def takes the types its value takes where it is declared. The name is the importing module's: another declaration of it is an error, as for a def:
 
 <!-- spec:begin compile -->
 
@@ -13840,6 +13840,7 @@ import "./blocks" (
 )
 
 data map = mut [0:u8; cells]
+data top = mut stone:u8
 
 export func is_solid(i: u32#cells) -> bool => map[i] == stone
 func room(items: u16) -> u16 => most - min(items, most)
@@ -13847,7 +13848,7 @@ func room(items: u16) -> u16 => most - min(items, most)
 test "the constants of another file" {
   map[7] = stone
   assert is_solid(7) && !is_solid(8)
-  assert room(298) == 2
+  assert room(298) == 2 && top.* == 2
 }
 ```
 

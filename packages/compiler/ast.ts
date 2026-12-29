@@ -548,6 +548,7 @@ export interface CoalesceExpr extends BaseNode {
 export interface IdentExpr extends BaseNode {
   kind: 'IdentExpr'
   name: string
+  mut?: boolean  // mut n, for an imported def that is a literal (imported-defs.ts)
 }
 
 // literal values
