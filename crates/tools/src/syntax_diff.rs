@@ -121,6 +121,7 @@ fn rule_name(rule: Rule) -> &'static str {
 }
 
 /// `spec --syntax ORACLE.jsonl [--places]`: the differences, then the counts.
+/// It fails where the two parsers differ on a case.
 /// With `--places`, also the cases where TypeScript says `Expected ...` at
 /// another place than this parser fails at.
 pub fn main(cases: &[Case], args: &[String]) {
@@ -149,6 +150,10 @@ pub fn main(cases: &[Case], args: &[String]) {
         tally.only_rust_refuses,
         tally.skipped
     );
+    // (the two parsers are held to each other: a difference fails the run)
+    if tally.other_sentence + tally.other_place + tally.only_rust_accepts + tally.only_rust_refuses > 0 {
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
