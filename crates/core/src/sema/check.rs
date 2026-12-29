@@ -1358,7 +1358,8 @@ impl<'a> Checker<'a> {
         self.leave(self.scopes.len() - 1, &state);
         let scope = self.scopes.pop().expect("a scope to end");
         if let Some(parent) = self.scopes.last_mut() {
-            parent.ended.extend(scope.names.into_iter().map(|b| (b.name, b.at)));
+            // (the variables of its lets: a loop's variable is none)
+            parent.ended.extend(scope.names.into_iter().filter(|b| !b.loop_var && !b.param && b.def.is_none()).map(|b| (b.name, b.at)));
             parent.ended.extend(scope.ended);
         }
     }
@@ -1828,6 +1829,11 @@ impl<'a> Checker<'a> {
                 self.locals[local.0 as usize].at = name.span.start;
             }
             return Some((Place::Local(local), self.locals[local.0 as usize].ty));
+        }
+        // (a nested function in scope is none either)
+        if self.lookup_nested(&name.text).is_some() {
+            self.error(name.span.start, format!("cannot assign to '{}': it is not a variable", name.text));
+            return None;
         }
         match self.lookup_symbol(&name.text) {
             Some(Symbol::Global(id)) => Some((Place::Global(id), self.globals[id.0 as usize].ty)),

@@ -254,7 +254,16 @@ fn printed(hex: Option<&str>) -> String {
 /// Whether a program writes a bool as a number, `true to i32`: the
 /// TypeScript compiler computes nothing with it, as with a constant it converts.
 fn counts_bool(source: &str) -> bool {
-    ["true", "false"].iter().any(|word| {
+    // (and a def that is one of the two, by its name)
+    let mut words: Vec<&str> = vec!["true", "false"];
+    for line in source.lines() {
+        if let Some((name, value)) = line.trim().strip_prefix("def ").and_then(|rest| rest.split_once(" = ")) {
+            if matches!(value.trim(), "true" | "false") {
+                words.push(name.trim());
+            }
+        }
+    }
+    words.iter().any(|word| {
         source.match_indices(word).any(|(at, _)| {
             let rest = source[at + word.len()..].trim_start_matches([')', ' ']);
             rest.starts_with("as ") || rest.starts_with("to ")
@@ -372,6 +381,18 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if ours.errors.len() == theirs.errors.len() && ranged(&ours.errors) == ranged(&theirs.errors) && ours.errors == ranged(&ours.errors)
         {
             return Verdict::Skip("until range proofs: a message shows a range the TypeScript compiler computed");
+        }
+        // The TypeScript compiler refuses a variable the name of a def, and
+        // an assignment to the name is then to the variable all the same
+        // (the def is what the name is read as)
+        let refused =
+            |name: &str| ours.errors.iter().any(|(m, _, _)| m.starts_with(&format!("'{name}' is already declared in this scope")));
+        let extra = |(m, _, _): &(String, u32, u32)| {
+            m.strip_prefix("cannot assign to '").and_then(|rest| rest.strip_suffix("': it is not a variable")).is_some_and(refused)
+        };
+        let without: Vec<_> = ours.errors.iter().filter(|e| !extra(e)).cloned().collect();
+        if without.len() < ours.errors.len() && without == theirs.errors {
+            return Verdict::Skip("a bug of the TypeScript compiler: a variable refused the name of a def is assigned all the same");
         }
         // What the TypeScript compiler proves of a ranged integer decides
         // what both say of one

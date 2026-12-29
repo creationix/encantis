@@ -938,7 +938,21 @@ impl<'a> Checker<'a> {
         let capital = |n: &str| n.starts_with(|c: char| c.is_ascii_uppercase());
         let mut best: Option<&str> = None;
         let mut best_distance = 3;
-        let locals = self.scopes.iter().rev().flat_map(|scope| scope.names.iter().map(|b| b.name.as_str()));
+        // What a body sees, from the block it is in outwards and through
+        // the functions around a nested one: each block's functions, then
+        // its variables, in the order declared, and none that another hides
+        let mut locals: Vec<&str> = Vec::new();
+        let levels = std::iter::once(&self.scopes).chain(self.outer.iter().rev().map(|outer| &outer.scopes));
+        for scopes in levels {
+            for scope in scopes.iter().rev() {
+                // (a block's functions are declared before its statements are read)
+                let mut declared: Vec<(u32, &str)> = scope.funcs.iter().map(|f| (f.at, f.name.as_str())).collect();
+                declared.extend(scope.names.iter().map(|b| (b.at, b.name.as_str())));
+                locals
+                    .extend(declared.into_iter().filter(|(at, n)| self.scoped(n).is_some_and(|(_, _, seen)| seen == *at)).map(|(_, n)| n));
+            }
+        }
+        let locals = locals.into_iter();
         // (a constant sees what is declared above it, a function too)
         let seen = |symbol: &Symbol, declared: u32| !self.constant || !matches!(symbol, Symbol::Func(_)) || declared < at;
         let module = self

@@ -6193,4 +6193,524 @@ func t25(x: u32#8) -> i32 => x + u
 '+' cannot be applied to u32#8 and func(a: u8, b: f64) -> bool: 'u' is a function, which has no run-time value yet
 ```
 
+## Code nothing reaches, a cast to the same type, a NaN under `min` and `max`
+
+The branches of an `if` that nothing reaches are read as elsewhere: one that ends gives its value. A cast to the type a value has is the value as it is, and a bool is an unsigned integer of one bit. `min` and `max` of a NaN are that NaN. A method call of a builtin on constants is computed as the call is.
+
+```ents
+func e8() -> i32 {
+  assert false
+  return if 4 { 6 } else { 7 }
+}
+```
+
+```errors
+condition must be bool, not int(4)
+```
+
+```ents
+func e8(c: bool) -> i32 {
+  assert false
+  return if c { 6 } else { 7 }
+}
+```
+
+```ents
+test "t8" {
+  assert false
+  assert if 1 { true } else { true }
+}
+```
+
+```errors
+condition must be bool, not int(1)
+```
+
+```ents
+func f() {
+  assert false
+  if 1 { 1 } else { 4294967295 }:u32
+}
+```
+
+```errors
+condition must be bool, not int(1)
+```
+
+```ents
+func e8(c: bool) -> i32 {
+  assert false
+  let x = if c { return 1 } else { 7 }
+  return x
+}
+```
+
+```ents
+func e8(c: bool) -> i32 {
+  return 1
+  let x: i32 = if c { 6 } else { 7 }
+}
+```
+
+```ents
+func e8(c: bool) -> i32 {
+  assert false
+  let x: i32
+  let y = if c { x } else { 7 }
+  return y
+}
+```
+
+```ents
+func e7() -> u64 {
+  return -(1.5 / 0.1:f64) within u64
+}
+```
+
+```errors
+-15 does not fit u64: a constant does not wrap. To wrap, write 18446744073709551601:u64
+```
+
+```ents
+func f10() -> i16 {
+  if 1.0 > max((-11:i64) asbits f64, 1.0) { }
+  return 1
+}
+```
+
+```ents
+export inline func f6(a7: u8) -> (r15: u16) {
+  r15 = 1
+  let v18 = 1 | (1 * a7) as u8
+}
+```
+
+```ents
+func f5(a6: u32, a7: i8) -> f32 {
+  return 1.0
+}
+func f11(b: bool) -> f64 {
+  return 1.f5(b as i8)
+}
+```
+
+```ents
+func f() -> f32 => (2.0:f32).max(1.0)
+```
+
+```ents
+func f() -> f32 => max(2.0:f32, 1.0)
+```
+
+```ents
+func f(w: u32, a: i16) -> i16 {
+  a = (w to i16).min(-2)
+  return a
+}
+```
+
+```ents
+func f(w: u32, a: i16) -> i16 {
+  a = min(w to i16, -2)
+  return a
+}
+```
+
+```ents
+global g2 = false
+func f() -> bool => 1 != max(g2 as u16, 1)
+```
+
+```ents
+func f(b: bool, c: bool) -> i32 => (b as i8) + (c as u16) as i32
+```
+
+```ents
+func f(b: bool) -> u16 => max(b as u16, 1)
+```
+
+```ents
+func f(a: u8, b: u8) -> u8 => ((a + b) as u8) / 2
+```
+
+```ents
+func f(a: i8, b: i8) -> i32 => ((a * b) as i8) as i32
+```
+
+```ents
+func f(a: u8, b: u8) -> u8 => ((a + b) to u8) / 2
+```
+
+```ents
+func f() -> f64 => min(1.0, (-11:i64) asbits f64)
+```
+
+```ents
+func f() -> f64 => max((-11:i64) asbits f64, (-12:i64) asbits f64)
+```
+
+```ents
+func f() -> f32 => max((-11:i32) asbits f32, 1.0)
+```
+
+```ents
+func f() -> u8 => (300.5:f64) within u8
+```
+
+```errors
+(300.5:f64) within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min((300.5:f64) within u32, 255) as u8
+```
+
+```ents
+func f() -> u32 => (-1.0:f64) within u32
+```
+
+```ents
+func f() -> u8 => 300.0 within u8
+```
+
+```errors
+300.0 within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min(300.0 within u32, 255) as u8
+```
+
+```ents
+func f() -> u8 => (0.0:f64 / 1.0) within u8
+```
+
+```errors
+(0.0:f64 / 1.0) within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min((0.0:f64 / 1.0) within u32, 255) as u8
+```
+
+```ents
+func f() -> u8 => (200.5:f64) within u8
+```
+
+```errors
+(200.5:f64) within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min((200.5:f64) within u32, 255) as u8
+```
+
+```ents
+func f() -> i64 => -(1.5:f32) within i64
+```
+
+```ents
+func f() -> u8 => (300.0:f64) to u8
+```
+
+```ents
+func f() -> u8 => (200.5:f64) to u8
+```
+
+```ents
+func f() -> u8 => ((-11:i64) asbits f64) within u8
+```
+
+```errors
+((-11:i64) asbits f64) within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min(((-11:i64) asbits f64) within u32, 255) as u8
+```
+
+## A step on a number that is known
+
+An integer step whose operands are known has to fit its type, also where they are computed when the program runs: the cast of float arithmetic on constants is such a number.
+
+```ents
+func f() -> u64 => -(15:u64)
+```
+
+```errors
+-15 does not fit u64: a constant does not wrap. To wrap, write 18446744073709551601:u64
+```
+
+```ents
+func f() -> u64 => -(1.5 / 0.1:f64) within u64
+```
+
+```errors
+-15 does not fit u64: a constant does not wrap. To wrap, write 18446744073709551601:u64
+```
+
+```ents
+func f() -> u64 => -(15.0:f64) within u64
+```
+
+```errors
+-15 does not fit u64: a constant does not wrap. To wrap, write 18446744073709551601:u64
+```
+
+```ents
+func f() -> u64 => (1.5 / 0.1:f64) within u64
+```
+
+```ents
+func f() -> u64 => -((1.5 / 0.1:f64) within u64)
+```
+
+```errors
+-15 does not fit u64: a constant does not wrap. To wrap, write 18446744073709551601:u64
+```
+
+```ents
+func f() -> i64 => -(1.5 / 0.1:f64) within i64
+```
+
+```ents
+func f() -> u64 => -(1.5 / 0.5:f64) to u64
+```
+
+```errors
+-3 does not fit u64: a constant does not wrap. To wrap, write 18446744073709551613:u64
+```
+
+```ents
+func f(a7: u8) -> u8 {
+  let v18 = 1 | (1 * a7) as u8
+  return v18
+}
+```
+
+```ents
+func f(a7: u8) -> u8 {
+  let v18 = 1 | ((1 * a7) as u8)
+  return v18
+}
+```
+
+```ents
+func f(a7: u8) -> u8 {
+  let v18 = (a7 + a7) as u8
+  return v18 / 2
+}
+```
+
+```ents
+func f(a7: u8) -> u8 => 1 | (a7 * 3) as u8
+```
+
+```ents
+func f() -> u8 => ((1.5 / 0.5:f64) to u8) + 255:u8
+```
+
+```errors
+258 does not fit u8: a constant does not wrap. To wrap, write 2:u8
+```
+
+```ents
+func f() -> u8 => ((1.5 / 0.5:f64) to u8) + 250:u8
+```
+
+```ents
+func f() -> i8 => ((2.5 * 4.0:f32) to i8) * 100:i8
+```
+
+```errors
+1000 does not fit i8: a constant does not wrap. To wrap, write -24:i8
+```
+
+```ents
+func f() -> u8 => ((2.5 * 4.0:f32) to u8) << 6
+```
+
+```errors
+640 does not fit u8: a constant does not wrap. To drop the bits past it, write 0x80:u8
+```
+
+## The names an unknown one is like
+
+The names offered are those the place sees: each block's functions, then its variables, from the innermost block outwards and through the functions around a nested one, then the module's. A loop's variable is no `let` to point at once its loop has ended. A nested function is no variable to assign.
+
+```ents
+test "g" {
+  func see() { seen += x }
+}
+```
+
+```errors
+unknown identifier 'seen' — did you mean 'see'?
+unknown identifier 'x'
+```
+
+```ents
+func f(n: u32) -> (total: u32) {
+  total = 1
+  func add() { total += k }
+}
+```
+
+```errors
+unknown identifier 'k' — did you mean 'n'?
+```
+
+```ents
+func f() -> u32 {
+  for j in n { }
+    j += 1
+}
+```
+
+```errors
+unknown identifier 'n' — did you mean 'f'?
+unknown identifier 'j' — did you mean 'f'?
+a block body returns with 'return x'; for a single expression write '=> x'
+```
+
+```ents
+func f(c: bool) -> u32 {
+  if c { let jj = 1 }
+  return jj
+}
+```
+
+```errors
+unknown identifier 'jj': the let at 2:14 is seen to the end of its block only
+```
+
+```ents
+func f(c: bool) -> u32 {
+  func helper() -> u32 => 1
+  return helpe()
+}
+```
+
+```errors
+unknown identifier 'helpe' — did you mean 'helper'?
+```
+
+```ents
+func f(ab: u32) -> u32 {
+  let ac = 1
+  func ad() -> u32 => 1
+  let ae = 2
+  return aa
+}
+```
+
+```errors
+unknown identifier 'aa' — did you mean 'ad'?
+```
+
+```ents
+func f(ab: u32) -> u32 {
+  func inner(ab: u32) -> u32 => aa
+  return inner(1)
+}
+```
+
+```errors
+'ab' is already declared: a parameter of a nested function cannot reuse the name of a parameter (first declared at 1:8)
+unknown identifier 'aa' — did you mean 'ab'?
+```
+
+```ents
+test "t" {
+  def limit = 3
+  assert limi == 3
+}
+```
+
+```errors
+unknown identifier 'limi' — did you mean 'limit'?
+```
+
+```ents
+test "g" {
+  func helper() -> u32 => 1
+  test "leaf" {
+    assert helpe() == 1
+  }
+}
+```
+
+```errors
+unknown identifier 'helpe' — did you mean 'helper'?
+```
+
+```ents
+func f() -> u32 {
+  while true { let q = 1 }
+  loop { let w = 1
+    break }
+  return q + w
+}
+```
+
+```errors
+unknown identifier 'q': the let at 2:20 is seen to the end of its block only
+unknown identifier 'w': the let at 3:14 is seen to the end of its block only
+```
+
+```ents
+func f() -> u32 {
+  do { let q = 1 }
+  for i in 3 { let z = i }
+  return q + z + i
+}
+```
+
+```errors
+unknown identifier 'q': the let at 2:12 is seen to the end of its block only
+unknown identifier 'z': the let at 3:20 is seen to the end of its block only
+unknown identifier 'i' — did you mean 'f'?
+```
+
+```ents
+func f(ab: u32) -> u32 {
+  let ac = 1
+  let ae = 2
+  return aa
+}
+```
+
+```errors
+unknown identifier 'aa' — did you mean 'ac'?
+```
+
+```ents
+func x() -> u32 {
+  func get() -> u32 => 1
+  get = 2
+  return 1
+}
+```
+
+```errors
+cannot assign to 'get': it is not a variable
+```
+
+```ents
+func g() {}
+func x() -> u32 {
+  g = 2
+  return 1
+}
+```
+
+```errors
+cannot assign to 'g': it is not a variable
+```
+
+```ents
+def k2 = 1
+func f6() -> u32 {
+  let k2: u32 = 5
+  return k2
+}
+```
+
+```errors
+'k2' is already declared in this scope (first declared at 1:5)
+```
+
+```ents
+global k2 = 1
+func f6() -> i32 {
+  let k2: i32 = 5
+  k2 = 7
+  return k2
+}
+```
+
+```errors
+'k2' is already declared in this scope (first declared at 1:8)
+```
+
 <!-- spec:end -->
