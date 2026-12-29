@@ -156,7 +156,7 @@ The compiler's command-line tool is `encantis`:
 |---|---|
 | `encantis check <file>` | Parses and checks a program, its `test` blocks included; prints each error as `file:line:col: message`; `--unchecked` lists the places where the program is taken at its word |
 | `encantis compile <file> [-o out.wat]` | Writes the program as WebAssembly text (WAT) |
-| `encantis wasm <file> [-o out.wasm]` | Writes the binary module, without `-o` next to the source (`a.wasm` for `a.ents`); `-O` also optimizes it with binaryen, `--release` optimizes harder for size; `--size`, `--functions`, `--compare old.wasm` and `--expect old.wasm` say what its bytes are |
+| `encantis wasm <file> [-o out.wasm]` | Writes the binary module, without `-o` next to the source (`a.wasm` for `a.ents`, and `prog.wasm` for a source named `prog`: the source is never written over); `-O` also optimizes it with binaryen, `--release` optimizes harder for size; `--size`, `--functions`, `--compare old.wasm` and `--expect old.wasm` say what its bytes are |
 | `encantis lib <file> [-o dir] [--checks auto\|guard\|bounds\|none] [--debug]` | Writes the program as a C library for a native program to link (an Android or iOS app, a desktop program): wabt's `wasm2c`, installed separately, translates the release build of the binary module (as `encantis wasm --release` writes it), and the directory gets its C, its header, wasm2c's runtime, an FFI layer (`<name>-ffi.h` and `<name>-ffi.c`: each export as a plain C function that catches its own trap, for dart:ffi, JNI, Swift or C, written for a program that takes no imports) and a README that shows how to call it and build it for each platform |
 | `encantis run <file> [args...]` | Compiles a WASI program, or takes a `.wasm` file as it is, and runs its `_start` export with standard input and output, the arguments after the file as the program's arguments and the environment as its own |
 | `encantis test <file or directory>` | Runs the `test` blocks of each file ([Tests](#12-tests)); `--only "<name>"` runs one of them, or a group |
@@ -331,12 +331,12 @@ Line 2, col 44
 
 <!-- spec:end -->
 
-A file whose first two characters are `#!` starts with a shebang line, which is skipped as a comment, so a program can run as a script: with `#!/usr/bin/env encantis run` as its first line and its execute bit set, `./tee.ents` runs it. `#!` anywhere else, even after a space at the start of the file, is a syntax error.
+A file whose first two characters are `#!` starts with a shebang line, which is skipped as a comment, so a program can run as a script: with `#!/usr/bin/env -S encantis run` as its first line and its execute bit set, `./tee.ents` runs it. The `-S` has `env` split the words: Linux gives it all that follows its name as one argument, and without `-S` it looks for a program named `encantis run`. `#!` anywhere else, even after a space at the start of the file, is a syntax error.
 
 <!-- spec:begin compile -->
 
 ```ents
-#!/usr/bin/env encantis run
+#!/usr/bin/env -S encantis run
 export func answer() -> u32 => 42
 
 test "the first line is skipped" {

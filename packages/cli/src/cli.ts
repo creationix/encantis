@@ -582,7 +582,7 @@ switch (command) {
       if (wasm2c) {
         const stem = basename(inputFile).replace(/\.ents$/, '')
         const name = libName(libNameGiven ?? stem)
-        const outDir = outputFile ?? inputFile.replace(/\.ents$/, '-lib')
+        const outDir = outputFile ?? beside(inputFile, '-lib')
         try {
           // (-O that could not optimize translated the unoptimized module)
           const build: LibOptions['build'] = optimized && optimizeMode ? optimizeMode : 'debug'
@@ -599,7 +599,7 @@ switch (command) {
       }
 
       // A report without -o only measures: it writes nothing
-      const outPath = outputFile ?? (reports.length > 0 ? null : inputFile.replace(/\.ents$/, '.wasm'))
+      const outPath = outputFile ?? (reports.length > 0 ? null : beside(inputFile, '.wasm'))
       let mapped: Mapped | null = null
       const build = { modules: load.modules, checked: check.results, entry: entryPath, checkHost, wat, unoptimized, wasm: buffer, plan }
       if (outPath && sourceMap) {
@@ -1090,6 +1090,13 @@ switch (command) {
 
 // Whether the test of a title is the one a name is given for, or in the group
 // it is given for
+// The name of what a build writes beside its source: the source's name with
+// `.ents` replaced by the ending, or with the ending added where the name has
+// no `.ents`, so that nothing is written over the source
+function beside(source: string, ending: string): string {
+  return source.replace(/(\.ents)?$/, ending)
+}
+
 function isNamed(title: string, name: string): boolean {
   return title === name || title.startsWith(`${name} > `)
 }
