@@ -477,7 +477,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       if (!checkResult) return null;
       // The checker's tables are keyed by the nodes of the module it checked.
       const sources = new Map([...load.modules].map(([file, loaded]) => [file, loaded.source]));
-      return { module: load.entry.module, checkResult, sources, program: check, aliases: load.aliases };
+      return { module: checkResult.module, checkResult, sources, program: check, aliases: load.aliases };
     } catch {
       return null;
     }

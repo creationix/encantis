@@ -12,6 +12,7 @@ import { BUILTIN_NAMES, f32Of, nanBitsAt } from './utils'
 import { earliest, endAt, isStart, NEVER, offsetOf, type Point, startAt } from './point'
 import { numberReach, type Reach } from './reach'
 import { holdsBrand, writer } from './written'
+import { copyOf, putImportedDefs } from './imported-defs'
 import {
   flatSuffixes,
   funcIn,
@@ -609,6 +610,15 @@ export function typeKey(offset: number, kind: string): string {
   return `${offset}:${kind}`
 }
 
+// The counts of the shifts of literals that are exact (`types`, ExactShift),
+// by node as well: the value of another module's def is all at the name it
+// stands for (putImportedDefs), where the count of a shift it is the count of
+// starts too
+const exactCounts = new WeakSet<AST.Expr>()
+export function isExactShift(expr: AST.BinaryExpr, types: Map<string, ResolvedType>): boolean {
+  return expr.op === '>>' && exactCounts.has(expr.right) && types.has(typeKey(expr.right.span.start, 'ExactShift'))
+}
+
 // === Type Check Result ===
 
 export interface TypeError {
@@ -644,6 +654,10 @@ export interface PendingLiteral {
 }
 
 export interface TypeCheckResult {
+  // The module as it was checked, whose nodes the tables here are keyed by:
+  // the one given, or where it imports defs, a copy with those that are
+  // numbers written out put in for their names (putImportedDefs)
+  module: AST.Module
   // Whether the module, checked on its own, imports a generic type from
   // another source module: its errors are not known (and not listed) until
   // the program is checked, and it cannot be compiled alone.
@@ -1007,6 +1021,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
   const partial = ctx.typesFromElsewhere !== undefined
   if (partial) warnings.unshift({ offset: ctx.typesFromElsewhere as number, message: `imported ${ctx.defsFromElsewhere ? 'defs' : 'generic types'} are resolved only when the program is checked` })
   return {
+    module,
     partial,
     types: ctx.types,
     exprTypes: ctx.exprTypes,
@@ -1190,7 +1205,8 @@ export function typecheckProgram(
     ctx.tag = tags.get(path) as string
     ctx.inProgram = programRank.has(path)
     program.set(path, ctx)
-    ctx.checkModule(loaded.module)
+    const module = ctx.withImportedDefs(loaded.module)
+    ctx.checkModule(module)
     // A program has one memory, declared in one module at most: the
     // modules are checked in order, each after those it imports.
     // Only the modules of the build count: one that only another module's
@@ -1215,14 +1231,14 @@ export function typecheckProgram(
         }
       }
     }
-    checked.push({ path, ctx, module: loaded.module })
+    checked.push({ path, ctx, module })
     const grown = drain()
     for (const earlier of checked) {
       if (earlier.ctx !== ctx && grown.has(earlier.ctx)) results.set(earlier.path, finalize(earlier.ctx, earlier.module))
     }
-    const result = finalize(ctx, loaded.module)
+    const result = finalize(ctx, module)
     results.set(path, result)
-    moduleExports.set(path, getExportedSymbols(loaded.module, result))
+    moduleExports.set(path, getExportedSymbols(module, result))
   }
 
   visit(entryPath)
@@ -2233,6 +2249,38 @@ class CheckContext {
     return leaves
   }
 
+  // The module with the defs it imports put in for their names, as the parser
+  // puts in its own (imported-defs.ts)
+  withImportedDefs(module: AST.Module): AST.Module {
+    return putImportedDefs(module, (decl, item) => {
+      const def = this.exportsOf(decl)?.get(item.name)
+      const owner = this.program?.get(resolveModulePath(decl.module, this.filePath as string, this.aliases))
+      if (!owner || def?.kind !== 'def' || owner.noDefs.has(def)) return undefined
+      const value = owner.defsAsWritten.get(def)?.value
+      if (!value) return null
+      // (one refused where it is declared has its error there)
+      return owner.errors.some((e) => value.span.start <= e.offset && e.offset < value.span.end) ? undefined : owner.withTypesResolved(value)
+    }, this.options.includeTests !== false)
+  }
+
+  // A def's value with each type written in it as what it is, since the names
+  // of this module mean nothing in another
+  private withTypesResolved(value: AST.Expr): AST.Expr {
+    const resolved = copyOf(value, null)
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) node.forEach(visit)
+      if (node === null || typeof node !== 'object') return
+      const e = node as AST.Expr
+      if (e.kind !== 'AnnotationExpr' && e.kind !== 'CastExpr') return Object.values(e).forEach(visit)
+      const { type } = e
+      const is = this.attempt(() => this.resolveType(type))
+      e.type = { kind: 'BoundType', name: typeText(type), type: () => is, span: type.span }
+      visit(e.expr)
+    }
+    visit(resolved)
+    return resolved
+  }
+
   checkModule(module: AST.Module): void {
     this.moduleDecls = module.decls
     for (const { decl, at } of module.defUses ?? []) this.defUseAt.set(at, decl)
@@ -2686,6 +2734,7 @@ class CheckContext {
     // (one whose value was refused has none here either)
     const sym = owner?.noDefs.has(exported) ? { ...exported, type: RECOVERY } : { ...exported }
     if (owner) this.defOwners.set(sym, { owner, sym: exported })
+    if (sym.type === RECOVERY) this.noDefs.add(sym)
     return sym
   }
 
@@ -3775,7 +3824,7 @@ class CheckContext {
     const to = unwrap(type)
     const key = `${typeToString(to)}:${to.kind === 'param' ? to.class : ''}:${exact}`
     if (def.fits.has(key)) return true
-    const value: AST.Expr = { ...structuredClone(def.value), span: expr.span }
+    const value: AST.Expr = { ...(cloneAst(def.value, 0, NO_SUBST) as AST.Expr), span: expr.span }
     const before = this.errorsReported
     const outer = this.currentScope
     this.currentScope = def.scope
@@ -3798,19 +3847,19 @@ class CheckContext {
     return true
   }
 
-  // Whether an expression is the name of another module's def of a written
-  // number, or of a def that is another name of one: the parser puts in the
-  // value for the name of one of this module
-  private importsNumber(expr: AST.Expr): boolean {
+  // Whether an expression is the name of a def of a written number, of this
+  // module or another, or of a def that is another name of one. The value
+  // stands for such a name where the parser or putImportedDefs put it; this
+  // is for a name that stayed one, in a type above the def or the import.
+  private namesNumber(expr: AST.Expr): boolean {
     const sym = expr.kind === 'IdentExpr' ? this.readAs.get(expr) : undefined
     const there = sym && this.defOwners.get(sym)
     if (there) return there.owner.writesNumber(there.sym)
-    const alias = sym && this.defsAsWritten.get(sym)?.value
-    return alias !== undefined && this.importsNumber(alias)
+    return sym !== undefined && this.writesNumber(sym)
   }
   private writesNumber(def: Symbol): boolean {
     const value = this.defsAsWritten.get(def)?.value
-    return value !== undefined && (value.kind === 'LiteralExpr' || this.importsNumber(value))
+    return value !== undefined && (value.kind === 'LiteralExpr' || this.namesNumber(value))
   }
 
   // What is wrong with a def of this module taking a type in another, or null
@@ -7078,7 +7127,7 @@ class CheckContext {
       case 'BoundType':
         // Not wrapped in named(): messages then print the argument (f64), not
         // the parameter (T).
-        return type.type
+        return type.type()
 
       case 'TypeType':
         this.error(type.span.start, `a parameter of type 'type' must be comptime: write 'comptime T: type'`)
@@ -7673,18 +7722,27 @@ class CheckContext {
       const own = () => {
         if (!held && !(part && isPlace(expr))) count(expr, Math.max(1, registers(type)), n)
       }
+      // A number the compiler worked out is written as one constant, and
+      // what it is made of is not computed (codegen's exprValueToWat): the
+      // value of a def is, at each use.
+      const constant = this.constants.get(expr)
+      const u = type && unwrap(type)
+      const folded = !!constant && !!u && (constant.kind === 'int' ? isInteger(u) || u.kind === 'comptime_int' : constant.kind === 'float' && (isFloat(u) || u.kind === 'comptime_float'))
       switch (expr.kind) {
         case 'BinaryExpr':
           own()
+          if (folded) return
           value(expr.left, n, false)
           value(expr.right, n, false)
           return
         case 'UnaryExpr':
           own()
+          if (folded) return
           value(expr.operand, n, expr.op === '&')
           return
         case 'CastExpr':
           own()
+          if (folded) return
           value(expr.expr, n, false)
           return
         case 'CallExpr': {
@@ -8612,6 +8670,12 @@ class CheckContext {
     // Record this as a reference to the symbol
     this.recordReference(expr.name, expr.span.start)
     this.readAs.set(expr, sym)
+    // mut n, where the def n is no literal (putImportedDefs puts mut on one
+    // that is): a refused value. Nothing is said of a def that has no value.
+    if (expr.mut !== undefined) {
+      if (!this.noDefs.has(sym)) this.error(expr.span.start, `mut goes before a literal (an array, a string or a tuple), not before ${expr.mut}`)
+      return RECOVERY
+    }
 
     switch (sym.kind) {
       case 'local':
@@ -10106,7 +10170,10 @@ class CheckContext {
     if (!comparison && isLiteralType(left) && isLiteralType(right)) {
       if (this.mixedLiterals([left, right], [expr.left, expr.right])) return RECOVERY
       if (!this.checkDivisor(op, expr, right, right)) return RECOVERY
-      if (op === '>>' && right.values.some(n => n >= 32n)) this.types.set(typeKey(expr.right.span.start, 'ExactShift'), right)
+      if (op === '>>' && right.values.some(n => n >= 32n)) {
+        this.types.set(typeKey(expr.right.span.start, 'ExactShift'), right)
+        exactCounts.add(expr.right)
+      }
       return this.lift(expr, op, [left, right])
     }
     if (op === '<<' && !this.stepFits(expr, leftType)) return RECOVERY
@@ -11196,7 +11263,7 @@ class CheckContext {
     if (scalar && expr.kind === 'IdentExpr' && !this.defTakes(expr, type, prefix, exact)) return true
     const targets = to.kind === 'param' ? classNumbers(to.class) ?? [] : [to]
     // (-f is one number for a def f of a written one)
-    const signed = expr.kind === 'UnaryExpr' && expr.op === '-' && this.importsNumber(expr.operand)
+    const signed = expr.kind === 'UnaryExpr' && expr.op === '-' && this.namesNumber(expr.operand)
     if ((exact || (operation && !signed)) && own?.kind === 'comptime_float' && targets.some(t => t.kind === 'primitive' && !literalFits(own, t, true))) {
       this.error(expr.span.start, `${prefix}cannot assign ${typeToString(own)} to ${typeToString(type)}: not exactly representable`)
       return true
@@ -18203,7 +18270,7 @@ export function typeText(type: AST.Type): string {
     case 'TypeApply':
       return `${type.name}(${type.args.map((a) => (a.kind === 'ValueArg' ? lengthText(a.value) : typeText(a))).join(', ')})`
     case 'BoundType':
-      return typeToString(type.type)
+      return typeToString(type.type())
     case 'PointerType':
       return `${type.optional ? '?' : ''}*${type.mutable ? 'mut ' : ''}${typeText(type.pointee)}`
     case 'IndexedType': {
@@ -19215,7 +19282,7 @@ function boundSubst(bound: ReadonlyMap<string, ResolvedType>, types?: ReadonlyMa
     const to = bound.get(name)
     if (!to) return undefined
     if (to.kind === 'comptime_int') return valueLiteral(name, to.values[0], types?.get(name), amountOf(to))
-    return { kind: 'BoundType', name, type: to, span: { start: 0, end: 0 } }
+    return { kind: 'BoundType', name, type: () => to, span: { start: 0, end: 0 } }
   }
 }
 

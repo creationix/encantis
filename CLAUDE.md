@@ -21,7 +21,8 @@ This is a bun workspace with four packages:
   - `types.ts` - Resolved type system (ResolvedType, type assignability)
   - `meta.ts` - LSP metadata (symbols, hints, hover)
   - `encantis-grammar.ohm` - Ohm grammar (bundle with `scripts/bundle-grammar.ts`)
-  - `encantis-actions.ts` - Parser semantic actions (Ohm → AST)
+  - `encantis-actions.ts` - Parser semantic actions (Ohm → AST); puts the value of a def written out in place of its name, and records each name of an imported def as a use of it (`Module.defUses`)
+  - `imported-defs.ts` - Puts the values of imported defs in at those uses, before the checker checks a module
   - `data-pack.ts` - Data section serialization
   - Exported as library with named exports: `parser`, `checker`, `codegen`, `ast`
 

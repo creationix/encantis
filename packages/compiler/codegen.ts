@@ -3,7 +3,7 @@
 
 import type * as AST from './ast'
 import { argValue, partBinding, ungroupedType } from './ast'
-import { blockTerminates, isAddress, settled, typeKey, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, setPatternNames, isCallableName, type CapturedVar, type InstanceInfo, type StoredValue, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
+import { blockTerminates, isAddress, settled, typeKey, isExactShift, isNoneLiteral, isRefusedType, isGenericDecl, INSTANCE_STRIDE, addressedLiteral, testIds, testsToRun, modulesWithoutTests, modulesOfTestBuild, namedPartAt, setPatternNames, isCallableName, type CapturedVar, type InstanceInfo, type StoredValue, type NestedCall, type TypeCheckResult, type ProgramCheckResult, type Symbol as CheckSymbol } from './checker'
 import { elementAt, rangeCount, rangeOf, rangeSlice, strideOf, viewCount, type Words } from './ranges'
 import { aliasesOf, isSourceImport, resolveModulePath } from './loader'
 import type { LoadedModule } from './loader'
@@ -1919,7 +1919,7 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   const left = exprToWat(expr.left, ctx)
   const shifted = SHIFT_OPS.has(op) ? lookupExprType(expr, ctx) : undefined
   let right = shifted
-    ? countToWat(expr.right, shifted, op === '>>' && ctx.types.has(typeKey(expr.right.span.start, 'ExactShift')), ctx)
+    ? countToWat(expr.right, shifted, isExactShift(expr, ctx.types), ctx)
     : exprToWat(expr.right, ctx)
 
   // Logical (short-circuit)
@@ -1956,7 +1956,7 @@ function binaryToWat(expr: AST.BinaryExpr, ctx: CodegenContext): string {
   // Literal shifts are exact. Wasm masks the count, so split an
   // oversized right shift into width - 1 and one more sign/zero fill.
   // The left operand and the count each run once, in source order.
-  if (op === '>>' && ctx.types.has(typeKey(expr.right.span.start, 'ExactShift'))) {
+  if (isExactShift(expr, ctx.types)) {
     const width = Math.max(4, byteSize(operandType) ?? 4) * 8
     const tmp = scratchLocal(ctx, 'i32')
     const count = `(local.get ${tmp})`
@@ -6536,7 +6536,9 @@ function dataOf(sources: LiteralSource[], options: Parameters<typeof buildMemory
 }
 
 // checkHost: check that every value from the host is of its type (--check-host)
-export function moduleToWat(module: AST.Module, checkResult: TypeCheckResult, options?: { checkHost?: boolean }): string {
+export function moduleToWat(_module: AST.Module, checkResult: TypeCheckResult, options?: { checkHost?: boolean }): string {
+  // (as it was checked: the tables are keyed by the nodes of that)
+  const { module } = checkResult
   // What such a module's types are is known only in its program.
   if (checkResult.partial) {
     throw new Error('a module that imports a generic type is compiled as part of its program: compile the program from its entry module')
@@ -7524,7 +7526,8 @@ function buildProgram(
   // A module that only the tests of a module not tested import was loaded
   // and checked for those tests, and is no part of this build (12.4)
   const build = modulesOfTestBuild(loadedModules, entryPath, tested)
-  const modules = new Map([...loadedModules].filter(([path]) => build.has(path)))
+  // (each as it was checked: the tables are keyed by the nodes of that)
+  const modules = new Map([...loadedModules].filter(([path]) => build.has(path)).map(([path, loaded]) => [path, { ...loaded, module: checkedModules.get(path)?.module ?? loaded.module }]))
   const checkResults = new Map([...checkedModules].filter(([path]) => build.has(path)))
   // Build name map: for each module, collect function/global names and mangle them
   const nameMap = new Map<string, string>()
