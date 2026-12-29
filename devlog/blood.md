@@ -10,11 +10,9 @@ image: /site/share.png
 
 So I wrote the same eight programs in both, and built each one at its default release and at the smallest I could make it. The tables come first. The reasons come after.
 
-<!-- TODO: link the sources of the ports and the harness, once they are in a repository -->
-
 ## The same program, in both
 
-Whole modules in bytes, built on 28 December 2026 with Encantis 0.9.3 and Blood 0.0.26:
+Whole modules in bytes, built on 28 December 2026 with Encantis 0.9.4 and Blood 0.0.26:
 
 | Program | Encantis, `--release` | Blood, `--release` | Blood, its own maximum | Blood, maximum and binaryen | Blood's smallest ÷ Encantis |
 |---|--:|--:|--:|--:|--:|
@@ -39,6 +37,147 @@ Three things to read in the table before the reasons.
 **Blood's standard library is not the smaller way to use it.** SHA-256 from `std.crypto` builds to 9,768 bytes, where the same hash written by hand in Blood builds to 5,807. Ed25519 from `std.crypto` is constant-time code with large precomputed tables: 526,058 bytes at its release mode, 86,100 at its smallest.
 
 **Every Blood module asks the host for 17 pages of memory**, 1.1 MiB, when it starts: its runtime lays out a 1 MiB stack and its data above it. Encantis asks for one page, four for the mesher.
+
+## The programs
+
+Each is from Encantis's examples, written for its own sake, and the Encantis column is its release build as 0.9.4 ships it. The Blood side is the same algorithm written with what Blood offers for the same job, and checked against the Encantis module: the same bytes out for the same bytes in, frame by frame for the games. "Read" opens the whole file.
+
+**Two functions.** These are not in the repository. A community probe of Blood's WebAssembly target publishes them as its smallest example, and this is the whole Encantis module, its test left out:
+
+```ents
+export memory
+
+export func bob_add(a: u64, b: u64) -> u64 {
+  let s = a + b
+  if s < a { return 0xffffffffffffffff }
+  return s
+}
+
+export func bob_fnv1a64(s: []u8) -> (h: u64) {
+  h = 0xcbf29ce484222325
+  for b in s {
+    h = (h ^ b) * 0x100000001b3
+  }
+}
+```
+
+**An `f64` in decimal.** [Read `write-float.ents`](../examples/view?f=math/trig/write-float.ents). It writes a number into a fixed buffer, cut off rather than rounded. The measured copy adds `export memory`, so that a host can pass the buffer.
+
+```ents
+export func write_float(buf: []mut u8, val: f64) -> []u8 {
+  let i: u32 = 0
+
+  if val < 0.0 {
+    return buf when i >= buf.len
+    buf[i] = '-'
+    i += 1
+    val = -val
+  }
+
+  let whole = floor(val) to u64
+  let frac = val - whole to f64
+```
+
+**A game starter.** [Read `starter.ents`](../examples/view?f=browser/starter.ents). A dot to steer to a target, on the contract a host calls with a time step and the input, and reads drawing commands from memory:
+
+```ents
+export func frame(dt_ms: f32, width: f32, height: f32, buttons: u32, ax: f32, ay: f32) -> u32 {
+  cmds.count = 0
+  let dt = if dt_ms >= 0.0 { min(dt_ms, 50.0) * 0.001 } else { 0.0 }
+  let dx = if ax >= -1.0 && ax <= 1.0 { ax } else { 0.0 }
+  let dy = if ay >= -1.0 && ay <= 1.0 { ay } else { 0.0 }
+  if buttons & btn_left != 0 { dx -= 1.0 }
+  if buttons & btn_right != 0 { dx += 1.0 }
+  if buttons & btn_up != 0 { dy -= 1.0 }
+  if buttons & btn_down != 0 { dy += 1.0 }
+  game.x = (game.x + dx * speed * dt).max(0.0).min(1.0)
+  game.y = (game.y + dy * speed * dt).max(0.0).min(1.0)
+```
+
+**A greedy mesher.** [Read `mesher.ents`](../examples/view?f=data/mesher/mesher.ents). A 16×16×16 chunk of blocks becomes quads: for each of the six sides, each layer's faces that look at air, covered with quads as wide, and then as tall, as faces of one kind allow.
+
+```ents
+export func mesh() -> u32 {
+  quad_count = 0
+  for &side in sides {
+    for depth in size {
+      side.find_faces(depth)
+      side.cover_faces(depth)
+    }
+  }
+  return quad_count
+}
+```
+
+**A crit-bit tree.** [Read `crit-bit.ents`](../examples/view?f=data/crit-bit/crit-bit.ents). Bernstein's tree over byte-slice keys, its nodes taken from a fixed pool, and its keys kept by reference:
+
+```ents
+func best_match(key: []u8) -> u32 {
+  let p = root.*
+  while !is_leaf(p) {
+    p = child_slot(branch(p), key).*
+  }
+  return p
+}
+
+export func contains(key: []u8) -> bool {
+  return false when root.* == 0
+  return same(key_of(best_match(key)), key)
+}
+```
+
+**SHA-256.** [Read `sha256.ents`](../examples/view?f=crypto/sha256/sha256.ents). FIPS 180-4 over a buffer the host passes. The message schedule, and then the round:
+
+```ents
+func compress(block: *[block_size]u8) {
+  for i, &word in view([4]u8, block) {
+    w[i] = word.load_be32()
+  }
+  // w[t] for t from 16 to 63, from the words 16, 15, 7 and 2 before it
+  for i in 48 {
+    w[i + 16] = small_sigma1(w[i + 14]) + w[i + 9] + small_sigma0(w[i + 1]) + w[i]
+  }
+```
+
+```ents
+  for t in k.len {
+    let t1 = h + big_sigma1(e) + ch(e, f, g) + k[t] + w[t]
+    let t2 = big_sigma0(a) + maj(a, b, c)
+    (a, b, c, d, e, f, g, h) = (t1 + t2, a, b, c, d + t1, e, f, g)
+  }
+```
+
+**Lantern.** [Read `lantern.ents`](../examples/view?f=browser/lantern.ents). A complete arena game of five levels written as data, with keyboard, gamepad and touch input and sound, on the same contract as the starter:
+
+```ents
+export func frame(dt_ms: f32, width: f32, height: f32, buttons: u32, ax: f32, ay: f32) -> u32 {
+  cmds.count = 0
+  scratch.used = 0
+  let dt = if dt_ms >= 0.0 { min(dt_ms, 50.0) * 0.001 } else { 0.0 }
+  let sx = if ax >= -1.0 && ax <= 1.0 { ax } else { 0.0 }
+  let sy = if ay >= -1.0 && ay <= 1.0 { ay } else { 0.0 }
+  world.clock += dt
+  world.shake = max(world.shake - dt, 0.0)
+  if world.mode == mode_title {
+    if pressed(buttons, btn_start) || pressed(buttons, btn_dash) { new_game() }
+  } elif world.mode == mode_play {
+    update_player(dt, buttons, sx, sy)
+    update_wisps(dt)
+```
+
+**Ed25519.** [Read `ed25519.ents`](../examples/view?f=crypto/ed25519/ed25519.ents), with [`field.ents`](../examples/view?f=crypto/ed25519/field.ents), [`point.ents`](../examples/view?f=crypto/ed25519/point.ents), [`scalar.ents`](../examples/view?f=crypto/ed25519/scalar.ents) and [`sha512.ents`](../examples/view?f=crypto/sha512/sha512.ents). Signatures from RFC 8032, a 255-bit field in five limbs:
+
+```ents
+export func sign(sig: *mut [64]u8, msg: []u8, privkey: *[32]u8, pubkey: *[32]u8) {
+  assert msg.len <= max_msg
+  let signature = sig as *mut Signature
+  expand(privkey)
+  transcript.msg[..msg.len] = msg
+
+  // r = SHA-512(prefix || msg) mod L
+  transcript.key[..] = expanded[32..]
+  hash_mod_l(r, 32, msg.len)
+```
 
 ## What a build costs
 
@@ -281,15 +420,17 @@ Blood's checker is also a large piece of compiler. At commit `2d4fc5b9`, `compil
 
 So Encantis checks what it can without taking any of that away: `*T` cannot write and `*mut T` can, a pointer that may be missing is a `?*T`, an index is proven or the program says what a miss gives, and a pointer from the host is checked at the door. There are ways around all of it. A `[*]T` is never checked, and a number can be cast to a pointer. A mistake there can corrupt the module's own memory, though the sandbox still protects the host. If that worries you more than size does, that is a reason to choose Blood.
 
-## What Encantis can learn
+## What Encantis took, and what it left
 
-The test for an idea from Blood is Encantis's own: it costs a release build nothing, it needs no new kind the language does not already have, and it is a proof that removes a check rather than a check that is added. Four questions came out of the comparison. Each is filed.
+The test for an idea from Blood is Encantis's own: it costs a release build nothing, it needs no new kind the language does not already have, and it is a proof that removes a check rather than a check that is added. Five ideas came out of the comparison. Each has an answer.
 
-**Refuse returning memory that the function's own scope frees.** [Issue 792](https://github.com/creationix/encantis/issues/792). The rule is one sentence: a function cannot return a pointer into memory that it frees. It needs one fact for each pointer in a result, worked out as Blood does, with no lifetime to write. Any number of pointers could still share the same memory, so the borrowing rules do not come with it.
+**A report of every place that nothing checks.** This one is in [0.9.2](0.9.2.md). A program can always say something the compiler cannot see, that a number is below 4 or that a pointer has `n` elements behind it, and Encantis takes it at its word. `encantis check --unchecked` lists each such place, in the way `--functions` lists the bytes of each function. It refuses nothing. It is the list to start from when memory holds what it should not, and a module that gained one in a change is worth a second look.
 
-**Let a function say what the caller must prove.** [Issue 793](https://github.com/creationix/encantis/issues/793). Today a helper checks again what its caller already knows. Encantis proves `i < xs.len` for an index, so it could prove the same condition at the call, and the helper could write `xs[i]` with nothing left to check.
+**Refuse returning memory that the function's own scope frees.** [Issue 792](https://github.com/creationix/encantis/issues/792) is open. The rule is one sentence: a function cannot return a pointer into memory that it frees. It needs one fact for each pointer in a result, worked out as Blood does, with no lifetime to write. Any number of pointers could still share the same memory, so the borrowing rules do not come with it.
 
-**Let a test take parameters.** [Issue 794](https://github.com/creationix/encantis/issues/794). Blood's tests can take generated values and shrink the ones that fail. A `u32#1000` could be tried whole, which is a proof for that function. The test build is the only place this would run, so no module would change by a byte.
+**A precondition the caller proves.** [Issue 793](https://github.com/creationix/encantis/issues/793) was decided on 28 December: not now. A helper checks again what its caller already knows, and Encantis proves `i < xs.len` for an index, so it could prove the same condition at the call. If it comes, `requires` and `ensures` are one design, for the Rust checker.
+
+**Tests with parameters.** [Issue 794](https://github.com/creationix/encantis/issues/794) was decided the same day: no new form. Blood's tests can take generated values and shrink the ones that fail. In Encantis a loop tries every value of a small type, which is a proof for that function. What that lacks, a failure that says which value failed, can come from the test report.
 
 **Linear marks.** Encantis [designed in December](../docs/design/type-system.md#59-linear-types-allocator-marks-and-how-far-toward-regions) a value that cannot be copied or dropped, for a mark that has to be reset. It is waiting for the [compiler being written in Rust](rust.md). A linear mark is still a `u32` in a local. It catches a mark left open and a mark reset twice. It does not catch the slice `twos` returns, whose mark was released exactly once.
 
@@ -315,7 +456,7 @@ Every program is from Encantis's own examples, written for their own sake and he
 
 No size counts unless every build of a program passed the same check: the same inputs into each module, the same outputs out, compared with the Encantis build and with an independent reference. The games were compared frame by frame, every drawing command and every float by its bits: 454,657 frames. Signatures are byte for byte against Node's `crypto`, on 14,639 cases. The mesher agreed on 2,111,886 quads, the float writer on 402,707 values, and the tree on 39,791 operations.
 
-The machine had 24 cores and 28 GB. Encantis was 0.9.3, Blood 0.0.26, Clang 21.1.8, `wasm-ld` from LLD 21.1.8, and binaryen 129 for both. Each build cost is the median of three. A Blood build was cold with a fresh store and cache, the standard library's precompiled store aside, as it ships. Memory is the most that the build and all it ran held at once, sampled every 10 ms. Speed was not measured.
+The machine had 24 cores and 28 GB. Encantis was 0.9.4, Blood 0.0.26, Clang 21.1.8, `wasm-ld` from LLD 21.1.8, and binaryen 129 for both. Each build cost is the median of three. A Blood build was cold with a fresh store and cache, the standard library's precompiled store aside, as it ships. Memory is the most that the build and all it ran held at once, sampled every 10 ms. Speed was not measured.
 
 Blood is six days old, and its build will get better at all of this. The floor is a choice it could lower; the `@overflow(wrap)` build shows how much of the cold build is one promise. What will not change is that a promise is kept by code, and the code is in the module.
 
@@ -324,4 +465,4 @@ Blood is six days old, and its build will get better at all of this. The floor i
 - [Learn Encantis](../learn/): the language, chapter by chapter, each construct with the wasm it becomes.
 - [The reference](../docs/encantis.md): every rule, including [the memory model](../docs/encantis.md#9-memory-model).
 - [Blood](https://blood-lang.org/): the language site, and the [ownership rules](https://github.com/anomalyco/blood/blob/dev/docs/features/ownership-spec.md).
-- The questions this comparison filed: [returning freed memory](https://github.com/creationix/encantis/issues/792), [a precondition the caller proves](https://github.com/creationix/encantis/issues/793), and [tests with parameters](https://github.com/creationix/encantis/issues/794).
+- The questions this comparison filed: [returning freed memory](https://github.com/creationix/encantis/issues/792), which is open; [a precondition the caller proves](https://github.com/creationix/encantis/issues/793) and [tests with parameters](https://github.com/creationix/encantis/issues/794), both decided against for now; and [the report of unchecked places](0.9.2.md), which shipped.
