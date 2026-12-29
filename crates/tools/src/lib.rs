@@ -4,3 +4,4 @@
 pub mod diff;
 pub mod run;
 pub mod spec;
+pub mod syntax_diff;
