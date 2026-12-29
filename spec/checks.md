@@ -2417,7 +2417,7 @@ test "the last element of a field" {
 
 <!-- spec:end -->
 
-A place is not read for its length, as only its type is asked for. So the length is a constant index wherever its receiver is a place that runs nothing (#884): a variable, a global or `data`, and from it fields, what a pointer points to, and elements at an index that is a name or a constant.
+A place is not read for its length, as only its type is asked for. So the length is a constant index wherever its receiver is a place that runs nothing and reads no memory (#884): a variable, a global or `data`, and from it a field, what the name points to, and an element of a fixed array at a constant index within it.
 
 <!-- spec:begin compile -->
 
@@ -2428,6 +2428,7 @@ type U = (t: T, rows: [2][3]u8)
 
 global ga: [4]u8 = [1, 2, 3, 4]
 global gt: T = (a: [5, 6, 7, 8], n: 0)
+def one = 1
 global gn: u32 = ga.len + gt.a.len
 def width = ga.len
 global row: [width]u8 = [7; ga.len]
@@ -2442,13 +2443,13 @@ func nested(p: *U) -> u8 => p.rows[1][p.rows[1].len - 1] + p.t.a[(p).t.a.len - 1
 func a_global() -> u8 => ga[ga.len - 1]
 func a_global_field() -> u8 => gt.a[gt.a.len - 1]
 func an_element() -> u8 => table[1].a[table[1].a.len - 1]
-func a_name(i: u32#2) -> u8 => table[i].a[table[i].a.len - 1]
+func a_def() -> u8 => table[one].a[table[2 - one].a.len - 1]
 
 test "the last element, through a pointer and of a global" {
   assert array(&t.a) == 6 && field(t) == 6 && target(t) == 6
   assert nested(u) == 6 + 6
   assert a_global() == 4 && a_global_field() == 8 && gn == 8 && row.len == 4 && row[width - 1] == 7
-  assert an_element() == 8 && a_name(0) == 4
+  assert an_element() == 8 && a_def() == 8
 }
 ```
 
@@ -2468,7 +2469,21 @@ global initializer must be a compile-time constant
 unknown identifier 'z'
 ```
 
-A receiver that holds a call is computed for the call, once, and loads nothing; one that holds a cast that is checked when the program runs is computed for the check. Neither is a constant index.
+Any other receiver is computed for what it does, and its length is no constant index. One that holds a call is computed for the call, once. A step through a pointer that lies in memory loads that pointer, which traps where it is not in memory, so the load stays, also where the length is an operand.
+
+```ents
+memory 1
+type T = (a: [4]u8, n: u32)
+type U = (q: *T)
+export func loaded(p: *U) -> u32 => p.q.a.len + 1
+```
+
+```wat
+(func $loaded (param $p i32) (result i32)
+  (i32.add (block (result i32) (i32.load (local.get $p))
+  (drop) (i32.const 4)) (i32.const 1))
+)
+```
 
 <!-- spec:begin compile -->
 
@@ -2494,12 +2509,19 @@ test "the call of a receiver runs once" {
 memory 1
 type T = (a: [4]u8, n: u32)
 data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
+type U = (q: *T)
 func pick() -> *T => &table[0]
 func last() -> u8 => pick().a[pick().a.len - 1]
+func through(p: *U) -> u8 => p.q.a[p.q.a.len - 1]
+func picked(i: u32#2) -> u8 => table[i].a[table[i].a.len - 1]
+func sized(s: [][2]u8) -> u32 => sizeof([s[0].len]u8)
 ```
 
 ```errors
 runtime index on *[4]u8 requires 'if let' or '??'
+runtime index on *[4]u8 requires 'if let' or '??'
+runtime index on *[4]u8 requires 'if let' or '??'
+array length must be a compile-time constant
 ```
 
 The receiver of `.len` runs, and what it computes counts toward the 50000 registers of its function. A fill of a constant number has nothing to run: it is not written, its length is one constant, and it counts for nothing (#869). Any other literal is computed, and counts as often as it is written out.

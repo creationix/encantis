@@ -5230,16 +5230,31 @@ class CheckContext {
     return def?.kind === 'def' ? { parts: [], def } : { parts: [] }
   }
 
-  // Whether naming a place runs nothing: a name (a variable, a global, data),
-  // and from it fields, what a pointer points to, and elements at an index
-  // that is a name or a constant number, with parentheses anywhere. A call
-  // runs, and so does a cast that is checked when the program runs: the
-  // receiver of a length that holds one is computed for it (2.4).
+  // Whether naming a place runs nothing and reads no memory: a name (a
+  // variable, a global, data), and from it steps that stay in the value they
+  // are in, a field, what the name points to, and an element of a fixed array
+  // at a constant index within it. A call runs, a step through a pointer that
+  // lies in memory loads it, and an index that is not a plain constant is
+  // checked or computed when the program runs: the receiver of a length that
+  // holds one of those is computed for it (2.4).
   private placeRunsNothing(expr: AST.Expr): boolean {
     let e = ungrouped(expr)
     while (e.kind === 'MemberExpr' || e.kind === 'IndexExpr') {
-      if (e.kind === 'MemberExpr' ? e.member.kind === 'type' : ungrouped(e.index).kind !== 'IdentExpr' && this.evalComptimeExpr(e.index)?.kind !== 'int') return false
-      e = ungrouped(e.object)
+      const object = ungrouped(e.object)
+      const held = this.exprTypes.get(e.object) ?? this.exprTypes.get(object) ?? (object.kind === 'IdentExpr' ? typeOfSymbol(this.lookup(object.name)) : undefined)
+      if (!held) return false
+      const type = unwrap(held)
+      // (a name's own value is there, a pointer too; an array that lies in
+      // memory is its address, which is computed and not loaded)
+      const stays = type.kind === 'tuple' || (type.kind === 'array' && isValueArray(type))
+      if (!stays && object.kind !== 'IdentExpr' && !this.addressed.has(e.object) && !this.addressed.has(object)) return false
+      if (e.kind === 'IndexExpr') {
+        const of = pointeeArray(type) ?? (type.kind === 'array' ? type : null)
+        const length = of?.sizes?.[0]
+        const index = plainNumber(e.index) ? this.evalComptimeExpr(e.index) : null
+        if (typeof length !== 'number' || index?.kind !== 'int' || index.value < 0n || index.value >= BigInt(length)) return false
+      } else if (e.member.kind === 'type') return false
+      e = object
     }
     return e.kind === 'IdentExpr'
   }
@@ -20671,6 +20686,15 @@ function partAt(name: string, type: ResolvedType, steps: string[]): { type: Reso
 // (path: the steps from the variable to the part, null for an element that a
 // number picks)
 interface Part { sym: Symbol; root: AST.IdentExpr; key: string; picked: boolean; path: readonly (string | null)[] }
+
+// Whether an expression is numbers, names and operators alone, so that
+// working it out looks at no place
+function plainNumber(expr: AST.Expr): boolean {
+  const e = ungrouped(expr)
+  if (e.kind === 'BinaryExpr') return plainNumber(e.left) && plainNumber(e.right)
+  if (e.kind === 'UnaryExpr') return plainNumber(e.operand)
+  return e.kind === 'LiteralExpr' || e.kind === 'IdentExpr'
+}
 
 // Whether two parts of one variable may be the same, or one in the other
 function mayMeet(a: Part['path'], b: Part['path']): boolean {
