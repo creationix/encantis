@@ -345,13 +345,17 @@ test('a known length preserves traps in its receiver under a builtin', async () 
 
 for (const [source, reason] of [
   ['global x=1\nglobal n=[x].len', 'compile-time constant'],
-  ['global x=[1]\nglobal n=x.len', 'compile-time constant'],
+  ['global x=[1]\nglobal n=x[0]', 'compile-time constant'],
   ['export func f() -> i32 => [2;(1,2147483648).0][0]', 'fit i32'],
   ['export func f()->u32=>sizeof([(-9223372036854775809 * 0)+1]u8)', 'integer literal outside'],
   ...['~a', '-a', 'a << 1'].map(op => ['func f(a:u32#8)->u32#8=>' + op, 'cannot assign u32 to u32#8']),
 ]) {
   test('check ' + source, () => expect(() => watOfSource(source)).toThrow(reason))
 }
+
+test('the length of a global is a constant, as nothing of the global is read', () => {
+  expect(watOfSource('global x=[1]\nglobal n=x.len')).toContain('(global $n (mut i32) (i32.const 1))')
+})
 
 test('a range fill supplies the layout of an addressed cell', () => {
   expect(() => watOfSource('func fill(x:*mut [2]*i64) { x[..] = &3000000000 }')).not.toThrow()

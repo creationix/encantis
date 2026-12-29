@@ -2428,7 +2428,9 @@ type U = (t: T, rows: [2][3]u8)
 
 global ga: [4]u8 = [1, 2, 3, 4]
 global gt: T = (a: [5, 6, 7, 8], n: 0)
-global gn: u32 = ga.len
+global gn: u32 = ga.len + gt.a.len
+def width = ga.len
+global row: [width]u8 = [7; ga.len]
 data t = (a: [9:u8, 8, 7, 6], n: 0:u32)
 data u = (t: (a: [9:u8, 8, 7, 6], n: 0:u32), rows: [[1:u8, 2, 3], [4, 5, 6]])
 data table = [(a: [1:u8, 2, 3, 4], n: 0:u32), (a: [5:u8, 6, 7, 8], n: 0:u32)]
@@ -2445,12 +2447,26 @@ func a_name(i: u32#2) -> u8 => table[i].a[table[i].a.len - 1]
 test "the last element, through a pointer and of a global" {
   assert array(&t.a) == 6 && field(t) == 6 && target(t) == 6
   assert nested(u) == 6 + 6
-  assert a_global() == 4 && a_global_field() == 8 && gn == 4
+  assert a_global() == 4 && a_global_field() == 8 && gn == 8 && row.len == 4 && row[width - 1] == 7
   assert an_element() == 8 && a_name(0) == 4
 }
 ```
 
 <!-- spec:end -->
+
+The value of a global is still no constant, and a global declared below is not seen.
+
+```ents
+global x: [3]u8 = [1, 2, 3]
+global y: u8 = x[0]
+global n: u32 = z.len
+global z: [3]u8 = [1, 2, 3]
+```
+
+```errors
+global initializer must be a compile-time constant
+unknown identifier 'z'
+```
 
 A receiver that holds a call is computed for the call, once, and loads nothing; one that holds a cast that is checked when the program runs is computed for the check. Neither is a constant index.
 
