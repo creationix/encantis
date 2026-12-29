@@ -145,7 +145,7 @@ fn expr_has_assert(e: &Expr) -> bool {
             branches.iter().any(|(c, b)| expr_has_assert(c) || block(b)) || otherwise.as_ref().is_some_and(block)
         }
         ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) => expr_has_assert(a),
-        ExprKind::Binary(_, a, b) | ExprKind::Compare(_, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) => {
+        ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) | ExprKind::Compare(_, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) => {
             expr_has_assert(a) || expr_has_assert(b)
         }
         ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter().any(expr_has_assert),
@@ -303,6 +303,19 @@ impl<'a> FuncLower<'a> {
 
     /// A local for an operand that a builtin at `at` in the source uses
     /// twice. It stands among the declared locals, where the call is.
+    /// A local of the compiler's own, numbered in the order they are made.
+    fn scratch_local(&mut self, ty: ValType) -> u32 {
+        let n = self.slots.len() as u32;
+        if self.depth > 0 {
+            self.slots.push(Slot { name: "__tmp".into(), ty, order: (3, 0, 0), declared: false });
+            self.scratch.push(n);
+        } else {
+            self.slots.push(Slot { name: "__tmp".into(), ty, order: (2, 1, self.counts), declared: false });
+            self.counts += 1;
+        }
+        n
+    }
+
     fn kept_local(&mut self, name: String, ty: ValType, at: u32) -> u32 {
         let n = self.slots.len() as u32;
         if self.depth > 0 {
@@ -802,24 +815,16 @@ impl<'a> FuncLower<'a> {
             self.slots.push(Slot { name: "__tmp".into(), ty: ValType::I32, order: (2, 0, 0), declared: false });
             self.slots.len() as u32 - 1
         });
+        // The body is written before the count, and the count's own local
+        // is made after both: what the compiler adds in the body comes
+        // first, then what it adds in the count, then that local
+        self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()), blocks: self.deferred.len() });
+        let body = self.block(body);
         // (the count's own break and continue are the loop's: a continue
         // there computes the count again)
-        self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()), blocks: self.deferred.len() });
         let value = self.kept(count);
         self.frames.pop();
         let value = if again { Instr::Loop { label: "continue".into(), result: Some(ValType::I32), body: vec![value] } } else { value };
-        let n = match held {
-            Some(held) => {
-                out.push(Instr::LocalSet(held, Box::new(value)));
-                Instr::LocalGet(held)
-            }
-            None => value,
-        };
-        out.push(Instr::LocalSet(i, Box::new(Instr::I32Const(0))));
-        self.frames.push(Frame { break_label: "break".into(), continue_label: Some("continue".into()), blocks: self.deferred.len() });
-        let body = self.block(body);
-        self.frames.pop();
-        // (the counts of the loops in its body are numbered before its own)
         if let Some(held) = held {
             if self.depth > 0 {
                 self.slots[held as usize].order = (3, 0, 0);
@@ -829,6 +834,14 @@ impl<'a> FuncLower<'a> {
                 self.counts += 1;
             }
         }
+        let n = match held {
+            Some(held) => {
+                out.push(Instr::LocalSet(held, Box::new(value)));
+                Instr::LocalGet(held)
+            }
+            None => value,
+        };
+        out.push(Instr::LocalSet(i, Box::new(Instr::I32Const(0))));
         let step = Instr::LocalTee(i, Box::new(Instr::op2(Op::I32Add, Instr::LocalGet(i), Instr::I32Const(1))));
         let again = Instr::BrIf("__next".into(), Box::new(Instr::op2(Op::I32LtU, step, n.clone())));
         let the_loop = Instr::Loop {
@@ -906,7 +919,7 @@ impl<'a> FuncLower<'a> {
                 branches.iter().any(|(c, b)| expr(c) || block(b)) || otherwise.as_ref().is_some_and(block)
             }
             Neg(a) | Complement(a) | Not(a) | Convert(_, a) => expr(a),
-            Binary(_, a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) => expr(a) || expr(b),
+            Binary(_, a, b) | ShrExact(a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) => expr(a) || expr(b),
             Error | Const(_) | Local(_) | Global(_) => false,
         }
     }
@@ -955,6 +968,26 @@ impl<'a> FuncLower<'a> {
             },
             ExprKind::Not(a) => (Instr::op1(Op::I32Eqz, self.kept(a)), true),
             ExprKind::Binary(op, a, b) => self.binary(*op, a, b, ty),
+            ExprKind::ShrExact(a, b) => {
+                // The count is cut to one below the width, and what was
+                // cut is one more place: the bits past the width are the
+                // sign's, or zeros
+                let wide = self.val_type(ty) == Some(ValType::I64);
+                let signed = matches!(self.program.types.int(ty), Some((_, true)));
+                let width = if wide { 64 } else { 32 };
+                let op = match (signed, wide) {
+                    (true, false) => Op::I32ShrS,
+                    (false, false) => Op::I32ShrU,
+                    (true, true) => Op::I64ShrS,
+                    (false, true) => Op::I64ShrU,
+                };
+                let (value, count) = (self.kept(a), self.expr(b).0);
+                let held = self.scratch_local(ValType::I32);
+                let past = || Instr::op2(Op::I32GeU, Instr::LocalGet(held), Instr::I32Const(width));
+                let amount = |n: Instr| if wide { Instr::op1(Op::I64ExtendI32S, n) } else { n };
+                let first = Instr::select(Instr::I32Const(width - 1), Instr::LocalTee(held, Box::new(count)), past());
+                (Instr::op2(op, Instr::op2(op, value, amount(first)), amount(past())), true)
+            }
             ExprKind::Compare(op, a, b) => {
                 let operand = a.ty();
                 let op = compare_op(

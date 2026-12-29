@@ -14,7 +14,7 @@
 //! type (`fold`).
 
 use num_bigint::BigInt;
-use num_traits::{One, Signed, ToPrimitive, Zero};
+use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
 
 use super::check::{Checker, Symbol};
 use super::consts::{self, Const, Float, LitSet, Refused, MAX_VALUES};
@@ -105,7 +105,7 @@ impl<'a> Checker<'a> {
         fn find(value: &Expr, ty: TyId) -> Option<hir::LocalId> {
             match &value.kind {
                 ExprKind::Local(local) if value.ty() == ty => Some(*local),
-                ExprKind::Binary(_, a, b) => find(a, ty).or_else(|| find(b, ty)),
+                ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) => find(a, ty).or_else(|| find(b, ty)),
                 _ => None,
             }
         }
@@ -235,14 +235,17 @@ impl<'a> Checker<'a> {
                 let left = self.settle(a, base);
                 let shift = matches!(op, BinOp::Shl | BinOp::Shr);
                 let right = if shift { self.settle_default(b) } else { self.settle(b, base) };
-                // A literal shifted by a literal is exact, whatever the
-                // count; one instruction is not, from the type's width up
-                let bits = self.types().int(base).map_or(0, |(bits, _)| bits);
-                let past = shift && a.constant().is_none() && matches!(b.constant(), Some(Const::Int(n)) if *n >= BigInt::from(bits));
-                if past {
-                    self.unsupported(value.span, "a shift of literals by the width of its type or more, where it runs");
+                left && right
+            }
+            ExprKind::ShrExact(a, b) => {
+                let left = self.settle(a, base);
+                let right = self.settle_default(b);
+                // (the count is kept in an i32 while both shifts read it)
+                if right && self.types().int(b.ty()).is_some_and(|(bits, _)| bits > 32) {
+                    self.unsupported(b.span, "a shift of literals by a count that is no i32");
+                    return false;
                 }
-                left && right && !past
+                left && right
             }
             ExprKind::Builtin(_, operands) => {
                 let mut ok = true;
@@ -354,6 +357,37 @@ impl<'a> Checker<'a> {
                 let value = if to == TyId::F32 { consts::widen_f32(f32::from_bits(bits as u32)) } else { f64::from_bits(bits) };
                 Some(Const::Float(Float::computed(value)))
             }
+            // A float to an integer: truncated, in the register of the
+            // type, and a narrow one keeps its low bits. What that register
+            // cannot hold traps, and is left to
+            (Conversion::Convert, Const::Float(f)) if types.is_int(to) => {
+                let (bits, signed) = types.int(to)?;
+                let truncated = BigInt::from_f64(f.value.trunc())?;
+                let register = bits.max(32);
+                let (least, most) = if signed {
+                    (-(BigInt::one() << (register - 1)), (BigInt::one() << (register - 1)) - 1)
+                } else {
+                    (BigInt::zero(), (BigInt::one() << register) - 1)
+                };
+                (types.bound(to).is_none() && least <= truncated && truncated <= most).then(|| Const::Int(wrap(&truncated, bits, signed)))
+            }
+            // Saturated: the nearest value of the type, and 0 for no number
+            (Conversion::Within, Const::Float(f)) if types.is_int(to) => {
+                let (least, most) = types.int_range(to)?;
+                let (least, most) = (BigInt::from(least), BigInt::from(most));
+                let value = if f.value.is_nan() {
+                    BigInt::zero()
+                } else if f.value.is_infinite() {
+                    if f.value < 0.0 {
+                        least
+                    } else {
+                        most
+                    }
+                } else {
+                    BigInt::from_f64(f.value.trunc())?.clamp(least, most)
+                };
+                types.bound(to).is_none().then_some(Const::Int(value))
+            }
             (Conversion::Convert, Const::Int(v)) if types.is_float(to) => {
                 let (_, signed) = types.int(from)?;
                 let value = match (to == TyId::F32, signed) {
@@ -383,6 +417,10 @@ impl<'a> Checker<'a> {
             },
             ExprKind::Complement(a) => match (a.constant(), types.int(ty)) {
                 (Some(Const::Int(v)), Some((bits, signed))) => Some(Ok(Const::Int(wrap(&(-v - BigInt::one()), bits, signed)))),
+                _ => None,
+            },
+            ExprKind::ShrExact(a, b) => match (a.constant(), b.constant()) {
+                (Some(Const::Int(x)), Some(Const::Int(y))) => consts::int_op(BinOp::Shr, x, y).ok().map(|v| self.int_result(v, ty, ">>")),
                 _ => None,
             },
             ExprKind::Binary(op, a, b) => match (a.constant(), b.constant()) {
@@ -1004,7 +1042,12 @@ impl<'a> Checker<'a> {
         }
         if let (Ty::Lit(x), Ty::Lit(y), false) = (&a.ty, &b.ty, rotation) {
             let Some(set) = self.lift(op, x, y, span) else { return Expr::error(span) };
-            return Expr { kind: ExprKind::Binary(op, Box::new(a), Box::new(b)), ty: Ty::Lit(set), span };
+            // A literal shifted by a literal is exact, whatever the count
+            // (reference 2.9); one instruction is not, from 32 up
+            let past = op == BinOp::Shr && matches!(y, LitSet::Ints(counts) if counts.iter().any(|n| *n >= BigInt::from(32)));
+            let (a, b) = (Box::new(a), Box::new(b));
+            let kind = if past { ExprKind::ShrExact(a, b) } else { ExprKind::Binary(op, a, b) };
+            return Expr { kind, ty: Ty::Lit(set), span };
         }
         // A literal left operand with a count that is no literal, and the
         // operands of a rotation, default first
@@ -1049,6 +1092,18 @@ impl<'a> Checker<'a> {
     fn cast(&mut self, operand: ExprId, how: ast::Conversion, ty: ast::TypeId, span: Span) -> Expr {
         let to = self.resolve_type(ty);
         let value = self.infer(operand);
+        // Every value of a float literal type, truncated, is a value of
+        // the integer type it is cast to (reference 2.10): what would trap
+        // where it runs is known here
+        if let (Ty::Lit(LitSet::Floats(values)), ast::Conversion::To, Some((least, most))) = (&value.ty, how, self.types().int_range(to)) {
+            let (least, most) = (BigInt::from(least), BigInt::from(most));
+            let out = values.iter().find(|f| !BigInt::from_f64(f.value.trunc()).is_some_and(|n| least <= n && n <= most));
+            if let Some(out) = out {
+                // (the cast is still one: where it runs, it traps)
+                let message = format!("{} is out of the range of {}", consts::show_f64(out.value), self.show(to));
+                self.error(span.start, message);
+            }
+        }
         // A literal takes its default first, and must fit it
         let direct = matches!(value.kind, ExprKind::Const(_));
         let value = self.defaulted(value, Taken::Cast { how, to, direct });
@@ -1068,11 +1123,6 @@ impl<'a> Checker<'a> {
         let written = value.span.text(self.source).to_string();
         match cast_rule(self.types(), from, to, how, &written) {
             Ok(Some(how)) => {
-                // A float constant that an integer cannot hold traps where it runs
-                if let (Conversion::Convert, Some(Const::Float(_)), true) = (how, value.constant(), self.types().is_int(to)) {
-                    self.unsupported(span, "a float constant cast to an integer");
-                    return Expr::error(span);
-                }
                 let mut converted = self.convert(how, value, to);
                 converted.span = span;
                 converted
@@ -1615,7 +1665,7 @@ fn literals_alone(value: &Expr) -> bool {
     match &value.kind {
         ExprKind::Const(_) => true,
         ExprKind::Neg(a) => literals_alone(a),
-        ExprKind::Binary(_, a, b) => literals_alone(a) && literals_alone(b),
+        ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) => literals_alone(a) && literals_alone(b),
         ExprKind::Builtin(_, operands) => operands.iter().all(literals_alone),
         _ => false,
     }
@@ -1641,7 +1691,7 @@ fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(BigInt, u32, b
             (!consts::int_fits(types, n, TyId::I32) && consts::int_fits(types, n, TyId::I64)).then(|| (n.clone(), value.span.start, part))
         }
         ExprKind::Neg(a) | ExprKind::Complement(a) => large_leaf(types, a, false),
-        ExprKind::Binary(_, a, b) => large_leaf(types, a, false).or_else(|| large_leaf(types, b, false)),
+        ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) => large_leaf(types, a, false).or_else(|| large_leaf(types, b, false)),
         ExprKind::If { branches, otherwise } => branches
             .iter()
             .map(|(_, block)| block)
@@ -1709,7 +1759,7 @@ pub fn cast_rule(types: &Types, from: TyId, to: TyId, how: ast::Conversion, writ
                     let clamp = if signed {
                         format!("saturate to 32 bits, then to {shown_to}'s range, max(min({written} within i32, {most}), {least}) as {shown_to}")
                     } else {
-                        format!("saturate to u32, then to {shown_to}'s range, min({written} within u32, {most}) as {shown_to}")
+                        format!("saturate to 32 bits, then to {shown_to}'s range, min({written} within u32, {most}) as {shown_to}")
                     };
                     Err(format!("{written} within {shown_to} on {a_from} has no wasm instruction: {clamp}"))
                 }

@@ -153,6 +153,10 @@ pub enum ExprKind {
     /// Arithmetic and bitwise operators: both operands have the node's type.
     /// A shift or rotation: the left operand has it, the count a type of its own.
     Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// `>>` of two literal types, where the count may be the width of the
+    /// type or more: a shift of literals is exact, whatever the count, and
+    /// one wasm instruction reads only the count's low bits.
+    ShrExact(Box<Expr>, Box<Expr>),
     /// The operands have one type; the node's is bool.
     Compare(BinOp, Box<Expr>, Box<Expr>),
     And(Box<Expr>, Box<Expr>),

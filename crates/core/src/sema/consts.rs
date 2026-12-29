@@ -293,6 +293,7 @@ pub fn constant_value(e: &super::hir::Expr, single: bool) -> Option<Const> {
             Const::Float(f) => Some(Const::Float(Float::computed(-f.value))),
             _ => None,
         },
+        ExprKind::ShrExact(..) => None,
         ExprKind::Binary(op, a, b) => match (constant_value(a, single)?, constant_value(b, single)?) {
             (Const::Float(x), Const::Float(y)) => {
                 let value = if single {

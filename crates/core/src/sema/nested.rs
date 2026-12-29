@@ -350,6 +350,12 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a `do` or a `loop` of a function around this one has the
+    /// name: a nested function's `break` and `continue` stay in it.
+    pub fn names_outside(&self, label: &str) -> bool {
+        self.outer.iter().any(|outer| outer.frames.iter().any(|f| f.label.as_deref() == Some(label)))
+    }
+
     /// A call of a nested function passes what it captures and takes back
     /// what it writes: called from another nested function, those are that
     /// one's captures too (a call of itself adds nothing).
@@ -500,7 +506,7 @@ impl<'a> Checker<'a> {
                 self.error(name_at, message);
                 self.refused_nested.insert(name_at);
             } else if is_primitive(&name.text) {
-                self.unsupported(name.span, "a function named as a primitive type");
+                self.error(name_at, format!("'{}' is a primitive type's name: a function cannot take it", name.text));
             }
         }
         // Its signature

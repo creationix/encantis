@@ -2481,4 +2481,340 @@ func note(x: u32) { n += x }
 func f(x: u32) -> u32 => first(x) + first(x + 1)
 ```
 
+## Constant casts, exact shifts and the compiler's own locals
+
+A float literal cast with `to` is truncated when the program is compiled, and each of its values has to fit the integer type; `within` saturates. A float constant that has a float type is converted as it is where the program runs. A literal shifted right by a literal is exact, whatever the count: the count is kept in a local of the compiler's own, and those are numbered in the order they are made, a loop's body before its count.
+
+```ents
+func a() -> i32 => 1.5 to i32
+func b() -> u32 => -1.5 within u32
+func c() -> i32 => -(1.5) within i32
+func d() -> u8 => 255.9 to u8
+func e() -> i64 => 1.0e18 to i64
+func f() -> u64 => 1.8e19 to u64
+func g() -> i8 => -128.9 to i8
+func j() -> u64 => 1.0e30 within u64
+func k() -> i64 => -1.0e30 within i64
+```
+
+```ents
+func a() -> u8 => (-1.0) to u8
+func b() -> u8 => -1.5 to u8
+func c() -> u8 => 256.0 to u8
+func d() -> i32 => 2147483648.0 to i32
+func e() -> u64 => 1.9e19 to u64
+func f() -> i8 => 127.5 to i8
+func g() -> i8 => -129.0 to i8
+```
+
+```errors
+-1 is out of the range of u8
+-1.5 is out of the range of u8
+256 is out of the range of u8
+2147483648 is out of the range of i32
+19000000000000000000 is out of the range of u64
+-129 is out of the range of i8
+```
+
+```ents
+func a() -> i32 => 1.5 as i32
+func b() -> u32 => 2.5 as u32
+```
+
+```errors
+1.5 as i32 on an f64 changes the kind of number: write 1.5 to i32
+2.5 as u32 on an f64 changes the kind of number: write 2.5 to u32
+```
+
+```ents
+func a(p: bool) -> i32 => (if p { 1.5 } else { 2.5 }) to i32
+func b(p: bool) -> u8 => (if p { 1.5 } else { 200.5 }) to u8
+func d(p: bool) -> u32 => (if p { 1.5 } else { -2.5 }) within u32
+```
+
+```ents
+func a() -> u32 => (1.5:f32) to u32
+func b() -> u8 => (300.5:f64) to u8
+func c() -> u8 => (300 to f32) to u8
+func d(x: f64) -> u32 => (x + 1.5) to u32
+func e() -> u32 => (1.5 + 2.25) to u32
+func f() -> i32 => (1.5 * 2.0 - 10.0) within i32
+func g() -> u32 => (1.0 / 3.0) to u32
+```
+
+```ents
+func shifted(p: bool) -> u32 => (if p { 1 } else { 2 }) >> 32
+func left(p: bool) -> u32 => (if p { 1 } else { 2 }) << 30
+func wide(p: bool) -> i64 => (if p { 1 } else { 2 }) << 40
+func neg(p: bool) -> i32 => (if p { -1 } else { -2 }) >> 32
+func wide_past(p: bool) -> i64 => (if p { 1 } else { -2 }) >> 70
+func byte(p: bool) -> u8 => (if p { 1 } else { 2 }) >> 33
+func two(p: bool) -> u32 => ((if p { 4 } else { 8 }) >> 32) + ((if p { 16 } else { 32 }) >> 34)
+func more(p: bool, q: bool) -> u32 => (if p { 1 } else { 2 }) >> (if q { 32 } else { 1 })
+```
+
+```ents
+func f(n: u32) -> u32 {
+  do d {
+    continue d
+  }
+  loop l {
+    do e {
+      continue l when n > 2
+      continue e
+    }
+    break
+  }
+  return n
+}
+```
+
+```errors
+'d' is a do, which has no head to continue to: break d leaves it, and continue goes to the head of a loop
+'e' is a do, which has no head to continue to: break e leaves it, and continue goes to the head of a loop
+```
+
+```ents
+func u32(x: u64) -> u32 => 7
+func f() {
+  func bool() {}
+  func f64(x: u32) -> u32 => x
+}
+inline func i8() {}
+export func u8() {}
+```
+
+```errors
+'u32' is a primitive type's name: a function cannot take it
+'i8' is a primitive type's name: a function cannot take it
+'u8' is a primitive type's name: a function cannot take it
+'bool' is a primitive type's name: a function cannot take it
+'f64' is a primitive type's name: a function cannot take it
+```
+
+```ents
+func h() -> u16 => 7.0e4 within u16
+func c(p: bool) -> u8 => (if p { 1.5 } else { 300.5 }) to u8
+func left(p: bool) -> u32 => (if p { 1 } else { 2 }) << 40
+func typed(p: bool) -> u32 => (if p { 1:u32 } else { 2 }) >> 32
+func e(p: bool) -> u8 => (if p { 1.5 } else { 300.5 }) within u8
+func back(p: bool) -> u32 => ((if p { 1 } else { 2 }) << 40) >> 39
+```
+
+```errors
+7.0e4 within u16 on an f64 has no wasm instruction: saturate to 32 bits, then to u16's range, min(7.0e4 within u32, 65535) as u16
+300.5 is out of the range of u8
+cannot assign int(1099511627776|2199023255552) to u32
+shift count 32 is not below the width of u32, 32 bits
+(if p { 1.5 } else { 300.5 }) within u8 on an f64 has no wasm instruction: saturate to 32 bits, then to u8's range, min((if p { 1.5 } else { 300.5 }) within u32, 255) as u8
+cannot assign int(1099511627776|2199023255552) to u32
+```
+
+```ents
+func a() -> u8 => (-1.5:f64) to u8
+func b() -> u32 => (1.0e10:f64) to u32
+func c() -> i32 => (3.0e9:f32) to i32
+func d() -> u32 => (3.0e9:f64) to u32
+func e() -> i8 => (200.0:f64) to i8
+func f() -> u64 => (-1.5:f64) within u64
+func g() -> i32 => (2.5:f32 * 2.0) within i32
+```
+
+```ents
+inline func twice(p: bool) -> u32 => (if p { 1 } else { 2 }) >> 32
+func f(p: bool, n: u32) -> u32 {
+  let t: u32 = 0
+  for i in n + twice(p) { t += i + twice(!p) }
+  return t + ((if p { 4 } else { 8 }) >> 40)
+}
+```
+
+```ents
+func f(p: bool, n: u32) -> u32 {
+  let t: u32 = 0
+  for i in ((if p { 1 } else { 2 }) >> 32) + n { t += ((if p { 4:i64 } else { 8 }) >> 40) to u32 }
+  while t < ((if p { 1 } else { 2 }) >> 33) + n { t += ((if p { 4:i64 } else { 8 }) >> 41) to u32 }
+  return t
+}
+```
+
+```ents
+inline func one(p: bool) -> u32 => (if p { 1 } else { 2 }) >> 32
+inline func two(p: bool) -> i64 => (if p { 1 } else { 2 }) >> 64
+func f(p: bool, n: u32) -> u32 {
+  let t: u32 = 0
+  while t < one(p) + n { t += two(p) as u32 }
+  if one(!p) > 2 { t += two(!p) as u32 } elif two(p) > 1 { t += one(p) }
+  return t + one(p) * (two(p) as u32)
+}
+```
+
+```errors
+two(p) as u32 on an i64 drops its high 32 bits: write two(p) to u32
+two(!p) as u32 on an i64 drops its high 32 bits: write two(!p) to u32
+two(p) as u32 on an i64 drops its high 32 bits: write two(p) to u32
+```
+
+```ents
+inline func one(p: bool) -> u32 => (if p { 1 } else { 2 }) >> 32
+func f(p: bool, n: u32) -> u32 {
+  let t: u32 = 0
+  for i in one(p) + n {
+    for j in one(!p) + i { t += one(p) + j }
+    let m = min(t * 2, one(!p))
+    t += m
+  }
+  for k in t { for l in k + n { t += l } }
+  return t
+}
+```
+
+## Labels
+
+The name of a `do` or a `loop` is that of none around it in its function, and a `break` or a `continue` names one of its own function's.
+
+```ents
+func f(n: u32) -> u32 {
+  do d {
+    do d { }
+    loop d { break }
+    loop e { do e { break e } break e }
+  }
+  loop l {
+    do l { break l }
+    break l
+  }
+  return n
+}
+```
+
+```errors
+'d' already names a do or loop around this one: give this one another name
+'d' already names a do or loop around this one: give this one another name
+'e' already names a do or loop around this one: give this one another name
+'l' already names a do or loop around this one: give this one another name
+```
+
+```ents
+func f(n: u32) -> u32 {
+  loop l {
+    func g() { break l }
+    func h() { continue l }
+    func i() { loop l { break l } }
+    func j() { do m { break l when n > 1 } }
+    func k() { loop { continue l when n > 1 break } }
+    break
+  }
+  do d {
+    func a() { continue d }
+    func b() { break d }
+  }
+  return n
+}
+```
+
+```errors
+cannot break out of a nested function
+cannot continue out of a nested function
+cannot break out of a nested function
+cannot continue out of a nested function
+cannot continue out of a nested function
+cannot break out of a nested function
+```
+
+```ents
+func f(n: u32) -> u32 {
+  do d {
+    continue e
+    continue d when n > 1
+  }
+  loop {
+    do { continue x }
+    break
+  }
+  func g() { continue }
+  func h() { continue q }
+  func i() { do { continue } }
+  return n
+}
+test "t" {
+  loop l {
+    func g() { break l }
+    break
+  }
+  continue
+  break
+  continue z
+  break z
+}
+```
+
+```errors
+'e' names no do block or loop around this continue
+'d' is a do, which has no head to continue to: break d leaves it, and continue goes to the head of a loop
+'x' names no do block or loop around this continue
+cannot continue out of a nested function
+'q' names no do block or loop around this continue
+cannot continue out of a nested function
+cannot break out of a nested function
+cannot continue outside a loop
+cannot break outside a loop or do
+'z' names no do block or loop around this continue
+'z' names no do block or loop around this break
+```
+
+```ents
+func f(n: u32) -> u32 {
+  loop a {
+    loop b {
+      do c {
+        continue a when n > 3
+        continue b when n > 2
+        break c when n > 1
+        break a
+      }
+      n += 1
+    }
+  }
+  return n
+}
+```
+
+## A call in a constant
+
+The value of a global or a def that calls a function is checked as any call is, and is no constant.
+
+```ents
+func one() -> i32 => 1
+def k = one()
+def m = 1 + one()
+def n = one
+global g = one
+func f() -> i32 => k + m + n
+```
+
+```errors
+def value must be a compile-time constant
+def value must be a compile-time constant
+'one' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+'one' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+```
+
+```ents
+func f(a: u32, a: u32) -> u32 => nope
+global g: u8 = 300
+def k = nope2
+func h(b: u8, b: u8) -> u8 => g + k
+global x: u32 = h(1, 2)
+```
+
+```errors
+parameter 'a' is declared twice
+cannot assign int(300) to u8
+unknown identifier 'nope2'
+parameter 'b' is declared twice
+global initializer must be a compile-time constant
+unknown identifier 'nope'
+```
+
 <!-- spec:end -->

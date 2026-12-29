@@ -18,6 +18,7 @@ use super::types::{TyId, Types};
 use crate::diag::{Diagnostic, Severity};
 use crate::span::{LineIndex, Span};
 use crate::syntax::ast::{self, AssignOp, Ast, Body, Cond, Decl, DeclKind, ExprId, ParamKind, PatternKind, StmtId, StmtKind, TypeKind};
+use crate::syntax::parser::is_primitive;
 
 pub struct Options {
     /// Whether the `test` blocks are functions of the program.
@@ -64,7 +65,8 @@ pub(super) struct GlobalInfo {
 }
 
 pub(super) enum DefState {
-    Pending(ExprId),
+    /// Its value, and where it is declared
+    Pending(ExprId, u32),
     Busy,
     /// None where its value was refused
     Done(Option<hir::Expr>),
@@ -137,7 +139,7 @@ enum FrameKind {
 
 pub struct Frame {
     kind: FrameKind,
-    label: Option<String>,
+    pub label: Option<String>,
     /// What is assigned at each `break` that leaves it
     breaks: Vec<Vec<bool>>,
     broke: bool,
@@ -296,6 +298,9 @@ impl<'a> Checker<'a> {
                         self.unsupported(decl.span, "a function with no name");
                         continue;
                     };
+                    if is_primitive(&name.text) {
+                        self.error(decl.span.start, format!("'{}' is a primitive type's name: a function cannot take it", name.text));
+                    }
                     let generic = f.sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. }));
                     if generic || f.sig.plain {
                         let what = if generic { "a generic function" } else { "a function type written without parentheses" };
@@ -353,7 +358,7 @@ impl<'a> Checker<'a> {
                     if self.declare(name, Symbol::Def(id), at).is_some() {
                         continue;
                     }
-                    self.defs.push(DefState::Pending(*value));
+                    self.defs.push(DefState::Pending(*value, decl.span.start));
                 }
                 DeclKind::Memory { pages } => {
                     if let Some(first) = memory {
@@ -463,42 +468,12 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // 2. Constants and globals, in the order written
-        self.constant = true;
-        let mut global_at = 0;
-        for outer in &ast.decls {
-            let decl = match &outer.kind {
-                DeclKind::Export { item, .. } => &**item,
-                _ => outer,
-            };
-            match &decl.kind {
-                DeclKind::Def { name, .. } => {
-                    if let Some(Symbol::Def(id)) = self.lookup_symbol(&name.text) {
-                        if matches!(self.defs[id], DefState::Pending(_)) {
-                            self.defs_above = id;
-                            self.def_value(id);
-                            self.defs_above = id + 1;
-                        }
-                    }
-                }
-                DeclKind::Global { pattern, ty, value } => {
-                    let Some((id, of, export, at)) = globals.get(global_at) else { continue };
-                    if !std::ptr::eq(*of, decl) {
-                        continue;
-                    }
-                    global_at += 1;
-                    let PatternKind::Name(name) = &pattern.kind else { continue };
-                    self.global(*id, name, *ty, *value, decl.span, export.clone(), *at);
-                }
-                _ => {}
-            }
-        }
-        self.constant = false;
-        self.defs_above = self.defs.len();
-
-        // 3. Signatures
+        // 2. Signatures: a constant's value may call a function, which is
+        // then no constant, and says so
+        let mut said_of: Vec<(*const Decl, Vec<Diagnostic>)> = Vec::new();
         for (id, decl, _) in &funcs {
             let DeclKind::Func(f) = &decl.kind else { continue };
+            let said = self.diagnostics.len();
             let mut params = Vec::new();
             for (i, param) in f.sig.params.iter().enumerate() {
                 let ParamKind::Value { name, ty } = &param.kind else { continue };
@@ -515,7 +490,47 @@ impl<'a> Checker<'a> {
             let info = &mut self.funcs[id.0 as usize];
             info.params = params;
             info.result = result;
+            // (what is wrong with a signature is said in the order written)
+            said_of.push((*decl as *const Decl, self.diagnostics.split_off(said)));
         }
+
+        // 3. Constants and globals, in the order written
+        self.constant = true;
+        let mut global_at = 0;
+        for outer in &ast.decls {
+            let decl = match &outer.kind {
+                DeclKind::Export { item, .. } => &**item,
+                _ => outer,
+            };
+            match &decl.kind {
+                DeclKind::Def { name, .. } => {
+                    if let Some(Symbol::Def(id)) = self.lookup_symbol(&name.text) {
+                        if matches!(self.defs[id], DefState::Pending(..)) {
+                            self.defs_above = id;
+                            self.def_value(id);
+                            self.defs_above = id + 1;
+                        }
+                    }
+                }
+                DeclKind::Global { pattern, ty, value } => {
+                    let Some((id, of, export, at)) = globals.get(global_at) else { continue };
+                    if !std::ptr::eq(*of, decl) {
+                        continue;
+                    }
+                    global_at += 1;
+                    let PatternKind::Name(name) = &pattern.kind else { continue };
+                    self.global(*id, name, *ty, *value, decl.span, export.clone(), *at);
+                }
+                DeclKind::Func(_) => {
+                    if let Some((_, said)) = said_of.iter_mut().find(|(of, _)| std::ptr::eq(*of, decl)) {
+                        self.diagnostics.append(said);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.constant = false;
+        self.defs_above = self.defs.len();
 
         // 4. Bodies, in the order written
         let mut next_func = 0;
@@ -581,10 +596,9 @@ impl<'a> Checker<'a> {
     }
 
     /// The module's symbol of a name, as the code being checked sees it: a
-    /// constant sees no function, and no def declared below it.
+    /// constant sees no def declared below it.
     pub fn visible_symbol(&self, name: &str) -> Option<Symbol> {
         self.lookup_symbol(name).filter(|symbol| match symbol {
-            Symbol::Func(_) => !self.constant,
             Symbol::Def(id) => !self.constant || *id < self.defs_above,
             _ => true,
         })
@@ -596,6 +610,36 @@ impl<'a> Checker<'a> {
             return Some(Symbol::Def(id));
         }
         self.by_name.get(name).map(|&i| self.symbols[i].1)
+    }
+
+    /// Whether an expression calls a function of the module: it is no
+    /// constant then, whatever else is wrong with it.
+    fn calls_function(&self, e: ExprId) -> bool {
+        use ast::ExprKind::*;
+        let calls = |e: &ExprId| self.calls_function(*e);
+        match &self.ast.expr(e).kind {
+            Paren(a) | Unary { operand: a, .. } | Cast { expr: a, .. } | Annotation { expr: a, .. } | Field { expr: a, .. } => calls(a),
+            Binary { lhs, rhs, .. } => calls(lhs) || calls(rhs),
+            Call { callee, args } => {
+                let named = match &self.ast.expr(*callee).kind {
+                    Ident(name) => matches!(self.lookup_symbol(&name.text), Some(Symbol::Func(_))),
+                    Field { expr, name } => matches!(self.lookup_symbol(&name.text), Some(Symbol::Func(_))) || calls(expr),
+                    _ => false,
+                };
+                named || args.iter().filter_map(|a| a.value.as_ref()).any(calls)
+            }
+            _ => false,
+        }
+    }
+
+    /// The name of a `do` or a `loop` is that of none around it in its
+    /// function: a `break` names one of them.
+    fn label_is_new(&mut self, label: &Option<ast::Name>) {
+        let Some(label) = label else { return };
+        if self.frames.iter().any(|f| f.label.as_deref() == Some(&label.text)) {
+            let message = format!("'{}' already names a do or loop around this one: give this one another name", label.text);
+            self.error(label.span.start, message);
+        }
     }
 
     /// An inline function that calls itself, directly or through other
@@ -765,9 +809,9 @@ impl<'a> Checker<'a> {
         match &self.defs[id] {
             DefState::Done(value) => return value.clone(),
             DefState::Busy => return None,
-            DefState::Pending(_) => {}
+            DefState::Pending(..) => {}
         }
-        let DefState::Pending(value) = std::mem::replace(&mut self.defs[id], DefState::Busy) else { unreachable!() };
+        let DefState::Pending(value, at) = std::mem::replace(&mut self.defs[id], DefState::Busy) else { unreachable!() };
         let was = std::mem::replace(&mut self.constant, true);
         let expr = self.infer(value);
         self.constant = was;
@@ -775,6 +819,10 @@ impl<'a> Checker<'a> {
             None
         } else if expr.constant().is_some() || matches!(expr.ty, Ty::Lit(_)) {
             Some(expr)
+        } else if self.types().is_number(expr.ty()) || expr.ty() == TyId::BOOL {
+            // (a number that is computed where the program runs)
+            self.error(at, "def value must be a compile-time constant");
+            None
         } else {
             self.unsupported(expr.span, "a def whose value is not a number");
             None
@@ -828,8 +876,9 @@ impl<'a> Checker<'a> {
         let ty = expr.ty();
         self.globals[id.0 as usize].ty = declared.unwrap_or(ty);
         if ty == TyId::ERROR {
-            // A value of another type than the global's is still asked to be a constant
-            if !matches!(expr.kind, hir::ExprKind::Error) {
+            // A value of another type than the global's is still asked to
+            // be a constant, and so is one that is refused and calls a function
+            if !matches!(expr.kind, hir::ExprKind::Error) || self.calls_function(value) {
                 self.error(expr.span.start, "global initializer must be a compile-time constant");
             }
             return;
@@ -1163,7 +1212,7 @@ impl<'a> Checker<'a> {
                     // A test's own def, from here to the end of the test.
                     // It takes any name, and is the name from here on.
                     let id = self.defs.len();
-                    self.defs.push(DefState::Pending(*value));
+                    self.defs.push(DefState::Pending(*value, decl.span.start));
                     self.defs_above = id;
                     self.def_value(id);
                     self.defs_above = self.defs.len();
@@ -1286,6 +1335,7 @@ impl<'a> Checker<'a> {
                 out.push(Stmt::While { cond, body });
             }
             StmtKind::Loop { label, body } => {
+                self.label_is_new(label);
                 let label = label.as_ref().map(|l| l.text.clone());
                 self.frames.push(Frame {
                     kind: FrameKind::Loop,
@@ -1301,6 +1351,7 @@ impl<'a> Checker<'a> {
                 out.push(Stmt::Loop { label, body });
             }
             StmtKind::Do { label, body } => {
+                self.label_is_new(label);
                 let label = label.as_ref().map(|l| l.text.clone());
                 self.frames.push(Frame {
                     kind: FrameKind::Do,
@@ -1356,6 +1407,7 @@ impl<'a> Checker<'a> {
                     match label {
                         None if self.cx.nested.is_some() => self.error(at, "cannot break out of a nested function"),
                         None => self.error(at, "cannot break outside a loop or do"),
+                        Some(label) if self.names_outside(&label.text) => self.error(at, "cannot break out of a nested function"),
                         Some(label) => {
                             self.error(label.span.start, format!("'{}' names no do block or loop around this break", label.text))
                         }
@@ -1386,22 +1438,23 @@ impl<'a> Checker<'a> {
                 let frame = match frame {
                     Some(frame) if self.frames[frame].kind == FrameKind::Loop => frame,
                     Some(_) => {
-                        self.unsupported(stmt.span, "a continue that names a do");
+                        let label = label.as_ref().expect("a do is found by its name");
+                        let message = format!(
+                            "'{0}' is a do, which has no head to continue to: break {0} leaves it, and continue goes to the head of a loop",
+                            label.text
+                        );
+                        self.error(label.span.start, message);
                         return;
                     }
                     None => {
                         match label {
-                            Some(label) => self.unsupported(label.span, "a continue that names no loop"),
-                            None if self.cx.nested.is_some() && self.frames.is_empty() => {
-                                self.error(at, "cannot continue out of a nested function")
+                            Some(label) if self.names_outside(&label.text) => self.error(at, "cannot continue out of a nested function"),
+                            Some(label) => {
+                                self.error(label.span.start, format!("'{}' names no do block or loop around this continue", label.text))
                             }
+                            None if self.cx.nested.is_some() => self.error(at, "cannot continue out of a nested function"),
                             None if self.frames.is_empty() => self.error(at, "cannot continue outside a loop"),
-                            None => {
-                                // The word after `continue` is where the released compiler says it
-                                let after = at + "continue".len() as u32;
-                                let _ = after;
-                                self.error(at, "cannot continue outside a loop: a do has no head to continue to, and break leaves it")
-                            }
+                            None => self.error(at, "cannot continue outside a loop: a do has no head to continue to, and break leaves it"),
                         }
                         return;
                     }
