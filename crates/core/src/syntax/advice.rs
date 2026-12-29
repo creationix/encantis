@@ -2734,6 +2734,10 @@ mod tests {
             "def n =mut 2:u8\ndata cell = mut n",
             "def k = g()\ndata d = mut k(1)",
             "data d = mut -mut'a'",
+            // (a name in a type of the value is a name of the value, and what a statement binds is none)
+            "def x = 4\ndef n = 2:u32#x\ndata d = mut n",
+            "def n = (if true { let x = 1\n 2 } else { 2 }, 1)\ndata d = mut n",
+            "def n = (x: , y: 2)\ndata d = mut n",
         ] {
             assert!(parse(read).is_ok(), "{read}");
         }
@@ -2747,6 +2751,8 @@ mod tests {
         assert_eq!(says("def k = 5:u8\ndata d = mut -k"), (2, 10, not_before("-k")));
         assert_eq!(says("def n = 2:u8\ndata cell = mut n:u8"), (2, 13, not_before("n:u8")));
         assert_eq!(says("def a = 5\ndef a = f()\ndata d = mut a"), (3, 10, not_before("a")));
+        assert_eq!(says("def n = 2:u32#x\ndata d = mut n"), (2, 10, not_before("n")));
+        assert_eq!(says("def n = (if true { for i in 3 { x = i } } else { 2 }, 1)\ndata d = mut n"), (2, 10, not_before("n")));
         // Called or reached, a def that is a literal is the literal meant
         assert_eq!(says("def k = 5\ndata d = mut k(1)"), (2, 10, "mut goes on the literal itself: write (mut k)(1)".to_string()));
         assert_eq!(says("def k = (1, 2)\ndata d = mut k.0"), (2, 10, "mut goes on the literal itself: write (mut k).0".to_string()));

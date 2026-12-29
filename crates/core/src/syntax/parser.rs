@@ -368,6 +368,14 @@ struct Defs<'a> {
     then: Vec<DefIs>,
 }
 
+/// What is asked of a def's value: of an expression by itself, of each
+/// name in it, and what is answered for what is not looked into.
+struct Look<'a> {
+    whole: &'a dyn Fn(&ExprKind) -> bool,
+    ask: &'a dyn Fn(&Name) -> bool,
+    unseen: bool,
+}
+
 fn holds(span: &Span, at: u32) -> bool {
     span.start <= at && at < span.end
 }
@@ -522,26 +530,96 @@ impl<'a> Defs<'a> {
         }
     }
 
+    /// Whether an expression in a value answers `whole` by itself, or a
+    /// name in it answers `ask`: the names of its types too, a bound's or
+    /// a length's, and those in the blocks of an `if`.
+    fn any_in(&self, value: ExprId, look: &Look) -> bool {
+        let kind = &self.ast.expr(value).kind;
+        if (look.whole)(kind) {
+            return true;
+        }
+        let inside = match kind {
+            ExprKind::Ident(name) => return (look.ask)(name),
+            ExprKind::Cast { ty, .. } | ExprKind::Annotation { ty, .. } | ExprKind::Sizeof(ty) | ExprKind::Type(ty) => {
+                self.any_in_type(*ty, look)
+            }
+            ExprKind::If { branches, else_block } => {
+                branches.iter().map(|branch| branch.block).chain(*else_block).any(|block| self.any_in_block(block, look))
+            }
+            _ => false,
+        };
+        inside || self.parts(value).into_iter().any(|part| self.any_in(part, look))
+    }
+
+    fn any_in_type(&self, ty: TypeId, look: &Look) -> bool {
+        let value = |value: &ExprId| self.any_in(*value, look);
+        let of = |ty: &TypeId| self.any_in_type(*ty, look);
+        match &self.ast.ty(ty).kind {
+            TypeKind::Prim { bound, .. } => match bound {
+                Some(Bound::Name(name)) => (look.ask)(name),
+                Some(Bound::Number(bound) | Bound::Expr(bound)) => value(bound),
+                None => false,
+            },
+            TypeKind::Named(_) => false,
+            TypeKind::Apply { args, .. } => args.iter().any(|arg| match arg {
+                TypeArg::Type(ty) => of(ty),
+                TypeArg::Value(given) => value(given),
+            }),
+            TypeKind::Optional(to) | TypeKind::Pointer { to, .. } | TypeKind::ManyPointer { to, .. } => of(to),
+            TypeKind::Slice { of: element, .. } => of(element),
+            TypeKind::Array { len, of: element, .. } => matches!(len, ArrayLen::Expr(len) if value(len)) || of(element),
+            TypeKind::Composite(fields) => fields.iter().any(|field| of(&field.ty)),
+            TypeKind::Func { param, result } => of(param) || of(result),
+        }
+    }
+
+    /// The statements of a block in a value. What a statement binds or a
+    /// pattern assigns to is no name of the value; a declaration other
+    /// than a function answers `unseen`.
+    fn any_in_block(&self, block: BlockId, look: &Look) -> bool {
+        let value = |value: &ExprId| self.any_in(*value, look);
+        let maybe = |given: &Option<ExprId>| given.as_ref().is_some_and(value);
+        let inner = |block: &BlockId| self.any_in_block(*block, look);
+        self.ast.block(block).stmts.iter().any(|stmt| match &self.ast.stmt(*stmt).kind {
+            StmtKind::Item(decl) => match &decl.kind {
+                DeclKind::Func(func) => {
+                    let of = |ty: &TypeId| self.any_in_type(*ty, look);
+                    let typed = |param: &Param| matches!(&param.kind, ParamKind::Value { ty, .. } if of(ty));
+                    func.sig.params.iter().any(typed)
+                        || func.sig.result.as_ref().is_some_and(of)
+                        || match &func.body {
+                            Body::Block(body) => inner(body),
+                            Body::Arrow(body) => value(body),
+                        }
+                }
+                _ => look.unseen,
+            },
+            StmtKind::PatternAssign { value: given, .. } => value(given),
+            StmtKind::Let { ty, value: given, .. } => ty.is_some_and(|ty| self.any_in_type(ty, look)) || maybe(given),
+            StmtKind::While { cond: Cond::Expr(cond) | Cond::Let { value: cond, .. }, body } => value(cond) || inner(body),
+            StmtKind::For { iter, body, .. } => value(iter) || inner(body),
+            StmtKind::Loop { body, .. } | StmtKind::Do { body, .. } => inner(body),
+            StmtKind::Return { value: given, when } => maybe(given) || maybe(when),
+            StmtKind::Break { when, .. } | StmtKind::Continue { when, .. } => maybe(when),
+            StmtKind::Defer(given) | StmtKind::Assert(given) | StmtKind::Expr(given) => value(given),
+            StmtKind::Assign { target, value: given, .. } => value(target) || value(given),
+        })
+    }
+
     /// Whether a def's value names something, or lays out a literal: such a
     /// def stays its name where it is used. A name in it that is a def of
     /// numbers alone is those numbers.
     fn holds_name(&self, value: ExprId, first: bool) -> bool {
-        let expr = self.ast.expr(value);
-        match &expr.kind {
-            ExprKind::Ident(name) => self.find(&name.text, expr.span.start, first).is_none_or(|found| self.is(found).stays),
-            ExprKind::Str(_) | ExprKind::Array(_) | ExprKind::Repeat { .. } | ExprKind::TypeName(_) | ExprKind::If { .. } => true,
-            ExprKind::Tuple(args) => args.iter().any(|arg| arg.value.is_none_or(|part| self.holds_name(part, first))),
-            _ => self.parts(value).into_iter().any(|part| self.holds_name(part, first)),
-        }
+        let whole =
+            |kind: &ExprKind| matches!(kind, ExprKind::Str(_) | ExprKind::Array(_) | ExprKind::Repeat { .. } | ExprKind::TypeName(_));
+        let ask = |name: &Name| self.find(&name.text, name.span.start, first).is_none_or(|found| self.is(found).stays);
+        self.any_in(value, &Look { whole: &whole, ask: &ask, unseen: true })
     }
 
     /// Whether a def's value names a def that is known later.
     fn uses_later(&self, value: ExprId, first: bool) -> bool {
-        let expr = self.ast.expr(value);
-        match &expr.kind {
-            ExprKind::Ident(name) => self.find(&name.text, expr.span.start, first).is_some_and(|found| self.is(found).later),
-            _ => self.parts(value).into_iter().any(|part| self.uses_later(part, first)),
-        }
+        let ask = |name: &Name| self.find(&name.text, name.span.start, first).is_some_and(|found| self.is(found).later);
+        self.any_in(value, &Look { whole: &|_| false, ask: &ask, unseen: false })
     }
 
     /// Whether a value that names nothing is a literal `mut` can stand
