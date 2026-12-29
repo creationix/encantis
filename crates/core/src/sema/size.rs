@@ -29,7 +29,7 @@ use crate::span::Span;
 use crate::syntax::ast::{self, Body, Cond, DeclKind, ExprId, StmtId, StmtKind};
 
 /// The most registers a function has.
-const MAX_FUNCTION_REGISTERS: u64 = 50000;
+pub(super) const MAX_FUNCTION_REGISTERS: u64 = 50000;
 
 /// What the checker saw of an expression where it inferred it.
 #[derive(Clone, Copy)]
@@ -107,12 +107,10 @@ struct Counter<'c, 'a> {
     meets: Option<TyId>,
     finals: &'c Finals,
     uses: Vec<Use>,
-    /// The ifs that give a value: its spans, and where it starts
-    blocks: Vec<(Vec<Span>, TyId, u64, u32)>,
+    /// The ifs and the `??` that give a value: what it is, its spans, and
+    /// where it starts
+    blocks: Vec<(&'static str, Vec<Span>, TyId, u64, u32)>,
     exits: HashMap<StmtId, u64>,
-    /// In a literal after `&`, which is laid out in memory: its constants
-    /// are data, and only what is computed is stored by the function
-    laid: u32,
 }
 
 impl<'a> Checker<'a> {
@@ -146,9 +144,19 @@ impl<'a> Checker<'a> {
     /// which of its ifs give more than a wasm block does.
     pub(super) fn check_size(&mut self, owner: &str, span: Span, body: Counted<'a>, typed: &[Stmt], block_body: bool) {
         let has_errors = |checker: &Self| checker.diagnostics.iter().any(|d| d.span.start >= span.start && d.span.start < span.end);
+        // (a literal in memory with more stores than a function computes,
+        // which were not written out: the count below says so)
+        let unstored = std::mem::take(&mut self.unstored);
         if has_errors(self) {
             return;
         }
+        self.count_size(owner, span, body, typed, block_body);
+        if let (Some(&at), false) = (unstored.first(), has_errors(self)) {
+            self.unsupported(at, "this literal in memory");
+        }
+    }
+
+    fn count_size(&mut self, owner: &str, span: Span, body: Counted<'a>, typed: &[Stmt], block_body: bool) {
         // (the typed tree is looked at once: each question after is a lookup)
         let finals = finals_of(typed);
         let mut counter = Counter {
@@ -162,7 +170,6 @@ impl<'a> Checker<'a> {
             uses: Vec::new(),
             blocks: Vec::new(),
             exits: HashMap::new(),
-            laid: 0,
         };
         // Each register of its parameters and variables
         let captured: HashSet<u32> = self.cx.captures.iter().map(|c| c.local.0).collect();
@@ -185,15 +192,17 @@ impl<'a> Checker<'a> {
         let Counter { mut uses, blocks, .. } = counter;
         // A block's value, which a wasm block gives back
         let mut said = false;
-        for (spans, ty, n, at) in blocks {
-            let ty = finals.ty(&spans).unwrap_or(ty);
+        for (what, spans, ty, n, at) in blocks {
+            // (a `??` gives an element of memory, whose type it had at once:
+            // where a part of it is read, the tree has its address)
+            let ty = if what == "a ??" && ty != TyId::ERROR { ty } else { finals.ty(&spans).unwrap_or(ty) };
             let n = if ty == TyId::ERROR { n } else { self.types().count(ty) };
             if n > MAX_REGISTERS {
                 let shown = self.show(ty);
                 self.error(
                     at,
                     format!(
-                        "an if that gives {shown} gives {n} registers, more than the {MAX_REGISTERS} a wasm block gives back — let it give a pointer to the value instead"
+                        "{what} that gives {shown} gives {n} registers, more than the {MAX_REGISTERS} a wasm block gives back — let it give a pointer to the value instead"
                     ),
                 );
                 said = true;
@@ -214,7 +223,8 @@ impl<'a> Checker<'a> {
                 Shown::Nothing => None,
                 Shown::Variable(name, ty) => Some(format!("{name}: {} is {}", self.show(ty), u.n)),
                 Shown::Value(spans, standing, ty, copies) => {
-                    let ty = finals.ty(&spans).or_else(|| finals.ty(&standing)).unwrap_or(ty);
+                    let laid = || spans.iter().rev().find_map(|span| self.laid_types.get(span).copied());
+                    let ty = finals.ty(&spans).or_else(|| finals.ty(&standing)).or_else(laid).unwrap_or(ty);
                     let times = if copies > 1 { format!(", written out {copies} times,") } else { String::new() };
                     Some(format!("{}{times} is {}", self.show(ty), u.n))
                 }
@@ -266,10 +276,60 @@ impl<'a> Counter<'_, 'a> {
             ast::ExprKind::Paren(inner) | ast::ExprKind::Annotation { expr: inner, .. } => self.is_place(*inner),
             // (a def's name is its value)
             ast::ExprKind::Ident(_) => self.seen(id).def.is_none(),
+            // (what a pointer points to lies in memory)
+            ast::ExprKind::Deref(_) => true,
+            // A part of what lies in memory is read where it lies, however
+            // its address is computed
             ast::ExprKind::Field { expr, .. } | ast::ExprKind::TupleIndex { expr, .. } | ast::ExprKind::Index { expr, .. } => {
-                self.is_place(*expr)
+                let of = self.seen(self.inner(*expr).0).ty;
+                self.checker.types().is_pointer(of) || self.is_place(*expr)
             }
             _ => false,
+        }
+    }
+
+    /// Whether an array literal was given where an address or a slice is
+    /// wanted, and laid out in memory.
+    fn laid_out(&self, id: ExprId) -> bool {
+        let types = self.checker.types();
+        let ty = self.seen(id).ty;
+        types.is_pointer(ty) || matches!(types.kind(ty), TyKind::Slice { .. })
+    }
+
+    /// An element of a literal laid out in memory: a constant one is data,
+    /// and only one known where the program runs is stored, by code.
+    fn in_memory(&mut self, written: ExprId, n: u64) {
+        let ast = self.checker.ast;
+        let (id, spans) = self.inner(written);
+        let e = ast.expr(id);
+        let literal = matches!(
+            e.kind,
+            ast::ExprKind::Int { .. }
+                | ast::ExprKind::Float(_)
+                | ast::ExprKind::Codepoint(_)
+                | ast::ExprKind::Bool(_)
+                | ast::ExprKind::Str(_)
+        );
+        // (or a constant of a type, which is bytes of the data as well)
+        if literal || self.one(id, &spans) || self.checker.laid_types.contains_key(&e.span) {
+            return;
+        }
+        match &e.kind {
+            ast::ExprKind::Array(elements) => {
+                for element in elements {
+                    self.in_memory(*element, n);
+                }
+            }
+            ast::ExprKind::Repeat { value, count } => {
+                let times = self.repeats(id, *count);
+                self.in_memory(*value, n.saturating_mul(times));
+            }
+            ast::ExprKind::Tuple(args) => {
+                for value in args.iter().filter_map(|arg| arg.value) {
+                    self.in_memory(value, n);
+                }
+            }
+            _ => self.value(id, n, false, false),
         }
     }
 
@@ -362,27 +422,51 @@ impl<'a> Counter<'_, 'a> {
         }
         let own = !held && !(part && self.is_place(id));
         match &e.kind {
-            ast::ExprKind::Binary { lhs, rhs, .. } => {
+            ast::ExprKind::Binary { op, lhs, rhs } => {
                 if own {
                     self.count(&spans, seen, n);
+                }
+                if matches!(op, ast::BinOp::Coalesce) {
+                    self.blocks.push(("a ??", spans.clone(), seen.ty, seen.registers, e.span.start));
                 }
                 if one {
                     return;
                 }
                 self.operands(&[*lhs, *rhs], here, n);
             }
+            // An array after `&` is laid out in memory: it is its address,
+            // and of its elements only what is computed is stored
             ast::ExprKind::Unary { op: ast::UnOp::Ref, operand }
-                if matches!(
-                    ast.expr(self.inner(*operand).0).kind,
-                    ast::ExprKind::Tuple(_) | ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. }
-                ) =>
+                if matches!(ast.expr(self.inner(*operand).0).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. }) =>
             {
                 if own {
                     self.count(&spans, seen, n);
                 }
-                self.laid += 1;
-                self.value(*operand, n, false, false);
-                self.laid -= 1;
+                let (literal, literal_spans) = self.inner(*operand);
+                self.count(&literal_spans, Seen { ty: seen.ty, registers: 1, literal: false, def: None }, n);
+                self.in_memory(literal, n);
+            }
+            // What `&` takes the address of is not computed
+            ast::ExprKind::Unary { op: ast::UnOp::Ref, operand } => {
+                if own {
+                    self.count(&spans, seen, n);
+                }
+                self.value(*operand, n, true, false);
+            }
+            ast::ExprKind::Deref(operand) => {
+                if own {
+                    self.count(&spans, seen, n);
+                }
+                self.value(*operand, n, true, false);
+            }
+            ast::ExprKind::Range { expr, from, to } => {
+                if own {
+                    self.count(&spans, seen, n);
+                }
+                self.value(*expr, n, true, false);
+                for bound in from.iter().chain(to) {
+                    self.value(*bound, n, false, false);
+                }
             }
             ast::ExprKind::Unary { operand, .. } => {
                 if own {
@@ -452,6 +536,13 @@ impl<'a> Counter<'_, 'a> {
             }
             // A literal is its elements
             ast::ExprKind::Tuple(args) => self.arguments(args, n, held, None),
+            // (one given to an address is laid out in memory)
+            ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } if self.laid_out(id) => {
+                if own {
+                    self.count(&spans, seen, n);
+                }
+                self.in_memory(id, n);
+            }
             ast::ExprKind::Array(elements) => {
                 for element in elements {
                     self.value(*element, n, false, held);
@@ -465,7 +556,7 @@ impl<'a> Counter<'_, 'a> {
                 if own {
                     self.count(&spans, seen, n);
                 }
-                self.blocks.push((spans, seen.ty, seen.registers, e.span.start));
+                self.blocks.push(("an if", spans, seen.ty, seen.registers, e.span.start));
                 for branch in branches {
                     if let Cond::Expr(cond) = &branch.cond {
                         self.value(*cond, n, false, false);
@@ -479,15 +570,7 @@ impl<'a> Counter<'_, 'a> {
             ast::ExprKind::Type(_) => {}
             // A name, a literal, sizeof
             _ => {
-                let constant = matches!(
-                    e.kind,
-                    ast::ExprKind::Int { .. }
-                        | ast::ExprKind::Float(_)
-                        | ast::ExprKind::Codepoint(_)
-                        | ast::ExprKind::Bool(_)
-                        | ast::ExprKind::Str(_)
-                );
-                if own && !(self.laid > 0 && constant) {
+                if own {
                     self.count(&spans, seen, n);
                 }
             }
@@ -519,9 +602,10 @@ impl<'a> Counter<'_, 'a> {
 
     /// How many times `[v; count]` writes `v` out.
     fn repeats(&self, id: ExprId, count: ExprId) -> u64 {
-        let seen = self.seen(id);
-        let _ = count;
-        match self.checker.types().kind(seen.ty) {
+        if let Some(times) = self.checker.repeat_times.get(&count) {
+            return *times as u64;
+        }
+        match self.checker.types().kind(self.seen(id).ty) {
             TyKind::Array { len, .. } => *len as u64,
             _ => 1,
         }
@@ -680,7 +764,14 @@ impl<'a> Counter<'_, 'a> {
                 StmtKind::PatternAssign { value, .. } => self.value(*value, n, false, false),
                 StmtKind::Assign { target, value, .. } => {
                     self.target(*target, n);
-                    self.value(*value, n, false, false);
+                    // What is written to memory as bytes is never held in
+                    // registers: a fill of one byte is nothing computed,
+                    // and of a copy only what finds its source is
+                    match self.checker.stores.get(value) {
+                        Some(super::check::Stored::Fill) => {}
+                        Some(super::check::Stored::Bytes) => self.value(*value, n, true, false),
+                        None => self.value(*value, n, false, false),
+                    }
                 }
                 StmtKind::Expr(e) | StmtKind::Assert(e) => self.value(*e, n, false, false),
                 StmtKind::Return { value, when } => {
@@ -785,12 +876,15 @@ fn find_in_stmt(stmt: &Stmt, finals: &mut Finals) {
 
 fn find_in_expr(e: &Expr, finals: &mut Finals) {
     let implicit = matches!(e.kind, ExprKind::Convert(hir::Conversion::Widen, _));
-    if !implicit || !finals.at.contains_key(&e.span) {
+    let own = |finals: &mut Finals| {
         let ty = match e.ty {
             Ty::Is(ty) => Some(ty),
             Ty::Lit(_) => None,
         };
         finals.at.insert(e.span, (ty, matches!(e.kind, ExprKind::Const(_))));
+    };
+    if !implicit || !finals.at.contains_key(&e.span) {
+        own(finals);
     }
     match &e.kind {
         ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
@@ -848,5 +942,10 @@ fn find_in_expr(e: &Expr, finals: &mut Finals) {
         | ExprKind::Global(_)
         | ExprKind::Data(_)
         | ExprKind::Stored => {}
+    }
+    // What is read of memory is what is written there: the address it is
+    // read at is computed where the same expression stands, and is not it
+    if matches!(e.kind, ExprKind::At { .. } | ExprKind::Checked { .. } | ExprKind::Range { .. }) {
+        own(finals);
     }
 }

@@ -517,6 +517,19 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
             }
         }
     }
+    // (and what any of those holds the address of)
+    let mut reached: Vec<usize> = (0..data.len()).filter(|&i| live[i]).collect();
+    while let Some(i) = reached.pop() {
+        let mut named = Vec::new();
+        data[i].bytes.named(&mut named);
+        for inner in named {
+            let inner = inner.0 as usize;
+            if inner < live.len() && !live[inner] {
+                live[inner] = true;
+                reached.push(inner);
+            }
+        }
+    }
     // What `@` places is kept clear of everything else
     for (i, datum) in data.iter().enumerate() {
         if let Some(at) = datum.at {

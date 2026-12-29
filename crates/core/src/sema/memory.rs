@@ -8,7 +8,7 @@
 //! address. A write names the node (`Stmt::Store`).
 
 use num_bigint::BigInt;
-use num_traits::ToPrimitive;
+use num_traits::{ToPrimitive, Zero};
 
 use super::check::{Checker, Named, Symbol};
 use super::consts::Const;
@@ -265,10 +265,16 @@ impl<'a> Checker<'a> {
         }
         if laid {
             let cell = self.cell(value, false, span);
-            if let (None, ExprKind::Data(id) | ExprKind::Cell { data: id, .. }) = (want, &cell.kind) {
-                self.open_cells.insert(*id);
-                // (with no type given it is laid out where its function ends)
-                self.fresh.push(*id);
+            if let ExprKind::Data(id) | ExprKind::Cell { data: id, .. } = &cell.kind {
+                if want.is_none() {
+                    self.open_cells.insert(*id);
+                    // (with no type given it is laid out where its function ends)
+                    self.fresh.push(*id);
+                } else if self.open_cells.remove(id) {
+                    // (looked at with no type before, it has one now, and
+                    // its turn is where it is written)
+                    self.fresh.retain(|fresh| fresh != id);
+                }
             }
             return cell;
         }
@@ -341,6 +347,99 @@ impl<'a> Checker<'a> {
         e
     }
 
+    /// A literal written out again, for an error that shows how to write
+    /// it: in full where it is short, else as its brackets or quotes
+    /// around an ellipsis.
+    pub fn written_literal(&self, e: ExprId) -> String {
+        let full = self.literal_text(e);
+        if full.encode_utf16().count() <= 40 {
+            return full;
+        }
+        match &self.ast.expr(self.ungrouped(e)).kind {
+            ast::ExprKind::Int { .. }
+            | ast::ExprKind::Float(_)
+            | ast::ExprKind::Str(_)
+            | ast::ExprKind::Codepoint(_)
+            | ast::ExprKind::Bool(_)
+            | ast::ExprKind::None => "\"...\"".to_string(),
+            ast::ExprKind::Tuple(_) => "(...)".to_string(),
+            _ => "[...]".to_string(),
+        }
+    }
+
+    /// Each part of a literal as the language writes it; `...` for a part
+    /// that is no literal, name or call.
+    fn literal_text(&self, e: ExprId) -> String {
+        let ast = self.ast;
+        let spelled = |codepoints: &mut dyn Iterator<Item = u32>, quote: char| {
+            let mut out = String::from(quote);
+            for cp in codepoints {
+                match char::from_u32(cp) {
+                    Some(c) if c == quote || c == '\\' => {
+                        out.push('\\');
+                        out.push(c);
+                    }
+                    Some('\n') => out.push_str("\\n"),
+                    Some('\t') => out.push_str("\\t"),
+                    Some('\r') => out.push_str("\\r"),
+                    _ if cp < 0x20 || cp == 0x7f => out.push_str(&format!("\\x{cp:02x}")),
+                    Some(c) => out.push(c),
+                    None => {}
+                }
+            }
+            out.push(quote);
+            out
+        };
+        let args = |args: &[ast::Arg]| {
+            let parts: Vec<String> = args
+                .iter()
+                .map(|arg| match (&arg.name, arg.value) {
+                    (Some(name), Some(value)) => format!("{}: {}", name.text, self.literal_text(value)),
+                    (Some(name), None) => format!("{}:", name.text),
+                    (None, Some(value)) => self.literal_text(value),
+                    (None, None) => "...".to_string(),
+                })
+                .collect();
+            parts.join(", ")
+        };
+        match &ast.expr(e).kind {
+            ast::ExprKind::Int { negative, radix, digits } => {
+                let digits: String = digits.chars().filter(|c| *c != '_').collect();
+                let Some(value) = BigInt::parse_bytes(digits.as_bytes(), *radix) else { return "...".to_string() };
+                let sign = if *negative && !value.is_zero() { "-" } else { "" };
+                if *radix == 16 {
+                    format!("{sign}0x{}", value.to_str_radix(16))
+                } else {
+                    format!("{sign}{value}")
+                }
+            }
+            ast::ExprKind::Float(written) => {
+                let digits: String = written.chars().filter(|c| *c != '_').collect();
+                digits.parse::<f64>().map_or_else(|_| written.clone(), super::consts::show_f64)
+            }
+            ast::ExprKind::Codepoint(cp) => spelled(&mut std::iter::once(*cp), '\''),
+            ast::ExprKind::Bool(b) => b.to_string(),
+            ast::ExprKind::None => "none".to_string(),
+            ast::ExprKind::Str(bytes) => match std::str::from_utf8(bytes) {
+                Ok(text) => spelled(&mut text.chars().map(|c| c as u32), '"'),
+                Err(_) => format!("x\"{}\"", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+            },
+            ast::ExprKind::Array(elements) => {
+                format!("[{}]", elements.iter().map(|&element| self.literal_text(element)).collect::<Vec<_>>().join(", "))
+            }
+            ast::ExprKind::Repeat { value, count } => format!("[{}; {}]", self.literal_text(*value), self.literal_text(*count)),
+            ast::ExprKind::Tuple(parts) => format!("({})", args(parts)),
+            ast::ExprKind::Unary { op: UnOp::Mut, operand } => format!("mut {}", self.literal_text(*operand)),
+            ast::ExprKind::Annotation { expr, ty } => {
+                format!("{}:{}", self.literal_text(*expr), ast.ty(*ty).span.text(self.source))
+            }
+            ast::ExprKind::Paren(inner) => format!("({})", self.literal_text(*inner)),
+            ast::ExprKind::Ident(name) | ast::ExprKind::TypeName(name) => name.text.clone(),
+            ast::ExprKind::Call { callee, args: given } => format!("{}({})", self.literal_text(*callee), args(given)),
+            _ => "...".to_string(),
+        }
+    }
+
     /// What `&` is written before, seen through parentheses and a type
     /// written on it.
     fn addressed(&self, operand: ExprId) -> ExprId {
@@ -364,6 +463,19 @@ impl<'a> Checker<'a> {
     /// to a pointer is a cell of its own. `shown`: the type a message
     /// says the literal is given to.
     pub fn laid(&mut self, e: ExprId, want: TyId, shown: TyId) -> Expr {
+        self.laying += 1;
+        let value = self.laid_as(e, want, shown);
+        self.laying -= 1;
+        // (a function's count asks what each literal was given as)
+        self.saw(e, &value);
+        let inner = self.ungrouped(e);
+        if inner != e {
+            self.saw(inner, &value);
+        }
+        value
+    }
+
+    fn laid_as(&mut self, e: ExprId, want: TyId, shown: TyId) -> Expr {
         let ast = self.ast;
         let inner = self.ungrouped(e);
         let span = ast.expr(e).span;
@@ -693,21 +805,22 @@ impl<'a> Checker<'a> {
     /// The bytes of a value as it lies in memory, `at` bytes into its
     /// cell. A part that is no constant is zeros, and is given with where
     /// it lies. None for a value that has no bytes of its own.
-    fn lay_of(&mut self, value: Expr, at: u32, top: bool, stores: &mut Vec<(u32, Expr)>) -> Option<Lay> {
+    fn lay_of(&mut self, value: Expr, at: u32, top: bool, stores: &mut Vec<(Option<u32>, Expr)>) -> Option<Lay> {
         let ty = value.ty();
+        let value_span = value.span;
         let size = self.types().size(ty);
         match value.kind {
             // A literal laid out in a cell of its own, with parts of its
             // own to store: its address is a constant of this cell, and
             // its stores run where it is written
             ExprKind::Cell { data, .. } => {
-                stores.push((at, value));
+                stores.push((None, value));
                 Some(Lay::Address(data, 0))
             }
             ExprKind::Tuple { ref parts, .. } if value.is_inner_cell() => {
                 let (ExprKind::Cell { data, .. }, Some(Const::Int(len))) = (&parts[0].kind, parts[1].constant()) else { return None };
                 let lay = Lay::Seq(vec![Lay::Address(*data, 0), Lay::Bytes(self.const_bytes(&Const::Int(len.clone()), TyId::U32)?)]);
-                stores.push((at, value));
+                stores.push((None, value));
                 Some(lay)
             }
             ExprKind::Tuple { parts, order, .. } => {
@@ -753,20 +866,34 @@ impl<'a> Checker<'a> {
                 let one =
                     if top && !row { self.lay_element(*element, at, &mut inner)? } else { self.lay_of(*element, at, top, &mut inner)? };
                 if !inner.is_empty() {
-                    // (each copy of a part that is computed is stored)
-                    if n as u64 * inner.len() as u64 > 4096 {
-                        return None;
+                    // Each copy of a part that is computed is stored. More
+                    // stores than a function has registers are more than
+                    // it may compute: its count says so, and they are not
+                    // written out
+                    if n as u64 * inner.len() as u64 > super::size::MAX_FUNCTION_REGISTERS {
+                        self.unstored.push(value_span);
+                        return Some(Lay::Zeros(size));
                     }
                     for i in 0..n {
                         for (offset, value) in &inner {
-                            stores.push((offset + i * each as u32, value.clone()));
+                            stores.push((offset.map(|offset| offset + i * each as u32), value.clone()));
                         }
                     }
                 }
-                // Each copy of a cell that is written is a cell of its own
+                // Each copy of a cell that is written through its address is
+                // a cell of its own. (One that stores parts of its own is
+                // written by this literal alone, and is one cell.)
+                let mut stored = HashSet::new();
+                for (_, value) in &inner {
+                    value.each(&mut |e| {
+                        if let ExprKind::Cell { data, .. } = &e.kind {
+                            stored.insert(*data);
+                        }
+                    });
+                }
                 let mut cells = Vec::new();
                 one.named(&mut cells);
-                if cells.iter().any(|id| self.program.data[id.0 as usize].own) {
+                if cells.iter().any(|id| self.program.data[id.0 as usize].own && !stored.contains(id)) {
                     if n > 65536 {
                         return None;
                     }
@@ -792,13 +919,17 @@ impl<'a> Checker<'a> {
                 let scalar = !self.is_compound(ty) && !matches!(self.types().kind(ty), TyKind::Slice { .. });
                 if scalar {
                     if let Some(c) = self.constant_value(&value) {
+                        // (a function's count shows it with this type)
+                        if !self.constant {
+                            self.laid_types.insert(value_span, ty);
+                        }
                         return Some(Lay::Bytes(self.const_bytes(&c, ty)?));
                     }
                 }
                 if size == 0 {
                     return Some(Lay::Zeros(0));
                 }
-                stores.push((at, value));
+                stores.push((Some(at), value));
                 Some(Lay::Zeros(size))
             }
         }
@@ -807,13 +938,25 @@ impl<'a> Checker<'a> {
     /// An element of an array written out as a cell. One of several
     /// registers with a part that is computed is stored whole, each time:
     /// its constant parts too, which are also its bytes.
-    fn lay_element(&mut self, value: Expr, at: u32, stores: &mut Vec<(u32, Expr)>) -> Option<Lay> {
+    fn lay_element(&mut self, value: Expr, at: u32, stores: &mut Vec<(Option<u32>, Expr)>) -> Option<Lay> {
         let ty = value.ty();
         let slice = matches!(self.types().kind(ty), TyKind::Slice { .. });
-        if (!self.is_compound(ty) && !slice) || value.is_inner_cell() {
+        let span = value.span;
+        // A literal laid out in a cell of its own that stores parts of its
+        // own is computed too: its address is stored
+        if value.is_inner_cell() {
+            if slice {
+                self.unsupported(span, "a slice that is computed, among the elements of a literal in memory");
+                return None;
+            }
+            let whole = value.clone();
+            let lay = self.lay_of(value, at, false, &mut Vec::new())?;
+            stores.push((Some(at), whole));
+            return Some(lay);
+        }
+        if !self.is_compound(ty) && !slice {
             return self.lay_of(value, at, false, stores);
         }
-        let span = value.span;
         let whole = value.clone();
         let mut computed = Vec::new();
         let lay = self.lay_of(value, at, false, &mut computed)?;
@@ -821,7 +964,7 @@ impl<'a> Checker<'a> {
             return Some(lay);
         }
         if !slice {
-            stores.push((at, whole));
+            stores.push((Some(at), whole));
             return Some(lay);
         }
         // (a slice's address and its length, each at its own address)
@@ -830,8 +973,8 @@ impl<'a> Checker<'a> {
             return None;
         }
         let (ptr, len) = (self.part(whole.clone(), 0, span), self.part(whole, 1, span));
-        stores.push((at, ptr));
-        stores.push((at + 4, len));
+        stores.push((Some(at), ptr));
+        stores.push((Some(at + 4), len));
         Some(lay)
     }
 
@@ -1137,7 +1280,7 @@ impl<'a> Checker<'a> {
         if !self.types().writable(declared) || mutable {
             return true;
         }
-        let (text, shown) = (self.ast.expr(written).span.text(self.source), self.show(declared));
+        let (text, shown) = (self.written_literal(written), self.show(declared));
         self.error(self.ast.expr(written).span.start, format!("a literal is constant: write `mut {text}` for a {shown}"));
         false
     }
@@ -1869,8 +2012,9 @@ impl<'a> Checker<'a> {
                     self.unsupported(span, "a writable cell that is no data's value");
                     return Some(Expr::error(span));
                 }
-                let cell = if self.laid_in.is_some() { self.inner_cell(value, false, span) } else { self.cell(value, false, span) };
-                return Some(cell);
+                // (written with `&`, it may compute parts of its own, in a
+                // literal laid out as well)
+                return Some(self.cell(value, false, span));
             }
             _ => return None,
         };
@@ -1880,7 +2024,7 @@ impl<'a> Checker<'a> {
         let span = ast.expr(e).span;
         let value = self.reference(*operand, span, Some(to));
         if !value.is_error() && self.types().writable(want) {
-            let (shown, written) = (self.show(want), ast.expr(*operand).span.text(self.source));
+            let (shown, written) = (self.show(want), self.written_literal(*operand));
             self.error(
                 ast.expr(*operand).span.start,
                 format!("{prefix}a literal is constant, and a {shown} is writable: declare a cell, `data name: {shown} = mut {written}`, and use its name, or allocate the memory (lib/stack.ents)"),

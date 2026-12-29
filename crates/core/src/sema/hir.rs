@@ -529,10 +529,12 @@ pub enum ExprKind {
     Data(DataId),
     /// The address of a literal laid out in memory, after the parts of it
     /// known only when the program runs are stored there, in the order
-    /// written: each with where it starts in the cell.
+    /// written: each with where it starts in the cell. One with no place
+    /// is a literal laid out in a cell of its own, whose address the bytes
+    /// have already: it is computed for what it stores itself.
     Cell {
         data: DataId,
-        stores: Vec<(u32, Expr)>,
+        stores: Vec<(Option<u32>, Expr)>,
     },
     /// In the value of a `Stmt::Store` that reads its place (`p.x += 1`):
     /// what the place holds, read at the address the store computed.
@@ -780,4 +782,54 @@ pub enum Stmt {
         cond: Expr,
         offset: u32,
     },
+}
+
+/// The most parts of a value that loads and stores move from one place in
+/// memory to another, or store as zeros: from six on it is one
+/// `memory.copy` or `memory.fill` (reference 11.4).
+pub const MOST_MOVED: u64 = 5;
+
+/// The byte a literal is made of, where it is constants whose bytes are
+/// all the same one (zeros, `[true; 8]`, `0xffff`). The checker asks where
+/// it counts a function's registers and lowering where it writes the
+/// store, so that a literal the one counts nothing for is one the other
+/// never holds.
+pub fn literal_byte(types: &Types, value: &Expr) -> Option<u8> {
+    use super::types::TyKind;
+    let ty = value.ty();
+    let compound = matches!(types.kind(ty), TyKind::Tuple(_) | TyKind::Array { .. } | TyKind::Slice { .. });
+    match &value.kind {
+        ExprKind::Tuple { parts, .. } if !matches!(types.kind(ty), TyKind::Slice { .. }) => {
+            let mut byte = None;
+            for part in parts {
+                let b = literal_byte(types, part)?;
+                if byte.is_some_and(|byte| byte != b) {
+                    return None;
+                }
+                byte = Some(b);
+            }
+            byte
+        }
+        ExprKind::Repeat(element, n) if *n > 0 => literal_byte(types, element),
+        ExprKind::Convert(_, inner) if compound => literal_byte(types, inner),
+        ExprKind::Const(c) => {
+            let size = types.size(ty);
+            if size == 0 {
+                return None;
+            }
+            match (c, types.kind(ty)) {
+                (Const::Bool(b), TyKind::Bool) => Some(*b as u8),
+                (Const::Float(f), TyKind::F32 | TyKind::F64) => (f.value == 0.0 && f.value.is_sign_positive()).then_some(0),
+                (Const::Int(v), TyKind::Int { .. }) => {
+                    let bits = super::consts::low_bits(v);
+                    let bits = if size >= 8 { bits } else { bits & ((1u64 << (size * 8)) - 1) };
+                    let byte = bits & 0xff;
+                    let all = if size >= 8 { u64::MAX / 255 * byte } else { ((1u64 << (size * 8)) - 1) / 255 * byte };
+                    (bits == all).then_some(byte as u8)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }

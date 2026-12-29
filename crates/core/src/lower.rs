@@ -1066,7 +1066,19 @@ impl<'a> FuncLower<'a> {
         let ty = e.ty();
         match &e.kind {
             ExprKind::Tuple { parts, order, .. } => {
-                let values: Vec<Vec<Instr>> = parts.iter().map(|part| self.values(part)).collect();
+                // (a literal in memory that stores parts of its own is its
+                // stores and then its address: no value by itself among the
+                // values of several, as the TypeScript compiler has it)
+                let values: Vec<Vec<Instr>> = parts
+                    .iter()
+                    .map(|part| match (&written(part).kind, self.values(part)) {
+                        (ExprKind::Cell { .. }, mut value) if value.len() == 1 => match value.pop() {
+                            Some(Instr::Seq(1, body)) => body,
+                            other => other.into_iter().collect(),
+                        },
+                        (_, value) => value,
+                    })
+                    .collect();
                 match order {
                     None => values.into_iter().flatten().collect(),
                     Some(order) => {

@@ -525,6 +525,17 @@ impl<'a> Checker<'a> {
                 self.branches = None;
                 value
             }
+            // (in a literal that is laid out, a literal that `&` lays out
+            // for a part that is an address is of the type the part
+            // points to, and takes its turn there)
+            ast::ExprKind::Unary { op: ast::UnOp::Ref, .. }
+                if self.laying > 0 && matches!(self.types().kind(layout), TyKind::Pointer { .. } | TyKind::Slice { .. }) =>
+            {
+                match self.reference_to(id, layout, "") {
+                    Some(value) => value,
+                    None => self.infer(id),
+                }
+            }
             _ => self.infer(id),
         };
         self.saw(id, &value);
@@ -655,6 +666,8 @@ impl<'a> Checker<'a> {
             self.error(at, format!("array length {n} is too large: an array has at most 4294967295 elements"));
             return None;
         };
+        // (a function's count writes the value out as many times)
+        self.repeat_times.insert(count, n);
         Some(n)
     }
 

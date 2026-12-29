@@ -8,7 +8,7 @@ use crate::wasm::{BulkOp, MemOp};
 /// The most parts of a value that loads and stores move from one place in
 /// memory to another, or store as one byte over and over: from six on, one
 /// `memory.copy` or `memory.fill` is smaller and not slower.
-const MOST_MOVED: u64 = 5;
+use crate::sema::hir::MOST_MOVED;
 
 /// The load of a scalar of a type.
 fn load_op(program: &Program, ty: TyId) -> MemOp {
@@ -771,16 +771,16 @@ impl FuncLower<'_> {
 
     /// A literal laid out in memory: its parts that are computed are
     /// stored, and its address is the value.
-    pub(super) fn cell(&mut self, data: hir::DataId, stores: &[(u32, Expr)]) -> Instr {
+    pub(super) fn cell(&mut self, data: hir::DataId, stores: &[(Option<u32>, Expr)]) -> Instr {
         let address = self.known.data[data.0 as usize] as i32;
         let mut body = Vec::new();
         // (each part's address is the cell's, that many bytes on)
         for (offset, value) in stores {
             // (a cell inside this one stores its own parts, and its
             // address is here already)
-            if value.is_inner_cell() {
+            let Some(offset) = offset else {
                 let mut inner = self.values(value);
-                let count = inner.len();
+                let count = self.types_of(value.ty()).len();
                 inner.extend((0..count).map(|_| Instr::Drop));
                 if count == 1 {
                     body.extend(inner);
@@ -788,52 +788,11 @@ impl FuncLower<'_> {
                     body.push(Instr::Block { label: String::new(), result: Vec::new(), body: inner });
                 }
                 continue;
-            }
+            };
             self.store_value(value.ty(), |_| Instr::I32Const(address.wrapping_add(*offset as i32)), 0, value, &mut body);
         }
         body.push(Instr::I32Const(address));
         Instr::Seq(1, body)
-    }
-
-    /// The byte a literal is made of, where it is constants whose bytes
-    /// are all the same one.
-    fn literal_byte(&self, value: &Expr) -> Option<u8> {
-        let types = &self.program.types;
-        let ty = value.ty();
-        match &value.kind {
-            ExprKind::Tuple { parts, .. } if !self.is_slice(ty) => {
-                let mut byte = None;
-                for part in parts {
-                    let b = self.literal_byte(part)?;
-                    if byte.is_some_and(|byte| byte != b) {
-                        return None;
-                    }
-                    byte = Some(b);
-                }
-                byte
-            }
-            ExprKind::Repeat(element, n) if *n > 0 => self.literal_byte(element),
-            ExprKind::Convert(_, inner) if self.compound(ty) => self.literal_byte(inner),
-            ExprKind::Const(c) => {
-                let size = types.size(ty);
-                if size == 0 {
-                    return None;
-                }
-                match (c, types.kind(ty)) {
-                    (Const::Bool(b), TyKind::Bool) => Some(*b as u8),
-                    (Const::Float(f), TyKind::F32 | TyKind::F64) => (f.value == 0.0 && f.value.is_sign_positive()).then_some(0),
-                    (Const::Int(v), TyKind::Int { .. }) => {
-                        let bits = low_bits(v);
-                        let bits = if size >= 8 { bits } else { bits & ((1u64 << (size * 8)) - 1) };
-                        let byte = bits & 0xff;
-                        let all = if size >= 8 { u64::MAX / 255 * byte } else { ((1u64 << (size * 8)) - 1) / 255 * byte };
-                        (bits == all).then_some(byte as u8)
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
     }
 
     /// A value written to the place of type `ty` at `base` plus `offset`
@@ -880,7 +839,7 @@ impl FuncLower<'_> {
             // A literal that is one byte over and over
             let wide = wide_count(size);
             if !(parts <= MOST_MOVED && wide >= parts) {
-                if let Some(byte) = self.literal_byte(value) {
+                if let Some(byte) = crate::sema::hir::literal_byte(&self.program.types, value) {
                     let to = base(self);
                     if parts > MOST_MOVED && !(wide == 1 && (byte == 0 || byte == 255)) {
                         out.push(Instr::Bulk(

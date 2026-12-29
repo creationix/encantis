@@ -64,14 +64,35 @@ impl<'a> Checker<'a> {
         // An array literal where a slice is wanted is laid out with the
         // literal it is in, and nowhere else: `&` says so. The empty one
         // is the empty slice.
-        if let TyKind::Slice { .. } = *self.types().kind(want) {
+        if let TyKind::Slice { of, .. } = *self.types().kind(want) {
             let span = self.ast.expr(e).span;
             match &self.ast.expr(self.ungrouped(e)).kind {
                 ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } if self.laid_in.is_some() => return self.laid(e, want, want),
                 ast::ExprKind::Array(elements) if elements.is_empty() => return self.empty_slice(want, span),
                 ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } => {
-                    self.infer(e);
-                    let (text, shown) = (span.text(self.source), self.show(want));
+                    // (its elements are what the slice is of: what is wrong
+                    // with one is said first)
+                    match &self.ast.expr(self.ungrouped(e)).kind {
+                        ast::ExprKind::Array(elements) => {
+                            for &element in elements {
+                                self.check_to(element, of, "");
+                            }
+                        }
+                        ast::ExprKind::Repeat { value, count } => {
+                            self.check_to(*value, of, "");
+                            self.repeat_count(*count);
+                        }
+                        _ => {}
+                    }
+                    let (text, shown) = (self.written_literal(e), self.show(want));
+                    // Only data declares a writable cell
+                    if self.types().writable(want) && !self.in_data {
+                        self.error(
+                            span.start,
+                            format!("{prefix}a literal is constant, and a {shown} is writable: declare a cell, `data name: {shown} = mut {text}`, and use its name, or allocate the memory (lib/stack.ents)"),
+                        );
+                        return Expr::error(span);
+                    }
                     self.error(
                         span.start,
                         format!("{prefix}a literal is laid out in memory only where written so: write `&{text}` for a {shown}"),
@@ -91,7 +112,11 @@ impl<'a> Checker<'a> {
         // and the type of an address the branches of an `if` theirs)
         let layout = (self.is_compound(want) || self.types().is_pointer(want)).then_some(want);
         let value = self.infer_with(e, layout);
-        self.coerce(value, want, prefix)
+        // (a literal refused is written out again with how to lay it out)
+        let around = self.coerced.replace(e);
+        let value = self.coerce(value, want, prefix);
+        self.coerced = around;
+        value
     }
 
     /// The empty slice: no elements, at the first address its elements
@@ -202,7 +227,11 @@ impl<'a> Checker<'a> {
                         if mutable && !self.in_data {
                             self.unsupported(span, "a writable cell that is no data's value");
                         } else {
-                            let (mark, text) = (if mutable { "mut " } else { "&" }, span.text(self.source));
+                            let text = match self.coerced {
+                                Some(written) if self.ast.expr(written).span == span => self.written_literal(written),
+                                _ => span.text(self.source).to_string(),
+                            };
+                            let mark = if mutable { "mut " } else { "&" };
                             let (from, to) = (self.show(have), self.show(want));
                             self.error(
                                 span.start,

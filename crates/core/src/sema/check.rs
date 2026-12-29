@@ -22,6 +22,16 @@ use crate::syntax::ast::{self, AssignOp, Ast, Body, Cond, Decl, DeclKind, ExprId
 use crate::syntax::parser::is_primitive;
 
 /// A variable that holds a copy of a value in memory.
+/// How a value is written to a place in memory, where it is written as
+/// bytes and never held in registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stored {
+    /// One `memory.fill`, or the stores of its constant
+    Fill,
+    /// From where it lies in memory: a copy
+    Bytes,
+}
+
 pub struct Copied {
     /// What it is a copy of, as written
     pub of: String,
@@ -47,6 +57,10 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     // (what is told once the whole module is checked)
     for (at, message) in std::mem::take(&mut checker.late_errors) {
         checker.error(at, message);
+    }
+    // (one that no function's count looked at)
+    if let Some(&at) = checker.unstored.first() {
+        checker.unsupported(at, "this literal in memory");
     }
     Checked { program: checker.program, diagnostics: checker.diagnostics }
 }
@@ -250,6 +264,16 @@ pub(super) struct Checker<'a> {
     /// a loop gave them: an error that refuses the copy says how to have
     /// its address
     pub copies: HashMap<LocalId, Copied>,
+    /// The values of assignments that are written to memory as bytes
+    pub stores: HashMap<ExprId, Stored>,
+    /// The literals in memory of the function being checked whose stores
+    /// were more than a function computes, and were not written out
+    pub unstored: Vec<Span>,
+    /// How many times each `[v; count]` repeats, by its count
+    pub repeat_times: HashMap<ExprId, u32>,
+    /// The types of the constants of the literals a function lays out in
+    /// memory, which are bytes of its data and no part of its typed tree
+    pub laid_types: HashMap<Span, TyId>,
     /// An assignment writes a part of its variable
     pub writing_part: bool,
     /// While the types are declared: the sequences in memory to look at
@@ -299,6 +323,10 @@ pub(super) struct Checker<'a> {
     /// While the elements of a literal laid out are checked: the type a
     /// message says the literal is given to
     pub laid_in: Option<TyId>,
+    /// The expression whose value meets the type of its place
+    pub coerced: Option<ExprId>,
+    /// How many literals being laid out the expression checked is in
+    pub laying: u32,
     /// While the value of a `data` is checked: a `mut` in it is no error
     pub in_data: bool,
     /// What `@` placed: a name, and from where to where
@@ -356,6 +384,10 @@ impl<'a> Checker<'a> {
             globals_above: 0,
             let_values: HashMap::new(),
             copies: HashMap::new(),
+            stores: HashMap::new(),
+            unstored: Vec::new(),
+            repeat_times: HashMap::new(),
+            laid_types: HashMap::new(),
             writing_part: false,
             sequence_checks: Some(Vec::new()),
             locals: Vec::new(),
@@ -388,6 +420,8 @@ impl<'a> Checker<'a> {
             cast_place: None,
             in_data: false,
             laid_in: None,
+            coerced: None,
+            laying: 0,
             placed: Vec::new(),
             late_errors: Vec::new(),
             global_value: None,
@@ -1829,6 +1863,7 @@ impl<'a> Checker<'a> {
                         return;
                     }
                     let ty = place.ty();
+                    let written = *value;
                     let value = match op {
                         AssignOp::Set => self.check_to(*value, ty, ""),
                         AssignOp::Op(op) => {
@@ -1836,6 +1871,18 @@ impl<'a> Checker<'a> {
                             self.compound(*op, read, *value, stmt.span)
                         }
                     };
+                    // What is stored as bytes: a literal that is one byte
+                    // over and over, of more parts than are stored one by
+                    // one, and a value that lies in memory as the place
+                    // holds it (reference 11.4)
+                    if matches!(op, AssignOp::Set) && !value.is_error() {
+                        let types = self.types();
+                        if types.count(ty) > hir::MOST_MOVED && hir::literal_byte(types, &value).is_some() {
+                            self.stores.insert(written, Stored::Fill);
+                        } else if matches!(value.kind, hir::ExprKind::At { .. }) && types.same(value.ty(), ty) {
+                            self.stores.insert(written, Stored::Bytes);
+                        }
+                    }
                     out.push(Stmt::Store(place, value));
                     return;
                 }

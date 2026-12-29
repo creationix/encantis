@@ -2067,6 +2067,872 @@ data c = mut [0:u16; 2147483648]
 array [2147483648]u16 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses
 ```
 
+## Copies and fills, by size
+
+A value copied from one place in memory to another is loads and stores up to five parts, and one `memory.copy` from six on. A literal that is one byte over and over is stores of that byte, or one `memory.fill`.
+
+```ents
+func c1(p: *mut [1]u8, q: *[1]u8) { p.* = q.* }
+func c2(p: *mut [2]u8, q: *[2]u8) { p.* = q.* }
+func c3(p: *mut [3]u8, q: *[3]u8) { p.* = q.* }
+func c4(p: *mut [4]u8, q: *[4]u8) { p.* = q.* }
+func c5(p: *mut [5]u8, q: *[5]u8) { p.* = q.* }
+func c7(p: *mut [7]u8, q: *[7]u8) { p.* = q.* }
+func c8(p: *mut [8]u8, q: *[8]u8) { p.* = q.* }
+func c9(p: *mut [9]u8, q: *[9]u8) { p.* = q.* }
+func c15(p: *mut [15]u8, q: *[15]u8) { p.* = q.* }
+func c16(p: *mut [16]u8, q: *[16]u8) { p.* = q.* }
+func c17(p: *mut [17]u8, q: *[17]u8) { p.* = q.* }
+func c31(p: *mut [31]u8, q: *[31]u8) { p.* = q.* }
+func c32(p: *mut [32]u8, q: *[32]u8) { p.* = q.* }
+func c33(p: *mut [33]u8, q: *[33]u8) { p.* = q.* }
+func c64(p: *mut [64]u8, q: *[64]u8) { p.* = q.* }
+func c65(p: *mut [65]u8, q: *[65]u8) { p.* = q.* }
+```
+
+```ents
+func c1(p: *mut [1]u16, q: *[1]u16) { p.* = q.* }
+func c2(p: *mut [2]u16, q: *[2]u16) { p.* = q.* }
+func c3(p: *mut [3]u16, q: *[3]u16) { p.* = q.* }
+func c4(p: *mut [4]u16, q: *[4]u16) { p.* = q.* }
+func c5(p: *mut [5]u16, q: *[5]u16) { p.* = q.* }
+func c7(p: *mut [7]u16, q: *[7]u16) { p.* = q.* }
+func c8(p: *mut [8]u16, q: *[8]u16) { p.* = q.* }
+func c9(p: *mut [9]u16, q: *[9]u16) { p.* = q.* }
+func c15(p: *mut [15]u16, q: *[15]u16) { p.* = q.* }
+func c16(p: *mut [16]u16, q: *[16]u16) { p.* = q.* }
+func c17(p: *mut [17]u16, q: *[17]u16) { p.* = q.* }
+func c31(p: *mut [31]u16, q: *[31]u16) { p.* = q.* }
+func c32(p: *mut [32]u16, q: *[32]u16) { p.* = q.* }
+func c33(p: *mut [33]u16, q: *[33]u16) { p.* = q.* }
+func c64(p: *mut [64]u16, q: *[64]u16) { p.* = q.* }
+func c65(p: *mut [65]u16, q: *[65]u16) { p.* = q.* }
+```
+
+```ents
+func c1(p: *mut [1]u32, q: *[1]u32) { p.* = q.* }
+func c2(p: *mut [2]u32, q: *[2]u32) { p.* = q.* }
+func c3(p: *mut [3]u32, q: *[3]u32) { p.* = q.* }
+func c4(p: *mut [4]u32, q: *[4]u32) { p.* = q.* }
+func c5(p: *mut [5]u32, q: *[5]u32) { p.* = q.* }
+func c7(p: *mut [7]u32, q: *[7]u32) { p.* = q.* }
+func c8(p: *mut [8]u32, q: *[8]u32) { p.* = q.* }
+func c9(p: *mut [9]u32, q: *[9]u32) { p.* = q.* }
+func c15(p: *mut [15]u32, q: *[15]u32) { p.* = q.* }
+func c16(p: *mut [16]u32, q: *[16]u32) { p.* = q.* }
+func c17(p: *mut [17]u32, q: *[17]u32) { p.* = q.* }
+func c31(p: *mut [31]u32, q: *[31]u32) { p.* = q.* }
+func c32(p: *mut [32]u32, q: *[32]u32) { p.* = q.* }
+func c33(p: *mut [33]u32, q: *[33]u32) { p.* = q.* }
+func c64(p: *mut [64]u32, q: *[64]u32) { p.* = q.* }
+func c65(p: *mut [65]u32, q: *[65]u32) { p.* = q.* }
+```
+
+```ents
+func c1(p: *mut [1]u64, q: *[1]u64) { p.* = q.* }
+func c2(p: *mut [2]u64, q: *[2]u64) { p.* = q.* }
+func c3(p: *mut [3]u64, q: *[3]u64) { p.* = q.* }
+func c4(p: *mut [4]u64, q: *[4]u64) { p.* = q.* }
+func c5(p: *mut [5]u64, q: *[5]u64) { p.* = q.* }
+func c7(p: *mut [7]u64, q: *[7]u64) { p.* = q.* }
+func c8(p: *mut [8]u64, q: *[8]u64) { p.* = q.* }
+func c9(p: *mut [9]u64, q: *[9]u64) { p.* = q.* }
+func c15(p: *mut [15]u64, q: *[15]u64) { p.* = q.* }
+func c16(p: *mut [16]u64, q: *[16]u64) { p.* = q.* }
+func c17(p: *mut [17]u64, q: *[17]u64) { p.* = q.* }
+func c31(p: *mut [31]u64, q: *[31]u64) { p.* = q.* }
+func c32(p: *mut [32]u64, q: *[32]u64) { p.* = q.* }
+func c33(p: *mut [33]u64, q: *[33]u64) { p.* = q.* }
+func c64(p: *mut [64]u64, q: *[64]u64) { p.* = q.* }
+func c65(p: *mut [65]u64, q: *[65]u64) { p.* = q.* }
+```
+
+```ents
+func c1(p: *mut [1]f32, q: *[1]f32) { p.* = q.* }
+func c2(p: *mut [2]f32, q: *[2]f32) { p.* = q.* }
+func c3(p: *mut [3]f32, q: *[3]f32) { p.* = q.* }
+func c4(p: *mut [4]f32, q: *[4]f32) { p.* = q.* }
+func c5(p: *mut [5]f32, q: *[5]f32) { p.* = q.* }
+func c7(p: *mut [7]f32, q: *[7]f32) { p.* = q.* }
+func c8(p: *mut [8]f32, q: *[8]f32) { p.* = q.* }
+func c9(p: *mut [9]f32, q: *[9]f32) { p.* = q.* }
+func c15(p: *mut [15]f32, q: *[15]f32) { p.* = q.* }
+func c16(p: *mut [16]f32, q: *[16]f32) { p.* = q.* }
+func c17(p: *mut [17]f32, q: *[17]f32) { p.* = q.* }
+func c31(p: *mut [31]f32, q: *[31]f32) { p.* = q.* }
+func c32(p: *mut [32]f32, q: *[32]f32) { p.* = q.* }
+func c33(p: *mut [33]f32, q: *[33]f32) { p.* = q.* }
+func c64(p: *mut [64]f32, q: *[64]f32) { p.* = q.* }
+func c65(p: *mut [65]f32, q: *[65]f32) { p.* = q.* }
+```
+
+```ents
+func z1(p: *mut [1]u8) { p.* = [0; 1] }
+func o1(p: *mut [1]u8) { p.* = [1; 1] }
+func z2(p: *mut [2]u8) { p.* = [0; 2] }
+func o2(p: *mut [2]u8) { p.* = [1; 2] }
+func z3(p: *mut [3]u8) { p.* = [0; 3] }
+func o3(p: *mut [3]u8) { p.* = [1; 3] }
+func z4(p: *mut [4]u8) { p.* = [0; 4] }
+func o4(p: *mut [4]u8) { p.* = [1; 4] }
+func z8(p: *mut [8]u8) { p.* = [0; 8] }
+func o8(p: *mut [8]u8) { p.* = [1; 8] }
+func z9(p: *mut [9]u8) { p.* = [0; 9] }
+func o9(p: *mut [9]u8) { p.* = [1; 9] }
+func z16(p: *mut [16]u8) { p.* = [0; 16] }
+func o16(p: *mut [16]u8) { p.* = [1; 16] }
+func z17(p: *mut [17]u8) { p.* = [0; 17] }
+func o17(p: *mut [17]u8) { p.* = [1; 17] }
+func z33(p: *mut [33]u8) { p.* = [0; 33] }
+func o33(p: *mut [33]u8) { p.* = [1; 33] }
+func z65(p: *mut [65]u8) { p.* = [0; 65] }
+func o65(p: *mut [65]u8) { p.* = [1; 65] }
+```
+
+```ents
+func z1(p: *mut [1]u32) { p.* = [0; 1] }
+func o1(p: *mut [1]u32) { p.* = [1; 1] }
+func z2(p: *mut [2]u32) { p.* = [0; 2] }
+func o2(p: *mut [2]u32) { p.* = [1; 2] }
+func z3(p: *mut [3]u32) { p.* = [0; 3] }
+func o3(p: *mut [3]u32) { p.* = [1; 3] }
+func z4(p: *mut [4]u32) { p.* = [0; 4] }
+func o4(p: *mut [4]u32) { p.* = [1; 4] }
+func z8(p: *mut [8]u32) { p.* = [0; 8] }
+func o8(p: *mut [8]u32) { p.* = [1; 8] }
+func z9(p: *mut [9]u32) { p.* = [0; 9] }
+func o9(p: *mut [9]u32) { p.* = [1; 9] }
+func z16(p: *mut [16]u32) { p.* = [0; 16] }
+func o16(p: *mut [16]u32) { p.* = [1; 16] }
+func z17(p: *mut [17]u32) { p.* = [0; 17] }
+func o17(p: *mut [17]u32) { p.* = [1; 17] }
+func z33(p: *mut [33]u32) { p.* = [0; 33] }
+func o33(p: *mut [33]u32) { p.* = [1; 33] }
+func z65(p: *mut [65]u32) { p.* = [0; 65] }
+func o65(p: *mut [65]u32) { p.* = [1; 65] }
+```
+
+```ents
+func z1(p: *mut [1]u64) { p.* = [0; 1] }
+func o1(p: *mut [1]u64) { p.* = [1; 1] }
+func z2(p: *mut [2]u64) { p.* = [0; 2] }
+func o2(p: *mut [2]u64) { p.* = [1; 2] }
+func z3(p: *mut [3]u64) { p.* = [0; 3] }
+func o3(p: *mut [3]u64) { p.* = [1; 3] }
+func z4(p: *mut [4]u64) { p.* = [0; 4] }
+func o4(p: *mut [4]u64) { p.* = [1; 4] }
+func z8(p: *mut [8]u64) { p.* = [0; 8] }
+func o8(p: *mut [8]u64) { p.* = [1; 8] }
+func z9(p: *mut [9]u64) { p.* = [0; 9] }
+func o9(p: *mut [9]u64) { p.* = [1; 9] }
+func z16(p: *mut [16]u64) { p.* = [0; 16] }
+func o16(p: *mut [16]u64) { p.* = [1; 16] }
+func z17(p: *mut [17]u64) { p.* = [0; 17] }
+func o17(p: *mut [17]u64) { p.* = [1; 17] }
+func z33(p: *mut [33]u64) { p.* = [0; 33] }
+func o33(p: *mut [33]u64) { p.* = [1; 33] }
+func z65(p: *mut [65]u64) { p.* = [0; 65] }
+func o65(p: *mut [65]u64) { p.* = [1; 65] }
+```
+
+```ents
+func z1(p: *mut [1]f64) { p.* = [0.0; 1] }
+func o1(p: *mut [1]f64) { p.* = [1.5; 1] }
+func z2(p: *mut [2]f64) { p.* = [0.0; 2] }
+func o2(p: *mut [2]f64) { p.* = [1.5; 2] }
+func z3(p: *mut [3]f64) { p.* = [0.0; 3] }
+func o3(p: *mut [3]f64) { p.* = [1.5; 3] }
+func z4(p: *mut [4]f64) { p.* = [0.0; 4] }
+func o4(p: *mut [4]f64) { p.* = [1.5; 4] }
+func z8(p: *mut [8]f64) { p.* = [0.0; 8] }
+func o8(p: *mut [8]f64) { p.* = [1.5; 8] }
+func z9(p: *mut [9]f64) { p.* = [0.0; 9] }
+func o9(p: *mut [9]f64) { p.* = [1.5; 9] }
+func z16(p: *mut [16]f64) { p.* = [0.0; 16] }
+func o16(p: *mut [16]f64) { p.* = [1.5; 16] }
+func z17(p: *mut [17]f64) { p.* = [0.0; 17] }
+func o17(p: *mut [17]f64) { p.* = [1.5; 17] }
+func z33(p: *mut [33]f64) { p.* = [0.0; 33] }
+func o33(p: *mut [33]f64) { p.* = [1.5; 33] }
+func z65(p: *mut [65]f64) { p.* = [0.0; 65] }
+func o65(p: *mut [65]f64) { p.* = [1.5; 65] }
+```
+
+```ents
+type S = (a: u8, b: u32, c: u16, d: u64, e: f32)
+func c(p: *mut S, q: *S) { p.* = q.* }
+func d(p: *mut [3]S, q: *[3]S) { p.* = q.* }
+func e(p: *mut [9]S, q: *[9]S) { p[2] = q[8] }
+func z(p: *mut S) { p.* = (0, 0, 0, 0, 0.0) }
+```
+
+```ents
+func a(x: u8) -> *[50000]u8 => &[x; 50000]
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here u8, written out 50000 times, is 50000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func a(x: u8) -> *[50001]u8 => &[x; 50001]
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here u8, written out 50001 times, is 50001) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func a(p: *[50000]u8) -> u8 {
+  let a = p.*
+  return a[49999]
+}
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here a: [50000]u8 is 50000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func a(p: *[25001]u8) -> u8 {
+  let a = p.*
+  return a[25000]
+}
+```
+
+```ents
+func a(c: bool, p: *[1000]u8, q: *[1000]u8) -> u8 {
+  let a = if c { p.* } else { q.* }
+  return a[999]
+}
+```
+
+```ents
+func a(c: bool, p: *[1001]u8, q: *[1001]u8) -> u8 {
+  let a = if c { p.* } else { q.* }
+  return a[999]
+}
+```
+
+```errors
+an if that gives [1001]u8 gives 1001 registers, more than the 1000 a wasm block gives back — let it give a pointer to the value instead
+```
+
+```ents
+func a(p: *[1001]u8) -> [1001]u8 => p.*
+```
+
+```errors
+the results are 1001 registers, more than the 1000 a wasm function gives back — give a large value back through a pointer
+```
+
+```ents
+func a(p: *mut [1001]u8, q: [1000]u8) { p[0] = q[0] }
+func b(p: *mut [1001]u8, q: [1001]u8) { p.* = q }
+```
+
+```errors
+the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+the parameters are 1002 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+```
+
+```ents
+func a(p: *mut [60000]u8, q: *[60000]u8) { p.* = q.* }
+func b(p: *mut [60000]u8) { p.* = [0; 60000] }
+func c(p: *mut [60000]u8) { p.* = [1; 60000] }
+func d(p: *mut [60000]u32, x: u32) { p.* = [x; 60000] }
+```
+
+```errors
+function 'd' needs more than 50000 registers, the most a wasm function has (here u32, written out 60000 times, is 60000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func a(s: []u8) -> u32 {
+  let t = 0:u32
+  for i in 4294967295 { t += s[i] ?? 0 }
+  return t
+}
+func b(p: *[4294967295]u8) -> u32 {
+  let t = 0:u32
+  for i, x in p { t += x }
+  return t
+}
+```
+
+```errors
+4294967295 doesn't fit i32: write 4294967295:u32
+```
+
+## What a function holds of memory
+
+What is copied in memory as bytes is never held in registers, and neither is what is read in part where it lies: a function copies and fills more than it has registers for. A literal laid out in memory counts what it computes, and its constants are data. A `??` gives its value as a wasm block does, at most 1000 registers.
+
+```ents
+type S = (xs: [60000]u8, n: u8)
+func g() -> *S => 8 as *S
+func f() -> u8 => g().xs[2]
+```
+
+```ents
+type S = (xs: [60000]u8, n: u8)
+func h(p: *S) -> u8 => p.xs[2]
+func k(p: **S) -> u8 => p.*.xs[2]
+func m(p: *[4]S, i: u32#4) -> u8 => p[i].xs[70]
+func n(p: *S) -> u32 => p.xs.len
+```
+
+```ents
+type S = (xs: [60000]u8, n: u8)
+func a(p: *mut S, q: *S) { p.* = q.* }
+func b(p: *mut S, q: *S) { p.xs = q.xs }
+func c(p: *mut [2]S, q: *[2]S) { p[1] = q[0] }
+```
+
+```ents
+type S = (xs: [60000]u8, n: u8)
+func a(p: *S) -> u8 {
+  let v = p.*
+  return v.n
+}
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here v: S is 60001) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+type S = (xs: [60000]u8, n: u8)
+func a(p: *S) -> u8 => p.*.n
+func b(p: *S) -> u8 => (p.*).xs[3]
+func c(p: *S) -> *[60000]u8 => &p.xs
+func d(p: *S) -> *u8 => &p.xs[59999]
+```
+
+```ents
+type S = (xs: [60000]u8, n: u8)
+func a(p: *mut S) { p.* = ([0; 60000], 0) }
+func b(p: *mut S) { p.xs = [0; 60000] }
+func c(p: *mut S) { p.xs = [255; 60000] }
+```
+
+```ents
+type S = (xs: [60000]u8, n: u8)
+func a(p: *mut S) { p.xs = [1; 60000] }
+func b(p: *mut S) { p.* = ([1; 60000], 1) }
+```
+
+```ents
+type S = (xs: [60000]u8, n: u8)
+func a(p: *mut S) { p.* = ([1; 60000], 2) }
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here u8, written out 60000 times, is 60000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+type S = (xs: [60000]u8, n: u8)
+func a(p: *mut S, x: u8) { p.xs = [x; 60000] }
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here u8, written out 60000 times, is 60000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func a(p: *mut [60000]u16) { p.* = [257; 60000] }
+func b(p: *mut [60000]u16) { p.* = [0x0101; 60000] }
+func c(p: *mut [60000]u32) { p.* = [0xffffffff; 60000] }
+func d(p: *mut [60000]bool) { p.* = [true; 60000] }
+func e(p: *mut [60000]f64) { p.* = [0.0; 60000] }
+```
+
+```ents
+func a(p: *mut [60000]u16) { p.* = [1; 60000] }
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here u16, written out 60000 times, is 60000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func a(p: *mut [60000]f64) { p.* = [-0.0; 60000] }
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here f64, written out 60000 times, is 60000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func a(p: *mut [60000]f32) { p.* = [1.0; 60000] }
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here f32, written out 60000 times, is 60000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func a(p: *mut [5]u32) { p.* = [0; 5] }
+func b(p: *mut [6]u32) { p.* = [0; 6] }
+func c(p: *mut [6]u32) { p.* = [1; 6] }
+func d(p: *mut [6]u32, x: u32) { p.* = [x; 6] }
+```
+
+```ents
+func a(c: bool, p: *mut [60000]u8, q: *[60000]u8, r: *[60000]u8) { p.* = (if c { q } else { r }).* }
+```
+
+```ents
+func a(c: bool, p: *mut [60000]u8, q: *[60000]u8, r: *[60000]u8) { p.* = if c { q.* } else { r.* } }
+```
+
+```errors
+an if that gives [60000]u8 gives 60000 registers, more than the 1000 a wasm block gives back — let it give a pointer to the value instead
+```
+
+```ents
+func a(c: bool, p: *mut [1000]u8, q: *[1000]u8, r: *[1000]u8) { p.* = if c { q.* } else { r.* } }
+```
+
+```ents
+func a(s: []u8, q: *[1001]u8) -> u8 {
+  let big = s[0] ?? q[0]
+  return big
+}
+```
+
+```ents
+func a(s: [][1001]u8, q: *[1001]u8) -> u8 {
+  let big = s[0] ?? q.*
+  return big[1000]
+}
+```
+
+```errors
+a ?? that gives [1001]u8 gives 1001 registers, more than the 1000 a wasm block gives back — let it give a pointer to the value instead
+```
+
+```ents
+func a(s: [][1000]u8, q: *[1000]u8) -> u8 {
+  let big = s[0] ?? q.*
+  return big[999]
+}
+```
+
+```ents
+func a(x: u8) -> *[49998]u8 => &[x; 49998]
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here u8, written out 49998 times, is 49998) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func a(x: u8) -> *[49999]u8 => &[x; 49999]
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here u8, written out 49999 times, is 49999) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func a(x: u8) -> *(u8, [49990]u8) => &(x, [1; 49990])
+```
+
+```ents
+func a(x: u8) -> *(u8, [50000]u8) => &(x, [1; 50000])
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here u8, written out 50000 times, is 50000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func a(x: u8) -> *[25000][2]u8 => &[[x, 1]; 25000]
+```
+
+```ents
+func g(a: u8, b: u8) -> u8 => a + b
+func a(x: u8) -> *[30000]u8 => &[g(x, 1); 30000]
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here u8, written out 30000 times, is 30000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+func g(a: u8, b: u8) -> u8 => a + b
+func a(x: u8) -> *[10000]u8 => &[g(x, 1); 10000]
+```
+
+```ents
+data d = mut [0:u8; 60000]
+func a() { d.* = [0; 60000] }
+func b(q: *[60000]u8) { d.* = q.* }
+func c() -> u8 {
+  let v = d.*
+  return v[0]
+}
+```
+
+```errors
+function 'c' needs more than 50000 registers, the most a wasm function has (here v: [60000]u8 is 60000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+## Literals in literals
+
+A literal after `&` inside a literal that is laid out is a cell of its own, laid out before the one it is in, which holds its address. Its computed parts are stored where it is written, and an element that has any is stored again.
+
+```ents
+func a(x: u8) -> *[2]*[2]u8 => &[&[x, 1], &[2, 3]]
+```
+
+```ents
+func a(x: u8) -> [](p: *[2]u8, n: u8) => &[(&[x, 1], 1), (&[2, 3], 2)]
+```
+
+```ents
+func a(x: u8) -> *(s: []u8, n: u8) => &(&[x, 1], 2)
+```
+
+```ents
+func a(x: u8) -> *(s: *[2]u8, n: u8) => &(&[x, 1], 2)
+```
+
+## Literals in literals, run
+
+The same as tests that run. A repeated literal that is not written through is one cell.
+
+```ents
+func a() -> [][]u8 {
+  let s: [][]u8 = [[1, 2], [2, 3]]
+  return s
+}
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&[1, 2]` for a []u8
+a literal is laid out in memory only where written so: write `&[2, 3]` for a []u8
+a literal is laid out in memory only where written so: write `&[[1, 2], [2, 3]]` for a [][]u8
+```
+
+```ents
+func a() -> []u8 {
+  let s: []u8 = [1, 2]
+  return s
+}
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&[1, 2]` for a []u8
+```
+
+```ents
+func a(x: u8) -> [][]u8 {
+  let s: [][]u8 = &[[x, 1], [2, 3]]
+  return s
+}
+```
+
+```errors
+an element of [][]u8 is laid out at compile time: its values must be constants
+```
+
+```ents
+func a(x: u8) -> [][]u8 {
+  let s: [][]u8 = [&[x, 1], &[2, 3]]
+  return s
+}
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&[..., ...]` for a [][]u8
+```
+
+```ents
+func a(x: u8) -> *[3]*[2]u8 => &[&[x, 1]; 3]
+test "t" {
+  let p = a(7)
+  assert p[0][0] == 7
+  assert p[1][0] == 7
+  assert p[2][0] == 7
+  assert p[2][1] == 1
+  assert (p[0] as u32) == (p[1] as u32)
+}
+```
+
+```ents
+func a(x: u8) -> *[2]*[2]u8 => &[&[x, 1], &[2, x]]
+test "t" {
+  let p = a(7)
+  assert p[0][0] == 7
+  assert p[0][1] == 1
+  assert p[1][0] == 2
+  assert p[1][1] == 7
+  let q = a(9)
+  assert p[1][1] == 9
+}
+```
+
+```ents
+func a(x: u8) -> *(s: []u8, n: u8, t: *[2]u8) => &(&[x, 1], x, &[x; 2])
+test "t" {
+  let p = a(7)
+  assert p.s.len == 2
+  assert (p.s[0] ?? 0) == 7
+  assert p.n == 7
+  assert p.t[1] == 7
+}
+```
+
+```ents
+func a(x: u8) -> *[2](p: *[2]u8, n: u8) => &[(&[x, 1], x), (&[2, 3], 2)]
+test "t" {
+  let p = a(7)
+  assert p[0].p[0] == 7
+  assert p[0].n == 7
+  assert p[1].p[1] == 3
+  assert p[1].n == 2
+}
+```
+
+```ents
+func a(x: u8) -> *[2]*[2]*[1]u8 => &[&[&[x], &[1]], &[&[2], &[x]]]
+test "t" {
+  let p = a(7)
+  assert p[0][0][0] == 7
+  assert p[0][1][0] == 1
+  assert p[1][1][0] == 7
+}
+```
+
+```ents
+func a(x: u8) -> *[3]*[2]u8 => &[&[x; 2]; 3]
+test "t" {
+  let p = a(7)
+  assert p[2][1] == 7
+}
+```
+
+```ents
+func a(x: u8) -> *[2][2]*[1]u8 => &[[&[x], &[1]], [&[2], &[x]]]
+test "t" {
+  let p = a(7)
+  assert p[0][0][0] == 7
+  assert p[1][1][0] == 7
+}
+```
+
+## A literal with computed parts among several values
+
+Its stores run before its address is a value, so a value of several registers that holds one is computed whole on the stack.
+
+```ents
+func a(x: u8) -> u8 {
+  let t: (p: *[2]u8, n: u8) = (&[x, 1], 5)
+  return t.p[0] + t.n
+}
+```
+
+```ents
+func a(x: u8) -> u8 {
+  let s: []u8 = &[x, 1]
+  return (s[0] ?? 0) + (s.len as u8)
+}
+```
+
+```ents
+func g(p: *[2]u8, n: u8) -> u8 => p[0] + n
+func a(x: u8) -> u8 => g(&[x, 1], 5)
+```
+
+```ents
+func a(p: *mut (p: *[2]u8, n: u8), x: u8) { p.* = (&[x, 1], x) }
+```
+
+```ents
+func a(p: *mut (n: u8, p: *[2]u8), x: u8) { p.* = (x, &[x, 1]) }
+```
+
+```ents
+func a(p: *mut [2]*[2]u8, x: u8) { p.* = [&[x, 1], &[x, 2]] }
+```
+
+```ents
+func a(x: u8) -> (p: *[2]u8, n: u8) => (&[x, 1], x)
+```
+
+```ents
+func a(p: *mut []u8, x: u8) { p.* = &[x, 1] }
+```
+
+```ents
+func a(x: u8) -> []u8 => &[x, 1]
+```
+
+```ents
+func a(c: bool, x: u8) -> []u8 => if c { &[x, 1] } else { &[x] }
+```
+
+```ents
+func a(x: u8) -> u8 {
+  let t = (&[x, 1:u8], 5:u8)
+  let (p, n) = t
+  return p[0] + n
+}
+```
+
+## A literal that is not laid out
+
+An array literal given where a slice or a pointer is wanted is laid out only where the source says so. The error writes the literal out again with the `&` or the `mut`, in full where it is short.
+
+```ents
+func a() -> []u32 {
+  let s: []u32 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+  return s
+}
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&[...]` for a []u32
+```
+
+```ents
+func a() -> []u32 {
+  let s: []u32 = [0x1F,   0b101, 1000, 'a', '\n']
+  return s
+}
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&[0x1f, 5, 1000, 'a', '\n']` for a []u32
+```
+
+```ents
+func a() -> []f32 {
+  let s: []f32 = [1.50, 2.0, 1.0e3,-0.5]
+  return s
+}
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&[1.5, 2, 1000, -0.5]` for a []f32
+```
+
+```ents
+func a() -> [][]u8 {
+  let s: [][]u8 = ["ab", "c\"d\n", x"00ff"]
+  return s
+}
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&["ab", "c\"d\n", x"00ff"]` for a [][]u8
+```
+
+```ents
+func a() -> [](x: u8, y: u8) {
+  let s: [](x: u8, y: u8) = [(x: 1, y: 2), (3, 4)]
+  return s
+}
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&[(x: 1, y: 2), (3, 4)]` for a [](x: u8, y: u8)
+```
+
+```ents
+func a() -> []u8 {
+  let s: []u8 = [7; 3]
+  return s
+}
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&[7; 3]` for a []u8
+```
+
+```ents
+func a(x: u8) -> []u8 {
+  let s: []u8 = [x, x + 1, (x), 2:u8]
+  return s
+}
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&[x, ..., (x), 2:u8]` for a []u8
+```
+
+```ents
+func a() -> *(x: u32, y: u32) {
+  let p: *(x: u32, y: u32) = (x: 1,   y: 2)
+  return p
+}
+```
+
+```errors
+cannot assign (x: int(1), y: int(2)) to *(x: u32, y: u32): write `&(x: 1, y: 2)` to lay it out in memory
+```
+
+```ents
+func a() -> *(x: u32, y: u32, z: [4]u32) {
+  let p: *(x: u32, y: u32, z: [4]u32) = (x: 1000000, y: 2000000, z: [1, 2, 3, 4])
+  return p
+}
+```
+
+```errors
+cannot assign (x: int(1000000), y: int(2000000), z: [4]int(1|2|3|4)) to *(x: u32, y: u32, z: [4]u32): write `&(...)` to lay it out in memory
+```
+
+```ents
+func f(s: []u8) -> u32 => s.len
+func a() -> u32 => f([1, 2, 3])
+```
+
+```errors
+argument 1: a literal is laid out in memory only where written so: write `&[1, 2, 3]` for a []u8
+```
+
+```ents
+func a() -> []mut u8 {
+  let s: []mut u8 = [1, 2, 3]
+  return s
+}
+```
+
+```errors
+a literal is constant, and a []mut u8 is writable: declare a cell, `data name: []mut u8 = mut [1, 2, 3]`, and use its name, or allocate the memory (lib/stack.ents)
+```
+
+```ents
+data d: []mut u8 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+```
+
+```errors
+a literal is constant: write `mut [...]` for a []mut u8
+```
+
+```ents
+data d: *mut [3]u8 = [1, 0x2, 3]
+```
+
+```errors
+a literal is constant: write `mut [1, 0x2, 3]` for a *mut [3]u8
+```
+
+```ents
+func a() -> *mut [2]u8 {
+  let p: *mut [2]u8 = &[1,2]
+  return p
+}
+```
+
+```errors
+a literal is constant, and a *mut [2]u8 is writable: declare a cell, `data name: *mut [2]u8 = mut [1, 2]`, and use its name, or allocate the memory (lib/stack.ents)
+```
+
 ## Elements with no size
 
 A sequence in memory is of elements that have a size, so that each has an address of its own, and an array a zero ends is of integers or pointers.
