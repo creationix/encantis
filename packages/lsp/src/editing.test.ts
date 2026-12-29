@@ -1662,8 +1662,30 @@ describe('an exported enum across modules', () => {
     const at = texts['shapes.ents'].split('\n')[1].indexOf('Path')
     expect(s.at<unknown>('onDefinition', far, text, text.indexOf('Path'))).toEqual({ uri: shapes, range: { start: { line: 1, character: at }, end: { line: 1, character: at + 4 } } })
     const refs = await s.at<Promise<{ uri: string; range: { start: { line: number; character: number } } }[]>>('onReferences', far, text, text.indexOf('Dot'), { context: { includeDeclaration: true } })
-    expect(refs.map((r) => `${r.uri.slice(ws.length)} ${r.range.start.line}`).sort()).toEqual(['far.ents 1', 'main.ents 1', 'mid.ents 0', 'mid.ents 1', 'shapes.ents 1', 'shapes.ents 2'])
+    const all = ['far.ents 1', 'main.ents 1', 'mid.ents 0', 'mid.ents 1', 'shapes.ents 1', 'shapes.ents 2']
+    expect(refs.map((r) => `${r.uri.slice(ws.length)} ${r.range.start.line}`).sort()).toEqual(all)
+    // (from an import of it too)
+    const mid = `${ws}mid.ents`
+    await s.open(mid, texts['mid.ents'])
+    for (const at of [texts['mid.ents'].indexOf('Dot'), texts['mid.ents'].lastIndexOf('Dot')]) {
+      const found = await s.at<Promise<typeof refs>>('onReferences', mid, texts['mid.ents'], at, { context: { includeDeclaration: true } })
+      expect(found.map((r) => `${r.uri.slice(ws.length)} ${r.range.start.line}`).sort()).toEqual(all)
+    }
     await expect((async () => s.at<Promise<unknown>>('onRenameRequest', far, text, text.indexOf('Dot'), { newName: 'Other' }))()).rejects.toThrow('rename it where it is declared')
+  })
+
+  test("a field is renamed where an import writes one module's type as another's", async () => {
+    const files: Record<string, string> = {
+      'a.ents': 'export type P = (x: u32)\n',
+      'b.ents': 'export type Q = (x: u32)\nexport func q() -> Q => Q(1)\n',
+      'main.ents': 'import "./a" ("P")\nimport "./b" "Q" type R = P\nimport "./b" "q" func q() -> P\nexport func f(p: P, r: R) -> u32 => p.x + r.x + q().x\n',
+    }
+    const s = serverOf(files)
+    for (const from of ['a.ents', 'b.ents']) {
+      await s.open(`${ws}${from}`, files[from])
+      const edit = await s.at<Promise<WorkspaceEdit>>('onRenameRequest', `${ws}${from}`, files[from], files[from].indexOf('x:'), { newName: 'wide' })
+      for (const file of Object.keys(files)) expect(applied(files[file], edit, `${ws}${file}`)).toBe(files[file].replace(/\bx\b/g, 'wide'))
+    }
   })
 
   test('is not renamed to a name an importer has', async () => {

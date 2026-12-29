@@ -693,10 +693,11 @@ export interface TypeCheckResult {
   // a generic's body names the field of each instance, which may be more than
   // one. A variant pattern is not counted: it compares no field yet.
   fieldNames: Map<number, { file: string | null; offset: number }[]>
-  // The fields this module declares that are another module's: an import writes
-  // the export's types (7.1), so a field of one, in a struct declared again here
-  // too, is the field at its place there. By where each is declared here.
-  sameFields: Map<number, { file: string; offset: number }[]>
+  // The fields that this module's imports make one: an import writes the
+  // export's types (7.1), so a field of one, in a struct declared again here
+  // or in a third module, is the field at its place there. Each as the two
+  // places it is declared at, `file` null for this module.
+  sameFields: { file: string | null; offset: number }[][]
   // The type of the name the module binds at an offset, as the module writes
   // it (written.ts), which the editor shows; null where it is refused. (Each
   // is written when one is first asked for: a compile asks for none.)
@@ -2053,6 +2054,7 @@ class CheckContext {
   // The types of the module are declared: what waited for them is checked.
   private typesDeclared(): void {
     this.checkPayloads()
+    this.checkImportedTypes()
     const classed = this.classChecks ?? []
     this.classChecks = null
     for (const check of classed) {
@@ -2861,14 +2863,17 @@ class CheckContext {
 
   // The fields a type written in an import declares are the export's
   private sameFieldsAs(written: ResolvedType, exported: ResolvedType): void {
-    for (const [own, theirs] of fieldPairs(written, exported)) if (own.name === theirs.name && own.at && theirs.at) this.sameField(own.at.offset, theirs.at)
+    for (const [own, theirs] of fieldPairs(written, exported)) if (own.name === theirs.name && own.at && theirs.at) this.sameField(own.at, theirs.at)
   }
 
-  readonly sameFields: TypeCheckResult['sameFields'] = new Map()
-  private sameField(own: number, theirs: FieldPlace): void {
-    const same = this.sameFields.get(own) ?? []
-    if (!same.some((f) => f.file === theirs.file && f.offset === theirs.offset)) same.push({ ...theirs })
-    this.sameFields.set(own, same)
+  readonly sameFields: TypeCheckResult['sameFields'] = []
+  private readonly tiedFields = new Set<string>()
+  private sameField(...places: [FieldPlace, FieldPlace]): void {
+    const [one, other] = places.map(({ file, offset }) => ({ file: file === (this.filePath ?? '') ? null : file, offset }))
+    const key = `${one.file}:${one.offset} ${other.file}:${other.offset}`
+    if ((one.file === other.file && one.offset === other.offset) || this.tiedFields.has(key)) return
+    this.tiedFields.add(key)
+    this.sameFields.push([one, other])
   }
 
   // The results an import of a generic names, which is compared with nothing
@@ -2879,7 +2884,7 @@ class CheckContext {
       if (!f.ident || f.ident !== theirs?.ident) continue
       const at = (field: AST.Field) => field.identSpan?.start ?? field.span.start
       this.fieldDecls.set(at(f), { file: this.filePath ?? '', offset: at(f) })
-      this.sameField(at(f), { file: owner.filePath ?? '', offset: at(theirs) })
+      this.sameField({ file: this.filePath ?? '', offset: at(f) }, { file: owner.filePath ?? '', offset: at(theirs) })
     }
   }
 
@@ -3073,8 +3078,9 @@ class CheckContext {
   // it, whatever name it has here. What it is written as is compared with the
   // export, as a function's signature is; a brand is known by the module's
   // path and the name it is exported by, also where the module is checked on
-  // its own.
-  private importType(decl: AST.ImportDecl, item: AST.ImportItem, written: AST.TypeDecl, resolved: ResolvedType): ResolvedType {
+  // its own. `checks`: nothing was wrong in what is written; otherwise that is
+  // its error, and it is compared with nothing.
+  private importType(decl: AST.ImportDecl, item: AST.ImportItem, written: AST.TypeDecl, resolved: ResolvedType, checks: boolean): ResolvedType {
     const at = item.span.start
     const shown = `type ${written.ident.name} = ${written.brand ? 'brand ' : ''}`
     if (resolved === RECOVERY) return RECOVERY
@@ -3088,14 +3094,9 @@ class CheckContext {
       if (!depExports || exported?.kind === 'type' && exported.type === RECOVERY) return resolved
       if (!exported) this.error(at, `'${item.name}' is not exported from '${decl.module}'`)
       else if (exported.kind !== 'type') this.error(at, `'${item.name}' in '${decl.module}' is not a type`)
-      else if (typeEquals(resolved, exported.type)) {
-        this.sameFieldsAs(resolved, exported.type)
+      else {
+        if (checks) this.importedTypeChecks.push({ at, item, module: decl.module, shown, written: resolved, exported: exported.type, brand: false })
         return exported.type
-      } else {
-        const of = opaqueBrand(exported.type)?.of
-        const plain = unwrap(exported.type)
-        const theirs = of ? `a brand of ${typeToString(of)}` : plain.kind === 'enum' ? enumText(plain) : typeToString(plain)
-        this.error(at, `import '${item.name}' of '${decl.module}' writes ${shown}${typeToString(resolved)}, but the module exports ${theirs}`)
       }
       return resolved
     }
@@ -3123,10 +3124,27 @@ class CheckContext {
     }
     // The brand of the export, with the name it has here
     const theirs = named(written.ident.name, brand.of, brand)
-    if (!typeEquals(resolved, brand.of)) {
-      this.error(at, `import '${item.name}' of '${decl.module}' writes ${shown}${typeToString(resolved)}, but the module exports a brand of ${typeToString(brand.of)}`)
-    }
+    if (checks) this.importedTypeChecks.push({ at, item, module: decl.module, shown, written: resolved, exported: brand.of, brand: true })
     return theirs
+  }
+
+  // What imports write of the types they name again, compared with the
+  // exports once every type of the module is declared: one may name a type
+  // declared below it.
+  private importedTypeChecks: { at: number; item: AST.ImportItem; module: string; shown: string; written: ResolvedType; exported: ResolvedType; brand: boolean }[] = []
+  private checkImportedTypes(): void {
+    for (const { at, item, module, shown, written, exported, brand } of this.importedTypeChecks.splice(0)) {
+      if (typeEquals(written, exported)) {
+        this.sameFieldsAs(written, exported)
+        continue
+      }
+      // (a type named here that is refused has its own error)
+      if (namesRefused(written)) continue
+      const of = brand ? exported : opaqueBrand(exported)?.of
+      const plain = unwrap(exported)
+      const theirs = of ? `a brand of ${typeToString(of)}` : plain.kind === 'enum' ? enumText(plain) : typeToString(plain)
+      this.error(at, `import '${item.name}' of '${module}' writes ${shown}${typeToString(written)}, but the module exports ${theirs}`)
+    }
   }
 
   // Two types that read alike for brands of two modules that read alike, each
@@ -3740,6 +3758,7 @@ class CheckContext {
     this.declaringType = true
     this.typesDeclaring.add(decl)
     let resolved: ResolvedType
+    const before = this.errors.length
     try {
       resolved = this.resolveType(decl.type)
     } finally {
@@ -3755,7 +3774,7 @@ class CheckContext {
     // its name there (reference 2.13): the type it is of under the brand.
     // Another module uses it by importing it.
     const imported = this.importedTypes.get(decl)
-    if (imported) resolved = this.importType(imported.decl, imported.item, decl, resolved)
+    if (imported) resolved = this.importType(imported.decl, imported.item, decl, resolved, this.errors.length === before)
     else if (decl.brand && resolved !== RECOVERY) resolved = named(name, resolved, { key: `${this.filePath ?? ''}:${name}`, funcs: [], opaque: true, of: resolved, home: this.filePath ?? '' })
     const brand = opaqueBrand(resolved)
     if (brand && !this.brandNames.has(brand.key)) this.brandNames.set(brand.key, name)
@@ -18547,6 +18566,22 @@ function holdsRefused(type: ResolvedType): boolean {
   if (unresolved(type)) return true
   if (type.kind === 'tuple') return type.fields.some((f) => holdsRefused(f.type))
   return type.kind === 'array' && holdsRefused(type.element)
+}
+
+// Whether any part of a type did not resolve, also behind a pointer or a name
+// declared later
+function namesRefused(type: ResolvedType, seen = new Set<ResolvedType>()): boolean {
+  if (type === RECOVERY) return true
+  if (seen.has(type)) return false
+  seen.add(type)
+  const any = (fields: readonly ResolvedField[]) => fields.some((f) => namesRefused(f.type, seen))
+  if (type.kind === 'named') return namesRefused(type.type, seen)
+  if (type.kind === 'forward_ref') return type.target !== undefined && namesRefused(type.target, seen)
+  if (type.kind === 'pointer') return namesRefused(type.pointee, seen)
+  if (type.kind === 'slice' || type.kind === 'array') return namesRefused(type.element, seen)
+  if (type.kind === 'func') return any(type.params) || any(type.returns)
+  if (type.kind === 'enum') return type.variants.some((v) => any(v.fields ?? []))
+  return type.kind === 'tuple' && any(type.fields)
 }
 
 // Whether a type is a constant's, or a tuple's or array literal's of

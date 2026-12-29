@@ -35,6 +35,7 @@ data header = mut [0:u8; 8]
 data tail: *Node = (7, none)
 data head: *Node = (3, tail)
 global facing: Dir = South
+data shapes: []Shape = [Dot, Circle((1.0, 2.0), 3.0)]
 
 export func all(n: Count, b: Bytes) -> f32 {
   let line = Line(Point(0.0, 0.0), (3.0, 4.0))
@@ -44,9 +45,9 @@ export func all(n: Count, b: Bytes) -> f32 {
   facing = facing.flip()
   let points = if let Path(ps) = c { ps.len } elif let Circle(at:) = c { at.x to u32 } else { 0 }
   let far: u32 = if facing == North { 1 } else { 2 }
-  return area(c) + area(Dot) + line.length() + (points + head.last() + b.len + h.size + far) to f32
+  return area(c) + area(Dot) + line.length() + (points + head.last() + b.len + h.size + far + shapes.len) to f32
 }
-test "all" { assert all(1, "ab") == 12.0 + 5.0 + 3.0 + 7.0 + 2.0 + 1.0 + 1.0 }
+test "all" { assert all(1, "ab") == 12.0 + 5.0 + 3.0 + 7.0 + 2.0 + 1.0 + 1.0 + 2.0 }
 `
 const AGAIN = SHAPES.slice(0, SHAPES.indexOf('type Hidden')).replaceAll('export ', '').replace(/^type Ids?\b.*\n/gm, '')
 
@@ -125,15 +126,36 @@ import "env" "Size" type Size = (w: u32, h: u32)
 `)).toEqual([
       `9: 'Point' in './shapes' is not a generic type`,
       `10: 'Hidden' is not exported from './shapes'`,
-      `2: import 'Point' of './shapes' writes type A = (x: f32, z: f32), but the module exports (x: f32, y: f32)`,
       `3: 'Point' in './shapes' is not a brand`,
-      `4: import 'Id' of './shapes' writes type C = u32, but the module exports a brand of u32`,
       `5: 'area' in './shapes' is not a type`,
-      `6: import 'Header' of './shapes' writes type E = (tag: u8, size: u32), but the module exports extern (tag: u8, size: u32)`,
-      `7: import 'Shape' of './shapes' writes type F = u32, but the module exports enum { Dot, Circle(at: Point, r: f32), Path([]Point) }`,
       `8: 'Circle' in './shapes' is not a type`,
       `11: 'Nope' is not exported from './shapes'`,
       `13: a type is imported from a source module, and 'env' is the host's: declare it here, type Size = (w: u32, h: u32)`,
+      `2: import 'Point' of './shapes' writes type A = (x: f32, z: f32), but the module exports (x: f32, y: f32)`,
+      `4: import 'Id' of './shapes' writes type C = u32, but the module exports a brand of u32`,
+      `6: import 'Header' of './shapes' writes type E = (tag: u8, size: u32), but the module exports extern (tag: u8, size: u32)`,
+      `7: import 'Shape' of './shapes' writes type F = u32, but the module exports enum { Dot, Circle(at: Point, r: f32), Path([]Point) }`,
+    ])
+  })
+
+  test('is compared once every type is declared, with nothing where what is written is wrong', async () => {
+    expect(await errs(`import "./shapes" (
+  "Point" type A = Local
+  "Point" type B = Other
+  "Id" type C = brand Num
+  "Point" type D = (x: Missing, y: f32)
+  "Point" type E = Refused
+)
+type Local = (x: f32, y: Real)
+type Real = f32
+type Other = (x: f32)
+type Num = u32
+type Refused = Missing
+func f(a: A, c: C) -> f32 => a.x
+`)).toEqual([
+      "5: unknown type 'Missing'",
+      "12: unknown type 'Missing'",
+      "3: import 'Point' of './shapes' writes type B = Other, but the module exports (x: f32, y: f32)",
     ])
   })
 

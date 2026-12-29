@@ -119,8 +119,7 @@ export type FieldTables = Pick<TypeCheckResult, 'fieldNames' | 'references'> & P
 // declares again, tied to another's by an import (sameFields), is the same.
 export function fieldLocations(check: FieldTables, given: readonly { file: string | null; offset: number }[], length: number): RenameLocation[] {
   const declared = [...given]
-  for (const [offset, theirs] of check.sameFields ?? []) {
-    const tied = [{ file: null, offset }, ...theirs]
+  for (const tied of check.sameFields ?? []) {
     if (tied.some((t) => declared.some((d) => d.file === t.file && d.offset === t.offset))) declared.push(...tied)
   }
   const own = declared.flatMap(({ file, offset }) => (file === null ? [offset] : []))

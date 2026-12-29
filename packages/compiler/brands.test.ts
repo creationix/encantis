@@ -385,9 +385,9 @@ export func f() -> u32 => length(2)
 `,
       'ropes.ents': ropes,
     })).toEqual([
-      "main.ents:2:3 import 'RopeId' of './ropes' writes type RopeId = brand u64, but the module exports a brand of u32",
       "main.ents:5:18 'length' in './ropes' is not a brand",
       "main.ents:6:18 'Nope' is not exported from './ropes'",
+      "main.ents:2:3 import 'RopeId' of './ropes' writes type RopeId = brand u64, but the module exports a brand of u32",
       "main.ents:7:18 import 'RopeId' of './ropes' writes type Plain = u32, but the module exports a brand of u32",
     ])
     // Its name is one of the module's types, declared once

@@ -136,7 +136,7 @@ Source code is shown in `ents` code blocks. The examples that the compiler can p
 - A `test "name" { ... }` block shows results with `assert` ([Tests](#12-tests)).
 - A code block marked `errors` after an example says that the example is refused. Each of its lines is the gist of one error the compiler reports, in the order reported; the full message can say more. The checker reports in passes, each in source order:
   1. the module's capitalised names, one declared twice (a type, an enum, a variant or a generic type, [2.9](#how-variants-are-named)); then generic types: what is wrong with their parameters, then any that applies itself to a growing argument ([8.5](#85-generic-types));
-  2. `type` and `enum` declarations;
+  2. `type` and `enum` declarations and the types that imports name, then what an import writes of a type, compared with the export ([7.1](#types-of-another-file));
   3. every other declaration, whatever its kind: imports, `def`s, globals (`global initializer must be a compile-time constant`), `data` (`data value must be a literal ...`), functions' parameter and result types (of module functions; a nested function's are checked with the body that declares it, pass 6) and a generic's comptime parameters, with the limits on these, such as an array's size or the registers a signature takes ([2.12](#212-limits)); a second function of a name, and a generic that takes the name of a function, are reported at the one declared second;
   4. export names: one used twice, or one that begins with `test:` ([7.2](#72-exports));
   5. the names of tests: a test whose name is empty, and two tests exported under one name ([12.6](#126-the-test-host));

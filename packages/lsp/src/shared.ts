@@ -84,7 +84,7 @@ export function sharedNames(module: Module, check: TypeCheckResult, text: string
       const local = importedLocal(item);
       const name = local ?? /^"[^"]*"/.exec(text.slice(quoted, quoted + 300))?.[0] ?? '';
       const at = importedAlone(each) ? item.span.start : item.kind === 'TypeDecl' ? item.ident.span.start : local ? nameAfter(text, local, item.span.start) : quoted;
-      shared.push({ uri: from, exported, name, at, uses: local ? usesOf(at) : [], quoted });
+      shared.push({ uri: from, exported, name, at, uses: local ? usesOf(at) : [], quoted, ...(item.kind === 'ImportVariant' ? { variant: true } : {}) });
     }
   }
   // The patterns that name a variant this module has no name for
@@ -305,8 +305,8 @@ export async function fieldsTo(files: Files, declared: readonly { uri: string; o
       for (const [own, checks] of known) {
         for (const { tables, files: fileAt } of checks) {
           for (const { sameFields } of tables) {
-            for (const [offset, theirs] of sameFields) {
-              const tied = [{ file: own, offset }, ...theirs.map((t) => ({ file: fileAt.get(t.file) ?? fileOf(uriFor(t.file, uris.get(own) as string)), offset: t.offset }))];
+            for (const places of sameFields) {
+              const tied = places.map((t) => ({ file: t.file === null ? own : fileAt.get(t.file) ?? fileOf(uriFor(t.file, uris.get(own) as string)), offset: t.offset }));
               if (!tied.some((t) => declaring.get(t.file)?.has(t.offset))) continue;
               for (const t of tied) if (declare(t.file, t.offset)) grown = more = true;
             }
