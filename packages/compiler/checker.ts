@@ -645,6 +645,10 @@ export interface PendingLiteral {
 }
 
 export interface TypeCheckResult {
+  // The module as it was checked, whose nodes the tables here are keyed by:
+  // the one given, or where it imports defs, a copy with those that are
+  // numbers written out put in for their names (putImportedDefs)
+  module: AST.Module
   // Whether the module, checked on its own, imports a generic type from
   // another source module: its errors are not known (and not listed) until
   // the program is checked, and it cannot be compiled alone.
@@ -1008,6 +1012,7 @@ function finalize(ctx: CheckContext, module: AST.Module): TypeCheckResult {
   const partial = ctx.typesFromElsewhere !== undefined
   if (partial) warnings.unshift({ offset: ctx.typesFromElsewhere as number, message: `imported ${ctx.defsFromElsewhere ? 'defs' : 'generic types'} are resolved only when the program is checked` })
   return {
+    module,
     partial,
     types: ctx.types,
     exprTypes: ctx.exprTypes,
@@ -1191,7 +1196,8 @@ export function typecheckProgram(
     ctx.tag = tags.get(path) as string
     ctx.inProgram = programRank.has(path)
     program.set(path, ctx)
-    ctx.checkModule(loaded.module)
+    const module = ctx.withImportedDefs(loaded.module)
+    ctx.checkModule(module)
     // A program has one memory, declared in one module at most: the
     // modules are checked in order, each after those it imports.
     // Only the modules of the build count: one that only another module's
@@ -1216,14 +1222,14 @@ export function typecheckProgram(
         }
       }
     }
-    checked.push({ path, ctx, module: loaded.module })
+    checked.push({ path, ctx, module })
     const grown = drain()
     for (const earlier of checked) {
       if (earlier.ctx !== ctx && grown.has(earlier.ctx)) results.set(earlier.path, finalize(earlier.ctx, earlier.module))
     }
-    const result = finalize(ctx, loaded.module)
+    const result = finalize(ctx, module)
     results.set(path, result)
-    moduleExports.set(path, getExportedSymbols(loaded.module, result))
+    moduleExports.set(path, getExportedSymbols(module, result))
   }
 
   visit(entryPath)
@@ -2234,13 +2240,23 @@ class CheckContext {
     return leaves
   }
 
-  checkModule(module: AST.Module): void {
-    this.moduleDecls = module.decls
-    putImportedDefs(module, (decl, item) => {
+  // The module with the defs it imports put in for their names, as the parser
+  // puts in its own (imported-defs.ts)
+  withImportedDefs(module: AST.Module): AST.Module {
+    return putImportedDefs(module, (decl, item) => {
       const def = this.exportsOf(decl)?.get(item.name)
       const owner = def && this.program?.get(resolveModulePath(decl.module, this.filePath as string, this.aliases))
-      return owner?.defsAsWritten.get(def as Symbol)?.value ?? null
+      const value = owner?.defsAsWritten.get(def as Symbol)?.value
+      if (def?.kind !== 'def' || value?.kind !== 'AnnotationExpr' || value.type.kind === 'PrimitiveType') return value ?? null
+      // (a name of a type of the other module: the type it is)
+      const type = opaqueBrand(def.type) ? null : unwrap(def.type)
+      if (type?.kind !== 'primitive' || type.max !== undefined || /128|256|512/.test(type.name)) return value
+      return { ...value, type: { kind: 'PrimitiveType', name: type.name as AST.PrimitiveType['name'], span: value.type.span } }
     })
+  }
+
+  checkModule(module: AST.Module): void {
+    this.moduleDecls = module.decls
     for (const { decl, at } of module.defUses ?? []) this.defUseAt.set(at, decl)
     // Each capitalised name is declared once in its module: said first.
     this.checkCapitalisedNames(module)
@@ -8605,7 +8621,7 @@ class CheckContext {
     this.recordReference(expr.name, expr.span.start)
     this.readAs.set(expr, sym)
     // (an imported def that is no literal, or none that is known here)
-    if (expr.mut && sym.kind === 'def' && !this.noDefs.has(sym)) {
+    if (expr.mut && !this.noDefs.has(sym)) {
       this.error(expr.span.start, `mut goes before a literal (an array, a string or a tuple), not before ${expr.name}`)
       return RECOVERY
     }

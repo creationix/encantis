@@ -2,49 +2,43 @@
 // names. The parser does it for the defs of the file it reads (inlineDef); what
 // another file's def is, is known once that module is checked, so this runs
 // before each module is checked, and by the parser's rules: a name is the
-// number after the import, and anywhere in a body.
+// number after the import, and anywhere in a body or a type.
 
 import type * as AST from './ast'
 import { negatedLiteral } from './ast'
 
 // (`own`: a def of the module, whose value has its places in it)
 interface Def { value: AST.Expr; decl: number; own: boolean }
-type Defs = Map<string, Def>
+// (null: a name that is something else there, in a test that declares it)
+type Defs = Map<string, Def | null>
 
-// What undoes it in each module, as one can be checked again with others
-const undone = new WeakMap<AST.Module, (() => void)[]>()
-
-// `written`: what the def an import names was written as, or null
-export function putImportedDefs(module: AST.Module, written: (decl: AST.ImportDecl, item: AST.ImportItem) => AST.Expr | null): void {
-  for (const undo of (undone.get(module) ?? []).reverse()) undo()
-  undone.delete(module)
-  if (importedDefNames(module.decls).size === 0) return
-
-  const undo: (() => void)[] = []
+// Gives the module itself where it imports no def, and a copy otherwise.
+// `written`: what the def an import names was written as, or null.
+export function putImportedDefs(given: AST.Module, written: (decl: AST.ImportDecl, item: AST.ImportItem) => AST.Expr | null): AST.Module {
+  if (importedDefNames(given.decls).size === 0) return given
+  const module = structuredClone(given)
   const uses: AST.DefUse[] = []
   const change = (node: object, to: object) => {
-    const was = { ...node }
-    const become = (is: object) => {
-      for (const key of Object.keys(node)) delete (node as Record<string, unknown>)[key]
-      Object.assign(node, is)
-    }
-    become(to)
-    undo.push(() => become(was))
+    for (const key of Object.keys(node)) delete (node as Record<string, unknown>)[key]
+    Object.assign(node, to)
   }
 
   let defs: Defs = new Map()
   let ofModule: Defs = new Map()
-  const defOf = (name: string, body: boolean) => defs.get(name) ?? (body ? ofModule.get(name) : undefined)
+  const defOf = (name: string, body: boolean) => {
+    const def = defs.get(name)
+    return def === undefined && body ? ofModule.get(name) : def
+  }
 
   const declare = (node: AST.ImportDecl | AST.DefDecl) => {
     if (node.kind === 'DefDecl') {
-      if (isWritten(node.value)) defs.set(node.ident, { value: node.value, decl: node.span.start, own: true })
+      defs.set(node.ident, isWritten(node.value) ? { value: node.value, decl: node.span.start, own: true } : null)
       return
     }
     for (const item of node.items) {
-      if (item.item.kind !== 'ImportDef') continue
-      const value = written(node, item)
-      if (value && isWritten(value)) defs.set(item.item.ident, { value, decl: item.item.span.start, own: false })
+      const { ident } = item.item
+      const value = item.item.kind === 'ImportDef' ? written(node, item) : null
+      if (typeof ident === 'string') defs.set(ident, value && isWritten(value) ? { value, decl: item.item.span.start, own: false } : null)
     }
   }
 
@@ -84,10 +78,10 @@ export function putImportedDefs(module: AST.Module, written: (decl: AST.ImportDe
       }
       case 'UnaryExpr': {
         // (a sign before a number is the number's)
-        const named = node.op === '-' && node.operand.kind === 'IdentExpr'
+        const signs = node.op === '-' && node.operand.kind !== 'LiteralExpr'
         walk(node.operand, body)
         const { operand } = node
-        if (named && operand.kind === 'LiteralExpr' && (operand.value.kind === 'int' || operand.value.kind === 'float')) {
+        if (signs && operand.kind === 'LiteralExpr' && (operand.value.kind === 'int' || operand.value.kind === 'float')) {
           change(node, { ...operand, value: negatedLiteral(operand.value), span: { start: node.span.start, end: operand.span.end } })
         }
         return
@@ -119,12 +113,17 @@ export function putImportedDefs(module: AST.Module, written: (decl: AST.ImportDe
         // A def of a test is the test's
         const outer = defs
         defs = new Map(outer)
-        for (const child of node.children) walk(child, !DECLARATIONS.has(child.kind))
+        for (const child of node.children) {
+          walk(child, !DECLARATIONS.has(child.kind))
+          if ((child.kind === 'DataDecl' || child.kind === 'FuncDecl') && child.ident) defs.set(child.ident, null)
+        }
         defs = outer
         return
       }
     }
-    for (const [key, value] of Object.entries(node)) if (key !== 'span') walk(value, body || (node.kind === 'FuncDecl' && key === 'body'))
+    // (a type names a def wherever it is declared)
+    const all = body || TYPES.has(node.kind)
+    for (const [key, value] of Object.entries(node)) if (key !== 'span') walk(value, all || (node.kind === 'FuncDecl' && key === 'body'))
   }
 
   // The module's defs first, each seeing those above it, for the bodies that
@@ -136,20 +135,16 @@ export function putImportedDefs(module: AST.Module, written: (decl: AST.ImportDe
   ofModule = defs
   defs = new Map()
   walk(module.decls, false)
-  if (uses.length === 0) return
-
-  const own = module.defUses
-  const known = new Set(own?.map((use) => use.at))
-  module.defUses = [...(own ?? []), ...uses.filter((use) => !known.has(use.at))]
-  undo.push(() => {
-    if (own) module.defUses = own
-    else delete module.defUses
-  })
-  undone.set(module, undo)
+  const known = new Set(module.defUses?.map((use) => use.at))
+  const all = [...(module.defUses ?? []), ...uses.filter((use) => !known.has(use.at))]
+  if (all.length > 0) module.defUses = all
+  return module
 }
 
 // What a test holds besides statements, which are code as a body is
 const DECLARATIONS: ReadonlySet<string> = new Set(['ImportDecl', 'DefDecl', 'DataDecl', 'GlobalDecl', 'TypeDecl', 'TypeFuncDecl', 'FuncDecl', 'TestDecl'])
+
+const TYPES: ReadonlySet<string> = new Set(['PrimitiveType', 'PointerType', 'IndexedType', 'CompositeType', 'TypeApply', 'OptionalType', 'BoundType', 'FuncType'])
 
 // The names a module and its tests import defs under
 export function importedDefNames(items: readonly (AST.Declaration | AST.TestItem)[], names = new Set<string>()): Set<string> {
@@ -177,7 +172,7 @@ function isWritten(e: AST.Expr): boolean {
 }
 
 // Whether a type is one of the language's own
-const isPlain = (type: AST.Type) => type.kind === 'PrimitiveType' && !type.bound
+const isPlain = (type: AST.Type) => type.kind === 'PrimitiveType' && (!type.bound || isWritten(type.bound))
 
 // A copy of a def's value where its name is written. The places of another
 // module's are none here: all of it is at the name.

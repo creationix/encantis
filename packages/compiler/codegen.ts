@@ -7524,7 +7524,8 @@ function buildProgram(
   // A module that only the tests of a module not tested import was loaded
   // and checked for those tests, and is no part of this build (12.4)
   const build = modulesOfTestBuild(loadedModules, entryPath, tested)
-  const modules = new Map([...loadedModules].filter(([path]) => build.has(path)))
+  // (each as it was checked: the tables are keyed by the nodes of that)
+  const modules = new Map([...loadedModules].filter(([path]) => build.has(path)).map(([path, loaded]) => [path, { ...loaded, module: checkedModules.get(path)?.module ?? loaded.module }]))
   const checkResults = new Map([...checkedModules].filter(([path]) => build.has(path)))
   // Build name map: for each module, collect function/global names and mangle them
   const nameMap = new Map<string, string>()

@@ -425,7 +425,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
     if (currentDefUses.length > 0) module.defUses = currentDefUses
     if (mutNames.length > 0) {
       const imported = importedDefNames(module.decls)
-      for (const { name, error } of mutNames) if (!imported.has(name)) throw error
+      for (const { name, error } of mutNames) if (imported.size === 0 || !(imported.has(name) || moduleDefs.has(name))) throw error
     }
     return module
   },
@@ -1741,8 +1741,9 @@ export const semanticsActions: Record<string, SemanticAction> = {
       expr.expr.mut = true
       return expr
     }
-    // mut n: what n is, is known here for a def of the module alone, whose
-    // value stands there by now. It may be one the module imports.
+    // mut n: what n is, is known here for a def of the module whose value
+    // names nothing, which stands there by now. It may be one the module
+    // imports, or a def that is another name of one.
     const named = expr.kind === 'AnnotationExpr' ? expr.expr : expr
     if (named.kind === 'IdentExpr') {
       named.mut = true
