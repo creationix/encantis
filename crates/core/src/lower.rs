@@ -462,6 +462,7 @@ impl<'a> FuncLower<'a> {
     /// This function's local for a variable that a nested function it calls
     /// captures: its own variable where it declares that function, and its
     /// own capture of the variable where it is another nested function.
+    /// A variable with no value (`()`) is in no local: it has none.
     fn captured(&self, callee: &hir::Func, capture: &hir::Capture) -> &[u32] {
         let local = if callee.nested_in == Some(self.func.id) {
             capture.outer
@@ -1372,7 +1373,7 @@ impl<'a> FuncLower<'a> {
                     Place::Global(_) => true,
                     Place::Local(local) => {
                         let slots = &self.locals[local.0 as usize];
-                        callee.captures.iter().any(|c| c.written && self.captured(callee, c) == slots.as_slice())
+                        !slots.is_empty() && callee.captures.iter().any(|c| c.written && self.captured(callee, c) == slots.as_slice())
                     }
                 };
                 writes || args.iter().any(expr)

@@ -131,7 +131,14 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         let plain = compile(source, Options { tests: false });
         let Some(module) = &plain.module else { continue };
         let Some(their_wasm) = theirs.get("wasm").and_then(Value::as_str) else {
-            tally.only_built_here += 1;
+            // (a difference as any other: listed with why, or a failure)
+            if listed.contains_key(&case.key()) {
+                tally.listed += 1;
+            } else {
+                tally.only_built_here += 1;
+                let why = theirs.get("build").and_then(Value::as_str).unwrap_or("it gives no reason");
+                tally.lines.push(format!("{} builds here alone (key {}): the TypeScript compiler says {why}", case.id(), case.key()));
+            }
             continue;
         };
         let same = hex(&emit(module)) == their_wasm;

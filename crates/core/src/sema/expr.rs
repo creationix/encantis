@@ -172,6 +172,8 @@ impl<'a> Checker<'a> {
             LitSet::Floats(values) if types.is_float(want) => {
                 if let Some(inexact) = values.iter().find(|v| !consts::float_fits(types, v, want)) {
                     let why = if inexact.text.is_none() && (inexact.value as f32).is_finite() { ": not exactly representable" } else { "" };
+                    // (said at the expression, inside the parentheses around it)
+                    let at = ungrouped(self.source, value.span);
                     return Some((at, format!("cannot assign {} to {to}{why}", set.show())));
                 }
                 None
@@ -380,7 +382,12 @@ impl<'a> Checker<'a> {
 
     /// The number of an expression of constants (`consts::constant_value`).
     pub fn constant_value(&self, value: &Expr) -> Option<Const> {
-        consts::constant_value(value, &|how, c, from, to| self.convert_const(how, c, from, to))
+        consts::constant_value(value, &|how, c, from, to| match c {
+            // (a bool as a float is converted where the program runs, and
+            // is a number here all the same)
+            Const::Bool(b) if self.types().is_float(to) => Some(Const::Float(Float::computed(*b as u8 as f64))),
+            _ => self.convert_const(how, c, from, to),
+        })
     }
 
     /// What a constant is as another type. None where the conversion is
@@ -860,6 +867,9 @@ impl<'a> Checker<'a> {
     pub fn compound(&mut self, op: BinOp, target: Expr, value: ExprId, span: Span) -> Expr {
         let ty = target.ty();
         let value = self.infer(value);
+        if matches!(op, BinOp::Div | BinOp::Rem) && !value.is_error() && self.zero_divisor(&format!("{}=", op.text()), &value, Some(ty)) {
+            return Expr::error(span);
+        }
         let value = match op {
             BinOp::Shl | BinOp::Shr | BinOp::Rotl | BinOp::Rotr => value,
             _ if self.types().is_number(ty) => self.coerce(value, ty, ""),
@@ -936,23 +946,8 @@ impl<'a> Checker<'a> {
             }
         }
         // A literal divisor is tested for zero
-        if matches!(op, BinOp::Div | BinOp::Rem) {
-            match &b.ty {
-                Ty::Lit(LitSet::Ints(values)) if values.iter().any(Zero::is_zero) => {
-                    let message = if values.iter().all(Zero::is_zero) {
-                        format!("integer '{text}' by zero: it always traps")
-                    } else {
-                        format!("divisor of '{text}' may be zero")
-                    };
-                    self.error(b.span.start, message);
-                    return Expr::error(span);
-                }
-                Ty::Lit(LitSet::Floats(values)) if values.iter().any(|v| v.value == 0.0) => {
-                    self.unsupported(b.span, "a float division by a literal zero");
-                    return Expr::error(span);
-                }
-                _ => {}
-            }
+        if matches!(op, BinOp::Div | BinOp::Rem) && self.zero_divisor(text, &b, None) {
+            return Expr::error(span);
         }
         match (a.ty.clone(), b.ty.clone()) {
             (Ty::Lit(x), Ty::Lit(y)) => {
@@ -1024,6 +1019,11 @@ impl<'a> Checker<'a> {
                     self.error(at, message);
                     return Expr::error(span);
                 }
+                // (and for zero as the number it is in the type the operator
+                // computes in)
+                if matches!(op, BinOp::Div | BinOp::Rem) && !literal_first && self.zero_divisor(text, &literal, Some(ty)) {
+                    return Expr::error(span);
+                }
                 if !self.settle(&mut literal, ty) {
                     return Expr::error(span);
                 }
@@ -1032,6 +1032,28 @@ impl<'a> Checker<'a> {
                 self.operator(op, a, b, ty, span)
             }
         }
+    }
+
+    /// A divisor of literal type excludes zero (reference 4.1): said where
+    /// it does not. `computed_in`: the type the division is computed in,
+    /// where the other operand has one; an `f32` rounds a literal to zero
+    /// that an `f64` holds.
+    fn zero_divisor(&mut self, text: &str, divisor: &Expr, computed_in: Option<TyId>) -> bool {
+        let message = match &divisor.ty {
+            Ty::Lit(LitSet::Ints(values)) if values.iter().all(Zero::is_zero) => format!("integer '{text}' by zero: it always traps"),
+            Ty::Lit(LitSet::Ints(values)) if values.iter().any(Zero::is_zero) => format!("divisor of '{text}' may be zero"),
+            Ty::Lit(LitSet::Floats(values)) => {
+                let single = computed_in == Some(TyId::F32);
+                let zero = |v: &Float| if single { v.to_f32() == 0.0 } else { v.value == 0.0 };
+                if !values.iter().any(zero) {
+                    return false;
+                }
+                format!("divisor of '{text}' may be zero")
+            }
+            _ => return false,
+        };
+        self.error(divisor.span.start, message);
+        true
     }
 
     /// An operand as the type the operands agreed on.
@@ -1837,6 +1859,39 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// Where an expression starts inside the parentheses around the whole of
+/// it: `((a + b))` starts at `a`, and `(a) + b` where it is written.
+fn ungrouped(source: &str, span: Span) -> u32 {
+    let bytes = source.as_bytes();
+    let (mut start, mut end) = (span.start as usize, (span.end as usize).min(bytes.len()));
+    loop {
+        if end <= start || bytes[start] != b'(' || bytes[end - 1] != b')' {
+            return start as u32;
+        }
+        // The first parenthesis closes at the last one, and not before
+        let mut depth = 0usize;
+        let closes_at = bytes[start..end].iter().position(|b| {
+            depth = match b {
+                b'(' => depth + 1,
+                b')' => depth - 1,
+                _ => depth,
+            };
+            depth == 0
+        });
+        if closes_at != Some(end - start - 1) {
+            return start as u32;
+        }
+        start += 1;
+        end -= 1;
+        while start < end && bytes[start].is_ascii_whitespace() {
+            start += 1;
+        }
+        while end > start && bytes[end - 1].is_ascii_whitespace() {
+            end -= 1;
+        }
+    }
+}
+
 /// Whether an expression is literals and operations on them alone: nothing
 /// in it runs.
 fn literals_alone(value: &Expr) -> bool {
@@ -1990,11 +2045,16 @@ pub fn cast_rule(types: &Types, from: TyId, to: TyId, how: ast::Conversion, writ
     }
 }
 
+/// The distinct values, in their order. It stops one past `MAX_VALUES`:
+/// that many are too many already, whatever follows.
 fn dedup<T: PartialEq>(values: impl Iterator<Item = T>) -> Vec<T> {
     let mut out = Vec::new();
     for v in values {
         if !out.contains(&v) {
             out.push(v);
+            if out.len() > MAX_VALUES {
+                break;
+            }
         }
     }
     out

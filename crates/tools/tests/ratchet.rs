@@ -20,9 +20,11 @@ fn what_passed_still_passes() {
         *baseline.entry(key.split(' ').next().unwrap_or("")).or_default() += 1;
     }
     let mut newly = 0;
+    // (an example written twice is one case, as it is one key of the list)
+    let mut counted: HashSet<String> = HashSet::new();
     for case in &cases {
         let outcome = run_case(case);
-        if outcome == Outcome::Pass {
+        if outcome == Outcome::Pass && counted.insert(case.key()) {
             *passing.entry(case.file.as_str()).or_default() += 1;
         }
         if listed.contains(&case.key()) {

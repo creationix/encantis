@@ -79,7 +79,7 @@ fn run() {
             );
             // What differs and is not listed is a bug, or a decision to
             // record; a case with no answer is compared with nothing
-            if tally.other_places + tally.other_errors + tally.other_wasm + tally.unanswered > 0 {
+            if tally.other_places + tally.other_errors + tally.other_wasm + tally.only_built_here + tally.unanswered > 0 {
                 std::process::exit(1);
             }
         }

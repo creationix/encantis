@@ -1163,13 +1163,24 @@ impl<'a> Checker<'a> {
                 match bound {
                     None => prim,
                     Some(ast::Bound::Number(n)) => match &self.ast.expr(*n).kind {
-                        ast::ExprKind::Int { negative: false, radix, digits } => match u64::from_str_radix(digits, *radix) {
-                            Ok(n) if n > 0 && matches!(self.types().int(prim), Some((_, false))) => self.program.types.ranged(prim, n),
-                            _ => {
-                                self.unsupported(written.span, "this ranged integer");
-                                TyId::ERROR
+                        ast::ExprKind::Int { negative: false, radix, digits } => {
+                            match (u128::from_str_radix(digits, *radix), self.types().int(prim)) {
+                                // (a type has no more values than its bits hold;
+                                // with all of them it is the type)
+                                (Ok(n), Some((bits, false))) if n > 1u128 << bits => {
+                                    let message =
+                                        format!("range bound {n} is too large for {}, which has {} values", name.text, 1u128 << bits);
+                                    self.error(written.span.start, message);
+                                    TyId::ERROR
+                                }
+                                (Ok(n), Some((bits, false))) if n == 1u128 << bits => prim,
+                                (Ok(n), Some((_, false))) if n > 0 => self.program.types.ranged(prim, n as u64),
+                                _ => {
+                                    self.unsupported(written.span, "this ranged integer");
+                                    TyId::ERROR
+                                }
                             }
-                        },
+                        }
                         _ => {
                             self.unsupported(written.span, "this ranged integer");
                             TyId::ERROR
