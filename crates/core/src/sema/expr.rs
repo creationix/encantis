@@ -230,7 +230,7 @@ impl<'a> Checker<'a> {
                 let fits = |f: &Float| {
                     if *types.kind(want) != TyKind::F32 || !f.value.is_finite() {
                         true
-                    } else if !branches && (self.exact || operation || f.text.is_none()) {
+                    } else if self.exact || (!branches && (operation || f.text.is_none())) {
                         consts::float_fits(types, &Float::computed(f.value), want)
                     } else if f.text.is_some() {
                         f.to_f32().is_finite()
@@ -1937,7 +1937,8 @@ impl<'a> Checker<'a> {
 
         // A branch that reaches its end with no value: the `if` has none,
         // and what the others give is dropped
-        let unit = out.iter().any(|(_, block, completes)| *completes && block.value.is_none());
+        // (a value of no type is none: an `if` with no else)
+        let unit = out.iter().any(|(_, block, completes)| *completes && block.value.as_ref().is_none_or(|v| v.ty == is(TyId::UNIT)));
         let ty = if unit {
             for (_, block, _) in out.iter_mut() {
                 if let Some(value) = block.value.take() {
@@ -2048,11 +2049,20 @@ impl<'a> Checker<'a> {
             }
             return all.map(Ty::Lit);
         }
+        // A literal among what is no number agrees with none of it
+        let types = self.types();
+        if members.iter().any(|m| matches!(m.ty, Ty::Lit(_))) && !concrete.iter().all(|&ty| types.is_number(ty)) {
+            let shown: Vec<String> = members.iter().map(|m| self.show_ty(&m.ty)).collect();
+            let at = members.first().map_or(0, |m| m.span.start);
+            self.error(at, format!("branches have different types: {} (cast one explicitly)", listed(shown)));
+            return None;
+        }
         // An integer among floats is said at the integer, as an operand is
         let types = self.types();
         let integer = members.iter().find(|m| matches!(m.ty, Ty::Is(ty) if types.is_int(ty)));
-        if let (Some(integer), true) = (integer, concrete.iter().all(|&ty| types.is_number(ty))) {
-            let float = concrete.iter().copied().find(|&ty| types.is_float(ty));
+        let float = concrete.iter().copied().find(|&ty| types.is_float(ty));
+        // (an integer and a float, whatever else is among them)
+        if let (Some(integer), true) = (integer, float.is_some() || concrete.iter().all(|&ty| types.is_number(ty))) {
             let literal = members.iter().find_map(|m| match &m.ty {
                 Ty::Lit(set) if !set.is_int() => Some(set),
                 _ => None,
@@ -2075,13 +2085,11 @@ impl<'a> Checker<'a> {
         let bases: Vec<TyId> = concrete.iter().map(|&ty| self.program.types.base(ty)).collect();
         let agreed = bases.iter().copied().find(|&candidate| bases.iter().all(|&ty| self.types().widens(ty, candidate)));
         let Some(agreed) = agreed else {
-            let mut shown: Vec<String> = concrete.iter().map(|&ty| self.show(ty)).collect();
-            shown.sort();
-            shown.dedup();
+            let shown: Vec<String> = concrete.iter().map(|&ty| self.show(ty)).collect();
             let at = members.iter().find(|m| matches!(m.ty, Ty::Is(_))).map_or(0, |m| m.span.start);
             let numbers = bases.iter().all(|&ty| self.types().is_number(ty));
             let fix = if numbers { "write a cast, as in x as T" } else { "cast one explicitly" };
-            self.error(at, format!("branches have different types: {} ({fix})", shown.join(" and ")));
+            self.error(at, format!("branches have different types: {} ({fix})", listed(shown)));
             return None;
         };
         for member in members.iter_mut() {
@@ -2287,4 +2295,17 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+/// The types of a disagreement, which belongs to the whole set whatever
+/// order it was written in: each once, sorted, `a, b and c`.
+fn listed(mut names: Vec<String>) -> String {
+    names.sort();
+    names.dedup();
+    let last = names.pop().unwrap_or_default();
+    if names.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", names.join(", "))
+    }
 }

@@ -420,10 +420,23 @@ impl<'a> FuncLower<'a> {
         let mut order: Vec<(usize, (u32, u32, u32))> = Vec::new();
         order.extend(class(0).into_iter().map(|i| (i, (0, self.slots[i].order.1, self.slots[i].order.2))));
         order.extend(declared.iter().enumerate().map(|(j, &i)| (i, (1, 2 * j as u32 + 1, 0))));
+        // (those of a call put in again, a deferred one where each way out
+        // runs it, follow those of the time before)
+        let mut first: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        for &i in &put_in {
+            let (_, call, nth) = self.slots[i].order;
+            let least = first.entry(call).or_insert(nth);
+            *least = (*least).min(nth);
+        }
+        let mut among: Vec<(u32, u32, u32, usize)> = Vec::new();
         for i in put_in {
             let (_, call, nth) = self.slots[i].order;
             let before = stamps.iter().position(|&stamp| stamp > call).unwrap_or(stamps.len());
-            order.push((i, (1, 2 * before as u32, nth)));
+            among.push((before as u32, first[&call], nth, i));
+        }
+        among.sort();
+        for (nth, (before, _, _, i)) in among.into_iter().enumerate() {
+            order.push((i, (1, 2 * before, nth as u32)));
         }
         order.extend(class(2).into_iter().map(|i| (i, (2, self.slots[i].order.1, self.slots[i].order.2))));
         order.sort_by_key(|&(_, key)| key);
@@ -474,10 +487,14 @@ impl<'a> FuncLower<'a> {
             // A return that ends the body leaves its value where the body ends
             match stmt {
                 Stmt::Return { value, when: None } if i + 1 == stmts.len() => {
+                    // (the deferred calls are written first, as for any
+                    // way out, and run after the value is computed)
+                    let mut ran = Vec::new();
+                    self.run_deferred(1, &mut ran);
                     if let Some(value) = value {
                         self.value_or_effect(value, &mut body);
                     }
-                    self.run_deferred(1, &mut body);
+                    body.extend(ran);
                     self.give_back(&mut body);
                 }
                 _ => self.stmt(stmt, &mut body),
@@ -718,12 +735,17 @@ impl<'a> FuncLower<'a> {
             Stmt::Defer(call) => self.deferred.last_mut().expect("a statement is in a block").push(call.clone()),
             Stmt::Return { value, when } => {
                 // The value is computed, then every open block's deferred
-                // calls run, which leave it where it is
+                // calls run, which leave it where it is. They are written
+                // first, then the condition, then the value: the locals of
+                // the bodies put in stand in that order.
+                let mut ran = Vec::new();
+                self.run_deferred(self.deferred.len(), &mut ran);
+                let cond = when.as_ref().map(|cond| self.kept(cond));
                 let mut then = Vec::new();
                 if let Some(value) = value {
                     self.value_or_effect(value, &mut then);
                 }
-                self.run_deferred(self.deferred.len(), &mut then);
+                then.extend(ran);
                 self.give_back(&mut then);
                 // (in a body put in at a call, it leaves that body's block)
                 then.push(match &mut self.exit {
@@ -733,11 +755,9 @@ impl<'a> FuncLower<'a> {
                     }
                     None => Instr::Return,
                 });
-                match when {
+                match cond {
                     None => out.extend(then),
-                    Some(cond) => {
-                        out.push(Instr::If { label: None, result: None, cond: Box::new(self.kept(cond)), then, otherwise: Vec::new() })
-                    }
+                    Some(cond) => out.push(Instr::If { label: None, result: None, cond: Box::new(cond), then, otherwise: Vec::new() }),
                 }
             }
             Stmt::Break { frame, when } => {
@@ -765,9 +785,10 @@ impl<'a> FuncLower<'a> {
     /// A `break` or `continue` to `label`, out of the blocks opened since
     /// `blocks` were open: their deferred calls run first.
     fn branch(&mut self, label: String, blocks: usize, when: &Option<Expr>, out: &mut Vec<Instr>) {
-        let cond = when.as_ref().map(|cond| self.kept(cond));
+        // (the deferred calls are written before the condition)
         let mut then = Vec::new();
         self.run_deferred(self.deferred.len() - blocks, &mut then);
+        let cond = when.as_ref().map(|cond| self.kept(cond));
         match cond {
             Some(cond) if then.is_empty() => out.push(Instr::BrIf(label, Box::new(cond))),
             Some(cond) => {

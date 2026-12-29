@@ -491,7 +491,9 @@ impl Pair {
         let asked = self.rust.lock().unwrap().ask(&json!({ "id": self.asked, "content": source, "run": true, "wat": wat }));
         let ours = Answer::read(asked, false);
         // (a program that does not end here is not run there, where nothing stops it)
-        let run = !ours.endless && ours.crash.is_none();
+        // (nor one that built no module here, which says nothing of where it ends)
+        let built = ours.parse.is_none() && ours.unsupported.is_empty() && ours.errors.is_empty() && ours.build.is_none();
+        let run = built && !ours.endless && ours.crash.is_none();
         let theirs = Answer::read(self.typescript.ask(&json!({ "id": self.asked, "content": source, "run": run, "wat": wat })), true);
         (ours, theirs)
     }

@@ -6866,4 +6866,301 @@ func f(n: u32, c: bool) -> u32 {
 }
 ```
 
+## Branches that do not agree, and the locals of a deferred call
+
+A literal among branches that are no numbers agrees with none of them, and a branch with no value leaves the `if` without one. The types of a disagreement are listed as a set, sorted. An integer and a float among the branches are said at the integer, whatever else is among them. A float literal in a branch of an `if` that an operation is computed from has to be the f32 exactly. The locals of an inline call that is deferred stand where a `let` written at the `defer` would, each further copy after the one before it, and where a `return`, a `break` or a `continue` runs them they are written before its condition and its value.
+
+```ents
+func f2(c: bool) -> f32 => max(if c { 1.0 } else { 0.1 }, 1.5)
+```
+
+```errors
+cannot assign float(1|0.1) to f32: not exactly representable
+```
+
+```ents
+func f2(c: bool) -> f32 => (if c { 1.0 } else { 0.1 }) * 2.0
+```
+
+```errors
+cannot assign float(2|0.2) to f32: not exactly representable
+```
+
+```ents
+func f2(c: bool) -> f32 => if c { 1.0 } else { 0.1 }
+```
+
+```ents
+test "t7" {
+  assert if true { true } else { if true { } }
+}
+```
+
+```errors
+condition must be bool, not ()
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let x = if c { 1 } else { if c { } }
+  return 2
+}
+```
+
+```ents
+test "t3" {
+  def k4 = true
+  assert if true { k4 } else { 1 }
+}
+```
+
+```errors
+branches have different types: bool and int(1) (cast one explicitly)
+```
+
+```ents
+func f(c: bool, d: bool) -> bool => if c { 1 } elif d { d } else { 2 }
+```
+
+```errors
+branches have different types: bool, int(1) and int(2) (cast one explicitly)
+```
+
+```ents
+func f(c: bool, d: bool) -> bool => if c { 1.5 } else { d }
+```
+
+```errors
+branches have different types: bool and float(1.5) (cast one explicitly)
+```
+
+```ents
+inline func f5(a6: u8) -> i32 => 1
+func e12() -> i32 {
+  defer f5(3)
+  return f5(1)
+}
+```
+
+```ents
+inline func bump(by: u32) -> u32 {
+  return 1
+}
+func f(n: u32) -> u32 {
+  defer bump(1)
+  return n.bump()
+}
+```
+
+```ents
+func g(x: u32) {}
+func f(n: u32) -> u32 {
+  defer g(max(n, 3))
+  return min(n, 7) + max(n, 2)
+}
+```
+
+```ents
+inline func bump(by: u32) -> u32 => by + 1
+func f(n: u32, c: bool) -> u32 {
+  defer bump(1)
+  if c { return bump(n) }
+  defer bump(2)
+  return bump(n) + bump(3)
+}
+```
+
+```ents
+inline func bump(by: u32) -> u32 {
+  let x = by + 1
+  return x
+}
+func f(n: u32, c: bool) -> u32 {
+  defer bump(1)
+  let a = bump(n)
+  if c { return a }
+  defer bump(2)
+  let b = bump(a)
+  return b
+}
+```
+
+```ents
+inline func f5(a6: u8) -> i32 => 1
+func e12(c: bool) -> i32 {
+  defer f5(3)
+  if c { return f5(1) }
+  return f5(2)
+}
+```
+
+```ents
+inline func f5(a6: u8) -> i32 => 1
+func e12(c: bool) -> i32 {
+  while c {
+    defer f5(3)
+    break when f5(1) == 1
+    continue when f5(2) == 1
+    return f5(4) when c
+  }
+  return 2
+}
+```
+
+```ents
+inline func f5(a6: u8) -> i32 => 1
+func e12(c: bool) -> i32 {
+  defer f5(3)
+  return f5(4) when f5(5) == 1
+  return 2
+}
+```
+
+```ents
+inline func f5(a6: u8) -> i32 => 1
+func e12(c: bool) {
+  for i in 3 {
+    defer f5(3)
+    if c { f5(6) }
+  }
+  defer f5(7)
+  if c { return }
+  f5(8)
+}
+```
+
+```ents
+func g(x: u32) {}
+func f(n: u32, c: bool) -> u32 {
+  defer g(clz(n) + popcnt(n))
+  return min(n, 7) + max(n, 2) when min(n, 3) == max(n, 1)
+  return max(n, 9)
+}
+```
+
+```ents
+func f(c: bool, d: bool) -> u32 {
+  let x = if c { 1 } elif d { d } else { 2.5 }
+  return 1
+}
+```
+
+```errors
+branches have different types: bool, float(2.5) and int(1) (cast one explicitly)
+```
+
+```ents
+func f(c: bool) -> u32 {
+  let x = if c { 1 } else { }
+  return 1
+}
+```
+
+```ents
+func f(c: bool, d: bool, e: u8) -> u32 {
+  let x = if c { 1 } elif d { d } else { e }
+  return 1
+}
+```
+
+```errors
+branches have different types: bool, int(1) and u8 (cast one explicitly)
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { c } elif d { x } else { y }
+  return 1
+}
+```
+
+```errors
+an integer never becomes a float implicitly: write x to f32
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32, z: i64) -> u32 {
+  let v = if c { z } elif d { x } else { y }
+  return 1
+}
+```
+
+```errors
+an integer never becomes a float implicitly: write z to f32
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { 1 } elif d { x } else { y }
+  return 1
+}
+```
+
+```errors
+an integer never becomes a float implicitly: write x to f32
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: i32) -> u32 {
+  let v = if c { 1.5 } elif d { x } else { y }
+  return 1
+}
+```
+
+```errors
+float literal 1.5 meets u8: write x to f64
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { x } elif d { c } else { y }
+  return 1
+}
+```
+
+```errors
+an integer never becomes a float implicitly: write x to f32
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { y } elif d { x } else { c }
+  return 1
+}
+```
+
+```errors
+an integer never becomes a float implicitly: write x to f32
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { y } elif d { c } else { 2.5 }
+  return 1
+}
+```
+
+```errors
+branches have different types: bool, f32 and float(2.5) (cast one explicitly)
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> u32 {
+  let v = if c { 1 } elif d { c } elif x > 1 { x } else { y }
+  return 1
+}
+```
+
+```errors
+branches have different types: bool, f32, int(1) and u8 (cast one explicitly)
+```
+
+```ents
+func f(c: bool, d: bool, x: u8, y: f32) -> bool => if c { x } elif d { c } else { 2.5 }
+```
+
+```errors
+branches have different types: bool, float(2.5) and u8 (cast one explicitly)
+```
+
 <!-- spec:end -->
