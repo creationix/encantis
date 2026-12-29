@@ -622,6 +622,162 @@ test "values in a test" {
 }
 ```
 
+```ents
+type P = (x: i32, y: i64)
+func mk(n: i32) -> P => P(n, n to i64 * 2)
+func use(p: P, q: P) -> i64 => p.y + q.x to i64
+func f(c: bool, n: i32) -> i64 {
+  let a = use(if c { mk(n) } else { P(1, 2) }, mk(n + 1))
+  let b = mk(n).y + mk(n + 2).x to i64
+  let (_, k) = mk(9)
+  let (j, _) = mk(8)
+  return a + b + k + j to i64
+}
+test "calls and ifs as arguments" {
+  assert f(true, 3) == 6 + 4 + 6 + 5 + 18 + 8
+  assert f(false, 3) == 2 + 4 + 6 + 5 + 18 + 8
+}
+```
+
+```ents
+type T = (a: u8, b: f64, c: i64)
+func three() -> T => T(1, 2.5, 3)
+func f(n: i32) -> f64 {
+  let b = three().b
+  let c = three().c
+  let t = if n == 0 { three() } elif n == 1 { T(4, 5.5, 6) } elif n == 2 { (7, 8.5, 9) } else { three() }
+  return b + c to f64 + t.b + t.a to f64
+}
+test "a chain of several registers" {
+  assert f(0) == 2.5 + 3.0 + 2.5 + 1.0
+  assert f(1) == 2.5 + 3.0 + 5.5 + 4.0
+  assert f(2) == 2.5 + 3.0 + 8.5 + 7.0
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+global g: P = (1, 2)
+global h: [2]P = [(1, 2), (3, 4)]
+func mk(n: i32) -> P => P(n, n + 1)
+func f(n: i32) -> i32 {
+  g = mk(n)
+  h[1] = g
+  h[0] = (h[1].y, h[1].x)
+  g = (g.y, g.x)
+  let t = g.x
+  g.x = n
+  n = t
+  return g.x * 1000 + g.y * 100 + h[0].x * 10 + n
+}
+test "globals of several registers" {
+  assert f(3) == 3000 + 300 + 40 + 4
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(n: i32) -> i32 {
+  let p = P(0, 1)
+  let i = 0
+  loop {
+    break when i == n
+    p = P(p.y, p.x + p.y)
+    i += 1
+  }
+  let q: (x: i64, y: i64) = (p.x, p.y)
+  let (a, b): (i64, i64) = (p.x, p.y)
+  let w: i64 = 0
+  let v: i64 = 0
+  (w, v) = (p.x, p.y)
+  return p.x + (q.y + a + b + w + v) to i32
+}
+test "loops and widening patterns" {
+  assert f(5) == 5 + 8 + 5 + 8 + 5 + 8
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(n: i32) -> i32 {
+  let p = P(n, 1)
+  let a = [n, n, n]
+  func rot() -> P {
+    a = [a[1], a[2], a[0] + 1]
+    p = P(p.y, p.x)
+    return p
+  }
+  func sum() -> i32 => a[0] + a[1] + a[2] + p.x
+  let r = rot()
+  let s = rot().x
+  return sum() * 100 + r.x * 10 + s
+}
+test "captured values that are written" {
+  assert f(2) == (2 + 3 + 3 + 2) * 100 + 10 + 2
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+global log: i32 = 0
+func note(p: P) { log = log * 10 + p.x + p.y }
+func f(c: bool) -> i32 {
+  let p = P(1, 2)
+  defer note(p)
+  defer note(P(3, 4))
+  if c {
+    p.x = 5
+    return 1
+  }
+  p = P(0, 0)
+  return 2
+}
+test "deferred calls with structs" {
+  assert f(true) == 1 && log == 77
+  log = 0
+  assert f(false) == 2 && log == 70
+}
+```
+
+```ents
+func minmax(a: [4]i32) -> (lo: i32, hi: i32) {
+  lo = a[0]
+  hi = a[0]
+  if a[1] < lo { lo = a[1] }
+  if a[1] > hi { hi = a[1] }
+  if a[2] < lo { lo = a[2] }
+  if a[2] > hi { hi = a[2] }
+  if a[3] < lo { lo = a[3] }
+  if a[3] > hi { hi = a[3] }
+}
+func span(a: [4]i32) -> i32 {
+  let (lo:, hi:) = minmax(a)
+  return hi - lo
+}
+inline func rev(a: [4]i32) -> [4]i32 => [a[3], a[2], a[1], a[0]]
+test "arrays as values" {
+  assert span([3, 9, 1, 4]) == 8
+  let r = rev([1, 2, 3, 4])
+  assert r[0] == 4 && r[3] == 1
+  assert minmax(rev(r)).lo == 1
+  assert rev(rev(r))[1] == 3
+}
+```
+
+```ents
+type P = (x: u8, y: i8)
+func f(a: u8, b: i8) -> i32 {
+  let p = P(a + 250, b - 100)
+  let q = (p.x + 10, p.y - 100)
+  let r: (u32, i32) = (p.x, p.y)
+  let m = if a > 0 { P(p.x * 2, p.y) } else { p }
+  return q.0 to i32 + q.1 to i32 + r.0 to i32 + r.1 + m.x to i32
+}
+test "narrow parts are the numbers they are" {
+  assert f(10, -100) == 14 + -44 + 4 + 56 + 8
+}
+```
+
 ## Results and literals
 
 A function's results are filled by position by a value that names none, and by name by a literal that names them. A literal takes the type of the place it meets, part by part; given a type, it is a value of that type.
