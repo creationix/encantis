@@ -73,6 +73,11 @@ fn run(bytes: &[u8], tests: bool) -> Result<(Vec<(String, String)>, bool), Strin
         let mut results = vec![Val::I32(0); ty.results().len()];
         store.set_fuel(FUEL).map_err(|e| e.to_string())?;
         match func.call(&mut store, &[], &mut results) {
+            // (a value of several registers is each of them, in order)
+            Ok(()) if results.len() > 1 => {
+                let each: Vec<String> = results.iter().map(|value| shown(Some(value))).collect();
+                out.push((name, each.join(",")));
+            }
             Ok(()) => out.push((name, shown(results.first()))),
             Err(trap) => {
                 let said = format!("{trap:#}");
