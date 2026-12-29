@@ -35,8 +35,9 @@ pub struct Tally {
 }
 
 /// The line, the column and the sentence of a TypeScript syntax error: its
-/// first line says where, and its last line what, after the place again
-/// where the message is one line.
+/// first line says where. What is wrong is the rest of that line and all
+/// after it, where it has a rest (a literal the language refuses, which may
+/// have lines of its own), and else the last line, after the source lines.
 fn their_error(message: &str) -> (u32, u32, &str) {
     let first = message.lines().next().unwrap_or("");
     let last = message.lines().last().unwrap_or("");
@@ -46,7 +47,7 @@ fn their_error(message: &str) -> (u32, u32, &str) {
         Some((line.parse().ok()?, col.parse().ok()?, rest))
     });
     match place {
-        Some((line, col, rest)) if first == last => (line, col, rest.trim_start()),
+        Some((line, col, rest)) if !rest.trim().is_empty() => (line, col, message[first.len() - rest.len()..].trim_start()),
         Some((line, col, _)) => (line, col, last),
         None => (0, 0, last),
     }

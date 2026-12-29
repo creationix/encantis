@@ -148,8 +148,9 @@ fn parse_words(source: &str, rule: Rule, cuts: &[usize]) -> Result<Ast, Failure>
     let lengths = if string { 1..2 } else { 1..text.len() };
     for length in lengths.rev() {
         let start = &text[..length];
-        let keyword = Kw::of(start).is_some() || CLASSES.contains(&start) || matches!(start, "test" | "assert" | "brand");
-        if !keyword && !is_primitive(start) && !string {
+        let keyword = Kw::of(start).is_some() || CLASSES.contains(&start) || matches!(start, "assert" | "brand");
+        // (test is read like the name of a number type: whatever follows it)
+        if !keyword && !is_primitive(start) && !string && start != "test" {
             continue;
         }
         let cut = word.start as usize + length;
@@ -1262,6 +1263,11 @@ impl<'a> Parser<'a> {
                     Tok::P(P::LBracket) if self.joined_brackets() => self.pointer_like()?,
                     Tok::P(P::Star) => self.pointer_like()?,
                     Tok::TypeIdent => self.named_type()?,
+                    Tok::P(P::StarEq) => {
+                        // (the * of *= is read, and what it points to is due at the =)
+                        self.miss_at(inner_start.start + 1, "a type");
+                        return Err(Fail);
+                    }
                     _ => return self.fail("\"*\", \"[]\", \"[*]\" or a type's name"),
                 };
                 let _ = inner_start;
@@ -1392,15 +1398,21 @@ impl<'a> Parser<'a> {
         let start = self.span();
         let name = self.type_name()?;
         if self.at(P::LParen) && self.tok().joined {
-            self.bump();
-            return self.nested(|p| {
-                let mut args = vec![p.type_arg()?];
-                while p.eat(P::Comma) {
-                    args.push(p.type_arg()?);
-                }
-                p.expect(P::RParen)?;
-                Ok(p.new_type(TypeKind::Apply { name, args }, p.since(start)))
+            // (what does not read as its arguments is no part of the type)
+            let applied = self.attempt(|p| {
+                p.bump();
+                p.nested(|p| {
+                    let mut args = vec![p.type_arg()?];
+                    while p.eat(P::Comma) {
+                        args.push(p.type_arg()?);
+                    }
+                    p.expect(P::RParen)?;
+                    Ok(args)
+                })
             });
+            if let Some(args) = applied {
+                return Ok(self.new_type(TypeKind::Apply { name, args }, self.since(start)));
+            }
         }
         Ok(self.new_type(TypeKind::Named(name), self.since(start)))
     }
@@ -1487,7 +1499,8 @@ impl<'a> Parser<'a> {
             Tok::Kw(Kw::For) => {
                 self.bump();
                 let first = self.for_name()?;
-                let (index, value) = if self.at(P::Comma) {
+                // (the index of a loop takes no &)
+                let (index, value) = if self.at(P::Comma) && !first.by_ref {
                     self.bump();
                     (Some(first), self.for_name()?)
                 } else {

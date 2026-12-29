@@ -2518,6 +2518,59 @@ mod tests {
     }
 
     #[test]
+    fn a_word_that_starts_with_a_shorter_one() {
+        // A keyword that could stand there is read, and then refused
+        all_say(&[
+            ("defer", 1, 4, "Expected not an identChar"),
+            ("func f(a: u32) -> u32 => a assert", 1, 30, "Expected not an identChar"),
+            ("funcfunc g", 1, 5, FUNC_NOT_A_VALUE),
+            ("defdef", 1, 4, "'def' is a keyword: choose another name"),
+            ("func f(x: u32, c: boolset) {}", 1, 23, "set was removed: assign through a pattern, (a, b) = v, or to one variable, x = v"),
+        ]);
+        // The name of a number type is the type, whatever follows it
+        assert_eq!(
+            says("func f(p: *P) -> u8 => p.xs[2] to u32as  u8"),
+            (1, 38, "a value takes one conversion: write the first in parentheses, (p.xs[2] to u32) as u8".to_string())
+        );
+        assert!(parse("func f() {\n  let a: u32u32 = 1\n}").is_ok());
+        // A word that could not stand there is one word
+        assert_eq!(says("func f() { g(1 format) }").1, 16);
+        assert_eq!(says("func f() { g(1 total) }"), (1, 18, "Expected not an identChar".to_string()));
+        // The x of a hex string is a name where a name is due
+        assert_eq!((says("func f(x\"zz\") {}").0, says("func f(x\"zz\") {}").1), (1, 9));
+    }
+
+    #[test]
+    fn a_number_as_far_as_it_is_read() {
+        all_say(&[
+            ("export memory 0b12", 1, 18, "memory takes one size, its pages at the start: memory 1"),
+            ("def x = 4\u{e9}", 1, 9, "4\u{e9} is no number: a number is digits, and a name cannot start with one"),
+        ]);
+        assert!(parse("memory 1export\nmemory 2").is_ok());
+        assert_eq!((says("memory 1.2").0, says("memory 1.2").1), (1, 9));
+        assert_eq!((says("memory -").0, says("memory -").1), (1, 9));
+        assert_eq!(says("func f(i: u32# 4) {}").1, 15);
+    }
+
+    #[test]
+    fn a_reading_that_is_given_up() {
+        // Arguments that do not read are no call: the ( starts a statement
+        assert!(parse("func f() { g(p: *u32) }").is_ok());
+        assert_eq!((says("func f() { g(_) }").0, says("func f() { g(_) }").1), (1, 17));
+        assert!(parse("func f() { let x = [,] }").is_ok());
+        assert!(parse("func Point -> Point => p").is_ok());
+        assert!(parse("import \"./m\" \"Map\" func Map").is_ok());
+        // mut before a value in parentheses, a mut, or a def that is a literal
+        assert!(parse("def k = 5\nfunc g(a: u8) -> u8 => mut (a) + mut mut [1] + mut k").is_ok());
+        assert_eq!(
+            says("def k = g()\nfunc g() -> u8 => mut k").2,
+            "mut goes before a literal (an array, a string or a tuple), not before k"
+        );
+        // The index of a loop takes no &
+        assert_eq!((says("func f() { for &i, c in a {} }").0, says("func f() { for &i, c in a {} }").1), (1, 18));
+    }
+
+    #[test]
     fn no_text_makes_the_advice_fail() {
         // Places inside characters of several bytes, and at each end
         let texts = ["ö", "*pö = 1", "func f() { *ö.x = 1 }", "let &é = é", "x as ö to é", "fn ö()", "(é, ö) += 1", "\"é", "'ö", "é:é:é"];
