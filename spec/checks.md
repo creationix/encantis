@@ -918,7 +918,7 @@ elements have different types: []u8 and int(0)
 elements have different types: *u8 and i32
 ```
 
-A constant converted to a wider type is one constant of that type, whether the conversion is a type written after it or a `to`. Widening an `f32` constant is exact, so nothing is left to run (#881).
+A number literal with its type, converted to a wider type, is one constant of that type, whether the conversion is a type written after it or a `to`. Widening an `f32` constant is exact, so nothing is left to run (#881).
 
 ```ents
 export func a() -> f64 => (0.1:f32):f64
