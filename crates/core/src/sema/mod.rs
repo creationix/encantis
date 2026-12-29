@@ -5,6 +5,7 @@ pub mod check;
 pub mod consts;
 mod expr;
 pub mod hir;
+mod memory;
 mod nested;
 mod size;
 pub mod types;

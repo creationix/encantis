@@ -6,7 +6,7 @@
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
-use super::hir::{Conversion, Expr, ExprKind};
+use super::hir::{Builtin, Conversion, Expr, ExprKind};
 use super::types::{TyId, TyKind, Types};
 use crate::syntax::ast::BinOp;
 
@@ -349,6 +349,13 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
             _ => None,
         },
         ExprKind::Convert(how, a) => convert(*how, &value(a)?, a.ty(), e.ty()),
+        ExprKind::Builtin(builtin @ (Builtin::Min | Builtin::Max), operands) => match (value(operands.first()?)?, value(operands.get(1)?)?)
+        {
+            (Const::Int(x), Const::Int(y)) => Some(Const::Int(if (*builtin == Builtin::Min) == (x < y) { x } else { y })),
+            _ => None,
+        },
+        // (the length of data: the address before it is one too)
+        ExprKind::After(first, second) if matches!(first.kind, ExprKind::Data(_)) => value(second),
         _ => None,
     }
 }

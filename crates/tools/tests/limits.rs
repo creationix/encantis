@@ -30,7 +30,7 @@ fn chain(arms: u32, value: bool) -> String {
 fn a_long_chain_of_elifs_nests_and_runs() {
     for value in [false, true] {
         let source = chain(3000, value);
-        let bytes = bytes_of(&source, true).expect("the chain compiles to a valid module");
+        let bytes = bytes_of(&source, true, false).expect("the chain compiles to a valid module");
         assert_eq!(run_tests(&bytes), Ok(1));
         let plain = compile(&source, Options::default()).module.expect("it compiles");
         assert_eq!(encantis_core::lower::nesting(&plain.funcs[0].body), 3000);
@@ -58,7 +58,7 @@ fn said(source: &str) -> Option<String> {
     if let Some(first) = compiled.diagnostics.iter().find(|d| d.severity != encantis_core::diag::Severity::Warning) {
         return Some(first.message.clone());
     }
-    bytes_of(source, false).err()
+    bytes_of(source, false, false).err()
 }
 
 /// Operators nest as deep as the limit and no deeper (reference 2.12): an

@@ -634,6 +634,10 @@ fn find_in_stmt(stmt: &Stmt, spans: &[Span], found: &mut Option<TyId>) {
         Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Assert { cond: e, .. } => {
             find_in_expr(e, spans, found)
         }
+        Stmt::Store(place, value) => {
+            find_in_expr(place, spans, found);
+            find_in_expr(value, spans, found);
+        }
         Stmt::If { branches, otherwise } => {
             for (cond, body) in branches {
                 find_in_expr(cond, spans, found);
@@ -701,6 +705,22 @@ fn find_in_expr(e: &Expr, spans: &[Span], found: &mut Option<TyId>) {
                 find_in_block(block, spans, found);
             }
         }
-        ExprKind::Error | ExprKind::Size(_) | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => {}
+        ExprKind::At { address: a, .. } | ExprKind::Offset { base: a, .. } => find_in_expr(a, spans, found),
+        ExprKind::Move { base, index, .. } => {
+            find_in_expr(base, spans, found);
+            find_in_expr(index, spans, found);
+        }
+        ExprKind::Cell { stores, .. } => {
+            for (_, value) in stores {
+                find_in_expr(value, spans, found);
+            }
+        }
+        ExprKind::Error
+        | ExprKind::Size(_)
+        | ExprKind::Const(_)
+        | ExprKind::Local(_)
+        | ExprKind::Global(_)
+        | ExprKind::Data(_)
+        | ExprKind::Stored => {}
     }
 }

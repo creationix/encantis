@@ -16,12 +16,23 @@ pub struct Program {
     pub globals: Vec<Global>,
     /// In source order, the tests among them where they were asked for.
     pub funcs: Vec<Func>,
+    /// What is laid out in memory when the program is compiled, in the
+    /// order written: `data`, strings, and the literals `&` lays out
+    pub data: Vec<Datum>,
+    /// Whether the program declares data: it has a memory then, even
+    /// where the data is no bytes
+    pub uses_memory: bool,
 }
 
 #[derive(Debug)]
 pub struct Memory {
     pub pages: u32,
+    /// Whether the declaration writes how many pages: with none written,
+    /// it is what the data needs
+    pub given: bool,
     pub export: Option<String>,
+    /// Where it is declared
+    pub at: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -30,13 +41,104 @@ pub struct FuncId(pub u32);
 pub struct GlobalId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LocalId(pub u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DataId(pub u32);
+
+/// A literal laid out in memory (reference 9.0): its bytes as they are
+/// known when the program is compiled, and what is asked of where it lies.
+#[derive(Debug)]
+pub struct Datum {
+    pub bytes: Lay,
+    /// A multiple of this is where it starts
+    pub align: u8,
+    /// Its bytes are its own: it is written when the program runs
+    /// (`mut`, a part known only then), so it shares them with no other
+    pub own: bool,
+    /// A terminated array, which is laid out before the rest
+    pub first: bool,
+    /// Of a test: after all of the program's
+    pub late: bool,
+    /// Where `@` places it
+    pub at: Option<u32>,
+    /// What a message names it by: the name of the `data`
+    pub name: Option<String>,
+    /// Where it is written
+    pub span: Span,
+}
+
+/// Bytes of data, as they are written: a repeat is not written out, and
+/// zeros are a count.
+#[derive(Clone, Debug)]
+pub enum Lay {
+    Bytes(Vec<u8>),
+    Zeros(u64),
+    Seq(Vec<Lay>),
+    Repeat(Box<Lay>, u64),
+    /// The address of other data, and bytes on from it: 4 bytes
+    Address(DataId, u32),
+}
+
+impl Lay {
+    pub fn size(&self) -> u64 {
+        match self {
+            Lay::Bytes(bytes) => bytes.len() as u64,
+            Lay::Zeros(n) => *n,
+            Lay::Seq(parts) => parts.iter().fold(0u64, |sum, part| sum.saturating_add(part.size())),
+            Lay::Repeat(of, n) => of.size().saturating_mul(*n),
+            Lay::Address(..) => 4,
+        }
+    }
+
+    /// The bytes up to the last that is not zero: how many there are.
+    pub fn used(&self) -> u64 {
+        match self {
+            Lay::Bytes(bytes) => bytes.iter().rposition(|b| *b != 0).map_or(0, |at| at as u64 + 1),
+            Lay::Zeros(_) => 0,
+            Lay::Seq(parts) => {
+                let (mut at, mut used) = (0u64, 0u64);
+                for part in parts {
+                    let own = part.used();
+                    if own > 0 {
+                        used = at.saturating_add(own);
+                    }
+                    at = at.saturating_add(part.size());
+                }
+                used
+            }
+            Lay::Repeat(of, n) => match of.used() {
+                0 => 0,
+                used => of.size().saturating_mul(n.saturating_sub(1)).saturating_add(used),
+            },
+            // (an address is never 0)
+            Lay::Address(..) => 4,
+        }
+    }
+
+    /// The data it holds the address of, in the order written.
+    pub fn named(&self, out: &mut Vec<DataId>) {
+        match self {
+            Lay::Address(id, _) => out.push(*id),
+            Lay::Seq(parts) => parts.iter().for_each(|part| part.named(out)),
+            Lay::Repeat(of, n) if *n > 0 => of.named(out),
+            _ => {}
+        }
+    }
+}
+
+/// A global's value in one register.
+#[derive(Clone, Debug)]
+pub enum Init {
+    Const(Const),
+    /// The address of data, and bytes on from it
+    Address(DataId, u32),
+}
 
 #[derive(Debug)]
 pub struct Global {
     pub name: String,
     pub ty: TyId,
     /// A constant for each register of its type, in their order
-    pub value: Vec<Const>,
+    pub value: Vec<Init>,
     pub export: Option<String>,
     /// Where it is declared: the exports are in the order they are written
     pub at: u32,
@@ -124,6 +226,54 @@ pub struct Expr {
 impl Expr {
     /// The concrete type: every expression has one once its statement is
     /// checked.
+    /// The expression and every expression it is computed from, the
+    /// values of the blocks of an `if` among them.
+    pub fn each<'e>(&'e self, visit: &mut dyn FnMut(&'e Expr)) {
+        visit(self);
+        match &self.kind {
+            ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Not(a) | ExprKind::Convert(_, a) | ExprKind::Repeat(a, _) => {
+                a.each(visit)
+            }
+            ExprKind::Part { of, .. } => of.each(visit),
+            ExprKind::At { address, .. } => address.each(visit),
+            ExprKind::Offset { base, .. } => base.each(visit),
+            ExprKind::Move { base, index, .. } => {
+                base.each(visit);
+                index.each(visit);
+            }
+            ExprKind::Cell { stores, .. } => stores.iter().for_each(|(_, value)| value.each(visit)),
+            ExprKind::Tuple { parts, .. } => parts.iter().for_each(|part| part.each(visit)),
+            ExprKind::Binary(_, a, b)
+            | ExprKind::ShrExact(a, b)
+            | ExprKind::Compare(_, a, b)
+            | ExprKind::And(a, b)
+            | ExprKind::Or(a, b)
+            | ExprKind::After(a, b) => {
+                a.each(visit);
+                b.each(visit);
+            }
+            ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter().for_each(|arg| arg.each(visit)),
+            ExprKind::If { branches, otherwise } => {
+                for (cond, block) in branches {
+                    cond.each(visit);
+                    if let Some(value) = &block.value {
+                        value.each(visit);
+                    }
+                }
+                if let Some(value) = otherwise.as_ref().and_then(|block| block.value.as_ref()) {
+                    value.each(visit);
+                }
+            }
+            ExprKind::Error
+            | ExprKind::Const(_)
+            | ExprKind::Local(_)
+            | ExprKind::Global(_)
+            | ExprKind::Size(_)
+            | ExprKind::Data(_)
+            | ExprKind::Stored => {}
+        }
+    }
+
     pub fn ty(&self) -> TyId {
         match &self.ty {
             Ty::Is(ty) => *ty,
@@ -208,6 +358,45 @@ pub enum ExprKind {
     /// index), and arithmetic with it is left as it is written:
     /// `sizeof(T) + 1` is an addition.
     Size(u32),
+    /// The value in memory at `address` plus `offset` bytes, of the node's
+    /// type: `p.*`, `p.x`, `p[i]`. It is a place: a part of it is the node
+    /// with the part's offset and type, its address is `address` moved by
+    /// `offset`, and a store names it (`Stmt::Store`). Read, it is a load
+    /// for each register of its type. The type of `address` is a pointer,
+    /// and says whether the place is written through it.
+    At {
+        address: Box<Expr>,
+        offset: u32,
+        /// How many of those bytes the last step added, where it is a
+        /// constant index of an array that lies there: the address of
+        /// such an element is the array's, moved (`&p.xs[2]`)
+        element: u32,
+    },
+    /// An address moved: `base` and `index` times `size` bytes more, or
+    /// less where it moves `back`. `p + n`, `p - n`, the address of `p[i]`.
+    Move {
+        base: Box<Expr>,
+        index: Box<Expr>,
+        size: u32,
+        back: bool,
+    },
+    /// The address `offset` bytes on from `base`: `&p.x`
+    Offset {
+        base: Box<Expr>,
+        offset: u32,
+    },
+    /// The address of data: a `data`'s name, a string, a literal `&` lays out
+    Data(DataId),
+    /// The address of a literal laid out in memory, after the parts of it
+    /// known only when the program runs are stored there, in the order
+    /// written: each with where it starts in the cell.
+    Cell {
+        data: DataId,
+        stores: Vec<(u32, Expr)>,
+    },
+    /// In the value of a `Stmt::Store` that reads its place (`p.x += 1`):
+    /// what the place holds, read at the address the store computed.
+    Stored,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,6 +515,9 @@ pub struct Taker {
 #[derive(Clone, Debug)]
 pub enum Stmt {
     Set(Target, Expr),
+    /// A value written to a place in memory, an `ExprKind::At`: its address
+    /// is computed once, before the value.
+    Store(Expr, Expr),
     /// A pattern takes a value apart: `let (a, _, c) = v`, `(q, r) = v`.
     /// The takers are in the order of the value's registers.
     Unpack(Vec<Taker>, Expr),

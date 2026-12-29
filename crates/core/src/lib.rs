@@ -3,6 +3,7 @@
 //! builds for wasm32-unknown-unknown and runs in an editor as it does in the
 //! command. docs/design/rust-compiler.md says how it is laid out.
 
+pub mod data;
 pub mod diag;
 pub mod lower;
 pub mod sema;
@@ -43,6 +44,9 @@ pub struct Options {
     /// A test build: each `test` block is a function, exported as
     /// `test:<name>`, and a false `assert` reports where it is.
     pub tests: bool,
+    /// Every value an exported function is given is checked to be of its
+    /// type where it comes in (`--check-host`)
+    pub check_host: bool,
 }
 
 /// Compiles one module that imports no other source.
@@ -55,8 +59,12 @@ pub fn compile(source: &str, options: Options) -> Compiled {
         }
     };
     let checked = sema::check(&ast, source, &sema::Options { tests: options.tests });
-    let stop = checked.diagnostics.iter().any(|d| d.severity != Severity::Warning);
     let mut diagnostics = checked.diagnostics;
+    // (the host contract is not written yet: its checks would be missing)
+    if options.check_host {
+        diagnostics.push(Diagnostic::unsupported(span::Span::new(0, 0), "the host contract: --check-host"));
+    }
+    let stop = diagnostics.iter().any(|d| d.severity != Severity::Warning);
     let module = if stop {
         None
     } else {

@@ -18,6 +18,8 @@ use crate::sema::types::{TyId, TyKind, ValType};
 use crate::syntax::ast::BinOp;
 use crate::wasm::{Export, ExportKind, Func, Global, Import, Instr, Memory, Module, Op};
 
+mod memory;
+
 /// The function a false `assert` calls in a test build, with the offset of
 /// the assert in its source, before it traps.
 pub const ASSERT_FAIL: &str = "__assert_fail";
@@ -56,9 +58,20 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
     let mut errors = Vec::new();
     let mut helpers: Vec<Helper> = Vec::new();
     let mut module = Module::default();
+    // Where the data lies, and how much memory it needs
+    let layout = crate::data::lay_out(program, tests)?;
+    let needed = layout.pages();
     if let Some(memory) = &program.memory {
-        module.memory = Some(Memory { pages: memory.pages, export: memory.export.clone() });
+        let pages = if memory.given { memory.pages as u64 } else { needed };
+        if pages < needed && layout.end > 0 {
+            return Err(vec![Diagnostic::error(
+                crate::span::Span::new(memory.at, memory.at),
+                format!("memory minimum {pages} is too small for the data: it ends at {} bytes, which needs {needed} pages", layout.end),
+            )]);
+        }
+        module.memory = Some(Memory { pages: pages as u32, export: memory.export.clone() });
     }
+    module.data = layout.segments.iter().map(|s| crate::wasm::Data { offset: s.offset, bytes: s.bytes.clone() }).collect();
     let asserts = tests && program.funcs.iter().any(|f| has_assert(&f.body));
     if asserts {
         module.imports.push(Import {
@@ -112,7 +125,11 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
                 name.push('_');
             }
             global_names.insert(name.clone(), ());
-            module.globals.push(Global { name, ty: *ty, mutable: true, init: constant_of(value, *ty) });
+            let init = match value {
+                hir::Init::Const(value) => constant_of(value, *ty),
+                hir::Init::Address(data, more) => Instr::I32Const(layout.addresses[data.0 as usize].wrapping_add(*more) as i32),
+            };
+            module.globals.push(Global { name, ty: *ty, mutable: true, init });
         }
     }
     // A call names a function by its id. An inline function is one of the
@@ -136,7 +153,7 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
             gives.insert(numbers[i], (program.types.count(func.result) + back) as u32);
         }
     }
-    let known = Known { places: &places, numbers: &numbers, written, globals: &global_first, gives: &gives };
+    let known = Known { places: &places, numbers: &numbers, written, globals: &global_first, gives: &gives, data: &layout.addresses };
     for (i, func) in program.funcs.iter().enumerate() {
         if numbers[i] == u32::MAX {
             continue;
@@ -161,6 +178,30 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
             exports.push((func.span.start, Export { name: name.clone(), kind: ExportKind::Func(numbers[i]) }));
         }
     }
+    // A program that declares no memory has one where it has data, where a
+    // variable holds an address, or where its code reads or writes memory
+    if module.memory.is_none() {
+        let address = |ty: TyId| {
+            matches!(
+                program.types.kind(ty),
+                TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } | TyKind::Slice { .. }
+            )
+        };
+        let held = program.globals.iter().any(|g| address(g.ty))
+            || program.funcs.iter().any(|f| f.locals.iter().any(|local| !local.name.is_empty() && address(local.ty)));
+        let reached = || {
+            let mut found = false;
+            for func in &module.funcs {
+                for instr in &func.body {
+                    instr.walk(&mut |i| found |= matches!(i, Instr::Mem(..) | Instr::Bulk(..)));
+                }
+            }
+            found
+        };
+        if layout.end > 0 || program.uses_memory || held || reached() {
+            module.memory = Some(Memory { pages: needed as u32, export: None });
+        }
+    }
     exports.sort_by_key(|(at, _)| *at);
     module.exports = exports.into_iter().map(|(_, export)| export).collect();
     for helper in helpers {
@@ -183,6 +224,7 @@ fn has_assert(body: &[Stmt]) -> bool {
         // (a condition and a count can hold one, in the block of an `if`)
         Stmt::While { cond: head, body } | Stmt::For { count: head, body, .. } => expr_has_assert(head) || has_assert(body),
         Stmt::Set(_, e) | Stmt::Unpack(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => expr_has_assert(e),
+        Stmt::Store(place, value) => expr_has_assert(place) || expr_has_assert(value),
         Stmt::Return { value, when } => value.iter().chain(when).any(expr_has_assert),
         Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr_has_assert),
     })
@@ -205,7 +247,10 @@ fn expr_has_assert(e: &Expr) -> bool {
             expr_has_assert(a) || expr_has_assert(b)
         }
         ExprKind::Call(_, args) | ExprKind::Builtin(_, args) => args.iter().any(expr_has_assert),
-        ExprKind::Error | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => false,
+        ExprKind::At { address: a, .. } | ExprKind::Offset { base: a, .. } => expr_has_assert(a),
+        ExprKind::Move { base, index, .. } => expr_has_assert(base) || expr_has_assert(index),
+        ExprKind::Cell { stores, .. } => stores.iter().any(|(_, value)| expr_has_assert(value)),
+        ExprKind::Error | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Data(_) | ExprKind::Stored => false,
     }
 }
 
@@ -262,6 +307,8 @@ struct Known<'a> {
     globals: &'a [u32],
     /// How many values a call of a function leaves, by its number
     gives: &'a HashMap<u32, u32>,
+    /// The address of each literal laid out in memory
+    data: &'a [u32],
 }
 
 /// The names the wasm locals of a function's variables have, and which
@@ -332,6 +379,9 @@ struct FuncLower<'a> {
     imports: u32,
     /// A test build: a false assert reports where it is.
     asserts: bool,
+    /// In the value of a store that reads its place: the address, and the
+    /// bytes on from it
+    stored: Option<(Instr, u32)>,
 }
 
 /// Bits and signedness of an integer type narrower than its register.
@@ -412,6 +462,7 @@ impl<'a> FuncLower<'a> {
             deferred: Vec::new(),
             imports,
             asserts,
+            stored: None,
         }
     }
 
@@ -714,8 +765,10 @@ impl<'a> FuncLower<'a> {
         self.program.types.val_types(ty)
     }
 
+    /// Whether a value of the type is its parts: a struct, a tuple, an
+    /// array or a slice.
     fn compound(&self, ty: TyId) -> bool {
-        matches!(self.program.types.kind(ty), TyKind::Tuple(_) | TyKind::Array { .. })
+        matches!(self.program.types.kind(ty), TyKind::Tuple(_) | TyKind::Array { .. } | TyKind::Slice { .. })
     }
 
     /// An expression's value where it has one; where it has none, what
@@ -746,6 +799,7 @@ impl<'a> FuncLower<'a> {
             Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => true,
             Instr::LocalGet(_) | Instr::GlobalGet(_) | Instr::LocalTee(..) => true,
             Instr::Op(_, operands) => !operands.is_empty(),
+            Instr::Mem(op, _, operands) => !op.is_store() && !operands.is_empty(),
             Instr::Block { result, .. } | Instr::Loop { result, .. } | Instr::If { result, .. } | Instr::Chain { result, .. } => {
                 result.len() == 1
             }
@@ -1010,6 +1064,10 @@ impl<'a> FuncLower<'a> {
             }
             // (a literal given its type is the literal)
             ExprKind::Convert(_, inner) if self.compound(ty) => self.values(inner),
+            ExprKind::At { address, offset, .. } if self.compound(ty) => {
+                let address = self.address(address);
+                self.load(ty, address, *offset)
+            }
             ExprKind::After(first, second) => {
                 // What the first does, where it does anything, then the second
                 let mut body = Vec::new();
@@ -1071,6 +1129,7 @@ impl<'a> FuncLower<'a> {
                 let value = self.values(value);
                 self.set_registers(&regs, value, out);
             }
+            Stmt::Store(place, value) => self.store(place, value, out),
             Stmt::Unpack(takers, value) => {
                 // The whole value, then its fields off the stack, the last first
                 let value = self.values(value);
@@ -1350,6 +1409,7 @@ impl<'a> FuncLower<'a> {
         let expr = |e: &Expr| self.expr_changes(e, place);
         body.iter().any(|stmt| match stmt {
             Stmt::Set(target, value) => target.root == place || expr(value),
+            Stmt::Store(to, value) => expr(to) || expr(value),
             Stmt::Unpack(takers, value) => takers.iter().any(|t| t.to.is_some_and(|to| to.root == place)) || expr(value),
             Stmt::Expr(e) | Stmt::Defer(e) => expr(e),
             Stmt::If { branches, otherwise } => {
@@ -1388,7 +1448,10 @@ impl<'a> FuncLower<'a> {
             Part { of, .. } => expr(of),
             Tuple { parts, .. } => parts.iter().any(expr),
             Binary(_, a, b) | ShrExact(a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) | After(a, b) => expr(a) || expr(b),
-            Error | Const(_) | Local(_) | Global(_) | Size(_) => false,
+            At { address: a, .. } | Offset { base: a, .. } => expr(a),
+            Move { base, index, .. } => expr(base) || expr(index),
+            Cell { stores, .. } => stores.iter().any(|(_, value)| expr(value)),
+            Error | Const(_) | Local(_) | Global(_) | Size(_) | Data(_) | Stored => false,
         }
     }
 
@@ -1567,6 +1630,28 @@ impl<'a> FuncLower<'a> {
                 (if counts && wide { Instr::op1(Op::I32WrapI64, counted) } else { counted }, true)
             }
             ExprKind::If { branches, otherwise } => (self.if_value(branches, otherwise.as_ref(), self.types_of(ty)), true),
+            ExprKind::At { address, offset, .. } => {
+                let address = self.address(address);
+                let mut values = self.load(ty, address, *offset);
+                let one = if values.len() == 1 { values.pop().unwrap() } else { Instr::Seq(self.program.types.count(ty) as u32, values) };
+                (one, true)
+            }
+            ExprKind::Stored => match self.stored.clone() {
+                Some((address, offset)) => {
+                    let mut values = self.load(ty, address, offset);
+                    (values.pop().unwrap_or(Instr::Seq(0, Vec::new())), true)
+                }
+                None => unreachable!("a place is read where it is stored to"),
+            },
+            ExprKind::Move { base, index, size, back } => (self.moved(base, index, *size, *back), true),
+            // (the address is added as it is written: `&p.x` wraps, where a
+            // load takes the offset as its own)
+            ExprKind::Offset { base, offset } => {
+                let base = self.address(base);
+                (if *offset == 0 { base } else { Instr::op2(Op::I32Add, base, Instr::I32Const(*offset as i32)) }, true)
+            }
+            ExprKind::Data(data) => (Instr::I32Const(self.known.data[data.0 as usize] as i32), true),
+            ExprKind::Cell { data, stores } => (self.cell(*data, stores), true),
         }
     }
 
@@ -1846,6 +1931,22 @@ impl<'a> FuncLower<'a> {
             if let Some(counted) = self.wide_count(a) {
                 return (counted, true);
             }
+            // A narrow integer in memory is loaded into the 64 bits
+            if let (ExprKind::At { address, offset, .. }, Some((bits, signed)), true) =
+                (&a.kind, types.int(from), types.int(to).is_some() && matches!(how, Conversion::Widen | Conversion::Convert))
+            {
+                use crate::wasm::MemOp::*;
+                let op = match (bits, signed) {
+                    (8, true) => I64Load8S,
+                    (8, false) => I64Load8U,
+                    (16, true) => I64Load16S,
+                    (16, false) => I64Load16U,
+                    (_, true) => I64Load32S,
+                    (_, false) => I64Load32U,
+                };
+                let address = self.address(address);
+                return (Instr::load(op, *offset, address), true);
+            }
             if let ExprKind::Convert(Conversion::Convert, inner) = &a.kind {
                 if self.val_type(inner.ty()) == Some(ValType::I64) {
                     let narrowed = match types.int(from) {
@@ -1974,7 +2075,7 @@ fn is_repeatable(value: &Instr) -> bool {
                 | Instr::F32Const(_)
                 | Instr::F64Const(_)
                 | Instr::Drop
-        )
+        ) || matches!(i, Instr::Mem(op, ..) if !op.is_store())
     });
     plain
 }
@@ -1983,7 +2084,7 @@ fn is_repeatable(value: &Instr) -> bool {
 /// nothing else and cannot trap.
 fn is_droppable(value: &Instr) -> bool {
     let mut trapping = false;
-    value.walk(&mut |i| trapping |= matches!(i, Instr::Op(op, _) if traps(*op)));
+    value.walk(&mut |i| trapping |= matches!(i, Instr::Op(op, _) if traps(*op)) || matches!(i, Instr::Mem(..)));
     is_repeatable(value) && !trapping
 }
 

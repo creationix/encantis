@@ -1,7 +1,7 @@
 //! A module as WebAssembly text, folded: what `compile` prints, and what the
 //! reference's `wat` blocks show.
 
-use super::{ExportKind, Func, Instr, Module, ValType};
+use super::{BulkOp, ExportKind, Func, Instr, Module, ValType};
 
 pub fn print(module: &Module) -> String {
     let mut out = String::from("(module\n");
@@ -41,6 +41,9 @@ pub fn print(module: &Module) -> String {
             }
         }
     }
+    for data in &module.data {
+        out.push_str(&format!("  (data (i32.const {}) {})\n", data.offset as i32, quoted_bytes(&data.bytes)));
+    }
     out.push_str(")\n");
     out
 }
@@ -52,8 +55,13 @@ fn func_none() -> &'static Func {
 
 /// A string as WAT writes it: printable ASCII as it is, any other byte as \hh.
 pub fn quoted(text: &str) -> String {
-    let mut out = String::from("\"");
-    for b in text.bytes() {
+    quoted_bytes(text.as_bytes())
+}
+
+pub fn quoted_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() + 2);
+    out.push('"');
+    for &b in bytes {
         match b {
             b'"' => out.push_str("\\\""),
             b'\\' => out.push_str("\\\\"),
@@ -194,6 +202,28 @@ fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&st
             for arg in args {
                 out.push(' ');
                 instr(out, arg, func, module, names);
+            }
+            out.push(')');
+        }
+        Instr::Mem(op, offset, operands) => {
+            out.push_str(&format!("({}", op.text()));
+            if *offset != 0 {
+                out.push_str(&format!(" offset={offset}"));
+            }
+            for operand in operands {
+                out.push(' ');
+                instr(out, operand, func, module, names);
+            }
+            out.push(')');
+        }
+        Instr::Bulk(op, operands) => {
+            out.push_str(match op {
+                BulkOp::Copy => "(memory.copy",
+                BulkOp::Fill => "(memory.fill",
+            });
+            for operand in operands {
+                out.push(' ');
+                instr(out, operand, func, module, names);
             }
             out.push(')');
         }

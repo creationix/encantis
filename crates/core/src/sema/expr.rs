@@ -53,6 +53,10 @@ impl<'a> Checker<'a> {
     /// Rule 3: an expression given to a place of a type. `prefix` says which
     /// place, where the message needs it (`argument 1: `).
     pub fn check_to(&mut self, e: ExprId, want: TyId, prefix: &str) -> Expr {
+        // A literal laid out for a pointer is of the type it points to
+        if let Some(value) = self.reference_to(e, want, prefix) {
+            return self.coerce(value, want, prefix);
+        }
         // (a struct type written gives the literals of a set their layout)
         let layout = self.is_compound(want).then_some(want);
         let value = self.infer_with(e, layout);
@@ -70,6 +74,16 @@ impl<'a> Checker<'a> {
         }
         match value.ty.clone() {
             Ty::Lit(set) => {
+                // A number is no address
+                if self.types().is_address(want) && set.is_int() {
+                    let (shown, to) = (set.show(), self.show(want));
+                    let written = span.text(self.source);
+                    self.error(
+                        span.start,
+                        format!("{prefix}cannot assign {shown} to {to}: an address needs an explicit cast ({written} as {to})"),
+                    );
+                    return Expr::error(span);
+                }
                 if let Some((at, message)) = self.literal_problem(&value, &set, want, Taken::Nothing) {
                     self.error(at, format!("{prefix}{message}"));
                     return Expr::error(span);
@@ -90,6 +104,27 @@ impl<'a> Checker<'a> {
                 if self.types().same(have, want) {
                     value.ty = is(want);
                     return value;
+                }
+                if self.types().is_pointer(have) || self.types().is_pointer(want) {
+                    // An address is the same number as a pointer that
+                    // writes less, or to the elements of its array
+                    if self.types().widens(have, want) {
+                        value.ty = is(want);
+                        return value;
+                    }
+                    if let Some(string) = self.terminated_string(&value, want) {
+                        return string;
+                    }
+                    let (from, to) = (self.show(have), self.show(want));
+                    if self.types().holds_slice(have) || self.types().holds_slice(want) {
+                        self.unsupported(span, "a slice");
+                    } else if self.gives_open_cell(&value) {
+                        // (the literal is of the type its place asks for)
+                        self.unsupported(span, "a literal in memory that takes its type from where it is given");
+                    } else {
+                        self.error(span.start, format!("{prefix}cannot assign {from} to {to}"));
+                    }
+                    return Expr::error(span);
                 }
                 if self.types().widens(have, want) {
                     return self.convert(Conversion::Widen, value, want);
@@ -366,7 +401,10 @@ impl<'a> Checker<'a> {
             value.ty = is(ty);
             return value;
         }
-        if let ExprKind::Const(c) = &value.kind {
+        // (an f32 constant is widened where the program runs: its code is
+        // the f32 and the promotion. In data it is the f64, `constant_value`.)
+        let promoted = matches!((self.types().kind(value.ty()), self.types().kind(ty)), (TyKind::F32, TyKind::F64));
+        if let (ExprKind::Const(c), false) = (&value.kind, promoted) {
             if let Some(converted) = self.convert_const(how, c, value.ty(), ty) {
                 return Expr { kind: ExprKind::Const(converted), ty: is(ty), span };
             }
@@ -651,7 +689,10 @@ impl<'a> Checker<'a> {
                 value.span = span;
                 value
             }
+            ast::ExprKind::Unary { op: UnOp::Ref, operand } => self.reference(*operand, span, None),
             ast::ExprKind::Unary { op, operand } => self.unary(*op, *operand, span),
+            ast::ExprKind::Str(bytes) => self.string(bytes, span),
+            ast::ExprKind::Deref(operand) => self.deref(*operand, span),
             ast::ExprKind::Binary { op, lhs, rhs } => {
                 let (a, b) = (self.infer(*lhs), self.infer(*rhs));
                 self.binary(*op, a, b, span)
@@ -692,12 +733,11 @@ impl<'a> Checker<'a> {
             }
             other => {
                 let what = match other {
-                    ast::ExprKind::Str(_) => "a string",
                     ast::ExprKind::None => "none",
                     ast::ExprKind::TypeName(_) => "a capitalised name as a value",
                     ast::ExprKind::Unit => "() as a value",
                     ast::ExprKind::Type(_) => "a type as an argument",
-                    ast::ExprKind::Deref(_) | ast::ExprKind::Pun { .. } => "memory",
+                    ast::ExprKind::Pun { .. } => "a view of memory as a type",
                     ast::ExprKind::Range { .. } => "an index",
                     _ => "this expression",
                 };
@@ -741,6 +781,7 @@ impl<'a> Checker<'a> {
                 self.error(span.start, format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text));
                 Expr::error(span)
             }
+            Some(Symbol::Data(id)) => self.data_name(id, span),
             Some(Symbol::Other) => Expr::error(span),
             None if is_primitive(&name.text) => {
                 self.error(span.start, format!("'{}' is a type; a type can only be passed for a comptime parameter", name.text));
@@ -826,7 +867,8 @@ impl<'a> Checker<'a> {
 
     fn unary(&mut self, op: UnOp, operand: ExprId, span: Span) -> Expr {
         if matches!(op, UnOp::Ref | UnOp::Mut) {
-            self.unsupported(span, "an address");
+            self.infer(operand);
+            self.unsupported(span, "a writable cell that is no data's value");
             return Expr::error(span);
         }
         let a = self.infer(operand);
@@ -945,6 +987,10 @@ impl<'a> Checker<'a> {
             self.error(span.start, format!("'{text}' cannot be applied to {left} and {right}"));
             return Expr::error(span);
         }
+        let (a, b) = match self.pointer_operands(op, a, b, span) {
+            Ok(value) => return value,
+            Err(operands) => *operands,
+        };
         if self.is_bool(&a.ty) && self.is_bool(&b.ty) && on_bools {
             let kind =
                 if comparison { ExprKind::Compare(op, Box::new(a), Box::new(b)) } else { ExprKind::Binary(op, Box::new(a), Box::new(b)) };
@@ -1067,6 +1113,10 @@ impl<'a> Checker<'a> {
     /// that an `f64` holds.
     fn zero_divisor(&mut self, text: &str, divisor: &Expr, computed_in: Option<TyId>) -> bool {
         let message = match &divisor.ty {
+            Ty::Lit(LitSet::Ints(values)) if values.iter().all(Zero::is_zero) && self.in_length.is_some() => {
+                self.error(self.in_length.unwrap_or(0), "array length divides by zero");
+                return true;
+            }
             Ty::Lit(LitSet::Ints(values)) if values.iter().all(Zero::is_zero) => format!("integer '{text}' by zero: it always traps"),
             Ty::Lit(LitSet::Ints(values)) if values.iter().any(Zero::is_zero) => format!("divisor of '{text}' may be zero"),
             Ty::Lit(LitSet::Floats(values)) => {
@@ -1269,6 +1319,10 @@ impl<'a> Checker<'a> {
             self.unsupported(span, "a cast to a ranged integer");
             return Expr::error(span);
         }
+        let value = match self.pointer_cast_of(value, to, how, span) {
+            Ok(cast) => return cast,
+            Err(value) => value,
+        };
         let scalar = |ty: TyId| self.types().is_number(ty) || self.types().is_bool(ty);
         if !scalar(from) || !scalar(to) {
             let (shown_from, shown_to) = (self.show(from), self.show(to));
@@ -1360,7 +1414,7 @@ impl<'a> Checker<'a> {
                 self.constructor(name, ty, args, span)
             }
             Some(Symbol::Other) => Expr::error(span),
-            Some(Symbol::Global(_) | Symbol::Def(_)) => self.call_of_value(name, span),
+            Some(Symbol::Global(_) | Symbol::Def(_) | Symbol::Data(_)) => self.call_of_value(name, span),
             None if is_primitive(&name.text) => {
                 self.error(
                     span.start,

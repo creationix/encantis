@@ -61,7 +61,7 @@ pub struct FuncCx {
 
 /// The function around a nested function, as it is where that one is declared.
 pub struct Outer {
-    locals: Vec<hir::Local>,
+    pub locals: Vec<hir::Local>,
     let_values: HashMap<LocalId, (Span, LitSet)>,
     pub scopes: Vec<Scope>,
     frames: Vec<Frame>,
@@ -469,6 +469,7 @@ impl<'a> Checker<'a> {
             super::check::Symbol::Global(_) => Some(("a global", at)),
             super::check::Symbol::Def(_) => Some(("a def", at)),
             super::check::Symbol::Func(_) => Some(("a function of the module", at)),
+            super::check::Symbol::Data(_) => Some(("data", at)),
             super::check::Symbol::Type(_) | super::check::Symbol::Other => None,
         }
     }

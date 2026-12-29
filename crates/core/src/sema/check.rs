@@ -44,6 +44,8 @@ pub(super) enum Symbol {
     Def(usize),
     /// A `type`: its number among them
     Type(usize),
+    /// A `data`: its number among them
+    Data(usize),
     /// A declaration of a kind this compiler does not do yet
     Other,
 }
@@ -237,6 +239,27 @@ pub(super) struct Checker<'a> {
     pub refused_nested: std::collections::HashSet<u32>,
     /// The names the tests and their groups have in the test build
     test_paths: std::collections::HashSet<String>,
+    /// While the type behind a pointer is resolved: a declared type that
+    /// is being resolved may be named there
+    pub behind_pointer: bool,
+    /// The stand-in handed out for each declared type that names itself
+    pub recs: HashMap<usize, TyId>,
+    /// The `data` declarations, in the order written
+    pub datas: Vec<super::memory::DataState>,
+    /// The literal laid out for each expression, by where it is written
+    pub cells: HashMap<(u32, u32, bool), hir::DataId>,
+    /// The bytes of each string laid out
+    pub strings: HashMap<hir::DataId, Vec<u8>>,
+    /// The literals laid out with the type they have by default: a place
+    /// that asks for another type would have given it
+    pub open_cells: std::collections::HashSet<hir::DataId>,
+    /// While a signature is resolved: its parameters, each with its type
+    /// as written
+    pub sig_params: Vec<(String, String)>,
+    /// While the length of an array type is computed: where it is written
+    pub in_length: Option<u32>,
+    /// The global whose value is being checked: its name and its type as written
+    pub global_value: Option<(String, Option<String>)>,
 }
 
 impl<'a> Checker<'a> {
@@ -274,6 +297,15 @@ impl<'a> Checker<'a> {
             nested_done: Vec::new(),
             refused_nested: Default::default(),
             test_paths: Default::default(),
+            behind_pointer: false,
+            recs: HashMap::new(),
+            datas: Vec::new(),
+            cells: HashMap::new(),
+            strings: HashMap::new(),
+            open_cells: Default::default(),
+            sig_params: Vec::new(),
+            in_length: None,
+            global_value: None,
         }
     }
 
@@ -342,6 +374,7 @@ impl<'a> Checker<'a> {
         let mut tests: Vec<&'a Decl> = Vec::new();
         let mut memory: Option<u32> = None;
         let mut exports: Vec<(String, u32, &'a Decl)> = Vec::new();
+        let mut datas: Vec<(usize, &'a Decl)> = Vec::new();
         for outer in &ast.decls {
             let (decl, export) = match &outer.kind {
                 DeclKind::Export { name, item } => {
@@ -445,6 +478,7 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     memory = Some(at);
+                    let given = pages.is_some();
                     let pages = match pages {
                         // What the data needs, which is 1 page while a program has no data
                         None => 1,
@@ -474,7 +508,7 @@ impl<'a> Checker<'a> {
                     if let Some(export) = &export {
                         exports.push((export.clone(), at, decl));
                     }
-                    self.program.memory = Some(hir::Memory { pages, export });
+                    self.program.memory = Some(hir::Memory { pages, given, export, at });
                 }
                 DeclKind::Test(_) => {
                     if export.is_some() {
@@ -507,8 +541,15 @@ impl<'a> Checker<'a> {
                     self.declare(&e.name, Symbol::Other, at);
                 }
                 DeclKind::Data(d) => {
-                    self.unsupported(decl.span, "data");
-                    self.declare(&d.name, Symbol::Other, at);
+                    if export.is_some() {
+                        self.unsupported(decl.span, "exported data");
+                    }
+                    let id = self.datas.len();
+                    if self.declare(&d.name, Symbol::Data(id), d.name.span.start).is_some() {
+                        continue;
+                    }
+                    self.datas.push(super::memory::DataState::Pending);
+                    datas.push((id, decl));
                 }
                 DeclKind::Export { .. } => self.unsupported(decl.span, "an export of an export"),
             }
@@ -527,11 +568,22 @@ impl<'a> Checker<'a> {
         // 2. Signatures: a constant's value may call a function, which is
         // then no constant, and says so
         let mut said_of: HashMap<*const Decl, Vec<Diagnostic>> = HashMap::new();
-        for (id, decl, _) in &funcs {
+        for (id, decl, export) in &funcs {
             let DeclKind::Func(f) = &decl.kind else { continue };
             let said = self.diagnostics.len();
             self.function_name(f);
             let mut params = Vec::new();
+            self.sig_params = f
+                .sig
+                .params
+                .iter()
+                .filter_map(|param| match &param.kind {
+                    ParamKind::Value { name: Some(name), ty } => {
+                        Some((name.text.clone(), self.ast.ty(*ty).span.text(self.source).to_string()))
+                    }
+                    _ => None,
+                })
+                .collect();
             for (i, param) in f.sig.params.iter().enumerate() {
                 let ParamKind::Value { name, ty } = &param.kind else { continue };
                 if let Some(name) = name {
@@ -546,6 +598,12 @@ impl<'a> Checker<'a> {
             }
             self.registers_of_params(&params, &f.sig);
             let result = self.result_type(&f.sig);
+            self.sig_params.clear();
+            // An exported function is given its addresses by the host,
+            // which may give any number: they are checked where it is entered
+            if export.is_some() && params.iter().any(|&param| self.types().holds_address(param)) {
+                self.unsupported(decl.span, "the host contract: an exported function that takes an address");
+            }
             let several = self.several_results(&f.sig);
             let info = &mut self.funcs[id.0 as usize];
             info.params = params;
@@ -558,6 +616,7 @@ impl<'a> Checker<'a> {
         // 3. Constants and globals, in the order written
         self.constant = true;
         let mut global_at = 0;
+        let mut data_at = 0;
         for outer in &ast.decls {
             let decl = match &outer.kind {
                 DeclKind::Export { item, .. } => &**item,
@@ -588,6 +647,16 @@ impl<'a> Checker<'a> {
                     if let Some(said) = said_of.get_mut(&(decl as *const Decl)) {
                         self.diagnostics.append(said);
                     }
+                }
+                DeclKind::Data(d) => {
+                    let Some((id, of)) = datas.get(data_at) else { continue };
+                    if !std::ptr::eq(*of, decl) {
+                        continue;
+                    }
+                    data_at += 1;
+                    self.globals_above = global_at as u32;
+                    self.data_decl(*id, d, decl.span);
+                    self.globals_above = u32::MAX;
                 }
                 _ => {}
             }
@@ -1068,6 +1137,26 @@ impl<'a> Checker<'a> {
         });
         let Some(value) = value else {
             match (ty, declared) {
+                // A global that holds an address may have no value: it is
+                // 0 until the program sets it
+                (Some(_), Some(declared)) if declared != TyId::ERROR && self.types().holds_address(declared) => {
+                    self.globals[id.0 as usize].ty = declared;
+                    let zeros = self
+                        .types()
+                        .layout(declared)
+                        .into_iter()
+                        .map(|(_, scalar)| {
+                            use super::consts::Const;
+                            use super::types::TyKind;
+                            hir::Init::Const(match self.types().kind(scalar) {
+                                TyKind::F32 | TyKind::F64 => Const::Float(super::consts::Float::computed(0.0)),
+                                TyKind::Bool => Const::Bool(false),
+                                _ => Const::Int(num_bigint::BigInt::from(0)),
+                            })
+                        })
+                        .collect();
+                    self.program.globals.push(hir::Global { name: name.to_string(), ty: declared, value: zeros, export, at });
+                }
                 (Some(written), Some(declared)) if declared != TyId::ERROR => {
                     let zero = self.empty_text(declared);
                     let written = self.ast.ty(written).span.text(self.source);
@@ -1081,6 +1170,7 @@ impl<'a> Checker<'a> {
             }
             return;
         };
+        self.global_value = Some((name.to_string(), ty.map(|ty| self.ast.ty(ty).span.text(self.source).to_string())));
         let expr = match declared {
             Some(ty) => self.check_to(value, ty, ""),
             None => {
@@ -1088,6 +1178,7 @@ impl<'a> Checker<'a> {
                 self.defaulted(expr, Taken::Any)
             }
         };
+        self.global_value = None;
         let ty = expr.ty();
         self.globals[id.0 as usize].ty = declared.unwrap_or(ty);
         if ty == TyId::ERROR {
@@ -1099,7 +1190,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let mut values = Vec::new();
-        if self.constant_values(&expr, &mut values) {
+        if self.initial_values(&expr, &mut values) {
             let ty = self.globals[id.0 as usize].ty;
             if values.is_empty() {
                 self.unsupported(span, "a global with no value");
@@ -1256,15 +1347,22 @@ impl<'a> Checker<'a> {
                 _ => self.composite_type(fields, written.span),
             },
             TypeKind::Named(name) => self.named_type(name),
-            TypeKind::Array { len, mut_after: _, of } => self.array_type(len, *of, written.span),
+            TypeKind::Array { len, mut_after: false, of } => self.array_type(len, *of, written.span),
+            TypeKind::Pointer { mutable, to } => self.pointer_type(*mutable, *to, written.span),
+            TypeKind::ManyPointer { mutable, to } => self.many_type(*mutable, *to),
+            TypeKind::Slice { mutable, of } => self.slice_type(*mutable, *of, written.span),
             other => {
                 let what = match other {
                     TypeKind::Apply { .. } => "a generic type",
                     TypeKind::Optional(_) => "an optional type",
-                    TypeKind::Pointer { .. } | TypeKind::ManyPointer { .. } => "a pointer type",
-                    TypeKind::Slice { .. } => "a slice type",
+                    TypeKind::Array { .. } => "an array type with mut in it",
                     TypeKind::Func { .. } => "a function type",
-                    TypeKind::Prim { .. } | TypeKind::Composite(_) | TypeKind::Named(_) | TypeKind::Array { .. } => unreachable!(),
+                    TypeKind::Prim { .. }
+                    | TypeKind::Composite(_)
+                    | TypeKind::Named(_)
+                    | TypeKind::Pointer { .. }
+                    | TypeKind::ManyPointer { .. }
+                    | TypeKind::Slice { .. } => unreachable!(),
                 };
                 self.unsupported(written.span, what);
                 TyId::ERROR
@@ -1612,6 +1710,22 @@ impl<'a> Checker<'a> {
                 }
             }
             StmtKind::Assign { target, op, value } => {
+                if let Some(place) = self.memory_target(*target) {
+                    if place.is_error() {
+                        self.infer(*value);
+                        return;
+                    }
+                    let ty = place.ty();
+                    let value = match op {
+                        AssignOp::Set => self.check_to(*value, ty, ""),
+                        AssignOp::Op(op) => {
+                            let read = hir::Expr { kind: hir::ExprKind::Stored, ty: Ty::Is(ty), span: place.span };
+                            self.compound(*op, read, *value, stmt.span)
+                        }
+                    };
+                    out.push(Stmt::Store(place, value));
+                    return;
+                }
                 let target_expr = ast.expr(*target);
                 let Some((place, ty)) = self.target(*target) else {
                     self.infer(*value);
@@ -1953,6 +2067,10 @@ impl<'a> Checker<'a> {
             Some(Symbol::Global(id)) => Some((Place::Global(id), self.globals[id.0 as usize].ty)),
             Some(Symbol::Def(_) | Symbol::Func(_) | Symbol::Type(_)) => {
                 self.error(name.span.start, format!("cannot assign to '{}': it is not a variable", name.text));
+                None
+            }
+            Some(Symbol::Data(_)) => {
+                self.unsupported(name.span, "an assignment to data's name");
                 None
             }
             Some(Symbol::Other) => None,

@@ -48,7 +48,7 @@ fn run() -> ExitCode {
     };
     // (ENTS_TESTS: the test build as text, to read what a test compiles to)
     let tests = matches!(command.as_str(), "check" | "test") || std::env::var_os("ENTS_TESTS").is_some();
-    let compiled = compile(&source, Options { tests });
+    let compiled = compile(&source, Options { tests, check_host: false });
     let index = LineIndex::new(&source);
     for d in &compiled.diagnostics {
         eprintln!("{}", d.render(file, &source, &index));

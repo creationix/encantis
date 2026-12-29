@@ -46,6 +46,31 @@ pub enum TyKind {
     /// of a tuple or an array (`(1, x)` is an `(int(1), u8)`). Alone it is
     /// `hir::Ty::Lit`, and no variable has it.
     Lit(LitSet),
+    /// `*T`, `*mut T`: the address of one `T`. Of an array, `*[N]T`, the
+    /// address of its N elements.
+    Pointer {
+        mutable: bool,
+        to: TyId,
+    },
+    /// `[*]T`, `[*]mut T`: the address of elements whose number nothing says
+    Many {
+        mutable: bool,
+        to: TyId,
+    },
+    /// `*[!]T`: the address of elements that a zero ends, read-only
+    Terminated {
+        elem: TyId,
+    },
+    /// `[]T`, `[]mut T`: an address and a length, in two registers
+    Slice {
+        mutable: bool,
+        of: TyId,
+    },
+    /// A declared type that is named inside itself, behind a pointer or a
+    /// slice: `type Node = (next: *Node)`. It is the type the declaration
+    /// names once that is resolved (`Types::close`), and nothing asks what
+    /// it holds before.
+    Rec(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -67,6 +92,9 @@ struct Facts {
     registers: u64,
     /// Its bytes in memory
     size: u64,
+    /// What an address of it is a multiple of where the compiler places it
+    /// (reference 9.6): 1, 2, 4 or 8
+    align: u8,
     /// What it counts as it is declared (reference 2.12): an array once
     parts: u64,
     /// What it counts held by value: an array once for each element
@@ -119,6 +147,9 @@ pub struct Types {
     ids: HashMap<TyKind, TyId>,
     /// The tables of the structs of many fields, by the struct's own id
     wide: HashMap<TyId, Wide>,
+    /// For the plain form of a declared type that names itself: the name's
+    /// own stand-in (`TyKind::Rec`), which a pointer to that form points to
+    folded: HashMap<TyId, TyId>,
 }
 
 impl TyId {
@@ -139,7 +170,7 @@ impl TyId {
 
 impl Default for Types {
     fn default() -> Types {
-        let mut types = Types { kinds: Vec::new(), facts: Vec::new(), ids: HashMap::new(), wide: HashMap::new() };
+        let mut types = Types { kinds: Vec::new(), facts: Vec::new(), ids: HashMap::new(), wide: HashMap::new(), folded: HashMap::new() };
         let int = |bits, signed| TyKind::Int { bits, signed, bound: None };
         // In the order of the constants above
         for kind in [
@@ -198,7 +229,17 @@ impl Types {
 
     /// What a type being interned as `id` is, from what its parts are.
     fn facts_of(&mut self, kind: &TyKind, id: TyId) -> Facts {
-        let scalar = |registers, size| Facts { bare: id, plain: id, unranged: id, registers, size, parts: 1, held: 1, literal: false };
+        let scalar = |registers, size: u64| Facts {
+            bare: id,
+            plain: id,
+            unranged: id,
+            registers,
+            size,
+            align: size.clamp(1, 8) as u8,
+            parts: 1,
+            held: 1,
+            literal: false,
+        };
         match kind {
             TyKind::Error | TyKind::Unit => scalar(0, 0),
             TyKind::Bool => scalar(1, 1),
@@ -210,6 +251,27 @@ impl Types {
             TyKind::F32 => scalar(1, 4),
             TyKind::F64 => scalar(1, 8),
             TyKind::Lit(_) => Facts { literal: true, ..scalar(1, 0) },
+            TyKind::Rec(_) => scalar(0, 0),
+            TyKind::Pointer { mutable, to } => {
+                let (plain, literal) = self.pointee(*to);
+                let plain = if plain == *to { id } else { self.intern(TyKind::Pointer { mutable: *mutable, to: plain }) };
+                Facts { plain, literal, ..scalar(1, 4) }
+            }
+            TyKind::Many { mutable, to } => {
+                let (plain, literal) = self.pointee(*to);
+                let plain = if plain == *to { id } else { self.intern(TyKind::Many { mutable: *mutable, to: plain }) };
+                Facts { plain, literal, ..scalar(1, 4) }
+            }
+            TyKind::Terminated { elem } => {
+                let (plain, literal) = self.pointee(*elem);
+                let plain = if plain == *elem { id } else { self.intern(TyKind::Terminated { elem: plain }) };
+                Facts { plain, literal, ..scalar(1, 4) }
+            }
+            TyKind::Slice { mutable, of } => {
+                let (plain, literal) = self.pointee(*of);
+                let plain = if plain == *of { id } else { self.intern(TyKind::Slice { mutable: *mutable, of: plain }) };
+                Facts { plain, literal, align: 4, ..scalar(2, 8) }
+            }
             TyKind::Named { of, .. } => {
                 let facts = self.facts[of.0 as usize];
                 // (a name for a type with a range in it names that type)
@@ -226,19 +288,22 @@ impl Types {
                     unranged,
                     registers: of.registers.saturating_mul(n),
                     size: of.size.saturating_mul(n),
+                    align: of.align,
                     parts: of.parts.saturating_add(1),
                     held: of.held.saturating_mul(n.max(1)).saturating_add(1),
                     literal: of.literal,
                 }
             }
             TyKind::Tuple(fields) => {
-                let mut facts = Facts { bare: id, plain: id, unranged: id, registers: 0, size: 0, parts: 1, held: 1, literal: false };
+                let mut facts =
+                    Facts { bare: id, plain: id, unranged: id, registers: 0, size: 0, align: 1, parts: 1, held: 1, literal: false };
                 let mut plain = Vec::with_capacity(fields.len());
                 let mut unranged = Vec::with_capacity(fields.len());
                 for field in fields {
                     let of = self.facts[field.ty.0 as usize];
                     facts.registers = facts.registers.saturating_add(of.registers);
                     facts.size = facts.size.saturating_add(of.size);
+                    facts.align = facts.align.max(of.align);
                     facts.parts = facts.parts.saturating_add(of.parts);
                     facts.held = facts.held.saturating_add(of.held);
                     facts.literal |= of.literal;
@@ -254,6 +319,49 @@ impl Types {
                 facts
             }
         }
+    }
+
+    /// What a pointer to `to` points to with every name taken out, and
+    /// whether a literal type is in it. A declared type that names itself
+    /// is its own stand-in there, however it is written.
+    fn pointee(&self, to: TyId) -> (TyId, bool) {
+        let facts = &self.facts[to.0 as usize];
+        (self.folded.get(&facts.plain).copied().unwrap_or(facts.plain), facts.literal)
+    }
+
+    /// The stand-in of a declared type that names itself, while it is
+    /// resolved.
+    pub fn rec(&mut self, name: &str) -> TyId {
+        self.intern(TyKind::Rec(name.to_string()))
+    }
+
+    /// The declaration that names itself is resolved: its stand-in is the
+    /// type from here on.
+    pub fn close(&mut self, rec: TyId, named: TyId) {
+        let of = self.facts[named.0 as usize];
+        self.folded.insert(of.plain, rec);
+        // (its plain form stays itself: that is what stops the type)
+        self.facts[rec.0 as usize] = Facts { plain: rec, unranged: rec, ..of };
+    }
+
+    /// Whether the type is a stand-in that is not resolved yet, or holds
+    /// one by value: nothing is known of its size.
+    pub fn open(&self, ty: TyId) -> bool {
+        let mut todo = vec![ty];
+        while let Some(ty) = todo.pop() {
+            match self.written(ty) {
+                TyKind::Rec(_) => {
+                    if self.facts[ty.0 as usize].bare == ty {
+                        return true;
+                    }
+                }
+                TyKind::Tuple(fields) => todo.extend(fields.iter().map(|f| f.ty)),
+                TyKind::Array { elem, .. } => todo.push(*elem),
+                TyKind::Named { of, .. } => todo.push(*of),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// What the type is, a name being the type it names.
@@ -279,7 +387,191 @@ impl Types {
 
     /// Whether two types are one type: a name is the type it names.
     pub fn same(&self, a: TyId, b: TyId) -> bool {
-        self.plain(a) == self.plain(b)
+        let (a, b) = (self.plain(a), self.plain(b));
+        a == b || self.folded.get(&a).unwrap_or(&a) == self.folded.get(&b).unwrap_or(&b)
+    }
+
+    pub fn pointer(&mut self, mutable: bool, to: TyId) -> TyId {
+        let plain = self.intern(TyKind::Pointer { mutable: false, to });
+        if mutable {
+            self.intern(TyKind::Pointer { mutable, to })
+        } else {
+            plain
+        }
+    }
+    pub fn many(&mut self, mutable: bool, to: TyId) -> TyId {
+        let plain = self.intern(TyKind::Many { mutable: false, to });
+        if mutable {
+            self.intern(TyKind::Many { mutable, to })
+        } else {
+            plain
+        }
+    }
+    pub fn terminated(&mut self, elem: TyId) -> TyId {
+        self.intern(TyKind::Terminated { elem })
+    }
+    pub fn slice(&mut self, mutable: bool, of: TyId) -> TyId {
+        let plain = self.intern(TyKind::Slice { mutable: false, of });
+        if mutable {
+            self.intern(TyKind::Slice { mutable, of })
+        } else {
+            plain
+        }
+    }
+
+    /// Whether the type is an address in one register: `*T`, `[*]T`, `*[!]T`.
+    pub fn is_address(&self, ty: TyId) -> bool {
+        matches!(self.kind(ty), TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. })
+    }
+
+    /// Whether the type is an address, or a slice, which holds one.
+    pub fn is_pointer(&self, ty: TyId) -> bool {
+        self.is_address(ty) || matches!(self.kind(ty), TyKind::Slice { .. })
+    }
+
+    /// The pointer or slice type that writes nothing: `*T` of a `*mut T`.
+    pub fn unwritable(&self, ty: TyId) -> TyId {
+        let kind = match self.kind(ty) {
+            TyKind::Pointer { mutable: true, to } => TyKind::Pointer { mutable: false, to: *to },
+            TyKind::Many { mutable: true, to } => TyKind::Many { mutable: false, to: *to },
+            TyKind::Slice { mutable: true, of } => TyKind::Slice { mutable: false, of: *of },
+            _ => return ty,
+        };
+        // (a type that writes is made of the one that does not, which is interned with it)
+        self.ids.get(&kind).copied().unwrap_or(ty)
+    }
+
+    /// Whether a value of the type holds an address: it is one, or a
+    /// struct or an array with one in it.
+    pub fn holds_address(&self, ty: TyId) -> bool {
+        let mut todo = vec![ty];
+        while let Some(ty) = todo.pop() {
+            match self.kind(ty) {
+                TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } | TyKind::Slice { .. } => return true,
+                TyKind::Tuple(fields) => todo.extend(fields.iter().map(|f| f.ty)),
+                TyKind::Array { elem, .. } => todo.push(*elem),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether what lies in memory as a `from` is read as a `to` where it
+    /// lies: the same bytes, and every value of the one a value of the
+    /// other. Where it is `written` too, the two are one type.
+    pub fn reads_as(&self, from: TyId, to: TyId, written: bool) -> bool {
+        if self.same(from, to) {
+            return true;
+        }
+        if written {
+            return false;
+        }
+        match (self.kind(from), self.kind(to)) {
+            (TyKind::Int { bits: fb, signed: fs, bound: Some(_) }, TyKind::Int { bits: tb, signed: ts, .. }) => {
+                fb == tb && fs == ts && self.widens(from, to)
+            }
+            (TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Slice { .. }, _) => {
+                std::mem::discriminant(self.kind(from)) == std::mem::discriminant(self.kind(to)) && self.widens(from, to)
+            }
+            (TyKind::Array { len: fl, elem: fe }, TyKind::Array { len: tl, elem: te }) => fl == tl && self.reads_as(*fe, *te, false),
+            _ => false,
+        }
+    }
+
+    /// Whether a slice is in the type, behind a pointer or not.
+    pub fn holds_slice(&self, ty: TyId) -> bool {
+        let mut todo = vec![ty];
+        let mut seen = 0;
+        while let Some(ty) = todo.pop() {
+            seen += 1;
+            if seen > 64 {
+                return false;
+            }
+            match self.kind(ty) {
+                TyKind::Slice { .. } => return true,
+                TyKind::Pointer { to, .. } | TyKind::Many { to, .. } | TyKind::Terminated { elem: to } => todo.push(*to),
+                TyKind::Array { elem, .. } => todo.push(*elem),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether what a pointer or a slice reaches is written through it.
+    pub fn writable(&self, ty: TyId) -> bool {
+        matches!(
+            self.kind(ty),
+            TyKind::Pointer { mutable: true, .. } | TyKind::Many { mutable: true, .. } | TyKind::Slice { mutable: true, .. }
+        )
+    }
+
+    /// The elements a sequence in memory has: of a `*[N]T`, a `[]T`, a
+    /// `[*]T` or a `*[!]T`, the `T`.
+    pub fn element(&self, ty: TyId) -> Option<TyId> {
+        match self.kind(ty) {
+            TyKind::Pointer { to, .. } => match self.kind(*to) {
+                TyKind::Array { elem, .. } => Some(*elem),
+                _ => None,
+            },
+            TyKind::Many { to, .. } => Some(*to),
+            TyKind::Terminated { elem } => Some(*elem),
+            TyKind::Slice { of, .. } => Some(*of),
+            _ => None,
+        }
+    }
+
+    /// Of a `*[N]T`: N.
+    pub fn pointed_len(&self, ty: TyId) -> Option<u32> {
+        match self.kind(ty) {
+            TyKind::Pointer { to, .. } => match self.kind(*to) {
+                TyKind::Array { len, .. } => Some(*len),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Where field or element `index` of a value of the type starts in
+    /// memory, in bytes from the value's start.
+    pub fn offset_of(&self, ty: TyId, index: usize) -> u64 {
+        match self.kind(ty) {
+            TyKind::Tuple(fields) => fields[..index].iter().map(|f| self.size(f.ty)).sum(),
+            TyKind::Array { elem, .. } => self.size(*elem).saturating_mul(index as u64),
+            // (a slice is its address, then its length)
+            TyKind::Slice { .. } => 4 * index as u64,
+            _ => 0,
+        }
+    }
+
+    /// Each register of a value of the type as it lies in memory, in the
+    /// order of the registers: where it starts, and the scalar it is.
+    pub fn layout(&self, ty: TyId) -> Vec<(u64, TyId)> {
+        let mut out = Vec::new();
+        let mut todo: Vec<(TyId, u64)> = vec![(ty, 0)];
+        while let Some((ty, at)) = todo.pop() {
+            match self.kind(ty) {
+                TyKind::Tuple(fields) => {
+                    let mut ends = at + self.size(ty);
+                    for field in fields.iter().rev() {
+                        ends -= self.size(field.ty);
+                        todo.push((field.ty, ends));
+                    }
+                }
+                TyKind::Array { len, elem } => {
+                    let each = self.size(*elem);
+                    if self.count(*elem) > 0 {
+                        todo.extend((0..*len as u64).rev().map(|i| (*elem, at + i * each)));
+                    }
+                }
+                TyKind::Slice { .. } => {
+                    out.push((at, TyId::U32));
+                    out.push((at + 4, TyId::U32));
+                }
+                TyKind::Error | TyKind::Unit => {}
+                _ => out.push((at, ty)),
+            }
+        }
+        out
     }
 
     pub fn is_bool(&self, ty: TyId) -> bool {
@@ -318,6 +610,11 @@ impl Types {
     /// Its bytes in memory (reference 10.4).
     pub fn size(&self, ty: TyId) -> u64 {
         self.facts[ty.0 as usize].size
+    }
+
+    /// What an address of it is a multiple of, where the compiler places it.
+    pub fn align(&self, ty: TyId) -> u64 {
+        self.facts[ty.0 as usize].align as u64
     }
 
     /// What the type counts written out in full (reference 2.12): as it is
@@ -360,6 +657,8 @@ impl Types {
                 let each = self.count(*elem);
                 ((each * index as u64) as u32, each as u32)
             }
+            // (a slice is its address, then its length)
+            TyKind::Slice { .. } => (index as u32, 1),
             _ => (0, 0),
         }
     }
@@ -385,6 +684,10 @@ impl Types {
                         todo.push((*elem, named(i.to_string()), true));
                     }
                 }
+                TyKind::Slice { .. } => {
+                    out.push((named("ptr".to_string()), ValType::I32));
+                    out.push((named("len".to_string()), ValType::I32));
+                }
                 _ => {
                     if let Some(val) = self.val_type(ty) {
                         out.push((prefix, val));
@@ -407,6 +710,7 @@ impl Types {
                         todo.extend((0..*len).map(|_| *elem));
                     }
                 }
+                TyKind::Slice { .. } => out.extend([ValType::I32, ValType::I32]),
                 _ => out.extend(self.val_type(ty)),
             }
         }
@@ -507,6 +811,19 @@ impl Types {
                     (true, false) => false,
                 }
             }
+            // A pointer is one that writes less. One that only reads may
+            // read what it points to as a type that holds all of it
+            (TyKind::Pointer { mutable: fm, to: ft }, TyKind::Pointer { mutable: tm, to: tt })
+            | (TyKind::Many { mutable: fm, to: ft }, TyKind::Many { mutable: tm, to: tt })
+            | (TyKind::Slice { mutable: fm, of: ft }, TyKind::Slice { mutable: tm, of: tt }) => {
+                (*fm || !*tm) && self.reads_as(*ft, *tt, *tm)
+            }
+            // The address of an array is the address of its elements
+            (TyKind::Pointer { mutable: fm, to }, TyKind::Many { mutable: tm, to: tt }) => match self.kind(*to) {
+                TyKind::Array { elem, .. } => (*fm || !*tm) && self.reads_as(*elem, *tt, *tm),
+                _ => false,
+            },
+            (TyKind::Terminated { elem }, TyKind::Many { mutable: false, to }) => self.same(*elem, *to),
             _ => false,
         }
     }
@@ -523,6 +840,7 @@ impl Types {
             }
             TyKind::F32 => ValType::F32,
             TyKind::F64 => ValType::F64,
+            TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => ValType::I32,
             _ => return None,
         })
     }
@@ -557,7 +875,23 @@ impl Types {
                     }
                 }
                 TyKind::Lit(set) => out.push_str(&set.show()),
-                TyKind::Named { name, .. } => out.push_str(name),
+                TyKind::Named { name, .. } | TyKind::Rec(name) => out.push_str(name),
+                TyKind::Pointer { mutable, to } => {
+                    out.push_str(if *mutable { "*mut " } else { "*" });
+                    todo.push(Piece::Type(*to));
+                }
+                TyKind::Many { mutable, to } => {
+                    out.push_str(if *mutable { "[*]mut " } else { "[*]" });
+                    todo.push(Piece::Type(*to));
+                }
+                TyKind::Terminated { elem } => {
+                    out.push_str("*[!]");
+                    todo.push(Piece::Type(*elem));
+                }
+                TyKind::Slice { mutable, of } => {
+                    out.push_str(if *mutable { "[]mut " } else { "[]" });
+                    todo.push(Piece::Type(*of));
+                }
                 TyKind::Array { len, elem } => {
                     out.push_str(&format!("[{len}]"));
                     todo.push(Piece::Type(*elem));
