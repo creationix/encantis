@@ -790,13 +790,12 @@ impl<'a> FuncLower<'a> {
     fn branch(&mut self, label: String, blocks: usize, when: &Option<Expr>, out: &mut Vec<Instr>) {
         // (the deferred calls are written before the condition)
         let mut then = Vec::new();
-        // (a deferred call that comes to nothing is one all the same,
-        // unless it is a constant)
-        let deferred = self.deferred[blocks..].iter().flatten().any(|call| !matches!(call.kind, ExprKind::Const(_)));
+        // (two deferred calls that come to nothing are still two)
+        let several = self.deferred[blocks..].iter().flatten().count() > 1;
         self.run_deferred(self.deferred.len() - blocks, &mut then);
         let cond = when.as_ref().map(|cond| self.kept(cond));
         match cond {
-            Some(cond) if !deferred => out.push(Instr::BrIf(label, Box::new(cond))),
+            Some(cond) if then.is_empty() && !several => out.push(Instr::BrIf(label, Box::new(cond))),
             Some(cond) => {
                 then.push(Instr::Br(label));
                 out.push(Instr::If { label: None, result: None, cond: Box::new(cond), then, otherwise: Vec::new() });

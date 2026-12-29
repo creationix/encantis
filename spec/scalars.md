@@ -7165,7 +7165,7 @@ branches have different types: bool, float(2.5) and u8 (cast one explicitly)
 
 ## A cast that always traps, and what a function that ends in a trap gives back
 
-A float known where the program is compiled that is no value of the integer type it is cast to with `to` traps where the cast runs, and nothing is reached past it. A nested function with no result of its own gives back the variables it writes where it ends, though nothing reaches there. A `break` or `continue` with a condition is an `if` around the branch where a deferred call runs first, though the call comes to nothing, unless it is a constant. An inline function that calls itself as a method is said where the receiver starts. An `if` with a type written on it is one value among the branches of another, and one in parentheses is its branches. A part of a def's value refused where the def is read is not also said to be no constant.
+A float known where the program is compiled that, truncated, is no value of the 32 or 64 bits the integer type is computed in traps where a cast with `to` runs, and nothing is reached past it; one in the right side of `&&` or `||`, or in the value of a branch, ends that side alone. A nested function with no result of its own gives back the variables it writes where it ends, though nothing reaches there. A `break` or `continue` with a condition is an `if` around the branch where deferred calls run first; one call that comes to nothing leaves the plain branch, two do not. An inline function that calls itself as a method is said where the receiver starts. An `if` with a type written on it is one value among the branches of another, and one in parentheses is its branches. A part of a def's value refused where the def is read is not also said to be no constant.
 
 ```ents
 func e6() -> (r7: i32) {
@@ -7340,6 +7340,163 @@ inline func b(x: u32) -> u32 => 1 + x.a()
 
 ```errors
 inline 'a' calls itself through 'b': its body would be put in at its own calls without end; declare it without inline
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  if 1 > (4294967296.0:f32) to u8 { r = 2 }
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = 1 > (4294967296.0:f32) to u8
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((4294967296.0:f32) to u8) + 1
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  while 1 > (4294967296.0:f32) to u8 { r = 2 }
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  return 1 when ((4294967296.0:f32) to u8) > 1
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = 1 > 2 || 1 > (4294967296.0:f32) to u8
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  r = if 1 > (4294967296.0:f32) to u8 { 1 } else { 2 }
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = max(1, (4294967296.0:f32) to u8)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((-1.0:f32) to u8)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((-0.5:f32) to u8)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((2147483648.0:f32) to i8)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((-2147483648.0:f32) to i8)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((9223372036854775808.0:f64) to i64)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = ((4294967296.0:f64) to i64)
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  return 1 when 1 > (16777216.0:f32) to u8
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = if r == 1 { (4294967296.0:f32) to u8 } else { 2 }
+}
+```
+
+```ents
+func f() -> (r: i32) {
+  r = 1
+  let b = r == 1 && 1 > (4294967296.0:f32) to u8
+}
+```
+
+```ents
+global g2 = 1.0
+func f7() -> u64 {
+  for i10 in 2 {
+    defer sqrt(g2)
+    continue when true
+  }
+  return 1
+}
+```
+
+```ents
+func f7(n: u32) -> u64 {
+  for i in n {
+    defer abs(1.5)
+    defer abs(2.5)
+    break when i == 3
+  }
+  return 1
+}
+```
+
+```ents
+global g2 = 1.0
+func f7(n: u32) -> u64 {
+  for i in n {
+    defer sqrt(g2)
+    while true {
+      defer sqrt(g2)
+      break when i == 3
+      continue when i == 2
+    }
+    break when i == 3
+  }
+  return 1
+}
 ```
 
 <!-- spec:end -->

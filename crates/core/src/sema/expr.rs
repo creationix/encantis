@@ -678,7 +678,10 @@ impl<'a> Checker<'a> {
                 let a = self.infer(*lhs);
                 let (a_true, a_false) = self.take_branches();
                 self.state = if *op == BinOp::And { a_true.clone() } else { a_false.clone() };
+                // (and a trap in it is not one the whole always runs into)
+                let trapped = self.trapped;
                 let b = self.infer(*rhs);
+                self.trapped = trapped;
                 let (b_true, b_false) = self.take_branches();
                 let (when_true, when_false) =
                     if *op == BinOp::And { (b_true, Self::join(a_false, b_false)) } else { (Self::join(a_true, b_true), b_false) };
@@ -1491,11 +1494,14 @@ impl<'a> Checker<'a> {
             self.unsupported(span, "a cast of this type");
             return Expr::error(span);
         }
-        // A float known here that is no value of the integer type traps
-        // where the cast runs (reference 2.10): nothing is reached past it
+        // A float known here that, truncated, is no value of the 32 or 64
+        // bits the integer type is computed in traps where the cast runs
+        // (reference 2.10): nothing is reached past it
         if how == ast::Conversion::To && self.types().is_float(from) {
-            if let (Some((least, most)), Some(Const::Float(f))) = (self.types().int_range(to), self.constant_value(&value)) {
-                let (least, most) = (BigInt::from(least), BigInt::from(most));
+            if let (Some((bits, signed)), Some(Const::Float(f))) = (self.types().int(to), self.constant_value(&value)) {
+                let width = if bits > 32 { 64 } else { 32 };
+                let half: BigInt = BigInt::one() << (width - 1);
+                let (least, most): (BigInt, BigInt) = if signed { (-half.clone(), half - 1) } else { (BigInt::zero(), half * 2 - 1) };
                 if !BigInt::from_f64(f.value.trunc()).is_some_and(|n| least <= n && n <= most) {
                     self.trapped = true;
                 }
@@ -2009,7 +2015,10 @@ impl<'a> Checker<'a> {
             None => &stmts[..],
         };
         let stmts = self.statements(body);
+        // (a trap in the value of a block is one of its branch alone)
+        let trapped = self.trapped;
         let value = tail.map(|e| Box::new(self.infer(e)));
+        self.trapped = trapped;
         self.end_scope();
         hir::Block { stmts, value }
     }
