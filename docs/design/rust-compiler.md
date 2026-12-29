@@ -13,7 +13,8 @@ Programs of numbers and booleans go all the way: functions, nested functions wit
 | crate | what it is |
 |---|---|
 | `crates/core` | The compiler: source text in, diagnostics and a wasm module out. No files, threads or clock, so it builds for `wasm32-unknown-unknown` and the editor can run it. |
-| `crates/cli` | `ents`, the command line (`check`, `compile`, `wasm`, `test`), and the test runner on `wasmtime`. The binary is named `encantis` at the flip. |
+| `crates/cli` | `ents`, the command line ([Commands](#commands)): `check`, `compile`, `wasm`, `lib`, `run` and `test`, with the test runner and a small WASI on `wasmtime`. The binary is named `encantis` at the flip. |
+| `crates/binaryen` | binaryen 129, built from its source and linked in, behind the cargo feature `binaryen` of `crates/cli`: the optimizer of `wasm -O` and `--release`. No part of a default build. |
 | `crates/tools` | The spec runner, the ratchet, the comparison with the TypeScript compiler, the no-panic test. |
 
 Still to come: `crates/lsp` (the language server as a value: a message in, messages out) and `crates/web` (the wasm shell for the editor).
@@ -66,16 +67,89 @@ Bytes are compared with the TypeScript compiler's, so the order of locals is par
 - **Syntax errors.** `spec --syntax oracle.jsonl` compares what both parsers say of every case: both read it, or both refuse it with the same sentence at the same place. Both comparisons fail on a case the oracle has no answer for, so one that is cut short or that the TypeScript compiler threw on does not pass for the same.
 - **Limits.** `crates/tools/tests/limits.rs` holds each limit the compiler sets at its edge, and the programs of issue 864 to an error given at once.
 - **The fuzzer.** `fuzz --seed S --count N` (`crates/tools/src/fuzz/`) writes N programs from a seed and gives each to both compilers. Three in four are written by a generator that knows the types: functions, globals, defs and tests of the scalar surface, with every operator, cast, builtin and statement the Rust compiler takes, nested as deep as the seed says, and with one mistake on purpose in a third of them (a literal that does not fit, an operand of another type, a name nothing declares, a variable with no value, and sixteen more). The fourth is a case of the spec with a type, an operator, a number, a name or a word swapped for another, two lines swapped, or a line taken out or written twice. Both compilers have to say the same errors at the same places in the same order; where both build, the modules are the same bytes, every test passes or fails alike, and every export called with the same arguments gives the same result or traps alike. A panic, a module that does not validate and a compiler that does not answer (the Rust one in 20 seconds, the TypeScript one in 40) are findings by themselves. A program the Rust compiler does not support yet is not compared, and neither is one of the differences that are decisions (below), that wait for range proofs, or that are a bug of the TypeScript compiler the fuzzer knows (a variable refused its name is assigned all the same); the run says how many of each there were. Each compiler answers in one process that stays up, so a run is sixty to ninety programs a second on six workers, nearly all of it the TypeScript compiler's time. A difference is made small by taking parts of the program away while both still say the same pair of things, and listed once for that pair, with the seed and the number of a program that shows it (`fuzz --show S I`). `fuzz --probes FILE` compares hand-written programs the same way: `crates/tools/fuzz-probes.txt` holds the programs the findings were made small to, and the few of them that still differ are what is left to decide. It is run by hand on the build machine and is no step of CI yet; what it found is in `spec/scalars.md`, from "Operands that are no bool" on.
+- **The released command.** `crates/cli/tests/parity.rs` runs `ents` and the released command on the same files, command line by command line: the same output, the same status, and for `lib` the same files ([Commands](#commands)). It runs where `ENTS_PARITY` is set, as CI sets it. `spec --release` compares the optimized modules ([The optimizer](#the-optimizer)).
 
 Heavy runs (a full build, the tests, the comparison) are made on a build machine, not on a laptop: the first build compiles `wasmtime`.
+
+## Commands
+
+`ents` is the released `encantis` command for the commands and flags that do not wait for more of the language. What it prints, where it prints it and how it ends are the released command's, and `crates/cli/tests/parity.rs` runs both on the same files to hold them to that. A difference is a bug or it is in the list under the table.
+
+Every command ends with 0 where it did what was asked and with 1 where it did not: an error in the arguments, a file that is not there, a program with errors, a test that fails. `run` ends with the status the program gives `proc_exit`. Only what waits ends with 2: `fmt` for a file that is not there, and `run --check-host` for a `.wasm`. An error is one line on standard error, `Error: ...`; a program's errors and warnings are lines `file:line:col: message` there, the file by its whole path. Where the usage is printed for an error (no file, a command there is none of), it goes to standard output.
+
+| Command or flag | What it does, and what goes where | In `ents` |
+|---|---|---|
+| no argument, `--help` anywhere | The usage, on standard output. Ends with 0. | here: it lists what `ents` has |
+| `--version`, `version` | `encantis 0.9.5 (binaryen 129.0.0)` on standard output. | here: `ents 0.0.0 (binaryen 129)`, or `(built without binaryen)` |
+| `check <file>` | Checks the program with its tests. `OK: 6 declarations across 1 module` on standard output, or the errors on standard error and 1. Warnings go to standard error where there is no error. | was there; the texts are here |
+| `check --json` | The errors as one JSON array on standard output (`file`, `line`, `col`, `message`), or `{"ok":true,"modules":1,"declarations":6,"warnings":[]}`. | here |
+| `check --unchecked` | Lists the places where the program is taken at its word. | waits for pointers, slices and ranges (milestone 4) |
+| `compile <file> [-o out.wat]` | The module's text, to standard output or the file. | was there |
+| `wasm <file> [-o out.wasm]` | Writes the module, without `-o` beside the source (`a.wasm` for `a.ents`). `Wrote 111 bytes to a.wasm` on standard error. | was there, with `-o` only; the rest is here |
+| `-O`, `--optimize` | binaryen's `-Oz`. `Optimized: 111 → 92 bytes (-17.1%)` on standard error. Where binaryen cannot, a warning, and the module is written as it was. | here, with the feature `binaryen` |
+| `--release` | The smallest of three tries and the module as it came ([The optimizer](#the-optimizer)). `Optimized for release: ...`. Where binaryen cannot, an error, 1, and nothing is written. | here, with the feature |
+| `--strict-opt` | `-O` that fails as `--release` does. | here |
+| `--size` | With `wasm`: `unoptimized`, `optimized` where it was, `gzip` and `brotli`, a line each on standard output. Without `-o` it only measures and writes no file. With `--json` one object: `file` where one was written, `unoptimized`, `optimized` (or `null`), `gzip`, `brotli`. | here |
+| `--functions`, `--compare <old.wasm>`, `--expect <old.wasm>` | With `wasm`: the bytes of each function, and what differs from another build. | waits for source maps: an optimized build's functions are named by the same tracing |
+| `--source-map` | With `wasm`: a source map beside the module. | waits (this milestone, after the language) |
+| `--check-host` | With `compile`, `wasm`, `lib`, `run` and `test`: a module that checks what the host gives. | waits for the host contract (milestone 7): it is the compiler's |
+| `lib <file> [-o dir]` | The release build as a C library through wabt's `wasm2c`: the module's `.c` and `.h`, `wasm2c`'s runtime, the FFI layer and a README, in `a-lib` beside the source or in `dir`. Two lines on standard error: the files written, and what to compile. | here |
+| `--checks auto\|guard\|bounds\|none` | With `lib`: how the library checks memory accesses. | here |
+| `--name <name>`, `--debug`, `--wasm2c <path>`, `--wasm2c-runtime <dir>` | With `lib`: the C name, the unoptimized module, and where `wasm2c` and its runtime are (`WASM2C` and `WASM2C_RUNTIME` say so too). With `-O`, `lib` translates binaryen's `-Oz` build. | here |
+| `run <file> [args...]` | Compiles a WASI program, or takes a `.wasm` as it is, and runs its `_start` with the arguments after the file, the environment and the three standard streams. Ends with the program's status, or with 1 and `Error: a.ents trapped: RuntimeError: Division by zero`. | here; a program in `.ents` waits for imports (milestone 7), a `.wasm` runs |
+| `test <file or directory>...` | Runs each file's tests on one instance of its module. `  pass: name` or `  FAIL: name` and why, a line each, then `2 passed, 2 failed`, on standard output; `No tests found` where there is none. Ends with 1 where a test fails or a file does not check. | was there; the report, directories and the test host (reference 12.6) are here |
+| `--only <name>` | With `test`: one test, or a group's, by the name the report prints. A name no test has is an error with the names near it. | here |
+| `test --json` | A last line: `{"passed":2,"failed":2,"results":[...]}`, each result with `file`, `name`, `pass` and `error`. | here |
+| `ast <file> [-o out]`, `-s <rule>` | The TypeScript parser's tree as JSON. | waits: the tree is another here, and whether the command stays is decided with the language server |
+| `meta <file> [-o out]` | What the editor is told of a file, as JSON. | waits for the language server (milestone 9) |
+| `definition`, `hover`, `references`, `symbols`, `signature`, `rename` | An editor's questions, at `file:line:col`. | wait for the language server (milestone 9) |
+| `fmt <file...>`, `--check`, `-o` | Formats source files. | waits (this milestone, after the language) |
+| `lsp` | The language server on standard input and output. | waits (milestone 9) |
+
+A command or a flag that waits is known and refused: `Error: fmt is not supported by the new compiler yet`, and 1. A flag there is none of names the nearest, as in the released command: `Error: there is no flag --chekcs: did you mean --checks?`.
+
+What differs from the released command, on purpose:
+
+- **Its name and its version are its own**: `ents`, and the crate's version, in the usage, in `--version`, in the hint `ents --help lists them` and in the files `lib` writes (`Set up by ents lib --checks auto`). At the flip the name is `encantis` again.
+- **Flags are read by `lexopt`.** So `--checks=bounds` and `-oout.wasm` are read too, where the released command refuses them (`there is no flag --checks=bounds: did you mean --checks bounds?`). A flag there is none of in one argument with others, `-Oz`, is named alone: `-z`.
+- **A source is never written over.** For a file without `.ents` the released command writes the module to the file itself, over the source (`encantis wasm prog` writes `prog`), and `lib` fails on it. `ents` adds the ending: `prog.wasm`, `prog-lib`.
+- **A trap is said in the reference's words**, which were the released command's engine's: `RuntimeError: Division by zero`, `RuntimeError: Out of bounds memory access`. `wasmtime`'s own words for the same traps are others, and people and scripts read these. A test that runs past its fuel says so.
+- **`test --json` gives a false `assert` the error `Unreachable code should not be executed`.** The released command adds its engine's `(evaluating 'fn()')` there, which says nothing of the test.
+- **A directory's tests run in one order**: its own files by name, then those of its directories. The released command takes the order the system lists them in, and the reference promises none.
+- **`run` has the command's own WASI**: the arguments, the environment, the three standard streams, the clocks and random bytes (from `/dev/urandom`), and no file, as the released command opens none. Every other function answers 52, that there is none. What stops a program before it starts is said in this command's words after `did not start:`, where the released command's are its engine's.
+- **binaryen is linked in.** Where it ends the process on a module, which it does only for bytes it cannot read, there is no falling back; so the module is validated before it is given. A build without the feature has no optimizer: `-O` warns and writes the module as it is, `--release` and `--strict-opt` fail.
+- **The compressed sizes are other encoders'**: `miniz_oxide` for gzip and the `brotli` crate, where the released command has zlib and the brotli library. Over the 1001 modules of the spec that the released compiler builds, each as it comes, at `-O` and at `--release`, brotli is the same number for 2935 of 3003 sizes and at most 24 bytes off, 68 bytes more in all. gzip is the same for 2619 of 3003 and 1805 bytes more in all, 0.8%, most of it one module of 85 KiB that is 950 bytes off; over the programs of `examples/` and `lib/` it is the same for 246 of 306, at most 11 bytes off. zlib writes each block with its own codes or with the fixed ones, whichever is shorter, and miniz does not choose; so the size here is the smaller of its two streams, which is what brings a small module to zlib's number. The released command's zlib is its engine's, and no system's either: zlib 1.3.1 gives its number for 2983 of the 3003. The sizes are repinned at the flip.
+- **`compile` breaks its lines as the core's printer does** (`core::wasm::wat`): the same instructions, with the body of a loop indented where the released command leaves it at the margin. The `wat` blocks are repinned at the flip.
+- **`lib` lists no ranges and no brands** in its README and FFI header: there are none until ranged types and brands are in the language. All else it writes is the released command's, byte for byte.
+- **`ENTS_TESTS`**, set, makes `compile` and `wasm` build the tests, to read what a test compiles to. It is this command's own, for the work on the compiler.
+- **What the core does not say yet**: warnings, and the parser generator's list after `Expected` in a syntax error, which `spec --syntax` leaves out too.
+
+### The optimizer
+
+`-O` is binaryen's default pipeline at `-Oz`, once. `--release` is the released command's plan, call for call (`crates/cli/src/optimize.rs`): `-Oz`; `-O3` then `-Oz`; binaryen's `rse` pass then `-Oz`; each repeated at `-Oz` while the module shrinks, at most 10 times; and the smallest of the three is the build, the first where two are as small, or the module as it came where none is smaller.
+
+The released compiler optimizes with the npm package `binaryen` 129.0.0, which is binaryen's C API compiled to JavaScript, and the editor runs the same file. The plan asked for the `wasm-opt` crate. That crate is 0.133.0 today and wraps binaryen 133; the version before it, 0.116.1, wraps 116; none wraps 129. So four ways were measured, on the build machine with 8 jobs, against the released command's bytes for every module of the spec it builds (1001):
+
+| Way | Builds in | `-O` | `--release` | One pinned version |
+|---|---|---|---|---|
+| The `wasm-opt` crate, 0.133.0 | 3 min 28 s (24 min of processor) | 997 of 1001 the same | 999 of 1001 | yes, but 133: other bytes than the editor's, until the released compiler moves to 133 too |
+| binaryen 129's source, its C API linked in | 3 min 4 s for `ents` whole (21 min of processor, against 8 min without) | 1001 of 1001 | 1001 of 1001 | yes: a tag and its commit |
+| `wasm-opt` 129 found on PATH, a process for each step | nothing | 1001 of 1001 | 1001 of 1001 | no: what is installed, checked when it runs |
+| binaryen compiled to wasm, run on `wasmtime` | not built | | | yes |
+
+The second is what `crates/binaryen` does. It is the only one that is the editor's binaryen by construction: the same source, and the same calls of the same C API in the same order, where the others are another version, or another program that writes and reads the module between two steps (which gave the same bytes here, on small modules, and promises nothing). Its cost is the build, which is why it is a cargo feature and no part of the default build or of CI's, and the size of the command: 45.7 MB against 17.3 MB (32.4 MB against 13.1 MB stripped). The fourth would need no C++ compiler where `ents` is built, and waits until that is wanted.
+
+`crates/binaryen/build.rs` clones the tag `version_129` into the build's directory, checks that it is the commit it is pinned to, and builds the static library with cmake as binaryen's own build does, without its tools and tests. `BINARYEN_SRC` names a directory with the source where there is no network. It needs git, cmake and a C++ compiler. It was built and run on Linux only; macOS and Windows are written for and not tried.
+
+How it is held: `spec --cases | bun crates/tools/oracle.ts --release > oracle.jsonl` has the released command optimize every module it builds, and `spec --release oracle.jsonl` (tools built with `--features binaryen`) optimizes the same bytes here. Of the 1001 modules, 1001 are the same bytes at `-O` and 1001 at `--release`; 492 of them are modules this compiler builds to the same bytes (the 489 of `spec --diff` and 3 whose test build it does not support yet). `bun crates/tools/programs.ts` gives the same rows for the 102 programs of `examples/` and `lib/` that build, which are larger, run their rounds, and 4 of which are kept as they came: 102 of 102 the same at both. It is not a step of CI, since CI builds no binaryen.
 
 ## Decisions
 
 - **The binary is written directly.** There is no text stage and no assembler, so the limits that were wabt's are gone ([TS-isms 1](ts-isms.md)). One guard is left: a function's `if`s, `block`s and `loop`s nest at most 10000 deep.
 - **A chain of `elif`s is one node.** `Instr::Chain` holds its tests in a row and is written as `if`s in `else`s in a loop, so a chain's length costs the compiler no stack and has one form.
 - **The compiler's own locals are named by order**, `$__tmp_0`, `$__tmp_1`, after the locals the source declares ([TS-isms 2](ts-isms.md)).
-- **No optimizer of its own.** The plain output is what a hand-writer emits. `-O` and `--release` stay binaryen's, added with the command parity milestone.
-- **`wasmtime` runs the tests**, on one instance as the reference says, with a fuel bound for each test.
+- **No optimizer of its own.** The plain output is what a hand-writer emits, so `-O` is polish and never needed for correctness. `-O` and `--release` stay binaryen's, the one version the editor's binaryen.js is ([The optimizer](#the-optimizer)).
+- **`wasmtime` runs the tests**, on one instance as the reference says, with a fuel bound for each test, and it runs the programs of `run`, with the command's own small WASI.
 - **The compiler is given its stack.** It walks a program as deep as the program nests, 2000 at most, and needs under a tenth of `encantis_core::STACK` (64 MiB) for that built optimized, and under half built without. The core starts no thread, so what runs it gives it a thread of that size (`encantis_cli::with_stack`), or a wasm stack of it: the stack a system starts a program with, as little as 1 MiB, does not matter.
 - **An error in a `def`'s value is said once**, where the `def` is. The TypeScript compiler puts the value in at each use and says the error again there.
 - **A constant converted to another type is one constant**, however the conversion is written. `(0.1:f32):f64` is `(f64.const 0.10000000149011612)`, as `(0.1:f32) to f64` is in both compilers and as `(5:i32):i64` is `(i64.const 5)`. The TypeScript compiler writes the widening of a float constant that a type annotation asks for as `(f64.promote_f32 (f32.const ...))`.
@@ -91,6 +165,6 @@ Heavy runs (a full build, the tests, the comparison) are made on a build machine
 5. Enums, optionals, brands.
 6. Generics and generic types, checked once.
 7. Modules, the host contract, `export def`.
-8. Command parity: `wasm -O`, `--release`, sizes, source maps, `fmt`, `lib`; the corpus games build and pass.
+8. Command parity: `wasm -O`, `--release`, sizes, source maps, `fmt`, `lib`; the corpus games build and pass. What does not wait for the language is done ([Commands](#commands)): the flags, the optimizer, `--size`, `lib`, `run` and `test`.
 9. The language server and the extension, desktop and web, on the wasm core.
 10. The flip: release from Rust, repin goldens and `wat` blocks, freeze the TypeScript compiler as an oracle.
