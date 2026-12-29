@@ -166,6 +166,7 @@ ops! {
     I32TruncSatF64S "i32.trunc_sat_f64_s", I32TruncSatF64U "i32.trunc_sat_f64_u",
     I64TruncSatF32S "i64.trunc_sat_f32_s", I64TruncSatF32U "i64.trunc_sat_f32_u",
     I64TruncSatF64S "i64.trunc_sat_f64_s", I64TruncSatF64U "i64.trunc_sat_f64_u",
+    Select "select",
     I32ReinterpretF32 "i32.reinterpret_f32", I64ReinterpretF64 "i64.reinterpret_f64",
     F32ReinterpretI32 "f32.reinterpret_i32", F64ReinterpretI64 "f64.reinterpret_i64",
 }
@@ -176,5 +177,74 @@ impl Instr {
     }
     pub fn op2(op: Op, a: Instr, b: Instr) -> Instr {
         Instr::Op(op, vec![a, b])
+    }
+    /// `a` where `test` is not 0, `b` where it is. Both are computed.
+    pub fn select(a: Instr, b: Instr, test: Instr) -> Instr {
+        Instr::Op(Op::Select, vec![a, b, test])
+    }
+    /// A read of a local, a global or a constant: free to repeat.
+    pub fn is_plain_read(&self) -> bool {
+        matches!(
+            self,
+            Instr::LocalGet(_) | Instr::GlobalGet(_) | Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_)
+        )
+    }
+    /// Calls `visit` on this instruction and every one inside it.
+    pub fn walk(&self, visit: &mut dyn FnMut(&Instr)) {
+        visit(self);
+        let all = |list: &[Instr], visit: &mut dyn FnMut(&Instr)| {
+            for i in list {
+                i.walk(visit);
+            }
+        };
+        match self {
+            Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.walk(visit),
+            Instr::Op(_, args) | Instr::Call(_, args) => all(args, visit),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } => all(body, visit),
+            Instr::If { cond, then, otherwise, .. } => {
+                cond.walk(visit);
+                all(then, visit);
+                all(otherwise, visit);
+            }
+            Instr::Chain { arms, otherwise, .. } => {
+                for (cond, then) in arms {
+                    cond.walk(visit);
+                    all(then, visit);
+                }
+                all(otherwise, visit);
+            }
+            _ => {}
+        }
+    }
+    /// Gives each local the number `to` has for it.
+    pub fn renumber(&mut self, to: &[u32]) {
+        let all = |list: &mut [Instr]| {
+            for i in list {
+                i.renumber(to);
+            }
+        };
+        match self {
+            Instr::LocalGet(n) => *n = to[*n as usize],
+            Instr::LocalSet(n, a) | Instr::LocalTee(n, a) => {
+                *n = to[*n as usize];
+                a.renumber(to);
+            }
+            Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.renumber(to),
+            Instr::Op(_, args) | Instr::Call(_, args) => all(args),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } => all(body),
+            Instr::If { cond, then, otherwise, .. } => {
+                cond.renumber(to);
+                all(then);
+                all(otherwise);
+            }
+            Instr::Chain { arms, otherwise, .. } => {
+                for (cond, then) in arms {
+                    cond.renumber(to);
+                    all(then);
+                }
+                all(otherwise);
+            }
+            _ => {}
+        }
     }
 }

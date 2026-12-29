@@ -225,7 +225,7 @@ impl<'a> Checker<'a> {
         let ok = match &mut value.kind {
             ExprKind::Const(c) => {
                 if let (Const::Float(f), TyKind::F32) = (&*c, self.types().kind(ty)) {
-                    *c = Const::Float(Float::computed(f.to_f32() as f64));
+                    *c = Const::Float(Float::computed(consts::widen_f32(f.to_f32())));
                 }
                 true
             }
@@ -244,6 +244,13 @@ impl<'a> Checker<'a> {
                 }
                 left && right && !past
             }
+            ExprKind::Builtin(_, operands) => {
+                let mut ok = true;
+                for operand in operands.iter_mut() {
+                    ok &= self.settle(operand, base);
+                }
+                ok
+            }
             ExprKind::If { branches, otherwise } => {
                 let mut ok = true;
                 for (_, block) in branches.iter_mut() {
@@ -259,7 +266,19 @@ impl<'a> Checker<'a> {
             _ => true,
         };
         value.ty = is(ty);
-        ok && self.fold(value)
+        if !ok {
+            return false;
+        }
+        // Float literals are computed exactly as literals are, and what they
+        // come to is the constant (reference 3.3): nothing is left to round
+        // where the program runs
+        if let (LitSet::Floats(_), Some(single)) = (&set, set.single()) {
+            if !matches!(value.kind, ExprKind::Const(_)) && literals_alone(value) {
+                value.kind = ExprKind::Const(single);
+                return true;
+            }
+        }
+        self.fold(value)
     }
 
     /// A literal's own type where nothing concrete decides: `i32` for
@@ -312,7 +331,7 @@ impl<'a> Checker<'a> {
             }
             (Conversion::Widen | Conversion::Convert, Const::Bool(b)) if types.is_int(to) => Some(Const::Int(BigInt::from(*b as u8))),
             (Conversion::Widen | Conversion::Convert, Const::Float(f)) if types.is_float(to) => {
-                let value = if to == TyId::F32 { f.to_f32() as f64 } else { f.value };
+                let value = if to == TyId::F32 { consts::widen_f32(f.to_f32()) } else { f.value };
                 Some(Const::Float(Float::computed(value)))
             }
             (Conversion::Bits, Const::Float(f)) => Some(Const::Int(if to == TyId::I32 || to == TyId::U32 {
@@ -332,7 +351,7 @@ impl<'a> Checker<'a> {
             })),
             (Conversion::Bits, Const::Int(v)) => {
                 let bits = consts::low_bits(v);
-                let value = if to == TyId::F32 { f32::from_bits(bits as u32) as f64 } else { f64::from_bits(bits) };
+                let value = if to == TyId::F32 { consts::widen_f32(f32::from_bits(bits as u32)) } else { f64::from_bits(bits) };
                 Some(Const::Float(Float::computed(value)))
             }
             (Conversion::Convert, Const::Int(v)) if types.is_float(to) => {
@@ -358,6 +377,8 @@ impl<'a> Checker<'a> {
         let folded: Option<Result<Const, (BigInt, &str)>> = match &value.kind {
             ExprKind::Neg(a) => match a.constant() {
                 Some(Const::Int(v)) => Some(self.int_result(-v, ty, "-")),
+                // (a float's negation is exact: its sign alone changes)
+                Some(Const::Float(f)) => Some(Ok(Const::Float(negated(f)))),
                 _ => None,
             },
             ExprKind::Complement(a) => match (a.constant(), types.int(ty)) {
@@ -374,6 +395,27 @@ impl<'a> Checker<'a> {
                 },
                 // Float arithmetic rounds as it does when the program runs,
                 // and is left to: only `constant_value` computes it
+                _ => None,
+            },
+            // (these pick one of their operands, or its sign: nothing is rounded)
+            ExprKind::Builtin(builtin @ (Builtin::Min | Builtin::Max), operands) => {
+                match (operands[0].constant(), operands[1].constant()) {
+                    (Some(Const::Int(x)), Some(Const::Int(y))) => {
+                        Some(Ok(Const::Int(if (*builtin == Builtin::Min) == (x < y) { x.clone() } else { y.clone() })))
+                    }
+                    (Some(Const::Float(x)), Some(Const::Float(y))) => {
+                        Some(Ok(Const::Float(Float::computed(consts::float_min_max(*builtin == Builtin::Min, x.value, y.value)))))
+                    }
+                    _ => None,
+                }
+            }
+            ExprKind::Builtin(Builtin::Abs, operands) => match operands[0].constant() {
+                Some(Const::Int(x)) => Some(self.int_result(x.abs(), ty, "abs")),
+                Some(Const::Float(x)) => Some(Ok(Const::Float(Float::computed(x.value.abs())))),
+                _ => None,
+            },
+            ExprKind::Builtin(Builtin::Copysign, operands) => match (operands[0].constant(), operands[1].constant()) {
+                (Some(Const::Float(x)), Some(Const::Float(y))) => Some(Ok(Const::Float(Float::computed(x.value.copysign(y.value))))),
                 _ => None,
             },
             _ => None,
@@ -1075,7 +1117,7 @@ impl<'a> Checker<'a> {
                     }
                     self.builtin(builtin, args, span)
                 }
-                None if matches!(name.text.as_str(), "mul_hi" | "view" | "cstr" | "cstr_len") => {
+                None if matches!(name.text.as_str(), "view" | "cstr" | "cstr_len") => {
                     self.unsupported(span, &name.text);
                     Expr::error(span)
                 }
@@ -1106,23 +1148,29 @@ impl<'a> Checker<'a> {
         }
         match builtin {
             Builtin::Sqrt | Builtin::Ceil | Builtin::Floor | Builtin::Trunc | Builtin::Nearest | Builtin::Copysign => {
-                // Floats: a literal meets the other operand's type, or is an f64
-                let ty = values.iter().find_map(|v| match v.ty {
-                    Ty::Is(ty) => Some(ty),
-                    Ty::Lit(_) => None,
-                });
-                let ty = ty.unwrap_or(TyId::F64);
-                if !self.types().is_float(ty) {
-                    let at = values.iter().find(|v| v.ty == is(ty)).map_or(span.start, |v| v.span.start);
-                    let shown = self.show(ty);
-                    self.error(at, format!("{name} requires a float type, got {shown}: write a cast"));
-                    return Expr::error(span);
+                // Floats: the operands meet at the wider type, and a literal
+                // takes it, or is an f64 among literals
+                let mut ty = None;
+                for value in &values {
+                    let Ty::Is(own) = value.ty else { continue };
+                    if !self.types().is_float(own) {
+                        let shown = self.show(own);
+                        let cast = if self.types().is_int(own) { ": write a cast" } else { "" };
+                        self.error(value.span.start, format!("{name} requires a float type, got {shown}{cast}"));
+                        return Expr::error(span);
+                    }
+                    ty = Some(if ty == Some(TyId::F64) { TyId::F64 } else { own });
                 }
+                let ty = ty.unwrap_or(TyId::F64);
                 let values: Vec<Expr> = values.into_iter().map(|v| self.coerce(v, ty, &format!("{name}: "))).collect();
                 if values.iter().any(Expr::is_error) {
                     return Expr::error(span);
                 }
-                Expr { kind: ExprKind::Builtin(builtin, values), ty: is(ty), span }
+                let mut value = Expr { kind: ExprKind::Builtin(builtin, values), ty: is(ty), span };
+                if !self.fold(&mut value) {
+                    return Expr::error(span);
+                }
+                value
             }
             Builtin::Clz | Builtin::Ctz | Builtin::Popcnt => {
                 let value = self.defaulted(values.remove(0), Taken::Nothing);
@@ -1140,11 +1188,164 @@ impl<'a> Checker<'a> {
                 }
                 Expr { kind: ExprKind::Builtin(builtin, vec![value]), ty: is(TyId::U8), span }
             }
-            Builtin::Abs | Builtin::Min | Builtin::Max => {
-                self.unsupported(span, name);
-                Expr::error(span)
+            Builtin::Abs | Builtin::Min | Builtin::Max => self.numeric_builtin(builtin, values, span),
+            Builtin::MulHi => {
+                // The product is of two u64s: that is the type the operands meet at
+                let mut ok = true;
+                let mut operands = Vec::new();
+                for value in values {
+                    let integer = match &value.ty {
+                        Ty::Is(ty) => self.types().is_int(*ty),
+                        Ty::Lit(set) => set.is_int(),
+                    };
+                    if !integer {
+                        let shown = self.show_ty(&value.ty);
+                        self.error(value.span.start, format!("{name} requires an integer type, got {shown}"));
+                        ok = false;
+                        break;
+                    }
+                    let value = self.coerce(value, TyId::U64, "mul_hi: ");
+                    if value.is_error() {
+                        ok = false;
+                        break;
+                    }
+                    operands.push(value);
+                }
+                let kind = if ok { ExprKind::Builtin(builtin, operands) } else { ExprKind::Error };
+                Expr { kind, ty: is(TyId::U64), span }
             }
         }
+    }
+
+    /// `min`, `max` and `abs`: the operands agree on a type as an operator's
+    /// do, and literals alone are a literal type.
+    fn numeric_builtin(&mut self, builtin: Builtin, mut values: Vec<Expr>, span: Span) -> Expr {
+        let name = builtin.name();
+        if values.iter().all(|v| matches!(v.ty, Ty::Lit(_))) {
+            let ints = values.iter().filter(|v| matches!(&v.ty, Ty::Lit(set) if set.is_int())).count();
+            if ints != 0 && ints != values.len() {
+                let int = values.iter().find(|v| matches!(&v.ty, Ty::Lit(set) if set.is_int())).unwrap();
+                self.error(int.span.start, format!("integer and float literals do not mix: {}", as_floats(int)));
+                return Expr::error(span);
+            }
+            let sets: Vec<LitSet> = values
+                .iter()
+                .map(|v| match &v.ty {
+                    Ty::Lit(set) => set.clone(),
+                    Ty::Is(_) => unreachable!(),
+                })
+                .collect();
+            let Some(set) = self.lift_builtin(builtin, &sets, span) else { return Expr::error(span) };
+            return Expr { kind: ExprKind::Builtin(builtin, values), ty: Ty::Lit(set), span };
+        }
+        let concrete: Vec<(TyId, Span)> = values
+            .iter()
+            .filter_map(|v| match v.ty {
+                Ty::Is(ty) => Some((ty, v.span)),
+                Ty::Lit(_) => None,
+            })
+            .collect();
+        for &(ty, at) in &concrete {
+            if !self.types().is_number(ty) {
+                let shown = self.show(ty);
+                self.error(at.start, format!("{name} requires a numeric type, got {shown}"));
+                return Expr::error(span);
+            }
+        }
+        // One of the types takes the others by widening
+        let bases: Vec<TyId> = concrete.iter().map(|&(ty, _)| self.program.types.base(ty)).collect();
+        let common = bases.iter().copied().find(|&candidate| bases.iter().all(|&ty| self.types().widens(ty, candidate)));
+        let Some(common) = common else {
+            let types = self.types();
+            if let Some(float) = bases.iter().copied().find(|&ty| types.is_float(ty)) {
+                if let Some(&(_, int)) = concrete.iter().find(|&&(ty, _)| types.is_int(ty)) {
+                    let message =
+                        format!("an integer never becomes a float implicitly: write {} to {}", int.text(self.source), types.show(float));
+                    self.error(int.start, message);
+                    return Expr::error(span);
+                }
+            }
+            let mut shown: Vec<String> = concrete.iter().map(|&(ty, _)| self.show(ty)).collect();
+            shown.sort();
+            shown.dedup();
+            self.error(span.start, format!("{name}: mismatched operands: {} (write a cast, as in x as T)", shown.join(" and ")));
+            return Expr::error(span);
+        };
+        if self.types().is_int(common) {
+            if let Some(float) = values.iter().find_map(|v| match &v.ty {
+                Ty::Lit(set) if !set.is_int() => Some(set.clone()),
+                _ => None,
+            }) {
+                let (ty, at) = concrete[0];
+                let message =
+                    format!("float literal {} meets {}: write {} to f64", float.show_values(), self.show(ty), at.text(self.source));
+                self.error(at.start, message);
+                return Expr::error(span);
+            }
+        }
+        // What a `min` is at most: the least of what its operands are
+        let mut least: Option<BigInt> = None;
+        for value in &values {
+            let bound = match (&value.ty, value.constant()) {
+                (_, Some(Const::Int(n))) if !n.is_negative() => Some(n + BigInt::one()),
+                (Ty::Is(ty), _) => self.types().bound(*ty).map(BigInt::from),
+                (Ty::Lit(LitSet::Ints(all)), _) => all.iter().max().filter(|n| !n.is_negative()).map(|n| n + BigInt::one()),
+                _ => None,
+            };
+            if let Some(bound) = bound {
+                least = Some(match least {
+                    Some(sofar) if sofar < bound => sofar,
+                    _ => bound,
+                });
+            }
+        }
+        let prefix = format!("{name}: ");
+        let mut operands = Vec::new();
+        for value in values.drain(..) {
+            let value = self.coerce(value, common, &prefix);
+            if value.is_error() {
+                return Expr::error(span);
+            }
+            operands.push(value);
+        }
+        let mut value = Expr { kind: ExprKind::Builtin(builtin, operands), ty: is(common), span };
+        if !self.fold(&mut value) {
+            return Expr::error(span);
+        }
+        if builtin == Builtin::Min && matches!(self.types().int(common), Some((_, false))) {
+            if let Some(bound) = least.and_then(|n| n.to_u64()) {
+                value.ty = is(self.program.types.ranged(common, bound));
+            }
+        }
+        value
+    }
+
+    /// `min`, `max` or `abs` of literal types: every result there may be.
+    fn lift_builtin(&mut self, builtin: Builtin, sets: &[LitSet], span: Span) -> Option<LitSet> {
+        if sets.iter().any(|set| set.len() > MAX_VALUES) {
+            self.error(span.start, "too many values: write a type");
+            return None;
+        }
+        let set = match sets {
+            [LitSet::Ints(xs)] => LitSet::Ints(dedup(xs.iter().map(|x| x.abs()))),
+            [LitSet::Floats(xs)] => LitSet::Floats(dedup(xs.iter().map(|x| Float::computed(x.value.abs())))),
+            [LitSet::Ints(xs), LitSet::Ints(ys)] => {
+                let pick = |x: &BigInt, y: &BigInt| if (builtin == Builtin::Min) == (x < y) { x.clone() } else { y.clone() };
+                LitSet::Ints(dedup(xs.iter().flat_map(|x| ys.iter().map(move |y| pick(x, y)))))
+            }
+            [LitSet::Floats(xs), LitSet::Floats(ys)] => {
+                let min = builtin == Builtin::Min;
+                LitSet::Floats(dedup(
+                    xs.iter().flat_map(|x| ys.iter().map(move |y| Float::computed(consts::float_min_max(min, x.value, y.value)))),
+                ))
+            }
+            _ => return None,
+        };
+        if set.len() > MAX_VALUES {
+            self.error(span.start, "too many values: write a type");
+            return None;
+        }
+        Some(set)
     }
 
     /// An `if` whose value is used. Its branches that reach their end are a
@@ -1275,6 +1476,18 @@ impl<'a> Checker<'a> {
             **member = value;
         }
         Some(is(agreed))
+    }
+}
+
+/// Whether an expression is literals and operations on them alone: nothing
+/// in it runs.
+fn literals_alone(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Const(_) => true,
+        ExprKind::Neg(a) => literals_alone(a),
+        ExprKind::Binary(_, a, b) => literals_alone(a) && literals_alone(b),
+        ExprKind::Builtin(_, operands) => operands.iter().all(literals_alone),
+        _ => false,
     }
 }
 

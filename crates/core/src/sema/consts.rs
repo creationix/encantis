@@ -38,8 +38,8 @@ impl Float {
     /// The nearest `f32`, from the decimal text where there is one.
     pub fn to_f32(&self) -> f32 {
         match &self.text {
-            Some(text) => text.parse::<f32>().unwrap_or(self.value as f32),
-            None => self.value as f32,
+            Some(text) => text.parse::<f32>().unwrap_or(narrow_f64(self.value)),
+            None => narrow_f64(self.value),
         }
     }
 
@@ -186,7 +186,7 @@ pub fn float_fits(types: &Types, value: &Float, ty: TyId) -> bool {
         TyKind::F64 => true,
         TyKind::F32 if !value.value.is_finite() => true,
         TyKind::F32 if value.text.is_some() => value.to_f32().is_finite(),
-        TyKind::F32 => (value.value as f32) as f64 == value.value,
+        TyKind::F32 => value.value.is_nan() || widen_f32(narrow_f64(value.value)) == value.value,
         _ => false,
     }
 }
@@ -296,14 +296,14 @@ pub fn constant_value(e: &super::hir::Expr, single: bool) -> Option<Const> {
         ExprKind::Binary(op, a, b) => match (constant_value(a, single)?, constant_value(b, single)?) {
             (Const::Float(x), Const::Float(y)) => {
                 let value = if single {
-                    let (x, y) = (x.value as f32, y.value as f32);
-                    (match op {
+                    let (x, y) = (narrow_f64(x.value), narrow_f64(y.value));
+                    widen_f32(match op {
                         BinOp::Add => x + y,
                         BinOp::Sub => x - y,
                         BinOp::Mul => x * y,
                         BinOp::Div => x / y,
                         _ => return None,
-                    }) as f64
+                    })
                 } else {
                     float_op(*op, x.value, y.value).ok()?
                 };
@@ -313,4 +313,43 @@ pub fn constant_value(e: &super::hir::Expr, single: bool) -> Option<Const> {
         },
         _ => None,
     }
+}
+
+/// `min` or `max` of two floats, as the wasm instruction gives it: a NaN
+/// where either is one, and of the two zeros the negative one is less.
+pub fn float_min_max(min: bool, x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() {
+        return f64::NAN;
+    }
+    if x == y {
+        // 0.0 and -0.0 compare equal
+        return if x.is_sign_negative() == min { x } else { y };
+    }
+    if (x < y) == min {
+        x
+    } else {
+        y
+    }
+}
+
+/// An `f32` constant in the `f64` every float constant is held in. A NaN
+/// keeps its sign and its payload, which a conversion would not: the
+/// constant is the same bits when it is taken back (`narrow_f64`).
+pub fn widen_f32(x: f32) -> f64 {
+    if !x.is_nan() {
+        return x as f64;
+    }
+    let bits = x.to_bits();
+    f64::from_bits(((bits >> 31) as u64) << 63 | 0x7ff << 52 | ((bits & 0x7f_ffff) as u64) << 29)
+}
+
+/// The `f32` a held constant is: rounded to nearest, a NaN with its sign
+/// and the payload bits an `f32` has room for.
+pub fn narrow_f64(x: f64) -> f32 {
+    if !x.is_nan() {
+        return x as f32;
+    }
+    let bits = x.to_bits();
+    let payload = ((bits >> 29) & 0x7f_ffff) as u32;
+    f32::from_bits(((bits >> 63) as u32) << 31 | 0x7f80_0000 | if payload == 0 { 0x40_0000 } else { payload })
 }

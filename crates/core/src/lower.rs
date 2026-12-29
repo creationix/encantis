@@ -50,6 +50,7 @@ fn nesting_of(i: &Instr) -> u32 {
 /// whose code nests deeper than `MAX_NESTING`.
 pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> {
     let mut errors = Vec::new();
+    let mut helpers: Vec<Helper> = Vec::new();
     let mut module = Module::default();
     if let Some(memory) = &program.memory {
         module.memory = Some(Memory { pages: memory.pages, export: memory.export.clone() });
@@ -70,7 +71,7 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
         module.globals.push(Global { name: global.name.clone(), ty, mutable: true, init: constant(program, &global.value, global.ty) });
     }
     for (i, func) in program.funcs.iter().enumerate() {
-        let lowered = FuncLower::new(program, func, imports, asserts).lower();
+        let lowered = FuncLower::new(program, func, imports, asserts, &mut helpers).lower();
         let deep = nesting(&lowered.body);
         if deep > MAX_NESTING {
             let what = match &func.test {
@@ -89,6 +90,11 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
         if let Some(name) = export {
             module.exports.push(Export { name: name.clone(), kind: ExportKind::Func(imports + i as u32) });
         }
+    }
+    for helper in helpers {
+        module.funcs.push(match helper {
+            Helper::MulHi => mul_hi(),
+        });
     }
     if errors.is_empty() {
         Ok(module)
@@ -139,11 +145,33 @@ struct Frame {
     continue_label: Option<String>,
 }
 
+/// A wasm local of a function being lowered. Its number is its place in
+/// the list while the body is written, and its place by `order` after.
+struct Slot {
+    name: String,
+    ty: ValType,
+    /// Parameters (0), then what the source declares and what a builtin
+    /// keeps an operand in, in source order (1), then the compiler's own (2)
+    order: (u8, u32, u32),
+}
+
+/// The functions the compiler adds to a module, each once, after the
+/// program's own, in the order they are first called.
+#[derive(Clone, Copy, PartialEq)]
+enum Helper {
+    MulHi,
+}
+
 struct FuncLower<'a> {
     program: &'a Program,
     func: &'a hir::Func,
     /// The wasm local of each of the function's locals, where it has one
     locals: Vec<Option<u32>>,
+    slots: Vec<Slot>,
+    /// How many calls of each builtin that keeps operands in locals were
+    /// written: their locals are named by it
+    kept_calls: Vec<(&'static str, u32)>,
+    helpers: &'a mut Vec<Helper>,
     frames: Vec<Frame>,
     imports: u32,
     /// A test build: a false assert reports where it is.
@@ -159,38 +187,46 @@ fn narrow(program: &Program, ty: TyId) -> Option<(u16, bool)> {
 }
 
 impl<'a> FuncLower<'a> {
-    fn new(program: &'a Program, func: &'a hir::Func, imports: u32, asserts: bool) -> FuncLower<'a> {
-        // The variables the source declares, then what the compiler added
+    fn new(program: &'a Program, func: &'a hir::Func, imports: u32, asserts: bool, helpers: &'a mut Vec<Helper>) -> FuncLower<'a> {
         let mut locals = vec![None; func.locals.len()];
-        let mut next = 0;
-        for temp in [false, true] {
-            for (i, local) in func.locals.iter().enumerate() {
-                if local.temp == temp && program.types.val_type(local.ty).is_some() {
-                    locals[i] = Some(next);
-                    next += 1;
-                }
-            }
+        let mut slots = Vec::new();
+        for (i, local) in func.locals.iter().enumerate() {
+            let Some(ty) = program.types.val_type(local.ty) else { continue };
+            let class = if i < func.params {
+                0
+            } else if local.temp {
+                2
+            } else {
+                1
+            };
+            locals[i] = Some(slots.len() as u32);
+            slots.push(Slot { name: local.name.clone(), ty, order: (class, if class == 1 { local.at } else { 0 }, i as u32) });
         }
-        FuncLower { program, func, locals, frames: Vec::new(), imports, asserts }
+        FuncLower { program, func, locals, slots, kept_calls: Vec::new(), helpers, frames: Vec::new(), imports, asserts }
+    }
+
+    /// A local for an operand that a builtin at `at` in the source uses
+    /// twice. It stands among the declared locals, where the call is.
+    fn kept_local(&mut self, name: String, ty: ValType, at: u32) -> u32 {
+        let n = self.slots.len() as u32;
+        self.slots.push(Slot { name, ty, order: (1, at, n) });
+        n
+    }
+
+    /// The number of a function the compiler adds.
+    fn helper(&mut self, helper: Helper) -> u32 {
+        let at = match self.helpers.iter().position(|h| *h == helper) {
+            Some(at) => at,
+            None => {
+                self.helpers.push(helper);
+                self.helpers.len() - 1
+            }
+        };
+        self.imports + self.program.funcs.len() as u32 + at as u32
     }
 
     fn lower(mut self) -> Func {
         let types = &self.program.types;
-        let mut temps = 0;
-        let mut named = |i: usize| {
-            let local = &self.func.locals[i];
-            let name = if local.temp {
-                temps += 1;
-                format!("__tmp_{}", temps - 1)
-            } else {
-                local.name.clone()
-            };
-            (name, types.val_type(local.ty).unwrap())
-        };
-        let mut order: Vec<usize> = (0..self.func.locals.len()).filter(|&i| self.locals[i].is_some()).collect();
-        order.sort_by_key(|&i| self.locals[i]);
-        let params: Vec<_> = order.iter().filter(|&&i| i < self.func.params).map(|&i| named(i)).collect();
-        let locals: Vec<_> = order.iter().filter(|&&i| i >= self.func.params).map(|&i| named(i)).collect();
         let results: Vec<ValType> = types.val_type(self.func.result).into_iter().collect();
         let mut body = Vec::new();
         let stmts = &self.func.body;
@@ -208,6 +244,36 @@ impl<'a> FuncLower<'a> {
         let returned = matches!(stmts.last(), Some(Stmt::Return { when: None, .. }));
         if !results.is_empty() && !self.func.ends && !returned {
             body.push(Instr::Unreachable);
+        }
+        // The locals in their order, and the body with their numbers. A
+        // local a builtin set aside and did not need is not one.
+        let mut used = vec![false; self.slots.len()];
+        for instr in &body {
+            instr.walk(&mut |i| {
+                if let Instr::LocalGet(n) | Instr::LocalSet(n, _) | Instr::LocalTee(n, _) = i {
+                    used[*n as usize] = true;
+                }
+            });
+        }
+        let mut order: Vec<usize> =
+            (0..self.slots.len()).filter(|&i| used[i] || self.slots[i].order.0 != 1 || i < self.func.locals.len()).collect();
+        order.sort_by_key(|&i| self.slots[i].order);
+        let mut to = vec![0; self.slots.len()];
+        let (mut params, mut locals, mut temps) = (Vec::new(), Vec::new(), 0);
+        for (number, &i) in order.iter().enumerate() {
+            to[i] = number as u32;
+            let slot = &self.slots[i];
+            match slot.order.0 {
+                0 => params.push((slot.name.clone(), slot.ty)),
+                1 => locals.push((slot.name.clone(), slot.ty)),
+                _ => {
+                    locals.push((format!("__tmp_{temps}"), slot.ty));
+                    temps += 1;
+                }
+            }
+        }
+        for instr in &mut body {
+            instr.renumber(&to);
         }
         Func { name: self.func.name.clone(), params, results, locals, body }
     }
@@ -494,6 +560,7 @@ impl<'a> FuncLower<'a> {
                 let operand = args[0].ty();
                 let wide = self.val_type(operand) == Some(ValType::I64);
                 let float32 = self.val_type(operand) == Some(ValType::F32);
+                let float = matches!(self.val_type(operand), Some(ValType::F32 | ValType::F64));
                 let pick = |f32_op: Op, f64_op: Op| if float32 { f32_op } else { f64_op };
                 let op = match builtin {
                     Builtin::Sqrt => pick(Op::F32Sqrt, Op::F64Sqrt),
@@ -523,7 +590,19 @@ impl<'a> FuncLower<'a> {
                             Op::I32Popcnt
                         }
                     }
-                    Builtin::Abs | Builtin::Min | Builtin::Max => unreachable!("not checked yet"),
+                    Builtin::Min | Builtin::Max if float => pick(
+                        if *builtin == Builtin::Min { Op::F32Min } else { Op::F32Max },
+                        if *builtin == Builtin::Min { Op::F64Min } else { Op::F64Max },
+                    ),
+                    Builtin::Abs if float => pick(Op::F32Abs, Op::F64Abs),
+                    Builtin::Min | Builtin::Max => {
+                        return (self.min_max(*builtin == Builtin::Min, &args[0], &args[1], ty, e.span.start), true)
+                    }
+                    Builtin::Abs => return (self.abs(&args[0], ty, e.span.start), true),
+                    Builtin::MulHi => {
+                        let args = args.iter().map(|a| self.kept(a)).collect();
+                        return (Instr::Call(self.helper(Helper::MulHi), args), true);
+                    }
                 };
                 let args: Vec<Instr> = args.iter().map(|a| self.kept(a)).collect();
                 let counted = Instr::Op(op, args);
@@ -532,6 +611,139 @@ impl<'a> FuncLower<'a> {
             }
             ExprKind::If { branches, otherwise } => (self.if_value(branches, otherwise.as_ref(), vt), true),
         }
+    }
+
+    /// An operand of a builtin that computes in `ty`: its own value, and
+    /// that value as the builtin takes it, widened where it is narrower.
+    fn operand(&mut self, e: &Expr, ty: TyId) -> (Instr, Instr) {
+        let wat = self.kept(e);
+        if let ExprKind::Convert(Conversion::Widen, inner) = &e.kind {
+            if self.val_type(inner.ty()) != self.val_type(ty) {
+                let raw = self.kept(inner);
+                // (a plain read is cheaper widened twice than kept)
+                if raw.is_plain_read() {
+                    return (raw, wat);
+                }
+            }
+        }
+        (wat.clone(), wat)
+    }
+
+    /// The name of the local that the `nth` operand of a builtin is kept in.
+    /// The first call of a builtin in a function names its locals after the
+    /// builtin alone, the second adds `_2` (ts-isms 2: no place in the
+    /// source is part of a name).
+    fn kept_name(&self, builtin: &'static str, nth: u32, call: u32) -> String {
+        if call == 1 {
+            format!("__{builtin}_{nth}")
+        } else {
+            format!("__{builtin}_{nth}_{call}")
+        }
+    }
+
+    /// Counts a call of a builtin that may keep operands in locals.
+    fn kept_call(&mut self, builtin: &'static str) -> u32 {
+        match self.kept_calls.iter_mut().find(|(name, _)| *name == builtin) {
+            Some((_, n)) => {
+                *n += 1;
+                *n
+            }
+            None => {
+                self.kept_calls.push((builtin, 1));
+                1
+            }
+        }
+    }
+
+    /// An operand's code for its first use and for its second. A plain read
+    /// is repeated, unless `between`, which runs between the two uses, can
+    /// change what it reads; anything else is computed once, into a local.
+    fn use_twice(&mut self, raw: &Instr, wat: Instr, between: Option<&Instr>, local: impl FnOnce(&mut Self) -> u32) -> (Instr, Instr) {
+        if raw.is_plain_read() && !between.is_some_and(|b| changes(b, raw)) {
+            return (wat.clone(), wat);
+        }
+        let n = local(self);
+        (Instr::LocalTee(n, Box::new(wat)), Instr::LocalGet(n))
+    }
+
+    /// `min` or `max` of two integers of type `ty` (reference 11.2): a
+    /// `select` on their comparison, or less where one is 0 or 1.
+    fn min_max(&mut self, min: bool, a: &Expr, b: &Expr, ty: TyId, at: u32) -> Instr {
+        let name = if min { "min" } else { "max" };
+        let vt = self.val_type(ty).unwrap_or(ValType::I32);
+        let wide = vt == ValType::I64;
+        let signed = matches!(self.program.types.int(ty), Some((_, true)));
+        let call = self.kept_call(name);
+        let ((a_raw, a_wat), (b_raw, b_wat)) = (self.operand(a, ty), self.operand(b, ty));
+        let constant = |n: i64| if wide { Instr::I64Const(n) } else { Instr::I32Const(n as i32) };
+        let is_const = |i: &Instr, n: i64| matches!(i, Instr::I64Const(v) if *v == n) || matches!(i, Instr::I32Const(v) if *v as i64 == n);
+        // An unsigned x is below 1 only where it is 0, and a signed x below
+        // 0 where its sign bit is set: an instruction says it in fewer bytes
+        if !(signed && !min) {
+            let bound = if signed { 0 } else { 1 };
+            let other = if is_const(&b_wat, bound) {
+                Some((0, a_raw.clone(), a_wat.clone()))
+            } else if is_const(&a_wat, bound) {
+                Some((1, b_raw.clone(), b_wat.clone()))
+            } else {
+                None
+            };
+            if let Some((nth, raw, wat)) = other {
+                if !signed && min {
+                    return if wide {
+                        Instr::op1(Op::I64ExtendI32U, Instr::op1(Op::I32Eqz, Instr::op1(Op::I64Eqz, wat)))
+                    } else {
+                        Instr::op1(Op::I32Eqz, Instr::op1(Op::I32Eqz, wat))
+                    };
+                }
+                let local_name = self.kept_name(name, nth, call);
+                let (x, again) = self.use_twice(&raw, wat, None, |s| s.kept_local(local_name, vt, at));
+                if signed {
+                    let (and, shr) = if wide { (Op::I64And, Op::I64ShrS) } else { (Op::I32And, Op::I32ShrS) };
+                    return Instr::op2(and, x, Instr::op2(shr, again, constant(if wide { 63 } else { 31 })));
+                }
+                return if wide {
+                    Instr::select(constant(1), x, Instr::op1(Op::I64Eqz, again))
+                } else {
+                    Instr::select(x, constant(1), again)
+                };
+            }
+        }
+        // select takes both values and the comparison takes them again:
+        // b runs between the two uses of a, nothing between the two of b
+        let (name0, name1) = (self.kept_name(name, 0, call), self.kept_name(name, 1, call));
+        let (a1, a2) = self.use_twice(&a_raw, a_wat, Some(&b_wat), |s| s.kept_local(name0, vt, at));
+        let (b1, b2) = self.use_twice(&b_raw, b_wat, None, |s| s.kept_local(name1, vt, at));
+        let op = match (min, signed, wide) {
+            (true, true, false) => Op::I32LtS,
+            (true, false, false) => Op::I32LtU,
+            (false, true, false) => Op::I32GtS,
+            (false, false, false) => Op::I32GtU,
+            (true, true, true) => Op::I64LtS,
+            (true, false, true) => Op::I64LtU,
+            (false, true, true) => Op::I64GtS,
+            (false, false, true) => Op::I64GtU,
+        };
+        Instr::select(a1, b1, Instr::op2(op, a2, b2))
+    }
+
+    /// `abs` of an integer: itself where it is unsigned, and where it is
+    /// signed x or its negation, which wraps for the most negative value as
+    /// a negation does.
+    fn abs(&mut self, a: &Expr, ty: TyId, at: u32) -> Instr {
+        let value = self.kept(a);
+        if !matches!(self.program.types.int(ty), Some((_, true))) {
+            return value;
+        }
+        let vt = self.val_type(ty).unwrap_or(ValType::I32);
+        let wide = vt == ValType::I64;
+        let call = self.kept_call("abs");
+        let local_name = self.kept_name("abs", 0, call);
+        let (x, again) = self.use_twice(&value.clone(), value, None, |s| s.kept_local(local_name, vt, at));
+        let zero = || if wide { Instr::I64Const(0) } else { Instr::I32Const(0) };
+        let negated = Instr::op2(if wide { Op::I64Sub } else { Op::I32Sub }, zero(), again.clone());
+        let negated = self.normalize(negated, ty);
+        Instr::select(x, negated, Instr::op2(if wide { Op::I64GeS } else { Op::I32GeS }, again, zero()))
     }
 
     fn if_value(&mut self, branches: &[(Expr, hir::Block)], otherwise: Option<&hir::Block>, result: Option<ValType>) -> Instr {
@@ -706,7 +918,10 @@ impl<'a> FuncLower<'a> {
             }
             Conversion::Widen | Conversion::Convert => match (from_vt, to_vt) {
                 (I32, I32) => {
-                    if to_bits < from_bits {
+                    if how == Conversion::Widen {
+                        // Every value of the one type is a value of the other
+                        (self.kept(a), true)
+                    } else if to_bits < from_bits {
                         // The low bits, of a value taken as it is
                         (self.expr(a).0, to_narrow.is_none())
                     } else {
@@ -717,7 +932,7 @@ impl<'a> FuncLower<'a> {
                     }
                 }
                 (I32, I64) => (Instr::op1(if from_signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, self.kept(a)), true),
-                (I64, I32) => (Instr::op1(Op::I32WrapI64, self.kept(a)), to_narrow.is_none()),
+                (I64, I32) => (Instr::op1(Op::I32WrapI64, self.kept(a)), how == Conversion::Widen || to_narrow.is_none()),
                 (I64, I64) | (F32, F32) | (F64, F64) => (self.kept(a), true),
                 (F32, F64) => (Instr::op1(Op::F64PromoteF32, self.kept(a)), true),
                 (F64, F32) => (Instr::op1(Op::F32DemoteF64, self.kept(a)), true),
@@ -731,6 +946,49 @@ impl<'a> FuncLower<'a> {
                 (F64, I64) => (Instr::op1(if to_signed { Op::I64TruncF64S } else { Op::I64TruncF64U }, self.kept(a)), true),
             },
         }
+    }
+}
+
+/// Whether `code` can change what the plain read `read` gives: it sets the
+/// local, or it sets the global or calls a function that may.
+fn changes(code: &Instr, read: &Instr) -> bool {
+    let mut found = false;
+    code.walk(&mut |i| {
+        found |= match (read, i) {
+            (Instr::LocalGet(n), Instr::LocalSet(m, _) | Instr::LocalTee(m, _)) => n == m,
+            (Instr::GlobalGet(n), Instr::GlobalSet(m, _)) => n == m,
+            (Instr::GlobalGet(_), Instr::Call(..)) => true,
+            _ => false,
+        }
+    });
+    found
+}
+
+/// The high 64 bits of the product of two `u64`s, from their 32-bit halves.
+fn mul_hi() -> Func {
+    use Instr::{I64Const, LocalGet, LocalSet};
+    let (a, b, al, ah, bl, bh, t, u) = (0, 1, 2, 3, 4, 5, 6, 7);
+    let low = |x: Instr| Instr::op2(Op::I64And, x, I64Const(4294967295));
+    let high = |x: Instr| Instr::op2(Op::I64ShrU, x, I64Const(32));
+    let mul = |x: u32, y: u32| Instr::op2(Op::I64Mul, LocalGet(x), LocalGet(y));
+    let add = |x: Instr, y: Instr| Instr::op2(Op::I64Add, x, y);
+    let set = |n: u32, value: Instr| LocalSet(n, Box::new(value));
+    let names = ["a", "b", "al", "ah", "bl", "bh", "t", "u"].map(|n| (n.to_string(), ValType::I64));
+    Func {
+        name: "__mul_hi".into(),
+        params: names[..2].to_vec(),
+        results: vec![ValType::I64],
+        locals: names[2..].to_vec(),
+        body: vec![
+            set(al, low(LocalGet(a))),
+            set(ah, high(LocalGet(a))),
+            set(bl, low(LocalGet(b))),
+            set(bh, high(LocalGet(b))),
+            set(t, high(mul(al, bl))),
+            set(t, add(LocalGet(t), mul(ah, bl))),
+            set(u, add(low(LocalGet(t)), mul(al, bh))),
+            add(add(high(LocalGet(t)), high(LocalGet(u))), mul(ah, bh)),
+        ],
     }
 }
 

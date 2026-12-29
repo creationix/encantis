@@ -59,6 +59,9 @@ pub struct Func {
 pub struct Local {
     pub name: String,
     pub ty: TyId,
+    /// Where its name is declared. A function's locals are in the order
+    /// they are declared in, whatever order they were checked in.
+    pub at: u32,
     /// A local the compiler adds, to hold a value it computes once. These
     /// come after the variables the source declares.
     pub temp: bool,
@@ -160,6 +163,7 @@ pub enum Builtin {
     Clz,
     Ctz,
     Popcnt,
+    MulHi,
 }
 
 impl Builtin {
@@ -177,6 +181,7 @@ impl Builtin {
             "clz" => Builtin::Clz,
             "ctz" => Builtin::Ctz,
             "popcnt" => Builtin::Popcnt,
+            "mul_hi" => Builtin::MulHi,
             _ => return None,
         })
     }
@@ -195,12 +200,13 @@ impl Builtin {
             Builtin::Clz => "clz",
             Builtin::Ctz => "ctz",
             Builtin::Popcnt => "popcnt",
+            Builtin::MulHi => "mul_hi",
         }
     }
 
     pub fn arity(self) -> usize {
         match self {
-            Builtin::Copysign | Builtin::Min | Builtin::Max => 2,
+            Builtin::Copysign | Builtin::Min | Builtin::Max | Builtin::MulHi => 2,
             _ => 1,
         }
     }

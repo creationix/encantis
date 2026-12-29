@@ -706,7 +706,7 @@ impl<'a> Checker<'a> {
             let ParamKind::Value { name, ty: _ } = &param.kind else { continue };
             let ty = types[n];
             n += 1;
-            let local = self.new_local(name.as_ref().map_or("", |n| n.text.as_str()), ty);
+            let local = self.new_local(name.as_ref().map_or("", |n| n.text.as_str()), ty, name.as_ref().map_or(0, |n| n.span.start));
             self.assign(local);
             if let Some(name) = name {
                 if let Some(Symbol::Def(_)) = self.lookup_symbol(&name.text) {
@@ -767,9 +767,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    pub fn new_local(&mut self, name: &str, ty: TyId) -> LocalId {
+    pub fn new_local(&mut self, name: &str, ty: TyId, at: u32) -> LocalId {
         let id = LocalId(self.locals.len() as u32);
-        self.locals.push(hir::Local { name: name.to_string(), ty, temp: false });
+        self.locals.push(hir::Local { name: name.to_string(), ty, at, temp: false });
         id
     }
 
@@ -899,7 +899,7 @@ impl<'a> Checker<'a> {
                         self.program.types.base(ty)
                     }
                 };
-                let local = self.new_local(name.map_or("_", |n| n.text.as_str()), ty);
+                let local = self.new_local(name.map_or("_", |n| n.text.as_str()), ty, name.map_or(0, |n| n.span.start));
                 if let Some(name) = name {
                     self.bind(name, local, false);
                 }
@@ -1183,7 +1183,8 @@ impl<'a> Checker<'a> {
         };
         let count_ty = self.program.types.base(ty);
         self.scopes.push(Scope::default());
-        let var = self.new_local(value.name.as_ref().map_or("_", |n| n.text.as_str()), var_ty);
+        let var =
+            self.new_local(value.name.as_ref().map_or("_", |n| n.text.as_str()), var_ty, value.name.as_ref().map_or(0, |n| n.span.start));
         self.assign(var);
         if let Some(name) = &value.name {
             self.bind(name, var, true);
@@ -1195,7 +1196,7 @@ impl<'a> Checker<'a> {
         self.end_scope();
         self.state = frame.breaks.into_iter().fold(entry, |state, at_break| Self::join(state, Some(at_break)));
         let held = count_is_held(&count, &body).then(|| {
-            let held = self.new_local("__tmp", count_ty);
+            let held = self.new_local("__tmp", count_ty, 0);
             self.locals[held.0 as usize].temp = true;
             held
         });

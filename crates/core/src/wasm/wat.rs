@@ -109,7 +109,8 @@ fn local_name(func: &Func, index: u32) -> &str {
 /// A float constant as WAT reads it back to the same bits.
 pub fn float_text(value: f64) -> String {
     if value.is_nan() {
-        return if value.is_sign_negative() { "-nan".into() } else { "nan".into() };
+        let payload = value.to_bits() & 0xf_ffff_ffff_ffff;
+        return nan_text(value.is_sign_negative(), payload, 1 << 51);
     }
     if value.is_infinite() {
         return if value < 0.0 { "-inf".into() } else { "inf".into() };
@@ -122,11 +123,30 @@ pub fn float_text(value: f64) -> String {
     }
 }
 
+/// A NaN: `nan` where its payload is the one arithmetic gives, and the
+/// payload written out where it is another.
+fn nan_text(negative: bool, payload: u64, quiet: u64) -> String {
+    let sign = if negative { "-" } else { "" };
+    if payload == quiet {
+        format!("{sign}nan")
+    } else {
+        format!("{sign}nan:0x{payload:x}")
+    }
+}
+
+/// An `f32` constant as WAT reads it back to the same bits.
+pub fn float32_text(value: f32) -> String {
+    if value.is_nan() {
+        return nan_text(value.is_sign_negative(), (value.to_bits() & 0x7f_ffff) as u64, 1 << 22);
+    }
+    float_text(value as f64)
+}
+
 fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&str]) {
     match i {
         Instr::I32Const(v) => out.push_str(&format!("(i32.const {v})")),
         Instr::I64Const(v) => out.push_str(&format!("(i64.const {v})")),
-        Instr::F32Const(v) => out.push_str(&format!("(f32.const {})", float_text(*v as f64))),
+        Instr::F32Const(v) => out.push_str(&format!("(f32.const {})", float32_text(*v))),
         Instr::F64Const(v) => out.push_str(&format!("(f64.const {})", float_text(*v))),
         Instr::LocalGet(n) => out.push_str(&format!("(local.get ${})", local_name(func, *n))),
         Instr::LocalSet(n, value) | Instr::LocalTee(n, value) => {
