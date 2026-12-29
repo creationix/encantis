@@ -16,6 +16,10 @@ use encantis_core::{compile, Options};
 const USAGE: &str = "usage: ents check FILE | compile FILE [-o OUT.wat] | wasm FILE -o OUT.wasm | test FILE";
 
 fn main() -> ExitCode {
+    encantis_cli::with_stack(run)
+}
+
+fn run() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(command), Some(file)) = (args.first(), args.get(1)) else {
         eprintln!("{USAGE}");

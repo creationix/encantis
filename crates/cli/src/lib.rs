@@ -15,6 +15,19 @@ pub struct Failure {
 }
 
 /// Whether the bytes are a wasm module an engine of WebAssembly 2.0 takes.
+/// Runs the compiler's work on a thread that has the stack it needs
+/// (`encantis_core::STACK`): the stack a program starts with is the
+/// system's choice, and as little as 1 MiB.
+pub fn with_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(encantis_core::STACK).spawn_scoped(scope, work);
+        match thread.expect("a thread for the compiler").join() {
+            Ok(done) => done,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
 pub fn validate(bytes: &[u8]) -> Result<(), String> {
     wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::WASM2).validate_all(bytes).map(|_| ()).map_err(|e| e.to_string())
 }

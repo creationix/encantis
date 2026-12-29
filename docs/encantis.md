@@ -5442,6 +5442,7 @@ A program has these limits. Each is checked when it is compiled, and going over 
 | a program's globals | 1000000 registers | the JS API's limit for a module |
 | a program's imports, and the entry module's exports | 100000 each | the same |
 | brackets and prefixes nested in source | 128 deep | the compiler's parser |
+| operators, calls, statements and blocks nested in source | 2000 deep | the compiler walks a program on its own stack. The command line released today reaches wabt's limit first (the next row) |
 | the code of one function, nested in wasm | 10000 `if`s, `block`s and `loop`s one inside another | the compiler's writer; no program is near it. The command line released today assembles with wabt and has wabt's limit instead: 7000, where a `block` or a `loop` counts 50 and an `if` 46, 30 and 28 in the condition of an `if`, a float constant 1200, any other instruction 30 |
 | an array's length, and the size of any type in memory (an array or a struct) | 4294967295 elements, 4294967295 bytes | a 32-bit memory ([2.4](#24-fixed-arrays-value-type)) |
 | a program's data, with its zeros | 4294967296 bytes (4 GiB) | a 32-bit memory ([9.0](#90-data-layout)) |
@@ -5604,6 +5605,8 @@ the program exports more than 100000 wasm functions, globals and memories, the m
 <!-- spec:end -->
 
 Brackets, and prefixes such as `-`, `*`, `?` and `[]` before what they apply to, nest at most 128 deep: `((((x))))` is four levels, and so is `*[]?*u8`. Deeper source is one error, `nested more than 128 deep`, before it is parsed.
+
+What needs no bracket nests too: each operand of an operator is inside it, so `a + b + c`, which is `(a + b) + c`, is three deep at `a`. An expression, a type, a statement and a block are each one deeper than the deepest thing in them (an operand, an argument, a type that is named, the length of an array type, a statement of a block, a block of an `if` or a loop), and none is more than 2000 deep: a chain of 2000 operands, `a + a + … + a`, is the longest, and one in a `return` in a function's block is two shorter, for the statement and the block. A method call `x.f()` is two, the call and the name after the dot. Deeper source is one error where it gets that deep, `nested more than 2000 deep: operators, calls, and the types and blocks in them nest 2000 deep at most`. The compiler walks a program as deep as it nests, on a stack of 64 MiB that this limit keeps it well within.
 
 A function's code nests in wasm as its loops, `if`s and expressions nest in its source: a `while` is a `block` and a `loop`, a `for` a `block`, a `loop` and a `block`, an `if` an `if` for each branch ([11.3](#113-control-flow-instructions)), and an operator an instruction around its operands. A function's `if`s, `block`s and `loop`s are at most 10000 one inside another, as an `if` of 10000 `elif`s is; past it is one error, at the function (or the test): `function 'run' nests its code 12000 deep in wasm: its ifs, blocks and loops are at most 10000 one inside another`.
 

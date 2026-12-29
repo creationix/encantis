@@ -16,6 +16,10 @@ use encantis_tools::spec::{all_cases, passing_path, repo_root};
 use serde_json::json;
 
 fn main() {
+    encantis_cli::with_stack(run)
+}
+
+fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cases = match all_cases(&repo_root()) {
         Ok(cases) => cases,

@@ -24,10 +24,12 @@ use crate::span::{LineIndex, Span};
 
 /// Brackets and prefixes nest at most this deep (reference 2.12).
 pub const MAX_NESTING: u32 = 128;
-/// No expression or type is a deeper tree than this, so that a walk over one
-/// may recurse. Brackets and prefixes are bounded by `MAX_NESTING`; this
-/// bounds a chain of operators, `a + b + c + ...`, which no real program
-/// writes two thousand long.
+/// No part of a program is a deeper tree than this, so that a walk over one
+/// may recurse (reference 2.12). Brackets and prefixes are bounded by
+/// `MAX_NESTING`; this bounds a chain of operators, `a + b + c + ...`, which
+/// no real program writes two thousand long, also through the blocks and the
+/// types an expression holds: each expression, type, statement and block is
+/// one deeper than the deepest part of it.
 pub const MAX_DEPTH: u32 = 2000;
 
 #[derive(Clone, Debug)]
@@ -230,6 +232,11 @@ pub(crate) fn reads(text: &str, part: Part) -> bool {
     parsed.is_ok() && p.kind() == Tok::Eof && p.fatal.is_none()
 }
 
+/// What is said of a tree deeper than `MAX_DEPTH`.
+fn too_deep() -> String {
+    format!("nested more than {MAX_DEPTH} deep: operators, calls, and the types and blocks in them nest {MAX_DEPTH} deep at most")
+}
+
 const NESTING_LIMIT: &str = "brackets, and prefixes such as -, * and [], nest 128 deep at most";
 
 struct Fail;
@@ -241,8 +248,12 @@ struct Parser<'a> {
     pos: usize,
     ast: Ast,
     nesting: u32,
-    /// The depth of each expression's tree, by id.
+    /// The depth of each expression's tree, by id, and of each type's,
+    /// statement's and block's.
     heights: Vec<u32>,
+    type_heights: Vec<u32>,
+    stmt_heights: Vec<u32>,
+    block_heights: Vec<u32>,
     /// The furthest place an attempt failed at, and what could stand there.
     furthest: u32,
     expected: Vec<&'static str>,
@@ -352,6 +363,9 @@ impl<'a> Parser<'a> {
             ast: Ast::default(),
             nesting: 0,
             heights: Vec::new(),
+            type_heights: Vec::new(),
+            stmt_heights: Vec::new(),
+            block_heights: Vec::new(),
             furthest: 0,
             expected: Vec::new(),
             fatal: None,
@@ -663,24 +677,144 @@ impl<'a> Parser<'a> {
     // -------------------------------------------------------------- arenas
 
     fn new_expr(&mut self, kind: ExprKind, span: Span, children: &[ExprId]) -> PResult<ExprId> {
-        let height = 1 + children.iter().map(|c| self.heights[c.index()]).max().unwrap_or(0);
-        if height > MAX_DEPTH {
-            return self.fatal(span, format!("an expression nested more than {MAX_DEPTH} deep"));
+        // (its operands, and the types and blocks it holds)
+        let mut inside = children.iter().map(|c| self.heights[c.index()]).max().unwrap_or(0);
+        match &kind {
+            ExprKind::Cast { ty, .. } | ExprKind::Annotation { ty, .. } | ExprKind::Sizeof(ty) | ExprKind::Type(ty) => {
+                inside = inside.max(self.type_heights[ty.index()]);
+            }
+            ExprKind::If { branches, else_block } => {
+                for block in branches.iter().map(|b| b.block).chain(*else_block) {
+                    inside = inside.max(self.block_heights[block.index()]);
+                }
+            }
+            _ => {}
+        }
+        if inside >= MAX_DEPTH {
+            return self.fatal(span, too_deep());
         }
         let id = ExprId(self.ast.exprs.len() as u32);
         self.ast.exprs.push(Expr { kind, span });
-        self.heights.push(height);
+        self.heights.push(inside + 1);
         Ok(id)
     }
     fn new_type(&mut self, kind: TypeKind, span: Span) -> TypeId {
+        let of = |t: &TypeId| self.type_heights[t.index()];
+        let value = |e: &ExprId| self.heights[e.index()];
+        let inside = match &kind {
+            TypeKind::Prim { bound: Some(Bound::Number(e) | Bound::Expr(e)), .. } => value(e),
+            TypeKind::Prim { .. } | TypeKind::Named(_) => 0,
+            TypeKind::Apply { args, .. } => args
+                .iter()
+                .map(|arg| match arg {
+                    TypeArg::Type(t) => of(t),
+                    TypeArg::Value(e) => value(e),
+                })
+                .max()
+                .unwrap_or(0),
+            TypeKind::Optional(to) | TypeKind::Pointer { to, .. } | TypeKind::ManyPointer { to, .. } => of(to),
+            TypeKind::Slice { of: element, .. } => of(element),
+            TypeKind::Array { len, of: element, .. } => match len {
+                ArrayLen::Expr(e) => of(element).max(value(e)),
+                ArrayLen::NullTerminated => of(element),
+            },
+            TypeKind::Composite(fields) => fields.iter().map(|f| of(&f.ty)).max().unwrap_or(0),
+            TypeKind::Func { param, result } => of(param).max(of(result)),
+        };
         let id = TypeId(self.ast.types.len() as u32);
         self.ast.types.push(TypeExpr { kind, span });
+        let height = self.deeper(inside, span);
+        self.type_heights.push(height);
         id
     }
     fn new_stmt(&mut self, kind: StmtKind, span: Span) -> StmtId {
+        let inside = self.stmt_inside(&kind);
         let id = StmtId(self.ast.stmts.len() as u32);
         self.ast.stmts.push(Stmt { kind, span });
+        let height = self.deeper(inside, span);
+        self.stmt_heights.push(height);
         id
+    }
+    fn new_block(&mut self, stmts: Vec<StmtId>, span: Span) -> BlockId {
+        let inside = stmts.iter().map(|s| self.stmt_heights[s.index()]).max().unwrap_or(0);
+        let id = BlockId(self.ast.blocks.len() as u32);
+        self.ast.blocks.push(Block { stmts, span });
+        let height = self.deeper(inside, span);
+        self.block_heights.push(height);
+        id
+    }
+
+    /// One deeper than what is inside. Past the limit the source is
+    /// refused, though the rest of it is still read.
+    fn deeper(&mut self, inside: u32, span: Span) -> u32 {
+        if inside >= MAX_DEPTH {
+            let _ = self.fatal::<()>(span, too_deep());
+            return MAX_DEPTH;
+        }
+        inside + 1
+    }
+
+    /// How deep the deepest part of a statement is.
+    fn stmt_inside(&self, kind: &StmtKind) -> u32 {
+        let value = |e: &ExprId| self.heights[e.index()];
+        let maybe = |e: &Option<ExprId>| e.as_ref().map_or(0, value);
+        let ty = |t: &Option<TypeId>| t.map_or(0, |t| self.type_heights[t.index()]);
+        let block = |b: &BlockId| self.block_heights[b.index()];
+        let cond = |c: &Cond| match c {
+            Cond::Expr(e) | Cond::Let { value: e, .. } => value(e),
+        };
+        match kind {
+            StmtKind::Item(decl) => self.decl_inside(decl),
+            StmtKind::Let { ty: of, value, .. } => ty(of).max(maybe(value)),
+            StmtKind::While { cond: c, body } => cond(c).max(block(body)),
+            StmtKind::For { iter, body, .. } => value(iter).max(block(body)),
+            StmtKind::Loop { body, .. } | StmtKind::Do { body, .. } => block(body),
+            StmtKind::Return { value, when } => maybe(value).max(maybe(when)),
+            StmtKind::Break { when, .. } | StmtKind::Continue { when, .. } => maybe(when),
+            StmtKind::Defer(e) | StmtKind::Assert(e) | StmtKind::Expr(e) | StmtKind::PatternAssign { value: e, .. } => value(e),
+            StmtKind::Assign { target, value: v, .. } => value(target).max(value(v)),
+        }
+    }
+
+    /// How deep the deepest part of a declaration in a body is.
+    fn decl_inside(&self, decl: &Decl) -> u32 {
+        let value = |e: &ExprId| self.heights[e.index()];
+        let maybe = |e: &Option<ExprId>| e.as_ref().map_or(0, value);
+        let of = |t: &TypeId| self.type_heights[t.index()];
+        let ty = |t: &Option<TypeId>| t.as_ref().map_or(0, of);
+        let params = |params: &[Param]| {
+            let one = |p: &Param| match &p.kind {
+                ParamKind::Value { ty, .. } => of(ty),
+                ParamKind::Type { .. } => 0,
+            };
+            params.iter().map(one).max().unwrap_or(0)
+        };
+        let sig = |sig: &FuncSig| params(&sig.params).max(ty(&sig.result));
+        match &decl.kind {
+            DeclKind::Import(import) => {
+                let item = |item: &ImportItem| match &item.kind {
+                    ImportKind::Func { sig: s, .. } => sig(s),
+                    ImportKind::TypeFunc { params: p, .. } => params(p),
+                    ImportKind::Global { ty, .. } => of(ty),
+                    ImportKind::Def { .. } => 0,
+                    ImportKind::Type(decl) => of(&decl.ty),
+                };
+                import.items.iter().map(item).max().unwrap_or(0)
+            }
+            DeclKind::Export { item, .. } => self.decl_inside(item),
+            DeclKind::Func(f) => sig(&f.sig).max(match &f.body {
+                Body::Block(b) => self.block_heights[b.index()],
+                Body::Arrow(e) => value(e),
+            }),
+            DeclKind::TypeFunc(f) => params(&f.params).max(of(&f.body)),
+            DeclKind::Type(decl) => of(&decl.ty),
+            DeclKind::Enum(decl) => decl.variants.iter().flat_map(|v| &v.fields).map(|f| of(&f.ty)).max().unwrap_or(0),
+            DeclKind::Data(data) => ty(&data.ty).max(maybe(&data.place)).max(value(&data.value)),
+            DeclKind::Def { value: v, .. } => value(v),
+            DeclKind::Global { ty: of, value, .. } => ty(of).max(maybe(value)),
+            DeclKind::Memory { pages } => maybe(pages),
+            DeclKind::Test(test) => test.items.iter().map(|s| self.stmt_heights[s.index()]).max().unwrap_or(0),
+        }
     }
     fn since(&self, start: Span) -> Span {
         Span::new(start.start, self.prev_end().max(start.start))
@@ -1462,9 +1596,8 @@ impl<'a> Parser<'a> {
                 stmts.push(p.stmt()?);
             }
             p.bump();
-            let id = BlockId(p.ast.blocks.len() as u32);
-            p.ast.blocks.push(Block { stmts, span: p.since(start) });
-            Ok(id)
+            let span = p.since(start);
+            Ok(p.new_block(stmts, span))
         })
     }
 

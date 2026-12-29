@@ -12,6 +12,14 @@ pub mod wasm;
 
 use diag::{Diagnostic, Severity};
 
+/// The stack a compile needs, in bytes. The compiler walks a program as
+/// deep as it nests, which the parser bounds (`syntax::parser::MAX_DEPTH`,
+/// reference 2.12): a program at that bound takes under a tenth of this
+/// where the compiler is built optimized, and under half where it is not.
+/// The core starts no thread, so what runs it gives it a thread of this
+/// size, or a wasm stack of it.
+pub const STACK: usize = 64 << 20;
+
 /// What compiling one module's source gives.
 pub struct Compiled {
     /// Errors, warnings and what is not supported yet, in the order found.
