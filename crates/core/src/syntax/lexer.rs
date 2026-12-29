@@ -1,6 +1,8 @@
 //! Source text to tokens. The lexer never fails: what is no token becomes an
-//! `Error` token with its message, and the parser reports the first one it
-//! reaches.
+//! `Error` token that says how far it could be read, and the parser reports
+//! the first one it reaches. A literal that reads as one and is refused all
+//! the same (`12a`, `''`, `x"abc"`) is a token of its kind that says why: the
+//! parser says so once the rest of the source has been read.
 
 use crate::span::Span;
 
@@ -20,7 +22,7 @@ pub enum Tok {
     Codepoint,
     /// Punctuation, as written.
     P(P),
-    /// What is no token; `Token::error` says why.
+    /// What is no token; `Token::fails_at` is how far it could be read.
     Error,
     Eof,
 }
@@ -85,8 +87,12 @@ pub struct Token {
     pub newline_before: bool,
     /// Nothing stands between the token before and this one.
     pub joined: bool,
-    /// For an `Error` token.
-    pub error: Option<String>,
+    /// For an `Error` token: the place where reading it went wrong, the
+    /// character after a backslash that starts no escape, or the end of the
+    /// source for a string that is not closed.
+    pub fails_at: u32,
+    /// For a literal the language refuses: why.
+    pub refused: Option<String>,
 }
 
 pub fn is_ident_char(b: u8) -> bool {
@@ -111,7 +117,6 @@ pub fn lex(source: &str) -> Vec<Token> {
     let mut trivia_start = i;
     loop {
         // Whitespace and comments
-        let mut pending: Option<(usize, usize, String)> = None;
         while i < bytes.len() {
             match bytes[i] {
                 b'\n' | b'\r' => {
@@ -125,53 +130,45 @@ pub fn lex(source: &str) -> Vec<Token> {
                     }
                 }
                 b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                    let start = i;
-                    i += 2;
-                    let mut closed = false;
-                    while i < bytes.len() {
-                        if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                            i += 2;
-                            closed = true;
-                            break;
-                        }
-                        if bytes[i] == b'\n' || bytes[i] == b'\r' {
-                            newline = true;
-                        }
-                        i += 1;
+                    // A comment that never ends is no comment: its / and *
+                    // are read as the operators they are
+                    let Some(length) = source[i + 2..].find("*/") else { break };
+                    let end = i + 2 + length + 2;
+                    if bytes[i..end].iter().any(|b| matches!(b, b'\n' | b'\r')) {
+                        newline = true;
                     }
-                    if !closed {
-                        pending = Some((start, i, "a /* comment that never ends: close it with */".into()));
-                        break;
-                    }
+                    i = end;
                 }
                 _ => break,
             }
         }
         let joined = i == trivia_start && !tokens.is_empty();
         let after_dot = tokens.last().is_some_and(|t| t.kind == Tok::P(P::Dot));
-        let mut push = |kind: Tok, start: usize, end: usize, error: Option<String>, newline: &mut bool| {
-            tokens.push(Token { kind, span: Span::new(start as u32, end as u32), newline_before: *newline, joined, error });
+        let mut push = |kind: Tok, start: usize, end: usize, fails_at: usize, refused: Option<String>, newline: &mut bool| {
+            let span = Span::new(start as u32, end as u32);
+            tokens.push(Token { kind, span, newline_before: *newline, joined, fails_at: fails_at as u32, refused });
             *newline = false;
         };
-        if let Some((start, end, message)) = pending {
-            push(Tok::Error, start, end, Some(message), &mut newline);
-            trivia_start = i;
-            continue;
-        }
         if i >= bytes.len() {
-            push(Tok::Eof, bytes.len(), bytes.len(), None, &mut newline);
+            push(Tok::Eof, bytes.len(), bytes.len(), bytes.len(), None, &mut newline);
             return tokens;
         }
         let start = i;
         let c = bytes[i];
         if (c == b'x' || c == b'b') && bytes.get(i + 1) == Some(&b'"') {
             // A hex string, or a near miss of one
-            let (end, error) = scan_string(bytes, i + 1);
-            i = end;
-            let error = error.or_else(|| hex_string_error(&source[start..end]));
-            match error {
-                Some(e) => push(Tok::Error, start, i, Some(e), &mut newline),
-                None => push(Tok::HexStr, start, i, None, &mut newline),
+            match scan_string(bytes, i + 1) {
+                Ok(end) => {
+                    i = end;
+                    match hex_string_error(&source[start..end]) {
+                        Some(why) => push(Tok::Str, start, i, i, Some(why), &mut newline),
+                        None => push(Tok::HexStr, start, i, i, None, &mut newline),
+                    }
+                }
+                Err(at) => {
+                    i = bytes.len();
+                    push(Tok::Error, start, i, at, None, &mut newline);
+                }
             }
         } else if c.is_ascii_alphabetic() {
             while i < bytes.len() && is_ident_char(bytes[i]) {
@@ -185,45 +182,45 @@ pub fn lex(source: &str) -> Vec<Token> {
             } else {
                 Tok::Ident
             };
-            push(kind, start, i, None, &mut newline);
+            push(kind, start, i, i, None, &mut newline);
         } else if c == b'_' {
-            while i < bytes.len() && is_ident_char(bytes[i]) {
-                i += 1;
-            }
-            if i - start == 1 {
-                push(Tok::Discard, start, i, None, &mut newline);
-            } else {
-                let message = format!("a name starts with a letter: {}", &source[start..i]);
-                push(Tok::Error, start, i, Some(message), &mut newline);
-            }
+            // `_` is a token of its own: before what a name goes on with
+            // (`_count`) it is no name, which the parser says where one is due
+            i += 1;
+            push(Tok::Discard, start, i, i, None, &mut newline);
         } else if c.is_ascii_digit() {
-            let (end, kind, error) = scan_number(bytes, i, after_dot);
+            let (end, kind, refused) = scan_number(source, i, after_dot);
             i = end;
-            match error {
-                Some(e) => push(Tok::Error, start, i, Some(e), &mut newline),
-                None => push(kind, start, i, None, &mut newline),
-            }
+            push(kind, start, i, i, refused, &mut newline);
         } else if c == b'"' {
-            let (end, error) = scan_string(bytes, i);
-            i = end;
-            match error {
-                Some(e) => push(Tok::Error, start, i, Some(e), &mut newline),
-                None => push(Tok::Str, start, i, None, &mut newline),
+            match scan_string(bytes, i) {
+                Ok(end) => {
+                    i = end;
+                    push(Tok::Str, start, i, i, None, &mut newline);
+                }
+                Err(at) => {
+                    i = bytes.len();
+                    push(Tok::Error, start, i, at, None, &mut newline);
+                }
             }
         } else if c == b'\'' {
-            let (end, error) = scan_codepoint(source, i);
-            i = end;
-            match error {
-                Some(e) => push(Tok::Error, start, i, Some(e), &mut newline),
-                None => push(Tok::Codepoint, start, i, None, &mut newline),
+            match scan_codepoint(source, i) {
+                Ok((end, refused)) => {
+                    i = end;
+                    push(Tok::Codepoint, start, i, i, refused, &mut newline);
+                }
+                Err(at) => {
+                    i = bytes.len();
+                    push(Tok::Error, start, i, at, None, &mut newline);
+                }
             }
         } else if after_dot && c == b'*' {
             // `p.*= v` is `p.* = v`: the star after a dot is a token of its own
             i += 1;
-            push(Tok::P(P::Star), start, i, None, &mut newline);
+            push(Tok::P(P::Star), start, i, i, None, &mut newline);
         } else if let Some(&(text, p)) = PUNCTUATION.iter().find(|(text, _)| bytes[i..].starts_with(text.as_bytes())) {
             i += text.len();
-            push(Tok::P(p), start, i, None, &mut newline);
+            push(Tok::P(p), start, i, i, None, &mut newline);
         } else {
             // One character that starts no token
             let ch = source[i..].chars().next().unwrap_or('\u{FFFD}');
@@ -231,189 +228,194 @@ pub fn lex(source: &str) -> Vec<Token> {
             while i < bytes.len() && !source.is_char_boundary(i) {
                 i += 1;
             }
-            let message = if ch.is_ascii() {
-                format!("{ch:?} starts nothing here")
-            } else {
-                format!("{ch:?} starts nothing here: names are ASCII letters, digits and _")
-            };
-            push(Tok::Error, start, i, Some(message), &mut newline);
+            push(Tok::Error, start, i, start, None, &mut newline);
         }
         trivia_start = i;
     }
 }
 
-/// A number from `start`: where it ends, what it is, and what is wrong with
-/// it. After a `.` only digits are read, so `pair.0.1` is two indices.
-fn scan_number(bytes: &[u8], start: usize, after_dot: bool) -> (usize, Tok, Option<String>) {
-    let mut i = start;
-    let digits = |i: &mut usize, ok: fn(u8) -> bool| {
-        let from = *i;
-        while *i < bytes.len() && ok(bytes[*i]) {
-            *i += 1;
-        }
-        *i > from
-    };
-    let dec = |b: u8| b.is_ascii_digit();
-    if after_dot {
-        digits(&mut i, dec);
-        return (i, Tok::Int, None);
-    }
-    let mut kind = Tok::Int;
-    let mut what = "a number";
-    let radix = if bytes[i] == b'0' { bytes.get(i + 1).copied() } else { None };
-    let ok = match radix {
-        Some(b'x') => {
-            i += 2;
-            what = "a hex number (0x and the digits 0-9, a-f)";
-            digits(&mut i, |b| b.is_ascii_hexdigit())
-        }
-        Some(b'b') => {
-            i += 2;
-            what = "a binary number (0b and the digits 0 and 1)";
-            digits(&mut i, |b| b == b'0' || b == b'1')
-        }
-        _ => {
-            digits(&mut i, dec);
-            // A point makes a float only with a digit after it: 0..10 is a range.
-            if bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(|b| b.is_ascii_digit()) {
-                i += 1;
-                digits(&mut i, dec);
-                kind = Tok::Float;
-                what = "a float (digits, a point, digits, and an exponent such as e10 or e-3)";
-                if matches!(bytes.get(i), Some(b'e' | b'E')) {
-                    let mut j = i + 1;
-                    if matches!(bytes.get(j), Some(b'+' | b'-')) {
-                        j += 1;
-                    }
-                    if digits(&mut j, dec) {
-                        i = j;
-                    }
-                }
-            }
-            true
-        }
-    };
-    // What a name could go on with makes the whole thing no number.
-    let tail = i;
-    while i < bytes.len() && is_ident_char(bytes[i]) {
-        i += 1;
-    }
-    if kind == Tok::Float || i > tail {
-        // 1.0foo, 1e-10 and the like run on through their point and exponent
-        while i < bytes.len()
-            && (is_ident_char(bytes[i]) || (bytes[i] == b'.' && bytes.get(i + 1).is_some_and(|b| b.is_ascii_digit()) && i > tail))
-        {
+/// A number from `start`: where it ends, what it is, and why it is refused
+/// where it is. After a `.` only digits are read, so `pair.0.1` is two
+/// indices. A number goes on as far as a name could: `12a`, `0x1g`, `1e-10`
+/// and `1.0foo` are each one number that is refused, never a number followed
+/// by the rest.
+fn scan_number(source: &str, start: usize, after_dot: bool) -> (usize, Tok, Option<String>) {
+    let bytes = source.as_bytes();
+    let run = |from: usize, ok: fn(u8) -> bool| {
+        let mut i = from;
+        while i < bytes.len() && ok(bytes[i]) {
             i += 1;
         }
+        i
+    };
+    let dec = |b: u8| b.is_ascii_digit();
+    let digit_at = |i: usize| bytes.get(i).is_some_and(u8::is_ascii_digit);
+    let tail_at = |i: usize| bytes.get(i).is_some_and(|&b| is_ident_char(b));
+    let whole = run(start, dec);
+    if after_dot {
+        return (whole, Tok::Int, None);
     }
-    if !ok || i > tail {
-        let text = String::from_utf8_lossy(&bytes[start..i]).into_owned();
-        return (i, kind, Some(format!("{text} is not {what}")));
+    // A float: digits, a point, digits, and an exponent that has digits
+    if bytes.get(whole) == Some(&b'.') && digit_at(whole + 1) {
+        let mut end = run(whole + 1, dec);
+        if matches!(bytes.get(end), Some(b'e' | b'E')) {
+            let sign = end + 1 + usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+            if digit_at(sign) {
+                end = run(sign, dec);
+            }
+        }
+        if !tail_at(end) {
+            let text = &source[start..end];
+            let finite = text.parse::<f64>().is_ok_and(f64::is_finite);
+            let refused = (!finite).then(|| format!("{text} is no number: it is beyond the largest finite f64, about 1.8e308"));
+            return (end, Tok::Float, refused);
+        }
+    } else {
+        // An integer: hex, binary or decimal, the first of them it reads as
+        let prefixed = |digit: fn(u8) -> bool| {
+            let end = run(start + 2, digit);
+            (end > start + 2).then_some(end)
+        };
+        let end = match (bytes[start], bytes.get(start + 1)) {
+            (b'0', Some(b'x')) => prefixed(|b| b.is_ascii_hexdigit()),
+            (b'0', Some(b'b')) => prefixed(|b| b == b'0' || b == b'1'),
+            _ => None,
+        }
+        .unwrap_or(whole);
+        // (0x1.5 is no hex number followed by a tuple index)
+        let point = bytes.get(end) == Some(&b'.') && digit_at(end + 1);
+        if !tail_at(end) && !point {
+            return (end, Tok::Int, None);
+        }
     }
-    (i, kind, None)
+    // Shaped as a float may be, then anything a name could go on with
+    let mut end = whole;
+    let mut kind = Tok::Int;
+    if bytes.get(end) == Some(&b'.') && digit_at(end + 1) {
+        end = run(end + 1, dec);
+        kind = Tok::Float;
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        end += 1 + usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        end = run(end, dec);
+    }
+    end = run(end, is_ident_char);
+    let text = &source[start..end];
+    let digits_then = |from: usize, ok: fn(u8) -> bool| {
+        let i = run(from, ok);
+        (i > from).then_some(i)
+    };
+    // 1e10, 1e-10: digits, e, a sign or none, digits, and nothing more
+    let exponent_only = matches!(bytes.get(whole), Some(b'e' | b'E')) && {
+        let sign = whole + 1 + usize::from(matches!(bytes.get(whole + 1), Some(b'+' | b'-')));
+        digits_then(sign, dec) == Some(end)
+    };
+    // 2x3 right after a [
+    let packed = bytes.get(whole) == Some(&b'x') && digits_then(whole + 1, dec) == Some(end) && start > 0 && bytes[start - 1] == b'[';
+    let why = if text.starts_with("0d") {
+        "dozenal literals (0d) were removed: write the number in decimal or hex".to_string()
+    } else if text.starts_with("0x") {
+        "a hex literal is 0x and digits 0 to 9 and a to f".to_string()
+    } else if text.starts_with("0b") {
+        "a binary literal is 0b and digits 0 and 1".to_string()
+    } else if text.starts_with("0o") {
+        "octal literals (0o) were removed: write the number in decimal or hex".to_string()
+    } else if exponent_only {
+        format!("a float has digits on both sides of its point: write {}.0e{}", &source[start..whole], &source[whole + 1..end])
+    } else if packed {
+        format!("packed arrays ([NxM]T) were removed: write nested arrays, [{}][{}]T", &source[start..whole], &source[whole + 1..end])
+    } else {
+        "a number is digits, and a name cannot start with one".to_string()
+    };
+    (end, kind, Some(format!("{text} is no number: {why}")))
+}
+
+/// Where the escape whose backslash is at `i` ends, or where it goes wrong:
+/// `\n \t \r \\ \" \'` and `\xHH`.
+fn scan_escape(bytes: &[u8], i: usize) -> Result<usize, usize> {
+    match bytes.get(i + 1) {
+        Some(b'n' | b't' | b'r' | b'\\' | b'"' | b'\'') => Ok(i + 2),
+        Some(b'x') => {
+            for at in [i + 2, i + 3] {
+                if !bytes.get(at).is_some_and(u8::is_ascii_hexdigit) {
+                    return Err(at.min(bytes.len()));
+                }
+            }
+            Ok(i + 4)
+        }
+        _ => Err((i + 1).min(bytes.len())),
+    }
 }
 
 /// A double-quoted string whose opening quote is at `quote`: where it ends,
-/// and what is wrong with it.
-fn scan_string(bytes: &[u8], quote: usize) -> (usize, Option<String>) {
+/// or where it cannot be read on, which is the end of the source for one
+/// that is not closed. A string may go over lines.
+fn scan_string(bytes: &[u8], quote: usize) -> Result<usize, usize> {
     let mut i = quote + 1;
-    let mut error = None;
     loop {
         match bytes.get(i) {
-            None => return (i, Some("a string that never ends: close it with \"".into())),
-            Some(b'"') => return (i + 1, error),
-            Some(b'\\') => {
-                let ok = match bytes.get(i + 1) {
-                    Some(b'n' | b't' | b'r' | b'\\' | b'"' | b'\'') => {
-                        i += 2;
-                        true
-                    }
-                    Some(b'x')
-                        if bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit) && bytes.get(i + 3).is_some_and(u8::is_ascii_hexdigit) =>
-                    {
-                        i += 4;
-                        true
-                    }
-                    _ => false,
-                };
-                if !ok {
-                    let shown = bytes.get(i + 1).map_or(String::new(), |&b| (b as char).to_string());
-                    error.get_or_insert(format!("\\{shown} is no escape: the escapes are \\n \\t \\r \\\\ \\\" \\' and \\xHH"));
-                    i += 2.min(bytes.len() - i);
-                }
-            }
+            None => return Err(bytes.len()),
+            Some(b'"') => return Ok(i + 1),
+            Some(b'\\') => i = scan_escape(bytes, i)?,
             Some(_) => i += 1,
         }
     }
 }
 
+/// Why a string with a letter before its quote is refused: only `x"..."`
+/// that holds pairs of hex digits, with nothing but blanks between pairs, is
+/// one.
 fn hex_string_error(text: &str) -> Option<String> {
-    let inner = &text[2..text.len() - 1];
     if text.starts_with('b') {
-        return Some(format!("{text} is no string: a string is written \"...\", and hex bytes x\"48 65\""));
+        return Some(format!("{text}: base64 strings (b\"…\") were removed: write the bytes as a hex string, x\"…\""));
     }
-    let hex: Vec<u8> = inner.bytes().filter(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r')).collect();
-    if !hex.len().is_multiple_of(2) || !hex.iter().all(u8::is_ascii_hexdigit) {
-        return Some(format!("{text} is no hex string: it holds pairs of hex digits, as in x\"48 65\""));
-    }
-    // A pair is not split by a blank
-    let mut run = 0;
-    for b in inner.bytes() {
-        if b.is_ascii_hexdigit() {
-            run += 1;
+    let inner = &text.as_bytes()[2..text.len() - 1];
+    let mut i = 0;
+    while i < inner.len() {
+        if matches!(inner[i], b' ' | b'\t' | b'\n' | b'\r') {
+            i += 1;
+        } else if inner[i].is_ascii_hexdigit() && inner.get(i + 1).is_some_and(u8::is_ascii_hexdigit) {
+            i += 2;
         } else {
-            if run % 2 != 0 {
-                return Some(format!("{text} is no hex string: it holds pairs of hex digits, as in x\"48 65\""));
-            }
-            run = 0;
+            return Some(format!("{text} is no hex string: x\"…\" holds hex digits, two to a byte, and whitespace between bytes"));
         }
     }
     None
 }
 
-/// A codepoint literal whose opening quote is at `quote`.
-fn scan_codepoint(source: &str, quote: usize) -> (usize, Option<String>) {
+/// A literal in single quotes whose opening quote is at `quote`: where it
+/// ends and why it is refused (it holds one character, or one escape), or
+/// where it cannot be read on.
+fn scan_codepoint(source: &str, quote: usize) -> Result<(usize, Option<String>), usize> {
     let bytes = source.as_bytes();
     let mut i = quote + 1;
     let mut count = 0;
-    let mut error = None;
     loop {
         match bytes.get(i) {
-            None | Some(b'\n') => return (i, Some("a codepoint that never ends: close it with '".into())),
+            None => return Err(bytes.len()),
             Some(b'\'') => {
                 i += 1;
                 break;
             }
             Some(b'\\') => {
-                match bytes.get(i + 1) {
-                    Some(b'n' | b't' | b'r' | b'\\' | b'"' | b'\'') => i += 2,
-                    Some(b'x')
-                        if bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit) && bytes.get(i + 3).is_some_and(u8::is_ascii_hexdigit) =>
-                    {
-                        i += 4
-                    }
-                    other => {
-                        let shown = other.map_or(String::new(), |&b| (b as char).to_string());
-                        error.get_or_insert(format!("\\{shown} is no escape: the escapes are \\n \\t \\r \\\\ \\\" \\' and \\xHH"));
-                        i += 2.min(bytes.len() - i);
-                    }
-                }
+                i = scan_escape(bytes, i)?;
                 count += 1;
             }
             Some(_) => {
-                let ch = source[i..].chars().next().map_or(1, char::len_utf8);
-                i += ch;
+                i += source[i..].chars().next().map_or(1, char::len_utf8);
                 count += 1;
             }
         }
     }
-    let text = &source[quote..i.min(source.len())];
-    if count == 0 {
-        error.get_or_insert("'' holds no codepoint: single quotes hold one character, as in 'a'".into());
-    } else if count > 1 {
-        error.get_or_insert(format!("{text} holds {count} codepoints: single quotes hold one, and a string is written \"...\""));
-    }
-    (i, error)
+    let text = &source[quote..i];
+    let refused = match count {
+        0 => Some("'' holds no character: write one between single quotes, or \"\" for an empty string".to_string()),
+        1 => None,
+        _ => Some(format!(
+            "{text} holds {count} characters: a single-quoted literal is one codepoint; write a string in double quotes, or one codepoint each"
+        )),
+    };
+    Ok((i, refused))
 }
 
 /// The bytes a string token stands for.
@@ -484,9 +486,22 @@ mod tests {
         assert_eq!(kinds("0..10"), [Tok::Int, Tok::P(P::DotDot), Tok::Int, Tok::Eof]);
         assert_eq!(kinds("1.5e-3 0xFF 0b101"), [Tok::Float, Tok::Int, Tok::Int, Tok::Eof]);
         assert_eq!(kinds("p.0.1"), [Tok::Ident, Tok::P(P::Dot), Tok::Int, Tok::P(P::Dot), Tok::Int, Tok::Eof]);
-        for bad in ["12a", "0x1g", "0b102", "1.0foo", "0d12", "1e10"] {
-            assert_eq!(kinds(bad), [Tok::Error, Tok::Eof], "{bad}");
+        // A number that is refused is one token all the same
+        for bad in ["12a", "0x1g", "0b102", "1.0foo", "0d12", "1e10", "1e-10", "1.5e3x", "1_000", "0x", "1e"] {
+            let tokens = lex(bad);
+            assert_eq!(tokens.len(), 2, "{bad}");
+            assert!(matches!(tokens[0].kind, Tok::Int | Tok::Float) && tokens[0].refused.is_some(), "{bad}");
         }
+        let why = |text: &str| lex(text)[0].refused.clone().unwrap_or_default();
+        assert_eq!(why("1e-10"), "1e-10 is no number: a float has digits on both sides of its point: write 1.0e-10");
+        assert_eq!(why("0b102"), "0b102 is no number: a binary literal is 0b and digits 0 and 1");
+        assert_eq!(why("1.0e309"), "1.0e309 is no number: it is beyond the largest finite f64, about 1.8e308");
+        assert_eq!(
+            lex("[2x3]")[1].refused.as_deref(),
+            Some("2x3 is no number: packed arrays ([NxM]T) were removed: write nested arrays, [2][3]T")
+        );
+        assert_eq!(why("2x3"), "2x3 is no number: a number is digits, and a name cannot start with one");
+        assert_eq!(kinds("0x1e-5"), [Tok::Int, Tok::P(P::Minus), Tok::Int, Tok::Eof]);
     }
 
     #[test]
@@ -496,8 +511,36 @@ mod tests {
         assert_eq!(codepoint_value("'a'"), 97);
         assert_eq!(codepoint_value("'é'"), 233);
         assert_eq!(codepoint_value(r"'\n'"), 10);
-        assert_eq!(kinds(r#"x"abc""#), [Tok::Error, Tok::Eof]);
-        assert_eq!(kinds("'ok'"), [Tok::Error, Tok::Eof]);
+        assert_eq!(kinds(r#"x"abc""#), [Tok::Str, Tok::Eof]);
+        assert!(lex(r#"x"abc""#)[0].refused.as_deref().unwrap().contains("is no hex string"));
+        assert!(lex(r#"x"de /* note */ ad""#)[0].refused.is_some());
+        assert!(lex("x\"de ad\n be\"")[0].refused.is_none());
+        assert!(lex(r#"b"SGk=""#)[0].refused.as_deref().unwrap().contains("base64 strings"));
+        assert_eq!(kinds("'ok'"), [Tok::Codepoint, Tok::Eof]);
+        assert!(lex("'ok'")[0].refused.as_deref().unwrap().starts_with("'ok' holds 2 characters"));
+        assert!(lex("''")[0].refused.as_deref().unwrap().starts_with("'' holds no character"));
+    }
+
+    #[test]
+    fn what_is_no_token_says_how_far_it_reads() {
+        let fails = |text: &str| {
+            let tokens = lex(text);
+            let bad = tokens.iter().find(|t| t.kind == Tok::Error).expect(text);
+            bad.fails_at
+        };
+        // The character after the backslash of no escape
+        assert_eq!(fails(r#"data nul = "a\0b""#), 14);
+        assert_eq!(fails(r#""\x4z""#), 4);
+        assert_eq!(fails(r#"'\u{df}'"#), 2);
+        // The end of the source for what is not closed
+        assert_eq!(fails("\"abc"), 4);
+        assert_eq!(fails("'a"), 2);
+        // A comment that is not closed is its operators
+        assert_eq!(kinds("x /* abc"), [Tok::Ident, Tok::P(P::Slash), Tok::P(P::Star), Tok::Ident, Tok::Eof]);
+        assert_eq!(fails("a $ b"), 2);
+        // `_` before a name is a token of its own
+        assert_eq!(kinds("_count"), [Tok::Discard, Tok::Ident, Tok::Eof]);
+        assert!(lex("_count")[1].joined);
     }
 
     #[test]
