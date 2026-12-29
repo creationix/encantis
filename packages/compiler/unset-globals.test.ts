@@ -163,8 +163,8 @@ test "a variant with a pointer" { both.s = Line(one, 1)  assert if let Line(end,
     })
   })
 
-  // (#884: the length of what a local pointer points to is a constant, of
-  // what a global points to it is not, so that the read is checked)
+  // (the length of what a local pointer points to is a constant, of what a
+  // global points to it is not, so that the read is checked)
   test('is one for the length of what it points to, as an operand too', async () => {
     expect(await failures({
       'main.ents': `memory 1

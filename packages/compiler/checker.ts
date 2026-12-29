@@ -5314,19 +5314,15 @@ class CheckContext {
         // the receiver is itself constant (see knownValue).
         // A variable is read with nothing run, and so is a part of one that
         // lies in its registers (t.a, v[1]), and a field of what a local
-        // pointer points to, which lies there and is not loaded (p.a). A
-        // global is one in a function's body, where it is no pointer: no
-        // constant of the module names a global, and a test checks that
-        // one that is a pointer is set where it is read.
+        // pointer points to, which lies there and is not loaded (p.a): a
+        // global is not.
         const reached = stepsFromName(literal)
         const variable = reached && (this.readAs.get(reached.root) ?? this.lookup(reached.root.name))
-        const global = variable?.kind === 'global'
-        const read = global && this.currentScope !== this.moduleScope && unwrap(variable.type).kind !== 'pointer'
-        const held = variable && (variable.kind === 'local' || variable.kind === 'param' || read) ? variable.type : null
-        const pointer = held && !global && !isOptional(held) ? unwrap(held) : null
+        const held = variable && (variable.kind === 'local' || variable.kind === 'param') ? variable.type : null
+        const pointer = held && !isOptional(held) ? unwrap(held) : null
         const pointee = pointer?.kind === 'pointer' && reached?.steps.every((step) => step[0] === '.') ? pointer.pointee : null
         const part = !!reached && reached.steps.length > 0 && !!held && partAt(reached.root.name, pointee ?? held, reached.steps) !== null
-        const runs = literal.kind === 'IdentExpr' ? global && !held : !part && !this.isConstantInitializer(literal)
+        const runs = literal.kind === 'IdentExpr' ? variable?.kind === 'global' : !part && !this.isConstantInitializer(literal)
         if (runs) this.lengthRuns = true
         if (runs && !this.lengthsKnown) return null
         if (literal.kind === 'ArrayExpr') return { kind: 'int', value: BigInt(literal.elements.length) }
@@ -19607,6 +19603,11 @@ function zeroLiteral(type: ResolvedType): string | null {
 function namesDropped(type: ResolvedType, to: ResolvedType): ResolvedType {
   const t = unwrap(type)
   const u = unwrap(to)
+  // (in the elements of an array held by value as in the fields of a struct)
+  if (t.kind === 'array' && u.kind === 'array' && isValueArray(t) && isValueArray(u)) {
+    const element = namesDropped(t.element, u.element)
+    return element === t.element ? type : { ...t, element }
+  }
   if (t.kind !== 'tuple' || u.kind !== 'tuple' || t.fields.length !== u.fields.length) return type
   const unnamed = u.fields.every((f) => f.name === null)
   return { ...t, fields: t.fields.map((f, i) => ({ ...f, name: unnamed ? null : f.name, type: namesDropped(f.type, u.fields[i].type) })) }

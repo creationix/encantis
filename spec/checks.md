@@ -2417,7 +2417,7 @@ test "the last element of a field" {
 
 <!-- spec:end -->
 
-A place is not read for its length, as only its type is asked for. So the length is a constant index for more than a variable and its parts in registers (#884): for a field of what a local pointer points to, which lies there and is not loaded, and, in a function's body, for a global that is no pointer and a part of one.
+A place is not read for its length, as only its type is asked for. So the length is a constant index for more than a variable and its parts in registers (#884): for a field of what a local pointer points to, which lies there and is not loaded. A global's length is still none (the rest of #884).
 
 <!-- spec:begin compile -->
 
@@ -2426,26 +2426,21 @@ memory 1
 type T = (a: [4]u8, n: u32)
 type U = (t: T, rows: [2][3]u8)
 
-global ga: [4]u8 = [1, 2, 3, 4]
-global gt: T = (a: [5, 6, 7, 8], n: 0)
-global rows: [2][3]u8 = [[1, 2, 3], [4, 5, 6]]
 data t = (a: [9:u8, 8, 7, 6], n: 0:u32)
 data u = (t: (a: [9:u8, 8, 7, 6], n: 0:u32), rows: [[1:u8, 2, 3], [4, 5, 6]])
 
 func array(p: *[4]u8) -> u8 => p[p.len - 1]
 func field(p: *T) -> u8 => p.a[p.a.len - 1]
 func nested(p: *U) -> u8 => p.t.a[(p).t.a.len - 1]
-func a_global() -> u8 => ga[ga.len - 1]
-func a_global_field() -> u8 => gt.a[gt.a.len - 1]
-func a_global_row() -> u8 => rows[1][rows[0:u32].len - 1]
+func in_registers(v: [2][3]u8) -> u8 => v[1][v[0:u32].len - 1]
 func a_local(p: *U) -> u8 {
   let q = &p.t
   return q.a[q.a.len - 1]
 }
 
-test "the last element, through a pointer and of a global" {
+test "the last element, through a pointer" {
   assert array(&t.a) == 6 && field(t) == 6 && nested(u) == 6 && a_local(u) == 6
-  assert a_global() == 4 && a_global_field() == 8 && a_global_row() == 6
+  assert in_registers([[1, 2, 3], [4, 5, 6]]) == 6
 }
 ```
 
@@ -2510,7 +2505,7 @@ runtime index on *[4]u8 requires 'if let' or '??'
 array length must be a compile-time constant
 ```
 
-No constant of the module names a global, its length either: a global's initializer and a `def` are as they were. And a global that is a pointer is read for its length, so that a test finds one that is not set.
+No constant of the module names a global, its length either.
 
 ```ents
 memory 1
@@ -3614,7 +3609,7 @@ cannot cast (x: i8, y: i8) to (i32, i32)
 cannot cast (*mut u8, u32) to (*u8, u32)
 ```
 
-Names drop, a range is nothing in a register, and a struct is a struct of the same fields under another name.
+Names drop, in the elements of an array too, a range is nothing in a register, and a struct is a struct of the same fields under another name.
 
 <!-- spec:begin compile -->
 
@@ -3626,12 +3621,19 @@ func names(p: (dx: i32, dy: i32)) -> i32 => (p as (i32, i32)).0
 func same(p: P) -> i32 => (p as Q).y
 func ranged(p: (u32#4, u8)) -> u32 => (p as (u32, u8)).0
 func elements(v: [2]u8#4) -> u8 => (v as [2]u8)[1]
+func points(v: [2]P) -> i32 => (v as [2](i32, i32))[1].0
+func assigned(v: [2][2]P) -> i32 {
+  let w: [2][2](i32, i32) = v
+  return w[1][0].1
+}
 
 test "casts that keep every part" {
   assert names((dx: 3, dy: 4)) == 3
   assert same((x: 1, y: 2)) == 2
   assert ranged((3, 9)) == 3
   assert elements([1, 2]) == 2
+  assert points([(1, 2), (3, 4)]) == 3
+  assert assigned([[(1, 2), (3, 4)], [(5, 6), (7, 8)]]) == 6
 }
 ```
 
