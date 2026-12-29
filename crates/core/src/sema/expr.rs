@@ -646,6 +646,9 @@ impl<'a> Checker<'a> {
                 value.span = span;
                 return value;
             }
+            ast::ExprKind::Binary { op, lhs, rhs } if self.function_named(*lhs).or(self.function_named(*rhs)).is_some() => {
+                return self.function_operand(*op, *lhs, *rhs, span);
+            }
             ast::ExprKind::Binary { op: op @ (BinOp::And | BinOp::Or), lhs, rhs } => {
                 // The right side runs only where the left is true (`&&`) or
                 // false (`||`): what it assigns is assigned on that path
@@ -759,6 +762,67 @@ impl<'a> Checker<'a> {
                 Expr::error(span)
             }
         }
+    }
+
+    /// The function of the module an expression names, in parentheses or
+    /// not. It has no value: an operator and a cast say so of it.
+    fn function_named(&self, e: ExprId) -> Option<hir::FuncId> {
+        let mut e = self.ast.expr(e);
+        while let ast::ExprKind::Paren(inner) = &e.kind {
+            e = self.ast.expr(*inner);
+        }
+        let ast::ExprKind::Ident(name) = &e.kind else { return None };
+        // (a variable or a nested function of the name is what it names)
+        if self.scoped(&name.text).is_some() {
+            return None;
+        }
+        match self.visible_symbol(&name.text) {
+            Some(Symbol::Func(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// An operator with a function's name for an operand.
+    fn function_operand(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
+        let text = op.text();
+        let mut shown = Vec::new();
+        let mut name = None;
+        let mut refused = false;
+        for side in [lhs, rhs] {
+            let at = self.ast.expr(side).span.start;
+            let ty = match self.function_named(side) {
+                Some(id) => {
+                    name.get_or_insert(self.funcs[id.0 as usize].name.clone());
+                    self.func_shown.get(&id.0).cloned().unwrap_or_default()
+                }
+                None => {
+                    let value = self.infer(side);
+                    self.take_branches();
+                    if value.is_error() {
+                        refused = true;
+                        continue;
+                    }
+                    if value.ty == is(TyId::BOOL) && matches!(op, BinOp::And | BinOp::Or) {
+                        continue;
+                    }
+                    self.show_ty(&value.ty)
+                }
+            };
+            if matches!(op, BinOp::And | BinOp::Or) {
+                self.error(at, format!("operand of '{text}' must be bool, not {ty}"));
+            }
+            shown.push(ty);
+        }
+        if matches!(op, BinOp::And | BinOp::Or) {
+            return Expr { kind: ExprKind::Error, ty: is(TyId::BOOL), span };
+        }
+        if let ([left, right], false, Some(name)) = (shown.as_slice(), refused, name) {
+            self.error(
+                span.start,
+                format!("'{text}' cannot be applied to {left} and {right}: '{name}' is a function, which has no run-time value yet"),
+            );
+        }
+        Expr::error(span)
     }
 
     fn name(&mut self, name: &ast::Name) -> Expr {
@@ -1328,6 +1392,20 @@ impl<'a> Checker<'a> {
 
     fn cast(&mut self, operand: ExprId, how: ast::Conversion, ty: ast::TypeId, span: Span) -> Expr {
         let to = self.resolve_type(ty);
+        // Not even as its own type: a function is no value to convert
+        if let Some(id) = self.function_named(operand) {
+            if to == TyId::ERROR {
+                return Expr::error(span);
+            }
+            let message = format!(
+                "cannot cast {} to {}: '{}' is a function, which has no run-time value yet",
+                self.func_shown.get(&id.0).cloned().unwrap_or_default(),
+                self.show(to),
+                self.funcs[id.0 as usize].name
+            );
+            self.error(span.start, message);
+            return Expr { kind: ExprKind::Error, ty: is(to), span };
+        }
         let value = self.infer(operand);
         // Every value of a float literal type, truncated, is a value of
         // the integer type it is cast to (reference 2.10): what would trap

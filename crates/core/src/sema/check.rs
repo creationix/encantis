@@ -197,6 +197,9 @@ pub(super) struct Checker<'a> {
     /// Whether the statement being checked traps wherever it runs: an
     /// integer divided by a constant zero. Nothing is reached past it.
     pub trapped: bool,
+    /// A function of the module as a message shows its type:
+    /// `func(a: u8) -> bool`
+    pub func_shown: HashMap<u32, String>,
     /// The value a `let` with no type was given, for a message about its type
     pub let_values: HashMap<LocalId, (Span, LitSet)>,
     // The function being checked
@@ -252,6 +255,7 @@ impl<'a> Checker<'a> {
             refused_parts: Vec::new(),
             exact: false,
             trapped: false,
+            func_shown: HashMap::new(),
             let_values: HashMap::new(),
             locals: Vec::new(),
             scopes: Vec::new(),
@@ -587,6 +591,22 @@ impl<'a> Checker<'a> {
                 params.push(self.resolve_type(*ty));
             }
             let result = self.result_type(&f.sig);
+            let written: Vec<String> = f
+                .sig
+                .params
+                .iter()
+                .zip(&params)
+                .map(|(param, ty)| match &param.kind {
+                    ParamKind::Value { name: Some(name), .. } => format!("{}: {}", name.text, self.show(*ty)),
+                    _ => self.show(*ty),
+                })
+                .collect();
+            let gives = match self.result_name(&f.sig) {
+                _ if result == TyId::UNIT => String::new(),
+                Some(ast::Field { name: Some(name), .. }) => format!(" -> ({}: {})", name.text, self.show(result)),
+                _ => format!(" -> {}", self.show(result)),
+            };
+            self.func_shown.insert(id.0, format!("func({}){gives}", written.join(", ")));
             let info = &mut self.funcs[id.0 as usize];
             info.params = params;
             info.result = result;
