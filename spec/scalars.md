@@ -7499,6 +7499,16 @@ func f7(n: u32) -> u64 {
 }
 ```
 
+A function declared in a body, whose own body always traps, does not end the body that declares it.
+
+```ents
+export func e9() -> (r10: f64) {
+  r10 = 1.0
+  func n12() -> u8 => (-1.0:f32) to u8
+}
+test "t" { assert e9() == 1.0 }
+```
+
 ## The locals of inline calls in a chain of method calls and in an elif chain
 
 An inline function called as a method of the result of another inline call is another call than its receiver: its locals stand after those of its arguments, as those of any call do, and not with the receiver's. The locals made for the parts of an `if` with `elif`s stand in the order the parts are written in: the first test and its branch, the `else`, then each `elif` from the last to the first. A cast that traps in the value of a `return` with a condition ends the path only where the condition holds.
