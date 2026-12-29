@@ -175,7 +175,9 @@ fn parse_words(source: &str, rule: Rule, cuts: &[usize]) -> Result<Ast, Failure>
 
 fn parse_once(source: &str, rule: Rule, cuts: &[usize]) -> Result<Ast, Failure> {
     let mut p = Parser::new(source);
-    p.cut(cuts);
+    for &cut in cuts {
+        p.cut(cut);
+    }
     let parsed = match rule {
         Rule::Module => p.module(),
         Rule::Expr => p.expr().map(|_| ()),
@@ -215,6 +217,10 @@ pub(crate) fn reads(text: &str, part: Part) -> bool {
         return false;
     }
     let mut p = Parser::new(text);
+    // (the sign of a number is part of it: -1 is one value)
+    if matches!(part, Part::Postfix) && p.at(P::Minus) && matches!(p.kind_at(1), Tok::Int | Tok::Float) && p.tok_at(1).joined {
+        p.bump();
+    }
     let parsed = match part {
         Part::Expr => p.expr().map(|_| ()),
         Part::Pattern => p.pattern().map(|_| ()),
@@ -245,6 +251,8 @@ struct Parser<'a> {
     /// What the parser read and the language refuses, each with its place in
     /// the order these are found: the first is the one reported.
     refused: Vec<Refusal>,
+    /// The places where a word is read as two
+    cuts: Vec<usize>,
     expr_memo: HashMap<usize, Option<(ExprId, usize, Vec<Refusal>)>>,
     type_memo: HashMap<usize, Option<(TypeId, usize, Vec<Refusal>)>>,
 }
@@ -283,31 +291,38 @@ pub fn is_primitive(name: &str) -> bool {
 }
 
 impl<'a> Parser<'a> {
-    /// Reads each word that a cut is inside of as two: what stands before
-    /// the cut, and the rest.
-    fn cut(&mut self, cuts: &[usize]) {
-        for &cut in cuts {
-            let inside = |t: &Token| (t.span.start as usize) < cut && cut < t.span.end as usize;
-            let Some(index) = self.tokens.iter().position(inside) else { continue };
-            let whole = self.tokens[index].clone();
-            let mut parts = Vec::new();
-            for (from, to) in [(whole.span.start as usize, cut), (cut, whole.span.end as usize)] {
-                let Some(text) = self.source.get(from..to) else { return };
-                for mut part in lex(text) {
-                    if part.kind != Tok::Eof {
-                        part.span = Span::new(part.span.start + from as u32, part.span.end + from as u32);
-                        part.fails_at += from as u32;
-                        part.joined = true;
-                        part.newline_before = false;
-                        parts.push(part);
-                    }
+    /// Reads the word that a place is inside of as two: what stands before
+    /// the place, and the rest. All from that word on is read again, each
+    /// part between two cuts by itself: what starts at a cut may go on in
+    /// what follows it, as the x of x".." does.
+    fn cut(&mut self, at: usize) {
+        // (a source cut that often is wrong anyway, and reading it again costs)
+        if self.cuts.contains(&at) || self.cuts.len() >= 64 {
+            return;
+        }
+        let inside = |t: &Token| (t.span.start as usize) < at && at < t.span.end as usize;
+        let Some(index) = self.tokens.iter().position(inside) else { return };
+        let whole = self.tokens[index].clone();
+        let mut from = whole.span.start as usize;
+        self.cuts.push(at);
+        self.cuts.sort_unstable();
+        let ends: Vec<usize> = self.cuts.iter().copied().filter(|&cut| cut > from).chain([self.source.len()]).collect();
+        self.tokens.truncate(index);
+        for to in ends {
+            let Some(text) = self.source.get(from..to) else { break };
+            let first = self.tokens.len();
+            for mut part in lex(text) {
+                if part.kind == Tok::Eof && to < self.source.len() {
+                    continue;
                 }
+                part.span = Span::new(part.span.start + from as u32, part.span.end + from as u32);
+                part.fails_at += from as u32;
+                self.tokens.push(part);
             }
-            if let Some(first) = parts.first_mut() {
-                first.joined = whole.joined;
-                first.newline_before = whole.newline_before;
+            if let Some(part) = self.tokens.get_mut(first) {
+                (part.joined, part.newline_before) = if first == index { (whole.joined, whole.newline_before) } else { (true, false) };
             }
-            self.tokens.splice(index..index + 1, parts);
+            from = to;
         }
     }
 
@@ -322,7 +337,7 @@ impl<'a> Parser<'a> {
         let length = reads(token.span.text(self.source));
         if length > 0 && length < (token.span.end - token.span.start) as usize {
             let at = token.span.start as usize + length;
-            self.cut(&[at]);
+            self.cut(at);
             // (what was read of the tokens after it is of other tokens now)
             self.expr_memo.clear();
             self.type_memo.clear();
@@ -341,6 +356,7 @@ impl<'a> Parser<'a> {
             expected: Vec::new(),
             fatal: None,
             refused: Vec::new(),
+            cuts: Vec::new(),
             expr_memo: HashMap::new(),
             type_memo: HashMap::new(),
         }
@@ -1836,7 +1852,7 @@ impl<'a> Parser<'a> {
     fn bit_or(&mut self) -> PResult<ExprId> {
         let mut lhs = self.bit_xor()?;
         while self.at(P::Pipe) {
-            if self.at_next(P::Pipe) {
+            if matches!(self.kind_at(1), Tok::P(P::Pipe | P::OrOr | P::PipeEq)) {
                 // No | comes after a |: the operator is not read, and what
                 // is wrong is said after the first
                 let end = self.span().end;
@@ -1863,7 +1879,7 @@ impl<'a> Parser<'a> {
     fn bit_and(&mut self) -> PResult<ExprId> {
         let mut lhs = self.shift()?;
         while self.at(P::Amp) {
-            if self.at_next(P::Amp) {
+            if matches!(self.kind_at(1), Tok::P(P::Amp | P::AndAnd | P::AmpEq)) {
                 // (nor an & after an &)
                 let end = self.span().end;
                 self.miss_at(end, "not \"&\"");
