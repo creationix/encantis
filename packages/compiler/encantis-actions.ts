@@ -26,6 +26,15 @@ let bodyDepth = 0
 let laterNames = new WeakSet<AST.Expr>()
 let laterUses = 0
 
+export function resetDefs(): void {
+  currentDefs = new Map()
+  moduleDefs = new Map()
+  currentDefUses = []
+  bodyDepth = 0
+  laterNames = new WeakSet()
+  laterUses = 0
+}
+
 // Runs `parse` as the code of a body
 function inBody<T>(parse: () => T): T {
   bodyDepth++
@@ -424,11 +433,7 @@ export const semanticsActions: Record<string, SemanticAction> = {
 
   // Module(decls: Iteration<Declaration>) -> Module
   Module(decls): AST.Module {
-    // Reset defs for this module parse
-    currentDefs = new Map()
-    currentDefUses = []
-    bodyDepth = 0
-    laterNames = new WeakSet()
+    resetDefs()
     // The module's defs first, and those it imports, each seeing those above
     // it, for the bodies and tests that use one declared below them
     for (const d of decls.children) {

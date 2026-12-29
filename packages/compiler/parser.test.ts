@@ -4,6 +4,27 @@ import type { ArrowBody, AssertStmt, BinaryExpr, CallExpr, EnumDecl, Expr, FuncD
 
 describe('parser', () => {
   describe('parse function', () => {
+    test('a standalone expression does not inline the previous module defs', () => {
+      expect(parse('def burr = 5').errors).toEqual([])
+      const result = parse('burr + 1', { startRule: 'Expr' })
+      expect(result.errors).toEqual([])
+      expect(result.module).toMatchObject({
+        kind: 'BinaryExpr',
+        left: { kind: 'IdentExpr', name: 'burr' },
+      })
+    })
+
+    test('defs from a failed module do not survive a semantic error', () => {
+      const failed = parse('def burr = 5\ndef bad = mut missing')
+      expect(failed.errors[0]?.shortMessage).toContain('mut goes before a literal')
+      expect(parse('burr', { startRule: 'Expr' }).module).toMatchObject({ kind: 'IdentExpr', name: 'burr' })
+    })
+
+    test('an imported def does not make a name mutable in the next parse', () => {
+      expect(parse('import "./lib" "n" def burr').errors).toEqual([])
+      expect(parse('mut burr', { startRule: 'Expr' }).errors[0]?.shortMessage).toContain('mut goes before a literal')
+    })
+
     test('parses empty module', () => {
       const result = parse('')
       expect(result.errors).toHaveLength(0)

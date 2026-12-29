@@ -3,7 +3,7 @@
 
 import type * as ohm from 'ohm-js'
 import type { Module, Span } from './ast'
-import { LiteralError } from './encantis-actions'
+import { LiteralError, resetDefs } from './encantis-actions'
 import { grammar, semantics } from './encantis-grammar'
 import { pieceAt, pieces } from './scan'
 import { type PrimitiveName, comptimeInt, literalFits, primitive, typeAssignable } from './types'
@@ -99,6 +99,9 @@ export function parse(source: string, options: ParseOptions = {}): ParseResult {
         },
       ],
     }
+  } finally {
+    // The next parse may start at Expr or another rule that never visits Module.
+    resetDefs()
   }
 }
 
