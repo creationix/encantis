@@ -4,7 +4,7 @@
 
 ## What it does today
 
-Programs of numbers and booleans go all the way: functions, nested functions with what they capture, inline functions, method calls, named results, `def` and `global`, `let`, assignment, `if`/`elif`/`else` as statements and values, `while`, `loop`, `do`, `for i in n`, `break`/`continue`/`return` with `when`, `defer`, `assert`, inline `test` blocks with their groups and their own declarations, casts (`as`, `to`, `asbits`, `within`, `:`), the float and bit builtins, literal types and exact constants. Everything else is one diagnostic, `X is not supported by the new compiler yet`, and no module: never a wrong answer.
+Programs of numbers and booleans, and of structs, tuples and fixed arrays of them held by value, go all the way: functions, nested functions with what they capture, inline functions, method calls, named results, `def` and `global`, `let`, assignment, `if`/`elif`/`else` as statements and values, `while`, `loop`, `do`, `for i in n`, `break`/`continue`/`return` with `when`, `defer`, `assert`, inline `test` blocks with their groups and their own declarations, casts (`as`, `to`, `asbits`, `within`, `:`), the float and bit builtins, literal types and exact constants. Of the value types: `type` declarations, struct and tuple literals and constructors, fields and constant indexes, assignment to a part, patterns in `let` and in assignment, several results, globals of several registers, `.len` and `sizeof`. Everything else is one diagnostic, `X is not supported by the new compiler yet`, and no module: never a wrong answer.
 
 `cargo run --release -p encantis-tools --bin spec` prints how much of the spec passes, file by file.
 
@@ -52,6 +52,32 @@ A call of an inline function is its body where the call is (`FuncLower::put_in`)
 ### The order of a function's locals
 
 Bytes are compared with the TypeScript compiler's, so the order of locals is part of the output and has one rule. Parameters first, with what a nested function captures. Then what the source declares, in the order a walk of the body finds it: a `let`'s variable and then what its value keeps, a loop's count and then its variable, a named result where it is first assigned. The locals of an inlined call go where a `let` written at the call would be declared. Last the compiler's own, in the order made, and a counted loop's body is written before its count. A local nothing uses is not declared, unless the source declares it.
+
+### Values in registers
+
+A struct, a tuple and a fixed array held by value are no object: each is its registers, one wasm value for each number in it, in the order its type writes them. There is no memory and no pointer in any of it, and the passes share one picture of it.
+
+**The type.** `TyKind` has three kinds with parts: `Tuple` (fields, each with an optional name), `Array` (a length and an element) and `Named` (a declared name over another type). All are interned, so two types are one type when their ids are equal, and what is asked of a type often is computed once, when it is interned (`Facts`): how many registers it has, its size in memory, the type without its names (`plain`), whether it can be held at all. A `type` declaration that names itself by value is refused where it is declared, so a walk of a type ends. A named type is the type it names for every question but its name: `kind()` sees through it. `val_types(ty)` gives the wasm types of the registers, in order, and is the one place that order is decided.
+
+**Literal types inside.** A literal that is not yet a type (`1`, `2.5`) inside a struct or array literal stays one: `(1, 2.5)` has the type `(int(1), float(2.5))`, whose leaves are `TyKind::Lit`. Such a type is `literal`, and a value of it is open. An open value takes the type of the place it meets, part by part (`Checker::follow`): each leaf is settled against the type at its place, with the error at the leaf. Only what is written out is open (a literal, a repeat, an `if` with an open branch, a part of an open value); a value given a type, by `v: T` or by `as`, is closed (`Convert` over it), and from there on it is assigned whole, as any variable is. Where nothing gives a type, each leaf takes its default.
+
+**The typed tree.** Five forms carry all of it:
+
+- `Tuple { parts, order, literal }` makes a value from its parts. `parts` are in the order written, which is the order they run in; `order` says which part is which field where a literal names its fields in another order than the type; `literal` keeps the names a literal was written with, which a constructor's value has none of.
+- `Repeat(element, n)` is `[v; n]`: the element once, as often as the length.
+- `Part { of, index }` is a field or an element at a constant index. It holds the index, not registers: lowering asks the type where the part's registers are.
+- `Stmt::Set(Target, value)` assigns to a place, and a place is a variable or a global with a run of its registers (`Target { root, first, count }`), so `r.origin.x = 1` is one `local.set`.
+- `Stmt::Unpack(takers, value)` is a pattern: the value once, and for each run of its registers a taker, which drops them or sets a place, widening on the way where the place is wider.
+
+A function's result of several registers is a tuple like any other, and a function has one result type. Named results are locals that are read at each `return`. A `return` gives them by position, with the names the value itself writes: `return (hi: a, lo: b)` is checked by name and `return pair()` by position.
+
+**Lowering.** A variable of the typed tree is a run of wasm locals, one for each register, named `name_field` as the reference names them (`point_x`, `rect_origin_x`, `a_0`). An expression gives a list of instructions, one for each register (`FuncLower::values`), and where it gives its registers in one instruction (a call, an `if`) that instruction leaves them all, which `Instr::Seq(n, ..)` and the result types of `Block`, `If` and `Chain` say. A place is set part by part where each part can be computed alone, and all at once from the stack, last register first, where it cannot: a call's results, or a value whose later part reads what an earlier part sets (`(a, b) = (b, a)`). A global of several registers is a wasm global for each, exported as `name_field`. A block that gives several values needs a function type of its own, which the writer adds after the type of the function it is in.
+
+**Locals of the same name.** Two variables of one name and one wasm type that never live at once (two `let`s in two blocks) are one wasm local, as the TypeScript compiler has it: the local is claimed by its generated name and what owns it (`Claims`). A variable a nested function captures, and one whose registers would meet another variable's by name alone (`a_b` and `a.b`), keeps its own. `let _ = v` declares nothing.
+
+**What a function may hold.** Wasm bounds what one function has, so the checker counts (`sema::size`): the registers of each variable where it is declared, and of each value as often as the source writes it out, in source order, and the first one past 50000 is where the error is. A block gives back at most 1000, and so does a function, with what a nested function captures counted in. The module has its own bounds on globals and exports. The count is made on the syntax with the types the checker saw (`Checker::seen`), and only for a function that has no other error, as the numbers are the TypeScript compiler's own.
+
+**What is refused whole.** An expression with a part that is refused is refused whole, and says nothing more. The TypeScript compiler goes on with a type of its own for the part and may say a second error from it (`let o: u8 = [1, 2.5]` says that the literals do not mix, and then that `[2]i32` is no `u8`). The Rust compiler says the first alone.
 
 ### What is not supported yet
 
