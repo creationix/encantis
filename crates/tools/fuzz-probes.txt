@@ -2813,3 +2813,422 @@ func f(c: bool) -> i32 {
   return a.x + b.0.y
 }
 export func run() -> i32 => f(true)
+--- vd-2n
+global g = [1:u32, 2]
+func f() -> u32 => g[g.len - 1]
+--- vd-2o
+func f() -> u32 {
+  let v = [1:u32, 2]
+  return v[v.len - 1]
+}
+--- vd-2r
+global g = [1:u32, 2]
+func f() -> u32 => g[g.len]
+--- vd-2s
+global g = [1:u32, 2]
+export func f() -> u32 {
+  let n = g.len
+  return n
+}
+--- vd-2u
+global g = (1:u32, [1:u32, 2])
+func f() -> u32 => g.1[g.1.len - 1]
+--- vd-2x
+global g = [1:u32, 2]
+export func f() -> u32 => [g.len, 2][0]
+--- vd-2w5450
+inline func f6(a7: u8, a8: i16) -> u32 {
+  let v10 = (1, max(1, g2.w.len), 1)
+  return 1
+}
+global g2: P1 = P1(1, [1; 1])
+type P1 = (y: u32, w: [1]i32)
+export func e13() -> u32 => f6(1, 1)
+--- vd-2w5447
+global g3 = [1]
+export func e16() -> i32 {
+  return 1 when max(g3.len, 7) > 1
+  return 1
+}
+--- vd-2w5443
+global g3: (x: f32, y: [4]i64, w: i32) = (0.5, y: [5, 1, 7, 1], w: 1)
+export func e18() -> u32 => max(1 + g3.y.len, 3)
+--- vd-2w5442
+global g4: (y: [4:u32]f64, w: i32) = ([1.0, 100.0, 0.25, 3.0:f64], 1)
+export func f6() -> i16 {
+    let v22: u32
+    v22 = abs(~g4.y.len)
+  return 1
+}
+--- vd-2w5420
+type P3 = (w: i32)
+export func f17(a18: ([3]u64, (w: i32, h: f32))) -> P3 {
+  let v26: u64 = min(8:u64 << a18.0.len, 0)
+  return P3(6)
+}
+--- vd-2l1
+global g = [1:u32, 2]
+type T = [g.len]u8
+--- vd-2l2
+global g = [1:u32, 2]
+def n = g.len
+export func f() -> u32 => n
+--- vd-2l3
+global g = [1:u32, 2]
+global h: u32 = g.len
+--- vd-2l4
+export func f(p: (x: [2]u8, y: u8)) -> u32 {
+  let a = [0:u8; p.x.len]
+  return a.len + p.x.len
+}
+--- vd-2l5
+export func f(p: (x: [2]u8, y: u8)) -> u8 => p.x[p.x.len - 1]
+--- vd-2l6
+export func f(p: [2][3]u8) -> u8 => p[1][p[0].len - 1]
+--- vd-2l7
+export func f(p: [2][3]u8) -> u32 {
+  for i in p[0].len { return i }
+  return p[1].len * 2
+}
+--- vd-2l8
+global g = [1:u32, 2]
+export func f() -> u32 {
+  let s: u32 = 0
+  for i in g.len { s += i }
+  return s + sizeof(u8) + g.len / 2 + (g.len to u64) as u32
+}
+--- vd-2l9
+export func f(v: [2]u32) -> u32 {
+  let s: u32 = 0
+  for i in v.len { s += i }
+  return s + v.len / 2 + (v.len to u64) as u32
+}
+--- vd-3w5446
+def k1 = 1.0:f64 * 3.0
+export func f18() -> [3]f64 {
+  return [(k1, 1).0, k1, k1]
+}
+--- vd-3w5448
+export func f10() -> i8 {
+  return 1 when (1, sizeof(i64)).1 * 1:i64 < 5
+  return 1
+}
+--- vd-3w5445
+export func f9() -> i64 {
+  let v14 = ((2, sizeof(u32)).1 + 6, 1, 1)
+  return 5
+}
+--- vd-3w5438
+def k1 = 0.25:f32 - 1024.0
+export func f8() -> (r15: f32) {
+  r15 = (k1, 1).0
+}
+--- vd-3w5441
+def k1 = 0.25:f64 + 1.5
+export func f28() {
+  let v34 = (w: (k1, 1).0)
+}
+--- vd-3w5437
+def k2 = 2.0 * 0.125:f32
+export func e15() -> f64 {
+  return (k2, 1).0 / 1.0
+}
+--- vd-3w5435
+def k1 = -10.0:f32 * 10000000000.0
+export func f10() -> i16 {
+  let v18 = ((k1, 1).0, 1, 7)
+  return 1
+}
+--- vd-3t1
+export func f() -> u32 => (sizeof(u32), 1).0
+--- vd-3t2
+export func f() -> u32 => (sizeof(u32) + 1, 1).0 + 2
+--- vd-3t3
+export func f() -> u32 => ((sizeof(u32), 2), 1).0.0 * 3
+--- vd-3t4
+export func f(a: u32) -> u32 => (4:u32 + 1, 1).0 + a
+--- vd-3t5
+export func f(v: [3]u8) -> u32 => (v.len, 1:u8).0 + 2
+--- vd-3t6
+export func f() -> u32 => [sizeof(u32), 1][0] + 2
+--- vd-3t7
+export func f() -> f32 => [0.5:f32 + 0.25, 1.0][0]
+--- vd-3t8
+export func f() -> u32 => (x: sizeof(u32), y: 1).x + 2
+--- vd-3t9
+def k = (1.5:f32 * 2.0)
+export func f() -> f64 => ((k, 1).0) to f64
+--- vd-3t10
+export func f() -> i64 => (1 + 2, 3:i64).0 + (1:i8 + 2:i8, 0).0
+--- vd-3w5449
+export func f(a: u8) -> [2]i64 => [a, 100:i16]
+--- vd-3w5449b
+export func f(a: u8, b: i16) -> [2](i16, i64) => [(1:i16, a), (b, 100:i16)]
+--- vd-3w5449c
+export func f(a: u8, b: i16, c: bool) -> (i16, i64) => if c { (1:i16, a) } else { (b, 100:i16) }
+--- vd-3w5449d
+export func f(a: u8, b: i16, c: bool) -> i64 => if c { a } else { b }
+--- vd-3w5449e
+export func f(a: u8, b: i16) -> [2]i64 {
+  let v = [a, b]
+  return v
+}
+--- vd-3t11
+def k1 = 1.0:f64 * 3.0
+export func f(a: u8) -> f64 => (k1, a).0
+--- vd-3t12
+def k1 = 1.0:f64 * 3.0
+export func f(a: u8) -> f64 => (a, k1).1
+--- vd-3t13
+def k1 = 1.0:f64 * 3.0
+global n: u32 = 0
+func g() -> u32 { n += 1  return n }
+export func f() -> f64 => (k1, g()).0
+--- vd-3t14
+def k1 = 1.0:f64 * 3.0
+export func f() -> f64 => ((k1, 2), 1).0.0 + (x: k1, y: 2).x
+--- vd-3t15
+def k1 = 1.0:f64 * 3.0
+export func f() -> f64 => [k1, 2.0][0]
+--- vd-3t16
+def k1 = 1.0:f64 * 3.0
+export func f() -> f64 {
+  let (a, b) = (k1, 1)
+  return a
+}
+--- vd-3t17
+export func f() -> f32 => (1.5:f32 * 2.0, 1).0 + (0.5:f32, 2.0:f32 / 3.0).1
+--- vd-4p1
+export func f(a: u8) -> [2]i64 => [a, 300]
+--- vd-4p2
+export func f(a: u8) -> [2]i64 {
+  let v: [2]i64 = [a, 300]
+  return v
+}
+--- vd-4p3
+export func f(a: u8, c: bool) -> (i64, i64) => if c { (a, 1) } else { (300, a) }
+--- vd-4p4
+export func f(a: u8, b: i16) -> [2]i64 => [a, b]
+--- vd-4p5
+export func f(a: u8, b: i8) -> [2]i64 => [a, b]
+--- vd-4p6
+export func f(a: u8, b: i8, c: bool) -> (i64, i64) => if c { (a, a) } else { (b, b) }
+--- vd-4p8
+export func f(a: u8, b: u16) -> [2]u64 => [a, b]
+--- vd-4p9
+export func f(a: u8, b: u16, c: bool) -> [2]u64 => if c { [a, a] } else { [b, b] }
+--- vd-4p10
+export func f(a: u8, b: i16, c: bool) -> (x: i64, y: i64) => if c { (x: a, y: a) } else { (y: b, x: b) }
+--- vd-4p11
+export func f(a: u8, b: i16) -> [2][1]i64 => [[a], [b]]
+--- vd-4p12
+export func f(a: u8, b: i16) -> [2]i64 => [a; 2]
+--- vd-4p13
+export func f(a: u8, b: i16) -> i64 {
+  let v: [2](i64, i16) = [(a, 1), (b, b)]
+  return v[1].0
+}
+--- vd-4p14
+export func f(a: u8, b: i16) -> i64 {
+  let v: [2]i64
+  v = [a, b]
+  return v[0] + v[1]
+}
+--- vd-4p15
+export func f(a: u8, b: i16) -> (i64, [2]i64) => (a, [a, b])
+--- vd-4p16
+type P = (x: i64, y: [2]i64)
+export func f(a: u8, b: i16) -> P => P(a, [a, b])
+--- vd-4p17
+func g(v: [2]i64) -> i64 => v[0]
+export func f(a: u8, b: i16) -> i64 => g([a, b])
+--- vd-4p18
+global g: [2]i64 = [1, 2]
+export func f(a: u8, b: i16) -> i64 {
+  g = [a, b]
+  return g[0]
+}
+--- vd-1a
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: P = if c { (p: 1, x: 2) } else { (3, 4) }
+  return r.x
+}
+--- vd-1d
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: (P, P) = if c { ((p: 1, x: 2), (1, 2)) } else { ((3, 4), (5, 6)) }
+  return r.0.x
+}
+--- vd-1e
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: [1]P = if c { [(3, 4)] } else { [(3, 4); 1] }
+  return r[0].x
+}
+--- vd-1g
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: [1]P = [(1:u8, y: 2); 1]
+  return r[0].x
+}
+--- vd-1h
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: [1]P = [(1, y: 2)]
+  return r[0].x
+}
+--- vd-1i
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: P = (1, y: 2)
+  return r.x
+}
+--- vd-1j
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: [2]P = [(1, y: 2), (1, 2)]
+  return r[0].x
+}
+--- vd-1k
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: P = if c { (1, y: 2) } else { (3, 4) }
+  return r.x
+}
+--- vd-1m
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: [1]P = if c { [(x: 1, y: 2)] } else { [(1:u32, y: 3); 1] }
+  return r[0].x
+}
+--- vd-1m2
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: [1]P = [(1:u32, y: 3); 1]
+  return r[0].x
+}
+--- vd-6d1
+export func f(c: bool, d: bool) -> ([1]u32, f64) => if c { ([11], 1.5) } else { if d { ([0:u16], 1.0) } else { ([4294967295], 2.0) } }
+--- vd-6d2
+export func f(c: bool, d: bool) -> ([1]u32, f64) => if d { ([0:u16], 1.0) } else { ([4294967295], 2.0) }
+--- vd-6d3
+export func f(c: bool, d: bool) -> [1]u32 => if d { [0:u16] } else { [4294967295] }
+--- vd-6d4
+export func f(c: bool, d: bool) -> (u32, f64) => if d { (0:u16, 1.0) } else { (4294967295, 2.0) }
+--- vd-6d5
+export func f(c: bool, d: bool) -> [2]u32 => [0:u16, 4294967295]
+--- vd-6d6
+export func f(c: bool, d: bool) -> [2](u32, u8) => [(0:u16, 1), (4294967295, 2)]
+--- vd-6a1
+def k8 = 12:u32
+export func f() -> u32 {
+  let v9: [4](h: i32, lo: u32) = [(-8:i32, lo: k8); 4:u8]
+  return v9[0].lo
+}
+--- vd-6a2
+export func f() -> u32 {
+  let v9: [4](h: i32, lo: u32) = [(-8:i32, lo: 12:u32); 4]
+  return v9[0].lo
+}
+--- vd-6a3
+export func f() -> u32 {
+  let v9: [1](h: i32, lo: u32) = [(-8:i32, lo: 12:u32)]
+  return v9[0].lo
+}
+--- vd-6a4
+export func f() -> u32 {
+  let v9: [1](h: i32, lo: u32) = [(-8, lo: 12:u32)]
+  return v9[0].lo
+}
+--- vd-6a5
+export func f(c: bool) -> u32 {
+  let v9: (h: i32, lo: u32) = if c { (-8:i32, lo: 12:u32) } else { (-9:i32, lo: 13:u32) }
+  return v9.lo
+}
+--- vd-6a6
+export func f(c: bool) -> u32 {
+  let v9: (h: i32, lo: u32) = if c { (-8:i32, lo: 12:u32) } else { (h: -9:i32, lo: 13:u32) }
+  return v9.lo
+}
+--- vd-6a7
+export func f(c: bool, a: i32, b: u32) -> u32 {
+  let v9: (h: i32, lo: u32) = if c { (a, lo: b) } else { (a, lo: b) }
+  return v9.lo
+}
+--- vd-6a8
+export func f(c: bool, a: i32, b: u32) -> u32 {
+  let v9: [2](h: i32, lo: u32) = [(a, lo: b), (h: a, lo: b)]
+  return v9[0].lo
+}
+--- vd-6a9
+export func f(c: bool, a: i32, b: u32) -> (h: i32, lo: u32) => if c { (a, lo: b) } else { (a, lo: b) }
+--- vd-6a10
+export func f(c: bool, a: i32, b: u32) -> (h: i32, lo: u32) => if c { (a, lo: b) } else { (a, b) }
+--- vd-6a11
+export func f(c: bool, a: i32, b: u32) -> u32 {
+  let v = if c { (a, lo: b) } else { (a, lo: b) }
+  return v.lo
+}
+--- vd-6a12
+export func f(c: bool, a: i32, b: u32) -> u32 {
+  let v = [(a, lo: b), (a, lo: b)]
+  return v[1].lo
+}
+--- vd-7v1
+export func f(d: bool) -> u32 {
+  let v: [1]u32 = if d { [0:u16] } else { [4294967295] }
+  return v[0]
+}
+--- vd-7v2
+export func f(d: bool) -> u32 {
+  let v = if d { [0:u16] } else { [4294967295] }
+  return v[0]
+}
+--- vd-7v3
+export func f(d: bool, a: u16) -> [1]u32 => if d { [a] } else { [4294967295] }
+--- vd-7v4
+export func f(d: bool, a: u16) -> [1]u32 => if d { [a] } else { [70000] }
+--- vd-7v5
+export func f(d: bool, a: u16) -> [1]u32 {
+  let v = if d { [a] } else { [70000] }
+  return v
+}
+--- vd-7v6
+export func f(d: bool, a: u16) -> ([1]u32, u8) => if d { ([a], 1) } else { ([70000], 2) }
+--- vd-7v7
+export func f(d: bool, a: u16) -> [2][1]u32 => [[a], [70000]]
+--- vd-7v8
+export func f(d: bool, a: u16) -> [1](u32, u8) => if d { [(a, 1)] } else { [(70000, 1)] }
+--- vd-8n1
+def k1 = -1 to f32
+export func e9() -> (r10: f64) {
+  r10 = 1.0
+  func n12() -> u8 => k1 to u8
+}
+test "t" { assert e9() == 1.0 }
+--- vd-8n2
+export func e9() -> f64 {
+  func n12() -> u8 => (-1.0:f32) to u8
+  let x = 2.5
+  return x
+}
+test "t" { assert e9() == 2.5 }
+--- vd-8n3
+export func e9(c: bool) -> u32 {
+  let v: (u32, u32)
+  if c {
+    func n12() -> u8 => (-1.0:f32) to u8
+    v = (1, 2)
+  } else {
+    v = (3, 4)
+  }
+  return v.0 + v.1
+}
+test "t" { assert e9(true) == 3 }
+--- vd-8n4
+test "t" {
+  func n12() -> u8 => (-1.0:f32) to u8
+  let v = (1, 2)
+  assert v.0 == 1
+}

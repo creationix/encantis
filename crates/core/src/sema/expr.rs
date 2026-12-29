@@ -479,6 +479,19 @@ impl<'a> Checker<'a> {
     /// A conversion to a type, computed where its operand is a constant.
     fn convert(&mut self, how: Conversion, mut value: Expr, ty: TyId) -> Expr {
         let span = value.span;
+        // A value widened where it stands, as a member of a set is to the
+        // type the set agrees on, and widened again by what the set is
+        // given to, is widened once, from its own type: a u8 beside an
+        // i16 is extended to an i64 as a u8 is. (A cast that is written
+        // is longer than its operand, and stays.)
+        if how == Conversion::Widen {
+            if let ExprKind::Convert(Conversion::Widen, inner) = &value.kind {
+                if inner.span == span && matches!(inner.ty, Ty::Is(own) if self.types().is_number(own) && self.types().widens(own, ty)) {
+                    let ExprKind::Convert(_, inner) = value.kind else { unreachable!() };
+                    value = *inner;
+                }
+            }
+        }
         // (a name is the type it names: nothing is converted)
         if how == Conversion::Widen && value.ty() != ty && self.types().same(value.ty(), ty) {
             value.ty = is(ty);

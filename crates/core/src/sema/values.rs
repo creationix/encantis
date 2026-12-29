@@ -1096,6 +1096,30 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The type of a member of a set that does not agree, as the member
+    /// is by itself: a literal has the names written in it, and not those
+    /// of the fields a type around it lays it out for.
+    fn shown_alone(&self, value: &Expr, ty: TyId) -> String {
+        match (&value.kind, self.types().kind(ty)) {
+            (ExprKind::Tuple { parts, literal: Some(names), order: None }, TyKind::Tuple(fields)) if parts.len() == fields.len() => {
+                let parts: Vec<String> = parts
+                    .iter()
+                    .zip(fields)
+                    .zip(names)
+                    .map(|((part, field), name)| {
+                        let shown = self.shown_alone(part, field.ty);
+                        match name {
+                            Some((name, _)) => format!("{name}: {shown}"),
+                            None => shown,
+                        }
+                    })
+                    .collect();
+                format!("({})", parts.join(", "))
+            }
+            _ => self.show(ty),
+        }
+    }
+
     // ------------------------------------------------------------ conversions
 
     /// Whether a literal with names among its parts is the value.
@@ -1498,9 +1522,16 @@ impl<'a> Checker<'a> {
             }
             return Ok(self.program.types.lit(all.expect("a set has a member")));
         }
+        // One type has nothing to agree on. Not so where a literal is among
+        // its members and the type has no name: its fields are still held
+        // to the names a layout gives them, part by part
         let first = members[0].0;
         if members.iter().all(|&(ty, _)| !types.literal(ty) && types.same(ty, first)) {
-            return Ok(first);
+            let named = matches!(types.written(first), TyKind::Named { .. });
+            let in_place = members.iter().any(|&(_, site)| site.is_some_and(Self::open));
+            if named || !in_place || !self.is_compound(first) {
+                return Ok(first);
+            }
         }
         // Arrays of one length agree element by element
         let rows: Option<Vec<(u32, TyId)>> = members
@@ -1689,7 +1720,7 @@ impl<'a> Checker<'a> {
                 agreed
             }
             Err(()) => {
-                let shown: Vec<String> = types.iter().map(|&ty| self.show(ty)).collect();
+                let shown: Vec<String> = types.iter().zip(members.iter()).map(|(&ty, member)| self.shown_alone(member, ty)).collect();
                 let numbers = types.iter().all(|&ty| self.types().is_number(ty) || matches!(self.types().written(ty), TyKind::Lit(_)));
                 let at = members[0].span.start;
                 match set {
@@ -1702,9 +1733,9 @@ impl<'a> Checker<'a> {
                         }
                         let shown = leaves
                             .iter()
-                            .map(|leaf| match self.branch_types.get(&leaf.span) {
-                                Some(&ty) => self.show(ty),
-                                None => self.show_ty(&leaf.ty),
+                            .map(|leaf| match (self.branch_types.get(&leaf.span), &leaf.ty) {
+                                (Some(&ty), _) | (None, &Ty::Is(ty)) => self.shown_alone(leaf, ty),
+                                (None, ty) => self.show_ty(ty),
                             })
                             .collect();
                         let at = leaves.first().map_or(at, |leaf| leaf.span.start);

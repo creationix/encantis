@@ -6826,6 +6826,837 @@ func f(c: bool) -> i32 {
 export func run() -> i32 => f(true)
 ```
 
+## Lengths, parts and members, as the fuzzer found them
+
+The length of an array is a constant where the array is a variable of the function's that is named; of a global, and of a part of anything, it is known and no constant, so it gives no index, and what is computed with it is written out. A part picked of a tuple literal of constants is the number it comes to. Where a type lays out an array literal or the branches of an `if`, each member is converted to that type from its own, not through the type the members agree on. Members that do not agree are listed as each is by itself: a literal by position has no field names there. Members of one type that are literals still agree part by part, so a literal that names some of its fields and not others is no member of a set a struct type lays out. A function declared in a body that always traps does not end the body that declares it.
+
+```ents
+global g = [1:u32, 2]
+func f() -> u32 => g[g.len - 1]
+```
+
+```errors
+dynamic index on value type [2]u32 — use a pointer or slice for dynamic access
+```
+
+```ents
+func f() -> u32 {
+  let v = [1:u32, 2]
+  return v[v.len - 1]
+}
+```
+
+```ents
+global g = [1:u32, 2]
+func f() -> u32 => g[g.len]
+```
+
+```errors
+dynamic index on value type [2]u32 — use a pointer or slice for dynamic access
+```
+
+```ents
+global g = [1:u32, 2]
+export func f() -> u32 {
+  let n = g.len
+  return n
+}
+```
+
+```ents
+global g = (1:u32, [1:u32, 2])
+func f() -> u32 => g.1[g.1.len - 1]
+```
+
+```errors
+dynamic index on value type [2]u32 — use a pointer or slice for dynamic access
+```
+
+```ents
+global g = [1:u32, 2]
+export func f() -> u32 => [g.len, 2][0]
+```
+
+```ents
+inline func f6(a7: u8, a8: i16) -> u32 {
+  let v10 = (1, max(1, g2.w.len), 1)
+  return 1
+}
+global g2: P1 = P1(1, [1; 1])
+type P1 = (y: u32, w: [1]i32)
+export func e13() -> u32 => f6(1, 1)
+```
+
+```ents
+global g3 = [1]
+export func e16() -> i32 {
+  return 1 when max(g3.len, 7) > 1
+  return 1
+}
+```
+
+```ents
+global g3: (x: f32, y: [4]i64, w: i32) = (0.5, y: [5, 1, 7, 1], w: 1)
+export func e18() -> u32 => max(1 + g3.y.len, 3)
+```
+
+```ents
+global g4: (y: [4:u32]f64, w: i32) = ([1.0, 100.0, 0.25, 3.0:f64], 1)
+export func f6() -> i16 {
+    let v22: u32
+    v22 = abs(~g4.y.len)
+  return 1
+}
+```
+
+```ents
+type P3 = (w: i32)
+export func f17(a18: ([3]u64, (w: i32, h: f32))) -> P3 {
+  let v26: u64 = min(8:u64 << a18.0.len, 0)
+  return P3(6)
+}
+```
+
+```ents
+global g = [1:u32, 2]
+type T = [g.len]u8
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+global g = [1:u32, 2]
+def n = g.len
+export func f() -> u32 => n
+```
+
+```errors
+def value must be a compile-time constant
+```
+
+```ents
+global g = [1:u32, 2]
+global h: u32 = g.len
+```
+
+```errors
+global initializer must be a compile-time constant
+```
+
+```ents
+export func f(p: (x: [2]u8, y: u8)) -> u32 {
+  let a = [0:u8; p.x.len]
+  return a.len + p.x.len
+}
+```
+
+```errors
+repeat count must be a compile-time integer
+```
+
+```ents
+export func f(p: (x: [2]u8, y: u8)) -> u8 => p.x[p.x.len - 1]
+```
+
+```errors
+dynamic index on value type [2]u8 — use a pointer or slice for dynamic access
+```
+
+```ents
+export func f(p: [2][3]u8) -> u8 => p[1][p[0].len - 1]
+```
+
+```errors
+dynamic index on value type [3]u8 — use a pointer or slice for dynamic access
+```
+
+```ents
+export func f(p: [2][3]u8) -> u32 {
+  for i in p[0].len { return i }
+  return p[1].len * 2
+}
+```
+
+```ents
+global g = [1:u32, 2]
+export func f() -> u32 {
+  let s: u32 = 0
+  for i in g.len { s += i }
+  return s + sizeof(u8) + g.len / 2 + (g.len to u64) as u32
+}
+```
+
+```errors
+(g.len to u64) as u32 on a u64 drops its high 32 bits: write (g.len to u64) to u32
+```
+
+```ents
+export func f(v: [2]u32) -> u32 {
+  let s: u32 = 0
+  for i in v.len { s += i }
+  return s + v.len / 2 + (v.len to u64) as u32
+}
+```
+
+```errors
+(v.len to u64) as u32 on a u64 drops its high 32 bits: write (v.len to u64) to u32
+```
+
+```ents
+def k1 = 1.0:f64 * 3.0
+export func f18() -> [3]f64 {
+  return [(k1, 1).0, k1, k1]
+}
+```
+
+```ents
+export func f10() -> i8 {
+  return 1 when (1, sizeof(i64)).1 * 1:i64 < 5
+  return 1
+}
+```
+
+```ents
+export func f9() -> i64 {
+  let v14 = ((2, sizeof(u32)).1 + 6, 1, 1)
+  return 5
+}
+```
+
+```ents
+def k1 = 0.25:f32 - 1024.0
+export func f8() -> (r15: f32) {
+  r15 = (k1, 1).0
+}
+```
+
+```ents
+def k1 = 0.25:f64 + 1.5
+export func f28() {
+  let v34 = (w: (k1, 1).0)
+}
+```
+
+```ents
+def k2 = 2.0 * 0.125:f32
+export func e15() -> f64 {
+  return (k2, 1).0 / 1.0
+}
+```
+
+```ents
+def k1 = -10.0:f32 * 10000000000.0
+export func f10() -> i16 {
+  let v18 = ((k1, 1).0, 1, 7)
+  return 1
+}
+```
+
+```ents
+export func f() -> u32 => (sizeof(u32), 1).0
+```
+
+```ents
+export func f() -> u32 => (sizeof(u32) + 1, 1).0 + 2
+```
+
+```ents
+export func f() -> u32 => ((sizeof(u32), 2), 1).0.0 * 3
+```
+
+```ents
+export func f(a: u32) -> u32 => (4:u32 + 1, 1).0 + a
+```
+
+```ents
+export func f(v: [3]u8) -> u32 => (v.len, 1:u8).0 + 2
+```
+
+```ents
+export func f() -> u32 => [sizeof(u32), 1][0] + 2
+```
+
+```ents
+export func f() -> f32 => [0.5:f32 + 0.25, 1.0][0]
+```
+
+```ents
+export func f() -> u32 => (x: sizeof(u32), y: 1).x + 2
+```
+
+```ents
+def k = (1.5:f32 * 2.0)
+export func f() -> f64 => ((k, 1).0) to f64
+```
+
+```ents
+export func f() -> i64 => (1 + 2, 3:i64).0 + (1:i8 + 2:i8, 0).0
+```
+
+```ents
+export func f(a: u8) -> [2]i64 => [a, 100:i16]
+```
+
+```ents
+export func f(a: u8, b: i16) -> [2](i16, i64) => [(1:i16, a), (b, 100:i16)]
+```
+
+```ents
+export func f(a: u8, b: i16, c: bool) -> (i16, i64) => if c { (1:i16, a) } else { (b, 100:i16) }
+```
+
+```ents
+export func f(a: u8, b: i16, c: bool) -> i64 => if c { a } else { b }
+```
+
+```ents
+export func f(a: u8, b: i16) -> [2]i64 {
+  let v = [a, b]
+  return v
+}
+```
+
+```errors
+cannot convert [2]i16 to [2]i64 implicitly: convert its fields
+```
+
+```ents
+def k1 = 1.0:f64 * 3.0
+export func f(a: u8) -> f64 => (k1, a).0
+```
+
+```ents
+def k1 = 1.0:f64 * 3.0
+export func f(a: u8) -> f64 => (a, k1).1
+```
+
+```ents
+def k1 = 1.0:f64 * 3.0
+global n: u32 = 0
+func g() -> u32 { n += 1  return n }
+export func f() -> f64 => (k1, g()).0
+```
+
+```ents
+def k1 = 1.0:f64 * 3.0
+export func f() -> f64 => ((k1, 2), 1).0.0 + (x: k1, y: 2).x
+```
+
+```ents
+def k1 = 1.0:f64 * 3.0
+export func f() -> f64 => [k1, 2.0][0]
+```
+
+```ents
+def k1 = 1.0:f64 * 3.0
+export func f() -> f64 {
+  let (a, b) = (k1, 1)
+  return a
+}
+```
+
+```ents
+export func f() -> f32 => (1.5:f32 * 2.0, 1).0 + (0.5:f32, 2.0:f32 / 3.0).1
+```
+
+```ents
+export func f(a: u8) -> [2]i64 => [a, 300]
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+export func f(a: u8) -> [2]i64 {
+  let v: [2]i64 = [a, 300]
+  return v
+}
+```
+
+```errors
+array elements must agree (widen a or give this element a type): cannot assign int(300) to u8
+```
+
+```ents
+export func f(a: u8, c: bool) -> (i64, i64) => if c { (a, 1) } else { (300, a) }
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+export func f(a: u8, b: i16) -> [2]i64 => [a, b]
+```
+
+```ents
+export func f(a: u8, b: i8) -> [2]i64 => [a, b]
+```
+
+```errors
+elements have different types: i8 and u8 (write a cast, as in x as T)
+```
+
+```ents
+export func f(a: u8, b: i8, c: bool) -> (i64, i64) => if c { (a, a) } else { (b, b) }
+```
+
+```errors
+branches have different types: (i8, i8) and (u8, u8): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+export func f(a: u8, b: u16) -> [2]u64 => [a, b]
+```
+
+```ents
+export func f(a: u8, b: u16, c: bool) -> [2]u64 => if c { [a, a] } else { [b, b] }
+```
+
+```ents
+export func f(a: u8, b: i16, c: bool) -> (x: i64, y: i64) => if c { (x: a, y: a) } else { (y: b, x: b) }
+```
+
+```ents
+export func f(a: u8, b: i16) -> [2][1]i64 => [[a], [b]]
+```
+
+```ents
+export func f(a: u8, b: i16) -> [2]i64 => [a; 2]
+```
+
+```ents
+export func f(a: u8, b: i16) -> i64 {
+  let v: [2](i64, i16) = [(a, 1), (b, b)]
+  return v[1].0
+}
+```
+
+```ents
+export func f(a: u8, b: i16) -> i64 {
+  let v: [2]i64
+  v = [a, b]
+  return v[0] + v[1]
+}
+```
+
+```ents
+export func f(a: u8, b: i16) -> (i64, [2]i64) => (a, [a, b])
+```
+
+```ents
+type P = (x: i64, y: [2]i64)
+export func f(a: u8, b: i16) -> P => P(a, [a, b])
+```
+
+```ents
+func g(v: [2]i64) -> i64 => v[0]
+export func f(a: u8, b: i16) -> i64 => g([a, b])
+```
+
+```ents
+global g: [2]i64 = [1, 2]
+export func f(a: u8, b: i16) -> i64 {
+  g = [a, b]
+  return g[0]
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: P = if c { (p: 1, x: 2) } else { (3, 4) }
+  return r.x
+}
+```
+
+```errors
+branches have different types: (int(3), int(4)) and (p: int(1), x: int(2)): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: (P, P) = if c { ((p: 1, x: 2), (1, 2)) } else { ((3, 4), (5, 6)) }
+  return r.0.x
+}
+```
+
+```errors
+branches have different types: ((int(3), int(4)), (int(5), int(6))) and ((p: int(1), x: int(2)), (int(1), int(2))): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: [1]P = if c { [(3, 4)] } else { [(3, 4); 1] }
+  return r[0].x
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: [1]P = [(1:u8, y: 2); 1]
+  return r[0].x
+}
+```
+
+```errors
+elements have different types: (u8, y: int(2)) (give the array its type)
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: [1]P = [(1, y: 2)]
+  return r[0].x
+}
+```
+
+```errors
+elements have different types: (int(1), y: int(2)) (give the array its type)
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: P = (1, y: 2)
+  return r.x
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: [2]P = [(1, y: 2), (1, 2)]
+  return r[0].x
+}
+```
+
+```errors
+elements have different types: (int(1), int(2)) and (int(1), y: int(2)) (give the array its type)
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: P = if c { (1, y: 2) } else { (3, 4) }
+  return r.x
+}
+```
+
+```errors
+branches have different types: (int(1), y: int(2)) and (int(3), int(4)): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: [1]P = if c { [(x: 1, y: 2)] } else { [(1:u32, y: 3); 1] }
+  return r[0].x
+}
+```
+
+```errors
+elements have different types: (u32, y: int(3)) (give the array its type)
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let r: [1]P = [(1:u32, y: 3); 1]
+  return r[0].x
+}
+```
+
+```errors
+elements have different types: (u32, y: int(3)) (give the array its type)
+```
+
+```ents
+export func f(c: bool, d: bool) -> ([1]u32, f64) => if c { ([11], 1.5) } else { if d { ([0:u16], 1.0) } else { ([4294967295], 2.0) } }
+```
+
+```errors
+cannot assign int(4294967295) to u16
+```
+
+```ents
+export func f(c: bool, d: bool) -> ([1]u32, f64) => if d { ([0:u16], 1.0) } else { ([4294967295], 2.0) }
+```
+
+```errors
+cannot assign int(4294967295) to u16
+```
+
+```ents
+export func f(c: bool, d: bool) -> [1]u32 => if d { [0:u16] } else { [4294967295] }
+```
+
+```errors
+cannot assign int(4294967295) to u16
+```
+
+```ents
+export func f(c: bool, d: bool) -> (u32, f64) => if d { (0:u16, 1.0) } else { (4294967295, 2.0) }
+```
+
+```errors
+cannot assign int(4294967295) to u16
+```
+
+```ents
+export func f(c: bool, d: bool) -> [2]u32 => [0:u16, 4294967295]
+```
+
+```errors
+array elements must agree (widen 0:u16 or give this element a type): cannot assign int(4294967295) to u16
+```
+
+```ents
+export func f(c: bool, d: bool) -> [2](u32, u8) => [(0:u16, 1), (4294967295, 2)]
+```
+
+```errors
+cannot assign int(4294967295) to u16
+```
+
+```ents
+def k8 = 12:u32
+export func f() -> u32 {
+  let v9: [4](h: i32, lo: u32) = [(-8:i32, lo: k8); 4:u8]
+  return v9[0].lo
+}
+```
+
+```errors
+elements have different types: (i32, lo: u32) (give the array its type)
+```
+
+```ents
+export func f() -> u32 {
+  let v9: [4](h: i32, lo: u32) = [(-8:i32, lo: 12:u32); 4]
+  return v9[0].lo
+}
+```
+
+```errors
+elements have different types: (i32, lo: u32) (give the array its type)
+```
+
+```ents
+export func f() -> u32 {
+  let v9: [1](h: i32, lo: u32) = [(-8:i32, lo: 12:u32)]
+  return v9[0].lo
+}
+```
+
+```errors
+elements have different types: (i32, lo: u32) (give the array its type)
+```
+
+```ents
+export func f() -> u32 {
+  let v9: [1](h: i32, lo: u32) = [(-8, lo: 12:u32)]
+  return v9[0].lo
+}
+```
+
+```errors
+elements have different types: (int(-8), lo: u32) (give the array its type)
+```
+
+```ents
+export func f(c: bool) -> u32 {
+  let v9: (h: i32, lo: u32) = if c { (-8:i32, lo: 12:u32) } else { (-9:i32, lo: 13:u32) }
+  return v9.lo
+}
+```
+
+```errors
+branches have different types: (i32, lo: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+export func f(c: bool) -> u32 {
+  let v9: (h: i32, lo: u32) = if c { (-8:i32, lo: 12:u32) } else { (h: -9:i32, lo: 13:u32) }
+  return v9.lo
+}
+```
+
+```errors
+branches have different types: (h: i32, lo: u32) and (i32, lo: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+export func f(c: bool, a: i32, b: u32) -> u32 {
+  let v9: (h: i32, lo: u32) = if c { (a, lo: b) } else { (a, lo: b) }
+  return v9.lo
+}
+```
+
+```errors
+branches have different types: (i32, lo: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+export func f(c: bool, a: i32, b: u32) -> u32 {
+  let v9: [2](h: i32, lo: u32) = [(a, lo: b), (h: a, lo: b)]
+  return v9[0].lo
+}
+```
+
+```errors
+elements have different types: (h: i32, lo: u32) and (i32, lo: u32) (give the array its type)
+```
+
+```ents
+export func f(c: bool, a: i32, b: u32) -> (h: i32, lo: u32) => if c { (a, lo: b) } else { (a, lo: b) }
+```
+
+```errors
+branches have different types: (i32, lo: u32): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+export func f(c: bool, a: i32, b: u32) -> (h: i32, lo: u32) => if c { (a, lo: b) } else { (a, b) }
+```
+
+```errors
+branches have different types: (i32, lo: u32) and (i32, u32): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+export func f(c: bool, a: i32, b: u32) -> u32 {
+  let v = if c { (a, lo: b) } else { (a, lo: b) }
+  return v.lo
+}
+```
+
+```ents
+export func f(c: bool, a: i32, b: u32) -> u32 {
+  let v = [(a, lo: b), (a, lo: b)]
+  return v[1].lo
+}
+```
+
+```ents
+export func f(d: bool) -> u32 {
+  let v: [1]u32 = if d { [0:u16] } else { [4294967295] }
+  return v[0]
+}
+```
+
+```errors
+cannot assign int(4294967295) to u16
+```
+
+```ents
+export func f(d: bool) -> u32 {
+  let v = if d { [0:u16] } else { [4294967295] }
+  return v[0]
+}
+```
+
+```errors
+cannot assign int(4294967295) to u16
+```
+
+```ents
+export func f(d: bool, a: u16) -> [1]u32 => if d { [a] } else { [4294967295] }
+```
+
+```errors
+cannot assign int(4294967295) to u16
+```
+
+```ents
+export func f(d: bool, a: u16) -> [1]u32 => if d { [a] } else { [70000] }
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+export func f(d: bool, a: u16) -> [1]u32 {
+  let v = if d { [a] } else { [70000] }
+  return v
+}
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+export func f(d: bool, a: u16) -> ([1]u32, u8) => if d { ([a], 1) } else { ([70000], 2) }
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+export func f(d: bool, a: u16) -> [2][1]u32 => [[a], [70000]]
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+export func f(d: bool, a: u16) -> [1](u32, u8) => if d { [(a, 1)] } else { [(70000, 1)] }
+```
+
+```errors
+cannot assign int(70000) to u16
+```
+
+```ents
+def k1 = -1 to f32
+export func e9() -> (r10: f64) {
+  r10 = 1.0
+  func n12() -> u8 => k1 to u8
+}
+test "t" { assert e9() == 1.0 }
+```
+
+```ents
+export func e9() -> f64 {
+  func n12() -> u8 => (-1.0:f32) to u8
+  let x = 2.5
+  return x
+}
+test "t" { assert e9() == 2.5 }
+```
+
+```ents
+export func e9(c: bool) -> u32 {
+  let v: (u32, u32)
+  if c {
+    func n12() -> u8 => (-1.0:f32) to u8
+    v = (1, 2)
+  } else {
+    v = (3, 4)
+  }
+  return v.0 + v.1
+}
+test "t" { assert e9(true) == 3 }
+```
+
+```ents
+test "t" {
+  func n12() -> u8 => (-1.0:f32) to u8
+  let v = (1, 2)
+  assert v.0 == 1
+}
+```
+
 ## The registers of a signature
 
 The parameters of a function are at most 1000 registers, and so are its results, said at the parameter or the result that goes over; an inline function's too.
