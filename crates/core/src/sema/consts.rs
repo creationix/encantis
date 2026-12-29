@@ -300,6 +300,7 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
     let value = |e: &Expr| constant_value(e, convert);
     match &e.kind {
         ExprKind::Const(c) => Some(c.clone()),
+        ExprKind::Size(bytes) => Some(Const::Int(BigInt::from(*bytes))),
         ExprKind::Neg(a) => match value(a)? {
             Const::Float(f) => Some(Const::Float(Float::computed(-f.value))),
             _ => None,
@@ -320,6 +321,14 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
                     float_op(*op, x.value, y.value).ok()?
                 };
                 Some(Const::Float(Float::computed(computed)))
+            }
+            // (integers are computed where the tree is made, but for what
+            // is computed with a size: it has to stay in its type)
+            (Const::Int(x), Const::Int(y))
+                if !matches!(op, BinOp::Rotl | BinOp::Rotr) && !(matches!(op, BinOp::Div | BinOp::Rem) && y.is_zero()) =>
+            {
+                let computed = int_op(*op, &x, &y).ok()?;
+                convert(Conversion::Widen, &Const::Int(computed.clone()), e.ty(), e.ty()).filter(|c| *c == Const::Int(computed))
             }
             _ => None,
         },

@@ -700,6 +700,6 @@ fn find_in_expr(e: &Expr, spans: &[Span], found: &mut Option<TyId>) {
                 find_in_block(block, spans, found);
             }
         }
-        ExprKind::Error | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => {}
+        ExprKind::Error | ExprKind::Size(_) | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) => {}
     }
 }

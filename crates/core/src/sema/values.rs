@@ -561,7 +561,7 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         let size = self.types().size(ty);
-        Expr { kind: ExprKind::Const(Const::Int(BigInt::from(size))), ty: is(TyId::U32), span }
+        Expr { kind: ExprKind::Size(size as u32), ty: is(TyId::U32), span }
     }
 
     /// Field `index` of a compound value.
@@ -659,7 +659,8 @@ impl<'a> Checker<'a> {
         let number = match (&value.ty, value.constant()) {
             (Ty::Lit(set), _) => set.single(),
             (_, Some(c)) => Some(c.clone()),
-            _ => None,
+            // (a number computed with a size)
+            _ => self.constant_value(&value),
         };
         let shown = self.show(self.types().bare(of));
         match number {

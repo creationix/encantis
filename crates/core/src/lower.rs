@@ -200,6 +200,7 @@ fn expr_has_assert(e: &Expr) -> bool {
         ExprKind::Part { of, .. } => expr_has_assert(of),
         ExprKind::Tuple { parts, .. } => parts.iter().any(expr_has_assert),
         ExprKind::After(a, b) => expr_has_assert(a) || expr_has_assert(b),
+        ExprKind::Size(_) => false,
         ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) | ExprKind::Compare(_, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) => {
             expr_has_assert(a) || expr_has_assert(b)
         }
@@ -1387,7 +1388,7 @@ impl<'a> FuncLower<'a> {
             Part { of, .. } => expr(of),
             Tuple { parts, .. } => parts.iter().any(expr),
             Binary(_, a, b) | ShrExact(a, b) | Compare(_, a, b) | And(a, b) | Or(a, b) | After(a, b) => expr(a) || expr(b),
-            Error | Const(_) | Local(_) | Global(_) => false,
+            Error | Const(_) | Local(_) | Global(_) | Size(_) => false,
         }
     }
 
@@ -1421,6 +1422,7 @@ impl<'a> FuncLower<'a> {
         match &e.kind {
             ExprKind::Error => unreachable!("a program with errors is not lowered"),
             ExprKind::Const(c) => (constant(self.program, c, ty), true),
+            ExprKind::Size(bytes) => (Instr::I32Const(*bytes as i32), true),
             // (a variable of a type with no value, `()`, is in no local: a
             // read of it is nothing)
             ExprKind::Local(local) => {
@@ -2060,27 +2062,27 @@ fn apart(names: &mut [String], n: u32, candidate: impl Fn(usize, u32) -> Option<
         *count.entry(w.clone()).or_insert(0) += 1;
     }
     let mut earlier: std::collections::HashSet<String> = names.first().cloned().into_iter().collect();
-    for i in 1..names.len() {
+    for (i, name) in names.iter_mut().enumerate().skip(1) {
         let mut k = n + 1;
-        while earlier.contains(&names[i]) {
+        while earlier.contains(&*name) {
             let w = candidate(i, k);
             k += 1;
             let Some(w) = w else { continue };
             if count.contains_key(&w) {
                 continue;
             }
-            match count.get(&names[i]).copied().unwrap_or(1) - 1 {
+            match count.get(&*name).copied().unwrap_or(1) - 1 {
                 0 => {
-                    count.remove(&names[i]);
+                    count.remove(&*name);
                 }
                 left => {
-                    count.insert(names[i].clone(), left);
+                    count.insert(name.clone(), left);
                 }
             }
             count.insert(w.clone(), 1);
-            names[i] = w;
+            *name = w;
         }
-        earlier.insert(names[i].clone());
+        earlier.insert(name.clone());
     }
 }
 

@@ -1,0 +1,3978 @@
+# Values in registers
+
+Structs, tuples and fixed arrays held by value, with the errors they give. The page is one compile region: a module with no `errors` block is compiled and its tests are run, and an implementation that is compared with another (`spec --diff`) is held to the same bytes for it.
+
+<!-- spec:begin compile -->
+
+## A value is its registers
+
+A struct, a tuple and a fixed array held by value are a wasm value for each number in them, in the order the type writes them: a parameter for each, a result for each, a local for each, named after the variable and the part (`p_x`, `a_0`). A field or a constant index is the local of that part, and no memory is used.
+
+```ents
+func third(c: bool) -> u32 {
+  if c {
+    let t: u32 = 1
+    return t
+  } else {
+    let t: u32 = 2
+    return t
+  }
+}
+```
+
+```ents
+func third(c: bool) -> u64 {
+  if c {
+    let t: u32 = 1
+    return t
+  } else {
+    let t: u64 = 2
+    return t
+  }
+}
+```
+
+```ents
+type Point = (x: i32, y: i32)
+func mk(a: i32) -> Point => Point(a, a + 1)
+func f() -> i32 => mk(1).y
+func g() -> i32 => mk(1).x
+func h() -> i32 => (mk(1), mk(2)).1.x
+```
+
+```ents
+type Point = (x: i32, y: i32)
+global calls: i32 = 0
+func tick() -> i32 {
+  calls += 1
+  return calls
+}
+func a() -> i32 => (1, tick()).0
+func b() -> i32 => (tick(), 2, tick()).1
+func c() -> i64 => ((1, tick()), tick()).0.0
+func d() -> i32 => Point(y: tick(), x: tick()).x
+func e(n: i32) -> Point => Point(y: n + 1, x: n)
+func e2(n: i32) -> Point => Point(y: n / 2, x: n)
+func e3(n: i32) -> Point => Point(y: tick(), x: n)
+func e4(n: i32) -> Point => (y: calls, x: tick())
+```
+
+```ents
+type Point = (x: i32, y: i32)
+func f(c: bool, p: Point, q: Point) -> i32 => (if c { p } else { q }).y
+func g(c: bool, p: Point) -> Point => if c { p } else { (1, 2) }
+func h(c: bool, p: Point) -> Point {
+  let r = if c { p } elif p.x == 0 { Point(3, 4) } else { (1, 2) }
+  return r
+}
+```
+
+```ents
+type Point = (x: i32, y: i32)
+global origin: Point = Point(1, 2)
+global pair = (1, 2.5)
+export global size: (w: u8, h: u8) = (3, 4)
+func f() -> i32 {
+  origin.x = 5
+  origin = Point(origin.y, origin.x)
+  pair.0 += 1
+  return origin.y + pair.0
+}
+```
+
+```ents
+func f(v: [3]u8) -> u8 {
+  let w = [v[0], 2, 3]
+  let z = [0:u16; 4]
+  z[1] = w[2]
+  w = [w[2], w[1], w[0]]
+  return w[0] + z[3] as u8
+}
+func g() -> [2][2]u8 => [[1, 2], [3, 4]]
+func h() -> u8 => g()[1][0]
+```
+
+```ents
+type Point = (x: i32, y: i32)
+func swap(p: Point) -> Point {
+  p = Point(p.y, p.x)
+  return p
+}
+func sw2(a: i32, b: i32) -> i32 {
+  (a, b) = (b, a)
+  return a - b
+}
+func three() -> (u32, u32, u32) => (1, 2, 3)
+func pat() -> u32 {
+  let (a, _, c) = three()
+  let (_, b, _) = three()
+  let x: u32 = 0
+  (x, _, _) = three()
+  return a + b + c + x
+}
+```
+
+```ents
+type Point = (x: i32, y: i32)
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) {
+  q = a / b
+  r = a % b
+}
+func named(a: u32) -> (p: Point, n: u32) {
+  p = Point(1, 2)
+  n = a
+  p.x = 3
+}
+func early(a: u32) -> (q: u32, r: u32) {
+  return (1, 2) when a == 0
+  q = a
+  r = a
+}
+```
+
+```ents
+type Point = (x: i32, y: i32)
+func len(p: Point) -> i32 => p.x + p.y
+func f(p: Point) -> i32 => p.len() + Point(1, 2).len() + (3, 4).len()
+func nest() -> i32 {
+  let p = Point(1, 2)
+  func bump() { p.x += 1 }
+  func read() -> i32 => p.y
+  bump()
+  return read() + p.x
+}
+inline func add(p: Point, q: Point) -> Point => Point(p.x + q.x, p.y + q.y)
+func use(p: Point) -> i32 => add(p, Point(1, 2)).x
+```
+
+## Structs, results, arrays, globals and patterns
+
+Each module is run: a constructor by position and by name, a literal that takes its type from the place it meets, a method call on a struct, assignment to a part, several results by position and by name, an array with constant indexes and `.len`, a global of several registers, an `if` that gives several, variables a nested function captures, patterns, widening part by part, sizes, and type aliases.
+
+```ents
+type Point = (x: i32, y: i32)
+func add(a: Point, b: Point) -> Point => Point(a.x + b.x, a.y + b.y)
+func scale(p: Point, k: i32) -> Point => (x: p.x * k, y: p.y * k)
+test "points" {
+  let p = add(Point(1, 2), Point(x: 10, y: 20))
+  assert p.x == 11 && p.y == 22
+  let q = p.scale(3)
+  assert q.x == 33 && q.y == 66
+  let r: Point = (y: 5, x: 4)
+  assert r.x == 4 && r.y == 5
+}
+```
+
+```ents
+type Point = (x: i32, y: i32)
+type Rect = (origin: Point, size: Point)
+func area(r: Rect) -> i32 => r.size.x * r.size.y
+func moved(r: Rect, dx: i32) -> Rect {
+  let out = r
+  out.origin.x += dx
+  out.origin = Point(out.origin.x, out.origin.y + 1)
+  return out
+}
+test "rects" {
+  let r = Rect(Point(1, 2), Point(3, 4))
+  assert area(r) == 12
+  let m = moved(r, 10)
+  assert m.origin.x == 11 && m.origin.y == 3 && m.size.x == 3
+  let s = m
+  s.size = (x: 7, y: 8)
+  assert s.area() == 56
+}
+```
+
+```ents
+func divmod(a: u32, b: u32) -> (q: u32, r: u32) {
+  q = a / b
+  r = a % b
+}
+func swap(a: i32, b: i64) -> (i64, i32) => (b, a)
+test "results" {
+  let (q, r) = divmod(17, 5)
+  assert q == 3 && r == 2
+  let d = divmod(9, 4)
+  assert d.q == 2 && d.r == 1
+  let (x, y) = swap(1, 2)
+  assert x == 2 && y == 1
+  let t = swap(3, 4)
+  assert t.0 == 4 && t.1 == 3
+  let (q: quot, r: rem) = divmod(20, 6)
+  assert quot == 3 && rem == 2
+}
+```
+
+```ents
+func sum(a: [4]u8) -> u32 => a[0] + a[1] + a[2] + a[3]
+func make(k: u8) -> [4]u8 => [k, k + 1, k + 2, k + 3]
+test "arrays" {
+  let a: [4]u8 = [1, 2, 3, 4]
+  assert sum(a) == 10
+  let b = make(10)
+  assert b[3] == 13 && b.len == 4
+  b[1] = 100
+  assert sum(b) == 10 + 100 + 12 + 13
+  let z = [7:u8; 4]
+  assert sum(z) == 28
+  let m: [2][2]i32 = [[1, 2], [3, 4]]
+  assert m[1][0] == 3 && m.len == 2 && m[0].len == 2
+}
+```
+
+```ents
+type Pair = (a: i32, b: i32)
+global g: Pair = (a: 1, b: 2)
+global h: [3]i64 = [10, 20, 30]
+global k = (1.5, 2:u8)
+func bump() {
+  g.a += 1
+  g = Pair(g.b, g.a)
+  h[1] = h[0] + h[2]
+}
+test "globals" {
+  bump()
+  assert g.a == 2 && g.b == 2
+  assert h[1] == 40
+  assert k.0 == 1.5 && k.1 == 2
+}
+```
+
+```ents
+type V = (x: f32, y: f32)
+func pick(c: bool, a: V, b: V) -> V => if c { a } else { b }
+func choose(n: i32) -> (i32, i32) {
+  let r = if n == 0 { (1, 2) } elif n == 1 { (3, 4) } else { (5, 6) }
+  return r
+}
+test "ifs" {
+  let v = pick(true, V(1.0, 2.0), V(3.0, 4.0))
+  assert v.x == 1.0
+  let w = pick(false, V(1.0, 2.0), V(3.0, 4.0))
+  assert w.y == 4.0
+  let (a, b) = choose(1)
+  assert a == 3 && b == 4
+  let (c, d) = choose(7)
+  assert c == 5 && d == 6
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(n: i32) -> i32 {
+  let p = P(n, n + 1)
+  func step() {
+    p.x += p.y
+    p = P(p.x, p.y * 2)
+  }
+  func read() -> i32 => p.x + p.y
+  step()
+  step()
+  return read()
+}
+inline func twice(p: P) -> P => P(p.x * 2, p.y * 2)
+test "nested" {
+  assert f(1) == 1 + 2 + 4 + 8
+  let t = twice(P(3, 4))
+  assert t.x == 6 && t.y == 8
+}
+```
+
+```ents
+func f() -> i32 {
+  let a = 1
+  let b = 2
+  (a, b) = (b, a)
+  let t = (a, b)
+  t = (t.1, t.0)
+  let (x, _) = t
+  let ((p, q), r) = ((1, 2), 3)
+  return a * 1000 + b * 100 + x * 10 + p + q + r
+}
+test "patterns" {
+  assert f() == 2000 + 100 + 10 + 6
+}
+```
+
+```ents
+type P = (x: u8, y: i64)
+func f(a: u8, b: i64) -> i64 {
+  let p: P = (a + 200, b)
+  let q = (p.x:u32, p.y)
+  let w: (x: u32, y: i64) = (p.x, p.y)
+  return (q.0 + w.x) to i64 + w.y + (sizeof(P) + sizeof([3]P) + sizeof((u8, u8))) to i64
+}
+test "widening and sizes" {
+  assert f(100, 5) == 44 + 44 + 5 + 9 + 27 + 2
+}
+```
+
+```ents
+type Count = u32
+type Grid = [2][3]u8
+type Id = (u32)
+func f(n: Count) -> Count => n + 1
+func g(m: Grid) -> u32 => m[1][2] + m.len + m[0].len
+test "aliases" {
+  assert f(1) == 2
+  let m: Grid = [[1, 2, 3], [4, 5, 6]]
+  assert g(m) == 6 + 2 + 3
+}
+```
+
+## Parts of values that are no variable
+
+A part of a call's result or of a literal is taken where the value is computed, and the parts not taken are still computed for what they do. Fields are computed in the order they are written, whatever order the type has them in. Two variables of one name in two blocks are one local.
+
+```ents
+type P = (x: i32, y: i32)
+func mk(n: i32) -> P => P(n, n * 2)
+func f(n: i32) -> i32 {
+  let a = mk(n).y
+  let b = (n, n + 1).1
+  let c = [n, n + 1, n + 2][2]
+  let d = P(n, 9).x + (x: 1, y: n).y
+  return a + b + c + d
+}
+test "parts of values" {
+  assert f(1) == 2 + 2 + 3 + 1 + 1
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(n: i32) -> i32 {
+  let p = P(n, n)
+  do {
+    let q = P(1, 2)
+    p.x += q.y
+  }
+  do {
+    let q = P(3, 4)
+    p.y += q.x
+  }
+  for i in 3 {
+    let q = (i as i32, 1)
+    p.x += q.0
+  }
+  return p.x * 100 + p.y
+}
+test "blocks" {
+  assert f(1) == (1 + 2 + 3) * 100 + 4
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func count(p: P) -> (n: i32, sum: i32) {
+  n = 0
+  sum = 0
+  while n < p.x {
+    sum += p.y
+    n += 1
+  }
+}
+func early(p: P) -> (a: i32, b: i32) {
+  a = p.x
+  b = p.y
+  return when a > 0
+  b = -1
+}
+func both(c: bool) -> (i32, f64) {
+  return (1, 2.0) when c
+  return (3, 4.0)
+}
+test "named results" {
+  let r = count(P(3, 5))
+  assert r.n == 3 && r.sum == 15
+  assert early(P(1, 7)).b == 7
+  assert early(P(0, 7)).b == -1
+  assert both(true).1 == 2.0 && both(false).0 == 3
+}
+```
+
+```ents
+type C = (r: u8, g: u8, b: u8)
+func mix(a: C, b: C) -> C => C((a.r + b.r) / 2, (a.g + b.g) / 2, (a.b + b.b) / 2)
+func eq(a: C, b: C) -> bool => a.r == b.r && a.g == b.g && a.b == b.b
+test "narrow fields" {
+  let m = mix(C(255, 255, 255), C(255, 1, 3))
+  assert m.r == 127 && m.g == 0 && m.b == 1
+  let w = C(200, 100, 50)
+  w.r += 100
+  assert w.r == 44
+  assert eq(w, C(44, 100, 50))
+}
+```
+
+```ents
+type T = (a: i64, b: f32, c: bool, d: u16)
+global t: T = (a: -1, b: 1.5, c: true, d: 65535)
+func get() -> T => t
+func put(v: T) { t = v }
+test "mixed registers" {
+  let v = get()
+  assert v.a == -1 && v.b == 1.5 && v.c && v.d == 65535
+  put(T(2, 2.5, false, 7))
+  assert t.a == 2 && t.b == 2.5 && !t.c && t.d == 7
+  t.d += 65530
+  assert t.d == 1
+}
+```
+
+```ents
+func f(c: bool, n: u8) -> i64 {
+  let a: (i64, [2]u16) = (n, [n:u16, 300])
+  let b: [2](i64, f64) = [(1, 2.0), (n, 0.5)]
+  let k: (i64, i64) = if c { (1, n) } else { (n, 2) }
+  return a.0 + a.1[1]:i64 + b[1].0 + k.0 * 1000
+}
+test "literals take their place" {
+  assert f(true, 5) == 5 + 300 + 5 + 1000
+  assert f(false, 5) == 5 + 300 + 5 + 5000
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(n: i32) -> i32 {
+  let p = P(n, 1)
+  func g(q: P) -> P {
+    p.y += q.x
+    return P(p.x, q.y)
+  }
+  func h() -> (i32, i32) => (p.x, p.y)
+  let r = g(P(5, 6))
+  let (a, b) = h()
+  return r.x + r.y + a * 10 + b * 100
+}
+test "captures" {
+  assert f(2) == 2 + 6 + 20 + 600
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+inline func swap(p: P) -> P => P(p.y, p.x)
+inline func sum(p: P) -> i32 {
+  let t = p.x
+  return t + p.y
+}
+func f(a: i32, b: i32) -> i32 {
+  let s = swap(P(a, b))
+  return sum(s) * 100 + s.x * 10 + swap(swap(s)).y
+}
+test "inline" {
+  assert f(1, 2) == 300 + 20 + 1
+}
+```
+
+```ents
+func f(n: i32) -> i32 {
+  let a = [n; 3]
+  let b = [[n, 1]; 2]
+  let c: [3]i64 = [n:i64; 3]
+  let d = [(n, 2.0); 2]
+  return a[2] + b[1][0] + b[0][1] + (c[2] to i32) + d[1].0 + (a.len + d.len) to i32
+}
+test "repeats" {
+  assert f(4) == 4 + 4 + 1 + 4 + 4 + 3 + 2
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func side() -> i32 { return 3 }
+func f() -> i32 {
+  let (a, _) = (side(), side())
+  let _ = P(side(), 1)
+  let p = P(1, 2)
+  defer g(p)
+  let (x:, y:) = p
+  let (x: m, y: _) = P(7, 8)
+  return a + x + y + m
+}
+func g(p: P) {}
+test "takers" {
+  assert f() == 3 + 1 + 2 + 7
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let p: P = if c { return 1 } else { (2, 3) }
+  let q = if c { P(1, 2) } else { return 5 }
+  return p.x + q.y
+}
+test "a branch that leaves" {
+  assert f(true) == 1
+  assert f(false) == 5
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+global count: i32 = 0
+func next() -> i32 {
+  count += 1
+  return count
+}
+func f() -> i32 {
+  let p = (y: next(), x: next())
+  let q: P = (y: next(), x: next())
+  let r = P(y: next(), x: next())
+  return p.x * 100000 + p.y * 10000 + q.x * 1000 + q.y * 100 + r.x * 10 + r.y
+}
+test "fields are computed in the order written" {
+  assert f() == 214365
+}
+```
+
+```ents
+func side(n: i32) -> i32 => n
+func f() -> u32 {
+  let a = [side(1), side(2)].len
+  let b = (side(3), 4).1
+  let c = [side(5); 3][2]
+  return a + (b + c) to u32
+}
+test "what is not taken is still computed" {
+  assert f() == 2 + 4 + 5
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(p: P) -> i32 {
+  let (a, b) = p
+  let s = a + b
+  p.x = s
+  (a, b) = (b, a)
+  let (x: c, y: d) = p
+  return a * 1000 + b * 100 + c * 10 + d
+}
+test "a parameter is a variable" {
+  assert f(P(1, 2)) == 2000 + 100 + 30 + 2
+}
+```
+
+```ents
+type Inner = (a: u8, b: u16)
+type Outer = (i: Inner, k: [2]Inner, f: f32)
+global o: Outer = (i: (a: 1, b: 2), k: [(3, 4), (5, 6)], f: 1.5)
+func get() -> Outer => o
+func f() -> u32 {
+  let v = get()
+  let w = v.k
+  let x = w[1]
+  o.k[0].b = 700
+  o.i = x
+  return v.i.a + v.k[1].b + x.a + o.k[0].b + o.i.b + sizeof(Outer)
+}
+test "nested" {
+  assert f() == 1 + 6 + 5 + 700 + 6 + 13
+}
+```
+
+```ents
+func f(n: i32) -> (i32, i32) {
+  let t = (n, n + 1)
+  for i in 3 {
+    t = (t.1, t.0 + t.1)
+  }
+  while t.0 > 100 {
+    t.0 -= 100
+  }
+  return t
+}
+test "a value that reads what it sets" {
+  let (a, b) = f(1)
+  assert a == 5 && b == 8
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, p: P) -> i32 {
+  let n = (if c { p } else { P(7, 8) }).x
+  let m = (if c { (1, 2) } else { (3, 4) }).1
+  let k: P = if c { (1, 2) } elif p.x > 0 { (3, 4) } else { p }
+  return n * 100 + m * 10 + k.y
+}
+test "an if of several registers" {
+  assert f(true, P(5, 6)) == 500 + 20 + 2
+  assert f(false, P(5, 6)) == 700 + 40 + 4
+  assert f(false, P(0, 6)) == 700 + 40 + 6
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+test "values in a test" {
+  let p = P(1, 2)
+  func add(q: P) -> P => P(p.x + q.x, p.y + q.y)
+  func bump() { p.x += 10 }
+  bump()
+  let r = add(P(100, 200))
+  assert r.x == 111 && r.y == 202
+  let a = [r, p]
+  assert a[1].x == 11 && a.len == 2
+}
+```
+
+## Results and literals
+
+A function's results are filled by position by a value that names none, and by name by a literal that names them. A literal takes the type of the place it meets, part by part; given a type, it is a value of that type.
+
+```ents
+func pair(n: u32) -> (u32, u32) => (n, n + 1)
+func a(n: u32) -> (lo: u32, hi: u32) { return pair(n) }
+export "a" func a2(n: u32) -> u32 { let p = a(n) return p.lo + p.hi }
+```
+
+```ents
+func b(n: u16) -> (lo: u64, hi: f64) { return (n, n to f64) }
+func c(n: u16) -> (lo: u64, hi: f64) => (n, n to f64)
+export "a" func a2(n: u16) -> u64 { let p = b(n) let q = c(n) return p.lo + q.lo }
+```
+
+```ents
+func pair(n: u32) -> (u32, u32) => (n, n + 1)
+func e(n: u32) -> (lo: u32, hi: u32) => pair(n)
+func f(n: u32) -> (hi: u32, lo: u32) => e(n)
+func g(n: u32, c: bool) -> (lo: u32, hi: u32) => if c { pair(n) } else { (0, 0) }
+export "a" func a2(n: u32) -> u32 { let p = f(n) let q = g(n, n > 3) return p.lo + q.lo }
+```
+
+```ents
+func pair(n: u32) -> (u32, u32) => (n, n + 1)
+func a(n: u32) -> (lo: u64, hi: u64) { return pair(n) }
+func b(n: u32) -> (lo: u32, hi: u32) { return n }
+func c(x: f64) -> i64 => x
+func d(n: u32) -> (lo: u64, hi: u64) => pair(n)
+func e(n: u32) -> (lo: u32, hi: u32, top: u32) => pair(n)
+```
+
+```errors
+cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields
+cannot assign u32 to (lo: u32, hi: u32)
+cannot assign f64 to i64
+cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields
+cannot assign (u32, u32) to (lo: u32, hi: u32, top: u32)
+```
+
+```ents
+type Pt = (x: i32, y: i32)
+
+export "a" func a(n: i64) -> i64 {
+  let wide = [(x: 1:u8, y: 2), (x: 300:u16, y: 4)]
+  let mixed = [(1, n), (2, 3)]
+  let turned = [(y: 1, x: 2), Pt(3, 4)]
+  let typed: [2]Pt = [(y: 1, x: 2), (x: 3, y: 4)]
+  return mixed[1].1 + wide[1].x + turned[1].x + typed[1].x
+}
+```
+
+```ents
+type Box = (size: u32, n: u32)
+func size(b: Box) -> u32 => 99
+
+func f(b: Box) -> u32 => b.size()
+func g(b: Box) -> u32 => b.n()
+```
+
+```errors
+cannot call non-function type: u32 ('size' is a field here, and a field wins over the function 'size': write size(...))
+cannot call non-function type: u32
+```
+
+```ents
+func pick(a: u32, a: u32) -> (r: u32, r: u32) => (a, a)
+func half() -> (a: u32, u32) => (1, 2)
+```
+
+```errors
+parameter 'a' is declared twice
+result 'r' is declared twice
+name every result or none: this result has no name, and another has one
+```
+
+```ents
+type Step = (dx: i32, dy: i32)
+export "f" func f() -> i32 {
+  let s = (dx: 1, dy: 2) as Step
+  return s.dx
+}
+```
+
+```ents
+export "f" func f(c: bool) -> u32 {
+  if c { let t: u32 = 1 return t } else { let t: u32 = 2 return t }
+}
+```
+
+```ents
+func pair(n: u32) -> (u32, u32) => (n, n + 1)
+export "g" func g(n: u32, c: bool) -> u32 { let v: (lo: u32, hi: u32) = if c { pair(n) } else { (0, 0) } return v.lo }
+```
+
+```errors
+cannot assign (u32, u32) to (lo: u32, hi: u32)
+```
+
+```ents
+type Pt = (x: i32, y: i32)
+export "a" func a() -> i32 {
+  let typed: [2]Pt = [(y: 1, x: 2), (x: 3, y: 4)]
+  return typed[1].x
+}
+```
+
+```ents
+type Pt = (x: i32, y: i32)
+export "a" func a() -> i32 {
+  let turned = [(y: 1, x: 2), Pt(3, 4)]
+  return turned[1].x + turned[0].x
+}
+```
+
+```ents
+export "a" func a(n: i64) -> i64 {
+  let wide = [(x: 1:u8, y: 2), (x: 300:u16, y: 4)]
+  let mixed = [(1, n), (2, 3)]
+  return mixed[1].1 + wide[1].x
+}
+```
+
+```ents
+export "f" func f(a: [3]u8) -> u32 => a.len()
+```
+
+```errors
+cannot call non-function type: u32
+```
+
+```ents
+func len(a: [3]u8) -> u32 => 7
+export "f" func f(a: [3]u8) -> u32 => a.len()
+```
+
+```errors
+cannot call non-function type: u32 ('len' is a field here, and a field wins over the function 'len': write len(...))
+```
+
+```ents
+type P = (x: i32, y: i32)
+export "f" func f(c: bool) -> i32 {
+  let p: P = (y: 1, x: 2)
+  let q: (i32, i32) = p
+  let r: P = if c { (y: 1, x: 2) } else { (3, 4) }
+  return p.x + q.0 + r.y
+}
+```
+
+## What a struct, a tuple and an array are refused for
+
+A value of several registers is assigned whole where its parts agree with the destination's and its names are the destination's, or the destination has none. A constructor takes a value for each field, by position or by name.
+
+```ents
+type Point = (x: i32, y: i32)
+func f(p: Point, a: u8) -> u8 {
+  let c: u8 = (1, 2)
+  let d: u8 = (1, a)
+  let e: u8 = p
+  let g: u8 = [1, 2, 300]
+  let h: u8 = (x: 1, y: 2.5)
+  let i: u8 = [a; 3]
+  let j: u8 = (p, 1)
+  return 0
+}
+```
+
+```errors
+cannot assign (int(1), int(2)) to u8
+cannot assign (int(1), u8) to u8
+cannot assign Point to u8
+cannot assign [3]int(1|2|300) to u8
+cannot assign (x: int(1), y: float(2.5)) to u8
+cannot assign [3]u8 to u8
+cannot assign (Point, int(1)) to u8
+```
+
+```ents
+type Point = (x: i32, y: i32)
+func f(p: Point, a: i32, c: bool) -> i64 {
+  let u: (i64, i64) = (a, 2)
+  let v: (i64, i64) = if c { (a, 2) } else { (3, a) }
+  let w: (i64, i64) = p
+  let x: (i64, i64) = (a, a)
+  let y: (i32, i32) = p
+  let z: Point = y
+  let q: (x: i64, y: i64) = p
+  return u.0
+}
+```
+
+```errors
+cannot assign Point to (i64, i64)
+cannot assign (i32, i32) to Point
+cannot convert Point to (x: i64, y: i64) implicitly: convert its fields
+```
+
+```ents
+type Point = (x: i32, y: i32)
+func f(p: Point, a: i32, c: bool) -> i32 {
+  let t = (1, 2)
+  let u: (u8, u8) = t
+  let v: (u8, u8) = (1, 300)
+  let w: Point = (1, 2, 3)
+  let x: Point = (y: 1, x: 2.5)
+  let y: Point = 5
+  let z: (a: i32, b: i32) = p
+  return 0
+}
+```
+
+```errors
+cannot assign (i32, i32) to (u8, u8)
+cannot assign int(300) to u8
+cannot assign (int(1), int(2), int(3)) to Point
+cannot assign float(2.5) to i32
+cannot assign int(5) to Point
+cannot assign Point to (a: i32, b: i32)
+```
+
+```ents
+func f(a: u8) -> u8 {
+  let x: u8 = (1, 2).0
+  let y: u8 = (1, a).1
+  let z: u8 = (300, a).0
+  let w: u8 = [1, 2, 3][1]
+  let v = (1, 2.5)
+  let u: u8 = v
+  let t = [1, 2, 300]
+  let s: u8 = t
+  return (1, 2).0 + x
+}
+```
+
+```errors
+cannot assign int(300) to u8
+cannot assign (i32, f64) to u8
+cannot assign [3]i32 to u8
+```
+
+```ents
+type Point = (x: i32, y: i32)
+func f(p: Point) -> i32 {
+  let a = p.z
+  let b = p.2
+  let c = p.0
+  let d = (1, 2).5
+  let e = p.x.y
+  let g = 5.x
+  let t = (1, 2)
+  let h = t.x
+  return 0
+}
+```
+
+```errors
+no field 'z' on type Point
+invalid tuple index
+invalid tuple index
+no field 'y' on type i32
+no field 'x' on type int(5)
+no field 'x' on type (i32, i32)
+```
+
+```ents
+type Point = (x: i32, y: i32)
+func f(p: Point) -> i32 {
+  let q = p
+  q.z = 1
+  q.x = 2.5
+  p.x = 1
+  q.2 = 3
+  q = (1, 2)
+  q = (1, 2, 3)
+  q.x += 1
+  q.x.y = 2
+  return 0
+}
+```
+
+```errors
+no field 'z' on type Point
+cannot assign float(2.5) to i32
+invalid tuple index
+cannot assign (int(1), int(2), int(3)) to Point
+no field 'y' on type i32
+```
+
+```ents
+type P = (x: i32, y: i32)
+type P = (a: i32)
+type Q = R
+type Node = (v: i32, next: Node)
+type A = [4]u8
+type B = [2]A
+func f(a: A, b: B) -> u32 {
+  let i = 2
+  let x = a[4]
+  let y = a[i]
+  let z = a[i + 1]
+  let w = b[1][5]
+  let v = a.ptr
+  let n = a.len + b.len + b[0].len
+  let u = a[-1]
+  let k: u32 = 1
+  let t = a[k]
+  return n
+}
+```
+
+```errors
+'P' is already declared (first declared at 1:6)
+unknown type 'R' — did you mean 'P'?
+type 'Node' contains itself: a type can only refer to itself through a pointer or a slice
+index 4 out of bounds for [4]u8
+dynamic index on value type [4]u8 — use a pointer or slice for dynamic access
+dynamic index on value type [4]u8 — use a pointer or slice for dynamic access
+index 5 out of bounds for [4]u8
+cannot take .ptr of A: a fixed array held by value has no address
+index -1 out of bounds for [4]u8
+dynamic index on value type [4]u8 — use a pointer or slice for dynamic access
+```
+
+```ents
+type Meters = u32
+type Feet = u32
+func f(a: Meters, b: u32, c: u64, d: Feet) -> bool {
+  let x: bool = a + b
+  let y: bool = b + a
+  let z: bool = a + c
+  let w: bool = a + d
+  let v: bool = d + a
+  let u: bool = a * 2 + b
+  let t: bool = -a
+  let s: bool = a as u32
+  let r: bool = if b > 0 { a } else { b }
+  let q: bool = if b > 0 { b } else { a }
+  let p: bool = min(a, b)
+  return a == b
+}
+```
+
+```errors
+cannot assign Meters to bool
+cannot assign u32 to bool
+cannot assign u64 to bool
+cannot assign Meters to bool
+cannot assign Feet to bool
+cannot assign Meters to bool
+cannot assign Meters to bool
+cannot assign u32 to bool
+cannot assign Meters to bool
+cannot assign u32 to bool
+cannot assign Meters to bool
+```
+
+```ents
+type Big = [70000]u8
+type Big2 = [300][300]u8
+type Ok = [65536]u8
+func f(a: [1001]i32) -> i32 => 0
+func g() -> [1001]i32 => [0; 1001]
+func h(c: bool) -> i32 {
+  let x = if c { [0; 1001] } else { [1; 1001] }
+  return x[0]
+}
+```
+
+```errors
+the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+the results are 1001 registers, more than the 1000 a wasm function gives back — give a large value back through a pointer
+an if that gives [1001]i32 gives 1001 registers, more than the 1000 a wasm block gives back — let it give a pointer to the value instead
+```
+
+```ents
+type Size = (w: i32, h: i32)
+export "size" global size: Size = (640, 480)
+global origin = (1, 2.5)
+global arr: [2]u8 = [1, 2]
+global (a, b) = (1, 2)
+global bad: Size = (1, 2, 3)
+func f() -> i32 {
+  size.w = 5
+  size = (1, 2)
+  origin.0 += 1
+  return size.w + size.h + arr[1] as i32
+}
+```
+
+```errors
+global destructuring is not supported yet
+cannot assign (int(1), int(2), int(3)) to Size
+```
+
+```ents
+type Point = (x: i32, y: i32)
+func f(p: Point, q: Point) -> bool {
+  let a = p == q
+  let b = p + q
+  let c = -p
+  let d = p < q
+  let e = !p
+  let g = p as i32
+  let h = 5 as Point
+  let i = p as (i64, i64)
+  let j = p to Point
+  return a
+}
+```
+
+```errors
+'==' cannot be applied to Point and Point
+'+' cannot be applied to Point and Point
+'-' needs a number, not Point
+'<' cannot be applied to Point and Point
+operand of '!' must be bool, not Point
+cannot cast Point to i32
+cannot cast i32 to Point
+cannot cast Point to (i64, i64)
+the target of 'to' must be a number or pointer type, got Point
+```
+
+```ents
+func f(c: bool, a: i8, b: u8) -> i32 {
+  let x: i32 = if c { a } else { b }
+  return x
+}
+```
+
+```errors
+branches have different types: i8 and u8 (write a cast, as in x as T)
+```
+
+```ents
+type Point = (x: i32, y: i32)
+type Other = (a: i32, b: i32)
+func f(c: bool, p: Point, q: Other) -> i32 {
+  let v: (i32, i32) = if c { p } else { q }
+  return v.0
+}
+```
+
+```errors
+branches have different types: Other and Point: give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type Point = (x: i32, y: i32)
+func f(c: bool, p: Point, a: i8, b: u8) -> i32 {
+  let v: (i32, i32) = if c { (a, 1) } else { (b, 2) }
+  let w = if c { (a, 1) } else { (b, 2) }
+  return v.0
+}
+```
+
+```errors
+branches have different types: (i8, int(1)) and (u8, int(2)): give the value its type, as in let v: T = ..., and each branch is checked against T
+branches have different types: (i8, int(1)) and (u8, int(2)): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type Point = (x: i32, y: i32)
+func f(c: bool, p: Point, a: i8, b: u8) -> i32 {
+  let w: Point = if c { p } else { (y: 1, x: 2) }
+  let u = if c { p } else { (y: 1, x: 2) }
+  let t = if c { (y: 1, x: 2) } else { p }
+  let s = if c { (y: 1, x: 2) } else { (x: 3, y: 4) }
+  let r: bool = u
+  let q: bool = t
+  return w.x
+}
+```
+
+```errors
+branches have different types: (x: int(3), y: int(4)) and (y: int(1), x: int(2)): give the value its type, as in let v: T = ..., and each branch is checked against T
+cannot assign (x: i32, y: i32) to bool
+cannot assign (x: i32, y: i32) to bool
+```
+
+```ents
+type Point = (x: i32, y: i32)
+func g() -> Point => (1, 2)
+func f(c: bool, p: Point, a: i64) -> i64 {
+  let w: (x: i64, y: i64) = Point(1, 2)
+  let v: (x: i64, y: i64) = (1, 2):(i32, i32)
+  let u: (x: i64, y: i64) = g()
+  let t: (i64, i64) = ((1, 2))
+  let s: (i64, (i64, i64)) = (1, (2, 3))
+  let r: [2]i64 = [1, 2]
+  let q: [2]i64 = [p.x, 2]
+  let o: [2][2]i64 = [[1, 2], [p.x, p.y]]
+  let n: [3]i64 = [p.x; 3]
+  let m: [2]i64 = if c { [p.x, 1] } else { [2, p.y] }
+  let k = [p.x, a]
+  let j: bool = k
+  return w.x
+}
+```
+
+```errors
+cannot convert Point to (x: i64, y: i64) implicitly: convert its fields
+cannot assign (i32, i32) to (x: i64, y: i64)
+cannot convert Point to (x: i64, y: i64) implicitly: convert its fields
+cannot assign [2]i64 to bool
+```
+
+## A literal met by a type
+
+Each part of a literal is checked against the part of the type it is for, and the error is at the part.
+
+```ents
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64) -> i32 {
+  let p: P = (a, b)
+  return p.x
+}
+```
+
+```errors
+cannot assign f64 to i32
+cannot assign f64 to i32
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64) -> i32 {
+  let p: P = (x: a, y: b)
+  return p.x
+}
+```
+
+```errors
+cannot assign f64 to i32
+cannot assign f64 to i32
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64) -> i32 {
+  let p: P = (y: a, x: b)
+  return p.x
+}
+```
+
+```errors
+cannot assign f64 to i32
+cannot assign f64 to i32
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64) -> i32 {
+  let p: [2]P = [(a, b), (b, a)]
+  return p[0].x
+}
+```
+
+```errors
+cannot assign f64 to i32
+cannot assign f64 to i32
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64) -> i32 {
+  let p: (P, P) = ((a, 1), (b, 2))
+  return p.0.x
+}
+```
+
+```errors
+cannot assign f64 to i32
+cannot assign f64 to i32
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64) -> i32 {
+  let p: P = (1.5, 2.5)
+  let q: P = (x: 1.5, y: 2.5)
+  return p.x
+}
+```
+
+```errors
+cannot assign float(1.5) to i32
+cannot assign float(2.5) to i32
+cannot assign float(1.5) to i32
+cannot assign float(2.5) to i32
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64, c: bool) -> i32 {
+  let p: P = if c { (a, b) } else { (b, a) }
+  return p.x
+}
+```
+
+```errors
+cannot assign f64 to i32
+cannot assign f64 to i32
+cannot assign f64 to i32
+cannot assign f64 to i32
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64) -> i32 {
+  let p: P = P(a, b)
+  let q = P(x: a, y: b)
+  return p.x
+}
+```
+
+```errors
+field x: cannot assign f64 to i32
+field y: cannot assign f64 to i32
+field x: cannot assign f64 to i32
+field y: cannot assign f64 to i32
+```
+
+## Patterns, type declarations, parts and operators
+
+A pattern has a part for each field, by position or by name. A type holds itself only through a pointer. A field is one the type has, an index is a constant inside the array, and a struct, a tuple and an array have no operators.
+
+```ents
+type P = (x: i32, y: i32)
+func f(p: P, n: i32) {
+  let (a, b) = n
+  let (c, d, e) = p
+  let (g) = p
+  let (z:) = p
+  let (x:, x: q) = p
+  let (h, i) = (1, 2, 3)
+  let (j, (k, l)) = (1, 2)
+}
+```
+
+```errors
+cannot destructure non-tuple type: i32
+tuple has 2 fields, but pattern has 3
+tuple has 2 fields, but pattern has 1: a pattern by position has a part for each field, _ for one it skips
+field 'z' not found in P
+field 'x' of P is taken by two parts of the pattern
+tuple has 3 fields, but pattern has 2: a pattern by position has a part for each field, _ for one it skips
+cannot destructure non-tuple type: i32
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(p: P, n: i32) {
+  let a = 1
+  let b = 2.5
+  (a, b) = p
+  (a, a) = (1, 2)
+  (a, zz) = (1, 2)
+  (x: a, y: b) = p
+  (x: a, w: a) = p
+  (a, b) = n
+  (a, b) = (1, 2, 3)
+}
+```
+
+```errors
+cannot assign to 'b' (f64) from a field of type i32
+'a' is assigned by two parts of the pattern
+cannot assign to 'zz': not defined (use 'let' to create a new binding)
+cannot assign to 'b' (f64) from a field of type i32
+'a' is assigned by two parts of the pattern
+field 'w' not found in P
+cannot take apart a value of a type that is no tuple or struct: i32
+integer literal at f64: write 2.0
+```
+
+```ents
+type P = (x: i32, y: i32)
+type Q = (x: i32, y: Q)
+type A = [2]A
+type B = (C, i32)
+type C = (B, i32)
+type P = (z: i32)
+type D = [0]i32
+type E = [-1]i32
+type F = [2.5]i32
+type G = Nope
+func f() {}
+```
+
+```errors
+'P' is already declared (first declared at 1:6)
+type 'Q' contains itself: a type can only refer to itself through a pointer or a slice
+type 'A' contains itself: a type can only refer to itself through a pointer or a slice
+type 'C' contains itself: a type can only refer to itself through a pointer or a slice
+array length cannot be negative: it is -1
+array length must be an integer: it is float(2.5)
+unknown type 'Nope'
+```
+
+```ents
+type P = (x: i32, y: i32)
+type Count = u32
+func f(p: P, n: i32, a: [3]u8) {
+  let b = Foo(1)
+  let d = p.z
+  let e = p.0
+  let g = (1, 2).5
+  let h = a[5]
+  let i = a[n]
+  let j = n.x
+  let k = p[0]
+  let l = n[0]
+  let m = a.ptr
+  let o = a.x
+  let q = a[1.5]
+  let r = a[-1]
+}
+```
+
+```errors
+unknown identifier 'Foo'
+no field 'z' on type P
+invalid tuple index
+index 5 out of bounds for [3]u8
+dynamic index on value type [3]u8 — use a pointer or slice for dynamic access
+no field 'x' on type i32
+cannot index type P — indexing requires an array, slice, or pointer type
+cannot index type i32 — indexing requires an array, slice, or pointer type
+cannot take .ptr of [3]u8: a fixed array held by value has no address
+no field 'x' on type [3]u8
+an index must be an integer of at most 32 bits, not float(1.5)
+index -1 out of bounds for [3]u8
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(p: P, q: P, n: i32, a: [3]u8) {
+  let b = p + q
+  let c = p == q
+  let d = !p
+  let e = -p
+  let g = p < q
+  let h = a + a
+  let i = a == a
+  if p { }
+  while a { }
+  let j = p && q
+  let k = p + 1
+  let l = n + p
+}
+```
+
+```errors
+'+' cannot be applied to P and P
+'==' cannot be applied to P and P
+operand of '!' must be bool, not P
+'-' needs a number, not P
+'<' cannot be applied to P and P
+'+' cannot be applied to [3]u8 and [3]u8
+'==' cannot be applied to [3]u8 and [3]u8
+condition must be bool, not P
+condition must be bool, not [3]u8
+operand of '&&' must be bool, not P
+operand of '&&' must be bool, not P
+'+' cannot be applied to P and int(1)
+'+' cannot be applied to i32 and P
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(p: P, n: i32, a: [3]u8) {
+  p.x = 1.5
+  p.z = 1
+  a[5] = 1
+  a[n] = 1
+  p.x.y = 1
+  n.x = 1
+  p = 1
+  p = (1, 2, 3)
+  a = [1, 2]
+  a[0] = 300
+  p.x += 1.5
+  p += p
+}
+```
+
+```errors
+cannot assign float(1.5) to i32
+no field 'z' on type P
+index 5 out of bounds for [3]u8
+dynamic index on value type [3]u8 — use a pointer or slice for dynamic access
+no field 'y' on type i32
+no field 'x' on type i32
+cannot assign int(1) to P
+cannot assign (int(1), int(2), int(3)) to P
+cannot assign [2]int(1|2) to [3]u8
+cannot assign int(300) to u8
+cannot assign float(1.5) to i32
+'+=' cannot be applied to P and P
+```
+
+```ents
+type P = (x: i32, y: i32)
+func g(p: P) -> P => p
+func f(n: i32, a: [3]u8) -> P {
+  let b: [3]u8 = [1, 2]
+  let c: [2]u8 = [1, 2, 3]
+  let d = [1; -1]
+  let e = [1; 2.5]
+  let h = [1; n]
+  let i = []
+  let k: P = (1, 2, 3)
+  let l = g(n)
+  let m = g((1, 2, 3))
+  let o = g(a)
+  return a
+}
+```
+
+```errors
+cannot assign [2]int(1|2) to [3]u8
+cannot assign [3]int(1|2|3) to [2]u8
+repeat count cannot be negative
+repeat count must be a compile-time integer
+repeat count must be a compile-time integer
+cannot infer element type of empty array literal
+cannot assign (int(1), int(2), int(3)) to P
+argument 1: cannot assign i32 to P
+argument 1: cannot assign (int(1), int(2), int(3)) to P
+argument 1: cannot assign [3]u8 to P
+cannot assign [3]u8 to P
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, p: P, a: [3]u8) -> i32 {
+  let b = if c { p } else { a }
+  let d = if c { p } else { 1 }
+  let e = if c { (1, 2) } else { (1.5, 2) }
+  let g = if c { [1, 2] } else { [1, 2, 3] }
+  let h = (y: 1, 2)
+  let i = (x: 1, x: 2)
+  let j = [1, 2.5]
+  let k = [p, a]
+  let l = [1, true]
+  return 0
+}
+```
+
+```errors
+branches have different types: P and [3]u8: give the value its type, as in let v: T = ..., and each branch is checked against T
+branches have different types: P and int(1): give the value its type, as in let v: T = ..., and each branch is checked against T
+integer and float literals do not mix: write 1.0
+branches have different types: [2]int(1|2) and [3]int(1|2|3): give the value its type, as in let v: T = ..., and each branch is checked against T
+(x: i32, x: i32): field 'x' is given twice
+integer and float literals do not mix: write 1.0
+elements have different types: P and [3]u8 (cast one explicitly)
+elements have different types: bool and int(1) (cast one explicitly)
+```
+
+```ents
+type P = (x: i32, y: i32)
+func two() -> (i32, i32) => (1, 2)
+func named() -> (a: i32, b: i32) {
+  a = 1
+}
+func h() -> (a: i32, b: i32) {
+  return (1, 2, 3)
+}
+func i() -> (a: i32, b: i32) {
+  return (b: 1, c: 2)
+}
+func j() -> (i32, i32) {
+  return 1
+}
+func k() -> P {
+  return (1.5, 2)
+}
+func l() -> (i32, i32) {
+  let x: i32 = two()
+  return two().2
+}
+```
+
+```errors
+'b' may be unassigned here: assign it on every path before returning
+cannot assign (int(1), int(2), int(3)) to (a: i32, b: i32)
+field 'c' not found in (a: i32, b: i32), whose fields are a and b
+cannot assign int(1) to (i32, i32)
+cannot assign float(1.5) to i32
+cannot assign (i32, i32) to i32
+invalid tuple index
+```
+
+```ents
+type P = (x: i32, y: i32)
+global g: P = (1, 2, 3)
+global h: P = (x: 1)
+global i: [2]u8 = [1, 300]
+global k: P
+func f() -> i32 => 1
+def d = (1, 2)
+def e = P(1, 2)
+```
+
+```errors
+cannot assign (int(1), int(2), int(3)) to P
+P expects 2 fields, got 1: no value for y
+cannot assign int(300) to u8
+a global takes a value: global k: P = (0, 0) (it may leave it out only if no value of its type can be written without an address)
+def cannot hold a tuple: a def is one number or bool — write a def for each part
+def value must be a compile-time constant
+```
+
+## Names, exports and what a module holds
+
+A function's name starts with a lower-case letter. The parts of an exported global are exported by the names of its registers, which are no other export's. A function takes and gives back at most 1000 registers, with what a nested function captures and writes, and a program's globals and exports are bounded too.
+
+```ents
+func h(x: i32) -> i64 {
+  let y = (x:i64)
+  return y
+}
+func k() -> i64 {
+  let z = (u8, 1)
+  return z
+}
+```
+
+```errors
+'i64' is a type; a type can only be passed for a comptime parameter
+'u8' is a type; a type can only be passed for a comptime parameter
+```
+
+```ents
+func pass(x: [1000]u8, n: u32) -> u8 => x[0]
+```
+
+```errors
+the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+```
+
+```ents
+func f(n: u32) -> u32 {
+  let big: [1000]u32 = [0; 1000]
+  func g() -> u32 => big[0] + n                  // 1001 parameters
+  func h() {                                     // 1001 parameters, 1001 results
+    big[1] = n
+    n = 1
+  }
+  h()
+  return g()
+}
+```
+
+```errors
+the parameters are 1001 registers with the variables 'g' captures, more than the 1000 a wasm function takes — pass a large value by pointer
+the parameters are 1001 registers with the variables 'h' captures, more than the 1000 a wasm function takes — pass a large value by pointer
+the results are 1001 registers with the variables 'h' writes, more than the 1000 a wasm function gives back — give a large value back through a pointer
+```
+
+```ents
+func mixed(p: bool) {
+  let d = [1, 2.0]
+}
+```
+
+```errors
+integer and float literals do not mix: write 1.0
+```
+
+```ents
+func divide(p: bool) -> f64 => (if p { 7 } else { 9 }) / 2
+```
+
+```errors
+integer literal at f64: write the literals it is made of as floats, whose '/' keeps the fraction
+```
+
+```ents
+func Area(w: u32) -> u32 => w * w
+```
+
+```errors
+a function's name starts with a lower-case letter: 'Area' is a type's name (a generic type is declared as func Area(comptime T: type) -> type => ...)
+```
+
+```ents
+func flush() { }
+
+type Pt = (x: i32, y: i32)
+
+func f(n: u32, dirty: bool) {
+  defer if dirty { flush() }
+  defer n + 1
+  defer Pt(1, 2)
+}
+```
+
+```errors
+defer takes a call: defer f(x)
+defer takes a call: defer f(x)
+defer takes a call of a function: Pt(...) makes a value, which nothing would take
+```
+
+```ents
+export global size: (w: i32, h: i32) = (1, 2)
+export func size_w() -> i32 => 1
+```
+
+```errors
+export name 'size_w' is used twice: give one an explicit name, as in export "size_w_2" func size_w(...)
+```
+
+```ents
+export global g: (a_b: u32, a: (b: u32, c: u32)) = (1, (2, 3))
+```
+
+```errors
+export name 'g_a_b' is given to two parts of global 'g': rename one of the fields whose names make it
+```
+
+```ents
+type Step = (dx: i32, dy: i32)
+func step(k: u32) -> Step => if k == 0 { Step(1, 0) } else { Step(0, 1) }
+export "f" func f() -> i32 => (step(0) as (i32, i32)).0
+```
+
+```ents
+func h(p: (x: i8, y: i8)) -> (i32, i32) => p as (i32, i32)
+```
+
+```errors
+cannot cast (x: i8, y: i8) to (i32, i32)
+```
+
+```ents
+type Step = (dx: i32, dy: i32)
+type Edge = (a: i32, b: i32)
+
+func f(t: (i32, i32)) -> Step => t
+func g(e: Edge) -> Step => e
+```
+
+```errors
+cannot assign (i32, i32) to Step
+cannot assign Edge to Step
+```
+
+```ents
+global big: [70000]u8 = [0; 70000]
+func fill(c: bool) -> u8 { let v = big return v[0] }
+```
+
+```errors
+type '[70000]u8' is too large: written out in full it has more than 65536 parts
+```
+
+```ents
+func a(x: [600]u8) -> u8 => x[0]
+func fill(x: [600]u8) -> u8 { return a(x) + a(x) + a(x) }
+```
+
+```ents
+func f(x: u32) -> u32 => x / 2
+export "g" func g(a: u32) -> u32 {
+  let _ = f(a)
+  let _ = a + 1
+  let _: u64 = a / a
+  let _ = (f(a), a, a / a)
+  return a
+}
+```
+
+```ents
+export global a: [65535]u8 = [0; 65535]
+export global b: [65535]u8 = [0; 65535]
+```
+
+```errors
+the program exports more than 100000 wasm functions, globals and memories, the most a wasm module has (here b: [65535]u8 is 65535) — share a large value through memory, behind a pointer
+```
+
+```ents
+export "f" func f(c: bool) -> u32 {
+  if c { let t: u32 = 1 return t } else { let t: u32 = 2 return t }
+}
+```
+
+```ents
+export "f" func f(c: bool) -> u32 {
+  if c { let t: u32 = 1 return t } else { let t: u64 = 2 return t to u32 }
+}
+```
+
+```ents
+type P = (x: u32, y: u32)
+export "f" func f(c: bool) -> u32 {
+  let p = P(1, 2)
+  if c { let p_x: u32 = 1 return p_x } else { let q: P = (y: p.x, x: p.y) return q.x }
+}
+```
+
+```ents
+type P = (x: u32, y: u32)
+global g: P = (1, 2)
+global h = [1, 2, 3]
+export global size: (w: i32, h: i32) = (640, 480)
+export "f" func f(c: bool) -> u32 {
+  g.x = 5
+  g = (y: g.x, x: g.y)
+  h[1] = 7
+  size.w += 1
+  return g.x + g.y
+}
+```
+
+## The registers of a signature
+
+The parameters of a function are at most 1000 registers, and so are its results, said at the parameter or the result that goes over; an inline function's too.
+
+```ents
+func f(a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32, a6: i32, a7: i32, a8: i32, a9: i32, a10: i32, a11: i32, a12: i32, a13: i32, a14: i32, a15: i32, a16: i32, a17: i32, a18: i32, a19: i32, a20: i32, a21: i32, a22: i32, a23: i32, a24: i32, a25: i32, a26: i32, a27: i32, a28: i32, a29: i32, a30: i32, a31: i32, a32: i32, a33: i32, a34: i32, a35: i32, a36: i32, a37: i32, a38: i32, a39: i32, a40: i32, a41: i32, a42: i32, a43: i32, a44: i32, a45: i32, a46: i32, a47: i32, a48: i32, a49: i32, a50: i32, a51: i32, a52: i32, a53: i32, a54: i32, a55: i32, a56: i32, a57: i32, a58: i32, a59: i32, a60: i32, a61: i32, a62: i32, a63: i32, a64: i32, a65: i32, a66: i32, a67: i32, a68: i32, a69: i32, a70: i32, a71: i32, a72: i32, a73: i32, a74: i32, a75: i32, a76: i32, a77: i32, a78: i32, a79: i32, a80: i32, a81: i32, a82: i32, a83: i32, a84: i32, a85: i32, a86: i32, a87: i32, a88: i32, a89: i32, a90: i32, a91: i32, a92: i32, a93: i32, a94: i32, a95: i32, a96: i32, a97: i32, a98: i32, a99: i32, a100: i32, a101: i32, a102: i32, a103: i32, a104: i32, a105: i32, a106: i32, a107: i32, a108: i32, a109: i32, a110: i32, a111: i32, a112: i32, a113: i32, a114: i32, a115: i32, a116: i32, a117: i32, a118: i32, a119: i32, a120: i32, a121: i32, a122: i32, a123: i32, a124: i32, a125: i32, a126: i32, a127: i32, a128: i32, a129: i32, a130: i32, a131: i32, a132: i32, a133: i32, a134: i32, a135: i32, a136: i32, a137: i32, a138: i32, a139: i32, a140: i32, a141: i32, a142: i32, a143: i32, a144: i32, a145: i32, a146: i32, a147: i32, a148: i32, a149: i32, a150: i32, a151: i32, a152: i32, a153: i32, a154: i32, a155: i32, a156: i32, a157: i32, a158: i32, a159: i32, a160: i32, a161: i32, a162: i32, a163: i32, a164: i32, a165: i32, a166: i32, a167: i32, a168: i32, a169: i32, a170: i32, a171: i32, a172: i32, a173: i32, a174: i32, a175: i32, a176: i32, a177: i32, a178: i32, a179: i32, a180: i32, a181: i32, a182: i32, a183: i32, a184: i32, a185: i32, a186: i32, a187: i32, a188: i32, a189: i32, a190: i32, a191: i32, a192: i32, a193: i32, a194: i32, a195: i32, a196: i32, a197: i32, a198: i32, a199: i32, a200: i32, a201: i32, a202: i32, a203: i32, a204: i32, a205: i32, a206: i32, a207: i32, a208: i32, a209: i32, a210: i32, a211: i32, a212: i32, a213: i32, a214: i32, a215: i32, a216: i32, a217: i32, a218: i32, a219: i32, a220: i32, a221: i32, a222: i32, a223: i32, a224: i32, a225: i32, a226: i32, a227: i32, a228: i32, a229: i32, a230: i32, a231: i32, a232: i32, a233: i32, a234: i32, a235: i32, a236: i32, a237: i32, a238: i32, a239: i32, a240: i32, a241: i32, a242: i32, a243: i32, a244: i32, a245: i32, a246: i32, a247: i32, a248: i32, a249: i32, a250: i32, a251: i32, a252: i32, a253: i32, a254: i32, a255: i32, a256: i32, a257: i32, a258: i32, a259: i32, a260: i32, a261: i32, a262: i32, a263: i32, a264: i32, a265: i32, a266: i32, a267: i32, a268: i32, a269: i32, a270: i32, a271: i32, a272: i32, a273: i32, a274: i32, a275: i32, a276: i32, a277: i32, a278: i32, a279: i32, a280: i32, a281: i32, a282: i32, a283: i32, a284: i32, a285: i32, a286: i32, a287: i32, a288: i32, a289: i32, a290: i32, a291: i32, a292: i32, a293: i32, a294: i32, a295: i32, a296: i32, a297: i32, a298: i32, a299: i32, a300: i32, a301: i32, a302: i32, a303: i32, a304: i32, a305: i32, a306: i32, a307: i32, a308: i32, a309: i32, a310: i32, a311: i32, a312: i32, a313: i32, a314: i32, a315: i32, a316: i32, a317: i32, a318: i32, a319: i32, a320: i32, a321: i32, a322: i32, a323: i32, a324: i32, a325: i32, a326: i32, a327: i32, a328: i32, a329: i32, a330: i32, a331: i32, a332: i32, a333: i32, a334: i32, a335: i32, a336: i32, a337: i32, a338: i32, a339: i32, a340: i32, a341: i32, a342: i32, a343: i32, a344: i32, a345: i32, a346: i32, a347: i32, a348: i32, a349: i32, a350: i32, a351: i32, a352: i32, a353: i32, a354: i32, a355: i32, a356: i32, a357: i32, a358: i32, a359: i32, a360: i32, a361: i32, a362: i32, a363: i32, a364: i32, a365: i32, a366: i32, a367: i32, a368: i32, a369: i32, a370: i32, a371: i32, a372: i32, a373: i32, a374: i32, a375: i32, a376: i32, a377: i32, a378: i32, a379: i32, a380: i32, a381: i32, a382: i32, a383: i32, a384: i32, a385: i32, a386: i32, a387: i32, a388: i32, a389: i32, a390: i32, a391: i32, a392: i32, a393: i32, a394: i32, a395: i32, a396: i32, a397: i32, a398: i32, a399: i32, a400: i32, a401: i32, a402: i32, a403: i32, a404: i32, a405: i32, a406: i32, a407: i32, a408: i32, a409: i32, a410: i32, a411: i32, a412: i32, a413: i32, a414: i32, a415: i32, a416: i32, a417: i32, a418: i32, a419: i32, a420: i32, a421: i32, a422: i32, a423: i32, a424: i32, a425: i32, a426: i32, a427: i32, a428: i32, a429: i32, a430: i32, a431: i32, a432: i32, a433: i32, a434: i32, a435: i32, a436: i32, a437: i32, a438: i32, a439: i32, a440: i32, a441: i32, a442: i32, a443: i32, a444: i32, a445: i32, a446: i32, a447: i32, a448: i32, a449: i32, a450: i32, a451: i32, a452: i32, a453: i32, a454: i32, a455: i32, a456: i32, a457: i32, a458: i32, a459: i32, a460: i32, a461: i32, a462: i32, a463: i32, a464: i32, a465: i32, a466: i32, a467: i32, a468: i32, a469: i32, a470: i32, a471: i32, a472: i32, a473: i32, a474: i32, a475: i32, a476: i32, a477: i32, a478: i32, a479: i32, a480: i32, a481: i32, a482: i32, a483: i32, a484: i32, a485: i32, a486: i32, a487: i32, a488: i32, a489: i32, a490: i32, a491: i32, a492: i32, a493: i32, a494: i32, a495: i32, a496: i32, a497: i32, a498: i32, a499: i32, a500: i32, a501: i32, a502: i32, a503: i32, a504: i32, a505: i32, a506: i32, a507: i32, a508: i32, a509: i32, a510: i32, a511: i32, a512: i32, a513: i32, a514: i32, a515: i32, a516: i32, a517: i32, a518: i32, a519: i32, a520: i32, a521: i32, a522: i32, a523: i32, a524: i32, a525: i32, a526: i32, a527: i32, a528: i32, a529: i32, a530: i32, a531: i32, a532: i32, a533: i32, a534: i32, a535: i32, a536: i32, a537: i32, a538: i32, a539: i32, a540: i32, a541: i32, a542: i32, a543: i32, a544: i32, a545: i32, a546: i32, a547: i32, a548: i32, a549: i32, a550: i32, a551: i32, a552: i32, a553: i32, a554: i32, a555: i32, a556: i32, a557: i32, a558: i32, a559: i32, a560: i32, a561: i32, a562: i32, a563: i32, a564: i32, a565: i32, a566: i32, a567: i32, a568: i32, a569: i32, a570: i32, a571: i32, a572: i32, a573: i32, a574: i32, a575: i32, a576: i32, a577: i32, a578: i32, a579: i32, a580: i32, a581: i32, a582: i32, a583: i32, a584: i32, a585: i32, a586: i32, a587: i32, a588: i32, a589: i32, a590: i32, a591: i32, a592: i32, a593: i32, a594: i32, a595: i32, a596: i32, a597: i32, a598: i32, a599: i32, a600: i32, a601: i32, a602: i32, a603: i32, a604: i32, a605: i32, a606: i32, a607: i32, a608: i32, a609: i32, a610: i32, a611: i32, a612: i32, a613: i32, a614: i32, a615: i32, a616: i32, a617: i32, a618: i32, a619: i32, a620: i32, a621: i32, a622: i32, a623: i32, a624: i32, a625: i32, a626: i32, a627: i32, a628: i32, a629: i32, a630: i32, a631: i32, a632: i32, a633: i32, a634: i32, a635: i32, a636: i32, a637: i32, a638: i32, a639: i32, a640: i32, a641: i32, a642: i32, a643: i32, a644: i32, a645: i32, a646: i32, a647: i32, a648: i32, a649: i32, a650: i32, a651: i32, a652: i32, a653: i32, a654: i32, a655: i32, a656: i32, a657: i32, a658: i32, a659: i32, a660: i32, a661: i32, a662: i32, a663: i32, a664: i32, a665: i32, a666: i32, a667: i32, a668: i32, a669: i32, a670: i32, a671: i32, a672: i32, a673: i32, a674: i32, a675: i32, a676: i32, a677: i32, a678: i32, a679: i32, a680: i32, a681: i32, a682: i32, a683: i32, a684: i32, a685: i32, a686: i32, a687: i32, a688: i32, a689: i32, a690: i32, a691: i32, a692: i32, a693: i32, a694: i32, a695: i32, a696: i32, a697: i32, a698: i32, a699: i32, a700: i32, a701: i32, a702: i32, a703: i32, a704: i32, a705: i32, a706: i32, a707: i32, a708: i32, a709: i32, a710: i32, a711: i32, a712: i32, a713: i32, a714: i32, a715: i32, a716: i32, a717: i32, a718: i32, a719: i32, a720: i32, a721: i32, a722: i32, a723: i32, a724: i32, a725: i32, a726: i32, a727: i32, a728: i32, a729: i32, a730: i32, a731: i32, a732: i32, a733: i32, a734: i32, a735: i32, a736: i32, a737: i32, a738: i32, a739: i32, a740: i32, a741: i32, a742: i32, a743: i32, a744: i32, a745: i32, a746: i32, a747: i32, a748: i32, a749: i32, a750: i32, a751: i32, a752: i32, a753: i32, a754: i32, a755: i32, a756: i32, a757: i32, a758: i32, a759: i32, a760: i32, a761: i32, a762: i32, a763: i32, a764: i32, a765: i32, a766: i32, a767: i32, a768: i32, a769: i32, a770: i32, a771: i32, a772: i32, a773: i32, a774: i32, a775: i32, a776: i32, a777: i32, a778: i32, a779: i32, a780: i32, a781: i32, a782: i32, a783: i32, a784: i32, a785: i32, a786: i32, a787: i32, a788: i32, a789: i32, a790: i32, a791: i32, a792: i32, a793: i32, a794: i32, a795: i32, a796: i32, a797: i32, a798: i32, a799: i32, a800: i32, a801: i32, a802: i32, a803: i32, a804: i32, a805: i32, a806: i32, a807: i32, a808: i32, a809: i32, a810: i32, a811: i32, a812: i32, a813: i32, a814: i32, a815: i32, a816: i32, a817: i32, a818: i32, a819: i32, a820: i32, a821: i32, a822: i32, a823: i32, a824: i32, a825: i32, a826: i32, a827: i32, a828: i32, a829: i32, a830: i32, a831: i32, a832: i32, a833: i32, a834: i32, a835: i32, a836: i32, a837: i32, a838: i32, a839: i32, a840: i32, a841: i32, a842: i32, a843: i32, a844: i32, a845: i32, a846: i32, a847: i32, a848: i32, a849: i32, a850: i32, a851: i32, a852: i32, a853: i32, a854: i32, a855: i32, a856: i32, a857: i32, a858: i32, a859: i32, a860: i32, a861: i32, a862: i32, a863: i32, a864: i32, a865: i32, a866: i32, a867: i32, a868: i32, a869: i32, a870: i32, a871: i32, a872: i32, a873: i32, a874: i32, a875: i32, a876: i32, a877: i32, a878: i32, a879: i32, a880: i32, a881: i32, a882: i32, a883: i32, a884: i32, a885: i32, a886: i32, a887: i32, a888: i32, a889: i32, a890: i32, a891: i32, a892: i32, a893: i32, a894: i32, a895: i32, a896: i32, a897: i32, a898: i32, a899: i32, a900: i32, a901: i32, a902: i32, a903: i32, a904: i32, a905: i32, a906: i32, a907: i32, a908: i32, a909: i32, a910: i32, a911: i32, a912: i32, a913: i32, a914: i32, a915: i32, a916: i32, a917: i32, a918: i32, a919: i32, a920: i32, a921: i32, a922: i32, a923: i32, a924: i32, a925: i32, a926: i32, a927: i32, a928: i32, a929: i32, a930: i32, a931: i32, a932: i32, a933: i32, a934: i32, a935: i32, a936: i32, a937: i32, a938: i32, a939: i32, a940: i32, a941: i32, a942: i32, a943: i32, a944: i32, a945: i32, a946: i32, a947: i32, a948: i32, a949: i32, a950: i32, a951: i32, a952: i32, a953: i32, a954: i32, a955: i32, a956: i32, a957: i32, a958: i32, a959: i32, a960: i32, a961: i32, a962: i32, a963: i32, a964: i32, a965: i32, a966: i32, a967: i32, a968: i32, a969: i32, a970: i32, a971: i32, a972: i32, a973: i32, a974: i32, a975: i32, a976: i32, a977: i32, a978: i32, a979: i32, a980: i32, a981: i32, a982: i32, a983: i32, a984: i32, a985: i32, a986: i32, a987: i32, a988: i32, a989: i32, a990: i32, a991: i32, a992: i32, a993: i32, a994: i32, a995: i32, a996: i32, a997: i32, a998: i32, a999: i32, a1000: i32) -> i32 => a0
+```
+
+```errors
+the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+```
+
+```ents
+func f(a0: i32, a1: i32, a2: i32, a3: i32, a4: i32, a5: i32, a6: i32, a7: i32, a8: i32, a9: i32, a10: i32, a11: i32, a12: i32, a13: i32, a14: i32, a15: i32, a16: i32, a17: i32, a18: i32, a19: i32, a20: i32, a21: i32, a22: i32, a23: i32, a24: i32, a25: i32, a26: i32, a27: i32, a28: i32, a29: i32, a30: i32, a31: i32, a32: i32, a33: i32, a34: i32, a35: i32, a36: i32, a37: i32, a38: i32, a39: i32, a40: i32, a41: i32, a42: i32, a43: i32, a44: i32, a45: i32, a46: i32, a47: i32, a48: i32, a49: i32, a50: i32, a51: i32, a52: i32, a53: i32, a54: i32, a55: i32, a56: i32, a57: i32, a58: i32, a59: i32, a60: i32, a61: i32, a62: i32, a63: i32, a64: i32, a65: i32, a66: i32, a67: i32, a68: i32, a69: i32, a70: i32, a71: i32, a72: i32, a73: i32, a74: i32, a75: i32, a76: i32, a77: i32, a78: i32, a79: i32, a80: i32, a81: i32, a82: i32, a83: i32, a84: i32, a85: i32, a86: i32, a87: i32, a88: i32, a89: i32, a90: i32, a91: i32, a92: i32, a93: i32, a94: i32, a95: i32, a96: i32, a97: i32, a98: i32, a99: i32, a100: i32, a101: i32, a102: i32, a103: i32, a104: i32, a105: i32, a106: i32, a107: i32, a108: i32, a109: i32, a110: i32, a111: i32, a112: i32, a113: i32, a114: i32, a115: i32, a116: i32, a117: i32, a118: i32, a119: i32, a120: i32, a121: i32, a122: i32, a123: i32, a124: i32, a125: i32, a126: i32, a127: i32, a128: i32, a129: i32, a130: i32, a131: i32, a132: i32, a133: i32, a134: i32, a135: i32, a136: i32, a137: i32, a138: i32, a139: i32, a140: i32, a141: i32, a142: i32, a143: i32, a144: i32, a145: i32, a146: i32, a147: i32, a148: i32, a149: i32, a150: i32, a151: i32, a152: i32, a153: i32, a154: i32, a155: i32, a156: i32, a157: i32, a158: i32, a159: i32, a160: i32, a161: i32, a162: i32, a163: i32, a164: i32, a165: i32, a166: i32, a167: i32, a168: i32, a169: i32, a170: i32, a171: i32, a172: i32, a173: i32, a174: i32, a175: i32, a176: i32, a177: i32, a178: i32, a179: i32, a180: i32, a181: i32, a182: i32, a183: i32, a184: i32, a185: i32, a186: i32, a187: i32, a188: i32, a189: i32, a190: i32, a191: i32, a192: i32, a193: i32, a194: i32, a195: i32, a196: i32, a197: i32, a198: i32, a199: i32, a200: i32, a201: i32, a202: i32, a203: i32, a204: i32, a205: i32, a206: i32, a207: i32, a208: i32, a209: i32, a210: i32, a211: i32, a212: i32, a213: i32, a214: i32, a215: i32, a216: i32, a217: i32, a218: i32, a219: i32, a220: i32, a221: i32, a222: i32, a223: i32, a224: i32, a225: i32, a226: i32, a227: i32, a228: i32, a229: i32, a230: i32, a231: i32, a232: i32, a233: i32, a234: i32, a235: i32, a236: i32, a237: i32, a238: i32, a239: i32, a240: i32, a241: i32, a242: i32, a243: i32, a244: i32, a245: i32, a246: i32, a247: i32, a248: i32, a249: i32, a250: i32, a251: i32, a252: i32, a253: i32, a254: i32, a255: i32, a256: i32, a257: i32, a258: i32, a259: i32, a260: i32, a261: i32, a262: i32, a263: i32, a264: i32, a265: i32, a266: i32, a267: i32, a268: i32, a269: i32, a270: i32, a271: i32, a272: i32, a273: i32, a274: i32, a275: i32, a276: i32, a277: i32, a278: i32, a279: i32, a280: i32, a281: i32, a282: i32, a283: i32, a284: i32, a285: i32, a286: i32, a287: i32, a288: i32, a289: i32, a290: i32, a291: i32, a292: i32, a293: i32, a294: i32, a295: i32, a296: i32, a297: i32, a298: i32, a299: i32, a300: i32, a301: i32, a302: i32, a303: i32, a304: i32, a305: i32, a306: i32, a307: i32, a308: i32, a309: i32, a310: i32, a311: i32, a312: i32, a313: i32, a314: i32, a315: i32, a316: i32, a317: i32, a318: i32, a319: i32, a320: i32, a321: i32, a322: i32, a323: i32, a324: i32, a325: i32, a326: i32, a327: i32, a328: i32, a329: i32, a330: i32, a331: i32, a332: i32, a333: i32, a334: i32, a335: i32, a336: i32, a337: i32, a338: i32, a339: i32, a340: i32, a341: i32, a342: i32, a343: i32, a344: i32, a345: i32, a346: i32, a347: i32, a348: i32, a349: i32, a350: i32, a351: i32, a352: i32, a353: i32, a354: i32, a355: i32, a356: i32, a357: i32, a358: i32, a359: i32, a360: i32, a361: i32, a362: i32, a363: i32, a364: i32, a365: i32, a366: i32, a367: i32, a368: i32, a369: i32, a370: i32, a371: i32, a372: i32, a373: i32, a374: i32, a375: i32, a376: i32, a377: i32, a378: i32, a379: i32, a380: i32, a381: i32, a382: i32, a383: i32, a384: i32, a385: i32, a386: i32, a387: i32, a388: i32, a389: i32, a390: i32, a391: i32, a392: i32, a393: i32, a394: i32, a395: i32, a396: i32, a397: i32, a398: i32, a399: i32, a400: i32, a401: i32, a402: i32, a403: i32, a404: i32, a405: i32, a406: i32, a407: i32, a408: i32, a409: i32, a410: i32, a411: i32, a412: i32, a413: i32, a414: i32, a415: i32, a416: i32, a417: i32, a418: i32, a419: i32, a420: i32, a421: i32, a422: i32, a423: i32, a424: i32, a425: i32, a426: i32, a427: i32, a428: i32, a429: i32, a430: i32, a431: i32, a432: i32, a433: i32, a434: i32, a435: i32, a436: i32, a437: i32, a438: i32, a439: i32, a440: i32, a441: i32, a442: i32, a443: i32, a444: i32, a445: i32, a446: i32, a447: i32, a448: i32, a449: i32, a450: i32, a451: i32, a452: i32, a453: i32, a454: i32, a455: i32, a456: i32, a457: i32, a458: i32, a459: i32, a460: i32, a461: i32, a462: i32, a463: i32, a464: i32, a465: i32, a466: i32, a467: i32, a468: i32, a469: i32, a470: i32, a471: i32, a472: i32, a473: i32, a474: i32, a475: i32, a476: i32, a477: i32, a478: i32, a479: i32, a480: i32, a481: i32, a482: i32, a483: i32, a484: i32, a485: i32, a486: i32, a487: i32, a488: i32, a489: i32, a490: i32, a491: i32, a492: i32, a493: i32, a494: i32, a495: i32, a496: i32, a497: i32, a498: i32, a499: i32, a500: i32, a501: i32, a502: i32, a503: i32, a504: i32, a505: i32, a506: i32, a507: i32, a508: i32, a509: i32, a510: i32, a511: i32, a512: i32, a513: i32, a514: i32, a515: i32, a516: i32, a517: i32, a518: i32, a519: i32, a520: i32, a521: i32, a522: i32, a523: i32, a524: i32, a525: i32, a526: i32, a527: i32, a528: i32, a529: i32, a530: i32, a531: i32, a532: i32, a533: i32, a534: i32, a535: i32, a536: i32, a537: i32, a538: i32, a539: i32, a540: i32, a541: i32, a542: i32, a543: i32, a544: i32, a545: i32, a546: i32, a547: i32, a548: i32, a549: i32, a550: i32, a551: i32, a552: i32, a553: i32, a554: i32, a555: i32, a556: i32, a557: i32, a558: i32, a559: i32, a560: i32, a561: i32, a562: i32, a563: i32, a564: i32, a565: i32, a566: i32, a567: i32, a568: i32, a569: i32, a570: i32, a571: i32, a572: i32, a573: i32, a574: i32, a575: i32, a576: i32, a577: i32, a578: i32, a579: i32, a580: i32, a581: i32, a582: i32, a583: i32, a584: i32, a585: i32, a586: i32, a587: i32, a588: i32, a589: i32, a590: i32, a591: i32, a592: i32, a593: i32, a594: i32, a595: i32, a596: i32, a597: i32, a598: i32, a599: i32, a600: i32, a601: i32, a602: i32, a603: i32, a604: i32, a605: i32, a606: i32, a607: i32, a608: i32, a609: i32, a610: i32, a611: i32, a612: i32, a613: i32, a614: i32, a615: i32, a616: i32, a617: i32, a618: i32, a619: i32, a620: i32, a621: i32, a622: i32, a623: i32, a624: i32, a625: i32, a626: i32, a627: i32, a628: i32, a629: i32, a630: i32, a631: i32, a632: i32, a633: i32, a634: i32, a635: i32, a636: i32, a637: i32, a638: i32, a639: i32, a640: i32, a641: i32, a642: i32, a643: i32, a644: i32, a645: i32, a646: i32, a647: i32, a648: i32, a649: i32, a650: i32, a651: i32, a652: i32, a653: i32, a654: i32, a655: i32, a656: i32, a657: i32, a658: i32, a659: i32, a660: i32, a661: i32, a662: i32, a663: i32, a664: i32, a665: i32, a666: i32, a667: i32, a668: i32, a669: i32, a670: i32, a671: i32, a672: i32, a673: i32, a674: i32, a675: i32, a676: i32, a677: i32, a678: i32, a679: i32, a680: i32, a681: i32, a682: i32, a683: i32, a684: i32, a685: i32, a686: i32, a687: i32, a688: i32, a689: i32, a690: i32, a691: i32, a692: i32, a693: i32, a694: i32, a695: i32, a696: i32, a697: i32, a698: i32, a699: i32, a700: i32, a701: i32, a702: i32, a703: i32, a704: i32, a705: i32, a706: i32, a707: i32, a708: i32, a709: i32, a710: i32, a711: i32, a712: i32, a713: i32, a714: i32, a715: i32, a716: i32, a717: i32, a718: i32, a719: i32, a720: i32, a721: i32, a722: i32, a723: i32, a724: i32, a725: i32, a726: i32, a727: i32, a728: i32, a729: i32, a730: i32, a731: i32, a732: i32, a733: i32, a734: i32, a735: i32, a736: i32, a737: i32, a738: i32, a739: i32, a740: i32, a741: i32, a742: i32, a743: i32, a744: i32, a745: i32, a746: i32, a747: i32, a748: i32, a749: i32, a750: i32, a751: i32, a752: i32, a753: i32, a754: i32, a755: i32, a756: i32, a757: i32, a758: i32, a759: i32, a760: i32, a761: i32, a762: i32, a763: i32, a764: i32, a765: i32, a766: i32, a767: i32, a768: i32, a769: i32, a770: i32, a771: i32, a772: i32, a773: i32, a774: i32, a775: i32, a776: i32, a777: i32, a778: i32, a779: i32, a780: i32, a781: i32, a782: i32, a783: i32, a784: i32, a785: i32, a786: i32, a787: i32, a788: i32, a789: i32, a790: i32, a791: i32, a792: i32, a793: i32, a794: i32, a795: i32, a796: i32, a797: i32, a798: i32, a799: i32, a800: i32, a801: i32, a802: i32, a803: i32, a804: i32, a805: i32, a806: i32, a807: i32, a808: i32, a809: i32, a810: i32, a811: i32, a812: i32, a813: i32, a814: i32, a815: i32, a816: i32, a817: i32, a818: i32, a819: i32, a820: i32, a821: i32, a822: i32, a823: i32, a824: i32, a825: i32, a826: i32, a827: i32, a828: i32, a829: i32, a830: i32, a831: i32, a832: i32, a833: i32, a834: i32, a835: i32, a836: i32, a837: i32, a838: i32, a839: i32, a840: i32, a841: i32, a842: i32, a843: i32, a844: i32, a845: i32, a846: i32, a847: i32, a848: i32, a849: i32, a850: i32, a851: i32, a852: i32, a853: i32, a854: i32, a855: i32, a856: i32, a857: i32, a858: i32, a859: i32, a860: i32, a861: i32, a862: i32, a863: i32, a864: i32, a865: i32, a866: i32, a867: i32, a868: i32, a869: i32, a870: i32, a871: i32, a872: i32, a873: i32, a874: i32, a875: i32, a876: i32, a877: i32, a878: i32, a879: i32, a880: i32, a881: i32, a882: i32, a883: i32, a884: i32, a885: i32, a886: i32, a887: i32, a888: i32, a889: i32, a890: i32, a891: i32, a892: i32, a893: i32, a894: i32, a895: i32, a896: i32, a897: i32, a898: i32, a899: i32, a900: i32, a901: i32, a902: i32, a903: i32, a904: i32, a905: i32, a906: i32, a907: i32, a908: i32, a909: i32, a910: i32, a911: i32, a912: i32, a913: i32, a914: i32, a915: i32, a916: i32, a917: i32, a918: i32, a919: i32, a920: i32, a921: i32, a922: i32, a923: i32, a924: i32, a925: i32, a926: i32, a927: i32, a928: i32, a929: i32, a930: i32, a931: i32, a932: i32, a933: i32, a934: i32, a935: i32, a936: i32, a937: i32, a938: i32, a939: i32, a940: i32, a941: i32, a942: i32, a943: i32, a944: i32, a945: i32, a946: i32, a947: i32, a948: i32, a949: i32, a950: i32, a951: i32, a952: i32, a953: i32, a954: i32, a955: i32, a956: i32, a957: i32, a958: i32, a959: i32, a960: i32, a961: i32, a962: i32, a963: i32, a964: i32, a965: i32, a966: i32, a967: i32, a968: i32, a969: i32, a970: i32, a971: i32, a972: i32, a973: i32, a974: i32, a975: i32, a976: i32, a977: i32, a978: i32, a979: i32, a980: i32, a981: i32, a982: i32, a983: i32, a984: i32, a985: i32, a986: i32, a987: i32, a988: i32, a989: i32, a990: i32, a991: i32, a992: i32, a993: i32, a994: i32, a995: i32, a996: i32, a997: i32, a998: i32, a999: i32) -> i32 => a0
+```
+
+```ents
+func f() -> (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32) => f()
+```
+
+```errors
+the results are 1001 registers, more than the 1000 a wasm function gives back — give a large value back through a pointer
+```
+
+```ents
+func f() -> (r0: i32, r1: i32, r2: i32, r3: i32, r4: i32, r5: i32, r6: i32, r7: i32, r8: i32, r9: i32, r10: i32, r11: i32, r12: i32, r13: i32, r14: i32, r15: i32, r16: i32, r17: i32, r18: i32, r19: i32, r20: i32, r21: i32, r22: i32, r23: i32, r24: i32, r25: i32, r26: i32, r27: i32, r28: i32, r29: i32, r30: i32, r31: i32, r32: i32, r33: i32, r34: i32, r35: i32, r36: i32, r37: i32, r38: i32, r39: i32, r40: i32, r41: i32, r42: i32, r43: i32, r44: i32, r45: i32, r46: i32, r47: i32, r48: i32, r49: i32, r50: i32, r51: i32, r52: i32, r53: i32, r54: i32, r55: i32, r56: i32, r57: i32, r58: i32, r59: i32, r60: i32, r61: i32, r62: i32, r63: i32, r64: i32, r65: i32, r66: i32, r67: i32, r68: i32, r69: i32, r70: i32, r71: i32, r72: i32, r73: i32, r74: i32, r75: i32, r76: i32, r77: i32, r78: i32, r79: i32, r80: i32, r81: i32, r82: i32, r83: i32, r84: i32, r85: i32, r86: i32, r87: i32, r88: i32, r89: i32, r90: i32, r91: i32, r92: i32, r93: i32, r94: i32, r95: i32, r96: i32, r97: i32, r98: i32, r99: i32, r100: i32, r101: i32, r102: i32, r103: i32, r104: i32, r105: i32, r106: i32, r107: i32, r108: i32, r109: i32, r110: i32, r111: i32, r112: i32, r113: i32, r114: i32, r115: i32, r116: i32, r117: i32, r118: i32, r119: i32, r120: i32, r121: i32, r122: i32, r123: i32, r124: i32, r125: i32, r126: i32, r127: i32, r128: i32, r129: i32, r130: i32, r131: i32, r132: i32, r133: i32, r134: i32, r135: i32, r136: i32, r137: i32, r138: i32, r139: i32, r140: i32, r141: i32, r142: i32, r143: i32, r144: i32, r145: i32, r146: i32, r147: i32, r148: i32, r149: i32, r150: i32, r151: i32, r152: i32, r153: i32, r154: i32, r155: i32, r156: i32, r157: i32, r158: i32, r159: i32, r160: i32, r161: i32, r162: i32, r163: i32, r164: i32, r165: i32, r166: i32, r167: i32, r168: i32, r169: i32, r170: i32, r171: i32, r172: i32, r173: i32, r174: i32, r175: i32, r176: i32, r177: i32, r178: i32, r179: i32, r180: i32, r181: i32, r182: i32, r183: i32, r184: i32, r185: i32, r186: i32, r187: i32, r188: i32, r189: i32, r190: i32, r191: i32, r192: i32, r193: i32, r194: i32, r195: i32, r196: i32, r197: i32, r198: i32, r199: i32, r200: i32, r201: i32, r202: i32, r203: i32, r204: i32, r205: i32, r206: i32, r207: i32, r208: i32, r209: i32, r210: i32, r211: i32, r212: i32, r213: i32, r214: i32, r215: i32, r216: i32, r217: i32, r218: i32, r219: i32, r220: i32, r221: i32, r222: i32, r223: i32, r224: i32, r225: i32, r226: i32, r227: i32, r228: i32, r229: i32, r230: i32, r231: i32, r232: i32, r233: i32, r234: i32, r235: i32, r236: i32, r237: i32, r238: i32, r239: i32, r240: i32, r241: i32, r242: i32, r243: i32, r244: i32, r245: i32, r246: i32, r247: i32, r248: i32, r249: i32, r250: i32, r251: i32, r252: i32, r253: i32, r254: i32, r255: i32, r256: i32, r257: i32, r258: i32, r259: i32, r260: i32, r261: i32, r262: i32, r263: i32, r264: i32, r265: i32, r266: i32, r267: i32, r268: i32, r269: i32, r270: i32, r271: i32, r272: i32, r273: i32, r274: i32, r275: i32, r276: i32, r277: i32, r278: i32, r279: i32, r280: i32, r281: i32, r282: i32, r283: i32, r284: i32, r285: i32, r286: i32, r287: i32, r288: i32, r289: i32, r290: i32, r291: i32, r292: i32, r293: i32, r294: i32, r295: i32, r296: i32, r297: i32, r298: i32, r299: i32, r300: i32, r301: i32, r302: i32, r303: i32, r304: i32, r305: i32, r306: i32, r307: i32, r308: i32, r309: i32, r310: i32, r311: i32, r312: i32, r313: i32, r314: i32, r315: i32, r316: i32, r317: i32, r318: i32, r319: i32, r320: i32, r321: i32, r322: i32, r323: i32, r324: i32, r325: i32, r326: i32, r327: i32, r328: i32, r329: i32, r330: i32, r331: i32, r332: i32, r333: i32, r334: i32, r335: i32, r336: i32, r337: i32, r338: i32, r339: i32, r340: i32, r341: i32, r342: i32, r343: i32, r344: i32, r345: i32, r346: i32, r347: i32, r348: i32, r349: i32, r350: i32, r351: i32, r352: i32, r353: i32, r354: i32, r355: i32, r356: i32, r357: i32, r358: i32, r359: i32, r360: i32, r361: i32, r362: i32, r363: i32, r364: i32, r365: i32, r366: i32, r367: i32, r368: i32, r369: i32, r370: i32, r371: i32, r372: i32, r373: i32, r374: i32, r375: i32, r376: i32, r377: i32, r378: i32, r379: i32, r380: i32, r381: i32, r382: i32, r383: i32, r384: i32, r385: i32, r386: i32, r387: i32, r388: i32, r389: i32, r390: i32, r391: i32, r392: i32, r393: i32, r394: i32, r395: i32, r396: i32, r397: i32, r398: i32, r399: i32, r400: i32, r401: i32, r402: i32, r403: i32, r404: i32, r405: i32, r406: i32, r407: i32, r408: i32, r409: i32, r410: i32, r411: i32, r412: i32, r413: i32, r414: i32, r415: i32, r416: i32, r417: i32, r418: i32, r419: i32, r420: i32, r421: i32, r422: i32, r423: i32, r424: i32, r425: i32, r426: i32, r427: i32, r428: i32, r429: i32, r430: i32, r431: i32, r432: i32, r433: i32, r434: i32, r435: i32, r436: i32, r437: i32, r438: i32, r439: i32, r440: i32, r441: i32, r442: i32, r443: i32, r444: i32, r445: i32, r446: i32, r447: i32, r448: i32, r449: i32, r450: i32, r451: i32, r452: i32, r453: i32, r454: i32, r455: i32, r456: i32, r457: i32, r458: i32, r459: i32, r460: i32, r461: i32, r462: i32, r463: i32, r464: i32, r465: i32, r466: i32, r467: i32, r468: i32, r469: i32, r470: i32, r471: i32, r472: i32, r473: i32, r474: i32, r475: i32, r476: i32, r477: i32, r478: i32, r479: i32, r480: i32, r481: i32, r482: i32, r483: i32, r484: i32, r485: i32, r486: i32, r487: i32, r488: i32, r489: i32, r490: i32, r491: i32, r492: i32, r493: i32, r494: i32, r495: i32, r496: i32, r497: i32, r498: i32, r499: i32, r500: i32, r501: i32, r502: i32, r503: i32, r504: i32, r505: i32, r506: i32, r507: i32, r508: i32, r509: i32, r510: i32, r511: i32, r512: i32, r513: i32, r514: i32, r515: i32, r516: i32, r517: i32, r518: i32, r519: i32, r520: i32, r521: i32, r522: i32, r523: i32, r524: i32, r525: i32, r526: i32, r527: i32, r528: i32, r529: i32, r530: i32, r531: i32, r532: i32, r533: i32, r534: i32, r535: i32, r536: i32, r537: i32, r538: i32, r539: i32, r540: i32, r541: i32, r542: i32, r543: i32, r544: i32, r545: i32, r546: i32, r547: i32, r548: i32, r549: i32, r550: i32, r551: i32, r552: i32, r553: i32, r554: i32, r555: i32, r556: i32, r557: i32, r558: i32, r559: i32, r560: i32, r561: i32, r562: i32, r563: i32, r564: i32, r565: i32, r566: i32, r567: i32, r568: i32, r569: i32, r570: i32, r571: i32, r572: i32, r573: i32, r574: i32, r575: i32, r576: i32, r577: i32, r578: i32, r579: i32, r580: i32, r581: i32, r582: i32, r583: i32, r584: i32, r585: i32, r586: i32, r587: i32, r588: i32, r589: i32, r590: i32, r591: i32, r592: i32, r593: i32, r594: i32, r595: i32, r596: i32, r597: i32, r598: i32, r599: i32, r600: i32, r601: i32, r602: i32, r603: i32, r604: i32, r605: i32, r606: i32, r607: i32, r608: i32, r609: i32, r610: i32, r611: i32, r612: i32, r613: i32, r614: i32, r615: i32, r616: i32, r617: i32, r618: i32, r619: i32, r620: i32, r621: i32, r622: i32, r623: i32, r624: i32, r625: i32, r626: i32, r627: i32, r628: i32, r629: i32, r630: i32, r631: i32, r632: i32, r633: i32, r634: i32, r635: i32, r636: i32, r637: i32, r638: i32, r639: i32, r640: i32, r641: i32, r642: i32, r643: i32, r644: i32, r645: i32, r646: i32, r647: i32, r648: i32, r649: i32, r650: i32, r651: i32, r652: i32, r653: i32, r654: i32, r655: i32, r656: i32, r657: i32, r658: i32, r659: i32, r660: i32, r661: i32, r662: i32, r663: i32, r664: i32, r665: i32, r666: i32, r667: i32, r668: i32, r669: i32, r670: i32, r671: i32, r672: i32, r673: i32, r674: i32, r675: i32, r676: i32, r677: i32, r678: i32, r679: i32, r680: i32, r681: i32, r682: i32, r683: i32, r684: i32, r685: i32, r686: i32, r687: i32, r688: i32, r689: i32, r690: i32, r691: i32, r692: i32, r693: i32, r694: i32, r695: i32, r696: i32, r697: i32, r698: i32, r699: i32, r700: i32, r701: i32, r702: i32, r703: i32, r704: i32, r705: i32, r706: i32, r707: i32, r708: i32, r709: i32, r710: i32, r711: i32, r712: i32, r713: i32, r714: i32, r715: i32, r716: i32, r717: i32, r718: i32, r719: i32, r720: i32, r721: i32, r722: i32, r723: i32, r724: i32, r725: i32, r726: i32, r727: i32, r728: i32, r729: i32, r730: i32, r731: i32, r732: i32, r733: i32, r734: i32, r735: i32, r736: i32, r737: i32, r738: i32, r739: i32, r740: i32, r741: i32, r742: i32, r743: i32, r744: i32, r745: i32, r746: i32, r747: i32, r748: i32, r749: i32, r750: i32, r751: i32, r752: i32, r753: i32, r754: i32, r755: i32, r756: i32, r757: i32, r758: i32, r759: i32, r760: i32, r761: i32, r762: i32, r763: i32, r764: i32, r765: i32, r766: i32, r767: i32, r768: i32, r769: i32, r770: i32, r771: i32, r772: i32, r773: i32, r774: i32, r775: i32, r776: i32, r777: i32, r778: i32, r779: i32, r780: i32, r781: i32, r782: i32, r783: i32, r784: i32, r785: i32, r786: i32, r787: i32, r788: i32, r789: i32, r790: i32, r791: i32, r792: i32, r793: i32, r794: i32, r795: i32, r796: i32, r797: i32, r798: i32, r799: i32, r800: i32, r801: i32, r802: i32, r803: i32, r804: i32, r805: i32, r806: i32, r807: i32, r808: i32, r809: i32, r810: i32, r811: i32, r812: i32, r813: i32, r814: i32, r815: i32, r816: i32, r817: i32, r818: i32, r819: i32, r820: i32, r821: i32, r822: i32, r823: i32, r824: i32, r825: i32, r826: i32, r827: i32, r828: i32, r829: i32, r830: i32, r831: i32, r832: i32, r833: i32, r834: i32, r835: i32, r836: i32, r837: i32, r838: i32, r839: i32, r840: i32, r841: i32, r842: i32, r843: i32, r844: i32, r845: i32, r846: i32, r847: i32, r848: i32, r849: i32, r850: i32, r851: i32, r852: i32, r853: i32, r854: i32, r855: i32, r856: i32, r857: i32, r858: i32, r859: i32, r860: i32, r861: i32, r862: i32, r863: i32, r864: i32, r865: i32, r866: i32, r867: i32, r868: i32, r869: i32, r870: i32, r871: i32, r872: i32, r873: i32, r874: i32, r875: i32, r876: i32, r877: i32, r878: i32, r879: i32, r880: i32, r881: i32, r882: i32, r883: i32, r884: i32, r885: i32, r886: i32, r887: i32, r888: i32, r889: i32, r890: i32, r891: i32, r892: i32, r893: i32, r894: i32, r895: i32, r896: i32, r897: i32, r898: i32, r899: i32, r900: i32, r901: i32, r902: i32, r903: i32, r904: i32, r905: i32, r906: i32, r907: i32, r908: i32, r909: i32, r910: i32, r911: i32, r912: i32, r913: i32, r914: i32, r915: i32, r916: i32, r917: i32, r918: i32, r919: i32, r920: i32, r921: i32, r922: i32, r923: i32, r924: i32, r925: i32, r926: i32, r927: i32, r928: i32, r929: i32, r930: i32, r931: i32, r932: i32, r933: i32, r934: i32, r935: i32, r936: i32, r937: i32, r938: i32, r939: i32, r940: i32, r941: i32, r942: i32, r943: i32, r944: i32, r945: i32, r946: i32, r947: i32, r948: i32, r949: i32, r950: i32, r951: i32, r952: i32, r953: i32, r954: i32, r955: i32, r956: i32, r957: i32, r958: i32, r959: i32, r960: i32, r961: i32, r962: i32, r963: i32, r964: i32, r965: i32, r966: i32, r967: i32, r968: i32, r969: i32, r970: i32, r971: i32, r972: i32, r973: i32, r974: i32, r975: i32, r976: i32, r977: i32, r978: i32, r979: i32, r980: i32, r981: i32, r982: i32, r983: i32, r984: i32, r985: i32, r986: i32, r987: i32, r988: i32, r989: i32, r990: i32, r991: i32, r992: i32, r993: i32, r994: i32, r995: i32, r996: i32, r997: i32, r998: i32, r999: i32, r1000: i32) {
+}
+```
+
+```errors
+the results are 1001 registers, more than the 1000 a wasm function gives back — give a large value back through a pointer
+'r0' may be unassigned here: assign it on every path before returning
+'r1' may be unassigned here: assign it on every path before returning
+'r2' may be unassigned here: assign it on every path before returning
+'r3' may be unassigned here: assign it on every path before returning
+'r4' may be unassigned here: assign it on every path before returning
+'r5' may be unassigned here: assign it on every path before returning
+'r6' may be unassigned here: assign it on every path before returning
+'r7' may be unassigned here: assign it on every path before returning
+'r8' may be unassigned here: assign it on every path before returning
+'r9' may be unassigned here: assign it on every path before returning
+'r10' may be unassigned here: assign it on every path before returning
+'r11' may be unassigned here: assign it on every path before returning
+'r12' may be unassigned here: assign it on every path before returning
+'r13' may be unassigned here: assign it on every path before returning
+'r14' may be unassigned here: assign it on every path before returning
+'r15' may be unassigned here: assign it on every path before returning
+'r16' may be unassigned here: assign it on every path before returning
+'r17' may be unassigned here: assign it on every path before returning
+'r18' may be unassigned here: assign it on every path before returning
+'r19' may be unassigned here: assign it on every path before returning
+'r20' may be unassigned here: assign it on every path before returning
+'r21' may be unassigned here: assign it on every path before returning
+'r22' may be unassigned here: assign it on every path before returning
+'r23' may be unassigned here: assign it on every path before returning
+'r24' may be unassigned here: assign it on every path before returning
+'r25' may be unassigned here: assign it on every path before returning
+'r26' may be unassigned here: assign it on every path before returning
+'r27' may be unassigned here: assign it on every path before returning
+'r28' may be unassigned here: assign it on every path before returning
+'r29' may be unassigned here: assign it on every path before returning
+'r30' may be unassigned here: assign it on every path before returning
+'r31' may be unassigned here: assign it on every path before returning
+'r32' may be unassigned here: assign it on every path before returning
+'r33' may be unassigned here: assign it on every path before returning
+'r34' may be unassigned here: assign it on every path before returning
+'r35' may be unassigned here: assign it on every path before returning
+'r36' may be unassigned here: assign it on every path before returning
+'r37' may be unassigned here: assign it on every path before returning
+'r38' may be unassigned here: assign it on every path before returning
+'r39' may be unassigned here: assign it on every path before returning
+'r40' may be unassigned here: assign it on every path before returning
+'r41' may be unassigned here: assign it on every path before returning
+'r42' may be unassigned here: assign it on every path before returning
+'r43' may be unassigned here: assign it on every path before returning
+'r44' may be unassigned here: assign it on every path before returning
+'r45' may be unassigned here: assign it on every path before returning
+'r46' may be unassigned here: assign it on every path before returning
+'r47' may be unassigned here: assign it on every path before returning
+'r48' may be unassigned here: assign it on every path before returning
+'r49' may be unassigned here: assign it on every path before returning
+'r50' may be unassigned here: assign it on every path before returning
+'r51' may be unassigned here: assign it on every path before returning
+'r52' may be unassigned here: assign it on every path before returning
+'r53' may be unassigned here: assign it on every path before returning
+'r54' may be unassigned here: assign it on every path before returning
+'r55' may be unassigned here: assign it on every path before returning
+'r56' may be unassigned here: assign it on every path before returning
+'r57' may be unassigned here: assign it on every path before returning
+'r58' may be unassigned here: assign it on every path before returning
+'r59' may be unassigned here: assign it on every path before returning
+'r60' may be unassigned here: assign it on every path before returning
+'r61' may be unassigned here: assign it on every path before returning
+'r62' may be unassigned here: assign it on every path before returning
+'r63' may be unassigned here: assign it on every path before returning
+'r64' may be unassigned here: assign it on every path before returning
+'r65' may be unassigned here: assign it on every path before returning
+'r66' may be unassigned here: assign it on every path before returning
+'r67' may be unassigned here: assign it on every path before returning
+'r68' may be unassigned here: assign it on every path before returning
+'r69' may be unassigned here: assign it on every path before returning
+'r70' may be unassigned here: assign it on every path before returning
+'r71' may be unassigned here: assign it on every path before returning
+'r72' may be unassigned here: assign it on every path before returning
+'r73' may be unassigned here: assign it on every path before returning
+'r74' may be unassigned here: assign it on every path before returning
+'r75' may be unassigned here: assign it on every path before returning
+'r76' may be unassigned here: assign it on every path before returning
+'r77' may be unassigned here: assign it on every path before returning
+'r78' may be unassigned here: assign it on every path before returning
+'r79' may be unassigned here: assign it on every path before returning
+'r80' may be unassigned here: assign it on every path before returning
+'r81' may be unassigned here: assign it on every path before returning
+'r82' may be unassigned here: assign it on every path before returning
+'r83' may be unassigned here: assign it on every path before returning
+'r84' may be unassigned here: assign it on every path before returning
+'r85' may be unassigned here: assign it on every path before returning
+'r86' may be unassigned here: assign it on every path before returning
+'r87' may be unassigned here: assign it on every path before returning
+'r88' may be unassigned here: assign it on every path before returning
+'r89' may be unassigned here: assign it on every path before returning
+'r90' may be unassigned here: assign it on every path before returning
+'r91' may be unassigned here: assign it on every path before returning
+'r92' may be unassigned here: assign it on every path before returning
+'r93' may be unassigned here: assign it on every path before returning
+'r94' may be unassigned here: assign it on every path before returning
+'r95' may be unassigned here: assign it on every path before returning
+'r96' may be unassigned here: assign it on every path before returning
+'r97' may be unassigned here: assign it on every path before returning
+'r98' may be unassigned here: assign it on every path before returning
+'r99' may be unassigned here: assign it on every path before returning
+'r100' may be unassigned here: assign it on every path before returning
+'r101' may be unassigned here: assign it on every path before returning
+'r102' may be unassigned here: assign it on every path before returning
+'r103' may be unassigned here: assign it on every path before returning
+'r104' may be unassigned here: assign it on every path before returning
+'r105' may be unassigned here: assign it on every path before returning
+'r106' may be unassigned here: assign it on every path before returning
+'r107' may be unassigned here: assign it on every path before returning
+'r108' may be unassigned here: assign it on every path before returning
+'r109' may be unassigned here: assign it on every path before returning
+'r110' may be unassigned here: assign it on every path before returning
+'r111' may be unassigned here: assign it on every path before returning
+'r112' may be unassigned here: assign it on every path before returning
+'r113' may be unassigned here: assign it on every path before returning
+'r114' may be unassigned here: assign it on every path before returning
+'r115' may be unassigned here: assign it on every path before returning
+'r116' may be unassigned here: assign it on every path before returning
+'r117' may be unassigned here: assign it on every path before returning
+'r118' may be unassigned here: assign it on every path before returning
+'r119' may be unassigned here: assign it on every path before returning
+'r120' may be unassigned here: assign it on every path before returning
+'r121' may be unassigned here: assign it on every path before returning
+'r122' may be unassigned here: assign it on every path before returning
+'r123' may be unassigned here: assign it on every path before returning
+'r124' may be unassigned here: assign it on every path before returning
+'r125' may be unassigned here: assign it on every path before returning
+'r126' may be unassigned here: assign it on every path before returning
+'r127' may be unassigned here: assign it on every path before returning
+'r128' may be unassigned here: assign it on every path before returning
+'r129' may be unassigned here: assign it on every path before returning
+'r130' may be unassigned here: assign it on every path before returning
+'r131' may be unassigned here: assign it on every path before returning
+'r132' may be unassigned here: assign it on every path before returning
+'r133' may be unassigned here: assign it on every path before returning
+'r134' may be unassigned here: assign it on every path before returning
+'r135' may be unassigned here: assign it on every path before returning
+'r136' may be unassigned here: assign it on every path before returning
+'r137' may be unassigned here: assign it on every path before returning
+'r138' may be unassigned here: assign it on every path before returning
+'r139' may be unassigned here: assign it on every path before returning
+'r140' may be unassigned here: assign it on every path before returning
+'r141' may be unassigned here: assign it on every path before returning
+'r142' may be unassigned here: assign it on every path before returning
+'r143' may be unassigned here: assign it on every path before returning
+'r144' may be unassigned here: assign it on every path before returning
+'r145' may be unassigned here: assign it on every path before returning
+'r146' may be unassigned here: assign it on every path before returning
+'r147' may be unassigned here: assign it on every path before returning
+'r148' may be unassigned here: assign it on every path before returning
+'r149' may be unassigned here: assign it on every path before returning
+'r150' may be unassigned here: assign it on every path before returning
+'r151' may be unassigned here: assign it on every path before returning
+'r152' may be unassigned here: assign it on every path before returning
+'r153' may be unassigned here: assign it on every path before returning
+'r154' may be unassigned here: assign it on every path before returning
+'r155' may be unassigned here: assign it on every path before returning
+'r156' may be unassigned here: assign it on every path before returning
+'r157' may be unassigned here: assign it on every path before returning
+'r158' may be unassigned here: assign it on every path before returning
+'r159' may be unassigned here: assign it on every path before returning
+'r160' may be unassigned here: assign it on every path before returning
+'r161' may be unassigned here: assign it on every path before returning
+'r162' may be unassigned here: assign it on every path before returning
+'r163' may be unassigned here: assign it on every path before returning
+'r164' may be unassigned here: assign it on every path before returning
+'r165' may be unassigned here: assign it on every path before returning
+'r166' may be unassigned here: assign it on every path before returning
+'r167' may be unassigned here: assign it on every path before returning
+'r168' may be unassigned here: assign it on every path before returning
+'r169' may be unassigned here: assign it on every path before returning
+'r170' may be unassigned here: assign it on every path before returning
+'r171' may be unassigned here: assign it on every path before returning
+'r172' may be unassigned here: assign it on every path before returning
+'r173' may be unassigned here: assign it on every path before returning
+'r174' may be unassigned here: assign it on every path before returning
+'r175' may be unassigned here: assign it on every path before returning
+'r176' may be unassigned here: assign it on every path before returning
+'r177' may be unassigned here: assign it on every path before returning
+'r178' may be unassigned here: assign it on every path before returning
+'r179' may be unassigned here: assign it on every path before returning
+'r180' may be unassigned here: assign it on every path before returning
+'r181' may be unassigned here: assign it on every path before returning
+'r182' may be unassigned here: assign it on every path before returning
+'r183' may be unassigned here: assign it on every path before returning
+'r184' may be unassigned here: assign it on every path before returning
+'r185' may be unassigned here: assign it on every path before returning
+'r186' may be unassigned here: assign it on every path before returning
+'r187' may be unassigned here: assign it on every path before returning
+'r188' may be unassigned here: assign it on every path before returning
+'r189' may be unassigned here: assign it on every path before returning
+'r190' may be unassigned here: assign it on every path before returning
+'r191' may be unassigned here: assign it on every path before returning
+'r192' may be unassigned here: assign it on every path before returning
+'r193' may be unassigned here: assign it on every path before returning
+'r194' may be unassigned here: assign it on every path before returning
+'r195' may be unassigned here: assign it on every path before returning
+'r196' may be unassigned here: assign it on every path before returning
+'r197' may be unassigned here: assign it on every path before returning
+'r198' may be unassigned here: assign it on every path before returning
+'r199' may be unassigned here: assign it on every path before returning
+'r200' may be unassigned here: assign it on every path before returning
+'r201' may be unassigned here: assign it on every path before returning
+'r202' may be unassigned here: assign it on every path before returning
+'r203' may be unassigned here: assign it on every path before returning
+'r204' may be unassigned here: assign it on every path before returning
+'r205' may be unassigned here: assign it on every path before returning
+'r206' may be unassigned here: assign it on every path before returning
+'r207' may be unassigned here: assign it on every path before returning
+'r208' may be unassigned here: assign it on every path before returning
+'r209' may be unassigned here: assign it on every path before returning
+'r210' may be unassigned here: assign it on every path before returning
+'r211' may be unassigned here: assign it on every path before returning
+'r212' may be unassigned here: assign it on every path before returning
+'r213' may be unassigned here: assign it on every path before returning
+'r214' may be unassigned here: assign it on every path before returning
+'r215' may be unassigned here: assign it on every path before returning
+'r216' may be unassigned here: assign it on every path before returning
+'r217' may be unassigned here: assign it on every path before returning
+'r218' may be unassigned here: assign it on every path before returning
+'r219' may be unassigned here: assign it on every path before returning
+'r220' may be unassigned here: assign it on every path before returning
+'r221' may be unassigned here: assign it on every path before returning
+'r222' may be unassigned here: assign it on every path before returning
+'r223' may be unassigned here: assign it on every path before returning
+'r224' may be unassigned here: assign it on every path before returning
+'r225' may be unassigned here: assign it on every path before returning
+'r226' may be unassigned here: assign it on every path before returning
+'r227' may be unassigned here: assign it on every path before returning
+'r228' may be unassigned here: assign it on every path before returning
+'r229' may be unassigned here: assign it on every path before returning
+'r230' may be unassigned here: assign it on every path before returning
+'r231' may be unassigned here: assign it on every path before returning
+'r232' may be unassigned here: assign it on every path before returning
+'r233' may be unassigned here: assign it on every path before returning
+'r234' may be unassigned here: assign it on every path before returning
+'r235' may be unassigned here: assign it on every path before returning
+'r236' may be unassigned here: assign it on every path before returning
+'r237' may be unassigned here: assign it on every path before returning
+'r238' may be unassigned here: assign it on every path before returning
+'r239' may be unassigned here: assign it on every path before returning
+'r240' may be unassigned here: assign it on every path before returning
+'r241' may be unassigned here: assign it on every path before returning
+'r242' may be unassigned here: assign it on every path before returning
+'r243' may be unassigned here: assign it on every path before returning
+'r244' may be unassigned here: assign it on every path before returning
+'r245' may be unassigned here: assign it on every path before returning
+'r246' may be unassigned here: assign it on every path before returning
+'r247' may be unassigned here: assign it on every path before returning
+'r248' may be unassigned here: assign it on every path before returning
+'r249' may be unassigned here: assign it on every path before returning
+'r250' may be unassigned here: assign it on every path before returning
+'r251' may be unassigned here: assign it on every path before returning
+'r252' may be unassigned here: assign it on every path before returning
+'r253' may be unassigned here: assign it on every path before returning
+'r254' may be unassigned here: assign it on every path before returning
+'r255' may be unassigned here: assign it on every path before returning
+'r256' may be unassigned here: assign it on every path before returning
+'r257' may be unassigned here: assign it on every path before returning
+'r258' may be unassigned here: assign it on every path before returning
+'r259' may be unassigned here: assign it on every path before returning
+'r260' may be unassigned here: assign it on every path before returning
+'r261' may be unassigned here: assign it on every path before returning
+'r262' may be unassigned here: assign it on every path before returning
+'r263' may be unassigned here: assign it on every path before returning
+'r264' may be unassigned here: assign it on every path before returning
+'r265' may be unassigned here: assign it on every path before returning
+'r266' may be unassigned here: assign it on every path before returning
+'r267' may be unassigned here: assign it on every path before returning
+'r268' may be unassigned here: assign it on every path before returning
+'r269' may be unassigned here: assign it on every path before returning
+'r270' may be unassigned here: assign it on every path before returning
+'r271' may be unassigned here: assign it on every path before returning
+'r272' may be unassigned here: assign it on every path before returning
+'r273' may be unassigned here: assign it on every path before returning
+'r274' may be unassigned here: assign it on every path before returning
+'r275' may be unassigned here: assign it on every path before returning
+'r276' may be unassigned here: assign it on every path before returning
+'r277' may be unassigned here: assign it on every path before returning
+'r278' may be unassigned here: assign it on every path before returning
+'r279' may be unassigned here: assign it on every path before returning
+'r280' may be unassigned here: assign it on every path before returning
+'r281' may be unassigned here: assign it on every path before returning
+'r282' may be unassigned here: assign it on every path before returning
+'r283' may be unassigned here: assign it on every path before returning
+'r284' may be unassigned here: assign it on every path before returning
+'r285' may be unassigned here: assign it on every path before returning
+'r286' may be unassigned here: assign it on every path before returning
+'r287' may be unassigned here: assign it on every path before returning
+'r288' may be unassigned here: assign it on every path before returning
+'r289' may be unassigned here: assign it on every path before returning
+'r290' may be unassigned here: assign it on every path before returning
+'r291' may be unassigned here: assign it on every path before returning
+'r292' may be unassigned here: assign it on every path before returning
+'r293' may be unassigned here: assign it on every path before returning
+'r294' may be unassigned here: assign it on every path before returning
+'r295' may be unassigned here: assign it on every path before returning
+'r296' may be unassigned here: assign it on every path before returning
+'r297' may be unassigned here: assign it on every path before returning
+'r298' may be unassigned here: assign it on every path before returning
+'r299' may be unassigned here: assign it on every path before returning
+'r300' may be unassigned here: assign it on every path before returning
+'r301' may be unassigned here: assign it on every path before returning
+'r302' may be unassigned here: assign it on every path before returning
+'r303' may be unassigned here: assign it on every path before returning
+'r304' may be unassigned here: assign it on every path before returning
+'r305' may be unassigned here: assign it on every path before returning
+'r306' may be unassigned here: assign it on every path before returning
+'r307' may be unassigned here: assign it on every path before returning
+'r308' may be unassigned here: assign it on every path before returning
+'r309' may be unassigned here: assign it on every path before returning
+'r310' may be unassigned here: assign it on every path before returning
+'r311' may be unassigned here: assign it on every path before returning
+'r312' may be unassigned here: assign it on every path before returning
+'r313' may be unassigned here: assign it on every path before returning
+'r314' may be unassigned here: assign it on every path before returning
+'r315' may be unassigned here: assign it on every path before returning
+'r316' may be unassigned here: assign it on every path before returning
+'r317' may be unassigned here: assign it on every path before returning
+'r318' may be unassigned here: assign it on every path before returning
+'r319' may be unassigned here: assign it on every path before returning
+'r320' may be unassigned here: assign it on every path before returning
+'r321' may be unassigned here: assign it on every path before returning
+'r322' may be unassigned here: assign it on every path before returning
+'r323' may be unassigned here: assign it on every path before returning
+'r324' may be unassigned here: assign it on every path before returning
+'r325' may be unassigned here: assign it on every path before returning
+'r326' may be unassigned here: assign it on every path before returning
+'r327' may be unassigned here: assign it on every path before returning
+'r328' may be unassigned here: assign it on every path before returning
+'r329' may be unassigned here: assign it on every path before returning
+'r330' may be unassigned here: assign it on every path before returning
+'r331' may be unassigned here: assign it on every path before returning
+'r332' may be unassigned here: assign it on every path before returning
+'r333' may be unassigned here: assign it on every path before returning
+'r334' may be unassigned here: assign it on every path before returning
+'r335' may be unassigned here: assign it on every path before returning
+'r336' may be unassigned here: assign it on every path before returning
+'r337' may be unassigned here: assign it on every path before returning
+'r338' may be unassigned here: assign it on every path before returning
+'r339' may be unassigned here: assign it on every path before returning
+'r340' may be unassigned here: assign it on every path before returning
+'r341' may be unassigned here: assign it on every path before returning
+'r342' may be unassigned here: assign it on every path before returning
+'r343' may be unassigned here: assign it on every path before returning
+'r344' may be unassigned here: assign it on every path before returning
+'r345' may be unassigned here: assign it on every path before returning
+'r346' may be unassigned here: assign it on every path before returning
+'r347' may be unassigned here: assign it on every path before returning
+'r348' may be unassigned here: assign it on every path before returning
+'r349' may be unassigned here: assign it on every path before returning
+'r350' may be unassigned here: assign it on every path before returning
+'r351' may be unassigned here: assign it on every path before returning
+'r352' may be unassigned here: assign it on every path before returning
+'r353' may be unassigned here: assign it on every path before returning
+'r354' may be unassigned here: assign it on every path before returning
+'r355' may be unassigned here: assign it on every path before returning
+'r356' may be unassigned here: assign it on every path before returning
+'r357' may be unassigned here: assign it on every path before returning
+'r358' may be unassigned here: assign it on every path before returning
+'r359' may be unassigned here: assign it on every path before returning
+'r360' may be unassigned here: assign it on every path before returning
+'r361' may be unassigned here: assign it on every path before returning
+'r362' may be unassigned here: assign it on every path before returning
+'r363' may be unassigned here: assign it on every path before returning
+'r364' may be unassigned here: assign it on every path before returning
+'r365' may be unassigned here: assign it on every path before returning
+'r366' may be unassigned here: assign it on every path before returning
+'r367' may be unassigned here: assign it on every path before returning
+'r368' may be unassigned here: assign it on every path before returning
+'r369' may be unassigned here: assign it on every path before returning
+'r370' may be unassigned here: assign it on every path before returning
+'r371' may be unassigned here: assign it on every path before returning
+'r372' may be unassigned here: assign it on every path before returning
+'r373' may be unassigned here: assign it on every path before returning
+'r374' may be unassigned here: assign it on every path before returning
+'r375' may be unassigned here: assign it on every path before returning
+'r376' may be unassigned here: assign it on every path before returning
+'r377' may be unassigned here: assign it on every path before returning
+'r378' may be unassigned here: assign it on every path before returning
+'r379' may be unassigned here: assign it on every path before returning
+'r380' may be unassigned here: assign it on every path before returning
+'r381' may be unassigned here: assign it on every path before returning
+'r382' may be unassigned here: assign it on every path before returning
+'r383' may be unassigned here: assign it on every path before returning
+'r384' may be unassigned here: assign it on every path before returning
+'r385' may be unassigned here: assign it on every path before returning
+'r386' may be unassigned here: assign it on every path before returning
+'r387' may be unassigned here: assign it on every path before returning
+'r388' may be unassigned here: assign it on every path before returning
+'r389' may be unassigned here: assign it on every path before returning
+'r390' may be unassigned here: assign it on every path before returning
+'r391' may be unassigned here: assign it on every path before returning
+'r392' may be unassigned here: assign it on every path before returning
+'r393' may be unassigned here: assign it on every path before returning
+'r394' may be unassigned here: assign it on every path before returning
+'r395' may be unassigned here: assign it on every path before returning
+'r396' may be unassigned here: assign it on every path before returning
+'r397' may be unassigned here: assign it on every path before returning
+'r398' may be unassigned here: assign it on every path before returning
+'r399' may be unassigned here: assign it on every path before returning
+'r400' may be unassigned here: assign it on every path before returning
+'r401' may be unassigned here: assign it on every path before returning
+'r402' may be unassigned here: assign it on every path before returning
+'r403' may be unassigned here: assign it on every path before returning
+'r404' may be unassigned here: assign it on every path before returning
+'r405' may be unassigned here: assign it on every path before returning
+'r406' may be unassigned here: assign it on every path before returning
+'r407' may be unassigned here: assign it on every path before returning
+'r408' may be unassigned here: assign it on every path before returning
+'r409' may be unassigned here: assign it on every path before returning
+'r410' may be unassigned here: assign it on every path before returning
+'r411' may be unassigned here: assign it on every path before returning
+'r412' may be unassigned here: assign it on every path before returning
+'r413' may be unassigned here: assign it on every path before returning
+'r414' may be unassigned here: assign it on every path before returning
+'r415' may be unassigned here: assign it on every path before returning
+'r416' may be unassigned here: assign it on every path before returning
+'r417' may be unassigned here: assign it on every path before returning
+'r418' may be unassigned here: assign it on every path before returning
+'r419' may be unassigned here: assign it on every path before returning
+'r420' may be unassigned here: assign it on every path before returning
+'r421' may be unassigned here: assign it on every path before returning
+'r422' may be unassigned here: assign it on every path before returning
+'r423' may be unassigned here: assign it on every path before returning
+'r424' may be unassigned here: assign it on every path before returning
+'r425' may be unassigned here: assign it on every path before returning
+'r426' may be unassigned here: assign it on every path before returning
+'r427' may be unassigned here: assign it on every path before returning
+'r428' may be unassigned here: assign it on every path before returning
+'r429' may be unassigned here: assign it on every path before returning
+'r430' may be unassigned here: assign it on every path before returning
+'r431' may be unassigned here: assign it on every path before returning
+'r432' may be unassigned here: assign it on every path before returning
+'r433' may be unassigned here: assign it on every path before returning
+'r434' may be unassigned here: assign it on every path before returning
+'r435' may be unassigned here: assign it on every path before returning
+'r436' may be unassigned here: assign it on every path before returning
+'r437' may be unassigned here: assign it on every path before returning
+'r438' may be unassigned here: assign it on every path before returning
+'r439' may be unassigned here: assign it on every path before returning
+'r440' may be unassigned here: assign it on every path before returning
+'r441' may be unassigned here: assign it on every path before returning
+'r442' may be unassigned here: assign it on every path before returning
+'r443' may be unassigned here: assign it on every path before returning
+'r444' may be unassigned here: assign it on every path before returning
+'r445' may be unassigned here: assign it on every path before returning
+'r446' may be unassigned here: assign it on every path before returning
+'r447' may be unassigned here: assign it on every path before returning
+'r448' may be unassigned here: assign it on every path before returning
+'r449' may be unassigned here: assign it on every path before returning
+'r450' may be unassigned here: assign it on every path before returning
+'r451' may be unassigned here: assign it on every path before returning
+'r452' may be unassigned here: assign it on every path before returning
+'r453' may be unassigned here: assign it on every path before returning
+'r454' may be unassigned here: assign it on every path before returning
+'r455' may be unassigned here: assign it on every path before returning
+'r456' may be unassigned here: assign it on every path before returning
+'r457' may be unassigned here: assign it on every path before returning
+'r458' may be unassigned here: assign it on every path before returning
+'r459' may be unassigned here: assign it on every path before returning
+'r460' may be unassigned here: assign it on every path before returning
+'r461' may be unassigned here: assign it on every path before returning
+'r462' may be unassigned here: assign it on every path before returning
+'r463' may be unassigned here: assign it on every path before returning
+'r464' may be unassigned here: assign it on every path before returning
+'r465' may be unassigned here: assign it on every path before returning
+'r466' may be unassigned here: assign it on every path before returning
+'r467' may be unassigned here: assign it on every path before returning
+'r468' may be unassigned here: assign it on every path before returning
+'r469' may be unassigned here: assign it on every path before returning
+'r470' may be unassigned here: assign it on every path before returning
+'r471' may be unassigned here: assign it on every path before returning
+'r472' may be unassigned here: assign it on every path before returning
+'r473' may be unassigned here: assign it on every path before returning
+'r474' may be unassigned here: assign it on every path before returning
+'r475' may be unassigned here: assign it on every path before returning
+'r476' may be unassigned here: assign it on every path before returning
+'r477' may be unassigned here: assign it on every path before returning
+'r478' may be unassigned here: assign it on every path before returning
+'r479' may be unassigned here: assign it on every path before returning
+'r480' may be unassigned here: assign it on every path before returning
+'r481' may be unassigned here: assign it on every path before returning
+'r482' may be unassigned here: assign it on every path before returning
+'r483' may be unassigned here: assign it on every path before returning
+'r484' may be unassigned here: assign it on every path before returning
+'r485' may be unassigned here: assign it on every path before returning
+'r486' may be unassigned here: assign it on every path before returning
+'r487' may be unassigned here: assign it on every path before returning
+'r488' may be unassigned here: assign it on every path before returning
+'r489' may be unassigned here: assign it on every path before returning
+'r490' may be unassigned here: assign it on every path before returning
+'r491' may be unassigned here: assign it on every path before returning
+'r492' may be unassigned here: assign it on every path before returning
+'r493' may be unassigned here: assign it on every path before returning
+'r494' may be unassigned here: assign it on every path before returning
+'r495' may be unassigned here: assign it on every path before returning
+'r496' may be unassigned here: assign it on every path before returning
+'r497' may be unassigned here: assign it on every path before returning
+'r498' may be unassigned here: assign it on every path before returning
+'r499' may be unassigned here: assign it on every path before returning
+'r500' may be unassigned here: assign it on every path before returning
+'r501' may be unassigned here: assign it on every path before returning
+'r502' may be unassigned here: assign it on every path before returning
+'r503' may be unassigned here: assign it on every path before returning
+'r504' may be unassigned here: assign it on every path before returning
+'r505' may be unassigned here: assign it on every path before returning
+'r506' may be unassigned here: assign it on every path before returning
+'r507' may be unassigned here: assign it on every path before returning
+'r508' may be unassigned here: assign it on every path before returning
+'r509' may be unassigned here: assign it on every path before returning
+'r510' may be unassigned here: assign it on every path before returning
+'r511' may be unassigned here: assign it on every path before returning
+'r512' may be unassigned here: assign it on every path before returning
+'r513' may be unassigned here: assign it on every path before returning
+'r514' may be unassigned here: assign it on every path before returning
+'r515' may be unassigned here: assign it on every path before returning
+'r516' may be unassigned here: assign it on every path before returning
+'r517' may be unassigned here: assign it on every path before returning
+'r518' may be unassigned here: assign it on every path before returning
+'r519' may be unassigned here: assign it on every path before returning
+'r520' may be unassigned here: assign it on every path before returning
+'r521' may be unassigned here: assign it on every path before returning
+'r522' may be unassigned here: assign it on every path before returning
+'r523' may be unassigned here: assign it on every path before returning
+'r524' may be unassigned here: assign it on every path before returning
+'r525' may be unassigned here: assign it on every path before returning
+'r526' may be unassigned here: assign it on every path before returning
+'r527' may be unassigned here: assign it on every path before returning
+'r528' may be unassigned here: assign it on every path before returning
+'r529' may be unassigned here: assign it on every path before returning
+'r530' may be unassigned here: assign it on every path before returning
+'r531' may be unassigned here: assign it on every path before returning
+'r532' may be unassigned here: assign it on every path before returning
+'r533' may be unassigned here: assign it on every path before returning
+'r534' may be unassigned here: assign it on every path before returning
+'r535' may be unassigned here: assign it on every path before returning
+'r536' may be unassigned here: assign it on every path before returning
+'r537' may be unassigned here: assign it on every path before returning
+'r538' may be unassigned here: assign it on every path before returning
+'r539' may be unassigned here: assign it on every path before returning
+'r540' may be unassigned here: assign it on every path before returning
+'r541' may be unassigned here: assign it on every path before returning
+'r542' may be unassigned here: assign it on every path before returning
+'r543' may be unassigned here: assign it on every path before returning
+'r544' may be unassigned here: assign it on every path before returning
+'r545' may be unassigned here: assign it on every path before returning
+'r546' may be unassigned here: assign it on every path before returning
+'r547' may be unassigned here: assign it on every path before returning
+'r548' may be unassigned here: assign it on every path before returning
+'r549' may be unassigned here: assign it on every path before returning
+'r550' may be unassigned here: assign it on every path before returning
+'r551' may be unassigned here: assign it on every path before returning
+'r552' may be unassigned here: assign it on every path before returning
+'r553' may be unassigned here: assign it on every path before returning
+'r554' may be unassigned here: assign it on every path before returning
+'r555' may be unassigned here: assign it on every path before returning
+'r556' may be unassigned here: assign it on every path before returning
+'r557' may be unassigned here: assign it on every path before returning
+'r558' may be unassigned here: assign it on every path before returning
+'r559' may be unassigned here: assign it on every path before returning
+'r560' may be unassigned here: assign it on every path before returning
+'r561' may be unassigned here: assign it on every path before returning
+'r562' may be unassigned here: assign it on every path before returning
+'r563' may be unassigned here: assign it on every path before returning
+'r564' may be unassigned here: assign it on every path before returning
+'r565' may be unassigned here: assign it on every path before returning
+'r566' may be unassigned here: assign it on every path before returning
+'r567' may be unassigned here: assign it on every path before returning
+'r568' may be unassigned here: assign it on every path before returning
+'r569' may be unassigned here: assign it on every path before returning
+'r570' may be unassigned here: assign it on every path before returning
+'r571' may be unassigned here: assign it on every path before returning
+'r572' may be unassigned here: assign it on every path before returning
+'r573' may be unassigned here: assign it on every path before returning
+'r574' may be unassigned here: assign it on every path before returning
+'r575' may be unassigned here: assign it on every path before returning
+'r576' may be unassigned here: assign it on every path before returning
+'r577' may be unassigned here: assign it on every path before returning
+'r578' may be unassigned here: assign it on every path before returning
+'r579' may be unassigned here: assign it on every path before returning
+'r580' may be unassigned here: assign it on every path before returning
+'r581' may be unassigned here: assign it on every path before returning
+'r582' may be unassigned here: assign it on every path before returning
+'r583' may be unassigned here: assign it on every path before returning
+'r584' may be unassigned here: assign it on every path before returning
+'r585' may be unassigned here: assign it on every path before returning
+'r586' may be unassigned here: assign it on every path before returning
+'r587' may be unassigned here: assign it on every path before returning
+'r588' may be unassigned here: assign it on every path before returning
+'r589' may be unassigned here: assign it on every path before returning
+'r590' may be unassigned here: assign it on every path before returning
+'r591' may be unassigned here: assign it on every path before returning
+'r592' may be unassigned here: assign it on every path before returning
+'r593' may be unassigned here: assign it on every path before returning
+'r594' may be unassigned here: assign it on every path before returning
+'r595' may be unassigned here: assign it on every path before returning
+'r596' may be unassigned here: assign it on every path before returning
+'r597' may be unassigned here: assign it on every path before returning
+'r598' may be unassigned here: assign it on every path before returning
+'r599' may be unassigned here: assign it on every path before returning
+'r600' may be unassigned here: assign it on every path before returning
+'r601' may be unassigned here: assign it on every path before returning
+'r602' may be unassigned here: assign it on every path before returning
+'r603' may be unassigned here: assign it on every path before returning
+'r604' may be unassigned here: assign it on every path before returning
+'r605' may be unassigned here: assign it on every path before returning
+'r606' may be unassigned here: assign it on every path before returning
+'r607' may be unassigned here: assign it on every path before returning
+'r608' may be unassigned here: assign it on every path before returning
+'r609' may be unassigned here: assign it on every path before returning
+'r610' may be unassigned here: assign it on every path before returning
+'r611' may be unassigned here: assign it on every path before returning
+'r612' may be unassigned here: assign it on every path before returning
+'r613' may be unassigned here: assign it on every path before returning
+'r614' may be unassigned here: assign it on every path before returning
+'r615' may be unassigned here: assign it on every path before returning
+'r616' may be unassigned here: assign it on every path before returning
+'r617' may be unassigned here: assign it on every path before returning
+'r618' may be unassigned here: assign it on every path before returning
+'r619' may be unassigned here: assign it on every path before returning
+'r620' may be unassigned here: assign it on every path before returning
+'r621' may be unassigned here: assign it on every path before returning
+'r622' may be unassigned here: assign it on every path before returning
+'r623' may be unassigned here: assign it on every path before returning
+'r624' may be unassigned here: assign it on every path before returning
+'r625' may be unassigned here: assign it on every path before returning
+'r626' may be unassigned here: assign it on every path before returning
+'r627' may be unassigned here: assign it on every path before returning
+'r628' may be unassigned here: assign it on every path before returning
+'r629' may be unassigned here: assign it on every path before returning
+'r630' may be unassigned here: assign it on every path before returning
+'r631' may be unassigned here: assign it on every path before returning
+'r632' may be unassigned here: assign it on every path before returning
+'r633' may be unassigned here: assign it on every path before returning
+'r634' may be unassigned here: assign it on every path before returning
+'r635' may be unassigned here: assign it on every path before returning
+'r636' may be unassigned here: assign it on every path before returning
+'r637' may be unassigned here: assign it on every path before returning
+'r638' may be unassigned here: assign it on every path before returning
+'r639' may be unassigned here: assign it on every path before returning
+'r640' may be unassigned here: assign it on every path before returning
+'r641' may be unassigned here: assign it on every path before returning
+'r642' may be unassigned here: assign it on every path before returning
+'r643' may be unassigned here: assign it on every path before returning
+'r644' may be unassigned here: assign it on every path before returning
+'r645' may be unassigned here: assign it on every path before returning
+'r646' may be unassigned here: assign it on every path before returning
+'r647' may be unassigned here: assign it on every path before returning
+'r648' may be unassigned here: assign it on every path before returning
+'r649' may be unassigned here: assign it on every path before returning
+'r650' may be unassigned here: assign it on every path before returning
+'r651' may be unassigned here: assign it on every path before returning
+'r652' may be unassigned here: assign it on every path before returning
+'r653' may be unassigned here: assign it on every path before returning
+'r654' may be unassigned here: assign it on every path before returning
+'r655' may be unassigned here: assign it on every path before returning
+'r656' may be unassigned here: assign it on every path before returning
+'r657' may be unassigned here: assign it on every path before returning
+'r658' may be unassigned here: assign it on every path before returning
+'r659' may be unassigned here: assign it on every path before returning
+'r660' may be unassigned here: assign it on every path before returning
+'r661' may be unassigned here: assign it on every path before returning
+'r662' may be unassigned here: assign it on every path before returning
+'r663' may be unassigned here: assign it on every path before returning
+'r664' may be unassigned here: assign it on every path before returning
+'r665' may be unassigned here: assign it on every path before returning
+'r666' may be unassigned here: assign it on every path before returning
+'r667' may be unassigned here: assign it on every path before returning
+'r668' may be unassigned here: assign it on every path before returning
+'r669' may be unassigned here: assign it on every path before returning
+'r670' may be unassigned here: assign it on every path before returning
+'r671' may be unassigned here: assign it on every path before returning
+'r672' may be unassigned here: assign it on every path before returning
+'r673' may be unassigned here: assign it on every path before returning
+'r674' may be unassigned here: assign it on every path before returning
+'r675' may be unassigned here: assign it on every path before returning
+'r676' may be unassigned here: assign it on every path before returning
+'r677' may be unassigned here: assign it on every path before returning
+'r678' may be unassigned here: assign it on every path before returning
+'r679' may be unassigned here: assign it on every path before returning
+'r680' may be unassigned here: assign it on every path before returning
+'r681' may be unassigned here: assign it on every path before returning
+'r682' may be unassigned here: assign it on every path before returning
+'r683' may be unassigned here: assign it on every path before returning
+'r684' may be unassigned here: assign it on every path before returning
+'r685' may be unassigned here: assign it on every path before returning
+'r686' may be unassigned here: assign it on every path before returning
+'r687' may be unassigned here: assign it on every path before returning
+'r688' may be unassigned here: assign it on every path before returning
+'r689' may be unassigned here: assign it on every path before returning
+'r690' may be unassigned here: assign it on every path before returning
+'r691' may be unassigned here: assign it on every path before returning
+'r692' may be unassigned here: assign it on every path before returning
+'r693' may be unassigned here: assign it on every path before returning
+'r694' may be unassigned here: assign it on every path before returning
+'r695' may be unassigned here: assign it on every path before returning
+'r696' may be unassigned here: assign it on every path before returning
+'r697' may be unassigned here: assign it on every path before returning
+'r698' may be unassigned here: assign it on every path before returning
+'r699' may be unassigned here: assign it on every path before returning
+'r700' may be unassigned here: assign it on every path before returning
+'r701' may be unassigned here: assign it on every path before returning
+'r702' may be unassigned here: assign it on every path before returning
+'r703' may be unassigned here: assign it on every path before returning
+'r704' may be unassigned here: assign it on every path before returning
+'r705' may be unassigned here: assign it on every path before returning
+'r706' may be unassigned here: assign it on every path before returning
+'r707' may be unassigned here: assign it on every path before returning
+'r708' may be unassigned here: assign it on every path before returning
+'r709' may be unassigned here: assign it on every path before returning
+'r710' may be unassigned here: assign it on every path before returning
+'r711' may be unassigned here: assign it on every path before returning
+'r712' may be unassigned here: assign it on every path before returning
+'r713' may be unassigned here: assign it on every path before returning
+'r714' may be unassigned here: assign it on every path before returning
+'r715' may be unassigned here: assign it on every path before returning
+'r716' may be unassigned here: assign it on every path before returning
+'r717' may be unassigned here: assign it on every path before returning
+'r718' may be unassigned here: assign it on every path before returning
+'r719' may be unassigned here: assign it on every path before returning
+'r720' may be unassigned here: assign it on every path before returning
+'r721' may be unassigned here: assign it on every path before returning
+'r722' may be unassigned here: assign it on every path before returning
+'r723' may be unassigned here: assign it on every path before returning
+'r724' may be unassigned here: assign it on every path before returning
+'r725' may be unassigned here: assign it on every path before returning
+'r726' may be unassigned here: assign it on every path before returning
+'r727' may be unassigned here: assign it on every path before returning
+'r728' may be unassigned here: assign it on every path before returning
+'r729' may be unassigned here: assign it on every path before returning
+'r730' may be unassigned here: assign it on every path before returning
+'r731' may be unassigned here: assign it on every path before returning
+'r732' may be unassigned here: assign it on every path before returning
+'r733' may be unassigned here: assign it on every path before returning
+'r734' may be unassigned here: assign it on every path before returning
+'r735' may be unassigned here: assign it on every path before returning
+'r736' may be unassigned here: assign it on every path before returning
+'r737' may be unassigned here: assign it on every path before returning
+'r738' may be unassigned here: assign it on every path before returning
+'r739' may be unassigned here: assign it on every path before returning
+'r740' may be unassigned here: assign it on every path before returning
+'r741' may be unassigned here: assign it on every path before returning
+'r742' may be unassigned here: assign it on every path before returning
+'r743' may be unassigned here: assign it on every path before returning
+'r744' may be unassigned here: assign it on every path before returning
+'r745' may be unassigned here: assign it on every path before returning
+'r746' may be unassigned here: assign it on every path before returning
+'r747' may be unassigned here: assign it on every path before returning
+'r748' may be unassigned here: assign it on every path before returning
+'r749' may be unassigned here: assign it on every path before returning
+'r750' may be unassigned here: assign it on every path before returning
+'r751' may be unassigned here: assign it on every path before returning
+'r752' may be unassigned here: assign it on every path before returning
+'r753' may be unassigned here: assign it on every path before returning
+'r754' may be unassigned here: assign it on every path before returning
+'r755' may be unassigned here: assign it on every path before returning
+'r756' may be unassigned here: assign it on every path before returning
+'r757' may be unassigned here: assign it on every path before returning
+'r758' may be unassigned here: assign it on every path before returning
+'r759' may be unassigned here: assign it on every path before returning
+'r760' may be unassigned here: assign it on every path before returning
+'r761' may be unassigned here: assign it on every path before returning
+'r762' may be unassigned here: assign it on every path before returning
+'r763' may be unassigned here: assign it on every path before returning
+'r764' may be unassigned here: assign it on every path before returning
+'r765' may be unassigned here: assign it on every path before returning
+'r766' may be unassigned here: assign it on every path before returning
+'r767' may be unassigned here: assign it on every path before returning
+'r768' may be unassigned here: assign it on every path before returning
+'r769' may be unassigned here: assign it on every path before returning
+'r770' may be unassigned here: assign it on every path before returning
+'r771' may be unassigned here: assign it on every path before returning
+'r772' may be unassigned here: assign it on every path before returning
+'r773' may be unassigned here: assign it on every path before returning
+'r774' may be unassigned here: assign it on every path before returning
+'r775' may be unassigned here: assign it on every path before returning
+'r776' may be unassigned here: assign it on every path before returning
+'r777' may be unassigned here: assign it on every path before returning
+'r778' may be unassigned here: assign it on every path before returning
+'r779' may be unassigned here: assign it on every path before returning
+'r780' may be unassigned here: assign it on every path before returning
+'r781' may be unassigned here: assign it on every path before returning
+'r782' may be unassigned here: assign it on every path before returning
+'r783' may be unassigned here: assign it on every path before returning
+'r784' may be unassigned here: assign it on every path before returning
+'r785' may be unassigned here: assign it on every path before returning
+'r786' may be unassigned here: assign it on every path before returning
+'r787' may be unassigned here: assign it on every path before returning
+'r788' may be unassigned here: assign it on every path before returning
+'r789' may be unassigned here: assign it on every path before returning
+'r790' may be unassigned here: assign it on every path before returning
+'r791' may be unassigned here: assign it on every path before returning
+'r792' may be unassigned here: assign it on every path before returning
+'r793' may be unassigned here: assign it on every path before returning
+'r794' may be unassigned here: assign it on every path before returning
+'r795' may be unassigned here: assign it on every path before returning
+'r796' may be unassigned here: assign it on every path before returning
+'r797' may be unassigned here: assign it on every path before returning
+'r798' may be unassigned here: assign it on every path before returning
+'r799' may be unassigned here: assign it on every path before returning
+'r800' may be unassigned here: assign it on every path before returning
+'r801' may be unassigned here: assign it on every path before returning
+'r802' may be unassigned here: assign it on every path before returning
+'r803' may be unassigned here: assign it on every path before returning
+'r804' may be unassigned here: assign it on every path before returning
+'r805' may be unassigned here: assign it on every path before returning
+'r806' may be unassigned here: assign it on every path before returning
+'r807' may be unassigned here: assign it on every path before returning
+'r808' may be unassigned here: assign it on every path before returning
+'r809' may be unassigned here: assign it on every path before returning
+'r810' may be unassigned here: assign it on every path before returning
+'r811' may be unassigned here: assign it on every path before returning
+'r812' may be unassigned here: assign it on every path before returning
+'r813' may be unassigned here: assign it on every path before returning
+'r814' may be unassigned here: assign it on every path before returning
+'r815' may be unassigned here: assign it on every path before returning
+'r816' may be unassigned here: assign it on every path before returning
+'r817' may be unassigned here: assign it on every path before returning
+'r818' may be unassigned here: assign it on every path before returning
+'r819' may be unassigned here: assign it on every path before returning
+'r820' may be unassigned here: assign it on every path before returning
+'r821' may be unassigned here: assign it on every path before returning
+'r822' may be unassigned here: assign it on every path before returning
+'r823' may be unassigned here: assign it on every path before returning
+'r824' may be unassigned here: assign it on every path before returning
+'r825' may be unassigned here: assign it on every path before returning
+'r826' may be unassigned here: assign it on every path before returning
+'r827' may be unassigned here: assign it on every path before returning
+'r828' may be unassigned here: assign it on every path before returning
+'r829' may be unassigned here: assign it on every path before returning
+'r830' may be unassigned here: assign it on every path before returning
+'r831' may be unassigned here: assign it on every path before returning
+'r832' may be unassigned here: assign it on every path before returning
+'r833' may be unassigned here: assign it on every path before returning
+'r834' may be unassigned here: assign it on every path before returning
+'r835' may be unassigned here: assign it on every path before returning
+'r836' may be unassigned here: assign it on every path before returning
+'r837' may be unassigned here: assign it on every path before returning
+'r838' may be unassigned here: assign it on every path before returning
+'r839' may be unassigned here: assign it on every path before returning
+'r840' may be unassigned here: assign it on every path before returning
+'r841' may be unassigned here: assign it on every path before returning
+'r842' may be unassigned here: assign it on every path before returning
+'r843' may be unassigned here: assign it on every path before returning
+'r844' may be unassigned here: assign it on every path before returning
+'r845' may be unassigned here: assign it on every path before returning
+'r846' may be unassigned here: assign it on every path before returning
+'r847' may be unassigned here: assign it on every path before returning
+'r848' may be unassigned here: assign it on every path before returning
+'r849' may be unassigned here: assign it on every path before returning
+'r850' may be unassigned here: assign it on every path before returning
+'r851' may be unassigned here: assign it on every path before returning
+'r852' may be unassigned here: assign it on every path before returning
+'r853' may be unassigned here: assign it on every path before returning
+'r854' may be unassigned here: assign it on every path before returning
+'r855' may be unassigned here: assign it on every path before returning
+'r856' may be unassigned here: assign it on every path before returning
+'r857' may be unassigned here: assign it on every path before returning
+'r858' may be unassigned here: assign it on every path before returning
+'r859' may be unassigned here: assign it on every path before returning
+'r860' may be unassigned here: assign it on every path before returning
+'r861' may be unassigned here: assign it on every path before returning
+'r862' may be unassigned here: assign it on every path before returning
+'r863' may be unassigned here: assign it on every path before returning
+'r864' may be unassigned here: assign it on every path before returning
+'r865' may be unassigned here: assign it on every path before returning
+'r866' may be unassigned here: assign it on every path before returning
+'r867' may be unassigned here: assign it on every path before returning
+'r868' may be unassigned here: assign it on every path before returning
+'r869' may be unassigned here: assign it on every path before returning
+'r870' may be unassigned here: assign it on every path before returning
+'r871' may be unassigned here: assign it on every path before returning
+'r872' may be unassigned here: assign it on every path before returning
+'r873' may be unassigned here: assign it on every path before returning
+'r874' may be unassigned here: assign it on every path before returning
+'r875' may be unassigned here: assign it on every path before returning
+'r876' may be unassigned here: assign it on every path before returning
+'r877' may be unassigned here: assign it on every path before returning
+'r878' may be unassigned here: assign it on every path before returning
+'r879' may be unassigned here: assign it on every path before returning
+'r880' may be unassigned here: assign it on every path before returning
+'r881' may be unassigned here: assign it on every path before returning
+'r882' may be unassigned here: assign it on every path before returning
+'r883' may be unassigned here: assign it on every path before returning
+'r884' may be unassigned here: assign it on every path before returning
+'r885' may be unassigned here: assign it on every path before returning
+'r886' may be unassigned here: assign it on every path before returning
+'r887' may be unassigned here: assign it on every path before returning
+'r888' may be unassigned here: assign it on every path before returning
+'r889' may be unassigned here: assign it on every path before returning
+'r890' may be unassigned here: assign it on every path before returning
+'r891' may be unassigned here: assign it on every path before returning
+'r892' may be unassigned here: assign it on every path before returning
+'r893' may be unassigned here: assign it on every path before returning
+'r894' may be unassigned here: assign it on every path before returning
+'r895' may be unassigned here: assign it on every path before returning
+'r896' may be unassigned here: assign it on every path before returning
+'r897' may be unassigned here: assign it on every path before returning
+'r898' may be unassigned here: assign it on every path before returning
+'r899' may be unassigned here: assign it on every path before returning
+'r900' may be unassigned here: assign it on every path before returning
+'r901' may be unassigned here: assign it on every path before returning
+'r902' may be unassigned here: assign it on every path before returning
+'r903' may be unassigned here: assign it on every path before returning
+'r904' may be unassigned here: assign it on every path before returning
+'r905' may be unassigned here: assign it on every path before returning
+'r906' may be unassigned here: assign it on every path before returning
+'r907' may be unassigned here: assign it on every path before returning
+'r908' may be unassigned here: assign it on every path before returning
+'r909' may be unassigned here: assign it on every path before returning
+'r910' may be unassigned here: assign it on every path before returning
+'r911' may be unassigned here: assign it on every path before returning
+'r912' may be unassigned here: assign it on every path before returning
+'r913' may be unassigned here: assign it on every path before returning
+'r914' may be unassigned here: assign it on every path before returning
+'r915' may be unassigned here: assign it on every path before returning
+'r916' may be unassigned here: assign it on every path before returning
+'r917' may be unassigned here: assign it on every path before returning
+'r918' may be unassigned here: assign it on every path before returning
+'r919' may be unassigned here: assign it on every path before returning
+'r920' may be unassigned here: assign it on every path before returning
+'r921' may be unassigned here: assign it on every path before returning
+'r922' may be unassigned here: assign it on every path before returning
+'r923' may be unassigned here: assign it on every path before returning
+'r924' may be unassigned here: assign it on every path before returning
+'r925' may be unassigned here: assign it on every path before returning
+'r926' may be unassigned here: assign it on every path before returning
+'r927' may be unassigned here: assign it on every path before returning
+'r928' may be unassigned here: assign it on every path before returning
+'r929' may be unassigned here: assign it on every path before returning
+'r930' may be unassigned here: assign it on every path before returning
+'r931' may be unassigned here: assign it on every path before returning
+'r932' may be unassigned here: assign it on every path before returning
+'r933' may be unassigned here: assign it on every path before returning
+'r934' may be unassigned here: assign it on every path before returning
+'r935' may be unassigned here: assign it on every path before returning
+'r936' may be unassigned here: assign it on every path before returning
+'r937' may be unassigned here: assign it on every path before returning
+'r938' may be unassigned here: assign it on every path before returning
+'r939' may be unassigned here: assign it on every path before returning
+'r940' may be unassigned here: assign it on every path before returning
+'r941' may be unassigned here: assign it on every path before returning
+'r942' may be unassigned here: assign it on every path before returning
+'r943' may be unassigned here: assign it on every path before returning
+'r944' may be unassigned here: assign it on every path before returning
+'r945' may be unassigned here: assign it on every path before returning
+'r946' may be unassigned here: assign it on every path before returning
+'r947' may be unassigned here: assign it on every path before returning
+'r948' may be unassigned here: assign it on every path before returning
+'r949' may be unassigned here: assign it on every path before returning
+'r950' may be unassigned here: assign it on every path before returning
+'r951' may be unassigned here: assign it on every path before returning
+'r952' may be unassigned here: assign it on every path before returning
+'r953' may be unassigned here: assign it on every path before returning
+'r954' may be unassigned here: assign it on every path before returning
+'r955' may be unassigned here: assign it on every path before returning
+'r956' may be unassigned here: assign it on every path before returning
+'r957' may be unassigned here: assign it on every path before returning
+'r958' may be unassigned here: assign it on every path before returning
+'r959' may be unassigned here: assign it on every path before returning
+'r960' may be unassigned here: assign it on every path before returning
+'r961' may be unassigned here: assign it on every path before returning
+'r962' may be unassigned here: assign it on every path before returning
+'r963' may be unassigned here: assign it on every path before returning
+'r964' may be unassigned here: assign it on every path before returning
+'r965' may be unassigned here: assign it on every path before returning
+'r966' may be unassigned here: assign it on every path before returning
+'r967' may be unassigned here: assign it on every path before returning
+'r968' may be unassigned here: assign it on every path before returning
+'r969' may be unassigned here: assign it on every path before returning
+'r970' may be unassigned here: assign it on every path before returning
+'r971' may be unassigned here: assign it on every path before returning
+'r972' may be unassigned here: assign it on every path before returning
+'r973' may be unassigned here: assign it on every path before returning
+'r974' may be unassigned here: assign it on every path before returning
+'r975' may be unassigned here: assign it on every path before returning
+'r976' may be unassigned here: assign it on every path before returning
+'r977' may be unassigned here: assign it on every path before returning
+'r978' may be unassigned here: assign it on every path before returning
+'r979' may be unassigned here: assign it on every path before returning
+'r980' may be unassigned here: assign it on every path before returning
+'r981' may be unassigned here: assign it on every path before returning
+'r982' may be unassigned here: assign it on every path before returning
+'r983' may be unassigned here: assign it on every path before returning
+'r984' may be unassigned here: assign it on every path before returning
+'r985' may be unassigned here: assign it on every path before returning
+'r986' may be unassigned here: assign it on every path before returning
+'r987' may be unassigned here: assign it on every path before returning
+'r988' may be unassigned here: assign it on every path before returning
+'r989' may be unassigned here: assign it on every path before returning
+'r990' may be unassigned here: assign it on every path before returning
+'r991' may be unassigned here: assign it on every path before returning
+'r992' may be unassigned here: assign it on every path before returning
+'r993' may be unassigned here: assign it on every path before returning
+'r994' may be unassigned here: assign it on every path before returning
+'r995' may be unassigned here: assign it on every path before returning
+'r996' may be unassigned here: assign it on every path before returning
+'r997' may be unassigned here: assign it on every path before returning
+'r998' may be unassigned here: assign it on every path before returning
+'r999' may be unassigned here: assign it on every path before returning
+'r1000' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func f(a: [600]u8, b: [401]u8, c: i32) -> i32 => c
+```
+
+```errors
+the parameters are 1002 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+```
+
+```ents
+func f(a: [600]u8) -> (x: [600]u8, y: [401]u8) => f(a)
+```
+
+```errors
+the results are 1001 registers, more than the 1000 a wasm function gives back — give a large value back through a pointer
+```
+
+```ents
+type T = ([500]i64, [501]f32)
+func f(a: T) -> T => a
+func g() { let x = f }
+```
+
+```errors
+the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+the results are 1001 registers, more than the 1000 a wasm function gives back — give a large value back through a pointer
+'f' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+```
+
+```ents
+func f(n: u32) -> u32 {
+  let a: [600]u32 = [0; 600]
+  let b: [400]u32 = [0; 400]
+  func g(x: u32) -> u32 => a[0] + b[0] + x
+  func h(x: [999]u8) { a[0] = 1 b[0] = 1 n = 2 }
+  return g(1)
+}
+```
+
+```errors
+the parameters are 1001 registers with the variables 'g' captures, more than the 1000 a wasm function takes — pass a large value by pointer
+the parameters are 2000 registers with the variables 'h' captures, more than the 1000 a wasm function takes — pass a large value by pointer
+the results are 1001 registers with the variables 'h' writes, more than the 1000 a wasm function gives back — give a large value back through a pointer
+```
+
+```ents
+inline func f(a: [1001]u8) -> u8 => a[0]
+export "g" inline func g(a: [1001]u8) -> u8 => a[0]
+test "t" {
+  func h(a: [1001]u8) -> [1001]u8 => a
+}
+```
+
+```errors
+the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+the results are 1001 registers, more than the 1000 a wasm function gives back — give a large value back through a pointer
+```
+
+## What a function holds
+
+A function needs at most 50000 registers: those of its parameters and variables, and those of each value its code computes, counted as often as it is written out. The error is at the first use that goes over, in the order written. Each case is the smallest that is refused, and for some the largest that is taken.
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x: u32 = 1
+  return a
+}
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x: u32 = 1
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = a + 1
+  return a
+}
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = a + 1
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  a + 1
+  return a
+}
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  a + 1
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  a = a + 1
+  return a
+}
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  a = a + 1
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  a += 2
+  return a
+}
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  a += 2
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = g(a, 2)
+  return a
+}
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = g(a, 2)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  g(a, 2)
+  return a
+}
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  g(a, 2)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = a.g(2)
+  return a
+}
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = a.g(2)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let p = P(a, 2)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  P(a, 2)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let p = P(y: a, x: 2)
+  return a
+}
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let p = P(y: a, x: 2)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here p: P is 2) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  P(y: a, x: 2)
+  return a
+}
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  P(y: a, x: 2)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let t = (a, 2)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here t: (u32, i32) is 2) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  (a, 2)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = q.x
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  q.x
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  q.x = a
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = (a, 2).1
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = arr[1]
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  arr[1] = 3
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  arr[1 + 1] = 3
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = arr.len
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  arr.len
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = h().len
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  if a > 1 { a = 2 }
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = if a > 1 { 2 } else { a }
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = if a > 1 { (a, 2) } else { (3, a) }
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = a to u64
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = 5 as u64
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = -(a to i32)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = -5
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = kk + a
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  kk
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = (a: u32) + (1: u32)
+  return a
+}
+```
+
+```errors
+'u32' is a type; a type can only be passed for a comptime parameter
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  return when a > 3
+  return a
+}
+```
+
+```errors
+return needs a value: the function returns u32
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  assert a > 3
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  while a > 3 { a -= 1 }
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  for i in a { a += i }
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  loop { break when a > 3 }
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  defer g(a, 2)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u32, written out 2 times, is 2) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  defer g(a, 2)
+  return when a > 5
+  if a > 7 { return }
+  return a
+}
+```
+
+```errors
+return needs a value: the function returns u32
+return needs a value: the function returns u32
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let (m, n) = (a, 2)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  (a, b) = (b, a)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let r = [a; 3]
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here r: [3]u32 is 3) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  q = P(a, a)
+  arr = [a + 1; 4]
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here u32, written out 4 times, is 4) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let r = [a, 2, 3]
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has (here r: [3]u32 is 3) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x: u32 = 1
+  let y: u32 = 2
+  q = (x:, y:)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = sizeof(P)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = 1 < 2
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = a > 1 && b > 2
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = !(a > 1)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = min(a, b)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  func inner(k: u32) -> u32 => k + a
+  let x = inner(2)
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49990]u8 = [0; 49990]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = 2:u8 + 3
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+def kk = 7
+type P = (x: u32, y: u32)
+func g(x: u32, y: u32) -> u32 => x + y
+func h() -> [3]u8 => [1, 2, 3]
+func f(a: u32, b: u32) -> u32 {
+  let fill: [49986]u8 = [0; 49986]
+  let q = P(1, 2)
+  let arr: [4]u32 = [1, 2, 3, 4]
+  let x = h()[0]
+  return a
+}
+```
+
+```errors
+function 'f' needs more than 50000 registers, the most a wasm function has — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+<!-- spec:end -->

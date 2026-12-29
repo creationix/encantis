@@ -203,6 +203,11 @@ pub enum ExprKind {
     /// The second, after the first is computed for what it does and
     /// dropped: `f().len`
     After(Box<Expr>, Box<Expr>),
+    /// `sizeof(T)`: the number of bytes, which the type gives. It is a
+    /// constant where one is asked for (a `def`, a global's value, an
+    /// index), and arithmetic with it is left as it is written:
+    /// `sizeof(T) + 1` is an addition.
+    Size(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
