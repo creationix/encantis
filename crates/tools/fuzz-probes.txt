@@ -2091,3 +2091,713 @@ func e12(v15: bool) -> u64 {
   if v15 { return (-1024.0:f64) to u64 }
   return 2
 }
+--- va-p1-crash-1
+global n = sizeof(T)
+type T = [n]u8
+func f() -> u32 => n
+--- va-p1-crash-2
+global n = sizeof(T)
+type T = [n]u8
+--- va-p1-crash-3
+global n: u32 = 2
+type T = [n]u8
+func f() -> u32 => n
+--- va-p1-crash-4
+def n = sizeof(T)
+type T = [n]u8
+func f() -> u32 => n
+--- va-p1-res-6
+func h(a: [1001]u8, b: bool) -> u8 => b
+--- va-p1-res-7
+func h(a: [1001]u8) -> [1.0e-60]u8 => a
+--- va-p1-len-1
+type A = (a: f32, b: [a()]u8)
+func f() -> u32 => 1
+--- va-p1-len-2
+type B = [sizeof(A)]u8
+--- va-p1-len-3
+func f(n: u32) -> u32 {
+  let x: [nn]u8 = 1
+  return 1
+}
+--- va-p1-len-4
+func f(n: u32) -> u32 {
+  let x: [sizeof(A)]u8 = 1
+  return 1
+}
+--- va-p1-len-6
+global g: [gg]u8 = [1]
+--- va-p1-len-7
+func f(n: u32) -> [nn]u8 => 1
+--- va-p1-len-8
+type B = [sizeof(A)]u8
+type Aa = u8
+--- va-p1-big-1
+func f() -> (x: [4294967295]u8, y: [1]u8) => a
+--- va-p1-big-3
+type T = (x: [70000]u8, y: [1]u8)
+--- va-p1-big-4
+type T = (x: [40000]u8, y: [40000]u8)
+--- va-p1-big-5
+type T = [2][70000]u8
+--- va-p1-big-6
+type T = [70000][2]u8
+--- va-p2-l1
+def k = 300:u8
+type T = [k]u8
+--- va-p2-l2
+def k = nope
+type T = [k]u8
+--- va-p2-l3
+global g: Nope = 1
+type T = [g]u8
+--- va-p2-l4
+func f(a: Nope) -> u32 => 1
+type T = [f(1)]u8
+--- va-p2-l5
+type T = [f()]u8
+func f() -> u32 => 1
+--- va-p2-l6
+type T = [f]u8
+func f() -> u32 => 1
+--- va-p2-l7
+type T = [T]u8
+--- va-p2-l8
+type T = [u8]u8
+--- va-p2-l9
+type T = [1 + nope]u8
+--- va-p2-l10
+type T = [min(1, 2)]u8
+--- va-p2-l11
+type T = [f() + 1]u8
+func f() -> u32 => 1
+--- va-p2-l12
+func f() -> u32 => 1
+func g() -> u32 {
+  let x: [f()]u8 = [1]
+  let y = [1; f()]
+  return 1
+}
+--- va-p2-l13
+global g = 2
+func h() -> u32 {
+  let y = [1; g]
+  let z = [1; h()]
+  return 1
+}
+--- va-p2-l15
+type T = [k]u8
+def k = true
+--- va-p2-l16
+type T = [1 == 1]u8
+--- va-p2-l17
+global n = 2
+type T = [n + 1]u8
+func f(t: T) -> u32 => 1
+--- va-p2-l19
+type T = [if true { 1 } else { 2 }]u8
+--- va-p2-l21
+func h() -> u8 => 1
+func f() -> u32 {
+  let h = [1; h()]
+  let b: [h()]u8 = 1
+  return 1
+}
+--- va-p2-l22
+func f() -> u32 {
+  let h = [1; 2]
+  let b: [h()]u8 = 1
+  let c: [h]u8 = 1
+  let d: [h.len]u8 = 1
+  return 1
+}
+--- vb-p1-named-1
+type P = (x: u32)
+func P() -> u32 => 1
+--- vb-p1-named-2
+type P = (x: u32)
+func P(a: u32) -> Count => 1
+--- vb-p1-named-3
+func P(a: u32) -> u32 => 1
+--- vb-p1-named-7
+func P() -> u32 => 1
+type P = (x: u32)
+--- vb-p1-named-9
+func f() -> u32 {
+  func P() -> u32 => 1
+  return P()
+}
+--- vb-p4-d4
+def z = 2.5
+global z = 1
+func f() -> u8 => z
+--- vb-p4-pt1
+func f(p: (x: u8, y: u8)) -> u8 {
+  let y = 1
+  let (x:, y:) = p
+  return 1
+}
+--- vb-p4-pt2
+func f(p: (x: u8, y: u8)) -> u8 {
+  let y = 1
+  let (x: a, y: y) = p
+  return 1
+}
+--- vb-p4-pt3
+func f(p: (x: u8, y: u8), x: u8) -> u8 {
+  let (x:, y:) = p
+  return 1
+}
+--- vb-p4-pt4
+func f(p: (x: u8, y: u8)) -> u8 {
+  let y = 1
+  let (x, y) = p
+  return 1
+}
+--- vb-p4-ex1
+export global g: i32 = 1
+export func g() -> i32 => 1
+--- vb-p4-ex2
+export func g() -> i32 => 1
+export global g: i32 = 1
+--- vb-p4-ex3
+export global g: i32 = 1
+export global g: i32 = 1
+--- vb-p4-ex4
+export func g() -> i32 => 1
+export func g() -> i32 => 1
+--- vb-p4-fn1
+func f() -> i32 {
+  f.y += 1
+  return 1
+}
+--- vb-p4-fn2
+func f() -> i32 {
+  f.y = 1
+  return 1
+}
+--- vb-p4-fn3
+func f() -> i32 {
+  f[0] = 1
+  return 1
+}
+--- vb-p4-fn4
+func f() -> i32 {
+  f += 1
+  return 1
+}
+--- vb-p4-nb1
+def y = 5
+func a() -> u32 {
+  let y = 2
+  func g() -> u32 {
+    y = 3
+    return y
+  }
+  return g()
+}
+--- vb-p4-nb2
+def y = 5
+func a() -> u32 {
+  let y = 2
+  func g() -> u32 {
+    y += 3
+    return 1
+  }
+  return g()
+}
+--- vb-p4-un1
+def d = g(u32)
+func g() -> u32 => 1
+--- vb-p4-un2
+func f() -> u32 => nope(u32, zz)
+--- vb-p4-un3
+func f() -> u32 => nope(zz, 1 + true)
+--- vb-p4-tc1
+func f() -> u32 {
+  func P() -> u32 => 1
+  let x = P()
+  return x
+}
+--- vb-p4-tc2
+func f() -> u32 {
+  let x = P()
+  return x
+}
+--- vb-p4-tc3
+func f() -> u32 {
+  if true { func P() -> u32 => 1 }
+  let x = P()
+  return x
+}
+--- vb-rd-a
+func f(c: bool) -> (total: u32) {
+  if c { let total = 1 }
+}
+--- vb-rd-b
+func f(c: bool) -> (total: u32) {
+  let total: u32
+}
+--- vb-rd-c
+func f(c: bool) -> (total: u32) {
+  let total: f32 = 1.5
+}
+--- vb-rd-d
+func f(c: bool) -> (total: u32) {
+  let total: u32
+  if c { total = 1 }
+}
+--- vb-rd-e
+func f(c: bool) -> (total: u32, n: u8) {
+  let (total, m) = (1.5, 2)
+  n = 1
+}
+--- vb-rd-f
+func f(c: bool) -> (total: u32) {
+  for total in 3 { total = 1 }
+  total = 2
+}
+--- vb-rd-g
+func f(c: bool) -> (total: u32) {
+  if c { let total = 1.5
+    total = 2.5 }
+  total = 2
+}
+--- vb-rd-h
+func f(c: bool) -> (total: u32) {
+  func total() -> u32 => 1
+}
+--- vb-rd-i
+def k = 1
+func f(a: u8, k: f32) -> f32 => k + 1.5
+func g(a: u8, j: f32) -> f32 => j + 1.5
+def j = 1
+func h(a: u8) -> f32 { let j: f32 = 2.5
+  let k: f32 = 2.5
+  return j + k }
+--- vb-rd-j
+func h(a: u8) -> f32 { for j in 3 { let x: u8 = j }
+  return 1.5 }
+def j = 1.5
+--- vb-rd-k
+func h(a: u8) -> (j: f32) { j = 2.5
+  let x: f64 = j }
+def j = 1
+--- vb-rd-l
+def z = 0
+func f(z: u32) -> (r: u32) {
+  let x = a
+}
+--- vb-rd-m
+func f(z: u32) -> (r: u32) {
+  let x = a
+}
+def z = 0
+--- vb-rd-n
+def zz = 0
+func f() -> (r: u32) {
+  let zz = 1
+  let (rr, zy) = (1, 2)
+  for zx in 3 { let x = zw }
+  r = 1
+}
+--- vb-rr-a
+func f() -> (total: u32) {
+  total = 1
+  for total in 3 { }
+}
+--- vb-rr-b
+func f() -> (total: u32) {
+  do { let total = 1 }
+}
+--- vb-rr-c
+func f() -> (total: u32) {
+  let total: u32
+  total = 1
+}
+--- vb-rr-d
+func f(c: bool) -> (total: u32) {
+  if c { let total = 1 } else { let total = 2 }
+}
+--- vb-rr-e
+func f(c: bool) -> (total: u32) {
+  let total: u32
+  let total = 2
+}
+--- vb-rr-f
+func f(c: bool) -> (total: u32) {
+  total = 1
+  do { let total: u32 }
+}
+--- vb-rr-g
+func f(c: bool) -> (total: u32, n: u8) {
+  n = 1
+  let total: f32 = 1.5
+  return when c
+  total = 2.5
+}
+--- vb-rr-h
+func f(c: bool) -> (total: u32) {
+  let total: u32
+  return when c
+  total = 2
+}
+--- vb-rr-i
+func f(c: bool) -> (total: u32) {
+  for total in 3 { return }
+  total = 2
+}
+--- vb-rr-j
+func f(c: bool) -> (total: u32) {
+  func total() -> u32 => 1
+  total = 2
+}
+--- vb-rr-k
+func f(total: u8) -> (total: u32) {
+  let total: f32
+}
+--- vb-df-a-abs-below
+func f(a: u8, b: f32) -> u64 => b + a
+def b = abs(-2)
+--- vb-df-b-abs-above
+def b = abs(-2)
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-df-c-sum-below
+func f(a: u8, b: f32) -> u64 => b + a
+def b = 1 + 2
+--- vb-df-d-sum-above
+def b = 1 + 2
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-df-e-lit-below
+func f(a: u8, b: f32) -> u64 => b + a
+def b = 2
+--- vb-df-f-lit-above
+def b = 2
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-df-g-typed-below
+func f(a: u8, b: f32) -> u64 => b + a
+def b = 2:u8
+--- vb-df-h-neg-below
+func f(a: u8, b: f32) -> u64 => b + a
+def b = -2
+--- vb-df-i-abs-let
+func f(a: u8) -> u64 { let b: f32 = 1.5
+  return b + a }
+def b = abs(-2)
+--- vb-df-j-abs-let-above
+def b = abs(-2)
+func f(a: u8) -> u64 { let b: f32 = 1.5
+  return b + a }
+--- vb-df-k-min-above
+def b = min(1, 2)
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-df-l-def-of-def
+def c = 2
+def b = c
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-df-m-paren
+def b = (2)
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-df-n-bool
+def b = true
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-dk-sizeof
+def b = sizeof(u8)
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-dk-as
+def b = 2 as u8
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-dk-paren-abs
+def b = (abs(-2))
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-dk-sum-abs
+def b = 1 + abs(-2)
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-dk-neg-abs
+def b = -abs(2)
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-dk-max-typed
+def b = max(1, 2):u8
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-dk-char
+def b = 'a'
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-dk-sqrt
+def b = sqrt(4.0)
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-dk-abs-typed-arg
+def b = abs(-2:i32)
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-dk-floor
+def b = floor(2.5)
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-dk-def-of-abs
+def c = abs(-2)
+def b = c
+func f(a: u8, b: f32) -> u64 => b + a
+--- vb-dk-o4
+func f(a: u8, b: f32) -> f32 => b + a
+--- vb-dk-assign-abs
+def b = abs(-2)
+func f(a: u8, b: f32) -> f32 { b = 1.5
+  b += 1
+  let c: u8 = b
+  return b }
+--- vb-dk-loop-abs
+def b = abs(-2)
+func f(a: u8) -> u32 { for b in 3 { let c: f32 = b }
+  return b }
+--- vb-dk-result-abs
+def b = abs(-2)
+func f(a: u8) -> (b: f32) { b = 1.5
+  let c: u8 = b }
+--- vb-dk-pattern-abs
+def b = abs(-2)
+func f(a: u8) -> f32 { let (b, c) = (1.5, 2)
+  let d: u8 = b
+  return 1.5 }
+--- vc-p1-meth-1
+inline func twice(a: u32) -> u32 => a
+func f() -> u32 => h(n).twice()
+func h() -> [3]u8 => [1, 2, 3]
+--- vc-p1-meth-2
+func twice(a: u32) -> u32 => a
+func f() -> u32 => twice(h(1))
+func h() -> [3]u8 => [1, 2, 3]
+--- vc-p1-meth-3
+func twice(a: u32) -> u32 => a
+func f() -> u32 => h(1).twice()
+func h() -> [3]u8 => [1, 2, 3]
+--- vc-p1-meth-4
+type Vec2 = (x: i8, y: f32)
+func scale(v: Vec2, k: f32) -> Vec2 => v
+func f() -> bool {
+  let v = Vec2().scale(2.0)
+  return v.x == 8.0
+}
+--- vc-p1-meth-5
+type Vec2 = (x: i8, y: f32)
+func scale(v: Vec2, k: f32) -> Vec2 => v
+func f() -> bool {
+  let v = scale(Vec2(), 2.0)
+  return v.x == 8.0
+}
+--- vc-p1-meth-6
+type Vec2 = (x: i8, y: f32)
+func scale(v: Vec2, k: f32) -> Vec2 => v
+func f() -> bool {
+  let v = Vec2()
+  return v.x == 8.0
+}
+--- vc-p1-meth-7
+func twice(a: u32) -> u32 => a
+func f() -> bool => (1:u8 + 2.5).twice()
+--- vc-p1-meth-8
+func twice(a: u32) -> u32 => a
+func f() -> bool => twice(1:u8 + 2.5)
+--- vc-p1-meth-9
+func twice(a: u32) -> u32 => a
+func g(a: u32) -> u64 => a
+func f() -> bool => g().twice()
+--- vc-p1-idx-3
+func a(a: (u32, u32)) -> u8 => a.5
+--- vc-p1-idx-4
+func a(a: (x: u32, y: u32)) -> u8 => a.z
+--- vc-p1-cast-9
+func f4() -> u32 {
+  if 1 { } to f32
+}
+--- vc-p3-o1
+func f() -> bool => 1 as bool
+--- vc-p3-o2
+func f(a: (x: u8)) -> bool => a.x as bool
+--- vc-p3-o3
+func f(a: [2]u8) -> bool => a[1] as bool
+--- vc-p3-o4
+func g() -> u8 => 1
+func f() -> bool => g() as bool
+--- vc-p3-o5
+def z = 2
+func f() -> bool => z as bool
+--- vc-p3-o7
+func f() -> bool => 1.5 as bool
+--- vc-p3-o8
+func f(a: u8) -> bool => !a as bool
+--- vc-p3-o9
+func f(a: [3]u8) -> bool => a.len as bool
+--- vc-p3-o10
+func f(a: u8) -> bool => (a to u16) as bool
+--- vc-p3-o11
+func f(a: u8) -> bool => abs(1) as bool
+--- vc-p3-w1
+func f() -> f64 => sizeof(u32) + 1.5
+--- vc-p3-w2
+def z = 0:u8
+func f() -> f64 => z + 1.5
+--- vc-p3-w3
+func f(a: [3]u8) -> f64 => a.len + 1.5
+--- vc-p3-w4
+func g() -> u8 => 1
+func f() -> f64 => g() + 1.5
+--- vc-p3-w5
+func f() -> f64 => 1:u8 + 1.5
+--- vc-p3-w6
+func f() -> f64 => abs(1:i8) + 1.5
+--- vc-p3-w7
+func f(a: u8) -> f64 => (a) + 1.5
+--- vc-p3-w8
+func f(a: u8) -> f64 => -a + 1.5
+--- vc-p3-w10
+func f() -> u32 => [1:u32, 0.0][1]
+--- vc-p3-w11
+func f(a: u8) { let v = [a, 0.0] }
+--- vc-p3-w12
+func f(a: u32) { let v = [a, 1.0e-60, -0.0, 2.50] }
+--- vc-p3-w13
+func f(a: u32) { let v = if true { a } else { 1.0e-60 } }
+--- vc-p3-w14
+func f(a: (x: u8)) { let v = [a.x, 0.5] }
+--- vc-p3-w15
+func f(a: u8) { let v = [0.5, a + 1] }
+--- vc-p3-w16
+func f(a: u8, b: f32) { let v = [b, a + 1, sizeof(u32)] }
+--- vc-p3-w17
+func f(a: u8) { let v = (a, 0.0) }
+--- vc-p4-sh1
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64) -> i32 {
+  let p: [1]P = [(a, b), (b, a)]
+  return 1
+}
+--- vc-p4-sh2
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64) -> i32 {
+  let p: P = (a, b, a)
+  return 1
+}
+--- vc-p4-sh4
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64) -> i32 {
+  let p: [2]P = [(a, b)]
+  let q: [2](P, P) = [((a, b), (a, b))]
+  let r: [2](x: i32, y: i32) = [(1, 2)]
+  let s: [2](x: i32, y: i32) = [(y: 1, x: 2)]
+  let t: [2][1]P = [[(1, 2)]]
+  return 1
+}
+--- vc-p4-ix1
+type P = (x: i32, y: i32)
+func f(p: P) -> i32 {
+  return p[0.0]
+}
+--- vc-p4-ix2
+func f(n: u64, b: bool) -> i32 {
+  b[n] = 1
+  return 1
+}
+--- vc-p4-ix3
+func f(n: i32) -> i32 {
+  n[2147483648] = 1
+  return 1
+}
+--- vc-p4-ix4
+func f(n: i32) -> i32 {
+  return n[nope]
+}
+--- vc-p4-ix5
+func f(n: i32) -> i32 {
+  return n[true]
+}
+--- vc-p4-ix6
+func f(n: i32, m: i64) -> i32 {
+  return n[m]
+}
+--- vc-p4-ix7
+func f(n: [2]i32, m: i64) -> i32 {
+  return n[m]
+}
+--- vc-p4-ix8
+func f(n: [2]i32, m: i64) -> i32 {
+  return n[1.5] + n[true] + n[1:u64]
+}
+--- vc-p4-ix10
+func f(v: [4]u8) -> u8 => v[v.len - 5]
+--- vc-p4-ix11
+func f(v: [4]u8) -> u8 => v[v.len]
+--- vc-p4-gl1
+type Point = (x: i32, y: bool)
+global origin: Point = Point()
+--- vc-p4-gl2
+type Point = (x: i32, y: bool)
+global origin: Point = Point(1)
+--- vc-p4-gl3
+type Point = (x: i32, y: bool)
+global origin: Point = Point(1, 2)
+--- vc-p4-gl4
+global g: (i32, i32) = (1, nope)
+--- vc-p5-t1
+func f() -> i32 {
+  let i = (x: 1, x: 2)
+  return 0
+}
+--- vc-p5-t8
+func g(p: (x: i32, y: i32)) -> i32 => 1
+func f() -> i32 => g((x: 1, x: 2))
+--- vc-p5-t9
+func f() -> (x: i32, y: i32) => (x: 1, x: 2)
+--- vc-p5-t10
+func f() -> i32 {
+  let i = (x: 1, x: 2).x
+  return i
+}
+--- vc-p6-q2
+type P = (x: i32, y: i32)
+func g(p: P) -> i32 => p.x
+func f(a: f64) -> i32 => g((a, 1)) + g((1, 2, 3)) + g((1, 2).0)
+--- vc-p6-q3
+type P = (x: i32, y: i32)
+func f(c: bool, a: P) -> P => if c { (1, 2) } else { a }
+func h(c: bool, a: P) -> P {
+  let v = if c { (1, 2) } else { a }
+  let w: P = if c { (y: 1, x: 2) } else { (3, 4) }
+  return if c { v } else { w }
+}
+--- vc-p6-q4
+type P = (x: i32, y: i32)
+type Q = (y: i32, x: i32)
+func f(q: Q) -> P {
+  let p: P = (q.y, q.x)
+  let z: Q = (1, 2)
+  let s: P = z
+  return p
+}
+--- vc-p6-q5
+type P = (x: i32, y: i32)
+func f() -> i32 {
+  let p: P = (1, 2)
+  let (a, b) = p
+  let t: (i32, i32) = p
+  let u: (a: i32, b: i32) = p
+  return a + b
+}
+--- vc-p6-q6
+type P = (x: i32, y: i64)
+func f(c: bool) -> i64 {
+  let a: [2]P = [(1, 2), (3, 4)]
+  let b: [2]P = if c { [(1, 2), (3, 4)] } else { a }
+  let d = [(1, 2:i64), (3, 4)]
+  let e: [2]P = d
+  return a[0].y + b[1].y
+}
+--- vc-p6-q7
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let a: P = (1, 2)
+  a = (3, 4)
+  a = (y: 3, x: 4)
+  let b: (P, i32) = ((1, 2), 3)
+  b = (a, 1)
+  b.0 = (5, 6)
+  return a.x + b.0.y
+}
+export func run() -> i32 => f(true)

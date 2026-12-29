@@ -50,6 +50,10 @@ pub struct FuncCx {
     pub results: Vec<LocalId>,
     /// Those the body has assigned
     pub results_claimed: Vec<LocalId>,
+    /// The variables declared with the name of a named result, each with
+    /// the result: a result is asked for a value by its name, so where
+    /// such a variable has one the result has
+    pub result_names: Vec<(LocalId, LocalId)>,
     pub inline: bool,
     /// Its loop variables, each with where its name is written
     pub loop_vars: Vec<(LocalId, u32)>,
@@ -317,7 +321,7 @@ impl<'a> Checker<'a> {
 
     /// The nested function's own variable for a variable of the function
     /// around it, which it takes as a parameter from here on.
-    fn capture(&mut self, theirs: LocalId, at: u32) -> LocalId {
+    pub(super) fn capture(&mut self, theirs: LocalId, at: u32) -> LocalId {
         if let Some(capture) = self.cx.captures.iter().find(|c| c.outer == theirs) {
             return capture.local;
         }
@@ -328,12 +332,20 @@ impl<'a> Checker<'a> {
             None => true,
             Some(state) => state.get(theirs.0 as usize).copied().unwrap_or(false),
         };
-        let binding = outer.scopes.iter().flat_map(|scope| &scope.names).find(|b| b.local == theirs);
+        // (one that was refused a def's name is still read as the def here)
+        let hidden = outer.scopes.iter().flat_map(|scope| &scope.behind).find(|b| b.local == theirs);
+        let binding = hidden.or_else(|| outer.scopes.iter().flat_map(|scope| &scope.names).find(|b| b.local == theirs));
+        let hidden = hidden.is_some();
         let (declared, loop_var, param) = binding.map_or((0, false, false), |b| (b.at, b.loop_var, b.param));
         let local = self.new_local(&name, ty, declared);
         self.assign(local);
         self.cx.captures.push(hir::Capture { outer: theirs, local, written: false });
-        self.scopes[0].bind(Binding { name: name.clone(), local, at: declared, loop_var, param, def: None, first: None });
+        let bound = Binding { name: name.clone(), local, at: declared, loop_var, param, def: None, first: None };
+        if hidden {
+            self.scopes[0].behind.push(bound);
+        } else {
+            self.scopes[0].bind(bound);
+        }
         if !assigned {
             self.flow_error(
                 at,
@@ -548,8 +560,7 @@ impl<'a> Checker<'a> {
             let param = self.resolve_type(*ty);
             params.push(self.held(param, self.ast.ty(*ty).span.start));
         }
-        self.registers_of_params(&params, &f.sig);
-        let result = self.result_type(&f.sig);
+        let result = self.result_type(&f.sig, &params);
         self.signature = around;
         let several = self.several_results(&f.sig);
         // (what is said of the registers it takes with what it captures,
@@ -628,6 +639,7 @@ impl<'a> Checker<'a> {
             group: false,
             results: Vec::new(),
             results_claimed: Vec::new(),
+            result_names: Vec::new(),
             inline: false,
             loop_vars: Vec::new(),
             unassigned: Vec::new(),

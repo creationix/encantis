@@ -223,6 +223,19 @@ pub(super) struct Checker<'a> {
     /// A parameter of the signature was named where it has no value, and
     /// nothing is said of it yet: the length that names it says it
     pub unsaid: bool,
+    /// While the module's types and the signatures of its functions are
+    /// resolved: no function has its signature yet, so a call in a length
+    /// is only said to be no constant
+    pub declaring: bool,
+    /// What takes the literals of a compound literal that get their
+    /// default type
+    pub taking: super::expr::Taken,
+    /// While a pattern by name declares its variables: where the pattern
+    /// starts, which is where a name it may not have is said
+    pub bind_at: Option<u32>,
+    /// While a value given to a place is looked at: which place, as a
+    /// message says it (`argument 1: `)
+    pub given_as: String,
     /// The type each branch of an `if` had before the branches agreed,
     /// by where it is: said where an `if` among the branches of another
     /// does not agree with them
@@ -318,6 +331,10 @@ impl<'a> Checker<'a> {
             length_at: None,
             sizeless: false,
             unsaid: false,
+            declaring: false,
+            taking: super::expr::Taken::Nothing,
+            bind_at: None,
+            given_as: String::new(),
             branch_types: HashMap::new(),
             branch_if: None,
             branch_ifs: Vec::new(),
@@ -500,9 +517,17 @@ impl<'a> Checker<'a> {
                     // (a second function of a name is checked as the first
                     // is, though no call names it)
                     let id = FuncId(self.funcs.len() as u32);
-                    let first = self.declare(name, Symbol::Func(id), decl.span.start);
+                    // (one refused a type's name leaves the name to what else has it)
+                    let capital = name.text.starts_with(|c: char| c.is_ascii_uppercase());
+                    let held =
+                        self.by_name.get(&name.text).copied().filter(|&first| capital && !matches!(self.symbols[first].1, Symbol::Func(_)));
+                    let first = match held {
+                        Some(first) => Some(first),
+                        None => self.declare(name, Symbol::Func(id), decl.span.start),
+                    };
                     let again = first.is_some();
-                    if first.is_some_and(|first| !matches!(self.symbols[first].1, Symbol::Func(_))) {
+                    let both = first.is_some_and(|first| matches!(self.symbols[first].1, Symbol::Func(_)));
+                    if held.is_none() && first.is_some_and(|first| !matches!(self.symbols[first].1, Symbol::Func(_))) {
                         taken.insert(decl as *const Decl);
                     } else if !again && is_primitive(&name.text) {
                         self.error(decl.span.start, format!("'{}' is a primitive type's name: a function cannot take it", name.text));
@@ -517,10 +542,13 @@ impl<'a> Checker<'a> {
                         inline: f.inline,
                         calls: Vec::new(),
                     });
-                    let export = export.filter(|_| !again).map(|written| written.unwrap_or_else(|| name.text.clone()));
+                    // (a second function of a name exports nothing; one
+                    // that has a global's name is said to export its name too)
+                    let export = export.filter(|_| !both).map(|written| written.unwrap_or_else(|| name.text.clone()));
                     if let Some(export) = &export {
                         exports.push((export.clone(), at, decl));
                     }
+                    let export = export.filter(|_| !again);
                     funcs.push((id, decl, export));
                 }
                 DeclKind::Global { pattern, .. } => {
@@ -654,6 +682,7 @@ impl<'a> Checker<'a> {
         self.test_paths = test_funcs.iter().map(|t| t.export.clone()).collect();
         // The types, in the order written: what is wrong with one is said
         // once, before the other declarations have their turn
+        self.declaring = true;
         for id in 0..self.type_decls.len() {
             self.type_decl(id);
         }
@@ -673,8 +702,7 @@ impl<'a> Checker<'a> {
                 let param = self.resolve_type(*ty);
                 params.push(self.held(param, self.ast.ty(*ty).span.start));
             }
-            self.registers_of_params(&params, &f.sig);
-            let result = self.result_type(&f.sig);
+            let result = self.result_type(&f.sig, &params);
             self.signature = None;
             let several = self.several_results(&f.sig);
             let written: Vec<String> = f
@@ -705,6 +733,7 @@ impl<'a> Checker<'a> {
             }
             said_of.insert(*decl as *const Decl, said);
         }
+        self.declaring = false;
         // (each declaration is looked up by itself, not among all of them)
         let func_of: HashMap<*const Decl, FuncId> = funcs.iter().map(|(id, of, _)| (*of as *const Decl, *id)).collect();
         let def_of: HashMap<*const Decl, usize> = defs.iter().map(|(of, id)| (*of as *const Decl, *id)).collect();
@@ -926,6 +955,12 @@ impl<'a> Checker<'a> {
     /// is declared already, having said so.
     fn declare(&mut self, name: &ast::Name, symbol: Symbol, at: u32) -> Option<usize> {
         if let Some(&first) = self.by_name.get(&name.text) {
+            // (a function that was refused a type's name does not hold it)
+            let capital = name.text.starts_with(|c: char| c.is_ascii_uppercase());
+            if capital && matches!(self.symbols[first].1, Symbol::Func(_)) && !matches!(symbol, Symbol::Func(_)) {
+                self.symbols[first] = (name.text.clone(), symbol, name.span.start);
+                return None;
+            }
             // Two functions, or two types: the second says where the first is
             let both_funcs =
                 matches!((self.symbols[first].1, symbol), (Symbol::Func(_), Symbol::Func(_)) | (Symbol::Type(_), Symbol::Type(_)));
@@ -983,6 +1018,28 @@ impl<'a> Checker<'a> {
 
     /// Whether an expression calls a function of the module: it is no
     /// constant then, whatever else is wrong with it.
+    /// Whether an expression is written with literals alone: numbers and
+    /// bools, and the tuples, arrays and values of a type made of them.
+    fn literals_alone(&self, e: ExprId) -> bool {
+        use ast::ExprKind::*;
+        let alone = |e: &ExprId| self.literals_alone(*e);
+        match &self.ast.expr(e).kind {
+            Int { .. } | Float(_) | Bool(_) => true,
+            Paren(a) | Annotation { expr: a, .. } => alone(a),
+            Tuple(args) => args.iter().all(|arg| arg.value.as_ref().is_some_and(alone)),
+            Array(elements) => elements.iter().all(alone),
+            Repeat { value, count } => alone(value) && alone(count),
+            Call { callee, args } => {
+                let made = match &self.ast.expr(*callee).kind {
+                    Ident(name) | TypeName(name) => matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_))),
+                    _ => false,
+                };
+                made && args.iter().all(|arg| arg.value.as_ref().is_some_and(alone))
+            }
+            _ => false,
+        }
+    }
+
     fn calls_function(&self, e: ExprId) -> bool {
         use ast::ExprKind::*;
         let calls = |e: &ExprId| self.calls_function(*e);
@@ -1285,7 +1342,8 @@ impl<'a> Checker<'a> {
         };
         let ty = expr.ty();
         self.globals[id.0 as usize].ty = declared.unwrap_or(ty);
-        if self.holds_refused(expr.span) {
+        // (a literal that is refused is still one: nothing would run for it)
+        if self.holds_refused(expr.span) || (ty != TyId::ERROR && expr.refused() && self.literals_alone(value)) {
             return;
         }
         if ty == TyId::ERROR {
@@ -1322,10 +1380,17 @@ impl<'a> Checker<'a> {
 
     /// The type a function gives: a result with a name is its type, and
     /// several are a tuple, or a struct where they have names.
-    pub fn result_type(&mut self, sig: &'a ast::FuncSig) -> TyId {
-        let Some(written) = sig.result else { return TyId::UNIT };
+    /// `params`: the types of its parameters, whose registers are counted
+    /// once every type of the signature is resolved.
+    pub fn result_type(&mut self, sig: &'a ast::FuncSig, params: &[TyId]) -> TyId {
+        let Some(written) = sig.result else {
+            self.registers_of_params(params, sig);
+            return TyId::UNIT;
+        };
         let at = self.ast.ty(written).span.start;
         let mut over = at;
+        // (each named result is a variable of its own)
+        let mut named = false;
         let ty = match &self.ast.ty(written).kind {
             TypeKind::Composite(fields) if !fields.is_empty() && (fields.len() > 1 || fields[0].name.is_some()) => {
                 let mut refused = false;
@@ -1345,8 +1410,12 @@ impl<'a> Checker<'a> {
                 }
                 let mut out = Vec::with_capacity(fields.len());
                 let mut registers = 0;
+                named = fields.iter().all(|f| f.name.is_some());
                 for field in fields {
-                    let ty = self.resolve_type(field.ty);
+                    let mut ty = self.resolve_type(field.ty);
+                    if named {
+                        ty = self.held(ty, self.ast.ty(field.ty).span.start);
+                    }
                     refused |= ty == TyId::ERROR;
                     // (the result that goes over is where it is said)
                     let before = registers;
@@ -1366,7 +1435,8 @@ impl<'a> Checker<'a> {
             }
             _ => self.resolve_type(written),
         };
-        let ty = self.held(ty, at);
+        self.registers_of_params(params, sig);
+        let ty = if named { ty } else { self.held(ty, at) };
         let registers = self.types().count(ty);
         if registers > MAX_REGISTERS {
             self.error(
@@ -1579,12 +1649,16 @@ impl<'a> Checker<'a> {
     // ------------------------------------------------------------------- flow
 
     pub fn assign(&mut self, local: LocalId) {
+        // (and the named result whose name the variable has)
+        let result = self.cx.result_names.iter().find(|(named, _)| *named == local).map(|&(_, result)| result);
         if let Some(state) = &mut self.state {
-            let i = local.0 as usize;
-            if state.len() <= i {
-                state.resize(i + 1, false);
+            for local in std::iter::once(local).chain(result) {
+                let i = local.0 as usize;
+                if state.len() <= i {
+                    state.resize(i + 1, false);
+                }
+                state[i] = true;
             }
-            state[i] = true;
         }
     }
 
@@ -2177,10 +2251,10 @@ impl<'a> Checker<'a> {
             }
         } else if let Some((kind, first_at)) = taken {
             let first = first_at.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
-            let result = match self.scoped(&name.text) {
-                Some((Named::Local { local, .. }, 0, _)) if self.cx.results.contains(&local) => {
-                    format!(": '{0}' is a named result; assign it, {0} = …", name.text)
-                }
+            // (a named result's name, whatever variable has it by now)
+            let named_result = self.cx.results.iter().copied().find(|r| self.locals[r.0 as usize].name == name.text);
+            let result = match (self.scoped(&name.text), named_result) {
+                (Some((Named::Local { .. }, 0, _)), Some(_)) => format!(": '{0}' is a named result; assign it, {0} = …", name.text),
                 _ => String::new(),
             };
             let message = if loop_var {
@@ -2188,7 +2262,7 @@ impl<'a> Checker<'a> {
             } else {
                 format!("'{}' is already declared in this scope{first}{result}", name.text)
             };
-            self.error(name.span.start, message);
+            self.error(self.bind_at.unwrap_or(name.span.start), message);
             // (a def's name is its value wherever it is read; where it
             // is assigned, it is the variable)
             if kind == "a def" {
@@ -2197,10 +2271,13 @@ impl<'a> Checker<'a> {
                 self.scopes.last_mut().unwrap().behind.push(binding);
                 return;
             }
-            // The name is the new variable from here on all the same, and
-            // a named result it had is not asked for again
-            if let Some((Named::Local { local: result, .. }, 0, _)) = self.scoped(&name.text) {
-                if self.cx.results.contains(&result) {
+            // The name is the new variable from here on all the same. A
+            // named result is asked for a value by its name: it has one
+            // where a variable declared with the name has. (A loop's
+            // variable is none of these.)
+            if let (Some(result), false) = (named_result, loop_var) {
+                self.cx.result_names.push((local, result));
+                if self.assigned(local) {
                     self.assign(result);
                 }
             }
@@ -2217,12 +2294,29 @@ impl<'a> Checker<'a> {
         });
     }
 
+    /// The variable that was refused a def's name, where one is in scope.
+    /// In a nested function it may be one of the function around it,
+    /// which is captured as any variable of it is.
+    pub(super) fn behind(&mut self, name: &str, at: u32) -> Option<(LocalId, bool)> {
+        let hidden = |scopes: &[Scope]| {
+            scopes.iter().rev().find_map(|scope| scope.behind.iter().rev().find(|b| b.name == name)).map(|b| (b.local, b.loop_var))
+        };
+        if let Some(own) = hidden(&self.scopes) {
+            return Some(own);
+        }
+        self.cx.nested?;
+        let (theirs, loop_var) = hidden(&self.outer.last()?.scopes)?;
+        Some((self.capture(theirs, at), loop_var))
+    }
+
     /// The variable a name assigns to, and its type.
     pub(super) fn place(&mut self, name: &ast::Name) -> Option<(Place, TyId)> {
         let found = self.lookup_local(&name.text, name.span.start).map(|binding| (binding.local, binding.loop_var));
         // (a variable refused a def's name is the variable where the name is assigned)
-        let behind = || self.scopes.iter().rev().find_map(|scope| scope.behind.iter().rev().find(|b| b.name == name.text));
-        let found = found.or_else(|| behind().map(|binding| (binding.local, binding.loop_var)));
+        let found = match found {
+            Some(found) => Some(found),
+            None => self.behind(&name.text, name.span.start),
+        };
         if let Some((local, loop_var)) = found {
             if loop_var {
                 self.error(

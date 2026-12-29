@@ -55,7 +55,9 @@ impl<'a> Checker<'a> {
     pub fn check_to(&mut self, e: ExprId, want: TyId, prefix: &str) -> Expr {
         // (a struct type written gives the literals of a set their layout)
         let layout = self.is_compound(want).then_some(want);
+        let around = std::mem::replace(&mut self.given_as, prefix.to_string());
         let value = self.infer_with(e, layout);
+        self.given_as = around;
         self.coerce(value, want, prefix)
     }
 
@@ -70,7 +72,7 @@ impl<'a> Checker<'a> {
         }
         match value.ty.clone() {
             Ty::Lit(set) => {
-                if let Some((at, message)) = self.literal_problem(&value, &set, want, Taken::Nothing) {
+                if let Some((at, message)) = self.literal_problem(&value, &set, want, self.taking) {
                     self.error(at, format!("{prefix}{message}"));
                     return Expr::error(span);
                 }
@@ -173,12 +175,22 @@ impl<'a> Checker<'a> {
     /// An operand as a message writes it before ` to f64`: in parentheses
     /// where the cast would bind tighter than what it is, and in words
     /// where it is long.
-    fn cast_operand(&self, span: Span) -> String {
+    pub(super) fn cast_operand(&self, span: Span) -> String {
         let text = span.text(self.source);
         if text.is_empty() || text.chars().count() > 40 || text.contains('\n') {
             return "a cast, as in x".to_string();
         }
-        match self.ast.exprs.iter().find(|e| e.span == span).map(|e| &e.kind) {
+        // (a def's name is its value written out: what the value is decides)
+        let mut written = self.ast.exprs.iter().find(|e| e.span == span).map(|e| &e.kind);
+        if let Some(ast::ExprKind::Ident(name)) = written {
+            let local = matches!(self.scoped(&name.text), Some((super::check::Named::Local { .. }, ..)));
+            if let (false, Some(Symbol::Def(id))) = (local, self.visible_symbol(&name.text)) {
+                if !self.def_named.get(&id).copied().unwrap_or(true) {
+                    written = self.def_exprs.get(id).map(|&value| &self.ast.expr(value).kind);
+                }
+            }
+        }
+        match written {
             // (in parentheses a bare name before a colon would name a field)
             Some(ast::ExprKind::Annotation { .. }) => {
                 let name = text.len() - text.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').len();
@@ -437,7 +449,11 @@ impl<'a> Checker<'a> {
                     return Expr::error(span);
                 }
                 let to = self.default_of(ty);
-                return match self.follow(value, to, "") {
+                // (each literal in it says which type to write, as one alone does)
+                let around = std::mem::replace(&mut self.taking, taken);
+                let followed = self.follow(value, to, "");
+                self.taking = around;
+                return match followed {
                     Ok(value) => value,
                     Err(value) => {
                         self.unsupported(value.span, "this literal");
@@ -1002,7 +1018,24 @@ impl<'a> Checker<'a> {
             let ty = self.locals[local.0 as usize].ty;
             return self.read_place(Place::Local(local), ty, span);
         }
+        // A def whose value names something is not written out where it
+        // is used: it stays its name, and a variable that was refused the
+        // name is what the name reads
+        if let Some(Symbol::Def(id)) = self.visible_symbol(&name.text) {
+            if self.def_named.get(&id).copied().unwrap_or(true) {
+                if let Some((local, _)) = self.behind(&name.text, span.start) {
+                    let ty = self.locals[local.0 as usize].ty;
+                    return self.read_place(Place::Local(local), ty, span);
+                }
+            }
+        }
         match self.visible_symbol(&name.text) {
+            // A length is a constant, which neither a global nor a
+            // function is: the type that reads it says so
+            Some(Symbol::Global(_) | Symbol::Func(_)) if self.length_at.is_some() => {
+                self.unsaid = true;
+                Expr::error(span)
+            }
             Some(Symbol::Global(id)) => {
                 let ty = self.globals[id.0 as usize].ty;
                 self.read_place(Place::Global(id), ty, span)
@@ -1049,6 +1082,9 @@ impl<'a> Checker<'a> {
         if !value.is_error() {
             let shown = self.show_ty(&value.ty);
             self.error(name.span.start, format!("cannot call non-function type: {shown}"));
+        } else if self.length_at.is_some() {
+            // (a call is no constant, whatever is called)
+            self.unsaid = true;
         }
         Expr::error(span)
     }
@@ -1077,6 +1113,10 @@ impl<'a> Checker<'a> {
     /// The message for a name nothing declares: a variable of a block that
     /// has ended, or the nearest name there is.
     pub fn unknown_identifier(&self, name: &str, at: u32) -> String {
+        // (a length of a declaration is read before anything has a name to offer)
+        if self.declaring && self.length_at.is_some() {
+            return format!("unknown identifier '{name}'");
+        }
         if let Some(unseen) = self.unseen_name(name, at) {
             return unseen;
         }
@@ -1098,7 +1138,15 @@ impl<'a> Checker<'a> {
             for scope in scopes.iter().rev() {
                 // (a block's functions are declared before its statements are read)
                 let mut declared: Vec<(u32, &str)> = scope.funcs.iter().map(|f| (f.at, f.name.as_str())).collect();
-                declared.extend(scope.names.iter().map(|b| (b.at, b.name.as_str())));
+                // (a variable refused a def's name is declared all the same)
+                let mut behind = scope.behind.iter().map(|b| (b.at, b.name.as_str())).peekable();
+                for binding in &scope.names {
+                    while let Some(hidden) = behind.next_if(|hidden| hidden.0 < binding.at) {
+                        declared.push(hidden);
+                    }
+                    declared.push((binding.at, binding.name.as_str()));
+                }
+                declared.extend(behind);
                 // (a name has the place it was first given)
                 for (_, name) in declared {
                     if !locals.contains(&name) {
@@ -1669,7 +1717,7 @@ impl<'a> Checker<'a> {
         let scalar = |ty: TyId| self.types().is_number(ty) || self.types().is_bool(ty);
         if !scalar(from) || !scalar(to) {
             let (shown_from, shown_to) = (self.show(from), self.show(to));
-            if how == ast::Conversion::To {
+            if how == ast::Conversion::To && !self.types().is_number(to) {
                 self.error(span.start, format!("the target of 'to' must be a number or pointer type, got {shown_to}"));
             } else if how == ast::Conversion::Asbits {
                 self.error(
@@ -1736,6 +1784,10 @@ impl<'a> Checker<'a> {
         let name = match &ast.expr(callee).kind {
             ast::ExprKind::Ident(name) => name,
             ast::ExprKind::TypeName(name) => {
+                // (a nested function refused a type's name: nothing more is said of its calls)
+                if self.lookup_nested(&name.text).is_some() {
+                    return Expr::error(span);
+                }
                 if !matches!(self.lookup_symbol(&name.text), Some(Symbol::Type(_))) {
                     if self.lookup_symbol(&name.text).is_none() && !is_primitive(&name.text) {
                         let message = self.unknown_identifier(&name.text, name.span.start);
@@ -1770,6 +1822,12 @@ impl<'a> Checker<'a> {
         }
         let positional = args.iter().all(|a| a.name.is_none() && a.value.is_some());
         match self.visible_symbol(&name.text) {
+            // (no function has its signature yet: the call is no constant,
+            // which the length says)
+            Some(Symbol::Func(_)) if self.declaring && self.length_at.is_some() => {
+                self.unsaid = true;
+                Expr::error(span)
+            }
             Some(Symbol::Func(id)) => self.call_func(id, name, None, args, span),
             Some(Symbol::Type(_)) => {
                 let ty = self.named_type(name);
@@ -1796,14 +1854,10 @@ impl<'a> Checker<'a> {
                     self.unsupported(span, &name.text);
                     Expr::error(span)
                 }
+                // (nothing is asked of the arguments of what is unknown)
                 None => {
                     let message = self.unknown_identifier(&name.text, name.span.start);
                     self.error(name.span.start, message);
-                    for arg in args {
-                        if let Some(value) = arg.value {
-                            self.infer(value);
-                        }
-                    }
                     Expr::error(span)
                 }
             },
@@ -1918,7 +1972,9 @@ impl<'a> Checker<'a> {
             }
             return Expr::error(span);
         }
-        if value.is_error() || matches!(symbol, Some(Symbol::Other)) || (func.is_none() && builtin.is_none()) {
+        // (of a receiver that is refused nothing more is said, though it has a type)
+        let refused = value.is_error() || value.refused();
+        if refused || matches!(symbol, Some(Symbol::Other)) || (func.is_none() && builtin.is_none()) {
             let mut shown = vec![self.show_ty(&value.ty)];
             for arg in args {
                 if let Some(arg) = arg.value {
@@ -1926,7 +1982,7 @@ impl<'a> Checker<'a> {
                     shown.push(self.show_ty(&arg.ty));
                 }
             }
-            if !value.is_error() && !matches!(symbol, Some(Symbol::Other)) {
+            if !refused && !matches!(symbol, Some(Symbol::Other)) {
                 let on = &shown[0];
                 let message = match hidden {
                     Some((what, ty)) => {
@@ -2630,6 +2686,31 @@ fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(BigInt, u32, b
     }
 }
 
+/// An operand as it is written next to an operator: a name, a number or
+/// what is in parentheses as it is, anything else in parentheses.
+fn as_operand(text: &str) -> String {
+    if !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+        return text.to_string();
+    }
+    if text.starts_with('(') && text.ends_with(')') {
+        let mut depth = 0;
+        for (i, c) in text.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 && i < text.len() - 1 {
+                        return format!("({text})");
+                    }
+                }
+                _ => {}
+            }
+        }
+        return text.to_string();
+    }
+    format!("({text})")
+}
+
 /// What a cast does, or why it is refused. `Ok(None)`: not done yet.
 pub fn cast_rule(types: &Types, from: TyId, to: TyId, how: ast::Conversion, written: &str) -> Result<Option<Conversion>, String> {
     let (shown_from, shown_to, a_from) = (types.show(from), types.show(to), types.show_a(from));
@@ -2642,7 +2723,7 @@ pub fn cast_rule(types: &Types, from: TyId, to: TyId, how: ast::Conversion, writ
                 Ok(Some(Conversion::Widen))
             } else if types.is_bool(to) {
                 let zero = if from_float { "0.0" } else { "0" };
-                Err(format!("cannot cast {shown_from} to bool: compare it instead ({written} != {zero})"))
+                Err(format!("cannot cast {shown_from} to bool: compare it instead ({} != {zero})", as_operand(written)))
             } else if (from_int.is_some() || from_bool) && to_float || from_float && to_int.is_some() {
                 Err(format!("{written} as {shown_to} on {a_from} changes the kind of number: write {written} to {shown_to}"))
             } else if from_float && to_float {

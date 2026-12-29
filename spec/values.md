@@ -4248,6 +4248,2584 @@ func f(x: u8) -> u8 {
 function 'f' needs more than 50000 registers, the most a wasm function has (here u8, written out 60000 times, is 60000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
 ```
 
+## A name that a def or a parameter has
+
+A variable declared with a def's name is refused where it is declared, whatever declares it. The def's value stands for its name wherever the name is read, so there the name stays the def; where the name is assigned it is the variable, with the variable's type. A named result that has a parameter's name is the result from there on, and is not asked for a value. A pattern without a value is refused, and its names are variables all the same.
+
+```ents
+def k = 1
+func f() -> i32 {
+  let k: f32 = 2.5
+  k = 3.5
+  k += 1.0
+  let y: f32 = k
+  return 0
+}
+```
+
+```errors
+'k' is already declared in this scope (first declared at 1:5)
+integer literal at f32: write 1.0
+```
+
+```ents
+def k = 1
+func g() -> i32 {
+  let k: u32
+  let z = k
+  return k
+}
+```
+
+```errors
+'k' is already declared in this scope (first declared at 1:5)
+```
+
+```ents
+def k = 1
+func h() {
+  for k in 3 { k = 1 }
+}
+```
+
+```errors
+'k' is already declared: a loop variable cannot reuse the name of a def (first declared at 1:5)
+cannot assign to 'k': a loop variable is read-only: copy it into a let to change it
+```
+
+```ents
+def k = 1
+func p(k: i32) { k = 2 }
+func q() -> (k: i32) { k = 2 }
+```
+
+```errors
+'k' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+'k' is already declared: a named result cannot reuse the name of a def (first declared at 1:5)
+```
+
+```ents
+def k = 1
+func r() {
+  let (k, m) = (1.5, 2)
+  k = 2.5
+  m = k
+}
+```
+
+```errors
+'k' is already declared in this scope (first declared at 1:5)
+```
+
+```ents
+def k = 1
+func t() {
+  let k = true
+  (k, k) = (false, true)
+  k.x = 1
+}
+```
+
+```errors
+'k' is already declared in this scope (first declared at 1:5)
+'k' is assigned by two parts of the pattern
+no field 'x' on type bool
+```
+
+```ents
+def k = 1
+func p(k: f32) -> f32 => k
+func q(k: (a: i32, b: i32)) -> i32 { k.a = 2 return k }
+func r() -> (k: (i32, i32)) { k.0 = 1 }
+```
+
+```errors
+'k' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+'k' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+'k' is already declared: a named result cannot reuse the name of a def (first declared at 1:5)
+integer literal at f32: write 1.0
+'k' may be unassigned here: assign the whole variable before writing a part
+```
+
+```ents
+func f(a: i32) -> (a: f32) { a = 2.5 }
+func g(a: i32) -> (a: f32) { }
+func h(a: i32) -> (a: f32, b: i32) { b = 1 }
+func i(a: i32) -> (a: f32, b: i32) { b = a }
+```
+
+```errors
+result 'a' is already a parameter
+result 'a' is already a parameter
+result 'a' is already a parameter
+result 'a' is already a parameter
+cannot assign f32 to i32
+```
+
+```ents
+func k(a: i32) -> (a: f32) { return a }
+func l(a: i32) -> (a: f32) { let a = 1.5:f64 return 2.5 }
+func m(a: i32) -> (a: f32) { for a in 3 { } }
+```
+
+```errors
+result 'a' is already a parameter
+result 'a' is already a parameter
+result 'a' is already a parameter
+'a' is already declared in this scope (first declared at 2:20): 'a' is a named result; assign it, a = …
+'a' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 3:20)
+```
+
+```ents
+func pair() {
+  let (q, q): (u8, u32)
+  q = 300
+}
+func pair2() -> u8 {
+  let (q, r): (u8, u32)
+  r = 5
+  return q
+}
+func pair3() -> u32 {
+  let (q, q) = (1:u8, 2:u32)
+  q = 300
+  return q
+}
+```
+
+```errors
+a declaration without a value needs one variable name
+'q' is already declared in this scope (first declared at 2:8)
+a declaration without a value needs one variable name
+'q' is already declared in this scope (first declared at 11:8)
+```
+
+## The rules of numbers, over several registers
+
+A global's value is constants in each of its parts. The errors of a module come in the order of its declarations, a type declared twice first. A function named as an operand is shown with its results. An index that is a refused constant says no more of the index. A part written before its variable is assigned is said in the order of the statements, once for a variable. A division by zero, a float that is not the `f32` exactly and an operand that is no bool are said at the part they are in. The branches of an `if` that do not agree are listed sorted. A chain of `elif`, a deferred call and an inline method call keep their order and their locals where the value is several registers.
+
+```ents
+type Size = (w: i32, h: i32)
+func one() -> i32 => 1
+global a: Size = (1, one(), 3)
+global b: Size = (1:i32, 2:i32 + one())
+global d: Size = (1, 2.5)
+```
+
+```errors
+cannot assign (int(1), i32, int(3)) to Size
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+cannot assign float(2.5) to i32
+```
+
+```ents
+type Size = (w: i32, h: i32)
+func one() -> i32 => 1
+global f: (i32, i32) = (w: 1, h: one())
+global g: u8 = (1:i32, 2:i32)
+global h: Size = 7:i64 + 1
+```
+
+```errors
+field 'w' not found in (i32, i32), whose fields have no names: give the values by position
+field 'h' not found in (i32, i32), whose fields have no names: give the values by position
+global initializer must be a compile-time constant
+cannot assign (i32, i32) to u8
+cannot assign i64 to Size
+```
+
+```ents
+def k = 1 + true
+type A = (x: Nope)
+func g(a: Nope2) -> i32 => 1
+global q: u8 = 300
+type A = (y: i32)
+def k = 2
+type B = Nope3
+func g() => 1
+global q = 1
+```
+
+```errors
+'A' is already declared (first declared at 2:6)
+unknown type 'Nope'
+unknown type 'Nope3'
+'+' cannot be applied to bool: cast it to an integer first
+unknown type 'Nope2'
+cannot assign int(300) to u8
+'k' is already declared
+'g' is already declared (first declared at 3:6)
+'q' is already declared
+cannot assign int(1) to ()
+```
+
+```ents
+type P = (x: i32, y: i32)
+func two(a: u8) -> (x: i32, y: i32) => (1, 2)
+func pt(a: u8) -> P => (1, 2)
+func tup(a: u8, b: P) -> (i32, f32) => (1, 2.5)
+func arr() -> [2]u8 => [1, 2]
+func f(x: i16) -> i16 {
+  let a = x + two
+  let b = pt * x
+  let c = x - tup
+  let d = arr + arr
+  return a
+}
+```
+
+```errors
+'+' cannot be applied to i16 and func(a: u8) -> (x: i32, y: i32): 'two' is a function, which has no run-time value yet
+'*' cannot be applied to func(a: u8) -> P and i16: 'pt' is a function, which has no run-time value yet
+'-' cannot be applied to i16 and func(a: u8, b: P) -> (i32, f32): 'tup' is a function, which has no run-time value yet
+'+' cannot be applied to func() -> [2]u8 and func() -> [2]u8: 'arr' is a function, which has no run-time value yet
+```
+
+```ents
+func f(a: [4]u8, c: bool) -> u8 {
+  let x = a[300:u8]
+  let y = a[(1:u8 + c)]
+  let z = a[1:u8 << 9]
+  let w = a[-(c)]
+  let (p, q) = (1, 300:u8)
+  let s = (1, 300:u8).1
+  let t = (a: 1, b: 300:u8).b + 1
+  return x
+}
+```
+
+```errors
+cannot assign int(300) to u8
+dynamic index on value type [4]u8 — use a pointer or slice for dynamic access
+'+' cannot be applied to bool: cast it to an integer first
+shift count 9 is not below the width of u8, 8 bits
+'-' needs a number, not bool
+cannot assign int(300) to u8
+cannot assign int(300) to u8
+cannot assign int(300) to u8
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f() -> i32 {
+  let count: u32
+  let p: P
+  let q: P
+  p.x = 1
+  count += 1
+  q.y = 2
+  p.y = 3
+  return p.x + q.x
+}
+```
+
+```errors
+'p' may be unassigned here: assign the whole variable before writing a part
+'count' may be unassigned here: assign it on every path before reading it
+'q' may be unassigned here: assign the whole variable before writing a part
+```
+
+```ents
+def k = 1
+func q() -> (k: i32, m: i32) {
+  k = 2
+  m = k
+}
+func r(m: i32) -> (k: i32, m: f32) {
+  k = 2
+  m = 1.5
+}
+```
+
+```errors
+'k' is already declared: a named result cannot reuse the name of a def (first declared at 1:5)
+'k' is already declared: a named result cannot reuse the name of a def (first declared at 1:5)
+result 'm' is already a parameter
+```
+
+```ents
+func f() -> i32 {
+  let p = (1 / 0, 2)
+  return p.1
+}
+func g(c: bool) -> i32 {
+  let p: (i32, i32)
+  if c { p = (1, 2 % 0) } else { p = (3, 4) }
+  return p.0
+}
+func h() -> (i32, i32) {
+  return (1 / 0, 2)
+}
+```
+
+```errors
+integer '/' by zero: it always traps
+integer '%' by zero: it always traps
+integer '/' by zero: it always traps
+```
+
+```ents
+func f(a: i32, b: i32) -> i32 {
+  (a, b) = (1 / 0, 2)
+  return a
+}
+func g(x: f64) -> i32 {
+  let p = (1.0e40 to i32, 2)
+  return p.1
+}
+func h() -> i32 {
+  let q: [2]i32 = [1 / 0, 2]
+  let r = q[0]
+  return r
+}
+```
+
+```errors
+integer '/' by zero: it always traps
+1e+40 is out of the range of i32
+integer '/' by zero: it always traps
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, d: bool, p: P) -> i32 {
+  let v = if c { (1, 2) } elif d { (1.5, 2) } else { p }
+  let w = if c { if d { p } else { (1, 2, 3) } } else { [1, 2] }
+  let u = if c { p } else { if d { 1 } else { 2.5 } }
+  return 0
+}
+```
+
+```errors
+cannot assign float(1.5) to i32
+branches have different types: (int(1), int(2), int(3)), P and [2]int(1|2): give the value its type, as in let v: T = ..., and each branch is checked against T
+branches have different types: P, float(2.5) and int(1): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+inline func mk(a: i32) -> (i32, i32) {
+  let t = a * 2
+  return (t, a)
+}
+export func f(c: i32) -> i32 {
+  let p: (i32, i32) = if c == 0 { mk(1) } elif c == 1 { mk(2) } elif c == 2 { mk(3) } else { mk(4) }
+  return p.0 + p.1
+}
+test "chain" {
+  assert f(0) == 3
+  assert f(1) == 6
+  assert f(2) == 9
+  assert f(3) == 12
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+global seen: i32 = 0
+inline func note(p: P) {
+  let s = p.x + p.y
+  seen += s
+}
+export func f(c: bool) -> i32 {
+  let p: P = (1, 2)
+  defer note(p)
+  defer note((3, 4))
+  if c { return seen }
+  p.x = 10
+  return seen + 1
+}
+test "defers" {
+  assert f(true) == 0
+  assert seen == 10
+  assert f(false) == 11
+  assert seen == 29
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+inline func sum(p: P) -> i32 {
+  let s = p.x + p.y
+  return s
+}
+inline func twice(p: P) -> P {
+  let d = p.x * 2
+  return (d, p.y * 2)
+}
+export func f(a: i32) -> i32 {
+  let p: P = (a, 2)
+  let q = p.twice().twice()
+  return q.sum() + p.sum() + p.twice().sum()
+}
+test "methods" {
+  assert f(1) == 4 + 8 + 3 + 6
+}
+```
+
+```ents
+func f() -> f32 {
+  let p: (f32, f64) = (0.1 + 0.2, 0.1 + 0.2)
+  let a: [2]f32 = [16777217.0, 0.1]
+  let q: (x: f32, y: f32) = (y: 1.0e40, x: 0.5 + 0.25)
+  return p.0
+}
+global g: (f32, f32) = (0.1 + 0.2, 1.0)
+```
+
+```errors
+cannot assign float(0.30000000000000004) to f32: not exactly representable
+cannot assign float(0.30000000000000004) to f32: not exactly representable
+cannot assign float(1e+40) to f32
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(p: P, a: [2]u8, c: bool) -> bool {
+  let v = p && c
+  let w = c || a
+  let u = !p
+  let t = if p { 1 } else { 2 }
+  while a { }
+  return v
+}
+```
+
+```errors
+operand of '&&' must be bool, not P
+operand of '||' must be bool, not [2]u8
+operand of '!' must be bool, not P
+condition must be bool, not P
+condition must be bool, not [2]u8
+```
+
+```ents
+global g: (i32, i32) = (h, 1)
+global h = 2
+global i: (i32, i32) = (k(), 1)
+func k() -> i32 => 1
+global j: [2]i32 = [l, l]
+def l = 3
+```
+
+```errors
+unknown identifier 'h'
+unknown identifier 'k' — did you mean 'g'?
+unknown identifier 'l' — did you mean 'g'?
+unknown identifier 'l' — did you mean 'g'?
+```
+
+```ents
+global g: (u8, u8) = (300, 1)
+global i: (x: u8, y: f32) = (y: 1, x: -1)
+def d = (300:u8, 1).0
+```
+
+```errors
+cannot assign int(300) to u8
+integer literal at f32: write 1.0
+cannot assign int(-1) to u8
+cannot assign int(300) to u8
+```
+
+```ents
+func f(a: i32) -> f32 {
+  let p: (f32, f32) = (1 % 2.5, 1.0)
+  let q: (f32, i32) = (a << 1.5, 2 | 1.5)
+  let r = (1.5 & 2, 3)
+  return p.0
+}
+```
+
+```errors
+'%' needs integer operands, not float(2.5)
+'<<' needs integer operands, not float(1.5)
+'|' needs integer operands, not float(1.5)
+'&' needs integer operands, not float(1.5)
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  (if c { 1 } else { 2 })
+  (if c { (1, 2) } else { (3, 4) })
+  if c { (1, 2) } else { (3, 4) }
+  return 0
+}
+```
+
+```ents
+type P = (x: u8, y: u8)
+func f(p: P) -> u8 {
+  let a = p.x as u8
+  let b = (p.x, p.y) as P
+  let c: i8 = -128
+  let d = (c / -1, c)
+  return d.0 as u8 + a
+}
+test "narrow" {
+  assert f((1, 2)) == 129
+}
+```
+
+```errors
+cannot cast (u8, u8) to P
+```
+
+```ents
+type P = (x: i32, y: i32)
+export func f(n: i32) -> i32 {
+  let p: P = (0, 0)
+  for i in 10 {
+    p.x += 1
+    break when p.x > n
+    p.y += p.x
+  }
+  loop {
+    p.y -= 1
+    break when p.y < 0
+  }
+  return p.x + p.y
+}
+test "break" {
+  assert f(3) == 4 - 1
+}
+```
+
+## Branches of branches
+
+An `if` that is the value of a branch of another, in parentheses or not, is no set of its own: its branches are branches of the outer one, all of them are held to one type, and what does not agree is said once, at the first, with every branch listed. An `if` that is a value anywhere else is held to a type by itself.
+
+```ents
+func f(c: bool, d: bool) { let u = if c { true } else { if d { 1 } else { 2.5 } } }
+```
+
+```errors
+branches have different types: bool, float(2.5) and int(1) (cast one explicitly)
+```
+
+```ents
+func f(c: bool, d: bool) { let u = if c { 3 } else { if d { 1 } else { 2.5 } } }
+```
+
+```errors
+integer and float literals do not mix: write 3.0
+```
+
+```ents
+func f(c: bool, d: bool) { let u = if c { 3.5 } else { if d { 1 } else { 2.5 } } }
+```
+
+```errors
+integer and float literals do not mix: write 1.0
+```
+
+```ents
+func f(c: bool, d: bool, x: u8) { let u = if c { x } else { if d { 1 } else { 2.5 } } }
+```
+
+```errors
+float literal 2.5 meets u8: write x to f64
+```
+
+```ents
+func f(c: bool, d: bool, x: u8) { let u = if c { if d { 1 } else { true } } else { x } }
+```
+
+```errors
+branches have different types: bool, int(1) and u8 (cast one explicitly)
+```
+
+```ents
+func f(c: bool, d: bool, x: u8) { let u = if c { if d { 1 } else { true } } else { false } }
+```
+
+```errors
+branches have different types: bool and int(1) (cast one explicitly)
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, d: bool, p: P) { let u = if c { p } else { if d { 1 } else { 2.5 } } }
+```
+
+```errors
+branches have different types: P, float(2.5) and int(1): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, d: bool, p: P) { let u = if c { if d { 1 } else { 2.5 } } else { p } }
+```
+
+```errors
+branches have different types: P, float(2.5) and int(1): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, d: bool, p: P) { let u = if c { if d { p } else { (1, 2, 3) } } else { p } }
+```
+
+```errors
+branches have different types: (int(1), int(2), int(3)) and P: give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, d: bool, p: P) { let u = if c { if d { p } else { (1, 2, 3) } } else { 1 } }
+```
+
+```errors
+branches have different types: (int(1), int(2), int(3)), P and int(1): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, d: bool, p: P) { let u = if d { p } else { (1, 2, 3) } }
+```
+
+```errors
+branches have different types: (int(1), int(2), int(3)) and P: give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, d: bool, p: P) { let u: P = if c { if d { p } else { (1, 2, 3) } } else { p } }
+```
+
+```errors
+branches have different types: (int(1), int(2), int(3)) and P: give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, d: bool, p: P) { let u = if c { if d { (1, 2) } else { (1.5, 2) } } else { p } }
+```
+
+```errors
+cannot assign float(1.5) to i32
+```
+
+```ents
+func f(c: bool, d: bool) { let u = if c { if d { 1 } else { 2.5 } } else { if d { true } else { 3 } } }
+```
+
+```errors
+branches have different types: bool, float(2.5), int(1) and int(3) (cast one explicitly)
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, d: bool, p: P) { let u = (if c { if d { p } else { (1, 2, 3) } } else { p }, 1) }
+```
+
+```errors
+branches have different types: (int(1), int(2), int(3)) and P: give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, d: bool, p: P) -> P { return if c { if d { p } else { (1, 2, 3) } } else { [1] } }
+```
+
+```errors
+branches have different types: (int(1), int(2), int(3)), P and [1]int(1): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, d: bool, p: P) { let u = if c { let z = if d { p } else { (1, 2, 3) }
+ z } else { p } }
+```
+
+```errors
+branches have different types: (int(1), int(2), int(3)) and P: give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, d: bool, p: P) { let u = if c { (if d { p } else { (1, 2, 3) }) } else { [1] } }
+```
+
+```errors
+branches have different types: (int(1), int(2), int(3)), P and [1]int(1): give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, d: bool, p: P) { let u = if c { (if d { p } else { (1, 2, 3) }).x } else { 1 } }
+```
+
+```errors
+branches have different types: (int(1), int(2), int(3)) and P: give the value its type, as in let v: T = ..., and each branch is checked against T
+```
+
+## A length is a constant
+
+The length of an array type is a number known where the program is compiled. A global, a function and a call are none, and the type says so once, whatever else is wrong with what is called; a type of the module between the brackets is no brand to index a table by. In a type declaration and in a signature, a name that nothing declares is said with no other name offered. A parameter list is counted once every type of the signature is resolved, and each named result is held by itself.
+
+```ents
+global n = sizeof(T)
+type T = [n]u8
+func f() -> u32 => n
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+global n = sizeof(T)
+type T = [n]u8
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+global n: u32 = 2
+type T = [n]u8
+func f() -> u32 => n
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+def n = sizeof(T)
+type T = [n]u8
+func f() -> u32 => n
+```
+
+```errors
+sizeof: cannot compute size of dynamically sized type
+```
+
+```ents
+func h(a: [1001]u8, b: bool) -> u8 => b
+```
+
+```errors
+the parameters are 1002 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+cannot assign bool to u8
+```
+
+```ents
+func h(a: [1001]u8) -> [1.0e-60]u8 => a
+```
+
+```errors
+array length must be an integer: it is float(1e-60)
+the parameters are 1001 registers, more than the 1000 a wasm function takes — pass a large value by pointer
+```
+
+```ents
+type A = (a: f32, b: [a()]u8)
+func f() -> u32 => 1
+```
+
+```errors
+unknown identifier 'a'
+```
+
+```ents
+type B = [sizeof(A)]u8
+```
+
+```errors
+unknown type 'A'
+```
+
+```ents
+func f(n: u32) -> u32 {
+  let x: [nn]u8 = 1
+  return 1
+}
+```
+
+```errors
+unknown identifier 'nn' — did you mean 'n'?
+```
+
+```ents
+func f(n: u32) -> u32 {
+  let x: [sizeof(A)]u8 = 1
+  return 1
+}
+```
+
+```errors
+unknown type 'A'
+```
+
+```ents
+global g: [gg]u8 = [1]
+```
+
+```errors
+unknown identifier 'gg'
+```
+
+```ents
+func f(n: u32) -> [nn]u8 => 1
+```
+
+```errors
+unknown identifier 'nn'
+```
+
+```ents
+type B = [sizeof(A)]u8
+type Aa = u8
+```
+
+```errors
+unknown type 'A'
+```
+
+```ents
+func f() -> (x: [4294967295]u8, y: [1]u8) => a
+```
+
+```errors
+type '[4294967295]u8' is too large: written out in full it has more than 65536 parts
+unknown identifier 'a' — did you mean 'f'?
+```
+
+```ents
+type T = (x: [70000]u8, y: [1]u8)
+```
+
+```ents
+type T = (x: [40000]u8, y: [40000]u8)
+```
+
+```ents
+type T = [2][70000]u8
+```
+
+```ents
+type T = [70000][2]u8
+```
+
+```ents
+def k = 300:u8
+type T = [k]u8
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+def k = nope
+type T = [k]u8
+```
+
+```errors
+unknown identifier 'nope'
+```
+
+```ents
+global g: Nope = 1
+type T = [g]u8
+```
+
+```errors
+array length must be a compile-time constant
+unknown type 'Nope'
+```
+
+```ents
+func f(a: Nope) -> u32 => 1
+type T = [f(1)]u8
+```
+
+```errors
+array length must be a compile-time constant
+unknown type 'Nope'
+```
+
+```ents
+type T = [f()]u8
+func f() -> u32 => 1
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+type T = [f]u8
+func f() -> u32 => 1
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+type T = [T]u8
+```
+
+```errors
+[T]u8 is no type: T is no brand: a table is indexed by one, type T = brand u32
+```
+
+```ents
+type T = [u8]u8
+```
+
+```errors
+'u8' is a type; a type can only be passed for a comptime parameter
+```
+
+```ents
+type T = [1 + nope]u8
+```
+
+```errors
+unknown identifier 'nope'
+```
+
+```ents
+type T = [min(1, 2)]u8
+```
+
+```ents
+type T = [f() + 1]u8
+func f() -> u32 => 1
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+func f() -> u32 => 1
+func g() -> u32 {
+  let x: [f()]u8 = [1]
+  let y = [1; f()]
+  return 1
+}
+```
+
+```errors
+array length must be a compile-time constant
+repeat count must be a compile-time integer
+```
+
+```ents
+global g = 2
+func h() -> u32 {
+  let y = [1; g]
+  let z = [1; h()]
+  return 1
+}
+```
+
+```errors
+repeat count must be a compile-time integer
+repeat count must be a compile-time integer
+```
+
+```ents
+type T = [k]u8
+def k = true
+```
+
+```errors
+array length must be an integer: it is bool
+```
+
+```ents
+type T = [1 == 1]u8
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+global n = 2
+type T = [n + 1]u8
+func f(t: T) -> u32 => 1
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+type T = [if true { 1 } else { 2 }]u8
+```
+
+```errors
+array length must be a compile-time constant
+```
+
+```ents
+func h() -> u8 => 1
+func f() -> u32 {
+  let h = [1; h()]
+  let b: [h()]u8 = 1
+  return 1
+}
+```
+
+```errors
+repeat count must be a compile-time integer
+array length must be a compile-time constant
+```
+
+```ents
+func f() -> u32 {
+  let h = [1; 2]
+  let b: [h()]u8 = 1
+  let c: [h]u8 = 1
+  let d: [h.len]u8 = 1
+  return 1
+}
+```
+
+```errors
+cannot call non-function type: [2]i32
+array length must be a compile-time constant
+cannot assign int(1) to [2]u8
+```
+
+## Names that are refused, and what follows
+
+A function with a type's name is refused at its name and leaves the name to the type; a call of a nested one says nothing more. A pattern by name says a name it may not have where the pattern starts. A function that has a global's name still exports its name twice. A part of a function is no place to assign to, and says so as where a function is read. A nested function assigns a variable of the function around it that was refused a def's name. Nothing is asked of the arguments of a function that is unknown. A def whose value names something (a builtin it calls, a def that does) is not written out where it is named, so a variable that was refused its name is what the name reads; a named result is asked for a value by its name, which a variable declared with the name gives where it is assigned.
+
+```ents
+type P = (x: u32)
+func P() -> u32 => 1
+```
+
+```errors
+a function's name starts with a lower-case letter: 'P' is a type's name (a generic type is declared as func P(comptime T: type) -> type => ...)
+```
+
+```ents
+type P = (x: u32)
+func P(a: u32) -> Count => 1
+```
+
+```errors
+a function's name starts with a lower-case letter: 'P' is a type's name (a generic type is declared as func P(comptime T: type) -> type => ...)
+unknown type 'Count'
+```
+
+```ents
+func P(a: u32) -> u32 => 1
+```
+
+```errors
+a function's name starts with a lower-case letter: 'P' is a type's name (a generic type is declared as func P(comptime T: type) -> type => ...)
+```
+
+```ents
+func P() -> u32 => 1
+type P = (x: u32)
+```
+
+```errors
+a function's name starts with a lower-case letter: 'P' is a type's name (a generic type is declared as func P(comptime T: type) -> type => ...)
+```
+
+```ents
+func f() -> u32 {
+  func P() -> u32 => 1
+  return P()
+}
+```
+
+```errors
+a function's name starts with a lower-case letter: 'P' is a type's name (a generic type is declared as func P(comptime T: type) -> type => ...)
+```
+
+```ents
+def z = 2.5
+global z = 1
+func f() -> u8 => z
+```
+
+```errors
+'z' is already declared
+cannot assign float(2.5) to u8
+```
+
+```ents
+func f(p: (x: u8, y: u8)) -> u8 {
+  let y = 1
+  let (x:, y:) = p
+  return 1
+}
+```
+
+```errors
+'y' is already declared in this scope (first declared at 2:7)
+```
+
+```ents
+func f(p: (x: u8, y: u8)) -> u8 {
+  let y = 1
+  let (x: a, y: y) = p
+  return 1
+}
+```
+
+```errors
+'y' is already declared in this scope (first declared at 2:7)
+```
+
+```ents
+func f(p: (x: u8, y: u8), x: u8) -> u8 {
+  let (x:, y:) = p
+  return 1
+}
+```
+
+```errors
+'x' is already declared in this scope (first declared at 1:27)
+```
+
+```ents
+func f(p: (x: u8, y: u8)) -> u8 {
+  let y = 1
+  let (x, y) = p
+  return 1
+}
+```
+
+```errors
+'y' is already declared in this scope (first declared at 2:7)
+```
+
+```ents
+export global g: i32 = 1
+export func g() -> i32 => 1
+```
+
+```errors
+'g' is already declared
+export name 'g' is used twice: give one an explicit name, as in export "g_2" func g(...)
+```
+
+```ents
+export func g() -> i32 => 1
+export global g: i32 = 1
+```
+
+```errors
+'g' is already declared
+export name 'g' is used twice: give one an explicit name, as in export "g_2" global g
+```
+
+```ents
+export global g: i32 = 1
+export global g: i32 = 1
+```
+
+```errors
+'g' is already declared
+export name 'g' is used twice: give one an explicit name, as in export "g_2" global g
+```
+
+```ents
+export func g() -> i32 => 1
+export func g() -> i32 => 1
+```
+
+```errors
+'g' is already declared (first declared at 1:13)
+```
+
+```ents
+func f() -> i32 {
+  f.y += 1
+  return 1
+}
+```
+
+```errors
+'f' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+```
+
+```ents
+func f() -> i32 {
+  f.y = 1
+  return 1
+}
+```
+
+```errors
+'f' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+```
+
+```ents
+func f() -> i32 {
+  f[0] = 1
+  return 1
+}
+```
+
+```errors
+'f' is a function, which has no run-time value yet: it can only be called, or given for a comptime function parameter
+```
+
+```ents
+func f() -> i32 {
+  f += 1
+  return 1
+}
+```
+
+```errors
+cannot assign to 'f': it is not a variable
+```
+
+```ents
+def y = 5
+func a() -> u32 {
+  let y = 2
+  func g() -> u32 {
+    y = 3
+    return y
+  }
+  return g()
+}
+```
+
+```errors
+'y' is already declared in this scope (first declared at 1:5)
+```
+
+```ents
+def y = 5
+func a() -> u32 {
+  let y = 2
+  func g() -> u32 {
+    y += 3
+    return 1
+  }
+  return g()
+}
+```
+
+```errors
+'y' is already declared in this scope (first declared at 1:5)
+```
+
+```ents
+def d = g(u32)
+func g() -> u32 => 1
+```
+
+```errors
+unknown identifier 'g'
+```
+
+```ents
+func f() -> u32 => nope(u32, zz)
+```
+
+```errors
+unknown identifier 'nope'
+```
+
+```ents
+func f() -> u32 => nope(zz, 1 + true)
+```
+
+```errors
+unknown identifier 'nope'
+```
+
+```ents
+func f() -> u32 {
+  func P() -> u32 => 1
+  let x = P()
+  return x
+}
+```
+
+```errors
+a function's name starts with a lower-case letter: 'P' is a type's name (a generic type is declared as func P(comptime T: type) -> type => ...)
+```
+
+```ents
+func f() -> u32 {
+  let x = P()
+  return x
+}
+```
+
+```errors
+unknown identifier 'P'
+```
+
+```ents
+func f() -> u32 {
+  if true { func P() -> u32 => 1 }
+  let x = P()
+  return x
+}
+```
+
+```errors
+a function's name starts with a lower-case letter: 'P' is a type's name (a generic type is declared as func P(comptime T: type) -> type => ...)
+'P' is seen only in the block it is declared in
+```
+
+```ents
+func f(c: bool) -> (total: u32) {
+  if c { let total = 1 }
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:21): 'total' is a named result; assign it, total = …
+'total' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func f(c: bool) -> (total: u32) {
+  let total: u32
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:21): 'total' is a named result; assign it, total = …
+'total' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func f(c: bool) -> (total: u32) {
+  let total: f32 = 1.5
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:21): 'total' is a named result; assign it, total = …
+```
+
+```ents
+func f(c: bool) -> (total: u32) {
+  let total: u32
+  if c { total = 1 }
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:21): 'total' is a named result; assign it, total = …
+'total' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func f(c: bool) -> (total: u32, n: u8) {
+  let (total, m) = (1.5, 2)
+  n = 1
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:21): 'total' is a named result; assign it, total = …
+```
+
+```ents
+func f(c: bool) -> (total: u32) {
+  for total in 3 { total = 1 }
+  total = 2
+}
+```
+
+```errors
+'total' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 1:21)
+cannot assign to 'total': a loop variable is read-only: copy it into a let to change it
+```
+
+```ents
+func f(c: bool) -> (total: u32) {
+  if c { let total = 1.5
+    total = 2.5 }
+  total = 2
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:21): 'total' is a named result; assign it, total = …
+```
+
+```ents
+func f(c: bool) -> (total: u32) {
+  func total() -> u32 => 1
+}
+```
+
+```errors
+'total' is already declared: a nested function cannot reuse the name of a variable in scope (first declared at 1:21)
+'total' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+def k = 1
+func f(a: u8, k: f32) -> f32 => k + 1.5
+func g(a: u8, j: f32) -> f32 => j + 1.5
+def j = 1
+func h(a: u8) -> f32 { let j: f32 = 2.5
+  let k: f32 = 2.5
+  return j + k }
+```
+
+```errors
+'k' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+'j' is already declared: a parameter cannot reuse the name of a def (first declared at 4:5)
+integer and float literals do not mix: write 1.0
+integer and float literals do not mix: write 1.0
+'j' is already declared in this scope (first declared at 4:5)
+'k' is already declared in this scope (first declared at 1:5)
+integer literal at f32: write the literals it is made of as floats
+```
+
+```ents
+func h(a: u8) -> f32 { for j in 3 { let x: u8 = j }
+  return 1.5 }
+def j = 1.5
+```
+
+```errors
+'j' is already declared: a loop variable cannot reuse the name of a def (first declared at 3:5)
+cannot assign float(1.5) to u8
+```
+
+```ents
+func h(a: u8) -> (j: f32) { j = 2.5
+  let x: f64 = j }
+def j = 1
+```
+
+```errors
+'j' is already declared: a named result cannot reuse the name of a def (first declared at 3:5)
+integer literal at f64: write 1.0
+```
+
+```ents
+def z = 0
+func f(z: u32) -> (r: u32) {
+  let x = a
+}
+```
+
+```errors
+'z' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+unknown identifier 'a' — did you mean 'z'?
+'r' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func f(z: u32) -> (r: u32) {
+  let x = a
+}
+def z = 0
+```
+
+```errors
+'z' is already declared: a parameter cannot reuse the name of a def (first declared at 4:5)
+unknown identifier 'a' — did you mean 'z'?
+'r' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+def zz = 0
+func f() -> (r: u32) {
+  let zz = 1
+  let (rr, zy) = (1, 2)
+  for zx in 3 { let x = zw }
+  r = 1
+}
+```
+
+```errors
+'zz' is already declared in this scope (first declared at 1:5)
+unknown identifier 'zw' — did you mean 'zx'?
+```
+
+```ents
+func f() -> (total: u32) {
+  total = 1
+  for total in 3 { }
+}
+```
+
+```errors
+'total' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 1:14)
+```
+
+```ents
+func f() -> (total: u32) {
+  do { let total = 1 }
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:14): 'total' is a named result; assign it, total = …
+```
+
+```ents
+func f() -> (total: u32) {
+  let total: u32
+  total = 1
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:14): 'total' is a named result; assign it, total = …
+```
+
+```ents
+func f(c: bool) -> (total: u32) {
+  if c { let total = 1 } else { let total = 2 }
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:21): 'total' is a named result; assign it, total = …
+'total' is already declared in this scope (first declared at 1:21): 'total' is a named result; assign it, total = …
+```
+
+```ents
+func f(c: bool) -> (total: u32) {
+  let total: u32
+  let total = 2
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:21): 'total' is a named result; assign it, total = …
+'total' is already declared in this scope (first declared at 1:21): 'total' is a named result; assign it, total = …
+```
+
+```ents
+func f(c: bool) -> (total: u32) {
+  total = 1
+  do { let total: u32 }
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:21): 'total' is a named result; assign it, total = …
+```
+
+```ents
+func f(c: bool) -> (total: u32, n: u8) {
+  n = 1
+  let total: f32 = 1.5
+  return when c
+  total = 2.5
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:21): 'total' is a named result; assign it, total = …
+```
+
+```ents
+func f(c: bool) -> (total: u32) {
+  let total: u32
+  return when c
+  total = 2
+}
+```
+
+```errors
+'total' is already declared in this scope (first declared at 1:21): 'total' is a named result; assign it, total = …
+'total' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func f(c: bool) -> (total: u32) {
+  for total in 3 { return }
+  total = 2
+}
+```
+
+```errors
+'total' is already declared: a loop variable cannot reuse the name of a variable in scope (first declared at 1:21)
+'total' may be unassigned here: assign it on every path before returning
+```
+
+```ents
+func f(c: bool) -> (total: u32) {
+  func total() -> u32 => 1
+  total = 2
+}
+```
+
+```errors
+'total' is already declared: a nested function cannot reuse the name of a variable in scope (first declared at 1:21)
+```
+
+```ents
+func f(total: u8) -> (total: u32) {
+  let total: f32
+}
+```
+
+```errors
+result 'total' is already a parameter
+'total' is already declared in this scope (first declared at 1:23): 'total' is a named result; assign it, total = …
+```
+
+```ents
+func f(a: u8, b: f32) -> u64 => b + a
+def b = abs(-2)
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+def b = abs(-2)
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+func f(a: u8, b: f32) -> u64 => b + a
+def b = 1 + 2
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+```
+
+```ents
+def b = 1 + 2
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+```
+
+```ents
+func f(a: u8, b: f32) -> u64 => b + a
+def b = 2
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+```
+
+```ents
+def b = 2
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+```
+
+```ents
+func f(a: u8, b: f32) -> u64 => b + a
+def b = 2:u8
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+```
+
+```ents
+func f(a: u8, b: f32) -> u64 => b + a
+def b = -2
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+cannot assign int(-2) to u8
+```
+
+```ents
+func f(a: u8) -> u64 { let b: f32 = 1.5
+  return b + a }
+def b = abs(-2)
+```
+
+```errors
+'b' is already declared in this scope (first declared at 3:5)
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+def b = abs(-2)
+func f(a: u8) -> u64 { let b: f32 = 1.5
+  return b + a }
+```
+
+```errors
+'b' is already declared in this scope (first declared at 1:5)
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+def b = min(1, 2)
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+def c = 2
+def b = c
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+```
+
+```ents
+def b = (2)
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+```
+
+```ents
+def b = true
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+'+' cannot be applied to bool: cast it to an integer first
+```
+
+```ents
+def b = sizeof(u8)
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+```
+
+```ents
+def b = 2 as u8
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+```
+
+```ents
+def b = (abs(-2))
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+def b = 1 + abs(-2)
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+def b = -abs(2)
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+def b = max(1, 2):u8
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+def b = 'a'
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+```
+
+```ents
+def b = sqrt(4.0)
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+def value must be a compile-time constant
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+def b = abs(-2:i32)
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+def b = floor(2.5)
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+def value must be a compile-time constant
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+def c = abs(-2)
+def b = c
+func f(a: u8, b: f32) -> u64 => b + a
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+func f(a: u8, b: f32) -> f32 => b + a
+```
+
+```errors
+an integer never becomes a float implicitly: write a to f32
+```
+
+```ents
+def b = abs(-2)
+func f(a: u8, b: f32) -> f32 { b = 1.5
+  b += 1
+  let c: u8 = b
+  return b }
+```
+
+```errors
+'b' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
+integer literal at f32: write 1.0
+cannot assign f32 to u8
+```
+
+```ents
+def b = abs(-2)
+func f(a: u8) -> u32 { for b in 3 { let c: f32 = b }
+  return b }
+```
+
+```errors
+'b' is already declared: a loop variable cannot reuse the name of a def (first declared at 1:5)
+an integer never becomes a float implicitly: write b to f32
+cannot assign int(-2) to u32
+```
+
+```ents
+def b = abs(-2)
+func f(a: u8) -> (b: f32) { b = 1.5
+  let c: u8 = b }
+```
+
+```errors
+'b' is already declared: a named result cannot reuse the name of a def (first declared at 1:5)
+cannot assign f32 to u8
+```
+
+```ents
+def b = abs(-2)
+func f(a: u8) -> f32 { let (b, c) = (1.5, 2)
+  let d: u8 = b
+  return 1.5 }
+```
+
+```errors
+'b' is already declared in this scope (first declared at 1:5)
+cannot assign f64 to u8
+```
+
+## Operands, indexes and literals in a message
+
+A method call on a receiver that is refused says nothing more. A cast that is refused writes its operand as an operand: a name, a number and what is in parentheses as they are, anything else in parentheses; a def's name is written as its value is. A literal in an array says how the element it meets is written. An index of what has no elements is looked at first, and where it is no index at all, nothing else is said. A literal that a struct type takes by position has the type's field names, and a field given twice is said with the type that has the field. A global's value that is refused literals alone is not asked to be a constant too.
+
+```ents
+inline func twice(a: u32) -> u32 => a
+func f() -> u32 => h(n).twice()
+func h() -> [3]u8 => [1, 2, 3]
+```
+
+```errors
+'h' expected 0 arguments, got 1
+```
+
+```ents
+func twice(a: u32) -> u32 => a
+func f() -> u32 => twice(h(1))
+func h() -> [3]u8 => [1, 2, 3]
+```
+
+```errors
+'h' expected 0 arguments, got 1
+argument 1: cannot assign [3]u8 to u32
+```
+
+```ents
+func twice(a: u32) -> u32 => a
+func f() -> u32 => h(1).twice()
+func h() -> [3]u8 => [1, 2, 3]
+```
+
+```errors
+'h' expected 0 arguments, got 1
+```
+
+```ents
+type Vec2 = (x: i8, y: f32)
+func scale(v: Vec2, k: f32) -> Vec2 => v
+func f() -> bool {
+  let v = Vec2().scale(2.0)
+  return v.x == 8.0
+}
+```
+
+```errors
+Vec2 expects 2 fields, got 0: no value for x and y
+```
+
+```ents
+type Vec2 = (x: i8, y: f32)
+func scale(v: Vec2, k: f32) -> Vec2 => v
+func f() -> bool {
+  let v = scale(Vec2(), 2.0)
+  return v.x == 8.0
+}
+```
+
+```errors
+Vec2 expects 2 fields, got 0: no value for x and y
+float literal 8.0 meets i8: write v.x to f64
+```
+
+```ents
+type Vec2 = (x: i8, y: f32)
+func scale(v: Vec2, k: f32) -> Vec2 => v
+func f() -> bool {
+  let v = Vec2()
+  return v.x == 8.0
+}
+```
+
+```errors
+Vec2 expects 2 fields, got 0: no value for x and y
+float literal 8.0 meets i8: write v.x to f64
+```
+
+```ents
+func twice(a: u32) -> u32 => a
+func f() -> bool => (1:u8 + 2.5).twice()
+```
+
+```errors
+float literal 2.5 meets u8: write (1:u8) to f64
+```
+
+```ents
+func twice(a: u32) -> u32 => a
+func f() -> bool => twice(1:u8 + 2.5)
+```
+
+```errors
+float literal 2.5 meets u8: write (1:u8) to f64
+cannot assign u32 to bool
+```
+
+```ents
+func twice(a: u32) -> u32 => a
+func g(a: u32) -> u64 => a
+func f() -> bool => g().twice()
+```
+
+```errors
+'g' expected 1 argument, got 0
+```
+
+```ents
+func a(a: (u32, u32)) -> u8 => a.5
+```
+
+```errors
+invalid tuple index
+```
+
+```ents
+func a(a: (x: u32, y: u32)) -> u8 => a.z
+```
+
+```errors
+no field 'z' on type (x: u32, y: u32)
+```
+
+```ents
+func f4() -> u32 {
+  if 1 { } to f32
+}
+```
+
+```errors
+condition must be bool, not int(1)
+cannot cast () to f32
+a block body returns with 'return x'; for a single expression write '=> x'
+```
+
+```ents
+func f() -> bool => 1 as bool
+```
+
+```errors
+cannot cast i32 to bool: compare it instead (1 != 0)
+```
+
+```ents
+func f(a: (x: u8)) -> bool => a.x as bool
+```
+
+```errors
+cannot cast u8 to bool: compare it instead (a.x != 0)
+```
+
+```ents
+func f(a: [2]u8) -> bool => a[1] as bool
+```
+
+```errors
+cannot cast u8 to bool: compare it instead ((a[1]) != 0)
+```
+
+```ents
+func g() -> u8 => 1
+func f() -> bool => g() as bool
+```
+
+```errors
+cannot cast u8 to bool: compare it instead ((g()) != 0)
+```
+
+```ents
+def z = 2
+func f() -> bool => z as bool
+```
+
+```errors
+cannot cast i32 to bool: compare it instead (z != 0)
+```
+
+```ents
+func f() -> bool => 1.5 as bool
+```
+
+```errors
+cannot cast f64 to bool: compare it instead (1.5 != 0.0)
+```
+
+```ents
+func f(a: u8) -> bool => !a as bool
+```
+
+```errors
+cannot cast u8 to bool: compare it instead (a != 0)
+```
+
+```ents
+func f(a: [3]u8) -> bool => a.len as bool
+```
+
+```errors
+cannot cast u32 to bool: compare it instead (a.len != 0)
+```
+
+```ents
+func f(a: u8) -> bool => (a to u16) as bool
+```
+
+```errors
+cannot cast u16 to bool: compare it instead ((a to u16) != 0)
+```
+
+```ents
+func f(a: u8) -> bool => abs(1) as bool
+```
+
+```errors
+cannot cast i32 to bool: compare it instead ((abs(1)) != 0)
+```
+
+```ents
+func f() -> f64 => sizeof(u32) + 1.5
+```
+
+```errors
+float literal 1.5 meets u32: write sizeof(u32) to f64
+```
+
+```ents
+def z = 0:u8
+func f() -> f64 => z + 1.5
+```
+
+```errors
+float literal 1.5 meets u8: write (z) to f64
+```
+
+```ents
+func f(a: [3]u8) -> f64 => a.len + 1.5
+```
+
+```errors
+float literal 1.5 meets u32: write a.len to f64
+```
+
+```ents
+func g() -> u8 => 1
+func f() -> f64 => g() + 1.5
+```
+
+```errors
+float literal 1.5 meets u8: write g() to f64
+```
+
+```ents
+func f() -> f64 => 1:u8 + 1.5
+```
+
+```errors
+float literal 1.5 meets u8: write (1:u8) to f64
+```
+
+```ents
+func f() -> f64 => abs(1:i8) + 1.5
+```
+
+```errors
+float literal 1.5 meets i8: write abs(1:i8) to f64
+```
+
+```ents
+func f(a: u8) -> f64 => (a) + 1.5
+```
+
+```errors
+float literal 1.5 meets u8: write (a) to f64
+```
+
+```ents
+func f(a: u8) -> f64 => -a + 1.5
+```
+
+```errors
+float literal 1.5 meets u8: write (-a) to f64
+```
+
+```ents
+func f() -> u32 => [1:u32, 0.0][1]
+```
+
+```errors
+float literal 0.0 meets u32: write (1:u32) to f64
+```
+
+```ents
+func f(a: u8) { let v = [a, 0.0] }
+```
+
+```errors
+float literal 0.0 meets u8: write a to f64
+```
+
+```ents
+func f(a: u32) { let v = [a, 1.0e-60, -0.0, 2.50] }
+```
+
+```errors
+float literal 1.0e-60 meets u32: write a to f64
+```
+
+```ents
+func f(a: u32) { let v = if true { a } else { 1.0e-60 } }
+```
+
+```errors
+float literal 1.0e-60 meets u32: write a to f64
+```
+
+```ents
+func f(a: (x: u8)) { let v = [a.x, 0.5] }
+```
+
+```errors
+float literal 0.5 meets u8: write a.x to f64
+```
+
+```ents
+func f(a: u8) { let v = [0.5, a + 1] }
+```
+
+```errors
+float literal 0.5 meets u8: write (a + 1) to f64
+```
+
+```ents
+func f(a: u8, b: f32) { let v = [b, a + 1, sizeof(u32)] }
+```
+
+```errors
+an integer never becomes a float implicitly: write (a + 1) to f32
+```
+
+```ents
+func f(a: u8) { let v = (a, 0.0) }
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64) -> i32 {
+  let p: [1]P = [(a, b), (b, a)]
+  return 1
+}
+```
+
+```errors
+cannot assign [2](x: f64, y: f64) to [1]P
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64) -> i32 {
+  let p: P = (a, b, a)
+  return 1
+}
+```
+
+```errors
+cannot assign (f64, f64, f64) to P
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(a: f64, b: f64) -> i32 {
+  let p: [2]P = [(a, b)]
+  let q: [2](P, P) = [((a, b), (a, b))]
+  let r: [2](x: i32, y: i32) = [(1, 2)]
+  let s: [2](x: i32, y: i32) = [(y: 1, x: 2)]
+  let t: [2][1]P = [[(1, 2)]]
+  return 1
+}
+```
+
+```errors
+cannot assign [1](x: f64, y: f64) to [2]P
+cannot assign [1]((x: f64, y: f64), (x: f64, y: f64)) to [2](P, P)
+cannot assign [1](x: int(1), y: int(2)) to [2](x: i32, y: i32)
+cannot assign [1](x: int(2), y: int(1)) to [2](x: i32, y: i32)
+cannot assign [1][1](x: int(1), y: int(2)) to [2][1]P
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(p: P) -> i32 {
+  return p[0.0]
+}
+```
+
+```errors
+an index must be an integer of at most 32 bits, not float(0)
+```
+
+```ents
+func f(n: u64, b: bool) -> i32 {
+  b[n] = 1
+  return 1
+}
+```
+
+```errors
+an index must be an integer of at most 32 bits, not u64
+```
+
+```ents
+func f(n: i32) -> i32 {
+  n[2147483648] = 1
+  return 1
+}
+```
+
+```errors
+2147483648 doesn't fit i32: write 2147483648:u32
+cannot index type i32 — indexing requires an array, slice, or pointer type
+```
+
+```ents
+func f(n: i32) -> i32 {
+  return n[nope]
+}
+```
+
+```errors
+unknown identifier 'nope'
+```
+
+```ents
+func f(n: i32) -> i32 {
+  return n[true]
+}
+```
+
+```errors
+an index must be an integer of at most 32 bits, not bool
+```
+
+```ents
+func f(n: i32, m: i64) -> i32 {
+  return n[m]
+}
+```
+
+```errors
+an index must be an integer of at most 32 bits, not i64
+```
+
+```ents
+func f(n: [2]i32, m: i64) -> i32 {
+  return n[m]
+}
+```
+
+```errors
+an index must be an integer of at most 32 bits, not i64
+```
+
+```ents
+func f(n: [2]i32, m: i64) -> i32 {
+  return n[1.5] + n[true] + n[1:u64]
+}
+```
+
+```errors
+an index must be an integer of at most 32 bits, not float(1.5)
+an index must be an integer of at most 32 bits, not bool
+an index must be an integer of at most 32 bits, not u64
+```
+
+```ents
+func f(v: [4]u8) -> u8 => v[v.len - 5]
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap. To wrap, write 4294967295:u32
+```
+
+```ents
+func f(v: [4]u8) -> u8 => v[v.len]
+```
+
+```errors
+index 4 out of bounds for [4]u8
+```
+
+```ents
+type Point = (x: i32, y: bool)
+global origin: Point = Point()
+```
+
+```errors
+Point expects 2 fields, got 0: no value for x and y
+```
+
+```ents
+type Point = (x: i32, y: bool)
+global origin: Point = Point(1)
+```
+
+```errors
+Point expects 2 fields, got 1: no value for y
+```
+
+```ents
+type Point = (x: i32, y: bool)
+global origin: Point = Point(1, 2)
+```
+
+```errors
+field y: cannot assign int(2) to bool
+```
+
+```ents
+global g: (i32, i32) = (1, nope)
+```
+
+```errors
+unknown identifier 'nope'
+```
+
+```ents
+func f() -> i32 {
+  let i = (x: 1, x: 2)
+  return 0
+}
+```
+
+```errors
+(x: i32, x: i32): field 'x' is given twice
+```
+
+```ents
+func g(p: (x: i32, y: i32)) -> i32 => 1
+func f() -> i32 => g((x: 1, x: 2))
+```
+
+```errors
+argument 1: (x: i32, y: i32): field 'x' is given twice
+```
+
+```ents
+func f() -> (x: i32, y: i32) => (x: 1, x: 2)
+```
+
+```errors
+(x: i32, y: i32): field 'x' is given twice
+```
+
+```ents
+func f() -> i32 {
+  let i = (x: 1, x: 2).x
+  return i
+}
+```
+
+```errors
+(x: i32, x: i32): field 'x' is given twice
+```
+
+```ents
+type P = (x: i32, y: i32)
+func g(p: P) -> i32 => p.x
+func f(a: f64) -> i32 => g((a, 1)) + g((1, 2, 3)) + g((1, 2).0)
+```
+
+```errors
+argument 1: cannot assign f64 to i32
+argument 1: cannot assign (int(1), int(2), int(3)) to P
+argument 1: cannot assign int(1) to P
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool, a: P) -> P => if c { (1, 2) } else { a }
+func h(c: bool, a: P) -> P {
+  let v = if c { (1, 2) } else { a }
+  let w: P = if c { (y: 1, x: 2) } else { (3, 4) }
+  return if c { v } else { w }
+}
+```
+
+```ents
+type P = (x: i32, y: i32)
+type Q = (y: i32, x: i32)
+func f(q: Q) -> P {
+  let p: P = (q.y, q.x)
+  let z: Q = (1, 2)
+  let s: P = z
+  return p
+}
+```
+
+```errors
+cannot assign Q to P: its fields have the names of P's in another order, and only a literal gives fields by name; give the value the type P where it is made
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f() -> i32 {
+  let p: P = (1, 2)
+  let (a, b) = p
+  let t: (i32, i32) = p
+  let u: (a: i32, b: i32) = p
+  return a + b
+}
+```
+
+```errors
+cannot assign P to (a: i32, b: i32)
+```
+
+```ents
+type P = (x: i32, y: i64)
+func f(c: bool) -> i64 {
+  let a: [2]P = [(1, 2), (3, 4)]
+  let b: [2]P = if c { [(1, 2), (3, 4)] } else { a }
+  let d = [(1, 2:i64), (3, 4)]
+  let e: [2]P = d
+  return a[0].y + b[1].y
+}
+```
+
+```errors
+cannot assign [2](i32, i64) to [2]P
+```
+
+```ents
+type P = (x: i32, y: i32)
+func f(c: bool) -> i32 {
+  let a: P = (1, 2)
+  a = (3, 4)
+  a = (y: 3, x: 4)
+  let b: (P, i32) = ((1, 2), 3)
+  b = (a, 1)
+  b.0 = (5, 6)
+  return a.x + b.0.y
+}
+export func run() -> i32 => f(true)
+```
+
 ## The registers of a signature
 
 The parameters of a function are at most 1000 registers, and so are its results, said at the parameter or the result that goes over; an inline function's too.
