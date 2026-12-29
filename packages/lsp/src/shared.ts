@@ -4,7 +4,7 @@
 // renames that go from one file to another are found by them.
 // =============================================================================
 
-import { type ExportDecl, importedLocal, type Module, type TypeDecl } from '@encantis/compiler/ast';
+import { type ExportDecl, importedAlone, importedLocal, type Module, type TypeDecl } from '@encantis/compiler/ast';
 import { type ProgramCheckResult, type TypeCheckResult, typecheck } from '@encantis/compiler/checker';
 import { getSourceImports, isSourceImport, resolveModulePath } from '@encantis/compiler/loader';
 import { parse } from '@encantis/compiler/parser';
@@ -70,12 +70,13 @@ export function sharedNames(module: Module, check: TypeCheckResult, text: string
   for (const decl of getSourceImports(module, true)) {
     const from = uriOf(decl.module);
     if (from === null) continue;
-    for (const { name: exported, item, span } of decl.items) {
+    for (const each of decl.items) {
+      const { name: exported, item, span } = each;
       const quoted = span.start;
       // (an import with no name here is at the name it is exported by)
       const local = importedLocal(item);
       const name = local ?? /^"[^"]*"/.exec(text.slice(quoted, quoted + 300))?.[0] ?? '';
-      const at = item.kind === 'TypeDecl' ? item.ident.span.start : local ? nameAfter(text, local, item.span.start) : quoted;
+      const at = importedAlone(each) ? item.span.start : item.kind === 'TypeDecl' ? item.ident.span.start : local ? nameAfter(text, local, item.span.start) : quoted;
       shared.push({ uri: from, exported, name, at, uses: local ? usesOf(at) : [], quoted });
     }
   }

@@ -25,6 +25,8 @@ export interface RenamePlan {
   // Where the name is a field's, where it is declared, in this module (`file`
   // null) or another: other modules may name it too
   declared: { file: string | null; offset: number }[] | null;
+  // Whether it is imported by its name alone, one of the places in its quotes
+  alone?: true;
 }
 
 export type Planned = RenamePlan | { refused: string } | null;
@@ -57,7 +59,7 @@ export function planRename(text: string, module: Module, check: TypeCheckResult,
           : null;
     if (own === found.oldName && places.includes(nameAfter(text, own, item.span.start))) exports.push(item.span.start);
   }
-  return { name: found.oldName, places, fields, both, exports, declared: found.declared ?? null };
+  return { name: found.oldName, places, fields, both, exports, declared: found.declared ?? null, ...(found.alone ? { alone: true as const } : {}) };
 }
 
 // The same of a field in another file of its program, at these places

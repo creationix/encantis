@@ -15,7 +15,7 @@ import "sys" "print" func print(parts: [][]u8)
 export memory
 
 // Writes a number in decimal into a buffer, and returns the text
-import "./write-float" "write_float" func write_float(buf: []mut u8, val: f64) -> []u8
+import "./write-float" ("write_float")
 
 // The room each number's text is written in
 def room = 10

@@ -61,7 +61,7 @@ import {
 import { TextDocument } from 'vscode-languageserver-textdocument';
 
 import { parse } from '@encantis/compiler/parser';
-import { type ImportDecl, type ImportItem, importedLocal, type Module, type Pattern, type Span, walkModule } from '@encantis/compiler/ast';
+import { type ImportDecl, type ImportItem, importedAlone, importedLocal, type Module, type Pattern, type Span, walkModule } from '@encantis/compiler/ast';
 import { BUILTIN_NAMES, fieldNamedAt, genericDeclaring, namedPartAt, type ProgramCheckResult, type TypeCheckResult, typecheck, typecheckProgram } from '@encantis/compiler/checker';
 import { getSourceImports, loadModule, realPathOf, resolveModulePath } from '@encantis/compiler/loader';
 import { buildMeta, type MetaError, type MetaHint, type MetaOptions, type MetaOutput, type MetaSymbol } from '@encantis/compiler/meta';
@@ -73,7 +73,7 @@ import { complete, signatureHelp } from './complete';
 import { type Call, callsOf, type Holder, holderNamedAt, holdersOf, type Target } from './calls';
 import { bindingShown, inlayHints } from './hints';
 import { applyRename, planOfField, planRename, type RenamePlan, refusedName } from './rename';
-import { fieldAt, fieldDeclared, fieldLocations, fieldReferences, payloadFieldNamed, rename, resultReferences, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
+import { fieldAt, fieldDeclared, fieldLocations, fieldReferences, payloadFieldNamed, rename, renamedAlone, resultReferences, leftOutNameAt, clashingVariantAt, hover as queryHover } from '@encantis/compiler/queries';
 import { fileOf, pathFor, pathOf, sameFileSystem, uriFor, uriOf } from './paths';
 import { literalAt, nameAfter, pieceAt } from './scan';
 import { checkedAlone, exportedAt, type FieldFound, type FileFields, fieldsOf, fieldsTo, type Files, importedIn, importersOf, referencesTo, sameNameIn, type SharedName, sharedNamed, sharedNames } from './shared';
@@ -631,10 +631,10 @@ export function startServer(connection: Connection, options: ServerOptions = {})
           const module = program?.module ?? recovered.module;
           const check = program?.checkResult ?? typecheck(module, { source: recovered.text });
           const meta = buildMeta(module, recovered.text, { srcPath: textDocument.uri, ...program, checkResult: check });
-          // Checked on its own, a module that imports generic types lists no
+          // Checked on its own, a module that imports what it cannot know lists no
           // errors (see TypeCheckResult.partial): nothing would say what depends on what
           // was left out.
-          if (meta.warnings?.some((warning) => warning.message.startsWith('imported generic types are resolved only'))) return;
+          if (check.partial) return;
           // Where the checker found errors here, and the calls here that asked
           // for an instance in which it found one
           const offsetOf = (pos: string) => {
@@ -789,7 +789,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     if (!document) return null;
 
     const text = document.getText();
-    const wordInfo = getWordAtOffset(text, document.offsetAt(params.position));
+    const wordInfo = wordAt(params.textDocument.uri, text, document.offsetAt(params.position));
     if (!wordInfo) return null;
 
     const { word } = wordInfo;
@@ -1010,7 +1010,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const text = document.getText();
     const cached = analysisOf(params.textDocument.uri, text);
     if (!cached) return null;
-    const word = getWordAtOffset(text, document.offsetAt(params.position));
+    const word = wordAt(params.textDocument.uri, text, document.offsetAt(params.position));
     if (!word || !answersAt(cached, word.start)) return null;
     const at = offsetToPosition(text, word.start);
     const key = `${at.line}:${at.character}`;
@@ -1046,14 +1046,14 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     if (!document || !path) return null;
     const text = document.getText();
     const analysis = analysisOf(params.textDocument.uri, text);
-    const word = getWordAtOffset(text, document.offsetAt(params.position));
+    const word = wordAt(params.textDocument.uri, text, document.offsetAt(params.position));
     if (!analysis || !word || !answersAt(analysis, word.start)) return null;
     const found = importItemAt(analysis.module, word.start);
     if (!found) return null;
     const { decl, item } = found;
     const local = importedLocal(item.item);
     const onName = word.start === item.span.start;
-    const onLocal = local !== null && word.start === (item.item.kind === 'TypeDecl' ? item.item.ident.span.start : nameAfter(text, local, item.item.span.start));
+    const onLocal = local !== null && word.start === (importedAlone(item) ? item.item.span.start : item.item.kind === 'TypeDecl' ? item.item.ident.span.start : nameAfter(text, local, item.item.span.start));
     if (!onName && !onLocal) return null;
     const target = resolveModulePath(decl.module, path, analysis.aliases);
     const open = documentAt(target, params.textDocument.uri);
@@ -1075,7 +1075,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     if (!document) return null;
     const text = document.getText();
     const cached = analysisOf(params.textDocument.uri, text);
-    const word = getWordAtOffset(text, document.offsetAt(params.position));
+    const word = wordAt(params.textDocument.uri, text, document.offsetAt(params.position));
     if (!cached || !word || !answersAt(cached, word.start)) return null;
     const found = payloadFieldNamed(cached.module, cached.check, word.start);
     if (!found || !answersAt(cached, found.declared)) return null;
@@ -1091,7 +1091,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     if (!document) return null;
     const text = document.getText();
     const cached = analysisOf(params.textDocument.uri, text);
-    const word = getWordAtOffset(text, document.offsetAt(params.position));
+    const word = wordAt(params.textDocument.uri, text, document.offsetAt(params.position));
     if (!cached || !word || !answersAt(cached, word.start)) return null;
     const found = clashingVariantAt(cached.module, cached.check, word.start);
     if (!found || !answersAt(cached, found.declared)) return null;
@@ -1128,7 +1128,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     if (!document) return null;
     const text = document.getText();
     const analysis = analysisOf(params.textDocument.uri, text);
-    const word = getWordAtOffset(text, document.offsetAt(params.position));
+    const word = wordAt(params.textDocument.uri, text, document.offsetAt(params.position));
     if (!analysis || !word || !answersAt(analysis, word.start)) return null;
     const declared = fieldDeclared(analysis.check, word.start);
     return declared && declaredPlace(params.textDocument.uri, analysis, declared, word.end - word.start);
@@ -1150,7 +1150,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const { uri } = params.textDocument;
     const document = documents.get(uri);
     const analysis = document && analysisOf(uri, document.getText());
-    const word = analysis && getWordAtOffset(analysis.text, document.offsetAt(params.position));
+    const word = analysis && wordAt(params.textDocument.uri, analysis.text, document.offsetAt(params.position));
     if (!word || !answersAt(analysis, word.start)) return null;
     const length = word.end - word.start;
     const clash = clashAt(params);
@@ -1220,7 +1220,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const document = documents.get(params.textDocument.uri);
     if (!document) return null;
     const text = document.getText();
-    const word = getWordAtOffset(text, document.offsetAt(params.position));
+    const word = wordAt(params.textDocument.uri, text, document.offsetAt(params.position));
     if (!word || !/^[A-Za-z_]/.test(word.word)) return null;
     const analysis = analysisOf(params.textDocument.uri, text);
     if (!analysis) throw refuse('The file is still being checked: try again in a moment');
@@ -1228,6 +1228,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const planned = planRename(text, analysis.module, analysis.check, word.start);
     if (!planned) return null;
     if ('refused' in planned) throw refuse(planned.refused);
+    if (planned.alone) throw refuse(renamedAlone(planned.name));
     if (analysis.recovered?.unseenNames.has(planned.name)) throw refuse(`'${planned.name}' is also written where the text does not parse yet`);
     return { plan: planned, analysis, document, start: word.start };
   }
@@ -1404,7 +1405,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
         const elsewhere = await dependentProblem(uri, new Map([[fileOf(uri), renamed.text]]), params.newName, await listed());
         if (elsewhere) throw refuse(elsewhere);
       }
-      changes = [{ textDocument: { uri, version: version as number | null }, edits: editsOf(analysis.text, renamed) }, ...(await importersRenamed(uri, found.start, plan.name, params.newName))];
+      changes = [{ textDocument: { uri, version: version as number | null }, edits: editsOf(analysis.text, renamed) }, ...(await importersRenamed(uri, found.start, plan.name, params.newName, renamed.text))];
     }
     if (documents.get(uri)?.version !== version) throw refuse('The file changed while the rename was checked: try again');
     if (changes.some(({ textDocument: t }) => (documents.get(t.uri)?.version ?? null) !== t.version)) throw refuse('A file changed while the rename was checked: try again');
@@ -1479,13 +1480,14 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   // that gives it another name keeps that, and so does one where the new name
   // can't be had (it has another meaning there, or the file doesn't parse).
   // Each goes on working, as the name exported stays, and which ones keep
-  // the old name is said.
-  async function importersRenamed(uri: string, start: number, name: string, newName: string): Promise<TextDocumentEdit[]> {
+  // the old name is said. `own`: the text of the file, renamed.
+  async function importersRenamed(uri: string, start: number, name: string, newName: string, own: string): Promise<TextDocumentEdit[]> {
     const files = filesBy(reader());
     const renamed = (await files.shared(uri)).find((s) => s.uri === uri && (s.at === start || s.uses.includes(start)));
     if (!renamed) return [];
     const changes: TextDocumentEdit[] = [];
     const left: string[] = [];
+    const stays: string[] = [];
     // A brand is exported by its own name: each import of it names it anew,
     // after its own name there is renamed, where that is the same, below
     const quotes = new Map<string, TextDocumentEdit['edits']>();
@@ -1503,21 +1505,27 @@ export function startServer(connection: Connection, options: ServerOptions = {})
       const document = documents.get(other);
       const analysis: Awaited<ReturnType<typeof closedAnalysis>> = document ? analysisOf(other, text) : await closedAnalysis(other, text);
       const plan = analysis && !analysis.recovered?.unseenNames.has(name) ? planRename(text, analysis.module, analysis.check, imported) : null;
-      const edited = plan && !('refused' in plan) ? applyRename(text, plan, newName) : null;
-      if (!analysis || !edited || (await renameProblem(other, analysis, edited, newName, name, analysis.alone))) {
-        left.push(other.replace(/^.*\//, ''));
+      // A name imported alone is the name exported: it stays, but for a
+      // brand's, whose place in the quotes is one of the plan's
+      const edited = plan && !('refused' in plan) && (!plan.alone || renamed.byOwnName) ? applyRename(text, plan, newName) : null;
+      const instead = plan && 'alone' in plan ? new Map([[fileOf(uri), own]]) : undefined;
+      if (!analysis || !edited || (await renameProblem(other, analysis, edited, newName, name, analysis.alone, instead))) {
+        // (a brand's import by name alone can't keep the old name here)
+        if (instead && renamed.byOwnName) throw refuse(`'${name}' can't be renamed to '${newName}': ${decodeURIComponent(other.replace(/^.*\//, ''))} imports it by its name alone, and can't have that name for it`);
+        (instead ? stays : left).push(other.replace(/^.*\//, ''));
         continue;
       }
       const at = (offset: number) => offsetToPosition(text, offset);
       changes.push({
         textDocument: { uri: other, version: document?.version ?? null },
-        edits: [...(quotes.get(other) ?? []), ...edited.edits.map((e) => ({ range: { start: at(e.start), end: at(e.end) }, newText: e.newText }))],
+        edits: [...(instead ? [] : (quotes.get(other) ?? [])), ...edited.edits.map((e) => ({ range: { start: at(e.start), end: at(e.end) }, newText: e.newText }))],
       });
       quotes.delete(other);
     }
     for (const [other, edits] of quotes) changes.push({ textDocument: { uri: other, version: documents.get(other)?.version ?? null }, edits });
-    if (left.length > 0) {
-      const message = `'${name}' keeps its name in ${left.map(decodeURIComponent).join(', ')}, where it could not be renamed to '${newName}'`;
+    for (const [names, why] of [[left, `where it could not be renamed to '${newName}'`], [stays, 'where it is imported by its name alone']] as const) {
+      if (names.length === 0) continue;
+      const message = `'${name}' keeps its name in ${names.map(decodeURIComponent).join(', ')}, ${why}`;
       connection.sendNotification(ShowMessageNotification.type, { type: MessageType.Info, message });
     }
     return changes;
@@ -1773,7 +1781,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
     const { uri } = params.textDocument;
     const document = documents.get(uri);
     const analysis = document && analysisOf(uri, document.getText());
-    const word = analysis && getWordAtOffset(analysis.text, document.offsetAt(params.position));
+    const word = analysis && wordAt(params.textDocument.uri, analysis.text, document.offsetAt(params.position));
     if (!word || !answersAt(analysis, word.start) || analysis.recovered?.unseenNames.has(word.word)) return null;
     const field = fieldAt(analysis.text, analysis.module, analysis.check, word.start);
     if (!field) return null;
@@ -1789,7 +1797,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   function sharedAt(params: TextDocumentPositionParams): SharedName | null {
     const document = documents.get(params.textDocument.uri);
     const analysis = document && analysisOf(document.uri, document.getText());
-    const word = analysis && getWordAtOffset(analysis.text, document.offsetAt(params.position));
+    const word = analysis && wordAt(params.textDocument.uri, analysis.text, document.offsetAt(params.position));
     if (!word || !answersAt(analysis, word.start) || analysis.recovered?.unseenNames.has(word.word)) return null;
     return sharedNamed(sharedOfAnalysis(document.uri, analysis), word.start);
   }
@@ -1943,7 +1951,7 @@ export function startServer(connection: Connection, options: ServerOptions = {})
   const CALLABLE: ReadonlySet<SymbolKind> = new Set([SymbolKind.Function, SymbolKind.Namespace]);
   connection.languages.callHierarchy.onPrepare(whenChecked(async (params: TextDocumentPositionParams): Promise<CallHierarchyItem[] | null> => {
     const document = documents.get(params.textDocument.uri);
-    const word = document && getWordAtOffset(document.getText(), document.offsetAt(params.position));
+    const word = document && wordAt(params.textDocument.uri, document.getText(), document.offsetAt(params.position));
     const read = reader();
     const file = document && (await fileCalls(document.uri, read));
     if (!word || !file) return null;
@@ -2078,6 +2086,15 @@ export function startServer(connection: Connection, options: ServerOptions = {})
 
     return builder.build();
   }));
+
+  // The word at an offset of a document. A name an import gives alone is one,
+  // in its quotes: any other string is a word with its quotes.
+  function wordAt(uri: string, text: string, offset: number): ReturnType<typeof getWordAtOffset> {
+    const word = getWordAtOffset(text, offset);
+    const module = word?.word.startsWith('"') ? analysisOf(uri, text)?.module : undefined;
+    const found = word && module && importItemAt(module, word.start);
+    return found && importedAlone(found.item) ? { word: found.item.name, start: word.start + 1, end: word.end - 1 } : word;
+  }
 
   function getWordAtOffset(text: string, offset: number): { word: string; start: number; end: number } | null {
     // A literal (a string, one in single quotes) is one word, on as many lines as it goes on for.

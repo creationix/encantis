@@ -13,14 +13,9 @@
 // nothing: a program that holds its containers elsewhere (in data, or in
 // memory of its own) has none of the stack's memory or functions.
 
-import "./stack" (
-  "checks_on" func checks_on() -> u32
-  "reset" func reset(m: u32)
-  "alloc" func alloc(n: u32) -> u32
-  "extend" func extend(n: u32) -> u32
-)
-import "./fixedvec" "FixedVec" func FixedVec(comptime n: u32, comptime T: type) -> type
-import "./ring" "Ring" func Ring(comptime n: u32#2147483649, comptime T: type) -> type
+import "./stack" ("checks_on" "reset" "alloc" "extend")
+import "./fixedvec" ("FixedVec")
+import "./ring" ("Ring")
 
 // Where elements go after a header of this many bytes: the next multiple of 8
 func after(header: u32) -> u32 => (header + 7) / 8 * 8
@@ -50,12 +45,7 @@ export func ring(comptime n: u32, comptime T: type) -> *mut Ring(n, T) {
 type Pt = (x: i32, y: i32)
 
 test "a FixedVec: its elements lie right after its 8-byte header" {
-  import "./fixedvec" (
-    "push" func push(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T), x: T) -> bool
-    "last" func last(comptime n: u32, comptime T: type, v: *FixedVec(n, T)) -> T
-    "pop" func pop(comptime n: u32, comptime T: type, v: *mut FixedVec(n, T)) -> T
-    "items" func items(comptime n: u32, comptime T: type, v: *FixedVec(n, T)) -> []T
-  )
+  import "./fixedvec" ("push" "last" "pop" "items")
   let scope = checks_on()
   defer reset(scope)
   let v = fixedvec(3, u64)
@@ -82,8 +72,7 @@ test "a FixedVec: its elements lie right after its 8-byte header" {
 test "a Ring" {
   import "./ring" (
     "push" func ring_push(comptime n: u32, comptime T: type, r: *mut Ring(n, T), x: T)
-    "oldest" func oldest(comptime n: u32, comptime T: type, r: *Ring(n, T), i: u32#n) -> T
-    "newest" func newest(comptime n: u32, comptime T: type, r: *Ring(n, T)) -> T
+    "oldest" "newest"
   )
   let scope = checks_on()
   defer reset(scope)

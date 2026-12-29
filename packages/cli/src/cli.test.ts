@@ -404,6 +404,21 @@ export func three() -> u32 => add(1, 2)
     })
   })
 
+  test('a name imported alone is renamed where it is exported, and stays the name exported', async () => {
+    await inFiles('folder', async (ask, dir) => {
+      const one = 'import "../lib" ("add")\nexport func one() -> u32 => add(1, 2)\n'
+      await writeFile(join(dir, 'app/one.ents'), one)
+      expect((await ask('.', 'references', 'app/one.ents:2:add')).lines).toContain('app/one.ents:2:29')
+      // (at the import too, where the line names it in quotes)
+      expect((await ask('.', 'hover', 'app/one.ents:1:add')).lines).toEqual(['func add: func(a: u32, b: u32) -> u32'])
+      expect((await ask('.', 'references', 'app/one.ents:1:add')).lines).toContain('app/one.ents:2:29')
+      const refused = await ask('.', 'rename', 'app/one.ents:2:add')
+      expect([refused.exitCode, refused.stderr]).toEqual([1, expect.stringContaining("'add' is imported by its name alone, which is the name it is exported by")])
+      expect((await ask('.', 'rename', 'lib.ents:1:add')).lines).toEqual(['add: 2 locations', '  lib.ents:1:13', '  lib.ents:2:30', '  lib.ents:1:8 write "add" here, to export it by the name it has'])
+      await writeFile(join(dir, 'app/one.ents'), FILES['app/one.ents'])
+    })
+  })
+
   test('an export is renamed where files import it by the same name, and the edits made check', async () => {
     await inFiles('folder', async (ask, dir) => {
       const found = JSON.parse((await ask('.', 'rename', 'lib.ents:1:add', '--json')).lines[0]) as { locations: { file: string; line: number; col: number; length: number }[]; exports: { file: string; line: number; col: number; insert: string }[] }

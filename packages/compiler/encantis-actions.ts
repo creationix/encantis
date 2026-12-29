@@ -2,6 +2,7 @@ import * as ohm from 'ohm-js'
 import type * as AST from './ast'
 import { isMutLiteral, negatedLiteral } from './ast'
 import type { Span } from './ast'
+import { isSourceImport } from './loader'
 import { decimalF32, hexToBytes } from './utils'
 
 // A def seen so far: its value, and where its declaration starts. One a
@@ -330,9 +331,10 @@ function refusedArrayMut(node: ohm.Node, lb: ohm.Node, mut: ohm.Node): never {
   )
 }
 
-// The defs an import declares: each has its value where it is exported
+// The defs an import declares, and the names that may be one: each has its
+// value where it is exported
 function importDefs(items: AST.ImportItem[]): void {
-  for (const { item } of items) if (item.kind === 'ImportDef') currentDefs.set(item.ident, { value: null, decl: item.span.start, later: true })
+  for (const { item } of items) if (item.kind === 'ImportDef' || item.kind === 'ImportName') currentDefs.set(item.ident, { value: null, decl: item.span.start, later: true })
 }
 
 // The data a test declares takes its name from a def of the module, in the
@@ -454,6 +456,8 @@ export const semanticsActions: Record<string, SemanticAction> = {
   ImportDecl_group(_import, module, _lp, items, _rp): AST.ImportDecl {
     const moduleName = nameText(module.toAST(), 'a module an import names')
     const decl: AST.ImportDecl = { kind: 'ImportDecl', module: moduleName, items: items.children.map((i: ohm.Node) => i.toAST()), span: span(this) }
+    const alone = isSourceImport(moduleName) ? undefined : decl.items.find(({ item }) => item.kind === 'ImportName')
+    if (alone) throw new LiteralError(`"${alone.name}" of the host needs its declaration, as in "log" func log(x: i32): only the host knows what it is`, alone.span)
     importDefs(decl.items)
     return decl
   },
@@ -473,6 +477,17 @@ export const semanticsActions: Record<string, SemanticAction> = {
       item: item.toAST(),
       span: span(this),
     } as AST.ImportItem
+  },
+
+  ImportName_name(name): AST.ImportItem {
+    const at = span(this)
+    const ident = name.sourceString.slice(1, -1)
+    return { kind: 'ImportItem', name: ident, item: { kind: 'ImportName', ident, span: { start: at.start + 1, end: at.end - 1 } }, span: at }
+  },
+
+  ImportName_noName(name): never {
+    const text = name.sourceString
+    throw new LiteralError(`${text} can't be a name here: give it one in its declaration, as in ${text} def its_name`, span(this))
   },
 
   ImportItem_typeFunc(_func, name, params, _arrow, _type): AST.ImportTypeFunc {

@@ -6,7 +6,7 @@ import { isAbsolute, relative, resolve } from 'node:path'
 import type { Module } from '@encantis/compiler/ast'
 import type { TypeCheckResult } from '@encantis/compiler/checker'
 import { LineMap } from '@encantis/compiler/position'
-import { fieldAt, fieldLocations, findReferences, rename, type RenameLocation, wordStart } from '@encantis/compiler/queries'
+import { fieldAt, fieldLocations, findReferences, rename, renamedAlone, type RenameLocation, wordStart } from '@encantis/compiler/queries'
 import { filesAround, sharedOnDisk } from '@encantis/lsp/src/disk'
 import { fileOf, pathFor, uriOf } from '@encantis/lsp/src/paths'
 import { planRename } from '@encantis/lsp/src/rename'
@@ -92,6 +92,9 @@ export async function renameAcross(
   const add = (uri: string, text: string, { module, check }: Checked, at: number) => {
     const found = rename(text, module, check, at)
     if (!found || found.refused) return found
+    // A name imported alone is the name exported, which stays: but for a
+    // brand's, which is exported by its own
+    if (found.alone && !shared?.byOwnName) return found
     const place = placesIn(uri, text, file)
     for (const { offset, length, field, both } of found.locations) locations.push({ ...place(offset), length, ...(field ? { field } : {}), ...(both ? { both } : {}) })
     const plan = planRename(text, module, check, at)
@@ -102,6 +105,7 @@ export async function renameAcross(
   const found = rename(source, checked.module, checked.check, offset)
   if (!found) return null
   if (found.refused) return { refused: found.refused }
+  if (found.alone) return { refused: renamedAlone(found.oldName) }
   // A field: in every file that names it
   if (found.declared) {
     for (const { uri, text, places } of await fieldAcross(file, source, checked, found.declared, found.oldName, told)) {
@@ -110,8 +114,8 @@ export async function renameAcross(
     }
     return { oldName: found.oldName, locations, exports }
   }
-  add(own, source, checked, offset)
   const shared = sharedHere(file, source, checked, offset)
+  add(own, source, checked, offset)
   if (shared?.uri === own) {
     for (const { uri, text, at } of await sameNameIn(filesAround(file, told), shared)) {
       const alone = checkedAlone(text)

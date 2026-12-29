@@ -2,10 +2,7 @@
 // `encantis run` (or any WASI runtime). Nothing allocates: input goes into a
 // buffer you pass in, and output is written straight from the slices given.
 
-import "./wasi" (
-  "read" func read(fd: u32, buf: []mut u8) -> (n: u32, err: u16)
-  "write" func write(fd: u32, bytes: []u8) -> (n: u32, err: u16)
-)
+import "./wasi" ("read" "write")
 
 data digits = mut [0:u8; 24]
 

@@ -66,7 +66,7 @@ export func write_float(buf: []mut u8, val: f64) -> []u8 {
 }
 
 test "write-float" {
-  import "./strcmp" "strcmp" func strcmp(a: []u8, b: []u8) -> i32
+  import "./strcmp" ("strcmp")
 
   // Most tests write into these 20 bytes; the tests of short and empty buffers
   // make their own.

@@ -3,36 +3,15 @@
 // generics are instantiated here, for Cell, and the set and the map are made
 // with the hash and eq this module writes for it.
 
-import "../../lib/stack" (
-  "mark" func mark() -> u32
-  "reset" func reset(m: u32)
-)
+import "../../lib/stack" ("mark" "reset")
 
-import "../../lib/vec" (
-  "Vec" func Vec(comptime T: type) -> type
-  "vec" func vec(comptime T: type, cap: u32) -> *mut Vec(T)
-  "push" func push(comptime T: type, v: *mut Vec(T), x: T)
-  "items" func items(comptime T: type, v: *Vec(T)) -> []T
-  "items_mut" func items_mut(comptime T: type, v: *mut Vec(T)) -> []mut T
-)
+import "../../lib/vec" ("Vec" "vec" "push" "items" "items_mut")
 
-import "../../lib/set" (
-  "Set" func Set(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type
-  "hashset" func hashset(comptime K: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Set(K, hash, eq)
-  "add" func add(comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *mut Set(K, hash, eq), k: K) -> bool
-)
+import "../../lib/set" ("Set" "hashset" "add")
 
-import "../../lib/map" (
-  "Map" func Map(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type
-  "map" func map(comptime K: type, comptime V: type, bits: u32, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> *mut Map(K, V, hash, eq)
-  "insert" func insert(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, m: *mut Map(K, V, hash, eq), k: K, v: V) -> bool
-  "lookup" func lookup(comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, m: *Map(K, V, hash, eq), k: K) -> ?*mut V
-)
+import "../../lib/map" ("Map" "map" "insert" "lookup")
 
-import "../../lib/sort" (
-  "sort" func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool)
-  "lower_bound" func lower_bound(comptime T: type, xs: []T, x: T, comptime before: (T, T) -> bool) -> u32
-)
+import "../../lib/sort" ("sort" "lower_bound")
 
 type Cell = (x: i32, y: i32)
 
@@ -118,10 +97,7 @@ export func steps_before(n: u32, x: i32, y: i32) -> u32 {
 // With lib/stack's checks on, what a function frees is filled with junk, and
 // the test fails if one leaves its scope open.
 test "the containers, for this module's cell" {
-  import "../../lib/stack" (
-    "checks_on" func checks_on() -> u32
-    "all_freed" func all_freed(start: u32)
-  )
+  import "../../lib/stack" ("checks_on" "all_freed")
   let start = checks_on()
   defer all_freed(start)
   assert visited(100) == 15
@@ -139,7 +115,7 @@ test "the containers, for this module's cell" {
 }
 
 test "the sorted walk is in reading order" {
-  import "../../lib/sort" "is_sorted" func is_sorted(comptime T: type, xs: []T, comptime before: (T, T) -> bool) -> bool
+  import "../../lib/sort" ("is_sorted")
   let scope = mark()
   defer reset(scope)
   let path = reading_walk(40)

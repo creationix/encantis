@@ -8,7 +8,7 @@ import { BuildError, type HostItem, moduleToWat, programToWat, programToWatWithT
 import { getSourceImports, loadModule } from '@encantis/compiler/loader'
 import { bigintReplacer } from '@encantis/compiler/utils'
 import { formatEncantis } from '@encantis/compiler/formatter'
-import { gotoDefinition, hover, hoverText, documentSymbols, signatureHelp, workspaceSymbols } from '@encantis/compiler/queries'
+import { gotoDefinition, hover, hoverText, documentSymbols, importedAloneAt, signatureHelp, workspaceSymbols } from '@encantis/compiler/queries'
 import { LineMap } from '@encantis/compiler/position'
 import { inCommentOrQuote } from '@encantis/compiler/comments'
 import { wholeName } from '@encantis/compiler/scan'
@@ -331,6 +331,12 @@ async function parseFilePos(arg: string): Promise<{ file: string; line: number; 
   let nameIdx = -1
   for (let at = lineText.indexOf(third); at !== -1; at = lineText.indexOf(third, at + 1)) {
     if (wholeName(lineText, at, third.length) && !inCommentOrQuote(source, lineStart + at)) { nameIdx = at; break }
+  }
+  if (nameIdx === -1) {
+    // A name imported alone is in quotes
+    const quoted = lineText.indexOf(`"${third}"`) + 1
+    const module = quoted > 0 ? parse(source).module : null
+    if (module && importedAloneAt(module, lineStart + quoted) === lineStart + quoted) nameIdx = quoted
   }
   if (nameIdx === -1) {
     console.error(`'${third}' not found on line ${line + 1} of ${file}`)
