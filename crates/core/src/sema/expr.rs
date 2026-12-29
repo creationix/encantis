@@ -57,56 +57,19 @@ impl<'a> Checker<'a> {
         if let Some(refused) = self.string_as_bools(e, want, prefix) {
             return refused;
         }
+        // A single-quoted literal is a codepoint: no string, and no address
+        if let Some(refused) = self.codepoint_as_address(e, want, prefix) {
+            return refused;
+        }
         // A literal laid out for a pointer is of the type it points to
         if let Some(value) = self.reference_to(e, want, prefix) {
             return self.coerce(value, want, prefix);
         }
-        // An array literal where a slice is wanted is laid out with the
-        // literal it is in, and nowhere else: `&` says so. The empty one
-        // is the empty slice.
-        if let TyKind::Slice { of, .. } = *self.types().kind(want) {
-            let span = self.ast.expr(e).span;
-            match &self.ast.expr(self.ungrouped(e)).kind {
-                ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } if self.laid_in.is_some() => return self.laid(e, want, want),
-                ast::ExprKind::Array(elements) if elements.is_empty() => return self.empty_slice(want, span),
-                ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. } => {
-                    // (its elements are what the slice is of: what is wrong
-                    // with one is said first)
-                    match &self.ast.expr(self.ungrouped(e)).kind {
-                        ast::ExprKind::Array(elements) => {
-                            for &element in elements {
-                                self.check_to(element, of, "");
-                            }
-                        }
-                        ast::ExprKind::Repeat { value, count } => {
-                            self.check_to(*value, of, "");
-                            self.repeat_count(*count);
-                        }
-                        _ => {}
-                    }
-                    let (text, shown) = (self.written_literal(e), self.show(want));
-                    // Only data declares a writable cell
-                    if self.types().writable(want) && !self.in_data {
-                        self.error(
-                            span.start,
-                            format!("{prefix}a literal is constant, and a {shown} is writable: declare a cell, `data name: {shown} = mut {text}`, and use its name, or allocate the memory (lib/stack.ents)"),
-                        );
-                        return Expr::error(span);
-                    }
-                    self.error(
-                        span.start,
-                        format!("{prefix}a literal is laid out in memory only where written so: write `&{text}` for a {shown}"),
-                    );
-                    return Expr::error(span);
-                }
-                _ => {}
-            }
-        }
-        // (in a `data`, a part written `mut` for a pointer is a cell)
-        if self.in_data && matches!(self.types().kind(want), TyKind::Pointer { .. }) {
-            if let ast::ExprKind::Unary { op: UnOp::Mut, .. } = &self.ast.expr(self.ungrouped(e)).kind {
-                return self.laid(e, want, want);
-            }
+        // An array literal where an address or a slice is wanted is laid
+        // out with the literal it is in, and nowhere else: `&` says so. In
+        // a `data`, a part written `mut` for a pointer is a cell.
+        if let Some(value) = self.literal_to(e, want, prefix) {
+            return value;
         }
         // (a struct type written gives the literals of a set their layout,
         // and the type of an address the branches of an `if` theirs)
@@ -128,6 +91,45 @@ impl<'a> Checker<'a> {
         let start = BigInt::from(crate::data::DATA_START.div_ceil(align) * align);
         let ptr = Expr { kind: ExprKind::Const(Const::Int(start)), ty: is(many), span };
         self.slice_of(ptr, 0, want, span)
+    }
+
+    /// A single-quoted literal given where an address or a slice is
+    /// wanted: it is a codepoint, and the error says how a string is
+    /// written.
+    pub(super) fn codepoint_as_address(&mut self, e: ExprId, want: TyId, prefix: &str) -> Option<Expr> {
+        let ast = self.ast;
+        if !self.types().is_pointer(want) {
+            return None;
+        }
+        let mut inner = self.ungrouped(e);
+        while let ast::ExprKind::Annotation { expr, .. } = &ast.expr(inner).kind {
+            inner = self.ungrouped(*expr);
+        }
+        let ast::ExprKind::Codepoint(codepoint) = &ast.expr(inner).kind else { return None };
+        let spelled = |quote: char| {
+            let mut out = String::from(quote);
+            match char::from_u32(*codepoint) {
+                Some(c) if c == quote || c == '\\' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                Some('\n') => out.push_str("\\n"),
+                Some('\t') => out.push_str("\\t"),
+                Some('\r') => out.push_str("\\r"),
+                Some(c) if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+                Some(c) => out.push(c),
+                None => {}
+            }
+            out.push(quote);
+            out
+        };
+        let span = ast.expr(e).span;
+        let (single, double, to) = (spelled('\''), spelled('"'), self.show(want));
+        self.error(
+            span.start,
+            format!("{prefix}cannot assign {single} to {to} — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ({double})"),
+        );
+        Some(Expr::error(span))
     }
 
     /// A string given where its bytes would be bools, or lie among bool
@@ -206,6 +208,11 @@ impl<'a> Checker<'a> {
                 if have == want {
                     return value;
                 }
+                // A string's bytes fill the integers of another type
+                value = match self.string_given(value, want, prefix) {
+                    Ok(filled) => return filled,
+                    Err(value) => value,
+                };
                 // A pointer to an array is a slice of its length where one
                 // is wanted, and so is a pair of an address and a length
                 if matches!(self.types().kind(want), TyKind::Slice { .. }) {
@@ -270,7 +277,7 @@ impl<'a> Checker<'a> {
                     if let Some(string) = self.terminated_string(&value, want) {
                         return string;
                     }
-                    let (from, to) = (self.show(have), self.show(want));
+                    let (from, to) = (self.shown_type(&value), self.show(want));
                     // A string of another length than the bytes asked for
                     if let (ExprKind::Data(id), TyKind::Pointer { to: array, .. }) = (&value.kind, self.types().kind(want).clone()) {
                         if let (Some(bytes), TyKind::Array { elem, .. }) = (self.strings.get(id), self.types().kind(array).clone()) {
@@ -843,6 +850,21 @@ impl<'a> Checker<'a> {
     pub fn infer(&mut self, id: ExprId) -> Expr {
         let value = self.infer_unseen(id);
         self.saw(id, &value);
+        if let Ty::Is(ty) = value.ty {
+            self.addressed |= self.types().holds_address(ty);
+        }
+        // (what a global's value is asked, once it is all checked)
+        if self.global_value.is_some() {
+            let zero = match value.known() {
+                Some((Const::Int(n), _)) => (consts::low_bits(&n) as u32 == 0).then(|| n == BigInt::from(0)),
+                Some((Const::Bool(b), _)) => (!b).then_some(true),
+                Some((Const::Float(f), _)) => (f.value.trunc() == 0.0).then(|| f.value == 0.0 && f.value.is_sign_positive()),
+                None => None,
+            };
+            if let Some(exact) = zero {
+                self.zeros.insert(id.0, exact);
+            }
+        }
         value
     }
 
@@ -1614,6 +1636,40 @@ impl<'a> Checker<'a> {
             self.unsupported(span, "a cast to a ranged integer");
             return Expr::error(span);
         }
+        // A plain pointer is never 0: a cast of a constant that gives the
+        // address 0 is refused, whatever the constant's type, where the
+        // cast is one at all (and a float is no address either way)
+        let null = self.types().is_address(to)
+            && match value.known() {
+                Some((Const::Int(n), _)) => consts::low_bits(&n) as u32 == 0,
+                Some((Const::Bool(b), _)) => !b,
+                Some((Const::Float(f), _)) => f.value.trunc() == 0.0,
+                None => false,
+            };
+        let nulled = |checker: &mut Self| {
+            // (an operand too long to show is not named)
+            let text = checker.ast.expr(operand).span.text(checker.source);
+            let name = if text.len() <= 40 && !text.contains('\n') { text.to_string() } else { checker.show(from) };
+            let hint = checker.null_hint(to);
+            if checker.global_value.is_some() {
+                checker.nulls.push((checker.diagnostics.len(), span, to, name.clone()));
+            }
+            checker.error(span.start, format!("cannot cast {name} to {}: {hint}", checker.show(to)));
+            Expr::error(span)
+        };
+        if null && self.types().is_float(from) {
+            return nulled(self);
+        }
+        let cast = self.cast_value(value, how, to, span);
+        if null && !cast.is_error() {
+            return nulled(self);
+        }
+        cast
+    }
+
+    /// A value cast to a type that is known to hold it.
+    fn cast_value(&mut self, value: Expr, how: ast::Conversion, to: TyId, span: Span) -> Expr {
+        let from = value.ty();
         if matches!(self.types().kind(to), TyKind::Slice { .. }) && how == ast::Conversion::As {
             match self.sliced(value, to) {
                 Ok(mut slice) => {
@@ -2483,9 +2539,12 @@ fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(BigInt, u32, b
 /// What a cast does, or why it is refused. `Ok(None)`: not done yet.
 pub fn cast_rule(types: &Types, from: TyId, to: TyId, how: ast::Conversion, written: &str) -> Result<Option<Conversion>, String> {
     let (shown_from, shown_to, a_from) = (types.show(from), types.show(to), types.show_a(from));
-    // An address is cast as the u32 it is, and is no float and no bool
-    let (from_address, to_address) = (types.is_address(from), types.is_address(to));
-    if matches!(how, ast::Conversion::As | ast::Conversion::To) {
+    // An address is cast, with `as` and `to`, as the u32 it is, and is no
+    // float and no bool. Its bits are no float's, and no float saturates
+    // to one: `asbits` and `within` take numbers alone
+    let plain = matches!(how, ast::Conversion::As | ast::Conversion::To);
+    let (from_address, to_address) = (plain && types.is_address(from), plain && types.is_address(to));
+    if plain {
         if from_address && types.is_float(to) {
             return Err(format!(
                 "cannot cast {shown_from} to {shown_to}: an address is no float — cast through u32, ({written} as u32) to {shown_to}"
@@ -2551,7 +2610,7 @@ pub fn cast_rule(types: &Types, from: TyId, to: TyId, how: ast::Conversion, writ
         ast::Conversion::Within => {
             match (from_float, to_int) {
                 (true, Some((bits, _))) if bits >= 32 => Ok(Some(Conversion::Within)),
-                (true, Some((_, signed))) => {
+                (true, Some((_, signed))) if types.bound(to).is_none() => {
                     let (least, most) = types.int_range(to).unwrap();
                     let clamp = if signed {
                         format!("saturate to 32 bits, then to {shown_to}'s range, max(min({written} within i32, {most}), {least}) as {shown_to}")
@@ -2560,7 +2619,7 @@ pub fn cast_rule(types: &Types, from: TyId, to: TyId, how: ast::Conversion, writ
                     };
                     Err(format!("{written} within {shown_to} on {a_from} has no wasm instruction: {clamp}"))
                 }
-                _ => Ok(None),
+                _ => Err(format!("{written} within {shown_to} on {a_from} is invalid: within takes a float to i32, u32, i64 or u64")),
             }
         }
     }

@@ -9,11 +9,17 @@
 //! whose bytes already lie in constant data, at a multiple of its alignment,
 //! is given that address. An entry is one segment, of its bytes up to the
 //! last that is not zero.
+//!
+//! What a literal takes is counted on its tree of bytes before any of it is
+//! written (`Need`): a repeat costs what its one value does, also where
+//! each of its copies is a cell of its own, so what is over a limit by
+//! itself, or with the other writable data, is never copied out.
 
 use std::collections::HashMap;
 
 use crate::diag::Diagnostic;
 use crate::sema::hir::{self, DataId, Datum, ExprKind, Lay, Program};
+use crate::span::Span;
 
 /// The first address the compiler places data at: address 0 is null.
 pub const DATA_START: u64 = 8;
@@ -68,12 +74,96 @@ fn align_up(at: u64, align: u64) -> u64 {
     at.div_ceil(align) * align
 }
 
-/// An entry that was written: where, and its bytes up to the last that is
-/// not zero.
-struct Entry {
-    offset: u64,
-    head: Vec<u8>,
+// ------------------------------------------------------------------- needs
+
+/// Memory, bytes in the module and segments: what data takes at least.
+#[derive(Clone, Copy, Default)]
+struct Amount {
+    memory: u64,
+    bytes: u64,
+    segments: u64,
 }
+
+impl Amount {
+    fn plus(self, other: Amount, times: u64) -> Amount {
+        Amount {
+            memory: self.memory.saturating_add(other.memory.saturating_mul(times)),
+            bytes: self.bytes.saturating_add(other.bytes.saturating_mul(times)),
+            segments: self.segments.saturating_add(other.segments.saturating_mul(times)),
+        }
+    }
+
+    fn over(self) -> Option<String> {
+        over_limit(self.memory, self.bytes, self.segments)
+    }
+}
+
+/// What a literal lays out, itself and behind its addresses. Writable data
+/// is its `own`. Constant data is there once where other data has the same
+/// bytes: of it, what holds the address of writable data is counted
+/// (`tables`), as its bytes are hardly ever other data's.
+#[derive(Clone, Copy, Default)]
+struct Need {
+    own: Amount,
+    tables: Amount,
+}
+
+impl Need {
+    fn plus(self, other: Need, times: u64) -> Need {
+        Need { own: self.own.plus(other.own, times), tables: self.tables.plus(other.tables, times) }
+    }
+
+    /// The limit it is over, where the writable data alone is over one.
+    fn over(self) -> Option<String> {
+        self.own.over()?;
+        self.own.plus(self.tables, 1).over()
+    }
+}
+
+/// What a value lays out apart from itself, each of its cells a new one. A
+/// repeat is counted, not walked. (Data that has a name is counted where
+/// it is declared.)
+fn need_of_lay(lay: &Lay, data: &[Datum]) -> Need {
+    match lay {
+        Lay::Bytes(_) | Lay::Zeros(_) => Need::default(),
+        Lay::Seq(parts) => parts.iter().fold(Need::default(), |sum, part| sum.plus(need_of_lay(part, data), 1)),
+        Lay::Repeat(_, 0) => Need::default(),
+        Lay::Repeat(of, n) => {
+            let times = if holds_copy(of) { *n } else { 1 };
+            Need::default().plus(need_of_lay(of, data), times)
+        }
+        Lay::Address(id, _) | Lay::Copy(id, _) => match data.get(id.0 as usize) {
+            Some(datum) if datum.name.is_none() => need_of(datum, data),
+            _ => Need::default(),
+        },
+    }
+}
+
+/// What a literal needs, with what its value lays out.
+fn need_of(datum: &Datum, data: &[Datum]) -> Need {
+    let mut need = need_of_lay(&datum.bytes, data);
+    let used = datum.bytes.used();
+    let all = Amount { memory: datum.bytes.size(), bytes: used, segments: (used > 0) as u64 };
+    if datum.own {
+        need.own = need.own.plus(all, 1);
+    } else if need.own.memory > 0 {
+        need.tables = need.tables.plus(all, 1);
+    }
+    need
+}
+
+/// Whether bytes hold the address of a copy: each time they are written
+/// is another.
+fn holds_copy(lay: &Lay) -> bool {
+    match lay {
+        Lay::Copy(..) => true,
+        Lay::Seq(parts) => parts.iter().any(holds_copy),
+        Lay::Repeat(of, n) => *n > 0 && holds_copy(of),
+        Lay::Bytes(_) | Lay::Zeros(_) | Lay::Address(..) => false,
+    }
+}
+
+// ------------------------------------------------------------- shared bytes
 
 /// Constant data laid out so far, and where given bytes are in it.
 #[derive(Default)]
@@ -82,25 +172,33 @@ struct Shared {
     parts: Vec<Part>,
     /// The longest stretch of data with no gap
     longest: u64,
-    /// Where each run of three bytes that starts with one that is not zero
+    /// Where each run of three bytes with one among them that is not zero
     /// begins, in the order of the addresses
     threes: HashMap<[u8; 3], Vec<u64>>,
     /// Where each byte that is not zero is
     ones: HashMap<u8, Vec<u64>>,
-    /// The places of the last run that have no three bytes after them yet
+    /// Where three bytes of the last run begin that are not all there yet
     waiting: Vec<u64>,
-    /// The stretches of zeros, each inside one run: where it starts and ends
-    zeros: Vec<(u64, u64)>,
-    longest_zeros: u64,
+    /// The last stretch of zeros, inside one run: where it starts and ends
+    last_zeros: Option<(u64, u64)>,
+    /// For each alignment (1, 2, 4, 8): the stretches of zeros that hold
+    /// more than every one before them, with how much, from the first
+    /// multiple of the alignment in them. The lowest stretch that holds so
+    /// many zeros is one of these.
+    roomiest: [Vec<(u64, u64)>; 4],
 }
 
 struct Part {
     from: u64,
     end: u64,
     head: Vec<u8>,
-    /// Where the data it follows with no gap starts, and where that ends
-    /// as far as is known when this part is added
+    /// Where the data it follows with no gap starts
     run_start: u64,
+}
+
+/// How much a stretch of zeros holds from the first multiple of an alignment.
+fn room(from: u64, end: u64, align: u64) -> u64 {
+    end.saturating_sub(align_up(from, align))
 }
 
 impl Shared {
@@ -114,6 +212,22 @@ impl Shared {
         self.part_at(address).and_then(|p| p.head.get((address - p.from) as usize).copied()).unwrap_or(0)
     }
 
+    /// A stretch of zeros, after all before it. One that starts where the
+    /// last does is the last, grown.
+    fn zeros(&mut self, from: u64, end: u64) {
+        let grown = self.last_zeros.is_some_and(|(last, _)| last == from);
+        for (k, roomiest) in self.roomiest.iter_mut().enumerate() {
+            if grown && roomiest.last().is_some_and(|(last, _)| *last == from) {
+                roomiest.pop();
+            }
+            let room = room(from, end, 1 << k);
+            if room > roomiest.last().map_or(0, |(_, most)| *most) {
+                roomiest.push((from, room));
+            }
+        }
+        self.last_zeros = Some((from, end));
+    }
+
     /// Data at a higher address than all before it.
     fn add(&mut self, from: u64, size: u64, head: Vec<u8>) {
         if size == 0 {
@@ -125,57 +239,48 @@ impl Shared {
             // (a run that ended has no three bytes for its last places)
             self.waiting.clear();
         }
-        // The zeros: after the last byte that is not zero, up to the end
-        let mut zero_from = from;
-        let mut joined = false;
-        if follows {
-            if let Some(last) = self.zeros.last_mut() {
-                if last.1 == from {
-                    // (the zeros the part before ended with go on)
-                    zero_from = last.0;
-                    joined = true;
-                }
-            }
-        }
-        let mut stretches: Vec<(u64, u64)> = Vec::new();
+        let end = from + size;
+        // The zeros: after the last byte that is not zero, up to the end.
+        // (Those the part before ended with go on.)
+        let mut zero_from = match self.last_zeros {
+            Some((start, last)) if follows && last == from => start,
+            _ => from,
+        };
+        // Three bytes with one that is not zero among them begin at that
+        // byte, or one or two before it, in the run
+        let mut starts = std::mem::take(&mut self.waiting);
         for (i, &b) in head.iter().enumerate() {
             let at = from + i as u64;
-            if b != 0 {
-                if at > zero_from {
-                    stretches.push((zero_from, at));
-                }
-                zero_from = at + 1;
-                self.ones.entry(b).or_default().push(at);
+            if b == 0 {
+                continue;
             }
+            if at > zero_from {
+                self.zeros(zero_from, at);
+            }
+            zero_from = at + 1;
+            self.ones.entry(b).or_default().push(at);
+            let first = at.saturating_sub(2).max(run_start).max(starts.last().map_or(0, |last| last + 1));
+            starts.extend(first..=at);
         }
-        if from + size > zero_from {
-            stretches.push((zero_from, from + size));
+        if end > zero_from {
+            self.zeros(zero_from, end);
         }
-        if joined {
-            self.zeros.pop();
-        }
-        for stretch in stretches {
-            self.longest_zeros = self.longest_zeros.max(stretch.1 - stretch.0);
-            self.zeros.push(stretch);
-        }
-        let end = from + size;
         self.longest = self.longest.max(end - run_start);
-        let places: Vec<u64> = (0..head.len() as u64).filter(|&i| head[i as usize] != 0).map(|i| from + i).collect();
         self.parts.push(Part { from, end, head, run_start });
-        let waiting = std::mem::take(&mut self.waiting);
-        for place in waiting.into_iter().chain(places) {
-            if place + 3 > end {
-                self.waiting.push(place);
+        for start in starts {
+            if start + 3 > end {
+                self.waiting.push(start);
             } else {
-                let three = [self.byte(place), self.byte(place + 1), self.byte(place + 2)];
-                self.threes.entry(three).or_default().push(place);
+                let three = [self.byte(start), self.byte(start + 1), self.byte(start + 2)];
+                self.threes.entry(three).or_default().push(start);
             }
         }
     }
 
     /// The lowest address, a multiple of `align`, where the bytes are with
     /// zeros after them up to `size`, all in one run: mutable data can
-    /// change, and so can the gaps it leaves.
+    /// change, and so can the gaps it leaves. It is looked for where the
+    /// three bytes of it that are in the fewest places are.
     fn find(&self, needle: &[u8], size: u64, align: u64) -> Option<u64> {
         if size > self.longest {
             return None;
@@ -184,7 +289,7 @@ impl Shared {
             return self.find_zeros(size, align);
         };
         let at = |i: usize| needle.get(i).copied().unwrap_or(0);
-        if size - (first as u64) < 3 {
+        if size < 3 {
             let places = self.ones.get(&needle[first])?;
             return places
                 .iter()
@@ -192,18 +297,24 @@ impl Shared {
                 .map(|&place| place - first as u64)
                 .find(|&address| self.matches(needle, size, align, address));
         }
-        // The three bytes of the needle that are in the fewest places
         let mut best: Option<(&Vec<u64>, usize)> = None;
+        let mut next = 0;
         for (i, &byte) in needle.iter().enumerate().skip(first) {
-            if (i as u64) + 3 > size {
-                break;
-            }
             if byte == 0 {
                 continue;
             }
-            let places = self.threes.get(&[at(i), at(i + 1), at(i + 2)])?;
-            if best.is_none_or(|(least, _)| places.len() < least.len()) {
-                best = Some((places, i));
+            // (the three bytes that begin at it, or one or two before it)
+            let last = (i as u64).min(size - 3) as usize;
+            for start in i.saturating_sub(2).max(next)..=last {
+                let places = self.threes.get(&[at(start), at(start + 1), at(start + 2)])?;
+                if best.is_none_or(|(least, _)| places.len() < least.len()) {
+                    best = Some((places, start));
+                }
+            }
+            next = last + 1;
+            // (few enough: no other three bytes are worth the look)
+            if best.is_some_and(|(least, _)| least.len() <= 4) {
+                break;
             }
         }
         let (places, k) = best?;
@@ -215,14 +326,11 @@ impl Shared {
     }
 
     fn find_zeros(&self, size: u64, align: u64) -> Option<u64> {
-        if size > self.longest_zeros {
-            return None;
-        }
-        self.zeros
-            .iter()
-            .map(|&(from, end)| (align_up(from, align), end))
-            .find(|&(from, end)| end >= from && end - from >= size)
-            .map(|(from, _)| from)
+        // (the alignments there are: 1, 2, 4 and 8)
+        let k = (align.trailing_zeros() as usize).min(3);
+        let roomiest = &self.roomiest[k];
+        let at = roomiest.partition_point(|(_, room)| *room < size);
+        roomiest.get(at).map(|(from, _)| align_up(*from, 1 << k)).filter(|address| address.is_multiple_of(align))
     }
 
     /// Whether the needle is at an address.
@@ -274,17 +382,120 @@ fn hash(bytes: &[u8]) -> u64 {
     hash
 }
 
+// ----------------------------------------------------------- placed ranges
+
+/// The ranges `@` places data in, and the room between them: where bytes
+/// can go from an address is found with no walk over the ranges.
+#[derive(Default)]
+struct Reserved {
+    /// In the order of their addresses, none touching the next
+    ranges: Vec<(u64, u64)>,
+    /// For each alignment (1, 2, 4, 8), a tree over the gaps, the one after
+    /// each range: the most that any gap below a node holds from the first
+    /// multiple of the alignment in it. The leaves start at `leaves`.
+    room: [Vec<u64>; 4],
+    leaves: usize,
+}
+
+impl Reserved {
+    fn new(mut ranges: Vec<(u64, u64)>) -> Reserved {
+        ranges.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            match merged.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => merged.push((start, end)),
+            }
+        }
+        let leaves = merged.len().next_power_of_two().max(1);
+        let mut room: [Vec<u64>; 4] = Default::default();
+        for (k, tree) in room.iter_mut().enumerate() {
+            *tree = vec![0; 2 * leaves];
+            for (i, &(_, end)) in merged.iter().enumerate() {
+                // (after the last range there is room for anything)
+                let next = merged.get(i + 1).map_or(u64::MAX, |(start, _)| *start);
+                tree[leaves + i] = self::room(end, next, 1 << k);
+            }
+            for node in (1..leaves).rev() {
+                tree[node] = tree[2 * node].max(tree[2 * node + 1]);
+            }
+        }
+        Reserved { ranges: merged, room, leaves }
+    }
+
+    /// The first gap, from the one after range `from` on, that holds so much.
+    fn gap(&self, from: usize, size: u64, k: usize) -> Option<usize> {
+        let tree = &self.room[k];
+        // Up from the leaf while what is to the right of it holds too little
+        let mut node = self.leaves + from;
+        if node >= tree.len() {
+            return None;
+        }
+        if tree[node] < size {
+            loop {
+                // (to the right sibling of the first node on the way up that
+                // is a left child, if what is below it holds enough)
+                while node > 1 && node % 2 == 1 {
+                    node /= 2;
+                }
+                if node <= 1 {
+                    return None;
+                }
+                node += 1;
+                if tree[node] >= size {
+                    break;
+                }
+            }
+        }
+        // Down to the first leaf that does
+        while node < self.leaves {
+            node = if tree[2 * node] >= size { 2 * node } else { 2 * node + 1 };
+        }
+        Some(node - self.leaves)
+    }
+
+    /// The lowest multiple of `align`, from `offset` on, where `size` bytes
+    /// overlap no placed range.
+    fn free_from(&self, offset: u64, size: u64, align: u64) -> u64 {
+        let address = align_up(offset, align);
+        // The first range that ends after it
+        let next = self.ranges.partition_point(|(_, end)| *end <= address);
+        match self.ranges.get(next) {
+            None => address,
+            Some((start, _)) if address.saturating_add(size) <= *start => address,
+            Some(_) => {
+                let k = (align.trailing_zeros() as usize).min(3);
+                match self.gap(next, size, k) {
+                    Some(gap) => align_up(self.ranges[gap].1, align),
+                    // (never: the last gap holds anything)
+                    None => align_up(self.ranges.last().map_or(address, |(_, end)| *end), align),
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ builder
+
+/// An entry that was written: where, and its bytes up to the last that is
+/// not zero.
+struct Entry {
+    offset: u64,
+    head: Vec<u8>,
+}
+
 #[derive(Default)]
 struct Builder {
     entries: Vec<Entry>,
+    /// Whether anything lies in memory, bytes or zeros
+    any: bool,
     /// The constant entries by their bytes: (a hash of the bytes, how many,
     /// the zeros after them, the alignment one laid out again has)
     known: HashMap<(u64, usize, u64, u64), Vec<usize>>,
     shared: Shared,
     /// The next address free for data the compiler places
     next: u64,
-    /// The ranges `@` places data in
-    reserved: Vec<(u64, u64)>,
+    reserved: Reserved,
     placed_end: u64,
     bytes: u64,
     segments: u64,
@@ -293,22 +504,6 @@ struct Builder {
 impl Builder {
     fn end(&self) -> u64 {
         self.next.max(self.placed_end)
-    }
-
-    /// Where `size` bytes can go from an address: past any placed range
-    /// they would overlap.
-    fn free_from(&self, mut offset: u64, size: u64) -> u64 {
-        let mut moved = true;
-        while moved {
-            moved = false;
-            for &(start, end) in &self.reserved {
-                if offset < end && start < offset + size {
-                    offset = end;
-                    moved = true;
-                }
-            }
-        }
-        offset
     }
 
     fn over(&self, used: u64, end: u64) -> Option<String> {
@@ -336,6 +531,7 @@ impl Builder {
             if size > 0 {
                 self.placed_end = self.placed_end.max(at + size);
             }
+            self.any = true;
             self.entries.push(Entry { offset: at, head });
             return Ok(at);
         }
@@ -343,10 +539,7 @@ impl Builder {
         if size == 0 {
             return Ok(align_up(DATA_START, align));
         }
-        let mut ptr = self.free_from(align_up(self.next, align), size);
-        while !ptr.is_multiple_of(align) {
-            ptr = self.free_from(align_up(ptr, align), size);
-        }
+        let ptr = self.reserved.free_from(self.next, size, align);
         let over = self.over(head.len() as u64, ptr + size);
         // (bytes over a limit are looked for only in data that is as long)
         if let Some(over) = &over {
@@ -375,114 +568,271 @@ impl Builder {
         }
         self.take(head.len() as u64);
         self.next = ptr + size;
-        let index = self.entries.len();
+        self.any = true;
         if !datum.own {
             // Bytes laid out again aligned, where the same lie unaligned,
             // are known apart: the others stay where they are
             let key = if again { (key.0, key.1, key.2, align) } else { key };
-            self.known.entry(key).or_default().push(index);
+            self.known.entry(key).or_default().push(self.entries.len());
             self.shared.add(ptr, size, head.clone());
+            self.entries.push(Entry { offset: ptr, head });
+        } else if !head.is_empty() {
+            // (a writable cell of zeros is no segment and is looked up by
+            // nothing: one for each copy of a repeat takes memory, and
+            // nothing here)
+            self.entries.push(Entry { offset: ptr, head });
         }
-        self.entries.push(Entry { offset: ptr, head });
         Ok(ptr)
     }
 }
 
-/// The bytes of a literal up to the last that is not zero, with the
-/// addresses it holds written in.
-fn write(lay: &Lay, addresses: &[u32], out: &mut Vec<u8>, pending: &mut u64) {
-    // (zeros are written only where a byte follows them)
-    fn zeros(out: &mut Vec<u8>, pending: &mut u64) {
-        out.resize(out.len() + *pending as usize, 0);
-        *pending = 0;
-    }
-    match lay {
-        Lay::Bytes(bytes) => match bytes.iter().rposition(|b| *b != 0) {
-            None => *pending += bytes.len() as u64,
-            Some(last) => {
-                zeros(out, pending);
-                out.extend_from_slice(&bytes[..=last]);
-                *pending = (bytes.len() - last - 1) as u64;
-            }
-        },
-        Lay::Zeros(n) => *pending += n,
-        Lay::Seq(parts) => {
-            for part in parts {
-                write(part, addresses, out, pending);
-            }
-        }
-        Lay::Repeat(of, n) => {
-            if of.used() == 0 {
-                *pending += of.size().saturating_mul(*n);
-                return;
-            }
-            for _ in 0..*n {
-                write(of, addresses, out, pending);
-            }
-        }
-        Lay::Address(id, more) => {
-            zeros(out, pending);
-            let address = addresses[id.0 as usize].wrapping_add(*more);
-            let bytes = address.to_le_bytes();
-            let last = bytes.iter().rposition(|b| *b != 0);
-            match last {
-                None => *pending += 4,
-                Some(last) => {
-                    out.extend_from_slice(&bytes[..=last]);
-                    *pending = (3 - last) as u64;
-                }
-            }
-        }
-    }
+// ------------------------------------------------------------------- laying
+
+/// What is left to do for a literal being laid out, the next last.
+enum Step<'a> {
+    /// The address of data, with bytes on from it, written at an offset:
+    /// the data is laid out first where it is not yet
+    Address(DataId, u32, u64),
+    /// A copy of data laid out, and its address written at an offset
+    Copy(DataId, u32, u64),
+    /// The copies of a repeat from `i` on, each with cells of its own
+    Each { of: &'a Lay, at: u64, i: u64, n: u64 },
+    /// What lies at an offset, `size` bytes, again up to `n` times in all
+    Fill { at: u64, size: u64, n: u64 },
+}
+
+/// What a literal being laid out is for.
+enum Target {
+    Datum(DataId),
+    /// A copy, whose address is written into the literal around it
+    Copy {
+        more: u32,
+        at: u64,
+    },
+}
+
+struct Frame<'a> {
+    target: Target,
+    datum: &'a Datum,
+    /// A copy, and what is in one: the cells it holds the address of are
+    /// laid out anew
+    fresh: bool,
+    /// Its bytes, as far as one that is not zero may be
+    bytes: Vec<u8>,
+    steps: Vec<Step<'a>>,
 }
 
 struct Laying<'a> {
     program: &'a Program,
     builder: Builder,
     addresses: Vec<u32>,
+    /// Laid out, or being laid out
     done: Vec<bool>,
+    placed: Vec<bool>,
+    /// Whether a literal with no name is written through its address, or
+    /// holds the address of one that is
+    cells: Vec<Option<bool>>,
     errors: Vec<Diagnostic>,
 }
 
-impl Laying<'_> {
-    fn lay(&mut self, id: DataId) {
-        // The literals it holds the address of first, in the order written.
-        // (data names only data declared before it: this never comes back.)
-        let mut stack = vec![(id, false)];
-        while let Some((id, ready)) = stack.pop() {
-            let index = id.0 as usize;
-            if ready {
-                self.place(id);
-                continue;
-            }
-            if self.done[index] {
-                continue;
-            }
-            self.done[index] = true;
-            stack.push((id, true));
-            let mut named = Vec::new();
-            self.program.data[index].bytes.named(&mut named);
-            named.sort_by_key(|inner| self.program.data.get(inner.0 as usize).map_or(0, |datum| datum.order));
-            for inner in named.into_iter().rev() {
-                if (inner.0 as usize) < self.done.len() && !self.done[inner.0 as usize] {
-                    stack.push((inner, false));
+fn put(bytes: &mut [u8], at: u64, from: &[u8]) {
+    let Ok(at) = usize::try_from(at) else { return };
+    if at >= bytes.len() {
+        return;
+    }
+    let n = from.len().min(bytes.len() - at);
+    bytes[at..at + n].copy_from_slice(&from[..n]);
+}
+
+impl<'a> Laying<'a> {
+    /// The turn of data among what a literal names: the turn it was
+    /// written in.
+    fn turn(&self, id: DataId) -> u32 {
+        self.program.data.get(id.0 as usize).map_or(0, |datum| datum.order)
+    }
+
+    /// Whether each copy of a literal is laid out by itself: it is written
+    /// through its address, or holds the address of one that is. (Data
+    /// that has a name is itself wherever it is named.)
+    fn holds_cells(&mut self, id: DataId) -> bool {
+        let index = id.0 as usize;
+        let program = self.program;
+        let Some(datum) = program.data.get(index) else { return false };
+        if let Some(known) = self.cells[index] {
+            return known;
+        }
+        let holds = if datum.name.is_some() {
+            false
+        } else if datum.own {
+            true
+        } else {
+            // (no literal names itself: this never comes back)
+            self.cells[index] = Some(false);
+            let mut inner = Vec::new();
+            datum.bytes.named(&mut inner);
+            datum.bytes.copied(&mut inner);
+            inner.into_iter().any(|id| self.holds_cells(id))
+        };
+        self.cells[index] = Some(holds);
+        holds
+    }
+
+    /// Writes the bytes of a value that are known, at an offset, and
+    /// gives what is left to do for it, each with its turn.
+    fn plan(&mut self, lay: &'a Lay, at: u64, fresh: bool, bytes: &mut [u8], steps: &mut Vec<(u32, Step<'a>)>) {
+        match lay {
+            Lay::Bytes(known) => put(bytes, at, known),
+            Lay::Zeros(_) => {}
+            Lay::Seq(parts) => {
+                let mut at = at;
+                for part in parts {
+                    self.plan(part, at, fresh, bytes, steps);
+                    at = at.saturating_add(part.size());
                 }
             }
+            Lay::Repeat(_, 0) => {}
+            Lay::Repeat(of, n) => {
+                if self.copies(of, fresh) {
+                    steps.push((self.first_turn(of), Step::Each { of, at, i: 0, n: *n }));
+                } else {
+                    self.plan(of, at, fresh, bytes, steps);
+                    if *n > 1 && of.used() > 0 {
+                        // (after everything else of the literal is written)
+                        steps.push((u32::MAX, Step::Fill { at, size: of.size(), n: *n }));
+                    }
+                }
+            }
+            Lay::Address(id, more) => {
+                let step = if fresh && self.holds_cells(*id) { Step::Copy(*id, *more, at) } else { Step::Address(*id, *more, at) };
+                steps.push((self.turn(*id), step));
+            }
+            Lay::Copy(id, more) => steps.push((self.turn(*id), Step::Copy(*id, *more, at))),
         }
     }
 
-    fn place(&mut self, id: DataId) {
-        let datum = &self.program.data[id.0 as usize];
-        let size = datum.bytes.size();
-        let used = datum.bytes.used();
-        let mut head = Vec::with_capacity(used as usize);
-        let mut pending = 0;
-        write(&datum.bytes, &self.addresses, &mut head, &mut pending);
-        match self.builder.intern(datum, head, size) {
-            Ok(address) => self.addresses[id.0 as usize] = address as u32,
-            Err(over) => {
-                if self.errors.is_empty() {
-                    self.errors.push(Diagnostic::error(crate::span::Span::new(datum.span.start, datum.span.start), over));
+    /// Whether writing a value lays out a cell each time.
+    fn copies(&mut self, lay: &Lay, fresh: bool) -> bool {
+        match lay {
+            Lay::Copy(..) => true,
+            Lay::Address(id, _) => fresh && self.holds_cells(*id),
+            Lay::Seq(parts) => parts.iter().any(|part| self.copies(part, fresh)),
+            Lay::Repeat(of, n) => *n > 0 && self.copies(of, fresh),
+            Lay::Bytes(_) | Lay::Zeros(_) => false,
+        }
+    }
+
+    /// The first turn among the data a value names.
+    fn first_turn(&self, lay: &Lay) -> u32 {
+        match lay {
+            Lay::Address(id, _) | Lay::Copy(id, _) => self.turn(*id),
+            Lay::Seq(parts) => parts.iter().map(|part| self.first_turn(part)).min().unwrap_or(u32::MAX),
+            Lay::Repeat(of, _) => self.first_turn(of),
+            Lay::Bytes(_) | Lay::Zeros(_) => u32::MAX,
+        }
+    }
+
+    /// The steps of a value in the order of their turns, the next last.
+    fn steps(&mut self, lay: &'a Lay, at: u64, fresh: bool, bytes: &mut [u8]) -> Vec<Step<'a>> {
+        let mut steps = Vec::new();
+        self.plan(lay, at, fresh, bytes, &mut steps);
+        steps.sort_by_key(|(turn, _)| *turn);
+        steps.into_iter().rev().map(|(_, step)| step).collect()
+    }
+
+    fn frame(&mut self, target: Target, id: DataId, fresh: bool) -> Frame<'a> {
+        let program = self.program;
+        let datum = &program.data[id.0 as usize];
+        // (within the limits: what is over one alone is refused before)
+        let mut bytes = vec![0; datum.bytes.used() as usize];
+        let steps = self.steps(&datum.bytes, 0, fresh, &mut bytes);
+        Frame { target, datum, fresh, bytes, steps }
+    }
+
+    /// Lays out a literal: what it holds the address of first, in the
+    /// order written, a copy for each time a cell is repeated. (Data names
+    /// only data declared before it: this never comes back.)
+    fn lay(&mut self, id: DataId) {
+        if self.done[id.0 as usize] {
+            return;
+        }
+        self.done[id.0 as usize] = true;
+        let mut frames = vec![self.frame(Target::Datum(id), id, false)];
+        while let Some(frame) = frames.last_mut() {
+            let Some(step) = frame.steps.pop() else {
+                // All it names has its address: its bytes are written
+                let Some(mut frame) = frames.pop() else { break };
+                while frame.bytes.last() == Some(&0) {
+                    frame.bytes.pop();
+                }
+                let size = frame.datum.bytes.size();
+                let address = match self.builder.intern(frame.datum, std::mem::take(&mut frame.bytes), size) {
+                    Ok(address) => address as u32,
+                    Err(over) => {
+                        if self.errors.is_empty() {
+                            let at = frame.datum.span.start;
+                            self.errors.push(Diagnostic::error(Span::new(at, at), over));
+                        }
+                        return;
+                    }
+                };
+                match frame.target {
+                    Target::Datum(id) => {
+                        self.addresses[id.0 as usize] = address;
+                        self.placed[id.0 as usize] = true;
+                    }
+                    Target::Copy { more, at } => {
+                        if let Some(around) = frames.last_mut() {
+                            put(&mut around.bytes, at, &address.wrapping_add(more).to_le_bytes());
+                        }
+                    }
+                }
+                continue;
+            };
+            match step {
+                Step::Address(id, more, at) => {
+                    let index = id.0 as usize;
+                    if index >= self.done.len() {
+                        continue;
+                    }
+                    if self.placed[index] {
+                        put(&mut frame.bytes, at, &self.addresses[index].wrapping_add(more).to_le_bytes());
+                    } else if !self.done[index] {
+                        // (again once the data has its address)
+                        frame.steps.push(Step::Address(id, more, at));
+                        self.done[index] = true;
+                        let inner = self.frame(Target::Datum(id), id, false);
+                        frames.push(inner);
+                    }
+                }
+                Step::Copy(id, more, at) => {
+                    if (id.0 as usize) < self.done.len() {
+                        let inner = self.frame(Target::Copy { more, at }, id, true);
+                        frames.push(inner);
+                    }
+                }
+                Step::Each { of, at, i, n } => {
+                    if i + 1 < n {
+                        frame.steps.push(Step::Each { of, at, i: i + 1, n });
+                    }
+                    let fresh = frame.fresh;
+                    let mut bytes = std::mem::take(&mut frame.bytes);
+                    let steps = self.steps(of, at.saturating_add(of.size().saturating_mul(i)), fresh, &mut bytes);
+                    if let Some(frame) = frames.last_mut() {
+                        frame.bytes = bytes;
+                        frame.steps.extend(steps);
+                    }
+                }
+                Step::Fill { at, size, n } => {
+                    let (Ok(at), Ok(size)) = (usize::try_from(at), usize::try_from(size)) else { continue };
+                    let bytes = &mut frame.bytes;
+                    let mut to = at.saturating_add(size);
+                    let mut left = n - 1;
+                    while size > 0 && left > 0 && to < bytes.len() {
+                        let count = size.min(bytes.len() - to);
+                        bytes.copy_within(at..at + count, to);
+                        to += size;
+                        left -= 1;
+                    }
                 }
             }
         }
@@ -492,13 +842,6 @@ impl Laying<'_> {
 /// Lays out the data of a program: with `tests`, what its tests lay out too.
 pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>> {
     let data = &program.data;
-    let mut laying = Laying {
-        program,
-        builder: Builder { next: DATA_START, ..Builder::default() },
-        addresses: vec![0; data.len()],
-        done: vec![false; data.len()],
-        errors: Vec::new(),
-    };
     // What is laid out: what a `data` names, and what the program names
     // the address of. (A literal looked at and given another type since
     // is not.)
@@ -517,40 +860,50 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
             }
         }
     }
-    // (and what any of those holds the address of)
+    // (and what any of those holds the address of, or the address of a
+    // copy of: the copy is laid out, and what it names in turn)
+    let mut inner = vec![false; data.len()];
+    let mut seen = live.clone();
     let mut reached: Vec<usize> = (0..data.len()).filter(|&i| live[i]).collect();
     while let Some(i) = reached.pop() {
-        let mut named = Vec::new();
+        let (mut named, mut copied) = (Vec::new(), Vec::new());
         data[i].bytes.named(&mut named);
-        for inner in named {
-            let inner = inner.0 as usize;
-            if inner < live.len() && !live[inner] {
-                live[inner] = true;
-                reached.push(inner);
+        data[i].bytes.copied(&mut copied);
+        for (id, copy) in named.into_iter().map(|id| (id, false)).chain(copied.into_iter().map(|id| (id, true))) {
+            let id = id.0 as usize;
+            if id >= data.len() {
+                continue;
+            }
+            if data[id].name.is_none() {
+                inner[id] = true;
+            }
+            if !copy && !live[id] {
+                live[id] = true;
+            }
+            if !seen[id] {
+                seen[id] = true;
+                reached.push(id);
             }
         }
     }
-    // What `@` places is kept clear of everything else
-    for (i, datum) in data.iter().enumerate() {
-        if let Some(at) = datum.at {
-            let size = datum.bytes.size();
-            if live[i] && size > 0 && (tests || !datum.late) {
-                laying.builder.reserved.push((at as u64, at as u64 + size));
-                laying.builder.placed_end = laying.builder.placed_end.max(at as u64 + size);
-            }
-        }
-    }
+    let laid = |i: usize| live[i] && (tests || !data[i].late);
     // A literal that alone is more than a program's data can be says so,
     // each where it is written; nothing is laid out then. (Alone it lies
     // nowhere yet: the 8 bytes before the first are counted where all of
-    // the data is laid out.)
+    // the data is laid out.) So does one whose writable cells are, with
+    // what holds their addresses: a repeat of cells is counted here, and
+    // copied only where all of it fits.
     let mut alone: Vec<Diagnostic> = Vec::new();
     for (i, datum) in data.iter().enumerate() {
-        if !live[i] || (datum.late && !tests) {
+        if !laid(i) {
             continue;
         }
-        if let Some(over) = over_limit(datum.bytes.size(), datum.bytes.used(), 0) {
-            alone.push(Diagnostic::error(crate::span::Span::new(datum.span.start, datum.span.start), over));
+        let over = match over_limit(datum.bytes.size(), datum.bytes.used(), 0) {
+            None if !inner[i] => need_of(datum, data).over(),
+            over => over,
+        };
+        if let Some(over) = over {
+            alone.push(Diagnostic::error(Span::new(datum.span.start, datum.span.start), over));
         }
     }
     if !alone.is_empty() {
@@ -559,6 +912,43 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
     }
     let mut turns: Vec<usize> = (0..data.len()).collect();
     turns.sort_by_key(|&i| data[i].order);
+    // The writable data of the program together: the first literal it is
+    // over a limit with says so, with what all of it takes
+    let mut all = Need::default();
+    let mut first: Option<usize> = None;
+    for &i in &turns {
+        if laid(i) && !inner[i] {
+            all = all.plus(need_of(&data[i], data), 1);
+            if first.is_none() && all.over().is_some() {
+                first = Some(i);
+            }
+        }
+    }
+    if let (Some(i), Some(over)) = (first, all.over()) {
+        let at = data[i].span.start;
+        return Err(vec![Diagnostic::error(Span::new(at, at), over)]);
+    }
+    // What `@` places is kept clear of everything else
+    let mut reserved = Vec::new();
+    let mut placed_end = 0;
+    for (i, datum) in data.iter().enumerate() {
+        if let Some(at) = datum.at {
+            let size = datum.bytes.size();
+            if laid(i) && size > 0 {
+                reserved.push((at as u64, at as u64 + size));
+                placed_end = placed_end.max(at as u64 + size);
+            }
+        }
+    }
+    let mut laying = Laying {
+        program,
+        builder: Builder { next: DATA_START, reserved: Reserved::new(reserved), placed_end, ..Builder::default() },
+        addresses: vec![0; data.len()],
+        done: vec![false; data.len()],
+        placed: vec![false; data.len()],
+        cells: vec![None; data.len()],
+        errors: Vec::new(),
+    };
     for late in [false, true] {
         if late && !tests {
             break;
@@ -576,8 +966,7 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
         return Err(laying.errors);
     }
     let builder = laying.builder;
-    let any = !builder.entries.is_empty();
-    let end = if any { builder.end() } else { 0 };
+    let end = if builder.any { builder.end() } else { 0 };
     let mut segments: Vec<Segment> =
         builder.entries.into_iter().filter(|e| !e.head.is_empty()).map(|e| Segment { offset: e.offset as u32, bytes: e.head }).collect();
     segments.sort_by_key(|s| s.offset);

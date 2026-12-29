@@ -30,6 +30,7 @@ docs/encantis.md 05a415f8bf41d8fd
 docs/encantis.md 060e8cce3be9bd6b
 docs/encantis.md 089c26f4e6116406
 docs/encantis.md 09b9f9be0341ae6b
+docs/encantis.md 0a89ebffa68e4893
 docs/encantis.md 0c2bba719d7724a7
 docs/encantis.md 0d53935de112dc85
 docs/encantis.md 106dad64c66b22a9
@@ -68,6 +69,7 @@ docs/encantis.md 269f20e3bc48be54
 docs/encantis.md 26f41ba8c0c397dd
 docs/encantis.md 27465887160efc09
 docs/encantis.md 278d28b19e899a28
+docs/encantis.md 29439a906683a102
 docs/encantis.md 2bfd0d4776bc4d01
 docs/encantis.md 2d0e13baa9640262
 docs/encantis.md 2d2bdde2a67f6409
@@ -88,6 +90,7 @@ docs/encantis.md 34d635d0fbeb8ad8
 docs/encantis.md 3616522f15a7b4b9
 docs/encantis.md 37d4f266a85cb498
 docs/encantis.md 37e712b280ae4975
+docs/encantis.md 38256eab18310882
 docs/encantis.md 384d49efa54b1dec
 docs/encantis.md 38ae81a2f7bf39ff
 docs/encantis.md 390056d5a1bc9a43
@@ -121,6 +124,7 @@ docs/encantis.md 4cd8251ce906d484
 docs/encantis.md 4d6f3f292b2eb8eb
 docs/encantis.md 4efbae48bb79e26a
 docs/encantis.md 5034c2067f8e89d8
+docs/encantis.md 50434cd24e70f407
 docs/encantis.md 519a2d4585f5b688
 docs/encantis.md 527efe235903cb51
 docs/encantis.md 5337058b2f7732fb
@@ -145,6 +149,7 @@ docs/encantis.md 611e64c7b00f735e
 docs/encantis.md 617de1cddf07909a
 docs/encantis.md 618e93452f4238d2
 docs/encantis.md 624b257267d13718
+docs/encantis.md 646347bf16f032c5
 docs/encantis.md 64bbaf2dadfda567
 docs/encantis.md 64db0318f62866e0
 docs/encantis.md 65cd73921a1f162b
@@ -457,6 +462,7 @@ spec/checks.md a0aa0d282e5fb35a
 spec/checks.md a3c4e9cc914d33f9
 spec/checks.md a3cc312f23a33edf
 spec/checks.md a864b2d7c163d901
+spec/checks.md aa68364fd41186a9
 spec/checks.md ab35c27c4ce9bb43
 spec/checks.md af97bf0682b00544
 spec/checks.md b3b170d0aac797b4
@@ -470,6 +476,7 @@ spec/checks.md c59f6cd96e277c22
 spec/checks.md c6b9aa697922e07b
 spec/checks.md c9f0ca8ad2558f37
 spec/checks.md cbbffab42ec33868
+spec/checks.md d1d87b69229a0fea
 spec/checks.md d361ed61b8e25873
 spec/checks.md d5b460a015b97c97
 spec/checks.md d6726d4949fabd47
@@ -490,7 +497,9 @@ spec/checks.md f41f7e1f189ed9d8
 spec/checks.md f513a2db0289b0e2
 spec/checks.md f6cdfa0cd7a4acd8
 spec/checks.md f96d67b226f56e3f
+spec/checks.md f9881090dd695ffe
 spec/checks.md fb2471ea10fb01a8
+spec/checks.md fe1bd932e30ba73b
 spec/checks.md fe69041107f7a6c4
 spec/generics.md 11a2dc964096aa30
 spec/generics.md 139d342c7d855255

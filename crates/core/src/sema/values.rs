@@ -492,6 +492,19 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         let e = ast.expr(id);
         let Some(layout) = layout else { return self.infer(id) };
+        // (a part of a literal that is laid out: an array literal for an
+        // address or a slice is laid out with it, and takes its turn
+        // there; in a `data`, a part written `mut` is a cell. It may
+        // compute parts of its own, as the literal around it does.)
+        if self.types().is_pointer(layout) {
+            let around = self.laid_in.take();
+            let laid = self.literal_to(id, layout, "");
+            self.laid_in = around;
+            if let Some(value) = laid {
+                self.saw(id, &value);
+                return value;
+            }
+        }
         let value = match &e.kind {
             ast::ExprKind::Paren(inner) => {
                 let mut value = self.infer_with(*inner, Some(layout));
@@ -513,12 +526,6 @@ impl<'a> Checker<'a> {
                 let value = self.array_literal(elements, e.span, Some(layout));
                 self.branches = None;
                 value
-            }
-            // (in a `data`, a part written `mut` for a pointer is a cell)
-            ast::ExprKind::Unary { op: ast::UnOp::Mut, .. }
-                if self.in_data && matches!(self.types().kind(layout), TyKind::Pointer { .. }) =>
-            {
-                self.laid(id, layout, layout)
             }
             ast::ExprKind::Repeat { value, count } => {
                 let value = self.repeat(*value, *count, e.span, Some(layout));
@@ -765,14 +772,8 @@ impl<'a> Checker<'a> {
                     return self.part(place, index, span);
                 }
                 if let (TyKind::Array { len, .. }, "len") = (self.types().kind(to), name.text.as_str()) {
-                    // The number the type gives. A variable, or a part of
-                    // one, is not read for it; any other address is
-                    // computed first, for what it does
-                    let len = Expr { kind: ExprKind::Size(*len), ty: is(TyId::U32), span };
-                    if is_place(&value) {
-                        return len;
-                    }
-                    return Expr { kind: ExprKind::After(Box::new(value), Box::new(len)), ty: is(TyId::U32), span };
+                    let len = *len;
+                    return self.length(value, len, span);
                 }
                 // The address of an array is the address of its elements
                 if let (TyKind::Array { elem, .. }, "ptr") = (self.types().kind(to), name.text.as_str()) {
@@ -784,33 +785,16 @@ impl<'a> Checker<'a> {
                 }
             }
             match *self.types().kind(ty) {
-                TyKind::Array { len, .. } if name.text == "len" => {
-                    // The length is a number the type gives. A variable,
-                    // or a part of one, is not read for it; anything else
-                    // is computed first, for what it does
-                    let len = Expr { kind: ExprKind::Size(len), ty: is(TyId::U32), span };
-                    if is_place(&value) {
-                        return len;
-                    }
-                    // (of an array in memory, its address is)
-                    let value = match value.kind {
-                        ExprKind::At { address, .. } => *address,
-                        _ => self.defaulted(value, Taken::Nothing),
-                    };
-                    if value.is_error() {
-                        return Expr::error(span);
-                    }
-                    // (a literal of numbers alone does nothing)
-                    let numbers = match &value.kind {
-                        ExprKind::Tuple { parts, literal: Some(_), .. } => parts.iter().all(|part| part.number().is_some()),
-                        ExprKind::Repeat(element, _) => element.number().is_some(),
-                        _ => false,
-                    };
-                    if numbers {
-                        return len;
-                    }
-                    return Expr { kind: ExprKind::After(Box::new(value), Box::new(len)), ty: is(TyId::U32), span };
+                // The address of elements whose number nothing says is
+                // their address already
+                TyKind::Many { to, .. } | TyKind::Terminated { elem: to } if name.text == "ptr" => {
+                    let mut value = value;
+                    let mutable = self.types().writable(ty);
+                    value.ty = is(self.program.types.many(mutable, to));
+                    value.span = span;
+                    return value;
                 }
+                TyKind::Array { len, .. } if name.text == "len" => return self.length(value, len, span),
                 TyKind::Array { .. } if name.text == "ptr" => {
                     let shown = self.show_ty(&value.ty);
                     let place = match value.kind {
@@ -828,6 +812,35 @@ impl<'a> Checker<'a> {
         let shown = self.show_ty(&value.ty);
         self.error(span.start, format!("no field '{}' on type {shown}", name.text));
         Expr::error(span)
+    }
+
+    /// The length that the type of a value gives, of an array or of a
+    /// pointer to one: only the type is asked for. A variable, or a part
+    /// of one, is not read for it, and neither is a place in memory, whose
+    /// address is computed for what that does; anything else is computed
+    /// first (reference 2.4).
+    fn length(&mut self, value: Expr, len: u32, span: Span) -> Expr {
+        let len = Expr { kind: ExprKind::Size(len), ty: is(TyId::U32), span };
+        if is_place(&value) {
+            return len;
+        }
+        let value = match value.kind {
+            ExprKind::At { address, .. } => *address,
+            _ => self.defaulted(value, Taken::Nothing),
+        };
+        if value.is_error() {
+            return Expr::error(span);
+        }
+        // (a literal of numbers alone does nothing)
+        let numbers = match &value.kind {
+            ExprKind::Tuple { parts, literal: Some(_), .. } => parts.iter().all(|part| part.number().is_some()),
+            ExprKind::Repeat(element, _) => element.number().is_some(),
+            _ => false,
+        };
+        if numbers {
+            return len;
+        }
+        Expr { kind: ExprKind::After(Box::new(value), Box::new(len)), ty: is(TyId::U32), span }
     }
 
     /// `value.0`: a part of a tuple or a struct, by its position.
@@ -1066,23 +1079,21 @@ impl<'a> Checker<'a> {
                 true
             }
             ExprKind::Convert(_, inner) if matches!(e.ty, Ty::Is(ty) if self.is_compound(ty)) => self.initial_values(inner, out),
-            // (the number an address is: the address)
-            ExprKind::Convert(_, inner)
-                if self.types().is_address(inner.ty()) && self.types().int(e.ty()).is_some_and(|(bits, _)| bits == 32) =>
-            {
-                self.initial_values(inner, out)
-            }
-            // The address of data is known once the data is laid out
-            ExprKind::Data(id) => {
-                out.push(super::hir::Init::Address(*id, 0));
+            // The address of data, and what is worked out from one, is
+            // known once the data is laid out
+            _ if self.static_address(e).is_some() => {
+                let Some((id, more)) = self.static_address(e) else { return false };
+                out.push(super::hir::Init::Address(id, more));
                 true
             }
-            ExprKind::Offset { base, offset } => match base.kind {
-                ExprKind::Data(id) => {
-                    out.push(super::hir::Init::Address(id, *offset));
+            // (and so is a range of data)
+            ExprKind::Range { .. } => match self.static_slice(e) {
+                Some(((id, more), len)) => {
+                    out.push(super::hir::Init::Address(id, more));
+                    out.push(super::hir::Init::Const(Const::Int(num_bigint::BigInt::from(len))));
                     true
                 }
-                _ => false,
+                None => false,
             },
             _ => match self.constant_value(e) {
                 Some(c) => {
@@ -1183,7 +1194,7 @@ impl<'a> Checker<'a> {
             value.ty = is(want);
             return value;
         }
-        let (from, to) = (self.show(have), self.show(want));
+        let (from, to) = (self.shown_type(&value), self.show(want));
         if self.widens_by_parts(have, want) {
             self.error(span.start, format!("{prefix}cannot convert {from} to {to} implicitly: convert its fields"));
         } else {
@@ -1698,7 +1709,7 @@ impl<'a> Checker<'a> {
         }
         let bases: Vec<TyId> = concrete.iter().map(|&ty| self.program.types.base(ty)).collect();
         let types = &self.program.types;
-        let holds_all = |candidate: TyId| bases.iter().all(|&ty| types.widens(ty, candidate));
+        let holds_all = |candidate: TyId| bases.iter().all(|&ty| types.converts(ty, candidate));
         let fits = |candidate: TyId| {
             literals.iter().all(|set| match set {
                 LitSet::Ints(values) => !types.is_int(candidate) || values.iter().all(|v| super::consts::int_fits(types, v, candidate)),

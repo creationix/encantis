@@ -82,6 +82,10 @@ pub enum Lay {
     Repeat(Box<Lay>, u64),
     /// The address of other data, and bytes on from it: 4 bytes
     Address(DataId, u32),
+    /// The address of a copy of other data, laid out anew each time this
+    /// is written, and bytes on from it: a cell that is written through
+    /// its address, in a repeat, is one of its own for each copy
+    Copy(DataId, u32),
 }
 
 impl Lay {
@@ -91,7 +95,7 @@ impl Lay {
             Lay::Zeros(n) => *n,
             Lay::Seq(parts) => parts.iter().fold(0u64, |sum, part| sum.saturating_add(part.size())),
             Lay::Repeat(of, n) => of.size().saturating_mul(*n),
-            Lay::Address(..) => 4,
+            Lay::Address(..) | Lay::Copy(..) => 4,
         }
     }
 
@@ -116,17 +120,40 @@ impl Lay {
                 used => of.size().saturating_mul(n.saturating_sub(1)).saturating_add(used),
             },
             // (an address is never 0)
-            Lay::Address(..) => 4,
+            Lay::Address(..) | Lay::Copy(..) => 4,
         }
     }
 
-    /// The data it holds the address of, in the order written.
+    /// The data it holds the address of, in the order written. (Not what
+    /// it holds the address of a copy of: that data is laid out nowhere
+    /// itself.)
     pub fn named(&self, out: &mut Vec<DataId>) {
         match self {
             Lay::Address(id, _) => out.push(*id),
             Lay::Seq(parts) => parts.iter().for_each(|part| part.named(out)),
             Lay::Repeat(of, n) if *n > 0 => of.named(out),
             _ => {}
+        }
+    }
+
+    /// The data it holds the address of a copy of, in the order written.
+    pub fn copied(&self, out: &mut Vec<DataId>) {
+        match self {
+            Lay::Copy(id, _) => out.push(*id),
+            Lay::Seq(parts) => parts.iter().for_each(|part| part.copied(out)),
+            Lay::Repeat(of, n) if *n > 0 => of.copied(out),
+            _ => {}
+        }
+    }
+
+    /// The same bytes, with a copy of its own where it holds the address
+    /// of data that `apart` says is written through that address.
+    pub fn with_copies(self, apart: &dyn Fn(DataId) -> bool) -> Lay {
+        match self {
+            Lay::Address(id, more) if apart(id) => Lay::Copy(id, more),
+            Lay::Seq(parts) => Lay::Seq(parts.into_iter().map(|part| part.with_copies(apart)).collect()),
+            Lay::Repeat(of, n) => Lay::Repeat(Box::new(of.with_copies(apart)), n),
+            other => other,
         }
     }
 }

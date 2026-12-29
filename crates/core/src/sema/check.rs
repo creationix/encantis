@@ -58,6 +58,13 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     for (at, message) in std::mem::take(&mut checker.late_errors) {
         checker.error(at, message);
     }
+    // Address 0 is null, and lies in the first page: a memory of no pages
+    // holds no pointer and no slice (reference 2.5, 7.3)
+    if let Some(hir::Memory { pages: 0, given: true, at, .. }) = checker.program.memory {
+        if checker.addressed {
+            checker.error(at, "pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`");
+        }
+    }
     // (one that no function's count looked at)
     if let Some(&at) = checker.unstored.first() {
         checker.unsupported(at, "this literal in memory");
@@ -320,6 +327,8 @@ pub(super) struct Checker<'a> {
     /// The literals laid out with the type they have by default: a place
     /// that asks for another type would have given it
     pub open_cells: std::collections::HashSet<hir::DataId>,
+    /// Of each: the type its literal is written with, for a message
+    pub open_shown: HashMap<hir::DataId, String>,
     /// While the elements of a literal laid out are checked: the type a
     /// message says the literal is given to
     pub laid_in: Option<TyId>,
@@ -327,12 +336,21 @@ pub(super) struct Checker<'a> {
     pub coerced: Option<ExprId>,
     /// How many literals being laid out the expression checked is in
     pub laying: u32,
+    /// How many literals written `mut`, or given for a place that writes
+    /// through them, the one being checked is inside: what a literal lays
+    /// out apart is written with it, and needs no `mut` of its own
+    pub covering: u32,
     /// While the value of a `data` is checked: a `mut` in it is no error
     pub in_data: bool,
-    /// What `@` placed: a name, and from where to where
-    pub placed: Vec<(String, u64, u64)>,
+    /// What `@` placed, by where it starts: where it ends, its turn among
+    /// them, and its name. No two overlap, so what a new one overlaps is
+    /// found beside where it would lie.
+    pub placed: std::collections::BTreeMap<u64, (u64, u32, String)>,
     /// What is told once the module is checked, with where
     pub late_errors: Vec<(u32, String)>,
+    /// A value of the program is an address or a slice, or holds one: its
+    /// memory has the page that address 0, null, is in
+    pub addressed: bool,
     /// Where the last cast of a place in memory is written: `p[1] as u32`
     pub cast_place: Option<u32>,
     /// The index of the element an assignment writes, while its place is read
@@ -354,6 +372,13 @@ pub(super) struct Checker<'a> {
     pub disagreed: Option<Vec<String>>,
     /// The global whose value is being checked: its name and its type as written
     pub global_value: Option<(String, Option<String>)>,
+    /// While a global's value is checked: the expressions known to be 0
+    /// (true), or to be the address 0 only, as a `0x100000000:u64` is
+    pub zeros: HashMap<u32, bool>,
+    /// While a global's value is checked: the casts refused for the
+    /// address 0, each with its error's place among the diagnostics, the
+    /// cast's span, the pointer type and what is cast as it is shown
+    pub nulls: Vec<(usize, Span, TyId, String)>,
 }
 
 impl<'a> Checker<'a> {
@@ -409,6 +434,7 @@ impl<'a> Checker<'a> {
             cells: HashMap::new(),
             strings: HashMap::new(),
             open_cells: Default::default(),
+            open_shown: HashMap::new(),
             writing: None,
             data_order: 0,
             fresh: Vec::new(),
@@ -422,9 +448,13 @@ impl<'a> Checker<'a> {
             laid_in: None,
             coerced: None,
             laying: 0,
-            placed: Vec::new(),
+            covering: 0,
+            placed: Default::default(),
             late_errors: Vec::new(),
+            addressed: false,
             global_value: None,
+            zeros: HashMap::new(),
+            nulls: Vec::new(),
         }
     }
 
@@ -1277,6 +1307,7 @@ impl<'a> Checker<'a> {
                             })
                         })
                         .collect();
+                    self.addressed |= self.program.types.holds_address(declared);
                     self.program.globals.push(hir::Global { name: name.to_string(), ty: declared, value: zeros, export, at });
                 }
                 (Some(written), Some(declared)) if declared != TyId::ERROR => {
@@ -1301,6 +1332,20 @@ impl<'a> Checker<'a> {
             }
         };
         self.global_value = None;
+        // A cast of 0 where the whole value is what the global has with no
+        // value written says to declare it with none
+        for (said, cast, to, shown) in std::mem::take(&mut self.nulls) {
+            let whole = self.ast.expr(self.ungrouped(value)).span == cast;
+            let held = declared.or(whole.then_some(to));
+            if held.is_some_and(|held| self.types().needs_address(held) && self.is_unset_value(value, held)) {
+                let written = ty.map_or_else(|| self.show(to), |ty| self.ast.ty(ty).span.text(self.source).to_string());
+                self.diagnostics[said].message = format!(
+                    "cannot cast {shown} to {}: a plain pointer is never 0: declare the global with no value, global {name}: {written}, and set it before it is read",
+                    self.show(to)
+                );
+            }
+        }
+        self.zeros.clear();
         let ty = expr.ty();
         self.globals[id.0 as usize].ty = declared.unwrap_or(ty);
         if ty == TyId::ERROR {
@@ -1318,9 +1363,54 @@ impl<'a> Checker<'a> {
                 self.unsupported(span, "a global with no value");
                 return;
             }
+            self.addressed |= self.program.types.holds_address(ty);
             self.program.globals.push(hir::Global { name: name.to_string(), ty, value: values, export, at });
         } else {
             self.error(expr.span.start, "global initializer must be a compile-time constant");
+        }
+    }
+
+    /// Whether a value written for a global is what it has when it is
+    /// declared with none: the zeros of its type, a refused 0 for a plain
+    /// pointer among them. Only one that is plainly so.
+    fn is_unset_value(&self, e: ExprId, ty: TyId) -> bool {
+        use super::types::TyKind;
+        let ast = self.ast;
+        let e = self.ungrouped(e);
+        if let ast::ExprKind::Annotation { expr, .. } = &ast.expr(e).kind {
+            return self.is_unset_value(*expr, ty);
+        }
+        let parts = |args: &[ast::Arg], fields: &[super::types::Field]| {
+            args.len() == fields.len()
+                && args.iter().enumerate().all(|(i, arg)| {
+                    let field = match &arg.name {
+                        None => fields.get(i),
+                        Some(name) => fields.iter().find(|f| f.name.as_deref() == Some(name.text.as_str())),
+                    };
+                    matches!((arg.value, field), (Some(value), Some(field)) if self.is_unset_value(value, field.ty))
+                })
+        };
+        match (self.types().kind(ty), &ast.expr(e).kind) {
+            (TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. }, kind) => {
+                let cast = match kind {
+                    ast::ExprKind::Cast { expr, .. } => self.ungrouped(*expr),
+                    _ => e,
+                };
+                self.zeros.contains_key(&cast.0)
+            }
+            (TyKind::Slice { .. }, ast::ExprKind::Unary { op: ast::UnOp::Ref, operand }) => {
+                matches!(&ast.expr(*operand).kind, ast::ExprKind::Array(elements) if elements.is_empty())
+            }
+            (TyKind::Slice { .. }, _) => false,
+            (TyKind::Tuple(fields), ast::ExprKind::Tuple(args)) => parts(args, fields),
+            (TyKind::Tuple(fields), ast::ExprKind::Call { callee, args }) => {
+                matches!(ast.expr(*callee).kind, ast::ExprKind::TypeName(_)) && parts(args, fields)
+            }
+            (TyKind::Tuple(_), _) => false,
+            (TyKind::Array { elem, .. }, ast::ExprKind::Repeat { value, .. }) => self.is_unset_value(*value, *elem),
+            (TyKind::Array { elem, .. }, ast::ExprKind::Array(elements)) => elements.iter().all(|&part| self.is_unset_value(part, *elem)),
+            (TyKind::Array { .. }, _) => false,
+            _ => self.zeros.get(&e.0) == Some(&true),
         }
     }
 
@@ -1596,6 +1686,7 @@ impl<'a> Checker<'a> {
 
     pub fn new_local(&mut self, name: &str, ty: TyId, at: u32) -> LocalId {
         let id = LocalId(self.locals.len() as u32);
+        self.addressed |= self.program.types.holds_address(ty);
         self.locals.push(hir::Local { name: name.to_string(), ty, at, temp: false, result: false, plain_if_one: false, alone: false });
         id
     }
