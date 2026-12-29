@@ -123,6 +123,8 @@ struct Failure {
     error: SyntaxError,
     at: u32,
     word: Option<Span>,
+    /// The source reads whole, and the language refuses something in it
+    read: bool,
 }
 
 /// Parses a source, and where it fails at a word that starts with a shorter
@@ -153,20 +155,19 @@ fn parse_words(source: &str, rule: Rule, cuts: &[usize]) -> Result<Ast, Failure>
         let cut = word.start as usize + length;
         let mut apart = cuts.to_vec();
         apart.push(cut);
-        let read = parse_words(source, rule, &apart);
-        if read.as_ref().is_err_and(|apart| apart.at <= word.start) {
+        if parse_once(source, rule, &apart).is_err_and(|apart| !apart.read && apart.at <= word.start) {
             // (it could not stand there)
             continue;
         }
         if !keyword {
-            return read;
+            return parse_words(source, rule, &apart);
         }
         let at = cut as u32;
         let error = match advice::advise(source, cut, &Tried::default()) {
             Some(advice) => SyntaxError { span: Span::new(advice.at as u32, advice.at as u32), message: advice.sentence },
             None => SyntaxError { span: Span::new(at, at), message: "Expected not an identChar".to_string() },
         };
-        return Err(Failure { error, at, word: None });
+        return Err(Failure { error, at, word: None, read: false });
     }
     Err(failure)
 }
@@ -184,14 +185,14 @@ fn parse_once(source: &str, rule: Rule, cuts: &[usize]) -> Result<Ast, Failure> 
     let done = parsed.and_then(|()| if p.kind() == Tok::Eof { Ok(()) } else { p.fail("end of input") });
     match done {
         Ok(()) if p.fatal.is_none() => match p.first_refused() {
-            Some(error) => Err(Failure { at: error.span.start, error, word: None }),
+            Some(error) => Err(Failure { at: error.span.start, error, word: None, read: true }),
             None => Ok(p.ast),
         },
         _ => {
             let at = p.furthest;
             let starts = |t: &&Token| t.span.start == at && matches!(t.kind, Tok::Ident | Tok::Kw(_) | Tok::Str | Tok::HexStr | Tok::Error);
             let word = if p.fatal.is_some() { None } else { p.tokens.iter().find(starts).map(|t| t.span) };
-            Err(Failure { error: p.error(), at, word })
+            Err(Failure { error: p.error(), at, word, read: false })
         }
     }
 }
@@ -263,6 +264,19 @@ const PRIMITIVES: &[&str] = &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u6
 const UNSIGNED: &[&str] = &["u8", "u16", "u32", "u64", "u128", "u256", "u512"];
 const CLASSES: &[&str] = &["int", "float", "eq", "ord"];
 
+/// How far a text reads as an integer: hex, binary or decimal digits.
+fn int_length(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let run = |from: usize, digit: fn(&u8) -> bool| bytes[from.min(bytes.len())..].iter().take_while(|b| digit(b)).count();
+    let prefixed = |digit: fn(&u8) -> bool| Some(2 + run(2, digit)).filter(|&length| length > 2);
+    let radix = match bytes {
+        [b'0', b'x', ..] => prefixed(u8::is_ascii_hexdigit),
+        [b'0', b'b', ..] => prefixed(|b| matches!(b, b'0' | b'1')),
+        _ => None,
+    };
+    radix.unwrap_or_else(|| run(0, u8::is_ascii_digit))
+}
+
 pub fn is_primitive(name: &str) -> bool {
     PRIMITIVES.contains(&name)
 }
@@ -293,6 +307,24 @@ impl<'a> Parser<'a> {
                 first.newline_before = whole.newline_before;
             }
             self.tokens.splice(index..index + 1, parts);
+        }
+    }
+
+    /// Reads the number `n` tokens ahead only as far as `reads` says one
+    /// goes there, and the rest of it as what comes next: a memory's size is
+    /// an integer and a bound is digits, whatever follows them.
+    fn cut_number(&mut self, n: usize, reads: fn(&str) -> usize) {
+        let token = self.tok_at(n);
+        if !matches!(token.kind, Tok::Int | Tok::Float) {
+            return;
+        }
+        let length = reads(token.span.text(self.source));
+        if length > 0 && length < (token.span.end - token.span.start) as usize {
+            let at = token.span.start as usize + length;
+            self.cut(&[at]);
+            // (what was read of the tokens after it is of other tokens now)
+            self.expr_memo.clear();
+            self.type_memo.clear();
         }
     }
 
@@ -950,6 +982,11 @@ impl<'a> Parser<'a> {
             if !self.eat_kw(Kw::Type) {
                 loop {
                     classes.push(self.name()?);
+                    if self.at(P::PlusEq) {
+                        // (the + of += is read, and a class is due at the =)
+                        let after = self.span().start + 1;
+                        self.miss_at(after, "\"int\", \"float\", \"eq\" or \"ord\"");
+                    }
                     if !self.at(P::Plus) {
                         break;
                     }
@@ -1110,11 +1147,17 @@ impl<'a> Parser<'a> {
 
     fn memory(&mut self) -> PResult<DeclKind> {
         self.bump();
+        let signed = self.at(P::Minus) && self.tok_at(1).joined;
+        self.cut_number(usize::from(signed), int_length);
         let negative = self.at(P::Minus) && self.kind_at(1) == Tok::Int && self.tok_at(1).joined;
         if self.at(P::Minus) && !negative {
             // The sign of a size is part of the number
             let end = self.span().end;
             self.miss_at(end, "a digit");
+        } else if self.at(P::Arrow) {
+            // (and the - of -> is a sign)
+            let sign = self.span().start + 1;
+            self.miss_at(sign, "a digit");
         }
         let pages = if self.kind() == Tok::Int || negative {
             let start = self.span();
@@ -1152,8 +1195,9 @@ impl<'a> Parser<'a> {
 
     fn test_item(&mut self) -> PResult<StmtId> {
         let start = self.span();
+        let nested = if self.at_test() { self.attempt(|p| p.test()) } else { None };
         let kind = match self.kind() {
-            Tok::Ident if self.at_test() => DeclKind::Test(self.test()?),
+            _ if nested.is_some() => DeclKind::Test(nested.ok_or(Fail)?),
             Tok::Kw(Kw::Import) => DeclKind::Import(self.import()?),
             Tok::Kw(Kw::Data) => self.data()?,
             Tok::Kw(Kw::Def) => self.def()?,
@@ -1273,6 +1317,7 @@ impl<'a> Parser<'a> {
                     self.miss_at(end, "a bound: a decimal number, a name, or an expression in parentheses");
                 }
                 if ranged && self.tok_at(1).joined {
+                    self.cut_number(1, |text| text.bytes().take_while(u8::is_ascii_digit).count());
                     self.bump();
                     bound = Some(match self.kind() {
                         Tok::P(P::LParen) => {
@@ -1454,12 +1499,12 @@ impl<'a> Parser<'a> {
             }
             Tok::Kw(Kw::Loop) => {
                 self.bump();
-                let label = if self.kind() == Tok::Ident { Some(self.name()?) } else { None };
+                let label = self.label()?;
                 StmtKind::Loop { label, body: self.block()? }
             }
             Tok::Kw(Kw::Do) => {
                 self.bump();
-                let label = if self.kind() == Tok::Ident { Some(self.name()?) } else { None };
+                let label = self.label()?;
                 StmtKind::Do { label, body: self.block()? }
             }
             Tok::Kw(Kw::Return) => {
@@ -1606,6 +1651,15 @@ impl<'a> Parser<'a> {
         Ok(Pattern { kind, span: self.since(start) })
     }
 
+    /// The name of a loop or a do block, if it has one.
+    fn label(&mut self) -> PResult<Option<Name>> {
+        if self.kind() == Tok::Ident {
+            return Ok(Some(self.name()?));
+        }
+        self.miss("a name");
+        Ok(None)
+    }
+
     fn pattern_elem(&mut self) -> PResult<PatternElem> {
         if self.kind() == Tok::Ident && self.at_next(P::Colon) {
             let field = self.name()?;
@@ -1616,7 +1670,10 @@ impl<'a> Parser<'a> {
                     self.bump();
                     None
                 }
-                _ => Some(field.clone()),
+                _ => {
+                    self.miss("a name");
+                    Some(field.clone())
+                }
             };
             return Ok(PatternElem::Named { field, binding });
         }
@@ -1732,6 +1789,11 @@ impl<'a> Parser<'a> {
     }
 
     fn not(&mut self) -> PResult<ExprId> {
+        if self.at(P::Ne) {
+            // (the ! of != is read, and its operand is due at the =)
+            let after = self.span().start + 1;
+            self.miss_at(after, "an expression");
+        }
         if self.at(P::Bang) {
             let start = self.bump();
             let operand = self.nested(|p| p.not())?;
@@ -1950,6 +2012,11 @@ impl<'a> Parser<'a> {
             Tok::P(P::Tilde) => UnOp::Complement,
             Tok::P(P::Amp) => UnOp::Ref,
             Tok::Kw(Kw::Mut) => UnOp::Mut,
+            Tok::P(P::MinusEq | P::AmpEq) => {
+                // (the - or & is read, and its operand is due at the =)
+                self.miss_at(start.start + 1, "an expression");
+                return Err(Fail);
+            }
             Tok::P(P::AndAnd) => {
                 // `&&x` where an operand starts is two addresses
                 self.bump();
