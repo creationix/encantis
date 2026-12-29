@@ -23,8 +23,7 @@
 // which is the order a parser finishes them in. The writer (wasm.ents) lays
 // the module out.
 
-import "../../lib/io" ("read_all" "print")
-import "../../lib/wasi" ("write" "exit")
+import "../../lib/wasi" ("read" "write" "exit")
 import "../../lib/text" ("eq")
 import "../../lib/stack" ("mark" "reset")
 import "../../lib/vec" ("Vec" "vec" "push" "push_within" "items")
@@ -271,9 +270,43 @@ func compile(source: []u8) -> Compiled {
 
 // ---- The program ----
 
+def stdin = 0:u32
+def stdout = 1:u32
 def stderr = 2:u32
 
 data input = mut [0:u8; 16384]
+
+// Reads standard input to its end into buf: the part that was filled, and
+// WASI's error code where a read failed
+func read_to_end(buf: []mut u8) -> (text: []u8, err: u16) {
+  let free = buf
+  err = 0
+  while free.len > 0 {
+    let (n:, err: failed) = read(stdin, free)
+    err = failed
+    break when err != 0 || n == 0
+    if let more = free[n..] { free = more } else { break }
+  }
+  text = buf[..buf.len - free.len] ?? buf
+}
+
+// Writes all of bytes to fd, in as many calls as that takes. False where a
+// call fails or takes none of them: the next would ask for the same again.
+func write_all(fd: u32, bytes: []u8) -> bool {
+  let left = bytes
+  while left.len > 0 {
+    let (n:, err:) = write(fd, left)
+    return false when err != 0 || n == 0
+    left = left[n..] ?? ""
+  }
+  return true
+}
+
+// Ends the program with exit code 1, after `why` on standard error
+func give_up(why: []u8) {
+  for part in &[why, "\n"] { write(stderr, part) }
+  exit(1)
+}
 
 // Writes n in decimal on standard error
 func complain_number(n: u32) {
@@ -281,7 +314,8 @@ func complain_number(n: u32) {
   write(stderr, &['0' + n % 10])
 }
 
-// Reports what is wrong at offset `at` of source, by its line and column
+// Gives up for what is wrong at offset `at` of source, said by its line and
+// column
 func complain(source: []u8, at: u32, why: []u8) {
   let line: u32 = 1
   let column: u32 = 1
@@ -296,23 +330,28 @@ func complain(source: []u8, at: u32, why: []u8) {
   complain_number(line)
   write(stderr, ":")
   complain_number(column)
-  for part in &[": ", why, "\n"] { write(stderr, part) }
+  write(stderr, ": ")
+  give_up(why)
 }
 
+// A compiler that cannot read all of its source, or write all of its
+// module, says so and exits with 1: it never leaves half a module behind an
+// exit code of 0.
 export "_start" func main() {
   let scope = mark()
   defer reset(scope)
-  let source = read_all(input)
-  if source.len == input.len {
+  let (text: source, err:) = read_to_end(input)
+  if err != 0 {
+    give_up("standard input could not be read")
+  } elif source.len == input.len {
     complain(source, source.len, "an expression is shorter than 16 KiB")
-    exit(1)
-  }
-  let compiled = compile(source)
-  if let Module(module) = compiled {
-    print(module)
-  } elif let Failed(at: where, why:) = compiled {
-    complain(source, where, why)
-    exit(1)
+  } else {
+    let compiled = compile(source)
+    if let Failed(at: where, why:) = compiled {
+      complain(source, where, why)
+    } elif let Module(module) = compiled {
+      if !write_all(stdout, module) { give_up("the module could not be written to standard output") }
+    }
   }
 }
 

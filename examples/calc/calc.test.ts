@@ -36,7 +36,9 @@ class Exit extends Error {
 }
 
 // Runs the compiler as a WASI program: `source` is its standard input.
-function compile(source: string): { module: Uint8Array; errors: string; code: number } {
+// `broken` is a descriptor whose calls fail once standard input has given
+// `source`: 0 for a read that fails, 1 for a standard output that is closed.
+function compile(source: string, broken?: 0 | 1): { module: Uint8Array; errors: string; code: number } {
   const input = new TextEncoder().encode(source)
   let read = 0
   const written: [number[], number[]] = [[], []]
@@ -54,11 +56,12 @@ function compile(source: string): { module: Uint8Array; errors: string; code: nu
           read += n
           total += n
         }
+        if (broken === 0 && total === 0) return 6
         view.setUint32(nread, total, true)
         return 0
       },
       fd_write(fd: number, iovs: number, count: number, nwritten: number): number {
-        if (fd !== 1 && fd !== 2) return 8
+        if ((fd !== 1 && fd !== 2) || fd === broken) return 8
         const view = new DataView(memory.buffer)
         let total = 0
         for (let i = 0; i < count; i++) {
@@ -213,4 +216,17 @@ describe('what is wrong is reported by line and column', () => {
       expect(compile(source)).toEqual({ module: new Uint8Array(0), errors, code: 1 })
     })
   }
+})
+
+describe('it never leaves half a module behind an exit code of 0', () => {
+  test('standard input that fails after it gave an expression', () => {
+    expect(compile('7', 0)).toEqual({ module: new Uint8Array(0), errors: 'standard input could not be read\n', code: 1 })
+  })
+  test('standard output that is closed', () => {
+    expect(compile('7', 1)).toEqual({
+      module: new Uint8Array(0),
+      errors: 'the module could not be written to standard output\n',
+      code: 1,
+    })
+  })
 })
