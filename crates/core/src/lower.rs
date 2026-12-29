@@ -20,11 +20,37 @@ use crate::wasm::{Export, ExportKind, Func, Global, Import, Instr, Memory, Modul
 /// the assert in its source, before it traps.
 pub const ASSERT_FAIL: &str = "__assert_fail";
 
+/// A function's `if`s, `block`s and `loop`s are at most this many one
+/// inside another (reference 2.12): the one guard on what is written, which
+/// no program is near. The tools that read a module after this compiler
+/// (wabt's `wasm2c`, C compilers) stop somewhere past it.
+pub const MAX_NESTING: u32 = 10000;
+
+/// How many `if`s, `block`s and `loop`s are inside one another, at most.
+pub fn nesting(body: &[Instr]) -> u32 {
+    body.iter().map(nesting_of).max().unwrap_or(0)
+}
+
+fn nesting_of(i: &Instr) -> u32 {
+    match i {
+        Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => nesting_of(a),
+        Instr::Op(_, args) | Instr::Call(_, args) => nesting(args),
+        Instr::Block { body, .. } | Instr::Loop { body, .. } => 1 + nesting(body),
+        Instr::If { cond, then, otherwise, .. } => 1 + nesting_of(cond).max(nesting(then)).max(nesting(otherwise)),
+        // The kth test is in the else of the one before: k ifs deep
+        Instr::Chain { arms, otherwise, .. } => {
+            let inner = arms.iter().enumerate().map(|(k, (cond, then))| k as u32 + 1 + nesting_of(cond).max(nesting(then)));
+            inner.max().unwrap_or(0).max(arms.len() as u32 + nesting(otherwise))
+        }
+        _ => 0,
+    }
+}
+
 /// The module of a checked program, or why it cannot be written: a function
-/// whose code nests deeper than wasm text tools read (reference 2.12).
+/// whose code nests deeper than `MAX_NESTING`.
 pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> {
-    let mut module = Module::default();
     let mut errors = Vec::new();
+    let mut module = Module::default();
     if let Some(memory) = &program.memory {
         module.memory = Some(Memory { pages: memory.pages, export: memory.export.clone() });
     }
@@ -44,20 +70,17 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
         module.globals.push(Global { name: global.name.clone(), ty, mutable: true, init: constant(program, &global.value, global.ty) });
     }
     for (i, func) in program.funcs.iter().enumerate() {
-        let mut lowered = FuncLower::new(program, func, imports, asserts, false).lower();
-        // Code nested too deep is written again with each chain of tests in
-        // the form that nests less: the depth that counts is the function's
-        if depth::control(&lowered.body) > depth::MAX_NESTED_DEPTH || depth::nesting(&lowered.body) > depth::MAX_NESTING {
-            lowered = FuncLower::new(program, func, imports, asserts, true).lower();
-        }
-        let nesting = depth::nesting(&lowered.body);
-        if nesting > depth::MAX_NESTING {
+        let lowered = FuncLower::new(program, func, imports, asserts).lower();
+        let deep = nesting(&lowered.body);
+        if deep > MAX_NESTING {
+            let what = match &func.test {
+                Some(export) => format!("test '{}'", export.trim_start_matches("test:")),
+                None => format!("function '{}'", func.name),
+            };
             errors.push(Diagnostic::error(
                 crate::span::Span::new(func.span.start, func.span.start),
                 format!(
-                    "{} nests its code {nesting} deep in wasm, more than the {} that wasm text tools read (a block or a loop counts 50 and an if 46, 30 and 28 in the condition of an if, a float constant 1200, any other instruction 30): keep fewer loops, ifs and matches one inside another",
-                    func.shown,
-                    depth::MAX_NESTING
+                    "{what} nests its code {deep} deep in wasm: its ifs, blocks and loops are at most {MAX_NESTING} one inside another"
                 ),
             ));
         }
@@ -71,59 +94,6 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
         Ok(module)
     } else {
         Err(errors)
-    }
-}
-
-/// How deep code nests (reference 2.12, 11.3). Text tools read nested code
-/// on a stack of their own, so the text this compiler prints has to stay
-/// within what they hold, though its own binary has no such limit.
-pub mod depth {
-    use crate::wasm::Instr;
-
-    /// Tests tried in turn are `if`s each in the `else` of the one before,
-    /// up to this many.
-    pub const MAX_NESTED_TESTS: usize = 64;
-    /// A chain that nested would put what it holds deeper than this is flat,
-    /// and so is each chain of a function whose code is deeper.
-    pub const MAX_NESTED_DEPTH: u32 = 100;
-    /// The deepest a function's code may nest, counted by `nesting`.
-    pub const MAX_NESTING: u32 = 7000;
-
-    /// How many `if`s, `block`s and `loop`s are inside one another, at most.
-    pub fn control(body: &[Instr]) -> u32 {
-        body.iter().map(control_of).max().unwrap_or(0)
-    }
-
-    fn control_of(i: &Instr) -> u32 {
-        match i {
-            Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => control_of(a),
-            Instr::Op(_, args) | Instr::Call(_, args) => control(args),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } => 1 + control(body),
-            Instr::If { cond, then, otherwise, .. } => 1 + control_of(cond).max(control(then)).max(control(otherwise)),
-            _ => 0,
-        }
-    }
-
-    /// How deep the code nests as a text tool's stack counts it: a `block`
-    /// or a `loop` 50 and an `if` 46 (30 and 28 where they are the condition
-    /// of an `if`), a float constant written in decimals 1200, any other
-    /// instruction 30.
-    pub fn nesting(body: &[Instr]) -> u32 {
-        body.iter().map(|i| nesting_of(i, false)).max().unwrap_or(0)
-    }
-
-    fn nesting_of(i: &Instr, condition: bool) -> u32 {
-        match i {
-            Instr::F32Const(v) if v.is_finite() => 1200,
-            Instr::F64Const(v) if v.is_finite() => 1200,
-            Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => 30 + nesting_of(a, false),
-            Instr::Op(_, args) | Instr::Call(_, args) => 30 + nesting(args),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } => (if condition { 30 } else { 50 }) + nesting(body),
-            Instr::If { cond, then, otherwise, .. } => {
-                (if condition { 28 } else { 46 }) + nesting_of(cond, true).max(nesting(then)).max(nesting(otherwise))
-            }
-            _ => 30,
-        }
     }
 }
 
@@ -175,8 +145,6 @@ struct FuncLower<'a> {
     /// The wasm local of each of the function's locals, where it has one
     locals: Vec<Option<u32>>,
     frames: Vec<Frame>,
-    /// Whether each chain of tests takes the form that nests less
-    shallow: bool,
     imports: u32,
     /// A test build: a false assert reports where it is.
     asserts: bool,
@@ -191,7 +159,7 @@ fn narrow(program: &Program, ty: TyId) -> Option<(u16, bool)> {
 }
 
 impl<'a> FuncLower<'a> {
-    fn new(program: &'a Program, func: &'a hir::Func, imports: u32, asserts: bool, shallow: bool) -> FuncLower<'a> {
+    fn new(program: &'a Program, func: &'a hir::Func, imports: u32, asserts: bool) -> FuncLower<'a> {
         // The variables the source declares, then what the compiler added
         let mut locals = vec![None; func.locals.len()];
         let mut next = 0;
@@ -203,7 +171,7 @@ impl<'a> FuncLower<'a> {
                 }
             }
         }
-        FuncLower { program, func, locals, frames: Vec::new(), imports, asserts, shallow }
+        FuncLower { program, func, locals, frames: Vec::new(), imports, asserts }
     }
 
     fn lower(mut self) -> Func {
@@ -375,52 +343,16 @@ impl<'a> FuncLower<'a> {
 
     /// Tests tried in turn, the first that holds giving its `then`, and
     /// `otherwise` where none does (reference 11.3): `if`s each in the
-    /// `else` of the one before, or, where that is too many or too deep,
-    /// flat: one block of `if`s, each `then` leaving it with its value.
-    fn test_chain(&mut self, tests: Vec<(Instr, Vec<Instr>)>, otherwise: Vec<Instr>, result: Option<ValType>) -> Vec<Instr> {
-        const LABEL: &str = "__tests";
-        if tests.is_empty() {
-            return otherwise;
+    /// `else` of the one before.
+    fn test_chain(&mut self, mut tests: Vec<(Instr, Vec<Instr>)>, otherwise: Vec<Instr>, result: Option<ValType>) -> Vec<Instr> {
+        match tests.len() {
+            0 => otherwise,
+            1 => {
+                let (cond, then) = tests.pop().unwrap();
+                vec![Instr::If { label: None, result, cond: Box::new(cond), then, otherwise }]
+            }
+            _ => vec![Instr::Chain { result, arms: tests, otherwise }],
         }
-        let holds: Vec<u32> =
-            tests.iter().map(|(test, then)| depth::control(std::slice::from_ref(test)).max(depth::control(then))).collect();
-        let count = tests.len() as u32;
-        let nested = holds.iter().enumerate().map(|(k, d)| k as u32 + 1 + d).max().unwrap_or(0).max(count + depth::control(&otherwise));
-        // A flat chain that `otherwise` ends with goes in this one's block
-        let tail = matches!(otherwise.last(), Some(Instr::Block { label, result: r, .. }) if label == LABEL && *r == result);
-        let last = if tail {
-            let Some(Instr::Block { body, .. }) = otherwise.last() else { unreachable!() };
-            depth::control(&otherwise[..otherwise.len() - 1]).max(depth::control(body))
-        } else {
-            depth::control(&otherwise)
-        };
-        let flat = 1 + holds.iter().map(|d| 1 + d).max().unwrap_or(0).max(last);
-        let nest = if self.shallow {
-            nested <= flat
-        } else {
-            (tests.len() <= depth::MAX_NESTED_TESTS && nested <= depth::MAX_NESTED_DEPTH) || nested < flat
-        };
-        if nest {
-            return tests.into_iter().rev().fold(otherwise, |rest, (test, then)| {
-                vec![Instr::If { label: None, result, cond: Box::new(test), then, otherwise: rest }]
-            });
-        }
-        let mut body: Vec<Instr> = tests
-            .into_iter()
-            .map(|(test, mut then)| {
-                then.push(Instr::Br(LABEL.into()));
-                Instr::If { label: None, result: None, cond: Box::new(test), then, otherwise: Vec::new() }
-            })
-            .collect();
-        let mut otherwise = otherwise;
-        if tail {
-            let Some(Instr::Block { body: inside, .. }) = otherwise.pop() else { unreachable!() };
-            body.extend(otherwise);
-            body.extend(inside);
-        } else {
-            body.extend(otherwise);
-        }
-        vec![Instr::Block { label: LABEL.into(), result, body }]
     }
 
     fn count_loop(

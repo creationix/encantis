@@ -52,8 +52,6 @@ pub struct Func {
     pub export: Option<String>,
     /// A `test` block: the name it is exported under in a test build.
     pub test: Option<String>,
-    /// What a message calls it: `function 'area'`, `test "adds"`
-    pub shown: String,
     pub span: Span,
 }
 

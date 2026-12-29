@@ -61,9 +61,20 @@ fn main() {
                 println!("{line}");
             }
             println!(
-                "compared {}: unsupported {}, same errors {}, other places {}, other errors {}; of the modules built: same wasm {}, other wasm {}",
-                tally.compared, tally.unsupported, tally.same_errors, tally.other_places, tally.other_errors, tally.same_wasm, tally.other_wasm
+                "compared {}: unsupported {}, same errors {}, other places {}, other errors {}; of the modules built: same wasm {}, other wasm {}, other on purpose {}",
+                tally.compared,
+                tally.unsupported,
+                tally.same_errors,
+                tally.other_places,
+                tally.other_errors,
+                tally.same_wasm,
+                tally.other_wasm,
+                tally.listed
             );
+            // What differs and is not listed is a bug, or a decision to record
+            if tally.other_places + tally.other_errors + tally.other_wasm > 0 {
+                std::process::exit(1);
+            }
         }
         None | Some("--list") | Some("--update") => {
             let list = args.first().is_some_and(|a| a == "--list");

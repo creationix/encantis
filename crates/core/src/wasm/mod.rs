@@ -99,6 +99,15 @@ pub enum Instr {
         then: Vec<Instr>,
         otherwise: Vec<Instr>,
     },
+    /// Tests tried in turn, the first that holds giving its `then`: `if`s
+    /// each in the `else` of the one before, and `otherwise` in the last
+    /// one's. It is one instruction with its tests in a row, so that a
+    /// chain of any length is no deeper a tree than a chain of two.
+    Chain {
+        result: Option<ValType>,
+        arms: Vec<(Instr, Vec<Instr>)>,
+        otherwise: Vec<Instr>,
+    },
     Br(Label),
     BrIf(Label, Box<Instr>),
     /// Returns what the instructions before it left

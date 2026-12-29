@@ -736,7 +736,6 @@ impl<'a> Checker<'a> {
                 }
             }
         };
-        let shown = format!("function '{name}'");
         hir::Func {
             name,
             params,
@@ -746,24 +745,11 @@ impl<'a> Checker<'a> {
             ends: self.state.is_some(),
             export,
             test: None,
-            shown,
             span,
         }
     }
 
     fn test(&mut self, name: &str, test: &'a ast::TestDecl, span: Span) -> hir::Func {
-        let written: String = String::from_utf8_lossy(&test.name.bytes)
-            .chars()
-            .map(|c| match c {
-                '"' => "\\\"".to_string(),
-                '\\' => "\\\\".to_string(),
-                '\n' => "\\n".to_string(),
-                '\t' => "\\t".to_string(),
-                '\r' => "\\r".to_string(),
-                c if (c as u32) < 0x20 => format!("\\u{:04x}", c as u32),
-                c => c.to_string(),
-            })
-            .collect();
         self.begin_function(TyId::UNIT);
         self.scopes.push(Scope::default());
         let body = self.statements(&test.items);
@@ -777,7 +763,6 @@ impl<'a> Checker<'a> {
             ends: self.state.is_some(),
             export: None,
             test: Some(name.to_string()),
-            shown: format!("test \"{written}\""),
             span,
         }
     }

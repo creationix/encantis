@@ -26,6 +26,8 @@ pub struct Tally {
     pub other_errors: usize,
     pub same_wasm: usize,
     pub other_wasm: usize,
+    /// Other bytes that `differs.txt` lists, with why
+    pub listed: usize,
     pub lines: Vec<String>,
 }
 
@@ -40,8 +42,22 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The cases whose module is other bytes than the TypeScript compiler's and
+/// is meant to be, or is until a milestone: `differs.txt`, a case's key and
+/// why on each line.
+pub fn read_listed() -> HashMap<String, String> {
+    let path = crate::spec::repo_root().join("crates/tools/differs.txt");
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(key, why)| (key.to_string(), why.to_string()))
+        .collect()
+}
+
 pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
     let mut tally = Tally::default();
+    let listed = read_listed();
     for case in cases {
         if Rule::named(case.rule()) != Some(Rule::Module) {
             continue;
@@ -93,13 +109,20 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         let Some(their_wasm) = theirs.get("wasm").and_then(Value::as_str) else { continue };
         let plain = compile(source, Options { tests: false });
         let Some(module) = &plain.module else { continue };
-        if hex(&emit(module)) == their_wasm {
+        let same = hex(&emit(module)) == their_wasm;
+        if let Some(why) = listed.get(&case.key()) {
+            if same {
+                tally.lines.push(format!("{} is listed in differs.txt but its wasm is the same: take it out ({why})", case.id()));
+            } else {
+                tally.listed += 1;
+            }
+        } else if same {
             tally.same_wasm += 1;
         } else {
             tally.other_wasm += 1;
             let wat = encantis_core::wasm::wat::print(module);
             let their_wat = theirs.get("wat").and_then(Value::as_str).unwrap_or("");
-            tally.lines.push(format!("{} wasm differs\n--- rust\n{wat}--- ts\n{their_wat}\n", case.id()));
+            tally.lines.push(format!("{} wasm differs (key {})\n--- rust\n{wat}--- ts\n{their_wat}\n", case.id(), case.key()));
         }
     }
     tally

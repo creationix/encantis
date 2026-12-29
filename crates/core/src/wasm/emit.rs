@@ -208,6 +208,26 @@ fn write<'a>(out: &mut we::Function, instr: &'a Instr, labels: &mut Vec<Option<&
             labels.pop();
             out.instruction(&I::End);
         }
+        Instr::Chain { result, arms, otherwise } => {
+            for (i, (cond, then)) in arms.iter().enumerate() {
+                write(out, cond, labels);
+                out.instruction(&I::If(block_type(*result)));
+                labels.push(None);
+                for instr in then {
+                    write(out, instr, labels);
+                }
+                if i + 1 < arms.len() || !otherwise.is_empty() {
+                    out.instruction(&I::Else);
+                }
+            }
+            for instr in otherwise {
+                write(out, instr, labels);
+            }
+            for _ in arms {
+                labels.pop();
+                out.instruction(&I::End);
+            }
+        }
         Instr::Br(label) => drop(out.instruction(&I::Br(depth(labels, label)))),
         Instr::BrIf(label, cond) => {
             write(out, cond, labels);

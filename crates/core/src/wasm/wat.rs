@@ -194,6 +194,31 @@ fn instr(out: &mut String, i: &Instr, func: &Func, module: &Module, names: &[&st
             }
             out.push(')');
         }
+        Instr::Chain { result, arms, otherwise } => {
+            for (i, (cond, then)) in arms.iter().enumerate() {
+                out.push_str("(if ");
+                if let Some(ty) = result {
+                    out.push_str(&format!("(result {}) ", ty.text()));
+                }
+                instr(out, cond, func, module, names);
+                out.push_str(" (then");
+                if !then.is_empty() {
+                    out.push(' ');
+                }
+                inline(out, then, func, module, names);
+                out.push(')');
+                if i + 1 < arms.len() || !otherwise.is_empty() {
+                    out.push_str(" (else ");
+                }
+            }
+            inline(out, otherwise, func, module, names);
+            for i in 0..arms.len() {
+                if i + 1 < arms.len() || !otherwise.is_empty() {
+                    out.push(')');
+                }
+                out.push(')');
+            }
+        }
         Instr::Br(label) => out.push_str(&format!("(br ${label})")),
         Instr::BrIf(label, cond) => {
             out.push_str(&format!("(br_if ${label} "));
