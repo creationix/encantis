@@ -612,13 +612,9 @@ impl<'a> Checker<'a> {
                 );
             }
             let global = global_of.get(&(*decl as *const Decl)).map(|id| self.globals[id.0 as usize].ty);
-            let names: Vec<String> = match global.map(|ty| self.types().registers(ty)) {
-                Some(parts) if parts.len() != 1 => parts
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (suffix, _))| if suffix.is_empty() { format!("{name}_{i}") } else { format!("{name}_{suffix}") })
-                    .collect(),
-                _ => vec![name.clone()],
+            let names: Vec<String> = match global {
+                Some(ty) => self.types().global_names(ty, name),
+                None => vec![name.clone()],
             };
             let twice = {
                 let mut own: HashSet<&str> = HashSet::with_capacity(names.len());
@@ -2037,9 +2033,14 @@ impl<'a> Checker<'a> {
         // (it is declared after what its count keeps in locals)
         let var = self.new_local(value.name.as_ref().map_or("_", |n| n.text.as_str()), var_ty, self.ast.block(body).span.start);
         self.assign(var);
-        if let Some(name) = &value.name {
-            self.cx.loop_vars.push((var, name.span.start));
-            self.bind(name, var, true);
+        match &value.name {
+            Some(name) => {
+                self.cx.loop_vars.push((var, name.span.start));
+                self.bind(name, var, true);
+            }
+            // `_` is no name: no scope keeps a second one from being
+            // declared while this one counts
+            None => self.locals[var.0 as usize].alone = true,
         }
         let entry = self.state.clone();
         let body = self.block(body);

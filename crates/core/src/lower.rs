@@ -46,7 +46,19 @@ fn nesting_of(i: &Instr) -> u32 {
             let inner = arms.iter().enumerate().map(|(k, (cond, then))| k as u32 + nesting_of(cond).max(1 + nesting(then)));
             inner.max().unwrap_or(0).max(arms.len() as u32 + nesting(otherwise))
         }
-        _ => 0,
+        // (these hold no instruction)
+        Instr::I32Const(_)
+        | Instr::I64Const(_)
+        | Instr::F32Const(_)
+        | Instr::F64Const(_)
+        | Instr::LocalGet(_)
+        | Instr::LocalTake(_)
+        | Instr::GlobalGet(_)
+        | Instr::GlobalTake(_)
+        | Instr::Drop
+        | Instr::Br(_)
+        | Instr::Return
+        | Instr::Unreachable => 0,
     }
 }
 
@@ -78,22 +90,11 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
     let mut global_names: HashMap<String, ()> = HashMap::new();
     for global in &program.globals {
         global_first.push(module.globals.len() as u32);
-        let registers = program.types.registers(global.ty);
+        let registers = program.types.val_types(global.ty);
         // (a name another global has already takes a prefix)
         let named = |n: u32| -> Vec<String> {
             let prefix = if n == 0 { String::new() } else { format!("_{n}_") };
-            registers
-                .iter()
-                .map(
-                    |(suffix, _)| {
-                        if suffix.is_empty() {
-                            format!("{prefix}{}", global.name)
-                        } else {
-                            format!("{prefix}{}_{suffix}", global.name)
-                        }
-                    },
-                )
-                .collect()
+            program.types.global_names(global.ty, &format!("{prefix}{}", global.name))
         };
         let mut n = 0;
         let mut names = named(n);
@@ -101,10 +102,10 @@ pub fn lower(program: &Program, tests: bool) -> Result<Module, Vec<Diagnostic>> 
             n += 1;
             names = named(n);
         }
-        for (i, ((suffix, ty), value)) in registers.iter().zip(&global.value).enumerate() {
-            if let Some(name) = &global.export {
-                let name = if suffix.is_empty() { name.clone() } else { format!("{name}_{suffix}") };
-                exports.push((global.at, Export { name, kind: ExportKind::Global(module.globals.len() as u32) }));
+        let exported = global.export.as_ref().map(|name| program.types.global_names(global.ty, name));
+        for (i, (ty, value)) in registers.iter().zip(&global.value).enumerate() {
+            if let Some(exported) = &exported {
+                exports.push((global.at, Export { name: exported[i].clone(), kind: ExportKind::Global(module.globals.len() as u32) }));
             }
             // (two parts of one global named alike: the later one is told apart)
             let mut name = names[i].clone();
@@ -759,7 +760,16 @@ impl<'a> FuncLower<'a> {
                     self.known.gives.get(number) == Some(&1)
                 }
             }
-            _ => false,
+            // These leave nothing, or take what is on the stack
+            Instr::LocalSet(..)
+            | Instr::LocalTake(_)
+            | Instr::GlobalSet(..)
+            | Instr::GlobalTake(_)
+            | Instr::Drop
+            | Instr::Br(_)
+            | Instr::BrIf(..)
+            | Instr::Return
+            | Instr::Unreachable => false,
         }
     }
 
@@ -803,7 +813,14 @@ impl<'a> FuncLower<'a> {
                         Instr::GlobalGet(id) | Instr::GlobalSet(id, _) | Instr::GlobalTake(id) if regs.global => {
                             order.get(id).is_some_and(|&at| at < i)
                         }
-                        _ => false,
+                        // (a register of the other kind, and what names none)
+                        Instr::LocalGet(_) | Instr::LocalTee(..) | Instr::LocalSet(..) | Instr::LocalTake(_) => false,
+                        Instr::GlobalGet(_) | Instr::GlobalSet(..) | Instr::GlobalTake(_) => false,
+                        Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => false,
+                        Instr::Op(..) | Instr::Drop | Instr::Block { .. } | Instr::Seq(..) | Instr::Loop { .. } => false,
+                        Instr::If { .. } | Instr::Chain { .. } | Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => {
+                            false
+                        }
                     }
                 });
                 found
@@ -830,7 +847,10 @@ impl<'a> FuncLower<'a> {
                     out.extend(value);
                     // The last test and what follows it are an if of their
                     // own, in the else of the one before
-                    let last = arms.pop().filter(|(_, then)| simple(then) && simple(&otherwise));
+                    let last = match arms.last() {
+                        Some((_, then)) if simple(then) && simple(&otherwise) => arms.pop(),
+                        _ => None,
+                    };
                     let mut tests = Vec::new();
                     for (cond, then) in arms {
                         let mut sets = Vec::new();
@@ -1940,7 +1960,11 @@ fn effects_of(value: Instr, out: &mut Vec<Instr>) {
             | Instr::I64Const(_)
             | Instr::F32Const(_)
             | Instr::F64Const(_) => false,
-            _ => true,
+            // What sets a register, calls, drops or leaves is kept as it
+            // is; what only holds instructions is as needed as they are
+            Instr::LocalSet(..) | Instr::LocalTake(_) | Instr::LocalTee(..) | Instr::GlobalSet(..) | Instr::GlobalTake(_) => true,
+            Instr::Call(..) | Instr::Drop | Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => true,
+            Instr::Block { .. } | Instr::Seq(..) | Instr::Loop { .. } | Instr::If { .. } | Instr::Chain { .. } => true,
         }
     });
     if !needed {
@@ -2121,13 +2145,26 @@ fn exits(stmts: &[Stmt]) -> bool {
 /// Whether `code` can change what the plain read `read` gives: it sets the
 /// local, or it sets the global or calls a function that may.
 fn changes(code: &Instr, read: &Instr) -> bool {
+    let (local, register) = match read {
+        Instr::LocalGet(n) => (true, *n),
+        Instr::GlobalGet(n) => (false, *n),
+        // (a constant, which nothing changes)
+        _ => return false,
+    };
     let mut found = false;
     code.walk(&mut |i| {
-        found |= match (read, i) {
-            (Instr::LocalGet(n), Instr::LocalSet(m, _) | Instr::LocalTee(m, _) | Instr::LocalTake(m)) => n == m,
-            (Instr::GlobalGet(n), Instr::GlobalSet(m, _)) => n == m,
-            (Instr::GlobalGet(_), Instr::Call(..)) => true,
-            _ => false,
+        found |= match i {
+            Instr::LocalSet(m, _) | Instr::LocalTee(m, _) | Instr::LocalTake(m) => local && *m == register,
+            Instr::GlobalSet(m, _) | Instr::GlobalTake(m) => !local && *m == register,
+            // A call may set any global. It sets no local of the function:
+            // what a nested function writes comes back among its results,
+            // which a `LocalTake` takes.
+            Instr::Call(..) => !local,
+            // Nothing else sets a register
+            Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => false,
+            Instr::LocalGet(_) | Instr::GlobalGet(_) | Instr::Op(..) | Instr::Drop => false,
+            Instr::Block { .. } | Instr::Seq(..) | Instr::Loop { .. } | Instr::If { .. } | Instr::Chain { .. } => false,
+            Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => false,
         }
     });
     found

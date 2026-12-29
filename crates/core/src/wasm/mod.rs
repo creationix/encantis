@@ -226,7 +226,19 @@ impl Instr {
                 }
                 all(otherwise, visit);
             }
-            _ => {}
+            // (these hold no instruction)
+            Instr::I32Const(_)
+            | Instr::I64Const(_)
+            | Instr::F32Const(_)
+            | Instr::F64Const(_)
+            | Instr::LocalGet(_)
+            | Instr::LocalTake(_)
+            | Instr::GlobalGet(_)
+            | Instr::GlobalTake(_)
+            | Instr::Drop
+            | Instr::Br(_)
+            | Instr::Return
+            | Instr::Unreachable => {}
         }
     }
     /// Gives each local the number `to` has for it.
@@ -257,7 +269,10 @@ impl Instr {
                 }
                 all(otherwise);
             }
-            _ => {}
+            // (a global's number stays, and these name no local)
+            Instr::GlobalGet(_) | Instr::GlobalTake(_) => {}
+            Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => {}
+            Instr::Drop | Instr::Br(_) | Instr::Return | Instr::Unreachable => {}
         }
     }
 }

@@ -395,6 +395,19 @@ impl Types {
         out
     }
 
+    /// The names of the registers of a global named `name`, which are the
+    /// names its wasm globals have and, from the name it is exported
+    /// under, the names of its exports: the name itself for a global of
+    /// one register, whatever its type, and the name with what tells the
+    /// register apart for one of several (`size_w`, `size_h`).
+    pub fn global_names(&self, ty: TyId, name: &str) -> Vec<String> {
+        let registers = self.registers(ty);
+        if registers.len() == 1 {
+            return vec![name.to_string()];
+        }
+        registers.into_iter().map(|(suffix, _)| format!("{name}_{suffix}")).collect()
+    }
+
     /// The wasm values a value of the type is held in, in order.
     pub fn val_types(&self, ty: TyId) -> Vec<ValType> {
         let mut out = Vec::new();
