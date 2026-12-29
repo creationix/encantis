@@ -2955,4 +2955,3244 @@ cannot assign int(0) to []B
 '+' cannot be applied to bool: cast it to an integer first
 ```
 
+## A cell that holds one value
+
+Data whose type points to an address or to a slice is a cell that holds that one value: the address of what the literal lays out beside it, with its length where it is a slice. What a literal is for is read from the declared type all the way down, so a string or an array stands where an address of bytes or of elements is wanted, and what is no literal is refused where it stands.
+
+```ents
+data cell: *[]u8 = "hello"
+test "t" { assert cell.len == 5 && cell.ptr[1] == 'e' }
+```
+
+```ents
+data inner = "hello"
+data cell: *[]u8 = inner
+test "t" { assert cell.len == 5 }
+```
+
+```ents
+data cell: **[!]u8 = "hello"
+test "t" { assert (cell.* as u32) != 0x6c6c6568 }
+```
+
+```ents
+data row: *[]u8 = [1, 2, 3]
+test "a cell holds one value" { assert row.*.len == 3 && (row.*[2] ?? 0) == 3 }
+```
+
+```ents
+func a(x: u8) -> *(u8, []u8) => &(x, [1, 2, 3])
+data d: *(u8, []u8) = (1, [1; 3])
+test "t" { assert a(5).1.len == 3 && a(6).0 == 6 && d.1.len == 3 }
+```
+
+```ents
+data row: *[]u8 = [1, 2, 3]
+data name: *[]u8 = "Oslo"
+data part: *[]u8 = "Oslo"[1..]
+data deep: **[]u8 = &"Rome"
+func f() -> u32 => row as u32 + name as u32 + part as u32 + deep as u32
+```
+
+```ents
+data inner = [1:u8, 2, 3]
+data a: *[]u8 = inner
+data b: **[3]u8 = inner
+data c: *[*]u8 = inner
+data d: *[]u8 = inner[1..]
+data e: **u8 = &inner[2]
+func f() -> u32 => a as u32 + b as u32 + c as u32 + d as u32 + e as u32
+```
+
+```ents
+data a: *mut []u8 = mut [1, 2, 3]
+data b: *[][]u8 = [[1], [2, 3]]
+data c: **[!]u8 = "abc"
+data d: *mut []mut u8 = mut [1, 2, 3]
+func f() -> u32 => a as u32 + b as u32 + c as u32 + d as u32
+```
+
+```ents
+data a: *mut []mut u8 = mut [1, 2, 3]
+func f() -> u32 => a as u32
+```
+
+```ents
+data a: *[]mut u8 = mut [1, 2, 3]
+func f() -> u32 => a as u32
+```
+
+```ents
+data a: *[]mut u8 = [1, 2, 3]
+func f() -> u32 => a as u32
+```
+
+```errors
+a literal is constant: write `mut [1, 2, 3]` for a []mut u8
+```
+
+```ents
+data a: *mut []u8 = [1, 2, 3]
+func f() -> u32 => a as u32
+```
+
+```errors
+a literal is constant: write `mut [1, 2, 3]` for a *mut []u8
+```
+
+```ents
+data t = [1:u32, 2]
+data tp: *mut *mut [2]u32 = mut t
+func f() -> u32 => tp as u32
+```
+
+```errors
+mut goes before a literal (an array, a string or a tuple), not before t
+```
+
+```ents
+data t = mut [1:u32, 2]
+data tp: *mut *mut [2]u32 = mut t
+data tq: **mut [2]u32 = t
+data tr: *mut *[2]u32 = mut t
+func f() -> u32 => tp as u32 + tq as u32 + tr as u32
+```
+
+```errors
+mut goes before a literal (an array, a string or a tuple), not before t
+```
+
+```ents
+data c: *u8 = 'a'
+```
+
+```errors
+cannot assign 'a' to *u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("a")
+```
+
+```ents
+data c: *u32 = 'a'
+data d: *[2]u8 = 'ab'
+func f() -> u32 => c as u32
+```
+
+```errors
+'ab' holds 2 characters: a single-quoted literal is one codepoint; write a string in double quotes, or one codepoint each
+```
+
+```ents
+data a: **u32 = 5
+```
+
+```errors
+cannot assign int(5) to *u32: an address needs an explicit cast (5 as *u32)
+```
+
+```ents
+data a: **u32 = &5
+data b: *(u8, *u32) = (1, &5)
+data c: *(u8, []u8) = (1, "ab")
+data d: *(u8, []u8) = (1, [1; 3])
+data e: *(u8, *[2]u8) = (1, [1, 2])
+data g: *(u8, *[2]u8) = (1, "ab")
+data h: *(u8, *[!]u8) = (1, "ab")
+data i: *(u8, [*]u8) = (1, "ab")
+data j: *(u8, [*]u8) = (1, [1, 2])
+func f() -> u32 => a as u32 + b as u32 + c as u32 + d as u32 + e as u32 + g as u32 + h as u32 + i as u32 + j as u32
+```
+
+```ents
+data a: *(u8, *u32) = (1, 5)
+```
+
+```errors
+cannot assign int(5) to *u32: an address needs an explicit cast (5 as *u32)
+```
+
+```ents
+data a: *(u8, *(u8, u8)) = (1, (1, 2))
+```
+
+```errors
+cannot assign (int(1), int(2)) to *(u8, u8): write `&(1, 2)` to lay it out in memory
+```
+
+```ents
+data a: *[1]*(u8, u8) = [(1, 2)]
+```
+
+```errors
+cannot assign (int(1), int(2)) to *(u8, u8): write `&(1, 2)` to lay it out in memory
+```
+
+```ents
+data a: *[1]*(u8, u8) = [&(1, 2)]
+data b: *[1]*u8 = [&1]
+data c: *[2][]i8 = ["ab", "c"]
+data d: []i8 = "abc"
+data e: *[3]i8 = "abc"
+data g: *[!]i8 = "abc"
+data h: [*]i8 = "abc"
+func f() -> u32 => a as u32 + b as u32 + c as u32 + d.ptr as u32 + e as u32 + g as u32 + h as u32
+```
+
+```ents
+data a: [*]u32 = [1, 2]
+data b: [*]mut u32 = mut [1, 2]
+data c: *[!]u32 = [1, 2]
+data d: []u32 = [1, 2]
+func f() -> u32 => a as u32 + b as u32 + c as u32 + d.ptr as u32
+```
+
+```ents
+data a: **[2]u32 = [1, 7]
+data b: *[]u32 = [1; 3]
+data c: *[*]u32 = [1, 7]
+data d: **[!]u32 = [1, 7]
+func f() -> u32 => a as u32 + b as u32 + c as u32 + d as u32
+```
+
+```ents
+type T = (u8, u8)
+data t: *mut T = mut (1, 2)
+data tp: *mut *mut T = mut t
+test "t" { assert tp.*.0 == 1 }
+```
+
+```errors
+mut goes before a literal (an array, a string or a tuple), not before t
+```
+
+```ents
+type T = (u8, u8)
+data t: *mut T = mut (1, 2)
+data tp: *mut *mut T = t
+test "t" { assert tp.*.0 == 1 }
+```
+
+```errors
+data value must be a literal (array, string, tuple, or scalar)
+```
+
+```ents
+type T = (u8, u8)
+data t: *mut T = mut (1, 2)
+data tp: **mut T = t
+data tq: **T = t
+data tr: *mut *T = mut (t)
+data ts: *mut *mut T = mut (t)
+test "t" { assert tp.*.0 == 1 }
+```
+
+```errors
+data value must be a literal (array, string, tuple, or scalar)
+data value must be a literal (array, string, tuple, or scalar)
+```
+
+```ents
+data a = [1:u32, 2]
+data n: *mut u32 = mut (a as u32)
+data m: *mut u32 = a as u32
+```
+
+```errors
+data value must be a literal (array, string, tuple, or scalar)
+data value must be a literal (array, string, tuple, or scalar)
+```
+
+```ents
+data a = [1:u32, 2]
+data n: *mut u32 = mut 5
+data m: *mut u32 = 5
+```
+
+```errors
+a literal is constant: write `mut 5` for a *mut u32
+```
+
+```ents
+data a = [1:u32, 2]
+data n: *mut [2]*u32 = mut [a, a]
+data m: *mut [2]*u32 = [a, a]
+```
+
+```errors
+cannot assign *[2]u32 to *u32
+cannot assign *[2]u32 to *u32
+cannot assign *[2]u32 to *u32
+cannot assign *[2]u32 to *u32
+```
+
+```ents
+data a = [1:u32, 2]
+data n: *mut (*u32, u8) = mut (a, 1)
+data m: *mut (*u32, u8) = (a, 1)
+```
+
+```errors
+cannot assign *[2]u32 to *u32
+cannot assign *[2]u32 to *u32
+```
+
+```ents
+data a: *mut []u8 = mut [1, 2, 3]
+data b: *[3]u8 = [1, 2, 3]
+func f() -> u32 => a as u32 + b as u32
+```
+
+```ents
+data a: *mut [2][]u8 = mut [[1, 2, 3], [4, 5]]
+data b: *[3]u8 = [1, 2, 3]
+func f() -> u32 => a as u32 + b as u32
+```
+
+```ents
+data a: *mut (s: []u8, n: u32) = mut (s: [1, 2, 3], n: 1)
+data b: *[3]u8 = [1, 2, 3]
+func f() -> u32 => a as u32 + b as u32
+```
+
+```ents
+data x = [9:u8]
+data a: [*]u32 = [1, 2]
+data b: [*]u32 = [3, 4]
+data c: []u32 = [5, 6]
+data d: *[2]u32 = [7, 8]
+data e: [*]mut u32 = mut [9, 10]
+func f() -> u32 => a as u32 + b as u32 + c.ptr as u32 + d as u32 + e as u32 + x as u32
+```
+
+```ents
+data a: [*]u32 = [1, 2]
+func g(p: *[2]u8) -> u32 => p as u32
+func f() -> u32 => a as u32 + g(&[5, 6])
+```
+
+```ents
+data a: *[2]*[!]u8 = ["ab", "cd"]
+data b: *(*[!]u8, u8) = ("ef", 1)
+data c: **[!]u8 = "gh"
+data d: *[!]u8 = "ij"
+data e: *[1](*[!]u8, u8) = [("kl", 1)]
+func f() -> u32 => a as u32 + b as u32 + c as u32 + d as u32 + e as u32
+```
+
+```ents
+data a: *mut []u8 = mut "abc"
+data b: *[3]u8 = "abc"
+func f() -> u32 => a as u32 + b as u32
+```
+
+```ents
+data a: [*]u32 = [1, 2]
+data z = [8:u8]
+func g(p: *[2]u8) -> u32 => p as u32
+func h(p: []u8) -> u32 => p.len
+func f() -> u32 {
+  let s = "open"
+  return a as u32 + g(&[5, 6]) + h("typed") + s.len + z as u32
+}
+test "t" {
+  assert g(&[7, 7]) != 0
+}
+```
+
+```ents
+data a: [*]u32 = [1, 2]
+data b: *[1][*]u32 = [a]
+data c: *[1][*]u8 = [[3, 4]]
+data d: [*]u8 = "str"
+data e: *[2]u8 = "st"
+func f() -> u32 => a as u32 + b as u32 + c as u32 + d as u32 + e as u32
+```
+
+```ents
+data a: [*]u32 = [1, 2]
+data b: [*]u32 = [1, 2]
+data c: *[2]u32 = [1, 2]
+func f() -> u32 => a as u32 + b as u32 + c as u32
+```
+
+```ents
+data a: [*]mut u32 = mut [1, 2]
+data b: [*]mut u32 = mut [1, 2]
+data c: *mut [2]u32 = mut [1, 2]
+data d @ 64: [*]u32 = [5, 6]
+func f() -> u32 => a as u32 + b as u32 + c as u32 + d as u32
+```
+
+```errors
+cannot assign int(64) to [*]u32: an address needs an explicit cast (64 as [*]u32)
+```
+
+## Literals for the slices and pointers of a literal
+
+A part of a literal that is a slice or a pointer takes an array or a string, which is laid out as a cell of its own, and the part holds its address. A literal after `&` walks its type the same way.
+
+```ents
+func a(x: u8) -> *(u8, []u8) => &(x, [x, 2, 3])
+```
+
+```ents
+type S = (n: u8, s: []u8)
+func a(x: u8) -> *[2]S => &[(x, [1, 2]), (2, [3])]
+```
+
+```ents
+func a(x: u8) -> u32 {
+  let s: []i8 = "abc"
+  return s.len
+}
+```
+
+```ents
+data b: *[3]i8 = "abc"
+data c: *[!]i8 = "abc"
+data d: [*]i8 = "abc"
+data e: [*]u8 = [1, 2]
+data f: *[2][]i8 = ["ab", "cd"]
+```
+
+```ents
+data q: *[1][]mut u8 = [[1, 2]]
+```
+
+```errors
+a literal is constant: write `mut [1, 2]` for a []mut u8
+```
+
+```ents
+data q: *mut [1][]u8 = mut [[1, 2]]
+data r: *[1][]u8 = [[1, 2]]
+func f() -> u32 => q[0].ptr as u32 + r[0].ptr as u32
+```
+
+```ents
+data q: *[2][]mut u8 = [mut "ab", mut "cd"]
+data p: *[1]*mut [2]u8 = [mut "ab"]
+data r: *[1]*mut [2]u8 = [mut [1, 2]]
+func f() -> u32 => q[0].ptr as u32 + p[0] as u32 + r[0] as u32
+```
+
+```ents
+data t: *mut [2]*mut [3]i32 = mut [[0; 3]; 2]
+data u: *mut [2]*mut [3]i32 = mut [mut [0; 3], [1; 3]]
+func f() -> u32 => t[0] as u32 + u[0] as u32 + u[1] as u32
+```
+
+```ents
+data t: *[2]*mut [3]i32 = [[0; 3]; 2]
+```
+
+```errors
+a literal is constant: write `mut [0; 3]` for a *mut [3]i32
+```
+
+```ents
+data m: *mut (a: []mut u8, b: *mut u32) = mut (b: mut 5, a: mut [1, 2])
+func f() -> u32 => m.a.ptr as u32 + m.b as u32
+```
+
+```ents
+data a: [*]u32 = [1, 2]
+data b: *u32 = [1]
+data c: **u32 = 5
+data d: **u32 = &5
+data e: *[]u8 = &[1, 2]
+data g: *[*]u8 = [1, 2]
+data h: *[*]u8 = "ab"
+data i: **[!]u8 = [1, 2]
+```
+
+```errors
+cannot assign [1]int(1) to u32
+cannot assign int(5) to *u32: an address needs an explicit cast (5 as *u32)
+```
+
+```ents
+func a(x: u8) -> **[2]u8 => &[1, 1]
+func b(x: u8) -> *[]u8 => &[x, 1]
+func c(x: u8) -> *[]u8 => &[1, 1]
+func d(x: u8) -> *[*]u8 => &[1, 1]
+func e(x: u8) -> **u8 => &5
+func g(x: u8) -> **u8 => &&5
+func h(x: u8) -> *[]u8 => &"ab"
+func i(x: u8) -> *[]u8 => &&[1, 2]
+```
+
+```errors
+an element of *[]u8 is laid out at compile time: its values must be constants
+cannot assign int(5) to *u8: an address needs an explicit cast (5 as *u8)
+'&5' is already a pointer (*int(5)): drop the &
+'&[1, 2]' is already a pointer (*[2]int(1|2)): drop the &
+```
+
+```ents
+func a(x: u8) -> *(u8, []u8) => &(x, [x, 2, 3])
+```
+
+```ents
+type S = (n: u8, s: []u8)
+func a(x: u8) -> *[2]S => &[(x, [1, 2]), (2, [3])]
+```
+
+```ents
+type S = (a: []mut u8, n: u32)
+data m: *mut S = mut S([1, 2], 5)
+func f() -> u32 => m.a.ptr as u32
+```
+
+```ents
+type S = (a: []mut u8, n: u32)
+data m: *mut [1]S = mut [([1, 2], 5)]
+func f() -> u32 => m[0].a.ptr as u32
+```
+
+```ents
+data q: *mut [1][]u8 = mut [[1, 2]]
+data r: *[1][]u8 = [[1, 2]]
+func f() -> u32 => q[0].ptr as u32 + r[0].ptr as u32
+```
+
+```ents
+data q: *[2][]mut u8 = [mut "ab", mut "cd"]
+data p: *[1]*mut [2]u8 = [mut "ab"]
+data r: *[1]*mut [2]u8 = [mut [1, 2]]
+func f() -> u32 => q[0].ptr as u32 + p[0] as u32 + r[0] as u32
+```
+
+```ents
+data t: *mut [2]*mut [3]i32 = mut [[0; 3]; 2]
+data u: *mut [2]*mut [3]i32 = mut [mut [0; 3], [1; 3]]
+func f() -> u32 => t[0] as u32 + u[0] as u32 + u[1] as u32
+```
+
+```ents
+data m: *mut (a: []mut u8, b: *mut u32) = mut (b: mut 5, a: mut [1, 2])
+func f() -> u32 => m.a.ptr as u32 + m.b as u32
+```
+
+```ents
+data a: [*]u32 = [1, 2]
+data d: **u32 = &5
+data e: *[]u8 = &[1, 2]
+data g: *[*]u8 = [1, 2]
+data h: *[*]u8 = "ab"
+data i: **[!]u8 = [1, 2]
+func f() -> u32 => a as u32 + d as u32 + e as u32 + g as u32 + h as u32 + i as u32
+```
+
+```ents
+func a(x: u8) -> **[2]u8 => &[1, 1]
+func c(x: u8) -> *[]u8 => &[1, 1]
+func d(x: u8) -> *[*]u8 => &[1, 1]
+func h(x: u8) -> *[]u8 => &"ab"
+```
+
+```ents
+func a(x: u8) -> *(u8, *[2]u8) => &(x, [x, 2])
+func b(x: u8) -> *(u8, [*]u8) => &(x, [x, 2])
+func c(x: u8) -> *(u8, (u8, []u8)) => &(x, (x, [x, 2]))
+func d(x: u8) -> *[1](u8, []u8) => &[(x, [x, 2])]
+```
+
+```ents
+type S = (a: []mut u8, n: u32)
+data m = mut S([1, 2], 5)
+func f() -> u32 => m.a.ptr as u32
+```
+
+```ents
+type S = (a: []mut u8, n: u32)
+data m: *S = (mut [1, 2], 5)
+func f() -> u32 => m.a.ptr as u32
+```
+
+```ents
+type S = (a: *mut u8, n: u32)
+data m: *mut S = mut S(mut 1, 5)
+data k: *mut [1]*mut u8 = mut [mut 1]
+func f() -> u32 => m.a as u32
+```
+
+```ents
+data k: *mut [1]*mut u8 = mut [1]
+```
+
+```errors
+cannot assign int(1) to *mut u8: an address needs an explicit cast (1 as *mut u8)
+```
+
+```ents
+data k: *mut [1]*mut (u8, u8) = mut [(1, 2)]
+```
+
+```errors
+cannot assign (int(1), int(2)) to *mut (u8, u8): write `mut (1, 2)` to lay it out in memory
+```
+
+```ents
+data k: *mut [1]*mut [1]*mut [1]u8 = mut [[[1]]]
+data j: *mut [1](a: []mut u8, b: (u8, []mut u8)) = mut [([1], (1, [2]))]
+func f() -> u32 => k as u32 + j as u32
+```
+
+```ents
+data a: **[2]u32 = [1, 7]
+test "t" { assert a.*[0] == 1 && a.*[1] == 7 }
+```
+
+```ents
+data t: *mut [2]*mut [3]i32 = mut [[0; 3]; 2]
+test "t" { t[0][0] = 1  assert t[1][0] == 0 && t[0] as u32 != t[1] as u32 }
+```
+
+```ents
+data q: [][]mut u8 = [mut [1, 2], mut [1, 2]]
+test "t" { assert q.len == 2 && q[0].ptr as u32 != q[1].ptr as u32 }
+```
+
+```ents
+data b: []i8 = "abc"
+test "t" { assert b.len == 3 && b[0] == 97 }
+```
+
+## Strings for places of other types
+
+A string is bytes. It fills an array of integers that is as many bytes as it has, and it is a slice, a many-pointer or an array a zero ends of elements of one byte. A slice of wider elements, a struct and a single number take no string, and the error says what a string is.
+
+```ents
+data a: *(a: u16, b: u16) = "abcd"
+func f() -> u32 => a.a as u32
+```
+
+```errors
+cannot assign *[4]u8 to (a: u16, b: u16)
+```
+
+```ents
+data a: *[2]u16 = "abcd"
+func f() -> u32 => a[0] as u32
+```
+
+```ents
+data a: []u16 = "abcd"
+```
+
+```errors
+cannot assign a string literal to []u16 — a string is bytes ([]u8); write the u16 elements as an array literal ([1, 2, 3])
+```
+
+```ents
+data a: *[4]u8#200 = "abcd"
+data b: []u8#200 = "abcd"
+data c: *[4]i8 = "abcd"
+func f(p: *[3]i8, q: []i8, r: *[!]i8, s: [*]i8) -> u32 => a[0] as u32
+func g() -> u32 => f("abc", "abc", "abc", "abc")
+```
+
+```ents
+func f(p: *[3]u8#200) -> u32 => p[0] as u32
+func g() -> u32 => f("abc")
+```
+
+```ents
+func f(p: *[2]u16) -> u32 => p[0] as u32
+func g() -> u32 => f("abcd")
+```
+
+```ents
+func f(p: *(u8, u8)) -> u32 => p.0 as u32
+func g() -> u32 => f("ab")
+```
+
+```errors
+argument 1: cannot assign *[2]u8 to *(u8, u8)
+```
+
+```ents
+func f(p: *u16) -> u32 => p.* as u32
+func g() -> u32 => f("ab")
+```
+
+```errors
+argument 1: cannot assign *[2]u8 to *u16
+```
+
+```ents
+func f(p: *[1][]i8) -> u32 => p[0].len
+func g() -> u32 => f(&["ab"])
+```
+
+```ents
+data a: *[2][2]i8 = ["ab", "cd"]
+data b: *[4]i8 = ["ab", "cd"]
+data c: []i8 = ["ab", "cd", 1]
+data d: *[2]*[2]i8 = ["ab", "cd"]
+data e: *[2][*]i8 = ["ab", "cd"]
+data g: *[2]*[!]i8 = ["ab", "cd"]
+func f() -> u32 => a as u32 + b as u32 + c.len + d as u32 + e as u32 + g as u32
+```
+
+```ents
+data x: *[2][]mut u8 = [mut [1], [1]]
+```
+
+```errors
+a literal is constant: write `mut [1]` for a []mut u8
+```
+
+```ents
+data z: *([]mut u8, *mut u8) = ([1], mut 1)
+```
+
+```errors
+a literal is constant: write `mut [1]` for a []mut u8
+```
+
+```ents
+data z: *(a: []u8, b: u8) = (a: mut [1], b: 2)
+func f() -> u32 => z as u32
+```
+
+```ents
+data a = "xyz"
+func f(p: *[!]u8) -> u32 => p as u32
+func g() -> u32 => f("abc") + a as u32
+```
+
+```ents
+data a = "xyz"
+data g: *[2]*[!]u8 = ["ab", "cd"]
+data h: *[!]u8 = "ef"
+data i: *[1]*[!]u8 = [[1, 2]]
+data j: *[!]u32 = [7, 8]
+func f() -> u32 => g as u32 + a as u32 + h as u32 + i as u32 + j as u32
+```
+
+```ents
+data a = "xyz"
+data g: *(*[!]u8, u8) = ("ab", 1)
+func f() -> u32 => g as u32 + a as u32
+```
+
+```ents
+data a = "xyz"
+func f(p: *(*[!]u8, u8)) -> u32 => p as u32
+func g() -> u32 => f(&("abc", 1)) + a as u32
+```
+
+```ents
+data z: *(a: []u8, b: []u8, c: []u8) = (a: mut [1], b: [1], c: mut [1])
+data y: *(a: []u8, b: []u8) = (a: [1], b: [1])
+func f() -> u32 => z as u32 + y as u32
+```
+
+```ents
+data y: *mut [2][]u8 = mut [[1], [1]]
+data x: *mut [2][]mut u8 = mut [[1], [1]]
+data w: *[2][]u8 = [mut [1], mut [1]]
+func f() -> u32 => y as u32 + x as u32 + w as u32
+```
+
+```ents
+data a: *[4]u8#200 = "ab\xf0d"
+func f() -> u32 => a as u32
+```
+
+```errors
+byte 2 value 0xf0 exceeds u8#200 range
+```
+
+```ents
+data a: []u8#200 = "ab\xf0d"
+func f() -> u32 => a.ptr as u32
+```
+
+```errors
+byte 2 value 0xf0 exceeds u8#200 range
+```
+
+```ents
+data a: *[4]i8 = "ab\xf0d"
+data b: []i8 = "abc"
+data c: [*]i8 = "abc"
+data d: *[!]i8 = "abc"
+data e: *[2]u16 = "abcd"
+data g: *[2]i16 = "abcd"
+func f() -> u32 => a as u32 + b.ptr as u32 + c as u32 + d as u32 + e as u32 + g as u32
+```
+
+```ents
+data a: *[3]u16 = "abcd"
+```
+
+```errors
+cannot assign a string of 4 bytes to *[3]u16
+```
+
+```ents
+data a: *[2]f32 = "abcdefgh"
+```
+
+```errors
+cannot use a string literal as f32 — a string's bytes fill integers, and numbers in structs, not addresses or the padding of an extern struct; write it as a literal
+```
+
+```ents
+data a: *[4]bool = "abcd"
+```
+
+```errors
+cannot use a string literal as bools — a bool is 0 or 1, and a string's bytes are any byte; write the bools as an array literal ([true, false])
+```
+
+```ents
+data a: *mut [4]u8 = "abcd"
+```
+
+```errors
+a literal is constant: write `mut "abcd"` for a *mut [4]u8
+```
+
+```ents
+data a: *mut [4]i8 = mut "abcd"
+data b: []mut i8 = mut "abcd"
+func f() -> u32 => a as u32 + b.ptr as u32
+```
+
+```ents
+func f() -> u32 {
+  let a: *[4]i8 = "abcd"
+  let b: []i8 = "abc"
+  let c: [*]i8 = "abc"
+  let d: *[!]i8 = "abc"
+  let e: *[2]u16 = "abcd"
+  return a as u32 + b.ptr as u32 + c as u32 + d as u32 + e as u32
+}
+```
+
+```ents
+func f() -> u32 {
+  let e: *[3]u16 = "abcd"
+  let g: []u16 = "abcd"
+  let h: [*]u16 = "abcd"
+  let i: *[!]u16 = "abcd"
+  let j: *[5]u8 = "abcd"
+  let k: *[5]i8 = "abcd"
+  let l: *(u8, u8) = "ab"
+  let m: *u16 = "ab"
+  return 0
+}
+```
+
+```errors
+cannot assign a string of 4 bytes to *[3]u16
+cannot assign a string literal to []u16 — a string is bytes ([]u8); write the u16 elements as an array literal ([1, 2, 3])
+cannot assign a string of 4 bytes to *[5]u8
+cannot assign a string of 4 bytes to *[5]i8
+cannot assign *[2]u8 to *(u8, u8)
+cannot assign *[2]u8 to *u16
+```
+
+```ents
+data c: *u8 = 'a'
+```
+
+```errors
+cannot assign 'a' to *u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("a")
+```
+
+```ents
+data c: **[]u8 = &"Rome"
+data d: *[*]u8 = "Rome"
+data e: **[4]u8 = "Rome"
+data g: **[!]u8 = "Rome"
+func f() -> u32 => c as u32 + d as u32 + e as u32 + g as u32
+```
+
+## The length of an array behind a pointer
+
+`.len` of a `*[N]T` asks its type alone. The place the array lies in is not read for it, and of what it is taken of only what has an effect runs: a call, an index that may trap.
+
+```ents
+func n(p: **[4]u8) -> u32 => p.*.len
+test "the place is not read" {
+  let bad = (0xfffffff0:u32) as **[4]u8
+  assert n(bad) == 4
+}
+```
+
+```ents
+func g() -> []u8 => "abc"
+func f() -> u32 {
+  let n = g().len
+  let v: u64 = 5
+  return n + (v to u32)
+}
+```
+
+```ents
+data xs = [1:u32, 2, 3, 4]
+func f(p: *u32, m: [*]u32, s: []u32, n: u32) -> u32 {
+  xs[1]
+  p.*
+  m[2]
+  m[n]
+  s[1] ?? 5
+  xs[n] ?? 5
+  return 1
+}
+```
+
+```ents
+data xs = [1:u32, 2, 3, 4]
+data t: *(a: u32, b: (u8, u8)) = (1, (2, 3))
+func f(n: u32) -> u32 {
+  xs.*
+  t.a
+  t.b
+  t.b.1
+  xs[1] + xs[2]
+  t.*
+  xs.len
+  xs[1..3]
+  return 1
+}
+```
+
+```ents
+data xs = [1:u32, 2, 3, 4]
+global g: *u32 = xs as *u32
+func f(q: **u32) -> u32 {
+  g.*
+  q.*.*
+  (xs as [*]u32)[1]
+  (xs as [*]u32 + 1)[0]
+  return 1
+}
+```
+
+```ents
+data xs = [1:u32, 2, 3, 4]
+func f() -> u32 {
+  let a = xs[1]
+  let _ = xs[2]
+  return 1
+}
+```
+
+## One relation between the types of addresses
+
+Whether a value of one type may be given where another is wanted is one relation, asked the same way of an argument, a result, a branch and a cast. Two types written alike are one type, also where they name themselves. A `*mut` reads as a `*` where nothing could be written through the difference, and a many-pointer keeps the type it points to. `as` and `to` alone make an address of a number, and a constant 0 of any width is no plain pointer.
+
+```ents
+func a(x: f32) -> *u8 => x within *u8
+func b(x: f32) -> *u8 => x asbits *u8
+```
+
+```errors
+x within *u8 on an f32 is invalid: within takes a float to i32, u32, i64 or u64
+cannot cast f32 to *u8 with asbits: asbits needs a float and an integer of the same width
+```
+
+```ents
+func a() -> *u8 => (0:u8) as *u8
+func b() -> *u8 => (0:i64) to *u8
+func c() -> *u8 => (0x100000000:u64) to *u8
+```
+
+```errors
+cannot cast (0:u8) to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell
+cannot cast (0:i64) to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell
+cannot cast (0x100000000:u64) to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell
+```
+
+```ents
+func a(p: [*]*mut u8) -> [*]*u8 => p
+func b(p: [*]u32#4) -> [*]u32 => p
+```
+
+```errors
+cannot assign [*]*mut u8 to [*]*u8
+cannot assign [*]u32#4 to [*]u32
+```
+
+```ents
+func peek(p: *u8) -> u8 => p.*
+data bytes = mut [1:u8, 2, 3, 4]
+test "t" {
+  let many: [*]mut u8 = bytes
+  assert peek(many) == 1
+  let w: *mut u8 = many + 3
+  w.* = 9
+  assert bytes[3] == 9
+}
+```
+
+```ents
+func f(p: *[2]*mut u8) -> []*u8 => p
+func g(p: *(a: *mut u8, b: u8)) -> *(a: *u8, b: u8) => p
+func c(p: *[4]u32#4) -> []u32 => p
+test "t" {}
+```
+
+```ents
+type Node = (next: *Node, v: u32)
+type Other = (next: *Other, v: u32)
+func h(o: *Other) -> u32 => o.next.v
+func f(n: *Node) -> u32 => h(n) + h(n.next)
+data c: *Node = (next: 8 as *Node, v: 3)
+data b: *Node = (next: c, v: 2)
+data a: *Node = (next: b, v: 1)
+test "t" { assert f(a) == 5 }
+```
+
+```ents
+func f(p: *[!]u8) -> [*]u8 => p.ptr
+func g(p: [*]u8) -> [*]u8 => p.ptr
+data name: *[!]u8 = "ada"
+test "t" { assert f(name)[1] == 'd' && g(name)[2] == 'a' }
+```
+
+```ents
+type A = (next: *A, v: u32)
+type B = (next: *(next: *B, v: u32), v: u32)
+func h(o: *B) -> u32 => o.next.v
+func f(n: *A) -> u32 => h(n)
+```
+
+```ents
+type A = (n: *B, v: u32)
+type B = (n: *A, v: u32)
+func h(o: *B) -> u32 => o.n.v
+func f(n: *A) -> u32 => h(n)
+```
+
+```ents
+type A = (next: *A, v: u32)
+type C = (next: *C, v: u64)
+func h(o: *C) -> u64 => o.next.v
+func f(n: *A) -> u64 => h(n)
+```
+
+```errors
+argument 1: cannot assign *A to *C
+```
+
+```ents
+type Tree = (kids: []Tree, v: u32)
+type Wood = (kids: []Wood, v: u32)
+func h(o: Wood) -> u32 => o.kids.len
+func f(n: Tree) -> u32 => h(n)
+```
+
+```ents
+type A = (next: *A, v: u32)
+type B = (next: *B, w: u32)
+func h(o: *B) -> u32 => o.next.w
+func f(n: *A) -> u32 => h(n)
+```
+
+```errors
+argument 1: cannot assign *A to *B
+```
+
+```ents
+type A = (next: *A, v: u32)
+type B = (next: *mut B, v: u32)
+func h(o: *B) -> u32 => o.next.v
+func f(n: *A) -> u32 => h(n)
+```
+
+```errors
+argument 1: cannot assign *A to *B
+```
+
+```ents
+type A = (next: *mut A, v: u32)
+type B = (next: *B, v: u32)
+func h(o: *B) -> u32 => o.next.v
+func f(n: *A) -> u32 => h(n)
+```
+
+```ents
+type A = (next: *A, v: u32)
+type B = (next: *B, v: u32)
+func h(o: B) -> u32 => o.next.v
+func f(n: A) -> u32 => h(n)
+func g(n: A) -> B => n
+func k(n: [2]A) -> [2]B => n
+func m(n: *mut A) -> *mut B => n
+func s(n: []mut A) -> []mut B => n
+```
+
+```ents
+type A = (next: *A, v: u32)
+type B = (next: *B, v: u32)
+type C = (a: *A, b: *B)
+type D = (a: *B, b: *A)
+func h(o: *D) -> u32 => o.a.v
+func f(n: *C) -> u32 => h(n)
+```
+
+```ents
+type A = (next: *A, v: u32)
+type B = (next: *B, v: u32)
+func f(c: bool, a: *A, b: *B) -> u32 {
+  let p = if c { a } else { b }
+  return p.v
+}
+```
+
+```ents
+type A = (next: *A, v: u32)
+type B = (next: *A, v: u32)
+func h(o: *B) -> u32 => o.next.v
+func f(n: *A) -> u32 => h(n)
+```
+
+```ents
+type A = (l: *A, r: *A)
+type B = (l: *B, r: *B)
+type C = (l: *C, r: *B)
+func h(o: *B) -> *B => o.l
+func f(n: *A) -> *B => h(n)
+func g(n: *C) -> *A => n
+```
+
+```ents
+func a(p: *[4]u32#4) -> [*]u32 => p
+```
+
+```ents
+func a(p: []*[4]u8) -> [][*]u8 => p
+```
+
+```ents
+func a(p: [][2]u32#4) -> [][2]u32 => p
+```
+
+```ents
+func a(p: *(a: *mut u8, b: u8)) -> *(c: *u8, d: u8) => p
+```
+
+```errors
+cannot assign *(a: *mut u8, b: u8) to *(c: *u8, d: u8)
+```
+
+```ents
+func a(p: *(a: *mut u8, b: u8)) -> *(*u8, u8) => p
+```
+
+```errors
+cannot assign *(a: *mut u8, b: u8) to *(*u8, u8)
+```
+
+```ents
+func a(p: [](u32#4, u8)) -> [](u32, u8) => p
+```
+
+```ents
+func a(p: *u32#4) -> *u32#8 => p
+```
+
+```ents
+func a(p: *u8) -> *u32#256 => p
+```
+
+```errors
+cannot assign *u8 to *u32#256
+```
+
+```ents
+func a(p: *u32#256) -> *u8 => p
+```
+
+```errors
+cannot assign *u32#256 to *u8
+```
+
+```ents
+func a(p: []*mut [2]u8) -> [][]u8 => p
+```
+
+```errors
+cannot assign []*mut [2]u8 to [][]u8
+```
+
+```ents
+func a(p: [*]mut u8) -> *mut u8 => p
+func b(p: [*]mut u8) -> *u8 => p
+func c(p: [*]u8) -> *u8 => p
+```
+
+```ents
+func a(p: [*]u32#4) -> *u32 => p
+```
+
+```errors
+cannot assign [*]u32#4 to *u32
+```
+
+```ents
+func a(p: [*][2]u8) -> *[2]u8 => p
+func b(p: [*][2]u8) -> []u8 => p
+func c(p: [*][2]u8) -> [*]u8 => p
+```
+
+```errors
+cannot assign [*][2]u8 to []u8
+cannot assign [*][2]u8 to [*]u8
+```
+
+```ents
+func a(p: *[!]u8) -> *u8 => p
+```
+
+```errors
+cannot assign *[!]u8 to *u8
+```
+
+```ents
+func a(p: *[!]u32#4) -> [*]u32 => p
+```
+
+```ents
+func a(p: *mut [2]*mut u8) -> []*u8 => p
+func b(p: *mut [2]*mut u8) -> []mut *u8 => p
+```
+
+```errors
+cannot assign *mut [2]*mut u8 to []mut *u8
+```
+
+```ents
+func a(p: [*]*mut u8) -> **u8 => p
+```
+
+```errors
+cannot assign [*]*mut u8 to **u8
+```
+
+```ents
+func a(p: **[2]u8) -> *[]u8 => p
+```
+
+```errors
+cannot assign **[2]u8 to *[]u8
+```
+
+```ents
+func a(p: **mut [2]u8) -> **[2]u8 => p
+func b(p: *[]mut u8) -> *[]u8 => p
+func c(p: *[*]mut u8) -> *[*]u8 => p
+func d(p: [*][*]mut u8) -> [*][*]u8 => p
+```
+
+```errors
+cannot assign *[]mut u8 to *[]u8
+cannot assign [*][*]mut u8 to [*][*]u8
+```
+
+```ents
+func a(p: *[2]u32#4, n: u32) -> []u32 => (p, n)
+func b(p: [*]u32#4, n: u32) -> []u32 => (p, n)
+func c(p: *mut [2]u32, n: u32) -> []mut u32 => (p, n)
+func d(p: *[2]u32, n: u32) -> []mut u32 => (p, n)
+```
+
+```errors
+slice pointer: cannot assign [*]u32#4 to [*]u32
+slice pointer: cannot assign *[2]u32 to [*]mut u32
+```
+
+```ents
+func f(p: *[!]u8) -> [*]u8 => p.ptr
+func g(p: [*]u8) -> [*]u8 => p.ptr
+func h(p: [*]mut u8) -> [*]mut u8 => p.ptr
+func i(p: *u8) -> [*]u8 => p.ptr
+func j(p: *[2]u8) -> [*]u8 => p.ptr
+func k(p: *mut [2]u8) -> [*]mut u8 => p.ptr
+func l(p: []mut u8) -> [*]mut u8 => p.ptr
+```
+
+```errors
+no field 'ptr' on type *u8
+```
+
+```ents
+func a(c: bool, p: [*]u8, q: *u8) -> u8 {
+  let r = if c { p } else { q }
+  return r.*
+}
+```
+
+```ents
+func a(p: *(*mut u8, [2]*mut u8, []mut u8)) -> *(*u8, [2]*u8, []u8) => p
+```
+
+```ents
+func a(p: *((u32#4, u8), u8)) -> *((u32, u8), u8) => p
+```
+
+```ents
+func a(p: *bool) -> *u8 => p
+func b(p: *u8#2) -> *bool => p
+```
+
+```errors
+cannot assign *bool to *u8
+cannot assign *u8#2 to *bool
+```
+
+```ents
+type P = (x: u32#4, y: u8)
+type Q = (x: u32, y: u8)
+func a(p: *P) -> *Q => p
+func b(p: []P) -> []Q => p
+func c(p: *[2]P) -> []Q => p
+```
+
+## Addresses that are known where the program is compiled
+
+The address of data is a number where the program is compiled, and so are the address of an element or a field of it, a move from it, a range of it and the number it is cast to. Each may be the value of a global or a part of other data.
+
+```ents
+data a = mut [0:i32; 64]
+data link: *(p: *mut i32, at: u32) = (&a[3], (a as u32) + 12)
+data more: *(p: [*]mut i32, s: []mut i32) = ((a as [*]mut i32) + 2, a[1..3])
+test "t" { assert (link.p as u32) == link.at && more.s.len == 2 }
+```
+
+```ents
+data a = mut [0:i32; 64]
+global second: *mut i32 = &a[1]
+global rest = (a as [*]mut i32) + 32
+global head = a[..4]
+global page: u32 = (a as u32) + 128
+test "t" { assert (second as u32) == 12 && (rest as u32) == 136 && head.len == 4 && page == 136 }
+```
+
+```ents
+data a = [1:u32, 2]
+data c: *[2]*u32 = [&a[1], &a[0]]
+test "t" { assert c[0].* == 2 && c[1].* == 1 }
+```
+
+```ents
+data a = [1:u32, 2]
+data n: *u32 = a as u32
+data m: *[*]u32 = (a as [*]u32) + 1
+test "t" { assert n.* == a as u32 && m.*[0] == 2 }
+```
+
+```ents
+data s: []u32 = [1, 2]
+data p: *[1]*u8 = [s.ptr as *u8]
+test "t" { assert p[0] as u32 == s.ptr as u32 }
+```
+
+```ents
+data a = [1:u32, 2]
+global g: *u32 = &a[1]
+test "t" { assert g.* == 2 }
+```
+
+## A memory of no pages
+
+Address 0 is null and lies in the first page, so a module that holds a pointer or a slice, in a function's types or in a value, needs a memory of at least one page. One that only names a pointer type, or asks its size, does not.
+
+```ents
+memory 0
+func f(p: *u8) -> u8 => p.*
+func g() -> u8 => f(8 as *u8)
+```
+
+```errors
+pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`
+```
+
+```ents
+memory 0
+type T = *u8
+func f() -> u32 => 1
+```
+
+```ents
+memory 0
+func f() -> u32 => sizeof(*u8)
+```
+
+```ents
+memory 0
+func f(p: *u8) -> u32 => 1
+```
+
+```errors
+pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`
+```
+
+```ents
+memory 0
+global g: u32 = "abc".len
+```
+
+```errors
+pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`
+```
+
+```ents
+memory 0
+func f() -> u32 {
+  let s: []u8 = []
+  return 1
+}
+```
+
+```errors
+pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`
+```
+
+```ents
+memory 0
+type T = (a: u32, p: [2]*u8)
+global g: T
+```
+
+```errors
+pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`
+```
+
+```ents
+memory 0
+data d = [1:u8]
+```
+
+```errors
+pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`
+```
+
+```ents
+export memory 0
+func f(x: u32) -> u32 => x
+```
+
+```ents
+memory 0
+func f(p: *u8) -> u8 => p.*
+func g() -> u8 => f(8 as *u8)
+```
+
+```errors
+pointers and slices need at least 1 page of memory, where address 0, null, is: write `memory 1`
+```
+
+```ents
+func a() -> *u8 => 0.5 to *u8
+func b() -> *u8 => 1.5 to *u8
+func c() -> *u8 => (0:u8) asbits *u8
+func d() -> *u8 => (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa - 64) as *u8
+def aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa = 64
+global bytes: []u8 = (0 as [*]u8, 0)
+global p: *u8 = 0 as *u8
+```
+
+```errors
+cannot cast 0 to [*]u8: a plain pointer is never 0: use ?[*]u8 with none, or a real address such as a data cell (an empty slice is &[])
+cannot cast 0 to *u8: a plain pointer is never 0: declare the global with no value, global p: *u8, and set it before it is read
+cannot cast 0.5 to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell
+cannot cast f64 to *u8: an address is no float — cast through u32, (1.5 to u32) as *u8
+cannot cast u8 to *u8 with asbits: asbits needs a float and an integer of the same width
+cannot cast i32 to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell
+```
+
+```ents
+func a(x: bool) -> *u8 => x as *u8
+func b(x: bool) -> *u8 => x to *u8
+func c(x: u8) -> *u8 => x as *u8
+func d(x: i8) -> *u8 => x as *u8
+func e(x: u64) -> *u8 => x to *u8
+func f(x: i64) -> [*]u8 => x to [*]u8
+func g(p: *u8) -> u64 => p as u64
+func h(p: *u8) -> i64 => p to i64
+func i(p: *u8) -> u8 => p as u8
+func j(p: *u8) -> i16 => p to i16
+```
+
+## The order of cells
+
+Each literal laid out in memory is a cell, and cells lie in the order they are made. One given its type where it stands has its turn there. One that waits for its place (a member of a set of addresses, a part of an array literal that is laid out, a part of a tuple that took nothing from its place) is laid out by the cell that holds it, in the order of that cell's bytes, or where the function ends. A cell that is written through is one of its own in each copy of a repeat.
+
+```ents
+func a(c: bool, x: u8) -> []u8 => if c { &[x] } else { &[x] }
+```
+
+```ents
+type T = (a: *[1]u32, b: *[1]u32)
+func make(x: u32) -> *T => &(b: &[x], a: &[x])
+```
+
+```ents
+func make(x: u32) -> *(*[1]u32, *u32) => &(&[x], &7)
+```
+
+```ents
+func make(x: u32) -> *([]u8, *[1]u32, []u8) => &("str", &[x], "abc")
+```
+
+```ents
+type T2 = (lo: [1](*u32, i64), z: *i8)
+func k(v: i64) -> i64 => v
+func make2(x: u32) -> *T2 => &(lo: [(&4294967295, k(5))], z: &17)
+```
+
+```ents
+func k(v: i64) -> i64 => v
+func make0(x: u32) -> *(*bool, []i64) => &(&false, &[k(0), k(78)])
+```
+
+```ents
+data t: *mut [2]*mut [2]*mut u8 = mut [[mut 1; 2]; 2]
+func f() -> u32 => t as u32
+```
+
+```ents
+data t: *mut [2](a: *mut [1]u8, b: *[2]u8) = mut [(mut [7], [1, 2]); 2]
+func f() -> u32 => t as u32
+```
+
+```ents
+data t: *mut [2](b: *[2]u8, a: *mut [1]u8) = mut [([1, 2], mut [7]); 2]
+func f() -> u32 => t as u32
+```
+
+```ents
+data t: *mut [2](a: *mut [1]u8, b: *mut [1]u8) = mut [(mut [7], mut [8]); 2]
+func f() -> u32 => t as u32
+```
+
+```ents
+data cells: *[100][100][100][100]*mut u8 = [[[[mut 1; 100]; 100]; 100]; 100]
+func f() -> u32 => cells as u32
+```
+
+```errors
+the data is at least 100000001 data segments, more than the 100000 a wasm module can have
+```
+
+```ents
+data cells: *[3000][3000]*mut u8 = [[mut 7; 3000]; 3000]
+func f() -> u32 => cells as u32
+```
+
+```errors
+the data is at least 9000001 data segments, more than the 100000 a wasm module can have
+```
+
+```ents
+data c1: *[400][400]*mut u32 = [[mut 7; 400]; 400]
+func f() -> u32 => c1 as u32
+```
+
+```errors
+the data is at least 160001 data segments, more than the 100000 a wasm module can have
+```
+
+```ents
+data z: *(a: []u8, b: []u8, c: []u8) = (a: mut [1], b: [1], c: mut [1])
+func f() -> u32 => z as u32
+```
+
+```ents
+data t: *[3]*mut [2]u8 = [mut [7, 7]; 3]
+data u: *[3](*mut [2]u8, u8) = [(mut [7, 7], 1); 3]
+data v: *[2][2]*mut [2]u8 = [[mut [7, 7]; 2]; 2]
+func f() -> u32 => t as u32 + u as u32 + v as u32
+```
+
+```ents
+data t: *[70000]*mut u8 = [mut 7; 70000]
+func f() -> u32 => t as u32
+```
+
+```ents
+data t: *[100001]*mut u8 = [mut 7; 100001]
+func f() -> u32 => t as u32
+```
+
+```errors
+the data is at least 100002 data segments, more than the 100000 a wasm module can have
+```
+
+```ents
+data t: *[99999]*mut u8 = [mut 0; 99999]
+data u = mut 5
+data v = mut 6
+func f() -> u32 => t as u32 + u as u32 + v as u32
+```
+
+```ents
+func m(x: u32) -> *(*bool, *u32) => &(&false, &7)
+```
+
+```ents
+func m(x: u32) -> *(*bool, *u32) => &(&true, &7)
+```
+
+```ents
+func k(v: i64) -> i64 => v
+func m(x: u32) -> *(*bool, []i64) => &(&true, &[k(0), k(78)])
+```
+
+```ents
+func m(x: u32) -> *(*bool, []i64) => &(&false, &[1, 2])
+```
+
+```ents
+func m(x: u32) -> *(*u32, *u32) => &(&0, &7)
+```
+
+```ents
+data d: *(*u32, *u32) = (&0, &7)
+func m(x: u32) -> u32 => d as u32
+```
+
+```ents
+func k(v: i64) -> i64 => v
+func m(x: u32) -> *(*bool, *[2]i64) => &(&true, &[k(0), k(78)])
+```
+
+```ents
+func k(v: i64) -> i64 => v
+func m(x: u32) -> *(*bool, []i64, *u8) => &(&true, &[k(0), 5], &9)
+```
+
+```ents
+func m(x: u32) -> *(*[1]u32, []u32, *[1]u32) => &(&[x], &[x, 1], &[x])
+```
+
+```ents
+func m(x: u32) -> *(*[1]u32, []u32, *[1]u32) => &(&[5], &[6, 1], &[7])
+```
+
+```ents
+func m(x: u32) -> *(a: *[1]u32, b: []u32, c: *[1]u32) => &(c: &[5], b: &[6, 1], a: &[7])
+```
+
+```ents
+func m(x: u32) -> *(a: *u32, b: *u32, c: *u32) => &(c: &5, b: &6, a: &7)
+```
+
+```ents
+func m(x: u32) -> *(a: *(u32, u32), b: *u32) => &(a: &(x, 1), b: &6)
+```
+
+```ents
+func m(x: u32) -> *[2]*[1]u32 => &[&[x], &[x]]
+```
+
+```ents
+func m(x: u32) -> *(a: *[1]u32, b: *[1]u32) => &(b: [x], a: [x])
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let p: *(*[1]u32, *u32) = &(&[x], &7)
+  let q: *u32 = &9
+  return p as u32 + q as u32
+}
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let p: *(*bool, *u32) = &(&true, &7)
+  let q: *u32 = &9
+  return p as u32 + q as u32
+}
+```
+
+```ents
+data d: *(*bool, *u32) = (&true, &7)
+data e: *u32 = 9
+func m(x: u32) -> u32 => d as u32 + e as u32
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let p: *(*(*[1]u32, *u32), *u32) = &(&(&[x], &7), &8)
+  let q: *u32 = &9
+  return p as u32 + q as u32
+}
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let p: *(*bool, *bool, *u32) = &(&true, &false, &7)
+  return p as u32
+}
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let p: *bool = &true
+  let q: *u32 = &9
+  return p as u32 + q as u32
+}
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let p: *[2]*bool = &[&true, &false]
+  let q: *u32 = &9
+  return p as u32 + q as u32
+}
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let p: *(*[1]u32, *[1]u32, *u32) = &(&[x], &[x], &7)
+  let r: *[1]u32 = &[x]
+  let q: *u32 = &9
+  return p as u32 + q as u32 + r as u32
+}
+```
+
+```ents
+func g(p: *(*[1]u32, *u32)) -> u32 => p as u32
+func m(x: u32) -> u32 => g(&(&[x], &7)) + g(&(&[x], &8))
+```
+
+```ents
+func m(x: u32) -> *(*[2]bool, *u32) => &(&[true, false], &7)
+```
+
+```ents
+func m(x: u32) -> *(*(bool, u8), *u32) => &(&(true, 1), &7)
+```
+
+```ents
+func m(x: u32) -> *([]bool, *u32) => &(&[true, false], &7)
+```
+
+```ents
+func m(x: u32) -> *(*[1]u32, *u32) => &([x], &7)
+```
+
+```ents
+func m(x: u32) -> *(*[1]u32, *u32) => &([5], &7)
+```
+
+```ents
+func m(x: u32) -> *(*f32, *u32) => &(&1.5, &7)
+```
+
+```ents
+func m(x: u32) -> *(*u8, *u32) => &(&'a', &7)
+```
+
+```ents
+func m(x: u32) -> *(*[1]bool, *u32) => &([true], &7)
+```
+
+```ents
+func m(x: u32) -> *(*[1](u32, u32), *u32) => &(&[(x, 1)], &7)
+```
+
+```ents
+type P = (a: u32, b: u32)
+func m(x: u32) -> *(*P, *u32) => &(&P(x, 1), &7)
+```
+
+```ents
+func m(x: u32) -> *[2]*[1]u32 => &[&[x], &[5]]
+```
+
+```ents
+func m(x: u32) -> *(*u32, *u32) => &(&(5 + 1), &7)
+```
+
+```ents
+func m(x: u32) -> *(a: (u32, *u32), b: *u32) => &(a: (1, &5), b: &6)
+```
+
+```ents
+func m(x: u32) -> *(a: *[1]u32, b: *[1]u32, c: *[1]u32) => &(c: &[x], a: &[x], b: &[x])
+```
+
+```ents
+func m(x: u32) -> *(a: [1](*u32, u32), b: *u32) => &(a: [(&5, 1)], b: &6)
+```
+
+```ents
+func m(x: u32) -> *(a: (u32, *u32), b: *u32) => &(a: (x, &5), b: &6)
+```
+
+```ents
+func m(x: u32) -> *(a: [1]*u32, b: *u32) => &(a: [&5], b: &6)
+```
+
+```ents
+func m(x: u32) -> *[2](a: (u32, *u32), b: *u32) => &[(a: (1, &5), b: &6), (a: (1, &7), b: &8)]
+```
+
+```ents
+func m(c: bool, x: u8) -> *[1]u8 => if c { &[x] } else { &[x] }
+```
+
+```ents
+func m(c: bool) -> u32 {
+  let p: *bool = if c { &true } else { &true }
+  let q: *u32 = &9
+  return p as u32 + q as u32
+}
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let a: [2]*[1]u32 = [&[x], &[x]]
+  let q: *u32 = &9
+  return a[0] as u32 + q as u32
+}
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let a: *[2]*[1]u32 = &[&[x], &[x]]
+  let q: *u32 = &9
+  return a as u32 + q as u32
+}
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let a: *[3]*u32 = &[&5, &6, &7]
+  let q: *u32 = &9
+  return a as u32 + q as u32
+}
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let a: *[2](*[1]u32, *u32) = &[(&[x], &6), (&[x], &7)]
+  let q: *u32 = &9
+  return a as u32 + q as u32
+}
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let a: *(*u32, [2]*u32, *u32) = &(&5, [&6, &7], &8)
+  let q: *u32 = &9
+  return a as u32 + q as u32
+}
+```
+
+```ents
+func g(p: *bool, q: *u32, r: *bool) -> u32 => p as u32 + q as u32
+func m(x: u32) -> u32 => g(&true, &7, &false)
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let a: *[2]*[1]u32 = &[&[x], &[5]]
+  let q: *u32 = &9
+  return a as u32 + q as u32
+}
+```
+
+```ents
+data d: *(*bool, *u32) = (&true, &7)
+data e: *[2]*u32 = [&5, &6]
+data f: *u32 = 9
+func m(x: u32) -> u32 => d as u32 + e as u32 + f as u32
+```
+
+```ents
+type P = (a: *bool, b: *u32)
+func m(x: u32) -> u32 {
+  let t = P(a: &true, b: &6)
+  let q: *u32 = &9
+  return t.b as u32 + q as u32
+}
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let t: [2][]u32 = [&[x], &[x, x]]
+  let q: *u32 = &9
+  return t[1].len + q as u32
+}
+```
+
+```ents
+func m(x: u32) -> u32 {
+  let t: (*u32, *u32) = (&x:u32, &6)
+  return t.1 as u32
+}
+```
+
+```errors
+& requires a literal, a value in memory, or an element of an array, slice or many-pointer
+```
+
+```ents
+func m(c: bool, x: u8) -> u32 {
+  let p: []u8 = if c { &[x] } else { &[x] }
+  let q: *u8 = &9
+  return p.len + q as u32
+}
+```
+
+```ents
+func a(x: u8) -> [2][]u8 => [&[x], &[x, x]]
+func m(x: u8) -> u32 => a(x)[0].len
+```
+
+```ents
+func a(x: u8) -> [2][]u8 {
+  let q: *u8 = &9
+  return [&[x], &[x, x]]
+}
+func m(x: u8) -> u32 => a(x)[0].len
+```
+
+```ents
+func a(c: bool, x: u8) -> []u8 {
+  let q: *u8 = &9
+  return if c { &[x] } else { &[x] }
+}
+func m(x: u8) -> u32 => a(true, x).len
+```
+
+```ents
+func g(s: []u8) -> u32 => s.len
+func m(c: bool, x: u8) -> u32 {
+  let n = g(if c { &[x] } else { &[x] })
+  let q: *u8 = &9
+  return n + q as u32
+}
+```
+
+```ents
+func g(s: [2][]u8) -> u32 => s[0].len
+func m(c: bool, x: u8) -> u32 {
+  let n = g([&[x], &[x, x]])
+  let q: *u8 = &9
+  return n + q as u32
+}
+```
+
+```ents
+func a(c: bool, x: u8) -> []u8 {
+  let q: *u8 = &9
+  if c { return &[x] }
+  return &[x, x]
+}
+func m(x: u8) -> u32 => a(true, x).len
+```
+
+```ents
+func a(x: u8) -> [2][]u8 {
+  let q: *u8 = &9
+  return [&[x], &[x]]
+}
+func m(x: u8) -> u32 => a(x)[0].len
+```
+
+```ents
+func m(x: u8) -> u32 {
+  let t: [2][]u8 = [&[x], &[x]]
+  let q: *u8 = &9
+  return t[0].len + q as u32
+}
+```
+
+```ents
+func m(x: u8) -> u32 {
+  let t: [2][]u8 = [&[x]; 2]
+  let q: *u8 = &9
+  return t[0].len + q as u32
+}
+```
+
+```ents
+data t: *mut [2](a: *mut [1]u8, b: *[2]u8) = mut [(mut [7], [1, 2]); 2]
+func f() -> u32 => t as u32
+```
+
+```ents
+data t: *[3]*mut u8 = [mut 7; 3]
+data u: *u8 = 9
+func f() -> u32 => t as u32 + u as u32
+```
+
+```ents
+data t: *[2](*mut u8, *u8) = [(mut 7, &9); 2]
+func f() -> u32 => t as u32
+```
+
+```ents
+data t: *[2][2]*mut u8 = [[mut 7; 2]; 2]
+func f() -> u32 => t as u32
+```
+
+```ents
+data t: *[2](*u8, *mut u8) = [(&9, mut 7); 2]
+func f() -> u32 => t as u32
+```
+
+```ents
+data t: *[2]*mut (*mut u8, u8) = [mut (mut 5, 3); 2]
+func f() -> u32 => t as u32
+```
+
+```ents
+data t: *[2](*mut u8, *mut u16) = [(mut 7, mut 8); 2]
+func f() -> u32 => t as u32
+```
+
+```ents
+data t: *[2](*mut u8, *u8, *mut u16) = [(mut 7, &9, mut 8); 2]
+func f() -> u32 => t as u32
+```
+
+```ents
+data t: *(*[2]*mut u8, *u8) = (&[mut 7; 2], &9)
+func f() -> u32 => t as u32
+```
+
+```ents
+data t: *[2]([2]*mut u8, *u8) = [([mut 7; 2], &9); 2]
+func f() -> u32 => t as u32
+```
+
+```ents
+func m(x: u32) -> *[1](a: [1]*u32, b: *u32) => &[(a: [&5], b: &6)]
+```
+
+```ents
+func m(x: u32) -> *[1](a: *[1]u32, b: *u32) => &[(a: &[x], b: &6)]
+```
+
+```ents
+func m(x: u32) -> *[1]*(a: *[1]u32, b: *u32) => &[&(a: &[x], b: &6)]
+```
+
+```ents
+data d: *[2](a: [1]*u32, b: *u32) = [(a: [&5], b: &6), (a: [&7], b: &8)]
+func m(x: u32) -> u32 => d as u32
+```
+
+```ents
+data d: *[2]*[2]u8 = [[1, 2], [3, 4]]
+data e: *[2][]u8 = [[5, 6], "ab"]
+func m(x: u32) -> u32 => d as u32 + e as u32
+```
+
+```ents
+func m(x: u8) -> *(a: [1]*[2]u8, b: *u32) => &(a: [[x, 2]], b: &6)
+```
+
+```ents
+func m(x: u8) -> *(a: [2]*[2]u8, b: *u32) => &(a: [[1, 2], [3, 4]], b: &6)
+```
+
+```ents
+func m(x: u8) -> *(a: [2][]u8, b: *u32) => &(a: [[1, 2], "abc"], b: &6)
+```
+
+```ents
+data d: *[2](a: *mut [2]*u8, b: *u8) = [(mut [&1, &2], &3); 2]
+func m(x: u32) -> u32 => d as u32
+```
+
+```ents
+data d: *[2][2]*mut u8 = [[mut 1, mut 2]; 2]
+data e: *[2]*mut [2]*mut u8 = [mut [mut 1, mut 2]; 2]
+func m(x: u32) -> u32 => d as u32 + e as u32
+```
+
+```ents
+data d: *[1](a: *u8, b: *u8) = [(b: &1, a: &2)]
+func m(x: u32) -> u32 => d as u32
+```
+
+```ents
+data d: *[1](a: [2]*mut u8, b: *u8) = [(b: &9, a: [mut 7; 2])]
+func m(x: u32) -> u32 => d as u32
+```
+
+```ents
+data d: *(a: [2]*mut u8, b: *u8) = (b: &9, a: [mut 7; 2])
+func m(x: u32) -> u32 => d as u32
+```
+
+```ents
+data d: *(a: [2]*mut u8, b: *u8) = (a: [mut 7; 2], b: &9)
+func m(x: u32) -> u32 => d as u32
+```
+
+```ents
+data d: *(*u8, [2]*mut u8, *u8) = (&5, [mut 7; 2], &9)
+func m(x: u32) -> u32 => d as u32
+```
+
+```ents
+data d: *[1](*u8, [2]*mut u8, *u8) = [(&5, [mut 7; 2], &9)]
+func m(x: u32) -> u32 => d as u32
+```
+
+```ents
+data d: *[2](a: *mut u8, b: *mut u8) = [(b: mut 1, a: mut 2); 2]
+func m(x: u32) -> u32 => d as u32
+```
+
+```ents
+data d: *[2](a: *mut u8, b: *u8, c: *mut u8) = [(c: mut 1, b: &5, a: mut 2); 2]
+func m(x: u32) -> u32 => d as u32
+```
+
+```ents
+func m(x: u8) -> *(*u8, [2]*mut u8, *u8) => &(&5, [mut x; 2], &9)
+```
+
+```errors
+mut goes before a literal (an array, a string or a tuple), not before x
+```
+
+```ents
+data d: *[2][2](*mut u8, *u8) = [[(mut 1, &5); 2]; 2]
+func m(x: u32) -> u32 => d as u32
+```
+
+```ents
+data d: *[2](p: *mut [2]*mut u8, q: *u8) = [(q: &9, p: mut [mut 7; 2]); 2]
+func m(x: u32) -> u32 => d as u32
+```
+
+```ents
+data d: *(a: [2]*mut u8, b: *u8) = (b: &9, a: [mut 7; 2])
+```
+
+```ents
+data d: *(a: *u8, b: *u8) = (b: &1, a: &2)
+```
+
+```ents
+data d: *(a: *mut u8, b: *mut u8) = (b: mut 1, a: mut 2)
+```
+
+```ents
+data d: *(a: *[1]u8, b: *[1]u8) = (b: [1], a: [2])
+```
+
+```ents
+data d: *(a: *mut [1]u8, b: *mut [1]u8) = (b: mut [1], a: mut [2])
+```
+
+```ents
+data d: *(a: *[1]u8, b: *u8, c: *mut u8, e: *mut [1]u8, f: []u8) = (f: [6], e: mut [5], c: mut 4, b: &3, a: [2])
+```
+
+```ents
+data d: *[1](a: *[1]u8, b: *u8, c: *mut u8, e: *mut [1]u8, f: []u8) = [(f: [6], e: mut [5], c: mut 4, b: &3, a: [2])]
+```
+
+```ents
+data d: *[1](a: *[1]u8, b: *[1]u8) = [(b: [1], a: [2])]
+```
+
+```ents
+data d: *[1](a: *mut u8, b: *mut u8) = [(b: mut 1, a: mut 2)]
+```
+
+```ents
+data d: *(a: *[1]u8, b: *[1]u8) = (b: &[1], a: &[2])
+```
+
+```ents
+data d: *[1](a: *[1]u8, b: *[1]u8) = [(b: &[1], a: &[2])]
+```
+
+```ents
+data d: *(a: []u8, b: []u8) = (b: "x", a: "y")
+```
+
+```ents
+data d: *[1](a: []u8, b: []u8) = [(b: "x", a: "y")]
+```
+
+```ents
+data d: *(a: *(u8, u8), b: *(u8, u8)) = (b: &(1, 1), a: &(2, 2))
+```
+
+```ents
+data d: *[1](a: *(u8, u8), b: *(u8, u8)) = [(b: &(1, 1), a: &(2, 2))]
+```
+
+```ents
+type S = (x: u8, y: u8)
+data d: *[1](a: *mut (u8, u8), b: *mut S, c: *mut u8) = [(c: mut 3, b: mut S(2, 2), a: mut (1, 1))]
+```
+
+```ents
+data d: *[2][]u8 = ["x", "y"]
+data e: *[2][]u8 = ["y", "x"]
+func m() -> u32 => d as u32 + e as u32
+```
+
+```ents
+func m(x: u32) -> *[1](a: []u8, b: []u8) => &[(b: "x", a: "y")]
+```
+
+```ents
+func m(x: u32) -> [2][]u8 => ["x", "y"]
+```
+
+```ents
+func g(a: [1](a: []u8, b: []u8)) -> u32 => a[0].a.len
+func m(x: u32) -> u32 => g([(b: "x", a: "y")])
+```
+
+```ents
+data d: *[1](a: *[1]*u8, b: *u8) = [(b: &1, a: [&2])]
+```
+
+```ents
+data d: *[1](a: *[1](p: *u8, q: *u8), b: *u8) = [(b: &1, a: [(q: &3, p: &2)])]
+```
+
+```ents
+data d: *(a: [2]*mut u8, b: *u8) = (a: [mut 7, mut 8], b: &9)
+```
+
+```ents
+data d: *(a: [2]*u8, b: *u8) = (a: [&7; 2], b: &9)
+```
+
+```ents
+data d: *(a: [2]*u8, b: *u8) = (a: [&7, &8], b: &9)
+```
+
+```ents
+data d: *(a: [2][]u8, b: []u8) = (a: ["x"; 2], b: "y")
+```
+
+```ents
+data d: *(a: [2][]u8, b: []u8) = (a: ["x", "z"], b: "y")
+```
+
+```ents
+data d: *(a: [2]*mut (u8, u8), b: *u8) = (a: [mut (7, 7); 2], b: &9)
+```
+
+```ents
+data d: *(a: [1](*mut u8, *mut u8), b: *u8) = (a: [(mut 7, mut 8); 1], b: &9)
+```
+
+```ents
+data d: *(a: [1](*mut u8, *mut u8), b: *u8) = (a: [(mut 7, mut 8)], b: &9)
+```
+
+```ents
+data d: *(a: [2](*mut u8, *mut u8), b: *u8) = (a: [(mut 7, mut 8); 2], b: &9)
+```
+
+```ents
+data d: *(a: (*mut u8, *mut u8), b: *u8) = (a: (mut 7, mut 8), b: &9)
+```
+
+```ents
+data d: *(a: [2]*mut [1]u8, b: *u8) = (a: [mut [7]; 2], b: &9)
+```
+
+```ents
+data d: *(a: [2][]mut u8, b: *u8) = (a: [mut [7]; 2], b: &9)
+```
+
+```ents
+data d: *(a: [2]*[1]u8, b: *u8) = (a: [&[7]; 2], b: &9)
+```
+
+```ents
+data d: *(a: [2]*[1]u8, b: *u8) = (a: [[7]; 2], b: &9)
+```
+
+```ents
+data d: *(a: [2]*[1]u8, b: *u8) = (a: [[7], [8]], b: &9)
+```
+
+```ents
+data d: *(a: [2]*[1]u8, b: *u8) = (a: [&[7], &[8]], b: &9)
+```
+
+```ents
+data d: *(a: [2]*bool, b: *u8) = (a: [&true, &false], b: &9)
+```
+
+```ents
+data d: *(a: (*bool, *bool), b: *u8) = (a: (&true, &false), b: &9)
+```
+
+```ents
+data d: *(a: [2]*[1]bool, b: *u8) = (a: [&[true], &[false]], b: &9)
+```
+
+```ents
+data d: *(a: [2][]bool, b: *u8) = (a: [&[true], &[false]], b: &9)
+```
+
+```ents
+data d: *(a: [2][]u8, b: *u8) = (a: [&[1], &[2]], b: &9)
+```
+
+```ents
+data d: *(a: *[2][]u8, b: *u8) = (a: [&[1], &[2]], b: &9)
+```
+
+```ents
+data d: *(a: *[2]*u8, b: *u8) = (a: [&1, &2], b: &9)
+```
+
+```ents
+data d: *(a: *[2]*u8, b: *u8) = (a: &[&1, &2], b: &9)
+```
+
+```ents
+data d: *(a: *[1](q: *u8, p: *u8), b: *u8) = (a: [(p: &1, q: &2)], b: &9)
+```
+
+```ents
+data d: *(a: [1](q: *u8, p: *u8), b: *u8) = (a: [(p: &1, q: &2)], b: &9)
+```
+
+```ents
+data d: *(a: [1](q: *mut u8, p: *mut u8), b: *u8) = (a: [(p: mut 1, q: mut 2)], b: &9)
+```
+
+```ents
+data d: *(a: [1](q: []u8, p: []u8), b: *u8) = (a: [(p: "x", q: "y")], b: &9)
+```
+
+```ents
+data d: *[1](a: [1](q: []u8, p: []u8), b: *u8) = [(b: &9, a: [(p: "x", q: "y")])]
+```
+
+```ents
+data d: *[1]*(q: []u8, p: *u8) = [&(p: &1, q: "y")]
+```
+
+```ents
+data d: *[1]*mut (q: []u8, p: *u8) = [mut (p: &1, q: "y")]
+```
+
+```ents
+data d: *[1]*mut [1](q: []u8, p: *u8) = [mut [(p: &1, q: "y")]]
+```
+
+```ents
+data d: *(a: []u8, b: *u8) = (a: "x", b: &9)
+```
+
+```ents
+data d: *(a: []u8, b: *u8, c: []u8) = (a: "x", b: &9, c: "z")
+```
+
+```ents
+data d: *(a: (p: []u8, q: *u8), b: *u8, c: []u8) = (a: (p: "x", q: &8), b: &9, c: "z")
+```
+
+```ents
+func m(x: u32) -> *(a: []u8, b: *u8, c: []u8) => &(a: "x", b: &9, c: "z")
+```
+
+```ents
+data d: *(a: [1][]u8, b: *u8, c: []u8) = (a: ["x"], b: &9, c: "z")
+```
+
+```ents
+type City = (name: []u8, pop: u32)
+data d: *(a: (p: []u8, q: City), b: City) = (a: (p: "x", q: City("Q", 1)), b: City("B", 1))
+```
+
+```ents
+type City = (name: []u8, pop: u32)
+data d: *(a: *u8, b: City, c: *u8) = (a: &1, b: City("B", 1), c: &2)
+```
+
+```ents
+type P = (a: *u8, b: *u8)
+data d: *(a: *u8, b: P, c: *u8) = (a: &1, b: P(&3, &4), c: &2)
+```
+
+```ents
+type P = (a: *u8, b: *u8)
+data d: *[2]P = [(&1, &2), P(&3, &4)]
+```
+
+```ents
+type P = (a: *[1]u8, b: *[1]u8)
+data d: *[2]P = [([1], [2]), P([3], [4])]
+```
+
+```ents
+type P = (a: *[1]u8, b: *[1]u8)
+data d: *(x: P, y: P) = (x: ([1], [2]), y: P([3], [4]))
+```
+
+```ents
+type P = (a: *[1]u8, b: *[1]u8)
+func m(x: u32) -> *(x: P, y: P) => &(x: ([1], [2]), y: P([3], [4]))
+```
+
+```ents
+type P = (a: *u8, b: *u8)
+func m(x: u32) -> *(x: P, y: P) => &(x: (&1, &2), y: P(&3, &4))
+```
+
+```ents
+type City = (name: []u8, pop: u32)
+func g(c: City) -> u32 => c.pop
+func m(x: u32) -> u32 {
+  let t: (a: []u8, b: u32, c: City) = (a: "x", b: g(City("G", 1)), c: City("C", 2))
+  return t.a.len
+}
+```
+
+```ents
+type City = (name: []u8, pop: u32)
+func g(c: City) -> City => c
+func m(x: u32) -> u32 {
+  let t: [3]City = [("x", 1), g(City("G", 1)), ("C", 2)]
+  return t[0].name.len
+}
+```
+
+## What is written is what is emitted
+
+The code follows the source. A move of a many-pointer is the add that is written, by 0 and by a negative count too. A load has the width of its type and is then converted. Of a statement that is an expression alone, a read by itself is dropped and what is computed stays.
+
+```ents
+func f(p: *u16) -> u64 => (p.* to u32) to u64
+```
+
+```ents
+func a(m: [*]u8) -> u8 => (m + 0)[0]
+func b(m: [*]u32) -> u32 => m[0x40000000]
+func c(m: [*]mut u32) { m += 0 }
+func d(m: [*]u16) -> [*]u16 => m + -1
+func e(m: [*]u16) -> [*]u16 => m - -1
+```
+
+```ents
+type H = (a: u32, b: u32)
+data g: *mut H = mut (1, 2)
+func sl() -> []u32 => &[1, 2]
+func f(x: u32) { g.* = (x, sl()[x] ?? 86) }
+```
+
+```ents
+data xs = [1:u32, 2, 3, 4]
+func f() -> u32 {
+  xs[1]
+  return 1
+}
+```
+
+```ents
+data xs = [1:u32, 2, 3, 4]
+func g() -> u32 => 1
+func f(p: *u32, a: u32, b: u32, s: []u32, m: [*]u32) -> u32 {
+  xs[1]
+  p.*
+  a / b
+  a + b
+  s[a] ?? 7
+  m[a]
+  m[g()]
+  (p.*, g())
+  [a / b, 1]
+  a < b
+  s.len
+  s.ptr
+  return 1
+}
+```
+
+```ents
+type T = (n: u32, items: [4]u8, q: *[5]u8)
+func next() -> u32#3 => 1
+func g() -> *T => 8 as *T
+func f(p: **[4]u8, t: *T, table: *[3]T, pp: *[2]*[4]u8, h: *(*[4]u8, u8), i: u32#2, m: [*]*[4]u8, k: u32) -> u32 {
+  let a = p.*.len
+  let b = t.items.len
+  let c = t.q.len
+  let d = table[next()].items.len
+  let e = table[next()].q.len
+  let f2 = pp[i].len
+  let g2 = h.0.len
+  let h2 = g().items.len
+  let i2 = g().q.len
+  let j = m[k].len
+  let l = m[next()].len
+  let n = (m + k)[0].len
+  return a + b + c + d + e + f2 + g2 + h2 + i2 + j + l + n
+}
+```
+
+```ents
+func g() -> []u8 => "abc"
+func h() -> *[3]u8 => "abc"
+func k() -> [2]u8 => [1, 2]
+func f(c: bool, s: []u8, t: []u8, p: *[3]u8) -> u32 {
+  let a = g().len
+  let b = h().len
+  let d = k().len
+  let e = (if c { s } else { t }).len
+  let f2 = (if c { p } else { h() }).len
+  let g2 = [g().len, 2].len
+  let v: u64 = 5
+  return a + b + d + e + f2 + g2 + (v to u32)
+}
+```
+
+```ents
+func g() -> u32 => 1
+func f(a: u32, b: u32, x: f32) -> u32 {
+  a % b
+  x to i32
+  x within i32
+  a as *u8
+  (a / b) + g()
+  1 / a
+  a / 2
+  (a as i32) / -1
+  a << b
+  g() == 2 && a / b == 1
+  if a < b { a / b } else { 3 }
+  return 1
+}
+```
+
+```ents
+type H = (a: u32, b: u32)
+data g: *mut H = mut (1, 2)
+func sl() -> []u32 => &[1, 2]
+func f(x: u32) { g.* = (x, sl()[x] ?? 86) }
+```
+
+```ents
+type H = (a: u32, b: u32)
+func sl() -> []u32 => &[1, 2]
+func f(x: u32) -> u32 {
+  let p: H = (1, 2)
+  p = (x, sl()[x] ?? 86)
+  return p.a + p.b
+}
+```
+
+```ents
+type H = (a: u32, b: u32)
+func sl() -> []u32 => &[1, 2]
+func f(x: u32) -> H => (sl()[x] ?? 86, x)
+```
+
+```ents
+type H = (a: u32, b: u32)
+func sl() -> []u32 => &[1, 2]
+func h(p: H) -> u32 => p.a
+func f(x: u32) -> u32 => h((sl()[x] ?? 86, x))
+```
+
+```ents
+type H = (a: u32, b: u32)
+data g: *mut H = mut (1, 2)
+func sl() -> []u32 => &[1, 2]
+func f(x: u32) { g.* = (sl()[x] ?? 86, x) }
+```
+
+```ents
+type H = (a: u32, b: u32)
+data g: *mut H = mut (1, 2)
+func f(x: u32, s: []u32) { g.* = (x, s[x] ?? 86) }
+```
+
+```ents
+type H = (a: u32, b: u32)
+func f(x: u32, s: []u32) -> u32 {
+  let p: H = (1, 2)
+  p = (x, s[x] ?? 86)
+  let (a, b) = (s[x] ?? 86, x)
+  return p.a + p.b + a + b
+}
+```
+
+## What the errors say
+
+The sentences for what memory refuses: a literal where an address is wanted, a count that does not fit its array, an operator on a pointer, a typed 0 for a pointer, `mut` and `&` where they do nothing, and a loop over what has no elements.
+
+```ents
+def base = 0x40
+global bytes: []u8 = (0 as [*]u8, 0)
+func a() -> *u8 => (base - 64) as *u8
+func b() -> [*]u8 => 0 as [*]u8
+```
+
+```errors
+cannot cast 0 to [*]u8: a plain pointer is never 0: use ?[*]u8 with none, or a real address such as a data cell (an empty slice is &[])
+cannot cast (base - 64) to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell
+cannot cast 0 to [*]u8: a plain pointer is never 0: use ?[*]u8 with none, or a real address such as a data cell (an empty slice is &[])
+```
+
+```ents
+func a(p: *[!]u8) -> u32 => p.len
+func b(p: [*]u8) -> u32 => p.len
+func c(p: *[!]u8) -> u8 => p[0]
+```
+
+```errors
+*[!]u8 has no .len: its length is found by a scan for its zero, cstr_len(p)
+cannot get .len on unbounded array [*]u8 - length is unknown
+cannot index *[!]u8: loop over it (for x in p), or make it a slice with cstr(p)
+```
+
+```ents
+func w(p: *mut (u32, u32)) { p.0 = 1 }
+func v(p: *mut [3]u8) { }
+func f(x: u32) { w(&(x, 2))
+  v("abc") }
+data d: *[2]*mut u32 = [&5, &6]
+```
+
+```errors
+a literal is constant: write `mut 5` for a *mut u32
+a literal is constant: write `mut 6` for a *mut u32
+argument 1: a literal is constant, and a *mut (u32, u32) is writable: declare a `data` cell, store the values into it and use its name, or allocate the memory (lib/stack.ents)
+argument 1: a literal is constant, and a *mut [3]u8 is writable: declare a cell, `data name = mut "abc"`, and use its name, or allocate the memory (lib/stack.ents)
+```
+
+```ents
+data a @ 20 = 1.5
+```
+
+```errors
+cannot place a at 20: a f64 is aligned to 8 bytes
+```
+
+```ents
+func f() -> **u32 => &&5
+```
+
+```errors
+'&5' is already a pointer (*int(5)): drop the &
+```
+
+```ents
+func a(p: [3]u32) -> [3]u32 => p.*
+```
+
+```errors
+cannot use .* on [3]u32: p is the array's value already, so drop the .*
+```
+
+```ents
+data a: *[2]u8 = [300]
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+func a(x: u8) -> u8 {
+  let p: *[2]u8 = [x, 1]
+  return p[0]
+}
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&[x, 1]` for a *[2]u8
+```
+
+```ents
+type Ref = (p: *[3]i32, n: u32)
+data refs: *[1]Ref = [([1, 2], 3)]
+```
+
+```errors
+cannot assign 2 elements to *[3]i32
+```
+
+```ents
+func a(x: u8) -> **[2]u8 => &[x, 1]
+```
+
+```errors
+an element of **[2]u8 is laid out at compile time: its values must be constants
+```
+
+```ents
+func a() -> *mut [2]u8 {
+  let p: *mut [2]u8 = &[12]
+  return p
+}
+```
+
+```errors
+a literal is constant, and a *mut [2]u8 is writable: declare a cell, `data name: *mut [2]u8 = mut [12]`, and use its name, or allocate the memory (lib/stack.ents)
+cannot assign 1 element to *mut [2]u8
+```
+
+```ents
+func a() -> i32 => -&1
+func b(x: u8) -> *[2]u8 => & &[2, 3]
+```
+
+```errors
+'-' needs a number, not *int(1)
+'&[2, 3]' is already a pointer (*[2]int(2|3)): drop the &
+```
+
+```ents
+func a() -> *u8 => 0:u8
+```
+
+```errors
+cannot assign u8 to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell
+```
+
+```ents
+func a(p: *mut *u8, x: u8) { p.* = (x) }
+```
+
+```errors
+cannot assign u8 to *u8
+```
+
+```ents
+func a(p: *[2]u8, q: [2]u8) -> u32 => p & q
+```
+
+```errors
+'&' cannot be applied to *[2]u8 and [2]u8: a pointer moves by + and - alone
+```
+
+```ents
+func a(p: *mut [4] [0]f64) {}
+```
+
+```errors
+*mut [4][0]f64 is a sequence in memory of [0]f64, which has no size: its elements would have no addresses of their own
+```
+
+```ents
+data d: *mut [3]u8 = [1, 2, 3]
+data d: *mut [3]u8 = [1, 2, 3]
+```
+
+```errors
+a literal is constant: write `mut [1, 2, 3]` for a *mut [3]u8
+'d' is already declared
+```
+
+```ents
+func a(m: [*]u8) -> u32 {
+  let acc: u32 = 0
+  for j, x in (m, 0) { acc += j }
+  return acc
+}
+```
+
+```errors
+cannot iterate over ([*]u8, int(0)): use a count, a slice, or a pointer to a fixed-size array
+```
+
+```ents
+func a() -> *i64 => & &(1 << 40)
+```
+
+```errors
+'&(1 << 40)' is already a pointer (*int(1099511627776)): drop the &
+cannot assign int(1099511627776) to i32: write a type
+```
+
+```ents
+func f(x: u32) -> u32 => x
+data x = mut f(1)
+```
+
+```errors
+data value must be a literal (array, string, tuple, or scalar)
+mut goes before a literal (an array, a string, a tuple or a constructor), not before f(1)
+```
+
+```ents
+func f() -> u32 { let t: u32 = 0  for x in [] { t += 1 }  return t }
+```
+
+```errors
+cannot iterate over [0]int(): use a count, a slice, or a pointer to a fixed-size array
+```
+
+```ents
+func f(a: *[5]u64, rk: u32#5) -> u32 => &a[rk] as u32
+```
+
+```errors
+a[rk] as u32 on a u64 drops its high 32 bits: write a[rk] to u32 (a cast binds tighter than &: for the address of a[rk], write (&a[rk]) as u32)
+```
+
+```ents
+func a() -> *u8 => 'a'
+```
+
+```errors
+cannot assign 'a' to *u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("a")
+```
+
+```ents
+func f(s: []u8) -> u32 => s.len
+func g() -> *(u32, u32) => &(f([1, 2]), 5)
+```
+
+```ents
+func g(x: u8) { let p: *mut [2]u8 = &[300, 1] }
+```
+
+```errors
+a literal is constant, and a *mut [2]u8 is writable: declare a cell, `data name: *mut [2]u8 = mut [300, 1]`, and use its name, or allocate the memory (lib/stack.ents)
+cannot assign int(300) to u8
+```
+
+```ents
+func g(x: u8) { let p: *mut [2]u8 = &[12] }
+```
+
+```errors
+a literal is constant, and a *mut [2]u8 is writable: declare a cell, `data name: *mut [2]u8 = mut [12]`, and use its name, or allocate the memory (lib/stack.ents)
+cannot assign 1 element to *mut [2]u8
+```
+
+```ents
+func g(x: u8) { let p: *mut [2]u8 = &[x, 1] }
+```
+
+```errors
+a literal is constant, and a *mut [2]u8 is writable: declare a `data` cell, store the values into it and use its name, or allocate the memory (lib/stack.ents)
+```
+
+```ents
+data a: *[2]u8 = [300]
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+data a: *[2]u8 = [1; 3]
+```
+
+```errors
+cannot assign 3 elements to *[2]u8
+```
+
+```ents
+data a: *[2]u8 = [300; 3]
+```
+
+```errors
+cannot assign int(300) to u8
+cannot assign 3 elements to *[2]u8
+```
+
+```ents
+func g(x: u8) -> *[1](u8, []u8) => &[(x, &[x, 2])]
+```
+
+```ents
+type Ref = (p: *[3]i32, n: u32)
+data refs: *[1]Ref = [([1, 2], 3)]
+```
+
+```errors
+cannot assign 2 elements to *[3]i32
+```
+
+```ents
+type S = (a: []u8, n: u32)
+func h(x: u8) -> S => S([x], 5)
+```
+
+```errors
+field a: a literal is laid out in memory only where written so: write `&[x]` for a []u8
+```
+
+```ents
+type S = (a: *[2]u8, n: u32)
+func h(x: u8) -> S => S([x], 5)
+```
+
+```errors
+field a: cannot assign 1 element to *[2]u8
+```
+
+```ents
+func h(x: u8) { let p: *[2]u8 = [1] }
+```
+
+```errors
+cannot assign 1 element to *[2]u8
+```
+
+```ents
+func h(x: u8) { let p: *[2]u8 = [1; 3] }
+```
+
+```errors
+cannot assign 3 elements to *[2]u8
+```
+
+```ents
+func h(x: u8) { let p: [*]u8 = [1, x]
+  let q: *[!]u8 = [1, x] }
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&[1, x]` for a [*]u8
+a literal is laid out in memory only where written so: write `&[1, x]` for a *[!]u8
+```
+
+```ents
+func h(x: u8) { let p: [*]mut u8 = [1, x] }
+```
+
+```errors
+a literal is constant, and a [*]mut u8 is writable: declare a `data` cell, store the values into it and use its name, or allocate the memory (lib/stack.ents)
+```
+
+```ents
+func h(x: u8) { let p: *[2]u8 = (([1, x])) }
+```
+
+```errors
+a literal is laid out in memory only where written so: write `&[1, x]` for a *[2]u8
+```
+
+```ents
+func h(x: u8) { let p: *(u8, *[2]u8) = &(1, ([x, 2])) }
+```
+
+```ents
+type S = (a: *[2]u8, n: u32)
+func h(x: u8) -> *[2]*[2]u8 => &[if x > 1 { [1, 2] } else { [3, 4] }, [1, 1]]
+```
+
+```ents
+func h(x: u8) -> *[2]*[2]u8 => &[[x, 2], [1, 1]]
+```
+
+```errors
+an element of *[2]*[2]u8 is laid out at compile time: its values must be constants
+```
+
+```ents
+func h(x: u8) -> *[2]*u8 => &[&x, &1]
+```
+
+```errors
+'x' has no address: a variable is held in registers
+```
+
+```ents
+func h(x: u8) -> *[2]*(u8, u8) => &[&(x, 1), &(1, 1)]
+```
+
+```ents
+func a(x: f32) -> u32 => ((x))
+```
+
+```errors
+cannot assign f32 to u32
+```
+
+```ents
+func g(p: *u8) -> u32 => 1
+func a(x: u8) -> u32 => g((x))
+```
+
+```errors
+argument 1: cannot assign u8 to *u8
+```
+
+```ents
+func a(x: (u8, u8)) -> u32 => (x)
+```
+
+```errors
+cannot assign (u8, u8) to u32
+```
+
+```ents
+func a(x: []u8) -> *u8 => (x)
+```
+
+```errors
+cannot assign []u8 to *u8
+```
+
+```ents
+func a(x: u8) -> *u8 => (x + 1)
+```
+
+```errors
+cannot assign u8 to *u8
+```
+
+```ents
+func a() -> *i64 => & &(1 << 40)
+```
+
+```errors
+'&(1 << 40)' is already a pointer (*int(1099511627776)): drop the &
+cannot assign int(1099511627776) to i32: write a type
+```
+
+```ents
+func a() -> *i64 => &(1 << 40)
+```
+
+```ents
+func a() -> **i64 => & &(1 << 40)
+```
+
+```errors
+'&(1 << 40)' is already a pointer (*int(1099511627776)): drop the &
+cannot assign int(1099511627776) to i32: write a type
+```
+
+```ents
+func a() -> **i32 => & &(1 << 40)
+```
+
+```errors
+'&(1 << 40)' is already a pointer (*int(1099511627776)): drop the &
+cannot assign int(1099511627776) to i32: write a type
+```
+
+```ents
+func a() -> u32 => & &5
+```
+
+```errors
+'&5' is already a pointer (*int(5)): drop the &
+```
+
+```ents
+data s: []u32 = [1, 2]
+data p: *[1]*u8 = [s.ptr as *u8]
+data q: *[2]u32 = [s.len, s.ptr as u32]
+global g: [*]u32 = s.ptr
+func f() -> u32 => p as u32 + q as u32 + g as u32
+```
+
+```ents
+func f(m: [*]u16) -> [*]u16 => m + (5:u64)
+```
+
+```errors
+'+' cannot be applied to [*]u16 and u64
+```
+
+```ents
+func f(m: [*]u16) -> [*]u16 => m + 1.5
+```
+
+```errors
+'+' cannot be applied to [*]u16 and float(1.5)
+```
+
+```ents
+func f(m: [*]u16) -> [*]u16 => m - true
+```
+
+```errors
+'-' cannot be applied to [*]u16 and bool
+```
+
+```ents
+func f(m: [*]u16, k: i64) -> [*]u16 => m - k
+```
+
+```errors
+'-' cannot be applied to [*]u16 and i64
+```
+
+```ents
+func f(m: [*]u16, k: (u32, u32)) -> [*]u16 => m + k
+```
+
+```errors
+'+' cannot be applied to [*]u16 and (u32, u32)
+```
+
+```ents
+func f(m: [*]mut u16, k: f32) { m += k }
+```
+
+```errors
+'+=' cannot be applied to [*]mut u16 and f32
+```
+
+```ents
+func f(m: [*]u16, s: []u8) -> [*]u16 => m + s
+```
+
+```errors
+'+' cannot be applied to [*]u16 and []u8
+```
+
+```ents
+func f(m: [*]u16, k: u8, j: i16) -> [*]u16 => m + k - j
+```
+
+```ents
+func f(s: []u8) -> []u8 => s + 1
+```
+
+```errors
+'+' cannot be applied to []u8 and int(1)
+```
+
+```ents
+func f(s: []u8, t: []u8) -> u32 => s - t
+```
+
+```errors
+'-' cannot be applied to []u8 and []u8
+```
+
+```ents
+func f(s: []u8, p: *u8) -> u32 => p * s
+```
+
+```errors
+'*' cannot be applied to *u8 and []u8: a pointer moves by + and - alone
+```
+
+```ents
+func f(s: []u8) -> u32 => 4 & s
+```
+
+```errors
+'&' cannot be applied to int(4) and []u8
+```
+
+```ents
+func f(s: []mut u8) { s += 1 }
+```
+
+```errors
+'+=' cannot be applied to []mut u8 and int(1)
+```
+
+```ents
+func f(s: []u8, k: u32) -> u32 => k << s
+```
+
+```errors
+'<<' cannot be applied to u32 and []u8
+```
+
+```ents
+func f(s: []u8) -> []u8 => -s
+```
+
+```errors
+'-' needs a number, not []u8
+```
+
+```ents
+func f(p: [*]u8) -> u32 => p << 1
+```
+
+```errors
+'<<' cannot be applied to [*]u8 and int(1): a pointer moves by + and - alone
+```
+
+```ents
+func f(p: [*]u8, k: u32) -> u32 => k >> p
+```
+
+```errors
+'>>' cannot be applied to u32 and [*]u8: a pointer moves by + and - alone
+```
+
+```ents
+func f(p: *u8, k: u32) -> u32 => p <<< k
+```
+
+```errors
+'<<<' cannot be applied to *u8 and u32: a pointer moves by + and - alone
+```
+
+```ents
+func f(p: [*]mut u8) { p <<= 1 }
+```
+
+```errors
+'<<=' cannot be applied to [*]mut u8 and int(1): a pointer moves by + and - alone
+```
+
+```ents
+func f(p: [*]u8, q: [*]u8) -> u32 => p << q
+```
+
+```errors
+'<<' cannot be applied to [*]u8 and [*]u8: a pointer moves by a number of elements
+```
+
+## What a test build checks
+
+A test build checks what the program is otherwise trusted with: a number cast to a plain pointer is not 0, and a global of a pointer type that is declared with no value is set before it is read. These tests pass with the checks in place. What a failing one says is in the reference (12.5), and no example here can state it.
+
+```ents
+global gen: *mut u32
+global heap: (len: u32, items: [*]mut u32)
+data cell: *mut u32 = mut 5
+data cells: *mut [2]u32 = mut [5, 6]
+func draw() -> u32 => gen.*
+test "a part that is no pointer is read before any is set" { assert heap.len == 0 }
+test "a global is set before it is read" {
+  gen = cell
+  heap.items = cells as [*]mut u32
+  assert draw() == 5 && heap.items[1] == 6
+}
+test "what a test sets stays set" { assert draw() == 5 }
+```
+
+```ents
+func at(x: u32) -> *u8 => x as *u8
+func wide(x: u64) -> [*]u8 => x to [*]u8
+data d = "abc"
+test "a number that is an address" {
+  assert at(d as u32 + 1).* == 'b'
+  assert wide(0x100000000 + (d as u64))[2] == 'c'
+}
+test "a constant" { assert ((16 as *u8) as u32) == 16 }
+```
+
+```ents
+func must(x: u32) -> u32 {
+  assert x > 1
+  return x
+}
+inline func first(x: u32) -> u32 {
+  assert x > 1
+  return x
+}
+test "asserts of functions that hold" { assert must(2) == 2 && first(3) == 3 }
+```
+
 <!-- spec:end -->

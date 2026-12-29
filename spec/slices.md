@@ -1109,4 +1109,183 @@ func f(s: []u8) -> u8 => s[4294967294] ?? 0
 4294967294 doesn't fit i32: write 4294967294:u32
 ```
 
+## A range given to a variable
+
+A range is a slice: given to a variable, a parameter, a result or a field it is its address and its length. A move of a many-pointer beside it is the add that is written.
+
+```ents
+type H = (n: u32, q: *[4]u16)
+func f(h: *H, s: []u16) -> u32 {
+  s = h.q[1..3]
+  return s.len
+}
+```
+
+```ents
+type H = (n: u32, q: *[4]u16)
+func f(h: *H, s: []u16) -> u32 {
+  let t = h.q[1..3]
+  return t.len
+}
+```
+
+```ents
+type H = (n: u32, q: *[4]u16)
+func g(s: []u16) -> u32 => s.len
+func f(h: *H) -> u32 => g(h.q[1..3])
+```
+
+```ents
+type H = (n: u32, q: *[4]u16)
+func f(h: *H) -> []u16 => h.q[1..3]
+```
+
+```ents
+type H = (n: u32, q: *[4]u16)
+func f(h: *H) -> []u16 {
+  return h.q[1..3]
+}
+```
+
+```ents
+func f(m: [*]u8, n: u32) -> u8 => m[0] + (m + 0)[1] + (m + n)[0] + m[1]
+```
+
+```ents
+func f(m: [*]u32) -> u32 => m[0x40000000] + m[0x3fffffff] + m[1]
+```
+
+```ents
+func f(m: [*]mut u32, k: i32) { m += 0  m -= 0  m += 1  m -= 1  m += -1  m += k }
+```
+
+```ents
+func f(m: [*]u16) -> [*]u16 => m + (5:u64)
+```
+
+```errors
+'+' cannot be applied to [*]u16 and u64
+```
+
+```ents
+data d = [1:u32, 2, 3]
+func f(n: u32) -> u32 => (d as [*]u32 + 0)[n] + (d as [*]u32 + 1)[0]
+```
+
+```ents
+func f(p: *i16, q: *u8, r: *i32) -> i64 => (p.* to i32) to i64 + (q.* to i32) to i64 + (r.* to i64) + (p.* to u32) to i64
+```
+
+```ents
+func g() -> []u8 => "abc"
+func f() -> u32 {
+  let v: u64 = 5
+  let n = g().len + g().len
+  let w: u64 = 5
+  return n + (v to u32) + g().len + (w to u32)
+}
+```
+
+```ents
+type H = (n: u32, q: *[4]u16)
+func f(h: *H, s: []u16) -> u32 {
+  s = h.q[1..3]
+  return s.len
+}
+```
+
+```ents
+func g() -> *[4]u16 => &[1, 2, 3, 4]
+func f(s: []u16) -> u32 {
+  s = g()[1..3]
+  return s.len
+}
+```
+
+```ents
+type H = (n: u32, q: *[4]u16)
+func f(h: *H, s: []u16, t: []u16) -> u32 {
+  (s, t) = (h.q[1..3], h.q[0..1])
+  return s.len
+}
+```
+
+```ents
+type H = (n: u32, q: *[4]u16, r: []u16)
+func f(h: *mut H) {
+  h.r = h.q[1..3]
+}
+```
+
+```ents
+type H = (n: u32, q: *[4]u16)
+func f(h: *H, s: []u16, i: u32) -> u32 {
+  s = h.q[..3]
+  s = h.q[2..]
+  s = h.q[..]
+  return s.len
+}
+```
+
+## A fallback for a range
+
+The fallback of `??` on a range is given for the type of the place the value goes to.
+
+```ents
+data buf: []mut u8 = mut [0:u8; 20]
+func fill(buf: []mut u8) -> u32 => buf.len
+func f() -> u32 => fill(buf[2..] ?? "")
+```
+
+```errors
+a literal is constant: write `[]` for an empty []mut u8
+```
+
+```ents
+data buf: []mut u8 = mut [0:u8; 20]
+func fill(buf: []mut u8) -> u32 => buf.len
+func f() -> u32 => fill(buf[2..] ?? "ab")
+```
+
+```errors
+a literal is constant, and a []mut u8 is writable: declare a cell, `data name = mut "ab"`, and use its name, or allocate the memory (lib/stack.ents)
+```
+
+```ents
+data buf: []mut u8 = mut [0:u8; 20]
+func fill(buf: []mut u8) -> u32 => buf.len
+func f() -> u32 {
+  let s = buf[2..] ?? "ab"
+  let t = buf[2..] ?? ""
+  let u = buf[2..] ?? &[1, 2]
+  return fill(s) + fill(t) + fill(u)
+}
+```
+
+```errors
+a literal is constant, and a []mut u8 is writable: declare a cell, `data name = mut "ab"`, and use its name, or allocate the memory (lib/stack.ents)
+a literal is constant: write `[]` for an empty []mut u8
+a literal is constant, and a []mut u8 is writable: declare a cell, `data name: []mut u8 = mut [1, 2]`, and use its name, or allocate the memory (lib/stack.ents)
+```
+
+```ents
+func fill(buf: []mut u8) -> u32 => buf.len
+func f() -> u32 {
+  let s: []mut u8 = ""
+  let t: *mut [0]u8 = ""
+  let u: [*]mut u8 = ""
+  return 0
+}
+data e: []mut u8 = ""
+data g: *mut [0]u8 = ""
+```
+
+```errors
+a literal is constant: write `[]` for an empty []mut u8
+a literal is constant: write `mut ""` for a *mut [0]u8
+a literal is constant: write `[]` for an empty []mut u8
+a literal is constant, and a *mut [0]u8 is writable: declare a cell, `data name = mut ""`, and use its name, or allocate the memory (lib/stack.ents)
+a literal is constant, and a [*]mut u8 is writable: declare a cell, `data name = mut ""`, and use its name, or allocate the memory (lib/stack.ents)
+```
+
 <!-- spec:end -->
