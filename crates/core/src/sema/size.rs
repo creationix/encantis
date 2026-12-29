@@ -715,6 +715,12 @@ fn find_in_expr(e: &Expr, spans: &[Span], found: &mut Option<TyId>) {
             find_in_expr(index, spans, found);
             find_in_expr(fallback, spans, found);
         }
+        ExprKind::Range { of, start, end, .. } => {
+            find_in_expr(of, spans, found);
+            for bound in start.iter().chain(end.iter()) {
+                find_in_expr(bound, spans, found);
+            }
+        }
         ExprKind::Cell { stores, .. } => {
             for (_, value) in stores {
                 find_in_expr(value, spans, found);

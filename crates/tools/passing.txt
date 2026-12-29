@@ -136,6 +136,7 @@ docs/encantis.md 5a5bd2539ecd90e2
 docs/encantis.md 5ae306b5ab7c25f8
 docs/encantis.md 5b345530c4d46a62
 docs/encantis.md 5b6c0d3ed208532d
+docs/encantis.md 5d1839588166aee1
 docs/encantis.md 5d1be5c69edb0282
 docs/encantis.md 5e2192ed1754abb2
 docs/encantis.md 60d20af68b0f680b
@@ -207,6 +208,7 @@ docs/encantis.md 99e2bd737668ffb5
 docs/encantis.md 9a1b9cbf1a4934a5
 docs/encantis.md 9b57f595d8809665
 docs/encantis.md 9c23264a8acf97e6
+docs/encantis.md 9dd977fd4f461784
 docs/encantis.md 9dfd2cea2ec5edd6
 docs/encantis.md 9eb60479647e13e4
 docs/encantis.md a0b81d8d1d2a02bb
@@ -310,6 +312,8 @@ docs/encantis.md f3cec6ae62fc8d0f
 docs/encantis.md f3da71f79b9e19a4
 docs/encantis.md f40c137c5587d010
 docs/encantis.md f43ae77392af543f
+docs/encantis.md f49f7bc03a2b5dbe
+docs/encantis.md f656f6cb3558e022
 docs/encantis.md f7f4c52af39c0e07
 docs/encantis.md f8e8dc8509d55775
 docs/encantis.md fa5bcb4b06b7b7f0
@@ -337,6 +341,7 @@ learn/functions.md b84ad09f0f49727c
 learn/functions.md bf448b580715a8ac
 learn/functions.md c31391923d6b5841
 learn/memory.md 34deccc0d276d87a
+learn/memory.md 833b6ff7cdbea69d
 learn/memory.md 90f768d171465c4a
 learn/memory.md cb829f83151941d8
 learn/memory.md cda4a5c8445c1b8b
@@ -372,6 +377,7 @@ learn/wasm.md ad894275680db76d
 learn/wasm.md c2ca6f27f4a4a20e
 learn/wasm.md c48a0e32730e65fa
 learn/wasm.md c83ed1d5e68a1fbe
+learn/wasm.md cfd90a618dc9d55e
 learn/wasm.md d1e634398c910074
 learn/wasm.md df2dc82f3cab4d98
 learn/wasm.md e54f060079a8f5b8
@@ -392,9 +398,11 @@ spec/checks.md 2db8a86223d68109
 spec/checks.md 2f92782319bc1494
 spec/checks.md 32383f944824e7bd
 spec/checks.md 32aa5f899b91b595
+spec/checks.md 3468b8f0a9625370
 spec/checks.md 3471780106dda26b
 spec/checks.md 3803ababf8823a9c
 spec/checks.md 3886d839a2af6381
+spec/checks.md 3c8ed9a1845d8e60
 spec/checks.md 42fea80ffd9fa9ff
 spec/checks.md 4467f4c38141e88b
 spec/checks.md 46284d318ac3cfe0
@@ -427,6 +435,7 @@ spec/checks.md 806666a0a3d1bb34
 spec/checks.md 807c72535261ce33
 spec/checks.md 8155a93bca2563cc
 spec/checks.md 815ff141bf582c6a
+spec/checks.md 82b2b94e263999e4
 spec/checks.md 833106f6c79ef5c0
 spec/checks.md 87c460d089a6c7bf
 spec/checks.md 87f5ed7897490a1e
@@ -438,6 +447,7 @@ spec/checks.md 8ea23a8a1d22851d
 spec/checks.md 91b72cc786c3a7e5
 spec/checks.md 9226ddfa11ad13c5
 spec/checks.md 94a8df346eb306d8
+spec/checks.md 95c92b52eaba314f
 spec/checks.md 9962ad64dcac43d5
 spec/checks.md 9b0738649186c364
 spec/checks.md 9ce51a464bf1f00a
@@ -449,9 +459,11 @@ spec/checks.md ab35c27c4ce9bb43
 spec/checks.md af97bf0682b00544
 spec/checks.md b3b170d0aac797b4
 spec/checks.md b918b22d3d9991aa
+spec/checks.md bbcd10ea45b6187f
 spec/checks.md bd30ddad52f0b449
 spec/checks.md c241837b60fa1881
 spec/checks.md c32d0676ff09ff9f
+spec/checks.md c3c67ef84ad4d1b9
 spec/checks.md c59f6cd96e277c22
 spec/checks.md c6b9aa697922e07b
 spec/checks.md c9f0ca8ad2558f37

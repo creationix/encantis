@@ -861,6 +861,7 @@ impl<'a> Checker<'a> {
                 let value = self.infer(*expr);
                 self.index(value, *index, span)
             }
+            ast::ExprKind::Range { expr, from, to } => self.range(*expr, *from, *to, span),
             ast::ExprKind::Tuple(args) => self.tuple_literal(args, span, None),
             ast::ExprKind::Array(elements) => self.array_literal(elements, span, None),
             ast::ExprKind::Repeat { value, count } => self.repeat(*value, *count, span),
@@ -877,7 +878,6 @@ impl<'a> Checker<'a> {
                     ast::ExprKind::Unit => "() as a value",
                     ast::ExprKind::Type(_) => "a type as an argument",
                     ast::ExprKind::Pun { .. } => "a view of memory as a type",
-                    ast::ExprKind::Range { .. } => "an index",
                     _ => "this expression",
                 };
                 self.unsupported(span, what);

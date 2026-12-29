@@ -2310,6 +2310,10 @@ impl<'a> Checker<'a> {
         if self.types().open(elem) {
             self.unsupported(of.span, "a type that names itself, read where it is declared");
         }
+        // (a range that has a start is walked from its start to its end)
+        if matches!(of.kind, hir::ExprKind::Range { start: Some(_), .. }) {
+            self.unsupported(of.span, "a loop over a range that has a start");
+        }
         self.frames.push(Frame {
             kind: FrameKind::Loop,
             label: None,

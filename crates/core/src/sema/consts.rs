@@ -317,6 +317,21 @@ pub fn constant_value(e: &Expr, convert: &dyn Fn(Conversion, &Const, TyId, TyId)
     match &e.kind {
         ExprKind::Const(c) => Some(c.clone()),
         ExprKind::Size(bytes) => Some(Const::Int(BigInt::from(*bytes))),
+        // The length of a range of constant bounds: its end minus its start
+        ExprKind::Part { of, index: 1 } => match &of.kind {
+            ExprKind::Range { start, end, len, .. } => {
+                let bound = |bound: &Option<Box<Expr>>, unwritten: Option<u32>| match bound {
+                    Some(bound) => match value(bound)? {
+                        Const::Int(n) => Some(n),
+                        _ => None,
+                    },
+                    None => unwritten.map(BigInt::from),
+                };
+                let (start, end) = (bound(start, Some(0))?, bound(end, *len)?);
+                (end >= start).then(|| Const::Int(end - start))
+            }
+            _ => None,
+        },
         ExprKind::Neg(a) => match value(a)? {
             Const::Float(f) => Some(Const::Float(Float::computed(-f.value))),
             _ => None,

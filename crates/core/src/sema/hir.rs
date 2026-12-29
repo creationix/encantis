@@ -266,6 +266,12 @@ impl Expr {
                 index.each(visit);
                 fallback.each(visit);
             }
+            ExprKind::Range { of, start, end, .. } => {
+                of.each(visit);
+                for bound in start.iter().chain(end.iter()) {
+                    bound.each(visit);
+                }
+            }
             ExprKind::Cell { stores, .. } => stores.iter().for_each(|(_, value)| value.each(visit)),
             ExprKind::Tuple { parts, .. } => parts.iter().for_each(|part| part.each(visit)),
             ExprKind::Binary(_, a, b)
@@ -416,6 +422,17 @@ pub enum ExprKind {
         size: u32,
         fallback: Box<Expr>,
         place: bool,
+    },
+    /// `xs[a..b]`, proven to fit: the slice of the elements of `of` from
+    /// `start` (0 where none is written) up to `end` (the length where
+    /// none is). `of` is a slice, the address of an array of `len`
+    /// elements, or a many-pointer; an element is `size` bytes.
+    Range {
+        of: Box<Expr>,
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+        len: Option<u32>,
+        size: u32,
     },
     /// The address `offset` bytes on from `base`: `&p.x`
     Offset {

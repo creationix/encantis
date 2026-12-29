@@ -252,6 +252,7 @@ fn expr_has_assert(e: &Expr) -> bool {
         ExprKind::At { address: a, .. } | ExprKind::Offset { base: a, .. } => expr_has_assert(a),
         ExprKind::Move { base, index, .. } => expr_has_assert(base) || expr_has_assert(index),
         ExprKind::Checked { of, index, fallback, .. } => expr_has_assert(of) || expr_has_assert(index) || expr_has_assert(fallback),
+        ExprKind::Range { of, start, end, .. } => expr_has_assert(of) || start.iter().chain(end.iter()).any(|bound| expr_has_assert(bound)),
         ExprKind::Cell { stores, .. } => stores.iter().any(|(_, value)| expr_has_assert(value)),
         ExprKind::Error | ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::Global(_) | ExprKind::Data(_) | ExprKind::Stored => false,
     }
@@ -1074,6 +1075,11 @@ impl<'a> FuncLower<'a> {
                     }
                 }
             }
+            // (a range is its address and its count, where nothing is kept for them)
+            ExprKind::Range { .. } => match self.expr(e).0 {
+                Instr::Seq(_, parts) => parts,
+                whole => vec![whole],
+            },
             // (a literal given its type is the literal)
             ExprKind::Convert(_, inner) if self.compound(ty) => self.values(inner),
             ExprKind::At { address, offset, .. } if self.compound(ty) => {
@@ -1138,7 +1144,19 @@ impl<'a> FuncLower<'a> {
         match stmt {
             Stmt::Set(target, value) => {
                 let regs = self.registers(target);
-                let value = self.values(value);
+                let mut value = self.values(value);
+                // (what a range keeps is kept first, and its two values set apart)
+                if let [Instr::Block { label, result, body }] = value.as_mut_slice() {
+                    if label.is_empty() && result.len() == 2 && body.len() > 2 && regs.ids.len() == 2 {
+                        let parts = body.split_off(body.len() - 2);
+                        if self.split(&parts, 2) {
+                            out.append(body);
+                            value = parts;
+                        } else {
+                            body.extend(parts);
+                        }
+                    }
+                }
                 self.set_registers(&regs, value, out);
             }
             Stmt::Store(place, value) => self.store(place, value, out),
@@ -1477,6 +1495,7 @@ impl<'a> FuncLower<'a> {
             At { address: a, .. } | Offset { base: a, .. } => expr(a),
             Move { base, index, .. } => expr(base) || expr(index),
             Checked { of, index, fallback, .. } => expr(of) || expr(index) || expr(fallback),
+            Range { of, start, end, .. } => expr(of) || start.iter().chain(end.iter()).any(|bound| expr(bound)),
             Cell { stores, .. } => stores.iter().any(|(_, value)| expr(value)),
             Error | Const(_) | Local(_) | Global(_) | Size(_) | Data(_) | Stored => false,
         }
@@ -1674,6 +1693,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::Checked { of, index, len, size, fallback, place } => {
                 (self.checked(e, of, index, *len, *size, fallback, *place), true)
             }
+            ExprKind::Range { of, start, end, len, size } => (self.range(e, of, (start.as_deref(), end.as_deref()), *len, *size), true),
             // (the address is added as it is written: `&p.x` wraps, where a
             // load takes the offset as its own)
             ExprKind::Offset { base, offset } => {

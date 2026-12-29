@@ -1232,9 +1232,14 @@ impl<'a> Checker<'a> {
                 _ => Expr { kind: ExprKind::Data(data), ty: is(ty), span },
             },
             // (data sees no data declared below it)
-            DataState::Pending => {
+            DataState::Pending if self.in_data => {
                 let name = span.text(self.source).to_string();
                 self.error(span.start, format!("unknown identifier '{name}'"));
+                Expr::error(span)
+            }
+            // (a def that a type measures reads it before it is laid out)
+            DataState::Pending => {
+                self.unsupported(span, "data read by a def before the data is laid out");
                 Expr::error(span)
             }
             DataState::Refused => Expr::error(span),
@@ -1265,6 +1270,135 @@ impl<'a> Checker<'a> {
 
     /// An index as it is used: an integer of at most 32 bits.
     fn index_value(&mut self, index: ExprId) -> Option<Expr> {
+        self.index_or_bound(index, "an index")
+    }
+
+    /// `xs[a..b]`: the slice of a part of a sequence in memory, with no
+    /// copy (reference 4.8). It is a `[]T` where its bounds are proven to
+    /// fit, which `range_proven` says.
+    pub fn range(&mut self, of: ExprId, from: Option<ExprId>, to: Option<ExprId>, span: Span) -> Expr {
+        let value = self.infer(of);
+        let written = {
+            let mut shown = Vec::new();
+            self.branch_types(&value, &mut shown);
+            shown.pop().unwrap_or_default()
+        };
+        let value = self.defaulted(value, Taken::Nothing);
+        // A bound is what an index is
+        let start = from.map(|bound| self.index_or_bound(bound, "a range bound"));
+        let end = to.map(|bound| self.index_or_bound(bound, "a range bound"));
+        if value.is_error() {
+            return Expr::error(span);
+        }
+        // (a fixed array in memory is ranged where it is there)
+        let (value, _) = self.sequence(value);
+        let ty = value.ty();
+        let (elem, mutable, len) = match *self.types().kind(ty) {
+            TyKind::Slice { mutable, of } => (of, mutable, None),
+            TyKind::Many { mutable, to: elem } => {
+                if to.is_none() {
+                    self.error(span.start, "a range on a many-pointer needs an end: it has no length");
+                    return Expr::error(span);
+                }
+                (elem, mutable, None)
+            }
+            TyKind::Terminated { .. } => {
+                let (shown, text) = (self.show(ty), value.span.text(self.source));
+                self.error(span.start, format!("cannot take a range of {shown}: make it a slice with cstr({text})"));
+                return Expr::error(span);
+            }
+            TyKind::Pointer { mutable, to } if self.types().is_array(to) => {
+                let TyKind::Array { len, elem } = *self.types().kind(to) else { unreachable!() };
+                (elem, mutable, Some(len))
+            }
+            _ => {
+                let hint = self
+                    .address_hint(&value, None, false)
+                    .unwrap_or_else(|| ": use a slice or a pointer to an array of N elements, *[N]T".to_string());
+                self.error(span.start, format!("cannot take a range of {written}{hint}"));
+                return Expr::error(span);
+            }
+        };
+        // (a refused bound has its error)
+        if matches!(start, Some(None)) || matches!(end, Some(None)) {
+            return Expr::error(span);
+        }
+        let (start, end) = (start.flatten(), end.flatten());
+        let slice = matches!(self.types().kind(ty), TyKind::Slice { .. });
+        let many = matches!(self.types().kind(ty), TyKind::Many { .. });
+        // Two constants on a `*[N]T` are in range, or an error
+        let number = |this: &Self, bound: &Option<Expr>| {
+            bound.as_ref().and_then(|b| this.index_number(b)).and_then(|c| match c {
+                Const::Int(n) => Some(n),
+                _ => None,
+            })
+        };
+        if let Some(n) = len {
+            let s = if start.is_some() { number(self, &start) } else { Some(BigInt::from(0)) };
+            let e = if end.is_some() { number(self, &end) } else { Some(BigInt::from(n)) };
+            if let (Some(s), Some(e)) = (s, e) {
+                if s < BigInt::from(0) || s > e || e > BigInt::from(n) {
+                    let shown = self.show(ty);
+                    self.error(span.start, format!("range {s}..{e} is out of bounds for {shown}"));
+                    return Expr::error(span);
+                }
+            }
+        }
+        if !many && !self.range_proven(start.as_ref(), end.as_ref(), if slice { None } else { len }) {
+            // (else it is an optional, none where it does not fit)
+            self.unsupported(span, "range proofs: an integer that may be proven to fit a narrower type");
+            return Expr::error(span);
+        }
+        let size = self.types().size(elem) as u32;
+        let ty = self.program.types.slice(mutable, elem);
+        Expr {
+            kind: ExprKind::Range { of: Box::new(value), start: start.map(Box::new), end: end.map(Box::new), len, size },
+            ty: is(ty),
+            span,
+        }
+    }
+
+    /// Whether a range fits what it is taken of: its start is at most
+    /// its end, and its end at most the length, `len` of a `*[N]T` and
+    /// unknown of a slice. A start not written is 0 and an end not
+    /// written is the length. This is the one place that is asked: it
+    /// knows a constant, and the most a value of its type can be.
+    fn range_proven(&self, start: Option<&Expr>, end: Option<&Expr>, len: Option<u32>) -> bool {
+        // What a bound is, where it is a constant, and the most it can be
+        let amount = |bound: &Expr| -> (Option<BigInt>, BigInt) {
+            match self.index_number(bound).and_then(|c| match c {
+                Const::Int(n) => Some(n),
+                _ => None,
+            }) {
+                Some(n) => (Some(n.clone()), n),
+                None => {
+                    let ty = bound.ty();
+                    let most = match self.types().bound(ty) {
+                        Some(bound) => BigInt::from(bound) - 1,
+                        None => (BigInt::from(1) << self.types().int(ty).map_or(32, |(bits, _)| bits)) - 1,
+                    };
+                    (None, most)
+                }
+            }
+        };
+        let zero = BigInt::from(0);
+        // The least the end can be, and the most the length lets it be
+        let (least_end, ends) = match (end.map(amount), len) {
+            (None, Some(n)) => (BigInt::from(n), true),
+            (None, None) => (zero.clone(), true),
+            (Some((value, most)), len) => {
+                let limit = len.map_or(zero.clone(), BigInt::from);
+                (value.unwrap_or(zero.clone()), most <= limit)
+            }
+        };
+        let starts = match start.map(amount) {
+            None => true,
+            Some((_, most)) => most <= least_end && most >= zero,
+        };
+        starts && ends
+    }
+
+    fn index_or_bound(&mut self, index: ExprId, what: &str) -> Option<Expr> {
         let at = self.ast.expr(index).span.start;
         let value = self.infer(index);
         if value.is_error() {
@@ -1276,7 +1410,7 @@ impl<'a> Checker<'a> {
         };
         if !integer {
             let shown = self.show_ty(&value.ty);
-            self.error(at, format!("an index must be an integer of at most 32 bits, not {shown}"));
+            self.error(at, format!("{what} must be an integer of at most 32 bits, not {shown}"));
             return None;
         }
         let value = self.defaulted(value, Taken::Nothing);
@@ -1886,6 +2020,12 @@ impl<'a> Checker<'a> {
         if named || !self.reaches_memory(target) {
             return None;
         }
+        // (a range assigned to is filled or copied into: reference 4.8)
+        if let ast::ExprKind::Range { .. } = &self.ast.expr(self.ungrouped(target)).kind {
+            let span = self.ast.expr(target).span;
+            self.unsupported(span, "an assignment to a range, which fills it or copies into it");
+            return Some(Expr::error(span));
+        }
         // (an element written is refused another way than one read)
         if let ast::ExprKind::Index { index, .. } = &self.ast.expr(self.ungrouped(target)).kind {
             self.writing = Some(*index);
@@ -1912,7 +2052,8 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         match &ast.expr(target).kind {
             ast::ExprKind::Paren(inner) => self.reaches_memory(*inner),
-            ast::ExprKind::Deref(_) => true,
+            // (a range is of what lies in memory)
+            ast::ExprKind::Deref(_) | ast::ExprKind::Range { .. } => true,
             ast::ExprKind::Ident(name) => self.name_is_pointer(name),
             // (the address and the length of a slice in registers are two of them)
             ast::ExprKind::Field { expr, name }

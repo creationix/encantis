@@ -444,6 +444,108 @@ impl FuncLower<'_> {
         }
     }
 
+    /// `xs[a..b]`, proven to fit (reference 4.8): the address of what it
+    /// is taken of plus the bytes of its start, and its end minus its
+    /// start. Each part is read where it stands where it is a local or a
+    /// constant that nothing after it sets, and else kept in a local
+    /// named after the range, so that it is computed once and in order.
+    pub(super) fn range(
+        &mut self,
+        e: &Expr,
+        of: &Expr,
+        (start, end): (Option<&Expr>, Option<&Expr>),
+        len: Option<u32>,
+        size: u32,
+    ) -> Instr {
+        let at = e.span.start;
+        let slice = matches!(self.program.types.kind(of.ty()), TyKind::Slice { .. });
+        let object = self.values(of);
+        let start = start.map(|bound| self.kept(bound));
+        let given = end.map(|bound| self.kept(bound));
+        let mut setup: Vec<Instr> = Vec::new();
+        let keep = |lower: &mut Self, code: Instr, name: &str, rest: &[&Instr], setup: &mut Vec<Instr>| -> Instr {
+            let simple = matches!(code, Instr::LocalGet(_) | Instr::I32Const(_));
+            if simple && !rest.iter().any(|later| sets_local_of(std::slice::from_ref(*later), &code)) {
+                return code;
+            }
+            let local = lower.named_local(format!("__sl_{name}_{at}"), ValType::I32, at);
+            setup.push(Instr::LocalSet(local, Box::new(code)));
+            Instr::LocalGet(local)
+        };
+        let bounds: Vec<&Instr> = start.iter().chain(given.iter()).collect();
+        let (ptr, length) = if slice {
+            if self.split(&object, 2) {
+                let mut parts = object.into_iter();
+                let (p, n) = (parts.next().unwrap(), parts.next().unwrap());
+                let after: Vec<&Instr> = std::iter::once(&n).chain(bounds.iter().copied()).collect();
+                let ptr = keep(self, p, "p", &after, &mut setup);
+                let n = n.clone();
+                (ptr, Some(keep(self, n, "n", &bounds, &mut setup)))
+            } else {
+                let (p, n) = (
+                    self.named_local(format!("__sl_p_{at}"), ValType::I32, at),
+                    self.named_local(format!("__sl_n_{at}"), ValType::I32, at),
+                );
+                setup.extend(object);
+                setup.push(Instr::LocalTake(n));
+                setup.push(Instr::LocalTake(p));
+                (Instr::LocalGet(p), Some(Instr::LocalGet(n)))
+            }
+        } else {
+            let pointer = object.into_iter().next().unwrap_or(Instr::I32Const(0));
+            (keep(self, pointer, "p", &bounds, &mut setup), len.map(|n| Instr::I32Const(n as i32)))
+        };
+        let same = |a: &Instr, b: &Instr| format!("{a:?}") == format!("{b:?}");
+        let written = start.clone();
+        let first = match start {
+            Some(code) => keep(self, code, "a", &given.iter().collect::<Vec<_>>(), &mut setup),
+            None => Instr::I32Const(0),
+        };
+        // An end that is the start plus a count, `p[at..at + n]`, has that
+        // count, as wrapping arithmetic gives it
+        let added = match (&written, &given) {
+            (Some(written), Some(Instr::Op(Op::I32Add, sum))) if same(written, &first) && sum.len() == 2 => {
+                if same(&sum[0], &first) {
+                    Some(sum[1].clone())
+                } else if same(&sum[1], &first) && !sets_local_of(std::slice::from_ref(&sum[0]), &first) {
+                    Some(sum[0].clone())
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let known = |code: &Instr| match code {
+            Instr::I32Const(n) if *n >= 0 => Some(*n as u32),
+            _ => None,
+        };
+        let count = match added {
+            Some(added) => keep(self, added, "b", &[], &mut setup),
+            None => {
+                let last = given.or(length).unwrap_or(Instr::I32Const(0));
+                let last = keep(self, last, "b", &[], &mut setup);
+                if known(&first) == Some(0) {
+                    last
+                } else {
+                    Instr::op2(Op::I32Sub, last, first.clone())
+                }
+            }
+        };
+        // (a constant offset wraps as the product would)
+        let address = match known(&first) {
+            Some(0) => ptr,
+            Some(a) => Instr::op2(Op::I32Add, ptr, Instr::I32Const(a.wrapping_mul(size) as i32)),
+            None if size == 1 => Instr::op2(Op::I32Add, ptr, first),
+            None => Instr::op2(Op::I32Add, ptr, Instr::op2(Op::I32Mul, first, Instr::I32Const(size as i32))),
+        };
+        if setup.is_empty() {
+            return Instr::Seq(2, vec![address, count]);
+        }
+        setup.push(address);
+        setup.push(count);
+        Instr::Block { label: String::new(), result: vec![ValType::I32, ValType::I32], body: setup }
+    }
+
     /// `for x in xs` over a sequence in memory (`Stmt::Each`, reference
     /// 11.3). A pointer walks from the first element by the element's
     /// size, and each pass loads the element it is at, so none needs a
