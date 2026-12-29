@@ -2836,11 +2836,14 @@ impl<'a> Checker<'a> {
                 Ty::Lit(set) if !set.is_int() => Some(set),
                 _ => None,
             });
-            let operand = self.cast_operand(integer.span);
-            let to = self.float_shown();
+            // (the operand as it is written is looked for only where it is said)
             let message = match (float, literal) {
-                (Some(float), _) => Some(format!("an integer never becomes a float implicitly: write {operand} to {}", types.show(float))),
+                (Some(float), _) => {
+                    let operand = self.cast_operand(integer.span);
+                    Some(format!("an integer never becomes a float implicitly: write {operand} to {}", types.show(float)))
+                }
                 (None, Some(set)) => {
+                    let (operand, to) = (self.cast_operand(integer.span), self.float_shown());
                     Some(format!("float literal {} meets {}: write {operand} to {to}", set.show_written(), types.show(integer.ty())))
                 }
                 (None, None) => None,
@@ -2855,8 +2858,9 @@ impl<'a> Checker<'a> {
         let bases: Vec<TyId> = concrete.iter().map(|&ty| self.program.types.base(ty)).collect();
         let agreed = bases.iter().copied().find(|&candidate| bases.iter().all(|&ty| self.types().widens(ty, candidate)));
         let Some(agreed) = agreed else {
-            let shown: Vec<String> = concrete.iter().map(|&ty| self.show(ty)).collect();
-            let at = members.iter().find(|m| matches!(m.ty, Ty::Is(_))).map_or(0, |m| m.span.start);
+            // (every branch is named, a literal too, where the first is)
+            let shown: Vec<String> = members.iter().map(|m| self.show_ty(&m.ty)).collect();
+            let at = members.first().map_or(0, |m| m.span.start);
             let numbers = bases.iter().all(|&ty| self.types().is_number(ty));
             let fix = if numbers { "write a cast, as in x as T" } else { "cast one explicitly" };
             self.error(at, format!("branches have different types: {} ({fix})", listed(shown)));

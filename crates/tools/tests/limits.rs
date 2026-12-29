@@ -621,7 +621,8 @@ fn what_is_put_in_counts_through_variants_and_patterns() {
 
 /// An enum costs time that grows with what is written: its variants, the
 /// enums of a module and the branches of a chain each take about four
-/// times as long where there are four times as many.
+/// times as long where there are four times as many. So do the functions
+/// of a module that each give an `if`.
 #[test]
 fn enums_take_time_that_grows_with_them() {
     let time = |source: String| {
@@ -649,9 +650,15 @@ fn enums_take_time_that_grows_with_them() {
         let branches: Vec<String> = (0..n).map(|i| format!("let V{i}(n) = e {{ n + {i} }}\n")).collect();
         format!("enum E {{ {} }}\nfunc f(e: E) -> u32 =>\n  if {}", list.join(", "), branches.join("  elif "))
     };
-    for (what, few, many) in
-        [("variants", variants(1250), variants(5000)), ("enums", enums(1250), enums(5000)), ("branches", chain(500), chain(2000))]
-    {
+    // (what an agreement of branches says is looked for only where it is said)
+    let ifs =
+        |n: usize| (0..n).map(|i| format!("func g{i}(a: u32, b: u32) -> u32 => if a == 0 {{ b }} else {{ 7 }}\n")).collect::<String>();
+    for (what, few, many) in [
+        ("variants", variants(1250), variants(5000)),
+        ("enums", enums(1250), enums(5000)),
+        ("branches", chain(500), chain(2000)),
+        ("functions that give an if", ifs(10000), ifs(40000)),
+    ] {
         let (few, many) = (time(few), time(many));
         assert!(many < 8.0 * few + 0.5, "{what}: a quarter took {few} s and the whole {many} s");
     }

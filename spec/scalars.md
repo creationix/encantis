@@ -7658,4 +7658,26 @@ func e12(v15: bool) -> u64 {
 }
 ```
 
+Branches that agree on no type are each named, a literal too, where the first of them is.
+
+```ents
+func f(a: bool, b: bool, x: u8) -> u32 => if a { x as i16 } elif b { x as u32 } else { 0 }
+```
+
+```errors
+branches have different types: i16, int(0) and u32 (write a cast, as in x as T)
+```
+
+```ents
+func f(a: bool, b: bool, x: u8) -> u32 => if a { 1 } elif b { 2 } elif a { x as i16 } else { x as u32 }
+func g(a: bool, b: bool, x: u8) -> u32 => if a { 1 } elif b { 1 } elif a { x as i16 } else { x as u32 }
+func h(a: bool, b: bool, x: u8) -> u32 => if a { x as i16 } elif b { x as u32 } else { if a { 0 } else { 5 } }
+```
+
+```errors
+branches have different types: i16, int(1), int(2) and u32 (write a cast, as in x as T)
+branches have different types: i16, int(1) and u32 (write a cast, as in x as T)
+branches have different types: i16, int(0), int(5) and u32 (write a cast, as in x as T)
+```
+
 <!-- spec:end -->

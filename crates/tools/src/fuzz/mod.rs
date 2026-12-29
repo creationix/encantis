@@ -414,6 +414,42 @@ fn length_of_a_place(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)])
         && only_ours.clone().all(|(message, _, _)| message.contains("out of bounds for"))
 }
 
+/// Whether a function of the program has a capitalised name, which is a
+/// type's: this compiler says so and leaves every type its name.
+fn function_named_as_a_type(ours: &[(String, u32, u32)]) -> bool {
+    ours.iter().any(|(message, _, _)| message.starts_with("a function's name starts with a lower-case letter"))
+}
+
+/// A message without the name an unknown type is proposed.
+fn without_proposal(message: &str) -> &str {
+    match message.split_once(" — did you mean ") {
+        Some((said, _)) if said.starts_with("unknown type ") => said,
+        _ => message,
+    }
+}
+
+/// Whether the errors are the same but for the name this compiler
+/// proposes for an unknown type in the declaration of a type.
+fn proposed_in_a_type(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)]) -> bool {
+    ours.len() == theirs.len()
+        && ours.iter().zip(theirs).all(|(a, b)| (a.1, a.2) == (b.1, b.2) && (a.0 == b.0 || (without_proposal(&a.0) == b.0)))
+}
+
+/// Whether the errors differ only by what the TypeScript compiler goes on
+/// to say of a type that this compiler refused whole: a `type` or an
+/// `enum` whose declaration has an error here, of which the TypeScript
+/// compiler says all this compiler says, and more.
+fn type_refused_whole(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let declares = |line: u32| {
+        let text = lines.get(line as usize - 1).map_or("", |l| l.trim_start().trim_start_matches("export "));
+        text.starts_with("type ") || text.starts_with("enum ")
+    };
+    let in_a_type = ours.iter().any(|(_, line, _)| *line > 0 && declares(*line));
+    let mut rest = theirs.iter();
+    in_a_type && theirs.len() > ours.len() && ours.iter().all(|e| rest.any(|t| t == e))
+}
+
 pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     if let Some(crash) = &ours.crash {
         return Verdict::Differ(format!("rust crash: {}", plain(crash)), format!("rust: {crash}\n"));
@@ -465,6 +501,15 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         }
         if said_again(&ours.errors, &theirs.errors, source) {
             return Verdict::Skip("on purpose: an error in a def's value is said once");
+        }
+        if function_named_as_a_type(&ours.errors) {
+            return Verdict::Skip("on purpose: a function named as a type takes no name from one");
+        }
+        if proposed_in_a_type(&ours.errors, &theirs.errors) {
+            return Verdict::Skip("on purpose: a type's declaration is proposed a type declared anywhere");
+        }
+        if type_refused_whole(&ours.errors, &theirs.errors, source) {
+            return Verdict::Skip("on purpose: a type with a part that is refused is refused whole");
         }
         // The TypeScript compiler knows the range of `x % 8`, and its messages show it
         let ranged = |errors: &[(String, u32, u32)]| errors.iter().map(|(m, l, c)| (without_ranges(m), *l, *c)).collect::<Vec<_>>();

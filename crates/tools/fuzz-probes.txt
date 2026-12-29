@@ -5595,3 +5595,16 @@ type T = [2]u8
 func f() -> u32 => Color(missing)
 func g() -> u32 => Color(Dir)
 global n = Color(T)
+--- branches-a-literal-last
+func f(a: bool, b: bool, x: u8) -> u32 => if a { x as i16 } elif b { x as u32 } else { 0 }
+--- branches-a-literal-first
+func f(a: bool, b: bool, x: u8) -> u32 => if a { 1 } elif b { x as i16 } else { x as u32 }
+--- branches-two-literals
+func f(a: bool, b: bool, x: u8) -> u32 => if a { 1 } elif b { 2 } elif a { x as i16 } else { x as u32 }
+--- branches-an-if-of-literals
+func f(a: bool, b: bool, x: u8) -> u32 => if a { x as i16 } elif b { x as u32 } else { if a { 0 } else { 5 } }
+--- branches-one-literal-twice
+func f(a: bool, b: bool, x: u8) -> u32 => if a { 1 } elif b { 1 } elif a { x as i16 } else { x as u32 }
+--- branches-a-struct
+type P = (x: i32, y: i32)
+func f(a: bool, b: bool, x: u8, p: P) -> u32 => if a { p } elif b { x as u32 } else { x as i16 }
