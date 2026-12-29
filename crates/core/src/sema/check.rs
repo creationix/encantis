@@ -1048,8 +1048,15 @@ impl<'a> Checker<'a> {
             }
             return;
         };
+        // (a value of a type of its own that is computed where the program
+        // runs is no constant, whether or not the global's type takes it)
+        let mut runs = false;
         let expr = match declared {
-            Some(ty) => self.check_to(value, ty, ""),
+            Some(ty) => {
+                let value = self.infer(value);
+                runs = !value.is_error() && matches!(value.ty, Ty::Is(_)) && self.constant_value(&value).is_none();
+                self.coerce(value, ty, "")
+            }
             None => {
                 let expr = self.infer(value);
                 self.defaulted(expr, Taken::Any)
@@ -1063,7 +1070,7 @@ impl<'a> Checker<'a> {
         if ty == TyId::ERROR {
             // A value of another type than the global's is still asked to
             // be a constant, and so is one that is refused and calls a function
-            if !matches!(expr.kind, hir::ExprKind::Error) || self.calls_function(value) {
+            if runs || !matches!(expr.kind, hir::ExprKind::Error) || self.calls_function(value) {
                 self.error(expr.span.start, "global initializer must be a compile-time constant");
             }
             return;

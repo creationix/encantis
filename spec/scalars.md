@@ -6713,4 +6713,157 @@ func f6() -> i32 {
 'k2' is already declared in this scope (first declared at 1:8)
 ```
 
+## A value refused where it is has its type all the same
+
+A value refused the type written on it is of that type for what it is an operand of, and a refused `!` is a bool. A global's value that is computed where the program runs is said to be no constant, whether or not the global's type takes it. The second parameter of a name is what the name reads as, and the name is offered where the first was.
+
+```ents
+global g = 4:bool + 1
+```
+
+```errors
+cannot assign int(4) to bool
+'+' cannot be applied to bool: cast it to an integer first
+```
+
+```ents
+global g = 4:f32 == 4
+```
+
+```errors
+integer literal at f32: write 4.0
+integer literal at f32: write 4.0
+```
+
+```ents
+func f(a: u8) -> u8 => a + 300:u8
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+func f(a: u8) -> f64 => nope:u32 + 1.5
+```
+
+```errors
+unknown identifier 'nope'
+float literal 1.5 meets u32: write ((nope):u32) to f64
+```
+
+```ents
+global g: u8 = 300:u8 + 1
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+def k = 300:u8
+func f() -> u8 => k
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+```ents
+def g = !1
+```
+
+```errors
+operand of '!' must be bool, not int(1)
+def value must be a compile-time constant
+```
+
+```ents
+func f() -> f32 => abs(!1)
+```
+
+```errors
+operand of '!' must be bool, not int(1)
+abs requires a numeric type, got bool
+```
+
+```ents
+global g: bool = !1
+```
+
+```errors
+operand of '!' must be bool, not int(1)
+global initializer must be a compile-time constant
+```
+
+```ents
+func f() -> u32 {
+  if !1 { return 1 }
+  return 2
+}
+```
+
+```errors
+operand of '!' must be bool, not int(1)
+```
+
+```ents
+global g2: u8 = 1 < 1
+```
+
+```errors
+cannot assign bool to u8
+global initializer must be a compile-time constant
+```
+
+```ents
+global g2: u8 = 1.5
+```
+
+```errors
+cannot assign float(1.5) to u8
+```
+
+```ents
+global g2: u8 = true && false
+```
+
+```errors
+cannot assign bool to u8
+global initializer must be a compile-time constant
+```
+
+```ents
+func c(c: u32, b: u32, c: u32) -> u16 => a
+```
+
+```errors
+parameter 'c' is declared twice
+unknown identifier 'a' — did you mean 'c'?
+```
+
+```ents
+func c(c: u32, b: u32, c: f32) -> u32 => c
+```
+
+```errors
+parameter 'c' is declared twice
+cannot assign f32 to u32
+```
+
+```ents
+inline func bump(by: u32) -> u32 {
+  let x = by + 1
+  return x
+}
+func f(n: u32, c: bool) -> u32 {
+  defer bump(1)
+  let a = bump(n)
+  if c { return a }
+  defer bump(2)
+  let b = bump(a)
+  return b
+}
+```
+
 <!-- spec:end -->

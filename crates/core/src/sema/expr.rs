@@ -751,6 +751,12 @@ impl<'a> Checker<'a> {
                 let ty = self.resolve_type(*ty);
                 let mut value = self.check_to(*expr, ty, "");
                 value.span = span;
+                // A value refused the type written on it is of that type
+                // all the same, and a part refused where it is
+                if value.is_error() && ty != TyId::ERROR {
+                    self.refused_parts.push(span);
+                    return Expr { kind: ExprKind::Error, ty: is(ty), span };
+                }
                 value
             }
             ast::ExprKind::Call { callee, args } => self.call(*callee, args, span),
@@ -940,7 +946,7 @@ impl<'a> Checker<'a> {
         let mut best_distance = 3;
         // What a body sees, from the block it is in outwards and through
         // the functions around a nested one: each block's functions, then
-        // its variables, in the order declared, and none that another hides
+        // its variables, in the order declared, a name once
         let mut locals: Vec<&str> = Vec::new();
         let levels = std::iter::once(&self.scopes).chain(self.outer.iter().rev().map(|outer| &outer.scopes));
         for scopes in levels {
@@ -948,8 +954,12 @@ impl<'a> Checker<'a> {
                 // (a block's functions are declared before its statements are read)
                 let mut declared: Vec<(u32, &str)> = scope.funcs.iter().map(|f| (f.at, f.name.as_str())).collect();
                 declared.extend(scope.names.iter().map(|b| (b.at, b.name.as_str())));
-                locals
-                    .extend(declared.into_iter().filter(|(at, n)| self.scoped(n).is_some_and(|(_, _, seen)| seen == *at)).map(|(_, n)| n));
+                // (a name has the place it was first given)
+                for (_, name) in declared {
+                    if !locals.contains(&name) {
+                        locals.push(name);
+                    }
+                }
             }
         }
         let locals = locals.into_iter();
@@ -990,7 +1000,8 @@ impl<'a> Checker<'a> {
             UnOp::Not => {
                 if a.ty != is(TyId::BOOL) {
                     self.error(a.span.start, format!("operand of '!' must be bool, not {shown}"));
-                    return Expr::error(span);
+                    // (refused, it is a bool all the same)
+                    return Expr { kind: ExprKind::Error, ty: is(TyId::BOOL), span };
                 }
                 Expr { kind: ExprKind::Not(Box::new(a)), ty: is(TyId::BOOL), span }
             }
